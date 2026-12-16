@@ -212,6 +212,40 @@ it("入れ子の repo の stage は取り置きの段の1つの上限を分け�
   expect(listEvents(db, task.id).some(({ kind }) => kind === "task_checkout_beyond_branch_kept")).toBe(false);
 });
 
+it("checkout の中の linked worktree の入れ子の repo の stage も取り置きの段の1つの上限を分け合い、linked worktree の数で上限は増えない(ADR 0494 決定4 / #4693)", async () => {
+  const { db, named, task, place } = await pickedUp("worker-tree-nested-linked-shared-limit");
+  const before = git(named.path, "rev-parse", `task/${task.id}`);
+  for (const name of ["wt", "wt2"]) {
+    const wt = join(place.path, name);
+    git(place.path, "worktree", "add", "--quiet", "-b", name, wt);
+    for (let i = 0; i < 10; i++) {
+      const dir = join(wt, `nested-${i}`);
+      mkdirSync(dir);
+      git(dir, "init", "--quiet");
+      writeFileSync(join(dir, "file.txt"), "inside\n");
+    }
+  }
+  const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  const bin = await tempDir("tidepool-git-slow-");
+  const calls = join(bin, "check-ignore.log");
+  writeFileSync(calls, "");
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" check-ignore "*) echo >> '${calls}'; sleep 0.4;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  try {
+    releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+
+  // 1 s の中で撃てた入れ子の stage だけ —— 上限を linked worktree ごとに数えれば2つ分撃つ
+  expect(readFileSync(calls, "utf8").length).toBeLessThan(5);
+  expect(existsSync(join(place.path, ".git"))).toBe(true);
+  expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(before);
+  expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
+    { kind: "task_checkout_release_failed", path: place.path, reason: expect.stringMatching(/could not keep the work beyond[\s\S]*did not finish within 1 s/) },
+  ]);
+});
+
 it("完了した Interview root の解放で入れ子の repo の読みが上限を超えれば、「読めない」観測にせず task の失敗として checkout を残す(ADR 0494 決定4 / ADR 0481 決定4 の Status 追記)", async () => {
   const { db, named, task, place } = await completedRoot("worker-tree-nested-detect-limit");
   mkfifo(join(place.path, ".gitignore"));

@@ -6,6 +6,7 @@ import { keptNestedWorktreeRef, latestEventOfTask, listEvents } from "../src/eve
 import { finishTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { commitRoomCopy, type RunPlace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import {
+  addSubmodule,
   commitWork,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -362,4 +363,149 @@ it("入れ子の repo の中に git が tree に持てない path があれば�
   expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
     expect.objectContaining({ reason: expect.stringContaining("git cannot hold scaffold/git~1/x in a tree") }),
   ]);
+});
+
+// #4693 / ADR 0494 決定1・3: checkout の中の linked worktree の段で外れた入れ子の repo も、同じ入れ子の worktree の項目に入る
+
+/** checkout の中に linked worktree `wt`(ブランチ `side`)を作る。 */
+function linkedWorktree(s: Session): string {
+  const wt = join(s.place.path, "wt");
+  git(s.place.path, "worktree", "add", "--quiet", "-b", "side", wt);
+  return wt;
+}
+
+it("旧: linked worktree の中の untracked な入れ子の repo は取り置きのどこにも入らず消えた —— 入れ子の worktree の項目に wt/lib として入り、wt の WIP には入らない", async () => {
+  const s = await session();
+  const before = s.namedTip();
+  const wt = linkedWorktree(s);
+  nestedRepo(join(wt, "lib"));
+
+  s.release();
+
+  expectNestedKept(s, before, ["wt/lib/a.txt", "wt/lib/untracked.txt"]);
+  expect(git(s.ws.path, "show", `${s.nestedSha()!}:wt/lib/a.txt`)).toBe("edited");
+  expect(s.kept()[0]!.nested_repos).toEqual(["wt/lib"]);
+  expect(s.keptQuestions()[0]!.purpose).toContain("the last state of the nested repository wt/lib, with no history");
+  for (const [ref, sha] of s.keptRefs()) {
+    if (ref !== s.nestedRef) expect(git(s.ws.path, "ls-tree", "-r", "--name-only", sha).split("\n")).not.toContainEqual(expect.stringMatching(/^lib\//));
+  }
+});
+
+it("旧: linked worktree で tracked な dir を入れ子の repo にすると中が wt の WIP に blob で入った —— wt の WIP は wt の HEAD のままで、中は入れ子の worktree の項目に wt/lib として入る", async () => {
+  const s = await session();
+  const before = s.namedTip();
+  const wt = linkedWorktree(s);
+  mkdirSync(join(wt, "lib"));
+  commitWork(wt, "lib/a.txt", "v1\n");
+  git(join(wt, "lib"), "init", "--quiet");
+  writeFileSync(join(wt, "lib", "a.txt"), "v2\n");
+  writeFileSync(join(wt, "lib", "untracked.txt"), "untracked\n");
+  writeFileSync(join(wt, "wip.txt"), "wip\n");
+
+  s.release();
+
+  expectNestedKept(s, before, ["wt/lib/a.txt", "wt/lib/untracked.txt"]);
+  expect(git(s.ws.path, "show", `${s.nestedSha()!}:wt/lib/a.txt`)).toBe("v2");
+  const wip = s.keptRefs().map(([, sha]) => sha).find((sha) => git(s.ws.path, "ls-tree", "--name-only", sha, "--", "wip.txt") === "wip.txt")!;
+  expect(git(s.ws.path, "ls-tree", "-r", "--name-only", wip, "--", "lib")).toBe("lib/a.txt");
+  expect(git(s.ws.path, "show", `${wip}:lib/a.txt`)).toBe("v1");
+});
+
+it("linked worktree の中の入れ子は wt の規則で取る —— wt の .gitignore が当たる file は入らず、checkout の根の .gitignore だけが当たる file と wt の HEAD が追う file は入る", async () => {
+  const s = await session();
+  const before = s.namedTip();
+  const wt = linkedWorktree(s);
+  commitWork(wt, ".gitignore", "wt-only.txt\n*.log\n");
+  mkdirSync(join(wt, "lib"));
+  writeFileSync(join(wt, "lib", "kept.log"), "v1\n");
+  git(wt, "add", "-f", "lib/kept.log");
+  git(wt, "commit", "--quiet", "-m", "track an ignored file");
+  git(join(wt, "lib"), "init", "--quiet");
+  writeFileSync(join(wt, "lib", "kept.log"), "v2\n");
+  for (const file of ["fresh.log", "wt-only.txt", "root-only.txt"]) writeFileSync(join(wt, "lib", file), `${file}\n`);
+  writeFileSync(join(s.place.path, ".gitignore"), "root-only.txt\n");
+
+  s.release();
+
+  expectNestedKept(s, before, ["wt/lib/kept.log", "wt/lib/root-only.txt"]);
+  expect(git(s.ws.path, "show", `${s.nestedSha()!}:wt/lib/kept.log`)).toBe("v2");
+});
+
+it("本体の worktree の入れ子と wt の中の入れ子は1つの入れ子の worktree の項目に入り、その worktree_paths は両方の worktree を名指す —— ref を書いた後に止まった解放のやり直しでも同じ", async () => {
+  const s = await session();
+  const before = s.namedTip();
+  const wt = linkedWorktree(s);
+  nestedRepo(join(s.place.path, "scaffold"));
+  nestedRepo(join(wt, "lib"));
+  s.db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_beyond_branch_kept' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
+  s.release();
+  s.db.exec("DROP TRIGGER stop_release");
+
+  s.release();
+
+  expectNestedKept(s, before, ["scaffold/a.txt", "scaffold/untracked.txt", "wt/lib/a.txt", "wt/lib/untracked.txt"]);
+  expect(s.keptRefs().filter(([ref]) => ref === s.nestedRef)).toHaveLength(1);
+  expect(s.kept()[0]!.nested_repos).toEqual(["scaffold", "wt/lib"]);
+  expect(s.kept()[0]!.refs.find(({ ref }) => ref === s.nestedRef)!.worktree_paths).toEqual(["", "wt"]);
+});
+
+it("wt の中だけに入れ子があれば、入れ子の worktree の項目の worktree_paths は wt を名指す", async () => {
+  const s = await session();
+  nestedRepo(join(linkedWorktree(s), "lib"));
+
+  s.release();
+
+  expect(s.kept()[0]!.refs.find(({ ref }) => ref === s.nestedRef)!.worktree_paths).toEqual(["wt"]);
+});
+
+it("checkout の中の linked worktree そのもの(wt と、wt の中の linked worktree)は入れ子の repo に数えず、各自の WIP だけを取り置く", async () => {
+  const s = await session();
+  const wt = linkedWorktree(s);
+  git(s.place.path, "worktree", "add", "--quiet", "-b", "inner-side", join(wt, "wt2"));
+  writeFileSync(join(wt, "wip.txt"), "wt\n");
+  writeFileSync(join(wt, "wt2", "wip.txt"), "wt2\n");
+
+  s.release();
+
+  expect(s.nestedSha()).toBeUndefined();
+  expect(s.kept()[0]!.nested_repos).toBeUndefined();
+  const wips = s.kept()[0]!.refs.filter(({ holds }) => holds.endsWith("uncommitted changes"));
+  expect(wips.map(({ worktree_paths }) => worktree_paths)).toEqual([["wt"], ["wt/wt2"]]);
+  expect(s.keptQuestions()).toHaveLength(1);
+});
+
+it("base の gitlink に当たる populated な submodule は、本体の worktree でも linked worktree の中でも入れ子の repo に数えない", async () => {
+  const source = await submoduleSource("nested-worktree-submodule-source");
+  const s = await session((ws) => {
+    addSubmodule(ws.path, source);
+    git(ws.path, "commit", "--quiet", "-m", "add the library as a submodule");
+  });
+  const wt = linkedWorktree(s);
+  for (const at of [s.place.path, wt]) {
+    rmSync(join(at, "mod"), { recursive: true, force: true });
+    git(at, "-c", "protocol.file.allow=always", "clone", "--quiet", source, "mod");
+  }
+  writeFileSync(join(wt, "wip.txt"), "wt\n");
+
+  s.release();
+
+  expect(s.nestedSha()).toBeUndefined();
+  expect(s.kept()[0]!.nested_repos).toBeUndefined();
+});
+
+it("wt の中の入れ子の worktree の項目は checkout からの相対の path で記録に数え、項目が持つ自分を隠す .gitignore を隠れた宣言と名指さない(ADR 0499 決定2)", async () => {
+  const s = await session((ws) => {
+    mkdirSync(join(ws.path, "lib"));
+    writeFileSync(join(ws.path, "lib", ".gitignore"), ".gitignore\n");
+    git(ws.path, "add", "-f", "lib/.gitignore");
+    git(ws.path, "commit", "--quiet", "-m", "a self-ignoring declaration");
+  });
+  const wt = join(s.place.path, "wt");
+  git(s.place.path, "worktree", "add", "--quiet", "--detach", wt);
+  git(join(wt, "lib"), "init", "--quiet");
+
+  s.release();
+
+  expect(s.nestedItem()).toEqual(["wt/lib/.gitignore"]);
+  expect(latestEventOfTask(s.db, s.task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ paths: [] });
 });

@@ -91,6 +91,7 @@ import {
   CheckoutUnreadableError,
   type ConflictedPath,
   conflictedEntries,
+  containingWorktree,
   diffTreeEntries,
   displayWorktreePath,
   emptyTree,
@@ -2167,7 +2168,11 @@ function completionPathIdentity(checkout: string, path: string): string | undefi
  *  ブランチ外の作業が扱う)。登録は dir より長く残るので、`.git` が gitfile でその worktree の git dir を指すときだけ外す。linked worktree の
  *  指し先は候補があるときだけ、盤面の git を使わず有界に読む。 */
 function unrecordableNestedRepos(place: TaskCheckoutPlace, { tip, verified }: VerifiedTip): string[] {
-  const candidates = boardViewNestedRepos(place.path, tip, verified);
+  return withoutLinkedWorktrees(place, boardViewNestedRepos(place.path, tip, verified));
+}
+
+/** 入れ子の repo の候補 `candidates`(checkout からの相対)から、checkout 自身の repo の linked worktree を除く(`unrecordableNestedRepos` の判定)。 */
+function withoutLinkedWorktrees(place: TaskCheckoutPlace, candidates: string[]): string[] {
   if (candidates.length === 0) return [];
   const read = untrustedRead(untrustedTaskCheckout(place));
   try {
@@ -3750,12 +3755,12 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
   const subject = subjectOf(checkout);
   return withVerifiedUntrustedTip(checkout, taskBranch(taskId), (read) => {
     const { tip, verified } = read;
-    // ADR 0494 決定2: 記録が持てない入れ子の repo は stage の前に拒む —— stage は入れ子の中を読み通すか、入れ子の HEAD を読む
-    const nested = unrecordableNestedRepos(place, read);
-    if (nested.length > 0) throw new DomainError(describeRefusal({ axis: "nested_repo", paths: nested }, "pose_probe"));
     const parent = git(room.path, "rev-parse", "--verify", exactProtectedBranchRef(room));
     const exclude = boardViewExcludes(db, place, taskId, tip, verified);
-    return boardWriteTree(place.path, tip, verified, (tree, repo) => {
+    return boardWriteTree(place.path, tip, verified, (tree, repo, repos) => {
+      // ADR 0494 決定2: stage が外した記録が持てない入れ子の repo を、tree を使う前に拒む
+      const nested = withoutLinkedWorktrees(place, repos);
+      if (nested.length > 0) throw new DomainError(describeRefusal({ axis: "nested_repo", paths: nested }, "pose_probe"));
       assertRecordedParentCommit(room, parent);
       // ADR 0365 決定2: 受験者が populate できない gitlink を足す・進める tree は、面接室へ運ぶ前に拒む。
       const gitlinks = stagedGitlinkChanges({ at: room.path, ref: parent }, { at: repo, ref: tree });
@@ -5923,9 +5928,11 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       items = items.filter((item) => !otherOrigin(item) || !reached(item.sha));
     }
     if (items.length > 0) return keep();
-    // ADR 0494 決定1・3: 記録が持てない入れ子の repo —— WIP から外し、下で作業を丸ごと取り置く。読めない・上限超過は運べない作業(ADR 0481
-    // 決定4 の Status 追記: 門の無い完了でも「読めない」観測にせず checkout を残す)
-    const nested = uncarryable("the board could not read the nested repositories in the task checkout", () => unrecordableNestedRepos(place, read));
+    // ADR 0494 決定1・3: 記録が持てない入れ子の repo —— 下で作業を丸ごと取り置く。stage の前にも読むのは、読めない・上限超過を stage の失敗
+    // (2段目)でなく運べない作業にするため(ADR 0481 決定4 の Status 追記: 門の無い完了でも「読めない」観測にせず checkout を残す)。取るのは stage が外したもの
+    const nestedRead = "the board could not read the nested repositories in the task checkout";
+    uncarryable(nestedRead, () => unrecordableNestedRepos(place, read));
+    let nested: string[] = [];
     if (canAdvance) {
       // ADR 0417 決定4: 運ぶ HEAD の閉包に他の task の commit があれば `task/<id>` を書かない。
       const refuse = (branches: string[]): never => {
@@ -5938,7 +5945,8 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     }
     const exclude = boardViewExcludes(db, place, task.id, head, verified);
     const headTree = workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`);
-    const candidate = boardWriteTree(place.path, head, verified, (tree, repo): string | undefined => {
+    const candidate = boardWriteTree(place.path, head, verified, (tree, repo, repos): string | undefined => {
+      nested = uncarryable(nestedRead, () => withoutLinkedWorktrees(place, repos));
       if (!canAdvance) {
         // ADR 0481 決定4: ref を書いた後に止まった解放は、同じ HEAD と tree の WIP をもう積まない。
         if (tree !== headTree) {
@@ -5968,11 +5976,11 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       // ADR 0388 決定1 / ADR 0367 Status 追記: staging repo の自前の store で確かめの対象を数える。
       carryIntoNamed(namedPlace, subject, { source: repo, ref: "HEAD", own: repo, tip: wip, staged: true, description: "the WIP commit" });
       return wip;
-    }, [...exclude, ...nested]);
+    }, exclude);
     const refused = candidate === undefined || candidate === namedTip ? undefined : releaseRefusedWork(db, namedPlace, task, now, candidate);
     // ADR 0494 決定3: 入れ子の repo があれば task/<id> を動かさず作業を丸ごと取り置く —— view は入れ子を外すので、tree が HEAD と同じに見える
     // 枝でも中身は checkout にしか無い。書く候補があれば作業はブランチの上にある
-    if (nested.length > 0) return keep({ onBranch: candidate !== undefined, refused, nested });
+    if (nested.length > 0) return keep({ onBranch: candidate !== undefined, refused });
     if (candidate !== undefined && !refused) return candidate;
     return keep(refused && { onBranch: true, refused });
   }, boardRefs);
@@ -6046,7 +6054,7 @@ function keepBeyondBranch(
     refs = existing.map(({ ref, value }) => {
       if (ref === nestedRef) {
         nestedRepos = keptCommitBody(namedPlace, value);
-        return { ref, sha: value, holds: nestedWorktreeHolds(nestedRepos), ...(origins.worktrees.length > 0 && { worktree_paths: [""] }) };
+        return { ref, sha: value, holds: nestedWorktreeHolds(nestedRepos), ...(origins.worktrees.length > 0 && { worktree_paths: nestedWorktreePaths(nestedRepos, worktrees) }) };
       }
       const root = scopedRoots[Number(ref.slice(prefix.length))];
       if (root?.sha === value) return { ref, ...root };
@@ -6056,7 +6064,7 @@ function keepBeyondBranch(
   } else {
     refs = uncarryable(keptFailurePrefix, () => {
       // ADR 0494 決定3: ほかの理由の取り置きにも入れ子の worktree を足す
-      const { refs: staged, nestedRepos: repos } = stageKept(db, place, task, read, origins, scopedRoots, worktrees, prefix, { paths: because?.nested ?? unrecordableNestedRepos(place, read), ref: nestedRef });
+      const { refs: staged, nestedRepos: repos } = stageKept(db, place, task, read, origins, scopedRoots, worktrees, prefix, nestedRef);
       nestedRepos = repos;
       // shortcut: 取り置きの ref ごとに閉包の全部を名前の場所で確かめる —— ref が多く履歴が長い checkout が出れば1回に束ねる
       for (const { ref, sha, holds } of staged) {
@@ -6267,7 +6275,7 @@ function stageWorktree(place: TaskCheckoutPlace, task: Task, parent: string): { 
     };
     return boardWriteWorktree(place.path, empty, read.deadline, gitlinks, (tree, repo, { excluded, nested: nestedPaths }) => {
       // ADR 0412 決定2: 名前の場所を借りた repo の上では stage できない —— 入れ子の stage が先
-      const nested = nestedPaths.length === 0 ? undefined : boardWriteNestedTrees(place.path, undefined, nestedPaths, empty, read.deadline, (nestedTree, nestedRepo, repos) =>
+      const nested = nestedPaths.length === 0 ? undefined : boardWriteNestedTrees(place.path, [{ path: "", head: undefined }], nestedPaths, empty, read.deadline, (nestedTree, nestedRepo, repos) =>
         ({ sha: keep(nestedRepo, nestedTree, undefined, nestedWorktreeMessage(repos), "the kept nested worktrees"), repos }));
       borrowNamedAfterStage(empty, namedPlace);
       const sha = keep(repo, tree, parent, `${WORKTREE_HOLDS} — task ${task.id}\n\n${JSON.stringify(excluded)}`, "the kept worktree");
@@ -6373,8 +6381,8 @@ function stageKept(
   roots: Omit<KeptRef, "ref">[],
   inside: (LinkedWorktree & { path: string })[],
   prefix: string,
-  /** ADR 0494 決定1・3: 記録が持てない入れ子の repo —— 本体の WIP から外し、別の項目(`ref`)に取る。 */
-  nested: { paths: string[]; ref: string },
+  /** ADR 0494 決定3: 入れ子の worktree の項目の ref。 */
+  nestedRef: string,
 ): { refs: KeptRef[]; nestedRepos: string[] } {
   const read = untrustedRead(untrustedTaskCheckout(place));
   const heads = [origins.head.sha, ...origins.worktrees.map(({ head }) => head.sha)].filter((sha) => sha !== undefined);
@@ -6383,28 +6391,31 @@ function stageKept(
   // ADR 0360 決定1 / ADR 0069: 本体の worktree と同じく、盤面が隠した設定と残骸は運ばない
   const exclude = boardViewExcludes(db, place, task.id, origins.head.sha ?? tip, verified);
   const wips: Omit<KeptRef, "ref">[] = [];
-  const stage = (cwd: string, head: string | undefined, holds: string, path: string, excluded = exclude) => {
-    const wip = boardWriteTree(cwd, head, verified, (tree, repo) => {
+  const nested: string[] = [];
+  const stage = (cwd: string, head: string | undefined, holds: string, path: string) => {
+    const wip = boardWriteTree(cwd, head, verified, (tree, repo, repos) => {
+      // ADR 0494 決定1・3: 各段の stage が外した入れ子の repo を、checkout からの相対で1つの入れ子の worktree の項目に集める
+      nested.push(...withoutLinkedWorktrees(place, repos.map((repo) => (path ? `${path}/${repo}` : repo))));
       if (tree === (head === undefined ? emptyTree(repo) : workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`))) return undefined;
       const commit = commitStagedTree(repo, tree, head, wipSubject(task));
       indexStrictly(read, repo, verified, [commit], head === undefined ? [] : [head]);
       return commit;
-    }, excluded);
+    }, exclude);
     if (wip !== undefined) wips.push({ sha: wip, holds, ...(origins.worktrees.length > 0 && { worktree_paths: [path] }) });
   };
-  // ADR 0494 決定3: tracked な path を入れ子にした形も、中を blob で読み通さず入れ子の worktree の項目に取る
-  stage(place.path, origins.head.sha, "the worktree's uncommitted changes", "", [...exclude, ...nested.paths]);
+  stage(place.path, origins.head.sha, "the worktree's uncommitted changes", "");
   for (const { name, dir, head, path } of inside) stage(dir, head, `the linked worktree ${name}'s uncommitted changes`, path);
   const refs = [...roots, ...wips].map((kept, n) => ({ ...kept, ref: `${prefix}${n}` }));
   let nestedRepos: string[] = [];
-  if (nested.paths.length > 0) {
+  if (nested.length > 0) {
     // ADR 0494 決定3・4: 入れ子の worktree は履歴の無い1つの commit —— stage も commit も取り置きの段の1つの上限の中。本文は取った path(やり直しが読む)
-    refs.push(boardWriteNestedTrees(place.path, origins.head.sha, nested.paths, verified, read.deadline, (tree, repo, repos) => {
+    const containers = [{ path: "", head: origins.head.sha }, ...inside.map(({ path, head }) => ({ path, head }))];
+    refs.push(boardWriteNestedTrees(place.path, containers, nested, verified, read.deadline, (tree, repo, repos) => {
       nestedRepos = repos;
       const holds = nestedWorktreeHolds(repos);
       const commit = commitStagedTree(repo, tree, undefined, nestedWorktreeMessage(repos), read.deadline);
       indexStrictly(read, repo, verified, [commit], []);
-      return { sha: commit, holds, ref: nested.ref, ...(origins.worktrees.length > 0 && { worktree_paths: [""] }) };
+      return { sha: commit, holds, ref: nestedRef, ...(origins.worktrees.length > 0 && { worktree_paths: nestedWorktreePaths(repos, inside) }) };
     }));
   }
   for (const { ref, sha } of refs) workerRepoGit(verified, "update-ref", ref, sha);
@@ -6412,9 +6423,9 @@ function stageKept(
 }
 
 /** 取り置く理由(`keepBeyondBranch`): `onBranch` は作業がブランチの上にあること(ブランチ外の項目は数えない —— 判じたときに無かった)。
- *  完了の門が拒む作業(`refused`、ADR 0491 決定2・5)、記録が持てない入れ子の repo(`nested` は判じた読み、ADR 0494 決定3)。
+ *  完了の門が拒む作業(`refused`、ADR 0491 決定2・5)。入れ子の repo は取り置きの各段の stage が外したものを取る(ADR 0494 決定3)。
  *  `checkHistory` は記録を進められないタスクブランチの tip を取り置くときに、差分の始点が取れるかを判じる(ADR 0491 決定3 の Status 追記)。 */
-type KeepCause = { onBranch: boolean; refused?: RefusedWork; nested?: string[]; checkHistory?: boolean };
+type KeepCause = { onBranch: boolean; refused?: RefusedWork; checkHistory?: boolean };
 
 // ADR 0494 決定3: 取り置きの question が言う、入れ子の repo の事実 —— 人間宛て(拒否の文の worker 宛ての事実とは別)
 const NESTED_REPOSITORIES_FACT = "the task checkout holds git repositories of its own, whose history the record cannot hold";
@@ -6422,6 +6433,11 @@ const NESTED_REPOSITORIES_FACT = "the task checkout holds git repositories of it
 /** ADR 0494 決定3: 入れ子の worktree の項目の文 —— checkout からの相対の path と、履歴の無い最後の状態であること。 */
 const nestedWorktreeHolds = (paths: string[]): string =>
   `the last state of the nested ${paths.length === 1 ? "repository" : "repositories"} ${paths.map(displayWorktreePath).join(", ")}, with no history`;
+
+/** 入れ子の worktree の項目の `worktree_paths`(#4693): 取った入れ子の repo が属する worktree(`""` は本体)—— 項目の tree は checkout からの相対の
+ *  path を持つ。新しく取るときも、ref を書いた後に止まった解放のやり直し(commit の本文の path から)も同じ値。 */
+const nestedWorktreePaths = (repos: string[], inside: { path: string }[]): string[] =>
+  [...new Set(repos.map((repo) => containingWorktree(repo, ["", ...inside.map(({ path }) => path)])))].sort();
 
 /** 入れ子の worktree の項目の commit message —— 本文は取った入れ子の repo(ref を書いた後に止まった解放のやり直しが `keptCommitBody` で読む)。 */
 const nestedWorktreeMessage = (repos: string[]): string => `${nestedWorktreeHolds(repos)}\n\n${JSON.stringify(repos)}`;
@@ -6551,7 +6567,8 @@ function bringTaskCheckout(
     }
     const trees = kept.refs.flatMap(({ ref, sha, worktree_paths }) => {
       const flattened = ref === keptNestedWorktreeRef(task.id, kept.pickup) || ref === keptWorktreeNestedRef(task.id, kept.pickup);
-      return (worktree_paths ?? [""]).map((path) => ({ sha, path, flattened }));
+      // 入れ子の worktree の項目の tree は checkout からの相対の path を持つ —— worktree_paths は位置でなく属する worktree(#4693)
+      return (flattened ? [""] : worktree_paths ?? [""]).map((path) => ({ sha, path, flattened }));
     });
     return { trees, gitlinkTree: tip };
   });
