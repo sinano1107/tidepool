@@ -2,6 +2,8 @@
 
 **Status 追記: 決定8 の「書く先が着地を終えていればその解決は運ばない」解き手は、そこで終わる —— 収束が (書く先, 運ばれる側) をもう導かないので、盤面が解き手を cancel し作業台の question を閉じる([ADR 0504](0504-a-conflict-receiver-lives-only-while-convergence-still-derives-its-write-target-and-carried-side-as-undelivered-content.md)、2026-12-16、issue #4689)。**
 
+**Status 追記: 決定1 の merge で着地した tip は、盤面が `refs/keep-around/<sha>` で持ち続け、それでも引けなければ内容で読み `landed_tip_missing` を記録する([ADR 0508](0508-the-board-keeps-a-merged-head-it-records-as-a-landed-tip-under-keep-around-and-records-a-landed-tip-it-cannot-read.md)、2026-12-16、issue #4765)。**
+
 2026-12-14 の triage と grilling(issue #4748、発端は #4673、族は #2120 / #3486)で決定。merge 済みの PR の根について、盤面は「何が着地したか」と
 子孫の帰り先を、手元の保護ブランチの写しに根のブランチを merge してみる内容比較で毎回導いていた。この導出は4つの入口で外れる —— 写しが古い、
 squash の後に保護ブランチが同じ file を変える、revert、PR を読んでから書くまでの間の merge。外れると子孫の内容は merge 済みの根のブランチへ
