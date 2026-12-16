@@ -908,6 +908,12 @@ export function commitWork(path: string, file: string, body: string | Buffer): v
   git(path, "commit", "-m", `add ${file}`);
 }
 
+/** skill の置き場の file を、親の dir を作ってから `commitWork` で commit する。 */
+export function commitSkill(repo: string, path: string, body = "---\ndescription: File an issue.\n---\nFile it.\n"): void {
+  mkdirSync(dirname(join(repo, path)), { recursive: true });
+  commitWork(repo, path, body);
+}
+
 /** 盤面の削除の手を差し替え、木 `at` の次の削除を mode の失敗で投げさせる —— ADR 0486 決定2 の手は木の中の mode では止まらない。
  *  `midway` なら投げる前に `.git` を消す(途中で止まった形、#3625)。ほかの木の削除と、`at` の2度目の削除は本物の手が消す。使う
  *  テストの file は `vi.mock("../src/remove-tree.js", …)` で手を `vi.fn` に包む(先例 tests/workbench-timeout.test.ts の worker-tree-git-timeout.js)。 */

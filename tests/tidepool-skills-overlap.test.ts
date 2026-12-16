@@ -1,7 +1,5 @@
-import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeRemoteBackedWorkspace, makeWorkspace, questions, registerWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, bootTidepool, callAsTask, checkoutOf, commitSkill, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeRemoteBackedWorkspace, makeWorkspace, questions, registerWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 // `.tidepool/skills/` の名前と checkout の skill の名前の重なり(ADR 0497 決定5)は、直せば検査が通る所が持つ(ADR 0498 決定6):
 // 保護ブランチの tree なら workspace の Quarantine、その task 自身の commit なら完了の門の拒否、残りは task の失敗。
@@ -14,11 +12,6 @@ afterEach(async () => {
 });
 
 const SKILL = "---\ndescription: File an issue.\n---\nFile it.\n";
-/** 置き場の dir を作ってから commit する。 */
-const commitSkill = (repo: string, path: string, body = SKILL) => {
-  mkdirSync(dirname(join(repo, path)), { recursive: true });
-  commitWork(repo, path, body);
-};
 const openWorkspaceQuarantine = async (name: string) =>
   (await questions(t)).find((q: any) => q.question_quarantine_kind === "workspace" && q.question_quarantine_value === name && q.status === "todo");
 
@@ -53,8 +46,9 @@ it("その task 自身の commit が作った重なりは完了の門が拒み�
   commitSkill(checkout, ".claude/skills/filing/SKILL.md");
 
   const refused = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+  // 文面は refused-entries の domain 層(tests/release-refused-entries.test.ts)が述べる —— ここは worker への拒否と名指しだけ
   expect(refused.isError).toBe(true);
-  expect(refused.content[0].text).toContain("rename or remove one skill of each shared name and commit, then call complete_task again\n- .tidepool/skills/filing\n- .claude/skills/filing");
+  expect(refused.content[0].text).toContain("- .tidepool/skills/filing\n- .claude/skills/filing");
 
   git(checkout, "mv", ".claude/skills/filing", ".claude/skills/issue-filing");
   git(checkout, "commit", "-m", "rename the checkout skill");

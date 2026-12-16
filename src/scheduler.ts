@@ -59,7 +59,7 @@ import {
 } from "./registry.js";
 import { RegistryUnreadableError, registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
 import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospective.js";
-import { assertCheckoutInjectionSkills, MissingInjectionSkillsError, SpawnSkillNameOverlapError, skillNameOverlapReason, skillNameOverlapsAt } from "./skill-injection.js";
+import { assertCheckoutInjectionSkills, assertNoSkillNameOverlap, MissingInjectionSkillsError, SkillNameOverlapError, SpawnSkillNameOverlapError } from "./skill-injection.js";
 import { type ParentBriefing, REVIEWED_TASK_REQUEST_ABOUT, type Slot, type TaskText } from "./slot.js";
 import { expireSpendDown } from "./spend-down.js";
 import {
@@ -786,8 +786,11 @@ export function startScheduler(deps: {
         prepareWithheldSections(db, { ...place, instruction_paths: resolved.instruction_paths }, picked, { checkout, source: maintainers.has(agent) ? undefined : workerVersion, checkoutTree: instructionTree }, clock.now());
         // ADR 0498 決定6(決定4 の形): 保護ブランチの門と完了の門を抜けてここで初めて見える skill の名前の重なりも書き手に返せない —— task の失敗。
         // 保守役も止める(写しの元は保守役の spawn でも同じ版)
-        const overlaps = skillNameOverlapsAt(place.path, workerVersion);
-        if (overlaps.length > 0) throw new SpawnSkillNameOverlapError(skillNameOverlapReason(place.name, workerVersion, overlaps));
+        try {
+          assertNoSkillNameOverlap(place, workerVersion);
+        } catch (err) {
+          throw err instanceof SkillNameOverlapError ? new SpawnSkillNameOverlapError(err.message, { cause: err }) : err;
+        }
       }
       const query = await injectionQuery(started);
       if (!live()) return;

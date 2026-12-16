@@ -7,7 +7,7 @@ import { z } from "zod";
 import { isNonAgentActorId } from "./actor-id.js";
 import { withDefinitions } from "./board-terms.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
-import { git, gitBytesWithInput } from "./git.js";
+import { git, gitBytesWithInput, splitCatFileBatch } from "./git.js";
 import {
   authedFetch,
   authedLsRemote,
@@ -839,18 +839,8 @@ function readRegistryFiles(dir: string, commit: string): Map<string, string> {
     );
     if (match) blobs.push({ sha: match[1]!, path: match[2]! });
   }
-  const files = new Map<string, string>();
-  const out = gitBytesWithInput(`${blobs.map((b) => b.sha).join("\n")}\n`, dir, "cat-file", "--batch");
-  // 出力は `<sha> blob <size>\n<content>\n` の繰り返し。本文は文字数でなく
-  // バイト数で切る(マルチバイトの本文では両者がずれる)
-  let offset = 0;
-  for (const { path } of blobs) {
-    const headerEnd = out.indexOf(0x0a, offset);
-    const size = Number(out.toString("utf8", offset, headerEnd).split(" ")[2]);
-    files.set(path, out.toString("utf8", headerEnd + 1, headerEnd + 1 + size));
-    offset = headerEnd + 1 + size + 1;
-  }
-  return files;
+  const texts = splitCatFileBatch(gitBytesWithInput(`${blobs.map((b) => b.sha).join("\n")}\n`, dir, "cat-file", "--batch"), blobs.length);
+  return new Map(blobs.map(({ path }, index) => [path, texts[index]!]));
 }
 
 /** Split a `---\nfrontmatter\n---\nbody` document into its two halves, or null

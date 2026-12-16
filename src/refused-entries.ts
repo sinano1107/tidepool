@@ -3,6 +3,7 @@
 
 import { TASK_DIFF_START_REF } from "./events.js";
 import { displayWorktreePath } from "./git.js";
+import { TIDEPOOL_SKILLS_DIR } from "./instruction-files.js";
 import type { RecordedSettings } from "./sandbox.js";
 
 /** 盤面が settings を隠せない `.claude` の形(ADR 0360 決定4)—— 門の文が名指す object の種類を持つ。 */
@@ -39,15 +40,13 @@ export function refusals(work: RefusedWork): Refusal[] {
   if (work.kind === "no_shared_history") return [...shapes, { axis: "no_shared_history", fork_source: work.fork_source }];
   if (work.kind === "unresolved_start") return [...shapes, { axis: "unresolved_start", reason: work.reason }];
   const { start, entries } = work;
-  const group = (axis: "human_only" | "gitlink"): Refusal[] => {
+  // 差分の軸(人間しか書けない path・gitlink)は始点を名指し、残りは path の束だけ
+  const pathsOn = (axis: "human_only" | "gitlink" | "skill_name_overlap" | "nested_repo"): Refusal[] => {
     const paths = entries.filter((entry) => entry.axis === axis).map(({ path }) => path);
-    return paths.length === 0 ? [] : [{ axis, start, paths }];
+    if (paths.length === 0) return [];
+    return [axis === "human_only" || axis === "gitlink" ? { axis, start, paths } : { axis, paths }];
   };
-  const listed = (axis: "skill_name_overlap" | "nested_repo"): Refusal[] => {
-    const paths = entries.filter((entry) => entry.axis === axis).map(({ path }) => path);
-    return paths.length === 0 ? [] : [{ axis, paths }];
-  };
-  return [...shapes, ...group("human_only"), ...group("gitlink"), ...listed("skill_name_overlap"), ...listed("nested_repo")];
+  return [...shapes, ...pathsOn("human_only"), ...pathsOn("gitlink"), ...pathsOn("skill_name_overlap"), ...pathsOn("nested_repo")];
 }
 
 /** ADR 0491 決定5: 当たりを名指す事実(`fact`)と直し方(`fix`)—— 事実は完了の門の拒否と取り置きの読み手(question・次の pickup の注入)が
@@ -87,7 +86,7 @@ export function refusalWording(refusal: Refusal, verb = "complete_task", { retry
       };
     case "skill_name_overlap":
       return {
-        fact: "the task's own commits on the task branch tip give a skill in .tidepool/skills/ and a checkout skill the same name, so the name does not say which one a worker gets",
+        fact: `the task's own commits on the task branch tip give a skill in ${TIDEPOOL_SKILLS_DIR}/ and a checkout skill the same name, so the name does not say which one a worker gets`,
         fix: `rename or remove one skill of each shared name and commit, then call ${verb} again`,
       };
     case "nested_repo":

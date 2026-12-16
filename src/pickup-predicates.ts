@@ -9,7 +9,7 @@ import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetwo
 import { TIDEPOOL_SKILLS_DIR, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
 import { repositoryLabel, sameRepository } from "./repo-access.js";
-import { SkillNameOverlapError, skillNameOverlapReason, skillNameOverlapsAt } from "./skill-injection.js";
+import { assertNoSkillNameOverlap } from "./skill-injection.js";
 import { auditedPosedEventId, getTask, interviewRole, interviewRoomPath, interviewRootIdOf, isRca, latestPosedProbe, posedProbe, type Task, unsettledOpenersOf } from "./tasks.js";
 import { withheldSectionsPlan } from "./withheld-sections.js";
 import type { WorkspaceConfig } from "./workspace.js";
@@ -172,12 +172,7 @@ function afterOpenPredicates(place: WorkspaceConfig, scope: string, kind: Checko
       phase: "after-open" as const, place,
       describe: `${prefix}no skill in \`${TIDEPOOL_SKILLS_DIR}/\` on the ${branch} has the same name as a checkout skill in \`.claude/skills\`, \`.agents/skills\` or \`.codex/skills\`.`,
       check: () => {
-        if (!placeHasRepository(place.path)) return;
-        const commit = exactProtectedBranchRef(place);
-        const overlaps = skillNameOverlapsAt(place.path, commit);
-        if (overlaps.length > 0) {
-          throw new SkillNameOverlapError(skillNameOverlapReason(place.name, commit, overlaps, protectedBranchRepair(place, "a rename or removal of one skill of each shared name")));
-        }
+        if (placeHasRepository(place.path)) assertNoSkillNameOverlap(place, exactProtectedBranchRef(place), protectedBranchRepair(place, "a rename or removal of one skill of each shared name"));
       },
     }]),
   ];
@@ -408,8 +403,11 @@ function protectedBranchRepair(workspace: WorkspaceConfig, fix: string): string 
   const repair = isRemoteBacked(workspace)
       ? `Merge ${fix} into the repository's ${JSON.stringify(protectedName)} branch.`
       : `Use \`open_workbench\` for ${workspace.name}, commit ${fix} there, and answer \`take in\` on the workbench question.`;
-  return `${repair} Then answer \`repaired\`.`;
+  return `${repair} Then answer \`${REPAIRED_BY_HAND}\`.`;
 }
+
+/** workspace の Quarantine の選択肢(ADR 0373 決定2)。回答の文と完全に一致したときだけ盤面の行為を選ぶ。 */
+export const REPAIRED_BY_HAND = "repaired by hand";
 
 /** ADR 0378 決定6〜8: an edited declaration cannot silently switch between local and remote. */
 export function isRemoteBacked(workspace: WorkspaceConfig): boolean {

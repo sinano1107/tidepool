@@ -212,7 +212,7 @@ import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, isHumanOnlyPath, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, SKILL_NAME_PLACES, type SkillColumns, SkillNameOverlapError, skillNameOverlapsAt } from "./skill-injection.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, ownSkillNameOverlaps, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
 import { isSettled } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -1093,26 +1093,12 @@ export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: 
     ...shapes,
     ...humanOnlyPathChanges(judged.delta).map((path) => ({ axis: "human_only" as const, path })),
     ...gitlinkChanges(judged.delta).map((path) => ({ axis: "gitlink" as const, path })),
-    ...ownSkillNameOverlaps(db, named, task, judged).map((path) => ({ axis: "skill_name_overlap" as const, path })),
+    ...ownSkillNameOverlaps(named.path, judged, (paths) => pathsWrittenByTask(db, named, task, tip, paths)).map((path) => ({ axis: "skill_name_overlap" as const, path })),
   ];
   if (entries.length === 0 && unrecordableNested) entries.push(...unrecordableNested().map((path) => ({ axis: "nested_repo" as const, path })));
   const refused: RefusedWork = { kind: "diff", start, entries };
   const [refusal] = refusals(refused);
   return refusal ? { forkSource, refused, refusal } : { forkSource, refused, judged };
-}
-
-/** ADR 0498 決定2・6: その task 自身の commit が作った skill の名前の重なり(ADR 0497 決定5)—— 始点に無く tip にある重なりの entry の下を、
- *  task 自身が最後に書いた(`pathsWrittenByTask`)。子の merge back や人間の commit が組み合わせただけの重なりは返さない(spawn の時点の
- *  task の失敗が持つ)。返すのはその重なりの entry の path。置き場に触れない差分では tree を読まない。 */
-function ownSkillNameOverlaps(db: Db, named: WorkspaceConfig, task: Task, { base: start, tip, delta }: JudgedTip): string[] {
-  const under = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
-  const touched = delta.map(({ path }) => path).filter((path) => SKILL_NAME_PLACES.some((place) => under(path, place)));
-  if (touched.length === 0) return [];
-  const before = new Set(skillNameOverlapsAt(named.path, start).map(({ name }) => name));
-  const created = skillNameOverlapsAt(named.path, tip).filter(({ name }) => !before.has(name));
-  if (created.length === 0) return [];
-  const own = pathsWrittenByTask(db, named, task, tip, touched);
-  return created.filter(({ paths }) => own.some((path) => paths.some((dir) => under(path, dir)))).flatMap(({ paths }) => paths);
 }
 
 /** ADR 0482 決定6: 完了の門は、解き手の tip が pickup で記録した2つの値を祖先に持つことを要求する —— 片側を捨てた tip を返させない。門の無い
