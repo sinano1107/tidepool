@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { latestEventOfTask, listEvents, listEventsForHumans } from "../src/events.js";
+import { keptWorktreeRef, latestEventOfTask, listEvents, listEventsForHumans } from "../src/events.js";
 import { git as boardGit, CheckoutUnreadableError } from "../src/git.js";
 import { createLanding } from "../src/landing.js";
 import { removeTree } from "../src/remove-tree.js";
@@ -440,14 +440,19 @@ it("無関係の repo を指す gitfile を持つ untracked の dir を、完了
 // (ADR 0365 決定3)は解放を落とさず記録にも入れず、WIP だけを task/<id> へ運んだ —— ADR 0494 決定3 の取り置きは tests/release-nested-worktree.test.ts
 
 // 旧: unborn nested repo(tracked な file の path に置いた commit の無い入れ子の repo)も解放の失敗だった —— ADR 0494 決定3 で入れ子の worktree の項目になる
-it.each(STAGING_FAILURES)("未決着の解放で $shape があれば task の失敗として worktree を取り置き、symlink の path を記録して checkout を消す(ADR 0367 決定1・2 / ADR 0485 決定1)", async (failure) => {
+it.each(STAGING_FAILURES)("未決着の解放で $shape があれば task の失敗として symlink を含む worktree を取り置き、checkout を消す(ADR 0367 決定1・2 / ADR 0509 決定3)", async (failure) => {
   const { db, task, ws, place } = await pickedUpSession();
   try {
     breakCheckoutStaging(place.path, failure);
 
     releaseWorkspace(db, place, task, NOW);
 
-    expect(worktreeSetAsides(db, task.id)).toEqual([expect.objectContaining({ excluded: [".claude"] })]);
+    expect(latestEventOfTask(db, task.id, "task_checkout_held")).toBeUndefined();
+    const kept = worktreeSetAsides(db, task.id);
+    expect(kept).toEqual([expect.objectContaining({ excluded: [] })]);
+    const ref = keptWorktreeRef(task.id, kept[0]!.pickup);
+    expect(git(ws.path, "ls-tree", ref, "--", ".claude")).toMatch(/^120000 blob /);
+    expect(git(ws.path, "show", `${ref}:.claude`)).toBe(failure.symlink);
     expect(failureQuestionOf(db, task.id)!.purpose).toContain(failure.reason);
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
     expect(existsSync(place.path)).toBe(false);
@@ -466,9 +471,35 @@ it.each(STAGING_FAILURES)("完了した Interview root の解放で $shape が�
     releaseAfterCompletion(db, place, completed);
 
     expect(writeObservations(db, root)).toEqual([]);
-    expect(worktreeSetAsides(db, root.id)).toEqual([expect.objectContaining({ excluded: [".claude"] })]);
+    expect(latestEventOfTask(db, root.id, "task_checkout_held")).toBeUndefined();
+    const kept = worktreeSetAsides(db, root.id);
+    expect(kept).toEqual([expect.objectContaining({ excluded: [] })]);
+    const ref = keptWorktreeRef(root.id, kept[0]!.pickup);
+    expect(git(room.path, "ls-tree", ref, "--", ".claude")).toMatch(/^120000 blob /);
+    expect(git(room.path, "show", `${ref}:.claude`)).toBe(failure.symlink);
     expect(workspaceNeedsHuman(db, room.name)).toBe(false);
     expect(existsSync(place.path)).toBe(false);
+  } finally {
+    db.close();
+  }
+});
+
+it("holds an unreadable checkout when a symlink would replace the recorded parent's hidden settings", async () => {
+  const { db, task, ws, place } = await pickedUpSession("work", (named) => {
+    mkdirSync(join(named.path, ".claude"));
+    commitWork(named.path, ".claude/settings.json", '{"permissions":{}}\n');
+  });
+  try {
+    rmSync(join(place.path, ".claude"), { recursive: true });
+    symlinkSync(".claude", join(place.path, ".claude"));
+    rmSync(join(place.path, ".git"), { recursive: true });
+
+    releaseWorkspace(db, place, task, NOW);
+
+    expect(worktreeSetAsides(db, task.id)).toEqual([]);
+    expect(latestEventOfTask(db, task.id, "task_checkout_held")?.payload).toMatchObject({ stage: "worktree", cause: "untreeable" });
+    expect(readFileSync(join(ws.path, ".claude", "settings.json"), "utf8")).toBe('{"permissions":{}}\n');
+    expect(existsSync(place.path)).toBe(true);
   } finally {
     db.close();
   }

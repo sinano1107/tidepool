@@ -117,8 +117,8 @@ import {
   outOfSpace,
   ownWorktreeStatus,
   readCheckoutRemote,
-  recordedGitlinks,
   resolvedCommit,
+  restoreRecordedWorktreeEntries,
   type SparsePolicy,
   shortRef,
   stagedGitlinkChanges,
@@ -636,8 +636,8 @@ const inRealSpelling = (place: WorkspaceConfig): WorkspaceConfig => ({ ...place,
  *  使い捨ての repo、出題の写しの検証後の写しと、ref が tip より先にある解放の WIP の検証後の写し(どちらも stage の後、ADR 0412 決定2)。symlink を解くのは、alternates と確かめが張る loose の dir への
  *  symlink を登録の綴りの link に依らせないため —— sandbox の読みの path と綴りを揃える理由(ADR 0356 決定2)は ADR 0411 決定1 で無くなった。
  *  引けなければ素の失敗で、呼び手が名前の場所の側として扱う。 */
-function namedObjects(named: WorkspaceConfig): string {
-  return realpathSync(git(named.path, "rev-parse", "--path-format=absolute", "--git-path", "objects"));
+function namedObjects(named: WorkspaceConfig, readGit = git): string {
+  return realpathSync(readGit(named.path, "rev-parse", "--path-format=absolute", "--git-path", "objects"));
 }
 
 /** ADR 0411 決定1: sandbox は名前の場所の objects を開かない —— task の checkout は閉包を全部持つ。 */
@@ -1607,8 +1607,8 @@ const borrowObjects = (repo: string, borrowed: string[]) => writeFileSync(join(r
 
 /** ADR 0412 決定2 / ADR 0423 決定4: stage と commit の後、親を辿る fetch のために検証済みの写し `verified` に
  *  名前の場所の objects を借りさせる。objects を引けなければ素の失敗(名前の場所の側)、alternates を書けなければ host の失敗。 */
-function borrowNamedAfterStage(verified: string, named: WorkspaceConfig): void {
-  const objects = namedObjects(named);
+function borrowNamedAfterStage(verified: string, named: WorkspaceConfig, readGit = git): void {
+  const objects = namedObjects(named, readGit);
   stagingHostStep(() => borrowObjects(verified, [objects]));
 }
 
@@ -2017,8 +2017,8 @@ function fetchFromBoardCopy(namedPlace: WorkspaceConfig, repo: string, ref: stri
 }
 
 /** ADR 0423 決定3: 親に書く正確な object の型を名前の場所で確かめる。ls-tree や ^{tree} はタグを剥がして読む。 */
-function assertRecordedParentCommit(named: WorkspaceConfig, parent: string): void {
-  if (git(named.path, "--no-replace-objects", "cat-file", "-t", parent) !== "commit") {
+function assertRecordedParentCommit(named: WorkspaceConfig, parent: string, readGit = git): void {
+  if (readGit(named.path, "--no-replace-objects", "cat-file", "-t", parent) !== "commit") {
     throw new NamedPlaceSideError(`workspace ${named.name}: recorded parent ${parent} is not a commit`);
   }
 }
@@ -2218,11 +2218,23 @@ function completeGitPath(read: UntrustedRead, rel: string): string | undefined {
 const hasLinkedWorktreeBacklink = (place: TaskCheckoutPlace, read: UntrustedRead, path: string, name: string, readPath?: ReadGitPath) =>
   gitfileTarget(place, read, path, readPath) === linkedWorktreeGitDir(place, name);
 
+const lexicalGitfileTarget = (checkout: string, path: string, content: string | undefined) =>
+  content?.startsWith("gitdir: ") ? resolve(checkout, path, utf8(content.slice("gitdir: ".length))) : undefined;
+
 /** checkout の中の dir `path` の `.git` が gitfile なら、その指し先の実体 —— 盤面の git は使わず有界に読む。 */
 function gitfileTarget(place: TaskCheckoutPlace, read: UntrustedRead, path: string, readPath = firstGitPath): string | undefined {
   if (!lstatSync(join(place.path, path, ".git"), { throwIfNoEntry: false })?.isFile()) return undefined;
-  const line = readPath(read, `${path}/.git`);
-  return line?.startsWith("gitdir: ") ? realOrSelf(resolve(place.path, path, utf8(line.slice("gitdir: ".length)))) : undefined;
+  const target = lexicalGitfileTarget(place.path, path, readPath(read, `${path}/.git`));
+  return target === undefined ? undefined : realOrSelf(target);
+}
+
+/** ADR 0509 決定2: 読めない worker の git の代わりに gitfile の文面だけを使う。 */
+function fallbackLinkedWorktree(read: UntrustedRead, path: string): string | undefined {
+  const gitfile = `${path}/.git`;
+  const stat = checkoutPathStat(read.checkout, gitfile);
+  if (stat === "obstructed" || !stat?.isFile() || stat.size > WORKER_FILE_CHUNK) return undefined;
+  const target = lexicalGitfileTarget(read.checkout, path, completeGitPath(read, gitfile));
+  return target !== undefined && dirname(target) === resolve(read.checkout, ".git", "worktrees") ? basename(target) : undefined;
 }
 
 /** 作業台を開く(ADR 0371 決定7・9 / ADR 0382 決定5): 鍵の作業台に人間の作業が残っていなければ(作りかけを含む)消して
@@ -4159,12 +4171,17 @@ function describeChanges(changes: WorktreeChange[], separator: string): string {
  *  盤面が節を落としたままの file(ADR 0493 決定4)。
  *  出題の写し・非完了の退避・完了の門・完了後の観測・read-only の残り物の観測は同じこの集合を外す —— 綴りが割れれば門が名指すものを退避が運ばない。
  *  入れ子の repo は view 自身が外す(ADR 0365 決定3)。 */
-function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip: string, verifiedTipRepo: string): string[] {
+function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip: string, verifiedTipRepo: string, fallback?: { repo: string; deadline: number; readRecorded: typeof git }): string[] {
+  const readGit = fallback?.readRecorded ?? workerRepoGit;
   // ADR 0360 決定1・2: Claude の spawn だけが settings を隠す。今回の pickup で Codex が走ったなら通常どおり変更を読む。
   const codexPickup = pickupSpawn(db, taskId)?.payload.harness === "codex";
-  const hide = codexPickup ? [] : recordedSettingsDisposition(verifiedTipRepo, tip, workerRepoGit).hide;
-  const remnants = taskCheckoutRemnants(place.path, (path) => workerRepoGit(verifiedTipRepo, "ls-tree", "--name-only", tip, "--", path) !== "");
-  return [...hide, ...remnants, ...standingWithheldPaths(db, place, taskId, verifiedTipRepo)];
+  const hide = codexPickup ? [] : recordedSettingsDisposition(verifiedTipRepo, tip, readGit).hide;
+  const revisionOptions = fallback ? ["--no-replace-objects"] : [];
+  // ADR 0509 決定3: 2段目は symlink を取る。stub を探すために、その symlink を辿らない。
+  const remnants = taskCheckoutRemnants(place.path, (path) => readGit(verifiedTipRepo, ...revisionOptions, "ls-tree", "--name-only", tip, "--", path) !== "", fallback && checkoutPathStat);
+  // ADR 0493 決定4: 盤面が書いたままの file は運ばず、worker が編集した file は外さない。
+  const withheld = withheldWrites(db, taskId, place.path).filter((file) => holdsWithheldFile(place.path, file, fallback?.repo ?? verifiedTipRepo, fallback?.deadline));
+  return [...hide, ...remnants, ...withheld.map(({ path }) => path)];
 }
 
 /** Keep the recorded settings entries `hide` (ADR 0360 決定1) in Git but out of the worker's physical checkout by
@@ -4363,12 +4380,6 @@ export function withheldSettingsDisposition(db: Db, taskId: string, checkout: st
   return { paths: record?.written.map(({ path }) => path) ?? [], reapplied: record?.reapplied === true };
 }
 
-/** ADR 0493 決定4: 作業ツリーがまだ盤面の書いた版のままの path —— 盤面の書き換えは運ばず数えない。worker がその path に書いた(版が違う、
- *  regular file でない)なら外さず、worker の変更として退避・取り置き・門・spawn の線に今どおり現れる。 */
-function standingWithheldPaths(db: Db, place: TaskCheckoutPlace, taskId: string, verifiedTipRepo: string): string[] {
-  return withheldWrites(db, taskId, place.path).filter((file) => holdsWithheldFile(place.path, file, verifiedTipRepo)).map(({ path }) => path);
-}
-
 /** A non-directory ancestor is an obstruction, never permission to follow a symlink. */
 function checkoutPathStat(checkout: string, path: string): Stats | "obstructed" | undefined {
   const parts = path.split("/");
@@ -4387,11 +4398,11 @@ function checkoutPathStat(checkout: string, path: string): Stats | "obstructed" 
   }
 }
 
-function holdsWithheldFile(checkout: string, { path, blob, mode }: { path: string; blob: string; mode?: string }, objectsFrom: string): boolean {
+function holdsWithheldFile(checkout: string, { path, blob, mode }: { path: string; blob: string; mode?: string }, objectsFrom: string, deadline?: number): boolean {
   const stat = checkoutPathStat(checkout, path);
   if (stat === "obstructed") return false;
   const diskMode = stat && ((stat.mode & 0o100) !== 0 ? "100755" : "100644");
-  return stat?.isFile() === true && (mode === undefined || mode === diskMode) && worktreeHoldsBlob(checkout, path, blob, objectsFrom);
+  return stat?.isFile() === true && (mode === undefined || mode === diskMode) && worktreeHoldsBlob(checkout, path, blob, objectsFrom, deadline);
 }
 
 /** ADR 0493 決定4: untracked rewrites use the checkout-local exclude, leaving the actual index untouched. */
@@ -5498,18 +5509,18 @@ export function boardRefWriter(db: Db, workspace: WorkspaceConfig, cause: RefWri
  *  完了の門(ADR 0084)の dirty 判定は同じ集合を見なければならない —— 2箇所に綴りが
  *  分かれれば、片方だけが残骸を数えて無実の拒否や取りこぼしが生まれる。
  *  tracked は盤面が読む tip の tree で決める(ADR 0356 決定3 / ADR 0367 決定1)。 */
-function taskCheckoutRemnants(checkout: string, isTracked: (path: string) => boolean): string[] {
+function taskCheckoutRemnants(checkout: string, isTracked: (path: string) => boolean, statPath?: typeof checkoutPathStat): string[] {
   return SANDBOX_STUB_PATHS.filter((path) => {
-    let stat: Stats | undefined;
+    let stat: ReturnType<typeof checkoutPathStat>;
     try {
-      stat = lstatSync(join(checkout, path), { throwIfNoEntry: false });
+      stat = statPath ? statPath(checkout, path) : lstatSync(join(checkout, path), { throwIfNoEntry: false });
     } catch (err) {
       // 祖先がディレクトリでない path(worker が `.claude` をファイルにした形)に 0 byte の stub は置けない(ADR 0069 の既知パス)
       if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return false;
       // ADR 0367 決定1: 既知の残骸を探すために worker の worktree を読む手も stage と同じ帰責。
       throw asUntrustedFailure({ checkout, noun: TASK_CHECKOUT }, err);
     }
-    return stat?.isFile() && stat.size === 0 && !isTracked(path);
+    return stat !== "obstructed" && stat?.isFile() && stat.size === 0 && !isTracked(path);
   });
 }
 
@@ -6089,6 +6100,8 @@ function keepBeyondBranch(
   const refused = because?.refused ?? orphan;
   const items = because?.onBranch ? [] : beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip })
     .filter((item) => !orphan || (item.kind !== "head" && !(item.kind === "ref" && item.ref === `refs/heads/${branch}`)));
+  const linkedNames = new Set(items.flatMap((item) => item.kind === "linked_worktree" ? [item.name] : []));
+  const recoveredLinks = secondStage.linkedNames.filter((name) => !linkedNames.has(name)).map((name) => ({ kind: "linked_worktree" as const, name }));
   if (existing.length === 0 && refs.length > 0) writeKeptRefs(db, namedPlace, refs.map(({ ref, sha }) => [ref, sha] as const), task.id, now);
   const allRefs = [...refs, ...secondStage.refs];
   // ADR 0494 決定1・3: 指し先の読めない linked worktree の dir の中身は、入れ子の worktree の項目が持つ —— 読まなかったとは言わない
@@ -6119,7 +6132,7 @@ function keepBeyondBranch(
       taskId: task.id,
       actorId: BOARD_ACTOR_ID,
       origin: "board",
-      payload: { kind: "task_checkout_beyond_branch_kept", path: checkout, pickup, items, ...(refused && { refused }), ...(nestedRepos.length > 0 && { nested_repos: nestedRepos }), ...(secondStage.worktreeExcluded.length > 0 && { excluded: secondStage.worktreeExcluded }), refs: allRefs, outside_worktrees: outside },
+      payload: { kind: "task_checkout_beyond_branch_kept", path: checkout, pickup, items: [...items, ...recoveredLinks], ...(refused && { refused }), ...(nestedRepos.length > 0 && { nested_repos: nestedRepos }), ...(secondStage.worktreeExcluded.length > 0 && { excluded: secondStage.worktreeExcluded }), refs: allRefs, outside_worktrees: outside },
       at: now,
     });
     raiseKeptWorkQuestion(
@@ -6129,6 +6142,7 @@ function keepBeyondBranch(
       title,
       reason + beyondAlso + nestedAlso +
         (allRefs.length === 0 ? "" : `\n\nThat work is not on ${branch}: the board kept it in workspace ${namedPlace.name}, never pushed and never deleted:\n${allRefs.map(keptRefLine).join("\n")}`) +
+        (secondStage.refs.some(({ holds }) => holds === RECORDED_PARENT_WORKTREE_HOLDS) ? `\n\n${KEPT_WORKTREE_IGNORE_RULE}` : "") +
         // 一覧は全部の ref —— 除いた path が無いのは2段目の worktree の項目だと名指す
         excludedFrom(keptWorktreeRef(task.id, pickup), secondStage.worktreeExcluded) +
         // ADR 0485 決定3: 指し先は checkout の在り処 —— 名前だけを言う
@@ -6168,23 +6182,38 @@ const pickupKeptRefs = (named: WorkspaceConfig, taskId: string, pickup: number):
 /** ADR 0506 決定3・5: 自分の段が書いていない ref を、名前と盤面が書いた commit の本文から言えることだけで名指す —— 番号付きの ref は worker の commit
  *  を含みうるので本文を読まず、名札を持たない。`placeKnown` でなければ(linked worktree がある、または有無が分からない)どの worktree の中身かは
  *  分からない(`worktree_paths: null`)。`worktreeExcluded` は2段目の worktree の項目が除いた path。 */
-function namedByTheOtherStage(named: WorkspaceConfig, listed: ListedKeptRef[], placeKnown: boolean): { refs: KeptRef[]; worktreeExcluded: string[] } {
+function namedByTheOtherStage(named: WorkspaceConfig, listed: ListedKeptRef[], placeKnown: boolean): { refs: KeptRef[]; worktreeExcluded: string[]; linkedNames: string[] } {
   const worktreeExcluded: string[] = [];
+  const linkedNames = new Set<string>();
   const refs = listed.map(({ ref, sha, kind }): KeptRef => {
-    const unplaced = placeKnown ? {} : { worktree_paths: null };
-    if (kind === "numbered") return { ref, sha, ...unplaced };
-    const body = keptCommitBody(named, sha);
-    if (kind === "worktree") worktreeExcluded.push(...body);
-    return { ref, sha, holds: kind === "worktree" ? WORKTREE_HOLDS : nestedWorktreeHolds(body), ...unplaced };
+    if (kind === "numbered") return { ref, sha };
+    if (kind === "worktree") {
+      const { holds, excluded } = keptWorktreeRecord(named, sha);
+      worktreeExcluded.push(...excluded);
+      return { ref, sha, holds };
+    }
+    const { repos, linked } = keptNestedWorktreeBody(named, sha);
+    for (const { name } of linked) linkedNames.add(name);
+    return { ref, sha, holds: nestedWorktreeHolds(repos, linked) };
   });
-  return { refs, worktreeExcluded };
+  return { refs: placeKnown && linkedNames.size === 0 ? refs : refs.map((ref) => ({ ...ref, worktree_paths: null })), worktreeExcluded, linkedNames: [...linkedNames] };
 }
 
-/** ADR 0485 決定1: worktree だけの取り置きの項目の文 —— question と #4502 の注入が言う。 */
-const WORKTREE_HOLDS = "the last state of the task checkout's worktree, regular files only, with no history";
+/** ADR 0509 決定1・4: ref の commit と event の名札は、記録の親を使う ignore 規則を説明できる版を示す。 */
+export const RECORDED_PARENT_WORKTREE_HOLDS = "the last state of the task checkout's worktree, with no history";
+export const KEPT_WORKTREE_IGNORE_RULE = "The kept worktree applies its ignore rules only to files that the recorded parent does not track.";
+const LEGACY_WORKTREE_HOLDS = "the last state of the task checkout's worktree, regular files only, with no history";
+
+/** ADR 0506 決定3: 止まった解放が書いた除外 path と、盤面の commit の subject から言える版だけを読む。 */
+function keptWorktreeRecord(named: WorkspaceConfig, sha: string): { holds: string; excluded: string[] } {
+  const message = gitWithoutHistoryOverrides(named.path, "show", "-s", "--format=%s%n%b", sha);
+  const newline = message.indexOf("\n");
+  const holds = message.slice(0, newline).startsWith(`${RECORDED_PARENT_WORKTREE_HOLDS} — task `) ? RECORDED_PARENT_WORKTREE_HOLDS : LEGACY_WORKTREE_HOLDS;
+  return { holds, excluded: JSON.parse(message.slice(newline + 1)) as string[] };
+}
 
 /** ADR 0485 決定1 / ADR 0494 の射程の境界: worktree だけの取り置きが除いた path(`excluded`)の種類 —— question と #4502 の注入が言う。 */
-export const EXCLUDED_FROM_WORKTREE = "a populated submodule, or not a regular file";
+export const EXCLUDED_FROM_WORKTREE = "a populated submodule or a file of a type the board could not keep";
 
 /** worktree だけの取り置きが厳しい検査に落ちた(ADR 0485 決定2 の `strict_check`)。 */
 class WorktreeStrictCheckError extends CheckoutUnreadableError {}
@@ -6192,7 +6221,7 @@ class WorktreeStrictCheckError extends CheckoutUnreadableError {}
 /** 取り置きの鍵の pickup(ADR 0481 決定4): 最後の checkout を開いた session の pickup の event id。pickup を通らずに開いた checkout には無い。 */
 const releasePickup = (db: Db, taskId: string): number | undefined => latestEventOfTask(db, taskId, "task_picked_up", latestEventOfTask(db, taskId, "task_checkout_opened")?.id)?.id;
 
-/** ADR 0485 決定1・2: 読めない worker の repo の解放 —— 記録に無い作業を worktree の regular file だけで取り置き、名前の場所の側以外の原因で
+/** ADR 0485 決定1・2 / ADR 0509 決定3: 読めない worker の repo の解放 —— worktree の file を取り置き、名前の場所の側以外の原因で
  *  落ちれば checkout を持つ。どちらも取り置きの question を立て、未決着なら worker の repo の故障の failure question も立てる(今どおり ——
  *  retry は取り置きの question に答えるまで再開しない)。`task_checkout_release_failed` は書かない。やり直しの鍵は #4501 の規則: 取り置きか
  *  持つ event のある pickup は何もしない、ref があって event が無ければ event と question だけを足す。名前の場所の側の失敗は投げる(解放を負う)。 */
@@ -6220,7 +6249,8 @@ function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip
 }
 
 /** worktree だけの取り置き: 書いた ref の値と、除いた path。`nested` は入れ子の worktree の項目(ADR 0494 決定3)—— 取った入れ子の repo。 */
-type KeptWorktree = { ref: string; sha: string; excluded: string[]; nested?: { ref: string; sha: string; repos: string[] } };
+type KeptNestedContents = { repos: string[]; linked: { path: string; name: string }[] };
+type KeptWorktree = { ref: string; sha: string; holds: string; excluded: string[]; nested?: KeptNestedContents & { ref: string; sha: string } };
 /** worktree だけの取り置きが落ちた原因と、その文。 */
 type WorktreeNotKept = { cause: HeldCause; detail: string };
 type HeldCount = ReturnType<typeof countHeldCheckout>;
@@ -6230,7 +6260,7 @@ type WorktreeOutcome = ({ kept: KeptWorktree } | { notKept: WorktreeNotKept; cou
 /** 取り置きを撃ち、落ちれば持つ checkout を数え、1段目が書いた ref を読む —— 数える walk は上限まで fs を読むので、呼び手の transaction の外で。 */
 function keepOrCountWorktree(db: Db, place: TaskCheckoutPlace, task: Task, pickup: number, parent: string, now: Date): WorktreeOutcome {
   const result = keepWorktree(db, place, task, pickup, parent, now);
-  // ADR 0506 決定5: この段は .git を読めず linked worktree の有無を知らない(ignore された dir の中の linked worktree は入れ子の項目にも出ない)
+  // ADR 0506 決定5: gitfile の文面では、別の段が書いた ref がどの worktree の中身かは分からない。
   const firstStageRefs = namedByTheOtherStage(place.namedPlace, pickupKeptRefs(place.namedPlace, task.id, pickup).filter(({ kind }) => keptRefStage(kind) === "first"), false).refs;
   return "cause" in result ? { notKept: result, counted: countHeldCheckout(place.path), firstStageRefs } : { kept: result, firstStageRefs };
 }
@@ -6249,7 +6279,8 @@ function recordWorktreeOutcome(
   if ("kept" in outcome) {
     const { excluded, nested } = outcome.kept;
     const refs = [...worktreeRefs(outcome.kept), ...outcome.firstStageRefs];
-    const payload = { kind: "task_checkout_beyond_branch_kept" as const, path: place.path, pickup, items: [], excluded, ...(nested && { nested_repos: nested.repos }), refs, outside_worktrees: [] };
+    const items = nested?.linked.map(({ name }) => ({ kind: "linked_worktree" as const, name })) ?? [];
+    const payload = { kind: "task_checkout_beyond_branch_kept" as const, path: place.path, pickup, items, excluded, ...(nested?.repos.length && { nested_repos: nested.repos }), refs, outside_worktrees: [] };
     appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: now });
     write(`the last state of the worktree of task ${task.id}, kept off its task branch`, keptWorktreeContext(task, place.namedPlace, reason, outcome.kept) + earlierKept(place.namedPlace, outcome.firstStageRefs));
     return;
@@ -6258,7 +6289,7 @@ function recordWorktreeOutcome(
   write(`the task checkout of task ${task.id}, held by the board`, heldContext(task, place.namedPlace, reason, outcome.notKept, outcome.firstStageRefs));
 }
 
-/** ADR 0485 決定1: worktree の regular file を、名前の場所の `task/<id>` の tip(`parent`、無ければ fork 元)を親にした履歴の無い1つの commit に
+/** ADR 0485 決定1: worktree の file を、名前の場所の `task/<id>` の tip(`parent`、無ければ fork 元)を親にした履歴の無い1つの commit に
  *  して `keptWorktreeRef` に取り置き、ADR 0494 決定3: 入れ子の repo の worktree は親の無い別の commit にして `keptWorktreeNestedRef` に取り置く ——
  *  worker の `.git` は使わない。項目を全部確かめてから2つの ref を1度に書く。名前の場所の側以外の原因で落ちれば原因を返し、ref は書かない。ref が
  *  既にあれば(書いた後に止まった解放)読み直さず、除いた path と取った入れ子の repo は各自の commit の本文から読む。 */
@@ -6269,11 +6300,11 @@ function keepWorktree(db: Db, place: TaskCheckoutPlace, task: Task, pickup: numb
   const existing = readRefSnapshotValue(namedPlace, ref);
   if (existing) {
     const nested = readRefSnapshotValue(namedPlace, nestedRef);
-    return { ref, sha: existing, excluded: keptCommitBody(namedPlace, existing), ...(nested && { nested: { ref: nestedRef, sha: nested, repos: keptCommitBody(namedPlace, nested) } }) };
+    return { ref, sha: existing, ...keptWorktreeRecord(namedPlace, existing), ...(nested && { nested: { ref: nestedRef, sha: nested, ...keptNestedWorktreeBody(namedPlace, nested) } }) };
   }
   let staged: ReturnType<typeof stageWorktree>;
   try {
-    staged = stageWorktree(place, task, parent || taskForkSource(db, namedPlace, task, () => now));
+    staged = stageWorktree(db, place, task, parent || taskForkSource(db, namedPlace, task, () => now));
   } catch (err) {
     const cause: HeldCause | undefined = err instanceof WorkerTreeGitTimeoutError ? "time_limit"
       : err instanceof CheckoutHostError ? "host"
@@ -6285,28 +6316,35 @@ function keepWorktree(db: Db, place: TaskCheckoutPlace, task: Task, pickup: numb
   }
   const nested = staged.nested && { ref: nestedRef, ...staged.nested };
   writeKeptRefs(db, namedPlace, [[ref, staged.sha], ...(nested ? [[nestedRef, nested.sha] as const] : [])], task.id, now);
-  return { ref, sha: staged.sha, excluded: staged.excluded, ...(nested && { nested }) };
+  return { ref, sha: staged.sha, holds: RECORDED_PARENT_WORKTREE_HOLDS, excluded: staged.excluded, ...(nested && { nested }) };
 }
 
 /** 盤面所有の空の repo の上で worktree を stage し(`boardWriteWorktree`)、stage の後で名前の場所の objects を借りて `parent` を親に commit を書き、
  *  名前の場所へ入れる前に厳しい検査(ADR 0481 決定4)に掛けてから運ぶ。ADR 0494 決定3: 入れ子の repo の worktree も1段目と同じ取り方
- *  (`boardWriteNestedTrees`)で親の無い commit にし、同じ検査に掛けて運ぶ。stage・commit・検査は全部1つの上限の中(ADR 0357 / ADR 0494 決定4)——
+ *  (`boardWriteNestedTrees`)で親の無い commit にし、同じ検査に掛けて運ぶ。stage・commit・検査は全部1つの上限の中(ADR 0357 決定1 / ADR 0494 決定4)——
  *  名前の場所へ運ぶ fetch と確かめは各自の上限で走る。 */
-function stageWorktree(place: TaskCheckoutPlace, task: Task, parent: string): { sha: string; excluded: string[]; nested?: { sha: string; repos: string[] } } {
+function stageWorktree(db: Db, place: TaskCheckoutPlace, task: Task, parent: string): { sha: string; excluded: string[]; nested?: KeptNestedContents & { sha: string } } {
   const { namedPlace } = place;
   const checkout = untrustedTaskCheckout(place);
   const read = untrustedRead(checkout);
-  // 名前の場所の側の故障を worker の repo のせいにしない —— ここで落ちれば素の失敗(呼び手の quarantine)
-  const format = git(namedPlace.path, "rev-parse", "--show-object-format");
-  assertRecordedParentCommit(namedPlace, parent);
-  // ADR 0494 の射程の境界: 記録の tree の gitlink に当たる dir は populated な submodule —— 入れ子の worktree に取らず除く
-  const gitlinks = recordedGitlinks(namedPlace.path, parent);
+  // ADR 0423 決定1〜3 / ADR 0494 決定4: 同じ上限を使っても、記録だけを読む手は名前の場所の帰責。
+  const readRecorded: typeof git = (cwd, ...args) => {
+    try {
+      return workerRepoGitUntil(read.deadline, cwd, args);
+    } catch (cause) {
+      if (!(cause instanceof WorkerTreeGitTimeoutError)) throw cause;
+      throw new NamedPlaceSideError(`workspace ${namedPlace.name}: ${cause.about("the recorded parent")}`, { cause });
+    }
+  };
+  const format = readRecorded(namedPlace.path, "rev-parse", "--show-object-format");
+  assertRecordedParentCommit(namedPlace, parent, readRecorded);
+  const entries = readRecorded(namedPlace.path, "--no-replace-objects", "ls-tree", "-r", "-z", parent).split("\0").filter(Boolean);
   const dir = hostStep(TASK_CHECKOUT, () => mkdtempSync(join(tmpdir(), "tidepool-worktree-aside-")));
   try {
     const empty = join(dir, "empty");
     hostStep(TASK_CHECKOUT, () => initBoardCopy(empty, format));
-    // 本文は除いた path か取った入れ子の repo —— ref を書いた後に止まった解放のやり直しが読む。検査するのは commit と tree の閉包だけ(全部 `repo`
-    // が書いた)—— 親の履歴は名前の場所のもので、その損傷は運ぶ段の入れ直しが受ける(ADR 0388)
+    const boardOnlyPaths = boardViewExcludes(db, place, task.id, parent, namedPlace.path, { repo: empty, deadline: read.deadline, readRecorded });
+    // ADR 0506 決定3: 止まった解放のやり直しは本文を読む。ADR 0388 決定1・2: 検査は commit と tree の閉包だけで、親の履歴の損傷は入れ直しが受ける。
     const keep = (repo: string, tree: string, parentOf: string | undefined, message: string, description: string) => {
       const sha = commitStagedTree(repo, tree, parentOf, message, read.deadline);
       try {
@@ -6318,14 +6356,29 @@ function stageWorktree(place: TaskCheckoutPlace, task: Task, parent: string): { 
       carryIntoNamed(namedPlace, subjectOf(checkout), { source: repo, ref: "HEAD", own: repo, tip: sha, staged: true, description });
       return sha;
     };
-    return boardWriteWorktree(place.path, empty, read.deadline, gitlinks, (tree, repo, { excluded, nested: nestedPaths }) => {
+    const linkedNames = new Map<string, string | undefined>();
+    const isLinkedWorktree = (path: string) => {
+      if (!linkedNames.has(path)) linkedNames.set(path, fallbackLinkedWorktree(read, path));
+      return linkedNames.get(path) !== undefined;
+    };
+    return boardWriteWorktree(place.path, empty, read.deadline, entries, (tree, repo, { excluded, nested: nestedPaths }) => {
       // ADR 0412 決定2: 名前の場所を借りた repo の上では stage できない —— 入れ子の stage が先
-      const nested = nestedPaths.length === 0 ? undefined : boardWriteNestedTrees(place.path, [{ path: "", head: undefined }], nestedPaths, empty, read.deadline, (nestedTree, nestedRepo, repos) =>
-        ({ sha: keep(nestedRepo, nestedTree, undefined, nestedWorktreeMessage(repos), "the kept nested worktrees"), repos }));
-      borrowNamedAfterStage(empty, namedPlace);
-      const sha = keep(repo, tree, parent, `${WORKTREE_HOLDS} — task ${task.id}\n\n${JSON.stringify(excluded)}`, "the kept worktree");
+      const nested = nestedPaths.length === 0 ? undefined : boardWriteNestedTrees(place.path, [{ path: "", head: undefined }], nestedPaths, empty, read.deadline, (nestedTree, nestedRepo, paths) => {
+        const linked = paths.flatMap((path) => {
+          const name = linkedNames.get(path);
+          return name === undefined ? [] : [{ path, name }];
+        });
+        const repos = paths.filter((path) => linkedNames.get(path) === undefined);
+        const message = `${nestedWorktreeHolds(repos, linked)}\n\n${JSON.stringify({ repos, linked })}`;
+        return { sha: keep(nestedRepo, nestedTree, undefined, message, "the kept nested worktrees"), repos, linked };
+      }, { recordedEntries: entries, isLinkedWorktree, reportedExclusions: excluded, boardOnlyPaths });
+      excluded.sort();
+      assertBeforeDeadline(read);
+      borrowNamedAfterStage(empty, namedPlace, readRecorded);
+      const restoredTree = restoreRecordedWorktreeEntries(repo, entries, boardOnlyPaths, read.deadline);
+      const sha = keep(repo, restoredTree ?? tree, parent, `${RECORDED_PARENT_WORKTREE_HOLDS} — task ${task.id}\n\n${JSON.stringify(excluded)}`, "the kept worktree");
       return { sha, excluded, ...(nested && { nested }) };
-    });
+    }, { boardOnlyPaths, isLinkedWorktree });
   } finally {
     removeTree(dir);
   }
@@ -6348,13 +6401,21 @@ const notKeptSentence = ({ cause, detail }: WorktreeNotKept): string => {
 /** ADR 0485 決定1: worktree だけの取り置きの question の本文 —— 履歴の無い最後の状態で、除いた path は入っていないと言う。ADR 0494 決定3: 入れ子の
  *  worktree の項目は別の行で、path と履歴の無い最後の状態を名指す。 */
 const keptWorktreeContext = (task: Task, named: WorkspaceConfig, reason: string, kept: KeptWorktree) =>
-  `${reason}\n\nSo the board kept the regular files of its worktree instead, without carrying them onto its task branch ${taskBranch(task.id)}: ` +
+  `${reason}\n\nSo the board kept its worktree instead, without carrying it onto its task branch ${taskBranch(task.id)}: ` +
   `the last state of the worktree, with no history. The board kept it in workspace ${named.name}, never pushed and never deleted:\n${worktreeRefs(kept).map(keptRefLine).join("\n")}` +
-  excludedFrom("it", kept.excluded);
+  (kept.holds === RECORDED_PARENT_WORKTREE_HOLDS ? `\n\n${KEPT_WORKTREE_IGNORE_RULE}` : "") + excludedFrom("it", kept.excluded);
 
 /** worktree だけの取り置きが書いた ref と名札 —— 項目の後ろに入れ子の worktree の項目(ADR 0494 決定3)。 */
-const worktreeRefs = ({ ref, sha, nested }: KeptWorktree): WrittenKeptRef[] =>
-  [{ ref, sha, holds: WORKTREE_HOLDS }, ...(nested ? [{ ref: nested.ref, sha: nested.sha, holds: nestedWorktreeHolds(nested.repos) }] : [])];
+function worktreeRefs({ ref, sha, holds, nested }: KeptWorktree): WrittenKeptRef[] {
+  const hasLinked = !!nested?.linked.length;
+  const refs: WrittenKeptRef[] = [{ ref, sha, holds, ...(hasLinked && { worktree_paths: [""] }) }];
+  if (nested) {
+    const { repos, linked } = nested;
+    const worktree_paths = [...new Set([...nestedWorktreePaths(repos, linked), ...linked.map(({ path }) => path)])].sort();
+    refs.push({ ref: nested.ref, sha: nested.sha, holds: nestedWorktreeHolds(repos, linked), ...(hasLinked && { worktree_paths }) });
+  }
+  return refs;
+}
 
 /** ADR 0506 決定1: 2段目の question が名指す、同じ pickup の下に1段目が書いた ref —— 無ければ空。 */
 const earlierKept = (named: WorkspaceConfig, refs: KeptRef[]): string =>
@@ -6485,8 +6546,12 @@ type KeepCause = { onBranch: boolean; refused?: RefusedWork; checkHistory?: bool
 const NESTED_REPOSITORIES_FACT = "the task checkout holds git repositories of its own, whose history the record cannot hold";
 
 /** ADR 0494 決定3: 入れ子の worktree の項目の文 —— checkout からの相対の path と、履歴の無い最後の状態であること。 */
-const nestedWorktreeHolds = (paths: string[]): string =>
-  `the last state of the nested ${paths.length === 1 ? "repository" : "repositories"} ${paths.map(displayWorktreePath).join(", ")}, with no history`;
+function nestedWorktreeHolds(repos: string[], linked: KeptNestedContents["linked"] = []): string {
+  const descriptions: string[] = [];
+  if (repos.length > 0) descriptions.push(`the nested ${repos.length === 1 ? "repository" : "repositories"} ${repos.map(displayWorktreePath).join(", ")}`);
+  if (linked.length > 0) descriptions.push(`the linked ${linked.length === 1 ? "worktree" : "worktrees"} ${linked.map(({ path }) => displayWorktreePath(path)).join(", ")}`);
+  return `the last state of ${descriptions.join(" and ")}, with no history`;
+}
 
 /** 入れ子の worktree の項目の `worktree_paths`(#4693): 取った入れ子の repo が属する worktree(`""` は本体)—— 項目の tree は checkout からの相対の
  *  path を持つ。新しく取るときも、ref を書いた後に止まった解放のやり直し(commit の本文の path から)も同じ値。 */
@@ -6497,7 +6562,13 @@ const nestedWorktreePaths = (repos: string[], inside: { path: string }[]): strin
 const nestedWorktreeMessage = (repos: string[]): string => `${nestedWorktreeHolds(repos)}\n\n${JSON.stringify(repos)}`;
 
 /** 盤面が書いた取り置きの commit の本文の path の一覧(除いた path か取った入れ子の repo)。 */
-const keptCommitBody = (named: WorkspaceConfig, sha: string): string[] => JSON.parse(gitWithoutHistoryOverrides(named.path, "show", "-s", "--format=%b", sha)) as string[];
+const keptCommitBody = <T = string[]>(named: WorkspaceConfig, sha: string): T => JSON.parse(gitWithoutHistoryOverrides(named.path, "show", "-s", "--format=%b", sha)) as T;
+
+/** ADR 0506 決定3 / ADR 0509 決定2: 止まった解放のやり直しで linked worktree も本文から復元する。 */
+function keptNestedWorktreeBody(named: WorkspaceConfig, sha: string): KeptNestedContents {
+  const body = keptCommitBody<string[] | KeptNestedContents>(named, sha);
+  return Array.isArray(body) ? { repos: body, linked: [] } : body;
+}
 
 /** ADR 0351 / ADR 0373: 取り置きの ref を盤面の ref の書き込みとして基準に載せ、全部を1つの transaction で新しく書く。 */
 function writeKeptRefs(db: Db, named: WorkspaceConfig, writes: (readonly [string, string])[], taskId: string, now: Date): void {

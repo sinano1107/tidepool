@@ -1250,13 +1250,13 @@ it("spawn は checkout に運んだ取り置きの ref と項目を注入し、�
   db.close();
 });
 
-it("spawn は worktree だけの取り置きを、履歴の無い最後の状態で除いた path が入っていないと注入し、入れ子の worktree の項目を path と履歴の無い最後の状態で名指す(ADR 0485 決定1 / ADR 0494 決定3)", async () => {
+it.each(["legacy", "recorded-parent", "different-tip"])("spawn explains ignore rules only for matching recorded-parent fallback work (%s)", async (record) => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-14T00:00:00.000Z");
   const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const ref = `refs/board/kept/${work.id}/5/worktree`;
   const nestedRef = `refs/board/kept/${work.id}/5/nested`;
-  const holds = "the last state of the task checkout's worktree, regular files only, with no history";
+  const holds = record === "legacy" ? "the last state of the task checkout's worktree, regular files only, with no history" : "the last state of the task checkout's worktree, with no history";
   const nestedHolds = "the last state of the nested repository vendor/lib, with no history";
   const append = (payload: Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" | "task_checkout_opened" }>) =>
     appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload });
@@ -1264,21 +1264,27 @@ it("spawn は worktree だけの取り置きを、履歴の無い最後の状態
     kind: "task_checkout_beyond_branch_kept",
     path: "/checkouts/first",
     pickup: 5,
-    items: [],
-    excluded: ["link", "mod"],
+    items: record === "legacy" ? [] : [{ kind: "linked_worktree", name: "wt" }],
+    excluded: ["pipe", "mod"],
     nested_repos: ["vendor/lib"],
     refs: [{ ref, sha: "a".repeat(40), holds }, { ref: nestedRef, sha: "b".repeat(40), holds: nestedHolds }],
     outside_worktrees: [],
   });
-  append({ kind: "task_checkout_opened", path: "/checkouts/second", board_refs: [{ ref, value: "a".repeat(40) }, { ref: nestedRef, value: "b".repeat(40) }] });
+  append({ kind: "task_checkout_opened", path: "/checkouts/second", board_refs: [{ ref, value: (record === "different-tip" ? "c" : "a").repeat(40) }, { ref: nestedRef, value: "b".repeat(40) }] });
 
   const text = boardProse(reviewInput(db, await boardDirs(), work, spawn(db, work, at))).find(({ part }) => part === "kept_work")!.text;
 
-  expect(text).toContain(`${ref} at ${"a".repeat(40)}: ${holds}`);
+  if (record !== "different-tip") expect(text).toContain(`${ref} at ${"a".repeat(40)}: ${holds}`);
+  const ignoreRule = "The kept worktree applies its ignore rules only to files that the recorded parent does not track.";
+  expect(text.includes(ignoreRule)).toBe(record === "recorded-parent");
+  if (record !== "legacy") {
+    expect(text).toContain("the release recorded the linked worktree wt");
+    expect(text).not.toContain("the linked worktree wt is open");
+  }
   expect(text).toContain(`${nestedRef} at ${"b".repeat(40)}: ${nestedHolds}`);
-  expect(text).toContain("- not in the worktree's last state (a populated submodule, or not a regular file): link\n");
-  expect(text).toContain("- not in the worktree's last state (a populated submodule, or not a regular file): mod");
-  expect(text).not.toContain("not in the worktree's last state (a populated submodule, or not a regular file): vendor/lib");
+  expect(text).toContain("- not in the worktree's last state (a populated submodule or a file of a type the board could not keep): pipe\n");
+  expect(text).toContain("- not in the worktree's last state (a populated submodule or a file of a type the board could not keep): mod");
+  expect(text).not.toContain("not in the worktree's last state (a populated submodule or a file of a type the board could not keep): vendor/lib");
   db.close();
 });
 

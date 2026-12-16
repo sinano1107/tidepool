@@ -5,7 +5,7 @@ import { type BoardRef, beyondBranchWording } from "./beyond-branch.js";
 import { authorityScope, BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
-import { type EventRow, keptWorkRefPrefix, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { type EventRow, keptWorkRefPrefix, keptWorktreeRef, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { displayWorktreePath } from "./git.js";
 import { resolverInstructionReworkText } from "./instruction-stop.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
@@ -30,7 +30,7 @@ import {
   whyNoReturnDestination,
 } from "./tasks.js";
 import { type PromptRecord, TranscriptStore } from "./transcript-store.js";
-import { completionTreeGateApplies, EXCLUDED_FROM_WORKTREE, taskBranch } from "./workspace.js";
+import { completionTreeGateApplies, EXCLUDED_FROM_WORKTREE, KEPT_WORKTREE_IGNORE_RULE, RECORDED_PARENT_WORKTREE_HOLDS, taskBranch } from "./workspace.js";
 
 /** doctrine の Harness の語のスロット(ADR 0157 決定3)。「委譲先の語」と「Workflow 段落の有無」の2つだけ。
  *  task ごとに変わるのは別の引数 `verbs`(task ごとの verb の差し替え —— ADR 0245 決定2 / ADR 0253 決定5)で、Harness の語ではない。 */
@@ -611,12 +611,19 @@ function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events:
   if (refs.size === 0) return "";
   const contents = new Map<string, string>();
   const reasons: string[] = [];
+  let hasRecordedParentWorktree = false;
   for (const { payload } of events) {
     if (payload.kind !== "task_checkout_beyond_branch_kept") continue;
     const matching = payload.refs.filter(({ ref, sha }) => refs.get(ref) === sha);
     if (matching.length === 0) continue;
     for (const { ref, holds } of matching) if (holds) contents.set(ref, holds);
-    for (const item of payload.items) reasons.push(`- ${beyondBranchWording(item, taskBranch(taskId)).fact}`);
+    // ADR 0506 決定3 / ADR 0509 決定4: 復元した linked worktree を開いていたとは言わず、運んだ版の規則だけを説明する。
+    const worktree = payload.refs.find(({ ref, holds }) => ref === keptWorktreeRef(taskId, payload.pickup) && holds === RECORDED_PARENT_WORKTREE_HOLDS);
+    if (worktree && refs.get(worktree.ref) === worktree.sha) hasRecordedParentWorktree = true;
+    for (const item of payload.items) {
+      const fact = worktree && item.kind === "linked_worktree" ? `the release recorded the linked worktree ${displayWorktreePath(item.name)}` : beyondBranchWording(item, taskBranch(taskId)).fact;
+      reasons.push(`- ${fact}`);
+    }
     // ADR 0491 決定5: 門が拒む entry は完了の門と同じ事実の文で
     for (const fact of payload.refused ? refusedWorkFacts(payload.refused) : []) reasons.push(`- ${fact}`);
     // ADR 0485 決定1: worktree だけの取り置きは履歴の無い最後の状態(項目の文)で、除いた path は入っていない。入れ子の repo は除かず項目の文が名指す(ADR 0494 決定3)
@@ -627,7 +634,8 @@ function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events:
     return `- ${ref} at ${value}${holds ? `: ${holds}` : ""}`;
   });
   const why = reasons.length === 0 ? "" : `\n\nObservations at release\n${reasons.join("\n")}`;
-  return `\n\n## Kept work in your checkout\n\n${definitionsOf("keptWork")} Descriptions and observations come from earlier checkouts.\n\n${fenced(`${lines.join("\n")}${why}`, "text")}`;
+  const ignoreRule = hasRecordedParentWorktree ? `\n\n${KEPT_WORKTREE_IGNORE_RULE}` : "";
+  return `\n\n## Kept work in your checkout\n\n${definitionsOf("keptWork")} Descriptions and observations come from earlier checkouts.\n\n${fenced(`${lines.join("\n")}${why}${ignoreRule}`, "text")}`;
 }
 
 /** ADR 0457 決定4: checkout の事実を述べ、skill の名前は出さない —— どの workspace でも同じ文。始点が無ければ無いことと理由。 */
