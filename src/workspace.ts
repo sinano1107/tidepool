@@ -4177,7 +4177,8 @@ function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip
   const codexPickup = pickupSpawn(db, taskId)?.payload.harness === "codex";
   const hide = codexPickup ? [] : recordedSettingsDisposition(verifiedTipRepo, tip, readGit).hide;
   const revisionOptions = fallback ? ["--no-replace-objects"] : [];
-  const remnants = taskCheckoutRemnants(place.path, (path) => readGit(verifiedTipRepo, ...revisionOptions, "ls-tree", "--name-only", tip, "--", path) !== "");
+  // ADR 0509 決定3: 2段目は symlink を取る。stub を探すために、その symlink を辿らない。
+  const remnants = taskCheckoutRemnants(place.path, (path) => readGit(verifiedTipRepo, ...revisionOptions, "ls-tree", "--name-only", tip, "--", path) !== "", fallback && checkoutPathStat);
   // ADR 0493 決定4: 盤面が書いたままの file は運ばず、worker が編集した file は外さない。
   const withheld = withheldWrites(db, taskId, place.path).filter((file) => holdsWithheldFile(place.path, file, fallback?.repo ?? verifiedTipRepo, fallback?.deadline));
   return [...hide, ...remnants, ...withheld.map(({ path }) => path)];
@@ -5508,18 +5509,18 @@ export function boardRefWriter(db: Db, workspace: WorkspaceConfig, cause: RefWri
  *  完了の門(ADR 0084)の dirty 判定は同じ集合を見なければならない —— 2箇所に綴りが
  *  分かれれば、片方だけが残骸を数えて無実の拒否や取りこぼしが生まれる。
  *  tracked は盤面が読む tip の tree で決める(ADR 0356 決定3 / ADR 0367 決定1)。 */
-function taskCheckoutRemnants(checkout: string, isTracked: (path: string) => boolean): string[] {
+function taskCheckoutRemnants(checkout: string, isTracked: (path: string) => boolean, statPath?: typeof checkoutPathStat): string[] {
   return SANDBOX_STUB_PATHS.filter((path) => {
-    let stat: Stats | undefined;
+    let stat: ReturnType<typeof checkoutPathStat>;
     try {
-      stat = lstatSync(join(checkout, path), { throwIfNoEntry: false });
+      stat = statPath ? statPath(checkout, path) : lstatSync(join(checkout, path), { throwIfNoEntry: false });
     } catch (err) {
       // 祖先がディレクトリでない path(worker が `.claude` をファイルにした形)に 0 byte の stub は置けない(ADR 0069 の既知パス)
       if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return false;
       // ADR 0367 決定1: 既知の残骸を探すために worker の worktree を読む手も stage と同じ帰責。
       throw asUntrustedFailure({ checkout, noun: TASK_CHECKOUT }, err);
     }
-    return stat?.isFile() && stat.size === 0 && !isTracked(path);
+    return stat !== "obstructed" && stat?.isFile() && stat.size === 0 && !isTracked(path);
   });
 }
 
