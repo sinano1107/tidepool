@@ -145,6 +145,7 @@ import {
   recordTaskCheckoutTip,
   refusedEntries,
   resolutionNeedsReview,
+  resolverRetiredAtCompletion,
   resolverTipRefusal,
   resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
@@ -473,6 +474,8 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
         changed,
       );
     }
+    const retire = resolverRetiredAtCompletion(deps.db, namedPlace, task, () => deps.clock.now());
+    if (retire) return { workspace, forkSource, recordedTip: judged.tip, retire };
     // ADR 0482 決定8: 解き手の解決に review が要るかは門が通した tip で判じ、完了の記録に載せる —— 承認 question で止めた完了もこの記録で完了する
     const gated = { workspace, forkSource, recordedTip: judged.tip, ...(resolutionNeedsReview(deps.db, namedPlace, task.id, judged) && { resolutionReview: true as const }) };
     // ADR 0448 決定4・8: ①は未 commit の検査の後に掛ける(先に掛けると未 commit の作業が解放の退避に入る)。面接室の木には掛けない
@@ -505,6 +508,8 @@ interface GatedCompletion {
   recordedTip: string;
   /** 解き手の解決に review が要る(ADR 0482 決定8)—— 完了の記録に載る。 */
   resolutionReview?: true;
+  /** ADR 0504 決定3: 書く先と運ばれる側がもう導かれない解き手 —— 完了させずに盤面の名義で cancel する書き込み。 */
+  retire?: (at: Date) => void;
   instructions?: ReturnType<typeof judgeOwnInstructionChanges>;
 }
 
@@ -1113,6 +1118,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "complete_task",
           (task) => (actorId, now) => {
             const { workspace, instructions, forkSource, recordedTip, resolutionReview } = gated ?? {};
+            if (gated?.retire) {
+              gated.retire(now);
+              return { id: task.id, status: "cancelled" };
+            }
             const records = { ...assertCompletable(deps.db, task, input), ...(forkSource !== undefined && { fork_source: forkSource }), ...(resolutionReview && { resolution_review: resolutionReview }) };
             if (workspace && instructions && instructions.untrusted.length > 0) {
               // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)。

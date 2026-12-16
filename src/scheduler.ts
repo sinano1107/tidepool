@@ -436,7 +436,7 @@ export function startScheduler(deps: {
   converge: () => Promise<unknown>;
   /** 表示時翻訳と同じ Board call(ADR 0175 決定1): 注入の関連 leaf を引く英語の view を pickup で作る。 */
   translationClient?: TranslationClient;
-  /** ADR 0482 決定4: 解き手の pickup の直前の読み直し(着地の `cancelResolverOnOutsideChange`)。true は拾わない(盤面が解き手を cancel したか、確かめられ
+  /** ADR 0482 決定4 / ADR 0504 決定3: 解き手の pickup の直前の読み直し(着地の `cancelResolverOnOutsideChange`)。true は拾わない(盤面が解き手を cancel したか、確かめられ
    *  なかった)。Absent → 読み直さない。 */
   cancelResolverOnOutsideChange?: (resolver: Task) => Promise<boolean>;
 }): Scheduler {

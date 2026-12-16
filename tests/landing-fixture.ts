@@ -238,6 +238,37 @@ export async function mergeOnGitHub(workspace: WorkspaceConfig, taskId: string) 
   git(merger, "push", "origin", "main");
 }
 
+export type MergeMethod = "merge commit" | "squash";
+
+/** 収束が PR #1 を開いた done の根。dial は `escalate` —— 外の merge は tick が merge question の観測で記録する。checkout は保護ブランチに休む。 */
+export async function escalatedRoot(name: string) {
+  const { workspace } = await makeLandingWorkspace(name);
+  const { db, clock } = await openBoard();
+  const github = new FakeGitHubClient();
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate") });
+  const root = landingWork(db, clock);
+  checkoutTaskBranch(db, workspace, root.id);
+  commitWork(workspace.path, "feature.txt", "ready\n");
+  git(workspace.path, "checkout", "main");
+  finish(db, clock, root);
+  await landing.converge();
+  return { workspace, db, clock, github, landing, root: getTask(db, root.id)! };
+}
+
+/** GitHub が PR を merge する —— `squash` は出元 repo のタスクブランチを origin の保護ブランチへ squash し、`merge commit` は merge commit を作る。
+ *  GitHub はその PR を merge 済みと答える。手元の写しは動かさない。 */
+export async function mergeOutside(workspace: WorkspaceConfig, github: FakeGitHubClient, taskId: string, method: MergeMethod) {
+  if (method === "squash") await mergeOnGitHub(workspace, taskId);
+  else {
+    const merger = await tempDir("tidepool-github-merge-commit-");
+    git(merger, "clone", workspace.repo!, ".");
+    git(merger, "fetch", workspace.head_repo!, `task/${taskId}`);
+    git(merger, "merge", "--no-ff", "-m", "merge the PR on GitHub", "FETCH_HEAD");
+    git(merger, "push", "origin", "main");
+  }
+  github.scriptMergedOutside(1);
+}
+
 /** `rootId` に立った解き手(ADR 0482 決定2)。 */
 export const resolversOf = (db: Db, rootId: string) => listChildren(db, rootId).filter(({ id }) => resolverMarkOf(db, id) !== undefined);
 
@@ -640,6 +671,18 @@ export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, worksp
   commitWork(place.path, file, "fixed\n");
   completeAtGate(db, repair, recordTaskCheckoutTip(db, place, repair.id, clock.now()), clock.now());
   return getTask(db, repair.id)!;
+}
+
+/** PR #1 を開いた根(dial は escalate)の下で、根の file を変える修理の merge back が conflict し、その解き手が `todo` のまま残る場面。 */
+export async function mergeBackResolverUnderPrRoot(name: string) {
+  const scene = await escalatedRoot(name);
+  const { workspace, db, clock, root } = scene;
+  const repair = await settleRepairNotMergedBack(db, clock, workspace, root.id);
+  await commitThroughTaskCheckout(db, clock, workspace, root, "repair.txt", "from the root\n");
+  tearDownRepair(db, clock, workspace, repair);
+  const [resolver] = resolversOf(db, root.id);
+  expect(resolver?.status).toBe("todo");
+  return { ...scene, repair, resolver: resolver! };
 }
 
 /** 帰り先 `parent` と conflict する done の修理(`repair.txt`)—— 修理が分かれた後に `parent` のブランチが盤面の経路で同じ file を変える。

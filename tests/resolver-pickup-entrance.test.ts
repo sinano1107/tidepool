@@ -9,6 +9,7 @@ import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit } from "./harness.js";
+import { mergeBackResolverUnderPrRoot, mergeOutside } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // 解き手の pickup の入口の門 —— どれも拾わない解き手を外し、同じ回の次の task を拾わせる。
@@ -140,4 +141,22 @@ it("path が重なる根が無人 merge のキューにいる間、解き手は�
   await vi.waitFor(() => expect(worker.started.map((s) => s.id)).toEqual([next.id]));
   expect(getTask(db, resolver.id)?.status).toBe("todo");
   expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
+});
+
+// ADR 0504 決定3 / #4689: 書く先が着地を終えた解き手は、収束が退かせる前に拾われても checkout を開かずに盤面の名義で cancel される ——
+// 開けば、保護ブランチから切った checkout に書く先の値(根の tip)が無く、workspace の Quarantine が立つ
+it("GitHub で merge されて根が着地を終えた後、収束より先に pickup が回っても、todo のまま残った merge back の解き手は拾われず cancel され、Quarantine は立たない", async () => {
+  const { workspace, db, github, landing, root, resolver } = await mergeBackResolverUnderPrRoot("resolver-entrance-landed-target");
+  await mergeOutside(workspace, github, root.id, "merge commit");
+  await landing.tick("outside_merge");
+  await landing.converge();
+  expect(getTask(db, resolver.id)?.status).toBe("todo");
+  const next = registerTask(db, { type: "work", title: "next", purpose: "p", completion_criteria: "c", workspace: workspace.name }, NOW, ...HUMAN_WEBUI);
+
+  const worker = await schedule(db, workspace, { cancelResolverOnOutsideChange: (head) => landing.cancelResolverOnOutsideChange(head) });
+
+  await vi.waitFor(() => expect(worker.started.map((s) => s.id)).toContain(next.id));
+  expect(worker.started.map((s) => s.id)).not.toContain(resolver.id);
+  expect(getTask(db, resolver.id)?.status).toBe("cancelled");
+  expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
 });

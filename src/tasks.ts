@@ -10,7 +10,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ReceiverRetired, type ResolvedFromDefault, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { shortRef } from "./git.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
@@ -1182,6 +1182,11 @@ export function landingEndedSql(taskRef: string): string {
 /** `landingEndedSql` の1件の読み —— 収束の回の途中で終わった根(give-up・「end landing」)を、撃つ直前に読み直す口。 */
 export function landingEnded(db: Db, taskId: string): boolean {
   return db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${landingEndedSql("t.id")}`).get(taskId) !== undefined;
+}
+
+/** ADR 0504 決定1: 着地が終わった(`landingEndedSql`)か local 着地を執行した —— 根の追いつきの (`task/<root>`, 保護ブランチ) がもう導かれない。 */
+export function landingOver(db: Db, taskId: string): boolean {
+  return landingEnded(db, taskId) || db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'local_merge_executed'").get(taskId) !== undefined;
 }
 
 /** 完了タスクが一度着地した(PR を開いた、ローカル着地が人間の手にあるか執行した、着地が終わった)SQL 述語。
@@ -4977,6 +4982,23 @@ export function mergeBackQuestionsOn(db: Db, branches: string[]): string[] {
     .all({ branches: JSON.stringify(branches) }) as string[];
 }
 
+/** ADR 0504 決定1: (書く先, 運ばれる側) を受ける生きている受け手と question —— 未決着の解き手(`carried` は印の相手側の ref)、question が開いている
+ *  merge back の作業台、配達を止めた question(`carried` は `task/<id>`)。 */
+export function pairReceivers(db: Db): Array<{ id: string; target: string; carried: string; resolver: 0 | 1 }> {
+  return db
+    .prepare(
+      `SELECT t.id, json_extract(reg.payload, '$.resolver.target') AS target, json_extract(reg.payload, '$.resolver.counterpart') AS carried, 1 AS resolver
+         FROM tasks t JOIN events reg ON reg.task_id = t.id AND reg.kind = 'task_registered'
+        WHERE ${unsettledSql("t.status")} AND json_extract(reg.payload, '$.resolver') IS NOT NULL
+       UNION ALL
+       SELECT q.id, q.question_merge_back_target, q.question_merge_back_carried, 0 FROM tasks q WHERE ${mergeBackWorkbenchSql("q")}
+       UNION ALL
+       SELECT id, question_merge_back_failure_target, question_merge_back_failure_carried, 0 FROM tasks
+        WHERE type = 'question' AND status = 'todo' AND question_merge_back_failure_target IS NOT NULL`,
+    )
+    .all() as Array<{ id: string; target: string; carried: string; resolver: 0 | 1 }>;
+}
+
 /** ADR 0492 決定9: 盤面のバグが書く先 `target`(`task/<id>`)への配達を止めた、開いている question の id。生きている受け手ではない。無ければ undefined。 */
 export function deliveryStopOn(db: Db, target: string): string | undefined {
   return db
@@ -5232,11 +5254,11 @@ function resolversInPeriod(db: Db, rootId: string, protectedRef: string): string
 export const resolverRaisedInPeriod = (db: Db, rootId: string, protectedRef: string): boolean => resolversInPeriod(db, rootId, protectedRef).length > 0;
 
 /** ADR 0482 決定4・6: 盤面が解き手を盤面の名義で cancel する —— pickup の時点の merge が clean だった(`resolver_merged_cleanly` は書く先を進めた merge)か、
- *  外の変化を観測した(`resolver_observed`)。走っている解き手は、その session を止める手(`approvedStopTaskId`)の中でだけ cancel できる。 */
+ *  外の変化を観測した(`resolver_observed`)か、収束がその (書く先, 運ばれる側) をもう導かない(`resolver_retired`、ADR 0504 決定2)。走っている解き手は、その session を止める手(`approvedStopTaskId`)の中でだけ cancel できる。 */
 export function cancelResolverByBoard(
   db: Db,
   resolverId: string,
-  reason: { resolver_merged_cleanly: string } | { resolver_observed: PrOutsideChange } | { resolver_owner_reassigned: string },
+  reason: { resolver_merged_cleanly: string } | { resolver_observed: PrOutsideChange } | { resolver_owner_reassigned: string } | { resolver_retired: ReceiverRetired },
   now: Date,
   approvedStopTaskId?: string,
 ): void {
@@ -6328,7 +6350,7 @@ function cancelOrigin(
     return { origin_direct_cancel: { reason } };
   }
   // ADR 0482 決定4・6・11: 盤面の観測で倒れた解き手と、人間の回答をまだ受けていない託しには人間の判断の一跳びが無い。
-  if ("resolver_merged_cleanly" in payload || "resolver_observed" in payload || "resolver_owner_reassigned" in payload || "resolver_owner_fell" in payload || "resolver_handoff" in payload) return {};
+  if ("resolver_merged_cleanly" in payload || "resolver_observed" in payload || "resolver_retired" in payload || "resolver_owner_reassigned" in payload || "resolver_owner_fell" in payload || "resolver_handoff" in payload) return {};
   if ("origin_breach_task_id" in payload) {
     const declarer = getTask(db, payload.origin_breach_task_id)!;
     return { origin_breach: { title: declarer.title, reason: premiseBreachReason(db, declarer.id) } };

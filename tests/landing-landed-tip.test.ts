@@ -16,9 +16,11 @@ import {
   completeResolver,
   completeThroughTaskCheckout,
   convergeOn,
+  escalatedRoot,
   finish,
   landingWork,
-  mergeOnGitHub,
+  type MergeMethod,
+  mergeOutside,
   openBoard,
   openLocalMergeQuestions,
   profile,
@@ -34,37 +36,6 @@ import { tempDir } from "./temp-dir.js";
 // 以下がこの規則を述べる唯一の場所(ADR 0107)。#4673 / #2120 の再現(server boundary)の場面を domain layer へ移したもの。
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
-
-type MergeMethod = "merge commit" | "squash";
-
-/** 収束が PR #1 を開いた done の根。dial は `escalate` —— 外の merge は tick が merge question の観測で記録する。checkout は保護ブランチに休む。 */
-async function escalatedRoot(name: string) {
-  const { workspace } = await makeLandingWorkspace(name);
-  const { db, clock } = await openBoard();
-  const github = new FakeGitHubClient();
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate") });
-  const root = landingWork(db, clock);
-  checkoutTaskBranch(db, workspace, root.id);
-  commitWork(workspace.path, "feature.txt", "ready\n");
-  git(workspace.path, "checkout", "main");
-  finish(db, clock, root);
-  await landing.converge();
-  return { workspace, db, clock, github, landing, root: getTask(db, root.id)! };
-}
-
-/** GitHub が PR を merge する —— `squash` は出元 repo のタスクブランチを origin の保護ブランチへ squash し、`merge commit` は merge commit を作る。
- *  GitHub はその PR を merge 済みと答える。手元の写しは動かさない。 */
-async function mergeOutside(workspace: WorkspaceConfig, github: FakeGitHubClient, taskId: string, method: MergeMethod) {
-  if (method === "squash") await mergeOnGitHub(workspace, taskId);
-  else {
-    const merger = await tempDir("tidepool-github-merge-commit-");
-    git(merger, "clone", workspace.repo!, ".");
-    git(merger, "fetch", workspace.head_repo!, `task/${taskId}`);
-    git(merger, "merge", "--no-ff", "-m", "merge the PR on GitHub", "FETCH_HEAD");
-    git(merger, "push", "origin", "main");
-  }
-  github.scriptMergedOutside(1);
-}
 
 /** 人間が GitHub で保護ブランチの file を変える(merge の後の編集・revert)。 */
 async function changeOnGitHub(workspace: WorkspaceConfig, change: (clone: string) => void) {

@@ -393,6 +393,9 @@ export type EventPayload =
   // ADR 0407 決定2: 失われた ref を諦める受理が、ブランチを失った task を指すこの着地の question(local 着地・昇格失敗・merge)を回答なしで閉じた ——
   // ブランチが無ければ答えようが無い。task_id は閉じた question で、閉じた理由を question 自身に刻む(#3490)
   | { kind: "task_branch_lost_observed" }
+  // ADR 0504 決定2: 収束が (書く先, 運ばれる側) をもう届いていない内容として導かないので、それを名指す question(merge back の作業台・配達を止めた
+  // question)を回答なしで閉じた —— 作業台の解決は運ばれない。question 自身に刻む
+  | ({ kind: "receiver_retired_observed" } & ReceiverRetired)
   // ADR 0421 決定1 / ADR 0407 決定2: 削除の扉が着地を終えた task を指す着地の question を回答なしで閉じた —— 閉じた理由を question 自身に刻む
   | { kind: "workspace_deleted_observed"; workspace: string }
   // ADR 0394 決定5: 断る回答(`pr_merge` と local_merge の hold、abandon promotion)が断った question と、その question が問うた
@@ -431,6 +434,8 @@ export type EventPayload =
   // ADR 0492 決定7: 解き手が生きている間に書く先の持ち主(`resolver_owner_reassigned` はその id)が人間担当に付け替えられた —— 盤面の名義で cancel し、
   // 次の収束が作業台と question を立てる
   | { kind: "task_cancelled"; resolver_owner_reassigned: string }
+  // ADR 0504 決定2: 収束が解き手の (書く先, 運ばれる側) をもう届いていない内容として導かない —— 盤面の名義で cancel し、作業台を開かない
+  | { kind: "task_cancelled"; resolver_retired: ReceiverRetired }
   // ADR 0492 決定8: 書く先の持ち主(`resolver_owner_fell` はその id)が cancel の範囲に入り、解き手が一緒に倒れた —— 盤面の名義で、作業台を開かない
   | { kind: "task_cancelled"; resolver_owner_fell: string }
   | { kind: "task_cancelled"; resolver_handoff: { question_id: string; tip: string } }
@@ -982,6 +987,10 @@ export type ResolverMark = { target: string; counterpart: string };
 /** ADR 0482 決定4・5: 盤面が読んだ PR の外の変化 —— head が盤面の最後に push した値から外で動いた・PR が外で merge・close された。解き手の cancel と
  *  作業台の question の観測の閉じがそれぞれ記録する。 */
 export type PrOutsideChange = "pr_head_moved" | "pr_merge_observed" | "pr_close_observed";
+
+/** ADR 0504 決定2: 収束が (書く先, 運ばれる側) をもう届いていない内容として導かないので盤面が退かせた受け手の理由 —— 書く先の着地が終わったなら
+ *  その記録を持つ task(書く先の持ち主か、その最も近い祖先)、それ以外(運ばれる側の帰り先が変わった・すでに入った)は null。 */
+export type ReceiverRetired = { landing_ended: string | null };
 
 /** 解き手の pickup が記録した書く先と相手側の値(ADR 0482 決定6)。 */
 export type ResolverValues = { target: string; counterpart: string };

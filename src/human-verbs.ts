@@ -197,6 +197,7 @@ import {
   MERGE_BACK_FAILURE_OPTIONS,
   mergeTaskToProtected,
   NO_WORKBENCH,
+  notCarriedNotice,
   notTakenInWarning,
   OutOfBandProtectedBranchError,
   PickupGateError,
@@ -2387,13 +2388,23 @@ export async function submitAnswer(
         break;
       case "merge_back_failure": {
         // ADR 0492 決定9: `retry` は question を閉じるだけ —— 回答の後の poll が突く収束が撃ち直す。`abandon` は運ばれる側の内容を捨てる記録を書く
-        if (answers[0] !== MERGE_BACK_FAILURE_OPTIONS[1]) break;
-        const named = resolveWorkspaceForAnswer(deps, derivedWorkspace(deps.db, getTask(deps.db, taskIdOfBranch(kind.target))!), "cannot discard the work");
+        const owner = derivedWorkspace(deps.db, getTask(deps.db, taskIdOfBranch(kind.target))!);
+        if (answers[0] !== MERGE_BACK_FAILURE_OPTIONS[1]) {
+          // ADR 0504 決定3: 運ばれない書く先への `retry` は、そう言って閉じる —— 判じられなければ今どおり黙って閉じる
+          try {
+            const named = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(owner);
+            if (named) notice = notCarriedNotice(deps.db, named, kind, now);
+          } catch (error) {
+            console.error(`[answer] could not resolve the workspace of ${kind.target} to judge the retry; the question closes:`, error);
+          }
+          break;
+        }
+        const named = resolveWorkspaceForAnswer(deps, owner, "cannot discard the work");
         // 名前の場所の ref を書く回答なので、取り込みの回答と同じく Quarantine の間は拒む
         refuseWhileHeld(deps.db, named.name, "discard the work");
         await withWorkspaceInFlightKey(deps.db, named.name, () => {
           try {
-            discardMergeBack(deps.db, named, kind, now());
+            notice = discardMergeBack(deps.db, named, kind, now());
           } catch (err) {
             if (err instanceof DomainError) throw err;
             // ADR 0370 決定1: 盤面が比べた値から動いた ref は workspace の Quarantine。どの失敗も人間の扉では拒否文で返す(ADR 0433 決定1)

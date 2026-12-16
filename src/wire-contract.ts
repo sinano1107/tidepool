@@ -82,6 +82,7 @@ export type SettledByObservation =
   | "pr_promotion_observed"
   | "conflict_settled_outside_observed"
   | "task_branch_lost_observed"
+  | "receiver_retired_observed"
   | "workspace_deleted_observed"
   | "quarantine_released"
   | "routing_proposal_stale"

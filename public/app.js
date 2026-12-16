@@ -4325,6 +4325,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pr_promotion_observed: "observed \xB7 PR promoted",
   conflict_settled_outside_observed: "observed \xB7 conflict settled outside the board",
   task_branch_lost_observed: "observed \xB7 task branch lost",
+  receiver_retired_observed: "observed \xB7 no longer carried to this branch \u2014 a workbench resolution is not carried",
   workspace_deleted_observed: "observed \xB7 workspace registration deleted",
   quarantine_released: "observed \xB7 quarantine lifted",
   routing_proposal_stale: "observed \xB7 routing proposal stale",
