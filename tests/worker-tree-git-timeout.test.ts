@@ -180,16 +180,28 @@ it.each(["undecided work", "completed Interview root"] as const)("%s の取り�
 });
 
 
-it("入れ子の repo の stage は取り置きの段の1つの上限を分け合い、入れ子の数で上限は増えない —— 超えれば task の失敗として checkout を残す(ADR 0494 決定4)", async () => {
+/** `dir` に file を1つ持つ commit の無い入れ子の repo を作る。 */
+function bareNestedRepo(dir: string) {
+  mkdirSync(dir);
+  git(dir, "init", "--quiet");
+  writeFileSync(join(dir, "file.txt"), "inside\n");
+}
+
+// 入れ子1つの stage は上限(1 s)に収まり、20個は収まらない —— 上限を入れ子ごと・linked worktree ごとに数えれば、1 s の中でもっと撃つ
+it.each([
+  ["入れ子の数で上限は増えない(ADR 0494 決定4)", (checkout: string) => {
+    for (let i = 0; i < 20; i++) bareNestedRepo(join(checkout, `nested-${i}`));
+  }],
+  ["checkout の中の linked worktree の入れ子も分け合い、linked worktree の数で上限は増えない(ADR 0494 決定4 / #4693)", (checkout: string) => {
+    for (const name of ["wt", "wt2"]) {
+      git(checkout, "worktree", "add", "--quiet", "-b", name, join(checkout, name));
+      for (let i = 0; i < 10; i++) bareNestedRepo(join(checkout, name, `nested-${i}`));
+    }
+  }],
+])("入れ子の repo の stage は取り置きの段の1つの上限を分け合う —— %s。超えれば task の失敗として checkout を残す", async (_, arrange) => {
   const { db, named, task, place } = await pickedUp("worker-tree-nested-shared-limit");
   const before = git(named.path, "rev-parse", `task/${task.id}`);
-  for (let i = 0; i < 20; i++) {
-    const dir = join(place.path, `nested-${i}`);
-    mkdirSync(dir);
-    git(dir, "init", "--quiet");
-    writeFileSync(join(dir, "file.txt"), "inside\n");
-  }
-  // 入れ子1つの stage は上限(1 s)に収まり、20個は収まらない
+  arrange(place.path);
   const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
   const bin = await tempDir("tidepool-git-slow-");
   const calls = join(bin, "check-ignore.log");
@@ -202,7 +214,7 @@ it("入れ子の repo の stage は取り置きの段の1つの上限を分け�
     vi.unstubAllEnvs();
   }
 
-  // 1 s の中で撃てた入れ子の stage だけ —— 上限を入れ子ごとに数えれば 20 回撃つ
+  // 1 s の中で撃てた入れ子の stage だけ
   expect(readFileSync(calls, "utf8").length).toBeLessThan(5);
   expect(existsSync(join(place.path, ".git"))).toBe(true);
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(before);

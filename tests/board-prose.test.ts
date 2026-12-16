@@ -268,6 +268,17 @@ it("expands skill references in the agent definition only, an unlocked one to it
   expect(parts.find(({ part }) => part === "doctrine")?.text).toContain(reference);
 });
 
+it("does not record a reference to a delivered .tidepool/skills/ copy as missing, though the checkout does not carry it (ADR 0497 decision 1)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-02T00:00:00Z");
+  const reference = "{{skill:ponytail}} and {{skill:filing}}";
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const input = reviewInput(db, await boardDirs(), task, spawn(db, task, at), reference);
+  const parts = boardProse({ ...input, workspaceSkillNames: new Set(), skillCallNames: new Map([["filing", "repo:filing"]]) });
+
+  expect(parts.find(({ part }) => part === "definition")).toMatchObject({ text: "ponytail and repo:filing", missing_skill_references: ["ponytail"] });
+});
+
 const GH_UNAUTHENTICATED = "The `gh` CLI has no GitHub authentication in this environment.";
 const GH_THROUGH_VERBS = `${GH_UNAUTHENTICATED} Reach GitHub through the \`gh_*\` tools.`;
 

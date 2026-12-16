@@ -19,19 +19,16 @@ async function checkout(name: string) {
   return { path: ws.path, head: git(ws.path, "rev-parse", "HEAD") };
 }
 
-it.each([
-  { ...STAGING_FAILURES[0], exclude: [] },
-  { ...STAGING_FAILURES[1], exclude: [".claude/settings.json"] },
-])("staging rejects $shape without writing objects to the named place", async (failure) => {
+it("staging rejects a symlink over hidden settings without writing objects to the named place", async () => {
   const { path } = await checkout("stage-rejected");
-  breakCheckoutStaging(path, failure);
+  breakCheckoutStaging(path, STAGING_FAILURES[0]);
   writeFileSync(join(path, "README.md"), "only in the working tree\n");
   const head = git(path, "rev-parse", "HEAD");
   const before = gitObjectFileCount(path);
 
-  expect(() => boardWriteTree(path, head, path, () => undefined, failure.exclude)).toThrow(expect.objectContaining({
+  expect(() => boardWriteTree(path, head, path, () => undefined, [".claude/settings.json"])).toThrow(expect.objectContaining({
     constructor: CheckoutUnreadableError,
-    cause: expect.objectContaining({ message: expect.stringContaining(failure.reason) }),
+    cause: expect.objectContaining({ message: expect.stringContaining(STAGING_FAILURES[0].reason) }),
   }));
   expect(gitObjectFileCount(path)).toBe(before);
 });
@@ -226,17 +223,40 @@ it("argv に収まらない数の untracked の入れ子の repo でも WIP の 
   });
 });
 
-it("head の regular file を clone した repo に置き換えれば、WIP の tree はその gitlink を持って use に渡り、checkout に object を書かない", async () => {
+// #4693 / ADR 0494 決定1・3: stage は head の tree の path を入れ子にした形も外し、外した入れ子の repo を `use` に渡す
+it.each([
+  ["旧: head の regular file を clone した repo に置き換えれば、WIP の tree はその gitlink を持った", async (path: string) => {
+    commitWork(path, "mod", "a file\n");
+    rmSync(join(path, "mod"));
+    git(path, "clone", "--quiet", await submoduleSource("nested-over-file-source"), "mod");
+  }],
+  ["旧: head の file の path を commit の無い入れ子の repo にすれば、stage は add -A で落ちた", async (path: string) => {
+    commitWork(path, "mod", "a file\n");
+    rmSync(join(path, "mod"));
+    mkdirSync(join(path, "mod"));
+    git(join(path, "mod"), "init", "--quiet");
+  }],
+])("%s —— stage から外して head の値のままにし、入れ子の repo として use に渡し、checkout に object を書かない", async (_, arrange) => {
   const { path } = await checkout("nested-over-file");
-  commitWork(path, "mod", "a file\n");
+  await arrange(path);
   const head = git(path, "rev-parse", "HEAD");
-  rmSync(join(path, "mod"));
-  git(path, "clone", "--quiet", await submoduleSource("nested-over-file-source"), "mod");
+  const recorded = git(path, "rev-parse", `${head}:mod`);
   writeFileSync(join(path, "README.md"), "only in the working tree\n");
   const before = gitObjectFileCount(path);
 
-  boardWriteTree(path, head, path, (tree, staged) => {
-    expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["160000 mod"]);
+  boardWriteTree(path, head, path, (tree, staged, nested) => {
+    expect(git(staged, "rev-parse", `${tree}:mod`)).toBe(recorded);
+    expect(nested).toEqual(["mod"]);
   });
   expect(gitObjectFileCount(path)).toBe(before);
+});
+
+it("stage は untracked な入れ子の repo を use に渡し、base の gitlink(populated な submodule)は渡さない", async () => {
+  const { path, head } = await withSubmodule("nested-passed-to-use");
+  mkdirSync(join(path, "scaffold"));
+  git(join(path, "scaffold"), "init", "--quiet");
+
+  boardWriteTree(path, head, path, (_tree, _staged, nested) => {
+    expect(nested).toEqual(["scaffold"]);
+  });
 });

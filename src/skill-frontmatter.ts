@@ -1,7 +1,8 @@
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isAlias, isMap, isScalar, parseDocument, visit } from "yaml";
-import { gitTextWithoutHistoryOverrides, gitWithoutHistoryOverrides } from "./git.js";
+import { gitTextWithoutHistoryOverrides, gitWithoutHistoryOverrides, objectTextsWithoutHistoryOverrides } from "./git.js";
+import { CHECKOUT_SKILL_DIRS } from "./instruction-files.js";
 import { normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
 
 /** ADR 0472 決定1: the frontmatter keys a checkout skill or command may carry. A board constant, so the floor does not
@@ -21,7 +22,7 @@ const ALLOWED_SKILL_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /** ADR 0472 決定1 / ADR 0473 決定4: the four root places, read the same for every Provider. */
-const SKILL_PLACES = [".claude/skills", ".agents/skills", ".codex/skills"] as const;
+const SKILL_PLACES = CHECKOUT_SKILL_DIRS;
 const COMMAND_PLACE = ".claude/commands";
 export type SkillPlace = (typeof SKILL_PLACES)[number] | typeof COMMAND_PLACE;
 
@@ -232,11 +233,13 @@ export function checkoutFileReader(root: string): CheckoutRead {
   };
 }
 
-/** The read port over one commit's tree, read without history overrides (ADR 0369 決定7). A gitlink is not a directory. */
-export function gitTreeReader(repo: string, commit: string): CheckoutRead {
+/** The read port over one commit's tree, read without history overrides (ADR 0369 決定7). A gitlink is not a directory.
+ *  `paths` narrows the listing to those subtrees (their parent trees still read as directories). The blobs `prefetch` picks are read
+ *  in one `cat-file --batch` up front; any other blob is read when asked for. */
+export function gitTreeReader(repo: string, commit: string, paths: readonly string[] = [], prefetch?: (path: string) => boolean): CheckoutRead {
   const objects = new Map<string, { mode: string; sha: string }>();
   const children = new Map<string, string[]>();
-  for (const line of gitWithoutHistoryOverrides(repo, "ls-tree", "-r", "-t", "-z", commit).split("\0").filter(Boolean)) {
+  for (const line of gitWithoutHistoryOverrides(repo, "ls-tree", "-r", "-t", "-z", commit, ...(paths.length > 0 ? ["--", ...paths] : [])).split("\0").filter(Boolean)) {
     const tab = line.indexOf("\t");
     const [mode, , sha] = line.slice(0, tab).split(" ");
     const path = line.slice(tab + 1);
@@ -247,11 +250,16 @@ export function gitTreeReader(repo: string, commit: string): CheckoutRead {
     if (siblings) siblings.push(path.slice(slash + 1));
     else children.set(parent, [path.slice(slash + 1)]);
   }
+  const blob = (mode: string) => ["120000", "100644", "100755"].includes(mode);
+  const picked = prefetch ? [...objects].filter(([path, { mode }]) => blob(mode) && prefetch(path)) : [];
+  const texts = objectTextsWithoutHistoryOverrides(repo, picked.map(([, { sha }]) => sha));
+  const read = new Map(picked.map(([path], index) => [path, texts[index]!]));
+  const text = (path: string, sha: string) => read.get(path) ?? gitTextWithoutHistoryOverrides(repo, "cat-file", "blob", sha);
   return (path) => {
     const object = objects.get(path);
     if (object?.mode === "040000") return { kind: "dir", entries: children.get(path) ?? [] };
-    if (object?.mode === "120000") return { kind: "link", target: gitTextWithoutHistoryOverrides(repo, "cat-file", "blob", object.sha) };
-    if (object?.mode === "100644" || object?.mode === "100755") return { kind: "file", content: gitTextWithoutHistoryOverrides(repo, "cat-file", "blob", object.sha) };
+    if (object?.mode === "120000") return { kind: "link", target: text(path, object.sha) };
+    if (object?.mode === "100644" || object?.mode === "100755") return { kind: "file", content: text(path, object.sha) };
     return undefined;
   };
 }

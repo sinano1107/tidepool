@@ -908,6 +908,12 @@ export function commitWork(path: string, file: string, body: string | Buffer): v
   git(path, "commit", "-m", `add ${file}`);
 }
 
+/** skill の置き場の file を、親の dir を作ってから `commitWork` で commit する。 */
+export function commitSkill(repo: string, path: string, body = "---\ndescription: File an issue.\n---\nFile it.\n"): void {
+  mkdirSync(dirname(join(repo, path)), { recursive: true });
+  commitWork(repo, path, body);
+}
+
 /** 盤面の削除の手を差し替え、木 `at` の次の削除を mode の失敗で投げさせる —— ADR 0486 決定2 の手は木の中の mode では止まらない。
  *  `midway` なら投げる前に `.git` を消す(途中で止まった形、#3625)。ほかの木の削除と、`at` の2度目の削除は本物の手が消す。使う
  *  テストの file は `vi.mock("../src/remove-tree.js", …)` で手を `vi.fn` に包む(先例 tests/workbench-timeout.test.ts の worker-tree-git-timeout.js)。 */
@@ -985,34 +991,25 @@ export function commitOnRefByHand(path: string, ref: string): string {
   return byHand;
 }
 
+/** stage が落ちる worktree の形 —— 入れ子の repo は stage が外して呼び手に渡すので含まない(ADR 0494 決定1・3)。 */
 export const STAGING_FAILURES = [
-  { shape: "unborn nested repo", reason: "does not have a commit checked out", symlink: undefined },
   { shape: "symlink over hidden settings", reason: "beyond a symbolic link", symlink: "missing" },
   { shape: "symlink loop", reason: "ELOOP", symlink: ".claude" },
 ] as const;
 
-/** ADR 0494 決定1: 入れ子の repo でない stage の失敗 —— 入れ子の repo は門と出題の写しが拒み、門の無い解放は取り置く。 */
-export const NON_NESTED_STAGING_FAILURES = STAGING_FAILURES.filter(({ shape }) => shape !== "unborn nested repo");
-
 export const gitObjectFileCount = (repo: string) =>
   readdirSync(join(repo, ".git", "objects"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).length;
 
-/** Leave a working tree Git cannot stage. The returned repair restores the tracked path. */
+/** Leave a working tree Git cannot stage: the tracked `.claude/settings.json` turns into a `.claude` symlink. The returned repair restores the tracked path. */
 export function breakCheckoutStaging(checkout: string, { symlink }: (typeof STAGING_FAILURES)[number]): () => void {
-  const entry = symlink === undefined ? "mod" : ".claude";
-  const path = join(checkout, entry);
-  if (symlink !== undefined) mkdirSync(path, { recursive: true });
-  commitWork(checkout, symlink === undefined ? entry : `${entry}/settings.json`, "tracked\n");
+  const path = join(checkout, ".claude");
+  mkdirSync(path, { recursive: true });
+  commitWork(checkout, ".claude/settings.json", "tracked\n");
   rmSync(path, { recursive: true });
-  if (symlink === undefined) {
-    mkdirSync(path);
-    git(path, "init", "--quiet");
-  } else {
-    symlinkSync(symlink, path);
-  }
+  symlinkSync(symlink, path);
   return () => {
     rmSync(path, { recursive: true });
-    git(checkout, "restore", "--", entry);
+    git(checkout, "restore", "--", ".claude");
   };
 }
 

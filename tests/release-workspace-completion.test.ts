@@ -34,7 +34,6 @@ import {
   git,
   HUMAN_WEBUI,
   makeWorkspace,
-  NON_NESTED_STAGING_FAILURES,
   newTreePointsAtDamagedNamedBlob,
   pickedInterviewRoot,
   prepareAtPickup,
@@ -42,6 +41,7 @@ import {
   REPORT_ONLY_COMPLETION,
   readOnlyResidues,
   SETUP_REF_WRITE,
+  STAGING_FAILURES,
   seedTaskBranch,
   shimGit,
   WORK_COMPLETION,
@@ -440,7 +440,7 @@ it("無関係の repo を指す gitfile を持つ untracked の dir を、完了
 // (ADR 0365 決定3)は解放を落とさず記録にも入れず、WIP だけを task/<id> へ運んだ —— ADR 0494 決定3 の取り置きは tests/release-nested-worktree.test.ts
 
 // 旧: unborn nested repo(tracked な file の path に置いた commit の無い入れ子の repo)も解放の失敗だった —— ADR 0494 決定3 で入れ子の worktree の項目になる
-it.each(NON_NESTED_STAGING_FAILURES)("未決着の解放で $shape があれば task の失敗として worktree を取り置き、symlink の path を記録して checkout を消す(ADR 0367 決定1・2 / ADR 0485 決定1)", async (failure) => {
+it.each(STAGING_FAILURES)("未決着の解放で $shape があれば task の失敗として worktree を取り置き、symlink の path を記録して checkout を消す(ADR 0367 決定1・2 / ADR 0485 決定1)", async (failure) => {
   const { db, task, ws, place } = await pickedUpSession();
   try {
     breakCheckoutStaging(place.path, failure);
@@ -456,7 +456,7 @@ it.each(NON_NESTED_STAGING_FAILURES)("未決着の解放で $shape があれば 
   }
 });
 
-it.each(NON_NESTED_STAGING_FAILURES)("完了した Interview root の解放で $shape があれば、観測でなく worktree を取り置いて checkout を消す(ADR 0485 決定1 —— ADR 0367 決定3 から変わる)", async (failure) => {
+it.each(STAGING_FAILURES)("完了した Interview root の解放で $shape があれば、観測でなく worktree を取り置いて checkout を消す(ADR 0485 決定1 —— ADR 0367 決定3 から変わる)", async (failure) => {
   const db = openDb(":memory:");
   try {
     const { root, room, place } = await pickedInterviewRoot(db, "release-staging-failure", NOW);

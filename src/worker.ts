@@ -9,11 +9,12 @@ import type { TeardownAction } from "./teardown.js";
 export type SpawnFailure = Pick<Extract<EventPayload, { kind: "spawn_failed" }>, "error_code" | "message"> & {
   /** 同じ tree を読む限り retry が同じ失敗になる task の失敗(ADR 0360 決定3 / ADR 0379 決定4)と、
    *  帰り先の無い系譜の task の fork 元(ADR 0421 決定3 / ADR 0380 決定3)と、spawn の時点で初めて見える worker に届けない節の
-   *  宣言の不一致 —— 書き手に返せず、同じ tree の retry は同じ失敗になる(`withheld-sections-mismatch`、ADR 0498 決定4)。event には載せない。
+   *  宣言の不一致(`withheld-sections-mismatch`、ADR 0498 決定4)と skill の名前の重なり(`skill-name-overlap`、決定6)—— 書き手に返せず、
+   *  同じ tree の retry は同じ失敗になる。event には載せない。
    *  `repo-disagreement` は spawn の失敗でなく、入口の後の登録し直しで止まった pickup(ADR 0419 決定1・2)—— question は入口のもの。
    *  この経路に乗せるのは、scheduler の持つ worker の無い pickup の一撃のうち failure question を書いて `todo` へ戻すのがこれだけだから
    *  で、別の deps を足すと scheduler を組むすべての盤面と test に写しが要る(#3922)。 */
-  kind?: "unhideable-task-settings" | "unhideable-task-skills" | "no-return-lineage" | "withheld-sections-mismatch" | "repo-disagreement";
+  kind?: "unhideable-task-settings" | "unhideable-task-skills" | "no-return-lineage" | "withheld-sections-mismatch" | "skill-name-overlap" | "repo-disagreement";
 };
 
 /** 盤面の env から名指しで写す(ADR 0358 決定2)—— 盤面に無い名前は鍵ごと載せない。 */
