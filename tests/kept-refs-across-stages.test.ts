@@ -1,12 +1,12 @@
 import { existsSync, renameSync, rmSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask } from "../src/events.js";
 import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
-import { releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup } from "./harness.js";
-import { keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo } from "./kept-work-fixture.js";
+import { keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo, releaseStoppedBefore } from "./kept-work-fixture.js";
 
 // ADR 0506 決定1〜5: 止まった解放のやり直しが別の段に落ちても、各段は自分の起点を取り置き、その pickup の event と question は prefix の下の ref を
 // 全部名指す —— 自分の段が書いていない ref は名前と盤面が書いた本文から言えることだけを言う。
@@ -22,12 +22,20 @@ const SCAFFOLD_HOLDS = "the last state of the nested repository scaffold, with n
 let db: Db;
 afterEach(() => db?.close());
 
-/** 走る task の checkout に、タスクブランチに無い別ブランチの commit(`side`)、tracked な symlink、入れ子の repo `scaffold` を置く。 */
-async function session(name: string): Promise<{ named: WorkspaceConfig; task: Task; place: TaskCheckoutPlace; pickup: number; side: string; prefix: string }> {
+/** 走る task の checkout —— 作業はまだ置かない。 */
+async function pickedUp(name: string): Promise<{ named: WorkspaceConfig; task: Task; place: TaskCheckoutPlace; pickup: number; prefix: string }> {
   const named = await makeWorkspace(name);
   db = openDb(":memory:");
   const task = pickupTask(db, registerTask(db, { type: "work", title: "work", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI), "deckhand", NOW)!;
   const place = (await prepareAtPickup(db, named, task)) as TaskCheckoutPlace;
+  const pickup = latestEventOfTask(db, task.id, "task_picked_up")!.id;
+  return { named, task, place, pickup, prefix: `refs/board/kept/${task.id}/${pickup}/` };
+}
+
+/** 走る task の checkout に、タスクブランチに無い別ブランチの commit(`side`)、tracked な symlink、入れ子の repo `scaffold` を置く。 */
+async function session(name: string): Promise<{ named: WorkspaceConfig; task: Task; place: TaskCheckoutPlace; pickup: number; side: string; prefix: string }> {
+  const picked = await pickedUp(name);
+  const { task, place } = picked;
   git(place.path, "switch", "--quiet", "-c", "side");
   commitWork(place.path, "side.txt", "side\n");
   const side = git(place.path, "rev-parse", "HEAD");
@@ -36,16 +44,12 @@ async function session(name: string): Promise<{ named: WorkspaceConfig; task: Ta
   git(place.path, "add", "link");
   git(place.path, "commit", "--quiet", "-m", "link the readme");
   nestedRepo(join(place.path, "scaffold"));
-  const pickup = latestEventOfTask(db, task.id, "task_picked_up")!.id;
-  return { named, task, place, pickup, side, prefix: `refs/board/kept/${task.id}/${pickup}/` };
+  return { ...picked, side };
 }
 
 /** 取り置きの event を書く前に止まる解放を1回撃つ。 */
-function releaseStoppedBeforeTheKeptEvent(place: TaskCheckoutPlace, task: Task): void {
-  db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_beyond_branch_kept' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
-  releaseWorkspace(db, place, task, NOW);
-  db.exec("DROP TRIGGER stop_release");
-}
+const releaseStoppedBeforeTheKeptEvent = (place: TaskCheckoutPlace, task: Task) =>
+  releaseStoppedBefore(db, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
 
 const setGitAside = (place: TaskCheckoutPlace) => renameSync(join(place.path, ".git"), join(place.path, "..", "git-aside"));
 const restoreGit = (place: TaskCheckoutPlace) => renameSync(join(place.path, "..", "git-aside"), join(place.path, ".git"));
@@ -73,11 +77,31 @@ it("2段目が ref を書いて止まった解放のやり直しが1段目に落
   expect(JSON.stringify(event)).not.toContain("uncommitted changes");
   const [question] = keptQuestions(db, task.id);
   for (const [ref, sha] of kept) expect(question!.purpose).toContain(`- ${ref} at ${sha}`);
-  expect(question!.purpose).toContain("These paths are not in it (a populated submodule, or not a regular file):\n- link");
+  expect(question!.purpose).toContain(`These paths are not in ${keptWorktreeRef(task.id, pickup)} (a populated submodule, or not a regular file):\n- link`);
   expect(existsSync(place.path)).toBe(false);
 });
 
-it("checkout の中に linked worktree があれば、1段目に落ちたやり直しは2段目の ref の位置を分からないと記録し、解放は済む(ADR 0506 決定5)", async () => {
+it("2段目が ref を書いて止まった解放のやり直しが1段目に落ちれば、1段目に取り置く作業が無くても event と question は2段目の ref を名指す(ADR 0506 決定1)", async () => {
+  const { named, task, place, prefix } = await pickedUp("stopped-second-stage-then-first-with-nothing-to-keep");
+  git(place.path, "worktree", "add", "--quiet", "--detach", join(place.path, "wt"), "HEAD");
+  setGitAside(place);
+  releaseStoppedBeforeTheKeptEvent(place, task);
+  restoreGit(place);
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  const kept = keptRefs(named, prefix);
+  expect(kept).toHaveLength(2);
+  const events = keptEvents(db, task.id);
+  expect(events).toHaveLength(1);
+  expect(events[0]!.refs.map(({ ref }) => ref).sort()).toEqual(kept.map(([ref]) => ref).sort());
+  const questions = keptQuestions(db, task.id);
+  expect(questions).toHaveLength(1);
+  for (const [ref, sha] of kept) expect(questions[0]!.purpose).toContain(`- ${ref} at ${sha}`);
+  expect(existsSync(place.path)).toBe(false);
+});
+
+it("2段目が ref を書いて止まった解放のやり直しが1段目に落ちれば、checkout の中に linked worktree があるとき2段目の ref の位置は分からないと記録し、解放は済む(ADR 0506 決定5)", async () => {
   const { named, task, place, pickup, prefix } = await session("stopped-second-stage-with-linked-worktree");
   git(place.path, "worktree", "add", "--quiet", "-b", "inside", join(place.path, "wt"));
   commitWork(join(place.path, "wt"), "inside.txt", "inside\n");
@@ -109,16 +133,16 @@ it("1段目が ref を書いて止まった解放のやり直しが2段目に落
   const [event] = keptEvents(db, task.id);
   expect(event!.refs[0]!.ref).toBe(keptWorktreeRef(task.id, pickup));
   expect(event!.refs.map(({ ref }) => ref).sort()).toEqual(keptRefs(named, prefix).map(([ref]) => ref).sort());
-  // 2段目は .git を読めない —— linked worktree の有無を知らず、番号付きの ref の位置は分からない
+  // ADR 0506 決定5: 2段目は .git を読めず linked worktree の有無を知らない —— 1段目の ref の位置は分からない
   expect(event!.refs).toContainEqual({ ref: numbered, sha: valueOf(named, numbered), worktree_paths: null });
-  expect(event!.refs).toContainEqual({ ref: keptNestedWorktreeRef(task.id, pickup), sha: valueOf(named, keptNestedWorktreeRef(task.id, pickup)), holds: SCAFFOLD_HOLDS });
+  expect(event!.refs).toContainEqual({ ref: keptNestedWorktreeRef(task.id, pickup), sha: valueOf(named, keptNestedWorktreeRef(task.id, pickup)), holds: SCAFFOLD_HOLDS, worktree_paths: null });
   const purpose = keptQuestions(db, task.id)[0]!.purpose;
   expect(purpose).toContain(`- ${numbered} at ${valueOf(named, numbered)}\n`);
   expect(purpose).toContain(`- ${keptNestedWorktreeRef(task.id, pickup)} at ${valueOf(named, keptNestedWorktreeRef(task.id, pickup))}: ${SCAFFOLD_HOLDS}`);
   expect(existsSync(place.path)).toBe(false);
 });
 
-it("1段目に落ちて止まった解放のやり直しでは、入れ子の repo が無くても1段目の番号付きの ref の位置は分からないと記録し、自分を隠す .gitignore の観測は理由を残して解放は済む(ADR 0506 決定5)", async () => {
+it("1段目が ref を書いて止まった解放のやり直しが2段目に落ちれば、入れ子の repo が無くても1段目の番号付きの ref の位置は分からないと記録し、自分を隠す .gitignore の観測は理由を残して解放は済む(ADR 0506 決定5)", async () => {
   const { named, task, place, prefix } = await session("stopped-first-stage-then-second-without-nested");
   releaseStoppedBeforeTheKeptEvent(place, task);
   rmSync(join(place.path, "scaffold"), { recursive: true });
@@ -132,7 +156,7 @@ it("1段目に落ちて止まった解放のやり直しでは、入れ子の re
   expect(existsSync(place.path)).toBe(false);
 });
 
-it("1段目に落ちて止まった解放のやり直しで2段目も取り置けず盤面が checkout を持てば、持つ question は1段目の ref を名指し、作業が名前の場所に無いとは言わない(ADR 0506 決定1)", async () => {
+it("1段目が ref を書いて止まった解放のやり直しが2段目に落ちて取り置けず盤面が checkout を持てば、持つ question は1段目の ref を名指し、作業が名前の場所に無いとは言わない(ADR 0506 決定1)", async () => {
   const { named, task, place, pickup, prefix } = await session("stopped-first-stage-then-held");
   releaseStoppedBeforeTheKeptEvent(place, task);
   setGitAside(place);
@@ -147,6 +171,27 @@ it("1段目に落ちて止まった解放のやり直しで2段目も取り置�
   expect(purpose).toContain(`- ${keptNestedWorktreeRef(task.id, pickup)} at ${valueOf(named, keptNestedWorktreeRef(task.id, pickup))}: ${SCAFFOLD_HOLDS}`);
   expect(purpose).not.toContain("kept in workspace");
   expect(existsSync(place.path)).toBe(true);
+});
+
+it("1段目が ref を書いて止まった解放のやり直しが2段目に落ちて盤面が checkout を持った後、取り置きをやり直す答えが取り置けば、event と書き直した question は1段目の ref を名指す(ADR 0506 決定1・3)", async () => {
+  const { named, task, place, pickup, prefix } = await session("stopped-first-stage-then-held-then-redone");
+  releaseStoppedBeforeTheKeptEvent(place, task);
+  setGitAside(place);
+  leaveUntreeablePath(place.path);
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+  rmSync(join(place.path, "git~1"), { recursive: true });
+  const [question] = keptQuestions(db, task.id);
+
+  redoSetAside(db, named, question!, NOW, "webui", dirname(dirname(place.path)))?.();
+
+  const numbered = `${prefix}0`;
+  const nested = keptNestedWorktreeRef(task.id, pickup);
+  const [event] = keptEvents(db, task.id);
+  expect(event!.refs).toContainEqual({ ref: numbered, sha: valueOf(named, numbered), worktree_paths: null });
+  expect(event!.refs).toContainEqual({ ref: nested, sha: valueOf(named, nested), holds: SCAFFOLD_HOLDS, worktree_paths: null });
+  const purpose = getTask(db, question!.id)!.purpose;
+  expect(purpose).toContain(`- ${numbered} at ${valueOf(named, numbered)}\n`);
+  expect(purpose).toContain(`- ${nested} at ${valueOf(named, nested)}: ${SCAFFOLD_HOLDS}`);
 });
 
 it("同じ段のやり直しで、起点の値が今の観測と合わない番号付きの ref は名札を持たない(ADR 0506 決定4)", async () => {
