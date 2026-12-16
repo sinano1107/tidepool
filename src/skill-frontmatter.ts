@@ -232,11 +232,12 @@ export function checkoutFileReader(root: string): CheckoutRead {
   };
 }
 
-/** The read port over one commit's tree, read without history overrides (ADR 0369 決定7). A gitlink is not a directory. */
-export function gitTreeReader(repo: string, commit: string): CheckoutRead {
+/** The read port over one commit's tree, read without history overrides (ADR 0369 決定7). A gitlink is not a directory.
+ *  `paths` narrows the listing to those subtrees (their parent trees still read as directories). */
+export function gitTreeReader(repo: string, commit: string, paths: readonly string[] = []): CheckoutRead {
   const objects = new Map<string, { mode: string; sha: string }>();
   const children = new Map<string, string[]>();
-  for (const line of gitWithoutHistoryOverrides(repo, "ls-tree", "-r", "-t", "-z", commit).split("\0").filter(Boolean)) {
+  for (const line of gitWithoutHistoryOverrides(repo, "ls-tree", "-r", "-t", "-z", commit, ...(paths.length > 0 ? ["--", ...paths] : [])).split("\0").filter(Boolean)) {
     const tab = line.indexOf("\t");
     const [mode, , sha] = line.slice(0, tab).split(" ");
     const path = line.slice(tab + 1);

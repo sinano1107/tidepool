@@ -11,7 +11,7 @@ const escaped = (text: string) => text.toUpperCase().replace(/[.*+?^${}()|[\]\\]
 
 /** ADR 0493 決定7: `.tidepool/` は root のこの2つだけ —— 保守役の例外を `.tidepool/` の他(#3759 の agent の定義)に及ぼさない。 */
 export const WORKER_INSTRUCTIONS_PATH = ".tidepool/worker-instructions.yaml";
-const TIDEPOOL_SKILLS_DIR = ".tidepool/skills";
+export const TIDEPOOL_SKILLS_DIR = ".tidepool/skills";
 
 /** 深さを問わない basename と、dir の下(dir 自身と、その祖先の tree でない entry を含む —— `diff-tree -r` は tree を行に出さないので、
  *  その名前で終わる行は tree でない entry)。大文字に畳んでから照らす(ADR 0362 の Status 追記: `ſ` → `S`、`ﬁ` → `FI` も畳まれる)。 */

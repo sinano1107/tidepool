@@ -279,3 +279,20 @@ it("取り置きの question は当たった path と軸を、完了の門の拒
   expect(context).not.toContain("complete_task");
   expect(context).not.toContain("beyond its task branch");
 });
+
+/** `.tidepool/skills/` と checkout の置き場に skill を置いて commit する。 */
+const commitSkillAt = (repo: string, path: string) => {
+  mkdirSync(join(repo, path, ".."), { recursive: true });
+  commitWork(repo, path, "---\ndescription: File an issue.\n---\nFile it.\n");
+};
+
+// ADR 0498 決定2・6: task 自身の commit が作った skill の名前の重なりは、完了の門と同じ判定で取り置く
+it("未決着の解放は、worker の commit が作った skill の名前の重なりを task/<id> へ運ばず、重なりの entry を名指して取り置く", async () => {
+  const s = await session((ws) => commitSkillAt(ws.path, ".tidepool/skills/filing/SKILL.md"));
+  const before = s.namedTip();
+  commitSkillAt(s.place.path, ".claude/skills/filing/SKILL.md");
+
+  s.release();
+
+  expectKeptFor(s, before, [{ axis: "skill_name_overlap", path: ".tidepool/skills/filing" }, { axis: "skill_name_overlap", path: ".claude/skills/filing" }]);
+});

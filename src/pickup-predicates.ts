@@ -6,9 +6,10 @@ import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./bo
 import type { Db } from "./db.js";
 import { git, readCheckoutRemote, resolvedCommit } from "./git.js";
 import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetworkDestination } from "./github-auth.js";
-import { WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
+import { TIDEPOOL_SKILLS_DIR, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
 import { repositoryLabel, sameRepository } from "./repo-access.js";
+import { SkillNameOverlapError, skillNameOverlapReason, skillNameOverlapsAt } from "./skill-injection.js";
 import { auditedPosedEventId, getTask, interviewRole, interviewRoomPath, interviewRootIdOf, isRca, latestPosedProbe, posedProbe, type Task, unsettledOpenersOf } from "./tasks.js";
 import { withheldSectionsPlan } from "./withheld-sections.js";
 import type { WorkspaceConfig } from "./workspace.js";
@@ -163,7 +164,20 @@ function afterOpenPredicates(place: WorkspaceConfig, scope: string, kind: Checko
       phase: "after-open" as const, place,
       describe: `${prefix}the worker-withheld sections declared in \`${WORKER_INSTRUCTIONS_PATH}\` on the ${branch}, if any, name only Markdown instruction files in its tree, with no symlink at or along their paths, and headings those files have.`,
       check: () => {
-        if (placeHasRepository(place.path)) withheldSectionsPlan(place, exactProtectedBranchRef(place), withheldSectionsRepair(place));
+        if (placeHasRepository(place.path)) withheldSectionsPlan(place, exactProtectedBranchRef(place), protectedBranchRepair(place, `the fix to ${WORKER_INSTRUCTIONS_PATH}`));
+      },
+    },
+    // ADR 0498 決定6: 保護ブランチの tree にある skill の名前の重なり(ADR 0497 決定5)—— 判定は保護ブランチの版で、許可リストを当てた後の一覧に依らない
+    {
+      phase: "after-open" as const, place,
+      describe: `${prefix}no skill in \`${TIDEPOOL_SKILLS_DIR}/\` on the ${branch} has the same name as a checkout skill in \`.claude/skills\`, \`.agents/skills\` or \`.codex/skills\`.`,
+      check: () => {
+        if (!placeHasRepository(place.path)) return;
+        const commit = exactProtectedBranchRef(place);
+        const overlaps = skillNameOverlapsAt(place.path, commit);
+        if (overlaps.length > 0) {
+          throw new SkillNameOverlapError(skillNameOverlapReason(place.name, commit, overlaps, protectedBranchRepair(place, "a rename or removal of one skill of each shared name")));
+        }
       },
     }]),
   ];
@@ -387,13 +401,13 @@ function recordedRoomPredicates(
   ];
 }
 
-/** ADR 0493 決定3 / ADR 0498 決定1・4: 保護ブランチの宣言の直し方 —— skill の注入の止まり(`skillInjectionRepair`)と同じ道。
- *  直し方の文を持つのは門の項だけで、spawn の時点の不一致は task の失敗になり人間に直させない。 */
-function withheldSectionsRepair(workspace: WorkspaceConfig): string {
+/** ADR 0493 決定3 / ADR 0498 決定1・4・6: 保護ブランチの tree の直し方(`fix` は直す変更の名詞句)—— skill の注入の止まり(`skillInjectionRepair`)と
+ *  同じ道。直し方の文を持つのは門の項だけで、spawn の時点の不一致は task の失敗になり人間に直させない。 */
+function protectedBranchRepair(workspace: WorkspaceConfig, fix: string): string {
   const protectedName = protectedBranch(workspace);
   const repair = isRemoteBacked(workspace)
-      ? `Merge the fix to ${WORKER_INSTRUCTIONS_PATH} into the repository's ${JSON.stringify(protectedName)} branch.`
-      : `Use \`open_workbench\` for ${workspace.name}, commit the fix to ${WORKER_INSTRUCTIONS_PATH} there, and answer \`take in\` on the workbench question.`;
+      ? `Merge ${fix} into the repository's ${JSON.stringify(protectedName)} branch.`
+      : `Use \`open_workbench\` for ${workspace.name}, commit ${fix} there, and answer \`take in\` on the workbench question.`;
   return `${repair} Then answer \`repaired\`.`;
 }
 

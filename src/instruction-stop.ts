@@ -312,6 +312,18 @@ function writerRecords(db: Db, place: Place, stopped: Task, agent: string, maint
   };
 }
 
+/** ADR 0498 決定2・6: `paths` のうち、`tip` で最後に書いた commit の書き手がその task 自身のもの —— 書き手は spawn の線と同じ読み(ADR 0448 決定1)。
+ *  完了の門と門の無い解放が、task 自身の commit が作った壊れだけを書き手に返すのに使う(子の merge back・人間の commit は返さない)。 */
+export function pathsWrittenByTask(db: Db, place: Place, task: Task, tip: string, paths: readonly string[]): string[] {
+  if (paths.length === 0) return [];
+  const writerOf = writerRecords(db, place, task, "", new Set());
+  const { lastWrite } = instructionHistory(db, place.name, place.path);
+  return paths.filter((path) => {
+    const writer = writerOf(lastWrite(path, tip));
+    return writer.kind === "task" && writer.id === task.id;
+  });
+}
+
 /** 門が読んだ tip(比べる相手と `tip` の merge-base `base` から `tip` までの `delta`)。 */
 export interface JudgedTip {
   base: string;

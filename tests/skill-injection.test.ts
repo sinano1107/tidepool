@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
 import { splitFrontmatter } from "../src/registry.js";
-import { assertCheckoutInjectionSkills, checkoutSkillInjection } from "../src/skill-injection.js";
+import { checkoutFileReader } from "../src/skill-frontmatter.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection, skillNameOverlaps } from "../src/skill-injection.js";
 import { tempDir } from "./temp-dir.js";
 
 it("SKILL.md が閉じの --- で終わっても、注入する本文に frontmatter を入れない(CLI と同じ正規化)", async () => {
@@ -175,4 +176,62 @@ it("Codex が読まない .claude/skills にしか無い skill は、届けな�
   writeSkill(checkout, ".claude/skills/guide/SKILL.md", "---\nname: guide\n---\nbody\n");
 
   expect(checkoutSkillInjection(checkout, "codex", { unlockSkills: ["guide"], systemPrompt: "" })).toMatchObject({ unlockMissing: ["guide"] });
+});
+
+// ADR 0497 決定1・3・4 / ADR 0493 決定6: `.tidepool/skills/` はどちらの Harness でも写しと注入の元
+it("Claude の解錠の列は .tidepool/skills/ の skill を repo plugin に写し、checkout が運ぶ名前には数えない", async () => {
+  const checkout = await tempDir("tidepool-unlock-");
+  const plugin = await tempDir("tidepool-unlock-plugin-");
+  writeSkill(checkout, ".tidepool/skills/filing/SKILL.md", "---\ndescription: File an issue.\ndisable-model-invocation: true\n---\nFile it.\n");
+
+  const result = checkoutSkillInjection(checkout, "claude-code", { unlockSkills: ["filing"], systemPrompt: "" }, () => plugin);
+
+  expect(result).toMatchObject({ missing: undefined, skillCallNames: new Map([["filing", "repo:filing"]]), unlockMissing: [], carried: new Set() });
+  const copy = splitFrontmatter(readFileSync(join(plugin, "skills/filing/SKILL.md"), "utf8"))!;
+  expect(parse(copy.frontmatter)).toEqual({ name: "filing", description: "File an issue." });
+  expect(copy.body).toBe("File it.\n");
+});
+
+it("Codex の解錠の列は、#4710 まで .tidepool/skills/ の名前を届けなかった名前に載せるだけで止めない", async () => {
+  const checkout = await tempDir("tidepool-unlock-");
+  writeSkill(checkout, ".tidepool/skills/filing/SKILL.md", "---\ndescription: File an issue.\n---\nFile it.\n");
+
+  expect(checkoutSkillInjection(checkout, "codex", { unlockSkills: ["filing"], systemPrompt: "" })).toMatchObject({ missing: undefined, unlockMissing: ["filing"], carried: new Set() });
+  expect(() => assertCheckoutInjectionSkills(checkout, "codex", { unlockSkills: ["filing"] })).not.toThrow();
+});
+
+it.each(["claude-code", "codex"] as const)("%s の注入の列は .tidepool/skills/ の本文を注入する", async (harness) => {
+  const checkout = await tempDir("tidepool-injection-");
+  writeSkill(checkout, ".tidepool/skills/filing/SKILL.md", "---\ndescription: File an issue.\n---\nFile it.\n");
+
+  expect(checkoutSkillInjection(checkout, harness, { injectSkills: ["filing"], systemPrompt: "" })).toMatchObject({
+    missing: undefined,
+    injected: [{ name: "filing", path: ".tidepool/skills/filing/SKILL.md", body: "File it.\n" }],
+    carried: new Set(),
+  });
+});
+
+it(".tidepool/skills/ の entry が指示の file の集合の外を指す link なら、その名前は無いと数える(ADR 0448 決定1)", async () => {
+  const checkout = await tempDir("tidepool-unlock-");
+  writeSkill(checkout, "docs/filing/SKILL.md", "---\ndescription: File an issue.\n---\nFile it.\n");
+  mkdirSync(join(checkout, ".tidepool/skills"), { recursive: true });
+  symlinkSync("../../docs/filing", join(checkout, ".tidepool/skills/filing"));
+
+  expect(checkoutSkillInjection(checkout, "claude-code", { unlockSkills: ["filing"], systemPrompt: "" }, () => "/never")).toMatchObject({ missing: { inject: [], unlock: ["filing"] } });
+});
+
+// ADR 0497 決定5: `.tidepool/skills/` の名前と checkout の skill の名前(どちらの Harness の置き場でも)の重なり
+it.each([
+  [".claude/skills の dir 名", ".claude/skills/filing/SKILL.md", "---\ndescription: Other.\n---\nbody\n", ".claude/skills/filing"],
+  [".agents/skills の frontmatter の name", ".agents/skills/issue-filer/SKILL.md", "---\nname: '  filing '\n---\nbody\n", ".agents/skills/issue-filer"],
+  // Codex は frontmatter の name で呼ぶが、dir 名も数える(fail-closed)
+  [".codex/skills の dir 名(frontmatter の name は別)", ".codex/skills/filing/SKILL.md", "---\nname: filer\n---\nbody\n", ".codex/skills/filing"],
+])(".tidepool/skills/ の名前は %s と重なる", async (_case, path, text, place) => {
+  const checkout = await tempDir("tidepool-overlap-");
+  writeSkill(checkout, ".tidepool/skills/filing/SKILL.md", "---\ndescription: File an issue.\n---\nFile it.\n");
+  writeSkill(checkout, ".tidepool/skills/notes/SKILL.md", "---\ndescription: Notes.\n---\nbody\n");
+  writeSkill(checkout, path, text);
+  writeSkill(checkout, ".claude/skills/guide/SKILL.md", "---\ndescription: Guide.\n---\nbody\n");
+
+  expect(skillNameOverlaps(checkoutFileReader(checkout))).toEqual([{ name: "filing", paths: [".tidepool/skills/filing", place] }]);
 });
