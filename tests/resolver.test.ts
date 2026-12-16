@@ -610,7 +610,7 @@ it("外の変化の観測で盤面が cancel した解き手の解放も、進�
   const { db, ws, root } = await conflictedRoot("resolver-release-observed-cancel");
   const { resolver, place } = await pickedResolver(db, ws, root);
   const before = git(ws.path, "rev-parse", `task/${resolver.id}`);
-  // watchdog が session を止める手の中の cancel(`cancelObservedResolver`)と同じ形
+  // watchdog が session を止める手の中の cancel(`cancelResolverStoppingSession`)と同じ形
   cancelResolverByBoard(db, resolver.id, { resolver_observed: "pr_head_moved" }, NOW, resolver.id);
 
   releaseWorkspace(db, place, getTask(db, resolver.id)!, NOW);

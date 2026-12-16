@@ -111,7 +111,7 @@ export const unusedLanding: Landing = {
   async observeAutoMergeOutcomes() {},
   reviewMergePaths() { return undefined; },
   async tick() {},
-  async cancelResolverOnOutsideChange() {
+  async cancelResolverBeforePickup() {
     return false;
   },
   takeInFlightMark() {

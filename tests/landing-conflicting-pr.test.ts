@@ -606,7 +606,7 @@ it("pickup の直前の読み直しで PR が外で merge されていれば、�
   const [resolver] = c.resolvers();
   c.github.scriptMergedOutside(1);
 
-  expect(await c.landing.cancelResolverOnOutsideChange(resolver!)).toBe(true);
+  expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(true);
 
   expect(listEvents(c.db, resolver!.id).find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver_observed: "pr_merge_observed" } });
 });
@@ -619,7 +619,7 @@ it("閉じた PR の根の解き手は、pickup の前に決着の記録で canc
   appendEvent(c.db, { taskId: c.work.id, actorId: BOARD_ACTOR_ID, origin: "board", at: c.clock.now(), payload: { kind: "pr_close_observed", pr_number: 1 } });
   const reads = c.github.stateChecks.length;
 
-  expect(await c.landing.cancelResolverOnOutsideChange(resolver!)).toBe(true);
+  expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(true);
 
   expect(getTask(c.db, resolver!.id)?.status).toBe("cancelled");
   expect(c.github.stateChecks).toHaveLength(reads);
@@ -634,7 +634,7 @@ it("pickup の直前の読み直しは、盤面の push の印がある間の新
   const release = c.landing.takeInFlightMark(c.work.id)!;
   await pushOutsideBoard(c.workspace, c.work.id);
 
-  expect(await c.landing.cancelResolverOnOutsideChange(resolver!)).toBe(false);
+  expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(false);
 
   release();
   expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
@@ -654,7 +654,7 @@ it("pickup の直前の読み直しは、読む間に盤面が push して記録
     return state;
   });
 
-  expect(await c.landing.cancelResolverOnOutsideChange(resolver!)).toBe(false);
+  expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(false);
 
   expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
 });
@@ -753,7 +753,7 @@ it("pickup の直前の読み直しで PR の状態が読めなければ、解�
   const [resolver] = c.resolvers();
   c.github.scriptStateReadFailure(1, new Error("GitHub is unreachable"));
 
-  expect(await c.landing.cancelResolverOnOutsideChange(resolver!)).toBe(true);
+  expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(true);
 
   expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
   expect(promotionFailures(c.db, c.work.id)).toEqual([]);
@@ -766,7 +766,7 @@ it("pickup の直前の読み直しが根の記録と宣言の食い違いに当
   const [resolver] = c.resolvers();
   c.github.scriptStateReadFailure(1, new DeclaredRepoMismatchError("the root's recorded repo differs from the declaration"));
 
-  expect(await c.landing.cancelResolverOnOutsideChange(resolver!)).toBe(true);
+  expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(true);
 
   expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
   expect(promotionFailures(c.db, c.work.id).map(({ question_pr_promotion_repo_mismatch }) => question_pr_promotion_repo_mismatch)).toEqual([1]);

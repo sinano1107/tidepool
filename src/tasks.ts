@@ -10,7 +10,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { shortRef } from "./git.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
@@ -1158,7 +1158,12 @@ export function countUnsettledTasksReferencing(
  *  SQL 述語(ADR 0289 決定1)。収束の候補の除外と、削除の扉の「一度着地した」が共有する —— hold した根はどちらでもない。 */
 export function localLandingOpenOrExecutedSql(taskRef: string): string {
   return `(EXISTS (SELECT 1 FROM tasks q WHERE q.question_pending_local_merge_task_id = ${taskRef} AND ${unsettledSql("q.status")})
-           OR EXISTS (SELECT 1 FROM events e WHERE e.task_id = ${taskRef} AND e.kind = 'local_merge_executed'))`;
+           OR ${localLandingExecutedSql(taskRef)})`;
+}
+
+/** local 着地を執行した(`local_merge_executed`、ADR 0289 決定1)SQL 述語 —— 着地の終わりの記録(`landingEndedSql`)とは別の event で、収束はこれで根を終わらせる。 */
+function localLandingExecutedSql(taskRef: string): string {
+  return `EXISTS (SELECT 1 FROM events e WHERE e.task_id = ${taskRef} AND e.kind = 'local_merge_executed')`;
 }
 
 /** 着地の終わりの記録の kind —— merge の記録か内容で終わった PR の根(`landing_finished`、ADR 0265 決定3)、運ぶ内容が無かった根
@@ -1173,15 +1178,22 @@ function taskBranchLostInForceSql(taskRef: string): string {
 }
 
 /** 着地が終わった task の唯一の SQL 述語: 着地の終わりの記録か、効いている失われた event(ADR 0407 決定1 —— 終わりの記録は書かず、根か・
- *  種類・PR の有無を問わない)。収束の候補・PR の根が子孫を外す読み・着地を待つ数え・削除の扉が読む(landing.ts は import の向きでここから読む)。 */
+ *  種類・PR の有無を問わない)。収束の候補・PR の根が子孫を外す読み・着地を待つ数え・削除の扉が読む(landing.ts は import の向きでここから読む)。
+ *  local 着地の執行(`localLandingExecutedSql`)は含まない —— 含めて読むのは `landingOver`。 */
 export function landingEndedSql(taskRef: string): string {
   return `(EXISTS (SELECT 1 FROM events ended WHERE ended.task_id = ${taskRef} AND ended.kind IN ${LANDING_ENDED_KINDS_SQL})
            OR ${taskBranchLostInForceSql(taskRef)})`;
 }
 
-/** `landingEndedSql` の1件の読み —— 収束の回の途中で終わった根(give-up・「end landing」)を、撃つ直前に読み直す口。 */
+/** `landingEndedSql` の1件の読み(local 着地の執行は含まない)—— 収束の回の途中で終わった根(give-up・「end landing」)を、撃つ直前に読み直す口。 */
 export function landingEnded(db: Db, taskId: string): boolean {
   return db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${landingEndedSql("t.id")}`).get(taskId) !== undefined;
+}
+
+/** ADR 0504 決定1: `landingEnded` に local 着地の執行(`localLandingExecutedSql`)を足した読み —— 根の追いつきの (`task/<root>`, 保護ブランチ) がもう
+ *  導かれない。 */
+export function landingOver(db: Db, taskId: string): boolean {
+  return db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND (${landingEndedSql("t.id")} OR ${localLandingExecutedSql("t.id")})`).get(taskId) !== undefined;
 }
 
 /** 完了タスクが一度着地した(PR を開いた、ローカル着地が人間の手にあるか執行した、着地が終わった)SQL 述語。
@@ -1435,7 +1447,7 @@ export function landingUnendedSql(rowRef: string): string {
           AND ${rowRef}.interview_target_id IS NULL
           AND NOT ${resolverSql(rowRef)}
           AND NOT ${landingEndedSql(`${rowRef}.id`)}
-          AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = ${rowRef}.id AND e.kind = 'local_merge_executed'))`;
+          AND NOT ${localLandingExecutedSql(`${rowRef}.id`)})`;
 }
 
 /** ADR 0421 決定1: 削除の扉が着地を終える task —— その名前(導出した workspace)で着地がまだ終わっていない完了 task(`landingUnendedSql`)。
@@ -4977,6 +4989,24 @@ export function mergeBackQuestionsOn(db: Db, branches: string[]): string[] {
     .all({ branches: JSON.stringify(branches) }) as string[];
 }
 
+/** ADR 0504 決定1: (書く先, 運ばれる側) の生きている受け手(未決着の解き手 —— `carried` は印の相手側の ref —— と、question が開いている merge back の
+ *  作業台)と、その組を名指して配達を止めた question(受け手ではない —— `deliveryStopOn`)。 */
+export function receiversAndPairQuestions(db: Db): Array<ConflictPair & { id: string; resolver: boolean }> {
+  const rows = db
+    .prepare(
+      `SELECT t.id, json_extract(reg.payload, '$.resolver.target') AS target, json_extract(reg.payload, '$.resolver.counterpart') AS carried, 1 AS resolver
+         FROM tasks t JOIN events reg ON reg.task_id = t.id AND reg.kind = 'task_registered'
+        WHERE ${unsettledSql("t.status")} AND json_extract(reg.payload, '$.resolver') IS NOT NULL
+       UNION ALL
+       SELECT q.id, q.question_merge_back_target, q.question_merge_back_carried, 0 FROM tasks q WHERE ${mergeBackWorkbenchSql("q")}
+       UNION ALL
+       SELECT id, question_merge_back_failure_target, question_merge_back_failure_carried, 0 FROM tasks
+        WHERE type = 'question' AND status = 'todo' AND question_merge_back_failure_target IS NOT NULL`,
+    )
+    .all() as Array<ConflictPair & { id: string; resolver: 0 | 1 }>;
+  return rows.map((row) => ({ ...row, resolver: row.resolver === 1 }));
+}
+
 /** ADR 0492 決定9: 盤面のバグが書く先 `target`(`task/<id>`)への配達を止めた、開いている question の id。生きている受け手ではない。無ければ undefined。 */
 export function deliveryStopOn(db: Db, target: string): string | undefined {
   return db
@@ -5187,7 +5217,8 @@ export function resolverInTeardownOn(db: Db, target: string): string | undefined
 }
 
 /** ADR 0482 決定5 / ADR 0492 決定8: 解き手が倒れた —— 盤面の名義でない cancel(託した・failure question で abandon された・人間が cancel した)。盤面の cancel
- *  (pickup の clean な merge、外の変化の観測、ブランチの喪失、持ち主の人間担当への付け替え、持ち主と一緒に倒れた cascade)は倒れでない。根の区切りと merge back の内容ごとの倒れが同じこれを読む。 */
+ *  (`ResolverBoardCancel` —— pickup の clean な merge、外の変化の観測、ブランチの喪失、持ち主の人間担当への付け替え、持ち主と一緒に倒れた cascade、収束が
+ *  (書く先, 運ばれる側) をもう導かないこと(ADR 0504 決定2))は倒れでない。根の区切りと merge back の内容ごとの倒れが同じこれを読む。 */
 function resolverFellSql(rowRef: string): string {
   return `(${rowRef}.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM events c WHERE c.task_id = ${rowRef}.id AND c.kind = 'task_cancelled' AND c.actor_id = '${BOARD_ACTOR_ID}'))`;
 }
@@ -5232,11 +5263,11 @@ function resolversInPeriod(db: Db, rootId: string, protectedRef: string): string
 export const resolverRaisedInPeriod = (db: Db, rootId: string, protectedRef: string): boolean => resolversInPeriod(db, rootId, protectedRef).length > 0;
 
 /** ADR 0482 決定4・6: 盤面が解き手を盤面の名義で cancel する —— pickup の時点の merge が clean だった(`resolver_merged_cleanly` は書く先を進めた merge)か、
- *  外の変化を観測した(`resolver_observed`)。走っている解き手は、その session を止める手(`approvedStopTaskId`)の中でだけ cancel できる。 */
+ *  外の変化を観測した(`resolver_observed`)か、収束がその (書く先, 運ばれる側) をもう導かない(`resolver_retired`、ADR 0504 決定2)。走っている解き手は、その session を止める手(`approvedStopTaskId`)の中でだけ cancel できる。 */
 export function cancelResolverByBoard(
   db: Db,
   resolverId: string,
-  reason: { resolver_merged_cleanly: string } | { resolver_observed: PrOutsideChange } | { resolver_owner_reassigned: string },
+  reason: ResolverBoardCancel,
   now: Date,
   approvedStopTaskId?: string,
 ): void {
@@ -6328,7 +6359,7 @@ function cancelOrigin(
     return { origin_direct_cancel: { reason } };
   }
   // ADR 0482 決定4・6・11: 盤面の観測で倒れた解き手と、人間の回答をまだ受けていない託しには人間の判断の一跳びが無い。
-  if ("resolver_merged_cleanly" in payload || "resolver_observed" in payload || "resolver_owner_reassigned" in payload || "resolver_owner_fell" in payload || "resolver_handoff" in payload) return {};
+  if (isResolverBoardCancel(payload) || "resolver_handoff" in payload) return {};
   if ("origin_breach_task_id" in payload) {
     const declarer = getTask(db, payload.origin_breach_task_id)!;
     return { origin_breach: { title: declarer.title, reason: premiseBreachReason(db, declarer.id) } };

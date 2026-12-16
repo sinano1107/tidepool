@@ -238,6 +238,43 @@ export async function mergeOnGitHub(workspace: WorkspaceConfig, taskId: string) 
   git(merger, "push", "origin", "main");
 }
 
+export type MergeMethod = "merge commit" | "squash";
+
+/** done の根(dial は `escalate` —— 外の merge は tick が merge question の観測で記録する)。収束はまだ走っていない。checkout は保護ブランチに休む。 */
+export async function doneRoot(name: string) {
+  const { workspace } = await makeLandingWorkspace(name);
+  const { db, clock } = await openBoard();
+  const github = new FakeGitHubClient();
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate") });
+  const root = landingWork(db, clock);
+  checkoutTaskBranch(db, workspace, root.id);
+  commitWork(workspace.path, "feature.txt", "ready\n");
+  git(workspace.path, "checkout", "main");
+  finish(db, clock, root);
+  return { workspace, db, clock, github, landing, root: getTask(db, root.id)! };
+}
+
+/** 収束が PR #1 を開いた `doneRoot`。 */
+export async function escalatedRoot(name: string) {
+  const scene = await doneRoot(name);
+  await scene.landing.converge();
+  return { ...scene, root: getTask(scene.db, scene.root.id)! };
+}
+
+/** GitHub が PR を merge する —— `squash` は出元 repo のタスクブランチを origin の保護ブランチへ squash し、`merge commit` は merge commit を作る。
+ *  GitHub はその PR を merge 済みと答える。手元の写しは動かさない。 */
+export async function mergeOutside(workspace: WorkspaceConfig, github: FakeGitHubClient, taskId: string, method: MergeMethod) {
+  if (method === "squash") await mergeOnGitHub(workspace, taskId);
+  else {
+    const merger = await tempDir("tidepool-github-merge-commit-");
+    git(merger, "clone", workspace.repo!, ".");
+    git(merger, "fetch", workspace.head_repo!, `task/${taskId}`);
+    git(merger, "merge", "--no-ff", "-m", "merge the PR on GitHub", "FETCH_HEAD");
+    git(merger, "push", "origin", "main");
+  }
+  github.scriptMergedOutside(1);
+}
+
 /** `rootId` に立った解き手(ADR 0482 決定2)。 */
 export const resolversOf = (db: Db, rootId: string) => listChildren(db, rootId).filter(({ id }) => resolverMarkOf(db, id) !== undefined);
 
@@ -640,6 +677,34 @@ export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, worksp
   commitWork(place.path, file, "fixed\n");
   completeAtGate(db, repair, recordTaskCheckoutTip(db, place, repair.id, clock.now()), clock.now());
   return getTask(db, repair.id)!;
+}
+
+/** 根(`pr` なら収束が PR #1 を開いた `escalatedRoot`、でなければ PR の無い `doneRoot`)の下で、根の file を変える修理の merge back が conflict し、その
+ *  解き手が `todo` のまま残る場面(ADR 0504 / #4689 の観測)。 */
+export async function mergeBackResolverUnderRoot(name: string, { pr }: { pr: boolean }) {
+  const scene = pr ? await escalatedRoot(name) : await doneRoot(name);
+  const { workspace, db, clock, root } = scene;
+  const repair = await settleRepairNotMergedBack(db, clock, workspace, root.id);
+  await commitThroughTaskCheckout(db, clock, workspace, root, "repair.txt", "from the root\n");
+  tearDownRepair(db, clock, workspace, repair);
+  const [resolver] = resolversOf(db, root.id);
+  expect(resolver?.status).toBe("todo");
+  return { ...scene, repair, resolver: resolver! };
+}
+
+/** 根の着地の出口(ADR 0500)—— `content` は根の内容が盤面の外で保護ブランチに届く(収束はまだ読まない —— 読めば PR のある根は内容で、無い根は
+ *  `nothing_to_land` で着地を終える)、`merged` は GitHub が PR #1 を merge commit で merge し、tick が観測して収束が着地を終える。 */
+export async function endRootLanding(scene: Awaited<ReturnType<typeof doneRoot>>, exit: "content" | "merged") {
+  const { workspace, db, clock, github, landing, root } = scene;
+  if (exit === "content") {
+    await squashTaskIntoOrigin(workspace, root.id);
+    await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
+    return;
+  }
+  await mergeOutside(workspace, github, root.id, "merge commit");
+  await landing.tick("outside_merge");
+  await landing.converge();
+  expect(listEvents(db, root.id).map(({ kind }) => kind)).toContain("landing_finished");
 }
 
 /** 帰り先 `parent` と conflict する done の修理(`repair.txt`)—— 修理が分かれた後に `parent` のブランチが盤面の経路で同じ file を変える。

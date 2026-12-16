@@ -20,6 +20,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pr_promotion_observed: 'observed · PR promoted',
   conflict_settled_outside_observed: 'observed · conflict settled outside the board',
   task_branch_lost_observed: 'observed · task branch lost',
+  pair_retired_observed: 'observed · this branch no longer waits for this content',
   workspace_deleted_observed: 'observed · workspace registration deleted',
   quarantine_released: 'observed · quarantine lifted',
   routing_proposal_stale: 'observed · routing proposal stale',

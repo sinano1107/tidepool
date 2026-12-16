@@ -1,7 +1,9 @@
 import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "../src/defaults.js";
+import { appendEvent } from "../src/events.js";
 import { cancelTaskDirectly, getTask, registerResolver } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
@@ -387,6 +389,59 @@ it("指示の file の conflict を並べて解いた解き手を revert and con
   await answerInstructionStop(resolver.id, "revert and continue");
 
   await expectReviewsOf(resolver.id, AUDITOR_REVIEW);
+});
+
+/** setup: 書く先の持ち主 `ownerId` の着地を終えた記録 —— 走っている解き手の (書く先, 保護ブランチ) は収束にもう導かれない(ADR 0504 決定1)。収束が記録を
+ *  書けば同じ回に走っている解き手を退かせる(tests/conflict-receiver-retires.test.ts)ので、完了の門の窓を作るために記録だけを置く。 */
+function endOwnerLanding(ownerId: string, workspace: WorkspaceConfig) {
+  const tip = git(workspace.path, "rev-parse", `task/${ownerId}`);
+  appendEvent(t.db, { taskId: ownerId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "nothing_to_land", base: "refs/remotes/origin/main", landed_tip: tip }, at: t.clock.now() });
+  return tip;
+}
+
+/** 盤面の名義で退いた解き手 —— 完了せず、書く先へ merge back されず、review も workspace の Quarantine も立たない(ADR 0504 決定2・3)。 */
+async function expectRetiredWithoutCompleting(resolver: { id: string; parent_id: string }, workspace: WorkspaceConfig, ownerTip: string) {
+  await teardownDone();
+  const cancelled = (await api(t.baseUrl, "GET", `/api/tasks/${resolver.id}/events`)).json.find(({ kind }: any) => kind === "task_cancelled");
+  expect(cancelled).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver_retired: { reason: "landing_ended", task: resolver.parent_id } } });
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${resolver.id}`)).json.status).toBe("cancelled");
+  expect(git(workspace.path, "rev-parse", `task/${resolver.parent_id}`)).toBe(ownerTip);
+  expect(await reviewsOf(resolver.id)).toEqual([]);
+  expect(await servedQuarantineQuestion(t, "workspace", workspace.name)).toBeUndefined();
+}
+
+// ADR 0504 決定3: 解き手の完了の門 —— 書く先の着地が終わった後の complete_task は、完了させずに盤面の名義で cancel して session を終える
+it("書く先の持ち主の着地が終わった後に complete_task を呼んだ解き手は、merge back されず、review も Quarantine も立てずに盤面の名義で cancel される", async () => {
+  const { resolver, checkout, workspace } = await resolverAtWork("resolver-retired-at-completion");
+  writeFileSync(join(checkout, "repair.txt"), "protected version\ntask version\n");
+  git(checkout, "commit", "--quiet", "-am", "resolve the merge");
+  const ownerTip = endOwnerLanding(resolver.parent_id, workspace);
+
+  const completed = await completeViaMcp(t, resolver.id);
+
+  expect(completed.isError ?? false, JSON.stringify(completed)).toBe(false);
+  expect(JSON.parse((completed.content as [{ text: string }])[0].text)).toMatchObject({ id: resolver.id, status: "cancelled" });
+  await expectRetiredWithoutCompleting(resolver, workspace, ownerTip);
+});
+
+// ADR 0504 決定3: 指示の file の承認が止めた完了を通すときも同じ門 —— 書く先の着地が終わっていれば、完了させずに盤面の名義で cancel する
+it("指示の file を変えて完了が止まった解き手を、書く先の持ち主の着地が終わった後に approve しても、完了せず盤面の名義で cancel される", async () => {
+  const { resolver, checkout, workspace } = await resolverAtWork("resolver-retired-at-instruction-approval");
+  writeFileSync(join(checkout, "repair.txt"), "protected version\ntask version\n");
+  writeFileSync(join(checkout, "CLAUDE.md"), "A rule the resolver wrote.\n");
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "--quiet", "-m", "resolve the merge");
+  expect((await completeViaMcp(t, resolver.id)).isError ?? false).toBe(false);
+  await teardownDone();
+  const stop = (await questions(t)).find((q: any) => q.parent_id === resolver.id && q.status === "todo");
+  const ownerTip = endOwnerLanding(resolver.parent_id, workspace);
+
+  // 時計を進めない —— 毎時の収束が先に走れば、それが解き手を退かせる
+  const answered = await api(t.baseUrl, "POST", `/api/tasks/${stop.id}/answer`, { answers: ["approve"] });
+
+  expect(answered.status, JSON.stringify(answered.json)).toBe(200);
+
+  await expectRetiredWithoutCompleting(resolver, workspace, ownerTip);
 });
 
 it("追いつきの git 道具が壊れた失敗を conflict と偽らず PR 昇格失敗 question に残す", async () => {

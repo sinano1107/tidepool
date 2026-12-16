@@ -10,7 +10,7 @@ import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./co
 import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { appendEvent, type EventOrigin, type EventRowOf, latestEventOfTask, type PrOutsideChange, parseEventRow, type TaskScopedPayload } from "./events.js";
+import { appendEvent, type EventOrigin, type EventRowOf, latestEventOfTask, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type TaskScopedPayload } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, overlapsAnyOf, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
@@ -20,7 +20,7 @@ import { GITHUB_APP_SLUG } from "./github-login.js";
 import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
-import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked } from "./pickup-predicates.js";
+import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked, taskIdOfBranch } from "./pickup-predicates.js";
 import { openQuarantineQuestion, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
 import { type AuthorityProfile, isUnresolvableAgentError, type MergeDial, type RegistryCandidates } from "./registry.js";
@@ -65,6 +65,7 @@ import {
   PR_PROMOTION_FAILURE_OPTIONS,
   prTitleOf,
   QuestionClosedError,
+  receiversAndPairQuestions,
   recordPrNumber,
   recordPrOpened,
   registerMergeQuestion,
@@ -102,6 +103,7 @@ import {
   heldByMergeBackRefusal,
   humanReceivesConflict,
   type IntakeContext,
+  judgedPairRetirement,
   lineageTaskBranch,
   mergeBackWorkspaceNames,
   noReturnAncestor,
@@ -121,6 +123,7 @@ import {
   refreshProtectedBranch,
   refusedOnceHead,
   resolveOrQuarantine,
+  resolverRetirement,
   resolveTaskBranchLineage,
   resolveWorkspacesBaseDir,
   rewindStop,
@@ -819,6 +822,7 @@ const QUESTION_RECORDED_SQL = Object.keys({
   pr_promotion_observed: true,
   conflict_settled_outside_observed: true,
   task_branch_lost_observed: true,
+  pair_retired_observed: true,
   workspace_deleted_observed: true,
   quarantine_released: true,
   routing_proposal_stale: true,
@@ -984,8 +988,9 @@ export interface Landing {
   tick(kind: "auto_merge" | "outside_merge"): Promise<void>;
   /** ADR 0482 決定4: pickup の head が保護ブランチとの conflict の解き手(`isRootResolver`)で根が PR を持てば、pickup の直前に根の PR を読み直し、
    *  外の push・merge・close なら解き手を盤面の名義で cancel する。拾わせないとき true —— cancel したとき、読めない・確かめられないとき(fail-closed、
-   *  食い違いは根を止める)。解き手でない head・根の印が付いている(盤面自身の push の途中)・外の変化が無いなら false。 */
-  cancelResolverOnOutsideChange(head: Task): Promise<boolean>;
+   *  食い違いは根を止める)。解き手でない head・根の印が付いている(盤面自身の push の途中)・外の変化が無いなら false。ADR 0504 決定3: その前に、収束が
+   *  解き手の (書く先, 運ばれる側) をもう導かなければ、PR を読まずに cancel して true(判じられなければ読み直しへ進む)。 */
+  cancelResolverBeforePickup(head: Task): Promise<boolean>;
   /** ADR 0236 決定2・3: 執行する経路が PR を開いた根に処理中の印を取り、印を放す関数を返す。既に印が付いていれば取らずに
    *  null を返す。印の鍵は PR を開いた根の id(ADR 0399 決定2)。 */
   takeInFlightMark(rootId: string): (() => void) | null;
@@ -1954,10 +1959,9 @@ export function createLanding(deps: LandingDeps): Landing {
     if (read.state === "MERGED") return prOutcomeKind(read.state, read.mergedBy) === "pr_merged" ? undefined : "pr_merge_observed";
     return read.head === lastPushedHead(deps.db, root) ? undefined : "pr_head_moved";
   };
-  /** ADR 0482 決定4: 外の変化を観測した解き手を盤面の名義で cancel する。走っている解き手は watchdog がその session を止める手の中で cancel する ——
+  /** ADR 0482 決定4 / ADR 0504 決定2: 解き手を盤面の名義で cancel する。走っている解き手は watchdog がその session を止める手の中で cancel する ——
    *  止められなければ次の走査が止め直す。 */
-  const cancelObservedResolver = (resolverId: string, observed: PrOutsideChange): void => {
-    const reason = { resolver_observed: observed };
+  const cancelResolverStoppingSession = (resolverId: string, reason: ResolverBoardCancel): void => {
     if (getTask(deps.db, resolverId)?.status !== "in_progress") {
       cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now());
       return;
@@ -1972,7 +1976,7 @@ export function createLanding(deps: LandingDeps): Landing {
       for (const id of openWorkbenchQuestionIds(deps.db, root)) settleQuestionAsObserved(deps.db, id, { kind: "conflict_settled_outside_observed", observed }, deps.clock.now());
     }
     const resolver = liveRootResolver(deps.db, root, protectedRef);
-    if (resolver !== undefined) cancelObservedResolver(resolver, observed);
+    if (resolver !== undefined) cancelResolverStoppingSession(resolver, { resolver_observed: observed });
   };
   // ADR 0502 決定2 / ADR 0482 決定4・5: 決着を刻んだ PR は、その記録で解き手と作業台を片づける。
   const settleConflictFromRecordedOutcome = (root: string, protectedRef: string): boolean => {
@@ -2622,12 +2626,48 @@ export function createLanding(deps: LandingDeps): Landing {
       return failed(task, "promotion_failed", error, ctx);
     }
   };
+  /** ADR 0504 決定1・2・4: 収束が (書く先, 運ばれる側) をもう届いていない内容として導かない受け手を退かせ(解き手は cancel)、その組を名指す question
+   *  (作業台・配達を止めた question)を閉じる。workspace ごとに、ref を基準と比べてから読む —— 比べられない(動いていれば比較がその workspace を
+   *  Quarantine に落とす)、Quarantine が開いている、workspace を解けない、判じられない受け手と question は残し、次の回が読み直す。 */
+  const retireUnderivedPairs = (resolve: WorkspaceResolver) => {
+    const byWorkspace = new Map<string | null, ReturnType<typeof receiversAndPairQuestions>>();
+    for (const held of receiversAndPairQuestions(deps.db)) {
+      const name = derivedWorkspace(deps.db, getTask(deps.db, taskIdOfBranch(held.target))!);
+      byWorkspace.set(name, [...(byWorkspace.get(name) ?? []), held]);
+    }
+    for (const [name, held] of byWorkspace) {
+      let workspace: WorkspaceConfig;
+      try {
+        workspace = resolve(name);
+      } catch {
+        continue;
+      }
+      if (workspaceNeedsHuman(deps.db, workspace.name) || !refsAsRecorded(workspace, "the pass that retires conflict receivers")) continue;
+      for (const { id, resolver, ...pair } of held) {
+        const retired = judgedPairRetirement(deps.db, workspace, pair, now);
+        if (retired === undefined) continue;
+        if (resolver) cancelResolverStoppingSession(id, { resolver_retired: retired });
+        else settleQuestionAsObserved(deps.db, id, { kind: "pair_retired_observed", retired }, now());
+      }
+    }
+  };
+  /** 書く先の pass の前の比較(ADR 0370 決定1)—— Quarantine に落とすものは比較自身が落とし、根ごとの食い違いは根の pass が名指す。比べられなければ false。 */
+  const refsAsRecorded = (workspace: WorkspaceConfig, before: string) => {
+    try {
+      stopRootIfRefsMoved(workspace);
+      return true;
+    } catch (error) {
+      if (!(error instanceof RootStopped)) console.error(`[landing] could not compare the refs of workspace ${workspace.name} before ${before}:`, error);
+      return false;
+    }
+  };
   /** ADR 0492 決定4: 書く先の pass —— 根の pass より前に、根の止め(開いている PR、failure question、後始末中の根、registry)を当てずに走る。
    *  名前の場所の故障が人間に出ている workspace には書かない。ref が基準から動いていれば比較がその workspace を Quarantine に落とし、資源の故障で
    *  運べなければ workspace の Quarantine(決定1)。盤面のバグはその書く先への配達だけを止める question になり、ここへは来ない(決定9)。 */
   const deliverToWriteTargets = () => {
     const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
     if (!resolve) return;
+    retireUnderivedPairs(resolve);
     for (const name of mergeBackWorkspaceNames(deps.db, deps.workspace?.name)) {
       let workspace: WorkspaceConfig;
       try {
@@ -2635,16 +2675,8 @@ export function createLanding(deps: LandingDeps): Landing {
       } catch {
         continue;
       }
-      // 比較の止まり(Quarantine に落とすものは比較自身が落とす)と、根ごとの食い違いは根の pass が名指す —— この回は書かない
-      const compared = () => {
-        try {
-          stopRootIfRefsMoved(workspace);
-          return true;
-        } catch (error) {
-          if (!(error instanceof RootStopped)) console.error(`[landing] could not compare the refs of workspace ${workspace.name} before the write-target pass:`, error);
-          return false;
-        }
-      };
+      // 比べられなければこの回は書かない
+      const compared = () => refsAsRecorded(workspace, "the write-target pass");
       try {
         deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, compared, { assigneeDeps: deps.assigneeDeps });
       } catch (error) {
@@ -2827,15 +2859,30 @@ export function createLanding(deps: LandingDeps): Landing {
         recordPrOutcome(task_id, prOutcome(read, pr_number), deps.clock.now());
       }
     },
-    async cancelResolverOnOutsideChange(head) {
-      const root = resolverMarkOf(deps.db, head.id) === undefined || head.parent_id === null ? undefined : getTask(deps.db, head.parent_id);
+    async cancelResolverBeforePickup(head) {
+      // 解き手の親は書く先の持ち主 —— 保護ブランチとの解き手ならそれが根
+      const owner = resolverMarkOf(deps.db, head.id) === undefined || head.parent_id === null ? undefined : getTask(deps.db, head.parent_id);
       const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
-      if (root?.pr_number == null || !resolve || !deps.github) return false;
+      if (!owner || !resolve) return false;
+      // ADR 0504 決定3: 収束が退かせる前の窓に拾われる解き手 —— (書く先, 運ばれる側) がもう導かれなければ、checkout を開かずに cancel する。workspace を
+      // 解けなければ判じない(下の読み直しへ)
+      let named: WorkspaceConfig | undefined;
       try {
-        const workspace = resolve(root.workspace);
+        named = resolve(derivedWorkspace(deps.db, owner));
+      } catch {
+        named = undefined;
+      }
+      const retire = named && resolverRetirement(deps.db, named, head, now);
+      if (retire) {
+        retire(deps.clock.now());
+        return true;
+      }
+      if (owner.pr_number == null || !deps.github) return false;
+      try {
+        const workspace = resolve(owner.workspace);
         const protectedRef = exactProtectedBranchRef(workspace);
         if (!isRootResolver(deps.db, head.id, protectedRef)) return false;
-        await observeOutsideChange(deps.github, workspace, root.id, root.pr_number, protectedRef, (error) => {
+        await observeOutsideChange(deps.github, workspace, owner.id, owner.pr_number, protectedRef, (error) => {
           throw error;
         });
         // 盤面が cancel しなかった解き手だけが拾われる
@@ -2843,9 +2890,9 @@ export function createLanding(deps: LandingDeps): Landing {
       } catch (error) {
         // 確かめられなければ拾わない —— 解き手は todo のまま次の pickup か tick を待つ。食い違いは tick と同じく根を止める
         if (error instanceof DeclaredRepoMismatchError) {
-          if (!isMarked(root.id)) stopForRepoMismatch(root.id, error, deps.clock.now());
+          if (!isMarked(owner.id)) stopForRepoMismatch(owner.id, error, deps.clock.now());
         } else {
-          console.error(`[landing] the pickup re-read of PR #${root.pr_number} (task ${root.id}) failed; resolver ${head.id} waits for a later pickup:`, error);
+          console.error(`[landing] the pickup re-read of PR #${owner.pr_number} (task ${owner.id}) failed; resolver ${head.id} waits for a later pickup:`, error);
         }
         return true;
       }

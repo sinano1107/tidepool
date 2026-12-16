@@ -634,7 +634,8 @@ it("解き手が生きている書く先には兄弟の子の clean な内容も
   const resolver = registerResolver(
     b.db,
     getTask(b.db, b.parent.id)!,
-    { mark: { target: `task/${b.parent.id}`, counterpart: "refs/remotes/origin/main" }, conflicted: ["work.txt"], prNumber: null },
+    // purely-local の workspace の根の解き手の相手側は、その保護ブランチ(`exactProtectedBranchRef`)
+    { mark: { target: `task/${b.parent.id}`, counterpart: "refs/heads/main" }, conflicted: ["work.txt"], prNumber: null },
     b.clock.now(),
   )!;
   const child = await completedChild(b, { release: tornDown(b), file: "child.txt" });
