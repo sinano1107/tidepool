@@ -1,6 +1,6 @@
 # 着地済みは履歴ではなく内容で測り、fork 元に先立たれた根は merge で追いついてから PR を開く
 
-**Status 追記: 決定1 の内容の述語は、解き手の成果については、X が最後の pickup で記録した相手側の値を祖先に持つことを条件に足して読む —— 書く先の側だけを残す解決は書く先と同じ tree になり、内容だけでは届いたと読まれる。解き手でない work は今どおり内容だけで読む([ADR 0507](0507-a-resolvers-work-has-arrived-only-when-its-content-has-and-the-counterparts-recorded-value-is-an-ancestor.md) 決定1・2、2026-12-16、issue #4762)。**
+**Status 追記: 決定1 の内容の述語は、片方が盤面の外で書かれうる値(保護ブランチ・PR の head)と比べるときに限られる —— 比べる2つがどちらも盤面が書く値(名前の場所のタスクブランチ・盤面が最後に push した値)なら、届いたかは履歴で読む。書く先の側だけを残す解き手の解決は書く先と同じ tree になり、内容では届いたと読まれていた([ADR 0507](0507-arrival-is-read-by-history-between-board-written-values-and-by-content-against-values-written-outside-the-board.md) 決定1〜3、2026-12-16、issue #4762)。**
 
 **Status 追記: 決定2 の「撃つのは fork 元に先立たれた根だけで、全 PR の base を追いつかせる形にはしない」を上書きする —— GitHub が保護ブランチとの conflict と言う PR の根にも盤面が追いつきを撃ち、conflict すれば解き手が解く([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定2・9、2026-12-10、issue #3189 / #3478)。**
 

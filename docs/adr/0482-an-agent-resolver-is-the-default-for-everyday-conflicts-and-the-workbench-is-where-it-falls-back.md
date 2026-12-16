@@ -1,6 +1,6 @@
 # 日常の conflict は盤面が立てる agent の解き手が解き、作業台はその戻り先になる
 
-**Status 追記: 決定6 の成果(記録した2つの値を祖先に持つ commit)が書く先に届いたかは、内容に加えて、書く先が最後の pickup で記録した相手側の値を祖先に持つかで読む —— merge back の候補と着地の積み残しが同じ1つの述語を読む([ADR 0507](0507-a-resolvers-work-has-arrived-only-when-its-content-has-and-the-counterparts-recorded-value-is-an-ancestor.md) 決定1・3、2026-12-16、issue #4762)。**
+**Status 追記: 決定6 の成果(記録した2つの値を祖先に持つ commit)は、盤面が書く値どうしの届きを履歴で読む規則で書く先へ運ばれる —— 書く先の側だけを残して tree が変わらない解決も、書く先が tip を祖先に持つまでは届いていない([ADR 0507](0507-arrival-is-read-by-history-between-board-written-values-and-by-content-against-values-written-outside-the-board.md) 決定1・3、2026-12-16、issue #4762)。**
 
 **Status 追記: 決定5 の「解けなかった」の印は、(書く先, 運ばれる側) を名指す作業台の question が開いている間の書く先の専有(ADR 0492 決定5・6)として読み直された —— 根の追いつきの作業台は昇格の失敗の question の下位の種類として `task/<root>` と保護ブランチを名指し、決定11 で託した question も `task/<root>` の受け手に数える。区切りは (書く先, 運ばれる側) ごとで、盤面が書く先は運ばれる側を含むと確かめるか作業台の question が立つまで —— push で閉じるのではない。local 着地は印を持たず、区切りは local 着地の question 1つの間。作業台の question は事象の時点でなく収束が記録から立てる([ADR 0503](0503-a-conflict-is-received-per-write-target-and-carried-side-and-a-workbench-question-naming-them-holds-the-write-target.md)、2026-12-15、issue #4687)。**
 
