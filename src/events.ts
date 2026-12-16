@@ -1033,8 +1033,10 @@ export interface AuditVerdict {
 /** 取り込みの入口(ADR 0371 決定2 / spec #3273 の識別子)。入口ごとに自分の値を書く。 */
 export type IntakeEntry = "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task" | "merge_back_workbench";
 
-/** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。 */
-/** ADR 0499 決定2: 取り置きの tree の checkout 内の位置。無い欄は通常の本体か旧い記録、null は再実行で位置が確かめられなかったもの。 */
+/** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。`worktree_paths` はその tree の checkout 内の位置 ——
+ *  ADR 0499 決定2 は取り置きの tree を解放の記録に数えるので、隠れた `.gitignore` の読みはこの位置で checkout と照らす。無い欄は通常の本体か旧い
+ *  記録、null は再実行で位置が確かめられなかったもの。入れ子の worktree の項目の tree は checkout からの相対の path を持ち、欄はその path が属する
+ *  worktree を名指す(#4693)。 */
 export type KeptRef = { ref: string; sha: string; holds: string; worktree_paths?: string[] | null };
 
 export const keptWorkRefPrefix = (taskId: string) => `refs/board/kept/${taskId}/`;
