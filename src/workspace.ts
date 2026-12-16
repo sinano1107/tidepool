@@ -49,6 +49,7 @@ import { type Declaration, standingCommit } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
 import {
   appendEvent,
+  type ConflictPair,
   type EventOrigin,
   type HeldCause,
   type HiddenGitignoreObservation,
@@ -63,11 +64,11 @@ import {
   latestEventOfTask,
   latestPickupBoardRefs,
   listEvents,
+  type PairRetired,
   pickupSpawn,
   RESOLVER_COUNTERPART_REF,
   RESOLVER_OURS_LABEL,
   type ReadCheckout,
-  type ReceiverRetired,
   type RefWriteReason,
   type ResolverValues,
   type ResourceStop,
@@ -3876,7 +3877,7 @@ export function resolveTaskBranchLineage(
     /** 同じ瞬間の固定がまだ書かれていない読み(ADR 0414 決定2)—— 固定の導出が最後に当てる既定。 */
     beforeFixing?: { defaultWorkspaceName: string | undefined };
   } = {},
-): { branch: string | undefined; outlivedForkSource: boolean; noReturn?: true; landedTip?: string } {
+): { branch: string | undefined; outlivedForkSource: boolean; noReturn?: true; landedTip?: string; landedBy?: string } {
   const readingRefs = () => {
     beforeRefRead?.();
     beforeRefRead = undefined;
@@ -3904,6 +3905,8 @@ export function resolveTaskBranchLineage(
   let outlivedForkSource = false;
   // ADR 0500 決定2: 上の着地を終えた祖先の着地した tip —— その下の祖先と task 自身は、これに含まれれば着地済み
   let landedTip: string | undefined;
+  // その記録を持つ祖先
+  let landedBy: string | undefined;
   for (const ancestor of lineageAncestors(db, workspace, task, beforeFixing)) {
     const branch = taskBranch(ancestor.id);
     if (!isSettled(ancestor.status)) {
@@ -3917,6 +3920,7 @@ export function resolveTaskBranchLineage(
     const tip = landedTipForLineage(db, ancestor.id);
     if (tip !== undefined) {
       landedTip = resolvedCommit(workspace, tip);
+      landedBy = landedTip === undefined ? undefined : ancestor.id;
       // ADR 0500 決定3: 保護ブランチの履歴に無い着地(squash・rebase)の下で根になる子孫は、自分のブランチから保護ブランチへ追いつく
       if (landedTip !== undefined && !isAncestor(workspace, landedTip, readProtectedRef())) outlivedForkSource = true;
       continue;
@@ -3930,7 +3934,7 @@ export function resolveTaskBranchLineage(
     if (effect.changesCandidate) candidate = branch;
     else if (!effect.historyConverged) outlivedForkSource = true;
   }
-  return { branch: candidate, outlivedForkSource, ...(landedTip !== undefined && { landedTip }) };
+  return { branch: candidate, outlivedForkSource, ...(landedTip !== undefined && { landedTip, landedBy }) };
 }
 
 /** ADR 0372 決定4 / ADR 0380 決定3: 系譜に数える祖先から、残る失われた祖先は git を当てずに外す。固定の前の読み(ADR 0414 決定2)では、
@@ -6730,13 +6734,14 @@ function comparedValue(db: Db, workspace: WorkspaceConfig, ref: string, refused:
 
 /** ADR 0492 決定9: 配達を止めた question への `abandon` —— 運ばれる側の内容を捨て、書く先に `git merge -s ours` と同じ記録(書く先の tree、親は書く先と
  *  運ばれる側の値)を盤面の書き込みの口で書く。運ばれる側の内容がもう届いている・運ばれる側のブランチが無い・持ち主が cancel 済みなら書かずに閉じる
- *  —— 拒めば出口が無く、書いた後に回答が落ちても答え直しで閉じる。ほかの手が書く先を専有している間は拒む(決定5)。 */
-export function discardMergeBack(db: Db, named: WorkspaceConfig, { target, carried }: { target: string; carried: string }, now: Date): string | undefined {
+ *  —— 拒めば出口が無く、書いた後に回答が落ちても答え直しで閉じる。ADR 0504 決定3: 収束が (書く先, 運ばれる側) をもう導かなければ書かずに閉じ、そう言う文
+ *  (`notCarriedNotice`)を返す。ほかの手が書く先を専有している間は拒む(決定5)。 */
+export function discardMergeBack(db: Db, named: WorkspaceConfig, { target, carried }: ConflictPair, now: Date): string | undefined {
   const taskId = taskIdOfBranch(carried);
   if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId) || getTask(db, taskIdOfBranch(target))?.status === "cancelled") return undefined;
-  const notCarried = notCarriedNotice(db, named, { target, carried }, () => now);
-  if (notCarried) return notCarried;
   if (!branchMergeEffect(named, target, carried).changesCandidate) return undefined;
+  const notCarried = notCarriedNotice(db, named, { target, carried }, () => now, false);
+  if (notCarried) return notCarried;
   if (heldByAnotherHand(db, named, { taskId, target })) {
     throw new DomainError(
       `${target} is held by another hand (its owner's session or teardown, ${carried}'s teardown, or a conflict receiver on it), so the board did not discard ${carried}'s work; ` +
@@ -6849,11 +6854,12 @@ export function prepareConflictHandoff(db: Db, resolver: Task, place: RunPlace, 
 
 /** ADR 0492 決定6 / ADR 0371 決定2 / ADR 0482 決定11: merge back または託した作業台への `take in` —— 作業台の tip を書く先へ取り込み、作業台を残した(か消せなかった)
  *  文を返す。運ばれる側の内容がもう書く先に届いている(人間が `take_in_work` で取り込んだ)か運ばれる側のブランチが無ければ、取り込まずに閉じる ——
- *  拒めば持ち主に出口が無い。取り込むものが無ければ作業台を開き直し、その在り処を言って拒む。人間が作業台で直せる拒否は回答の拒否にする。 */
-export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { target, carried }: { target: string; carried: string }, intake: IntakeContext): string | undefined {
+ *  拒めば持ち主に出口が無い。ADR 0504 決定3: 収束が (書く先, 運ばれる側) をもう導かなければ取り込まずに閉じ、作業台の解決が運ばれないと言う文
+ *  (`notCarriedNotice`)を返す。取り込むものが無ければ作業台を開き直し、その在り処を言って拒む。人間が作業台で直せる拒否は回答の拒否にする。 */
+export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { target, carried }: ConflictPair, intake: IntakeContext): string | undefined {
   const taskId = taskIdOfBranch(carried);
   if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId)) return undefined;
-  const notCarried = notCarriedNotice(db, named, { target, carried }, intake.now);
+  const notCarried = notCarriedNotice(db, named, { target, carried }, intake.now, true);
   if (notCarried) return notCarried;
   const cancelled = latestEventOfTask(db, taskId, "task_cancelled")?.payload;
   if (cancelled && "resolver_handoff" in cancelled) {
@@ -7123,66 +7129,103 @@ function undeliveredMergeBacks(
     )
     .all(root ?? null, defaultWorkspaceName ?? null, workspace.name, root ?? null) as Array<{ id: string }>;
   return rows.flatMap(({ id }) => {
-    const target = undeliveredTarget(db, workspace, id, now);
-    return target ? [{ taskId: id, target }] : [];
+    const delivery = deliveryOf(db, workspace, id, now);
+    return delivery.state === "undelivered" ? [{ taskId: id, target: delivery.target }] : [];
   });
 }
 
-/** `taskId` の内容がまだ届いていない帰り先 `task/<id>`、無ければ undefined —— 書く先の pass の候補(`undeliveredMergeBacks`)と受け手の生死(`receiverRetirement`)が
- *  同じこれを読む(ADR 0504 決定1)。比べられなければ投げる。 */
-function undeliveredTarget(db: Db, workspace: WorkspaceConfig, taskId: string, now: () => Date): string | undefined {
+/** `taskId` の内容と帰り先の関係 —— 書く先の pass の候補(`undeliveredMergeBacks`、`undelivered` だけ)と (書く先, 運ばれる側) の生死(`pairRetirement`)が
+ *  同じこれを読む(ADR 0504 決定1)。`lost` は内容が諦められたかブランチが名前の場所に無い、`no_target` は帰り先がタスクブランチでない(保護ブランチか
+ *  帰り先なし)、`owner_cancelled` は帰り先の持ち主が cancel された、`delivered` は内容がもう帰り先にある。比べられなければ投げる。 */
+function deliveryOf(
+  db: Db,
+  workspace: WorkspaceConfig,
+  taskId: string,
+  now: () => Date,
+):
+  | { state: "lost" }
+  | { state: "no_target"; lineage: ReturnType<typeof resolveTaskBranchLineage> }
+  | { state: "undelivered" | "delivered" | "owner_cancelled"; target: string; lineage: ReturnType<typeof resolveTaskBranchLineage> } {
   // ADR 0380 決定3: 失われた ref は git で読まない —— give-up が消す(ADR 0392 決定1)ので、在っても task の成果ではない。ADR 0492 決定8: 解き手が運ぶ
   // 元の内容のブランチが失われていれば、その内容も諦められた内容で運ばない
-  if (contentGivenUp(db, taskId, exactProtectedBranchRef(workspace)) || !taskBranchExists(workspace, taskId)) return undefined;
-  const target = lineageTaskBranch(db, workspace, getTask(db, taskId)!, now);
+  if (contentGivenUp(db, taskId, exactProtectedBranchRef(workspace)) || !taskBranchExists(workspace, taskId)) return { state: "lost" };
+  const lineage = resolveTaskBranchLineage(db, workspace, getTask(db, taskId)!, now);
+  const target = lineage.branch;
+  if (!target) return { state: "no_target", lineage };
   // ADR 0492 決定6: cancel 済みの持ち主の書く先には受け手も配達も無い —— 持ち主の cancel は受け手を閉じる
-  if (!target || getTask(db, taskIdOfBranch(target))?.status === "cancelled") return undefined;
-  return branchMergeEffect(workspace, target, taskBranch(taskId)).changesCandidate ? target : undefined;
+  if (getTask(db, taskIdOfBranch(target))?.status === "cancelled") return { state: "owner_cancelled", target, lineage };
+  return { state: branchMergeEffect(workspace, target, taskBranch(taskId)).changesCandidate ? "undelivered" : "delivered", target, lineage };
 }
 
-/** ADR 0504 決定1・4: 受け手が受ける (書く先 `target`, 運ばれる側 `carried`) を収束がもう届いていない内容として導かなければ、退く理由。導くなら undefined。
- *  根の追いつき(`carried` が保護ブランチ)は根の着地が終わるまで、merge back(`carried` が運ばれる側のブランチ)は運ばれる側の帰り先が `target` で、
- *  まだ入っていない間 —— 専有で除く前の導出を読み、受け手自身の専有で自分を退かせない。判じられなければ投げる(呼び手は受け手を残す)。 */
-export function receiverRetirement(db: Db, workspace: WorkspaceConfig, { target, carried }: { target: string; carried: string }, now: () => Date): ReceiverRetired | undefined {
-  const owner = getTask(db, taskIdOfBranch(target))!;
+/** ADR 0504 決定1: (書く先 `target`, 運ばれる側 `carried`) を収束がもう届いていない内容として導かなければ、その理由。導くなら undefined。根の追いつき
+ *  (`carried` が保護ブランチ)は根の着地が終わるまで(`landingOver`)、merge back(`carried` が運ばれる側のブランチ)は運ばれる側の帰り先が `target` で、
+ *  まだ入っていない間 —— 専有で除く前の導出を読み、受け手自身の専有で自分を退かせない。判じられなければ投げる。呼び手は `judgedPairRetirement` を通す。 */
+function pairRetirement(db: Db, workspace: WorkspaceConfig, { target, carried }: ConflictPair, now: () => Date): PairRetired | undefined {
+  const owner = taskIdOfBranch(target);
+  if (carried === exactProtectedBranchRef(workspace)) return landingOver(db, owner) ? { reason: "landing_ended", task: owner } : undefined;
   const carriedTask = shortRef(carried).startsWith("task/") ? getTask(db, taskIdOfBranch(shortRef(carried))) : undefined;
-  let derived: boolean;
-  if (carried === exactProtectedBranchRef(workspace)) derived = !landingOver(db, owner.id);
-  else if (carriedTask) derived = undeliveredTarget(db, workspace, carriedTask.id, now) === target;
   // 保護ブランチでもタスクブランチでもない運ばれる側(登録し直して保護ブランチが変わった名前など)は判じない
-  else throw new Error(`${carried} is neither the protected branch of workspace ${workspace.name} nor a task branch`);
-  if (derived) return undefined;
-  return { landing_ended: [owner, ...ancestorsFromTop(db, owner).reverse()].find(({ id }) => landingOver(db, id))?.id ?? null };
+  if (!carriedTask) throw new Error(`${carried} is neither the protected branch of workspace ${workspace.name} nor a task branch`);
+  const delivery = deliveryOf(db, workspace, carriedTask.id, now);
+  if (delivery.state === "lost") return { reason: "side_lost" };
+  if (delivery.state !== "no_target" && delivery.target === target) {
+    if (delivery.state === "undelivered") return undefined;
+    return { reason: delivery.state === "delivered" ? "carried_in_target" : "owner_cancelled" };
+  }
+  // 帰り先が書く先でなくなった —— 帰り先の判定が読んだもので理由を分ける
+  if (delivery.lineage.noReturn) return { reason: "no_return" };
+  if (delivery.lineage.landedBy !== undefined) return { reason: "landing_ended", task: delivery.lineage.landedBy };
+  return { reason: "content_compared" };
 }
 
-/** ADR 0504 決定3: (書く先, 運ばれる側) を名指す question への回答の扉 —— 収束がもう導かなければ、書かずに question を閉じる回答が返す文。導くか判じられ
- *  なければ undefined —— 扉は今どおり進む。 */
-export function notCarriedNotice(db: Db, named: WorkspaceConfig, { target, carried }: { target: string; carried: string }, now: () => Date): string | undefined {
-  let retired: ReceiverRetired | undefined;
+/** ADR 0504 決定1・4: (書く先, 運ばれる側) の受け手と、それを名指す question を退かせる理由 —— 収束・解き手の pickup の入口・完了の門・回答の扉がこれ1つを読む。
+ *  workspace の Quarantine が開いている間と、判じられない(git の読みや帰り先の判定が落ちる)回は undefined —— 受け手も question も今のまま残す。 */
+export function judgedPairRetirement(db: Db, named: WorkspaceConfig, pair: ConflictPair, now: () => Date): PairRetired | undefined {
+  if (workspaceNeedsHuman(db, named.name)) return undefined;
   try {
-    retired = receiverRetirement(db, named, { target, carried }, now);
+    return pairRetirement(db, named, pair, now);
   } catch (error) {
-    console.error(`[workspace] could not judge whether ${carried} is still carried into ${target}; the answer goes on:`, error);
+    console.error(`[workspace] could not judge whether ${pair.carried} is still carried into ${pair.target}; its receiver or question stays as it is:`, error);
     return undefined;
   }
-  if (!retired) return undefined;
-  const why = retired.landing_ended === null ? "" : ` (the landing of task ${retired.landing_ended} has ended)`;
-  return `${carried} is no longer carried into ${target}${why}, so the board wrote nothing to ${target} and closed this question; nothing resolved in a workbench for it is carried.`;
 }
 
-/** ADR 0504 決定3: 解き手の完了の門 —— 書く先と運ばれる側を収束がもう導かなければ、完了させずに盤面の名義で cancel する書き込み(走っている session の
- *  止めは完了の verb 自身が承認する)。解き手でないか、導くか、判じられなければ undefined —— 今どおり完了する。 */
-export function resolverRetiredAtCompletion(db: Db, named: WorkspaceConfig, resolver: Task, now: () => Date): ((at: Date) => void) | undefined {
+/** ADR 0504 決定2・3: 解き手 `resolver` の (書く先, 運ばれる側) がもう導かれなければ、盤面の名義で cancel する書き込み —— pickup の入口(拾わずに)と完了の門
+ *  (完了させずに —— 走っている session の止めは完了の verb 自身が承認する)が使う。解き手でないか、導くか、判じられなければ undefined。 */
+export function resolverRetirement(db: Db, named: WorkspaceConfig, resolver: Pick<Task, "id">, now: () => Date): ((at: Date) => void) | undefined {
   const mark = resolverMarkOf(db, resolver.id);
-  if (!mark) return undefined;
-  let retired: ReceiverRetired | undefined;
-  try {
-    retired = receiverRetirement(db, named, { target: mark.target, carried: mark.counterpart }, now);
-  } catch (error) {
-    console.error(`[workspace] could not judge at completion whether resolver ${resolver.id} still receives ${mark.target}; it completes:`, error);
-    return undefined;
+  const retired = mark && judgedPairRetirement(db, named, { target: mark.target, carried: mark.counterpart }, now);
+  return retired ? (at) => cancelResolverByBoard(db, resolver.id, { resolver_retired: retired }, at, resolver.id) : undefined;
+}
+
+/** 回答の扉が言う、(書く先 `target`, 運ばれる側) が導かれなくなった理由。 */
+function retiredBecause(retired: PairRetired, target: string): string {
+  switch (retired.reason) {
+    case "carried_in_target":
+      return `it is already in ${target}`;
+    case "landing_ended":
+      return `the landing of task ${retired.task} has ended`;
+    case "content_compared":
+      return "an ancestor's content has already reached the protected branch";
+    case "no_return":
+      return "its lineage has no return branch";
+    case "side_lost":
+      return "its work was given up or its branch is gone";
+    case "owner_cancelled":
+      return `the task of ${target} was cancelled`;
   }
-  return retired && ((at) => cancelResolverByBoard(db, resolver.id, { resolver_retired: retired }, at, resolver.id));
+}
+
+/** ADR 0504 決定3: (書く先, 運ばれる側) を名指す question への回答の扉 —— 収束がもう導かなければ、書かずに question を閉じる回答が返す文(`workbench` は
+ *  作業台の question か)。運ばれる側がもう書く先に入っているとき・導くとき・判じられないときは undefined —— 扉は今どおり進む(入っていれば今どおり黙って閉じる)。 */
+export function notCarriedNotice(db: Db, named: WorkspaceConfig, pair: ConflictPair, now: () => Date, workbench: boolean): string | undefined {
+  const retired = judgedPairRetirement(db, named, pair, now);
+  if (!retired || retired.reason === "carried_in_target") return undefined;
+  const { target, carried } = pair;
+  return (
+    `${carried} is no longer carried into ${target} (${retiredBecause(retired, target)}), so the board wrote nothing to ${target} and closed this question` +
+    (workbench ? "; nothing resolved for it in a workbench is carried." : ".")
+  );
 }
 
 /** ADR 0492 決定6: 帰り先が `task/<taskId>` である子孫の done の work のうち、内容がまだ届いていない最初のもの —— 完了の門と内容の床(pickup)が読む。

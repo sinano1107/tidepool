@@ -394,8 +394,8 @@ export type EventPayload =
   // ブランチが無ければ答えようが無い。task_id は閉じた question で、閉じた理由を question 自身に刻む(#3490)
   | { kind: "task_branch_lost_observed" }
   // ADR 0504 決定2: 収束が (書く先, 運ばれる側) をもう届いていない内容として導かないので、それを名指す question(merge back の作業台・配達を止めた
-  // question)を回答なしで閉じた —— 作業台の解決は運ばれない。question 自身に刻む
-  | ({ kind: "receiver_retired_observed" } & ReceiverRetired)
+  // question)を回答なしで閉じた —— `retired` は導かれなくなった理由。question 自身に刻む
+  | { kind: "pair_retired_observed"; retired: PairRetired }
   // ADR 0421 決定1 / ADR 0407 決定2: 削除の扉が着地を終えた task を指す着地の question を回答なしで閉じた —— 閉じた理由を question 自身に刻む
   | { kind: "workspace_deleted_observed"; workspace: string }
   // ADR 0394 決定5: 断る回答(`pr_merge` と local_merge の hold、abandon promotion)が断った question と、その question が問うた
@@ -425,19 +425,8 @@ export type EventPayload =
   | { kind: "task_cancelled"; origin_question_id: string; missing_head: string }
   // ADR 0121: 再分解が破棄した旧判断の子 —— origin_breach_task_id は前提の破綻を宣言した子
   | { kind: "task_cancelled"; origin_breach_task_id: string }
-  // ADR 0482 決定4・6: 解き手の pickup の時点で書く先と相手側の merge が clean だった —— 盤面がその merge(`merged`)で書く先を進め、盤面の名義で
-  // 解き手を cancel した(人間の cancel と違い、作業台を開かない)
-  | { kind: "task_cancelled"; resolver_merged_cleanly: string }
-  // ADR 0482 決定4: 解き手の立った conflict を人間が外で扱ったと盤面が観測した —— PR の head が盤面の最後に push した値から外で動いた・PR が外で
-  // merge か close された。盤面の名義で cancel し、作業台を開かない
-  | { kind: "task_cancelled"; resolver_observed: PrOutsideChange }
-  // ADR 0492 決定7: 解き手が生きている間に書く先の持ち主(`resolver_owner_reassigned` はその id)が人間担当に付け替えられた —— 盤面の名義で cancel し、
-  // 次の収束が作業台と question を立てる
-  | { kind: "task_cancelled"; resolver_owner_reassigned: string }
-  // ADR 0504 決定2: 収束が解き手の (書く先, 運ばれる側) をもう届いていない内容として導かない —— 盤面の名義で cancel し、作業台を開かない
-  | { kind: "task_cancelled"; resolver_retired: ReceiverRetired }
-  // ADR 0492 決定8: 書く先の持ち主(`resolver_owner_fell` はその id)が cancel の範囲に入り、解き手が一緒に倒れた —— 盤面の名義で、作業台を開かない
-  | { kind: "task_cancelled"; resolver_owner_fell: string }
+  // 盤面の名義の解き手の cancel(`ResolverBoardCancel`)—— 倒れでなく、作業台を開かない
+  | ({ kind: "task_cancelled" } & ResolverBoardCancel)
   | { kind: "task_cancelled"; resolver_handoff: { question_id: string; tip: string } }
   // issue #130: a human's direct cancel — the second cancel path (GLOSSARY.md's
   // Cancel), no failure question above it, so reason is the human's own free
@@ -988,9 +977,45 @@ export type ResolverMark = { target: string; counterpart: string };
  *  作業台の question の観測の閉じがそれぞれ記録する。 */
 export type PrOutsideChange = "pr_head_moved" | "pr_merge_observed" | "pr_close_observed";
 
-/** ADR 0504 決定2: 収束が (書く先, 運ばれる側) をもう届いていない内容として導かないので盤面が退かせた受け手の理由 —— 書く先の着地が終わったなら
- *  その記録を持つ task(書く先の持ち主か、その最も近い祖先)、それ以外(運ばれる側の帰り先が変わった・すでに入った)は null。 */
-export type ReceiverRetired = { landing_ended: string | null };
+/** ADR 0504 決定1: conflict の受け手と、それを名指す question が受ける (書く先 `target`, 運ばれる側 `carried`) —— 書く先は `task/<id>`、運ばれる側は
+ *  保護ブランチの ref(根の追いつき)か運ばれる側のタスクブランチ(解き手の印では `refs/heads/task/<id>`、question では `task/<id>`)。 */
+export type ConflictPair = { target: string; carried: string };
+
+/** ADR 0504 決定2: 収束が (書く先, 運ばれる側) をもう届いていない内容として導かなくなった理由。
+ *  - `carried_in_target`: 運ばれる側はもう書く先に入っている(ADR 0504 決定5 の clean な merge の場合)
+ *  - `landing_ended`: 帰り先の判定が着地を終えた記録(`task` が持つ —— 書く先の持ち主か祖先)を読み、帰り先が書く先でなくなった。根の追いつきでは根の記録
+ *  - `content_compared`: 着地を終えた記録の無い祖先を、帰り先の判定が内容比較で着地済みと読んだ(ADR 0500 決定5 —— 記録を書く前の窓、閉じた PR・断念した根)
+ *  - `no_return`: 帰り先が無い(ADR 0380 決定3)
+ *  - `side_lost`: 運ばれる側の内容が諦められたか、ブランチが名前の場所に無い
+ *  - `owner_cancelled`: 書く先の持ち主が cancel された */
+export type PairRetired =
+  | { reason: "carried_in_target" | "content_compared" | "no_return" | "side_lost" | "owner_cancelled" }
+  | { reason: "landing_ended"; task: string };
+
+/** 盤面の名義の解き手の cancel の理由 —— 倒れ(`resolverFellSql`)に数えない。
+ *  - `resolver_merged_cleanly`: pickup の時点で書く先と相手側の merge が clean だった —— 盤面がその merge で書く先を進めた(ADR 0482 決定4・6)
+ *  - `resolver_observed`: 解き手の立った conflict を人間が外で扱ったと観測した —— PR の head が外で動いた・PR が外で merge か close された(ADR 0482 決定4)
+ *  - `resolver_owner_reassigned`: 書く先の持ち主(その id)が人間担当に付け替えられた —— 次の収束が作業台と question を立てる(ADR 0492 決定7)
+ *  - `resolver_owner_fell`: 書く先の持ち主(その id)が cancel の範囲に入り、一緒に倒れた(ADR 0492 決定8)
+ *  - `resolver_retired`: 収束が解き手の (書く先, 運ばれる側) をもう導かない(ADR 0504 決定2) */
+export type ResolverBoardCancel =
+  | { resolver_merged_cleanly: string }
+  | { resolver_observed: PrOutsideChange }
+  | { resolver_owner_reassigned: string }
+  | { resolver_owner_fell: string }
+  | { resolver_retired: PairRetired };
+
+/** `ResolverBoardCancel` の理由の鍵 —— 種類を足してここを足さないと typecheck が落ちる。 */
+const RESOLVER_BOARD_CANCEL_KEYS = Object.keys({
+  resolver_merged_cleanly: true,
+  resolver_observed: true,
+  resolver_owner_reassigned: true,
+  resolver_owner_fell: true,
+  resolver_retired: true,
+} satisfies Record<ResolverBoardCancel extends infer U ? (U extends unknown ? keyof U : never) : never, true>);
+
+/** cancel の記録が盤面の名義の解き手の cancel(`ResolverBoardCancel`)か。 */
+export const isResolverBoardCancel = (payload: object): payload is ResolverBoardCancel => RESOLVER_BOARD_CANCEL_KEYS.some((key) => key in payload);
 
 /** 解き手の pickup が記録した書く先と相手側の値(ADR 0482 決定6)。 */
 export type ResolverValues = { target: string; counterpart: string };

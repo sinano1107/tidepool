@@ -145,7 +145,7 @@ import {
   recordTaskCheckoutTip,
   refusedEntries,
   resolutionNeedsReview,
-  resolverRetiredAtCompletion,
+  resolverRetirement,
   resolverTipRefusal,
   resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
@@ -474,7 +474,7 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
         changed,
       );
     }
-    const retire = resolverRetiredAtCompletion(deps.db, namedPlace, task, () => deps.clock.now());
+    const retire = resolverRetirement(deps.db, namedPlace, task, () => deps.clock.now());
     if (retire) return { workspace, forkSource, recordedTip: judged.tip, retire };
     // ADR 0482 決定8: 解き手の解決に review が要るかは門が通した tip で判じ、完了の記録に載せる —— 承認 question で止めた完了もこの記録で完了する
     const gated = { workspace, forkSource, recordedTip: judged.tip, ...(resolutionNeedsReview(deps.db, namedPlace, task.id, judged) && { resolutionReview: true as const }) };

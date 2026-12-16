@@ -689,7 +689,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     retrospectiveCalls,
     translationClient: options.translationClient,
     converge: () => landing.converge(),
-    cancelResolverOnOutsideChange: (resolver) => landing.cancelResolverOnOutsideChange(resolver),
+    cancelResolverBeforePickup: (resolver) => landing.cancelResolverBeforePickup(resolver),
   });
   // an abandoned triage session may not pause pickup forever: the watchdog
   // closes it past the timeout, and reopening pickup is a "run now" trigger

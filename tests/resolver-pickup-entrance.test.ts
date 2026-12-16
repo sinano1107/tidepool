@@ -9,7 +9,7 @@ import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit } from "./harness.js";
-import { mergeBackResolverUnderPrRoot, mergeOutside } from "./landing-fixture.js";
+import { endRootLanding, mergeBackResolverUnderRoot } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // 解き手の pickup の入口の門 —— どれも拾わない解き手を外し、同じ回の次の task を拾わせる。
@@ -36,7 +36,7 @@ async function doneRoot(db: Db, ws: WorkspaceConfig, title: string, file: string
 async function schedule(
   db: Db,
   workspace: WorkspaceConfig,
-  { resolve = () => workspace, cancelResolverOnOutsideChange }: { resolve?: (name: string | null) => WorkspaceConfig; cancelResolverOnOutsideChange?: (head: Task) => Promise<boolean> } = {},
+  { resolve = () => workspace, cancelResolverBeforePickup }: { resolve?: (name: string | null) => WorkspaceConfig; cancelResolverBeforePickup?: (head: Task) => Promise<boolean> } = {},
 ) {
   const clock = new FakeClock();
   const worker = new ScriptedWorker(clock);
@@ -45,7 +45,7 @@ async function schedule(
   const scheduler = startScheduler({
     retrospectiveCalls: noRetrospectiveCalls,
     converge: async () => [],
-    cancelResolverOnOutsideChange,
+    cancelResolverBeforePickup,
     db,
     clock,
     slot,
@@ -105,7 +105,7 @@ it("pickup の直前の読み直しで外の変化を読んだ解き手は拾わ
   const next = registerTask(db, { type: "work", title: "next", purpose: "p", completion_criteria: "c", workspace: ws.name }, NOW, ...HUMAN_WEBUI);
   const reread: string[] = [];
   const worker = await schedule(db, ws, {
-    cancelResolverOnOutsideChange: async (head) => {
+    cancelResolverBeforePickup: async (head) => {
       reread.push(head.id);
       return head.id === resolver.id;
     },
@@ -143,17 +143,21 @@ it("path が重なる根が無人 merge のキューにいる間、解き手は�
   expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
 });
 
-// ADR 0504 決定3 / #4689: 書く先が着地を終えた解き手は、収束が退かせる前に拾われても checkout を開かずに盤面の名義で cancel される ——
-// 開けば、保護ブランチから切った checkout に書く先の値(根の tip)が無く、workspace の Quarantine が立つ
-it("GitHub で merge されて根が着地を終えた後、収束より先に pickup が回っても、todo のまま残った merge back の解き手は拾われず cancel され、Quarantine は立たない", async () => {
-  const { workspace, db, github, landing, root, resolver } = await mergeBackResolverUnderPrRoot("resolver-entrance-landed-target");
-  await mergeOutside(workspace, github, root.id, "merge commit");
-  await landing.tick("outside_merge");
-  await landing.converge();
+// ADR 0504 決定3 / #4689: 書く先が着地を終えた(内容の出口では、収束が記録を書く前でも帰り先の判定が内容比較で着地済みと読む —— ADR 0500 決定5)解き手は、
+// 収束が退かせる前に拾われても checkout を開かずに盤面の名義で cancel される —— 開けば、保護ブランチから切った checkout に書く先の値(根の tip)が無く、
+// workspace の Quarantine が立つ
+it.each([
+  ["PR の無い根の内容が保護ブランチに届いた", false, "content"],
+  ["PR のある根の内容が保護ブランチに届いた", true, "content"],
+  ["GitHub で PR が merge されて根が着地を終えた", true, "merged"],
+] as const)("%s後、収束より先に pickup が回っても、todo のまま残った merge back の解き手は拾われず cancel され、Quarantine は立たない", async (_, pr, exit) => {
+  const scene = await mergeBackResolverUnderRoot(`resolver-entrance-landed-target-${exit}-${pr}`, { pr });
+  const { workspace, db, landing, resolver } = scene;
+  await endRootLanding(scene, exit);
   expect(getTask(db, resolver.id)?.status).toBe("todo");
   const next = registerTask(db, { type: "work", title: "next", purpose: "p", completion_criteria: "c", workspace: workspace.name }, NOW, ...HUMAN_WEBUI);
 
-  const worker = await schedule(db, workspace, { cancelResolverOnOutsideChange: (head) => landing.cancelResolverOnOutsideChange(head) });
+  const worker = await schedule(db, workspace, { cancelResolverBeforePickup: (head) => landing.cancelResolverBeforePickup(head) });
 
   await vi.waitFor(() => expect(worker.started.map((s) => s.id)).toContain(next.id));
   expect(worker.started.map((s) => s.id)).not.toContain(resolver.id);

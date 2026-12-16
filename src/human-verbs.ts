@@ -214,6 +214,7 @@ import {
   removeReleasedTaskCheckoutsOn,
   removeUnheldCheckout,
   resolveOrQuarantine,
+  resolverRetirement,
   resolveWorkspacesBaseDir,
   restoreBaseline,
   startHumanWork,
@@ -1309,8 +1310,14 @@ function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<Effective
  *  ADR 0478 決定5: 記録の tip は答えの時点の `task/<id>`(`tip`)—— 止めた時点の記録からは取らない。
  *  #4516: 解き手の解決に review が要るかは門が判じた tip でだけ分かる —— 盤面が戻した版(revert and continue)で tip が動いた解き手は、判じていない
  *  解決として review に回す(fail-closed)。 */
-function finishStoppedTask(db: Db, stop: InstructionStop, tip: string, now: () => Date): void {
+function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop, tip: string, now: () => Date): void {
   if (!stop.completion_records) throw new DomainError("completion records are missing from this instruction stop");
+  // ADR 0504 決定3: 解き手の完了の門と同じ判定 —— (書く先, 運ばれる側) がもう導かれなければ、完了させずに盤面の名義で cancel する
+  const retire = resolverRetirement(db, named, { id: stop.task_id }, now);
+  if (retire) {
+    retire(now());
+    return;
+  }
   const unjudged = tip !== stop.tip && resolverMarkOf(db, stop.task_id) !== undefined;
   completeReportedTask(db, getTask(db, stop.task_id)!, { ...stop.completion_records, recorded_tip: tip, ...(unjudged && { resolution_review: true as const }) }, BOARD_ACTOR_ID, now(), "board");
 }
@@ -1326,7 +1333,7 @@ function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approvin
       const settled = settleQuestionAsObserved(db, question.id, {
         kind: "instruction_stop_settled", reason: sameTip ? "approved" : "superseded", question_id: sameTip ? approving : null,
       }, at);
-      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) finishStoppedTask(db, stop, tip, now);
+      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) finishStoppedTask(db, named, stop, tip, now);
     })();
   }
 }
@@ -2368,7 +2375,7 @@ export async function submitAnswer(
         };
         // ①は approve と revert and continue で完了を通す。②③は何も完了させない —— 回答が task を先頭へ戻し、次の pickup で spawn する
         if (policy.completes && answers[0] !== "rework") {
-          afterAnswer = () => finishStoppedTask(deps.db, stop, answeredTip, now);
+          afterAnswer = () => finishStoppedTask(deps.db, named, stop, answeredTip, now);
         }
         afterCommit = () => {
           if (answers[0] === "approve") settleApprovedInstructionStops(deps.db, named, task.id, stop.entries, now);
@@ -2388,18 +2395,20 @@ export async function submitAnswer(
         break;
       case "merge_back_failure": {
         // ADR 0492 決定9: `retry` は question を閉じるだけ —— 回答の後の poll が突く収束が撃ち直す。`abandon` は運ばれる側の内容を捨てる記録を書く
-        const owner = derivedWorkspace(deps.db, getTask(deps.db, taskIdOfBranch(kind.target))!);
+        const ownerWorkspace = derivedWorkspace(deps.db, getTask(deps.db, taskIdOfBranch(kind.target))!);
         if (answers[0] !== MERGE_BACK_FAILURE_OPTIONS[1]) {
-          // ADR 0504 決定3: 運ばれない書く先への `retry` は、そう言って閉じる —— 判じられなければ今どおり黙って閉じる
+          // ADR 0504 決定3: 運ばれない書く先への `retry` は、そう言って閉じる。workspace を解けない・判じられないときは今どおり閉じて収束に任せる —— 収束は
+          // 導かれる組にしか配達しない
+          let named: WorkspaceConfig | undefined;
           try {
-            const named = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(owner);
-            if (named) notice = notCarriedNotice(deps.db, named, kind, now);
-          } catch (error) {
-            console.error(`[answer] could not resolve the workspace of ${kind.target} to judge the retry; the question closes:`, error);
+            named = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(ownerWorkspace);
+          } catch {
+            named = undefined;
           }
+          if (named) notice = notCarriedNotice(deps.db, named, kind, now, false);
           break;
         }
-        const named = resolveWorkspaceForAnswer(deps, owner, "cannot discard the work");
+        const named = resolveWorkspaceForAnswer(deps, ownerWorkspace, "cannot discard the work");
         // 名前の場所の ref を書く回答なので、取り込みの回答と同じく Quarantine の間は拒む
         refuseWhileHeld(deps.db, named.name, "discard the work");
         await withWorkspaceInFlightKey(deps.db, named.name, () => {
