@@ -1033,9 +1033,9 @@ export interface AuditVerdict {
 /** 取り込みの入口(ADR 0371 決定2 / spec #3273 の識別子)。入口ごとに自分の値を書く。 */
 export type IntakeEntry = "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task" | "merge_back_workbench";
 
-/** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。 */
+/** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。ADR 0506 決定3・4: 名前と盤面が書いた本文から言えない ref は holds を持たない。 */
 /** ADR 0499 決定2: 取り置きの tree の checkout 内の位置。無い欄は通常の本体か旧い記録、null は再実行で位置が確かめられなかったもの。 */
-export type KeptRef = { ref: string; sha: string; holds: string; worktree_paths?: string[] | null };
+export type KeptRef = { ref: string; sha: string; holds?: string; worktree_paths?: string[] | null };
 
 export const keptWorkRefPrefix = (taskId: string) => `refs/board/kept/${taskId}/`;
 

@@ -1271,6 +1271,26 @@ it("spawn は worktree だけの取り置きを、履歴の無い最後の状態
   db.close();
 });
 
+it("spawn は名札の無い取り置きの ref を、ref と値だけの行で注入する(ADR 0506 決定3)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-16T00:00:00.000Z");
+  const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const numbered = `refs/board/kept/${work.id}/5/0`;
+  const ref = `refs/board/kept/${work.id}/5/worktree`;
+  const append = (payload: Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" | "task_checkout_opened" }>) =>
+    appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload });
+  append({
+    kind: "task_checkout_beyond_branch_kept", path: "/checkouts/first", pickup: 5, items: [],
+    refs: [{ ref, sha: "a".repeat(40), holds: "the last state of the task checkout's worktree, regular files only, with no history" }, { ref: numbered, sha: "b".repeat(40) }], outside_worktrees: [],
+  });
+  append({ kind: "task_checkout_opened", path: "/checkouts/second", board_refs: [{ ref: numbered, value: "b".repeat(40) }, { ref, value: "a".repeat(40) }] });
+
+  const text = boardProse(reviewInput(db, await boardDirs(), work, spawn(db, work, at))).find(({ part }) => part === "kept_work")!.text;
+
+  expect(text).toContain(`\n- ${numbered} at ${"b".repeat(40)}\n`);
+  db.close();
+});
+
 it("spawn は門が拒む entry で取り置いた作業の path と軸を、完了の門の拒否と同じ事実の文で注入する(ADR 0491 決定5)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-12T00:00:00.000Z");

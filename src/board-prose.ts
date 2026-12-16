@@ -614,7 +614,7 @@ function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events:
     if (payload.kind !== "task_checkout_beyond_branch_kept") continue;
     const matching = payload.refs.filter(({ ref, sha }) => refs.get(ref) === sha);
     if (matching.length === 0) continue;
-    for (const { ref, holds } of matching) contents.set(ref, holds);
+    for (const { ref, holds } of matching) if (holds) contents.set(ref, holds);
     for (const item of payload.items) reasons.push(`- ${beyondBranchWording(item, taskBranch(taskId)).fact}`);
     // ADR 0491 決定5: 門が拒む entry は完了の門と同じ事実の文で
     for (const fact of payload.refused ? refusedWorkFacts(payload.refused) : []) reasons.push(`- ${fact}`);
