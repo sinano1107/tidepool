@@ -272,7 +272,7 @@ export function recordHumanTaskInstructions(db: Db, place: Place, taskId: string
   const fork = branchCutShaOf(db, taskId);
   if (!fork) return;
   const task = getTask(db, taskId)!;
-  const writerOf = writerRecords(db, place, task, "", new Set());
+  const writerOf = writerRecords(db, place, task);
   const humanWrote = (write: PathWrite) => {
     const writer = writerOf(write);
     return writer.kind === "human" || (writer.kind === "task" && writer.id === taskId);
@@ -290,7 +290,8 @@ const agentOf = (db: Db, task: Task): string => latestEventOfTask(db, task.id, "
 /** 書き手を引く記録(ADR 0448 決定1): 盤面の戻す commit と、止めた task の根の木のブランチ(分かれた sha から tip まで)。spawn の線の base は
  *  祖先のブランチの commit も含むので、祖先と、祖先へ merge back した兄弟のブランチも引く —— 深い順に当て、merge back で上の段にも届いた commit は
  *  書いた段に帰する。どのブランチにも無い commit は止めた task に帰する。git の author 欄は読まない。 */
-function writerRecords(db: Db, place: Place, stopped: Task, agent: string, maintainers: ReadonlySet<string>) {
+/** `agent` と `maintainers` は保守役の書き手を読む呼び手だけが渡す —— 渡さなければどの task の書き手も保守役でない。 */
+function writerRecords(db: Db, place: Place, stopped: Task, agent = "", maintainers: ReadonlySet<string> = new Set()) {
   const depth = (task: Task): number => (task.parent_id === null ? 0 : 1 + depth(getTask(db, task.parent_id)!));
   const ids = db.prepare(`${subtreeSql("?")} SELECT id FROM subtree`).pluck().all(treeRootId(db, stopped.id)) as string[];
   // 木のブランチの読み(task ごとに git を撃つ)は、書き手を引く最初の呼び出しまで遅らせる
@@ -310,6 +311,18 @@ function writerRecords(db: Db, place: Place, stopped: Task, agent: string, maint
     const id = owner?.id ?? stopped.id;
     return { kind: "task", id, maintainer: maintainers.has(owner ? agentOf(db, owner) : agent) };
   };
+}
+
+/** ADR 0498 決定2・6: `paths` のうち、`tip` で最後に書いた commit の書き手がその task 自身のもの —— 書き手は spawn の線と同じ読み(ADR 0448 決定1)。
+ *  完了の門と門の無い解放が、task 自身の commit が作った壊れだけを書き手に返すのに使う(子の merge back・人間の commit は返さない)。 */
+export function pathsWrittenByTask(db: Db, place: Place, task: Task, tip: string, paths: readonly string[]): string[] {
+  if (paths.length === 0) return [];
+  const writerOf = writerRecords(db, place, task);
+  const { lastWrite } = instructionHistory(db, place.name, place.path);
+  return paths.filter((path) => {
+    const writer = writerOf(lastWrite(path, tip));
+    return writer.kind === "task" && writer.id === task.id;
+  });
 }
 
 /** 門が読んだ tip(比べる相手と `tip` の merge-base `base` から `tip` までの `delta`)。 */
@@ -480,7 +493,7 @@ export function raiseInstructionStop(
 export function lastTrustedVersions(db: Db, place: Place, stop: Pick<InstructionStop, "task_id" | "base" | "tip" | "entries">): InstructionVersion[] {
   const trust = trustRowAt(db, place.name);
   const trusted = (write: InstructionWrite) => trust(write) !== undefined;
-  const writerOf = writerRecords(db, place, getTask(db, stop.task_id)!, "", new Set());
+  const writerOf = writerRecords(db, place, getTask(db, stop.task_id)!);
   const { lastWrite } = instructionHistory(db, place.name, place.path);
   return stop.entries.map(({ path }) => {
     const pending = [stop.tip];

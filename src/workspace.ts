@@ -153,7 +153,7 @@ import {
 import { wrapReferencesInBackticks } from "./github-body.js";
 import { countHeldCheckout } from "./held-checkout.js";
 import type { InstructionVersion, InstructionWrite } from "./instruction-files.js";
-import { branchCutShaOf, type JudgedTip, judgedTip, judgeIntakeInstructions, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
+import { branchCutShaOf, type JudgedTip, judgedTip, judgeIntakeInstructions, pathsWrittenByTask, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
   assertNotShallow,
@@ -213,7 +213,7 @@ import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, isHumanOnlyPath, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, type SkillColumns } from "./skill-injection.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, ownSkillNameOverlaps, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
 import { isSettled } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -1094,6 +1094,7 @@ export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: 
     ...shapes,
     ...humanOnlyPathChanges(judged.delta).map((path) => ({ axis: "human_only" as const, path })),
     ...gitlinkChanges(judged.delta).map((path) => ({ axis: "gitlink" as const, path })),
+    ...ownSkillNameOverlaps(named.path, judged, (paths) => pathsWrittenByTask(db, named, task, tip, paths)).map((path) => ({ axis: "skill_name_overlap" as const, path })),
   ];
   if (entries.length === 0 && unrecordableNested) entries.push(...unrecordableNested().map((path) => ({ axis: "nested_repo" as const, path })));
   const refused: RefusedWork = { kind: "diff", start, entries };
@@ -3041,9 +3042,10 @@ export function refuseWhileHeld(db: Db, name: string, verb: string): void {
  *  操作であり、盤面がこの場で直せる手は無い。`live` は pickup の継続の門(#1973): 失敗が届いた時点か修復の問い合わせの後に session が
  *  終わっていれば、問い合わせも quarantine もせず undefined —— 資源の事実は次の pickup が同じ準備でやり直す。 */
 /** ADR 0378 決定3・6〜8: a different origin or declared repo is a local repair, and so is a worker-withheld sections declaration that does
- *  not apply (ADR 0493 決定3). A token probe cannot change the result, so no repo-access guidance is added. */
+ *  not apply (ADR 0493 決定3) and a skill name overlap on the protected branch (ADR 0498 決定6). A token probe cannot change the result, so no repo-access guidance is added. */
 export const isLocalRepair = (cause: unknown): boolean =>
-  cause instanceof RemoteRepositoryMismatchError || cause instanceof WorkspaceRepoMismatchError || cause instanceof WithheldSectionsMismatchError;
+  cause instanceof RemoteRepositoryMismatchError || cause instanceof WorkspaceRepoMismatchError || cause instanceof WithheldSectionsMismatchError ||
+  cause instanceof SkillNameOverlapError;
 
 export async function quarantineWithRepoAccessGuidance(
   db: Db,

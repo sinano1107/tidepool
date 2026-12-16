@@ -271,6 +271,7 @@ describe("workspace の Quarantine の本文が予告する受理の検査", () 
     expect(own.filter((p) => p.phase === "after-open").map((p) => p.describe)).toEqual([
       expect.stringContaining("`trunk` can be fetched"), expect.stringContaining("`refs/remotes/origin/trunk`"),
       expect.stringContaining("worker-withheld sections declared in `.tidepool/worker-instructions.yaml` on the protected branch `trunk`"),
+      expect.stringContaining("no skill in `.tidepool/skills/` on the protected branch `trunk` has the same name as a checkout skill"),
     ]);
     const unknown = namePickupPredicates(db, "sandbox", { name: "sandbox", path: "" }, "");
     for (const predicate of unknown) expect(purpose).toContain(predicate.describe);

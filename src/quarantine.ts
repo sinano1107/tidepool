@@ -11,7 +11,7 @@ import type { Db } from "./db.js";
 import type { EventOrigin, ListedRefusal, ResourceStop, RowRefusalCause } from "./events.js";
 import { GH_CLI_VERSION } from "./gh-cli-version.js";
 import type { HaltKind } from "./halt-kind.js";
-import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, isRemoteBacked, namePickupPredicates, protectedBranch, taskBranch } from "./pickup-predicates.js";
+import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, isRemoteBacked, namePickupPredicates, protectedBranch, REPAIRED_BY_HAND, taskBranch } from "./pickup-predicates.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { recordedPlace } from "./recorded-place.js";
 import { canonicalHarness, type Harness } from "./registry.js";
@@ -23,8 +23,6 @@ import type { WorkspaceConfig } from "./workspace.js";
 export const FAILED_TEARDOWN_QUESTION_TITLE = "the board's own teardown failed — pickup is stopped";
 export const UNCLOSED_SESSION_QUESTION_TITLE = "the board could not close a worker session — pickup is stopped";
 export const POLL_FAILURE_QUESTION_TITLE = "the board's poll keeps throwing";
-/** workspace の Quarantine の選択肢(ADR 0373 決定2)。回答の文と完全に一致したときだけ盤面の行為を選ぶ。 */
-const REPAIRED_BY_HAND = "repaired by hand";
 export const RESTORE_THE_BASELINE = "restore the baseline";
 /** ADR 0373 決定5: 戻す先の object が無い ref だけを今の値で基準に入れ、ほかは `restore the baseline` と同じ。 */
 export const GIVE_UP_THE_LOST_REFS = "give up the lost refs and restore the baseline";

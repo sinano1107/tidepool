@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
-import type { RefusedEntry } from "../src/refused-entries.js";
+import { recordBoardMerge } from "../src/instruction-stop.js";
+import { describeRefusal, type RefusedEntry } from "../src/refused-entries.js";
 import { finishTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { boardRefWriter, type RunPlace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
-import { addSubmodule, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, SETUP_REF_WRITE, seedTaskBranch, shimGit, submoduleSource, WORK_COMPLETION } from "./harness.js";
+import { addSubmodule, commitSkill, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, SETUP_REF_WRITE, seedTaskBranch, shimGit, submoduleSource, WORK_COMPLETION } from "./harness.js";
 import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -278,4 +279,49 @@ it("取り置きの question は当たった path と軸を、完了の門の拒
   );
   expect(context).not.toContain("complete_task");
   expect(context).not.toContain("beyond its task branch");
+});
+
+// ADR 0498 決定2・6: task 自身の commit が作った skill の名前の重なりは、完了の門と同じ判定で取り置く
+it("未決着の解放は、worker の commit が作った skill の名前の重なりを task/<id> へ運ばず、重なりの entry を名指して取り置く", async () => {
+  const s = await session((ws) => commitSkill(ws.path, ".tidepool/skills/filing/SKILL.md"));
+  const before = s.namedTip();
+  commitSkill(s.place.path, ".claude/skills/filing/SKILL.md");
+
+  s.release();
+
+  expectKeptFor(s, before, [{ axis: "skill_name_overlap", path: ".tidepool/skills/filing" }, { axis: "skill_name_overlap", path: ".claude/skills/filing" }]);
+  const fact = "the task's own commits on the task branch tip give a skill in .tidepool/skills/ and a checkout skill the same name, so the name does not say which one a worker gets";
+  expect(s.keptQuestions()[0]!.purpose).toContain(`- ${fact}: .claude/skills/filing`);
+  // 完了の門は同じ事実の文に直し方を足して拒む(ADR 0491 決定5)
+  expect(describeRefusal({ axis: "skill_name_overlap", paths: [".tidepool/skills/filing", ".claude/skills/filing"] })).toBe(
+    `${fact} — rename or remove one skill of each shared name and commit, then call complete_task again\n- .tidepool/skills/filing\n- .claude/skills/filing`,
+  );
+});
+
+it("盤面が merge back した子の commit が組み合わせた重なりは、task 自身の commit でないので解放は当たらずに今どおり運ぶ(ADR 0498 決定2 —— 書き手は指示の線と同じ読み)", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace("refused-overlap-merged-back");
+  commitSkill(ws.path, ".tidepool/skills/filing/SKILL.md");
+  const parent = registerTask(db, { type: "work", title: "parent", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
+  seedTaskBranch(db, ws, parent.id, "main");
+  const child = registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: parent.id }, NOW, ...HUMAN_WEBUI);
+  seedTaskBranch(db, ws, child.id, "main");
+  git(ws.path, "switch", "--quiet", `task/${child.id}`);
+  commitSkill(ws.path, ".claude/skills/filing/SKILL.md");
+  git(ws.path, "switch", "--quiet", `task/${parent.id}`);
+  git(ws.path, "merge", "--quiet", "--no-ff", "-m", "merge back the child", `task/${child.id}`);
+  recordBoardMerge(db, ws.name, git(ws.path, "rev-parse", "HEAD"));
+  git(ws.path, "switch", "--quiet", "main");
+  const task = pickupTask(db, getTask(db, parent.id)!, "deckhand", NOW)!;
+  const s = observed(db, ws, task, await prepareAtPickup(db, ws, task));
+  commitWork(s.place.path, "work.txt", "work\n");
+  const head = s.head();
+
+  s.release();
+
+  expect(s.kept()).toEqual([]);
+  expect(s.namedTip()).toBe(head);
 });

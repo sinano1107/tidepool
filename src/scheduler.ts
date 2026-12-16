@@ -59,7 +59,7 @@ import {
 } from "./registry.js";
 import { RegistryUnreadableError, registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
 import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospective.js";
-import { assertCheckoutInjectionSkills, MissingInjectionSkillsError } from "./skill-injection.js";
+import { assertCheckoutInjectionSkills, assertNoSkillNameOverlap, MissingInjectionSkillsError, SkillNameOverlapError, SpawnSkillNameOverlapError } from "./skill-injection.js";
 import { type ParentBriefing, REVIEWED_TASK_REQUEST_ABOUT, type Slot, type TaskText } from "./slot.js";
 import { expireSpendDown } from "./spend-down.js";
 import {
@@ -345,6 +345,8 @@ const TASK_FAILURES = [
   [NoReturnLineageError, "no-return-lineage"],
   // ADR 0498 決定4: spawn の時点で worker の版を作る tree の、worker に届けない節の宣言が合わない
   [SpawnWithheldSectionsMismatchError, "withheld-sections-mismatch"],
+  // ADR 0498 決定6: spawn の時点で worker の版を作る tree の、`.tidepool/skills/` と checkout の skill の名前の重なり
+  [SpawnSkillNameOverlapError, "skill-name-overlap"],
 ] as const;
 
 const taskFailureKind = (err: unknown): SpawnFailure["kind"] => TASK_FAILURES.find(([type]) => err instanceof type)?.[1];
@@ -780,8 +782,15 @@ export function startScheduler(deps: {
         }
         // ADR 0493 決定4・5: 置き換え後の版から節を落とす。受験者は自分の branch が進んでも出題の head を元にする。
         // ADR 0498 決定4: ここで宣言が合わなければ task の失敗(`TASK_FAILURES`)で、workspace は止めない
-        const source = maintainers.has(agent) ? undefined : picked.interview_target_id === null ? instructionTree : roomForkSource(db, place, picked);
-        prepareWithheldSections(db, { ...place, instruction_paths: resolved.instruction_paths }, picked, { checkout, source, checkoutTree: instructionTree }, clock.now());
+        const workerVersion = picked.interview_target_id === null ? instructionTree : roomForkSource(db, place, picked);
+        prepareWithheldSections(db, { ...place, instruction_paths: resolved.instruction_paths }, picked, { checkout, source: maintainers.has(agent) ? undefined : workerVersion, checkoutTree: instructionTree }, clock.now());
+        // ADR 0498 決定6(決定4 の形): 保護ブランチの門と完了の門を抜けてここで初めて見える skill の名前の重なりも書き手に返せない —— task の失敗。
+        // 保守役も止める(写しの元は保守役の spawn でも同じ版)
+        try {
+          assertNoSkillNameOverlap(place, workerVersion);
+        } catch (err) {
+          throw err instanceof SkillNameOverlapError ? new SpawnSkillNameOverlapError(err.message, { cause: err }) : err;
+        }
       }
       const query = await injectionQuery(started);
       if (!live()) return;

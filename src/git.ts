@@ -172,8 +172,28 @@ export function gitTextWithoutHistoryOverrides(cwd: string, ...args: string[]): 
   return runWithoutHistoryOverrides(run, cwd, args).toString();
 }
 
-function runWithoutHistoryOverrides(runner: Runner, cwd: string, args: string[]): Buffer {
-  return runner(cwd, ["--no-replace-objects", ...args], { GIT_GRAFT_FILE: "/dev/null" });
+function runWithoutHistoryOverrides(runner: Runner, cwd: string, args: string[], input?: string): Buffer {
+  return runner(cwd, ["--no-replace-objects", ...args], { GIT_GRAFT_FILE: "/dev/null" }, input);
+}
+
+/** `cat-file --batch` の出力(`<sha> <type> <size>\n<content>\n` の繰り返し)を、渡した object の順の本文に切る。本文は文字数でなく
+ *  byte 数で切る(マルチバイトの本文では両者がずれる)。 */
+export function splitCatFileBatch(out: Buffer, count: number): string[] {
+  const texts: string[] = [];
+  let offset = 0;
+  for (let index = 0; index < count; index++) {
+    const headerEnd = out.indexOf(0x0a, offset);
+    const size = Number(out.toString("utf8", offset, headerEnd).split(" ")[2]);
+    texts.push(out.toString("utf8", headerEnd + 1, headerEnd + 1 + size));
+    offset = headerEnd + 1 + size + 1;
+  }
+  return texts;
+}
+
+/** ADR 0369 決定7: 記録の object の本文を、history の上書きを読まずに1回の `cat-file --batch` で読む。 */
+export function objectTextsWithoutHistoryOverrides(cwd: string, shas: readonly string[]): string[] {
+  if (shas.length === 0) return [];
+  return splitCatFileBatch(runWithoutHistoryOverrides(run, cwd, ["cat-file", "--batch"], `${shas.join("\n")}\n`), shas.length);
 }
 
 /** Machine-readable working-tree status, including every untracked file regardless of Git config. */
