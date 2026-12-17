@@ -283,7 +283,7 @@ it("does not record a reference to a skill the spawn injected as missing, and ke
   const db = openDb(":memory:");
   const at = new Date("2026-12-18T00:00:00Z");
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
-  const input = reviewInput(db, await boardDirs(), task, spawn(db, task, at), "{{skill:file-an-issue}}");
+  const input = reviewInput(db, await boardDirs(), task, spawn(db, task, at));
   const prose = (systemPrompt: string) =>
     boardProse({
       ...input,
