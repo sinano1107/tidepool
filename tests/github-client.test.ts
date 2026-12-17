@@ -424,7 +424,7 @@ function gqlPage(comments: GqlComment[], over: Record<string, unknown> = {}): un
     data: {
       repository: {
         issue: {
-          title: "ログイン画面のバグ", body: "再現手順: ...", state: "OPEN", author: user("owner"), editor: null, lastEditedAt: null,
+          title: "ログイン画面のバグ", body: "再現手順: ...", state: "OPEN", stateReason: null, author: user("owner"), editor: null, lastEditedAt: null,
           timelineItems: { nodes: [] }, comments: { nodes: comments }, ...over,
         },
       },
@@ -433,19 +433,26 @@ function gqlPage(comments: GqlComment[], over: Record<string, unknown> = {}): un
 }
 
 /** Stands in for `gh` at the process boundary for the issue read: `gh api graphql` prints the slurped pages, each
- *  `gh api repos/acme/widget/collaborators/<login>/permission` prints that login's role name, or fails with the given stderr. */
+ *  `gh api repos/acme/widget/collaborators/<login>/permission` prints that login's role name, or fails with the given stderr.
+ *  A graphql call asking for `duplicateOf` answers `duplicateRead` instead —— gh's shape on a GraphQL `errors[]` (v2.105.0
+ *  pkg/cmd/api/api.go processResponse) is the body, partial data included, on stdout, `gh: <message>` on stderr and exit 1. */
 async function fakeGhIssueRead(
   pages: unknown[], roles: Record<string, string | { stderr: string }> = {}, permissionDelay = 0,
   otherIssue?: { number: number; pages: unknown[] },
+  duplicateRead: { stdout: string; stderr?: string } = { stdout: "", stderr: "unexpected duplicateOf read" },
 ): Promise<string> {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
+  writeFileSync(join(dir, "duplicate.out"), duplicateRead.stdout);
+  writeFileSync(join(dir, "duplicate.err"), duplicateRead.stderr ?? "");
+  const duplicate = `cat "${dir}/duplicate.out"; cat "${dir}/duplicate.err" >&2; ${duplicateRead.stderr === undefined ? "" : "exit 1"}`;
   const permission = Object.entries(roles)
     .map(([login, role]) => `    "repos/acme/widget/collaborators/${login}/permission") sleep ${permissionDelay}; ${typeof role === "string" ? `echo 'permission finished' >> "${logPath}"; echo '${role}'` : `echo '${role.stderr}' >&2; exit 1`} ;;`)
     .join("\n");
-  const graphqlRead = otherIssue
+  const issueRead = otherIssue
     ? `case " $* " in *" number=${otherIssue.number} "*) printf '%s' '${JSON.stringify(otherIssue.pages)}' ;; *) printf '%s' '${JSON.stringify(pages)}' ;; esac`
     : `printf '%s' '${JSON.stringify(pages)}'`;
+  const graphqlRead = `case "$*" in *duplicateOf*) ${duplicate} ;; *) ${issueRead} ;; esac`;
   writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$*" >> "${logPath}"\ncase "$2" in\n    graphql) ${graphqlRead} ;;\n${permission}\n    *) echo "unexpected gh call: $*" >&2; exit 1 ;;\nesac\n`, { mode: 0o755 });
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
@@ -678,21 +685,22 @@ async function fakeGhAnswering(stdout: string): Promise<{ dir: string; logPath: 
 }
 
 // ADR 0450 決定1: 一覧の verb は gh issue list の flag をそのまま渡し、宣言の repo に -R で撃つ
-it("searchIssues は search / state / limit を gh issue list の flag で渡し、番号・題・状態・URL を返す", async () => {
+// #4828: close の理由は completed / not_planned / duplicate の3語 —— open(REOPENED を含む)と理由の無い closed は null
+it("searchIssues は search / state / limit を gh issue list の flag で渡し、番号・題・状態・close の理由・URL を返す", async () => {
+  const row = (number: number, state: string, stateReason: string) => ({ number, title: `bug ${number}`, state, stateReason, url: `https://github.com/acme/widget/issues/${number}` });
   const { dir, logPath } = await fakeGhAnswering(JSON.stringify([
-    { number: 12, title: "parser bug", state: "OPEN", url: "https://github.com/acme/widget/issues/12" },
-    { number: 7, title: "old bug", state: "CLOSED", url: "https://github.com/acme/widget/issues/7" },
+    row(12, "OPEN", ""), row(11, "OPEN", "REOPENED"), row(10, "CLOSED", "COMPLETED"), row(9, "CLOSED", "NOT_PLANNED"), row(8, "CLOSED", "DUPLICATE"), row(7, "CLOSED", ""),
   ]));
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
 
   const issues = await ghClient(await makeAuth()).searchIssues({ workspace: await githubCheckout() }, { search: "parser in:title", state: "all", limit: 5 });
 
-  expect(issues).toEqual([
-    { number: 12, title: "parser bug", state: "open", url: "https://github.com/acme/widget/issues/12" },
-    { number: 7, title: "old bug", state: "closed", url: "https://github.com/acme/widget/issues/7" },
+  expect(issues.map(({ number, state, stateReason }) => [number, state, stateReason])).toEqual([
+    [12, "open", null], [11, "open", null], [10, "closed", "completed"], [9, "closed", "not_planned"], [8, "closed", "duplicate"], [7, "closed", null],
   ]);
-  expect((await readFile(logPath, "utf8")).trim()).toBe("issue list --search parser in:title --state all --limit 5 --json number,title,state,url -R acme/widget");
+  expect(issues[0]).toEqual({ number: 12, title: "bug 12", state: "open", stateReason: null, url: "https://github.com/acme/widget/issues/12" });
+  expect((await readFile(logPath, "utf8")).trim()).toBe("issue list --search parser in:title --state all --limit 5 --json number,title,state,stateReason,url -R acme/widget");
 });
 
 it("viewIssue は closed の issue とコメントの node id を返し、信頼の判定に要る編集者と権限も読む", async () => {
@@ -707,12 +715,76 @@ it("viewIssue は closed の issue とコメントの node id を返し、信頼
     number: 49,
     title: "parser bug",
     state: "closed",
+    stateReason: null,
+    duplicateOf: null,
     url: "https://github.com/acme/widget/issues/49",
     author: "alice",
     body: "steps",
     roles: { alice: "write" },
     comments: [{ id: 1, nodeId: "IC_kwDOTO6Dts8AAAABtS--fA", author: "bob", editor: "alice", body: "edited info" }],
   });
+});
+
+const viewIssue49 = async () => ghClient(await makeAuth()).viewIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" });
+const duplicateOfAnswer = (duplicateOf: { url: string } | null) => JSON.stringify({ data: { repository: { issue: { duplicateOf } } } });
+const graphqlCalls = async (logPath: string) => (await readFile(logPath, "utf8")).split("\n").filter((call) => call.startsWith("api graphql"));
+
+// #4828: duplicate の指す先は duplicate で閉じた issue だけ読む —— 指す先は別の repo の issue でありうるので URL で返す
+it("viewIssue は duplicate で閉じた issue の close の理由と指す先の URL を返し、指す先を問う query は number で引く", async () => {
+  const logPath = await fakeGhIssueRead([gqlPage([], { state: "CLOSED", stateReason: "DUPLICATE" })], { owner: "admin" }, 0, undefined,
+    { stdout: duplicateOfAnswer({ url: "https://github.com/other/repo/issues/7" }) });
+
+  expect(await viewIssue49()).toMatchObject({ state: "closed", stateReason: "duplicate", duplicateOf: "https://github.com/other/repo/issues/7" });
+  expect(await graphqlCalls(logPath)).toHaveLength(2);
+  expect(await readFile(logPath, "utf8")).toMatch(/\napi graphql -f query=.*duplicateOf \{ url \}.* -f owner=acme -f name=widget -F number=49\n/s);
+});
+
+it.each([
+  ["open(REOPENED)の issue", { state: "OPEN", stateReason: "REOPENED" }, null],
+  ["duplicate でなく閉じた issue", { state: "CLOSED", stateReason: "COMPLETED" }, "completed"],
+] as const)("viewIssue は%sで指す先を null にし、それを問わない", async (_, over, stateReason) => {
+  const logPath = await fakeGhIssueRead([gqlPage([], over)], { owner: "admin" });
+
+  expect(await viewIssue49()).toMatchObject({ stateReason, duplicateOf: null });
+  expect(await graphqlCalls(logPath)).toHaveLength(1);
+});
+
+it("viewIssue は指す先を結ばずに duplicate で閉じた issue の指す先を null にする", async () => {
+  await fakeGhIssueRead([gqlPage([], { state: "CLOSED", stateReason: "DUPLICATE" })], { owner: "admin" }, 0, undefined, { stdout: duplicateOfAnswer(null) });
+
+  expect(await viewIssue49()).toMatchObject({ stateReason: "duplicate", duplicateOf: null });
+});
+
+// #4828: 盤面の token から見えない指す先は GraphQL の errors[] で答えられ、gh は部分のデータを stdout に出して exit 1 する。stderr の文言は未実測 ——
+// issue の読みの not_found の判定が読む「could not resolve」を置き、それでも issue を消えたものにしないことを見る
+const unreadableTarget = {
+  stdout: JSON.stringify({
+    data: { repository: { issue: { duplicateOf: null } } },
+    errors: [{ type: "NOT_FOUND", path: ["repository", "issue", "duplicateOf"], message: "Could not resolve to a node with the global id of I_hidden" }],
+  }),
+  stderr: "gh: Could not resolve to a node with the global id of I_hidden",
+};
+
+it("指す先が読めない duplicate でも、viewIssue は失敗せず指す先を null にし、pickup と scheduler の読みは指す先を問わない", async () => {
+  const logPath = await fakeGhIssueRead([gqlPage([], { state: "CLOSED", stateReason: "DUPLICATE" })], { owner: "admin" }, 0, undefined, unreadableTarget);
+  const client = ghClient(await makeAuth());
+  const ref = { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" };
+
+  expect(await client.viewIssue(ref)).toMatchObject({ stateReason: "duplicate", duplicateOf: null });
+  expect(await client.getIssueWithState(ref)).toMatchObject({ state: "closed" });
+  const gone = await client.getIssue(ref).then(() => null, (e: unknown) => e);
+  expect(gone).toBeInstanceOf(IssueGoneError);
+  expect((gone as IssueGoneError).reason).toBe("closed");
+  expect((await readFile(logPath, "utf8")).match(/duplicateOf/g)).toHaveLength(1);
+});
+
+it("指す先の読みが issue のデータ無しに失敗すれば(ネットワーク断)、viewIssue は指す先を null にせず型の無い失敗で投げる", async () => {
+  await fakeGhIssueRead([gqlPage([], { state: "CLOSED", stateReason: "DUPLICATE" })], { owner: "admin" }, 0, undefined,
+    { stdout: "", stderr: "error connecting to api.github.com" });
+
+  const err = await viewIssue49().then(() => null, (e: unknown) => e);
+  expect(err).toBeInstanceOf(Error);
+  expect(err).not.toBeInstanceOf(IssueGoneError);
 });
 
 // ADR 0231 決定1: merge は CI を読んだ head に固定する —— head を渡さない merge の経路は無い

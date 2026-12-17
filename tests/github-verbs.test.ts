@@ -65,8 +65,8 @@ it("一覧と閲覧は宣言の repo を盤面の client で読み、呼び出�
   const declare = await boot({ request: [...BOTH, ...WRITES], profile: WRITER });
   const task = queueWork(t, "read issues");
   const client = await pickUp(declare, task);
-  const issue: IssueListItem = { number: 12, title: "parser bug", state: "open", url: "https://github.com/acme/widget/issues/12" };
-  t.github.scriptIssueSearch([issue]);
+  const issue = { number: 12, title: "parser bug", state: "open", url: "https://github.com/acme/widget/issues/12" } as const;
+  t.github.scriptIssueSearch([{ ...issue, stateReason: null }]);
   t.github.scriptIssue(12, {
     title: "parser bug", body: "steps", author: "stranger", comments: [{ id: 404, body: "more info" }],
   });
@@ -77,8 +77,8 @@ it("一覧と閲覧は宣言の repo を盤面の client で読み、呼び出�
   const listed = await client.callTool({ name: "gh_issue_list", arguments: { search: "parser", state: "all" } });
   const viewed = await client.callTool({ name: "gh_issue_view", arguments: { number: 12 } });
 
-  expect(body(listed)).toEqual({ issues: [issue] });
-  expect(body(viewed)).toEqual({
+  expect(body(listed)).toMatchObject({ issues: [issue] });
+  expect(body(viewed)).toMatchObject({
     number: 12,
     title: "parser bug",
     state: "open",
@@ -97,6 +97,8 @@ it("一覧と閲覧は宣言の repo を盤面の client で読み、呼び出�
       },
     ],
   });
+  // toMatchObject は欄の不在を言わない —— 信頼できる書き手のコメントに警告が無いことはここで言う
+  expect(body(viewed).comments[0]).not.toHaveProperty("approval_warning");
   expect(t.github.issueSearches).toEqual([{ repo: "acme/widget", query: { search: "parser", state: "all" } }]);
   expect(t.github.issueViews).toEqual([{ repo: "acme/widget", number: 12 }]);
   expect(await history()).toEqual(before);
@@ -107,7 +109,7 @@ it("予算を超える一覧と閲覧は next で続き、続きを読み切る�
   const declare = await boot();
   const client = await pickUp(declare, queueWork(t, "read many issues"));
   // 番号の降順(盤面が揃える並び —— github-verbs-domain.test.ts)で置き、ここは予算と続きだけを見る
-  const issues: IssueListItem[] = Array.from({ length: 400 }, (_, i) => ({ number: 400 - i, title: `issue ${400 - i} ${"x".repeat(200)}`, state: "open", url: `https://github.com/acme/widget/issues/${400 - i}` }));
+  const issues: IssueListItem[] = Array.from({ length: 400 }, (_, i) => ({ number: 400 - i, title: `issue ${400 - i} ${"x".repeat(200)}`, state: "open", stateReason: null, url: `https://github.com/acme/widget/issues/${400 - i}` }));
   t.github.scriptIssueSearch(issues);
   const comments = Array.from({ length: 300 }, (_, i) => `comment ${i} ${"y".repeat(300)}`);
   t.github.scriptIssue(7, { title: "long thread", body: "the body", comments });
@@ -126,7 +128,7 @@ it("予算を超える一覧と閲覧は next で続き、続きを読み切る�
   const viewed = await readAll("gh_issue_view", { number: 7 }, "comments");
 
   expect(listed.pages.length).toBeGreaterThan(1);
-  expect(listed.items).toEqual(issues);
+  expect(listed.items.map((issue: IssueListItem) => issue.number)).toEqual(issues.map((issue) => issue.number));
   expect(viewed.pages.length).toBeGreaterThan(1);
   expect(viewed.pages[0]).toMatchObject({ number: 7, title: "long thread", body: "the body", body_heading: "body (written by maintainer)" });
   expect(viewed.items.map(({ body, heading }) => ({ body, heading }))).toEqual(comments.map((body) => ({ body, heading: "comment by maintainer" })));

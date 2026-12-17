@@ -9,7 +9,7 @@ The rules this skill follows live in `docs/agents/triage-labels.md` at the root 
 
 1. **Search.** Call `gh_issue_list` with `state: all` and `search` set to words of the finding.
 2. **Read each hit whose title could be the same finding** with `gh_issue_view` by `number`.
-3. **Decide the outcome** by the paragraph of `triage-labels.md` that opens "Before filing, search existing issues": a comment on a match, a new issue, or nothing filed. When it sends you from a match to another issue, read that one with `gh_issue_view` and decide again. `gh_issue_list` and `gh_issue_view` report an issue's state only as open or closed, not the reason it was closed (completed, not planned, duplicate).
+3. **Decide the outcome** by the paragraph of `triage-labels.md` that opens "Before filing, search existing issues": a comment on a match, a new issue, or nothing filed. When it sends you from a duplicate match to the issue that holds it, read the issue at that match's `duplicate_of` with `gh_issue_view` and decide again.
 4. **Comment:** call `gh_issue_comment` with the match's `number` and a `body` adding what you found.
 5. **New issue:** call `gh_issue_create` with `title`, `body` and `label`. Choose the labels by `triage-labels.md`:
    - the state label: the paragraph opening "An issue filed for something found along the way", which also covers a confirmation issue for a symptom observed in the real environment, with the section "Verification labels";

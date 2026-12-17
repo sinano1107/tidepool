@@ -527,7 +527,8 @@ interface FakePr {
 const FAKE_ISSUE_WRITER = "maintainer";
 
 type ScriptedComment = Partial<IssueComment> & { body: string };
-type ScriptedIssue = Partial<Omit<Issue, "comments">> & Pick<Issue, "title" | "body"> & { comments: Array<string | ScriptedComment>; state?: "open" | "closed" };
+type ScriptedIssue = Partial<Omit<Issue, "comments">> & Pick<Issue, "title" | "body"> & { comments: Array<string | ScriptedComment>; state?: "open" | "closed" } &
+  Partial<Pick<IssueView, "stateReason" | "duplicateOf">>;
 
 /** The labels a new GitHub repository starts with —— the fake repo's whole label vocabulary. */
 const GITHUB_DEFAULT_LABELS = ["bug", "documentation", "duplicate", "enhancement", "good first issue", "help wanted", "invalid", "question", "wontfix"];
@@ -559,7 +560,7 @@ export class FakeGitHubClient implements GitHubClient {
   private issueGate: Promise<void> | null = null;
   private nextNumber = 1;
   private ciStatus: CiStatus = "success";
-  private issues = new Map<number, Issue & { state?: "open" | "closed" }>();
+  private issues = new Map<number, Issue & { state?: "open" | "closed" } & Partial<Pick<IssueView, "stateReason" | "duplicateOf">>>();
   private nextCommentId = 1000;
   readonly issueListFetches: CheckoutObservation<RepoRef>[] = [];
   private issueList: OpenIssue[] | null = null;
@@ -905,6 +906,8 @@ export class FakeGitHubClient implements GitHubClient {
       ...issue,
       number: ref.number,
       state: issue.state ?? "open",
+      stateReason: issue.stateReason ?? null,
+      duplicateOf: issue.duplicateOf ?? null,
       url: `https://github.com/${repo}/issues/${ref.number}`,
       comments: issue.comments.map((comment) => ({ ...comment, nodeId: `IC_${ref.number}_${comment.id}` })),
     };
