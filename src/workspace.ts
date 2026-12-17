@@ -920,6 +920,8 @@ function openTaskCheckout(
       ...(resolverValues && { resolver_values: resolverValues }),
     },
   });
+  // ADR 0508 決定4: 固定の前の読みは書かない(ADR 0414 決定2)—— 固定が通った後に、その読みが引けなかった着地した tip を刻む
+  recordLandedTipsMissing(db, copySource.missingTips, now);
 }
 
 /** ADR 0482 決定6: 解き手の pickup が記録する書く先の値 —— 今の値。ただし拾い直しで自分のブランチが今の値を含まなければ、前の pickup が記録した値のまま
@@ -3893,16 +3895,13 @@ export function resolveTaskBranchLineage(
   {
     beforeRefRead,
     beforeFixing,
-    recordMissingTipAt,
   }: {
     /** 最初の ref の読みの直前に1度だけ呼ぶ(着地の比較、ADR 0370 決定1)。ref を読まない lineage では呼ばない。 */
     beforeRefRead?: () => void;
     /** 同じ瞬間の固定がまだ書かれていない読み(ADR 0414 決定2)—— 固定の導出が最後に当てる既定。 */
     beforeFixing?: { defaultWorkspaceName: string | undefined };
-    /** ADR 0508 決定4: 引けない着地した tip を `landed_tip_missing` に刻む時刻 —— 行動する読み(収束)だけが渡し、表示と固定の前の読みは書かない。 */
-    recordMissingTipAt?: Date;
   } = {},
-): { branch: string | undefined; outlivedForkSource: boolean; noReturn?: true; landedTip?: string; landedBy?: string } {
+): { branch: string | undefined; outlivedForkSource: boolean; noReturn?: true; landedTip?: string; landedBy?: string; missingTips?: MissingLandedTip[] } {
   const readingRefs = () => {
     beforeRefRead?.();
     beforeRefRead = undefined;
@@ -3932,6 +3931,8 @@ export function resolveTaskBranchLineage(
   let landedTip: string | undefined;
   // その記録を持つ祖先
   let landedBy: string | undefined;
+  // ADR 0508 決定4: 名前の場所で引けなかった着地した tip —— 読みは書かず、行動する呼び手が `recordLandedTipsMissing` で刻む
+  const missingTips: MissingLandedTip[] = [];
   for (const ancestor of lineageAncestors(db, workspace, task, beforeFixing)) {
     const branch = taskBranch(ancestor.id);
     if (!isSettled(ancestor.status)) {
@@ -3946,7 +3947,7 @@ export function resolveTaskBranchLineage(
     if (tip !== undefined) {
       landedTip = resolvedCommit(workspace, tip);
       landedBy = landedTip === undefined ? undefined : ancestor.id;
-      if (landedTip === undefined && recordMissingTipAt) recordLandedTipMissing(db, ancestor.id, tip, recordMissingTipAt);
+      if (landedTip === undefined) missingTips.push({ taskId: ancestor.id, tip });
       // ADR 0500 決定3: 保護ブランチの履歴に無い着地(squash・rebase)の下で根になる子孫は、自分のブランチから保護ブランチへ追いつく
       if (landedTip !== undefined && !isAncestor(workspace, landedTip, readProtectedRef())) outlivedForkSource = true;
       continue;
@@ -3960,15 +3961,21 @@ export function resolveTaskBranchLineage(
     if (effect.changesCandidate) candidate = branch;
     else if (!effect.historyConverged) outlivedForkSource = true;
   }
-  return { branch: candidate, outlivedForkSource, ...(landedTip !== undefined && { landedTip, landedBy }) };
+  return { branch: candidate, outlivedForkSource, ...(landedTip !== undefined && { landedTip, landedBy }), ...(missingTips.length > 0 && { missingTips }) };
 }
 
-/** ADR 0508 決定4: 着地を終えた祖先 `taskId` の着地した tip `tip` が名前の場所で引けないことを、盤面の名義で (祖先, tip) ごとに1度だけ刻む。 */
-function recordLandedTipMissing(db: Db, taskId: string, tip: string, at: Date): void {
-  const recorded = db
-    .prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'landed_tip_missing' AND json_extract(payload, '$.landed_tip') = ?")
-    .get(taskId, tip);
-  if (!recorded) appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "landed_tip_missing", landed_tip: tip } });
+/** 着地を終えた祖先 `taskId` の記録の着地した tip `tip` で、名前の場所で引けないもの(ADR 0508 決定4)。 */
+type MissingLandedTip = { taskId: string; tip: string };
+
+/** ADR 0508 決定4: 引けない着地した tip を、盤面の名義で (祖先, tip) ごとに1度だけ `landed_tip_missing` に刻む —— 系譜を読んで行動する呼び手
+ *  (収束・pickup の固定の後)だけが呼ぶ。表示の読みと固定の前の読み(ADR 0414 決定2)は書かない。 */
+export function recordLandedTipsMissing(db: Db, missing: readonly MissingLandedTip[] | undefined, at: Date): void {
+  for (const { taskId, tip } of missing ?? []) {
+    const recorded = db
+      .prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'landed_tip_missing' AND json_extract(payload, '$.landed_tip') = ?")
+      .get(taskId, tip);
+    if (!recorded) appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "landed_tip_missing", landed_tip: tip } });
+  }
 }
 
 /** ADR 0372 決定4 / ADR 0380 決定3: 系譜に数える祖先から、残る失われた祖先は git を当てずに外す。固定の前の読み(ADR 0414 決定2)では、
@@ -4086,7 +4093,7 @@ function taskForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: () 
 
 /** 系譜から切る fork 元(ADR 0053)—— 読んだ branch の名前(祖先のタスクブランチか保護ブランチ)とその commit。`beforeFixing` は
  *  `resolveTaskBranchLineage` と同じ。 */
-function lineageForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: () => Date, beforeFixing?: { defaultWorkspaceName: string | undefined }): { branch: string; sha: string } {
+function lineageForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: () => Date, beforeFixing?: { defaultWorkspaceName: string | undefined }): { branch: string; sha: string; missingTips?: MissingLandedTip[] } {
   // ADR 0421 決定3: 系譜に透明な review でも、宛先がブランチに依存するものは帰り先の無い系譜で走らせない
   const review = settledNoReturnAncestorOfReview(db, task);
   if (review) throw new NoReturnLineageError(task, review);
@@ -4095,13 +4102,13 @@ function lineageForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: 
   const lineage = resolveTaskBranchLineage(db, workspace, task, base, { beforeFixing });
   // ADR 0380 決定3: 帰り先なしの task の fork 元は問われない(spec #3273 group H)—— 保護ブランチから切らない
   if (lineage.noReturn) throw new NoReturnLineageError(task, noReturnAncestor(db, workspace, task, { beforeFixing: beforeFixing !== undefined })!);
-  return { branch: lineage.branch ?? protectedBranch(checked), sha: git(workspace.path, "rev-parse", `${lineage.branch ?? base}^{commit}`) };
+  return { branch: lineage.branch ?? protectedBranch(checked), sha: git(workspace.path, "rev-parse", `${lineage.branch ?? base}^{commit}`), ...(lineage.missingTips && { missingTips: lineage.missingTips }) };
 }
 
 /** ADR 0414 決定2: 固定より前に作る複製(作業台・task の checkout)の元 `source` —— タスクブランチを持つ task はそのブランチ、無ければ固定より
  *  前に読む fork 元の commit。`branch` は元を読んだ branch(閉包を受け取れない拒否が名指す)。`forkSource` は固定が `task/<id>` に書く commit
  *  (複製が受け取った値)で、タスクブランチを持つ task には無い。 */
-type CopySource = { source: string; branch: string; forkSource?: string; inspects?: Task };
+type CopySource = { source: string; branch: string; forkSource?: string; inspects?: Task; missingTips?: MissingLandedTip[] };
 
 /** ADR 0414 決定7: 面接室で走る task(受験者・root)の複製の元は面接室が提供するもの(ADR 0386 決定1)—— タスクブランチがあればそれ、
  *  無ければ切る元を面接室で解いた commit で、固定はそれを `task/<id>` に書く。解けなければ `roomForkSource` の文で投げる。 */
@@ -4119,8 +4126,8 @@ function copySourceBeforeFixing(db: Db, named: WorkspaceConfig, task: Task, now:
     const branch = repair ? taskBranch(repair.id) : own;
     return { source: `refs/heads/${branch}`, branch, ...(repair && { inspects: repair }) };
   }
-  const { branch, sha } = lineageForkSource(db, named, task, now, { defaultWorkspaceName });
-  return { source: sha, branch, forkSource: sha };
+  const { branch, sha, missingTips } = lineageForkSource(db, named, task, now, { defaultWorkspaceName });
+  return { source: sha, branch, forkSource: sha, ...(missingTips && { missingTips }) };
 }
 
 /** ADR 0351 決定3 / ADR 0356 決定5: 作成も口を通す plumbing —— 無い行に fork 元の sha を予告する。名前の場所では checkout しない。

@@ -119,6 +119,7 @@ import {
   type RootConflictOutcome,
   readTaskBranchHead,
   recordHeadRepo,
+  recordLandedTipsMissing,
   recordPublishedDeclaredRepo,
   refreshProtectedBranch,
   refusedOnceHead,
@@ -914,7 +915,9 @@ function landingRootOf(
   try {
     // ADR 0370 決定1: 収束だけが、lineage が ref を読む直前に比べる —— 表示と扉の読みは比べない
     const resolved = workspace;
-    const lineage = resolveTaskBranchLineage(db, resolved, task, readBase(resolved), { beforeRefRead: compareBeforeLineage && (() => compareBeforeLineage(resolved)), recordMissingTipAt });
+    const lineage = resolveTaskBranchLineage(db, resolved, task, readBase(resolved), { beforeRefRead: compareBeforeLineage && (() => compareBeforeLineage(resolved)) });
+    // ADR 0508 決定4: 行動する読み(収束)だけが引けなかった着地した tip を刻む —— 着地を待つ task の数えは何も書かない
+    if (recordMissingTipAt) recordLandedTipsMissing(db, lineage.missingTips, recordMissingTipAt);
     // ADR 0380 決定3: 帰り先なしは「自分が根」と別の答え —— 着地の根に数えない。解き手は候補に入らない(`landingUnendedSql`、ADR 0500 決定8)
     if (lineage.branch || lineage.noReturn) return undefined;
     return { task, outlivedForkSource: lineage.outlivedForkSource, ...(lineage.landedTip !== undefined && { landedTip: lineage.landedTip }) };
