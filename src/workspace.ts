@@ -6093,12 +6093,14 @@ function keepBeyondBranch(
   const { namedPlace, path: checkout } = place;
   const origins = read.origins!;
   const pickup = latestEventOfTask(db, task.id, "task_picked_up", latestEventOfTask(db, task.id, "task_checkout_opened")?.id)!.id;
-  // ADR 0511 決定2・3: この段が種にした base と、2段目の記録が並べばその親 —— base の gitlink は両方の段の積。取り置き済みのやり直しは checkout を読み直す
+  // ADR 0511 決定2・3: この段が種にした base と、2段目の記録が並べばその親 —— 両方の段が記録に取り置いたときだけ base の gitlink は両方の積。
+  // event は2段目も書くので、1段目が取り置いたかは記録の ref で判じる。取り置き済みのやり直しは checkout を読み直す
   let seededBases: BaseWorktree[] | undefined;
-  const readBases = (): ReleaseBases => ({
-    bases: seededBases ?? firstStageBases(origins, withCheckoutPaths(checkout, linkedWorktrees(place, origins).inside)),
-    otherStageBases: secondStageBases(namedPlace, task.id, pickup),
-  });
+  const readBases = (): ReleaseBases => {
+    const otherStageBases = secondStageBases(namedPlace, task.id, pickup);
+    if (otherStageBases && !pickupKeptRefs(namedPlace, task.id, pickup).some(({ kind }) => keptRefStage(kind) === "first")) return { bases: otherStageBases };
+    return { bases: seededBases ?? firstStageBases(origins, withCheckoutPaths(checkout, linkedWorktrees(place, origins).inside)), otherStageBases };
+  };
   if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup) return { tip: namedTip, readBases };
   const prefix = `${keptWorkRefPrefix(task.id)}${pickup}/`;
   const nestedRef = keptNestedWorktreeRef(task.id, pickup);

@@ -847,7 +847,7 @@ function parentIgnored(view: View, entries: string[], env?: NodeJS.ProcessEnv): 
 }
 
 /** ADR 0494 決定1・3 / ADR 0499 決定6: 入れ子の repo `start`(checkout からの相対、`""` は checkout 自身)から入れ子の中の入れ子を辿る、取り置きの
- *  書き手と隠れた宣言の検査の1つの走査(#4743 —— 両者が数える入れ子の repo は揃う)。`visit` は repo を読み、中で見つけた入れ子の repo の候補と、
+ *  書き手と隠れた宣言の検査の1つの走査(#4743。ADR 0511 決定1 ただし: 両者が渡す入れ子の repo の候補は食い違いうるが、検査が名指す宣言は変わらない)。`visit` は repo を読み、中で見つけた入れ子の repo の候補と、
  *  親の規則を問う worktree(`parentRules` が無ければ問わない)と、呼び手が後で使う読み(`listing`)を返す。`visit` は `gitlinks` に足してよい ——
  *  走査は `visit` が返った後の `gitlinks` で候補を判じる。base の gitlink とその下、親の規則が当たるもの(`followsIgnored` が辿るものを除く)、
  *  dir でないものは辿らない。返すのは辿った repo(親が先、どれも1度だけ)ごとの、その中で辿った入れ子の repo と `listing`。 */
@@ -931,6 +931,7 @@ export function boardHiddenGitignores(cwd: string, objectsFrom: string, { trees,
           const fullPath = prefix + path;
           if ((!inherited || inherited.get(fullPath) === prefix + source) && !hasAncestorAmong(fullPath, gitlinks)) hidden.add(fullPath);
         }
+        // ADR 0511 決定1 ただし(#4836): 候補は書き手と揃えない —— index の無い view は git が repo と認める入れ子を tracked でも列挙する
         return { candidates: untrackedNestedRepos(scoped).map((path) => prefix + path), parentRules: { worktree: "" }, listing: undefined };
       });
       return [...hidden].sort();
