@@ -3758,6 +3758,10 @@ export function branchMergeEffect(
   };
 }
 
+/** ADR 0507 決定1: 盤面が書く2つの値の「届いたか」—— `candidate` が `source` の tip を履歴に持つ。どちらも revision(ref の名前か sha)。
+ *  `isAncestor` と同じく、答え(exit 1)でない git の失敗は投げる(fail-closed)。 */
+export const historyHolds = (workspace: Pick<WorkspaceConfig, "path">, candidate: string, source: string): boolean => isAncestor(workspace, source, candidate);
+
 /** 盤面がこれから push するタスクブランチの commit(ADR 0231 決定4)。push の前に読む —— PR を作った後で読めずに
  *  落ちれば、開いた PR が記録に残らない。 */
 export function taskBranchTip(workspace: WorkspaceConfig, taskId: string): string {
@@ -3938,7 +3942,8 @@ export function resolveTaskBranchLineage(
       candidate = branch;
       continue;
     }
-    const base = candidate ?? readProtectedRef();
+    // 候補が保護ブランチなら、その ref は最初の ref の読み(`beforeRefRead`)より前に読む —— 下の内容の読みは覚えた値を使う
+    if (candidate === undefined) readProtectedRef();
     readingRefs();
     // ADR 0500 決定2: 着地を終えた記録を持つ祖先は内容で読み直さずに飛ばし、着地した tip を覚える。ADR 0421 決定5 の、ブランチが名前の場所に無い
     // 祖先を読まずに飛ばす形もこれに含まれる。tip の commit が名前の場所に無ければ(別の checkout で登録し直した名前)、下は今の比較(ADR 0507)で読む
@@ -3955,13 +3960,13 @@ export function resolveTaskBranchLineage(
       if (!isAncestor(workspace, `refs/heads/${branch}`, landedTip)) candidate = branch;
       continue;
     }
-    // ADR 0507 決定1: 前の祖先で決まった候補はローカルのタスクブランチ —— 盤面が書く値どうしなので履歴で読む
+    // 前の祖先で決まった候補はローカルのタスクブランチ —— 盤面が書く値どうし
     if (candidate !== undefined) {
-      if (!isAncestor(workspace, `refs/heads/${branch}`, `refs/heads/${candidate}`)) candidate = branch;
+      if (!historyHolds(workspace, `refs/heads/${candidate}`, `refs/heads/${branch}`)) candidate = branch;
       continue;
     }
     // ADR 0507 決定2: 保護ブランチは盤面の外で書かれうる —— 内容で読む(ADR 0105 決定1)
-    const effect = branchMergeEffect(workspace, base, branch);
+    const effect = branchMergeEffect(workspace, readProtectedRef(), branch);
     if (effect.changesCandidate) candidate = branch;
     else if (!effect.historyConverged) outlivedForkSource = true;
   }
@@ -6891,8 +6896,7 @@ function comparedValue(db: Db, workspace: WorkspaceConfig, ref: string, refused:
 export function discardMergeBack(db: Db, named: WorkspaceConfig, { target, carried }: ConflictPair, now: Date): string | undefined {
   const taskId = taskIdOfBranch(carried);
   if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId) || getTask(db, taskIdOfBranch(target))?.status === "cancelled") return undefined;
-  // ADR 0507 決定1・3: 書く先も運ばれる側も盤面が書くタスクブランチ —— 届いたかは履歴で読む
-  if (isAncestor(named, `refs/heads/${carried}`, `refs/heads/${target}`)) return undefined;
+  if (historyHolds(named, `refs/heads/${target}`, `refs/heads/${carried}`)) return undefined;
   const notCarried = notCarriedNotice(db, named, { target, carried }, () => now, false);
   if (notCarried) return notCarried;
   if (heldByAnotherHand(db, named, { taskId, target })) {
@@ -7042,8 +7046,7 @@ export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { targe
       throwHumanWorkRefusal(err);
     }
   }
-  // ADR 0507 決定1・3: 運ぶものが残っているかは履歴で読む
-  if (isAncestor(named, `refs/heads/${carried}`, `refs/heads/${target}`)) return undefined;
+  if (historyHolds(named, `refs/heads/${target}`, `refs/heads/${carried}`)) return undefined;
   let taken: { kept: string | undefined } | undefined;
   try {
     taken = takeInMergeBack(db, named, { taskId, target }, { ...intake, entry: "merge_back_workbench" });
@@ -7308,8 +7311,7 @@ function deliveryOf(
   if (!target) return { state: "no_target", lineage };
   // ADR 0492 決定6: cancel 済みの持ち主の書く先には受け手も配達も無い —— 持ち主の cancel は受け手を閉じる
   if (getTask(db, taskIdOfBranch(target))?.status === "cancelled") return { state: "owner_cancelled", target, lineage };
-  // ADR 0507 決定1: 書く先も運ばれる側も盤面が書くタスクブランチ —— 履歴で読む
-  return { state: isAncestor(workspace, `refs/heads/${taskBranch(taskId)}`, `refs/heads/${target}`) ? "delivered" : "undelivered", target, lineage };
+  return { state: historyHolds(workspace, `refs/heads/${target}`, `refs/heads/${taskBranch(taskId)}`) ? "delivered" : "undelivered", target, lineage };
 }
 
 /** ADR 0504 決定1: (書く先 `target`, 運ばれる側 `carried`) を収束がもう届いていない内容として導かなければ、その理由。導くなら undefined。根の追いつき

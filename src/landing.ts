@@ -101,6 +101,7 @@ import {
   FirstCaptureRefusedError,
   FirstCaptureRegistryReadError,
   heldByMergeBackRefusal,
+  historyHolds,
   humanReceivesConflict,
   type IntakeContext,
   judgedPairRetirement,
@@ -442,7 +443,7 @@ function targetsLeftBehind(workspace: WorkspaceConfig, taskId: string, targets: 
   if (targets.length === 0) return [];
   if (candidate === undefined) throw new Error(`the board has no record of pushing ${taskBranch(taskId)}`);
   return targets.filter((id) =>
-    writer === "board" ? !isAncestor(workspace, `refs/heads/${taskBranch(id)}`, candidate) : branchMergeEffect(workspace, candidate, taskBranch(id)).changesCandidate,
+    writer === "board" ? !historyHolds(workspace, candidate, `refs/heads/${taskBranch(id)}`) : branchMergeEffect(workspace, candidate, taskBranch(id)).changesCandidate,
   );
 }
 
@@ -476,7 +477,7 @@ export function lastPushedHead(db: Db, taskId: string): string | undefined {
 
 /** ADR 0376 決定7: 記録済みの PR の head が、盤面が最後に push した値を祖先に持たない(書き換え・巻き戻し)。`rewound` は head が local の
  *  `task/<root>` の祖先(text A4a)で、そうでなければ書き換え(A4b)。`droppedBranches` は外の push が落とした内容、`unpushedBranches` は盤面がまだ push して
- *  いない内容(text A4d —— 未 push のものを落とされたとは言わない)。根のブランチは子孫の内容も持つので、子孫があれば子孫を名指す。
+ *  おらず head も欠く内容(text A4d —— 未 push のものを落とされたとは言わない)。根のブランチは子孫の内容も持つので、子孫があれば子孫を名指す。
  *  同じ内容のまま書き換えた head(rebase)は何も落としていないので `droppedBranches` は空。 */
 export type OutsidePush = { head: string; lastPushed: string; rewound: boolean; droppedBranches: string[]; unpushedBranches: string[] };
 
@@ -491,10 +492,13 @@ function outsidePushOf(
 ): OutsidePush | undefined {
   if (lastPushed === undefined || resolvedCommit(workspace, lastPushed) === undefined || isAncestor(workspace, lastPushed, head)) return undefined;
   const unpushed = targetsLeftBehind(workspace, taskId, targets, lastPushed, "board");
-  const droppedDescendants = targetsLeftBehind(workspace, taskId, targets, head, "outside").filter((id) => id !== taskId && !unpushed.includes(id));
+  const lacking = targetsLeftBehind(workspace, taskId, targets, head, "outside");
+  const droppedDescendants = lacking.filter((id) => id !== taskId && !unpushed.includes(id));
   // 子孫の名指せない落ちた内容は根のもの —— head が最後に push した値の内容を欠くときだけそう言う
   const dropped = droppedDescendants.length > 0 ? droppedDescendants : branchMergeEffect(workspace, head, lastPushed).changesCandidate ? [taskId] : [];
-  const unpushedDescendants = unpushed.filter((id) => id !== taskId);
+  // ADR 0507 決定1・2: 未 push は履歴で読むが、head が欠くかは内容で読む —— 同じ内容が head にある未 push のものを、欠くとは言わない
+  const unpushedLacking = unpushed.filter((id) => lacking.includes(id));
+  const unpushedDescendants = unpushedLacking.filter((id) => id !== taskId);
   return {
     head,
     lastPushed,
@@ -502,7 +506,7 @@ function outsidePushOf(
     rewound: taskBranchExists(workspace, taskId) && isAncestor(workspace, head, `refs/heads/${taskBranch(taskId)}`),
     droppedBranches: dropped.map(taskBranch),
     // 根自身の未 push の内容は、何も落ちていないときにだけ名指す —— 落ちた根の内容と同じブランチを2度言わない
-    unpushedBranches: (unpushedDescendants.length > 0 || dropped.length > 0 ? unpushedDescendants : unpushed).map(taskBranch),
+    unpushedBranches: (unpushedDescendants.length > 0 || dropped.length > 0 ? unpushedDescendants : unpushedLacking).map(taskBranch),
   };
 }
 

@@ -279,8 +279,8 @@ export async function mergeOutside(workspace: WorkspaceConfig, github: FakeGitHu
 export const resolversOf = (db: Db, rootId: string) => listChildren(db, rootId).filter(({ id }) => resolverMarkOf(db, id) !== undefined);
 
 /** 解き手が盤面の経路で完了する: 拾い(checkout に進行中の merge)、`resolve` が checkout の file を書き、commit し、完了の門を通って解放し、
- *  後始末が突く収束の書く先の pass で `task/<root>` へ帰る(ADR 0492 決定4)。 */
-export async function completeResolver(db: Db, clock: FakeClock, workspace: WorkspaceConfig, resolver: Task, resolve: (checkout: string) => void) {
+ *  後始末が突く収束の書く先の pass で `task/<root>` へ帰る(ADR 0492 決定4)。`deliver: false` なら書く先の pass を撃たない —— 解決はまだ帰っていない。 */
+export async function completeResolver(db: Db, clock: FakeClock, workspace: WorkspaceConfig, resolver: Task, resolve: (checkout: string) => void, { deliver = true } = {}) {
   const place = await prepareAtPickup(db, workspace, resolver);
   resolve(place.path);
   git(place.path, "add", "-A");
@@ -290,7 +290,7 @@ export async function completeResolver(db: Db, clock: FakeClock, workspace: Work
   // complete_task の門と同じく、解決に review が要るかを門の tip で判じて完了の記録に載せる(ADR 0482 決定8)
   const done = completeAtGate(db, resolver, judged.judged!.tip, clock.now(), "worker", resolutionNeedsReview(db, workspace, resolver.id, judged.judged!) ? { resolution_review: true } : {});
   releaseWorkspace(db, place, done, clock.now(), true, undefined, undefined, true);
-  deliverMergeBacksNow(db, workspace, clock.now());
+  if (deliver) deliverMergeBacksNow(db, workspace, clock.now());
 }
 
 /** 追いつきの conflict(H6): fork 元が squash 着地した後、origin の保護ブランチが修理と同じ行を変えた根。`openFailure` なら収束の前に

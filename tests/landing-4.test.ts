@@ -671,6 +671,19 @@ it("local 着地の解き手が根の側だけを残して完了すると、そ�
   expect(git(c.workspace.path, "merge-base", "--is-ancestor", protectedSha, "main")).toBe("");
 });
 
+// ADR 0507 決定1 / ADR 0289 決定2: 回答の積み残しはローカルのタスクブランチと比べる盤面が書く値どうし —— 根と同じ tree の解決もまだ届いていなければ積み残し
+it("根の側だけを残した解き手の解決がまだ task/<root> に帰っていなければ、local 着地の merge 回答は積み残しで拒まれ、解き手を立て直さない", async () => {
+  const c = await conflictForResolver("local-landing-resolver-not-carried");
+  await expect(c.answer()).rejects.toThrow("so the board raised a conflict resolver");
+  const [resolver] = c.resolvers();
+  await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "from the second task\n"), { deliver: false });
+  settleReviews(c.db, c.clock.now());
+
+  await expect(c.answer()).rejects.toThrow(`cannot merge yet: the task branch task/${c.second.id} does not carry all of the task's content yet`);
+
+  expect(c.resolvers()).toHaveLength(1);
+});
+
 /** local 着地の conflict(H7): 先の task が着地した保護ブランチへ、同じファイルを変えた task の `merge` が conflict する盤面。`others` は
  *  先の着地の前に作る別の task(既定の file は同じなのでそれも conflict する)。作業台の基点は回答が渡す `workspacesDir`。どの task もこの着地の
  *  解き手を人間が cancel した後で、conflict は作業台が受ける(ADR 0482 決定5)。 */
