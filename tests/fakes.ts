@@ -1763,6 +1763,8 @@ export async function driveCodexPreflight(
   stop: "sandboxProbe" | "workAppServer" | "reviewAppServer" | "complete",
   overrides: {
     codexHome?: string;
+    /** spawn ごとの HOME の置き場(canary の read の行を作る)。既定は使い捨ての dir。 */
+    codexHomesDir?: string;
     skillsList?: (cwd: string) => unknown;
     configLayers?: (codexHome: string) => unknown[];
     statFolder?: (folder: string) => unknown;
@@ -1774,7 +1776,8 @@ export async function driveCodexPreflight(
   const statFolder = overrides.statFolder ?? (() => {
     throw Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" });
   });
-  const capability = createCodexCapabilityCheck({ executable: "/opt/tidepool/bin/codex", codexHome, call: boardCall, statFolder })();
+  const codexHomesDir = overrides.codexHomesDir ?? await tempDir("tidepool-codex-homes-");
+  const capability = createCodexCapabilityCheck({ executable: "/opt/tidepool/bin/codex", codexHome, codexHomesDir, call: boardCall, statFolder })();
 
   let listedCwd = "";
   const before = stop === "sandboxProbe" ? [0, 1, 2, 3] : [0, 1, 2, 3, 4, 5];

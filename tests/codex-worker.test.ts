@@ -113,6 +113,7 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
   });
   const proc = recordingSpawn();
   const codexHome = await tempDir("codex-board-home-");
+  const codexHomesDir = await tempDir("codex-board-homes-");
   t = await bootTidepool({
     workspace,
     auditorName,
@@ -129,6 +130,7 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
       workspacesDir: tmpdir(),
       mcpUrl: "http://127.0.0.1:1/mcp",
       codexHome,
+      codexHomesDir,
       cliVersion: CLI_VERSION,
       executable: "/opt/tidepool/bin/codex",
       boardCall: closedCodexSkillsCall(),
@@ -660,6 +662,8 @@ You are the Codex worker.`,
   const db = openDb(":memory:");
   const process = recordingSpawn();
   const codexHome = await tempDir("tidepool-codex-home-");
+  // ADR 0510 決定2: spawn ごとの HOME の置き場(盤面の家の中)。まだ無い dir —— worker が作る
+  const codexHomesDir = join(await tempDir("tidepool-board-home-"), "codex-homes");
   const logDir = await tempDir("tidepool-codex-logs-");
   // 下で積む exit の後片付けより後に走り、`tempDir` が dir を消すより先に投影の決着を待つ(#3414)
   const transcripts = settlingTranscripts(db, logDir);
@@ -682,6 +686,7 @@ You are the Codex worker.`,
     mcpUrl: "http://127.0.0.1:4590/mcp",
     transcripts,
     codexHome,
+    codexHomesDir,
     cliVersion: CLI_VERSION,
     executable: "/opt/tidepool/bin/codex",
     containers: workerContainers,
@@ -722,7 +727,7 @@ You are the Codex worker.`,
       }
     });
   };
-  return { db, worker, start, process, clock, codexHome, workspace, workspacesDir, registeredWorkspace, logDir, transcripts, registry, containers: workerContainers, appServer: appServerCall.calls, boardCall: appServerCall.call };
+  return { db, worker, start, process, clock, codexHome, codexHomesDir, workspace, workspacesDir, registeredWorkspace, logDir, transcripts, registry, containers: workerContainers, appServer: appServerCall.calls, boardCall: appServerCall.call };
 }
 
 describe("CodexWorker (ADR 0098)", () => {
@@ -956,8 +961,8 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(task(f.db));
     const { env } = f.process.calls[0]!;
     expect(env.TMPDIR).toEqual(expect.any(String));
-    // ADR 0510 決定2: HOME は盤面の HOME でなく spawn ごとの空の dir(task temp の兄弟)—— 写しの置き場は別のテストが固定する
-    expect(dirname(env.HOME!)).toBe(dirname(env.TMPDIR!));
+    // ADR 0510 決定2: HOME は盤面の HOME でなく spawn ごとの空の dir —— 置き場と写しは別のテストが固定する
+    expect(env.HOME).not.toBe(process.env.HOME);
     expect(readdirSync(env.HOME!)).toEqual([]);
     expect(env).toStrictEqual({
       PATH: ["/opt/tidepool/bin", dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
@@ -1300,7 +1305,8 @@ describe("CodexWorker (ADR 0098)", () => {
     const home = env.HOME!;
     const copies = join(home, ".agents/skills");
     expect(basename(home).startsWith(`tidepool-codex-${value.id}-home-`)).toBe(true);
-    expect(dirname(home)).toBe(dirname(env.TMPDIR!));
+    // Linux の tmpdir() は `:slash_tmp` の deny の下で、そこの read の行は sandbox から見えない(#4597 の Lima の実測)—— 盤面の家の置き場に作る
+    expect(dirname(home)).toBe(realpathSync(f.codexHomesDir));
     expect(f.appServer.map(({ spec }) => spec.env.HOME)).toEqual([home, home]);
     // 観測と spawn は同じ表(ADR 0259 決定3)。HOME そのものには行が無く、`:root` の deny の下に残る
     expect(filesystem(args, "tidepool-work")).toContain(`${JSON.stringify(copies)}="read"`);

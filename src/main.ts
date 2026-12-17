@@ -40,7 +40,7 @@ const { home, workspacesDir, workspacesDirSource } = resolveBoardPlaces(process.
 const opened = openBoardHome(home);
 // 運用する盤面は常に家の中の registry clone を読む —— clone が無ければ registry が読めない盤面全体の停止に落ちる(ADR 0403)。
 // registry の無い盤面(ADR 0140 決定2)はテストの足場だけに残る
-const { logDir, codexHome, apiTokenFile, registryDir, revisionKeepRepo } = opened.places;
+const { logDir, codexHome, codexHomesDir, apiTokenFile, registryDir, revisionKeepRepo } = opened.places;
 const workspaceName = process.env.TIDEPOOL_WORKSPACE ?? DEFAULT_WORKSPACE_NAME;
 // ADR 0012 / issue #36: TIDEPOOL_AGENT is a pointer to the board's default
 // agent, not "the one worker" — an unspecified assignee resolves here, but a
@@ -156,6 +156,7 @@ const server = await startBoardOnHome(opened, async () => startServer(
     boardHomeId: opened.identifier,
     moonshotApiKeyFile,
     codexHome,
+    codexHomesDir,
     codexExecutable,
     codexOnPath,
     // ADR 0093 / issue #50: the board's GitHub identity is the GitHub App, and

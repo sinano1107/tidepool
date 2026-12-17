@@ -109,6 +109,7 @@ async function bootCodex() {
     "workspaces.yaml": `work:\n  path: ${workspace}\n`,
   });
   const codexHome = await tempDir("transcript-failure-codex-home-");
+  const codexHomesDir = await tempDir("transcript-failure-codex-homes-");
   const booted = await bootWithAdapter(
     ({ db, clock, containers, onSpawnFailed, onRecordContainerFailed, onWorkerExited, transcripts }) =>
       new CodexWorker({
@@ -125,6 +126,7 @@ async function bootCodex() {
         workspacesDir: tmpdir(),
         mcpUrl: "http://127.0.0.1:1/mcp",
         codexHome,
+        codexHomesDir,
         cliVersion: "codex-cli 0.147.0",
         executable: "/opt/tidepool/bin/codex",
         boardCall: closedCodexSkillsCall(),

@@ -238,6 +238,7 @@ async function bootCodexHeldAt(holdAt: 1 | 2) {
     "workspaces.yaml": `work:\n  path: ${workspace}\n`,
   });
   const codexHome = await tempDir("spawn-yields-codex-home-");
+  const codexHomesDir = await tempDir("spawn-yields-codex-homes-");
   const hold = holdNth(holdAt);
   // 1回目の pickup の観測(2本目の Board call)だけが skill を開いたままと答える。retry の pickup は3本目から
   const inner = fakeAppServerCall((args, cwds) => answerSkillsList(hold.calls() <= 2 ? "one-enabled" : "closed")(args, cwds)).call;
@@ -262,6 +263,7 @@ async function bootCodexHeldAt(holdAt: 1 | 2) {
         workspacesDir: tmpdir(),
         mcpUrl: "http://127.0.0.1:1/mcp",
         codexHome,
+        codexHomesDir,
         cliVersion: "codex-cli 0.147.0",
         executable: "/opt/tidepool/bin/codex",
         boardCall,

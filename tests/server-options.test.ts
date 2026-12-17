@@ -60,7 +60,7 @@ it("Codex の実測した required MCP 起動失敗は合成された口を通�
     "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.0.0\nauthority: standard\nprovider: openai\nskills: []\n---\nCodex worker.",
     "workspaces.yaml": `work:\n  path: ${workspace}\n`,
   });
-  const board = { ...composition(), registryDir, workspaceName: "work", defaultAgentName: "codex-agent", codexHome: await tempDir("codex-required-mcp-home-") };
+  const board = { ...composition(), registryDir, workspaceName: "work", defaultAgentName: "codex-agent", codexHome: await tempDir("codex-required-mcp-home-"), codexHomesDir: await tempDir("codex-required-mcp-homes-") };
   const proc = recordingSpawn();
   const t = await bootTidepool({
     containerRuntime: new FakeContainerRuntime(proc.spawn),

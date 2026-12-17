@@ -531,6 +531,7 @@ async function bootCodex() {
     "workspaces.yaml": `work:\n  path: ${workspace}\n`,
   });
   const codexHome = await tempDir("exit-without-report-codex-home-");
+  const codexHomesDir = await tempDir("exit-without-report-codex-homes-");
   return bootWithAdapter(
     ({ db, clock, containers, onSpawnFailed, onWorkerExited, onSessionCloseStep, transcripts }) =>
       new CodexWorker({
@@ -547,6 +548,7 @@ async function bootCodex() {
         mcpUrl: "http://127.0.0.1:1/mcp",
         transcripts,
         codexHome,
+        codexHomesDir,
         cliVersion: "codex-cli 0.147.0",
         executable: "/opt/tidepool/bin/codex",
         boardCall: closedCodexSkillsCall(),

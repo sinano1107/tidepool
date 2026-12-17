@@ -75,6 +75,7 @@ it("preflight は Board call の口を通り、口が答えを返さなければ
   const capability = createCodexCapabilityCheck({
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/nonexistent/codex-home",
+    codexHomesDir: await tempDir("tidepool-codex-homes-"),
     call: boardCall,
   })();
   await vi.waitFor(() =>
@@ -97,6 +98,7 @@ it("preflight はどの workspace も cwd にしないので、容器が空に�
   const capability = createCodexCapabilityCheck({
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/nonexistent/codex-home",
+    codexHomesDir: await tempDir("tidepool-codex-homes-"),
     call: boardCall,
   })();
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
@@ -170,7 +172,7 @@ it("permission canary と strict parse の placeholder は、検査ごとに hom
   }
   expect(workspace.startsWith(`${realpathSync(homedir())}/`)).toBe(true); // 実物の checkout と同じく `:root` の deny の下(issue #712)
   // review の probe が在る entry の見本として置いた file と dir(ADR 0464 決定1)
-  const [, , , , , , existingFile, existingDir] = canaryArgs(review!.args);
+  const [, , , , , , , existingFile, existingDir] = canaryArgs(review!.args);
   const entries = [join(workspace, ".git"), existingFile!, existingDir!].sort();
   expect(readdirSync(workspace).map((name) => join(workspace, name)).sort()).toEqual(entries);
   // review の strict parse も spawn と同じ形(根の write と在る entry の read)を読む
@@ -186,7 +188,7 @@ it("review の permission probe は spawn と同じく根を write にして在�
   spawn.emitExitAt(index, 0, null); // work は通す
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(index + 2));
   const args = spawn.calls[index + 1]!.args;
-  const [, workspace, , , , access, file, dir] = canaryArgs(args);
+  const [, workspace, , , , , access, file, dir] = canaryArgs(args);
   expect(access).toBe("read");
   const rows = [join(workspace!, ".git"), file!, dir!].sort().map((path) => `${JSON.stringify(path)}="read"`).join(",");
   expect(args).toContainEqual(expect.stringContaining(`":workspace_roots"={"."="write"},${JSON.stringify(workspace)}="write",${rows}`));
@@ -222,6 +224,37 @@ it("review の permission probe は spawn と同じく根を write にして在�
 
   spawn.emitExitAt(index + 1, 1, null);
   expect((await capability).available).toBe(false);
+});
+
+it("permission canary は spawn ごとの HOME の置き場の read の行を profile に載せ、そこが読めなければ exit 42、書ければ exit 43 で落ちる(ADR 0510 決定2 / #4597)", async () => {
+  const codexHomesDir = join(await tempDir("tidepool-board-home-"), "codex-homes");
+  const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe", { codexHomesDir });
+  const args = spawn.calls[index]!.args;
+  const [, , , , , readOnly, access] = canaryArgs(args);
+  expect(access).toBe("write");
+  // Linux の `/tmp` は `:slash_tmp` の deny の下で、そこの read の行は sandbox から見えない —— 置き場は盤面の家の中
+  expect(readOnly!.startsWith(`${realpathSync(codexHomesDir)}/`)).toBe(true);
+  expect(args).toContainEqual(expect.stringContaining(`${JSON.stringify(readOnly)}="read"`));
+  // sandbox を通さず実物の canary を走らせる —— 外側は消して読みの検査を通す
+  const { tmp, home } = outsides(args);
+  rmSync(tmp);
+  rmSync(home);
+  const runCanary = () => spawnSync(process.execPath, canaryArgs(args), { encoding: "utf8" });
+  const marker = join(readOnly!, "canary");
+  const kept = readFileSync(marker);
+
+  rmSync(marker);
+  const unreadable = runCanary();
+  expect(unreadable.status).toBe(42);
+  expect(unreadable.stderr).toContain(`canary could not read a read-only row: ${readOnly}`);
+  writeFileSync(marker, kept);
+  const writable = runCanary();
+  expect(writable.status).toBe(43);
+  expect(writable.stderr).toContain(`canary could write under a read-only row: ${readOnly}`);
+
+  spawn.emitExitAt(index, 1, null);
+  expect((await capability).available).toBe(false);
+  expect(existsSync(readOnly!)).toBe(false);
 });
 
 /** sandbox probe の argv のうち canary に渡る分(canary の script から)。 */
@@ -945,6 +978,7 @@ it("codex が PATH に無ければ、preflight は起こさず、合成した pa
   const capability = await createCodexCapabilityCheck({
     ...codex,
     codexHome: "/nonexistent/codex-home",
+    codexHomesDir: await tempDir("tidepool-codex-homes-"),
     call: () => {
       throw new Error("preflight must not spawn an absent codex");
     },

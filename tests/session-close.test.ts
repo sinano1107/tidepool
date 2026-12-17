@@ -25,6 +25,7 @@ async function board(sessions = 1) {
   onTestFinished(() => { db.close(); });
   const logDir = await tempDir("tidepool-close-logs-");
   const tmpDir = await tempDir("tidepool-close-tmp-");
+  const codexHomesDir = await tempDir("tidepool-close-codex-homes-");
   const task = pickupTask(db, registerTask(db, { type: "work", title: "parser", purpose: "parse", completion_criteria: "works" }, at, ...HUMAN_WEBUI), "deckhand", at)!;
   const spawns: number[] = [];
   for (let n = 0; n < sessions; n++) {
@@ -33,9 +34,9 @@ async function board(sessions = 1) {
     writeFileSync(join(logDir, `${task.id}.${id}.stderr.log`), "warming up\nlost the board\n");
     spawns.push(id);
   }
-  const close = (watermark = Number.MAX_SAFE_INTEGER) => closeUnclosedSessions(db, { logDir, tmpDir, watermark, now: at });
+  const close = (watermark = Number.MAX_SAFE_INTEGER) => closeUnclosedSessions(db, { logDir, sessionDirParents: [tmpDir, codexHomesDir], watermark, now: at });
   const exits = () => listEvents(db, task.id).filter((e) => e.kind === "worker_exited");
-  return { db, logDir, tmpDir, task, spawns, close, exits };
+  return { db, logDir, tmpDir, codexHomesDir, task, spawns, close, exits };
 }
 
 const episodeOf = (db: Db, spawned: number) => listEpisodes(db, {}).find((e) => e.workerSpawnedEventId === spawned);
@@ -73,6 +74,18 @@ it("閉じた session の task の一時領域だけを消し、他の task の�
   b.close();
 
   expect(own.filter(existsSync)).toEqual([]);
+  expect(existsSync(other)).toBe(true);
+});
+
+it("閉じた session の task の Codex の HOME も、盤面の家の置き場から同じ接頭辞で消し、他の task の HOME は残す(ADR 0510 決定2)", async () => {
+  const b = await board();
+  const own = join(b.codexHomesDir, `tidepool-codex-${b.task.id}-home-abc`);
+  const other = join(b.codexHomesDir, "tidepool-codex-other-task-home-def");
+  for (const dir of [own, other]) mkdirSync(dir);
+
+  b.close();
+
+  expect(existsSync(own)).toBe(false);
   expect(existsSync(other)).toBe(true);
 });
 
@@ -144,7 +157,7 @@ it("一時領域の置き場が読めなくても削除は log だけで、exit 
   onTestFinished(() => { silenced.mockRestore(); });
   const b = await board();
 
-  closeUnclosedSessions(b.db, { logDir: b.logDir, tmpDir: join(b.tmpDir, "missing"), watermark: Number.MAX_SAFE_INTEGER, now: at });
+  closeUnclosedSessions(b.db, { logDir: b.logDir, sessionDirParents: [join(b.tmpDir, "missing")], watermark: Number.MAX_SAFE_INTEGER, now: at });
 
   const [exited] = b.exits();
   expect(exited?.payload).toMatchObject({ exit_observed: false, worker_spawned_event_id: b.spawns[0] });
