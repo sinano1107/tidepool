@@ -2,7 +2,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask } from "../src/events.js";
+import { type EventKind, keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask } from "../src/events.js";
 import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig, writeBoardRefs } from "../src/workspace.js";
 import { addSubmodule, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, submoduleSource } from "./harness.js";
@@ -53,6 +53,15 @@ function dropSubmoduleForNestedRepo(checkout: string): void {
 function dropTaskBranch(named: WorkspaceConfig, task: Task): void {
   const ref = `refs/heads/task/${task.id}`;
   writeBoardRefs(db, named, [[ref, ""]], () => git(named.path, "update-ref", "-d", ref), { reason: "release", taskId: task.id, at: NOW });
+}
+
+/** `.git` を脇に置いた解放を1回撃って `kind` の event の前で止め、`.git` を戻す。`worktrees` は同じく `.git` を脇に置く linked worktree。 */
+function releaseStoppedWithoutGit(place: TaskCheckoutPlace, task: Task, kind: EventKind, worktrees: string[] = []): void {
+  const dirs = [place.path, ...worktrees];
+  const asides = dirs.map((_, i) => join(place.path, "..", `git-aside-${i}`));
+  dirs.forEach((dir, i) => renameSync(join(dir, ".git"), asides[i]!));
+  releaseStoppedBefore(db, kind, () => releaseWorkspace(db, place, task, NOW));
+  dirs.forEach((dir, i) => renameSync(asides[i]!, join(dir, ".git")));
 }
 
 const hiddenGitignores = (task: Task) => latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores;
@@ -125,10 +134,7 @@ it.each([true, false])("when a stopped second stage and a finishing first stage 
   const { named, task, place } = await pickedUp("base-both-stages", seedSubmodule(await submoduleSource("base-both-stages-source")));
   if (!withTaskBranch) dropTaskBranch(named, task);
   dropSubmoduleForNestedRepo(place.path);
-  const aside = join(place.path, "..", "git-aside");
-  renameSync(join(place.path, ".git"), aside);
-  releaseStoppedBefore(db, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
-  renameSync(aside, join(place.path, ".git"));
+  releaseStoppedWithoutGit(place, task, "task_checkout_beyond_branch_kept");
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
@@ -141,10 +147,7 @@ it("when a stopped second stage kept a submodule the worker's HEAD added and a f
   const { task, place } = await pickedUp("base-both-stages-head-adds");
   commitSubmodule(place.path, await submoduleSource("base-both-stages-head-adds-source"), "sub");
   hideItself(join(place.path, "sub", "x"));
-  const aside = join(place.path, "..", "git-aside");
-  renameSync(join(place.path, ".git"), aside);
-  releaseStoppedBefore(db, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
-  renameSync(aside, join(place.path, ".git"));
+  releaseStoppedWithoutGit(place, task, "task_checkout_beyond_branch_kept");
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
@@ -156,10 +159,7 @@ it("when a stopped second stage kept a submodule the worker's HEAD added and a f
 it("a second stage that wrote its event alone keeps its own base on a retry that finds .git readable, so the first stage's base does not narrow its gitlinks (ADR 0511 決定3)", async () => {
   const { task, place } = await pickedUp("base-second-stage-event-alone", seedSubmodule(await submoduleSource("base-second-stage-event-alone-source")));
   dropSubmoduleForNestedRepo(place.path);
-  const aside = join(place.path, "..", "git-aside");
-  renameSync(join(place.path, ".git"), aside);
-  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, task, NOW));
-  renameSync(aside, join(place.path, ".git"));
+  releaseStoppedWithoutGit(place, task, "task_checkout_released");
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
@@ -173,13 +173,7 @@ it("when a stopped second stage did not tell a linked worktree the finishing fir
   git(place.path, "worktree", "add", "--quiet", "--detach", wt);
   git(join(wt, "sub"), "init", "--quiet");
   hideItself(join(wt, "sub", "x"));
-  const aside = join(place.path, "..", "git-aside");
-  const wtAside = join(place.path, "..", "wt-git-aside");
-  renameSync(join(place.path, ".git"), aside);
-  renameSync(join(wt, ".git"), wtAside);
-  releaseStoppedBefore(db, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
-  renameSync(aside, join(place.path, ".git"));
-  renameSync(wtAside, join(wt, ".git"));
+  releaseStoppedWithoutGit(place, task, "task_checkout_beyond_branch_kept", [wt]);
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
@@ -220,12 +214,9 @@ it("a retry that finds .git unreadable after the first stage kept cannot reread 
 it("when the record holds both stages and a retry finds .git unreadable, the first stage's base cannot be read, so the check records why instead of using the second stage's base alone (ADR 0511 決定3, #4842)", async () => {
   const { task, place } = await pickedUp("base-both-stages-unreadable-retry", seedSubmodule(await submoduleSource("base-both-stages-unreadable-retry-source")));
   dropSubmoduleForNestedRepo(place.path);
-  const aside = join(place.path, "..", "git-aside");
-  renameSync(join(place.path, ".git"), aside);
-  releaseStoppedBefore(db, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
-  renameSync(aside, join(place.path, ".git"));
+  releaseStoppedWithoutGit(place, task, "task_checkout_beyond_branch_kept");
   releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, getTask(db, task.id)!, NOW));
-  renameSync(join(place.path, ".git"), aside);
+  rmSync(join(place.path, ".git"), { recursive: true });
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
@@ -249,22 +240,23 @@ it("when the record holds only the second stage, a retry that finds .git unreada
   expect(hiddenGitignores(task)).toEqual({ paths: [] });
 });
 
-it("when a stopped second stage wrote its record and a retry that finds .git readable carries the WIP, the check runs with the second stage's base the record holds (ADR 0511 決定3, #4842)", async () => {
+it("when a stopped second stage wrote its record and a retry that finds .git readable carries the WIP, the carried WIP is a stage of the record too, so a gitlink only the second stage's base has is no base gitlink and the walk names the hidden declaration inside it (ADR 0511 決定2・3, #4842)", async () => {
   const { named, task, place } = await pickedUp("base-second-stage-then-carry", seedSubmodule(await submoduleSource("base-second-stage-then-carry-source")));
+  git(place.path, "rm", "--quiet", "sub");
+  mkdirSync(join(place.path, "sub"));
+  writeFileSync(join(place.path, "sub", "file.txt"), "plain\n");
+  git(place.path, "add", "sub/file.txt");
+  git(place.path, "commit", "--quiet", "-m", "sub as a plain dir");
+  hideItself(join(place.path, "sub", "x"));
   writeFileSync(join(place.path, "edit.txt"), "wip\n");
   git(place.path, "add", "edit.txt");
-  git(join(place.path, "sub"), "init", "--quiet");
-  hideItself(join(place.path, "sub", "x"));
   const tip = git(named.path, "rev-parse", `refs/heads/task/${task.id}`);
-  const aside = join(place.path, "..", "git-aside");
-  renameSync(join(place.path, ".git"), aside);
-  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, task, NOW));
-  renameSync(aside, join(place.path, ".git"));
+  releaseStoppedWithoutGit(place, task, "task_checkout_released");
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
   const [kept] = keptEvents(db, task.id);
   expect(kept!.refs.map(({ ref }) => ref)).toEqual([keptWorktreeRef(task.id, kept!.pickup)]);
-  expect(git(named.path, "rev-parse", `refs/heads/task/${task.id}^`)).toBe(tip);
-  expect(hiddenGitignores(task)).toEqual({ paths: [] });
+  expect(git(named.path, "rev-parse", `refs/heads/task/${task.id}^^`)).toBe(tip);
+  expect(hiddenGitignores(task)).toEqual({ paths: ["sub/x/.gitignore"] });
 });
