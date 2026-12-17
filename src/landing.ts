@@ -912,19 +912,20 @@ function landingRootOf(
     workspace = resolve?.(task.workspace);
   } catch {}
   if (!workspace) return { task, outlivedForkSource: false };
+  let lineage: ReturnType<typeof resolveTaskBranchLineage>;
   try {
     // ADR 0370 決定1: 収束だけが、lineage が ref を読む直前に比べる —— 表示と扉の読みは比べない
     const resolved = workspace;
-    const lineage = resolveTaskBranchLineage(db, resolved, task, readBase(resolved), { beforeRefRead: compareBeforeLineage && (() => compareBeforeLineage(resolved)) });
-    // ADR 0508 決定4: 行動する読み(収束)だけが引けなかった着地した tip を刻む —— 着地を待つ task の数えは何も書かない
-    if (recordMissingTipAt) recordLandedTipsMissing(db, lineage.missingTips, recordMissingTipAt);
-    // ADR 0380 決定3: 帰り先なしは「自分が根」と別の答え —— 着地の根に数えない。解き手は候補に入らない(`landingUnendedSql`、ADR 0500 決定8)
-    if (lineage.branch || lineage.noReturn) return undefined;
-    return { task, outlivedForkSource: lineage.outlivedForkSource, ...(lineage.landedTip !== undefined && { landedTip: lineage.landedTip }) };
+    lineage = resolveTaskBranchLineage(db, resolved, task, readBase(resolved), { beforeRefRead: compareBeforeLineage && (() => compareBeforeLineage(resolved)) });
   } catch (lineageError) {
     if (lineageError instanceof RootStopped) throw lineageError;
     return { task, outlivedForkSource: false, lineageError };
   }
+  // ADR 0508 決定4: 収束の読みは引けなかった着地した tip を刻む(着地を待つ task の数えは時刻を渡さず、何も書かない)—— 刻む失敗を読めない lineage と取り違えないよう try の外で
+  if (recordMissingTipAt) recordLandedTipsMissing(db, lineage.missingTips, recordMissingTipAt);
+  // ADR 0380 決定3: 帰り先なしは「自分が根」と別の答え —— 着地の根に数えない。解き手は候補に入らない(`landingUnendedSql`、ADR 0500 決定8)
+  if (lineage.branch || lineage.noReturn) return undefined;
+  return { task, outlivedForkSource: lineage.outlivedForkSource, ...(lineage.landedTip !== undefined && { landedTip: lineage.landedTip }) };
 }
 
 /** `id` の祖先のうち、PR が開いていて子孫を記録で外している根を返す(ADR 0265 帰結)—— 着地が終わっておらず(失われた event も終わり、ADR 0407 決定1)、PR が決着も
@@ -1920,8 +1921,8 @@ export function createLanding(deps: LandingDeps): Landing {
     return { kind: "nothing_to_land", base: protectedBranchRef(workspace) };
   };
   /** ADR 0500 決定4・5: merge された PR の根は、内容を比べずに着地を終える —— 保護ブランチの写しを読み直し、GitHub が merge した head `head` の commit を
-   *  手元に取り込めてから、それを着地した tip として刻む。以後の読み手は写しの鮮度を気にしない。読み直しか取り込みが落ちれば刻まずに投げ、根の失敗の
-   *  出口(ADR 0403 決定2)が受け、次の回が書き直す。 */
+   *  手元に取り込めてから、それを着地した tip として刻む。以後の読み手は写しの鮮度を気にしない。読み直しか取り込みか keep-around の書き込み(ADR 0508 決定3)が
+   *  落ちれば刻まずに投げ、根の失敗の出口(ADR 0403 決定2)が受け、次の回が書き直す。 */
   const finishMerged = async (task: Task, workspace: WorkspaceConfig, { prNumber, head }: Pick<RecordedMerge, "prNumber" | "head">, ctx: RootContext) => {
     await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
     const fetching = prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now);

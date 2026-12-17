@@ -920,7 +920,8 @@ function openTaskCheckout(
       ...(resolverValues && { resolver_values: resolverValues }),
     },
   });
-  // ADR 0508 決定4: 固定の前の読みは書かない(ADR 0414 決定2)—— 固定が通った後に、その読みが引けなかった着地した tip を刻む
+  // ADR 0508 決定4: 固定の前の読みは書かない(ADR 0414 決定2)—— 固定が通った後に、その読みが引けなかった着地した tip を刻む。固定の
+  // transaction に入れないのは、tip が名前の場所で引けないことが固定の成否に依らず真の事実だから(ADR 0405 の外に置く1つ目の種類)
   recordLandedTipsMissing(db, copySource.missingTips, now);
 }
 
@@ -3160,6 +3161,7 @@ export async function startHumanWork(
   task = recheck();
   let refusal: DomainError | undefined;
   let workbench: { path: string; opened: boolean } | undefined;
+  let missingTips: CopySource["missingTips"];
   await preparedOrRefused(db, workspace, verb, board, async () => {
     // ADR 0390 決定2: 固定の瞬間(`fixTaskAndUnstartedAncestors`)まで await は無い。系譜を読む git の失敗は Quarantine に畳み、拒否はこの外で投げる(中で投げても畳まれる)
     refusal = returnOwnerRefusal(db, workspace, lineageTaskBranch(db, workspace, task, board.now), verb);
@@ -3177,6 +3179,7 @@ export async function startHumanWork(
     const now = board.now();
     try {
       fixTaskAndUnstartedAncestors(db, workspace, task, board.defaultWorkspaceName, now, { forkSource: copy.forkSource, fillOwnColumn: true });
+      missingTips = copy.missingTips;
     } catch (err) {
       // ADR 0414 決定2: この呼び出しが作った作業台だけ消す —— 前から disk にある作業台は人間の commit を持ちうる
       try {
@@ -3188,6 +3191,8 @@ export async function startHumanWork(
     }
   });
   if (refusal) throw refusal;
+  // ADR 0508 決定4: pickup と同じく、固定が通った後に固定の前の読みが引けなかった着地した tip を刻む —— 準備の失敗に畳まない(Quarantine にしない)
+  recordLandedTipsMissing(db, missingTips, board.now());
   const { path, opened } = workbench!;
   // ADR 0414 決定3: 固定の後に `task/<H>` と固定した祖先のブランチを `board/*` へ足す —— ここで落ちるのは作業台と host の側だけで、今の「開けない」拒否
   try {
@@ -3968,7 +3973,8 @@ export function resolveTaskBranchLineage(
 type MissingLandedTip = { taskId: string; tip: string };
 
 /** ADR 0508 決定4: 引けない着地した tip を、盤面の名義で (祖先, tip) ごとに1度だけ `landed_tip_missing` に刻む —— 系譜を読んで行動する呼び手
- *  (収束・pickup の固定の後)だけが呼ぶ。表示の読みと固定の前の読み(ADR 0414 決定2)は書かない。 */
+ *  (収束、pickup と `start_work` の固定の後 —— 決定4 は呼び手の選びを #4765 に委ねた)だけが呼ぶ。表示の読みと固定の前の読み(ADR 0414 決定2)は書かない。
+ *  どの状態変化の transaction にも入れない: 読んだ時点で tip が引けないことは、呼び手の書き込みの成否に依らず真の事実である(ADR 0405 の外に置く1つ目の種類)。 */
 export function recordLandedTipsMissing(db: Db, missing: readonly MissingLandedTip[] | undefined, at: Date): void {
   for (const { taskId, tip } of missing ?? []) {
     const recorded = db
