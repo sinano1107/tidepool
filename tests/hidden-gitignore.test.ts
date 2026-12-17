@@ -23,7 +23,7 @@ it("names a self-hidden declaration, including a venv, unless a recorded declara
     write(path, `${dir}/notes.txt`, "ignored work\n");
   }
 
-  expect(boardHiddenGitignores(path, path, { trees: [{ sha: tip }] })).toEqual([".venv/.gitignore", "foo/.gitignore"]);
+  expect(boardHiddenGitignores(path, path, { trees: [{ sha: tip }], bases: [{ path: "", head: tip }] })).toEqual([".venv/.gitignore", "foo/.gitignore"]);
 });
 
 it("uses nested worktrees through the board view and skips repos under an already hidden directory", async () => {
@@ -40,7 +40,7 @@ it("uses nested worktrees through the board view and skips repos under an alread
   write(path, "outer/nested/.gitignore", "*\n");
   git(join(path, "outer/nested"), "init", "--quiet");
 
-  expect(boardHiddenGitignores(path, path, { trees: [{ sha: tip }] })).toEqual(["nested/.gitignore", "nested/deeper/.gitignore", "outer/.gitignore"]);
+  expect(boardHiddenGitignores(path, path, { trees: [{ sha: tip }], bases: [{ path: "", head: tip }] })).toEqual(["nested/.gitignore", "nested/deeper/.gitignore", "outer/.gitignore"]);
 });
 
 it("honors an inherited rule that already ignores a directory within a nested repo", async () => {
@@ -53,7 +53,7 @@ it("honors an inherited rule that already ignores a directory within a nested re
   write(path, "nested/visible/.gitignore", "*\n");
   git(join(path, "nested"), "init", "--quiet");
 
-  expect(boardHiddenGitignores(path, path, { trees: [{ sha: tip }] })).toEqual(["nested/visible/.gitignore"]);
+  expect(boardHiddenGitignores(path, path, { trees: [{ sha: tip }], bases: [{ path: "", head: tip }] })).toEqual(["nested/visible/.gitignore"]);
 });
 
 it("keeps relative path spelling and reads a child directory left visible by a partial rule", async () => {
@@ -67,7 +67,7 @@ it("keeps relative path spelling and reads a child directory left visible by a p
   write(path, "visible/.gitignore", "child/.gitignore\n");
   write(path, "visible/child/.gitignore", "notes.txt\n");
 
-  expect(boardHiddenGitignores(path, path, { trees: [{ sha: tip }] })).toEqual([`${dir}/.gitignore`, `${dir}/visible/.gitignore`]);
+  expect(boardHiddenGitignores(path, path, { trees: [{ sha: tip }], bases: [{ path: "", head: tip }] })).toEqual([`${dir}/.gitignore`, `${dir}/visible/.gitignore`]);
 });
 
 it("reports an unreadable ignore file even when Git exits successfully after warning", async () => {
@@ -78,5 +78,5 @@ it("reports an unreadable ignore file even when Git exits successfully after war
   chmodSync(blocked, 0o000);
   onTestFinished(() => chmodSync(blocked, 0o600));
 
-  expect(() => boardHiddenGitignores(path, path, { trees: [{ sha: tip }] })).toThrow(CheckoutUnreadableError);
+  expect(() => boardHiddenGitignores(path, path, { trees: [{ sha: tip }], bases: [{ path: "", head: tip }] })).toThrow(CheckoutUnreadableError);
 });
