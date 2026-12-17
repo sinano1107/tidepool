@@ -225,6 +225,8 @@ You are Tako.
     workspacesDir: join(boardDir, "workspaces"),
     containerRuntime: new FakeContainerRuntime(proc.spawn),
     transcripts: new TranscriptStore(logDir),
+    // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
+    codexHomesDir: "/nonexistent/codex-homes",
     checkHarnessCliVersion: pinnedCliVersions,
     worker: ({ db, containers, boardCall }): WorkerAdapter => {
       const worker = new ClaudeCodeWorker({

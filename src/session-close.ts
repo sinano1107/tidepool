@@ -45,7 +45,7 @@ export function closeSessionActions(
   ];
 }
 
-/** `sessionDirParents`: session の dir を task の接頭辞で作る置き場 —— tmpdir() と、Codex の spawn ごとの `HOME` の置き場(ADR 0510 決定2)。 */
+/** `sessionDirParents`: session の dir を task の接頭辞で作る置き場 —— tmpdir() と、Codex の spawn ごとの `HOME` の置き場(ADR 0512 決定2)。 */
 type RecordCloseOptions = { logDir: string; sessionDirParents: readonly string[]; watermark: number; now: Date };
 
 /** 前の盤面が閉じ切らなかった session を閉じる起動時の復旧(ADR 0315 決定1〜5)。対象は `watermark`(起動時点の最大 event id)
@@ -116,7 +116,10 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
       },
     }),
     // ADR 0344 決定5: path は session ごとに記録に無く、task 接頭辞の削除は watermark より後の走っている session の領域も消す。watermark 以下の後の spawn は死んでいるので止めない
-    // shortcut: 飛ばした一時領域は後から消えない —— 閉じ直しは window.exited で削除の前に返り、adapter は自分の path しか消さない。tmp に残骸を観測したら見直す
+    // shortcut: 飛ばした一時領域は後から消えない —— 閉じ直しは window.exited で削除の前に返り、adapter は自分の path しか消さない。ほかにも、
+    // Codex の HOME を作ってから `worker_spawned` を書くまでに盤面が止まると、その HOME はどの復旧にも当たらない(spawn の記録が無い)。preflight の
+    // 最中に殺されると `codex-homes` に `tidepool-codex-preflight-read-*` が残る。`codex-homes` は盤面の家の中なので、/tmp の残骸と違い再起動でも
+    // 消えない。tmp か `codex-homes` に残骸を観測したら見直す
     () => {
       if (!events.some((e) => e.kind === "worker_spawned" && e.task_id === taskId && e.id > opts.watermark)) removeTaskTemps(opts.sessionDirParents, taskId);
     },

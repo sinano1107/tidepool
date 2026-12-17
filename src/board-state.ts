@@ -25,7 +25,8 @@ export interface BoardState {
  *  ならないようにする。env の読み出しそのものは合成 root(main.ts)に留め、ここは解決済みの値だけを受ける。 */
 export interface BoardStatePathsInput {
   /** `TIDEPOOL_HOME` — 盤面の家。db(SQLite のサイドカーを含む)・worker logs(監査記録)・人間面の token file(書ければ
-   *  credential を偽造できる)・Codex home・registry clone・盤面の版の keep repo(ADR 0476 決定3)はすべてこの中にあるので、家1つの包含で守る。 */
+   *  credential を偽造できる)・Codex home・Codex の spawn ごとの HOME の置き場 `codex-homes`(ADR 0512 決定1)・registry clone・盤面の版の keep repo
+   *  (ADR 0476 決定3)はすべてこの中にあるので、家1つの包含で守る。 */
   home: string;
   /** `TIDEPOOL_GITHUB_TOKEN_FILE` — **平文**。workspace 配下に入ると work
    *  プロファイルの `allowRead` で読め、「worker は GitHub credential を一切

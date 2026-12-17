@@ -77,7 +77,7 @@ it("閉じた session の task の一時領域だけを消し、他の task の�
   expect(existsSync(other)).toBe(true);
 });
 
-it("閉じた session の task の Codex の HOME も、盤面の家の置き場から同じ接頭辞で消し、他の task の HOME は残す(ADR 0510 決定2)", async () => {
+it("閉じた session の task の Codex の HOME も、盤面の家の置き場から同じ接頭辞で消し、他の task の HOME は残す(ADR 0512 決定2)", async () => {
   const b = await board();
   const own = join(b.codexHomesDir, `tidepool-codex-${b.task.id}-home-abc`);
   const other = join(b.codexHomesDir, "tidepool-codex-other-task-home-def");
@@ -152,13 +152,19 @@ it("後の pickup が spawn の前に落ちても、前の session は観測し�
   expect(episodeOf(b.db, b.spawns[0]!)).toMatchObject({ workerExitedEventId: exited!.id });
 });
 
-it("一時領域の置き場が読めなくても削除は log だけで、exit と Episode を書いて question は立てない(issue #705)", async () => {
+it("一時領域の置き場が読めなくても削除は log だけで、残りの置き場を掃き、exit と Episode を書いて question は立てない(issue #705)", async () => {
   const silenced = vi.spyOn(console, "error").mockImplementation(() => {});
   onTestFinished(() => { silenced.mockRestore(); });
   const b = await board();
+  const unreadable = join(b.tmpDir, "not-a-dir");
+  writeFileSync(unreadable, "");
+  const home = join(b.codexHomesDir, `tidepool-codex-${b.task.id}-home-x`);
+  mkdirSync(home);
 
-  closeUnclosedSessions(b.db, { logDir: b.logDir, sessionDirParents: [join(b.tmpDir, "missing")], watermark: Number.MAX_SAFE_INTEGER, now: at });
+  closeUnclosedSessions(b.db, { logDir: b.logDir, sessionDirParents: [unreadable, b.codexHomesDir], watermark: Number.MAX_SAFE_INTEGER, now: at });
 
+  expect(silenced).toHaveBeenCalledWith(`[recovery] could not read ${unreadable}:`, expect.objectContaining({ code: "ENOTDIR" }));
+  expect(existsSync(home)).toBe(false);
   const [exited] = b.exits();
   expect(exited?.payload).toMatchObject({ exit_observed: false, worker_spawned_event_id: b.spawns[0] });
   expect(episodeOf(b.db, b.spawns[0]!)).toMatchObject({ workerExitedEventId: exited!.id });

@@ -32,7 +32,7 @@ describe("resolveBoardPlaces: env から盤面の家を解決し、家から置�
     expect(places.home).toBe("/srv/boards/scratch");
     for (const path of derived) expect(inside(places.home, path), path).toBe(true);
     expect(new Set(derived).size).toBe(derived.length);
-    // ADR 0510 決定2: codexHome の root は auth.json を持ち、CODEX_HOME/skills は skill の root —— spawn ごとの HOME はその下に作らない
+    // ADR 0512 決定1: codexHome の root は auth.json を持ち、CODEX_HOME/skills は skill の root —— spawn ごとの HOME はその下に作らない
     expect(inside(places.codexHome, places.codexHomesDir)).toBe(false);
   });
 

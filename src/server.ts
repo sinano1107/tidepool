@@ -323,9 +323,9 @@ export interface ServerOptions {
   /** 盤面の家の識別子(ADR 0436 決定3)—— 名前の場所の所属の印に照らす。main.ts と `bootTidepool` は家を開いた口から渡す。
    *  Absent → 印を照合しない(家を通らずに `startServer` を直に呼ぶテスト盤面)。 */
   boardHomeId?: string;
-  /** ADR 0510 決定2: Codex の spawn ごとの `HOME` の置き場(`BoardHomePlaces.codexHomesDir`)—— 起動時の復旧が task の接頭辞で消す。合成 root は家から渡す。
-   *  Absent → 復旧は tmpdir() だけを見る(家を通らないテスト盤面)。 */
-  codexHomesDir?: string;
+  /** ADR 0512 決定2: Codex の spawn ごとの `HOME` の置き場(`BoardHomePlaces.codexHomesDir`)—— 起動時の復旧が task の接頭辞で消す。**省略できない** ——
+   *  既定を持つと、配線を1本忘れた盤面の復旧が黙ってこの置き場を見なくなる。家を通らないテスト盤面は在らない dir を渡してよい(無い置き場は読み飛ばす)。 */
+  codexHomesDir: string;
   /** 容器機構(ADR 0099 決定2 の唯一の新 seam)。**省略できない** — 既定を持つと、
    *  配線を1本忘れた盤面が黙って弱い回収へ落ちる(ADR 0099 決定5 が禁じている
    *  状態そのもの)。本番の選択は合成 root の `boardContainerRuntimeFor(platform)`。 */
@@ -431,7 +431,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   const watermark = latestEventId(db);
   const recordCloseOptions = () => ({
     logDir: options.transcripts.dir,
-    sessionDirParents: [tmpdir(), ...(options.codexHomesDir === undefined ? [] : [options.codexHomesDir])],
+    sessionDirParents: [tmpdir(), options.codexHomesDir],
     watermark,
     now: options.clock.now(),
   });

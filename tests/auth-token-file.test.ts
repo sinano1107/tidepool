@@ -147,6 +147,8 @@ async function bootWithTokenFile(tokenFile: string): Promise<TidepoolServer> {
     worker: () => new ScriptedWorker(clock),
     containerRuntime: new FakeContainerRuntime(),
     transcripts: new TranscriptStore(dir),
+    // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
+    codexHomesDir: "/nonexistent/codex-homes",
     checkHarnessCliVersion: pinnedCliVersions,
   });
 }

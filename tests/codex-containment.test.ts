@@ -226,7 +226,7 @@ it("review の permission probe は spawn と同じく根を write にして在�
   expect((await capability).available).toBe(false);
 });
 
-it("permission canary は spawn ごとの HOME の置き場の read の行を profile に載せ、そこが読めなければ exit 42、書ければ exit 43 で落ちる(ADR 0510 決定2 / #4597)", async () => {
+it("permission canary は spawn ごとの HOME の置き場の read の行を profile に載せ、そこが読めなければ exit 42、書ければ exit 43 で落ちる(ADR 0512 決定3)", async () => {
   const codexHomesDir = join(await tempDir("tidepool-board-home-"), "codex-homes");
   const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe", { codexHomesDir });
   const args = spawn.calls[index]!.args;

@@ -662,7 +662,7 @@ You are the Codex worker.`,
   const db = openDb(":memory:");
   const process = recordingSpawn();
   const codexHome = await tempDir("tidepool-codex-home-");
-  // ADR 0510 決定2: spawn ごとの HOME の置き場(盤面の家の中)。まだ無い dir —— worker が作る
+  // ADR 0512 決定1: spawn ごとの HOME の置き場(盤面の家の中)。まだ無い dir —— worker が作る
   const codexHomesDir = join(await tempDir("tidepool-board-home-"), "codex-homes");
   const logDir = await tempDir("tidepool-codex-logs-");
   // 下で積む exit の後片付けより後に走り、`tempDir` が dir を消すより先に投影の決着を待つ(#3414)

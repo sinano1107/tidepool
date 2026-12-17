@@ -30,6 +30,8 @@ it("/mcp は web/api ポートでは待ち受けず、mcpPort 専用ポートで
     worker: () => new ScriptedWorker(bootClock),
     containerRuntime: new FakeContainerRuntime(),
     transcripts: new TranscriptStore(dir),
+    // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
+    codexHomesDir: "/nonexistent/codex-homes",
     checkHarnessCliVersion: pinnedCliVersions,
   });
 

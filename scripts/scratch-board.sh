@@ -52,7 +52,9 @@ log() { printf '\033[1;34m[scratch-board]\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31m[FAIL]\033[0m %s\n' "$*" >&2; exit 1; }
 
 SRC=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
-BASE=${1:-${TMPDIR:-/tmp}/tidepool-scratch-board}
+# Not under /tmp: on Linux the Codex worker's sandbox closes /tmp, and a read row there (the per-spawn HOME under
+# the board home) is not visible inside it, so the containment preflight would refuse Codex.
+BASE=${1:-$HOME/.tidepool-scratch-board}
 # The real board's registry clone, read before TIDEPOOL_HOME is pointed at the scratch home.
 REGISTRY_SRC=${REGISTRY_SRC:-${TIDEPOOL_HOME:-$HOME/.tidepool/board}/registry}
 PORT=${PORT:-4789}

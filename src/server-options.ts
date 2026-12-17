@@ -203,7 +203,7 @@ export interface BoardComposition {
   moonshotApiKeyFile: string;
   /** ADR 0098: isolated Board-owned Codex login/cache/config root. */
   codexHome: string;
-  /** ADR 0510 決定2: Codex の spawn ごとの `HOME` を作る盤面の家の中の dir。 */
+  /** ADR 0512 決定1: Codex の spawn ごとの `HOME` を作る盤面の家の中の dir。 */
   codexHomesDir: string;
   /** ADR 0098: absolute Codex executable, synthetic when `codexOnPath` is false. */
   codexExecutable: string;

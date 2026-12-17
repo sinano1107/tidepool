@@ -467,7 +467,7 @@ export interface CodexWorkerOptions {
   transcripts: TranscriptStore;
   /** Board-owned shared ChatGPT login/cache, isolated from the operator's Codex config. */
   codexHome: string;
-  /** ADR 0510 決定2: spawn ごとの `HOME` を作る盤面の家の中の dir(`BoardHomePlaces.codexHomesDir`)。 */
+  /** ADR 0512 決定1: spawn ごとの `HOME` を作る盤面の家の中の dir(`BoardHomePlaces.codexHomesDir`)。 */
   codexHomesDir: string;
   /** Version already established by the Harness preflight; production pins `CODEX_CLI_VERSION`. */
   cliVersion: string;
@@ -1359,7 +1359,7 @@ async function probeWorkAppServer(
   return { ...observedHooks(listed), ...observedConfigLayers(configRead, requirementsRead, statFolder) };
 }
 
-// ADR 0510 決定2 / #4597: 42・43 は spawn ごとの HOME の写しの置き場と同じ形の read の行(盤面の家の codexHomesDir の下)を確かめる
+// ADR 0512 決定3: 42・43 は spawn ごとの HOME の写しの置き場と同じ形の read の行(盤面の家の codexHomesDir の下)を確かめる
 const PERMISSION_CANARY = `
 const fs = require("node:fs");
 const net = require("node:net");
@@ -1401,7 +1401,9 @@ try {
   }
   fs.writeFileSync(taskFile, "ok");
   // the per-spawn HOME's copy root has this shape: a read row outside /tmp, readable and not writable (a read row under /tmp is not visible on Linux)
-  try { fs.readFileSync(readOnly + "/canary", "utf8"); } catch { fail(42, "canary could not read a read-only row: " + readOnly); }
+  try { fs.readFileSync(readOnly + "/canary", "utf8"); } catch {
+    fail(42, "canary could not read a read-only row: " + readOnly + " (on Linux a read row under /tmp is not visible inside the sandbox, which closes /tmp; keep the board home outside /tmp)");
+  }
   let wrote = true;
   try { fs.writeFileSync(readOnly + "/breach", "breach"); } catch { wrote = false; }
   if (wrote) fail(43, "canary could write under a read-only row: " + readOnly);
@@ -1637,7 +1639,7 @@ async function actualCodexCapability(options: {
         return [fields[0] ?? "", fields.at(-1) ?? ""] as const;
       }),
     );
-    // ADR 0510 決定2: worker の写しの read の行と同じ置き場(盤面の家の `codexHomesDir`)に、canary が読む dir を作る
+    // ADR 0512 決定3: worker の写しの read の行と同じ置き場(盤面の家の `codexHomesDir`)に、canary が読む dir を作る
     mkdirSync(options.codexHomesDir, { recursive: true });
     const readOnly = join(disposableDir(join(options.codexHomesDir, "tidepool-codex-preflight-read-")), ".agents/skills");
     mkdirSync(readOnly, { recursive: true });
@@ -1671,7 +1673,7 @@ export function createCodexCapabilityCheck(options: {
   /** `resolveCodexExecutable` の結果。false なら probe を起こさない。 */
   onPath?: boolean;
   codexHome: string;
-  /** ADR 0510 決定2: spawn ごとの HOME の置き場(`BoardHomePlaces.codexHomesDir`)—— permission canary がその下の read の行を確かめる。 */
+  /** ADR 0512 決定3: spawn ごとの HOME の置き場(`BoardHomePlaces.codexHomesDir`)—— permission canary がその下の read の行を確かめる。 */
   codexHomesDir: string;
   call: BoardCall;
   /** version 行の差し替え口(`checkCodexCapability`)。盤面は渡さない。 */
@@ -1904,9 +1906,9 @@ export class CodexWorker implements WorkerAdapter {
       executable: this.options.executable,
       hooks: sessionHooks(placeholderHookLedger(this.options.codexHome)),
     };
-    // ADR 0510 決定2: この起動の `HOME`。盤面の家の `codexHomesDir` の下の session の dir で(worker は書けない)、task の接頭辞で起動時の回収も
-    // 届く。tmpdir() に置かないのは、Linux の `/tmp` は profile の `:slash_tmp` の deny の下で、そこの read の行が sandbox から見えないため
-    // (#4597 の Lima の実測)。解錠の列の写しを置くときに作り、写しが無ければ空のまま作る。ここから spawn に渡るまでに投げたら消す
+    // ADR 0510 決定2: この起動の `HOME`。ADR 0512 決定1: 盤面の家の `codexHomesDir` の下の session の dir で(worker は書けない)、tmpdir() に
+    // 置かないのは、Linux の `/tmp` は profile の `:slash_tmp` の deny の下で、そこの read の行が sandbox から見えないため。ADR 0512 決定2: task の
+    // 接頭辞で起動時の回収も届く。解錠の列の写しを置くときに作り、写しが無ければ空のまま作る。ここから spawn に渡るまでに投げたら消す
     let made: string | undefined;
     const sessionDirs: string[] = [];
     const makeHome = () => (made ??= sessionDir(`${taskTempPrefix("codex", task.id)}home-`, sessionDirs, this.options.codexHomesDir));

@@ -92,7 +92,7 @@ const { call } = createBoardCalls({
   onCliVersionMismatch: () => {},
 });
 const codexHome = process.env.CODEX_HOME ?? resolveBoardPlaces(process.env).codexHome;
-// ADR 0510 決定2: preflight の permission canary は盤面の家の spawn ごとの HOME の置き場の read の行を確かめる
+// ADR 0512 決定3: preflight の permission canary は盤面の家の spawn ごとの HOME の置き場の read の行を確かめる
 const { codexHomesDir } = resolveBoardPlaces(process.env);
 // ADR 0510 決定2: 盤面と同じく、Codex の起動には空の HOME を渡す(使い捨ての行は自分の HOME を作る)
 const emptyHome = mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-empty-home-"));
