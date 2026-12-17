@@ -26,6 +26,7 @@
 - 飛ばしたのは条件付きの脇の作業の skill で、`gh_issue_create` を直接呼べば用が足りる形だった。task の本筋のやり方として無条件に
   名指された skill(`/implement` の tdd・code-review)は、人間の session の運用では名指しだけで呼ばれている。盤面の worker では測っていない。
 - Codex(`gpt-6.1-terra` / medium)は1回だけで、その回は呼んだ。
+- same の経路(実環境の症状の確認用の issue)と、門で kani が実際に走る tier・model では測っていない。
 
 ## 採らなかった案
 
