@@ -286,7 +286,7 @@ it("escalate の PR の解き手が解いて完了すると、収束が解決を
   expect(c.github.mergedHeads).toEqual([head]);
 });
 
-// ADR 0507 決定1(#4762): 根の側だけを残した解決は、盤面が最後に push した値と同じ tree でも履歴で積み残しと読み、push する
+// ADR 0507 決定1(#4762): 根の側だけを残した解決も履歴で task/<root> へ運ばれる —— 区切りの追いつき(ADR 0482 決定5)が clean になり、push する
 it("PR の解き手が根の側だけを残して完了すると、解決が task/<root> に運ばれて push され、2本目の解き手は立たない", async () => {
   const c = await prOnMovedProtected("conflicting-resolver-keeps-root-side", "escalate");
   c.github.scriptMergeable(1, "CONFLICTING");

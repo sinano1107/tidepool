@@ -3938,6 +3938,7 @@ export function resolveTaskBranchLineage(
       candidate = branch;
       continue;
     }
+    const base = candidate ?? readProtectedRef();
     readingRefs();
     // ADR 0500 決定2: 着地を終えた記録を持つ祖先は内容で読み直さずに飛ばし、着地した tip を覚える。ADR 0421 決定5 の、ブランチが名前の場所に無い
     // 祖先を読まずに飛ばす形もこれに含まれる。tip の commit が名前の場所に無ければ(別の checkout で登録し直した名前)、下は今の比較(ADR 0507)で読む
@@ -3960,7 +3961,7 @@ export function resolveTaskBranchLineage(
       continue;
     }
     // ADR 0507 決定2: 保護ブランチは盤面の外で書かれうる —— 内容で読む(ADR 0105 決定1)
-    const effect = branchMergeEffect(workspace, readProtectedRef(), branch);
+    const effect = branchMergeEffect(workspace, base, branch);
     if (effect.changesCandidate) candidate = branch;
     else if (!effect.historyConverged) outlivedForkSource = true;
   }

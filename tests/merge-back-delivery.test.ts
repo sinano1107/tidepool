@@ -178,7 +178,9 @@ it("解き手が書く先の側だけを残して完了すると、その解決�
 // ADR 0507 帰結: 盤面が書く値どうしで内容は同じでも履歴が収束していない子は、tree の変わらない merge commit を1つ積んで届く
 it("書く先と同じ内容を持つが履歴の収束していない子は、書く先の tree を変えない merge で届く", async () => {
   const b = await boardWithParent();
-  const child = await completedChild(b, { release: tornDown(b), body: "from the parent\n" });
+  // 親の commit と同じ秒に同じ親・tree・文で作れば同じ commit になる —— 別の道で作った同じ変更にする
+  const work = (checkout: string) => git(checkout, "commit", "--quiet", "--amend", "-m", "the same change, made apart");
+  const child = await completedChild(b, { release: tornDown(b), body: "from the parent\n", work });
   const target = `task/${b.parent.id}`;
   const [tip, tree] = git(b.ws.path, "rev-parse", target, `${target}^{tree}`).split("\n");
 
