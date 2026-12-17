@@ -1248,12 +1248,12 @@ describe("CodexWorker (ADR 0098)", () => {
     });
   });
 
-  it("`skills: []` の agent の spawn でも worker_spawned.skills の2列は列挙から埋まり、許可と表は空(ADR 0337 決定2)", async () => {
+  it("`skills: []` の agent の spawn でも worker_spawned.skills の workspace は列挙から埋まり、host・許可・表は空(ADR 0337 決定2 / ADR 0501 決定3)", async () => {
     const f = await allowlistFixture([]);
     await f.start(task(f.db));
 
     expect(closedPaths(f.process.calls[0]!.args).size).toBe(4);
-    expect(spawnedSkills(f)).toEqual({ workspace: ["ws-skill", "other"], host: ["skill-creator"], permitted: [], paths: {} });
+    expect(spawnedSkills(f)).toEqual({ workspace: ["ws-skill", "other"], host: [], permitted: [], paths: {} });
   });
 
   it("観測で無効と答えた許可候補は最終の spawn 設定でも閉じ、許可にも表にも載せない(ADR 0337 決定2)", async () => {
@@ -1283,18 +1283,15 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(filesystem(withoutHost.process.calls[0]!.args, profile)).not.toContain(".system");
   });
 
-  it("解錠の列の写しは spawn ごとの HOME に置かれ、列挙・観測・spawn が同じ HOME を読み、元を path で閉じて写しだけを許し、session が閉じれば消える(ADR 0510 決定2 / ADR 0497 決定7)", async () => {
+  it("解錠の列の写しは spawn ごとの HOME に置かれ、列挙・観測・spawn が同じ HOME と写しの読みの行で走り、記録と展開が写しの名前を使い、session が閉じれば消える(ADR 0510 決定2 / ADR 0497 決定2)", async () => {
     const f = await fixture(undefined, undefined, undefined, undefined, {
       appServer: answerSkillsWithHome,
       registryFiles: {
-        "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: ['@workspace']\nunlock_skills: [guide, filing]\n---\nUse {{skill:guide}} and {{skill:filing}}.",
+        "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: ['@workspace']\nunlock_skills: [filing]\n---\nUse {{skill:filing}}.",
       },
     });
-    await mkdir(join(f.workspace, ".agents/skills/guide/agents"), { recursive: true });
-    await writeFile(join(f.workspace, ".agents/skills/guide/SKILL.md"), "---\nname: guide\ndescription: Guide.\n---\nbody\n");
-    await writeFile(join(f.workspace, ".agents/skills/guide/agents/openai.yaml"), "policy:\n  allow_implicit_invocation: false\n");
     await mkdir(join(f.workspace, ".tidepool/skills/filing"), { recursive: true });
-    await writeFile(join(f.workspace, ".tidepool/skills/filing/SKILL.md"), "---\ndescription: File it.\n---\nbody\n");
+    await writeFile(join(f.workspace, ".tidepool/skills/filing/SKILL.md"), "---\ndescription: File it.\nallowed-tools: Write\n---\nbody\n");
 
     const value = task(f.db);
     await f.start(value);
@@ -1303,20 +1300,38 @@ describe("CodexWorker (ADR 0098)", () => {
     const home = env.HOME!;
     const copies = join(home, ".agents/skills");
     expect(basename(home).startsWith(`tidepool-codex-${value.id}-home-`)).toBe(true);
-    expect(dirname(home)).toBe(realpathSync(tmpdir()));
-    expect(dirname(env.TMPDIR!)).toBe(dirname(home));
+    expect(dirname(home)).toBe(dirname(env.TMPDIR!));
     expect(f.appServer.map(({ spec }) => spec.env.HOME)).toEqual([home, home]);
-    expect([...closedPaths(args)]).toEqual([join(f.workspace, ".agents/skills/guide/SKILL.md")]);
-    expect(spawnedSkills(f)).toMatchObject({ permitted: ["filing", "guide"], paths: { guide: join(copies, "guide/SKILL.md"), filing: join(copies, "filing/SKILL.md") } });
-    expect(listEventsOfKinds(f.db, ["worker_spawned"])[0]!.payload).not.toHaveProperty("unlock_missing");
     // 観測と spawn は同じ表(ADR 0259 決定3)。HOME そのものには行が無く、`:root` の deny の下に残る
     expect(filesystem(args, "tidepool-work")).toContain(`${JSON.stringify(copies)}="read"`);
     expect(f.appServer[1]!.spec.args.join("\n")).toContain(`${JSON.stringify(copies)}="read"`);
     expect(filesystem(args, "tidepool-work")).not.toContain(`${JSON.stringify(home)}=`);
-    expect(boardText(args).startsWith("Use guide and filing.")).toBe(true);
+    const spawned = listEventsOfKinds(f.db, ["worker_spawned"])[0]!;
+    expect(spawned.payload).toMatchObject({ skills: { paths: { filing: join(copies, "filing/SKILL.md") } }, unlock_dropped_keys: [{ name: "filing", keys: ["allowed-tools"] }] });
+    // `.tidepool/skills/` の名前は checkout が運ばないが、写しを届けたので無い参照に数えない
+    const definition = new TranscriptStore(f.logDir).readPrompt(value.id, spawned.id)!.board[0]!;
+    expect(definition).toMatchObject({ text: "Use filing." });
+    expect(definition).not.toHaveProperty("missing_skill_references");
 
     f.process.emitExit(0, null);
     expect(existsSync(home)).toBe(false);
+  });
+
+  it("Codex が列挙しない写しの名前は、許可に入らず届けなかった名前として記録され、spawn は走る(ADR 0501 決定2 / ADR 0497 決定4)", async () => {
+    const f = await fixture(undefined, undefined, undefined, undefined, {
+      appServer: (args, cwds, env) => answerSkillsWithHome(args, cwds, { ...env, HOME: "/nonexistent" }),
+      registryFiles: {
+        "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: ['@workspace']\nunlock_skills: [guide]\n---\nCodex worker.",
+      },
+    });
+    await mkdir(join(f.workspace, ".agents/skills/guide"), { recursive: true });
+    await writeFile(join(f.workspace, ".agents/skills/guide/SKILL.md"), "---\nname: guide\ndescription: Guide.\n---\nbody\n");
+
+    await f.start(task(f.db));
+
+    expect(f.process.calls).toHaveLength(1);
+    expect(spawnedSkills(f)).toMatchObject({ permitted: [] });
+    expect(listEventsOfKinds(f.db, ["worker_spawned"])[0]!.payload).toMatchObject({ unlock_missing: ["guide"] });
   });
 
   it("worker_spawned は封じ込めの観測の後・本文の描画の前に書かれ、Roster はその id の時点の Executor —— 観測の最中に pickup された親の worker が載る(ADR 0295 決定4)", async () => {

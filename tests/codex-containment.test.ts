@@ -772,19 +772,19 @@ it(".agents/skills 自体が checkout の外への link なら、返る path が
 });
 
 it.each([
-  ["@workspace", ["@workspace"], ["flat", "inner", "linked", "alias", "shared"]],
-  ["@host", ["@host"], ["skill-creator"]],
-  ["名前(どちらの集合にも無い名前は開かない)", ["flat", "home-skill", "ancestor", "outside-link", "via-dir-link", "gone", "dupname", "odd"], ["flat"]],
-  ["同梱の同名", ["shared"], ["shared"]],
-  ["名前:*", ["pack:*"], []],
-  ["[]", [], []],
-])("allowlist の entry は Claude と同じ語彙で2集合の中だけを開き、`[]` でも2集合は列挙から埋まる(%s)(ADR 0335 決定1 / ADR 0337 決定2)", async (_, allowlist, permitted) => {
+  ["@workspace", ["@workspace"], ["flat", "inner", "linked", "alias", "shared"], []],
+  ["@host", ["@host"], ["skill-creator"], ["skill-creator"]],
+  ["名前(どちらの集合にも無い名前は開かない)", ["flat", "home-skill", "ancestor", "outside-link", "via-dir-link", "gone", "dupname", "odd"], ["flat"], []],
+  ["同梱の同名", ["shared"], ["shared"], []],
+  ["名前:*", ["pack:*"], [], []],
+  ["[]", [], [], []],
+])("allowlist の entry は Claude と同じ語彙で2集合の中だけを開き、`workspace` は列挙から埋まり、`host` は閉じていない同梱だけ(%s)(ADR 0335 決定1 / ADR 0337 決定2 / ADR 0501 決定3)", async (_, allowlist, permitted, host) => {
   const tree = await translationTree();
   const { translation } = await contain(tree.ws, tree.listed, allowlist);
   expect(translation.permitted).toEqual(permitted);
   expect(Object.keys(translation.paths)).toEqual(permitted);
   expect(translation.deny).toEqual(tree.all.filter((path) => !Object.values(translation.paths).includes(path)));
-  expect({ workspace: translation.workspace, host: translation.host }).toEqual({ workspace: ["flat", "inner", "linked", "alias", "shared"], host: ["skill-creator"] });
+  expect({ workspace: translation.workspace, host: translation.host }).toEqual({ workspace: ["flat", "inner", "linked", "alias", "shared"], host });
 });
 
 it("写しを届けた名前は spawn の HOME の写しの path だけを許し、checkout の元・同梱・同じ名前の他の user の skill を path で閉じる(ADR 0497 決定5・7 / ADR 0501 決定3 / ADR 0510 決定2)", async () => {

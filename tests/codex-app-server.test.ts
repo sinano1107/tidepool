@@ -138,7 +138,7 @@ it("Codex の probe env は列挙と完全一致し、host の囮は届かない
   stubHostEnvDecoys();
   vi.stubEnv("CODEX_API_KEY", "decoy-codex-api-key");
 
-  expect(probeEnv("/board/codex-home", "/tmp/launch-home")).toStrictEqual({
+  expect(probeEnv({ codexHome: "/board/codex-home", home: "/tmp/launch-home" })).toStrictEqual({
     PATH: "/usr/bin:/bin",
     // ADR 0510 決定2: Codex の起動の HOME は盤面の HOME でなく、その起動のもの
     HOME: "/tmp/launch-home",

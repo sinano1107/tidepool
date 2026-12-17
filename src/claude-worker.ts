@@ -32,7 +32,6 @@ import {
   splitFrontmatter,
 } from "./registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
-import { removeTree } from "./remove-tree.js";
 import { REVIEW_BASH_WRITE_DENIALS } from "./review-bash-denials.js";
 import {
   AUTO_MEMORY_CLOSED,
@@ -41,7 +40,7 @@ import {
   type RecordedSettings,
   recordedSettingsDisposition,
 } from "./sandbox.js";
-import { closeSessionActions, taskTempPrefix } from "./session-close.js";
+import { closeSessionActions, removeSessionDir, taskTempPrefix } from "./session-close.js";
 import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js";
 import { claudeWithheldSkills, type WithheldSkill } from "./skill-frontmatter.js";
 import { parseStreamLine, readInitAutoMemoryPath, readInitField, readInitMcpServers } from "./stream-json.js";
@@ -1677,15 +1676,6 @@ const defaultPty: PtyFn = (command, args, opts) => {
   });
 };
 
-/** A session dir's removal (ADR 0257 決定2): a failed removal only logs, never stopping the rest of the cleanup (issue #705). */
-function removeSessionDir(dir: string): void {
-  try {
-    removeTree(dir);
-  } catch (error) {
-    console.error(`[worker] could not remove ${dir}:`, error);
-  }
-}
-
 /** The real WorkerAdapter: spawns a headless Claude Code session per task.
  *  Vendor knowledge (spawn recipe, stream-json, agent definition format) stays
  *  inside this module — the board only sees the WorkerAdapter seam. */
@@ -1898,7 +1888,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const live = liveSession(this.options.db, task.id);
       // a rejected probe is the same "could not enumerate" as null — never the old wedge
       void Promise.all([
-        this.enumerateSkills(place.path, injection.pluginDir).catch(() => null),
+        this.enumerateSkills(place.path, injection.copyDir).catch(() => null),
         this.enumerateHostSkills().catch(() => null),
       ])
         .then(([enumerated, bundled]) => {
@@ -2007,7 +1997,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
   ): void {
     const { definition, profile } = agent;
     // ADR 0448 決定7: 解錠の列の写しを置いた plugin の dir。task temp と一緒に消す
-    const { pluginDir } = injection;
+    const { copyDir: pluginDir } = injection;
     // sandbox settings と cwd を実体の綴りで書く(issue #1954、Codex 側は #864)。無い checkout は
     // 何も作る前にここで投げ、spawn_failed に落ちる(scheduler の catch / ADR 0149 決定6)
     const workspacePath = realpathSync(place.path);

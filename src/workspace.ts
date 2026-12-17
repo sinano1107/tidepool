@@ -766,9 +766,9 @@ export function spawnSkillInjection(
   base: string,
   harness: Harness,
   definition: Parameters<typeof checkoutSkillInjection>[2],
-  makePluginDir?: () => string,
+  makeCopyDir?: () => string,
 ) {
-  const inject = (checkout: string) => checkoutSkillInjection(checkout, harness, definition, makePluginDir);
+  const inject = (checkout: string) => checkoutSkillInjection(checkout, harness, definition, makeCopyDir);
   if (task.interview_target_id === null || (!definition.injectSkills?.length && !definition.unlockSkills?.length && !skillReferenceNames(definition.systemPrompt).length)) {
     return inject(place.path);
   }

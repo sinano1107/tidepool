@@ -98,66 +98,79 @@ const CODEX_SKILL_PLACES: ReadonlySet<string> = new Set(CHECKOUT_SKILL_DIRS.filt
 
 /** ADR 0497 決定5: `.tidepool/skills/` の entry の名前(dir 名)と同じ名前の、checkout の置き場(どちらの Harness でも)の entry。
  *  Claude は entry 名で、Codex は frontmatter の `name`(無ければ dir 名)で呼ぶ —— Codex の置き場は entry 名と、その entry の下で Codex が読む
- *  すべての SKILL.md の名前を数える(fail-closed)。同梱の skill は tree に無く数えない(写しを届けた spawn が同梱の側を閉じる、ADR 0501 決定1)。 */
+ *  すべての SKILL.md の名前を数える(fail-closed)。置き場そのもの・その親が tree の中の link なら辿る。同梱の skill は tree に無く数えない
+ *  (写しを届けた spawn が同梱の側を閉じる、ADR 0501 決定1)。 */
 function skillNameOverlaps(read: CheckoutRead): SkillNameOverlap[] {
-  const entries = (dir: string) => {
-    const entry = read(dir);
-    return entry?.kind === "dir" ? [...entry.entries].sort() : [];
+  // 置き場の entry —— 置き場の綴りの path と、link を解いた tree の path
+  const entries = (place: string) => {
+    const real = resolveInTree(read, place);
+    const entry = real === undefined ? undefined : read(real);
+    return entry?.kind === "dir" ? [...entry.entries].sort().map((name) => ({ name, path: `${place}/${name}`, real: childPath(real!, name) })) : [];
   };
   // 直下の regular file は skill ではない(写しと注入は `<名前>/SKILL.md` だけを読む)。link は dir を指しうるので数える
-  const tidepoolNames = entries(TIDEPOOL_SKILLS_DIR).filter((name) => read(`${TIDEPOOL_SKILLS_DIR}/${name}`)?.kind !== "file");
+  const tidepoolNames = entries(TIDEPOOL_SKILLS_DIR).filter(({ real }) => read(real)?.kind !== "file").map(({ name }) => name);
   if (tidepoolNames.length === 0) return [];
   const named = new Map<string, string[]>();
   for (const place of CHECKOUT_SKILL_DIRS) {
-    for (const entry of entries(place)) {
-      const path = `${place}/${entry}`;
-      const aliases = CODEX_SKILL_PLACES.has(place) ? codexSkillNamesUnder(read, path) : [];
+    for (const { name: entry, path, real } of entries(place)) {
+      const aliases = CODEX_SKILL_PLACES.has(place) ? codexSkillNamesUnder(read, path, real) : [];
       for (const name of new Set([entry, ...aliases])) named.set(name, [...(named.get(name) ?? []), path]);
     }
   }
   return tidepoolNames.flatMap((name) => (named.has(name) ? [{ name, paths: [`${TIDEPOOL_SKILLS_DIR}/${name}`, ...named.get(name)!] }] : []));
 }
 
-/** Codex の読み方: skill の root を再帰的に、link も辿って読み、SKILL.md ごとに frontmatter の `name`(無ければその dir 名)で呼ぶ(ADR 0337
- *  決定2。入れ子と link の先は版上げの適合試験の `skill closure` の行が載ることを確かめる形)。tree の外(絶対 path・root の上)を指す link は
- *  読めず数えない —— その skill は翻訳が checkout の外として閉じる(ADR 0335 決定1)。link の輪は同じ dir を2度読まずに止める。 */
-function codexSkillNamesUnder(read: CheckoutRead, start: string): string[] {
+/** tree の dir の子の path —— root は `""`。 */
+const childPath = (dir: string, name: string) => (dir === "" ? name : `${dir}/${name}`);
+
+/** Codex の skill の探し方の盤面側の写し: root を再帰的に、link も辿って読み、SKILL.md ごとに frontmatter の `name`(無ければその dir 名)で呼ぶ。
+ *  ADR 0259 決定2 は、この規則が CLI の版に従うので盤面に写さず Codex 自身に列挙させた —— ここは tree の重なりを spawn の前に読むために写すので、
+ *  版上げの前提の表と適合試験の `skill closure` の行(入れ子・link の先が載ること)が写しの正しさを守る。tree の外(絶対 path・root の上)を
+ *  指す link は読めず数えない —— その skill は翻訳が checkout の外として閉じる(ADR 0335 決定1)。link の輪は同じ dir を2度読まずに止める。 */
+function codexSkillNamesUnder(read: CheckoutRead, start: string, startReal: string): string[] {
   const names: string[] = [];
   const seen = new Set<string>();
-  // `path` は Codex が見る綴り(dir 名の出所)、`real` は link を解いた tree の path(読む先)
+  // `path` は Codex が見る綴り(dir 名の出所)、`real` は link を解く前の tree の path
   const walk = (path: string, real: string) => {
     const at = resolveInTree(read, real);
-    const entry = at === undefined ? undefined : read(at);
+    if (at === undefined) return;
+    const entry = read(at);
     if (entry?.kind === "file" && posix.basename(path) === "SKILL.md") {
       const name = codexSkillNameOf(splitFrontmatter(normalizeCheckoutFrontmatter(entry.content))?.frontmatter, posix.basename(posix.dirname(path)));
       if (name !== undefined) names.push(name);
     }
-    if (entry?.kind !== "dir" || seen.has(at!)) return;
-    seen.add(at!);
-    for (const child of entry.entries) walk(`${path}/${child}`, `${at}/${child}`);
+    if (entry?.kind !== "dir" || seen.has(at)) return;
+    seen.add(at);
+    for (const child of entry.entries) walk(`${path}/${child}`, childPath(at, child));
   };
-  walk(start, start);
+  walk(start, startReal);
   return names;
 }
 
-/** tree の path の link を、どの段でも解いた tree の path。tree の外を指す link と、解き終わらない link の輪は undefined。 */
-function resolveInTree(read: CheckoutRead, path: string, depth = 0): string | undefined {
-  if (depth > 40) return undefined;
+/** 解き終わらない link の連なりを打ち切る段数 —— Linux の MAXSYMLINKS と同じ。 */
+const MAX_LINK_HOPS = 40;
+
+/** tree の path の link を、どの段でも解いた tree の path(root は `""`)。tree の外を指す link と、解き終わらない link の輪は undefined。 */
+function resolveInTree(read: CheckoutRead, path: string, hops = 0): string | undefined {
+  if (hops > MAX_LINK_HOPS) return undefined;
   let at = "";
-  for (const part of path.split("/")) {
-    at = at ? `${at}/${part}` : part;
+  for (const part of path === "" ? [] : path.split("/")) {
+    at = childPath(at, part);
     const entry = read(at);
     if (entry?.kind !== "link") continue;
-    const target = posix.normalize(posix.join(posix.dirname(at), entry.target));
+    const target = posix.normalize(posix.join(posix.dirname(at), entry.target)).replace(/\/+$/, "");
     if (posix.isAbsolute(entry.target) || target === ".." || target.startsWith("../")) return undefined;
-    const resolved = resolveInTree(read, target, depth + 1);
+    const resolved = resolveInTree(read, target === "." ? "" : target, hops + 1);
     if (resolved === undefined) return undefined;
     at = resolved;
   }
   return at;
 }
 
-/** 重なりを読む置き場だけの、名前の場所の `commit` の tree。読む blob(置き場の直下の entry と、Codex の置き場の SKILL.md)は1回の
+/** 重なりを読む置き場の最上段の dir(置き場とその親の link も読めるように、置き場ではなくここで tree を狭める)。 */
+const PLACE_ROOTS = [...new Set(SKILL_NAME_PLACES.map((place) => place.split("/")[0]!))];
+
+/** 重なりを読む置き場の、名前の場所の `commit` の tree。読む blob(置き場の直下の entry と、Codex の置き場の SKILL.md)は1回の
  *  `cat-file --batch` で読む。置き場の外を指す link の先だけは、要るときに tree 全体の読みで読む。 */
 export function skillNameOverlapsAt(repo: string, commit: string): SkillNameOverlap[] {
   const prefetch = (path: string) => {
@@ -166,10 +179,9 @@ export function skillNameOverlapsAt(repo: string, commit: string): SkillNameOver
     const rest = path.slice(place.length + 1).split("/");
     return rest.length === 1 || (rest.at(-1) === "SKILL.md" && CODEX_SKILL_PLACES.has(place));
   };
-  const places = gitTreeReader(repo, commit, SKILL_NAME_PLACES, prefetch);
+  const places = gitTreeReader(repo, commit, PLACE_ROOTS, prefetch);
   let whole: CheckoutRead | undefined;
-  // 置き場とその親の dir は狭めた読みが答える
-  const inPlace = (path: string) => SKILL_NAME_PLACES.some((place) => path === place || path.startsWith(`${place}/`) || place.startsWith(`${path}/`));
+  const inPlace = (path: string) => PLACE_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
   return skillNameOverlaps((path) => (inPlace(path) ? places(path) : (whole ??= gitTreeReader(repo, commit))(path)));
 }
 
@@ -182,7 +194,7 @@ export function ownSkillNameOverlaps(
   writtenByTask: (paths: string[]) => string[],
 ): string[] {
   const under = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
-  // shortcut: 置き場の外の link の先(Codex の置き場の entry が指す dir)への書き込みは task のものと数えず、その重なりは spawn の時点の task の
+  // shortcut: 置き場の外の link の先(Codex の置き場の entry、置き場そのもの・その親が指す dir)への書き込みは task のものと数えず、その重なりは spawn の時点の task の
   // 失敗に落ちる。link の先を書き換えて重なりを作る task が観測されたら、重なりの path に link の先を足す
   const touched = delta.map(({ path }) => path).filter((path) => SKILL_NAME_PLACES.some((place) => under(path, place)));
   if (touched.length === 0) return [];
@@ -316,11 +328,14 @@ function copyUnlockedSkill(file: SkillFile, name: string, harness: Harness, copy
   parsed.doc.delete("name");
   parsed.doc.set("name", name);
   const source = dirname(file.source);
-  // ADR 0497 決定2: Codex の `agents/openai.yaml` は暗黙の呼び出しの鍵だけを外す。regular file でないものは写さない
+  // ADR 0497 決定2: Codex の `agents/openai.yaml` は暗黙の呼び出しの鍵だけを外す。ADR 0448 決定7: link(`agents/` 自体の link も)と
+  // regular file でないものは写さない —— O_NOFOLLOW は最後の段しか守らないので、`agents/` は lstat で確かめる
   const openaiYaml = harness === "codex" ? join(source, OPENAI_YAML) : undefined;
   let policy: string | undefined;
   try {
-    policy = openaiYaml && readRegularSkill({ path: openaiYaml, source: openaiYaml }, (fd) => readFileSync(fd, "utf8"));
+    if (openaiYaml && lstatSync(dirname(openaiYaml)).isDirectory()) {
+      policy = readRegularSkill({ path: openaiYaml, source: openaiYaml }, (fd) => readFileSync(fd, "utf8"));
+    }
   } catch (error) {
     if (!missingPath(error)) throw error;
   }
@@ -329,6 +344,8 @@ function copyUnlockedSkill(file: SkillFile, name: string, harness: Harness, copy
     const doc = parseYamlDocument(policy);
     if (doc.errors.length > 0) throw invalid(`invalid ${OPENAI_YAML}: ${doc.errors[0]!.message}`);
     if (doc.hasIn(["policy", "allow_implicit_invocation"])) doc.deleteIn(["policy", "allow_implicit_invocation"]);
+    // alias で運ばれた鍵は deleteIn が届かない —— 外しきれない写しは作らない
+    if (doc.toJS()?.policy?.allow_implicit_invocation !== undefined) throw invalid(`${OPENAI_YAML} still closes implicit invocation after the board removed the key`);
     metadata = doc.toString();
   }
   const copyDir = copyDirOf();
@@ -366,10 +383,10 @@ export function checkoutSkillInjection(
   const skillCallNames = new Map<string, string>();
   const unlockMissing: string[] = [];
   const unlockDroppedKeys: { name: string; keys: string[] }[] = [];
-  let pluginDir: string | undefined;
+  let copyDir: string | undefined;
   const copyDirOf = () => {
     if (!makeCopyDir) throw new Error("unlock copies require a directory to put them in");
-    return (pluginDir ??= makeCopyDir());
+    return (copyDir ??= makeCopyDir());
   };
   // 止まる spawn には写しを置かない
   for (const name of missing ? [] : (definition.unlockSkills ?? [])) {
@@ -385,5 +402,5 @@ export function checkoutSkillInjection(
     skillCallNames.set(name, harness === "codex" ? name : `${UNLOCK_PLUGIN}:${name}`);
     if (disallowedKeys.length > 0) unlockDroppedKeys.push({ name, keys: disallowedKeys });
   }
-  return { injected, missing, carried: new Set(files.keys()), skillCallNames, unlockMissing, unlockDroppedKeys, pluginDir };
+  return { injected, missing, carried: new Set(files.keys()), skillCallNames, unlockMissing, unlockDroppedKeys, copyDir };
 }

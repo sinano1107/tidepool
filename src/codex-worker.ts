@@ -28,6 +28,7 @@ import {
   CODEX_APP_SERVER_VERSION,
   type CodexAppServerProbe,
   type CodexCliCommand,
+  type CodexHomes,
   callAppServer,
   codexCommandThrough,
   codexProbeStop,
@@ -60,7 +61,7 @@ import { loadRegistryOrStop } from "./registry-unreadable.js";
 import { removeTree } from "./remove-tree.js";
 import { CODEX_OUTPUT_TOKEN_LIMIT } from "./response-budget.js";
 import { routingRepairVerbs } from "./routing-review.js";
-import { closeSessionActions, taskTempPrefix } from "./session-close.js";
+import { closeSessionActions, removeSessionDir, taskTempPrefix } from "./session-close.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
 import { codexLedgerDir, codexLedgerPath } from "./subagent-ledger.js";
 
@@ -603,6 +604,7 @@ function translateCodexSkills(input: {
 }): CodexSkillTranslation {
   const listed = skillsAt(input.listed, [input.workspace]);
   const copied = input.copies?.names ?? new Set<string>();
+  const copyRoot = input.copies?.root;
   const unique = (scope: string, name: string) => listed.filter((skill) => skill.scope === scope && skill.name === name).length === 1;
   const under = (path: string, root: string) => {
     try {
@@ -613,7 +615,7 @@ function translateCodexSkills(input: {
   };
   const carried = listed.filter((skill) => skill.scope === "repo" && unique("repo", skill.name) && under(skill.path, input.workspace));
   const bundled = listed.filter((skill) => skill.scope === "system" && unique("system", skill.name));
-  const copies = listed.filter((skill) => skill.scope === "user" && copied.has(skill.name) && under(skill.path, input.copies!.root));
+  const copies = listed.filter((skill) => skill.scope === "user" && copied.has(skill.name) && copyRoot !== undefined && under(skill.path, copyRoot));
   const copyNames = [...new Set(copies.map((skill) => skill.name))].filter((name) => copies.filter((skill) => skill.name === name).length === 1);
   const resolved = resolveSkillAllowlist(
     [...input.allowlist],
@@ -632,8 +634,9 @@ function translateCodexSkills(input: {
   const open = new Set(Object.values(paths));
   return {
     workspace: carried.map((skill) => skill.name),
-    // ADR 0501 決定3: 写しに閉じられた同梱は host に数えない
-    host: resolved.host.filter((name) => !copied.has(name)),
+    // ADR 0501 決定3: host は閉じていない同梱だけ —— 許可の外・観測で無効・写しに閉じられた同梱は数えない。Claude は閉じる集合(withheld と
+    // 写しの名前を含む)を `resolveSpawnClosing` で引くので、引き算は Harness ごとに置く
+    host: resolved.host.filter((name) => !copied.has(name) && name in paths),
     permitted: Object.keys(paths),
     paths,
     deny: [...new Set(listed.map((skill) => skill.path))].filter((path) => !open.has(path)),
@@ -1533,7 +1536,7 @@ export function codexMcpReachabilityThrough(options: { executable: string; codex
             ...configArgs(config),
           ],
           cwd: workspace,
-          env: workerEnv(options.executable, options.codexHome, taskTemp, "tidepool", home),
+          env: workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp, "tidepool"),
           limitMs: CODEX_PREFLIGHT_LIMIT_MS,
           stdin: "pipe",
           input: "Reply with OK.",
@@ -1591,7 +1594,7 @@ async function actualCodexCapability(options: {
     const workspace = disposableDir(join(homedir(), ".tidepool-codex-preflight-workspace-"));
     // ADR 0510 決定2: task の無い起動の `HOME` は空
     const home = disposableDir(join(tmpdir(), "tidepool-codex-preflight-home-"));
-    const env = workerEnv(options.executable, options.codexHome, taskTemp, "tidepool", home);
+    const env = workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp, "tidepool");
     git(workspace, "init");
     const cliVersion = (await runFile(call, options.executable, ["--version"], { cwd: emptyCwd, env })).trim();
     // ADR 0259 決定2: 閉じる skill は worker と同じく Codex 自身の列挙から
@@ -1680,7 +1683,7 @@ export function createCodexWorkspaceCheck(options: {
       const { capability } = await codexWorkspaceContainment({
         call: options.call,
         executable: options.executable,
-        env: workerEnv(options.executable, options.codexHome, taskTemp, "tidepool", home),
+        env: workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp, "tidepool"),
         workspace,
         // ADR 0337 決定3: agent に依らない検査は列挙の全部を閉じる placeholder のまま
         allowlist: [],
@@ -1716,11 +1719,10 @@ function sessionDir(prefix: string, dirs: string[]): string {
  *  道具の書き込み先(XDG・npm)は土台が持つ(ADR 0460 決定3)。 */
 export function workerEnv(
   executable: string,
-  codexHome: string,
+  /** ADR 0510 決定2: `home` はその起動の `HOME`(盤面の `HOME` は渡さない)。 */
+  { codexHome, home }: CodexHomes,
   taskTemp: string,
   agentName: string,
-  /** ADR 0510 決定2: その起動の `HOME`(盤面の `HOME` は渡さない)。 */
-  home: string,
 ): NodeJS.ProcessEnv {
   return {
     ...workerBaseEnv(taskTemp),
@@ -1884,21 +1886,15 @@ export class CodexWorker implements WorkerAdapter {
     };
     // ADR 0510 決定2: この起動の `HOME`。task temp の兄弟の session の dir で(worker は書けない)、task の接頭辞で起動時の回収も届く。
     // 解錠の列の写しを置くときに作り、写しが無ければ空のまま作る。ここから spawn に渡るまでに投げたら消す
-    let home: string | undefined;
+    let made: string | undefined;
     const sessionDirs: string[] = [];
-    const makeHome = () => (home ??= sessionDir(`${taskTempPrefix("codex", task.id)}home-`, sessionDirs));
-    // 削除の失敗で session の後始末を止めない(issue #705)
+    const makeHome = () => (made ??= sessionDir(`${taskTempPrefix("codex", task.id)}home-`, sessionDirs));
     const removeSessionDirs = () => {
-      for (const dir of sessionDirs) {
-        try {
-          removeTree(dir);
-        } catch (error) {
-          console.error(`[codex-worker] could not remove ${dir}:`, error);
-        }
-      }
+      for (const dir of sessionDirs) removeSessionDir(dir);
     };
     let injection: ReturnType<typeof spawnSkillInjection>;
     let taskTemp: string;
+    let home: string;
     try {
       injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "codex", agent.definition, makeHome);
       if (injection.missing) {
@@ -1907,13 +1903,13 @@ export class CodexWorker implements WorkerAdapter {
         return;
       }
       taskTemp = sessionDir(taskTempPrefix("codex", task.id), sessionDirs);
-      makeHome();
+      home = makeHome();
     } catch (error) {
       removeSessionDirs();
       throw error;
     }
     // 写しを置いた `<HOME>/.agents/skills` —— 翻訳の写しの root で、worker には読みだけを開ける(実体の綴り、issue #864)
-    const copies = injection.skillCallNames.size > 0 ? { root: join(home!, ".agents/skills"), names: new Set(injection.skillCallNames.keys()) } : undefined;
+    const copies = injection.skillCallNames.size > 0 ? { root: join(home, ".agents/skills"), names: new Set(injection.skillCallNames.keys()) } : undefined;
     // ADR 0118: worker が1度も走らなかった pickup の観測点(skill の列挙・観測、spawn までの同期 throw、spawn の error)は同じ形で記録する
     let recorded = false;
     const spawnFailed = (failure: { error_code: string | null; message: string }, kind?: SpawnFailure["kind"]) => {
@@ -1935,10 +1931,10 @@ export class CodexWorker implements WorkerAdapter {
       // ADR 0342 決定5: 印は一撃が返った後 —— 失敗した書き込みを記録済みと読まない
       recorded = true;
     };
-    const env = workerEnv(this.options.executable, this.options.codexHome, taskTemp, agent.name, home!);
+    const env = workerEnv(this.options.executable, { codexHome: this.options.codexHome, home }, taskTemp, agent.name);
     // ADR 0259 決定2・3・6: spawn の前に Codex 自身の列挙で skill を閉じ、閉じた設定の下で観測する。ここから先は
     // scheduler の catch の外なので、失敗は自分で spawn_failed に落とす(Claude adapter の skill 列挙と同じ形)。
-    // 列挙・観測の間に session が終わったら(停止・解放・再 pickup)、task temp だけ片付けて何も書かずに終わる(#1973)
+    // 列挙・観測の間に session が終わったら(停止・解放・再 pickup)、session の dir(task temp と HOME)だけ片付けて何も書かずに終わる(#1973)
     const live = liveSession(this.options.db, task.id);
     // 観測と spawn は同じこの設定(ADR 0259 決定3)。同梱 skill を許した設定だけ `.system` を読める(ADR 0337 決定5)。違うのは Hook の台帳の
     // 置き場だけ —— 置き場は worker_spawned の id で決まり(ADR 0469 決定2)、観測はその前に走る。観測は道具を呼ばないので台帳に書かない
@@ -2024,6 +2020,7 @@ export class CodexWorker implements WorkerAdapter {
         }, "unhideable-task-skills");
         return;
       }
+      const unlockMissing = [...injection.unlockMissing, ...[...(copies?.names ?? [])].filter((name) => !checked.translation.permitted.includes(name))];
       // ADR 0149 決定2: `worker_spawned` → transcript の同期 open → spawn(Claude adapter と同じ順)
       // ADR 0405 決定2: 注入の記録は `worker_spawned` の id を指すので同じ transaction で書き、id は transaction の戻り値から取る
       const spawned = this.options.db.transaction(() => {
@@ -2052,8 +2049,9 @@ export class CodexWorker implements WorkerAdapter {
               permitted: checked.translation.permitted,
               paths: checked.translation.paths,
             },
-            // ADR 0497 決定2・4: 写しを届けなかった名前(Codex の置き場に無い)と、写しで落とした集合の外の鍵
-            ...(injection.unlockMissing.length > 0 && { unlock_missing: injection.unlockMissing }),
+            // ADR 0497 決定2・4: 写しを届けなかった名前 —— Codex の置き場に無いものと、置いた写しを Codex が開いて列挙しなかったもの
+            // (ADR 0501 決定2: 届け損ねで封じ込めの崩れではないので走らせる)—— と、写しで落とした集合の外の鍵
+            ...(unlockMissing.length > 0 && { unlock_missing: unlockMissing }),
             ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
             ...(github.hidden && { github_verbs_hidden: github.hidden }),
           },

@@ -96,6 +96,12 @@ what could undo that, and put each answer in the PR:
   decides (`core/src/tools/handlers/mcp.rs`). Check that the per-tool value still wins over
   metadata at its worst value.
 
+**Skill roots that come from `HOME`** (ADR 0510 決定2). The board hands every Codex launch its own `HOME` and puts unlock
+copies under `$HOME/.agents/skills`, so a second root derived from `HOME` would be read by no check. In rust-v0.174.0,
+`ext/skills/src/host_roots.rs:91-126` builds the skill roots and reads `dirs::home_dir()` for `.agents/skills` only, and
+`config/src/loader/mod.rs:564-574` keeps that root under `--ignore-user-config`. Read both at the new tag, and put any other
+root derived from `HOME` (or from a variable that `dirs` reads) in the PR.
+
 **Files read from the project layer** (ADR 0448 決定2・6). Compare the current and candidate tags
 for changes to the file types, names, directory scopes, and fallback names the project layer
 reads as instructions. Compare that list with Tidepool's instruction-file set in

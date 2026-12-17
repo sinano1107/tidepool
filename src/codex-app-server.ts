@@ -201,14 +201,17 @@ export function codexLoginAbsence(codexHome: string): string | undefined {
   return existsSync(path) ? undefined : `no Codex login: ${path} is absent`;
 }
 
+/** Codex の起動の2つの home —— 盤面の `CODEX_HOME` と、その起動の `HOME`(ADR 0510 決定2)。取り違えが型で通らないよう名前で渡す。 */
+export type CodexHomes = { codexHome: string; home: string };
+
 /** Codex の Board call の env(ADR 0358 決定2): worker と同じ土台に盤面の CODEX_HOME とその起動の `HOME`(ADR 0510 決定2)だけを載せる ——
  *  API key は列挙に無いので届かない(ADR 0098)。task を持たないので temp は渡さない(OS 既定の TMPDIR)。 */
-export function probeEnv(codexHome: string, home: string): NodeJS.ProcessEnv {
+export function probeEnv({ codexHome, home }: CodexHomes): NodeJS.ProcessEnv {
   return { ...workerBaseEnv(), HOME: home, CODEX_HOME: codexHome };
 }
 
 /** ADR 0510 決定2: task を持たない Codex の起動に渡す空の `HOME` を作って `use` に渡し、どの出口でも消す。盤面の `HOME` は渡さない。 */
-export async function withEmptyHome<T>(use: (home: string) => Promise<T>): Promise<T> {
+async function withEmptyHome<T>(use: (home: string) => Promise<T>): Promise<T> {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "tidepool-codex-home-"));
   try {
     return await use(home);
@@ -293,7 +296,7 @@ export async function checkCodexCliVersion(readVersion: () => Promise<string>): 
 /** 版と生成 schema の互換性検査(ADR 0098 決定4)。`pinnedVersion` は版の照合の差し替え口で、渡すのは版上げの
  *  適合試験だけ —— 試す版を渡して版の照合を外し、schema の照合は残す(#1385)。一致した版が観測した版である。 */
 export function compatibilityCheck(options: CompatibilityOptions): Promise<CompatibilityResult> {
-  return withEmptyHome((home) => checkCompatibility(options, probeEnv(options.codexHome, home)));
+  return withEmptyHome((home) => checkCompatibility(options, probeEnv({ codexHome: options.codexHome, home })));
 }
 
 type CompatibilityOptions = { executable: string; codexHome: string; command: CodexCliCommand; pinnedVersion?: string };
@@ -469,7 +472,7 @@ export function createCodexAppServerProbe(options: {
     let observed: CodexCliCommandResult;
     try {
       observed = await withEmptyHome((home) =>
-        command(options.executable, ["app-server"], { env: probeEnv(options.codexHome, home), input, until: respondedTo([1, 2, 3, 4]) }));
+        command(options.executable, ["app-server"], { env: probeEnv({ codexHome: options.codexHome, home }), input, until: respondedTo([1, 2, 3, 4]) }));
     } catch (error) {
       return {
         status: "unobservable",

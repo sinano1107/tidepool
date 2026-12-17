@@ -16,6 +16,15 @@ import type { TeardownAction } from "./teardown.js";
 /** session の一時領域の名前の頭(ADR 0257 決定2)。adapter の mkdtemp と起動時の復旧の削除が共有する(ADR 0315 決定5)。 */
 export const taskTempPrefix = (harness: "claude" | "codex", taskId: string) => `tidepool-${harness}-${taskId}-`;
 
+/** session の dir の削除(ADR 0257 決定2): 失敗は log だけで、残りの後始末を止めない(issue #705)。Claude と Codex の adapter が共有する。 */
+export function removeSessionDir(dir: string): void {
+  try {
+    removeTree(dir);
+  } catch (error) {
+    console.error(`[worker] could not remove ${dir}:`, error);
+  }
+}
+
 /** session を閉じる1本(ADR 0315 決定1): exit の記録 → 一時領域の削除 → 投影、この順で。exit は投影より先 ——
  *  投影は `worker_exited_event_id` を写し、同じ版では作り直せない。手に分けて返す: adapter は束に乗せて runner に撃たせ、投げた手から
  *  撃ち直す(ADR 0342 決定6)—— 1手に畳むと受理が `worker_exited` を2行書く。起動時の復旧はその場で順に撃つ。
