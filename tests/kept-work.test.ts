@@ -672,7 +672,7 @@ it.each([
 
   const diagnostic = latestEventOfTask(s.db, s.task.id, "task_checkout_released")?.payload.hidden_gitignores;
   if (stoppedAt === "task_checkout_beyond_branch_kept") {
-    expect(diagnostic).toEqual({ reason: "the release record does not identify the checkout paths of all kept linked worktrees" });
+    expect(diagnostic).toEqual({ reason: "the release record does not identify which worktree some kept refs hold" });
   } else {
     expect(diagnostic).toEqual({ paths: [".venv/.gitignore", "cache/.gitignore"] });
   }
