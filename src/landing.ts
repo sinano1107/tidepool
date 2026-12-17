@@ -12,7 +12,7 @@ import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventOrigin, type EventRowOf, latestEventOfTask, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type TaskScopedPayload } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
-import { type ConflictedPath, diffTreeEntries, git, isAncestor, overlapsAnyOf, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
+import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { composeGitHubBody, GITHUB_BODY_MAX, GITHUB_PR_TITLE_MAX, wrapReferencesInBackticks } from "./github-body.js";
@@ -901,6 +901,7 @@ function landingRootOf(
   id: string,
   readBase = declaredProtectedBranchRef,
   compareBeforeLineage?: (workspace: WorkspaceConfig) => void,
+  recordMissingTipAt?: Date,
 ): LandingRoot | undefined {
   // ADR 0407 決定1: 候補は回の始めに読んだ一覧なので、回の途中で着地が終わった根(失われた ref の give-up を含む)を撃つ直前に読み直す
   if (landingEnded(db, id) || rootPrOutcome(db, id)?.state === "CLOSED" || openPrRootAbove(db, id)) return undefined;
@@ -913,7 +914,7 @@ function landingRootOf(
   try {
     // ADR 0370 決定1: 収束だけが、lineage が ref を読む直前に比べる —— 表示と扉の読みは比べない
     const resolved = workspace;
-    const lineage = resolveTaskBranchLineage(db, resolved, task, readBase(resolved), { beforeRefRead: compareBeforeLineage && (() => compareBeforeLineage(resolved)) });
+    const lineage = resolveTaskBranchLineage(db, resolved, task, readBase(resolved), { beforeRefRead: compareBeforeLineage && (() => compareBeforeLineage(resolved)), recordMissingTipAt });
     // ADR 0380 決定3: 帰り先なしは「自分が根」と別の答え —— 着地の根に数えない。解き手は候補に入らない(`landingUnendedSql`、ADR 0500 決定8)
     if (lineage.branch || lineage.noReturn) return undefined;
     return { task, outlivedForkSource: lineage.outlivedForkSource, ...(lineage.landedTip !== undefined && { landedTip: lineage.landedTip }) };
@@ -1925,6 +1926,11 @@ export function createLanding(deps: LandingDeps): Landing {
     // token の await の後、fetch が交渉用の ref を読む前(ADR 0370 決定1)
     stopRootIfRefsMoved(workspace);
     fetch?.();
+    // ADR 0508 決定1・3: 刻む前に盤面の ref の口で tip を持つ —— sha の fetch は `refs/` に書かず、どの ref も持たない head は gc で消えうる
+    const kept = keepAroundRef(head);
+    if (resolvedCommit(workspace, kept) !== head) {
+      boardRefWriter(deps.db, workspace, { reason: "landed_tip_keep", taskId: task.id, at: deps.clock.now() })(kept, head, () => git(workspace.path, "update-ref", kept, head));
+    }
     return finishLanding(task, workspace, prNumber, "merge", head, ctx);
   };
   // ADR 0236: 処理中の印。決着を書く経路はすべてこのプロセスの中にあるので、DB には持たない
@@ -2720,7 +2726,7 @@ export function createLanding(deps: LandingDeps): Landing {
           ...(outcome.reraised && { reraised: true as const }),
         });
       try {
-        const root = landingRootOf(deps.db, resolve, id, (workspace) => protectedBranchRef(checked(workspace)), stopRootIfRefsMoved);
+        const root = landingRootOf(deps.db, resolve, id, (workspace) => protectedBranchRef(checked(workspace)), stopRootIfRefsMoved, deps.clock.now());
         // ADR 0407 決定2 追記(#3732): 根ごとの着地の入口から出口まで、根の workspace を着地中と持つ —— 印の無い await の間の give-up を拒む
         const landingWorkspace = root && quietlyResolved(root.task)?.name;
         if (landingWorkspace) landingIn.set(landingWorkspace, id);

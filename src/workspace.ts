@@ -3893,11 +3893,14 @@ export function resolveTaskBranchLineage(
   {
     beforeRefRead,
     beforeFixing,
+    recordMissingTipAt,
   }: {
     /** 最初の ref の読みの直前に1度だけ呼ぶ(着地の比較、ADR 0370 決定1)。ref を読まない lineage では呼ばない。 */
     beforeRefRead?: () => void;
     /** 同じ瞬間の固定がまだ書かれていない読み(ADR 0414 決定2)—— 固定の導出が最後に当てる既定。 */
     beforeFixing?: { defaultWorkspaceName: string | undefined };
+    /** ADR 0508 決定4: 引けない着地した tip を `landed_tip_missing` に刻む時刻 —— 行動する読み(収束)だけが渡し、表示と固定の前の読みは書かない。 */
+    recordMissingTipAt?: Date;
   } = {},
 ): { branch: string | undefined; outlivedForkSource: boolean; noReturn?: true; landedTip?: string; landedBy?: string } {
   const readingRefs = () => {
@@ -3943,6 +3946,7 @@ export function resolveTaskBranchLineage(
     if (tip !== undefined) {
       landedTip = resolvedCommit(workspace, tip);
       landedBy = landedTip === undefined ? undefined : ancestor.id;
+      if (landedTip === undefined && recordMissingTipAt) recordLandedTipMissing(db, ancestor.id, tip, recordMissingTipAt);
       // ADR 0500 決定3: 保護ブランチの履歴に無い着地(squash・rebase)の下で根になる子孫は、自分のブランチから保護ブランチへ追いつく
       if (landedTip !== undefined && !isAncestor(workspace, landedTip, readProtectedRef())) outlivedForkSource = true;
       continue;
@@ -3957,6 +3961,14 @@ export function resolveTaskBranchLineage(
     else if (!effect.historyConverged) outlivedForkSource = true;
   }
   return { branch: candidate, outlivedForkSource, ...(landedTip !== undefined && { landedTip, landedBy }) };
+}
+
+/** ADR 0508 決定4: 着地を終えた祖先 `taskId` の着地した tip `tip` が名前の場所で引けないことを、盤面の名義で (祖先, tip) ごとに1度だけ刻む。 */
+function recordLandedTipMissing(db: Db, taskId: string, tip: string, at: Date): void {
+  const recorded = db
+    .prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'landed_tip_missing' AND json_extract(payload, '$.landed_tip') = ?")
+    .get(taskId, tip);
+  if (!recorded) appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "landed_tip_missing", landed_tip: tip } });
 }
 
 /** ADR 0372 決定4 / ADR 0380 決定3: 系譜に数える祖先から、残る失われた祖先は git を当てずに外す。固定の前の読み(ADR 0414 決定2)では、
