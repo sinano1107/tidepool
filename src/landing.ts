@@ -242,7 +242,7 @@ export function prRootIdsWithUnpushedContentInWorkspace(db: Db, resolve: Workspa
     if (!declined && rootPrOutcome(db, id) !== null) return false;
     if (!declined && (declineInForce(db, id, "pr_promotion_retry") || declineInForce(db, id, "pr_merge")?.payload.outside != null)) return false;
     try {
-      return taskBranchExists(workspace, id) && contentLeftBehindLocally(db, workspace, id, lastPushedHead(db, id)).length > 0;
+      return taskBranchExists(workspace, id) && contentLeftBehindLocally(db, workspace, id, lastPushedHead(db, id), "board").length > 0;
     } catch {
       return false;
     }
@@ -402,20 +402,25 @@ export function assertLandingRefs(
   }
 }
 
+/** ADR 0507 決定1・2: 積み残しを比べる candidate を書いたのは誰か —— `board` は盤面が書く値(ローカルのタスクブランチ・盤面が最後に push した値)で
+ *  履歴で読み、`outside` は盤面の外で書かれうる値(PR の head)で内容で読む。 */
+export type CandidateWriter = "board" | "outside";
+
 /** ADR 0231 決定2 / ADR 0239 / ADR 0242: 積み残し —— 盤面が持つ着地の内容が、まだ PR の head に載っていない。着地する
- *  タスク自身と、cancelled の祖先を挟まない done の work の子孫それぞれのブランチを、呼び手が渡す head(candidate)と
- *  ADR 0105 の内容の述語で比べ、1つでも candidate を変えれば積み残しとする。merge の門は GitHub が報告した head を
- *  必要なら fetch し、収束は盤面が最後に push した head を渡す。head を candidate に置くので、盤面の外の push で先へ
- *  進んでいても積み残しと読まない。ブランチが無ければ運ぶ内容も無い。比べられなければ積み残しとする(fail-closed)。
- *  門(`landingBlock`)とは別の述語である(ADR 0231 決定3)。 */
+ *  タスク自身と、cancelled の祖先を挟まない done の work の子孫それぞれのブランチを、呼び手が渡す head(candidate)と比べ、
+ *  1つでも届いていなければ積み残しとする。読み方は candidate を書いた者で決まる(ADR 0507 決定1・2、`CandidateWriter`)——
+ *  収束は盤面が最後に push した head を渡して履歴で読み、merge の門は GitHub が報告した head を必要なら fetch して内容で読む。
+ *  head を candidate に置くので、盤面の外の push で先へ進んでいても積み残しと読まない。ブランチが無ければ運ぶ内容も無い。
+ *  比べられなければ積み残しとする(fail-closed)。門(`landingBlock`)とは別の述語である(ADR 0231 決定3)。 */
 function hasContentLeftBehind(
   db: Db,
   workspace: WorkspaceConfig,
   taskId: string,
   candidate: string | undefined,
+  writer: CandidateWriter,
 ): boolean {
   try {
-    return contentLeftBehindLocally(db, workspace, taskId, candidate).length > 0;
+    return contentLeftBehindLocally(db, workspace, taskId, candidate, writer).length > 0;
   } catch {
     return true;
   }
@@ -428,14 +433,17 @@ export function contentLeftBehindLocally(
   workspace: WorkspaceConfig,
   taskId: string,
   candidate: string | undefined,
+  writer: CandidateWriter,
 ): string[] {
-  return targetsLeftBehind(workspace, taskId, leftBehindTargets(db, workspace, taskId), candidate);
+  return targetsLeftBehind(workspace, taskId, leftBehindTargets(db, workspace, taskId), candidate, writer);
 }
 
-function targetsLeftBehind(workspace: WorkspaceConfig, taskId: string, targets: string[], candidate: string | undefined): string[] {
+function targetsLeftBehind(workspace: WorkspaceConfig, taskId: string, targets: string[], candidate: string | undefined, writer: CandidateWriter): string[] {
   if (targets.length === 0) return [];
   if (candidate === undefined) throw new Error(`the board has no record of pushing ${taskBranch(taskId)}`);
-  return targets.filter((id) => branchMergeEffect(workspace, candidate, taskBranch(id)).changesCandidate);
+  return targets.filter((id) =>
+    writer === "board" ? !isAncestor(workspace, `refs/heads/${taskBranch(id)}`, candidate) : branchMergeEffect(workspace, candidate, taskBranch(id)).changesCandidate,
+  );
 }
 
 function leftBehindTargets(db: Db, workspace: WorkspaceConfig, taskId: string): string[] {
@@ -482,8 +490,8 @@ function outsidePushOf(
   lastPushed: string | undefined,
 ): OutsidePush | undefined {
   if (lastPushed === undefined || resolvedCommit(workspace, lastPushed) === undefined || isAncestor(workspace, lastPushed, head)) return undefined;
-  const unpushed = targetsLeftBehind(workspace, taskId, targets, lastPushed);
-  const droppedDescendants = targetsLeftBehind(workspace, taskId, targets, head).filter((id) => id !== taskId && !unpushed.includes(id));
+  const unpushed = targetsLeftBehind(workspace, taskId, targets, lastPushed, "board");
+  const droppedDescendants = targetsLeftBehind(workspace, taskId, targets, head, "outside").filter((id) => id !== taskId && !unpushed.includes(id));
   // 子孫の名指せない落ちた内容は根のもの —— head が最後に push した値の内容を欠くときだけそう言う
   const dropped = droppedDescendants.length > 0 ? droppedDescendants : branchMergeEffect(workspace, head, lastPushed).changesCandidate ? [taskId] : [];
   const unpushedDescendants = unpushed.filter((id) => id !== taskId);
@@ -627,7 +635,7 @@ export async function checkPrMergeContent(
     }
     targets = leftBehindTargets(db, workspace, taskId);
   }
-  const left = targetsLeftBehind(workspace, taskId, targets, pr.head);
+  const left = targetsLeftBehind(workspace, taskId, targets, pr.head, "outside");
   return { left, head: prHeadOrigin(workspace, taskId, pr.head, pr.lastPushed, targets) };
 }
 
@@ -1260,8 +1268,9 @@ function reaskedLocalMergePurpose(db: Db, workspace: WorkspaceConfig, task: Task
   let arrived: string[] = [];
   try {
     if (head !== null) {
-      const notYet = new Set(contentLeftBehindLocally(db, workspace, task.id, taskBranch(task.id)));
-      arrived = contentLeftBehindLocally(db, workspace, task.id, head).filter((id) => id !== task.id && !notYet.has(id));
+      const notYet = new Set(contentLeftBehindLocally(db, workspace, task.id, taskBranch(task.id), "board"));
+      // hold の head は hold の時のローカルのタスクブランチ(盤面が書く値、ADR 0507 決定1)
+      arrived = contentLeftBehindLocally(db, workspace, task.id, head, "board").filter((id) => id !== task.id && !notYet.has(id));
     }
   } catch {}
   const root = taskBranch(task.id);
@@ -2160,7 +2169,7 @@ export function createLanding(deps: LandingDeps): Landing {
       // ADR 0241 決定7: push しても積み残しが消えなければ、着地したとは言わない —— quarantine が抱えていなければ失敗 question を1回立てる
       const afterPush = (landed: LandingVerdict, pushed: string): LandingVerdict => {
         stopRootIfRefsMoved(workspace);
-        const left = contentLeftBehindLocally(deps.db, workspace, task.id, pushed);
+        const left = contentLeftBehindLocally(deps.db, workspace, task.id, pushed, "board");
         if (left.length === 0) {
           // ADR 0405 決定3 (a) / ADR 0401 決定3: push の記録とは包まない —— 包むと後の throw で外への書き込みの記録が巻き戻り、
           // 盤面自身の push を記録に無い head と読む
@@ -2251,7 +2260,7 @@ export function createLanding(deps: LandingDeps): Landing {
         (ctx.intake?.entry === "promotion_retry" && catchUpWorkbenchExists(workspace, task.id, workbenchBase));
       // 追いつきのためだけに進んだ回(積み残しも回答も無い)は、追いつきだけを撃つ
       let catchUpOnly = false;
-      if (task.pr_number !== null && ctx.intake?.entry !== "landing_merge" && !hasContentLeftBehind(deps.db, workspace, task.id, lastPushedHead(deps.db, task.id))) {
+      if (task.pr_number !== null && ctx.intake?.entry !== "landing_merge" && !hasContentLeftBehind(deps.db, workspace, task.id, lastPushedHead(deps.db, task.id), "board")) {
         if (!catchUpDue) {
           retireFailures(task.id, ctx);
           return { kind: "up_to_date", prNumber: task.pr_number };
@@ -3100,7 +3109,7 @@ export function createLanding(deps: LandingDeps): Landing {
             const gate = () => {
               // ADR 0330 決定1・4: token と版を待つ間の変化は、gh の起動と同じ同期区間のこの1箇所で読む
               assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
-              if (stop(askSurface) || hasContentLeftBehind(deps.db, workspace, task_id, head)) return stoppedBeforeMerge;
+              if (stop(askSurface) || hasContentLeftBehind(deps.db, workspace, task_id, head, "outside")) return stoppedBeforeMerge;
               let warning: MergeReferenceWarning | undefined;
               try {
                 ({ warning } = checkMergeReferences(workspace, pr, inspected));

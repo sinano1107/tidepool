@@ -253,7 +253,7 @@ it("死んだ祖先を数える task は、間に無事な祖先を挟んでも�
     expect(taskBranchLostInForce(b.db, task.id)).toBeUndefined();
   }
   expect(taskIdsAwaitingLandingInWorkspace(b.db, () => b.ws, b.ws.name)).toEqual([root.id]);
-  expect(contentLeftBehindLocally(b.db, b.ws, root.id, `task/${root.id}`)).toEqual([]);
+  expect(contentLeftBehindLocally(b.db, b.ws, root.id, `task/${root.id}`, "board")).toEqual([]);
 });
 
 it("透明か死んだかは失われた時点の記録で決まる —— 失われた後に生きている根が着地しても、死んだ task は死んだまま(ADR 0380 決定1 Status 追記、ADR 0375 決定6、#3297)", async () => {

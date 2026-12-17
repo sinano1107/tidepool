@@ -414,7 +414,7 @@ describe("deleteWorkspace: 盤面がその名前でまだ運ぶものを持つ�
     };
     await r.landing.converge();
     await answerPromotion(r.db, r.clock, r.landing, r.workspace, promotionFailures(r.db, r.root.id)[0]!, "abandon promotion");
-    expect(contentLeftBehindLocally(r.db, r.workspace, r.root.id, lastPushedHead(r.db, r.root.id))).not.toEqual([]);
+    expect(contentLeftBehindLocally(r.db, r.workspace, r.root.id, lastPushedHead(r.db, r.root.id), "board")).not.toEqual([]);
 
     await expect(r.door()).resolves.toBe(r.workspace.path);
   });

@@ -2044,12 +2044,12 @@ export async function submitAnswer(
             "cannot land the task branch",
           );
           assertLandingRefs(deps.db, mergeWorkspace, deps.resolveWorkspace, deps.boardState, now());
-          // ADR 0289 決定2: 積み残しは PR の回答と同じ述語で、比べる相手はローカルのタスクブランチ。同期で読み、
-          // merge の実行まで await を挟まない(ADR 0288 決定2)。比べられなければ積み残し
+          // ADR 0289 決定2: 積み残しは PR の回答と同じ問いで、比べる相手はローカルのタスクブランチ —— 盤面が書く値なので履歴で読む(ADR 0507 決定1)。
+          // 同期で読み、merge の実行まで await を挟まない(ADR 0288 決定2)。比べられなければ積み残し
           const branch = taskBranch(kind.task_id);
           let left: string[];
           try {
-            left = contentLeftBehindLocally(deps.db, mergeWorkspace, kind.task_id, branch);
+            left = contentLeftBehindLocally(deps.db, mergeWorkspace, kind.task_id, branch, "board");
           } catch (err) {
             throw new DomainError(
               `cannot merge: could not compare the task branch ${branch} with the task's content — ` +
@@ -2264,7 +2264,7 @@ export async function submitAnswer(
             assertLandingRefs(deps.db, mergeWorkspace, deps.resolveWorkspace, deps.boardState, now());
             let leftNow: string[];
             try {
-              leftNow = contentLeftBehindLocally(deps.db, mergeWorkspace, kind.task_id, pr.head);
+              leftNow = contentLeftBehindLocally(deps.db, mergeWorkspace, kind.task_id, pr.head, "outside");
             } catch (err) {
               throw refuse(couldNotCompare(pr.head, err));
             }
