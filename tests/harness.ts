@@ -876,9 +876,9 @@ export async function submoduleSource(name: string): Promise<string> {
   return source.path;
 }
 
-/** `checkout` に `source` を submodule `mod` として足す(stage まで、commit はしない)。 */
-export const addSubmodule = (checkout: string, source: string) =>
-  git(checkout, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", source, "mod");
+/** `checkout` に `source` を submodule `path`(既定 `mod`)として足す(stage まで、commit はしない)。 */
+export const addSubmodule = (checkout: string, source: string, path = "mod") =>
+  git(checkout, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", source, path);
 
 /** 取り込みが包む commit を作る瞬間(`git commit-tree`)に、人間の clone からの push を模して `workbench` の今の branch に空の commit
  *  `pushed` を足しながら `run` を走らせる —— 作業台を残す取り込みの CAS(spec #3273 text C6)の観測。 */

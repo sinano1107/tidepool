@@ -36,8 +36,8 @@ function keepNested<T>(checkout: string, paths: string[], stage: (typeof stages)
   const deadline = Date.now() + 60_000;
   if (stage === "head") return boardWriteNestedTrees(checkout, [{ path: "", head: tip }], paths, checkout, deadline, read);
   const recordedEntries = git(checkout, "ls-tree", "-r", "-z", tip).split("\0").filter(Boolean);
-  return boardWriteNestedTrees(checkout, [{ path: "", head: undefined }], paths, checkout, deadline, read, {
-    recordedEntries,
+  return boardWriteNestedTrees(checkout, [{ path: "", head: tip }], paths, checkout, deadline, read, {
+    recorded: { parent: tip, entries: recordedEntries },
     isLinkedWorktree: () => false,
     reportedExclusions: excluded,
     boardOnlyPaths: [],
@@ -167,6 +167,7 @@ it("keeps the top level of the second stage reading an unreadable rule as no rul
   onTestFinished(() => chmodSync(rules, 0o600));
   const recordedEntries = git(path, "ls-tree", "-r", "-z", "HEAD").split("\0").filter(Boolean);
 
-  const files = boardWriteWorktree(path, path, Date.now() + 60_000, recordedEntries, (tree, gitDir) => treeFiles(gitDir, tree), { boardOnlyPaths: [], isLinkedWorktree: () => false });
+  const recorded = { parent: git(path, "rev-parse", "HEAD"), entries: recordedEntries };
+  const files = boardWriteWorktree(path, path, Date.now() + 60_000, recorded, (tree, gitDir) => treeFiles(gitDir, tree), { boardOnlyPaths: [], isLinkedWorktree: () => false });
   expect(files).toContain("sub/x.log");
 });
