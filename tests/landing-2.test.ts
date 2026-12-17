@@ -1192,6 +1192,46 @@ it("同じ内容のまま書き換えられた記録済みの PR の head に未
   expect(mergeQuestions(c.db).map(({ purpose }) => purpose)).toEqual([textA4c(`${c.target} (not pushed by the board yet)`)]);
 });
 
+// ADR 0507 決定1・2: 盤面がまだ push していないかは履歴で、外の head が欠くかは内容で読む —— 同じ変更が別の道で先に根へ入り、最後に push した値と同じ
+// 内容の子は、履歴の上でまだ push されていなくても、書き換えた head がその内容を欠くとは言わない
+it("最後に push した値と同じ内容の子が履歴の上でだけ未 push のとき、書き換えられた PR の head がその子の内容を欠くとは言わない", async () => {
+  const { workspace } = await makeLandingWorkspace("outside-rewrite-history-only-unpushed");
+  const { db, clock } = await openBoard();
+  const github = new FakeGitHubClient();
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("auto_if_ci_green") });
+  const work = landingWork(db, clock);
+  const target = `task/${work.id}`;
+  checkoutTaskBranch(db, workspace, work.id, "main");
+  commitWork(workspace.path, "feature.txt", "ready\n");
+  // 子は根の今の tip から分かれ、同じ変更がその後に別の道で根に入り、盤面がそれを push した
+  const repair = registerTask(db, { type: "work", title: "repair", purpose: "why", completion_criteria: "done", parent_id: work.id }, clock.now(), ...HUMAN_WEBUI);
+  checkoutTaskBranch(db, workspace, repair.id, target);
+  commitWork(workspace.path, "repair.txt", "fixed\n");
+  git(workspace.path, "checkout", target);
+  commitWork(workspace.path, "other.txt", "first\n");
+  commitWork(workspace.path, "repair.txt", "fixed\n");
+  git(workspace.path, "push", "head-repo", target);
+  const pushed = git(workspace.path, "rev-parse", target);
+  git(workspace.path, "update-ref", headRepoRecord(workspace, target), pushed);
+  git(workspace.path, "checkout", "main");
+  finish(db, clock, repair);
+  finish(db, clock, work);
+  github.scriptPullRequestOnBranch(target);
+  recordPushedHeadRepo(db, work.id, workspace);
+  recordPrOpened(db, getTask(db, work.id)!, 1, pushed, clock.now(), { merge: "auto_if_ci_green" }, undefined);
+  const outside = await outsideClone(workspace);
+  git(outside.clone, "checkout", "-q", target);
+  git(outside.clone, "commit", "--quiet", "--amend", "-m", "Reworded outside the board");
+  outside.push(target);
+
+  expect(await convergeOn(landing, work.id)).toEqual({ kind: "landed", form: "merge_question", prNumber: 1 });
+
+  expect(mergeQuestions(db).map(({ purpose }) => purpose)).toEqual([
+    `"ship": PR #1's head was moved outside the board and no longer contains ${pushed}, which the board pushed. Merge, or hold? ` +
+      "The first `merge` is refused once and opens a workbench where you decide whether that content comes back.",
+  ]);
+});
+
 // ADR 0371 決定11 / ADR 0382 の上書き(取り込み → 追いつき → push): `merge` の中の追いつきの conflict は、答え直す回答として `merge` を言う
 it("書き換えられた記録済みの PR への2回目の「merge」の追いつきが conflict すれば、text A2 の拒否は retry でなく「merge」を答え直させる", async () => {
   const c = await catchUpConflictRoot("outside-rewrite-catch-up-conflict");

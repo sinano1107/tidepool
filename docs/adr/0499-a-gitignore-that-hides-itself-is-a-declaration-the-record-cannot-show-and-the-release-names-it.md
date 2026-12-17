@@ -1,5 +1,7 @@
 # 自分を隠す `.gitignore` は記録に残らない宣言であり、解放の記録がそれを名指す
 
+**Status 追記: 入れ子の repo の中を名指すとき(決定6)、検査は取り置きの書き手と1つの関数を、書き手が判じた同じ worktree と base で呼ぶ —— 門の無い解放では `task/<id>` の tip でなく、書き手が種にした tree([ADR 0511](0511-a-judgment-comparing-the-checkout-with-the-record-is-one-function-called-by-writer-and-reader-with-the-same-worktrees-and-bases.md)、2026-12-17、issue #4823)。**
+
 2026-12-14 の triage と grilling(issue #4643、#4574 の派生)で決定。ADR 0352 決定1 と ADR 0356 決定3 は、worker が書いた `.gitignore` を
 worker 自身の「成果物でない」宣言とし、宣言されたものは記録に入らずに消えるとした。宣言が見えている限り、この線は保たれている —— 未 commit の
 `.gitignore` の追加や変更は、完了の門が未 commit の変更として拒むか、門の無い解放の WIP に入る。壊れるのは、新しい `.gitignore` が自分自身を

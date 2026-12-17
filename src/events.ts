@@ -338,6 +338,8 @@ export type EventPayload =
   // GitHub が merge した head(ADR 0502 決定3: `external` も同じ)、`content` なら内容が届いたと収束が確かめたときの根の tip。
   // 内容で終わっても決裁(キューの行・merge question)は引退しない。
   | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content"; landed_tip: string }
+  // ADR 0508 決定4: 着地を終えた記録の着地した tip が名前の場所で引けず、子孫の系譜を内容比較で読んだ —— (この task, tip) ごとに1度だけ
+  | { kind: "landed_tip_missing"; landed_tip: string }
   // ADR 0482 決定5: 根の保護ブランチとの conflict を解き手でなく作業台が受けた(昇格の追いつきか local 着地)—— 作業台を開いた根の印は、これと
   // 開いている着地の question から導く
   | { kind: "conflict_fell_to_workbench"; question_id?: string }
@@ -1106,6 +1108,7 @@ export type RefWriteReason =
   | "interview_room_copy"
   | "head_repo_push"
   | "head_repo_send"
+  | "landed_tip_keep"
   | "publish"
   | "unknown";
 

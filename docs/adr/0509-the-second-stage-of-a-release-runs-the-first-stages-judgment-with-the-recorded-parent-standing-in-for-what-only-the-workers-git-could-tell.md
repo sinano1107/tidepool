@@ -1,5 +1,7 @@
 # 解放の2段目は1段目と同じ判定を撃ち、worker の git からしか得られない材料は記録の親で代用する
 
+**Status 追記: 決定1 の「同じ判定」は、checkout を記録と比べる判定の一般則の1例になる —— 書き手と読み手は1つの関数を、書き手が判じた同じ worktree と base で呼ぶ。gitlink の位置の普通の dir も、2段目は1段目と同じく外す([ADR 0511](0511-a-judgment-comparing-the-checkout-with-the-record-is-one-function-called-by-writer-and-reader-with-the-same-worktrees-and-bases.md) 決定1、2026-12-17、issue #4823 / #4817)。**
+
 2026-12-16 の triage と grilling(issue #4810。#4790・#4726 を畳んだ)で決めた。門の無い解放の2段目(ADR 0485 決定1)は、worker の `.git`
 が読めないときに、worktree の regular file を盤面所有の repo で取り置く。1段目は、何を取るかを worker の git から得た材料で判じる。ignore を
 当てない tracked な file、linked worktree の位置、盤面が隠した settings、節を落とした file、sandbox の stub が tracked かどうかである。2段目は

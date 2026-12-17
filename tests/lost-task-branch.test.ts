@@ -253,7 +253,7 @@ it("死んだ祖先を数える task は、間に無事な祖先を挟んでも�
     expect(taskBranchLostInForce(b.db, task.id)).toBeUndefined();
   }
   expect(taskIdsAwaitingLandingInWorkspace(b.db, () => b.ws, b.ws.name)).toEqual([root.id]);
-  expect(contentLeftBehindLocally(b.db, b.ws, root.id, `task/${root.id}`)).toEqual([]);
+  expect(contentLeftBehindLocally(b.db, b.ws, root.id, `task/${root.id}`, "board")).toEqual([]);
 });
 
 it("透明か死んだかは失われた時点の記録で決まる —— 失われた後に生きている根が着地しても、死んだ task は死んだまま(ADR 0380 決定1 Status 追記、ADR 0375 決定6、#3297)", async () => {
@@ -383,7 +383,9 @@ const NOT_REACHED: TaskScopedPayload[] = [
 ];
 
 it.each(REACHED)("数える祖先が完了の後に `$kind` を持てば、編集のあった失われた task は透明 —— 子は保護ブランチへ帰り、レビューは残る(ADR 0380 決定1、pin H12)", async (record) => {
-  expect(await lostUnderRootRecord(`landed-${record.kind}`, record, true)).toEqual({ lineage: { branch: undefined, outlivedForkSource: false }, review: "todo" });
+  // ADR 0508 決定4: 記録の sha は名前の場所に無いので、読みはそれを引けなかった着地した tip として返す
+  const missingTips = [{ taskId: expect.any(String), tip: "0".repeat(40) }];
+  expect(await lostUnderRootRecord(`landed-${record.kind}`, record, true)).toEqual({ lineage: { branch: undefined, outlivedForkSource: false, missingTips }, review: "todo" });
 });
 
 it.each(NOT_REACHED)("`$kind` は保護ブランチに届いた記録に数えない —— 編集のあった失われた task は死んで、子は帰り先なし、レビューは倒れる(spec #3273 group H / ADR 0434 決定1)", async (record) => {

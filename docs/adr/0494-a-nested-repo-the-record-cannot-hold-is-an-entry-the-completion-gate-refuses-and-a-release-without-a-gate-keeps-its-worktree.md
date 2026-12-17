@@ -2,6 +2,8 @@
 
 **Status 追記: 決定3 の入れ子の worktree の項目は symlink も取る(「regular file」を改める)。2段目では、checkout の `.git/worktrees/<name>` を指す gitfile の dir を linked worktree と判じて入れ子の repo に数えず、その中は linked worktree の規則で取る([ADR 0509](0509-the-second-stage-of-a-release-runs-the-first-stages-judgment-with-the-recorded-parent-standing-in-for-what-only-the-workers-git-could-tell.md)、2026-12-16、issue #4810)。**
 
+**Status 追記: 射程の境界の「base の gitlink」は、worktree ごとに記録がその worktree について持つ tree の gitlink で、記録が持たない worktree は base を持たない。門の検出・取り置き・隠れた `.gitignore` の検査は、gitlink の位置の扱いも含めて1つの関数を、書き手が判じた同じ worktree と base で呼ぶ([ADR 0511](0511-a-judgment-comparing-the-checkout-with-the-record-is-one-function-called-by-writer-and-reader-with-the-same-worktrees-and-bases.md) 決定1・2、2026-12-17、issue #4823)。**
+
 2026-12-12 の triage と grilling(issue #4574。#3815・#3175 を畳んだ)で決めた。
 
 盤面は task の checkout を1つの見え方で読み、その見え方は入れ子の repo を除いていた(ADR 0365 決定3)。そのため、入れ子の repo の中身は commit 済みでも未 commit でも、完了の門を通り、門の無い解放の WIP にも入らず、checkout と一緒に消えた。何が消えたかを名指す記録も残らなかった。実測では、untracked の入れ子の repo を置いたまま `complete_task` を呼ぶと task は `done` になり、どの event も path を名指さなかった。tracked な path を入れ子にした形では、見え方は中を普通の file として読み通し(#3815)、file を入れ子にした形では入れ子の HEAD を読んでいた(#3175)。

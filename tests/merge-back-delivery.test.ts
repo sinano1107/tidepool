@@ -157,6 +157,39 @@ it("解き手が merge を解いて完了すると、運ばれる側の内容が
   expect(nextSlotTask(b.db)?.id).toBe(b.parent.id);
 });
 
+// ADR 0507 決定1(#4762): 書く先の側だけを残した解決は書く先と同じ tree でも、履歴で読んで運ぶ —— 運ばれる側もその解決で届く
+it("解き手が書く先の側だけを残して完了すると、その解決が書く先へ運ばれ、2本目の解き手は立たない", async () => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  const target = `task/${b.parent.id}`;
+  await receivingLanding(b).converge();
+  const [resolver] = resolversOf(b.db, b.parent.id);
+
+  await completeResolver(b.db, b.clock, b.ws, resolver!, (checkout) => writeFileSync(join(checkout, "work.txt"), "from the parent\n"));
+  await receivingLanding(b).converge();
+
+  expect(holds(b, target, resolver!.id)).toBe(true);
+  expect(holds(b, target, child.id)).toBe(true);
+  expect(git(b.ws.path, "show", `${target}:work.txt`)).toBe("from the parent");
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(1);
+  expect(openReceivers(b.db)).toEqual([]);
+});
+
+// ADR 0507 帰結: 盤面が書く値どうしで内容は同じでも履歴が収束していない子は、tree の変わらない merge commit を1つ積んで届く
+it("書く先と同じ内容を持つが履歴の収束していない子は、書く先の tree を変えない merge で届く", async () => {
+  const b = await boardWithParent();
+  // 親の commit と同じ秒に同じ親・tree・文で作れば同じ commit になる —— 別の道で作った同じ変更にする
+  const work = (checkout: string) => git(checkout, "commit", "--quiet", "--amend", "-m", "the same change, made apart");
+  const child = await completedChild(b, { release: tornDown(b), body: "from the parent\n", work });
+  const target = `task/${b.parent.id}`;
+  const [tip, tree] = git(b.ws.path, "rev-parse", target, `${target}^{tree}`).split("\n");
+
+  await receivingLanding(b).converge();
+
+  expect(git(b.ws.path, "rev-parse", `${target}^1`, `${target}^2`, `${target}^{tree}`)).toBe([tip, git(b.ws.path, "rev-parse", `task/${child.id}`), tree].join("\n"));
+  expect(resolversOf(b.db, b.parent.id)).toEqual([]);
+});
+
 // ADR 0492 決定7: 人間担当の書く先(書き始めたかに依らない)には解き手を立てず、作業台と question が受ける
 it("人間担当の書く先で conflict すれば Quarantine を立てず、書く先の持ち主に作業台と question を受け手として立て、次の収束は受け手を重ねない", async () => {
   const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
@@ -724,6 +757,30 @@ it("配達を止めた question に `abandon` と答えると、書く先は内�
   expect(deliveryStops(b.db)).toEqual([]);
 });
 
+// ADR 0507 決定3 / ADR 0492 決定9: 書く先と同じ tree の解き手でも、`abandon` は履歴で読んで `-s ours` の記録を書く —— 配達は立ち直らない
+it("書く先と同じ tree の解き手の配達を止めた question に `abandon` と答えると、書く先は内容を変えずに解き手の tip を持ち、question は立ち直らない", async () => {
+  const b = await boardWithParent();
+  await completedChild(b, { release: tornDown(b) });
+  const target = `task/${b.parent.id}`;
+  await receivingLanding(b).converge();
+  const [resolver] = resolversOf(b.db, b.parent.id);
+  const restore = failRefWrite(b.db, `refs/heads/${target}`);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await completeResolver(b.db, b.clock, b.ws, resolver!, (checkout) => writeFileSync(join(checkout, "work.txt"), "from the parent\n"));
+  await receivingLanding(b).converge();
+  restore();
+  const [question] = deliveryStops(b.db);
+  expect(question).toMatchObject({ question_merge_back_failure_target: target, question_merge_back_failure_carried: `task/${resolver!.id}` });
+  const [tip, tree] = git(b.ws.path, "rev-parse", target, `${target}^{tree}`).split("\n");
+
+  expect((await answerStop(b, question!.id, "abandon")).status).toBe("done");
+
+  expect(git(b.ws.path, "rev-parse", `${target}^{tree}`, `${target}^1`, `${target}^2`)).toBe([tree, tip, git(b.ws.path, "rev-parse", `task/${resolver!.id}`)].join("\n"));
+  await receivingLanding(b).converge();
+  expect(deliveryStops(b.db)).toEqual([]);
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(1);
+});
+
 // ADR 0492 決定5: 人間の扉も一度に1つの手 —— 持ち主の後始末が書く先を専有している間の `abandon` は拒まれ、何も書かない
 it("書く先の持ち主の後始末の途中の `abandon` は拒まれ、書く先は動かず question は開いたまま", async () => {
   const { b, child, question, target } = await deliveryStopped();
@@ -820,7 +877,7 @@ it("解き手の merge back の conflict に立った解き手は、元の運ば
   expect(openReceivers(b.db)).toEqual([]);
   expect(holds(b, `task/${b.parent.id}`, first!.id)).toBe(false);
   // 着地の積み残しの読みも同じ —— 失われた内容を運んでいない根を止めない
-  expect(contentLeftBehindLocally(b.db, b.ws, b.parent.id, git(b.ws.path, "rev-parse", `task/${b.parent.id}`))).toEqual([]);
+  expect(contentLeftBehindLocally(b.db, b.ws, b.parent.id, git(b.ws.path, "rev-parse", `task/${b.parent.id}`), "board")).toEqual([]);
 });
 
 // ADR 0492 決定6・8: 解き手のブランチを運ぶ作業台の question も、その解き手が運ぶ元の C のブランチの喪失で閉じる

@@ -920,6 +920,9 @@ function openTaskCheckout(
       ...(resolverValues && { resolver_values: resolverValues }),
     },
   });
+  // ADR 0508 決定4: 固定の前の読みは書かない(ADR 0414 決定2)—— 固定が通った後に、その読みが引けなかった着地した tip を刻む。固定の
+  // transaction に入れないのは、tip が名前の場所で引けないことが固定の成否に依らず真の事実だから(ADR 0405 の外に置く1つ目の種類)
+  recordLandedTipsMissing(db, copySource.missingTips, now);
 }
 
 /** ADR 0482 決定6: 解き手の pickup が記録する書く先の値 —— 今の値。ただし拾い直しで自分のブランチが今の値を含まなければ、前の pickup が記録した値のまま
@@ -3158,6 +3161,7 @@ export async function startHumanWork(
   task = recheck();
   let refusal: DomainError | undefined;
   let workbench: { path: string; opened: boolean } | undefined;
+  let missingTips: CopySource["missingTips"];
   await preparedOrRefused(db, workspace, verb, board, async () => {
     // ADR 0390 決定2: 固定の瞬間(`fixTaskAndUnstartedAncestors`)まで await は無い。系譜を読む git の失敗は Quarantine に畳み、拒否はこの外で投げる(中で投げても畳まれる)
     refusal = returnOwnerRefusal(db, workspace, lineageTaskBranch(db, workspace, task, board.now), verb);
@@ -3175,6 +3179,7 @@ export async function startHumanWork(
     const now = board.now();
     try {
       fixTaskAndUnstartedAncestors(db, workspace, task, board.defaultWorkspaceName, now, { forkSource: copy.forkSource, fillOwnColumn: true });
+      missingTips = copy.missingTips;
     } catch (err) {
       // ADR 0414 決定2: この呼び出しが作った作業台だけ消す —— 前から disk にある作業台は人間の commit を持ちうる
       try {
@@ -3186,6 +3191,8 @@ export async function startHumanWork(
     }
   });
   if (refusal) throw refusal;
+  // ADR 0508 決定4: pickup と同じく、固定が通った後に固定の前の読みが引けなかった着地した tip を刻む —— 準備の失敗に畳まない(Quarantine にしない)
+  recordLandedTipsMissing(db, missingTips, board.now());
   const { path, opened } = workbench!;
   // ADR 0414 決定3: 固定の後に `task/<H>` と固定した祖先のブランチを `board/*` へ足す —— ここで落ちるのは作業台と host の側だけで、今の「開けない」拒否
   try {
@@ -3735,7 +3742,8 @@ function writeBoardMerge(db: Db, workspace: WorkspaceConfig, tree: string, first
   return commit;
 }
 
-/** ADR 0105: the content effect of merging `source` into `candidate`.
+/** ADR 0105 決定1 / ADR 0507 決定2: the content effect of merging `source` into `candidate` —— read only when `candidate` is a value
+ *  written outside the board (the protected branch, a PR's head); two values the board writes are read by history (ADR 0507 決定1).
  *  History convergence stays as the cheap first answer; divergent history
  *  needs merge-tree so squash/rebase landing reads the same as a merge commit.
  *  Exit 1 is Git's conflict answer (the candidate would change), while every
@@ -3756,6 +3764,10 @@ export function branchMergeEffect(
     historyConverged,
   };
 }
+
+/** ADR 0507 決定1: 盤面が書く2つの値の「届いたか」—— `candidate` が `source` の tip を履歴に持つ。どちらも revision(ref の名前か sha)。
+ *  `isAncestor` と同じく、答え(exit 1)でない git の失敗は投げる(fail-closed)。 */
+export const historyHolds = (workspace: Pick<WorkspaceConfig, "path">, candidate: string, source: string): boolean => isAncestor(workspace, source, candidate);
 
 /** 盤面がこれから push するタスクブランチの commit(ADR 0231 決定4)。push の前に読む —— PR を作った後で読めずに
  *  落ちれば、開いた PR が記録に残らない。 */
@@ -3883,6 +3895,8 @@ export function lostBranchRefusal(verb: string, branch: string, recreate: boolea
 
 /** ADR 0053 / ADR 0105: the live integration branch plus the lineage fact a
  *  root needs when a squash/rebase-landed fork source left history divergent.
+ *  ADR 0507 決定1・2: a done ancestor carries content to the candidate so far when the candidate does not hold its tip —— by history
+ *  when the candidate is an ancestor's task branch, by content (and so `outlivedForkSource`) only against the protected branch.
  *  ADR 0380 決定3: 答えは祖先のブランチ・保護ブランチ(`branch` が undefined)・帰り先なし(`noReturn`)の3つ。 */
 export function resolveTaskBranchLineage(
   db: Db,
@@ -3899,7 +3913,7 @@ export function resolveTaskBranchLineage(
     /** 同じ瞬間の固定がまだ書かれていない読み(ADR 0414 決定2)—— 固定の導出が最後に当てる既定。 */
     beforeFixing?: { defaultWorkspaceName: string | undefined };
   } = {},
-): { branch: string | undefined; outlivedForkSource: boolean; noReturn?: true; landedTip?: string; landedBy?: string } {
+): { branch: string | undefined; outlivedForkSource: boolean; noReturn?: true; landedTip?: string; landedBy?: string; missingTips?: MissingLandedTip[] } {
   const readingRefs = () => {
     beforeRefRead?.();
     beforeRefRead = undefined;
@@ -3929,20 +3943,24 @@ export function resolveTaskBranchLineage(
   let landedTip: string | undefined;
   // その記録を持つ祖先
   let landedBy: string | undefined;
+  // ADR 0508 決定4: 名前の場所で引けなかった着地した tip —— 読みは書かず、行動する呼び手が `recordLandedTipsMissing` で刻む
+  const missingTips: MissingLandedTip[] = [];
   for (const ancestor of lineageAncestors(db, workspace, task, beforeFixing)) {
     const branch = taskBranch(ancestor.id);
     if (!isSettled(ancestor.status)) {
       candidate = branch;
       continue;
     }
-    const base = candidate ?? readProtectedRef();
+    // 候補が保護ブランチなら、その ref は最初の ref の読み(`beforeRefRead`)より前に読む —— 下の内容の読みは覚えた値を使う
+    if (candidate === undefined) readProtectedRef();
     readingRefs();
     // ADR 0500 決定2: 着地を終えた記録を持つ祖先は内容で読み直さずに飛ばし、着地した tip を覚える。ADR 0421 決定5 の、ブランチが名前の場所に無い
-    // 祖先を読まずに飛ばす形もこれに含まれる。tip の commit が名前の場所に無ければ(別の checkout で登録し直した名前)、下は今の内容比較で読む
+    // 祖先を読まずに飛ばす形もこれに含まれる。tip の commit が名前の場所に無ければ(別の checkout で登録し直した名前)、下は今の比較(ADR 0507)で読む
     const tip = landedTipForLineage(db, ancestor.id);
     if (tip !== undefined) {
       landedTip = resolvedCommit(workspace, tip);
       landedBy = landedTip === undefined ? undefined : ancestor.id;
+      if (landedTip === undefined) missingTips.push({ taskId: ancestor.id, tip });
       // ADR 0500 決定3: 保護ブランチの履歴に無い着地(squash・rebase)の下で根になる子孫は、自分のブランチから保護ブランチへ追いつく
       if (landedTip !== undefined && !isAncestor(workspace, landedTip, readProtectedRef())) outlivedForkSource = true;
       continue;
@@ -3952,11 +3970,32 @@ export function resolveTaskBranchLineage(
       if (!isAncestor(workspace, `refs/heads/${branch}`, landedTip)) candidate = branch;
       continue;
     }
-    const effect = branchMergeEffect(workspace, base, branch);
+    // 前の祖先で決まった候補はローカルのタスクブランチ —— 盤面が書く値どうし
+    if (candidate !== undefined) {
+      if (!historyHolds(workspace, `refs/heads/${candidate}`, `refs/heads/${branch}`)) candidate = branch;
+      continue;
+    }
+    // ADR 0507 決定2: 保護ブランチは盤面の外で書かれうる —— 内容で読む(ADR 0105 決定1)
+    const effect = branchMergeEffect(workspace, readProtectedRef(), branch);
     if (effect.changesCandidate) candidate = branch;
     else if (!effect.historyConverged) outlivedForkSource = true;
   }
-  return { branch: candidate, outlivedForkSource, ...(landedTip !== undefined && { landedTip, landedBy }) };
+  return { branch: candidate, outlivedForkSource, ...(landedTip !== undefined && { landedTip, landedBy }), ...(missingTips.length > 0 && { missingTips }) };
+}
+
+/** 着地を終えた祖先 `taskId` の記録の着地した tip `tip` で、名前の場所で引けないもの(ADR 0508 決定4)。 */
+type MissingLandedTip = { taskId: string; tip: string };
+
+/** ADR 0508 決定4: 引けない着地した tip を、盤面の名義で (祖先, tip) ごとに1度だけ `landed_tip_missing` に刻む —— 系譜を読んで行動する呼び手
+ *  (収束、pickup と `start_work` の固定の後 —— 決定4 は呼び手の選びを #4765 に委ねた)だけが呼ぶ。表示の読みと固定の前の読み(ADR 0414 決定2)は書かない。
+ *  どの状態変化の transaction にも入れない: 読んだ時点で tip が引けないことは、呼び手の書き込みの成否に依らず真の事実である(ADR 0405 の外に置く1つ目の種類)。 */
+export function recordLandedTipsMissing(db: Db, missing: readonly MissingLandedTip[] | undefined, at: Date): void {
+  for (const { taskId, tip } of missing ?? []) {
+    const recorded = db
+      .prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'landed_tip_missing' AND json_extract(payload, '$.landed_tip') = ?")
+      .get(taskId, tip);
+    if (!recorded) appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "landed_tip_missing", landed_tip: tip } });
+  }
 }
 
 /** ADR 0372 決定4 / ADR 0380 決定3: 系譜に数える祖先から、残る失われた祖先は git を当てずに外す。固定の前の読み(ADR 0414 決定2)では、
@@ -4074,7 +4113,7 @@ function taskForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: () 
 
 /** 系譜から切る fork 元(ADR 0053)—— 読んだ branch の名前(祖先のタスクブランチか保護ブランチ)とその commit。`beforeFixing` は
  *  `resolveTaskBranchLineage` と同じ。 */
-function lineageForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: () => Date, beforeFixing?: { defaultWorkspaceName: string | undefined }): { branch: string; sha: string } {
+function lineageForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: () => Date, beforeFixing?: { defaultWorkspaceName: string | undefined }): { branch: string; sha: string; missingTips?: MissingLandedTip[] } {
   // ADR 0421 決定3: 系譜に透明な review でも、宛先がブランチに依存するものは帰り先の無い系譜で走らせない
   const review = settledNoReturnAncestorOfReview(db, task);
   if (review) throw new NoReturnLineageError(task, review);
@@ -4083,13 +4122,13 @@ function lineageForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: 
   const lineage = resolveTaskBranchLineage(db, workspace, task, base, { beforeFixing });
   // ADR 0380 決定3: 帰り先なしの task の fork 元は問われない(spec #3273 group H)—— 保護ブランチから切らない
   if (lineage.noReturn) throw new NoReturnLineageError(task, noReturnAncestor(db, workspace, task, { beforeFixing: beforeFixing !== undefined })!);
-  return { branch: lineage.branch ?? protectedBranch(checked), sha: git(workspace.path, "rev-parse", `${lineage.branch ?? base}^{commit}`) };
+  return { branch: lineage.branch ?? protectedBranch(checked), sha: git(workspace.path, "rev-parse", `${lineage.branch ?? base}^{commit}`), ...(lineage.missingTips && { missingTips: lineage.missingTips }) };
 }
 
 /** ADR 0414 決定2: 固定より前に作る複製(作業台・task の checkout)の元 `source` —— タスクブランチを持つ task はそのブランチ、無ければ固定より
  *  前に読む fork 元の commit。`branch` は元を読んだ branch(閉包を受け取れない拒否が名指す)。`forkSource` は固定が `task/<id>` に書く commit
  *  (複製が受け取った値)で、タスクブランチを持つ task には無い。 */
-type CopySource = { source: string; branch: string; forkSource?: string; inspects?: Task };
+type CopySource = { source: string; branch: string; forkSource?: string; inspects?: Task; missingTips?: MissingLandedTip[] };
 
 /** ADR 0414 決定7: 面接室で走る task(受験者・root)の複製の元は面接室が提供するもの(ADR 0386 決定1)—— タスクブランチがあればそれ、
  *  無ければ切る元を面接室で解いた commit で、固定はそれを `task/<id>` に書く。解けなければ `roomForkSource` の文で投げる。 */
@@ -4107,8 +4146,8 @@ function copySourceBeforeFixing(db: Db, named: WorkspaceConfig, task: Task, now:
     const branch = repair ? taskBranch(repair.id) : own;
     return { source: `refs/heads/${branch}`, branch, ...(repair && { inspects: repair }) };
   }
-  const { branch, sha } = lineageForkSource(db, named, task, now, { defaultWorkspaceName });
-  return { source: sha, branch, forkSource: sha };
+  const { branch, sha, missingTips } = lineageForkSource(db, named, task, now, { defaultWorkspaceName });
+  return { source: sha, branch, forkSource: sha, ...(missingTips && { missingTips }) };
 }
 
 /** ADR 0351 決定3 / ADR 0356 決定5: 作成も口を通す plumbing —— 無い行に fork 元の sha を予告する。名前の場所では checkout しない。
@@ -6876,13 +6915,13 @@ function comparedValue(db: Db, workspace: WorkspaceConfig, ref: string, refused:
 }
 
 /** ADR 0492 決定9: 配達を止めた question への `abandon` —— 運ばれる側の内容を捨て、書く先に `git merge -s ours` と同じ記録(書く先の tree、親は書く先と
- *  運ばれる側の値)を盤面の書き込みの口で書く。運ばれる側の内容がもう届いている・運ばれる側のブランチが無い・持ち主が cancel 済みなら書かずに閉じる
+ *  運ばれる側の値)を盤面の書き込みの口で書く。書く先が運ばれる側の tip をもう祖先に持つ(ADR 0507 決定3)・運ばれる側のブランチが無い・持ち主が cancel 済みなら書かずに閉じる
  *  —— 拒めば出口が無く、書いた後に回答が落ちても答え直しで閉じる。ADR 0504 決定3: 収束が (書く先, 運ばれる側) をもう導かなければ書かずに閉じ、そう言う文
  *  (`notCarriedNotice`)を返す。ほかの手が書く先を専有している間は拒む(決定5)。 */
 export function discardMergeBack(db: Db, named: WorkspaceConfig, { target, carried }: ConflictPair, now: Date): string | undefined {
   const taskId = taskIdOfBranch(carried);
   if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId) || getTask(db, taskIdOfBranch(target))?.status === "cancelled") return undefined;
-  if (!branchMergeEffect(named, target, carried).changesCandidate) return undefined;
+  if (historyHolds(named, `refs/heads/${target}`, `refs/heads/${carried}`)) return undefined;
   const notCarried = notCarriedNotice(db, named, { target, carried }, () => now, false);
   if (notCarried) return notCarried;
   if (heldByAnotherHand(db, named, { taskId, target })) {
@@ -6996,7 +7035,7 @@ export function prepareConflictHandoff(db: Db, resolver: Task, place: RunPlace, 
 }
 
 /** ADR 0492 決定6 / ADR 0371 決定2 / ADR 0482 決定11: merge back または託した作業台への `take in` —— 作業台の tip を書く先へ取り込み、作業台を残した(か消せなかった)
- *  文を返す。運ばれる側の内容がもう書く先に届いている(人間が `take_in_work` で取り込んだ)か運ばれる側のブランチが無ければ、取り込まずに閉じる ——
+ *  文を返す。書く先が運ばれる側の tip をもう祖先に持つ(人間が `take_in_work` で取り込んだ、ADR 0507 決定3)か運ばれる側のブランチが無ければ、取り込まずに閉じる ——
  *  拒めば持ち主に出口が無い。ADR 0504 決定3: 収束が (書く先, 運ばれる側) をもう導かなければ取り込まずに閉じ、作業台の解決が運ばれないと言う文
  *  (`notCarriedNotice`)を返す。取り込むものが無ければ作業台を開き直し、その在り処を言って拒む。人間が作業台で直せる拒否は回答の拒否にする。 */
 export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { target, carried }: ConflictPair, intake: IntakeContext): string | undefined {
@@ -7032,7 +7071,7 @@ export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { targe
       throwHumanWorkRefusal(err);
     }
   }
-  if (!branchMergeEffect(named, target, carried).changesCandidate) return undefined;
+  if (historyHolds(named, `refs/heads/${target}`, `refs/heads/${carried}`)) return undefined;
   let taken: { kept: string | undefined } | undefined;
   try {
     taken = takeInMergeBack(db, named, { taskId, target }, { ...intake, entry: "merge_back_workbench" });
@@ -7253,7 +7292,7 @@ export function rewindStop(workspace: WorkspaceConfig, taskId: string, head: str
   );
 }
 
-/** ADR 0240 決定4: 内容が帰り先(lineage が指す祖先のタスクブランチ)に届いていない done の work と、その帰り先。`root` があれば
+/** ADR 0240 決定4 / ADR 0507 決定1: 帰り先(lineage が指す祖先のタスクブランチ)が tip を祖先に持たない(届いていない)done の work と、その帰り先。`root` があれば
  *  その分解ツリーの中だけ(着地の根ごとの書く先の pass、ADR 0492 決定4)。新しい行から並べる —— 子孫の内容を先に子へ運んでから、子を親へ運ぶ。読めなければ投げる(fail-closed)。
  *  shortcut: その workspace の done の子をすべて git で読む —— 収束の書く先の pass は突きのたびに読む。収束が遅くなれば着地の終わった木を SQL で外す。 */
 function undeliveredMergeBacks(
@@ -7279,7 +7318,7 @@ function undeliveredMergeBacks(
 
 /** `taskId` の内容と帰り先の関係 —— 書く先の pass の候補(`undeliveredMergeBacks`、`undelivered` だけ)と (書く先, 運ばれる側) の生死(`pairRetirement`)が
  *  同じこれを読む(ADR 0504 決定1)。`lost` は内容が諦められたかブランチが名前の場所に無い、`no_target` は帰り先がタスクブランチでない(保護ブランチか
- *  帰り先なし)、`owner_cancelled` は帰り先の持ち主が cancel された、`delivered` は内容がもう帰り先にある。比べられなければ投げる。 */
+ *  帰り先なし)、`owner_cancelled` は帰り先の持ち主が cancel された、`delivered` は帰り先が tip を祖先に持つ(ADR 0507 決定1)。比べられなければ投げる。 */
 function deliveryOf(
   db: Db,
   workspace: WorkspaceConfig,
@@ -7297,7 +7336,7 @@ function deliveryOf(
   if (!target) return { state: "no_target", lineage };
   // ADR 0492 決定6: cancel 済みの持ち主の書く先には受け手も配達も無い —— 持ち主の cancel は受け手を閉じる
   if (getTask(db, taskIdOfBranch(target))?.status === "cancelled") return { state: "owner_cancelled", target, lineage };
-  return { state: branchMergeEffect(workspace, target, taskBranch(taskId)).changesCandidate ? "undelivered" : "delivered", target, lineage };
+  return { state: historyHolds(workspace, `refs/heads/${target}`, `refs/heads/${taskBranch(taskId)}`) ? "delivered" : "undelivered", target, lineage };
 }
 
 /** ADR 0504 決定1: (書く先 `target`, 運ばれる側 `carried`) を収束がもう届いていない内容として導かなければ、その理由。導くなら undefined。根の追いつき
@@ -7371,8 +7410,8 @@ export function notCarriedNotice(db: Db, named: WorkspaceConfig, pair: ConflictP
   );
 }
 
-/** ADR 0492 決定6: 帰り先が `task/<taskId>` である子孫の done の work のうち、内容がまだ届いていない最初のもの —— 完了の門と内容の床(pickup)が読む。
- *  比べられなければ投げる。 */
+/** ADR 0492 決定6 / ADR 0507 決定1: 帰り先が `task/<taskId>` である子孫の done の work のうち、`task/<taskId>` がまだ tip を祖先に持たない最初のもの ——
+ *  完了の門と内容の床(pickup)が読む。比べられなければ投げる。 */
 export const undeliveredInto = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, taskId: string, now: () => Date) =>
   undeliveredMergeBacks(db, workspace, defaultWorkspaceName, taskId, now).find(({ target }) => target === taskBranch(taskId));
 

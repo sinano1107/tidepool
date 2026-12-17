@@ -13,7 +13,7 @@ import type { StopSession } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { DeclaredRepoMismatchError, refreshProtectedBranch } from "../src/workspace.js";
 import { awaitWindow, FakeGitHubClient } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, WORK_COMPLETION } from "./harness.js";
+import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, settleReviews, WORK_COMPLETION } from "./harness.js";
 import {
   answerMergeQuestion,
   answerPromotion,
@@ -29,6 +29,7 @@ import {
   mergeOnGitHub,
   mergeQuestions,
   openBoard,
+  outsideClone,
   profile,
   promotionFailures,
   pushOutsideBoard,
@@ -37,6 +38,7 @@ import {
   resolversOf,
   settleRepairNotMergedBack,
   tearDownRepair,
+  textA4c,
   unresolvable,
 } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -282,6 +284,48 @@ it("escalate の PR の解き手が解いて完了すると、収束が解決を
   c.github.scriptCiStatus("success");
   await answer();
   expect(c.github.mergedHeads).toEqual([head]);
+});
+
+// ADR 0507 決定1(#4762): 根の側だけを残した解決も履歴で task/<root> へ運ばれる —— 区切りの追いつき(ADR 0482 決定5)が clean になり、push する
+it("PR の解き手が根の側だけを残して完了すると、解決が task/<root> に運ばれて push され、2本目の解き手は立たない", async () => {
+  const c = await prOnMovedProtected("conflicting-resolver-keeps-root-side", "escalate");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "task version\n"));
+  settleReviews(c.db, c.clock.now());
+
+  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "landed", form: "open_pull_request_updated" });
+
+  const head = forkHead(c.workspace, c.work.id);
+  expect(git(c.workspace.path, "merge-base", "--is-ancestor", "refs/remotes/origin/main", head)).toBe("");
+  expect(git(c.workspace.path, "show", `${head}:feature.txt`)).toBe("task version");
+  expect(lastPushedHead(c.db, c.work.id)).toBe(head);
+  expect(c.resolvers()).toHaveLength(1);
+});
+
+// ADR 0507 決定2 / ADR 0376 決定7: PR の head は盤面の外で書かれうるので、外の push が何を落としたかは内容で読む —— 両側を残した解き手の解決と
+// 子を同じ内容のまま保護ブランチの上へ squash した head は、何も落としていない
+it("両側を残した解き手の解決と子を同じ内容のまま外で squash した PR の head に対して、外の push は解き手も子も落としたと言わない", async () => {
+  const c = await prOnMovedProtected("conflicting-resolution-squashed-outside", "escalate");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "protected version\ntask version\n"));
+  const repair = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id);
+  tearDownRepair(c.db, c.clock, c.workspace, repair);
+  settleReviews(c.db, c.clock.now());
+  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ form: "open_pull_request_updated" });
+  const outside = await outsideClone(c.workspace);
+  git(outside.clone, "checkout", "-q", c.target);
+  git(outside.clone, "reset", "--soft", git(c.workspace.path, "rev-parse", "refs/remotes/origin/main"));
+  git(outside.clone, "commit", "--quiet", "-m", "Squashed outside the board");
+  outside.push(c.target);
+  await commitThroughTaskCheckout(c.db, c.clock, c.workspace, getTask(c.db, c.work.id)!, "later.txt", "after the squash\n");
+
+  expect(await convergeOn(c.landing, c.work.id)).toEqual({ kind: "landed", form: "merge_question", prNumber: 1 });
+
+  expect(mergeQuestions(c.db).map(({ purpose }) => purpose)).toEqual([textA4c(`${c.target} (not pushed by the board yet)`)]);
 });
 
 // 作業台に倒れた conflict の retry は、作業台を取り込んで push する(ADR 0376 決定8)—— 取り込む根には印が無く、積み残しも無い
