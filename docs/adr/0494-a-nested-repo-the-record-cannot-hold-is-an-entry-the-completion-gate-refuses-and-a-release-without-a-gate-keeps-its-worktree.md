@@ -2,7 +2,7 @@
 
 **Status 追記: 決定3 の入れ子の worktree の項目は symlink も取る(「regular file」を改める)。2段目では、checkout の `.git/worktrees/<name>` を指す gitfile の dir を linked worktree と判じて入れ子の repo に数えず、その中は linked worktree の規則で取る([ADR 0509](0509-the-second-stage-of-a-release-runs-the-first-stages-judgment-with-the-recorded-parent-standing-in-for-what-only-the-workers-git-could-tell.md)、2026-12-16、issue #4810)。**
 
-**Status 追記: 射程の境界の「base の gitlink」は、worktree ごとに記録がその worktree について持つ tree の gitlink で、記録が持たない worktree は base を持たない。門の検出・取り置き・隠れた `.gitignore` の検査は、gitlink の位置の扱いも含めて1つの関数を、書き手が判じた同じ worktree と base で呼ぶ([ADR 0511](0511-a-judgment-comparing-the-checkout-with-the-record-is-one-function-called-by-writer-and-reader-with-the-same-worktrees-and-bases.md) 決定1・2、2026-12-17、issue #4823)。**
+**Status 追記: 射程の境界の「base の gitlink」は、worktree ごとに記録がその worktree について持つ tree の gitlink で、記録が持たない worktree は base を持たない。門の検出・取り置き・隠れた `.gitignore` の検査は、gitlink の位置の扱いも含めて1つの関数を、書き手が判じた同じ worktree と base で呼ぶ([ADR 0511](0511-a-judgment-comparing-the-checkout-with-the-record-is-one-function-called-by-writer-and-reader-with-the-same-worktrees-and-bases.md) 決定1・2、2026-12-17、issue #4823)。1段目と2段目の取り置きが並ぶ記録では、段ごとの base の gitlink の積(ADR 0511 決定3、2026-12-18、issue #4834)。**
 
 2026-12-12 の triage と grilling(issue #4574。#3815・#3175 を畳んだ)で決めた。
 

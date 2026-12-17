@@ -13,6 +13,9 @@ submodule を普通の入れ子の repo に変えた場所の宣言を落とし�
 1. **checkout を記録と比べる判定は、書き手と読み手が1つの関数を、書き手が判じた同じ worktree と base で呼ぶ。読み手は自分で導き直さない。**
    ここで worktree は、checkout の本体の worktree と、checkout の中の各 linked worktree を指す。判定には、入れ子の repo の候補、base の gitlink とその
    位置の扱い、親の規則が入る。
+   ただし隠れた `.gitignore` の検査は、入れ子の repo の候補を書き手と揃えない。index の無い検査の view では、git が repo と認める入れ子は
+   tracked かどうかによらず列挙され、ignore された候補の中の宣言は親の規則に覆われて名指しに足されないので、候補が食い違っても名指しは
+   変わらない(2026-12-18、issue #4836 の実測)。
 2. **base は、worktree ごとに記録がその worktree について持つ tree である。記録が持たない worktree は base を持たない。**
    - 門の無い解放では、取り置きか WIP で記録が持つ tree は、書き手が種にした tree と一致する。WIP の親は HEAD で、HEAD 自身も取り置きの
      起点になる。検査はその worktree と base を、書き手と同じ解放の読みから受け取る。
