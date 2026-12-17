@@ -6770,7 +6770,7 @@ function bringTaskCheckout(
     if (kept?.path !== checkout || kept.refs.length === 0) return { trees: tip ? [{ sha: tip }] : [], bases: readBases!() };
     if (kept.refs.some(({ worktree_paths }) => worktree_paths === null)
         || (kept.items.some(({ kind }) => kind === "linked_worktree") && kept.refs.every(({ worktree_paths }) => worktree_paths === undefined))) {
-      throw new Error("the release record does not identify the checkout paths of all kept linked worktrees");
+      throw new Error("the release record does not identify which worktree some kept refs hold");
     }
     const trees = kept.refs.flatMap(({ ref, sha, worktree_paths }) => {
       const kind = keptRefKind(task.id, kept.pickup, ref);

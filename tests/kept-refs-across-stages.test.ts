@@ -141,7 +141,7 @@ it.each([false, true])("a first-stage retry names linked worktrees from the fall
     expect(refs.find((kept) => kept.ref === ref)).toHaveProperty("worktree_paths", null);
   }
   expect(keptRefs(named, prefix).length).toBe(refs.length);
-  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ reason: "the release record does not identify the checkout paths of all kept linked worktrees" });
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ reason: "the release record does not identify which worktree some kept refs hold" });
   expect(existsSync(place.path)).toBe(false);
 });
 
@@ -177,7 +177,7 @@ it("1段目が ref を書いて止まった解放のやり直しが2段目に落
 
   const numbered = `${prefix}0`;
   expect(keptEvents(db, task.id)[0]!.refs).toContainEqual({ ref: numbered, sha: valueOf(named, numbered), worktree_paths: null });
-  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ reason: "the release record does not identify the checkout paths of all kept linked worktrees" });
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ reason: "the release record does not identify which worktree some kept refs hold" });
   expect(existsSync(place.path)).toBe(false);
 });
 
