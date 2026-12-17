@@ -109,13 +109,16 @@ export function issueTitleWriter(issue: Pick<Issue, "author" | "titleRenamed">):
   return issue.titleRenamed ? issue.titleRenamed.by : issue.author;
 }
 
+/** Why a closed issue was closed, in the board's spelling of gh's `stateReason` (#4828). */
+export type CloseReason = "completed" | "not_planned" | "duplicate";
+
 /** One issue a `gh issue list --search` row carries (ADR 0450 決定1 の一覧). */
 export interface IssueListItem {
   number: number;
   title: string;
   state: "open" | "closed";
   /** Why a closed issue was closed; null when open or when GitHub recorded no reason (#4828). */
-  stateReason: "completed" | "not_planned" | "duplicate" | null;
+  stateReason: CloseReason | null;
   url: string;
 }
 
@@ -158,7 +161,7 @@ function issueState(state: string): "open" | "closed" {
 const CLOSE_REASONS = { COMPLETED: "completed", NOT_PLANNED: "not_planned", DUPLICATE: "duplicate" } as const;
 
 /** gh's `stateReason` for a closed issue; an open one (`REOPENED` too) and a reason GitHub never recorded are null. */
-function issueStateReason(state: string, reason: string | null | undefined): IssueListItem["stateReason"] {
+function issueStateReason(state: string, reason: string | null | undefined): CloseReason | null {
   return state === "CLOSED" ? CLOSE_REASONS[reason as keyof typeof CLOSE_REASONS] ?? null : null;
 }
 
@@ -465,6 +468,17 @@ function parseJson(text: string): unknown {
 /** A failed child's stderr, which the not-found classifications read. */
 function stderrOf(err: unknown): string {
   return (err as { stderr?: Buffer | string }).stderr?.toString() ?? "";
+}
+
+/** A failed child's stdout —— `gh api graphql` still prints the data of a response carrying `errors[]`. */
+function stdoutOf(err: unknown): string {
+  return (err as { stdout?: Buffer | string }).stdout?.toString() ?? "";
+}
+
+/** `gh api graphql`'s variables for one issue of the declared repo. */
+function issueQueryArgs(query: string, repo: string, number: number): string[] {
+  const [owner = "", name = ""] = repo.split("/");
+  return ["-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`];
 }
 
 /** The issue read (ADR 0451 決定2・5): who wrote and last edited the body and each comment, and the title's latest rename actor ——
@@ -800,14 +814,13 @@ export class GhCliClient implements GitHubClient {
 
   /** The issue's texts and who wrote each, before the permission lookups. */
   private async readIssueTexts(ref: IssueReadRef): Promise<{
-    repo: string; state: "open" | "closed"; stateReason: IssueListItem["stateReason"]; url: string; issue: Omit<Issue, "roles"> & Pick<IssueView, "comments">;
+    repo: string; state: "open" | "closed"; stateReason: CloseReason | null; url: string; issue: Omit<Issue, "roles"> & Pick<IssueView, "comments">;
   }> {
     const repo = await this.warmDeclaredRepo(ref.workspace, "gh api graphql");
-    const [owner = "", name = ""] = repo.split("/");
     let output: string;
     try {
       // `gh issue view --json` does not expose editors (#4085); --paginate follows $endCursor so no comment is cut at a page
-      output = await this.run(["api", "graphql", "--paginate", "--slurp", "-f", `query=${ISSUE_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${ref.number}`], repo, ref.workspace, ref);
+      output = await this.run(["api", "graphql", "--paginate", "--slurp", ...issueQueryArgs(ISSUE_QUERY, repo, ref.number)], repo, ref.workspace, ref);
     } catch (err) {
       // gh's not-found failure ("Could not resolve to an Issue …", or to a Repository, on `gh api graphql`'s stderr) is the only
       // permanent one at this surface — every other non-zero exit (network, auth, outage) stays untyped/temporary
@@ -884,21 +897,15 @@ export class GhCliClient implements GitHubClient {
   }
 
   private async readDuplicateOf(repo: string, ref: IssueReadRef): Promise<string | null> {
-    const [owner = "", name = ""] = repo.split("/");
-    const issueIn = (output: string): GqlDuplicateOf | null => {
-      try {
-        return (JSON.parse(output) as { data?: { repository?: { issue?: GqlDuplicateOf | null } | null } }).data?.repository?.issue ?? null;
-      } catch {
-        return null;
-      }
-    };
+    const issueIn = (output: string) =>
+      (parseJson(output) as { data?: { repository?: { issue?: GqlDuplicateOf | null } | null } } | undefined)?.data?.repository?.issue ?? null;
     let issue: GqlDuplicateOf | null;
     try {
-      issue = issueIn(await this.run(["api", "graphql", "-f", `query=${DUPLICATE_OF_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${ref.number}`], repo, ref.workspace, ref));
+      issue = issueIn(await this.run(["api", "graphql", ...issueQueryArgs(DUPLICATE_OF_QUERY, repo, ref.number)], repo, ref.workspace, ref));
     } catch (err) {
       // gh exits 1 on a GraphQL `errors[]` yet prints the data it got (v2.105.0 pkg/cmd/api/api.go processResponse): an unreadable target
       // still brings the issue and degrades to null —— a failure without the issue (network, auth) stays the view's failure
-      issue = issueIn((err as { stdout?: string }).stdout ?? "");
+      issue = issueIn(stdoutOf(err));
       if (!issue) throw err;
     }
     return issue?.duplicateOf?.url ?? null;
