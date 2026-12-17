@@ -104,7 +104,7 @@ it("gh_issue_view は task が登録時に承認した issue の版では警告�
 it("一覧の続きは、gh が返す並びが呼ぶたびに入れ替わっても読み切れ、番号の降順で揃う", async () => {
   const { db, task, session } = pickedUpWork();
   const github = new FakeGitHubClient();
-  const issues: IssueListItem[] = Array.from({ length: 400 }, (_, i) => ({ number: i + 1, title: `issue ${i + 1} ${"x".repeat(200)}`, state: "open", url: `https://github.com/acme/widget/issues/${i + 1}` }));
+  const issues: IssueListItem[] = Array.from({ length: 400 }, (_, i) => ({ number: i + 1, title: `issue ${i + 1} ${"x".repeat(200)}`, state: "open", stateReason: null, url: `https://github.com/acme/widget/issues/${i + 1}` }));
   const read = (args: Extract<GitHubVerbInput, { verb: "gh_issue_list" }>["args"]) =>
     runGitHubVerb({ db, task, inputsOf: () => INPUTS, github, sessionId: session, call: { verb: "gh_issue_list", args }, now: () => NOW });
 
@@ -117,6 +117,26 @@ it("一覧の続きは、gh が返す並びが呼ぶたびに入れ替わって�
 
   expect(pages.length).toBeGreaterThan(2);
   expect(pages.flatMap((page) => page.issues as IssueListItem[]).map((issue) => issue.number)).toEqual(issues.map((issue) => issue.number).reverse());
+});
+
+// #4828: close の理由と duplicate の指す先は verb の結果に snake_case の欄で出る
+it("gh_issue_list の各行と gh_issue_view の結果は state_reason を持ち、gh_issue_view は duplicate_of を持つ", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  const read = (call: GitHubVerbInput) => runGitHubVerb({ db, task, inputsOf: () => INPUTS, github, sessionId: session, call, now: () => NOW });
+  github.scriptIssueSearch([
+    { number: 12, title: "dup", state: "closed", stateReason: "duplicate", url: "https://github.com/acme/widget/issues/12" },
+    { number: 11, title: "live", state: "open", stateReason: null, url: "https://github.com/acme/widget/issues/11" },
+  ]);
+  github.scriptIssue(12, { title: "dup", body: "steps", comments: [], state: "closed", stateReason: "duplicate", duplicateOf: "https://github.com/acme/widget/issues/7" });
+
+  expect((await read({ verb: "gh_issue_list", args: {} })).issues).toEqual([
+    { number: 12, title: "dup", state: "closed", state_reason: "duplicate", url: "https://github.com/acme/widget/issues/12" },
+    { number: 11, title: "live", state: "open", state_reason: null, url: "https://github.com/acme/widget/issues/11" },
+  ]);
+  expect(await read({ verb: "gh_issue_view", args: { number: 12 } })).toMatchObject({
+    state: "closed", state_reason: "duplicate", duplicate_of: "https://github.com/acme/widget/issues/7",
+  });
 });
 
 // ADR 0450 決定3: 書き込みの行は、書いた先の repo と、作った issue の番号またはコメントの id と URL を欄で持つ —— 読み手(#4081 / #4082)は

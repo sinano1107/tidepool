@@ -114,6 +114,8 @@ export interface IssueListItem {
   number: number;
   title: string;
   state: "open" | "closed";
+  /** Why a closed issue was closed; null when open or when GitHub recorded no reason (#4828). */
+  stateReason: "completed" | "not_planned" | "duplicate" | null;
   url: string;
 }
 
@@ -144,11 +146,20 @@ export interface PostedComment {
 /** ADR 0450 決定1 / ADR 0451 決定9: the view verb needs the same texts and roles as pickup, plus its URL and stable node IDs. */
 export interface IssueView extends Issue, IssueListItem {
   comments: Array<IssueComment & { nodeId: string }>;
+  /** The URL of the issue a duplicate points at —— possibly in another repo; null when not a duplicate, unlinked or unreadable (#4828). */
+  duplicateOf: string | null;
 }
 
 /** gh's issue `state` (`OPEN` / `CLOSED`) in the board's spelling. */
 function issueState(state: string): "open" | "closed" {
   return state === "CLOSED" ? "closed" : "open";
+}
+
+const CLOSE_REASONS = { COMPLETED: "completed", NOT_PLANNED: "not_planned", DUPLICATE: "duplicate" } as const;
+
+/** gh's `stateReason` for a closed issue; an open one (`REOPENED` too) and a reason GitHub never recorded are null. */
+function issueStateReason(state: string, reason: string | null | undefined): IssueListItem["stateReason"] {
+  return state === "CLOSED" ? CLOSE_REASONS[reason as keyof typeof CLOSE_REASONS] ?? null : null;
 }
 
 /** The state a PR's checks aggregate to: any failing or cancelled check is a
@@ -461,7 +472,7 @@ function stderrOf(err: unknown): string {
 const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
-      title body state url lastEditedAt author { __typename login } editor { __typename login }
+      title body state stateReason url lastEditedAt author { __typename login } editor { __typename login }
       timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) { nodes { ... on RenamedTitleEvent { actor { __typename login } createdAt } } }
       comments(first: 100, after: $endCursor) {
         pageInfo { hasNextPage endCursor }
@@ -471,12 +482,19 @@ const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endC
   }
 }`;
 
+/** #4828: kept out of ISSUE_QUERY —— a target the token cannot see answers GraphQL `errors[]`, and pickup / scheduler share that read. */
+const DUPLICATE_OF_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { duplicateOf { url } } }
+}`;
+type GqlDuplicateOf = { duplicateOf: { url: string } | null };
+
 type GqlActor = { __typename: string; login: string } | null;
 interface GqlAuthorship { author: GqlActor; editor: GqlActor; lastEditedAt: string | null }
 interface GqlIssue extends GqlAuthorship {
   title: string;
   body: string;
   state: string;
+  stateReason: string | null;
   url: string;
   timelineItems: { nodes: Array<{ actor: GqlActor; createdAt: string }> };
   comments: { nodes: Array<GqlAuthorship & { id: string; databaseId: number; url: string; body: string }> };
@@ -782,7 +800,7 @@ export class GhCliClient implements GitHubClient {
 
   /** The issue's texts and who wrote each, before the permission lookups. */
   private async readIssueTexts(ref: IssueReadRef): Promise<{
-    repo: string; state: "open" | "closed"; url: string; issue: Omit<Issue, "roles"> & Pick<IssueView, "comments">;
+    repo: string; state: "open" | "closed"; stateReason: IssueListItem["stateReason"]; url: string; issue: Omit<Issue, "roles"> & Pick<IssueView, "comments">;
   }> {
     const repo = await this.warmDeclaredRepo(ref.workspace, "gh api graphql");
     const [owner = "", name = ""] = repo.split("/");
@@ -802,6 +820,7 @@ export class GhCliClient implements GitHubClient {
     return {
       repo,
       state: issueState(issue.state),
+      stateReason: issueStateReason(issue.state, issue.stateReason),
       url: issue.url,
       issue: {
         title: issue.title,
@@ -853,13 +872,36 @@ export class GhCliClient implements GitHubClient {
   }
 
   async viewIssue(ref: IssueReadRef): Promise<IssueView> {
-    const { repo, state, url, issue } = await this.readIssueTexts(ref);
+    const { repo, state, stateReason, url, issue } = await this.readIssueTexts(ref);
     return {
       ...(await this.withRoles(repo, issue, ref)),
       number: ref.number,
       state,
+      stateReason,
       url,
+      duplicateOf: stateReason === "duplicate" ? await this.readDuplicateOf(repo, ref) : null,
     };
+  }
+
+  private async readDuplicateOf(repo: string, ref: IssueReadRef): Promise<string | null> {
+    const [owner = "", name = ""] = repo.split("/");
+    const issueIn = (output: string): GqlDuplicateOf | null => {
+      try {
+        return (JSON.parse(output) as { data?: { repository?: { issue?: GqlDuplicateOf | null } | null } }).data?.repository?.issue ?? null;
+      } catch {
+        return null;
+      }
+    };
+    let issue: GqlDuplicateOf | null;
+    try {
+      issue = issueIn(await this.run(["api", "graphql", "-f", `query=${DUPLICATE_OF_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${ref.number}`], repo, ref.workspace, ref));
+    } catch (err) {
+      // gh exits 1 on a GraphQL `errors[]` yet prints the data it got (v2.105.0 pkg/cmd/api/api.go processResponse): an unreadable target
+      // still brings the issue and degrades to null —— a failure without the issue (network, auth) stays the view's failure
+      issue = issueIn((err as { stdout?: string }).stdout ?? "");
+      if (!issue) throw err;
+    }
+    return issue?.duplicateOf?.url ?? null;
   }
 
   async searchIssues(ref: RepoRef, { search, state, limit }: IssueSearch): Promise<IssueListItem[]> {
@@ -870,11 +912,12 @@ export class GhCliClient implements GitHubClient {
       ...(state === undefined ? [] : ["--state", state]),
       ...(limit === undefined ? [] : ["--limit", String(limit)]),
       "--json",
-      "number,title,state,url",
+      "number,title,state,stateReason,url",
     ]);
-    return (JSON.parse(output) as Array<{ number: number; title: string; state: string; url: string }>).map((issue) => ({
+    return (JSON.parse(output) as Array<{ number: number; title: string; state: string; stateReason: string; url: string }>).map((issue) => ({
       ...issue,
       state: issueState(issue.state),
+      stateReason: issueStateReason(issue.state, issue.stateReason),
     }));
   }
 

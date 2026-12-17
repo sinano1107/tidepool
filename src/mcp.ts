@@ -1573,7 +1573,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       "gh_issue_list",
       {
         description:
-          "List the issues of this task's repository, like `gh issue list`: each issue's number, title, state and URL. " +
+          "List the issues of this task's repository, like `gh issue list`: each issue's number, title, state, state_reason and URL. " +
+          "state_reason is completed, not_planned or duplicate for a closed issue, and null for an open one or for a closed one GitHub recorded no reason for. " +
           "search takes GitHub's issue search syntax, state is open (the default), closed or all, and limit is the most issues to list (default 30). " +
           nextDescription("gh_issue_list", "issues"),
         inputSchema: {
@@ -1591,8 +1592,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       "gh_issue_view",
       {
         description:
-          "Read one issue of this task's repository by number, like `gh issue view --comments`: its number, title, state, URL, author " +
-          "and body, and every comment with its id and author. Author headings name each writer, and unapproved texts carry a warning. " +
+          "Read one issue of this task's repository by number, like `gh issue view --comments`: its number, title, state, state_reason, " +
+          "duplicate_of, URL, author and body, and every comment with its id and author. Author headings name each writer, and unapproved texts carry a warning. " +
+          "state_reason is completed, not_planned or duplicate for a closed issue, and null for an open one or for a closed one GitHub recorded no reason for. " +
+          "duplicate_of is the URL of the issue a duplicate points at; when that issue is in this repository, call gh_issue_view with its number. " +
+          "It is null unless state_reason is duplicate, and also for a duplicate GitHub links to no issue (find the issue it points at in the comments) " +
+          "or whose linked issue cannot be read. " +
           nextDescription("gh_issue_view", "comments", "The issue's other fields come"),
         inputSchema: { number: z.number().int().positive().optional(), next },
       },

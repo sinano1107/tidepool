@@ -177,7 +177,9 @@ export async function runGitHubVerb({
     if (verb === "gh_issue_list") {
       const read = readPosition<IssueSearch>(verb, args);
       // `next` の digest は先頭の範囲の鍵で照らす —— gh の `--search` の並びは呼ぶたびに入れ替わりうるので番号の降順に揃える
-      const issues = (await github.searchIssues({ workspace }, read.args)).sort((a, b) => b.number - a.number);
+      const issues = (await github.searchIssues({ workspace }, read.args))
+        .sort((a, b) => b.number - a.number)
+        .map(({ number, title, state, stateReason, url }) => ({ number, title, state, state_reason: stateReason, url }));
       result = packItems(read, "issues", issues, {}, { keyOf: (issue) => issue.number });
     } else if (verb === "gh_issue_view") {
       const read = readPosition<{ number?: number }>(verb, args);
@@ -185,7 +187,7 @@ export async function runGitHubVerb({
       if (number === undefined) throw new DomainError("pass number, or next alone");
       const ref = { workspace, number, issueRepo };
       const issue = await github.viewIssue(ref).catch(notFound(number));
-      const { title, body, state, url, author } = issue;
+      const { title, body, state, stateReason, url, author, duplicateOf } = issue;
       const { texts: [titleText, bodyText, ...commentTexts] } = expandIssue(db, issue, ref, task.id);
       // ADR 0451 決定9: the verb returns the whole thread as data and marks texts from untrusted writers.
       const warning = "not human-approved";
@@ -199,7 +201,7 @@ export async function runGitHubVerb({
         };
       });
       result = packItems(read, "comments", comments, {
-        number, title, state, url, author, body,
+        number, title, state, state_reason: stateReason, duplicate_of: duplicateOf, url, author, body,
         title_heading: titleText.heading,
         ...(titleText.awaiting_approval && { title_approval_warning: warning }),
         body_heading: bodyText.heading,
