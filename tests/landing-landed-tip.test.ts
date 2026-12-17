@@ -1,13 +1,16 @@
-import { renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import type { Db } from "../src/db.js";
+import { appendEvent } from "../src/events.js";
 import { isAncestor } from "../src/git.js";
-import { submitAnswer } from "../src/human-verbs.js";
+import { startWorkThroughHumanDoor, submitAnswer } from "../src/human-verbs.js";
 import { createLanding, lastPushedHead, mergedPrRootIdsWithUnfinishedLandingInWorkspace, registerPrPromotionFailureQuestion, taskIdsAwaitingLanding } from "../src/landing.js";
-import { getTask, listBoard, type Task, tasksLandingEndsOnDeletion } from "../src/tasks.js";
-import { recordTaskCheckoutTip, refreshProtectedBranch, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
-import { FakeGitHubClient } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace, makeWorkspace, prepareAtPickup, squashTaskIntoOrigin } from "./harness.js";
+import { getTask, listBoard, registerTask, type Task, tasksLandingEndsOnDeletion } from "../src/tasks.js";
+import { recordTaskCheckoutTip, refreshProtectedBranch, restoreBaseline, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { type FakeClock, FakeGitHubClient } from "./fakes.js";
+import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, makeWorkspace, prepareAtPickup, squashTaskIntoOrigin } from "./harness.js";
 import {
   answerPromotion,
   attachUnsettledChild,
@@ -16,6 +19,7 @@ import {
   completeResolver,
   completeThroughTaskCheckout,
   convergeOn,
+  doneRoot,
   escalatedRoot,
   finish,
   landingWork,
@@ -268,6 +272,120 @@ it.each([
   ]);
   expect(mergedPrRootIdsWithUnfinishedLandingInWorkspace(db, workspace.name)).toEqual([]);
   expect(listBoard(db).filter((q) => q.question_pending_pr_promotion_task_id === root.id && q.status === "todo")).toEqual([]);
+});
+
+// ADR 0508 決定1・3: merge を記録した根の着地した tip は、刻む前に名前の場所の `refs/keep-around/<head>` で持つ —— 盤面の最後の push と同じ head でも
+it.each([
+  ["盤面の最後に push した値", false],
+  ["盤面の外で push された値", true],
+] as const)("squash で merge された根の着地を終えた後、merge された head(%s)は名前の場所の keep-around から辿れる", async (_, outside) => {
+  const { workspace, db, github, landing, root } = await escalatedRoot(`landed-tip-keep-around-${outside ? "outside" : "pushed"}`);
+  const head = outside ? await pushOutsideBoard(workspace, root.id) : lastPushedHead(db, root.id)!;
+  await mergeOutside(workspace, github, root.id, "squash");
+  await landing.tick("outside_merge");
+
+  await landing.converge();
+
+  expect(boardEvents(db, root.id, "landing_finished").map(({ payload }) => payload)).toEqual([
+    { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: head },
+  ]);
+  expect(git(workspace.path, "for-each-ref", "--format=%(refname)", "--contains", head, "refs/keep-around/")).toBe(`refs/keep-around/${head}`);
+});
+
+// ADR 0508 決定3: keep-around が書けない回は着地を終える記録を書かずに投げ、次の回が書く
+it("merge された head の keep-around を書けない回は着地を終える記録を書かず、書けるようになった次の回が書く", async () => {
+  const { workspace, db, github, landing, root } = await escalatedRoot("landed-tip-keep-around-fails");
+  const head = lastPushedHead(db, root.id)!;
+  await mergeOutside(workspace, github, root.id, "squash");
+  await landing.tick("outside_merge");
+  const lock = join(workspace.path, ".git", "refs", "keep-around", `${head}.lock`);
+  mkdirSync(dirname(lock), { recursive: true });
+  writeFileSync(lock, "");
+
+  await expect(landing.converge()).resolves.toMatchObject([{ taskId: root.id, verdict: { kind: "failed", error: expect.stringContaining("cannot lock ref") } }]);
+  expect(boardEvents(db, root.id, "landing_finished")).toEqual([]);
+
+  rmSync(lock);
+  await landing.converge();
+  expect(boardEvents(db, root.id, "landing_finished")).toHaveLength(1);
+  expect(git(workspace.path, "rev-parse", `refs/keep-around/${head}`)).toBe(head);
+});
+
+// ADR 0508 決定1・2 / ADR 0373 決定3: keep-around は基準に畳まれている —— 書き戻しは違いとして外さず、そのまま残る
+it("merge された head の keep-around は、名前の場所の基準の書き戻しの後も残り、書き戻しが外した値に数えられない", async () => {
+  const { workspace, db, clock, github, landing, root } = await escalatedRoot("landed-tip-keep-around-restore");
+  const head = lastPushedHead(db, root.id)!;
+  await mergeOutside(workspace, github, root.id, "squash");
+  await landing.tick("outside_merge");
+  await landing.converge();
+  const stray = git(workspace.path, "rev-parse", "main");
+  git(workspace.path, "update-ref", "refs/heads/stray", stray);
+
+  expect(restoreBaseline(db, workspace, clock.now())).toEqual([{ ref: "refs/heads/stray", sha: stray }]);
+
+  expect(git(workspace.path, "rev-parse", `refs/keep-around/${head}`)).toBe(head);
+});
+
+// ADR 0508 決定4: 名前の場所に無い着地した tip の下は内容比較で読み、着地を終えた祖先に `landed_tip_missing` を (祖先, tip) ごとに1度だけ刻む
+// 別の checkout で登録し直した名前の記録の形 —— 盤面が書いた keep-around を消すと基準の違反になるので、名前の場所に一度も無い sha で刻む
+const MISSING_TIP = "1".repeat(40);
+const finishWithTip = (db: Db, clock: FakeClock, rootId: string, tip: string) =>
+  appendEvent(db, { taskId: rootId, actorId: BOARD_ACTOR_ID, origin: "board", at: clock.now(), payload: { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: tip } });
+const missingTipRecord = [{ actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landed_tip_missing", landed_tip: MISSING_TIP } }];
+
+/** 着地を終えた根の下に、内容を持って完了した子 —— 子の内容は保護ブランチに無い。`tip` は根の記録の着地した tip(`child` なら子の tip)。 */
+async function landedRootWithDoneChild(name: string, tip: "missing" | "child") {
+  const scene = await doneRoot(name);
+  const child = attachUnsettledChild(scene.db, scene.clock, scene.root.id);
+  await completeThroughTaskCheckout(scene.db, scene.clock, scene.workspace, child, "child.txt", "child\n");
+  finishWithTip(scene.db, scene.clock, scene.root.id, tip === "missing" ? MISSING_TIP : git(scene.workspace.path, "rev-parse", `task/${child.id}`));
+  return { ...scene, child: getTask(scene.db, child.id)! };
+}
+
+it("着地した tip が名前の場所に無い根の下の修理を収束が読むと、根に landed_tip_missing が2回の収束でも1件だけ刻まれる", async () => {
+  const { workspace, db, clock, landing, root } = await doneRoot("landed-tip-missing");
+  const repair = attachUnsettledChild(db, clock, root.id);
+  await completeThroughTaskCheckout(db, clock, workspace, repair, "repair.txt", "fixed\n");
+  finishWithTip(db, clock, root.id, MISSING_TIP);
+
+  await expect(landing.converge()).resolves.toEqual([{ taskId: repair.id, verdict: { kind: "landed", form: "pull_request_opened", prNumber: 1 } }]);
+  await landing.converge();
+
+  expect(boardEvents(db, root.id, "landed_tip_missing")).toEqual(missingTipRecord);
+});
+
+it.each([
+  ["拾い", "tako", (db: Db, workspace: WorkspaceConfig, task: Task) => prepareAtPickup(db, workspace, task)],
+  ["start_work", "human", async (db: Db, workspace: WorkspaceConfig, task: Task, clock: FakeClock, workspacesDir: string) =>
+    expect(await startWorkThroughHumanDoor({ db, pollNow: () => {}, workspace, workspacesDir }, task.id, () => clock.now(), "webui")).toMatchObject({ ok: true })],
+] as const)("着地した tip が名前の場所に無い根の下の完了した子に足した孫は、%sで子の内容を内容比較で読んで子のブランチから切られ、根に landed_tip_missing が1件刻まれ、2つ目の孫でも増えない", async (door, assignee, start) => {
+  const { workspace, db, clock, root, child } = await landedRootWithDoneChild(`landed-tip-missing-${assignee}`, "missing");
+  const workspacesDir = await tempDir("tidepool-task-checkouts-");
+
+  for (const _n of [1, 2]) {
+    const grandchild = registerTask(db, { type: "work", title: door, purpose: "p", completion_criteria: "c", parent_id: child.id, assignee }, clock.now(), ...HUMAN_WEBUI);
+    await start(db, workspace, grandchild, clock, workspacesDir);
+    expect(git(workspace.path, "rev-parse", `task/${grandchild.id}`)).toBe(git(workspace.path, "rev-parse", `task/${child.id}`));
+    expect(boardEvents(db, root.id, "landed_tip_missing")).toEqual(missingTipRecord);
+  }
+});
+
+it("着地した tip が名前の場所で引ければ、それに含まれる完了した子の下に足した孫は保護ブランチから切られ、landed_tip_missing を刻まない", async () => {
+  const { workspace, db, clock, root, child } = await landedRootWithDoneChild("landed-tip-resolved-pickup", "child");
+  const grandchild = attachUnsettledChild(db, clock, child.id);
+
+  await prepareAtPickup(db, workspace, grandchild);
+
+  expect(git(workspace.path, "rev-parse", `task/${grandchild.id}`)).toBe(git(workspace.path, "rev-parse", "refs/remotes/origin/main"));
+  expect(boardEvents(db, root.id, "landed_tip_missing")).toEqual([]);
+});
+
+it("着地を待つ完了タスクの数えは、着地した tip が名前の場所に無い根の下の完了した子の系譜を読んでも landed_tip_missing を刻まない", async () => {
+  const { workspace, db, root, child } = await landedRootWithDoneChild("landed-tip-missing-count", "missing");
+
+  expect(taskIdsAwaitingLanding(db, () => workspace, "tako", "tako")).toEqual([child.id]);
+
+  expect(boardEvents(db, root.id, "landed_tip_missing")).toEqual([]);
 });
 
 // ADR 0500 決定9: merge の記録は、昇格の断念が効いていても根の着地を終える —— 削除の扉もそれまで断念に依らず拒む
