@@ -886,13 +886,16 @@ export type HiddenGitignoreRecord = {
   paths?: readonly string[];
   /** ADR 0511 決定1・2: 書き手が種にした worktree と base —— 検査は導き直さない。 */
   bases: readonly BaseWorktree[];
+  /** ADR 0511 決定3: 2つの段の取り置きが並ぶときのもう一方の段の base —— どちらかの段が中身を取った path は記録が中身を持つので、base の gitlink
+   *  は段ごとの積。 */
+  otherStageBases?: readonly BaseWorktree[];
   /** 取り置きの経路でも残る `task/<id>` の tip —— ADR 0499 決定2: 解放の記録は tip も含むので、本体の worktree の tree を記録しない取り置きでは
    *  記録の tree に数える。 */
   tip?: string;
 };
 
 /** ADR 0499 決定2・3・5・6: only name hidden declarations absent from the release record, within a deadline of their own. */
-export function boardHiddenGitignores(cwd: string, objectsFrom: string, { trees, paths = [], bases, tip }: HiddenGitignoreRecord): string[] {
+export function boardHiddenGitignores(cwd: string, objectsFrom: string, { trees, paths = [], bases, otherStageBases, tip }: HiddenGitignoreRecord): string[] {
   const bounded = boundedRunner(Date.now() + WORKER_TREE_GIT_TIMEOUT_MS, () => true);
   try {
     if (!lstatSync(cwd).isDirectory()) throw new Error("the checkout is no longer a directory");
@@ -905,7 +908,6 @@ export function boardHiddenGitignores(cwd: string, objectsFrom: string, { trees,
       const entriesByRef = new Map([...treeRefs].map((sha) => [sha, entriesOf(sha)]));
       const recordedTrees = trees.filter(({ sha }) => treeRefs.has(sha));
       if (tip && treeRefs.has(tip) && !recordedTrees.some(({ path, flattened }) => !path && !flattened)) recordedTrees.push({ sha: tip });
-      const entries = recordedTrees.flatMap(({ sha, path }) => path ? [] : entriesByRef.get(sha)!);
       const recorded = new Set(paths);
       for (const { sha, path } of recordedTrees) {
         const prefix = path ? `${path}/` : "";
@@ -913,7 +915,10 @@ export function boardHiddenGitignores(cwd: string, objectsFrom: string, { trees,
       }
       // ADR 0494 の射程の境界: base の gitlink は populated な submodule として入れ子の repo の項目に取らない。
       const gitlinks = new Set(baseGitlinks(cwd, bases, entriesOf));
-      const tracked = trackedNestedRepos(cwd, entries);
+      if (otherStageBases) {
+        const shared = new Set(baseGitlinks(cwd, otherStageBases, entriesOf));
+        for (const gitlink of gitlinks) if (!shared.has(gitlink)) gitlinks.delete(gitlink);
+      }
       const hidden = new Set<string>();
       walkNestedRepos(view, cwd, [""], gitlinks, (repo) => {
         const prefix = repo ? `${repo}/` : "";
@@ -926,9 +931,7 @@ export function boardHiddenGitignores(cwd: string, objectsFrom: string, { trees,
           const fullPath = prefix + path;
           if ((!inherited || inherited.get(fullPath) === prefix + source) && !hasAncestorAmong(fullPath, gitlinks)) hidden.add(fullPath);
         }
-        const repos = untrackedNestedRepos(scoped).map((path) => prefix + path);
-        if (!repo) repos.push(...tracked);
-        return { candidates: repos, parentRules: { worktree: "" }, listing: undefined };
+        return { candidates: untrackedNestedRepos(scoped).map((path) => prefix + path), parentRules: { worktree: "" }, listing: undefined };
       });
       return [...hidden].sort();
     }, objectsFrom);

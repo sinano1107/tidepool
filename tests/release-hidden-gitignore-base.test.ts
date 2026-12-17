@@ -2,7 +2,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { keptNestedWorktreeRef, keptWorktreeRef, latestEventOfTask } from "../src/events.js";
+import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask } from "../src/events.js";
 import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig, writeBoardRefs } from "../src/workspace.js";
 import { addSubmodule, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, submoduleSource } from "./harness.js";
@@ -121,7 +121,7 @@ it("a kept linked worktree's own head is its base, so a submodule in that head i
   expect(hiddenGitignores(task)).toEqual({ paths: [] });
 });
 
-it.each([true, false])("when a stopped second stage and a finishing first stage share one record, the main worktree's base is the second stage's recorded parent (task branch present: %s, ADR 0511 決定3)", async (withTaskBranch) => {
+it.each([true, false])("when a stopped second stage and a finishing first stage share one record, a base gitlink is one both stages' bases share, so a nested repo the first stage kept at the recorded parent's gitlink is walked (task branch present: %s, ADR 0511 決定3)", async (withTaskBranch) => {
   const { named, task, place } = await pickedUp("base-both-stages", seedSubmodule(await submoduleSource("base-both-stages-source")));
   if (!withTaskBranch) dropTaskBranch(named, task);
   dropSubmoduleForNestedRepo(place.path);
@@ -134,7 +134,23 @@ it.each([true, false])("when a stopped second stage and a finishing first stage 
 
   const [kept] = keptEvents(db, task.id);
   expect(kept!.refs.map(({ ref }) => ref)).toEqual(expect.arrayContaining([keptWorktreeRef(task.id, kept!.pickup), keptNestedWorktreeRef(task.id, kept!.pickup)]));
-  expect(hiddenGitignores(task)).toEqual({ paths: [] });
+  expect(hiddenGitignores(task)).toEqual({ paths: ["sub/x/.gitignore"] });
+});
+
+it("when a stopped second stage kept a submodule the worker's HEAD added and a finishing first stage shares its record, that gitlink is no base gitlink, so the walk names the hidden declaration inside it (ADR 0511 決定3)", async () => {
+  const { task, place } = await pickedUp("base-both-stages-head-adds");
+  commitSubmodule(place.path, await submoduleSource("base-both-stages-head-adds-source"), "sub");
+  hideItself(join(place.path, "sub", "x"));
+  const aside = join(place.path, "..", "git-aside");
+  renameSync(join(place.path, ".git"), aside);
+  releaseStoppedBefore(db, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
+  renameSync(aside, join(place.path, ".git"));
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  const [kept] = keptEvents(db, task.id);
+  expect(kept!.refs.map(({ ref }) => ref)).toEqual(expect.arrayContaining([keptWorktreeRef(task.id, kept!.pickup), keptWorktreeNestedRef(task.id, kept!.pickup)]));
+  expect(hiddenGitignores(task)).toEqual({ paths: ["sub/x/.gitignore"] });
 });
 
 it("the second stage's base covers a linked worktree it told by its gitfile, so a submodule at the recorded parent's gitlink inside it is not walked", async () => {

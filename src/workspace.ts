@@ -6038,14 +6038,17 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     // 枝でも中身は checkout にしか無い。書く候補があれば作業はブランチの上にある
     if (nested.length > 0) return keep({ onBranch: candidate !== undefined, refused });
     // ADR 0511 決定2: 運ぶ WIP の親は HEAD —— 書き手は linked worktree を stage しない
-    if (candidate !== undefined && !refused) return { tip: candidate, readBases: () => [{ path: "", head }] };
+    if (candidate !== undefined && !refused) return { tip: candidate, readBases: () => ({ bases: [{ path: "", head }] }) };
     return keep(refused && { onBranch: true, refused });
   }, boardRefs);
 }
 
 /** 門の無い解放の `task/<id>` の値と、書き手が種にした worktree と base(ADR 0511 決定2)を読む手。ADR 0499 決定5: 名指しの読みは解放の本体の結果を
  *  変えないので、base も隠れた宣言の検査の中で読む。 */
-type ReleasedTipAndBases = { tip: string; readBases: () => BaseWorktree[] };
+type ReleasedTipAndBases = { tip: string; readBases: () => ReleaseBases };
+
+/** 隠れた宣言の検査が使う、段ごとの worktree と base(ADR 0511 決定2・3)。 */
+type ReleaseBases = Pick<HiddenGitignoreRecord, "bases" | "otherStageBases">;
 
 function releaseRefusedWork(db: Db, named: WorkspaceConfig, task: Task, now: Date, tip: string): RefusedWork | undefined {
   try {
@@ -6090,9 +6093,12 @@ function keepBeyondBranch(
   const { namedPlace, path: checkout } = place;
   const origins = read.origins!;
   const pickup = latestEventOfTask(db, task.id, "task_picked_up", latestEventOfTask(db, task.id, "task_checkout_opened")?.id)!.id;
-  // ADR 0511 決定2・3: 2段目の記録が並べば2段目の親、無ければこの段が種にした base —— 取り置き済みのやり直しは checkout を読み直す
+  // ADR 0511 決定2・3: この段が種にした base と、2段目の記録が並べばその親 —— base の gitlink は両方の段の積。取り置き済みのやり直しは checkout を読み直す
   let seededBases: BaseWorktree[] | undefined;
-  const readBases = () => secondStageBases(namedPlace, task.id, pickup) ?? seededBases ?? firstStageBases(origins, withCheckoutPaths(checkout, linkedWorktrees(place, origins).inside));
+  const readBases = (): ReleaseBases => ({
+    bases: seededBases ?? firstStageBases(origins, withCheckoutPaths(checkout, linkedWorktrees(place, origins).inside)),
+    otherStageBases: secondStageBases(namedPlace, task.id, pickup),
+  });
   if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup) return { tip: namedTip, readBases };
   const prefix = `${keptWorkRefPrefix(task.id)}${pickup}/`;
   const nestedRef = keptNestedWorktreeRef(task.id, pickup);
@@ -6294,18 +6300,18 @@ const releasePickup = (db: Db, taskId: string): number | undefined => latestEven
  *  retry は取り置きの question に答えるまで再開しない)。`task_checkout_release_failed` は書かない。やり直しの鍵は #4501 の規則: 取り置きか
  *  持つ event のある pickup は何もしない、ref があって event が無ければ event と question だけを足す。名前の場所の側の失敗は投げる(解放を負う)。
  *  返すのは、隠れた宣言の検査が使う worktree と base を読む手(ADR 0511 決定2)。 */
-function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, failure: Error, now: Date): () => BaseWorktree[] {
+function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, failure: Error, now: Date): () => ReleaseBases {
   const pickup = releasePickup(db, task.id);
   // 取り置きの ref と question の鍵は pickup —— 盤面の pickup は checkout を開く前に必ず刻む(`openTaskCheckout`)
   if (pickup === undefined) throw new Error(`task ${task.id} opened its task checkout without a pickup to key the set-aside`);
   const firstStageKept = latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup;
   // ADR 0511 決定2: base は記録が持つ tree —— 取り置けば記録の親。持てば記録に足したものは無いので `task/<id>` の tip(無ければ base は無い)
-  const readBases = (): BaseWorktree[] => {
+  const readBases = (): ReleaseBases => {
     const secondStage = secondStageBases(place.namedPlace, task.id, pickup);
-    if (secondStage) return secondStage;
+    if (secondStage) return { bases: secondStage };
     // ADR 0511 決定1: 1段目が種にした HEAD と linked worktree の head は `.git` からしか読めない —— 別の commit から導き直さない
     if (firstStageKept) throw new Error("the board cannot read the worktrees and bases the first stage of this release kept, because the git repository of the task checkout cannot be read");
-    return [{ path: "", head: namedTip || undefined }];
+    return { bases: [{ path: "", head: namedTip || undefined }] };
   };
   if (firstStageKept || holdsCheckout(db, task.id, pickup)) return readBases;
   const outcome = keepOrCountWorktree(db, place, task, pickup, namedTip, now);
@@ -6732,7 +6738,7 @@ function bringTaskCheckout(
   let namedTip = "";
   let nextTip: string | undefined;
   let observation: TaskCheckoutWriteObservation | undefined;
-  let readBases: (() => BaseWorktree[]) | undefined;
+  let readBases: (() => ReleaseBases) | undefined;
   try {
     if (recorded) {
       observation = observeTaskCheckout(db, place, task.id, [recorded]);
@@ -6767,7 +6773,7 @@ function bringTaskCheckout(
     if (recorded) return { trees: [{ sha: recorded }], bases: [{ path: "", head: recorded }] };
     const kept = latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload;
     const tip = nextTip ?? namedTip;
-    if (kept?.path !== checkout || kept.refs.length === 0) return { trees: tip ? [{ sha: tip }] : [], bases: readBases!() };
+    if (kept?.path !== checkout || kept.refs.length === 0) return { trees: tip ? [{ sha: tip }] : [], ...readBases!() };
     if (kept.refs.some(({ worktree_paths }) => worktree_paths === null)
         || (kept.items.some(({ kind }) => kind === "linked_worktree") && kept.refs.every(({ worktree_paths }) => worktree_paths === undefined))) {
       throw new Error("the release record does not identify which worktree some kept refs hold");
@@ -6778,7 +6784,7 @@ function bringTaskCheckout(
       // 入れ子の worktree の項目の tree は checkout からの相対の path を持つ —— worktree_paths は位置でなく属する worktree(#4693)
       return (flattened ? [""] : worktree_paths ?? [""]).map((path) => ({ sha, path, flattened }));
     });
-    return { trees, tip, bases: readBases!() };
+    return { trees, tip, ...readBases!() };
   });
   if (nextTip) {
     const current = readRefSnapshotValue(namedPlace, taskRef);
