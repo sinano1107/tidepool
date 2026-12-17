@@ -105,6 +105,7 @@ import {
   closeObserved,
   commitOutOfBand,
   commitThroughTaskCheckout,
+  completeResolver,
   completeThroughTaskCheckout,
   convergeOn,
   failPrepareOnce,
@@ -652,6 +653,35 @@ it("local 着地の merge の conflict に解き手が2本立った後の答え�
 
   await expect(c.answer()).rejects.toThrow(`task/${c.second.id} does not merge cleanly into 'main'. The board opened the workbench at ${realpathSync(c.workbench)} for it.`);
   expect(c.resolvers()).toHaveLength(2);
+});
+
+// ADR 0507 決定1(#4762): 書く先の側だけを残した解決は書く先と同じ tree でも、盤面が書く値どうしなので履歴で読み、`task/<root>` へ運ばれる
+it("local 着地の解き手が根の側だけを残して完了すると、その解決が task/<root> に運ばれ、答え直しの merge が解き手を立て直さずに着地する", async () => {
+  const c = await conflictForResolver("local-landing-resolver-keeps-root-side");
+  await expect(c.answer()).rejects.toThrow("so the board raised a conflict resolver");
+  const [resolver] = c.resolvers();
+  const protectedSha = git(c.workspace.path, "rev-parse", "refs/heads/main");
+  await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "from the second task\n"));
+  settleReviews(c.db, c.clock.now());
+
+  await c.answer();
+
+  expect(c.resolvers()).toHaveLength(1);
+  expect(git(c.workspace.path, "show", "main:feature.txt")).toBe("from the second task");
+  expect(git(c.workspace.path, "merge-base", "--is-ancestor", protectedSha, "main")).toBe("");
+});
+
+// ADR 0507 決定1 / ADR 0289 決定2: 回答の積み残しはローカルのタスクブランチと比べる盤面が書く値どうし —— 根と同じ tree の解決もまだ届いていなければ積み残し
+it("根の側だけを残した解き手の解決がまだ task/<root> に帰っていなければ、local 着地の merge 回答は積み残しで拒まれ、解き手を立て直さない", async () => {
+  const c = await conflictForResolver("local-landing-resolver-not-carried");
+  await expect(c.answer()).rejects.toThrow("so the board raised a conflict resolver");
+  const [resolver] = c.resolvers();
+  await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "from the second task\n"), { deliver: false });
+  settleReviews(c.db, c.clock.now());
+
+  await expect(c.answer()).rejects.toThrow(`cannot merge yet: the task branch task/${c.second.id} does not carry all of the task's content yet`);
+
+  expect(c.resolvers()).toHaveLength(1);
 });
 
 /** local 着地の conflict(H7): 先の task が着地した保護ブランチへ、同じファイルを変えた task の `merge` が conflict する盤面。`others` は

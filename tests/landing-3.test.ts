@@ -875,7 +875,7 @@ it("merge back の conflict に手を付けないままの受理は、conflict �
   expect(head(workspace)).toBe("main");
   expect(git(workspace.path, "status", "--porcelain")).toBe("");
   expect(git(workspace.path, "rev-parse", `task/${work.id}`)).toBe(targetBefore);
-  expect(contentLeftBehindLocally(db, workspace, work.id, forkHead(workspace, work.id))).toEqual([repair.id]);
+  expect(contentLeftBehindLocally(db, workspace, work.id, forkHead(workspace, work.id), "outside")).toEqual([repair.id]);
 });
 
 // ADR 0373 決定7 / ADR 0370 決定1: 2回目の比較は merge back のやり直しの fetch の await の後、`task/<id>` を読む直前に掛かる
@@ -988,7 +988,7 @@ it.each<[string, (workbench: string, repairId: string) => void]>([
 
   finish(db, clock, work);
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "landed", form: "open_pull_request_updated" });
-  expect(contentLeftBehindLocally(db, pr.workspace, work.id, forkHead(pr.workspace, work.id))).toEqual([]);
+  expect(contentLeftBehindLocally(db, pr.workspace, work.id, forkHead(pr.workspace, work.id), "outside")).toEqual([]);
 });
 
 it("merge back の conflict を名前の場所で手で解いてから答えると、`repaired by hand` は動いた帰り先を名指して拒む(ADR 0373 決定1)", async () => {

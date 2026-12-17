@@ -66,7 +66,8 @@ it("子の内容が届いていない親は pickup されず、床で止まる�
 
 it("子の内容を比べられなければ、その workspace の Quarantine にして親を拾わない", async () => {
   const b = await undeliveredChild();
-  await shimGit({ fails: ["merge-tree", "fatal: the object store cannot be read"] });
+  // ADR 0507 決定1: 床の読みは子の tip を `task/<親>` の履歴で比べる
+  await shimGit({ fails: ["--is-ancestor", "fatal: the object store cannot be read"] });
   const worker = schedule(b);
 
   await b.clock.advance(HOURLY);
