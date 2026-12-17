@@ -1540,9 +1540,9 @@ export const answerSkillsFromDisk = (args: readonly string[], cwds: readonly str
 });
 
 /** Codex app-server に答える fake の Board call(ADR 0259 の skill の列挙と観測)。要求ごとの `result` は
- *  `answer(args, cwds)` が返す —— args に `--strict-config` があれば観測、無ければ列挙。cwds は要求の `params.cwds`。
+ *  `answer(args, cwds, env)` が返す —— args に `--strict-config` があれば観測、無ければ列挙。cwds は要求の `params.cwds`、env は口に渡した env。
  *  null を返すと口が答えを返さなかった(上限到達)ことにする。`calls` に注文と、stdin に流れた要求(initialize を除く)を残す。 */
-export function fakeAppServerCall(answer: (args: readonly string[], cwds: readonly string[]) => unknown) {
+export function fakeAppServerCall(answer: (args: readonly string[], cwds: readonly string[], env: NodeJS.ProcessEnv) => unknown) {
   const calls: Array<{ spec: BoardCallSpec; requests: Array<{ method: string; params: any }> }> = [];
   const call = (async (spec: BoardCallSpec, read: (proc: ContainedProcess, done: () => void) => (code: number | null) => unknown) => {
     const io = { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() };
@@ -1553,7 +1553,7 @@ export function fakeAppServerCall(answer: (args: readonly string[], cwds: readon
       .map((line) => JSON.parse(line))
       .filter((request) => request.id > 1);
     calls.push({ spec, requests });
-    const results = requests.map((request) => ({ id: request.id, result: answer(spec.args, request.params.cwds) }));
+    const results = requests.map((request) => ({ id: request.id, result: answer(spec.args, request.params.cwds, spec.env) }));
     if (results.some(({ result }) => result === null)) return null;
     io.stdout.end([{ id: 1, result: {} }, ...results].map((line) => `${JSON.stringify(line)}\n`).join(""));
     await once(io.stdout, "end");

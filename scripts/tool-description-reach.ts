@@ -12,7 +12,7 @@
  *  (`serve` は子として立つ対照の MCP の口で、人間は打たない) */
 import { spawnSync } from "node:child_process";
 import { globSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -93,7 +93,8 @@ if (mode === "serve") {
       const result = run("codex", [
         "--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "--skip-git-repo-check", "-s", "read-only", "-m", model, "-C", scratch,
         ...configArgs(config),
-      ], { ...process.env, CODEX_ROLLOUT_TRACE_ROOT: trace }, "Reply with the single word DONE.");
+        // ADR 0510 決定2: 盤面の worker と同じく空の HOME。CODEX_HOME の既定は HOME から導かれるので先に解く
+      ], { ...process.env, CODEX_HOME: process.env.CODEX_HOME ?? join(homedir(), ".codex"), HOME: mkdtempSync(join(scratch, "home-")), CODEX_ROLLOUT_TRACE_ROOT: trace }, "Reply with the single word DONE.");
       if (result.status !== 0) console.log(`${model}: codex exited ${result.status}: ${result.stderr.trim().split("\n").at(-1)}`);
       // 推論の request(input を持つ payload)の tool の列だけを読む —— 上の段の `tools` と、responses lite の `additional_tools` の
       // input(rust-v0.163.0 の実測)。0.174.0 は websocket の warmup が tool の列を運び、推論の request は previous_response_id で続く

@@ -155,8 +155,9 @@ functions. It prints one row per surface as a Markdown table:
   workspace, `codex debug prompt-input -c project_doc_max_bytes=0` carries exactly one
   `# AGENTS.md instructions` heading. The containment preflight looks for this heading (ADR 0148).
   The board's own `CODEX_HOME` is not touched
-- skill closure (ADR 0259 決定2・3): in a workspace with flat, nested, symlinked, root-level
-  (`.agents/skills/SKILL.md` itself) and ancestor skills, a skill in a disposable `CODEX_HOME`, and two unreadable `SKILL.md` files, the board's
+- skill closure (ADR 0259 決定2・3, ADR 0510 決定2): in a workspace with flat, nested, symlinked, root-level
+  (`.agents/skills/SKILL.md` itself) and ancestor skills, a skill in a disposable `CODEX_HOME`, a skill in a disposable `HOME`'s
+  `.agents/skills`, and two unreadable `SKILL.md` files, the board's
   own enumeration and observation close every skill. `codex exec` with the worker's flags is
   pointed at a fake Responses endpoint, and its first request is captured twice: without the
   board's `skills.config` every readable skill's marker is in it, and with it no skill is listed
@@ -350,6 +351,11 @@ nothing checks is left to the board's fail-closed handling.
 | The ambient instruction entrances stay closed | ADR 0156 決定1 | The containment preflight (step 5) |
 | `agents.max_concurrent_threads_per_session` takes effect whatever the multi-agent version | ADR 0134 決定3 | The key parses (step 5); its effect is not checked |
 | `skills/list` returns every skill `exec` loads, and a path's `enabled=false` closes it | ADR 0259 決定2・3, #1972 | Conformance row `skill closure` (step 7) |
+| `$HOME/.agents/skills` is a skill root under `--ignore-user-config`, and Codex takes `$HOME` from the env, so each launch's `HOME` decides it | ADR 0510 決定2 | Conformance row `skill closure` (step 7): a skill in the row's disposable `HOME` must reach the request without `skills.config` and be closed by its path |
+| No other skill root comes from `HOME` (rust-v0.174.0 `ext/skills/src/host_roots.rs:91-126` reads `dirs::home_dir()` for `.agents/skills` only) | ADR 0510 決定2 | The source re-read (step 4) |
+| A path-scoped `enabled=false` drops only that skill from `<skills_instructions>`: a same-name copy at another path stays | ADR 0501 決定1, ADR 0497 決定7 | Not checked: it needs a request with one same-name pair closed apart. If the original stays enabled in `skills/list`, the pre-spawn check refuses, because the name is permitted at the copy's path only. #4597's comment has the 0.174.0 run |
+| `policy.allow_implicit_invocation` in a skill's `agents/openai.yaml` closes the model's own call, so the copy leaves it out | ADR 0497 決定2 | Not checked: it needs a model run |
+| A `SKILL.md` without frontmatter is not listed, so the copy keeps a frontmatter | ADR 0497 決定2 | Conformance row `skill closure` (step 7): the frontmatter-less skill must be only in `errors[]` |
 | The harness's own git inherits the codex process's env, so `GIT_DIR=/nonexistent` keeps it from opening the checkout | ADR 0465 決定2 | Conformance row `worker env isolation` (step 7) |
 | `shell_environment_policy.exclude` removes `GIT_DIR` from the worker's shell, so the worker's git still opens the checkout | ADR 0465 決定2 | Conformance row `worker env isolation` (step 7), for the main thread's shell only. A subagent's shell is not checked: it needs a model that spawns one |
 | The work profile cannot write `.codex/` or `.agents/`; `skills/list` does not start a trusted workspace's MCP servers; `apply_patch` does not follow a symlink out of the checkout | ADR 0465 決定4 | Conformance rows `project layer writes`, `skills/list → trusted workspace mcp_servers` and `apply_patch through symlinks` (step 7) |

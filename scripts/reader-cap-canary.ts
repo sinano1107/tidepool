@@ -108,7 +108,8 @@ if (process.argv[2] === "serve") {
         "--ignore-rules",
         ...configArgs(codexCanaryConfig(server)),
       ],
-      { ...process.env, CODEX_HOME: codexHome },
+      // ADR 0510 決定2: 盤面の worker と同じく空の HOME(このホストの ~/.agents/skills を載せない)
+      { ...process.env, CODEX_HOME: codexHome, HOME: mkdtempSync(join(scratch, "home-")) },
       promptInput(workerPromptRecord("codex", [], PROMPT)).user,
     );
     // 同じ CODEX_HOME の他の session の rollout を消さないよう、cwd(先頭の session_meta)がこの canary の scratch のものだけを拾う

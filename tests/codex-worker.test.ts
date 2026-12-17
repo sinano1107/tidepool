@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
@@ -193,22 +193,6 @@ it("delivers the Codex skill by its declared name in the user turn and records i
   expect(userTurn).toContain(`## Workspace skill harbor-guide (work: ${path})\n\nFollow the harbor chart.\n`);
   expect(recorded.board).toContainEqual(expect.objectContaining({ part: "injected_skill", workspace: "work", name: "harbor-guide", path }));
   expect(recorded.board[0]).toMatchObject({ text: "Use harbor-guide." });
-}, GIT_FIXTURE_TEST_TIMEOUT);
-
-it("records an unlocked skill Codex cannot call on worker_spawned and passes no plugin dir (ADR 0448 decision 7)", async () => {
-  const workspace = await makeWorkspace("work");
-  await mkdir(join(workspace.path, ".agents/skills/guide/agents"), { recursive: true });
-  commitWork(workspace.path, ".agents/skills/guide/SKILL.md", "---\nname: guide\n---\nbody\n");
-  commitWork(workspace.path, ".agents/skills/guide/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n");
-  const proc = await bootCodexOn(workspace, false, "skills: ['@workspace']\nunlock_skills: [guide]\n---\nUse {{skill:guide}}.");
-  const work = await registerWork(t, "tidy the docs", workspace.name);
-  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
-
-  const events = (await api(t.baseUrl, "GET", `/api/tasks/${work.id}/events`)).json;
-  const spawned = events.find((event: { kind: string }) => event.kind === "worker_spawned");
-  expect(spawned.payload.unlock_missing).toEqual(["guide"]);
-  expect(proc.calls[0]!.args).not.toContain("--plugin-dir");
-  expect(new TranscriptStore(t.dir).readPrompt(work.id, spawned.id)!.board[0]).toMatchObject({ text: "Use guide." });
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it.each([
@@ -553,6 +537,15 @@ function honestSkillsList(args: readonly string[], cwds: readonly string[]) {
   const closed = closedPaths(args);
   for (const skill of listed.data.flatMap((entry) => entry.skills)) skill.enabled = !closed.has(skill.path);
   return listed;
+}
+
+/** disk を読む Codex の代役: cwd の `.agents/skills/*` を `repo`、口に渡した `$HOME/.agents/skills/*` を `user` で(dir 名を名前に)返し、
+ *  観測では閉じた path を無効と答える。 */
+function answerSkillsWithHome(args: readonly string[], cwds: readonly string[], env: NodeJS.ProcessEnv) {
+  const closed = args.includes("--strict-config") ? closedPaths(args) : new Set<string>();
+  const at = (root: string, scope: string) =>
+    existsSync(root) ? readdirSync(root).map((name) => ({ name, path: join(root, name, "SKILL.md"), scope, enabled: !closed.has(join(root, name, "SKILL.md")) })) : [];
+  return { data: cwds.map((cwd) => ({ cwd, skills: [...at(join(cwd, ".agents/skills"), "repo"), ...at(join(env.HOME!, ".agents/skills"), "user")], errors: [] })) };
 }
 
 const HOME_SKILL = "/board/fixture/home/.agents/skills/home-skill/SKILL.md";
@@ -963,9 +956,12 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(task(f.db));
     const { env } = f.process.calls[0]!;
     expect(env.TMPDIR).toEqual(expect.any(String));
+    // ADR 0510 決定2: HOME は盤面の HOME でなく spawn ごとの空の dir(task temp の兄弟)—— 写しの置き場は別のテストが固定する
+    expect(dirname(env.HOME!)).toBe(dirname(env.TMPDIR!));
+    expect(readdirSync(env.HOME!)).toEqual([]);
     expect(env).toStrictEqual({
       PATH: ["/opt/tidepool/bin", dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
-      HOME: "/home/board",
+      HOME: env.HOME,
       TMPDIR: env.TMPDIR,
       // ADR 0460 決定3: 道具が $HOME の下に書く先は task temp の下(Claude の spawn env と同じ値)、offline の強制は無い
       XDG_CONFIG_HOME: join(env.TMPDIR!, "xdg", "config"),
@@ -1285,6 +1281,39 @@ describe("CodexWorker (ADR 0098)", () => {
     const withoutHost = await allowlistFixture(["@workspace"]);
     await withoutHost.start(value(withoutHost.db));
     expect(filesystem(withoutHost.process.calls[0]!.args, profile)).not.toContain(".system");
+  });
+
+  it("解錠の列の写しは spawn ごとの HOME に置かれ、列挙・観測・spawn が同じ HOME を読み、元を path で閉じて写しだけを許し、session が閉じれば消える(ADR 0510 決定2 / ADR 0497 決定7)", async () => {
+    const f = await fixture(undefined, undefined, undefined, undefined, {
+      appServer: answerSkillsWithHome,
+      registryFiles: {
+        "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: ['@workspace']\nunlock_skills: [guide, filing]\n---\nUse {{skill:guide}} and {{skill:filing}}.",
+      },
+    });
+    await mkdir(join(f.workspace, ".agents/skills/guide/agents"), { recursive: true });
+    await writeFile(join(f.workspace, ".agents/skills/guide/SKILL.md"), "---\nname: guide\ndescription: Guide.\n---\nbody\n");
+    await writeFile(join(f.workspace, ".agents/skills/guide/agents/openai.yaml"), "policy:\n  allow_implicit_invocation: false\n");
+    await mkdir(join(f.workspace, ".tidepool/skills/filing"), { recursive: true });
+    await writeFile(join(f.workspace, ".tidepool/skills/filing/SKILL.md"), "---\ndescription: File it.\n---\nbody\n");
+
+    const value = task(f.db);
+    await f.start(value);
+
+    const { env, args } = f.process.calls[0]!;
+    const home = env.HOME!;
+    const copies = join(home, ".agents/skills");
+    expect(basename(home).startsWith(`tidepool-codex-${value.id}-home-`)).toBe(true);
+    expect(dirname(home)).toBe(realpathSync(tmpdir()));
+    expect(dirname(env.TMPDIR!)).toBe(dirname(home));
+    expect(f.appServer.map(({ spec }) => spec.env.HOME)).toEqual([home, home]);
+    expect([...closedPaths(args)]).toEqual([join(f.workspace, ".agents/skills/guide/SKILL.md")]);
+    expect(spawnedSkills(f)).toMatchObject({ permitted: ["filing", "guide"], paths: { guide: join(copies, "guide/SKILL.md"), filing: join(copies, "filing/SKILL.md") } });
+    expect(listEventsOfKinds(f.db, ["worker_spawned"])[0]!.payload).not.toHaveProperty("unlock_missing");
+    expect(filesystem(args, "tidepool-work")).toContain(`${JSON.stringify(copies)}="read"`);
+    expect(boardText(args).startsWith("Use guide and filing.")).toBe(true);
+
+    f.process.emitExit(0, null);
+    expect(existsSync(home)).toBe(false);
   });
 
   it("worker_spawned は封じ込めの観測の後・本文の描画の前に書かれ、Roster はその id の時点の Executor —— 観測の最中に pickup された親の worker が載る(ADR 0295 決定4)", async () => {
