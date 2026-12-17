@@ -1,5 +1,7 @@
 # 盤面は spawn ごとに届けるものを、Harness が読み直す共有の置き場の開け閉めで分けず、Codex には spawn ごとの HOME を渡す
 
+**Status 追記: 決定2 の「task temp の兄弟の session の dir として作る」は改めた。`HOME` は `/tmp` の外の盤面の家の置き場に作る。Linux では `:slash_tmp` の deny の下で、`/tmp` に置いた読みの行が sandbox に現れなかった** ([ADR 0512](0512-the-codex-per-spawn-home-lives-in-the-board-home-outside-tmp.md)、2026-12-17、issue #4710)。
+
 2026-12-17 の grilling(issue #4597、#4710 の実装前の調査で戻った)で決定。#4710 は、Codex の写しを盤面の
 `CODEX_HOME/skills/<spawn-id>/` に置き、名指さない spawn では他の spawn の写しの path を `skills.config` の deny で閉じる設計だった。
 固定版の Codex 0.174.0 は、session の途中で user scope の root(`CODEX_HOME/skills`、`$HOME/.agents/skills`)を探し直し、subagent の
