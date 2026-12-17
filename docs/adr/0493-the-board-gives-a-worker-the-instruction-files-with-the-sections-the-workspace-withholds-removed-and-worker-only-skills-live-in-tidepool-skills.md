@@ -4,6 +4,8 @@
 
 **Status 追記: 決定6 の名指しは定義の `skills` ではなく解錠の列で行う(`skills` にも名前を入れる)。写しは許す鍵から `disable-model-invocation` を外した frontmatter を持つ。名指した skill が写しの元になるどの置き場にも無ければ組を止め、ある Harness の置き場に無いだけなら記録する。重なりの Quarantine は checkout の skill との重なりに限る** ([ADR 0497](0497-the-unlock-column-names-every-skill-the-board-delivers-as-a-copy-each-harness-copies-only-from-its-own-places-and-tidepool-skills.md)、2026-12-14、issue #4597)。
 
+**Status 追記: 決定6 の「注入はしない」は取り消す。`.tidepool/skills/` の skill も注入の列に入れられ、飛ばされたら困る skill は定義の著者が注入する —— 名指しは呼べることだけを約束する([ADR 0513](0513-naming-a-skill-in-a-definition-body-promises-only-that-it-can-be-called-and-the-author-injects-what-must-not-be-skipped-including-tidepool-skills.md)、2026-12-18、issue #4841)。**
+
 2026-12-12 の triage と grilling(issue #4526、#4284 の派生)で決定。repo の `CLAUDE.md` / `AGENTS.md` には、人間が手元で動かす agent の
 session を前提にした行がよくある(tidepool では `gh` を使え・label の対応表・`workflow.md` への誘導・権限を上げて再実行)。盤面はそれを
 そのまま worker に渡していた(ADR 0448 で、CLI の読み方を変えないとした)。行を手で別の file に分けると、普段の session のたびに別の
