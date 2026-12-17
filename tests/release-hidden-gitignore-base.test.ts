@@ -216,3 +216,55 @@ it("a retry that finds .git unreadable after the first stage kept cannot reread 
 
   expect(hiddenGitignores(task)).toEqual({ reason: "the board cannot read the worktrees and bases the first stage of this release kept, because the git repository of the task checkout cannot be read" });
 });
+
+it("when the record holds both stages and a retry finds .git unreadable, the first stage's base cannot be read, so the check records why instead of using the second stage's base alone (ADR 0511 決定3, #4842)", async () => {
+  const { task, place } = await pickedUp("base-both-stages-unreadable-retry", seedSubmodule(await submoduleSource("base-both-stages-unreadable-retry-source")));
+  dropSubmoduleForNestedRepo(place.path);
+  const aside = join(place.path, "..", "git-aside");
+  renameSync(join(place.path, ".git"), aside);
+  releaseStoppedBefore(db, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
+  renameSync(aside, join(place.path, ".git"));
+  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, getTask(db, task.id)!, NOW));
+  renameSync(join(place.path, ".git"), aside);
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  const [kept] = keptEvents(db, task.id);
+  expect(kept!.refs.map(({ ref }) => ref)).toEqual(expect.arrayContaining([keptNestedWorktreeRef(task.id, kept!.pickup), keptWorktreeRef(task.id, kept!.pickup)]));
+  expect(hiddenGitignores(task)).toEqual({ reason: "the board cannot read the worktrees and bases the first stage of this release kept, because the git repository of the task checkout cannot be read" });
+});
+
+it("when the record holds only the second stage, a retry that finds .git unreadable checks with that stage's base and records no reason about a first stage (ADR 0511 決定3, #4842)", async () => {
+  const { named, task, place } = await pickedUp("base-second-stage-only-unreadable-retry", seedSubmodule(await submoduleSource("base-second-stage-only-unreadable-retry-source")));
+  dropTaskBranch(named, task);
+  git(join(place.path, "sub"), "init", "--quiet");
+  hideItself(join(place.path, "sub", "x"));
+  rmSync(join(place.path, ".git"), { recursive: true });
+  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, task, NOW));
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  const [kept] = keptEvents(db, task.id);
+  expect(kept!.refs[0]!.ref).toBe(keptWorktreeRef(task.id, kept!.pickup));
+  expect(hiddenGitignores(task)).toEqual({ paths: [] });
+});
+
+it("when a stopped second stage wrote its record and a retry that finds .git readable carries the WIP, the check runs with the second stage's base the record holds (ADR 0511 決定3, #4842)", async () => {
+  const { named, task, place } = await pickedUp("base-second-stage-then-carry", seedSubmodule(await submoduleSource("base-second-stage-then-carry-source")));
+  writeFileSync(join(place.path, "edit.txt"), "wip\n");
+  git(place.path, "add", "edit.txt");
+  git(join(place.path, "sub"), "init", "--quiet");
+  hideItself(join(place.path, "sub", "x"));
+  const tip = git(named.path, "rev-parse", `refs/heads/task/${task.id}`);
+  const aside = join(place.path, "..", "git-aside");
+  renameSync(join(place.path, ".git"), aside);
+  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, task, NOW));
+  renameSync(aside, join(place.path, ".git"));
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  const [kept] = keptEvents(db, task.id);
+  expect(kept!.refs.map(({ ref }) => ref)).toEqual([keptWorktreeRef(task.id, kept!.pickup)]);
+  expect(git(named.path, "rev-parse", `refs/heads/task/${task.id}^`)).toBe(tip);
+  expect(hiddenGitignores(task)).toEqual({ paths: [] });
+});
