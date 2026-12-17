@@ -553,8 +553,12 @@ export function boardProse(input: {
   const { db, task } = input;
   // ADR 0448 決定7: テンプレートはこの spawn の定義本文だけで展開する。
   const definition = input.definition.systemPrompt;
-  // ADR 0497 決定1: 写しを届けた名前(`.tidepool/skills/` のものは checkout が運ばない)も在る
-  const missing = input.workspaceSkillNames && skillReferenceNames(definition).filter((name) => !input.workspaceSkillNames!.has(name) && !input.skillCallNames?.has(name));
+  // ADR 0497 決定1: 写しを届けた名前(`.tidepool/skills/` のものは checkout が運ばない)も在る。ADR 0513 決定3: 注入した名前も満たされている
+  const missing =
+    input.workspaceSkillNames &&
+    skillReferenceNames(definition).filter(
+      (name) => !input.workspaceSkillNames!.has(name) && !input.skillCallNames?.has(name) && !input.injectedSkills?.skills.some((skill) => skill.name === name),
+    );
   const { source, guidance, rosterAssignableTo } = guidanceByType(db, task, input.profile, input.spawnedEventId);
   const roster = buildRoster(input.registry.agents, rosterAssignableTo);
   // ADR 0461 決定1 / ADR 0438 決定1: reviewer の Authority は Roster 節を指す行だけで、節があるときだけ持つ(被レビュー task の実行者が

@@ -279,6 +279,26 @@ it("does not record a reference to a delivered .tidepool/skills/ copy as missing
   expect(parts.find(({ part }) => part === "definition")).toMatchObject({ text: "ponytail and repo:filing", missing_skill_references: ["ponytail"] });
 });
 
+it("does not record a reference to a skill the spawn injected as missing, and keeps its name bare (ADR 0513 decision 3)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-18T00:00:00Z");
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const input = reviewInput(db, await boardDirs(), task, spawn(db, task, at));
+  const prose = (systemPrompt: string) =>
+    boardProse({
+      ...input,
+      definition: { systemPrompt, version: "0.0.0" },
+      workspaceSkillNames: new Set(),
+      skillCallNames: new Map(),
+      injectedSkills: { workspace: "repo", skills: [{ name: "file-an-issue", path: ".tidepool/skills/file-an-issue/SKILL.md", body: "b" }] },
+    }).find(({ part }) => part === "definition");
+
+  const injected = prose("{{skill:file-an-issue}}");
+  expect(injected).toMatchObject({ text: "file-an-issue" });
+  expect(injected).not.toHaveProperty("missing_skill_references");
+  expect(prose("{{skill:file-an-issue}} and {{skill:tdd}}")).toMatchObject({ text: "file-an-issue and tdd", missing_skill_references: ["tdd"] });
+});
+
 const GH_UNAUTHENTICATED = "The `gh` CLI has no GitHub authentication in this environment.";
 const GH_THROUGH_VERBS = `${GH_UNAUTHENTICATED} Reach GitHub through the \`gh_*\` tools.`;
 
