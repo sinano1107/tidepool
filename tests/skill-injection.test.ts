@@ -281,6 +281,14 @@ it.each([
     git(repo, "add", "-f", "--", ".codex/skills/vendored");
     git(repo, "commit", "-m", "link");
   }, ".codex/skills/vendored"],
+  ["別の link を途中に通る link の先の SKILL.md", (repo: string) => {
+    commitSkill(repo, "third_party/pack/SKILL.md", "---\nname: filing\n---\nbody\n");
+    mkdirSync(join(repo, ".agents/skills"), { recursive: true });
+    symlinkSync("third_party", join(repo, "vendor"));
+    symlinkSync("../../vendor/pack", join(repo, ".agents/skills/pack"));
+    git(repo, "add", "-f", "--", "vendor", ".agents/skills/pack");
+    git(repo, "commit", "-m", "links");
+  }, ".agents/skills/pack"],
 ])(".tidepool/skills/ の名前は Codex の置き場の%sの frontmatter の name と重なる", async (_case, arrange, place) => {
   const ws = await makeWorkspace("overlap-codex");
   commitSkill(ws.path, ".tidepool/skills/filing/SKILL.md");

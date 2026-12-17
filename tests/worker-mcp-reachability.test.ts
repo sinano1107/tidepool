@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -162,6 +162,16 @@ it("Codex の probe は worker と同じ -c mcp_servers.tidepool.* を required=
   expect(probe.args).toContain("mcp_servers.tidepool.required=true");
   probe.spawn.emitExit(1, null);
   await probe.result;
+});
+
+it("Codex の probe は probe ごとに作る空の HOME で起こし、終われば消す —— 盤面の HOME は渡さない(ADR 0510 決定2)", async () => {
+  const probe = await startCodexProbe();
+  const home = probe.spawn.calls[0]!.env.HOME!;
+  expect(home).not.toBe(process.env.HOME);
+  expect(readdirSync(home)).toEqual([]);
+  probe.spawn.emitExit(1, null);
+  await probe.result;
+  expect(existsSync(home)).toBe(false);
 });
 
 it("Codex の probe は thread.started を観測すれば成立", async () => {

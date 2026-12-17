@@ -1309,7 +1309,10 @@ describe("CodexWorker (ADR 0098)", () => {
     expect([...closedPaths(args)]).toEqual([join(f.workspace, ".agents/skills/guide/SKILL.md")]);
     expect(spawnedSkills(f)).toMatchObject({ permitted: ["filing", "guide"], paths: { guide: join(copies, "guide/SKILL.md"), filing: join(copies, "filing/SKILL.md") } });
     expect(listEventsOfKinds(f.db, ["worker_spawned"])[0]!.payload).not.toHaveProperty("unlock_missing");
+    // 観測と spawn は同じ表(ADR 0259 決定3)。HOME そのものには行が無く、`:root` の deny の下に残る
     expect(filesystem(args, "tidepool-work")).toContain(`${JSON.stringify(copies)}="read"`);
+    expect(f.appServer[1]!.spec.args.join("\n")).toContain(`${JSON.stringify(copies)}="read"`);
+    expect(filesystem(args, "tidepool-work")).not.toContain(`${JSON.stringify(home)}=`);
     expect(boardText(args).startsWith("Use guide and filing.")).toBe(true);
 
     f.process.emitExit(0, null);

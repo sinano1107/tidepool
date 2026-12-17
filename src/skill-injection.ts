@@ -118,31 +118,43 @@ function skillNameOverlaps(read: CheckoutRead): SkillNameOverlap[] {
   return tidepoolNames.flatMap((name) => (named.has(name) ? [{ name, paths: [`${TIDEPOOL_SKILLS_DIR}/${name}`, ...named.get(name)!] }] : []));
 }
 
-/** Codex の読み方(#4597 の実測): skill の root を再帰的に、link も辿って読み、SKILL.md ごとに frontmatter の `name`(無ければその dir 名)で呼ぶ。
- *  tree の外(絶対 path・root の上)を指す link は読めず数えない —— その skill は翻訳が checkout の外として閉じる(ADR 0335 決定1)。
- *  link の輪は同じ dir を2度読まずに止める。 */
+/** Codex の読み方: skill の root を再帰的に、link も辿って読み、SKILL.md ごとに frontmatter の `name`(無ければその dir 名)で呼ぶ(ADR 0337
+ *  決定2。入れ子と link の先は版上げの適合試験の `skill closure` の行が載ることを確かめる形)。tree の外(絶対 path・root の上)を指す link は
+ *  読めず数えない —— その skill は翻訳が checkout の外として閉じる(ADR 0335 決定1)。link の輪は同じ dir を2度読まずに止める。 */
 function codexSkillNamesUnder(read: CheckoutRead, start: string): string[] {
   const names: string[] = [];
   const seen = new Set<string>();
   // `path` は Codex が見る綴り(dir 名の出所)、`real` は link を解いた tree の path(読む先)
   const walk = (path: string, real: string) => {
-    let entry = read(real);
-    for (let hops = 0; entry?.kind === "link"; hops++) {
-      const target = posix.normalize(posix.join(posix.dirname(real), entry.target));
-      if (hops > 40 || posix.isAbsolute(entry.target) || target === ".." || target.startsWith("../")) return;
-      real = target;
-      entry = read(real);
-    }
+    const at = resolveInTree(read, real);
+    const entry = at === undefined ? undefined : read(at);
     if (entry?.kind === "file" && posix.basename(path) === "SKILL.md") {
       const name = codexSkillNameOf(splitFrontmatter(normalizeCheckoutFrontmatter(entry.content))?.frontmatter, posix.basename(posix.dirname(path)));
       if (name !== undefined) names.push(name);
     }
-    if (entry?.kind !== "dir" || seen.has(real)) return;
-    seen.add(real);
-    for (const child of entry.entries) walk(`${path}/${child}`, `${real}/${child}`);
+    if (entry?.kind !== "dir" || seen.has(at!)) return;
+    seen.add(at!);
+    for (const child of entry.entries) walk(`${path}/${child}`, `${at}/${child}`);
   };
   walk(start, start);
   return names;
+}
+
+/** tree の path の link を、どの段でも解いた tree の path。tree の外を指す link と、解き終わらない link の輪は undefined。 */
+function resolveInTree(read: CheckoutRead, path: string, depth = 0): string | undefined {
+  if (depth > 40) return undefined;
+  let at = "";
+  for (const part of path.split("/")) {
+    at = at ? `${at}/${part}` : part;
+    const entry = read(at);
+    if (entry?.kind !== "link") continue;
+    const target = posix.normalize(posix.join(posix.dirname(at), entry.target));
+    if (posix.isAbsolute(entry.target) || target === ".." || target.startsWith("../")) return undefined;
+    const resolved = resolveInTree(read, target, depth + 1);
+    if (resolved === undefined) return undefined;
+    at = resolved;
+  }
+  return at;
 }
 
 /** 重なりを読む置き場だけの、名前の場所の `commit` の tree。読む blob(置き場の直下の entry と、Codex の置き場の SKILL.md)は1回の
@@ -156,7 +168,8 @@ export function skillNameOverlapsAt(repo: string, commit: string): SkillNameOver
   };
   const places = gitTreeReader(repo, commit, SKILL_NAME_PLACES, prefetch);
   let whole: CheckoutRead | undefined;
-  const inPlace = (path: string) => SKILL_NAME_PLACES.some((place) => path === place || path.startsWith(`${place}/`));
+  // 置き場とその親の dir は狭めた読みが答える
+  const inPlace = (path: string) => SKILL_NAME_PLACES.some((place) => path === place || path.startsWith(`${place}/`) || place.startsWith(`${path}/`));
   return skillNameOverlaps((path) => (inPlace(path) ? places(path) : (whole ??= gitTreeReader(repo, commit))(path)));
 }
 
@@ -169,6 +182,8 @@ export function ownSkillNameOverlaps(
   writtenByTask: (paths: string[]) => string[],
 ): string[] {
   const under = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
+  // shortcut: 置き場の外の link の先(Codex の置き場の entry が指す dir)への書き込みは task のものと数えず、その重なりは spawn の時点の task の
+  // 失敗に落ちる。link の先を書き換えて重なりを作る task が観測されたら、重なりの path に link の先を足す
   const touched = delta.map(({ path }) => path).filter((path) => SKILL_NAME_PLACES.some((place) => under(path, place)));
   if (touched.length === 0) return [];
   const before = new Set(skillNameOverlapsAt(repo, base).map(({ name }) => name));

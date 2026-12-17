@@ -78,9 +78,10 @@ export type CheckoutSkills = { carried: string[]; entries: string[] };
  *  enumerated − permitted, which each Harness closes its own way (Claude: `skillOverrides` `off`, ADR 0501 決定1; Codex: a
  *  path-scoped `enabled=false`). Entries are already
  *  grammar-validated (registry.ts). Both lists follow the enumeration order; `host` is the effective `@host` set
- *  the spawn records (ADR 0335 決定3). `unlockedCallNames` is the third positively known set: the `repo:<name>` calls this
- *  spawn delivers for the unlock column (ADR 0497 決定2・8). The copies can appear in init `skills`, and their call names
- *  are added once after the other permitted names. Other names under their plugin stay closed. */
+ *  the spawn records (ADR 0335 決定3). `unlockedCallNames` is the third positively known set: the call names of the copies
+ *  this spawn delivers for the unlock column (ADR 0497 決定2・8) —— Claude's `repo:<name>`, or Codex's copy names, which the caller
+ *  leaves out of `enumerated` so a same-name original cannot be permitted through them (ADR 0510 決定2). The call names are added
+ *  once after the other permitted names. Other names under their plugin stay closed. */
 export function resolveSkillAllowlist(
   allowlist: string[],
   enumerated: string[],
