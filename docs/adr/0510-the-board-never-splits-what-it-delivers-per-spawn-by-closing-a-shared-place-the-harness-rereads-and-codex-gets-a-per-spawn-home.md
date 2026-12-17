@@ -19,8 +19,9 @@ turn のたびに一覧を作り直す。一方 deny は spawn の時点で path
 2. **Codex の写しは、盤面が spawn ごとに作る `HOME` の下の `.agents/skills/<名前>/` に置く。その `HOME` は、写しの有無に関わらず、
    すべての Codex の起動(worker・preflight・probe)に渡す。** `HOME` は、Claude の plugin の dir と同じく task temp の兄弟の
    session の dir として作り、worker には読みだけを開ける。spawn 前の検査は、写しを置き終えたその `HOME` で走らせる。盤面の `HOME` を
-   worker に写すのは Claude の credentials のためで(ADR 0354 決定1)、Codex には写す理由が無い(ADR 0358 決定1)。どの起動にも渡すのは、
-   検査と worker が同じ root を読むため(ADR 0259 決定3)で、盤面の利用者の `~/.agents/skills` もどの Codex の起動からも見えなくなる
+   worker に写すのは Claude の credentials のためで(ADR 0354 決定1)、Codex には写す理由が無い(ADR 0358 決定1)。そのため ADR 0460 決定3 の
+   「`HOME` そのものは付け替えない」は、Codex の起動では改める(道具が `$HOME` の下に書く先を task temp へ向ける土台はそのまま)。どの起動にも渡すのは、
+   検査と worker が同じ root を読むため(ADR 0259 決定3、ADR 0147 決定3)で、盤面の利用者の `~/.agents/skills` もどの Codex の起動からも見えなくなる
    (今も user scope の skill は許可していない)。
 
 ## 採らなかった案
