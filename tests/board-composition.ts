@@ -24,6 +24,7 @@ export function composition(): BoardComposition {
     boardHomeId: TEST_BOARD_HOME,
     moonshotApiKeyFile: "/nonexistent/moonshot-api-key",
     codexHome: "/nonexistent/codex-home",
+    codexHomesDir: "/nonexistent/codex-homes",
     codexExecutable: "/nonexistent/bin/codex",
     codexOnPath: false,
     githubAuth: undefined,

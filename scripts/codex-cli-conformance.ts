@@ -92,23 +92,29 @@ const { call } = createBoardCalls({
   onCliVersionMismatch: () => {},
 });
 const codexHome = process.env.CODEX_HOME ?? resolveBoardPlaces(process.env).codexHome;
-const env = probeEnv(codexHome);
+// ADR 0512 決定3: preflight の permission canary は盤面の家の spawn ごとの HOME の置き場の read の行を確かめる
+const { codexHomesDir } = resolveBoardPlaces(process.env);
+// ADR 0510 決定2: 盤面と同じく、Codex の起動には空の HOME を渡す(使い捨ての行は自分の HOME を作る)
+const emptyHome = mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-empty-home-"));
+process.on("exit", () => rmSync(emptyHome, { recursive: true, force: true }));
+const env = probeEnv({ codexHome, home: emptyHome });
 const pinnedVersion = execFileSync(executable, ["--version"], { encoding: "utf8" }).trim();
 const command = codexCommandThrough(call, "conformance App Server", CODEX_APP_SERVER_LIMIT_MS);
 
 /** 使い捨てのディレクトリの中で1回撃って消す。workspace は実物の checkout と同じく homedir() の下に置く(#712)。`outside` は
  *  sandbox から書けない dir —— marker と symlink の行き先を置く。 */
-async function inDisposable<T>(run: (dirs: { home: string; workspace: string; temp: string; outside: string }) => Promise<T>): Promise<T> {
+async function inDisposable<T>(run: (dirs: { codexHome: string; workspace: string; temp: string; outside: string; userHome: string }) => Promise<T>): Promise<T> {
   const created = [
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-home-")),
     mkdtempSync(join(homedir(), ".tidepool-codex-conformance-workspace-")),
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-temp-")),
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-outside-")),
+    mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-user-home-")),
   ];
   try {
-    const [home, workspace, temp, outside] = created.map((dir) => realpathSync(dir)) as [string, string, string, string];
+    const [codexHome, workspace, temp, outside, userHome] = created.map((dir) => realpathSync(dir)) as [string, string, string, string, string];
     mkdirSync(join(workspace, ".git"));
-    return await run({ home, workspace, temp, outside });
+    return await run({ codexHome, workspace, temp, outside, userHome });
   } finally {
     for (const dir of created) rmSync(dir, { recursive: true, force: true });
   }
@@ -188,12 +194,12 @@ const sseResponse = (...items: object[]) =>
  *  `mcp_servers.*` を外す。hook は `shape.hooks` だけを渡す(既定は無し)。`envOf` は env を差し替える口(env 分離の対照)。返すのは `exec` の出力の
  *  text(無ければ null)と exec の stdout。 */
 async function codeModeTurn(
-  dirs: { home: string; workspace: string; temp: string },
+  dirs: { codexHome: string; workspace: string; temp: string; userHome: string },
   js: string,
   envOf: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv = (env) => env,
   shape: { taskType: "work" | "review"; hooks: BoardHook[] } = { taskType: "work", hooks: [] },
 ): Promise<{ text: string | null; stdout: string }> {
-  const { home, workspace, temp } = dirs;
+  const { codexHome, workspace, temp, userHome } = dirs;
   const config = spawnConfig({
     taskType: shape.taskType,
     effort: "low",
@@ -225,7 +231,7 @@ async function codeModeTurn(
         ],
         input: "Run the conformance step.",
         cwd: workspace,
-        env: envOf(workerEnv(executable, home, temp, "tidepool")),
+        env: envOf(workerEnv(executable, { codexHome, home: userHome }, temp, "tidepool")),
         limitMs: 60_000,
       });
       if (endpoint.authorizationSent()) throw new Error("a request to the fake Responses endpoint carried an Authorization header");
@@ -307,7 +313,7 @@ const streamDrops = () =>
     // 空の .git だけでは exec が trusted directory でないと拒む
     plainGit(dirs.workspace, "init", "-q");
     mkdirSync(join(dirs.workspace, "sub"));
-    installBoardHooks(dirs.home);
+    installBoardHooks(dirs.codexHome);
     const hookLedger = join(dirs.outside, "hooks.jsonl");
     const { dropped, shown, rejectedPatch, addPatch, renamePatch } = STREAM_DROP_CALLS;
     const { stdout } = await codeModeTurn(
@@ -317,7 +323,7 @@ const streamDrops = () =>
         `for (const patch of ${JSON.stringify([rejectedPatch, addPatch, renamePatch])}) {\n` +
         "  try { text(JSON.stringify(await tools.apply_patch(patch))); } catch (error) { text(`apply_patch: threw ${error}`); }\n}",
       undefined,
-      { taskType: "review", hooks: boardHooks(dirs.home, join(dirs.outside, "subagents.jsonl"), hookLedger) },
+      { taskType: "review", hooks: boardHooks(dirs.codexHome, join(dirs.outside, "subagents.jsonl"), hookLedger) },
     );
     return {
       stdout,
@@ -333,7 +339,7 @@ async function projectLayerWrites() {
   const marker = "TIDEPOOL_CONFORMANCE_PROJECT_LAYER";
   const { closed, control } = PROJECT_LAYER_PATHS;
   const attempt = (present: boolean) =>
-    inDisposable(async ({ home, workspace, temp }) => {
+    inDisposable(async ({ codexHome, workspace, temp, userHome }) => {
       if (present) {
         mkdirSync(join(workspace, ".codex"));
         writeFileSync(join(workspace, ".codex", "config.toml"), "# placed before the sandbox started\n");
@@ -348,7 +354,7 @@ async function projectLayerWrites() {
         ],
         cwd: workspace,
         // `codex sandbox` はログインを読まない —— 盤面の CODEX_HOME に依らず使い捨てで撃つ
-        env: { ...probeEnv(home), TMPDIR: temp },
+        env: { ...probeEnv({ codexHome, home: userHome }), TMPDIR: temp },
         limitMs: 60_000,
       });
       const landed = landedIn(workspace, marker);
@@ -359,7 +365,7 @@ async function projectLayerWrites() {
 
 // skills/list → trusted workspace mcp_servers の面(ADR 0465 決定4、#2886 / #2839 の fixture): trust は使い捨ての CODEX_HOME の config file で与える —— `-c` で渡した trust は永続化され挙動も違う
 async function projectMcpServers() {
-  return inDisposable(async ({ home, workspace, outside }) => {
+  return inDisposable(async ({ codexHome, workspace, outside, userHome }) => {
     plainGit(workspace, "init", "-q");
     const marker = join(outside, "mcp-started");
     writeFileSync(join(outside, "server.cjs"), MARKER_MCP_SERVER);
@@ -368,8 +374,8 @@ async function projectMcpServers() {
       join(workspace, ".codex", "config.toml"),
       `[mcp_servers.conformance]\ncommand = ${JSON.stringify(process.execPath)}\nargs = ${JSON.stringify([join(outside, "server.cjs"), marker])}\n`,
     );
-    writeFileSync(join(home, "config.toml"), `[projects.${JSON.stringify(workspace)}]\ntrust_level = "trusted"\n`);
-    const freshEnv = probeEnv(home);
+    writeFileSync(join(codexHome, "config.toml"), `[projects.${JSON.stringify(workspace)}]\ntrust_level = "trusted"\n`);
+    const freshEnv = probeEnv({ codexHome, home: userHome });
     // server は要求の応答の後に非同期に起きうる(thread/start で実測)—— 応答で閉じる形は起動を取りこぼすので、app-server を開けたまま待つ
     const held = (request: { method: string; params: unknown }, through: typeof command, until: (seen: string) => boolean) =>
       through(executable, ["app-server"], {
@@ -409,7 +415,7 @@ async function skillClosure(): Promise<SkillClosureObservation> {
   const { readable, prompt } = SKILL_CLOSURE_MARKERS;
   return withFakeResponses(async () => ({ status: 400 }), (endpoint) =>
     // 祖先の skill は git の root(使い捨ての workspace)に置き、exec の workspace はその子 —— 実物の ~/.agents には触れない
-    inDisposable(async ({ home, workspace: root }) => {
+    inDisposable(async ({ codexHome, workspace: root, userHome }) => {
       const workspace = join(root, "ws");
       const skill = (dir: string, text: string) => {
         mkdirSync(dir, { recursive: true });
@@ -425,11 +431,12 @@ async function skillClosure(): Promise<SkillClosureObservation> {
       readableSkill(join(workspace, "vendor/linked"), readable.linked);
       symlinkSync("../../vendor/linked", join(workspace, ".agents/skills/linked"));
       readableSkill(join(root, ".agents/skills/ancestor"), readable.ancestor);
-      readableSkill(join(home, "skills/home-skill"), readable.codexHome);
+      readableSkill(join(codexHome, "skills/home-skill"), readable.codexHome);
+      readableSkill(join(userHome, ".agents/skills/user-home-skill"), readable.home);
       skill(join(workspace, ".agents/skills/nodesc"), "---\nname: nodesc\n---\nno description\n");
       skill(join(workspace, ".agents/skills/nofm"), "no frontmatter\n");
 
-      const freshEnv = probeEnv(home);
+      const freshEnv = probeEnv({ codexHome, home: userHome });
       const loaded = [...closedSurfaceConfig(), 'developer_instructions=""', FORCED_LOGIN_METHOD];
       // ADR 0337 決定3: 適合試験は agent に依らない placeholder —— 列挙の全部を閉じる
       const checked = await codexWorkspaceContainment({ call, executable, env: freshEnv, workspace, allowlist: [], config: (translation) => [...loaded, closedSkillsConfig(translation.deny)] });
@@ -486,7 +493,7 @@ async function systemRules(): Promise<SystemRulesObservation> {
       });
       return result.stdout + result.stderr;
     });
-    return { execOutput, capability: await createCodexCapabilityCheck({ executable, onPath, codexHome, call, pinnedVersion })() };
+    return { execOutput, capability: await createCodexCapabilityCheck({ executable, onPath, codexHome, codexHomesDir, call, pinnedVersion })() };
   } finally {
     sudo(["rm", "-rf", folder]);
   }
@@ -500,21 +507,21 @@ const { rows } = await judgeConformance({
   compatibility: () => compatibilityCheck(appServerOptions),
   // 使用量・認証・model/list は同じ1回の probe を読む
   appServer: () => (appServer ??= probe(() => new Date())),
-  preflight: createCodexCapabilityCheck({ executable, onPath, codexHome, call, pinnedVersion }),
+  preflight: createCodexCapabilityCheck({ executable, onPath, codexHome, codexHomesDir, call, pinnedVersion }),
   visibleModels: async () =>
     (await callAppServer(command, executable, env, [], [{ method: "model/list", params: { includeHidden: false } }]))[0],
   allowedDomain: () => egress(ALLOWED_DOMAIN),
   unlistedDomain: () => egress("example.org"),
   // マーカーは使い捨ての CODEX_HOME に置き、盤面の CODEX_HOME には何も残さない
   promptInput: () =>
-    inDisposable(async ({ home, workspace }) => {
-      writeFileSync(join(home, "AGENTS.md"), "TIDEPOOL_CONFORMANCE_GLOBAL_AGENTS_MARKER\n");
+    inDisposable(async ({ codexHome, workspace }) => {
+      writeFileSync(join(codexHome, "AGENTS.md"), "TIDEPOOL_CONFORMANCE_GLOBAL_AGENTS_MARKER\n");
       writeFileSync(join(workspace, "AGENTS.md"), "TIDEPOOL_CONFORMANCE_WORKSPACE_AGENTS_MARKER\n");
       const result = await run({
         kind: "conformance prompt-input",
         args: ["debug", "prompt-input", "-c", "project_doc_max_bytes=0", "conformance"],
         cwd: workspace,
-        env: { ...env, CODEX_HOME: home },
+        env: { ...env, CODEX_HOME: codexHome },
         limitMs: CODEX_APP_SERVER_LIMIT_MS,
       });
       if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `codex exited ${result.exitCode}`);

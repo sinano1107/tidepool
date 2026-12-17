@@ -1235,7 +1235,7 @@ describe("閉じ切らなかった session(ADR 0344)", () => {
       writeFileSync(join(dir, `${b.task.id}.${b.spawned}.stream.jsonl`), `${JSON.stringify({ type: "result", subtype: "error", api_error_status: 401 })}\n`);
       // 起動時の復旧は枠を占めず、memory の残りは越えない
       const deps: TeardownDeps = { ...b.deps, slot: new Slot() };
-      const closeFromRecord = () => closeSessionFromRecord(b.db, b.spawned, { logDir: dir, tmpDir: dir, watermark: Number.MAX_SAFE_INTEGER, now: b.clock.now() });
+      const closeFromRecord = () => closeSessionFromRecord(b.db, b.spawned, { logDir: dir, sessionDirParents: [dir], watermark: Number.MAX_SAFE_INTEGER, now: b.clock.now() });
       const exits = () => listEvents(b.db, b.task.id).filter((e) => e.kind === "worker_exited");
       return { b, repair, deps, closeFromRecord, temp, exits };
     }

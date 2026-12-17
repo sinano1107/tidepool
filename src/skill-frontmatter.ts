@@ -256,10 +256,16 @@ export function gitTreeReader(repo: string, commit: string, paths: readonly stri
   const read = new Map(picked.map(([path], index) => [path, texts[index]!]));
   const text = (path: string, sha: string) => read.get(path) ?? gitTextWithoutHistoryOverrides(repo, "cat-file", "blob", sha);
   return (path) => {
+    // root は path を持たない tree
+    if (path === "") return { kind: "dir", entries: children.get("") ?? [] };
     const object = objects.get(path);
     if (object?.mode === "040000") return { kind: "dir", entries: children.get(path) ?? [] };
     if (object?.mode === "120000") return { kind: "link", target: text(path, object.sha) };
-    if (object?.mode === "100644" || object?.mode === "100755") return { kind: "file", content: text(path, object.sha) };
+    // 本文は読むときに読む —— 種別だけを問う読み手(Codex の置き場の再帰的な読み)に blob ごとの `cat-file` を払わせない
+    if (object?.mode === "100644" || object?.mode === "100755") {
+      const { sha } = object;
+      return { kind: "file", get content() { return text(path, sha); } };
+    }
     return undefined;
   };
 }

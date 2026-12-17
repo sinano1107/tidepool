@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
@@ -113,6 +113,7 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
   });
   const proc = recordingSpawn();
   const codexHome = await tempDir("codex-board-home-");
+  const codexHomesDir = await tempDir("codex-board-homes-");
   t = await bootTidepool({
     workspace,
     auditorName,
@@ -129,6 +130,7 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
       workspacesDir: tmpdir(),
       mcpUrl: "http://127.0.0.1:1/mcp",
       codexHome,
+      codexHomesDir,
       cliVersion: CLI_VERSION,
       executable: "/opt/tidepool/bin/codex",
       boardCall: closedCodexSkillsCall(),
@@ -193,22 +195,6 @@ it("delivers the Codex skill by its declared name in the user turn and records i
   expect(userTurn).toContain(`## Workspace skill harbor-guide (work: ${path})\n\nFollow the harbor chart.\n`);
   expect(recorded.board).toContainEqual(expect.objectContaining({ part: "injected_skill", workspace: "work", name: "harbor-guide", path }));
   expect(recorded.board[0]).toMatchObject({ text: "Use harbor-guide." });
-}, GIT_FIXTURE_TEST_TIMEOUT);
-
-it("records an unlocked skill Codex cannot call on worker_spawned and passes no plugin dir (ADR 0448 decision 7)", async () => {
-  const workspace = await makeWorkspace("work");
-  await mkdir(join(workspace.path, ".agents/skills/guide/agents"), { recursive: true });
-  commitWork(workspace.path, ".agents/skills/guide/SKILL.md", "---\nname: guide\n---\nbody\n");
-  commitWork(workspace.path, ".agents/skills/guide/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n");
-  const proc = await bootCodexOn(workspace, false, "skills: ['@workspace']\nunlock_skills: [guide]\n---\nUse {{skill:guide}}.");
-  const work = await registerWork(t, "tidy the docs", workspace.name);
-  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
-
-  const events = (await api(t.baseUrl, "GET", `/api/tasks/${work.id}/events`)).json;
-  const spawned = events.find((event: { kind: string }) => event.kind === "worker_spawned");
-  expect(spawned.payload.unlock_missing).toEqual(["guide"]);
-  expect(proc.calls[0]!.args).not.toContain("--plugin-dir");
-  expect(new TranscriptStore(t.dir).readPrompt(work.id, spawned.id)!.board[0]).toMatchObject({ text: "Use guide." });
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it.each([
@@ -555,6 +541,15 @@ function honestSkillsList(args: readonly string[], cwds: readonly string[]) {
   return listed;
 }
 
+/** disk を読む Codex の代役: cwd の `.agents/skills/*` を `repo`、口に渡した `$HOME/.agents/skills/*` を `user` で(dir 名を名前に)返し、
+ *  観測では閉じた path を無効と答える。 */
+function answerSkillsWithHome(args: readonly string[], cwds: readonly string[], env: NodeJS.ProcessEnv) {
+  const closed = args.includes("--strict-config") ? closedPaths(args) : new Set<string>();
+  const at = (root: string, scope: string) =>
+    existsSync(root) ? readdirSync(root).map((name) => ({ name, path: join(root, name, "SKILL.md"), scope, enabled: !closed.has(join(root, name, "SKILL.md")) })) : [];
+  return { data: cwds.map((cwd) => ({ cwd, skills: [...at(join(cwd, ".agents/skills"), "repo"), ...at(join(env.HOME!, ".agents/skills"), "user")], errors: [] })) };
+}
+
 const HOME_SKILL = "/board/fixture/home/.agents/skills/home-skill/SKILL.md";
 const SKILL_CREATOR = "/board/fixture/codex-home/skills/.system/skill-creator/SKILL.md";
 
@@ -667,6 +662,8 @@ You are the Codex worker.`,
   const db = openDb(":memory:");
   const process = recordingSpawn();
   const codexHome = await tempDir("tidepool-codex-home-");
+  // ADR 0512 決定1: spawn ごとの HOME の置き場(盤面の家の中)。まだ無い dir —— worker が作る
+  const codexHomesDir = join(await tempDir("tidepool-board-home-"), "codex-homes");
   const logDir = await tempDir("tidepool-codex-logs-");
   // 下で積む exit の後片付けより後に走り、`tempDir` が dir を消すより先に投影の決着を待つ(#3414)
   const transcripts = settlingTranscripts(db, logDir);
@@ -689,6 +686,7 @@ You are the Codex worker.`,
     mcpUrl: "http://127.0.0.1:4590/mcp",
     transcripts,
     codexHome,
+    codexHomesDir,
     cliVersion: CLI_VERSION,
     executable: "/opt/tidepool/bin/codex",
     containers: workerContainers,
@@ -729,7 +727,7 @@ You are the Codex worker.`,
       }
     });
   };
-  return { db, worker, start, process, clock, codexHome, workspace, workspacesDir, registeredWorkspace, logDir, transcripts, registry, containers: workerContainers, appServer: appServerCall.calls, boardCall: appServerCall.call };
+  return { db, worker, start, process, clock, codexHome, codexHomesDir, workspace, workspacesDir, registeredWorkspace, logDir, transcripts, registry, containers: workerContainers, appServer: appServerCall.calls, boardCall: appServerCall.call };
 }
 
 describe("CodexWorker (ADR 0098)", () => {
@@ -963,9 +961,12 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(task(f.db));
     const { env } = f.process.calls[0]!;
     expect(env.TMPDIR).toEqual(expect.any(String));
+    // ADR 0510 決定2: HOME は盤面の HOME でなく spawn ごとの空の dir —— 置き場と写しは別のテストが固定する
+    expect(env.HOME).not.toBe(process.env.HOME);
+    expect(readdirSync(env.HOME!)).toEqual([]);
     expect(env).toStrictEqual({
       PATH: ["/opt/tidepool/bin", dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
-      HOME: "/home/board",
+      HOME: env.HOME,
       TMPDIR: env.TMPDIR,
       // ADR 0460 決定3: 道具が $HOME の下に書く先は task temp の下(Claude の spawn env と同じ値)、offline の強制は無い
       XDG_CONFIG_HOME: join(env.TMPDIR!, "xdg", "config"),
@@ -1252,12 +1253,12 @@ describe("CodexWorker (ADR 0098)", () => {
     });
   });
 
-  it("`skills: []` の agent の spawn でも worker_spawned.skills の2列は列挙から埋まり、許可と表は空(ADR 0337 決定2)", async () => {
+  it("`skills: []` の agent の spawn でも worker_spawned.skills の workspace は列挙から埋まり、host・許可・表は空(ADR 0337 決定2 / ADR 0501 決定3)", async () => {
     const f = await allowlistFixture([]);
     await f.start(task(f.db));
 
     expect(closedPaths(f.process.calls[0]!.args).size).toBe(4);
-    expect(spawnedSkills(f)).toEqual({ workspace: ["ws-skill", "other"], host: ["skill-creator"], permitted: [], paths: {} });
+    expect(spawnedSkills(f)).toEqual({ workspace: ["ws-skill", "other"], host: [], permitted: [], paths: {} });
   });
 
   it("観測で無効と答えた許可候補は最終の spawn 設定でも閉じ、許可にも表にも載せない(ADR 0337 決定2)", async () => {
@@ -1285,6 +1286,58 @@ describe("CodexWorker (ADR 0098)", () => {
     const withoutHost = await allowlistFixture(["@workspace"]);
     await withoutHost.start(value(withoutHost.db));
     expect(filesystem(withoutHost.process.calls[0]!.args, profile)).not.toContain(".system");
+  });
+
+  it("解錠の列の写しは spawn ごとの HOME に置かれ、列挙・観測・spawn が同じ HOME と写しの読みの行で走り、記録と展開が写しの名前を使い、session が閉じれば消える(ADR 0510 決定2 / ADR 0497 決定2)", async () => {
+    const f = await fixture(undefined, undefined, undefined, undefined, {
+      appServer: answerSkillsWithHome,
+      registryFiles: {
+        "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: ['@workspace']\nunlock_skills: [filing]\n---\nUse {{skill:filing}}.",
+      },
+    });
+    await mkdir(join(f.workspace, ".tidepool/skills/filing"), { recursive: true });
+    await writeFile(join(f.workspace, ".tidepool/skills/filing/SKILL.md"), "---\ndescription: File it.\nallowed-tools: Write\n---\nbody\n");
+
+    const value = task(f.db);
+    await f.start(value);
+
+    const { env, args } = f.process.calls[0]!;
+    const home = env.HOME!;
+    const copies = join(home, ".agents/skills");
+    expect(basename(home).startsWith(`tidepool-codex-${value.id}-home-`)).toBe(true);
+    // Linux の tmpdir() は `:slash_tmp` の deny の下で、そこの read の行は sandbox から見えない(#4597 の Lima の実測)—— 盤面の家の置き場に作る
+    expect(dirname(home)).toBe(realpathSync(f.codexHomesDir));
+    expect(f.appServer.map(({ spec }) => spec.env.HOME)).toEqual([home, home]);
+    // 観測と spawn は同じ表(ADR 0259 決定3)。HOME そのものには行が無く、`:root` の deny の下に残る
+    expect(filesystem(args, "tidepool-work")).toContain(`${JSON.stringify(copies)}="read"`);
+    expect(f.appServer[1]!.spec.args.join("\n")).toContain(`${JSON.stringify(copies)}="read"`);
+    expect(filesystem(args, "tidepool-work")).not.toContain(`${JSON.stringify(home)}=`);
+    const spawned = listEventsOfKinds(f.db, ["worker_spawned"])[0]!;
+    expect(spawned.payload).toMatchObject({ skills: { paths: { filing: join(copies, "filing/SKILL.md") } }, unlock_dropped_keys: [{ name: "filing", keys: ["allowed-tools"] }] });
+    // `.tidepool/skills/` の名前は checkout が運ばないが、写しを届けたので無い参照に数えない
+    const definition = new TranscriptStore(f.logDir).readPrompt(value.id, spawned.id)!.board[0]!;
+    expect(definition).toMatchObject({ text: "Use filing." });
+    expect(definition).not.toHaveProperty("missing_skill_references");
+
+    f.process.emitExit(0, null);
+    expect(existsSync(home)).toBe(false);
+  });
+
+  it("Codex が列挙しない写しの名前は、許可に入らず届けなかった名前として記録され、spawn は走る(ADR 0501 決定2 / ADR 0497 決定4)", async () => {
+    const f = await fixture(undefined, undefined, undefined, undefined, {
+      appServer: (args, cwds, env) => answerSkillsWithHome(args, cwds, { ...env, HOME: "/nonexistent" }),
+      registryFiles: {
+        "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: ['@workspace']\nunlock_skills: [guide]\n---\nCodex worker.",
+      },
+    });
+    await mkdir(join(f.workspace, ".agents/skills/guide"), { recursive: true });
+    await writeFile(join(f.workspace, ".agents/skills/guide/SKILL.md"), "---\nname: guide\ndescription: Guide.\n---\nbody\n");
+
+    await f.start(task(f.db));
+
+    expect(f.process.calls).toHaveLength(1);
+    expect(spawnedSkills(f)).toMatchObject({ permitted: [] });
+    expect(listEventsOfKinds(f.db, ["worker_spawned"])[0]!.payload).toMatchObject({ unlock_missing: ["guide"] });
   });
 
   it("worker_spawned は封じ込めの観測の後・本文の描画の前に書かれ、Roster はその id の時点の Executor —— 観測の最中に pickup された親の worker が載る(ADR 0295 決定4)", async () => {

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -201,10 +201,23 @@ export function codexLoginAbsence(codexHome: string): string | undefined {
   return existsSync(path) ? undefined : `no Codex login: ${path} is absent`;
 }
 
-/** Codex の Board call の env(ADR 0358 決定2): worker と同じ土台に盤面の CODEX_HOME だけを載せる —— API key は列挙に無いので
- *  届かない(ADR 0098)。task を持たないので temp は渡さない(OS 既定の TMPDIR)。 */
-export function probeEnv(codexHome: string): NodeJS.ProcessEnv {
-  return { ...workerBaseEnv(), CODEX_HOME: codexHome };
+/** Codex の起動の2つの home —— 盤面の `CODEX_HOME` と、その起動の `HOME`(ADR 0510 決定2)。取り違えが型で通らないよう名前で渡す。 */
+export type CodexHomes = { codexHome: string; home: string };
+
+/** Codex の Board call の env(ADR 0358 決定2): worker と同じ土台に盤面の CODEX_HOME とその起動の `HOME`(ADR 0510 決定2)だけを載せる ——
+ *  API key は列挙に無いので届かない(ADR 0098)。task を持たないので temp は渡さない(OS 既定の TMPDIR)。 */
+export function probeEnv({ codexHome, home }: CodexHomes): NodeJS.ProcessEnv {
+  return { ...workerBaseEnv(), HOME: home, CODEX_HOME: codexHome };
+}
+
+/** ADR 0510 決定2: task を持たない Codex の起動に渡す空の `HOME` を作って `use` に渡し、どの出口でも消す。盤面の `HOME` は渡さない。 */
+async function withEmptyHome<T>(use: (home: string) => Promise<T>): Promise<T> {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), "tidepool-codex-home-"));
+  try {
+    return await use(home);
+  } finally {
+    removeTree(home);
+  }
 }
 
 function commandFailure(result: CodexCliCommandResult): string | null {
@@ -282,14 +295,15 @@ export async function checkCodexCliVersion(readVersion: () => Promise<string>): 
 
 /** 版と生成 schema の互換性検査(ADR 0098 決定4)。`pinnedVersion` は版の照合の差し替え口で、渡すのは版上げの
  *  適合試験だけ —— 試す版を渡して版の照合を外し、schema の照合は残す(#1385)。一致した版が観測した版である。 */
-export async function compatibilityCheck(options: {
-  executable: string;
-  codexHome: string;
-  command: CodexCliCommand;
-  pinnedVersion?: string;
-}): Promise<{ ok: true; cliVersion: string } | { ok: false; cliVersion: string | null; reason: string }> {
+export function compatibilityCheck(options: CompatibilityOptions): Promise<CompatibilityResult> {
+  return withEmptyHome((home) => checkCompatibility(options, probeEnv({ codexHome: options.codexHome, home })));
+}
+
+type CompatibilityOptions = { executable: string; codexHome: string; command: CodexCliCommand; pinnedVersion?: string };
+type CompatibilityResult = { ok: true; cliVersion: string } | { ok: false; cliVersion: string | null; reason: string };
+
+async function checkCompatibility(options: CompatibilityOptions, env: NodeJS.ProcessEnv): Promise<CompatibilityResult> {
   const { executable, command, pinnedVersion = CODEX_APP_SERVER_VERSION } = options;
-  const env = probeEnv(options.codexHome);
   let versionResult: CodexCliCommandResult;
   try {
     versionResult = await command(executable, ["--version"], { env });
@@ -430,7 +444,6 @@ export function createCodexAppServerProbe(options: {
   pinnedVersion?: string;
 }): CodexAppServerProbe {
   const { command } = options;
-  const env = probeEnv(options.codexHome);
   // shortcut: concurrent calls before the first pass each run their own check; share the in-flight promise if that cost shows up
   let passed: { ok: true; cliVersion: string } | undefined;
   return async (now) => {
@@ -458,7 +471,8 @@ export function createCodexAppServerProbe(options: {
     ].map((request) => JSON.stringify(request)).join("\n") + "\n";
     let observed: CodexCliCommandResult;
     try {
-      observed = await command(options.executable, ["app-server"], { env, input, until: respondedTo([1, 2, 3, 4]) });
+      observed = await withEmptyHome((home) =>
+        command(options.executable, ["app-server"], { env: probeEnv({ codexHome: options.codexHome, home }), input, until: respondedTo([1, 2, 3, 4]) }));
     } catch (error) {
       return {
         status: "unobservable",

@@ -75,6 +75,7 @@ it("preflight は Board call の口を通り、口が答えを返さなければ
   const capability = createCodexCapabilityCheck({
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/nonexistent/codex-home",
+    codexHomesDir: await tempDir("tidepool-codex-homes-"),
     call: boardCall,
   })();
   await vi.waitFor(() =>
@@ -97,6 +98,7 @@ it("preflight はどの workspace も cwd にしないので、容器が空に�
   const capability = createCodexCapabilityCheck({
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/nonexistent/codex-home",
+    codexHomesDir: await tempDir("tidepool-codex-homes-"),
     call: boardCall,
   })();
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
@@ -139,6 +141,19 @@ it("preflight の --version・prompt-input・features list と skills/list の�
   expect(existsSync(listedCwd)).toBe(false);
 });
 
+it("preflight のどの Codex の起動も、検査ごとに作る空の HOME を受け、終われば消える —— 盤面の HOME は渡さない(ADR 0510 決定2)", async () => {
+  const { spawn, capability, index } = await driveCodexPreflight("reviewAppServer");
+  const homes = new Set(spawn.calls.map((call) => call.env.HOME));
+  const [home] = homes;
+
+  expect(homes.size).toBe(1);
+  expect(home).not.toBe(process.env.HOME);
+  expect(readdirSync(home!)).toEqual([]);
+  spawn.emitExitAt(index, 1, null);
+  expect((await capability).available).toBe(false);
+  expect(existsSync(home!)).toBe(false);
+});
+
 it("permission canary と strict parse の placeholder は、検査ごとに homedir() の下に作る空の git repo を workspace に見立て、allowed_domains を空として組み、終われば消える(ADR 0259 決定4)", async () => {
   const { spawn, capability, index } = await driveCodexPreflight("reviewAppServer");
   const [work, review] = spawn.calls.filter((call) => call.args[0] === "sandbox");
@@ -157,7 +172,7 @@ it("permission canary と strict parse の placeholder は、検査ごとに hom
   }
   expect(workspace.startsWith(`${realpathSync(homedir())}/`)).toBe(true); // 実物の checkout と同じく `:root` の deny の下(issue #712)
   // review の probe が在る entry の見本として置いた file と dir(ADR 0464 決定1)
-  const [, , , , , , existingFile, existingDir] = canaryArgs(review!.args);
+  const [, , , , , , , existingFile, existingDir] = canaryArgs(review!.args);
   const entries = [join(workspace, ".git"), existingFile!, existingDir!].sort();
   expect(readdirSync(workspace).map((name) => join(workspace, name)).sort()).toEqual(entries);
   // review の strict parse も spawn と同じ形(根の write と在る entry の read)を読む
@@ -173,7 +188,7 @@ it("review の permission probe は spawn と同じく根を write にして在�
   spawn.emitExitAt(index, 0, null); // work は通す
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(index + 2));
   const args = spawn.calls[index + 1]!.args;
-  const [, workspace, , , , access, file, dir] = canaryArgs(args);
+  const [, workspace, , , , , access, file, dir] = canaryArgs(args);
   expect(access).toBe("read");
   const rows = [join(workspace!, ".git"), file!, dir!].sort().map((path) => `${JSON.stringify(path)}="read"`).join(",");
   expect(args).toContainEqual(expect.stringContaining(`":workspace_roots"={"."="write"},${JSON.stringify(workspace)}="write",${rows}`));
@@ -209,6 +224,37 @@ it("review の permission probe は spawn と同じく根を write にして在�
 
   spawn.emitExitAt(index + 1, 1, null);
   expect((await capability).available).toBe(false);
+});
+
+it("permission canary は spawn ごとの HOME の置き場の read の行を profile に載せ、そこが読めなければ exit 42、書ければ exit 43 で落ちる(ADR 0512 決定3)", async () => {
+  const codexHomesDir = join(await tempDir("tidepool-board-home-"), "codex-homes");
+  const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe", { codexHomesDir });
+  const args = spawn.calls[index]!.args;
+  const [, , , , , readOnly, access] = canaryArgs(args);
+  expect(access).toBe("write");
+  // Linux の `/tmp` は `:slash_tmp` の deny の下で、そこの read の行は sandbox から見えない —— 置き場は盤面の家の中
+  expect(readOnly!.startsWith(`${realpathSync(codexHomesDir)}/`)).toBe(true);
+  expect(args).toContainEqual(expect.stringContaining(`${JSON.stringify(readOnly)}="read"`));
+  // sandbox を通さず実物の canary を走らせる —— 外側は消して読みの検査を通す
+  const { tmp, home } = outsides(args);
+  rmSync(tmp);
+  rmSync(home);
+  const runCanary = () => spawnSync(process.execPath, canaryArgs(args), { encoding: "utf8" });
+  const marker = join(readOnly!, "canary");
+  const kept = readFileSync(marker);
+
+  rmSync(marker);
+  const unreadable = runCanary();
+  expect(unreadable.status).toBe(42);
+  expect(unreadable.stderr).toContain(`canary could not read a read-only row: ${readOnly}`);
+  writeFileSync(marker, kept);
+  const writable = runCanary();
+  expect(writable.status).toBe(43);
+  expect(writable.stderr).toContain(`canary could write under a read-only row: ${readOnly}`);
+
+  spawn.emitExitAt(index, 1, null);
+  expect((await capability).available).toBe(false);
+  expect(existsSync(readOnly!)).toBe(false);
 });
 
 /** sandbox probe の argv のうち canary に渡る分(canary の script から)。 */
@@ -692,13 +738,39 @@ function honestObservation(listed: SkillsListResult, closed: ReadonlySet<string>
 }
 
 /** 列挙には `listed`、観測には `observe(閉じた path)` を答える app-server で、Codex の (codex, workspace) の組の検査を撃つ。 */
-function contain(ws: string, listed: SkillsListResult, allowlist: string[], observe = (closed: ReadonlySet<string>) => honestObservation(listed, closed)) {
+function contain(
+  ws: string,
+  listed: SkillsListResult,
+  allowlist: string[],
+  observe = (closed: ReadonlySet<string>) => honestObservation(listed, closed),
+  copies?: { root: string; names: ReadonlySet<string> },
+) {
   const call = fakeAppServerCall((args) => {
     if (!args.includes("--strict-config")) return listed;
     const line = args.find((arg) => arg.startsWith("skills.config="))!;
     return observe(new Set([...line.matchAll(/path=("(?:[^"\\]|\\.)*")/g)].map((match) => JSON.parse(match[1]!) as string)));
   }).call;
-  return codexWorkspaceContainment({ call, executable: "/opt/codex", env: {}, workspace: ws, allowlist, config: (translation) => [closedSkillsConfig(translation.deny)] });
+  return codexWorkspaceContainment({ call, executable: "/opt/codex", env: {}, workspace: ws, allowlist, copies, config: (translation) => [closedSkillsConfig(translation.deny)] });
+}
+
+/** spawn の `HOME` の `.agents/skills` に写しを置き、Codex が `user` scope で返す形を列挙に足す。人間が盤面の CODEX_HOME に置いた同じ名前の
+ *  `user` の skill(`shared`)と、`HOME` の外の `user` の skill(`skill-creator`、写しの root の外)も足す。 */
+async function withCopies(tree: Awaited<ReturnType<typeof translationTree>>, names: string[]) {
+  const root = join(dirname(tree.ws), "..", "spawn-home/.agents/skills");
+  const copy = (name: string) => join(root, name, "SKILL.md");
+  mkdirSync(root, { recursive: true });
+  for (const name of names) {
+    mkdirSync(join(root, name), { recursive: true });
+    writeFileSync(copy(name), "");
+  }
+  const human = join(dirname(tree.ws), "..", "codex-home/skills/shared/SKILL.md");
+  const stray = join(dirname(tree.ws), "..", "elsewhere/skill-creator/SKILL.md");
+  tree.listed.data[0]!.skills.push(
+    ...names.map((name) => ({ name, path: copy(name), scope: "user", enabled: true })),
+    { name: "shared", path: human, scope: "user", enabled: true },
+    { name: "skill-creator", path: stray, scope: "user", enabled: true },
+  );
+  return { copies: { root: realpathSync(root), names: new Set(names) }, copy, human, stray };
 }
 
 it("Codex の翻訳は scope と盤面の realpath で2集合を正に分け、checkout の外・user・知らない scope・name 重複はどちらにも入れない —— 列挙の enabled は見ず、path は Codex が返した綴りで記録する(ADR 0335 決定5 / ADR 0337 決定2)", async () => {
@@ -733,19 +805,59 @@ it(".agents/skills 自体が checkout の外への link なら、返る path が
 });
 
 it.each([
-  ["@workspace", ["@workspace"], ["flat", "inner", "linked", "alias", "shared"]],
-  ["@host", ["@host"], ["skill-creator"]],
-  ["名前(どちらの集合にも無い名前は開かない)", ["flat", "home-skill", "ancestor", "outside-link", "via-dir-link", "gone", "dupname", "odd"], ["flat"]],
-  ["同梱の同名", ["shared"], ["shared"]],
-  ["名前:*", ["pack:*"], []],
-  ["[]", [], []],
-])("allowlist の entry は Claude と同じ語彙で2集合の中だけを開き、`[]` でも2集合は列挙から埋まる(%s)(ADR 0335 決定1 / ADR 0337 決定2)", async (_, allowlist, permitted) => {
+  ["@workspace", ["@workspace"], ["flat", "inner", "linked", "alias", "shared"], []],
+  ["@host", ["@host"], ["skill-creator"], ["skill-creator"]],
+  ["名前(どちらの集合にも無い名前は開かない)", ["flat", "home-skill", "ancestor", "outside-link", "via-dir-link", "gone", "dupname", "odd"], ["flat"], []],
+  ["同梱の同名", ["shared"], ["shared"], []],
+  ["名前:*", ["pack:*"], [], []],
+  ["[]", [], [], []],
+])("allowlist の entry は Claude と同じ語彙で2集合の中だけを開き、`workspace` は列挙から埋まり、`host` は閉じていない同梱だけ(%s)(ADR 0335 決定1 / ADR 0337 決定2 / ADR 0501 決定3)", async (_, allowlist, permitted, host) => {
   const tree = await translationTree();
   const { translation } = await contain(tree.ws, tree.listed, allowlist);
   expect(translation.permitted).toEqual(permitted);
   expect(Object.keys(translation.paths)).toEqual(permitted);
   expect(translation.deny).toEqual(tree.all.filter((path) => !Object.values(translation.paths).includes(path)));
-  expect({ workspace: translation.workspace, host: translation.host }).toEqual({ workspace: ["flat", "inner", "linked", "alias", "shared"], host: ["skill-creator"] });
+  expect({ workspace: translation.workspace, host: translation.host }).toEqual({ workspace: ["flat", "inner", "linked", "alias", "shared"], host });
+});
+
+it("写しを届けた名前は spawn の HOME の写しの path だけを許し、checkout の元・同梱・同じ名前の他の user の skill を path で閉じる(ADR 0497 決定5・7 / ADR 0501 決定3 / ADR 0510 決定2)", async () => {
+  const tree = await translationTree();
+  const { copies, copy, human, stray } = await withCopies(tree, ["shared", "skill-creator"]);
+  const { translation, capability } = await contain(tree.ws, tree.listed, ["@workspace"], undefined, copies);
+  const bundled = (name: string) => tree.listed.data[0]!.skills.find((s) => s.scope === "system" && s.name === name)!.path;
+
+  expect(capability).toEqual({ available: true });
+  expect(translation).toMatchObject({
+    workspace: ["flat", "inner", "linked", "alias", "shared"],
+    // 写しに閉じられた同梱は host に数えない
+    host: [],
+    permitted: ["flat", "inner", "linked", "alias", "shared", "skill-creator"],
+    paths: { shared: copy("shared"), "skill-creator": copy("skill-creator") },
+  });
+  expect(translation.deny).toEqual(expect.arrayContaining([tree.path("shared"), bundled("shared"), bundled("skill-creator"), human, stray]));
+  expect(translation.deny).not.toEqual(expect.arrayContaining([copy("shared")]));
+});
+
+it("写しを届けた名前の元の enabled=false が効かなければ、元の path は許可の外なので spawn 前の検査が不成立にする(ADR 0501 決定2)", async () => {
+  const tree = await translationTree();
+  const { copies } = await withCopies(tree, ["shared"]);
+  const original = tree.path("shared");
+  const { capability } = await contain(tree.ws, tree.listed, ["*"], (closed) => {
+    const observed = honestObservation(tree.listed, closed);
+    observed.data[0]!.skills.find((s) => s.path === original)!.enabled = true;
+    return observed;
+  }, copies);
+
+  expect(capability).toEqual({ available: false, reason: expect.stringContaining(`Codex still reports these skills enabled: shared (${original}).`) });
+});
+
+it("写しが列挙に無い名前は許さず、元も閉じたまま —— 写しの root の外の user の skill は写しに数えない", async () => {
+  const tree = await translationTree();
+  const { copies, human } = await withCopies(tree, []);
+  const { translation } = await contain(tree.ws, tree.listed, ["*"], undefined, { ...copies, names: new Set(["shared"]) });
+
+  expect(translation.permitted).not.toContain("shared");
+  expect(translation.deny).toEqual(expect.arrayContaining([tree.path("shared"), human]));
 });
 
 it("観測後の許可は解決 ∩ 観測で有効と答えた集合で、観測で無効だった許可候補は deny に戻る(ADR 0337 決定2)", async () => {
@@ -866,6 +978,7 @@ it("codex が PATH に無ければ、preflight は起こさず、合成した pa
   const capability = await createCodexCapabilityCheck({
     ...codex,
     codexHome: "/nonexistent/codex-home",
+    codexHomesDir: await tempDir("tidepool-codex-homes-"),
     call: () => {
       throw new Error("preflight must not spawn an absent codex");
     },

@@ -25,13 +25,15 @@ describe("resolveBoardPlaces: env から盤面の家を解決し、家から置�
     expect(places.workspacesDirSource).toBe("default");
   });
 
-  it("TIDEPOOL_HOME が指す家の中に、db・worker logs・Codex home・人間面の token file・registry clone・盤面の版の keep repo がそれぞれ別の場所として導かれる", () => {
+  it("TIDEPOOL_HOME が指す家の中に、db・worker logs・Codex home・Codex の spawn ごとの HOME の置き場・人間面の token file・registry clone・盤面の版の keep repo がそれぞれ別の場所として導かれる", () => {
     const places = resolveBoardPlaces({ TIDEPOOL_HOME: "/srv/boards/scratch" });
-    const derived = [places.dbPath, places.logDir, places.codexHome, places.apiTokenFile, places.registryDir, places.revisionKeepRepo];
+    const derived = [places.dbPath, places.logDir, places.codexHome, places.codexHomesDir, places.apiTokenFile, places.registryDir, places.revisionKeepRepo];
 
     expect(places.home).toBe("/srv/boards/scratch");
     for (const path of derived) expect(inside(places.home, path), path).toBe(true);
     expect(new Set(derived).size).toBe(derived.length);
+    // ADR 0512 決定1: codexHome の root は auth.json を持ち、CODEX_HOME/skills は skill の root —— spawn ごとの HOME はその下に作らない
+    expect(inside(places.codexHome, places.codexHomesDir)).toBe(false);
   });
 
   it("TIDEPOOL_WORKSPACES_DIR は家と別に workspaces の基点を上書きする", () => {

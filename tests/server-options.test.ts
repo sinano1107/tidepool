@@ -53,6 +53,12 @@ function buildOptions(board: BoardComposition) {
   return buildServerOptions(board, openDb(":memory:"));
 }
 
+// ADR 0512 決定2: 起動時の復旧が Codex の spawn ごとの HOME の置き場を task の接頭辞で掃く —— 合成はその置き場を盤面へ渡す
+it("合成は盤面の家の Codex の HOME の置き場を盤面の復旧へ渡す", async () => {
+  const options = await buildOptions({ ...composition(), codexHomesDir: "/srv/boards/scratch/codex-homes" });
+  expect(options.codexHomesDir).toBe("/srv/boards/scratch/codex-homes");
+});
+
 it("Codex の実測した required MCP 起動失敗は合成された口を通り、到達性の確認1枚だけで todo へ戻る(ADR 0331)", async () => {
   const workspace = await tempDir("codex-required-mcp-work-");
   git(workspace, "init", "-b", "main");
@@ -60,7 +66,7 @@ it("Codex の実測した required MCP 起動失敗は合成された口を通�
     "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.0.0\nauthority: standard\nprovider: openai\nskills: []\n---\nCodex worker.",
     "workspaces.yaml": `work:\n  path: ${workspace}\n`,
   });
-  const board = { ...composition(), registryDir, workspaceName: "work", defaultAgentName: "codex-agent", codexHome: await tempDir("codex-required-mcp-home-") };
+  const board = { ...composition(), registryDir, workspaceName: "work", defaultAgentName: "codex-agent", codexHome: await tempDir("codex-required-mcp-home-"), codexHomesDir: await tempDir("codex-required-mcp-homes-") };
   const proc = recordingSpawn();
   const t = await bootTidepool({
     containerRuntime: new FakeContainerRuntime(proc.spawn),

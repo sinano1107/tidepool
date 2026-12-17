@@ -534,13 +534,15 @@ export type EventPayload =
        *  written before it have no `paths`, read as empty. ADR 0472 決定4: `withheld` records the checkout skills and commands whose
        *  frontmatter carries keys the board does not allow (name, path and the keys or why it was unreadable) —— the violation, kept
        *  whatever closed the name (ADR 0501 決定3: `skillOverrides` `off`, or the `[]` flag); on every Claude spawn, `[]` included; such a
-       *  name is not in `permitted`. ADR 0501 決定3: on Claude, `permitted` and `host` leave out every name the spawn closed. Codex records and Claude records before it have none. */
+       *  name is not in `permitted`. ADR 0501 決定3: `permitted` and `host` leave out every name the spawn closed (on Codex since #4710: the
+       *  checkout original and the bundled skill of a name it copied). Codex records and Claude records before it have none. */
       skills: { workspace: string[]; host: string[]; permitted: string[]; paths?: Record<string, string>; withheld?: WithheldSkill[] };
       /** ADR 0448 決定7: the agent's unlock column names this spawn delivered no copy for —— only in the other harness's skill places
-       *  (ADR 0497 決定4; a name in no place stops the pair), or (Codex) a skill whose `agents/openai.yaml` closes implicit invocation.
-       *  Claude's delivered copies are in `skills.permitted` under their plugin call names. Absent when there are no such names. */
+       *  (ADR 0497 決定4; a name in no place stops the pair). Codex records before #4710 also named a skill whose `agents/openai.yaml`
+       *  closes implicit invocation. Delivered copies are in `skills.permitted` under their call names (Claude `repo:<name>`, Codex the
+       *  name itself, with `skills.paths` pointing at the copy). Absent when there are no such names. */
       unlock_missing?: string[];
-      /** ADR 0497 決定2: frontmatter keys outside the allowed set dropped from delivered Claude copies, by source skill name. */
+      /** ADR 0497 決定2: frontmatter keys outside the allowed set dropped from delivered copies, by source skill name. */
       unlock_dropped_keys?: { name: string; keys: string[] }[];
       /** ADR 0450 決定2: the GitHub verbs request ∩ ceilings gave this session but the board hid from it, and why. Absent when none was. */
       github_verbs_hidden?: GitHubVerbsHidden;

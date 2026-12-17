@@ -130,6 +130,8 @@ describe("再起動中断の後始末が task.workspace を解決する", () => 
       worker: () => new ScriptedWorker(bootClock),
       containerRuntime: new FakeContainerRuntime(),
       transcripts: new TranscriptStore(boardDir),
+      // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
+      codexHomesDir: "/nonexistent/codex-homes",
       checkHarnessCliVersion: pinnedCliVersions,
       workspace: sandbox,
       resolveWorkspace: defaultingTo(sandbox, prod),

@@ -16,6 +16,15 @@ import type { TeardownAction } from "./teardown.js";
 /** session の一時領域の名前の頭(ADR 0257 決定2)。adapter の mkdtemp と起動時の復旧の削除が共有する(ADR 0315 決定5)。 */
 export const taskTempPrefix = (harness: "claude" | "codex", taskId: string) => `tidepool-${harness}-${taskId}-`;
 
+/** session の dir の削除(ADR 0257 決定2): 失敗は log だけで、残りの後始末を止めない(issue #705)。Claude と Codex の adapter が共有する。 */
+export function removeSessionDir(dir: string): void {
+  try {
+    removeTree(dir);
+  } catch (error) {
+    console.error(`[worker] could not remove ${dir}:`, error);
+  }
+}
+
 /** session を閉じる1本(ADR 0315 決定1): exit の記録 → 一時領域の削除 → 投影、この順で。exit は投影より先 ——
  *  投影は `worker_exited_event_id` を写し、同じ版では作り直せない。手に分けて返す: adapter は束に乗せて runner に撃たせ、投げた手から
  *  撃ち直す(ADR 0342 決定6)—— 1手に畳むと受理が `worker_exited` を2行書く。起動時の復旧はその場で順に撃つ。
@@ -36,7 +45,8 @@ export function closeSessionActions(
   ];
 }
 
-type RecordCloseOptions = { logDir: string; tmpDir: string; watermark: number; now: Date };
+/** `sessionDirParents`: session の dir を task の接頭辞で作る置き場 —— tmpdir() と、Codex の spawn ごとの `HOME` の置き場(ADR 0512 決定2)。 */
+type RecordCloseOptions = { logDir: string; sessionDirParents: readonly string[]; watermark: number; now: Date };
 
 /** 前の盤面が閉じ切らなかった session を閉じる起動時の復旧(ADR 0315 決定1〜5)。対象は `watermark`(起動時点の最大 event id)
  *  以下の spawn だけ —— 受理の門から走るとき、走行中の別の盤面の session に偽の exit を書かない。
@@ -106,9 +116,12 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
       },
     }),
     // ADR 0344 決定5: path は session ごとに記録に無く、task 接頭辞の削除は watermark より後の走っている session の領域も消す。watermark 以下の後の spawn は死んでいるので止めない
-    // shortcut: 飛ばした一時領域は後から消えない —— 閉じ直しは window.exited で削除の前に返り、adapter は自分の path しか消さない。tmp に残骸を観測したら見直す
+    // shortcut: 飛ばした一時領域は後から消えない —— 閉じ直しは window.exited で削除の前に返り、adapter は自分の path しか消さない。ほかにも、
+    // Codex の HOME を作ってから `worker_spawned` を書くまでに盤面が止まると、その HOME はどの復旧にも当たらない(spawn の記録が無い)。preflight の
+    // 最中に殺されると `codex-homes` に `tidepool-codex-preflight-read-*` が残る。`codex-homes` は盤面の家の中なので、/tmp の残骸と違い再起動でも
+    // 消えない。tmp か `codex-homes` に残骸を観測したら見直す
     () => {
-      if (!events.some((e) => e.kind === "worker_spawned" && e.task_id === taskId && e.id > opts.watermark)) removeTaskTemps(opts.tmpDir, taskId);
+      if (!events.some((e) => e.kind === "worker_spawned" && e.task_id === taskId && e.id > opts.watermark)) removeTaskTemps(opts.sessionDirParents, taskId);
     },
     project,
   );
@@ -150,22 +163,25 @@ function readStderrTail(path: string): string | null {
   }
 }
 
-function removeTaskTemps(tmpDir: string, taskId: string): void {
+function removeTaskTemps(parents: readonly string[], taskId: string): void {
   const prefixes = [taskTempPrefix("claude", taskId), taskTempPrefix("codex", taskId)];
   // 削除の失敗は log だけで、閉じる手を投げない(adapter の削除の手と同じ、issue #705)—— 投げると行が立ち、閉じ直しは window.exited で削除を撃たないまま受理を通す
-  let names: string[];
-  try {
-    names = readdirSync(tmpDir);
-  } catch (error) {
-    console.error(`[recovery] could not read ${tmpDir}:`, error);
-    return;
-  }
-  for (const name of names) {
-    if (!prefixes.some((p) => name.startsWith(p))) continue;
+  for (const parent of parents) {
+    let names: string[];
     try {
-      removeTree(join(tmpDir, name));
+      names = readdirSync(parent);
     } catch (error) {
-      console.error(`[recovery] could not remove ${join(tmpDir, name)}:`, error);
+      // Codex の HOME の置き場は、Codex の worker を1度も起こしていない家には無い
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error(`[recovery] could not read ${parent}:`, error);
+      continue;
+    }
+    for (const name of names) {
+      if (!prefixes.some((p) => name.startsWith(p))) continue;
+      try {
+        removeTree(join(parent, name));
+      } catch (error) {
+        console.error(`[recovery] could not remove ${join(parent, name)}:`, error);
+      }
     }
   }
 }

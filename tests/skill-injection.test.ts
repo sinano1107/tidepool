@@ -6,7 +6,7 @@ import { parse } from "yaml";
 import { splitFrontmatter } from "../src/registry.js";
 import { resolveSkillAllowlist } from "../src/skill-allowlist.js";
 import { assertCheckoutInjectionSkills, checkoutSkillInjection, skillNameOverlapsAt } from "../src/skill-injection.js";
-import { commitSkill, makeWorkspace } from "./harness.js";
+import { commitSkill, git, makeWorkspace } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 it("SKILL.md が閉じの --- で終わっても、注入する本文に frontmatter を入れない(CLI と同じ正規化)", async () => {
@@ -39,7 +39,7 @@ it("解錠の列の skill は、元の呼べる・呼べないに依らず、許
     skillCallNames: new Map([["guide", "repo:guide"], ["chart", "repo:chart"], ["tide", "repo:tide"]]),
     unlockDroppedKeys: [{ name: "guide", keys: ["allowed-tools", "context"] }, { name: "tide", keys: ["model"] }],
     unlockMissing: [],
-    pluginDir: plugin,
+    copyDir: plugin,
   });
   const guide = splitFrontmatter(readFileSync(join(plugin, "skills/guide/SKILL.md"), "utf8"))!;
   expect(parse(guide.frontmatter)).toEqual({ name: "guide", description: "Follow the chart.", "argument-hint": "[port]", arguments: ["port"], metadata: { author: "harbor" } });
@@ -106,7 +106,7 @@ it.each([
   expect(() => checkoutSkillInjection(checkout, "claude-code", { unlockSkills: ["guide"], systemPrompt: "" }, () => {
     made.push("dir");
     return "/never";
-  })).toThrow(`Cannot copy Claude skill "guide" from .claude/skills/guide/SKILL.md: ${reason}`);
+  })).toThrow(`Cannot copy skill "guide" from .claude/skills/guide/SKILL.md: ${reason}`);
   expect(made).toEqual([]);
 });
 
@@ -148,28 +148,79 @@ it.each([
   const checkout = await tempDir("tidepool-unlock-");
   arrange(checkout);
 
-  expect(checkoutSkillInjection(checkout, harness, { unlockSkills: ["guide"], systemPrompt: "" }, () => "/never")).toMatchObject({ missing: { inject: [], unlock: ["guide"] }, pluginDir: undefined });
+  expect(checkoutSkillInjection(checkout, harness, { unlockSkills: ["guide"], systemPrompt: "" }, () => "/never")).toMatchObject({ missing: { inject: [], unlock: ["guide"] }, copyDir: undefined });
   expect(() => assertCheckoutInjectionSkills(checkout, harness, { unlockSkills: ["guide"] })).toThrow('Skills on the agent\'s unlock list are in no skill place of the checkout, or are ambiguous there (two different skills share the name): "guide".');
 });
 
-it.each<[string, (checkout: string) => void, string[]]>([
-  ["openai.yaml が無い", () => {}, []],
-  ["暗黙の呼び出しを閉じない", (c) => writeSkill(c, ".agents/skills/guide/agents/openai.yaml", "policy:\n  allow_implicit_invocation: true\n"), []],
-  ["暗黙の呼び出しを閉じる", (c) => writeSkill(c, ".agents/skills/guide/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n"), ["guide"]],
-  ["openai.yaml が link", (c) => {
-    mkdirSync(join(c, ".agents/skills/guide/agents"), { recursive: true });
-    symlinkSync("/etc/hosts", join(c, ".agents/skills/guide/agents/openai.yaml"));
-  }, ["guide"]],
-  ["openai.yaml が FIFO", (c) => {
-    mkdirSync(join(c, ".agents/skills/guide/agents"), { recursive: true });
-    execFileSync("mkfifo", [join(c, ".agents/skills/guide/agents/openai.yaml")]);
-  }, ["guide"]],
-])("Codex では写しを置かず、呼べない skill だけを届けなかった名前に載せる(%s、issue #4060)", async (_case, arrange, unlockMissing) => {
+it("Codex の解錠の列の skill は、元の呼べる・呼べないに依らず、HOME の .agents/skills に同じ名前で写し、openai.yaml は暗黙の呼び出しの鍵だけを外す(ADR 0497 決定1・2 / ADR 0510 決定2)", async () => {
   const checkout = await tempDir("tidepool-unlock-");
-  writeSkill(checkout, ".agents/skills/guide/SKILL.md", "---\nname: guide\n---\nbody\n");
-  arrange(checkout);
+  const home = await tempDir("tidepool-unlock-home-");
+  writeSkill(checkout, ".agents/skills/different-directory/SKILL.md", "---\nname: guide\ndescription: Follow the chart.\nmetadata: { short-description: chart }\nallowed-tools: Write\n---\nFollow references/chart.md.\n");
+  writeSkill(checkout, ".agents/skills/different-directory/agents/openai.yaml", "interface:\n  display_name: Guide\npolicy:\n  allow_implicit_invocation: false\n");
+  writeSkill(checkout, ".agents/skills/different-directory/references/chart.md", "the chart\n");
+  writeSkill(checkout, ".agents/skills/different-directory/references/deep/SKILL.md", "---\nname: deep\ndescription: Nested.\n---\nnested\n");
+  writeSkill(checkout, ".agents/skills/tide/SKILL.md", "---\nname: tide\ndescription: Check the tide.\n---\nCheck the tide.\n");
 
-  expect(checkoutSkillInjection(checkout, "codex", { unlockSkills: ["guide"], systemPrompt: "" })).toMatchObject({ skillCallNames: new Map(), unlockMissing });
+  const result = checkoutSkillInjection(checkout, "codex", { unlockSkills: ["guide", "tide"], systemPrompt: "" }, () => home);
+
+  expect(result).toMatchObject({
+    skillCallNames: new Map([["guide", "guide"], ["tide", "tide"]]),
+    unlockDroppedKeys: [{ name: "guide", keys: ["allowed-tools"] }],
+    unlockMissing: [],
+  });
+  const guide = splitFrontmatter(readFileSync(join(home, ".agents/skills/guide/SKILL.md"), "utf8"))!;
+  expect(parse(guide.frontmatter)).toEqual({ name: "guide", description: "Follow the chart.", metadata: { "short-description": "chart" } });
+  expect(guide.body).toBe("Follow references/chart.md.\n");
+  expect(parse(readFileSync(join(home, ".agents/skills/guide/agents/openai.yaml"), "utf8"))).toEqual({ interface: { display_name: "Guide" }, policy: {} });
+  // Codex は root を再帰的に読む —— 入れ子の SKILL.md は別の skill になるので写さない
+  expect(readdirSync(join(home, ".agents/skills/guide"), { recursive: true }).sort()).toEqual(["SKILL.md", "agents", "agents/openai.yaml", "references", "references/chart.md", "references/deep"]);
+  expect(readdirSync(join(home, ".agents/skills")).sort()).toEqual(["guide", "tide"]);
+});
+
+it.each([
+  ["link", (path: string) => symlinkSync("/etc/hosts", path)],
+  ["FIFO", (path: string) => execFileSync("mkfifo", [path])],
+])("Codex の写しは、元の openai.yaml が regular file でない(%s)なら写さない —— 写しの暗黙の呼び出しは開いたまま", async (_case, arrange) => {
+  const checkout = await tempDir("tidepool-unlock-");
+  const home = await tempDir("tidepool-unlock-home-");
+  writeSkill(checkout, ".agents/skills/guide/SKILL.md", "---\nname: guide\ndescription: Guide.\n---\nbody\n");
+  mkdirSync(join(checkout, ".agents/skills/guide/agents"), { recursive: true });
+  arrange(join(checkout, ".agents/skills/guide/agents/openai.yaml"));
+
+  expect(checkoutSkillInjection(checkout, "codex", { unlockSkills: ["guide"], systemPrompt: "" }, () => home)).toMatchObject({ skillCallNames: new Map([["guide", "guide"]]) });
+  expect(readdirSync(join(home, ".agents/skills/guide"), { recursive: true }).sort()).toEqual(["SKILL.md", "agents"]);
+});
+
+it("Codex の写しは、元の agents/ が link なら openai.yaml を link の先から読まず、写さない(ADR 0448 決定7)", async () => {
+  const checkout = await tempDir("tidepool-unlock-");
+  const home = await tempDir("tidepool-unlock-home-");
+  const elsewhere = await tempDir("tidepool-unlock-elsewhere-");
+  writeSkill(checkout, ".agents/skills/guide/SKILL.md", "---\nname: guide\ndescription: Guide.\n---\nbody\n");
+  writeSkill(elsewhere, "openai.yaml", "policy:\n  allow_implicit_invocation: false\n");
+  symlinkSync(elsewhere, join(checkout, ".agents/skills/guide/agents"));
+
+  expect(checkoutSkillInjection(checkout, "codex", { unlockSkills: ["guide"], systemPrompt: "" }, () => home)).toMatchObject({ skillCallNames: new Map([["guide", "guide"]]) });
+  expect(readdirSync(join(home, ".agents/skills/guide"), { recursive: true })).toEqual(["SKILL.md"]);
+});
+
+it("Codex の写しは、alias で暗黙の呼び出しの鍵を運ぶ openai.yaml を、鍵を外しきれないので写さず spawn を止める", async () => {
+  const checkout = await tempDir("tidepool-unlock-");
+  writeSkill(checkout, ".agents/skills/guide/SKILL.md", "---\nname: guide\ndescription: Guide.\n---\nbody\n");
+  writeSkill(checkout, ".agents/skills/guide/agents/openai.yaml", "defaults: &d\n  allow_implicit_invocation: false\npolicy: *d\n");
+
+  expect(() => checkoutSkillInjection(checkout, "codex", { unlockSkills: ["guide"], systemPrompt: "" }, () => "/never")).toThrow(
+    'Cannot copy skill "guide" from .agents/skills/guide/SKILL.md: agents/openai.yaml still closes implicit invocation after the board removed the key',
+  );
+});
+
+it("Codex の写しは、元の openai.yaml が読めない YAML なら写しを置かず spawn を止める", async () => {
+  const checkout = await tempDir("tidepool-unlock-");
+  writeSkill(checkout, ".agents/skills/guide/SKILL.md", "---\nname: guide\ndescription: Guide.\n---\nbody\n");
+  writeSkill(checkout, ".agents/skills/guide/agents/openai.yaml", "policy: [\n");
+
+  expect(() => checkoutSkillInjection(checkout, "codex", { unlockSkills: ["guide"], systemPrompt: "" }, () => "/never")).toThrow(
+    'Cannot copy skill "guide" from .agents/skills/guide/SKILL.md: invalid agents/openai.yaml',
+  );
 });
 
 it("Codex が読まない .claude/skills にしか無い skill は、届けなかった名前に載る(issue #4060)", async () => {
@@ -193,12 +244,17 @@ it("Claude の解錠の列は .tidepool/skills/ の skill を repo plugin に写
   expect(copy.body).toBe("File it.\n");
 });
 
-it("Codex の解錠の列は、#4710 まで .tidepool/skills/ の名前を届けなかった名前に載せるだけで止めない", async () => {
+it("Codex の解錠の列は .tidepool/skills/ の skill を HOME の .agents/skills に写し、checkout が運ぶ名前には数えない", async () => {
   const checkout = await tempDir("tidepool-unlock-");
-  writeSkill(checkout, ".tidepool/skills/filing/SKILL.md", "---\ndescription: File an issue.\n---\nFile it.\n");
+  const home = await tempDir("tidepool-unlock-home-");
+  writeSkill(checkout, ".tidepool/skills/filing/SKILL.md", "---\ndescription: File an issue.\ndisable-model-invocation: true\n---\nFile it.\n");
 
-  expect(checkoutSkillInjection(checkout, "codex", { unlockSkills: ["filing"], systemPrompt: "" })).toMatchObject({ missing: undefined, unlockMissing: ["filing"], carried: new Set() });
-  expect(() => assertCheckoutInjectionSkills(checkout, "codex", { unlockSkills: ["filing"] })).not.toThrow();
+  expect(checkoutSkillInjection(checkout, "codex", { unlockSkills: ["filing"], systemPrompt: "" }, () => home)).toMatchObject({
+    missing: undefined, skillCallNames: new Map([["filing", "filing"]]), unlockMissing: [], carried: new Set(),
+  });
+  const copy = splitFrontmatter(readFileSync(join(home, ".agents/skills/filing/SKILL.md"), "utf8"))!;
+  expect(parse(copy.frontmatter)).toEqual({ name: "filing", description: "File an issue." });
+  expect(copy.body).toBe("File it.\n");
 });
 
 it.each(["claude-code", "codex"] as const)("%s の注入の列は .tidepool/skills/ の本文を注入する", async (harness) => {
@@ -237,6 +293,71 @@ it.each([
   expect(skillNameOverlapsAt(ws.path, "HEAD")).toEqual([{ name: "filing", paths: [".tidepool/skills/filing", place] }]);
 });
 
+// #4710: Codex の置き場は Codex の読み方で —— 入れ子の SKILL.md も、link の先の SKILL.md も、名前は frontmatter から
+it.each([
+  ["入れ子の SKILL.md", (repo: string) => commitSkill(repo, ".agents/skills/pack/deep/inner/SKILL.md", "---\nname: filing\n---\nbody\n"), ".agents/skills/pack"],
+  ["checkout の中を指す link の先の SKILL.md", (repo: string) => {
+    commitSkill(repo, "vendor/issue-filer/SKILL.md", "---\nname: filing\n---\nbody\n");
+    mkdirSync(join(repo, ".codex/skills"), { recursive: true });
+    symlinkSync("../../vendor", join(repo, ".codex/skills/vendored"));
+    git(repo, "add", "-f", "--", ".codex/skills/vendored");
+    git(repo, "commit", "-m", "link");
+  }, ".codex/skills/vendored"],
+  ["別の link を途中に通る link の先の SKILL.md", (repo: string) => {
+    commitSkill(repo, "third_party/pack/SKILL.md", "---\nname: filing\n---\nbody\n");
+    mkdirSync(join(repo, ".agents/skills"), { recursive: true });
+    symlinkSync("third_party", join(repo, "vendor"));
+    symlinkSync("../../vendor/pack", join(repo, ".agents/skills/pack"));
+    git(repo, "add", "-f", "--", "vendor", ".agents/skills/pack");
+    git(repo, "commit", "-m", "links");
+  }, ".agents/skills/pack"],
+  ["末尾に / の付いた link の先の SKILL.md", (repo: string) => {
+    commitSkill(repo, "vendor/issue-filer/SKILL.md", "---\nname: filing\n---\nbody\n");
+    mkdirSync(join(repo, ".codex/skills"), { recursive: true });
+    symlinkSync("../../vendor/", join(repo, ".codex/skills/vendored"));
+    git(repo, "add", "-f", "--", ".codex/skills/vendored");
+    git(repo, "commit", "-m", "link");
+  }, ".codex/skills/vendored"],
+  ["repository の root を指す link の下の SKILL.md", (repo: string) => {
+    commitSkill(repo, "docs/issue-filer/SKILL.md", "---\nname: filing\n---\nbody\n");
+    mkdirSync(join(repo, ".agents/skills"), { recursive: true });
+    symlinkSync("../..", join(repo, ".agents/skills/everything"));
+    git(repo, "add", "-f", "--", ".agents/skills/everything");
+    git(repo, "commit", "-m", "link");
+  }, ".agents/skills/everything"],
+  ["置き場そのものが link(.agents/skills)の先の SKILL.md", (repo: string) => {
+    commitSkill(repo, "vendor/skills/issue-filer/SKILL.md", "---\nname: filing\n---\nbody\n");
+    mkdirSync(join(repo, ".agents"), { recursive: true });
+    symlinkSync("../vendor/skills", join(repo, ".agents/skills"));
+    git(repo, "add", "-f", "--", ".agents/skills");
+    git(repo, "commit", "-m", "link");
+  }, ".agents/skills/issue-filer"],
+  ["置き場の親が link(.agents)の先の SKILL.md", (repo: string) => {
+    commitSkill(repo, "config/agents/skills/issue-filer/SKILL.md", "---\nname: filing\n---\nbody\n");
+    symlinkSync("config/agents", join(repo, ".agents"));
+    git(repo, "add", "-f", "--", ".agents");
+    git(repo, "commit", "-m", "link");
+  }, ".agents/skills/issue-filer"],
+])(".tidepool/skills/ の名前は Codex の置き場の%sの frontmatter の name と重なる", async (_case, arrange, place) => {
+  const ws = await makeWorkspace("overlap-codex");
+  commitSkill(ws.path, ".tidepool/skills/filing/SKILL.md");
+  arrange(ws.path);
+
+  expect(skillNameOverlapsAt(ws.path, "HEAD")).toEqual([{ name: "filing", paths: [".tidepool/skills/filing", place] }]);
+});
+
+it("Codex の置き場の link の輪は読みを止めず、.claude/skills の入れ子の SKILL.md は数えない(Claude は entry 名で呼ぶ)", async () => {
+  const ws = await makeWorkspace("overlap-loop");
+  commitSkill(ws.path, ".tidepool/skills/filing/SKILL.md");
+  commitSkill(ws.path, ".claude/skills/pack/inner/SKILL.md", "---\nname: filing\n---\nbody\n");
+  commitSkill(ws.path, ".agents/skills/guide/SKILL.md", "---\nname: guide\n---\nbody\n");
+  symlinkSync("..", join(ws.path, ".agents/skills/guide/loop"));
+  git(ws.path, "add", "-f", "--", ".agents/skills/guide/loop");
+  git(ws.path, "commit", "-m", "loop");
+
+  expect(skillNameOverlapsAt(ws.path, "HEAD")).toEqual([]);
+});
+
 it(".tidepool/skills/ の直下の file(README など)は skill でなく、置き場の同じ名前の file と重ならない", async () => {
   const ws = await makeWorkspace("overlap-file");
   commitSkill(ws.path, ".tidepool/skills/README.md", "the board's skills\n");
@@ -252,7 +373,7 @@ it.each([["*"], ["@workspace"], ["repo:*"]])("`skills` が %s でも、解錠の
 
   const injection = checkoutSkillInjection(checkout, "claude-code", { unlockSkills: [], systemPrompt: "" }, () => "/never");
 
-  expect(injection).toMatchObject({ skillCallNames: new Map(), pluginDir: undefined, carried: new Set() });
+  expect(injection).toMatchObject({ skillCallNames: new Map(), copyDir: undefined, carried: new Set() });
   const resolved = resolveSkillAllowlist([entry], ["repo:filing"], { carried: [...injection.carried], entries: [] }, [], [...injection.skillCallNames.values()]);
   expect(resolved).toMatchObject({ permitted: [], deny: ["repo:filing"] });
 });

@@ -203,6 +203,8 @@ export interface BoardComposition {
   moonshotApiKeyFile: string;
   /** ADR 0098: isolated Board-owned Codex login/cache/config root. */
   codexHome: string;
+  /** ADR 0512 決定1: Codex の spawn ごとの `HOME` を作る盤面の家の中の dir。 */
+  codexHomesDir: string;
   /** ADR 0098: absolute Codex executable, synthetic when `codexOnPath` is false. */
   codexExecutable: string;
   /** false: codex was not on PATH and `codexExecutable` is synthetic (#683). */
@@ -343,6 +345,7 @@ export function buildCodexWorkerOptions(
     mcpUrl: `http://127.0.0.1:${board.mcpPort}/mcp`,
     transcripts: session.transcripts,
     codexHome: board.codexHome,
+    codexHomesDir: board.codexHomesDir,
     executable: board.codexExecutable,
     cliVersion: CODEX_CLI_VERSION,
     // ADR 0259 決定2・3: 起動時の skill の列挙と観測が通る口
@@ -793,6 +796,7 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db): BoardCa
     executable: board.codexExecutable,
     onPath: board.codexOnPath,
     codexHome: board.codexHome,
+    codexHomesDir: board.codexHomesDir,
     call,
   });
   const claudeContainment = async (): Promise<ContainmentCapability> => {
@@ -935,6 +939,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     // registryDir が無ければ workspace という概念自体が無いので列挙も無い。
     boardState: { paths: board.boardState, listWorkspaces: () => registeredWorkspaces(board, db) },
     boardHomeId: board.boardHomeId,
+    codexHomesDir: board.codexHomesDir,
     // ADR 0099 決定2/5: どの容器機構でこのホストの worker を封じるか。選ぶ場所が
     // 合成 root なのは、platform の判定が env の判定と同じ層だから。実測した機構が
     // 無い platform は fail-closed な機構を受け取り、boot 時の前提検査が pickup を

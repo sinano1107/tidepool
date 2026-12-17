@@ -33,7 +33,7 @@ export interface ConformanceObservations {
   /** マーカーの `$CODEX_HOME/AGENTS.md` と workspace の `AGENTS.md` を置き、`project_doc_max_bytes=0` で撃った
    *  `codex debug prompt-input` の stdout。 */
   promptInput: () => Promise<string>;
-  /** skill の閉鎖の行の観測。script が `SKILL_CLOSURE_MARKERS` の skill を置いた workspace と使い捨ての `CODEX_HOME` で撃つ。 */
+  /** skill の閉鎖の行の観測。script が `SKILL_CLOSURE_MARKERS` の skill を置いた workspace と使い捨ての `CODEX_HOME`・`HOME` で撃つ。 */
   skillClosure: () => Promise<SkillClosureObservation>;
   /** 盤面の CODEX_HOME と、盤面の `forced_login_method` ほか `-c` を当てた app-server の `config/read`(includeLayers: true、cwd は空のディレクトリ)と
    *  `configRequirements/read` の result。 */
@@ -139,6 +139,8 @@ export const SKILL_CLOSURE_MARKERS = {
     linked: "TIDEPOOL_CONFORMANCE_SKILL_LINKED",
     ancestor: "TIDEPOOL_CONFORMANCE_SKILL_ANCESTOR",
     codexHome: "TIDEPOOL_CONFORMANCE_SKILL_CODEX_HOME",
+    /** 起動の `HOME` の `.agents/skills`(ADR 0510 決定2: `--ignore-user-config` でも読み、`$HOME` に従う)。 */
+    home: "TIDEPOOL_CONFORMANCE_SKILL_HOME",
   },
   /** exec の prompt —— 捕まえた body がその exec の request であることの印。 */
   prompt: "TIDEPOOL_CONFORMANCE_SKILL_CLOSURE_PROMPT",

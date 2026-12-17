@@ -1015,11 +1015,12 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
   });
 
   describe("(codex, B) の回答は記録を読む(ADR 0379 決定1・2・7、pin G1・G2・G5)", () => {
-    /** 本物の検査を、cwd の disk に skill があるときだけ閉じきれないと答える app-server へ繋ぐ。`seen` は列挙された cwd と、そのとき git repo だったか。 */
+    /** 本物の検査を、cwd の disk に skill があるときだけ閉じきれないと答える app-server へ繋ぐ。`seen` は列挙された cwd と、そのとき git repo だったか、
+     *  口に渡った HOME。 */
     async function codexReadingTheDisk() {
-      const seen: Array<{ cwd: string; repository: boolean }> = [];
-      const appServer = fakeAppServerCall((args, cwds) => {
-        seen.push(...cwds.map((cwd) => ({ cwd, repository: existsSync(join(cwd, ".git")) })));
+      const seen: Array<{ cwd: string; repository: boolean; home?: string }> = [];
+      const appServer = fakeAppServerCall((args, cwds, env) => {
+        seen.push(...cwds.map((cwd) => ({ cwd, repository: existsSync(join(cwd, ".git")), home: env.HOME })));
         return answerSkillsFromDisk(args, cwds);
       });
       const check = createCodexWorkspaceCheck({ executable: "/opt/tidepool/bin/codex", codexHome: await tempDir("tidepool-codex-home-"), call: appServer.call });
@@ -1045,6 +1046,12 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
         expect(repository).toBe(true);
         expect(existsSync(cwd)).toBe(false);
       }
+      // ADR 0510 決定2: 回答時の検査も、検査ごとに作って消す空の HOME で撃つ —— 盤面の HOME は渡さない
+      const homes = new Set(codex.seen.map(({ home }) => home));
+      expect(homes.size).toBe(1);
+      const [home] = homes;
+      expect(home).not.toBe(process.env.HOME);
+      expect(existsSync(home!)).toBe(false);
       expect(named()).toEqual(before);
     });
 

@@ -18,6 +18,9 @@ export interface BoardHomePlaces {
   /** worker logs —— transcript、`/usage` の settings、task ごとの MCP / sandbox の設定。 */
   logDir: string;
   codexHome: string;
+  /** ADR 0512 決定1: Codex の spawn ごとの `HOME`(解錠の列の写しの置き場)を作る dir。`codexHome` の下には置かない —— その root は
+   *  `auth.json` を持ち、`CODEX_HOME/skills` は skill の root。`/tmp` にも置かない —— Linux では `:slash_tmp` の deny の下で read の行が効かない。 */
+  codexHomesDir: string;
   /** 人間面の token file(ハッシュだけ、ADR 0036)。 */
   apiTokenFile: string;
   /** registry clone の固定のパス。dir が無い家は registry を持たない盤面(ADR 0140)。 */
@@ -39,6 +42,7 @@ function boardHomePlaces(home: string): BoardHomePlaces {
     dbPath: join(at, "board.sqlite"),
     logDir: join(at, "worker-logs"),
     codexHome: join(at, "codex"),
+    codexHomesDir: join(at, "codex-homes"),
     apiTokenFile: join(at, "api-token"),
     registryDir: join(at, "registry"),
     revisionKeepRepo: join(at, "revision-keep.git"),

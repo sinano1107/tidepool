@@ -64,6 +64,7 @@ workerAdapterContract("ClaudeCodeWorker", async () => {
 workerAdapterContract("CodexWorker", async () => {
   const registryDir = await makeRegistry();
   const codexHome = await tempDir("tidepool-contract-codex-home-");
+  const codexHomesDir = await tempDir("tidepool-contract-codex-homes-");
   const logDir = await tempDir("tidepool-contract-codex-logs-");
   return new CodexWorker({
     db: openDb(":memory:"),
@@ -74,6 +75,7 @@ workerAdapterContract("CodexWorker", async () => {
     mcpUrl: "http://127.0.0.1:4589/mcp",
     transcripts: new TranscriptStore(logDir),
     codexHome,
+    codexHomesDir,
     cliVersion: CODEX_CLI_VERSION,
     executable: "/opt/tidepool/bin/codex",
     ...containerHarness(passthroughContainers()),
