@@ -23,7 +23,10 @@ const treeFiles = (gitDir: string, tree: string) => git(gitDir, "ls-tree", "-r",
 const keptContents = (tree: string, gitDir: string, repos: string[]) => ({ files: treeFiles(gitDir, tree), repos });
 
 /** ADR 0499 決定6: 隠れた宣言の検査が名指す path —— 各 fixture は入れ子の repo ごとに自分だけを隠す `.gitignore` を置き、検査が辿った repo を名指させる。 */
-const checked = (checkout: string) => boardHiddenGitignores(checkout, checkout, { trees: [{ sha: git(checkout, "rev-parse", "HEAD") }] });
+const checked = (checkout: string) => {
+  const head = git(checkout, "rev-parse", "HEAD");
+  return boardHiddenGitignores(checkout, checkout, { trees: [{ sha: head }], bases: [{ path: "", head }] });
+};
 
 const declarations = (repos: string[]) => repos.map((repo) => `${repo}/.gitignore`);
 
@@ -33,8 +36,8 @@ function keepNested<T>(checkout: string, paths: string[], stage: (typeof stages)
   const deadline = Date.now() + 60_000;
   if (stage === "head") return boardWriteNestedTrees(checkout, [{ path: "", head: tip }], paths, checkout, deadline, read);
   const recordedEntries = git(checkout, "ls-tree", "-r", "-z", tip).split("\0").filter(Boolean);
-  return boardWriteNestedTrees(checkout, [{ path: "", head: undefined }], paths, checkout, deadline, read, {
-    recordedEntries,
+  return boardWriteNestedTrees(checkout, [{ path: "", head: tip }], paths, checkout, deadline, read, {
+    recorded: { parent: tip, entries: recordedEntries },
     isLinkedWorktree: () => false,
     reportedExclusions: excluded,
     boardOnlyPaths: [],
@@ -164,6 +167,7 @@ it("keeps the top level of the second stage reading an unreadable rule as no rul
   onTestFinished(() => chmodSync(rules, 0o600));
   const recordedEntries = git(path, "ls-tree", "-r", "-z", "HEAD").split("\0").filter(Boolean);
 
-  const files = boardWriteWorktree(path, path, Date.now() + 60_000, recordedEntries, (tree, gitDir) => treeFiles(gitDir, tree), { boardOnlyPaths: [], isLinkedWorktree: () => false });
+  const recorded = { parent: git(path, "rev-parse", "HEAD"), entries: recordedEntries };
+  const files = boardWriteWorktree(path, path, Date.now() + 60_000, recorded, (tree, gitDir) => treeFiles(gitDir, tree), { boardOnlyPaths: [], isLinkedWorktree: () => false });
   expect(files).toContain("sub/x.log");
 });

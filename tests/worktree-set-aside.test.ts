@@ -364,6 +364,24 @@ it.each([false, true])("an unreadable .git release names linked worktrees separa
   expect(treePaths(named, keptWorktreeRef(task.id, pickup))).toEqual(["README.md"]);
 });
 
+it("the second stage leaves out a plain directory at a recorded gitlink, as the first stage does, and names the gitlink among the excluded paths (#4817)", async () => {
+  const source = await submoduleSource("set-aside-plain-gitlink-dir-source");
+  const { named, task, place, pickup } = await pickedUp("set-aside-plain-gitlink-dir", {
+    seed: (seeded) => {
+      addSubmodule(seeded.path, source, "sub");
+      git(seeded.path, "commit", "--quiet", "-m", "add the submodule sub");
+    },
+  });
+  writeFileSync(join(place.path, "sub", "file.txt"), "not the submodule's\n");
+  writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(treePaths(named, keptWorktreeRef(task.id, pickup))).not.toContain("sub/file.txt");
+  expect(keptEvents(db, task.id)[0]!.excluded).toEqual(["sub"]);
+});
+
 it("読めない .git の解放でも、入れ子の .git/config の filter.*.clean・fsmonitor と hook は走らず、入れ子の worktree の file は書かれたままの中身で入る", async () => {
   const { named, task, place, pickup } = await pickedUp("set-aside-nested-filter");
   const marker = join(await tempDir("tidepool-set-aside-marker-"), "ran");
