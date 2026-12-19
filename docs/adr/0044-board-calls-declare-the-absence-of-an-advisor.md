@@ -6,6 +6,8 @@
 
 **Status 追記: その「flag 無しのまま」も ADR 0341 決定4 で反転** —— skill 列挙は worker の形で撃つ(issue #2809)。
 
+**Status 追記: advisor の退役で、不在の宣言は Board call だけでなく worker session にも常に掛かる([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)** —— 決定4 の「有効・無効の正本」は対象を失う。
+
 
 issue #174 で決定。ADR 0042 / 0043 が worker session の advisor を扱ったのに続いて、
 **盤面自身の CLI 呼び出し(Board call)側の線**を引く。

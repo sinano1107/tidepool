@@ -12,6 +12,8 @@
 
 **Status 追記: 決定7 の「異議だけ」に、人間の停止の理由の回答が扉として加わる(ADR 0308 決定4)** —— 機構は #2553 で決める。
 
+**Status 追記: 追記2 決定5 の構造マーカーから advisor が外れ、compaction と commit の2つになる([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)**
+
 2026-08-16〜17 の grilling(長期記憶)で決定。出発点は「agent が"社員"ではなく"文房具"になっており、
 改善の手段が agent への指示文の逐一修正 = prompt engineering しかない」という痛みである。これは非技術者が
 片手間にできる作業ではない。したがって長期記憶の主目標は **人間が prompt を書かずに agent が育つこと**

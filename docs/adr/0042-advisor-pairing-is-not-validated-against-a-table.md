@@ -10,6 +10,8 @@
 
 **Status 追記: 「alias の解決先はホストの CLI 版で動く」は ADR 0186 の版の固定で当たらなくなり、ADR 0208 は alias の解決先を release ごとの閉じた事実として読む** —— 序列が下の advisor が黙って付かない形には、知らない新しい世代を main と同一に落とすことで当たる。事後の観測を防壁とする結論は、adapter の事実が古くなった場合のために残る。
 
+**Status 追記: advisor の退役で対象を失う([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)**
+
 issue #33 で決定。**この決定は issue #33 本文の実装メモ「モデルペアリング制約あり
 …spawn 前に registry 側でも検証し、無効ペアは明確なエラーにする」を却下する。**
 理由は下記のとおり、その検証が**正しくあり続けられない**ことにある。

@@ -1,5 +1,7 @@
 # 復旧が transcript を読めなかった exit は印を持ち、Board call の入力は観測できない欄を外して、持っている値の説明だけを出す
 
+**Status 追記: 決定2 の `output_observations` から advisor が外れる([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)** —— 差し替えと拒否をまとまりごと null にする決定は変わらない。
+
 2026-11-27 の triage → grilling(issue #3898、#3857 / ADR 0317 追記が分けた記録の側の問い)で決定。起動時の復旧は transcript の無い・読めない
 session を「欠測のまま閉じる」(ADR 0316 決定2)が、`model_swaps` / `refusals` は配列で欠測を表せず `[]` が書かれ、Claude の session でも
 「stream を読んで何も無かった」と区別できなかった。ADR 0317 決定5 は judge の入力で「読んでいない」を Harness と exit の有無から組み直したが、

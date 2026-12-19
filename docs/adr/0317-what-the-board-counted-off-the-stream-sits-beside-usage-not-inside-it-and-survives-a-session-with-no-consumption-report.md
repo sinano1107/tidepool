@@ -4,6 +4,8 @@
 
 **Status 追記: 決定1 の「報告の無い session でも残す」は worker session の線で、答えを取りに行く Board call には当てない([ADR 0323](0323-an-answer-fetching-board-call-reads-its-stream-and-records-the-swap-beside-its-usage-row.md) 決定4、issue #2661)** —— Board call の行は usage を報告した呼び出しだけが持ち(ADR 0299 決定3)、差し替えと拒否はその行の隣の列に置く。
 
+**Status 追記: 決定1・2 の advisor の記録は退役([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)** —— 差し替えと拒否を `usage` の外に置く決定は変わらない。
+
 2026-10-27 の triage → grilling(issue #2637、#2632 / ADR 0316 が退けた案)で決定。`worker_exited.usage` は CLI の消費の報告(result 行)が
 無ければ丸ごと null で、ADR 0215 決定3 / ADR 0214 決定4 がその中に置いた model の差し替え・root の拒否・advisor の相談と失敗は、
 kill・cap 中断(`is_error` の result 行は報告として受理しない)・盤面の crash の session で、stream で観測されていたのに記録に残らなかった。

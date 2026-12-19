@@ -1,5 +1,7 @@
 # Fable の advisor は Fable の窓を使わない —— Throttle は main の model だけを窓に照合し、`fable_then_opus` は退役する
 
+**Status 追記: advisor の退役で、決定1 の「照合するのは main の model だけ」は自明になる([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)**
+
 2026-12-11 の triage → grilling(issue #4436)で決定。ADR 0208 決定5 は「Fable の advisor は Fable の週次の枠を消費し、
 枠が切れると相談は使えなくなる」を前提に、上限が `fable` のとき Throttle のゲートに advisor の model も Fable の窓へ
 照合させた。根拠は、日時の記録が無い運用者の観測と、API の rate limit についての文書だった。後者はサブスクの週次の枠の

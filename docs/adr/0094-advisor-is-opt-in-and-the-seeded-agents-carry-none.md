@@ -1,5 +1,7 @@
 # advisor は opt-in で、配布される既定 agent は持たない —— 費用は per-model 内訳を観測のまま記録する
 
+**Status 追記: 決定1 の opt-in は advisor の退役で対象を失う([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)** —— モデルごとの使用量の内訳を観測のまま記録する決定2 は残る。
+
 issue #307 のグリリング(2026-08-21)で決定。worker セッションのトークン内訳を初めて測った結果(測定表は
 #307 のコメント)、接頭辞 34.8k のうち盤面が動かせる大きな要素は無く、費用の主因は別にあった ——
 `advisor: opus` の相談が1回 $0.26〜0.40、**セッション費用の 30〜40%** を占め、7 セッション中で実バグを

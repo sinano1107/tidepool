@@ -1,5 +1,7 @@
 # advisor は盤面設定の上限まで登り、上限を超えない —— 既定は off で、kill switch はその値に吸収する
 
+**Status 追記: 全体が退役 —— advisor を能力ごと削除する([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)**
+
 2026-10-07 の grilling(issue #1538)で決定。ADR 0200 決定6 の advisor は、真偽値のフラグで「main と同一」か「Provider の
 最上位の系列」かの2択だった。運用者自身が Fable の週次の枠が減ると Opus に切り替えていること、Fable の使用量を usage
 credits に請求するプランがあること(Claude Code の文書。どのプランかは書かれていない)から、その間を選ぶ値が要った。

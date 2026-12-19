@@ -14,6 +14,8 @@
 
 **Status 追記: 決定2 のティアの値域(固定の3段)と、決定3 の advisor の導出・ティア水準の検査は ADR 0200 で置き換え** —— ティアは盤面が持つ順序付きの段の一覧になり、advisor は段を読まず Provider の最上位の系列の alias から導出する。ティアが床であること、選択が pickup 時の決定論であることは変わらない。
 
+**Status 追記: 決定1 の entry ごとの `advisor`、決定3 の advisor model の導出、セルの advisor は退役([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)** —— 実行設定は (provider, model, effort) になり、`provider` の配列の要素は文字列だけになる。
+
 2026-09-10 の grilling(issue #238 / #357)で決定。観測された痛みは「tidepool の開発を tidepool に任せる」— `/implement-tidepool`
 が issue ごとに決めているモデル / effort / review 強度に、agent 単位で model を固定する今の盤面には置き場が無い。
 検討記録(ChatGPT との設計会話の第3版 HTML)は ADR 0083 を読まずに作られており、その再提案の扱いは ADR 0083 追記3 に置く。
