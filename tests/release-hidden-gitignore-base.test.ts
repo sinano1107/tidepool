@@ -49,6 +49,14 @@ function dropSubmoduleForNestedRepo(checkout: string): void {
   hideItself(join(checkout, "sub", "x"));
 }
 
+/** worker が自分を隠す `d/x/.gitignore` を commit し、WIP を残す。 */
+function commitHiddenDeclarationAndLeaveWip(checkout: string): void {
+  hideItself(join(checkout, "d", "x"));
+  git(checkout, "add", "-f", "d/x/.gitignore");
+  git(checkout, "commit", "--quiet", "-m", "force a hidden declaration");
+  writeFileSync(join(checkout, "edit.txt"), "wip\n");
+}
+
 /** 名前の場所から `task/<id>` を盤面の ref の書き込みとして消す —— 解放の `namedTip` が空になる。 */
 function dropTaskBranch(named: WorkspaceConfig, task: Task): void {
   const ref = `refs/heads/task/${task.id}`;
@@ -65,6 +73,9 @@ function releaseStoppedWithoutGit(place: TaskCheckoutPlace, task: Task, kind: Ev
 }
 
 const hiddenGitignores = (task: Task) => latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores;
+
+/** ADR 0511 決定3: 別々の段が並ぶ解放の記録に残る理由。 */
+const SEPARATE_STAGES = { reason: "the release record may hold work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files" };
 
 it("a submodule the worker's HEAD added is a base gitlink, so the release kept at the gate's judgment does not name a hidden declaration inside it", async () => {
   const { task, place } = await pickedUp("base-head-adds-submodule");
@@ -130,7 +141,7 @@ it("a kept linked worktree's own head is its base, so a submodule in that head i
   expect(hiddenGitignores(task)).toEqual({ paths: [] });
 });
 
-it.each([true, false])("when a stopped second stage and a finishing first stage share one record, a base gitlink is one both stages' bases share, so a nested repo the first stage kept at the recorded parent's gitlink is walked (task branch present: %s, ADR 0511 決定3)", async (withTaskBranch) => {
+it.each([true, false])("when a stopped second stage and a finishing first stage share one record, the check records why instead of naming hidden declarations (task branch present: %s, ADR 0511 決定3)", async (withTaskBranch) => {
   const { named, task, place } = await pickedUp("base-both-stages", seedSubmodule(await submoduleSource("base-both-stages-source")));
   if (!withTaskBranch) dropTaskBranch(named, task);
   dropSubmoduleForNestedRepo(place.path);
@@ -140,10 +151,10 @@ it.each([true, false])("when a stopped second stage and a finishing first stage 
 
   const [kept] = keptEvents(db, task.id);
   expect(kept!.refs.map(({ ref }) => ref)).toEqual(expect.arrayContaining([keptWorktreeRef(task.id, kept!.pickup), keptNestedWorktreeRef(task.id, kept!.pickup)]));
-  expect(hiddenGitignores(task)).toEqual({ paths: ["sub/x/.gitignore"] });
+  expect(hiddenGitignores(task)).toEqual(SEPARATE_STAGES);
 });
 
-it("when a stopped second stage kept a submodule the worker's HEAD added and a finishing first stage shares its record, that gitlink is no base gitlink, so the walk names the hidden declaration inside it (ADR 0511 決定3)", async () => {
+it("when a stopped second stage kept a submodule the worker's HEAD added and a finishing first stage shares its record, the check records why instead of naming the hidden declaration inside it (ADR 0511 決定3)", async () => {
   const { task, place } = await pickedUp("base-both-stages-head-adds");
   commitSubmodule(place.path, await submoduleSource("base-both-stages-head-adds-source"), "sub");
   hideItself(join(place.path, "sub", "x"));
@@ -153,10 +164,10 @@ it("when a stopped second stage kept a submodule the worker's HEAD added and a f
 
   const [kept] = keptEvents(db, task.id);
   expect(kept!.refs.map(({ ref }) => ref)).toEqual(expect.arrayContaining([keptWorktreeRef(task.id, kept!.pickup), keptWorktreeNestedRef(task.id, kept!.pickup)]));
-  expect(hiddenGitignores(task)).toEqual({ paths: ["sub/x/.gitignore"] });
+  expect(hiddenGitignores(task)).toEqual(SEPARATE_STAGES);
 });
 
-it("a second stage that wrote its event alone keeps its own base on a retry that finds .git readable, so the first stage's base does not narrow its gitlinks (ADR 0511 決定3)", async () => {
+it("a second stage that wrote its event alone is the record's one stage on a retry that finds .git readable, so the check uses its base (ADR 0511 決定3)", async () => {
   const { task, place } = await pickedUp("base-second-stage-event-alone", seedSubmodule(await submoduleSource("base-second-stage-event-alone-source")));
   dropSubmoduleForNestedRepo(place.path);
   releaseStoppedWithoutGit(place, task, "task_checkout_released");
@@ -211,7 +222,7 @@ it("a retry that finds .git unreadable after the first stage kept cannot reread 
   expect(hiddenGitignores(task)).toEqual({ reason: "the board cannot read the worktrees and bases the first stage of this release kept, because the git repository of the task checkout cannot be read" });
 });
 
-it("when the record holds both stages and a retry finds .git unreadable, the first stage's base cannot be read, so the check records why instead of using the second stage's base alone (ADR 0511 決定3, #4842)", async () => {
+it("when the record holds both stages and a retry finds .git unreadable, the check records that separate stages share the record, not that the first stage's base cannot be read (ADR 0511 決定3, #4842, #4846)", async () => {
   const { task, place } = await pickedUp("base-both-stages-unreadable-retry", seedSubmodule(await submoduleSource("base-both-stages-unreadable-retry-source")));
   dropSubmoduleForNestedRepo(place.path);
   releaseStoppedWithoutGit(place, task, "task_checkout_beyond_branch_kept");
@@ -222,7 +233,7 @@ it("when the record holds both stages and a retry finds .git unreadable, the fir
 
   const [kept] = keptEvents(db, task.id);
   expect(kept!.refs.map(({ ref }) => ref)).toEqual(expect.arrayContaining([keptNestedWorktreeRef(task.id, kept!.pickup), keptWorktreeRef(task.id, kept!.pickup)]));
-  expect(hiddenGitignores(task)).toEqual({ reason: "the board cannot read the worktrees and bases the first stage of this release kept, because the git repository of the task checkout cannot be read" });
+  expect(hiddenGitignores(task)).toEqual(SEPARATE_STAGES);
 });
 
 it("when the record holds only the second stage, a retry that finds .git unreadable checks with that stage's base and records no reason about a first stage (ADR 0511 決定3, #4842)", async () => {
@@ -240,7 +251,7 @@ it("when the record holds only the second stage, a retry that finds .git unreada
   expect(hiddenGitignores(task)).toEqual({ paths: [] });
 });
 
-it("when a stopped second stage wrote its record and a retry that finds .git readable carries the WIP, the carried WIP is a stage of the record too, so a gitlink only the second stage's base has is no base gitlink and the walk names the hidden declaration inside it (ADR 0511 決定2・3, #4842)", async () => {
+it("when a stopped second stage wrote its record and a retry that finds .git readable carries the WIP, the record holds separate stages, so the check records why instead of naming hidden declarations (ADR 0511 決定3, #4846)", async () => {
   const { named, task, place } = await pickedUp("base-second-stage-then-carry", seedSubmodule(await submoduleSource("base-second-stage-then-carry-source")));
   git(place.path, "rm", "--quiet", "sub");
   mkdirSync(join(place.path, "sub"));
@@ -258,5 +269,91 @@ it("when a stopped second stage wrote its record and a retry that finds .git rea
   const [kept] = keptEvents(db, task.id);
   expect(kept!.refs.map(({ ref }) => ref)).toEqual([keptWorktreeRef(task.id, kept!.pickup)]);
   expect(git(named.path, "rev-parse", `refs/heads/task/${task.id}^^`)).toBe(tip);
-  expect(hiddenGitignores(task)).toEqual({ paths: ["sub/x/.gitignore"] });
+  expect(hiddenGitignores(task)).toEqual(SEPARATE_STAGES);
+});
+
+it("when a stopped second stage wrote its record and a retry that finds .git readable has nothing to carry, the second stage is the record's one stage, so the check names the hidden declaration (ADR 0511 決定3, #4846)", async () => {
+  const { named, task, place } = await pickedUp("base-second-stage-nothing-to-carry");
+  hideItself(join(place.path, "d", "x"));
+  const tip = git(named.path, "rev-parse", `task/${task.id}`);
+  releaseStoppedWithoutGit(place, task, "task_checkout_released");
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  const [kept] = keptEvents(db, task.id);
+  expect(kept!.refs.map(({ ref }) => ref)).toEqual([keptWorktreeRef(task.id, kept!.pickup)]);
+  expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(tip);
+  expect(hiddenGitignores(task)).toEqual({ paths: ["d/x/.gitignore"] });
+});
+
+it("when a stopped second stage, a stopped carry and a retry that finds .git unreadable share one record, the check records why instead of naming the declaration the carried tip holds (ADR 0511 決定3, #4846)", async () => {
+  const { named, task, place } = await pickedUp("base-second-stage-carry-unreadable-retry");
+  commitHiddenDeclarationAndLeaveWip(place.path);
+  releaseStoppedWithoutGit(place, task, "task_checkout_released");
+  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, getTask(db, task.id)!, NOW));
+  expect(git(named.path, "ls-tree", "-r", "--name-only", `task/${task.id}`).split("\n")).toEqual(expect.arrayContaining(["d/x/.gitignore", "edit.txt"]));
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  const [kept] = keptEvents(db, task.id);
+  expect(kept!.refs.map(({ ref }) => ref)).toEqual([keptWorktreeRef(task.id, kept!.pickup)]);
+  expect(hiddenGitignores(task)).toEqual(SEPARATE_STAGES);
+});
+
+it("when a stopped carry is followed by a second stage, that stage's record stands on the carried tip, so the check runs and does not name the declaration the tip holds (ADR 0511 決定3, #4846)", async () => {
+  const { named, task, place } = await pickedUp("base-carry-then-second-stage");
+  commitHiddenDeclarationAndLeaveWip(place.path);
+  const before = git(named.path, "rev-parse", `task/${task.id}`);
+  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, task, NOW));
+  const carried = git(named.path, "rev-parse", `task/${task.id}`);
+  expect(carried).not.toBe(before);
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  expect(git(named.path, "rev-parse", `${keptWorktreeRef(task.id, keptEvents(db, task.id)[0]!.pickup)}^`)).toBe(carried);
+  expect(hiddenGitignores(task)).toEqual({ paths: [] });
+});
+
+it("when the first stage kept and the task branch did not move, a declaration only its tip holds does not hide the one the worker dropped and put back hidden (ADR 0511 決定3, #4846)", async () => {
+  const { named, task, place } = await pickedUp("base-first-stage-tip-declaration", (named) => {
+    hideItself(join(named.path, "d", "x"));
+    git(named.path, "add", "-f", "d/x/.gitignore");
+    git(named.path, "commit", "--quiet", "-m", "a hidden declaration");
+  });
+  const tip = git(named.path, "rev-parse", `task/${task.id}`);
+  git(place.path, "rm", "--quiet", "d/x/.gitignore");
+  git(place.path, "commit", "--quiet", "-m", "drop the declaration");
+  hideItself(join(place.path, "d", "x"));
+  git(place.path, "branch", "other", git(place.path, "commit-tree", "-m", "other", "HEAD^{tree}"));
+
+  releaseWorkspace(db, place, task, NOW);
+
+  const [kept] = keptEvents(db, task.id);
+  expect(kept!.refs.map(({ ref }) => ref)).not.toContain(keptWorktreeRef(task.id, kept!.pickup));
+  expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(tip);
+  expect(git(named.path, "ls-tree", "-r", "--name-only", tip).split("\n")).toContain("d/x/.gitignore");
+  expect(hiddenGitignores(task)).toEqual({ paths: ["d/x/.gitignore"] });
+});
+
+it("when a stopped first stage wrote its record and a retry carries the WIP because the branch that made it keep is gone, the check records why instead of naming hidden declarations (ADR 0511 決定3, #4846)", async () => {
+  const { named, task, place } = await pickedUp("base-first-stage-then-carry");
+  hideItself(join(place.path, "d", "x"));
+  writeFileSync(join(place.path, "edit.txt"), "wip\n");
+  const tip = git(named.path, "rev-parse", `task/${task.id}`);
+  git(place.path, "branch", "other", git(place.path, "commit-tree", "-m", "other", "HEAD^{tree}"));
+  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, task, NOW));
+  expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(tip);
+  git(place.path, "branch", "-D", "other");
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  const [kept, ...more] = keptEvents(db, task.id);
+  expect(more).toEqual([]);
+  expect(kept!.refs).not.toEqual([]);
+  expect(kept!.refs.map(({ ref }) => ref)).not.toContain(keptWorktreeRef(task.id, kept!.pickup));
+  expect(git(named.path, "rev-parse", `task/${task.id}^`)).toBe(tip);
+  expect(git(named.path, "show", `task/${task.id}:edit.txt`)).toBe("wip");
+  expect(hiddenGitignores(task)).toEqual(SEPARATE_STAGES);
 });
