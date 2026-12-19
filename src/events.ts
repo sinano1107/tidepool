@@ -1039,10 +1039,9 @@ export interface AuditVerdict {
 export type IntakeEntry = "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task" | "merge_back_workbench";
 
 /** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。ADR 0506 決定3・4: 名前と盤面が書いた本文から言えない ref は
- *  holds を持たない。`worktree_paths` はその tree の checkout 内の位置 —— ADR 0499 決定2 は取り置きの tree を解放の記録に数えるので、隠れた
- *  `.gitignore` の読みはこの位置で checkout と照らす。無い欄は通常の本体か旧い記録、null は再実行で位置が確かめられなかったもの(ADR 0506 決定5:
- *  自分の段が書いていない ref を含む)。入れ子の worktree の項目の tree は checkout からの相対の path を持ち、欄はその path が属する worktree を
- *  名指す(#4693)。 */
+ *  holds を持たない。`worktree_paths` はその tree の checkout 内の位置。無い欄は通常の本体か旧い記録、null は再実行で位置が確かめられなかった
+ *  もの(ADR 0506 決定5: 自分の段が書いていない ref を含む)。入れ子の worktree の項目の tree は checkout からの相対の path を持ち、欄はその path が
+ *  属する worktree を名指す(#4693)。隠れた `.gitignore` の検査は読まない(ADR 0511 決定2)。 */
 export type KeptRef = { ref: string; sha: string; holds?: string; worktree_paths?: string[] | null };
 
 export const keptWorkRefPrefix = (taskId: string) => `refs/board/kept/${taskId}/`;

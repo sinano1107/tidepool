@@ -25,7 +25,7 @@ const keptContents = (tree: string, gitDir: string, repos: string[]) => ({ files
 /** ADR 0499 決定6: 隠れた宣言の検査が名指す path —— 各 fixture は入れ子の repo ごとに自分だけを隠す `.gitignore` を置き、検査が辿った repo を名指させる。 */
 const checked = (checkout: string) => {
   const head = git(checkout, "rev-parse", "HEAD");
-  return boardHiddenGitignores(checkout, checkout, { trees: [{ sha: head }], bases: [{ path: "", head }] });
+  return boardHiddenGitignores(checkout, checkout, { bases: [{ path: "", head }] });
 };
 
 const declarations = (repos: string[]) => repos.map((repo) => `${repo}/.gitignore`);
