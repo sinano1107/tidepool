@@ -75,7 +75,7 @@ function releaseStoppedWithoutGit(place: TaskCheckoutPlace, task: Task, kind: Ev
 const hiddenGitignores = (task: Task) => latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores;
 
 /** ADR 0511 決定3: 別々の段が並ぶ解放の記録に残る理由。 */
-const SEPARATE_STAGES = { reason: "the release record holds work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files" };
+const SEPARATE_STAGES = { reason: "the release record may hold work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files" };
 
 it("a submodule the worker's HEAD added is a base gitlink, so the release kept at the gate's judgment does not name a hidden declaration inside it", async () => {
   const { task, place } = await pickedUp("base-head-adds-submodule");
@@ -270,6 +270,20 @@ it("when a stopped second stage wrote its record and a retry that finds .git rea
   expect(kept!.refs.map(({ ref }) => ref)).toEqual([keptWorktreeRef(task.id, kept!.pickup)]);
   expect(git(named.path, "rev-parse", `refs/heads/task/${task.id}^^`)).toBe(tip);
   expect(hiddenGitignores(task)).toEqual(SEPARATE_STAGES);
+});
+
+it("when a stopped second stage wrote its record and a retry that finds .git readable has nothing to carry, the second stage is the record's one stage, so the check names the hidden declaration (ADR 0511 決定3, #4846)", async () => {
+  const { named, task, place } = await pickedUp("base-second-stage-nothing-to-carry");
+  hideItself(join(place.path, "d", "x"));
+  const tip = git(named.path, "rev-parse", `task/${task.id}`);
+  releaseStoppedWithoutGit(place, task, "task_checkout_released");
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  const [kept] = keptEvents(db, task.id);
+  expect(kept!.refs.map(({ ref }) => ref)).toEqual([keptWorktreeRef(task.id, kept!.pickup)]);
+  expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(tip);
+  expect(hiddenGitignores(task)).toEqual({ paths: ["d/x/.gitignore"] });
 });
 
 it("when a stopped second stage, a stopped carry and a retry that finds .git unreadable share one record, the check records why instead of naming the declaration the carried tip holds (ADR 0511 決定3, #4846)", async () => {

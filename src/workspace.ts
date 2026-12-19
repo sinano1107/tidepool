@@ -6051,10 +6051,11 @@ type ReleasedTipAndBases = { tip: string; bases: RouteBases };
  *  - `firstStage`: 1段目が種にした worktree と base の読み(読めなければ投げる)。`whenNothingKept` は記録に取り置きが無いときの base(無ければ前者)。 */
 type RouteBases = { carried: () => BaseWorktree[] } | { firstStage: () => BaseWorktree[]; whenNothingKept?: BaseWorktree[] };
 
-const SEPARATE_STAGES_REASON = "the release record holds work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files";
+const SEPARATE_STAGES_REASON = "the release record may hold work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files";
 
 /** 隠れた宣言の検査の base。ADR 0511 決定3: 段(1段目・2段目の取り置きと、運んだ WIP)は今ある ref でなく解放の記録から判じ、1つならその段の base、
- *  別々の段が並べば投げる —— 検査は走らず理由を残す(ADR 0499 決定5)。記録に取り置きが無ければ経路の base。 */
+ *  別々の段が並べば投げる —— 検査は走らず理由を残す(ADR 0499 決定5)。1段目の取り置きの後の運ぶ経路は、ブランチを動かしたかを判じず、
+ *  経路だけで段に数える。記録に取り置きが無ければ経路の base。 */
 function releaseBases(named: WorkspaceConfig, taskId: string, tip: string, kept: { pickup: number; refs: readonly KeptRef[] } | undefined, route: RouteBases): BaseWorktree[] {
   const kinds = new Map((kept?.refs ?? []).map(({ ref, sha }) => [keptRefKind(taskId, kept!.pickup, ref), sha]));
   const stages = new Set([...kinds.keys()].map(keptRefStage));
