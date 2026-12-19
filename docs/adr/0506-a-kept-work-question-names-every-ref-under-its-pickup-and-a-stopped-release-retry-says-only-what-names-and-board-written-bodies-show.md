@@ -1,5 +1,7 @@
 # 取り置きの question は pickup の下の ref を全部名指し、止まった解放のやり直しは名前と盤面が書いた本文から言えることだけを言う
 
+**Status 追記: 決定5 の「hidden gitignore の観測は理由を残す」は当たらなくなった —— 検査は worktree の base だけで判じ、ref がどの worktree の中身かを使わない([ADR 0511](0511-a-judgment-comparing-the-checkout-with-the-record-is-one-function-called-by-writer-and-reader-with-the-same-worktrees-and-bases.md) 決定2、2026-12-19、issue #4848)。「分からない」と記録することは変わらない。**
+
 2026-12-16 の triage と grilling(issue #4728、発端は #4647 の実装)で決定。解放は取り置きの ref を名前の場所に書いてから event と question を
 書くので、その間で止まると、ref が何を持つかはどこにも記録されていない。やり直しはそれを ref の名前と今の観測(worker の `.git` が読めるか、
 今の起点)から組み直していた。やり直しが別の段に落ちると、1段目は2段目の ref を起点の番号と読んで「uncommitted changes」と当て推量の名札を付け、
