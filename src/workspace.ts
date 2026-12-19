@@ -6038,7 +6038,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     // 枝でも中身は checkout にしか無い。書く候補があれば作業はブランチの上にある
     if (nested.length > 0) return keep({ onBranch: candidate !== undefined, refused });
     // ADR 0511 決定2: 運ぶ WIP の親は HEAD —— 書き手は linked worktree を stage しない
-    if (candidate !== undefined && !refused) return { tip: candidate, bases: { carried: () => [{ path: "", head }] } };
+    if (candidate !== undefined && !refused) return { tip: candidate, bases: { fromCheckout: () => [{ path: "", head }] } };
     return keep(refused && { onBranch: true, refused });
   }, boardRefs);
 }
@@ -6047,9 +6047,10 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
 type ReleasedTipAndBases = { tip: string; bases: RouteBases };
 
 /** 経路が分かる base(ADR 0511 決定2・3)。ADR 0499 決定5: 名指しの読みは解放の本体の結果を変えないので、どれも隠れた宣言の検査の中で読む。
- *  - `carried`: 運ぶ経路が記録に足した WIP の base(HEAD)—— 1段目の取り置きと並んでも同じ base なので、1つで足りる。
- *  - `firstStage`: 1段目が種にした worktree と base の読み(読めなければ投げる)。`whenNothingKept` は記録に取り置きが無いときの base(無ければ前者)。 */
-type RouteBases = { carried: () => BaseWorktree[] } | { firstStage: () => BaseWorktree[]; whenNothingKept?: BaseWorktree[] };
+ *  - `fromCheckout`: 1段目の取り置きか運ぶ経路が、checkout から読んで種にした worktree と base(読めなければ投げる)—— 本体の base はどちらも
+ *    HEAD なので、並んでも1つで足りる。
+ *  - `whenNothingKept`: 記録に取り置きが無いときの base(無ければ前者)。 */
+type RouteBases = { fromCheckout: () => BaseWorktree[]; whenNothingKept?: BaseWorktree[] };
 
 const SEPARATE_STAGES_REASON = "the release record may hold work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files";
 
@@ -6066,8 +6067,7 @@ function releaseBases(named: WorkspaceConfig, taskId: string, tip: string, kept:
     if (tip && bases[0]!.head !== tip) throw new Error(SEPARATE_STAGES_REASON);
     return bases;
   }
-  if ("carried" in route) return route.carried();
-  return (stages.size === 0 ? route.whenNothingKept : undefined) ?? route.firstStage();
+  return (stages.size === 0 ? route.whenNothingKept : undefined) ?? route.fromCheckout();
 }
 
 function releaseRefusedWork(db: Db, named: WorkspaceConfig, task: Task, now: Date, tip: string): RefusedWork | undefined {
@@ -6115,7 +6115,7 @@ function keepBeyondBranch(
   const pickup = latestEventOfTask(db, task.id, "task_picked_up", latestEventOfTask(db, task.id, "task_checkout_opened")?.id)!.id;
   // ADR 0511 決定2: この段が種にした base —— 取り置き済みのやり直しは checkout を読み直す
   let seededBases: BaseWorktree[] | undefined;
-  const bases: RouteBases = { firstStage: () => seededBases ?? firstStageBases(origins, withCheckoutPaths(checkout, linkedWorktrees(place, origins).inside)) };
+  const bases: RouteBases = { fromCheckout: () => seededBases ?? firstStageBases(origins, withCheckoutPaths(checkout, linkedWorktrees(place, origins).inside)) };
   if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup) return { tip: namedTip, bases };
   const prefix = `${keptWorkRefPrefix(task.id)}${pickup}/`;
   const nestedRef = keptNestedWorktreeRef(task.id, pickup);
@@ -6149,7 +6149,7 @@ function keepBeyondBranch(
       }
       const root = scopedRoots[Number(ref.slice(prefix.length))];
       if (root?.sha === value) return { ref, ...root };
-      // ADR 0506 決定4: 起点の値が今の観測と合わない ref は名札を持たず、checkout の中に linked worktree があれば位置も分からない
+      // ADR 0506 決定4・5: 起点の値が今の観測と合わない ref は名札を持たず(決定4)、checkout の中に linked worktree があれば位置も分からない(決定5)
       return { ref, sha: value, ...(origins.worktrees.length > 0 && { worktree_paths: inside.length === 0 ? [""] : null }) };
     });
   } else {
@@ -6322,7 +6322,7 @@ function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip
   // ADR 0511 決定2: 持てば記録に足したものは無いので base は `task/<id>` の tip(無ければ base は無い)
   const bases: RouteBases = {
     // ADR 0511 決定1: 1段目が種にした HEAD と linked worktree の head は `.git` からしか読めない —— 別の commit から導き直さない
-    firstStage: () => {
+    fromCheckout: () => {
       throw new Error("the board cannot read the worktrees and bases the first stage of this release kept, because the git repository of the task checkout cannot be read");
     },
     whenNothingKept: [{ path: "", head: namedTip || undefined }],

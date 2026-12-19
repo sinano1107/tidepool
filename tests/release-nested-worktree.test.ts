@@ -493,7 +493,7 @@ it("base の gitlink に当たる populated な submodule は、本体の worktr
   expect(s.kept()[0]!.nested_repos).toBeUndefined();
 });
 
-it("wt の中の入れ子の worktree の項目は checkout からの相対の path で記録に数え、項目が持つ自分を隠す .gitignore を隠れた宣言と名指さない(ADR 0499 決定2)", async () => {
+it("wt の中の dir が入れ子の repo に変わっても、wt の base の tree が持つ自分を隠す .gitignore は記録にあるので、隠れた宣言と名指さない(ADR 0511 決定2)", async () => {
   const s = await session((ws) => {
     mkdirSync(join(ws.path, "lib"));
     writeFileSync(join(ws.path, "lib", ".gitignore"), ".gitignore\n");

@@ -3,10 +3,11 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { type EventKind, keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask } from "../src/events.js";
+import { emptyTree } from "../src/git.js";
 import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig, writeBoardRefs } from "../src/workspace.js";
 import { addSubmodule, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, submoduleSource } from "./harness.js";
-import { keptEvents, releaseStoppedBefore } from "./kept-work-fixture.js";
+import { keptEvents, releaseStoppedBefore, SEPARATE_STAGES } from "./kept-work-fixture.js";
 import { announceThenCrash } from "./landing-fixture.js";
 
 // ADR 0511 決定1・2: 隠れた宣言の検査(ADR 0499 決定6)は、取り置きと WIP の書き手が種にした worktree と base で、入れ子の repo も記録にある
@@ -41,13 +42,18 @@ function hideItself(dir: string): void {
   writeFileSync(join(dir, ".gitignore"), "*\n");
 }
 
+/** `sub` に普通の入れ子の repo を作り、中に自分を隠す `.gitignore` を置く。 */
+function hideInNestedRepo(checkout: string): void {
+  mkdirSync(join(checkout, "sub"));
+  git(join(checkout, "sub"), "init", "--quiet");
+  hideItself(join(checkout, "sub", "x"));
+}
+
 /** worker の HEAD が submodule `sub` を外し、`sub` を普通の入れ子の repo にして、中に自分を隠す `.gitignore` を置く。 */
 function dropSubmoduleForNestedRepo(checkout: string): void {
   git(checkout, "rm", "--quiet", "sub");
   git(checkout, "commit", "--quiet", "-m", "drop the submodule");
-  mkdirSync(join(checkout, "sub"));
-  git(join(checkout, "sub"), "init", "--quiet");
-  hideItself(join(checkout, "sub", "x"));
+  hideInNestedRepo(checkout);
 }
 
 /** `checkout` に、自分を隠す `d/x/.gitignore` を commit する。 */
@@ -68,7 +74,7 @@ function commitHiddenDeclarationAndLeaveWip(checkout: string): void {
 
 /** 空の tree を持つ、どこからも辿れない commit に `other` ブランチを立てる —— 1段目が取り置く。 */
 function leaveEmptyBranch(checkout: string): void {
-  git(checkout, "branch", "other", git(checkout, "commit-tree", "-m", "other", git(checkout, "hash-object", "-t", "tree", "-w", "/dev/null")));
+  git(checkout, "branch", "other", git(checkout, "commit-tree", "-m", "other", emptyTree(checkout)));
 }
 
 /** `leaveEmptyBranch` の `other` を1段目が取り置いて event を書いた後に止まり、`other` が消える —— やり直しは運ぶ経路に入る。 */
@@ -95,9 +101,6 @@ function releaseStoppedWithoutGit(place: TaskCheckoutPlace, task: Task, kind: Ev
 }
 
 const hiddenGitignores = (task: Task) => latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores;
-
-/** ADR 0511 決定3: 別々の段が並ぶ解放の記録に残る理由。 */
-const SEPARATE_STAGES = { reason: "the release record may hold work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files" };
 
 it("a submodule the worker's HEAD added is a base gitlink, so the release kept at the gate's judgment does not name a hidden declaration inside it", async () => {
   const { task, place } = await pickedUp("base-head-adds-submodule");
@@ -339,11 +342,7 @@ it("when a stopped carry is followed by a second stage, that stage's record stan
 });
 
 it("when the first stage kept and the task branch did not move, a declaration only its tip holds does not hide the one the worker dropped and put back hidden (ADR 0511 決定3, #4846)", async () => {
-  const { named, task, place } = await pickedUp("base-first-stage-tip-declaration", (named) => {
-    hideItself(join(named.path, "d", "x"));
-    git(named.path, "add", "-f", "d/x/.gitignore");
-    git(named.path, "commit", "--quiet", "-m", "a hidden declaration");
-  });
+  const { named, task, place } = await pickedUp("base-first-stage-tip-declaration", seedHiddenDeclaration);
   const tip = git(named.path, "rev-parse", `task/${task.id}`);
   git(place.path, "rm", "--quiet", "d/x/.gitignore");
   git(place.path, "commit", "--quiet", "-m", "drop the declaration");
@@ -364,10 +363,8 @@ it("when a stopped first stage wrote its record and a retry carries the WIP beca
   hideItself(join(place.path, "d", "x"));
   writeFileSync(join(place.path, "edit.txt"), "wip\n");
   const tip = git(named.path, "rev-parse", `task/${task.id}`);
-  git(place.path, "branch", "other", git(place.path, "commit-tree", "-m", "other", "HEAD^{tree}"));
-  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, task, NOW));
+  firstStageKeptThenStopped(place, task);
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(tip);
-  git(place.path, "branch", "-D", "other");
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
@@ -390,17 +387,20 @@ it("a declaration the worker's HEAD tracks is in the record, so keeping another 
   expect(hiddenGitignores(task)).toEqual({ paths: [] });
 });
 
-it("when a stopped carry is followed by another branch the first stage keeps, the declaration the worker's HEAD committed is in the record and not named (ADR 0511 決定2, #4848)", async () => {
+it.each([
+  ["HEAD alone", commitHiddenDeclaration, "", ["refs/heads/other"]],
+  ["WIP on HEAD", commitHiddenDeclarationAndLeaveWip, "^", ["refs/heads/other", "the worktree's uncommitted changes"]],
+] as const)("when a stopped carry of %s is followed by another branch the first stage keeps, the declaration the worker's HEAD committed is in the record and not named (ADR 0511 決定2, #4848)", async (_, leaveWork, headFromTip, holds) => {
   const { named, task, place } = await pickedUp("base-carry-then-other-kept");
-  commitHiddenDeclaration(place.path);
+  leaveWork(place.path);
   releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, task, NOW));
-  expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(git(place.path, "rev-parse", "HEAD"));
+  expect(git(named.path, "rev-parse", `task/${task.id}${headFromTip}`)).toBe(git(place.path, "rev-parse", "HEAD"));
   expect(keptEvents(db, task.id)).toEqual([]);
   leaveEmptyBranch(place.path);
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
-  expect(keptEvents(db, task.id)[0]!.refs).toEqual([expect.objectContaining({ holds: "refs/heads/other" })]);
+  expect(keptEvents(db, task.id)[0]!.refs.map((kept) => kept.holds)).toEqual(holds);
   expect(hiddenGitignores(task)).toEqual({ paths: [] });
 });
 
@@ -458,22 +458,20 @@ it.each([
   expect(hiddenGitignores(task)).toEqual({ paths });
 });
 
-it.each(["declaration", "submodule"])("a read-only release with an announced value of the task branch takes both baseline values as bases, so what only the announced one holds is not named (%s, ADR 0511 決定2, #4848)", async (held) => {
-  const source = held === "submodule" ? await submoduleSource("base-read-only-announced-source") : "";
+it.each<[string, () => Promise<(named: WorkspaceConfig) => void>, (checkout: string) => void]>([
+  ["declaration", async () => seedHiddenDeclaration, (checkout) => hideItself(join(checkout, "d", "x"))],
+  ["submodule", async () => seedSubmodule(await submoduleSource("base-read-only-announced-source")), hideInNestedRepo],
+])("a read-only release with an announced value of the task branch takes both baseline values as bases, so what only the announced one holds is not named (%s, ADR 0511 決定2, #4848)", async (_, seedHeld, hide) => {
+  const seed = await seedHeld();
   let announced = "";
   const { named, task, place } = await pickedUp("base-read-only-announced", (named) => {
-    if (held === "submodule") commitSubmodule(named.path, source, "sub");
-    else commitHiddenDeclaration(named.path);
+    seed(named);
     announced = git(named.path, "rev-parse", "HEAD");
     git(named.path, "reset", "--quiet", "--hard", "HEAD~1");
     git(named.path, "clean", "--quiet", "-ffd");
   }, "review");
   announceThenCrash(db, named, `refs/heads/task/${task.id}`, announced);
-  if (held === "submodule") {
-    mkdirSync(join(place.path, "sub"));
-    git(join(place.path, "sub"), "init", "--quiet");
-    hideItself(join(place.path, "sub", "x"));
-  } else hideItself(join(place.path, "d", "x"));
+  hide(place.path);
 
   releaseWorkspace(db, place, task, NOW);
 

@@ -8,6 +8,9 @@ import { commitWork, git } from "./harness.js";
 
 export type KeptEvent = Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" }>;
 
+/** ADR 0511 決定3: 別々の段が並ぶ解放の記録に、隠れた `.gitignore` の観測の代わりに残る理由。 */
+export const SEPARATE_STAGES = { reason: "the release record may hold work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files" };
+
 /** task の取り置きの event(ADR 0481 決定4)の payload。 */
 export const keptEvents = (db: Db, taskId: string): KeptEvent[] =>
   listEvents(db, taskId).flatMap(({ payload }) => (payload.kind === "task_checkout_beyond_branch_kept" ? [payload] : []));

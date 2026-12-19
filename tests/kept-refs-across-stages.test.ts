@@ -7,7 +7,7 @@ import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEv
 import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig, writeBoardRefs } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup } from "./harness.js";
-import { keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo, releaseStoppedBefore } from "./kept-work-fixture.js";
+import { keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo, releaseStoppedBefore, SEPARATE_STAGES } from "./kept-work-fixture.js";
 
 // ADR 0506 決定1〜5: 止まった解放のやり直しが別の段に落ちても、各段は自分の起点を取り置き、その pickup の event と question は prefix の下の ref を
 // 全部名指す —— 自分の段が書いていない ref は名前と盤面が書いた本文から言えることだけを言う。
@@ -141,7 +141,7 @@ it.each([false, true])("a first-stage retry names linked worktrees from the fall
     expect(refs.find((kept) => kept.ref === ref)).toHaveProperty("worktree_paths", null);
   }
   expect(keptRefs(named, prefix).length).toBe(refs.length);
-  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ reason: "the release record may hold work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files" });
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual(SEPARATE_STAGES);
   expect(existsSync(place.path)).toBe(false);
 });
 
@@ -177,7 +177,7 @@ it("1段目が ref を書いて止まった解放のやり直しが2段目に落
 
   const numbered = `${prefix}0`;
   expect(keptEvents(db, task.id)[0]!.refs).toContainEqual({ ref: numbered, sha: valueOf(named, numbered), worktree_paths: null });
-  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ reason: "the release record may hold work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files" });
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual(SEPARATE_STAGES);
   expect(existsSync(place.path)).toBe(false);
 });
 

@@ -50,7 +50,7 @@ async function pickedUp(name: string, { running = true, seed }: { running?: bool
 /** 名前の場所の `ref` の tree の path。 */
 const treePaths = (named: WorkspaceConfig, ref: string) => git(named.path, "ls-tree", "-r", "--name-only", ref).split("\n").filter(Boolean);
 
-it("uses the trees kept by an ungated release, including the nested worktree, to name hidden declarations", async () => {
+it("names the hidden declaration inside a nested repo an ungated release kept, and not the one the tree of the worker's HEAD holds (ADR 0511 決定2)", async () => {
   const { named, task, place, pickup, branch } = await pickedUp("kept-hidden-gitignore");
   const tip = git(named.path, "rev-parse", branch);
   mkdirSync(join(place.path, "recorded"));
