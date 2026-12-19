@@ -23,7 +23,6 @@ type SettingsExecution = WireContract['GET /api/settings/execution'];
 /** 書ける行の欄(読み口の `quarantine_question_id` は盤面が添えるもので、書き戻さない)。 */
 type SettingsExecutionRow = Omit<SettingsExecution['table'][number], 'quarantine_question_id'>;
 type SettingsTier = SettingsExecution['tiers'][number];
-type AdvisorCeiling = SettingsExecution['advisorCeiling'];
 
 // ADR 0018 の規約(基点 + 名前)を表示のために合成する。ADR 0082 決定1: 解決その
 // ものは server 側の1点に残り、ここは「その1本の規約を読み上げる」だけである。
@@ -378,7 +377,6 @@ interface AgentDraft {
   systemPrompt: string;
   authority: string;
   provider: string;
-  advisor: boolean;
   skills: string[];
   injectSkills: string[];
   unlockSkills: string[];
@@ -396,7 +394,6 @@ function agentDraftOf(agent: SettingsAgent): AgentDraft {
     icon: agent.icon ?? '', description: agent.description,
     systemPrompt: agent.systemPrompt, authority: agent.authority,
     provider: agent.provider,
-    advisor: agent.advisor,
     // GET /api/agents already returns skills (ADR 0025)
     skills: agent.skills,
     injectSkills: agent.injectSkills ?? [],
@@ -410,7 +407,7 @@ function agentDraftOf(agent: SettingsAgent): AgentDraft {
 // author sees it and edits it before creating.
 const NEW_AGENT_DRAFT: AgentDraft = {
   icon: '', description: '', systemPrompt: '', authority: '',
-  provider: '', advisor: false, skills: ['@workspace'], injectSkills: [], unlockSkills: [], instructionMaintainer: false,
+  provider: '', skills: ['@workspace'], injectSkills: [], unlockSkills: [], instructionMaintainer: false,
 };
 
 // The API body those fields make. The optional ones drop out when blank, so a
@@ -421,7 +418,6 @@ function agentBody(d: AgentDraft) {
     description: TidepoolRules.normalizeText(d.description),
     provider: d.provider,
     icon: d.icon.trim() || undefined,
-    advisor: d.advisor || undefined,
     skills: d.skills,
     injectSkills: d.injectSkills.length ? d.injectSkills : undefined,
     unlockSkills: d.unlockSkills.length ? d.unlockSkills : undefined,
@@ -439,7 +435,6 @@ function agentDraftDirty(d: AgentDraft, base: AgentDraft) {
     || d.systemPrompt !== base.systemPrompt
     || d.authority !== base.authority
     || d.provider !== base.provider
-    || d.advisor !== base.advisor
     || d.instructionMaintainer !== base.instructionMaintainer
     || !sameStrings(d.injectSkills, base.injectSkills)
     || !sameStrings(d.unlockSkills, base.unlockSkills)
@@ -463,13 +458,11 @@ function tierOptions(tiers: readonly SettingsTier[], blank = 'board default'): S
 // Those fields as controls, shared by the record card and the create form so
 // the two never drift — the agent analogue of ProfileFields.
 // The agent's default tier is not here: the board holds it, set on the agents' default tiers card (ADR 0410 決定3).
-function AgentFields({ draft, set, authorityOptions, providerOptions, executionSettingsFailed, advisorCeiling, hostSkills, hostSkillsDegraded }: {
+function AgentFields({ draft, set, authorityOptions, providerOptions, hostSkills, hostSkillsDegraded }: {
   draft: AgentDraft;
   set: (key: keyof AgentDraft, value: AgentDraftValue) => void;
   authorityOptions: (string | SettingsOption)[];
   providerOptions: SettingsOption[];
-  executionSettingsFailed: boolean;
-  advisorCeiling: AdvisorCeiling | undefined;
   hostSkills: string[];
   hostSkillsDegraded: boolean;
 }) {
@@ -484,20 +477,6 @@ function AgentFields({ draft, set, authorityOptions, providerOptions, executionS
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
         <Select label="Authority" options={authorityOptions} value={draft.authority} onChange={(e) => set('authority', e.target.value)} />
         <Select label="Provider" options={[PROVIDER_PLACEHOLDER, ...providerOptions]} value={draft.provider} onChange={(e) => set('provider', e.target.value)} />
-      </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-        <Checkbox label="advisor — this agent may consult a stronger model at decision points"
-          checked={draft.advisor} onChange={() => set('advisor', !draft.advisor)} />
-        {/* the board's ceiling decides what the checkbox buys (ADR 0208 決定7): at off it buys nothing */}
-        {executionSettingsFailed ? (
-          <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-secondary)' }}>board advisor ceiling unavailable</p>
-        ) : advisorCeiling && (
-          <p data-testid="agent-advisor-ceiling" style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-            {advisorCeiling === 'off'
-              ? "board advisor ceiling: off — the advisor is not used on this board"
-              : `board advisor ceiling: ${advisorCeiling} — the advisor is at most ${advisorCeiling}; a main model above it runs without one`}
-          </p>
-        )}
       </div>
       <SkillListInput candidates={hostSkills} degraded={hostSkillsDegraded} values={draft.skills} onChange={(v) => set('skills', v)} />
       <FreeEntryAllowlistInput values={draft.injectSkills} onChange={(v) => set('injectSkills', v)}
@@ -517,12 +496,10 @@ function AgentFields({ draft, set, authorityOptions, providerOptions, executionS
 // WorkspaceRecord's twin: read-only until Edit, and then the draft above,
 // prefilled from the GET /api/agents list. `name` is shown via AgentChip only —
 // renaming isn't offered here at all (it's the file name, parent issue #54).
-function AgentRecord({ agent, authorityProfiles, providerOptions, executionSettingsFailed, advisorCeiling, hostSkills, hostSkillsDegraded, say, onChanged, edit }: {
+function AgentRecord({ agent, authorityProfiles, providerOptions, hostSkills, hostSkillsDegraded, say, onChanged, edit }: {
   agent: SettingsAgent;
   authorityProfiles: string[];
   providerOptions: SettingsOption[];
-  executionSettingsFailed: boolean;
-  advisorCeiling: AdvisorCeiling | undefined;
   hostSkills: string[];
   hostSkillsDegraded: boolean;
   say: AppSay;
@@ -571,10 +548,7 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
             <FieldRow label="authority" kind={agent.authority ? 'mono' : 'unset'} value={agent.authority} unsetLabel="—" />
             <FieldRow label="provider" kind={agent.provider ? 'mono' : 'unset'} value={agent.provider} unsetLabel="—" />
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <FieldRow label="default tier" kind={agent.tier ? 'mono' : 'unset'} value={agent.tier ?? ''} unsetLabel="board default" />
-            <FieldRow label="advisor" kind={agent.advisor ? 'mono' : 'unset'} value={agent.advisor ? 'yes' : ''} unsetLabel="no advisor" />
-          </div>
+          <FieldRow label="default tier" kind={agent.tier ? 'mono' : 'unset'} value={agent.tier ?? ''} unsetLabel="board default" />
           <FieldRow label="skills" kind={agent.skills.length ? 'tags' : 'unset'} tags={agent.skills}
             scheme="skills" wildcardHint="every skill" unsetLabel="no skills allowed" />
           <FieldRow label="injected skills" kind={agent.injectSkills?.length ? 'tags' : 'unset'} tags={agent.injectSkills}
@@ -588,7 +562,7 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
       {open && (
         <React.Fragment>
           <AgentFields draft={draft} set={set} authorityOptions={authorityProfiles}
-            providerOptions={providerOptions} executionSettingsFailed={executionSettingsFailed} advisorCeiling={advisorCeiling}
+            providerOptions={providerOptions}
             hostSkills={hostSkills} hostSkillsDegraded={hostSkillsDegraded} />
           <EditActions dirty={dirty} ok={ok} busy={busy} saveLabel="Save changes — commits to the registry"
             onSave={save} onCancel={() => edit.close()} />
@@ -2365,7 +2339,7 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
 }
 
 // Execution defaults (issue #545 / ADR 0110 決定5) as a record card: Provider
-// rank, the work and review default priorities (ADR 0111 追記10) and the advisor ceiling (ADR 0208). Each differing
+// rank and the work and review default priorities (ADR 0111 追記10). Each differing
 // value is one POST — the API takes one change per request.
 function ExecutionDefaultsCard({ settings, say, onSaved, edit }: {
   settings: SettingsExecution;
@@ -2377,7 +2351,7 @@ function ExecutionDefaultsCard({ settings, say, onSaved, edit }: {
   const id = 'board:execution-defaults';
   const open = edit.isOpen(id);
   const current = {
-    rank: settings.providerRank, priority: settings.priority, reviewPriority: settings.reviewPriority, ceiling: settings.advisorCeiling,
+    rank: settings.providerRank, priority: settings.priority, reviewPriority: settings.reviewPriority,
     defaultTier: settings.defaultTier, judgementTier: settings.judgementTier,
   };
   const [draft, setDraft] = React.useState(current);
@@ -2387,7 +2361,6 @@ function ExecutionDefaultsCard({ settings, say, onSaved, edit }: {
     rankChanged && { setting: 'provider_rank', value: draft.rank },
     draft.priority !== current.priority && { setting: 'priority', value: draft.priority },
     draft.reviewPriority !== current.reviewPriority && { setting: 'review_priority', value: draft.reviewPriority },
-    draft.ceiling !== current.ceiling && { setting: 'advisor_ceiling', value: draft.ceiling },
     draft.defaultTier !== current.defaultTier && { setting: 'default_tier', value: draft.defaultTier },
     draft.judgementTier !== current.judgementTier && { setting: 'judgement_tier', value: draft.judgementTier },
   ].filter(Boolean);
@@ -2433,7 +2406,6 @@ function ExecutionDefaultsCard({ settings, say, onSaved, edit }: {
             <FieldRow label="provider rank" kind="mono" value={settings.providerRank.join(' › ')} />
             <FieldRow label="default priority" kind="mono" value={settings.priority} />
             <FieldRow label="review priority" kind="mono" value={settings.reviewPriority} />
-            <FieldRow label="advisor ceiling" kind="mono" value={settings.advisorCeiling} />
             <FieldRow label="default tier" kind="mono" value={settings.defaultTier} />
             <FieldRow label="judgement tier" kind="mono" value={settings.judgementTier} />
             {/* promotion only comes from approving a routing meta-review's question (ADR 0150 決定4); this card only demotes */}
@@ -2456,8 +2428,6 @@ function ExecutionDefaultsCard({ settings, say, onSaved, edit }: {
               onChange={(e) => setDraft({ ...draft, priority: e.target.value })} />
             <Select label="Review priority" options={[...settings.priorities]} value={draft.reviewPriority}
               onChange={(e) => setDraft({ ...draft, reviewPriority: e.target.value })} />
-            <Select label="Advisor ceiling" options={[...settings.advisorCeilings]} value={draft.ceiling}
-              onChange={(e) => setDraft({ ...draft, ceiling: e.target.value as AdvisorCeiling })} />
             <Select label="Board default tier" options={tierNames} value={draft.defaultTier}
               onChange={(e) => setDraft({ ...draft, defaultTier: e.target.value })} />
             <Select label="Judgement tier" options={tierNames} value={draft.judgementTier}
@@ -2465,7 +2435,6 @@ function ExecutionDefaultsCard({ settings, say, onSaved, edit }: {
             <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
               rank orders the providers a task may run on (first = preferred; every provider exactly once).
               priority is the default for work tasks that request none, and review priority orders every review task: quality = rank then price, cost = price then rank.
-              advisor ceiling is the highest model an agent's advisor may be: a main model below it gets the ceiling's model, one of the same model family gets itself, one above it runs without an advisor; off runs every agent without one.
               default tier is the tier of tasks that request none and whose agent has no default tier, and of the board's drafts.
               judgement tier is the tier the board's own judgement runs on: its retrospective Board calls (allocation review, attribution, Behavior candidate drafting) and its periodic meta-reviews.
             </p>
@@ -2907,11 +2876,9 @@ function NewWorkspaceForm({ baseDir, say, onCreated, edit }: {
 // The agent create form (issue #72), NewWorkspaceForm's twin. `name` is its own
 // field — it becomes agents/<name>.md and is never editable afterwards; the
 // rest is the same draft the record card edits.
-function NewAgentForm({ authorityProfiles, providerOptions, executionSettingsFailed, advisorCeiling, hostSkills, hostSkillsDegraded, say, onCreated, edit }: {
+function NewAgentForm({ authorityProfiles, providerOptions, hostSkills, hostSkillsDegraded, say, onCreated, edit }: {
   authorityProfiles: string[];
   providerOptions: SettingsOption[];
-  executionSettingsFailed: boolean;
-  advisorCeiling: AdvisorCeiling | undefined;
   hostSkills: string[];
   hostSkillsDegraded: boolean;
   say: AppSay;
@@ -2948,7 +2915,7 @@ function NewAgentForm({ authorityProfiles, providerOptions, executionSettingsFai
       <Input label="Name" error={nameReason} value={name} onChange={(e) => setName(e.target.value)}
         placeholder="letters, digits, - _ . — becomes agents/<name>.md, not renameable later" />
       <AgentFields draft={draft} set={set} authorityOptions={authorityCreateOptions}
-        providerOptions={providerOptions} executionSettingsFailed={executionSettingsFailed} advisorCeiling={advisorCeiling}
+        providerOptions={providerOptions}
         hostSkills={hostSkills} hostSkillsDegraded={hostSkillsDegraded} />
       <EditActions ok={ok} busy={busy} saveLabel="Add agent — commits to the registry"
         onSave={submit} onCancel={() => edit.close()} />
@@ -3344,12 +3311,12 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
         a.builtin ? 'built-in' : a.shadowsBuiltIn ? `${a.authority} · shadows built-in` : a.authority,
       record: (rec) => (
         <AgentRecord agent={rec} authorityProfiles={authorityProfiles} providerOptions={providerOptions}
-          executionSettingsFailed={executionSettingsFailed} advisorCeiling={executionSettings?.advisorCeiling} hostSkills={hostSkills}
+          hostSkills={hostSkills}
           hostSkillsDegraded={hostSkillsDegraded} say={say} onChanged={loadAgents} edit={edit} />
       ),
       createForm: () => (
         <NewAgentForm authorityProfiles={authorityProfiles} providerOptions={providerOptions}
-          executionSettingsFailed={executionSettingsFailed} advisorCeiling={executionSettings?.advisorCeiling} hostSkills={hostSkills}
+          hostSkills={hostSkills}
           hostSkillsDegraded={hostSkillsDegraded} say={say} onCreated={loadAgents} edit={edit} />
       ),
       reload: loadAgents,

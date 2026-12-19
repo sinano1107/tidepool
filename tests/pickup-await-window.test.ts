@@ -85,7 +85,7 @@ it("issue 本文の取得中に assignee を別の agent へ付け替えた task
     workspace,
     openaiUsage: healthyOpenai,
     taskExecutionCandidates: (task) =>
-      executionSettingsFor(t.db, { provider: [{ name: providers[task.assignee!]!, advisor: false }] }, task),
+      executionSettingsFor(t.db, { provider: [providers[task.assignee!]!] }, task),
   });
   const head = registerTask(
     t.db,

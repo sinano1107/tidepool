@@ -31,7 +31,6 @@ function board() {
       at,
       payload: {
         ...WORKER_SPAWNED,
-        advisor: null,
         provider: run.provider,
         model: run.model,
         effort: run.effort,
@@ -51,7 +50,7 @@ function board() {
         kind: "worker_exited",
         ...QUIET_EXIT,
         worker_spawned_event_id: spawned,
-        output_closed: true, advisor: null, model_swaps: [], refusals: [],
+        output_closed: true, model_swaps: [], refusals: [],
         usage: { ...tokens, models: Object.fromEntries(models.map((m) => [m, tokens])) },
       },
     });
@@ -125,7 +124,7 @@ it("list_routing_shadow は shadow 行をその pickup が開いた session の 
   spawn(agreed.id, "deckhand", opus);
   const reader = routingReview();
 
-  const cell = (s: ExecutionSetting) => ({ provider: s.provider, model: s.model, effort: s.effort, advisor: null });
+  const cell = (s: ExecutionSetting) => ({ provider: s.provider, model: s.model, effort: s.effort });
   expect(listRoutingShadow(db, declarations, reader, {})).toEqual({
     shadow: [
       { task_id: diverged.id, recommended: cell(sol), actual: cell(opus), source: opus.source, basis: "prior", recommended_record: none, actual_record: none, candidates: 2, diverged: true, created_at: at.toISOString(), worker_spawned_event_id: null, workspace: null, agent: null, tier: null, writer: "human", outcome: null, cost_usd: null, duration_ms: null },
@@ -297,7 +296,7 @@ it("list_routing_cells の新セルは終わった session で初めて観測さ
   const seen = exit(task.id, spawn(task.id, "deckhand", executionSetting("moonshot", "kimi-k3")), []);
 
   expect(listRoutingCells(db, routingReview(), {})).toEqual({
-    cells: [{ cell: { provider: "moonshot", model: "kimi-k3", effort: "high", advisor: null }, first_observed_event_id: seen, seeds: [] }],
+    cells: [{ cell: { provider: "moonshot", model: "kimi-k3", effort: "high" }, first_observed_event_id: seen, seeds: [] }],
     rows: [],
   });
 });
@@ -310,7 +309,7 @@ it("effort「無い」のセルは shadow 行と list_routing_cells で effort n
   const seen = exit(task.id, spawn(task.id, "deckhand", haiku), [haiku.model]);
   const reader = routingReview();
 
-  const cell = { provider: "anthropic", model: haiku.model, effort: null, advisor: null };
+  const cell = { provider: "anthropic", model: haiku.model, effort: null };
   expect(listRoutingShadow(db, declarations, reader, {}).shadow).toEqual([expect.objectContaining({ recommended: cell, actual: cell })]);
   expect(listRoutingCells(db, reader, {}).cells).toEqual([{ cell, first_observed_event_id: seen, seeds: [] }]);
 });
@@ -336,8 +335,8 @@ it("list_routing_cells のセルはその provider / model / effort の種を段
 
   expect(listRoutingCells(db, routingReview(), { since_watermark: 0 })).toEqual({
     cells: [
-      { cell: { provider: "anthropic", model: "claude-opus-5-5", effort: "max", advisor: null }, first_observed_event_id: seenOpus, seeds: [{ tier: "frontier", kind: "human", event_id: seedId }] },
-      { cell: { provider: "openai", model: "gpt-6.2-sol", effort: "high", advisor: null }, first_observed_event_id: seenSol, seeds: [] },
+      { cell: { provider: "anthropic", model: "claude-opus-5-5", effort: "max" }, first_observed_event_id: seenOpus, seeds: [{ tier: "frontier", kind: "human", event_id: seedId }] },
+      { cell: { provider: "openai", model: "gpt-6.2-sol", effort: "high" }, first_observed_event_id: seenSol, seeds: [] },
     ],
     rows: [{ event_id: seedId, origin: "mcp", created_at: at.toISOString(), row, seed: { comment: "accepted by the frontier Interview" } }],
   });
@@ -359,7 +358,7 @@ it("list_routing_cells の種は表の行の有無を問わず載る —— 消�
       ["claude-haiku-5-5", kept],
       ["claude-haiku-5-6", deleted],
       ["claude-haiku-5-7", moved],
-    ].map(([model, event_id]) => ({ cell: { ...key(model as string), advisor: null }, first_observed_event_id: null, seeds: [{ tier: "economy", kind: "human", event_id }] })),
+    ].map(([model, event_id]) => ({ cell: { ...key(model as string) }, first_observed_event_id: null, seeds: [{ tier: "economy", kind: "human", event_id }] })),
   );
   const movedRow = executionSetting("anthropic", "claude-haiku-5-7", { effort: "low", tier_id: tierIdOf(db, "standard") });
   const standard = observedInTier(loadEpisodes(db, declarations), loadSeeds(db), movedRow.tier_id, null);
@@ -377,7 +376,7 @@ it("list_routing_cells は窓の中で種が置かれたセルを、初観測が
   const seedId = applyExecutionSettingsChange(db, { setting: "row", row: opusRow, seed: { comment: "re-measured" } }, "webui", at);
 
   expect(listRoutingCells(db, routingReview(), {}).cells).toEqual([
-    { cell: { provider: "anthropic", model: opus.model, effort: "high", advisor: null }, first_observed_event_id: seen, seeds: [{ tier: "standard", kind: "human", event_id: seedId }] },
+    { cell: { provider: "anthropic", model: opus.model, effort: "high" }, first_observed_event_id: seen, seeds: [{ tier: "standard", kind: "human", event_id: seedId }] },
   ]);
 });
 

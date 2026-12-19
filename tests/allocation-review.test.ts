@@ -37,7 +37,6 @@ const observations = {
     { from: null, to: "sonnet", scope: null, category: null },
   ],
   refusals: ["cyber", null],
-  advisor: { model: null, consultations: 1, failed_calls: ["unavailable"], usage: null },
 };
 
 it("配分評価の入力は verdict・findings・実行設定と出所・走った段・usage・行動列マーカーの計数から組まれる", () => {
@@ -52,7 +51,7 @@ it("配分評価の入力は verdict・findings・実行設定と出所・走っ
         usage,
         ...observations,
       },
-      markers: ["decision", "advisor", "commit", "advisor", "compaction"],
+      markers: ["decision", "commit", "commit", "compaction"],
     }),
   ).toEqual({
     verdict: "accepted with one nit",
@@ -61,13 +60,12 @@ it("配分評価の入力は verdict・findings・実行設定と出所・走っ
       provider: "anthropic",
       model: "opus",
       effort: "high",
-      advisor: "fable",
       source: { tier: "task", provider: "only" },
     },
     tier: "standard",
     usage,
     output_observations: observations,
-    actions: { advisor_consultations: 2, compactions: 1, commits: 1 },
+    actions: { compactions: 1, commits: 2 },
   });
 });
 
@@ -109,11 +107,10 @@ it("Claude の session は exit に差し替えと拒否が無ければ空の観
         usage: null,
         model_swaps: [],
         refusals: [],
-        advisor: null,
       },
       markers: null,
     }),
-  ).toMatchObject({ output_observations: { model_swaps: [], refusals: [], advisor: null } });
+  ).toMatchObject({ output_observations: { model_swaps: [], refusals: [] } });
 });
 
 it("Codex の session は Episode や exit に値があっても、出力の観測と行動列の欄を入力に持たない(ADR 0432 決定2・4)", () => {
@@ -121,8 +118,8 @@ it("Codex の session は Episode や exit に値があっても、出力の観�
     verdict: null,
     findings: null,
     tier: "economy",
-    spawned: { ...spawned, harness: "codex", provider: "openai", model: "gpt-6.2-sol", advisor: null },
-    exited: { ...recordedExit, usage, ...observations, advisor: null },
+    spawned: { ...spawned, harness: "codex", provider: "openai", model: "gpt-6.2-sol" },
+    exited: { ...recordedExit, usage, ...observations },
     markers: ["decision", "memory"],
   });
 
@@ -262,7 +259,7 @@ async function reviewedWork(t: Tidepool, options: { session: boolean } = { sessi
       origin: "board",
       at: t.clock.now(),
       payload: {
-        kind: "worker_exited", advisor: null, model_swaps: [], refusals: [],
+        kind: "worker_exited", model_swaps: [], refusals: [],
         ...QUIET_EXIT,
         worker_spawned_event_id: spawnedId,
         output_closed: true,

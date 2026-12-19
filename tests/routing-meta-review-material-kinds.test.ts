@@ -37,10 +37,10 @@ const none = { board: { accepted: 0, rejected: 0 }, workspace: { accepted: 0, re
 const shadow = (recommended: ExecutionSetting, actual: ExecutionSetting) => ({ recommended, actual, basis: "prior" as const, recommended_record: none, actual_record: none, candidates: 2 });
 
 const work = (db: Db) => registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI).id;
-const spawn = (db: Db, taskId: string, advisor: string | null = null) =>
-  appendEvent(db, { taskId, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, advisor, provider: opus.provider, model: opus.model, effort: opus.effort, tier_id: opus.tier_id, source: opus.source } });
+const spawn = (db: Db, taskId: string) =>
+  appendEvent(db, { taskId, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, provider: opus.provider, model: opus.model, effort: opus.effort, tier_id: opus.tier_id, source: opus.source } });
 const exit = (db: Db, taskId: string, spawned: number) =>
-  appendEvent(db, { taskId, actorId: "board", origin: "board", at, payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, advisor: null, model_swaps: [], refusals: [], usage: null } });
+  appendEvent(db, { taskId, actorId: "board", origin: "board", at, payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, model_swaps: [], refusals: [], usage: null } });
 /** setup のみ: work task を pickup して(列は動かさない)、その pickup に乗る shadow 行を書く。返り値は行の id。 */
 const pickedUpWithShadow = (db: Db, taskId: string, recommended: ExecutionSetting) => recordShadow(db, taskId, shadow(recommended, opus), at, markPickedUp(db, taskId, at));
 
@@ -231,7 +231,7 @@ it("表に (provider, model, effort) の行の無い対象の受理の採点は�
 
   const { parts } = routingMaterialOf(db, review);
 
-  const cell = { cell: { ...opusLow, advisor: null }, first_observed_event_id: null, seeds: [{ tier: "careful", tier_retired: true, kind: "interview", event_id: scored }] };
+  const cell = { cell: { ...opusLow }, first_observed_event_id: null, seeds: [{ tier: "careful", tier_retired: true, kind: "interview", event_id: scored }] };
   expect(parts.cells).toEqual([cell]);
   expect(listRoutingCells(db, review, {}).cells).toEqual([cell]);
   expect(parts.items).toEqual([{ learner: true }]);
@@ -293,7 +293,7 @@ it("登録より後の本番の exit は次の窓の初観測になり、今の�
   const seen = exit(db, task, spawned);
   const material = routingMaterialOf(db, review);
 
-  expect(material.parts.cells).toEqual([{ cell: { provider: opus.provider, model: opus.model, effort: opus.effort, advisor: null }, first_observed_event_id: null, seeds: [{ tier: "standard", kind: "interview", event_id: seed }] }]);
+  expect(material.parts.cells).toEqual([{ cell: { provider: opus.provider, model: opus.model, effort: opus.effort }, first_observed_event_id: null, seeds: [{ tier: "standard", kind: "interview", event_id: seed }] }]);
   expect(getEvent(db, recordMetaReviewMaterial(db, review, "auditor", 42, material, at))!.payload).toMatchObject({ cell_event_ids: [seed] });
   expect(listRoutingCells(db, review, {}).cells).toMatchObject([{ first_observed_event_id: seen, seeds: [{ event_id: seed }] }]);
   db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(review);
@@ -315,25 +315,6 @@ it("本番の無い種のセルは、別の段の古い種も今の種も記録�
 
   expect(material.parts.cells).toMatchObject([{ first_observed_event_id: null, seeds: [{ event_id: oldSeed }, { event_id: currentSeed }] }]);
   expect(getEvent(db, recordMetaReviewMaterial(db, review, "auditor", 42, material, at))!.payload).toMatchObject({ cell_event_ids: [oldSeed, currentSeed] });
-});
-
-it("advisor の違う2セルの共通の種は記録の最初の位置に1回だけ載る", () => {
-  const db = openDb(":memory:");
-  const { score } = posedInterview(db, { provider: "anthropic", model: opus.model, effort: "high" });
-  const firstTask = work(db);
-  const first = exit(db, firstTask, spawn(db, firstTask));
-  const secondTask = work(db);
-  const second = exit(db, secondTask, spawn(db, secondTask, "advisor-model"));
-  register(db, true);
-  const seed = score("accepted");
-  const review = register(db);
-  const material = routingMaterialOf(db, review);
-
-  expect(material.parts.cells).toMatchObject([
-    { cell: { advisor: null }, first_observed_event_id: first, seeds: [{ event_id: seed }] },
-    { cell: { advisor: "advisor-model" }, first_observed_event_id: second, seeds: [{ event_id: seed }] },
-  ]);
-  expect(getEvent(db, recordMetaReviewMaterial(db, review, "auditor", 42, material, at))!.payload).toMatchObject({ cell_event_ids: [first, seed, second] });
 });
 
 it("人間の種を持つセルの記録も本番の初観測と種の両方を載せる", () => {

@@ -324,7 +324,7 @@ type ExitObservation = Partial<Pick<Extract<EventPayload, { kind: "worker_exited
 const exitSpawn = (db: Db, task: Task, at: Date, spawned: number, observation: ExitObservation) =>
   appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: {
     kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true,
-    usage: null, advisor: null, model_swaps: [], refusals: [], ...observation,
+    usage: null, model_swaps: [], refusals: [], ...observation,
   } });
 
 it.each(["work", "review", "memory_repair"] as const)("%s の最初の session の規則の節は、前の session の文を持たない(ADR 0468 決定8)", async (type) => {

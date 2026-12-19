@@ -102,7 +102,7 @@ it("a failed Codex Harness preflight skips that route and starts a Claude-route 
     onPickupStopped: () => {},
     onInstructionStop: () => {},
     taskExecutionCandidates: (task) =>
-      executionSettingsFor(db, { provider: [{ name: providers.get(task.assignee!)!, advisor: false }] }, task),
+      executionSettingsFor(db, { provider: [providers.get(task.assignee!)!] }, task),
     harnessContainment: async (harness) =>
       harness === "codex"
         ? { available: false, reason: "Codex containment preflight: hook drift" }

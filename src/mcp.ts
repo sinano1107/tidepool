@@ -2099,11 +2099,11 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
   server.registerTool(
     "list_routing_cells",
     {
-      description: withDefinitions("List cells (provider, model, effort, advisor) first observed in a finished production session, or seeded, since the watermark " +
-        "(a seeded cell with no production session yet has first_observed_event_id null and advisor null), and the " +
+      description: withDefinitions("List cells (provider, model, effort) first observed in a finished production session, or seeded, since the watermark " +
+        "(a seeded cell with no production session yet has first_observed_event_id null), and the " +
         "execution-setting table rows humans wrote since then (an edit also carries the key of the row it replaced; a row added as observed carries seed with the human's rationale). " +
         "Each cell carries seeds: the tiers where it has a seed standing in for the table's prior, whether or not the table has a row for it, with the seed's kind (interview / human) and event_id; tier_retired marks a tier since deleted. " +
-        nextDescription("list_routing_cells", "cells", "The rows come in full"), "tier", "metaReview", "interview", "advisor"),
+        nextDescription("list_routing_cells", "cells", "The rows come in full"), "tier", "metaReview", "interview"),
       inputSchema: { since_watermark, next },
     },
     async (input) => run((reader) => listRoutingCells(deps.db, reader.taskId, input)),
@@ -2112,14 +2112,14 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
   server.registerTool(
     "read_routing_settings",
     {
-      description: withDefinitions("Read the current execution-setting table, the board's tiers with their descriptions in order, the advisor ceiling (off / sonnet / opus / fable), the provider rank, the default priorities (`priority` for work tasks that request none, `reviewPriority` for every review task), " +
+      description: withDefinitions("Read the current execution-setting table, the board's tiers with their descriptions in order, the provider rank, the default priorities (`priority` for work tasks that request none, `reviewPriority` for every review task), " +
         "whether the learner is promoted, each agent's default tier (`agentTiers`), the board's default tier (`defaultTier` — the tier of tasks that request none and whose agent has no default tier, " +
         "and of the board's drafts) and judgement tier (`judgementTier` — the tier the board's own judgement runs on: retrospective Board calls resolve " +
         "on its anthropic row, and periodic meta-reviews request it), and every past routing proposal (agent tier proposals included) with its answer, the " +
         "human's amendment and comment, or why the board settled it as observed (the pinned row, learner flag, agent tier or tier description " +
         "changed, an Interview proposal's evidence row changed or a table row now matches its target, or what it pinned is gone: the row deleted or its effort changed, the tier deleted, or the agent no longer in the registry). " +
         "Proposals come oldest first. " +
-        nextDescription("read_routing_settings", "proposals", "The table and settings come"), "tier", "settled", "learner", "metaReview", "interview", "boardCall", "advisor"),
+        nextDescription("read_routing_settings", "proposals", "The table and settings come"), "tier", "settled", "learner", "metaReview", "interview", "boardCall"),
       inputSchema: { next },
     },
     async (input) => run(() => readRoutingSettings(deps.db, input)),

@@ -135,7 +135,7 @@ const readCliVersion = (command: string) => async () =>
  *  - `work` = 90分。adapter が spawn 時に立てる `CLAUDE_STREAM_IDLE_TIMEOUT_MS` が
  *    10分(#33 / anthropics/claude-code#69238 の回避 —— 以前はホストの
  *    `/etc/default/tidepool` にあり、#33 で adapter へ移した。値も適用範囲も
- *    変えていない: advisor の有無に依らず**全セッション**に掛かる)なので、byte-idle 由来の
+ *    変えていない: **全セッション**に掛かる)なので、byte-idle 由来の
  *    ストールは CLI 側が拾う。拾えないのはループに入ったセッション —— バイトを
  *    出し続けるので idle 検知が効かず、watchdog だけが backstop になる。kill は
  *    失敗 question(retry / abandon)+ push に落ちる回復可能な事象なので、夜の
@@ -393,12 +393,12 @@ function taskExecutionCandidatesResolver(board: BoardComposition, db: Db): TaskE
   };
 }
 
-/** registry なしの盤面の暗黙の entry(ADR 0140 決定3): 合成の agent 定義1つ
+/** registry なしの盤面の暗黙の agent(ADR 0140 決定3): 合成の agent 定義1つ
  *  (Provider は anthropic だけ、tier は書かない)を、registry ありと同じ
  *  `executionSettingsFor` に通す —— ティアは盤面既定、モデルは Selector の表から決まる。 */
 export function implicitTaskExecutionCandidates(db: Db): TaskExecutionCandidates {
   return (task) =>
-    executionSettingsFor(db, { provider: [{ name: "anthropic", advisor: false }] }, task);
+    executionSettingsFor(db, { provider: ["anthropic"] }, task);
 }
 
 function agentsUsingHarnessesResolver(
@@ -411,10 +411,8 @@ function agentsUsingHarnessesResolver(
       .filter((agent) => {
         try {
           assertValidAgentDefinition(agent.name, agent);
-          // entry のどれか1つでもその Harness なら該当する(ADR 0110 決定1)
-          return agent.provider.some((entry) =>
-            harnesses.includes(canonicalHarness(entry.name as Provider)),
-          );
+          // Provider のどれか1つでもその Harness なら該当する(ADR 0110 決定1)
+          return agent.provider.some((name) => harnesses.includes(canonicalHarness(name as Provider)));
         } catch (error) {
           if (error instanceof InvalidAgentDefinitionError) return false;
           throw error;
@@ -595,11 +593,9 @@ function agentsSpeakingProvidersResolver(
   return (providers) =>
     Object.values(loadBoardRegistry(board, db).agents)
       // registry 側の provider は自由文字列のまま(ADR 0097 決定3 — 読み込みを
-      // 倒さない)なので、ここでは文字列として突き合わせる。entry のどれか1つでも
+      // 倒さない)なので、ここでは文字列として突き合わせる。どれか1つでも
       // その Provider を喋れば該当する(ADR 0110 決定1)
-      .filter((agent) =>
-        agent.provider.some((entry) => providers.includes(entry.name)),
-      )
+      .filter((agent) => agent.provider.some((name) => providers.includes(name)))
       .map((agent) => agent.name);
 }
 

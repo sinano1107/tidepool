@@ -3,19 +3,14 @@
  *  純粋: DB もファイルも触らず、帰結(quarantine・cap・行の拒否)は live の呼び手だけが撃つ(決定3)。 */
 
 import { isCapInterruptionEnvelope, isCliAuthFailureEnvelope, rowRefusalCause } from "./cli-auth.js";
-import { type AdvisorRecord, type AllowlistRefusals, type ModelSwap, type RowRefusalCause, swapsMain, type WorkerStreamExitFields } from "./events.js";
-import { ownEntry } from "./registry.js";
+import type { AllowlistRefusals, ModelSwap, RowRefusalCause, WorkerStreamExitFields } from "./events.js";
 import { REVIEW_BASH_WRITE_DENIALS } from "./review-bash-denials.js";
 import {
   collectRefusal,
   isInitLine,
   isRootAssistant,
-  readAdvisorOutcomes,
   readInitField,
-  readInitModel,
   readModelSwap,
-  readSubagentModel,
-  readSubagentStart,
 } from "./stream-json.js";
 
 type WorkerExitedUsage = WorkerStreamExitFields["usage"];
@@ -30,71 +25,26 @@ interface StreamResultEvent {
     output_tokens: number;
     cache_read_input_tokens: number;
     cache_creation_input_tokens: number;
-    /** issue #33: present only on newer CLIs, and only ever describing the
-     *  **final turn** (measured) — an earlier turn's `advisor_message` is gone
-     *  by the time this line is written. The one place the CLI names the
-     *  advisor's resolved model id. */
-    iterations?: unknown;
   };
-  /** Per-model breakdown, keyed by resolved model id — the only place the
-   *  advisor's own token/cost slice can be read off. Optional because a result
+  /** Per-model breakdown, keyed by resolved model id. Optional because a result
    *  line without it must still yield usage rather than being discarded. */
   modelUsage?: unknown;
 }
 
-/** One entry of the result line's per-model breakdown, narrowed on read (the
- *  keys are vendor camelCase and only some are needed). */
+/** One entry of the result line's per-model breakdown, narrowed on read for
+ *  `worker_exited.usage.models` (ADR 0094 決定2; the keys are vendor camelCase). */
 interface ModelUsageEntry {
   inputTokens: number;
   outputTokens: number;
+  cacheReadInputTokens: number;
+  cacheCreationInputTokens: number;
   costUSD: number;
 }
 
 function isModelUsageEntry(value: unknown): value is ModelUsageEntry {
   if (typeof value !== "object" || value === null) return false;
-  const { inputTokens, outputTokens, costUSD } = value as Record<string, unknown>;
-  return (
-    typeof inputTokens === "number" &&
-    typeof outputTokens === "number" &&
-    typeof costUSD === "number"
-  );
-}
-
-/** One entry of the result line's per-model breakdown, narrowed for
- *  `worker_exited.usage.models` (ADR 0094 決定2). Composed on top of
- *  `isModelUsageEntry` rather than widening it: that predicate is shared with
- *  `advisorUsage`, whose contract (issue #307) stays exactly as it was. */
-interface ModelUsageBreakdownEntry extends ModelUsageEntry {
-  cacheReadInputTokens: number;
-  cacheCreationInputTokens: number;
-}
-
-function isModelUsageBreakdownEntry(value: unknown): value is ModelUsageBreakdownEntry {
-  if (!isModelUsageEntry(value)) return false;
-  const { cacheReadInputTokens, cacheCreationInputTokens } = value as Partial<ModelUsageBreakdownEntry>;
-  return typeof cacheReadInputTokens === "number" && typeof cacheCreationInputTokens === "number";
-}
-
-/** The advisor's resolved model id, from the only surface that names it: an
- *  `advisor_message` entry in the final turn's iterations (issue #33, measured
- *  2026-08-04). null when the session's last consultation happened in an
- *  earlier turn — the CLI keeps nothing about it.
- *
- *  There is deliberately no fallback. Subtracting the main model from
- *  `modelUsage`'s keys does not identify the advisor: the breakdown can also
- *  carry the CLI's internal helper model (measured — three keys for one
- *  consultation), so the remainder is not a single answer, and a rule that is
- *  right only when that helper happens not to have run would make the field's
- *  meaning depend on something the board cannot observe. */
-function advisorModelFrom(result: StreamResultEvent): string | null {
-  const { iterations } = result.usage;
-  if (!Array.isArray(iterations)) return null;
-  for (const entry of iterations) {
-    if (typeof entry !== "object" || entry === null) continue;
-    const { type, model } = entry as Record<string, unknown>;
-    if (type === "advisor_message" && typeof model === "string") return model;
-  }
-  return null;
+  const entry = value as Partial<ModelUsageEntry>;
+  return [entry.inputTokens, entry.outputTokens, entry.cacheReadInputTokens, entry.cacheCreationInputTokens, entry.costUSD].every((field) => typeof field === "number");
 }
 
 /** Fail-closed like the adapter's vendor-shape handling (claude-worker.ts:
@@ -256,12 +206,9 @@ export const skillDiscoveryReason = (session: string, discovery: string) =>
 /** What the stdout scan collected while the stream ran (ADR 0316 決定1: the
  *  one reader, fed live from the pipe or after the fact from the transcript).
  *  Besides the last result line and the facts the live caller acts on, the
- *  session's advisor (issue #33), its model swaps and refusals (ADR 0215) and
- *  its subagents' models (issue #2432). These last are needed at exit and none
- *  survives on the result line: the consultations, failed calls and synthetic
- *  refusal lines happen in assistant lines, the swaps, refusal notices, subagent
- *  launches and the main model's resolved id on system lines, the subagents'
- *  resolved models on tool_result lines. */
+ *  session's model swaps and refusals (ADR 0215). These are needed at exit and
+ *  neither survives on the result line: the synthetic refusal lines are
+ *  assistant lines, the swaps and refusal notices system lines. */
 interface StreamObservation {
   /** issue #32: the latest accepted `result` line, for usage/cost at exit. */
   lastResult: StreamResultEvent | null;
@@ -281,21 +228,11 @@ interface StreamObservation {
   /** ADR 0188 / ADR 0189: display-only transcriptions. */
   lastErrorResult: Record<string, unknown> | null;
   lastMessage: string | null;
-  /** Advisor calls whose result carried advice, seen on the parent thread (ADR 0214). */
-  consultations: number;
-  /** Failed advisor calls' `error_code`, verbatim and in order (ADR 0214). */
-  failedCalls: (string | null)[];
-  /** The init line's resolved main model, used only to decide whether the
-   *  advisor's own usage is separable from it. */
-  mainModel: string | null;
   /** ADR 0215: `worker_exited.model_swaps` as it will be written. */
   modelSwaps: ModelSwap[];
   /** ADR 0215 / ADR 0416 決定1: `worker_exited.refusals` in stream order. A synthetic refusal line is keyed by
    *  `message.id` and counts once per id; a refusal notice has no id and gets a key of its own. */
   refusals: Map<unknown, string | null>;
-  /** issue #2432: the subagents seen on the stream, keyed by `tool_use_id`, with the resolved
-   *  model observed for each — null while none has been. An unpairable id gets a key of its own. */
-  subagents: Map<unknown, string | null>;
   /** ADR 0490 決定3: この session に Review command allowlist があるか —— spawn の時点の床で、観測の入力。 */
   commandFloor: boolean;
   /** ADR 0490 決定2: 結果の行の `permission_denials` を `tool_use_id` ごとに —— 結果の行を1つも見なければ null。 */
@@ -304,71 +241,11 @@ interface StreamObservation {
   refusedByRuleOrHook: Map<unknown, boolean>;
 }
 
-/** The advisor record of worker_exited (issue #33 判断6). Non-null only
- *  on positive evidence — at least one consultation or failed call actually
- *  observed on the stream (ADR 0214) — so "the board pinned an advisor" alone
- *  never produces a row that claims one was attached. */
-function toAdvisorRecord(
-  result: StreamResultEvent | null,
-  observed: StreamObservation,
-): AdvisorRecord | null {
-  if (observed.consultations === 0 && observed.failedCalls.length === 0) return null;
-  const model = result ? advisorModelFrom(result) : null;
-  return {
-    model,
-    consultations: observed.consultations,
-    usage: result ? advisorUsage(result, model, observed) : null,
-    failed_calls: observed.failedCalls,
-  };
-}
-
-/** The advisor's own token/cost slice, or null when it cannot be measured
- *  (see the field's own doc in events.ts). Five ways it is unmeasurable:
- *
- *  - the advisor's resolved id was never reported;
- *  - it resolved to the same model as the main one, which merges both into a
- *    single per-model entry, leaving no way to tell whose tokens are whose
- *    (measured);
- *  - **the main model's resolved id was never observed** — a session whose
- *    init line was missing or carried no `model`. Then separability itself is
- *    unknown: the two may well have resolved to the same id, in which case the
- *    per-model entry read below is the merged one and publishing it would
- *    report the session's combined usage as the advisor's. "Could not be
- *    measured" must not turn into a confident wrong number;
- *  - **the main model was swapped** mid-session (ADR 0215 決定4) — the init
- *    line's model is then not the one that ran, so the comparison above says
- *    nothing. A `local` swap leaves the session's model as it was;
- *  - **something else ran, or may have run, on the advisor's model** (issue
- *    #2432) — `modelUsage` sums per model id, so its tokens sit in the
- *    advisor's entry: a subagent resolved to the advisor's id, a subagent
- *    launch with no resolved model observed by exit (a nested one, or a
- *    renamed field), or a `local` swap to the advisor's id. Not subtracted
- *    (ADR 0094 決定2). */
-function advisorUsage(
-  result: StreamResultEvent,
-  model: string | null,
-  observed: StreamObservation,
-): AdvisorRecord["usage"] {
-  if (model === null || observed.mainModel === null || model === observed.mainModel) return null;
-  if (observed.modelSwaps.some((swap) => swapsMain(swap) || swap.to === model)) return null;
-  if ([...observed.subagents.values()].some((resolved) => resolved === null || resolved === model)) return null;
-  const breakdown = result.modelUsage;
-  if (typeof breakdown !== "object" || breakdown === null) return null;
-  const entry = ownEntry(breakdown as Record<string, unknown>, model);
-  if (!isModelUsageEntry(entry)) return null;
-  return {
-    input_tokens: entry.inputTokens,
-    output_tokens: entry.outputTokens,
-    estimated_cost_usd: entry.costUSD,
-  };
-}
-
 type ModelBreakdown = NonNullable<WorkerExitedUsage>["models"];
 
 /** ADR 0094 決定2: the result line's per-model breakdown carried into
  *  `worker_exited.usage.models` as observed, board vocabulary only — no
- *  attribution is inferred here (that is left to a reader pairing this with
- *  `worker_spawned.advisor`, per the field's own doc comment in events.ts).
+ *  attribution is inferred here.
  *
  *  Fail-closed and all-or-nothing, the same posture as `isStreamResultEvent`:
  *  `modelUsage` absent or not an object, or any single entry missing one of
@@ -379,7 +256,7 @@ function modelBreakdownFrom(result: StreamResultEvent): ModelBreakdown {
   if (typeof breakdown !== "object" || breakdown === null) return undefined;
   const models: NonNullable<ModelBreakdown> = {};
   for (const [modelId, entry] of Object.entries(breakdown as Record<string, unknown>)) {
-    if (!isModelUsageBreakdownEntry(entry)) return undefined;
+    if (!isModelUsageEntry(entry)) return undefined;
     models[modelId] = {
       input_tokens: entry.inputTokens,
       output_tokens: entry.outputTokens,
@@ -419,12 +296,8 @@ export const claudeStreamObservation = ({ commandFloor = false }: { commandFloor
   turnRan: false,
   lastErrorResult: null,
   lastMessage: null,
-  consultations: 0,
-  failedCalls: [],
-  mainModel: null,
   modelSwaps: [],
   refusals: new Map(),
-  subagents: new Map(),
   commandFloor,
   permissionDenials: null,
   refusedByRuleOrHook: new Map(),
@@ -476,17 +349,8 @@ export function observeClaudeLine(observed: StreamObservation, parsed: Record<st
   observed.turnRan ||= isRootTurn(parsed);
   observed.lastErrorResult = readErrorResult(parsed) ?? observed.lastErrorResult;
   observed.lastMessage = readRootText(parsed) ?? observed.lastMessage;
-  for (const outcome of readAdvisorOutcomes(parsed)) {
-    if (outcome === "consulted") observed.consultations++;
-    else observed.failedCalls.push(outcome.failed);
-  }
-  observed.mainModel = readInitModel(parsed) ?? observed.mainModel;
   const swap = readModelSwap(parsed);
   if (swap) observed.modelSwaps.push(swap);
-  const started = readSubagentStart(parsed);
-  if (started) observed.subagents.set(started.id ?? {}, null);
-  const resolved = readSubagentModel(parsed);
-  if (resolved) observed.subagents.set(resolved.id ?? {}, resolved.model);
   collectRefusal(observed.refusals, parsed);
   collectPermissionDenials(observed, parsed);
   collectRefusedByRuleOrHook(observed, parsed);
@@ -498,7 +362,6 @@ export function claudeExitFields(observed: StreamObservation): WorkerStreamExitF
     usage: observed.lastResult ? toUsage(observed.lastResult) : null,
     model_swaps: observed.modelSwaps,
     refusals: [...observed.refusals.values()],
-    advisor: toAdvisorRecord(observed.lastResult, observed),
     reported_error: reportedError(observed.lastErrorResult),
     last_message: observed.lastMessage,
     turn_ran: observed.turnRan,

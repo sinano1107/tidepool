@@ -9,16 +9,12 @@ import { acceptedSql, type Task, workSideTypeSql } from "./tasks.js";
 import type { TierId } from "./tier.js";
 
 /** 学習器のセル(GLOSSARY.md「学習器」/ ADR 0110 決定4): spawn 時の pin の綴りの
- *  (provider, model id, effort, advisor model)—— 表の行は具体 id だけなので、main の pin が世代を
- *  名指す(ADR 0182 決定3)。advisor の綴りは `fable` か具体 id で、alias なら世代が進んでも同じセルに
- *  数え続ける(ADR 0200 決定6)。advisor も spawn 時の **pin**
- *  であって相談回数ではない —— 「pin あり・相談0回」を advisor 無しのセルに
- *  合流させると両セルの受理率が歪む(ADR 0110 退けた案)。 */
+ *  (provider, model id, effort)—— 表の行は具体 id だけなので、pin が世代を
+ *  名指す(ADR 0182 決定3)。 */
 export interface Cell {
   provider: Provider;
   model: string;
   effort: string | null;
-  advisor: string | null;
 }
 
 /** 1つの worker session を学習器が読む形(Precedent の `Episode` と同じ session
@@ -86,13 +82,7 @@ export interface Recommendation {
 
 /** セルの綴りは1つ: 集計の鍵も shadow 行の JSON もこれを通す。 */
 export const cellJson = (c: Cell): string =>
-  JSON.stringify({ provider: c.provider, model: c.model, effort: c.effort, advisor: c.advisor });
-const cellOf = (s: ExecutionSetting): Cell => ({
-  provider: s.provider,
-  model: s.model,
-  effort: s.effort,
-  advisor: s.advisor ?? null,
-});
+  JSON.stringify({ provider: c.provider, model: c.model, effort: c.effort });
 
 /** episode 列 → セルの集計(純関数)。`excluded` は数えない。 */
 function aggregateCells(episodes: readonly LearnerEpisode[]): CellStats[] {
@@ -108,10 +98,9 @@ function aggregateCells(episodes: readonly LearnerEpisode[]): CellStats[] {
 }
 
 /** 学習器の種(ADR 0273 決定7): (セル, 段) の表の事前分布(受理1件分)を同じ重みのまま置き換え、そのセルを観測ありにする。
- *  出所は done の Interview の受理の採点(`interview`)か、行を足す扉の明示(`human`)。どちらの出所も advisor を持たない3欄なので、
- *  候補との照合は provider / model / effort の完全一致(ADR 0182 決定3)で advisor を見ない。 */
+ *  出所は done の Interview の受理の採点(`interview`)か、行を足す扉の明示(`human`)。 */
 export interface Seed {
-  cell: Omit<Cell, "advisor">;
+  cell: Cell;
   tier_id: TierId;
   kind: "interview" | "human";
   event_id: number;
@@ -138,20 +127,10 @@ export function observedInTier(
   };
 }
 
-/** セルが表の候補行に当たるか: model も advisor も完全一致(ADR 0182 決定3)—— 部分一致だと `claude-opus-5` の行が
- *  `claude-opus-5-5` の実績を拾う。Throttle の窓の部分一致(`windowMatchesModel`)とは別の式。 */
-function cellMatches(candidate: ExecutionSetting, cell: Cell): boolean {
-  return (
-    cell.provider === candidate.provider &&
-    cell.effort === candidate.effort &&
-    cell.model === candidate.model &&
-    cell.advisor === (candidate.advisor ?? null)
-  );
-}
-
-/** 候補行1つの1段の実績: その段の集計のうち行に当たるセルの受理数と却下数(疑似観測も種も含まない)。 */
+/** 候補行1つの1段の実績: その段の集計のうち行に当たるセルの受理数と却下数(疑似観測も種も含まない)。照合は完全一致
+ *  (ADR 0182 決定3)—— 部分一致だと `claude-opus-5` の行が `claude-opus-5-5` の実績を拾う。 */
 const tally = (candidate: ExecutionSetting, stats: readonly CellStats[]): Counts => {
-  const matched = stats.filter((s) => cellMatches(candidate, s.cell));
+  const matched = stats.filter((s) => matchesRowKey(candidate, s.cell));
   return { accepted: matched.reduce((n, s) => n + s.accepted, 0), rejected: matched.reduce((n, s) => n + s.rejected, 0) };
 };
 
@@ -277,7 +256,6 @@ export function loadEpisodes(db: Db, declarations: Declarations): RoutingEpisode
         provider: spawned.payload.provider,
         model: spawned.payload.model,
         effort: spawned.payload.effort,
-        advisor: spawned.payload.advisor,
       },
       interview: task.interview === 1,
       tier_id: spawned.payload.tier_id,
@@ -323,7 +301,7 @@ export function loadSeeds(db: Db, upTo = Number.MAX_SAFE_INTEGER): Seed[] {
        FROM events WHERE kind = 'execution_settings_changed' AND json_extract(payload, '$.seed') IS NOT NULL AND id <= @upTo
        ORDER BY event_id`,
     )
-    .all({ upTo }) as Array<Seed["cell"] & Omit<Seed, "cell">>;
+    .all({ upTo }) as Array<Cell & Omit<Seed, "cell">>;
   const seeds = new Map<string, Seed>();
   for (const { event_id, tier_id, kind, ...cell } of rows) {
     seeds.set(JSON.stringify([cell.provider, cell.model, cell.effort, tier_id]), { cell, tier_id, kind, event_id });
@@ -368,8 +346,8 @@ export function recordShadow(db: Db, taskId: string, shadow: ReturnType<typeof s
   ).run(
     taskId,
     SHADOW_DERIVATION_VERSION,
-    cellJson(cellOf(shadow.recommended)),
-    cellJson(cellOf(shadow.actual)),
+    cellJson(shadow.recommended),
+    cellJson(shadow.actual),
     JSON.stringify(shadow.actual.source),
     shadow.basis,
     JSON.stringify(shadow.recommended_record),

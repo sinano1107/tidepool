@@ -43,7 +43,7 @@ describe("resolveAgentOrQuarantine", () => {
         version: "0.0.1",
         authority: "standard",
         description: "d",
-        provider: [{ name: "anthropic", advisor: false }],
+        provider: ["anthropic"],
         unknownFields: [],
         skills: ["*"],
         systemPrompt: "x",
@@ -70,14 +70,14 @@ describe("resolveAgentOrQuarantine", () => {
     const resolve = () => {
       throw new InvalidAgentDefinitionError(
         "deckhand",
-        'provider "moonshot" does not offer an advisor — a definition declaring one does not stand (ADR 0097 決定3)',
+        'unknown provider "moonshto"',
       );
     };
     const result = resolveAgentOrQuarantine(db, resolve, "deckhand", new Date(0));
     expect(result).toBeUndefined();
     expect(agentNeedsHuman(db, "deckhand")).toBe(true);
     const question = quarantineQuestion(db, "agent", "deckhand");
-    expect(question?.purpose).toContain("moonshot");
+    expect(question?.purpose).toContain("moonshto");
   });
 });
 

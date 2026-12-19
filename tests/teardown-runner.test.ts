@@ -976,7 +976,7 @@ describe("exits belong to their original worker session", () => {
     const b = board({ hold: true });
     const spawned = b.spawned;
     const write = () => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at: b.clock.now(), payload: {
-      kind: "worker_exited", ...FAILED_EXIT, worker_spawned_event_id: spawned, output_closed: false, usage: null, advisor: null, model_swaps: [], refusals: [],
+      kind: "worker_exited", ...FAILED_EXIT, worker_spawned_event_id: spawned, output_closed: false, usage: null, model_swaps: [], refusals: [],
     } });
     return { ...b, originalSessionId: sessionId(b.db, b.task.id), spawned, write };
   }
@@ -1225,7 +1225,7 @@ describe("閉じ切らなかった session(ADR 0344)", () => {
       const b = board();
       const repair = failWorkerExited(b.db);
       const write = () =>
-        appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at: b.clock.now(), payload: { kind: "worker_exited", ...FAILED_EXIT, worker_spawned_event_id: b.spawned, output_closed: false, usage: null, advisor: null, model_swaps: [], refusals: [] } });
+        appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at: b.clock.now(), payload: { kind: "worker_exited", ...FAILED_EXIT, worker_spawned_event_id: b.spawned, output_closed: false, usage: null, model_swaps: [], refusals: [] } });
       b.watchdog.onWorkerExited(b.task.id, FAILED_EXIT, { sessionId: b.originalSessionId, workerSpawnedEventId: b.spawned, turnRan: true, classification: { capInterrupted: false }, writes: [write] });
       expect(questions(b.db)).toEqual([UNCLOSED_SESSION_QUESTION_TITLE]);
       const dir = mkdtempSync(join(tmpdir(), "tidepool-unclosed-"));
@@ -1360,7 +1360,7 @@ describe("live transcript projection", () => {
     const project = () => projectWhenTranscriptCloses(b.db, stream, { workerSpawnedEventId: b.spawned, transcriptPath: path, taskId: b.task.id },
       (step) => runTeardownSteps(b.deps, b.task.id, ...sessionCloseSteps(b.spawned, [step])));
     const write = () => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at: b.clock.now(), payload: {
-      kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: b.spawned, output_closed: true, usage: null, advisor: null, model_swaps: [], refusals: [],
+      kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: b.spawned, output_closed: true, usage: null, model_swaps: [], refusals: [],
     } });
     // The time-limit ladder has forced reclamation; output closes before the container becomes empty.
     await b.clock.advance(CONFIG.timeLimits.work + CONFIG.grace);

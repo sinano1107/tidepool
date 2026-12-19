@@ -89,7 +89,7 @@ function board() {
       actorId: agent,
       origin: "board",
       at,
-      payload: { ...WORKER_SPAWNED, advisor: null, provider: run.provider, model: run.model, effort: run.effort, tier_id: run.tier_id, source: run.source, harness: run.provider === "openai" ? "codex" : "claude-code" },
+      payload: { ...WORKER_SPAWNED, provider: run.provider, model: run.model, effort: run.effort, tier_id: run.tier_id, source: run.source, harness: run.provider === "openai" ? "codex" : "claude-code" },
     });
   const exit = (taskId: string, spawned: number) => {
     const tokens = { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0, estimated_cost_usd: 0.5 };
@@ -98,7 +98,7 @@ function board() {
       actorId: "board",
       origin: "board",
       at,
-      payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, advisor: null, model_swaps: [], refusals: [], usage: { ...tokens, models: {} } },
+      payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, model_swaps: [], refusals: [], usage: { ...tokens, models: {} } },
     });
   };
   const allocate = (taskId: string, spawned: number, allocation: "overpowered" | "appropriate") =>
@@ -220,7 +220,7 @@ it("新しいセルは初観測が窓の中のものだけ、人間が変えた�
 
   const { parts, section } = routingMaterialOf(db, review);
 
-  expect(parts.cells).toEqual([{ cell: { provider: "openai", model: "gpt-6.2-sol", effort: "high", advisor: null }, first_observed_event_id: seen, seeds: [] }]);
+  expect(parts.cells).toEqual([{ cell: { provider: "openai", model: "gpt-6.2-sol", effort: "high" }, first_observed_event_id: seen, seeds: [] }]);
   expect(parts.rows.map((r) => r.event_id)).toEqual([edited]);
   const verb = listRoutingCells(db, review, {});
   for (const shown of [verb.cells[0], verb.rows![0]]) expect(section).toContain(JSON.stringify(shown));

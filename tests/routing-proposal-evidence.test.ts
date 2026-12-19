@@ -48,7 +48,7 @@ function spawnOn(db: Db, taskId: string, { row = OPUS_ROW, tier = "standard", ag
     actorId: agent,
     origin: "board",
     at,
-    payload: { ...WORKER_SPAWNED, ...row, advisor: null, tier_id: tierIdOf(db, tier), source: { tier: source, provider: "rank" } },
+    payload: { ...WORKER_SPAWNED, ...row, tier_id: tierIdOf(db, tier), source: { tier: source, provider: "rank" } },
   });
 }
 

@@ -48,87 +48,6 @@ export interface ListedRefusal {
   cause: "model_not_listed" | "effort_not_advertised";
 }
 
-/** What the advisor **actually did** in one worker session (issue #33 判断6),
- *  as against `worker_spawned.advisor`'s "what the board asked for". Carried by
- *  `worker_exited.advisor`, where null means neither a consultation nor a
- *  failed call was observed at all — see that field for what the null
- *  deliberately collapses.
- *
- *  Named because the stream reader builds the record and its usage separately. */
-export interface AdvisorRecord {
-  /** The resolved model id the advisor actually ran as — `opus` resolves
-   *  differently per host CLI version (measured), so the alias in
-   *  worker_spawned does not settle it. null when the session consulted but
-   *  the CLI reported no resolved id: the result line names it only for the
-   *  **final turn**, so a session whose last consultation came earlier leaves
-   *  it unrecorded. Deriving it from the per-model cost breakdown is not
-   *  available either — that breakdown can hold the CLI's internal helper
-   *  model too, so subtracting the main model does not leave one answer. A
-   *  failed call leaves no resolved id either (#1524 triage), so a
-   *  failure-only session reports null here too. No consumption report also
-   *  leaves this null (ADR 0317 決定2). */
-  model: string | null;
-  /** How many times the parent thread consulted, counted off the stream. A
-   *  consultation is a call whose result came back as advice — a call that
-   *  came back as an error is a `failed_calls` entry, not a consultation
-   *  (ADR 0214), so a failure-only session reports 0 here. Kept
-   *  outside `usage` because it survives the cases `usage` does not, and
-   *  because cost alone cannot tell "one consultation in a long conversation"
-   *  from "three in a short one".
-   *
-   *  It counts the **parent thread only** — a **subagent's own advisor
-   *  consultations** never appear in the parent's stream (measured 2026-08-04,
-   *  issue #33; re-measured on 2.1.286, 2026-10-16, issue #1612) while their
-   *  cost still lands in the session total, so this and `usage`
-   *  have different denominators and **`usage` is not divisible by
-   *  `consultations`**: any per-consultation cost derived from the pair is
-   *  wrong. By the same asymmetry, a session where only subagents consulted
-   *  reports the whole record as null while its advisor cost is still inside
-   *  `estimated_cost_usd`.
-   *
-   *  The narrow subject matters: the subagent's *other* activity — its prompt,
-   *  its `tool_use` and `tool_result` — **does** appear in the parent's stream,
-   *  carrying `parent_tool_use_id` (measured on 2.1.237, issue #386 / ADR 0083
-   *  追記 2; re-verified on 2.1.286, issue #1612). That is what
-   *  `projectEpisode` reads to flag subagent-origin
-   *  actions; only the advisor block is absent. */
-  consultations: number;
-  /** The advisor's own slice of the session's consumption — the same shape the
-   *  sibling `worker_exited.usage` reports for the main model, hence the same name
-   *  (GLOSSARY.md's Worker session: 「トークン消費の内訳と推定ドル」). It is
-   *  deliberately **not** called `spend`: this codebase already spells
-   *  Spend-down(使い切り)that way, and one word for two unrelated concepts
-   *  is how a glossary starts to rot.
-   *
-   *  null = "could not be measured", never 0 — the same posture as
-   *  `usage: null` ("the session ran but filed no report"). Unmeasurable when
-   *  `model` is null, when the advisor resolved to the same model as the main
-   *  one (which merges both into a single per-model entry — measured), or when
-   *  the main model's own resolved id was never observed, since then
-   *  separability itself is unknown, or when the main model was swapped
-   *  (`swapsMain`, ADR 0215 決定4). Also unmeasurable when something other
-   *  than the advisor ran, or may have run, on the advisor's model, since
-   *  `modelUsage` sums per model id (issue #2432, measured): a subagent whose
-   *  resolved model (`tool_use_result.resolvedModel`) is the advisor's id, a
-   *  subagent launch whose resolved model was never observed by exit, or a
-   *  `local` swap to the advisor's id. Nothing is subtracted (ADR 0094 決定2). */
-  usage: {
-    input_tokens: number;
-    output_tokens: number;
-    estimated_cost_usd: number;
-  } | null;
-  /** The calls whose result came back as an error, one entry per failure in
-   *  stream order: the vendor's `error_code` verbatim, null when the error
-   *  carried none (ADR 0214 決定2). Always present, `[]` when nothing failed.
-   *  Verbatim rather than mapped to board words because the board never
-   *  branches on it (ADR 0214 決定3, like `spawn_failed.error_code`). A failure
-   *  is evidence the advisor was attached, so a failure-only session still
-   *  has a non-null record. Parent thread only: a subagent's failed call
-   *  (`advisor_tool_result_error`) is absent from the parent's stream too
-   *  (measured on 2.1.286, 2026-10-16, issue #1612). */
-  failed_calls: (string | null)[];
-}
-
 /** 差し替え1回(ADR 0215 決定3): CLI の `system/model_refusal_fallback` 行の元の model / 替わった model / 範囲 /
  *  分類。欄名は盤面の語、値は逐語で、欠けた欄は null。盤面は分類でも理由でも分岐しない。`scope` の省略は
  *  `session` と読む(schema)が、読み替えずに null のまま残す。 */
@@ -147,7 +66,7 @@ export const swapsMain = (swap: ModelSwap): boolean => swap.scope !== "local";
  *  `worker_exited.usage` reports at the top level and per model id in `models`.
  *  What it covers depends on where it sits (ADR 0297 決定1): at the top level the
  *  four token fields sum the parent thread's ordinary inference calls (the
- *  worker's main model) on every provider — subagent, advisor and compaction
+ *  worker's main model) on every provider — subagent and compaction
  *  calls are not in them — while on Claude `estimated_cost_usd` and the `models`
  *  map as a whole are whole-session. See `worker_exited.usage`. */
 export interface TokenUsage {
@@ -472,28 +391,10 @@ export type EventPayload =
   // built-in's body is board code, not in the registry, so for it the strict
   // version is definition_version — the content hash of its body (ADR 0270 決定1). The
   // vocabulary is registry-shaped, not vendor-shaped — no CLI names leak in.
-  //
-  // `advisor` (issue #33 判断6) is the advisor model the board actually pinned
-  // for this session, verbatim as the board spelled the pin (the ceiling's alias
-  // such as `opus`, or main's concrete id — ADR 0208 決定2) — board-owned text, so it does not
-  // breach the line above. null means the session was launched with the advisor tool
-  // explicitly disabled; `source.advisor` below tells the causes apart (absent: the agent has
-  // no advisor capability; `off` / `main_above_ceiling`: the board's ceiling). Recording the
-  // *pinned* value rather than the frontmatter's is deliberate — the
-  // frontmatter is already recoverable from registry_commit, whereas the ceiling
-  // at that pickup is not recoverable from anything else, and GLOSSARY.md's Advisor requires
-  // each session's effective configuration to be settleable from the event
-  // history alone.
-  //
-  // This is what the board *asked for*, never what ran: a capability-
-  // insufficient advisor is accepted at launch and silently left unattached
-  // (measured). Whether it actually ran lives on the other half of the pair,
-  // worker_exited.advisor.
   | {
       kind: "worker_spawned";
       registry_commit: string;
       definition_version: string;
-      advisor: string | null;
       /** ADR 0110 決定3: the execution setting the selector chose for this
        *  pickup — the provider it speaks, and the model / effort pinned in
        *  that provider's own notation. These are no longer recoverable from
@@ -519,10 +420,7 @@ export type EventPayload =
        *  `"only"` は agent が entry を1つしか宣言していなかった、`"rank"` は残った
        *  候補から Provider 順位で選んだ、`"cost"` は task の優先順位が cost で価格が
        *  選んだ、`"learner"` は昇格した学習器が選んだ(ADR 0150 決定3)。「温存中の anthropic を避けて openai で走った」が事後に読めるのは
-       *  この1値による。
-       *
-       *  `advisor` は `advisor` の値の出所(ADR 0208 決定6、綴りは claude-model-alias.ts の `AdvisorSource`)で、
-       *  advisor を有効にした entry の session だけが持つ。 */
+       *  この1値による。 */
       source: ExecutionSetting["source"];
       /** ADR 0098: the Harness/version actually selected for this session. */
       harness: "claude-code" | "codex";
@@ -579,17 +477,12 @@ export type EventPayload =
   // board's choice). The token counts come from the result line's `usage`,
   // which reports the **main model on the parent thread only**; the cost
   // comes from `total_cost_usd`, which is the sum over **every model the
-  // session moved** — the CLI's internal helper model, subagents, and the
-  // advisor. The gap predates the advisor (the helper model's small calls),
-  // but an advisor makes it large: one measured consultation was 67% of the
-  // session total. The fields are left as they are so rows stay comparable
-  // across the change; `advisor` below is what makes the gap readable
-  // instead of silent.
+  // session moved** — the CLI's internal helper model and subagents.
   //
   // Scope by provider (ADR 0297 決定1): the four top-level token fields sum the
   // parent thread's ordinary inference calls on Claude and Codex alike —
   // Claude's main-loop assistant messages, Codex's turn sampling responses — so
-  // subagent, advisor and context-compaction calls are not in them (compaction
+  // subagent and context-compaction calls are not in them (compaction
   // measured on both, issue #2430). On Claude, the top-level
   // `estimated_cost_usd` and the `models` map as a whole are whole-session, all
   // of those included (an entry is per model id, not per thread — see
@@ -643,7 +536,7 @@ export type EventPayload =
       // by that recovery; absent means the adapter observed the exit. exit_code
       // and signal are then unknown (null) and so is the duration: this
       // record's time is the recovering boot's, not the session's end. The
-      // stream-derived fields (usage, model_swaps, refusals, advisor, reported_error, last_message) are filled
+      // stream-derived fields (usage, model_swaps, refusals, reported_error, last_message) are filled
       // when the transcript has them (ADR 0316 決定2), and `stream_read` marks a transcript that could not be read.
       exit_observed?: false;
       // ADR 0432 決定1: the recovery could not read this session's transcript (missing or unreadable), so the
@@ -654,22 +547,6 @@ export type EventPayload =
       /** ADR 0487 決定4・5: root のモデルの応答を観測したか。欄の無い古い行と読めなかった復旧では不明。
        *  ADR 0201 決定2: live で `output_closed: false` なら、観測は読み取れた範囲だけを表す。 */
       turn_ran?: boolean;
-      /** issue #33 判断6: what the advisor **actually did** this session, as
-       *  against worker_spawned.advisor's "what the board asked for". null
-       *  means neither a consultation nor a failed call was observed at all
-       *  — which deliberately collapses "configured, attached, never
-       *  called" with "configured, silently never attached". Only an advisor
-       *  result of either observed type on the stream — advice or an error
-       *  (ADR 0214) — is positive
-       *  evidence of attachment, and the sole discriminator the
-       *  CLI offers is one English warning line on stderr; matching it
-       *  would be a detector that degrades silently when the vendor
-       *  rewords it — the exact shape ADR 0041 exists to refuse. The two
-       *  differ in cause but not in effect (neither session had an advisor
-       *  influence it), so the statistics this field feeds are unharmed;
-       *  the warning is still retained verbatim in stderr_tail for the
-       *  operational question. */
-      advisor: AdvisorRecord | null;
       /** ADR 0215 決定3: stream で観測した差し替え、出た順。`scope: "local"` も載る。常に置き、無ければ `[]`。
        *  消費の報告と独立に worker_exited の直下に残す(ADR 0317 決定1)。 */
       model_swaps: ModelSwap[];
@@ -687,17 +564,7 @@ export type EventPayload =
          *  but an entry is per model id, not per thread: a subagent on the
          *  main model is summed into the main model's entry, and one on
          *  another model gets that model's entry (issue #2427, measured).
-         *  This is raw observation, not attribution — the board does NOT
-         *  infer which entry is the advisor from this breakdown (the "main
-         *  vs. everything else" rule matched 7/7 in a measurement but reads
-         *  the fact of a helper model having run, which this codebase does
-         *  not treat as machine-observed); a reader who wants to pair a
-         *  model id with the advisor does so themselves, against the
-         *  session's `worker_spawned.advisor` pin (the spawn event
-         *  `worker_spawned_event_id` points at). Except when a subagent ran
-         *  on the advisor's model: its tokens sit in the same entry, and the
-         *  board records no subagent model to tell them apart with (ADR 0287
-         *  決定5) — `advisor.usage` is null then (issue #2432). Optional and omitted
+         *  This is raw observation, not attribution. Optional and omitted
          *  (never null) when the result line carries no readable breakdown
          *  at all — a session with no models here says nothing about
          *  whether one ran, only that this field could not be filled in;
@@ -784,7 +651,7 @@ export type EventPayload =
       decision_log_through?: number;
     }
   // ADR 0110 決定5 / issue #545: 人間が settings タブ / 管理MCP から実行設定(表の
-  // 行・advisor の上限・Provider 順位・優先順位の既定)を変えた操作イベント。
+  // 行・Provider 順位・優先順位の既定)を変えた操作イベント。
   // `origin` がどの手から入ったか(webui / mcp)を機械記録する(GLOSSARY.md「管理MCP」)。
   // question_id = 提案 question への approve の適用(ADR 0151: meta-review の材料にも「人間が変えた行」にも数えない)。
   // tier_id = 種を置いた行の追加(`seed`)だけ: 足した行の段の id(ADR 0273 決定7)。agent の既定ティアは段を id だけで持つ(null は解除、ADR 0410 決定3)。
@@ -932,7 +799,7 @@ export type AllowlistRefusals = { [floor in keyof AllowlistRefusalSummary]?: { s
 /** ADR 0316 決定1: live と復旧で共有する stream の観測器が作る欄。 */
 export type WorkerStreamExitFields = Required<Pick<
   Extract<EventPayload, { kind: "worker_exited" }>,
-  "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor" | "turn_ran" | "allowlist_refusals"
+  "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "turn_ran" | "allowlist_refusals"
 >>;
 
 /** Interview の採点の値(ADR 0181 決定4)。採点の verb の schema と学習器が同じこの1本を読む。 */

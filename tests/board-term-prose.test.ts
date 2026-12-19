@@ -247,10 +247,10 @@ async function renderBoardCalls() {
     }
   }
   const allocation = new ClaudeAllocationClient({ exec });
-  const allocationInput = { verdict: "accepted", findings: "fine", setting: { provider: "anthropic" as const, model: "sonnet", effort: "high", advisor: null, source: { tier: "board" as const, provider: "only" as const } }, tier: "economy", usage: null };
+  const allocationInput = { verdict: "accepted", findings: "fine", setting: { provider: "anthropic" as const, model: "sonnet", effort: "high", source: { tier: "board" as const, provider: "only" as const } }, tier: "economy", usage: null };
   await capture("board call: allocation review", () => allocation.judge({ ...allocationInput, output_observations: null, actions: null }, setting));
   await capture("board call: allocation review (full)", () =>
-    allocation.judge({ ...allocationInput, output_observations: { model_swaps: [], refusals: [], advisor: null }, actions: { advisor_consultations: 1, compactions: 0, commits: 2 } } as never, setting),
+    allocation.judge({ ...allocationInput, output_observations: { model_swaps: [], refusals: [] }, actions: { compactions: 0, commits: 2 } } as never, setting),
   );
   const draft = new ClaudeDraftClient({ db: openDb(":memory:"), exec, candidates: { assignees: ["deckhand", "fugu"], builtIns: ["fugu"], workspaces: ["charts"], icons: {} } });
   await capture("board call: task draft", () => draft.draftTask("fix the parser", "English"));

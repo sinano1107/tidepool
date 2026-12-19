@@ -319,13 +319,12 @@ const SCENES: Record<string, () => Promise<Scene>> = {
   // ADR 0361 決定1 / ADR 0426 決定3 / ADR 0276: root は実環境を、監査は面接室を読む checkout を持ち、受験者は自分の checkout で走る
   "an Interview root poses and the examinee runs": async () => {
     const ws = await makeWorkspace("hidden-interview");
-    const definition = { provider: [{ name: "anthropic", advisor: true }], tier: undefined };
+    const definition = { provider: ["anthropic"], tier: undefined };
     const board: Tidepool = (t = await bootTidepool({
       workspace: ws,
       agentAdmin: { list: () => [{ name: "fake-worker", provider: "anthropic" } as AgentView] },
       taskExecutionCandidates: (task) => executionSettingsFor(board.db, definition, task),
     }));
-    applyExecutionSettingsChange(board.db, { setting: "advisor_ceiling", value: "fable" }, "webui", board.clock.now());
     applyExecutionSettingsChange(board.db, { setting: "learner_promoted", value: true }, "webui", board.clock.now());
     const target = { provider: "anthropic", model: "claude-opus-4-6", effort: "high" };
     const root = (await api(board.baseUrl, "POST", "/api/tasks", { type: "interview", title: "interview", hypothesis: "h", tier: "frontier", interview_targets: [target] })).json;

@@ -180,18 +180,18 @@ describe("loadRegistry", () => {
     expect(registry.agents.tako!.icon).toBe("\u{1F419}");
   });
 
-  // ADR 0410 決定1・7: 段は盤面が持ち、実行設定の退役欄にも専用の拒否文は無い —— どれも schema に無いキーとして、読み込みは名前を
+  // ADR 0410 決定1: 段も実行設定も盤面が持つ —— agent.md に書けば schema に無いキーとして、読み込みは名前を
   // 拾うだけで倒れず、門が名指して拒む(issue #2694)。値の空の1行もキーとして数える。
-  it("tier / model / effort / トップレベルの advisor は未知キーとして読み込みを倒さず、門が名指して拒む", async () => {
+  it("tier / model / effort は未知キーとして読み込みを倒さず、門が名指して拒む", async () => {
     const dir = await makeRegistry({
-      "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nprovider: anthropic\nskills:\n  - "*"\ndescription: d\ntier: frontier\nmodel: opus\neffort: high\nadvisor: true\n---\nYou are Deckhand.\n`,
+      "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nprovider: anthropic\nskills:\n  - "*"\ndescription: d\ntier: frontier\nmodel: opus\neffort: high\n---\nYou are Deckhand.\n`,
       "agents/crab.md": `---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills:\n  - "*"\ndescription: d\ntier:\n---\np\n`,
     });
     const registry = loadRegistry(dir, "purely-local");
     const agent = registry.agents.deckhand!;
-    expect(agent.unknownFields).toEqual(["tier", "model", "effort", "advisor"]);
-    expect(agent.provider).toEqual([{ name: "anthropic", advisor: false }]);
-    expect(() => assertValidAgentDefinition("deckhand", agent)).toThrow("agent deckhand: agent.md has keys it does not accept: tier / model / effort / advisor.");
+    expect(agent.unknownFields).toEqual(["tier", "model", "effort"]);
+    expect(agent.provider).toEqual(["anthropic"]);
+    expect(() => assertValidAgentDefinition("deckhand", agent)).toThrow("agent deckhand: agent.md has keys it does not accept: tier / model / effort.");
     expect(() => assertValidAgentDefinition("crab", registry.agents.crab!)).toThrow("agent.md has keys it does not accept: tier.");
   });
 
@@ -225,66 +225,52 @@ describe("loadRegistry", () => {
     );
   });
 
-  // issue #2694: schema に無いキーは退役フィールドと同じ器 —— 読み込みは名前を拾うだけで倒れず、
+  // issue #2694: 読み込みは schema に無いキーの名前を拾うだけで倒れず、
   // 拒否は門(ADR 0097 決定3)。綴り違いは値でなくキーの問題なので、値の空の1行も数える。
   it("schema に無いキーは読み込みを倒さず unknownFields に残り、provider の綴り違いは省略として展開されたまま", async () => {
     const dir = await makeRegistry({
       "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nproviders: claude\nskills:\n  - "*"\ndescription: d\nmcp_servers:\nmodel: opus\n---\nYou are Deckhand.\n`,
-      "agents/crab.md": `---\nversion: 1\nauthority: standard\nprovider:\n  - name: anthropic\n    advisors: true\n  - name: moonshot\n    advisors: true\nskills:\n  - "*"\ndescription: d\n---\np\n`,
     });
     const registry = loadRegistry(dir, "purely-local");
     const agent = registry.agents.deckhand!;
     expect(agent.unknownFields).toEqual(["providers", "mcp_servers", "model"]);
-    expect(agent.provider).toEqual([
-      { name: "anthropic", advisor: false },
-      { name: "openai", advisor: false },
-      { name: "moonshot", advisor: false },
-    ]);
-    expect(registry.agents.crab!.unknownFields).toEqual(["provider.advisors"]);
+    expect(agent.provider).toEqual(["anthropic", "openai", "moonshot"]);
     expect(loadRegistry(await makeRegistry(), "purely-local").agents.deckhand!.unknownFields).toEqual([]);
   });
 
   it("schema に無いキーを持つ定義は門が全部名指しし、受け付けるキーの一覧を添えて拒否する", async () => {
     const dir = await makeRegistry({
       "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nproviders: claude\nskills:\n  - "*"\ndescription: d\nmcp_servers:\n---\nYou are Deckhand.\n`,
-      "agents/crab.md": `---\nversion: 1\nauthority: standard\nprovider:\n  - name: anthropic\n    advisors: true\nskills:\n  - "*"\ndescription: d\n---\np\n`,
     });
     const registry = loadRegistry(dir, "purely-local");
     const check = (name: string) => () => assertValidAgentDefinition(name, registry.agents[name]!);
     expect(check("deckhand")).toThrow(InvalidAgentDefinitionError);
     expect(check("deckhand")).toThrow(
       "agent deckhand: agent.md has keys it does not accept: providers / mcp_servers. Accepted keys: " +
-        "version / authority / description / provider / icon / skills / inject_skills / unlock_skills / instruction_maintainer / github_verbs (and name / advisor inside a provider entry)",
+        "version / authority / description / provider / icon / skills / inject_skills / unlock_skills / instruction_maintainer / github_verbs",
     );
-    expect(check("crab")).toThrow("agent.md has keys it does not accept: provider.advisors.");
   });
 
   it("frontmatter の provider を読み込む(ADR 0097 決定1: 推論の向き先・課金元の宣言 — harness とは独立した概念)", async () => {
     const dir = await makeRegistry({
       "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nskills:\n  - "*"\ndescription: General work agent for the tidepool board\nprovider: anthropic\n---\nYou are Deckhand.\n`,
     });
-    expect(loadRegistry(dir, "purely-local").agents.deckhand!.provider).toEqual([
-      { name: "anthropic", advisor: false },
-    ]);
+    expect(loadRegistry(dir, "purely-local").agents.deckhand!.provider).toEqual(["anthropic"]);
   });
 
-  it("frontmatter の provider は entry の配列でもよく、advisor は entry ごとに書く(ADR 0116 決定2)", async () => {
+  it("frontmatter の provider は Provider 名の配列でもよい(ADR 0514 決定3)", async () => {
     const dir = await makeRegistry({
-      "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nskills:\n  - "*"\ndescription: General work agent for the tidepool board\nprovider:\n  - name: anthropic\n    advisor: true\n  - openai\n---\nYou are Deckhand.\n`,
+      "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nskills:\n  - "*"\ndescription: General work agent for the tidepool board\nprovider: [anthropic, openai]\n---\nYou are Deckhand.\n`,
     });
-    expect(loadRegistry(dir, "purely-local").agents.deckhand!.provider).toEqual([
-      { name: "anthropic", advisor: true },
-      { name: "openai", advisor: false },
-    ]);
+    expect(loadRegistry(dir, "purely-local").agents.deckhand!.provider).toEqual(["anthropic", "openai"]);
   });
 
-  it("provider の値の列挙・advisor 組み合わせの検査は読み込みではなく登録と pickup の門(ADR 0097 決定3): 未知の値も読み込め、違反はその agent 名の quarantine に留まり registry 読み取り全体を倒さない", async () => {
+  it("provider の値の列挙の検査は読み込みではなく登録と pickup の門(ADR 0097 決定3): 未知の値も読み込め、違反はその agent 名の quarantine に留まり registry 読み取り全体を倒さない", async () => {
     const dir = await makeRegistry({
-      "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nskills:\n  - "*"\ndescription: General work agent for the tidepool board\nprovider: moonshto\nadvisor: opus\n---\nYou are Deckhand.\n`,
+      "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nskills:\n  - "*"\ndescription: General work agent for the tidepool board\nprovider: moonshto\n---\nYou are Deckhand.\n`,
     });
     const agent = loadRegistry(dir, "purely-local").agents.deckhand!;
-    expect(agent.provider).toEqual([{ name: "moonshto", advisor: false }]);
-    expect(agent.unknownFields).toEqual(["advisor"]);
+    expect(agent.provider).toEqual(["moonshto"]);
   });
 
   it("frontmatter の icon は optional: あれば読み、なければ undefined", async () => {

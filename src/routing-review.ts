@@ -232,7 +232,7 @@ export function readRoutingSettings(db: Db, input: { next?: string }) {
  *  編集。受験者の session は観測ではないので初観測に数えない。セルはその provider / model / effort の種を段ごとに運び、表の行の
  *  有無も段の生死も問わない —— Interview の対象は表に無いセルが前提(ADR 0199 決定5)で、消した段の種は `tier_retired` を添える
  *  (ADR 0319 決定4)。(セル, 段) の種は窓の上限までの最新(読み口は上限なしで全期間)。本番の session のまだ無い種のセルは
- *  advisor null・初観測 null で載る。 */
+ *  初観測 null で載る。 */
 function cellRows(db: Db, episodes: readonly RoutingEpisode[], window: MetaReviewWindow) {
   const firstSeen = new Map<string, { cell: Cell; first_observed_event_id: number | null }>();
   for (const e of episodes) {
@@ -246,7 +246,7 @@ function cellRows(db: Db, episodes: readonly RoutingEpisode[], window: MetaRevie
   );
   const seeds = loadSeeds(db, window.upTo).map(({ cell, tier_id, kind, event_id }) => ({ cell, ...tierOf(db, tier_id), kind, event_id }));
   for (const { cell } of seeds) {
-    if (![...firstSeen.values()].some((c) => matchesRowKey(c.cell, cell))) firstSeen.set(cellJson({ ...cell, advisor: null }), { cell: { ...cell, advisor: null }, first_observed_event_id: null });
+    if (!firstSeen.has(cellJson(cell))) firstSeen.set(cellJson(cell), { cell, first_observed_event_id: null });
   }
   const cells = [...firstSeen.values()]
     .map((c) => ({ ...c, seeds: seeds.filter((s) => matchesRowKey(c.cell, s.cell)).map(({ cell: _, ...seed }) => seed) }))
@@ -828,7 +828,6 @@ function learnerEvidenceLines(db: Db, episodes: readonly RoutingEpisode[], op: "
   const learnerRan = op === "demote";
   // セルは列でなく出所で呼ぶ —— 昇格後は列の意味が反転する(ADR 0150 決定3)
   const bySource = <T>(recommended: T, actual: T) => (learnerRan ? { learner: actual, table: recommended } : { learner: recommended, table: actual });
-  const cell = (c: Cell) => `${rowName(c)}${c.advisor ? ` with advisor ${c.advisor}` : ""}`;
   const rows = shadowRows(db, episodes, { after: 0 });
   const [change, generation] = learnerGeneration(db, episodes);
   // 引用も引用の外(ADR 0181 追記 決定3)もフラグの世代の同じ向きの行。根拠は meta-review が選ぶので、引用されない組も人間に見せる
@@ -846,7 +845,7 @@ function learnerEvidenceLines(db: Db, episodes: readonly RoutingEpisode[], op: "
     key: (row) => {
       const { learner, table } = bySource(row.recommended, row.actual);
       // session に辿り着かなかった行は段も workspace も無い
-      return [["tier", row.tier ?? "none"], ["workspace", row.workspace ?? "none"], ["learner", cell(learner)], ["table", cell(table)]];
+      return [["tier", row.tier ?? "none"], ["workspace", row.workspace ?? "none"], ["learner", rowName(learner)], ["table", rowName(table)]];
     },
   });
   const record = ({ board, workspace, seed }: TrackRecord) =>

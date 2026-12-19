@@ -47,14 +47,14 @@ let spaces: Map<string, WorkspaceConfig>;
 /** 立てると名前の解決が registry を読めずに落ちる(素の Error)。 */
 let unreadable: boolean;
 
-/** reef と lagoon を registry に持ち、既定 agent が anthropic の advisor つき entry 1つの盤面に、slot に入った routing meta-review を置く。 */
+/** reef と lagoon を registry に持ち、既定 agent の Provider が anthropic だけの盤面に、slot に入った routing meta-review を置く。 */
 async function boardWithRoutingReview() {
   const reef = await makeWorkspace("reef");
   const lagoon = await makeWorkspace("lagoon");
   spaces = new Map([reef, lagoon].map((w) => [w.name, w]));
   registered = new Set(spaces.keys());
   unreadable = false;
-  const definition = { provider: [{ name: "anthropic", advisor: true }], tier: undefined };
+  const definition = { provider: ["anthropic"], tier: undefined };
   const board: Tidepool = await bootTidepool({
     workspace: reef,
     resolveWorkspace: (name) => {
@@ -67,7 +67,6 @@ async function boardWithRoutingReview() {
     taskExecutionCandidates: (task) => executionSettingsFor(board.db, definition, task),
   });
   t = board;
-  applyExecutionSettingsChange(t.db, { setting: "advisor_ceiling", value: "fable" }, "webui", t.clock.now());
   registerMetaReview(t.db, "routing", t.clock.now());
   const review = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.meta_review_subject === "routing" && task.status !== "done");
   await runNow(t, review.id);
@@ -84,7 +83,7 @@ function session(workspace: string, cell = OPUS) {
     actorId: "fake-worker",
     origin: "board",
     at: t.clock.now(),
-    payload: { ...WORKER_SPAWNED, ...cell, advisor: null, tier_id: tierIdOf(t.db, "standard") },
+    payload: { ...WORKER_SPAWNED, ...cell, tier_id: tierIdOf(t.db, "standard") },
   });
   return { eventId, taskId: task.id };
 }
@@ -230,7 +229,7 @@ it("shadow 行は session の task の workspace を運び、approve で登録�
   const work = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", ...CHILD, workspace: "lagoon" })).json;
   await runNow(t, work.id);
   // 実 adapter が spawn に刻む記録(scripted worker は刻まない)
-  const eventId = appendEvent(t.db, { taskId: work.id, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...OPUS, advisor: null, tier_id: tierIdOf(t.db, "standard") } });
+  const eventId = appendEvent(t.db, { taskId: work.id, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...OPUS, tier_id: tierIdOf(t.db, "standard") } });
   await callAsTask(t, work.id, "log_decision", { line: "split the migration in two" });
   // 読み手は work の pickup の後の routing meta-review(前のものは runNow が完了させた)
   registerMetaReview(t.db, "routing", t.clock.now());
@@ -293,7 +292,7 @@ it("受験者の session は根拠にならず、verb は本番の session だ�
     actorId: "fake-worker",
     origin: "board",
     at: t.clock.now(),
-    payload: { ...WORKER_SPAWNED, ...OPUS, advisor: null, tier_id: tierIdOf(t.db, "standard") },
+    payload: { ...WORKER_SPAWNED, ...OPUS, tier_id: tierIdOf(t.db, "standard") },
   });
   expect(await call(reviewId, "propose_routing_change", proposal([eventId], { workspace: "reef" }))).toEqual({
     error: expect.stringContaining(`evidence ${eventId} is not a worker_spawned event of a production work session`),

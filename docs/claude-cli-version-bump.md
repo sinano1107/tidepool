@@ -304,19 +304,19 @@ the same PR as the pin.
 Write the new version into `claude-cli-version` at the repo root and paste both tables from step 5
 into the PR description.
 
-Then check the advisor facts in `FAMILIES` in `src/claude-model-alias.ts` against the new version
-(ADR 0208 決定4). The model-aliases table in
-[model-config](https://code.claude.com/docs/en/model-config.md) says which model each of `sonnet`,
-`opus` and `fable` resolves to at `<version>`. The combination table in
-[advisor](https://code.claude.com/docs/en/advisor.md) says which main models that model accepts as
-an advisor. For each of the three, the `accepts` entry must hold the highest generation of each
-lower family that it accepts as main. If an alias moved or a new generation is now accepted,
-update `accepts` in the same PR. Until then, a main generation above `accepts` gets main itself as
-its advisor, and a Haiku row above it cannot serve agents that have an advisor.
+Then check whether the new version still has the advisor (ADR 0514 決定2). The board sets
+`CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` on every Claude process it starts, because the pinned CLI can
+attach an advisor from a settings file. Count the variable in the new binary:
 
-If the new version brings a new model family, add it to `FAMILIES` at its rank. Until then, its
-rows cannot serve agents that have an advisor. If the family is one a ceiling can name, also add its
-alias to `ADVISOR_CEILINGS` (same file) and to the `advisor_ceiling` CHECK in `src/db.ts`.
+```bash
+limactl shell tidepool -- bash -lc 'B=~/.local/share/claude/versions/<new version>; grep -a -c CLAUDE_CODE_DISABLE_ADVISOR_TOOL $B'
+```
+
+If the count is 0, the version has no advisor: remove `ADVISOR_DISABLE_ENV` from
+`src/claude-worker.ts` and its assertions from the tests in the same PR. Otherwise keep it.
+
+If the new version brings a new model family, add its id prefix to `FAMILY_PREFIXES` in
+`src/claude-model-alias.ts`. Until then, the effort rules below do not match that family's dated ids.
 
 Then compare the new binary's built-in effort rules with `CLAUDE_EFFORT_RULES` in `src/effort.ts`
 (ADR 0218 決定3): the fixed list of ids it sends without effort, and the values it lowers to `high`

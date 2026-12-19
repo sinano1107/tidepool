@@ -889,7 +889,7 @@ it.each([
 ])("0ターンで終わった session の todo への復帰は、走った session と同じく退避して休止位置へ戻し、止めた資源の Quarantine を撃ち直さずに枠を空ける —— %s(ADR 0331 決定2・9)", async (_, restart) => {
   const f = await stoppedBeforeSpawn();
   const spawnedId = appendEvent(f.db, { taskId: f.task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: f.clock.now() });
-  appendEvent(f.db, { taskId: f.task.id, actorId: "deckhand", origin: "board", payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, exit_code: 1, worker_spawned_event_id: spawnedId, output_closed: true, usage: null }, at: f.clock.now() });
+  appendEvent(f.db, { taskId: f.task.id, actorId: "deckhand", origin: "board", payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, exit_code: 1, worker_spawned_event_id: spawnedId, output_closed: true, usage: null }, at: f.clock.now() });
   await writeFile(`${f.place!.path}/wip.txt`, "left by the session\n");
   const stop = { quarantine: "providerAuth", value: "anthropic", reason: "401" } as const;
   registerQuarantine(f.db, stop.quarantine, stop.value, stop.reason, f.clock.now());
@@ -1292,7 +1292,7 @@ it.each([
   const at = new Date("2026-10-27T00:00:00Z");
   const task = pickupTask(db, registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at)!;
   const spawned = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
-  if (exited) appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, usage: null } });
+  if (exited) appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, usage: null } });
   returnToQueue(db, task, { kind: "record_container_unwritable", path: "/logs", reason: "EACCES" }, at);
   markTeardown(db, task.id, at);
 

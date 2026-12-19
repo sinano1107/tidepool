@@ -9,7 +9,6 @@ import type { BoardCallAnswer, BoardCallSetting } from "./board-call-usage.js";
 import { BOARD_TERMS, definitionsOf } from "./board-terms.js";
 import { CAUSES } from "./cause.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
-import type { AdvisorSource } from "./claude-model-alias.js";
 import type { ExecFn } from "./claude-worker.js";
 import type { ProviderSource, TierSource } from "./execution-setting.js";
 
@@ -41,24 +40,15 @@ const PROVIDER_SOURCES = {
   learner: "the promoted learner chose it",
   interview: "an Interview fixed it for the target it measures",
 } satisfies Record<ProviderSource, string>;
-const ADVISOR_SOURCES = {
-  off: "the board's advisor ceiling is off",
-  ceiling: "the ceiling's model, or the worker's own model when it is in the ceiling's family",
-  unknown_generation: "the worker's own model, since the board cannot tell whether the ceiling covers its generation",
-  main_above_ceiling: "no advisor, since the worker's model ranks above the ceiling",
-} satisfies Record<AdvisorSource, string>;
-
 const sourceValues = (values: Record<string, string>) =>
   Object.entries(values)
     .map(([value, sentence]) => `${value} when ${sentence}`)
     .join("; ");
 
-/** 入力の `setting.source` の欄の説明。advisor は入力がその欄を持つときだけ(ADR 0432 決定4)、学習器の定義は provider の値が名指すので運ぶ。 */
-const settingSource = (input: AllocationReviewInput) =>
+/** 入力の `setting.source` の欄の説明。学習器の定義は provider の値が名指すので運ぶ。 */
+const SETTING_SOURCE =
   `setting.source says who chose each part of the setting — setting.source.tier: ${sourceValues(TIER_SOURCES)}; ` +
-  `setting.source.provider: ${sourceValues(PROVIDER_SOURCES)}` +
-  (input.setting.source.advisor === undefined ? "" : `; setting.source.advisor: ${sourceValues(ADVISOR_SOURCES)}`) +
-  `. ${definitionsOf("learner", "interview", "advisor")}`;
+  `setting.source.provider: ${sourceValues(PROVIDER_SOURCES)}. ${definitionsOf("learner", "interview")}`;
 
 /** The question the board asks after quality is fixed (ADR 0111 決定4): the
  *  review has already said whether the deliverable is acceptable; this call
@@ -77,8 +67,8 @@ function buildPrompt(input: AllocationReviewInput): string {
     "repair_not_completed means the last repair task was cancelled.\n";
   const notes = [
     claude &&
-      "output_observations holds what the board counted from the worker's own output: model substitutions by the CLI (model_swaps), " +
-        "main-thread responses stopped by the provider's safeguards (refusals), and the advisor's consultations and failed calls (advisor). " +
+      "output_observations holds what the board counted from the worker's own output: model substitutions by the CLI (model_swaps) " +
+        "and main-thread responses stopped by the provider's safeguards (refusals). " +
         definitionsOf("modelSwap"),
     observations === null &&
       'A null output_observations means none of these were observed for this session — never "none happened". Do not read it as evidence either way.',
@@ -90,31 +80,25 @@ function buildPrompt(input: AllocationReviewInput): string {
         "The list excludes subagent refusals.",
     observations?.refusals.includes(null) &&
       "A null element of output_observations.refusals records a refusal whose classification was not received.",
-    observations && observations.advisor === null &&
-      "A null output_observations.advisor means neither a consultation nor a failed call was observed in the main thread. " +
-        "Consultations made only by subagents still leave it null.",
-    observations?.advisor?.usage === null &&
-      "A null output_observations.advisor.usage means the advisor's share of the consumption could not be measured — never zero cost. " +
-        "Do not read it as evidence either way.",
     input.actions === null &&
       'A null actions means the action counts were not observed — never zero, never "did nothing". Do not read it as evidence either way.',
     // ADR 0297 決定1・2: 上位の token 欄は親 thread の通常の推論だけで compaction を含まない。Claude の models / cost は subagent・
-    // advisor・compaction を含み、Codex は subagent と compaction の消費を観測しない
+    // compaction を含み、Codex は subagent と compaction の消費を観測しない
     input.usage === null
       ? "A null usage means no consumption report was observed: the session filed none, or its output could not be read afterward. " +
         "It is never zero cost; do not read it as evidence either way."
       : "The token counts in usage cover the worker's main thread only, and leave out context compaction.",
     input.usage !== null &&
       (claude
-        ? `${input.usage.models === undefined ? "usage.estimated_cost_usd includes" : "usage.models and usage.estimated_cost_usd include"} subagents, the advisor and compaction.`
+        ? `${input.usage.models === undefined ? "usage.estimated_cost_usd includes" : "usage.models and usage.estimated_cost_usd include"} subagents and compaction.`
         : "Neither subagent nor compaction consumption is observed anywhere for this session, so the counts in usage can be lower " +
           "than what it actually used — do not read a small count as evidence the session was cheap."),
   ].filter((note) => typeof note === "string");
   return (
     "You are the allocation reviewer of a work-tracking board. A worker session ran a task under " +
-    "a fixed execution setting (provider / model / effort / advisor), and a separate read-only " +
+    "a fixed execution setting (provider / model / effort), and a separate read-only " +
     "review has already judged the deliverable — its verdict and findings are final and not yours " +
-    `to re-litigate.\n${verdictDefinitions}${BOARD_TERMS.tier.definition}; tier is the one this session ran at. ${settingSource(input)} ` +
+    `to re-litigate.\n${verdictDefinitions}${BOARD_TERMS.tier.definition}; tier is the one this session ran at. ${SETTING_SOURCE} ` +
     "Judge only whether the execution setting was appropriate for this task's " +
     `outcome, and what caused any shortfall. ${notes.join(" ")} ` +
     "Respond with ONLY a single JSON object (no markdown " +

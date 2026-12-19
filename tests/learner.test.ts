@@ -23,7 +23,7 @@ const sol = executionSetting("openai", "gpt-5.6-sol");
 /** 観測された episode の既定形。テストが言いたい1点だけを上書きする。 */
 function episode(overrides: Partial<LearnerEpisode> = {}): LearnerEpisode {
   return {
-    cell: { provider: "anthropic", model: "claude-opus-5-5", effort: "high", advisor: null },
+    cell: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" },
     interview: false,
     tier_id: 1,
     workspace: "tidepool",
@@ -36,7 +36,7 @@ function episode(overrides: Partial<LearnerEpisode> = {}): LearnerEpisode {
 }
 
 /** sol の行に当たる受理された episode(2番目の候補に観測を持たせる)。 */
-const solAccepted = episode({ cell: { provider: "openai", model: "gpt-5.6-sol", effort: "high", advisor: null } });
+const solAccepted = episode({ cell: { provider: "openai", model: "gpt-5.6-sol", effort: "high" } });
 
 /** 盤面全体の episode 列と種から、この workspace 向けの selector の分岐を1回引く。 */
 function branchFor(episodes: LearnerEpisode[], candidates: ExecutionSetting[], promoted: boolean, workspace = "tidepool", seeds: Seed[] = []) {
@@ -84,13 +84,13 @@ it("候補が3行で先頭に却下、2番目が未観測、3番目に却下の�
   const sonnet = executionSetting("anthropic", "claude-sonnet-4-5");
   const episodes = [
     episode({ outcome: "rejected" }),
-    episode({ cell: { provider: "anthropic", model: "claude-sonnet-4-5", effort: "high", advisor: null } }),
+    episode({ cell: { provider: "anthropic", model: "claude-sonnet-4-5", effort: "high" } }),
   ];
   expect(recommendFor(episodes, [opus, sol, sonnet])).toEqual({ recommended: sonnet, basis: "data" });
 });
 
 it("受理1件では表の並びを追い越さない —— 表の行は受理1件分の疑似観測で、少データでも表より悪くならない(ADR 0110 決定4)", () => {
-  const accepted = episode({ cell: { provider: "openai", model: "gpt-5.6-sol", effort: "high", advisor: null } });
+  const accepted = episode({ cell: { provider: "openai", model: "gpt-5.6-sol", effort: "high" } });
   expect(recommendFor([episode(), accepted], [opus, sol])).toEqual({ recommended: opus, basis: "data" });
   // 表の行に反する観測が積もれば追い越す: opus が 1勝1敗(2/3)、sol は 3勝0敗(4/4)
   const mixed = [
@@ -122,7 +122,7 @@ it("先頭の観測が移る先以上なら事後平均の比較 —— 101 / 1 
 it("同じ episode 列を与えると同じ推薦を返し、並び順にも依らない(AC2: 乱数を持たない)", () => {
   const episodes = [
     episode({ outcome: "rejected" }),
-    episode({ cell: { provider: "openai", model: "gpt-5.6-sol", effort: "high", advisor: null }, outcome: "accepted" }),
+    episode({ cell: { provider: "openai", model: "gpt-5.6-sol", effort: "high" }, outcome: "accepted" }),
     episode({ outcome: "accepted", workspace: "other" }),
     episode({ outcome: "excluded" }),
   ];
@@ -132,8 +132,8 @@ it("同じ episode 列を与えると同じ推薦を返し、並び順にも依�
 });
 
 it("盤面全体の事後分布が workspace の事前分布 —— 自分の workspace の観測が他所の観測より重く、観測の無い workspace は盤面の事後分布に従う", () => {
-  const opusCell = { provider: "anthropic", model: "claude-opus-5-5", effort: "high", advisor: null } as const;
-  const solCell = { provider: "openai", model: "gpt-5.6-sol", effort: "high", advisor: null } as const;
+  const opusCell = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" } as const;
+  const solCell = { provider: "openai", model: "gpt-5.6-sol", effort: "high" } as const;
   const episodes = [
     ...Array.from({ length: 3 }, () => episode({ cell: opusCell, workspace: "other", outcome: "rejected" })),
     ...Array.from({ length: 3 }, () => episode({ cell: opusCell, workspace: "tidepool", outcome: "accepted" })),
@@ -190,7 +190,7 @@ it("種は盤面全体の層に効くので、どの workspace の pickup にも
 
 /** 費用を報告する claude-code harness の2行(codex は報告しない)—— 両方に費用の観測が付く、本番で同点の起きうる組(#1250)。kimi が安い。 */
 const kimi = executionSetting("moonshot", "kimi-k3");
-const cheapKimi = episode({ cell: { provider: "moonshot", model: "kimi-k3", effort: "high", advisor: null }, cost_usd: 0.5 });
+const cheapKimi = episode({ cell: { provider: "moonshot", model: "kimi-k3", effort: "high" }, cost_usd: 0.5 });
 const pricyOpus = episode({ cost_usd: 2 });
 
 it("事後平均が同点なら、両方に費用の観測があっても推薦は先頭 —— 観測された session 費用は推薦の鍵にならない(ADR 0183)", () => {
@@ -259,18 +259,6 @@ it("agent_definition / workspace_document の帰責は outcome を負にしな�
   const facts = { accepted: true, causes: ["agent_definition", "workspace_document"] as const, allocations: [] as const, swapped: false };
   expect(episodeOutcome(facts)).toBe("accepted");
   expect(episodeOutcome({ ...facts, accepted: false })).toBe("excluded");
-});
-
-it("advisor pin ありの episode は advisor 無しのセルに合流しない —— 相談回数ではなく pin がセルを割る(AC4)", () => {
-  const opusWithAdvisor = executionSetting("anthropic", "claude-opus-5-5", { advisor: "claude-fable-5-1" });
-  // pin あり・相談0回で受理されなかった session。pin が同じセルだけが下がる
-  const pinnedRejected = episode({
-    cell: { provider: "anthropic", model: "claude-opus-5-5", effort: "high", advisor: "claude-fable-5-1" },
-    outcome: "rejected",
-  });
-  // 合流すれば opus 行に却下が付いて観測のある sol へ移る
-  expect(recommendFor([pinnedRejected, solAccepted], [opus, sol])).toEqual({ recommended: opus, basis: "data" });
-  expect(recommendFor([pinnedRejected, solAccepted], [opusWithAdvisor, sol])).toEqual({ recommended: sol, basis: "data" });
 });
 
 /* ------------------------------------------------------------------ *
@@ -382,7 +370,7 @@ it("work task の pickup ごとに shadow 行が1件記録され、selector の�
   await b.clock.advance(HOUR);
 
   expect(b.worker.startedSettings).toEqual([opus]);
-  const cell = { provider: "anthropic", model: "claude-opus-5-5", effort: "high", advisor: null };
+  const cell = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
   expect(shadowRows(b)).toEqual([
     { task_id: work.id, recommended: cell, actual: cell, source: opus.source, basis: "prior", candidates: 2 },
   ]);
@@ -417,7 +405,7 @@ async function settledSession(b: ScheduledBoard, run: ExecutionSetting, causes: 
   const earlier = queueWork(b, "earlier");
   await b.clock.advance(HOUR);
   // ScriptedWorker は spawn しないので、その session の記録(spawn + 決定 + 帰責)を setup として置く
-  recordSpawn(b, earlier.id, { advisor: null, provider: run.provider, model: run.model, effort: run.effort, tier_id: run.tier_id });
+  recordSpawn(b, earlier.id, { provider: run.provider, model: run.model, effort: run.effort, tier_id: run.tier_id });
   if (causes.length > 0) {
     const entryId = logDecision(b.db, getTask(b.db, earlier.id)!, "took the shortcut", WORKER, b.clock.now(), "worker");
     for (const [i, cause] of causes.entries()) attribute(b, earlier.id, entryId, cause, `objection ${i}`);
@@ -450,8 +438,8 @@ it("観測が効くと shadow 行は selector と乖離しうるが、選択は�
   expect(b.worker.startedSettings.at(-1)).toEqual(opus);
   expect(shadowRows(b).at(-1)).toEqual({
     task_id: later.id,
-    recommended: { provider: "openai", model: "gpt-5.6-sol", effort: "high", advisor: null },
-    actual: { provider: "anthropic", model: "claude-opus-5-5", effort: "high", advisor: null },
+    recommended: { provider: "openai", model: "gpt-5.6-sol", effort: "high" },
+    actual: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" },
     source: opus.source,
     basis: "data",
     candidates: 2,
@@ -480,7 +468,7 @@ it("同じ entry の前の異議群が capability、後の異議群が preferenc
 
   expect(shadowRows(b).at(-1)).toMatchObject({
     task_id: later.id,
-    recommended: { provider: "openai", model: "gpt-5.6-sol", effort: "high", advisor: null },
+    recommended: { provider: "openai", model: "gpt-5.6-sol", effort: "high" },
     basis: "data",
   });
 });
@@ -506,44 +494,25 @@ it("行を段 T から T' へ settings で移すと T' の pickup の shadow 行
   moveTo("economy");
   expect(await pickupIn("economy")).toMatchObject({ basis: "prior", candidates: 2 });
   moveTo("standard");
-  expect(await pickupIn("standard")).toMatchObject({ actual: { ...key, advisor: null }, basis: "data" });
+  expect(await pickupIn("standard")).toMatchObject({ actual: { ...key }, basis: "data" });
 });
 
-it("advisor pin ありで相談0回の session は、盤面の記録から読んでも advisor 無しのセルに合流しない(AC4)", async () => {
-  const opusWithAdvisor = executionSetting("anthropic", "claude-opus-5-5", { advisor: "claude-fable-5-1" });
-  const b = scheduledBoard({ candidates: () => [opusWithAdvisor, opus] });
-  await settledSession(b, opus);
+// ADR 0514 決定4: 過去の pin の有無は区別しない —— 記録の欄は読まずに残る
+it("advisor を fable に pin した過去の worker_spawned の session は (provider, model, effort) のセルに数えられる", async () => {
+  const b = scheduledBoard({ candidates: () => [opus, sol] });
+  await settledSession(b, sol);
   const earlier = queueWork(b, "earlier");
   await b.clock.advance(HOUR);
-  // ScriptedWorker は spawn しないので、その session の記録(pin あり spawn + 帰責 + 相談0回の exit)を setup として置く
-  const spawnedId = recordSpawn(b, earlier.id, { advisor: "claude-fable-5-1", provider: "anthropic", model: "claude-opus-5-5", effort: "high" });
+  const pinned = { provider: opus.provider, model: opus.model, effort: opus.effort, advisor: "fable", source: { ...opus.source, advisor: "ceiling" } };
+  recordSpawn(b, earlier.id, pinned as Partial<typeof WORKER_SPAWNED>);
   attribute(b, earlier.id, logDecision(b.db, getTask(b.db, earlier.id)!, "took the shortcut", WORKER, b.clock.now(), "worker"), "capability");
-  const tokens = { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0, estimated_cost_usd: 0.5 };
-  appendEvent(b.db, {
-    taskId: earlier.id,
-    actorId: WORKER,
-    origin: "board",
-    at: b.clock.now(),
-    payload: {
-      kind: "worker_exited",
-      ...QUIET_EXIT,
-      worker_spawned_event_id: spawnedId,
-      output_closed: true, advisor: null, model_swaps: [], refusals: [],
-      usage: { ...tokens, models: { "claude-opus-5-5": tokens } },
-    },
-  });
   finish(b, earlier.id);
 
   const later = queueWork(b, "later");
   await b.clock.advance(HOUR);
 
-  expect(b.worker.startedSettings.at(-1)).toEqual(opusWithAdvisor);
-  expect(shadowRows(b).at(-1)).toMatchObject({
-    task_id: later.id,
-    recommended: { provider: "anthropic", model: "claude-opus-5-5", effort: "high", advisor: null },
-    actual: { provider: "anthropic", model: "claude-opus-5-5", effort: "high", advisor: "claude-fable-5-1" },
-    basis: "data",
-  });
+  // opus のセルに却下が1件付いたので、受理のある sol を推す
+  expect(shadowRows(b).at(-1)).toMatchObject({ task_id: later.id, recommended: cellOf(sol), actual: cellOf(opus), basis: "data" });
 });
 
 it("行との照合は完全一致 —— 行 claude-opus-5 は claude-opus-5-5 のセルの却下を数えず、未観測の先頭のまま(ADR 0182 決定3)", () => {
@@ -553,7 +522,7 @@ it("行との照合は完全一致 —— 行 claude-opus-5 は claude-opus-5-5 
 
 it("effort「無い」の episode は1つのセルに集まり、表の行との照合は完全一致 —— 「無い」の行の候補には当たり、同じ model の high の行には当たらない(ADR 0218 決定5)", () => {
   const model = "claude-haiku-4-5-20251001";
-  const noEffort = { provider: "anthropic", model, effort: null, advisor: null } as const;
+  const noEffort = { provider: "anthropic", model, effort: null } as const;
   const episodes = [episode({ cell: noEffort, outcome: "rejected" }), episode({ cell: noEffort, outcome: "rejected" }), solAccepted];
   expect(observedInTier(episodes, [], 1, "tidepool").board).toContainEqual({ cell: noEffort, accepted: 0, rejected: 2 });
   expect(recommendFor(episodes, [executionSetting("anthropic", model, { effort: null }), sol])).toEqual({ recommended: sol, basis: "data" });
@@ -576,7 +545,7 @@ it("同じセルの episode が段 T と T' に分かれていれば、T の候�
 /** 学習器を昇格させる —— approve の適用と同じ書き口。 */
 const promote = (b: Board) => applyExecutionSettingsChange(b.db, { setting: "learner_promoted", value: true }, "webui", b.clock.now());
 const byLearner = (s: ExecutionSetting): ExecutionSetting => ({ ...s, source: { ...s.source, provider: "learner" } });
-const cellOf = (s: ExecutionSetting) => ({ provider: s.provider, model: s.model, effort: s.effort, advisor: null });
+const cellOf = (s: ExecutionSetting) => ({ provider: s.provider, model: s.model, effort: s.effort });
 /** task が pickup されたときの実行設定。 */
 const settingsOf = (b: ScheduledBoard, taskId: string) => b.worker.startedSettings[b.worker.started.findIndex((task) => task.id === taskId)];
 
@@ -707,7 +676,7 @@ it("行の拒否で落ちた session は、そのタスクが別の行で受理�
   const b = bareBoard();
   const { task, spawnedId: refusedId } = spawnedWork(b, "a");
   const at = b.clock.now();
-  appendEvent(b.db, { taskId: task.id, actorId: WORKER, origin: "board", at, payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, exit_code: 1, worker_spawned_event_id: refusedId, output_closed: true, usage: null } });
+  appendEvent(b.db, { taskId: task.id, actorId: WORKER, origin: "board", at, payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, exit_code: 1, worker_spawned_event_id: refusedId, output_closed: true, usage: null } });
   appendEvent(b.db, { taskId: task.id, actorId: "tidepool", origin: "board", at, payload: { kind: "row_refused", provider: "anthropic", model: WORKER_SPAWNED.model, worker_spawned_event_id: refusedId, cause: "api_404" } });
   const rerunId = recordSpawn(b, task.id);
   accept(b, task.id);
@@ -721,7 +690,7 @@ it("資源の署名で todo へ戻った0ターンの session は、そのタス
   const b = bareBoard();
   const { task, spawnedId: stoppedId } = spawnedWork(b, "a");
   const at = b.clock.now();
-  appendEvent(b.db, { taskId: task.id, actorId: WORKER, origin: "board", at, payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, exit_code: 1, worker_spawned_event_id: stoppedId, output_closed: true, usage: null } });
+  appendEvent(b.db, { taskId: task.id, actorId: WORKER, origin: "board", at, payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, exit_code: 1, worker_spawned_event_id: stoppedId, output_closed: true, usage: null } });
   appendEvent(b.db, { taskId: task.id, actorId: "tidepool", origin: "board", at, payload: { kind: "session_stopped_by_resource", quarantine: "providerAuth", value: "anthropic", reason: "401", worker_spawned_event_id: stoppedId } });
   const rerunId = recordSpawn(b, task.id);
   accept(b, task.id);
@@ -762,7 +731,7 @@ it("人間が止めた session は停止の帰責が capability なら rejected�
     const at = b.clock.now();
     const append = (payload: TaskScopedPayload, actorId = WORKER) => appendEvent(b.db, { taskId: task.id, actorId, origin: "board", at, payload });
     const stop = append({ kind: "session_stopped_by_human", reason: "deleting files outside the workspace" }, "human");
-    append({ kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, exit_code: 1, worker_spawned_event_id: spawnedId, output_closed: true, usage: null });
+    append({ kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, exit_code: 1, worker_spawned_event_id: spawnedId, output_closed: true, usage: null });
     // 判定は session が閉じた後に書かれる —— 窓に入るのは停止 event
     append({ kind: "stop_attributed", stop_event_id: stop, cause, evidence: "the worker removed ../other", wrong_memory_entries: null, round: "initial" }, "board");
     accept(b, task.id);
@@ -802,7 +771,7 @@ it("消費の報告が無く main が替わった session は capability の帰�
   appendEvent(b.db, {
     taskId: task.id, actorId: WORKER, origin: "board", at: b.clock.now(),
     payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawnedId, output_closed: true, usage: null,
-      model_swaps: [{ from: "claude-fable-5-1", to: "claude-opus-4-8", scope: "session", category: "cyber" }], refusals: [], advisor: null },
+      model_swaps: [{ from: "claude-fable-5-1", to: "claude-opus-4-8", scope: "session", category: "cyber" }], refusals: [] },
   });
 
   expect(loadEpisodes(b.db, declared).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome).toBe("excluded");
@@ -822,7 +791,7 @@ it.each([
     actorId: WORKER,
     origin: "board",
     at: b.clock.now(),
-    payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawnedId, output_closed: true, advisor: null, model_swaps: [swap], refusals: ["cyber"], usage: { ...tokens } },
+    payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawnedId, output_closed: true, model_swaps: [swap], refusals: ["cyber"], usage: { ...tokens } },
   });
   accept(b, task.id);
 
@@ -839,7 +808,7 @@ it.each([
   const spawnedId = recordSpawn(b, task.id, { harness });
   appendEvent(b.db, {
     taskId: task.id, actorId: WORKER, origin: "board", at: b.clock.now(),
-    payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawnedId, output_closed: false, advisor: null, model_swaps: [], refusals: [], usage: null, exit_observed: false, stream_read: false },
+    payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawnedId, output_closed: false, model_swaps: [], refusals: [], usage: null, exit_observed: false, stream_read: false },
   });
   accept(b, task.id);
 
@@ -853,7 +822,7 @@ it.each([
   const b = bareBoard();
   const { task, spawnedId } = spawnedWork(b, "closed by recovery");
   const at = new Date(b.clock.now().getTime() + HOUR);
-  appendEvent(b.db, { taskId: task.id, actorId: WORKER, origin: "board", at, payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawnedId, output_closed: false, usage: null, ...(exit_observed === undefined ? {} : { exit_observed }) } });
+  appendEvent(b.db, { taskId: task.id, actorId: WORKER, origin: "board", at, payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawnedId, output_closed: false, usage: null, ...(exit_observed === undefined ? {} : { exit_observed }) } });
 
   expect(loadEpisodes(b.db, declared).find((e) => e.worker_spawned_event_id === spawnedId)?.duration_ms).toBe(duration);
 });

@@ -94,21 +94,12 @@ Commit ${reverted.commit}`,
   }
 
   // src/claude-model-alias.ts
-  var FAMILIES = [
-    { name: "haiku", prefix: "claude-haiku-", minGeneration: 0, canAdvise: false },
-    { name: "sonnet", prefix: "claude-sonnet-", minGeneration: 406, canAdvise: true, accepts: { haiku: 505 } },
-    { name: "opus", prefix: "claude-opus-", minGeneration: 406, canAdvise: true, accepts: { haiku: 505, sonnet: 505 } },
-    { name: "fable", prefix: "claude-fable-", minGeneration: 0, canAdvise: true, accepts: { haiku: 505, sonnet: 505, opus: 505 } }
-  ];
+  var FAMILY_PREFIXES = ["claude-haiku-", "claude-sonnet-", "claude-opus-", "claude-fable-"];
   var GENERATION = /^(\d+)(?:-(\d{1,2})(?!\d))?/;
   function undatedClaudeId(model) {
-    const read = readFamily(model);
-    return read && `${read.family.prefix}${read.major}-${read.minor}`;
-  }
-  function readFamily(model) {
-    const family = FAMILIES.find((f) => model.startsWith(f.prefix));
-    const digits = family && GENERATION.exec(model.slice(family.prefix.length));
-    return digits ? { family, major: Number(digits[1]), minor: Number(digits[2] ?? 0) } : void 0;
+    const prefix = FAMILY_PREFIXES.find((p) => model.startsWith(p));
+    const digits = prefix && GENERATION.exec(model.slice(prefix.length));
+    return digits ? `${prefix}${Number(digits[1])}-${Number(digits[2] ?? 0)}` : void 0;
   }
 
   // src/effort.ts
@@ -1866,7 +1857,6 @@ function agentDraftOf(agent) {
     systemPrompt: agent.systemPrompt,
     authority: agent.authority,
     provider: agent.provider,
-    advisor: agent.advisor,
     // GET /api/agents already returns skills (ADR 0025)
     skills: agent.skills,
     injectSkills: agent.injectSkills ?? [],
@@ -1880,7 +1870,6 @@ const NEW_AGENT_DRAFT = {
   systemPrompt: "",
   authority: "",
   provider: "",
-  advisor: false,
   skills: ["@workspace"],
   injectSkills: [],
   unlockSkills: [],
@@ -1892,7 +1881,6 @@ function agentBody(d) {
     description: TidepoolRules.normalizeText(d.description),
     provider: d.provider,
     icon: d.icon.trim() || void 0,
-    advisor: d.advisor || void 0,
     skills: d.skills,
     injectSkills: d.injectSkills.length ? d.injectSkills : void 0,
     unlockSkills: d.unlockSkills.length ? d.unlockSkills : void 0,
@@ -1901,13 +1889,13 @@ function agentBody(d) {
   };
 }
 function agentDraftDirty(d, base) {
-  return d.icon !== base.icon || TidepoolRules.normalizeText(d.description) !== base.description || d.systemPrompt !== base.systemPrompt || d.authority !== base.authority || d.provider !== base.provider || d.advisor !== base.advisor || d.instructionMaintainer !== base.instructionMaintainer || !sameStrings(d.injectSkills, base.injectSkills) || !sameStrings(d.unlockSkills, base.unlockSkills) || !sameStrings(d.skills, base.skills);
+  return d.icon !== base.icon || TidepoolRules.normalizeText(d.description) !== base.description || d.systemPrompt !== base.systemPrompt || d.authority !== base.authority || d.provider !== base.provider || d.instructionMaintainer !== base.instructionMaintainer || !sameStrings(d.injectSkills, base.injectSkills) || !sameStrings(d.unlockSkills, base.unlockSkills) || !sameStrings(d.skills, base.skills);
 }
 const PROVIDER_PLACEHOLDER = { value: "", label: "choose one \u2014 provider is required" };
 function tierOptions(tiers, blank = "board default") {
   return [{ value: "", label: blank }, ...tiers.map((tier) => ({ value: tier.name, label: `${tier.name} \u2014 ${tier.description}` }))];
 }
-function AgentFields({ draft, set, authorityOptions, providerOptions, executionSettingsFailed, advisorCeiling, hostSkills, hostSkillsDegraded }) {
+function AgentFields({ draft, set, authorityOptions, providerOptions, hostSkills, hostSkillsDegraded }) {
   const { Checkbox, Input, Select } = window.TidepoolDesignSystem_8a0ead;
   return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(AgentIconPicker, { value: draft.icon, onChange: (v) => set("icon", v) }), /* @__PURE__ */ React.createElement(
     Input,
@@ -1926,14 +1914,7 @@ function AgentFields({ draft, set, authorityOptions, providerOptions, executionS
       value: draft.systemPrompt,
       onChange: (e) => set("systemPrompt", e.target.value)
     }
-  ), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(Select, { label: "Authority", options: authorityOptions, value: draft.authority, onChange: (e) => set("authority", e.target.value) }), /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: [PROVIDER_PLACEHOLDER, ...providerOptions], value: draft.provider, onChange: (e) => set("provider", e.target.value) })), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 4 } }, /* @__PURE__ */ React.createElement(
-    Checkbox,
-    {
-      label: "advisor \u2014 this agent may consult a stronger model at decision points",
-      checked: draft.advisor,
-      onChange: () => set("advisor", !draft.advisor)
-    }
-  ), executionSettingsFailed ? /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-secondary)" } }, "board advisor ceiling unavailable") : advisorCeiling && /* @__PURE__ */ React.createElement("p", { "data-testid": "agent-advisor-ceiling", style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, advisorCeiling === "off" ? "board advisor ceiling: off \u2014 the advisor is not used on this board" : `board advisor ceiling: ${advisorCeiling} \u2014 the advisor is at most ${advisorCeiling}; a main model above it runs without one`)), /* @__PURE__ */ React.createElement(SkillListInput, { candidates: hostSkills, degraded: hostSkillsDegraded, values: draft.skills, onChange: (v) => set("skills", v) }), /* @__PURE__ */ React.createElement(
+  ), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(Select, { label: "Authority", options: authorityOptions, value: draft.authority, onChange: (e) => set("authority", e.target.value) }), /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: [PROVIDER_PLACEHOLDER, ...providerOptions], value: draft.provider, onChange: (e) => set("provider", e.target.value) })), /* @__PURE__ */ React.createElement(SkillListInput, { candidates: hostSkills, degraded: hostSkillsDegraded, values: draft.skills, onChange: (v) => set("skills", v) }), /* @__PURE__ */ React.createElement(
     FreeEntryAllowlistInput,
     {
       values: draft.injectSkills,
@@ -1960,7 +1941,7 @@ function AgentFields({ draft, set, authorityOptions, providerOptions, executionS
     }
   ));
 }
-function AgentRecord({ agent, authorityProfiles, providerOptions, executionSettingsFailed, advisorCeiling, hostSkills, hostSkillsDegraded, say, onChanged, edit }) {
+function AgentRecord({ agent, authorityProfiles, providerOptions, hostSkills, hostSkillsDegraded, say, onChanged, edit }) {
   const { Card, FieldRow } = window.TidepoolDesignSystem_8a0ead;
   const { AgentChip } = window.TidepoolDesignSystem_8a0ead;
   const id = `agent:${agent.name}`;
@@ -1993,7 +1974,7 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
       value: agent.systemPrompt,
       unsetLabel: "no specialty \u2014 worker protocol only"
     }
-  ), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(FieldRow, { label: "authority", kind: agent.authority ? "mono" : "unset", value: agent.authority, unsetLabel: "\u2014" }), /* @__PURE__ */ React.createElement(FieldRow, { label: "provider", kind: agent.provider ? "mono" : "unset", value: agent.provider, unsetLabel: "\u2014" })), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(FieldRow, { label: "default tier", kind: agent.tier ? "mono" : "unset", value: agent.tier ?? "", unsetLabel: "board default" }), /* @__PURE__ */ React.createElement(FieldRow, { label: "advisor", kind: agent.advisor ? "mono" : "unset", value: agent.advisor ? "yes" : "", unsetLabel: "no advisor" })), /* @__PURE__ */ React.createElement(
+  ), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(FieldRow, { label: "authority", kind: agent.authority ? "mono" : "unset", value: agent.authority, unsetLabel: "\u2014" }), /* @__PURE__ */ React.createElement(FieldRow, { label: "provider", kind: agent.provider ? "mono" : "unset", value: agent.provider, unsetLabel: "\u2014" })), /* @__PURE__ */ React.createElement(FieldRow, { label: "default tier", kind: agent.tier ? "mono" : "unset", value: agent.tier ?? "", unsetLabel: "board default" }), /* @__PURE__ */ React.createElement(
     FieldRow,
     {
       label: "skills",
@@ -2036,8 +2017,6 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
       set,
       authorityOptions: authorityProfiles,
       providerOptions,
-      executionSettingsFailed,
-      advisorCeiling,
       hostSkills,
       hostSkillsDegraded
     }
@@ -3248,7 +3227,6 @@ function ExecutionDefaultsCard({ settings, say, onSaved, edit }) {
     rank: settings.providerRank,
     priority: settings.priority,
     reviewPriority: settings.reviewPriority,
-    ceiling: settings.advisorCeiling,
     defaultTier: settings.defaultTier,
     judgementTier: settings.judgementTier
   };
@@ -3259,7 +3237,6 @@ function ExecutionDefaultsCard({ settings, say, onSaved, edit }) {
     rankChanged && { setting: "provider_rank", value: draft.rank },
     draft.priority !== current.priority && { setting: "priority", value: draft.priority },
     draft.reviewPriority !== current.reviewPriority && { setting: "review_priority", value: draft.reviewPriority },
-    draft.ceiling !== current.ceiling && { setting: "advisor_ceiling", value: draft.ceiling },
     draft.defaultTier !== current.defaultTier && { setting: "default_tier", value: draft.defaultTier },
     draft.judgementTier !== current.judgementTier && { setting: "judgement_tier", value: draft.judgementTier }
   ].filter(Boolean);
@@ -3291,7 +3268,7 @@ function ExecutionDefaultsCard({ settings, say, onSaved, edit }) {
     }
     setBusy(false);
   };
-  return /* @__PURE__ */ React.createElement("div", { "data-testid": "execution-defaults" }, /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(RecordCardHead, { editing: open, onEdit: () => edit.open(id, () => setDraft(current)) }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "execution defaults")), !open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(FieldRow, { label: "provider rank", kind: "mono", value: settings.providerRank.join(" \u203A ") }), /* @__PURE__ */ React.createElement(FieldRow, { label: "default priority", kind: "mono", value: settings.priority }), /* @__PURE__ */ React.createElement(FieldRow, { label: "review priority", kind: "mono", value: settings.reviewPriority }), /* @__PURE__ */ React.createElement(FieldRow, { label: "advisor ceiling", kind: "mono", value: settings.advisorCeiling }), /* @__PURE__ */ React.createElement(FieldRow, { label: "default tier", kind: "mono", value: settings.defaultTier }), /* @__PURE__ */ React.createElement(FieldRow, { label: "judgement tier", kind: "mono", value: settings.judgementTier }), /* @__PURE__ */ React.createElement(FieldRow, { label: "learner", kind: "mono", value: settings.learnerPromoted ? "promoted \u2014 chooses work tasks" : "shadow \u2014 the table chooses" }), settings.learnerPromoted && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", disabled: busy, onClick: demote }, "Demote learner")), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 } }, draft.rank.map((provider, i) => /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": "execution-defaults" }, /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(RecordCardHead, { editing: open, onEdit: () => edit.open(id, () => setDraft(current)) }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "execution defaults")), !open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(FieldRow, { label: "provider rank", kind: "mono", value: settings.providerRank.join(" \u203A ") }), /* @__PURE__ */ React.createElement(FieldRow, { label: "default priority", kind: "mono", value: settings.priority }), /* @__PURE__ */ React.createElement(FieldRow, { label: "review priority", kind: "mono", value: settings.reviewPriority }), /* @__PURE__ */ React.createElement(FieldRow, { label: "default tier", kind: "mono", value: settings.defaultTier }), /* @__PURE__ */ React.createElement(FieldRow, { label: "judgement tier", kind: "mono", value: settings.judgementTier }), /* @__PURE__ */ React.createElement(FieldRow, { label: "learner", kind: "mono", value: settings.learnerPromoted ? "promoted \u2014 chooses work tasks" : "shadow \u2014 the table chooses" }), settings.learnerPromoted && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", disabled: busy, onClick: demote }, "Demote learner")), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 } }, draft.rank.map((provider, i) => /* @__PURE__ */ React.createElement(
     Select,
     {
       key: i,
@@ -3319,14 +3296,6 @@ function ExecutionDefaultsCard({ settings, say, onSaved, edit }) {
   ), /* @__PURE__ */ React.createElement(
     Select,
     {
-      label: "Advisor ceiling",
-      options: [...settings.advisorCeilings],
-      value: draft.ceiling,
-      onChange: (e) => setDraft({ ...draft, ceiling: e.target.value })
-    }
-  ), /* @__PURE__ */ React.createElement(
-    Select,
-    {
       label: "Board default tier",
       options: tierNames,
       value: draft.defaultTier,
@@ -3340,7 +3309,7 @@ function ExecutionDefaultsCard({ settings, say, onSaved, edit }) {
       value: draft.judgementTier,
       onChange: (e) => setDraft({ ...draft, judgementTier: e.target.value })
     }
-  ), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "rank orders the providers a task may run on (first = preferred; every provider exactly once). priority is the default for work tasks that request none, and review priority orders every review task: quality = rank then price, cost = price then rank. advisor ceiling is the highest model an agent's advisor may be: a main model below it gets the ceiling's model, one of the same model family gets itself, one above it runs without an advisor; off runs every agent without one. default tier is the tier of tasks that request none and whose agent has no default tier, and of the board's drafts. judgement tier is the tier the board's own judgement runs on: its retrospective Board calls (allocation review, attribution, Behavior candidate drafting) and its periodic meta-reviews."), /* @__PURE__ */ React.createElement(
+  ), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "rank orders the providers a task may run on (first = preferred; every provider exactly once). priority is the default for work tasks that request none, and review priority orders every review task: quality = rank then price, cost = price then rank. default tier is the tier of tasks that request none and whose agent has no default tier, and of the board's drafts. judgement tier is the tier the board's own judgement runs on: its retrospective Board calls (allocation review, attribution, Behavior candidate drafting) and its periodic meta-reviews."), /* @__PURE__ */ React.createElement(
     EditActions,
     {
       dirty,
@@ -3695,7 +3664,7 @@ function NewWorkspaceForm({ baseDir, say, onCreated, edit }) {
     }
   ), dialog);
 }
-function NewAgentForm({ authorityProfiles, providerOptions, executionSettingsFailed, advisorCeiling, hostSkills, hostSkillsDegraded, say, onCreated, edit }) {
+function NewAgentForm({ authorityProfiles, providerOptions, hostSkills, hostSkillsDegraded, say, onCreated, edit }) {
   const { Card, Input } = window.TidepoolDesignSystem_8a0ead;
   const [name, setName] = React.useState("");
   const [draft, setDraft] = React.useState(() => ({ ...NEW_AGENT_DRAFT }));
@@ -3732,8 +3701,6 @@ function NewAgentForm({ authorityProfiles, providerOptions, executionSettingsFai
       set,
       authorityOptions: authorityCreateOptions,
       providerOptions,
-      executionSettingsFailed,
-      advisorCeiling,
       hostSkills,
       hostSkillsDegraded
     }
@@ -4084,8 +4051,6 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
           agent: rec,
           authorityProfiles,
           providerOptions,
-          executionSettingsFailed,
-          advisorCeiling: executionSettings?.advisorCeiling,
           hostSkills,
           hostSkillsDegraded,
           say,
@@ -4098,8 +4063,6 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
         {
           authorityProfiles,
           providerOptions,
-          executionSettingsFailed,
-          advisorCeiling: executionSettings?.advisorCeiling,
           hostSkills,
           hostSkillsDegraded,
           say,

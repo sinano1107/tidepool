@@ -18,7 +18,6 @@ const tako = {
   skills: ["*"],
   description: "General agent",
   icon: "🐙",
-  advisor: false,
   unknownFields: [],
   systemPrompt: "You are Tako.",
 };
@@ -102,7 +101,6 @@ it("PATCH /api/agents/:name は URL の名前と body を updateAgent へ渡し�
     provider: "anthropic",
     skills: ["*"],
     description: "Updated description",
-    advisor: true,
     systemPrompt: "You are Tako, updated.",
   });
 
@@ -115,7 +113,6 @@ it("PATCH /api/agents/:name は URL の名前と body を updateAgent へ渡し�
       provider: "anthropic",
       skills: ["*"],
       description: "Updated description",
-      advisor: true,
       systemPrompt: "You are Tako, updated.",
     },
   ]);
@@ -233,7 +230,7 @@ it("body に provider が無い PATCH は 400(必須 — ADR 0097 決定1)", asy
   expect(calls).toEqual([]);
 });
 
-it("不正 provider(InvalidAgentDefinitionError)は 400(ADR 0097 — 列挙外・advisor 組み合わせ)", async () => {
+it("不正 provider(InvalidAgentDefinitionError)は 400(ADR 0097 — 列挙外)", async () => {
   t = await bootTidepool({
     agentAdmin: {
       update: async () => {

@@ -120,7 +120,7 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
     agentAdmin: { list: () => [{ name: "codex-agent", provider: "openai", instructionMaintainer } as AgentView] },
     openaiUsage: healthyOpenai,
     containerRuntime: new FakeContainerRuntime(proc.spawn),
-    taskExecutionCandidates: (value) => executionSettingsFor(t.db, { provider: [{ name: "openai", advisor: false }] }, value),
+    taskExecutionCandidates: (value) => executionSettingsFor(t.db, { provider: ["openai"] }, value),
     workerAdapter: (deps) => withHealthyUsage(new CodexWorker({
       ...deps,
       registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
@@ -941,8 +941,6 @@ describe("CodexWorker (ADR 0098)", () => {
       model: "gpt-6.1-terra",
       effort: "medium",
       source: { tier: "board", provider: "only" },
-      // openai の正準経路は advisor を提供しない(ADR 0098)
-      advisor: null,
       harness: "codex",
       cli_version: CLI_VERSION,
       // skills の3列と paths は下の ADR 0337 決定2 のテストが固定する
@@ -2323,7 +2321,7 @@ describe("CodexWorker (ADR 0098)", () => {
     const f = await fixture();
     for (const value of [task(f.db, "codex-tier-work"), metaReviewTask(f.db)]) {
       recordCheckoutAtWorkspace(f.db, value, { dir: f.registry, mode: "purely-local" }, "work", tmpdir());
-      await f.worker.start(value, sessionId(f.db, value.id), { provider: "openai", model: "gpt-6-astra", effort: "high", advisor: undefined, tier_id: 3, source: { tier: "task", provider: "rank" } });
+      await f.worker.start(value, sessionId(f.db, value.id), { provider: "openai", model: "gpt-6-astra", effort: "high", tier_id: 3, source: { tier: "task", provider: "rank" } });
       expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")?.payload).toMatchObject({ tier_id: 3 });
     }
   });
@@ -2336,7 +2334,6 @@ describe("CodexWorker (ADR 0098)", () => {
       provider: "openai",
       model: "gpt-6-astra",
       effort: "high",
-      advisor: undefined,
       tier_id: 1, source: { tier: "task", provider: "rank" },
     });
     expect(f.process.calls[0]!.args).toEqual(
@@ -2448,7 +2445,6 @@ describe("CodexWorker (ADR 0098)", () => {
       signal: null,
       output_closed: true,
       turn_ran: true,
-      advisor: null,
       usage: {
         input_tokens: 93,
         output_tokens: 30,

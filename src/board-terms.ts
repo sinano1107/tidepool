@@ -84,7 +84,6 @@ export const BOARD_TERMS = {
     glossary: "Model swap",
     definition: "A model swap is the CLI replacing the model the board pinned with another one mid-session, typically after the provider refused content",
   },
-  advisor: { glossary: "Advisor", definition: "The advisor is a stronger model a worker session may consult mid-task; it only advises and never acts" },
   metaReview: {
     glossary: "Meta-review",
     definition:

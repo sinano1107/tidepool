@@ -184,7 +184,7 @@ async function bootWithAdapter(
     ...board,
     watchdog: WATCHDOG,
     taskExecutionCandidates: (task) =>
-      executionSettingsFor(t.db, { provider: [{ name: provider, advisor: false }] }, task),
+      executionSettingsFor(t.db, { provider: [provider] }, task),
     openaiUsage: healthyOpenai,
     containerRuntime: new FakeContainerRuntime(proc.spawn),
     workerAdapter: (deps) => withHealthyUsage(opensCheckoutAtWorkspace(build(deps), deps.db, at), deps.clock),

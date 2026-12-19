@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
-import { type AdvisorCeiling, isClaudeModelAlias } from "../src/claude-model-alias.js";
+import { isClaudeModelAlias } from "../src/claude-model-alias.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { whyInvalidEffort } from "../src/effort.js";
@@ -48,14 +48,13 @@ const tiers = SEED_TIERS.map((tier) => tier.name);
 /** selector の入力の既定形。テストが言いたい1点だけを上書きする。 */
 function input(overrides: Partial<SelectorInput> = {}): SelectorInput {
   return {
-    entries: [{ provider: "anthropic", advisor: false }],
+    providers: ["anthropic"],
     providerRank: PROVIDER_VALUES,
     taskTier: undefined,
     priority: undefined,
     agentTier: undefined,
     boardTier: "economy",
     tiers: SEED_TIERS.map((tier, i) => ({ id: i + 1, name: tier.name })),
-    advisorCeiling: "off",
     ...overrides,
   };
 }
@@ -137,12 +136,11 @@ it("Claude CLI 2.1.337 の規則で effort を捨てる id の行は effort「�
 
 it("tier を書かない agent は盤面既定のティアで解決され、出所は board", () => {
   expect(
-    select(input({ entries: [{ provider: "anthropic", advisor: false }], taskTier: undefined, agentTier: undefined }), table),
+    select(input({ providers: ["anthropic"], taskTier: undefined, agentTier: undefined }), table),
   ).toEqual({
     provider: "anthropic",
     model: "claude-sonnet-5-5",
     effort: "medium",
-    advisor: undefined,
     tier_id: 1,
     source: { tier: "board", provider: "only" },
   });
@@ -150,12 +148,11 @@ it("tier を書かない agent は盤面既定のティアで解決され、出�
 
 it("agent の tier は盤面既定より優先され、出所は agent", () => {
   expect(
-    select(input({ entries: [{ provider: "anthropic", advisor: false }], taskTier: undefined, agentTier: "economy" }), table),
+    select(input({ providers: ["anthropic"], taskTier: undefined, agentTier: "economy" }), table),
   ).toEqual({
     provider: "anthropic",
     model: "claude-sonnet-5-5",
     effort: "medium",
-    advisor: undefined,
     tier_id: 1,
     source: { tier: "agent", provider: "only" },
   });
@@ -163,18 +160,18 @@ it("agent の tier は盤面既定より優先され、出所は agent", () => {
 
 it("provider が違えば同じティアでもその provider の表記で解決される", () => {
   expect(
-    select(input({ entries: [{ provider: "openai", advisor: false }], taskTier: undefined, agentTier: "frontier" }), table)
+    select(input({ providers: ["openai"], taskTier: undefined, agentTier: "frontier" }), table)
       .model,
   ).toBe("gpt-6.2-astra");
   expect(
-    select(input({ entries: [{ provider: "moonshot", advisor: false }], taskTier: undefined, agentTier: "economy" }), table)
+    select(input({ providers: ["moonshot"], taskTier: undefined, agentTier: "economy" }), table)
       .model,
   ).toBe("kimi-k3[1m]");
 });
 
 it("要求ティアの行を持たない Provider の entry は候補から落ち、それしか無ければ null —— 表の穴は設定漏れではなく事実で、全 entry 除外と同じ枝(ADR 0114 決定3)", () => {
   expect(
-    selectExecutionSetting(input({ entries: [{ provider: "moonshot", advisor: false }], agentTier: "frontier" }), table),
+    selectExecutionSetting(input({ providers: ["moonshot"], agentTier: "frontier" }), table),
   ).toBeNull();
 });
 
@@ -182,164 +179,11 @@ it("entry が複数で片方の Provider に行が無ければ、もう片方で
   expect(
     select(
       input({
-        entries: [
-          { provider: "moonshot", advisor: false },
-          { provider: "openai", advisor: false },
-        ],
+        providers: ["moonshot", "openai"],
         taskTier: "frontier",
       }),
     ),
   ).toMatchObject({ provider: "openai", model: "gpt-6.2-astra" });
-});
-
-const cheapStandardRow = (model: string): ExecutionSettingTable[number] =>
-  ({ provider: "anthropic", tier: "standard", model, effort: "high", price_in: 1, price_out: 1 });
-
-/** advisor つきの entry が、その1行だけの表で選んだ advisor と出所。候補にならなければ null。 */
-function advisorOn(model: string, advisorCeiling: AdvisorCeiling) {
-  const setting = selectExecutionSetting(
-    input({ entries: [{ provider: "anthropic", advisor: true }], agentTier: "standard", advisorCeiling }),
-    [cheapStandardRow(model)],
-  );
-  return setting && { advisor: setting.advisor, source: setting.source.advisor };
-}
-
-it("advisor の上限4値 × 行の advisor と出所は #1538 の表どおり —— 上限より下の系列は上限の alias、同じ系列は main と同一、上限より上は付けない、off はすべての行で無し(ADR 0208 決定2 / ADR 0489 決定2)", () => {
-  const rows = ["claude-haiku-4-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"];
-  const ceilings = ["off", "sonnet", "opus", "fable"] as const;
-  const none = (source: string) => ({ advisor: undefined, source });
-  expect(Object.fromEntries(ceilings.map((ceiling) => [ceiling, rows.map((model) => advisorOn(model, ceiling))]))).toEqual({
-    off: [none("off"), none("off"), none("off"), none("off")],
-    sonnet: [
-      { advisor: "sonnet", source: "ceiling" },
-      { advisor: "claude-sonnet-5-5", source: "ceiling" },
-      none("main_above_ceiling"),
-      none("main_above_ceiling"),
-    ],
-    opus: [
-      { advisor: "opus", source: "ceiling" },
-      { advisor: "opus", source: "ceiling" },
-      { advisor: "claude-opus-5-5", source: "ceiling" },
-      none("main_above_ceiling"),
-    ],
-    fable: [
-      { advisor: "fable", source: "ceiling" },
-      { advisor: "fable", source: "ceiling" },
-      { advisor: "fable", source: "ceiling" },
-      { advisor: "claude-fable-5-2", source: "ceiling" },
-    ],
-  });
-});
-
-it("advisor の無い entry の実行設定は advisor の出所を持たない —— off で advisor 無しになった候補と記録で区別できる", () => {
-  expect(select(input({ entries: [{ provider: "anthropic", advisor: false }], advisorCeiling: "fable" })).source).toEqual({ tier: "board", provider: "only" });
-  expect(select(input({ entries: [{ provider: "anthropic", advisor: true }], advisorCeiling: "off" })).source).toEqual({ tier: "board", provider: "only", advisor: "off" });
-});
-
-it("上限が off なら advisor を有効にした entry は advisor の無い entry として選ばれ、Haiku・知らない系列・下限未満の行も候補に残る(ADR 0208 決定3)", () => {
-  for (const model of ["claude-haiku-4-5", "claude-mythos-1", "claude-sonnet-4-5", "claude-haiku-5"]) {
-    expect(advisorOn(model, "off")).toEqual({ advisor: undefined, source: "off" });
-  }
-});
-
-it("adapter が知らない新しい世代の main は、上限の alias でなく main と同一(出所は知らない世代)に落ち、advisor になれない系列(Haiku)の新しい世代は候補から外れる(ADR 0208 決定4)", () => {
-  expect(advisorOn("claude-sonnet-6", "opus")).toEqual({ advisor: "claude-sonnet-6", source: "unknown_generation" });
-  expect(advisorOn("claude-sonnet-6", "fable")).toEqual({ advisor: "claude-sonnet-6", source: "unknown_generation" });
-  expect(advisorOn("claude-opus-6", "fable")).toEqual({ advisor: "claude-opus-6", source: "unknown_generation" });
-  for (const ceiling of ["sonnet", "opus", "fable"] as const) expect(advisorOn("claude-haiku-6", ceiling)).toBeNull();
-});
-
-// 2.1.337 の docs の組み合わせ表: Haiku 5.5 の main は Sonnet 5 以上・Opus 4.7 以上・Fable を advisor に取る
-it("Haiku 5.5 の main は sonnet / opus / fable の上限で上限の alias を advisor に取る(ADR 0208 決定4)", () => {
-  for (const ceiling of ["sonnet", "opus", "fable"] as const) {
-    expect(advisorOn("claude-haiku-5-5", ceiling)).toEqual({ advisor: ceiling, source: "ceiling" });
-  }
-});
-
-it("main が上限より上で advisor 無しになった行は除外ではない —— 候補に残って選ばれる", () => {
-  expect(select(input({ entries: [{ provider: "anthropic", advisor: true }], agentTier: "frontier", advisorCeiling: "opus" }))).toMatchObject({
-    model: "claude-fable-5-2",
-    advisor: undefined,
-    source: { advisor: "main_above_ceiling" },
-  });
-  // advisor が付かないので CLI が断る組も無い —— main の下限(4.6 未満)は効かない
-  expect(advisorOn("claude-opus-4-5", "sonnet")).toEqual({ advisor: undefined, source: "main_above_ceiling" });
-});
-
-it("表に Fable の行が無くても、上限 fable なら advisor は `fable` —— advisor は行でなく、表を読まない", () => {
-  const noFable: ExecutionSettingTable = table.filter((row) => row.model !== "claude-fable-5-2");
-  expect(
-    select(input({ entries: [{ provider: "anthropic", advisor: true }], agentTier: "standard", advisorCeiling: "fable" }), noFable),
-  ).toMatchObject({ model: "claude-opus-5-5", advisor: "fable" });
-});
-
-it("adapter が知らない系列の行は、advisor つきの entry では off 以外の上限で候補に入らず、advisor なしの entry では入る —— 付かない advisor を記録に残さない", () => {
-  // 知らない系列の行のほうが安いので、候補に入っていれば先に選ばれる
-  const withMythos: ExecutionSettingTable = [
-    ...table,
-    { provider: "anthropic", tier: "standard", model: "claude-mythos-1", effort: "high", price_in: 1, price_out: 1 },
-  ];
-  const standard = (advisor: boolean, advisorCeiling: AdvisorCeiling) =>
-    select(input({ entries: [{ provider: "anthropic", advisor }], agentTier: "standard", advisorCeiling }), withMythos).model;
-  expect(standard(true, "opus")).toBe("claude-opus-5-5");
-  expect(standard(true, "fable")).toBe("claude-opus-5-5");
-  expect(standard(false, "fable")).toBe("claude-mythos-1");
-});
-
-/** 種の表の standard に、種の行より安い anthropic の行を1つ足し、選ばれた model を返す。足した行が候補に
- *  入っていれば先に選ばれる。 */
-function standardWithCheapRow(model: string, advisor: boolean, advisorCeiling: AdvisorCeiling): string {
-  const withRow: ExecutionSettingTable = [...table, cheapStandardRow(model)];
-  return select(input({ entries: [{ provider: "anthropic", advisor }], agentTier: "standard", advisorCeiling }), withRow).model;
-}
-
-it("main として advisor を受けない世代(Sonnet / Opus の 4.6 未満)の行は、advisor つきの entry では上限が main の系列以上なら候補に入らず、advisor なしの entry では入る(ADR 0200 追記 2026-10-07)", () => {
-  for (const model of ["claude-sonnet-4-5", "claude-opus-4-5", "claude-sonnet-4-20250514", "claude-opus-4-1-20250805"]) {
-    expect(standardWithCheapRow(model, true, "opus")).toBe("claude-opus-5-5");
-    expect(standardWithCheapRow(model, true, "fable")).toBe("claude-opus-5-5");
-    expect(standardWithCheapRow(model, false, "off")).toBe(model);
-  }
-});
-
-it("Haiku 4.5 の行は advisor つきの entry では上限の alias で入る —— advisor が main と同一にはならない", () => {
-  expect(standardWithCheapRow("claude-haiku-4-5", false, "off")).toBe("claude-haiku-4-5");
-  const haikuTable: ExecutionSettingTable = [cheapStandardRow("claude-haiku-4-5")];
-  expect(
-    select(input({ entries: [{ provider: "anthropic", advisor: true }], agentTier: "standard", advisorCeiling: "fable" }), haikuTable),
-  ).toMatchObject({ model: "claude-haiku-4-5", advisor: "fable" });
-});
-
-it("Sonnet 4.6 は下限ちょうどで advisor を受ける —— 上限 sonnet なら advisor は同一 id、fable なら `fable`", () => {
-  const sonnet46: ExecutionSettingTable = [cheapStandardRow("claude-sonnet-4-6")];
-  const advisorWith = (advisorCeiling: AdvisorCeiling) =>
-    select(input({ entries: [{ provider: "anthropic", advisor: true }], agentTier: "standard", advisorCeiling }), sonnet46).advisor;
-  expect(advisorWith("sonnet")).toBe("claude-sonnet-4-6");
-  expect(advisorWith("fable")).toBe("fable");
-});
-
-it("旧形式の id(`claude-3-5-haiku-…`)は系列の prefix に合わず、知らない系列として advisor つきの entry の候補に入らない", () => {
-  expect(standardWithCheapRow("claude-3-5-haiku-20241022", true, "fable")).toBe("claude-opus-5-5");
-  expect(standardWithCheapRow("claude-3-5-haiku-20241022", false, "off")).toBe("claude-3-5-haiku-20241022");
-});
-
-it("advisor を受けられない行しか無ければ、advisor つきの entry は候補が空で null(skipped の枝)", () => {
-  const ineligible: ExecutionSettingTable = [
-    cheapStandardRow("claude-sonnet-4-5"),
-    cheapStandardRow("claude-haiku-6"),
-  ];
-  expect(
-    selectExecutionSetting(input({ entries: [{ provider: "anthropic", advisor: true }], agentTier: "standard", advisorCeiling: "opus" }), ineligible),
-  ).toBeNull();
-});
-
-it("盤面設定の変更の検証は advisor の上限4値だけを受け、旧い真偽値と退役した値を含むそれ以外を拒む(ADR 0489 決定2)", () => {
-  for (const value of ["off", "sonnet", "opus", "fable"]) {
-    expect(executionSettingsChangeSchema.safeParse({ setting: "advisor_ceiling", value }).success).toBe(true);
-  }
-  for (const value of [true, false, "haiku", "fable_then_opus", "fable_then_sonnet", "claude-opus-5-5", ""]) {
-    expect(executionSettingsChangeSchema.safeParse({ setting: "advisor_ceiling", value }).success).toBe(false);
-  }
-  expect(executionSettingsChangeSchema.safeParse({ setting: "advisor_above_main", value: true }).success).toBe(false);
 });
 
 it("優先順位は quality / cost の2値で、既定は quality(GLOSSARY.md「要求」/ ADR 0114 決定1: speed は落とした)", () => {
@@ -350,14 +194,13 @@ it("優先順位は quality / cost の2値で、既定は quality(GLOSSARY.md「
 it("task の要求ティアは agent の tier より優先され、出所は task(ADR 0110 決定2)", () => {
   expect(
     select(
-      input({ entries: [{ provider: "anthropic", advisor: false }], taskTier: "frontier", agentTier: "economy" }),
+      input({ providers: ["anthropic"], taskTier: "frontier", agentTier: "economy" }),
       table,
     ),
   ).toEqual({
     provider: "anthropic",
     model: "claude-fable-5-2",
     effort: "medium",
-    advisor: undefined,
     tier_id: 3,
     source: { tier: "task", provider: "only" },
   });
@@ -366,14 +209,13 @@ it("task の要求ティアは agent の tier より優先され、出所は tas
 it("task の要求ティアは agent が tier を持たなくても盤面既定より優先される", () => {
   expect(
     select(
-      input({ entries: [{ provider: "anthropic", advisor: false }], taskTier: "standard", agentTier: undefined }),
+      input({ providers: ["anthropic"], taskTier: "standard", agentTier: undefined }),
       table,
     ),
   ).toEqual({
     provider: "anthropic",
     model: "claude-opus-5-5",
     effort: "medium",
-    advisor: undefined,
     tier_id: 2,
     source: { tier: "task", provider: "only" },
   });
@@ -382,19 +224,10 @@ it("task の要求ティアは agent が tier を持たなくても盤面既定�
 it("task の要求が agent の tier と同じ値でも出所は task —— 「誰が要求したか」は値の一致で消えない", () => {
   expect(
     select(
-      input({ entries: [{ provider: "anthropic", advisor: false }], taskTier: "economy", agentTier: "economy" }),
+      input({ providers: ["anthropic"], taskTier: "economy", agentTier: "economy" }),
       table,
     ).source,
   ).toEqual({ tier: "task", provider: "only" });
-});
-
-it("task の要求ティアは advisor の導出にも効く —— main が Fable の行に動けば advisor はその具体 id", () => {
-  expect(
-    select(
-      input({ entries: [{ provider: "anthropic", advisor: true }], taskTier: "frontier", agentTier: "economy", advisorCeiling: "fable" }),
-      table,
-    ).advisor,
-  ).toBe("claude-fable-5-2");
 });
 
 /* ------------------------------------------------------------------ *
@@ -402,11 +235,10 @@ it("task の要求ティアは advisor の導出にも効く —— main が Fab
  * ------------------------------------------------------------------ */
 
 it("単一 entry の agent は今の挙動と一致し、出所は only —— 順位で選んだのではなく、それしか無かった", () => {
-  expect(select(input({ entries: [{ provider: "openai", advisor: false }] }))).toEqual({
+  expect(select(input({ providers: ["openai"] }))).toEqual({
     provider: "openai",
     model: "gpt-6.1-terra",
     effort: "medium",
-    advisor: undefined,
     tier_id: 1,
     source: { tier: "board", provider: "only" },
   });
@@ -416,10 +248,7 @@ it("複数 entry は Provider 順位で選ばれ、出所は rank", () => {
   expect(
     select(
       input({
-        entries: [
-          { provider: "openai", advisor: false },
-          { provider: "anthropic", advisor: false },
-        ],
+        providers: ["openai", "anthropic"],
       }),
     ),
   ).toMatchObject({ provider: "anthropic", source: { tier: "board", provider: "rank" } });
@@ -429,10 +258,7 @@ it("Provider 順位は入力であって定数の並びではない —— 盤�
   expect(
     select(
       input({
-        entries: [
-          { provider: "anthropic", advisor: false },
-          { provider: "openai", advisor: false },
-        ],
+        providers: ["anthropic", "openai"],
         providerRank: ["openai", "anthropic", "moonshot"],
       }),
     ).provider,
@@ -443,10 +269,7 @@ it("温存中の Provider の entry は飛ばされ、除外されていない e
   expect(
     selectExecutionSetting(
       input({
-        entries: [
-          { provider: "anthropic", advisor: false },
-          { provider: "openai", advisor: false },
-        ],
+        providers: ["anthropic", "openai"],
       }),
       table,
       { providers: ["anthropic"], models: [] },
@@ -464,36 +287,11 @@ it("モデル窓の除外は entry の解決した model に当たる —— 窓
   ).toBe("claude-opus-5-5");
 });
 
-/** Fable の窓が throttled の除外集合(Throttle の model 固有の窓の綴り)。 */
-const fableWindow = { providers: [], models: [{ provider: "anthropic" as const, model: "fable" }] };
-
-/** advisor つきの entry が、行1つの表で Fable の窓を除外されて選んだ advisor と出所。候補が残らなければ null。 */
-function advisorUnderFableWindow(model: string, advisorCeiling: AdvisorCeiling) {
-  const setting = selectExecutionSetting(
-    input({ entries: [{ provider: "anthropic", advisor: true }], agentTier: "standard", advisorCeiling }),
-    [cheapStandardRow(model)],
-    fableWindow,
-  );
-  return setting && { advisor: setting.advisor, source: setting.source.advisor };
-}
-
-it("Fable の窓が除外でも、上限 fable で main が Fable 以外の行は外れず advisor は fable、出所は上限どおり —— main が Fable の行だけが外れる(ADR 0489 決定1)", () => {
-  expect(advisorUnderFableWindow("claude-haiku-4-5", "fable")).toEqual({ advisor: "fable", source: "ceiling" });
-  expect(advisorUnderFableWindow("claude-sonnet-5-5", "fable")).toEqual({ advisor: "fable", source: "ceiling" });
-  expect(advisorUnderFableWindow("claude-opus-5-5", "fable")).toEqual({ advisor: "fable", source: "ceiling" });
-  expect(advisorUnderFableWindow("claude-fable-5-2", "fable")).toBeNull();
-  // advisor の無い entry も同じ
-  expect(selectExecutionSetting(input({ agentTier: "standard", advisorCeiling: "fable" }), table, fableWindow)?.model).toBe("claude-opus-5-5");
-});
-
 it("全 entry が除外されたら null —— 例外ではない(全除外は正常な skipped の枝であって設定の穴ではない)", () => {
   expect(
     selectExecutionSetting(
       input({
-        entries: [
-          { provider: "anthropic", advisor: false },
-          { provider: "openai", advisor: false },
-        ],
+        providers: ["anthropic", "openai"],
       }),
       table,
       { providers: ["anthropic", "openai"], models: [] },
@@ -501,43 +299,14 @@ it("全 entry が除外されたら null —— 例外ではない(全除外は�
   ).toBeNull();
 });
 
-it("advisor は entry ごとの宣言 —— 同じ agent でも経路が違えば advisor の有無が違う", () => {
-  expect(
-    select(
-      input({
-        entries: [
-          { provider: "anthropic", advisor: true },
-          { provider: "openai", advisor: false },
-        ],
-        advisorCeiling: "sonnet",
-      }),
-    ).advisor,
-  ).toBe("claude-sonnet-5-5");
-  expect(
-    selectExecutionSetting(
-      input({
-        entries: [
-          { provider: "anthropic", advisor: true },
-          { provider: "openai", advisor: false },
-        ],
-      }),
-      table,
-      { providers: ["anthropic"], models: [] },
-    ),
-  ).toMatchObject({ provider: "openai", advisor: undefined });
-});
-
 /* ------------------------------------------------------------------ *
  * 優先順位は要求ティアの候補を並べる鍵(ADR 0114、issue #562)
  * ------------------------------------------------------------------ */
 
-const both = [
-  { provider: "anthropic" as const, advisor: false },
-  { provider: "openai" as const, advisor: false },
-];
+const both: Provider[] = ["anthropic", "openai"];
 
 it("quality(既定)は Provider 順位で並べる —— standard では順位が先の opus が価格の安い sol に勝ち、出所は rank", () => {
-  expect(select(input({ entries: both, taskTier: "standard" }))).toMatchObject({
+  expect(select(input({ providers: both, taskTier: "standard" }))).toMatchObject({
     provider: "anthropic",
     model: "claude-opus-5-5",
     source: { tier: "task", provider: "rank" },
@@ -545,7 +314,7 @@ it("quality(既定)は Provider 順位で並べる —— standard では順位�
 });
 
 it("cost は価格で並べる —— standard では順位が後の sol(2 / 10)が opus(4 / 20)に勝ち、出所は cost", () => {
-  expect(select(input({ entries: both, taskTier: "standard", priority: "cost" }))).toMatchObject({
+  expect(select(input({ providers: both, taskTier: "standard", priority: "cost" }))).toMatchObject({
     provider: "openai",
     model: "gpt-6.2-sol",
     source: { tier: "task", provider: "cost" },
@@ -562,7 +331,7 @@ const crowded: ExecutionSettingTable = [
 ];
 
 it("同じ Provider × ティアに複数行あれば、quality でも順位が同じ行の間は価格で決まる", () => {
-  expect(select(input({ entries: both, taskTier: "standard" }), crowded)).toMatchObject({
+  expect(select(input({ providers: both, taskTier: "standard" }), crowded)).toMatchObject({
     provider: "anthropic",
     model: "opus-mini",
   });
@@ -570,17 +339,17 @@ it("同じ Provider × ティアに複数行あれば、quality でも順位が�
 
 it("cost で out 単価が同額なら in 単価、それも同額なら Provider 順位で決まる", () => {
   // opus-mini(3 / 20)と sol(4 / 20)は out が同額 —— in の安い opus-mini が先
-  expect(select(input({ entries: both, taskTier: "standard", priority: "cost" }), crowded).model).toBe("opus-mini");
+  expect(select(input({ providers: both, taskTier: "standard", priority: "cost" }), crowded).model).toBe("opus-mini");
   // 完全に同額なら順位 —— openai を先にすると sol
   const tied = crowded.map((row) => (row.model === "opus-mini" ? { ...row, price_in: 4 } : row));
   expect(
-    select(input({ entries: both, taskTier: "standard", priority: "cost", providerRank: ["openai", "anthropic", "moonshot"] }), tied).model,
+    select(input({ providers: both, taskTier: "standard", priority: "cost", providerRank: ["openai", "anthropic", "moonshot"] }), tied).model,
   ).toBe("gpt-6.2-sol");
 });
 
 it("並べ方は入力の priority だけで決まり、review の要求(reviewTier)があっても変わらない(ADR 0111 追記10)", () => {
-  expect(select(input({ entries: both, reviewTier: "standard", priority: "cost" }))).toMatchObject({ model: "gpt-6.2-sol", source: { provider: "cost" } });
-  expect(select(input({ entries: both, reviewTier: "standard", priority: "quality" }))).toMatchObject({ model: "claude-opus-5-5", source: { provider: "rank" } });
+  expect(select(input({ providers: both, reviewTier: "standard", priority: "cost" }))).toMatchObject({ model: "gpt-6.2-sol", source: { provider: "cost" } });
+  expect(select(input({ providers: both, reviewTier: "standard", priority: "quality" }))).toMatchObject({ model: "claude-opus-5-5", source: { provider: "rank" } });
 });
 
 /** 段の id は盤面の内部(ADR 0200 決定2)。照合のテストは種の段に id を振って使う。 */
@@ -847,7 +616,6 @@ type Settings = ReturnType<typeof readExecutionSettings>;
 it.each<[string, (db: Db) => void, (settings: Settings) => ExecutionSettingsChange]>([
   ["未昇格の学習器の降格", () => {}, () => ({ setting: "learner_promoted", value: false })],
   ["昇格済みの学習器の昇格", (db) => db.prepare("UPDATE execution_defaults SET learner_promoted = 1").run(), () => ({ setting: "learner_promoted", value: true })],
-  ["今と同じ advisor の上限", () => {}, (s) => ({ setting: "advisor_ceiling", value: s.advisorCeiling })],
   ["書いた値と同じ優先順位", (db) => applyExecutionSettingsChange(db, { setting: "priority", value: "cost" }, "webui", new Date()), () => ({ setting: "priority", value: "cost" })],
   ["種の盤面(列が NULL)へのコードの既定の優先順位", () => {}, () => ({ setting: "priority", value: BOARD_DEFAULT_PRIORITY })],
   ["種の盤面へのコードの既定の review の優先順位", () => {}, () => ({ setting: "review_priority", value: BOARD_DEFAULT_PRIORITY })],
@@ -886,18 +654,17 @@ it.each<[string, (settings: Settings) => ExecutionSettingsChange, (settings: Set
   expect(read(readExecutionSettings(db))).not.toEqual(before.value);
 });
 
-// ── 行の拒否(ADR 0184 決定2): 表の行の Quarantine が開いている行は候補にならない。advisor は行でないので Quarantine を見ない(ADR 0200 決定6) ──
+// ── 行の拒否(ADR 0184 決定2): 表の行の Quarantine が開いている行は候補にならない ──
 
 /** 盤面の表(種)に行を足し、指定した (provider, model) の行の Quarantine を開く。 */
 function boardWithRefusedRows(extraRows: ExecutionSettingTable, refused: Array<[Provider, string]>) {
   const db = openDb(":memory:");
   const now = new Date();
   for (const row of extraRows) applyExecutionSettingsChange(db, { setting: "row", row }, "webui", now);
-  applyExecutionSettingsChange(db, { setting: "advisor_ceiling", value: "fable" }, "webui", now);
   for (const [provider, model] of refused) registerQuarantine(db, "tableRow", tableRowValue(provider, model), "refused", now);
   return db;
 }
-const anthropicAgent = (advisor: boolean) => ({ provider: [{ name: "anthropic", advisor }] });
+const anthropicAgent = { provider: ["anthropic"] };
 const workAt = (tier: Tier | null) => ({ type: "work" as const, tier, priority: null, review_tier: null, interview_target_id: null, id: "selector-input" });
 
 it("行の Quarantine の照合は完全一致 —— claude-opus-5 の Quarantine は claude-opus-5-5 の行を外さない", () => {
@@ -905,12 +672,7 @@ it("行の Quarantine の照合は完全一致 —— claude-opus-5 の Quaranti
     [{ provider: "anthropic", tier: "standard", model: "claude-opus-5", effort: "high", price_in: 4, price_out: 20 }],
     [["anthropic", "claude-opus-5"]],
   );
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("standard")).map((s) => s.model)).toEqual(["claude-opus-5-5"]);
-});
-
-it("Fable の行が Quarantine 中でも、ほかの行の advisor は `fable` のまま", () => {
-  const db = boardWithRefusedRows([], [["anthropic", "claude-fable-5-2"]]);
-  expect(executionSettingsFor(db, anthropicAgent(true), workAt("standard"))).toMatchObject([{ model: "claude-opus-5-5", advisor: "fable" }]);
+  expect(executionSettingsFor(db, anthropicAgent, workAt("standard")).map((s) => s.model)).toEqual(["claude-opus-5-5"]);
 });
 
 const sonnet5 = { provider: "anthropic", tier: "economy", model: "claude-sonnet-5", effort: "high", price_in: 3, price_out: 15 } as const;
@@ -982,8 +744,8 @@ const opusRows = (db: ReturnType<typeof openDb>) => readExecutionSettings(db).ta
 
 it("同じ model を effort 違いで別の段に2行置け、それぞれの段の要求でその行が選ばれる", () => {
   const db = boardWithOpusMax();
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("standard"))[0]).toMatchObject({ model: "claude-opus-5-5", effort: "medium" });
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("frontier"))[0]).toMatchObject({ model: "claude-opus-5-5", effort: "max" });
+  expect(executionSettingsFor(db, anthropicAgent, workAt("standard"))[0]).toMatchObject({ model: "claude-opus-5-5", effort: "medium" });
+  expect(executionSettingsFor(db, anthropicAgent, workAt("frontier"))[0]).toMatchObject({ model: "claude-opus-5-5", effort: "max" });
 });
 
 it("行を書く扉は、同じ段に同じ model の2行目と、同じ (model, effort) の2行目の追加を拒み、表は変わらない", () => {
@@ -1200,15 +962,15 @@ it("承認に添える修正値も、effort を捨てる id の行の5値とほ�
 // ADR 0288 決定3: registry への commit が返った後に question が閉じていても、commit の事実は回答と切り離して残る
 it("行の Quarantine の鍵は (provider, model) で、effort 違いの行も候補から外れる", () => {
   const db = boardWithRefusedRows([opusMax], [["anthropic", "claude-opus-5-5"]]);
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("standard"))).toEqual([]);
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("frontier")).map((s) => s.model)).toEqual(["claude-fable-5-2"]);
+  expect(executionSettingsFor(db, anthropicAgent, workAt("standard"))).toEqual([]);
+  expect(executionSettingsFor(db, anthropicAgent, workAt("frontier")).map((s) => s.model)).toEqual(["claude-fable-5-2"]);
 });
 
 it("effort の Quarantine の鍵は (provider, model, effort) で、同じ model の別の effort の行は候補に残る(ADR 0218 決定2)", () => {
   const db = boardWithRefusedRows([opusMax], []);
   registerQuarantine(db, "tableRowEffort", tableRowEffortValue("anthropic", "claude-opus-5-5", "max"), "unadvertised", new Date());
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("standard")).map((s) => [s.model, s.effort])).toEqual([["claude-opus-5-5", "medium"]]);
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("frontier")).map((s) => s.model)).toEqual(["claude-fable-5-2"]);
+  expect(executionSettingsFor(db, anthropicAgent, workAt("standard")).map((s) => [s.model, s.effort])).toEqual([["claude-opus-5-5", "medium"]]);
+  expect(executionSettingsFor(db, anthropicAgent, workAt("frontier")).map((s) => s.model)).toEqual(["claude-fable-5-2"]);
 });
 
 // ── 段の編集(ADR 0200 決定2・3 / issue #1421): 挿入・説明と位置の編集・削除・盤面既定の段 ──
@@ -1341,7 +1103,7 @@ it("既定ティアに指されている段は、孤児の行も含めてその 
 
 it("selector は agent の既定ティアを盤面から agent 名で引く —— 無い agent・組み込み・名前の無い agent は盤面既定で、task と review の要求が先(ADR 0410 決定1・2・6)", () => {
   const db = openDb(":memory:");
-  const deckhand = { name: "deckhand", provider: [{ name: "anthropic", advisor: false }] };
+  const deckhand = { name: "deckhand", provider: ["anthropic"] };
   const fugu = { ...deckhand, name: "fugu", builtin: true as const };
   const ran = (definition: Parameters<typeof executionSettingsFor>[1], task: Parameters<typeof executionSettingsFor>[2] = workAt(null)) => {
     const [first] = executionSettingsFor(db, definition, task);
@@ -1377,7 +1139,7 @@ it("盤面既定の段を選び直すと、要求も agent の tier も無い ta
   const db = openDb(":memory:");
   change(db, { setting: "default_tier", value: "standard" });
   expect(readExecutionSettings(db).defaultTier).toBe("standard");
-  expect(executionSettingsFor(db, anthropicAgent(false), { type: "work", tier: null, priority: null, review_tier: null, interview_target_id: null, id: "selector-input" })[0]).toMatchObject({
+  expect(executionSettingsFor(db, anthropicAgent, { type: "work", tier: null, priority: null, review_tier: null, interview_target_id: null, id: "selector-input" })[0]).toMatchObject({
     model: "claude-opus-5-5",
     source: { tier: "board" },
   });
@@ -1394,7 +1156,7 @@ it("review 用の優先順位の既定は種 quality で、設定変更が読み
 });
 
 /** anthropic と openai の2つの entry を持つ agent。`pairOnStandard` が既定ティアを standard にする(review_tier の無い review も standard で走る)。 */
-const twoProviderAgent = { name: "pair", provider: [{ name: "anthropic", advisor: false }, { name: "openai", advisor: false }] };
+const twoProviderAgent = { name: "pair", provider: ["anthropic", "openai"] };
 const pairOnStandard = () => {
   const db = openDb(":memory:");
   setTier(db, "pair", "standard");

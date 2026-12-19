@@ -194,7 +194,7 @@ it("読み口4本は続き(next)だけを受けて続きの応答を返し、nex
     recordShadow(t.db, id, { recommended: run, actual: run, basis: "prior", recommended_record: TRACK, actual_record: TRACK, candidates: 2 }, now, markPickedUp(t.db, id, now));
     const spawned = appendEvent(t.db, { taskId: id, actorId: `agent-${i}-${"a".repeat(2_500)}`, origin: "board", at: now, payload: { ...WORKER_SPAWNED, model: run.model, source: run.source } });
     const tokens = { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0, estimated_cost_usd: 0 };
-    appendEvent(t.db, { taskId: id, actorId: "board", origin: "board", at: now, payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, advisor: null, model_swaps: [], refusals: [], usage: { ...tokens, models: {} } } });
+    appendEvent(t.db, { taskId: id, actorId: "board", origin: "board", at: now, payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, model_swaps: [], refusals: [], usage: { ...tokens, models: {} } } });
     appendEvent(t.db, {
       taskId: id,
       actorId: "tidepool",
@@ -231,7 +231,7 @@ it("読み口4本と list_precedents は routing の task から引数ごと写�
       expect(read.body).not.toHaveProperty("next");
     }
     expect(await call("list_routing_shadow", { diverged_only: true })).toMatchObject({ isError: false, body: { shadow: [] } });
-    expect(await call("read_routing_settings")).toMatchObject({ isError: false, body: { priority: "cost", table: expect.any(Array), providerRank: expect.any(Array), advisorCeiling: expect.any(String) } });
+    expect(await call("read_routing_settings")).toMatchObject({ isError: false, body: { priority: "cost", table: expect.any(Array), providerRank: expect.any(Array) } });
     const precedents = await call("list_precedents");
     expect(precedents).toMatchObject({ isError: false, body: { precedents: [] } });
     expect(precedents.body).not.toHaveProperty("next");

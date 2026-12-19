@@ -46,7 +46,6 @@ describe("createAgent: 正常系(issue #70)", () => {
         provider: "anthropic",
         description: "General work agent for the tidepool board",
         icon: "🐙",
-        advisor: true,
         skills: ["@workspace"],
         systemPrompt: "You are Tako, the tidepool board's general work agent.\nBe kind.",
       },
@@ -59,7 +58,7 @@ describe("createAgent: 正常系(issue #70)", () => {
       // 作成時の version は機械刻印 — 呼び出し側は渡せない(入力型に version がない)
       version: "1",
       authority: "standard",
-      provider: [{ name: "anthropic", advisor: true }],
+      provider: ["anthropic"],
       description: "General work agent for the tidepool board",
       icon: "🐙",
       unknownFields: [],
@@ -95,7 +94,7 @@ describe("createAgent: 正常系(issue #70)", () => {
     expect(loadRegistry(registryDir, "purely-local").agents[".md"]?.systemPrompt).toBe("You are dot.");
   });
 
-  it("icon/advisor を省略すると frontmatter にキー自体が現れず、ラウンドトリップでも不在のまま", async () => {
+  it("icon を省略すると frontmatter にキー自体が現れず、ラウンドトリップでも不在のまま", async () => {
     const registryDir = await makeMainRegistry();
 
     await createAgent(
@@ -115,13 +114,12 @@ describe("createAgent: 正常系(issue #70)", () => {
     const raw = git(registryDir, "show", "main:agents/hermit.md");
     expect(raw).not.toContain("icon");
     expect(raw).not.toContain("tier");
-    expect(raw).not.toContain("advisor");
     const agent = loadRegistry(registryDir, "purely-local").agents.hermit;
     expect(agent).toEqual({
       name: "hermit",
       version: "1",
       authority: "standard",
-      provider: [{ name: "anthropic", advisor: false }],
+      provider: ["anthropic"],
       description: "Minimal agent",
       icon: undefined,
       unknownFields: [],
@@ -408,7 +406,7 @@ describe("createAgent: skills 検証(ADR 0025 — loadRegistry を壊す許可�
   );
 });
 
-describe("createAgent: provider 検証(ADR 0097 — 必須・列挙・advisor 組み合わせを入口で拒否)", () => {
+describe("createAgent: provider 検証(ADR 0097 — 必須・列挙を入口で拒否)", () => {
   const base = {
     name: "tako",
     authority: "standard",
@@ -430,21 +428,7 @@ describe("createAgent: provider 検証(ADR 0097 — 必須・列挙・advisor �
     expect(loadRegistry(registryDir, "purely-local").agents.tako).toBeUndefined();
   });
 
-  it("advisor を持つ定義に advisor を提供しない provider(moonshot)の組み合わせは拒否され、コミットを積まない(ADR 0097 決定3)", async () => {
-    const registryDir = await makeMainRegistry();
-    const before = git(registryDir, "rev-parse", "HEAD");
-
-    await expect(
-      createAgent(
-        { ...base, provider: "moonshot", advisor: true },
-        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
-      ),
-    ).rejects.toThrow(InvalidAgentDefinitionError);
-    expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
-    expect(loadRegistry(registryDir, "purely-local").agents.tako).toBeUndefined();
-  });
-
-  it("moonshot でも advisor を持たなければ通り、frontmatter に provider が書かれてラウンドトリップする", async () => {
+  it("moonshot も通り、frontmatter に provider が書かれてラウンドトリップする", async () => {
     const registryDir = await makeMainRegistry();
 
     await createAgent(
@@ -452,7 +436,7 @@ describe("createAgent: provider 検証(ADR 0097 — 必須・列挙・advisor �
       { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
-    expect(loadRegistry(registryDir, "purely-local").agents.tako!.provider).toEqual([{ name: "moonshot", advisor: false }]);
+    expect(loadRegistry(registryDir, "purely-local").agents.tako!.provider).toEqual(["moonshot"]);
     expect(git(registryDir, "show", "main:agents/tako.md")).toContain("provider: moonshot");
   });
 });
@@ -476,7 +460,6 @@ describe("listAgentViews: 編集フォーム用の一覧(issue #70)", () => {
       provider: "anthropic",
       description: "General agent",
       icon: "🐙",
-      advisor: false,
       unknownFields: [],
       skills: ["*"],
       systemPrompt: "You are Tako.",

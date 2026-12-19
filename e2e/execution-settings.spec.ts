@@ -17,7 +17,7 @@ async function openBoardSettings(page: import("@playwright/test").Page, baseUrl:
   await page.getByTestId("settings-section-board").click();
 }
 
-test("Provider 順位・優先順位の既定・advisor の上限を1カードで編集して保存できる", async ({ boot, page }) => {
+test("Provider 順位・優先順位の既定を1カードで編集して保存できる", async ({ boot, page }) => {
   const t = await boot(registryAgents().seams);
   await openBoardSettings(page, t.baseUrl);
 
@@ -32,7 +32,6 @@ test("Provider 順位・優先順位の既定・advisor の上限を1カード�
   await expect(save).toBeDisabled();
   await card.getByLabel("Rank 2").selectOption("anthropic");
   await card.getByLabel("Default priority").selectOption("cost");
-  await card.getByLabel("Advisor ceiling").selectOption("opus");
   await expect(save).toBeEnabled();
   await save.click();
 
@@ -40,7 +39,6 @@ test("Provider 順位・優先順位の既定・advisor の上限を1カード�
   expect((await api(t.baseUrl, "GET", "/api/settings/execution")).json).toMatchObject({
     providerRank: ["openai", "anthropic", "moonshot"],
     priority: "cost",
-    advisorCeiling: "opus",
   });
 });
 

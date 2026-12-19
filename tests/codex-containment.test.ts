@@ -930,7 +930,7 @@ it("the public queue and answer routes expose a durable Harness-scoped stop with
     taskExecutionCandidates: (task) =>
       executionSettingsFor(
         tidepool.db,
-        { provider: [{ name: task.assignee === "codex-agent" ? "openai" : "anthropic", advisor: false }] },
+        { provider: [task.assignee === "codex-agent" ? "openai" : "anthropic"] },
         task,
       ),
     harnessContainment: async (harness) =>

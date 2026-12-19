@@ -14,16 +14,13 @@ try/catch)。review task では学習器を参照しない(ADR 0111 決定3)。�
 
 ## セル
 
-セルは spawn 時の pin の綴りの `(provider, model, effort, advisor)`(`worker_spawned` の値)。
+セルは spawn 時の pin の綴りの `(provider, model, effort)`(`worker_spawned` の値)。
 
 - `model` は spawn の **pin**(表の綴り)。表の行は具体 id だけなので、pin がそのまま世代を名指す
   (ADR 0182 決定1・3)。`worker_exited.usage.models` の内訳から id を引き当てない —— 内訳が読めない
   session も世代を失わない。世代が進むのは人間が新しい行を足したときで、新しい行は別セルとして
   薄く始まる。
-- `advisor` は spawn 時の **pin**(`worker_spawned.advisor`)。相談回数(`usage.advisor.consultations`)
-  は読まない —— 「pin あり・相談0回」を advisor 無しのセルに合流させると両セルの受理率が歪む
-  (ADR 0110 退けた案、AC4)。`usage.models` の内訳から advisor を推定しない(events.ts の注記)。
-- セルと表の候補行の照合は **完全一致**(provider / model / effort / advisor のすべて)。部分一致だと
+- セルと表の候補行の照合は **完全一致**(provider / model / effort のすべて)。部分一致だと
   `claude-opus-5` の行が `claude-opus-5-5` の観測を拾う。Throttle の窓の照合(`windowMatchesModel`)は
   系列単位の枠なので部分一致のままで、学習器とは別の式である(ADR 0182 決定3)。拒否一覧から漏れた
   alias の行は、pin の綴りのまま自分の行にだけ当たる。
@@ -50,7 +47,7 @@ try/catch)。review task では学習器を参照しない(ADR 0111 決定3)。�
 - `acceptedSql` の 0 は失敗ではない(保留を含む)—— だから `excluded` が要る。
 - ADR 0115 決定5: 帰責が worker の落ち度でない異議は負の信号に数えない。配分評価の cause で環境要因
   を除くのと同じ機構。
-- 費用 = `worker_exited.usage.estimated_cost_usd`(session 合計、advisor の帰属は要らない。codex は null)。
+- 費用 = `worker_exited.usage.estimated_cost_usd`(session 合計。codex は null)。
   時間 = `worker_exited.created_at − worker_spawned.created_at`。どちらも session ごとに運び、セルの集計は持たない ——
   推薦は読まず、routing meta-review の shadow 行の読み口が読む(ADR 0183)。
 
@@ -99,7 +96,7 @@ pool として扱う。
 
 `learner_shadow (id, task_id, cell_recommended, cell_actual, source, basis, record_recommended, record_actual, candidates, event_watermark, created_at)`。`source` は selector の出所
 `{tier, provider}`(`worker_spawned.source` と同じ綴り、spawn に辿り着かなかった pickup でも読める)。セルは
-`{provider, model, effort, advisor}` の JSON(実行設定の形 —— 表の綴りで、episode のセルと
+`{provider, model, effort}` の JSON(実行設定の形 —— 表の綴りで、episode のセルと
 同じ綴りになる)。spawn 前に書くので `worker_spawned` の id は持たず、task_id と時刻で session に並ぶ。
 `record_*` は両セルのその pickup 時点の実績(盤面の段と workspace の段の受理・却下、疑似観測を含まない)、
 `candidates` は除外を当てた後の候補の行数(ADR 0181 決定5)。読み手は routing meta-review。

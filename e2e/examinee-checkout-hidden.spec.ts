@@ -7,14 +7,13 @@ import { expect, test } from "./fixtures.js";
 // ADR 0485 決定3: task の詳細は受験者の checkout の在り処を出さない。API の欄が無いことは vitest のサーバ境界が言い、ここは
 // 詳細の描画にその在り処が出ないことだけを言う(ADR 0107)。
 test("受験者の task の詳細は、走っている受験者の checkout の在り処を出さない", async ({ boot, workspace, page }) => {
-  const definition = { provider: [{ name: "anthropic", advisor: true }], tier: undefined };
+  const definition = { provider: ["anthropic"], tier: undefined };
   let t: Tidepool | undefined;
   t = await boot({
     workspace: await workspace("examinee-checkout-hidden"),
     agentAdmin: { list: () => [{ name: "fake-worker", provider: "anthropic" } as AgentView] },
     taskExecutionCandidates: (task) => executionSettingsFor(t!.db, definition, task),
   });
-  applyExecutionSettingsChange(t.db, { setting: "advisor_ceiling", value: "fable" }, "webui", t.clock.now());
   applyExecutionSettingsChange(t.db, { setting: "learner_promoted", value: true }, "webui", t.clock.now());
   const target = { provider: "anthropic", model: "claude-opus-4-6", effort: "high" };
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { type: "interview", title: "interview", hypothesis: "h", tier: "frontier", interview_targets: [target] })).json;

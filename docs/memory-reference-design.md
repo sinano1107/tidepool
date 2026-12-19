@@ -645,7 +645,7 @@ ADR 0083 決定11「評価に要る事実(引いた前例が使われた率、�
 | decision が表示された | `log_entry_displayed`(entry_id) |
 | decision への異議とその帰責 | `objection_raised`(entry_id, comment)、`objection_attributed`(cause, round) |
 | decision の位置と行動列 | Precedent(`decision` マーカーの `position`、`actions`)|
-| session の実行設定・agent 版 | `worker_spawned`(provider / model / effort / advisor / registry_commit / source) |
+| session の実行設定・agent 版 | `worker_spawned`(provider / model / effort / registry_commit / source) |
 | session の消費 | `worker_exited.usage` |
 | 配分評価 | `allocation_reviewed` |
 | 受理 | `task_completed` + 統合点レビュー(`acceptedSql`)|
