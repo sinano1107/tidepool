@@ -196,7 +196,6 @@ it("review の公開注入 context は対象 worker のモデル・価格・実�
       ...QUIET_EXIT,
       worker_spawned_event_id: spawned,
       output_closed: true,
-      advisor: null,
       model_swaps: [],
       refusals: [],
       usage: {

@@ -6,14 +6,13 @@ import type { Db } from "./db.js";
 import type { GitHubAuth } from "./github-auth.js";
 import {
   type AgentDefinition,
-  type AgentProviderEntry,
   assertValidAgentDefinition,
   assertValidAgentName,
   assertValidSkillAllowlist,
   isBuiltInAgentName,
   isGitHubVerb,
   isSingleTwemojiGrapheme,
-  normalizeProviderEntries,
+  normalizeProviders,
   ownEntry,
   type Registry,
   type RegistrySource,
@@ -38,13 +37,11 @@ export interface CreateAgentInput {
   authority: string;
   description: string;
   /** The provider declaration (ADR 0097 決定1) — required like the registry
-   *  field it lands in; the enum and the advisor combination are both
-   *  checked against `assertValidAgentDefinition` before anything is written.
+   *  field it lands in; the enum is checked against
+   *  `assertValidAgentDefinition` before anything is written.
    *  The agent's default tier is not here: the board holds it (ADR 0410 決定3). */
   provider: string;
   icon?: string;
-  /** advisor を持つか(ADR 0110 決定1: 真偽値であって model 名ではない)。 */
-  advisor?: boolean;
   /** The skill allowlist (issue #56 / ADR 0025), threaded through wholesale
    *  like every other field: `skills` is a required frontmatter field, so a
    *  file the verb writes without it would fail the next `loadRegistry`. The
@@ -192,15 +189,13 @@ export async function updateAgent(input: UpdateAgentInput, deps: AgentAdminDeps)
 }
 
 /** フォームの入力を registry の正規形へ(ADR 0110 決定1)。フォームは単一
- *  provider + advisor チェックボックスのまま = 長さ1の entry で、綴りを畳むのは
- *  parse と共有する1本(`normalizeProviderEntries`)である。チェックボックスは
- *  書かれた entry にだけ畳む —— 省略の展開は常に advisor なし(ADR 0116 決定1/2)。 */
+ *  provider で、綴りを畳むのは parse と共有する1本(`normalizeProviders`)である。 */
 function normalizedDefinition(
   { instructionMaintainer, confirmDangerous: _, ...input }: CreateAgentInput,
 ): Omit<AgentDefinition, "version" | "unknownFields"> {
   return {
     ...input,
-    provider: normalizeProviderEntries(input.advisor === true ? [{ name: input.provider, advisor: true }] : input.provider),
+    provider: normalizeProviders(input.provider),
     ...(instructionMaintainer === true && { instructionMaintainer: true as const }),
   };
 }
@@ -216,33 +211,21 @@ function sameEffectiveFields(
     existing.unknownFields.length === 0 &&
     existing.authority === input.authority &&
     existing.description === input.description &&
-    sameProviderEntries(existing.provider, input.provider) &&
+    sameNames(existing.provider, input.provider) &&
     existing.icon === input.icon &&
-    sameSkills(existing.skills, input.skills) &&
-    sameSkills(existing.injectSkills ?? [], input.injectSkills ?? []) &&
-    sameSkills(existing.unlockSkills ?? [], input.unlockSkills ?? []) &&
-    sameSkills(existing.githubVerbs ?? [], input.githubVerbs ?? []) &&
+    sameNames(existing.skills, input.skills) &&
+    sameNames(existing.injectSkills ?? [], input.injectSkills ?? []) &&
+    sameNames(existing.unlockSkills ?? [], input.unlockSkills ?? []) &&
+    sameNames(existing.githubVerbs ?? [], input.githubVerbs ?? []) &&
     existing.instructionMaintainer === input.instructionMaintainer &&
     existing.systemPrompt === input.systemPrompt.trim()
   );
 }
 
-function sameProviderEntries(
-  existing: readonly AgentProviderEntry[],
-  input: readonly AgentProviderEntry[],
-): boolean {
-  return (
-    existing.length === input.length &&
-    existing.every(
-      (entry, i) => entry.name === input[i]!.name && entry.advisor === input[i]!.advisor,
-    )
-  );
-}
-
-/** Order-sensitive list equality for the skill allowlist: the file is
+/** Order-sensitive list equality for the provider list and the skill allowlist: the file is
  *  rewritten wholesale, so a reordering is a real edit worth a version bump
- *  (nothing downstream treats the allowlist as an unordered set). */
-function sameSkills(existing: string[], input: string[]): boolean {
+ *  (nothing downstream treats these lists as unordered sets). */
+function sameNames(existing: readonly string[], input: readonly string[]): boolean {
   return existing.length === input.length && existing.every((s, i) => s === input[i]);
 }
 
@@ -251,20 +234,19 @@ function sameSkills(existing: string[], input: string[]): boolean {
  *  field, so the view must carry every field.
  *
  *  **フォームの形であって定義の形ではない**(ADR 0110 決定1): `provider` は
- *  単一の select、`advisor` はチェックボックスのままで、複数 entry の表示・編集は
- *  spec #541 の Out of Scope。複数 entry の agent(手書きの agent.md だけが持てる)
+ *  単一の select のままで、複数 Provider の表示・編集は
+ *  spec #541 の Out of Scope。複数 Provider の agent(手書きの agent.md だけが持てる)
  *  は名前を並べて見せ、そのまま保存しようとすれば門が列挙違反として拒む ——
- *  黙って先頭 entry だけを残して書き戻すことはしない。 */
+ *  黙って先頭だけを残して書き戻すことはしない。 */
 export interface AgentView extends Omit<AgentDefinition, "provider"> {
   provider: string;
-  advisor: boolean;
   /** 同名の組み込みを shadow している registry エントリか(ADR 0117 決定2)。
    *  `builtin`(定義の側の印)との2つで、表示は機械の解決をそのまま映す ——
    *  **読み取り時に導出**され、保存されない。 */
   shadowsBuiltIn?: true;
 }
 
-/** `AgentView.provider` の表示の綴りから entry の provider 名へ戻す(区切りは `listAgentViews` の join と対)。 */
+/** `AgentView.provider` の表示の綴りから Provider 名へ戻す(区切りは `listAgentViews` の join と対)。 */
 export function agentViewProviders(view: Pick<AgentView, "provider">): string[] {
   return view.provider.split(", ");
 }
@@ -273,8 +255,7 @@ export function listAgentViews(deps: AgentAdminDeps): AgentView[] {
   return Object.values(loadRegistryOrStop(deps.db, deps.registry, deps.clock).agents).map(
     (definition) => ({
       ...definition,
-      provider: definition.provider.map((entry) => entry.name).join(", "),
-      advisor: definition.provider.every((entry) => entry.advisor),
+      provider: definition.provider.join(", "),
       ...(definition.builtin !== true && isBuiltInAgentName(definition.name) && { shadowsBuiltIn: true as const }),
     }),
   );
@@ -407,18 +388,12 @@ function bumpVersion(version: string): string {
  *  fields are omitted, not serialized as null — round-trip keeps them
  *  undefined. */
 function serializeAgentFile(definition: AgentDefinition): string {
-  const meta: Record<string, string | boolean | (string | AgentProviderEntry)[]> = {
+  const meta: Record<string, string | boolean | readonly string[]> = {
     version: definition.version,
     authority: definition.authority,
     description: definition.description,
-    // advisor なしの長さ1の entry は単一文字列の綴りで書き戻す(ADR 0110 決定1)。
-    // advisor は entry にだけ書く(ADR 0116 決定2)
-    provider:
-      definition.provider.length === 1 && !definition.provider[0]!.advisor
-        ? definition.provider[0]!.name
-        : definition.provider.map((entry) =>
-            entry.advisor ? { name: entry.name, advisor: true } : entry.name,
-          ),
+    // 長さ1は単一文字列の綴りで書き戻す(ADR 0110 決定1)
+    provider: definition.provider.length === 1 ? definition.provider[0]! : definition.provider,
     // required (ADR 0025): always written, even the empty list — a file
     // without it fails the next loadRegistry
     skills: definition.skills,

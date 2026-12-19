@@ -394,40 +394,11 @@ export function emptyToolSurfaceFlags(): string[] {
   return ["--tools", ""];
 }
 
-/** The advisor capability's CLI spelling (issue #33 / ADR 0042), deliberately
- *  **not** folded into `pinnedModelFlags` above: that helper is shared with the
- *  board's own CLI calls (`ClaudeDraftClient`, `ClaudeTranslationClient`), and
- *  an advisor there would make every draft poll and every display-time
- *  translation consult a stronger model. The capability belongs to a worker
- *  session, so only the worker spawn site spells it.
- *
- *  Not adding an advisor to those calls is **not** the same as keeping one out
- *  of them, and this helper only ever did the former (issue #174): the host's
- *  own `advisorModel` rode in regardless, and it was measured doing exactly
- *  that. Keeping it out is `boardCallEnv`'s job, one per Board call (ADR 0044).
- *
- *  Absent capability is not spelled by omitting the flag. Omission leaves the
- *  answer to the configuration sources: `advisorModel` in the project tier, the
- *  one the board admits with `--setting-sources project`, attaches an advisor
- *  (measured 2026-08-04). The workspace's settings files no longer reach a worker
- *  (ADR 0346 決定1); the explicit no stays as a second wall, because this path
- *  would make a session the registry declared
- *  advisor-less burn a stronger model while worker_spawned recorded `null`,
- *  which is precisely the attribution the whole capability is instrumented to
- *  protect. So absence is spelled as an explicit no, in the one env var that
- *  overrides every configuration source (measured: it closes the project tier
- *  too). The user tier is separately already blocked by `--setting-sources
- *  project` alone (measured) — this var is not what buys that. */
-export function advisorSpawnFlags(advisor: string | undefined): string[] {
-  return advisor === undefined ? [] : ["--advisor", advisor];
-}
-
-/** The one env var that closes the advisor whatever the configuration sources
- *  say (measured: it beats both the project settings tier and an explicit
- *  `--advisor` flag). Named once because "this session has no advisor" must
- *  have exactly one spelling — `workerSpawnEnv` sets it, and `boardCallEnv`,
- *  `usageScrapeEnv` and `moonshotCliAuthEnv` through `BOARD_CLI_CLOSED`; a
- *  typo in any of them would fail open and silently. */
+/** The one env var that closes the pinned CLI's advisor whatever the configuration sources
+ *  say. ADR 0514 決定2: every Claude process the board starts declares the absence, because a
+ *  settings file can attach one (`advisorModel` in the project tier, measured 2026-08-04).
+ *  Named once — a typo in any of the env functions would fail open and silently. Dropped when
+ *  the pinned CLI no longer has an advisor. */
 const ADVISOR_DISABLE_ENV = "CLAUDE_CODE_DISABLE_ADVISOR_TOOL";
 
 /** The env var that closes the model's own reasoning (ADR 0062 決定2), named
@@ -465,7 +436,7 @@ const BASH_MAX_TIMEOUT_MS = 60 * 60_000;
 export const MCP_DESCRIPTION_LENGTH_ENV = "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH";
 export const MCP_DESCRIPTION_LENGTH = 16_384;
 
-/** Board call と Moonshot の認証 probe は worker session ではないので advisor を持たず(ADR 0044)、CLI は自分で更新しない
+/** Board call と Moonshot の認証 probe も advisor の不在を宣言し(ADR 0044 / ADR 0514 決定2)、CLI は自分で更新しない
  *  (ADR 0186 決定4)。 */
 const BOARD_CLI_CLOSED = { [ADVISOR_DISABLE_ENV]: "1", [AUTOUPDATER_DISABLE_ENV]: "1" } as const;
 
@@ -550,9 +521,7 @@ function readMoonshotApiKey(keyFile: string): string {
 /** The env every **Board call** carries (issue #174 / ADR 0044) — the board's
  *  own CLI invocations: the draft poll, display-time translation, and the
  *  worker-shaped pings and probes (the usage scrape has its own env,
- *  `usageScrapeEnv`). None of them is a worker session,
- *  so none of them has an advisor: there is no in-task judgement to consult
- *  about, and no slot, assignee or decision log to attribute the cost to.
+ *  `usageScrapeEnv`). None of them has an advisor (ADR 0514 決定2).
  *
  *  The absence is spelled here rather than left to the flags these calls
  *  already pass, because **measured 2026-08-04: `--safe-mode` does not block
@@ -608,10 +577,8 @@ export function boardCallEnvWithoutThinking(): NodeJS.ProcessEnv {
 }
 
 /** anthropics/claude-code#69238: the CLI's stream byte-idle deadline defaults
- *  to 3 minutes, which a slow advisor consultation can exceed. 10 minutes is
- *  the value the Pi ran under while this was a host-side stopgap, kept as-is so
- *  moving it into the adapter changes nothing about behaviour — and it is the
- *  value ADR 0041's `work` = 90分 reasons against. */
+ *  to 3 minutes. 10 minutes is the value ADR 0041's `work` = 90分 reasons
+ *  against. */
 const STREAM_IDLE_TIMEOUT_MS = 600_000;
 
 /** What one worker spawn carries (ADR 0097 決定4 / issue #445): the resolved
@@ -632,26 +599,14 @@ const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatt
  *  `HOME`, `TMPDIR` at the task temp, host git config closed) plus the Claude
  *  adapter's injection set, and nothing else — a host var reaches the worker
  *  only by being enumerated here. The env-tier CLI knobs it pins (ADR 0005),
- *  beside the git identity vars, are **independent** concerns, deliberately not
- *  named for the advisor as a whole — only the first is advisor-scoped:
+ *  beside the git identity vars, are **independent** concerns:
  *
- *  1. `CLAUDE_CODE_DISABLE_ADVISOR_TOOL` — the explicit no described on
- *     `advisorSpawnFlags`, hence the parameter. "This session has no advisor"
- *     has this one spelling, whether the cause is a definition without the
- *     capability or the board's advisor ceiling (ADR 0208). A present advisor
- *     leaves it out, and a host that exports it — `/etc/default/tidepool` is a
- *     live, human-edited surface — cannot strip the advisor, because the var
- *     is not in the enumeration (issue #174 / ADR 0044 決定4; measured
- *     2026-08-04: **the env beats an explicit `--advisor` flag**).
- *  2. The two #69238 stream timeouts — **unconditional, and they must stay
- *     that way.** An advisor consultation re-reads the whole transcript
- *     uncached, so its latency grows with the conversation and can reach the
- *     CLI's 3-minute byte-idle deadline; widening both is the documented
- *     workaround. It is tempting to scope them to advisor-on sessions since
- *     that is what motivated them — **don't**: ADR 0041 justifies the
+ *  1. `ADVISOR_DISABLE_ENV` — unconditional (ADR 0514 決定2): the pinned CLI
+ *     still has an advisor, and `advisorModel` in a settings file the worker
+ *     reads would attach one.
+ *  2. The two #69238 stream timeouts — **unconditional**: ADR 0041 justifies the
  *     watchdog's `work` = 90分 on a 10-minute idle timeout covering *every*
- *     session, so scoping these would silently pull that premise out from
- *     under the advisor-off ones and leave them with no backstop short of 90
+ *     session, so a session without them would have no backstop short of 90
  *     minutes. They live here rather than in the host's
  *     `/etc/default/tidepool` because that was a second source of truth
  *     invisible to both the registry and the board's code.
@@ -683,8 +638,8 @@ const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatt
  *  refusal-swap stoppers (a refusal's same-model retry and model swap stay
  *  allowed, ADR 0215 決定1), the subagent model overrides (ADR 0287 決定3) and
  *  `CLAUDE_CODE_SANDBOXED` (the workspace-trust predicate, ADR 0354 決定1), the
- *  pin overrides (#2351: the effort env beats `--effort`, the alias remaps beat
- *  `--advisor <alias>`), and the host's GitHub / OpenAI credentials (ADR 0024
+ *  pin overrides (#2351: the effort env beats `--effort`, the alias remaps repoint
+ *  a model alias), and the host's GitHub / OpenAI credentials (ADR 0024
  *  決定3 / ADR 0098 — the CLI passes every env but its own credentials through
  *  to Bash, ADR 0070's measurement).
  *
@@ -699,7 +654,6 @@ const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatt
  *  Beyond these, effort mapping and context-window knobs are #447's
  *  measurements, not guesses to bake in here. */
 export function workerSpawnEnv(
-  advisor: string | undefined,
   routing: ProviderRouting,
   taskTemp: string,
   configDir: string,
@@ -714,7 +668,7 @@ export function workerSpawnEnv(
     [BACKGROUND_TASKS_DISABLE_ENV]: "1",
     BASH_MAX_TIMEOUT_MS: String(BASH_MAX_TIMEOUT_MS),
     [MCP_DESCRIPTION_LENGTH_ENV]: String(MCP_DESCRIPTION_LENGTH),
-    ...(advisor === undefined ? { [ADVISOR_DISABLE_ENV]: "1" } : {}),
+    [ADVISOR_DISABLE_ENV]: "1",
     // ADR 0293 / ADR 0037 機構2: the sandbox's settings stub must not clear the task checkout's sparse S bit.
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: EXPECT_FILES_OUTSIDE_OF_PATTERNS.key,
@@ -2066,11 +2020,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             kind: "worker_spawned",
             registry_commit: registry.commit,
             definition_version: definition.version,
-            // issue #33 判断6: what the board pinned, not what the frontmatter said
-            // — the two differ under the board's advisor ceiling, and only the
-            // frontmatter is recoverable from registry_commit above.
-            advisor: routing.advisor ?? null,
-            // ADR 0110 決定3: 選んだ実行設定とその出所(advisor の出所も —— ADR 0208 決定6)。
+            // ADR 0110 決定3: 選んだ実行設定とその出所。
             provider: routing.provider,
             model: routing.model,
             effort: routing.effort,
@@ -2246,11 +2196,6 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           // point 5).
           ...(enforcement.disableSlashCommands ? ["--disable-slash-commands"] : []),
           ...pinnedModelFlags(routing.model, routing.effort),
-          // issue #33: spelled here and not inside pinnedModelFlags — that helper
-          // is shared with the board's own draft/translation CLI calls, which must
-          // never acquire an advisor. Absence is not spelled by omission; see
-          // advisorSpawnFlags.
-          ...advisorSpawnFlags(routing.advisor),
           "--mcp-config",
           mcpConfigPath,
           "--strict-mcp-config",
@@ -2276,7 +2221,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           // the whole env is workerSpawnEnv's enumeration (ADR 0358 決定1); the
           // git identity carries no key it sets, so layering it after is safe.
           env: {
-            ...workerSpawnEnv(routing.advisor, routing, taskTemp, configDir),
+            ...workerSpawnEnv(routing, taskTemp, configDir),
             ...agentGitIdentityEnv(agent.name),
           },
         },

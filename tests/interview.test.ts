@@ -1,10 +1,9 @@
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
-import type { AdvisorCeiling } from "../src/claude-model-alias.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
-import { applyExecutionSettingsChange, executionSettingsFor, firstSelectable } from "../src/execution-setting.js";
+import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execution-setting.js";
 import { registerThroughHumanDoor } from "../src/human-verbs.js";
 import { taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace } from "../src/landing.js";
 import { questionAnnotations } from "../src/memory.js";
@@ -108,7 +107,7 @@ it("root の走る段は盤面の判断の段・測る段・root の段の名指
     const db = openDb(":memory:");
     applyExecutionSettingsChange(db, { setting: "judgement_tier", value: judgement }, "webui", new Date(0));
     const { root } = registerInterview(db, [opusHigh], fields);
-    const [setting] = executionSettingsFor(db, { provider: [{ name: "anthropic", advisor: false }] }, getTask(db, root.id)!);
+    const [setting] = executionSettingsFor(db, { provider: ["anthropic"] }, getTask(db, root.id)!);
     return tierNameOf(db, setting!.tier_id);
   };
   expect(tierOf("economy", { tier: "standard" })).toBe("standard");
@@ -118,7 +117,7 @@ it("root の走る段は盤面の判断の段・測る段・root の段の名指
 
 /** 子が走る pin: anthropic の entry を持つ agent の候補の値と段。 */
 function pinOf(db: Db, taskId: string) {
-  const [setting] = executionSettingsFor(db, { provider: [{ name: "anthropic", advisor: false }] }, getTask(db, taskId)!);
+  const [setting] = executionSettingsFor(db, { provider: ["anthropic"] }, getTask(db, taskId)!);
   return setting && { provider: setting.provider, model: setting.model, effort: setting.effort, tier_id: setting.tier_id, source: setting.source.tier };
 }
 
@@ -508,7 +507,7 @@ it("probe の破綻の報告への abandon と retry も root の cancel を未�
 
 /** 既定 agent の entry と、それを読む判定の口(ADR 0253 決定3)。entry はテストが後から書き換える。 */
 function runnablePort(db: Db, ...providers: Provider[]) {
-  const entry = agent(false, ...providers);
+  const entry = agent(...providers);
   return { entry, runnable: { candidates: (task: Parameters<typeof executionSettingsFor>[2]) => executionSettingsFor(db, entry, task) } };
 }
 /** 旧い root 以外の root の数 —— retry が登録した新しい Interview。 */
@@ -628,7 +627,7 @@ it("既定の実環境を数える受験者は workspace の停止で候補か�
   const { db, root } = registerInterview();
   const [examinee] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD) as [Task];
   const isExcluded = () => entryExclusionPredicate(db, (task) =>
-    executionSettingsFor(db, { provider: [{ name: "anthropic", advisor: false }] }, task), "reef")(examinee);
+    executionSettingsFor(db, { provider: ["anthropic"] }, task), "reef")(examinee);
   expect(nextSlotTask(db, "reef")?.id).toBe(examinee.id);
   expect(isExcluded()).toBe(false);
 
@@ -705,43 +704,21 @@ it("鍵の受験者が前に決着した Interview の root が、model の鍵�
 });
 
 /** root に対象を1つ持たせ、それを pin した子を返す。 */
-function pinnedChild(target: Record<string, unknown>, ceiling: AdvisorCeiling = "off") {
+function pinnedChild(target: Record<string, unknown>) {
   const { db, root } = registerInterview(undefined, [target], { tier: "frontier" });
-  applyExecutionSettingsChange(db, { setting: "advisor_ceiling", value: ceiling }, "webui", new Date(0));
   const [child] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
   return { db, child: child! };
 }
-const agent = (advisor: boolean, ...providers: Provider[]) => ({ provider: providers.map((name) => ({ name, advisor })) });
+const agent = (...providers: Provider[]) => ({ provider: providers });
 const opus46 = { provider: "anthropic", model: "claude-opus-4-6", effort: "high" };
 
 it("受験者は selector の並びを通らず、表に無い対象の (provider, model, effort) と対象の段の候補だけを持つ —— 出所は interview(ADR 0199 決定2 / ADR 0210 決定4)", () => {
   const { db, child } = pinnedChild(opus46);
-  expect(executionSettingsFor(db, agent(false, "openai", "anthropic"), child)).toEqual([
-    { provider: "anthropic", model: "claude-opus-4-6", effort: "high", advisor: undefined, tier_id: tierIdOf(db, "frontier"), source: { tier: "interview", provider: "interview" } },
+  expect(executionSettingsFor(db, agent("openai", "anthropic"), child)).toEqual([
+    { provider: "anthropic", model: "claude-opus-4-6", effort: "high", tier_id: tierIdOf(db, "frontier"), source: { tier: "interview", provider: "interview" } },
   ]);
-  // pin の Provider を entry に持たない agent には候補が無い
-  expect(executionSettingsFor(db, agent(false, "openai"), child)).toEqual([]);
-});
-
-it("pin の advisor は本番と同じ導出 —— 上限の alias、上限より上の main は advisor 無しで走り、知らない系列は advisor の entry の候補から外れる(ADR 0208)", () => {
-  const advisorOf = (target: Record<string, unknown>, ceiling: AdvisorCeiling) => {
-    const { db, child } = pinnedChild(target, ceiling);
-    return executionSettingsFor(db, agent(true, "anthropic"), child).map(({ advisor, source }) => ({ advisor, source: source.advisor }));
-  };
-  expect(advisorOf(opus46, "fable")).toEqual([{ advisor: "fable", source: "ceiling" }]);
-  expect(advisorOf(opus46, "sonnet")).toEqual([{ advisor: undefined, source: "main_above_ceiling" }]);
-  expect(advisorOf(opus46, "off")).toEqual([{ advisor: undefined, source: "off" }]);
-  expect(advisorOf({ ...opus46, model: "claude-ghost-1-0" }, "fable")).toEqual([]);
-});
-
-it("pin の Fable の advisor は Fable の窓で下がらず外れもせず、Provider の除外で候補が尽きる(ADR 0489 決定1)", () => {
-  const { db, child } = pinnedChild(opus46, "fable");
-  const candidates = executionSettingsFor(db, agent(true, "anthropic"), child);
-  expect(firstSelectable(candidates, { providers: [], models: [{ provider: "anthropic", model: "fable" }] })).toMatchObject({
-    advisor: "fable",
-    source: { advisor: "ceiling" },
-  });
-  expect(firstSelectable(candidates, { providers: ["anthropic"], models: [] })).toBeNull();
+  // pin の Provider を持たない agent には候補が無い
+  expect(executionSettingsFor(db, agent("openai"), child)).toEqual([]);
 });
 
 it("受験者は着地しない —— 完了しても着地の根にも「着地待ち」の数にも入らない(ADR 0241 / ADR 0226)", () => {
@@ -771,7 +748,7 @@ function ranChildren(db: Db, root: Task) {
   const targets = interviewTargets(db, root.id)!;
   return poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD).map((child, i) => {
     const { model, effort } = targets[i]!;
-    const spawned = { ...WORKER_SPAWNED, advisor: null, model, effort, tier_id: tierIdOf(db, root.tier!) };
+    const spawned = { ...WORKER_SPAWNED, model, effort, tier_id: tierIdOf(db, root.tier!) };
     appendEvent(db, { taskId: child.id, actorId: "tako", origin: "board", at: new Date(0), payload: spawned });
     return completeTask(db, child, WORK_COMPLETION, "tako", new Date(0), "worker");
   });

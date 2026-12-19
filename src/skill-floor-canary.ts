@@ -46,8 +46,8 @@ export function skillFloorSpawn(
     "--settings", input.settingsFile,
     "--max-turns", "15",
   ];
-  const routing = { provider: "anthropic" as const, model: "haiku", effort: "low", advisor: undefined, tier_id: 0, source: { tier: "board" as const, provider: "only" as const }, moonshotApiKey: undefined };
-  return { settings, args, env: workerSpawnEnv(undefined, routing, input.taskTemp, input.configDir) };
+  const routing = { provider: "anthropic" as const, model: "haiku", effort: "low", tier_id: 0, source: { tier: "board" as const, provider: "only" as const }, moonshotApiKey: undefined };
+  return { settings, args, env: workerSpawnEnv(routing, input.taskTemp, input.configDir) };
 }
 
 /** PASS = 期待どおり。FAIL = 床が抜けた、または床が頼る観測が成り立たない(exit 1)。VACUOUS = 測れなかった(exit 2)。

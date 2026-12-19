@@ -100,40 +100,16 @@ it("session の窓の中に盤面の判断があっても、Precedent の decisi
   expect(episode.markers.map((marker) => marker.eventId)).toEqual([7, 8]);
 });
 
-it("構造マーカー(advisor 相談・commit)は行動列内の位置に並び、advisor は行動行にはならない(ADR 0083 追記 2 決定5)", () => {
+it("構造マーカー(commit)は行動列内の位置に並び、過去の transcript の advisor 相談は行動行にもマーカーにもならない(ADR 0083 追記 2 決定5 / ADR 0514 決定1)", () => {
   const episode = project();
 
   expect(episode.markers.map((m) => [m.kind, m.position])).toEqual([
     ["decision", 2],
-    ["advisor", 5],
     ["decision", 5],
     ["decision", 6],
     ["commit", 8],
   ]);
-  // advisor 相談はマーカーだけ — 結果は暗号化されていて抽出するものが無い
   expect(episode.actions.map((a) => a.tool)).not.toContain("advisor");
-});
-
-it("advisor マーカーは助言が返った結果の行に置き、失敗した呼び出しには置かない(ADR 0214)", () => {
-  const call = (id: string, uuid: string) =>
-    `{"type":"assistant","uuid":"${uuid}","message":{"content":[{"type":"server_tool_use","id":"${id}","name":"advisor","input":{}}]}}`;
-  const result = (id: string, uuid: string, content: string) =>
-    `{"type":"assistant","uuid":"${uuid}","message":{"content":[{"type":"advisor_tool_result","tool_use_id":"${id}","content":${content}}]}}`;
-  const episode = project({
-    events: fixtureEvents().filter((e) => e.id === 5),
-    transcriptLines: [
-      '{"type":"system","subtype":"init","claude_code_version":"2.1.237"}',
-      call("s1", "u1"),
-      result("s1", "u2", '{"type":"advisor_tool_result_error","error_code":"too_many_requests"}'),
-      '{"type":"assistant","uuid":"u3","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}',
-      call("s2", "u4"),
-      result("s2", "u5", '{"type":"advisor_redacted_result","encrypted_content":"x"}'),
-    ],
-  });
-
-  expect(episode.markers).toEqual([
-    { kind: "advisor", position: 1, eventId: null, missingReason: null, transcriptRef: "u5" },
-  ]);
 });
 
 it("compaction 境界はマーカーになる(綴りは想定 — 実物が未観測でも黙って壊れない)", () => {
@@ -433,7 +409,7 @@ const codexEvents = (): EventRow[] => {
     { id: 400, task_id: task, actor_id: "codex-agent", origin: "board", kind: "worker_spawned", payload: { ...WORKER_SPAWNED, harness: "codex", cli_version: "codex-cli 0.147.0" }, created_at: at },
     { id: 500, task_id: task, actor_id: "codex-agent", origin: "worker", kind: "memory_pulled", payload: { kind: "memory_pulled", verb: "read_memory", input: {}, returned_ids: [7], watermark: 3 }, created_at: at },
     { id: 501, task_id: task, actor_id: "codex-agent", origin: "worker", kind: "decision_logged", payload: { kind: "decision_logged", line: "chose path A" }, created_at: at },
-    { id: 502, task_id: task, actor_id: "codex-agent", origin: "board", kind: "worker_exited", payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: 400, output_closed: true, usage: null }, created_at: at },
+    { id: 502, task_id: task, actor_id: "codex-agent", origin: "board", kind: "worker_exited", payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: 400, output_closed: true, usage: null }, created_at: at },
   ];
 };
 const projectCodex = (transcriptLines = codexTranscriptLines()) =>

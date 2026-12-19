@@ -2,10 +2,11 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { buildAllocationReviewInput } from "../src/allocation-review.js";
 import { appendEvent, getEvent, type TaskScopedPayload } from "../src/events.js";
 import { listPrecedents } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
-import { backfillEpisodes, listEpisodes, projectAndPersist } from "../src/precedent.js";
+import { backfillEpisodes, episodeMarkerKinds, episodesOfMarkers, listEpisodes, projectAndPersist } from "../src/precedent.js";
 import { attributedObjection, bundledObjection, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, seedFixtureBoard, WORKER_SPAWNED, writeFixtureTranscript } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -42,7 +43,6 @@ it("投影した Episode は (workspace, agent) で時系列に引け、行動�
   });
   expect(episode!.markers.map((m) => [m.kind, m.position])).toEqual([
     ["decision", 2],
-    ["advisor", 5],
     ["decision", 5],
     ["decision", 6],
     ["commit", 8],
@@ -50,6 +50,22 @@ it("投影した Episode は (workspace, agent) で時系列に引け、行動�
   // 別の agent / workspace では引けない
   expect(listEpisodes(db, { agent: "shako" })).toEqual([]);
   expect(listEpisodes(db, { workspace: "other" })).toEqual([]);
+});
+
+// ADR 0514 決定4: 版を上げず移行もしないので、advisor のマーカーの行は今の版の Episode に残る
+it("advisor のマーカーを持つ過去の Episode も、Precedent と配分評価の読みは落ちずに読む", async () => {
+  const db = seedFixtureBoard();
+  const transcriptPath = writeFixtureTranscript(await logDir(), `${FIXTURE_TASK}.${FIXTURE_SPAWNED_EVENT_ID}.stream.jsonl`);
+  projectAndPersist(db, { workerSpawnedEventId: FIXTURE_SPAWNED_EVENT_ID, transcriptPath });
+  // 古い表の CHECK が受けていた行(setup のみ)
+  db.pragma("ignore_check_constraints = ON");
+  db.prepare("INSERT INTO episode_markers (episode_id, seq, kind, position) SELECT id, 99, 'advisor', 5 FROM episodes").run();
+
+  const [episode] = listEpisodes(db, { workspace: "sandbox", agent: "tako" });
+  expect(episode!.markers.filter((m) => m.kind === "decision").map((m) => m.eventId)).toEqual([6, 7, 8]);
+  expect([...episodesOfMarkers(db, [6]).keys()]).toEqual([6]);
+  const markers = episodeMarkerKinds(db, FIXTURE_SPAWNED_EVENT_ID);
+  expect(buildAllocationReviewInput({ verdict: null, findings: null, tier: "economy", spawned: WORKER_SPAWNED, exited: undefined, markers }).actions).toEqual({ compactions: 0, commits: 1 });
 });
 
 it("同じ session を同じ extractor_version で二度投影しても Episode は増えない", async () => {
@@ -188,7 +204,7 @@ it("読み口は同じ (workspace, agent) の Episode を時系列(session を�
     "INSERT INTO events (id, task_id, actor_id, origin, kind, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   ).run(
     12, FIXTURE_TASK, "tako", "board", "worker_spawned",
-    JSON.stringify({ kind: "worker_spawned", registry_commit: "abc", definition_version: "0.1.1", advisor: null }),
+    JSON.stringify({ kind: "worker_spawned", registry_commit: "abc", definition_version: "0.1.1" }),
     "2026-08-20T06:30:00.000Z",
   );
   writeFixtureTranscript(dir, `${FIXTURE_TASK}.12.stream.jsonl`);

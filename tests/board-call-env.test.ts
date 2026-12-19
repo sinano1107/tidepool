@@ -13,7 +13,7 @@ import { stubHostEnvDecoys } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 /** Board call(盤面呼び出し / ADR 0044): 盤面が自分の機能のために回す CLI 呼び出しは
- *  worker session ではなく、したがって advisor を持たない。ここが見張るのは
+ *  worker session ではないが、同じく advisor を持たない(ADR 0514 決定2)。ここが見張るのは
  *  「不在がホストの設定に委ねられていないこと」—— issue #174 の実測(2026-08-04)では、
  *  下書き・翻訳が既に渡していた `--safe-mode` も `--max-turns 1` も advisor を塞がず、
  *  ホストの `advisorModel` が opus を焼いていた。

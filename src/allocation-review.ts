@@ -21,20 +21,19 @@ type Exited = Extract<EventPayload, { kind: "worker_exited" }>;
 
 /** Board call に渡す入力。**model 名を持つのは Board call だけ** —— review session
  *  はこれを見ない(ADR 0111 決定4)。`usage` の null は worker_exited の usage 欠測、`actions` の null は Precedent の
- *  episode 行が無い session。`output_observations` の null は exit が無いか復旧が transcript を読めなかった session(ADR 0432 決定2)、
- *  `output_observations.advisor.usage` の null は測れなかった費用。Codex の session は `output_observations` と `actions` の欄を
- *  持たない —— 構造的に観測できない欄は外し、null は観測できたが観測しなかったときに限る(ADR 0432 決定4)。 */
+ *  episode 行が無い session。`output_observations` の null は exit が無いか復旧が transcript を読めなかった session(ADR 0432 決定2)。
+ *  Codex の session は `output_observations` と `actions` の欄を持たない —— 構造的に観測できない欄は外し、null は観測できたが観測しなかったときに限る(ADR 0432 決定4)。 */
 export interface AllocationReviewInput {
   verdict: string | null;
   findings: string | null;
   setting: Pick<
     Extract<EventPayload, { kind: "worker_spawned" }>,
-    "provider" | "model" | "effort" | "advisor" | "source"
+    "provider" | "model" | "effort" | "source"
   >;
   tier: Tier;
   usage: Exited["usage"];
-  output_observations?: Pick<Exited, "model_swaps" | "refusals" | "advisor"> | null;
-  actions?: { advisor_consultations: number; compactions: number; commits: number } | null;
+  output_observations?: Pick<Exited, "model_swaps" | "refusals"> | null;
+  actions?: { compactions: number; commits: number } | null;
 }
 
 /** The Board call seam (draft / translation client と同型): `setting` は盤面が
@@ -49,7 +48,7 @@ export interface AllocationClient {
 
 /** 入力の組み立て(ドメイン層の純関数、spec #541)。verdict と findings は統合レビューの判断の行(ADR 0278 決定5)、実行設定と出所は
  *  被レビュー task の対象 `worker_spawned`、走った段はその `tier_id` の名前、usage はその session の `worker_exited`、
- *  行動列は Precedent のマーカー(相談 / compaction / commit)の計数。 */
+ *  行動列は Precedent のマーカー(compaction / commit)の計数。 */
 export function buildAllocationReviewInput(data: {
   verdict: string | null;
   findings: string | null;
@@ -67,7 +66,6 @@ export function buildAllocationReviewInput(data: {
       provider: data.spawned.provider,
       model: data.spawned.model,
       effort: data.spawned.effort,
-      advisor: data.spawned.advisor,
       source: data.spawned.source,
     },
     tier: data.tier,
@@ -77,13 +75,12 @@ export function buildAllocationReviewInput(data: {
   if (data.spawned.harness === "codex") return common;
   return {
     ...common,
-    // ADR 0432 決定2: 読めなかった session の `[]` / null は観測ではない —— 欄ごとの null だと advisor の null が「相談なし」と読まれる
+    // ADR 0432 決定2: 読めなかった session の `[]` は観測ではない
     output_observations:
       exited === undefined || exited.stream_read === false
         ? null
-        : { model_swaps: exited.model_swaps, refusals: exited.refusals, advisor: exited.advisor },
-    actions:
-      markers === null ? null : { advisor_consultations: count("advisor"), compactions: count("compaction"), commits: count("commit") },
+        : { model_swaps: exited.model_swaps, refusals: exited.refusals },
+    actions: markers === null ? null : { compactions: count("compaction"), commits: count("commit") },
   };
 }
 

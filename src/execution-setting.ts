@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
-import { ADVISOR_CEILINGS, type AdvisorCeiling, type AdvisorSource, claudeAdvisorFor, isClaudeModelAlias } from "./claude-model-alias.js";
+import { isClaudeModelAlias } from "./claude-model-alias.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
@@ -215,24 +215,18 @@ export const SEED_EXECUTION_SETTINGS: ExecutionSettingTable = [
   { provider: "openai", tier: "frontier", model: "gpt-6.2-astra", effort: "medium", price_in: 8, price_out: 40 },
 ];
 
-/** worker session が実際に走る計算資源の組(GLOSSARY.md「実行設定」)と、その出所。
- *  `advisor` が undefined であって null でないのは、消費する側 ——
- *  `advisorSpawnFlags` と `workerSpawnEnv`(claude-worker.ts)—— が「不在」を
- *  undefined で綴るため。`worker_spawned.advisor` の null はイベント層の綴りで
- *  ある。 */
+/** worker session が実際に走る計算資源の組(GLOSSARY.md「実行設定」)と、その出所。 */
 export interface ExecutionSetting {
   provider: Provider;
   model: string;
   effort: string | null;
-  advisor: string | undefined;
   /** 解決した段(ADR 0210 決定1)。候補は要求ティアの行だけなので、走った段 = pickup が解決した段。 */
   tier_id: TierId;
-  /** ADR 0110 決定3: 選んだ値だけでなく**なぜその値になったか**を刻む。今は
-   *  ティアの出所1つ —— `"task"` は task の要求列、`"agent"` は agent の既定ティア(盤面、ADR 0410 決定1)、
+  /** ADR 0110 決定3: 選んだ値だけでなく**なぜその値になったか**を刻む。
+   *  ティアの出所は —— `"task"` は task の要求列、`"agent"` は agent の既定ティア(盤面、ADR 0410 決定1)、
    *  `"review_tier"` はレビュー専用の要求、`"board"` は盤面既定。未指定(列が null)と「既定を選んだ」が
-   *  記録上区別されるのはこの1値による。`advisor` は advisor を有効にした entry の候補だけが持つ advisor の出所
-   *  (ADR 0208 決定6)—— pin の綴りだけでは、上限から下がった理由を記録から区別できない。 */
-  source: { tier: TierSource; provider: ProviderSource; advisor?: AdvisorSource };
+   *  記録上区別されるのはこの1値による。 */
+  source: { tier: TierSource; provider: ProviderSource };
 }
 
 /** entry を候補から外す資源(GLOSSARY.md「Selector」/ ADR 0110 決定3)。Throttle の
@@ -253,8 +247,7 @@ const NO_EXCLUSIONS: ExecutionExclusions = { providers: [], models: [] };
 /** 観測された1つの窓が、この model に当たるか。**綴りはここ1つ**(issue #544):
  *  除外を当てる `firstSelectable` と、scheduler が「この設定に関係する窓」を絞る
  *  filter が別々の式を持つと、保存された観測を読む表示と同じ poll で観測し直す
- *  ゲートが、全テスト緑のまま非 fable の model 名でズレる。実行設定に当てるときは
- *  main の model だけを渡す —— advisor の model と、相談がどの窓に入るかは別の事実(ADR 0489 決定1)。
+ *  ゲートが、全テスト緑のまま非 fable の model 名でズレる。
  *
  *  部分一致を持つのは、Throttle の窓が系列単位の枠だから —— `fable` の窓は
  *  `claude-fable-5-2` の行に当たる。学習器の行との照合は完全一致で、この式を
@@ -275,9 +268,8 @@ export function windowMatchesModel(windowModel: string, model: string): boolean 
  *  だが省略を `undefined` として**明示させる** —— 任意フィールドにすると、新しい
  *  呼び手が task の要求を渡し忘れても型が通り、要求が黙って落ちる。 */
 export interface SelectorInput {
-  /** この agent が走ってよい Provider entry(ADR 0110 決定1)。長さ1なら今日の
-   *  単一 Provider の agent で、選択は「それしか無かった」になる。 */
-  entries: readonly { provider: Provider; advisor: boolean }[];
+  /** この agent が走ってよい Provider(ADR 0110 決定1)。長さ1なら選択は「それしか無かった」になる。 */
+  providers: readonly Provider[];
   /** Provider 順位(盤面設定 `execution_defaults.provider_rank`、未設定 = 盤面が知る Provider の
    *  宣言順 `PROVIDER_VALUES`)。**入力であって定数ではない** —— 盤面境界の薄い
    *  ラッパ(`selectorInputFor`)が DB から読んで渡す。`PROVIDER_VALUES` の順列で
@@ -299,9 +291,6 @@ export interface SelectorInput {
   boardTier: Tier;
   /** 盤面の生きている段(`liveTierRows`): 解決した段の名前を候補が運ぶ id に引く(ADR 0210 決定1)。 */
   tiers: readonly { id: TierId; name: Tier }[];
-  /** 盤面設定: advisor の上限(ADR 0208 決定1)。`off` なら advisor を有効にした entry を advisor の無い entry
-   *  として選ぶ(決定3)。 */
-  advisorCeiling: AdvisorCeiling;
 }
 
 /** 価格の鍵(ADR 0114 決定4): out 単価、同額なら in 単価。 */
@@ -335,18 +324,6 @@ export function anthropicBoardCallRow(db: Db, tier: Tier, windowClosed: (model: 
   return row;
 }
 
-/** 1つの main に付く advisor の候補(ADR 0208): 真の entry だけが main と盤面の上限から導出する。導出できない main
- *  は候補にならず(`undefined`)、上限の `off` と main が上限より上は advisor 無しで残る。表の行の候補と
- *  Interview の pin の候補が同じこの1本を通る(ADR 0199 決定2)。 */
-function withAdvisor<M extends { model: string }>(
-  entry: { advisor: boolean },
-  main: M,
-  ceiling: AdvisorCeiling,
-): { main: M; advisor: string | undefined; source?: AdvisorSource } | undefined {
-  const derived = entry.advisor ? claudeAdvisorFor(main.model, ceiling) : { advisor: undefined };
-  return derived && { main, ...derived };
-}
-
 /** Interview の対象の綴り(ADR 0199 決定2 / ADR 0273 決定6): 人間の登録の扉の一覧の形。段は対象でなく root の tier。値の検査は
  *  domain(registerTask)が言う。 */
 export const interviewTargetSchema = z.object({ provider: requiredTextSchema, model: requiredTextSchema, effort: requiredTextSchema.nullable() }).strict();
@@ -355,35 +332,16 @@ export const interviewTargetSchema = z.object({ provider: requiredTextSchema, mo
 type PinnedTarget = { provider: Provider; model: string; effort: string | null; tier_id: TierId };
 
 /** Interview の子の候補(ADR 0199 決定2): selector の並びを通らず、pin した対象の (provider, model, effort) と対象の段で走る。
- *  advisor は本番と同じ導出で、表も段も読まない。pin の Provider の entry を持たない agent には候補が無い。 */
+ *  表も段も読まない。pin の Provider を持たない agent には候補が無い。 */
 function pinnedCandidates(request: SelectorInput, pin: PinnedTarget): ExecutionSetting[] {
-  const entry = request.entries.find((e) => e.provider === pin.provider);
-  const candidate = entry && withAdvisor(entry, pin, request.advisorCeiling);
-  if (!candidate) return [];
-  const { advisor, source } = candidate;
-  return [
-    {
-      provider: pin.provider,
-      model: pin.model,
-      effort: pin.effort,
-      advisor,
-      tier_id: pin.tier_id,
-      source: { tier: "interview", provider: "interview", ...(source && { advisor: source }) },
-    },
-  ];
+  if (!request.providers.includes(pin.provider)) return [];
+  return [{ provider: pin.provider, model: pin.model, effort: pin.effort, tier_id: pin.tier_id, source: { tier: "interview", provider: "interview" } }];
 }
 
-/** entry 集合から要求ティアの行を全部集め、優先順位の鍵で並べる(ADR 0110 決定3 /
+/** agent の Provider から要求ティアの行を全部集め、優先順位の鍵で並べる(ADR 0110 決定3 /
  *  ADR 0114 決定3・4)。**除外は当てない** —— 除外は観測のたびに育つので、盤面境界が
  *  候補を1度作り、除外が増えるたびに `selectable` を引き直す形にしてある。
- *  要求ティアの行を持たない entry は候補に入らない(Throttle と同じ「除外」)。
- *
- *  advisor の model は agent.md には書かれない: 真のときだけ main の行と盤面の上限から導出する
- *  (`claudeAdvisorFor`、ADR 0208 —— 表もティアも読まない)。advisor を宣言
- *  できるのは anthropic の entry だけで(ADR 0097)、adapter が候補にしない行(知らない系列、
- *  advisor を受けられない世代 —— ADR 0200 追記 2026-10-07)は advisor つきの entry の候補にしない —— advisor 無しで黙って走らせず、
- *  CLI が起動時に断る組も pin しない。上限が `off` のときと main が上限より上のときの advisor 無しは除外ではなく、
- *  候補に残る(ADR 0208 決定2・3)。 */
+ *  要求ティアの行を持たない Provider は候補に入らない(Throttle と同じ「除外」)。 */
 function executionSettingCandidates(
   request: SelectorInput,
   table: ExecutionSettingTable,
@@ -397,24 +355,13 @@ function executionSettingCandidates(
   const priority = request.priority ?? BOARD_DEFAULT_PRIORITY;
   const tierId = request.tiers.find((t) => t.name === tier)!.id;
   const providerSource: ProviderSource =
-    request.entries.length === 1 ? "only" : priority === "cost" ? "cost" : "rank";
+    request.providers.length === 1 ? "only" : priority === "cost" ? "cost" : "rank";
   const byRank = (a: ExecutionSettingRow, b: ExecutionSettingRow) =>
     request.providerRank.indexOf(a.provider) - request.providerRank.indexOf(b.provider);
-  return request.entries
-    .flatMap((entry) =>
-      rowsFor(table, entry.provider, tier).flatMap((main) => withAdvisor(entry, main, request.advisorCeiling) ?? []),
-    )
-    .sort((a, b) =>
-      priority === "cost" ? byPrice(a.main, b.main) || byRank(a.main, b.main) : byRank(a.main, b.main) || byPrice(a.main, b.main),
-    )
-    .map(({ main, advisor, source }) => ({
-      provider: main.provider,
-      model: main.model,
-      effort: main.effort,
-      advisor,
-      tier_id: tierId,
-      source: { tier: tierSource, provider: providerSource, ...(source && { advisor: source }) },
-    }));
+  return request.providers
+    .flatMap((provider) => rowsFor(table, provider, tier))
+    .sort((a, b) => (priority === "cost" ? byPrice(a, b) || byRank(a, b) : byRank(a, b) || byPrice(a, b)))
+    .map(({ provider, model, effort }) => ({ provider, model, effort, tier_id: tierId, source: { tier: tierSource, provider: providerSource } }));
 }
 
 /** 除外を当てて残った先頭を採る。scheduler のゲートも queue の skipped 表示も
@@ -467,11 +414,9 @@ export function loadExecutionSettingTable(db: Db): ExecutionSettingTable {
     .all() as ExecutionSettingRow[];
 }
 
-/** 盤面設定(ADR 0110 決定5): advisor の上限(ADR 0208)、
- *  Provider 順位、優先順位の既定、学習器の昇格(ADR 0150 決定4)、盤面自身の判断の段(振り返り Board call と
+/** 盤面設定(ADR 0110 決定5): Provider 順位、優先順位の既定、学習器の昇格(ADR 0150 決定4)、盤面自身の判断の段(振り返り Board call と
  *  周期 meta-review が共有する、ADR 0200 決定4)と盤面既定の段。行は種で作られ、列が NULL = 未設定 = コードの既定。 */
 interface ExecutionDefaults {
-  advisorCeiling: AdvisorCeiling;
   providerRank: readonly Provider[];
   priority: Priority;
   /** review task の並べ方(ADR 0111 追記10)。`priority` は work 用。 */
@@ -605,7 +550,6 @@ export const executionSettingsChangeSchema = z.discriminatedUnion("setting", [
     seed: z.object({ comment: requiredTextSchema }).optional(),
   }),
   z.object({ setting: z.literal("delete_row"), ...rowKeySchema.shape }),
-  z.object({ setting: z.literal("advisor_ceiling"), value: z.enum(ADVISOR_CEILINGS) }),
   z.object({
     setting: z.literal("provider_rank"),
     value: z.array(z.enum(PROVIDER_VALUES)).superRefine((value, ctx) => {
@@ -877,7 +821,7 @@ export function applyExecutionSettingsChange(
         const column = change.setting;
         // 読み口の値で比べる —— 列が NULL(= コードの既定)でも、既定と同じ値なら何も変わらない
         const defaults = loadExecutionDefaults(db);
-        const current = { advisor_ceiling: defaults.advisorCeiling, provider_rank: defaults.providerRank, priority: defaults.priority, review_priority: defaults.reviewPriority, learner_promoted: defaults.learnerPromoted }[column];
+        const current = { provider_rank: defaults.providerRank, priority: defaults.priority, review_priority: defaults.reviewPriority, learner_promoted: defaults.learnerPromoted }[column];
         if (JSON.stringify(current) === JSON.stringify(change.value)) return null;
         const value =
           typeof change.value === "boolean" ? Number(change.value)
@@ -991,11 +935,10 @@ export function settleStaleProposals(db: Db, at: Date, observedEventId: number |
 function loadExecutionDefaults(db: Db): ExecutionDefaults {
   const row = db
     .prepare(
-      `SELECT advisor_ceiling, provider_rank, priority, review_priority, learner_promoted, d.name AS default_tier, j.name AS judgement_tier
+      `SELECT provider_rank, priority, review_priority, learner_promoted, d.name AS default_tier, j.name AS judgement_tier
        FROM execution_defaults JOIN tiers d ON d.id = default_tier_id JOIN tiers j ON j.id = judgement_tier_id`,
     )
     .get() as {
-    advisor_ceiling: AdvisorCeiling;
     provider_rank: string | null;
     priority: Priority | null;
     review_priority: Priority | null;
@@ -1004,7 +947,6 @@ function loadExecutionDefaults(db: Db): ExecutionDefaults {
     judgement_tier: Tier;
   };
   return {
-    advisorCeiling: row.advisor_ceiling,
     providerRank: row.provider_rank ? (JSON.parse(row.provider_rank) as Provider[]) : PROVIDER_VALUES,
     priority: row.priority ?? BOARD_DEFAULT_PRIORITY,
     reviewPriority: row.review_priority ?? BOARD_DEFAULT_PRIORITY,
@@ -1014,7 +956,7 @@ function loadExecutionDefaults(db: Db): ExecutionDefaults {
   };
 }
 
-/** selector が読む agent の断面: entry と、既定ティアを引く名前。 */
+/** selector が読む agent の断面: Provider と、既定ティアを引く名前。 */
 type SelectorAgent = Pick<AgentDefinition, "provider"> & Partial<Pick<AgentDefinition, "name" | "builtin">>;
 
 /** selector が読む task の断面(要求の列と、review か否か)。 */
@@ -1025,7 +967,7 @@ type SelectorTask = Pick<Task, "id" | "type" | "tier" | "priority" | "review_tie
  *  「その agent は何のモデルで走るのか」の答えが2つあってはならない(モデル窓の
  *  除外は、答えがずれた瞬間に全テスト緑のまま黙って効かなくなる面である)。
  *
- *  Provider 順位・優先順位の既定・advisor の上限は盤面設定(`execution_defaults`、
+ *  Provider 順位・優先順位の既定は盤面設定(`execution_defaults`、
  *  settings タブと管理MCP が書く —— ADR 0110 決定5)。pickup ごとに読み直すので、
  *  書いた値は次の pickup / skipped 表示から効く。
  *
@@ -1044,10 +986,7 @@ function selectorInputFor(
   const root = task && interviewRootForTier(db, task);
   const interviewTier = root && tiers.filter((t) => [defaults.judgementTier, root.tier, root.review_tier].includes(t.name)).at(-1)?.name;
   return {
-    entries: definition.provider.map((entry) => ({
-      provider: entry.name as Provider,
-      advisor: entry.advisor,
-    })),
+    providers: definition.provider as readonly Provider[],
     providerRank: defaults.providerRank,
     taskTier: review ? undefined : task?.tier ?? undefined,
     priority: review ? defaults.reviewPriority : task?.priority ?? defaults.priority,
@@ -1055,7 +994,6 @@ function selectorInputFor(
     agentTier: definition.name === undefined ? undefined : defaultTierOf(loadAgentTiers(db), { name: definition.name, builtin: definition.builtin }),
     boardTier: defaults.defaultTier,
     tiers,
-    advisorCeiling: defaults.advisorCeiling,
   };
 }
 
@@ -1076,7 +1014,7 @@ export function executionSettingsFor(
 
 /** 表から、行の Quarantine(行の拒否、ADR 0184 決定2)が開いている行を外したもの。「この行で走れるか」の
  *  読み手(main の候補・Board call の行・下げ先の門)はこの1本を通り、生の表は「表にあるか」の読み手だけが読む
- *  (ADR 0184 追記)。advisor は行でないのでこれを読まない(ADR 0200 決定6)。照合は (provider, model) の
+ *  (ADR 0184 追記)。照合は (provider, model) の
  *  完全一致で、effort 違いの行もまとめて外れる(ADR 0200 決定5)。effort ごとの Quarantine はその effort の行だけを外す(ADR 0218 決定2)—— Throttle の窓の部分一致(`windowMatchesModel`)は使わない(ADR 0182 決定3 と同じ理由)。 */
 function runnableTable(db: Db): ExecutionSettingTable {
   const questionFor = rowQuarantineQuestions(db);

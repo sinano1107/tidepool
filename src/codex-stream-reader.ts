@@ -156,11 +156,10 @@ export function observeCodexLine(observed: CodexStreamObservation, event: unknow
 }
 
 /** 観測 → `worker_exited` の stream 由来の欄。live の settle と起動時の復旧が同じこれを呼ぶ(ADR 0316 決定1)。
- *  Codex は advisor・差し替え・拒否を観測しないので空で正規化する。 */
+ *  Codex は差し替え・拒否を観測しないので空で正規化する。 */
 export function codexExitFields(observed: CodexStreamObservation): WorkerStreamExitFields {
   return {
     usage: observed.usage,
-    advisor: null,
     model_swaps: [],
     refusals: [],
     reported_error: observed.reportedError,

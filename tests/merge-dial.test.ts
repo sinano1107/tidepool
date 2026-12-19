@@ -685,7 +685,12 @@ it.each([false, true])("the initial escalate question names recorded agent refer
   }
   const sha = await completeWithRecordedReferences(await registerWork(t, "ship the feature"));
 
-  const question = (await questions(t)).find((q) => q.status === "todo" && q.title.startsWith("merge PR #1"));
+  // The pass that opens the PR is not awaited by the completion, and an advanced base makes it fetch before it asks (#4555)
+  const question = await vi.waitFor(async () => {
+    const found = (await questions(t)).find((q) => q.status === "todo" && q.title.startsWith("merge PR #1"));
+    expect(found).toBeDefined();
+    return found;
+  }, { timeout: 10_000 });
   expect(question?.purpose).toContain(`${sha} Ship the feature`);
   expect(question?.purpose).toContain("#12");
   expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["merge"] })).status).toBe(200);

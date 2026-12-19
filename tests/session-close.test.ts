@@ -49,7 +49,7 @@ it("exit の記録が無い session は、観測していない印の exit で�
 
   const [exited] = b.exits();
   expect(exited?.payload).toMatchObject({
-    kind: "worker_exited", advisor: null, model_swaps: [], refusals: [],
+    kind: "worker_exited", model_swaps: [], refusals: [],
     exit_observed: false,
     exit_code: null,
     signal: null,
@@ -102,7 +102,7 @@ it("閉じ切らなかった session の task の一時領域に 0555 の親と�
 
 it("exit はあるが Episode の無い session は投影だけ補い、2つ目の exit を書かない", async () => {
   const b = await board();
-  const exited = appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: b.spawns[0]!, output_closed: true, usage: null } });
+  const exited = appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: b.spawns[0]!, output_closed: true, usage: null } });
 
   b.close();
 
@@ -176,7 +176,7 @@ it("古い投影器の版の Episode を持つ session は選ばない", async (
   b.db
     .prepare("INSERT INTO episodes (worker_spawned_event_id, extractor_version, task_id, agent, lines) VALUES (?, ?, ?, 'deckhand', '{}')")
     .run(b.spawns[0], `${EXTRACTOR_VERSION}-old`, b.task.id);
-  appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: b.spawns[0]!, output_closed: true, usage: null } });
+  appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: b.spawns[0]!, output_closed: true, usage: null } });
 
   b.close();
 
@@ -226,7 +226,7 @@ it.each(["claude-code", "codex"] as const)("%s: 空の transcript は読めた�
   expect(b.exits()[0]?.payload).not.toHaveProperty("stream_read");
 });
 
-/** Claude の stream-json: init・差し替え・advisor の相談・拒否・最後の発話・CLI の報告した失敗・result 行。 */
+/** Claude の stream-json: init・差し替え・拒否・最後の発話・CLI の報告した失敗・result 行。 */
 const CLAUDE_RESULT = JSON.stringify({
   type: "result",
   result: "done",
@@ -236,7 +236,6 @@ const CLAUDE_RESULT = JSON.stringify({
     output_tokens: 31,
     cache_read_input_tokens: 61644,
     cache_creation_input_tokens: 13114,
-    iterations: [{ type: "advisor_message", model: "claude-opus-5" }],
   },
   modelUsage: {
     "claude-sonnet-5": { inputTokens: 4, outputTokens: 31, cacheReadInputTokens: 61644, cacheCreationInputTokens: 13114, costUSD: 0.0968847 },
@@ -246,7 +245,6 @@ const CLAUDE_RESULT = JSON.stringify({
 const CLAUDE_STREAM = [
   JSON.stringify({ type: "system", subtype: "init", model: "claude-sonnet-5" }),
   JSON.stringify({ type: "system", subtype: "model_refusal_fallback", original_model: "claude-sonnet-5", fallback_model: "claude-haiku-5", scope: "local", api_refusal_category: "cyber" }),
-  JSON.stringify({ type: "assistant", message: { content: [{ type: "server_tool_use", id: "s1", name: "advisor", input: {} }, { type: "advisor_tool_result", tool_use_id: "s1", content: { type: "advisor_redacted_result" } }] } }),
   JSON.stringify(syntheticRefusalLine("m1", "cyber")),
   JSON.stringify({ type: "assistant", message: { model: "claude-sonnet-5", content: [{ type: "text", text: "parser done" }] } }),
   JSON.stringify({ type: "result", is_error: true, api_error_status: 500, result: "Overloaded" }),
@@ -275,20 +273,17 @@ function liveCodex(lines: readonly string[]) {
 
 it.each([false, true])("Claude の読み手は消費の報告が無くても stream の観測を残す(is_error: %s)", (errorResult) => {
   const lines = CLAUDE_STREAM.filter((line) => JSON.parse(line).type !== "result");
-  lines.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "advisor_tool_result", tool_use_id: "s2", content: { type: "advisor_tool_result_error", error_code: "unavailable" } }] } }));
   if (errorResult) lines.push(JSON.stringify({ ...JSON.parse(CLAUDE_RESULT), is_error: true, api_error_status: 429 }));
 
   expect(liveClaude(lines)).toMatchObject({
     usage: null,
     model_swaps: [{ from: "claude-sonnet-5", to: "claude-haiku-5", scope: "local", category: "cyber" }],
     refusals: ["cyber"],
-    advisor: { model: null, consultations: 1, failed_calls: ["unavailable"], usage: null },
   });
 });
 
 it("Claude の読み手は行の列から usage 一式・CLI の報告した失敗・最後の発話を作る", () => {
   expect(liveClaude(CLAUDE_STREAM)).toEqual({
-    advisor: { model: "claude-opus-5", consultations: 1, usage: { input_tokens: 38484, output_tokens: 313, estimated_cost_usd: 0.200245 }, failed_calls: [] },
     model_swaps: [{ from: "claude-sonnet-5", to: "claude-haiku-5", scope: "local", category: "cyber" }],
     refusals: ["cyber"],
     usage: {
@@ -328,7 +323,7 @@ it.each([
 it("Codex の読み手は行の列から正規化した usage・`turn.failed` の文・最後の発話を作る", () => {
   expect(liveCodex(CODEX_STREAM)).toEqual({
     usage: { input_tokens: 50, output_tokens: 7, cache_read_tokens: 40, cache_creation_tokens: 10, estimated_cost_usd: null },
-    advisor: null, model_swaps: [], refusals: [],
+    model_swaps: [], refusals: [],
     reported_error: "stream disconnected",
     last_message: "parsed",
     turn_ran: true,
@@ -337,7 +332,7 @@ it("Codex の読み手は行の列から正規化した usage・`turn.failed` �
 });
 
 it("Codex の読み手は消費の報告が無くても空の stream 観測を常に返す", () => {
-  expect(liveCodex([])).toEqual({ usage: null, model_swaps: [], refusals: [], advisor: null, reported_error: null, last_message: null, turn_ran: false, allowlist_refusals: { domain: null } });
+  expect(liveCodex([])).toEqual({ usage: null, model_swaps: [], refusals: [], reported_error: null, last_message: null, turn_ran: false, allowlist_refusals: { domain: null } });
 });
 
 it.each([
@@ -396,7 +391,6 @@ it("result 行の無い transcript では usage は欠測、最後の発話は�
     exit_observed: false, usage: null, last_message: "parser done",
     model_swaps: [{ from: "claude-sonnet-5", to: "claude-haiku-5", scope: "local", category: "cyber" }],
     refusals: ["cyber"],
-    advisor: { model: null, consultations: 1, failed_calls: [], usage: null },
   });
 });
 
@@ -493,7 +487,7 @@ it("boot recovery folds a live projection failure into the same open session que
   onTestFinished(() => { silenced.mockRestore(); });
   const b = await board();
   const spawn = b.spawns[0]!;
-  appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawn, output_closed: true, usage: null } });
+  appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawn, output_closed: true, usage: null } });
   b.db.exec("CREATE TEMP TRIGGER projection_fails BEFORE INSERT ON episodes BEGIN SELECT RAISE(ABORT, 'projection bug'); END");
   projectWhenTranscriptCloses(b.db, Object.assign(new EventEmitter(), { closed: true }), { workerSpawnedEventId: spawn, transcriptPath: join(b.logDir, `${b.task.id}.${spawn}.stream.jsonl`), taskId: b.task.id },
     (step) => runTeardownSteps({ db: b.db, clock: new FakeClock(), slot: new Slot() }, b.task.id, ...sessionCloseSteps(spawn, [step])));

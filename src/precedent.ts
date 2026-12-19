@@ -6,7 +6,7 @@ import type { Db } from "./db.js";
 import { currentAttributions, type EventPayload, type EventRow, getEvent, isWorkerEvent, listEvents, sessionOf, sessionWindow } from "./events.js";
 import { rootPrOutcome } from "./landing.js";
 import { MEMORY_META_REVIEW_VERBS, MEMORY_REPAIR_VERBS, WORKER_MEMORY_VERBS } from "./meta-review.js";
-import { parseStreamLine, readAdvisorOutcome, readInitField, readInitVersion } from "./stream-json.js";
+import { parseStreamLine, readInitField, readInitVersion } from "./stream-json.js";
 import { TranscriptStore } from "./transcript-store.js";
 import { entryObjections } from "./triage.js";
 
@@ -121,13 +121,11 @@ export interface SkillCall {
   subagent: boolean;
 }
 
-/** 構造マーカーは3つだけ(ADR 0083 追記 2 決定5)。subagent の lifecycle は
- *  行動行の `subagent` フラグで既に表現されるので重ねない。advisor 相談は
- *  マーカーだけ — 結果は暗号化されていて抽出するものが無く、行動行にも載せると
- *  二重になる。`decision` は構造ではなく判断のマーカー。`memory` は記憶の pull
+/** 構造マーカーは `compaction` と `commit` の2つだけ(ADR 0083 追記 2 決定5 / ADR 0514 決定1)。subagent の lifecycle は
+ *  行動行の `subagent` フラグで既に表現されるので重ねない。`decision` は構造ではなく判断のマーカー。`memory` は記憶の pull
  *  (`memory_pulled`)、`memory_write` は記憶の書き込みの記録(`memory_written`、ADR 0252 決定5)で、decision と同じ event id の
  *  完全一致で結ぶ(spec #586 D)。 */
-export type MarkerKind = "decision" | "compaction" | "commit" | "advisor" | "memory" | "memory_write";
+export type MarkerKind = "decision" | "compaction" | "commit" | "memory" | "memory_write";
 
 /** transcript に結べなかった `decision_logged` / `memory_pulled` が持つ欠測理由。「空 = 何も
  *  しなかった」と区別するために理由コードで明示する(ADR 0083 追記 2)。
@@ -225,7 +223,7 @@ function countUnknown(lines: EpisodeLineStats, key: string): void {
 /** 行の読み手が返すもの(ADR 0083 追記10)。session の窓・outcome・event id の結合は投影器が共有する。 */
 interface LineReading {
   actions: EpisodeAction[];
-  /** 構造マーカー(compaction / commit / advisor)。 */
+  /** 構造マーカー(compaction / commit)。 */
   markers: EpisodeMarker[];
   /** tool 結果に写った event id → その `log_decision` / memory verb 行動の位置。 */
   loggedAt: Map<number, { position: number; transcriptRef: string }>;
@@ -339,19 +337,6 @@ function readClaudeLines(transcriptLines: string[]): LineReading {
         tool_use_id,
         is_error,
       } = block as Record<string, unknown>;
-      // advisor 相談はマーカーだけ(ADR 0083 追記 2 決定5)。server tool で、
-      // 行動行にすると3マーカーと二重になり、結果は暗号化されていて抽出する
-      // ものも無い。マーカーは助言が返った結果のブロックに置き、失敗した
-      // 呼び出しには置かない(ADR 0214)。
-      if (readAdvisorOutcome(block) === "consulted") {
-        markers.push({
-          kind: "advisor",
-          position: actions.length,
-          eventId: null,
-          missingReason: null,
-          transcriptRef: uuid,
-        });
-      }
       if (blockType === "tool_use" && typeof name === "string" && typeof id === "string") {
         const action: EpisodeAction = {
           index: actions.length,
@@ -448,7 +433,7 @@ function droppedCalls(transcriptLines: string[], ledgerLines: string[], lines: E
 
 /** `codex exec --json` の stdout の行の読み手(ADR 0083 追記10)。行動行は stdout を正とし、stdout が item ごと落とす呼び出し
  *  (sandbox の拒否と判定した Bash、拒まれた apply_patch)だけを Hook の台帳から足す(ADR 0469 決定3)。構造マーカーは持たない —— compaction は stdout に
- *  出ず、commit の専用 item は無く、advisor は Codex に無い。subagent の中の行動は親 stdout に出ず、台帳の子の行も足さないので
+ *  出ず、commit の専用 item は無い。subagent の中の行動は親 stdout に出ず、台帳の子の行も足さないので
  *  `subagent` は常に false(ADR 0469 決定6)。CLI の版は stdout に無く、`worker_spawned` の固定版の値を刻む。 */
 function readCodexLines(transcriptLines: string[], hookLedgerLines: string[], spawned: Extract<EventPayload, { kind: "worker_spawned" }>): LineReading {
   // ADR 0337 決定4: init 行相当は無いので、見た集合は spawn 記録の許可(同じ spawn 設定を当てた観測で確かめた集合)

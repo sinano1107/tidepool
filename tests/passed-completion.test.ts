@@ -103,7 +103,7 @@ function stoppedAndRevertedSession(db: Db, task: Task): number {
     actorId: "tako",
     origin: "board",
     at: AT,
-    payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, usage: null },
+    payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, usage: null },
   });
   revert(db, task);
   passBy(db, task);

@@ -21,7 +21,6 @@ import {
   enumerateWorkspaceSkills,
   execThrough,
   PROMPT_READY_MARKER,
-  pinnedModelFlags,
   skillEnumerationSpec,
   toolSurfaceProbeSpec,
   workerSpawnEnv,
@@ -550,8 +549,8 @@ describe("ClaudeCodeWorker", () => {
   it("worker の git は sparse な settings の stub があっても commit 後に S bit を保つ(#2943)", async () => {
     vi.stubEnv("GIT_CONFIG_COUNT", undefined);
     onTestFinished(() => { vi.unstubAllEnvs(); });
-    const workerEnv = workerSpawnEnv(undefined, {
-      provider: "anthropic", model: "opus", effort: null, advisor: undefined,
+    const workerEnv = workerSpawnEnv({
+      provider: "anthropic", model: "opus", effort: null,
       tier_id: 1, source: { tier: "board", provider: "only" }, moonshotApiKey: undefined,
     }, tmpdir(), tmpdir());
 
@@ -2872,7 +2871,7 @@ describe("ClaudeCodeWorker", () => {
     const { worker, db, calls } = await makeWorker();
     const task = makeTask("task-no-effort", null, "deckhand", "work");
     insertTask(db, task);
-    worker.start(task, sessionId(db, task.id), { provider: "anthropic", model: "claude-haiku-4-5-20251001", effort: null, advisor: undefined, tier_id: 1, source: { tier: "board", provider: "only" } });
+    worker.start(task, sessionId(db, task.id), { provider: "anthropic", model: "claude-haiku-4-5-20251001", effort: null, tier_id: 1, source: { tier: "board", provider: "only" } });
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]!.args.join(" ")).toContain("--model claude-haiku-4-5-20251001");
     expect(calls[0]!.args).not.toContain("--effort");
@@ -2920,7 +2919,6 @@ describe("ClaudeCodeWorker", () => {
       provider: "anthropic",
       model: "opus",
       effort: "max",
-      advisor: undefined,
       tier_id: 1, source: { tier: "task", provider: "rank" },
     });
     await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -2935,7 +2933,7 @@ describe("ClaudeCodeWorker", () => {
     const { calls, worker, db } = await makeWorker();
     const task = makeTask(`task-tier-${type}`, null, "deckhand", type);
     insertTask(db, task);
-    worker.start(task, sessionId(db, task.id), { provider: "anthropic", model: "opus", effort: "high", advisor: undefined, tier_id: 3, source: { tier: "task", provider: "rank" } });
+    worker.start(task, sessionId(db, task.id), { provider: "anthropic", model: "opus", effort: "high", tier_id: 3, source: { tier: "task", provider: "rank" } });
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     expect(listEvents(db, task.id).find((e) => e.kind === "worker_spawned")!.payload).toMatchObject({ tier_id: 3 });
   });
@@ -3426,10 +3424,6 @@ describe("ClaudeCodeWorker", () => {
       // このセッションを開いた worker_spawned を指す(issue #379)
       worker_spawned_event_id: spawned?.id,
       output_closed: true,
-      // issue #33: この agent には advisor capability が無いので、そもそも
-      // 相談は起こりえない。既存欄の意味は変わっていない(トークンは main
-      // モデル・親スレッドのみ、コストはセッション総額)。
-      advisor: null,
       // ADR 0215: 欄は常に置かれる
       model_swaps: [],
       refusals: [],
@@ -3850,7 +3844,7 @@ describe("ClaudeCodeWorker", () => {
     const spawned = listEvents(db, "task-killed").find((e) => e.kind === "worker_spawned");
     const exited = listEvents(db, "task-killed").find((e) => e.kind === "worker_exited");
     expect(exited?.payload).toMatchObject({
-      kind: "worker_exited", advisor: null, model_swaps: [], refusals: [],
+      kind: "worker_exited", model_swaps: [], refusals: [],
       exit_code: null,
       signal: "SIGKILL",
       stderr_tail: null,
@@ -4229,167 +4223,17 @@ describe("ClaudeCodeWorker", () => {
   });
 });
 
-/** issue #33: advisor capability。frontmatter の `advisor` が spawn の面まで
- *  届くか、不在・盤面の上限 off で**確実に閉じる**か、そして「実際に走ったか」が
- *  worker_exited に残るか。実 CLI は使わず、既存の ContainerSpawn seam に fake stream を
- *  流す(ADR 0027 / ADR 0041 §4)。 */
-describe("advisor capability (issue #33)", () => {
-  const ADVISOR_MD = `---\ndescription: General work agent for the tidepool board\nversion: 0.3.1\nauthority: standard\nprovider:\n  - name: anthropic\n    advisor: true\nskills:\n  - "*"\n---\nYou are Deckhand.\n`;
-  const withAdvisor = { "agents/deckhand.md": ADVISOR_MD };
-
-  /** advisor の付く盤面の worker: 種の既定の上限は off なので、上限 sonnet にする —— economy の Sonnet 5.5 の
-   *  main には main と同一の advisor が付く(ADR 0208 決定2)。 */
-  const makeAdvisorWorker = async () => {
-    const w = await makeWorker(withAdvisor);
-    applyExecutionSettingsChange(w.db, { setting: "advisor_ceiling", value: "sonnet" }, "webui", new Date());
-    return w;
-  };
-
-  /** `--advisor` に渡された値(フラグごと無ければ undefined)。 */
-  const advisorFlag = (args: string[]): string | undefined => {
-    const at = args.indexOf("--advisor");
-    return at === -1 ? undefined : args[at + 1];
-  };
-
-  // ── 綴りの場所 ────────────────────────────────────────────────
-
-  // `pinnedModelFlags` は**盤面自身の CLI 呼び出しとも共有されている**
-  // (claude-draft-client.ts / claude-translation-client.ts)。ここに `--advisor` を
-  // 足すと、下書きポーリングと表示時翻訳が1回ごとに上位モデルへ相談し始める —
-  // worker の capability が盤面の内部処理に漏れる。共有ヘルパは worker 専用の
-  // 能力を運ばない、という線をここで固定する。
-  it("--advisor は共有の pinnedModelFlags には決して入らない(盤面自身の draft/翻訳呼び出しに漏らさない)", () => {
-    expect(pinnedModelFlags("sonnet", "medium")).toEqual([
-      "--model",
-      "sonnet",
-      "--effort",
-      "medium",
-    ]);
-  });
-
-  // ── frontmatter → spawn ──────────────────────────────────────
-
-  it("frontmatter に advisor があれば --advisor でピン留めし、無効化 env は立てない(ADR 0005)", async () => {
-    const { start, calls } = await makeAdvisorWorker();
-    start();
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const call = calls[0]!;
-    expect(advisorFlag(call.args)).toBe("claude-sonnet-5-5");
-    expect(call.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL).toBeUndefined();
-  });
-
-  // #174 の鏡像の穴(ADR 0044 決定4)。spawn の env は盤面プロセスの env の上に組まれる
-  // ので、ホストが1行 export しているだけで —— `/etc/default/tidepool` は人間が編集し
-  // 盤面の env に直接流れ込む生きた面である —— registry が advisor を宣言した worker
-  // から advisor が消え、`worker_spawned` は advisor 名を記録し続ける。実測
-  // (2026-08-04): env は明示の `--advisor` フラグに**勝つ**ので、優先順位は理論では
-  // ない。「立てない」ではなく「消す」でなければ塞げない。
-  it("advisor があるとき、ホストが立てた CLAUDE_CODE_DISABLE_ADVISOR_TOOL を積極的に消す", async () => {
-    const previous = process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL;
-    process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = "1";
-    try {
-      const { start, calls } = await makeAdvisorWorker();
-      start();
-      await vi.waitFor(() => expect(calls).toHaveLength(1));
-      const call = calls[0]!;
-      expect(advisorFlag(call.args)).toBe("claude-sonnet-5-5");
-      expect(call.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL).toBeUndefined();
-      // git identity は env の上に重ねられる —— 消したキーを復活させないことと、
-      // 重ね順を変えたことで identity 側が落ちていないことを1本で見る(issue #53)
-      expect(call.env.GIT_AUTHOR_NAME).toBe("deckhand");
-    } finally {
-      if (previous === undefined) delete process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL;
-      else process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = previous;
-    }
-  });
-
-  // 「フィールド不在 = advisor なし」を**フラグを省くだけ**で綴ると、閉じるかどうかが
-  // ホストの設定に委ねられる。実測(2026-08-04): workspace の checkout が持つ
-  // `.claude/settings.json` の `advisorModel` は、本番と同じ `--setting-sources project`
-  // の下で advisor を attach させる —— registry が「advisor なし」と言っている
-  // セッションが上位モデルを焼き、判断6 の記録は「advisor なし」と書いたままになる。
-  it("frontmatter に advisor が無ければフラグを渡さず、CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 で明示的に閉じる", async () => {
+describe("spawn の env と worker_exited の stream 由来の欄", () => {
+  // ADR 0514 決定2: 固定版の CLI には advisor が残っていて、設定の層の `advisorModel` から付きうる —— 不在はフラグの省略でなく env で宣言する
+  it("worker の spawn は CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 を渡し、--advisor を渡さない(ADR 0514 決定2)", async () => {
     const { start, calls } = await makeWorker();
     start();
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const call = calls[0]!;
-    expect(advisorFlag(call.args)).toBeUndefined();
-    expect(call.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL).toBe("1");
+    expect(calls[0]!.args).not.toContain("--advisor");
+    expect(calls[0]!.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL).toBe("1");
   });
 
-  // ── 上限 off(ADR 0208 決定3): advisor の不在は CLI の無効化 env だけで綴る ──────
-
-  it("上限が off なら、frontmatter が advisor を持っていてもフラグを渡さず env で閉じる(ADR 0208 決定3)", async () => {
-    const { start, calls } = await makeWorker(withAdvisor);
-    start();
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const call = calls[0]!;
-    expect(advisorFlag(call.args)).toBeUndefined();
-    expect(call.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL).toBe("1");
-  });
-
-  // ── anthropics/claude-code#69238 の回避 env ────────────────────
-
-  // ADR 0005 の「明示ピン留め」: これまで Pi の `/etc/default/tidepool` にあり、
-  // registry からも盤面のコードからも見えない第二の正本になっていた。advisor の
-  // 有無で分けない — ADR 0041 の `work` = 90分 は「10分の idle timeout が全
-  // セッションに掛かっている」前提で書かれており、advisor off のセッションだけ
-  // 前提が外れる形にしない。
-  it("#69238 の回避 env(stream idle / API timeout)は advisor の有無に依らず全 spawn に立つ", async () => {
-    const off = await makeWorker();
-    off.start("task-no-advisor");
-    await vi.waitFor(() => expect(off.calls).toHaveLength(1));
-    const on = await makeAdvisorWorker();
-    on.start("task-advisor");
-    await vi.waitFor(() => expect(on.calls).toHaveLength(1));
-    const ceilingOff = await makeWorker(withAdvisor);
-    ceilingOff.start("task-advisor-ceiling-off");
-    await vi.waitFor(() => expect(ceilingOff.calls).toHaveLength(1));
-    for (const call of [off.calls[0]!, on.calls[0]!, ceilingOff.calls[0]!]) {
-      expect(call.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS).toBe("600000");
-      expect(call.env.API_TIMEOUT_MS).toBe("600000");
-    }
-    // 同じ関数が組み立てる2つの関心が**独立している**ことを1箇所で測る:
-    // advisor の口は3セルで開/閉/閉と動くのに、timeout は3セルとも同じ値で立つ。
-    // 片方を advisor の有無に紐づける将来の編集は、ここで落ちる。
-    expect([
-      off.calls[0]!.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL,
-      on.calls[0]!.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL,
-      ceilingOff.calls[0]!.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL,
-    ]).toEqual(["1", undefined, "1"]);
-  });
-
-  // ── 判断6 前半: worker_spawned は「盤面が何をピン留めしたか」 ──────
-
-  it("worker_spawned は盤面がピン留めした advisor とその出所を記録する(判断6 / ADR 0208 決定6)—— agent.md には真偽しか書かれていない", async () => {
-    const { calls, start, db } = await makeAdvisorWorker();
-    start("task-spawn-advisor");
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const spawned = listEvents(db, "task-spawn-advisor").find((e) => e.kind === "worker_spawned");
-    expect(spawned!.payload).toMatchObject({ kind: "worker_spawned", advisor: "claude-sonnet-5-5", source: { advisor: "ceiling" } });
-  });
-
-  // registry_commit があるので frontmatter の真偽は後から引ける。**イベント履歴だけで**確定できないのは
-  // 盤面の上限のほうなので、記録するのは「盤面が実際にピン留めした値」とその出所 —— 上限 off では advisor は
-  // null に畳まれ、出所が advisor の無い agent と区別する。
-  it("advisor 不在の agent と上限 off は、どちらも worker_spawned.advisor が null で、出所 off があるのは上限 off の側だけ(判断6 / ADR 0208 決定6)", async () => {
-    const plain = await makeWorker();
-    plain.start("task-plain");
-    await vi.waitFor(() => expect(plain.calls).toHaveLength(1));
-    const ceilingOff = await makeWorker(withAdvisor);
-    ceilingOff.start("task-ceiling-off-event");
-    await vi.waitFor(() => expect(ceilingOff.calls).toHaveLength(1));
-    const spawned = (w: { db: Db }, id: string) => listEvents(w.db, id).find((e) => e.kind === "worker_spawned")!.payload;
-    expect(spawned(plain, "task-plain")).toMatchObject({ kind: "worker_spawned", advisor: null, source: { tier: "board", provider: "only" } });
-    expect(spawned(plain, "task-plain")).not.toHaveProperty("source.advisor");
-    expect(spawned(ceilingOff, "task-ceiling-off-event")).toMatchObject({ kind: "worker_spawned", advisor: null, source: { advisor: "off" } });
-  });
-
-  // ── 判断6 後半: worker_exited は「実際に走ったか」 ────────────────
-
-  /** 実測(2026-08-04)の gate セルをそのまま写した result 行: main sonnet ×
-   *  advisor opus、`usage` は main のみ・`total_cost_usd` は全モデル合計、
-   *  `usage.iterations` の `advisor_message` だけが解決済み id を名指しする。 */
+  /** 実測(2026-08-04)の、2つの model が走った session の result 行: `usage` は main のみ・`total_cost_usd` は全モデル合計。 */
   const resultLine = (over: Record<string, unknown> = {}) =>
     `${JSON.stringify({
       type: "result",
@@ -4400,11 +4244,6 @@ describe("advisor capability (issue #33)", () => {
         output_tokens: 31,
         cache_read_input_tokens: 61644,
         cache_creation_input_tokens: 13114,
-        iterations: [
-          { type: "message" },
-          { type: "advisor_message", model: "claude-opus-5", input_tokens: 38484, output_tokens: 313 },
-          { type: "message" },
-        ],
       },
       modelUsage: {
         "claude-sonnet-5": {
@@ -4414,8 +4253,6 @@ describe("advisor capability (issue #33)", () => {
           cacheCreationInputTokens: 13114,
           costUSD: 0.0968847,
         },
-        // 実測: advisor 側の cache_read は常に 0(相談のたび transcript 全体を
-        // 非キャッシュで読む — ADR 0094 測定コメント)。
         "claude-opus-5": {
           inputTokens: 38484,
           outputTokens: 313,
@@ -4427,49 +4264,30 @@ describe("advisor capability (issue #33)", () => {
       ...over,
     })}\n`;
 
-  const assistantLine = (content: unknown[]) => `${JSON.stringify({ type: "assistant", message: { content } })}\n`;
-  // advisor の呼び出し1本。`result` は結果の content で、既定は成功(`advisor_redacted_result`)、
-  // 失敗は `failure()`(`advisor_tool_result_error`、ADR 0214)。既定は1行に並べる形。`twoLines` は実物の形(呼び出しと結果が別々の assistant 行 ——
-  // fixture worker-session-2.1.237.stream.jsonl の22〜23行目)。
-  const advisorCall = (
-    id: string,
-    { result = { type: "advisor_redacted_result" }, twoLines = false }: { result?: { type: string; error_code?: string }; twoLines?: boolean } = {},
-  ) => {
-    const call = { type: "server_tool_use", id, name: "advisor", input: {} };
-    const outcome = { type: "advisor_tool_result", tool_use_id: id, content: result };
-    return twoLines ? assistantLine([call]) + assistantLine([outcome]) : assistantLine([call, outcome]);
-  };
-  const failure = (error_code?: string) => ({ type: "advisor_tool_result_error", ...(error_code === undefined ? {} : { error_code }) });
-
-  const initLine = (model: string) =>
-    `${JSON.stringify({ type: "system", subtype: "init", model })}\n`;
+  const INIT_LINE = `${JSON.stringify({ type: "system", subtype: "init" })}\n`;
 
   const exitFieldsOf = (db: ReturnType<typeof openDb>, id: string) => {
     const exited = listEvents(db, id).find((e) => e.kind === "worker_exited");
     const payload = exited!.payload as Extract<EventPayload, { kind: "worker_exited" }>;
-    return { usage: payload.usage, advisor: payload.advisor, model_swaps: payload.model_swaps, refusals: payload.refusals };
+    return { usage: payload.usage, model_swaps: payload.model_swaps, refusals: payload.refusals };
   };
 
-  it("相談が観測されたセッションは、解決済み advisor id・相談回数・分離した消費を記録する(判断6)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-usage");
+  it("複数の model が走った session は、main のトークン・session 合計の費用・モデル別の内訳を記録する(ADR 0094 決定2)", async () => {
+    const { start, processes, emitExit, db } = await makeWorker();
+    start("task-models");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01"));
+    processes[0]!.stdout.write(INIT_LINE);
     processes[0]!.stdout.write(resultLine());
     emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-usage")).toEqual({
+    expect(exitFieldsOf(db, "task-models")).toEqual({
       usage: {
-        // 既存欄の意味は**変えない** — トークンは main モデル・親スレッドのみ、
-        // コストはセッション総額(advisor 込み)。過去行との比較可能性を守る。
+        // トークンは main モデル・親スレッドのみ、コストはセッション総額。
         input_tokens: 4,
         output_tokens: 31,
         cache_read_tokens: 61644,
         cache_creation_tokens: 13114,
         estimated_cost_usd: 0.2999,
-        // ADR 0094 決定2: 観測された per-model 内訳。帰属は推論しない —— この
-        // モデルが advisor だと分かるのは、この event と同じセッションの
-        // `worker_spawned.advisor` を読者が突き合わせるからで、ここでは決めない。
+        // ADR 0094 決定2: 観測された per-model 内訳。帰属は推論しない。
         models: {
           "claude-sonnet-5": {
             input_tokens: 4,
@@ -4487,277 +4305,18 @@ describe("advisor capability (issue #33)", () => {
           },
         },
       },
-      advisor: {
-        model: "claude-opus-5",
-        consultations: 1,
-        usage: { input_tokens: 38484, output_tokens: 313, estimated_cost_usd: 0.200245 },
-        failed_calls: [],
-      },
       model_swaps: [],
       refusals: [],
     });
   });
 
-  // コストだけでは「長い会話で1回」と「短い会話で3回」が区別できないので、回数は
-  // usage とは独立に数える。数え上げは既に1行ずつ読んでいる stdout から取れる。
-  it("相談回数は stream 中の、助言が返った advisor_tool_result の本数を数える(判断6 / ADR 0214)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-count");
+  // ADR 0094 決定2: modelUsage を持たない result 行(古い CLI・壊れた行)でも usage は失わず、models だけを丸ごと省略する ——
+  // 部分的な内訳を「完全」と誤読させないための all-or-nothing。
+  it("modelUsage を持たない result 行でも usage は失わず、models は省略される", async () => {
+    const { start, processes, emitExit, db } = await makeWorker();
+    start("task-no-modelusage");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_02"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_03"));
-    processes[0]!.stdout.write(resultLine());
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-count")?.advisor).toMatchObject({ consultations: 3 });
-  });
-
-  // ADR 0214 決定1: 数えるのは結果の型。呼び出しと結果が別の行でも1行でも同じ数になる。
-  it("呼び出しと結果が別々の assistant 行に出る実物の形でも、1行の形と同じ数になる(ADR 0214)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-two-lines");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01", { twoLines: true }));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_02"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_03", { twoLines: true, result: failure("unavailable") }));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_04", { result: failure("too_many_requests") }));
-    processes[0]!.stdout.write(resultLine());
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-two-lines")?.advisor).toMatchObject({
-      consultations: 2,
-      failed_calls: ["unavailable", "too_many_requests"],
-    });
-  });
-
-  // ADR 0214 決定2: 失敗は advisor が付いていた証拠なので record は非 null、相談は0。
-  it("失敗だけの session は consultations 0 で、失敗の error_code を逐語で残す(ADR 0214)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-failed-only");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01", { twoLines: true, result: failure("too_many_requests") }));
-    // 失敗した呼び出しには advisor_message が来ない(#1524 の triage で観測した形)
-    processes[0]!.stdout.write(
-      resultLine({
-        usage: {
-          input_tokens: 4,
-          output_tokens: 31,
-          cache_read_input_tokens: 61644,
-          cache_creation_input_tokens: 13114,
-          iterations: [{ type: "message" }],
-        },
-      }),
-    );
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-failed-only")?.advisor).toEqual({
-      model: null,
-      consultations: 0,
-      usage: null,
-      failed_calls: ["too_many_requests"],
-    });
-  });
-
-  it("成功と失敗が混ざれば、相談は成功の数、failed_calls は出た順で error_code の無い失敗は null(ADR 0214)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-mixed");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01", { result: failure("unavailable") }));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_02"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_03", { result: failure() }));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_04", { result: failure("too_many_requests") }));
-    processes[0]!.stdout.write(resultLine());
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-mixed")?.advisor).toMatchObject({
-      consultations: 1,
-      failed_calls: ["unavailable", null, "too_many_requests"],
-    });
-  });
-
-  // ADR 0214 決定1: 観測した2つの型のどちらでもない結果、結果の無い呼び出しは、相談にも失敗にも数えない。
-  it("成功でも失敗でもない結果と、結果の無い呼び出しは数えない(ADR 0214)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-neither");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01", { result: { type: "advisor_something_new" } }));
-    processes[0]!.stdout.write(assistantLine([{ type: "server_tool_use", id: "srvtoolu_02", name: "advisor", input: {} }]));
-    processes[0]!.stdout.write(resultLine());
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-neither")?.advisor).toBeNull();
-  });
-
-  it("改行なしの最終チャンクにある相談も数える(issue #1301)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-final-chunk");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(resultLine());
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01").trimEnd());
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-final-chunk")?.advisor).toMatchObject({ consultations: 1 });
-  });
-
-  // 通常の tool_use(MCP verb 等)を advisor と数え間違えない — 数えるのは
-  // `advisor_tool_result` の結果ブロックだけ(ADR 0214)。
-  it("advisor の結果でないブロックは、中身が助言の型でも相談として数えない", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-noise");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(
-      assistantLine([{ type: "tool_result", tool_use_id: "toolu_01", content: { type: "advisor_redacted_result" } }]),
-    );
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01"));
-    processes[0]!.stdout.write(resultLine());
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-noise")?.advisor).toMatchObject({ consultations: 1 });
-  });
-
-  // 判断6 の眼目。能力不足の advisor は exit 0 で完走し、stderr に警告1行を残して
-  // 未 attach のまま終わる —— 盤面から見て成功セッションと区別が付かない。
-  // `advisor: null` が、そのセッションで advisor が**走らなかった**ことを言う。
-  it("advisor をピン留めしても相談が1本も観測されなければ worker_exited.advisor は null(判断6)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-silent");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(resultLine({ modelUsage: { "claude-sonnet-5": { costUSD: 0.09 } }, usage: {
-      input_tokens: 4,
-      output_tokens: 31,
-      cache_read_input_tokens: 61644,
-      cache_creation_input_tokens: 13114,
-    } }));
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-silent")?.advisor).toBeNull();
-  });
-
-  // 「設定されていて一度も相談しなかった」と「設定されたが未 attach のまま走った」は
-  // どちらも上の null になる。両者を分ける唯一の材料は stderr の警告1行であり、
-  // 盤面はそれを**正規表現で判定しない**(黙って劣化する検出器は #172 が拒んだ形
-  // そのもの)。証拠は stderr_tail に verbatim で残る、という形で保つ。
-  it("未 attach の警告は判定に使わず、stderr_tail に verbatim で残す(判断3)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-warning");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    // 実測の文言(main opus × advisor sonnet のセル)
-    const warning =
-      '"sonnet" cannot advise "claude-opus-5" (the advisor must be at least as ' +
-      "capable as the main model). The advisor will not be used for the main model.";
-    processes[0]!.stderr.write(`${warning}\n`);
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(resultLine({ usage: {
-      input_tokens: 4,
-      output_tokens: 31,
-      cache_read_input_tokens: 61644,
-      cache_creation_input_tokens: 13114,
-    } }));
-    emitExit(0, null);
-    const exited = listEvents(db, "task-advisor-warning").find((e) => e.kind === "worker_exited");
-    expect(exited!.payload).toMatchObject({ exit_code: 0, stderr_tail: warning });
-    expect(exitFieldsOf(db, "task-advisor-warning")?.advisor).toBeNull();
-  });
-
-  // 同一モデルペアでは `modelUsage` が1キーに合算されて消費を分離できない(実測)。
-  // そのときの usage は 0 ではなく null —— 「測れなかった」を 0 に化けさせない
-  // (`usage: null` が「セッションは走ったが report が無い」を表すのと同じ形)。
-  // 回数だけは数えられるので `consultations` は usage の外に出してある。
-  it("main と advisor が同じモデルに解決されたら usage は null(0 ではない)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-same-model");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01"));
-    processes[0]!.stdout.write(
-      resultLine({
-        usage: {
-          input_tokens: 4,
-          output_tokens: 31,
-          cache_read_input_tokens: 61644,
-          cache_creation_input_tokens: 13114,
-          iterations: [
-            { type: "advisor_message", model: "claude-sonnet-5", input_tokens: 35202, output_tokens: 59 },
-          ],
-        },
-        modelUsage: { "claude-sonnet-5": { inputTokens: 35206, outputTokens: 90, costUSD: 0.1463895 } },
-      }),
-    );
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-same-model")?.advisor).toEqual({
-      model: "claude-sonnet-5",
-      consultations: 1,
-      usage: null,
-      failed_calls: [],
-    });
-  });
-
-  // `usage.iterations` は**最終ターンぶんしか出ない**(実測)。最後の相談が最終
-  // ターンより前だったセッションでは解決済み id がどこにも残らないので、model は
-  // null になる。`modelUsage` のキーから引き算する手は使えない —— キーは
-  // {内部 haiku, main, advisor} になりうる(実測)ので、main を引いても1つに
-  // 定まらない。名前表もキャッシュ量のヒューリスティックも、黙って外れる形なので採らない。
-  it("最終ターンに相談が無ければ解決済み id は残らない — model は null、相談回数は残る", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-earlier-turn");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01"));
-    processes[0]!.stdout.write(
-      resultLine({
-        usage: {
-          input_tokens: 2,
-          output_tokens: 5,
-          cache_read_input_tokens: 37208,
-          cache_creation_input_tokens: 342,
-          iterations: [{ type: "message" }],
-        },
-        modelUsage: {
-          "claude-haiku-4-5-20251001": { costUSD: 0.00063 },
-          "claude-sonnet-5": { inputTokens: 4, outputTokens: 31, costUSD: 0.0744852 },
-          "claude-opus-5": { inputTokens: 38484, outputTokens: 313, costUSD: 0.18467 },
-        },
-      }),
-    );
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-earlier-turn")?.advisor).toEqual({
-      model: null,
-      consultations: 1,
-      usage: null,
-      failed_calls: [],
-    });
-  });
-
-  // main モデルの解決先が分からなければ、**分離できるかどうかも分からない** ——
-  // advisor と main が同じ id に解決されていれば `modelUsage` のそのキーは合算済み
-  // なので、読めば advisor の消費として合算値を publish してしまう。init 行を
-  // 観測できなかったセッション(壊れた行・`model` を持たない init)はこの状態に
-  // なる。「測れなかった」を誤った値に化けさせない。
-  it("main モデルの解決先が観測できていなければ usage は null(分離可否そのものが不明)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-no-init");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    // init 行を一切流さない
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01"));
-    processes[0]!.stdout.write(resultLine());
-    emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-no-init")?.advisor).toEqual({
-      model: "claude-opus-5",
-      consultations: 1,
-      usage: null,
-      failed_calls: [],
-    });
-  });
-
-  // `modelUsage` を持たない result 行(古い CLI・壊れた行)でも、相談の事実と回数は
-  // stream 側から取れている。ここで throw して usage 全体を失わない。
-  it("modelUsage を持たない result 行でも相談の事実は失わない", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-no-modelusage");
-    await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01"));
+    processes[0]!.stdout.write(INIT_LINE);
     processes[0]!.stdout.write(
       `${JSON.stringify({
         type: "result",
@@ -4772,25 +4331,18 @@ describe("advisor capability (issue #33)", () => {
       })}\n`,
     );
     emitExit(0, null);
-    expect(exitFieldsOf(db, "task-advisor-no-modelusage")).toMatchObject({
-      usage: { estimated_cost_usd: 0.3 },
-      advisor: { model: null, consultations: 1, usage: null },
-    });
-    // ADR 0094 決定2: modelUsage を持たない result 行では models も丸ごと省略
-    // する —— 部分的な内訳を「完全」と誤読させないための all-or-nothing。
-    expect("models" in exitFieldsOf(db, "task-advisor-no-modelusage").usage!).toBe(false);
+    expect(exitFieldsOf(db, "task-no-modelusage")).toMatchObject({ usage: { estimated_cost_usd: 0.3 } });
+    expect("models" in exitFieldsOf(db, "task-no-modelusage").usage!).toBe(false);
   });
 
   // ADR 0094 決定2: 1エントリでも五項目のうち欠けがあれば内訳全体を省略する
   // (`isStreamResultEvent` と同じ fail-closed 姿勢 — 部分的な内訳は「完全」と
-  // 見分けが付かないので、丸ごと落とす)。既存の advisor 判定(advisorUsage は
-  // 別の三項目narrowingのまま)には影響しない。
+  // 見分けが付かないので、丸ごと落とす)。
   it("modelUsage の1エントリが五項目のうち1つでも欠けば usage.models は丸ごと省略される(ADR 0094)", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
+    const { start, processes, emitExit, db } = await makeWorker();
     start("task-models-malformed-entry");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-    processes[0]!.stdout.write(advisorCall("srvtoolu_01"));
+    processes[0]!.stdout.write(INIT_LINE);
     processes[0]!.stdout.write(
       resultLine({
         modelUsage: {
@@ -4808,26 +4360,21 @@ describe("advisor capability (issue #33)", () => {
       }),
     );
     emitExit(0, null);
-    const fields = exitFieldsOf(db, "task-models-malformed-entry");
-    expect("models" in fields.usage!).toBe(false);
-    // advisorUsage は既存の三項目 narrowing のままなので、advisor 側の判定は
-    // 影響を受けない(このセルは main と別モデルなので分離できる)。
-    expect(fields.advisor).toMatchObject({ model: "claude-opus-5" });
+    expect("models" in exitFieldsOf(db, "task-models-malformed-entry").usage!).toBe(false);
   });
 
-  // 未知のモデルは exit 1・stdout 完全に空(実測)。result 行が無いので usage は
-  // null のまま、相談も失敗も無いので advisor も null。
+  // 起動時に断られた session は exit 1・stdout 完全に空(実測)。result 行が無いので usage は null のまま。
   it("stdout が空のまま exit 1 したセッションは usage null のまま", async () => {
-    const { start, processes, emitExit, db } = await makeAdvisorWorker();
-    start("task-advisor-exit1");
+    const { start, processes, emitExit, db } = await makeWorker();
+    start("task-exit1");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stderr.write('Error: The model "haiku" cannot be used as an advisor.\n');
+    processes[0]!.stderr.write("Error: the CLI refused to start\n");
     emitExit(1, null);
-    const exited = listEvents(db, "task-advisor-exit1").find((e) => e.kind === "worker_exited");
+    const exited = listEvents(db, "task-exit1").find((e) => e.kind === "worker_exited");
     expect(exited!.payload).toMatchObject({
       exit_code: 1,
       usage: null,
-      stderr_tail: 'Error: The model "haiku" cannot be used as an advisor.',
+      stderr_tail: "Error: the CLI refused to start",
     });
   });
 
@@ -4904,7 +4451,7 @@ describe("advisor capability (issue #33)", () => {
   describe("main の pin を上書きする host env(issue #2351)", () => {
     const PIN_OVERRIDE_ENVS = ["CLAUDE_CODE_EFFORT_LEVEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"];
 
-    // 2.1.286 実測: CLAUDE_CODE_EFFORT_LEVEL は --effort に勝ち、ANTHROPIC_DEFAULT_*_MODEL は --advisor の alias を差し替える。
+    // 2.1.286 実測: CLAUDE_CODE_EFFORT_LEVEL は --effort に勝ち、ANTHROPIC_DEFAULT_*_MODEL は model の alias を差し替える。
     // worker_spawned は pin を書くので、host の値が残ると記録と実走が食い違う(ADR 0005)
     it("ホストが立てた effort / alias の env 4つを spawn env から消す", async () => {
       for (const name of PIN_OVERRIDE_ENVS) vi.stubEnv(name, "low");
@@ -4956,7 +4503,7 @@ describe("advisor capability (issue #33)", () => {
       const { start, processes, emitExit, db } = await makeWorker({}, { onWorkerExited: (_taskId, exit, facts) => { exits.push(exit); fireWrites(facts); } });
       start("task-swaps");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-fable-5-2"));
+      processes[0]!.stdout.write(INIT_LINE);
       processes[0]!.stdout.write(swapLine());
       processes[0]!.stdout.write(
         swapLine({ scope: "local", original_model: "claude-opus-4-8", fallback_model: "claude-opus-5", api_refusal_category: "bio" }),
@@ -4981,7 +4528,7 @@ describe("advisor capability (issue #33)", () => {
       const { start, processes, emitExit, db } = await makeWorker();
       start("task-refusals");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-fable-5-2"));
+      processes[0]!.stdout.write(INIT_LINE);
       processes[0]!.stdout.write(refusalLine("8a2d6b7e-1f40-4c39-b5e2-9d0f3a6c4b21", "cyber"));
       processes[0]!.stdout.write(refusalLine("8a2d6b7e-1f40-4c39-b5e2-9d0f3a6c4b21", "cyber"));
       processes[0]!.stdout.write(`${JSON.stringify({ ...syntheticRefusalLine("msg_sub", "bio"), parent_tool_use_id: "toolu_task" })}\n`);
@@ -5005,7 +4552,7 @@ describe("advisor capability (issue #33)", () => {
       const { start, processes, emitExit, db } = await makeWorker({}, { onWorkerExited: (_taskId, exit, facts) => { exits.push(exit); fireWrites(facts); } });
       start("task-first-stage");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-sonnet-5-5"));
+      processes[0]!.stdout.write(INIT_LINE);
       for (const line of FIRST_STAGE_REFUSAL) processes[0]!.stdout.write(`${line}\n`);
       processes[0]!.stdout.write(resultLine());
       emitExit(0, null);
@@ -5017,7 +4564,7 @@ describe("advisor capability (issue #33)", () => {
       const { start, processes, emitExit, db } = await makeWorker();
       start("task-no-swap");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-sonnet-5"));
+      processes[0]!.stdout.write(INIT_LINE);
       processes[0]!.stdout.write(resultLine());
       emitExit(0, null);
       expect(exitFieldsOf(db, "task-no-swap")).toMatchObject({ model_swaps: [], refusals: [] });
@@ -5029,104 +4576,12 @@ describe("advisor capability (issue #33)", () => {
       const { start, processes, emitExit, db } = await makeWorker({}, { onWorkerExited: (_taskId, exit, facts) => { exits.push(exit); fireWrites(facts); } });
       start("task-swap-killed");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-fable-5-2"));
+      processes[0]!.stdout.write(INIT_LINE);
       processes[0]!.stdout.write(refusalLine("8a2d6b7e-1f40-4c39-b5e2-9d0f3a6c4b21", "cyber"));
       processes[0]!.stdout.write(swapLine());
       emitExit(null, "SIGKILL");
       expect(exitFieldsOf(db, "task-swap-killed").usage).toBeNull();
       expect(exits[0]?.model_swaps).toEqual([{ from: "claude-fable-5-2", to: "claude-opus-4-8", scope: "session", category: "cyber" }]);
-    });
-
-    // 決定4: 分離の判定が比べる init の model が、差し替え後は走っていない model になる
-    it("main が替わった session の advisor.usage は null、scope が local だけなら従来どおり分離する", async () => {
-      const run = async (id: string, scope: string | undefined) => {
-        const { start, processes, emitExit, db } = await makeAdvisorWorker();
-        start(id);
-        await vi.waitFor(() => expect(processes).toHaveLength(1));
-        processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-        processes[0]!.stdout.write(advisorCall("srvtoolu_01"));
-        processes[0]!.stdout.write(swapLine({ scope }));
-        processes[0]!.stdout.write(resultLine());
-        emitExit(0, null);
-        return exitFieldsOf(db, id)?.advisor;
-      };
-      const separated = { input_tokens: 38484, output_tokens: 313, estimated_cost_usd: 0.200245 };
-      expect(await run("task-swap-session", "session")).toEqual({ model: "claude-opus-5", consultations: 1, usage: null, failed_calls: [] });
-      expect(await run("task-swap-omitted", undefined)).toMatchObject({ usage: null });
-      expect(await run("task-swap-local", "local")).toMatchObject({ usage: separated });
-    });
-  });
-
-  // ── advisor と同じ model の subagent(issue #2432)──────────────────
-  // `modelUsage` は model id ごとの合算なので、advisor と同じ model の subagent の消費は advisor の entry に足される
-  // (2.1.286 実測、run D)。stream に見えた事実で「入ったか、入ったかもしれない」なら null、差し引きはしない。
-  describe("advisor と同じ model の subagent(issue #2432)", () => {
-    // fixture worker-session-2.1.237.stream.jsonl の形: 起動の行と、親の tool_result 行の top-level の `tool_use_result`
-    const taskStarted = (toolUseId: string, task_type = "local_agent") =>
-      `${JSON.stringify({ type: "system", subtype: "task_started", task_id: `task-${toolUseId}`, tool_use_id: toolUseId, task_type })}\n`;
-    const agentResult = (toolUseId: string, resolvedModel: string, status = "completed") =>
-      `${JSON.stringify({
-        type: "user",
-        parent_tool_use_id: null,
-        message: { role: "user", content: [{ tool_use_id: toolUseId, type: "tool_result", content: [{ type: "text", text: "done" }] }] },
-        tool_use_result: { status, resolvedModel },
-      })}\n`;
-
-    /** main sonnet × advisor opus、最後の呼び出しに相談がある session に `lines` を挟んで流し、stream 由来の欄を返す。 */
-    const run = async (id: string, lines: string[]) => {
-      const { start, processes, emitExit, db } = await makeAdvisorWorker();
-      start(id);
-      await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-sonnet-5"));
-      for (const line of lines) processes[0]!.stdout.write(line);
-      processes[0]!.stdout.write(advisorCall("srvtoolu_01"));
-      processes[0]!.stdout.write(resultLine());
-      emitExit(0, null);
-      return exitFieldsOf(db, id);
-    };
-    const separated = { input_tokens: 38484, output_tokens: 313, estimated_cost_usd: 0.200245 };
-    // model / consultations / failed_calls と models は、どの場合でも変わらない
-    const expectAdvisorUsage = (fields: Awaited<ReturnType<typeof run>>, advisorUsage: typeof separated | null) =>
-      expect(fields).toMatchObject({
-        usage: {
-          models: {
-            "claude-sonnet-5": { input_tokens: 4, output_tokens: 31, cache_read_tokens: 61644, cache_creation_tokens: 13114, estimated_cost_usd: 0.0968847 },
-            "claude-opus-5": { input_tokens: 38484, output_tokens: 313, cache_read_tokens: 0, cache_creation_tokens: 38484, estimated_cost_usd: 0.200245 },
-          },
-        },
-        advisor: { model: "claude-opus-5", consultations: 1, usage: advisorUsage, failed_calls: [] },
-      });
-
-    it("subagent が走っていない、または advisor と別の model で返った session は数字のまま", async () => {
-      expectAdvisorUsage(await run("task-sub-none", []), separated);
-      expectAdvisorUsage(await run("task-sub-sonnet", [taskStarted("toolu_A"), agentResult("toolu_A", "claude-sonnet-5")]), separated);
-    });
-
-    it("subagent の resolvedModel が advisor と同じ id なら null(foreground の completed でも background の async_launched でも)", async () => {
-      expectAdvisorUsage(await run("task-sub-opus", [taskStarted("toolu_A"), agentResult("toolu_A", "claude-opus-5")]), null);
-      expectAdvisorUsage(
-        await run("task-sub-opus-bg", [taskStarted("toolu_A"), agentResult("toolu_A", "claude-opus-5", "async_launched")]),
-        null,
-      );
-    });
-
-    // run F: 2段目の結果の行は `tool_use_result` を持たず、2段目の opus の消費も advisor の行に足された
-    it("解決先が観測されないまま終わった起動があれば null(2段目の subagent)", async () => {
-      expectAdvisorUsage(
-        await run("task-sub-depth2", [taskStarted("toolu_A"), taskStarted("toolu_B"), agentResult("toolu_A", "claude-sonnet-5")]),
-        null,
-      );
-    });
-
-    it("local_bash の起動の行だけの session は数字のまま(背景の Bash は model を走らせない)", async () => {
-      expectAdvisorUsage(await run("task-sub-bash", [taskStarted("toolu_A", "local_bash")]), separated);
-    });
-
-    // local の差し替えは subagent だけが替わる(ADR 0215 決定2)—— 行き先が advisor の id なら、その消費が advisor の entry に入る
-    it("scope が local の差し替えの行き先が advisor の id なら null、別の id なら数字", async () => {
-      const localSwap = (to: string) => swapLine({ scope: "local", original_model: "claude-sonnet-5", fallback_model: to });
-      expectAdvisorUsage(await run("task-local-to-advisor", [localSwap("claude-opus-5")]), null);
-      expectAdvisorUsage(await run("task-local-elsewhere", [localSwap("claude-opus-4-8")]), separated);
     });
   });
 });

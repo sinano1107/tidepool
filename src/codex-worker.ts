@@ -2055,9 +2055,6 @@ export class CodexWorker implements WorkerAdapter {
             kind: "worker_spawned",
             registry_commit: registry.commit,
             definition_version: agent.definition.version,
-            // openai の正準経路は advisor を提供しない(ADR 0098)ので、選ばれた
-            // 実行設定に advisor は決して載らない
-            advisor: null,
             provider: setting.provider,
             model: setting.model,
             effort: setting.effort,

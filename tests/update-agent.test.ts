@@ -44,7 +44,7 @@ describe("updateAgent: version 自動インクリメント(issue #70 — 機械�
       name: "deckhand",
       version: "0.3.2",
       authority: "standard",
-      provider: [{ name: "anthropic", advisor: false }],
+      provider: ["anthropic"],
       description: "Rewritten description",
       icon: "🦀",
       unknownFields: [],
@@ -135,9 +135,9 @@ describe("updateAgent: checkout の位置に依存しない書き込み(ADR 0052
 });
 
 describe("updateAgent: no-change 編集(issue #70 — workspace-create の porcelain チェックの agent 版)", () => {
-  it("advisor を外すと frontmatter から消し、実効構成の変更として version を進める(issue #175)", async () => {
+  it("provider を配列から1つに減らすと単一文字列で書き戻し、実効構成の変更として version を進める(issue #175)", async () => {
     const registryDir = await makeMainRegistry({
-      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider:\n  - name: anthropic\n    advisor: true\nskills:\n  - '*'\ndescription: d\n---\np\n",
+      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider: [anthropic, openai]\nskills:\n  - '*'\ndescription: d\n---\np\n",
     });
 
     await updateAgent(
@@ -146,7 +146,6 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
         authority: "standard",
         provider: "anthropic",
         description: "d",
-        advisor: false,
         skills: ["*"],
         systemPrompt: "p",
       },
@@ -155,35 +154,16 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
 
     expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({
       version: "4",
-      provider: [{ name: "anthropic", advisor: false }],
+      provider: ["anthropic"],
     });
     // registryDir 自身の working tree ではなく着地先の ref から読む(ADR 0052 決定6)
-    expect(git(registryDir, "show", "main:agents/crab.md")).not.toContain("advisor:");
-  });
-
-  // ADR 0110 決定1 が拒むのは登録される値であって、既に git にある行ではない ——
-  // 手で commit された旧い定義は pickup で quarantine されるので、盤面から直せる
-  // ことが唯一の修復経路の代わりになる(塞ぐと registry repo の手編集しか残らない)。
-  it("退役したピン留めが残る定義でも編集は通り、書き直された定義からピン留めが消える", async () => {
-    const registryDir = await makeMainRegistry({
-      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider: anthropic\nskills:\n  - '*'\ndescription: d\nmodel: opus\n---\np\n",
-    });
-
-    await updateAgent(
-      { name: "crab", authority: "standard", provider: "anthropic", description: "d2", skills: ["*"], systemPrompt: "p" },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
-    );
-
-    const written = git(registryDir, "show", "main:agents/crab.md");
-    expect(written).not.toContain("model:");
-    expect(written).toContain("description: d2");
+    expect(git(registryDir, "show", "main:agents/crab.md")).toContain("provider: anthropic\n");
   });
 
   // issue #2694: 保存側に壊れた行が残る定義の同じ再送は no-change ではなく書き直し —— 何も変えずに
   // 提出し直した編集が修復経路になる(「何か1欄変える」に依らない)。
   it.each([
     ["schema に無いキー", "mcp_servers:\n  - github\n", "mcp_servers"],
-    ["退役フィールド", "model: opus\n", "model:"],
     // ADR 0410 の配備: agent.md に残った段の行は、フォームで保存し直せば落ちる
     ["agent の段の行", "tier: frontier\n", "tier:"],
   ])("%s が残る定義は実効フィールドが同じ再送でも書き直して commit し、version を進める", async (_kind, line, key) => {
@@ -292,7 +272,7 @@ describe("updateAgent: provider 検証(ADR 0097 — 編集でも登録時と同�
 
     expect(loadRegistry(registryDir, "purely-local").agents.deckhand).toMatchObject({
       version: "0.3.2",
-      provider: [{ name: "moonshot", advisor: false }],
+      provider: ["moonshot"],
     });
     expect(git(registryDir, "show", "main:agents/deckhand.md")).toContain("provider: moonshot");
   });
@@ -308,20 +288,6 @@ describe("updateAgent: provider 検証(ADR 0097 — 編集でも登録時と同�
       ),
     ).rejects.toThrow(InvalidAgentDefinitionError);
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
-  });
-
-  it("advisor を持つ定義への moonshot 付け替えは拒否され、コミットを積まない(ADR 0097 決定3)", async () => {
-    const registryDir = await makeMainRegistry();
-    const before = git(registryDir, "rev-parse", "HEAD");
-
-    await expect(
-      updateAgent(
-        { name: "deckhand", authority: "standard", provider: "moonshot", advisor: true, description: "d", skills: ["*"], systemPrompt: "p" },
-        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
-      ),
-    ).rejects.toThrow(InvalidAgentDefinitionError);
-    expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
-    expect(loadRegistry(registryDir, "purely-local").agents.deckhand!.provider).toEqual([{ name: "anthropic", advisor: false }]);
   });
 });
 

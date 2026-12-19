@@ -1,16 +1,13 @@
 /** The claude CLI's `--output-format stream-json` line vocabulary, in one
- *  place. Two readers share it: the live tee in `claude-worker.ts` (result
- *  line, ADR 0039's tool surface, issue #33's advisor observations) and the
- *  after-the-fact projector in `precedent.ts` (ADR 0083 追記 2). The issue that
- *  asked for the projector (#356) also asked that the two not spell the same
- *  vendor shape twice — one place to fix when the CLI moves, and no import
- *  cycle between the adapter and the projector. */
+ *  place: every reader of these lines, live or after the fact, takes the vendor
+ *  shape from here (#356), so there is one place to fix when the CLI moves, and
+ *  no import cycle between the readers. */
 
 import type { ModelSwap } from "./events.js";
 
 /** One stream-json line, decoded once. The board reads several independent
  *  things off the worker's stdout — the result event, ADR 0039's tool surface,
- *  and issue #33's advisor observations — and each used to re-decode the line
+ *  and ADR 0215's model swaps and refusals — and each used to re-decode the line
  *  itself, so a session paid one `JSON.parse` per concern per line on lines
  *  that can be large (a whole assistant message). Decode here, and let each
  *  reader below take the decoded object.
@@ -97,21 +94,11 @@ export function readInitAutoMemoryPath(parsed: Record<string, unknown> | null): 
   return typeof auto === "string" ? auto : JSON.stringify(auto);
 }
 
-/** The init line's `model` — the CLI's **resolved** main model id, e.g.
- *  `claude-sonnet-5` for a `--model sonnet` spawn (issue #33, measured). Only
- *  used to decide whether the advisor's own usage is separable from the main
- *  model's. Scalar, hence not `readInitField`'s array read. */
 /** The init line's `output_style` — the style the CLI resolved across the settings tiers (ADR 0303 決定4). */
 export function readInitOutputStyle(parsed: Record<string, unknown> | null): string | null {
   if (!isInitLine(parsed)) return null;
   const style = (parsed as Record<string, unknown>).output_style;
   return typeof style === "string" ? style : null;
-}
-
-export function readInitModel(parsed: Record<string, unknown> | null): string | null {
-  if (!isInitLine(parsed)) return null;
-  const model = (parsed as Record<string, unknown>).model;
-  return typeof model === "string" ? model : null;
 }
 
 /** The init line's `claude_code_version` — the version of the CLI that wrote
@@ -126,47 +113,6 @@ export function readInitVersion(parsed: Record<string, unknown> | null): string 
   return typeof version === "string" ? version : null;
 }
 
-/** One advisor call's outcome: advice came back, or an error with its
- *  `error_code` verbatim (ADR 0214). */
-export type AdvisorOutcome = "consulted" | { failed: string | null };
-
-/** What one content block says about an advisor call (issue #33 / ADR 0214):
- *  `"consulted"` when it is an `advisor_tool_result` carrying advice
- *  (`advisor_redacted_result` — encrypted, so the fact is all that is
- *  observable), `{ failed }` when it carries `advisor_tool_result_error`
- *  (`error_code` verbatim, null when absent), and null for anything else.
- *
- *  The **result** decides, not the `server_tool_use` call: a call that comes
- *  back as an error never advised anything (ADR 0214 決定1). The result block
- *  alone settles it, so the call and the result may sit on one assistant line
- *  or on two (the real shape) without any pairing state. A result of neither
- *  observed type counts as neither — if the vendor renames the success type,
- *  consultations drop to 0 and ADR 0042's ratio shows it.
- *
- *  ADR 0039's init-line observation cannot substitute: a server tool appears
- *  neither in init's `tools` array nor as an `advisorModel` field (measured).
- *
- *  Two readers ask this — the live tee counts them, the projector places them
- *  as markers (ADR 0083 追記 2) — and the vendor's spelling is what would move,
- *  so it is spelled once. */
-export function readAdvisorOutcome(block: unknown): AdvisorOutcome | null {
-  if (typeof block !== "object" || block === null) return null;
-  const { type, content } = block as Record<string, unknown>;
-  if (type !== "advisor_tool_result" || typeof content !== "object" || content === null) return null;
-  const { type: resultType, error_code } = content as Record<string, unknown>;
-  if (resultType === "advisor_redacted_result") return "consulted";
-  if (resultType === "advisor_tool_result_error") return { failed: typeof error_code === "string" ? error_code : null };
-  return null;
-}
-
-/** The advisor outcomes one assistant line carries, in stream order (issue #33 / ADR 0214). */
-export function readAdvisorOutcomes(parsed: Record<string, unknown> | null): AdvisorOutcome[] {
-  if (parsed === null || parsed.type !== "assistant") return [];
-  const content = (parsed.message as { content?: unknown } | undefined)?.content;
-  if (!Array.isArray(content)) return [];
-  return content.map(readAdvisorOutcome).filter((outcome) => outcome !== null);
-}
-
 /** `system/model_refusal_fallback` 行の差し替え(ADR 0215 決定2)。判定は `subtype` 1点で、欄は逐語 ——
  *  文字列でない欄は null(`scope` は schema の2値以外を null)。`direction` は読まない。 */
 export function readModelSwap(parsed: Record<string, unknown> | null): ModelSwap | null {
@@ -179,24 +125,6 @@ export function readModelSwap(parsed: Record<string, unknown> | null): ModelSwap
     scope: scope === "session" || scope === "local" ? scope : null,
     category: text(api_refusal_category),
   };
-}
-
-/** subagent の起動の行(`system/task_started`)の `tool_use_id`(issue #2432)。`local_bash`(背景の Bash)は
- *  model を走らせないので起動に数えない。`task_type` の無い行・知らない値は数える側に倒す。
- *  `id` は文字列でなければ null —— 組み合わせられない起動として残る。 */
-export function readSubagentStart(parsed: Record<string, unknown> | null): { id: string | null } | null {
-  if (parsed?.type !== "system" || parsed.subtype !== "task_started" || parsed.task_type === "local_bash") return null;
-  return { id: typeof parsed.tool_use_id === "string" ? parsed.tool_use_id : null };
-}
-
-/** subagent の解決先の model(issue #2432): tool_result 行の top-level の `tool_use_result.resolvedModel`。
- *  親スレッドに絞らない。`id` は同じ行の tool_result block の `tool_use_id` で、読めなければ null。 */
-export function readSubagentModel(parsed: Record<string, unknown> | null): { id: string | null; model: string } | null {
-  const model = (parsed?.tool_use_result as { resolvedModel?: unknown } | undefined)?.resolvedModel;
-  if (parsed?.type !== "user" || typeof model !== "string") return null;
-  const content = (parsed.message as { content?: unknown } | undefined)?.content;
-  const id = Array.isArray(content) ? content.find((block) => block?.type === "tool_result")?.tool_use_id : undefined;
-  return { id: typeof id === "string" ? id : null, model };
 }
 
 /** root のモデルの assistant 行か —— subagent の行は `parent_tool_use_id` を持つ。 */

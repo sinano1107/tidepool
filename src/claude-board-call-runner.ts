@@ -139,10 +139,7 @@ async function runClaudeBoardCallText(call: ClaudeBoardCall): Promise<BoardCallA
         ...emptyToolSurfaceFlags(),
         ...BOARD_CALL_ONE_TURN_FLAGS,
       ],
-      // a Board call: no advisor, spelled explicitly (ADR 0044). Without it the
-      // host's own advisorModel rode along on every JIT draft poll and burned
-      // opus, unrecorded anywhere — a haiku main model is no protection either
-      // (measured 2026-08-04). Translation also closes reasoning (ADR 0062 決定2).
+      // a Board call: no advisor, spelled explicitly (ADR 0044 / ADR 0514 決定2). Translation also closes reasoning (ADR 0062 決定2).
       reasoning ? answerBoardCallEnv() : boardCallEnvWithoutThinking(),
       prompt,
     );

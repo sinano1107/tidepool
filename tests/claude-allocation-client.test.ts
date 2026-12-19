@@ -11,7 +11,6 @@ const input: AllocationReviewInput = {
     provider: "anthropic",
     model: "sonnet",
     effort: "high",
-    advisor: null,
     source: { tier: "board", provider: "only" },
   },
   tier: "economy",
@@ -63,9 +62,8 @@ const observed: AllocationReviewInput = {
   output_observations: {
     model_swaps: [{ from: "sonnet", to: "opus", scope: "session", category: "cyber" }],
     refusals: ["cyber"],
-    advisor: { model: "opus", consultations: 1, failed_calls: [], usage: { input_tokens: 5, output_tokens: 2, estimated_cost_usd: 0.1 } },
   },
-  actions: { advisor_consultations: 1, compactions: 0, commits: 2 },
+  actions: { compactions: 0, commits: 2 },
 };
 const observations = observed.output_observations!;
 const withModels: AllocationReviewInput = {
@@ -106,7 +104,7 @@ it("verdict が null なら統合レビューの値の説明を載せない(ADR 
 it.each<{ sentence: string; holding: AllocationReviewInput[]; lacking: AllocationReviewInput[] }>([
   {
     sentence:
-      "output_observations holds what the board counted from the worker's own output: model substitutions by the CLI (model_swaps), main-thread responses stopped by the provider's safeguards (refusals), and the advisor's consultations and failed calls (advisor).",
+      "output_observations holds what the board counted from the worker's own output: model substitutions by the CLI (model_swaps) and main-thread responses stopped by the provider's safeguards (refusals).",
     holding: [observed, input],
     lacking: [codex],
   },
@@ -139,18 +137,6 @@ it.each<{ sentence: string; holding: AllocationReviewInput[]; lacking: Allocatio
     lacking: [observed],
   },
   {
-    sentence:
-      "A null output_observations.advisor means neither a consultation nor a failed call was observed in the main thread. Consultations made only by subagents still leave it null.",
-    holding: [{ ...observed, output_observations: { ...observations, advisor: null } }],
-    lacking: [observed, input],
-  },
-  {
-    sentence:
-      "A null output_observations.advisor.usage means the advisor's share of the consumption could not be measured — never zero cost. Do not read it as evidence either way.",
-    holding: [{ ...observed, output_observations: { ...observations, advisor: { ...observations.advisor!, usage: null } } }],
-    lacking: [observed],
-  },
-  {
     sentence: 'A null actions means the action counts were not observed — never zero, never "did nothing". Do not read it as evidence either way.',
     holding: [input],
     lacking: [observed, codex],
@@ -167,14 +153,14 @@ it.each<{ sentence: string; holding: AllocationReviewInput[]; lacking: Allocatio
     holding: [observed, codex],
     lacking: [input],
   },
-  // Claude の models / cost は subagent・advisor・compaction を含む(ADR 0297 決定1)。models は省略可能な欄で、あるときだけ名指す
+  // Claude の models / cost は subagent・compaction を含む(ADR 0297 決定1)。models は省略可能な欄で、あるときだけ名指す
   {
-    sentence: "usage.models and usage.estimated_cost_usd include subagents, the advisor and compaction.",
+    sentence: "usage.models and usage.estimated_cost_usd include subagents and compaction.",
     holding: [withModels],
     lacking: [observed, codex, input],
   },
   {
-    sentence: "usage.estimated_cost_usd includes subagents, the advisor and compaction.",
+    sentence: "usage.estimated_cost_usd includes subagents and compaction.",
     holding: [observed],
     lacking: [withModels, codex, input],
   },

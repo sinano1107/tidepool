@@ -35,7 +35,7 @@ export const Booleans = () => (
 export const Unset = () => (
   <div style={column}>
     <FieldRow label="effort" kind="unset" unsetLabel="adapter default" />
-    <FieldRow label="advisor model" kind="unset" unsetLabel="no advisor" />
+    <FieldRow label="default tier" kind="unset" unsetLabel="board default" />
     <FieldRow label="notes" kind="unset" unsetLabel="—" />
   </div>
 );

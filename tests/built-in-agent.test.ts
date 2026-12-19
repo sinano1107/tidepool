@@ -26,11 +26,7 @@ it("agents/fugu.md の無い registry を読むと、組み込みの fugu が印
     skills: ["@workspace"],
     icon: "🐡",
     // 省略の展開(ADR 0116 決定1 / ADR 0337 決定1): skills に依らず盤面が知る Provider 全部 —— Codex にも乗る
-    provider: [
-      { name: "anthropic", advisor: false },
-      { name: "openai", advisor: false },
-      { name: "moonshot", advisor: false },
-    ],
+    provider: ["anthropic", "openai", "moonshot"],
     // spawn 記録の definition_version が運ぶのは本文の内容 hash(ADR 0270 決定1)。空本文も空文字列の hash
     version: createHash("sha256").update("").digest("hex").slice(0, 16),
   });
@@ -64,7 +60,7 @@ You are my fugu.
     version: "2",
     authority: "standard",
     skills: [],
-    provider: [{ name: "openai", advisor: false }],
+    provider: ["openai"],
     systemPrompt: "You are my fugu.",
   });
   expect(registry.agents.fugu!.builtin).toBeUndefined();

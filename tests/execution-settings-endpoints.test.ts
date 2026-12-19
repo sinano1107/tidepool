@@ -28,7 +28,7 @@ import {
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("GET /api/settings/execution は種の表と盤面既定(advisor の上限 off・Provider 順位は宣言順・優先順位 quality)と選択肢を返す(ADR 0110 決定5 / ADR 0208 決定1)", async () => {
+it("GET /api/settings/execution は種の表と盤面既定(Provider 順位は宣言順・優先順位 quality)と選択肢を返す(ADR 0110 決定5)", async () => {
   t = await bootTidepool();
   const res = await api(t.baseUrl, "GET", "/api/settings/execution");
   expect(res.status).toBe(200);
@@ -36,7 +36,6 @@ it("GET /api/settings/execution は種の表と盤面既定(advisor の上限 of
     table: [...SEED_EXECUTION_SETTINGS]
       .sort((a, b) => a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model))
       .map((row) => ({ ...row, quarantine_question_id: null })),
-    advisorCeiling: "off",
     providerRank: [...PROVIDER_VALUES],
     priority: "quality",
     reviewPriority: "quality",
@@ -51,22 +50,20 @@ it("GET /api/settings/execution は種の表と盤面既定(advisor の上限 of
     tiers: SEED_TIERS,
     agentTiers: [],
     priorities: ["quality", "cost"],
-    advisorCeilings: ["off", "sonnet", "opus", "fable"],
   });
 });
 
 /** 盤面境界の読み口(GET)から見た状態。選択肢は落とす(段の一覧は状態なので残す)。 */
 const state = async () => {
-  const { providers: _p, priorities: _q, advisorCeilings: _a, ...rest } = (await api(t.baseUrl, "GET", "/api/settings/execution")).json;
+  const { providers: _p, priorities: _q, ...rest } = (await api(t.baseUrl, "GET", "/api/settings/execution")).json;
   return rest;
 };
 
-it("POST /api/settings/execution は1つの変更を受け、Provider 順位・優先順位・advisor の上限は GET に反映される", async () => {
+it("POST /api/settings/execution は1つの変更を受け、Provider 順位・優先順位・判断の段は GET に反映される", async () => {
   t = await bootTidepool();
   for (const change of [
     { setting: "provider_rank", value: ["openai", "anthropic", "moonshot"] },
     { setting: "priority", value: "cost" },
-    { setting: "advisor_ceiling", value: "opus" },
     { setting: "judgement_tier", value: "standard" },
   ]) {
     expect((await api(t.baseUrl, "POST", "/api/settings/execution", change)).status).toBe(200);
@@ -74,7 +71,6 @@ it("POST /api/settings/execution は1つの変更を受け、Provider 順位・�
   expect(await state()).toMatchObject({
     providerRank: ["openai", "anthropic", "moonshot"],
     priority: "cost",
-    advisorCeiling: "opus",
     judgementTier: "standard",
   });
 });
@@ -126,7 +122,7 @@ it("行を足す扉(settings タブ / 管理MCP)で「観測ありとして始�
     { origin: "webui", row: plain },
   ]);
   expect(rows[2]).not.toHaveProperty("seed");
-  const cell = ({ provider, model, effort }: typeof haiku) => ({ provider, model, effort, advisor: null });
+  const cell = ({ provider, model, effort }: typeof haiku) => ({ provider, model, effort });
   expect(cells).toEqual([
     { cell: cell(haiku), first_observed_event_id: null, seeds: [{ tier: "budget", kind: "human", event_id: rows[0].event_id }] },
     { cell: cell(sol), first_observed_event_id: null, seeds: [{ tier: "standard", kind: "human", event_id: rows[1].event_id }] },
@@ -181,23 +177,6 @@ it("不正値(未知の Provider / ティア / 優先順位、負の価格、順
   expect(await state()).toEqual(before);
 });
 
-it("advisor の上限は settings タブと管理MCP の両方の扉で検証を通った値だけが書かれ、拒まれた値は設定を変えない(ADR 0208 決定1)", async () => {
-  t = await bootTidepool();
-  const client = await managementMcpClient(t.baseUrl);
-  try {
-    const viaMcp = async (change: object) => (await client.callTool({ name: "change_execution_settings", arguments: { change } })) as any;
-    expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "advisor_ceiling", value: "opus" })).status).toBe(200);
-    expect((await viaMcp({ setting: "advisor_ceiling", value: "fable" })).isError).not.toBe(true);
-    expect((await state()).advisorCeiling).toBe("fable");
-    const bad = { setting: "advisor_ceiling", value: true };
-    expect((await api(t.baseUrl, "POST", "/api/settings/execution", bad)).status).toBe(400);
-    expect((await viaMcp(bad)).isError).toBe(true);
-  } finally {
-    await client.close();
-  }
-  expect((await state()).advisorCeiling).toBe("fable");
-});
-
 it("anthropic の alias の行は settings タブと管理MCP の両方の扉で拒まれ表は変わらない —— 具体 id の行と openai の行は通る(ADR 0182 決定1)", async () => {
   t = await bootTidepool();
   const before = await state();
@@ -229,7 +208,7 @@ const settingsOf = (taskId: string) => t.worker.startedSettings[t.worker.started
 const boardWith = (entries: string[]): Parameters<typeof bootTidepool>[0] => ({
   openaiUsage: healthyOpenai,
   taskExecutionCandidates: (task) =>
-    executionSettingsFor(t.db, { provider: entries.map((name) => ({ name, advisor: false })) }, task),
+    executionSettingsFor(t.db, { provider: entries }, task),
 });
 
 it("Provider 順位の変更は次の pickup から効く —— 「今週は Claude を残して Codex 優先」(ADR 0110 決定5)", async () => {

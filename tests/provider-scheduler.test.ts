@@ -382,7 +382,7 @@ it("anthropic を温存中でも openai entry を持つ agent の task は走り
   // 候補は**実物の selector**(盤面の表 + Provider 順位)から作る —— fake が
   // 順位や model を自前で持つと、ここで測れるのは fake の側だけになる
   const entries = (...names: string[]) => ({
-    provider: names.map((name) => ({ name, advisor: false })),
+    provider: names,
     tier: undefined,
   });
   t = await bootTidepool({
@@ -431,23 +431,6 @@ it("anthropic を温存中でも openai entry を持つ agent の task は走り
   }).toEqual({ blocked: "skipped", multi: "in_progress", plain: "todo" });
 });
 
-it("上限 fable で Fable の窓が throttled でも、fable の advisor つきの task(要求なし = economy の Sonnet 5.5 の行)は待たずに spawn され、advisor は fable のまま(ADR 0489 決定1)", async () => {
-  t = await bootTidepool({
-    taskExecutionCandidates: (task) =>
-      executionSettingsFor(t.db, { provider: [{ name: "anthropic", advisor: true }] }, task),
-  });
-  t.db.prepare("UPDATE execution_defaults SET advisor_ceiling = 'fable'").run();
-  // 扉を通さない(扉の登録は pickup の契機 —— ADR 0119 決定2 —— で、usage を仕込む前に走る)
-  const task = queueWork(t, "advisor つきの Sonnet の行");
-  t.worker.scriptUsage(fableOverPace(t.clock.now()));
-  await t.clock.advance(HOUR);
-  const queue = (await api(t.baseUrl, "GET", "/api/queue")).json.tasks as any[];
-  expect(queue.find((row) => row.id === task.id)?.status).toBe("in_progress");
-  expect(t.worker.startedSettings).toMatchObject([
-    { model: "claude-sonnet-5-5", advisor: "fable", source: { advisor: "ceiling" } },
-  ]);
-});
-
 it("全 entry が除外された行は Pickable head ではない —— 下の行の ↑ を飲まない(ADR 0110 決定3 / GLOSSARY.md「Pickable head」)", async () => {
   t = await bootTidepool();
   // 上の行は frontier を要求するので fable 行に解決され、唯一の entry が
@@ -484,7 +467,7 @@ it("候補の解決が定義違反で倒れても queue の読み口は 200 を�
       }
       return executionSettingsFor(
         t.db,
-        { provider: [{ name: "anthropic", advisor: false }] },
+        { provider: ["anthropic"] },
         task,
       );
     },
@@ -522,7 +505,7 @@ function boardWithEntries(agents: Record<string, string[]>): Parameters<typeof b
     taskExecutionCandidates: (task) =>
       executionSettingsFor(
         t.db,
-        { provider: (agents[task.assignee ?? ""] ?? ["anthropic"]).map((name) => ({ name, advisor: false })) },
+        { provider: agents[task.assignee ?? ""] ?? ["anthropic"] },
         task,
       ),
   };

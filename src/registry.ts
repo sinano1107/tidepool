@@ -37,22 +37,20 @@ export interface AgentDefinition {
    *  picked from a roster, same hygiene as issue #41's assignable_to. */
   description: string;
   /** この agent が走ってよい Provider(GLOSSARY.md の Provider / ADR 0110 決定1)。
-   *  **正規化された entry の配列**であり、agent.md 側の3つの綴り(省略 / 単一
-   *  文字列 / 配列)は `normalizeProviderEntries` が1つのこの形へ畳む —— 読み手
+   *  **正規化された Provider 名の配列**であり、agent.md 側の3つの綴り(省略 / 単一
+   *  文字列 / 配列、ADR 0514 決定3)は `normalizeProviders` が1つのこの形へ畳む —— 読み手
    *  (selector・門・spawn)が綴りの分岐を持たないための正規形である。
-   *  省略の意味は「盤面が知る Provider 全部を advisor なしの床の構成で」
-   *  (ADR 0116 決定1、ADR 0337 決定1 の縮約)で、ADR 0097 決定1 の「必須」は
-   *  ADR 0110 決定1 で撤回された。
+   *  省略の意味は「盤面が知る Provider 全部」(ADR 0116 決定1、ADR 0337 決定1 の縮約)で、
+   *  ADR 0097 決定1 の「必須」は ADR 0110 決定1 で撤回された。
    *
    *  値の列挙と検証は registry 側(`PROVIDER_VALUES` / `assertValidAgentDefinition`)、
    *  値が意味するもの(エンドポイント・env 名・モデル表記)はアダプタ側の定数
    *  (ADR 0005)。名前は自由文字列のまま持つ — 列挙・組み合わせの違反は読み込みを
    *  倒さず、登録と pickup の門が拒否/隔離する(ADR 0097 決定3)。 */
-  provider: readonly AgentProviderEntry[];
-  /** frontmatter に書かれているが schema に無いキー(issue #2694)。トップレベルと、object の
-   *  provider entry 内(`provider.<key>` の形で)を拾う。**読み込みでは倒さず**(手で commit された違反が registry 全体を
-   *  煉瓦にしないよう、ADR 0097 決定3)、門が名前を挙げて拒む —— 綴り違いの欄が「省略」と読まれて黙って消えないように。
-   *  agent の段(`tier`)と実行設定の退役欄(`model` / `effort` / トップレベルの `advisor`)もここに入る(ADR 0410 決定1・7)。 */
+  provider: readonly string[];
+  /** frontmatter のトップレベルに書かれているが schema に無いキー(issue #2694)。**読み込みでは倒さず**(手で commit された違反が
+   *  registry 全体を煉瓦にしないよう、ADR 0097 決定3)、門が名前を挙げて拒む —— 綴り違いの欄が「省略」と読まれて黙って消えないように。
+   *  agent の段(`tier`)もここに入る(ADR 0410 決定1)。 */
   unknownFields: readonly string[];
   /** Visual identity emoji for this agent (issue #52), shown by the board
    *  UI's AgentChip. Absent → the UI falls back to hashed initials. Loader
@@ -176,53 +174,33 @@ export const isGitHubVerb = (name: unknown): name is GitHubVerb => typeof name =
 export const MERGE_DIAL_VALUES = ["escalate", "auto_if_ci_green", "external"] as const;
 export type MergeDial = (typeof MERGE_DIAL_VALUES)[number];
 
-/** 正規化された Provider entry(ADR 0110 決定1): 「この Provider で、advisor は
- *  あり / なし」の1件。advisor が entry 単位なのは、経路依存の能力だからである
- *  (ADR 0097 決定3)—— agent が複数の Provider を持つと、advisor は agent の
- *  性質ではなく「その経路で走るときの性質」になる。`name` は自由文字列のまま
- *  (列挙の検査は門)。 */
-export interface AgentProviderEntry {
-  name: string;
-  advisor: boolean;
-}
-
-/** agent.md の3つの綴りを1つの正規形へ畳む(ADR 0110 決定1)。**登録の verb と
+/** agent.md の3つの綴りを1つの正規形(Provider 名の配列)へ畳む(ADR 0110 決定1 / ADR 0514 決定3)。**登録の verb と
  *  parse が同じこの1本を通る** —— 2箇所で畳めば、フォームから来た定義と手で
  *  commit された定義が別の形になり、門が別々の判定に至る。
  *
- *  - 省略 → 盤面が知る Provider 全部(`PROVIDER_VALUES` の宣言順)を advisor なしの床の構成で
- *    (ADR 0116 決定1 / ADR 0337 決定1: skill の提供は経路の能力ではない)
- *  - 単一文字列 → advisor なしの長さ1の entry
- *  - 配列 → 要素は文字列または `{name, advisor?}`。advisor は entry にだけ書く
- *    (ADR 0116 決定2) */
-export function normalizeProviderEntries(provider: unknown): AgentProviderEntry[] {
-  if (provider === undefined || provider === null || provider === "") {
-    return PROVIDER_VALUES.map((name) => ({ name, advisor: false }));
-  }
-  const written = Array.isArray(provider) ? provider : [provider];
-  return written.map((entry) =>
-    typeof entry === "string"
-      ? { name: entry, advisor: false }
-      : { name: (entry as AgentProviderEntry).name, advisor: (entry as { advisor?: boolean }).advisor ?? false },
-  );
+ *  - 省略 → 盤面が知る Provider 全部(`PROVIDER_VALUES` の宣言順、ADR 0116 決定1 / ADR 0337 決定1)
+ *  - 単一文字列 → 長さ1の配列
+ *  - 配列 → そのまま。名前は自由文字列のまま(列挙の検査は門) */
+export function normalizeProviders(provider: string | readonly string[] | null | undefined): readonly string[] {
+  if (!provider) return PROVIDER_VALUES;
+  return typeof provider === "string" ? [provider] : provider;
 }
 
 /** The local execution harness selected by a canonical Provider route (ADR
  *  0098). This is board-owned routing state, never registry frontmatter. */
 export type Harness = "claude-code" | "codex";
 
-/** 正準経路の能力表(ADR 0098 / ADR 0116 決定1)。登録の門がこの表を読む。skill の列は
- *  持たない —— skill の提供は経路の能力ではない(ADR 0337 決定1)。 */
-const CANONICAL_ROUTES: Record<Provider, { harness: Harness; advisor: boolean }> = {
-  anthropic: { harness: "claude-code", advisor: true },
-  moonshot: { harness: "claude-code", advisor: false },
-  openai: { harness: "codex", advisor: false },
+/** 正準経路の表(ADR 0098)。 */
+const CANONICAL_HARNESS: Record<Provider, Harness> = {
+  anthropic: "claude-code",
+  moonshot: "claude-code",
+  openai: "codex",
 };
 
 /** Provider -> Harness is a total, one-to-one-at-use mapping with no fallback
  *  (ADR 0098). A second Harness for a Provider is a new recorded decision. */
 export function canonicalHarness(provider: Provider): Harness {
-  return CANONICAL_ROUTES[provider].harness;
+  return CANONICAL_HARNESS[provider];
 }
 
 /** The provider select's options (value + display label) for the settings
@@ -236,16 +214,6 @@ export const PROVIDER_OPTIONS: readonly { value: Provider; label: string }[] = [
   { value: "moonshot", label: "moonshot — Kimi models, Moonshot Platform billing" },
   { value: "openai", label: "openai — Codex models, OpenAI billing" },
 ];
-
-/** The providers whose server side implements the advisor capability (ADR
- *  0097 決定3): an agent that declares an advisor on a provider absent from
- *  this list is an invalid definition, not a masked one. Deliberately one
- *  small constant, not a generalized capability model — vendor knowledge
- *  belongs to the adapter (ADR 0005), and the #445 spawn adapter is the one
- *  that consumes/extends this list as it learns each provider's shape. */
-export const PROVIDERS_WITH_ADVISOR: readonly Provider[] = PROVIDER_VALUES.filter(
-  (provider) => CANONICAL_ROUTES[provider].advisor,
-);
 
 /** 組み込み agent の定義(GLOSSARY.md「組み込み agent」/ ADR 0117 決定1): 盤面の
  *  code が frontmatter 相当を運び、registry にファイルを持たない。名前は Auditor
@@ -262,7 +230,7 @@ const BUILT_IN_AUDITOR: AgentDefinition = {
   version: createHash("sha256").update("").digest("hex").slice(0, 16),
   authority: REVIEWER_AUTHORITY_PROFILE.name,
   description: "Reviews work independently against its completion criteria.",
-  provider: normalizeProviderEntries(undefined),
+  provider: normalizeProviders(undefined),
   unknownFields: [],
   icon: "🐡",
   skills: ["@workspace"],
@@ -298,8 +266,7 @@ export class UnknownAgentError extends Error {
 }
 
 /** 定義が成立していない(ADR 0097 決定3 / ADR 0110 決定1): provider が列挙の外、
- *  advisor を提供しない正準経路に advisor が宣言されている、あるいは schema に無いキーが
- *  ある(段と退役したピン留めも、ADR 0410 決定1・7)。定義を受け入れる門 —— 登録
+ *  あるいは schema に無いキーがある(段も、ADR 0410 決定1)。定義を受け入れる門 —— 登録
  *  (agent-create.ts)と pickup 解決(agent.ts の resolveExecutionAgent)—— で
  *  投げ、**読み込みでは投げない**: 手で commit された違反は registry 全体を
  *  煉瓦にせず、その agent 1体を隔離する。registry に無い authority profile を
@@ -323,9 +290,9 @@ export function isUnresolvableAgentError(err: unknown): err is UnknownAgentError
 /** 門が見る定義の断面。登録の verb は人間が送ったフォームの値を、pickup 解決は
  *  読み込み済みの `AgentDefinition` を、それぞれこの形で渡す。 */
 export interface AgentDefinitionCheck {
-  /** 正規化済みの entry 配列(ADR 0110 決定1)。登録の verb は
-   *  `normalizeProviderEntries` を通した値を渡す —— 門が綴りの分岐を持たない。 */
-  provider: readonly AgentProviderEntry[];
+  /** 正規化済みの Provider 名の配列(ADR 0110 決定1)。登録の verb は
+   *  `normalizeProviders` を通した値を渡す —— 門が綴りの分岐を持たない。 */
+  provider: readonly string[];
   unknownFields?: readonly string[];
   skills?: readonly string[];
   injectSkills?: readonly string[];
@@ -354,15 +321,14 @@ function assertAllowedSkillReferences(agent: string, { skills = [], injectSkills
  *  ずれることがない。 */
 export function assertValidAgentDefinition(agentName: string, definition: AgentDefinitionCheck): void {
   assertAllowedSkillReferences(agentName, definition);
-  const { provider: entries, unknownFields = [], githubVerbs = [] } = definition;
+  const { provider: providers, unknownFields = [], githubVerbs = [] } = definition;
   // 拒否文は盤面のコードが発する文なので、ADR の引用は文でなくここに置く(ADR 0207)
-  // issue #2694 / ADR 0410 決定7: 段と実行設定の退役欄も、専用の文を持たずここで拒む
+  // issue #2694 / ADR 0410 決定1: 段も、専用の文を持たずここで拒む
   if (unknownFields.length > 0) {
     throw new InvalidAgentDefinitionError(
       agentName,
       `agent.md has keys it does not accept: ${unknownFields.join(" / ")}. ` +
-        `Accepted keys: ${Object.keys(agentFrontmatterSchema.shape).join(" / ")} ` +
-        `(and ${Object.keys(providerEntrySchema.shape).join(" / ")} inside a provider entry)`,
+        `Accepted keys: ${Object.keys(agentFrontmatterSchema.shape).join(" / ")}`,
     );
   }
   const unknownVerb = githubVerbs.find((verb) => !isGitHubVerb(verb));
@@ -373,25 +339,16 @@ export function assertValidAgentDefinition(agentName: string, definition: AgentD
     );
   }
   // ADR 0116 決定1(省略は Provider 全部に展開されるので、空になるのは書かれた空の列だけ —— ADR 0337 決定1)
-  if (entries.length === 0) {
-    throw new InvalidAgentDefinitionError(agentName, "no provider entry is left — a written empty list leaves no route this agent could ever run on");
+  if (providers.length === 0) {
+    throw new InvalidAgentDefinitionError(agentName, "no provider is left — a written empty list leaves no route this agent could ever run on");
   }
-  // entry 単位(ADR 0110 決定1): advisor も skill も**その経路**の性質なので、
-  // 1つの entry が成立しないなら定義全体が成立しない —— 成立しない entry を
+  // 1つの Provider が成立しないなら定義全体が成立しない —— 成立しない名前を
   // 黙って外して残りで走らせるのは、ADR 0097 決定3 が拒んだ「黙って落とす」である。
-  for (const { name, advisor } of entries) {
+  for (const name of providers) {
     if (!(PROVIDER_VALUES as readonly string[]).includes(name)) {
       throw new InvalidAgentDefinitionError(
         agentName,
         `unknown provider "${name}" (expected one of ${PROVIDER_VALUES.join(" / ")})`,
-      );
-    }
-    const route = CANONICAL_ROUTES[name as Provider];
-    // advisor を持たない正準経路は ADR 0098
-    if (advisor && !route.advisor) {
-      throw new InvalidAgentDefinitionError(
-        agentName,
-        `canonical route "${name} -> ${route.harness}" does not offer an advisor — a definition declaring one does not stand`,
       );
     }
   }
@@ -649,21 +606,14 @@ export function assertValidAllowedDomains(domains: string[]): void {
   }
 }
 
-const providerEntrySchema = z.looseObject({ name: z.string(), advisor: z.boolean().optional() });
-
 const agentFrontmatterSchema = z.looseObject({
   version: z.coerce.string(),
   authority: z.string(),
   description: z.string(),
-  // 3つの綴り(省略 / 単一文字列 / entry 配列、ADR 0110 決定1)をそのまま受け、
-  // 正規化は `normalizeProviderEntries` が1箇所で行う。要素の中身は自由文字列の
+  // 3つの綴り(省略 / 単一文字列 / 文字列の配列、ADR 0514 決定3)をそのまま受け、
+  // 正規化は `normalizeProviders` が1箇所で行う。要素の中身は自由文字列の
   // まま —— 列挙の検査は門であって読み込みではない(ADR 0097 決定3)。
-  provider: z
-    .union([
-      z.string(),
-      z.array(z.union([z.string(), providerEntrySchema])),
-    ])
-    .nullish(),
+  provider: z.union([z.string(), z.array(z.string())]).nullish(),
   icon: z
     .string()
     .refine(isSingleTwemojiGrapheme, {
@@ -859,16 +809,7 @@ export function normalizeCheckoutFrontmatter(raw: string): string {
 
 /** schema に無いキー(issue #2694)。値ではなく**キーの存在**で数える。 */
 function unknownFrontmatterFields(raw: unknown): string[] {
-  const meta = (raw ?? {}) as Record<string, unknown>;
-  const topLevel = Object.keys(meta).filter(
-    (key) => !Object.hasOwn(agentFrontmatterSchema.shape, key),
-  );
-  const inEntries = (Array.isArray(meta.provider) ? meta.provider : [])
-    .flatMap((entry) => (typeof entry === "object" && entry !== null ? Object.keys(entry) : []))
-    .filter((key) => !Object.hasOwn(providerEntrySchema.shape, key))
-    .map((key) => `provider.${key}`);
-  // 同じ綴り違いが複数の entry にあっても拒否文では1度だけ名指す
-  return [...topLevel, ...new Set(inEntries)];
+  return Object.keys(raw ?? {}).filter((key) => !Object.hasOwn(agentFrontmatterSchema.shape, key));
 }
 
 function parseAgentFile(name: string, raw: string): AgentDefinition {
@@ -888,7 +829,7 @@ function parseAgentFile(name: string, raw: string): AgentDefinition {
     version: meta.version,
     authority: meta.authority,
     description: meta.description,
-    provider: normalizeProviderEntries(meta.provider),
+    provider: normalizeProviders(meta.provider),
     unknownFields: unknownFrontmatterFields(parsed),
     icon: meta.icon,
     skills: meta.skills,

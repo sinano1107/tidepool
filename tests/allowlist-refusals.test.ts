@@ -24,7 +24,7 @@ const GH = "gh issue view 4438 --comments";
 function exited(db: Db, taskId: string, allowlist_refusals?: AllowlistRefusals) {
   appendEvent(db, {
     taskId, actorId: "deckhand", origin: "board", at,
-    payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: 0, output_closed: true, usage: null, ...(allowlist_refusals && { allowlist_refusals }) },
+    payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: 0, output_closed: true, usage: null, ...(allowlist_refusals && { allowlist_refusals }) },
   });
 }
 

@@ -12,7 +12,6 @@ import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { listTranslationUsage } from "./board-call-usage.js";
 import { boardHalts } from "./board-halt.js";
 import type { BoardState } from "./board-state.js";
-import { ADVISOR_CEILINGS } from "./claude-model-alias.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
 import { whyInvalidClockTime } from "./clock-time.js";
@@ -409,14 +408,10 @@ const createAgentSchema = z.object({
   authority: requiredTextSchema,
   description: requiredTextSchema,
   // provider (ADR 0097 決定1): required — the string shape only; the enum
-  // and the advisor combination (assertValidAgentDefinition) live in
-  // the domain, so callers get a domain error, same as name/authority/icon/
+  // (assertValidAgentDefinition) lives in the domain, so callers get a domain error, same as name/authority/icon/
   // skills here.
   provider: requiredTextSchema,
   icon: z.string().optional(),
-  // advisor は真偽値(ADR 0110 決定1): 相談してよいか、だけ。相談先の model は
-  // 表から導出されるので、この境界は model 名を運ばない。
-  advisor: z.boolean().optional(),
   // skill allowlist (issue #56 / ADR 0025): required — the array shape only;
   // the vocabulary grammar (assertValidSkillAllowlist) and inventory-agnostic
   // treatment live in the domain, so callers get a domain error, not a schema
@@ -1873,15 +1868,14 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     sendJson(res, parsed.data);
   });
 
-  // ADR 0110 決定5 / issue #545: 表・advisor の上限・Provider 順位・優先順位の既定。
-  // 選択肢(providers / 盤面の段 / priorities / advisor の上限)もサーバ供給 —— WebUI が列挙を直書きして
+  // ADR 0110 決定5 / issue #545: 表・Provider 順位・優先順位の既定。
+  // 選択肢(providers / 盤面の段 / priorities)もサーバ供給 —— WebUI が列挙を直書きして
   // drift しないため(/api/agents の providers と同じ配線)
   router.get("/settings/execution", (_req, res) => {
     sendJson(res, {
       ...readExecutionSettingsWithQuarantine(db),
       providers: PROVIDER_OPTIONS,
       priorities: PRIORITIES,
-      advisorCeilings: ADVISOR_CEILINGS,
     } satisfies WireContract["GET /api/settings/execution"]);
   });
 
@@ -1914,7 +1908,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       }
     };
 
-  // 1 リクエスト = 1 変更(行の upsert / 削除、段の挿入・編集・改名・削除、advisor の上限、Provider 順位、優先
+  // 1 リクエスト = 1 変更(行の upsert / 削除、段の挿入・編集・改名・削除、Provider 順位、優先
   // 順位の既定、盤面既定の段、判断の段、agent の既定ティア)。不正値(未知の Provider / ティア / 優先順位、負の価格、順列でない
   // 順位)はこの入口で弾く。保存後は provider-pace-offsets と同じく即時再評価(issue #296)
   router.post(

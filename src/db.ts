@@ -486,14 +486,12 @@ function initializeDb(db: Db): void {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS execution_settings_no_effort ON execution_settings (provider, model) WHERE effort IS NULL;
 
-    -- ADR 0110 決定3 / 決定5 の盤面設定側(1行): advisor の上限(ADR 0208 決定1。種の既定は off —— advisor は
-    -- CLI の上で experimental なので盤面でも明示して有効にする)、Provider
+    -- ADR 0110 決定3 / 決定5 の盤面設定側(1行): Provider
     -- 順位(JSON 配列、PROVIDER_VALUES の順列)、優先順位の既定(ADR 0114 決定1)。
     -- 行は種で作り、列が NULL = 未設定 = コードの既定(宣言順 / quality)。
     -- settings タブと管理MCP が書く(#545)。
     CREATE TABLE IF NOT EXISTS execution_defaults (
       id               INTEGER PRIMARY KEY CHECK (id = 1),
-      advisor_ceiling  TEXT NOT NULL DEFAULT 'off' CHECK (advisor_ceiling IN ('off', 'sonnet', 'opus', 'fable')),
       provider_rank    TEXT,
       priority         TEXT CHECK (priority IN ('quality', 'cost')),
       -- review task の並べ方(ADR 0111 追記10)。work 用の priority とは別の値で、未設定は priority と同じく BOARD_DEFAULT_PRIORITY に倒れる
@@ -741,13 +739,13 @@ function initializeDb(db: Db): void {
     );
 
     -- 行動列の中に位置を持つ注釈。decision は軸ではなくマーカーで(ADR 0083 追記)、
-    -- 構造マーカーは compaction / commit / advisor の3つ(追記 2 決定5)。memory は
+    -- 構造マーカーは compaction / commit の2つ(追記 2 決定5 / ADR 0514 決定1)。memory は
     -- pull event の id を完全一致で結ぶ記憶の機械記録(決定10 / spec #586 D)。
     -- position が null = 結べなかった decision — 消さずに欠測理由を持って残る。
     CREATE TABLE IF NOT EXISTS episode_markers (
       episode_id      INTEGER NOT NULL REFERENCES episodes(id),
       seq             INTEGER NOT NULL,
-      kind            TEXT NOT NULL CHECK (kind IN ('decision', 'compaction', 'commit', 'advisor', 'memory', 'memory_write')),
+      kind            TEXT NOT NULL CHECK (kind IN ('decision', 'compaction', 'commit', 'memory', 'memory_write')),
       position        INTEGER,
       event_id        INTEGER,
       missing_reason  TEXT CHECK (missing_reason IN ('no_event_id', 'unmatched')),
@@ -758,7 +756,7 @@ function initializeDb(db: Db): void {
     -- 学習器の shadow 行(ADR 0110 決定4 / spec #541): work task の pickup ごとに
     -- 「学習器ならこう選ぶ / selector が実際に選んだ / 出所」を1行。選択には
     -- 介入せず、routing meta-review が乖離を読むための記録である。セルは
-    -- 実行設定の形 (provider, model, effort, advisor) の JSON —— spawn 前に書く
+    -- 実行設定の形 (provider, model, effort) の JSON —— spawn 前に書く
     -- ので worker_spawned の id は持てず、task_id と時刻で session に並ぶ。
     -- source: selector の出所 {tier, provider}(worker_spawned.source と同じ綴り ——
     -- spawn に辿り着かなかった pickup でも読めるようここにも持つ)。

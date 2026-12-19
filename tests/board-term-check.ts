@@ -178,7 +178,7 @@ export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {
   "Allocation review": "(c) 読み手が読む list_allocations の行が評価の判定と cause を運び、その説明が欄を言う",
   Landing: "(d) 平叙の英語「着く」(issues land as repair tasks 等)と、merge を問う question の種別の名前: 使う文が merge の答えで言う。着地の手順を読み手が選ぶ文は無い",
   "Completion report": "(d) 平叙の英語「完了の報告」: complete_task の欄の説明が何を書くかを言う",
-  "Execution setting": "(d) 平叙の英語: provider / model / effort / advisor の組で、使う文が括弧でその組を言う",
+  "Execution setting": "(d) 平叙の英語: provider / model / effort の組で、使う文が括弧でその組を言う",
   Workbench: "(d) human の読み手(management)の open_workbench が「the board があなたに作る checkout」と言い、他は同じ面で名前として出る",
   Cancel: "(d) 平叙の英語「取り消す」",
   Seed: "(d) routing の材料と list_routing_shadow の文が、使う場所で seed が何か(受理された採点・人間が足した観測の行)を言う",

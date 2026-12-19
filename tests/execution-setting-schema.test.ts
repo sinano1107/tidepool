@@ -1,14 +1,14 @@
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
-import { executionSettingsFor, SEED_EXECUTION_SETTINGS } from "../src/execution-setting.js";
+import { applyExecutionSettingsChange, executionSettingsFor, readExecutionSettings, SEED_EXECUTION_SETTINGS } from "../src/execution-setting.js";
 import { tempDir } from "./temp-dir.js";
 
 /** 表を読む口は production の呼び手(`executionSettingsFor`)しかない
  *  (ADR 0107 決定5)。schema 層のテストは行を SQL で直に言い、読めていることは
  *  その呼び手を通して確かめる。行は段を id で指すので(ADR 0200 決定2)、SQL は段の名前を tiers から引く。 */
 const tierId = (name: string) => `(SELECT id FROM tiers WHERE name = '${name}')`;
-const deckhand = { provider: [{ name: "anthropic", advisor: false }], tier: undefined };
+const deckhand = { provider: ["anthropic"], tier: undefined };
 
 async function boardPath(name: string): Promise<string> {
   return join(await tempDir(`tidepool-${name}-`), "board.sqlite");
@@ -99,12 +99,39 @@ it("events.task_id は盤面スコープの操作イベントのために NULL �
   db.close();
 });
 
-it("advisor の上限の既定は off(未設定の盤面では advisor を有効にした agent も advisor 無しで走る、ADR 0208 決定1)", async () => {
-  const path = await boardPath("advisor-ceiling-default");
+// ADR 0514 決定4: migration は書かない —— 列と CHECK の緩い古い表の盤面をそのまま開き、行の記録も読み書きも止まらない
+it("advisor の上限の列を持つ execution_defaults と、advisor のマーカーを持つ episode_markers の古い盤面も開けて、実行設定を読み書きできる", async () => {
+  const path = await boardPath("retired-advisor-columns");
+  const old = openDb(path);
+  old.pragma("foreign_keys = OFF");
+  old.exec(`
+    ALTER TABLE execution_defaults ADD COLUMN advisor_ceiling TEXT NOT NULL DEFAULT 'off' CHECK (advisor_ceiling IN ('off', 'sonnet', 'opus', 'fable'));
+    UPDATE execution_defaults SET advisor_ceiling = 'fable';
+    DROP TABLE episode_markers;
+    CREATE TABLE episode_markers (
+      episode_id INTEGER NOT NULL REFERENCES episodes(id), seq INTEGER NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('decision', 'compaction', 'commit', 'advisor', 'memory', 'memory_write')),
+      position INTEGER, event_id INTEGER, missing_reason TEXT CHECK (missing_reason IN ('no_event_id', 'unmatched')), transcript_ref TEXT,
+      PRIMARY KEY (episode_id, seq)
+    );
+    INSERT INTO episode_markers (episode_id, seq, kind, position) VALUES (1, 0, 'advisor', 0);
+  `);
+  old.close();
+
   const db = openDb(path);
-  const withAdvisor = { provider: [{ name: "anthropic", advisor: true }], tier: "economy" };
-  expect(executionSettingsFor(db, withAdvisor, undefined)[0]?.advisor).toBeUndefined();
-  db.prepare("UPDATE execution_defaults SET advisor_ceiling = 'fable'").run();
-  expect(executionSettingsFor(db, withAdvisor, undefined)[0]?.advisor).toBe("fable");
+  expect(readExecutionSettings(db)).toMatchObject({ priority: "quality", defaultTier: "economy" });
+  applyExecutionSettingsChange(db, { setting: "priority", value: "cost" }, "webui", new Date());
+  applyExecutionSettingsChange(db, { setting: "default_tier", value: "standard" }, "webui", new Date());
+  expect(readExecutionSettings(db)).toMatchObject({ priority: "cost", defaultTier: "standard" });
+  expect(executionSettingsFor(db, deckhand, undefined)[0]).toMatchObject({ model: "claude-opus-5-5" });
+  expect(db.prepare("SELECT kind FROM episode_markers").all()).toEqual([{ kind: "advisor" }]);
+  db.close();
+});
+
+it("新しい盤面の execution_defaults は advisor の上限の列を持たず、episode_markers は advisor のマーカーを拒む(ADR 0514 決定1)", async () => {
+  const db = openDb(await boardPath("no-advisor-columns"));
+  db.pragma("foreign_keys = OFF");
+  expect(db.prepare("SELECT name FROM pragma_table_info('execution_defaults')").pluck().all()).not.toContain("advisor_ceiling");
+  expect(() => db.prepare("INSERT INTO episode_markers (episode_id, seq, kind) VALUES (1, 0, 'advisor')").run()).toThrow(/CHECK/);
   db.close();
 });

@@ -31,7 +31,7 @@ import { tempDir } from "./temp-dir.js";
 
 /** agent の entry 宣言を名前の列から組む(provider-scheduler.test.ts と同じ形)。 */
 const entries = (...names: string[]) => ({
-  provider: names.map((name) => ({ name, advisor: false })),
+  provider: names,
   tier: undefined,
 });
 

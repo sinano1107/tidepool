@@ -560,8 +560,8 @@ export interface RegisterTaskInput extends Partial<TaskContent>, Partial<Intervi
   interview_target_id?: number;
 }
 
-/** Interview の対象(GLOSSARY.md「Interview」/ ADR 0199 決定2 / ADR 0273 決定6): (provider, model, effort)。表の行でなくてよく、
- *  advisor は名指さない。effort の null は「無い」という値(ADR 0218 決定5)。段は root の tier(測る段)。 */
+/** Interview の対象(GLOSSARY.md「Interview」/ ADR 0199 決定2 / ADR 0273 決定6): (provider, model, effort)。表の行でなくてよい。
+ *  effort の null は「無い」という値(ADR 0218 決定5)。段は root の tier(測る段)。 */
 export interface InterviewTarget {
   provider: string;
   model: string;
@@ -971,16 +971,15 @@ export function unrowedExaminees(db: Db): Array<{ task: Task; target: TargetKey 
   return rows.map(({ id, ...target }) => ({ task: getTask(db, id)!, target }));
 }
 
-/** 既定 agent が走らせられない対象を名指して拒む(ADR 0253 決定3): pin の Provider が既定 agent の entry に無いか、advisor の
- *  entry で advisor を導出できない(ADR 0208)対象は、spawn の候補が空で走れない。判定は pickup と同じ候補の口に assignee 未指定の
- *  受験者を渡す(registry の無い盤面の暗黙の entry を含む)。登録の扉と出題が引き、`remedy` は呼び手が直し方を足す。 */
+/** 既定 agent が走らせられない対象を名指して拒む(ADR 0253 決定3): pin の Provider が既定 agent に無い
+ *  対象は、spawn の候補が空で走れない。判定は pickup と同じ候補の口に assignee 未指定の
+ *  受験者を渡す(registry の無い盤面の暗黙の agent を含む)。登録の扉と出題が引き、`remedy` は呼び手が直し方を足す。 */
 export function assertTargetsRunnable(db: Db, rootId: string, candidates: TaskExecutionCandidates, agentName = "the default agent", remedy = ""): void {
   for (const { id, ...target } of targetRows(db, rootId)) {
     // 登録前の受験者なので id は無い —— work の解決は id を読まない
     if (candidates({ id: "", type: "work", assignee: null, tier: null, priority: null, review_tier: null, interview_target_id: id }).length > 0) continue;
     throw new DomainError(
-      `target ${JSON.stringify(target)} cannot run as ${agentName}: its provider is not among ${agentName}'s providers, ` +
-        `or ${agentName} has an advisor that cannot be derived for this model under the board's advisor ceiling${remedy}`,
+      `target ${JSON.stringify(target)} cannot run as ${agentName}: its provider is not among ${agentName}'s providers${remedy}`,
     );
   }
 }

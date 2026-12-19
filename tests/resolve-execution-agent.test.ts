@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { resolveExecutionAgent } from "../src/agent.js";
 import {
   InvalidAgentDefinitionError,
-  normalizeProviderEntries,
   type Registry,
   UnknownAgentError,
 } from "../src/registry.js";
@@ -11,9 +10,6 @@ function makeRegistry(
   agents: Record<string, {
     authority: string;
     provider?: string;
-    providers?: string[];
-    entries?: { name: string; advisor?: boolean }[];
-    skills?: string[];
     unknownFields?: string[];
   }>,
 ): Registry {
@@ -27,9 +23,9 @@ function makeRegistry(
           version: "0.0.1",
           authority: a.authority,
           description: `${name} agent`,
-          provider: normalizeProviderEntries(a.entries ?? a.providers ?? a.provider ?? "anthropic"),
+          provider: [a.provider ?? "anthropic"],
           unknownFields: a.unknownFields ?? [],
-          skills: a.skills ?? ["*"],
+          skills: ["*"],
           systemPrompt: `You are ${name}.`,
         },
       ]),
@@ -114,66 +110,6 @@ describe("resolveExecutionAgent(ADR 0012 / issue #36: spawn 時の assignee 解�
       expect(err).toBeInstanceOf(InvalidAgentDefinitionError);
       expect((err as InvalidAgentDefinitionError).agentName).toBe("deckhand");
     }
-  });
-
-  it("advisor を持つ定義に advisor を提供しない provider(moonshot)の組み合わせは InvalidAgentDefinitionError(ADR 0097 決定3)", () => {
-    const registry = makeRegistry({
-      deckhand: { authority: "standard", entries: [{ name: "moonshot", advisor: true }] },
-    });
-    expect(() => resolveExecutionAgent(registry, "deckhand", null, "work")).toThrow(
-      InvalidAgentDefinitionError,
-    );
-  });
-
-  // ADR 0110 決定1: 検査は entry 単位。advisor を提供しない経路の entry が1つでも
-  // あれば、その定義は成立しない —— 黙って落とさない線(ADR 0097 決定3)は、entry が
-  // 増えても「掛かっている entry のどれかが不成立なら拒否」として残る。
-  it("advisor を提供しない経路の entry が混じる定義は、advisor を持つ entry が他にあっても拒否される(ADR 0110 決定1)", () => {
-    const registry = makeRegistry({
-      deckhand: {
-        authority: "standard",
-        entries: [
-          { name: "anthropic", advisor: true },
-          { name: "openai", advisor: true },
-        ],
-        skills: [],
-      },
-    });
-    expect(() => resolveExecutionAgent(registry, "deckhand", null, "work")).toThrow(
-      InvalidAgentDefinitionError,
-    );
-  });
-
-  it("entry ごとに advisor を落とせば、advisor を提供しない Provider を併記した定義も成立する", () => {
-    const registry = makeRegistry({
-      deckhand: {
-        authority: "standard",
-        entries: [
-          { name: "anthropic", advisor: true },
-          { name: "openai", advisor: false },
-        ],
-        skills: [],
-      },
-    });
-    expect(resolveExecutionAgent(registry, "deckhand", null, "work").definition.provider).toEqual([
-      { name: "anthropic", advisor: true },
-      { name: "openai", advisor: false },
-    ]);
-  });
-
-  it("moonshot でも advisor を持たない定義は従来どおり解決される", () => {
-    const registry = makeRegistry({ deckhand: { authority: "standard", provider: "moonshot" } });
-    const resolved = resolveExecutionAgent(registry, "deckhand", null, "work");
-    expect(resolved.definition.provider).toEqual([{ name: "moonshot", advisor: false }]);
-  });
-
-  it("anthropic で advisor を持つ定義は従来どおり解決される", () => {
-    const registry = makeRegistry({
-      deckhand: { authority: "standard", entries: [{ name: "anthropic", advisor: true }] },
-    });
-    expect(resolveExecutionAgent(registry, "deckhand", null, "work").definition.provider).toEqual([
-      { name: "anthropic", advisor: true },
-    ]);
   });
 
   it("schema に無いキーが残る定義も pickup 解決で拒否され、その agent 名の quarantine に落ちる(issue #2694)", () => {

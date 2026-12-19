@@ -1818,7 +1818,7 @@ it("worker の出所でも exit 後の行には前の session を借りず、記
   const b = memoryBoard();
   const spawned = b.spawn();
   b.read(b.knowledge("Keep the fixtures"));
-  appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, advisor: null, model_swaps: [], refusals: [], usage: null, output_closed: true } });
+  appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, model_swaps: [], refusals: [], usage: null, output_closed: true } });
   const entry = b.decide("dropped the fixtures after exit");
   const client = new FakeAttributionClient();
 

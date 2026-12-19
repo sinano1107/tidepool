@@ -78,12 +78,12 @@ const POSE = { title: "add a parser", probe: "write a parser for the config form
 /** root が出題し、監査の受理で立った受験者の id を返す。 */
 const pose = async (rootId: string) => (await poseThroughAudit(t, rootId, POSE)) as [string, ...string[]];
 
-/** 既定 agent(scripted worker の id)を anthropic の advisor つき entry 1つで持つ盤面。上限は fable、学習器は既定で昇格済み。 */
+/** 既定 agent(scripted worker の id)を anthropic だけで持つ盤面。学習器は既定で昇格済み。 */
 let workspacePath: string;
 /** boot の既定の workspace —— adapter が注入に渡す宣言(ADR 0435 決定1)。 */
 let bootedWorkspace: WorkspaceConfig;
-/** 既定 agent の定義。テストが entry を差し替えて、登録の後に走れなくなった盤面を作れる。 */
-let definition: { provider: Array<{ name: string; advisor: boolean }>; tier: undefined };
+/** 既定 agent の定義。テストが Provider を差し替えて、登録の後に走れなくなった盤面を作れる。 */
+let definition: { provider: string[]; tier: undefined };
 async function boot({
   promoted = true,
   watchdog,
@@ -94,7 +94,7 @@ async function boot({
   workspace ??= await makeWorkspace("reef");
   workspacePath = workspace.path;
   bootedWorkspace = workspace;
-  definition = { provider: [{ name: "anthropic", advisor: true }], tier: undefined };
+  definition = { provider: ["anthropic"], tier: undefined };
   const board: Tidepool = await bootTidepool({
     workspace,
     agentAdmin: { list: () => [{ name: "fake-worker", provider: "anthropic" } as AgentView] },
@@ -103,7 +103,6 @@ async function boot({
     resolveWorkspace,
     workspaceAdmin,
   });
-  applyExecutionSettingsChange(board.db, { setting: "advisor_ceiling", value: "fable" }, "webui", board.clock.now());
   if (promoted) applyExecutionSettingsChange(board.db, { setting: "learner_promoted", value: true }, "webui", board.clock.now());
   return board;
 }
@@ -151,14 +150,11 @@ it("worker の decompose は type と Interview の欄を tool error で拒み�
   expect(board.map((task: any) => task.type)).not.toContain("interview");
 });
 
-it("既定 agent が走らせられない対象(entry に無い Provider・導出できない advisor)は、登録の扉(Register API・管理MCP)が名指して拒み、同じ対象の出題は session を回収して failure question に名指す(ADR 0253 決定3 / ADR 0424 決定2)", async () => {
+it("既定 agent が走らせられない対象(Provider が agent に無い)は、登録の扉(Register API・管理MCP)が名指して拒み、同じ対象の出題は session を回収して failure question に名指す(ADR 0253 決定3 / ADR 0424 決定2)", async () => {
   t = await boot();
-  const ghost = { provider: "anthropic", model: "claude-ghost-1-0", effort: "high" };
-  for (const target of [sol, ghost]) {
-    const refused = await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46, target] });
-    expect(refused.status).toBe(400);
-    expect(refused.json.error).toContain(`${JSON.stringify(target)} cannot run as fake-worker`);
-  }
+  const refused = await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46, sol] });
+  expect(refused.status).toBe(400);
+  expect(refused.json.error).toContain(`${JSON.stringify(sol)} cannot run as fake-worker: its provider is not among fake-worker's providers`);
   const client = await managementMcpClient(t.baseUrl);
   const viaMcp: any = await client.callTool({ name: "register_task", arguments: { ...INTERVIEW, interview_targets: [sol] } });
   await client.close();
@@ -167,9 +163,9 @@ it("既定 agent が走らせられない対象(entry に無い Provider・導�
   expect(viaMcp.content[0].text).toContain("cannot run as fake-worker");
   expect((await api(t.baseUrl, "GET", "/api/tasks")).json).toEqual([]);
 
-  // 登録の後に既定 agent の entry から Provider が外れた盤面: 同じ対象を人間の扉は今の文で拒み、root の出題は回収して出題も監査も登録しない
+  // 登録の後に既定 agent から Provider が外れた盤面: 同じ対象を人間の扉は今の文で拒み、root の出題は回収して出題も監査も登録しない
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
-  definition.provider = [{ name: "openai", advisor: false }];
+  definition.provider = ["openai"];
   const again = await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] });
   expect(again.status).toBe(400);
   expect(again.json.error).toContain(`${JSON.stringify(opus46)} cannot run as fake-worker`);
@@ -1478,8 +1474,8 @@ it("採点した対象の段に行を足すと、その行の本番の pickup �
   const [childId] = await pose(root.id);
   await completeMetaReviews(t);
   // 実 adapter が spawn に刻む記録(scripted worker は刻まない —— 刻むことは adapter の seam が言う)
-  const { advisor, ...setting } = t.worker.startedSettings.at(-1)!;
-  appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...setting, advisor: advisor ?? null } });
+  const setting = t.worker.startedSettings.at(-1)!;
+  appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...setting } });
   await callAsTask(t, childId, "complete_task", WORK_COMPLETION);
   await t.clock.advance(HOUR);
   await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], completion_report: FINDINGS });
@@ -1506,9 +1502,9 @@ it("Interview の種は、置かれた窓の list_routing_cells に行のある�
   const [childId] = await pose(root.id);
   await completeMetaReviews(t);
   // 受験者の session の記録(scripted worker は刻まない)
-  const { advisor, ...setting } = t.worker.startedSettings.at(-1)!;
-  const spawned = appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...setting, advisor: advisor ?? null } });
-  appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, usage: null } });
+  const setting = t.worker.startedSettings.at(-1)!;
+  const spawned = appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...setting } });
+  appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, usage: null } });
   await callAsTask(t, childId, "complete_task", WORK_COMPLETION);
   await t.clock.advance(HOUR);
   await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], completion_report: FINDINGS });
@@ -1519,7 +1515,7 @@ it("Interview の種は、置かれた窓の list_routing_cells に行のある�
   const [review] = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((task: any) => task.meta_review_subject === "routing" && task.status !== "done");
   await runNow(t, review.id);
   const { cells } = JSON.parse((await callAsTask(t, review.id, "list_routing_cells", {})).content[0].text);
-  expect(cells).toEqual([{ cell: { ...opus46, advisor: null }, first_observed_event_id: null, seeds: [{ tier: "frontier", kind: "interview", event_id: scored.id }] }]);
+  expect(cells).toEqual([{ cell: opus46, first_observed_event_id: null, seeds: [{ tier: "frontier", kind: "interview", event_id: scored.id }] }]);
 });
 
 it("受験者の pickup は、学習器が昇格していない盤面でも shadow 行を残さない(選ぶ余地が無い)", async () => {
@@ -1548,7 +1544,7 @@ it("root の retry の扉(WebUI の API・管理MCP の retry_interview)は新�
   expect((await callAsTask(t, firstChild, "escalate", escalation)).isError).toBeFalsy();
   t.worker.exit(firstChild);
   const client = await managementMcpClient(t.baseUrl);
-  definition.provider = [{ name: "openai", advisor: false }];
+  definition.provider = ["openai"];
   const refused = await api(t.baseUrl, "POST", `/api/tasks/${first.id}/retry`, {});
   expect(refused.status).toBe(409);
   expect(refused.json.error).toContain(`${JSON.stringify(opus46)} cannot run as fake-worker`);
@@ -1556,7 +1552,7 @@ it("root の retry の扉(WebUI の API・管理MCP の retry_interview)は新�
   expect(refusedMcp.isError).toBe(true);
   expect(refusedMcp.content[0].text).toContain(`${JSON.stringify(opus46)} cannot run as fake-worker`);
 
-  definition.provider = [{ name: "anthropic", advisor: true }];
+  definition.provider = ["anthropic"];
   const viaApi = await api(t.baseUrl, "POST", `/api/tasks/${first.id}/retry`, { comment: "the probe names the answer" });
   expect(viaApi.status).toBe(200);
   expect(viaApi.json.id).not.toBe(first.id);
@@ -1587,7 +1583,7 @@ it("走れない対象を写す retry の拒否は、WebUI の回答 API では�
   expect((await callAsTask(t, child, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   expect((await callAsTask(t, root.id, "report_broken_probe", { reason: "the probe is broken", recommendation: "retry" })).isError).toBeFalsy();
   const question = (await questions(t)).find((q) => q.parent_id === root.id && q.status !== "done");
-  definition.provider = [{ name: "openai", advisor: false }];
+  definition.provider = ["openai"];
   const refused = await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["retry"] });
   expect(refused.status).toBe(409);
   for (const text of [`${JSON.stringify(opus46)} cannot run as fake-worker`, `answer "abandon"`]) expect(refused.json.error).toContain(text);

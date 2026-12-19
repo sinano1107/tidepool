@@ -6,7 +6,6 @@
  *  import してよいのは leaf の語彙だけ(ADR 0133 決定3)。動的セグメントはテンプレート形(`:id`)を
  *  キーにする。 */
 import type { Cause } from "./cause.js";
-import type { AdvisorCeiling } from "./claude-model-alias.js";
 import type { CompletionInput, InstructionFilesReverted, TreeContextField } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
@@ -507,7 +506,6 @@ export interface WireContract {
       provider: string;
       /** 盤面の既定ティア(ADR 0410 決定1)。無い = 盤面既定で走る。 */
       tier?: string;
-      advisor: boolean;
       skills: string[];
       injectSkills?: string[];
       unlockSkills?: string[];
@@ -545,8 +543,6 @@ export interface WireContract {
   "GET /api/settings/execution": {
     /** quarantine_question_id: 行の Quarantine(ADR 0184 決定6)の開いている question。null = 走れる行。 */
     table: ReadonlyArray<{ provider: string; tier: string; model: string; effort: string | null; price_in: number; price_out: number; quarantine_question_id: string | null }>;
-    /** advisor の上限(ADR 0208 決定1)。agent の画面は `off` で「この盤面では使われない」を出す。 */
-    advisorCeiling: AdvisorCeiling;
     providerRank: readonly string[];
     priority: string;
     /** review task の並べ方(ADR 0111 追記10)。`priority` は work 用。 */
@@ -561,7 +557,6 @@ export interface WireContract {
     /** agent の既定ティアの行(ADR 0410 決定1)、registry から消えた agent の行も載る。 */
     agentTiers: readonly AgentTierRow[];
     priorities: readonly string[];
-    advisorCeilings: readonly AdvisorCeiling[];
   };
   "GET /api/settings/memory": MemorySettings;
   "POST /api/settings/memory": MemorySettings;

@@ -71,7 +71,7 @@ it("Codex の実測した required MCP 起動失敗は合成された口を通�
   const t = await bootTidepool({
     containerRuntime: new FakeContainerRuntime(proc.spawn),
     openaiUsage: healthyOpenai,
-    taskExecutionCandidates: (task) => executionSettingsFor(t.db, { provider: [{ name: "openai", advisor: false }] }, task),
+    taskExecutionCandidates: (task) => executionSettingsFor(t.db, { provider: ["openai"] }, task),
     workerAdapter: (deps) => {
       const worker = new CodexWorker({ ...buildCodexWorkerOptions(board, deps), boardCall: closedCodexSkillsCall() });
       // scheduler の準備は task の checkout を開いてから spawn する(ADR 0356 決定2)。この盤面は workspace を追跡しないので、
@@ -497,7 +497,7 @@ it("worker options の口の一覧は main.ts に戻っていない(ADR 0043)", 
  *  なので、どの Harness・Provider にも入る(名前は fugu / suzumedai)。 */
 const agentMd = (provider: string) =>
   `---\ndescription: d\nversion: "1"\nauthority: standard\nprovider: ${provider}\nskills: []\n---\nbody\n`;
-const BOTH_PROVIDERS = "\n  - name: anthropic\n  - name: openai";
+const BOTH_PROVIDERS = "\n  - anthropic\n  - openai";
 
 async function quarantineResolversFor(files: Record<string, string>) {
   const registryDir = await makeRegistry(files);

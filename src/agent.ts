@@ -35,11 +35,9 @@ export interface ResolvedAgent {
  *  (ADR 0233). Mirrors workspace.ts's resolveExecutionWorkspace.
  *
  *  Resolution also re-runs the definition gates (ADR 0097 決定1/3 / ADR 0110
- *  決定1): a definition whose provider is outside the enumeration, that
- *  combines an advisor with a provider that doesn't offer one, or that still
- *  carries a key the schema does not have (a tier, or a retired model / effort —
- *  ADR 0410 決定1・7), is a broken resource,
- *  not a spawnable agent — InvalidAgentDefinitionError, which the pickup path
+ *  決定1): a definition whose provider is outside the enumeration, or that
+ *  carries a key the schema does not have (a tier included — ADR 0410 決定1),
+ *  is a broken resource, not a spawnable agent — InvalidAgentDefinitionError, which the pickup path
  *  (resolveAgentOrQuarantine) fails closed into the same agent-name
  *  quarantine as registry drift. The loader deliberately does not reject
  *  these (a violating file still parses) so the violation stops the one

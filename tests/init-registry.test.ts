@@ -111,7 +111,7 @@ describe("npm run init-registry", () => {
       version: "1",
       authority: "standard",
       description: "General work agent for the Tidepool board.",
-      provider: [{ name: "anthropic", advisor: false }],
+      provider: ["anthropic"],
       unknownFields: [],
       icon: "🐙",
       // ADR 0025 決定7: 既定 agent は @workspace

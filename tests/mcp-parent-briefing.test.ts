@@ -43,7 +43,7 @@ function session(parent: Task, user: string, lines: string[]) {
   const spawned = appendEvent(t.db, { taskId: parent.id, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: WORKER_SPAWNED });
   recordPrompt(t.dir, parent.id, spawned, [definitionPart("original worker")], user);
   const entries = lines.map((line) => logDecision(t.db, parent, line, "fake-worker", t.clock.now(), "worker"));
-  appendEvent(t.db, { taskId: parent.id, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { kind: "worker_exited", worker_spawned_event_id: spawned, output_closed: true, usage: null, model_swaps: [], refusals: [], advisor: null, ...QUIET_EXIT } });
+  appendEvent(t.db, { taskId: parent.id, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { kind: "worker_exited", worker_spawned_event_id: spawned, output_closed: true, usage: null, model_swaps: [], refusals: [], ...QUIET_EXIT } });
   return { spawned, entries };
 }
 
@@ -172,7 +172,7 @@ it("停止の RCA 子は親の issue を再読せず、判事と同じ記録の 
   const user = "First call get_current_task.\n\nPurpose: keep the original fixtures.\nCompletion criteria: fixtures still exist.";
   recordPrompt(t.dir, parent.id, spawned, [definitionPart("You are the original worker.")], user);
   const stop = appendEvent(t.db, { taskId: parent.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: t.clock.now(), payload: { kind: "session_stopped_by_human", reason: "deleted fixtures" } });
-  appendEvent(t.db, { taskId: parent.id, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { kind: "worker_exited", worker_spawned_event_id: spawned, output_closed: true, usage: null, model_swaps: [], refusals: [], advisor: null, ...QUIET_EXIT } });
+  appendEvent(t.db, { taskId: parent.id, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { kind: "worker_exited", worker_spawned_event_id: spawned, output_closed: true, usage: null, model_swaps: [], refusals: [], ...QUIET_EXIT } });
   t.db.prepare("UPDATE tasks SET status = 'cancelled' WHERE id = ?").run(parent.id);
   t.github.scriptIssue(49, { title: "edited after stop", body: "a different request", comments: ["later human comment"] });
   t.github.scriptIssueFailure(new Error("parent cannot be read"));

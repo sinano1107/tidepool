@@ -151,7 +151,6 @@ export function executionSetting(provider: Provider, model: string, overrides: P
     provider,
     model,
     effort: "high",
-    advisor: undefined,
     tier_id: 1,
     source: { tier: "board", provider: "only" },
     ...overrides,
@@ -2059,7 +2058,7 @@ export function auditorRcaOn(db: Db, task: Task, at: Date, worker = "auditor"): 
 /** routing の材料の setup で走る行(段 standard)。 */
 export const OPUS_ROW = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "medium" };
 /** registry の agent deckhand(組み込みでない)。`deckhandOnTier` が盤面の既定ティアを書く。 */
-export const DECKHAND_AGENT: AgentView = { name: "deckhand", version: "1", authority: "standard", description: "agent", provider: "anthropic", advisor: false, skills: ["*"], unknownFields: [], systemPrompt: "p" };
+export const DECKHAND_AGENT: AgentView = { name: "deckhand", version: "1", authority: "standard", description: "agent", provider: "anthropic", skills: ["*"], unknownFields: [], systemPrompt: "p" };
 
 const registryAgent = (name: string, provider: string, extra: Partial<AgentView> = {}): AgentView => ({
   name,
@@ -2067,7 +2066,6 @@ const registryAgent = (name: string, provider: string, extra: Partial<AgentView>
   authority: "standard",
   description: `${name} agent`,
   provider,
-  advisor: false,
   skills: ["*"],
   unknownFields: [],
   systemPrompt: "p",
@@ -2104,7 +2102,7 @@ export function routedOpusSessions(db: Db, at: Date): number[] {
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier: "standard", workspace: "reef" }, at, ...HUMAN_WEBUI).id;
   recordShadow(db, work, { recommended: executionSetting("anthropic", "claude-sonnet-5-5"), actual: executionSetting("anthropic", OPUS_ROW.model, { effort: OPUS_ROW.effort }), basis: "prior", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, work, at));
   const spawn = (tier: "agent" | "task") =>
-    appendEvent(db, { taskId: work, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, ...OPUS_ROW, advisor: null, tier_id: tierIdOf(db, "standard"), source: { tier, provider: "rank" } } });
+    appendEvent(db, { taskId: work, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, ...OPUS_ROW, tier_id: tierIdOf(db, "standard"), source: { tier, provider: "rank" } } });
   const evidence = [spawn("agent"), spawn("task")];
   for (const spawned of evidence) {
     const payload = { kind: "allocation_reviewed", review_task_id: "r", worker_spawned_event_id: spawned, judge: { provider: "anthropic", model: "fable", effort: "high" }, allocation: "overpowered", cause: "uncertain", evidence: "e" };
@@ -2135,7 +2133,7 @@ export function divergedSession(
     actorId: "deckhand",
     origin: "board",
     at,
-    payload: { ...WORKER_SPAWNED, provider: "anthropic", model: actual.model, effort: actual.effort, advisor: null, tier_id, source: actual.source },
+    payload: { ...WORKER_SPAWNED, provider: "anthropic", model: actual.model, effort: actual.effort, tier_id, source: actual.source },
   });
 }
 
@@ -2152,7 +2150,7 @@ export function rowSession(db: Db, row: { provider: string; model: string; effor
     actorId: agent,
     origin: "board",
     at,
-    payload: { ...WORKER_SPAWNED, ...row, provider: row.provider as Provider, advisor: null, tier_id: tierIdOf(db, tier), source: { tier: "task", provider: "rank" } },
+    payload: { ...WORKER_SPAWNED, ...row, provider: row.provider as Provider, tier_id: tierIdOf(db, tier), source: { tier: "task", provider: "rank" } },
   });
 }
 
@@ -2374,7 +2372,6 @@ export const WORKER_SPAWNED: Extract<EventPayload, { kind: "worker_spawned" }> =
   kind: "worker_spawned",
   registry_commit: "commit",
   definition_version: "1",
-  advisor: "fable",
   provider: "anthropic",
   model: "opus",
   effort: "high",
