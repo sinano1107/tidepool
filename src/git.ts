@@ -408,6 +408,9 @@ const gitlinkPaths = (lines: string[]) => lines.filter((line) => line.startsWith
  *  —— 無ければ base を持たない。 */
 export type BaseWorktree = { path: string; head: string | undefined };
 
+/** ADR 0511 決定1: `worktree` からの相対の path を checkout からの相対にする —— 書き手と読み手はこの1つを呼ぶ。 */
+const under = (worktree: string, paths: string[]) => paths.map((path) => (worktree ? `${worktree}/${path}` : path));
+
 /** ADR 0509 決定1: 2段目の記録の親 `parent` と、名前の場所で読んだその entry(`ls-tree -r -z` の行)。 */
 export type RecordedParent = { parent: string; entries: string[] };
 
@@ -427,7 +430,7 @@ function treeEntries(view: View, recorded?: RecordedParent): (head: string) => s
  *  `outsideBaseGitlinks`。書き手と読み手はこの1つを呼ぶ。 */
 function baseGitlinks(checkout: string, worktrees: readonly BaseWorktree[], entriesOf: (head: string) => string[]): string[] {
   return worktrees
-    .flatMap(({ path, head }) => (head === undefined ? [] : gitlinkPaths(entriesOf(head)).map((gitlink) => (path ? `${path}/${gitlink}` : gitlink))))
+    .flatMap(({ path, head }) => (head === undefined ? [] : under(path, gitlinkPaths(entriesOf(head)))))
     .filter((gitlink) => isDirectoryBeneath(checkout, gitlink));
 }
 
@@ -659,7 +662,6 @@ export function boardWriteNestedTrees<T>(
     let repos: string[];
     try {
       // 含む worktree ごとに、head(2段目は記録の親)が追う blob の path と、base の gitlink(どちらも checkout からの相対)
-      const under = (worktree: string, entries: string[]) => entries.map((entry) => (worktree ? `${worktree}/${entry}` : entry));
       const entriesOf = treeEntries(view, fallback?.recorded);
       const trackedBy = new Map(worktrees.map(({ path, head }) => [path, head === undefined ? [] : under(path, blobPaths(entriesOf(head)))]));
       // ADR 0494 決定1 と射程の境界: base の gitlink(populated な submodule)は入れ子の項目に取らない
@@ -882,33 +884,23 @@ function walkNestedRepos<L>(
 }
 
 export type HiddenGitignoreRecord = {
-  trees: readonly { sha: string; path?: string; flattened?: boolean }[];
+  /** read-only 保証を運ぶ type が記録した残り物の path。 */
   paths?: readonly string[];
-  /** ADR 0511 決定1・2: 書き手が種にした worktree と base —— 検査は導き直さない。 */
+  /** ADR 0511 決定1・2: 書き手が種にした worktree と base —— 検査は導き直さず、記録にある宣言もこの tree で判じる。 */
   bases: readonly BaseWorktree[];
-  /** 取り置きの経路でも残る `task/<id>` の tip —— ADR 0499 決定2: 解放の記録は tip も含むので、本体の worktree の tree を記録しない取り置きでは
-   *  記録の tree に数える。 */
-  tip?: string;
 };
 
 /** ADR 0499 決定2・3・5・6: only name hidden declarations absent from the release record, within a deadline of their own. */
-export function boardHiddenGitignores(cwd: string, objectsFrom: string, { trees, paths = [], bases, tip }: HiddenGitignoreRecord): string[] {
+export function boardHiddenGitignores(cwd: string, objectsFrom: string, { paths = [], bases }: HiddenGitignoreRecord): string[] {
   const bounded = boundedRunner(Date.now() + WORKER_TREE_GIT_TIMEOUT_MS, () => true);
   try {
     if (!lstatSync(cwd).isDirectory()) throw new Error("the checkout is no longer a directory");
     return viewWith(bounded, cwd, (view) => {
-      const refs = [...new Set([...(tip ? [tip] : []), ...trees.map(({ sha }) => sha)])];
-      const types = refs.length === 0 ? [] : view(["--no-replace-objects", "cat-file", "--batch-check=%(objecttype)"], undefined, refs.map((sha) => `${sha}^{}\n`).join("")).split("\n");
-      // ADR 0481 決定4: 取り置きの起点には blob もある。読めない object は ls-tree の失敗として伝える。
-      const treeRefs = new Set(refs.filter((_, i) => types[i] !== "blob"));
       const entriesOf = treeEntries(view);
-      const entriesByRef = new Map([...treeRefs].map((sha) => [sha, entriesOf(sha)]));
-      const recordedTrees = trees.filter(({ sha }) => treeRefs.has(sha));
-      if (tip && treeRefs.has(tip) && !recordedTrees.some(({ path, flattened }) => !path && !flattened)) recordedTrees.push({ sha: tip });
       const recorded = new Set(paths);
-      for (const { sha, path } of recordedTrees) {
-        const prefix = path ? `${path}/` : "";
-        for (const entry of entriesByRef.get(sha)!) recorded.add(prefix + entryPath(entry));
+      for (const { path: worktree, head } of bases) {
+        if (head === undefined) continue;
+        for (const path of under(worktree, entriesOf(head).map(entryPath))) recorded.add(path);
       }
       // ADR 0494 の射程の境界: base の gitlink は populated な submodule として入れ子の repo の項目に取らない。
       const gitlinks = new Set(baseGitlinks(cwd, bases, entriesOf));
