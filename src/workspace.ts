@@ -6047,22 +6047,26 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
 type ReleasedTipAndBases = { tip: string; bases: RouteBases };
 
 /** 経路が分かる base(ADR 0511 決定2・3)。ADR 0499 決定5: 名指しの読みは解放の本体の結果を変えないので、どれも隠れた宣言の検査の中で読む。
- *  - `carried`: 運ぶ経路が記録に足した WIP の base(HEAD)—— 運んだ WIP も記録に並ぶ段。
+ *  - `carried`: 運ぶ経路が記録に足した WIP の base(HEAD)—— 取り置きと同じく記録の1つの段。
  *  - `firstStage`: 1段目が種にした worktree と base の読み(読めなければ投げる)。`whenNothingKept` は記録に取り置きが無いときの base(無ければ前者)。 */
 type RouteBases = { carried: () => BaseWorktree[] } | { firstStage: () => BaseWorktree[]; whenNothingKept?: BaseWorktree[] };
 
-/** 隠れた宣言の検査が使う、段ごとの worktree と base(ADR 0511 決定2・3)。 */
-type ReleaseBases = Pick<HiddenGitignoreRecord, "bases" | "otherStageBases">;
+const SEPARATE_STAGES_REASON = "the release record holds work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files";
 
-/** ADR 0511 決定3: 並ぶ段は解放の記録(取り置きの event の ref と、運んだ WIP)から判じ、今ある ref では判じない。並ぶ段の base がすべて読めれば
- *  段ごとの積(1段だけならその段の base)、1つでも読めなければ投げる —— 検査は走らず理由を残す(ADR 0499 決定5)。記録に何も並ばなければ経路の base。 */
-function releaseBases(named: WorkspaceConfig, taskId: string, kept: { pickup: number; refs: readonly KeptRef[] } | undefined, route: RouteBases): ReleaseBases {
+/** 隠れた宣言の検査の base。ADR 0511 決定3: 段(1段目・2段目の取り置きと、運んだ WIP)は今ある ref でなく解放の記録から判じ、1つならその段の base、
+ *  別々の段が並べば投げる —— 検査は走らず理由を残す(ADR 0499 決定5)。記録に取り置きが無ければ経路の base。 */
+function releaseBases(named: WorkspaceConfig, taskId: string, tip: string, kept: { pickup: number; refs: readonly KeptRef[] } | undefined, route: RouteBases): BaseWorktree[] {
   const kinds = new Map((kept?.refs ?? []).map(({ ref, sha }) => [keptRefKind(taskId, kept!.pickup, ref), sha]));
   const stages = new Set([...kinds.keys()].map(keptRefStage));
-  const second = stages.has("second") ? secondStageBases(named, kinds.get("worktree"), kinds.get("worktree_nested")) : undefined;
-  if ("carried" in route) return { bases: route.carried(), otherStageBases: second };
-  if (stages.has("first")) return { bases: route.firstStage(), otherStageBases: second };
-  return { bases: second ?? route.whenNothingKept ?? route.firstStage() };
+  if (stages.size > 1 || (stages.has("first") && "carried" in route)) throw new Error(SEPARATE_STAGES_REASON);
+  if (stages.has("second")) {
+    const bases = secondStageBases(named, kinds.get("worktree"), kinds.get("worktree_nested"));
+    // ADR 0511 決定3: 親が今の tip でなければ、2段目の後に運んだ。tip が無ければ親は fork 元で、運んだ段は無い
+    if (tip && bases[0]!.head !== tip) throw new Error(SEPARATE_STAGES_REASON);
+    return bases;
+  }
+  if ("carried" in route) return route.carried();
+  return (stages.size === 0 ? route.whenNothingKept : undefined) ?? route.firstStage();
 }
 
 function releaseRefusedWork(db: Db, named: WorkspaceConfig, task: Task, now: Date, tip: string): RefusedWork | undefined {
@@ -6782,7 +6786,7 @@ function bringTaskCheckout(
     if (recorded) return { trees: [{ sha: recorded }], bases: [{ path: "", head: recorded }] };
     const kept = latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload;
     const tip = nextTip ?? namedTip;
-    if (kept?.path !== checkout || kept.refs.length === 0) return { trees: tip ? [{ sha: tip }] : [], ...releaseBases(namedPlace, task.id, undefined, bases!) };
+    if (kept?.path !== checkout || kept.refs.length === 0) return { trees: tip ? [{ sha: tip }] : [], bases: releaseBases(namedPlace, task.id, tip, undefined, bases!) };
     if (kept.refs.some(({ worktree_paths }) => worktree_paths === null)
         || (kept.items.some(({ kind }) => kind === "linked_worktree") && kept.refs.every(({ worktree_paths }) => worktree_paths === undefined))) {
       throw new Error("the release record does not identify which worktree some kept refs hold");
@@ -6793,7 +6797,7 @@ function bringTaskCheckout(
       // 入れ子の worktree の項目の tree は checkout からの相対の path を持つ —— worktree_paths は位置でなく属する worktree(#4693)
       return (flattened ? [""] : worktree_paths ?? [""]).map((path) => ({ sha, path, flattened }));
     });
-    return { trees, tip, ...releaseBases(namedPlace, task.id, kept, bases!) };
+    return { trees, tip, bases: releaseBases(namedPlace, task.id, tip, kept, bases!) };
   });
   if (nextTip) {
     const current = readRefSnapshotValue(namedPlace, taskRef);

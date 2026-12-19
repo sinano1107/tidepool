@@ -886,16 +886,13 @@ export type HiddenGitignoreRecord = {
   paths?: readonly string[];
   /** ADR 0511 決定1・2: 書き手が種にした worktree と base —— 検査は導き直さない。 */
   bases: readonly BaseWorktree[];
-  /** ADR 0511 決定3: 2つの段の取り置きが並ぶときのもう一方の段の base —— どちらかの段が中身を取った path は記録が中身を持つので、base の gitlink
-   *  は段ごとの積。 */
-  otherStageBases?: readonly BaseWorktree[];
   /** 取り置きの経路でも残る `task/<id>` の tip —— ADR 0499 決定2: 解放の記録は tip も含むので、本体の worktree の tree を記録しない取り置きでは
    *  記録の tree に数える。 */
   tip?: string;
 };
 
 /** ADR 0499 決定2・3・5・6: only name hidden declarations absent from the release record, within a deadline of their own. */
-export function boardHiddenGitignores(cwd: string, objectsFrom: string, { trees, paths = [], bases, otherStageBases, tip }: HiddenGitignoreRecord): string[] {
+export function boardHiddenGitignores(cwd: string, objectsFrom: string, { trees, paths = [], bases, tip }: HiddenGitignoreRecord): string[] {
   const bounded = boundedRunner(Date.now() + WORKER_TREE_GIT_TIMEOUT_MS, () => true);
   try {
     if (!lstatSync(cwd).isDirectory()) throw new Error("the checkout is no longer a directory");
@@ -915,10 +912,6 @@ export function boardHiddenGitignores(cwd: string, objectsFrom: string, { trees,
       }
       // ADR 0494 の射程の境界: base の gitlink は populated な submodule として入れ子の repo の項目に取らない。
       const gitlinks = new Set(baseGitlinks(cwd, bases, entriesOf));
-      if (otherStageBases) {
-        const shared = new Set(baseGitlinks(cwd, otherStageBases, entriesOf));
-        for (const gitlink of gitlinks) if (!shared.has(gitlink)) gitlinks.delete(gitlink);
-      }
       const hidden = new Set<string>();
       walkNestedRepos(view, cwd, [""], gitlinks, (repo) => {
         const prefix = repo ? `${repo}/` : "";
