@@ -4264,8 +4264,7 @@ describe("spawn の env と worker_exited の stream 由来の欄", () => {
       ...over,
     })}\n`;
 
-  const initLine = (model: string) =>
-    `${JSON.stringify({ type: "system", subtype: "init", model })}\n`;
+  const INIT_LINE = `${JSON.stringify({ type: "system", subtype: "init" })}\n`;
 
   const exitFieldsOf = (db: ReturnType<typeof openDb>, id: string) => {
     const exited = listEvents(db, id).find((e) => e.kind === "worker_exited");
@@ -4277,7 +4276,7 @@ describe("spawn の env と worker_exited の stream 由来の欄", () => {
     const { start, processes, emitExit, db } = await makeWorker();
     start("task-models");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
+    processes[0]!.stdout.write(INIT_LINE);
     processes[0]!.stdout.write(resultLine());
     emitExit(0, null);
     expect(exitFieldsOf(db, "task-models")).toEqual({
@@ -4317,7 +4316,7 @@ describe("spawn の env と worker_exited の stream 由来の欄", () => {
     const { start, processes, emitExit, db } = await makeWorker();
     start("task-no-modelusage");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
+    processes[0]!.stdout.write(INIT_LINE);
     processes[0]!.stdout.write(
       `${JSON.stringify({
         type: "result",
@@ -4343,7 +4342,7 @@ describe("spawn の env と worker_exited の stream 由来の欄", () => {
     const { start, processes, emitExit, db } = await makeWorker();
     start("task-models-malformed-entry");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(initLine("claude-sonnet-5"));
+    processes[0]!.stdout.write(INIT_LINE);
     processes[0]!.stdout.write(
       resultLine({
         modelUsage: {
@@ -4504,7 +4503,7 @@ describe("spawn の env と worker_exited の stream 由来の欄", () => {
       const { start, processes, emitExit, db } = await makeWorker({}, { onWorkerExited: (_taskId, exit, facts) => { exits.push(exit); fireWrites(facts); } });
       start("task-swaps");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-fable-5-2"));
+      processes[0]!.stdout.write(INIT_LINE);
       processes[0]!.stdout.write(swapLine());
       processes[0]!.stdout.write(
         swapLine({ scope: "local", original_model: "claude-opus-4-8", fallback_model: "claude-opus-5", api_refusal_category: "bio" }),
@@ -4529,7 +4528,7 @@ describe("spawn の env と worker_exited の stream 由来の欄", () => {
       const { start, processes, emitExit, db } = await makeWorker();
       start("task-refusals");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-fable-5-2"));
+      processes[0]!.stdout.write(INIT_LINE);
       processes[0]!.stdout.write(refusalLine("8a2d6b7e-1f40-4c39-b5e2-9d0f3a6c4b21", "cyber"));
       processes[0]!.stdout.write(refusalLine("8a2d6b7e-1f40-4c39-b5e2-9d0f3a6c4b21", "cyber"));
       processes[0]!.stdout.write(`${JSON.stringify({ ...syntheticRefusalLine("msg_sub", "bio"), parent_tool_use_id: "toolu_task" })}\n`);
@@ -4553,7 +4552,7 @@ describe("spawn の env と worker_exited の stream 由来の欄", () => {
       const { start, processes, emitExit, db } = await makeWorker({}, { onWorkerExited: (_taskId, exit, facts) => { exits.push(exit); fireWrites(facts); } });
       start("task-first-stage");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-sonnet-5-5"));
+      processes[0]!.stdout.write(INIT_LINE);
       for (const line of FIRST_STAGE_REFUSAL) processes[0]!.stdout.write(`${line}\n`);
       processes[0]!.stdout.write(resultLine());
       emitExit(0, null);
@@ -4565,7 +4564,7 @@ describe("spawn の env と worker_exited の stream 由来の欄", () => {
       const { start, processes, emitExit, db } = await makeWorker();
       start("task-no-swap");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-sonnet-5"));
+      processes[0]!.stdout.write(INIT_LINE);
       processes[0]!.stdout.write(resultLine());
       emitExit(0, null);
       expect(exitFieldsOf(db, "task-no-swap")).toMatchObject({ model_swaps: [], refusals: [] });
@@ -4577,7 +4576,7 @@ describe("spawn の env と worker_exited の stream 由来の欄", () => {
       const { start, processes, emitExit, db } = await makeWorker({}, { onWorkerExited: (_taskId, exit, facts) => { exits.push(exit); fireWrites(facts); } });
       start("task-swap-killed");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-fable-5-2"));
+      processes[0]!.stdout.write(INIT_LINE);
       processes[0]!.stdout.write(refusalLine("8a2d6b7e-1f40-4c39-b5e2-9d0f3a6c4b21", "cyber"));
       processes[0]!.stdout.write(swapLine());
       emitExit(null, "SIGKILL");

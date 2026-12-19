@@ -494,7 +494,7 @@ it("行を段 T から T' へ settings で移すと T' の pickup の shadow 行
   moveTo("economy");
   expect(await pickupIn("economy")).toMatchObject({ basis: "prior", candidates: 2 });
   moveTo("standard");
-  expect(await pickupIn("standard")).toMatchObject({ actual: { ...key }, basis: "data" });
+  expect(await pickupIn("standard")).toMatchObject({ actual: key, basis: "data" });
 });
 
 // ADR 0514 決定4: 過去の pin の有無は区別しない —— 記録の欄は読まずに残る

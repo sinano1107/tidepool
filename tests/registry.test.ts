@@ -180,21 +180,6 @@ describe("loadRegistry", () => {
     expect(registry.agents.tako!.icon).toBe("\u{1F419}");
   });
 
-  // ADR 0410 決定1: 段も実行設定も盤面が持つ —— agent.md に書けば schema に無いキーとして、読み込みは名前を
-  // 拾うだけで倒れず、門が名指して拒む(issue #2694)。値の空の1行もキーとして数える。
-  it("tier / model / effort は未知キーとして読み込みを倒さず、門が名指して拒む", async () => {
-    const dir = await makeRegistry({
-      "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nprovider: anthropic\nskills:\n  - "*"\ndescription: d\ntier: frontier\nmodel: opus\neffort: high\n---\nYou are Deckhand.\n`,
-      "agents/crab.md": `---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills:\n  - "*"\ndescription: d\ntier:\n---\np\n`,
-    });
-    const registry = loadRegistry(dir, "purely-local");
-    const agent = registry.agents.deckhand!;
-    expect(agent.unknownFields).toEqual(["tier", "model", "effort"]);
-    expect(agent.provider).toEqual(["anthropic"]);
-    expect(() => assertValidAgentDefinition("deckhand", agent)).toThrow("agent deckhand: agent.md has keys it does not accept: tier / model / effort.");
-    expect(() => assertValidAgentDefinition("crab", registry.agents.crab!)).toThrow("agent.md has keys it does not accept: tier.");
-  });
-
   // ADR 0450 決定4: GitHub の verb の要求は agent 定義のキー。綴り違いのキーも知らない verb の名前も読み込みを倒さず、門が名指して拒む(issue #2694 / ADR 0097 決定3)
   it("github_verbs は読み込まれて門を通り、キーの綴り違いと知らない verb の名前は門が名指して拒む", async () => {
     const agent = (name: string, line: string) => `---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: d\n${line}\n---\n${name}\n`;

@@ -1,10 +1,7 @@
 /** The claude CLI's `--output-format stream-json` line vocabulary, in one
- *  place. Two readers share it: the live tee in `claude-worker.ts` (result
- *  line, ADR 0039's tool surface, ADR 0215's model swaps and refusals) and the
- *  after-the-fact projector in `precedent.ts` (ADR 0083 追記 2). The issue that
- *  asked for the projector (#356) also asked that the two not spell the same
- *  vendor shape twice — one place to fix when the CLI moves, and no import
- *  cycle between the adapter and the projector. */
+ *  place: every reader of these lines, live or after the fact, takes the vendor
+ *  shape from here (#356), so there is one place to fix when the CLI moves, and
+ *  no import cycle between the readers. */
 
 import type { ModelSwap } from "./events.js";
 

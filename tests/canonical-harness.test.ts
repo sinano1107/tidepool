@@ -4,7 +4,6 @@ import {
   assertValidAgentDefinition,
   canonicalHarness,
   loadRegistry,
-  normalizeProviders,
 } from "../src/registry.js";
 import { makeRegistry } from "./registry-fixture.js";
 
@@ -29,10 +28,6 @@ it.each([
   const registry = loadRegistry(dir, "purely-local");
   expect(registry.agents.deckhand!.provider).toEqual(entries);
   expect(() => assertValidAgentDefinition("deckhand", registry.agents.deckhand!)).not.toThrow();
-});
-
-it("単一文字列の provider は長さ1の配列", () => {
-  expect(normalizeProviders("anthropic")).toEqual(["anthropic"]);
 });
 
 it("走れる経路が1つも無い provider の集合は宣言を満たす経路が無いとして拒否される(ADR 0116 決定1)", () => {

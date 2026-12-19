@@ -190,7 +190,7 @@ export function normalizeProviders(provider: string | readonly string[] | null |
  *  0098). This is board-owned routing state, never registry frontmatter. */
 export type Harness = "claude-code" | "codex";
 
-/** 正準経路の表(ADR 0098)。skill の列は持たない —— skill の提供は経路の能力ではない(ADR 0337 決定1)。 */
+/** 正準経路の表(ADR 0098)。 */
 const CANONICAL_HARNESS: Record<Provider, Harness> = {
   anthropic: "claude-code",
   moonshot: "claude-code",

@@ -2066,7 +2066,6 @@ const registryAgent = (name: string, provider: string, extra: Partial<AgentView>
   authority: "standard",
   description: `${name} agent`,
   provider,
- 
   skills: ["*"],
   unknownFields: [],
   systemPrompt: "p",

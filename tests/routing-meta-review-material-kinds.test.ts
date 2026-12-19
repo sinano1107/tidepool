@@ -231,7 +231,7 @@ it("表に (provider, model, effort) の行の無い対象の受理の採点は�
 
   const { parts } = routingMaterialOf(db, review);
 
-  const cell = { cell: { ...opusLow }, first_observed_event_id: null, seeds: [{ tier: "careful", tier_retired: true, kind: "interview", event_id: scored }] };
+  const cell = { cell: opusLow, first_observed_event_id: null, seeds: [{ tier: "careful", tier_retired: true, kind: "interview", event_id: scored }] };
   expect(parts.cells).toEqual([cell]);
   expect(listRoutingCells(db, review, {}).cells).toEqual([cell]);
   expect(parts.items).toEqual([{ learner: true }]);

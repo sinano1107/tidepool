@@ -505,7 +505,7 @@ function boardWithEntries(agents: Record<string, string[]>): Parameters<typeof b
     taskExecutionCandidates: (task) =>
       executionSettingsFor(
         t.db,
-        { provider: (agents[task.assignee ?? ""] ?? ["anthropic"]) },
+        { provider: agents[task.assignee ?? ""] ?? ["anthropic"] },
         task,
       ),
   };

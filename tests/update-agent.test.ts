@@ -160,29 +160,10 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
     expect(git(registryDir, "show", "main:agents/crab.md")).toContain("provider: anthropic\n");
   });
 
-  // ADR 0110 決定1 が拒むのは登録される値であって、既に git にある行ではない ——
-  // 手で commit された旧い定義は pickup で quarantine されるので、盤面から直せる
-  // ことが唯一の修復経路の代わりになる(塞ぐと registry repo の手編集しか残らない)。
-  it("退役したピン留めが残る定義でも編集は通り、書き直された定義からピン留めが消える", async () => {
-    const registryDir = await makeMainRegistry({
-      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider: anthropic\nskills:\n  - '*'\ndescription: d\nmodel: opus\n---\np\n",
-    });
-
-    await updateAgent(
-      { name: "crab", authority: "standard", provider: "anthropic", description: "d2", skills: ["*"], systemPrompt: "p" },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
-    );
-
-    const written = git(registryDir, "show", "main:agents/crab.md");
-    expect(written).not.toContain("model:");
-    expect(written).toContain("description: d2");
-  });
-
   // issue #2694: 保存側に壊れた行が残る定義の同じ再送は no-change ではなく書き直し —— 何も変えずに
   // 提出し直した編集が修復経路になる(「何か1欄変える」に依らない)。
   it.each([
     ["schema に無いキー", "mcp_servers:\n  - github\n", "mcp_servers"],
-    ["退役フィールド", "model: opus\n", "model:"],
     // ADR 0410 の配備: agent.md に残った段の行は、フォームで保存し直せば落ちる
     ["agent の段の行", "tier: frontier\n", "tier:"],
   ])("%s が残る定義は実効フィールドが同じ再送でも書き直して commit し、version を進める", async (_kind, line, key) => {

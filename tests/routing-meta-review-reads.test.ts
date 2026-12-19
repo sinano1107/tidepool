@@ -358,7 +358,7 @@ it("list_routing_cells の種は表の行の有無を問わず載る —— 消�
       ["claude-haiku-5-5", kept],
       ["claude-haiku-5-6", deleted],
       ["claude-haiku-5-7", moved],
-    ].map(([model, event_id]) => ({ cell: { ...key(model as string) }, first_observed_event_id: null, seeds: [{ tier: "economy", kind: "human", event_id }] })),
+    ].map(([model, event_id]) => ({ cell: key(model as string), first_observed_event_id: null, seeds: [{ tier: "economy", kind: "human", event_id }] })),
   );
   const movedRow = executionSetting("anthropic", "claude-haiku-5-7", { effort: "low", tier_id: tierIdOf(db, "standard") });
   const standard = observedInTier(loadEpisodes(db, declarations), loadSeeds(db), movedRow.tier_id, null);

@@ -8,17 +8,10 @@ const MODEL_ALIASES = new Set(["sonnet", "opus", "haiku", "fable", "best", "defa
 
 export const isClaudeModelAlias = (model: string): boolean => MODEL_ALIASES.has(model.toLowerCase());
 
-/** The concrete-id prefixes of the model families this adapter reads. */
-const FAMILY_PREFIXES = ["claude-haiku-", "claude-sonnet-", "claude-opus-", "claude-fable-"];
-
-/** `<major>[-<minor>][-<date>]` after the family prefix: minor is 1-2 digits, the date 8, so
- *  `claude-sonnet-4-20250514` is 4.0 and `claude-opus-4-1-20250805` is 4.1. */
-const GENERATION = /^(\d+)(?:-(\d{1,2})(?!\d))?/;
-
-/** The undated id `claude-<family>-<major>-<minor>` a concrete id reads as (`claude-opus-4-20250514` → `claude-opus-4-0`);
- *  undefined when the family or generation is unreadable. */
+/** The undated id `claude-<family>-<major>-<minor>` a concrete id reads as: minor is 1-2 digits, the date 8, so
+ *  `claude-opus-4-20250514` is `claude-opus-4-0` and `claude-opus-4-1-20250805` is `claude-opus-4-1`. Undefined for an id of
+ *  another shape, such as `claude-3-5-haiku-20241022`. */
 export function undatedClaudeId(model: string): string | undefined {
-  const prefix = FAMILY_PREFIXES.find((p) => model.startsWith(p));
-  const digits = prefix && GENERATION.exec(model.slice(prefix.length));
-  return digits ? `${prefix}${Number(digits[1])}-${Number(digits[2] ?? 0)}` : undefined;
+  const m = /^(claude-[a-z]+-\d+)(?:-(\d{1,2})(?!\d))?/.exec(model);
+  return m ? `${m[1]}-${m[2] ?? 0}` : undefined;
 }

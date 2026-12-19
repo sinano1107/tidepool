@@ -94,12 +94,9 @@ Commit ${reverted.commit}`,
   }
 
   // src/claude-model-alias.ts
-  var FAMILY_PREFIXES = ["claude-haiku-", "claude-sonnet-", "claude-opus-", "claude-fable-"];
-  var GENERATION = /^(\d+)(?:-(\d{1,2})(?!\d))?/;
   function undatedClaudeId(model) {
-    const prefix = FAMILY_PREFIXES.find((p) => model.startsWith(p));
-    const digits = prefix && GENERATION.exec(model.slice(prefix.length));
-    return digits ? `${prefix}${Number(digits[1])}-${Number(digits[2] ?? 0)}` : void 0;
+    const m = /^(claude-[a-z]+-\d+)(?:-(\d{1,2})(?!\d))?/.exec(model);
+    return m ? `${m[1]}-${m[2] ?? 0}` : void 0;
   }
 
   // src/effort.ts

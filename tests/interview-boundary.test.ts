@@ -1515,7 +1515,7 @@ it("Interview の種は、置かれた窓の list_routing_cells に行のある�
   const [review] = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((task: any) => task.meta_review_subject === "routing" && task.status !== "done");
   await runNow(t, review.id);
   const { cells } = JSON.parse((await callAsTask(t, review.id, "list_routing_cells", {})).content[0].text);
-  expect(cells).toEqual([{ cell: { ...opus46 }, first_observed_event_id: null, seeds: [{ tier: "frontier", kind: "interview", event_id: scored.id }] }]);
+  expect(cells).toEqual([{ cell: opus46, first_observed_event_id: null, seeds: [{ tier: "frontier", kind: "interview", event_id: scored.id }] }]);
 });
 
 it("受験者の pickup は、学習器が昇格していない盤面でも shadow 行を残さない(選ぶ余地が無い)", async () => {

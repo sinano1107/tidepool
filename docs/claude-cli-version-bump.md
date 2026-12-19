@@ -315,9 +315,6 @@ limactl shell tidepool -- bash -lc 'B=~/.local/share/claude/versions/<new versio
 If the count is 0, the version has no advisor: remove `ADVISOR_DISABLE_ENV` from
 `src/claude-worker.ts` and its assertions from the tests in the same PR. Otherwise keep it.
 
-If the new version brings a new model family, add its id prefix to `FAMILY_PREFIXES` in
-`src/claude-model-alias.ts`. Until then, the effort rules below do not match that family's dated ids.
-
 Then compare the new binary's built-in effort rules with `CLAUDE_EFFORT_RULES` in `src/effort.ts`
 (ADR 0218 決定3): the fixed list of ids it sends without effort, and the values it lowers to `high`
 per id. If either changed, update `CLAUDE_EFFORT_RULES` in the same PR. Until then, the table's door

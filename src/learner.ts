@@ -3,19 +3,14 @@ import type { Cause } from "./cause.js";
 import type { Db } from "./db.js";
 import { type Declarations, declaredSight, taskRecordOf } from "./declarations.js";
 import { type EventPayload, type EventRow, isWorkerEvent, listEventsOfKinds, objectionBundles, SESSION_WINDOW_KINDS, sessionWindow, stopJudgments, swapsMain } from "./events.js";
-import { type ExecutionSetting, matchesRowKey } from "./execution-setting.js";
-import type { Provider } from "./provider.js";
+import { type ExecutionSetting, matchesRowKey, type RowKey } from "./execution-setting.js";
 import { acceptedSql, type Task, workSideTypeSql } from "./tasks.js";
 import type { TierId } from "./tier.js";
 
 /** 学習器のセル(GLOSSARY.md「学習器」/ ADR 0110 決定4): spawn 時の pin の綴りの
  *  (provider, model id, effort)—— 表の行は具体 id だけなので、pin が世代を
  *  名指す(ADR 0182 決定3)。 */
-export interface Cell {
-  provider: Provider;
-  model: string;
-  effort: string | null;
-}
+export type Cell = RowKey;
 
 /** 1つの worker session を学習器が読む形(Precedent の `Episode` と同じ session
  *  単位だが、transcript を持たず outcome だけを持つ)。文脈のうち持つのは workspace

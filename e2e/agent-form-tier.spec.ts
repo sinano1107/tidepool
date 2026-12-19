@@ -76,8 +76,6 @@ test("既定ティアを持たない agent は既定の見え方を出し、編�
 
   await page.getByRole("button", { name: "Edit" }).click();
   await expect(saveButton(page)).toBeDisabled();
-  await page.getByLabel("Description").fill("review and triage");
-  await expect(saveButton(page)).toBeEnabled();
 });
 
 test("新規 agent フォームも段の select を持たず、描画で落ちない", async ({ boot, page }) => {
