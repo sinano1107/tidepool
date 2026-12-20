@@ -213,6 +213,9 @@ it("Board call が取り分に当たると同じ停止が1つ立ち、唯一の�
   expect(stop.question_items[0].options).toEqual(["resume pickup"]);
   expect(stop.purpose).toContain("skill enumeration");
   expect(stop.purpose).toContain("512 MiB of memory");
+  expect(stop.purpose).toContain("cannot tell whether the limit is too small or the call ran away");
+  expect(stop.purpose).toContain("opens again if a Board call reaches its limit again");
+  expect(stop.purpose).toContain("update tidepool to a version with a larger limit");
   expect(stop.purpose).toContain("a larger host does not raise it");
   const waiting = queueWork(t, "waits for the stop");
   await t.clock.advance(HOUR);
@@ -317,8 +320,7 @@ it("pickup の skill の列挙が取り分に当たっても task の失敗に�
   // 開いている間の2度目の当たりは question を足さず、log に残る
   expect(errors.mock.calls.flat().filter((line) => /Board call reached its limit of 512 MiB of memory/.test(String(line)))).toHaveLength(1);
 
-  t.containers.allotments.board_call = { memory: 1024 * 1024 ** 2, pids: 64 };
-  expect((await answer((await stops())[0], "the limit was raised")).status).toBe(200);
+  expect((await answer((await stops())[0], "resume pickup")).status).toBe(200);
   await vi.waitFor(() => expect(proc.calls).toHaveLength(4), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
 });
 
