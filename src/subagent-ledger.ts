@@ -44,8 +44,9 @@ function ledgerEvents(ledger: string): Array<Record<string, unknown> | undefined
 }
 
 /** 式に入る子の操作の Post(v2 の道具名、#4119 の実測)。`wait_agent` は知っているが数に効かない。`list_agents` は測っていないが、
- *  rust-v0.163.0 の `core/src/tools/handlers/multi_agents_v2/list_agents.rs` で子の名前と状態を並べるだけなので数に効かない。
- *  `send_message` と v1 の名前(`spawn_agent`・`multi_agent_v1…`)は測っていないので知らない —— 閉じる。 */
+ *  rust-v0.174.0 の `core/src/tools/handlers/multi_agents_v2/list_agents.rs` で子の名前と状態を並べるだけなので数に効かない。
+ *  `send_message` は宛先で決まるので表に載せない(`codexChildOperation`)。v1 の名前(`spawn_agent`・`multi_agent_v1…`)は測っていないので
+ *  知らない —— 閉じる。 */
 const CODEX_CHILD_OPERATIONS = new Map<unknown, "start" | "neutral" | "interrupt">([
   ["collaborationspawn_agent", "start"],
   ["collaborationfollowup_task", "start"],
@@ -53,6 +54,14 @@ const CODEX_CHILD_OPERATIONS = new Map<unknown, "start" | "neutral" | "interrupt
   ["collaborationlist_agents", "neutral"],
   ["collaborationinterrupt_agent", "interrupt"],
 ]);
+
+/** event の子の操作。知らないものは undefined。`/root` 宛ての `send_message` は、子ではない session の root agent への送信なので数に
+ *  効かない(#4877 の記録)。ほかの宛先は知らない操作として閉じる(ADR 0452 決定3): 道具名が v2 と同じ v3 では、止まった子を起こす
+ *  (rust-v0.174.0 の source)ので、中立と数えると走っている子を漏らす。 */
+function codexChildOperation(event: Record<string, unknown>) {
+  if (event.tool_name === "collaborationsend_message" && (event.tool_input as { target?: unknown } | null | undefined)?.target === "/root") return "neutral";
+  return CODEX_CHILD_OPERATIONS.get(event.tool_name);
+}
 
 /** Codex の走っている子の数 = spawn の Post + followup の Post − SubagentStop − 走っていた子への interrupt の Post(ADR 0452 決定3)。
  *  session の全 event を数える —— 孫の event は `agent_id` 付きで同じ台帳に来る。途中で 0 未満になれば、その時点で閉じる: 測った
@@ -70,7 +79,7 @@ function runningCodexSubagents(ledger: string): SubagentCount {
       continue;
     }
     if (event.hook_event_name !== "PreToolUse" && event.hook_event_name !== "PostToolUse") return unreadable;
-    const operation = CODEX_CHILD_OPERATIONS.get(event.tool_name);
+    const operation = codexChildOperation(event);
     if (operation === undefined) return { closed: `an unknown subagent operation ${String(event.tool_name).slice(0, 100)}` };
     if (event.hook_event_name === "PreToolUse" || operation === "neutral") continue;
     if (operation === "start") {
