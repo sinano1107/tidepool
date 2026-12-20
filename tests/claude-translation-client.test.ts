@@ -171,21 +171,104 @@ describe("ClaudeTranslationClient", () => {
     expect(userPrompt.slice(0, userPrompt.indexOf("{")).length).toBeLessThan(80);
   });
 
-  it("日本語への翻訳時、渡された用語集がプロンプトに埋め込まれる(issue #47)", async () => {
+  it.each(["settles", "is unsettled"])("日本語への翻訳では、断片に出る語の対だけをプロンプトに載せる(%s、ADR 0438 決定5)", async (settlement) => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeTranslationClient({
-      glossary: [{ term: "Settled", ja: "決着" }, { term: "Held", ja: "保留" }],
+      glossary: [
+        { term: "Settled", ja: "決着" },
+        { term: "Attached child", ja: "付帯子" },
+        { term: "Displayed", ja: "表示済み" },
+        { term: "Held", ja: "保留" },
+      ],
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
-        return RESULT_ENVELOPE(["t"]);
+        return RESULT_ENVELOPE(["訳A", "訳B"]);
       },
     });
 
-    await client.translate(["s"], "Japanese");
+    await client.translate(["Display the ATTACHED CHILD.", `A task ${settlement}.`], "Japanese");
 
     const prompt = calls[0]!.input!;
-    expect(prompt).toContain("Settled = 決着");
-    expect(prompt).toContain("Held = 保留");
+    const rows = prompt.split("\n").filter((line) => line.includes(" = "));
+    expect(rows).toEqual(["Settled = 決着", "Attached child = 付帯子", "Displayed = 表示済み"]);
+  });
+
+  it.each([
+    ["Decompose", "分解", "The decomposition decision stands."],
+    ["Escalation", "エスカレーション", "Consider what changes before escalating it."],
+    ["Cancel", "キャンセル", "Cancellation ends the task."],
+    ["Landing", "着地", "The board lands the branch."],
+    ["Held", "保留", "A failure question puts the subtree on hold."],
+    ["Held", "保留", "The failure question is holding the subtree."],
+    ["Settled", "決着", "Settlement releases the parent."],
+    ["Risk flag", "リスクフラグ", "The task is risk-flagged."],
+    ["Start work", "書き始める", "The human started work."],
+    ["Write after the report", "報告後の書き込み", "The human is writing after the report."],
+  ])("日本語への翻訳で %s の派生形を拾う(%s、%s)", async (term, ja, fragment) => {
+    const prompts: string[] = [];
+    const client = new ClaudeTranslationClient({
+      glossary: [{ term, ja }],
+      exec: async (_command, _args, _env, input) => {
+        prompts.push(input!);
+        return RESULT_ENVELOPE(["訳"]);
+      },
+    });
+
+    await client.translate([fragment], "Japanese");
+
+    expect(prompts[0]).toContain(`\n${term} = ${ja}\n`);
+  });
+
+  it.each(["The boarder left the house.", "She walked along the boardwalk."])("Board に似た別の語は用語集に載せない(%s)", async (fragment) => {
+    const prompts: string[] = [];
+    const client = new ClaudeTranslationClient({
+      glossary: [{ term: "Board", ja: "ボード" }],
+      exec: async (_command, _args, _env, input) => {
+        prompts.push(input!);
+        return RESULT_ENVELOPE(["訳"]);
+      },
+    });
+
+    await client.translate([fragment], "Japanese");
+
+    expect(prompts[0]).not.toContain("Board = ボード");
+  });
+
+  it.each([
+    ["See `docs/board.md`.", false],
+    ["See `` `docs/board.md` ``.", false],
+    ["The BOARD refers to `docs/board.md`.", true],
+  ])("コードスパンの外の語で用語集を選び、断片をそのまま渡す(%s)", async (fragment, matches) => {
+    const prompts: string[] = [];
+    const client = new ClaudeTranslationClient({
+      glossary: [{ term: "Board", ja: "ボード" }],
+      exec: async (_command, _args, _env, input) => {
+        prompts.push(input!);
+        return RESULT_ENVELOPE(["訳"]);
+      },
+    });
+
+    await client.translate([fragment], "Japanese");
+
+    const [preamble, text] = prompts[0]!.split("Text:\n");
+    if (matches) expect(preamble).toContain("Board = ボード");
+    else expect(preamble).toBe("Target language: Japanese\n\n");
+    expect(JSON.parse(text!)).toEqual({ items: [{ id: 0, text: fragment }] });
+  });
+
+  it("どの断片にも用語が出なければ、用語集の案内ごと省く(ADR 0438 決定5)", async () => {
+    const prompts: string[] = [];
+    const client = new ClaudeTranslationClient({
+      glossary: [{ term: "Premise breach", ja: "前提の破綻" }],
+      exec: async (_command, _args, _env, input) => {
+        prompts.push(input!);
+        return RESULT_ENVELOPE(["訳A", "訳B"]);
+      },
+    });
+
+    await client.translate(["premise", "breach"], "Japanese");
+
+    expect(prompts[0]).toMatch(/^Target language: Japanese\n\nText:\n/);
   });
 
   it("正規値 'Japanese' との完全一致でのみ用語集を埋め込む(表記ゆれは入口の displayLanguageSchema で 400 になり、ここには届かない — issue #115)", async () => {
@@ -198,7 +281,7 @@ describe("ClaudeTranslationClient", () => {
       },
     });
 
-    await client.translate(["s"], "japanese");
+    await client.translate(["Settled"], "japanese");
 
     const prompt = calls[0]!.input!;
     expect(prompt).not.toContain("決着");
@@ -214,7 +297,7 @@ describe("ClaudeTranslationClient", () => {
       },
     });
 
-    await client.translate(["s"], "French");
+    await client.translate(["Settled"], "French");
 
     const prompt = calls[0]!.input!;
     expect(prompt).not.toContain("決着");

@@ -82,7 +82,7 @@ const boardState = boardStatePaths({
 // ここに残るのはホストの副作用だけ —— ディレクトリの作成そのもの。
 mkdirSync(logDir, { recursive: true });
 
-/** GLOSSARY.md's own `## Term(日本語)` pairs (issue #47), parsed once at boot
+/** GLOSSARY.md's own English–Japanese heading pairs (issue #47), parsed once at boot
  *  for the translation client's prompt. Absent/unreadable GLOSSARY.md → no
  *  glossary guidance rather than a boot failure — the glossary sharpens
  *  translation quality, it isn't required for the feature to function. */

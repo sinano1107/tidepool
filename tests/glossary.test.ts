@@ -35,3 +35,12 @@ it("括弧を持たない見出し(複合語・スラッシュ区切り)はエ�
 
   expect(parseGlossary(md)).toEqual([{ term: "Held", ja: "保留" }]);
 });
+
+it("日本語が先の見出しからも英語の語と日本語の訳語を取り出す", () => {
+  const md = "## 付帯子(Attached child)\n## Merge ダイヤル(Merge dial)\n";
+
+  expect(parseGlossary(md)).toEqual([
+    { term: "Attached child", ja: "付帯子" },
+    { term: "Merge dial", ja: "Merge ダイヤル" },
+  ]);
+});

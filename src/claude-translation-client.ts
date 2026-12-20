@@ -39,6 +39,43 @@ const TRANSLATION_SYSTEM_PROMPT = [
 /** The answer's shape (ADR 0296 決定4): the model's reply is untrusted input. */
 const answerSchema = z.object({ items: z.array(z.object({ id: z.number(), text: z.string() })) });
 
+const codeSpan = /(?<![\\`])(?:\\\\)*(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
+
+const additionalGlossaryForms = new Map<string, string[]>([
+  ["cancel", ["cancellation", "cancellations"]],
+  ["decompose", ["decomposition", "decompositions"]],
+  ["escalation", ["escalate", "escalates", "escalated", "escalating"]],
+  ["held", ["hold", "holds", "holding"]],
+  ["landing", ["land", "lands", "landed"]],
+  ["risk flag", ["risk flagged", "risk flagging"]],
+  ["settled", ["settlement", "settlements"]],
+  ["start work", ["starts work", "started work", "starting work"]],
+  ["write after the report", ["writes after the report", "wrote after the report", "writing after the report", "written after the report"]],
+]);
+
+function glossaryTermPattern(term: string): RegExp {
+  const escape = (word: string) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const normalized = term.toLowerCase();
+  const words = normalized.split(/[\s-]+/);
+  const last = words.pop()!;
+  const stem = last.replace(/(?:ed|ing|e)$/, "");
+  // shortcut: match common inflections, extend the forms when a glossary term needs another.
+  // Board names the view, so only its noun forms apply.
+  const ending = last === "board" ? "s" : last === "child" ? "ren" : last.endsWith("l") ? "s|l?(?:ed|ing|ers?)" : "s|es|ed|ing|ers?";
+  const forms = [escape(last), `${escape(last)}(?:${ending})`];
+  if (stem !== last && stem.length >= 3) {
+    const optionalEnding = last.endsWith("e") ? "" : "?";
+    forms.push(`${escape(stem)}(?:e|es|ed|ing|ers?)${optionalEnding}`);
+  }
+  if (last.endsWith("y")) forms.push(`${escape(last.slice(0, -1))}ies`);
+  const separator = "[\\s_-]+";
+  const phrase = [...words.map(escape), `(?:${forms.join("|")})`].join(separator);
+  const alternatives = (additionalGlossaryForms.get(normalized) ?? []).map((form) =>
+    form.split(" ").map(escape).join(separator),
+  );
+  return new RegExp(`(?<![a-z0-9])(?:un)?(?:${[phrase, ...alternatives].join("|")})(?![a-z0-9])`, "i");
+}
+
 function buildPrompt(fragments: string[], language: string, glossary: GlossaryEntry[]): string {
   // the glossary's Japanese gloss only means something when translating into
   // Japanese — GLOSSARY.md carries no other language's terms (issue #47).
@@ -46,10 +83,21 @@ function buildPrompt(fragments: string[], language: string, glossary: GlossaryEn
   // at the write boundary (api.ts's displayLanguageSchema) against
   // SUPPORTED_DISPLAY_LANGUAGES, so only "Japanese" ever reaches here —
   // no case-insensitive matching needed (issue #115).
+  // ADR 0438 決定5: only terms in the source can guide the translation.
+  // ADR 0062 決定3: code spans are verbatim. Keep them as boundaries between prose words.
+  const prose = language === "Japanese" && glossary.length > 0
+    ? fragments.map((fragment) => fragment.replace(codeSpan, "\0"))
+    : [];
+  const applicableGlossary = prose.length > 0
+    ? glossary.filter(({ term }) => {
+        const pattern = glossaryTermPattern(term);
+        return prose.some((fragment) => pattern.test(fragment));
+      })
+    : [];
   const glossaryBlock =
-    language === "Japanese" && glossary.length > 0
+    applicableGlossary.length > 0
       ? "Board terminology glossary — use these exact Japanese translations for these terms " +
-        `wherever they appear:\n${glossary.map((g) => `${g.term} = ${g.ja}`).join("\n")}`
+        `wherever they appear:\n${applicableGlossary.map((g) => `${g.term} = ${g.ja}`).join("\n")}`
       : "";
   // the glossary sits between the target language and the source: it is
   // per-board data the system prompt (a constant) cannot carry, and it reads
