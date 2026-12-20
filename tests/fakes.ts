@@ -67,7 +67,6 @@ import type { Landing } from "../src/landing.js";
 import type { InjectionQuery } from "../src/memory.js";
 import { projectionPending } from "../src/precedent.js";
 import {
-  type AllotmentHit,
   type ContainedProcess,
   type ContainerProcess,
   type ContainerRuntime,
@@ -431,7 +430,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
     worker_session: { memory: 4096 * 1024 ** 2, pids: 2048 },
     board_call: { memory: 512 * 1024 ** 2, pids: 64 },
   };
-  private readonly reportHit = new Map<string, (resource: AllotmentHit["resource"]) => void>();
+  private readonly reportHit = new Map<string, (resource: keyof Amounts) => void>();
   /** 容器の中の process の一覧が読まれた回数(ADR 0452 決定2)。待ちの窓を本物の読みの後ろに置くテストが読む。 */
   processReads = 0;
 
@@ -462,7 +461,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
   }
 
   /** この id の容器が取り分に当たった、の観測。`hold` と同じく task id でも名指せる。 */
-  hitAllotment(id: string, resource: AllotmentHit["resource"]): void {
+  hitAllotment(id: string, resource: keyof Amounts): void {
     this.reportHit.get(this.sessionsByTask.get(id) ?? id)!(resource);
   }
 

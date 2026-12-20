@@ -13,6 +13,7 @@ import { Slot } from "../src/slot.js";
 import { parseStreamLine } from "../src/stream-json.js";
 import { listBoard, pickupTask, registerTask } from "../src/tasks.js";
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
+import { CUT_MARK } from "../src/transcript-store.js";
 import { FakeClock, syntheticRefusalLine } from "./fakes.js";
 import { HUMAN_WEBUI, leaveReadOnlyFixture, QUIET_EXIT, toolCall, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -379,6 +380,16 @@ it.each([
 
   const exited = listEvents(b.db, task.id).find((e) => e.kind === "worker_exited")?.payload;
   expect(exited?.kind === "worker_exited" && exited.allowlist_refusals).toEqual(expected);
+});
+
+it.each([["claude-code", CLAUDE_STREAM], ["codex", CODEX_STREAM]] as const)("%s: 上限で切れた transcript からの復旧は、読めた部分で「無かった」を言わず、読めなかった印を持つ欠測の exit で閉じる(ADR 0477 決定3)", async (harness, lines) => {
+  const b = await board(0);
+  const spawned = spawnWith(b, harness, `${lines.join("\n")}\n{"type":"assis\n${CUT_MARK}\n`);
+
+  b.close();
+
+  expect(b.exits().map((e) => e.payload)).toEqual([expect.objectContaining({ worker_spawned_event_id: spawned, stream_read: false, usage: null, last_message: null, refusals: [] })]);
+  expect(b.exits()[0]?.payload).not.toHaveProperty("turn_ran");
 });
 
 it("result 行の無い transcript では usage は欠測、最後の発話は埋まる", async () => {

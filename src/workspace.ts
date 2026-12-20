@@ -94,6 +94,8 @@ import {
   CheckoutHostError,
   CheckoutUnreadableError,
   type ConflictedPath,
+  CopyBudget,
+  CopyOverLimitError,
   conflictedEntries,
   containingWorktree,
   diffTreeEntries,
@@ -194,6 +196,7 @@ import {
   openQuarantineQuestions,
   parseWorkspaceContainmentValue,
   RESTORE_THE_BASELINE,
+  registerAllotmentStop,
   registerResourceStop,
   skillInjectionRepair,
   workspaceContainmentValue,
@@ -1522,12 +1525,15 @@ const ZERO_CHUNK = Buffer.alloc(WORKER_FILE_CHUNK);
 
 /** checkout の `rel` の byte を写しの `to` へ。hardlink は inode を worker と共有するので使わない(ADR 0364 決定1)。0 だけの chunk は
  *  書かずに穴にする —— byte は同じで、sparse file が tmp を実体で埋めない(`core.compression=0` の pack は正当に 0 の連なりを持つ)。 */
-function copyUntrustedFile(read: UntrustedRead, rel: string, to: string): void {
+function copyUntrustedFile(read: UntrustedRead, rel: string, to: string, budget: CopyBudget | undefined): void {
   const out = hostStep(read.noun, () => openSync(to, "wx"));
   try {
     let position = 0;
     readUntrustedFile(read, rel, (chunk) => {
-      if (!chunk.equals(ZERO_CHUNK.subarray(0, chunk.length))) hostStep(read.noun, () => writeSync(out, chunk, 0, chunk.length, position));
+      if (!chunk.equals(ZERO_CHUNK.subarray(0, chunk.length))) {
+        budget?.wrote(chunk.length);
+        hostStep(read.noun, () => writeSync(out, chunk, 0, chunk.length, position));
+      }
       position += chunk.length;
     });
     hostStep(read.noun, () => ftruncateSync(out, position));
@@ -1559,27 +1565,30 @@ function indexStrictly(read: UntrustedRead, repo: string, verified: string, tips
   }
 }
 
+/** 写しに入れる object の file —— loose と `.pack`(`.git/objects` からの相対、ADR 0364 決定1)。 */
+function untrustedObjectFiles(read: UntrustedRead, format: string): string[] {
+  const looseName = new RegExp(`^[0-9a-f]{${format === "sha256" ? 62 : 38}}$`);
+  const at = (dir: string) => join(read.checkout, ".git", "objects", dir);
+  if (!untrustedEntry(read, ".git/objects", "directory")) return [];
+  const loose = readdirSync(at("")).filter((name) => /^[0-9a-f]{2}$/.test(name)).flatMap((dir) => {
+    untrustedEntry(read, `.git/objects/${dir}`, "directory");
+    return readdirSync(at(dir)).filter((name) => looseName.test(name)).map((name) => `${dir}/${name}`);
+  });
+  if (!untrustedEntry(read, ".git/objects/pack", "directory")) return loose;
+  return [...loose, ...readdirSync(at("pack")).filter((name) => name.endsWith(".pack")).map((name) => `pack/${name}`)];
+}
+
 /** 写して検証する段(ADR 0364 決定1): checkout の loose と `.pack` だけを `raw` へ写し(`.idx` は作り直す、`info/alternates` は辿らない)、
  *  tip の閉包を1つの pack にして `verified` で `index-pack --strict` する —— 欠けは rev-list / pack-objects が、zlib の破損は
  *  pack-objects が、中身と名前の不一致は worker の byte を持たない `verified` の検査が落とす。ref は `verified` にだけ書く。git も file の写しも段の1つの上限の中(決定3)。 */
-function copyAndVerifyUntrustedTip(read: UntrustedRead, raw: string, verified: string, sha: string, ref: string, format: string): void {
-  const { checkout, deadline } = read;
-  const looseName = new RegExp(`^[0-9a-f]{${format === "sha256" ? 62 : 38}}$`);
+function copyAndVerifyUntrustedTip(read: UntrustedRead, files: string[], raw: string, verified: string, sha: string, ref: string, budget: CopyBudget | undefined): void {
+  const { deadline } = read;
   try {
-    if (untrustedEntry(read, ".git/objects", "directory")) {
-      for (const dir of readdirSync(join(checkout, ".git", "objects")).filter((name) => /^[0-9a-f]{2}$/.test(name))) {
-        untrustedEntry(read, `.git/objects/${dir}`, "directory");
-        hostStep(read.noun, () => mkdirSync(join(raw, "objects", dir)));
-        for (const file of readdirSync(join(checkout, ".git", "objects", dir)).filter((name) => looseName.test(name))) {
-          copyUntrustedFile(read, `.git/objects/${dir}/${file}`, join(raw, "objects", dir, file));
-        }
-      }
-      if (untrustedEntry(read, ".git/objects/pack", "directory")) {
-        for (const file of readdirSync(join(checkout, ".git", "objects", "pack")).filter((name) => name.endsWith(".pack"))) {
-          copyUntrustedFile(read, `.git/objects/pack/${file}`, join(raw, "objects", "pack", file));
-          workerRepoGitUntil(deadline, raw, ["index-pack", join(raw, "objects", "pack", file)]);
-        }
-      }
+    for (const file of files) {
+      const to = join(raw, "objects", file);
+      hostStep(read.noun, () => mkdirSync(dirname(to), { recursive: true }));
+      copyUntrustedFile(read, `.git/objects/${file}`, to, budget);
+      if (file.endsWith(".pack")) workerRepoGitUntil(deadline, raw, ["index-pack", to]);
     }
     // ADR 0411 決定1・2: task の checkout も作業台も閉包が全部写しの中で解けること —— 受験者が sha を言い当てても兄弟の答案は記録に入らない
     const objects = workerRepoGitUntil(deadline, raw, ["rev-list", "--objects", sha]);
@@ -1592,13 +1601,14 @@ function copyAndVerifyUntrustedTip(read: UntrustedRead, raw: string, verified: s
 }
 
 /** 盤面が git を撃たずに tip を読む checkout —— task の checkout(ADR 0364 決定1)と作業台(ADR 0371 決定4)。在り処、作った元の
- *  名前の場所、文の主語。どちらも名前の場所の objects を借りない(ADR 0411 決定1・2)。 */
-type UntrustedCheckout = { path: string; namedPlace: WorkspaceConfig; noun: string };
+ *  名前の場所、文の主語。どちらも名前の場所の objects を借りない(ADR 0411 決定1・2)。`ofSession` は session が書いた checkout で、写しに取り込みの
+ *  上限を掛ける(ADR 0477 決定3)—— 作業台は人間が書くので掛けない。 */
+type UntrustedCheckout = { path: string; namedPlace: WorkspaceConfig; noun: string; ofSession?: true };
 
 const TASK_CHECKOUT = "the task checkout";
 
 /** task の checkout を、主語を添えて信じない checkout として。 */
-const untrustedTaskCheckout = (place: TaskCheckoutPlace): UntrustedCheckout => ({ ...place, noun: TASK_CHECKOUT });
+const untrustedTaskCheckout = (place: TaskCheckoutPlace): UntrustedCheckout => ({ ...place, noun: TASK_CHECKOUT, ofSession: true });
 
 /** 盤面所有の使い捨ての bare repo を `repo` に作り、objects を `borrowed` の順に借りる。 */
 function initBoardCopy(repo: string, format: string, borrowed: string[] = []): void {
@@ -1617,8 +1627,8 @@ function borrowNamedAfterStage(verified: string, named: WorkspaceConfig, readGit
 }
 
 /** 信じない checkout の tip を検証済みの写しに読んだもの: tip、写し(`verified`)、写しの ref、checkout の自前の object の写し(`own` ——
- *  運んだ後の確かめが数え、入れ直しがそこから組む、ADR 0388 決定1・2)。 */
-type VerifiedTip = { tip: string; verified: string; tipRef: string; own: string; beyondBranch?: BeyondBranchItem[]; origins?: CheckoutOrigins };
+ *  運んだ後の確かめが数え、入れ直しがそこから組む、ADR 0388 決定1・2)。`budget` は写しが使った残りで、worktree を stage する段が分け合う。 */
+type VerifiedTip = { tip: string; verified: string; tipRef: string; own: string; budget: CopyBudget; beyondBranch?: BeyondBranchItem[]; origins?: CheckoutOrigins };
 
 /** ADR 0364 決定1・2 / ADR 0481 決定4: checkout のブランチの tip か HEAD を検証済みの盤面所有の repo として開く。ADR 0481 決定2: `boardRefs` を渡す呼び手には、
  *  同じ有界の段で判じたブランチ外の作業(`beyondBranch`)も渡す —— 使うかは呼び手が決める。 */
@@ -1643,12 +1653,21 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, source: string | 
   }
   // ADR 0481 決定9: commit の無い HEAD(orphan)は読めないのではない —— 書く先のブランチの閉包を読み、HEAD の無いことは `origins` が言う
   const { sha, ref } = typeof source === "string" ? readUntrustedTip(read, source) : { sha: origins!.head.sha ?? workerBranch!.tip, ref: "HEAD" };
+  // ADR 0477 決定3: 写す前に見積もる —— 超えれば何も写さない
+  const budget = hostStep(place.noun, () => new CopyBudget());
+  let files: string[];
+  try {
+    files = untrustedObjectFiles(read, format);
+    if (place.ofSession) budget.takeFiles(join(read.checkout, ".git", "objects"), files);
+  } catch (cause) {
+    throw asUntrustedFailure(read, cause);
+  }
   // ADR 0364 決定1: 写しは盤面 process の tmp —— worker は書けない(task temp でも checkout の中でもない)
   const dir = hostStep(place.noun, () => mkdtempSync(join(tmpdir(), "tidepool-untrusted-tip-")));
   try {
     const [raw, verified] = [join(dir, "raw"), join(dir, "verified")];
     for (const repo of [raw, verified]) hostStep(place.noun, () => initBoardCopy(repo, format));
-    copyAndVerifyUntrustedTip(read, raw, verified, sha, ref, format);
+    copyAndVerifyUntrustedTip(read, files, raw, verified, sha, ref, place.ofSession && budget);
     if (workerBranch && workerBranch.tip !== sha) {
       try {
         if (workerRepoGitUntil(read.deadline, raw, ["cat-file", "-t", workerBranch.tip]) !== "commit") {
@@ -1658,7 +1677,7 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, source: string | 
         throw asUntrustedFailure(read, cause);
       }
     }
-    const verifiedTip: VerifiedTip = { tip: sha, verified, tipRef: ref, own: raw, origins };
+    const verifiedTip: VerifiedTip = { tip: sha, verified, tipRef: ref, own: raw, budget, origins };
     return use(boardRefs ? { ...verifiedTip, ...judgeBeyondBranch(read, verifiedTip, boardRefs, origins) } : verifiedTip);
   } finally {
     removeTree(dir);
@@ -3784,7 +3803,7 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
   const checkout = untrustedTaskCheckout(place);
   const subject = subjectOf(checkout);
   return withVerifiedUntrustedTip(checkout, taskBranch(taskId), (read) => {
-    const { tip, verified } = read;
+    const { tip, verified, budget } = read;
     const parent = git(room.path, "rev-parse", "--verify", exactProtectedBranchRef(room));
     const exclude = boardViewExcludes(db, place, taskId, tip, verified);
     return boardWriteTree(place.path, tip, verified, (tree, repo, repos) => {
@@ -3812,7 +3831,7 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
       const ref = keepAroundRef(head);
       boardRefWriter(db, room, { reason: "interview_room_copy", taskId, at: now })(ref, head, () => git(room.path, "update-ref", ref, head));
       return head;
-    }, exclude);
+    }, exclude, budget);
   });
 }
 
@@ -5613,7 +5632,8 @@ function observeTaskCheckout(db: Db, place: TaskCheckoutPlace, taskId: string, r
     }, boardRefs);
   } catch (err) {
     // ADR 0359 決定5: view の上限超過も、完了済みの解放では「読めない」観測
-    if (!(err instanceof CheckoutUnreadableError || err instanceof WorktreeStatusError || err instanceof WorkerTreeGitTimeoutError)) throw err;
+    // ADR 0477 決定6: 写しの上限超過も —— 決着した task には走らせ直すものも記録に無い成果も無いので、停止を立てない
+    if (!(err instanceof CheckoutUnreadableError || err instanceof WorktreeStatusError || err instanceof WorkerTreeGitTimeoutError || err instanceof CopyOverLimitError)) throw err;
     return { observation: "unreadable", reason: err.message };
   }
 }
@@ -5781,6 +5801,10 @@ export function resolveUnlessDrifted(
  *  `true` と `{ stopTip }` は読めない checkout を観測にする。帰り先へ運ぶのは収束の書く先の pass(ADR 0492 決定4)。 */
 export type ReleaseSettlement = boolean | { stopTip: string };
 
+/** 未決着の task の作業が写しの上限を超えたとき、解放がどうするか(ADR 0477 決定6): `stop` は取り分の停止を立てて解放を負ったまま残し、`set_aside` は
+ *  ほかの運べない作業と同じく worktree を取り置くか checkout を持つ(ADR 0485 決定1・2)。 */
+export type OverLimitRelease = "stop" | "set_aside";
+
 /** The releasing MCP verbs and teardown share this workspace release path. A work completion fetches the protected copy; the
  *  convergence's write-target pass carries its content into the ancestor branch (ADR 0492 決定4). */
 export function releaseWorkspace(
@@ -5795,9 +5819,10 @@ export function releaseWorkspace(
   completed: ReleaseSettlement = false,
   /** 盤面の家の識別子(ADR 0436 決定3)—— 名前の場所に運ぶ前に所属の印を照らす。Absent → 照らさない。 */
   homeId?: string,
+  overLimit?: OverLimitRelease,
 ): void {
   assertTaskCheckout(workspace, task.id);
-  releaseTaskCheckout(db, workspace, task, now, fetchProtected, githubAuth, tokenFailure, completed, homeId);
+  releaseTaskCheckout(db, workspace, task, now, fetchProtected, githubAuth, tokenFailure, completed, homeId, overLimit);
 }
 
 /** 名前の場所を休止位置へ戻す。完了なら保護ブランチの写しを fetch する —— 帰り先へ運ぶのは収束の書く先の pass(ADR 0492 決定4)で、
@@ -5828,6 +5853,7 @@ function releaseTaskCheckout(
   tokenFailure: unknown,
   completed: ReleaseSettlement,
   homeId: string | undefined,
+  overLimit: OverLimitRelease | undefined,
 ): void {
   const { namedPlace, path: checkout } = place;
   // ADR 0485 決定3: Quarantine の理由は人間に届く —— 失敗の本文(stage の不変条件の破れなど)が名指す task の checkout の在り処を伏せる
@@ -5846,7 +5872,7 @@ function releaseTaskCheckout(
   const released = taskCheckoutWasReleased(db, task.id, checkout);
   if (!released) {
     try {
-      if (!bringTaskCheckout(db, place, task, now, completed, "during the session")) return;
+      if (!bringTaskCheckout(db, place, task, now, completed, "during the session", overLimit)) return;
     } catch (err) {
       quarantine(err);
       return;
@@ -6032,7 +6058,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       // ADR 0388 決定1 / ADR 0367 Status 追記: staging repo の自前の store で確かめの対象を数える。
       carryIntoNamed(namedPlace, subject, { source: repo, ref: "HEAD", own: repo, tip: wip, staged: true, description: "the WIP commit" });
       return wip;
-    }, exclude);
+    }, exclude, read.budget.forThrowaway());
     const refused = candidate === undefined || candidate === namedTip ? undefined : releaseRefusedWork(db, namedPlace, task, now, candidate);
     // ADR 0494 決定3: 入れ子の repo があれば task/<id> を動かさず作業を丸ごと取り置く —— view は入れ子を外すので、tree が HEAD と同じに見える
     // 枝でも中身は checkout にしか無い。書く候補があれば作業はブランチの上にある
@@ -6406,6 +6432,7 @@ function keepWorktree(db: Db, place: TaskCheckoutPlace, task: Task, pickup: numb
     staged = stageWorktree(db, place, task, parent || taskForkSource(db, namedPlace, task, () => now));
   } catch (err) {
     const cause: HeldCause | undefined = err instanceof WorkerTreeGitTimeoutError ? "time_limit"
+      : err instanceof CopyOverLimitError ? "over_limit"
       : err instanceof CheckoutHostError ? "host"
       : err instanceof WorktreeStrictCheckError ? "strict_check"
       : err instanceof CheckoutUnreadableError ? "untreeable"
@@ -6426,6 +6453,7 @@ function stageWorktree(db: Db, place: TaskCheckoutPlace, task: Task, parent: str
   const { namedPlace } = place;
   const checkout = untrustedTaskCheckout(place);
   const read = untrustedRead(checkout);
+  const budget = new CopyBudget();
   // ADR 0423 決定1〜3 / ADR 0494 決定4: 同じ上限を使っても、記録だけを読む手は名前の場所の帰責。
   const readRecorded: typeof git = (cwd, ...args) => {
     try {
@@ -6471,14 +6499,14 @@ function stageWorktree(db: Db, place: TaskCheckoutPlace, task: Task, parent: str
         const repos = paths.filter((path) => linkedNames.get(path) === undefined);
         const message = `${nestedWorktreeHolds(repos, linked)}\n\n${JSON.stringify({ repos, linked })}`;
         return { sha: keep(nestedRepo, nestedTree, undefined, message, "the kept nested worktrees"), repos, linked };
-      }, { recorded, isLinkedWorktree, reportedExclusions: excluded, boardOnlyPaths });
+      }, { recorded, isLinkedWorktree, reportedExclusions: excluded, boardOnlyPaths }, budget);
       excluded.sort();
       assertBeforeDeadline(read);
       borrowNamedAfterStage(empty, namedPlace, readRecorded);
       const restoredTree = restoreRecordedWorktreeEntries(repo, entries, boardOnlyPaths, read.deadline);
       const sha = keep(repo, restoredTree ?? tree, parent, `${RECORDED_PARENT_WORKTREE_HOLDS} — task ${task.id}\n\n${JSON.stringify(excluded)}`, "the kept worktree");
       return { sha, excluded, ...(nested && { nested }) };
-    }, { boardOnlyPaths, isLinkedWorktree });
+    }, { boardOnlyPaths, isLinkedWorktree }, budget);
   } finally {
     removeTree(dir);
   }
@@ -6493,6 +6521,8 @@ const notKeptSentence = ({ cause, detail }: WorktreeNotKept): string => {
       return `git cannot make a tree of it (${detail})`;
     case "strict_check":
       return `its content failed the strict check that guards the record (${detail})`;
+    case "over_limit":
+      return detail;
     case "host":
       return `the board's host failed (${detail})`;
   }
@@ -6590,7 +6620,7 @@ function stageKept(
   db: Db,
   place: TaskCheckoutPlace,
   task: Task,
-  { tip, verified, own }: VerifiedTip,
+  { tip, verified, own, budget }: VerifiedTip,
   origins: CheckoutOrigins,
   roots: Omit<WrittenKeptRef, "ref">[],
   inside: (LinkedWorktree & { path: string })[],
@@ -6616,7 +6646,7 @@ function stageKept(
       const commit = commitStagedTree(repo, tree, head, wipSubject(task));
       indexStrictly(read, repo, verified, [commit], head === undefined ? [] : [head]);
       return commit;
-    }, exclude);
+    }, exclude, budget);
     if (wip !== undefined) wips.push({ sha: wip, holds, ...(origins.worktrees.length > 0 && { worktree_paths: [path] }) });
   };
   stage(place.path, origins.head.sha, "the worktree's uncommitted changes", "");
@@ -6632,7 +6662,7 @@ function stageKept(
       const commit = commitStagedTree(repo, tree, undefined, nestedWorktreeMessage(repos), read.deadline);
       indexStrictly(read, repo, verified, [commit], []);
       return { sha: commit, holds, ref: nestedRef, ...(origins.worktrees.length > 0 && { worktree_paths: nestedWorktreePaths(repos, inside) }) };
-    }));
+    }, undefined, budget));
   }
   for (const { ref, sha } of refs) workerRepoGit(verified, "update-ref", ref, sha);
   return { refs, nestedRepos };
@@ -6725,6 +6755,7 @@ function bringTaskCheckout(
   completed: ReleaseSettlement,
   /** タスクブランチの移動を告げる文の時(後始末は「session の間」、受理のやり直しは帯域外)。 */
   when: string,
+  overLimit: OverLimitRelease = "stop",
 ): boolean {
   const { namedPlace, path: checkout } = place;
   const taskRef = `refs/heads/${taskBranch(task.id)}`;
@@ -6773,9 +6804,15 @@ function bringTaskCheckout(
       failTaskOnRelease(db, task, checkout, err, now);
       return false;
     }
+    // ADR 0477 決定6: 写しが上限を超えた未決着の task は取り分の停止にし、何も運ばず checkout を残す —— 解放を負ったままなので、停止への回答が
+    // やり直す(`redoReleasesOverLimit`)
+    if (err instanceof CopyOverLimitError && !reported && !isSettled(task.status) && overLimit === "stop") {
+      registerAllotmentStop(db, { unit: "worker_session", resource: "tip", amount: err.limit, task_id: task.id }, `The worker session for task "${task.title}" (${task.id})`, now, "so the board copied nothing");
+      return false;
+    }
     // ADR 0357 決定2: 上限超過は worker の repo の故障 —— 名前の場所を quarantine しない。ADR 0364 決定2: 写しの host の失敗は、完了の報告を
     // 受け取った解放では唯一の写しを消さずに名前の場所の失敗として投げる(#3053 —— 門を通った完了の行は #4538 が変える)
-    if (!(err instanceof CheckoutUnreadableError || err instanceof WorkerTreeGitTimeoutError || (err instanceof CheckoutHostError && !reported))) throw err;
+    if (!(err instanceof CheckoutUnreadableError || err instanceof WorkerTreeGitTimeoutError || err instanceof CopyOverLimitError || (err instanceof CheckoutHostError && !reported))) throw err;
     // ADR 0359 決定5: 門の tip がある完了は記録に無い作業を持たない —— 読めない checkout は観測して消す
     if (recorded) observation = { observation: "unreadable", reason: err.message };
     // ADR 0485 決定1・2: 記録に無い作業(未決着・cancel 済み・門の無い完了の WIP)は worktree だけを取り置き、落ちれば持つ —— どちらも解放は済む
@@ -6906,7 +6943,7 @@ export const KEPT_TASK_CHECKOUT = {
   onGiveUp: (taskId: string): string => `The task checkout of task ${taskId} stays even if you give up the lost refs.`,
 } as const;
 
-function hasOpenFailureQuestion(db: Db, taskId: string): boolean {
+export function hasOpenFailureQuestion(db: Db, taskId: string): boolean {
   return db
     .prepare(
       `SELECT 1 FROM tasks WHERE type = 'question' AND status = 'todo' AND parent_id = ?

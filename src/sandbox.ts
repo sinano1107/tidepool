@@ -334,13 +334,15 @@ const SUBAGENT_BOARD_VERB_DENY: WorkerSessionSettings["hooks"]["PreToolUse"][0] 
  *  (`claudeSubagents`). The hook runs as a child of `claude`, outside the worker's sandbox (measured #4119), so it reaches a
  *  ledger the sandbox cannot write. Unparseable input is written as a JSON string, so the count closes instead of skipping it.
  *  Self-contained like `SUBAGENT_BOARD_VERB_DENY`. A SubagentStart hook cannot refuse the spawn, so a failed write is an
- *  uncounted child; the deploy canary is what sees the hooks stop firing. */
-function subagentLedgerHook(ledger: string): WorkerSessionSettings["hooks"]["SubagentStart"][0] {
+ *  uncounted child; the deploy canary is what sees the hooks stop firing. A ledger that reached `limit` bytes takes no more
+ *  lines: the board observes the same size, marks the ledger as cut and reclaims the session (ADR 0477 決定3). */
+function subagentLedgerHook(ledger: string, limit: number | undefined): WorkerSessionSettings["hooks"]["SubagentStart"][0] {
   const script =
     `let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{` +
     `let l;try{l=JSON.stringify(JSON.parse(d))}catch{l=JSON.stringify(d)}` +
-    `require("fs").appendFileSync(process.argv[1],l+"\\n")})`;
-  return { hooks: [{ type: "command", command: `node -e '${script}' '${ledger.replaceAll("'", `'\\''`)}'` }] };
+    `const f=require("fs"),[,p,m]=process.argv;` +
+    `if(!(f.statSync(p,{throwIfNoEntry:false})?.size>=m))f.appendFileSync(p,l+"\\n")})`;
+  return { hooks: [{ type: "command", command: `node -e '${script}' '${ledger.replaceAll("'", `'\\''`)}'${limit === undefined ? "" : ` ${limit}`}` }] };
 }
 
 export interface WorkerSessionSettingsInput {
@@ -362,6 +364,9 @@ export interface WorkerSessionSettingsInput {
   /** ADR 0452 決定3・5: this session's subagent ledger (`claudeLedgerPath`), outside every `allowWrite` entry. Required — a
    *  settings file without the ledger hooks would leave the running-subagent gate counting nothing. */
   subagentLedger: string;
+  /** ADR 0477 決定3: the size in bytes at which the hooks stop writing `subagentLedger`. Absent → never; only a probe or a
+   *  script, whose ledger no board session reads, leaves it out. */
+  subagentLedgerLimit?: number;
   /** Whether `/lib64` exists on this host — checked by the caller so this stays pure. */
   lib64: boolean;
   /** ADR 0273 決定2: checkouts outside the cwd opened for reading only — an
@@ -435,7 +440,7 @@ export interface WorkerSessionSettingsInput {
  *  The CLI's own default project protections still refuse `.git/config`,
  *  `.git/hooks` and friends underneath all of it. */
 export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerSessionSettings {
-  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, pluginDir, subagentLedger, lib64, readPaths = [], instructionFiles, skillOff = [] } = input;
+  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, pluginDir, subagentLedger, subagentLedgerLimit, lib64, readPaths = [], instructionFiles, skillOff = [] } = input;
   const readOnly = carriesReadOnly(taskType);
   return {
     // issue #378: not keyed on the profile — a subagent can smuggle a board
@@ -443,8 +448,8 @@ export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerS
     // (ADR 0013). ADR 0452 決定1: every task type has a deliverable verb, so both profiles write the ledger.
     hooks: {
       PreToolUse: [SUBAGENT_BOARD_VERB_DENY],
-      SubagentStart: [subagentLedgerHook(subagentLedger)],
-      SubagentStop: [subagentLedgerHook(subagentLedger)],
+      SubagentStart: [subagentLedgerHook(subagentLedger, subagentLedgerLimit)],
+      SubagentStop: [subagentLedgerHook(subagentLedger, subagentLedgerLimit)],
     },
     // ADR 0037: the tool-layer half of the same ban, likewise on both profiles.
     // ADR 0156: auto-memory is closed on both profiles too.

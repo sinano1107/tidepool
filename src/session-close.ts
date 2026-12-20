@@ -12,6 +12,7 @@ import { removeTree } from "./remove-tree.js";
 import { parseStreamLine } from "./stream-json.js";
 import { getTask, opensReviewCommandAllowlist } from "./tasks.js";
 import type { TeardownAction } from "./teardown.js";
+import { wasCut } from "./transcript-store.js";
 
 /** session の一時領域の名前の頭(ADR 0257 決定2)。adapter の mkdtemp と起動時の復旧の削除が共有する(ADR 0315 決定5)。 */
 export const taskTempPrefix = (harness: "claude" | "codex", taskId: string) => `tidepool-${harness}-${taskId}-`;
@@ -129,18 +130,22 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
 }
 
 /** live の adapter と同じ読み手に transcript の行を食わせる(ADR 0316 決定1)。読み手は投影器と同じく `worker_spawned.harness` で選ぶ。
- *  末尾の改行の無い行も1行として読む(live の flush と同じ)。無い・読めない transcript は欄を欠測にし(決定2)、`stream_read: false` の印を付ける(ADR 0432 決定1)—— 閉じる事実は変わらない(決定2)。 */
+ *  末尾の改行の無い行も1行として読む(live の flush と同じ)。無い・読めない transcript は欄を欠測にし(決定2)、`stream_read: false` の印を付ける(ADR 0432 決定1)—— 閉じる事実は変わらない(決定2)。
+ *  上限で切れた transcript も同じ欠測にする(ADR 0477 決定3)—— 切れた先にあった拒否・差し替え・応答を「無かった」と記録しない。 */
 function streamExitFields(harness: Harness, path: string, commandFloor: boolean) {
-  let text: string;
+  let lines: string[] | undefined;
   try {
-    text = readFileSync(path, "utf8");
+    lines = readFileSync(path, "utf8").split("\n");
   } catch {
+    // 下で欠測にする
+  }
+  if (lines === undefined || wasCut(lines)) {
     // ADR 0432 決定1: 欠測を印で残す —— 配列の欄は `[]` のままで、印が無ければ「読んで無かった」と区別できない
     // ADR 0487 決定5: 読めなかった transcript を0ターンとは記録しない
     const { turn_ran: _turnRan, ...fields } = observedExitFields(harness, [], commandFloor);
     return { ...fields, stream_read: false as const };
   }
-  return observedExitFields(harness, text.split("\n"), commandFloor);
+  return observedExitFields(harness, lines, commandFloor);
 }
 
 /** ADR 0490 決定3: コマンドの床は spawn の時点の床 —— Claude の session で、task の type が Review command allowlist を開くとき。 */

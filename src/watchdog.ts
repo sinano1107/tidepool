@@ -786,6 +786,8 @@ export function startWatchdog(deps: {
       return;
     }
     if (task.status !== "in_progress") return;
+    // ADR 0477 決定3: hook の書く台帳は、子の出力が無い間も伸びる —— 当たりはその場で回収を撃ち、停止は exit の決定が立てる
+    containers.observeAllotmentHit(String(rec.sessionId));
     const limit = config.timeLimits[task.type];
     if (limit === undefined) return;
 

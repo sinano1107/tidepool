@@ -549,7 +549,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
  *  adapter の start の前に撃つ。 */
 export async function bootClaudeOn(
   workspace: WorkspaceConfig,
-  options: Pick<BootOptions, "agentAdmin" | "registryAvailability" | "resolveWorkspace" | "taskExecutionCandidates" | "workspaceAdmin"> & {
+  options: Pick<BootOptions, "agentAdmin" | "registryAvailability" | "resolveWorkspace" | "taskExecutionCandidates" | "watchdog" | "workspaceAdmin"> & {
     beforeStart?: (db: Db, taskId: string) => void;
     registryFiles?: Record<string, string>;
     /** the skill enumeration and bundled-set pings; by default both answer nothing */
@@ -565,6 +565,7 @@ export async function bootClaudeOn(
     dir,
     workspace,
     containerRuntime: new FakeContainerRuntime(proc.spawn),
+    watchdog: options.watchdog,
     taskExecutionCandidates: options.taskExecutionCandidates,
     agentAdmin: options.agentAdmin,
     registryAvailability: options.registryAvailability,

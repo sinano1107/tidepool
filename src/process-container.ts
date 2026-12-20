@@ -1,5 +1,5 @@
 import { spawn as nodeSpawn } from "node:child_process";
-import type { Amounts } from "./allotments.js";
+import type { Amounts, Ingest } from "./allotments.js";
 import type { SandboxCapability } from "./sandbox.js";
 
 /** 容器の中で走る1つの process の口。`ContainerSpawn` が返すもので、adapter が
@@ -72,10 +72,11 @@ export interface ContainerProcess {
 /** 容器の単位の種類。容器に書く session の取り分はこれで決まる(ADR 0477 決定2)。 */
 export type ContainerUnit = "worker_session" | "board_call";
 
-/** 単位が session の取り分に当たった事実(GLOSSARY.md「取り分の停止」)。`amount` は当たったときの取り分。 */
+/** 単位が session の取り分に当たった事実(GLOSSARY.md「取り分の停止」)。`amount` は当たったときの取り分。容器が観測するのは `Amounts` の
+ *  資源だけで、取り込みの量(`Ingest`)は盤面が容器の外で観測する(ADR 0477 決定3)。 */
 export interface AllotmentHit {
   unit: ContainerUnit;
-  resource: keyof Amounts;
+  resource: keyof Amounts | Ingest;
   amount: number;
 }
 
@@ -133,7 +134,7 @@ export interface ContainerRuntime {
  *  watchdog も tool-surface drift の kill もここを通るので、Harness が増えても
  *  回収は再実装されない。 */
 export class ProcessContainers {
-  private readonly live = new Map<string, { container: ProcessContainer; forced: boolean }>();
+  private readonly live = new Map<string, { container: ProcessContainer; forced: boolean; checkIngest?: () => void }>();
 
   /** 取り分に当たった単位。exit の決定は容器が空になって `live` から消えた後にも読むので、別に持つ。 */
   private readonly hits = new Map<string, AllotmentHit>();
@@ -162,14 +163,31 @@ export class ProcessContainers {
     const container = this.runtime.create(id, unit);
     this.live.set(id, { container, forced: false });
     // ADR 0477 決定6: 当たった単位は、観測したその場で回収する
-    container.onAllotmentHit((hit) => {
-      this.hits.set(id, hit);
-      this.forceReclaim(id);
-    });
+    container.onAllotmentHit((hit) => this.reportAllotmentHit(id, hit));
     // 空になった容器は帳簿から消える。通常終了の単位もここを通るので、
     // 残るのは「まだ空になっていない容器」だけになる。
-    void container.reclaimed.then(() => this.live.delete(id));
+    void container.reclaimed.then(() => {
+      const entry = this.live.get(id);
+      this.live.delete(id);
+      // 容器の当たりと同じく、消す前に読む —— 最後の観測の後に届いた台帳の当たりを、exit の決定が落とさないため
+      entry?.checkIngest?.();
+    });
     return container;
+  }
+
+  /** 単位が取り分に当たった。容器の観測も、盤面が容器の外で測る取り込みの量(ADR 0477 決定3)もここを通る —— 最初の当たりだけを
+   *  その単位の事実とし、その場で回収する。 */
+  reportAllotmentHit(id: string, hit: AllotmentHit): void {
+    if (!this.hits.has(id)) this.hits.set(id, hit);
+    this.forceReclaim(id);
+  }
+
+  /** worker session の取り込みの量の観測を始める(ADR 0477 決定3)。`start` は上限に届いた資源を `onLimit` で知らせ、検査を返す ——
+   *  検査は `observeAllotmentHit` のたびに撃たれる。`amount` は資源1つずつの上限。 */
+  watchIngest(id: string, amount: number, start: (onLimit: (resource: Ingest) => void) => () => void): void {
+    const check = start((resource) => this.reportAllotmentHit(id, { unit: "worker_session", resource, amount }));
+    const entry = this.live.get(id);
+    if (entry) entry.checkIngest = check;
   }
 
   /** その単位の容器の中の process の一覧(ADR 0452 決定2)。容器を作らない —— 帳簿に無い id は undefined。 */
@@ -179,7 +197,9 @@ export class ProcessContainers {
 
   /** その単位が取り分に当たったかを今観測する。当たっていればその事実を返し、初めて見えた当たりならその場で回収も撃つ。 */
   observeAllotmentHit(id: string): AllotmentHit | undefined {
-    this.live.get(id)?.container.checkAllotment();
+    const entry = this.live.get(id);
+    entry?.container.checkAllotment();
+    entry?.checkIngest?.();
     return this.hits.get(id);
   }
 

@@ -18,7 +18,7 @@ import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
 import { INTERVIEW_VERDICTS, latestPickupBoardRefs, pickupSpawn, TASK_DIFF_START_REF } from "./events.js";
 import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from "./execution-setting.js";
-import { CheckoutUnreadableError, displayWorktreePath, WorktreeStatusError } from "./git.js";
+import { CheckoutUnreadableError, CopyOverLimitError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, runGitHubVerb } from "./github-verbs.js";
@@ -572,8 +572,13 @@ function forceReclaimOnWorkerTreeTimeout(deps: McpDeps, task: Task, workspace: R
 }
 
 /** ADR 0424 決定2・3: agent に直せない失敗は拒まず、盤面が見た失敗の文を載せた failure question を登録して session を回収する。
- *  資源の停止は登録しない —— 観測者は後始末。`workspace` が無ければ後始末が自分で解く。 */
+ *  資源の停止は登録しない —— 観測者は後始末。`workspace` が無ければ後始末が自分で解く。
+ *  ADR 0477 決定3・6: 写しの上限超過だけは task の失敗でなく session の取り分の当たり —— 盤面の帳簿に載せて回収し、停止は exit の決定が立てる。 */
 function reclaimUnfixable(deps: McpDeps, task: Task, verb: string, err: unknown, workspace?: RunPlace): never {
+  if (err instanceof CopyOverLimitError && deps.containers) {
+    deps.containers.reportAllotmentHit(String(deps.slot.currentSessionId!), { unit: "worker_session", resource: "tip", amount: err.limit });
+    throw new DomainError(SESSION_OVER_TOOL_ERROR);
+  }
   reclaimSession(
     deps,
     task,
@@ -683,6 +688,8 @@ const COMMAND_LINES_LIMIT = 20;
  *  escalate を指すだけなので回収する(ADR 0424 決定2)。 */
 function runningWork(deps: McpDeps, task: Task, verb: string): string[] {
   const sessionId = deps.slot.currentSessionId!;
+  // ADR 0477 決定3: 上限に届いた台帳は以後の subagent を数えない —— 当たった session はもう回収されていて、成果を記録しない
+  if (deps.containers?.observeAllotmentHit(String(sessionId))) throw new DomainError(SESSION_OVER_TOOL_ERROR);
   const harness = pickupSpawn(deps.db, task.id)?.payload.harness;
   return [...runningProcesses(deps, task, verb, sessionId, harness), ...runningSubagents(deps, task, verb, sessionId, harness)];
 }

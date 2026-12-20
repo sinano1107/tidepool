@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { allotmentsFrom, readHostSize } from "../src/allotments.js";
+import { allotmentsFrom, ingestLimit, readHostSize } from "../src/allotments.js";
 import { type FakeCgroupfs, fakeCgroupfs, processLimits } from "./fake-cgroupfs.js";
 
 const MIB = 1024 ** 2;
@@ -27,6 +27,20 @@ it("worker session に渡る量が残らないホストでは取り分を立て�
   expect(derive).toThrow("the board keeps 1024 MiB");
   expect(derive).not.toThrow("processes");
   expect(() => allotmentsFrom(host(6 * GIB, 256))).toThrow("/proc/sys/kernel/pid_max allows 256 processes");
+});
+
+it("取り込みの上限は盤面の側の空きから導かれ、空きが増えれば広がり、4つの記録の file を足しても tip の写しを5つ重ねても空きに収まる(ADR 0477 決定3・5)", () => {
+  const records = ["transcript", "stderr", "hook_ledger", "subagent_ledger"] as const;
+  expect(records.map((file) => ingestLimit(file, 60 * GIB))).toEqual(records.map(() => 307 * MIB));
+  expect(ingestLimit("transcript", 120 * GIB)).toBe(614 * MIB);
+  expect(ingestLimit("tip", 2 * GIB)).toBe(409 * MIB);
+  expect(ingestLimit("tip", 4 * GIB)).toBe(819 * MIB);
+
+  for (const free of [1, MIB, 3 * MIB, 2 * GIB, 60 * GIB + 1]) {
+    expect(ingestLimit("tip", free)).toBeLessThan(free);
+    expect(5 * ingestLimit("tip", free)).toBeLessThanOrEqual(free);
+    expect(records.reduce((sum, file) => sum + ingestLimit(file, free), 0)).toBeLessThan(free);
+  }
 });
 
 /** 盤面の cgroup かその祖先に上限を1つ書く。 */

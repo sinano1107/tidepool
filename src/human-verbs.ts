@@ -1,8 +1,10 @@
 import { existsSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { verifyAgentRepaired } from "./agent.js";
 import { type AgentAdmin, type AgentView, agentViewProviders } from "./agent-create.js";
+import { currentIngestLimit } from "./allotments.js";
 import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
 import { recordedAnswer } from "./board-call-usage.js";
 import type { BoardState } from "./board-state.js";
@@ -65,7 +67,7 @@ import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf,
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import type { ProcessContainers } from "./process-container.js";
+import type { AllotmentHit, ProcessContainers } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import {
   allotmentOf,
@@ -168,7 +170,7 @@ import {
   unsettledOpenersOf,
   whyNoReturnDestination,
 } from "./tasks.js";
-import { type FailedTeardownCheck, sessionInTeardown, stopResolverByBoard, teardownStep, type UnclosedSessionCheck, writeStoppingFallingResolver } from "./teardown.js";
+import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, stopResolverByBoard, teardownStep, type UnclosedSessionCheck, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
@@ -194,6 +196,7 @@ import {
   fetchLostTargets,
   firePickupPredicates,
   type HumanWorkPreparation,
+  hasOpenFailureQuestion,
   INTAKE_OPTIONS,
   isLocalRepair,
   KEPT_TASK_CHECKOUT,
@@ -817,6 +820,14 @@ export interface QuarantineCheckDeps {
   quarantineResolvers: QuarantineResolvers | undefined;
 }
 
+/** 取り分の停止が当たった資源の上限を、今のホストから導き直す(ADR 0477 決定6)。 */
+function rederivedLimit({ unit, resource }: AllotmentHit, containers: NonNullable<QuarantineCheckDeps["containers"]>, recordDir: string): number {
+  if (resource !== "memory" && resource !== "pids") return currentIngestLimit(resource, resource === "tip" ? tmpdir() : recordDir);
+  const preflight = containers.preflight();
+  if (!preflight.available) throw new DomainError(`the board cannot derive the limit again: ${preflight.reason}`);
+  return containers.allotment(unit)[resource];
+}
+
 /** 解除の門の map(ADR 0137 決定5)。材料が無い種類は map に載らず、その確認への
  *  回答は拒まれる —— 検証できないまま受理する経路は無い。 */
 export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
@@ -1233,18 +1244,22 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       },
     }),
     // 検査を通らない「走らせない」は完全一致だけで選ぶ —— 綴りの違う回答で、広げていない取り分の停止が解けないように
-    ...(containers && clock && {
+    ...(containers && clock && recordDir !== undefined && {
       workerAllotment: async (value, answer) => {
         const stop = parseAllotmentStopValue(value!);
         const { task_id } = stop;
+        const release = (setAside: (taskId: string) => boolean) =>
+          refuseOnError(() => redoReleasesOverLimit({ db: deps.db, clock, resolve: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace), githubAuth: deps.githubAuth }, deps.workspace?.name, setAside));
         if (task_id !== undefined && answer === DO_NOT_RUN_TASK) {
+          await release(() => true);
           return {
             withAnswer: () => {
               if (sessionInTeardown(deps.db)?.taskId === task_id) {
                 throw new DomainError(`the board is still cleaning up after task ${task_id}'s session — answer again once that has finished`);
               }
               const task = getTask(deps.db, task_id)!;
-              if (task.status !== "todo") return; // 停止の間に cancel された task には問うことが無い
+              // 停止の間に cancel された task には問うことが無い。解放の前から、または運べなかった作業の取り置きで、もう問われている task にも重ねない
+              if (task.status !== "todo" || hasOpenFailureQuestion(deps.db, task_id)) return;
               registerFailureQuestion(
                 deps.db,
                 task,
@@ -1256,11 +1271,15 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
             },
           };
         }
-        const preflight = containers.preflight();
-        if (!preflight.available) throw new DomainError(`the board cannot derive the limit again: ${preflight.reason}`);
-        const now = { resource: stop.resource, amount: containers.allotment(stop.unit)[stop.resource] };
+        const now = { resource: stop.resource, amount: rederivedLimit(stop, containers, recordDir) };
         if (now.amount <= stop.amount) {
           throw new DomainError(`the limit was not raised: it is now ${allotmentOf(now)}, and it was ${allotmentOf(stop)} when this question was raised`);
+        }
+        // 停止が名指さない task(停止は Board call が立てた)には「走らせない」の出口が無いので、まだ超えれば取り置く
+        const [over] = await release((taskId) => taskId !== task_id);
+        if (over) {
+          const limit = currentIngestLimit("tip", tmpdir());
+          throw new DomainError(`the work in the task checkout of task ${over.id} still exceeds the limit of ${allotmentOf({ resource: "tip", amount: limit })}, so the board has not carried it onto its task branch`);
         }
       },
     }),

@@ -543,7 +543,8 @@ export type EventPayload =
       // ADR 0432 決定1: the recovery could not read this session's transcript (missing or unreadable), so the
       // stream-derived fields hold no observation — `[]` / null here are not "none happened". Written only by
       // that recovery, for either Harness; absent means the board read the stream. An empty or truncated
-      // transcript was read: what it holds is the session's record.
+      // transcript was read: what it holds is the session's record. A transcript the board cut at its limit (ADR 0477
+      // 決定3) counts as unread: what it lacks may be past the cut.
       stream_read?: false;
       /** ADR 0487 決定4・5: root のモデルの応答を観測したか。欄の無い古い行と読めなかった復旧では不明。
        *  ADR 0201 決定2: live で `output_closed: false` なら、観測は読み取れた範囲だけを表す。 */
@@ -948,7 +949,7 @@ export const keptRefStage = (kind: KeptRefKind): "first" | "second" => (kind ===
 export type HeldExit = "unreadable";
 
 /** worktree だけの取り置きが落ちた原因(ADR 0485 決定2)。 */
-export type HeldCause = "time_limit" | "untreeable" | "strict_check" | "host";
+export type HeldCause = "time_limit" | "untreeable" | "strict_check" | "over_limit" | "host";
 
 /** 取り置きが読まなかった linked worktree(ADR 0481 決定4): 名前と、`.git/worktrees/<name>/gitdir` を解いた指し先(読めない・空なら null)。 */
 export type UnreadWorktree = { name: string; gitdir: string | null };

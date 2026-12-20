@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, createWriteStream, openSync, readFileSync, rmSync, type WriteStream, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, createWriteStream, openSync, readFileSync, rmSync, statSync, type WriteStream, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { currentIngestLimit, type RecordFile } from "./allotments.js";
 import type { PromptPart } from "./board-prose.js";
+import type { ContainedProcess } from "./process-container.js";
 import type { Harness } from "./registry.js";
 
 /** 盤面の記録の器(worker transcript を置く dir)への書き込みが fs の例外で落ちた(ADR 0266 決定3)。
@@ -81,11 +83,68 @@ function readLines(path: string): string[] | null {
   }
 }
 
-/** 開いた session の transcript。`stream` の path は fd から作った stream が持たないので別に運ぶ。 */
+/** 開いた session の transcript。`stream` の path は fd から作った stream が持たないので別に運ぶ。`limit` はこの session の記録の file
+ *  1つずつの上限(byte、ADR 0477 決定3・5)で、開いた時の空きから導く。 */
 export interface Transcript {
   streamPath: string;
   stream: WriteStream;
   stderr: WriteStream;
+  limit: number;
+}
+
+/** 記録の file が上限で切れた印(ADR 0477 決定3)—— 盤面が末尾に足す1行で、ここから後は記録に無い。transcript にも台帳にも同じ行を書く:
+ *  どちらの読み手も知らない行を「読めた」に数えない。 */
+export const CUT_MARK = JSON.stringify({ type: "tidepool_record_cut", message: "The board stopped recording here: this session reached the limit on what the board records from it." });
+
+export const isCutMark = (line: string): boolean => line === CUT_MARK;
+
+/** 上限で切れた記録か —— 切れていれば、無いことは「起きなかった」を意味しない。 */
+export const wasCut = (lines: readonly string[]): boolean => lines.some(isCutMark);
+
+/** session の出力を transcript へ流し、記録の file を1つずつ `transcript.limit` で縛る(ADR 0477 決定3)。上限に届いた file は書き込みを止めて
+ *  印を足し、`onLimit` で当たりを知らせる。台帳を書くのは hook で、止めるのも hook(同じ上限を渡してある)—— 盤面は大きさを観測して印を足す。
+ *  返すのはその観測で、子の出力のたびにも撃つ。 */
+export function recordSession(
+  child: Pick<ContainedProcess, "stdout" | "stderr">,
+  { stream, stderr, limit }: Transcript,
+  ledgers: Partial<Record<RecordFile, string>>,
+  onLimit: (file: RecordFile) => void,
+): () => void {
+  pipeUpTo(limit, child.stdout, stream, () => onLimit("transcript"));
+  pipeUpTo(limit, child.stderr, stderr, () => onLimit("stderr"));
+  const watched = new Map(Object.entries(ledgers) as [RecordFile, string][]);
+  const checkLedgers = () => {
+    for (const [file, path] of watched) {
+      if ((statSync(path, { throwIfNoEntry: false })?.size ?? 0) < limit) continue;
+      watched.delete(file);
+      onLimit(file);
+      try {
+        appendFileSync(path, `${CUT_MARK}\n`);
+      } catch (err) {
+        // 印が書けなくても session は回収済み —— stream の listener から投げて盤面を落とさない
+        console.error(`[transcript] could not mark ${path} as cut:`, err);
+      }
+    }
+  };
+  child.stdout.on("data", checkLedgers);
+  return checkLedgers;
+}
+
+/** `limit` に届くまで pipe する。届いた chunk までは書かれる —— pipe の listener が先に chunk を受け取る。届いた後も `source` は流し続ける:
+ *  ほかの読み手と子の close が待っている。 */
+function pipeUpTo(limit: number, source: NodeJS.ReadableStream, out: WriteStream, onReached: () => void): void {
+  source.pipe(out);
+  let size = 0;
+  const count = (chunk: Buffer | string) => {
+    size += Buffer.byteLength(chunk);
+    if (size < limit) return;
+    source.off("data", count);
+    source.unpipe(out);
+    out.end(`\n${CUT_MARK}\n`);
+    source.resume();
+    onReached();
+  };
+  source.on("data", count);
 }
 
 /** worker session ごとの transcript(GLOSSARY.md「Transcript」—— stream・stderr・prompt の3本で
@@ -114,6 +173,7 @@ export class TranscriptStore {
     const base = this.base(taskId, workerSpawnedEventId);
     const streamPath = `${base}.stream.jsonl`;
     const streamFd = writeRecord(taskId, streamPath, () => openSync(streamPath, "w"));
+    let limit: number;
     const promptPath = `${base}.prompt.json`;
     const stderrPath = `${base}.stderr.log`;
     let stderrFd: number;
@@ -121,6 +181,7 @@ export class TranscriptStore {
       // prompt は書き切って閉じるので、stderr より先に置けば落ちたとき閉じる fd は stream の1本だけ
       const promptJson = JSON.stringify(prompt);
       writeRecord(taskId, promptPath, () => writeFileSync(promptPath, promptJson));
+      limit = writeRecord(taskId, streamPath, () => currentIngestLimit("transcript", this.dir));
       stderrFd = writeRecord(taskId, stderrPath, () => openSync(stderrPath, "w"));
     } catch (err) {
       closeSync(streamFd);
@@ -139,6 +200,7 @@ export class TranscriptStore {
       streamPath,
       stream: watch("stream", streamPath, createWriteStream("", { fd: streamFd })),
       stderr: watch("stderr", stderrPath, createWriteStream("", { fd: stderrFd })),
+      limit,
     };
   }
 

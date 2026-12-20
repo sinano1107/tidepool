@@ -55,7 +55,7 @@ import {
   taskVerbSwap,
 } from "./tasks.js";
 import { liveSession, type TeardownAction } from "./teardown.js";
-import { promptInput, RecordContainerError, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
+import { promptInput, RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { composeTerminalScreen } from "./usage.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { boardEnvByName, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv } from "./worker.js";
@@ -1968,6 +1968,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     };
     let spawnedEventId: number;
     let transcript: Transcript;
+    const subagentLedger = claudeLedgerPath(this.logDir, task.id, sessionId);
     let child: ContainedProcess;
     let input = "";
     try {
@@ -2107,7 +2108,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             pluginDir,
             skillOff: enforcement.skillOff,
             // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
-            subagentLedger: claudeLedgerPath(this.logDir, task.id, sessionId),
+            subagentLedger,
+            subagentLedgerLimit: transcript.limit,
             lib64: existsSync("/lib64"),
             // ADR 0448 決定7: 写しの隣の file を読めるように、置き場は読みだけ開く(書き込みの外のまま)
             readPaths: [...runPlaceReadPaths(place), ...(pluginDir ? [pluginDir] : [])],
@@ -2233,10 +2235,10 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const transcriptPath = transcript.streamPath;
     // the whole stream-json session is kept verbatim: the audit trail of what
     // the agent actually did, not just what it wrote back to the board
-    child.stdout.pipe(transcript.stream);
     // stderr は CLI レベルの失敗(spawn 即死・limit 強制終了・認証エラー)が
-    // 唯一証拠を残す面 — stream.jsonl の隣に全量保存する(issue #125)
-    child.stderr.pipe(transcript.stderr);
+    // 唯一証拠を残す面 — stream.jsonl の隣に保存する(issue #125)
+    // ADR 0477 決定3: どの記録も session の上限までで、届けば回収する
+    this.containers.watchIngest(String(sessionId), transcript.limit, (onLimit) => recordSession(child, transcript, { subagent_ledger: subagentLedger }, onLimit));
     // stdout の読み手と同じ tee 形: worker_exited がファイルを読み返さず
     // に末尾要約を載せられるよう、イベント用の末尾だけをメモリに保つ
     const finishStderrTail = readStderrTail(child.stderr);

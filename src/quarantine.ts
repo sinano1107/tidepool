@@ -113,8 +113,8 @@ export const parseAllotmentStopValue = (value: string) => JSON.parse(value) as A
 export const allotmentOf = ({ resource, amount }: Pick<AllotmentHit, "resource" | "amount">): string => showAmount[resource](amount);
 
 /** 取り分の停止を立てる。`who` は当たった単位を名乗る、文の主語になる句(worker session か Board call)。 */
-export function registerAllotmentStop(db: Db, stop: AllotmentStop, who: string, now: Date): ResourceStop {
-  return registerResourceStop(db, "workerAllotment", JSON.stringify(stop), `${who} reached its limit of ${allotmentOf(stop)}, so the board reclaimed it`, now);
+export function registerAllotmentStop(db: Db, stop: AllotmentStop, who: string, now: Date, then = "so the board reclaimed it"): ResourceStop {
+  return registerResourceStop(db, "workerAllotment", JSON.stringify(stop), `${who} reached its limit of ${allotmentOf(stop)}, ${then}`, now);
 }
 
 /** 開いている取り分の停止。 */
@@ -125,12 +125,19 @@ export function openAllotmentStop(db: Db): ResourceStop | undefined {
   return { quarantine: "workerAllotment", value, reason: `a ${stop.unit === "board_call" ? "Board call" : "worker session"} reached its limit of ${allotmentOf(stop)}` };
 }
 
-/** 取り分を広げる手(`readHostSize` が小さいほうを取る値の一覧と同じ)。 */
+const RAISE_RECORD_LIMIT = "give the disk that holds the board's records more free space: enlarge it, or remove files the board does not need from it";
+
+/** 取り分を広げる手。`memory` と `pids` は `readHostSize` が小さいほうを取る値の一覧、ほかは `ingestLimit` が導く元の空き。 */
 const RAISE_THE_LIMIT: Record<AllotmentHit["resource"], string> = {
   memory: "give this VM or host more memory, or raise the memory limit of the board's systemd unit or of a slice above it if that is the lower one",
   pids:
     "raise the lowest of the limits on this host's processes: kernel.pid_max, kernel.threads-max, the board user's \"Max processes\" limit, " +
     "and the process limit (TasksMax) of the board's systemd unit and the slices above it",
+  transcript: RAISE_RECORD_LIMIT,
+  stderr: RAISE_RECORD_LIMIT,
+  hook_ledger: RAISE_RECORD_LIMIT,
+  subagent_ledger: RAISE_RECORD_LIMIT,
+  tip: "give the board's temporary directory (tmpdir) more free space; where it is a tmpfs, give this VM or host more memory",
 };
 
 /** 行の effort の Quarantine の値(ADR 0218 決定2): `provider/model/effort`。Provider と effort(閉じた5値、ADR 0216)は
@@ -333,14 +340,19 @@ export const QUARANTINES = [
         };
       }
       const title = "a worker session reached its limit — pickup is stopped";
+      // tip の当たりは解放でも起きる(ADR 0477 決定6): 作業は task の checkout に残り、どちらの回答もそれを先に片づける
+      const carried = stop.resource === "tip"
+        ? { where: `Work of task ${stop.task_id} may still be only in its task checkout, which the board keeps.`, raised: "The board then carries the work onto the task branch, and the task runs from its place in the queue.",
+            notRun: " Work still only in the task checkout is kept off the task branch, and another question says what was kept." }
+        : { where: `Task ${stop.task_id} went back to the queue in its current place.`, raised: "The task then runs from its place in the queue.", notRun: "" };
       return {
         title,
         purpose:
-          `${intro}Task ${stop.task_id} went back to the queue in its current place. The board cannot tell whether the limit is too small or ` +
+          `${intro}${carried.where} The board cannot tell whether the limit is too small or ` +
           "the session ran away. Answer one of two ways:\n\n" +
           `1. "${LIMIT_RAISED}": first ${RAISE_THE_LIMIT[stop.resource]}. ${recheck} Restarting the board or the VM for this is fine: this question ` +
-          "stays open, and the limit is derived after the restart. The task then runs from its place in the queue.\n" +
-          `2. "${DO_NOT_RUN_TASK}": pickup resumes without it, and a failure question on the task lets you retry or abandon it later.`,
+          `stays open, and the limit is derived after the restart. ${carried.raised}\n` +
+          `2. "${DO_NOT_RUN_TASK}": pickup resumes without it, and a failure question on the task lets you retry or abandon it later.${carried.notRun}`,
         completion_criteria: "the limit is raised, or the task is not run",
         question: [{ title, options: [LIMIT_RAISED, DO_NOT_RUN_TASK], recommendation: LIMIT_RAISED }],
       };

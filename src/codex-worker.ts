@@ -69,7 +69,7 @@ import { carriesReadOnly, isSubjectReaderRca, metaReviewSubjectOf, type PickupSt
 import { liveSession, type TeardownAction } from "./teardown.js";
 
 
-import { promptInput, RecordContainerError, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
+import { promptInput, RecordContainerError, recordSession, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv } from "./worker.js";
 import {
@@ -996,9 +996,10 @@ try {
 /** Board-owned hook: append the hook input as one line to the ledger named by argv[2] — the session's child-operation ledger the
  * running-subagent gate counts (ADR 0452 決定3), or its Hook ledger the Episode projection reads (ADR 0469 決定1). A PreToolUse it cannot
  * record is denied, so no unrecorded call starts; other events cannot be stopped. Unparseable input is recorded as an unreadable line,
- * so the readers close or count it instead of skipping it. */
+ * so the readers close or count it instead of skipping it. A ledger that reached argv[3] bytes takes no more lines: the board observes
+ * the same size and reclaims the session (ADR 0477 決定3). */
 const LEDGER_HOOK = `#!/usr/bin/env node
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, statSync } from "node:fs";
 ${DENY}
 let event;
 let line;
@@ -1009,7 +1010,9 @@ try {
     event = input.hook_event_name;
     line = JSON.stringify(input);
   } catch { line = JSON.stringify(raw); }
-  appendFileSync(process.argv[2], line + "\\n");
+  const [ledger, limit = "Infinity"] = process.argv.slice(2);
+  if ((statSync(ledger, { throwIfNoEntry: false })?.size ?? 0) >= Number(limit)) throw new Error("the ledger takes no more lines");
+  appendFileSync(ledger, line + "\\n");
 } catch (error) {
   if (event === undefined || event === "PreToolUse") deny("Tidepool could not record this tool call: " + String(error));
 }
@@ -1043,9 +1046,10 @@ const shellWord = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
 
 /** 盤面の hook の宣言の表。`-c` の宣言と preflight が期待する登録はここから導く(ADR 0130 決定3)。盤面 verb の門(ADR 0130 決定1)、
  *  子の操作を session の子の操作の台帳(`subagentLedger`)に書く hook(ADR 0452 決定3)、stdout が落とす呼び出しの出所として Bash と
- *  apply_patch を session の Hook の台帳(`hookLedger`)に書く hook(ADR 0469 決定1)。 */
-export function boardHooks(codexHome: string, subagentLedger: string, hookLedger: string): BoardHook[] {
-  const ledgerCommand = (path: string) => `${shellWord(hookScriptPath(codexHome, "ledger.mjs"))} ${shellWord(path)}`;
+ *  apply_patch を session の Hook の台帳(`hookLedger`)に書く hook(ADR 0469 決定1)。`limit` は台帳1つの大きさの上限(ADR 0477 決定3)——
+ *  無いのは、session の無い preflight と検査だけ。 */
+export function boardHooks(codexHome: string, subagentLedger: string, hookLedger: string, limit?: number): BoardHook[] {
+  const ledgerCommand = (path: string) => `${shellWord(hookScriptPath(codexHome, "ledger.mjs"))} ${shellWord(path)}${limit === undefined ? "" : ` ${limit}`}`;
   return [
     { event: "PreToolUse", matcher: BOARD_HOOK_MATCHER, command: hookScriptPath(codexHome, "main-thread-mcp.mjs") },
     { event: "PreToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand(subagentLedger) },
@@ -1875,7 +1879,8 @@ export class CodexWorker implements WorkerAdapter {
     const github = githubVerbSurface(this.options.db, task, { requested: agent.definition.githubVerbs, profile: agent.profile, workspace, identity: this.options.githubIdentity === true });
     const taskMcpUrl = new URL(this.options.mcpUrl);
     taskMcpUrl.searchParams.set("task", task.id);
-    const sessionHooks = (hookLedger: string) => boardHooks(this.options.codexHome, codexLedgerPath(this.options.codexHome, task.id, sessionId), hookLedger);
+    const subagentLedger = codexLedgerPath(this.options.codexHome, task.id, sessionId);
+    const sessionHooks = (hookLedger: string, limit?: number) => boardHooks(this.options.codexHome, subagentLedger, hookLedger, limit);
     const input = {
       taskType: task.type,
       // openai の行は「無い」を取らない —— 書く入口が拒む(ADR 0218 決定5)
@@ -1960,7 +1965,8 @@ export class CodexWorker implements WorkerAdapter {
     // 列挙・観測の間に session が終わったら(停止・解放・再 pickup)、session の dir(task temp と HOME)だけ片付けて何も書かずに終わる(#1973)
     const live = liveSession(this.options.db, task.id);
     // 観測と spawn は同じこの設定(ADR 0259 決定3)。同梱 skill を許した設定だけ `.system` を読める(ADR 0337 決定5)。違うのは Hook の台帳の
-    // 置き場だけ —— 置き場は worker_spawned の id で決まり(ADR 0469 決定2)、観測はその前に走る。観測は道具を呼ばないので台帳に書かない
+    // 置き場と台帳の上限だけ —— 置き場は worker_spawned の id で決まり(ADR 0469 決定2)、上限は transcript を開いた時に決まり(ADR 0477 決定3)、観測は
+    // その前に走る。観測は道具を呼ばないので台帳に書かない
     const workerConfigAt = (at: string, reads: readonly string[]) => (translation: CodexSkillTranslation, hooks = input.hooks) =>
       spawnConfig({
         ...input,
@@ -2105,6 +2111,7 @@ export class CodexWorker implements WorkerAdapter {
       const submitted = promptInput(prompt);
       // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
       markProjectionPending(this.options.db, spawned);
+      const hookLedger = this.options.transcripts.hookLedgerPath(task.id, spawned);
       const child = this.containers.open(String(sessionId), "worker_session").spawn(
         this.options.executable,
         [
@@ -2112,12 +2119,12 @@ export class CodexWorker implements WorkerAdapter {
           "exec", "--json", ...WORKER_EXEC_FLAGS, "--dangerously-bypass-hook-trust",
           "-C", workspacePath,
           "-m", setting.model,
-          ...configArgs(workerConfig(checked.translation, sessionHooks(this.options.transcripts.hookLedgerPath(task.id, spawned)))),
+          ...configArgs(workerConfig(checked.translation, sessionHooks(hookLedger, transcript.limit))),
         ],
         { cwd: workspacePath, env, stdin: "pipe" },
       );
-      child.stdout.pipe(transcript.stream);
-      child.stderr.pipe(transcript.stderr);
+      // ADR 0477 決定3: どの記録も session の上限までで、届けば回収する
+      this.containers.watchIngest(String(sessionId), transcript.limit, (onLimit) => recordSession(child, transcript, { subagent_ledger: subagentLedger, hook_ledger: hookLedger }, onLimit));
       // ADR 0316 決定1: 1つの読み手に1行ずつ食わせる(起動時の復旧は transcript から同じ読み手へ)
       const streamObserved = codexStreamObservation();
       const flushStdout = readLines(child.stdout, (line) => observeCodexLine(streamObserved, parseJsonl(line)));

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { currentIngestLimit, showAmount } from "./allotments.js";
 import type { InstructionTree, InstructionVersion, ReviewInstructionPlan } from "./instruction-files.js";
 import { removeTree } from "./remove-tree.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
@@ -544,6 +545,60 @@ export class CheckoutHostError extends Error {}
 /** ADR 0433 決定5: git の実行の出所が、disk が満ちて落ちた git を投げる host の失敗。文は git のもの —— 段は自分の文で包み直す。 */
 export class GitOutOfSpaceError extends CheckoutHostError {}
 
+/** ADR 0477 決定3: session の作業の写しが上限を超える —— 写す前に投げる。worker の repo の故障でも名前の場所の側でもないので、host の失敗の線に
+ *  乗る。取り分の停止にするのは `bringTaskCheckout`(解放)と agent の verb の回収(`reclaimUnfixable`)。 */
+export class CopyOverLimitError extends CheckoutHostError {
+  constructor(readonly limit: number) {
+    super(`copying the work out of the task checkout would exceed the limit of ${showAmount.tip(limit)}, so the board copied nothing more`);
+  }
+}
+
+/** ADR 0477 決定3: 1回の受け取りで盤面の一時置き場へ写してよい量。上限は作った時の空きから導き、tip の写しと worktree の stage が分け合う。
+ *  大きさは disk に占める block で数える —— 小さい loose の file は中身より大きく、sparse file は見かけより小さい。 */
+export class CopyBudget {
+  readonly limit: number;
+  private granted = 0;
+  private written = 0;
+
+  constructor() {
+    try {
+      this.limit = currentIngestLimit("tip", tmpdir());
+    } catch (cause) {
+      throw new CheckoutHostError(`the board cannot read the free space of its temporary directory: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    }
+  }
+
+  /** これから写す `paths`(`cwd` からの相対)を見積もる。lstat できない path は数えない —— 写せるかは写す手が判じる。 */
+  takeFiles(cwd: string, paths: Iterable<string>): void {
+    for (const path of paths) {
+      let bytes: number;
+      try {
+        const stat = lstatSync(join(cwd, path));
+        bytes = stat.isDirectory() ? 0 : stat.blocks * 512;
+      } catch {
+        continue;
+      }
+      this.take(bytes);
+    }
+  }
+
+  /** 実際に書いた量 —— 見積もった後に伸びた file も上限の中に留める。 */
+  wrote(bytes: number): void {
+    this.written += bytes;
+    if (this.written > this.granted) this.take(this.written - this.granted);
+  }
+
+  /** 使い捨ての stage に渡す写し —— その stage の一時 repo は消えるので、使った分を後の段に残さない。 */
+  forThrowaway(): CopyBudget {
+    return Object.assign(new CopyBudget(), this);
+  }
+
+  private take(bytes: number): void {
+    this.granted += bytes;
+    if (this.granted > this.limit) throw new CopyOverLimitError(this.limit);
+  }
+}
+
 export function stagingHostStep<T>(step: () => T): T {
   try {
     return step();
@@ -579,7 +634,7 @@ function noFreeSpace(dir: string): boolean {
  *  out but not handed over (the boundary of ADR 0494), and linked worktrees among them are the caller's to tell apart. ADR 0491 決定4: the tree may hold
  *  gitlinks a nested repo in the worktree added —— each caller's `use` judges them while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
  *  untyped Error before the worktree is read —— borrow the named place's objects inside `use`, after the stage. */
-export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[] = []): T {
+export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[] = [], budget = new CopyBudget()): T {
   return viewWith(runOnWorkerTree, cwd, (view, gitDir) => {
     let tree: string;
     let nested: string[];
@@ -592,6 +647,8 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       const excluded = [...exclude, ...baseGitlinks(cwd, [{ path: "", head }], entriesOf), ...nested];
       const paths = viewPathspecs(excluded);
       // 入れ子の repo は worker が幾つでも作れる —— argv でなく file で渡す(E2BIG)
+      // ADR 0477 決定3: `add` が object にする file を先に見積もる —— `exclude` の分だけ多く数える
+      budget.takeFiles(cwd, view(["ls-files", "--others", "--modified", "--exclude-standard", "-z"]).split("\0").filter(Boolean));
       const pathspecs = join(gitDir, "pathspecs");
       stagingHostStep(() => writeFileSync(pathspecs, paths.join("\0")));
       view(["add", "-A", `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"]);
@@ -655,6 +712,7 @@ export function boardWriteNestedTrees<T>(
   deadline: number,
   use: (tree: string, gitDir: string, repos: string[]) => T,
   fallback?: { recorded: RecordedParent; isLinkedWorktree: (path: string) => boolean; reportedExclusions: string[]; boardOnlyPaths: string[] },
+  budget = new CopyBudget(),
 ): T {
   const bounded = boundedRunner(deadline, (args) => subcommandOf(args) === "check-ignore");
   return viewWith(bounded, checkout, (view, gitDir) => {
@@ -718,6 +776,7 @@ export function boardWriteNestedTrees<T>(
             }
           }
         }
+        budget.takeFiles(dir, files);
         view(["update-index", "--add", "-z", "--stdin"], env, [...files].map((entry) => `${entry}\0`).join(""));
         // update-index は git が持てない path(`git~1` など)を言うだけで飛ばす —— 黙って欠けた項目にしない
         const staged = new Set(view(["ls-files", "-z"], env).split("\0"));
@@ -744,6 +803,7 @@ export function boardWriteWorktree<T>(
   recorded: RecordedParent,
   use: (tree: string, gitDir: string, paths: { excluded: string[]; nested: string[] }) => T,
   { boardOnlyPaths, isLinkedWorktree }: { boardOnlyPaths: string[]; isLinkedWorktree: (path: string) => boolean },
+  budget = new CopyBudget(),
 ): T {
   // ADR 0509 決定1: 1段目の stage(`add -A`)は読めない規則を規則なしとして読む —— 2段目の一番上の階層も同じ判定(#4743 は入れ子だけを止める)
   const bounded = boundedRunner(deadline);
@@ -773,6 +833,7 @@ export function boardWriteWorktree<T>(
       const inNested = outsideBaseGitlinks([...outer].filter((dir) => !gitlinks.has(dir)), gitlinks);
       const submodules = [...outer].filter((dir) => gitlinks.has(dir));
       paths = { excluded: [...new Set([...submodules, ...inFiles.covered, ...inNested.covered]), ...others].sort(), nested: inNested.outside.sort() };
+      budget.takeFiles(checkout, files);
       view(["update-index", "--add", "-z", "--stdin"], undefined, files.map((file) => `${file}\0`).join(""));
       // update-index は git が持てない path(`git~1` など)を言うだけで飛ばす —— 黙って欠けた tree にしない
       const staged = new Set(view(["ls-files", "-z"]).split("\0"));
