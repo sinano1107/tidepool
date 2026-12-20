@@ -51,6 +51,7 @@ export const processGroupContainerRuntime: ContainerRuntime = {
   allotment: () => {
     throw new Error("the process-group candidate limits nothing");
   },
+  boardCallLimit: () => Number.POSITIVE_INFINITY,
 };
 
 function createProcessGroup(): ProcessContainer {
