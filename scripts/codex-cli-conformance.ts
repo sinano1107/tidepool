@@ -69,6 +69,7 @@ import {
 import { ProcessContainers } from "../src/process-container.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { workerArea } from "../src/worker-area.js";
 import { firedMarkers, landedIn, MARKER_MCP_SERVER, markerFilterConfig, markerWriteScript, plainGit, plantNestedRepo, plantSymlinks, sameSizeChange } from "./conformance-plants.js";
 
 const { executable, onPath } = resolveCodexExecutable();
@@ -76,7 +77,7 @@ if (!onPath) {
   console.error("codex is not on PATH");
   process.exit(1);
 }
-const containers = new ProcessContainers(containerRuntimeFor(platform));
+const containers = new ProcessContainers(containerRuntimeFor(platform), workerArea([]));
 const preflight = containers.preflight();
 if (!preflight.available) {
   console.error(preflight.reason);
@@ -102,7 +103,7 @@ const env = probeEnv({ codexHome, home: emptyHome });
 const pinnedVersion = execFileSync(executable, ["--version"], { encoding: "utf8" }).trim();
 const command = codexCommandThrough(call, "conformance App Server", CODEX_APP_SERVER_LIMIT_MS);
 
-/** 使い捨てのディレクトリの中で1回撃って消す。workspace は実物の checkout と同じく homedir() の下に置く(#712)。`outside` は
+/** 使い捨てのディレクトリの中で1回撃って消す。workspace は homedir() の下 —— 実物の checkout の在る worker の区画と同じく、Linux の `:root` の deny の下(#712)。`outside` は
  *  sandbox から書けない dir —— marker と symlink の行き先を置く。 */
 async function inDisposable<T>(run: (dirs: { codexHome: string; workspace: string; temp: string; outside: string; userHome: string }) => Promise<T>): Promise<T> {
   const created = [
@@ -500,7 +501,7 @@ async function systemRules(): Promise<SystemRulesObservation> {
   }
 }
 
-const appServerOptions = { executable, codexHome, command, pinnedVersion };
+const appServerOptions = { executable, codexHome, command, inArea: call.inArea, pinnedVersion };
 const probe = createCodexAppServerProbe(appServerOptions);
 let appServer: Promise<CodexAppServerProbeResult> | undefined;
 

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, renameSync, rmSync, symlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask } from "../src/events.js";
@@ -207,7 +207,7 @@ it("1段目が ref を書いて止まった解放のやり直しが2段目に落
   rmSync(join(place.path, "git~1"), { recursive: true });
   const [question] = keptQuestions(db, task.id);
 
-  redoSetAside(db, named, question!, NOW, "webui", dirname(dirname(place.path)))?.();
+  redoSetAside(db, named, question!, NOW, "webui")?.();
 
   const numbered = `${prefix}0`;
   const nested = keptNestedWorktreeRef(task.id, pickup);

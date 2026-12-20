@@ -14,7 +14,7 @@ import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, 
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, dropWorkspaceState, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
-import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
+import { FakeClock, FakeGitHubClient, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { attachUnsettledChild, catchUpConflictRoot, commitThroughTaskCheckout, completeThroughTaskCheckout, convergeOn, failPrepareOnce, fellMergeBackResolver, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -1476,7 +1476,8 @@ it("give-up の回答が checkout を残したと刻んだ後に後の task の�
 function schedulerOn(b: Board) {
   const worker = new ScriptedWorker(b.clock);
   const slot = new Slot();
-  const containers = fakeContainers();
+  // `afterTaskCopy` が見る場所に task の checkout を作る
+  const containers = fakeContainers(undefined, new FakeWorkerArea(b.base));
   const resolve = () => b.ws;
   const scheduler = startScheduler({
     retrospectiveCalls: noRetrospectiveCalls,

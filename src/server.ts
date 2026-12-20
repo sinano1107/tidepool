@@ -1,5 +1,4 @@
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
@@ -80,6 +79,7 @@ import {
   type WatchdogConfig,
 } from "./watchdog.js";
 import type { SpawnFailure, WorkerAdapter, WorkerExit, WorkerExitClassification } from "./worker.js";
+import type { WorkerArea } from "./worker-area.js";
 import { probeWorkerMcpReachability, type WorkerMcpReachabilityProbe } from "./worker-mcp-reachability.js";
 import { buildWorkspaceResolver, sweepBoardStateOverlap, type WorkspaceConfig } from "./workspace.js";
 import type { WorkspaceAdmin } from "./workspace-create.js";
@@ -330,10 +330,16 @@ export interface ServerOptions {
    *  配線を1本忘れた盤面が黙って弱い回収へ落ちる(ADR 0099 決定5 が禁じている
    *  状態そのもの)。本番の選択は合成 root の `boardContainerRuntimeFor(platform)`。 */
   containerRuntime: ContainerRuntime;
+  /** worker の区画(ADR 0477 決定4)。`containerRuntime` と同じく**省略できない** —— 既定を持つと、配線を忘れた盤面が worker の置き場を
+   *  盤面の置き場と同じ filesystem に作る。 */
+  workerArea: WorkerArea;
   /** transcript の器(ADR 0149 決定5)。`containerRuntime` と同じく**省略できない** ——
    *  既定を持つと、失敗の一撃が配線されない器で黙って走る。 */
   transcripts: TranscriptStore;
 }
+
+/** ADR 0477 決定6: 区画の空きを読む間隔 —— 走っている間に観測するため。道具は ENOSPC の後に書きかけを自分で消すので、短く取る。読むのは statfs 1回。 */
+const AREA_WATCH_INTERVAL_MS = 10 * 1000;
 
 /** `boardCallers` が組む口の一覧。 */
 export type BoardCallers = Pick<
@@ -362,7 +368,7 @@ export interface TidepoolServer {
 export async function startServer(given: ServerOptions): Promise<TidepoolServer> {
   const { db } = given;
   const slot = new Slot();
-  const containers = new ProcessContainers(given.containerRuntime);
+  const containers = new ProcessContainers(given.containerRuntime, given.workerArea);
   // ADR 0136: Board call は呼び出しごとの容器の中で起きる。口は容器の supervisor と
   // 時計しか要らないが、その2つが揃うのがここだけなので組み立てもここに置く。
   // 回収済み観測の不成立は worker session の回収失敗と同じ Containment quarantine へ
@@ -436,7 +442,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   const watermark = latestEventId(db);
   const recordCloseOptions = () => ({
     logDir: options.transcripts.dir,
-    sessionDirParents: [tmpdir(), options.codexHomesDir],
+    sessionDirParents: [containers.areaPath, options.codexHomesDir],
     watermark,
     now: options.clock.now(),
   });
@@ -704,6 +710,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     converge: () => landing.converge(),
     cancelResolverBeforePickup: (resolver) => landing.cancelResolverBeforePickup(resolver),
   });
+  // ADR 0477 決定6: 区画が尽きたことは session が走っている間に観測する —— kernel は知らせないので空きを読む
+  const stopAreaWatch = options.clock.setInterval(() => containers.checkArea(), AREA_WATCH_INTERVAL_MS);
   // an abandoned triage session may not pause pickup forever: the watchdog
   // closes it past the timeout, and reopening pickup is a "run now" trigger
   const stopTriageWatchdog = options.clock.setInterval(() => {
@@ -982,6 +990,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     mcpPort,
     stop: async () => {
       stopTriageWatchdog();
+      stopAreaWatch();
       stopAutoMergePoll?.();
       stopOutsideMergeScan?.();
       stopNotificationPoll();

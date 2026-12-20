@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { boardContainerRuntimeFor, containerRuntimeFor } from "../src/cgroup-container.js";
 import { type ContainerRuntime, type ContainerRuntimeCapability, type ContainerUnit, ProcessContainers } from "../src/process-container.js";
 import { type FakeCgroupfs, fakeCgroupfs } from "./fake-cgroupfs.js";
+import { FakeWorkerArea } from "./fakes.js";
 
 // kernel だけが返す EBUSY を演じるため。既定は本物のまま
 vi.mock("node:fs", async (original) => {
@@ -413,7 +414,7 @@ it("上限を書けなかった容器は渡されない — 上限の無いま�
 /** 取り分を書いた Board call の容器1つ(上限は 512 MiB と 64)と、kernel の代わりに書く数のファイル。 */
 async function limitedContainer() {
   const paths = await fakeCgroupfs();
-  const containers = new ProcessContainers(ready(paths));
+  const containers = new ProcessContainers(ready(paths), new FakeWorkerArea());
   const container = containers.open("call-1", "board_call");
   const dir = join(paths.containers, "container-call-1");
   const kernel = ({ oomKill = 0, oom, max = 0, anon = 0, shmem = 0, pidsMax = 0, populated = 1 }: Partial<Record<"oomKill" | "oom" | "max" | "anon" | "shmem" | "pidsMax", number>> & { populated?: 0 | 1 }) => {

@@ -621,7 +621,7 @@ it("盤面が持つ checkout の取り置きをやり直す答えも、入れ子
   releaseWorkspace(db, place, task, NOW);
   rmSync(join(place.path, "git~1"), { recursive: true });
 
-  redoSetAside(db, named, keptQuestions(db, task.id)[0]!, NOW, "webui", dirname(dirname(place.path)))?.();
+  redoSetAside(db, named, keptQuestions(db, task.id)[0]!, NOW, "webui")?.();
 
   const nestedRef = keptWorktreeNestedRef(task.id, pickup);
   expect(treePaths(named, nestedRef)).toEqual(["scaffold/a.txt", "scaffold/untracked.txt"]);
@@ -669,7 +669,7 @@ it("タスクブランチが失われていれば、worktree の取り置きは 
   rmSync(join(place.path, "git~1"), { recursive: true });
   git(named.path, "update-ref", "-d", `refs/heads/${branch}`);
 
-  redoSetAside(db, named, keptQuestions(db, task.id)[0]!, NOW, "webui", dirname(dirname(place.path)))?.();
+  redoSetAside(db, named, keptQuestions(db, task.id)[0]!, NOW, "webui")?.();
 
   const ref = keptWorktreeRef(task.id, pickup);
   expect(git(named.path, "rev-parse", `${ref}^`)).toBe(git(named.path, "rev-parse", "main"));

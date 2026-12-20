@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { claudeNestedDiscoveryProbeThrough } from "../src/claude-nested-discovery-probe.js";
 import { ProcessContainers } from "../src/process-container.js";
-import { containerHarness, FakeClock, FakeContainerRuntime, recordingSpawn } from "./fakes.js";
+import { containerHarness, FakeClock, FakeContainerRuntime, FakeWorkerArea, recordingSpawn } from "./fakes.js";
 
 /** 入れ子の探索の probe(ADR 0473 決定3)を Board call の口越しに recordingSpawn で撃つ。 */
 
@@ -25,7 +25,7 @@ const SETTING = { provider: "anthropic", model: "haiku", effort: "low" };
 async function startProbe() {
   const spawn = recordingSpawn();
   onTestFinished(spawn.removeClaudeTaskTempsAndConfigDirs);
-  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn)), new FakeClock());
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()), new FakeClock());
   const result = claudeNestedDiscoveryProbeThrough(boardCall)();
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
   const { cwd } = spawn.calls[0]!;

@@ -303,6 +303,54 @@ it("決着した task の checkout が上限を超えても停止は立たない
   await vi.waitFor(() => expect(started()).toEqual([task.id, next.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
 });
 
+it("区画が尽きて回収された session の作業が写しの上限も超えると、停止は区画の1つだけで、名前の場所は隔離されず、区画だけを広げた回答は拒まれ、一時置き場も広げれば運んでから走る", async () => {
+  const { task, onBranch, checkout } = await bigWork({ commit: true });
+  expect(checkout).toContain(`${t.area.path}/`);
+  fsHook.free = SMALL_TMP;
+  t.area.exhaust("disk");
+  await t.clock.advance(10 * 1000);
+  expect(t.containers.forceReclaims).toContain(String(sessionId(t.db, task.id)));
+  t.worker.exitWith(task.id, KILLED);
+  await vi.waitFor(async () => expect(await open()).toHaveLength(1), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await released();
+  await t.clock.advance(HOUR);
+  const [stop, ...more] = await open();
+  expect(more).toEqual([]);
+  expect(stop.purpose).toContain("disk space in the worker area");
+  expect(existsSync(join(checkout, "big.bin"))).toBe(true);
+
+  expect((await answer(stop, "the limit was raised")).json.error).toContain("the limit was not raised"); // 区画の大きさと比べる
+  t.area.amounts.disk *= 2;
+  t.area.exhaust();
+  const tipStill = await answer(stop, "the limit was raised");
+  expect(tipStill.status).toBe(409);
+  expect(tipStill.json.error).toContain("still exceeds the limit of 2 MiB of work copied out of the task checkout");
+
+  fsHook.free = undefined;
+  expect((await answer(stop, "the limit was raised")).status).toBe(200);
+  expect(onBranch()).toBe(String(BIG.length));
+  await vi.waitFor(() => expect(started()).toEqual([task.id, task.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+});
+
+it("写しの上限に当たって回収された session が終わる前に区画も尽きても、停止は最初の当たりの1つだけで、「この task を走らせない」は区画が尽きたままでも作業を失わない", async () => {
+  const { task, checkout } = await bigWork({ commit: true });
+  fsHook.free = SMALL_TMP;
+  await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+  t.area.exhaust("inodes");
+  await t.clock.advance(10 * 1000);
+  t.worker.exitWith(task.id, KILLED);
+  await vi.waitFor(async () => expect(await open()).toHaveLength(1), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await released();
+  const [stop] = await open();
+  expect(stop.purpose).toContain("2 MiB of work copied out of the task checkout");
+
+  expect((await answer(stop, "do not run this task")).status).toBe(200);
+
+  expect((await open()).filter((q) => q.question_quarantine_kind === "workspace")).toEqual([]);
+  expect((await events(task.id)).find((e) => e.kind === "task_checkout_held").payload).toMatchObject({ cause: "over_limit" });
+  expect(existsSync(join(checkout, "big.bin"))).toBe(true);
+});
+
 it("メモリの停止への「この task を走らせない」は、作業も写しの上限を超えていれば、両方の資源を名指す failure question を1枚だけ立てる(ADR 0477 決定6)", async () => {
   const { task } = await bigWork({ commit: true });
   fsHook.free = SMALL_TMP;

@@ -12,7 +12,7 @@ import {
   probeEnv,
 } from "../src/codex-app-server.js";
 import { ProcessContainers } from "../src/process-container.js";
-import { containerHarness, FakeContainerRuntime, passthroughContainers } from "./fakes.js";
+import { asBoardCall, containerHarness, FakeContainerRuntime, FakeWorkerArea, inTempArea, passthroughContainers } from "./fakes.js";
 import { stubHostEnvDecoys } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -187,6 +187,7 @@ it("fixed Codex app-server stdio returns authenticated, normalized primary and s
   });
 
   const result = await createCodexAppServerProbe({
+    inArea: inTempArea,
     executable: "/opt/tidepool/bin/codex",
     codexHome: root,
     command,
@@ -269,7 +270,7 @@ it("a rate-limits request whose params no longer admits null reads as schema dri
     },
   });
 
-  const result = await createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command })(
+  const result = await createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command, inArea: inTempArea })(
     () => new Date(1_000),
   );
 
@@ -298,6 +299,7 @@ it("version or generated response-schema drift fails closed before App Server us
     );
 
     const result = await createCodexAppServerProbe({
+      inArea: inTempArea,
       executable: "/opt/tidepool/bin/codex",
       codexHome: root,
       command,
@@ -343,7 +345,7 @@ it.each([
 ])("model/list の生成 schema のずれは App Server を読む前に観測不能に倒れる: %s", async (_case, drift) => {
   const { command, calls } = fakeCodex({ drift, rows: [] });
 
-  const result = await createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command })(
+  const result = await createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command, inArea: inTempArea })(
     () => new Date(1_000),
   );
   const appServerCalls = callsTo(calls, "appServer");
@@ -393,6 +395,7 @@ const SIGNED_IN = {
 
 const probe = (rows: unknown[]) =>
   createCodexAppServerProbe({
+    inArea: inTempArea,
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/tmp/codex",
     command: fakeCodex({ rows }).command,
@@ -631,6 +634,7 @@ it("accepts the validated codex indexed view but does not guess that unknown lim
   });
 
   const result = await createCodexAppServerProbe({
+    inArea: inTempArea,
     executable: "/opt/tidepool/bin/codex",
     codexHome: root,
     command,
@@ -659,6 +663,7 @@ it("accepts the validated codex indexed view but does not guess that unknown lim
   };
   await expect(
     createCodexAppServerProbe({
+      inArea: inTempArea,
       executable: "/opt/tidepool/bin/codex",
       codexHome: root,
       command: unknownLimit,
@@ -722,6 +727,7 @@ it("app-server の stdin は応答が揃うまで開いたままで、上限を�
   const startedAt = Date.now();
 
   const result = await createCodexAppServerProbe({
+    inArea: inTempArea,
     executable: writeFakeCodex(root),
     codexHome: root,
     command: codexCommandThrough(
@@ -738,9 +744,10 @@ it("app-server の stdin は応答が揃うまで開いたままで、上限を�
 it("口が答えを返さなかった App Server probe は観測不能に倒れる(Provider 単位の fail-closed)", async () => {
   const runtime = new FakeContainerRuntime();
   runtime.scriptPreflight("cgroup v2 is not mounted at /sys/fs/cgroup");
-  const { boardCall } = containerHarness(new ProcessContainers(runtime));
+  const { boardCall } = containerHarness(new ProcessContainers(runtime, new FakeWorkerArea()));
 
   const result = await createCodexAppServerProbe({
+    inArea: inTempArea,
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/nonexistent/codex-home",
     command: codexCommandThrough(boardCall, "Codex App Server probe", CODEX_APP_SERVER_LIMIT_MS),
@@ -771,7 +778,7 @@ function switchableCodex(initial: FakeCodexOptions = {}) {
     },
   };
   const { command, calls } = fakeCodex(state);
-  const probe = createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command });
+  const probe = createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command, inArea: inTempArea });
   return { state, probe: () => probe(() => new Date(1_000)) };
 }
 
@@ -804,6 +811,7 @@ it("schema 生成の失敗は保持されず、次の呼び出しが検査をや
 it("版上げの適合試験が渡す固定の版は版の照合だけを差し替え、観測した版を cliVersion として返す(#1385)", async () => {
   const { command } = fakeCodex({ version: "codex-cli 0.151.0" });
   const result = await createCodexAppServerProbe({
+    inArea: inTempArea,
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/tmp/codex",
     command,
@@ -819,6 +827,7 @@ it("差し替えた固定の版の下でも、生成 schema のずれは App Ser
     drift: (out) => rmSync(join(out, "v2", "ModelListResponse.json")),
   });
   const result = await createCodexAppServerProbe({
+    inArea: inTempArea,
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/tmp/codex",
     command,
@@ -844,11 +853,11 @@ it("互換性検査が一度通れば、以後の呼び出しは版も schema �
 /** spec の cwd と、呼ばれた瞬間のその中身を写し取る偽の口。`fails` なら口が throw する。 */
 function cwdRecordingCall(fails = false) {
   const seen = { calls: 0, cwd: "", entries: [] as string[] };
-  const call = (async (spec: BoardCallSpec) => {
+  const call = asBoardCall(async (spec: BoardCallSpec) => {
     Object.assign(seen, { calls: seen.calls + 1, cwd: spec.cwd, entries: readdirSync(spec.cwd) });
     if (fails) throw new Error("口が落ちた");
     return { exitCode: 0, stdout: "", stderr: "" };
-  }) as BoardCall;
+  });
   return { call, seen };
 }
 

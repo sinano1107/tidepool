@@ -348,10 +348,10 @@ const SCENES: Record<string, () => Promise<Scene>> = {
 };
 
 
-/** 場面の task の checkout の在り処: 基点 + key + pickup、読む checkout、実環境の checkout —— 記録の綴りと、基点を解かない綴りの両方。 */
+/** 場面の task の checkout の在り処: 区画 + key + pickup、読む checkout、実環境の checkout —— 記録の綴りと、区画の symlink を解かない綴りの両方。 */
 function checkoutPaths(board: Tidepool, scene: Scene): string[] {
-  const base = join(board.dir, "workspaces");
-  const realBase = realpathSync(base);
+  const base = join(board.dir, "area");
+  const realBase = board.area.path;
   const recorded = scene.tasks.flatMap((id) =>
     listEvents(board.db, id).flatMap(({ payload }) =>
       payload.kind === "task_checkout_opened" ? [payload.path, ...(payload.reads ?? []).map((read) => read.path), ...(payload.real_environment ? [payload.real_environment.path] : [])] : [],

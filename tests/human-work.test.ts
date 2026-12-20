@@ -922,7 +922,7 @@ it("pickup の準備を待った後に残す task_branch_created と task_checko
   const task = pickupTask(b.db, work(b, "an agent's task", { assignee: "deckhand" }), "deckhand", b.clock.now())!;
 
   await duringPreparation(
-    (githubAuth) => prepareWorkspaceAtPickup(b.db, b.ws, task, { githubAuth, workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name }),
+    (githubAuth) => prepareWorkspaceAtPickup(b.db, b.ws, task, { githubAuth, workspacesBaseDir: b.base, area: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name }),
     () => b.clock.advance(60_000),
   );
 

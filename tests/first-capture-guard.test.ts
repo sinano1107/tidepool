@@ -309,7 +309,7 @@ it("基準の行を持つ workspace の組の封じ込めの Quarantine が開�
   expect(b.worker.started).toEqual([]);
 
   const question = quarantineQuestion(db, "workspaceContainment", value)!;
-  const checks = quarantineChecks({ quarantineResolvers: {}, db, workspace: fresh, resolveWorkspace: b.resolveWorkspace, workspacesDir: b.workspacesDir, codexWorkspaceContainment: async () => ({ available: true }) });
+  const checks = quarantineChecks({ quarantineResolvers: {}, db, workspace: fresh, resolveWorkspace: b.resolveWorkspace, workspacesDir: b.workspacesDir, containers: fakeContainers(), codexWorkspaceContainment: async () => ({ available: true }) });
   await submitAnswer({ db, pollNow: () => b.scheduler.pollNow(), landing: unusedLanding, quarantineChecks: checks }, question, ["repaired by hand"], undefined, () => b.clock.now(), "webui");
 
   await vi.waitFor(() => expect(b.worker.started.map((t) => t.id)).toEqual([task.id]));

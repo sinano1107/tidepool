@@ -6,6 +6,8 @@
 
 **Status 追記: 決定6 の「取り分に当たった」の読み方と、当たっても停止を立てない場合を定めた(2026-12-20、issue #4475)。** メモリは、容器自身の `memory.events` の `oom` と `oom_kill` がどちらも増えたか、`max` が増えてその時点の `anon` + `shmem` が `memory.max` の9割以上であること。process の数は、`pids.events` の `max` が増えたこと。`oom_kill` だけなら親の cgroup かホストのメモリ不足による kill で、この session の取り分ではない。`max` だけなら page cache が回収されただけで、何も失敗していない。`oom_kill` を待つだけでは、殺されずに止まりかけたまま残る session を見落とす。9割はコードの定数である。task が決着した後に表に出た当たりは停止を立てない —— 走らせ直す task が無く、成果はもう記録されている。実測の表は [#4475 のコメント](https://github.com/sinano1107/tidepool/issues/4475#issuecomment-7884997013)に置く。
 
+**Status 追記: 決定4・6・7 の、区画が尽きたことの帰属と前提検査の中身を定めた(2026-12-20、issue #4477)。** 区画が尽きたことは session が走っている間に観測し、pickup で置き場を作れなかったことは、その失敗が区画の中の容量切れだったかで読む。当たったのは worker session で、Board call が並んで走っていても変わらない —— checkout と task temp を溜めるのは worker session である。その session が終わっても checkout は後始末まで区画に残るので、空きが戻るまで帰属は動かさず、Board call を止めない。前提検査は、区画が在って盤面が書けることと、盤面のどの置き場(workspaces の基点を含む)とも別の filesystem であることを見る。Codex の spawn ごとの `HOME` は盤面の家に残る([ADR 0512](0512-the-codex-per-spawn-home-lives-in-the-board-home-outside-tmp.md))。作業台・名前の場所・面接室は盤面の置き場なので、区画に移さない。
+
 **Status 追記: 決定3 の取り込みの量について、上限の元と、決定6 の「取り分に当たった」「当たっても停止を立てない場合」を定めた(2026-12-20、issue #4478)。** 記録の file(transcript・stderr・hook の台帳・subagent の台帳)の上限は記録を置くディスクの空きから、task の checkout の作業(tip と未 commit の変更)の写しの上限は盤面の一時置き場の空きから導き、重なって在る写しも含めて空きに収める。空きは動くので、起動時でなく使う時に読む。
 
 上限で切れた記録は「無かった」の根拠にしない。読み手は不完全な記録として扱い、1つの文字列に読めない大きさの記録も同じに扱う([ADR 0432](0432-recovery-that-could-not-read-a-transcript-marks-the-exit-and-a-board-call-input-drops-what-cannot-be-observed-and-explains-only-what-it-holds.md) 決定1 の例外)。

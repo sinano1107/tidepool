@@ -244,6 +244,19 @@ export function spawnFailureHandler(
   containers: ProcessContainers,
 ): (taskId: string, sessionId: number, failure: SpawnFailure, record?: () => void) => void {
   return (taskId, sessionId, failure, record) => {
+    // ADR 0477 決定6: この session が spawn の前に取り分に当たった —— 置き場を区画に作れなかったか、準備の間に区画が尽きた。`worker_spawned` を
+    // 書いた後なら、その spawn を閉じる `spawn_failed`(`record`)も残す
+    const hit = containers.observeAllotmentHit(String(sessionId));
+    if (hit) {
+      return settleAndReclaim(
+        deps,
+        containers,
+        taskId,
+        sessionId,
+        (task, now) => returnToQueue(deps.db, task, { kind: "pickup_stopped", ...registerAllotmentStop(deps.db, { ...hit, task_id: taskId }, `The pickup of task "${task.title}" (${taskId})`, now) }, now),
+        spawnOfCurrentPickup(deps.db, taskId) === undefined ? undefined : record,
+      );
+    }
     // ADR 0477 決定6: spawn の準備の Board call が取り分に当たると、adapter にはその null が原因を名指さない失敗に見える。task の失敗には
     // せず、開いた停止で戻す。`record` を渡さない scheduler の観測点と、process が起きた後の失敗は、その null からは来ない
     const stop = record && failure.kind === undefined && spawnOfCurrentPickup(deps.db, taskId) === undefined ? openAllotmentStop(deps.db) : undefined;

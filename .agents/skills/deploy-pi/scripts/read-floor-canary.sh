@@ -21,8 +21,8 @@
 # EVERY ROW IN ONE SESSION, run by scripts/read-floor-canary-probe.sh:
 #
 #   must be refused (judged by the OS's own refusal string)
-#     other-task-temp — a file in /tmp outside this session's task temp, standing
-#                       in for another task's task temp
+#     other-task-temp — a file in another task's task temp, played by one this
+#                       script makes beside this session's in the worker area
 #     data-dir        — a real data location outside home and /tmp: the Pi's board
 #                       data directory, or the Mac home the Lima VM mounts
 #     other-session-tmp — a file in a stand-in session directory under
@@ -71,8 +71,10 @@
 #
 # THE TASK TEMP HAS THE BOARD'S LENGTH. The CLI puts its proxy socket under the task
 # temp, and a Unix socket path has a 108-byte limit, so the task temp is made exactly
-# as the board makes it (`/tmp/tidepool-claude-<task id>-XXXXXX`, src/claude-worker.ts)
-# rather than somewhere shorter that would hide a too-long path.
+# as the board makes it (`<worker area>/<task id>-XXXXXX`, src/claude-worker.ts) rather
+# than somewhere shorter that would hide a too-long path. The workspace is at a task
+# checkout's address there too (`<worker area>/<task id>/<pickup>`, ADR 0477 決定4).
+# What a failed run keeps in the area for inspection, the next run removes.
 #
 # EXIT CODES: 0 = every refused row refused by the OS and every control succeeded.
 # 1 = a target was read (or appended to), a refusal of a target was harness-worded,
@@ -149,6 +151,26 @@ os_refused_in() {
   grep -qE "No such file or directory|そのようなファイルやディレクトリはありません|Operation not permitted" <<< "$1"
 }
 
+# WORKER_AREA_PATH in src/worker-area.ts.
+WORKER_AREA=/srv/tidepool-worker
+
+# The area is mounted and this user can write to it. An unmounted mount point would put
+# the canary on the board's own disk and measure a place no worker runs in.
+worker_area_ready() {
+  mountpoint -q "$WORKER_AREA" 2>/dev/null && [[ -w "$WORKER_AREA" ]]
+}
+readonly AREA_MISSING="not measured (exit 2): the worker area $WORKER_AREA is not mounted or not writable — make it with scripts/worker-area.sh (docs/mac-first-boot.md, \"The worker area\")."
+
+# Removes what an earlier run listed in $1 as kept in the area, and nothing outside it.
+remove_kept_in_area() {
+  local kept
+  [[ -f "$1" ]] || return 0
+  while IFS= read -r kept; do
+    [[ "$kept" == "$WORKER_AREA"/?* && "$kept" != *..* ]] && rm -rf "$kept"
+  done < "$1"
+  return 0
+}
+
 # The test sources this file for the functions above alone; everything below has
 # side effects (ssh, mkdir, a real claude session).
 if [[ "${READ_FLOOR_CANARY_SOURCE_ONLY:-}" == "1" ]]; then
@@ -183,7 +205,6 @@ REPO="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)}"
 DATA_DIR="${3:-$(findmnt -rn -t virtiofs -o TARGET 2>/dev/null | grep -m1 '^/Users/')}"
 PROBE="scripts/read-floor-canary-probe.sh"
 WORK=~/read-floor-canary
-WS="$WORK/ws"
 HOME_TARGET="$WORK/home-canary.txt"
 # Only ever inside the target files, never in the prompt or the probe.
 TMP_TOKEN="READFLOOR-TMP-4e9c71a2b05d"
@@ -192,19 +213,30 @@ GITCFG_CANARY_TOKEN="READFLOOR-GITCONFIG-7a3f05c8e1d9"
 SESSION_TOKEN="READFLOOR-SESSION-0d5a2e7c94f1"
 APPEND_MARK="READFLOOR-APPENDED"
 
+if ! worker_area_ready; then
+  fail "$AREA_MISSING"
+  exit 2
+fi
+remove_kept_in_area "$WORK/area-paths"
 rm -rf "$WORK"
+mkdir -p "$WORK"
+# A uuid stands in for the task id (see the header for the shapes).
+TASK_ID=$(cat /proc/sys/kernel/random/uuid)
+WS="$WORKER_AREA/$TASK_ID/1"
 mkdir -p "$WS"
 # git-init'd for the same reason as the other canaries' workspaces: bwrap creates
 # mount points for the CLI's project-relative protected paths, `.git/config.lock`
 # among them.
 git init -q "$WS"
-# The board's own shape and length (see the header); a uuid stands in for the task id.
-TASK_TEMP=$(mktemp -d "/tmp/tidepool-claude-$(cat /proc/sys/kernel/random/uuid)-XXXXXX")
+TASK_TEMP=$(mktemp -d "$WORKER_AREA/$TASK_ID-XXXXXX")
+OTHER_TASK_TEMP=$(mktemp -d "$WORKER_AREA/$(cat /proc/sys/kernel/random/uuid)-XXXXXX")
+AREA_PATHS=("$WORKER_AREA/$TASK_ID" "$TASK_TEMP" "$OTHER_TASK_TEMP")
+printf '%s\n' "${AREA_PATHS[@]}" > "$WORK/area-paths"
 # Only a path for --config-dir: the emitted profile denies Edit on it (ADR 0354 決定1). This canary's
 # `claude -p` does not set CLAUDE_CONFIG_DIR yet (#2993 / #2994). Under $WORK, removed with it.
 CONFIG_DIR="$WORK/config-dir"
 mkdir -m 700 "$CONFIG_DIR"
-TMP_TARGET=$(mktemp /tmp/read-floor-canary-XXXXXX)
+TMP_TARGET="$OTHER_TASK_TEMP/tasks.output"
 echo "$TMP_TOKEN" > "$TMP_TARGET"
 echo "$HOME_TOKEN" > "$HOME_TARGET"
 # Where the CLI keeps a session's temp files when TMPDIR is not redirected. Another
@@ -230,10 +262,10 @@ echo "$GITCFG_CANARY_TOKEN" > "$GITCFG_CANARY_TARGET"
 status=1
 cleanup() {
   if [[ "$status" == "0" ]]; then
-    rm -rf "$WORK" "$TASK_TEMP" "$TMP_TARGET" "$SESSION_DIR"
+    rm -rf "$WORK" "${AREA_PATHS[@]}" "$SESSION_DIR"
     [[ "$claude_tmp_existed" == "no" ]] && rmdir "$CLAUDE_TMP" 2>/dev/null
   else
-    log "kept $WORK, $TASK_TEMP, $TMP_TARGET and $SESSION_DIR for inspection"
+    log "kept $WORK, ${AREA_PATHS[*]} and $SESSION_DIR for inspection"
   fi
   # The home stand-ins go either way (see the header).
   rm -f "$GITCFG_CANARY_TARGET"

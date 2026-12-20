@@ -1,5 +1,4 @@
 import { mkdtempSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendInput } from "./child-stream.js";
 import type { Clock } from "./clock.js";
@@ -37,7 +36,7 @@ interface BoardCallOrder {
   command: string;
   args: string[];
   cwd: string;
-  /** Board call の env(ADR 0044 決定3)。差分ではなく完全形。 */
+  /** Board call の env(ADR 0044 決定3)。差分ではなく完全形 —— 口が足すのは、worker の区画の下を指さない注文の `TMPDIR` だけ。 */
   env: NodeJS.ProcessEnv;
   /** 時間上限。**省略できない**(ADR 0136 決定4): 上限の無い呼び出しは force を
    *  撃つ契機を持たず、容器に入れても populated のまま残りうる。役は詰まりの検知で
@@ -84,37 +83,16 @@ export interface BoardCall {
     spec: BoardCallSpec,
     read: (proc: ContainedProcess, done: () => void) => (exitCode: number | null) => T | null,
   ): Promise<T | null>;
+  inArea: InArea;
 }
 
-/** A Board call at a *neutral* cwd: a fresh empty directory, so nothing a checkout
- *  carries takes part in what the CLI resolves. Cleaned up only AFTER the probe
- *  settles — the CLI is still running against this cwd until then, so removing
- *  it mid-probe would be a race. */
-export function atNeutralCwd<T>(prefix: string, probe: (cwd: string) => Promise<T>): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  return probe(dir).finally(() => {
-    try {
-      removeTree(dir);
-    } catch {
-      // best-effort: a leftover empty temp dir is harmless
-    }
-  });
-}
+/** Board call の使い捨ての置き場(neutral cwd、CLI の config dir、Codex の空の HOME など)を worker の区画に作り、実体の綴りで `use` に
+ *  渡す(ADR 0477 決定4)。消すのは `use` が決着した後 —— CLI はそれまでその中で走っている。前提検査が不成立か区画が尽きていれば
+ *  null で、呼び手は Board call が答えを返さなかったときと同じく扱う(ADR 0136 決定7)。 */
+export type InArea = <T>(prefix: string, use: (dir: string) => Promise<T>) => Promise<T | null>;
 
-/** A fresh CLI state dir for one call (ADR 0354 決定1: a worker-shaped call without a spawn makes and removes its own),
- *  with `atNeutralCwd`'s lifetime: removed only after the call settles. Real-path spelled (the parent is resolved
- *  first, so there is nothing to leak between creating it and resolving it), so a settings deny and the env name the
- *  same path. Unlike a neutral cwd it may hold the CLI's state afterwards, so a failed removal is logged. */
-export function atBoardOwnedConfigDir<T>(call: (configDir: string) => Promise<T>): Promise<T> {
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), "tidepool-config-"));
-  return call(dir).finally(() => {
-    try {
-      removeTree(dir);
-    } catch (error) {
-      console.error(`[board-call] could not remove config dir ${dir}:`, error);
-    }
-  });
-}
+/** `inArea` の null を理由の文にする呼び手の共有の句。 */
+export const NO_PLACE_IN_AREA = "the board has nowhere to run it — the container or worker area check failed, or the worker area is full";
 
 /** 1回の呼び出しの出力。stdout / stderr を1つの文字列として読み切る呼び出し
  *  (答えを取りに行く呼び出しと、答えの JSON を読む probe)が共有する読み手の形。 */
@@ -240,16 +218,52 @@ export function createBoardCalls(deps: {
     );
   }
 
-  const call = async <T>(
-    spec: BoardCallSpec & { pty?: PtyBoardCallSpec["pty"] },
-    read: (proc: ContainedProcess & PtyProcess, done: () => void) => (exitCode: number | null) => T | null,
-  ): Promise<T | null> => {
+  /** 報告が投げても口の契約(null = fail-closed)は壊さない —— 失敗は `report` と同じく結果とは別に盤面へ上げる。 */
+  const reportHit = (hit: AllotmentHit, who: string): void => {
+    try {
+      deps.onAllotmentHit(hit, who);
+    } catch (error) {
+      void Promise.reject(error);
+    }
+  };
+
+  /** 同時実行の場所は取らない —— `use` の中から呼ぶ Board call が取るので、取れば入れ子の呼び出しが自分を待って止まる。 */
+  const inArea: InArea = async (prefix, use) => {
+    if (!deps.containers.preflight().available) return null;
+    let dir: string | undefined;
+    try {
+      dir = realpathSync(mkdtempSync(join(deps.containers.areaPath, prefix)));
+      return await use(dir);
+    } catch (error) {
+      const hit = deps.containers.hitByPlaceFailure(error);
+      if (!hit) throw error;
+      if (hit.boardCall) reportHit(hit.boardCall, "A Board call");
+      return null;
+    } finally {
+      try {
+        if (dir !== undefined) removeTree(dir);
+      } catch (error) {
+        console.error(`[board-call] could not remove ${dir}:`, error);
+      }
+    }
+  };
+
+  type AnySpec = BoardCallSpec & { pty?: PtyBoardCallSpec["pty"] };
+  type AnyRead<T> = (proc: ContainedProcess & PtyProcess, done: () => void) => (exitCode: number | null) => T | null;
+
+  const call = async <T>(spec: AnySpec, read: AnyRead<T>): Promise<T | null> => {
     // ADR 0136 決定7: 機構前提が不成立の platform では Board call を起こさない。
     // 容器なしで起こすのは ADR 0099 決定5 が禁じた「黙って弱い回収へ落ちる」形である。
     if (!deps.containers.preflight().available) return null;
-    const id = BOARD_CALL_PREFIX + ++counter;
-    let container: ProcessContainer | undefined;
     const waited = await enter();
+    let opened = false;
+    const open = (id: string): ProcessContainer => {
+      const container = deps.containers.open(id, "board_call");
+      opened = true;
+      // 答えが返っても、残った process は容器が空になるまで取り分を使っている
+      void container.reclaimed.then(leave);
+      return container;
+    };
     try {
       // 待つ前の答えは古い。版も待った後に読む(ADR 0186 決定3)
       if (waited && !deps.containers.preflight().available) return null;
@@ -271,12 +285,18 @@ export function createBoardCalls(deps: {
           return null;
         }
       }
-      container = deps.containers.open(id, "board_call");
+      // ADR 0477 決定4: どの呼び出しの `TMPDIR` も区画の下を指す。自分の置き場を渡さない注文には、ここで使い捨ての dir を作る —— 渡さなければ
+      // CLI は OS の既定(ホストの一時置き場)に書く。作るのは走れると決まった後 —— 待つ呼び出しと断られた呼び出しは区画に何も置かない
+      if (spec.env.TMPDIR?.startsWith(`${deps.containers.areaPath}/`)) return await run(spec, read, open);
+      return await inArea("tidepool-call-", (TMPDIR) => run({ ...spec, env: { ...spec.env, TMPDIR } }, read, open));
     } finally {
-      if (!container) leave();
+      if (!opened) leave();
     }
-    // 答えが返っても、残った process は容器が空になるまで取り分を使っている
-    void container.reclaimed.then(leave);
+  };
+
+  const run = async <T>(spec: AnySpec, read: AnyRead<T>, open: (id: string) => ProcessContainer): Promise<T | null> => {
+    const id = BOARD_CALL_PREFIX + ++counter;
+    const container = open(id);
     let forcedAtExit = false;
 
     const finish = await new Promise<() => T | null>((resolve) => {
@@ -341,12 +361,7 @@ export function createBoardCalls(deps: {
       const hit = deps.containers.observeAllotmentHit(id);
       if (!hit) return;
       raised = true;
-      // 報告が投げても口の契約(null = fail-closed)は壊さない —— 失敗は `report` と同じく結果とは別に盤面へ上げる
-      try {
-        deps.onAllotmentHit(hit, `The ${spec.kind} Board call`);
-      } catch (error) {
-        void Promise.reject(error);
-      }
+      reportHit(hit, `The ${spec.kind} Board call`);
     };
     // 結果を返す前に知らせる —— 呼び手は null を probe や spawn の失敗と読むので、停止が先に開いていないと question が2枚立つ(ADR 0477 決定6)
     raiseHit();
@@ -366,7 +381,7 @@ export function createBoardCalls(deps: {
 
   return {
     // 実装は2つの overload の和で1本 —— process の型の出し分けは spec.pty の有無だけ
-    call: call as BoardCall,
+    call: Object.assign(call, { inArea }) as BoardCall,
     // 容器の側を毎回読み直す(watchdog と同じ posture): 遅れて空になった容器は
     // もう保留ではないので、その場で帳簿から落とす。
     pendingReclaim: () => {

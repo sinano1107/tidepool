@@ -17,6 +17,7 @@ import {
   containerHarness,
   FakeClock,
   FakeContainerRuntime,
+  FakeWorkerArea,
   PROBE_ENVELOPES,
   probeCommand,
   recordingSpawn,
@@ -92,7 +93,7 @@ it("probe は1ターンに絞り、予算上限は渡さない(ADR 0475 決定1)
 it("認証 probe は Board call の口を通り、口が答えを返さなければ(上限到達)判定不能に倒れる", async () => {
   const spawn = recordingSpawn();
   const clock = new FakeClock();
-  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn)), clock);
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()), clock);
   const result = createClaudeCliAuthCheck(cliAuthCommandThrough(boardCall, "Claude authentication probe"))();
   await vi.waitFor(() => expect(spawn.calls.map((c) => c.command)).toEqual(["claude"]));
 

@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, type Stats, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { type ResolvedAgent, resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
-import { atBoardOwnedConfigDir, atNeutralCwd, type BoardCall, type BoardCallSpec, readOutput } from "./board-call.js";
+import { type BoardCall, type BoardCallSpec, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { readLines, readStderrTail, sendInput, settleOnOutputClose } from "./child-stream.js";
@@ -895,6 +895,9 @@ export function readInitReport<T>(
   };
 }
 
+/** 1回の呼び出しの CLI の config dir(ADR 0354 決定1: spawn を持たない worker の形の呼び出しは自分のものを作って消す)。 */
+export const inConfigDir = <T>(call: BoardCall, use: (configDir: string) => Promise<T>): Promise<T | null> => call.inArea("tidepool-config-", use);
+
 /** ADR 0025 の skill 列挙: Board call の口を1回通す。容器・上限(15s)・root の
  *  exit での強制回収・回収済み観測はすべて口の側にあり、ここが渡すのは注文だけ
  *  である(ADR 0136 決定4)。
@@ -914,7 +917,7 @@ function enumerateSkillsThrough<T>(
   { awaitReclaimed, pluginDir }: { awaitReclaimed: boolean; pluginDir?: string },
   project: (parsed: Record<string, unknown> | null) => T | null,
 ): Promise<T | null> {
-  return atBoardOwnedConfigDir((configDir) =>
+  return inConfigDir(call, (configDir) =>
     call(skillEnumerationSpec(cwd, { awaitReclaimed, configDir, pluginDir }), (proc) => readInitReport(proc.stdout, project)),
   );
 }
@@ -1047,9 +1050,9 @@ export const enumerateToolsThrough =
     // `.claude/settings.json` の `permissions.deny` が面を削って(測定3)「ホストの
     // 封じ込め能力の不成立」に化ける。それは workspace の性質であって別の資源であり、
     // spawn の前に記録から隠すか止める(`recordedSettingsDisposition`、ADR 0360 決定1)。
-    atNeutralCwd("tidepool-tools-", (cwd) => {
+    call.inArea("tidepool-tools-", async (cwd) => {
       plantToolSurfaceProbeSkills(cwd);
-      return atBoardOwnedConfigDir((configDir) =>
+      return inConfigDir(call, (configDir) =>
         call(toolSurfaceProbeSpec(cwd, configDir), (proc) => readInitReport(proc.stdout, readToolSurface)),
       );
     });
@@ -1179,11 +1182,11 @@ function workerMcpUnreachable(subject: string, servers: Array<{ name: string; st
  *  profile の `--settings` で注文を組む。profile は probe 名義の固定設定で task 単位の生成物ではないので、封じ込めの probe が運ばない線
  *  (ADR 0108 決定3)の外。Worker MCP 到達性と入れ子の探索の probe が共有する。 */
 export const atSandboxedProbeDir = <T>(
+  call: BoardCall,
   prefix: string,
   run: (dir: string, spec: (order: { kind: string; args: string[]; limitMs: number }) => BoardCallSpec) => Promise<T>,
-): Promise<T> =>
-  atNeutralCwd(prefix, (neutral) => atBoardOwnedConfigDir((configDir) => {
-    const dir = realpathSync(neutral);
+): Promise<T | null> =>
+  call.inArea(prefix, (dir) => inConfigDir(call, async (configDir) => {
     const settings = join(dir, "probe.sandbox.json");
     writeFileSync(
       settings,
@@ -1223,8 +1226,8 @@ export const atSandboxedProbeDir = <T>(
  *  接続済みの値以外は観測値を理由に不成立。timeout は封じ込めの probe と同じ広さ。 */
 export const claudeMcpReachabilityThrough =
   (call: BoardCall) =>
-  (url: string): Promise<ContainmentCapability> =>
-    atSandboxedProbeDir("tidepool-mcp-probe-", async (dir, spec) => {
+  async (url: string): Promise<ContainmentCapability> =>
+    (await atSandboxedProbeDir(call, "tidepool-mcp-probe-", async (dir, spec): Promise<ContainmentCapability> => {
       const mcpConfig = join(dir, "probe.mcp.json");
       writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { type: "http", url } } }));
       const servers = await call(
@@ -1237,7 +1240,7 @@ export const claudeMcpReachabilityThrough =
             "failed to start, a stalled auth prompt, or a timeout) — whether a Claude worker reaches the board is unknown"
           : workerMcpUnreachable("a Claude worker started under the board's sandbox profile", servers);
       return reason === null ? { available: true } : { available: false, reason };
-    });
+    })) ?? { available: false, reason: `the Worker MCP reachability probe did not run: ${NO_PLACE_IN_AREA}` };
 
 /** Claude Harness の封じ込めの問いのうち、版の一致とツール面(ADR 0186 決定2)。版が
  *  違えばツール面の probe を撃たない。版の門を `probeToolSurfaceCapability` の外に置くのは、
@@ -1276,7 +1279,7 @@ export async function checkClaudeCliVersion(readVersion: () => Promise<string>):
  *  `.claude/agents/`) and under the worker's posture (`worker-shaped`, so no user tier — ADR 0341 決定4). This is its
  *  one owner; `project` is what each reader takes off the init line. */
 const enumerateBundled = <T>(call: BoardCall, project: (parsed: Record<string, unknown> | null) => T | null): Promise<T | null> =>
-  atNeutralCwd("tidepool-skills-", (cwd) => enumerateSkillsThrough(call, cwd, { awaitReclaimed: false }, project));
+  call.inArea("tidepool-skills-", (cwd) => enumerateSkillsThrough(call, cwd, { awaitReclaimed: false }, project));
 
 /** The spawn's read of the bundled set: the `@host` half of the skill resolution and the bundled subagents the
  *  checkout's are told apart from (ADR 0354 決定2). */
@@ -1768,6 +1771,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const withheld = withheldSettingsDisposition(this.options.db, task.id, place.path);
       excludeWorkspaceProjectSettings(place, task.id, recorded.hide, withheld.paths, { reapplied: withheld.reapplied });
     } catch (err) {
+      // ADR 0477 決定6: 区画が尽きて隠せなかったのは workspace の性質ではない —— scheduler の catch が取り分の停止にする
+      if (this.containers.observeAllotmentHit(String(sessionId), err)) throw err;
       stopped(quarantineWorkspace(this.options.db, place.name, err, this.options.clock.now()));
       return;
     }
@@ -1800,8 +1805,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       if (pluginDir) removeSessionDir(pluginDir);
     };
     try {
-      const injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "claude-code", agent.definition, () =>
-        (pluginDir ??= mkdtempSync(join(realpathSync(tmpdir()), `${taskTempPrefix("claude", task.id)}plugin-`))),
+      const injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "claude-code", agent.definition, () =>
+        (pluginDir ??= mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}plugin-`))),
       );
       if (injection.missing) {
         stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
@@ -1888,6 +1893,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             pluginDirOwner = "launch";
           } catch (err) {
             if (err instanceof RecordContainerError) return this.options.onRecordContainerFailed?.(task.id, sessionId, err);
+            this.containers.observeAllotmentHit(String(sessionId), err); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
             this.recordSpawnFailed(task, sessionId, agent, {
               error_code: (err as NodeJS.ErrnoException).code ?? null,
               message: err instanceof Error ? err.message : String(err),
@@ -1958,7 +1964,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     // ADR 0257 決定2: the session's task temp. Removed at settle, on a spawn
     // failure, and on any throw between here and the spawn; a failed removal only
     // logs, never stopping the rest of the cleanup (issue #705).
-    const taskTemp = realpathSync(mkdtempSync(join(tmpdir(), taskTempPrefix("claude", task.id))));
+    const taskTemp = realpathSync(mkdtempSync(join(this.containers.areaPath, taskTempPrefix(task.id))));
     // ADR 0354 決定1: the session's CLI state dir, created first thing inside the try below and from then on removed
     // with the task temp. A sibling of it, not inside it (the task temp is in the sandbox's allowWrite); the task's
     // prefix lets the startup recovery's task-temp sweep reach it too
@@ -1972,8 +1978,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     let child: ContainedProcess;
     let input = "";
     try {
-      // the parent is resolved first, so the one throwing call leaves nothing behind
-      const configDir = mkdtempSync(join(realpathSync(tmpdir()), `${taskTempPrefix("claude", task.id)}config-`));
+      const configDir = mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}config-`));
       sessionDirs.push(configDir);
       const prompt = taskPrompt(task);
       const disallowedTools = spawnDisallowedTools(task.type, enforcement.subagentDeny);

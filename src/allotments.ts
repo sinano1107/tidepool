@@ -2,6 +2,7 @@ import { readFileSync, statfsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ContainerUnit } from "./process-container.js";
 import { SLOT_COUNT } from "./slot.js";
+import type { AreaAmounts } from "./worker-area.js";
 
 /** kernel の値の読み先。既定は実カーネルの2つのパスで、テストは temp dir を渡す。 */
 export interface HostPaths {
@@ -26,7 +27,7 @@ export type Allotments = Record<"worker" | ContainerUnit, Amounts> & { board_cal
 const MIB = 1024 ** 2;
 
 // 値は実測から決めた(#4473)。人間の設定で緩む口は置かない(ADR 0477 決定5 / ADR 0013)。
-// 実測は tmpfs の分を含まない: #4477 が置き場を移すまで、task temp(tmpfs)に書いた量も容器のメモリに数えられる
+// 実測は tmpfs の分を含まない —— session の置き場は worker の区画に在り、tmpfs には書かない(#4477)
 const BOARD: Amounts = { memory: 1024 * MIB, pids: 256 };
 const BOARD_CALL: Amounts = { memory: 512 * MIB, pids: 64 };
 /** worker の取り分のうち Board call に回す割合。 */
@@ -60,16 +61,21 @@ export function currentIngestLimit(resource: Ingest, dir: string): number {
 
 const mib = (n: number, of: string) => `${Math.floor(n / MIB)} MiB of ${of}`;
 
+/** 1つの session の取り分のうち、容器で縛る量と、区画で縛る量(ADR 0477 決定3)。 */
+export type SessionAllotment = Amounts & AreaAmounts;
+
 /** 人間に見せる量の綴り。 */
 export const showAmount = {
   memory: (n: number) => mib(n, "memory"),
   pids: (n: number) => `${n} processes and threads`,
+  disk: (n: number) => mib(n, "disk space in the worker area"),
+  inodes: (n: number) => `${n} files and directories in the worker area`,
   transcript: (n: number) => mib(n, "transcript"),
   stderr: (n: number) => mib(n, "stderr output"),
   hook_ledger: (n: number) => mib(n, "hook ledger"),
   subagent_ledger: (n: number) => mib(n, "subagent ledger"),
   tip: (n: number) => mib(n, "work copied out of the task checkout"),
-} satisfies Record<keyof Amounts | Ingest, (n: number) => string>;
+} satisfies Record<keyof SessionAllotment | Ingest, (n: number) => string>;
 
 /** 取り分の規則(ADR 0477 決定2・5。slot の数で割るのは同 ADR の末尾の段落)。Board call が1つも入らないホストでは投げる ——
  *  弱い縛りへ落とさない(決定7)。Board call が入るホストでは worker session に渡る残りのほうが大きいので、残らないことは別に見ない。 */

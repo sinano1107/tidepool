@@ -132,19 +132,35 @@ export function openAllotmentStop(db: Db): ResourceStop | undefined {
   return { quarantine: "workerAllotment", value, reason: `a ${stop.unit === "board_call" ? "Board call" : "worker session"} reached its limit of ${allotmentOf(stop)}` };
 }
 
+/** 区画は全部の単位が分け合い、その大きさが取り分になる —— ext4 は広げると inode の数も増える。 */
+const ENLARGE_THE_AREA = 'make the worker area larger with the commands under "The worker area" in docs/mac-first-boot.md';
+/** ADR 0477 決定5 の Status 追記: Board call のメモリと process の数の取り分は実測(#4473)から決めたコードの定数なので、ホストを大きくしても広がらない。 */
+const UPDATE_TIDEPOOL =
+  "update tidepool to a version with a larger limit: the limit of one Board call is a constant in tidepool's code, so a larger host does not raise it";
+
 const RAISE_RECORD_LIMIT = "give the disk that holds the board's records more free space: enlarge it, or remove files the board does not need from it";
 
-/** 取り分を広げる手。`memory` と `pids` は `readHostSize` が小さいほうを取る値の一覧、ほかは `currentIngestLimit` が導く元の空き。 */
-const RAISE_THE_LIMIT: Record<AllotmentHit["resource"], string> = {
-  memory: "give this VM or host more memory, or raise the memory limit of the board's systemd unit or of a slice above it if that is the lower one",
-  pids:
-    "raise the lowest of the limits on this host's processes: kernel.pid_max, kernel.threads-max, the board user's \"Max processes\" limit, " +
-    "and the process limit (TasksMax) of the board's systemd unit and the slices above it",
+/** どの単位が当たっても同じ手で広がる量。取り込みの量は `currentIngestLimit` が導く元の空きで、Board call からは取り込まない。 */
+const RAISE_A_PLACE: Record<Exclude<AllotmentHit["resource"], "memory" | "pids">, string> = {
+  disk: ENLARGE_THE_AREA,
+  inodes: ENLARGE_THE_AREA,
   transcript: RAISE_RECORD_LIMIT,
   stderr: RAISE_RECORD_LIMIT,
   hook_ledger: RAISE_RECORD_LIMIT,
   subagent_ledger: RAISE_RECORD_LIMIT,
   tip: "give the board's temporary directory (tmpdir) more free space; where it is a tmpfs, give this VM or host more memory",
+};
+
+/** 単位と量ごとの、取り分を広げる手。worker session のメモリと process の数は `readHostSize` が小さいほうを取る値の一覧と同じ。 */
+const RAISE_THE_LIMIT: Record<AllotmentHit["unit"], Record<AllotmentHit["resource"], string>> = {
+  worker_session: {
+    ...RAISE_A_PLACE,
+    memory: "give this VM or host more memory, or raise the memory limit of the board's systemd unit or of a slice above it if that is the lower one",
+    pids:
+      "raise the lowest of the limits on this host's processes: kernel.pid_max, kernel.threads-max, the board user's \"Max processes\" limit, " +
+      "and the process limit (TasksMax) of the board's systemd unit and the slices above it",
+  },
+  board_call: { ...RAISE_A_PLACE, memory: UPDATE_TIDEPOOL, pids: UPDATE_TIDEPOOL },
 };
 
 /** 行の effort の Quarantine の値(ADR 0218 決定2): `provider/model/effort`。Provider と effort(閉じた5値、ADR 0216)は
@@ -331,18 +347,16 @@ export const QUARANTINES = [
     kind: "workerAllotment" satisfies HaltKind,
     scope: "board",
     prose: (value: string | null, reason: string): QuarantineProse => {
-      const stop = value === null ? undefined : parseAllotmentStopValue(value);
+      const stop = parseAllotmentStopValue(value!);
+      const raise = RAISE_THE_LIMIT[stop.unit][stop.resource];
       const intro = `${reason}. No task is picked up while this stands.\n\n`;
-      // ADR 0477 決定5 の Status 追記: Board call の取り分は実測(#4473)から決めたコードの定数なので、ホストを大きくしても広がらない
-      if (stop?.task_id === undefined) {
+      if (stop.task_id === undefined) {
         const title = "a Board call reached its limit — pickup is stopped";
         return {
           title,
           purpose:
             `${intro}The board cannot tell whether the limit is too small or the call ran away. "${RESUME_PICKUP}" starts pickup again without ` +
-            "checking the limit, and this stop opens again if a Board call reaches its limit again.\n\n" +
-            "If this keeps happening, update tidepool to a version with a larger limit: the limit of one Board call is a constant in " +
-            "tidepool's code, so a larger host does not raise it.",
+            `checking the limit, and this stop opens again if a Board call reaches its limit again.\n\nIf this keeps happening, ${raise}.`,
           completion_criteria: "a human resumes pickup",
           question: [{ title, options: [RESUME_PICKUP], recommendation: RESUME_PICKUP }],
         };
@@ -358,7 +372,7 @@ export const QUARANTINES = [
         purpose:
           `${intro}${carried.where} The board cannot tell whether the limit is too small or ` +
           "the session ran away. Answer one of two ways:\n\n" +
-          `1. "${LIMIT_RAISED}": first ${RAISE_THE_LIMIT[stop.resource]}. The board derives the limit again and refuses this answer unless it is now ` +
+          `1. "${LIMIT_RAISED}": first ${raise}. The board derives the limit again and refuses this answer unless it is now ` +
           "above the limit named here. Restarting the board or the VM for this is fine: this question stays open, and the limit is " +
           `derived after the restart. ${carried.raised}\n` +
           `2. "${DO_NOT_RUN_TASK}": pickup resumes without it, and a failure question on the task lets you retry or abandon it later.${carried.notRun}`,

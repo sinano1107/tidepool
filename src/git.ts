@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { currentIngestLimit, showAmount } from "./allotments.js";
 import type { InstructionTree, InstructionVersion, ReviewInstructionPlan } from "./instruction-files.js";
 import { removeTree } from "./remove-tree.js";
+import { type AreaAmounts, exhaustedIn } from "./worker-area.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
 /** The board's own git identity: the author on the tree rule's WIP commits
@@ -545,7 +546,10 @@ export class CheckoutUnreadableError extends Error {}
 export class CheckoutHostError extends Error {}
 
 /** ADR 0433 決定5: git の実行の出所が、disk が満ちて落ちた git を投げる host の失敗。文は git のもの —— 段は自分の文で包み直す。 */
-export class GitOutOfSpaceError extends CheckoutHostError {}
+export class GitOutOfSpaceError extends CheckoutHostError {
+  /** git が走った cwd と、そこでその時に尽きていた量 —— 作りかけを消した後では読めない。 */
+  ranOut?: { at: string; resource: keyof AreaAmounts };
+}
 
 /** ADR 0477 決定3: session の作業の写しが上限を超える —— 写す前に投げる。worker の repo の故障でも名前の場所の側でもないので、host の失敗の線に
  *  乗る。取り分の停止にするのは `bringTaskCheckout`(解放)と agent の verb の回収(`reclaimUnfixable`)。 */
@@ -624,8 +628,26 @@ export function outOfSpace(dir: string, cause: unknown): boolean {
   return saysOutOfSpace(cause) || noFreeSpace(dir);
 }
 
+/** 容量切れで落ちた `dir` の fs で尽きたもの。今の空きから言えなければ容量。 */
+function exhaustedAt(dir: string): keyof AreaAmounts {
+  try {
+    return exhaustedIn(statfsSync(dir)) ?? "disk";
+  } catch {
+    return "disk";
+  }
+}
+
+/** 失敗 `cause` か、それを包んだ元の失敗が `dir` の下の容量切れなら、尽きた量。 */
+export function ranOutOfSpaceUnder(dir: string, cause: unknown): keyof AreaAmounts | undefined {
+  for (let err = cause; err instanceof Error; err = err.cause) {
+    const fs = err as NodeJS.ErrnoException;
+    const ranOut = err instanceof GitOutOfSpaceError ? err.ranOut : fs.code === "ENOSPC" && fs.path ? { at: fs.path, resource: exhaustedAt(dir) } : undefined;
+    if (ranOut?.at.startsWith(`${dir}/`)) return ranOut.resource;
+  }
+}
+
 /** 失敗そのもの(fs の ENOSPC か git の stderr)が容量切れと言う。 */
-const saysOutOfSpace = (cause: unknown) =>
+export const saysOutOfSpace = (cause: unknown) =>
   (cause as NodeJS.ErrnoException | null)?.code === "ENOSPC" || String((cause as { stderr?: unknown } | null)?.stderr ?? "").includes("No space left on device");
 
 /** `dir` の fs に、盤面のユーザーが使える空きが無い —— 容量切れと言わない書き込みの失敗を読む。 */
@@ -1300,7 +1322,7 @@ function gitFailure(cwd: string, args: string[], err: Error & GitToolFields, net
   // 述語の「no」(exit 1)は答え —— 空き 0 を返す fs でも host の失敗にしない。空きを見るのは git が容量切れと言わない失敗だけ
   if (saysOutOfSpace(network ? { code, stderr: ownLines(stderr) } : err) || (status !== 1 && noFreeSpace(cwd))) {
     // `stderr` と `code` も持つ —— 写す段の `outOfSpace` が同じ欄で読む。staging と写す段はこの型を見て段の文で包み直す
-    return Object.assign(new GitOutOfSpaceError(`the host is out of space: ${message}`), { code, stderr });
+    return Object.assign(new GitOutOfSpaceError(`the host is out of space: ${message}`), { code, stderr, ranOut: { at: cwd, resource: exhaustedAt(cwd) } });
   }
   // ADR 0441 決定4: 網に出る git の一般の失敗の型は #3999 が決める —— git が投げたまま返す
   return network ? err : Object.assign(new GitToolError(message), { status, stderr, stdout, code, pid });
