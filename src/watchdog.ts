@@ -8,7 +8,7 @@ import { appendEvent, type EventOrigin, getEvent, type RowRefusal } from "./even
 import type { GitHubAuth } from "./github-auth.js";
 import { rereadsProtectedTip } from "./harness-containment.js";
 import type { ProcessContainers } from "./process-container.js";
-import { parseWorkspaceContainmentValue, quarantineStop, questionRefusedTarget, registerQuarantine } from "./quarantine.js";
+import { parseWorkspaceContainmentValue, quarantineStop, questionRefusedTarget, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import type { Slot } from "./slot.js";
 import { getTask, openedPlaceNames, type PickupStopped, type QueueReturnPayload, type ResourceStopDefaults, registerFailureQuestion, registerRepoDisagreementQuestion, registerTask, returnToQueue, type Task, type TaskType, taskIsStopped, unrowedTarget } from "./tasks.js";
 import {
@@ -668,6 +668,7 @@ export function startWatchdog(deps: {
     let stop = facts.stop;
     // ADR 0342 決定6: 決定しない exit(通常完了の後始末中・枠の主が替わった)も exit の記録は書く。
     // 分類を待つ手も束の手 —— reject は session の記録を閉じられないまま残す(ADR 0344 決定1 の Status 追記)
+    // 決着した後に表に出た取り分の当たりも停止を立てない —— 走らせ直す task が無く、成果はもう記録されている(ADR 0477 決定6)
     if (!unsettledSession(teardown, sessionId)) {
       void runTeardownSteps(teardown, taskId, ...sessionCloseSteps(workerSpawnedEventId, [() => classification, ...writes]));
       return;
@@ -697,16 +698,27 @@ export function startWatchdog(deps: {
     /** 決定の記録の tx。返り値は後始末へ入ったか。 */
     const recordDecision = (task: Task, cap: boolean): boolean => {
       const now = clock.now();
+      const hit = containers.allotmentHit(String(sessionId));
       // 登録・status の決着・後始末の印は1 transaction —— 間で落ちると後始末の印の無い todo が残る(issue #1935)
       return db.transaction(() => {
         // ADR 0338 決定3・4: 行の拒否はターンに関わらず盤面が登録する。資源の停止は adapter が登録済み
         const queueReturn = stop && ("refusal" in stop ? registerRowRefusal(db, task, stop.refusal, now) : stop.registered);
-        // ADR 0338 決定2: 人間の停止 > 停止(ターンが走っていない)> 上限到達 > 時間制限の停止の梯子 > 報告なき exit の failure question
-        if (queueReturn && !turnRan) {
-          returnToQueue(db, task, queueReturn, now);
+        // ADR 0338 決定2 / ADR 0477 決定6: 人間の停止 > 取り分の当たり(ターンに関わらず)> 停止(ターンが走っていない)> 上限到達 >
+        // 時間制限の停止の梯子 > 報告なき exit の failure question
+        const returned: QueueReturnPayload | undefined = hit
+          ? {
+              kind: "session_stopped_by_resource",
+              ...registerAllotmentStop(db, { ...hit, task_id: taskId }, `The worker session for task "${task.title}" (${taskId}, spawn event ${workerSpawnedEventId})`, now),
+              worker_spawned_event_id: workerSpawnedEventId,
+            }
+          : turnRan
+            ? undefined
+            : queueReturn;
+        // その拒否で戻らない session でも、対象の拒否は証拠に残す —— 子の拒否の種類はこの event から引かれる(ADR 0199 決定4)
+        if (queueReturn?.kind === "target_refused" && returned !== queueReturn) appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: queueReturn, at: now });
+        if (returned) {
+          returnToQueue(db, task, returned, now);
         } else {
-          // 戻らない session でも対象の拒否は証拠に残す —— 子の拒否の種類はこの event から引かれる(ADR 0199 決定4)
-          if (queueReturn?.kind === "target_refused") appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: queueReturn, at: now });
           // 畳み込み停止の結果は梯子が受ける
           if (!cap && rec.stopSentAt !== undefined) return false;
           if (!cap) {

@@ -2077,12 +2077,12 @@ export type QueueReturnPayload = Extract<EventPayload, { kind: "cap_interrupted"
 /** 資源の Quarantine が worker の起動前に pickup を止めた todo への復帰(ADR 0274)。 */
 export type PickupStopped = Extract<QueueReturnPayload, { kind: "pickup_stopped" }>;
 
-/** 0ターンで終わった session の、資源の署名による todo への復帰(ADR 0331 決定2・9)。 */
+/** 0ターンで終わった session の、資源の署名による todo への復帰(ADR 0331 決定2・9)と、取り分に当たった session の復帰(ADR 0477 決定6)。 */
 export type SessionStoppedByResource = Extract<QueueReturnPayload, { kind: "session_stopped_by_resource" }>;
 
 /** 走っていたタスクを失敗にせず `todo` へ戻し、理由を盤面名義で1件刻む。位置は変えない —— キュー順を動かすのは登録と人間の行為だけで、
  *  盤面は判断していないものを「次に走れ」と言わない(ADR 0333 決定1・2)。上限到達による中断(ADR 0104 決定1・決定4)・行の拒否
- *  (ADR 0184 決定4)・盤面の記録の器が書けない pickup(ADR 0266 決定3)・資源の停止(ADR 0274 / ADR 0331 決定2)は刻む event だけが
+ *  (ADR 0184 決定4)・盤面の記録の器が書けない pickup(ADR 0266 決定3)・資源の停止(ADR 0274 / ADR 0331 決定2 / ADR 0477 決定6)は刻む event だけが
  *  違う。失敗ではないので failure question(`registerFailureQuestion`)は立たず失敗統計も生まれない —— 中断の再開の門は次の pickup の
  *  Throttle である。行でない Interview の対象の拒否(ADR 0199 決定4)は、対象の question が開いているあいだ pickup されない。 */
 export function returnToQueue(db: Db, task: Task, payload: QueueReturnPayload, now: Date): void {
@@ -2388,6 +2388,8 @@ export interface ResourceStops {
   /** 開いた組の封じ込めの workspace(ADR 0373 決定13 追記: 最初の撮りを待つ task だけを止める)。組が無ければ省く。 */
   containmentWorkspaces?: string[];
   skillInjectionPairs?: string[];
+  /** 取り分の停止が握る task(ADR 0477 決定6)。 */
+  tasks?: string[];
 }
 
 export interface ResourceStopDefaults {
@@ -5537,7 +5539,8 @@ function stoppedSql(taskRef: string): string {
                AND json_extract(pair.value, '$[1]') = COALESCE(${derivedWorkspaceSql(taskRef)}, @defaultWorkspaceName)
                AND ${taskRef}.type <> 'interview' AND ${taskRef}.interview_target_id IS NULL AND NOT ${isAuditSql(`${taskRef}.id`)})
            OR EXISTS (SELECT 1 FROM json_each(@stoppedAssignees)
-             WHERE value = COALESCE(${taskRef}.assignee, ${typeAwareDefaultAgentSql(taskRef)})))`;
+             WHERE value = COALESCE(${taskRef}.assignee, ${typeAwareDefaultAgentSql(taskRef)}))
+           OR ${taskRef}.id IN (SELECT value FROM json_each(@stoppedTasks)))`;
 }
 
 /** ADR 0373 決定13 追記: 名前 `name` の停止が最初の撮りを待たせるか —— 基準の行を持つ面接室でない名前。 */
@@ -5572,6 +5575,7 @@ function stoppedSqlBindings(defaults: ResourceStopDefaults, stopped?: ResourceSt
     stoppedContainmentWorkspaces: JSON.stringify(stopped?.containmentWorkspaces ?? []),
     stoppedSkillInjectionPairs: JSON.stringify(stopped?.skillInjectionPairs ?? []),
     stoppedAssignees: JSON.stringify(stopped?.assignees ?? []),
+    stoppedTasks: JSON.stringify(stopped?.tasks ?? []),
   };
 }
 
@@ -6027,8 +6031,8 @@ export function listBoard(
 /** The queue view (issue #10): the board plus `skipped`, a todo-pickable task
  *  frozen by **a reason of its own** — its execution workspace or agent under
  *  quarantine (issue #26 / ADR 0012), its agent's provider under authentication
- *  quarantine (ADR 0097 決定2), or every one of its entries excluded (ADR 0110
- *  決定3). Board-wide halts are not row properties and never reach here: the queue read's
+ *  quarantine (ADR 0097 決定2), every one of its entries excluded (ADR 0110
+ *  決定3), or the allotment stop its own session raised (ADR 0477 決定6). Board-wide halts are not row properties and never reach here: the queue read's
  *  envelope answers them once with `boardHalts` (ADR 0068 決定4). `skipped` is
  *  display-only and queue-view-only (GLOSSARY.md's Quarantine) — it never
  *  reaches `listBoard`/`presentTask`, so the board keeps showing plain `todo`

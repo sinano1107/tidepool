@@ -11,6 +11,7 @@ import type {
   AllocationJudgment,
   AllocationReviewInput,
 } from "../src/allocation-review.js";
+import type { Amounts } from "../src/allotments.js";
 import { type BoardCall, type BoardCallSpec, createBoardCalls } from "../src/board-call.js";
 import type { BoardCallAnswer, BoardCallSetting, BoardCallUsage } from "../src/board-call-usage.js";
 import type { PromptPart } from "../src/board-prose.js";
@@ -66,11 +67,13 @@ import type { Landing } from "../src/landing.js";
 import type { InjectionQuery } from "../src/memory.js";
 import { projectionPending } from "../src/precedent.js";
 import {
+  type AllotmentHit,
   type ContainedProcess,
   type ContainerProcess,
   type ContainerRuntime,
   type ContainerRuntimeCapability,
   type ContainerSpawn,
+  type ContainerUnit,
   defaultSpawn,
   isSpawnFailure,
   type ProcessContainer,
@@ -423,6 +426,12 @@ export class FakeContainerRuntime implements ContainerRuntime {
   private readonly markEmpty = new Map<string, () => void>();
   private capability: ContainerRuntimeCapability = { available: true };
   private listing: () => ContainerProcess[] = () => [];
+  /** session の取り分。ホストの大きさを変えるテストが書き換える(ADR 0477 決定5)。 */
+  readonly allotments: Record<ContainerUnit, Amounts> = {
+    worker_session: { memory: 4096 * 1024 ** 2, pids: 2048 },
+    board_call: { memory: 512 * 1024 ** 2, pids: 64 },
+  };
+  private readonly reportHit = new Map<string, (resource: AllotmentHit["resource"]) => void>();
   /** 容器の中の process の一覧が読まれた回数(ADR 0452 決定2)。待ちの窓を本物の読みの後ろに置くテストが読む。 */
   processReads = 0;
 
@@ -452,12 +461,21 @@ export class FakeContainerRuntime implements ContainerRuntime {
     this.markEmpty.get(id)?.();
   }
 
+  /** この id の容器が取り分に当たった、の観測。`hold` と同じく task id でも名指せる。 */
+  hitAllotment(id: string, resource: AllotmentHit["resource"]): void {
+    this.reportHit.get(this.sessionsByTask.get(id) ?? id)!(resource);
+  }
+
+  allotment(unit: ContainerUnit): Amounts {
+    return this.allotments[unit];
+  }
+
   preflight(live: ReadonlySet<string> = new Set()): ContainerRuntimeCapability {
     this.preflightLive.push(live);
     return this.capability;
   }
 
-  create(id: string): ProcessContainer {
+  create(id: string, unit: ContainerUnit = "worker_session"): ProcessContainer {
     this.created.push(id);
     const taskId = this.taskIdForSession?.(id);
     if (taskId) {
@@ -487,6 +505,8 @@ export class FakeContainerRuntime implements ContainerRuntime {
         if (!this.held.has(id)) markEmpty();
       },
       reclaimed,
+      onAllotmentHit: (listener) => void this.reportHit.set(id, (resource) => listener({ unit, resource, amount: this.allotments[unit][resource] })),
+      checkAllotment: () => {},
     };
   }
 }
@@ -1407,6 +1427,7 @@ export function fakeContainers(runtime: FakeContainerRuntime = new FakeContainer
 function passthroughContainerRuntime(spawn: ContainerSpawn): ContainerRuntime {
   return {
     preflight: () => ({ available: true }),
+    allotment: () => ({ memory: Number.POSITIVE_INFINITY, pids: Number.POSITIVE_INFINITY }),
     create: () => {
       let kill: (() => void) | null = null;
       let markEmpty!: () => void;
@@ -1438,6 +1459,8 @@ function passthroughContainerRuntime(spawn: ContainerSpawn): ContainerRuntime {
           else kill();
         },
         reclaimed,
+        onAllotmentHit: () => {},
+        checkAllotment: () => {},
       };
     },
   };
@@ -1466,6 +1489,7 @@ export function containerHarness(
       onReclaimTimeout: () => {},
       checkCliVersion: pinnedCliVersions,
       onCliVersionMismatch: () => {},
+      onAllotmentHit: () => {},
     }).call,
   };
 }

@@ -12,7 +12,7 @@ export interface HostPaths {
 }
 
 /** 床が容器で縛る量(ADR 0477 決定3)。`memory` は byte、`pids` は `pids.max` の数え方(スレッドを数える)。 */
-interface Amounts {
+export interface Amounts {
   memory: number;
   pids: number;
 }
@@ -32,7 +32,8 @@ const BOARD_CALL: Amounts = { memory: 512 * MIB, pids: 64 };
 /** worker の取り分のうち Board call に回す割合。 */
 const BOARD_CALLS_PERCENT = 20;
 
-const show = { memory: (n: number) => `${Math.floor(n / MIB)} MiB of memory`, pids: (n: number) => `${n} processes` };
+/** 人間に見せる量の綴り。 */
+export const showAmount = { memory: (n: number) => `${Math.floor(n / MIB)} MiB of memory`, pids: (n: number) => `${n} processes` };
 
 /** 取り分の規則(ADR 0477 決定2・5。slot の数で割るのは同 ADR の末尾の段落)。worker session に渡る量が残らないホストでは投げる —— 弱い縛りへ落とさない(決定7)。 */
 export function allotmentsFrom(host: HostSize): Allotments {
@@ -43,7 +44,7 @@ export function allotmentsFrom(host: HostSize): Allotments {
     .filter((resource) => worker_session[resource] < 1)
     .map(
       (resource) =>
-        `${host[resource].source} allows ${show[resource](host[resource].amount)}, and the board keeps ${show[resource](BOARD[resource])} for itself`,
+        `${host[resource].source} allows ${showAmount[resource](host[resource].amount)}, and the board keeps ${showAmount[resource](BOARD[resource])} for itself`,
     );
   if (short.length > 0) {
     throw new Error(

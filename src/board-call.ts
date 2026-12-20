@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { sendInput } from "./child-stream.js";
 import type { Clock } from "./clock.js";
 import type { ContainmentCapability } from "./containment.js";
-import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
+import type { AllotmentHit, ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
 import type { Harness } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
 
@@ -173,6 +173,8 @@ export function createBoardCalls(deps: {
   checkCliVersion: (harness: Harness) => Promise<ContainmentCapability>;
   /** 版の不一致で断ったことを盤面へ返す口。配線先はその Harness の封じ込めの隔離である。 */
   onCliVersionMismatch: (harness: Harness, reason: string) => void;
+  /** 取り分に当たった呼び出しを盤面へ返す口(ADR 0477 決定6)。`who` は呼び出しを名乗る句。 */
+  onAllotmentHit: (hit: AllotmentHit, who: string) => void;
 }): BoardCalls {
   let counter = 0;
   /** 回収 timeout まで空を観測できなかった容器 id → 呼び出しの種類。 */
@@ -304,6 +306,11 @@ export function createBoardCalls(deps: {
     const empty = awaitEmpty(id);
     void empty.then((observed) => {
       if (!observed) report(id, spec.kind);
+    });
+    // 当たりは容器が消える直前まで読めるので、空の観測の後に1度だけ見る。報告が投げたときの上がり方は `report` と同じ
+    void empty.then(() => {
+      const hit = deps.containers.allotmentHit(id);
+      if (hit) deps.onAllotmentHit(hit, `The ${spec.kind} Board call`);
     });
     if (!spec.awaitReclaimed) return finish();
     return (await empty) ? finish() : null;

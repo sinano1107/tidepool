@@ -42,7 +42,7 @@ const readAll = (proc: ContainedProcess) => {
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(onReclaimTimeout?: (reason: string, clock: FakeClock) => void) {
+function setup(onReclaimTimeout?: (reason: string, clock: FakeClock) => void, onAllotmentHit: () => void = () => {}) {
   const { calls: spawns, ...recorder } = recordingSpawn();
   const clock = new FakeClock();
   const runtime = new FakeContainerRuntime(recorder.spawn);
@@ -63,6 +63,7 @@ function setup(onReclaimTimeout?: (reason: string, clock: FakeClock) => void) {
     onReclaimTimeout: (reason) => (onReclaimTimeout ? onReclaimTimeout(reason, clock) : quarantined.push(reason)),
     checkCliVersion: async (harness) => versions[harness],
     onCliVersionMismatch: (harness, reason) => mismatches.push([harness, reason]),
+    onAllotmentHit,
   });
   const spawned = (n: number) => vi.waitFor(() => expect(spawns.length).toBe(n));
   /** stdout に1行流して、reader がそれを受け取るまで待つ(PassThrough の data は
@@ -110,6 +111,7 @@ it("版の検査が投げたら、不一致として断る", async () => {
       throw new Error("spawn claude ENOENT");
     },
     onCliVersionMismatch: (harness, reason) => t.mismatches.push([harness, reason]),
+    onAllotmentHit: () => {},
   });
 
   expect(await calls.call(spec, readAll)).toBeNull();
@@ -450,9 +452,26 @@ it("断ったことの報告が投げても、口は null を返す —— 失�
     onCliVersionMismatch: () => {
       throw failure;
     },
+    onAllotmentHit: () => {},
   });
 
   expect(await calls.call(spec, readAll)).toBeNull();
+  expect(await raised).toBe(failure);
+});
+
+it("取り分に当たったことの報告が投げても、口の結果は変わらない —— 失敗は結果とは別に上がる(ADR 0477 決定6)", async () => {
+  const failure = new Error("registerQuarantine failed");
+  const raised = new Promise((resolve) => process.once("unhandledRejection", resolve));
+  const t = setup(undefined, () => {
+    throw failure;
+  });
+  const call = t.calls.call(spec, () => () => null);
+  await t.spawned(1);
+
+  t.runtime.hitAllotment(t.runtime.created[0]!, "memory");
+  t.emitExit(null, "SIGKILL");
+
+  expect(await call).toBeNull();
   expect(await raised).toBe(failure);
 });
 

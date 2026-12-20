@@ -50,7 +50,7 @@ import { type ContainerRuntime, ProcessContainers } from "./process-container.js
 import type { ProfileAdmin } from "./profile-create.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { createNotificationTick, type PushClient } from "./push.js";
-import { type QuarantineResolvers, registerQuarantine } from "./quarantine.js";
+import { type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import { 
   type AuthorityProfile,canonicalHarness, type Harness, 
   type RegistryAvailabilityCheck,
@@ -399,6 +399,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       if (harnessUnused(harness)) return;
       registerQuarantine(db, "harnessContainment", harness, reason, given.clock.now());
     },
+    onAllotmentHit: (hit, who) => void registerAllotmentStop(db, hit, who, given.clock.now()),
   });
   // ADR 0402 決定3: 盤面が撃つ gh の版の門の拒否と通過を、「gh の版」の question の信号にする
   const options: ServerOptions = { ...given, ...given.boardCallers?.(boardCalls.call), github: given.github && withGhVersionQuarantine(given.github, db, given.clock) };
@@ -756,6 +757,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     workerMcpReachability,
     codexWorkspaceContainment: options.codexWorkspaceContainment,
     recordDir: options.transcripts.dir,
+    containers,
     workspacesDir: options.workspacesDir,
     // ADR 0040: quarantine 解除の検証が撃ち直す先。boot の一斉検査と pickup の
     // 述語と同じ1つの配列(3箇所で別々に組み立てない)

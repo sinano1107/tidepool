@@ -1,6 +1,7 @@
 import {
   appendFileSync,
   existsSync,
+  type FSWatcher,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -9,11 +10,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { type Allotments, allotmentsFrom, type HostPaths, readHostSize } from "./allotments.js";
+import { type Allotments, type Amounts, allotmentsFrom, type HostPaths, readHostSize } from "./allotments.js";
 import {
+  type AllotmentHit,
   type ContainerProcess,
   type ContainerRuntime,
   type ContainerRuntimeCapability,
+  type ContainerUnit,
   defaultSpawn,
   isSpawnFailure,
   type ProcessContainer,
@@ -84,6 +87,9 @@ function unmeasuredContainerRuntime(platform: NodeJS.Platform): ContainerRuntime
   return {
     preflight: () => capability,
     create: () => {
+      throw new Error(`no container mechanism on platform "${platform}"`);
+    },
+    allotment: () => {
       throw new Error(`no container mechanism on platform "${platform}"`);
     },
   };
@@ -170,6 +176,11 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
   const boardCgroup = (): string | undefined => (own ??= readBoardCgroup(paths));
   /** 最後に書けた取り分。前提検査が一度も通っていない間は無く、容器も作れない。 */
   let allotments: Allotments | undefined;
+  const derived = (): Allotments => {
+    // preflight が成立していれば起こらない(不成立なら pickup が止まっている)
+    if (allotments === undefined) throw new Error("the container preflight has not passed in this process, so no container can be limited");
+    return allotments;
+  };
   return {
     preflight(live = new Set<string>()): ContainerRuntimeCapability {
       if (!existsSync(join(paths.mount, "cgroup.controllers"))) {
@@ -216,7 +227,7 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
             "Delegate=yes so that the cgroup subtree belongs to it",
         );
       }
-      let derived: Allotments;
+      let next: Allotments;
       try {
         const delegated = readFileSync(join(own, "cgroup.controllers"), "utf8").trim().split(/\s+/);
         const missing = ["memory", "pids"].filter((controller) => !delegated.includes(controller));
@@ -229,14 +240,14 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
                 : ""),
           );
         }
-        derived = allotmentsFrom(readHostSize(paths, own));
+        next = allotmentsFrom(readHostSize(paths, own));
       } catch (err) {
         return unavailable(`the board cannot derive its workers' share of this host: ${(err as Error).message}`);
       }
       // 読み直しのたびに通る。同じ値の書き直しは稼働中の容器に何も起こさない
       try {
         moveBoardToLeaf(own);
-        writeLimits(parent, derived.worker);
+        writeLimits(parent, next.worker);
         // memory.max は swap を縛らないので、swap のあるホストでは取り分の外へあふれる。親の 0 は全容器に効く。
         // swap の会計が無い kernel にはこのファイルも無い
         const swap = join(parent, "memory.swap.max");
@@ -249,21 +260,18 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
             "so that it may move its own processes and write memory.max and pids.max there",
         );
       }
-      allotments = derived;
+      allotments = next;
       return { available: true };
     },
     create: (id, unit) => {
-      const own = boardCgroup();
-      // preflight が成立していれば起こらない(不成立なら pickup が止まっている)
-      if (own === undefined || allotments === undefined) {
-        throw new Error("the container preflight has not passed in this process, so no container can be limited");
-      }
-      const dir = join(own, CONTAINERS, CONTAINER_PREFIX + id);
+      const limits = derived()[unit];
+      const dir = join(boardCgroup()!, CONTAINERS, CONTAINER_PREFIX + id);
       mkdirSync(dir, { recursive: true });
       // 中へ spawn する口を渡す前に書く。書けずに投げた後の空の容器は、次の前提検査が残骸として掃く
-      writeLimits(dir, allotments[unit]);
-      return containerAt(dir);
+      writeLimits(dir, limits);
+      return containerAt(dir, unit, limits);
     },
+    allotment: (unit) => derived()[unit],
   };
 }
 
@@ -276,10 +284,15 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
  *  文字列結合は無く、command も引数も引用の必要が無い。 */
 const ENTER_AND_EXEC = 'echo $$ > "$0" && exec "$@"';
 
-function containerAt(dir: string): ProcessContainer {
+function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): ProcessContainer {
+  let onHit: (hit: AllotmentHit) => void = () => {};
+  const allotment = watchAllotment(dir, limits, (resource) => onHit({ unit, resource, amount: limits[resource] }));
   let markEmpty!: () => void;
   const reclaimed = new Promise<void>((resolve) => {
     markEmpty = () => {
+      // 数は cgroup と一緒に消えるので、消す前に読む —— root ごと OOM で殺された session の当たりはここでしか見えない
+      allotment.check();
+      allotment.close();
       resolve();
       try {
         rmdirSync(dir); // 空の容器は残さない(populated 0 なら rmdir できる)
@@ -338,6 +351,7 @@ function containerAt(dir: string): ProcessContainer {
 
   return {
     spawn: (command, args, opts) => {
+      allotment.arm();
       const child = defaultSpawn(...entering(command, args), opts);
       const finish = track();
       child.on("exit", finish);
@@ -348,6 +362,7 @@ function containerAt(dir: string): ProcessContainer {
       return child;
     },
     spawnPty: (launch, command, args, opts) => {
+      allotment.arm();
       // launch が投げたら(node-pty の spawn-helper に実行ビットが無い等)数えない —— 何も生まれていない
       const proc = launch(...entering(command, args), opts);
       proc.onExit(track());
@@ -371,7 +386,61 @@ function containerAt(dir: string): ProcessContainer {
     },
     processes: () => listProcesses(join(dir, "cgroup.procs")),
     reclaimed,
+    onAllotmentHit: (listener) => {
+      onHit = listener;
+    },
+    checkAllotment: allotment.check,
   };
+}
+
+/** 回収できないメモリ(anon + shmem)がこの割合に届いた容器で上限に届けば、取り分に当たったと読む。 */
+const UNRECLAIMABLE_PERCENT = 90;
+
+/** 容器が取り分に当たったことの観測(ADR 0477 決定6)。`memory.events` の `max` は page cache が回収されるだけでも
+ *  増え、`oom_kill` は殺されずに止まりかけたまま続く session では増えない(実測は同 ADR の Status 追記)ので、`max` は
+ *  増えた時点の回収できないメモリと合わせて読む。当たりは1度だけ知らせる。 */
+function watchAllotment(dir: string, limits: Amounts, onHit: (resource: AllotmentHit["resource"]) => void) {
+  const watchers: FSWatcher[] = [];
+  let hit = false;
+  let maxSeen = 0;
+  const counts = (file: string) => {
+    const text = readFileSync(join(dir, file), "utf8");
+    return (key: string) => Number(new RegExp(`^${key} (\\d+)$`, "m").exec(text)?.[1] ?? 0);
+  };
+  const read = (): AllotmentHit["resource"] | undefined => {
+    const memory = counts("memory.events");
+    if (memory("oom_kill") > 0) return "memory";
+    if (memory("max") > maxSeen) {
+      maxSeen = memory("max");
+      const stat = counts("memory.stat");
+      if ((stat("anon") + stat("shmem")) * 100 >= limits.memory * UNRECLAIMABLE_PERCENT) return "memory";
+    }
+    return counts("pids.events")("max") > 0 ? "pids" : undefined;
+  };
+  const close = (): void => {
+    for (const watcher of watchers.splice(0)) watcher.close();
+  };
+  const check = (): void => {
+    if (hit) return;
+    let resource: AllotmentHit["resource"] | undefined;
+    try {
+      resource = read();
+    } catch {
+      return; // もう消えた cgroup。読めないことを当たったとは言わない —— その session の exit は failure question で人間に届く
+    }
+    if (resource === undefined) return;
+    hit = true;
+    close();
+    onHit(resource);
+  };
+  /** 最初の spawn の前に張る。張れなければ signal は届かず、exit の決定と容器を消す直前の読みだけが当たりを拾う。 */
+  const arm = (): void => {
+    if (hit || watchers.length > 0) return;
+    try {
+      for (const file of ["memory.events", "pids.events"]) watchers.push(watch(join(dir, file), check));
+    } catch {}
+  };
+  return { arm, check, close };
 }
 
 /** 容器の中の process の一覧(ADR 0452 決定2)。`cgroup.procs` と `/proc/<pid>` から読む一回限りの scan。読む間に消えた

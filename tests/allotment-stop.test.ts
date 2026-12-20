@@ -1,0 +1,224 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { enumerateHostSkills } from "../src/claude-worker.js";
+import { FakeContainerRuntime, recordingSpawn } from "./fakes.js";
+import { api, type BootOptions, bootTidepool, checkoutOf, failQuarantineQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, type Tidepool } from "./harness.js";
+
+/** 取り分の停止(GLOSSARY.md / ADR 0477 決定6): session が取り分に当たると回収し、worker の取り分という資源の
+ *  Quarantine を1つ立てて pickup を止める。 */
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+let t: Tidepool;
+afterEach(async () => {
+  await t?.stop();
+});
+
+const KILLED = { ...QUIET_EXIT, exit_code: null, signal: "SIGKILL" } as const;
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const stops = async () => (await questions(t)).filter((q) => q.question_quarantine_kind === "workerAllotment");
+const answer = (question: { id: string }, text: string) => api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: [text] });
+const queueOrder = async () => (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.map((x: any) => x.id);
+const released = () => vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+/** 走っている session がメモリの取り分に当たり、後ろに1つ task が待つ盤面。 */
+async function hitByWorker(options: BootOptions = {}) {
+  const workspace = await makeWorkspace("sandbox");
+  t = await bootTidepool({ workspace, ...options });
+  const task = queueWork(t, "eats memory");
+  await t.clock.advance(HOUR);
+  expect(t.worker.started.map((x) => x.id)).toEqual([task.id]);
+  const next = queueWork(t, "waits behind it");
+  writeFileSync(join(checkoutOf(t.db, task.id), "draft.txt"), "unfinished\n");
+  t.containers.hitAllotment(task.id, "memory");
+  t.worker.exitWith(task.id, KILLED);
+  await settle();
+  return { task, next, workspace };
+}
+
+it("session が取り分に当たると回収され、task は位置を変えずに todo へ戻り、停止の question が1つだけ出て次の task は走らない", async () => {
+  const { task, next, workspace } = await hitByWorker();
+
+  expect(t.containers.forceReclaims).toContain(String(sessionId(t.db, task.id)));
+  const open = (await questions(t)).filter((q) => q.status === "todo");
+  expect(open.map((q) => q.question_quarantine_kind)).toEqual(["workerAllotment"]);
+  // どの session のどの資源か(spec #4472 の user story 12)
+  expect(open[0].purpose).toContain(task.id);
+  expect(open[0].purpose).toContain("4096 MiB of memory");
+  // 回収された session も slot-release tree rule と後始末を経る: 途中の成果はタスクブランチに残り、枠は空いている
+  await released();
+  expect(git(workspace.path, "show", `task/${task.id}:draft.txt`)).toBe("unfinished");
+
+  await t.clock.advance(HOUR);
+
+  expect(t.worker.started.map((x) => x.id)).toEqual([task.id]);
+  const queue = (await api(t.baseUrl, "GET", "/api/queue")).json;
+  expect(queue.halts).toEqual([{ kind: "workerAllotment" }]);
+  expect(queue.tasks.filter((x: any) => [task.id, next.id].includes(x.id)).map((x: any) => [x.id, x.status])).toEqual([
+    [task.id, "skipped"],
+    [next.id, "todo"], // 盤面全体の停止は行の性質ではない(ADR 0068 決定4)
+  ]);
+});
+
+it("「取り分を広げた」は、導き直した取り分が広がっていなければ両方の値を名指して拒み、広がっていれば受理して task が元の位置から走る", async () => {
+  const { task, next } = await hitByWorker();
+  await released();
+  const [stop] = await stops();
+
+  const refused = await answer(stop, "the limit was raised");
+  expect(refused.status).toBe(409);
+  expect((await stops())[0].status).toBe("todo");
+
+  t.containers.allotments.worker_session = { memory: 3072 * 1024 ** 2, pids: 4096 }; // 別の資源だけ広げても解けない
+  const lower = await answer(stop, "the limit was raised");
+  expect(lower.status).toBe(409);
+  expect(lower.json.error).toContain("3072 MiB of memory");
+  expect(lower.json.error).toContain("4096 MiB of memory");
+
+  t.containers.allotments.worker_session = { memory: 4097 * 1024 ** 2, pids: 2048 };
+  expect((await answer(stop, "the limit was raised")).status).toBe(200);
+
+  await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([task.id, task.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  expect((await queueOrder()).indexOf(task.id)).toBeLessThan((await queueOrder()).indexOf(next.id));
+});
+
+it("どちらの選択肢でもない回答は「取り分を広げた」と同じ検査に掛かる", async () => {
+  await hitByWorker();
+  await released();
+  const [stop] = await stops();
+
+  expect((await answer(stop, "do not run this task, please")).status).toBe(409);
+  expect((await questions(t)).filter((q) => q.status === "todo").map((q) => q.id)).toEqual([stop.id]);
+});
+
+it("取り分を導けないホストでは「取り分を広げた」を拒み、前提検査の理由を言う", async () => {
+  await hitByWorker();
+  await released();
+  t.containers.allotments.worker_session = { memory: 8192 * 1024 ** 2, pids: 2048 };
+  t.containers.scriptPreflight("the memory controller is not delegated");
+
+  const refused = await answer((await stops())[0], "the limit was raised");
+
+  expect(refused.status).toBe(409);
+  expect(refused.json.error).toContain("the memory controller is not delegated");
+});
+
+it("「この task を走らせない」は停止を解き、当たった資源を名指す failure question を立てて、次の task が走る", async () => {
+  const { task, next } = await hitByWorker();
+  await released();
+  const [stop] = await stops();
+  expect(stop.question_items[0].options).toEqual(["the limit was raised", "do not run this task"]);
+
+  expect((await answer(stop, "do not run this task")).status).toBe(200);
+
+  await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([task.id, next.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.halts).toEqual([]);
+  const [failure, ...more] = (await questions(t)).filter((q) => q.status === "todo");
+  expect(more).toEqual([]);
+  expect(failure.parent_id).toBe(task.id);
+  expect(failure.question_items[0].options).toEqual(["retry", "abandon"]);
+  expect(failure.purpose).toContain("4096 MiB of memory");
+});
+
+it("「この task を走らせない」の failure question が書けなければ、停止の回答も残らない(ADR 0405)", async () => {
+  await hitByWorker();
+  await released();
+  const [stop] = await stops();
+  const repair = failQuarantineQuestion(t.db);
+
+  await answer(stop, "do not run this task").catch(() => {}); // 500 の本文は JSON でない
+  expect((await stops()).map((q) => q.status)).toEqual(["todo"]);
+
+  repair();
+  expect((await answer(stop, "do not run this task")).status).toBe(200);
+});
+
+it("「この task を走らせない」は、その session の後始末が終わるまで拒む", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("sandbox") });
+  const task = queueWork(t, "eats memory");
+  await t.clock.advance(HOUR);
+  const session = String(sessionId(t.db, task.id));
+  t.containers.hold(session);
+  t.containers.hitAllotment(task.id, "pids");
+  t.worker.exitWith(task.id, KILLED);
+  await settle();
+  const [stop] = await stops();
+
+  expect((await answer(stop, "do not run this task")).status).toBe(409);
+  expect((await questions(t)).filter((q) => q.status === "todo").map((q) => q.id)).toEqual([stop.id]);
+
+  t.containers.fireEmpty(session);
+  await released();
+  expect((await answer(stop, "do not run this task")).status).toBe(200);
+});
+
+it("停止の間に cancel された task には、「この task を走らせない」は停止を解くだけで failure question を立てない", async () => {
+  const { task } = await hitByWorker();
+  await released();
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/cancel`, { reason: "not needed" })).status).toBe(200);
+
+  expect((await answer((await stops())[0], "do not run this task")).status).toBe(200);
+
+  expect((await questions(t)).filter((q) => q.status === "todo")).toEqual([]);
+});
+
+it("停止は再起動をまたいで残り、「取り分を広げた」は再起動の後に導き直した取り分と比べられる", async () => {
+  const { task, workspace } = await hitByWorker();
+  await released();
+  await t.stopServer();
+
+  t = await bootTidepool({ dir: t.dir, workspace });
+  const [stop] = await stops();
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.halts).toEqual([{ kind: "workerAllotment" }]);
+  expect((await answer(stop, "the limit was raised")).status).toBe(409); // VM を大きくせずに立て直しただけ
+  await t.stopServer();
+
+  const larger = new FakeContainerRuntime();
+  larger.allotments.worker_session = { memory: 8192 * 1024 ** 2, pids: 2048 };
+  t = await bootTidepool({ dir: t.dir, workspace, containerRuntime: larger });
+  await t.clock.advance(HOUR);
+  expect(t.worker.started).toEqual([]);
+
+  expect((await answer((await stops())[0], "the limit was raised")).status).toBe(200);
+  await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([task.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+});
+
+/** skill の列挙(Board call)が取り分に当たる。 */
+async function hitByBoardCall() {
+  const recorder = recordingSpawn();
+  const runtime = new FakeContainerRuntime(recorder.spawn);
+  t = await bootTidepool({ containerRuntime: runtime, hostSkills: enumerateHostSkills });
+  const enumerate = async () => {
+    const before = runtime.created.length;
+    const pending = api(t.baseUrl, "GET", "/api/skills");
+    await vi.waitFor(() => expect(recorder.calls).toHaveLength(before + 1));
+    runtime.hitAllotment(runtime.created[before]!, "memory");
+    recorder.emitExit(null, "SIGKILL");
+    await pending;
+    await settle();
+  };
+  await enumerate();
+  return { runtime, enumerate };
+}
+
+it("Board call が取り分に当たると同じ停止が1つ立ち、出口は「取り分を広げた」だけで、ホストを大きくしても解けないと言う", async () => {
+  const { runtime, enumerate } = await hitByBoardCall();
+
+  await enumerate(); // 開いている間の2度目の当たりは何も足さない
+  const [stop, ...more] = await stops();
+  expect(more).toEqual([]);
+  expect(stop.question_items[0].options).toEqual(["the limit was raised"]);
+  expect(stop.purpose).toContain("skill enumeration");
+  expect(stop.purpose).toContain("512 MiB of memory");
+  expect(stop.purpose).toContain("a larger host does not raise it");
+  const waiting = queueWork(t, "waits for the stop");
+  await t.clock.advance(HOUR);
+  expect(t.worker.started).toEqual([]);
+
+  // 走らせ直す task が無いので、worker session の選択肢の綴りで抜けられない
+  expect((await answer(stop, "do not run this task")).status).toBe(409);
+  runtime.allotments.board_call = { memory: 1024 * 1024 ** 2, pids: 64 };
+  expect((await answer(stop, "the limit was raised")).status).toBe(200);
+  await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([waiting.id]));
+});

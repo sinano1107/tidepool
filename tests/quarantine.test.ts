@@ -30,8 +30,8 @@ const NOW = new Date("2026-09-21T00:00:00.000Z");
 /** 消えた出題前の面接室の出口の句(spec #3273 text B12)。出題済みの面接室の項には出ない —— 選択肢の説明(本文、text B1)は面接室の名前に常に出る。 */
 const GONE_ROOM_EMPTY_EXIT = "answer `run with an empty room` to have the board re-create it empty";
 
-/** 値を持つ種類は別の値を2つ、持たない種類(盤面全体で資源の名が無い)は null だけ。 */
-const SAMPLE: Record<QuarantineKind, readonly [string, string] | readonly [null]> = {
+/** 値を持つ種類は別の値を2つ、持たない種類(盤面全体で資源の名が無い)は null だけ、値が鍵でない種類(取り分の停止)は値を1つだけ。 */
+const SAMPLE: Record<QuarantineKind, readonly [string, string?] | readonly [null]> = {
   workspace: ["sandbox", "other"],
   agent: ["deckhand", "bosun"],
   providerAuth: ["anthropic", "openai"],
@@ -44,6 +44,7 @@ const SAMPLE: Record<QuarantineKind, readonly [string, string] | readonly [null]
   unclosedSession: ["7", "8"],
   registryUnreadable: [null],
   recordContainer: [null],
+  workerAllotment: ['{"unit":"board_call","resource":"memory","amount":536870912}'],
   pollFailure: [null],
   issueExpansion: [null],
   ghVersion: [null],

@@ -160,6 +160,54 @@ it.each([false, true])("非同期の Provider 認証の停止は解決してか�
   expect(questions(f.db)).toHaveLength(turnRan ? 2 : 1);
 });
 
+/** 取り分に当たった session の exit(ADR 0477 決定6)。 */
+async function hitThenExit(f: Fixture, facts: { turnRan?: boolean; capInterrupted?: boolean; stop?: WorkerExitFacts["stop"] } = {}): Promise<void> {
+  f.runtime.hitAllotment(String(sessionId(f.db, f.task.id)), "memory");
+  f.watchdog.onWorkerExited(f.task.id, { ...QUIET_EXIT, exit_code: null, signal: "SIGKILL" }, {
+    sessionId: sessionId(f.db, f.task.id), workerSpawnedEventId: f.spawned, turnRan: facts.turnRan ?? true, writes: [],
+    classification: { capInterrupted: facts.capInterrupted ?? false, stop: facts.stop },
+  });
+  await settle();
+}
+const returns = (f: Fixture) => listEvents(f.db, f.task.id).map((e) => e.payload).filter((p) => ["session_stopped_by_resource", "row_refused", "cap_interrupted"].includes(p.kind));
+
+it.each([
+  ["上限到達と重なっても", { capInterrupted: true }],
+  ["行の拒否と重なっても", "refusal"],
+  ["時間制限の畳み込み停止の後でも", "ladder"],
+] as const)("取り分に当たった session の task は、%s取り分の停止で todo へ戻り、failure question は立たない(ADR 0477 決定6)", async (_, overlap) => {
+  const f = await sessionInTeardown("watchdog");
+  const { provider, model } = loadExecutionSettingTable(f.db)[0]!;
+  if (overlap === "ladder") await f.clock.advance(CONFIG.timeLimits.work);
+
+  if (overlap === "refusal") await hitThenExit(f, { turnRan: false, stop: { refusal: { provider, model, cause: "api_404", worker_spawned_event_id: f.spawned } } });
+  else await hitThenExit(f, overlap === "ladder" ? {} : overlap);
+
+  expect(getTask(f.db, f.task.id)).toMatchObject({ status: "todo", sort_key: f.task.sort_key });
+  expect(returns(f)).toEqual([expect.objectContaining({ kind: "session_stopped_by_resource", quarantine: "workerAllotment", worker_spawned_event_id: f.spawned })]);
+  // 行の拒否は別の資源の事実なので、その Quarantine も立つ
+  expect(questions(f.db).map((q) => q.question_quarantine_kind).sort()).toEqual(overlap === "refusal" ? ["tableRow", "workerAllotment"] : ["workerAllotment"]);
+});
+
+it("人間が止めた session が取り分に当たっても、停止は立たず人間の停止だけが残る", async () => {
+  const f = await sessionInTeardown("watchdog");
+  f.watchdog.stopSession(f.task.id, () => recordHumanStop(f.db, f.task.id, "enough", f.clock.now(), "webui"));
+
+  await hitThenExit(f);
+
+  expect(questions(f.db).map((q) => q.title)).toEqual([`stopped by human: ${f.task.title}`]);
+  expect(returns(f)).toEqual([]);
+});
+
+it("決着した後に取り分に当たった session は停止を立てない —— 走らせ直す task が無い", async () => {
+  const f = await sessionInTeardown("complete");
+
+  await hitThenExit(f);
+
+  expect(questions(f.db)).toEqual([]);
+  expect(getTask(f.db, f.task.id)?.status).toBe("done");
+});
+
 it("exit の分類待ちは slot を握り、解決後に逐語付きの failure question を1枚立てる(ADR 0309)", async () => {
   const f = await sessionInTeardown("watchdog");
   let classify!: (facts: WorkerExitFacts) => void;

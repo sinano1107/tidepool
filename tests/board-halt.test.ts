@@ -4,7 +4,7 @@ import { quarantineContainment } from "../src/containment.js";
 import { openDb } from "../src/db.js";
 import { quarantineFailedTeardown, quarantineUnclosedSession } from "../src/failed-teardown.js";
 import { setPaused } from "../src/pause.js";
-import { quarantineStops, registerQuarantine } from "../src/quarantine.js";
+import { quarantineStops, registerAllotmentStop, registerQuarantine } from "../src/quarantine.js";
 import { getTask, listBoard, nextSlotTask, registerTask } from "../src/tasks.js";
 import { startTriage } from "../src/triage.js";
 import { answerQuestionViaWebui, HUMAN_WEBUI } from "./harness.js";
@@ -16,7 +16,7 @@ describe("boardHalts は盤面全体の停止を1つの順序つき列挙で答�
     expect(boardHalts(openDb(":memory:"))).toEqual([]);
   });
 
-  it("同時に立っていれば落ちた後始末は containment の直後・レジストリ可用性の前に、記録の器は末尾に並ぶ", () => {
+  it("同時に立っていれば落ちた後始末は containment の直後・レジストリ可用性の前に、記録の器は末尾に並び、取り分の停止はその後ろ(ADR 0477 決定6)", () => {
     const db = openDb(":memory:");
     startTriage(db, NOW);
     setPaused(db, true);
@@ -24,6 +24,7 @@ describe("boardHalts は盤面全体の停止を1つの順序つき列挙で答�
     // ADR 0112 決定1: 両方立ったときに先に直すべきはホスト全体の側である
     quarantineFailedTeardown(db, "task-1", new Error("resolve exploded"), NOW);
     registerQuarantine(db, "registryUnreadable", null, "origin is unreachable", NOW);
+    registerAllotmentStop(db, { unit: "board_call", resource: "memory", amount: 1 }, "The probe Board call", NOW);
     registerQuarantine(db, "recordContainer", null, "worker-logs is gone", NOW);
 
     expect(boardHalts(db).map((h: { kind: string }) => h.kind)).toEqual([
@@ -33,6 +34,7 @@ describe("boardHalts は盤面全体の停止を1つの順序つき列挙で答�
       "failedTeardown",
       "registryUnreadable",
       "recordContainer",
+      "workerAllotment",
     ]);
   });
 

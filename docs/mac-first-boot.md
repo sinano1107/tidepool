@@ -140,15 +140,17 @@ on any other version the board does not run `gh`.
 
 The installer creates the VM with 8 GiB of memory and does not change a VM that already exists. The
 `MEMORY` column of `limactl list` shows what yours has. With less, a worker session is more likely to
-outgrow its share of the VM's memory. The VM's kernel then kills a process of that session: a build or
-test run dies with exit code 137 (`Killed`), or the worker itself dies and you get a question titled
-`worker exited without reporting: …`. Stop the board, then run this on the Mac:
+outgrow its share of the VM's memory. The board then ends that session, stops picking up tasks, and asks
+a question titled `a worker session reached its limit — pickup is stopped`. To raise the limit, stop the
+board, then run this on the Mac:
 
 ```bash
 limactl stop tidepool
 limactl edit --tty=false --memory 8 tidepool
 limactl start tidepool
 ```
+
+Start the board again and answer that question with `the limit was raised`.
 
 ## Checklist
 

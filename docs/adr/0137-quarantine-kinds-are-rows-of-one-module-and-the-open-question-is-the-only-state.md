@@ -1,5 +1,7 @@
 # quarantine の種類は1つの module の行であり、開いた確認型 question が唯一の状態である
 
+**Status 追記: 決定2 の value は、取り分の停止では当たった事実(単位・資源・取り分の値・task)の JSON で、鍵ではない —— どの session が当たっても開く停止は1つなので、登録口はこの種類だけ kind で数える([ADR 0477](0477-the-floor-bounds-how-much-a-worker-consumes-and-an-allotment-hit-stops-pickup-once.md) 決定6、2026-12-20、issue #4475)。**
+
 2026-09-21 の grilling(issue #661)で決定。quarantine の機構を使う種類は7つある —— 用語集の資源5種、盤面全体の
 封じ込め、そして機構だけを借りる落ちた後始末(ADR 0112 —— 資源ではない、という用語集の線はそのまま)。種類ごとの差 —— 列・散文・解除の門の検査・
 受理後の処理・盤面全体の停止への所属・どのタスクを止めるか —— が、立てる側7ファイルと読む側6箇所に手で綴られていた。
