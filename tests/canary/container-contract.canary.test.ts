@@ -60,12 +60,12 @@ function cgroupOf(pid: number): string {
   return join("/sys/fs/cgroup", line.slice(3).trim());
 }
 
-/** runner の unit の cgroup。前提検査(`beforeAll`)が runner を unit の直下の葉へ移した後に読む。 */
-const unitCgroup = (): string => dirname(cgroupOf(process.pid));
+/** 盤面(runner)の cgroup。前提検査(`beforeAll`)が runner をその直下の葉へ移した後に読む。 */
+const boardCgroup = (): string => dirname(cgroupOf(process.pid));
 
-/** unit の下の cgroup ディレクトリ全部。容器がどこに作られるかは機構の内側なので、差分で見つける。 */
-const cgroupsInUnit = (): string[] =>
-  readdirSync(unitCgroup(), { recursive: true, withFileTypes: true })
+/** 盤面の cgroup の下の cgroup ディレクトリ全部。容器がどこに作られるかは機構の内側なので、差分で見つける。 */
+const cgroupsOfBoard = (): string[] =>
+  readdirSync(boardCgroup(), { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => join(entry.parentPath, entry.name));
 
@@ -105,7 +105,7 @@ const probes: Record<string, CanaryProbe> = {
     runtime: containerRuntimeFor("linux"),
     escapedSession: (pid) => sessionOf(pid) !== sessionOf(process.pid),
     daemonScript: `setsid /bin/sh -c 'echo $$ >> "$CANARY_PIDS"; exec sleep 300' </dev/null >/dev/null 2>&1 &`,
-    residue: cgroupsInUnit,
+    residue: cgroupsOfBoard,
   },
   /** macOS: process group の候補(issue #465、採用されていない)。 */
   "process-group": {
@@ -289,9 +289,9 @@ const nodePtyLaunch: PtyFn = (command, args, opts) =>
 
 // pty の入り方(#769 / ADR 0136 決定9)は採用済みの cgroup 機構でだけ測る
 it.skipIf(probeName !== "cgroup")("pty で起こした process も容器に入り、強制回収で空になる", async () => {
-  const before = new Set(cgroupsInUnit());
+  const before = new Set(cgroupsOfBoard());
   const container = open("pty-enters");
-  const [dir] = cgroupsInUnit().filter((path) => !before.has(path));
+  const [dir] = cgroupsOfBoard().filter((path) => !before.has(path));
   if (dir === undefined) throw new Error("opening a container created no cgroup directory");
 
   container.spawnPty(

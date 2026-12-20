@@ -18,14 +18,15 @@ interface Amounts {
 }
 
 /** ホストの量と、それを縛っている値の出どころ。 */
-export type HostSize = Record<keyof Amounts, { amount: number; source: string }>;
+type HostSize = Record<keyof Amounts, { amount: number; source: string }>;
 
 /** worker の取り分と、それを分けた session の取り分(GLOSSARY.md「床」)。 */
 export type Allotments = Record<"worker" | ContainerUnit, Amounts>;
 
 const MIB = 1024 ** 2;
 
-// 値は実測から決めた(#4473)。人間の設定で緩む口は置かない(ADR 0477 決定5 / ADR 0013)
+// 値は実測から決めた(#4473)。人間の設定で緩む口は置かない(ADR 0477 決定5 / ADR 0013)。
+// 実測は tmpfs の分を含まない: #4477 が置き場を移すまで、task temp(tmpfs)に書いた量も容器のメモリに数えられる
 const BOARD: Amounts = { memory: 1024 * MIB, pids: 256 };
 const BOARD_CALL: Amounts = { memory: 512 * MIB, pids: 64 };
 /** worker の取り分のうち Board call に回す割合。 */
@@ -33,7 +34,7 @@ const BOARD_CALLS_PERCENT = 20;
 
 const show = { memory: (n: number) => `${Math.floor(n / MIB)} MiB of memory`, pids: (n: number) => `${n} processes` };
 
-/** 取り分の規則(ADR 0477 決定2・5)。worker session に渡る量が残らないホストでは投げる —— 弱い縛りへ落とさない(決定7)。 */
+/** 取り分の規則(ADR 0477 決定2・5。slot の数で割るのは同 ADR の末尾の段落)。worker session に渡る量が残らないホストでは投げる —— 弱い縛りへ落とさない(決定7)。 */
 export function allotmentsFrom(host: HostSize): Allotments {
   const worker = { memory: host.memory.amount - BOARD.memory, pids: host.pids.amount - BOARD.pids };
   const session = (amount: number) => Math.floor((amount - Math.floor((amount * BOARD_CALLS_PERCENT) / 100)) / SLOT_COUNT);
@@ -72,8 +73,8 @@ function cgroupLimit(file: string): number | undefined {
   return parseLimit(text, file);
 }
 
-/** ホストの量: カーネルの値と、盤面の unit から mount までの各 cgroup の上限の小さいほう(ADR 0477 決定5)。 */
-export function readHostSize({ mount, proc }: HostPaths, unit: string): HostSize {
+/** ホストの量: カーネルの値と、盤面の cgroup から mount までの各 cgroup の上限の小さいほう(#4474)。 */
+export function readHostSize({ mount, proc }: HostPaths, boardCgroup: string): HostSize {
   const read = (path: string) => readFileSync(join(proc, path), "utf8");
   const kernelMemory = /^MemTotal:\s+(\d+) kB$/m.exec(read("meminfo"))?.[1];
   const size: HostSize = {
@@ -89,7 +90,7 @@ export function readHostSize({ mount, proc }: HostPaths, unit: string): HostSize
   // uid ごとの上限は盤面と worker が同じ uid で分け合う —— 数えないと、worker の取り分の中で盤面が fork できなくなる
   const perUser = `${join(proc, "self/limits")} (Max processes)`;
   lower("pids", parseLimit(/^Max processes\s+(\S+)/m.exec(read("self/limits"))?.[1], perUser), perUser);
-  for (let cgroup = unit; ; cgroup = dirname(cgroup)) {
+  for (let cgroup = boardCgroup; ; cgroup = dirname(cgroup)) {
     lower("memory", cgroupLimit(join(cgroup, "memory.max")), join(cgroup, "memory.max"));
     lower("pids", cgroupLimit(join(cgroup, "pids.max")), join(cgroup, "pids.max"));
     if (cgroup === mount || cgroup === dirname(cgroup)) return size;

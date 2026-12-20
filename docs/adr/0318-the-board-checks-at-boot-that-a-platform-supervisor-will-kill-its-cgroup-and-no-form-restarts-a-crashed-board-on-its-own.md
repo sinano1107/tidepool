@@ -1,5 +1,7 @@
 # 盤面は起動時に「自分が死んだら platform supervisor が cgroup ごと殺す」ことを検査し、落ちた盤面を立て直すのはどの形でも人間である
 
+**Status 追記: 決定1 の「`/proc/self/cgroup` の `0::` 行の末尾」は、その親を読む形になった —— 盤面の process は unit の直下の葉に居て、検査は葉の親の名が `.service` で終わることを読む。検査するものは変わらない([ADR 0477](0477-the-floor-bounds-how-much-a-worker-consumes-and-an-allotment-hit-stops-pickup-once.md) 決定2、2026-12-20、issue #4474)。**
+
 2026-10-28 の triage → grilling(issue #2630、#2600 / ADR 0315 の派生)で決定。不変条件「worker は盤面より長生きしない」は2段で守られる ——
 盤面が生きている間は盤面自身(`cgroup.kill`、ADR 0099 / 0109 / 0136)、盤面が死んだ後は盤面の外の主(platform supervisor)。後段は
 ADR 0099 決定6 が「Pi では systemd の control-group kill」と書いただけで、前提検査(ADR 0099 決定5)は見ていなかった。Mac の門は #484 の

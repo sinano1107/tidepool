@@ -93,6 +93,12 @@ fi
 exit 0
 STUB
 
+  cat > "$STUB_DIR/sysctl" <<'STUB'
+#!/bin/bash
+echo "sysctl $*" >> "$CMD_LOG"
+echo "$MEMSIZE"
+STUB
+
   # Held aside rather than installed: `brew install lima` copies it into place,
   # so the fresh case can prove the installer really goes through Homebrew.
   cat > "$LIMACTL_SRC" <<'STUB'
@@ -161,6 +167,7 @@ reset_case() {
   : > "$CMD_LOG"
 
   UNAME_M="arm64"
+  MEMSIZE=17179869184
   BREW_INSTALLED=1
   LIMA_INSTALLED=0
   INSTANCE_EXISTS=0
@@ -211,6 +218,7 @@ run_main() {
     STUB_DIR="$STUB_DIR" \
     LIMACTL_SRC="$LIMACTL_SRC" \
     UNAME_M="$UNAME_M" \
+    MEMSIZE="$MEMSIZE" \
     INSTANCE_EXISTS="$INSTANCE_EXISTS" \
     INSTANCE_STATUS="$INSTANCE_STATUS" \
     GH_LOGGED_IN="$GH_LOGGED_IN" \
@@ -259,6 +267,7 @@ assert_eq "fresh: exits 0" "0" "$rc"
 assert_eq "fresh: runs the whole sequence in order" "uname -m
 brew install lima
 limactl list --format {{.Status}} tidepool
+sysctl -n hw.memsize
 limactl start --tty=false --progress --name tidepool $DEFAULT_TEMPLATE_URL
 vm(tidepool) gh auth status
 vm(tidepool) gh auth login --git-protocol https --web
@@ -287,6 +296,22 @@ assert_contains "fresh: prints the stop line" \
   "limactl shell tidepool -- systemctl --user stop tidepool-board" "$output"
 assert_not_contains "fresh: the board is no longer a scope" "tidepool-board.scope" "$output"
 assert_contains "fresh: points at the first-boot bootstrap URL" "bootstrap" "$output"
+
+# --- a Mac too small for the VM ------------------------------------------------
+
+reset_case
+MEMSIZE=8589934592
+run_install
+assert_eq "8 GB Mac: exits non-zero" "1" "$rc"
+assert_contains "8 GB Mac: names the memory it needs" "less than 16 GB of memory" "$output"
+assert_not_contains "8 GB Mac: creates no VM" "limactl start" "$log"
+
+reset_case
+MEMSIZE=8589934592
+LIMA_INSTALLED=1
+INSTANCE_EXISTS=1
+run_install
+assert_eq "8 GB Mac with a VM already: keeps going" "0" "$rc"
 
 # --- resume after an interruption -------------------------------------------
 

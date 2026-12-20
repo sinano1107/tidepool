@@ -102,8 +102,9 @@ export interface ProcessContainer {
 export interface ContainerRuntime {
   /** 機構前提検査(ADR 0099 決定5)。boot 時だけでなく pickup と quarantine 回答時
    *  にも読み直される(GLOSSARY.md「Containment capability」)。毎回の live kill
-   *  canary は行わない — ここで見るのは前提の存在と、取り分を書けること(ADR 0477 決定7)
-   *  だけである。`create` はこれが一度通った後でだけ呼べる。`live` は supervisor
+   *  canary は行わない — 前提の存在を見るほか、容器に取り分を書けるように機構の側を整える
+   *  (Linux では盤面自身の process を葉へ移し、容器の親に上限を書く —— ADR 0477 決定2・7)。
+   *  `create` はこれが一度通った後でだけ呼べる。`live` は supervisor
    *  が今持っている単位の id — 稼働中の容器を前回の run の残骸と読み違えないため。 */
   preflight(live?: ReadonlySet<string>): ContainerRuntimeCapability;
   /** 単位1つぶん(worker session 1つ、または Board call 1回)の容器を作る。 */

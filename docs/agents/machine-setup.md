@@ -52,6 +52,10 @@ inherit the base's `claude` / `gh` / `codex` logins. The `codex` login is a Chat
 refresh token the clones share, so it dies after the first sweep that runs `codex`;
 `/triage-sweep` asks for `codex login --device-auth` in the base before a sweep that needs it.
 
+Before a sweep, have at most one 8 GiB VM running and no other VM. The sweep adds two clones of
+4 GiB; on this 32 GiB Mac, VMs totalling 16 GiB kept memory pressure normal and 20 GiB put it at warn
+(#1518).
+
 Create it — and recreate it the same way when the base's CLIs or logins have gone stale — while
 nothing is running in `tidepool`:
 

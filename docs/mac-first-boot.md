@@ -139,8 +139,10 @@ on any other version the board does not run `gh`.
 ## Give an existing VM more memory
 
 The installer creates the VM with 8 GiB of memory and does not change a VM that already exists. The
-`MEMORY` column of `limactl list` shows what yours has. With less, the board ends worker sessions
-that need more memory than their share of the VM. Stop the board, then run this on the Mac:
+`MEMORY` column of `limactl list` shows what yours has. With less, a worker session is more likely to
+outgrow its share of the VM's memory. The VM's kernel then kills a process of that session: a build or
+test run dies with exit code 137 (`Killed`), or the worker itself dies and you get a question titled
+`worker exited without reporting: …`. Stop the board, then run this on the Mac:
 
 ```bash
 limactl stop tidepool

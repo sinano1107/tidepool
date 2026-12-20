@@ -1,9 +1,15 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { boardContainerRuntimeFor, containerRuntimeFor } from "../src/cgroup-container.js";
 import type { ContainerRuntime, ContainerRuntimeCapability, ContainerUnit } from "../src/process-container.js";
 import { type FakeCgroupfs, fakeCgroupfs } from "./fake-cgroupfs.js";
+
+// kernel だけが返す EBUSY を演じるため。既定は本物のまま
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, writeFileSync: vi.fn(fs.writeFileSync) };
+});
 
 const linux = (paths: FakeCgroupfs) => containerRuntimeFor("linux", paths);
 
@@ -257,22 +263,26 @@ it("force の送達は空の観測ではない — 生きている子が居る�
   child.kill("SIGKILL");
 });
 
+/** 盤面の cgroup の直下の、容器の親でないただ1つのディレクトリ。 */
+function leafOf(paths: FakeCgroupfs): string {
+  const dirs = readdirSync(paths.own, { withFileTypes: true }).filter((e) => e.isDirectory() && join(paths.own, e.name) !== paths.containers);
+  expect(dirs).toHaveLength(1);
+  return dirs[0]!.name;
+}
+
 const read = (...path: string[]) => readFileSync(join(...path), "utf8");
 const GIB = 1024 ** 3;
 
-// cgroup v2 の "no internal processes" 規則: 盤面の process が unit の cgroup に居るままでは controller を有効にできない
+// cgroup v2 の "no internal processes" 規則: 盤面の process が盤面の cgroup の直下に居るままでは controller を有効にできない
 it("前提検査が盤面の process を全部、容器の兄弟の葉へ移し、容器の親の下で memory と pids を有効にする", async () => {
   const paths = await fakeCgroupfs();
 
   ready(paths);
 
-  const [leaf, ...rest] = readdirSync(paths.own, { withFileTypes: true }).filter(
-    (e) => e.isDirectory() && join(paths.own, e.name) !== paths.containers,
-  );
-  expect(rest).toEqual([]);
-  expect(read(paths.own, leaf!.name, "cgroup.procs").trim().split("\n")).toEqual(["101", "102"]);
+  const leaf = leafOf(paths);
+  expect(read(paths.own, leaf, "cgroup.procs").trim().split("\n")).toEqual(["101", "102"]);
   // 盤面の取り分は予約で、葉には上限を書かない
-  expect(readdirSync(join(paths.own, leaf!.name))).toEqual(["cgroup.procs"]);
+  expect(readdirSync(join(paths.own, leaf))).toEqual(["cgroup.procs"]);
   for (const dir of [paths.own, paths.containers]) expect(read(dir, "cgroup.subtree_control")).toBe("+memory +pids");
 });
 
@@ -290,11 +300,10 @@ it("容器の親には worker の取り分、各容器にはその単位の sess
   expect(made("board-call-1", "board_call")).toEqual([GIB / 2, 64]);
 });
 
-it("葉へ移った後に作り直した機構も同じ unit を見る — 入れ子の葉を作らず、service の検査も unit の名で答える", async () => {
+it("葉へ移った後に作り直した機構も同じ cgroup を見る — 入れ子の葉を作らず、service の検査も unit の名で答える", async () => {
   const paths = await fakeCgroupfs("/system.slice/tidepool.service");
   ready(paths);
-  const leaf = readdirSync(paths.own, { withFileTypes: true }).find((e) => e.isDirectory() && join(paths.own, e.name) !== paths.containers)!;
-  writeFileSync(paths.selfCgroup, `0::/system.slice/tidepool.service/${leaf.name}\n`); // 移った後の kernel の答え
+  writeFileSync(paths.selfCgroup, `0::/system.slice/tidepool.service/${leafOf(paths)}\n`); // 移った後の kernel の答え
   const before = readdirSync(paths.own);
 
   const runtime = boardContainerRuntimeFor("linux", paths);
@@ -308,9 +317,7 @@ it("葉へ移った後に作り直した機構も同じ unit を見る — 入�
 it("盤面の process が populated でも、その葉を前回の run の容器と読まない — 読み直しても成立したまま", async () => {
   const paths = await fakeCgroupfs();
   const runtime = ready(paths);
-  for (const e of readdirSync(paths.own, { withFileTypes: true })) {
-    if (e.isDirectory()) writeFileSync(join(paths.own, e.name, "cgroup.events"), "populated 1\nfrozen 0\n");
-  }
+  writeFileSync(join(paths.own, leafOf(paths), "cgroup.events"), "populated 1\nfrozen 0\n");
 
   expect(runtime.preflight()).toEqual({ available: true });
 });
@@ -336,15 +343,55 @@ it("取り分を書けなければ不成立 — 容器の親に上限が無い�
   expect(text).toContain("Delegate=yes");
 });
 
-it("小さすぎるホストは不成立 — 理由は導いた数と縛っている値を名指す", async () => {
+it("取り分を導けないホストは不成立 — 規則の理由がそのまま載る", async () => {
   const paths = await fakeCgroupfs();
-  const unitLimit = join(paths.own, "memory.max");
-  writeFileSync(unitLimit, String(GIB / 2));
+  writeFileSync(join(paths.own, "memory.max"), String(GIB / 2));
 
-  const text = reason(linux(paths).preflight());
+  expect(reason(linux(paths).preflight())).toContain("this host is too small");
+});
 
-  expect(text).toContain(`${unitLimit} allows 512 MiB of memory`);
-  expect(text).toContain("1024 MiB");
+/** `cgroup.subtree_control` への書き込みを、kernel の EBUSY で `times` 回拒む。待ちは飛ばす。 */
+function busy(paths: FakeCgroupfs, times: number, onRefusal = () => {}) {
+  const real = vi.mocked(writeFileSync).getMockImplementation()!;
+  let left = times;
+  vi.mocked(writeFileSync).mockImplementation((...args) => {
+    if (args[0] !== join(paths.own, "cgroup.subtree_control") || left-- <= 0) return real(...args);
+    onRefusal();
+    throw Object.assign(new Error("EBUSY: resource busy or locked, write"), { code: "EBUSY" });
+  });
+  const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+  onTestFinished(() => {
+    vi.mocked(writeFileSync).mockImplementation(real);
+    wait.mockRestore();
+  });
+}
+
+it("移す間に fork された process のせいで controller を有効にできなくても、移し直して成立する(#4474)", async () => {
+  const paths = await fakeCgroupfs();
+  busy(paths, 2, () => writeFileSync(join(paths.own, "cgroup.procs"), "103\n"));
+
+  ready(paths);
+
+  expect(read(paths.own, leafOf(paths), "cgroup.procs").split("\n")).toContain("103");
+});
+
+it("controller を有効にできないままなら、撃ち直しを諦めて不成立になる", async () => {
+  const paths = await fakeCgroupfs();
+  busy(paths, Number.POSITIVE_INFINITY);
+
+  expect(reason(linux(paths).preflight())).toContain("EBUSY");
+});
+
+it("swap のあるホストでは容器の親で swap を 0 に縛る — swap の会計が無い kernel では書かない", async () => {
+  const paths = await fakeCgroupfs();
+  const runtime = ready(paths);
+  const swap = join(paths.containers, "memory.swap.max");
+  expect(existsSync(swap)).toBe(false);
+
+  writeFileSync(swap, "max\n");
+  expect(runtime.preflight()).toEqual({ available: true });
+
+  expect(read(swap)).toBe("0");
 });
 
 it("前提検査を通していない機構は容器を作らない — 上限の無い容器へ黙って落ちない", async () => {

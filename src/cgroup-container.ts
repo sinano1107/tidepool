@@ -52,10 +52,10 @@ export function boardContainerRuntimeFor(
       const capability = runtime.preflight(live);
       if (!capability.available) return capability; // 最初に落ちた前提の文だけを出す
       // 前提が成立していれば `0::` 行は読める
-      const unit = basename(boardUnitCgroup(paths) ?? "");
-      if (unit.endsWith(".service")) return capability;
+      const systemdUnit = basename(readBoardCgroup(paths) ?? "");
+      if (systemdUnit.endsWith(".service")) return capability;
       return unavailable(
-        `the board runs in ${unit}, not in a systemd service — a scope or a login session has no supervisor ` +
+        `the board runs in ${systemdUnit}, not in a systemd service — a scope or a login session has no supervisor ` +
           "that kills the board's containers when the board dies, so its workers would outlive it. " +
           "Restart the board as a systemd service (on a Mac: scripts/vm-board.sh). " +
           "This check cannot pass within the same board process, so answer this question from the restarted board",
@@ -94,17 +94,17 @@ function unmeasuredContainerRuntime(platform: NodeJS.Platform): ContainerRuntime
  *  留まる。 */
 const CONTAINER_PREFIX = "container-";
 
-/** 盤面自身の process が居る葉と、全容器の親。どちらも盤面の unit の cgroup の直下にある
+/** 盤面自身の process が居る葉と、全容器の親。どちらも盤面の cgroup の直下にある
  *  兄弟で、容器の親に worker の取り分を書く(ADR 0477 決定2)。 */
 const BOARD_LEAF = "board-processes";
-const CONTAINERS = "worker-containers";
+const CONTAINERS = "containers";
 
 const selfCgroup = (paths: HostPaths): string => join(paths.proc, "self/cgroup");
 
-/** 盤面の unit の cgroup のディレクトリ。cgroup v2 の統一階層は
+/** 盤面の cgroup(盤面を起こした systemd unit のもの)のディレクトリ。cgroup v2 の統一階層は
  *  `/proc/self/cgroup` の `0::` 行1本で表される(v1 / hybrid にはこの行が無い)。
  *  前提検査が盤面を葉へ移した後はこの行が葉を指すので、その親に読み替える。 */
-function boardUnitCgroup(paths: HostPaths): string | undefined {
+function readBoardCgroup(paths: HostPaths): string | undefined {
   let raw: string;
   try {
     raw = readFileSync(selfCgroup(paths), "utf8");
@@ -127,27 +127,33 @@ function isEmpty(dir: string): boolean {
   }
 }
 
-/** unit の cgroup に居る process を全部葉へ移す。移す間に fork された process は次の読みに現れるので、
- *  初めて見る pid が無くなるまで読み直す。 */
-function moveBoardProcesses(own: string): void {
-  const seen = new Set<string>();
-  for (;;) {
-    const unseen = readFileSync(join(own, "cgroup.procs"), "utf8")
-      .split("\n")
-      .filter((pid) => pid !== "" && !seen.has(pid));
-    if (unseen.length === 0) return;
-    for (const pid of unseen) {
-      seen.add(pid);
+const enableControllers = (dir: string): void => writeFileSync(join(dir, "cgroup.subtree_control"), "+memory +pids");
+
+/** 有効化の撃ち直しの間隔と回数。合わせて約2秒で諦める。 */
+const ENABLE_RETRY_MS = 5;
+const ENABLE_ATTEMPTS = 400;
+
+/** 盤面の cgroup に居る process を全部葉へ移し、controller を有効にする。EBUSY の間だけ、移すところからやり直す:
+ *  途中で fork された process が残ることも、終わりかけの process が一覧から消えた後もしばらく cgroup を塞ぐことも
+ *  あり(どちらも盤面の起動中に実測した、#4474)、移し終えたことを一覧からは読めない。 */
+function moveBoardToLeaf(own: string): void {
+  for (let attempt = 1; ; attempt++) {
+    for (const pid of readFileSync(join(own, "cgroup.procs"), "utf8").split("\n").filter(Boolean)) {
       try {
         appendFileSync(join(own, BOARD_LEAF, "cgroup.procs"), `${pid}\n`); // kernel は1回の書き込みで1つだけ受ける
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err; // 読んだ後に終わった process
       }
     }
+    try {
+      enableControllers(own);
+      return;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EBUSY" || attempt === ENABLE_ATTEMPTS) throw err;
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ENABLE_RETRY_MS); // 前提検査は同期
   }
 }
-
-const enableControllers = (dir: string): void => writeFileSync(join(dir, "cgroup.subtree_control"), "+memory +pids");
 
 /** 取り分を cgroup の上限として書く。書けなければ投げる —— 弱い縛りへ黙って落ちない(ADR 0477 決定7)。 */
 function writeLimits(dir: string, { memory, pids }: Allotments["worker"]): void {
@@ -156,12 +162,12 @@ function writeLimits(dir: string, { memory, pids }: Allotments["worker"]): void 
 }
 
 /** Linux の容器機構: 単位1つごとの cgroup v2。取り分を縛るので memory と pids の controller を有効にする
- *  (ADR 0477)。cgroup v2 の "no internal processes" 規則は process の居る cgroup での有効化を拒むので、
+ *  (ADR 0477 決定3)。cgroup v2 の "no internal processes" 規則は process の居る cgroup での有効化を拒むので、
  *  前提検査が盤面自身の process を先に葉へ移す。 */
 function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
-  // 盤面の unit の cgroup は process の生存中に変わらないので、読めた答えは持ち回す
+  // 盤面の cgroup は process の生存中に変わらないので、読めた答えは持ち回す
   let own: string | undefined;
-  const boardCgroup = (): string | undefined => (own ??= boardUnitCgroup(paths));
+  const boardCgroup = (): string | undefined => (own ??= readBoardCgroup(paths));
   /** 最後に書けた取り分。前提検査が一度も通っていない間は無く、容器も作れない。 */
   let allotments: Allotments | undefined;
   return {
@@ -229,9 +235,12 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
       }
       // 読み直しのたびに通る。同じ値の書き直しは稼働中の容器に何も起こさない
       try {
-        moveBoardProcesses(own);
-        enableControllers(own);
+        moveBoardToLeaf(own);
         writeLimits(parent, derived.worker);
+        // memory.max は swap を縛らないので、swap のあるホストでは取り分の外へあふれる。親の 0 は全容器に効く。
+        // swap の会計が無い kernel にはこのファイルも無い
+        const swap = join(parent, "memory.swap.max");
+        if (existsSync(swap)) writeFileSync(swap, "0");
         enableControllers(parent);
       } catch (err) {
         return unavailable(

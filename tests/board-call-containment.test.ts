@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { boardContainerRuntimeFor } from "../src/cgroup-container.js";
@@ -137,5 +137,5 @@ it("取り分を立てられないホストでは、worker の pickup も Board 
   await t.clock.advance(HOUR);
 
   expect(t.worker.started).toEqual([]);
-  expect(existsSync(join(paths.containers, "container-board-call-1"))).toBe(false);
+  expect(readdirSync(paths.containers)).toEqual([]); // 容器は1つも作られていない
 });
