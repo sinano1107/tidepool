@@ -704,7 +704,7 @@ it("出元 repo のタスクブランチを読めなければ、収束は push �
 
   const error = expect.stringMatching(new RegExp(`^could not read head repo ${c.workspace.head_repo}'s ${c.target} \\(.+\\), so the board did not push\\.$`, "s"));
   expect(verdict).toEqual({ kind: "failed", reason: "promotion_failed", error });
-  expect(promotionFailures(c.db, c.work.id).map(({ purpose }) => purpose)).toEqual([`Creating a PR for completed task "ship" failed: ${(verdict as { error: string }).error}`]);
+  expect(promotionFailures(c.db, c.work.id).map(({ purpose }) => purpose)).toEqual([`Landing completed task "ship" failed: ${(verdict as { error: string }).error}`]);
   expect(git(c.workspace.repo!, "for-each-ref", "refs/heads/task/")).toBe("");
   c.expectNothingCarried();
 });

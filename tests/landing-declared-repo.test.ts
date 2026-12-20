@@ -96,6 +96,19 @@ it.each([
   stoppedNamingBoth(db, root, old.repo!, `repo ${moved.repo}`);
 });
 
+// 収束が立てる食い違いの question の本文は、tick が立てるものと同じく食い違いの文そのもの —— 頭の文を付けない。後の tick も2枚目を立てない
+it("扉の外で別の repo に登録し直した名前の PR の根を収束が止めると、本文は食い違いの文だけで、続く tick も同じ食い違いを問い直さない", async () => {
+  const { db, landing, old, moved, root } = await reRegisteredWithRepairedRoot();
+
+  await landing.converge();
+  await landing.tick("outside_merge");
+  await landing.tick("auto_merge");
+
+  const [question, ...rest] = promotionFailures(db, root.id);
+  expect(rest).toEqual([]);
+  expect(question!.purpose).toMatch(new RegExp(`^${taskBranch(root.id)} cannot be carried: .*recorded repo ${old.repo}.*now declares repo ${moved.repo}, so the board does not carry it there\\.$`));
+});
+
 // 運ぶ内容の無い根も、新しい repo の保護ブランチと比べて内容で終わらず、人間に知らせて止まる —— 根の最初の行き先の読みが比べる
 it("扉の外で別の repo に登録し直した名前の、PR を開いた根は、運ぶ修理が無くても記録と今の宣言を名指して止まる", async () => {
   const { db, github, landing, old, moved, root } = await reRegisteredWithRepairedRoot({ repair: false });
