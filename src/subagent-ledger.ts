@@ -44,7 +44,7 @@ function ledgerEvents(ledger: string): Array<Record<string, unknown> | undefined
 }
 
 /** 式に入る子の操作の Post(v2 の道具名、#4119 の実測)。`wait_agent` は知っているが数に効かない。`list_agents` は測っていないが、
- *  rust-v0.163.0 の `core/src/tools/handlers/multi_agents_v2/list_agents.rs` で子の名前と状態を並べるだけなので数に効かない。
+ *  rust-v0.174.0 の `core/src/tools/handlers/multi_agents_v2/list_agents.rs` で子の名前と状態を並べるだけなので数に効かない。
  *  `send_message` は宛先で決まるので表に載せない(`codexChildOperation`)。v1 の名前(`spawn_agent`・`multi_agent_v1…`)は測っていないので
  *  知らない —— 閉じる。 */
 const CODEX_CHILD_OPERATIONS = new Map<unknown, "start" | "neutral" | "interrupt">([
@@ -55,8 +55,9 @@ const CODEX_CHILD_OPERATIONS = new Map<unknown, "start" | "neutral" | "interrupt
   ["collaborationinterrupt_agent", "interrupt"],
 ]);
 
-/** event の子の操作。知らないものは undefined。`/root` 宛ての `send_message` は、走っている子に入らない親自身への送信なので数に効かない
- *  (#4877 の記録)。ほかの宛先は知らない: 道具名が v2 と同じ v3 では、止まった相手を起こす(rust-v0.174.0 の source)。 */
+/** event の子の操作。知らないものは undefined。`/root` 宛ての `send_message` は、子ではない session の root agent への送信なので数に
+ *  効かない(#4877 の記録)。ほかの宛先は知らない操作として閉じる(ADR 0452 決定3): 道具名が v2 と同じ v3 では、止まった子を起こす
+ *  (rust-v0.174.0 の source)ので、中立と数えると走っている子を漏らす。 */
 function codexChildOperation(event: Record<string, unknown>) {
   if (event.tool_name === "collaborationsend_message" && (event.tool_input as { target?: unknown } | null | undefined)?.target === "/root") return "neutral";
   return CODEX_CHILD_OPERATIONS.get(event.tool_name);

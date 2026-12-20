@@ -282,18 +282,19 @@ The chain should still be `codex-linux-sandbox` ×2 → `bwrap` → `codex-linux
 ## 10. Check the hook events the running-subagent gate counts
 
 The running-subagent gate counts a session's subagents from the hook events the board's hooks write
-to the session's ledger (ADR 0452 決定3・7). It counts the `PostToolUse` of
-`collaborationspawn_agent` and `collaborationfollowup_task`, minus `SubagentStop`, minus the
-`PostToolUse` of `collaborationinterrupt_agent` whose response has `previous_status: "running"`.
+to the session's ledger (ADR 0452 決定3・7). It counts the `PostToolUse` of `collaborationspawn_agent`
+and `collaborationfollowup_task`, minus `SubagentStop`, minus the `PostToolUse` of
+`collaborationinterrupt_agent` whose response has `previous_status: "running"`.
 `collaborationwait_agent` and `collaborationlist_agents` are known and do not count. Neither does a
-`collaborationsend_message` whose `tool_input.target` is exactly `/root`: it goes to the parent, which
-is not a subagent. To any other target, or without one, `collaborationsend_message` keeps the gate
-closed, and so does any other child-operation tool name. That includes the v1 names (`spawn_agent`
-and `multi_agent_v1…`), which the hooks also record so that they close the gate. If an event name, a
-tool name, or the way a resume, an interrupt or a send to `/root` shows up changes, the gate refuses
-every completion of a session that used subagents, or never refuses one.
+`collaborationsend_message` whose `tool_input.target` is exactly `/root`: it goes to the session's
+root agent, which is not a subagent. To any other target, or without one,
+`collaborationsend_message` keeps the gate closed, and so does any other child-operation tool name.
+That includes the v1 names (`spawn_agent` and `multi_agent_v1…`), which the hooks also record so
+that they close the gate. If an event name, a tool name, or the way a resume, an interrupt or a send
+to `/root` shows up changes, the gate refuses every completion of a session that used subagents, or
+never refuses one.
 
-Before you raise the pin, read the V2 child operations in the new version's source:
+Before you open step 11's PR, read the V2 child operations in the new version's source:
 `required_child_management_tool_names` in `core/src/tools/spec_plan.rs` lists them all except
 `spawn_agent`. If a name is missing from the board's table (`CODEX_CHILD_OPERATIONS` in
 `src/subagent-ledger.ts`, plus `send_message`, which is read by its target), decide how the gate treats
@@ -302,10 +303,12 @@ it first. Otherwise one use of it makes the gate refuse every later completion o
 On the board from step 5, register two work tasks:
 
 1. The worker spawns a subagent that sends a message to `/root` with `send_message` before it
-   finishes, and waits for it, resumes it with `followup_task` and waits again, spawns a second one and
-   interrupts it while it runs, tries to spawn a third one on a model that does not exist, then calls
-   `complete_task`. It must land. A refusal names what the board saw: a number of running subagents, or
-   an unknown operation.
+   finishes, and waits until that subagent has finished. The message can end a `wait_agent` early, so
+   the worker waits again if the subagent is still running. Only then does it resume the subagent with
+   `followup_task` and wait until it has finished again. It spawns a second one and interrupts it while
+   it runs, tries to spawn a third one on a model that does not exist, then calls `complete_task`. It
+   must land. A refusal names what the board saw: a number of running subagents, or an unknown
+   operation.
 2. The worker spawns a subagent that runs `sleep 60` and calls `complete_task` without waiting for
    it. The refusal must name `Subagents still running in this session: 1.`
 
@@ -318,15 +321,16 @@ limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cat "$(ls -t "$TID
 The wait should show as a spawn `PreToolUse` and `PostToolUse`, then `SubagentStart` and
 `SubagentStop`. The send should show between those two as a `send_message` `PreToolUse` and
 `PostToolUse` with the subagent's `agent_id`, `tool_input.target` `/root` and an empty
-`tool_response`, with no extra `SubagentStart` or `SubagentStop`. The resume should show as a
-`followup_task` `PostToolUse` and a `SubagentStop`, with no `SubagentStart`. The interrupt should
-show as an `interrupt_agent` `PostToolUse` whose `tool_response` is the string
-`{"previous_status":"running"}`, with no `SubagentStop`. The failed start should show as a spawn
-`PreToolUse` only. `list_agents` has never been measured: it is known because the source only lists
-the subagents and their status. Re-read `core/src/tools/handlers/multi_agents_v2/list_agents.rs` at
-the new tag for a behaviour that changed. If any of this changes, change `src/subagent-ledger.ts`
-and the ledgers in `tests/fixtures/codex-ledger-*.jsonl` in the same PR as the pin. The containment
-preflight in step 5 already checks how the hooks are registered.
+`tool_response`, with no extra `SubagentStart` or `SubagentStop`. `wait_agent` can show more than
+once, because a message ends a wait too. The resume should show as a `followup_task` `PostToolUse`
+and a `SubagentStop`, with no `SubagentStart`. The interrupt should show as an `interrupt_agent`
+`PostToolUse` whose `tool_response` is the string `{"previous_status":"running"}`, with no
+`SubagentStop`. The failed start should show as a spawn `PreToolUse` only. `list_agents` has never
+been measured: it is known because the source only lists the subagents and their status. Re-read
+`core/src/tools/handlers/multi_agents_v2/list_agents.rs` at the new tag for a behaviour that
+changed. If any of this changes, change `src/subagent-ledger.ts` and the ledgers in
+`tests/fixtures/codex-ledger-*.jsonl` in the same PR as the pin. The containment preflight in step 5
+already checks how the hooks are registered.
 
 ## 11. Open the PR that changes the pinned version
 

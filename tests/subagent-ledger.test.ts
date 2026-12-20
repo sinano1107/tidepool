@@ -68,19 +68,17 @@ describe("Codex の台帳から走っている子を数える(ADR 0452 決定3)"
   });
 
   it("wait_agent と list_agents は数に効かず、門も閉じない", async () => {
-    const neutral = (tool: string, response: string) =>
-      line({ hook_event_name: "PreToolUse", tool_name: tool }) + line({ hook_event_name: "PostToolUse", tool_name: tool, tool_response: response });
-    expect(await count("codex", neutral("collaborationwait_agent", '{"message":"Wait completed.","timed_out":false}'))).toEqual({ running: 0 });
-    expect(await count("codex", ledger("codex", "B2") + neutral("collaborationlist_agents", '{"agents":[]}'))).toEqual({ running: 1 });
+    expect(await count("codex", called("collaborationwait_agent", {}, '{"message":"Wait completed.","timed_out":false}'))).toEqual({ running: 0 });
+    expect(await count("codex", ledger("codex", "B2") + called("collaborationlist_agents", {}, '{"agents":[]}'))).toEqual({ running: 1 });
   });
 
   // #4877 に記録された操作の順番(開発用 VM の same の review と、門の盤面の #3979 の review)から組み直した台帳で、実測の台帳そのものではない。
   it("子から /root への send_message は数に効かず、門も閉じない", async () => {
-    const same = spawned("a") + spawned("b") + spawned("c") + sent("/root") + stopped("a") + sent("/root") + stopped("b") + sent("/root") + stopped("c");
-    expect(await count("codex", same)).toEqual({ running: 0 });
-    const review3979 =
+    const oneSendPerChild = spawned("a") + spawned("b") + spawned("c") + sent("/root") + stopped("a") + sent("/root") + stopped("b") + sent("/root") + stopped("c");
+    expect(await count("codex", oneSendPerChild)).toEqual({ running: 0 });
+    const sevenSends =
       spawned("a") + spawned("b") + spawned("c") + sent("/root").repeat(4) + stopped("a") + sent("/root") + stopped("b") + sent("/root").repeat(2) + stopped("c");
-    expect(await count("codex", review3979)).toEqual({ running: 0 });
+    expect(await count("codex", sevenSends)).toEqual({ running: 0 });
   });
 
   it("台帳が無ければ子の操作が無いので 0", async () => {
@@ -119,8 +117,7 @@ describe("Codex の台帳から走っている子を数える(ADR 0452 決定3)"
   });
 
   it("途中で 0 未満になった数は、後の spawn で戻っても閉じたまま", async () => {
-    const spawned = line({ hook_event_name: "PostToolUse", tool_name: "collaborationspawn_agent", tool_response: '{"task_name":"/root/a"}' });
-    expect(await count("codex", line({ hook_event_name: "SubagentStop", agent_id: "a" }) + spawned)).toEqual({ closed: "a subagent count below zero (-1)" });
+    expect(await count("codex", stopped("a") + spawned("a"))).toEqual({ closed: "a subagent count below zero (-1)" });
   });
 
   it("読めない行は飛ばさずに閉じる", async () => {
