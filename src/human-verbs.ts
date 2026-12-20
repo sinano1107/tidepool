@@ -84,6 +84,7 @@ import {
   quarantineStopQuestions,
   quarantineStops,
   RESTORE_THE_BASELINE,
+  RESUME_PICKUP,
   RUN_WITH_AN_EMPTY_ROOM,
   tableRowEffortTrigger,
 } from "./quarantine.js";
@@ -1232,11 +1233,13 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         }
       },
     }),
-    // 検査を通らない「走らせない」は完全一致だけで選ぶ —— 綴りの違う回答で、広げていない取り分の停止が解けないように
+    // ADR 0477 決定6 の Status 追記: 検査を通らない「走らせない」と「pickup を再開する」は完全一致だけで選ぶ —— 綴りの違う回答で、広げていない取り分の停止が解けないように
     ...(containers && clock && {
       workerAllotment: async (value, answer) => {
         const stop = parseAllotmentStopValue(value!);
         const { task_id } = stop;
+        // 同: 「直した」という確認ではなく「直っていなくても再開する」という判断なので、確かめるものが無い
+        if (task_id === undefined && answer === RESUME_PICKUP) return;
         if (task_id !== undefined && answer === DO_NOT_RUN_TASK) {
           return {
             withAnswer: () => {
