@@ -10,7 +10,7 @@ import { openQuarantineQuestion } from "./quarantine.js";
 import { raisedRegistryStop, registryStillUnavailable } from "./registry-unreadable-error.js";
 
 import type { Slot } from "./slot.js";
-import { getTask, owedReleases, redecompose, redecomposeCancelRoots, returnToQueue, runningResolverFallingWith, type Task } from "./tasks.js";
+import { getTask, owedReleases, redecompose, redecomposeCancelRoots, releasePickup, returnToQueue, runningResolverFallingWith, type Task, wasOverCopyLimit } from "./tasks.js";
 import type { StopSession } from "./watchdog.js";
 import {
   ensureWorkspaceToken,
@@ -502,14 +502,22 @@ function runPlaceToRelease({ db, clock, resolve }: Pick<TeardownDeps, "db" | "cl
 }
 
 /** ADR 0477 決定6: 取り分の停止への回答が、写しの上限を超えて済まなかった解放を、後始末と同じ口でやり直す。場所の Quarantine が開いている解放は
- *  その受理のもの(ADR 0369)。`setAside` の task はまだ超えても取り置くか持つ。返すのは、まだ上限を超えて残った task。 */
-export function redoReleasesOverLimit(deps: Pick<TeardownDeps, "db" | "clock" | "resolve" | "githubAuth" | "boardHomeId">, defaultWorkspaceName: string | undefined, setAside: (taskId: string) => boolean): Task[] {
+ *  その受理のもの(ADR 0369)。`overLimit` は、まだ超える task の扱い。返すのは、まだ上限を超えて残った task。`boardHomeId` は省略できない ——
+ *  渡し忘れると、別の家の印を持つ場所へ運ぶ(ADR 0436 決定3・4)。 */
+export function redoReleasesOverLimit(
+  deps: Pick<TeardownDeps, "db" | "clock" | "resolve" | "githubAuth"> & { boardHomeId: string | undefined },
+  defaultWorkspaceName: string | undefined,
+  overLimit: (taskId: string) => Parameters<typeof releaseWorkspace>[9],
+): Task[] {
   const { db, clock } = deps;
-  const owed = () => owedReleases(db, defaultWorkspaceName).filter(({ place }) => !workspaceNeedsHuman(db, place)).map(({ task }) => task);
+  const owed = () =>
+    owedReleases(db, defaultWorkspaceName)
+      .filter(({ task, place }) => wasOverCopyLimit(db, task.id, releasePickup(db, task.id)) && !workspaceNeedsHuman(db, place))
+      .map(({ task }) => task);
   for (const task of owed()) {
     const place = runPlaceToRelease(deps, task);
     if (!place) continue;
-    releaseWorkspace(db, place, task, clock.now(), false, deps.githubAuth, undefined, teardownStep(db, task.id).completion, deps.boardHomeId, setAside(task.id) ? "set_aside" : "stop");
+    releaseWorkspace(db, place, task, clock.now(), false, deps.githubAuth, undefined, teardownStep(db, task.id).completion, deps.boardHomeId, overLimit(task.id));
   }
   return owed();
 }

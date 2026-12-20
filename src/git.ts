@@ -203,6 +203,8 @@ export function gitStatus(cwd: string): string {
 }
 
 type View = (args: string[], overrides?: NodeJS.ProcessEnv, input?: string) => string;
+/** view の git の出力を byte のまま —— UTF-8 でない path を文字列に読むと別の名前になる。 */
+type RawView = (args: string[]) => Buffer;
 type Runner = (cwd: string, args: string[], env?: NodeJS.ProcessEnv, input?: string) => Buffer;
 
 /** ADR 0356 決定3: borrow the checkout's objects while keeping its config, index, and ignore metadata out of the board's view.
@@ -219,7 +221,7 @@ function withWorkerTreeGit<T>(cwd: string, use: (view: View, gitDir: string) => 
   return viewWith((dir, args, env, input) => runOnWorkerTree(dir, args, env, input, deadline), cwd, use, objectsFrom);
 }
 
-function viewWith<T>(runner: Runner, cwd: string, use: (view: View, gitDir: string) => T, objectsFrom: string, mode: "view" | "stage" = "view"): T {
+function viewWith<T>(runner: Runner, cwd: string, use: (view: View, gitDir: string, raw: RawView) => T, objectsFrom: string, mode: "view" | "stage" = "view"): T {
   const stage = mode === "stage";
   const format = git(objectsFrom, "rev-parse", "--show-object-format");
   const objects = git(objectsFrom, "rev-parse", "--path-format=absolute", "--git-path", "objects");
@@ -237,7 +239,7 @@ function viewWith<T>(runner: Runner, cwd: string, use: (view: View, gitDir: stri
     if (stage) stagingHostStep(init);
     else init();
     const env = { GIT_DIR: dir, GIT_WORK_TREE: resolve(cwd), GIT_INDEX_FILE: join(dir, "index"), ...(!stage && { GIT_OBJECT_DIRECTORY: objects }) };
-    return use((args, overrides, input) => runner(dir, args, { ...env, ...overrides }, input).toString(), dir);
+    return use((args, overrides, input) => runner(dir, args, { ...env, ...overrides }, input).toString(), dir, (args) => runner(dir, args, env));
   } finally {
     removeTree(dir);
   }
@@ -560,20 +562,20 @@ export class CopyBudget {
   private granted = 0;
   private written = 0;
 
-  constructor() {
+  constructor(limit?: number) {
     try {
-      this.limit = currentIngestLimit("tip", tmpdir());
+      this.limit = limit ?? currentIngestLimit("tip", tmpdir());
     } catch (cause) {
       throw new CheckoutHostError(`the board cannot read the free space of its temporary directory: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     }
   }
 
   /** これから写す `paths`(`cwd` からの相対)を見積もる。lstat できない path は数えない —— 写せるかは写す手が判じる。 */
-  takeFiles(cwd: string, paths: Iterable<string>): void {
+  takeFiles(cwd: string, paths: Iterable<string | Buffer>): void {
     for (const path of paths) {
       let bytes: number;
       try {
-        const stat = lstatSync(join(cwd, path));
+        const stat = lstatSync(typeof path === "string" ? join(cwd, path) : Buffer.concat([Buffer.from(`${cwd}/`), path]));
         bytes = stat.isDirectory() ? 0 : stat.blocks * 512;
       } catch {
         continue;
@@ -590,7 +592,10 @@ export class CopyBudget {
 
   /** 使い捨ての stage に渡す写し —— その stage の一時 repo は消えるので、使った分を後の段に残さない。 */
   forThrowaway(): CopyBudget {
-    return Object.assign(new CopyBudget(), this);
+    const copy = new CopyBudget(this.limit);
+    copy.granted = this.granted;
+    copy.written = this.written;
+    return copy;
   }
 
   private take(bytes: number): void {
@@ -598,6 +603,9 @@ export class CopyBudget {
     if (this.granted > this.limit) throw new CopyOverLimitError(this.limit);
   }
 }
+
+/** `-z` の git の出力を path ごとの byte に切る。 */
+const splitPaths = (listed: Buffer): Buffer[] => listed.toString("latin1").split("\0").filter(Boolean).map((path) => Buffer.from(path, "latin1"));
 
 export function stagingHostStep<T>(step: () => T): T {
   try {
@@ -634,8 +642,8 @@ function noFreeSpace(dir: string): boolean {
  *  out but not handed over (the boundary of ADR 0494), and linked worktrees among them are the caller's to tell apart. ADR 0491 決定4: the tree may hold
  *  gitlinks a nested repo in the worktree added —— each caller's `use` judges them while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
  *  untyped Error before the worktree is read —— borrow the named place's objects inside `use`, after the stage. */
-export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[] = [], budget = new CopyBudget()): T {
-  return viewWith(runOnWorkerTree, cwd, (view, gitDir) => {
+export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[], budget: CopyBudget): T {
+  return viewWith(runOnWorkerTree, cwd, (view, gitDir, raw) => {
     let tree: string;
     let nested: string[];
     try {
@@ -647,8 +655,10 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       const excluded = [...exclude, ...baseGitlinks(cwd, [{ path: "", head }], entriesOf), ...nested];
       const paths = viewPathspecs(excluded);
       // 入れ子の repo は worker が幾つでも作れる —— argv でなく file で渡す(E2BIG)
-      // ADR 0477 決定3: `add` が object にする file を先に見積もる —— `exclude` の分だけ多く数える
-      budget.takeFiles(cwd, view(["ls-files", "--others", "--modified", "--exclude-standard", "-z"]).split("\0").filter(Boolean));
+      // ADR 0477 決定3: `add` が object にする file を先に見積もる —— `exclude` の分だけ多く数える。seed した index は stat を持たないので、先に
+      // refresh しないと `--modified` と `add` が追っている file の中身を2度読む
+      view(["update-index", "-q", "--refresh"]);
+      budget.takeFiles(cwd, splitPaths(raw(["ls-files", "--others", "--modified", "--exclude-standard", "-z"])));
       const pathspecs = join(gitDir, "pathspecs");
       stagingHostStep(() => writeFileSync(pathspecs, paths.join("\0")));
       view(["add", "-A", `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"]);
@@ -711,8 +721,8 @@ export function boardWriteNestedTrees<T>(
   objectsFrom: string,
   deadline: number,
   use: (tree: string, gitDir: string, repos: string[]) => T,
+  budget: CopyBudget,
   fallback?: { recorded: RecordedParent; isLinkedWorktree: (path: string) => boolean; reportedExclusions: string[]; boardOnlyPaths: string[] },
-  budget = new CopyBudget(),
 ): T {
   const bounded = boundedRunner(deadline, (args) => subcommandOf(args) === "check-ignore");
   return viewWith(bounded, checkout, (view, gitDir) => {
@@ -803,7 +813,7 @@ export function boardWriteWorktree<T>(
   recorded: RecordedParent,
   use: (tree: string, gitDir: string, paths: { excluded: string[]; nested: string[] }) => T,
   { boardOnlyPaths, isLinkedWorktree }: { boardOnlyPaths: string[]; isLinkedWorktree: (path: string) => boolean },
-  budget = new CopyBudget(),
+  budget: CopyBudget,
 ): T {
   // ADR 0509 決定1: 1段目の stage(`add -A`)は読めない規則を規則なしとして読む —— 2段目の一番上の階層も同じ判定(#4743 は入れ子だけを止める)
   const bounded = boundedRunner(deadline);

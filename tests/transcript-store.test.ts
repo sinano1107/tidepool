@@ -1,8 +1,10 @@
+import { constants } from "node:buffer";
 import { once } from "node:events";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
+import { claudeLedgerPath, claudeSubagents } from "../src/subagent-ledger.js";
 import { type PromptRecord, recordSession, TranscriptStore, wasCut } from "../src/transcript-store.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -96,4 +98,19 @@ it("上限に届いた台帳は観測で当たりになり、印は1度だけ足
   expect(readFileSync(ledger, "utf8").split("\n").filter((line) => line.includes("tidepool_record_cut"))).toHaveLength(1);
   transcript.stream.destroy();
   transcript.stderr.destroy();
+});
+
+it("1つの文字列に読めない大きさの記録は、どの読み口でも上限で切れた記録に読まれ、投げない(ADR 0477 決定3)", async () => {
+  const store = new TranscriptStore(await tempDir("tidepool-transcripts-"));
+  const tooLong = (path: string) => {
+    writeFileSync(path, '{"type":"result"}\n');
+    truncateSync(path, constants.MAX_STRING_LENGTH + 1); // sparse —— disk には書かない
+  };
+  tooLong(join(store.dir, "t-1.7.stream.jsonl"));
+  tooLong(store.hookLedgerPath("t-1", 7));
+  tooLong(claudeLedgerPath(store.dir, "t-1", 3));
+
+  expect(wasCut(store.readStream("t-1", 7)!)).toBe(true);
+  expect(wasCut(store.readHookLedger("t-1", 7)!)).toBe(true);
+  expect(claudeSubagents(store.dir)("t-1", 3)).toEqual({ closed: expect.any(String) });
 });

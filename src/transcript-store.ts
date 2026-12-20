@@ -1,3 +1,4 @@
+import { constants } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, createWriteStream, openSync, readFileSync, rmSync, statSync, type WriteStream, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -73,15 +74,20 @@ export function promptInput(prompt: PromptRecord): { system: string; user: strin
     : { system: "", user: board + (prompt.workspaceInstructions ?? "") + prompt.placement.separator + prompt.task };
 }
 
-/** 記録のファイルの行。無いファイルは null、他の fs の例外は投げる。 */
-function readLines(path: string): string[] | null {
+/** 記録の file(transcript・stderr・台帳)の中身。読み手は全部ここを通る。無い file は null、他の fs の例外は投げる。1つの文字列に読めない大きさの
+ *  file は中身を読まず、上限で切れた記録と同じ形(切れた印だけ)で返す(ADR 0477 決定3)—— 空きの大きいディスクの上限はこの大きさを越えうる。
+ *  全部を見ていない読み手が「起きなかった」と言わず、読みの例外が session を閉じる手を落とさない。 */
+export function readRecordFile(path: string): string | null {
   try {
-    return readFileSync(path, "utf8").split("\n");
+    if (statSync(path).size > constants.MAX_STRING_LENGTH) return `${CUT_MARK}\n`;
+    return readFileSync(path, "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
   }
 }
+
+const readLines = (path: string): string[] | null => readRecordFile(path)?.split("\n") ?? null;
 
 /** 開いた session の transcript。`stream` の path は fd から作った stream が持たないので別に運ぶ。`limit` はこの session の記録の file
  *  1つずつの上限(byte、ADR 0477 決定3・5)で、開いた時の空きから導く。 */
@@ -94,7 +100,7 @@ export interface Transcript {
 
 /** 記録の file が上限で切れた印(ADR 0477 決定3)—— 盤面が末尾に足す1行で、ここから後は記録に無い。transcript にも台帳にも同じ行を書く:
  *  どちらの読み手も知らない行を「読めた」に数えない。 */
-export const CUT_MARK = JSON.stringify({ type: "tidepool_record_cut", message: "The board stopped recording here: this session reached the limit on what the board records from it." });
+const CUT_MARK = JSON.stringify({ type: "tidepool_record_cut", message: "The board stopped recording here: this session reached the limit on what the board records from it." });
 
 export const isCutMark = (line: string): boolean => line === CUT_MARK;
 

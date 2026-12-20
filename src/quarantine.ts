@@ -105,16 +105,21 @@ export function skillInjectionRepair(workspace: WorkspaceConfig, branch: string,
 const LIMIT_RAISED = "the limit was raised";
 export const DO_NOT_RUN_TASK = "do not run this task";
 
-/** 取り分の停止の記録: 当たった事実と、その session の task(Board call には無い)。値の列に JSON で持つ。 */
-type AllotmentStop = AllotmentHit & { task_id?: string };
+/** 取り分の停止の記録: 当たった事実と、その session の task(Board call には無い)。値の列に JSON で持つ。`by_release` は、session の後の解放の写しが
+ *  当たった停止(ADR 0477 決定6)—— 当たりで回収した session は無い。 */
+type AllotmentStop = AllotmentHit & { task_id?: string; by_release?: true };
 
 export const parseAllotmentStopValue = (value: string) => JSON.parse(value) as AllotmentStop;
 
 export const allotmentOf = ({ resource, amount }: Pick<AllotmentHit, "resource" | "amount">): string => showAmount[resource](amount);
 
-/** 取り分の停止を立てる。`who` は当たった単位を名乗る、文の主語になる句(worker session か Board call)。 */
-export function registerAllotmentStop(db: Db, stop: AllotmentStop, who: string, now: Date, then = "so the board reclaimed it"): ResourceStop {
-  return registerResourceStop(db, "workerAllotment", JSON.stringify(stop), `${who} reached its limit of ${allotmentOf(stop)}, ${then}`, now);
+/** 単位 `who`(文の主語になる句 —— worker session か Board call)が取り分に当たったことと、盤面がしたこと。 */
+export const allotmentHitSentence = (stop: AllotmentStop, who: string): string =>
+  `${who} reached its limit of ${allotmentOf(stop)}, so the board ${stop.by_release ? "copied nothing" : "reclaimed it"}`;
+
+/** 取り分の停止を立てる。 */
+export function registerAllotmentStop(db: Db, stop: AllotmentStop, who: string, now: Date): ResourceStop {
+  return registerResourceStop(db, "workerAllotment", JSON.stringify(stop), allotmentHitSentence(stop, who), now);
 }
 
 /** 開いている取り分の停止。 */
@@ -127,7 +132,7 @@ export function openAllotmentStop(db: Db): ResourceStop | undefined {
 
 const RAISE_RECORD_LIMIT = "give the disk that holds the board's records more free space: enlarge it, or remove files the board does not need from it";
 
-/** 取り分を広げる手。`memory` と `pids` は `readHostSize` が小さいほうを取る値の一覧、ほかは `ingestLimit` が導く元の空き。 */
+/** 取り分を広げる手。`memory` と `pids` は `readHostSize` が小さいほうを取る値の一覧、ほかは `currentIngestLimit` が導く元の空き。 */
 const RAISE_THE_LIMIT: Record<AllotmentHit["resource"], string> = {
   memory: "give this VM or host more memory, or raise the memory limit of the board's systemd unit or of a slice above it if that is the lower one",
   pids:
@@ -342,7 +347,7 @@ export const QUARANTINES = [
       const title = "a worker session reached its limit — pickup is stopped";
       // tip の当たりは解放でも起きる(ADR 0477 決定6): 作業は task の checkout に残り、どちらの回答もそれを先に片づける
       const carried = stop.resource === "tip"
-        ? { where: `Work of task ${stop.task_id} may still be only in its task checkout, which the board keeps.`, raised: "The board then carries the work onto the task branch, and the task runs from its place in the queue.",
+        ? { where: `Work of task ${stop.task_id} may still be only in its task checkout, which the board keeps.`, raised: "The board then carries the work onto the task branch before the task runs again.",
             notRun: " Work still only in the task checkout is kept off the task branch, and another question says what was kept." }
         : { where: `Task ${stop.task_id} went back to the queue in its current place.`, raised: "The task then runs from its place in the queue.", notRun: "" };
       return {

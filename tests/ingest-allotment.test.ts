@@ -3,11 +3,13 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { markNamedPlace } from "../src/belonging-mark.js";
+import { enumerateHostSkills } from "../src/claude-worker.js";
 import { CodexWorker } from "../src/codex-worker.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { codexLedgerPath } from "../src/subagent-ledger.js";
 import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, recordingSpawn, withHealthyUsage } from "./fakes.js";
-import { api, bootClaudeOn, bootTidepool, callAsTask, checkoutOf, claudeSpawnOf, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, type BootOptions, bootClaudeOn, bootTidepool, callAsTask, checkoutOf, claudeSpawnOf, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -125,11 +127,10 @@ it.each([
   ["Codex", "transcript", "1 MiB of transcript", runCodex],
   ["Codex", "stderr", "1 MiB of stderr output", runCodex],
   ["Codex", "subagent_ledger", "1 MiB of subagent ledger", runCodex],
-  ["Codex", "hook_ledger", "1 MiB of tool-call ledger", runCodex],
-] as const)("%s の session の %s が上限に届くと、回収されて task は todo へ戻り、停止が1つ立って次の task は走らず、記録に切れた印が残る", async (_harness, resource, named, run) => {
+  ["Codex", "hook_ledger", "1 MiB of hook ledger", runCodex],
+] as const)("%s の session の %s が上限に届くと、session は回収され、その資源を名指す停止が立ち、記録に切れた印が残る", async (_harness, resource, named, run) => {
   fsHook.free = SMALL_DISK;
   const { task, child, exit, ledgers } = await run();
-  const next = queueWork(t, "waits behind it");
   const session = String(sessionId(t.db, task.id));
 
   let file: string;
@@ -150,16 +151,7 @@ it.each([
   const [stop] = await open();
   expect(stop.purpose).toContain(named);
   expect(stop.purpose).toContain(task.id);
-  expect(stop.question_items[0].options).toEqual(["the limit was raised", "do not run this task"]);
   expect(readFileSync(file, "utf8")).toMatch(CUT);
-  await released();
-  await t.clock.advance(HOUR);
-  const queue = (await api(t.baseUrl, "GET", "/api/queue")).json;
-  expect(queue.halts).toEqual([{ kind: "workerAllotment" }]);
-  expect(queue.tasks.filter((x: any) => [task.id, next.id].includes(x.id)).map((x: any) => [x.id, x.status])).toEqual([
-    [task.id, "skipped"],
-    [next.id, "todo"],
-  ]);
 });
 
 it("subagent の台帳が上限に届いた session の完了は、次の tick を待たずに通らない —— 以後の subagent を数えられない成果を記録せず、停止が立つ", async () => {
@@ -186,9 +178,9 @@ const events = async (id: string): Promise<any[]> => (await api(t.baseUrl, "GET"
 const started = () => t.worker.started.map((x) => x.id);
 
 /** 走っている session の checkout に `big.bin` を書いた盤面。`commit` すればタスクブランチに、しなければ worktree だけに在る。 */
-async function bigWork({ commit }: { commit: boolean }) {
+async function bigWork({ commit }: { commit: boolean }, options: BootOptions = {}) {
   const workspace = await makeWorkspace("sandbox");
-  t = await bootTidepool({ workspace });
+  t = await bootTidepool({ workspace, ...options });
   const task = queueWork(t, "writes a big file");
   await t.clock.advance(HOUR);
   expect(started()).toEqual([task.id]);
@@ -247,6 +239,7 @@ it("tip の写しが上限を超えると何も写さずに停止だけが立ち
 
   fsHook.free = undefined;
   expect((await answer(stop, "the limit was raised")).status).toBe(200);
+  expect(fsHook.tipCopies).toBeGreaterThan(0); // 上の 0 は、写しの dir の名前が変わって数えなくなったからではない
   expect(onBranch()).toBe(String(BIG.length));
   await vi.waitFor(() => expect(started()).toEqual([task.id, task.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
   const resumed = checkoutOf(t.db, task.id);
@@ -261,8 +254,14 @@ it("「この task を走らせない」は、運べない作業を盤面が持�
   expect((await answer(stop, "do not run this task")).status).toBe(200);
 
   const asked = (await open()).filter((q) => q.parent_id === task.id);
-  expect(asked.filter((q) => q.question_cancel_option === "abandon")).toHaveLength(1);
-  expect(asked.find((q) => q.question_cancel_option === "abandon").purpose).toContain("2 MiB of work copied out of the task checkout");
+  const [failure, ...more] = asked.filter((q) => q.question_cancel_option === "abandon");
+  expect(more).toEqual([]);
+  expect(failure.title).toContain("over the limit of 2 MiB of work copied out of the task checkout");
+  expect(failure.purpose).toContain("so the board reclaimed it");
+  const kept = asked.find((q) => q.id !== failure.id);
+  expect(kept.purpose).toContain("is over the limit of 2 MiB");
+  expect(kept.purpose).toContain("once the board's temporary directory has more free space");
+  for (const { title, purpose } of asked) expect(`${title}\n${purpose}`).not.toMatch(/could not (be )?read/);
   expect((await events(task.id)).find((e) => e.kind === "task_checkout_held").payload).toMatchObject({ cause: "over_limit" });
   expect(existsSync(join(checkout, "big.bin"))).toBe(true);
   expect(onBranch()).toBeUndefined();
@@ -280,6 +279,7 @@ it("報告せずに終わった session の未 commit の作業が上限を超�
   const stop = (await open()).find((q) => q.question_quarantine_kind === "workerAllotment");
   const failure = (await open()).find((q) => q.question_cancel_option === "abandon");
   expect(stop.purpose).toContain("so the board copied nothing");
+  expect(stop.purpose).not.toContain("reclaimed"); // session は自分で終わった
   expect(onBranch()).toBeUndefined();
 
   fsHook.free = undefined;
@@ -301,4 +301,97 @@ it("決着した task の checkout が上限を超えても停止は立たない
   expect(onBranch()).toBe(String(BIG.length));
   expect((await open()).map((q) => q.question_quarantine_kind)).toEqual([]);
   await vi.waitFor(() => expect(started()).toEqual([task.id, next.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+});
+
+it("メモリの停止への「この task を走らせない」は、作業も写しの上限を超えていれば、両方の資源を名指す failure question を1枚だけ立てる(ADR 0477 決定6)", async () => {
+  const { task } = await bigWork({ commit: true });
+  fsHook.free = SMALL_TMP;
+  t.containers.hitAllotment(task.id, "memory");
+  t.worker.exitWith(task.id, KILLED);
+  await vi.waitFor(async () => expect(await open()).toHaveLength(1), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await released();
+  const [stop] = await open();
+  expect(stop.purpose).toContain("4096 MiB of memory");
+
+  expect((await answer(stop, "do not run this task")).status).toBe(200);
+
+  const [failure, ...more] = (await open()).filter((q) => q.parent_id === task.id && q.question_cancel_option === "abandon");
+  expect(more).toEqual([]);
+  expect(failure.purpose).toContain("4096 MiB of memory");
+  expect(failure.purpose).toContain("2 MiB of work copied out of the task checkout");
+});
+
+it("Board call の停止が開いている間に終わった session の作業が上限を超えれば、「取り分を広げた」は受理され、作業は盤面が持つ —— その停止には「走らせない」の出口が無い", async () => {
+  const recorder = recordingSpawn();
+  const runtime = new FakeContainerRuntime(recorder.spawn);
+  const { task, checkout, onBranch } = await bigWork({ commit: true }, { containerRuntime: runtime, hostSkills: enumerateHostSkills });
+  fsHook.free = SMALL_TMP;
+  const pending = api(t.baseUrl, "GET", "/api/skills");
+  await vi.waitFor(() => expect(recorder.calls).toHaveLength(1));
+  runtime.hitAllotment(runtime.created.at(-1)!, "memory");
+  recorder.emitExit(null, "SIGKILL");
+  await pending;
+  await vi.waitFor(async () => expect(await open()).toHaveLength(1));
+  const [stop] = await open();
+  t.worker.exitWith(task.id, { ...QUIET_EXIT });
+  await vi.waitFor(async () => expect(await open()).toHaveLength(2), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await released();
+  await t.clock.advance(HOUR); // 停止が名指さない解放も、poll は名前の場所の Quarantine に変えない
+  expect((await open()).filter((q) => q.question_quarantine_kind).map((q) => q.id)).toEqual([stop.id]);
+
+  runtime.allotments.board_call = { memory: 1024 * MIB, pids: 64 };
+  expect((await answer(stop, "the limit was raised")).status).toBe(200);
+
+  expect((await events(task.id)).find((e) => e.kind === "task_checkout_held").payload).toMatchObject({ cause: "over_limit" });
+  expect(existsSync(join(checkout, "big.bin"))).toBe(true);
+  expect(onBranch()).toBeUndefined();
+  expect((await open()).filter((q) => q.question_quarantine_kind)).toEqual([]);
+});
+
+it("解放の前に cancel された task の作業が上限を超えても停止は立たず、作業は盤面が持つ", async () => {
+  const { task, next, checkout } = await bigWork({ commit: true });
+  fsHook.free = SMALL_TMP;
+  const session = String(sessionId(t.db, task.id));
+  t.containers.hold(task.id);
+  t.worker.exitWith(task.id, { ...QUIET_EXIT });
+  await vi.waitFor(async () => expect(await open()).toHaveLength(1));
+  expect((await answer((await open())[0], "abandon")).status).toBe(200);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("cancelled");
+
+  t.containers.fireEmpty(session);
+  await released();
+
+  expect((await open()).filter((q) => q.question_quarantine_kind)).toEqual([]);
+  expect((await events(task.id)).find((e) => e.kind === "task_checkout_held").payload).toMatchObject({ cause: "over_limit" });
+  expect(existsSync(join(checkout, "big.bin"))).toBe(true);
+  await vi.waitFor(() => expect(started()).toEqual([task.id, next.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+});
+
+it("停止への回答がやり直す解放も、別の盤面の家の印を持つ名前の場所へは運ばず、その workspace の Quarantine にする(ADR 0436 決定3・4)", async () => {
+  const { workspace, onBranch } = await tipOverLimit();
+  const [stop] = await open();
+  markNamedPlace(workspace.path, "another-board-home", () => {});
+  fsHook.free = undefined;
+
+  await answer(stop, "the limit was raised");
+
+  expect(onBranch()).toBeUndefined();
+  const [quarantine] = (await open()).filter((q) => q.question_quarantine_kind === "workspace");
+  expect(quarantine.purpose).toContain("another-board-home");
+});
+
+it("取り分の停止が開いていても、写しの上限に依らない済んでいない解放の Quarantine は poll が戻す(ADR 0369 決定4)", async () => {
+  const { task, workspace } = await bigWork({ commit: false });
+  t.containers.hitAllotment(task.id, "memory");
+  markNamedPlace(workspace.path, "another-board-home", () => {}); // 名前の場所の事情で解放が済まない
+  t.worker.exitWith(task.id, KILLED);
+  await vi.waitFor(async () => expect((await open()).map((q) => q.question_quarantine_kind).sort()).toEqual(["workerAllotment", "workspace"]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await released();
+  const quarantine = (await open()).find((q) => q.question_quarantine_kind === "workspace");
+  // 受理が済まないまま閉じた形(setup のみ)
+  t.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(quarantine.id);
+
+  await t.clock.advance(HOUR);
+
+  expect((await open()).map((q) => q.question_quarantine_kind).sort()).toEqual(["workerAllotment", "workspace"]);
 });

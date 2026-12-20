@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { boardReadTree, boardWriteTree, CheckoutHostError, CheckoutUnreadableError } from "../src/git.js";
+import { boardReadTree, boardWriteTree, CheckoutHostError, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
 import { checkoutPickupPredicates, discardUncommitted } from "../src/pickup-predicates.js";
 import { registerTask } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
@@ -339,7 +339,7 @@ it("objects を借りる repo を渡した stage は、worktree を読む前に�
 
   const failure = (() => {
     try {
-      boardWriteTree(workspace.path, git(workspace.path, "rev-parse", "HEAD"), borrowing, use, exclude);
+      boardWriteTree(workspace.path, git(workspace.path, "rev-parse", "HEAD"), borrowing, use, exclude, new CopyBudget());
     } catch (err) {
       return err;
     }

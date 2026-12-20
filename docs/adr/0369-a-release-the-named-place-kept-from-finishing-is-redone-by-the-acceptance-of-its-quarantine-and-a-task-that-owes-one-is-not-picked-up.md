@@ -1,5 +1,7 @@
 # 名前の場所の事情で済まなかった解放は、その workspace の Quarantine の受理がやり直す —— 済んでいない解放を持つ task は走らせない
 
+**Status 追記: 決定4 の不変条件「済んでいない解放がある場所には Quarantine が開いている」に例外が1つある —— 写しが session の取り分を超えて済まなかった解放は、取り分の停止が開いている間は Quarantine を立て直さない。名前の場所は壊れておらず、pickup はその停止が止め、解放はその停止への回答がやり直す([ADR 0477](0477-the-floor-bounds-how-much-a-worker-consumes-and-an-allotment-hit-stops-pickup-once.md) の Status 追記、2026-12-20、issue #4478)。**
+
 **Status 追記: 決定1 の「届かなかった merge back を受理が撃ち直す」は、conflict については外れる —— conflict は書く先だけを止め、収束が立てる解き手が受ける。名前の場所の資源の故障で届かなかった merge back は今どおり([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定1・4、2026-12-11、issue #4509)。**
 
 **Status 追記: 決定5(worker の repo の故障で残した checkout)と決定7(削除は運ぶ段の完了だけに依る)は、一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1〜3、2026-12-10、issue #4340)。**

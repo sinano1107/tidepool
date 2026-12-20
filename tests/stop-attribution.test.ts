@@ -14,12 +14,11 @@ import { completeRca, listHaltedRefires, markHaltedRefire, proposeFromMaterial, 
 import { Slot } from "../src/slot.js";
 import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, logDecision, pickupTask, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
-import { CUT_MARK } from "../src/transcript-store.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { declared, fixtureMemoryBoard } from "./declared.js";
-import { definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, FakeClock, noRetrospectiveCalls, recordPrompt } from "./fakes.js";
+import { cutMarkLine, definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, FakeClock, noRetrospectiveCalls, recordPrompt } from "./fakes.js";
 import { api, bootTidepool, followedRows, HUMAN_WEBUI, interviewExaminee, judgmentRows, QUIET_EXIT, registerWork, skillCall, skillsInit, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -293,7 +292,7 @@ it("a session whose transcript the projector could not read is judged with actio
 
 it("a session whose transcript was cut at its limit is judged with actions and skills null —— what it lacks may be past the cut (ADR 0477 決定3)", async () => {
   const b = fixture();
-  await stoppedWithTranscript(b, [...claudeLines(b.entry), CUT_MARK]);
+  await stoppedWithTranscript(b, [...claudeLines(b.entry), cutMarkLine()]);
 
   await b.sweep();
 

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -14,7 +14,7 @@ import {
   type WorkerSessionSettingsInput,
 } from "../src/sandbox.js";
 import { claudeLedgerPath, claudeSubagents } from "../src/subagent-ledger.js";
-import { CUT_MARK } from "../src/transcript-store.js";
+import { cutAtLimit } from "./fakes.js";
 import { addSubmodule, git } from "./harness.js";
 
 /** 呼び出し側が渡すホストの事実(ADR 0257): task temp のパスと `/lib64` の有無。関数は純粋なまま、
@@ -779,7 +779,7 @@ describe("走っている subagent の台帳の hook(ADR 0452 決定3・5)", () 
       expect(claudeSubagents(logDir)("task", 1)).toEqual({ running: 1 });
       expect(readFileSync(ledger, "utf8").trim().split("\n")).toHaveLength(1);
       // 盤面が足す切れた印は、門を閉じる
-      appendFileSync(ledger, `${CUT_MARK}\n`);
+      cutAtLimit(ledger);
       expect(claudeSubagents(logDir)("task", 1)).toMatchObject({ closed: expect.any(String) });
     } finally {
       rmSync(logDir, { recursive: true, force: true });

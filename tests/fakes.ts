@@ -94,7 +94,7 @@ import type {
   StopBehaviorDraftInput,
 } from "../src/retrospective.js";
 import type { Task } from "../src/tasks.js";
-import { TranscriptStore, workerPromptRecord } from "../src/transcript-store.js";
+import { recordSession, TranscriptStore, workerPromptRecord } from "../src/transcript-store.js";
 import type { TranslationClient, TranslationResult } from "../src/translate.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import type { WorkerAdapter, WorkerExit } from "../src/worker.js";
@@ -1938,4 +1938,22 @@ export async function boardCallSystemPrompt(): Promise<string> {
   const i = args.indexOf("--system-prompt");
   if (i === -1) throw new Error("the runner passed no --system-prompt");
   return args[i + 1]!;
+}
+
+/** `path` の記録を、盤面が上限で切った記録にする —— 盤面が台帳に印を足す手そのもので、既にある中身の後ろに印の行が付く。 */
+export function cutAtLimit(path: string): void {
+  const idle = () => new PassThrough();
+  const transcript = { streamPath: "", stream: idle(), stderr: idle(), limit: 0 } as unknown as Parameters<typeof recordSession>[1];
+  recordSession({ stdout: idle(), stderr: idle() }, transcript, { subagent_ledger: path }, () => {})();
+}
+
+/** 盤面が上限で切った記録の末尾に足す行。 */
+export function cutMarkLine(): string {
+  const dir = mkdtempSync(join(tmpdir(), "tidepool-cut-mark-"));
+  try {
+    cutAtLimit(join(dir, "record"));
+    return readFileSync(join(dir, "record"), "utf8").trimEnd();
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 }

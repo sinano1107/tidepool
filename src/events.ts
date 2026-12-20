@@ -199,6 +199,9 @@ export type EventPayload =
   // ADR 0494 決定3: nested_repos は書いた段が自分の入れ子の worktree の項目(1段目は `keptNestedWorktreeRef`、2段目は `keptWorktreeNestedRef`)に取った入れ子の
   // repo —— ADR 0506 決定1: refs はもう一方の段が書いた ref も持つが、nested_repos はその段の分を持たない
   | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refused?: RefusedWork; nested_repos?: string[]; excluded?: string[]; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
+  // ADR 0477 決定6: pickup の checkout の、記録に無い作業を写すと上限(`limit`、byte)を超えるので、解放が運ばなかった。この解放だけを、取り分の停止が
+  // 開いている間 poll は名前の場所の故障に数えず、停止への回答がやり直す
+  | { kind: "task_checkout_over_copy_limit"; pickup: number; limit: number }
   // ADR 0485 決定2: 取り置きの2段がどちらも名前の場所の側以外の原因で落ち、盤面が pickup の checkout を消さずに持つ —— 在り処は持たない。
   // stage は試した段、files と bytes は持った時点の regular file の数と合計(at_least なら walk の上限で止まった下限)
   | { kind: "task_checkout_held"; pickup: number; exit: HeldExit; stage: "worktree"; cause: HeldCause; files: number; bytes: number; at_least: boolean }

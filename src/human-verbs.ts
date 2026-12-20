@@ -70,6 +70,7 @@ import { whyNotPositiveInteger } from "./positive-integer.js";
 import type { AllotmentHit, ProcessContainers } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import {
+  allotmentHitSentence,
   allotmentOf,
   DO_NOT_RUN_TASK,
   endSentence,
@@ -1248,10 +1249,12 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       workerAllotment: async (value, answer) => {
         const stop = parseAllotmentStopValue(value!);
         const { task_id } = stop;
-        const release = (setAside: (taskId: string) => boolean) =>
-          refuseOnError(() => redoReleasesOverLimit({ db: deps.db, clock, resolve: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace), githubAuth: deps.githubAuth }, deps.workspace?.name, setAside));
+        const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+        const release = (overLimit: Parameters<typeof redoReleasesOverLimit>[2]) =>
+          refuseOnError(() => redoReleasesOverLimit({ db: deps.db, clock, resolve, githubAuth: deps.githubAuth, boardHomeId: deps.boardState?.homeId }, deps.workspace?.name, overLimit));
         if (task_id !== undefined && answer === DO_NOT_RUN_TASK) {
-          await release(() => true);
+          const because = `${allotmentHitSentence(stop, `The worker session for task "${getTask(deps.db, task_id)!.title}" (${task_id})`)}. The human answered "${DO_NOT_RUN_TASK}".`;
+          await release(() => ({ set_aside: true, because }));
           return {
             withAnswer: () => {
               if (sessionInTeardown(deps.db)?.taskId === task_id) {
@@ -1264,8 +1267,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
                 deps.db,
                 task,
                 `stopped at its limit of ${allotmentOf(stop)}: ${task.title}`,
-                `the worker session for task "${task.title}" (${task_id}) reached its limit of ${allotmentOf(stop)} and the board reclaimed it. ` +
-                  `The human answered "${DO_NOT_RUN_TASK}".`,
+                because,
                 clock.now(),
               );
             },
@@ -1275,8 +1277,8 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         if (now.amount <= stop.amount) {
           throw new DomainError(`the limit was not raised: it is now ${allotmentOf(now)}, and it was ${allotmentOf(stop)} when this question was raised`);
         }
-        // 停止が名指さない task(停止は Board call が立てた)には「走らせない」の出口が無いので、まだ超えれば取り置く
-        const [over] = await release((taskId) => taskId !== task_id);
+        // ADR 0477 決定6: 停止が名指さない task(停止は Board call が立てた)には「走らせない」の出口が無いので、まだ超えれば取り置く
+        const [over] = await release((taskId) => (taskId === task_id ? "stop" : { set_aside: true }));
         if (over) {
           const limit = currentIngestLimit("tip", tmpdir());
           throw new DomainError(`the work in the task checkout of task ${over.id} still exceeds the limit of ${allotmentOf({ resource: "tip", amount: limit })}, so the board has not carried it onto its task branch`);

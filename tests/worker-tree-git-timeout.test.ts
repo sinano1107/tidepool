@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { latestEventOfTask, listEvents } from "../src/events.js";
-import { boardViewStatus, boardWriteTree, CheckoutUnreadableError } from "../src/git.js";
+import { boardViewStatus, boardWriteTree, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
 import { completeTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
 import { commitRoomCopy, recordTaskCheckoutTip, releaseWorkspace } from "../src/workspace.js";
@@ -132,7 +132,7 @@ it("root の .gitignore が FIFO なら view の status と退避の add -A は�
   expect(status).toMatchObject({ subcommand: "ls-files", timeoutMs: 1000 });
   await expectNoReader(fifo);
 
-  const stash = thrown(() => boardWriteTree(ws.path, head, ws.path, () => undefined));
+  const stash = thrown(() => boardWriteTree(ws.path, head, ws.path, () => undefined, [], new CopyBudget()));
   expect(stash).toBeInstanceOf(WorkerTreeGitTimeoutError);
   expect(stash).toMatchObject({ subcommand: "ls-files", timeoutMs: 1000 });
   await expectNoReader(fifo);
@@ -615,7 +615,7 @@ it("特別でない tracked な path の FIFO では git は即座に落ち、wo
   const head = git(ws.path, "rev-parse", "HEAD");
   mkfifo(join(ws.path, "README.md"));
 
-  const failure = thrown(() => boardWriteTree(ws.path, head, ws.path, () => undefined));
+  const failure = thrown(() => boardWriteTree(ws.path, head, ws.path, () => undefined, [], new CopyBudget()));
   expect(failure).not.toBeInstanceOf(WorkerTreeGitTimeoutError);
   expect(failure).toBeInstanceOf(CheckoutUnreadableError);
   expect(failure).toMatchObject({ cause: { status: expect.any(Number) } });

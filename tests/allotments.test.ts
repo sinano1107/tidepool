@@ -1,8 +1,19 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
-import { allotmentsFrom, ingestLimit, readHostSize } from "../src/allotments.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { allotmentsFrom, currentIngestLimit, readHostSize } from "../src/allotments.js";
 import { type FakeCgroupfs, fakeCgroupfs, processLimits } from "./fake-cgroupfs.js";
+
+// 盤面の側の空きを決める口 —— 既定は素通し
+const fsHook = vi.hoisted(() => ({ free: undefined as number | undefined }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const statfsSync = ((path: string, options?: object) => (fsHook.free === undefined ? fs.statfsSync(path, options) : { bavail: fsHook.free, bsize: 1 })) as typeof fs.statfsSync;
+  return { ...fs, default: { ...fs, statfsSync }, statfsSync };
+});
+afterEach(() => {
+  fsHook.free = undefined;
+});
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
@@ -30,6 +41,10 @@ it("worker session に渡る量が残らないホストでは取り分を立て�
 });
 
 it("取り込みの上限は盤面の側の空きから導かれ、空きが増えれば広がり、4つの記録の file を足しても tip の写しを5つ重ねても空きに収まる(ADR 0477 決定3・5)", () => {
+  const ingestLimit = (resource: Parameters<typeof currentIngestLimit>[0], free: number) => {
+    fsHook.free = free;
+    return currentIngestLimit(resource, "/");
+  };
   const records = ["transcript", "stderr", "hook_ledger", "subagent_ledger"] as const;
   expect(records.map((file) => ingestLimit(file, 60 * GIB))).toEqual(records.map(() => 307 * MIB));
   expect(ingestLimit("transcript", 120 * GIB)).toBe(614 * MIB);

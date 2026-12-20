@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readRecordFile } from "./transcript-store.js";
 
 /** 台帳から数えた走っている subagent(ADR 0452 決定3)。`closed` は数えられなかったときで、盤面が見たものを名指す —— 門は閉じたまま。 */
 export type SubagentCount = { running: number } | { closed: string };
@@ -17,14 +17,7 @@ export function codexLedgerPath(codexHome: string, taskId: string, sessionId: nu
 }
 
 /** 台帳の中身。無い台帳は子の操作が無かったので空。ほかの読みの失敗はそのまま投げる。 */
-function readLedger(path: string): string {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
-    throw err;
-  }
-}
+const readLedger = (path: string): string => readRecordFile(path) ?? "";
 
 const unreadableLine = (line: number): SubagentCount => ({ closed: `an unreadable line ${line} in the ledger` });
 

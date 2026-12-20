@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { stderrTail } from "./child-stream.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "./claude-stream-reader.js";
@@ -12,7 +12,7 @@ import { removeTree } from "./remove-tree.js";
 import { parseStreamLine } from "./stream-json.js";
 import { getTask, opensReviewCommandAllowlist } from "./tasks.js";
 import type { TeardownAction } from "./teardown.js";
-import { wasCut } from "./transcript-store.js";
+import { readRecordFile, wasCut } from "./transcript-store.js";
 
 /** session の一時領域の名前の頭(ADR 0257 決定2)。adapter の mkdtemp と起動時の復旧の削除が共有する(ADR 0315 決定5)。 */
 export const taskTempPrefix = (harness: "claude" | "codex", taskId: string) => `tidepool-${harness}-${taskId}-`;
@@ -135,7 +135,7 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
 function streamExitFields(harness: Harness, path: string, commandFloor: boolean) {
   let lines: string[] | undefined;
   try {
-    lines = readFileSync(path, "utf8").split("\n");
+    lines = readRecordFile(path)?.split("\n");
   } catch {
     // 下で欠測にする
   }
@@ -162,7 +162,7 @@ function observedExitFields(harness: Harness, lines: readonly string[], commandF
 
 function readStderrTail(path: string): string | null {
   try {
-    return stderrTail(readFileSync(path, "utf8"));
+    return stderrTail(readRecordFile(path) ?? "");
   } catch {
     return null;
   }

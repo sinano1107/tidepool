@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Cause } from "./cause.js";
 import { HOOK_LEDGER_TOOLS, type StreamShape } from "./codex-stream-reader.js";
@@ -7,7 +7,7 @@ import { currentAttributions, type EventPayload, type EventRow, getEvent, isWork
 import { rootPrOutcome } from "./landing.js";
 import { MEMORY_META_REVIEW_VERBS, MEMORY_REPAIR_VERBS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { parseStreamLine, readInitField, readInitVersion } from "./stream-json.js";
-import { isCutMark, TranscriptStore } from "./transcript-store.js";
+import { isCutMark, readRecordFile, TranscriptStore } from "./transcript-store.js";
 import { entryObjections } from "./triage.js";
 
 /** Precedent(前例)の投影 — 盤面の記録(events + worker transcript)から
@@ -700,8 +700,10 @@ export function projectAndPersist(
   const events = listEvents(db, spawned.task_id);
   // process を1つも持たなかった session には Episode が無い(ADR 0316 決定4 / #2633)—— 明示の backfill がここで止まる(起動時の復旧は呼ぶ前に飛ばす)
   if (sessionWindow(events, spawned).neverRan) return null;
+  const transcript = readRecordFile(opts.transcriptPath);
+  if (transcript === null) throw new Error(`there is no transcript at ${opts.transcriptPath}`);
   const episode = projectEpisode({
-    transcriptLines: readFileSync(opts.transcriptPath, "utf8").split("\n"),
+    transcriptLines: transcript.split("\n"),
     // ADR 0469 決定2: 台帳は transcript の隣(transcript の置き場はどの呼び手も記録の dir の `<task>.<event id>.stream.jsonl`)
     hookLedgerLines: new TranscriptStore(dirname(opts.transcriptPath)).readHookLedger(spawned.task_id, spawned.id) ?? undefined,
     events,

@@ -38,17 +38,16 @@ export type RecordFile = "transcript" | "stderr" | "hook_ledger" | "subagent_led
 /** 盤面が session から取り込む量のうち上限を持つもの。`tip` は task の checkout から盤面の一時置き場への写しで、単位はどれも byte。 */
 export type Ingest = RecordFile | "tip";
 
-/** 記録の file 1つに回す、記録の dir のディスクの空きの千分率。 */
-// shortcut: 読み手は transcript を1つの文字列に読むので、空きが 100 GiB を超えるディスクの上限は node の文字列の長さ(約 512 MiB)を越える。
-// その大きさの transcript が出たら、読み手を1行ずつの読みに替える
+/** 記録の file 1つに回す、記録の dir のディスクの空きの千分率(ADR 0477 決定3・5)。4つの file を足しても空きの一部に収まり、切れた記録が残っても
+ *  次の session の上限は残りの空きから縮む。 */
 const RECORD_FILE_PERMILLE = 5;
-/** 写した作業は一時置き場で多くて5つ重なる(stage・その pack・検証した写しへの取り込み・運んだ後の確かめ・やり直した stage)ので、上限の5倍が空きに
+/** ADR 0477 決定3・5: 写しそのものが盤面の一時置き場を埋めないように —— 写した作業は多くて5つ重なる(stage・その pack・検証した写しへの取り込み・運んだ後の確かめ・やり直した stage)ので、上限の5倍が空きに
  *  収まるようにする。 */
 const TIP_COPIES = 5;
 
 /** 取り込みの上限の規則(ADR 0477 決定5): 盤面の側の空き `free` から導き、固定値も設定の口も持たない。MiB に切り捨てるので、question が
  *  見せる値が比べる値であり、空きの小さな揺れは「広げた」に数えない。 */
-export function ingestLimit(resource: Ingest, free: number): number {
+function ingestLimit(resource: Ingest, free: number): number {
   const bytes = resource === "tip" ? free / TIP_COPIES : (free * RECORD_FILE_PERMILLE) / 1000 / SLOT_COUNT;
   return Math.floor(bytes / MIB) * MIB;
 }
@@ -67,7 +66,7 @@ export const showAmount = {
   pids: (n: number) => `${n} processes and threads`,
   transcript: (n: number) => mib(n, "transcript"),
   stderr: (n: number) => mib(n, "stderr output"),
-  hook_ledger: (n: number) => mib(n, "tool-call ledger"),
+  hook_ledger: (n: number) => mib(n, "hook ledger"),
   subagent_ledger: (n: number) => mib(n, "subagent ledger"),
   tip: (n: number) => mib(n, "work copied out of the task checkout"),
 } satisfies Record<keyof Amounts | Ingest, (n: number) => string>;
