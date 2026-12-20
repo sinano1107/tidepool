@@ -9,3 +9,14 @@ export class RegistryUnreadableError extends Error {
     this.reason = reason;
   }
 }
+
+/** 止まりを立て済みの失敗か(ADR 0444 決定1): 無人の catch は真なら自分の question・計測・行を足さない。止まりの状態でなく型で判定する ——
+ *  状態で判定すると、止まりが開いている間に起きた無関係な盤面のバグまで黙る。 */
+export function raisedRegistryStop(err: unknown): err is RegistryUnreadableError {
+  return err instanceof RegistryUnreadableError;
+}
+
+/** registry の止まりの回答を拒む文(読み直しの検査と、受理の撃ち直しが共有する)。 */
+export function registryStillUnavailable(reason: string): string {
+  return `registry is still unavailable: ${reason}`;
+}

@@ -254,7 +254,8 @@ export const QUARANTINES = [
         "read the registry. Repair what the reason above names — the registry's files (they must parse and pass the " +
         "registry's checks), or, on a board with a registry remote, access to that remote or the registry clone's " +
         "default branch — then answer. The board reads the registry again (and, with a remote, fetches it) before " +
-        "accepting the answer, and keeps any answer text as a repair note. If the board's GitHub login was revoked " +
+        "accepting the answer, and keeps any answer text as a repair note. Accepting the answer also re-runs any " +
+        "teardown that was waiting for the registry. If the board's GitHub login was revoked " +
         "or is missing, run `npm run github-login` on the board host first.",
       completion_criteria:
         "the registry can be read and passes its checks, and with a registry remote, the remote main is reachable and " +

@@ -6,6 +6,8 @@ import { getEvent, hideTaskCheckoutLocations, latestEventOfTask, listEvents, NEV
 import { quarantineFailedTeardown, quarantineUnclosedSession, sessionHaltQuestion, spawnOfCurrentPickup } from "./failed-teardown.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { requeueApprovedInstructionStops, sessionCompletionStopTip } from "./instruction-stop.js";
+import { openQuarantineQuestion } from "./quarantine.js";
+import { raisedRegistryStop, registryStillUnavailable } from "./registry-unreadable-error.js";
 
 import type { Slot } from "./slot.js";
 import { getTask, redecompose, redecomposeCancelRoots, returnToQueue, runningResolverFallingWith, type Task } from "./tasks.js";
@@ -212,16 +214,7 @@ export function runTeardownSteps(
   if (driving > 0) return drive(actions);
   const fail = (err: unknown) => {
     const { cause, rest } = err as TeardownThrew;
-    console.error(`[teardown] task ${taskId}:`, cause);
-    const spawnId = rest[0]?.closesSpawn;
-    if (spawnId !== undefined) {
-      quarantineUnclosedSession(deps.db, spawnId, taskId, cause, deps.clock.now());
-      appendUnclosedRest(deps.slot, spawnId, { actions: rest, cause });
-      return;
-    }
-    if (deps.slot.currentTaskId !== taskId) return;
-    quarantineFailedTeardown(deps.db, taskId, cause, deps.clock.now());
-    deps.slot.appendFailedTeardownRest(taskId, { actions: rest, cause });
+    holdThrownRest(deps, taskId, { actions: rest, cause });
   };
   try {
     return drive(actions)?.catch(fail);
@@ -229,6 +222,21 @@ export function runTeardownSteps(
     fail(err);
     return undefined;
   }
+}
+
+/** runner の失敗の受け口: 投げた手から先を、手の印と枠の主で選んだ停止に持たせる。registry の止まりの受理も、registry と無関係な撃ち直しの失敗をここへ渡す。 */
+function holdThrownRest(deps: Pick<TeardownDeps, "db" | "clock" | "slot">, taskId: string, { actions, cause }: TeardownRest): void {
+  console.error(`[teardown] task ${taskId}:`, cause);
+  const spawnId = actions[0]?.closesSpawn;
+  if (spawnId !== undefined) {
+    quarantineUnclosedSession(deps.db, spawnId, taskId, cause, deps.clock.now());
+    appendUnclosedRest(deps.slot, spawnId, { actions, cause });
+    return;
+  }
+  if (deps.slot.currentTaskId !== taskId) return;
+  // ADR 0444 決定2: registry の止まりを立て済みの失敗は question を重ねず、残りと枠を握ったまま止まりの受理を待つ(`acceptRegistryWait`)
+  if (!raisedRegistryStop(cause)) quarantineFailedTeardown(deps.db, taskId, cause, deps.clock.now());
+  deps.slot.appendFailedTeardownRest(taskId, { actions, cause });
 }
 
 /** 手を順に撃つ。投げれば `TeardownThrew` に投げた手から先を載せる —— 入れ子の runner の残りの後ろに、自分の残りを継ぐ。 */
@@ -289,6 +297,8 @@ interface Rerun {
   fallback: () => TeardownAction[];
   overlapRefusal: string;
   threwAgain: (thrown: string) => string;
+  /** 回答を拒まずに引き受ける撃ち直しの失敗(真を返せば、残りは自分で持った)。無ければ投げた失敗はすべて回答を拒む。 */
+  absorb?: (rest: TeardownRest) => boolean;
 }
 
 /** 受理の共有の本体(ADR 0112 決定3 / ADR 0343 決定1・2 / ADR 0344 決定3): 残りが無くなるまで撃って通れば確認を返し、まだ投げるなら
@@ -299,15 +309,18 @@ async function acceptRerun(deps: TeardownDeps, rerun: Rerun): Promise<() => void
   // 重なった回答は拒む: 残りは先の受理が取り出した後なので、2つ目は空の残りを見て question を閉じる。印は同期に取り、question は開いたまま
   const releaseAcceptance = deps.slot.takeTeardownAcceptanceMark();
   if (!releaseAcceptance) throw new DomainError(rerun.overlapRefusal);
-  const threwAgain = (cause: unknown) => new DomainError(rerun.threwAgain(cause instanceof Error ? cause.message : String(cause)));
+  const threwAgain = (cause: unknown) =>
+    new DomainError(rerun.threwAgain(raisedRegistryStop(cause) ? cause.reason : cause instanceof Error ? cause.message : String(cause)));
   try {
     // ADR 0112 決定3 / ADR 0342 の Status 追記: 撃っている間に継がれた手も撃つ —— 残したまま通すと、枠を握ったまま question だけが閉じる
     for (let actions: TeardownAction[] | undefined = rerun.take()?.actions ?? rerun.fallback(); actions; actions = rerun.take()?.actions) await drive(actions);
   } catch (err) {
-    releaseAcceptance();
     const { cause, rest } = err as TeardownThrew;
-    rerun.giveBack({ actions: rest, cause });
-    throw threwAgain(cause);
+    if (!rerun.absorb?.({ actions: rest, cause })) {
+      releaseAcceptance();
+      rerun.giveBack({ actions: rest, cause });
+      throw threwAgain(cause);
+    }
   }
   // ADR 0343 決定1: 通っても拒んでも印を放す —— 残すと、立った残りを撃ち直す次の回答まで拒む
   return () => {
@@ -346,6 +359,47 @@ export function acceptTeardownQuarantine(deps: TeardownDeps, taskId: string): Pr
     // ADR 0485 決定3: 拒否の文は人間に届く —— 本文が名指す task の checkout の在り処を伏せる
     threwAgain: (thrown) => `the teardown for task ${taskId} threw again: ${hideTaskCheckoutLocations(deps.db, taskId, thrown)}`,
   });
+}
+
+/** registry の止まりの受理が撃つ、止まりを待っていた後始末(ADR 0444 決定2)。撃ち直しの門(`acceptRerun`)と同じ扱いで、枠に保持した残りを撃ち直す。
+ *  残りが無ければ(再起動を越えた)後始末の再開を、`resumable`(前の盤面の process が残っていない証明)が通るときだけ Harness Containment の
+ *  受理と同じ形(`resumeAfterRestart`)で走らせる。撃ち直しがまた registry の読みで止まれば、残りを保持したまま回答を拒む。registry と無関係な例外は
+ *  runner と同じ受け口が落ちた後始末を立て、止まりの回答は通す。 */
+export function acceptRegistryWait(deps: TeardownDeps, resumable: () => boolean, closeLeftOpenSessions?: () => void): Promise<() => void> {
+  // 待つ後始末の task: 枠の主か、再起動を越えて行に残った後始末の task
+  const taskId = () => deps.slot.currentTaskId ?? sessionInTeardown(deps.db)?.taskId;
+  return acceptRerun(deps, {
+    take: () => takeRegistryWaitRest(deps),
+    giveBack: (rest) => {
+      const owner = deps.slot.currentTaskId;
+      if (owner !== null) deps.slot.appendFailedTeardownRest(owner, rest);
+    },
+    fallback: () => (resumable() ? [() => resumeAfterRestart(deps, closeLeftOpenSessions)] : []),
+    overlapRefusal: "a teardown waiting for the registry is already being re-run by another answer — answer again if this question stays open",
+    // ADR 0485 決定3: 拒否の文は人間に届く —— 本文が名指す task の checkout の在り処を伏せる
+    threwAgain: (thrown) => registryStillUnavailable(hideTaskCheckoutLocations(deps.db, taskId() ?? null, thrown)),
+    absorb: (rest) => {
+      const owner = taskId();
+      if (raisedRegistryStop(rest.cause) || owner === undefined) return false;
+      holdThrownRest(deps, owner, rest);
+      return true;
+    },
+  });
+}
+
+/** 枠の主が registry を待って保持している残り。落ちた後始末の行が開いていれば、残りはその受理のもの —— 閉じ切らなかった session の行は
+ *  落ちた後始末の残りを撃たないので、この受理が撃つ(撃った後始末はその session の残りへ継がれる)。 */
+function takeRegistryWaitRest({ db, slot }: Pick<TeardownDeps, "db" | "slot">): TeardownRest | undefined {
+  const taskId = slot.currentTaskId;
+  if (taskId === null || openQuarantineQuestion(db, "failedTeardown", taskId)) return undefined;
+  return slot.takeFailedTeardownRest(taskId);
+}
+
+/** 再起動を越えた後始末の再開(ADR 0254 決定2): 閉じ切らなかった session を閉じる復旧を先に走らせ(ADR 0315 決定1)、起動時の復旧と同じ門を通す。
+ *  Harness Containment の受理(watchdog)と registry の止まりの受理が通る1つの形。 */
+export function resumeAfterRestart(deps: TeardownDeps, closeLeftOpenSessions?: () => void): Promise<void> | undefined {
+  closeLeftOpenSessions?.();
+  return resumeUnfinishedTeardown(deps);
 }
 
 /** 閉じ切らなかった session の解放の門(ADR 0344 決定3): その session を閉じ直す。process が生きていれば memory の残りを投げた手から

@@ -14,7 +14,7 @@ import { getTask, openedPlaceNames, type PickupStopped, type QueueReturnPayload,
 import {
   deferToSessionRest,
   markTeardown,
-  resumeUnfinishedTeardown,
+  resumeAfterRestart,
   runTeardown,
   runTeardownSteps,
   sessionCloseSteps,
@@ -753,7 +753,8 @@ export function startWatchdog(deps: {
     // 「その session のプロセスがこのホストに残っている」と断言するが実際には残って
     // いない。門は**行**に持つ: in-memory の門は再起動を越えないので、越えなければ
     // 起動のたびに偽の question を1枚ずつ刷る。読むのは枠の主の session の行(ADR 0344 決定4)。
-    if (sessionHaltOpen(db, taskId)) return;
+    // ADR 0444 決定2: registry を待つ後始末も同じ —— 行は registry の止まりが持ち、残りは枠が持つ
+    if (sessionHaltOpen(db, taskId) || slot.hasFailedTeardownRest(taskId)) return;
     const task = getTask(db, taskId);
     if (!task) return;
     const rec = syncPickup();
@@ -782,8 +783,7 @@ export function startWatchdog(deps: {
   // 枠を握らず、後始末の印だけが行に残る。受理の検査は前提検査を読み直しているので、
   // 起動時の復旧と同じ門を通して走らせる。閉じ切らなかった session を閉じる復旧はその直前に(ADR 0315 決定1)
   const resumeTeardown = () => {
-    deps.closeLeftOpenSessions?.();
-    void resumeUnfinishedTeardown(teardown);
+    void resumeAfterRestart(teardown, deps.closeLeftOpenSessions);
   };
   const cancel = deps.config ? clock.setInterval(tick, WATCHDOG_TICK) : () => {};
   return {
