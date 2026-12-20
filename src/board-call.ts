@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { sendInput } from "./child-stream.js";
 import type { Clock } from "./clock.js";
 import type { ContainmentCapability } from "./containment.js";
-import type { AllotmentHit, ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
+import type { AllotmentHit, ContainedProcess, ProcessContainer, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
 import type { Harness } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
 
@@ -180,6 +180,30 @@ export function createBoardCalls(deps: {
   /** 回収 timeout まで空を観測できなかった容器 id → 呼び出しの種類。 */
   const unreclaimed = new Map<string, string>();
 
+  /** 場所を占めている呼び出しの数と、空きを待つ呼び出し(ADR 0477 決定2)。翻訳の client と違って待ちに時間切れは無い ——
+   *  待たされた呼び出しは遅れるだけで失敗しない。 */
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  /** 空いた場所を先頭から渡す。上限は毎回読む —— 待っている間に前提検査が導き直すことがある。 */
+  const admit = (): void => {
+    while (waiting.length > 0 && running < deps.containers.boardCallLimit()) {
+      running++;
+      waiting.shift()!();
+    }
+  };
+  const leave = (): void => {
+    running--;
+    admit();
+  };
+  /** 場所を1つ取る。答えは待たされたか。 */
+  const enter = (): Promise<boolean> =>
+    new Promise((resolve) => {
+      let waited = false;
+      waiting.push(() => resolve(waited));
+      admit();
+      waited = true;
+    });
+
   const subject = (kind: string): string => `the container for the ${kind} Board call`;
 
   /** 強制回収を撃ったあと、空の観測を回収 timeout まで待つ。true = 空を観測した。
@@ -223,26 +247,36 @@ export function createBoardCalls(deps: {
     // ADR 0136 決定7: 機構前提が不成立の platform では Board call を起こさない。
     // 容器なしで起こすのは ADR 0099 決定5 が禁じた「黙って弱い回収へ落ちる」形である。
     if (!deps.containers.preflight().available) return null;
-    if (!spec.bypassVersionGate) {
-      // 読めない版は一致とは読まない(fail-closed、ADR 0186)
-      const version = await deps.checkCliVersion(spec.harness).catch(
-        (error: unknown): ContainmentCapability => ({
-          available: false,
-          reason: `the board could not read this host's ${spec.harness} CLI version: ${String(error)}`,
-        }),
-      );
-      if (!version.available) {
-        // 報告が投げても口の契約(null = fail-closed)は壊さない —— 失敗は `report` と同じく結果とは別に盤面へ上げる
-        try {
-          deps.onCliVersionMismatch(spec.harness, version.reason);
-        } catch (error) {
-          void Promise.reject(error);
-        }
-        return null;
-      }
-    }
     const id = BOARD_CALL_PREFIX + ++counter;
-    const container = deps.containers.open(id, "board_call");
+    let container: ProcessContainer | undefined;
+    const waited = await enter();
+    try {
+      // 待つ前の答えは古い。版も待った後に読む(ADR 0186 決定3)
+      if (waited && !deps.containers.preflight().available) return null;
+      if (!spec.bypassVersionGate) {
+        // 読めない版は一致とは読まない(fail-closed、ADR 0186)
+        const version = await deps.checkCliVersion(spec.harness).catch(
+          (error: unknown): ContainmentCapability => ({
+            available: false,
+            reason: `the board could not read this host's ${spec.harness} CLI version: ${String(error)}`,
+          }),
+        );
+        if (!version.available) {
+          // 報告が投げても口の契約(null = fail-closed)は壊さない —— 失敗は `report` と同じく結果とは別に盤面へ上げる
+          try {
+            deps.onCliVersionMismatch(spec.harness, version.reason);
+          } catch (error) {
+            void Promise.reject(error);
+          }
+          return null;
+        }
+      }
+      container = deps.containers.open(id, "board_call");
+    } finally {
+      if (!container) leave();
+    }
+    // 答えが返っても、残った process は容器が空になるまで取り分を使っている
+    void container.reclaimed.then(leave);
     let forcedAtExit = false;
 
     const finish = await new Promise<() => T | null>((resolve) => {
@@ -296,6 +330,9 @@ export function createBoardCalls(deps: {
       });
       proc.on("close", (code) => settle(() => observed(code)));
       proc.on("error", () => settle(() => null));
+    }).catch((error: unknown) => () => {
+      // 読み手の throw は呼び手へ投げ直すが、回収は通常の経路を通す —— 容器が残ると場所が戻らない
+      throw error;
     });
 
     let raised = false;

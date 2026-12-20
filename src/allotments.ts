@@ -20,8 +20,8 @@ export interface Amounts {
 /** ホストの量と、それを縛っている値の出どころ。 */
 type HostSize = Record<keyof Amounts, { amount: number; source: string }>;
 
-/** worker の取り分と、それを分けた session の取り分(GLOSSARY.md「床」)。 */
-export type Allotments = Record<"worker" | ContainerUnit, Amounts>;
+/** worker の取り分と、それを分けた session の取り分(GLOSSARY.md「床」)。`board_call_limit` は Board call の同時実行の上限。 */
+export type Allotments = Record<"worker" | ContainerUnit, Amounts> & { board_call_limit: number };
 
 const MIB = 1024 ** 2;
 
@@ -35,24 +35,31 @@ const BOARD_CALLS_PERCENT = 20;
 /** 人間に見せる量の綴り。 */
 export const showAmount = { memory: (n: number) => `${Math.floor(n / MIB)} MiB of memory`, pids: (n: number) => `${n} processes and threads` };
 
-/** 取り分の規則(ADR 0477 決定2・5。slot の数で割るのは同 ADR の末尾の段落)。worker session に渡る量が残らないホストでは投げる —— 弱い縛りへ落とさない(決定7)。 */
+/** 取り分の規則(ADR 0477 決定2・5。slot の数で割るのは同 ADR の末尾の段落)。Board call が1つも入らないホストでは投げる ——
+ *  弱い縛りへ落とさない(決定7)。worker session に渡る残りは Board call の取り分の4倍なので、残らないことは別に見ない。 */
 export function allotmentsFrom(host: HostSize): Allotments {
   const worker = { memory: host.memory.amount - BOARD.memory, pids: host.pids.amount - BOARD.pids };
-  const session = (amount: number) => Math.floor((amount - Math.floor((amount * BOARD_CALLS_PERCENT) / 100)) / SLOT_COUNT);
-  const worker_session = { memory: session(worker.memory), pids: session(worker.pids) };
+  const boardCalls = (amount: number) => Math.floor((amount * BOARD_CALLS_PERCENT) / 100);
+  const session = (amount: number) => Math.floor((amount - boardCalls(amount)) / SLOT_COUNT);
+  const limit = (resource: keyof Amounts) => Math.floor(boardCalls(worker[resource]) / BOARD_CALL[resource]);
   const short = (["memory", "pids"] as const)
-    .filter((resource) => worker_session[resource] < 1)
-    .map(
-      (resource) =>
-        `${host[resource].source} allows ${showAmount[resource](host[resource].amount)}, and the board keeps ${showAmount[resource](BOARD[resource])} for itself`,
-    );
+    .filter((resource) => limit(resource) < 1)
+    .map((resource) => {
+      const needed = BOARD[resource] + Math.ceil((BOARD_CALL[resource] * 100) / BOARD_CALLS_PERCENT);
+      return `${host[resource].source} allows ${showAmount[resource](host[resource].amount)}, and the board needs at least ${showAmount[resource](needed)}`;
+    });
   if (short.length > 0) {
     throw new Error(
-      `this host is too small: nothing is left for a worker session (${short.join("; ")}) — ` +
+      `this host is too small: its workers' share has no room for one Board call (${short.join("; ")}) — ` +
         "give the VM or host more memory, or raise the limit named here",
     );
   }
-  return { worker, worker_session, board_call: BOARD_CALL };
+  return {
+    worker,
+    worker_session: { memory: session(worker.memory), pids: session(worker.pids) },
+    board_call: BOARD_CALL,
+    board_call_limit: Math.min(limit("memory"), limit("pids")),
+  };
 }
 
 /** 数の値。「上限なし」の綴りは undefined で、読めない綴りは投げる —— 読めないことを「上限なし」と数えない。 */

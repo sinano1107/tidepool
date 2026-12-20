@@ -123,6 +123,8 @@ export interface ContainerRuntime {
   create(id: string, unit: ContainerUnit): ProcessContainer;
   /** 最後に成立した前提検査が導いた、その単位の session の取り分。 */
   allotment(unit: ContainerUnit): Amounts;
+  /** 最後に成立した前提検査が導いた、Board call の同時実行の上限(ADR 0477 決定2)。 */
+  boardCallLimit(): number;
 }
 
 /** 盤面側 supervisor(ADR 0099 決定2)。seam ではなく共通 module であり、
@@ -147,6 +149,11 @@ export class ProcessContainers {
   /** 最後に成立した前提検査が導いた session の取り分 —— 導き直すには先に `preflight` を撃つ。 */
   allotment(unit: ContainerUnit): Amounts {
     return this.runtime.allotment(unit);
+  }
+
+  /** 最後に成立した前提検査が導いた、Board call の同時実行の上限。 */
+  boardCallLimit(): number {
+    return this.runtime.boardCallLimit();
   }
 
   /** 盤面が単位ごとに**先に**作る —— worker session なら pickup 時、Board call

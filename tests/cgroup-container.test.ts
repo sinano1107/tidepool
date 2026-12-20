@@ -345,9 +345,9 @@ it("取り分を書けなければ不成立 — 容器の親に上限が無い�
 
 it("取り分を導けないホストは不成立 — 規則の理由がそのまま載る", async () => {
   const paths = await fakeCgroupfs();
-  writeFileSync(join(paths.own, "memory.max"), String(GIB / 2));
+  writeFileSync(join(paths.own, "memory.max"), String(3 * GIB)); // worker session には残るが、Board call が1つも入らない
 
-  expect(reason(linux(paths).preflight())).toContain("this host is too small");
+  expect(reason(linux(paths).preflight())).toContain("no room for one Board call");
 });
 
 /** `cgroup.subtree_control` への書き込みを、kernel の EBUSY で `times` 回拒む。待ちは飛ばす。 */
