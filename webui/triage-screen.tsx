@@ -1243,7 +1243,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
               {logTranslateOn && logTranslations[k] && logTranslations[k].status !== 'throttled' && (
                 <div style={{ padding: '2px 14px 10px', background: 'var(--surface-recessed)' }}>
                   {logTranslations[k].status === 'translated'
-                    ? <div style={{ fontSize: 'var(--text-sm)', color: 'var(--tide-5)' }}>{logTranslations[k].text}</div>
+                    ? <div style={{ fontSize: 'var(--text-sm)', color: 'var(--tide-5)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{logTranslations[k].text}</div>
                     : <TpTranslationNote result={logTranslations[k]} />}
                 </div>
               )}
