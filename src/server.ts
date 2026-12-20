@@ -62,7 +62,7 @@ import { type Scheduler, startScheduler, type TaskExecutionCandidates } from "./
 import { closeSessionFromRecord, closeUnclosedSessions } from "./session-close.js";
 import { Slot } from "./slot.js";
 import { getTask, type PickupStopped, type TaskType } from "./tasks.js";
-import { acceptTeardownQuarantine, acceptUnclosedSession, resumeUnfinishedTeardown, runTeardownSteps, sessionCloseSteps, type TeardownDeps } from "./teardown.js";
+import { acceptRegistryWait, acceptTeardownQuarantine, acceptUnclosedSession, resumeUnfinishedTeardown, runTeardownSteps, sessionCloseSteps, type TeardownDeps } from "./teardown.js";
 import type { RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import type { TranslationClient } from "./translate.js";
 import { closeStaleTriage } from "./triage.js";
@@ -741,6 +741,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     containment,
     reclaim,
     registryAvailability,
+    // ADR 0444 決定2: 再起動を越えた後始末の再開は起動時の復旧と同じ前提検査の後に(ADR 0109 決定5)
+    teardownAwaitingRegistry: () => acceptRegistryWait(teardownDeps, () => containers.preflight().available),
     teardownQuarantine,
     closeUnclosedSession,
     rerunPoll: () => scheduler.rerunPoll(),

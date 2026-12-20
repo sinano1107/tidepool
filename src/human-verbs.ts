@@ -773,6 +773,8 @@ export interface QuarantineCheckDeps {
   /** ADR 0099 決定3: 回収済み観測を待って止まっている容器の帳簿。 */
   reclaim?: Pick<PendingReclaim, "pendingReclaim">;
   registryAvailability?: RegistryAvailabilityCheck;
+  /** ADR 0444 決定2: registry の止まりの受理が、止まりを待っていた後始末を撃ち直す。投げれば回答を拒む。 */
+  teardownAwaitingRegistry?: () => Promise<void>;
   /** ADR 0112 決定3: 後始末を**投げる版で**もう一度走らせる —— 検査が解放の門そのもの。 */
   teardownQuarantine?: FailedTeardownCheck;
   /** ADR 0344 決定3: その session を閉じ直す —— 検査が解放の門そのもの。 */
@@ -810,7 +812,7 @@ export interface QuarantineCheckDeps {
 /** 解除の門の map(ADR 0137 決定5)。材料が無い種類は map に載らず、その確認への
  *  回答は拒まれる —— 検証できないまま受理する経路は無い。 */
 export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
-  const { containment, registryAvailability, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, recordDir } = deps;
+  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, recordDir } = deps;
   // modelProbes / clock は下の `modelProbes && clock` の内側でだけ呼ぶので、絞った型で受け取る
   const recheckRow = async (
     presentProbes: Partial<Record<Provider, ModelProbe>>,
@@ -1230,6 +1232,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
             `registry is still unavailable: ${reachability.reason ?? "registry check failed"}`,
           );
         }
+        await teardownAwaitingRegistry?.();
       },
     }),
     // ADR 0097 決定2 / issue #446: 確認を鵜呑みにせず、その provider を喋る

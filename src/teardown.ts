@@ -6,6 +6,7 @@ import { getEvent, hideTaskCheckoutLocations, latestEventOfTask, listEvents, NEV
 import { quarantineFailedTeardown, quarantineUnclosedSession, sessionHaltQuestion, spawnOfCurrentPickup } from "./failed-teardown.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { requeueApprovedInstructionStops, sessionCompletionStopTip } from "./instruction-stop.js";
+import { raisedRegistryStop } from "./registry-unreadable-error.js";
 
 import type { Slot } from "./slot.js";
 import { getTask, redecompose, redecomposeCancelRoots, returnToQueue, runningResolverFallingWith, type Task } from "./tasks.js";
@@ -220,7 +221,8 @@ export function runTeardownSteps(
       return;
     }
     if (deps.slot.currentTaskId !== taskId) return;
-    quarantineFailedTeardown(deps.db, taskId, cause, deps.clock.now());
+    // ADR 0444 決定2: registry の止まりを立て済みの失敗は question を重ねず、残りと枠を握ったまま止まりの受理を待つ(`acceptRegistryWait`)
+    if (!raisedRegistryStop(cause)) quarantineFailedTeardown(deps.db, taskId, cause, deps.clock.now());
     deps.slot.appendFailedTeardownRest(taskId, { actions: rest, cause });
   };
   try {
@@ -346,6 +348,28 @@ export function acceptTeardownQuarantine(deps: TeardownDeps, taskId: string): Pr
     // ADR 0485 決定3: 拒否の文は人間に届く —— 本文が名指す task の checkout の在り処を伏せる
     threwAgain: (thrown) => `the teardown for task ${taskId} threw again: ${hideTaskCheckoutLocations(deps.db, taskId, thrown)}`,
   });
+}
+
+/** registry の止まりの受理が撃つ、止まりを待っていた後始末(ADR 0444 決定2)。枠に保持した残りを runner で撃ち直す —— registry と
+ *  無関係な例外なら runner が落ちた後始末を立てる。残りが無ければ(再起動を越えた)後始末の再開を、`resumable`(前の盤面の process が
+ *  残っていない証明)が通るときだけ走らせる。撃ち直しがまた registry の読みで止まれば、残りを保持したまま回答を拒む。 */
+export async function acceptRegistryWait(deps: TeardownDeps, resumable: () => boolean): Promise<void> {
+  const held = takeRegistryWaitRest(deps);
+  if (held) await runTeardownSteps(deps, held.taskId, ...held.actions);
+  else if (resumable()) await resumeUnfinishedTeardown(deps);
+  const again = takeRegistryWaitRest(deps);
+  if (!again) return;
+  deps.slot.appendFailedTeardownRest(again.taskId, again);
+  const { cause } = again;
+  throw new DomainError(`registry is still unavailable: ${raisedRegistryStop(cause) ? cause.reason : String(cause)}`);
+}
+
+/** 枠の主が registry を待って保持している残り。落ちた後始末の行が開いていれば、残りはその受理のもの。 */
+function takeRegistryWaitRest({ db, slot }: Pick<TeardownDeps, "db" | "slot">): (TeardownRest & { taskId: string }) | undefined {
+  const taskId = slot.currentTaskId;
+  if (taskId === null || sessionHaltOpen(db, taskId)) return undefined;
+  const rest = slot.takeFailedTeardownRest(taskId);
+  return rest && { ...rest, taskId };
 }
 
 /** 閉じ切らなかった session の解放の門(ADR 0344 決定3): その session を閉じ直す。process が生きていれば memory の残りを投げた手から
