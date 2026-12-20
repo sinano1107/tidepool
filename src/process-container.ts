@@ -218,14 +218,14 @@ export class ProcessContainers {
   }
 }
 
-/** 実 process を1つ起こす口。容器機構はどれもこれを包むだけなので(cgroup なら
- *  容器へ入る wrapper を被せる)、stdio の形と stderr の tee はここ1箇所にある。 */
 /** spawn そのものが失敗した(process が生まれていない)error か。Node は
  *  この場合 "exit" を撃たず "error" だけを撃つので、容器の側はこれを空と数える。 */
 export function isSpawnFailure(err: NodeJS.ErrnoException): boolean {
   return err.syscall?.startsWith("spawn") ?? false;
 }
 
+/** 実 process を1つ起こす口。容器機構はどれもこれを包むだけなので(cgroup なら
+ *  容器へ入る wrapper を被せる)、stdio の形と stderr の tee はここ1箇所にある。 */
 export const defaultSpawn: ContainerSpawn = (command, args, opts) => {
   const child = nodeSpawn(command, args, {
     cwd: opts.cwd,

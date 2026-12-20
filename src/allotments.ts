@@ -36,12 +36,12 @@ const BOARD_CALLS_PERCENT = 20;
 export const showAmount = { memory: (n: number) => `${Math.floor(n / MIB)} MiB of memory`, pids: (n: number) => `${n} processes and threads` };
 
 /** 取り分の規則(ADR 0477 決定2・5。slot の数で割るのは同 ADR の末尾の段落)。Board call が1つも入らないホストでは投げる ——
- *  弱い縛りへ落とさない(決定7)。worker session に渡る残りは Board call の取り分の4倍なので、残らないことは別に見ない。 */
+ *  弱い縛りへ落とさない(決定7)。Board call が入るホストでは worker session に渡る残りのほうが大きいので、残らないことは別に見ない。 */
 export function allotmentsFrom(host: HostSize): Allotments {
   const worker = { memory: host.memory.amount - BOARD.memory, pids: host.pids.amount - BOARD.pids };
-  const boardCalls = (amount: number) => Math.floor((amount * BOARD_CALLS_PERCENT) / 100);
-  const session = (amount: number) => Math.floor((amount - boardCalls(amount)) / SLOT_COUNT);
-  const limit = (resource: keyof Amounts) => Math.floor(boardCalls(worker[resource]) / BOARD_CALL[resource]);
+  const boardCallsShare = (amount: number) => Math.floor((amount * BOARD_CALLS_PERCENT) / 100);
+  const session = (amount: number) => Math.floor((amount - boardCallsShare(amount)) / SLOT_COUNT);
+  const limit = (resource: keyof Amounts) => Math.floor(boardCallsShare(worker[resource]) / BOARD_CALL[resource]);
   const short = (["memory", "pids"] as const)
     .filter((resource) => limit(resource) < 1)
     .map((resource) => {

@@ -286,7 +286,7 @@ it("前提検査が盤面の process を全部、容器の兄弟の葉へ移し�
   for (const dir of [paths.own, paths.containers]) expect(read(dir, "cgroup.subtree_control")).toBe("+memory +pids");
 });
 
-it("容器の親には worker の取り分、各容器にはその単位の session の取り分が書かれる(ADR 0477 決定2)", async () => {
+it("容器の親には worker の取り分、各容器にはその単位の session の取り分が書かれ、Board call の同時実行の上限も同じ規則から答える(ADR 0477 決定2)", async () => {
   const paths = await fakeCgroupfs(); // 8 GiB / 13689
   const runtime = ready(paths);
   const limits = (dir: string) => [Number(read(dir, "memory.max")), Number(read(dir, "pids.max"))];
@@ -298,6 +298,7 @@ it("容器の親には worker の取り分、各容器にはその単位の sess
   expect(limits(paths.containers)).toEqual([7 * GIB, 13433]);
   expect(made("42", "worker_session")).toEqual([6012954215, 10747]);
   expect(made("board-call-1", "board_call")).toEqual([GIB / 2, 64]);
+  expect(runtime.boardCallLimit()).toBe(2);
 });
 
 it("葉へ移った後に作り直した機構も同じ cgroup を見る — 入れ子の葉を作らず、service の検査も unit の名で答える", async () => {

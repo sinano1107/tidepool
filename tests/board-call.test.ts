@@ -168,7 +168,7 @@ it("呼び出し1回につき容器が1つ開き、重なった呼び出しは�
 
 it("同時実行の上限を超えた呼び出しは失敗せずに待ち、走っている呼び出しの容器が空になると走る — 答えが返っただけでは空かない(ADR 0477 決定2)", async () => {
   const t = setup();
-  t.runtime.boardCallPlaces = 1;
+  t.runtime.scriptBoardCallLimit(1);
   const first = t.calls.call(spec, readAll);
   await t.spawned(1);
   const container = t.runtime.created[0]!;
@@ -189,7 +189,7 @@ it("同時実行の上限を超えた呼び出しは失敗せずに待ち、走�
 
 it("空きを待っていた呼び出しは、待ち始めた順に走る", async () => {
   const t = setup();
-  t.runtime.boardCallPlaces = 1;
+  t.runtime.scriptBoardCallLimit(1);
   const calls = ["first", "second", "third"].map((name) => t.calls.call({ ...spec, cwd: name }, readAll));
   for (const n of [1, 2, 3]) {
     await t.spawned(n);
@@ -202,12 +202,12 @@ it("空きを待っていた呼び出しは、待ち始めた順に走る", asyn
 
 it("待っている間に前提検査が上限を広げたら、広がった上限で走る — 後から来た呼び出しは列を追い越さない", async () => {
   const t = setup();
-  t.runtime.boardCallPlaces = 1;
+  t.runtime.scriptBoardCallLimit(1);
   const call = (cwd: string) => t.calls.call({ ...spec, cwd }, readAll);
   const calls = [call("first"), call("second")];
   await t.spawned(1);
 
-  t.runtime.boardCallPlaces = 2;
+  t.runtime.scriptBoardCallLimit(2);
   calls.push(call("third"));
   await t.spawned(2);
   await settle();
@@ -222,7 +222,7 @@ it("待っている間に前提検査が上限を広げたら、広がった上�
 
 it("時間上限は走り始めてから数える — 待った時間は引かれない", async () => {
   const t = setup();
-  t.runtime.boardCallPlaces = 1;
+  t.runtime.scriptBoardCallLimit(1);
   const first = t.calls.call({ ...spec, limitMs: LIMIT * 10 }, readAll);
   const second = t.calls.call(spec, () => () => "second");
   await t.spawned(1);
@@ -238,7 +238,7 @@ it("時間上限は走り始めてから数える — 待った時間は引か�
 
 it("版と機構前提は、待った後に読み直す — 待つ前の答えで起動しない(ADR 0186 決定3)", async () => {
   const t = setup();
-  t.runtime.boardCallPlaces = 1;
+  t.runtime.scriptBoardCallLimit(1);
   const first = t.calls.call(spec, readAll);
   const stale = t.calls.call({ ...spec, kind: "version changed" }, readAll);
   const uncontained = t.calls.call({ ...spec, bypassVersionGate: true }, readAll);
@@ -259,7 +259,7 @@ it("版と機構前提は、待った後に読み直す — 待つ前の答え�
   expect(t.spawns).toHaveLength(2);
 });
 
-/** 走らなかった呼び出しが場所を返したかは、上限1の盤面で次の呼び出しが走るかで見る。 */
+/** 失敗した呼び出しが場所を返したかは、上限1の盤面で次の呼び出しが走るかで見る。 */
 it.each<[string, (t: ReturnType<typeof setup>) => Promise<unknown>]>([
   ["版の不一致", (t) => {
     t.versions["claude-code"] = DRIFTED;
@@ -277,9 +277,9 @@ it.each<[string, (t: ReturnType<typeof setup>) => Promise<unknown>]>([
   ["読み手が投げた", (t) => t.calls.call(spec, () => {
     throw new Error("reader failed");
   }).catch(() => {})],
-])("走らずに終わった呼び出しは場所を返す — %s", async (_label, fail) => {
+])("途中で失敗した呼び出しは場所を返す — %s", async (_label, fail) => {
   const t = setup();
-  t.runtime.boardCallPlaces = 1;
+  t.runtime.scriptBoardCallLimit(1);
   await fail(t);
   t.versions["claude-code"] = { available: true };
   const before = t.spawns.length;
