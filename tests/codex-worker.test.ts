@@ -926,7 +926,8 @@ describe("CodexWorker (ADR 0098)", () => {
     const hookLedger = ledgerHook(join(f.logDir, `${value.id}.${spawnedId}.hooks.jsonl`));
     const declared = (matcher: string | null, command = record) => `{${matcher === null ? "" : `matcher="${matcher}",`}hooks=[{type="command",command=${JSON.stringify(command)}}]}`;
     const configs = call.args.filter((_, index) => call.args[index - 1] === "-c");
-    expect(configs.filter((entry) => entry.startsWith("hooks."))).toEqual([
+    // 上限(ADR 0477 決定3)は下のテストが固定する
+    expect(configs.filter((entry) => entry.startsWith("hooks.")).map((entry) => entry.replace(/(\.jsonl') \d+/g, "$1"))).toEqual([
       `hooks.PreToolUse=[{matcher="mcp__tidepool__.*",hooks=[{type="command",command=${JSON.stringify(join(f.codexHome, "tidepool-hooks", "main-thread-mcp.mjs"))}}]},${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")},${declared("^(Bash|apply_patch)$", hookLedger)}]`,
       `hooks.PostToolUse=[${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")},${declared("^(Bash|apply_patch)$", hookLedger)}]`,
       `hooks.SubagentStart=[${declared(null)}]`,
@@ -1207,10 +1208,10 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(keys(preflight.calls[index]!.args)).toEqual(keys(f.process.calls[1]!.args));
   });
 
-  /** spawn の `-c` を封じ込めの観測が撃つ形に戻す。違うのは Hook の台帳の置き場だけ —— 置き場は worker_spawned の id で決まり、観測はその前に
-   *  走るので placeholder を宣言する(ADR 0469 決定2)。 */
+  /** spawn の `-c` を封じ込めの観測が撃つ形に戻す。違うのは Hook の台帳の置き場と台帳の上限だけ —— 置き場は worker_spawned の id で、上限は
+   *  transcript を開いた時に決まり、観測はその前に走る(ADR 0469 決定2 / ADR 0477 決定3)。 */
   const asObserved = (codexHome: string, configPairs: string[]) =>
-    configPairs.map((arg) => arg.replace(/'[^']*\.hooks\.jsonl'/g, `'${join(codexHome, "tidepool-ledgers", "placeholder.hooks.jsonl")}'`));
+    configPairs.map((arg) => arg.replace(/(\.jsonl') \d+/g, "$1").replace(/'[^']*\.hooks\.jsonl'/g, `'${join(codexHome, "tidepool-ledgers", "placeholder.hooks.jsonl")}'`));
 
   it("spawn の skills.config は、空の cwd の app-server の skills/list が task の workspace について返したすべての path を、scope を問わず enabled=false で閉じ、同じ設定を --strict-config で当てた skills/list で観測してから spawn する(ADR 0259 決定2・3)", async () => {
     const f = await fixture();
@@ -2414,6 +2415,28 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(invoke(unwritable, stop)).toBe("");
     // PostToolUse も止めない —— Hook の台帳に書けなかった呼び出しは stdout の側が拾う(ADR 0469 決定1)
     expect(invoke(unwritable, { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_response: "a\n" })).toBe("");
+  });
+
+  it("every ledger hook of a spawned session carries the session's limit, and at that size the hook writes no more and denies a PreToolUse (ADR 0477 決定3)", async () => {
+    const f = await fixture();
+    await f.start(task(f.db, "codex-ledger-limit"));
+    const { args, env } = f.process.calls[0]!;
+    const commands = args.join("\n").match(/'[^'"]*ledger\.mjs' '[^']+\.jsonl'[^"]*/g)!;
+    expect(commands.length).toBeGreaterThan(0);
+    expect(commands.filter((command) => !/ \d+$/.test(command))).toEqual([]);
+
+    const ledger = join(f.codexHome, "tidepool-ledgers", "limited.jsonl");
+    const invoke = (event: string) => execFileSync(process.execPath, [join(f.codexHome, "tidepool-hooks", "ledger.mjs"), ledger, "30"], { env, input: JSON.stringify({ hook_event_name: event }), encoding: "utf8" });
+    expect(invoke("PreToolUse")).toBe(""); // 届く前の1行は、上限を越えても書かれる
+    const atLimit = readFileSync(ledger, "utf8");
+    expect(atLimit.length).toBeGreaterThanOrEqual(30);
+
+    const { hookSpecificOutput } = JSON.parse(invoke("PreToolUse"));
+    expect(hookSpecificOutput.permissionDecision).toBe("deny");
+    // worker に上限を言わない(spec #4472 の user story 35)
+    expect(hookSpecificOutput.permissionDecisionReason).not.toMatch(/limit|30/);
+    expect(invoke("PostToolUse")).toBe("");
+    expect(readFileSync(ledger, "utf8")).toBe(atLimit);
   });
 
   it.each(["subagent", "hook"] as const)("the %s ledger sits under no root the worker's permission profile can write (ADR 0452 決定5 / ADR 0469 決定2)", async (kind) => {

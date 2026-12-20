@@ -1,5 +1,5 @@
 import { spawn as nodeSpawn } from "node:child_process";
-import type { Amounts, SessionAllotment } from "./allotments.js";
+import type { Amounts, Ingest, SessionAllotment } from "./allotments.js";
 import { ranOutOfSpaceUnder, saysOutOfSpace } from "./git.js";
 import type { SandboxCapability } from "./sandbox.js";
 import type { AreaAmounts, WorkerArea } from "./worker-area.js";
@@ -74,10 +74,11 @@ export interface ContainerProcess {
 /** 容器の単位の種類。容器に書く session の取り分はこれで決まる(ADR 0477 決定2)。 */
 export type ContainerUnit = "worker_session" | "board_call";
 
-/** 単位が session の取り分に当たった事実(GLOSSARY.md「取り分の停止」)。`amount` は当たったときの取り分。 */
+/** 単位が session の取り分に当たった事実(GLOSSARY.md「取り分の停止」)。`amount` は当たったときの取り分。容器が観測するのは `Amounts` の
+ *  資源だけで、区画(`AreaAmounts`)と取り込みの量(`Ingest`)は盤面が容器の外で観測する(ADR 0477 決定3)。 */
 export interface AllotmentHit {
   unit: ContainerUnit;
-  resource: keyof SessionAllotment;
+  resource: keyof SessionAllotment | Ingest;
   amount: number;
 }
 
@@ -137,7 +138,7 @@ export interface ContainerRuntime {
  *  watchdog も tool-surface drift の kill もここを通るので、Harness が増えても
  *  回収は再実装されない。 */
 export class ProcessContainers {
-  private readonly live = new Map<string, { container: ProcessContainer; unit: ContainerUnit; forced: boolean }>();
+  private readonly live = new Map<string, { container: ProcessContainer; unit: ContainerUnit; forced: boolean; checkIngest?: () => void }>();
 
   /** 取り分に当たった単位。exit の決定は容器が空になって `live` から消えた後にも読むので、別に持つ。 */
   private readonly hits = new Map<string, AllotmentHit>();
@@ -187,11 +188,32 @@ export class ProcessContainers {
     if (existing) return existing.container;
     const container = this.runtime.create(id, unit);
     this.live.set(id, { container, unit, forced: false });
-    container.onAllotmentHit((reached) => this.recordHit(id, reached));
+    container.onAllotmentHit((reached) => this.reportAllotmentHit(id, reached));
     // 空になった容器は帳簿から消える。通常終了の単位もここを通るので、
     // 残るのは「まだ空になっていない容器」だけになる。
-    void container.reclaimed.then(() => this.live.delete(id));
+    void container.reclaimed.then(() => {
+      const entry = this.live.get(id);
+      this.live.delete(id);
+      // 容器の当たりと同じく、消す前に読む —— 最後の観測の後に届いた台帳の当たりを、exit の決定が落とさないため
+      entry?.checkIngest?.();
+    });
     return container;
+  }
+
+  /** 単位が取り分に当たった(ADR 0477 決定6)。当たりを記録する唯一の口で、容器・区画・取り込みの量(決定3)の観測が全部ここを通る ——
+   *  最初の当たりだけをその単位の事実とし、その場で回収する。重なった当たりの停止も1つで、残りは次に走ったときにまた当たる。 */
+  reportAllotmentHit(id: string, hit: AllotmentHit): void {
+    if (this.hits.has(id)) return;
+    this.hits.set(id, hit);
+    this.forceReclaim(id);
+  }
+
+  /** worker session の取り込みの量の観測を始める(ADR 0477 決定3)。`start` は上限に届いた資源を `onLimit` で知らせ、検査を返す ——
+   *  検査は `observeAllotmentHit` のたびに撃たれる。`amount` は資源1つずつの上限。 */
+  watchIngest(id: string, amount: number, start: (onLimit: (resource: Ingest) => void) => () => void): void {
+    const check = start((resource) => this.reportAllotmentHit(id, { unit: "worker_session", resource, amount }));
+    const entry = this.live.get(id);
+    if (entry) entry.checkIngest = check;
   }
 
   /** その単位の容器の中の process の一覧(ADR 0452 決定2)。容器を作らない —— 帳簿に無い id は undefined。 */
@@ -199,16 +221,12 @@ export class ProcessContainers {
     return this.live.get(id)?.container.processes();
   }
 
-  /** ADR 0477 決定6: 当たった単位は、観測したその場で回収する。 */
-  private recordHit(id: string, hit: AllotmentHit): void {
-    this.hits.set(id, hit);
-    this.forceReclaim(id);
-  }
-
   /** その単位が取り分に当たったかを今観測する。当たっていればその事実を返し、初めて見えた当たりならその場で回収も撃つ。`placeFailure` は
    *  その単位の置き場を作る手の失敗 —— 作り手は作りかけを消してから投げるので、区画の空きの読みだけでは見えない。 */
   observeAllotmentHit(id: string, placeFailure?: unknown): AllotmentHit | undefined {
-    this.live.get(id)?.container.checkAllotment();
+    const entry = this.live.get(id);
+    entry?.container.checkAllotment();
+    entry?.checkIngest?.();
     this.hitByPlaceFailure(placeFailure);
     this.checkArea();
     return this.hits.get(id);
@@ -221,7 +239,7 @@ export class ProcessContainers {
     if (!resource) this.filledBy = undefined;
     const hit = resource && this.attribute(resource);
     const id = hit && [...this.live.keys()].find((id) => !this.hits.has(id));
-    if (id !== undefined) this.recordHit(id, hit!);
+    if (id !== undefined) this.reportAllotmentHit(id, hit!);
   }
 
   /** 置き場を作る手の失敗 `cause` が区画の尽きたことによるものなら、その当たり。worker session の当たりならもう記録してあり、`boardCall` は
@@ -241,7 +259,7 @@ export class ProcessContainers {
     const id = [...this.live].find(([, { unit }]) => unit === "worker_session")?.[0];
     if (id !== undefined) {
       this.filledBy = id;
-      if (!this.hits.has(id)) this.recordHit(id, { unit: "worker_session", resource, amount });
+      this.reportAllotmentHit(id, { unit: "worker_session", resource, amount });
     }
     return this.filledBy === undefined ? { unit: "board_call", resource, amount } : undefined;
   }

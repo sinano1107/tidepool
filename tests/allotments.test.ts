@@ -1,9 +1,20 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
-import { allotmentsFrom, readHostSize } from "../src/allotments.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { allotmentsFrom, currentIngestLimit, readHostSize } from "../src/allotments.js";
 import { SLOT_COUNT } from "../src/slot.js";
 import { type FakeCgroupfs, fakeCgroupfs, processLimits } from "./fake-cgroupfs.js";
+
+// 盤面の側の空きを決める口 —— 既定は素通し
+const fsHook = vi.hoisted(() => ({ free: undefined as number | undefined }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const statfsSync = ((path: string, options?: object) => (fsHook.free === undefined ? fs.statfsSync(path, options) : { bavail: fsHook.free, bsize: 1 })) as typeof fs.statfsSync;
+  return { ...fs, default: { ...fs, statfsSync }, statfsSync };
+});
+afterEach(() => {
+  fsHook.free = undefined;
+});
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
@@ -51,6 +62,24 @@ it("Board call が1つも入らないホストでは取り分を立てられな�
   expect(() => allotmentsFrom(host(3584 * MIB, 575))).toThrow(
     "/proc/sys/kernel/pid_max allows 575 processes and threads, and the board needs at least 576 processes",
   );
+});
+
+it("取り込みの上限は盤面の側の空きから導かれ、空きが増えれば広がり、4つの記録の file を足しても tip の写しを5つ重ねても空きに収まる(ADR 0477 決定3・5)", () => {
+  const ingestLimit = (resource: Parameters<typeof currentIngestLimit>[0], free: number) => {
+    fsHook.free = free;
+    return currentIngestLimit(resource, "/");
+  };
+  const records = ["transcript", "stderr", "hook_ledger", "subagent_ledger"] as const;
+  expect(records.map((file) => ingestLimit(file, 60 * GIB))).toEqual(records.map(() => 307 * MIB));
+  expect(ingestLimit("transcript", 120 * GIB)).toBe(614 * MIB);
+  expect(ingestLimit("tip", 2 * GIB)).toBe(409 * MIB);
+  expect(ingestLimit("tip", 4 * GIB)).toBe(819 * MIB);
+
+  for (const free of [1, MIB, 3 * MIB, 2 * GIB, 60 * GIB + 1]) {
+    expect(ingestLimit("tip", free)).toBeLessThan(free);
+    expect(5 * ingestLimit("tip", free)).toBeLessThanOrEqual(free);
+    expect(records.reduce((sum, file) => sum + ingestLimit(file, free), 0)).toBeLessThan(free);
+  }
 });
 
 /** 盤面の cgroup かその祖先に上限を1つ書く。 */

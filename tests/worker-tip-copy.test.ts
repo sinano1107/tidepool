@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
-import { CheckoutHostError, CheckoutUnreadableError } from "../src/git.js";
+import { boardWriteTree, CheckoutHostError, CheckoutUnreadableError, CopyBudget, CopyOverLimitError } from "../src/git.js";
 import { completeTask, getTask, interviewRoomPath, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import { commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, recordedInterviewRoom, recordTaskCheckoutTip, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
 import {
@@ -45,10 +45,12 @@ import { tempDir } from "./temp-dir.js";
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 // 途中の dir の lstat と open の間の差し替え(競走)を決定的に起こす口 —— 既定は素通し
-const fsHook = vi.hoisted(() => ({ afterLstat: undefined as ((path: string) => void) | undefined }));
+const fsHook = vi.hoisted(() => ({ afterLstat: undefined as ((path: string) => void) | undefined, sizedPath: undefined as Buffer | undefined }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  const lstatSync = ((path: string, options?: object) => {
+  const lstatSync = ((path: string | Buffer, options?: object) => {
+    // この byte で終わる path は、大きな file が在ることにする —— UTF-8 でない名前を許さない fs(APFS)でも見積もりの読む path を見る
+    if (fsHook.sizedPath && Buffer.isBuffer(path) && path.subarray(-fsHook.sizedPath.length).equals(fsHook.sizedPath)) return { isDirectory: () => false, blocks: Number.MAX_SAFE_INTEGER / 1024 };
     const stat = fs.lstatSync(path, options);
     fsHook.afterLstat?.(String(path));
     return stat;
@@ -59,6 +61,7 @@ vi.mock("node:fs", async (importOriginal) => {
 let t: Tidepool | undefined;
 afterEach(async () => {
   fsHook.afterLstat = undefined;
+  fsHook.sizedPath = undefined;
   vi.unstubAllEnvs();
   await t?.stop();
   t = undefined;
@@ -559,4 +562,23 @@ it.each(["named place", "host"] as const)("pose_probe は %s の側で出題の�
 
   await expectPoseReclaimed(board, root.id, session, res, side === "host" ? "missing-temp-directory" : "cannot be fetched into the named workspace");
   expect(await servedQuarantineQuestion(board, "workspace", root.id)).toBeUndefined();
+});
+
+it("UTF-8 でない名前の file も stage の見積もりに数える(ADR 0477 決定3)", async () => {
+  const { path } = await makeWorkspace("non-utf8-name");
+  const name = Buffer.from([0x62, 0xff, 0x67]);
+  const blob = git(path, "hash-object", "-w", "--stdin");
+  const tree = execFileSync("git", ["mktree", "-z"], { cwd: path, input: Buffer.concat([Buffer.from(`100644 blob ${blob}\t`), name, Buffer.from([0])]) }).toString().trim();
+  const head = git(path, "-c", "user.name=w", "-c", "user.email=w@example.com", "commit-tree", tree, "-m", "a name that is not UTF-8");
+  fsHook.sizedPath = name;
+
+  expect(() => boardWriteTree(path, head, path, () => undefined, [], new CopyBudget())).toThrow(CopyOverLimitError);
+});
+
+// APFS は UTF-8 でない名前を拒む
+it.runIf(process.platform === "linux")("worktree に在る UTF-8 でない名前の大きな file は、上限を超えれば stage しない(ADR 0477 決定3)", async () => {
+  const { path } = await makeWorkspace("non-utf8-file");
+  writeFileSync(Buffer.concat([Buffer.from(`${path}/`), Buffer.from([0x62, 0xff, 0x67])]), Buffer.alloc(3 * 1024 ** 2, 1));
+
+  expect(() => boardWriteTree(path, git(path, "rev-parse", "HEAD"), path, () => undefined, [], new CopyBudget(1024 ** 2))).toThrow(CopyOverLimitError);
 });

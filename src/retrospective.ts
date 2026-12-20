@@ -36,7 +36,7 @@ import {
 } from "./events.js";
 import { type ExecutionSettingRow, readExecutionSettings } from "./execution-setting.js";
 import { createBehaviorCandidate, currentDeclarations, listMemoryEntries, type MemoryWriteDeps, memoryIndex, memoryScope, memoryWriteDeps, recordKnowledge, requireDecision } from "./memory.js";
-import { type Episode, type FollowedSkill, listEpisodes, projectionPending, projectSession, readPulls, skillsFollowed } from "./precedent.js";
+import { type Episode, type FollowedSkill, listEpisodes, projectionPending, projectSession, readPulls, readsWholeSession, skillsFollowed } from "./precedent.js";
 import type { ProcessContainers } from "./process-container.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { isSettled } from "./task-status.js";
@@ -758,7 +758,7 @@ function stopInput(db: Db, recordDir: string | undefined, { task_id, stop, sessi
  *  Episode が無い・読めない session は null。 */
 function sessionActions(db: Db, spawnedId: number): StopAttributionInput["actions"] {
   const [episode] = listEpisodes(db, { workerSpawnedEventId: spawnedId });
-  if (!episode || episode.unrecognizedFormat) return null;
+  if (!episode || !readsWholeSession(episode)) return null;
   return {
     calls: episode.actions.map(({ index, tool, args, failed }) => ({ index, tool, args, failed })),
     decisions: episode.markers.flatMap(({ kind, eventId, position, line }) => {
@@ -781,11 +781,11 @@ function stopSkills(db: Db, recordDir: string | undefined, spawned: EventRowOf<"
  *  (どちらにも無い名前は落とす)、`anchor` より前に従った skill を並べる。Episode が無い・読めない session は両方 null。 */
 function skillFields(
   spawned: EventRowOf<"worker_spawned">,
-  episode: Pick<Episode, "skillsSeen" | "actions" | "skillCalls" | "markers" | "unrecognizedFormat"> | null,
+  episode: Pick<Episode, "skillsSeen" | "actions" | "skillCalls" | "markers" | "unrecognizedFormat" | "lines"> | null,
   lines: string[] | null,
   anchor: EventRow,
 ): Pick<AttributionInput, "skills" | "skills_followed"> {
-  if (!episode || episode.unrecognizedFormat) return { skills: null, skills_followed: null };
+  if (!episode || !readsWholeSession(episode)) return { skills: null, skills_followed: null };
   const { workspace, host, permitted } = spawned.payload.skills;
   const visible = episode.skillsSeen.filter((name) => permitted.includes(name));
   return {

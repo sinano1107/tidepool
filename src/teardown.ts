@@ -10,7 +10,7 @@ import { openQuarantineQuestion } from "./quarantine.js";
 import { raisedRegistryStop, registryStillUnavailable } from "./registry-unreadable-error.js";
 
 import type { Slot } from "./slot.js";
-import { getTask, redecompose, redecomposeCancelRoots, returnToQueue, runningResolverFallingWith, type Task } from "./tasks.js";
+import { getTask, owedReleases, redecompose, redecomposeCancelRoots, releasePickup, returnToQueue, runningResolverFallingWith, type Task, wasOverCopyLimit } from "./tasks.js";
 import type { StopSession } from "./watchdog.js";
 import {
   ensureWorkspaceToken,
@@ -23,6 +23,7 @@ import {
   taskRunPlaceForBoard,
   UnknownWorkspaceError,
   type WorkspaceConfig,
+  workspaceNeedsHuman,
 } from "./workspace.js";
 
 /** 後始末(GLOSSARY.md「後始末」/ ADR 0109)に要るもの。上限到達による中断の
@@ -481,7 +482,7 @@ async function teardown(
  *  決着の種類を問わず後始末 1 人で、再起動の復旧も同じ経路 —— verb は登録しない(拒むか回収する、ADR 0424 決定2・3)。Interview の root と受験者は面接室を
  *  解放し、実環境を解かない(ADR 0363 決定1〜3 の Status 追記)。process を1つも持たなかった session の drift も同じく登録する ——
  *  止めた pickup の門が開いた question は登録口が冪等なのでそのまま(ADR 0366 決定1・3)。準備の後で止まった task の checkout は今日どおり解放する(read-only 保証を運ぶ type は退避せず記録して消す、ADR 0463 決定2)。 */
-function runPlaceToRelease({ db, clock, resolve }: TeardownDeps, task: Task): WorkspaceConfig | undefined {
+function runPlaceToRelease({ db, clock, resolve }: Pick<TeardownDeps, "db" | "clock" | "resolve">, task: Task): WorkspaceConfig | undefined {
   try {
     return taskRunPlaceForBoard(db, task, resolve);
   } catch (err) {
@@ -498,6 +499,27 @@ function runPlaceToRelease({ db, clock, resolve }: TeardownDeps, task: Task): Wo
     if (err instanceof PlaceNotOpenError) return undefined;
     throw err;
   }
+}
+
+/** ADR 0477 決定6: 取り分の停止への回答が、写しの上限を超えて済まなかった解放を、後始末と同じ口でやり直す。場所の Quarantine が開いている解放は
+ *  その受理のもの(ADR 0369)。`overLimit` は、まだ超える task の扱い。返すのは、まだ上限を超えて残った task。`boardHomeId` は省略できない ——
+ *  渡し忘れると、別の家の印を持つ場所へ運ぶ(ADR 0436 決定3・4)。 */
+export function redoReleasesOverLimit(
+  deps: Pick<TeardownDeps, "db" | "clock" | "resolve" | "githubAuth"> & { boardHomeId: string | undefined },
+  defaultWorkspaceName: string | undefined,
+  overLimit: (taskId: string) => Parameters<typeof releaseWorkspace>[9],
+): Task[] {
+  const { db, clock } = deps;
+  const owed = () =>
+    owedReleases(db, defaultWorkspaceName)
+      .filter(({ task, place }) => wasOverCopyLimit(db, task.id, releasePickup(db, task.id)) && !workspaceNeedsHuman(db, place))
+      .map(({ task }) => task);
+  for (const task of owed()) {
+    const place = runPlaceToRelease(deps, task);
+    if (!place) continue;
+    releaseWorkspace(db, place, task, clock.now(), false, deps.githubAuth, undefined, teardownStep(db, task.id).completion, deps.boardHomeId, overLimit(task.id));
+  }
+  return owed();
 }
 
 /** ADR 0304 決定1 / ADR 0482 決定4 / ADR 0492 決定7・8: 盤面が走っている解き手を倒す —— その session を止める手の中で、解き手の cancel を含む `act` と後始末の

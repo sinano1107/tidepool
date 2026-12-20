@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Cause } from "./cause.js";
 import { HOOK_LEDGER_TOOLS, type StreamShape } from "./codex-stream-reader.js";
@@ -7,7 +7,7 @@ import { currentAttributions, type EventPayload, type EventRow, getEvent, isWork
 import { rootPrOutcome } from "./landing.js";
 import { MEMORY_META_REVIEW_VERBS, MEMORY_REPAIR_VERBS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { parseStreamLine, readInitField, readInitVersion } from "./stream-json.js";
-import { TranscriptStore } from "./transcript-store.js";
+import { isCutMark, readRecordFile, TranscriptStore } from "./transcript-store.js";
 import { entryObjections } from "./triage.js";
 
 /** Precedent(前例)の投影 — 盤面の記録(events + worker transcript)から
@@ -162,7 +162,22 @@ export interface EpisodeLineStats {
    *  `unparseable`。増減が投影器の変更か CLI の変更かは、これと
    *  `cliVersion` の対で見分ける。 */
   unknownKinds: Record<string, number>;
+  /** transcript か Hook の台帳が上限で切れている(ADR 0477 決定3)—— 行動列は頭の部分だけで、無い行動は「しなかった」を意味しない。
+   *  切れていなければ鍵ごと無い。 */
+  cut?: true;
 }
+
+/** 上限で切れた印の行なら数えて true —— 行動の読みは飛ばす。 */
+function countCutMark(lines: EpisodeLineStats, line: string): boolean {
+  if (!isCutMark(line)) return false;
+  lines.total += 1;
+  lines.ignored += 1;
+  lines.cut = true;
+  return true;
+}
+
+/** Episode が session の記録を全部読めているか —— 形式を読めない transcript と上限で切れた記録(ADR 0477 決定3)では、行動列を材料にしない。 */
+export const readsWholeSession = ({ unrecognizedFormat, lines }: Pick<Episode, "unrecognizedFormat" | "lines">): boolean => !unrecognizedFormat && !lines.cut;
 
 export interface Episode {
   /** 同一性キー — この session を開いた `worker_spawned` の event id。 */
@@ -276,7 +291,7 @@ function readClaudeLines(transcriptLines: string[]): LineReading {
 
   for (const line of transcriptLines) {
     // 行の切れ目そのもの(末尾改行が生む空文字を含む)は行ではない
-    if (!line.trim()) continue;
+    if (!line.trim() || countCutMark(lines, line)) continue;
     lines.total += 1;
     const resultBefore = awaitingBody;
     awaitingBody = null;
@@ -386,7 +401,7 @@ function droppedCalls(transcriptLines: string[], ledgerLines: string[], lines: E
   const calls: HookCall[] = [];
   const seen = new Set<string>();
   ledgerLines.forEach((text, index) => {
-    if (!text.trim()) return;
+    if (!text.trim() || countCutMark(lines, text)) return;
     lines.total += 1;
     const row = parseStreamLine(text);
     if (row !== null && "agent_id" in row) {
@@ -464,7 +479,7 @@ function readCodexLines(transcriptLines: string[], hookLedgerLines: string[], sp
   };
   pushDropped(null);
   for (const line of transcriptLines) {
-    if (!line.trim()) continue;
+    if (!line.trim() || countCutMark(lines, line)) continue;
     lines.total += 1;
     const parsed = parseStreamLine(line);
     if (parsed === null) {
@@ -534,9 +549,9 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
   const { exited, inSession, completed } = sessionOf(input.events, spawned)!;
   const exitPayload = exited?.payload.kind === "worker_exited" ? exited.payload : null;
   markers.push(
-    ...boundMarkers("decision", input.events, inSession, loggedAt),
-    ...boundMarkers("memory", input.events, inSession, pulledAt),
-    ...boundMarkers("memory_write", input.events, inSession, wroteAt),
+    ...boundMarkers("decision", input.events, inSession, loggedAt, lines.cut),
+    ...boundMarkers("memory", input.events, inSession, pulledAt, lines.cut),
+    ...boundMarkers("memory_write", input.events, inSession, wroteAt, lines.cut),
   );
   // 位置順。結べなかった decision(position null)は末尾に残る — 消さないことが
   // 「空 = 何もしなかった」との区別そのもの。
@@ -572,6 +587,8 @@ function boundMarkers(
   events: EventRow[],
   inSession: (e: EventRow) => boolean,
   boundAt: Map<number, { position: number; transcriptRef: string }>,
+  /** 切れた先に結ぶ行があったかもしれないので、欠けの理由を言わない(`lines.cut` が言う)。 */
+  cut: boolean | undefined,
 ): EpisodeMarker[] {
   const eventKind = ({ decision: "decision_logged", memory: "memory_pulled", memory_write: "memory_written" } as const)[kind];
   return events
@@ -582,7 +599,7 @@ function boundMarkers(
         kind,
         position: hit?.position ?? null,
         eventId: e.id,
-        missingReason: hit ? null : boundAt.size === 0 ? "no_event_id" : "unmatched",
+        missingReason: hit || cut ? null : boundAt.size === 0 ? "no_event_id" : "unmatched",
         transcriptRef: hit?.transcriptRef ?? null,
       };
     });
@@ -683,8 +700,10 @@ export function projectAndPersist(
   const events = listEvents(db, spawned.task_id);
   // process を1つも持たなかった session には Episode が無い(ADR 0316 決定4 / #2633)—— 明示の backfill がここで止まる(起動時の復旧は呼ぶ前に飛ばす)
   if (sessionWindow(events, spawned).neverRan) return null;
+  const transcript = readRecordFile(opts.transcriptPath);
+  if (transcript === null) throw new Error(`there is no transcript at ${opts.transcriptPath}`);
   const episode = projectEpisode({
-    transcriptLines: readFileSync(opts.transcriptPath, "utf8").split("\n"),
+    transcriptLines: transcript.split("\n"),
     // ADR 0469 決定2: 台帳は transcript の隣(transcript の置き場はどの呼び手も記録の dir の `<task>.<event id>.stream.jsonl`)
     hookLedgerLines: new TranscriptStore(dirname(opts.transcriptPath)).readHookLedger(spawned.task_id, spawned.id) ?? undefined,
     events,
@@ -1023,12 +1042,13 @@ export function hasEpisodeOfAnyVersion(db: Db, workerSpawnedEventId: number): bo
 }
 
 /** 1 session の行動列マーカーの種別だけを順に返す(配分評価の入力、ADR 0111
- *  決定4)。episode 行が無ければ null —— 投影前の session を「マーカーが1つも無かった」と混ぜない。 */
+ *  決定4)。episode 行が無ければ null —— 投影前の session を「マーカーが1つも無かった」と混ぜない。上限で切れた記録も null:
+ *  数えれば、切れた先の compaction と commit を「無かった」と言う(ADR 0477 決定3)。 */
 export function episodeMarkerKinds(db: Db, workerSpawnedEventId: number): MarkerKind[] | null {
   const episode = db
-    .prepare("SELECT id FROM episodes WHERE worker_spawned_event_id = ? AND extractor_version = ?")
-    .get(workerSpawnedEventId, EXTRACTOR_VERSION) as { id: number } | undefined;
-  if (!episode) return null;
+    .prepare("SELECT id, lines FROM episodes WHERE worker_spawned_event_id = ? AND extractor_version = ?")
+    .get(workerSpawnedEventId, EXTRACTOR_VERSION) as { id: number; lines: string } | undefined;
+  if (!episode || (JSON.parse(episode.lines) as EpisodeLineStats).cut) return null;
   return (
     db
       .prepare("SELECT kind FROM episode_markers WHERE episode_id = ? ORDER BY seq")

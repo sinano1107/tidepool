@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { boardHiddenGitignores, boardWriteNestedTrees, boardWriteWorktree, CheckoutUnreadableError } from "../src/git.js";
+import { boardHiddenGitignores, boardWriteNestedTrees, boardWriteWorktree, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -34,9 +34,9 @@ const declarations = (repos: string[]) => repos.map((repo) => `${repo}/.gitignor
 function keepNested<T>(checkout: string, paths: string[], stage: (typeof stages)[number], read: (tree: string, gitDir: string, repos: string[]) => T, excluded: string[] = []) {
   const tip = git(checkout, "rev-parse", "HEAD");
   const deadline = Date.now() + 60_000;
-  if (stage === "head") return boardWriteNestedTrees(checkout, [{ path: "", head: tip }], paths, checkout, deadline, read);
+  if (stage === "head") return boardWriteNestedTrees(checkout, [{ path: "", head: tip }], paths, checkout, deadline, read, new CopyBudget());
   const recordedEntries = git(checkout, "ls-tree", "-r", "-z", tip).split("\0").filter(Boolean);
-  return boardWriteNestedTrees(checkout, [{ path: "", head: tip }], paths, checkout, deadline, read, {
+  return boardWriteNestedTrees(checkout, [{ path: "", head: tip }], paths, checkout, deadline, read, new CopyBudget(), {
     recorded: { parent: tip, entries: recordedEntries },
     isLinkedWorktree: () => false,
     reportedExclusions: excluded,
@@ -168,6 +168,6 @@ it("keeps the top level of the second stage reading an unreadable rule as no rul
   const recordedEntries = git(path, "ls-tree", "-r", "-z", "HEAD").split("\0").filter(Boolean);
 
   const recorded = { parent: git(path, "rev-parse", "HEAD"), entries: recordedEntries };
-  const files = boardWriteWorktree(path, path, Date.now() + 60_000, recorded, (tree, gitDir) => treeFiles(gitDir, tree), { boardOnlyPaths: [], isLinkedWorktree: () => false });
+  const files = boardWriteWorktree(path, path, Date.now() + 60_000, recorded, (tree, gitDir) => treeFiles(gitDir, tree), { boardOnlyPaths: [], isLinkedWorktree: () => false }, new CopyBudget());
   expect(files).toContain("sub/x.log");
 });

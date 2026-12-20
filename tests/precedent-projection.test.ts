@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import type { EventRow } from "../src/events.js";
-import { entriesReadBefore, entriesSeenBefore, projectEpisode, skillsFollowed } from "../src/precedent.js";
+import { entriesReadBefore, entriesSeenBefore, projectEpisode, readsWholeSession, skillsFollowed } from "../src/precedent.js";
+import { cutMarkLine } from "./fakes.js";
 import { QUIET_EXIT, skillCall, toolCall, WORKER_SPAWNED } from "./harness.js";
 
 /** #386 が取った実物の worker session — 2.1.237 の CLI が書いた transcript と、
@@ -740,4 +741,25 @@ it("子の thread の行(agent_id を持つ)は行動行に足さず既知とし
 
   expect(added(episode)).toEqual([]);
   expect(episode.lines).toMatchObject({ total: 5, interpreted: 1, ignored: 2, unknown: 2, unknownKinds: { "hooks/unreadable": 2 } });
+});
+
+it("上限で切れた transcript の Episode は切れた印を持ち、結べなかった decision に理由を付けず、印の行を未知に数えない(ADR 0477 決定3)", () => {
+  const whole = project();
+  const lines = transcriptLines().filter((line) => line.trim());
+  const half = project({ transcriptLines: [...lines.slice(0, Math.floor(lines.length / 2)), '{"type":"assis', cutMarkLine(), ""] });
+
+  expect(whole.lines.cut).toBeUndefined();
+  expect(readsWholeSession(whole)).toBe(true);
+  expect(half.lines).toMatchObject({ cut: true, unknownKinds: { unparseable: 1 } });
+  expect(readsWholeSession(half)).toBe(false);
+  expect(half.actions.length).toBeLessThan(whole.actions.length);
+  const unbound = half.markers.filter((m) => m.kind === "decision" && m.position === null);
+  expect(unbound.length).toBeGreaterThan(0);
+  expect(unbound.map((m) => m.missingReason)).toEqual(unbound.map(() => null));
+});
+
+it("Codex は transcript と Hook の台帳のどちらが切れていても、切れた Episode になる", () => {
+  expect(projectCodex([...codexTranscriptLines(), cutMarkLine()]).lines.cut).toBe(true);
+  const cutLedger = projectEpisode({ transcriptLines: codexTranscriptLines(), hookLedgerLines: [cutMarkLine()], events: codexEvents(), workerSpawnedEventId: 400, extractorVersion: "test" });
+  expect(cutLedger.lines).toMatchObject({ cut: true, unknown: 0 });
 });

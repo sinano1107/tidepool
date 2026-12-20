@@ -8,7 +8,7 @@ import type { Db } from "./db.js";
 import { type EventRow, keptWorkRefPrefix, keptWorktreeRef, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { displayWorktreePath } from "./git.js";
 import { resolverInstructionReworkText } from "./instruction-stop.js";
-import { projectSession, skillsFollowed } from "./precedent.js";
+import { projectSession, readsWholeSession, skillsFollowed } from "./precedent.js";
 import { refusedWorkFacts } from "./refused-entries.js";
 import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
@@ -433,7 +433,7 @@ function followedSkillsEvidence(db: Db, recordDir: string, taskId: string, ancho
   const unreadable: number[] = [];
   for (const { anchor, spawned } of anchors) {
     const projected = spawned && projectSession(recordDir, events, spawned);
-    if (!projected || projected.episode.unrecognizedFormat) {
+    if (!projected || !readsWholeSession(projected.episode)) {
       unreadable.push(anchor.id);
       continue;
     }

@@ -7,6 +7,7 @@ import { appendEvent, getEvent, type TaskScopedPayload } from "../src/events.js"
 import { listPrecedents } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { backfillEpisodes, episodeMarkerKinds, episodesOfMarkers, listEpisodes, projectAndPersist } from "../src/precedent.js";
+import { cutAtLimit } from "./fakes.js";
 import { attributedObjection, bundledObjection, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, seedFixtureBoard, WORKER_SPAWNED, writeFixtureTranscript } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -366,4 +367,14 @@ it("内容で終わった根(landing_finished の根拠が content)の prMerged 
     at: new Date(),
   });
   expect(prMerged()).toBeNull();
+});
+
+it("上限で切れた transcript の Episode は、配分評価に compaction と commit の数を渡さない —— 切れた先を「無かった」と数えない(ADR 0477 決定3)", async () => {
+  const db = seedFixtureBoard();
+  const transcriptPath = writeFixtureTranscript(await logDir(), `${FIXTURE_TASK}.${FIXTURE_SPAWNED_EVENT_ID}.stream.jsonl`);
+  cutAtLimit(transcriptPath);
+  projectAndPersist(db, { workerSpawnedEventId: FIXTURE_SPAWNED_EVENT_ID, transcriptPath });
+
+  expect(listEpisodes(db, {})[0]!.lines.cut).toBe(true);
+  expect(episodeMarkerKinds(db, FIXTURE_SPAWNED_EVENT_ID)).toBeNull();
 });

@@ -731,6 +731,13 @@ function owesTaskCheckoutRelease(db: Db, task: Task): boolean {
   return !taskCheckoutWasReleased(db, task.id, path) && latestEventOfTask(db, task.id, "task_checkout_release_failed")?.payload.path !== path;
 }
 
+/** 取り置きの鍵の pickup(ADR 0481 決定4): 最後の checkout を開いた session の pickup の event id。pickup を通らずに開いた checkout には無い。 */
+export const releasePickup = (db: Db, taskId: string): number | undefined => latestEventOfTask(db, taskId, "task_picked_up", latestEventOfTask(db, taskId, "task_checkout_opened")?.id)?.id;
+
+/** pickup `pickup` の checkout の作業が写しの上限を超えて運べなかった(ADR 0477 決定6)。 */
+export const wasOverCopyLimit = (db: Db, taskId: string, pickup: number | undefined): boolean =>
+  pickup !== undefined && latestEventOfTask(db, taskId, "task_checkout_over_copy_limit")?.payload.pickup === pickup;
+
 /** task が自分の session の解放を負うなら、どの形で負うか —— 後始末の印がある・session 中・解放待ち(ADR 0369)。負わなければ
  *  undefined。ADR 0390 決定1: 系譜の帰り先のタスクブランチの持ち主についてこれを読み、その系譜に触る人間の扉(完了と書き始める)が拒む。 */
 export function releaseOwedBy(db: Db, task: Task): "teardown" | "session" | "pending" | undefined {

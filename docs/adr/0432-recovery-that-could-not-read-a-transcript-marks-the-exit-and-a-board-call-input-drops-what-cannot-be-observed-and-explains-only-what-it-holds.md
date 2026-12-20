@@ -1,5 +1,7 @@
 # 復旧が transcript を読めなかった exit は印を持ち、Board call の入力は観測できない欄を外して、持っている値の説明だけを出す
 
+**Status 追記: 決定1 の「途中で切れた transcript は読めたうちに入る」は、盤面が上限で切った transcript と、1つの文字列に読めない大きさの transcript には当たらない —— 復旧は読めなかったものと同じく `stream_read: false` を書く([ADR 0477](0477-the-floor-bounds-how-much-a-worker-consumes-and-an-allotment-hit-stops-pickup-once.md) の Status 追記、2026-12-20、issue #4478)。**
+
 **Status 追記: 決定2 の `output_observations` から advisor が外れる([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)** —— 差し替えと拒否をまとまりごと null にする決定は変わらない。
 
 2026-11-27 の triage → grilling(issue #3898、#3857 / ADR 0317 追記が分けた記録の側の問い)で決定。起動時の復旧は transcript の無い・読めない

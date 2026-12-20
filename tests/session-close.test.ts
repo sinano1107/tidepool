@@ -1,5 +1,6 @@
+import { constants } from "node:buffer";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "../src/claude-stream-reader.js";
@@ -13,7 +14,7 @@ import { Slot } from "../src/slot.js";
 import { parseStreamLine } from "../src/stream-json.js";
 import { listBoard, pickupTask, registerTask } from "../src/tasks.js";
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
-import { FakeClock, syntheticRefusalLine } from "./fakes.js";
+import { cutMarkLine, FakeClock, syntheticRefusalLine } from "./fakes.js";
 import { HUMAN_WEBUI, leaveReadOnlyFixture, QUIET_EXIT, toolCall, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -380,6 +381,32 @@ it.each([
 
   const exited = listEvents(b.db, task.id).find((e) => e.kind === "worker_exited")?.payload;
   expect(exited?.kind === "worker_exited" && exited.allowlist_refusals).toEqual(expected);
+});
+
+it.each([["claude-code", CLAUDE_STREAM], ["codex", CODEX_STREAM]] as const)("%s: 上限で切れた transcript からの復旧は、読めた部分で「無かった」を言わず、読めなかった印を持つ欠測の exit で閉じる(ADR 0477 決定3)", async (harness, lines) => {
+  const b = await board(0);
+  const spawned = spawnWith(b, harness, `${lines.join("\n")}\n{"type":"assis\n${cutMarkLine()}\n`);
+
+  b.close();
+
+  expect(b.exits().map((e) => e.payload)).toEqual([expect.objectContaining({ worker_spawned_event_id: spawned, stream_read: false, usage: null, last_message: null, refusals: [] })]);
+  expect(b.exits()[0]?.payload).not.toHaveProperty("turn_ran");
+});
+
+it.each(["claude-code", "codex"] as const)("%s: 1つの文字列に読めない大きさの記録を持つ session も閉じ切り、Episode は切れた印を持つ —— 閉じ切らなかった session の停止にしない(ADR 0477 決定3)", async (harness) => {
+  const b = await board(0);
+  const spawned = spawnWith(b, harness, "");
+  for (const file of ["stream.jsonl", "stderr.log"]) {
+    const path = join(b.logDir, `${b.task.id}.${spawned}.${file}`);
+    writeFileSync(path, "");
+    truncateSync(path, constants.MAX_STRING_LENGTH + 1); // sparse —— disk には書かない
+  }
+
+  b.close();
+
+  expect(b.exits().map((e) => e.payload)).toEqual([expect.objectContaining({ stream_read: false, stderr_tail: expect.stringContaining("tidepool_record_cut") })]);
+  expect(episodeOf(b.db, spawned)).toMatchObject({ actions: [], lines: { cut: true } });
+  expect(questions(b.db)).toEqual([]);
 });
 
 it("result 行の無い transcript では usage は欠測、最後の発話は埋まる", async () => {

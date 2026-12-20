@@ -1,8 +1,10 @@
 import { existsSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { verifyAgentRepaired } from "./agent.js";
 import { type AgentAdmin, type AgentView, agentViewProviders } from "./agent-create.js";
+import { currentIngestLimit } from "./allotments.js";
 import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
 import { recordedAnswer } from "./board-call-usage.js";
 import type { BoardState } from "./board-state.js";
@@ -65,9 +67,10 @@ import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf,
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import type { ProcessContainers } from "./process-container.js";
+import type { AllotmentHit, ProcessContainers } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import {
+  allotmentHitSentence,
   allotmentOf,
   DO_NOT_RUN_TASK,
   endSentence,
@@ -169,7 +172,7 @@ import {
   unsettledOpenersOf,
   whyNoReturnDestination,
 } from "./tasks.js";
-import { type FailedTeardownCheck, sessionInTeardown, stopResolverByBoard, teardownStep, type UnclosedSessionCheck, writeStoppingFallingResolver } from "./teardown.js";
+import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, stopResolverByBoard, teardownStep, type UnclosedSessionCheck, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
@@ -195,6 +198,7 @@ import {
   fetchLostTargets,
   firePickupPredicates,
   type HumanWorkPreparation,
+  hasOpenFailureQuestion,
   INTAKE_OPTIONS,
   isLocalRepair,
   KEPT_TASK_CHECKOUT,
@@ -819,6 +823,23 @@ export interface QuarantineCheckDeps {
   quarantineResolvers: QuarantineResolvers | undefined;
 }
 
+/** 取り分の停止が当たった資源の上限を、今のホストから導き直す(ADR 0477 決定6): 容器と区画の取り分は容器の帳簿から、取り込みの上限は、それを
+ *  書く盤面の置き場の空きから。 */
+function rederivedLimit({ unit, resource }: AllotmentHit, containers: NonNullable<QuarantineCheckDeps["containers"]>, recordDir: string): number {
+  switch (resource) {
+    case "memory":
+    case "pids":
+    case "disk":
+    case "inodes": {
+      const preflight = containers.preflight();
+      if (!preflight.available) throw new DomainError(`the board cannot derive the limit again: ${preflight.reason}`);
+      return containers.allotment(unit)[resource];
+    }
+    default:
+      return currentIngestLimit(resource, resource === "tip" ? tmpdir() : recordDir);
+  }
+}
+
 /** 回答の検査が使い捨ての checkout を作る worker の区画。前提検査が落ちていれば作らずに理由で拒む(ADR 0477 決定7)。 */
 function checkoutArea({ containers }: Pick<QuarantineCheckDeps, "containers">): string {
   if (!containers) throw new DomainError("the board has no worker area to check this answer in");
@@ -1243,37 +1264,65 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       },
     }),
     // ADR 0477 決定6 の Status 追記: 検査を通らない「走らせない」と「pickup を再開する」は完全一致だけで選ぶ —— 綴りの違う回答で、広げていない取り分の停止が解けないように
-    ...(containers && clock && {
+    ...(containers && clock && recordDir !== undefined && {
       workerAllotment: async (value, answer) => {
         const stop = parseAllotmentStopValue(value!);
         const { task_id } = stop;
-        // 同: 「直した」という確認ではなく「直っていなくても再開する」という判断なので、確かめるものが無い
-        if (task_id === undefined && answer === RESUME_PICKUP) return;
+        const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+        const release = (overLimit: Parameters<typeof redoReleasesOverLimit>[2]) => {
+          try {
+            return redoReleasesOverLimit({ db: deps.db, clock, resolve, githubAuth: deps.githubAuth, boardHomeId: deps.boardState?.homeId }, deps.workspace?.name, overLimit);
+          } catch (err) {
+            // ADR 0485 決定3: 拒否の文は人間に届く
+            throw new DomainError(hideTaskCheckoutLocations(deps.db, null, err instanceof Error ? err.message : String(err)));
+          }
+        };
+        // ADR 0477 決定6: 停止が名指さない task(停止は Board call が立てた)には「走らせない」の出口が無いので、まだ超えれば取り置く
+        const unlessNamed = (taskId: string) => (taskId === task_id ? "stop" : { set_aside: true } as const);
+        // 同 Status 追記: 「直した」という確認ではなく「直っていなくても再開する」という判断なので、確かめるものが無い。停止の間に写しの上限を超えた解放だけは
+        // 済ませる —— 残したまま停止が閉じると、次の poll が名前の場所の故障に数える(ADR 0369 決定4)。確認として返すので、回答の書き込みと同じ同期区間で
+        // 走り、間に届く解放が無い(ADR 0343 決定1)。やり直しが投げても回答は拒まない —— 残った解放は、その poll が Quarantine に載せる
+        if (task_id === undefined && answer === RESUME_PICKUP) {
+          return () => {
+            try {
+              release(unlessNamed);
+            } catch (err) {
+              console.error("[allotment] a release over the copy limit could not be redone:", err);
+            }
+          };
+        }
         if (task_id !== undefined && answer === DO_NOT_RUN_TASK) {
+          const because = `${allotmentHitSentence(stop, `The worker session for task "${getTask(deps.db, task_id)!.title}" (${task_id})`)}. The human answered "${DO_NOT_RUN_TASK}".`;
+          release(() => ({ set_aside: true, because }));
           return {
             withAnswer: () => {
               if (sessionInTeardown(deps.db)?.taskId === task_id) {
                 throw new DomainError(`the board is still cleaning up after task ${task_id}'s session — answer again once that has finished`);
               }
               const task = getTask(deps.db, task_id)!;
-              if (task.status !== "todo") return; // 停止の間に cancel された task には問うことが無い
+              // 停止の間に cancel された task には問うことが無い。解放の前から、または運べなかった作業の取り置きで、もう問われている task にも重ねない
+              if (task.status !== "todo" || hasOpenFailureQuestion(deps.db, task_id)) return;
               registerFailureQuestion(
                 deps.db,
                 task,
                 `stopped at its limit of ${allotmentOf(stop)}: ${task.title}`,
-                `the worker session for task "${task.title}" (${task_id}) reached its limit of ${allotmentOf(stop)} and the board reclaimed it. ` +
-                  `The human answered "${DO_NOT_RUN_TASK}".`,
+                because,
                 clock.now(),
               );
             },
           };
         }
-        const preflight = containers.preflight();
-        if (!preflight.available) throw new DomainError(`the board cannot derive the limit again: ${preflight.reason}`);
-        const now = { resource: stop.resource, amount: containers.allotment(stop.unit)[stop.resource] };
+        const now = { resource: stop.resource, amount: rederivedLimit(stop, containers, recordDir) };
         if (now.amount <= stop.amount) {
           throw new DomainError(`the limit was not raised: it is now ${allotmentOf(now)}, and it was ${allotmentOf(stop)} when this question was raised`);
         }
+        return () => {
+          const [over] = release(unlessNamed);
+          if (over) {
+            const limit = currentIngestLimit("tip", tmpdir());
+            throw new DomainError(`the work in the task checkout of task ${over.id} still exceeds the limit of ${allotmentOf({ resource: "tip", amount: limit })}, so the board has not carried it onto its task branch`);
+          }
+        };
       },
     }),
     ...(registryAvailability && {

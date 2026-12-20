@@ -199,6 +199,9 @@ export type EventPayload =
   // ADR 0494 決定3: nested_repos は書いた段が自分の入れ子の worktree の項目(1段目は `keptNestedWorktreeRef`、2段目は `keptWorktreeNestedRef`)に取った入れ子の
   // repo —— ADR 0506 決定1: refs はもう一方の段が書いた ref も持つが、nested_repos はその段の分を持たない
   | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refused?: RefusedWork; nested_repos?: string[]; excluded?: string[]; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
+  // ADR 0477 決定6: pickup の checkout の、記録に無い作業を写すと上限(`limit`、byte)を超えるので、解放が運ばなかった。この解放だけを、取り分の停止が
+  // 開いている間 poll は名前の場所の故障に数えず、停止への回答がやり直す
+  | { kind: "task_checkout_over_copy_limit"; pickup: number; limit: number }
   // ADR 0485 決定2: 取り置きの2段がどちらも名前の場所の側以外の原因で落ち、盤面が pickup の checkout を消さずに持つ —— 在り処は持たない。
   // stage は試した段、files と bytes は持った時点の regular file の数と合計(at_least なら walk の上限で止まった下限)
   | { kind: "task_checkout_held"; pickup: number; exit: HeldExit; stage: "worktree"; cause: HeldCause; files: number; bytes: number; at_least: boolean }
@@ -543,7 +546,8 @@ export type EventPayload =
       // ADR 0432 決定1: the recovery could not read this session's transcript (missing or unreadable), so the
       // stream-derived fields hold no observation — `[]` / null here are not "none happened". Written only by
       // that recovery, for either Harness; absent means the board read the stream. An empty or truncated
-      // transcript was read: what it holds is the session's record.
+      // transcript was read: what it holds is the session's record. A transcript the board cut at its limit (ADR 0477
+      // 決定3) counts as unread: what it lacks may be past the cut.
       stream_read?: false;
       /** ADR 0487 決定4・5: root のモデルの応答を観測したか。欄の無い古い行と読めなかった復旧では不明。
        *  ADR 0201 決定2: live で `output_closed: false` なら、観測は読み取れた範囲だけを表す。 */
@@ -948,7 +952,7 @@ export const keptRefStage = (kind: KeptRefKind): "first" | "second" => (kind ===
 export type HeldExit = "unreadable";
 
 /** worktree だけの取り置きが落ちた原因(ADR 0485 決定2)。 */
-export type HeldCause = "time_limit" | "untreeable" | "strict_check" | "host";
+export type HeldCause = "time_limit" | "untreeable" | "strict_check" | "over_limit" | "host";
 
 /** 取り置きが読まなかった linked worktree(ADR 0481 決定4): 名前と、`.git/worktrees/<name>/gitdir` を解いた指し先(読めない・空なら null)。 */
 export type UnreadWorktree = { name: string; gitdir: string | null };

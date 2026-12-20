@@ -107,16 +107,21 @@ export const DO_NOT_RUN_TASK = "do not run this task";
 /** Board call が立てた取り分の停止が出す唯一の選択肢。ほかの回答は取り分の検査に掛かる(ADR 0477 決定6 の Status 追記)。 */
 export const RESUME_PICKUP = "resume pickup";
 
-/** 取り分の停止の記録: 当たった事実と、その session の task(Board call には無い)。値の列に JSON で持つ。 */
-type AllotmentStop = AllotmentHit & { task_id?: string };
+/** 取り分の停止の記録: 当たった事実と、その session の task(Board call には無い)。値の列に JSON で持つ。`by_release` は、session の後の解放の写しが
+ *  当たった停止(ADR 0477 決定6)—— 当たりで回収した session は無い。 */
+type AllotmentStop = AllotmentHit & { task_id?: string; by_release?: true };
 
 export const parseAllotmentStopValue = (value: string) => JSON.parse(value) as AllotmentStop;
 
 export const allotmentOf = ({ resource, amount }: Pick<AllotmentHit, "resource" | "amount">): string => showAmount[resource](amount);
 
-/** 取り分の停止を立てる。`who` は当たった単位を名乗る、文の主語になる句(worker session か Board call)。 */
+/** 単位 `who`(文の主語になる句 —— worker session か Board call)が取り分に当たったことと、盤面がしたこと。 */
+export const allotmentHitSentence = (stop: AllotmentStop, who: string): string =>
+  `${who} reached its limit of ${allotmentOf(stop)}, so the board ${stop.by_release ? "copied nothing" : "reclaimed it"}`;
+
+/** 取り分の停止を立てる。 */
 export function registerAllotmentStop(db: Db, stop: AllotmentStop, who: string, now: Date): ResourceStop {
-  return registerResourceStop(db, "workerAllotment", JSON.stringify(stop), `${who} reached its limit of ${allotmentOf(stop)}, so the board reclaimed it`, now);
+  return registerResourceStop(db, "workerAllotment", JSON.stringify(stop), allotmentHitSentence(stop, who), now);
 }
 
 /** 開いている取り分の停止。 */
@@ -133,17 +138,29 @@ const ENLARGE_THE_AREA = 'make the worker area larger with the commands under "T
 const UPDATE_TIDEPOOL =
   "update tidepool to a version with a larger limit: the limit of one Board call is a constant in tidepool's code, so a larger host does not raise it";
 
+const RAISE_RECORD_LIMIT = "give the disk that holds the board's records more free space: enlarge it, or remove files the board does not need from it";
+
+/** どの単位が当たっても同じ手で広がる量。取り込みの量は `currentIngestLimit` が導く元の空きで、Board call からは取り込まない。 */
+const RAISE_A_PLACE: Record<Exclude<AllotmentHit["resource"], "memory" | "pids">, string> = {
+  disk: ENLARGE_THE_AREA,
+  inodes: ENLARGE_THE_AREA,
+  transcript: RAISE_RECORD_LIMIT,
+  stderr: RAISE_RECORD_LIMIT,
+  hook_ledger: RAISE_RECORD_LIMIT,
+  subagent_ledger: RAISE_RECORD_LIMIT,
+  tip: "give the board's temporary directory (tmpdir) more free space; where it is a tmpfs, give this VM or host more memory",
+};
+
 /** 単位と量ごとの、取り分を広げる手。worker session のメモリと process の数は `readHostSize` が小さいほうを取る値の一覧と同じ。 */
 const RAISE_THE_LIMIT: Record<AllotmentHit["unit"], Record<AllotmentHit["resource"], string>> = {
   worker_session: {
+    ...RAISE_A_PLACE,
     memory: "give this VM or host more memory, or raise the memory limit of the board's systemd unit or of a slice above it if that is the lower one",
     pids:
       "raise the lowest of the limits on this host's processes: kernel.pid_max, kernel.threads-max, the board user's \"Max processes\" limit, " +
       "and the process limit (TasksMax) of the board's systemd unit and the slices above it",
-    disk: ENLARGE_THE_AREA,
-    inodes: ENLARGE_THE_AREA,
   },
-  board_call: { memory: UPDATE_TIDEPOOL, pids: UPDATE_TIDEPOOL, disk: ENLARGE_THE_AREA, inodes: ENLARGE_THE_AREA },
+  board_call: { ...RAISE_A_PLACE, memory: UPDATE_TIDEPOOL, pids: UPDATE_TIDEPOOL },
 };
 
 /** 行の effort の Quarantine の値(ADR 0218 決定2): `provider/model/effort`。Provider と effort(閉じた5値、ADR 0216)は
@@ -345,15 +362,20 @@ export const QUARANTINES = [
         };
       }
       const title = "a worker session reached its limit — pickup is stopped";
+      // tip の当たりは解放でも起きる(ADR 0477 決定6): 作業は task の checkout に残り、どちらの回答もそれを先に片づける
+      const carried = stop.resource === "tip"
+        ? { where: `Work of task ${stop.task_id} may still be only in its task checkout, which the board keeps.`, raised: "The board then carries the work onto the task branch before the task runs again.",
+            notRun: " Work still only in the task checkout is kept off the task branch, and another question says what was kept." }
+        : { where: `Task ${stop.task_id} went back to the queue in its current place.`, raised: "The task then runs from its place in the queue.", notRun: "" };
       return {
         title,
         purpose:
-          `${intro}Task ${stop.task_id} went back to the queue in its current place. The board cannot tell whether the limit is too small or ` +
+          `${intro}${carried.where} The board cannot tell whether the limit is too small or ` +
           "the session ran away. Answer one of two ways:\n\n" +
           `1. "${LIMIT_RAISED}": first ${raise}. The board derives the limit again and refuses this answer unless it is now ` +
           "above the limit named here. Restarting the board or the VM for this is fine: this question stays open, and the limit is " +
-          "derived after the restart. The task then runs from its place in the queue.\n" +
-          `2. "${DO_NOT_RUN_TASK}": pickup resumes without it, and a failure question on the task lets you retry or abandon it later.`,
+          `derived after the restart. ${carried.raised}\n` +
+          `2. "${DO_NOT_RUN_TASK}": pickup resumes without it, and a failure question on the task lets you retry or abandon it later.${carried.notRun}`,
         completion_criteria: "the limit is raised, or the task is not run",
         question: [{ title, options: [LIMIT_RAISED, DO_NOT_RUN_TASK], recommendation: LIMIT_RAISED }],
       };

@@ -39,6 +39,7 @@ import type { ProcessContainers } from "./process-container.js";
 import type { Provider } from "./provider.js";
 import {
   holdSkillInjection,
+  openAllotmentStop,
   openQuarantineQuestion,
   openQuarantineValues,
   parseWorkspaceContainmentValue,
@@ -80,6 +81,7 @@ import {
   pickupTask,
   raiseIssueVersionQuestion,
   recordPrTitle,
+  releasePickup,
   resolverMarkOf,
   resolveTaskAgent,
   reviewTargetOf,
@@ -91,6 +93,7 @@ import {
   taskIssueRef,
   unrowedExaminees,
   unrowedTarget,
+  wasOverCopyLimit,
 } from "./tasks.js";
 import { liveSession, runTeardownSteps, type TeardownAction } from "./teardown.js";
 import {
@@ -1183,7 +1186,10 @@ export function startScheduler(deps: {
       // ADR 0164 決定4 / ADR 0169 / ADR 0172: 振り返り Board call の sweep も同じく同期で相乗りし、Board call は待たない
       refireRetrospectiveCalls(db, retrospectiveCalls, () => clock.now());
       // ADR 0369 決定4 / ADR 0119 決定5: 次の pickup で済んでいない解放が受理から見えなくなる。slot 占有・halt で返る前に同期で Quarantine を戻す。
+      const allotmentStop = openAllotmentStop(db);
       for (const { task, place } of owedReleases(db, workspace?.name)) {
+        // ADR 0477 決定6: 写しの上限を超えた解放は名前の場所の故障でなく、開いている取り分の停止への回答がやり直す
+        if (allotmentStop && wasOverCopyLimit(db, task.id, releasePickup(db, task.id))) continue;
         quarantineWorkspace(db, place, `The release of task ${task.id} is unfinished and answering this question retries it`, clock.now());
       }
       const blocked = await pickupBlocked();

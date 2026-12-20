@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { boardViewStatus, boardWriteTree, CheckoutHostError, CheckoutUnreadableError } from "../src/git.js";
+import { boardViewStatus, boardWriteTree, CheckoutHostError, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
 import { addSubmodule, breakCheckoutStaging, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, makeWorkspace, STAGING_FAILURES, shimGit, submoduleSource } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -13,6 +13,10 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 /** `tree` の entry を `<mode> <path>` で。 */
 const entries = (repo: string, tree: string) =>
   git(repo, "ls-tree", "-r", tree).split("\n").filter(Boolean).map((line) => `${line.split(" ")[0]} ${line.split("\t")[1]}`);
+
+/** 取り込みの上限は新しく取る stage(上限そのものは tests/worker-tip-copy.test.ts と tests/ingest-allotment.test.ts)。 */
+const writeTree = <T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[] = []): T =>
+  boardWriteTree(cwd, head, objectsFrom, use, exclude, new CopyBudget());
 
 async function checkout(name: string) {
   const ws = await makeWorkspace(name);
@@ -26,7 +30,7 @@ it("staging rejects a symlink over hidden settings without writing objects to th
   const head = git(path, "rev-parse", "HEAD");
   const before = gitObjectFileCount(path);
 
-  expect(() => boardWriteTree(path, head, path, () => undefined, [".claude/settings.json"])).toThrow(expect.objectContaining({
+  expect(() => writeTree(path, head, path, () => undefined, [".claude/settings.json"])).toThrow(expect.objectContaining({
     constructor: CheckoutUnreadableError,
     cause: expect.objectContaining({ message: expect.stringContaining(STAGING_FAILURES[0].reason) }),
   }));
@@ -49,7 +53,7 @@ it.each([
   await arrange(mod);
   writeFileSync(join(path, "work.txt"), "work\n");
 
-  boardWriteTree(path, head, path, (tree, staged) => {
+  writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.endsWith(" work.txt") || entry.includes(" mod"))).toEqual(["100644 work.txt"]);
   });
   expect(boardViewStatus(path, head, path)).toEqual([{ path: "work.txt", status: "??" }]);
@@ -67,7 +71,7 @@ it("submodule の tip を入れ子の repo で進めて commit していなけ�
   const { path, head, recorded } = await withSubmodule("nested-advanced");
   commitWork(join(path, "mod"), "lib.txt", "v2\n");
 
-  boardWriteTree(path, head, path, (tree, staged) => {
+  writeTree(path, head, path, (tree, staged) => {
     expect(git(staged, "rev-parse", `${tree}:mod`)).toBe(recorded);
   });
   expect(boardViewStatus(path, head, path)).toEqual([]);
@@ -88,7 +92,7 @@ it.each([
   const { path, head, recorded } = await withSubmodule("nested-tracked-foreign");
   await arrange(join(path, "mod"));
 
-  boardWriteTree(path, head, path, (tree, staged) => {
+  writeTree(path, head, path, (tree, staged) => {
     expect(git(staged, "rev-parse", `${tree}:mod`)).toBe(recorded);
   });
   expect(boardViewStatus(path, head, path)).toEqual([]);
@@ -98,7 +102,7 @@ it("submodule の dir を消せば、WIP の gitlink は消え status は D を�
   const { path, head } = await withSubmodule("nested-deleted");
   rmSync(join(path, "mod"), { recursive: true, force: true });
 
-  boardWriteTree(path, head, path, (tree, staged) => {
+  writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual([]);
   });
   expect(boardViewStatus(path, head, path)).toEqual([{ path: "mod", status: " D" }]);
@@ -109,7 +113,7 @@ it("submodule の dir を regular file に置き換えれば、WIP は blob を�
   rmSync(join(path, "mod"), { recursive: true, force: true });
   writeFileSync(join(path, "mod"), "now a file\n");
 
-  boardWriteTree(path, head, path, (tree, staged) => {
+  writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["100644 mod"]);
   });
   expect(boardViewStatus(path, head, path)).toEqual([{ path: "mod", status: " T" }]);
@@ -121,7 +125,7 @@ it("submodule の dir を repo への symlink に置き換えれば、WIP は sy
   rmSync(join(path, "mod"), { recursive: true, force: true });
   symlinkSync(join(path, "aside"), join(path, "mod"));
 
-  boardWriteTree(path, head, path, (tree, staged) => {
+  writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["120000 mod"]);
   }, ["aside"]);
   expect(boardViewStatus(path, head, path, ["aside"])).toEqual([{ path: "mod", status: " T" }]);
@@ -134,7 +138,7 @@ it("ignore された dir の中の git init だけの repo では WIP が通り�
   mkdirSync(join(path, "ign", "repo"), { recursive: true });
   git(join(path, "ign", "repo"), "init", "--quiet");
 
-  boardWriteTree(path, head, path, (tree, staged) => {
+  writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.includes(" ign"))).toEqual([]);
   });
   expect(boardViewStatus(path, head, path)).toEqual([]);
@@ -146,7 +150,7 @@ it("無効な gitfile を持つ dir の中の file は blob で入り、.git は
   writeFileSync(join(path, "mod", ".git"), "gitdir: /nonexistent/repo\n");
   writeFileSync(join(path, "mod", "inside.txt"), "plain\n");
 
-  boardWriteTree(path, head, path, (tree, staged) => {
+  writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["100644 mod/inside.txt"]);
   });
 });
@@ -155,8 +159,8 @@ it("stage の git が disk の満杯で落ちれば、staging の文で包んだ
   const { path, head } = await checkout("stage-disk-full");
   await shimGit({ fails: ["write-tree", "fatal: unable to write new index file: No space left on device"] });
 
-  expect(() => boardWriteTree(path, head, path, () => undefined)).toThrow(CheckoutHostError);
-  expect(() => boardWriteTree(path, head, path, () => undefined)).toThrow("the board cannot stage the task checkout's working tree: the host is out of space: ");
+  expect(() => writeTree(path, head, path, () => undefined)).toThrow(CheckoutHostError);
+  expect(() => writeTree(path, head, path, () => undefined)).toThrow("the board cannot stage the task checkout's working tree: the host is out of space: ");
 });
 
 // 旧: 書いた tree が足した gitlink は worker の repo の故障として投げた。ADR 0491 決定4: tree に残して `use`(解放の判定・出題の写しの比較)へ渡す
@@ -176,7 +180,7 @@ it("列挙と add -A の間に worker が入れ子の .git を作れば、WIP �
   const original = process.env.PATH;
   process.env.PATH = `${bin}:${original}`;
   try {
-    boardWriteTree(path, head, path, (tree, staged) => {
+    writeTree(path, head, path, (tree, staged) => {
       expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["160000 mod"]);
     });
   } finally {
@@ -199,7 +203,7 @@ it.each([
   rmSync(join(path, "a"), { recursive: true, force: true });
   await arrange(path);
 
-  boardWriteTree(path, head, path, (tree, staged) => {
+  writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => / a(\/|$)/.test(entry))).toEqual(["120000 a"]);
   });
 });
@@ -217,7 +221,7 @@ it("argv に収まらない数の untracked の入れ子の repo でも WIP の 
   }
   writeFileSync(join(path, "work.txt"), "work\n");
 
-  boardWriteTree(path, head, path, (tree, staged) => {
+  writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.includes("nnn"))).toEqual([]);
     expect(git(staged, "rev-parse", `${tree}:work.txt`)).not.toBe("");
   });
@@ -244,7 +248,7 @@ it.each([
   writeFileSync(join(path, "README.md"), "only in the working tree\n");
   const before = gitObjectFileCount(path);
 
-  boardWriteTree(path, head, path, (tree, staged, nested) => {
+  writeTree(path, head, path, (tree, staged, nested) => {
     expect(git(staged, "rev-parse", `${tree}:mod`)).toBe(recorded);
     expect(nested).toEqual(["mod"]);
   });
@@ -256,7 +260,7 @@ it("stage は untracked な入れ子の repo を use に渡し、base の gitlin
   mkdirSync(join(path, "scaffold"));
   git(join(path, "scaffold"), "init", "--quiet");
 
-  boardWriteTree(path, head, path, (_tree, _staged, nested) => {
+  writeTree(path, head, path, (_tree, _staged, nested) => {
     expect(nested).toEqual(["scaffold"]);
   });
 });

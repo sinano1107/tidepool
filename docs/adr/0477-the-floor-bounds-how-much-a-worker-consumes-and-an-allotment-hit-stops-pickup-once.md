@@ -8,6 +8,12 @@
 
 **Status 追記: 決定4・6・7 の、区画が尽きたことの帰属と前提検査の中身を定めた(2026-12-20、issue #4477)。** 区画が尽きたことは session が走っている間に観測し、pickup で置き場を作れなかったことは、その失敗が区画の中の容量切れだったかで読む。当たったのは worker session で、Board call が並んで走っていても変わらない —— checkout と task temp を溜めるのは worker session である。その session が終わっても checkout は後始末まで区画に残るので、空きが戻るまで帰属は動かさず、Board call を止めない。前提検査は、区画が在って盤面が書けることと、盤面のどの置き場(workspaces の基点を含む)とも別の filesystem であることを見る。Codex の spawn ごとの `HOME` は盤面の家に残る([ADR 0512](0512-the-codex-per-spawn-home-lives-in-the-board-home-outside-tmp.md))。作業台・名前の場所・面接室は盤面の置き場なので、区画に移さない。
 
+**Status 追記: 決定3 の取り込みの量について、上限の元と、決定6 の「取り分に当たった」「当たっても停止を立てない場合」を定めた(2026-12-20、issue #4478)。** 記録の file(transcript・stderr・hook の台帳・subagent の台帳)の上限は記録を置くディスクの空きから、task の checkout の作業(tip と未 commit の変更)の写しの上限は盤面の一時置き場の空きから導き、重なって在る写しも含めて空きに収める。空きは動くので、起動時でなく使う時に読む。
+
+上限で切れた記録は「無かった」の根拠にしない。読み手は不完全な記録として扱い、1つの文字列に読めない大きさの記録も同じに扱う([ADR 0432](0432-recovery-that-could-not-read-a-transcript-marks-the-exit-and-a-board-call-input-drops-what-cannot-be-observed-and-explains-only-what-it-holds.md) 決定1 の例外)。
+
+session の当たりは、exit を決めるときに task がまだ `in_progress` のときだけ停止を立てる。完了だけでなく escalate や decompose の後に表に出た当たりも停止を立てない。解放が作業を写すときの上限超過は、これとは別に判じる: session はもう終わっているが、作業は task の checkout にしか無い。task が完了も cancel もしていなければ停止を立て、解放を負ったまま残す。「取り分を広げた」の受理は運んでから停止を解き、「この task を走らせない」の受理は [ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1・2 のとおり取り置くか持つ。Board call の停止が開いている間に残った解放は、その停止の `resume pickup` の受理が、今は収まれば運び、収まらなければ同じく取り置くか持つ。取り分は検査せず、回答も拒まない。この解放だけは、停止が開いている間、済んでいない解放の着け先に Quarantine を立て直さない([ADR 0369](0369-a-release-the-named-place-kept-from-finishing-is-redone-by-the-acceptance-of-its-quarantine-and-a-task-that-owes-one-is-not-picked-up.md) 決定4 の Status 追記の例外)—— 名前の場所は壊れておらず、pickup は取り分の停止が止めている。完了か cancel をした task の解放では停止を立てず、写しの上限超過を名前の場所の Quarantine にもしない。
+
 2026-12-10 の grilling(issue #3130)で決定。床はこれまで、worker が**どこに**書けて何を読めるかだけを縛り、**どれだけ**使えるかは
 縛っていなかった。盤面と worker は同じ uid で動き、ホストの一時置き場、ディスク、メモリ、process の数を共有している。そのため
 worker 1つがそれらを使い切ると、盤面自身の作業も一緒に落ちる。悪意は要らない。worker の `TMPDIR` と cache は task temp に向いており

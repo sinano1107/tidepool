@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -14,6 +14,7 @@ import {
   type WorkerSessionSettingsInput,
 } from "../src/sandbox.js";
 import { claudeLedgerPath, claudeSubagents } from "../src/subagent-ledger.js";
+import { cutAtLimit } from "./fakes.js";
 import { addSubmodule, git } from "./harness.js";
 
 /** 呼び出し側が渡すホストの事実(ADR 0257): task temp のパスと `/lib64` の有無。関数は純粋なまま、
@@ -765,6 +766,23 @@ describe("走っている subagent の台帳の hook(ADR 0452 決定3・5)", () 
     for (const taskType of ["work", "review"] as const) {
       const { allowWrite } = buildSandboxSettings({ taskType, workspacePath: "/home/pi/.tidepool/workspaces/tidepool/1", ...HOST }).sandbox.filesystem;
       for (const writable of allowWrite) expect(LEDGER === writable || LEDGER.startsWith(`${writable}/`)).toBe(false);
+    }
+  });
+
+  it("上限に届いた台帳には hook が何も足さない(ADR 0477 決定3)", () => {
+    const logDir = mkdtempSync(join(tmpdir(), "tidepool-ledger-hook-"));
+    try {
+      const ledger = claudeLedgerPath(logDir, "task", 1);
+      const { hooks } = buildSandboxSettings({ taskType: "work", workspacePath: "/home/pi/work/tidepool", ...HOST, subagentLedger: ledger, subagentLedgerLimit: 30 });
+      const run = () => spawnSync("sh", ["-c", hooks.SubagentStart[0].hooks[0].command], { input: JSON.stringify({ hook_event_name: "SubagentStart", agent_id: "a1" }), encoding: "utf8" });
+      expect([run().status, run().status, run().stdout]).toEqual([0, 0, ""]);
+      expect(claudeSubagents(logDir)("task", 1)).toEqual({ running: 1 });
+      expect(readFileSync(ledger, "utf8").trim().split("\n")).toHaveLength(1);
+      // 盤面が足す切れた印は、門を閉じる
+      cutAtLimit(ledger);
+      expect(claudeSubagents(logDir)("task", 1)).toMatchObject({ closed: expect.any(String) });
+    } finally {
+      rmSync(logDir, { recursive: true, force: true });
     }
   });
 
