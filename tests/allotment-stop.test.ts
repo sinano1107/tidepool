@@ -1,9 +1,10 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { enumerateHostSkills } from "../src/claude-worker.js";
-import { FakeContainerRuntime, recordingSpawn } from "./fakes.js";
-import { api, type BootOptions, bootTidepool, checkoutOf, failQuarantineQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, type Tidepool } from "./harness.js";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { BoardCall } from "../src/board-call.js";
+import { enumerateHostSkills, enumerateToolsThrough, probeToolSurfaceCapability } from "../src/claude-worker.js";
+import { FakeContainerRuntime, recordingSpawn, ScriptedWorker } from "./fakes.js";
+import { api, type BootOptions, bootClaudeOn, bootTidepool, checkoutOf, failQuarantineQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, type Tidepool } from "./harness.js";
 
 /** 取り分の停止(GLOSSARY.md / ADR 0477 決定6): session が取り分に当たると回収し、worker の取り分という資源の
  *  Quarantine を1つ立てて pickup を止める。 */
@@ -19,6 +20,7 @@ const KILLED = { ...QUIET_EXIT, exit_code: null, signal: "SIGKILL" } as const;
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const stops = async () => (await questions(t)).filter((q) => q.question_quarantine_kind === "workerAllotment");
 const answer = (question: { id: string }, text: string) => api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: [text] });
+const events = async (id: string): Promise<any[]> => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json;
 const queueOrder = async () => (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.map((x: any) => x.id);
 const released = () => vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -221,4 +223,59 @@ it("Board call が取り分に当たると同じ停止が1つ立ち、出口は�
   runtime.allotments.board_call = { memory: 1024 * 1024 ** 2, pids: 64 };
   expect((await answer(stop, "the limit was raised")).status).toBe(200);
   await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([waiting.id]));
+});
+
+it("pickup の skill の列挙が取り分に当たっても task の失敗にせず、開くのは停止1つだけで、task は todo へ戻って解けた後に走り直す", async () => {
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => errors.mockRestore());
+  const booted = await bootClaudeOn(await makeWorkspace("sandbox"), { skillPings: {} });
+  t = booted.t;
+  const { proc } = booted;
+  const task = queueWork(t, "needs its skills enumerated");
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(2), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+  for (const call of t.containers.created.filter((id) => id.startsWith("board-call-"))) t.containers.hitAllotment(call, "memory");
+  proc.emitExit(null, "SIGKILL");
+  await vi.waitFor(async () => expect((await events(task.id)).map((e) => e.kind)).toContain("pickup_stopped"), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await released();
+
+  expect((await questions(t)).map((q) => q.question_quarantine_kind)).toEqual(["workerAllotment"]);
+  const history = await events(task.id);
+  expect(history.map((e) => e.kind)).not.toContain("spawn_failed");
+  expect(history.find((e) => e.kind === "pickup_stopped").payload).toMatchObject({ quarantine: "workerAllotment" });
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("todo");
+  // 開いている間の2度目の当たりは question を足さず、log に残る
+  expect(errors.mock.calls.flat().filter((line) => /Board call reached its limit of 512 MiB of memory/.test(String(line)))).toHaveLength(1);
+
+  t.containers.allotments.board_call = { memory: 1024 * 1024 ** 2, pids: 64 };
+  expect((await answer((await stops())[0], "the limit was raised")).status).toBe(200);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(4), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+});
+
+it("pickup の前の封じ込めの probe が取り分に当たっても Harness は隔離せず、開くのは停止1つだけで task は拾われない", async () => {
+  const recorder = recordingSpawn();
+  let call!: BoardCall;
+  let worker!: ScriptedWorker;
+  let probing = false; // 起動時の検査は通す
+  t = await bootTidepool({
+    containerRuntime: new FakeContainerRuntime(recorder.spawn),
+    workerAdapter: (deps) => {
+      call = deps.boardCall;
+      return (worker = new ScriptedWorker(deps.clock));
+    },
+    harnessContainment: async () => (probing ? probeToolSurfaceCapability(enumerateToolsThrough(call)) : { available: true }),
+  });
+  probing = true;
+  queueWork(t, "waits behind the probe");
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(recorder.calls).toHaveLength(1));
+
+  t.containers.hitAllotment(t.containers.created[0]!, "memory");
+  recorder.emitExit(null, "SIGKILL");
+  await vi.waitFor(async () => expect(await stops()).toHaveLength(1));
+  await settle();
+
+  expect((await questions(t)).map((q) => q.question_quarantine_kind)).toEqual(["workerAllotment"]);
+  expect(worker.started).toEqual([]);
 });

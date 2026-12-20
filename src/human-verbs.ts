@@ -1232,7 +1232,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         }
       },
     }),
-    // ADR 0477 決定6: 選択肢は完全一致だけで選び、ほかの文はどれも「取り分を広げた」の検査に掛ける(fail-closed)
+    // 検査を通らない「走らせない」は完全一致だけで選ぶ —— 綴りの違う回答で、広げていない取り分の停止が解けないように
     ...(containers && clock && {
       workerAllotment: async (value, answer) => {
         const stop = parseAllotmentStopValue(value!);

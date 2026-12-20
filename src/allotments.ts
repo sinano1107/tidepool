@@ -33,7 +33,7 @@ const BOARD_CALL: Amounts = { memory: 512 * MIB, pids: 64 };
 const BOARD_CALLS_PERCENT = 20;
 
 /** 人間に見せる量の綴り。 */
-export const showAmount = { memory: (n: number) => `${Math.floor(n / MIB)} MiB of memory`, pids: (n: number) => `${n} processes` };
+export const showAmount = { memory: (n: number) => `${Math.floor(n / MIB)} MiB of memory`, pids: (n: number) => `${n} processes and threads` };
 
 /** 取り分の規則(ADR 0477 決定2・5。slot の数で割るのは同 ADR の末尾の段落)。worker session に渡る量が残らないホストでは投げる —— 弱い縛りへ落とさない(決定7)。 */
 export function allotmentsFrom(host: HostSize): Allotments {

@@ -177,8 +177,8 @@ export class ProcessContainers {
     return this.live.get(id)?.container.processes();
   }
 
-  /** その単位が取り分に当たっていれば、その事実。 */
-  allotmentHit(id: string): AllotmentHit | undefined {
+  /** その単位が取り分に当たったかを今観測する。当たっていればその事実を返し、初めて見えた当たりならその場で回収も撃つ。 */
+  observeAllotmentHit(id: string): AllotmentHit | undefined {
     this.live.get(id)?.container.checkAllotment();
     return this.hits.get(id);
   }

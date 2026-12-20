@@ -396,9 +396,10 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
 /** 回収できないメモリ(anon + shmem)がこの割合に届いた容器で上限に届けば、取り分に当たったと読む。 */
 const UNRECLAIMABLE_PERCENT = 90;
 
-/** 容器が取り分に当たったことの観測(ADR 0477 決定6)。`memory.events` の `max` は page cache が回収されるだけでも
- *  増え、`oom_kill` は殺されずに止まりかけたまま続く session では増えない(実測は同 ADR の Status 追記)ので、`max` は
- *  増えた時点の回収できないメモリと合わせて読む。当たりは1度だけ知らせる。 */
+/** 容器が取り分に当たったことの観測(ADR 0477 決定6)。`memory.events` の `oom_kill` は親の cgroup や
+ *  ホストのメモリ不足でも増えるので、この容器の上限で起きた `oom` と合わせて読む。`max` は page cache が回収されるだけでも増え、
+ *  `oom_kill` は殺されずに止まりかけたまま続く session では増えないので、`max` は増えた時点の回収できないメモリと合わせて読む
+ *  (実測の表は #4475 のコメント 7884997013)。当たりは1度だけ知らせる。 */
 function watchAllotment(dir: string, limits: Amounts, onHit: (resource: AllotmentHit["resource"]) => void) {
   const watchers: FSWatcher[] = [];
   let hit = false;
@@ -409,7 +410,7 @@ function watchAllotment(dir: string, limits: Amounts, onHit: (resource: Allotmen
   };
   const read = (): AllotmentHit["resource"] | undefined => {
     const memory = counts("memory.events");
-    if (memory("oom_kill") > 0) return "memory";
+    if (memory("oom") > 0 && memory("oom_kill") > 0) return "memory";
     if (memory("max") > maxSeen) {
       maxSeen = memory("max");
       const stat = counts("memory.stat");

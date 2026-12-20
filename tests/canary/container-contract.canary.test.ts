@@ -390,8 +390,37 @@ it.skipIf(probeName !== "cgroup").each([
 
   await containers.reclaimed(`hit-${resource}`);
 
-  expect(containers.allotmentHit(`hit-${resource}`)).toEqual({ unit: "board_call", resource, amount: containers.allotment("board_call")[resource] });
+  expect(containers.observeAllotmentHit(`hit-${resource}`)).toEqual({ unit: "board_call", resource, amount: containers.allotment("board_call")[resource] });
   await vi.waitFor(() => expect(recordedPids().filter(alive)).toEqual([]), { timeout: 15_000 });
+}, 90_000);
+
+it.skipIf(probeName !== "cgroup")("容器の親のメモリが先に尽きて process が殺されても、その容器は自分の取り分に当たっていない", async () => {
+  const container = open("parent-oom", "board_call");
+  const exitFile = join(work, "parent-oom-exit");
+  hostile(
+    container,
+    `echo $$ >> "$CANARY_PIDS"
+while [ ! -e '${join(work, "go")}' ]; do sleep 0.1; done
+'${process.execPath}' -e 'const held = []; for (;;) held.push(Buffer.alloc(16 * 1024 * 1024, 1));'
+echo $? > '${exitFile}'
+exec sleep 300`,
+  );
+  await vi.waitFor(() => expect(recordedPids()).toHaveLength(1), { timeout: 15_000 });
+  const [root] = recordedPids();
+  if (root === undefined) throw new Error("unreachable");
+  // 容器の取り分(512 MiB)より小さい上限を、容器の親(worker の取り分)に一時的に書く
+  const parentLimit = join(dirname(cgroupOf(root)), "memory.max");
+  const original = readFileSync(parentLimit, "utf8");
+  onTestFinished(() => writeFileSync(parentLimit, original));
+  writeFileSync(parentLimit, String(300 * 1024 ** 2));
+  writeFileSync(join(work, "go"), "");
+
+  await vi.waitFor(() => expect(readFileSync(exitFile, "utf8").trim()).toBe("137"), { timeout: 60_000 }); // SIGKILL
+
+  expect(limitHits(root, "memory.events", "oom_kill")).toBeGreaterThan(0);
+  expect(limitHits(root, "memory.events", "oom")).toBe(0);
+  expect(containers.observeAllotmentHit("parent-oom")).toBeUndefined();
+  expect(alive(root)).toBe(true);
 }, 90_000);
 
 it.skipIf(probeName !== "cgroup")("取り分より大きい file を書いて page cache が回収されるだけなら、上限に届いても当たっていない", async () => {
@@ -412,7 +441,7 @@ exec sleep 300`,
   const [root] = recordedPids();
   if (root === undefined) throw new Error("unreachable");
   expect(limitHits(root, "memory.events", "max")).toBeGreaterThan(0); // 上限には本当に届いている
-  expect(containers.allotmentHit("page-cache")).toBeUndefined();
+  expect(containers.observeAllotmentHit("page-cache")).toBeUndefined();
   expect(alive(root)).toBe(true);
 }, 120_000);
 

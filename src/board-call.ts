@@ -173,7 +173,7 @@ export function createBoardCalls(deps: {
   checkCliVersion: (harness: Harness) => Promise<ContainmentCapability>;
   /** 版の不一致で断ったことを盤面へ返す口。配線先はその Harness の封じ込めの隔離である。 */
   onCliVersionMismatch: (harness: Harness, reason: string) => void;
-  /** 取り分に当たった呼び出しを盤面へ返す口(ADR 0477 決定6)。`who` は呼び出しを名乗る句。 */
+  /** 取り分に当たった呼び出しを盤面へ返す口(ADR 0477 決定6)。1回の呼び出しにつき1度だけで、結果が呼び手に届くより先に撃つ。`who` は呼び出しを名乗る句。 */
   onAllotmentHit: (hit: AllotmentHit, who: string) => void;
 }): BoardCalls {
   let counter = 0;
@@ -298,6 +298,21 @@ export function createBoardCalls(deps: {
       proc.on("error", () => settle(() => null));
     });
 
+    let raised = false;
+    const raiseHit = (): void => {
+      if (raised) return;
+      const hit = deps.containers.observeAllotmentHit(id);
+      if (!hit) return;
+      raised = true;
+      // 報告が投げても口の契約(null = fail-closed)は壊さない —— 失敗は `report` と同じく結果とは別に盤面へ上げる
+      try {
+        deps.onAllotmentHit(hit, `The ${spec.kind} Board call`);
+      } catch (error) {
+        void Promise.reject(error);
+      }
+    };
+    // 結果を返す前に知らせる —— 呼び手は null を probe や spawn の失敗と読むので、停止が先に開いていないと question が2枚立つ(ADR 0477 決定6)
+    raiseHit();
     // root の exit 以外の force の契機(上限到達・done・spawn の失敗)はここ1箇所を通る。
     // exit で撃ち済みなら撃ち直さない —— 送達は容器1つにつき1度と数える
     // (board-call-containment.test.ts)。逆順(上限到達のあとに root が exit)は2度撃つが、
@@ -307,11 +322,7 @@ export function createBoardCalls(deps: {
     void empty.then((observed) => {
       if (!observed) report(id, spec.kind);
     });
-    // 当たりは容器が消える直前まで読めるので、空の観測の後に1度だけ見る。報告が投げたときの上がり方は `report` と同じ
-    void empty.then(() => {
-      const hit = deps.containers.allotmentHit(id);
-      if (hit) deps.onAllotmentHit(hit, `The ${spec.kind} Board call`);
-    });
+    void empty.then(raiseHit); // 決着の後、容器が空になるまでの間の当たり
     if (!spec.awaitReclaimed) return finish();
     return (await empty) ? finish() : null;
   };

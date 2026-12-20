@@ -5,10 +5,11 @@ import { quarantineContainment } from "./containment.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventOrigin, getEvent, type RowRefusal } from "./events.js";
+import { spawnOfCurrentPickup } from "./failed-teardown.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { rereadsProtectedTip } from "./harness-containment.js";
 import type { ProcessContainers } from "./process-container.js";
-import { parseWorkspaceContainmentValue, quarantineStop, questionRefusedTarget, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
+import { openAllotmentStop, parseWorkspaceContainmentValue, quarantineStop, questionRefusedTarget, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import type { Slot } from "./slot.js";
 import { getTask, openedPlaceNames, type PickupStopped, type QueueReturnPayload, type ResourceStopDefaults, registerFailureQuestion, registerRepoDisagreementQuestion, registerTask, returnToQueue, type Task, type TaskType, taskIsStopped, unrowedTarget } from "./tasks.js";
 import {
@@ -242,8 +243,13 @@ export function spawnFailureHandler(
   deps: TeardownDeps,
   containers: ProcessContainers,
 ): (taskId: string, sessionId: number, failure: SpawnFailure, record?: () => void) => void {
-  return (taskId, sessionId, failure, record) => settleAndReclaim(deps, containers, taskId, sessionId,
-    (task, now) => registerSpawnFailureQuestion(deps.db, task, failure, now), record);
+  return (taskId, sessionId, failure, record) => {
+    // ADR 0477 決定6: spawn の準備の Board call が取り分に当たると、adapter にはその null が原因を名指さない失敗に見える。task の失敗には
+    // せず、開いた停止で戻す。`record` を渡さない scheduler の観測点と、process が起きた後の失敗は、その null からは来ない
+    const stop = record && failure.kind === undefined && spawnOfCurrentPickup(deps.db, taskId) === undefined ? openAllotmentStop(deps.db) : undefined;
+    if (stop) return settleAndReclaim(deps, containers, taskId, sessionId, (task, now) => returnToQueue(deps.db, task, { kind: "pickup_stopped", ...stop }, now));
+    return settleAndReclaim(deps, containers, taskId, sessionId, (task, now) => registerSpawnFailureQuestion(deps.db, task, failure, now), record);
+  };
 }
 
 /** ADR 0448 決定1・4: spawn の線が worker を起動する前に止めた pickup の一撃。`raise` が立てる承認 question と process の無い証拠を後始末の
@@ -698,7 +704,7 @@ export function startWatchdog(deps: {
     /** 決定の記録の tx。返り値は後始末へ入ったか。 */
     const recordDecision = (task: Task, cap: boolean): boolean => {
       const now = clock.now();
-      const hit = containers.allotmentHit(String(sessionId));
+      const hit = containers.observeAllotmentHit(String(sessionId));
       // 登録・status の決着・後始末の印は1 transaction —— 間で落ちると後始末の印の無い todo が残る(issue #1935)
       return db.transaction(() => {
         // ADR 0338 決定3・4: 行の拒否はターンに関わらず盤面が登録する。資源の停止は adapter が登録済み

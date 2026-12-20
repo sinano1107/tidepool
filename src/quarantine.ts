@@ -117,6 +117,14 @@ export function registerAllotmentStop(db: Db, stop: AllotmentStop, who: string, 
   return registerResourceStop(db, "workerAllotment", JSON.stringify(stop), `${who} reached its limit of ${allotmentOf(stop)}, so the board reclaimed it`, now);
 }
 
+/** 開いている取り分の停止。 */
+export function openAllotmentStop(db: Db): ResourceStop | undefined {
+  const [value] = openQuarantineValues(db, "workerAllotment");
+  if (!value) return undefined;
+  const stop = parseAllotmentStopValue(value);
+  return { quarantine: "workerAllotment", value, reason: `a ${stop.unit === "board_call" ? "Board call" : "worker session"} reached its limit of ${allotmentOf(stop)}` };
+}
+
 /** 取り分を広げる手(`readHostSize` が小さいほうを取る値の一覧と同じ)。 */
 const RAISE_THE_LIMIT: Record<AllotmentHit["resource"], string> = {
   memory: "give this VM or host more memory, or raise the memory limit of the board's systemd unit or of a slice above it if that is the lower one",
@@ -312,7 +320,7 @@ export const QUARANTINES = [
       const stop = value === null ? undefined : parseAllotmentStopValue(value);
       const intro = `${reason}. No task is picked up while this stands.\n\n`;
       const recheck = "The board derives the limit again and refuses this answer unless it is now above the limit named here.";
-      // Board call の取り分はコードの定数(ADR 0477 決定2)なので、ホストを大きくしても広がらない
+      // Board call の取り分は実測(#4473)から決めたコードの定数なので、ホストを大きくしても広がらない
       if (stop?.task_id === undefined) {
         const title = "a Board call reached its limit — pickup is stopped";
         return {
@@ -831,7 +839,7 @@ export function registerQuarantine(
 
 /** 検査を撃って立てる種類の共有の手続き: 開いていれば検査を撃たずに止まったと答え
  *  (直っただけでは再開せず、人間の確認回答だけが門)、そうでなければ検査が不成立の
- *  ときだけ登録する。true は「pickup を止める」。 */
+ *  ときだけ登録する(検査の間に取り分の停止が開いたら登録しない)。true は「pickup を止める」。 */
 export async function quarantineUnlessClear(
   db: Db,
   kind: QuarantineKind,
@@ -842,6 +850,8 @@ export async function quarantineUnlessClear(
   if (openQuarantineQuestion(db, kind, value)) return true;
   const result = await check();
   if (result.available) return false;
+  // ADR 0477 決定6: 検査の Board call が取り分に当たれば、開くのはその停止だけ。検査は停止が解けた後の pickup が撃ち直す
+  if (openAllotmentStop(db)) return true;
   // ADR 0404 決定1: Quarantine は検査が答えた後に読んだ時刻を持つ
   registerQuarantine(db, kind, value, result.reason, now());
   return true;

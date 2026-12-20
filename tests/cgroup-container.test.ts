@@ -415,10 +415,10 @@ async function limitedContainer() {
   const containers = new ProcessContainers(ready(paths));
   const container = containers.open("call-1", "board_call");
   const dir = join(paths.containers, "container-call-1");
-  const kernel = ({ oomKill = 0, max = 0, anon = 0, shmem = 0, pidsMax = 0, populated = 1 as 0 | 1 }) => {
+  const kernel = ({ oomKill = 0, oom, max = 0, anon = 0, shmem = 0, pidsMax = 0, populated = 1 }: Partial<Record<"oomKill" | "oom" | "max" | "anon" | "shmem" | "pidsMax", number>> & { populated?: 0 | 1 }) => {
     writeFileSync(join(dir, "memory.stat"), `anon ${anon}\nfile ${512 * MIB}\nshmem ${shmem}\n`);
     writeFileSync(join(dir, "pids.events"), `max ${pidsMax}\n`);
-    writeFileSync(join(dir, "memory.events"), `low 0\nhigh 0\nmax ${max}\noom ${oomKill}\noom_kill ${oomKill}\noom_group_kill 0\n`);
+    writeFileSync(join(dir, "memory.events"), `low 0\nhigh 0\nmax ${max}\noom ${oom ?? oomKill}\noom_kill ${oomKill}\noom_group_kill 0\n`);
     events(paths, "call-1", populated);
   };
   kernel({});
@@ -428,9 +428,10 @@ async function limitedContainer() {
 
 const MIB = 1024 ** 2;
 
-// 当たったと読む線の2つの実測は ADR 0477 決定6 の Status 追記
+// 実測の表は #4475 のコメント 7884997013
 it.each([
-  ["OOM で殺された process がある", { oomKill: 1 }, "memory"],
+  ["容器自身の上限で process が殺された", { oomKill: 1 }, "memory"],
+  ["process は殺されたが、尽きたのは容器の上限ではなく親かホストのメモリ", { oom: 0, oomKill: 1 }, undefined],
   ["上限に届き、回収できないメモリが上限の9割ある", { max: 5, anon: 400 * MIB, shmem: 61 * MIB }, "memory"],
   ["上限に届いたが、占めているのは回収できる page cache", { max: 861, anon: 40 * MIB }, undefined],
   ["上限に届いたが、回収できないメモリは9割に届かない", { max: 861, anon: 400 * MIB, shmem: 60 * MIB }, undefined],
@@ -441,7 +442,7 @@ it.each([
 
   kernel(state);
 
-  expect(containers.allotmentHit("call-1")).toEqual(
+  expect(containers.observeAllotmentHit("call-1")).toEqual(
     resource && { unit: "board_call", resource, amount: { memory: 512 * MIB, pids: 64 }[resource] },
   );
   expect(killed()).toBe(resource !== undefined); // 当たった単位はその場で回収される
@@ -450,13 +451,13 @@ it.each([
 it("page cache で上限に届いた後にメモリが増えただけなら当たっていない — 上限に届いた回数がまた増えた時点の量で読む", async () => {
   const { containers, kernel } = await limitedContainer();
   kernel({ max: 861 });
-  expect(containers.allotmentHit("call-1")).toBeUndefined();
+  expect(containers.observeAllotmentHit("call-1")).toBeUndefined();
 
   kernel({ max: 861, anon: 470 * MIB });
-  expect(containers.allotmentHit("call-1")).toBeUndefined();
+  expect(containers.observeAllotmentHit("call-1")).toBeUndefined();
 
   kernel({ max: 862, anon: 470 * MIB });
-  expect(containers.allotmentHit("call-1")).toMatchObject({ resource: "memory" });
+  expect(containers.observeAllotmentHit("call-1")).toMatchObject({ resource: "memory" });
 });
 
 it("走っている間に当たったら、誰も読まなくても kernel の signal で回収が撃たれる", async () => {
@@ -478,5 +479,5 @@ it("当たったのと同時に空になった容器でも、当たった事実�
 
   await container.reclaimed;
 
-  expect(containers.allotmentHit("call-1")).toMatchObject({ resource: "memory" });
+  expect(containers.observeAllotmentHit("call-1")).toMatchObject({ resource: "memory" });
 });
