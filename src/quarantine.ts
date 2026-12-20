@@ -101,9 +101,11 @@ export function skillInjectionRepair(workspace: WorkspaceConfig, branch: string,
   return `${repair} You can also edit the agent's ${lists} in the registry. Then choose \`recheck\`.`;
 }
 
-/** 取り分の停止の2つの出口(ADR 0477 決定6)。Board call には走らせ直す task が無いので、前者だけを出す。 */
+/** worker session が立てた取り分の停止の2つの出口(ADR 0477 決定6)。 */
 const LIMIT_RAISED = "the limit was raised";
 export const DO_NOT_RUN_TASK = "do not run this task";
+/** Board call が立てた取り分の停止の唯一の出口(ADR 0477 決定6 の Status 追記)。 */
+export const RESUME_PICKUP = "resume pickup";
 
 /** 取り分の停止の記録: 当たった事実と、その session の task(Board call には無い)。値の列に JSON で持つ。 */
 type AllotmentStop = AllotmentHit & { task_id?: string };
@@ -319,19 +321,21 @@ export const QUARANTINES = [
     prose: (value: string | null, reason: string): QuarantineProse => {
       const stop = value === null ? undefined : parseAllotmentStopValue(value);
       const intro = `${reason}. No task is picked up while this stands.\n\n`;
-      const recheck = "The board derives the limit again and refuses this answer unless it is now above the limit named here.";
       // Board call の取り分は実測(#4473)から決めたコードの定数なので、ホストを大きくしても広がらない
       if (stop?.task_id === undefined) {
         const title = "a Board call reached its limit — pickup is stopped";
         return {
           title,
           purpose:
-            `${intro}The limit of one Board call is fixed in tidepool's code, so a larger host does not raise it. Update tidepool to a version ` +
-            `with a larger limit, restart the board, then answer "${LIMIT_RAISED}". ${recheck}`,
-          completion_criteria: "the limit of one Board call is raised",
-          question: [{ title, options: [LIMIT_RAISED], recommendation: LIMIT_RAISED }],
+            `${intro}The board cannot tell whether the limit is too small or the call ran away. "${RESUME_PICKUP}" starts pickup again without ` +
+            "checking the limit, and this stop opens again if a Board call reaches its limit again.\n\n" +
+            "If this keeps happening, update tidepool to a version with a larger limit: the limit of one Board call is a constant in " +
+            "tidepool's code, so a larger host does not raise it.",
+          completion_criteria: "a human resumes pickup",
+          question: [{ title, options: [RESUME_PICKUP], recommendation: RESUME_PICKUP }],
         };
       }
+      const recheck = "The board derives the limit again and refuses this answer unless it is now above the limit named here.";
       const title = "a worker session reached its limit — pickup is stopped";
       return {
         title,

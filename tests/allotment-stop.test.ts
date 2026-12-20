@@ -187,15 +187,15 @@ it("停止は再起動をまたいで残り、「取り分を広げた」は再�
 });
 
 /** skill の列挙(Board call)が取り分に当たる。 */
-async function hitByBoardCall() {
+async function hitByBoardCall(options: BootOptions = {}) {
   const recorder = recordingSpawn();
   const runtime = new FakeContainerRuntime(recorder.spawn);
-  t = await bootTidepool({ containerRuntime: runtime, hostSkills: enumerateHostSkills });
+  t = await bootTidepool({ containerRuntime: runtime, hostSkills: enumerateHostSkills, ...options });
   const enumerate = async () => {
-    const before = runtime.created.length;
+    const before = recorder.calls.length;
     const pending = api(t.baseUrl, "GET", "/api/skills");
     await vi.waitFor(() => expect(recorder.calls).toHaveLength(before + 1));
-    runtime.hitAllotment(runtime.created[before]!, "memory");
+    runtime.hitAllotment(runtime.created.at(-1)!, "memory");
     recorder.emitExit(null, "SIGKILL");
     await pending;
     await settle();
@@ -204,13 +204,13 @@ async function hitByBoardCall() {
   return { runtime, enumerate };
 }
 
-it("Board call が取り分に当たると同じ停止が1つ立ち、出口は「取り分を広げた」だけで、ホストを大きくしても解けないと言う", async () => {
-  const { runtime, enumerate } = await hitByBoardCall();
+it("Board call が取り分に当たると同じ停止が1つ立ち、唯一の選択肢「pickup を再開する」は、取り分が同じでも受理されて待っていた task が走り、また当たれば停止がまた1つ立つ", async () => {
+  const { enumerate } = await hitByBoardCall();
 
   await enumerate(); // 開いている間の2度目の当たりは何も足さない
   const [stop, ...more] = await stops();
   expect(more).toEqual([]);
-  expect(stop.question_items[0].options).toEqual(["the limit was raised"]);
+  expect(stop.question_items[0].options).toEqual(["resume pickup"]);
   expect(stop.purpose).toContain("skill enumeration");
   expect(stop.purpose).toContain("512 MiB of memory");
   expect(stop.purpose).toContain("a larger host does not raise it");
@@ -218,11 +218,80 @@ it("Board call が取り分に当たると同じ停止が1つ立ち、出口は�
   await t.clock.advance(HOUR);
   expect(t.worker.started).toEqual([]);
 
-  // 走らせ直す task が無いので、worker session の選択肢の綴りで抜けられない
-  expect((await answer(stop, "do not run this task")).status).toBe(409);
+  expect((await answer(stop, "resume pickup")).status).toBe(200);
+  await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([waiting.id]));
+
+  await enumerate();
+  const [again, ...others] = await stops();
+  expect(others).toEqual([]);
+  expect(again.id).not.toBe(stop.id);
+});
+
+it("Board call の停止は「pickup を再開する」の完全一致だけが検査を通らず、ほかの回答は取り分が広がっていなければ拒まれて開いたまま、広がっていれば「取り分を広げた」で解ける", async () => {
+  const { runtime } = await hitByBoardCall();
+  const [stop] = await stops();
+
+  for (const text of ["do not run this task", "the limit was raised", "resume pickup, please"]) {
+    expect((await answer(stop, text)).status).toBe(409);
+    expect((await stops()).map((q) => [q.id, q.status])).toEqual([[stop.id, "todo"]]);
+  }
+
   runtime.allotments.board_call = { memory: 1024 * 1024 ** 2, pids: 64 };
   expect((await answer(stop, "the limit was raised")).status).toBe(200);
-  await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([waiting.id]));
+  expect(await stops()).toEqual([]);
+});
+
+it("前提検査が成り立たないホストでも「pickup を再開する」は受理され、pickup は封じ込めの停止が止める", async () => {
+  const { runtime } = await hitByBoardCall({ harnessContainment: async () => ({ available: true }) });
+  runtime.scriptPreflight("the memory controller is not delegated");
+  queueWork(t, "waits for the host");
+
+  expect((await answer((await stops())[0], "resume pickup")).status).toBe(200);
+
+  await vi.waitFor(async () => expect((await questions(t)).map((q) => q.question_quarantine_kind)).toEqual(["harnessContainment"]));
+  expect(t.worker.started).toEqual([]);
+});
+
+it("worker session の停止に「pickup を再開する」と答えても、検査なしには解けない", async () => {
+  await hitByWorker();
+  await released();
+  const [stop] = await stops();
+
+  expect((await answer(stop, "resume pickup")).status).toBe(409);
+  expect((await stops()).map((q) => [q.id, q.status])).toEqual([[stop.id, "todo"]]);
+});
+
+it("Board call の停止の間に走っていた worker session も当たると question は1つのままで、再開の後に task がもう一度走り、また当たれば2択の停止が立つ", async () => {
+  const { enumerate } = await hitByBoardCall();
+  await answer((await stops())[0], "resume pickup");
+  const task = queueWork(t, "eats memory");
+  await t.clock.advance(HOUR);
+  expect(t.worker.started.map((x) => x.id)).toEqual([task.id]);
+  const next = queueWork(t, "waits behind it");
+  const workerHits = async () => {
+    t.containers.hitAllotment(task.id, "memory");
+    t.worker.exitWith(task.id, KILLED);
+    await settle();
+    await released();
+  };
+
+  await enumerate();
+  const [stop] = await stops();
+  await workerHits();
+
+  expect((await questions(t)).map((q) => q.id)).toEqual([stop.id]);
+  expect((await queueOrder()).filter((id: string) => [task.id, next.id].includes(id))).toEqual([task.id, next.id]);
+  // 当たった事実は task の event に残る
+  expect((await events(task.id)).find((e) => e.kind === "session_stopped_by_resource").payload.reason).toContain("4096 MiB of memory");
+
+  expect((await answer(stop, "resume pickup")).status).toBe(200);
+  await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([task.id, task.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await workerHits();
+
+  const [own, ...more] = await questions(t);
+  expect(more).toEqual([]);
+  expect(own.question_items[0].options).toEqual(["the limit was raised", "do not run this task"]);
+  expect(own.purpose).toContain(task.id);
 });
 
 it("pickup の skill の列挙が取り分に当たっても task の失敗にせず、開くのは停止1つだけで、task は todo へ戻って解けた後に走り直す", async () => {
