@@ -14,7 +14,7 @@ import { auditorRcaOn, HUMAN_WEBUI, interviewExaminee, judgmentRepairTask, POSED
 const ENGLISH_TERM = /^[A-Za-z][A-Za-z0-9 '/.-]*$/;
 
 /** `X(Y)` の英語の側、括弧の無い英語の語、` / ` で並べた見出しは語ごとに。英語の側が無い句(`**Interview の対象**`・`` **`off`** ``)は取らない。
- *  `parseGlossary` は括弧の前を英語と読む(日本語が先の見出しを逆に取る —— #3979)ので使わない。 */
+ *  翻訳用の `parseGlossary` と違い、対訳のない語も照合する。 */
 function englishSides(phrase: string): string[] {
   const pair = phrase.match(/^(.+?)[((](.+)[))]$/);
   const sides = pair ? [pair[1]!.trim(), pair[2]!.trim()] : phrase.split(" / ").map((side) => side.trim());
