@@ -130,9 +130,10 @@ const MAX_CONCURRENT_TRANSLATIONS = 2;
  *  Node's `server.requestTimeout` and whatever Tailscale Funnel enforces are
  *  values the board did not choose and that can change without notice. 30s
  *  means "a few translations' worth of waiting is fine, minutes are not" —
- *  and since the caller keeps to two at a time, reaching it is not a slow
- *  board but evidence that some caller stopped behaving, which is exactly what
- *  the human then sees in place of the translation. */
+ *  and since the caller keeps to two at a time, reaching it takes a caller
+ *  beyond those two. The translations it waits for may themselves be waiting for
+ *  a Board call place (ADR 0477 決定2), so other Board calls can be what holds
+ *  the floor; the human sees both causes in place of the translation. */
 const FLOOR_WAIT_TIMEOUT_MS = 30_000;
 
 export interface ClaudeTranslationClientOptions {
@@ -173,7 +174,7 @@ export class ClaudeTranslationClient implements TranslationClient {
         reject(
           new Error(
             `waited ${FLOOR_WAIT_TIMEOUT_MS / 1000}s for the translation floor to clear ` +
-              "and gave up — more translations were asked for at once than this board runs",
+              "and gave up — the translations ahead of it are still running or waiting for other Board calls to finish",
           ),
         );
       }, FLOOR_WAIT_TIMEOUT_MS);

@@ -1,5 +1,9 @@
 # 床は worker が消費する量も縛り、取り分に当たった session は pickup を1回だけ止める
 
+**Status 追記: 決定6 の「Board call の出口は前者だけ」は改め、出す選択肢を、取り分を検査しない `resume pickup` 1つにする(2026-12-20、issue #4889)。** 広げることを求めると、1回きりの暴走でも、盤面の外でコードを変えるまで pickup が止まる。pickup が再開した後に Board call がまた当たれば停止がまた立つので、黙って当たり続けることは無い。検査なしの受理は ADR 0137 決定5(確認を鵜呑みにせず検証してから受理する)に反しない —— `resume pickup` は「直した」という確認ではなく「直っていなくても再開する」という人間の判断で、「この対象は測らない」(ADR 0199 決定4)と「この task を走らせない」も同じ理由で検査しない。検査を通らないのは完全一致だけで、ほかの回答は取り分を導き直す検査に掛かる。
+
+**Status 追記: 決定5 の「ホストの大きさから導く」は、Board call 1回のメモリと process の数の取り分には当てはまらない —— 実測から決めたコードの定数である(2026-12-20、issue #4889、実測は #4473)。** ホストを大きくしても広がらない。
+
 **Status 追記: 決定6 の「取り分に当たった」の読み方と、当たっても停止を立てない場合を定めた(2026-12-20、issue #4475)。** メモリは、容器自身の `memory.events` の `oom` と `oom_kill` がどちらも増えたか、`max` が増えてその時点の `anon` + `shmem` が `memory.max` の9割以上であること。process の数は、`pids.events` の `max` が増えたこと。`oom_kill` だけなら親の cgroup かホストのメモリ不足による kill で、この session の取り分ではない。`max` だけなら page cache が回収されただけで、何も失敗していない。`oom_kill` を待つだけでは、殺されずに止まりかけたまま残る session を見落とす。9割はコードの定数である。task が決着した後に表に出た当たりは停止を立てない —— 走らせ直す task が無く、成果はもう記録されている。実測の表は [#4475 のコメント](https://github.com/sinano1107/tidepool/issues/4475#issuecomment-7884997013)に置く。
 
 **Status 追記: 決定4・6・7 の、区画が尽きたことの帰属と前提検査の中身を定めた(2026-12-20、issue #4477)。** 区画が尽きたことは session が走っている間に観測し、pickup で置き場を作れなかったことは、その失敗が区画の中の容量切れだったかで読む。当たったのは worker session で、Board call が並んで走っていても変わらない —— checkout と task temp を溜めるのは worker session である。その session が終わっても checkout は後始末まで区画に残るので、空きが戻るまで帰属は動かさず、Board call を止めない。前提検査は、区画が在って盤面が書けることと、盤面のどの置き場(workspaces の基点を含む)とも別の filesystem であることを見る。Codex の spawn ごとの `HOME` は盤面の家に残る([ADR 0512](0512-the-codex-per-spawn-home-lives-in-the-board-home-outside-tmp.md))。作業台・名前の場所・面接室は盤面の置き場なので、区画に移さない。

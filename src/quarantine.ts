@@ -65,11 +65,11 @@ export function parseTableRowValue(value: string): { provider: Provider; model: 
   return { provider: value.slice(0, at) as Provider, model: value.slice(at + 1) };
 }
 
-/** workspace の封じ込めの Quarantine の値(ADR 0259 決定1): `harness/workspace`。Harness は閉じた列挙で `/` を含まないので、
- *  最初の `/` で割れば組は一意に戻る。 */
 /** 文を句点で閉じる —— 次の文を足す理由や拒否の文に。すでに句点で終わる文(spec #3273 text B8)には足さない。 */
 export const endSentence = (text: string): string => (text.endsWith(".") ? text : `${text}.`);
 
+/** workspace の封じ込めの Quarantine の値(ADR 0259 決定1): `harness/workspace`。Harness は閉じた列挙で `/` を含まないので、
+ *  最初の `/` で割れば組は一意に戻る。 */
 export function workspaceContainmentValue(harness: Harness, workspace: string): string {
   return `${harness}/${workspace}`;
 }
@@ -101,9 +101,11 @@ export function skillInjectionRepair(workspace: WorkspaceConfig, branch: string,
   return `${repair} You can also edit the agent's ${lists} in the registry. Then choose \`recheck\`.`;
 }
 
-/** 取り分の停止の2つの出口(ADR 0477 決定6)。Board call には走らせ直す task が無いので、前者だけを出す。 */
+/** worker session が立てた取り分の停止の2つの出口(ADR 0477 決定6)。 */
 const LIMIT_RAISED = "the limit was raised";
 export const DO_NOT_RUN_TASK = "do not run this task";
+/** Board call が立てた取り分の停止が出す唯一の選択肢。ほかの回答は取り分の検査に掛かる(ADR 0477 決定6 の Status 追記)。 */
+export const RESUME_PICKUP = "resume pickup";
 
 /** 取り分の停止の記録: 当たった事実と、その session の task(Board call には無い)。値の列に JSON で持つ。 */
 type AllotmentStop = AllotmentHit & { task_id?: string };
@@ -127,9 +129,9 @@ export function openAllotmentStop(db: Db): ResourceStop | undefined {
 
 /** 区画は全部の単位が分け合い、その大きさが取り分になる —— ext4 は広げると inode の数も増える。 */
 const ENLARGE_THE_AREA = 'make the worker area larger with the commands under "The worker area" in docs/mac-first-boot.md';
-/** Board call のメモリと process の数の取り分は実測(#4473)から決めたコードの定数なので、ホストを大きくしても広がらない。 */
+/** ADR 0477 決定5 の Status 追記: Board call のメモリと process の数の取り分は実測(#4473)から決めたコードの定数なので、ホストを大きくしても広がらない。 */
 const UPDATE_TIDEPOOL =
-  "update tidepool to a version with a larger limit for one Board call and restart the board — that limit is fixed in tidepool's code, so a larger host does not raise it";
+  "update tidepool to a version with a larger limit: the limit of one Board call is a constant in tidepool's code, so a larger host does not raise it";
 
 /** 単位と量ごとの、取り分を広げる手。worker session のメモリと process の数は `readHostSize` が小さいほうを取る値の一覧と同じ。 */
 const RAISE_THE_LIMIT: Record<AllotmentHit["unit"], Record<AllotmentHit["resource"], string>> = {
@@ -331,14 +333,15 @@ export const QUARANTINES = [
       const stop = parseAllotmentStopValue(value!);
       const raise = RAISE_THE_LIMIT[stop.unit][stop.resource];
       const intro = `${reason}. No task is picked up while this stands.\n\n`;
-      const recheck = "The board derives the limit again and refuses this answer unless it is now above the limit named here.";
       if (stop.task_id === undefined) {
         const title = "a Board call reached its limit — pickup is stopped";
         return {
           title,
-          purpose: `${intro}First ${raise}. Then answer "${LIMIT_RAISED}". ${recheck}`,
-          completion_criteria: "the limit named here is raised",
-          question: [{ title, options: [LIMIT_RAISED], recommendation: LIMIT_RAISED }],
+          purpose:
+            `${intro}The board cannot tell whether the limit is too small or the call ran away. "${RESUME_PICKUP}" starts pickup again without ` +
+            `checking the limit, and this stop opens again if a Board call reaches its limit again.\n\nIf this keeps happening, ${raise}.`,
+          completion_criteria: "a human resumes pickup",
+          question: [{ title, options: [RESUME_PICKUP], recommendation: RESUME_PICKUP }],
         };
       }
       const title = "a worker session reached its limit — pickup is stopped";
@@ -347,8 +350,9 @@ export const QUARANTINES = [
         purpose:
           `${intro}Task ${stop.task_id} went back to the queue in its current place. The board cannot tell whether the limit is too small or ` +
           "the session ran away. Answer one of two ways:\n\n" +
-          `1. "${LIMIT_RAISED}": first ${raise}. ${recheck} Restarting the board or the VM for this is fine: this question ` +
-          "stays open, and the limit is derived after the restart. The task then runs from its place in the queue.\n" +
+          `1. "${LIMIT_RAISED}": first ${raise}. The board derives the limit again and refuses this answer unless it is now ` +
+          "above the limit named here. Restarting the board or the VM for this is fine: this question stays open, and the limit is " +
+          "derived after the restart. The task then runs from its place in the queue.\n" +
           `2. "${DO_NOT_RUN_TASK}": pickup resumes without it, and a failure question on the task lets you retry or abandon it later.`,
         completion_criteria: "the limit is raised, or the task is not run",
         question: [{ title, options: [LIMIT_RAISED, DO_NOT_RUN_TASK], recommendation: LIMIT_RAISED }],
@@ -648,8 +652,8 @@ export const QUARANTINES = [
 export type QuarantineKind = (typeof QUARANTINES)[number]["kind"];
 
 /** 解除の門(ADR 0137 決定5): kind → 受理の直前に撃ち直す検査。不成立なら理由つきで
- *  投げる。合成 root が組み、その kind の検査が無い盤面では回答を拒む。`answer` は回答の文 —— workspace の検査だけが読み、
- *  選択肢で盤面の行為を選ぶ(ADR 0373 決定2)。`origin` は回答が届いた面(ADR 0371 決定8)—— 取り込みの event が回答者として残す(spec #3273 の識別子の表 / pin A5)。盤面が書いたことを応答で言う検査は `notice` を返す。
+ *  投げる。合成 root が組み、その kind の検査が無い盤面では回答を拒む。`answer` は回答の文 —— workspace の検査(ADR 0373 決定2)と
+ *  取り分の停止の検査(ADR 0477 決定6)だけが読み、選択肢で盤面の行為を選ぶ。`origin` は回答が届いた面(ADR 0371 決定8)—— 取り込みの event が回答者として残す(spec #3273 の識別子の表 / pin A5)。盤面が書いたことを応答で言う検査は `notice` を返す。
  *  執行が書き込みより先に commit する検査は確認を返し、回答の書き込みと同じ同期区間で条件を読み直す。
  *  資源を検証する検査は返さない —— 資源を確かめるだけで書き込みより先に commit する執行が無く、読み直す条件が立たない(ADR 0343 決定1)。
  *  `withAnswer` は回答の書き込みと同じ transaction の中で、答えた question の id を受けて撃つ段 —— 投げれば回答ごと巻き戻る(面接室の Quarantine の受理、ADR 0385 決定3・6)。 */
@@ -674,13 +678,13 @@ function addResourceStops(stops: ResourceStops, row: (typeof QUARANTINES)[number
   }
 }
 
-/** ADR 0137 決定6 / ADR 0368 決定1: 1件の停止の範囲を、開いている停止の集計と同じ行から引く。 */
 /** ADR 0373 決定13 追記: 基準の行を持つ面接室でない名前の Quarantine が開いている間、行の無い名前の最初の撮りは理由を問わず待つ ——
  *  本文はそれを毎回言う。 */
 function firstCapturesWait(db: Db, name: string): string {
   return holdsFirstCaptures(db, name) ? "Workspaces that have not captured a baseline yet also wait until this question is closed. " : "";
 }
 
+/** ADR 0137 決定6 / ADR 0368 決定1: 1件の停止の範囲を、開いている停止の集計と同じ行から引く。 */
 export function quarantineStop(kind: "workspace" | "agent" | "workspaceContainment" | "skillInjection", value: string): ResourceStops {
   const stops: ResourceStops = { workspaces: [], assignees: [] };
   addResourceStops(stops, QUARANTINES.find((row) => row.kind === kind)!, [value], {});

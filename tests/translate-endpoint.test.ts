@@ -159,7 +159,7 @@ it("床が待ちを諦めたときは 503 で返り、理由の文が message �
   const translationClient = new FakeTranslationClient();
   translationClient.scriptFailure(
     new Error(
-      "waited 30s for the translation floor to clear and gave up — more translations were asked for at once than this board runs",
+      "waited 30s for the translation floor to clear and gave up — the translations ahead of it are still running or waiting for other Board calls to finish",
     ),
   );
   t = await bootTidepool({ translationClient });

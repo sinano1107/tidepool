@@ -431,6 +431,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
     worker_session: { memory: 4096 * 1024 ** 2, pids: 2048 },
     board_call: { memory: 512 * 1024 ** 2, pids: 64 },
   };
+  private scriptedBoardCallLimit = Number.POSITIVE_INFINITY;
   private readonly reportHit = new Map<string, (resource: keyof Amounts) => void>();
   /** 容器の中の process の一覧が読まれた回数(ADR 0452 決定2)。待ちの窓を本物の読みの後ろに置くテストが読む。 */
   processReads = 0;
@@ -443,6 +444,11 @@ export class FakeContainerRuntime implements ContainerRuntime {
    *  (修理済みのホスト)。 */
   scriptPreflight(reason?: string): void {
     this.capability = reason === undefined ? { available: true } : { available: false, reason };
+  }
+
+  /** Board call の同時実行の上限をスクリプトする。既定は縛らない。 */
+  scriptBoardCallLimit(limit: number): void {
+    this.scriptedBoardCallLimit = limit;
   }
 
   /** どの容器の中の process の一覧にも、これを返させる(ADR 0452 決定2)。関数は読まれるたびに呼ばれる。既定は空。 */
@@ -468,6 +474,10 @@ export class FakeContainerRuntime implements ContainerRuntime {
 
   allotment(unit: ContainerUnit): Amounts {
     return this.allotments[unit];
+  }
+
+  boardCallLimit(): number {
+    return this.scriptedBoardCallLimit;
   }
 
   preflight(live: ReadonlySet<string> = new Set()): ContainerRuntimeCapability {
@@ -1474,6 +1484,7 @@ function passthroughContainerRuntime(spawn: ContainerSpawn): ContainerRuntime {
   return {
     preflight: () => ({ available: true }),
     allotment: () => ({ memory: Number.POSITIVE_INFINITY, pids: Number.POSITIVE_INFINITY }),
+    boardCallLimit: () => Number.POSITIVE_INFINITY,
     create: () => {
       let kill: (() => void) | null = null;
       let markEmpty!: () => void;

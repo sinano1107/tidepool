@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, realpathSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { expect, it, vi } from "vitest";
 import { type BoardCallSpec, createBoardCalls, type PtyBoardCallSpec, readOutput } from "../src/board-call.js";
 import { claudeBoardCallSpec } from "../src/claude-board-call-spec.js";
@@ -166,6 +166,134 @@ it("呼び出し1回につき容器が1つ開き、重なった呼び出しは�
   t.emitExitAt(0, 0, null);
   t.emitExitAt(1, 0, null);
   await Promise.all([first, second]);
+});
+
+it("同時実行の上限を超えた呼び出しは失敗せずに待ち、走っている呼び出しの容器が空になると走る — 答えが返っただけでは空かない(ADR 0477 決定2)", async () => {
+  const t = setup();
+  t.runtime.scriptBoardCallLimit(1);
+  const first = t.calls.call(spec, readAll);
+  await t.spawned(1);
+  const container = t.runtime.created[0]!;
+  t.runtime.hold(container);
+  const second = t.calls.call(spec, () => () => "second");
+
+  t.emitExitAt(0, 0, null);
+  await first;
+  await t.clock.advance(RECLAIM_TIMEOUT + LIMIT * 100); // 回収 timeout を報告した後も、容器は空になるまで場所を占める
+  await settle();
+  expect(t.spawns).toHaveLength(1);
+
+  t.runtime.fireEmpty(container);
+  await t.spawned(2);
+  t.emitExitAt(1, 0, null);
+  expect(await second).toBe("second");
+});
+
+it("空きを待っていた呼び出しは、待ち始めた順に走る", async () => {
+  const t = setup();
+  t.runtime.scriptBoardCallLimit(1);
+  const calls = ["first", "second", "third"].map((name) => t.calls.call({ ...spec, cwd: name }, readAll));
+  for (const n of [1, 2, 3]) {
+    await t.spawned(n);
+    t.emitExitAt(n - 1, 0, null);
+  }
+  await Promise.all(calls);
+
+  expect(t.spawns.map(({ cwd }) => cwd)).toEqual(["first", "second", "third"]);
+});
+
+it("待っている間に前提検査が上限を広げたら、広がった上限で走る — 後から来た呼び出しは列を追い越さない", async () => {
+  const t = setup();
+  t.runtime.scriptBoardCallLimit(1);
+  const call = (cwd: string) => t.calls.call({ ...spec, cwd }, readAll);
+  const calls = [call("first"), call("second")];
+  await t.spawned(1);
+
+  t.runtime.scriptBoardCallLimit(2);
+  calls.push(call("third"));
+  await t.spawned(2);
+  await settle();
+  expect(t.spawns.map(({ cwd }) => cwd)).toEqual(["first", "second"]);
+
+  t.emitExitAt(0, 0, null);
+  await t.spawned(3);
+  t.emitExitAt(1, 0, null);
+  t.emitExitAt(2, 0, null);
+  await Promise.all(calls);
+});
+
+it("時間上限は走り始めてから数える — 待った時間は引かれない", async () => {
+  const t = setup();
+  t.runtime.scriptBoardCallLimit(1);
+  const first = t.calls.call({ ...spec, limitMs: LIMIT * 10 }, readAll);
+  const second = t.calls.call(spec, () => () => "second");
+  await t.spawned(1);
+  await t.clock.advance(LIMIT * 9);
+  t.emitExitAt(0, 0, null);
+  await first;
+  await t.spawned(2);
+
+  await t.clock.advance(LIMIT - 1);
+  t.emitExitAt(1, 0, null);
+  expect(await second).toBe("second");
+});
+
+it("版と機構前提は、待った後に読み直す — 待つ前の答えで起動しない(ADR 0186 決定3)", async () => {
+  const t = setup();
+  t.runtime.scriptBoardCallLimit(1);
+  const first = t.calls.call(spec, readAll);
+  const stale = t.calls.call({ ...spec, kind: "version changed" }, readAll);
+  const uncontained = t.calls.call({ ...spec, bypassVersionGate: true }, readAll);
+  await t.spawned(1);
+
+  t.versions["claude-code"] = DRIFTED;
+  t.emitExitAt(0, 0, null);
+  await first;
+  expect(await stale).toBeNull();
+  expect(t.mismatches).toEqual([["claude-code", DRIFTED.reason]]);
+  await t.spawned(2);
+
+  const queued = t.calls.call({ ...spec, bypassVersionGate: true }, readAll);
+  t.runtime.scriptPreflight("the host shrank");
+  t.emitExitAt(1, 0, null);
+  await uncontained;
+  expect(await queued).toBeNull();
+  expect(t.spawns).toHaveLength(2);
+});
+
+/** 失敗した呼び出しが場所を返したかは、上限1の盤面で次の呼び出しが走るかで見る。 */
+it.each<[string, (t: ReturnType<typeof setup>) => Promise<unknown>]>([
+  ["版の不一致", (t) => {
+    t.versions["claude-code"] = DRIFTED;
+    return t.calls.call(spec, readAll);
+  }],
+  ["置き場を作れない", (t) => {
+    rmSync(t.area.path, { recursive: true });
+    return t.calls.call(spec, readAll).catch(() => mkdirSync(t.area.path));
+  }],
+  ["容器を作れない", (t) => {
+    vi.spyOn(t.runtime, "create").mockImplementationOnce(() => {
+      throw new Error("mkdir failed");
+    });
+    return t.calls.call(spec, readAll).catch(() => {});
+  }],
+  ["spawn が投げた", (t) => t.calls.call(ptySpec(() => {
+    throw new Error("posix_spawnp failed");
+  }), () => () => "screen")],
+  ["読み手が投げた", (t) => t.calls.call(spec, () => {
+    throw new Error("reader failed");
+  }).catch(() => {})],
+])("途中で失敗した呼び出しは場所を返す — %s", async (_label, fail) => {
+  const t = setup();
+  t.runtime.scriptBoardCallLimit(1);
+  await fail(t);
+  t.versions["claude-code"] = { available: true };
+  const before = t.spawns.length;
+
+  const next = t.calls.call(spec, () => () => "next");
+  await t.spawned(before + 1);
+  t.emitExitAt(before, 0, null);
+  expect(await next).toBe("next");
 });
 
 it("容器の中へ起こす — cwd と Board call の env がそのまま process 境界に現れる", async () => {
@@ -629,4 +757,34 @@ it("区画の下に自分の `TMPDIR` を持つ注文は、その dir のまま�
   expect(t.spawns[0]!.env.TMPDIR).toBe(own);
   t.emitExit(0, null);
   await call;
+});
+
+it("空きを待つ呼び出しと、待った後に断られた呼び出しは、区画に何も置かない", async () => {
+  const t = setup();
+  t.runtime.scriptBoardCallLimit(1);
+  const first = t.calls.call(spec, readAll);
+  const second = t.calls.call(spec, readAll);
+  await t.spawned(1);
+  expect(readdirSync(t.area.path)).toEqual([basename(t.spawns[0]!.env.TMPDIR!)]);
+
+  t.versions["claude-code"] = DRIFTED;
+  t.emitExitAt(0, 0, null);
+  await first;
+  expect(await second).toBeNull();
+  expect(readdirSync(t.area.path)).toEqual([]);
+});
+
+it("置き場の中から撃つ呼び出しは、上限が1でも並んで撃っても止まらない", async () => {
+  const t = setup();
+  t.runtime.scriptBoardCallLimit(1);
+  const nested = (name: string) =>
+    t.calls.call.inArea("tidepool-neutral-", (cwd) => t.calls.call.inArea("tidepool-config-", () => t.calls.call({ ...spec, cwd }, () => () => name)));
+  const calls = Promise.all([nested("first"), nested("second")]);
+  for (const n of [1, 2]) {
+    await t.spawned(n);
+    t.emitExitAt(n - 1, 0, null);
+  }
+
+  expect(await calls).toEqual(["first", "second"]);
+  expect(readdirSync(t.area.path)).toEqual([]);
 });

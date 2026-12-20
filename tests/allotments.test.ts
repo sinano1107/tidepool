@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { allotmentsFrom, readHostSize } from "../src/allotments.js";
+import { SLOT_COUNT } from "../src/slot.js";
 import { type FakeCgroupfs, fakeCgroupfs, processLimits } from "./fake-cgroupfs.js";
 
 const MIB = 1024 ** 2;
@@ -17,16 +18,39 @@ it("取り分は、ホストの量から盤面の取り分を引き、2割を Bo
     worker: { memory: 5 * GIB, pids: 4000 },
     worker_session: { memory: 4 * GIB, pids: 3200 },
     board_call: { memory: 512 * MIB, pids: 64 },
+    board_call_limit: 2,
   });
 });
 
-it("worker session に渡る量が残らないホストでは取り分を立てられない — 文面は足りない資源と、縛っている値の出どころを名指す", () => {
-  const derive = () => allotmentsFrom(host(900 * MIB, 4256));
+it.each([
+  ["メモリ", host(11 * GIB, 13689), 4],
+  ["process の数", host(64 * GIB, 1216), 3],
+])("Board call の同時実行の上限は、Board call の取り分を1回の取り分で割った数の小さいほう — %s が縛る", (_label, size, limit) => {
+  expect(allotmentsFrom(size).board_call_limit).toBe(limit);
+});
 
-  expect(derive).toThrow("/proc/meminfo allows 900 MiB of memory");
-  expect(derive).toThrow("the board keeps 1024 MiB");
+it.each([
+  ["上限が1のぎりぎりのホスト", host(3584 * MIB, 576)],
+  ["8 GiB の Lima VM", host(8 * GIB, 13689)],
+  ["端数の出るホスト", host(16_384_567_891, 4_177)],
+])("session の取り分の合計は、slot と Board call が全部埋まっても worker の取り分に収まる — %s", (_label, size) => {
+  const { worker, worker_session, board_call, board_call_limit } = allotmentsFrom(size);
+
+  expect(board_call_limit).toBeGreaterThanOrEqual(1);
+  for (const resource of ["memory", "pids"] as const) {
+    expect(SLOT_COUNT * worker_session[resource] + board_call_limit * board_call[resource]).toBeLessThanOrEqual(worker[resource]);
+  }
+});
+
+it("Board call が1つも入らないホストでは取り分を立てられない — 文面は足りない資源と、縛っている値の出どころを名指す", () => {
+  const derive = () => allotmentsFrom(host(3583 * MIB, 576));
+
+  expect(derive).toThrow("/proc/meminfo allows 3583 MiB of memory, and the board needs at least 3584 MiB of memory");
+  expect(derive).toThrow("give the VM or host more memory, or raise the limit named here");
   expect(derive).not.toThrow("processes");
-  expect(() => allotmentsFrom(host(6 * GIB, 256))).toThrow("/proc/sys/kernel/pid_max allows 256 processes");
+  expect(() => allotmentsFrom(host(3584 * MIB, 575))).toThrow(
+    "/proc/sys/kernel/pid_max allows 575 processes and threads, and the board needs at least 576 processes",
+  );
 });
 
 /** 盤面の cgroup かその祖先に上限を1つ書く。 */
