@@ -1133,7 +1133,8 @@ export function registerPrPromotionFailureQuestion(
   task: Task,
   error: string,
   now: Date,
-  purpose = `Creating a PR for completed task "${task.title}" failed: ${error}`,
+  // 失敗した操作(PR の作成・push・ローカル着地)を名指さない —— 根ごとの catch は操作を知る前に落ちる。本文は失敗の理由で終わる
+  purpose = `Landing completed task "${task.title}" failed: ${error}`,
   tip: string | null = null,
   repoMismatch = false,
 ): void {
@@ -1787,8 +1788,8 @@ export function createLanding(deps: LandingDeps): Landing {
     const asked = ctx.intake === undefined && openPrPromotionQuestionIds(deps.db, task.id).length > 0;
     return stopOrAsk(ctx.workspaceName(), ctx.intake !== undefined || asked, () =>
       // ADR 0371 決定11: 作業台を開いた時点で question が立つ場面は、本文がその在り処を言う —— 追いつきの conflict(text A2)と出元 repo の盤面の
-      // 知らない commit(text D1)の文そのもの。巻き戻しの文(text D2)も本文になる(ADR 0376 決定6)
-      registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now(), error instanceof PromotionStopError ? message : undefined, readQuestionTip(task), error instanceof DeclaredRepoMismatchError),
+      // 知らない commit(text D1)の文そのもの。巻き戻しの文(text D2)も本文になる(ADR 0376 決定6)。食い違いの文は tick が立てる本文と同じにする
+      registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now(), error instanceof PromotionStopError || error instanceof DeclaredRepoMismatchError ? message : undefined, readQuestionTip(task), error instanceof DeclaredRepoMismatchError),
     ) ?? { kind: "failed", reason, error: message };
   };
   // ADR 0399 決定5: 食い違った根だけに問う。ADR 0456 決定3: 食い違いの question が開いている間は、中身が変わっても tick は問い直さない

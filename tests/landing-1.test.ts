@@ -894,6 +894,15 @@ it("転送の後に失敗と報告された open PR branch の push は failure 
   expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
 });
 
+// 既定の本文は失敗した操作を名指さない —— PR を持つ根の push の失敗を「PR の作成」と言わず、失敗の理由で終わる
+it("開いた PR を持つ根の push が失敗すると、昇格の失敗 question の本文は PR の作成を言わず、着地の失敗と理由を言う", async () => {
+  const { db, task, pushFailed } = await openPrWhosePushFailsAfterTransfer("landing-push-failure-purpose");
+
+  await pushFailed();
+
+  expect(promotionFailures(db, task.id).map(({ purpose }) => purpose)).toEqual(['Landing completed task "repair the PR" failed: push rejected']);
+});
+
 // 押した値の1値に畳む —— 2値の行のまま残れば、予告の前の値(記録が無い)へ戻った記録を解放が通してしまう
 it("転送の後に失敗と報告された push の後で記録が予告の前へ戻れば、またいだセッションは quarantine に落ち、基準の行は押した値の1値で名指しされる", async () => {
   const { workspace, db, clock, task, pushFailed, record } = await openPrWhosePushFailsAfterTransfer("landing-push-failure-reverted");
