@@ -43,6 +43,9 @@ provision:
       # gh follows the version and sha256 the checkout pins (ADR 0402 決定1). Lima runs every system script before
       # the user ones, so it is installed here, after the checkout exists.
       sudo "$HOME/tidepool/scripts/install-gh.sh"
+      # The worker area, 20 GiB: a filesystem of its own for everything worker sessions and Board calls write (ADR 0477
+      # 決定4). The size is this template's default; one the owner made larger stays.
+      sudo "$HOME/tidepool/scripts/worker-area.sh" 20
       # The CLI follows the version the checkout pins (ADR 0186 決定5). Once a
       # claude is installed, switch with its own `install`: install.sh does not
       # repoint the launcher at a version that is already downloaded.

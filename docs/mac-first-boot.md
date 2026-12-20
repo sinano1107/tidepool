@@ -153,6 +153,49 @@ limactl start tidepool
 
 Start the board again and answer that question with `the limit was raised`.
 
+## The worker area
+
+Everything a worker writes goes to a filesystem of its own inside the VM, the worker area, so a worker that
+fills it cannot stop the board. The installer makes one of 20 GiB. See its size and what is free with:
+
+```bash
+limactl shell tidepool -- df -h /srv/tidepool-worker-area
+```
+
+### Add it to a VM that has none
+
+On a VM made before the worker area, that command says `No such file or directory`, and a current board picks
+up no tasks: the question it asks names the worker area. Add the area before you start the updated board:
+
+1. Stop the board, if it is running:
+
+   ```bash
+   limactl shell tidepool -- systemctl --user stop tidepool-board
+   ```
+
+2. Update Tidepool as in [Update Tidepool](#update-tidepool).
+3. Make the area. It takes 20 GiB of the VM's disk at once:
+
+   ```bash
+   limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/worker-area.sh 20'
+   ```
+
+4. Start the board as in [Start the board](#start-the-board). If it asked a question about the worker area
+   before, answer that question with `repaired by hand`.
+
+### Make it larger
+
+When a worker fills the area, the board ends that session, stops picking up tasks, and asks a question that
+names `disk space in the worker area` or `files and directories in the worker area`. To raise the limit, run the
+same command with a larger size in GiB in place of `40`. The board can keep running:
+
+```bash
+limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/worker-area.sh 40'
+```
+
+Then answer that question with `the limit was raised`. If the command says `No space left on device`, the VM's
+disk has no room for that size; `limactl shell tidepool -- df -h /` shows what it has.
+
 ## Checklist
 
 In a second terminal on the Mac, with the board still running:

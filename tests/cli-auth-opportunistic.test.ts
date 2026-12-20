@@ -6,7 +6,7 @@ import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import { execThrough } from "../src/claude-worker.js";
 import { openDb } from "../src/db.js";
 import { ProcessContainers } from "../src/process-container.js";
-import { containerHarness, FakeContainerRuntime, passthroughContainers } from "./fakes.js";
+import { containerHarness, FakeContainerRuntime, FakeWorkerArea, passthroughContainers } from "./fakes.js";
 import { api, bootTidepool, registerQuestion, type Tidepool } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -32,7 +32,7 @@ it("Board call の口を通る exec は非ゼロ終了でも401 JSONのstdoutを
 it("口が答えを返さなかった exec は reject する — 今日の失敗と同じく呼び出し側は 503 に倒す", async () => {
   const runtime = new FakeContainerRuntime();
   runtime.scriptPreflight("cgroup v2 is not mounted at /sys/fs/cgroup");
-  const exec = execThrough(containerHarness(new ProcessContainers(runtime)).boardCall, "task draft");
+  const exec = execThrough(containerHarness(new ProcessContainers(runtime, new FakeWorkerArea())).boardCall, "task draft");
 
   await expect(exec("claude", ["-p", "draft"], process.env)).rejects.toThrow(/task draft/);
 });

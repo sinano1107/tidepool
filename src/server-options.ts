@@ -93,6 +93,7 @@ import { type RecordContainerError, TranscriptStore } from "./transcript-store.j
 import type { TranslationClient } from "./translate.js";
 import type { WatchdogConfig } from "./watchdog.js";
 import { CanonicalWorkerRouter, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification } from "./worker.js";
+import { workerArea } from "./worker-area.js";
 import {
   entryCheckoutPath,
   listRegisteredWorkspaces,
@@ -813,6 +814,7 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db): BoardCa
       executable: board.codexExecutable,
       codexHome: board.codexHome,
       command: codexCommandThrough(call, "Codex App Server probe", CODEX_APP_SERVER_LIMIT_MS),
+      inArea: call.inArea,
     }),
     // ADR 0259 決定5: (codex, workspace) の組の question への回答時の検査
     codexWorkspaceContainment: createCodexWorkspaceCheck({
@@ -942,6 +944,8 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     // 止める(macOS の実測は #465)。盤面が死んだとき容器を殺す platform supervisor の
     // 検査はここでだけ足す(ADR 0318 決定1)。
     containerRuntime: boardContainerRuntimeFor(platform),
+    // ADR 0477 決定4: worker の形の process の置き場。盤面のどの置き場とも別の filesystem であることを前提検査が確かめる
+    workerArea: workerArea(board.boardState),
     // ADR 0149: worker session の transcript の器。置き場は worker ログの dir
     transcripts: new TranscriptStore(board.logDir),
     watchdog: WATCHDOG,

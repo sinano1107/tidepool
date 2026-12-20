@@ -43,6 +43,7 @@ import {
   driveCodexPreflight,
   FakeClock,
   FakeContainerRuntime,
+  FakeWorkerArea,
   fakeAppServerCall,
   healthyOpenai,
   passthroughContainers,
@@ -668,7 +669,7 @@ You are the Codex worker.`,
   // 下で積む exit の後片付けより後に走り、`tempDir` が dir を消すより先に投影の決着を待つ(#3414)
   const transcripts = settlingTranscripts(db, logDir);
   // 多くの test が exit を撃たないまま終わる —— #705 の後始末は exit / spawn-error 経路
-  // 止まりなので、それらは task の一時ディレクトリを os.tmpdir() に残す(issue #1001)。
+  // 止まりなので、それらは task の一時ディレクトリを区画に残す(issue #1001)。
   onTestFinished(() => process.emitExit(0, null));
   const appServerCall = fakeAppServerCall(appServer);
   const clock = new FakeClock();
@@ -1530,7 +1531,7 @@ describe("CodexWorker (ADR 0098)", () => {
       expect(f.failures).toEqual([{ error_code: null, message: expect.stringContaining("the worker was not spawned (no fail-open)") }]);
       expect(openQuarantineValues(f.db, "workspaceContainment")).toEqual([]);
       expect(failureQuestion(f.db, f.value.id).question_items![0]!.recommendation).toBe("retry");
-      expect(existsSync(join(f.workspacesDir, "@containment-check"))).toBe(false);
+      expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
     });
 
     it("2段目の checkout が作れなければ素の spawn_failed で、作りかけを残さない(fail-closed)", async () => {
@@ -1542,7 +1543,7 @@ describe("CodexWorker (ADR 0098)", () => {
       expect(f.failures).toEqual([{ error_code: null, message: expect.stringMatching(/^the board could not prepare the throwaway checkout of main for the Codex skill check; the worker was not spawned \(no fail-open\): /) }]);
       expect(openQuarantineValues(f.db, "workspaceContainment")).toEqual([]);
       expect(f.appServer).toHaveLength(2);
-      expect(existsSync(join(f.workspacesDir, "@containment-check"))).toBe(false);
+      expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
     });
 
     it("2段目の checkout の strict な fetch が名前の場所の保護ブランチの履歴で落ちれば、task を責めず名前の場所の Quarantine で止め、作りかけを残さない(ADR 0411 追記・決定3・7)", async () => {
@@ -1556,7 +1557,7 @@ describe("CodexWorker (ADR 0098)", () => {
       expect(onPickupStopped).toHaveBeenCalledWith(f.value.id, expect.anything(), expect.objectContaining({ kind: "pickup_stopped" }));
       expect(openQuarantineValues(f.db, "workspace")).toHaveLength(1);
       expect(openQuarantineValues(f.db, "workspaceContainment")).toEqual([]);
-      expect(existsSync(join(f.workspacesDir, "@containment-check"))).toBe(false);
+      expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
     });
 
     it("2段目の checkout の fetch が disk の満杯で落ちれば、名前の場所の Quarantine でなく素の spawn_failed で、作りかけを残さない(ADR 0433 決定5)", async () => {
@@ -1568,7 +1569,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
       expect(f.failures).toEqual([{ error_code: null, message: expect.stringMatching(/^the board could not prepare the throwaway checkout of main for the Codex skill check; the worker was not spawned \(no fail-open\): .*No space left on device/s) }]);
       expect(openQuarantineValues(f.db, "workspace")).toEqual([]);
-      expect(existsSync(join(f.workspacesDir, "@containment-check"))).toBe(false);
+      expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
     });
 
     it("2段目の間に session が終われば何も書かず、使い捨ての checkout も task temp も残さない(#1973)", async () => {
@@ -1593,7 +1594,7 @@ describe("CodexWorker (ADR 0098)", () => {
       expect(onSpawnFailed).not.toHaveBeenCalled();
       expect(onPickupStopped).not.toHaveBeenCalled();
       expect(openQuarantineValues(f.db, "workspaceContainment")).toEqual([]);
-      expect(existsSync(join(f.workspacesDir, "@containment-check"))).toBe(false);
+      expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
       expect(existsSync(f.appServer[0]!.spec.env.TMPDIR!)).toBe(false);
     });
 
@@ -1661,6 +1662,7 @@ describe("CodexWorker (ADR 0098)", () => {
             resolveWorkspace: () => withRememberedRepoCheck(f.db, named, () => f.clock.now(), () => named),
             workspacesDir: f.workspacesDir,
             codexWorkspaceContainment: createCodexWorkspaceCheck({ executable: "/opt/tidepool/bin/codex", codexHome: f.codexHome, call: f.boardCall }),
+            containers: f.containers,
           }),
         },
         question,
@@ -2816,7 +2818,7 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(value);
     expect(calls).toEqual([[value.id, { error_code: null, message: "spawn blew up" }]]);
     expect(listEvents(f.db, value.id).find((event) => event.kind === "spawn_failed")?.payload).toMatchObject({ message: "spawn blew up" });
-    expect(readdirSync(tmpdir()).filter((name) => name.startsWith(`tidepool-codex-${value.id}-`))).toEqual([]);
+    expect(readdirSync(f.containers.areaPath)).toEqual([]);
   });
 
   it("spawn のあとの配線で投げても未処理の reject にせず、spawn_failed を1度だけ書いて盤面側の一撃を呼ぶ(ADR 0118)", async () => {
@@ -3131,7 +3133,7 @@ describe("Codex の分類待ちを停止の梯子が追い越さない(ADR 0309)
   it.each(["reclaimed", "timeout"] as const)("%s の question は probe 解決後に逐語を持ち、worker_exited より後に記録される", async (bottom) => {
     const process = recordingSpawn();
     const runtime = new FakeContainerRuntime(process.spawn);
-    const containers = new ProcessContainers(runtime);
+    const containers = new ProcessContainers(runtime, new FakeWorkerArea());
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     let notify!: NonNullable<CodexWorkerOptions["onWorkerExited"]>;
@@ -3179,7 +3181,7 @@ describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 03
   /** 本物の adapter + 本物の watchdog で走る session。`turn.failed` の exit は probe(満杯でない)を待つ。各 step の直後の様子を `after` に残す。 */
   async function joined(id: string) {
     const process = recordingSpawn();
-    const containers = new ProcessContainers(new FakeContainerRuntime(process.spawn));
+    const containers = new ProcessContainers(new FakeContainerRuntime(process.spawn), new FakeWorkerArea());
     const after: Array<{ exited: number; temp: boolean; episodes: number }> = [];
     let notify!: NonNullable<CodexWorkerOptions["onWorkerExited"]>;
     const f = await fixture(undefined, undefined, undefined, process.spawn, {

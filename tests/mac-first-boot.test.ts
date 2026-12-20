@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { workerArea } from "../src/worker-area.js";
 
 const ROOT = join(import.meta.dirname, "..");
 
@@ -51,6 +52,14 @@ describe("Lima テンプレート", () => {
     expect(install).toBeGreaterThan(user.indexOf("git clone"));
   });
 
+  // ADR 0477 決定4: 区画を作る script は checkout のもの。盤面は同じ path を見る
+  it("checkout を作った後に worker の区画を作り、その path は盤面が見るものと同じ", () => {
+    const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
+    expect(user.search(/sudo "\$HOME\/tidepool\/scripts\/worker-area\.sh" \d+\n/)).toBeGreaterThan(user.indexOf("git clone"));
+    const script = readFileSync(join(ROOT, "scripts/worker-area.sh"), "utf8");
+    expect(script).toContain(`\nAREA=${workerArea([]).path}\n`);
+  });
+
   // ADR 0436 決定1: 盤面が書く置き場は家を指す env 1つから導く。廃した置き場ごとの env を書かない
   it("盤面の env に家を書き、廃した置き場ごとの env を書かない", () => {
     const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
@@ -85,6 +94,7 @@ describe("Mac の初回起動手順書", () => {
       "家の Codex にログインする一行",
       `limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && mkdir -p "$TIDEPOOL_HOME/codex" && CODEX_HOME="$TIDEPOOL_HOME/codex" codex login --device-auth'`,
     ],
+    ["worker の区画を作る一行", "limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/worker-area.sh 20'"],
   ])("%s を書いている", (_name, line) => {
     expect(guide).toContain(line);
   });

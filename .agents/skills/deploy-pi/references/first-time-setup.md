@@ -69,6 +69,14 @@ Raspberry Pi OS boots with it off, and the board picks nothing up without it. Ad
 ssh $PI 'cat /sys/fs/cgroup/cgroup.controllers'
 ```
 
+## 4a-2. Make the worker area
+
+Everything worker sessions and Board calls write goes to a filesystem of its own (ADR 0477 決定4), and the board picks nothing up without it. Run this as the user the service runs as; the size is in GiB and comes off the root disk at once. An existing Pi needs it **before** the first deploy of a board that has the worker area. The same command with a larger number makes it larger, while the board runs:
+
+```bash
+ssh $PI 'sudo bash /mnt/ssd/tidepool/scripts/worker-area.sh 20'
+```
+
 ## 4b. Worker sandbox dependencies (bubblewrap + socat)
 
 Every worker session runs its Bash inside the CLI's own sandbox (issue #60 / ADR 0033), and the board **refuses to pick up any agent task** on a host where that sandbox can't start — it halts board-wide and stands a Confirmation question instead. On Linux the sandbox needs both:

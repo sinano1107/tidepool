@@ -23,6 +23,7 @@ import {
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { ProcessContainers } from "../src/process-container.js";
 import {
+  asBoardCall,
   boardHookRegistrations,
   codexSkillsList,
   codexSkillsListAt,
@@ -32,6 +33,7 @@ import {
   emptySkillsList,
   FakeClock,
   FakeContainerRuntime,
+  FakeWorkerArea,
   fakeAppServerCall,
   recordingSpawn,
   requestedSkillsListCwd,
@@ -71,7 +73,7 @@ const VALID: CodexCapabilityObservation = {
 it("preflight は Board call の口を通り、口が答えを返さなければ(上限到達)封じ込めを不成立に倒す", async () => {
   const spawn = recordingSpawn();
   const clock = new FakeClock();
-  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn)), clock);
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()), clock);
   const capability = createCodexCapabilityCheck({
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/nonexistent/codex-home",
@@ -94,7 +96,7 @@ it("preflight はどの workspace も cwd にしないので、容器が空に�
   const spawn = recordingSpawn();
   const runtime = new FakeContainerRuntime(spawn.spawn);
   const clock = new FakeClock();
-  const { boardCall } = containerHarness(new ProcessContainers(runtime), clock);
+  const { boardCall } = containerHarness(new ProcessContainers(runtime, new FakeWorkerArea()), clock);
   const capability = createCodexCapabilityCheck({
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/nonexistent/codex-home",
@@ -154,8 +156,8 @@ it("preflight のどの Codex の起動も、検査ごとに作る空の HOME �
   expect(existsSync(home!)).toBe(false);
 });
 
-it("permission canary と strict parse の placeholder は、検査ごとに homedir() の下に作る空の git repo を workspace に見立て、allowed_domains を空として組み、終われば消える(ADR 0259 決定4)", async () => {
-  const { spawn, capability, index } = await driveCodexPreflight("reviewAppServer");
+it("permission canary と strict parse の placeholder は、検査ごとに worker の区画に作る空の git repo を workspace に見立て、allowed_domains を空として組み、終われば消える(ADR 0259 決定4)", async () => {
+  const { spawn, capability, index, areaPath } = await driveCodexPreflight("reviewAppServer");
   const [work, review] = spawn.calls.filter((call) => call.args[0] === "sandbox");
   const workspace = work!.args[work!.args.indexOf("-C") + 1]!;
   const noDomains = '"domains"={"127.0.0.1"="allow"}';
@@ -170,7 +172,7 @@ it("permission canary と strict parse の placeholder は、検査ごとに hom
     expect(appServer.args).toContainEqual(expect.stringContaining(`${JSON.stringify(workspace)}=`));
     expect(appServer.args).toContainEqual(expect.stringContaining(noDomains));
   }
-  expect(workspace.startsWith(`${realpathSync(homedir())}/`)).toBe(true); // 実物の checkout と同じく `:root` の deny の下(issue #712)
+  expect(workspace.startsWith(`${areaPath}/`)).toBe(true); // 実物の checkout と同じ場所(ADR 0477 決定4)
   // review の probe が在る entry の見本として置いた file と dir(ADR 0464 決定1)
   const [, , , , , , , existingFile, existingDir] = canaryArgs(review!.args);
   const entries = [join(workspace, ".git"), existingFile!, existingDir!].sort();
@@ -979,9 +981,9 @@ it("codex が PATH に無ければ、preflight は起こさず、合成した pa
     ...codex,
     codexHome: "/nonexistent/codex-home",
     codexHomesDir: await tempDir("tidepool-codex-homes-"),
-    call: () => {
+    call: asBoardCall(() => {
       throw new Error("preflight must not spawn an absent codex");
-    },
+    }),
   })();
 
   expect(capability).toEqual({ available: false, reason: "Codex containment preflight failed: codex was not found on PATH when the board started" });

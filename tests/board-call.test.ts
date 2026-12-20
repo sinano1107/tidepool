@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { dirname } from "node:path";
 import { expect, it, vi } from "vitest";
-import { atBoardOwnedConfigDir, type BoardCallSpec, createBoardCalls, type PtyBoardCallSpec, readOutput } from "../src/board-call.js";
+import { type BoardCallSpec, createBoardCalls, type PtyBoardCallSpec, readOutput } from "../src/board-call.js";
 import { claudeBoardCallSpec } from "../src/claude-board-call-spec.js";
 import { execThrough } from "../src/claude-worker.js";
 import { type ContainmentCapability, quarantineContainment } from "../src/containment.js";
@@ -9,7 +10,7 @@ import type { ContainedProcess, PtyFn, PtyProcess } from "../src/process-contain
 import { ProcessContainers } from "../src/process-container.js";
 import type { Harness } from "../src/registry.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
-import { FakeClock, FakeContainerRuntime, recordingPty, recordingSpawn } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, FakeWorkerArea, recordingPty, recordingSpawn } from "./fakes.js";
 import { failQuarantineQuestion, quarantineQuestion, unhandledRejectionsDuring } from "./harness.js";
 
 /** Board call の口(ADR 0136)のドメイン層。容器機構は fake、process は scripted、
@@ -46,7 +47,8 @@ function setup(onReclaimTimeout?: (reason: string, clock: FakeClock) => void, on
   const { calls: spawns, ...recorder } = recordingSpawn();
   const clock = new FakeClock();
   const runtime = new FakeContainerRuntime(recorder.spawn);
-  const containers = new ProcessContainers(runtime);
+  const area = new FakeWorkerArea();
+  const containers = new ProcessContainers(runtime, area);
   const quarantined: string[] = [];
   /** Harness ごとの版の検査の答え。テストは呼び出しの合間に書き換える。 */
   const versions: Record<Harness, ContainmentCapability> = {
@@ -73,7 +75,7 @@ function setup(onReclaimTimeout?: (reason: string, clock: FakeClock) => void, on
     recorder.processes[0]!.stdout.write(text);
     await settle();
   };
-  return { ...recorder, spawns, clock, runtime, containers, calls, quarantined, versions, mismatches, pollNow, spawned, say };
+  return { ...recorder, spawns, clock, runtime, area, containers, calls, quarantined, versions, mismatches, pollNow, spawned, say };
 }
 
 const DRIFTED = { available: false, reason: "the board pins Claude CLI 2.1.280, but this host's is 2.1.290" } as const;
@@ -548,16 +550,56 @@ it("本文送信中のEPIPEは成功した出力があっても失敗となり�
   expect(t.runtime.forceReclaims).toHaveLength(1);
 });
 
-it.each([["解決"], ["reject"]])("盤面所有の config dir は呼び出しの間だけ空で在り、%s の後には無い(ADR 0354 決定1)", async (settle) => {
+it.each([["解決"], ["reject"]])("置き場は worker の区画の下に呼び出しの間だけ空で在り、%s の後には無い(ADR 0354 決定1 / ADR 0477 決定4)", async (settle) => {
+  const t = setup();
   let seen = "";
-  const run = atBoardOwnedConfigDir(async (dir) => {
+  const run = t.calls.call.inArea("tidepool-config-", async (dir) => {
     seen = dir;
     expect(readdirSync(dir)).toEqual([]);
     // settings の deny と env が同じ綴りになるよう実体の path で渡す(task temp と同じ)
     expect(realpathSync(dir)).toBe(dir);
+    expect(dirname(dir)).toBe(t.area.path);
     if (settle === "reject") throw new Error("口が落ちた");
     return "ok";
   });
   await (settle === "reject" ? expect(run).rejects.toThrow("口が落ちた") : expect(run).resolves.toBe("ok"));
   expect(existsSync(seen)).toBe(false);
+});
+
+it("前提検査が不成立なら置き場を作らずに null を返す(ADR 0477 決定7)", async () => {
+  const t = setup();
+  t.area.scriptPreflight("the worker area is missing");
+  const use = vi.fn();
+
+  expect(await t.calls.call.inArea("tidepool-config-", use)).toBeNull();
+  expect(await t.calls.call(spec, readAll)).toBeNull();
+  expect(use).not.toHaveBeenCalled();
+  expect(t.spawns).toEqual([]);
+});
+
+const NO_SPACE = Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+
+it("区画が尽きて置き場を作れなければ、null を返して取り分に当たったと知らせる(ADR 0477 決定6)", async () => {
+  const hits = vi.fn();
+  const t = setup(undefined, hits);
+  t.area.exhaust("disk");
+
+  expect(await t.calls.call.inArea("tidepool-config-", async () => Promise.reject(NO_SPACE))).toBeNull();
+  expect(hits).toHaveBeenCalledExactlyOnceWith({ unit: "board_call", resource: "disk", amount: t.area.amounts.disk }, expect.any(String));
+});
+
+it("worker session が走っていれば、置き場を作れなかったのはその session の当たり", async () => {
+  const hits = vi.fn();
+  const t = setup(undefined, hits);
+  t.containers.open("7", "worker_session");
+  t.area.exhaust("inodes");
+
+  expect(await t.calls.call.inArea("tidepool-config-", async () => Promise.reject(NO_SPACE))).toBeNull();
+  expect(hits).not.toHaveBeenCalled();
+  expect(t.containers.observeAllotmentHit("7")).toEqual({ unit: "worker_session", resource: "inodes", amount: t.area.amounts.inodes });
+});
+
+it("区画に空きがあるときの容量切れは別の場所のもので、そのまま投げる", async () => {
+  const t = setup();
+  await expect(t.calls.call.inArea("tidepool-config-", async () => Promise.reject(NO_SPACE))).rejects.toBe(NO_SPACE);
 });

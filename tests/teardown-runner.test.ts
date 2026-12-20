@@ -18,7 +18,7 @@ import { acceptTeardownQuarantine, acceptUnclosedSession, type FailedTeardownChe
 import { recordHumanStop, spawnFailureHandler, startWatchdog, transcriptFailureHandler, type Watchdog } from "../src/watchdog.js";
 import type { WorkerExitFacts } from "../src/worker.js";
 import { recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
-import { FakeClock, FakeContainerRuntime, ScriptedWorker, unusedLanding } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, FakeWorkerArea, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, completeAtGate, failTeardownMark, failWorkerExited, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 /** 後始末の runner(ADR 0342 決定6 / ADR 0112): 後始末のどの step で盤面のバグが投げても落ちた後始末の question が1枚立ち、
@@ -52,7 +52,7 @@ function board({ hold = false, workspace }: { hold?: boolean; workspace?: Worksp
   const clock = new FakeClock();
   const slot = new Slot();
   const runtime = new FakeContainerRuntime();
-  const containers = new ProcessContainers(runtime);
+  const containers = new ProcessContainers(runtime, new FakeWorkerArea());
   const task = pickupTask(db, registerTask(db, { type: "work", title: "one", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI), "deckhand", clock.now())!;
   const spawned = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: clock.now() });
   slot.occupy(task.id, sessionId(db, task.id));

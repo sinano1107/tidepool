@@ -1,5 +1,4 @@
 import { mkdtempSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendInput } from "./child-stream.js";
 import type { Clock } from "./clock.js";
@@ -84,37 +83,16 @@ export interface BoardCall {
     spec: BoardCallSpec,
     read: (proc: ContainedProcess, done: () => void) => (exitCode: number | null) => T | null,
   ): Promise<T | null>;
+  inArea: InArea;
 }
 
-/** A Board call at a *neutral* cwd: a fresh empty directory, so nothing a checkout
- *  carries takes part in what the CLI resolves. Cleaned up only AFTER the probe
- *  settles — the CLI is still running against this cwd until then, so removing
- *  it mid-probe would be a race. */
-export function atNeutralCwd<T>(prefix: string, probe: (cwd: string) => Promise<T>): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  return probe(dir).finally(() => {
-    try {
-      removeTree(dir);
-    } catch {
-      // best-effort: a leftover empty temp dir is harmless
-    }
-  });
-}
+/** Board call の使い捨ての置き場(neutral cwd、CLI の config dir、Codex の空の HOME など)を worker の区画に作り、実体の綴りで `use` に
+ *  渡す(ADR 0477 決定4)。消すのは `use` が決着した後 —— CLI はそれまでその中で走っている。前提検査が不成立か区画が尽きていれば
+ *  null で、呼び手は Board call が答えを返さなかったときと同じく扱う(ADR 0136 決定7)。 */
+export type InArea = <T>(prefix: string, use: (dir: string) => Promise<T>) => Promise<T | null>;
 
-/** A fresh CLI state dir for one call (ADR 0354 決定1: a worker-shaped call without a spawn makes and removes its own),
- *  with `atNeutralCwd`'s lifetime: removed only after the call settles. Real-path spelled (the parent is resolved
- *  first, so there is nothing to leak between creating it and resolving it), so a settings deny and the env name the
- *  same path. Unlike a neutral cwd it may hold the CLI's state afterwards, so a failed removal is logged. */
-export function atBoardOwnedConfigDir<T>(call: (configDir: string) => Promise<T>): Promise<T> {
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), "tidepool-config-"));
-  return call(dir).finally(() => {
-    try {
-      removeTree(dir);
-    } catch (error) {
-      console.error(`[board-call] could not remove config dir ${dir}:`, error);
-    }
-  });
-}
+/** `inArea` の null を理由の文にする呼び手の共有の句。 */
+export const NO_PLACE_IN_AREA = "the board could not make a place for it in the worker area";
 
 /** 1回の呼び出しの出力。stdout / stderr を1つの文字列として読み切る呼び出し
  *  (答えを取りに行く呼び出しと、答えの JSON を読む probe)が共有する読み手の形。 */
@@ -216,6 +194,36 @@ export function createBoardCalls(deps: {
     );
   }
 
+  /** 報告が投げても口の契約(null = fail-closed)は壊さない —— 失敗は `report` と同じく結果とは別に盤面へ上げる。 */
+  const reportHit = (hit: AllotmentHit, who: string): void => {
+    try {
+      deps.onAllotmentHit(hit, who);
+    } catch (error) {
+      void Promise.reject(error);
+    }
+  };
+
+  const inArea: InArea = async (prefix, use) => {
+    if (!deps.containers.preflight().available) return null;
+    let dir: string | undefined;
+    try {
+      dir = realpathSync(mkdtempSync(join(deps.containers.areaPath, prefix)));
+      return await use(dir);
+    } catch (error) {
+      const ranOut = deps.containers.areaRanOut(error);
+      if (!ranOut) throw error;
+      // ADR 0477 決定6: 置き場を作れなかった呼び出しは容器を持たないので、ここで知らせる
+      if (!deps.containers.blameWorkerSession(ranOut)) reportHit(deps.containers.boardCallHit(ranOut), "A Board call");
+      return null;
+    } finally {
+      try {
+        if (dir !== undefined) removeTree(dir);
+      } catch (error) {
+        console.error(`[board-call] could not remove ${dir}:`, error);
+      }
+    }
+  };
+
   const call = async <T>(
     spec: BoardCallSpec & { pty?: PtyBoardCallSpec["pty"] },
     read: (proc: ContainedProcess & PtyProcess, done: () => void) => (exitCode: number | null) => T | null,
@@ -304,12 +312,7 @@ export function createBoardCalls(deps: {
       const hit = deps.containers.observeAllotmentHit(id);
       if (!hit) return;
       raised = true;
-      // 報告が投げても口の契約(null = fail-closed)は壊さない —— 失敗は `report` と同じく結果とは別に盤面へ上げる
-      try {
-        deps.onAllotmentHit(hit, `The ${spec.kind} Board call`);
-      } catch (error) {
-        void Promise.reject(error);
-      }
+      reportHit(hit, `The ${spec.kind} Board call`);
     };
     // 結果を返す前に知らせる —— 呼び手は null を probe や spawn の失敗と読むので、停止が先に開いていないと question が2枚立つ(ADR 0477 決定6)
     raiseHit();
@@ -329,7 +332,7 @@ export function createBoardCalls(deps: {
 
   return {
     // 実装は2つの overload の和で1本 —— process の型の出し分けは spec.pty の有無だけ
-    call: call as BoardCall,
+    call: Object.assign(call, { inArea }) as BoardCall,
     // 容器の側を毎回読み直す(watchdog と同じ posture): 遅れて空になった容器は
     // もう保留ではないので、その場で帳簿から落とす。
     pendingReclaim: () => {

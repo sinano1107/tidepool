@@ -6,7 +6,7 @@ import { openDb } from "../src/db.js";
 import { startServer, type TidepoolServer } from "../src/server.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { TranscriptStore } from "../src/transcript-store.js";
-import { FakeClock, FakeContainerRuntime, pinnedCliVersions, ScriptedWorker } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, FakeWorkerArea, pinnedCliVersions, ScriptedWorker } from "./fakes.js";
 import { AUTH_HEADERS, TEST_CREDENTIAL } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -29,6 +29,7 @@ it("/mcp は web/api ポートでは待ち受けず、mcpPort 専用ポートで
     credential: TEST_CREDENTIAL,
     worker: () => new ScriptedWorker(bootClock),
     containerRuntime: new FakeContainerRuntime(),
+    workerArea: new FakeWorkerArea(),
     transcripts: new TranscriptStore(dir),
     // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
     codexHomesDir: "/nonexistent/codex-homes",

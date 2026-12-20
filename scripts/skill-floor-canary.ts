@@ -24,10 +24,9 @@
  *  (discovery-observed・ordinary-session、nested-withheld で抑止が外れたときの観測)が成り立たない。2 = FAIL は無いが、測れなかった行(VACUOUS)か、床ではない抑止が外れていた行(NOTICE)がある。測る前に落ちた(claude が無い・列挙の ping の失敗)のも 2。
  *  deploy-pi の shell の canary と同じ3値で、2 は定常状態ではない。 */
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { atBoardOwnedConfigDir } from "../src/board-call.js";
 import { readInitEnumeration, resolveSpawnClosing, scanWorkspaceSkills, skillEnumerationSpec } from "../src/claude-worker.js";
 import {
   exitCode,
@@ -122,18 +121,22 @@ function plant(kind: Plant, { ws, outside }: Session): void {
 }
 
 /** 盤面の skill 列挙の ping(`skillEnumerationSpec`)を容器なしで撃ち、init 行を盤面の読み手で読む。stdout は cwd の隣の `<cwd の名前>.enumeration.jsonl` に残す。 */
-const enumerate = (cwd: string) =>
-  atBoardOwnedConfigDir(async (configDir) => {
+function enumerate(cwd: string) {
+  const configDir = mkdtempSync(join(root, "config-"));
+  try {
     const spec = skillEnumerationSpec(cwd, { awaitReclaimed: false, configDir });
     const stdout = execFileSync(spec.command, spec.args, { cwd, env: spec.env, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
     writeFileSync(join(dirname(cwd), `${basename(cwd)}.enumeration.jsonl`), stdout);
     const found = stdout.split("\n").map((line) => readInitEnumeration(parseStreamLine(line))).find(Boolean);
     if (!found) throw new Error(`no init line from the enumeration ping at ${cwd}`);
     return found;
-  });
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
+  }
+}
 async function main(): Promise<0 | 1 | 2> {
   console.log(`claude ${execFileSync("claude", ["--version"], { encoding: "utf8" }).trim()} — records in ${root}`);
-  const bundled = await enumerate(mkdtempSync(join(root, "neutral-")));
+  const bundled = enumerate(mkdtempSync(join(root, "neutral-")));
 
   /** その形の仕込みに対する、盤面の閉じ方(agent の `skills` は空でない `allow`)と、上書きの無い列挙。`mustClose`(command と入れ子の skill)が
    *  `off` に無ければ明示して足し、それを記録する —— command を allowlist が名指すかは #2988 で未決で、command は列挙の `skills` に出ない。
@@ -142,7 +145,7 @@ async function main(): Promise<0 | 1 | 2> {
   async function closeFor(kind: Plant, allow: string[], mustClose: string[]) {
     const reference = session(`reference-${kind}`);
     plant(kind, reference);
-    const enumerated = await enumerate(reference.ws);
+    const enumerated = enumerate(reference.ws);
     const resolved = resolveSpawnClosing(allow, enumerated, bundled, scanWorkspaceSkills(reference.ws), reference.ws);
     const added = mustClose.filter((name) => !resolved.skillOff.includes(name));
     if (added.length > 0) notes.push(`${kind}: the board's allowlist resolution did not close ${added.join(", ")}; added as an explicit off`);

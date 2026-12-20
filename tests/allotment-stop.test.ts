@@ -1,10 +1,11 @@
-import { writeFileSync } from "node:fs";
+import { readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { BoardCall } from "../src/board-call.js";
 import { enumerateHostSkills, enumerateToolsThrough, probeToolSurfaceCapability } from "../src/claude-worker.js";
-import { FakeContainerRuntime, recordingSpawn, ScriptedWorker } from "./fakes.js";
-import { api, type BootOptions, bootClaudeOn, bootTidepool, checkoutOf, failQuarantineQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, type Tidepool } from "./harness.js";
+import { FakeContainerRuntime, FakeWorkerArea, recordingSpawn, ScriptedWorker } from "./fakes.js";
+import { api, type BootOptions, bootClaudeOn, bootTidepool, checkoutOf, claudeSpawnOf, failQuarantineQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, shimGit, type Tidepool } from "./harness.js";
+import { tempDir } from "./temp-dir.js";
 
 /** 取り分の停止(GLOSSARY.md / ADR 0477 決定6): session が取り分に当たると回収し、worker の取り分という資源の
  *  Quarantine を1つ立てて pickup を止める。 */
@@ -278,4 +279,153 @@ it("pickup の前の封じ込めの probe が取り分に当たっても Harness
 
   expect((await questions(t)).map((q) => q.question_quarantine_kind)).toEqual(["workerAllotment"]);
   expect(worker.started).toEqual([]);
+});
+
+// ── worker の区画(ADR 0477 決定4)──────────────────────────────────────
+
+const GIB = 1024 ** 3;
+const AREA_TICK = 10 * 1000;
+
+it("走っている間に区画が尽きると、その session を回収して停止が1つ立ち、途中の成果は失われず、区画を広げれば元の位置から走る", async () => {
+  const workspace = await makeWorkspace("sandbox");
+  const booted = await bootClaudeOn(workspace);
+  t = booted.t;
+  const { proc } = booted;
+  const task = queueWork(t, "fills the area");
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  const next = queueWork(t, "waits behind it");
+  writeFileSync(join(checkoutOf(t.db, task.id), "draft.txt"), "unfinished\n");
+
+  t.area.exhaust("disk");
+  await t.clock.advance(AREA_TICK);
+  expect(t.containers.forceReclaims).toEqual([String(sessionId(t.db, task.id))]);
+  proc.emitExit(null, "SIGKILL");
+  await vi.waitFor(async () => expect(await stops()).toHaveLength(1), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await released();
+
+  const open = (await questions(t)).filter((q) => q.status === "todo");
+  expect(open.map((q) => q.question_quarantine_kind)).toEqual(["workerAllotment"]);
+  expect(open[0].purpose).toContain(task.id);
+  expect(open[0].purpose).toContain("20480 MiB of disk space in the worker area");
+  // 後始末は区画が尽きたまま走る —— 盤面は自分の置き場でだけ写しを作る
+  expect(git(workspace.path, "show", `task/${task.id}:draft.txt`)).toBe("unfinished");
+
+  expect((await answer(open[0], "the limit was raised")).status).toBe(409);
+  t.area.amounts.disk = 40 * GIB;
+  t.area.exhaust();
+  expect((await answer(open[0], "the limit was raised")).status).toBe(200);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(2), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  expect(claudeSpawnOf(proc, next.id)).toBeUndefined();
+});
+
+it("区画が尽きた直後に自分で終わった session も、空きを読む前に置き場を消した exit にはならない", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("sandbox") });
+  const task = queueWork(t, "runs out and exits");
+  await t.clock.advance(HOUR);
+
+  t.area.exhaust("inodes");
+  t.worker.exitWith(task.id, QUIET_EXIT); // exit の観測より前に空きを読んだ tick は無い
+  await released();
+
+  expect((await stops()).map((q) => q.purpose)).toEqual([expect.stringContaining("1000000 files and directories in the worker area")]);
+});
+
+it("task の checkout を区画に作れない pickup は、workspace も task も責めずに停止を1つ立て、task は位置を変えずに todo へ戻る", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("sandbox") });
+  const task = queueWork(t, "does not fit");
+  const next = queueWork(t, "waits behind it");
+  // checkout を作る fetch だけが `--update-head-ok` を持つ。作りかけは消えるので、その後の空きの読みには何も残らない
+  await shimGit({ fails: ["--update-head-ok", "error: unable to write file: No space left on device"] });
+
+  await t.clock.advance(HOUR);
+  await vi.waitFor(async () => expect(await stops()).toHaveLength(1), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await released();
+
+  expect((await questions(t)).map((q) => q.question_quarantine_kind)).toEqual(["workerAllotment"]);
+  const history = await events(task.id);
+  expect(history.map((e) => e.kind)).not.toContain("spawn_failed");
+  expect(history.find((e) => e.kind === "pickup_stopped").payload).toMatchObject({ quarantine: "workerAllotment" });
+  expect(t.worker.started).toEqual([]);
+  expect(await queueOrder()).toEqual([task.id, next.id]);
+  expect((await stops())[0].question_items[0].options).toEqual(["the limit was raised", "do not run this task"]);
+});
+
+it("pickup の準備の間に区画が尽きても worker は起動せず、task は停止と一緒に todo へ戻る", async () => {
+  const booted = await bootClaudeOn(await makeWorkspace("sandbox"), { skillPings: {} });
+  t = booted.t;
+  const task = queueWork(t, "prepares in a full area");
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(booted.proc.calls).toHaveLength(2), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+  t.area.exhaust("disk");
+  await t.clock.advance(AREA_TICK);
+  for (const { stdout } of booted.proc.processes) stdout.write(`${JSON.stringify({ type: "system", subtype: "init", skills: [], agents: [], slash_commands: [] })}\n`);
+  await settle();
+  booted.proc.emitExit(0, null);
+  await vi.waitFor(async () => expect(await stops()).toHaveLength(1), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await released();
+
+  expect(claudeSpawnOf(booted.proc, task.id)).toBeUndefined();
+  // 並んで走っていた準備の Board call でなく、この task の session の当たり
+  expect((await questions(t)).map((q) => [q.question_quarantine_kind, q.question_items[0].options])).toEqual([["workerAllotment", ["the limit was raised", "do not run this task"]]]);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("todo");
+});
+
+it("worker session の居ない間に区画が尽きた Board call の停止は、区画を広げるよう言う", async () => {
+  const recorder = recordingSpawn();
+  t = await bootTidepool({ containerRuntime: new FakeContainerRuntime(recorder.spawn), hostSkills: enumerateHostSkills });
+  const pending = api(t.baseUrl, "GET", "/api/skills");
+  await vi.waitFor(() => expect(recorder.calls).toHaveLength(1));
+
+  t.area.exhaust("disk");
+  recorder.emitExit(null, "SIGKILL");
+  await pending;
+
+  const [stop] = await stops();
+  expect(stop.question_items[0].options).toEqual(["the limit was raised"]);
+  expect(stop.purpose).toContain("make the worker area larger");
+  t.area.amounts.disk = 40 * GIB;
+  expect((await answer(stop, "the limit was raised")).status).toBe(200);
+});
+
+it("区画の前提検査が不成立の盤面は、容器の前提検査と同じ確認 question を立て、pickup も Board call も起こさない", async () => {
+  const area = new FakeWorkerArea();
+  area.scriptPreflight("the worker area is missing");
+  const recorder = recordingSpawn();
+  t = await bootTidepool({ workerArea: area, containerRuntime: new FakeContainerRuntime(recorder.spawn), hostSkills: enumerateHostSkills });
+  queueWork(t, "waits for the area");
+  await t.clock.advance(HOUR);
+
+  const [question, ...more] = await questions(t);
+  expect(more).toEqual([]);
+  expect(question.question_quarantine_kind).toBe("containment");
+  expect(question.purpose).toContain("the worker area is missing");
+  expect(t.worker.started).toEqual([]);
+  expect((await api(t.baseUrl, "GET", "/api/skills")).json).toEqual({ skills: [], degraded: true });
+  expect(recorder.calls).toEqual([]);
+});
+
+it("worker session と Board call の置き場は区画の下に作られ、ホストの一時置き場には作られない(ADR 0477 決定4)", async () => {
+  const workspace = await makeWorkspace("sandbox");
+  const hostTemp = realpathSync(await tempDir("tidepool-host-temp-"));
+  const booted = await bootClaudeOn(workspace, { skillPings: {} });
+  t = booted.t;
+  const { proc } = booted;
+  vi.stubEnv("TMPDIR", hostTemp);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  const task = queueWork(t, "writes only in the area");
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(2), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  expect(readdirSync(hostTemp)).toEqual([]);
+
+  for (const { stdout } of proc.processes) stdout.write(`${JSON.stringify({ type: "system", subtype: "init", skills: [], agents: [], slash_commands: [] })}\n`);
+  await settle();
+  proc.emitExit(0, null);
+  await vi.waitFor(() => expect(claudeSpawnOf(proc, task.id)).toBeDefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+  for (const { cwd, env } of proc.calls) {
+    for (const place of [cwd, env.CLAUDE_CONFIG_DIR, env.TMPDIR ?? cwd]) expect(place).toContain(`${t.area.path}/`);
+  }
+  expect(readdirSync(hostTemp)).toEqual([]);
 });

@@ -7,7 +7,7 @@ import { codexMcpReachabilityThrough } from "../src/codex-worker.js";
 import { ProcessContainers } from "../src/process-container.js";
 import { registerQuarantine } from "../src/quarantine.js";
 import { probeWorkerMcpReachability } from "../src/worker-mcp-reachability.js";
-import { containerHarness, FakeClock, FakeContainerRuntime, recordingSpawn } from "./fakes.js";
+import { containerHarness, FakeClock, FakeContainerRuntime, FakeWorkerArea, recordingSpawn } from "./fakes.js";
 import { api, bootTidepool, servedQuarantineQuestion, type Tidepool } from "./harness.js";
 
 // ADR 0331 決定8: 解放の検証の probe。盤面は probe ごとに使い捨ての id を発行し、その id を `?probe=` に載せた listener の
@@ -46,7 +46,7 @@ it("probe が投げても id は無効になる", async () => {
 /** Claude の probe を1回撃ち、spawn を待って、その時点の argv と probe 名義の設定ファイルの中身を読む(終われば一時 dir は消える)。 */
 async function startClaudeProbe(clock = new FakeClock()) {
   const spawn = recordingSpawn();
-  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn)), clock);
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()), clock);
   const ids = new Set<string>();
   const result = probeWorkerMcpReachability(ids, MCP_URL, "claude-code", (_, url) => claudeMcpReachabilityThrough(boardCall)(url));
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
@@ -144,7 +144,7 @@ it("Claude の probe の timeout(Board call の上限)は不成立", async () =>
 
 async function startCodexProbe(clock = new FakeClock()) {
   const spawn = recordingSpawn();
-  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn)), clock);
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()), clock);
   const codexHome = mkdtempSync(join(tmpdir(), "tidepool-codex-home-"));
   onTestFinished(() => rmSync(codexHome, { recursive: true, force: true }));
   const ids = new Set<string>();

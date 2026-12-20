@@ -42,6 +42,7 @@ import {
   codexSkillsListAt,
   FakeClock,
   fakeAppServerCall,
+  fakeContainers,
   healthyOpenai,
   healthyUsageText,
   noRetrospectiveCalls,
@@ -314,6 +315,7 @@ it("(codex, B) の question への回答は、保護ブランチの tip の使�
       db,
       resolveWorkspace: () => workspace,
       workspacesDir: await tempDir("tidepool-codex-answer-checkouts-"),
+      containers: fakeContainers(),
       codexWorkspaceContainment: createCodexWorkspaceCheck({
         executable: "/opt/tidepool/bin/codex",
         codexHome: await tempDir("tidepool-codex-home-"),
@@ -507,6 +509,7 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
     const clock = new FakeClock();
     const ws = options.workspace ?? (await workspaceWithSymlinkedClaude(name));
     const base = await tempDir("tidepool-containment-workbenches-");
+    const containers = fakeContainers();
     const picked = registerTask(db, { type: "work", title: "the pickup", purpose: "p", completion_criteria: "c", workspace: ws.name }, clock.now(), ...HUMAN_WEBUI);
     if (options.pickup !== false) await prepareAtPickup(db, ws, picked);
     let current = ws;
@@ -516,6 +519,7 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
       // 本番の resolver と同じく、宣言の確かめは今の registry を読む
       resolveWorkspace: () => withRememberedRepoCheck(db, current, () => clock.now(), () => current),
       workspacesDir: base,
+      containers,
       codexWorkspaceContainment: options.codex,
       githubAuth: options.githubAuth,
     });
@@ -544,7 +548,7 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
         expect(getTask(db, id)?.status).toBe("todo");
       };
     };
-    return { db, clock, ws, base, stop, question, answer, answerWorkspace, workbench, repairInWorkbench, takenIn, unchanged, publish: (published: WorkspaceConfig) => { current = published; } };
+    return { db, clock, ws, base, area: containers.areaPath, stop, question, answer, answerWorkspace, workbench, repairInWorkbench, takenIn, unchanged, publish: (published: WorkspaceConfig) => { current = published; } };
   }
 
   /** 盤面の workspace を bare の origin へ公開して remote-backed にし、origin の在り処を返す。 */
@@ -973,7 +977,7 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
       const workspace = await makeWorkspace("B");
       registerQuarantine(db, "workspaceContainment", "codex/B", "flat stays enabled", clock.now());
       const question = quarantineQuestion(db, "workspaceContainment", "codex/B")!;
-      const checks = quarantineChecks({ quarantineResolvers: {}, db, resolveWorkspace: () => workspace, workspacesDir: await tempDir("tidepool-no-baseline-checkouts-"), codexWorkspaceContainment: async () => ({ available: true }) });
+      const checks = quarantineChecks({ quarantineResolvers: {}, db, resolveWorkspace: () => workspace, workspacesDir: await tempDir("tidepool-no-baseline-checkouts-"), containers: fakeContainers(), codexWorkspaceContainment: async () => ({ available: true }) });
 
       await submitAnswer({ db, pollNow() {}, landing: unusedLanding, quarantineChecks: checks }, question, ["repaired by hand"], undefined, () => clock.now(), "webui");
 
@@ -1157,7 +1161,7 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
       const id = b.question("codex").id;
 
       const answering = b.answer("codex").catch((err: unknown) => err as Error);
-      await vi.waitFor(() => expect(existsSync(join(b.base, "@containment-check"))).toBe(true));
+      await vi.waitFor(() => expect(existsSync(join(b.area, "@containment-check"))).toBe(true));
       await becomeRemoteBacked(b);
       release();
       const refusal = await answering;
@@ -1267,7 +1271,7 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
     it("使い捨ての checkout を作れなければ、理由を言って拒み検査を撃たない(fail-closed)", async () => {
       const check = vi.fn<CodexWorkspaceCheck>(async () => ({ available: true }));
       const b = await stoppedCodexPair("codex-no-checkout", check);
-      await writeFile(join(b.base, "@containment-check"), "not a directory\n");
+      await writeFile(join(b.area, "@containment-check"), "not a directory\n");
 
       await expect(b.answer("codex")).rejects.toThrow(/^the throwaway checkout of main cannot be created: /);
 

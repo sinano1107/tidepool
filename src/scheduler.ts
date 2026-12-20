@@ -733,7 +733,7 @@ export function startScheduler(deps: {
         try {
           await prepareWorkspaceAtPickup(db, entered ? enteredAt(entered, place) : place, picked, {
             githubAuth, live, reads: checks, realEnvironment: picked.type === "interview" ? resolved : undefined,
-            workspacesBaseDir: base, now: () => clock.now(), resolveRegistered: resolveWorkspace, defaultWorkspaceName: workspace?.name,
+            workspacesBaseDir: base, area: containers.areaPath, now: () => clock.now(), resolveRegistered: resolveWorkspace, defaultWorkspaceName: workspace?.name,
             // ADR 0448 決定7 / ADR 0497 決定4: 初回に無いものを見つけたら、修理前の版に新しい task branch を固定しない。本文は線の後で読む。
             checkBeforeFixing: picked.type !== "review" && !inInterviewRoomTree(db, picked) && listAgents
               ? (checkout) => assertCheckoutInjectionSkills(checkout, canonicalHarness(setting.provider), listAgents().find((candidate) => candidate.name === agent) ?? {})
@@ -816,15 +816,21 @@ export function startScheduler(deps: {
       // 記録と後始末は adapter の非同期 spawn 失敗と同じ一撃に落とす。event の書き込みも一撃の step(#2036)
       const failure = { error_code: null, message: err instanceof Error ? err.message : String(err) };
       console.error(`[scheduler] worker failed to start ${picked.id}:`, err);
+      // ADR 0477 決定6: 置き場を区画に作れなかった pickup は失敗にしない —— `onSpawnFailed` が取り分の停止で `todo` へ戻す
+      const ranOut = containers.areaRanOut(err);
+      if (ranOut) containers.blameWorkerSession(ranOut);
+      const reachedLimit = containers.observeAllotmentHit(String(sessionId)) !== undefined;
       return oneShot(
-        () =>
+        () => {
+          if (reachedLimit) return;
           appendEvent(db, {
             taskId: picked.id,
             actorId: agent,
             origin: "board",
             payload: { kind: "spawn_failed", ...failure },
             at: clock.now(),
-          }),
+          });
+        },
         () =>
           onSpawnFailed(
             picked.id,

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ContainerUnit } from "./process-container.js";
 import { SLOT_COUNT } from "./slot.js";
+import type { AreaAmounts } from "./worker-area.js";
 
 /** kernel の値の読み先。既定は実カーネルの2つのパスで、テストは temp dir を渡す。 */
 export interface HostPaths {
@@ -26,14 +27,22 @@ export type Allotments = Record<"worker" | ContainerUnit, Amounts>;
 const MIB = 1024 ** 2;
 
 // 値は実測から決めた(#4473)。人間の設定で緩む口は置かない(ADR 0477 決定5 / ADR 0013)。
-// 実測は tmpfs の分を含まない: #4477 が置き場を移すまで、task temp(tmpfs)に書いた量も容器のメモリに数えられる
+// 実測は tmpfs の分を含まない —— session の置き場は worker の区画に在り、tmpfs には書かない(#4477)
 const BOARD: Amounts = { memory: 1024 * MIB, pids: 256 };
 const BOARD_CALL: Amounts = { memory: 512 * MIB, pids: 64 };
 /** worker の取り分のうち Board call に回す割合。 */
 const BOARD_CALLS_PERCENT = 20;
 
+/** 1つの session の取り分の全部: 容器で縛る量と、区画で縛る量(ADR 0477 決定3)。 */
+export type SessionAllotment = Amounts & AreaAmounts;
+
 /** 人間に見せる量の綴り。 */
-export const showAmount = { memory: (n: number) => `${Math.floor(n / MIB)} MiB of memory`, pids: (n: number) => `${n} processes and threads` };
+export const showAmount: Record<keyof SessionAllotment, (n: number) => string> = {
+  memory: (n) => `${Math.floor(n / MIB)} MiB of memory`,
+  pids: (n) => `${n} processes and threads`,
+  disk: (n) => `${Math.floor(n / MIB)} MiB of disk space in the worker area`,
+  inodes: (n) => `${n} files and directories in the worker area`,
+};
 
 /** 取り分の規則(ADR 0477 決定2・5。slot の数で割るのは同 ADR の末尾の段落)。worker session に渡る量が残らないホストでは投げる —— 弱い縛りへ落とさない(決定7)。 */
 export function allotmentsFrom(host: HostSize): Allotments {

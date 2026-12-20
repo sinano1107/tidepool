@@ -15,7 +15,7 @@ import {
 } from "../src/claude-worker.js";
 import type { ContainmentCapability } from "../src/containment.js";
 import { ProcessContainers } from "../src/process-container.js";
-import { containerHarness, FakeClock, FakeContainerRuntime, recordingSpawn } from "./fakes.js";
+import { containerHarness, FakeClock, FakeContainerRuntime, FakeWorkerArea, recordingSpawn } from "./fakes.js";
 import { api, bootClaudeOn, bootTidepool, claudeSpawnOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, queueWork, registerWork, servedQuarantineQuestion, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
@@ -125,7 +125,7 @@ it("ping が失敗したら不成立 — 「測れなかった」は「無事」
 it("ping は Board call の口を通り、口が答えを返さなければ(上限到達)不成立に倒れる", async () => {
   const spawn = recordingSpawn();
   const clock = new FakeClock();
-  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn)), clock);
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()), clock);
   const result = probeToolSurfaceCapability(enumerateToolsThrough(boardCall));
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
   // 容器の中へ、盤面が宣言する --tools と Board call の env(advisor を閉じる)で起こす
@@ -146,7 +146,7 @@ it.each([
   ["tool-surface probe", (call: BoardCall) => enumerateToolsThrough(call)()],
 ] as const)("%s の process の env は呼び出しの間だけ在る空の config dir を名指し、credentials は空の set で host に残す", async (_, probe) => {
   const spawn = recordingSpawn();
-  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn)), new FakeClock());
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()), new FakeClock());
   const result = probe(boardCall);
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
   const { env } = spawn.calls[0]!;
@@ -240,7 +240,7 @@ it("検査は毎回 ping を撃ち直す(memoize しない)— 解除の検証�
 /** ping を Board call の口に1回通し、偽の process に init 行を書いて exit させる。 */
 async function probeWithInit(init: Record<string, unknown>) {
   const spawn = recordingSpawn();
-  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn)));
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()));
   const result = probeToolSurfaceCapability(enumerateToolsThrough(boardCall));
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
   spawn.processes[0]!.stdout.write(
@@ -307,7 +307,7 @@ it("init 報告に memory_paths.auto が無ければ成立", async () => {
 // ADR 0186 決定6: ベンダーの最低版の門で CLI が起動を断ると、init 行は無く、result 行が理由を運ぶ。
 it("init 行が無く result 行の理由が cli_version_too_old なら、引退として名指しして不成立 — 固定の版を上げよと言う", async () => {
   const spawn = recordingSpawn();
-  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn)));
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()));
   const result = probeToolSurfaceCapability(enumerateToolsThrough(boardCall));
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
   spawn.processes[0]!.stdout.write(

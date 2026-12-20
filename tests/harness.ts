@@ -132,6 +132,7 @@ import {
   FakeContainerRuntime,
   FakeGitHubClient,
   FakePushClient,
+  FakeWorkerArea,
   fakeHead,
   noSkillPings,
   pinnedCliVersions,
@@ -238,6 +239,8 @@ export interface Tidepool {
   worker: ScriptedWorker;
   /** 容器機構の fake(ADR 0099 決定2)。強制回収の記録と、空の観測の駆動口。 */
   containers: FakeContainerRuntime;
+  /** worker の区画の fake(ADR 0477 決定4)。worker の形の process の置き場はこの下に作られる。 */
+  area: FakeWorkerArea;
   /** The default fake, or the explicitly supplied FakeGitHubClient. */
   github: FakeGitHubClient;
   push: FakePushClient;
@@ -360,6 +363,8 @@ export interface BootOptions {
    *  並べたもの(除外は未適用)。Absent → registry なしの盤面と同じ暗黙の entry
    *  (合成 root の `implicitTaskExecutionCandidates`、ADR 0140 決定3)。 */
   taskExecutionCandidates?: TaskExecutionCandidates;
+  /** worker の区画の fake。Absent → 盤面の家の下の、前提検査が成立して空きのある区画。起動時の前提検査を落とすテストが渡す。 */
+  workerArea?: FakeWorkerArea;
   /** Adapter-owned sandbox/tool-surface capability seam. Passing it arms the
    *  shared container and human-surface checks too. */
   harnessContainment?: HarnessContainmentCheck;
@@ -414,6 +419,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   // ADR 0436 決定5: テストの盤面も家を作る口で家を用意し、本番と同じ家を開く口を通る
   createBoardHome(dir);
   const clock = new FakeClock();
+  const area = options.workerArea ?? new FakeWorkerArea(join(dir, "area"));
   const worker = new ScriptedWorker(clock, options.workerId);
   const containers =
     options.containerRuntime instanceof FakeContainerRuntime ? options.containerRuntime : new FakeContainerRuntime();
@@ -449,6 +455,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
       return worker;
     }),
     containerRuntime: options.containerRuntime ?? containers,
+    workerArea: area,
     transcripts,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
@@ -532,6 +539,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     clock,
     worker,
     containers,
+    area,
     github,
     push,
     db,
@@ -1182,7 +1190,7 @@ export async function prepareAtPickup(
   rememberNamedPlace(db, workspace);
   const workspacesBaseDir = board.workspacesBaseDir ?? (await tempDir("tidepool-task-checkouts-"));
   // 既定は registry の無い盤面(最初の撮りの確認は掛からない、ADR 0373 決定13)
-  await prepareWorkspaceAtPickup(db, workspace, task, { ...board, realEnvironment: board.real, workspacesBaseDir, now: () => now, resolveRegistered: board.resolveRegistered, defaultWorkspaceName: board.defaultWorkspaceName });
+  await prepareWorkspaceAtPickup(db, workspace, task, { ...board, realEnvironment: board.real, workspacesBaseDir, area: board.area ?? workspacesBaseDir, now: () => now, resolveRegistered: board.resolveRegistered, defaultWorkspaceName: board.defaultWorkspaceName });
   return taskCheckoutPath(db, task.id) !== undefined ? taskRunPlace(db, task, board.real ?? workspace) : { ...workspace, reads: [] };
 }
 

@@ -6,7 +6,7 @@ import { startServer, type TidepoolServer } from "../src/server.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { pickupTask, registerTask } from "../src/tasks.js";
 import { TranscriptStore } from "../src/transcript-store.js";
-import { FakeClock, FakeContainerRuntime, pinnedCliVersions, ScriptedWorker } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, FakeWorkerArea, pinnedCliVersions, ScriptedWorker } from "./fakes.js";
 import {
   api,
   bootTidepool,
@@ -129,6 +129,7 @@ describe("再起動中断の後始末が task.workspace を解決する", () => 
       credential: TEST_CREDENTIAL,
       worker: () => new ScriptedWorker(bootClock),
       containerRuntime: new FakeContainerRuntime(),
+      workerArea: new FakeWorkerArea(),
       transcripts: new TranscriptStore(boardDir),
       // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
       codexHomesDir: "/nonexistent/codex-homes",

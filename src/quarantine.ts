@@ -125,12 +125,17 @@ export function openAllotmentStop(db: Db): ResourceStop | undefined {
   return { quarantine: "workerAllotment", value, reason: `a ${stop.unit === "board_call" ? "Board call" : "worker session"} reached its limit of ${allotmentOf(stop)}` };
 }
 
+/** 区画の大きさが取り分になる2つの量を広げる手 —— ext4 は広げると inode の数も増える。 */
+const ENLARGE_THE_AREA = 'make the worker area larger with the commands under "The worker area" in docs/mac-first-boot.md';
+
 /** 取り分を広げる手(`readHostSize` が小さいほうを取る値の一覧と同じ)。 */
 const RAISE_THE_LIMIT: Record<AllotmentHit["resource"], string> = {
   memory: "give this VM or host more memory, or raise the memory limit of the board's systemd unit or of a slice above it if that is the lower one",
   pids:
     "raise the lowest of the limits on this host's processes: kernel.pid_max, kernel.threads-max, the board user's \"Max processes\" limit, " +
     "and the process limit (TasksMax) of the board's systemd unit and the slices above it",
+  disk: ENLARGE_THE_AREA,
+  inodes: ENLARGE_THE_AREA,
 };
 
 /** 行の effort の Quarantine の値(ADR 0218 決定2): `provider/model/effort`。Provider と effort(閉じた5値、ADR 0216)は
@@ -320,15 +325,17 @@ export const QUARANTINES = [
       const stop = value === null ? undefined : parseAllotmentStopValue(value);
       const intro = `${reason}. No task is picked up while this stands.\n\n`;
       const recheck = "The board derives the limit again and refuses this answer unless it is now above the limit named here.";
-      // Board call の取り分は実測(#4473)から決めたコードの定数なので、ホストを大きくしても広がらない
       if (stop?.task_id === undefined) {
         const title = "a Board call reached its limit — pickup is stopped";
+        // 区画は全部の単位が分け合う。メモリと process の数は実測(#4473)から決めたコードの定数なので、ホストを大きくしても広がらない
+        const raise = stop?.resource === "disk" || stop?.resource === "inodes"
+          ? `First ${ENLARGE_THE_AREA}, then answer "${LIMIT_RAISED}".`
+          : "The limit of one Board call is fixed in tidepool's code, so a larger host does not raise it. Update tidepool to a version " +
+            `with a larger limit, restart the board, then answer "${LIMIT_RAISED}".`;
         return {
           title,
-          purpose:
-            `${intro}The limit of one Board call is fixed in tidepool's code, so a larger host does not raise it. Update tidepool to a version ` +
-            `with a larger limit, restart the board, then answer "${LIMIT_RAISED}". ${recheck}`,
-          completion_criteria: "the limit of one Board call is raised",
+          purpose: `${intro}${raise} ${recheck}`,
+          completion_criteria: "the limit named here is raised",
           question: [{ title, options: [LIMIT_RAISED], recommendation: LIMIT_RAISED }],
         };
       }

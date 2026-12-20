@@ -1,6 +1,8 @@
 import { spawn as nodeSpawn } from "node:child_process";
-import type { Amounts } from "./allotments.js";
+import type { Amounts, SessionAllotment } from "./allotments.js";
+import { ranOutOfSpaceUnder, saysOutOfSpace } from "./git.js";
 import type { SandboxCapability } from "./sandbox.js";
+import type { AreaAmounts, WorkerArea } from "./worker-area.js";
 
 /** 容器の中で走る1つの process の口。`ContainerSpawn` が返すもので、adapter が
  *  stream と exit を読むために要る全部である(それ以外は容器の側の話)。 */
@@ -75,7 +77,7 @@ export type ContainerUnit = "worker_session" | "board_call";
 /** 単位が session の取り分に当たった事実(GLOSSARY.md「取り分の停止」)。`amount` は当たったときの取り分。 */
 export interface AllotmentHit {
   unit: ContainerUnit;
-  resource: keyof Amounts;
+  resource: keyof SessionAllotment;
   amount: number;
 }
 
@@ -133,20 +135,31 @@ export interface ContainerRuntime {
  *  watchdog も tool-surface drift の kill もここを通るので、Harness が増えても
  *  回収は再実装されない。 */
 export class ProcessContainers {
-  private readonly live = new Map<string, { container: ProcessContainer; forced: boolean }>();
+  private readonly live = new Map<string, { container: ProcessContainer; unit: ContainerUnit; spawned: boolean; forced: boolean }>();
 
   /** 取り分に当たった単位。exit の決定は容器が空になって `live` から消えた後にも読むので、別に持つ。 */
   private readonly hits = new Map<string, AllotmentHit>();
 
-  constructor(private readonly runtime: ContainerRuntime) {}
+  constructor(
+    private readonly runtime: ContainerRuntime,
+    /** 容器の中の process が書く置き場(ADR 0477 決定4)。省略できない —— 既定を持つと、配線を忘れた盤面が別の場所へ書く。 */
+    private readonly area: WorkerArea,
+  ) {}
 
-  preflight(): ContainerRuntimeCapability {
-    return this.runtime.preflight(new Set(this.live.keys()));
+  /** worker の形の process の session の置き場を作る dir。 */
+  get areaPath(): string {
+    return this.area.path;
   }
 
-  /** 最後に成立した前提検査が導いた session の取り分 —— 導き直すには先に `preflight` を撃つ。 */
-  allotment(unit: ContainerUnit): Amounts {
-    return this.runtime.allotment(unit);
+  /** 容器機構と worker の区画の前提検査(ADR 0477 決定7)。どちらが落ちても pickup と Board call が止まる。 */
+  preflight(): ContainerRuntimeCapability {
+    const runtime = this.runtime.preflight(new Set(this.live.keys()));
+    return runtime.available ? this.area.preflight() : runtime;
+  }
+
+  /** session の取り分。容器の分は最後に成立した前提検査が導いた値なので、導き直すには先に `preflight` を撃つ。 */
+  allotment(unit: ContainerUnit): SessionAllotment {
+    return { ...this.runtime.allotment(unit), ...this.area.size() };
   }
 
   /** 盤面が単位ごとに**先に**作る —— worker session なら pickup 時、Board call
@@ -157,15 +170,20 @@ export class ProcessContainers {
    *  置かないと決めた例外そのもの)。`unit` は省略できない —— 書き忘れた Board call が
    *  worker session の取り分で走るのを型で止める(ADR 0477 決定2)。 */
   open(id: string, unit: ContainerUnit): ProcessContainer {
+    // spawn の前に当たった session は走らせない
+    const hit = this.hits.get(id);
+    if (hit) throw new Error(`${id} reached its ${hit.resource} limit, so nothing more can start in it`);
     const existing = this.live.get(id);
     if (existing) return existing.container;
-    const container = this.runtime.create(id, unit);
-    this.live.set(id, { container, forced: false });
-    // ADR 0477 決定6: 当たった単位は、観測したその場で回収する
-    container.onAllotmentHit((hit) => {
-      this.hits.set(id, hit);
-      this.forceReclaim(id);
-    });
+    const created = this.runtime.create(id, unit);
+    const spawn: ContainerSpawn = (...args) => {
+      entry.spawned = true;
+      return created.spawn(...args);
+    };
+    const container: ProcessContainer = { ...created, spawn };
+    const entry = { container, unit, spawned: false, forced: false };
+    this.live.set(id, entry);
+    container.onAllotmentHit((reached) => this.recordHit(id, reached));
     // 空になった容器は帳簿から消える。通常終了の単位もここを通るので、
     // 残るのは「まだ空になっていない容器」だけになる。
     void container.reclaimed.then(() => this.live.delete(id));
@@ -177,16 +195,58 @@ export class ProcessContainers {
     return this.live.get(id)?.container.processes();
   }
 
+  /** ADR 0477 決定6: 当たった単位は、観測したその場で回収する。まだ何も起こしていない worker session だけは、回収を pickup の後始末に任せて帳簿に
+   *  残す —— 準備の Board call が続けて尽きたことを観測しても、当たりはその session のままにするため。 */
+  private recordHit(id: string, hit: AllotmentHit): void {
+    this.hits.set(id, hit);
+    if (hit.unit === "worker_session" && !this.live.get(id)?.spawned) return;
+    this.forceReclaim(id);
+  }
+
   /** その単位が取り分に当たったかを今観測する。当たっていればその事実を返し、初めて見えた当たりならその場で回収も撃つ。 */
   observeAllotmentHit(id: string): AllotmentHit | undefined {
     this.live.get(id)?.container.checkAllotment();
+    this.checkArea();
     return this.hits.get(id);
+  }
+
+  /** 区画が尽きていれば、走っている単位の当たりにして回収する(ADR 0477 決定6)。 */
+  checkArea(): void {
+    if (this.live.size === 0) return;
+    const resource = this.area.exhausted();
+    if (!resource || this.blameWorkerSession(resource)) return;
+    const [id] = [...this.live.keys()].filter((id) => !this.hits.has(id));
+    if (id !== undefined) this.recordHit(id, this.boardCallHit(resource));
+  }
+
+  /** 区画の尽きたことを、走っている worker session の当たりにする。居なければ false。Board call が並んで走っていても worker session を
+   *  選ぶ —— checkout と task temp を溜めるのはそちらで、Board call は使い捨ての小さな置き場しか持たない。
+   *  shortcut: worker session が2つ以上走る形は見ていない。並列化(#4469)で、区画をどう切るか(#4471)と一緒に決める */
+  blameWorkerSession(resource: keyof AreaAmounts): boolean {
+    const id = [...this.live].find(([, { unit }]) => unit === "worker_session")?.[0];
+    if (id === undefined) return false;
+    if (!this.hits.has(id)) this.recordHit(id, { unit: "worker_session", resource, amount: this.area.size()[resource] });
+    return true;
+  }
+
+  /** 置き場を作る手の失敗 `cause` が、区画の尽きたことによるものなら、尽きた量。ほかの場所の容量切れと、容量切れでない失敗は undefined。
+   *  作り手は作りかけを消してから投げるので、空きの読みだけでは見えない。 */
+  areaRanOut(cause: unknown): keyof AreaAmounts | undefined {
+    // fs の書き込みの ENOSPC は path を持たない —— そのときだけ今の空きで決める
+    return ranOutOfSpaceUnder(this.area.path, cause) ?? (saysOutOfSpace(cause) ? this.area.exhausted() : undefined);
+  }
+
+  /** 区画の量に当たった Board call の当たり。容器を作る前に置き場を作れなかった呼び出しが使う。 */
+  boardCallHit(resource: keyof AreaAmounts): AllotmentHit {
+    return { unit: "board_call", resource, amount: this.area.size()[resource] };
   }
 
   /** 強制回収の唯一の呼び口。知らない id への force は no-op(既に空)。 */
   forceReclaim(id: string): void {
     const entry = this.live.get(id);
     if (!entry) return;
+    // root の exit もここを通る —— 置き場が消える前に尽きたことを読む最後の時点
+    if (!this.hits.has(id)) this.checkArea();
     entry.forced = true;
     entry.container.forceReclaim();
   }

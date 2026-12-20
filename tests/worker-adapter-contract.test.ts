@@ -1,12 +1,19 @@
-import { expect, it } from "vitest";
+import { readdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { ClaudeCodeWorker } from "../src/claude-worker.js";
 import { CODEX_CLI_VERSION, CodexWorker } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
+import { executionSettingsFor } from "../src/execution-setting.js";
 import type { PtyFn } from "../src/process-container.js";
+import { loadRegistry } from "../src/registry.js";
 import { LoggingWorker } from "../src/server-options.js";
+import { pickupTask, registerTask } from "../src/tasks.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import type { WorkerAdapter } from "../src/worker.js";
-import { containerHarness, FakeClock, passthroughContainers, ScriptedWorker } from "./fakes.js";
+import { closedCodexSkillsCall, containerHarness, FakeClock, noSkillPings, passthroughContainers, recordingSpawn, ScriptedWorker } from "./fakes.js";
+import { recordCheckoutAtWorkspace, sessionId } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -80,4 +87,48 @@ workerAdapterContract("CodexWorker", async () => {
     executable: "/opt/tidepool/bin/codex",
     ...containerHarness(passthroughContainers()),
   });
+});
+
+/** ADR 0477 決定4: どの Harness でも、worker session が書く置き場は worker の区画の下に在り、ホストの一時置き場には何も作られない。 */
+it.each([
+  ["ClaudeCodeWorker", "anthropic"],
+  ["CodexWorker", "openai"],
+] as const)("%s: session が書く置き場は worker の区画の下に在り、ホストの一時置き場には作られない", async (name, provider) => {
+  const checkout = await tempDir("tidepool-contract-checkout-");
+  const registry = {
+    dir: await makeRegistry({
+      "agents/deckhand.md": `---\ndescription: d\nversion: 1.0.0\nauthority: standard\nprovider: ${provider}\nskills: []\n---\nYou are a worker.`,
+      "workspaces.yaml": `tidepool:\n  path: ${checkout}\n`,
+    }),
+    mode: "purely-local" as const,
+    homeId: TEST_BOARD_HOME,
+  };
+  const logDir = await tempDir("tidepool-contract-logs-");
+  const boardHome = await tempDir("tidepool-contract-home-");
+  const db = openDb(":memory:");
+  const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, new Date(0), HUMAN_ACTOR_ID, "webui");
+  const task = pickupTask(db, registered, "deckhand", new Date(0), { workspace: "tidepool", assignee: "deckhand" })!;
+  recordCheckoutAtWorkspace(db, task, registry, "tidepool");
+  const proc = recordingSpawn();
+  onTestFinished(() => proc.emitExit(0, null));
+  const { containers, boardCall } = containerHarness(passthroughContainers(proc.spawn));
+  const common = { db, clock: new FakeClock(), registry, agent: "deckhand", workspace: "tidepool", mcpUrl: "http://127.0.0.1:4589/mcp", transcripts: new TranscriptStore(logDir), containers };
+  const worker =
+    name === "ClaudeCodeWorker"
+      ? new ClaudeCodeWorker({ ...common, logDir, boardCall, ...noSkillPings })
+      : new CodexWorker({ ...common, codexHome: boardHome, codexHomesDir: boardHome, cliVersion: CODEX_CLI_VERSION, executable: "/opt/tidepool/bin/codex", boardCall: closedCodexSkillsCall() });
+  const setting = executionSettingsFor(db, loadRegistry(registry.dir, registry.mode).agents.deckhand!, task)[0]!;
+  const hostTemp = await tempDir("tidepool-contract-host-temp-");
+  vi.stubEnv("TMPDIR", hostTemp);
+  onTestFinished(() => void vi.unstubAllEnvs());
+
+  void worker.start(task, sessionId(db, task.id), setting);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  const { TMPDIR, CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME, npm_config_cache } = proc.calls[0]!.env;
+  expect(dirname(TMPDIR!)).toBe(containers.areaPath);
+  if (provider === "anthropic") expect(dirname(CLAUDE_CONFIG_DIR!)).toBe(containers.areaPath);
+  for (const place of [XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME, npm_config_cache]) expect(place!.startsWith(`${TMPDIR}/`)).toBe(true);
+  // Codex の spawn ごとの HOME は worker が書けず、盤面の家に在る(ADR 0512 決定1)
+  expect(readdirSync(hostTemp).filter((entry) => !entry.startsWith("tidepool-git-view-"))).toEqual([]);
 });

@@ -45,7 +45,7 @@ export function closeSessionActions(
   ];
 }
 
-/** `sessionDirParents`: session の dir を task の接頭辞で作る置き場 —— tmpdir() と、Codex の spawn ごとの `HOME` の置き場(ADR 0512 決定2)。 */
+/** `sessionDirParents`: session の dir を task の接頭辞で作る置き場 —— worker の区画と、Codex の spawn ごとの `HOME` の置き場(ADR 0512 決定2)。 */
 type RecordCloseOptions = { logDir: string; sessionDirParents: readonly string[]; watermark: number; now: Date };
 
 /** 前の盤面が閉じ切らなかった session を閉じる起動時の復旧(ADR 0315 決定1〜5)。対象は `watermark`(起動時点の最大 event id)
