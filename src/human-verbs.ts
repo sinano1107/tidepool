@@ -87,6 +87,7 @@ import {
   quarantineStopQuestions,
   quarantineStops,
   RESTORE_THE_BASELINE,
+  RESUME_PICKUP,
   RUN_WITH_AN_EMPTY_ROOM,
   tableRowEffortTrigger,
 } from "./quarantine.js";
@@ -1244,17 +1245,37 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         }
       },
     }),
-    // 検査を通らない「走らせない」は完全一致だけで選ぶ —— 綴りの違う回答で、広げていない取り分の停止が解けないように
+    // ADR 0477 決定6 の Status 追記: 検査を通らない「走らせない」と「pickup を再開する」は完全一致だけで選ぶ —— 綴りの違う回答で、広げていない取り分の停止が解けないように
     ...(containers && clock && recordDir !== undefined && {
       workerAllotment: async (value, answer) => {
         const stop = parseAllotmentStopValue(value!);
         const { task_id } = stop;
         const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
-        const release = (overLimit: Parameters<typeof redoReleasesOverLimit>[2]) =>
-          refuseOnError(() => redoReleasesOverLimit({ db: deps.db, clock, resolve, githubAuth: deps.githubAuth, boardHomeId: deps.boardState?.homeId }, deps.workspace?.name, overLimit));
+        const release = (overLimit: Parameters<typeof redoReleasesOverLimit>[2]) => {
+          try {
+            return redoReleasesOverLimit({ db: deps.db, clock, resolve, githubAuth: deps.githubAuth, boardHomeId: deps.boardState?.homeId }, deps.workspace?.name, overLimit);
+          } catch (err) {
+            // ADR 0485 決定3: 拒否の文は人間に届く
+            throw new DomainError(hideTaskCheckoutLocations(deps.db, null, err instanceof Error ? err.message : String(err)));
+          }
+        };
+        // ADR 0477 決定6: 停止が名指さない task(停止は Board call が立てた)には「走らせない」の出口が無いので、まだ超えれば取り置く
+        const unlessNamed = (taskId: string) => (taskId === task_id ? "stop" : { set_aside: true } as const);
+        // 同 Status 追記: 「直した」という確認ではなく「直っていなくても再開する」という判断なので、確かめるものが無い。停止の間に写しの上限を超えた解放だけは
+        // 済ませる —— 残したまま停止が閉じると、次の poll が名前の場所の故障に数える(ADR 0369 決定4)。確認として返すので、回答の書き込みと同じ同期区間で
+        // 走り、間に届く解放が無い(ADR 0343 決定1)。やり直しが投げても回答は拒まない —— 残った解放は、その poll が Quarantine に載せる
+        if (task_id === undefined && answer === RESUME_PICKUP) {
+          return () => {
+            try {
+              release(unlessNamed);
+            } catch (err) {
+              console.error("[allotment] a release over the copy limit could not be redone:", err);
+            }
+          };
+        }
         if (task_id !== undefined && answer === DO_NOT_RUN_TASK) {
           const because = `${allotmentHitSentence(stop, `The worker session for task "${getTask(deps.db, task_id)!.title}" (${task_id})`)}. The human answered "${DO_NOT_RUN_TASK}".`;
-          await release(() => ({ set_aside: true, because }));
+          release(() => ({ set_aside: true, because }));
           return {
             withAnswer: () => {
               if (sessionInTeardown(deps.db)?.taskId === task_id) {
@@ -1277,12 +1298,13 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         if (now.amount <= stop.amount) {
           throw new DomainError(`the limit was not raised: it is now ${allotmentOf(now)}, and it was ${allotmentOf(stop)} when this question was raised`);
         }
-        // ADR 0477 決定6: 停止が名指さない task(停止は Board call が立てた)には「走らせない」の出口が無いので、まだ超えれば取り置く
-        const [over] = await release((taskId) => (taskId === task_id ? "stop" : { set_aside: true }));
-        if (over) {
-          const limit = currentIngestLimit("tip", tmpdir());
-          throw new DomainError(`the work in the task checkout of task ${over.id} still exceeds the limit of ${allotmentOf({ resource: "tip", amount: limit })}, so the board has not carried it onto its task branch`);
-        }
+        return () => {
+          const [over] = release(unlessNamed);
+          if (over) {
+            const limit = currentIngestLimit("tip", tmpdir());
+            throw new DomainError(`the work in the task checkout of task ${over.id} still exceeds the limit of ${allotmentOf({ resource: "tip", amount: limit })}, so the board has not carried it onto its task branch`);
+          }
+        };
       },
     }),
     ...(registryAvailability && {

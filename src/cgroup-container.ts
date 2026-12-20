@@ -92,6 +92,9 @@ function unmeasuredContainerRuntime(platform: NodeJS.Platform): ContainerRuntime
     allotment: () => {
       throw new Error(`no container mechanism on platform "${platform}"`);
     },
+    boardCallLimit: () => {
+      throw new Error(`no container mechanism on platform "${platform}"`);
+    },
   };
 }
 
@@ -272,6 +275,7 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
       return containerAt(dir, unit, limits);
     },
     allotment: (unit) => derived()[unit],
+    boardCallLimit: () => derived().board_call_limit,
   };
 }
 

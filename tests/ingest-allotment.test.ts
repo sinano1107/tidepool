@@ -321,7 +321,10 @@ it("メモリの停止への「この task を走らせない」は、作業も�
   expect(failure.purpose).toContain("2 MiB of work copied out of the task checkout");
 });
 
-it("Board call の停止が開いている間に終わった session の作業が上限を超えれば、「取り分を広げた」は受理され、作業は盤面が持つ —— その停止には「走らせない」の出口が無い", async () => {
+it.each([
+  ["まだ収まらない作業は盤面が持つ", false],
+  ["収まるようになった作業は task branch へ運ぶ", true],
+] as const)("Board call の停止が開いている間に終わった session の作業が上限を超えれば、「pickup を再開する」は取り分を検査せずに受理され、%s —— 名前の場所は隔離されない", async (_what, fits) => {
   const recorder = recordingSpawn();
   const runtime = new FakeContainerRuntime(recorder.spawn);
   const { task, checkout, onBranch } = await bigWork({ commit: true }, { containerRuntime: runtime, hostSkills: enumerateHostSkills });
@@ -339,12 +342,19 @@ it("Board call の停止が開いている間に終わった session の作業�
   await t.clock.advance(HOUR); // 停止が名指さない解放も、poll は名前の場所の Quarantine に変えない
   expect((await open()).filter((q) => q.question_quarantine_kind).map((q) => q.id)).toEqual([stop.id]);
 
-  runtime.allotments.board_call = { memory: 1024 * MIB, pids: 64 };
-  expect((await answer(stop, "the limit was raised")).status).toBe(200);
+  if (fits) fsHook.free = undefined;
+  expect((await answer(stop, "resume pickup")).status).toBe(200);
+  await t.clock.advance(HOUR); // 停止が閉じた後の poll も、済んでいない解放に会わない
 
-  expect((await events(task.id)).find((e) => e.kind === "task_checkout_held").payload).toMatchObject({ cause: "over_limit" });
-  expect(existsSync(join(checkout, "big.bin"))).toBe(true);
-  expect(onBranch()).toBeUndefined();
+  const held = (await events(task.id)).find((e) => e.kind === "task_checkout_held");
+  if (fits) {
+    expect(onBranch()).toBe(String(BIG.length));
+    expect(held).toBeUndefined();
+  } else {
+    expect(onBranch()).toBeUndefined();
+    expect(held.payload).toMatchObject({ cause: "over_limit" });
+    expect(existsSync(join(checkout, "big.bin"))).toBe(true);
+  }
   expect((await open()).filter((q) => q.question_quarantine_kind)).toEqual([]);
 });
 

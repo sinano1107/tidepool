@@ -1,12 +1,16 @@
 # 床は worker が消費する量も縛り、取り分に当たった session は pickup を1回だけ止める
 
+**Status 追記: 決定6 の「Board call の出口は前者だけ」は改め、出す選択肢を、取り分を検査しない `resume pickup` 1つにする(2026-12-20、issue #4889)。** 広げることを求めると、1回きりの暴走でも、盤面の外でコードを変えるまで pickup が止まる。pickup が再開した後に Board call がまた当たれば停止がまた立つので、黙って当たり続けることは無い。検査なしの受理は ADR 0137 決定5(確認を鵜呑みにせず検証してから受理する)に反しない —— `resume pickup` は「直した」という確認ではなく「直っていなくても再開する」という人間の判断で、「この対象は測らない」(ADR 0199 決定4)と「この task を走らせない」も同じ理由で検査しない。検査を通らないのは完全一致だけで、ほかの回答は取り分を導き直す検査に掛かる。
+
+**Status 追記: 決定5 の「ホストの大きさから導く」は、Board call 1回のメモリと process の数の取り分には当てはまらない —— 実測から決めたコードの定数である(2026-12-20、issue #4889、実測は #4473)。** ホストを大きくしても広がらない。
+
 **Status 追記: 決定6 の「取り分に当たった」の読み方と、当たっても停止を立てない場合を定めた(2026-12-20、issue #4475)。** メモリは、容器自身の `memory.events` の `oom` と `oom_kill` がどちらも増えたか、`max` が増えてその時点の `anon` + `shmem` が `memory.max` の9割以上であること。process の数は、`pids.events` の `max` が増えたこと。`oom_kill` だけなら親の cgroup かホストのメモリ不足による kill で、この session の取り分ではない。`max` だけなら page cache が回収されただけで、何も失敗していない。`oom_kill` を待つだけでは、殺されずに止まりかけたまま残る session を見落とす。9割はコードの定数である。task が決着した後に表に出た当たりは停止を立てない —— 走らせ直す task が無く、成果はもう記録されている。実測の表は [#4475 のコメント](https://github.com/sinano1107/tidepool/issues/4475#issuecomment-7884997013)に置く。
 
 **Status 追記: 決定3 の取り込みの量について、上限の元と、決定6 の「取り分に当たった」「当たっても停止を立てない場合」を定めた(2026-12-20、issue #4478)。** 記録の file(transcript・stderr・hook の台帳・subagent の台帳)の上限は記録を置くディスクの空きから、task の checkout の作業(tip と未 commit の変更)の写しの上限は盤面の一時置き場の空きから導き、重なって在る写しも含めて空きに収める。空きは動くので、起動時でなく使う時に読む。
 
 上限で切れた記録は「無かった」の根拠にしない。読み手は不完全な記録として扱い、1つの文字列に読めない大きさの記録も同じに扱う([ADR 0432](0432-recovery-that-could-not-read-a-transcript-marks-the-exit-and-a-board-call-input-drops-what-cannot-be-observed-and-explains-only-what-it-holds.md) 決定1 の例外)。
 
-session の当たりは、exit を決めるときに task がまだ `in_progress` のときだけ停止を立てる。完了だけでなく escalate や decompose の後に表に出た当たりも停止を立てない。解放が作業を写すときの上限超過は、これとは別に判じる: session はもう終わっているが、作業は task の checkout にしか無い。task が完了も cancel もしていなければ停止を立て、解放を負ったまま残す。「取り分を広げた」の受理は運んでから停止を解き、「この task を走らせない」の受理は [ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1・2 のとおり取り置くか持つ。この解放だけは、停止が開いている間、済んでいない解放の着け先に Quarantine を立て直さない([ADR 0369](0369-a-release-the-named-place-kept-from-finishing-is-redone-by-the-acceptance-of-its-quarantine-and-a-task-that-owes-one-is-not-picked-up.md) 決定4 の Status 追記の例外)—— 名前の場所は壊れておらず、pickup は取り分の停止が止めている。完了か cancel をした task の解放では停止を立てず、写しの上限超過を名前の場所の Quarantine にもしない。
+session の当たりは、exit を決めるときに task がまだ `in_progress` のときだけ停止を立てる。完了だけでなく escalate や decompose の後に表に出た当たりも停止を立てない。解放が作業を写すときの上限超過は、これとは別に判じる: session はもう終わっているが、作業は task の checkout にしか無い。task が完了も cancel もしていなければ停止を立て、解放を負ったまま残す。「取り分を広げた」の受理は運んでから停止を解き、「この task を走らせない」の受理は [ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1・2 のとおり取り置くか持つ。Board call の停止が開いている間に残った解放は、その停止の `resume pickup` の受理が、今は収まれば運び、収まらなければ同じく取り置くか持つ。取り分は検査せず、回答も拒まない。この解放だけは、停止が開いている間、済んでいない解放の着け先に Quarantine を立て直さない([ADR 0369](0369-a-release-the-named-place-kept-from-finishing-is-redone-by-the-acceptance-of-its-quarantine-and-a-task-that-owes-one-is-not-picked-up.md) 決定4 の Status 追記の例外)—— 名前の場所は壊れておらず、pickup は取り分の停止が止めている。完了か cancel をした task の解放では停止を立てず、写しの上限超過を名前の場所の Quarantine にもしない。
 
 2026-12-10 の grilling(issue #3130)で決定。床はこれまで、worker が**どこに**書けて何を読めるかだけを縛り、**どれだけ**使えるかは
 縛っていなかった。盤面と worker は同じ uid で動き、ホストの一時置き場、ディスク、メモリ、process の数を共有している。そのため
