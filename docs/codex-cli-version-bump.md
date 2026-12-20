@@ -285,17 +285,27 @@ The running-subagent gate counts a session's subagents from the hook events the 
 to the session's ledger (ADR 0452 決定3・7). It counts the `PostToolUse` of
 `collaborationspawn_agent` and `collaborationfollowup_task`, minus `SubagentStop`, minus the
 `PostToolUse` of `collaborationinterrupt_agent` whose response has `previous_status: "running"`.
-`collaborationwait_agent` and `collaborationlist_agents` are known and do not count. Any other
-child-operation tool name keeps the gate closed. That includes `collaborationsend_message`, which is
-not counted yet because it has never been measured, and the v1 names (`spawn_agent` and
-`multi_agent_v1…`), which the hooks also record so that they close the gate. If an event name, a tool name, or the way resume or interrupt shows up changes, the gate
-refuses every completion of a session that used subagents, or never refuses one. On the board from
-step 5, register two work tasks:
+`collaborationwait_agent` and `collaborationlist_agents` are known and do not count. Neither does a
+`collaborationsend_message` whose `tool_input.target` is exactly `/root`: it goes to the parent, which
+is not a subagent. To any other target, or without one, `collaborationsend_message` keeps the gate
+closed, and so does any other child-operation tool name. That includes the v1 names (`spawn_agent`
+and `multi_agent_v1…`), which the hooks also record so that they close the gate. If an event name, a
+tool name, or the way a resume, an interrupt or a send to `/root` shows up changes, the gate refuses
+every completion of a session that used subagents, or never refuses one.
 
-1. The worker spawns a subagent and waits for it, resumes it with `followup_task` and waits again,
-   spawns a second one and interrupts it while it runs, tries to spawn a third one on a model that
-   does not exist, then calls `complete_task`. It must land. A refusal names what the board saw: a
-   number of running subagents, or an unknown operation.
+Before you raise the pin, read the V2 child operations in the new version's source:
+`required_child_management_tool_names` in `core/src/tools/spec_plan.rs` lists them all except
+`spawn_agent`. If a name is missing from the board's table (`CODEX_CHILD_OPERATIONS` in
+`src/subagent-ledger.ts`, plus `send_message`, which is read by its target), decide how the gate treats
+it first. Otherwise one use of it makes the gate refuse every later completion of that session.
+
+On the board from step 5, register two work tasks:
+
+1. The worker spawns a subagent that sends a message to `/root` with `send_message` before it
+   finishes, and waits for it, resumes it with `followup_task` and waits again, spawns a second one and
+   interrupts it while it runs, tries to spawn a third one on a model that does not exist, then calls
+   `complete_task`. It must land. A refusal names what the board saw: a number of running subagents, or
+   an unknown operation.
 2. The worker spawns a subagent that runs `sleep 60` and calls `complete_task` without waiting for
    it. The refusal must name `Subagents still running in this session: 1.`
 
@@ -306,15 +316,17 @@ limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cat "$(ls -t "$TID
 ```
 
 The wait should show as a spawn `PreToolUse` and `PostToolUse`, then `SubagentStart` and
-`SubagentStop`. The resume should show as a `followup_task` `PostToolUse` and a `SubagentStop`, with
-no `SubagentStart`. The interrupt should show as an `interrupt_agent` `PostToolUse` whose
-`tool_response` is the string `{"previous_status":"running"}`, with no `SubagentStop`. The failed
-start should show as a spawn `PreToolUse` only. `list_agents` has never been measured: it is known
-because the source only lists the subagents and their status. Re-read
-`core/src/tools/handlers/multi_agents_v2/list_agents.rs` at the new tag, and the child-management tool
-names in `core/src/tools/spec_plan.rs`, for a name or a behaviour that changed. If any of this changes, change
-`src/subagent-ledger.ts` and the ledgers in `tests/fixtures/codex-ledger-*.jsonl` in the same PR as
-the pin. The containment preflight in step 5 already checks how the hooks are registered.
+`SubagentStop`. The send should show between those two as a `send_message` `PreToolUse` and
+`PostToolUse` with the subagent's `agent_id`, `tool_input.target` `/root` and an empty
+`tool_response`, with no extra `SubagentStart` or `SubagentStop`. The resume should show as a
+`followup_task` `PostToolUse` and a `SubagentStop`, with no `SubagentStart`. The interrupt should
+show as an `interrupt_agent` `PostToolUse` whose `tool_response` is the string
+`{"previous_status":"running"}`, with no `SubagentStop`. The failed start should show as a spawn
+`PreToolUse` only. `list_agents` has never been measured: it is known because the source only lists
+the subagents and their status. Re-read `core/src/tools/handlers/multi_agents_v2/list_agents.rs` at
+the new tag for a behaviour that changed. If any of this changes, change `src/subagent-ledger.ts`
+and the ledgers in `tests/fixtures/codex-ledger-*.jsonl` in the same PR as the pin. The containment
+preflight in step 5 already checks how the hooks are registered.
 
 ## 11. Open the PR that changes the pinned version
 
@@ -372,7 +384,7 @@ nothing checks is left to the board's fail-closed handling.
 | The names `apply_map` skips | ADR 0135 決定4 | The source re-read (step 4); a name added to the list also fails the snapshot's type if its default is `true` |
 | The Interview root's floor holds for Codex | ADR 0273 決定2 (#2197) | Interview-room canary (step 6) |
 | A yielded command runs below `bwrap`, whose `CODEX_THREAD_ID` differs from `CODEX_SESSION_ID` only for a subagent's command, and the container at verb time holds only `codex` and `codex-code-mode-host` | ADR 0452 決定2・7 (#4119) | The running-work check (step 9). A subagent's command is not checked: it needs a model that spawns one |
-| The hook event names and child-operation tool names, and how wait, resume, interrupt and a failed start show up in them; the `hooks/list` shape of the ledger hooks (`eventName` in lowerCamel, `matcher: null` when none, `command` verbatim) | ADR 0452 決定3・7 (#4119) | The running-subagent check (step 10) and, for the registration, the containment preflight (step 5). A subagent that dies with an error mid-turn and a `followup_task` to a running subagent are not checked |
+| The hook event names and child-operation tool names, and how wait, resume, interrupt and a failed start show up in them; a `send_message` whose target is `/root` does not change the number of running subagents; the `hooks/list` shape of the ledger hooks (`eventName` in lowerCamel, `matcher: null` when none, `command` verbatim) | ADR 0452 決定3・7 (#4119, #4877) | The running-subagent check (step 10) and, for the registration, the containment preflight (step 5). A subagent that dies with an error mid-turn and a `followup_task` to a running subagent are not checked |
 | A spawn and a deliverable verb are both direct function calls, outside `exec`. The board's openai models have `use_responses_lite: true`, so Codex sends `parallel_tool_calls: false` and a response carries one tool call: the two never share a response, so the spawn's PostToolUse is in the ledger before the verb arrives | ADR 0452 決定3・7 (#4221), ADR 0467 決定3 | Not checked: the model catalog is fetched from the server, so it can change between pins. If it turns false, rust-v0.163.0's source still runs a spawn and an MCP call one at a time under the same lock and awaits the PostToolUse hook inside it |
 | The board's verbs reach the model as direct function tools with their whole descriptions (`direct_only_tool_namespaces`), and neither model metadata nor `code_mode_only_strict_3p_tools` puts them back behind tool search or into `exec` | ADR 0467 決定3・5 | The description-reach check (step 8) and the source re-read (step 4) |
 | A direct verb call's response cap is the verb's `output_token_limit` (10,000 tokens, about 48,000 bytes), not model metadata | ADR 0467 決定3, ADR 0195 決定2 | The source re-read (step 4). The reader-cap canary (step 8) gives its tool the same cap, but cannot tell it from metadata while the models' `truncation_policy` is also 10,000 tokens |
