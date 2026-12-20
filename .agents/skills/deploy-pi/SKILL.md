@@ -75,7 +75,7 @@ ADR 0099 決定5: the container mechanism is proven once per mechanism and again
 ssh $PI 'git clone -q --depth 1 https://github.com/sinano1107/tidepool.git ~/tidepool-canary && cp -a /opt/tidepool/node_modules ~/tidepool-canary/node_modules && cd ~/tidepool-canary && systemd-run --user --scope --collect -p Delegate=yes -- npm run canary:container; rm -rf ~/tidepool-canary'
 ```
 
-4/4 green is the claim; the plain ssh session scope fails preflight with the `Delegate=yes` reason (expected — that is the control). Record the run on the tracking issue (#464 holds the first table).
+All green is the claim; the plain ssh session scope fails preflight with the `Delegate=yes` reason (expected — that is the control). Record the run on the tracking issue (#464 holds the first table).
 
 ### Worker sandbox e2e smoke (re-run after every `claude` CLI update)
 

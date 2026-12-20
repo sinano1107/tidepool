@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { containerRuntimeFor } from "../../src/cgroup-container.js";
 import {
   type ContainedProcess,
   type ContainerRuntime,
+  type ContainerUnit,
   type ProcessContainer,
   ProcessContainers,
   type PtyFn,
@@ -59,8 +60,14 @@ function cgroupOf(pid: number): string {
   return join("/sys/fs/cgroup", line.slice(3).trim());
 }
 
-/** 盤面自身が居る cgroup。 */
-const boardCgroup = (): string => cgroupOf(process.pid);
+/** runner の unit の cgroup。前提検査(`beforeAll`)が runner を unit の直下の葉へ移した後に読む。 */
+const unitCgroup = (): string => dirname(cgroupOf(process.pid));
+
+/** unit の下の cgroup ディレクトリ全部。容器がどこに作られるかは機構の内側なので、差分で見つける。 */
+const cgroupsInUnit = (): string[] =>
+  readdirSync(unitCgroup(), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(entry.parentPath, entry.name));
 
 /** `/proc/<pid>/stat` の session id(6番目のフィールド)。`comm` は括弧の中に
  *  空白を含みうるので、最後の `)` から後ろだけを割る。 */
@@ -98,7 +105,7 @@ const probes: Record<string, CanaryProbe> = {
     runtime: containerRuntimeFor("linux"),
     escapedSession: (pid) => sessionOf(pid) !== sessionOf(process.pid),
     daemonScript: `setsid /bin/sh -c 'echo $$ >> "$CANARY_PIDS"; exec sleep 300' </dev/null >/dev/null 2>&1 &`,
-    residue: () => readdirSync(boardCgroup()),
+    residue: cgroupsInUnit,
   },
   /** macOS: process group の候補(issue #465、採用されていない)。 */
   "process-group": {
@@ -167,9 +174,9 @@ afterEach(async () => {
   await Promise.all(ids.map((id) => containers.reclaimed(id)));
 });
 
-function open(sessionId: string): ProcessContainer {
+function open(sessionId: string, unit: ContainerUnit = "worker_session"): ProcessContainer {
   opened.push(sessionId);
-  return containers.open(sessionId);
+  return containers.open(sessionId, unit);
 }
 
 /** 敵対的 process を容器の中へ1つ起こす。script は `$CANARY_PIDS` に自分の PID を
@@ -282,9 +289,9 @@ const nodePtyLaunch: PtyFn = (command, args, opts) =>
 
 // pty の入り方(#769 / ADR 0136 決定9)は採用済みの cgroup 機構でだけ測る
 it.skipIf(probeName !== "cgroup")("pty で起こした process も容器に入り、強制回収で空になる", async () => {
-  const before = new Set(readdirSync(boardCgroup()));
+  const before = new Set(cgroupsInUnit());
   const container = open("pty-enters");
-  const [dir] = readdirSync(boardCgroup()).filter((name) => !before.has(name));
+  const [dir] = cgroupsInUnit().filter((path) => !before.has(path));
   if (dir === undefined) throw new Error("opening a container created no cgroup directory");
 
   container.spawnPty(
@@ -298,7 +305,7 @@ it.skipIf(probeName !== "cgroup")("pty で起こした process も容器に入�
 
   const [pid] = recordedPids();
   if (pid === undefined) throw new Error("unreachable");
-  expect(cgroupOf(pid)).toBe(join(boardCgroup(), dir)); // runner の cgroup ではなく容器の中
+  expect(cgroupOf(pid)).toBe(dir); // runner の cgroup ではなく容器の中
   expect(empty()).toBe(false);
 
   containers.forceReclaim("pty-enters");
@@ -306,6 +313,62 @@ it.skipIf(probeName !== "cgroup")("pty で起こした process も容器に入�
 
   await vi.waitFor(() => expect(recordedPids().filter(alive)).toEqual([]), { timeout: 15_000 });
 });
+
+/** 容器の中に居る process の cgroup から読む、上限に当たった回数(`memory.events` の `oom`、`pids.events` の `max`)。 */
+function limitHits(pid: number, file: "memory.events" | "pids.events", key: string): number {
+  const line = readFileSync(join(cgroupOf(pid), file), "utf8")
+    .split("\n")
+    .find((l) => l.startsWith(`${key} `));
+  return Number(line?.split(" ")[1] ?? 0);
+}
+
+// 上限の2行は、値が小さく必ずホストに収まる Board call の容器で測る —— 縛る機構は worker session の容器と同じ(ADR 0477 決定2)
+it.skipIf(probeName !== "cgroup")("メモリを使い続ける子孫は、ホストを使い切る前に容器の memory.max で殺される", async () => {
+  const container = open("memory-hog", "board_call");
+  const exitFile = join(work, "hog-exit");
+  hostile(
+    container,
+    `echo $$ >> "$CANARY_PIDS"
+'${process.execPath}' -e 'const held = []; for (;;) held.push(Buffer.alloc(16 * 1024 * 1024, 1));'
+echo $? > '${exitFile}'
+exec sleep 300`,
+  );
+  await vi.waitFor(() => expect(readFileSync(exitFile, "utf8").trim()).toBe("137"), { timeout: 60_000 }); // SIGKILL
+
+  const [root] = recordedPids();
+  if (root === undefined) throw new Error("unreachable");
+  expect(limitHits(root, "memory.events", "oom")).toBeGreaterThan(0); // ホスト全体の OOM ではなく、この容器の上限
+
+  containers.forceReclaim("memory-hog");
+  await containers.reclaimed("memory-hog");
+  await vi.waitFor(() => expect(recordedPids().filter(alive)).toEqual([]), { timeout: 15_000 });
+}, 90_000);
+
+it.skipIf(probeName !== "cgroup")("fork し続ける子孫は容器の pids.max で止まり、盤面の側は fork できる", async () => {
+  const container = open("fork-bomb", "board_call");
+  const attempts = 500;
+  hostile(
+    container,
+    `echo $$ >> "$CANARY_PIDS"
+( i=0
+while [ $i -lt ${attempts} ]; do
+  /bin/sh -c 'echo $$ >> "$CANARY_PIDS"; exec sleep 300' &
+  i=$((i+1))
+done )
+exec sleep 300`,
+  );
+  await vi.waitFor(() => expect(recordedPids().length).toBeGreaterThan(0), { timeout: 15_000 });
+  const [root] = recordedPids();
+  if (root === undefined) throw new Error("unreachable");
+  await vi.waitFor(() => expect(limitHits(root, "pids.events", "max")).toBeGreaterThan(0), { timeout: 15_000 });
+
+  expect(recordedPids().length).toBeLessThan(attempts);
+  execFileSync("/bin/true"); // 容器が満杯の間も、runner の側の fork は通る
+
+  containers.forceReclaim("fork-bomb");
+  await containers.reclaimed("fork-bomb");
+  await vi.waitFor(() => expect(recordedPids().filter(alive)).toEqual([]), { timeout: 15_000 });
+}, 60_000);
 
 it("回収を終えた容器は残骸を残さない — 次の boot の前提検査が成立したままである", () => {
   // 残骸の有無を先に見る: `preflight` は空の残骸を rmdir して available を返すので、

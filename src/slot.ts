@@ -19,6 +19,9 @@ export type ParentBriefing = TaskText & {
   reviewed_task_request?: TaskText & { about: string; id: string };
 };
 
+/** slot の数。worker session の取り分はこの数で割る(ADR 0477 決定2)。 */
+export const SLOT_COUNT = 1;
+
 /** The single execution slot (concurrency = 1, ADR 0001): one in-process fact.
  *
  *  枠を占めるのは **worker session であって task ではない**(ADR 0109 決定2 /

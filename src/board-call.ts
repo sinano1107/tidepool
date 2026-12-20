@@ -240,7 +240,7 @@ export function createBoardCalls(deps: {
       }
     }
     const id = BOARD_CALL_PREFIX + ++counter;
-    const container = deps.containers.open(id);
+    const container = deps.containers.open(id, "board_call");
     let forcedAtExit = false;
 
     const finish = await new Promise<() => T | null>((resolve) => {

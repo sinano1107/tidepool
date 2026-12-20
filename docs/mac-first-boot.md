@@ -8,7 +8,7 @@ container contract, so the board uses the Linux one unchanged (ADR 0100). Budget
 
 ## What you need
 
-- An Apple Silicon Mac.
+- An Apple Silicon Mac with at least 16 GB of memory. The VM gets 8 GiB of it.
 - [Homebrew](https://brew.sh).
 - A GitHub account.
 - A Claude subscription.
@@ -135,6 +135,18 @@ Then run `limactl restart tidepool`. Each VM start installs the `claude` CLI ver
 `~/tidepool/claude-cli-version` names; on any other version the board stops picking up tasks for
 agents that run on `claude`. It also installs the `gh` version that `~/tidepool/gh-cli-version` names;
 on any other version the board does not run `gh`.
+
+## Give an existing VM more memory
+
+The installer creates the VM with 8 GiB of memory and does not change a VM that already exists. The
+`MEMORY` column of `limactl list` shows what yours has. With less, the board ends worker sessions
+that need more memory than their share of the VM. Stop the board, then run this on the Mac:
+
+```bash
+limactl stop tidepool
+limactl edit --tty=false --memory 8 tidepool
+limactl start tidepool
+```
 
 ## Checklist
 

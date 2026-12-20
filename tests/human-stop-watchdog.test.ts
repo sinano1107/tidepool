@@ -22,7 +22,7 @@ function fixture(workspace?: WorkspaceConfig, timeLimits: { work?: number } = {}
   const worker = new ScriptedWorker(clock);
   const task = pickupTask(db, registerTask(db, { type: "work", title: "one", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI), "deckhand", clock.now())!;
   slot.occupy(task.id, sessionId(db, task.id));
-  containers.open(String(sessionId(db, task.id)));
+  containers.open(String(sessionId(db, task.id)), "worker_session");
   runtime.hold(String(sessionId(db, task.id)));
   let pickups = 0;
   const watchdog = startWatchdog({ db, clock, slot, worker, containers, workspace, pollNow: () => { pickups++; }, config: { timeLimits, grace, reclaimTimeout: 3 * MIN } });
@@ -98,7 +98,7 @@ async function retryWithoutAdvancingPickupTime() {
   answerQuestionViaWebui(f.db, failure, ["retry"], f.clock.now());
   const retried = pickupTask(f.db, getTask(f.db, f.task.id)!, "deckhand", f.clock.now())!;
   f.slot.occupy(retried.id, sessionId(f.db, retried.id));
-  f.containers.open(String(sessionId(f.db, retried.id)));
+  f.containers.open(String(sessionId(f.db, retried.id)), "worker_session");
   return { ...f, now, oldSession };
 }
 

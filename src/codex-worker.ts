@@ -2105,7 +2105,7 @@ export class CodexWorker implements WorkerAdapter {
       const submitted = promptInput(prompt);
       // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
       markProjectionPending(this.options.db, spawned);
-      const child = this.containers.open(String(sessionId)).spawn(
+      const child = this.containers.open(String(sessionId), "worker_session").spawn(
         this.options.executable,
         [
           "--ask-for-approval", "never",

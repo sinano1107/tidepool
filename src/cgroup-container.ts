@@ -1,4 +1,5 @@
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -7,7 +8,8 @@ import {
   watch,
   writeFileSync,
 } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { type Allotments, allotmentsFrom, type HostPaths, readHostSize } from "./allotments.js";
 import {
   type ContainerProcess,
   type ContainerRuntime,
@@ -17,24 +19,17 @@ import {
   type ProcessContainer,
 } from "./process-container.js";
 
-/** cgroupfs の読み書き先。既定は実カーネルの2つのパスで、テストは temp dir を
+/** cgroupfs と procfs の読み書き先。既定は実カーネルの2つのパスで、テストは temp dir を
  *  渡して外部挙動だけを観測する(実カーネルの証明は #464 の contract suite が担う —
  *  開発機は macOS なので、ここを実物に固定すると機構が一行も測れない)。 */
-export interface CgroupPaths {
-  /** cgroup v2 の mount point。 */
-  mount: string;
-  /** 自分がどの cgroup に居るかを答えるファイル(`/proc/self/cgroup` の形)。 */
-  selfCgroup: string;
-}
-
-const DEFAULT_PATHS: CgroupPaths = { mount: "/sys/fs/cgroup", selfCgroup: "/proc/self/cgroup" };
+const DEFAULT_PATHS: HostPaths = { mount: "/sys/fs/cgroup", proc: "/proc" };
 
 /** このホストの process をどの容器機構で封じるか(ADR 0099 決定2/5)。platform の
  *  判定は `checkSandboxCapability` と同じ層に立つ — 実測した機構を持たない
  *  platform は黙って弱い回収へ落ちず、preflight が不成立を返して pickup を止める。 */
 export function containerRuntimeFor(
   platform: NodeJS.Platform,
-  paths: CgroupPaths = DEFAULT_PATHS,
+  paths: HostPaths = DEFAULT_PATHS,
 ): ContainerRuntime {
   if (platform === "linux") return cgroupContainerRuntime(paths);
   return unmeasuredContainerRuntime(platform);
@@ -47,7 +42,7 @@ export function containerRuntimeFor(
  *  `containerRuntimeFor` を `--scope` で使うので、この検査はここでだけ掛ける。 */
 export function boardContainerRuntimeFor(
   platform: NodeJS.Platform,
-  paths: CgroupPaths = DEFAULT_PATHS,
+  paths: HostPaths = DEFAULT_PATHS,
 ): ContainerRuntime {
   const runtime = containerRuntimeFor(platform, paths);
   if (platform !== "linux") return runtime;
@@ -57,7 +52,7 @@ export function boardContainerRuntimeFor(
       const capability = runtime.preflight(live);
       if (!capability.available) return capability; // 最初に落ちた前提の文だけを出す
       // 前提が成立していれば `0::` 行は読める
-      const unit = basename(ownCgroup(paths) ?? "");
+      const unit = basename(boardUnitCgroup(paths) ?? "");
       if (unit.endsWith(".service")) return capability;
       return unavailable(
         `the board runs in ${unit}, not in a systemd service — a scope or a login session has no supervisor ` +
@@ -99,17 +94,27 @@ function unmeasuredContainerRuntime(platform: NodeJS.Platform): ContainerRuntime
  *  留まる。 */
 const CONTAINER_PREFIX = "container-";
 
-/** 盤面自身が居る cgroup のディレクトリ。cgroup v2 の統一階層は
- *  `/proc/self/cgroup` の `0::` 行1本で表される(v1 / hybrid にはこの行が無い)。 */
-function ownCgroup(paths: CgroupPaths): string | undefined {
+/** 盤面自身の process が居る葉と、全容器の親。どちらも盤面の unit の cgroup の直下にある
+ *  兄弟で、容器の親に worker の取り分を書く(ADR 0477 決定2)。 */
+const BOARD_LEAF = "board-processes";
+const CONTAINERS = "worker-containers";
+
+const selfCgroup = (paths: HostPaths): string => join(paths.proc, "self/cgroup");
+
+/** 盤面の unit の cgroup のディレクトリ。cgroup v2 の統一階層は
+ *  `/proc/self/cgroup` の `0::` 行1本で表される(v1 / hybrid にはこの行が無い)。
+ *  前提検査が盤面を葉へ移した後はこの行が葉を指すので、その親に読み替える。 */
+function boardUnitCgroup(paths: HostPaths): string | undefined {
   let raw: string;
   try {
-    raw = readFileSync(paths.selfCgroup, "utf8");
+    raw = readFileSync(selfCgroup(paths), "utf8");
   } catch {
     return undefined;
   }
   const line = raw.split("\n").find((l) => l.startsWith("0::"));
-  return line === undefined ? undefined : join(paths.mount, line.slice(3).trim());
+  if (line === undefined) return undefined;
+  const cgroup = join(paths.mount, line.slice(3).trim());
+  return basename(cgroup) === BOARD_LEAF ? dirname(cgroup) : cgroup;
 }
 
 /** 容器が**空である**ことの観測。読めなければ「空ではない」— 観測できなかった
@@ -122,13 +127,43 @@ function isEmpty(dir: string): boolean {
   }
 }
 
-/** Linux の容器機構: 単位1つごとの cgroup v2。controller は1つも有効化
- *  しない — 要るのは core の `cgroup.kill` と `cgroup.events` だけで、有効化すると
- *  cgroup v2 の "no internal processes" 規則が盤面自身の process を締め出す。 */
-function cgroupContainerRuntime(paths: CgroupPaths): ContainerRuntime {
-  // 盤面自身の cgroup は process の生存中に変わらないので、読めた答えは持ち回す
+/** unit の cgroup に居る process を全部葉へ移す。移す間に fork された process は次の読みに現れるので、
+ *  初めて見る pid が無くなるまで読み直す。 */
+function moveBoardProcesses(own: string): void {
+  const seen = new Set<string>();
+  for (;;) {
+    const unseen = readFileSync(join(own, "cgroup.procs"), "utf8")
+      .split("\n")
+      .filter((pid) => pid !== "" && !seen.has(pid));
+    if (unseen.length === 0) return;
+    for (const pid of unseen) {
+      seen.add(pid);
+      try {
+        appendFileSync(join(own, BOARD_LEAF, "cgroup.procs"), `${pid}\n`); // kernel は1回の書き込みで1つだけ受ける
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err; // 読んだ後に終わった process
+      }
+    }
+  }
+}
+
+const enableControllers = (dir: string): void => writeFileSync(join(dir, "cgroup.subtree_control"), "+memory +pids");
+
+/** 取り分を cgroup の上限として書く。書けなければ投げる —— 弱い縛りへ黙って落ちない(ADR 0477 決定7)。 */
+function writeLimits(dir: string, { memory, pids }: Allotments["worker"]): void {
+  writeFileSync(join(dir, "memory.max"), String(memory));
+  writeFileSync(join(dir, "pids.max"), String(pids));
+}
+
+/** Linux の容器機構: 単位1つごとの cgroup v2。取り分を縛るので memory と pids の controller を有効にする
+ *  (ADR 0477)。cgroup v2 の "no internal processes" 規則は process の居る cgroup での有効化を拒むので、
+ *  前提検査が盤面自身の process を先に葉へ移す。 */
+function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
+  // 盤面の unit の cgroup は process の生存中に変わらないので、読めた答えは持ち回す
   let own: string | undefined;
-  const boardCgroup = (): string | undefined => (own ??= ownCgroup(paths));
+  const boardCgroup = (): string | undefined => (own ??= boardUnitCgroup(paths));
+  /** 最後に書けた取り分。前提検査が一度も通っていない間は無く、容器も作れない。 */
+  let allotments: Allotments | undefined;
   return {
     preflight(live = new Set<string>()): ContainerRuntimeCapability {
       if (!existsSync(join(paths.mount, "cgroup.controllers"))) {
@@ -140,7 +175,7 @@ function cgroupContainerRuntime(paths: CgroupPaths): ContainerRuntime {
       const own = boardCgroup();
       if (own === undefined) {
         return unavailable(
-          `the board's own cgroup could not be read from ${paths.selfCgroup} (no "0::" line) — ` +
+          `the board's own cgroup could not be read from ${selfCgroup(paths)} (no "0::" line) — ` +
             "the board must run under a cgroup v2 hierarchy, not a v1 or hybrid one",
         );
       }
@@ -148,7 +183,8 @@ function cgroupContainerRuntime(paths: CgroupPaths): ContainerRuntime {
       // まま残っていたら「回収済み観測の不成立」が再起動をまたいで残っている。空の
       // 残骸は掃除して進み、populated な残骸は pickup を止める(fail-closed)。稼働中に
       // 読み直されるときは、帳簿にある id の容器は残骸ではない。
-      for (const dir of leftoverContainers(own, live)) {
+      const parent = join(own, CONTAINERS);
+      for (const dir of leftoverContainers(parent, live)) {
         if (!isEmpty(dir)) {
           return unavailable(
             `a container from a previous run of the board is still populated: ${dir} — ` +
@@ -162,8 +198,9 @@ function cgroupContainerRuntime(paths: CgroupPaths): ContainerRuntime {
           // 空の容器が消せないのは掃除の失敗であって封じ込めの失敗ではない
         }
       }
-      const probe = join(own, `${CONTAINER_PREFIX}preflight`);
+      const probe = join(parent, `${CONTAINER_PREFIX}preflight`);
       try {
+        for (const dir of [join(own, BOARD_LEAF), parent]) if (!existsSync(dir)) mkdirSync(dir);
         mkdirSync(probe);
         rmdirSync(probe);
       } catch (err) {
@@ -173,13 +210,50 @@ function cgroupContainerRuntime(paths: CgroupPaths): ContainerRuntime {
             "Delegate=yes so that the cgroup subtree belongs to it",
         );
       }
+      let derived: Allotments;
+      try {
+        const delegated = readFileSync(join(own, "cgroup.controllers"), "utf8").trim().split(/\s+/);
+        const missing = ["memory", "pids"].filter((controller) => !delegated.includes(controller));
+        if (missing.length > 0) {
+          return unavailable(
+            `the ${missing.join(" and ")} cgroup controller is not delegated to the board's own cgroup ${own}, ` +
+              "so the board cannot limit what its workers use — run the board under a systemd unit with Delegate=yes" +
+              (missing.includes("memory")
+                ? ". Raspberry Pi OS boots with the memory controller off: add cgroup_enable=memory to the kernel command line and reboot"
+                : ""),
+          );
+        }
+        derived = allotmentsFrom(readHostSize(paths, own));
+      } catch (err) {
+        return unavailable(`the board cannot derive its workers' share of this host: ${(err as Error).message}`);
+      }
+      // 読み直しのたびに通る。同じ値の書き直しは稼働中の容器に何も起こさない
+      try {
+        moveBoardProcesses(own);
+        enableControllers(own);
+        writeLimits(parent, derived.worker);
+        enableControllers(parent);
+      } catch (err) {
+        return unavailable(
+          `the board cannot limit memory and processes under its own cgroup ${own} ` +
+            `(${(err as Error).message}) — restart the board under a systemd unit with Delegate=yes, ` +
+            "so that it may move its own processes and write memory.max and pids.max there",
+        );
+      }
+      allotments = derived;
       return { available: true };
     },
-    create: (id) => {
+    create: (id, unit) => {
       const own = boardCgroup();
       // preflight が成立していれば起こらない(不成立なら pickup が止まっている)
-      if (own === undefined) throw new Error(`cannot read the board's own cgroup from ${paths.selfCgroup}`);
-      return createCgroup(own, id);
+      if (own === undefined || allotments === undefined) {
+        throw new Error("the container preflight has not passed in this process, so no container can be limited");
+      }
+      const dir = join(own, CONTAINERS, CONTAINER_PREFIX + id);
+      mkdirSync(dir, { recursive: true });
+      // 中へ spawn する口を渡す前に書く。書けずに投げた後の空の容器は、次の前提検査が残骸として掃く
+      writeLimits(dir, allotments[unit]);
+      return containerAt(dir);
     },
   };
 }
@@ -193,10 +267,7 @@ function cgroupContainerRuntime(paths: CgroupPaths): ContainerRuntime {
  *  文字列結合は無く、command も引数も引用の必要が無い。 */
 const ENTER_AND_EXEC = 'echo $$ > "$0" && exec "$@"';
 
-function createCgroup(own: string, id: string): ProcessContainer {
-  const dir = join(own, CONTAINER_PREFIX + id);
-  mkdirSync(dir, { recursive: true });
-
+function containerAt(dir: string): ProcessContainer {
   let markEmpty!: () => void;
   const reclaimed = new Promise<void>((resolve) => {
     markEmpty = () => {
@@ -330,17 +401,17 @@ function listProcesses(procsFile: string): ContainerProcess[] {
     });
 }
 
-function leftoverContainers(own: string, live: ReadonlySet<string>): string[] {
+function leftoverContainers(parent: string, live: ReadonlySet<string>): string[] {
   try {
-    return readdirSync(own, { withFileTypes: true })
+    return readdirSync(parent, { withFileTypes: true })
       .filter(
         (e) =>
           e.isDirectory() &&
           e.name.startsWith(CONTAINER_PREFIX) &&
           !live.has(e.name.slice(CONTAINER_PREFIX.length)),
       )
-      .map((e) => join(own, e.name));
+      .map((e) => join(parent, e.name));
   } catch {
-    return []; // 自分の cgroup が読めないことは下の mkdir 検査が答える
+    return []; // 容器の親がまだ無いか読めない —— 読めないことは下の mkdir 検査が答える
   }
 }

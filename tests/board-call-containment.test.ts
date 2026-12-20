@@ -1,6 +1,10 @@
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { boardContainerRuntimeFor } from "../src/cgroup-container.js";
 import { enumerateHostSkills } from "../src/claude-worker.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { fakeCgroupfs } from "./fake-cgroupfs.js";
 import { FakeContainerRuntime, recordingSpawn } from "./fakes.js";
 import { api, bootTidepool, failQuarantineQuestion, HOUR, listQueueViaMcp, queueWork, type Tidepool, unhandledRejectionsDuring } from "./harness.js";
 
@@ -119,4 +123,19 @@ it("回答時の再検査は未回収の Board call 容器を読み、まだ空�
   const task = queueWork(t, "long haul");
   await t.clock.advance(HOUR);
   await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([task.id]));
+});
+
+it("取り分を立てられないホストでは、worker の pickup も Board call も起きない(ADR 0477 決定7)", async () => {
+  // 合成 root が組むのと同じ実の機構を、memory の controller が委譲されていない偽の cgroupfs の上に
+  const paths = await fakeCgroupfs("/system.slice/tidepool.service");
+  writeFileSync(join(paths.own, "cgroup.controllers"), "cpu pids\n");
+  t = await bootTidepool({ containerRuntime: boardContainerRuntimeFor("linux", paths), hostSkills: enumerateHostSkills });
+
+  expect((await containmentQuestion()).purpose).toContain("memory cgroup controller");
+  expect((await api(t.baseUrl, "GET", "/api/skills")).json).toMatchObject({ degraded: true });
+  queueWork(t, "long haul");
+  await t.clock.advance(HOUR);
+
+  expect(t.worker.started).toEqual([]);
+  expect(existsSync(join(paths.containers, "container-board-call-1"))).toBe(false);
 });

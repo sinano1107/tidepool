@@ -3147,7 +3147,7 @@ describe("Codex の分類待ちを停止の梯子が追い越さない(ADR 0309)
     pickupTask(f.db, value, "codex-agent", f.clock.now());
     const slot = new Slot();
     slot.occupy(value.id, sessionId(f.db, value.id));
-    containers.open(String(sessionId(f.db, value.id)));
+    containers.open(String(sessionId(f.db, value.id)), "worker_session");
     runtime.hold(String(sessionId(f.db, value.id)));
     const watchdog = startWatchdog({ db: f.db, clock: f.clock, slot, worker: f.worker, containers, pollNow: () => {}, config: { timeLimits: { work: 60_000 }, grace: 60_000, reclaimTimeout: 60_000 } });
     onTestFinished(watchdog.stop);
@@ -3198,7 +3198,7 @@ describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 03
     pickupTask(f.db, value, "codex-agent", f.clock.now());
     const slot = new Slot();
     slot.occupy(value.id, sessionId(f.db, value.id));
-    containers.open(String(sessionId(f.db, value.id)));
+    containers.open(String(sessionId(f.db, value.id)), "worker_session");
     const watchdog = startWatchdog({ db: f.db, clock: f.clock, slot, worker: f.worker, containers, pollNow: () => {}, config: { timeLimits: {}, grace: 0 } });
     onTestFinished(watchdog.stop);
     notify = watchdog.onWorkerExited;

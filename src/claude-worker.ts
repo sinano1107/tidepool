@@ -2121,7 +2121,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       // reclaimed の相手が居ない session は生まれない。
       // shortcut: open の後の設定の書き込みか spawn が同期で投げると開いた2本の fd は閉じない(ADR 0118 の
       // question が1枚ずつ立つ稀な経路)。積み上がりが観測されたら catch で destroy する。
-      child = this.containers.open(String(sessionId)).spawn(
+      child = this.containers.open(String(sessionId), "worker_session").spawn(
         "claude",
         [
           "-p",

@@ -1,14 +1,17 @@
 # Lima template for a Tidepool board VM (ADR 0100 / 0101).
 #
-# Inherits Lima's default template — Ubuntu image, vmType, CPUs, memory, disk
-# and mounts follow Lima's defaults instead of a copy that goes stale — and
-# adds only what the board needs.
+# Inherits Lima's default template — Ubuntu image, vmType, CPUs, disk and
+# mounts follow Lima's defaults instead of a copy that goes stale — and adds
+# only what the board needs. Memory is set here: with Lima's default 4 GiB a
+# worker session's share is about 2.2 GiB, and sessions have used 2.8 (#4473).
 #
 # Provision scripts run on EVERY boot, so every step below is idempotent. There
 # is deliberately no `git pull` here: updating the checkout is a command the
 # owner runs when they decide to, not a side effect of starting the VM
 # (ADR 0101 決定4).
 base: template:default
+
+memory: "8GiB"
 
 provision:
   - mode: system

@@ -61,6 +61,14 @@ This merges `projects["/opt/tidepool"].hasTrustDialogAccepted: true` and `hasCom
 
 A what's-new modal after a `claude` update is a **separate** gate this script does not cover — it still needs a one-time interactive dismissal: `ssh $PI`, then `cd /opt/tidepool && claude`, dismiss the modal, and quit.
 
+## 4a. Turn on the memory cgroup controller
+
+Raspberry Pi OS boots with it off, and the board picks nothing up without it. Add `cgroup_enable=memory` to the end of the one line in `/boot/firmware/cmdline.txt`, reboot, and check that `memory` is listed:
+
+```bash
+ssh $PI 'cat /sys/fs/cgroup/cgroup.controllers'
+```
+
 ## 4b. Worker sandbox dependencies (bubblewrap + socat)
 
 Every worker session runs its Bash inside the CLI's own sandbox (issue #60 / ADR 0033), and the board **refuses to pick up any agent task** on a host where that sandbox can't start — it halts board-wide and stands a Confirmation question instead. On Linux the sandbox needs both:

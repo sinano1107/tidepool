@@ -21,7 +21,9 @@ Then delete the `[hooks.state."ponytail@ponytail:…"]` tables from `~/.codex/co
 
 Worker-facing dev/test (containers, reclaim, Containment) — the contract suite and running
 the board for real — happens on the Mac in the Lima VM, not on the Pi. Creating the VM and installing
-its tools is [docs/mac-first-boot.md](../mac-first-boot.md); use that, don't repeat it here.
+its tools is [docs/mac-first-boot.md](../mac-first-boot.md); use that, don't repeat it here. A
+`tidepool` VM with less than 8 GiB of memory grows as in
+[Give an existing VM more memory](../mac-first-boot.md#give-an-existing-vm-more-memory).
 
 - Keep the checkout on the VM's own disk (`~/tidepool`) and `cd` right after `limactl shell`:
   the shell opens in the Mac's current directory, mounted read-only inside the VM.
@@ -56,7 +58,7 @@ nothing is running in `tidepool`:
 ```zsh
 limactl stop tidepool
 limactl delete -f tidepool-sweep-base   # recreating only
-limactl clone tidepool tidepool-sweep-base
+limactl clone --memory 4 tidepool tidepool-sweep-base   # the sweep runs two clones at once, sized for 4 GiB each
 limactl start tidepool
 ```
 

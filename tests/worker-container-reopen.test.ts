@@ -13,7 +13,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
  *  1 microtask 後なので、観測点は await の後ろに置く。 */
 async function reclaimedOnce() {
   const containers = fakeContainers();
-  const first = containers.open(SESSION);
+  const first = containers.open(SESSION, "worker_session");
   containers.forceReclaim(SESSION);
   await containers.reclaimed(SESSION);
   return { containers, first };
@@ -22,12 +22,12 @@ async function reclaimedOnce() {
 it("回収済み観測の後に同じ session id で open すると、新しい容器が返る", async () => {
   const { containers, first } = await reclaimedOnce();
 
-  expect(containers.open(SESSION)).not.toBe(first);
+  expect(containers.open(SESSION, "worker_session")).not.toBe(first);
 });
 
 it("再 open した容器の回収済み観測は、その容器が空になるまで解決しない", async () => {
   const { containers } = await reclaimedOnce();
-  containers.open(SESSION);
+  containers.open(SESSION, "worker_session");
 
   let emptied = false;
   void containers.reclaimed(SESSION).then(() => {
