@@ -15,3 +15,8 @@ export class RegistryUnreadableError extends Error {
 export function raisedRegistryStop(err: unknown): err is RegistryUnreadableError {
   return err instanceof RegistryUnreadableError;
 }
+
+/** registry の止まりの回答を拒む文(読み直しの検査と、受理の撃ち直しが共有する)。 */
+export function registryStillUnavailable(reason: string): string {
+  return `registry is still unavailable: ${reason}`;
+}

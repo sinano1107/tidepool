@@ -1,17 +1,18 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { boardHalts } from "../src/board-halt.js";
 import { type Db, openDb } from "../src/db.js";
+import { appendEvent } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { ProcessContainers } from "../src/process-container.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineQuestion } from "../src/quarantine.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
 import { getTask, listBoard, pickupTask, registerTask, type Task } from "../src/tasks.js";
-import { acceptRegistryWait, markTeardown, resumeUnfinishedTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
+import { acceptRegistryWait, acceptUnclosedSession, markTeardown, resumeUnfinishedTeardown, runTeardown, runTeardownSteps, sessionCloseSteps, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { startWatchdog } from "../src/watchdog.js";
 import { recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId } from "./harness.js";
+import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId, WORKER_SPAWNED } from "./harness.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -38,6 +39,8 @@ interface Fixture {
   repair: () => void;
   /** registry と無関係な盤面のバグで workspace の解決が投げる。 */
   explode: () => void;
+  /** 次の workspace の解決が registry を読む直前に1度だけ撃つ。 */
+  duringNextResolve: (hook: () => void) => void;
 }
 
 /** 後始末に入った完了済み session。workspace の解決は盤面の registry を本物の読み込みの1点で読み、その registry は壊れている。 */
@@ -58,12 +61,16 @@ async function brokenSession(): Promise<Fixture> {
   slot.enterTeardown();
 
   let exploding = false;
+  let onResolve: (() => void) | undefined;
   const triggered: string[] = [];
   const deps: TeardownDeps = {
     db,
     clock,
     slot,
     resolve: () => {
+      const hook = onResolve;
+      onResolve = undefined;
+      hook?.();
       loadRegistryOrStop(db, { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, clock);
       if (exploding) throw new Error("resolve exploded");
       return ws;
@@ -71,7 +78,7 @@ async function brokenSession(): Promise<Fixture> {
     pollNow: () => triggered.push("pollNow"),
   };
   const repair = breakRegistry(registryDir);
-  return { db, clock, slot, task, ws, deps, triggered, registryDir, repair, explode: () => (exploding = true) };
+  return { db, clock, slot, task, ws, deps, triggered, registryDir, repair, explode: () => (exploding = true), duringNextResolve: (hook) => (onResolve = hook) };
 }
 
 const registryAvailability = (f: Fixture) => async () => {
@@ -86,7 +93,7 @@ const registryAvailability = (f: Fixture) => async () => {
 
 const stopQuestion = (f: Fixture) => getTask(f.db, openQuarantineQuestion(f.db, "registryUnreadable", null)!.id)!;
 
-const answer = (f: Fixture, deps: TeardownDeps = f.deps) =>
+const answer = (f: Fixture, deps: TeardownDeps = f.deps, closeLeftOpenSessions?: () => void) =>
   submitAnswer(
     {
       db: f.db,
@@ -96,7 +103,7 @@ const answer = (f: Fixture, deps: TeardownDeps = f.deps) =>
         quarantineResolvers: {},
         db: f.db,
         registryAvailability: registryAvailability(f),
-        teardownAwaitingRegistry: () => acceptRegistryWait(deps, () => true),
+        teardownAwaitingRegistry: () => acceptRegistryWait(deps, () => true, closeLeftOpenSessions),
       }),
     },
     stopQuestion(f),
@@ -232,4 +239,91 @@ it("registry を待つ後始末の間、後始末の時限は強制回収を撃�
   expect(runtime.forceReclaims).toEqual([]);
   expect(questions(f.db).map((q) => q.title)).toEqual([STOP_TITLE]);
   watchdog.stop();
+});
+
+it("registry の読みを通った受理の撃ち直しが再び registry を読めなければ回答が拒まれ、止まりは開いたまま、残りは保持される", async () => {
+  const f = await brokenSession();
+  await runTeardown(f.deps, f.task.id, teardownStep(f.db, f.task.id));
+  const question = stopQuestion(f);
+  f.repair();
+  let repairAgain = () => {};
+  f.duringNextResolve(() => (repairAgain = breakRegistry(f.registryDir)));
+
+  await expect(answer(f)).rejects.toThrow(/^registry is still unavailable: the board could not read the registry: /);
+
+  expect(getTask(f.db, question.id)?.status).toBe("todo");
+  expect(f.slot.currentTaskId).toBe(f.task.id);
+  repairAgain();
+  await answer(f);
+  expect(f.slot.currentTaskId).toBeNull();
+  expect(f.triggered).toEqual(["pollNow"]);
+});
+
+it("止まりへの2つの回答が重なり、先の撃ち直しの間に registry がまた壊れると、どちらも拒まれ、止まりは開いたまま、残りは保持される", async () => {
+  const f = await brokenSession();
+  await runTeardown(f.deps, f.task.id, teardownStep(f.db, f.task.id));
+  const question = stopQuestion(f);
+  f.repair();
+  let second: Promise<unknown> = Promise.resolve();
+  let repairAgain = () => {};
+  // 先の回答の撃ち直しの最中に、registry がまだ読める間に2つ目の回答が届き、その後で registry が壊れる
+  f.duringNextResolve(() => {
+    second = answer(f);
+    repairAgain = breakRegistry(f.registryDir);
+  });
+
+  const first = answer(f);
+
+  await expect(first).rejects.toThrow();
+  await expect(second).rejects.toThrow();
+  expect(getTask(f.db, question.id)?.status).toBe("todo");
+  expect(f.slot.currentTaskId).toBe(f.task.id);
+  repairAgain();
+  await answer(f);
+  expect(f.slot.currentTaskId).toBeNull();
+  expect(f.triggered).toEqual(["pollNow"]);
+});
+
+it("再起動を越えた止まりの受理は、後始末を再開する前に前の盤面が閉じ切らなかった session を閉じる", async () => {
+  const f = await brokenSession();
+  await runTeardown(f.deps, f.task.id, teardownStep(f.db, f.task.id));
+  f.repair();
+  const restarted = new Slot();
+  const order: string[] = [];
+
+  await answer(f, { ...f.deps, slot: restarted }, () => order.push(restarted.currentTaskId === null ? "closed before resume" : "closed after resume"));
+
+  expect(order).toEqual(["closed before resume"]);
+  expect(restarted.currentTaskId).toBeNull();
+});
+
+it("registry を待つ残りを持つ間に session の束の手が落ちても、止まりの受理と閉じ切らなかった session の受理で後始末が完走する", async () => {
+  const f = await brokenSession();
+  const spawned = appendEvent(f.db, { taskId: f.task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: f.clock.now() });
+  await runTeardown(f.deps, f.task.id, teardownStep(f.db, f.task.id));
+  let closing = false;
+  await runTeardownSteps(f.deps, f.task.id, ...sessionCloseSteps(spawned, [() => {
+    if (!closing) throw new Error("close failed");
+  }]));
+  f.repair();
+
+  await answer(f);
+  closing = true;
+  await submitAnswer(
+    {
+      db: f.db,
+      pollNow() {},
+      landing: unusedLanding,
+      quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: f.db, closeUnclosedSession: (id) => acceptUnclosedSession(f.deps, id, () => {}) }),
+    },
+    getTask(f.db, openQuarantineQuestion(f.db, "unclosedSession", String(spawned))!.id)!,
+    ["closed by hand"],
+    undefined,
+    () => f.clock.now(),
+    "webui",
+  );
+
+  expect(questions(f.db).filter((q) => q.status !== "done").map((q) => q.title)).toEqual([]);
+  expect(f.slot.currentTaskId).toBeNull();
+  expect(f.triggered).toEqual(["pollNow"]);
 });

@@ -14,7 +14,7 @@ import { getTask, openedPlaceNames, type PickupStopped, type QueueReturnPayload,
 import {
   deferToSessionRest,
   markTeardown,
-  resumeUnfinishedTeardown,
+  resumeAfterRestart,
   runTeardown,
   runTeardownSteps,
   sessionCloseSteps,
@@ -783,8 +783,7 @@ export function startWatchdog(deps: {
   // 枠を握らず、後始末の印だけが行に残る。受理の検査は前提検査を読み直しているので、
   // 起動時の復旧と同じ門を通して走らせる。閉じ切らなかった session を閉じる復旧はその直前に(ADR 0315 決定1)
   const resumeTeardown = () => {
-    deps.closeLeftOpenSessions?.();
-    void resumeUnfinishedTeardown(teardown);
+    void resumeAfterRestart(teardown, deps.closeLeftOpenSessions);
   };
   const cancel = deps.config ? clock.setInterval(tick, WATCHDOG_TICK) : () => {};
   return {
