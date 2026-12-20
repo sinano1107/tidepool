@@ -42,7 +42,7 @@ it.each(RETURNS)("盤面が %s で todo へ戻した task は拾われる前の�
   const [a, b, c] = [register("A"), register("B"), register("C")];
   const picked = pickupTask(db, b, "deckhand", clock.now())!;
   slot.occupy(picked.id, sessionId(db, picked.id));
-  containers.open(String(sessionId(db, picked.id)));
+  containers.open(String(sessionId(db, picked.id)), "worker_session");
   // 走行中に人間が C を先頭へ動かす
   moveTask(db, c, null, clock.now(), ...HUMAN_WEBUI);
 

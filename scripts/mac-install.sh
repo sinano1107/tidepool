@@ -54,7 +54,7 @@ precheck() {
 
 announce() {
   log "Setting up a Tidepool board in a Linux VM on this Mac."
-  log "You will need: a GitHub account, and a Claude subscription to log in with."
+  log "You will need: 16 GB of memory in this Mac, a GitHub account, and a Claude subscription to log in with."
   log "Node, the claude CLI and gh are installed inside the VM, not on your Mac."
   log "First run downloads a ~941 MB VM image and takes about 30 minutes."
 }
@@ -67,6 +67,9 @@ ensure_vm() {
   local status
   status="$(limactl list --format '{{.Status}}' "$VM" 2> /dev/null || true)"
   if [[ -z "$status" ]]; then
+    # The VM alone takes 8 GiB (lima/tidepool.yaml). Checked only before creating one: an existing VM keeps its size.
+    (( $(sysctl -n hw.memsize) >= 16 * 1024 * 1024 * 1024 )) \
+      || fail "this Mac has less than 16 GB of memory, and the board's VM takes 8 GiB of it. No VM was created."
     log "Creating the VM '$VM' — this is the long part; provisioning progress follows."
     limactl start --tty=false --progress --name "$VM" "$TEMPLATE_URL"
   elif [[ "$status" != "Running" ]]; then

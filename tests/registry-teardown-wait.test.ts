@@ -220,7 +220,7 @@ it("registry を待つ後始末の間、後始末の時限は強制回収を撃�
   const f = await brokenSession();
   const runtime = new FakeContainerRuntime();
   const containers = new ProcessContainers(runtime);
-  containers.open(String(sessionId(f.db, f.task.id)));
+  containers.open(String(sessionId(f.db, f.task.id)), "worker_session");
   runtime.hold(String(sessionId(f.db, f.task.id)));
   const watchdog = startWatchdog({
     db: f.db,

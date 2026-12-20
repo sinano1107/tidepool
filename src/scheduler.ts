@@ -685,7 +685,7 @@ export function startScheduler(deps: {
       slot.occupy(picked.id, sessionId, { title: started.title, purpose: started.purpose, completion_criteria: started.completion_criteria }, parentBriefing);
       // ADR 0099 決定2: 容器は盤面が**先に**作る。adapter が spawn に辿り着けな
       // かった pickup でも、force / reclaimed の相手はもう存在している。
-      containers.open(String(sessionId));
+      containers.open(String(sessionId), "worker_session");
       // branch discipline is the board's own, not the worker's: by the time
       // the worker starts, the workspace already sits on the task branch
       const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);

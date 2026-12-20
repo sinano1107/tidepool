@@ -68,6 +68,9 @@ export interface ContainerProcess {
   env: { CODEX_THREAD_ID?: string; CODEX_SESSION_ID?: string };
 }
 
+/** 容器の単位の種類。容器に書く session の取り分はこれで決まる(ADR 0477 決定2)。 */
+export type ContainerUnit = "worker_session" | "board_call";
+
 /** 1つの単位(worker session、または Board call 1回)ぶんの容器(GLOSSARY.md「容器」)。 */
 export interface ProcessContainer {
   /** 中の process の一覧。成果を記録する verb の門の材料にだけ使う(ADR 0452 決定2)。一回限りの scan なので
@@ -99,11 +102,13 @@ export interface ProcessContainer {
 export interface ContainerRuntime {
   /** 機構前提検査(ADR 0099 決定5)。boot 時だけでなく pickup と quarantine 回答時
    *  にも読み直される(GLOSSARY.md「Containment capability」)。毎回の live kill
-   *  canary は行わない — ここで見るのは前提の存在だけである。`live` は supervisor
+   *  canary は行わない — 前提の存在を見るほか、容器に取り分を書けるように機構の側を整える
+   *  (Linux では盤面自身の process を葉へ移し、容器の親に上限を書く —— ADR 0477 決定2・7)。
+   *  `create` はこれが一度通った後でだけ呼べる。`live` は supervisor
    *  が今持っている単位の id — 稼働中の容器を前回の run の残骸と読み違えないため。 */
   preflight(live?: ReadonlySet<string>): ContainerRuntimeCapability;
   /** 単位1つぶん(worker session 1つ、または Board call 1回)の容器を作る。 */
-  create(id: string): ProcessContainer;
+  create(id: string, unit: ContainerUnit): ProcessContainer;
 }
 
 /** 盤面側 supervisor(ADR 0099 決定2)。seam ではなく共通 module であり、
@@ -127,11 +132,12 @@ export class ProcessContainers {
    *  するだけである。2度目の open は同じ容器を返す — scheduler を通らずに直接
    *  adapter を動かす経路でも器が1つに保たれる。**id は単位をまたいで衝突させない**:
    *  衝突すれば Board call が worker session の容器の中に入る(ADR 0136 決定3 が
-   *  置かないと決めた例外そのもの)。 */
-  open(id: string): ProcessContainer {
+   *  置かないと決めた例外そのもの)。`unit` は省略できない —— 書き忘れた Board call が
+   *  worker session の取り分で走るのを型で止める(ADR 0477 決定2)。 */
+  open(id: string, unit: ContainerUnit): ProcessContainer {
     const existing = this.live.get(id);
     if (existing) return existing.container;
-    const container = this.runtime.create(id);
+    const container = this.runtime.create(id, unit);
     this.live.set(id, { container, forced: false });
     // 空になった容器は帳簿から消える。通常終了の単位もここを通るので、
     // 残るのは「まだ空になっていない容器」だけになる。

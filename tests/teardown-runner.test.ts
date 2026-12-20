@@ -56,7 +56,7 @@ function board({ hold = false, workspace }: { hold?: boolean; workspace?: Worksp
   const task = pickupTask(db, registerTask(db, { type: "work", title: "one", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI), "deckhand", clock.now())!;
   const spawned = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: clock.now() });
   slot.occupy(task.id, sessionId(db, task.id));
-  containers.open(String(sessionId(db, task.id)));
+  containers.open(String(sessionId(db, task.id)), "worker_session");
   if (hold) runtime.hold(String(sessionId(db, task.id)));
   const deps: TeardownDeps = { db, clock, slot, resolve: workspace && (() => workspace), pollNow: () => {} };
   const watchdog = startWatchdog({ db, clock, slot, worker: new ScriptedWorker(clock), containers, workspace, pollNow: () => {}, config: CONFIG });
@@ -989,7 +989,7 @@ describe("exits belong to their original worker session", () => {
     b.slot.release();
     pickupTask(b.db, getTask(b.db, b.task.id)!, "deckhand", b.clock.now());
     b.slot.occupy(b.task.id, sessionId(b.db, b.task.id));
-    b.containers.open(String(sessionId(b.db, b.task.id)));
+    b.containers.open(String(sessionId(b.db, b.task.id)), "worker_session");
     b.runtime.hold(String(sessionId(b.db, b.task.id)));
     if (spawn) appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: b.clock.now() });
   }
@@ -1335,7 +1335,7 @@ describe("live transcript projection", () => {
     pickupTask(b.db, getTask(b.db, b.task.id)!, "deckhand", b.clock.now());
     appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: b.clock.now() });
     b.slot.occupy(b.task.id, sessionId(b.db, b.task.id));
-    b.containers.open(String(sessionId(b.db, b.task.id)));
+    b.containers.open(String(sessionId(b.db, b.task.id)), "worker_session");
     b.runtime.hold(String(sessionId(b.db, b.task.id)));
 
     expect(() => stream.emit("close")).not.toThrow();

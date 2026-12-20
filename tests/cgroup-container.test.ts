@@ -1,24 +1,24 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { boardContainerRuntimeFor, type CgroupPaths, containerRuntimeFor } from "../src/cgroup-container.js";
-import type { ContainerRuntimeCapability } from "../src/process-container.js";
-import { tempDir } from "./temp-dir.js";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { boardContainerRuntimeFor, containerRuntimeFor } from "../src/cgroup-container.js";
+import type { ContainerRuntime, ContainerRuntimeCapability, ContainerUnit } from "../src/process-container.js";
+import { type FakeCgroupfs, fakeCgroupfs } from "./fake-cgroupfs.js";
 
-/** kernel の代わりに cgroupfs の形だけを temp dir に作る: mount の
- *  `cgroup.controllers` と、盤面自身が居る cgroup(`/proc/self/cgroup` の
- *  `0::` 行が指す先)。実カーネルでの証明は #464 の contract suite が担う。 */
-async function fakeCgroupfs(): Promise<CgroupPaths & { own: string }> {
-  const mount = await tempDir("tidepool-cgroupfs-");
-  writeFileSync(join(mount, "cgroup.controllers"), "cpuset cpu memory pids\n");
-  const own = join(mount, "board.slice");
-  mkdirSync(own);
-  const selfCgroup = join(mount, "proc-self-cgroup");
-  writeFileSync(selfCgroup, "0::/board.slice\n");
-  return { mount, selfCgroup, own };
+// kernel だけが返す EBUSY を演じるため。既定は本物のまま
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, writeFileSync: vi.fn(fs.writeFileSync) };
+});
+
+const linux = (paths: FakeCgroupfs) => containerRuntimeFor("linux", paths);
+
+/** 前提検査を通した機構 —— 容器を作れるのはその後だけである。 */
+function ready(paths: FakeCgroupfs): ContainerRuntime {
+  const runtime = linux(paths);
+  expect(runtime.preflight()).toEqual({ available: true });
+  return runtime;
 }
-
-const linux = (paths: CgroupPaths) => containerRuntimeFor("linux", paths);
 
 /** 不成立の理由。成立していたら空文字なので、どの `toContain` も落ちる —
  *  「不成立であること」と「理由が何を名指しするか」を1行で測る。 */
@@ -69,18 +69,10 @@ it("自分の cgroup 配下に容器を作れなければ不成立 — 理由は
   expect(reason(capability)).toContain("Delegate=yes");
 });
 
-/** 盤面がどの unit の中で起こされたか。`/proc/self/cgroup` の `0::` 行をその unit の
- *  cgroup に向け、その dir を作る(他の前提は成立させたまま unit の種類だけを変える)。 */
-function startedUnder(paths: CgroupPaths, cgroup: string): CgroupPaths {
-  mkdirSync(join(paths.mount, cgroup), { recursive: true });
-  writeFileSync(paths.selfCgroup, `0::${cgroup}\n`);
-  return paths;
-}
-
 const SCOPE = "/user.slice/user-501.slice/user@501.service/app.slice/tidepool-board.scope";
 
 it("盤面が scope の中で起こされたら不成立 — 盤面が死んだとき容器を殺す supervisor が居ない(ADR 0318 決定1)", async () => {
-  const paths = startedUnder(await fakeCgroupfs(), SCOPE);
+  const paths = await fakeCgroupfs(SCOPE);
 
   const capability = boardContainerRuntimeFor("linux", paths).preflight();
 
@@ -92,21 +84,21 @@ it("盤面が scope の中で起こされたら不成立 — 盤面が死んだ�
 });
 
 it("login session の中で起こされた盤面も不成立 — session も盤面の死で容器を殺さない", async () => {
-  const paths = startedUnder(await fakeCgroupfs(), "/user.slice/user-501.slice/session-4.scope");
+  const paths = await fakeCgroupfs("/user.slice/user-501.slice/session-4.scope");
 
   expect(reason(boardContainerRuntimeFor("linux", paths).preflight())).toContain("session-4.scope");
 });
 
 it("service の中で起こされた盤面は成立 — Mac の transient service も Pi の恒久の service も", async () => {
   for (const unit of ["/user.slice/user-501.slice/user@501.service/app.slice/tidepool-board.service", "/system.slice/tidepool.service"]) {
-    const paths = startedUnder(await fakeCgroupfs(), unit);
+    const paths = await fakeCgroupfs(unit);
 
     expect(boardContainerRuntimeFor("linux", paths).preflight()).toEqual({ available: true });
   }
 });
 
 it("容器機構の前提が先に落ちたら、その文だけが出る — supervisor の不成立を重ねない", async () => {
-  const paths = startedUnder(await fakeCgroupfs(), SCOPE);
+  const paths = await fakeCgroupfs(SCOPE);
   rmSync(join(paths.mount, "cgroup.controllers"));
 
   const capability = boardContainerRuntimeFor("linux", paths).preflight();
@@ -116,34 +108,33 @@ it("容器機構の前提が先に落ちたら、その文だけが出る — su
 });
 
 it("容器機構そのものの前提検査は scope でも成立 — 盤面を起こさない conformance と canary は `--scope` のまま動く", async () => {
-  const paths = startedUnder(await fakeCgroupfs(), SCOPE);
+  const paths = await fakeCgroupfs(SCOPE);
 
   expect(containerRuntimeFor("linux", paths).preflight()).toEqual({ available: true });
 });
 
 it("盤面の容器機構は稼働中の容器を残骸と読まず、容器は自分の cgroup 配下に作る", async () => {
-  const unit = "/system.slice/tidepool.service";
-  const paths = startedUnder(await fakeCgroupfs(), unit);
+  const paths = await fakeCgroupfs("/system.slice/tidepool.service");
   const runtime = boardContainerRuntimeFor("linux", paths);
-  runtime.create("task-42");
-  const own = join(paths.mount, unit);
-  writeFileSync(join(own, "container-task-42", "cgroup.events"), "populated 1\nfrozen 0\n");
+  expect(runtime.preflight()).toEqual({ available: true });
+  runtime.create("task-42", "worker_session");
+  events(paths, "task-42", 1);
 
   expect(runtime.preflight(new Set(["task-42"]))).toEqual({ available: true });
-  expect(reason(runtime.preflight())).toContain(join(own, "container-task-42"));
+  expect(reason(runtime.preflight())).toContain(join(paths.containers, "container-task-42"));
 });
 
 /** kernel の代わりに `cgroup.events` を書く(容器は create 済みであること)。 */
-function events(paths: CgroupPaths & { own: string }, sessionId: string, populated: 0 | 1): string {
-  const file = join(paths.own, `container-${sessionId}`, "cgroup.events");
+function events(paths: FakeCgroupfs, sessionId: string, populated: 0 | 1): string {
+  const file = join(paths.containers, `container-${sessionId}`, "cgroup.events");
   writeFileSync(file, `populated ${populated}\nfrozen 0\n`);
   return file;
 }
 
 /** 前回の run が残した容器。 */
-function leftover(paths: CgroupPaths & { own: string }, sessionId: string, populated: 0 | 1): string {
-  const dir = join(paths.own, `container-${sessionId}`);
-  mkdirSync(dir);
+function leftover(paths: FakeCgroupfs, sessionId: string, populated: 0 | 1): string {
+  const dir = join(paths.containers, `container-${sessionId}`);
+  mkdirSync(dir, { recursive: true });
   events(paths, sessionId, populated);
   return dir;
 }
@@ -189,19 +180,19 @@ const collect = (stream: NodeJS.ReadableStream): Promise<string> =>
 
 it("容器の中への spawn は exec の前に自分自身を容器へ入れる — spawn 後に PID を移すのでは fork と競合する", async () => {
   const paths = await fakeCgroupfs();
-  const container = linux(paths).create("task-7");
+  const container = ready(paths).create("task-7", "worker_session");
 
   const child = container.spawn("/bin/echo", ["hi"], { cwd: paths.mount, env: process.env });
 
   expect((await collect(child.stdout)).trim()).toBe("hi");
-  const procs = join(paths.own, "container-task-7", "cgroup.procs");
+  const procs = join(paths.containers, "container-task-7", "cgroup.procs");
   expect(readFileSync(procs, "utf8").trim()).toMatch(/^\d+$/);
 });
 
 it("容器へ入れなければ CLI は走らない — 入場の失敗が spawn の成功に見えない", async () => {
   const paths = await fakeCgroupfs();
-  const container = linux(paths).create("task-12");
-  const procs = join(paths.own, "container-task-12", "cgroup.procs");
+  const container = ready(paths).create("task-12", "worker_session");
+  const procs = join(paths.containers, "container-task-12", "cgroup.procs");
   writeFileSync(procs, "");
   chmodSync(procs, 0o444); // kernel が入場を拒む形(EBUSY / EACCES)の代わり
 
@@ -217,7 +208,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 it("回収済み観測は cgroup.events の populated 0 — 子の exit だけでは容器が空とは言えない", async () => {
   const paths = await fakeCgroupfs();
-  const container = linux(paths).create("task-8");
+  const container = ready(paths).create("task-8", "worker_session");
   const file = events(paths, "task-8", 1); // 子孫がまだ居る
   let observed = false;
   void container.reclaimed.then(() => {
@@ -235,7 +226,7 @@ it("回収済み観測は cgroup.events の populated 0 — 子の exit だけ�
 
 it("張る前に空になっていた容器も観測できる — signal の取りこぼしを一回限りの scan で埋めない", async () => {
   const paths = await fakeCgroupfs();
-  const container = linux(paths).create("task-9");
+  const container = ready(paths).create("task-9", "worker_session");
   events(paths, "task-9", 0);
 
   container.spawn("/bin/echo", ["hi"], { cwd: paths.mount, env: process.env });
@@ -245,17 +236,17 @@ it("張る前に空になっていた容器も観測できる — signal の取�
 
 it("強制回収は cgroup.kill への 1 の書き込み — 容器ごと落とす", async () => {
   const paths = await fakeCgroupfs();
-  const container = linux(paths).create("task-10");
+  const container = ready(paths).create("task-10", "worker_session");
   events(paths, "task-10", 1);
 
   container.forceReclaim();
 
-  expect(readFileSync(join(paths.own, "container-task-10", "cgroup.kill"), "utf8")).toBe("1");
+  expect(readFileSync(join(paths.containers, "container-task-10", "cgroup.kill"), "utf8")).toBe("1");
 });
 
 it("force の送達は空の観測ではない — 生きている子が居る間は populated 0 を読みにいかない", async () => {
   const paths = await fakeCgroupfs();
-  const container = linux(paths).create("task-11");
+  const container = ready(paths).create("task-11", "worker_session");
   // wrapper が容器へ入る前の姿。ここを読んで「空」と答えるのが、送達を回収と
   // 数える TOCTOU そのものである(ADR 0099 決定3)。
   events(paths, "task-11", 0);
@@ -270,4 +261,150 @@ it("force の送達は空の観測ではない — 生きている子が居る�
 
   expect(observed).toBe(false);
   child.kill("SIGKILL");
+});
+
+/** 盤面の cgroup の直下の、容器の親でないただ1つのディレクトリ。 */
+function leafOf(paths: FakeCgroupfs): string {
+  const dirs = readdirSync(paths.own, { withFileTypes: true }).filter((e) => e.isDirectory() && join(paths.own, e.name) !== paths.containers);
+  expect(dirs).toHaveLength(1);
+  return dirs[0]!.name;
+}
+
+const read = (...path: string[]) => readFileSync(join(...path), "utf8");
+const GIB = 1024 ** 3;
+
+// cgroup v2 の "no internal processes" 規則: 盤面の process が盤面の cgroup の直下に居るままでは controller を有効にできない
+it("前提検査が盤面の process を全部、容器の兄弟の葉へ移し、容器の親の下で memory と pids を有効にする", async () => {
+  const paths = await fakeCgroupfs();
+
+  ready(paths);
+
+  const leaf = leafOf(paths);
+  expect(read(paths.own, leaf, "cgroup.procs").trim().split("\n")).toEqual(["101", "102"]);
+  // 盤面の取り分は予約で、葉には上限を書かない
+  expect(readdirSync(join(paths.own, leaf))).toEqual(["cgroup.procs"]);
+  for (const dir of [paths.own, paths.containers]) expect(read(dir, "cgroup.subtree_control")).toBe("+memory +pids");
+});
+
+it("容器の親には worker の取り分、各容器にはその単位の session の取り分が書かれる(ADR 0477 決定2)", async () => {
+  const paths = await fakeCgroupfs(); // 8 GiB / 13689
+  const runtime = ready(paths);
+  const limits = (dir: string) => [Number(read(dir, "memory.max")), Number(read(dir, "pids.max"))];
+  const made = (id: string, unit: ContainerUnit) => {
+    runtime.create(id, unit);
+    return limits(join(paths.containers, `container-${id}`));
+  };
+
+  expect(limits(paths.containers)).toEqual([7 * GIB, 13433]);
+  expect(made("42", "worker_session")).toEqual([6012954215, 10747]);
+  expect(made("board-call-1", "board_call")).toEqual([GIB / 2, 64]);
+});
+
+it("葉へ移った後に作り直した機構も同じ cgroup を見る — 入れ子の葉を作らず、service の検査も unit の名で答える", async () => {
+  const paths = await fakeCgroupfs("/system.slice/tidepool.service");
+  ready(paths);
+  writeFileSync(paths.selfCgroup, `0::/system.slice/tidepool.service/${leafOf(paths)}\n`); // 移った後の kernel の答え
+  const before = readdirSync(paths.own);
+
+  const runtime = boardContainerRuntimeFor("linux", paths);
+
+  expect(runtime.preflight()).toEqual({ available: true });
+  expect(readdirSync(paths.own)).toEqual(before);
+  runtime.create("42", "worker_session");
+  expect(existsSync(join(paths.containers, "container-42", "memory.max"))).toBe(true);
+});
+
+it("盤面の process が populated でも、その葉を前回の run の容器と読まない — 読み直しても成立したまま", async () => {
+  const paths = await fakeCgroupfs();
+  const runtime = ready(paths);
+  writeFileSync(join(paths.own, leafOf(paths), "cgroup.events"), "populated 1\nfrozen 0\n");
+
+  expect(runtime.preflight()).toEqual({ available: true });
+});
+
+it.each(["memory", "pids"])("%s の controller が委譲されていなければ不成立 — 理由は無いものと直し方を名指す", async (missing) => {
+  const paths = await fakeCgroupfs();
+  writeFileSync(join(paths.own, "cgroup.controllers"), ["cpu", "memory", "pids"].filter((c) => c !== missing).join(" "));
+
+  const text = reason(linux(paths).preflight());
+
+  expect(text).toContain(`the ${missing} cgroup controller`);
+  expect(text).toContain("Delegate=yes");
+  expect(text.includes("cgroup_enable=memory")).toBe(missing === "memory"); // Raspberry Pi OS の既定
+});
+
+it("取り分を書けなければ不成立 — 容器の親に上限が無いまま pickup へ進まない(ADR 0477 決定7)", async () => {
+  const paths = await fakeCgroupfs();
+  mkdirSync(join(paths.containers, "memory.max"), { recursive: true }); // kernel が書き込みを拒む形の代わり
+
+  const text = reason(linux(paths).preflight());
+
+  expect(text).toContain("memory.max");
+  expect(text).toContain("Delegate=yes");
+});
+
+it("取り分を導けないホストは不成立 — 規則の理由がそのまま載る", async () => {
+  const paths = await fakeCgroupfs();
+  writeFileSync(join(paths.own, "memory.max"), String(GIB / 2));
+
+  expect(reason(linux(paths).preflight())).toContain("this host is too small");
+});
+
+/** `cgroup.subtree_control` への書き込みを、kernel の EBUSY で `times` 回拒む。待ちは飛ばす。 */
+function busy(paths: FakeCgroupfs, times: number, onRefusal = () => {}) {
+  const real = vi.mocked(writeFileSync).getMockImplementation()!;
+  let left = times;
+  vi.mocked(writeFileSync).mockImplementation((...args) => {
+    if (args[0] !== join(paths.own, "cgroup.subtree_control") || left-- <= 0) return real(...args);
+    onRefusal();
+    throw Object.assign(new Error("EBUSY: resource busy or locked, write"), { code: "EBUSY" });
+  });
+  const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+  onTestFinished(() => {
+    vi.mocked(writeFileSync).mockImplementation(real);
+    wait.mockRestore();
+  });
+}
+
+it("移す間に fork された process のせいで controller を有効にできなくても、移し直して成立する(#4474)", async () => {
+  const paths = await fakeCgroupfs();
+  busy(paths, 2, () => writeFileSync(join(paths.own, "cgroup.procs"), "103\n"));
+
+  ready(paths);
+
+  expect(read(paths.own, leafOf(paths), "cgroup.procs").split("\n")).toContain("103");
+});
+
+it("controller を有効にできないままなら、撃ち直しを諦めて不成立になる", async () => {
+  const paths = await fakeCgroupfs();
+  busy(paths, Number.POSITIVE_INFINITY);
+
+  expect(reason(linux(paths).preflight())).toContain("EBUSY");
+});
+
+it("swap のあるホストでは容器の親で swap を 0 に縛る — swap の会計が無い kernel では書かない", async () => {
+  const paths = await fakeCgroupfs();
+  const runtime = ready(paths);
+  const swap = join(paths.containers, "memory.swap.max");
+  expect(existsSync(swap)).toBe(false);
+
+  writeFileSync(swap, "max\n");
+  expect(runtime.preflight()).toEqual({ available: true });
+
+  expect(read(swap)).toBe("0");
+});
+
+it("前提検査を通していない機構は容器を作らない — 上限の無い容器へ黙って落ちない", async () => {
+  const paths = await fakeCgroupfs();
+
+  expect(() => linux(paths).create("42", "worker_session")).toThrow("preflight");
+  expect(existsSync(paths.containers)).toBe(false);
+});
+
+it("上限を書けなかった容器は渡されない — 上限の無いまま中へ spawn できる窓が無い", async () => {
+  const paths = await fakeCgroupfs();
+  const runtime = ready(paths);
+  mkdirSync(join(paths.containers, "container-42", "pids.max"), { recursive: true });
+
+  expect(() => runtime.create("42", "worker_session")).toThrow("pids.max");
 });

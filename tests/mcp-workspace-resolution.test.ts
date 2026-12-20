@@ -30,7 +30,7 @@ async function connectedWork(sandbox: WorkspaceConfig, prod: WorkspaceConfig) {
   slot.occupy(task.id, sessionId(db, task.id));
   // 成果を記録する verb は session の容器の一覧を読む(ADR 0452 決定2)—— scheduler の pickup と同じく容器を先に開く
   const containers = fakeContainers();
-  containers.open(String(sessionId(db, task.id)));
+  containers.open(String(sessionId(db, task.id)), "worker_session");
   // as the scheduler's pickup() would have done: the task checkout is opened
   // from prod, not sandbox, by the time the worker runs
   const place = await prepareAtPickup(db, prod, picked);

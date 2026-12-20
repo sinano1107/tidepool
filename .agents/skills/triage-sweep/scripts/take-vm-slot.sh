@@ -3,9 +3,10 @@
 # The slot is the clone itself: `limactl clone` claims the name with mkdir, so two
 # sub-agents racing for the same slot cannot both get it.
 #
-# K=2 is bounded by memory, measured on this Mac (32 GiB, 4 GiB per VM) with `tidepool` and one
-# more VM already running (issue #1518): two clones running the full suite kept memory pressure
-# normal; a third put it at warn just by being up, and a fourth made swap grow.
+# K=2 is bounded by memory, measured on this Mac (32 GiB) with two other VMs already running, every
+# VM at 4 GiB (issue #1518): two clones running the full suite kept memory pressure normal; a third
+# put it at warn just by being up, and a fourth made swap grow. So K=2 holds while the clones are
+# 4 GiB and the other running VMs total at most 8 GiB, which is one `tidepool` VM at its current size.
 #
 # Exit 0: the clone is started; its name is on stdout. Release it with `limactl delete -f <name>`.
 # Exit 75: every slot stayed busy for about 9 minutes. Run this again.

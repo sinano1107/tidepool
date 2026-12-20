@@ -85,7 +85,7 @@ async function sessionInTeardown(
   slot.occupy(picked.id, sessionId(db, picked.id));
   const place = await prepareAtPickup(db, ws, picked);
   // 盤面は pickup 時に session の容器を作る。このホストでは force だけでは空にならない
-  containers.open(String(sessionId(db, picked.id)));
+  containers.open(String(sessionId(db, picked.id)), "worker_session");
   runtime.hold(String(sessionId(db, picked.id)));
   commitWork(place.path, "deliverable.txt", "the real work\n");
   // 完了の門は worker の tip を名前の場所へ引いてから done にする(ADR 0356 決定3)
@@ -234,7 +234,7 @@ it.each(["before-timeout", "timeout", "empty-before-stop"] as const)("%s: 人間
   const retried = pickupTask(f.db, getTask(f.db, f.task.id)!, "deckhand", f.clock.now())!;
   expect(retried.status).toBe("in_progress");
   f.slot.occupy(retried.id, sessionId(f.db, retried.id));
-  f.containers.open(String(sessionId(f.db, retried.id)));
+  f.containers.open(String(sessionId(f.db, retried.id)), "worker_session");
   f.runtime.hold(String(sessionId(f.db, retried.id)));
   const events = listEvents(f.db, f.task.id);
 
@@ -298,7 +298,7 @@ it("cap settlement supersedes an already pending watchdog reclaim callback", asy
   const containers = new ProcessContainers(runtime);
   const task = pickupTask(db, registerTask(db, { type: "work", title: "one", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI), "deckhand", clock.now())!;
   slot.occupy(task.id, sessionId(db, task.id));
-  containers.open(String(sessionId(db, task.id)));
+  containers.open(String(sessionId(db, task.id)), "worker_session");
   runtime.hold(String(sessionId(db, task.id)));
   const watchdog = startWatchdog({ db, clock, slot, containers, worker: new ScriptedWorker(clock), pollNow: () => {}, config: { timeLimits: { work: MIN }, grace: MIN, reclaimTimeout: 5 * MIN } });
   await clock.advance(2 * MIN);
@@ -323,7 +323,7 @@ it("走っている間に表から消えた行の 404 は行の Quarantine を�
   applyExecutionSettingsChange(db, { setting: "delete_row", provider, model, effort }, "webui", clock.now());
 
   const containers = new ProcessContainers(new FakeContainerRuntime());
-  containers.open(String(sessionId(db, task.id)));
+  containers.open(String(sessionId(db, task.id)), "worker_session");
   exitToWatchdog({ db, clock, slot, containers }, task.id, { turnRan: false, stop: { refusal: { provider, model, cause: "api_404", worker_spawned_event_id: 1 } }, writes: [], classification: { capInterrupted: false } });
   await settle();
 
@@ -372,7 +372,7 @@ it("ターンが走った後に行でない Interview の対象が 404 で断ら
   // 対象の opus / high は種の表の行ではない —— 行でない対象(ADR 0199 決定2)
   const target = unrowedTarget(db, examinee)!;
   slot.occupy(examinee.id, sessionId(db, examinee.id));
-  containers.open(String(sessionId(db, examinee.id)));
+  containers.open(String(sessionId(db, examinee.id)), "worker_session");
 
   exitToWatchdog({ db, clock, slot, containers }, examinee.id, { turnRan: true, stop: { refusal: { provider: target.provider, model: target.model, cause: "api_404", worker_spawned_event_id: 1 } }, writes: [], classification: { capInterrupted: false } });
 
@@ -398,7 +398,7 @@ it("ターン後に断られた行でない対象を「この対象は測らな�
   const examinee = pickupTask(db, examinees.find((e) => unrowedTarget(db, e) !== undefined)!, "deckhand", clock.now())!;
   const target = unrowedTarget(db, examinee)!;
   slot.occupy(examinee.id, sessionId(db, examinee.id));
-  containers.open(String(sessionId(db, examinee.id)));
+  containers.open(String(sessionId(db, examinee.id)), "worker_session");
   exitToWatchdog({ db, clock, slot, containers }, examinee.id, { turnRan: true, stop: { refusal: { provider: target.provider, model: target.model, cause: "api_404", worker_spawned_event_id: 1 } }, writes: [], classification: { capInterrupted: false } });
   const targetQuestion = questions(db).find((q) => q.question_quarantine_kind === "interviewTarget")!;
   const failureQuestion = questions(db).find((q) => q.title === `worker exited without reporting: ${examinee.title}`)!;
@@ -460,7 +460,7 @@ async function stoppedBeforeSpawn(taskWorkspace?: string) {
   const registered = registerTask(db, { type: "work", title: "stopped", purpose: "why", completion_criteria: "done", workspace: taskWorkspace }, clock.now(), ...HUMAN_WEBUI);
   const task = pickupTask(db, registered, "deckhand", clock.now(), { assignee: "deckhand", workspace: ws.name })!;
   slot.occupy(task.id, sessionId(db, task.id));
-  containers.open(String(sessionId(db, task.id)));
+  containers.open(String(sessionId(db, task.id)), "worker_session");
   const place = taskWorkspace ? undefined : await prepareAtPickup(db, ws, task);
   moveTask(db, registerTask(db, { type: "work", title: "queued after", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI), null, clock.now(), ...HUMAN_WEBUI);
   const triggered: string[] = [];
@@ -552,7 +552,7 @@ async function stoppedBeforeCheckout(prior: boolean) {
   }
   const task = pickupTask(db, registerTask(db, { type: "work", title: "stopped", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI), "deckhand", clock.now(), { assignee: "deckhand", workspace: ws.name })!;
   slot.occupy(task.id, sessionId(db, task.id));
-  containers.open(String(sessionId(db, task.id)));
+  containers.open(String(sessionId(db, task.id)), "worker_session");
   const failure = await prepareAtPickup(db, { ...ws, repo: "https://github.com/acme/elsewhere.git" }, task).then(() => undefined, (err: unknown) => err);
   expect(failure).toBeInstanceOf(Error);
   const stop = quarantineWorkspace(db, ws.name, failure, clock.now());
@@ -775,7 +775,7 @@ async function rootHeldMidTeardown(roomBroken: "mkdir" | "git") {
   const registered = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, clock.now(), ...HUMAN_WEBUI);
   const task = pickupTask(db, registered, resolveTaskAgent(registered, "deckhand", "fugu", DEFAULT_INTERVIEWER_NAME), clock.now(), { workspace: ws.name })!;
   slot.occupy(task.id, sessionId(db, task.id));
-  containers.open(String(sessionId(db, task.id)));
+  containers.open(String(sessionId(db, task.id)), "worker_session");
   const base = join(mkdtempSync(join(tmpdir(), "tidepool-rooms-")), "workspaces");
   onTestFinished(() => rm(base, { recursive: true, force: true }));
   if (roomBroken === "mkdir") writeFileSync(base, "not a directory\n");
@@ -847,7 +847,7 @@ it("1度目の pickup で止まり、2度目の pickup で走ってエスカレ�
 
   const picked = pickupTask(f.db, getTask(f.db, f.task.id)!, "deckhand", f.clock.now())!;
   f.slot.occupy(picked.id, sessionId(f.db, picked.id));
-  f.containers.open(String(sessionId(f.db, picked.id)));
+  f.containers.open(String(sessionId(f.db, picked.id)), "worker_session");
   const place = await prepareAtPickup(f.db, f.ws, picked);
   // 走った worker が task の checkout で自分のブランチを離れ、成果を別の位置に残した
   git(place.path, "checkout", "--quiet", "-b", "elsewhere");
