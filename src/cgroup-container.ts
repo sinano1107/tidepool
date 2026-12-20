@@ -404,7 +404,7 @@ const UNRECLAIMABLE_PERCENT = 90;
  *  ホストのメモリ不足でも増えるので、この容器の上限で起きた `oom` と合わせて読む。`max` は page cache が回収されるだけでも増え、
  *  `oom_kill` は殺されずに止まりかけたまま続く session では増えないので、`max` は増えた時点の回収できないメモリと合わせて読む
  *  (実測の表は #4475 のコメント 7884997013)。当たりは1度だけ知らせる。 */
-function watchAllotment(dir: string, limits: Amounts, onHit: (resource: AllotmentHit["resource"]) => void) {
+function watchAllotment(dir: string, limits: Amounts, onHit: (resource: keyof Amounts) => void) {
   const watchers: FSWatcher[] = [];
   let hit = false;
   let maxSeen = 0;
@@ -412,7 +412,7 @@ function watchAllotment(dir: string, limits: Amounts, onHit: (resource: Allotmen
     const text = readFileSync(join(dir, file), "utf8");
     return (key: string) => Number(new RegExp(`^${key} (\\d+)$`, "m").exec(text)?.[1] ?? 0);
   };
-  const read = (): AllotmentHit["resource"] | undefined => {
+  const read = (): keyof Amounts | undefined => {
     const memory = counts("memory.events");
     if (memory("oom") > 0 && memory("oom_kill") > 0) return "memory";
     if (memory("max") > maxSeen) {
@@ -427,7 +427,7 @@ function watchAllotment(dir: string, limits: Amounts, onHit: (resource: Allotmen
   };
   const check = (): void => {
     if (hit) return;
-    let resource: AllotmentHit["resource"] | undefined;
+    let resource: keyof Amounts | undefined;
     try {
       resource = read();
     } catch {

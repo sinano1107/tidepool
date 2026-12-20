@@ -1,12 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { atNeutralCwd, type BoardCall, readOutput } from "./board-call.js";
+import { type BoardCall, type InArea, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { cliAuthStop } from "./cli-auth.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { ResourceStop } from "./events.js";
-import { removeTree } from "./remove-tree.js";
 import { workerBaseEnv } from "./worker.js";
 
 export const CODEX_APP_SERVER_VERSION = "codex-cli 0.174.0";
@@ -172,7 +170,7 @@ export const codexCommandThrough =
   (call: BoardCall, kind: string, limitMs: number): CodexCliCommand =>
   async (executable, args, options) =>
     // 呼び出しごとの空の cwd(ADR 0206): 盤面を起動した checkout の `.codex` を project 層として読ませない
-    (await atNeutralCwd("tidepool-codex-app-server-", (cwd) =>
+    (await call.inArea("tidepool-codex-app-server-", (cwd) =>
       call({ kind, harness: "codex", command: executable, args, cwd, env: options.env, limitMs, ...(options.until ? { stdin: "pipe" as const } : { input: options.input ?? "" }) }, (proc) => {
         const read = readOutput(proc);
         if (!options.until) return read;
@@ -205,19 +203,9 @@ export function codexLoginAbsence(codexHome: string): string | undefined {
 export type CodexHomes = { codexHome: string; home: string };
 
 /** Codex の Board call の env(ADR 0358 決定2): worker と同じ土台に盤面の CODEX_HOME とその起動の `HOME`(ADR 0510 決定2)だけを載せる ——
- *  API key は列挙に無いので届かない(ADR 0098)。task を持たないので temp は渡さない(OS 既定の TMPDIR)。 */
+ *  API key は列挙に無いので届かない(ADR 0098)。task を持たないので temp は渡さない —— `TMPDIR` は Board call の口が worker の区画に作る。 */
 export function probeEnv({ codexHome, home }: CodexHomes): NodeJS.ProcessEnv {
   return { ...workerBaseEnv(), HOME: home, CODEX_HOME: codexHome };
-}
-
-/** ADR 0510 決定2: task を持たない Codex の起動に渡す空の `HOME` を作って `use` に渡し、どの出口でも消す。盤面の `HOME` は渡さない。 */
-async function withEmptyHome<T>(use: (home: string) => Promise<T>): Promise<T> {
-  const home = mkdtempSync(join(realpathSync(tmpdir()), "tidepool-codex-home-"));
-  try {
-    return await use(home);
-  } finally {
-    removeTree(home);
-  }
 }
 
 function commandFailure(result: CodexCliCommandResult): string | null {
@@ -295,14 +283,21 @@ export async function checkCodexCliVersion(readVersion: () => Promise<string>): 
 
 /** 版と生成 schema の互換性検査(ADR 0098 決定4)。`pinnedVersion` は版の照合の差し替え口で、渡すのは版上げの
  *  適合試験だけ —— 試す版を渡して版の照合を外し、schema の照合は残す(#1385)。一致した版が観測した版である。 */
-export function compatibilityCheck(options: CompatibilityOptions): Promise<CompatibilityResult> {
-  return withEmptyHome((home) => checkCompatibility(options, probeEnv({ codexHome: options.codexHome, home })));
+export async function compatibilityCheck(options: CompatibilityOptions): Promise<CompatibilityResult> {
+  const { inArea, codexHome } = options;
+  // ADR 0510 決定2: task を持たない Codex の起動の `HOME` は空
+  const checked = await inArea(EMPTY_HOME_PREFIX, (home) =>
+    inArea("tidepool-codex-schema-", (schemaDir) => checkCompatibility(options, probeEnv({ codexHome, home }), schemaDir)),
+  );
+  return checked ?? { ok: false, cliVersion: null, reason: `the App Server compatibility check did not run: ${NO_PLACE_IN_AREA}` };
 }
 
-type CompatibilityOptions = { executable: string; codexHome: string; command: CodexCliCommand; pinnedVersion?: string };
+const EMPTY_HOME_PREFIX = "tidepool-codex-home-";
+
+type CompatibilityOptions = { executable: string; codexHome: string; command: CodexCliCommand; inArea: InArea; pinnedVersion?: string };
 type CompatibilityResult = { ok: true; cliVersion: string } | { ok: false; cliVersion: string | null; reason: string };
 
-async function checkCompatibility(options: CompatibilityOptions, env: NodeJS.ProcessEnv): Promise<CompatibilityResult> {
+async function checkCompatibility(options: CompatibilityOptions, env: NodeJS.ProcessEnv, schemaDir: string): Promise<CompatibilityResult> {
   const { executable, command, pinnedVersion = CODEX_APP_SERVER_VERSION } = options;
   let versionResult: CodexCliCommandResult;
   try {
@@ -313,7 +308,6 @@ async function checkCompatibility(options: CompatibilityOptions, env: NodeJS.Pro
   const version = versionResult.exitCode === 0 ? versionResult.stdout.trim() : null;
   const mismatch = codexVersionMismatch(version, pinnedVersion);
   if (mismatch !== null) return { ok: false, cliVersion: version, reason: mismatch };
-  const schemaDir = mkdtempSync(join(tmpdir(), "tidepool-codex-schema-"));
   try {
     const generated = await command(
       executable,
@@ -334,8 +328,6 @@ async function checkCompatibility(options: CompatibilityOptions, env: NodeJS.Pro
     return { ok: true, cliVersion: pinnedVersion };
   } catch (error) {
     return { ok: false, cliVersion: version, reason: `could not inspect generated schema: ${String(error)}` };
-  } finally {
-    removeTree(schemaDir);
   }
 }
 
@@ -440,10 +432,12 @@ export function createCodexAppServerProbe(options: {
   executable: string;
   codexHome: string;
   command: CodexCliCommand;
+  /** `command` を撃つ Board call の口の `inArea`。 */
+  inArea: InArea;
   /** 版の照合の差し替え口(`compatibilityCheck`)。盤面は渡さない。 */
   pinnedVersion?: string;
 }): CodexAppServerProbe {
-  const { command } = options;
+  const { command, inArea } = options;
   // shortcut: concurrent calls before the first pass each run their own check; share the in-flight promise if that cost shows up
   let passed: { ok: true; cliVersion: string } | undefined;
   return async (now) => {
@@ -469,9 +463,9 @@ export function createCodexAppServerProbe(options: {
       // hidden の id も走る(#1260 の実測)—— 既定の一覧で照合すると走る行が外れる
       { id: 4, method: "model/list", params: { includeHidden: true } },
     ].map((request) => JSON.stringify(request)).join("\n") + "\n";
-    let observed: CodexCliCommandResult;
+    let observed: CodexCliCommandResult | null;
     try {
-      observed = await withEmptyHome((home) =>
+      observed = await inArea(EMPTY_HOME_PREFIX, (home) =>
         command(options.executable, ["app-server"], { env: probeEnv({ codexHome: options.codexHome, home }), input, until: respondedTo([1, 2, 3, 4]) }));
     } catch (error) {
       return {
@@ -481,8 +475,8 @@ export function createCodexAppServerProbe(options: {
         reason: `App Server probe failed: ${String(error)}`,
       };
     }
-    const failed = commandFailure(observed);
-    if (failed) {
+    const failed = observed ? commandFailure(observed) : NO_PLACE_IN_AREA;
+    if (!observed || failed) {
       return {
         status: "unobservable",
         provider: "openai",

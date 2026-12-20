@@ -646,14 +646,16 @@ export function runPlaceReadPaths(place: RunPlace): string[] {
   return place.reads.map((read) => read.path);
 }
 
-/** 盤面が pickup ごとに作る checkout の番地(ADR 0356 決定2 / ADR 0361 決定1): 番地と、解放が消す空になった親の段数を1か所で持つ。 */
+/** 盤面が作る checkout の番地(ADR 0356 決定2 / ADR 0361 決定1): 番地と、解放が消す空になった親の段数を1か所で持つ。基点は2つ —— worker の形の
+ *  process が使うもの(task・read・realEnvironment・containmentCheck)は worker の区画 `area`(ADR 0477 決定4)、人間の作業台は workspaces の
+ *  基点 `base`(ADR 0018)。 */
 const CHECKOUT_LAYOUT = {
-  /** 基点 / 鍵(task id、root は `<id>.checkout`)/ pickup の event id。`base` は在り処から基点へ戻る逆 */
-  task: { at: (base: string, key: string, pickup: number) => join(conventionCheckoutPath(key, base), String(pickup)), parents: 1, base: (checkout: string) => dirname(dirname(checkout)) },
-  /** 基点 / `<task id>.reads` / pickup の event id / 読む面接室の名前(root id) */
-  read: { at: (base: string, taskId: string, pickup: number, rootId: string) => join(conventionCheckoutPath(`${taskId}.reads`, base), String(pickup), rootId), parents: 2 },
+  /** 区画 / 鍵(task id、root は `<id>.checkout`)/ pickup の event id */
+  task: { at: (area: string, key: string, pickup: number) => join(area, key, String(pickup)), parents: 1 },
+  /** 区画 / `<task id>.reads` / pickup の event id / 読む面接室の名前(root id) */
+  read: { at: (area: string, taskId: string, pickup: number, rootId: string) => join(area, `${taskId}.reads`, String(pickup), rootId), parents: 2 },
   /** ADR 0426 決定2: 実環境の名前は面接室の root id と別の名前空間。 */
-  realEnvironment: { at: (base: string, taskId: string, pickup: number) => join(conventionCheckoutPath(`${taskId}.real-environment`, base), String(pickup)), parents: 1 },
+  realEnvironment: { at: (area: string, taskId: string, pickup: number) => join(area, `${taskId}.real-environment`, String(pickup)), parents: 1 },
   /** 基点 / `@workbench` / (書く先, 運ばれる側) の葉(ADR 0382 決定1、番地の不変条件は `workbenchPath`)。保護ブランチの葉は workspace を持つ。
    *  運ばれる側の無い鍵は人間自身の内容の作業台(ADR 0382 決定4) */
   workbench: {
@@ -661,9 +663,9 @@ const CHECKOUT_LAYOUT = {
       workbenchPath(base, target === protectedBranch(named) ? { workspace: named.name } : { task: taskIdOfBranch(target) }, carried),
     parents: 1,
   },
-  /** 基点 / `@containment-check` / 検査ごとの id(ADR 0379 決定2)。`@` は workspace の名前にも task id にも無いので、workspace・面接室・task の
+  /** 区画 / `@containment-check` / 検査ごとの id(ADR 0379 決定2)。`@` は workspace の名前にも task id にも無いので、workspace・面接室・task の
    *  checkout・読み専用の checkout・作業台のどの番地にもならず、どの worker の sandbox も開かない。spawn の2段目は in-flight の鍵の外で走るので検査ごとに別の番地 */
-  containmentCheck: { at: (base: string) => join(base, "@containment-check", randomUUID()), parents: 1 },
+  containmentCheck: { at: (area: string) => join(area, "@containment-check", randomUUID()), parents: 1 },
 } as const;
 
 export { CheckoutHostError } from "./git.js";
@@ -725,11 +727,11 @@ const namedClosureUnreadable = (named: WorkspaceConfig, what: string, made: stri
 /** 検査の間だけ disk にある checkout。`remove` は検査のどの出口でも呼ぶ。 */
 type ThrowawayCheckout = { path: string; remove: () => void };
 
-/** ADR 0379 決定2: 封じ込めの検査が列挙させる使い捨ての checkout —— task の checkout と同じ作り手で、同じ基点の下に、閉包を全部持つ複製で
+/** ADR 0379 決定2: 封じ込めの検査が列挙させる使い捨ての checkout —— task の checkout と同じ作り手で、同じ区画の下に、閉包を全部持つ複製で
  *  作る(ADR 0411 決定7)。名前の場所には何も書かない。`from` は `source` を引く repo(既定は名前の場所)。作れなければ作りかけを残さず投げる ——
  *  名前の場所にある `source` の閉包を受け取れない fetch は名前の場所の側(ADR 0411 追記、pickup と同じ)、名前の場所に無い `source` は素のまま。 */
-function openThrowawayCheckout(named: WorkspaceConfig, base: string, source: string, from?: string): ThrowawayCheckout {
-  const at = CHECKOUT_LAYOUT.containmentCheck.at(base);
+function openThrowawayCheckout(named: WorkspaceConfig, area: string, source: string, from?: string): ThrowawayCheckout {
+  const at = CHECKOUT_LAYOUT.containmentCheck.at(area);
   const remove = () => removeBoardCheckout(at, CHECKOUT_LAYOUT.containmentCheck.parents);
   const branch = protectedBranch(named);
   try {
@@ -756,15 +758,15 @@ async function inThrowawayCheckout<T>({ path, remove }: ThrowawayCheckout, use: 
 }
 
 /** ADR 0379 決定1〜3: 保護ブランチの tip の使い捨ての checkout で `use` を走らせる。 */
-export const withProtectedTipCheckout = <T>(named: WorkspaceConfig, base: string, use: (path: string) => Promise<T>): Promise<T> =>
-  inThrowawayCheckout(openThrowawayCheckout(named, base, exactProtectedBranchRef(named)), use);
+export const withProtectedTipCheckout = <T>(named: WorkspaceConfig, area: string, use: (path: string) => Promise<T>): Promise<T> =>
+  inThrowawayCheckout(openThrowawayCheckout(named, area, exactProtectedBranchRef(named)), use);
 
 /** ADR 0448 決定8: 再実行で受験者自身の branch が進んでも、注入は出題の head から読む。 */
 export function spawnSkillInjection(
   db: Db,
   place: RunPlace,
   task: Task,
-  base: string,
+  area: string,
   harness: Harness,
   definition: Parameters<typeof checkoutSkillInjection>[2],
   makeCopyDir?: () => string,
@@ -777,11 +779,11 @@ export function spawnSkillInjection(
   const head = roomForkSource(db, room, task);
   if (gitWithoutHistoryOverrides(place.path, "rev-parse", "--verify", "HEAD") === head) return inject(place.path);
   // 解錠の列の写しも、使い捨ての checkout が消える前にこの中で作る
-  return inspectSkillCheckout(room, base, head, inject);
+  return inspectSkillCheckout(room, area, head, inject);
 }
 
-function inspectSkillCheckout<T>(workspace: WorkspaceConfig, base: string, source: string, check: (checkout: string) => T): T {
-  const checkout = openThrowawayCheckout(workspace, base, source);
+function inspectSkillCheckout<T>(workspace: WorkspaceConfig, area: string, source: string, check: (checkout: string) => T): T {
+  const checkout = openThrowawayCheckout(workspace, area, source);
   try {
     return check(checkout.path);
   } finally {
@@ -793,7 +795,7 @@ function inspectSkillCheckout<T>(workspace: WorkspaceConfig, base: string, sourc
 export function recheckSkillInjection(
   db: Db,
   workspace: WorkspaceConfig,
-  base: string,
+  area: string,
   { definition, harnesses }: { definition: SkillColumns; harnesses: readonly Harness[] },
   stopped: Task | undefined,
   now: () => Date,
@@ -803,7 +805,7 @@ export function recheckSkillInjection(
   const source = stopped && copySourceBeforeFixing(db, workspace, stopped, now, workspace.name);
   for (const harness of harnesses) {
     try {
-      inspectSkillCheckout(workspace, base, source?.source ?? exactProtectedBranchRef(workspace), (checkout) => {
+      inspectSkillCheckout(workspace, area, source?.source ?? exactProtectedBranchRef(workspace), (checkout) => {
         if (stopped?.type === "review") {
           const plan = reviewInstructionPlan(db, workspace, stopped, checkout, harness);
           if (plan.versions.length > 0) applyInstructionReplacement(checkout, workspace.path, plan);
@@ -817,7 +819,7 @@ export function recheckSkillInjection(
   }
 }
 
-/** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は基点 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
+/** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は worker の区画 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
  *  前の session が残した checkout は動かさず再利用もしない。どの type でもタスクブランチとその task の取り置きを引いた複製で、閉包を全部持つ(ADR 0411 決定1 / ADR 0481 決定6)
  *  —— Interview の役は兄弟の答案を見ない。閉包が読めない名前の場所では fetch が落ち、呼び手の quarantine へ(ADR 0411 決定5)。root の番地は面接室
  *  (基点 + root id)の外 —— 面接室の内側に checkout を置かない(ADR 0276 決定1)。開いた event は repo ができた後に書く(ADR 0329)。
@@ -827,14 +829,14 @@ function openTaskCheckout(
   db: Db,
   named: WorkspaceConfig,
   task: Task,
-  workspacesBaseDir: string,
+  { area, workspacesBaseDir }: { area: string; workspacesBaseDir: string },
   now: Date,
   fixing: { fix: (forkSource: string | undefined) => void; defaultWorkspaceName: string | undefined; realEnvironment: WorkspaceConfig | undefined; checkBeforeFixing?: (checkout: string) => void },
 ): void {
   const pickup = latestEventOfTask(db, task.id, "task_picked_up");
   if (!pickup) throw new Error(`task ${task.id} has no pickup to key its task checkout`);
   const role = interviewRole(db, task);
-  const at = CHECKOUT_LAYOUT.task.at(workspacesBaseDir, taskCheckoutKey(db, task), pickup.id);
+  const at = CHECKOUT_LAYOUT.task.at(area, taskCheckoutKey(db, task), pickup.id);
   const branch = taskBranch(task.id);
   const description = `the task checkout of ${task.id}`;
   // 面接室が提供するものの閉包は pickup の門の (task, 面接室) の項が先に確かめている。門の後に面接室から fetch する・tree を展開するのに
@@ -846,7 +848,7 @@ function openTaskCheckout(
   const copySource = role === undefined ? copySourceBeforeFixing(db, named, task, () => now, fixing.defaultWorkspaceName) : roomCopySource(db, named, task);
   const { source, forkSource } = copySource;
   const real = fixing.realEnvironment && restingReadSource(db, fixing.realEnvironment, now);
-  const readCopies = roomsReadBy(db, task).map((room) => ({ room, at: CHECKOUT_LAYOUT.read.at(workspacesBaseDir, task.id, pickup.id, room.name) }));
+  const readCopies = roomsReadBy(db, task).map((room) => ({ room, at: CHECKOUT_LAYOUT.read.at(area, task.id, pickup.id, room.name) }));
   const copies = [{ at, parents: CHECKOUT_LAYOUT.task.parents }, ...readCopies.map((copy) => ({ at: copy.at, parents: CHECKOUT_LAYOUT.read.parents }))];
   let path: string;
   let reads: ReadCheckout[];
@@ -888,7 +890,7 @@ function openTaskCheckout(
       return openReadCheckout(readAt, room, read && providedRev(room, read), task.id, { kind: "room" }, itemOf(room));
     });
     if (real) {
-      const realAt = CHECKOUT_LAYOUT.realEnvironment.at(workspacesBaseDir, task.id, pickup.id);
+      const realAt = CHECKOUT_LAYOUT.realEnvironment.at(area, task.id, pickup.id);
       realEnvironment = openReadCheckout(realAt, real.place, real.head, task.id, { kind: "workspace", copies }, real.describe);
     }
     // ADR 0448 決定1・7: 先に存在を調べるのは保護ブランチから切るときだけ。祖先の変更は spawn の線が先に判じる。
@@ -3485,6 +3487,7 @@ export async function checkContainmentIntake(
   db: Db,
   workspace: WorkspaceConfig,
   workbenchBase: string,
+  area: string,
   check: (path: string) => Promise<ContainmentCapability>,
 ): Promise<{ tip: string; capability: ContainmentCapability } | undefined> {
   const { branch, at, admit } = containmentIntake(db, workspace, workbenchBase);
@@ -3494,7 +3497,7 @@ export async function checkContainmentIntake(
   const prepared = repointingOnRefusal(workspace, place.path, () =>
     inspectWorkbenchTip(db, workspace, place, branch, undefined, checks, ({ tip, verified, tipRef }) => ({
       tip,
-      checkout: openThrowawayCheckout(workspace, workbenchBase, tipRef, verified),
+      checkout: openThrowawayCheckout(workspace, area, tipRef, verified),
     })));
   return prepared && { tip: prepared.tip, capability: await inThrowawayCheckout(prepared.checkout, check) };
 }
@@ -4309,7 +4312,7 @@ type PickupPrep = { githubAuth?: GitHubAuth; live?: () => boolean };
  *  (実環境に root のブランチを立てない、ADR 0273 決定2)。
  *  ADR 0351 決定2: 基準は切れない —— 行が無いか NULL なら最初の撮り、あれば盤面が書く前に除外無しで比べる。以後の書き込みは口が畳む。
  *  比較は読む場所の後半(`reads`、ADR 0329 決定10・11)より前 —— 走る場所の違反は読む場所を書く前に止まる。 */
-export async function prepareWorkspaceAtPickup(db: Db, workspace: WorkspaceConfig, task: Task, board: PickupPreparation): Promise<void> {
+export async function prepareWorkspaceAtPickup(db: Db, workspace: WorkspaceConfig, task: Task, board: PickupPreparation & { area: string }): Promise<void> {
   // ADR 0411 決定5: task の checkout は閉包を全部持つ複製 —— shallow な名前の場所は、基準の比較か最初の撮り・origin の fetch・タスクブランチの
   // 作成・checkout の作成より前に止める
   assertNotShallow(workspace.path);
@@ -4319,7 +4322,7 @@ export async function prepareWorkspaceAtPickup(db: Db, workspace: WorkspaceConfi
   const now = board.now();
   const realEnvironment = task.type === "interview" ? board.realEnvironment : undefined;
   if (task.type === "interview" && !realEnvironment) throw new CheckoutHostError(`the real environment for ${task.id} was not supplied at pickup`);
-  openTaskCheckout(db, workspace, task, board.workspacesBaseDir, now, {
+  openTaskCheckout(db, workspace, task, board, now, {
     defaultWorkspaceName: board.defaultWorkspaceName,
     fix: (forkSource) => fixTaskAndUnstartedAncestors(db, workspace, task, board.defaultWorkspaceName, now, { forkSource }),
     realEnvironment,
@@ -4483,7 +4486,7 @@ type PickupPreparation = PickupPrep & {
   reads?: ReadonlyArray<{ place: WorkspaceConfig; predicates: PickupPredicate[] }>;
   /** ADR 0426 決定1: root が読む、pickup の門を通った実環境。 */
   realEnvironment?: WorkspaceConfig;
-  /** task の checkout の番地の基点と、開いた event の時刻(ADR 0356 決定2)。時刻は準備の await の後、書く同期区間ごとに読む(#3384)。 */
+  /** 面接室と作業台の番地の基点(ADR 0018)と、開いた event の時刻(ADR 0356 決定2)。時刻は準備の await の後、書く同期区間ごとに読む(#3384)。 */
   workspacesBaseDir: string;
   now: () => Date;
   /** registry の名前を引く口(ADR 0373 決定13 の最初の撮りの確認が引く)。省けない —— 撮る呼び手が渡し忘れれば確認が黙って消える。
@@ -6533,9 +6536,12 @@ const heldContext = (task: Task, named: WorkspaceConfig, reason: string, notKept
 /** task の checkout の番地の鍵(ADR 0356 決定2): task id、Interview の root は `<id>.checkout`。 */
 const taskCheckoutKey = (db: Db, task: Task): string => (interviewRole(db, task) === "root" ? `${task.id}.checkout` : task.id);
 
-/** ADR 0485 決定2: 盤面が持つ checkout の在り処 —— question の pickup の event id から規約の番地で引く(最新の pickup の在り処を引く手は使わない)。 */
-export const heldCheckoutPath = (db: Db, taskId: string, pickup: number, workspacesBaseDir: string): string =>
-  CHECKOUT_LAYOUT.task.at(workspacesBaseDir, taskCheckoutKey(db, getTask(db, taskId)!), pickup);
+/** ADR 0485 決定2: 盤面が持つ checkout の在り処 —— question の pickup が開いた checkout の記録から引く(最新の pickup の在り処を引く手は使わない)。 */
+export function heldCheckoutPath(db: Db, taskId: string, pickup: number): string {
+  const opened = listEvents(db, taskId).flatMap(({ id, payload }) => (id > pickup && payload.kind === "task_checkout_opened" ? [payload.path] : []))[0];
+  if (opened === undefined) throw new PlaceNotOpenError(`pickup ${pickup} of task ${taskId} opened no task checkout`);
+  return opened;
+}
 
 /** 取り置きの question が名指す、盤面がまだ持つ checkout —— 持っていなければ拒む。 */
 function heldBy(db: Db, question: Task): { owner: Task; pickup: number } {
@@ -6547,40 +6553,40 @@ function heldBy(db: Db, question: Task): { owner: Task; pickup: number } {
 
 /** ADR 0485 決定2: 盤面が持たなくなったことを書く(`task_checkout_unheld`)—— 返すのは checkout を消す手で、呼び手が書いた後(transaction の外)に撃つ。
  *  消し損ねは、question を閉じる出口と後始末の解放済みの掃除が消し直す。 */
-export function unholdCheckout(db: Db, question: Task, reason: "discarded" | "set_aside" | "room_rebuilt", origin: EventOrigin, now: Date, workspacesBaseDir: string): () => void {
+export function unholdCheckout(db: Db, question: Task, reason: "discarded" | "set_aside" | "room_rebuilt", origin: EventOrigin, now: Date): () => void {
   appendEvent(db, { taskId: question.parent_id!, actorId: HUMAN_ACTOR_ID, origin, payload: { kind: "task_checkout_unheld", pickup: question.question_kept_pickup!, reason }, at: now });
-  return () => removeUnheldCheckout(db, question, workspacesBaseDir);
+  return () => removeUnheldCheckout(db, question);
 }
 
 /** ADR 0485 決定2: 取り置きの question への「捨てる」—— 持たなくなったことを書き、checkout を消す手を返す。question は閉じず、塞ぎも外さない
  *  (外すのは `continue`)。親が cancel 済みでも受ける。 */
-export function discardHeldCheckout(db: Db, question: Task, now: Date, origin: EventOrigin, workspacesBaseDir: string): () => void {
+export function discardHeldCheckout(db: Db, question: Task, now: Date, origin: EventOrigin): () => void {
   heldBy(db, question);
-  return unholdCheckout(db, question, "discarded", origin, now, workspacesBaseDir);
+  return unholdCheckout(db, question, "discarded", origin, now);
 }
 
 /** ADR 0485 決定2: 取り置きの question への「取り置きをやり直す」—— 同じ上限で worktree だけの取り置きを撃ち直し、結果を同じ question の題と
  *  本文に書き直す。取り置ければ持たなくなったことを書いて checkout を消す手を返し、落ちれば持ったまま原因を言い直して undefined。名前の場所の
  *  側の失敗は投げる(答えの拒否、持ったまま)。親が決着していても撃てる。 */
-export function redoSetAside(db: Db, named: WorkspaceConfig, question: Task, now: Date, origin: EventOrigin, workspacesBaseDir: string): (() => void) | undefined {
+export function redoSetAside(db: Db, named: WorkspaceConfig, question: Task, now: Date, origin: EventOrigin): (() => void) | undefined {
   const { owner, pickup } = heldBy(db, question);
-  const place: TaskCheckoutPlace = { ...named, path: heldCheckoutPath(db, owner.id, pickup, workspacesBaseDir), reads: [], namedPlace: named };
+  const place: TaskCheckoutPlace = { ...named, path: heldCheckoutPath(db, owner.id, pickup), reads: [], namedPlace: named };
   const outcome = keepOrCountWorktree(db, place, owner, pickup, readRefSnapshotValue(named, `refs/heads/${taskBranch(owner.id)}`), now);
   const reason = `The board could not read the git repository of the task checkout of task ${owner.id}, and a human asked the board to keep its worktree again.`;
   return db.transaction(() => {
     recordWorktreeOutcome(db, place, owner, pickup, outcome, reason, now, (title, context) => rewriteKeptWorkQuestion(db, question.id, title, context));
-    return "kept" in outcome ? unholdCheckout(db, question, "set_aside", origin, now, workspacesBaseDir) : undefined;
+    return "kept" in outcome ? unholdCheckout(db, question, "set_aside", origin, now) : undefined;
   })();
 }
 
 /** ADR 0485 決定2: 持たなくなった(`task_checkout_unheld`)のに disk に残る、取り置きの question の pickup の checkout を消し直す —— question を
  *  閉じるどの出口も閉じる前に撃つ。盤面が一度も持たなかった pickup には触らない(その checkout は解放の掃除が持ち主)。 */
-export function removeUnheldCheckout(db: Db, question: Task, workspacesBaseDir: string): void {
+export function removeUnheldCheckout(db: Db, question: Task): void {
   const owner = question.parent_id!;
   const pickup = question.question_kept_pickup!;
   const everHeld = listEvents(db, owner).some(({ payload }) => payload.kind === "task_checkout_held" && payload.pickup === pickup);
   if (!everHeld || holdsCheckout(db, owner, pickup)) return;
-  const path = heldCheckoutPath(db, owner, pickup, workspacesBaseDir);
+  const path = heldCheckoutPath(db, owner, pickup);
   if (existsSync(path)) removeBoardCheckout(path, CHECKOUT_LAYOUT.task.parents);
 }
 

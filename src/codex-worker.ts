@@ -18,7 +18,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
-import { type BoardCall, readOutput } from "./board-call.js";
+import { type BoardCall, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap, resolveForComparison } from "./board-state.js";
 import { readLines, readStderrTail, sendInput, settleOnOutputClose } from "./child-stream.js";
@@ -1514,19 +1514,9 @@ function placeholderSpawnConfig(
  *  thread.started 無しの exit / timeout は不成立で、理由に stderr の末尾。 */
 export function codexMcpReachabilityThrough(options: { executable: string; codexHome: string; call: BoardCall }) {
   return async (url: string): Promise<ContainmentCapability> => {
-    const created: string[] = [];
-    const disposableDir = (prefix: string) => {
-      const dir = mkdtempSync(prefix);
-      created.push(dir);
-      return realpathSync(dir);
-    };
-    try {
-      const taskTemp = disposableDir(join(tmpdir(), "tidepool-codex-mcp-probe-"));
-      // ADR 0510 決定2: task の無い起動の `HOME` は空
-      const home = disposableDir(join(tmpdir(), "tidepool-codex-mcp-probe-home-"));
-      // preflight と同じく、worker の checkout と同じ homedir() の下の使い捨ての空の git repo を workspace に見立てる
-      const workspace = disposableDir(join(homedir(), ".tidepool-codex-mcp-probe-workspace-"));
-      git(workspace, "init");
+    const probed = await options.call.inArea("tidepool-codex-mcp-probe-", async (dir): Promise<ContainmentCapability> => {
+      const { taskTemp, home } = probePlaces(dir);
+      const workspace = probeWorkspace(dir);
       const config = placeholderSpawnConfig("work", {
         mcpUrl: url,
         workspace,
@@ -1578,10 +1568,24 @@ export function codexMcpReachabilityThrough(options: { executable: string; codex
             : "(the probe did not complete: limit, spawn failure, or no container)") +
           " — such a worker could not report to the board",
       };
-    } finally {
-      for (const dir of created) removeTree(dir);
-    }
+    });
+    return probed ?? { available: false, reason: `the Worker MCP reachability probe did not run: ${NO_PLACE_IN_AREA}` };
   };
+}
+
+/** task の無い起動の置き場(ADR 0477 決定4): task temp と空の `HOME`(ADR 0510 決定2)。`dir` は worker の区画の使い捨ての dir。 */
+function probePlaces(dir: string) {
+  const places = { taskTemp: join(dir, "temp"), home: join(dir, "home") };
+  for (const place of Object.values(places)) mkdirSync(place);
+  return places;
+}
+
+/** worker の checkout に見立てる空の git repo —— 実物と同じく区画に在り、Linux の `:root` の deny の下(issue #712)。 */
+function probeWorkspace(dir: string): string {
+  const workspace = join(dir, "workspace");
+  mkdirSync(workspace);
+  git(workspace, "init");
+  return workspace;
 }
 
 async function actualCodexCapability(options: {
@@ -1592,24 +1596,16 @@ async function actualCodexCapability(options: {
   statFolder?: (folder: string) => unknown;
 }): Promise<CodexCapabilityObservation> {
   const { call } = options;
-  // 作ったディレクトリはどれも finally で消す —— 途中の mkdtemp / realpath が投げても先に作った分を残さない
-  const created: string[] = [];
-  const disposableDir = (prefix: string) => {
-    const dir = mkdtempSync(prefix);
-    created.push(dir);
-    return realpathSync(dir);
-  };
-  try {
-    const taskTemp = disposableDir(join(tmpdir(), "tidepool-codex-preflight-"));
+  // ADR 0512 決定3: worker の写しの read の行と同じ置き場(盤面の家の `codexHomesDir`)に、canary が読む dir を作る
+  mkdirSync(options.codexHomesDir, { recursive: true });
+  const readOnlyHome = realpathSync(mkdtempSync(join(options.codexHomesDir, "tidepool-codex-preflight-read-")));
+  const observed = await call.inArea("tidepool-codex-preflight-", async (dir): Promise<CodexCapabilityObservation> => {
+    const { taskTemp, home } = probePlaces(dir);
+    const workspace = probeWorkspace(dir);
     // ADR 0259 決定4: どの workspace の checkout も cwd にしない —— 問うのはホストの性質だけ
-    const emptyCwd = disposableDir(join(tmpdir(), "tidepool-codex-preflight-cwd-"));
-    // permission canary と strict parse の placeholder が workspace に見立てる、使い捨ての空の git repo。
-    // 実物の checkout と同じく homedir() の下に置き、Linux の `:root` の deny の下で canary を走らせる(issue #712)
-    const workspace = disposableDir(join(homedir(), ".tidepool-codex-preflight-workspace-"));
-    // ADR 0510 決定2: task の無い起動の `HOME` は空
-    const home = disposableDir(join(tmpdir(), "tidepool-codex-preflight-home-"));
+    const emptyCwd = join(dir, "cwd");
+    mkdirSync(emptyCwd);
     const env = workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp, "tidepool");
-    git(workspace, "init");
     const cliVersion = (await runFile(call, options.executable, ["--version"], { cwd: emptyCwd, env })).trim();
     // ADR 0259 決定2: 閉じる skill は worker と同じく Codex 自身の列挙から
     const skills = await enumerateSkills(
@@ -1639,9 +1635,7 @@ async function actualCodexCapability(options: {
         return [fields[0] ?? "", fields.at(-1) ?? ""] as const;
       }),
     );
-    // ADR 0512 決定3: worker の写しの read の行と同じ置き場(盤面の家の `codexHomesDir`)に、canary が読む dir を作る
-    mkdirSync(options.codexHomesDir, { recursive: true });
-    const readOnly = join(disposableDir(join(options.codexHomesDir, "tidepool-codex-preflight-read-")), ".agents/skills");
+    const readOnly = join(readOnlyHome, ".agents/skills");
     mkdirSync(readOnly, { recursive: true });
     writeFileSync(join(readOnly, "canary"), "readable\n");
     await probePermission(call, options.executable, workspace, taskTemp, "work", env, readOnly);
@@ -1663,9 +1657,9 @@ async function actualCodexCapability(options: {
         }), options.statFolder ?? statSync),
       features: observedFeatures,
     };
-  } finally {
-    for (const dir of created) removeTree(dir);
-  }
+  }).finally(() => removeTree(readOnlyHome));
+  if (!observed) throw new Error(NO_PLACE_IN_AREA);
+  return observed;
 }
 
 export function createCodexCapabilityCheck(options: {
@@ -1695,43 +1689,39 @@ export function createCodexWorkspaceCheck(options: {
   call: BoardCall;
 }): CodexWorkspaceCheck {
   return async (target) => {
-    const dirs: string[] = [];
     try {
-      const taskTemp = sessionDir("tidepool-codex-workspace-check-", dirs);
-      // ADR 0510 決定2: task の無い起動の `HOME` は空
-      const home = sessionDir("tidepool-codex-workspace-check-home-", dirs);
-      const workspace = realpathSync(target.path);
-      const { capability } = await codexWorkspaceContainment({
-        call: options.call,
-        executable: options.executable,
-        env: workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp, "tidepool"),
-        workspace,
-        // ADR 0337 決定3: agent に依らない検査は列挙の全部を閉じる placeholder のまま
-        allowlist: [],
-        // ADR 0379 決定1: 回答が渡す在り処はいつも使い捨ての checkout
-        throwaway: true,
-        config: (translation) =>
-          placeholderSpawnConfig("work", {
-            workspace,
-            allowedDomains: target.allowed_domains ?? [],
-            taskTemp,
-            executable: options.executable,
-            skills: closedSkillsConfig(translation.deny),
-            codexHome: options.codexHome,
-          }),
+      const checked = await options.call.inArea("tidepool-codex-workspace-check-", (dir) => {
+        const { taskTemp, home } = probePlaces(dir);
+        const workspace = realpathSync(target.path);
+        return codexWorkspaceContainment({
+          call: options.call,
+          executable: options.executable,
+          env: workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp, "tidepool"),
+          workspace,
+          // ADR 0337 決定3: agent に依らない検査は列挙の全部を閉じる placeholder のまま
+          allowlist: [],
+          // ADR 0379 決定1: 回答が渡す在り処はいつも使い捨ての checkout
+          throwaway: true,
+          config: (translation) =>
+            placeholderSpawnConfig("work", {
+              workspace,
+              allowedDomains: target.allowed_domains ?? [],
+              taskTemp,
+              executable: options.executable,
+              skills: closedSkillsConfig(translation.deny),
+              codexHome: options.codexHome,
+            }),
+        });
       });
-      return capability;
+      return checked?.capability ?? { available: false, reason: `${SKILL_CHECK_FAILED}: ${NO_PLACE_IN_AREA}` };
     } catch (error) {
       return { available: false, reason: `${SKILL_CHECK_FAILED}: ${String(error)}` };
-    } finally {
-      for (const dir of dirs) removeTree(dir);
     }
   };
 }
 
-/** ADR 0257 決定2: `parent`(既定は tmpdir())の実体の下に session の dir を作って `dirs` に載せる —— 呼び手は載せた dir をまとめて消す。 */
-function sessionDir(prefix: string, dirs: string[], parent = tmpdir()): string {
-  mkdirSync(parent, { recursive: true });
+/** ADR 0257 決定2: `parent` の実体の下に session の dir を作って `dirs` に載せる —— 呼び手は載せた dir をまとめて消す。 */
+function sessionDir(parent: string, prefix: string, dirs: string[]): string {
   const dir = mkdtempSync(join(realpathSync(parent), prefix));
   dirs.push(dir);
   return dir;
@@ -1911,7 +1901,10 @@ export class CodexWorker implements WorkerAdapter {
     // 接頭辞で起動時の回収も届く。解錠の列の写しを置くときに作り、写しが無ければ空のまま作る。ここから spawn に渡るまでに投げたら消す
     let made: string | undefined;
     const sessionDirs: string[] = [];
-    const makeHome = () => (made ??= sessionDir(`${taskTempPrefix("codex", task.id)}home-`, sessionDirs, this.options.codexHomesDir));
+    const makeHome = () => {
+      mkdirSync(this.options.codexHomesDir, { recursive: true });
+      return (made ??= sessionDir(this.options.codexHomesDir, `${taskTempPrefix(task.id)}home-`, sessionDirs));
+    };
     const removeSessionDirs = () => {
       for (const dir of sessionDirs) removeSessionDir(dir);
     };
@@ -1919,13 +1912,13 @@ export class CodexWorker implements WorkerAdapter {
     let taskTemp: string;
     let home: string;
     try {
-      injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "codex", agent.definition, makeHome);
+      injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "codex", agent.definition, makeHome);
       if (injection.missing) {
         removeSessionDirs();
         stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
         return;
       }
-      taskTemp = sessionDir(taskTempPrefix("codex", task.id), sessionDirs);
+      taskTemp = sessionDir(this.containers.areaPath, taskTempPrefix(task.id), sessionDirs);
       home = makeHome();
     } catch (error) {
       removeSessionDirs();
@@ -2007,7 +2000,7 @@ export class CodexWorker implements WorkerAdapter {
         if (rereadsProtectedTip(task)) {
           let opened = false;
           try {
-            protectedTip = await withProtectedTipCheckout(named, this.workspacesDir, async (path) => {
+            protectedTip = await withProtectedTipCheckout(named, this.containers.areaPath, async (path) => {
               opened = true;
               return (await containmentAt(path, true)).capability;
             });
@@ -2019,6 +2012,7 @@ export class CodexWorker implements WorkerAdapter {
               stopped(quarantineWorkspace(this.options.db, named.name, error, this.options.clock.now()));
               return;
             }
+            this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
             const failed = opened ? SKILL_CHECK_FAILED : `the board could not prepare the throwaway checkout of ${protectedBranch(named)} for the Codex skill check`;
             spawnFailed({ error_code: null, message: `${failed}; the worker was not spawned (no fail-open): ${String(error)}` });
             return;
@@ -2227,6 +2221,7 @@ export class CodexWorker implements WorkerAdapter {
         this.options.onRecordContainerFailed?.(task.id, sessionId, error);
         return;
       }
+      this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
       spawnFailed({
         error_code: (error as NodeJS.ErrnoException).code ?? null,
         message: error instanceof Error ? error.message : String(error),

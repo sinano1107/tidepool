@@ -56,10 +56,12 @@ import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import { type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
+  asBoardCall,
   containerHarness,
   definitionPart,
   FakeClock,
   FakeContainerRuntime,
+  FakeWorkerArea,
   noSkillPings,
   passthroughContainers,
   recordingPty,
@@ -266,7 +268,7 @@ async function makeUsageWorker(pty: PtyFn) {
     mcpUrl: "http://127.0.0.1:4589/mcp",
     logDir,
     transcripts: settlingTranscripts(db, logDir),
-    ...containerHarness(new ProcessContainers(runtime), clock),
+    ...containerHarness(new ProcessContainers(runtime, new FakeWorkerArea()), clock),
     pty,
   });
   return { worker, runtime, clock };
@@ -1760,7 +1762,7 @@ describe("ClaudeCodeWorker", () => {
     const worker = await makeWorker(
       { "agents/deckhand.md": skilledMd("  - code-review\n") },
       // 列挙だけ実物に戻す(`undefined` で constructor の既定へ落ちる)。同梱 ping は偽物のまま(subagent は空)なので、口を通る spawn は列挙の1本
-      { containers: new ProcessContainers(runtime), enumerateSkills: undefined, ...extra },
+      { containers: new ProcessContainers(runtime, new FakeWorkerArea()), enumerateSkills: undefined, ...extra },
     );
     // 記録の dir を消す makeWorker の後片付けより先に走るよう、その後に積む(#3414)
     onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
@@ -2163,12 +2165,13 @@ describe("ClaudeCodeWorker", () => {
     let file = "";
     const spawnFailures: Array<{ error_code: string | null; message: string }> = [];
     // launch はどの allowlist でも ping の後の continuation で起きる(ADR 0354 決定2)ので、その throw は spawn_failed に落ちる
+    const containers = passthroughContainers((_command, args) => {
+      file = args[args.indexOf("--append-system-prompt-file") + 1]!;
+      expect(existsSync(file)).toBe(true);
+      throw new Error("spawn blew up");
+    });
     const { start, db } = await makeWorker({ "agents/deckhand.md": skilledMd("  []\n") }, {
-      containers: passthroughContainers((_command, args) => {
-        file = args[args.indexOf("--append-system-prompt-file") + 1]!;
-        expect(existsSync(file)).toBe(true);
-        throw new Error("spawn blew up");
-      }),
+      containers,
       onSpawnFailed: (_taskId, _sessionId, failure, record) => {
         record();
         spawnFailures.push(failure);
@@ -2179,7 +2182,7 @@ describe("ClaudeCodeWorker", () => {
     await vi.waitFor(() => expect(spawnFailures).toEqual([{ error_code: null, message: "spawn blew up" }]));
     expect(listEvents(db, "task-temp-sync-throw").filter((e) => e.kind === "spawn_failed")).toHaveLength(1);
     expect(existsSync(file)).toBe(false);
-    expect(readdirSync(tmpdir()).filter((name) => name.startsWith("tidepool-claude-task-temp-sync-throw-"))).toEqual([]);
+    expect(readdirSync(containers.areaPath)).toEqual([]);
   });
 
   it("workspace が盤面の状態パスと重なっていたら spawn せず workspace を quarantine する(issue #149 / ADR 0040)", async () => {
@@ -2447,7 +2450,7 @@ describe("ClaudeCodeWorker", () => {
     // adapter が signal を直に撃たないことまで含めてここで測る。
     const recorder = recordingSpawn();
     const runtime = new FakeContainerRuntime(recorder.spawn);
-    const { start, db } = await makeWorker({}, { containers: new ProcessContainers(runtime) });
+    const { start, db } = await makeWorker({}, { containers: new ProcessContainers(runtime, new FakeWorkerArea()) });
     onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
     const task = start("task-init-container-kill", null, "deckhand", "work");
     await vi.waitFor(() => expect(recorder.processes).toHaveLength(1));
@@ -2488,7 +2491,7 @@ describe("ClaudeCodeWorker", () => {
   it("ずれたまま何セッション走っても question は1枚(封じ込めは1資源につき確認1枚)", async () => {
     const recorder = recordingSpawn();
     const runtime = new FakeContainerRuntime(recorder.spawn);
-    const { start, db } = await makeWorker({}, { containers: new ProcessContainers(runtime) });
+    const { start, db } = await makeWorker({}, { containers: new ProcessContainers(runtime, new FakeWorkerArea()) });
     onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
     const { processes } = recorder;
     const reclaimedSessions = (...tasks: Task[]) => tasks.map((task) => String(sessionId(db, task.id)));
@@ -5065,7 +5068,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
     const named = { name: "tidepool", path: ws.path };
     const { startInCheckout, db, slot } = await makeWorker(
       { "workspaces.yaml": `tidepool:\n  path: ${ws.path}\n` },
-      { containers: new ProcessContainers(runtime), ...CAP_PINGS },
+      { containers: new ProcessContainers(runtime, new FakeWorkerArea()), ...CAP_PINGS },
       () => named,
     );
     // pickup が checkout に対してすること(ブランチ規律 + ref のスナップショット + task の checkout)を
@@ -5307,11 +5310,11 @@ describe("Claude 側の probe は中立の cwd で走る(skill 列挙: issue #10
   /** spec の cwd と、呼ばれた瞬間のその中身を写し取る偽の口。`fails` なら口が throw する。 */
   function cwdRecordingCall(fails = false) {
     const seen = { calls: 0, cwd: "", entries: [] as string[] };
-    const call = (async (spec: BoardCallSpec) => {
+    const call = asBoardCall(async (spec: BoardCallSpec) => {
       Object.assign(seen, { calls: seen.calls + 1, cwd: spec.cwd, entries: readdirSync(spec.cwd) });
       if (fails) throw new Error("口が落ちた");
       return null;
-    }) as BoardCall;
+    });
     return { call, seen };
   }
 

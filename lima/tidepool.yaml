@@ -62,3 +62,7 @@ provision:
       if [ ! -f "$HOME/.tidepool/env" ]; then
         printf 'export TIDEPOOL_HOME="$HOME/.tidepool/board"\n' > "$HOME/.tidepool/env"
       fi
+      # The worker area, 20 GiB: a filesystem of its own for everything worker sessions and Board calls write (ADR 0477
+      # 決定4). The size is this template's default; one the owner made larger stays. Last, because it refuses when the
+      # disk has no room, and nothing above should be skipped for that.
+      sudo "$HOME/tidepool/scripts/worker-area.sh" 20

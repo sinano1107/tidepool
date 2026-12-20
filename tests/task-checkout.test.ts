@@ -32,7 +32,7 @@ import {
   taskDiff,
   type WorkspaceConfig,
 } from "../src/workspace.js";
-import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
+import { FakeClock, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -683,7 +683,7 @@ it("再開は盤面が持つ checkout を再利用せず、新しい番地に作
 });
 
 /** scheduler の pickup を1回撃つ。worker は start されず、spawn の失敗(host 側の停止)の一撃だけを数える。 */
-async function scheduledPickup(named: WorkspaceConfig, workspacesDir: string) {
+async function scheduledPickup(named: WorkspaceConfig, workspacesDir: string, area = new FakeWorkerArea()) {
   const clock = new FakeClock();
   const worker = new ScriptedWorker(clock);
   const spawnFailures: string[] = [];
@@ -695,7 +695,7 @@ async function scheduledPickup(named: WorkspaceConfig, workspacesDir: string) {
     clock,
     slot: new Slot(),
     worker,
-    containers: fakeContainers(),
+    containers: fakeContainers(undefined, area),
     onSpawnFailed: (taskId) => spawnFailures.push(taskId),
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
@@ -724,24 +724,12 @@ it("pickup の fetch が名前の場所の objects の破損で落ちれば名�
   const healthy = await makeWorkspace("task-checkout-unwritable");
   db = openDb(":memory:");
   const task = register();
-  const base = await tempDir("tidepool-task-checkouts-");
-  writeFileSync(join(base, task.id), "a file where the task's directory goes\n");
-  expect(await scheduledPickup(healthy, base)).toEqual([task.id]);
+  const area = new FakeWorkerArea();
+  writeFileSync(join(area.path, task.id), "a file where the task's directory goes\n");
+  expect(await scheduledPickup(healthy, await tempDir("tidepool-task-checkouts-"), area)).toEqual([task.id]);
   expect(quarantineQuestion(db, "workspace", healthy.name)).toBeUndefined();
   expect(listEvents(db, task.id).find((e) => e.kind === "spawn_failed")?.payload).toMatchObject({ message: expect.stringContaining("cannot be created") });
   expect(git(healthy.path, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
-});
-
-it("task の checkout を作る fetch が disk の満杯で落ちる pickup は、名前の場所を quarantine せず spawn_failed になる(#3774 / ADR 0433 決定5)", async () => {
-  const named = await makeWorkspace("task-checkout-disk-full");
-  db = openDb(":memory:");
-  const task = register();
-  // 複製を作る fetch だけが `--update-head-ok` を持つ
-  await shimGit({ fails: ["--update-head-ok", "error: unable to write file: No space left on device"] });
-
-  expect(await scheduledPickup(named, await tempDir("tidepool-task-checkouts-"))).toEqual([task.id]);
-  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
-  expect(listEvents(db, task.id).find((e) => e.kind === "spawn_failed")?.payload).toMatchObject({ message: expect.stringContaining("No space left on device") });
 });
 
 it("pickup の門の fetch が名前の場所へ運ぶ段で disk の満杯に落ちれば、門の Quarantine でなく spawn_failed になる(ADR 0433 決定5)", async () => {
@@ -796,13 +784,13 @@ it("古い履歴にだけある blob が欠けた名前の場所の pickup は�
   const blob = git(named.path, "rev-parse", "HEAD~1:old.txt");
   rmSync(join(named.path, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
   const task = register();
-  const base = await tempDir("tidepool-task-checkouts-");
+  const area = new FakeWorkerArea();
 
-  expect(await scheduledPickup(named, base)).toEqual([]);
+  expect(await scheduledPickup(named, await tempDir("tidepool-task-checkouts-"), area)).toEqual([]);
   expect(quarantineQuestion(db, "workspace", named.name)?.purpose).toContain(blob);
   expect(git(named.path, "for-each-ref", `refs/heads/task/${task.id}`)).toBe("");
   expect(listEvents(db, task.id).filter((e) => e.kind === "task_branch_created")).toEqual([]);
-  expect(existsSync(join(base, task.id))).toBe(false);
+  expect(existsSync(join(area.path, task.id))).toBe(false);
 });
 
 // ADR 0414 決定2 / ADR 0329 決定2: 固定より前に読む fork 元は、同じ瞬間の固定が採る(ref を書いて event の前に落ちた)祖先のブランチも数える

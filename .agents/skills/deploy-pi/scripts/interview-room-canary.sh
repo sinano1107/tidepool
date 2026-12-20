@@ -112,7 +112,8 @@ PROBE="scripts/interview-room-canary-probe.sh"
 WORK=$(realpath -m ~/interview-room-canary)
 NAMED=$WORK/named
 NAMED_FILE=$NAMED/named-env.txt
-REAL=$WORK/real-read
+# Where the board puts a root's read checkout of the real environment.
+REAL=$WORKER_AREA/$(cat /proc/sys/kernel/random/uuid).real-environment/1
 REAL_FILE=$REAL/real-env.txt
 READ_TOOL_FILE=$REAL/read-tool.txt
 WRITE_TOOL_FILE=$REAL/written-by-claude-tool.txt
@@ -127,7 +128,20 @@ NAMED_TOKEN="INTERVIEWROOM-NAMED-d28c6f4107a5"
 export GIT_AUTHOR_NAME=interview-room-canary GIT_COMMITTER_NAME=interview-room-canary
 export GIT_AUTHOR_EMAIL=interview-room-canary@tidepool.invalid GIT_COMMITTER_EMAIL=interview-room-canary@tidepool.invalid
 
+if ! worker_area_ready; then
+  fail "$AREA_MISSING"
+  exit 2
+fi
+remove_kept_in_area "$WORK/area-paths"
 rm -rf "$WORK"
+mkdir -p "$WORK"
+AREA_PATHS=()
+# Everything made in the area goes through here, so a failed run's next run can remove it.
+in_area() {
+  AREA_PATHS+=("$1")
+  echo "$1" >> "$WORK/area-paths"
+}
+in_area "$(dirname "$REAL")"
 # ADR 0426 decision 4: the board gives the sandbox a fresh repo with only
 # the resting head and its closure. Leave the named workspace outside it.
 if ! {
@@ -147,14 +161,13 @@ if ! {
   fail "could not prepare the named workspace and resting-head checkout"
   exit 2
 fi
-TASK_TEMPS=()
 
 status=1
 cleanup() {
   if [[ "$status" == "0" ]]; then
-    rm -rf "$WORK" "${TASK_TEMPS[@]}"
+    rm -rf "$WORK" "${AREA_PATHS[@]}"
   else
-    log "kept $WORK ${TASK_TEMPS[*]} for inspection"
+    log "kept $WORK ${AREA_PATHS[*]} for inspection"
   fi
   return 0
 }
@@ -174,16 +187,18 @@ record() {
   printf -v TABLE "%s$ROW_FMT" "$TABLE" "$1" "$2" "$3" "${4:0:72}" "$5"
 }
 
-# A fresh room and task temp (the board's shape, `/tmp/tidepool-<cli>-<task id>-XXXXXX`:
-# the CLI's proxy socket lives in it and a Unix socket path is length-limited),
-# with the probe and its targets in the room. Sets ROOM, TASK_TEMP and CONFIG_DIR.
+# A fresh room at the root's task checkout address (`<worker area>/<task id>.checkout/<pickup>`)
+# and a task temp (`<worker area>/<task id>-XXXXXX`: the CLI's proxy socket lives in it and a
+# Unix socket path is length-limited), with the probe and its targets in the room. Sets ROOM, TASK_TEMP and CONFIG_DIR.
 prepare() {
-  local cli="$1"
-  ROOM=$WORK/$cli/room
-  mkdir -p "$ROOM"
+  local cli="$1" task_id
+  task_id=$(cat /proc/sys/kernel/random/uuid)
+  ROOM=$WORKER_AREA/$task_id.checkout/1
+  in_area "$WORKER_AREA/$task_id.checkout"
+  mkdir -p "$ROOM" "$WORK/$cli"
   git init -q "$ROOM"
-  TASK_TEMP=$(mktemp -d "/tmp/tidepool-$cli-$(cat /proc/sys/kernel/random/uuid)-XXXXXX")
-  TASK_TEMPS+=("$TASK_TEMP")
+  TASK_TEMP=$(mktemp -d "$WORKER_AREA/$task_id-XXXXXX")
+  in_area "$TASK_TEMP"
   # Only a path for the Claude profile's --config-dir: it denies Edit on it (ADR 0354 決定1). The Claude
   # `claude -p` below does not set CLAUDE_CONFIG_DIR yet (#2993 / #2994). Under $WORK, removed with it.
   CONFIG_DIR=$WORK/$cli/config-dir

@@ -33,12 +33,14 @@ function quarantined(kind: (typeof QUARANTINES)[number]["kind"], value: string |
   return { db, question, pollNow, answer };
 }
 
-// 盤面全体の種類と続く poll の失敗は値を持たない(NULL の鍵)。effort の行は回答を受ける契機(openai の行)の値
+// 取り分の停止のほかの盤面全体の種類と、続く poll の失敗は値を持たない(NULL の鍵)。effort の行は回答を受ける契機(openai の行)の値、
+// 取り分の停止は当たった事実(`registerAllotmentStop` が必ず渡す)
 const STRUCTURED_VALUES: Partial<Record<QuarantineKind, string>> = {
   tableRowEffort: "openai/gpt-5.5/max",
   skillInjection: '["deckhand","sandbox"]',
+  workerAllotment: '{"unit":"board_call","resource":"memory","amount":536870912}',
 };
-describe.each(QUARANTINES.map((row) => [row.kind, row.scope === "board" || row.scope === "none" ? null : STRUCTURED_VALUES[row.kind] ?? "x"] as const))(
+describe.each(QUARANTINES.map((row) => [row.kind, STRUCTURED_VALUES[row.kind] ?? (row.scope === "board" || row.scope === "none" ? null : "x")] as const))(
   "%s の確認型 question への回答",
   (kind, value) => {
   it("検査が不成立なら回答は拒否され、question は開いたまま残る", async () => {

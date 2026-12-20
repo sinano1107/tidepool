@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
-import type { BoardCall } from "../src/board-call.js";
 import { ClaudeCodeWorker } from "../src/claude-worker.js";
 import { CodexWorker } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
@@ -20,6 +19,7 @@ import { recordHumanStop, spawnFailureHandler } from "../src/watchdog.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import {
   answerSkillsList,
+  asBoardCall,
   FakeAttributionClient,
   FakeClock,
   FakeContainerRuntime,
@@ -242,10 +242,10 @@ async function bootCodexHeldAt(holdAt: 1 | 2) {
   const hold = holdNth(holdAt);
   // 1回目の pickup の観測(2本目の Board call)だけが skill を開いたままと答える。retry の pickup は3本目から
   const inner = fakeAppServerCall((args, cwds) => answerSkillsList(hold.calls() <= 2 ? "one-enabled" : "closed")(args, cwds)).call;
-  const boardCall = (async (...args: Parameters<typeof inner>) => {
+  const boardCall = asBoardCall(async (...args: Parameters<typeof inner>) => {
     await hold.wait();
     return inner(...args);
-  }) as BoardCall;
+  });
   const proc = await bootWithAdapter(
     ({ db, clock, containers, onSpawnFailed, onRecordContainerFailed, onWorkerExited, onPickupStopped, transcripts }) =>
       new CodexWorker({

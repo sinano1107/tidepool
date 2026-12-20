@@ -11,7 +11,7 @@ import { getTask, listBoard, pickupTask, registerTask, type Task } from "../src/
 import { acceptRegistryWait, acceptUnclosedSession, markTeardown, resumeUnfinishedTeardown, runTeardown, runTeardownSteps, sessionCloseSteps, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { startWatchdog } from "../src/watchdog.js";
 import { recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
-import { FakeClock, FakeContainerRuntime, ScriptedWorker, unusedLanding } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, FakeWorkerArea, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId, WORKER_SPAWNED } from "./harness.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
@@ -219,7 +219,7 @@ it("止まりが開いている間に後始末が registry と無関係な例外
 it("registry を待つ後始末の間、後始末の時限は強制回収を撃たない", async () => {
   const f = await brokenSession();
   const runtime = new FakeContainerRuntime();
-  const containers = new ProcessContainers(runtime);
+  const containers = new ProcessContainers(runtime, new FakeWorkerArea());
   containers.open(String(sessionId(f.db, f.task.id)), "worker_session");
   runtime.hold(String(sessionId(f.db, f.task.id)));
   const watchdog = startWatchdog({

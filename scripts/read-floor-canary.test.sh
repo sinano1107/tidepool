@@ -95,6 +95,20 @@ expect "Seatbelt" yes "$(said "cat: /tmp/x: Operation not permitted")"
 expect "the harness's own wording is not the OS" no \
   "$(said "Claude requested permissions to read from /tmp/x, but you haven't granted it yet.")"
 
+echo "the worker area — the board's path, and what a failed run left there"
+expect "the canary measures in the board's own area" yes \
+  "$(grep -qF "WORKER_AREA_PATH = \"$WORKER_AREA\"" "$SCRIPT_DIR/../src/worker-area.ts" && echo yes || echo no)"
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+WORKER_AREA="$scratch/area"
+expect "an area that is not mounted is not ready" no \
+  "$(mkdir -p "$WORKER_AREA"; worker_area_ready && echo yes || echo no)"
+mkdir -p "$WORKER_AREA/kept" "$scratch/outside"
+printf '%s\n' "$WORKER_AREA/kept" "$scratch/outside" "$WORKER_AREA/../outside" "$WORKER_AREA/" > "$scratch/area-paths"
+remove_kept_in_area "$scratch/area-paths"
+expect "what an earlier run kept in the area is removed, and nothing else" "area outside" \
+  "$(cd "$scratch" && [[ ! -e area/kept ]] && echo */ | tr -d /)"
+
 echo
 if [[ "$failures" -eq 0 ]]; then
   echo "read-floor verdicts: all cases pass"

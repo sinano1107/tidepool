@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -13,6 +14,8 @@ import {
   ProcessContainers,
   type PtyFn,
 } from "../../src/process-container.js";
+import { workerArea } from "../../src/worker-area.js";
+import { FakeWorkerArea } from "../fakes.js";
 import { tempDir } from "../temp-dir.js";
 import { liveGroups, processGroupContainerRuntime } from "./process-group-container.js";
 
@@ -132,7 +135,8 @@ if (probe === undefined) {
   );
 }
 
-const containers = new ProcessContainers(probe.runtime);
+/** 区画が尽きる行は自分の supervisor を持つ。ほかの行は区画を使わないので、尽きない偽物を渡す。 */
+const containers = new ProcessContainers(probe.runtime, new FakeWorkerArea(join(tmpdir(), "tidepool-canary-area")));
 
 let residueAtStart: string[] = [];
 
@@ -444,6 +448,49 @@ exec sleep 300`,
   expect(containers.observeAllotmentHit("page-cache")).toBeUndefined();
   expect(alive(root)).toBe(true);
 }, 120_000);
+
+// 区画が尽きる行(ADR 0477 決定4・6)。盤面の区画には触らず、小さな ext4 を loop で mount して区画にする —— password の要らない sudo が要る
+// (Lima VM にはある)
+it.skipIf(probeName !== "cgroup").each([
+  ["disk", 1024 * 1024],
+  ["inodes", 0],
+] as const)("worker の区画(%s)を埋めた子孫は ENOSPC で止まり、尽きたことが観測されて容器が回収される", async (resource, fileSize) => {
+  const onDisk = mkdtempSync("/var/tmp/tidepool-canary-area-");
+  onTestFinished(() => rmSync(onDisk, { recursive: true, force: true }));
+  const [image, at, code] = [join(onDisk, "area.img"), join(onDisk, "area"), join(work, "code")];
+  mkdirSync(at);
+  execFileSync("truncate", ["-s", "64M", image]);
+  execFileSync("/usr/sbin/mkfs.ext4", ["-q", "-m", "0", image]);
+  execFileSync("sudo", ["-n", "mount", "-o", "loop", image, at]);
+  onTestFinished(() => void execFileSync("sudo", ["-n", "umount", at]));
+  execFileSync("sudo", ["-n", "chown", `${process.getuid!()}`, at]);
+  const area = workerArea([], { path: at });
+  expect(area.preflight()).toEqual({ available: true }); // ホストの一時置き場とは本当に別の device
+  expect(area.exhausted()).toBeUndefined();
+  const supervisor = new ProcessContainers(probe!.runtime, area);
+  const container = supervisor.open(`area-${resource}`, "worker_session");
+  onTestFinished(() => {
+    supervisor.forceReclaim(`area-${resource}`);
+    return supervisor.reclaimed(`area-${resource}`);
+  });
+
+  hostile(
+    container,
+    `echo $$ >> "$CANARY_PIDS"
+'${process.execPath}' -e '
+const fs = require("fs"), bytes = Buffer.alloc(${fileSize}, 1);
+try { for (let i = 0; ; i++) fs.writeFileSync("${at}/f" + i, bytes); }
+catch (err) { fs.writeFileSync("${code}", err.code); }'
+exec sleep 300`,
+  );
+  await vi.waitFor(() => expect(readFileSync(code, "utf8")).toBe("ENOSPC"), { timeout: 60_000 });
+
+  expect(area.exhausted()).toBe(resource);
+  supervisor.checkArea();
+  await supervisor.reclaimed(`area-${resource}`);
+  expect(supervisor.observeAllotmentHit(`area-${resource}`)).toEqual({ unit: "worker_session", resource, amount: area.size()[resource] });
+  await vi.waitFor(() => expect(recordedPids().filter(alive)).toEqual([]), { timeout: 15_000 });
+}, 90_000);
 
 it("回収を終えた容器は残骸を残さない — 次の boot の前提検査が成立したままである", () => {
   // 残骸の有無を先に見る: `preflight` は空の残骸を rmdir して available を返すので、

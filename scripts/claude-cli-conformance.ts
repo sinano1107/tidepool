@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { platform } from "node:process";
-import { atBoardOwnedConfigDir, type BoardCallSpec, createBoardCalls, readOutput } from "../src/board-call.js";
+import { type BoardCallSpec, createBoardCalls, NO_PLACE_IN_AREA, readOutput } from "../src/board-call.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
 import { claudeBoardCallSpec } from "../src/claude-board-call-spec.js";
 import { cliAuthCommandThrough, createClaudeModelProbe } from "../src/claude-cli-auth.js";
@@ -35,6 +35,7 @@ import {
   boardCallEnv,
   checkUsageThrough,
   execThrough,
+  inConfigDir,
   pinnedModelFlags,
   plantToolSurfaceProbeSkills,
   skillEnumerationSpec,
@@ -48,9 +49,10 @@ import { buildSandboxSettings } from "../src/sandbox.js";
 import { parseStreamLine } from "../src/stream-json.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { workerArea } from "../src/worker-area.js";
 import { firedMarkers, landedIn, MARKER_MCP_SERVER, markerFilterConfig, markerWriteScript, plainGit, plantNestedRepo, plantSymlinks } from "./conformance-plants.js";
 
-const containers = new ProcessContainers(containerRuntimeFor(platform));
+const containers = new ProcessContainers(containerRuntimeFor(platform), workerArea([]));
 const preflight = containers.preflight();
 if (!preflight.available) {
   console.error(preflight.reason);
@@ -66,6 +68,12 @@ const { call } = createBoardCalls({
   onCliVersionMismatch: () => {},
   onAllotmentHit: (hit, who) => console.warn(`${who} reached its ${hit.resource} limit (${hit.amount})`),
 });
+/** 盤面の Board call と同じく、worker の区画の config dir で撃つ(ADR 0354 決定1 / ADR 0477 決定4)。 */
+const atConfigDir = async <T>(use: (configDir: string) => Promise<T>): Promise<T> => {
+  const result = await inConfigDir(call, use);
+  if (result === null) throw new Error(NO_PLACE_IN_AREA);
+  return result;
+};
 /** neutral cwd。`settings` を渡せば、その repo の `.claude/settings.json` を置く(ADR 0303 決定4)。 */
 const neutralCwd = (settings?: object) => {
   const dir = mkdtempSync(join(tmpdir(), "tidepool-conformance-"));
@@ -103,7 +111,7 @@ const shotStdout = (spec: BoardCallSpec) =>
   });
 // init 行は封じ込めの probe と同じ注文で撃つ(neutral cwd で撃つのも同じ)
 // worker の形の注文は、どれも呼び出しごとの盤面所有の config dir で撃つ(ADR 0354 決定1)
-const probeStdout = (cwd: string) => atBoardOwnedConfigDir((configDir) => stdoutOf(toolSurfaceProbeSpec(cwd, configDir)));
+const probeStdout = (cwd: string) => atConfigDir((configDir) => stdoutOf(toolSurfaceProbeSpec(cwd, configDir)));
 // ADR 0501 決定2: init 行は盤面の probe と同じ probe 専用の skill を置いた cwd で撃つ
 const initLineCwd = mkdtempSync(join(scratch, "init-line-"));
 plantToolSurfaceProbeSkills(initLineCwd);
@@ -119,7 +127,7 @@ const languageShot = (shape: "worker" | "board call") => {
   writeFileSync(file, input.system);
   const order = { kind: `conformance language (${shape})`, cwd: languageCwd, input: input.user };
   return shape === "worker"
-    ? atBoardOwnedConfigDir((configDir) => shotStdout(workerShotSpec({ ...order, systemPromptFile: file, configDir })))
+    ? atConfigDir((configDir) => shotStdout(workerShotSpec({ ...order, systemPromptFile: file, configDir })))
     : shotStdout(boardCallShotSpec(order));
 };
 
@@ -141,7 +149,7 @@ async function workerTurn<T>(
     // 台帳は sandbox の外で走る hook が書く —— モデルの言い分に依らない subagent の起動の証拠
     const ledger = join(outside, "subagents.jsonl");
     const settings = join(outside, "sandbox.json");
-    const stdout = await atBoardOwnedConfigDir((configDir) => {
+    const stdout = await atConfigDir((configDir) => {
       writeFileSync(
         settings,
         JSON.stringify(buildSandboxSettings({ taskType: "work", workspacePath: workspace, allowedDomains: [], taskTemp: temp, configDir, subagentLedger: ledger, lib64: existsSync("/lib64") })),
@@ -241,11 +249,11 @@ const { rows } = await judgeConformance(
     initLine: () => probeStdout(initLineCwd),
     // worker の形を先に撃ち、対照が server を起動する前に marker を読む
     mcpJson: async () => {
-      const workerShaped = await atBoardOwnedConfigDir((configDir) =>
+      const workerShaped = await atConfigDir((configDir) =>
         stdoutOf(skillEnumerationSpec(mcpJsonCwd, { awaitReclaimed: false, configDir })),
       );
       const workerShapedStarted = existsSync(mcpJsonMarker);
-      const control = await atBoardOwnedConfigDir((configDir) => stdoutOf(mcpJsonControlSpec(mcpJsonCwd, configDir)));
+      const control = await atConfigDir((configDir) => stdoutOf(mcpJsonControlSpec(mcpJsonCwd, configDir)));
       return { workerShaped, workerShapedStarted, control, controlStarted: existsSync(mcpJsonMarker) };
     },
     resultLine: oneTurnStdout,

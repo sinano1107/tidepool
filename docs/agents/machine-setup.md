@@ -23,7 +23,9 @@ Worker-facing dev/test (containers, reclaim, Containment) — the contract suite
 the board for real — happens on the Mac in the Lima VM, not on the Pi. Creating the VM and installing
 its tools is [docs/mac-first-boot.md](../mac-first-boot.md); use that, don't repeat it here. A
 `tidepool` VM with less than 8 GiB of memory grows as in
-[Give an existing VM more memory](../mac-first-boot.md#give-an-existing-vm-more-memory).
+[Give an existing VM more memory](../mac-first-boot.md#give-an-existing-vm-more-memory), and one made before
+the worker area gets it as in [The worker area](../mac-first-boot.md#the-worker-area) — without it neither the
+board nor the two CLI conformance tests run.
 
 - Keep the checkout on the VM's own disk (`~/tidepool`) and `cd` right after `limactl shell`:
   the shell opens in the Mac's current directory, mounted read-only inside the VM.

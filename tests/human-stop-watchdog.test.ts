@@ -9,7 +9,7 @@ import { getTask, listChildren, pickupTask, registerTask } from "../src/tasks.js
 import { sessionInTeardown } from "../src/teardown.js";
 import { recordHumanStop, startWatchdog } from "../src/watchdog.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { FakeClock, FakeContainerRuntime, ScriptedWorker } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, FakeWorkerArea, ScriptedWorker } from "./fakes.js";
 import { answerQuestionViaWebui, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, QUIET_EXIT, sessionId, WORKER_SPAWNED } from "./harness.js";
 
 const MIN = 60 * 1000;
@@ -18,7 +18,7 @@ function fixture(workspace?: WorkspaceConfig, timeLimits: { work?: number } = {}
   const clock = new FakeClock();
   const slot = new Slot();
   const runtime = new FakeContainerRuntime();
-  const containers = new ProcessContainers(runtime);
+  const containers = new ProcessContainers(runtime, new FakeWorkerArea());
   const worker = new ScriptedWorker(clock);
   const task = pickupTask(db, registerTask(db, { type: "work", title: "one", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI), "deckhand", clock.now())!;
   slot.occupy(task.id, sessionId(db, task.id));

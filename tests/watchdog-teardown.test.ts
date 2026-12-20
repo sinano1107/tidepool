@@ -29,7 +29,7 @@ import {
   type WorkspaceConfig,
   workspaceNeedsHuman,
 } from "../src/workspace.js";
-import { FakeClock, FakeContainerRuntime, ScriptedWorker } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, FakeWorkerArea, ScriptedWorker } from "./fakes.js";
 import { answerQuestionViaWebui, commitWork, completeAtGate, completeOnTaskBranch, exitToWatchdog, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, POSED_HEAD, poseAccepted, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORKER_SPAWNED } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -73,7 +73,7 @@ async function sessionInTeardown(
   const ws = await makeWorkspace("sandbox");
   const slot = new Slot();
   const runtime = new FakeContainerRuntime();
-  const containers = new ProcessContainers(runtime);
+  const containers = new ProcessContainers(runtime, new FakeWorkerArea());
   const registered = registerTask(
     db,
     { type: "work", title: "one", purpose: "why", completion_criteria: "done" },
@@ -343,7 +343,7 @@ it("cap settlement supersedes an already pending watchdog reclaim callback", asy
   const clock = new FakeClock();
   const slot = new Slot();
   const runtime = new FakeContainerRuntime();
-  const containers = new ProcessContainers(runtime);
+  const containers = new ProcessContainers(runtime, new FakeWorkerArea());
   const task = pickupTask(db, registerTask(db, { type: "work", title: "one", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI), "deckhand", clock.now())!;
   slot.occupy(task.id, sessionId(db, task.id));
   containers.open(String(sessionId(db, task.id)), "worker_session");
@@ -370,7 +370,7 @@ it("走っている間に表から消えた行の 404 は行の Quarantine を�
   const other = moveTask(db, registerTask(db, { type: "work", title: "queued after", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI), null, clock.now(), ...HUMAN_WEBUI);
   applyExecutionSettingsChange(db, { setting: "delete_row", provider, model, effort }, "webui", clock.now());
 
-  const containers = new ProcessContainers(new FakeContainerRuntime());
+  const containers = new ProcessContainers(new FakeContainerRuntime(), new FakeWorkerArea());
   containers.open(String(sessionId(db, task.id)), "worker_session");
   exitToWatchdog({ db, clock, slot, containers }, task.id, { turnRan: false, stop: { refusal: { provider, model, cause: "api_404", worker_spawned_event_id: 1 } }, writes: [], classification: { capInterrupted: false } });
   await settle();
@@ -415,7 +415,7 @@ it("ターンが走った後に行でない Interview の対象が 404 で断ら
   const db = openDb(":memory:");
   const clock = new FakeClock();
   const slot = new Slot();
-  const containers = new ProcessContainers(new FakeContainerRuntime());
+  const containers = new ProcessContainers(new FakeContainerRuntime(), new FakeWorkerArea());
   const examinee = pickupTask(db, interviewExaminee(db, clock.now()), "deckhand", clock.now())!;
   // 対象の opus / high は種の表の行ではない —— 行でない対象(ADR 0199 決定2)
   const target = unrowedTarget(db, examinee)!;
@@ -434,7 +434,7 @@ it("ターン後に断られた行でない対象を「この対象は測らな�
   const db = openDb(":memory:");
   const clock = new FakeClock();
   const slot = new Slot();
-  const containers = new ProcessContainers(new FakeContainerRuntime());
+  const containers = new ProcessContainers(new FakeContainerRuntime(), new FakeWorkerArea());
   // 対象を2つ持つ Interview —— 外した後も兄弟の受験者が root を残すので、root の cancel の連鎖に頼らず受験者の cancel だけを見る
   const root = registerTask(
     db,
@@ -485,7 +485,7 @@ it("行の拒否で後始末の印の書き込みが落ちると、行の Quaran
   slot.occupy(task.id, sessionId(db, task.id));
   failTeardownMark(db);
 
-  const containers = new ProcessContainers(new FakeContainerRuntime());
+  const containers = new ProcessContainers(new FakeContainerRuntime(), new FakeWorkerArea());
 
   expect(() =>
     exitToWatchdog({ db, clock, slot, containers }, task.id, { turnRan: false, stop: { refusal: { provider, model, cause: "api_404", worker_spawned_event_id: 1 } }, writes: [], classification: { capInterrupted: false } }),
@@ -504,7 +504,7 @@ async function stoppedBeforeSpawn(taskWorkspace?: string) {
   const ws = await makeWorkspace("sandbox");
   const slot = new Slot();
   const runtime = new FakeContainerRuntime();
-  const containers = new ProcessContainers(runtime);
+  const containers = new ProcessContainers(runtime, new FakeWorkerArea());
   const registered = registerTask(db, { type: "work", title: "stopped", purpose: "why", completion_criteria: "done", workspace: taskWorkspace }, clock.now(), ...HUMAN_WEBUI);
   const task = pickupTask(db, registered, "deckhand", clock.now(), { assignee: "deckhand", workspace: ws.name })!;
   slot.occupy(task.id, sessionId(db, task.id));
@@ -584,7 +584,7 @@ async function stoppedBeforeCheckout(prior: boolean) {
   const ws = await makeWorkspace("sandbox");
   const slot = new Slot();
   const runtime = new FakeContainerRuntime();
-  const containers = new ProcessContainers(runtime);
+  const containers = new ProcessContainers(runtime, new FakeWorkerArea());
   const triggered: string[] = [];
   const deps = { db, clock, slot, resolve: () => ws, pollNow: () => triggered.push("pollNow") };
   if (prior) {
@@ -817,7 +817,7 @@ async function rootHeldMidTeardown(roomBroken: "mkdir" | "git") {
   const ws = await makeWorkspace("sandbox");
   const slot = new Slot();
   const runtime = new FakeContainerRuntime();
-  const containers = new ProcessContainers(runtime);
+  const containers = new ProcessContainers(runtime, new FakeWorkerArea());
   const triggered: string[] = [];
   const deps = { db, clock, slot, resolve: () => ws, pollNow: () => triggered.push("pollNow") };
   const registered = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, clock.now(), ...HUMAN_WEBUI);
@@ -1274,7 +1274,7 @@ function restart(f: Fixture): { slot: Slot; watchdog: Watchdog; triggered: strin
     clock: f.clock,
     slot,
     worker: new ScriptedWorker(f.clock),
-    containers: new ProcessContainers(new FakeContainerRuntime()),
+    containers: new ProcessContainers(new FakeContainerRuntime(), new FakeWorkerArea()),
     workspace: f.ws,
     pollNow: () => triggered.push("pollNow"),
     config: CONFIG,

@@ -9,7 +9,7 @@ import { getTask, listBoard, moveTask, nextSlotTask, pickupTask, registerTask, t
 import { type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { RecordContainerError } from "../src/transcript-store.js";
 import { queueReturnHandler, recordContainerHaltHandler } from "../src/watchdog.js";
-import { FakeClock, FakeContainerRuntime } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, FakeWorkerArea } from "./fakes.js";
 import { exitToWatchdog, HUMAN_WEBUI, sessionId, WORKER_SPAWNED } from "./harness.js";
 
 /** キュー順(GLOSSARY.md / ADR 0333 決定1・2): 盤面が自分の都合で todo へ戻す task は位置を変えない —— 順を動かすのは登録と人間の行為だけ。 */
@@ -37,7 +37,7 @@ it.each(RETURNS)("盤面が %s で todo へ戻した task は拾われる前の�
   const db = openDb(":memory:");
   const clock = new FakeClock();
   const slot = new Slot();
-  const containers = new ProcessContainers(new FakeContainerRuntime());
+  const containers = new ProcessContainers(new FakeContainerRuntime(), new FakeWorkerArea());
   const register = (title: string) => registerTask(db, { type: "work", title, purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI);
   const [a, b, c] = [register("A"), register("B"), register("C")];
   const picked = pickupTask(db, b, "deckhand", clock.now())!;

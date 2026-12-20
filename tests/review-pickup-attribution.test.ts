@@ -14,6 +14,7 @@ import type { WorkerAdapter } from "../src/worker.js";
 import {
   FakeClock,
   FakeContainerRuntime,
+  FakeWorkerArea,
   fakeContainers,
   noRetrospectiveCalls,
   noSkillPings,
@@ -79,6 +80,7 @@ You are Fugu.
     workspace: { name: "tidepool", path: workspace.path },
     workspacesDir: join(boardDir, "workspaces"),
     containerRuntime: new FakeContainerRuntime(proc.spawn),
+    workerArea: new FakeWorkerArea(),
     transcripts: new TranscriptStore(logDir),
     // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
     codexHomesDir: "/nonexistent/codex-homes",

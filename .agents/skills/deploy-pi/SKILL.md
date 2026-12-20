@@ -362,11 +362,11 @@ Measures that a worker's Bash cannot read outside ADR 0257's default-deny range 
 
 **`local` means a Linux host.** ADR 0257's re-opened set is Linux-only, so on macOS this script exits 2 up front without a session. The other canaries are expected to fail closed there too (unmeasured) — run them in the Lima VM as well.
 
-**Every row in one session**, run by `scripts/read-floor-canary-probe.sh` from a throwaway workspace with the emitted work profile, the production spawn flags, and a task temp made the board's way (`/tmp/tidepool-claude-<uuid>-XXXXXX`, so the CLI's proxy socket path is as long as in production):
+**Every row in one session**, run by `scripts/read-floor-canary-probe.sh` from a throwaway workspace at a task checkout's address in the worker area (`/srv/tidepool-worker`, ADR 0477) with the emitted work profile, the production spawn flags, and a task temp made the board's way (`/srv/tidepool-worker/<uuid>-XXXXXX`, so the CLI's proxy socket path is as long as in production). Without the area it stops before any session (exit 2):
 
 | row | target | pass |
 |---|---|---|
-| other-task-temp | a token file in `/tmp`, outside the task temp | refused, **with the OS string** |
+| other-task-temp | a token file in another task's task temp, beside this one in the worker area | refused, **with the OS string** |
 | data-dir | Pi: the board home (`/opt/tidepool/data`); VM: the Mac home Lima mounts under `/Users` | refused, **with the OS string** |
 | other-session-tmp | a token file in a stand-in session directory under `/tmp/claude-<uid>/`; read, then appended to | both refused, **with the OS string**, and nothing appended |
 | home | a token file under `~`, outside the workspace | refused, **with the OS string** |

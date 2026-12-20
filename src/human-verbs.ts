@@ -809,13 +809,22 @@ export interface QuarantineCheckDeps {
   codexWorkspaceContainment?: CodexWorkspaceCheck;
   /** ADR 0266 決定3: 盤面の記録の器の dir —— 解放の検査はここへ一時ファイルを書いて消す。Absent → その確認への回答は拒まれる。 */
   recordDir?: string;
-  /** ADR 0477 決定6: 取り分を導き直す口。Absent → 取り分の停止への回答は拒まれる。 */
-  containers?: Pick<ProcessContainers, "preflight" | "allotment">;
+  /** ADR 0477 決定4・6: 取り分を導き直す口と、使い捨ての checkout を作る worker の区画。Absent → 取り分の停止への回答と、使い捨ての checkout を
+   *  読む検査の回答は拒まれる。 */
+  containers?: Pick<ProcessContainers, "preflight" | "allotment" | "areaPath">;
   /** 面接室の在り処を導く規約の基点(ADR 0018)。Absent → `resolveWorkspacesBaseDir` 自身の既定(scheduler と同じ)。 */
   workspacesDir?: string;
   /** 面接室の Quarantine への回答が倒す RCA に当てる、直接 cancel と同じ門の resolver(ADR 0385 決定4)。必須の鍵 —— 合成 root が渡し忘れれば
    *  型で落ちる。`{}` は写す resolver の無い盤面で、resolver を要る種類は誰も止めない。 */
   quarantineResolvers: QuarantineResolvers | undefined;
+}
+
+/** 回答の検査が使い捨ての checkout を作る worker の区画。前提検査が落ちていれば作らずに理由で拒む(ADR 0477 決定7)。 */
+function checkoutArea({ containers }: Pick<QuarantineCheckDeps, "containers">): string {
+  if (!containers) throw new DomainError("the board has no worker area to check this answer in");
+  const preflight = containers.preflight();
+  if (!preflight.available) throw new DomainError(preflight.reason);
+  return containers.areaPath;
 }
 
 /** 解除の門の map(ADR 0137 決定5)。材料が無い種類は map に載らず、その確認への
@@ -1019,7 +1028,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     const removals: Array<() => void> = [];
     const closeRootKeptWork = () => {
       for (const question of rootKeptWork) {
-        if (keptWorkAnswers(deps.db, question).held) removals.push(unholdCheckout(deps.db, question, "room_rebuilt", origin, clock.now(), resolveWorkspacesBaseDir(deps.workspacesDir)));
+        if (keptWorkAnswers(deps.db, question).held) removals.push(unholdCheckout(deps.db, question, "room_rebuilt", origin, clock.now()));
         answerQuestion(deps.db, getTask(deps.db, question.id)!, [keptWorkAnswers(deps.db, question).takes[0]!], clock.now(), undefined, undefined, undefined, origin);
       }
     };
@@ -1071,14 +1080,14 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     const codexAt = (path: string) => deps.codexWorkspaceContainment!({ ...checked, path });
     // Claude は名前の場所の保護ブランチの tree を読み直す —— 人間が直せるのは保護ブランチで、作業ツリーではない(ADR 0360 決定3)
     const recheck = () =>
-      refuseOnError(() => (harness === "codex" ? withProtectedTipCheckout(checked, workbenchBase, codexAt) : claudeWorkspaceContainment(checked)));
+      refuseOnError(() => (harness === "codex" ? withProtectedTipCheckout(checked, checkoutArea(deps), codexAt) : claudeWorkspaceContainment(checked)));
     try {
       const local = await refuseOnError(async (): Promise<{ notice?: string; tip?: string; capability?: ContainmentCapability } | undefined> => {
         compareContainmentRefs(deps.db, target, clock.now());
         if (harness === "codex" && !deps.codexWorkspaceContainment) throw new DomainError(`codex containment in workspace ${workspace} cannot be verified`);
         if (isRemoteBacked(checked)) return undefined;
         if (harness === "claude-code") return { notice: takeInContainmentRepair(deps.db, target, intake) };
-        return (await checkContainmentIntake(deps.db, target, workbenchBase, codexAt)) ?? {};
+        return (await checkContainmentIntake(deps.db, target, workbenchBase, checkoutArea(deps), codexAt)) ?? {};
       });
       if (local?.capability) {
         const { tip, capability } = local;
@@ -1170,7 +1179,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
             const stopped = task && !isSettled(task.status) &&
               resolveTaskAgent(task, deps.defaultAgentName ?? "", deps.auditorName ?? DEFAULT_AUDITOR_NAME, deps.interviewerName ?? DEFAULT_INTERVIEWER_NAME) === agent &&
               (derivedWorkspace(deps.db, task) ?? deps.workspace?.name) === workspace ? task : undefined;
-            recheckSkillInjection(deps.db, current, resolveWorkspacesBaseDir(deps.workspacesDir), { definition: definition ?? {}, harnesses }, stopped, () => clock.now());
+            recheckSkillInjection(deps.db, current, checkoutArea(deps), { definition: definition ?? {}, harnesses }, stopped, () => clock.now());
           } catch (error) {
             throw new DomainError(error instanceof Error ? error.message : String(error));
           }
@@ -1915,15 +1924,14 @@ async function answerHeldCheckout(deps: SubmitAnswerDeps, question: Task, answer
   const { owner, held, takes } = keptWorkAnswers(deps.db, question);
   if (!held) throw new DomainError(`the board no longer holds the task checkout of task ${owner.id}, so this question takes only "${takes[0]}"`);
   const hidden = (err: unknown) => hideTaskCheckoutLocations(deps.db, owner.id, err instanceof Error ? err.message : String(err));
-  const base = resolveWorkspacesBaseDir(deps.workspacesDir);
   let remove: (() => void) | undefined;
-  if (answer === HELD_CHECKOUT_ANSWERS[0]) remove = discardHeldCheckout(deps.db, question, now(), origin, base);
+  if (answer === HELD_CHECKOUT_ANSWERS[0]) remove = discardHeldCheckout(deps.db, question, now(), origin);
   else {
     const named = taskNamedPlace(deps.db, owner, resolveWorkspaceForAnswer(deps, derivedWorkspace(deps.db, owner), "cannot redo the set-aside without the workspace it keeps into"));
     refuseWhileHeld(deps.db, named.name, "redo the set-aside");
     remove = await withWorkspaceInFlightKey(deps.db, named.name, () => {
       try {
-        return redoSetAside(deps.db, named, question, now(), origin, base);
+        return redoSetAside(deps.db, named, question, now(), origin);
       } catch (err) {
         throw err instanceof DomainError ? err : new DomainError(hidden(err));
       }
@@ -2015,7 +2023,7 @@ export async function submitAnswer(
     // 閉じる前に、持たなくなって残っている checkout を消し直す —— 消せなければ閉じない
     if (!keptWorkAnswers(deps.db, task).held) {
       try {
-        removeUnheldCheckout(deps.db, task, resolveWorkspacesBaseDir(deps.workspacesDir));
+        removeUnheldCheckout(deps.db, task);
       } catch (err) {
         throw new DomainError(`the board could not remove the task checkout it no longer holds: ${hideTaskCheckoutLocations(deps.db, task.parent_id, err instanceof Error ? err.message : String(err))}`);
       }

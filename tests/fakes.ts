@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { type Duplex, PassThrough } from "node:stream";
 import { expect, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -12,7 +12,7 @@ import type {
   AllocationReviewInput,
 } from "../src/allocation-review.js";
 import type { Amounts } from "../src/allotments.js";
-import { type BoardCall, type BoardCallSpec, createBoardCalls } from "../src/board-call.js";
+import { type BoardCall, type BoardCallSpec, createBoardCalls, type InArea } from "../src/board-call.js";
 import type { BoardCallAnswer, BoardCallSetting, BoardCallUsage } from "../src/board-call-usage.js";
 import type { PromptPart } from "../src/board-prose.js";
 import { runClaudeBoardCallJson } from "../src/claude-board-call-runner.js";
@@ -67,7 +67,6 @@ import type { Landing } from "../src/landing.js";
 import type { InjectionQuery } from "../src/memory.js";
 import { projectionPending } from "../src/precedent.js";
 import {
-  type AllotmentHit,
   type ContainedProcess,
   type ContainerProcess,
   type ContainerRuntime,
@@ -99,6 +98,7 @@ import { TranscriptStore, workerPromptRecord } from "../src/transcript-store.js"
 import type { TranslationClient, TranslationResult } from "../src/translate.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import type { WorkerAdapter, WorkerExit } from "../src/worker.js";
+import type { AreaAmounts, WorkerArea } from "../src/worker-area.js";
 import { protectedBranch, type WorkspaceConfig } from "../src/workspace.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -432,7 +432,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
     board_call: { memory: 512 * 1024 ** 2, pids: 64 },
   };
   private scriptedBoardCallLimit = Number.POSITIVE_INFINITY;
-  private readonly reportHit = new Map<string, (resource: AllotmentHit["resource"]) => void>();
+  private readonly reportHit = new Map<string, (resource: keyof Amounts) => void>();
   /** 容器の中の process の一覧が読まれた回数(ADR 0452 決定2)。待ちの窓を本物の読みの後ろに置くテストが読む。 */
   processReads = 0;
 
@@ -468,7 +468,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
   }
 
   /** この id の容器が取り分に当たった、の観測。`hold` と同じく task id でも名指せる。 */
-  hitAllotment(id: string, resource: AllotmentHit["resource"]): void {
+  hitAllotment(id: string, resource: keyof Amounts): void {
     this.reportHit.get(this.sessionsByTask.get(id) ?? id)!(resource);
   }
 
@@ -520,6 +520,52 @@ export class FakeContainerRuntime implements ContainerRuntime {
     };
   }
 }
+
+/** worker の区画の偽物(ADR 0477 決定4)。前提検査は成立し、空きは尽きていない —— 別の filesystem は CI でも開発機でも作れない。
+ *  `path` を省くと、テストの終わりに消える dir を使う。 */
+export class FakeWorkerArea implements WorkerArea {
+  readonly path: string;
+  private capability: ContainerRuntimeCapability = { available: true };
+  /** 区画の大きさ。区画を広げるテストが書き換える。 */
+  readonly amounts: AreaAmounts = { disk: 20 * 1024 ** 3, inodes: 1_000_000 };
+  private ranOut: keyof AreaAmounts | undefined;
+
+  constructor(path?: string) {
+    if (path === undefined) {
+      path = mkdtempSync(join(tmpdir(), "tidepool-area-"));
+      onTestFinished(() => rmSync(path!, { recursive: true, force: true }));
+    } else mkdirSync(path, { recursive: true });
+    this.path = realpathSync(path);
+  }
+
+  /** 前提検査を不成立にスクリプトする。reason 無しで呼ぶと成立に戻る。 */
+  scriptPreflight(reason?: string): void {
+    this.capability = reason === undefined ? { available: true } : { available: false, reason };
+  }
+
+  /** 空きが尽きたことにする。引数無しで呼ぶと空きが戻る。 */
+  exhaust(resource?: keyof AreaAmounts): void {
+    this.ranOut = resource;
+  }
+
+  preflight = () => this.capability;
+  size = () => this.amounts;
+  exhausted = () => this.ranOut;
+}
+
+/** 注文を受けて答えを返すだけの関数を Board call の口にする。置き場は本物と同じく使う間だけ在る dir で、容器の帳簿は持たない。 */
+export function asBoardCall(call: (...args: any[]) => Promise<unknown>): BoardCall {
+  return Object.assign(call, { inArea: inTempArea }) as BoardCall;
+}
+
+export const inTempArea: InArea = async (prefix, use) => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), prefix));
+  try {
+    return await use(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
 
 /** FakeGitHubClient を通して開いていない PR の head —— 盤面が push した sha として記録に直接書くテストもこれを使う
  *  (ADR 0231 決定4)。 */
@@ -1425,8 +1471,8 @@ export class FakeBehaviorDraftClient implements BehaviorDraftClient {
 
 /** 盤面側 supervisor を fake の容器機構の上に1行で組む — scheduler / watchdog を
  *  直に呼ぶテストが毎回2行書かないための口。 */
-export function fakeContainers(runtime: FakeContainerRuntime = new FakeContainerRuntime()): ProcessContainers {
-  return new ProcessContainers(runtime);
+export function fakeContainers(runtime: FakeContainerRuntime = new FakeContainerRuntime(), area: WorkerArea = new FakeWorkerArea()): ProcessContainers {
+  return new ProcessContainers(runtime, area);
 }
 
 /** 容器 = CLI root process 1本 の容器機構: force は root への SIGKILL、空の観測は
@@ -1508,7 +1554,7 @@ export function containerHarness(
 /** 実 adapter に渡す supervisor を process 境界1つから組む。`spawn` を省くと実
  *  process を起こす(実 CLI は起こさない — ADR 0027)。 */
 export function passthroughContainers(spawn: ContainerSpawn = defaultSpawn): ProcessContainers {
-  return new ProcessContainers(passthroughContainerRuntime(spawn));
+  return new ProcessContainers(passthroughContainerRuntime(spawn), new FakeWorkerArea());
 }
 
 /** registry が assignee を解決できない2つの形(agent 名の quarantine の入口が受ける型)。
@@ -1582,7 +1628,7 @@ export const answerSkillsFromDisk = (args: readonly string[], cwds: readonly str
  *  null を返すと口が答えを返さなかった(上限到達)ことにする。`calls` に注文と、stdin に流れた要求(initialize を除く)を残す。 */
 export function fakeAppServerCall(answer: (args: readonly string[], cwds: readonly string[], env: NodeJS.ProcessEnv) => unknown) {
   const calls: Array<{ spec: BoardCallSpec; requests: Array<{ method: string; params: any }> }> = [];
-  const call = (async (spec: BoardCallSpec, read: (proc: ContainedProcess, done: () => void) => (code: number | null) => unknown) => {
+  const call = asBoardCall(async (spec: BoardCallSpec, read: (proc: ContainedProcess, done: () => void) => (code: number | null) => unknown) => {
     const io = { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() };
     const finish = read(io as unknown as ContainedProcess, () => {});
     const requests = String(io.stdin.read())
@@ -1596,7 +1642,7 @@ export function fakeAppServerCall(answer: (args: readonly string[], cwds: readon
     io.stdout.end([{ id: 1, result: {} }, ...results].map((line) => `${JSON.stringify(line)}\n`).join(""));
     await once(io.stdout, "end");
     return finish(0);
-  }) as BoardCall;
+  });
   return { call, calls };
 }
 
@@ -1683,8 +1729,9 @@ export function recordingSpawn() {
    *  `onTestFinished` から呼べる —— exit を撃つと閉じた DB に後始末が書きにいく。 */
   const removeClaudeTaskTempsAndConfigDirs = () => {
     for (const { env } of calls) {
+      // 区画の下の dir だけ —— 盤面の外の path を env に持つ呼び出しもある
       for (const dir of [env.TMPDIR, env.CLAUDE_CONFIG_DIR]) {
-        if (dir && basename(dir).startsWith("tidepool-claude-")) rmSync(dir, { recursive: true, force: true });
+        if (dir && /^(tidepool-)?area(-|$)/.test(basename(dirname(dir)))) rmSync(dir, { recursive: true, force: true });
       }
     }
   };
@@ -1809,7 +1856,7 @@ export async function driveCodexPreflight(
   } = {},
 ) {
   const spawn = recordingSpawn();
-  const { boardCall } = containerHarness(passthroughContainers(spawn.spawn));
+  const { boardCall, containers } = containerHarness(passthroughContainers(spawn.spawn));
   const codexHome = overrides.codexHome ?? await tempDir("tidepool-codex-home-");
   const statFolder = overrides.statFolder ?? (() => {
     throw Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" });
@@ -1853,7 +1900,7 @@ export async function driveCodexPreflight(
     spawn.emitExitAt(before.length + 1, 0, null);
   }
 
-  return { spawn, capability, index: spawn.calls.length - 1, listedCwd, workAppServerRequests };
+  return { spawn, capability, index: spawn.calls.length - 1, listedCwd, workAppServerRequests, areaPath: containers.areaPath };
 }
 
 /** `claude -p --output-format json` の封筒が報告する usage —— 答えを取りに行く Board call は、これが無いと失敗する(ADR 0299 決定4)。 */
@@ -1865,14 +1912,14 @@ export const CLI_ENVELOPE_USAGE = {
 /** 口へ出た注文を写し取り、答えを返さない(null)偽の口。 */
 export function specRecordingCall() {
   const specs: BoardCallSpec[] = [];
-  const call = (async (spec: BoardCallSpec) => (specs.push(spec), null)) as BoardCall;
+  const call = asBoardCall(async (spec: BoardCallSpec) => (specs.push(spec), null));
   return { call, specs };
 }
 
 /** `exec` を `execThrough` 越しに呼ぶ ExecFn —— `exec` が受け取る args は、答えの姿勢を足して口へ出る最終の argv(ADR 0341 決定2)。 */
 export const answerExec = (exec: ExecFn): ExecFn =>
   execThrough(
-    (async (spec: BoardCallSpec) => ({ exitCode: 0, stdout: await exec(spec.command, spec.args, spec.env, spec.input), stderr: "" })) as BoardCall,
+    asBoardCall(async (spec: BoardCallSpec) => ({ exitCode: 0, stdout: await exec(spec.command, spec.args, spec.env, spec.input), stderr: "" })),
     "answer",
   );
 
