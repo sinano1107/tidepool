@@ -47,6 +47,10 @@ export const processGroupContainerRuntime: ContainerRuntime = {
   // 見つけられない。この不在そのものが #465 の測定結果の一部である。
   preflight: () => ({ available: true }),
   create: createProcessGroup,
+  // 量を縛る機構が無い(ADR 0477 決定3 を満たさない)。採用されていない候補のために広げない
+  allotment: () => {
+    throw new Error("the process-group candidate limits nothing");
+  },
 };
 
 function createProcessGroup(): ProcessContainer {
@@ -131,5 +135,7 @@ function createProcessGroup(): ProcessContainer {
       if (live === 0) armEmptyWatch();
     },
     reclaimed,
+    onAllotmentHit: () => {},
+    checkAllotment: () => {},
   };
 }

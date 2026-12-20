@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { containerRuntimeFor } from "../../src/cgroup-container.js";
 import {
   type ContainedProcess,
@@ -322,9 +322,19 @@ function limitHits(pid: number, file: "memory.events" | "pids.events", key: stri
   return Number(line?.split(" ")[1] ?? 0);
 }
 
+/** supervisor を通さずに開く Board call の容器 —— supervisor は当たった容器をその場で回収するので、回収の前の kernel の数はここでしか読めない。 */
+function openUnsupervised(id: string): ProcessContainer {
+  const container = probe!.runtime.create(id, "board_call");
+  onTestFinished(() => {
+    container.forceReclaim();
+    return container.reclaimed;
+  });
+  return container;
+}
+
 // 上限の2行は、値が小さく必ずホストに収まる Board call の容器で測る —— 縛る機構は worker session の容器と同じ(ADR 0477 決定2)
 it.skipIf(probeName !== "cgroup")("メモリを使い続ける子孫は、ホストを使い切る前に容器の memory.max で殺される", async () => {
-  const container = open("memory-hog", "board_call");
+  const container = openUnsupervised("memory-hog");
   const exitFile = join(work, "hog-exit");
   hostile(
     container,
@@ -339,13 +349,13 @@ exec sleep 300`,
   if (root === undefined) throw new Error("unreachable");
   expect(limitHits(root, "memory.events", "oom")).toBeGreaterThan(0); // ホスト全体の OOM ではなく、この容器の上限
 
-  containers.forceReclaim("memory-hog");
-  await containers.reclaimed("memory-hog");
+  container.forceReclaim();
+  await container.reclaimed;
   await vi.waitFor(() => expect(recordedPids().filter(alive)).toEqual([]), { timeout: 15_000 });
 }, 90_000);
 
 it.skipIf(probeName !== "cgroup")("fork し続ける子孫は容器の pids.max で止まり、盤面の側は fork できる", async () => {
-  const container = open("fork-bomb", "board_call");
+  const container = openUnsupervised("fork-bomb");
   const attempts = 500;
   hostile(
     container,
@@ -365,10 +375,75 @@ exec sleep 300`,
   expect(recordedPids().length).toBeLessThan(attempts);
   execFileSync("/bin/true"); // 容器が満杯の間も、runner の側の fork は通る
 
-  containers.forceReclaim("fork-bomb");
-  await containers.reclaimed("fork-bomb");
+  container.forceReclaim();
+  await container.reclaimed;
   await vi.waitFor(() => expect(recordedPids().filter(alive)).toEqual([]), { timeout: 15_000 });
 }, 60_000);
+
+// 当たりの観測(ADR 0477 決定6)。force を撃つのは当たりを観測した supervisor だけなので、空になったことが「signal が届いた」ことを言う
+it.skipIf(probeName !== "cgroup").each([
+  ["memory", `'${process.execPath}' -e 'const held = []; for (;;) held.push(Buffer.alloc(16 * 1024 * 1024, 1));'`],
+  ["pids", "i=0; while [ $i -lt 500 ]; do sleep 300 & i=$((i+1)); done"],
+] as const)("取り分(%s)に当たった容器は、当たったことが残り、誰も force を撃たなくても回収される", async (resource, script) => {
+  const container = open(`hit-${resource}`, "board_call");
+  hostile(container, `echo $$ >> "$CANARY_PIDS"\n${script}\nexec sleep 300`);
+
+  await containers.reclaimed(`hit-${resource}`);
+
+  expect(containers.observeAllotmentHit(`hit-${resource}`)).toEqual({ unit: "board_call", resource, amount: containers.allotment("board_call")[resource] });
+  await vi.waitFor(() => expect(recordedPids().filter(alive)).toEqual([]), { timeout: 15_000 });
+}, 90_000);
+
+it.skipIf(probeName !== "cgroup")("容器の親のメモリが先に尽きて process が殺されても、その容器は自分の取り分に当たっていない", async () => {
+  const container = open("parent-oom", "board_call");
+  const exitFile = join(work, "parent-oom-exit");
+  hostile(
+    container,
+    `echo $$ >> "$CANARY_PIDS"
+while [ ! -e '${join(work, "go")}' ]; do sleep 0.1; done
+'${process.execPath}' -e 'const held = []; for (;;) held.push(Buffer.alloc(16 * 1024 * 1024, 1));'
+echo $? > '${exitFile}'
+exec sleep 300`,
+  );
+  await vi.waitFor(() => expect(recordedPids()).toHaveLength(1), { timeout: 15_000 });
+  const [root] = recordedPids();
+  if (root === undefined) throw new Error("unreachable");
+  // 容器の取り分(512 MiB)より小さい上限を、容器の親(worker の取り分)に一時的に書く
+  const parentLimit = join(dirname(cgroupOf(root)), "memory.max");
+  const original = readFileSync(parentLimit, "utf8");
+  onTestFinished(() => writeFileSync(parentLimit, original));
+  writeFileSync(parentLimit, String(300 * 1024 ** 2));
+  writeFileSync(join(work, "go"), "");
+
+  await vi.waitFor(() => expect(readFileSync(exitFile, "utf8").trim()).toBe("137"), { timeout: 60_000 }); // SIGKILL
+
+  expect(limitHits(root, "memory.events", "oom_kill")).toBeGreaterThan(0);
+  expect(limitHits(root, "memory.events", "oom")).toBe(0);
+  expect(containers.observeAllotmentHit("parent-oom")).toBeUndefined();
+  expect(alive(root)).toBe(true);
+}, 90_000);
+
+it.skipIf(probeName !== "cgroup")("取り分より大きい file を書いて page cache が回収されるだけなら、上限に届いても当たっていない", async () => {
+  // tmpfs(`/tmp` の既定)は回収できないメモリなので、ディスクの上に書く
+  const onDisk = mkdtempSync("/var/tmp/tidepool-canary-");
+  onTestFinished(() => rmSync(onDisk, { recursive: true, force: true }));
+  const container = open("page-cache", "board_call");
+  const exitFile = join(work, "dd-exit");
+  hostile(
+    container,
+    `echo $$ >> "$CANARY_PIDS"
+dd if=/dev/zero of='${onDisk}/big' bs=1M count=1500
+echo $? > '${exitFile}'
+exec sleep 300`,
+  );
+  await vi.waitFor(() => expect(readFileSync(exitFile, "utf8").trim()).toBe("0"), { timeout: 90_000 });
+
+  const [root] = recordedPids();
+  if (root === undefined) throw new Error("unreachable");
+  expect(limitHits(root, "memory.events", "max")).toBeGreaterThan(0); // 上限には本当に届いている
+  expect(containers.observeAllotmentHit("page-cache")).toBeUndefined();
+  expect(alive(root)).toBe(true);
+}, 120_000);
 
 it("回収を終えた容器は残骸を残さない — 次の boot の前提検査が成立したままである", () => {
   // 残骸の有無を先に見る: `preflight` は空の残骸を rmdir して available を返すので、

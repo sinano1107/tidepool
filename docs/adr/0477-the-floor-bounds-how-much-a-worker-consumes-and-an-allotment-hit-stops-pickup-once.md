@@ -1,5 +1,7 @@
 # 床は worker が消費する量も縛り、取り分に当たった session は pickup を1回だけ止める
 
+**Status 追記: 決定6 の「取り分に当たった」の読み方と、当たっても停止を立てない場合を定めた(2026-12-20、issue #4475)。** メモリは、容器自身の `memory.events` の `oom` と `oom_kill` がどちらも増えたか、`max` が増えてその時点の `anon` + `shmem` が `memory.max` の9割以上であること。process の数は、`pids.events` の `max` が増えたこと。`oom_kill` だけなら親の cgroup かホストのメモリ不足による kill で、この session の取り分ではない。`max` だけなら page cache が回収されただけで、何も失敗していない。`oom_kill` を待つだけでは、殺されずに止まりかけたまま残る session を見落とす。9割はコードの定数である。task が決着した後に表に出た当たりは停止を立てない —— 走らせ直す task が無く、成果はもう記録されている。実測の表は [#4475 のコメント](https://github.com/sinano1107/tidepool/issues/4475#issuecomment-7884997013)に置く。
+
 2026-12-10 の grilling(issue #3130)で決定。床はこれまで、worker が**どこに**書けて何を読めるかだけを縛り、**どれだけ**使えるかは
 縛っていなかった。盤面と worker は同じ uid で動き、ホストの一時置き場、ディスク、メモリ、process の数を共有している。そのため
 worker 1つがそれらを使い切ると、盤面自身の作業も一緒に落ちる。悪意は要らない。worker の `TMPDIR` と cache は task temp に向いており

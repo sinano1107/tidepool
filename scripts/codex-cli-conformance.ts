@@ -90,6 +90,7 @@ const { call } = createBoardCalls({
   onReclaimTimeout: (reason) => console.warn(reason),
   checkCliVersion: async () => ({ available: true }),
   onCliVersionMismatch: () => {},
+  onAllotmentHit: (hit, who) => console.warn(`${who} reached its ${hit.resource} limit (${hit.amount})`),
 });
 const codexHome = process.env.CODEX_HOME ?? resolveBoardPlaces(process.env).codexHome;
 // ADR 0512 決定3: preflight の permission canary は盤面の家の spawn ごとの HOME の置き場の read の行を確かめる

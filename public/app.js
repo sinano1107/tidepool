@@ -4616,6 +4616,13 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
       "warn",
       "moved to front \u2014 pickup blocked",
       "the board's record container cannot be written"
+    ),
+    // ADR 0477 決定6: 当たったのが worker session か Board call かは question が言う
+    workerAllotment: () => halt(
+      { color: "var(--coral-4)", line: "a session reached its limit \xB7 nothing starts", meta: "see the repair question", taskId: null },
+      "warn",
+      "moved to front \u2014 pickup blocked",
+      "a worker session or Board call reached its limit"
     )
     // 門そのもの (ADR 0133 決定3 / #749 User Story 8): HALT_KINDS に1つ足して
     // ここを更新しないと typecheck が落ちる。これがあるので下の引きに `?.` は要らない

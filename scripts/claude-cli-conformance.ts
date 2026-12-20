@@ -64,6 +64,7 @@ const { call } = createBoardCalls({
   onReclaimTimeout: (reason) => console.warn(reason),
   checkCliVersion: async () => ({ available: true }),
   onCliVersionMismatch: () => {},
+  onAllotmentHit: (hit, who) => console.warn(`${who} reached its ${hit.resource} limit (${hit.amount})`),
 });
 /** neutral cwd。`settings` を渡せば、その repo の `.claude/settings.json` を置く(ADR 0303 決定4)。 */
 const neutralCwd = (settings?: object) => {

@@ -65,11 +65,15 @@ import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf,
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
+import type { ProcessContainers } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import {
+  allotmentOf,
+  DO_NOT_RUN_TASK,
   endSentence,
   GIVE_UP_THE_LOST_REFS,
   openQuarantineQuestion,
+  parseAllotmentStopValue,
   parseSkillInjectionPairValue,
   parseTableRowEffortValue,
   parseTableRowValue,
@@ -148,6 +152,7 @@ import {
   QuestionClosedError,
   type RecipientRegistry,
   type RegisterTaskInput,
+  registerFailureQuestion,
   registerTask,
   resolverMarkOf,
   resolveTaskAgent,
@@ -163,7 +168,7 @@ import {
   unsettledOpenersOf,
   whyNoReturnDestination,
 } from "./tasks.js";
-import { type FailedTeardownCheck, stopResolverByBoard, teardownStep, type UnclosedSessionCheck, writeStoppingFallingResolver } from "./teardown.js";
+import { type FailedTeardownCheck, sessionInTeardown, stopResolverByBoard, teardownStep, type UnclosedSessionCheck, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
@@ -803,6 +808,8 @@ export interface QuarantineCheckDeps {
   codexWorkspaceContainment?: CodexWorkspaceCheck;
   /** ADR 0266 決定3: 盤面の記録の器の dir —— 解放の検査はここへ一時ファイルを書いて消す。Absent → その確認への回答は拒まれる。 */
   recordDir?: string;
+  /** ADR 0477 決定6: 取り分を導き直す口。Absent → 取り分の停止への回答は拒まれる。 */
+  containers?: Pick<ProcessContainers, "preflight" | "allotment">;
   /** 面接室の在り処を導く規約の基点(ADR 0018)。Absent → `resolveWorkspacesBaseDir` 自身の既定(scheduler と同じ)。 */
   workspacesDir?: string;
   /** 面接室の Quarantine への回答が倒す RCA に当てる、直接 cancel と同じ門の resolver(ADR 0385 決定4)。必須の鍵 —— 合成 root が渡し忘れれば
@@ -813,7 +820,7 @@ export interface QuarantineCheckDeps {
 /** 解除の門の map(ADR 0137 決定5)。材料が無い種類は map に載らず、その確認への
  *  回答は拒まれる —— 検証できないまま受理する経路は無い。 */
 export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
-  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, recordDir } = deps;
+  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, recordDir, containers } = deps;
   // modelProbes / clock は下の `modelProbes && clock` の内側でだけ呼ぶので、絞った型で受け取る
   const recheckRow = async (
     presentProbes: Partial<Record<Provider, ModelProbe>>,
@@ -1222,6 +1229,38 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
           probeRecordContainer(recordDir);
         } catch (err) {
           throw new DomainError(`the board's record container ${recordDir} still cannot be written: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    }),
+    // 検査を通らない「走らせない」は完全一致だけで選ぶ —— 綴りの違う回答で、広げていない取り分の停止が解けないように
+    ...(containers && clock && {
+      workerAllotment: async (value, answer) => {
+        const stop = parseAllotmentStopValue(value!);
+        const { task_id } = stop;
+        if (task_id !== undefined && answer === DO_NOT_RUN_TASK) {
+          return {
+            withAnswer: () => {
+              if (sessionInTeardown(deps.db)?.taskId === task_id) {
+                throw new DomainError(`the board is still cleaning up after task ${task_id}'s session — answer again once that has finished`);
+              }
+              const task = getTask(deps.db, task_id)!;
+              if (task.status !== "todo") return; // 停止の間に cancel された task には問うことが無い
+              registerFailureQuestion(
+                deps.db,
+                task,
+                `stopped at its limit of ${allotmentOf(stop)}: ${task.title}`,
+                `the worker session for task "${task.title}" (${task_id}) reached its limit of ${allotmentOf(stop)} and the board reclaimed it. ` +
+                  `The human answered "${DO_NOT_RUN_TASK}".`,
+                clock.now(),
+              );
+            },
+          };
+        }
+        const preflight = containers.preflight();
+        if (!preflight.available) throw new DomainError(`the board cannot derive the limit again: ${preflight.reason}`);
+        const now = { resource: stop.resource, amount: containers.allotment(stop.unit)[stop.resource] };
+        if (now.amount <= stop.amount) {
+          throw new DomainError(`the limit was not raised: it is now ${allotmentOf(now)}, and it was ${allotmentOf(stop)} when this question was raised`);
         }
       },
     }),

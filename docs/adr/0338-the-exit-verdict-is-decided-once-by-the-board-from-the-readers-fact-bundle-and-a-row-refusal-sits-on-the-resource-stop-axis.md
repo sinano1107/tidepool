@@ -1,5 +1,7 @@
 # exit の決着は読み手の事実の束から盤面が1箇所で1度決め、行の拒否は資源の停止と同じ軸に乗る
 
+**Status 追記: 決定2 の順に、人間の停止と停止の間に「取り分に当たったこと」が加わる —— 当たった session の task は、ターンが走っていても `todo` へ戻り、failure question は立たない([ADR 0477](0477-the-floor-bounds-how-much-a-worker-consumes-and-an-allotment-hit-stops-pickup-once.md) 決定6、2026-12-20、issue #4475)。**
+
 **Status 追記: 決定5「ターンが走ったかは記録に書かない」は覆った —— `worker_exited` が記録し、前の session の文と1度だけ渡す文が読む([ADR 0487](0487-a-zero-turn-session-did-not-run-for-the-sessions-after-it-the-exit-records-whether-a-turn-ran-and-unknown-leans-toward-telling-the-worker.md) 決定4、2026-12-10、issue #4406)。**
 
 **Status 追記: 決定1 の束の停止は、非同期の出所(Codex の exit 時の probe)からも届く —— 分類の Promise は真偽値ではなく probe から分かる事実(上限到達・停止)で解決し、盤面は解決した停止を読む([ADR 0348](0348-the-openai-probe-results-resource-stop-has-one-owner-at-any-observation-point-and-the-exit-reread-only-withholds-throttle-writes.md) 決定4、2026-11-02、issue #2792 / #2776)。**

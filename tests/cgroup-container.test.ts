@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { boardContainerRuntimeFor, containerRuntimeFor } from "../src/cgroup-container.js";
-import type { ContainerRuntime, ContainerRuntimeCapability, ContainerUnit } from "../src/process-container.js";
+import { type ContainerRuntime, type ContainerRuntimeCapability, type ContainerUnit, ProcessContainers } from "../src/process-container.js";
 import { type FakeCgroupfs, fakeCgroupfs } from "./fake-cgroupfs.js";
 
 // kernel だけが返す EBUSY を演じるため。既定は本物のまま
@@ -407,4 +407,77 @@ it("上限を書けなかった容器は渡されない — 上限の無いま�
   mkdirSync(join(paths.containers, "container-42", "pids.max"), { recursive: true });
 
   expect(() => runtime.create("42", "worker_session")).toThrow("pids.max");
+});
+
+/** 取り分を書いた Board call の容器1つ(上限は 512 MiB と 64)と、kernel の代わりに書く数のファイル。 */
+async function limitedContainer() {
+  const paths = await fakeCgroupfs();
+  const containers = new ProcessContainers(ready(paths));
+  const container = containers.open("call-1", "board_call");
+  const dir = join(paths.containers, "container-call-1");
+  const kernel = ({ oomKill = 0, oom, max = 0, anon = 0, shmem = 0, pidsMax = 0, populated = 1 }: Partial<Record<"oomKill" | "oom" | "max" | "anon" | "shmem" | "pidsMax", number>> & { populated?: 0 | 1 }) => {
+    writeFileSync(join(dir, "memory.stat"), `anon ${anon}\nfile ${512 * MIB}\nshmem ${shmem}\n`);
+    writeFileSync(join(dir, "pids.events"), `max ${pidsMax}\n`);
+    writeFileSync(join(dir, "memory.events"), `low 0\nhigh 0\nmax ${max}\noom ${oom ?? oomKill}\noom_kill ${oomKill}\noom_group_kill 0\n`);
+    events(paths, "call-1", populated);
+  };
+  kernel({});
+  const killed = () => existsSync(join(dir, "cgroup.kill"));
+  return { containers, container, kernel, killed, cwd: paths.mount };
+}
+
+const MIB = 1024 ** 2;
+
+// 実測の表は #4475 のコメント 7884997013
+it.each([
+  ["容器自身の上限で process が殺された", { oomKill: 1 }, "memory"],
+  ["process は殺されたが、尽きたのは容器の上限ではなく親かホストのメモリ", { oom: 0, oomKill: 1 }, undefined],
+  ["上限に届き、回収できないメモリが上限の9割ある", { max: 5, anon: 400 * MIB, shmem: 61 * MIB }, "memory"],
+  ["上限に届いたが、占めているのは回収できる page cache", { max: 861, anon: 40 * MIB }, undefined],
+  ["上限に届いたが、回収できないメモリは9割に届かない", { max: 861, anon: 400 * MIB, shmem: 60 * MIB }, undefined],
+  ["process の数の上限に届いた", { pidsMax: 1 }, "pids"],
+  ["どの上限にも届いていない", { anon: 500 * MIB }, undefined],
+] as const)("取り分に当たったかは kernel の数から読む: %s(ADR 0477 決定6)", async (_, state, resource) => {
+  const { containers, kernel, killed } = await limitedContainer();
+
+  kernel(state);
+
+  expect(containers.observeAllotmentHit("call-1")).toEqual(
+    resource && { unit: "board_call", resource, amount: { memory: 512 * MIB, pids: 64 }[resource] },
+  );
+  expect(killed()).toBe(resource !== undefined); // 当たった単位はその場で回収される
+});
+
+it("page cache で上限に届いた後にメモリが増えただけなら当たっていない — 上限に届いた回数がまた増えた時点の量で読む", async () => {
+  const { containers, kernel } = await limitedContainer();
+  kernel({ max: 861 });
+  expect(containers.observeAllotmentHit("call-1")).toBeUndefined();
+
+  kernel({ max: 861, anon: 470 * MIB });
+  expect(containers.observeAllotmentHit("call-1")).toBeUndefined();
+
+  kernel({ max: 862, anon: 470 * MIB });
+  expect(containers.observeAllotmentHit("call-1")).toMatchObject({ resource: "memory" });
+});
+
+it("走っている間に当たったら、誰も読まなくても kernel の signal で回収が撃たれる", async () => {
+  const { container, kernel, killed, cwd } = await limitedContainer();
+  const child = container.spawn("/bin/sleep", ["5"], { cwd, env: process.env });
+  onTestFinished(() => void child.kill("SIGKILL"));
+  await settle(); // macOS の監視は張った直後の書き込みを落とす(inotify は同期)
+
+  kernel({ pidsMax: 1 });
+
+  await vi.waitFor(() => expect(killed()).toBe(true));
+});
+
+it("当たったのと同時に空になった容器でも、当たった事実は残る — root ごと OOM で殺された session の exit が後から読む", async () => {
+  const { containers, container, kernel, cwd } = await limitedContainer();
+  const child = container.spawn("/bin/sleep", ["5"], { cwd, env: process.env });
+  kernel({ oomKill: 1, populated: 0 });
+  child.kill("SIGKILL");
+
+  await container.reclaimed;
+
+  expect(containers.observeAllotmentHit("call-1")).toMatchObject({ resource: "memory" });
 });

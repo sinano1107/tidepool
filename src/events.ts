@@ -30,10 +30,10 @@ export interface RowRefusal {
   cause: RowRefusalCause;
 }
 
-/** pickup を止めた資源の Quarantine(ADR 0274 決定2)と、0ターンで終わった session が署名で止めた資源(ADR 0331 決定3・4):
- *  種類・値(盤面全体の封じ込めは null)・登録の理由。 */
+/** pickup を止めた資源の Quarantine(ADR 0274 決定2)と、0ターンで終わった session が署名で止めた資源(ADR 0331 決定3・4)と、
+ *  session が当たった取り分(ADR 0477 決定6): 種類・値(盤面全体の封じ込めは null)・登録の理由。 */
 export interface ResourceStop {
-  quarantine: "workspaceContainment" | "workspace" | "agent" | "providerAuth" | "containment" | "workerMcpReachability" | "skillInjection";
+  quarantine: "workspaceContainment" | "workspace" | "agent" | "providerAuth" | "containment" | "workerMcpReachability" | "skillInjection" | "workerAllotment";
   value: string | null;
   reason: string;
 }
@@ -240,7 +240,8 @@ export type EventPayload =
    *  —— 盤面の view は作業ツリーがこの版のままの path だけを運ばない(決定4)。空なら前回の書き換えは解消済み。 */
   | { kind: "worker_withheld_sections"; checkout: string; declaration: string | null; sections: { path: string; heading: string }[]; written: { path: string; blob: string; mode?: string }[]; reapplied?: true }
   // ADR 0331 決定2・9: process は起きたが0ターンで終わった session が資源の署名を持ち、止めた資源を先に登録して位置を変えずに
-  // `todo` へ戻された。pickup_stopped は流用しない —— 後始末が「process を持たなかった」と読み、checkout を休止位置へ戻さなくなる
+  // `todo` へ戻された。取り分に当たった session(`quarantine: "workerAllotment"`、ADR 0477 決定6)だけは、ターンが走っていても同じく戻される ——
+  // ターンが走ったかは `worker_exited` の turn_ran が言う。pickup_stopped は流用しない —— 後始末が「process を持たなかった」と読み、checkout を休止位置へ戻さなくなる
   | ({ kind: "session_stopped_by_resource"; worker_spawned_event_id: number } & ResourceStop)
   // ADR 0073: a completed root work task had no commits to carry to its
   // protected branch. This is a board-observed fact, not a human decision.

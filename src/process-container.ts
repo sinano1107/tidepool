@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn } from "node:child_process";
+import type { Amounts } from "./allotments.js";
 import type { SandboxCapability } from "./sandbox.js";
 
 /** 容器の中で走る1つの process の口。`ContainerSpawn` が返すもので、adapter が
@@ -71,6 +72,13 @@ export interface ContainerProcess {
 /** 容器の単位の種類。容器に書く session の取り分はこれで決まる(ADR 0477 決定2)。 */
 export type ContainerUnit = "worker_session" | "board_call";
 
+/** 単位が session の取り分に当たった事実(GLOSSARY.md「取り分の停止」)。`amount` は当たったときの取り分。 */
+export interface AllotmentHit {
+  unit: ContainerUnit;
+  resource: keyof Amounts;
+  amount: number;
+}
+
 /** 1つの単位(worker session、または Board call 1回)ぶんの容器(GLOSSARY.md「容器」)。 */
 export interface ProcessContainer {
   /** 中の process の一覧。成果を記録する verb の門の材料にだけ使う(ADR 0452 決定2)。一回限りの scan なので
@@ -94,6 +102,10 @@ export interface ProcessContainer {
    *  観測口である。容器は空になったら二度と populated に戻らない(盤面は回収済み
    *  の容器へ spawn しない)ので、単調な signal で表せる。 */
   readonly reclaimed: Promise<void>;
+  /** 取り分に当たったことの観測(ADR 0477 決定6)。知らせるのは1度だけで、`reclaimed` より後には知らせない。 */
+  onAllotmentHit(listener: (hit: AllotmentHit) => void): void;
+  /** 当たったかを今読み、当たっていれば listener へ知らせる —— signal がまだ届いていない当たりを、exit の決定が落とさないため。 */
+  checkAllotment(): void;
 }
 
 /** 容器機構(container runtime)— ADR 0099 決定2 が立てる唯一の新しい seam。
@@ -109,6 +121,8 @@ export interface ContainerRuntime {
   preflight(live?: ReadonlySet<string>): ContainerRuntimeCapability;
   /** 単位1つぶん(worker session 1つ、または Board call 1回)の容器を作る。 */
   create(id: string, unit: ContainerUnit): ProcessContainer;
+  /** 最後に成立した前提検査が導いた、その単位の session の取り分。 */
+  allotment(unit: ContainerUnit): Amounts;
 }
 
 /** 盤面側 supervisor(ADR 0099 決定2)。seam ではなく共通 module であり、
@@ -121,10 +135,18 @@ export interface ContainerRuntime {
 export class ProcessContainers {
   private readonly live = new Map<string, { container: ProcessContainer; forced: boolean }>();
 
+  /** 取り分に当たった単位。exit の決定は容器が空になって `live` から消えた後にも読むので、別に持つ。 */
+  private readonly hits = new Map<string, AllotmentHit>();
+
   constructor(private readonly runtime: ContainerRuntime) {}
 
   preflight(): ContainerRuntimeCapability {
     return this.runtime.preflight(new Set(this.live.keys()));
+  }
+
+  /** 最後に成立した前提検査が導いた session の取り分 —— 導き直すには先に `preflight` を撃つ。 */
+  allotment(unit: ContainerUnit): Amounts {
+    return this.runtime.allotment(unit);
   }
 
   /** 盤面が単位ごとに**先に**作る —— worker session なら pickup 時、Board call
@@ -139,6 +161,11 @@ export class ProcessContainers {
     if (existing) return existing.container;
     const container = this.runtime.create(id, unit);
     this.live.set(id, { container, forced: false });
+    // ADR 0477 決定6: 当たった単位は、観測したその場で回収する
+    container.onAllotmentHit((hit) => {
+      this.hits.set(id, hit);
+      this.forceReclaim(id);
+    });
     // 空になった容器は帳簿から消える。通常終了の単位もここを通るので、
     // 残るのは「まだ空になっていない容器」だけになる。
     void container.reclaimed.then(() => this.live.delete(id));
@@ -148,6 +175,12 @@ export class ProcessContainers {
   /** その単位の容器の中の process の一覧(ADR 0452 決定2)。容器を作らない —— 帳簿に無い id は undefined。 */
   processes(id: string): ContainerProcess[] | undefined {
     return this.live.get(id)?.container.processes();
+  }
+
+  /** その単位が取り分に当たったかを今観測する。当たっていればその事実を返し、初めて見えた当たりならその場で回収も撃つ。 */
+  observeAllotmentHit(id: string): AllotmentHit | undefined {
+    this.live.get(id)?.container.checkAllotment();
+    return this.hits.get(id);
   }
 
   /** 強制回収の唯一の呼び口。知らない id への force は no-op(既に空)。 */

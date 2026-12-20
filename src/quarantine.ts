@@ -2,16 +2,18 @@
  *  1行足すことである。行が持つのは kind・散文の組み立て・停止範囲で、**いつ立てるかは
  *  呼び出し側に残る** —— 生きた検査の位置と順序は ADR 0008 / 0030 / 0052 が根拠を持つ。
  *
- *  鍵は全種類 `(kind, value)` で、1鍵につき開いた確認型 question は最大1枚。盤面全体で
+ *  鍵は `(kind, value)`(取り分の停止だけは kind)で、1鍵につき開いた確認型 question は最大1枚。盤面全体で
  *  資源の名を持たない種類の value は NULL である。依存の向きはこの module → タスクの
  *  module であり、逆は張らない。 */
 import { BOARD_ACTOR_ID } from "./actor-id.js";
+import { showAmount } from "./allotments.js";
 import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
 import type { Db } from "./db.js";
 import type { EventOrigin, ListedRefusal, ResourceStop, RowRefusalCause } from "./events.js";
 import { GH_CLI_VERSION } from "./gh-cli-version.js";
 import type { HaltKind } from "./halt-kind.js";
 import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, isRemoteBacked, namePickupPredicates, protectedBranch, REPAIRED_BY_HAND, taskBranch } from "./pickup-predicates.js";
+import type { AllotmentHit } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { recordedPlace } from "./recorded-place.js";
 import { canonicalHarness, type Harness } from "./registry.js";
@@ -98,6 +100,38 @@ export function skillInjectionRepair(workspace: WorkspaceConfig, branch: string,
   const lists = [missing.inject.length > 0 && "injection list", missing.unlock.length > 0 && "unlock list"].filter(Boolean).join(" and ");
   return `${repair} You can also edit the agent's ${lists} in the registry. Then choose \`recheck\`.`;
 }
+
+/** 取り分の停止の2つの出口(ADR 0477 決定6)。Board call には走らせ直す task が無いので、前者だけを出す。 */
+const LIMIT_RAISED = "the limit was raised";
+export const DO_NOT_RUN_TASK = "do not run this task";
+
+/** 取り分の停止の記録: 当たった事実と、その session の task(Board call には無い)。値の列に JSON で持つ。 */
+type AllotmentStop = AllotmentHit & { task_id?: string };
+
+export const parseAllotmentStopValue = (value: string) => JSON.parse(value) as AllotmentStop;
+
+export const allotmentOf = ({ resource, amount }: Pick<AllotmentHit, "resource" | "amount">): string => showAmount[resource](amount);
+
+/** 取り分の停止を立てる。`who` は当たった単位を名乗る、文の主語になる句(worker session か Board call)。 */
+export function registerAllotmentStop(db: Db, stop: AllotmentStop, who: string, now: Date): ResourceStop {
+  return registerResourceStop(db, "workerAllotment", JSON.stringify(stop), `${who} reached its limit of ${allotmentOf(stop)}, so the board reclaimed it`, now);
+}
+
+/** 開いている取り分の停止。 */
+export function openAllotmentStop(db: Db): ResourceStop | undefined {
+  const [value] = openQuarantineValues(db, "workerAllotment");
+  if (!value) return undefined;
+  const stop = parseAllotmentStopValue(value);
+  return { quarantine: "workerAllotment", value, reason: `a ${stop.unit === "board_call" ? "Board call" : "worker session"} reached its limit of ${allotmentOf(stop)}` };
+}
+
+/** 取り分を広げる手(`readHostSize` が小さいほうを取る値の一覧と同じ)。 */
+const RAISE_THE_LIMIT: Record<AllotmentHit["resource"], string> = {
+  memory: "give this VM or host more memory, or raise the memory limit of the board's systemd unit or of a slice above it if that is the lower one",
+  pids:
+    "raise the lowest of the limits on this host's processes: kernel.pid_max, kernel.threads-max, the board user's \"Max processes\" limit, " +
+    "and the process limit (TasksMax) of the board's systemd unit and the slices above it",
+};
 
 /** 行の effort の Quarantine の値(ADR 0218 決定2): `provider/model/effort`。Provider と effort(閉じた5値、ADR 0216)は
  *  `/` を含まないので、最初と最後の `/` で割れば model id に `/` があっても組は一意に戻る。effort「無い」の行(ADR 0218 決定5)は
@@ -192,7 +226,7 @@ function targetRefusalProse(target: string, reason: string, why: string, keep: s
 const providersOnHarnesses = (harnesses: string[]) => PROVIDER_VALUES.filter((provider) => harnesses.includes(canonicalHarness(provider)));
 
 /** 表の並びは盤面全体の停止の列挙と同じ(containment → failedTeardown → unclosedSession →
- *  registryUnreadable → recordContainer)で、資源単位の種類がその後に続く。 */
+ *  registryUnreadable → recordContainer → workerAllotment)で、資源単位の種類がその後に続く。 */
 export const QUARANTINES = [
   {
     kind: "containment" satisfies HaltKind,
@@ -276,6 +310,41 @@ export const QUARANTINES = [
         "still fails the answer is refused and this question stays open. Any answer text is kept as a repair note.",
       completion_criteria: "the board's record container can be written again",
     }),
+  },
+  {
+    // 取り分の停止(GLOSSARY.md / ADR 0477 決定6)。値は `AllotmentStop` の JSON だが、鍵は種類だけ(`registerQuarantine`)。停止は盤面全体で、
+    // 値の task だけは行に固有の事情も持つ(`addResourceStops`)。取り分が小さいのか session が暴走したのかは断言しない
+    kind: "workerAllotment" satisfies HaltKind,
+    scope: "board",
+    prose: (value: string | null, reason: string): QuarantineProse => {
+      const stop = value === null ? undefined : parseAllotmentStopValue(value);
+      const intro = `${reason}. No task is picked up while this stands.\n\n`;
+      const recheck = "The board derives the limit again and refuses this answer unless it is now above the limit named here.";
+      // Board call の取り分は実測(#4473)から決めたコードの定数なので、ホストを大きくしても広がらない
+      if (stop?.task_id === undefined) {
+        const title = "a Board call reached its limit — pickup is stopped";
+        return {
+          title,
+          purpose:
+            `${intro}The limit of one Board call is fixed in tidepool's code, so a larger host does not raise it. Update tidepool to a version ` +
+            `with a larger limit, restart the board, then answer "${LIMIT_RAISED}". ${recheck}`,
+          completion_criteria: "the limit of one Board call is raised",
+          question: [{ title, options: [LIMIT_RAISED], recommendation: LIMIT_RAISED }],
+        };
+      }
+      const title = "a worker session reached its limit — pickup is stopped";
+      return {
+        title,
+        purpose:
+          `${intro}Task ${stop.task_id} went back to the queue in its current place. The board cannot tell whether the limit is too small or ` +
+          "the session ran away. Answer one of two ways:\n\n" +
+          `1. "${LIMIT_RAISED}": first ${RAISE_THE_LIMIT[stop.resource]}. ${recheck} Restarting the board or the VM for this is fine: this question ` +
+          "stays open, and the limit is derived after the restart. The task then runs from its place in the queue.\n" +
+          `2. "${DO_NOT_RUN_TASK}": pickup resumes without it, and a failure question on the task lets you retry or abandon it later.`,
+        completion_criteria: "the limit is raised, or the task is not run",
+        question: [{ title, options: [LIMIT_RAISED, DO_NOT_RUN_TASK], recommendation: LIMIT_RAISED }],
+      };
+    },
   },
   {
     // 続く poll の失敗(ADR 0294 決定2): 機構だけを借り、何も止めない —— pickup を止めているのは失敗そのもの。
@@ -588,6 +657,8 @@ function addResourceStops(stops: ResourceStops, row: (typeof QUARANTINES)[number
   if (row.scope === "workspace") stops.workspaces.push(...values);
   if (row.kind === "workspaceContainment") (stops.containmentWorkspaces ??= []).push(...values.map((value) => parseWorkspaceContainmentValue(value).workspace));
   if (row.kind === "skillInjection") (stops.skillInjectionPairs ??= []).push(...values);
+  // 盤面全体の停止は行の性質ではない(ADR 0068 決定4)が、停止が握る task は自分の session がそれを立てたという行に固有の事情を持つ
+  if (row.kind === "workerAllotment") (stops.tasks ??= []).push(...values.flatMap((value) => parseAllotmentStopValue(value).task_id ?? []));
   if (row.scope === "assignees") {
     const resolve = "resolveAssignees" in row ? row.resolveAssignees : resolvers[row.kind];
     stops.assignees.push(...(resolve?.(values) ?? []));
@@ -613,7 +684,7 @@ export function quarantineStop(kind: "workspace" | "agent" | "workspaceContainme
 export function quarantineStops(db: Db, resolvers: QuarantineResolvers = {}): ResourceStops {
   const stops: ResourceStops = { workspaces: [], assignees: [] };
   for (const row of QUARANTINES) {
-    if (row.scope !== "workspace" && row.scope !== "assignees" && row.scope !== "pair") continue;
+    if (row.scope !== "workspace" && row.scope !== "assignees" && row.scope !== "pair" && row.kind !== "workerAllotment") continue;
     addResourceStops(stops, row, openQuarantineValues(db, row.kind) as string[], resolvers);
   }
   return stops;
@@ -731,6 +802,10 @@ export function roomRcaChoice(db: Db, question: Pick<Task, "id" | "question_quar
   };
 }
 
+/** 取り分の停止は、どの session がどの資源に当たっても1つしか開かない(ADR 0477 決定6)ので、値を鍵に入れない。 */
+const stopIsOpen = (db: Db, kind: QuarantineKind, value: string | null): boolean =>
+  kind === "workerAllotment" ? openQuarantineValues(db, kind).length > 0 : openQuarantineQuestion(db, kind, value) !== undefined;
+
 /** 唯一の登録口で冪等: 鍵が開いていれば何もしない、閉じていれば確認を1枚立てる(ADR 0366 決定1)—— 呼び手は開いているかを
  *  先に読まない。ある session が開いた停止に当たった事実は session 側の記録が持つ(決定2)。`cause` は文面へ渡す行の拒否の証拠の種類。 */
 export function registerQuarantine(
@@ -742,7 +817,7 @@ export function registerQuarantine(
   cause?: RowRefusalCause,
   openedOnEventId?: number,
 ): void {
-  if (openQuarantineQuestion(db, kind, value)) return;
+  if (stopIsOpen(db, kind, value)) return;
   const row = QUARANTINES.find((r) => r.kind === kind)!;
   const { question, ...prose } = row.prose(value, reason, cause, db);
   registerTask(
@@ -764,7 +839,7 @@ export function registerQuarantine(
 
 /** 検査を撃って立てる種類の共有の手続き: 開いていれば検査を撃たずに止まったと答え
  *  (直っただけでは再開せず、人間の確認回答だけが門)、そうでなければ検査が不成立の
- *  ときだけ登録する。true は「pickup を止める」。 */
+ *  ときだけ登録する(検査の間に取り分の停止が開いたら登録しない)。true は「pickup を止める」。 */
 export async function quarantineUnlessClear(
   db: Db,
   kind: QuarantineKind,
@@ -775,6 +850,8 @@ export async function quarantineUnlessClear(
   if (openQuarantineQuestion(db, kind, value)) return true;
   const result = await check();
   if (result.available) return false;
+  // ADR 0477 決定6: 検査の Board call が取り分に当たれば、開くのはその停止だけ。検査は停止が解けた後の pickup が撃ち直す
+  if (openAllotmentStop(db)) return true;
   // ADR 0404 決定1: Quarantine は検査が答えた後に読んだ時刻を持つ
   registerQuarantine(db, kind, value, result.reason, now());
   return true;
