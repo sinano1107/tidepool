@@ -71,7 +71,7 @@ ssh $PI 'cat /sys/fs/cgroup/cgroup.controllers'
 
 ## 4a-2. Make the worker area
 
-Everything worker sessions and Board calls write goes to a filesystem of its own (ADR 0477 決定4), and the board picks nothing up without it. Run this as the user the service runs as; the size is in GiB and comes off the root disk at once. An existing Pi needs it **before** the first deploy of a board that has the worker area. The same command with a larger number makes it larger, while the board runs:
+Everything worker sessions and Board calls write goes to a filesystem of its own (ADR 0477 決定4), and the board picks nothing up without it. Run this as the user the service runs as; the size is in GiB and comes off the root disk at once. An existing Pi needs it **before** the first deploy of a board that has the worker area. The same command with a larger number makes it larger, while the board runs; without room on the disk it refuses and changes nothing:
 
 ```bash
 ssh $PI 'sudo bash /mnt/ssd/tidepool/scripts/worker-area.sh 20'

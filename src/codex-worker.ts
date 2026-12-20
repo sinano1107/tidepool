@@ -1515,7 +1515,8 @@ function placeholderSpawnConfig(
 export function codexMcpReachabilityThrough(options: { executable: string; codexHome: string; call: BoardCall }) {
   return async (url: string): Promise<ContainmentCapability> => {
     const probed = await options.call.inArea("tidepool-codex-mcp-probe-", async (dir): Promise<ContainmentCapability> => {
-      const { taskTemp, home, workspace } = probePlaces(dir);
+      const { taskTemp, home } = probePlaces(dir);
+      const workspace = probeWorkspace(dir);
       const config = placeholderSpawnConfig("work", {
         mcpUrl: url,
         workspace,
@@ -1572,13 +1573,19 @@ export function codexMcpReachabilityThrough(options: { executable: string; codex
   };
 }
 
-/** task の無い起動の置き場(ADR 0477 決定4): task temp、空の `HOME`(ADR 0510 決定2)、どの checkout でもない空の cwd、worker の checkout に
- *  見立てる空の git repo。`dir` は worker の区画の使い捨ての dir で、worker の checkout と同じく Linux の `:root` の deny の下に在る(issue #712)。 */
+/** task の無い起動の置き場(ADR 0477 決定4): task temp と空の `HOME`(ADR 0510 決定2)。`dir` は worker の区画の使い捨ての dir。 */
 function probePlaces(dir: string) {
-  const places = { taskTemp: join(dir, "temp"), home: join(dir, "home"), emptyCwd: join(dir, "cwd"), workspace: join(dir, "workspace") };
+  const places = { taskTemp: join(dir, "temp"), home: join(dir, "home") };
   for (const place of Object.values(places)) mkdirSync(place);
-  git(places.workspace, "init");
   return places;
+}
+
+/** worker の checkout に見立てる空の git repo —— 実物と同じく区画に在り、Linux の `:root` の deny の下(issue #712)。 */
+function probeWorkspace(dir: string): string {
+  const workspace = join(dir, "workspace");
+  mkdirSync(workspace);
+  git(workspace, "init");
+  return workspace;
 }
 
 async function actualCodexCapability(options: {
@@ -1593,8 +1600,11 @@ async function actualCodexCapability(options: {
   mkdirSync(options.codexHomesDir, { recursive: true });
   const readOnlyHome = realpathSync(mkdtempSync(join(options.codexHomesDir, "tidepool-codex-preflight-read-")));
   const observed = await call.inArea("tidepool-codex-preflight-", async (dir): Promise<CodexCapabilityObservation> => {
+    const { taskTemp, home } = probePlaces(dir);
+    const workspace = probeWorkspace(dir);
     // ADR 0259 決定4: どの workspace の checkout も cwd にしない —— 問うのはホストの性質だけ
-    const { taskTemp, home, emptyCwd, workspace } = probePlaces(dir);
+    const emptyCwd = join(dir, "cwd");
+    mkdirSync(emptyCwd);
     const env = workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp, "tidepool");
     const cliVersion = (await runFile(call, options.executable, ["--version"], { cwd: emptyCwd, env })).trim();
     // ADR 0259 決定2: 閉じる skill は worker と同じく Codex 自身の列挙から
@@ -1893,7 +1903,7 @@ export class CodexWorker implements WorkerAdapter {
     const sessionDirs: string[] = [];
     const makeHome = () => {
       mkdirSync(this.options.codexHomesDir, { recursive: true });
-      return (made ??= sessionDir(this.options.codexHomesDir, `${taskTempPrefix("codex", task.id)}home-`, sessionDirs));
+      return (made ??= sessionDir(this.options.codexHomesDir, `${taskTempPrefix(task.id)}home-`, sessionDirs));
     };
     const removeSessionDirs = () => {
       for (const dir of sessionDirs) removeSessionDir(dir);
@@ -1908,7 +1918,7 @@ export class CodexWorker implements WorkerAdapter {
         stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
         return;
       }
-      taskTemp = sessionDir(this.containers.areaPath, taskTempPrefix("codex", task.id), sessionDirs);
+      taskTemp = sessionDir(this.containers.areaPath, taskTempPrefix(task.id), sessionDirs);
       home = makeHome();
     } catch (error) {
       removeSessionDirs();
@@ -2002,6 +2012,7 @@ export class CodexWorker implements WorkerAdapter {
               stopped(quarantineWorkspace(this.options.db, named.name, error, this.options.clock.now()));
               return;
             }
+            this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
             const failed = opened ? SKILL_CHECK_FAILED : `the board could not prepare the throwaway checkout of ${protectedBranch(named)} for the Codex skill check`;
             spawnFailed({ error_code: null, message: `${failed}; the worker was not spawned (no fail-open): ${String(error)}` });
             return;
@@ -2210,6 +2221,7 @@ export class CodexWorker implements WorkerAdapter {
         this.options.onRecordContainerFailed?.(task.id, sessionId, error);
         return;
       }
+      this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
       spawnFailed({
         error_code: (error as NodeJS.ErrnoException).code ?? null,
         message: error instanceof Error ? error.message : String(error),

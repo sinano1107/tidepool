@@ -1229,7 +1229,7 @@ describe("閉じ切らなかった session(ADR 0344)", () => {
       b.watchdog.onWorkerExited(b.task.id, FAILED_EXIT, { sessionId: b.originalSessionId, workerSpawnedEventId: b.spawned, turnRan: true, classification: { capInterrupted: false }, writes: [write] });
       expect(questions(b.db)).toEqual([UNCLOSED_SESSION_QUESTION_TITLE]);
       const dir = mkdtempSync(join(tmpdir(), "tidepool-unclosed-"));
-      const temp = join(dir, `tidepool-claude-${b.task.id}-abc`);
+      const temp = join(dir, `${b.task.id}-abc`);
       mkdirSync(temp);
       // live の close なら Provider 認証の停止を登録する記録(`cliAuthFailed`)
       writeFileSync(join(dir, `${b.task.id}.${b.spawned}.stream.jsonl`), `${JSON.stringify({ type: "result", subtype: "error", api_error_status: 401 })}\n`);

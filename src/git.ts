@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { InstructionTree, InstructionVersion, ReviewInstructionPlan } from "./instruction-files.js";
 import { removeTree } from "./remove-tree.js";
+import { type AreaAmounts, exhaustedIn } from "./worker-area.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
 /** The board's own git identity: the author on the tree rule's WIP commits
@@ -544,7 +545,7 @@ export class CheckoutHostError extends Error {}
 /** ADR 0433 決定5: git の実行の出所が、disk が満ちて落ちた git を投げる host の失敗。文は git のもの —— 段は自分の文で包み直す。 */
 export class GitOutOfSpaceError extends CheckoutHostError {
   /** git が走った cwd と、そこでその時に尽きていた量 —— 作りかけを消した後では読めない。 */
-  ranOut?: { at: string; resource: "disk" | "inodes" };
+  ranOut?: { at: string; resource: keyof AreaAmounts };
 }
 
 export function stagingHostStep<T>(step: () => T): T {
@@ -564,18 +565,17 @@ export function outOfSpace(dir: string, cause: unknown): boolean {
   return saysOutOfSpace(cause) || noFreeSpace(dir);
 }
 
-/** 容量切れで落ちた `dir` の fs で尽きたもの。inode の数を持たない fs は files も 0 と答える。 */
-function exhaustedAt(dir: string): "disk" | "inodes" {
+/** 容量切れで落ちた `dir` の fs で尽きたもの。今の空きから言えなければ容量。 */
+function exhaustedAt(dir: string): keyof AreaAmounts {
   try {
-    const { files, ffree } = statfsSync(dir);
-    return files > 0 && ffree === 0 ? "inodes" : "disk";
+    return exhaustedIn(statfsSync(dir)) ?? "disk";
   } catch {
     return "disk";
   }
 }
 
 /** 失敗 `cause` か、それを包んだ元の失敗が `dir` の下の容量切れなら、尽きた量。 */
-export function ranOutOfSpaceUnder(dir: string, cause: unknown): "disk" | "inodes" | undefined {
+export function ranOutOfSpaceUnder(dir: string, cause: unknown): keyof AreaAmounts | undefined {
   for (let err = cause; err instanceof Error; err = err.cause) {
     const fs = err as NodeJS.ErrnoException;
     const ranOut = err instanceof GitOutOfSpaceError ? err.ranOut : fs.code === "ENOSPC" && fs.path ? { at: fs.path, resource: exhaustedAt(dir) } : undefined;

@@ -65,22 +65,23 @@ it("exit の記録が無い session は、観測していない印の exit で�
   expect(episodeOf(b.db, b.spawns[0]!)!.actions.map((a) => a.tool)).toEqual(["Bash"]);
 });
 
-it("閉じた session の task の一時領域だけを消し、他の task の一時領域は残す(issue #1955)", async () => {
+it("閉じた session の task の一時領域だけを消し、他の task の一時領域と、この task の checkout は残す(issue #1955)", async () => {
   const b = await board();
-  const own = [join(b.tmpDir, `tidepool-claude-${b.task.id}-abc`), join(b.tmpDir, `tidepool-codex-${b.task.id}-def`)];
-  const other = join(b.tmpDir, "tidepool-claude-other-task-ghi");
-  for (const dir of [...own, other]) mkdirSync(dir);
+  const own = [join(b.tmpDir, `${b.task.id}-abc`), join(b.tmpDir, `${b.task.id}-def`)];
+  // 同じ区画に並ぶ、他の task の領域と、この task の checkout の番地(消すのは解放だけ)
+  const kept = ["other-task-ghi", b.task.id, `${b.task.id}.checkout`, `${b.task.id}.reads`, `${b.task.id}.real-environment`].map((name) => join(b.tmpDir, name));
+  for (const dir of [...own, ...kept]) mkdirSync(dir);
 
   b.close();
 
   expect(own.filter(existsSync)).toEqual([]);
-  expect(existsSync(other)).toBe(true);
+  expect(kept.filter((dir) => !existsSync(dir))).toEqual([]);
 });
 
 it("閉じた session の task の Codex の HOME も、盤面の家の置き場から同じ接頭辞で消し、他の task の HOME は残す(ADR 0512 決定2)", async () => {
   const b = await board();
-  const own = join(b.codexHomesDir, `tidepool-codex-${b.task.id}-home-abc`);
-  const other = join(b.codexHomesDir, "tidepool-codex-other-task-home-def");
+  const own = join(b.codexHomesDir, `${b.task.id}-home-abc`);
+  const other = join(b.codexHomesDir, "other-task-home-def");
   for (const dir of [own, other]) mkdirSync(dir);
 
   b.close();
@@ -91,7 +92,7 @@ it("閉じた session の task の Codex の HOME も、盤面の家の置き場
 
 it("閉じ切らなかった session の task の一時領域に 0555 の親と中身のあるディレクトリが残っていても、起動時の掃除の後に残らない(ADR 0486 決定2)", async () => {
   const b = await board();
-  const temp = join(b.tmpDir, `tidepool-codex-${b.task.id}-fixture`);
+  const temp = join(b.tmpDir, `${b.task.id}-fixture`);
   mkdirSync(temp);
   leaveReadOnlyFixture(temp);
 
@@ -112,7 +113,7 @@ it("exit はあるが Episode の無い session は投影だけ補い、2つ目�
 
 it("同じ task に後の spawn がある session も観測していない exit で閉じ、Episode がその exit を指し、watermark より後の spawn の一時領域は残す(ADR 0344 決定5)", async () => {
   const b = await board(2);
-  const live = join(b.tmpDir, `tidepool-claude-${b.task.id}-live`);
+  const live = join(b.tmpDir, `${b.task.id}-live`);
   mkdirSync(live);
 
   b.close(b.spawns[1]! - 1);
@@ -129,7 +130,7 @@ it("後の spawn が watermark 以下なら死んでいる —— その session
   const dead = appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   // ADR 0316 決定4 / #2633: 後の spawn は process を持たないので閉じない —— 消せるのは前の session の手だけ
   const watermark = appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "spawn_failed", error_code: "ENOENT", message: "spawn claude ENOENT" } });
-  const temp = join(b.tmpDir, `tidepool-claude-${b.task.id}-left`);
+  const temp = join(b.tmpDir, `${b.task.id}-left`);
   mkdirSync(temp);
 
   b.close(watermark);
@@ -158,7 +159,7 @@ it("一時領域の置き場が読めなくても削除は log だけで、残�
   const b = await board();
   const unreadable = join(b.tmpDir, "not-a-dir");
   writeFileSync(unreadable, "");
-  const home = join(b.codexHomesDir, `tidepool-codex-${b.task.id}-home-x`);
+  const home = join(b.codexHomesDir, `${b.task.id}-home-x`);
   mkdirSync(home);
 
   closeUnclosedSessions(b.db, { logDir: b.logDir, sessionDirParents: [unreadable, b.codexHomesDir], watermark: Number.MAX_SAFE_INTEGER, now: at });
@@ -440,7 +441,7 @@ it.each([
     payload: kind === "spawn_failed" ? { kind, error_code: "ENOENT", message: "spawn claude ENOENT" } : { kind, path: b.logDir, reason: "EACCES" },
   });
   if (laterSpawn) appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
-  const temp = join(b.tmpDir, `tidepool-claude-${b.task.id}-never`);
+  const temp = join(b.tmpDir, `${b.task.id}-never`);
   mkdirSync(temp);
 
   b.close(watermark);

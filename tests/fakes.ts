@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { type Duplex, PassThrough } from "node:stream";
 import { expect, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -1718,8 +1718,9 @@ export function recordingSpawn() {
    *  `onTestFinished` から呼べる —— exit を撃つと閉じた DB に後始末が書きにいく。 */
   const removeClaudeTaskTempsAndConfigDirs = () => {
     for (const { env } of calls) {
+      // 区画の下の dir だけ —— 盤面の外の path を env に持つ呼び出しもある
       for (const dir of [env.TMPDIR, env.CLAUDE_CONFIG_DIR]) {
-        if (dir && basename(dir).startsWith("tidepool-claude-")) rmSync(dir, { recursive: true, force: true });
+        if (dir && /^(tidepool-)?area(-|$)/.test(basename(dirname(dir)))) rmSync(dir, { recursive: true, force: true });
       }
     }
   };

@@ -402,7 +402,7 @@ it("pty の呼び出しも容器の中へ、渡された launcher で起こす",
 
   expect(t.runtime.created).toHaveLength(1);
   const { command, args, cwd, env } = spec;
-  expect(pty.calls[0]).toEqual({ command, args, cwd, env, cols: 200, rows: 50 });
+  expect(pty.calls[0]).toEqual({ command, args, cwd, env: { ...env, TMPDIR: expect.stringContaining(`${t.area.path}/`) }, cols: 200, rows: 50 });
   expect(read).toBeDefined();
   expect(t.spawns).toEqual([]); // stream の口は通らない
   pty.emitExit();
@@ -602,4 +602,31 @@ it("worker session が走っていれば、置き場を作れなかったのは�
 it("区画に空きがあるときの容量切れは別の場所のもので、そのまま投げる", async () => {
   const t = setup();
   await expect(t.calls.call.inArea("tidepool-config-", async () => Promise.reject(NO_SPACE))).rejects.toBe(NO_SPACE);
+});
+
+it.each([
+  ["持たない", {}],
+  ["ホストの一時置き場を指す(process.env を継ぐ注文)", { TMPDIR: "/host/tmp" }],
+])("`TMPDIR` を%s注文の process には、呼び出しの間だけ在る worker の区画の dir を渡す(ADR 0477 決定4)", async (_name, env) => {
+  const t = setup();
+  const call = t.calls.call({ ...spec, env: { ...spec.env, ...env } }, readAll);
+  await t.spawned(1);
+  const temp = t.spawns[0]!.env.TMPDIR!;
+  expect(dirname(temp)).toBe(t.area.path);
+  expect(existsSync(temp)).toBe(true);
+
+  await t.say("answer");
+  t.emitExit(0, null);
+  await call;
+  expect(existsSync(temp)).toBe(false);
+});
+
+it("区画の下に自分の `TMPDIR` を持つ注文は、その dir のまま走る", async () => {
+  const t = setup();
+  const own = `${t.area.path}/own`;
+  const call = t.calls.call({ ...spec, env: { ...spec.env, TMPDIR: own } }, readAll);
+  await t.spawned(1);
+  expect(t.spawns[0]!.env.TMPDIR).toBe(own);
+  t.emitExit(0, null);
+  await call;
 });

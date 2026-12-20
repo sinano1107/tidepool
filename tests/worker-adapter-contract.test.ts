@@ -1,5 +1,5 @@
 import { readdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { ClaudeCodeWorker } from "../src/claude-worker.js";
@@ -12,6 +12,7 @@ import { LoggingWorker } from "../src/server-options.js";
 import { pickupTask, registerTask } from "../src/tasks.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import type { WorkerAdapter } from "../src/worker.js";
+import { workerArea } from "../src/worker-area.js";
 import { closedCodexSkillsCall, containerHarness, FakeClock, noSkillPings, passthroughContainers, recordingSpawn, ScriptedWorker } from "./fakes.js";
 import { recordCheckoutAtWorkspace, sessionId } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -127,6 +128,10 @@ it.each([
 
   const { TMPDIR, CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME, npm_config_cache } = proc.calls[0]!.env;
   expect(dirname(TMPDIR!)).toBe(containers.areaPath);
+  // Claude の CLI は sandbox の proxy の socket を task temp の直下に作る。unix socket の path は 107 文字までで、超えると sandbox が
+  // 起動しない(「Failed to create bridge sockets」、2.1.337 の実測)。本番の区画と、adapter が本当に付けた名前で数える
+  const longestSocket = `claude-socks-${"0".repeat(16)}.sock`;
+  expect(join(workerArea([]).path, basename(TMPDIR!), longestSocket).length).toBeLessThanOrEqual(107);
   if (provider === "anthropic") expect(dirname(CLAUDE_CONFIG_DIR!)).toBe(containers.areaPath);
   for (const place of [XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME, npm_config_cache]) expect(place!.startsWith(`${TMPDIR}/`)).toBe(true);
   // Codex の spawn ごとの HOME は worker が書けず、盤面の家に在る(ADR 0512 決定1)

@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import type { BoardStatePath } from "./board-state.js";
 import type { ContainerRuntimeCapability } from "./process-container.js";
 
-/** worker の区画の在り処(ADR 0477 決定4)。作るのは人間のホストの用意(`lima/tidepool.yaml` の provision)で、同じ path を書く。
- *  `/tmp` と `/var/tmp` は Codex の `:slash_tmp` が閉じ、`OS_READ`(src/sandbox.ts)の下はどの worker にも開くので、どちらの下にも置かない。 */
-const WORKER_AREA_PATH = "/srv/tidepool-worker-area";
+/** worker の区画の在り処(ADR 0477 決定4)。作るのは人間のホストの用意(`scripts/worker-area.sh`)で、同じ path を書く。
+ *  `/tmp` と `/var/tmp` は Codex の `:slash_tmp` が閉じ、`OS_READ`(src/sandbox.ts)の下はどの worker にも開くので、どちらの下にも置かない。
+ *  短く保つ: Claude の CLI は task temp の中に unix socket を作り、その path の上限は 107 文字(釘は tests/worker-adapter-contract.test.ts)。 */
+const WORKER_AREA_PATH = "/srv/tidepool-worker";
 
 /** 床が区画で縛る量(ADR 0477 決定3)。`disk` は byte、`inodes` はファイルの数。 */
 export interface AreaAmounts {
@@ -13,9 +14,17 @@ export interface AreaAmounts {
   inodes: number;
 }
 
-/** 空きがこれを割った区画は尽きたと読む。ext4 は、まだ書き出していない分や予約のために statfs の空きが残っていても ENOSPC を返し、
- *  道具は失敗した書きかけを自分で消す —— 0 を待つと見落とす。 */
+/** ADR 0477 決定6: 空きがこれを割った filesystem は尽きたと読む。ext4 は、まだ書き出していない分や予約のために statfs の空きが残っていても
+ *  ENOSPC を返し、道具は失敗した書きかけを自分で消す —— 0 を待つと見落とす。 */
 const EXHAUSTED_BELOW: AreaAmounts = { disk: 16 * 1024 ** 2, inodes: 16 };
+
+type Usage = Record<"bsize" | "blocks" | "bavail" | "files" | "ffree", number>;
+
+/** 空きの読みから、尽きている量。btrfs などは inode の数を持たず、files も ffree も 0 と答える。 */
+export function exhaustedIn({ bsize, bavail, files, ffree }: Usage): keyof AreaAmounts | undefined {
+  if (files > 0 && ffree < EXHAUSTED_BELOW.inodes) return "inodes";
+  return bavail * bsize < EXHAUSTED_BELOW.disk ? "disk" : undefined;
+}
 
 /** worker の区画(GLOSSARY.md「床」): worker の形の process の session の置き場を全部置く、盤面の置き場と別の filesystem。 */
 export interface WorkerArea {
@@ -32,7 +41,7 @@ export interface WorkerArea {
 interface AreaReads {
   path?: string;
   device?: (path: string) => number;
-  usage?: (path: string) => Record<"bsize" | "blocks" | "bavail" | "files" | "ffree", number>;
+  usage?: (path: string) => Usage;
 }
 
 const unavailable = (reason: string): ContainerRuntimeCapability => ({
@@ -45,7 +54,6 @@ export function workerArea(
   boardPlaces: readonly BoardStatePath[],
   { path = WORKER_AREA_PATH, device = (at) => statSync(at).dev, usage = statfsSync }: AreaReads = {},
 ): WorkerArea {
-  const size = ({ blocks, bsize, files }: ReturnType<typeof usage>): AreaAmounts => ({ disk: blocks * bsize, inodes: files });
   return {
     path,
     preflight: () => {
@@ -61,17 +69,16 @@ export function workerArea(
         `the worker area ${path} is on the same filesystem as the ${shared.label} (${shared.path}), so a worker that fills it would stop the board too — mount a filesystem of its own there`,
       );
     },
-    size: () => size(usage(path)),
+    size: () => {
+      const { blocks, bsize, files } = usage(path);
+      return { disk: blocks * bsize, inodes: files };
+    },
     exhausted: () => {
-      let now: ReturnType<typeof usage>;
       try {
-        now = usage(path);
+        return exhaustedIn(usage(path));
       } catch {
         return undefined;
       }
-      // btrfs などは inode の数を持たず、どちらも 0 と答える
-      if (now.files > 0 && now.ffree < EXHAUSTED_BELOW.inodes) return "inodes";
-      return now.bavail * now.bsize < EXHAUSTED_BELOW.disk ? "disk" : undefined;
     },
   };
 }

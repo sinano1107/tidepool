@@ -36,7 +36,7 @@ interface BoardCallOrder {
   command: string;
   args: string[];
   cwd: string;
-  /** Board call の env(ADR 0044 決定3)。差分ではなく完全形。 */
+  /** Board call の env(ADR 0044 決定3)。差分ではなく完全形 —— 口が足すのは、worker の区画の下を指さない注文の `TMPDIR` だけ。 */
   env: NodeJS.ProcessEnv;
   /** 時間上限。**省略できない**(ADR 0136 決定4): 上限の無い呼び出しは force を
    *  撃つ契機を持たず、容器に入れても populated のまま残りうる。役は詰まりの検知で
@@ -92,7 +92,7 @@ export interface BoardCall {
 export type InArea = <T>(prefix: string, use: (dir: string) => Promise<T>) => Promise<T | null>;
 
 /** `inArea` の null を理由の文にする呼び手の共有の句。 */
-export const NO_PLACE_IN_AREA = "the board could not make a place for it in the worker area";
+export const NO_PLACE_IN_AREA = "the board has nowhere to run it — the container or worker area check failed, or the worker area is full";
 
 /** 1回の呼び出しの出力。stdout / stderr を1つの文字列として読み切る呼び出し
  *  (答えを取りに行く呼び出しと、答えの JSON を読む probe)が共有する読み手の形。 */
@@ -210,10 +210,9 @@ export function createBoardCalls(deps: {
       dir = realpathSync(mkdtempSync(join(deps.containers.areaPath, prefix)));
       return await use(dir);
     } catch (error) {
-      const ranOut = deps.containers.areaRanOut(error);
-      if (!ranOut) throw error;
-      // ADR 0477 決定6: 置き場を作れなかった呼び出しは容器を持たないので、ここで知らせる
-      if (!deps.containers.blameWorkerSession(ranOut)) reportHit(deps.containers.boardCallHit(ranOut), "A Board call");
+      const hit = deps.containers.hitByPlaceFailure(error);
+      if (!hit) throw error;
+      if (hit.boardCall) reportHit(hit.boardCall, "A Board call");
       return null;
     } finally {
       try {
@@ -224,10 +223,17 @@ export function createBoardCalls(deps: {
     }
   };
 
-  const call = async <T>(
-    spec: BoardCallSpec & { pty?: PtyBoardCallSpec["pty"] },
-    read: (proc: ContainedProcess & PtyProcess, done: () => void) => (exitCode: number | null) => T | null,
-  ): Promise<T | null> => {
+  type AnySpec = BoardCallSpec & { pty?: PtyBoardCallSpec["pty"] };
+  type AnyRead<T> = (proc: ContainedProcess & PtyProcess, done: () => void) => (exitCode: number | null) => T | null;
+
+  /** ADR 0477 決定4: どの呼び出しの `TMPDIR` も区画の下を指す。自分の置き場を渡さない注文には、ここで使い捨ての dir を作る —— 渡さなければ
+   *  CLI は OS の既定(ホストの一時置き場)に書く。 */
+  const call = <T>(spec: AnySpec, read: AnyRead<T>): Promise<T | null> =>
+    spec.env.TMPDIR?.startsWith(`${deps.containers.areaPath}/`)
+      ? run(spec, read)
+      : inArea("tidepool-call-", (TMPDIR) => run({ ...spec, env: { ...spec.env, TMPDIR } }, read));
+
+  const run = async <T>(spec: AnySpec, read: AnyRead<T>): Promise<T | null> => {
     // ADR 0136 決定7: 機構前提が不成立の platform では Board call を起こさない。
     // 容器なしで起こすのは ADR 0099 決定5 が禁じた「黙って弱い回収へ落ちる」形である。
     if (!deps.containers.preflight().available) return null;

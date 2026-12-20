@@ -1303,7 +1303,7 @@ describe("CodexWorker (ADR 0098)", () => {
     const { env, args } = f.process.calls[0]!;
     const home = env.HOME!;
     const copies = join(home, ".agents/skills");
-    expect(basename(home).startsWith(`tidepool-codex-${value.id}-home-`)).toBe(true);
+    expect(basename(home).startsWith(`${value.id}-home-`)).toBe(true);
     // Linux の tmpdir() は `:slash_tmp` の deny の下で、そこの read の行は sandbox から見えない(#4597 の Lima の実測)—— 盤面の家の置き場に作る
     expect(dirname(home)).toBe(realpathSync(f.codexHomesDir));
     expect(f.appServer.map(({ spec }) => spec.env.HOME)).toEqual([home, home]);
@@ -1418,6 +1418,7 @@ describe("CodexWorker (ADR 0098)", () => {
       commitIn(f.workspace);
       const value = pickupTask(f.db, pick(f.db), "codex-agent", f.clock.now())!;
       slot.occupy(value.id, sessionId(f.db, value.id));
+      f.containers.open(String(sessionId(f.db, value.id)), "worker_session"); // scheduler が adapter の start より先に作る
       return { ...f, value, failures };
     }
 
@@ -1560,14 +1561,15 @@ describe("CodexWorker (ADR 0098)", () => {
       expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
     });
 
-    it("2段目の checkout の fetch が disk の満杯で落ちれば、名前の場所の Quarantine でなく素の spawn_failed で、作りかけを残さない(ADR 0433 決定5)", async () => {
+    it("2段目の checkout を作る間に区画が尽きれば、名前の場所の Quarantine でも task の失敗でもなく取り分の停止になり、作りかけを残さない(ADR 0433 決定5 / ADR 0477 決定6)", async () => {
       const f = await onBoard({ taskCheckout: await taskCheckoutWithSkill(), appServer: answerSkillsFromDisk });
       // task の checkout は作り済み —— この後で `--update-head-ok` を持つ fetch は使い捨ての checkout を作るものだけ
       await shimGit({ fails: ["--update-head-ok", "error: unable to write file: No space left on device"] });
 
       await f.start(f.value);
 
-      expect(f.failures).toEqual([{ error_code: null, message: expect.stringMatching(/^the board could not prepare the throwaway checkout of main for the Codex skill check; the worker was not spawned \(no fail-open\): .*No space left on device/s) }]);
+      expect(openQuarantineValues(f.db, "workerAllotment")).toHaveLength(1);
+      expect(listEvents(f.db, f.value.id).map((event) => event.kind)).not.toContain("spawn_failed");
       expect(openQuarantineValues(f.db, "workspace")).toEqual([]);
       expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
     });

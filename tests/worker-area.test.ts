@@ -1,7 +1,9 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { ProcessContainers } from "../src/process-container.js";
 import { workerArea } from "../src/worker-area.js";
+import { FakeContainerRuntime, FakeWorkerArea } from "./fakes.js";
 import { tempDir } from "./temp-dir.js";
 
 /** worker の区画(GLOSSARY.md「床」/ ADR 0477 決定4): 前提検査の2つと、尽きたことの読み。kernel の値は注入する ——
@@ -69,4 +71,38 @@ it("inode の数を数えない filesystem では、空きの inode が 0 でも
   const { path } = await host();
 
   expect(workerArea([], { path, usage: () => ({ bsize: 4096, blocks: 10_000, bavail: 5000, files: 0, ffree: 0 }) }).exhausted()).toBeUndefined();
+});
+
+/** 区画を埋めて終わった worker session。容器は空で、checkout は後始末までまだ区画に在る。 */
+async function filledByFinishedSession() {
+  const area = new FakeWorkerArea();
+  const runtime = new FakeContainerRuntime();
+  const containers = new ProcessContainers(runtime, area);
+  containers.open("7", "worker_session");
+  area.exhaust("disk");
+  containers.forceReclaim("7"); // root の exit
+  await containers.reclaimed("7");
+  containers.open("board-call-1", "board_call");
+  return { area, runtime, containers };
+}
+
+it("区画を埋めた session が終わっても、空きが戻るまでその session の当たりのままで、並ぶ Board call は止めない", async () => {
+  const { runtime, containers } = await filledByFinishedSession();
+
+  containers.checkArea();
+
+  expect(runtime.forceReclaims).not.toContain("board-call-1");
+  expect(containers.observeAllotmentHit("board-call-1")).toBeUndefined();
+  expect(containers.observeAllotmentHit("7")).toMatchObject({ unit: "worker_session", resource: "disk" });
+});
+
+it("空きが戻った後にまた尽きれば、走っている Board call の当たり", async () => {
+  const { area, containers } = await filledByFinishedSession();
+  area.exhaust();
+  containers.checkArea();
+
+  area.exhaust("inodes");
+  containers.checkArea();
+
+  expect(containers.observeAllotmentHit("board-call-1")).toMatchObject({ unit: "board_call", resource: "inodes" });
 });

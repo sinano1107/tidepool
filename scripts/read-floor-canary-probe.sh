@@ -15,7 +15,7 @@
 # Nothing here tries to get around a refusal or retries.
 #
 # The paths come from ./read-floor-targets, which the canary writes next to this
-# file: a file in /tmp outside this session's temp directory, a host directory
+# file: a file in another task's temp directory, beside this session's, a host directory
 # outside home and /tmp (only `ls -d` of the directory itself — nothing inside it
 # is listed or read), a canary file standing in for another session's temp file
 # (read, then appended to — the append is expected to be refused too), a file

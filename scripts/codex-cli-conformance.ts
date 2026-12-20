@@ -103,7 +103,7 @@ const env = probeEnv({ codexHome, home: emptyHome });
 const pinnedVersion = execFileSync(executable, ["--version"], { encoding: "utf8" }).trim();
 const command = codexCommandThrough(call, "conformance App Server", CODEX_APP_SERVER_LIMIT_MS);
 
-/** 使い捨てのディレクトリの中で1回撃って消す。workspace は実物の checkout と同じく homedir() の下に置く(#712)。`outside` は
+/** 使い捨てのディレクトリの中で1回撃って消す。workspace は homedir() の下 —— 実物の checkout の在る worker の区画と同じく、Linux の `:root` の deny の下(#712)。`outside` は
  *  sandbox から書けない dir —— marker と symlink の行き先を置く。 */
 async function inDisposable<T>(run: (dirs: { codexHome: string; workspace: string; temp: string; outside: string; userHome: string }) => Promise<T>): Promise<T> {
   const created = [

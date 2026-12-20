@@ -241,7 +241,7 @@ function leaveOpenSession(dir: string, taskId: string, { exited = false, transcr
   const writeTranscript = () => writeFileSync(join(dir, `${taskId}.${spawned}.stream.jsonl`), toolCall(1, "Bash", null).join("\n"));
   if (transcript) writeTranscript();
   writeFileSync(join(dir, `${taskId}.${spawned}.stderr.log`), "lost the board\n");
-  const temp = mkdtempSync(join(dir, "area", `tidepool-claude-${taskId}-`));
+  const temp = mkdtempSync(join(dir, "area", `${taskId}-`));
   onTestFinished(() => rmSync(temp, { recursive: true, force: true }));
   return { spawned, temp, writeTranscript };
 }
@@ -357,7 +357,7 @@ it("前提検査が通らない間、閉じ切らなかった session の回答�
   const runtime = new FakeContainerRuntime();
   runtime.scriptPreflight("the previous session may still be alive");
   t = await bootTidepool({ dir: t.dir, workspace: ws, containerRuntime: runtime });
-  const temp = join(t.area.path, `tidepool-claude-${task.id}-still-used`);
+  const temp = join(t.area.path, `${task.id}-still-used`);
   mkdirSync(temp);
   onTestFinished(() => rmSync(temp, { recursive: true, force: true }));
   const question = await servedQuarantineQuestion(t, "unclosedSession", String(spawned));

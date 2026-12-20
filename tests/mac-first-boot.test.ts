@@ -57,7 +57,7 @@ describe("Lima テンプレート", () => {
     const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
     expect(user.search(/sudo "\$HOME\/tidepool\/scripts\/worker-area\.sh" \d+\n/)).toBeGreaterThan(user.indexOf("git clone"));
     const script = readFileSync(join(ROOT, "scripts/worker-area.sh"), "utf8");
-    expect(script).toContain(`\nAREA=${workerArea([]).path}\n`);
+    expect(script).toContain(`\nAREA="$ROOT${workerArea([]).path}"\n`);
   });
 
   // ADR 0436 決定1: 盤面が書く置き場は家を指す env 1つから導く。廃した置き場ごとの env を書かない

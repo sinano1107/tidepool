@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { BoardCall } from "../src/board-call.js";
@@ -406,10 +406,10 @@ it("区画の前提検査が不成立の盤面は、容器の前提検査と同�
   expect(recorder.calls).toEqual([]);
 });
 
-it("worker session と Board call の置き場は区画の下に作られ、ホストの一時置き場には作られない(ADR 0477 決定4)", async () => {
-  const workspace = await makeWorkspace("sandbox");
+// adapter の session の置き場は tests/worker-adapter-contract.test.ts。ここに現れるのは、scheduler が作る checkout と、口を通る Board call
+it("盤面の pickup は task の checkout と準備の Board call の置き場を区画の下に作り、ホストの一時置き場には何も作らない(ADR 0477 決定4)", async () => {
   const hostTemp = realpathSync(await tempDir("tidepool-host-temp-"));
-  const booted = await bootClaudeOn(workspace, { skillPings: {} });
+  const booted = await bootClaudeOn(await makeWorkspace("sandbox"), { skillPings: {} });
   t = booted.t;
   const { proc } = booted;
   vi.stubEnv("TMPDIR", hostTemp);
@@ -417,15 +417,32 @@ it("worker session と Board call の置き場は区画の下に作られ、ホ�
   const task = queueWork(t, "writes only in the area");
   await t.clock.advance(HOUR);
   await vi.waitFor(() => expect(proc.calls).toHaveLength(2), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
-  expect(readdirSync(hostTemp)).toEqual([]);
 
-  for (const { stdout } of proc.processes) stdout.write(`${JSON.stringify({ type: "system", subtype: "init", skills: [], agents: [], slash_commands: [] })}\n`);
-  await settle();
-  proc.emitExit(0, null);
-  await vi.waitFor(() => expect(claudeSpawnOf(proc, task.id)).toBeDefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
-
-  for (const { cwd, env } of proc.calls) {
-    for (const place of [cwd, env.CLAUDE_CONFIG_DIR, env.TMPDIR ?? cwd]) expect(place).toContain(`${t.area.path}/`);
+  const checkout = checkoutOf(t.db, task.id);
+  expect(checkout).toContain(`${t.area.path}/`);
+  for (const { env } of proc.calls) {
+    expect(env.TMPDIR).toContain(`${t.area.path}/`);
+    expect(env.CLAUDE_CONFIG_DIR).toContain(`${t.area.path}/`);
   }
   expect(readdirSync(hostTemp)).toEqual([]);
+});
+
+it("checkout の settings を隠す間に区画が尽きた pickup は、workspace を隔離せずに停止を立てる", async () => {
+  const workspace = await makeWorkspace("sandbox");
+  mkdirSync(join(workspace.path, ".claude"));
+  writeFileSync(join(workspace.path, ".claude", "settings.json"), "{}\n");
+  git(workspace.path, "add", "-A");
+  git(workspace.path, "commit", "--quiet", "-m", "settings");
+  const booted = await bootClaudeOn(workspace);
+  t = booted.t;
+  const task = queueWork(t, "cannot hide the settings");
+  await shimGit({ fails: ["sparse-checkout", "error: unable to write file: No space left on device"] });
+
+  await t.clock.advance(HOUR);
+  await vi.waitFor(async () => expect(await stops()).toHaveLength(1), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await released();
+
+  expect((await questions(t)).map((q) => q.question_quarantine_kind)).toEqual(["workerAllotment"]);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("todo");
+  expect(booted.proc.calls).toEqual([]);
 });

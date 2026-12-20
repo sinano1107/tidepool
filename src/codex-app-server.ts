@@ -203,7 +203,7 @@ export function codexLoginAbsence(codexHome: string): string | undefined {
 export type CodexHomes = { codexHome: string; home: string };
 
 /** Codex の Board call の env(ADR 0358 決定2): worker と同じ土台に盤面の CODEX_HOME とその起動の `HOME`(ADR 0510 決定2)だけを載せる ——
- *  API key は列挙に無いので届かない(ADR 0098)。task を持たないので temp は渡さない(OS 既定の TMPDIR)。 */
+ *  API key は列挙に無いので届かない(ADR 0098)。task を持たないので temp は渡さない —— `TMPDIR` は Board call の口が worker の区画に作る。 */
 export function probeEnv({ codexHome, home }: CodexHomes): NodeJS.ProcessEnv {
   return { ...workerBaseEnv(), HOME: home, CODEX_HOME: codexHome };
 }

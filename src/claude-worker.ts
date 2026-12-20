@@ -1771,6 +1771,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const withheld = withheldSettingsDisposition(this.options.db, task.id, place.path);
       excludeWorkspaceProjectSettings(place, task.id, recorded.hide, withheld.paths, { reapplied: withheld.reapplied });
     } catch (err) {
+      // ADR 0477 決定6: 区画が尽きて隠せなかったのは workspace の性質ではない —— scheduler の catch が取り分の停止にする
+      if (this.containers.observeAllotmentHit(String(sessionId), err)) throw err;
       stopped(quarantineWorkspace(this.options.db, place.name, err, this.options.clock.now()));
       return;
     }
@@ -1804,7 +1806,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     };
     try {
       const injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "claude-code", agent.definition, () =>
-        (pluginDir ??= mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix("claude", task.id)}plugin-`))),
+        (pluginDir ??= mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}plugin-`))),
       );
       if (injection.missing) {
         stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
@@ -1891,6 +1893,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             pluginDirOwner = "launch";
           } catch (err) {
             if (err instanceof RecordContainerError) return this.options.onRecordContainerFailed?.(task.id, sessionId, err);
+            this.containers.observeAllotmentHit(String(sessionId), err); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
             this.recordSpawnFailed(task, sessionId, agent, {
               error_code: (err as NodeJS.ErrnoException).code ?? null,
               message: err instanceof Error ? err.message : String(err),
@@ -1961,7 +1964,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     // ADR 0257 決定2: the session's task temp. Removed at settle, on a spawn
     // failure, and on any throw between here and the spawn; a failed removal only
     // logs, never stopping the rest of the cleanup (issue #705).
-    const taskTemp = realpathSync(mkdtempSync(join(this.containers.areaPath, taskTempPrefix("claude", task.id))));
+    const taskTemp = realpathSync(mkdtempSync(join(this.containers.areaPath, taskTempPrefix(task.id))));
     // ADR 0354 決定1: the session's CLI state dir, created first thing inside the try below and from then on removed
     // with the task temp. A sibling of it, not inside it (the task temp is in the sandbox's allowWrite); the task's
     // prefix lets the startup recovery's task-temp sweep reach it too
@@ -1974,7 +1977,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     let child: ContainedProcess;
     let input = "";
     try {
-      const configDir = mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix("claude", task.id)}config-`));
+      const configDir = mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}config-`));
       sessionDirs.push(configDir);
       const prompt = taskPrompt(task);
       const disallowedTools = spawnDisallowedTools(task.type, enforcement.subagentDeny);

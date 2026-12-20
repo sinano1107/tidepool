@@ -135,10 +135,13 @@ export interface ContainerRuntime {
  *  watchdog も tool-surface drift の kill もここを通るので、Harness が増えても
  *  回収は再実装されない。 */
 export class ProcessContainers {
-  private readonly live = new Map<string, { container: ProcessContainer; unit: ContainerUnit; spawned: boolean; forced: boolean }>();
+  private readonly live = new Map<string, { container: ProcessContainer; unit: ContainerUnit; forced: boolean }>();
 
   /** 取り分に当たった単位。exit の決定は容器が空になって `live` から消えた後にも読むので、別に持つ。 */
   private readonly hits = new Map<string, AllotmentHit>();
+
+  /** 区画を埋めた worker session。容器が空になって `live` から消えても checkout は後始末まで残るので、区画に空きが戻るまで持つ。 */
+  private filledBy: string | undefined;
 
   constructor(
     private readonly runtime: ContainerRuntime,
@@ -175,14 +178,8 @@ export class ProcessContainers {
     if (hit) throw new Error(`${id} reached its ${hit.resource} limit, so nothing more can start in it`);
     const existing = this.live.get(id);
     if (existing) return existing.container;
-    const created = this.runtime.create(id, unit);
-    const spawn: ContainerSpawn = (...args) => {
-      entry.spawned = true;
-      return created.spawn(...args);
-    };
-    const container: ProcessContainer = { ...created, spawn };
-    const entry = { container, unit, spawned: false, forced: false };
-    this.live.set(id, entry);
+    const container = this.runtime.create(id, unit);
+    this.live.set(id, { container, unit, forced: false });
     container.onAllotmentHit((reached) => this.recordHit(id, reached));
     // 空になった容器は帳簿から消える。通常終了の単位もここを通るので、
     // 残るのは「まだ空になっていない容器」だけになる。
@@ -195,50 +192,51 @@ export class ProcessContainers {
     return this.live.get(id)?.container.processes();
   }
 
-  /** ADR 0477 決定6: 当たった単位は、観測したその場で回収する。まだ何も起こしていない worker session だけは、回収を pickup の後始末に任せて帳簿に
-   *  残す —— 準備の Board call が続けて尽きたことを観測しても、当たりはその session のままにするため。 */
+  /** ADR 0477 決定6: 当たった単位は、観測したその場で回収する。 */
   private recordHit(id: string, hit: AllotmentHit): void {
     this.hits.set(id, hit);
-    if (hit.unit === "worker_session" && !this.live.get(id)?.spawned) return;
     this.forceReclaim(id);
   }
 
-  /** その単位が取り分に当たったかを今観測する。当たっていればその事実を返し、初めて見えた当たりならその場で回収も撃つ。 */
-  observeAllotmentHit(id: string): AllotmentHit | undefined {
+  /** その単位が取り分に当たったかを今観測する。当たっていればその事実を返し、初めて見えた当たりならその場で回収も撃つ。`placeFailure` は
+   *  その単位の置き場を作る手の失敗 —— 作り手は作りかけを消してから投げるので、区画の空きの読みだけでは見えない。 */
+  observeAllotmentHit(id: string, placeFailure?: unknown): AllotmentHit | undefined {
     this.live.get(id)?.container.checkAllotment();
+    this.hitByPlaceFailure(placeFailure);
     this.checkArea();
     return this.hits.get(id);
   }
 
   /** 区画が尽きていれば、走っている単位の当たりにして回収する(ADR 0477 決定6)。 */
   checkArea(): void {
-    if (this.live.size === 0) return;
+    if (this.live.size === 0 && this.filledBy === undefined) return;
     const resource = this.area.exhausted();
-    if (!resource || this.blameWorkerSession(resource)) return;
-    const [id] = [...this.live.keys()].filter((id) => !this.hits.has(id));
-    if (id !== undefined) this.recordHit(id, this.boardCallHit(resource));
+    if (!resource) this.filledBy = undefined;
+    const hit = resource && this.attribute(resource);
+    const id = hit && [...this.live.keys()].find((id) => !this.hits.has(id));
+    if (id !== undefined) this.recordHit(id, hit!);
   }
 
-  /** 区画の尽きたことを、走っている worker session の当たりにする。居なければ false。Board call が並んで走っていても worker session を
-   *  選ぶ —— checkout と task temp を溜めるのはそちらで、Board call は使い捨ての小さな置き場しか持たない。
-   *  shortcut: worker session が2つ以上走る形は見ていない。並列化(#4469)で、区画をどう切るか(#4471)と一緒に決める */
-  blameWorkerSession(resource: keyof AreaAmounts): boolean {
-    const id = [...this.live].find(([, { unit }]) => unit === "worker_session")?.[0];
-    if (id === undefined) return false;
-    if (!this.hits.has(id)) this.recordHit(id, { unit: "worker_session", resource, amount: this.area.size()[resource] });
-    return true;
-  }
-
-  /** 置き場を作る手の失敗 `cause` が、区画の尽きたことによるものなら、尽きた量。ほかの場所の容量切れと、容量切れでない失敗は undefined。
-   *  作り手は作りかけを消してから投げるので、空きの読みだけでは見えない。 */
-  areaRanOut(cause: unknown): keyof AreaAmounts | undefined {
+  /** 置き場を作る手の失敗 `cause` が区画の尽きたことによるものなら、その当たり。worker session の当たりならもう記録してあり、`boardCall` は
+   *  Board call の当たりのときだけ在る(容器を作る前の失敗なので、呼び手が知らせる)。ほかの場所の容量切れと、ほかの失敗は undefined。 */
+  hitByPlaceFailure(cause: unknown): { boardCall?: AllotmentHit } | undefined {
     // fs の書き込みの ENOSPC は path を持たない —— そのときだけ今の空きで決める
-    return ranOutOfSpaceUnder(this.area.path, cause) ?? (saysOutOfSpace(cause) ? this.area.exhausted() : undefined);
+    const resource = ranOutOfSpaceUnder(this.area.path, cause) ?? (saysOutOfSpace(cause) ? this.area.exhausted() : undefined);
+    return resource && { boardCall: this.attribute(resource) };
   }
 
-  /** 区画の量に当たった Board call の当たり。容器を作る前に置き場を作れなかった呼び出しが使う。 */
-  boardCallHit(resource: keyof AreaAmounts): AllotmentHit {
-    return { unit: "board_call", resource, amount: this.area.size()[resource] };
+  /** ADR 0477 決定6: 区画の尽きたことを1つの単位に当てる。走っている worker session、居なければ区画を埋めた前の worker session で、どちらも
+   *  居ないときだけ Board call(当たりを返し、記録は呼び手)—— checkout と task temp を溜めるのは worker session で、Board call は使い捨ての
+   *  小さな置き場しか持たない。
+   *  shortcut: worker session が2つ以上走る形は見ていない。並列化(#4469)で、区画をどう切るか(#4471)と一緒に決める */
+  private attribute(resource: keyof AreaAmounts): AllotmentHit | undefined {
+    const amount = this.area.size()[resource];
+    const id = [...this.live].find(([, { unit }]) => unit === "worker_session")?.[0];
+    if (id !== undefined) {
+      this.filledBy = id;
+      if (!this.hits.has(id)) this.recordHit(id, { unit: "worker_session", resource, amount });
+    }
+    return this.filledBy === undefined ? { unit: "board_call", resource, amount } : undefined;
   }
 
   /** 強制回収の唯一の呼び口。知らない id への force は no-op(既に空)。 */

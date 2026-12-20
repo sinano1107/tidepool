@@ -13,8 +13,9 @@ import { parseStreamLine } from "./stream-json.js";
 import { getTask, opensReviewCommandAllowlist } from "./tasks.js";
 import type { TeardownAction } from "./teardown.js";
 
-/** session の一時領域の名前の頭(ADR 0257 決定2)。adapter の mkdtemp と起動時の復旧の削除が共有する(ADR 0315 決定5)。 */
-export const taskTempPrefix = (harness: "claude" | "codex", taskId: string) => `tidepool-${harness}-${taskId}-`;
+/** session の一時領域の名前の頭(ADR 0257 決定2)。adapter の mkdtemp と起動時の復旧の削除が共有する(ADR 0315 決定5)。短いのは CLI の socket の
+ *  path の上限のため(`WORKER_AREA_PATH`)。末尾の `-` で、同じ区画に並ぶ checkout の番地(`<task id>`、`<task id>.checkout` など)には当たらない。 */
+export const taskTempPrefix = (taskId: string) => `${taskId}-`;
 
 /** session の dir の削除(ADR 0257 決定2): 失敗は log だけで、残りの後始末を止めない(issue #705)。Claude と Codex の adapter が共有する。 */
 export function removeSessionDir(dir: string): void {
@@ -118,8 +119,8 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
     // ADR 0344 決定5: path は session ごとに記録に無く、task 接頭辞の削除は watermark より後の走っている session の領域も消す。watermark 以下の後の spawn は死んでいるので止めない
     // shortcut: 飛ばした一時領域は後から消えない —— 閉じ直しは window.exited で削除の前に返り、adapter は自分の path しか消さない。ほかにも、
     // Codex の HOME を作ってから `worker_spawned` を書くまでに盤面が止まると、その HOME はどの復旧にも当たらない(spawn の記録が無い)。preflight の
-    // 最中に殺されると `codex-homes` に `tidepool-codex-preflight-read-*` が残る。`codex-homes` は盤面の家の中なので、/tmp の残骸と違い再起動でも
-    // 消えない。tmp か `codex-homes` に残骸を観測したら見直す
+    // 最中に殺されると `codex-homes` に `tidepool-codex-preflight-read-*` が残る。区画にも、呼び出しの最中に盤面が殺された Board call の
+    // 置き場と `@containment-check` が残る。どちらの置き場も再起動では消えない。残骸を観測したら見直す
     () => {
       if (!events.some((e) => e.kind === "worker_spawned" && e.task_id === taskId && e.id > opts.watermark)) removeTaskTemps(opts.sessionDirParents, taskId);
     },
@@ -164,7 +165,6 @@ function readStderrTail(path: string): string | null {
 }
 
 function removeTaskTemps(parents: readonly string[], taskId: string): void {
-  const prefixes = [taskTempPrefix("claude", taskId), taskTempPrefix("codex", taskId)];
   // 削除の失敗は log だけで、閉じる手を投げない(adapter の削除の手と同じ、issue #705)—— 投げると行が立ち、閉じ直しは window.exited で削除を撃たないまま受理を通す
   for (const parent of parents) {
     let names: string[];
@@ -176,7 +176,7 @@ function removeTaskTemps(parents: readonly string[], taskId: string): void {
       continue;
     }
     for (const name of names) {
-      if (!prefixes.some((p) => name.startsWith(p))) continue;
+      if (!name.startsWith(taskTempPrefix(taskId))) continue;
       try {
         removeTree(join(parent, name));
       } catch (error) {

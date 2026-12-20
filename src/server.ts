@@ -338,7 +338,7 @@ export interface ServerOptions {
   transcripts: TranscriptStore;
 }
 
-/** 区画の空きを読む間隔。道具は ENOSPC の後に書きかけを自分で消すので、短く取る。読むのは statfs 1回。 */
+/** ADR 0477 決定6: 区画の空きを読む間隔 —— 走っている間に観測するため。道具は ENOSPC の後に書きかけを自分で消すので、短く取る。読むのは statfs 1回。 */
 const AREA_WATCH_INTERVAL_MS = 10 * 1000;
 
 /** `boardCallers` が組む口の一覧。 */

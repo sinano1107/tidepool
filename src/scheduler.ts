@@ -817,9 +817,7 @@ export function startScheduler(deps: {
       const failure = { error_code: null, message: err instanceof Error ? err.message : String(err) };
       console.error(`[scheduler] worker failed to start ${picked.id}:`, err);
       // ADR 0477 決定6: 置き場を区画に作れなかった pickup は失敗にしない —— `onSpawnFailed` が取り分の停止で `todo` へ戻す
-      const ranOut = containers.areaRanOut(err);
-      if (ranOut) containers.blameWorkerSession(ranOut);
-      const reachedLimit = containers.observeAllotmentHit(String(sessionId)) !== undefined;
+      const reachedLimit = containers.observeAllotmentHit(String(sessionId), err) !== undefined;
       return oneShot(
         () => {
           if (reachedLimit) return;

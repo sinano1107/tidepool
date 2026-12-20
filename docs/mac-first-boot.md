@@ -159,7 +159,7 @@ Everything a worker writes goes to a filesystem of its own inside the VM, the wo
 fills it cannot stop the board. The installer makes one of 20 GiB. See its size and what is free with:
 
 ```bash
-limactl shell tidepool -- df -h /srv/tidepool-worker-area
+limactl shell tidepool -- df -h /srv/tidepool-worker
 ```
 
 ### Add it to a VM that has none
@@ -193,8 +193,8 @@ same command with a larger size in GiB in place of `40`. The board can keep runn
 limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/worker-area.sh 40'
 ```
 
-Then answer that question with `the limit was raised`. If the command says `No space left on device`, the VM's
-disk has no room for that size; `limactl shell tidepool -- df -h /` shows what it has.
+Then answer that question with `the limit was raised`. If the VM's disk has no room for that size, the command
+says so and changes nothing. Run it again with a smaller size, or free some of the VM's disk first.
 
 ## Checklist
 
