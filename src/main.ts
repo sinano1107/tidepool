@@ -26,14 +26,12 @@ import { buildServerOptions, declaredRegistryMode } from "./server-options.js";
 import type { TranslationClient } from "./translate.js";
 import { installUnhandledRejectionFloor } from "./unhandled-rejection-floor.js";
 
-// this board's own checkout (GLOSSARY.md, issue #47; .nvmrc): resolved against the module's own
-// file location, not process.cwd(), so it finds the checkout regardless of
-// where the process was launched from — same posture as server.ts's static
-// `root` (dirname(fileURLToPath(import.meta.url)) + "..").
-const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-
 // ADR 0520 決定3: 宣言の外の node では何も書かずに起動を拒む(bootTidepool の外 —— テストの node は preflight が見る)
-const nodeMismatch = boardNodeMismatch(process.versions.node, declaredBoardNode(repoRoot));
+const nodeMismatch = boardNodeMismatch(
+  process.versions.node,
+  declaredBoardNode(),
+  "Install the declared version on this host and start the board with it.",
+);
 if (nodeMismatch !== null) {
   console.error(`The board refuses to start: ${nodeMismatch}`);
   process.exit(1);
@@ -65,6 +63,12 @@ const defaultAgentName = process.env.TIDEPOOL_AGENT ?? DEFAULT_AGENT_NAME;
 const auditorName = process.env.TIDEPOOL_AUDITOR ?? DEFAULT_AUDITOR_NAME;
 // ADR 0269 決定2: Interview の root の空の assignee が解決する先、同じ形のポインタ
 const interviewerName = process.env.TIDEPOOL_INTERVIEWER ?? DEFAULT_INTERVIEWER_NAME;
+
+// this board's own GLOSSARY.md (issue #47): resolved against the module's own
+// file location, not process.cwd(), so it finds the checkout regardless of
+// where the process was launched from — same posture as server.ts's static
+// `root` (dirname(fileURLToPath(import.meta.url)) + "..").
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 // ADR 0097 決定4 / issue #445: Moonshot キーは盤面の env に置かず状態ファイルに
 // 置く(human-surface credential と同じ doctrine)。アダプタが spawn 時に読む。

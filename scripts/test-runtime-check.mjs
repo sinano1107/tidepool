@@ -1,6 +1,5 @@
 // Shared by `npm test`'s preflight and vitest's globalSetup, so `npx vitest run <file>` stops with the same message.
 import net from "node:net";
-import { join } from "node:path";
 import { boardNodeMismatch, declaredBoardNode } from "../src/board-node.ts";
 
 // Printed and exited rather than thrown: vitest reports a globalSetup throw under "No test files found", which misleads.
@@ -11,7 +10,11 @@ function exitWith(problem) {
 
 // ADR 0520 決定3: the tests exercise the board's own code, so they run on exactly the board's declared Node
 export function exitOnWrongNodeVersion() {
-  const mismatch = boardNodeMismatch(process.versions.node, declaredBoardNode(join(import.meta.dirname, "..")));
+  const mismatch = boardNodeMismatch(
+    process.versions.node,
+    declaredBoardNode(),
+    "Install and switch to the declared version (`nvm install && nvm use` in the checkout), then run the command again.",
+  );
   if (mismatch !== null) exitWith(mismatch);
 }
 
