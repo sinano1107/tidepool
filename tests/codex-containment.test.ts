@@ -190,7 +190,8 @@ it("permission canary と strict parse の placeholder は、検査ごとに wor
 });
 
 it("permission canary は spawn の設定の組み立ての全部・worker の env・盤面と同じ作り方の task temp で `codex sandbox` を走らせる(ADR 0519 決定1)", async () => {
-  const { spawn, capability, index, areaPath } = await driveCodexPreflight("reviewAppServer");
+  const codexHome = await tempDir("tidepool-codex-home-");
+  const { spawn, capability, index, areaPath } = await driveCodexPreflight("reviewAppServer", { codexHome });
   const [work, review] = spawn.calls.filter((call) => call.args[0] === "sandbox");
   const configOf = (args: readonly string[]) => args.filter((_, i) => args[i - 1] === "-c");
   const [, , taskTemp] = canaryArgs(work!.args);
@@ -204,7 +205,9 @@ it("permission canary は spawn の設定の組み立ての全部・worker の e
     expect(configOf(sandbox.args)).toContainEqual(expect.stringMatching(/^shell_environment_policy\.exclude=/));
     expect(configOf(sandbox.args)).toContainEqual(expect.stringMatching(/^shell_environment_policy\.set=/));
     expect(canaryArgs(sandbox.args)[2]).toBe(taskTemp);
-    expect(sandbox.env).toEqual(workerEnv("/opt/tidepool/bin/codex", { codexHome: sandbox.env.CODEX_HOME!, home: sandbox.env.HOME! }, taskTemp!));
+    // Codex 本体の `HOME` は区画の使い捨ての dir(ADR 0510 決定2)
+    expect(sandbox.env.HOME!.startsWith(`${areaPath}/`)).toBe(true);
+    expect(sandbox.env).toEqual(workerEnv("/opt/tidepool/bin/codex", { codexHome, home: sandbox.env.HOME! }, taskTemp!));
   }
   // 区画の直下に、task id(UUID)と同じ長さの接頭辞 + mkdtemp の6文字 —— socket の path の上限で答えを変えない
   expect(dirname(taskTemp!)).toBe(areaPath);

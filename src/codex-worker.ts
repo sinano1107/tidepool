@@ -1354,7 +1354,7 @@ async function probeWorkAppServer(
   executable: string,
   env: NodeJS.ProcessEnv,
   emptyCwd: string,
-  config: (taskType: Task["type"]) => string[],
+  { config }: PlaceholderSpawn,
   statFolder: (folder: string) => unknown,
 ): Promise<ReturnType<typeof observedHooks> & ReturnType<typeof observedConfigLayers>> {
   const command = codexCommandThrough(call, PREFLIGHT_KIND, CODEX_PREFLIGHT_LIMIT_MS);
@@ -1440,17 +1440,24 @@ try {
 }
 `;
 
+/** ADR 0519 決定1: preflight の placeholder の置き場と、同じ置き場から spawn と同じ組み立てで組む設定の全部(proxy と shell の env の方針を
+ *  含む)。canary の argv と `-c`、strict parse の `-c` はここ1つから取る。 */
+type PlaceholderSpawn = {
+  workspace: string;
+  taskTemp: string;
+  /** spawn ごとの HOME の写しの置き場と同じ親の下の、`canary` を置いた dir —— 読みだけを開ける。 */
+  readOnly: string;
+  /** 根の entry を読むので、review の見本を置いた後に呼ぶ。 */
+  config: (taskType: ProbedTaskType) => string[];
+};
+type ProbedTaskType = "work" | "review";
+
 async function probePermission(
   call: BoardCall,
   executable: string,
-  workspace: string,
-  taskTemp: string,
-  taskType: "work" | "review",
+  taskType: ProbedTaskType,
   env: NodeJS.ProcessEnv,
-  /** spawn ごとの HOME の写しの置き場と同じ親の下の、`canary` を置いた dir —— 読みだけを開ける。 */
-  readOnly: string,
-  /** ADR 0519 決定1: spawn と同じ組み立ての設定の全部(proxy と shell の env の方針を含む)。根の entry を読むので、見本を置いた後に組む。 */
-  config: (taskType: Task["type"]) => string[],
+  { workspace, taskTemp, readOnly, config }: PlaceholderSpawn,
 ): Promise<void> {
   const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), "tidepool-codex-outside-")));
   // `:slash_tmp` の deny は tmpdir() 側、`:root` の deny は homedir() 側が測る(Linux、issue #712)
@@ -1655,26 +1662,31 @@ async function actualCodexCapability(options: {
       const readOnly = join(readOnlyHome, ".agents/skills");
       mkdirSync(readOnly, { recursive: true });
       writeFileSync(join(readOnly, "canary"), "readable\n");
-      // ADR 0519 決定1: canary と strict parse は同じ placeholder の spawn の設定を読む。許可ドメインは空(ADR 0259 決定4)
-      const placeholderConfig = (taskType: Task["type"]) =>
-        placeholderSpawnConfig(taskType, {
-          workspace,
-          allowedDomains: [],
-          readPaths: [readOnly],
-          taskTemp,
-          executable: options.executable,
-          skills,
-          codexHome: options.codexHome,
-        });
-      await probePermission(call, options.executable, workspace, taskTemp, "work", env, readOnly, placeholderConfig);
-      await probePermission(call, options.executable, workspace, taskTemp, "review", env, readOnly, placeholderConfig);
+      // 許可ドメインは空(ADR 0259 決定4)
+      const placeholder: PlaceholderSpawn = {
+        workspace,
+        taskTemp,
+        readOnly,
+        config: (taskType) =>
+          placeholderSpawnConfig(taskType, {
+            workspace,
+            allowedDomains: [],
+            readPaths: [readOnly],
+            taskTemp,
+            executable: options.executable,
+            skills,
+            codexHome: options.codexHome,
+          }),
+      };
+      await probePermission(call, options.executable, "work", env, placeholder);
+      await probePermission(call, options.executable, "review", env, placeholder);
       installBoardHooks(options.codexHome);
       return {
         cliVersion,
         skills: observedSkills(promptInput),
         workerPrompts: observedWorkerPrompts(promptInput),
         agentsMdLayer: observedAgentsMdLayer(promptInput),
-        ...await probeWorkAppServer(call, options.executable, env, emptyCwd, placeholderConfig, options.statFolder ?? statSync),
+        ...await probeWorkAppServer(call, options.executable, env, emptyCwd, placeholder, options.statFolder ?? statSync),
         features: observedFeatures,
       };
     }),
