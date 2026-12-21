@@ -46,13 +46,13 @@ limactl shell tidepool -- bash -lc 'git -C ~/tidepool checkout .nvmrc board-node
 Once the toolchain node has its own pin file (#4981), write the same version into it in the same
 change.
 
-## 3. Restart the VM
+## 3. Install the new version in the VM
 
-Each VM start installs the version `board-node-version` names. Then reinstall the dependencies on
-it, since native modules are built for the node that installs them:
+Install the version `board-node-version` names, then reinstall the dependencies on it, since native
+modules are built for the node that installs them:
 
 ```bash
-limactl restart tidepool
+limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/install-node.sh ~/tidepool/board-node-version /usr/local/lib/tidepool/board-node ~/tidepool/.nvmrc'
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && PATH="/usr/local/lib/tidepool/board-node/bin:$PATH" npm ci && /usr/local/lib/tidepool/board-node/bin/node --version'
 ```
 

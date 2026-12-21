@@ -10,7 +10,7 @@ set -euo pipefail
 
 pin="$1"
 dir="$2"
-must_equal="${3:-}"
+declared_version_file="${3:-}"
 base="${NODE_DOWNLOAD_BASE:-https://nodejs.org/dist}"
 
 field() { sed -n "s/^$1=//p" "$pin"; }
@@ -25,8 +25,8 @@ if [ -z "$version" ] || [ -z "$sha256" ]; then
   echo "install-node: $pin names no version or no linux_$arch sha256" >&2
   exit 1
 fi
-if [ -n "$must_equal" ] && [ "$(tr -d '[:space:]' < "$must_equal")" != "$version" ]; then
-  echo "install-node: $pin names node $version, but $must_equal declares $(tr -d '[:space:]' < "$must_equal")" >&2
+if [ -n "$declared_version_file" ] && [ "$(tr -d '[:space:]' < "$declared_version_file")" != "$version" ]; then
+  echo "install-node: $pin names node $version, but $declared_version_file declares $(tr -d '[:space:]' < "$declared_version_file")" >&2
   exit 1
 fi
 

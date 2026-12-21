@@ -71,10 +71,23 @@ describe("Lima テンプレート", () => {
     expect(user).toContain(`PATH="${BOARD_NODE}/bin:$PATH" npm ci)`);
   });
 
-  // ADR 0520 決定2: 人間が VM で打つのは盤面のコマンド
-  it("人間の shell の PATH で node と npm を盤面の node に先に解決する", () => {
+  // ADR 0520 決定2: 人間が VM で打つのは盤面のコマンド。手順書の `limactl shell … bash -lc` は .profile だけを読み
+  // (Ubuntu の .bashrc は非対話で先に return する)、対話の shell は .bashrc を読む
+  it.each([".profile", ".bashrc"])("人間の shell の PATH で node と npm を盤面の node に先に解決する(%s)", (file) => {
     const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
-    expect(user).toContain(`|| echo 'export PATH="${BOARD_NODE}/bin:$PATH"' >> "$HOME/.bashrc"\n`);
+    expect(user).toContain(`|| echo 'export PATH="${BOARD_NODE}/bin:$PATH"' >> "$HOME/${file}"\n`);
+  });
+
+  // 初回の起動で node や gh の取得が落ちても、次の起動で依存を入れる
+  it("依存の無い checkout に npm ci を走らせる", () => {
+    const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
+    expect(user).toContain(`if [ ! -d "$HOME/tidepool/node_modules" ]; then\n`);
+  });
+
+  // ADR 0520 決定2: vm-update.sh の盤面の node の既定はテストが差し替えるので、template と同じ path であることをここで見る
+  it("vm-update.sh の盤面の node の既定の置き場が template と同じ", () => {
+    const script = readFileSync(join(ROOT, "scripts/vm-update.sh"), "utf8");
+    expect(script).toContain(`"\${TIDEPOOL_BOARD_NODE:-${BOARD_NODE}}"`);
   });
 
   // ADR 0520 決定3: 版の正本は .nvmrc。sha256 のファイルはそれと同じ版を書く

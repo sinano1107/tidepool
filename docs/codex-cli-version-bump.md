@@ -373,8 +373,8 @@ include the source comparisons from step 4 and paste the tables from steps 7 and
 
 A PR that changes the floor settings of the worker's spawn (Codex's `-c`, Claude's settings, tools
 or flags) runs both conformance tests in the Lima VM, as in step 7 here and
-step 5 of [claude-cli-version-bump.md](claude-cli-version-bump.md#5-run-the-conformance-test), and pastes both results into the PR description
-(ADR 0520 決定1). CI cannot build the floor.
+step 5 of [claude-cli-version-bump.md](claude-cli-version-bump.md#5-run-the-conformance-test),
+and pastes both results into the PR description (ADR 0520 決定1). CI cannot build the floor.
 
 ## Premises that depend on the pin
 

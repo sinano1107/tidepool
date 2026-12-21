@@ -119,7 +119,7 @@ limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-update.sh'
 ```
 
 Before installing the dependencies, it installs the node version `~/tidepool/.nvmrc` names. The board
-refuses to start on any other version. Each VM start installs it too.
+refuses to start on any other version.
 
 Every authority profile now needs an `outward_ceiling`: how far outside the board its agents may
 act. The board cannot read a registry with a profile that lacks one, so add it before you start

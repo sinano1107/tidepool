@@ -383,8 +383,8 @@ transport, not successful inference or unchanged instruction adherence.
 
 A PR that changes the floor settings of the worker's spawn (Codex's `-c`, Claude's settings, tools
 or flags) runs both conformance tests in the Lima VM, as in step 5 here and
-step 7 of [codex-cli-version-bump.md](codex-cli-version-bump.md#7-run-the-conformance-test), and pastes both results into the PR description
-(ADR 0520 決定1). CI cannot build the floor.
+step 7 of [codex-cli-version-bump.md](codex-cli-version-bump.md#7-run-the-conformance-test),
+and pastes both results into the PR description (ADR 0520 決定1). CI cannot build the floor.
 
 ## Premises that depend on the pin
 
