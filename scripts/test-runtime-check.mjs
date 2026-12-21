@@ -1,8 +1,7 @@
 // Shared by `npm test`'s preflight and vitest's globalSetup, so `npx vitest run <file>` stops with the same message.
 import net from "node:net";
-
-// Pinned to CI's Node: a test once passed on another local version and failed on CI.
-const EXPECTED_NODE_MAJOR = 22;
+import { join } from "node:path";
+import { boardNodeMismatch, declaredBoardNode } from "../src/board-node.ts";
 
 // Printed and exited rather than thrown: vitest reports a globalSetup throw under "No test files found", which misleads.
 function exitWith(problem) {
@@ -10,11 +9,10 @@ function exitWith(problem) {
   process.exit(1);
 }
 
+// ADR 0520 決定3: the tests exercise the board's own code, so they run on exactly the board's declared Node
 export function exitOnWrongNodeVersion() {
-  if (Number(process.versions.node.split(".")[0]) === EXPECTED_NODE_MAJOR) return;
-  exitWith(
-    `Tidepool tests require Node ${EXPECTED_NODE_MAJOR}.x; found ${process.version}. Rerun with \`nvm use && npm test\` (see .nvmrc).`,
-  );
+  const mismatch = boardNodeMismatch(process.versions.node, declaredBoardNode(join(import.meta.dirname, "..")));
+  if (mismatch !== null) exitWith(mismatch);
 }
 
 function exitOnRefusedLocalhostBind() {
