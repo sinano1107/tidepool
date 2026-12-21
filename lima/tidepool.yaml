@@ -38,11 +38,17 @@ provision:
       set -eux -o pipefail
       if [ ! -d "$HOME/tidepool" ]; then
         git clone https://github.com/sinano1107/tidepool.git "$HOME/tidepool"
-        (cd "$HOME/tidepool" && npm ci)
       fi
       # gh follows the version and sha256 the checkout pins (ADR 0402 決定1). Lima runs every system script before
       # the user ones, so it is installed here, after the checkout exists.
       sudo "$HOME/tidepool/scripts/install-gh.sh"
+      # The board's node follows the checkout's .nvmrc, off PATH (ADR 0520 決定2・3). The first dependency install
+      # runs on it: npm and the dependencies' install scripts find node through PATH. It keys on node_modules, so a
+      # first boot that failed before it installs the dependencies on the next boot.
+      sudo "$HOME/tidepool/scripts/install-node.sh" "$HOME/tidepool/board-node-version" /usr/local/lib/tidepool/board-node "$HOME/tidepool/.nvmrc"
+      if [ ! -d "$HOME/tidepool/node_modules" ]; then
+        (cd "$HOME/tidepool" && PATH="/usr/local/lib/tidepool/board-node/bin:$PATH" npm ci)
+      fi
       # The CLI follows the version the checkout pins (ADR 0186 決定5). Once a
       # claude is installed, switch with its own `install`: install.sh does not
       # repoint the launcher at a version that is already downloaded.
@@ -53,6 +59,11 @@ provision:
         "$HOME/.local/bin/claude" install "$pinned"
       fi
       grep -q '.local/bin' "$HOME/.bashrc" || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
+      # What the owner types in the VM are the board's commands, so node and npm resolve to the board's node
+      # (ADR 0520 決定2). `limactl shell <vm> -- bash -lc` reads only .profile (Ubuntu's .bashrc returns early when not
+      # interactive); an interactive shell reads .bashrc.
+      grep -q 'tidepool/board-node' "$HOME/.profile" || echo 'export PATH="/usr/local/lib/tidepool/board-node/bin:$PATH"' >> "$HOME/.profile"
+      grep -q 'tidepool/board-node' "$HOME/.bashrc" || echo 'export PATH="/usr/local/lib/tidepool/board-node/bin:$PATH"' >> "$HOME/.bashrc"
       # The board's state belongs on the VM's own disk, never on the read-only
       # mount of the Mac home (ADR 0090 決定3): one board home, from which the
       # board derives every place it writes (ADR 0436 決定1). The installer

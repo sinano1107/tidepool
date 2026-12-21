@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for scripts/vm-update.sh (issue #4424). Same shape as scripts/mac-install.test.sh: stubs record every
 # external command, each case runs the script in a fresh subprocess so its `set -e` is real, and the summary is
-# PASS/FAIL counts. PATH inside each case is the stub dir plus /usr/bin:/bin, so no real `systemctl` or `npm` is
-# ever reached. `git` is the real one: each case builds a bare remote and a clone at $HOME/tidepool, so HEAD and
+# PASS/FAIL counts. PATH inside each case is the stub dir plus /usr/bin:/bin, so no real `systemctl`, `sudo` or `npm`
+# is ever reached; the board's node is a stub dir the script is pointed at with TIDEPOOL_BOARD_NODE. `git` is the real one: each case builds a bare remote and a clone at $HOME/tidepool, so HEAD and
 # `git status --porcelain` are observable. The script under test is the clone's own copy, run directly — that
 # covers its exec bit and shebang, and lets a pulled commit rewrite it mid-run.
 #
@@ -60,7 +60,9 @@ assert_not_contains() {
 # --- stubs -----------------------------------------------------------------
 # systemctl answers only the exact query the script must send, printing $BOARD_STATE the way `is-active` does (exit 0
 # for active, 3 otherwise); `nobus` stands for a login with no user bus. Any other query prints nothing, so a wrong
-# unit name or a missing --user refuses every case. npm `ci` rebuilds node_modules and leaves the lock alone.
+# unit name or a missing --user refuses every case. sudo only records the command it was given. The board's npm
+# `ci` rebuilds node_modules and leaves the lock alone, and refuses unless `node` resolves to the board's node; PATH's
+# npm records that it ran.
 
 write_stubs() {
   cat > "$STUB_DIR/systemctl" << 'STUB'
@@ -74,9 +76,24 @@ case "$BOARD_STATE" in
 esac
 STUB
 
+  cat > "$STUB_DIR/sudo" << 'STUB'
+#!/bin/bash
+echo "sudo $*" >> "$CMD_LOG"
+[ "$SUDO_FAILS" = 1 ] && { echo "install-node: no network" >&2; exit 1; }
+exit 0
+STUB
+
   cat > "$STUB_DIR/npm" << 'STUB'
 #!/bin/bash
+echo "PATH npm $*" >> "$CMD_LOG"
+STUB
+
+  mkdir -p "$BOARD_NODE/bin"
+  printf '#!/bin/sh\necho v22.23.5\n' > "$BOARD_NODE/bin/node"
+  cat > "$BOARD_NODE/bin/npm" << 'STUB'
+#!/bin/bash
 echo "npm $*" >> "$CMD_LOG"
+[ "$(command -v node)" = "$(dirname "$0")/node" ] || { echo "npm ran on $(command -v node)" >&2; exit 1; }
 case "$1" in
   ci)
     rm -rf node_modules
@@ -85,7 +102,7 @@ case "$1" in
 esac
 exit 0
 STUB
-  chmod +x "$STUB_DIR"/*
+  chmod +x "$STUB_DIR"/* "$BOARD_NODE"/bin/*
 }
 
 # --- case setup ------------------------------------------------------------
@@ -101,10 +118,12 @@ reset_case() {
   REMOTE="$CASE_DIR/remote.git"
   UPSTREAM="$CASE_DIR/upstream"
   CHECKOUT="$CASE_DIR/tidepool"
+  BOARD_NODE="$CASE_DIR/board-node"
   mkdir -p "$STUB_DIR"
   : > "$CMD_LOG"
   BOARD_STATE=inactive
   NPM_CI_FAILS=0
+  SUDO_FAILS=0
 
   "${GIT[@]}" init -q --bare "$REMOTE"
   "${GIT[@]}" init -q "$UPSTREAM"
@@ -132,7 +151,7 @@ remote_commit() {
 run_update() {
   write_stubs
   output=$(env PATH="$STUB_DIR:/usr/bin:/bin" HOME="$CASE_DIR" CMD_LOG="$CMD_LOG" \
-    BOARD_STATE="$BOARD_STATE" NPM_CI_FAILS="$NPM_CI_FAILS" \
+    BOARD_STATE="$BOARD_STATE" NPM_CI_FAILS="$NPM_CI_FAILS" SUDO_FAILS="$SUDO_FAILS" TIDEPOOL_BOARD_NODE="$BOARD_NODE" \
     "$CHECKOUT/scripts/vm-update.sh" 2>&1) && rc=0 || rc=$?
   log="$(cat "$CMD_LOG")"
 }
@@ -168,8 +187,9 @@ reset_case
 remote_commit README.md "new"
 run_update
 assert_eq "inactive: exits 0" "0" "$rc"
-assert_eq "inactive: asks about the board, then installs from the lock" \
+assert_eq "inactive: asks about the board, installs the declared board node, then installs from the lock on it" \
   "systemctl --user is-active tidepool-board
+sudo $CHECKOUT/scripts/install-node.sh $CHECKOUT/board-node-version $BOARD_NODE $CHECKOUT/.nvmrc
 npm ci" "$log"
 assert_eq "inactive: pulls the remote's main" "$(head_of "$REMOTE")" "$(head_of "$CHECKOUT")"
 assert_eq "inactive: leaves the checkout clean" "" "$(git -C "$CHECKOUT" status --porcelain)"
@@ -196,6 +216,20 @@ assert_eq "pull fails: exits non-zero" "1" "$rc"
 assert_not_contains "pull fails: does not run npm" "npm" "$log"
 assert_eq "pull fails: leaves HEAD where it was" "$before" "$(head_of "$CHECKOUT")"
 assert_eq "pull fails: leaves node_modules alone" "old" "$(ls "$CHECKOUT/node_modules")"
+
+# --- installing the board's node fails -------------------------------------------
+# The pull may have raised .nvmrc; node_modules built for the old node stays until the install succeeds.
+
+reset_case
+remote_commit README.md "new"
+SUDO_FAILS=1
+run_update
+assert_eq "install fails: exits non-zero" "1" "$rc"
+assert_contains "install fails: shows the installer's reason" "install-node: no network" "$output"
+assert_contains "install fails: says running the script again recovers" \
+  "run ~/tidepool/scripts/vm-update.sh again" "$output"
+assert_not_contains "install fails: does not run npm" "npm" "$log"
+assert_eq "install fails: leaves node_modules alone" "old" "$(ls "$CHECKOUT/node_modules")"
 
 # --- npm ci fails ------------------------------------------------------------
 # npm ci deletes node_modules before it installs, so a failure leaves a board that cannot start.
