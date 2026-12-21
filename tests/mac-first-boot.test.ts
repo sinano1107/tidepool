@@ -13,6 +13,9 @@ const template = parse(readFileSync(join(ROOT, "lima/tidepool.yaml"), "utf8")) a
 
 const guide = readFileSync(join(ROOT, "docs/mac-first-boot.md"), "utf8");
 
+/** ADR 0520 決定2・3: 盤面の node の置き場。PATH には入れず、盤面自身のコマンドが名指す。 */
+const BOARD_NODE = "/usr/local/lib/tidepool/board-node";
+
 /** ADR 0436 決定1 で廃した置き場ごとの env。 */
 const REMOVED_KEYS = /TIDEPOOL_(DB|WORKER_LOGS|CODEX_HOME|API_TOKEN_FILE|REGISTRY)\b/;
 
@@ -52,6 +55,34 @@ describe("Lima テンプレート", () => {
     expect(install).toBeGreaterThan(user.indexOf("git clone"));
   });
 
+  // ADR 0520 決定3: 盤面の node は checkout の宣言の版。導入スクリプトは checkout のものなので checkout の後、依存の導入より前
+  it("checkout を作った後、npm ci の前に、宣言の版の盤面の node を入れる", () => {
+    const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
+    const install = user.indexOf(
+      `sudo "$HOME/tidepool/scripts/install-node.sh" "$HOME/tidepool/board-node-version" ${BOARD_NODE} "$HOME/tidepool/.nvmrc"\n`,
+    );
+    expect(install).toBeGreaterThan(user.indexOf("git clone"));
+    expect(install).toBeLessThan(user.indexOf("npm ci"));
+  });
+
+  // ADR 0520 決定2: npm と依存の install script は `#!/usr/bin/env node` で node を PATH から引く
+  it("初回の npm ci を盤面の node で走らせる", () => {
+    const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
+    expect(user).toContain(`PATH="${BOARD_NODE}/bin:$PATH" npm ci)`);
+  });
+
+  // ADR 0520 決定2: 人間が VM で打つのは盤面のコマンド
+  it("人間の shell の PATH で node と npm を盤面の node に先に解決する", () => {
+    const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
+    expect(user).toContain(`|| echo 'export PATH="${BOARD_NODE}/bin:$PATH"' >> "$HOME/.bashrc"\n`);
+  });
+
+  // ADR 0520 決定3: 版の正本は .nvmrc。sha256 のファイルはそれと同じ版を書く
+  it("盤面の node の sha256 のファイルの版が .nvmrc と同じ", () => {
+    const pin = readFileSync(join(ROOT, "board-node-version"), "utf8");
+    expect(pin).toContain(`version=${readFileSync(join(ROOT, ".nvmrc"), "utf8").trim()}\n`);
+  });
+
   // ADR 0477 決定4: 区画を作る script は checkout のもの。盤面は同じ path を見る
   it("checkout を作った後に worker の区画を作り、その path は盤面が見るものと同じ", () => {
     const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
@@ -65,6 +96,17 @@ describe("Lima テンプレート", () => {
     const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
     expect(user).toContain('export TIDEPOOL_HOME="$HOME/.tidepool/board"');
     expect(user).not.toMatch(REMOVED_KEYS);
+  });
+});
+
+// ADR 0520 決定2: 盤面の起動は PATH の node(道具立てのもの)に頼らない
+describe("VM の起動の一行", () => {
+  it("package.json の start を盤面の node で走らせ、PATH の npm start に頼らない", () => {
+    const script = readFileSync(join(ROOT, "scripts/vm-board.sh"), "utf8");
+    const start = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { scripts: { start: string } }).scripts.start;
+    expect(start).toMatch(/^node /);
+    expect(script).toContain(`exec ${BOARD_NODE}/bin/${start}'`);
+    expect(script).not.toContain("npm start");
   });
 });
 

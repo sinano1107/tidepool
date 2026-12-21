@@ -137,7 +137,7 @@ Read the Codex rows. The deploy-pi skill explains how to read the verdict, in it
 ## 7. Run the conformance test
 
 ```bash
-limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME="$TIDEPOOL_HOME/codex" systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/codex-cli-conformance.ts'
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME="$TIDEPOOL_HOME/codex" systemd-run --user --scope -p Delegate=yes -- /usr/local/lib/tidepool/board-node/bin/node --import tsx scripts/codex-cli-conformance.ts'
 ```
 
 The test sends real output from the new CLI through the board's own Board calls and read
@@ -368,6 +368,13 @@ already checks how the hooks are registered.
 Write `codex-cli <version>` into `CODEX_APP_SERVER_VERSION` and the snapshot from step 3 into
 `FEATURE_STATES`, with any change to `UNSETTABLE_FEATURES` from step 4. In the PR description,
 include the source comparisons from step 4 and paste the tables from steps 7 and 8.
+
+## A PR that changes the spawn's floor settings
+
+A PR that changes the floor settings of the worker's spawn (Codex's `-c`, Claude's settings, tools
+or flags) runs both conformance tests in the Lima VM, as in step 7 here and
+step 5 of [claude-cli-version-bump.md](claude-cli-version-bump.md#5-run-the-conformance-test), and pastes both results into the PR description
+(ADR 0520 決定1). CI cannot build the floor.
 
 ## Premises that depend on the pin
 

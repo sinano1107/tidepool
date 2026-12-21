@@ -15,8 +15,9 @@
 # A service is started by the user manager, not by this shell, so it inherits
 # neither this environment nor this directory: its own login shell sets PATH
 # (the board spawns `claude` from ~/.local/bin), sources the state pointers in
-# ~/.tidepool/env (ADR 0090 決定3) and enters the checkout.
+# ~/.tidepool/env (ADR 0090 決定3) and enters the checkout. It runs package.json's
+# `start` on the board's node by path, not PATH's npm and node (ADR 0520 決定2).
 set -euo pipefail
 
 exec systemd-run --user --unit tidepool-board -p Delegate=yes --pty --pipe --wait -G -- \
-  bash -lc 'export PATH="$HOME/.local/bin:$PATH" && source "$HOME/.tidepool/env" && cd "$HOME/tidepool" && exec npm start'
+  bash -lc 'export PATH="$HOME/.local/bin:$PATH" && source "$HOME/.tidepool/env" && cd "$HOME/tidepool" && exec /usr/local/lib/tidepool/board-node/bin/node --import tsx src/main.ts'

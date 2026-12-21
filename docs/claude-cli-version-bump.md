@@ -75,7 +75,7 @@ conformance test's `init line` row (step 5), check the CLI behaviour ADR 0501's 
 ## 5. Run the conformance test
 
 ```bash
-limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/claude-cli-conformance.ts'
+limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && systemd-run --user --scope -p Delegate=yes -- /usr/local/lib/tidepool/board-node/bin/node --import tsx scripts/claude-cli-conformance.ts'
 ```
 
 The test sends real output from the new CLI through the board's own Board calls and read
@@ -378,6 +378,13 @@ board text uses a session-specific `--append-system-prompt-file`. Compare captur
 verbatim, including newlines, with the original Board call purpose prompt or worker
 prompt record. The conformance calls use these same transports. A received request proves
 transport, not successful inference or unchanged instruction adherence.
+
+## A PR that changes the spawn's floor settings
+
+A PR that changes the floor settings of the worker's spawn (Codex's `-c`, Claude's settings, tools
+or flags) runs both conformance tests in the Lima VM, as in step 5 here and
+step 7 of [codex-cli-version-bump.md](codex-cli-version-bump.md#7-run-the-conformance-test), and pastes both results into the PR description
+(ADR 0520 決定1). CI cannot build the floor.
 
 ## Premises that depend on the pin
 
