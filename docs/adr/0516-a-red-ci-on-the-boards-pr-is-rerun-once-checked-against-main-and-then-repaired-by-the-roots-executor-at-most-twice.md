@@ -20,3 +20,4 @@
 
 - **worker に suite 全体を走らせて PR の前に捕まえる。** [ADR 0155](0155-the-full-suite-is-checked-on-ci-for-ubuntu-and-macos-not-in-the-local-implementation-flow.md) と #4880 の線を戻すことになり、OS の差と flaky は結局 CI でしか捕まらない。
 - **人間の cancel や再実行に任せる。** 盤面は放置が前提である。
+- **main の確認を外し、main が赤いときの扱いをまるごと issue #4624 に任せる。** その間、main が赤いと PR ごとに CI 修理子が立ち、worker が main 側の壊れを各自の PR で別々に直して衝突する(#4624 が最初に挙げた懸念)。main の確認は、PR の赤をその変更のせいと読むための修理の前提である。
