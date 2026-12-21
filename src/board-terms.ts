@@ -111,6 +111,13 @@ export const BOARD_TERMS = {
     definition:
       "A recipient question asks a human who takes a pending child when its assignee cannot take it, or when an objection repair’s carrier has yet to execute its task. Choosing a current candidate registers the child with that assignee. Declining skips the registration",
   },
+  /** 管理MCP の着地 question の `ci_repair` 注釈が名指す(ADR 0516 決定5・6)。 */
+  ciRepair: {
+    glossary: "CI repair",
+    definition:
+      "A CI repair is a work task the board attaches to the root of its own pull request when CI fails as code on the head the board last pushed, assigned to whoever implemented the root; " +
+      "while it, or the question choosing its assignee, is unsettled, the pull request does not land; the board raises at most one per head and two per pull request, and past that it asks a human instead (on an external pull request it says so in a comment)",
+  },
   /** ADR 0490 決定5: 管理MCP の question の `allowlist_refusals` 注釈を読む人間の代理(#4565)。 */
   allowlistRefusal: {
     glossary: "Allowlist refusal",
