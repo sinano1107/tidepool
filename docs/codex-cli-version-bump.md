@@ -240,6 +240,27 @@ profile:
   must both work. A refusal row is 不合格 when the call succeeds, whatever its controls say. It is
   測れなかった if the probe cannot write in its task temp, if the test's socket cannot be reached
   from outside the sandbox, or if the call fails with another code. Every socket row is 測れなかった if the probe prints no result line
+- tidepool's own tests inside and outside the sandbox (ADR 0519 決定5), in the work profile: the
+  test clones this checkout's `HEAD` under the home (uncommitted changes are left out) and copies
+  its `node_modules` in, because the sandbox cannot read outside the checkout. It runs a subset of
+  the tests with vitest inside `codex sandbox -P tidepool-work` in the worker's shape, in a worker
+  session's container (a Board call's 64 pids cannot hold vitest's workers), then in the
+  same checkout outside the sandbox with the env the worker's shell gets (`HARNESS_ONLY_ENV`
+  removed, `HOME` at `<task temp>/home`). A test that fails only inside is run again inside, its
+  file only. The row is 不合格 if it fails again, and the detail names it. A test that passes on the
+  re-check, or that fails outside too, does not fail the row; the detail names it. A run that leaves
+  no vitest report is 測れなかった.
+  The subset is chosen by property, not by name (`suiteSubset` in `scripts/conformance-plants.ts`):
+  every `tests/*.test.ts` whose source imports `node:child_process`, `node:net`, `node:http`,
+  `node:https` or `node:dgram`, or calls `fetch`, `tmpdir`, `tempDir` or `homedir` (child
+  processes, sockets, the network and the file system outside the checkout), except a file whose
+  CI time in `scripts/test-durations.json` is over 60 seconds, so that one run fits in one Claude
+  Bash call (10 minutes). On 2026-12-21 the subset was 143 files and 3,144
+  tests. On the Lima VM (4 CPUs, 4 GiB) the Codex row took about 11 minutes (inside 5 min 50 s,
+  outside 4 min 55 s, a re-check of 6 files 25 s) and the Claude row about 8 minutes (the inside
+  turn 4 min 45 s, outside 3 min 25 s, no re-check). If one inside run nears 10 minutes, split the
+  subset across several runs. At 0.174.0 the row is 不合格 on the 18 tests of #4962, whose child
+  processes write node's `UNDICI-EHPA` warning under the network proxy's `NODE_USE_ENV_PROXY`.
 - each openai seed row runs one minimal `codex exec --json` turn at this version, read by the
   worker's output reading as completed (ADR 0187 決定4)
 
@@ -418,6 +439,7 @@ nothing checks is left to the board's fail-closed handling.
 | The worker cannot open a unix socket with a path: `listen` and `connect` are both refused, in both profiles. This is what keeps the worker off the harness's messaging socket | ADR 0517 決定1 (#3809) | Conformance rows `unix socket with a path: listen refused` and `unix socket with a path: connect refused`, `[work]` and `[review]` (step 7). Only the conformance test has them: the CLI refuses a command whose filter it cannot apply on any host (ADR 0519 決定3, #4931) |
 | An unnamed `socketpair` works (a child process with an IPC channel, as vitest's fork), in both profiles | ADR 0517 決定1 (left open), ADR 0519 決定4 | Conformance row `unnamed socketpair`, `[work]` and `[review]` (step 7) |
 | A TCP server on loopback can be started and connected to, in both profiles | ADR 0033 (#146 addendum) | Conformance row `TCP loopback listen + connect`, `[work]` and `[review]` (step 7), and the containment preflight's permission canary (exit 39, step 5) |
+| tidepool's own tests that touch child processes, sockets, the network or the file system outside the checkout pass inside the worker's sandbox wherever they pass outside it. This catches legitimate work the floor rows do not list | ADR 0519 決定5 | Conformance row `tidepool tests: none fails only inside the sandbox [work]` (step 7), for a subset of the tests. Review is not checked |
 | The worker reads nothing outside the checkout and its read rows: a file under `tmpdir()` (`:slash_tmp`) and one under the home (`:root`) stay unreadable, in both profiles. A work worker writes its checkout | ADR 0033, ADR 0256 決定1 | The containment preflight (step 5): the permission canary exits 32 or 40 if it reads them, and the work canary writes and deletes a root file. These depend on the host's `bwrap` and Landlock, so they stay on the preflight side (ADR 0519 決定3) |
 | The registry clone is not readable from a worker | ADR 0377 決定1 | Not checked by its own row: where it lives depends on the board home. The preflight's unreadable file under the home (exit 40) stands in |
 | A worker cannot reach the human surface | ADR 0036 (supersedes ADR 0034) | Not checked for Codex (#4965): the answer depends on where the board listens, so the row belongs on the host side (ADR 0519 決定3). The deploy containment canary runs Claude only |

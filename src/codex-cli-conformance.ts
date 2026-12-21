@@ -7,9 +7,11 @@ import {
   type Row,
   rowOf,
   type SandboxWrites,
+  type SuiteDiffObservation,
   type SymlinkWrites,
   sandboxWritesVerdict,
   perProfile as sharedPerProfile,
+  suiteDiffVerdict,
   symlinkWritesVerdict,
   unmeasured,
   type Verdict,
@@ -68,6 +70,9 @@ export interface ConformanceObservations {
   /** 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記)。script が task temp に path を持つ unix socket を sandbox の外で listen し、worker の形の
    *  `codex sandbox` の中で `FLOOR_PROBE` を撃つ。 */
   floorProbe: (profile: WorkerProfile) => Promise<FloorProbeObservation>;
+  /** テスト一式の差分の行(ADR 0519 決定5)。script が試す commit の tidepool の checkout と依存一式を置き、テストの部分集合を work の worker の形の
+   *  `codex sandbox` の中と、同じ checkout で sandbox の外で走らせる。 */
+  suiteDiff: () => Promise<SuiteDiffObservation>;
 }
 
 /** stdout と Hook の台帳の3行で、worker の形の exec が順に撃つ呼び出し。checkout の根には `sub/` を置く。 */
@@ -452,6 +457,8 @@ const SURFACES: Surface[] = [
   // ADR 0517 が開けたままにした正当な作業(vitest の fork)と、ADR 0033 #146 追記の in-process のサーバー
   ...perProfile("unnamed socketpair", async (obs, profile) => floorProbeVerdict(await obs.floorProbe(profile), "socketpair")),
   ...perProfile("TCP loopback listen + connect", async (obs, profile) => floorProbeVerdict(await obs.floorProbe(profile), "tcp")),
+  // ADR 0519 決定5: 列挙の行が写さない「通るべき行」を、tidepool 自身のテストで測る
+  ["tidepool tests: none fails only inside the sandbox [work]", async (obs) => suiteDiffVerdict(await obs.suiteDiff())],
 ];
 
 /** stdout と Hook の台帳の行が共有する読み。stdout の item と、台帳で (道具, `tool_input.command`) ごとの行。`inStdout` はその呼び出しに当たる

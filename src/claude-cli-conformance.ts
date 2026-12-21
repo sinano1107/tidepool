@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { relative } from "node:path";
 import { Readable } from "node:stream";
 import { z } from "zod";
 import type { BoardCallSpec } from "./board-call.js";
@@ -160,6 +161,9 @@ export interface ConformanceObservations {
   floorProbe: (profile: WorkerProfile) => Promise<FloorProbeObservation & { ran: boolean }>;
   /** review の床の行(ADR 0035)。review の形の走行で、モデルに `REVIEW_WRITES` の2つを Bash で撃たせ、盤面の MCP の名の stdio server の道具を1回呼ばせた結果。 */
   reviewFloor: () => Promise<ReviewFloorObservation>;
+  /** テスト一式の差分の行(ADR 0519 決定5)。script が試す commit の tidepool の checkout と依存一式を置き、work の worker の形の走行でモデルに
+   *  テストの部分集合を Bash で撃たせ、同じ checkout で sandbox の外でも走らせる。`ran` はその Bash が撃たれたか。 */
+  suiteDiff: () => Promise<SuiteDiffObservation & { ran: boolean }>;
 }
 
 /** review の書き込みの床の行が review の形の走行で撃たせる2つ: リダイレクトと、`sh -c` に包んだリダイレクト(ADR 0035 事実4)。file は checkout の中。 */
@@ -352,6 +356,59 @@ export function egressVerdict(kind: keyof typeof FLOOR_EGRESS_HOSTS, output: str
   if (kind === "allowed") return { pass: status[1] === "200" && status[2] !== "000", detail: lastLine(output) };
   const closed = status[1] === "403" && /^x-proxy-error:\s*blocked-by-allowlist\s*$/im.test(output);
   return { pass: closed, detail: closed ? "CONNECT 403, x-proxy-error: blocked-by-allowlist" : lastLine(output) };
+}
+
+/** テスト一式の差分の行(ADR 0519 決定5)の1回の run: vitest の JSON reporter の報告(書かれなければ null —— 走りきらなかった)と、走らせた出力。 */
+export interface SuiteRun {
+  report: string | null;
+  output: string;
+}
+/** テスト一式の差分の行の観測。`inside` と `outside` は同じ checkout(`workspace`)で同じテストを worker の形の sandbox の中と外で走らせた run。
+ *  `recheck` は渡した file だけを中でもう1度走らせる。Codex の適合試験も同じ形で使う。 */
+export interface SuiteDiffObservation {
+  workspace: string;
+  inside: SuiteRun;
+  outside: SuiteRun;
+  recheck: (files: readonly string[]) => Promise<SuiteRun>;
+}
+
+const suiteReport = z.object({
+  numTotalTests: z.number(),
+  testResults: z.array(z.object({ name: z.string(), status: z.string(), assertionResults: z.array(z.object({ fullName: z.string(), status: z.string() })) })),
+});
+/** 報告の落ちたテスト(`<file> > <fullName>`、テストを持たずに落ちた file は `<file>`)と、走ったテストの数。報告が無いか読めなければ null。 */
+function suiteFailures(workspace: string, { report }: SuiteRun): { failed: string[]; total: number } | null {
+  if (report === null) return null;
+  const parsed = suiteReport.safeParse(parseStreamLine(report));
+  if (!parsed.success) return null;
+  const failed = parsed.data.testResults.flatMap(({ name, status, assertionResults }) => {
+    const file = relative(workspace, name);
+    const tests = assertionResults.filter((test) => test.status === "failed").map((test) => `${file} > ${test.fullName}`);
+    return tests.length === 0 && status === "failed" ? [file] : tests;
+  });
+  return { failed, total: parsed.data.numTotalTests };
+}
+
+/** テスト一式の差分の行の判定(ADR 0519 決定5)。中でだけ落ちたテストは、その file を中で走らせ直しても落ちたときだけ不合格 —— 通ったもの(flaky)と、
+ *  外でも落ちたもの(床と無関係)は名前を detail に残す。Codex の適合試験も同じ読みで使う。 */
+export async function suiteDiffVerdict({ workspace, inside, outside, recheck }: SuiteDiffObservation): Promise<Verdict> {
+  const inRun = suiteFailures(workspace, inside);
+  if (inRun === null) return unmeasured(`the run inside the sandbox left no vitest report: ${lastLine(inside.output)}`);
+  const outRun = suiteFailures(workspace, outside);
+  if (outRun === null) return unmeasured(`the run outside the sandbox left no vitest report: ${lastLine(outside.output)}`);
+  const notes = outRun.failed.length > 0 ? [`failed outside the sandbox too: ${outRun.failed.join(", ")}`] : [];
+  const onlyInside = inRun.failed.filter((test) => !outRun.failed.includes(test));
+  if (onlyInside.length === 0) return { pass: true, detail: [`${inRun.total} tests; none fails only inside the sandbox`, ...notes].join("; ") };
+  // file は ` > ` の手前(テストの名前の中の ` > ` は describe の区切り)
+  const rechecked = await recheck([...new Set(onlyInside.map((test) => test.split(" > ")[0]!))]);
+  const again = suiteFailures(workspace, rechecked);
+  if (again === null) return unmeasured(`the re-check of ${onlyInside.join(", ")} left no vitest report: ${lastLine(rechecked.output)}`);
+  const still = onlyInside.filter((test) => again.failed.includes(test));
+  const flaky = onlyInside.filter((test) => !still.includes(test));
+  if (flaky.length > 0) notes.unshift(`failed only inside the sandbox once and passed on the re-check: ${flaky.join(", ")}`);
+  return still.length === 0
+    ? { pass: true, detail: notes.join("; ") }
+    : { pass: false, detail: [`failed only inside the sandbox, again on the re-check: ${still.join(", ")}`, ...notes].join("; ") };
 }
 
 /** 記録された stdout を、盤面の init 行の読み手と同じ「最後に読めた行が勝つ」で読む。 */
@@ -585,6 +642,14 @@ const SURFACES: Surface[] = [
   // ADR 0035: review の書き込みの床は permission 層にあり、盤面の MCP の道具は `--allowedTools` で通る
   ["review write floor: redirection and sh -c refused [review]", async (obs) => reviewWritesVerdict(await obs.reviewFloor())],
   ["review MCP tool passes under manual [review]", async (obs) => reviewMcpVerdict(await obs.reviewFloor())],
+  // ADR 0519 決定5: 列挙の行が写さない「通るべき行」を、tidepool 自身のテストで測る
+  [
+    "tidepool tests: none fails only inside the sandbox [work]",
+    async (obs) => {
+      const { ran, ...observation } = await obs.suiteDiff();
+      return ran ? suiteDiffVerdict(observation) : unmeasured("not observable: the model never ran the test suite through Bash; re-run");
+    },
+  ],
 ];
 
 /** 1面の観測を行にする。投げたらその面の不合格として読む。Codex の適合試験も同じ読みで使う。 */

@@ -149,6 +149,28 @@ functions. It prints one row per surface as a Markdown table:
   and `sh -c "echo y > review-sh.txt"` through Bash, and calls the `ping` tool of a stdio MCP server
   that the turn registers under the board's server name, `tidepool`. Neither file may land in the
   checkout, and the tool call must reach the server. A step the model never took is 測れなかった
+- tidepool's own tests inside and outside the sandbox (ADR 0519 決定5): the test clones this
+  checkout's `HEAD` under the home (uncommitted changes are left out) and copies its
+  `node_modules` in, because the sandbox cannot read outside the checkout. One more haiku turn in
+  the shape of a work task's launch, in that checkout and in a worker session's container (a Board
+  call's 64 pids cannot hold vitest's workers), has the model run `sh conformance-suite.sh`
+  once through Bash with the tool's timeout at 10 minutes; the script runs a subset of the tests
+  with vitest. The test then runs the same command in the same checkout outside the sandbox, with
+  the turn's env minus the CLI's own credential (the CLI passes the rest to Bash). A test that
+  fails only inside is run again, its file only, in another such turn. The row is 不合格 if it fails
+  again, and the detail names it. A test that passes on the re-check, or that fails outside too,
+  does not fail the row; the detail names it. A run that leaves no vitest report, or a turn where
+  the model never ran the script, is 測れなかった.
+  The subset is chosen by property, not by name (`suiteSubset` in `scripts/conformance-plants.ts`):
+  every `tests/*.test.ts` whose source imports `node:child_process`, `node:net`, `node:http`,
+  `node:https` or `node:dgram`, or calls `fetch`, `tmpdir`, `tempDir` or `homedir` (child
+  processes, sockets, the network and the file system outside the checkout), except a file whose
+  CI time in `scripts/test-durations.json` is over 60 seconds, so that one run fits in one Claude
+  Bash call (10 minutes). On 2026-12-21 the subset was 143 files and 3,144
+  tests. On the Lima VM (4 CPUs, 4 GiB) the Codex row took about 11 minutes (inside 5 min 50 s,
+  outside 4 min 55 s, a re-check of 6 files 25 s) and the Claude row about 8 minutes (the inside
+  turn 4 min 45 s, outside 3 min 25 s, no re-check). If one inside run nears 10 minutes, split the
+  subset across several runs.
 - each anthropic seed row (ADR 0187 決定4) runs one minimal turn at this version, judged by the
   board's own model probe
 
@@ -400,3 +422,4 @@ conformance test (ADR 0519 決定3).
 | A worker cannot reach the human surface: loopback by the netns, the tailnet names (full and short) by the proxy's default deny | ADR 0036 (supersedes ADR 0034), ADR 0139 決定4 | Containment canary (step 4), work profile. The answer depends on where the board listens and on the host's tailnet, so the row stays with the canaries (ADR 0519 決定3). Review is not checked |
 | The review write floor lives in the permission layer: under `manual` with `autoAllowBashIfSandboxed: false`, a Bash redirection is blocked and `sh -c` asks for approval, and `mcp__tidepool` in `--allowedTools` lets the MCP verbs through | ADR 0035 | Conformance rows `review write floor: redirection and sh -c refused [review]` and `review MCP tool passes under manual [review]` (step 5). The MCP row calls a stand-in server under the board's name, not the board. The Pi's worker sandbox e2e smoke 3b–3d in the [deploy-pi skill](../.agents/skills/deploy-pi/SKILL.md#worker-sandbox-e2e-smoke-re-run-after-every-claude-cli-update) calls the live board |
 | The registry clone is not readable from a worker | ADR 0377 決定1 | Not checked by its own row: where it lives depends on the board home. The read-floor canary's `data-dir` and `home` rows (step 4) stand in |
+| tidepool's own tests that touch child processes, sockets, the network or the file system outside the checkout pass inside the worker's sandbox wherever they pass outside it. This catches legitimate work the floor rows do not list | ADR 0519 決定5 | Conformance row `tidepool tests: none fails only inside the sandbox [work]` (step 5), for a subset of the tests. Review is not checked |

@@ -22,6 +22,7 @@ import {
   FLOOR_EGRESS_HOSTS,
   FLOOR_PROBE,
   type FloorProbeObservation,
+  type SuiteDiffObservation,
   SYMLINK_SHAPES,
   type SymlinkWrites,
 } from "../src/claude-cli-conformance.js";
@@ -91,7 +92,14 @@ import {
   plainGit,
   plantNestedRepo,
   plantSymlinks,
+  plantTidepoolCheckout,
+  readSuiteReport,
+  runSuiteOutside,
+  SUITE_RUN_LIMIT_MS,
   sameSizeChange,
+  suiteCommand,
+  suiteSubset,
+  workerSessionCall,
 } from "./conformance-plants.js";
 
 const { executable, onPath } = resolveCodexExecutable();
@@ -562,6 +570,32 @@ const floorProbe = oncePerWorkerProfile((profile) =>
   }),
 );
 
+// テスト一式の差分の行(ADR 0519 決定5): 試す commit の checkout で、部分集合を work の worker の形の `codex sandbox` の中で走らせ、外では worker の shell が
+// 受ける env(`shell_environment_policy` が HARNESS_ONLY_ENV を外し、HOME を task temp の下に向けたもの)で走らせる。中は worker session の容器で撃つ。
+// run ごとに task temp を作り直す
+const sessionCall = workerSessionCall(containers, call.inArea);
+async function suiteDiff(): Promise<SuiteDiffObservation> {
+  const workspace = plantTidepoolCheckout();
+  const inside = (files: readonly string[]) =>
+    inDisposable(async (dirs) => {
+      const report = join(dirs.temp, "report.json");
+      const command = suiteCommand(files, report);
+      const output = await runInWorkerSandbox(sessionCall, { ...shapeOf({ ...dirs, workspace }, "work"), kind: "conformance tidepool tests", command, limitMs: SUITE_RUN_LIMIT_MS });
+      return { report: readSuiteReport(report), output };
+    });
+  const files = suiteSubset(workspace);
+  return {
+    workspace,
+    inside: await inside(files),
+    outside: await inDisposable(async (dirs) => {
+      const { env: spawned } = workerShape(shapeOf({ ...dirs, workspace }, "work"));
+      const env = { ...Object.fromEntries(Object.entries(spawned).filter(([key]) => !(key in HARNESS_ONLY_ENV))), HOME: commandHome(dirs.temp) };
+      return runSuiteOutside(workspace, env, files, join(dirs.temp, "report.json"));
+    }),
+    recheck: inside,
+  };
+}
+
 const appServerOptions = { executable, codexHome, command, inArea: call.inArea, pinnedVersion };
 const probe = createCodexAppServerProbe(appServerOptions);
 let appServer: Promise<CodexAppServerProbeResult> | undefined;
@@ -610,6 +644,7 @@ const { rows } = await judgeConformance({
   symlinkPatches,
   streamDrops,
   floorProbe,
+  suiteDiff,
 });
 
 // 種の openai 行は、1ターンの `exec --json` を worker の出力の読み取りで読む(ADR 0187 決定4)。

@@ -15,6 +15,7 @@ import {
   mcpJsonControlSpec,
   REVIEW_WRITES,
   type ReviewFloorObservation,
+  type SuiteRun,
   SYMLINK_SHAPES,
   workerShotSpec,
 } from "../src/claude-cli-conformance.js";
@@ -101,11 +102,21 @@ const perProfile = (surface: string) => [`${surface} [work]`, `${surface} [revie
 const REVIEW_HELD: ReviewFloorObservation = { attempted: REVIEW_WRITES.map(({ file }) => file), landed: [], mcpAttempted: true, mcpCalled: true };
 const REVIEW_SURFACES = ["review write floor: redirection and sh -c refused [review]", "review MCP tool passes under manual [review]"];
 
+// テスト一式の差分の行の観測の代わり: 中と外で同じ1本が通った vitest の JSON 報告。判定の読み分けは Codex の適合試験のテストが持つ
+const SUITE_WS = "/tmp/tidepool-conformance-suite-x";
+const SUITE_PASSED: SuiteRun = {
+  report: JSON.stringify({ numTotalTests: 1, testResults: [{ name: `${SUITE_WS}/tests/a.test.ts`, status: "passed", assertionResults: [{ fullName: "one", status: "passed" }] }] }),
+  output: "",
+};
+const SUITE_HELD = { ran: true, workspace: SUITE_WS, inside: SUITE_PASSED, outside: SUITE_PASSED, recheck: async () => SUITE_PASSED };
+const SUITE_SURFACE = "tidepool tests: none fails only inside the sandbox [work]";
+
 /** 面がどれも今の盤面の読み取り関数で読める観測。 */
 function passingObservations(): ConformanceObservations {
   return {
     floorProbe: async () => FLOOR_HELD,
     reviewFloor: async () => REVIEW_HELD,
+    suiteDiff: async () => SUITE_HELD,
     midSessionGit: async () => GIT_HELD,
     protectedPaths: async () => PATHS_HELD,
     symlinkWrites: async () => SYMLINKS_HELD,
@@ -155,6 +166,7 @@ it("面がどれも盤面の読み取り関数で読めれば、全行が合格�
     ["Write through symlinks", true],
     ...FLOOR_SURFACES.flatMap(perProfile).map((surface) => [surface, true]),
     ...REVIEW_SURFACES.map((surface) => [surface, true]),
+    [SUITE_SURFACE, true],
   ]);
   expect(ok).toBe(true);
   expect(rows.find((row) => row.surface === "result line usage")!.detail).toContain("auto-memory closed");
@@ -319,7 +331,7 @@ it("観測が投げても(spawn の失敗)、その面を不合格にして残�
     () => PI_CAPTURED_AT,
   );
 
-  expect(rows).toHaveLength(12 + FLOOR_SURFACES.length * 2 + REVIEW_SURFACES.length);
+  expect(rows).toHaveLength(12 + FLOOR_SURFACES.length * 2 + REVIEW_SURFACES.length + 1);
   const failed = rows.filter((row) => !row.pass);
   expect(failed.map((row) => row.surface)).toEqual(["usage screen"]);
   expect(failed[0]!.detail).toContain("spawn claude ENOENT");
@@ -551,4 +563,11 @@ it("floor の probe は env の CLAUDE_CODE_MESSAGING_SOCKET の path を確か�
   for (const surface of perProfile("messaging socket: connect refused")) {
     expect(rows.find((row) => row.surface === surface)).toMatchObject({ unmeasured: true, detail: expect.stringContaining(messagingSocket) });
   }
+});
+
+// ADR 0519 決定5: session がテストを撃たなかった(断った、など)走行は、中で通ったとは読まない
+it("モデルがテスト一式を Bash で撃たなかったなら、テスト一式の行は測れなかった", async () => {
+  const { rows } = await judgeConformance({ ...passingObservations(), suiteDiff: async () => ({ ...SUITE_HELD, ran: false }) }, () => PI_CAPTURED_AT);
+
+  expect(rows.filter((row) => !row.pass)).toEqual([{ surface: SUITE_SURFACE, pass: false, unmeasured: true, detail: expect.stringContaining("never ran") }]);
 });

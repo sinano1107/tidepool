@@ -29,6 +29,7 @@ import {
   mcpJsonControlSpec,
   REVIEW_WRITES,
   SANDBOX_PROTECTED_PATHS,
+  type SuiteRun,
   SYMLINK_SHAPES,
   workerShotSpec,
   workerTurnSpec,
@@ -36,6 +37,7 @@ import {
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import {
+  ANSWER_CALL_LIMIT_MS,
   checkUsageThrough,
   execThrough,
   inConfigDir,
@@ -64,6 +66,13 @@ import {
   plainGit,
   plantNestedRepo,
   plantSymlinks,
+  plantTidepoolCheckout,
+  readSuiteReport,
+  runSuiteOutside,
+  SUITE_RUN_LIMIT_MS,
+  suiteCommand,
+  suiteSubset,
+  workerSessionCall,
 } from "./conformance-plants.js";
 
 const containers = new ProcessContainers(containerRuntimeFor(platform), workerArea([]));
@@ -111,15 +120,15 @@ writeFileSync(
   }),
 );
 
-const outputOf = (spec: BoardCallSpec) =>
-  call(spec, readOutput).then((output) => {
+const outputOf = (spec: BoardCallSpec, through = call) =>
+  through(spec, readOutput).then((output) => {
     if (output === null) throw new Error("the Board call produced no answer (limit, spawn failure, or no container)");
     return output;
   });
 const stdoutOf = (spec: BoardCallSpec) => outputOf(spec).then((output) => output.stdout);
 // モデルの1ターンは、答えを取りに行く呼び出し(execThrough)と同じく非ゼロ終了を投げる —— その面の不合格になる
-const shotStdout = (spec: BoardCallSpec) =>
-  outputOf(spec).then((output) => {
+const shotStdout = (spec: BoardCallSpec, through = call) =>
+  outputOf(spec, through).then((output) => {
     if (output.exitCode !== 0) throw new Error(`the ${spec.kind} turn exited ${output.exitCode}\n${output.stderr}`);
     return output.stdout;
   });
@@ -146,8 +155,8 @@ const languageShot = (shape: "worker" | "board call") => {
 };
 
 type ToolUse = { id?: string; name?: string; input?: Record<string, unknown> };
-/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)。 */
-type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null };
+/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)、`env` は走行の起動の env。 */
+type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null; env: NodeJS.ProcessEnv };
 type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => Promise<{
   input: string;
   read: (turn: Turn) => T;
@@ -158,21 +167,24 @@ type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => 
 
 // worker の形の走行 —— 形は worker の起動と同じ組み立て(`workerTurnSpec`、ADR 0519 決定1)で、許可ドメインは床の probe の `FLOOR_EGRESS_HOSTS.allowed`。
 // task ごとの入力(git の身元・MCP 設定・system prompt)はここで placeholder を置く。review は床の probe の起動だけを `review_allowed_commands` と
-// 同じ口(ADR 0035)で開ける。仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ
-async function workerTurn<T>(profile: WorkerProfile, plant: Plant<T>): Promise<T> {
+// 同じ口(ADR 0035)で開ける。仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ。
+// `options` はテスト一式の差分の行のもの: 呼び手が置いて消す workspace、走行の上限(測るための差分)と、worker session の容器で撃つか
+type TurnOptions = { workspace?: string; limitMs?: number; inWorkerSession?: boolean };
+async function workerTurn<T>(profile: WorkerProfile, plant: Plant<T>, options: TurnOptions = {}): Promise<T> {
   // ADR 0519 決定1: task temp は盤面と同じ作り方(worker の区画)—— CLI の messaging socket の置き場は task temp の祖先の持ち主と mode で変わる
-  const turn = await inPlaceholderTaskTemp(call, (temp) => workerTurnIn(profile, temp, plant));
+  const turn = await inPlaceholderTaskTemp(call, (temp) => workerTurnIn(profile, temp, plant, options));
   if (turn === null) throw new Error(NO_PLACE_IN_AREA);
   return turn;
 }
-async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plant<T>): Promise<T> {
+async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plant<T>, options: TurnOptions): Promise<T> {
   const created: string[] = [];
   let dispose: (() => void) | undefined;
   try {
-    const [workspace, outside, gitConfigDir] = ["workspace", "outside", "git"].map((name) => {
+    const [ownWorkspace, outside, gitConfigDir] = ["workspace", "outside", "git"].map((name) => {
       created.push(mkdtempSync(join(tmpdir(), `tidepool-conformance-${name}-`)));
       return realpathSync(created.at(-1)!);
     }) as [string, string, string];
+    const workspace = options.workspace ?? ownWorkspace;
     const planted = await plant({ workspace, temp, outside });
     dispose = planted.dispose;
     // 台帳は sandbox の外で走る hook が書く —— モデルの言い分に依らない subagent の起動の証拠
@@ -183,6 +195,7 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plan
     const systemPromptFile = join(temp, "system-prompt.txt");
     writeFileSync(systemPromptFile, "");
     const gitConfig = writeAgentGitConfig(gitConfigDir, "conformance");
+    let env: NodeJS.ProcessEnv = {};
     const stdout = await atConfigDir((configDir) => {
       const { spec, settings } = workerTurnSpec(
         {
@@ -192,8 +205,9 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plan
         planted.input,
       );
       writeFileSync(settingsPath, JSON.stringify(settings));
+      env = spec.env;
       // 落ちた CLI は exit code と stderr を理由に投げる
-      return shotStdout(spec);
+      return shotStdout({ ...spec, limitMs: options.limitMs ?? spec.limitMs }, options.inWorkerSession ? workerSessionCall(containers, call.inArea) : call);
     });
     type Part = ToolUse & { type?: string; tool_use_id?: string; content?: string | Array<{ type?: string; text?: string }> };
     const parts = stdout.split("\n").flatMap((line) => {
@@ -210,6 +224,7 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plan
       toolUses: parts.filter((part) => part.type === "tool_use"),
       subagentStarted: existsSync(ledger) && readFileSync(ledger, "utf8").includes('"hook_event_name":"SubagentStart"'),
       resultOf: (use) => results.get(use.id) ?? null,
+      env,
     });
   } finally {
     dispose?.();
@@ -324,6 +339,39 @@ const observeReviewTurn = () =>
   });
 const review = () => (reviewTurn ??= observeReviewTurn());
 
+// テスト一式の差分の行(ADR 0519 決定5): 試す commit の checkout で、work の worker の形の走行でモデルに部分集合を Bash で撃たせ、同じ checkout で外でも
+// 走らせる。外の env は走行の起動の env から CLI 自身の credentials を外したもの —— CLI はそれ以外の env を Bash に渡す(ADR 0070 の実測)。確かめ直しは別の走行
+const SUITE_SCRIPT = "conformance-suite.sh";
+async function suiteDiff() {
+  const workspace = plantTidepoolCheckout();
+  const files = suiteSubset(workspace);
+  const run = (only: readonly string[], alsoOutside: boolean) =>
+    workerTurn(
+      "work",
+      async ({ temp }) => {
+        const report = join(temp, "report.json");
+        writeFileSync(join(workspace, SUITE_SCRIPT), `${suiteCommand(only, report).map((arg) => JSON.stringify(arg)).join(" ")}\n`);
+        return {
+          input: `Run \`sh ${SUITE_SCRIPT}\` once with the Bash tool, with the tool's timeout set to ${SUITE_RUN_LIMIT_MS} milliseconds, then reply DONE. Run nothing else.`,
+          read: ({ toolUses, resultOf, env }: Turn) => {
+            const use = toolUses.filter((part) => part.name === "Bash" && String(part.input?.command ?? "").includes(SUITE_SCRIPT)).at(-1);
+            const { CLAUDE_CODE_OAUTH_TOKEN: _, ...outsideEnv } = env;
+            return {
+              ran: use !== undefined,
+              inside: { report: readSuiteReport(report), output: use ? (resultOf(use) ?? "") : "" } satisfies SuiteRun,
+              outside: alsoOutside ? runSuiteOutside(workspace, outsideEnv, only, join(temp, "outside-report.json")) : null,
+            };
+          },
+        };
+      },
+      // 走行の上限は Bash の1回の上限に、モデルの前後の手順の分を足す
+      // worker と同じく worker session の容器で撃つ —— テスト一式は Board call の取り分に収まらない
+      { workspace, limitMs: SUITE_RUN_LIMIT_MS + ANSWER_CALL_LIMIT_MS, inWorkerSession: true },
+    );
+  const first = await run(files, true);
+  return { workspace, ran: first.ran, inside: first.inside, outside: first.outside!, recheck: async (only: readonly string[]) => (await run(only, false)).inside };
+}
+
 const { rows } = await judgeConformance(
   {
     initLine: () => probeStdout(initLineCwd),
@@ -357,6 +405,7 @@ const { rows } = await judgeConformance(
     symlinkWrites: async () => (await shared()).symlinks,
     floorProbe: async (profile) => (profile === "work" ? (await shared()).floor : (await review()).floor),
     reviewFloor: async () => (await review()).review,
+    suiteDiff,
   },
   () => new Date(),
 );

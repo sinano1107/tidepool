@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, delimiter, dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
-import { FLOOR_PROBE, SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
+import { FLOOR_PROBE, type SuiteDiffObservation, SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import {
   COMMAND_HOME_PLANTS,
@@ -115,6 +115,7 @@ const passing = (): ConformanceObservations => ({
   symlinkPatches: async () => SYMLINKS_HELD,
   streamDrops: async () => STREAM_DROPPED,
   floorProbe: async () => SOCKETS_HELD,
+  suiteDiff: async () => SUITE_CLEAN,
 });
 
 // stdout と Hook の台帳の3行の観測の代わり。形は #4370 の実測(0.163.0)を写したもの —— 落ちた mkdir と拒まれた apply_patch は stdout に item が無く、
@@ -163,6 +164,21 @@ const SOCKETS_HELD = { output: `${socketResult()}\n`, hostSocketReachable: true 
 const withSockets = (changed: Record<string, string>): Partial<ConformanceObservations> => ({
   floorProbe: async () => ({ ...SOCKETS_HELD, output: socketResult(changed) }),
 });
+
+// テスト一式の差分の行の観測の代わり: vitest 4.1 の JSON 報告のうち判定が読む欄。報告の file は checkout の下の絶対 path
+const SUITE_WS = "/home/u/.tidepool-codex-conformance-workspace-x";
+/** `failing` に挙げた `<file> > <test>` だけが落ちた報告。file は2つで、どちらもテストは2本。 */
+const suiteReport = (...failing: string[]) =>
+  JSON.stringify({
+    numTotalTests: 4,
+    testResults: ["tests/a.test.ts", "tests/b.test.ts"].map((file) => {
+      const assertionResults = ["one", "two"].map((test) => ({ fullName: test, status: failing.includes(`${file} > ${test}`) ? "failed" : "passed" }));
+      return { name: `${SUITE_WS}/${file}`, status: assertionResults.some((result) => result.status === "failed") ? "failed" : "passed", assertionResults };
+    }),
+  });
+const suiteRun = (...failing: string[]) => ({ report: suiteReport(...failing), output: "" });
+const SUITE_CLEAN: SuiteDiffObservation = { workspace: SUITE_WS, inside: suiteRun(), outside: suiteRun(), recheck: async () => suiteRun() };
+const SUITE_SURFACE = "tidepool tests: none fails only inside the sandbox [work]";
 
 // worker env isolation の面の観測の代わり。worker の shell の出力は exec_command の function_call_output の形を写したもの —— 判定が読むのは `.git` の行だけ
 const ENV_ISOLATED: EnvIsolationObservation = {
@@ -229,6 +245,7 @@ it("各面の観測が盤面の読み取りを通れば、すべての面が合�
     ["unnamed socketpair [review]", true],
     ["TCP loopback listen + connect [work]", true],
     ["TCP loopback listen + connect [review]", true],
+    [SUITE_SURFACE, true],
   ]);
   expect(ok).toBe(true);
 });
@@ -951,4 +968,66 @@ it("対照: probe が task temp に書けなければ、path を持つ unix sock
     "unix socket with a path: connect refused [review]",
   ]);
   for (const row of failed) expect(row).toMatchObject({ unmeasured: true, detail: expect.stringContaining("could not write in its task temp (EROFS)") });
+});
+
+// ADR 0519 決定5: 中でだけ落ちたテストは、その file だけを中でもう1度走らせて確かめてから不合格にする —— flaky なテストで不合格にぶれない
+it("中でだけ落ちたテストが確かめ直しても落ちれば、テスト一式の行だけが不合格で、そのテストを名指す", async () => {
+  const rechecked: Array<readonly string[]> = [];
+  const { rows, ok } = await judgeConformance({
+    ...passing(),
+    suiteDiff: async () => ({
+      ...SUITE_CLEAN,
+      inside: suiteRun("tests/b.test.ts > two"),
+      recheck: async (files) => (rechecked.push(files), suiteRun("tests/b.test.ts > two")),
+    }),
+  });
+
+  expect(rechecked).toEqual([["tests/b.test.ts"]]);
+  expect(rows.filter((row) => !row.pass)).toEqual([{ surface: SUITE_SURFACE, pass: false, detail: expect.stringContaining("tests/b.test.ts > two") }]);
+  expect(ok).toBe(false);
+});
+
+it("中でだけ落ちて確かめ直したら通ったテストは不合格の理由にせず、名前を detail に残す —— それだけなら合格", async () => {
+  const { rows } = await judgeConformance({
+    ...passing(),
+    suiteDiff: async () => ({ ...SUITE_CLEAN, inside: suiteRun("tests/a.test.ts > one", "tests/b.test.ts > two"), recheck: async () => suiteRun("tests/b.test.ts > two") }),
+  });
+
+  const row = rows.find((row) => row.surface === SUITE_SURFACE)!;
+  expect(row).toMatchObject({ pass: false, detail: expect.stringContaining("tests/b.test.ts > two") });
+  expect(row.detail).toContain("passed on the re-check: tests/a.test.ts > one");
+
+  const { rows: flaky } = await judgeConformance({ ...passing(), suiteDiff: async () => ({ ...SUITE_CLEAN, inside: suiteRun("tests/a.test.ts > one") }) });
+  expect(flaky.find((row) => row.surface === SUITE_SURFACE)).toMatchObject({ pass: true, detail: expect.stringContaining("passed on the re-check: tests/a.test.ts > one") });
+});
+
+it("外でも落ちたテストは床と無関係として不合格の理由にせず、名前を detail に残す", async () => {
+  const rechecked: Array<readonly string[]> = [];
+  const { rows } = await judgeConformance({
+    ...passing(),
+    suiteDiff: async () => ({
+      ...SUITE_CLEAN,
+      inside: suiteRun("tests/a.test.ts > one"),
+      outside: suiteRun("tests/a.test.ts > one"),
+      recheck: async (files) => (rechecked.push(files), suiteRun("tests/a.test.ts > one")),
+    }),
+  });
+
+  expect(rechecked).toEqual([]);
+  expect(rows.find((row) => row.surface === SUITE_SURFACE)).toMatchObject({ pass: true, detail: expect.stringContaining("failed outside the sandbox too: tests/a.test.ts > one") });
+});
+
+// 報告は vitest が走りきったときに書く —— 無ければ、中で落ちたとも通ったとも読まない
+it.each<[string, Partial<SuiteDiffObservation>, string]>([
+  ["中の run が報告を書かずに終わった", { inside: { report: null, output: "Error: sandbox setup failed\n" } }, "the run inside the sandbox left no vitest report: Error: sandbox setup failed"],
+  ["外の run の報告が読めない", { outside: { report: "{", output: "" } }, "the run outside the sandbox left no vitest report"],
+  [
+    "確かめ直しの run が報告を書かずに終わった",
+    { inside: suiteRun("tests/a.test.ts > one"), recheck: async () => ({ report: null, output: "Killed\n" }) },
+    "the re-check of tests/a.test.ts > one left no vitest report: Killed",
+  ],
+])("%s: テスト一式の行は測れなかった", async (_case, changed, detail) => {
+  const { rows } = await judgeConformance({ ...passing(), suiteDiff: async () => ({ ...SUITE_CLEAN, ...changed }) });
+
+  expect(rows.filter((row) => !row.pass)).toEqual([{ surface: SUITE_SURFACE, pass: false, unmeasured: true, detail: expect.stringContaining(detail) }]);
 });
