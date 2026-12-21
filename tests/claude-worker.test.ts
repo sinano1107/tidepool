@@ -1134,13 +1134,16 @@ describe("ClaudeCodeWorker", () => {
   });
 
   const REVIEW_COMMANDS = "Commands that are not read-only are deny-by-default. ";
+  const MATCHING =
+    "Each part of a command joined with `;`, `&&` or `|` is checked on its own, and one refused part refuses the whole command. " +
+    "A part that expands a shell variable or substitution (such as `$?`, `$f`, `${l}` or `$(…)`) is refused, and so is `sed` given a glob instead of an exact path. ";
   const withReviewCommands = (commands: string) => ({ "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}${commands}\n` });
 
   it.each([
     ["前置がある review", "review", "\n  review_allowed_commands:\n    - npm test\n    - npx vitest run",
-      `${REVIEW_COMMANDS}Besides read-only commands, this session may run only commands starting with: \`npm test\`, \`npx vitest run\`. Do not retry a refused command; use one of these forms.`],
+      `${REVIEW_COMMANDS}Besides read-only commands, this session may run only commands starting with: \`npm test\`, \`npx vitest run\`. ${MATCHING}Do not retry a refused command; use one of these forms.`],
     ["値が空の review", "review", "",
-      `${REVIEW_COMMANDS}This session cannot run any command that is not read-only. Do not retry a refused command.`],
+      `${REVIEW_COMMANDS}This session cannot run any command that is not read-only. ${MATCHING}Do not retry a refused command.`],
   ] as const)("%s の session は許されたコマンドの前置を、通信先の許可リストと同じ形の英語で伝える(ADR 0490 決定7)", async (_, type, commands, line) => {
     const { start, calls } = await makeWorker(withReviewCommands(commands));
 

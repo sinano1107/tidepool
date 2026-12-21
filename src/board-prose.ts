@@ -200,13 +200,17 @@ const TOOLCHAIN_RULE =
   "Installing the workspace's dependencies is fine if the commands this session may run allow it. " +
   `If a tool or version you need is missing, stop and report it instead of working around it. ${definitionsOf("toolchain")}`;
 
-/** ADR 0490 決定7: Review command allowlist の前置を、通信先の許可リストの行と同じ形で伝える。床の無い session(undefined)には何も言わない。 */
+/** ADR 0490 決定7: Review command allowlist の前置を、通信先の許可リストの行と同じ形で伝える。床の無い session(undefined)には何も言わない。
+ *  照合の規則は `--permission-mode manual` の CLI の挙動で、門の版(2.1.337)で確かめた分だけを書く(#4908)。 */
 function commandAllowlistLine(reviewAllowedCommands: readonly string[] | undefined): string {
   if (reviewAllowedCommands === undefined) return "";
   const rule = "Commands that are not read-only are deny-by-default.";
+  const matching =
+    "Each part of a command joined with `;`, `&&` or `|` is checked on its own, and one refused part refuses the whole command. " +
+    "A part that expands a shell variable or substitution (such as `$?`, `$f`, `${l}` or `$(…)`) is refused, and so is `sed` given a glob instead of an exact path.";
   return reviewAllowedCommands.length > 0
-    ? `\n\n${rule} Besides read-only commands, this session may run only commands starting with: ${reviewAllowedCommands.map((prefix) => `\`${prefix}\``).join(", ")}. Do not retry a refused command; use one of these forms.`
-    : `\n\n${rule} This session cannot run any command that is not read-only. Do not retry a refused command.`;
+    ? `\n\n${rule} Besides read-only commands, this session may run only commands starting with: ${reviewAllowedCommands.map((prefix) => `\`${prefix}\``).join(", ")}. ${matching} Do not retry a refused command; use one of these forms.`
+    : `\n\n${rule} This session cannot run any command that is not read-only. ${matching} Do not retry a refused command.`;
 }
 
 function workerProtocol(
