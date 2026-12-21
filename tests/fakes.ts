@@ -915,6 +915,23 @@ export class FakeGitHubClient implements GitHubClient {
     return log;
   }
 
+  /** The runs whose failed jobs were rerun (ADR 0516 決定4), in call order —— a refused rerun is not listed. */
+  readonly failedJobReruns: string[] = [];
+  private rerunFailure: Error | null = null;
+
+  /** Like GitHub, a rerun leaves the checks as scripted: the test scripts what the rerun's attempt reports. */
+  async rerunFailedJobs({ workspace }: RepoRef, runId: string): Promise<void> {
+    workspaceNetworkDestination(workspace);
+    await this.ghGate();
+    if (this.rerunFailure) throw this.rerunFailure;
+    this.failedJobReruns.push(runId);
+  }
+
+  /** Makes every rerun from here on throw as GitHub refusing it; null accepts them again. */
+  scriptRerunFailure(err: Error | null): void {
+    this.rerunFailure = err;
+  }
+
   /** Scripts what `gh run view <run> --log-failed` prints per run from here on, or the failure a run's read throws. */
   scriptFailedJobLogs(logs: Record<string, string | Error>): void {
     this.failedJobLogs = logs;
