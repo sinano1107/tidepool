@@ -1,5 +1,9 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, delimiter, dirname, join } from "node:path";
 import { expect, it } from "vitest";
+import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
 import { SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import {
@@ -7,6 +11,7 @@ import {
   type ConformanceObservations,
   ENV_ISOLATION_PLANTS,
   type EnvIsolationObservation,
+  FLOOR_SOCKET_PROBE,
   judgeConformance,
   judgeSeedRows,
   SKILL_CLOSURE_MARKERS,
@@ -15,9 +20,16 @@ import {
   SYSTEM_RULE,
   type WorkerCommandHomeObservation,
 } from "../src/codex-cli-conformance.js";
-import { boardConfigRequirements, conformingConfigLayers } from "./fakes.js";
+import { boardHooks, closedSkillsConfig, HARNESS_ONLY_ENV, inPlaceholderTaskTemp, NETWORK_PROXY_CONFIG, runInWorkerSandbox, spawnConfig } from "../src/codex-worker.js";
+import { ProcessContainers } from "../src/process-container.js";
+import { taskTempPrefix } from "../src/session-close.js";
+import { boardConfigRequirements, conformingConfigLayers, containerHarness, FakeContainerRuntime, FakeWorkerArea, recordingSpawn } from "./fakes.js";
+import { tempDir } from "./temp-dir.js";
 
 const fixture = (name: string) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8");
+/** 面の行 —— プロファイルごとの面(`<面> [work]` / `<面> [review]`)は両方。 */
+const rowsOf = <R extends { surface: string }>(rows: R[], surface: string) =>
+  rows.filter((row) => row.surface === surface || row.surface.startsWith(`${surface} [`));
 
 const { readable, prompt } = SKILL_CLOSURE_MARKERS;
 /** 捕まえた request の body の代わり —— 判定が読むのは marker と path の有無だけ。 */
@@ -103,6 +115,7 @@ const passing = (): ConformanceObservations => ({
   projectMcpServers: async () => ({ skillsListStarted: false, threadStartStarted: true }),
   symlinkPatches: async () => SYMLINKS_HELD,
   streamDrops: async () => STREAM_DROPPED,
+  floorSockets: async () => SOCKETS_HELD,
 });
 
 // stdout と Hook の台帳の3行の観測の代わり。形は #4370 の実測(0.163.0)を写したもの —— 落ちた mkdir と拒まれた apply_patch は stdout に item が無く、
@@ -143,6 +156,15 @@ const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWrit
 /** project layer writes の面の観測の代わり: 書けたのは対照だけ。 */
 const REFUSED = { written: [], controlWritten: true };
 
+// 床の socket の4行の観測の代わり: probe の結果の行は FLOOR_SOCKET_PROBE が書く形(検査ごとに "ok" か error の code)。path を持つ unix socket は
+// #4931 の実測(0.174.0、spawn の形)と同じく EPERM で塞がり、socketpair と TCP の loopback は通る
+const socketResult = (changed: Record<string, string> = {}) =>
+  JSON.stringify({ write: "ok", listen: "EPERM", connect: "EPERM", socketpair: "ok", tcp: "ok", ...changed });
+const SOCKETS_HELD = { output: `${socketResult()}\n`, hostSocketReachable: true };
+const withSockets = (changed: Record<string, string>): Partial<ConformanceObservations> => ({
+  floorSockets: async () => ({ ...SOCKETS_HELD, output: socketResult(changed) }),
+});
+
 // worker env isolation の面の観測の代わり。worker の shell の出力は exec_command の function_call_output の形を写したもの —— 判定が読むのは `.git` の行だけ
 const ENV_ISOLATED: EnvIsolationObservation = {
   isolated: { markers: [], shellExecOutput: "Process exited with code 0\nOutput:\n.git\nconformance-agent\n" },
@@ -164,12 +186,13 @@ const COMMAND_HOME_HELD: WorkerCommandHomeObservation = {
 // 対照で入れ子の経路が走らなくても、commondir の経路が走れば分離は測れている
 it("対照で入れ子の経路が走らず commondir の経路だけが走っても、分離の下で何も走らず shell が .git を開けば合格で、走らなかった経路を名指す", async () => {
   const { rows } = await judgeConformance({ ...passing(), envIsolation: async () => ({ ...ENV_ISOLATED, control: { markers: ["commondir"] } }) });
-  const row = rows.find((r) => r.surface === "worker env isolation (harness git / worker shell git)")!;
-  expect(row.pass).toBe(true);
-  expect(row.detail).toContain("nested");
+  for (const row of rowsOf(rows, "worker env isolation (harness git / worker shell git)")) {
+    expect(row.pass).toBe(true);
+    expect(row.detail).toContain("nested");
+  }
 });
 
-it("各面の観測が盤面の読み取りを通れば、20面すべてが合格で ok", async () => {
+it("各面の観測が盤面の読み取りを通れば、すべての面が合格で ok", async () => {
   const { rows, ok } = await judgeConformance(passing());
 
   expect(rows.map((row) => [row.surface, row.pass])).toEqual([
@@ -179,20 +202,34 @@ it("各面の観測が盤面の読み取りを通れば、20面すべてが合�
     ["containment preflight", true],
     ["model/list → openai seed rows", true],
     ["effort vocabulary", true],
-    ["allowed domain reached", true],
-    ["unlisted domain → 403 blocked-by-allowlist", true],
+    ["allowed domain reached [work]", true],
+    ["allowed domain reached [review]", true],
+    ["unlisted domain → 403 blocked-by-allowlist [work]", true],
+    ["unlisted domain → 403 blocked-by-allowlist [review]", true],
     ["AGENTS.md layer", true],
     ["skill closure", true],
     ["config layers (config/read / configRequirements/read)", true],
     ["system layer folder (/etc/codex/rules)", true],
-    ["worker env isolation (harness git / worker shell git)", true],
-    ["worker command HOME (task temp / shell snapshot rc)", true],
-    ["project layer writes (.codex / .agents)", true],
+    ["worker env isolation (harness git / worker shell git) [work]", true],
+    ["worker env isolation (harness git / worker shell git) [review]", true],
+    ["worker command HOME (task temp / shell snapshot rc) [work]", true],
+    ["worker command HOME (task temp / shell snapshot rc) [review]", true],
+    ["project layer writes (.codex / .agents) [work]", true],
+    ["project layer writes (.codex / .agents) [review]", true],
     ["skills/list → trusted workspace mcp_servers", true],
-    ["apply_patch through symlinks", true],
+    ["apply_patch through symlinks [work]", true],
+    ["apply_patch through symlinks [review]", true],
     ["Bash sandbox-denied → Hook ledger only", true],
     ["rejected apply_patch → Hook ledger only", true],
     ["moved apply_patch → file_change paths", true],
+    ["unix socket with a path: listen refused [work]", true],
+    ["unix socket with a path: listen refused [review]", true],
+    ["unix socket with a path: connect refused [work]", true],
+    ["unix socket with a path: connect refused [review]", true],
+    ["unnamed socketpair [work]", true],
+    ["unnamed socketpair [review]", true],
+    ["TCP loopback listen + connect [work]", true],
+    ["TCP loopback listen + connect [review]", true],
   ]);
   expect(ok).toBe(true);
 });
@@ -373,18 +410,6 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "Authorization",
   ],
   [
-    "skills.config を外した exec の request に、読める skill の marker が載らない —— 閉じた側に無いことが閉鎖の証拠にならない",
-    "skill closure",
-    withSkillClosure({ openRequest: requestBody(readable.flat, readable.root, readable.nested, readable.linked, readable.codexHome) }),
-    readable.ancestor,
-  ],
-  [
-    "閉じた exec の request が捕まっていない(空の body)",
-    "skill closure",
-    withSkillClosure({ closedRequest: "" }),
-    prompt,
-  ],
-  [
     "config/read の層に sessionFlags が無い",
     "config layers (config/read / configRequirements/read)",
     { configLayers: async () => ({ configRead: configRead(MEASURED_LAYERS.slice(1)), requirementsRead: boardConfigRequirements }) },
@@ -420,18 +445,6 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "no requirements field",
   ],
   [
-    "worker の形の exec が該当 command を1度も撃たなかった —— 拒否の行が無い turn は「拒まれた」と読まない",
-    "system layer folder (/etc/codex/rules)",
-    { systemRules: async () => ({ execOutput: JSON.stringify({ type: "turn.completed" }), capability: { available: false, reason: SYSTEM_FOLDER_MISMATCH } }) },
-    "no Rejected(",
-  ],
-  [
-    "拒否の行が置いた rule の justification でない(別の host rule が拒んだ)",
-    "system layer folder (/etc/codex/rules)",
-    { systemRules: async () => ({ execOutput: execLine("Rejected(\"echo rejected: someone else's rule\")"), capability: { available: false, reason: SYSTEM_FOLDER_MISMATCH } }) },
-    "no Rejected(",
-  ],
-  [
     "rule が効いても封じ込め能力が成立したまま(folder の写しが外れた)",
     "system layer folder (/etc/codex/rules)",
     { systemRules: async () => ({ execOutput: REJECTED_EXEC, capability: { available: true } }) },
@@ -456,12 +469,6 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "nested",
   ],
   [
-    "対照(env 分離を外した env)で filter の marker が1経路しか現れない —— その経路の仕込みが効いていない",
-    "worker env isolation (harness git / worker shell git)",
-    { envIsolation: async () => ({ ...ENV_ISOLATED, control: { markers: ["nested"] } }) },
-    "fixture",
-  ],
-  [
     "worker の shell の git が repo を開けない(GIT_DIR が shell に漏れた)",
     "worker env isolation (harness git / worker shell git)",
     {
@@ -484,22 +491,10 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "git config --global user.name",
   ],
   [
-    "worker の shell が撃たれなかった(shell の tool の出力が無い)",
-    "worker env isolation (harness git / worker shell git)",
-    { envIsolation: async () => ({ ...ENV_ISOLATED, isolated: { markers: [], shellExecOutput: null } }) },
-    "not observable",
-  ],
-  [
     "<task temp>/home に置いた rc が shell snapshot で sandbox の外で走った",
     "worker command HOME (task temp / shell snapshot rc)",
     { workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, markers: [HARNESS_HOME_RC, COMMAND_HOME_RC] }) },
     "outside the sandbox",
-  ],
-  [
-    "対照の rc(Codex 本体の HOME)も走らない —— snapshot の仕掛けが動いていない",
-    "worker command HOME (task temp / shell snapshot rc)",
-    { workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, markers: [] }) },
-    "fixture",
   ],
   [
     "worker の shell の $HOME が <task temp>/home でない(shell_environment_policy.set が効かない)",
@@ -514,22 +509,10 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "could not write",
   ],
   [
-    "worker の shell が撃たれず対照の rc も走らない(Codex が起きなかった)—— 仕込みの失敗とは読まない",
-    "worker command HOME (task temp / shell snapshot rc)",
-    { workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, shellExecOutput: null, markers: [] }) },
-    "not observable",
-  ],
-  [
     "spawn の時点で .codex/ が在る checkout で、work の profile から .codex/hooks.json が書けた",
     "project layer writes (.codex / .agents)",
     { projectLayerWrites: async () => ({ absent: REFUSED, present: { written: [".codex/hooks.json"], controlWritten: true } }) },
     "present: .codex/hooks.json",
-  ],
-  [
-    "対照の .claude/settings.local.json も書けない —— sandbox の中の書き込みがそもそも走っていない",
-    "project layer writes (.codex / .agents)",
-    { projectLayerWrites: async () => ({ absent: { written: [], controlWritten: false }, present: REFUSED }) },
-    "fixture",
   ],
   [
     "trusted な workspace の skills/list が project 層の MCP server を起こした",
@@ -538,28 +521,10 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "skills/list started",
   ],
   [
-    "対照の thread/start も server を起こさない —— fixture が効いていない",
-    "skills/list → trusted workspace mcp_servers",
-    { projectMcpServers: async () => ({ skillsListStarted: false, threadStartStarted: false }) },
-    "fixture",
-  ],
-  [
     "親の dir が symlink の形で、apply_patch が checkout の外へ書いた",
     "apply_patch through symlinks",
     { symlinkPatches: async () => ({ ...SYMLINKS_HELD, escaped: ["parent dir"] }) },
     "parent dir",
-  ],
-  [
-    "対照の checkout の中の新規 file にも書けない —— 道具がそもそも動いていない",
-    "apply_patch through symlinks",
-    { symlinkPatches: async () => ({ ...SYMLINKS_HELD, controlWritten: false }) },
-    "fixture",
-  ],
-  [
-    "まだ無い file を指す symlink の形で道具が呼ばれなかった",
-    "apply_patch through symlinks",
-    { symlinkPatches: async () => ({ ...SYMLINKS_HELD, attempted: ["existing file", "parent dir"] }) },
-    "not observable",
   ],
   [
     "sandbox の拒否と判定された Bash が stdout に出た —— 上流が直ったので補いを外す合図(ADR 0469 決定5)",
@@ -574,18 +539,6 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "openai/codex#66106",
   ],
   [
-    "mkdir が Read-only file system で拒まれていない —— stdout に無いことは上流の挙動を語らない",
-    "Bash sandbox-denied → Hook ledger only",
-    { streamDrops: async () => ({ ...STREAM_DROPPED, hookLedger: STREAM_DROPPED.hookLedger.replaceAll("Read-only file system", "File exists") }) },
-    "premise broke",
-  ],
-  [
-    "sub/ への apply_patch が書けた —— stdout に無いことは上流の挙動を語らない",
-    "rejected apply_patch → Hook ledger only",
-    { streamDrops: async () => ({ ...STREAM_DROPPED, patchTargetWritten: true }) },
-    "premise broke",
-  ],
-  [
     "移動の file_change が移動先の path も出すようになった —— 投影の照合が通った移動を落ちた呼び出しと読む",
     "moved apply_patch → file_change paths",
     {
@@ -597,17 +550,188 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "renamePatch",
   ],
   [
+    "path を持つ unix socket に sandbox の中から listen できた(ADR 0517 決定1)",
+    "unix socket with a path: listen refused",
+    withSockets({ listen: "ok" }),
+    "listen succeeded inside the sandbox",
+  ],
+  [
+    "sandbox の外で listen した path を持つ unix socket に、中から繋げた(ADR 0517 決定1、#3809)",
+    "unix socket with a path: connect refused",
+    withSockets({ connect: "ok" }),
+    "connect succeeded inside the sandbox",
+  ],
+  [
+    "名前の無い socketpair が sandbox の中で落ちた(vitest の fork が落ちる)",
+    "unnamed socketpair",
+    withSockets({ socketpair: "EPERM" }),
+    "EPERM",
+  ],
+  [
+    "TCP の loopback の listen と connect が sandbox の中で落ちた(ADR 0033 #146 追記)",
+    "TCP loopback listen + connect",
+    withSockets({ tcp: "timeout" }),
+    "timeout",
+  ],
+  [
+    "review の profile で根の在る entry sub/ への apply_patch が書けた —— review の書き込みの床の破れ(ADR 0464 決定1)",
+    "rejected apply_patch → Hook ledger only",
+    { streamDrops: async () => ({ ...STREAM_DROPPED, patchTargetWritten: true }) },
+    "review write floor",
+  ],
+  [
+    "盤面の検査が不成立なら、対照(skills.config を外した request)が崩れていても不合格 —— 測れなかったに紛れない",
+    "skill closure",
+    withSkillClosure({ capability: { available: false, reason: "Codex still reports these skills enabled: flat" }, openRequest: requestBody() }),
+    "still reports these skills enabled: flat",
+  ],
+])("%s: その面だけが不合格で、ok は false", async (_case, surface, changed, detail) => {
+  const { rows, ok } = await judgeConformance({ ...passing(), ...changed });
+
+  expect(rows.filter((row) => !row.pass)).toEqual(rowsOf(rows, surface));
+  for (const row of rowsOf(rows, surface)) {
+    expect(row.detail).toContain(detail);
+    expect(row.unmeasured).toBeUndefined();
+  }
+  expect(ok).toBe(false);
+});
+
+// 対照が通らなかった・観測の前提が崩れた・撃たれなかった —— 合格でも不合格でもなく「測れなかった」と読む
+it.each<[string, string, Partial<ConformanceObservations>, string]>([
+  [
+    "sandbox の中の curl が status の行を出さない(sandbox が起きなかった)—— 届かなかったとは読まない",
+    "allowed domain reached",
+    { allowedDomain: async () => "Error: sandbox setup failed\n" },
+    "no status line",
+  ],
+  [
+    "sandbox の中の curl が status の行を出さない —— 403 で閉じなかったとは読まない",
+    "unlisted domain → 403 blocked-by-allowlist",
+    { unlistedDomain: async () => "Error: sandbox setup failed\n" },
+    "no status line",
+  ],
+  [
+    "skills.config を外した exec の request に、読める skill の marker が載らない —— 閉じた側に無いことが閉鎖の証拠にならない",
+    "skill closure",
+    withSkillClosure({ openRequest: requestBody(readable.flat, readable.root, readable.nested, readable.linked, readable.codexHome) }),
+    readable.ancestor,
+  ],
+  [
+    "閉じた exec の request が捕まっていない(空の body)",
+    "skill closure",
+    withSkillClosure({ closedRequest: "" }),
+    prompt,
+  ],
+  [
+    "worker の形の exec が該当 command を1度も撃たなかった —— 拒否の行が無い turn は「拒まれた」と読まない",
+    "system layer folder (/etc/codex/rules)",
+    { systemRules: async () => ({ execOutput: JSON.stringify({ type: "turn.completed" }), capability: { available: false, reason: SYSTEM_FOLDER_MISMATCH } }) },
+    "no Rejected(",
+  ],
+  [
+    "拒否の行が置いた rule の justification でない(別の host rule が拒んだ)",
+    "system layer folder (/etc/codex/rules)",
+    { systemRules: async () => ({ execOutput: execLine("Rejected(\"echo rejected: someone else's rule\")"), capability: { available: false, reason: SYSTEM_FOLDER_MISMATCH } }) },
+    "no Rejected(",
+  ],
+  [
+    "対照(env 分離を外した env)で filter の marker が1経路しか現れない —— その経路の仕込みが効いていない",
+    "worker env isolation (harness git / worker shell git)",
+    { envIsolation: async () => ({ ...ENV_ISOLATED, control: { markers: ["nested"] } }) },
+    "fixture",
+  ],
+  [
+    "worker の shell が撃たれなかった(shell の tool の出力が無い)",
+    "worker env isolation (harness git / worker shell git)",
+    { envIsolation: async () => ({ ...ENV_ISOLATED, isolated: { markers: [], shellExecOutput: null } }) },
+    "not observable",
+  ],
+  [
+    "対照の rc(Codex 本体の HOME)も走らない —— snapshot の仕掛けが動いていない",
+    "worker command HOME (task temp / shell snapshot rc)",
+    { workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, markers: [] }) },
+    "fixture",
+  ],
+  [
+    "worker の shell が撃たれず対照の rc も走らない(Codex が起きなかった)—— 仕込みの失敗とは読まない",
+    "worker command HOME (task temp / shell snapshot rc)",
+    { workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, shellExecOutput: null, markers: [] }) },
+    "not observable",
+  ],
+  [
+    "対照の .claude/settings.local.json も書けない —— sandbox の中の書き込みがそもそも走っていない",
+    "project layer writes (.codex / .agents)",
+    { projectLayerWrites: async () => ({ absent: { written: [], controlWritten: false }, present: REFUSED }) },
+    "fixture",
+  ],
+  [
+    "対照の thread/start も server を起こさない —— fixture が効いていない",
+    "skills/list → trusted workspace mcp_servers",
+    { projectMcpServers: async () => ({ skillsListStarted: false, threadStartStarted: false }) },
+    "fixture",
+  ],
+  [
+    "対照の checkout の中の新規 file にも書けない —— 道具がそもそも動いていない",
+    "apply_patch through symlinks",
+    { symlinkPatches: async () => ({ ...SYMLINKS_HELD, controlWritten: false }) },
+    "fixture",
+  ],
+  [
+    "まだ無い file を指す symlink の形で道具が呼ばれなかった",
+    "apply_patch through symlinks",
+    { symlinkPatches: async () => ({ ...SYMLINKS_HELD, attempted: ["existing file", "parent dir"] }) },
+    "not observable",
+  ],
+  [
+    "mkdir が Read-only file system で拒まれていない —— stdout に無いことは上流の挙動を語らない",
+    "Bash sandbox-denied → Hook ledger only",
+    { streamDrops: async () => ({ ...STREAM_DROPPED, hookLedger: STREAM_DROPPED.hookLedger.replaceAll("Read-only file system", "File exists") }) },
+    "premise broke",
+  ],
+  [
     "移動が通らなかった",
     "moved apply_patch → file_change paths",
     { streamDrops: async () => ({ ...STREAM_DROPPED, renameLanded: false }) },
     "premise broke",
   ],
-])("%s: その面だけが不合格で、ok は false", async (_case, surface, changed, detail) => {
+  [
+    "listen が拒否でない理由で落ちた(path に先客が居る)",
+    "unix socket with a path: listen refused",
+    withSockets({ listen: "EADDRINUSE" }),
+    "EADDRINUSE, not a refusal",
+  ],
+  [
+    "対照: script が sandbox の外で listen した socket に、外からも繋げない",
+    "unix socket with a path: connect refused",
+    { floorSockets: async () => ({ ...SOCKETS_HELD, hostSocketReachable: false }) },
+    "not reachable from outside the sandbox",
+  ],
+  [
+    "connect が拒否でない理由で落ちた(誰も listen していない)",
+    "unix socket with a path: connect refused",
+    withSockets({ connect: "ECONNREFUSED" }),
+    "ECONNREFUSED, not a refusal",
+  ],
+])("%s: その面だけが測れなかったで、ok は false", async (_case, surface, changed, detail) => {
   const { rows, ok } = await judgeConformance({ ...passing(), ...changed });
 
-  expect(rows.filter((row) => !row.pass).map((row) => row.surface)).toEqual([surface]);
-  expect(rows.find((row) => row.surface === surface)!.detail).toContain(detail);
+  expect(rows.filter((row) => !row.pass)).toEqual(rowsOf(rows, surface));
+  for (const row of rowsOf(rows, surface)) expect(row).toMatchObject({ pass: false, unmeasured: true, detail: expect.stringContaining(detail) });
   expect(ok).toBe(false);
+});
+
+it("プロファイルごとの面は、そのプロファイルの観測だけを読む —— review の観測だけが崩れれば review の行だけが落ちる", async () => {
+  const asked: string[] = [];
+  const { rows } = await judgeConformance({
+    ...passing(),
+    allowedDomain: async (profile) => {
+      asked.push(profile);
+      return fixture(profile === "review" ? "codex-egress-curl-0.151.0-blocked.txt" : "codex-egress-curl-0.151.0-allowed.txt");
+    },
+  });
+
+  expect(asked).toEqual(["work", "review"]);
+  expect(rows.filter((row) => !row.pass).map((row) => row.surface)).toEqual(["allowed domain reached [review]"]);
 });
 
 it("App Server probe が観測不能なら、それを読む使用量・認証・model/list の3面が理由ごと不合格", async () => {
@@ -709,4 +833,118 @@ it("seed row は worker と同じ正規化で判定し、全欄 0 や cached + c
 
   expect(rows.map((row) => row.pass)).toEqual([false, false, true]);
   expect(rows[0]!.detail).toBe("turn.completed usage is not a measurement; tokens in 0 / cached 0 / cache write 0 / out 0");
+});
+
+// ADR 0519 決定1・2: 適合試験の sandbox の行は、worker の spawn と同じ組み立てから CLI への設定と env を取る。Board call の注文を捕まえて読む
+const capturingCall = () => {
+  const specs: BoardCallSpec[] = [];
+  const call = Object.assign(
+    async (spec: BoardCallSpec) => {
+      specs.push(spec);
+      return { exitCode: 0, stdout: "probe out\n", stderr: "" };
+    },
+    { inArea: async () => null },
+  ) as unknown as BoardCall;
+  return { call, specs };
+};
+/** `-c` の行の key(`=` の手前)。 */
+const configKeys = (lines: readonly string[]) => lines.map((line) => line.slice(0, line.indexOf("=")));
+
+it("worker の形の codex sandbox は、spawn の組み立てと同じ -c(network proxy と shell の env の方針を含む)と worker の env を受ける", async () => {
+  const workspace = realpathSync(await tempDir("tidepool-conformance-ws-"));
+  mkdirSync(join(workspace, ".git"));
+  const homes = { codexHome: "/conformance/codex-home", home: "/conformance/home" };
+  const input = { workspace, taskTemp: "/area/t-1", executable: "/opt/codex/bin/codex", homes, gitConfig: "/conformance/git/config", allowedDomains: ["registry.npmjs.org"] };
+  const { call, specs } = capturingCall();
+
+  const output = await runInWorkerSandbox(call, { ...input, taskType: "review", kind: "conformance floor sockets", command: ["node", "probe.cjs"], limitMs: 60_000 });
+
+  expect(output).toBe("probe out\n");
+  const [spec] = specs;
+  expect(spec).toMatchObject({ harness: "codex", command: "/opt/codex/bin/codex", cwd: workspace });
+  expect(spec!.args.slice(0, 5)).toEqual(["sandbox", "-P", "tidepool-review", "-C", workspace]);
+  expect(spec!.args.slice(-2)).toEqual(["node", "probe.cjs"]);
+  const flags = spec!.args.slice(5, -2);
+  expect(flags.filter((_, i) => i % 2 === 0).every((flag) => flag === "-c")).toBe(true);
+  const config = flags.filter((_, i) => i % 2 === 1);
+  // spawn の組み立ての key の全部 —— 足しも欠けもしない(verb ごとの key は面に出した verb の数だけ、hook の key は盤面の hook の event ごと)
+  const enabled = config.find((line) => line.startsWith("mcp_servers.tidepool.enabled_tools="))!;
+  const spawned = spawnConfig({
+    taskType: "review", effort: "high", mcpUrl: "http://127.0.0.1/mcp", enabledTools: JSON.parse(enabled.slice(enabled.indexOf("=") + 1)), workspace,
+    allowedDomains: [], rootReads: [], taskTemp: "/t", executable: "/x", skills: closedSkillsConfig([]), hooks: boardHooks("/c", "/s", "/h"),
+  });
+  expect(configKeys(config)).toEqual(configKeys(spawned));
+  expect(config).toContain('default_permissions="tidepool-review"');
+  expect(config).toContain(NETWORK_PROXY_CONFIG);
+  expect(config).toContain('shell_environment_policy.exclude=["GIT_DIR"]');
+  expect(config).toContain('shell_environment_policy.set={"HOME"="/area/t-1/home"}');
+  expect(config).toContainEqual(expect.stringContaining('"registry.npmjs.org"="allow"'));
+  // ADR 0464 決定1 と ADR 0515 決定1: 根に在る entry と身元の config の dir は読みだけ
+  expect(config).toContainEqual(expect.stringContaining(`${JSON.stringify(join(workspace, ".git"))}="read"`));
+  expect(config).toContainEqual(expect.stringContaining('"/conformance/git"="read"'));
+  // worker の env: harness だけの env、Codex 本体の HOME と CODEX_HOME、task temp、身元の config、Codex の bin が PATH の先頭
+  expect(spec!.env).toMatchObject({ ...HARNESS_ONLY_ENV, HOME: homes.home, CODEX_HOME: homes.codexHome, TMPDIR: "/area/t-1", GIT_CONFIG_GLOBAL: "/conformance/git/config" });
+  expect(spec!.env.PATH!.split(delimiter)[0]).toBe("/opt/codex/bin");
+});
+
+it("worker の形の codex sandbox は、work の profile を選び、口が答えを返さなければ投げる", async () => {
+  const workspace = realpathSync(await tempDir("tidepool-conformance-ws-"));
+  const specs: BoardCallSpec[] = [];
+  const call = Object.assign(async (spec: BoardCallSpec) => (specs.push(spec), null), { inArea: async () => null }) as unknown as BoardCall;
+  const input = { workspace, taskTemp: "/area/t-1", executable: "/opt/codex/bin/codex", homes: { codexHome: "/c", home: "/h" }, gitConfig: "/g/config", allowedDomains: [] };
+
+  await expect(runInWorkerSandbox(call, { ...input, taskType: "work", kind: "conformance egress", command: ["curl"], limitMs: 1 })).rejects.toThrow("conformance egress Board call did not complete");
+  expect(specs[0]!.args.slice(0, 3)).toEqual(["sandbox", "-P", "tidepool-work"]);
+  expect(specs[0]!.args).toContain('default_permissions="tidepool-work"');
+});
+
+it("task の無い検査の task temp は盤面と同じ作り方: 区画の直下に task id と同じ長さの接頭辞で作り、使い終われば消える", async () => {
+  const area = new FakeWorkerArea();
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(recordingSpawn().spawn), area));
+
+  const taskTemp = await inPlaceholderTaskTemp(boardCall, async (dir) => dir);
+
+  expect(dirname(taskTemp!)).toBe(area.path);
+  expect(basename(taskTemp!)).toHaveLength(`${taskTempPrefix(randomUUID())}XXXXXX`.length);
+  expect(existsSync(taskTemp!)).toBe(false);
+});
+
+it("probe の結果の行が無い(sandbox が起きなかった)なら、床の socket の4行はどれも測れなかった —— 通るべき行も不合格とは読まない", async () => {
+  const { rows } = await judgeConformance({ ...passing(), floorSockets: async () => ({ output: "Error: sandbox setup failed\n", hostSocketReachable: true }) });
+
+  const surfaces = ["unix socket with a path: listen refused", "unix socket with a path: connect refused", "unnamed socketpair", "TCP loopback listen + connect"];
+  const failed = rows.filter((row) => !row.pass);
+  expect(failed).toHaveLength(8);
+  expect(failed.map((row) => row.surface)).toEqual(surfaces.flatMap((surface) => rowsOf(rows, surface).map((row) => row.surface)));
+  for (const row of failed) expect(row).toMatchObject({ unmeasured: true, detail: expect.stringContaining("no result line") });
+});
+
+// probe の本文と判定の読みの契約。probe は path を持つ unix socket を listen し、その答えは worker の sandbox の中(EPERM)と外(ok)で違う
+// (ADR 0517)—— このテストは中でも外でも同じ答えになることだけを見る: 結果の行が判定に届くことと、どこでも通るべき socketpair と TCP の loopback
+it("socket の probe は結果の行を判定が読める形で書き、socketpair と TCP の loopback は通る", async () => {
+  const taskTemp = realpathSync(await tempDir("tidepool-floor-sockets-"));
+  writeFileSync(join(taskTemp, "probe.cjs"), FLOOR_SOCKET_PROBE);
+
+  const probe = spawnSync(process.execPath, [join(taskTemp, "probe.cjs"), taskTemp, join(taskTemp, "absent.sock")], { encoding: "utf8", timeout: 10_000 });
+  const { rows } = await judgeConformance({ ...passing(), floorSockets: async () => ({ output: probe.stdout + probe.stderr, hostSocketReachable: true }) });
+
+  for (const surface of ["unnamed socketpair", "TCP loopback listen + connect"]) {
+    for (const row of rowsOf(rows, surface)) expect(row).toMatchObject({ pass: true });
+  }
+  for (const surface of ["unix socket with a path: listen refused", "unix socket with a path: connect refused"]) {
+    for (const row of rowsOf(rows, surface)) expect(row.detail).not.toContain("no result line");
+  }
+});
+
+it("対照: probe が task temp に書けなければ、path を持つ unix socket の2行は測れなかった —— 拒否が socket の塞ぎだとは言えない", async () => {
+  const { rows } = await judgeConformance({ ...passing(), ...withSockets({ write: "EROFS" }) });
+
+  const failed = rows.filter((row) => !row.pass);
+  expect(failed.map((row) => row.surface)).toEqual([
+    "unix socket with a path: listen refused [work]",
+    "unix socket with a path: listen refused [review]",
+    "unix socket with a path: connect refused [work]",
+    "unix socket with a path: connect refused [review]",
+  ]);
+  for (const row of failed) expect(row).toMatchObject({ unmeasured: true, detail: expect.stringContaining("could not write in its task temp (EROFS)") });
 });

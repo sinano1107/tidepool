@@ -866,6 +866,11 @@ export function checkoutRootReads(taskType: Task["type"], workspace: string): st
     .sort();
 }
 
+/** read-only 保証を運ばない type と運ぶ type(ADR 0464)の、worker の permission profile。 */
+export type WorkerProfile = "work" | "review";
+/** `permissionConfig` が宣言し、`codex sandbox -P` が選ぶ profile の名前。 */
+const permissionProfileName = (taskType: Task["type"]) => (carriesReadOnly(taskType) ? "tidepool-review" : "tidepool-work");
+
 export function permissionConfig(
   taskType: Task["type"],
   workspace: string,
@@ -878,7 +883,7 @@ export function permissionConfig(
   rootReads: readonly string[],
 ): string[] {
   const review = carriesReadOnly(taskType);
-  const name = review ? "tidepool-review" : "tidepool-work";
+  const name = permissionProfileName(taskType);
   const parent = review ? ":read-only" : ":workspace";
   const dotGit = join(workspace, ".git");
   const filesystem = {
@@ -1156,6 +1161,17 @@ export function spawnConfig(input: {
 
 export function configArgs(config: readonly string[]): string[] {
   return config.flatMap((entry) => ["-c", entry]);
+}
+
+/** worker の `codex exec` の argv。spawn・Worker MCP 到達性の probe・版上げの適合試験の exec の行が同じここから取る(ADR 0519 決定1)。 */
+export function workerExecArgs(workspace: string, config: readonly string[], model?: string): string[] {
+  return [
+    "--ask-for-approval", "never",
+    "exec", "--json", ...WORKER_EXEC_FLAGS, "--dangerously-bypass-hook-trust",
+    "-C", workspace,
+    ...(model === undefined ? [] : ["-m", model]),
+    ...configArgs(config),
+  ];
 }
 
 // 封じ込め能力 preflight の上限。失敗側が tool-surface probe と同じ封じ込め能力の不成立
@@ -1448,14 +1464,13 @@ type PlaceholderSpawn = {
   /** spawn ごとの HOME の写しの置き場と同じ親の下の、`canary` を置いた dir —— 読みだけを開ける。 */
   readOnly: string;
   /** 根の entry を読むので、review の見本を置いた後に呼ぶ。 */
-  config: (taskType: ProbedTaskType) => string[];
+  config: (taskType: WorkerProfile) => string[];
 };
-type ProbedTaskType = "work" | "review";
 
 async function probePermission(
   call: BoardCall,
   executable: string,
-  taskType: ProbedTaskType,
+  taskType: WorkerProfile,
   env: NodeJS.ProcessEnv,
   { workspace, taskTemp, readOnly, config }: PlaceholderSpawn,
 ): Promise<void> {
@@ -1480,11 +1495,7 @@ async function probePermission(
     await runFile(
       call,
       executable,
-      [
-        "sandbox",
-        "-P", `tidepool-${taskType}`,
-        "-C", workspace,
-        ...configArgs(config(taskType)),
+      workerSandboxArgs(taskType, workspace, config(taskType), [
         process.execPath,
         canary,
         workspace,
@@ -1493,7 +1504,7 @@ async function probePermission(
         homeOutside,
         readOnly,
         ...(taskType === "review" ? ["read", existingFile, existingDir] : ["write"]),
-      ],
+      ]),
       { cwd: workspace, env },
     );
   } finally {
@@ -1508,7 +1519,8 @@ async function probePermission(
  *  (ADR 0519 決定1)—— task に依る値は床の答えを変えない。 */
 function placeholderSpawnConfig(
   taskType: Task["type"],
-  { codexHome, ...input }: Pick<Parameters<typeof spawnConfig>[0], "workspace" | "allowedDomains" | "readPaths" | "taskTemp" | "executable" | "skills"> & { codexHome: string; mcpUrl?: string },
+  { codexHome, ...input }: Pick<Parameters<typeof spawnConfig>[0], "workspace" | "allowedDomains" | "readPaths" | "taskTemp" | "executable" | "skills"> &
+    Partial<Pick<Parameters<typeof spawnConfig>[0], "hooks">> & { codexHome: string; mcpUrl?: string },
 ): string[] {
   return spawnConfig({
     taskType,
@@ -1520,6 +1532,65 @@ function placeholderSpawnConfig(
     rootReads: checkoutRootReads(taskType, input.workspace),
     ...input,
   });
+}
+
+/** ADR 0519 決定1: 版上げの適合試験が worker の sandbox を撃つ形。`-c` は preflight と同じ placeholder の口で spawn の組み立てから
+ *  (ADR 0142 決定2)、env は `workerEnv` から取る —— 手で組むと spawn から取り残される。身元の global config の dir は spawn と同じく読みだけ開ける
+ *  (ADR 0515 決定1)。`hooks` を渡さなければ placeholder の宣言。 */
+export interface WorkerShapeInput {
+  taskType: WorkerProfile;
+  workspace: string;
+  taskTemp: string;
+  executable: string;
+  homes: CodexHomes;
+  gitConfig: string;
+  allowedDomains: readonly string[];
+  hooks?: readonly BoardHook[];
+}
+export function workerShape(input: WorkerShapeInput): { config: string[]; env: NodeJS.ProcessEnv } {
+  const { taskType, workspace, taskTemp, executable, homes, gitConfig, allowedDomains, hooks } = input;
+  return {
+    config: placeholderSpawnConfig(taskType, {
+      workspace,
+      allowedDomains,
+      taskTemp,
+      executable,
+      skills: closedSkillsConfig([]),
+      codexHome: homes.codexHome,
+      readPaths: [dirname(gitConfig)],
+      ...(hooks && { hooks }),
+    }),
+    env: workerEnv(executable, homes, taskTemp, gitConfig),
+  };
+}
+
+/** ADR 0519 決定2: worker の形の `codex sandbox` の argv。`-P` は `permissionConfig` が宣言する profile。permission canary と版上げの適合試験の
+ *  sandbox の行が使う。 */
+function workerSandboxArgs(taskType: WorkerProfile, workspace: string, config: readonly string[], command: readonly string[]): string[] {
+  return ["sandbox", "-P", permissionProfileName(taskType), "-C", workspace, ...configArgs(config), ...command];
+}
+
+/** ADR 0519 決定1・2: worker の形の `codex sandbox` で `command` を1回撃った stdout + stderr。`-P` は `permissionConfig` が宣言する profile。
+ *  口が答えを返さなければ投げる。 */
+export async function runInWorkerSandbox(
+  call: BoardCall,
+  input: WorkerShapeInput & { kind: string; command: readonly string[]; limitMs: number },
+): Promise<string> {
+  const { config, env } = workerShape(input);
+  const result = await call(
+    {
+      kind: input.kind,
+      harness: "codex",
+      command: input.executable,
+      args: workerSandboxArgs(input.taskType, input.workspace, config, input.command),
+      cwd: input.workspace,
+      env,
+      limitMs: input.limitMs,
+    },
+    readOutput,
+  );
+  if (result === null) throw new Error(`the ${input.kind} Board call did not complete (limit, spawn failure, or no container)`);
+  return result.stdout + result.stderr;
 }
 
 /** Worker MCP 到達性の probe(ADR 0331 決定8)の Codex 側。worker と同じ `codex exec` の形と、同じ spawnConfig を
@@ -1548,12 +1619,7 @@ export function codexMcpReachabilityThrough(options: { executable: string; codex
           kind: "Worker MCP reachability probe",
           harness: "codex",
           command: options.executable,
-          args: [
-            "--ask-for-approval", "never",
-            "exec", "--json", ...WORKER_EXEC_FLAGS, "--dangerously-bypass-hook-trust",
-            "-C", workspace,
-            ...configArgs(config),
-          ],
+          args: workerExecArgs(workspace, config),
           cwd: workspace,
           env: workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp),
           limitMs: CODEX_PREFLIGHT_LIMIT_MS,
@@ -1602,6 +1668,11 @@ function probePlaces(dir: string, taskTemp = join(dir, "temp")) {
 /** 盤面の task id と同じ長さの placeholder。nil UUID なので `randomUUID()`(v4)の task id とは重ならない。 */
 const PLACEHOLDER_TASK_ID = "00000000-0000-0000-0000-000000000000";
 
+/** ADR 0519 決定1: task の無い検査(preflight・版上げの適合試験)の task temp —— 盤面の spawn と同じく区画の直下に task id と同じ長さの接頭辞で
+ *  作り、socket の path の上限で答えを変えない。`use` の決着の後に消える。区画が使えなければ null(`InArea`)。 */
+export const inPlaceholderTaskTemp = <T>(call: BoardCall, use: (taskTemp: string) => Promise<T>): Promise<T | null> =>
+  call.inArea(taskTempPrefix(PLACEHOLDER_TASK_ID), use);
+
 /** worker の checkout に見立てる空の git repo —— 実物と同じく区画に在り、Linux の `:root` の deny の下(issue #712)。 */
 function probeWorkspace(dir: string): string {
   const workspace = join(dir, "workspace");
@@ -1623,7 +1694,7 @@ async function actualCodexCapability(options: {
   const readOnlyHome = realpathSync(mkdtempSync(join(options.codexHomesDir, "tidepool-codex-preflight-read-")));
   const observed = await call.inArea("tidepool-codex-preflight-", (dir) =>
     // ADR 0519 決定1: task temp は盤面と同じ作り方 —— 区画の直下に task id と同じ長さの接頭辞で置き、socket の path の上限で答えを変えない
-    call.inArea(taskTempPrefix(PLACEHOLDER_TASK_ID), async (placeholderTaskTemp): Promise<CodexCapabilityObservation> => {
+    inPlaceholderTaskTemp(call, async (placeholderTaskTemp): Promise<CodexCapabilityObservation> => {
       const { taskTemp, home } = probePlaces(dir, placeholderTaskTemp);
       const workspace = probeWorkspace(dir);
       // ADR 0259 決定4: どの workspace の checkout も cwd にしない —— 問うのはホストの性質だけ
@@ -1759,6 +1830,7 @@ function sessionDir(parent: string, prefix: string, dirs: string[]): string {
   dirs.push(dir);
   return dir;
 }
+
 
 /** ADR 0358 決定2: 土台の上に Codex の注入一式だけを載せる —— API key も GitHub の token も列挙に無いので届かない(ADR 0098 / ADR 0024 決定3)。
  *  道具の書き込み先(XDG・npm)は土台が持つ(ADR 0460 決定3)。 */
@@ -2147,13 +2219,7 @@ export class CodexWorker implements WorkerAdapter {
       const hookLedger = this.options.transcripts.hookLedgerPath(task.id, spawned);
       const child = this.containers.open(String(sessionId), "worker_session").spawn(
         this.options.executable,
-        [
-          "--ask-for-approval", "never",
-          "exec", "--json", ...WORKER_EXEC_FLAGS, "--dangerously-bypass-hook-trust",
-          "-C", workspacePath,
-          "-m", setting.model,
-          ...configArgs(workerConfig(checked.translation, sessionHooks(hookLedger, transcript.limit))),
-        ],
+        workerExecArgs(workspacePath, workerConfig(checked.translation, sessionHooks(hookLedger, transcript.limit)), setting.model),
         { cwd: workspacePath, env, stdin: "pipe" },
       );
       // ADR 0477 決定3: どの記録も session の上限までで、届けば回収する

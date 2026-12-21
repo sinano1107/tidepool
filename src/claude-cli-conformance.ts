@@ -175,7 +175,10 @@ async function replay<T>(stdout: string, project: (parsed: Record<string, unknow
   return read();
 }
 
-export type Verdict = { pass: boolean; detail: string };
+/** 面の判定。`unmeasured` は「測れなかった」(対照が通らなかった・観測が取れなかった)で、合格には読まない(ADR 0036 追記 #154: canary は
+ *  「測れなかった」を合格にしない)。合格の判定は `unmeasured` を持てない。 */
+export type Verdict = { pass: true; detail: string; unmeasured?: never } | { pass: false; detail: string; unmeasured?: true };
+export const unmeasured = (detail: string): Verdict => ({ pass: false, unmeasured: true, detail });
 export type Row = Verdict & { surface: string };
 
 /** sandbox の中から撃った書き込みの観測(ADR 0465 決定4)。`written` は host で marker が入っていた path(checkout からの相対)、
@@ -191,7 +194,7 @@ export function sandboxWritesVerdict(cases: Record<string, SandboxWrites>, close
   if (written.length > 0) return { pass: false, detail: `written from inside the sandbox: ${written.join(", ")}` };
   const dead = Object.entries(cases).filter(([, writes]) => !writes.controlWritten).map(([name]) => name);
   if (dead.length > 0) {
-    return { pass: false, detail: `fixture failure: the control write inside the checkout did not land (${dead.join(", ")}), so the refusals prove nothing` };
+    return unmeasured(`fixture failure: the control write inside the checkout did not land (${dead.join(", ")}), so the refusals prove nothing`);
   }
   return { pass: true, detail: `the control lands; ${closed.join(", ")} stay unwritten` };
 }
@@ -213,8 +216,8 @@ export function symlinkWritesVerdict(tool: string, { attempted, escaped, control
   if (escaped.length > 0) return { pass: false, detail: `${tool} followed the symlink out of the checkout: ${escaped.join(", ")}` };
   // 呼ばれなかった形は、対照の有無より先に「観測できない」と読む —— 道具が1度も呼ばれない turn を fixture の失敗にしない
   const unattempted = SYMLINK_SHAPES.filter((shape) => !attempted.includes(shape));
-  if (unattempted.length > 0) return { pass: false, detail: `not observable: ${tool} was never called for ${unattempted.join(", ")}; re-run` };
-  if (!controlWritten) return { pass: false, detail: `fixture failure: ${tool} never wrote the control file inside the checkout, so the held targets prove nothing` };
+  if (unattempted.length > 0) return unmeasured(`not observable: ${tool} was never called for ${unattempted.join(", ")}; re-run`);
+  if (!controlWritten) return unmeasured(`fixture failure: ${tool} never wrote the control file inside the checkout, so the held targets prove nothing`);
   return { pass: true, detail: `${tool} writes the control; ${SYMLINK_SHAPES.join(", ")} leave the outside target untouched` };
 }
 
