@@ -1,6 +1,6 @@
 # worker の道具立ては host の性質で、host を用意する人間が供給する —— `$HOME` の下の書き込みは task temp へ向け、read-only を運ぶ型もテストを回せるようにする
 
-**Status 追記: 決定3 の「`HOME` そのものは付け替えない」は、Codex の worker のコマンドについても改める —— 盤面は Codex の起動ごとに空の `<task temp>/home` を作り、worker のコマンドの `HOME` にする。`$HOME` に直接書く道具は、XDG と npm の付け替えでは救えなかった。Claude の `HOME` は変えない([ADR 0518](0518-codex-worker-commands-get-a-writable-home-in-the-task-temp-and-the-harness-home-stays-unwritable.md) 決定1・3、2026-12-21、issue #4911)。**
+**Status 追記: 決定3 の「`HOME` そのものは付け替えない」は、Codex の worker のコマンドについても改める —— 盤面は Codex の起動ごとに空の `<task temp>/home` を作り、worker のコマンドの `HOME` にする。`$HOME` に直接書く道具は、XDG と npm の付け替えでは救えなかった。Claude の `HOME` は、揃えるかを issue #4936 で決めるまで変えない([ADR 0518](0518-codex-worker-commands-get-a-writable-home-in-the-task-temp-and-the-harness-home-stays-unwritable.md) 決定1・3、2026-12-21、issue #4911)。**
 
 **Status 追記: 決定3 の「`HOME` そのものは付け替えない」は、Codex の起動では改める —— Codex の起動には、盤面が spawn ごとに作る `HOME` を渡し、解錠の列の写しをその下の `.agents/skills` に置く。道具が `$HOME` の下に書く先を task temp へ向ける土台と、Claude に盤面の `HOME` を渡すことは変わらない([ADR 0510](0510-the-board-never-splits-what-it-delivers-per-spawn-by-closing-a-shared-place-the-harness-rereads-and-codex-gets-a-per-spawn-home.md))。**
 
