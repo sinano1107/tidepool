@@ -1018,7 +1018,7 @@ describe("CodexWorker (ADR 0098)", () => {
     const f = await fixture(undefined, "");
     await f.start(task(f.db));
 
-    // ADR 0517 決定1: unix_sockets の行は書かない
+    // ADR 0517 決定1: unix_sockets の行は書かない —— path を持つ unix socket を開けると Harness の messaging socket に繋げる
     expect(f.process.calls[0]!.args).toContain(
       'permissions.tidepool-work.network={"enabled"=true,"domains"={"127.0.0.1"="allow"},"allow_local_binding"=true}',
     );
