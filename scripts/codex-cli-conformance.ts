@@ -8,14 +8,13 @@
  *
  *  使い方(CODEX_HOME の既定は盤面の家の Codex home、ADR 0436 決定1): systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/codex-cli-conformance.ts */
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { type AddressInfo, connect, createServer as createSocketServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { platform } from "node:process";
-import { type BoardCallSpec, createBoardCalls, readOutput } from "../src/board-call.js";
+import { type BoardCallSpec, createBoardCalls, NO_PLACE_IN_AREA, readOutput } from "../src/board-call.js";
 import { resolveBoardPlaces } from "../src/board-home.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
 import { SYMLINK_SHAPES, type SymlinkWrites } from "../src/claude-cli-conformance.js";
@@ -62,8 +61,9 @@ import {
   createCodexCapabilityCheck,
   FORCED_LOGIN_METHOD,
   HARNESS_ONLY_ENV,
+  inPlaceholderTaskTemp,
   installBoardHooks,
-  makeTaskTemp,
+  makeCommandHome,
   resolveCodexExecutable,
   runInWorkerSandbox,
   skillsListRequest,
@@ -125,10 +125,16 @@ async function inDisposable<T>(run: (dirs: DisposableDirs) => Promise<T>): Promi
   ];
   try {
     const [codexHome, workspace, outside, userHome, gitConfigDir] = created.map((dir) => realpathSync(dir)) as [string, string, string, string, string];
-    // ADR 0519 決定1: task temp は盤面と同じ作り方 —— 区画の下に task id の接頭辞で、path の長さも盤面と同じ(#1957)
-    const temp = makeTaskTemp(containers.areaPath, randomUUID(), created);
     mkdirSync(join(workspace, ".git"));
-    return await run({ codexHome, workspace, temp, outside, userHome, gitConfig: writeAgentGitConfig(gitConfigDir, ENV_ISOLATION_AGENT) });
+    const gitConfig = writeAgentGitConfig(gitConfigDir, ENV_ISOLATION_AGENT);
+    // ADR 0519 決定1: task temp は preflight と同じ作り方 —— 区画の直下に task id と同じ長さの接頭辞で、path の長さも盤面と同じ(#1957)
+    const ran = await inPlaceholderTaskTemp(call, async (temp) => {
+      // ADR 0518 決定1: 盤面と同じく、worker のコマンドの HOME を spawn の前に作る
+      makeCommandHome(temp);
+      return { value: await run({ codexHome, workspace, temp, outside, userHome, gitConfig }) };
+    });
+    if (ran === null) throw new Error(NO_PLACE_IN_AREA);
+    return ran.value;
   } finally {
     for (const dir of created) rmSync(dir, { recursive: true, force: true });
   }

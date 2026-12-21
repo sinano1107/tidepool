@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
@@ -20,8 +20,10 @@ import {
   SYSTEM_RULE,
   type WorkerCommandHomeObservation,
 } from "../src/codex-cli-conformance.js";
-import { boardHooks, closedSkillsConfig, HARNESS_ONLY_ENV, makeTaskTemp, NETWORK_PROXY_CONFIG, runInWorkerSandbox, spawnConfig } from "../src/codex-worker.js";
-import { boardConfigRequirements, conformingConfigLayers } from "./fakes.js";
+import { boardHooks, closedSkillsConfig, HARNESS_ONLY_ENV, inPlaceholderTaskTemp, NETWORK_PROXY_CONFIG, runInWorkerSandbox, spawnConfig } from "../src/codex-worker.js";
+import { ProcessContainers } from "../src/process-container.js";
+import { taskTempPrefix } from "../src/session-close.js";
+import { boardConfigRequirements, conformingConfigLayers, containerHarness, FakeContainerRuntime, FakeWorkerArea, recordingSpawn } from "./fakes.js";
 import { tempDir } from "./temp-dir.js";
 
 const fixture = (name: string) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8");
@@ -896,17 +898,15 @@ it("worker の形の codex sandbox は、work の profile を選び、口が答�
   expect(specs[0]!.args).toContain('default_permissions="tidepool-work"');
 });
 
-it("task temp は盤面と同じ作り方: 区画の実体の下に task id の接頭辞で作り、worker のコマンドの HOME を置き、消す dir に載せる", async () => {
-  const area = await tempDir("tidepool-conformance-area-");
-  const taskId = randomUUID();
-  const dirs: string[] = [];
+it("task の無い検査の task temp は盤面と同じ作り方: 区画の直下に task id と同じ長さの接頭辞で作り、使い終われば消える", async () => {
+  const area = new FakeWorkerArea();
+  const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(recordingSpawn().spawn), area));
 
-  const taskTemp = makeTaskTemp(area, taskId, dirs);
+  const taskTemp = await inPlaceholderTaskTemp(boardCall, async (dir) => dir);
 
-  expect(dirname(taskTemp)).toBe(realpathSync(area));
-  expect(basename(taskTemp)).toMatch(new RegExp(`^${taskId}-[A-Za-z0-9]{6}$`));
-  expect(readdirSync(taskTemp)).toEqual(["home"]);
-  expect(dirs).toEqual([taskTemp]);
+  expect(dirname(taskTemp!)).toBe(area.path);
+  expect(basename(taskTemp!)).toHaveLength(`${taskTempPrefix(randomUUID())}XXXXXX`.length);
+  expect(existsSync(taskTemp!)).toBe(false);
 });
 
 it("probe の結果の行が無い(sandbox が起きなかった)なら、床の socket の4行はどれも測れなかった —— 通るべき行も不合格とは読まない", async () => {

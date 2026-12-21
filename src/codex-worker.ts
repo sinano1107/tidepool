@@ -1464,9 +1464,8 @@ type PlaceholderSpawn = {
   /** spawn ごとの HOME の写しの置き場と同じ親の下の、`canary` を置いた dir —— 読みだけを開ける。 */
   readOnly: string;
   /** 根の entry を読むので、review の見本を置いた後に呼ぶ。 */
-  config: (taskType: ProbedTaskType) => string[];
+  config: (taskType: WorkerProfile) => string[];
 };
-type ProbedTaskType = "work" | "review";
 
 async function probePermission(
   call: BoardCall,
@@ -1496,11 +1495,7 @@ async function probePermission(
     await runFile(
       call,
       executable,
-      [
-        "sandbox",
-        "-P", `tidepool-${taskType}`,
-        "-C", workspace,
-        ...configArgs(config(taskType)),
+      workerSandboxArgs(taskType, workspace, config(taskType), [
         process.execPath,
         canary,
         workspace,
@@ -1509,7 +1504,7 @@ async function probePermission(
         homeOutside,
         readOnly,
         ...(taskType === "review" ? ["read", existingFile, existingDir] : ["write"]),
-      ],
+      ]),
       { cwd: workspace, env },
     );
   } finally {
@@ -1569,6 +1564,12 @@ export function workerShape(input: WorkerShapeInput): { config: string[]; env: N
   };
 }
 
+/** ADR 0519 決定2: worker の形の `codex sandbox` の argv。`-P` は `permissionConfig` が宣言する profile。permission canary と版上げの適合試験の
+ *  sandbox の行が使う。 */
+function workerSandboxArgs(taskType: WorkerProfile, workspace: string, config: readonly string[], command: readonly string[]): string[] {
+  return ["sandbox", "-P", permissionProfileName(taskType), "-C", workspace, ...configArgs(config), ...command];
+}
+
 /** ADR 0519 決定1・2: worker の形の `codex sandbox` で `command` を1回撃った stdout + stderr。`-P` は `permissionConfig` が宣言する profile。
  *  口が答えを返さなければ投げる。 */
 export async function runInWorkerSandbox(
@@ -1581,7 +1582,7 @@ export async function runInWorkerSandbox(
       kind: input.kind,
       harness: "codex",
       command: input.executable,
-      args: ["sandbox", "-P", permissionProfileName(input.taskType), "-C", input.workspace, ...configArgs(config), ...input.command],
+      args: workerSandboxArgs(input.taskType, input.workspace, config, input.command),
       cwd: input.workspace,
       env,
       limitMs: input.limitMs,
@@ -1667,6 +1668,11 @@ function probePlaces(dir: string, taskTemp = join(dir, "temp")) {
 /** 盤面の task id と同じ長さの placeholder。nil UUID なので `randomUUID()`(v4)の task id とは重ならない。 */
 const PLACEHOLDER_TASK_ID = "00000000-0000-0000-0000-000000000000";
 
+/** ADR 0519 決定1: task の無い検査(preflight・版上げの適合試験)の task temp —— 盤面の spawn と同じく区画の直下に task id と同じ長さの接頭辞で
+ *  作り、socket の path の上限で答えを変えない。`use` の決着の後に消える。区画が使えなければ null(`InArea`)。 */
+export const inPlaceholderTaskTemp = <T>(call: BoardCall, use: (taskTemp: string) => Promise<T>): Promise<T | null> =>
+  call.inArea(taskTempPrefix(PLACEHOLDER_TASK_ID), use);
+
 /** worker の checkout に見立てる空の git repo —— 実物と同じく区画に在り、Linux の `:root` の deny の下(issue #712)。 */
 function probeWorkspace(dir: string): string {
   const workspace = join(dir, "workspace");
@@ -1688,7 +1694,7 @@ async function actualCodexCapability(options: {
   const readOnlyHome = realpathSync(mkdtempSync(join(options.codexHomesDir, "tidepool-codex-preflight-read-")));
   const observed = await call.inArea("tidepool-codex-preflight-", (dir) =>
     // ADR 0519 決定1: task temp は盤面と同じ作り方 —— 区画の直下に task id と同じ長さの接頭辞で置き、socket の path の上限で答えを変えない
-    call.inArea(taskTempPrefix(PLACEHOLDER_TASK_ID), async (placeholderTaskTemp): Promise<CodexCapabilityObservation> => {
+    inPlaceholderTaskTemp(call, async (placeholderTaskTemp): Promise<CodexCapabilityObservation> => {
       const { taskTemp, home } = probePlaces(dir, placeholderTaskTemp);
       const workspace = probeWorkspace(dir);
       // ADR 0259 決定4: どの workspace の checkout も cwd にしない —— 問うのはホストの性質だけ
@@ -1825,13 +1831,6 @@ function sessionDir(parent: string, prefix: string, dirs: string[]): string {
   return dir;
 }
 
-/** task temp を区画(ADR 0477 決定4)の下に task id の接頭辞で作り、worker のコマンドの `HOME` を置く(ADR 0518 決定1)。spawn と、
- *  同じ長さの path で測る版上げの適合試験(ADR 0519 決定1、#1957)が使う。 */
-export function makeTaskTemp(area: string, taskId: string, dirs: string[]): string {
-  const taskTemp = sessionDir(area, taskTempPrefix(taskId), dirs);
-  makeCommandHome(taskTemp);
-  return taskTemp;
-}
 
 /** ADR 0358 決定2: 土台の上に Codex の注入一式だけを載せる —— API key も GitHub の token も列挙に無いので届かない(ADR 0098 / ADR 0024 決定3)。
  *  道具の書き込み先(XDG・npm)は土台が持つ(ADR 0460 決定3)。 */
@@ -2026,7 +2025,8 @@ export class CodexWorker implements WorkerAdapter {
         stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
         return;
       }
-      taskTemp = makeTaskTemp(this.containers.areaPath, task.id, sessionDirs);
+      taskTemp = sessionDir(this.containers.areaPath, taskTempPrefix(task.id), sessionDirs);
+      makeCommandHome(taskTemp);
       home = makeHome();
       // ADR 0515 決定1: agent の身元の global config。HOME の兄弟(worker は書けない置き場、ADR 0512 決定1)で、worker には読みだけ開ける
       gitConfig = writeAgentGitConfig(sessionDir(this.options.codexHomesDir, `${taskTempPrefix(task.id)}git-`, sessionDirs), agent.name);

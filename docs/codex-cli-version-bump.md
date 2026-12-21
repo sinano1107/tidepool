@@ -145,8 +145,9 @@ functions. It prints one row per surface as a Markdown table. Every row that run
 the worker's sandbox takes the worker's shape from `workerShape()` in `src/codex-worker.ts`: the
 spawn's whole `-c` (`spawnConfig()` through the preflight's placeholder route, so the network proxy
 and `shell_environment_policy` are in it) and the worker's env (`workerEnv()`). Its task temp is made
-by `makeTaskTemp()`, as the board makes one: under the worker area, named `<task id>-XXXXXX`, so a
-socket path inside it is as long as a worker's (ADR 0519 決定1). The exec rows take the worker's
+by `inPlaceholderTaskTemp()`, as the containment preflight makes one: directly under the worker
+area, named like the board's `<task id>-XXXXXX` with a nil-UUID task id, so a socket path inside it
+is as long as a worker's (ADR 0519 決定1). The exec rows take the worker's
 `codex exec` argv from `workerExecArgs()`, as the spawn does; such a row is 不合格 if its `codex exec`
 never reaches the fake Responses endpoint, which always asks for the tool, because then Codex
 rejected the worker's shape. A row whose name ends in `[work]` or `[review]` runs once in each
