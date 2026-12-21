@@ -1,0 +1,131 @@
+test (macos-latest, 4/5)	UNKNOWN STEP	﻿2026-12-19T08:06:17.5828250Z Current runner version: '2.338.2'
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:17.5881190Z ##[group]Runner Image Provisioner
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:17.5882200Z Hosted Compute Agent
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.0470680Z ##[group]Run npm run test -- --shard=4/5 --reporter=default --reporter=json --outputFile.json=vitest-report.json
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.0473130Z ^[[36;1mnpm run test -- --shard=4/5 --reporter=default --reporter=json --outputFile.json=vitest-report.json^[[0m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.0591340Z shell: /bin/bash -e {0}
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.0591600Z ##[endgroup]
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.5687220Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.5699170Z > pretest
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.5699790Z > node scripts/test-preflight.mjs
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.5700090Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.6926040Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.6926810Z > test
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.6927920Z > vitest run --shard=4/5 --reporter=default --reporter=json --outputFile.json=vitest-report.json
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:39.6928460Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:40.6627380Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:40.6642920Z ^[[1m^[[30m^[[46m RUN ^[[49m^[[39m^[[22m ^[[36mv4.1.12 ^[[39m^[[90m/Users/runner/work/tidepool/tidepool^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:06:40.6643860Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6743410Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2mstdinの早期切断はexit0でも既存の報告なき終了の失敗と回収を通し、CLIの逐語を保つ
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6745790Z ^[[22m^[[39m[worker] could not send prompt for task stdin-error: Error: broken pipe
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6746730Z     at ^[[90m/Users/runner/work/tidepool/tidepool/^[[39mtests/claude-worker.test.ts:2128:52
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6747890Z     at Proxy.assertThrows ^[[90m(file:///Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4mchai^[[24m/index.js:2877:5^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6749010Z     at Proxy.methodWrapper ^[[90m(file:///Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4mchai^[[24m/index.js:1737:25^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6750260Z     at Proxy.<anonymous> ^[[90m(file:///Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4m@vitest/expect^[[24m/dist/index.js:1216:12^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6751480Z     at Proxy.overwritingMethodWrapper ^[[90m(file:///Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4mchai^[[24m/index.js:1796:33^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6752770Z     at Proxy.<anonymous> ^[[90m(file:///Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4m@vitest/expect^[[24m/dist/index.js:1552:16^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6754510Z     at Proxy.<anonymous> ^[[90m(file:///Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4m@vitest/expect^[[24m/dist/index.js:1156:15^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6755640Z     at Proxy.methodWrapper ^[[90m(file:///Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4mchai^[[24m/index.js:1737:25^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6756700Z     at ^[[90m/Users/runner/work/tidepool/tidepool/^[[39mtests/claude-worker.test.ts:2128:83
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6757880Z     at async ^[[90mfile:///Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4m@vitest/runner^[[24m/dist/chunk-artifact.js:1903:20
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:03.6758420Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.1929260Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2m停止はsystem fileをCLIの終了まで保ち、終了の後始末で消す
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.1960340Z ^[[22m^[[39m[worker] claude exited with SIGTERM
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.1965900Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.7841810Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2mspawn の失敗(exit が来ないことがある)の後も、task temp は残らない(ADR 0257)
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.7856990Z ^[[22m^[[39m[worker] failed to spawn claude for task task-temp-spawn-error: Error: spawn claude ENOENT
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.7877910Z     at ^[[90m/Users/runner/work/tidepool/tidepool/^[[39mtests/claude-worker.test.ts:2158:29
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.7879070Z     at async ^[[90mfile:///Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4m@vitest/runner^[[24m/dist/chunk-artifact.js:1903:20 {
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.7879660Z   code: ^[[32m'ENOENT'^[[39m,
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.7880220Z   syscall: ^[[32m'spawn claude'^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.7880520Z }
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:04.7880860Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:19.5097110Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2mskills が空リストの agent の init 行に Skill があれば不成立 — CLI が disable フラグを守らなくなった(ADR 0185)
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:19.5107880Z ^[[22m^[[39m[worker] containment drift on task task-init-noskills-drift: this host's claude CLI no longer gives a work session the tool surface the board declared: it offered Skill on top of the allowlist. A tool the board never named is a side channel the WORKER_PROTOCOL closes in prose only, an MCP server it never named got onto the surface past the board's own `--mcp-config`, and a name that no longer exists goes inert with no warning — so any of these means the board's declaration and the CLI have parted ways. Check the CLI version against what the board declares: the Tool allowlist for a built-in, `--mcp-config` + `--strict-mcp-config` for a server. Then fix the declaration or pin the CLI
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:19.5114370Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:19.9800660Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2minit 行に allowlist 外のツールが並んでいたら封じ込め能力の question が立つ(ADR 0039 決定3)
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:19.9823290Z ^[[22m^[[39m[worker] containment drift on task task-init-drift: this host's claude CLI no longer gives a work session the tool surface the board declared: it offered CronCreate on top of the allowlist; the allowlist named Write, Edit, NotebookEdit, Glob, Grep, Skill, Task, WebFetch, WebSearch, TaskCreate, TaskGet, TaskList, TaskUpdate, TaskStop but the session never got them. A tool the board never named is a side channel the WORKER_PROTOCOL closes in prose only, an MCP server it never named got onto the surface past the board's own `--mcp-config`, and a name that no longer exists goes inert with no warning — so any of these means the board's declaration and the CLI have parted ways. Check the CLI version against what the board declares: the Tool allowlist for a built-in, `--mcp-config` + `--strict-mcp-config` for a server. Then fix the declaration or pin the CLI
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:19.9874720Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:20.5740310Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2mずれた面のセッションはそのまま走らせない — その場で kill する
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:20.5745960Z ^[[22m^[[39m[worker] containment drift on task task-init-kill: this host's claude CLI no longer gives a work session the tool surface the board declared: it offered CronCreate on top of the allowlist; the allowlist named Write, Edit, NotebookEdit, Glob, Grep, Skill, Task, WebFetch, WebSearch, TaskCreate, TaskGet, TaskList, TaskUpdate, TaskStop but the session never got them. A tool the board never named is a side channel the WORKER_PROTOCOL closes in prose only, an MCP server it never named got onto the surface past the board's own `--mcp-config`, and a name that no longer exists goes inert with no warning — so any of these means the board's declaration and the CLI have parted ways. Check the CLI version against what the board declares: the Tool allowlist for a built-in, `--mcp-config` + `--strict-mcp-config` for a server. Then fix the declaration or pin the CLI
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:20.5749100Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:21.1811030Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2mずれた面の回収は watchdog と同じ回収 module(worker 容器)を通る(ADR 0099 決定2)
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:21.1847970Z ^[[22m^[[39m[worker] containment drift on task task-init-container-kill: this host's claude CLI no longer gives a work session the tool surface the board declared: it offered CronCreate on top of the allowlist; the allowlist named Write, Edit, NotebookEdit, Glob, Grep, Skill, Task, WebFetch, WebSearch, TaskCreate, TaskGet, TaskList, TaskUpdate, TaskStop but the session never got them. A tool the board never named is a side channel the WORKER_PROTOCOL closes in prose only, an MCP server it never named got onto the surface past the board's own `--mcp-config`, and a name that no longer exists goes inert with no warning — so any of these means the board's declaration and the CLI have parted ways. Check the CLI version against what the board declares: the Tool allowlist for a built-in, `--mcp-config` + `--strict-mcp-config` for a server. Then fix the declaration or pin the CLI
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:21.1860550Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:22.2967640Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2mreview セッションの init 行は review の期待集合で照合される — 編集系が残っていたら不成立
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:22.2972050Z ^[[22m^[[39m[worker] containment drift on task task-init-review-drift: this host's claude CLI no longer gives a review session the tool surface the board declared: it offered Write, Edit, NotebookEdit on top of the allowlist. A tool the board never named is a side channel the WORKER_PROTOCOL closes in prose only, an MCP server it never named got onto the surface past the board's own `--mcp-config`, and a name that no longer exists goes inert with no warning — so any of these means the board's declaration and the CLI have parted ways. Check the CLI version against what the board declares: the Tool allowlist for a built-in, `--mcp-config` + `--strict-mcp-config` for a server. Then fix the declaration or pin the CLI
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:22.2974110Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:22.8343590Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2mずれたまま何セッション走っても question は1枚(封じ込めは1資源につき確認1枚)
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:22.8363420Z ^[[22m^[[39m[worker] containment drift on task task-init-dup-1: this host's claude CLI no longer gives a work session the tool surface the board declared: it offered CronCreate on top of the allowlist; the allowlist named Write, Edit, NotebookEdit, Glob, Grep, Skill, Task, WebFetch, WebSearch, TaskCreate, TaskGet, TaskList, TaskUpdate, TaskStop but the session never got them. A tool the board never named is a side channel the WORKER_PROTOCOL closes in prose only, an MCP server it never named got onto the surface past the board's own `--mcp-config`, and a name that no longer exists goes inert with no warning — so any of these means the board's declaration and the CLI have parted ways. Check the CLI version against what the board declares: the Tool allowlist for a built-in, `--mcp-config` + `--strict-mcp-config` for a server. Then fix the declaration or pin the CLI
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:22.8370470Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:23.2149750Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2mずれたまま何セッション走っても question は1枚(封じ込めは1資源につき確認1枚)
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:23.2157830Z ^[[22m^[[39m[worker] containment drift on task task-init-dup-2: this host's claude CLI no longer gives a work session the tool surface the board declared: it offered CronCreate on top of the allowlist; the allowlist named Write, Edit, NotebookEdit, Glob, Grep, Skill, Task, WebFetch, WebSearch, TaskCreate, TaskGet, TaskList, TaskUpdate, TaskStop but the session never got them. A tool the board never named is a side channel the WORKER_PROTOCOL closes in prose only, an MCP server it never named got onto the surface past the board's own `--mcp-config`, and a name that no longer exists goes inert with no warning — so any of these means the board's declaration and the CLI have parted ways. Check the CLI version against what the board declares: the Tool allowlist for a built-in, `--mcp-config` + `--strict-mcp-config` for a server. Then fix the declaration or pin the CLI
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:23.2163630Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:23.8136930Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2mずれたまま何セッション走っても question は1枚(封じ込めは1資源につき確認1枚)
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:23.8246190Z ^[[22m^[[39m[worker] containment drift on task task-init-dup-3: this host's claude CLI no longer gives a work session the tool surface the board declared: it offered RemoteTrigger on top of the allowlist; the allowlist named Write, Edit, NotebookEdit, Glob, Grep, Skill, Task, WebFetch, WebSearch, TaskCreate, TaskGet, TaskList, TaskUpdate, TaskStop but the session never got them. A tool the board never named is a side channel the WORKER_PROTOCOL closes in prose only, an MCP server it never named got onto the surface past the board's own `--mcp-config`, and a name that no longer exists goes inert with no warning — so any of these means the board's declaration and the CLI have parted ways. Check the CLI version against what the board declares: the Tool allowlist for a built-in, `--mcp-config` + `--strict-mcp-config` for a server. Then fix the declaration or pin the CLI
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:23.8253890Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:25.3183470Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2m`tools` は読めて `mcp_servers` が読めない init 行は不成立 — 正本には見えない面(ADR 0108)
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:25.3187740Z ^[[22m^[[39m[worker] containment drift on task task-init-mcp-unreadable: this host's claude CLI reported a session's built-in tools but an `mcp_servers` the board could not read: the init line carried the field in a shape without a server name and status on every element. The /usage probe cannot cover this — it runs `--strict-mcp-config` with no `--mcp-config`, so its own MCP surface is empty by construction and an element shape it never sees cannot fail it. Whether an undeclared MCP server is on the surface is therefore unknown here, and unknown is not safe. Check the CLI version, then teach `readInitMcpServers` the new shape or pin the CLI
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:25.3189900Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:08:25.8808850Z ^[[90mstderr^[[2m | tests/claude-worker.test.ts^[[2m > ^[[22m^[[2mClaudeCodeWorker^[[2m > ^[[22m^[[2minit 行に memory_paths.auto が有ればそのセッションを強制回収し、封じ込めの question が立つ
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1483980Z    ^[[33m^[[2m✓^[[22m^[[39m remote に届いても remote の main の registry が読めなければ、pickup の門が止まり registryUnreadable が1枚立つ ^[[33m 920^[[2mms^[[22m^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1560600Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1561730Z ^
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1562780Z ; pickup and landing are stopped until the registry question is answered
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1563940Z     at loadRegistryOrStop ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39msrc/registry-unreadable.ts:56:19^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1566510Z     at loadBoardRegistry ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39msrc/server-options.ts:436:10^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1567540Z     at ^[[90m/Users/runner/work/tidepool/tidepool/^[[39msrc/server-options.ts:389:22
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1568250Z     at ^[[90m/Users/runner/work/tidepool/tidepool/^[[39msrc/scheduler.ts:171:36
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1570340Z     at loadCandidates ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39msrc/scheduler.ts:1259:24^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1594460Z     at poll ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39msrc/scheduler.ts:1272:14^[[90m)^[[39m {
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1597780Z   reason: ^[[32m'the board could not read the registry: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:\n'^[[39m +
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1598730Z     ^[[32m'\n'^[[39m +
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1603990Z     ^[[32m'tidepool: [unclosed\n'^[[39m +
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1605630Z     ^[[32m'\n'^[[39m +
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1606470Z     ^[[32m'^\n'^[[39m,
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1607330Z   [cause]: YAMLParseError: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1608620Z   
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1609520Z   tidepool: [unclosed
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1610030Z   
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1612840Z   ^
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1613520Z   
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1614660Z       at Composer.onError ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4myaml^[[24m/dist/compose/composer.js:70:34^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1616350Z       at Object.resolveFlowCollection ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4myaml^[[24m/dist/compose/resolve-flow-collection.js:189:9^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1617850Z       at resolveCollection ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4myaml^[[24m/dist/compose/compose-collection.js:16:37^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1619050Z       at Object.composeCollection ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4myaml^[[24m/dist/compose/compose-collection.js:59:16^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1620200Z       at composeNode ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4myaml^[[24m/dist/compose/compose-node.js:34:42^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1621250Z       at Object.resolveBlockMap ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4myaml^[[24m/dist/compose/resolve-block-map.js:85:19^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1624880Z       at resolveCollection ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4myaml^[[24m/dist/compose/compose-collection.js:13:27^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1634710Z       at Object.composeCollection ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4myaml^[[24m/dist/compose/compose-collection.js:59:16^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1636560Z       at Object.composeNode ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4myaml^[[24m/dist/compose/compose-node.js:34:42^[[90m)^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1637800Z       at Object.composeDoc ^[[90m(/Users/runner/work/tidepool/tidepool/^[[39mnode_modules/^[[4myaml^[[24m/dist/compose/compose-doc.js:35:23^[[90m)^[[39m {
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1639080Z     code: ^[[32m'BAD_INDENT'^[[39m,
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1641240Z     pos: [ ^[[33m20^[[39m, ^[[33m21^[[39m ],
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1645630Z     linePos: [ ^[[36m[Object]^[[39m, ^[[36m[Object]^[[39m ]
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1646800Z   }
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1647840Z }
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:35.1648180Z 
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:36.5350950Z  ^[[32m✓^[[39m tests/head-repo-change-fold.test.ts ^[[2m(^[[22m^[[2m8 tests^[[22m^[[2m)^[[22m^[[33m 2249^[[2mms^[[22m^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:36.5413980Z    ^[[33m^[[2m✓^[[22m^[[39m 予告 [無し, fork] と registry の宣言・checkout の remote までを書いて死んだ扉の後、収束の行き先の検査が人間を待たずに畳み、予告の id で着地する ^[[33m 871^[[2mms^[[22m^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:36.5424020Z    ^[[33m^[[2m✓^[[22m^[[39m 宣言中の出元 repo の id を盤面が覚えていなければ、収束は push せず、workspace の Quarantine 1つで止まり、昇格失敗 question を立てない ^[[33m 401^[[2mms^[[22m^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:36.8611700Z  ^[[32m✓^[[39m tests/list-agents.test.ts ^[[2m(^[[22m^[[2m5 tests^[[22m^[[2m)^[[22m^[[33m 881^[[2mms^[[22m^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:36.8688290Z    ^[[33m^[[2m✓^[[22m^[[39m list_agents は委譲できる agent を返し、assignable_to の内外を direct/needs_approval でマークする(issue #43 / ADR 0014) ^[[33m 344^[[2mms^[[22m^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:37.9391510Z  ^[[32m✓^[[39m tests/cancel-discards.test.ts ^[[2m(^[[22m^[[2m9 tests^[[22m^[[2m)^[[22m^[[32m 132^[[2mms^[[22m^[[39m
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.5107080Z The test run exceeded 20 minutes and was stopped. A test is likely stuck in a loop that never yields to the event loop; run the files one at a time to find it.
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7156740Z ##[error]Process completed with exit code 1.
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7566910Z ##[group]Run actions/upload-artifact@v7
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7567190Z with:
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7567350Z   name: vitest-report-macos-5
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7567560Z   path: vitest-report.json
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7567730Z   retention-days: 14
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7567910Z   if-no-files-found: warn
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7568080Z   compression-level: 6
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7568250Z   overwrite: false
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7568490Z   include-hidden-files: false
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7568720Z   archive: true
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:41.7568910Z ##[endgroup]
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:42.4146680Z ##[warning]No files were found with the provided path: vitest-report.json. No artifacts will be uploaded.
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:42.4511680Z Post job cleanup.
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:42.7004030Z [command]/opt/homebrew/bin/git version
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:42.7082660Z git version 2.56.1
+test (macos-latest, 4/5)	UNKNOWN STEP	2026-12-19T08:26:42.7104000Z Copying '/Users/runner/.gitconfig' to '/Users/runner/work/_temp/908e9bc6-f1fe-4044-a680-4aa3e3680943/.gitconfig'

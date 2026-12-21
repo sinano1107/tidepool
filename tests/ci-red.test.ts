@@ -35,7 +35,7 @@ it("STALE はコードの失敗を待たせず、それだけなら赤ではな�
   expect(ciRepairVerdict([check("SUCCESS"), check("STALE")])).toBeNull();
 });
 
-it("コードの失敗の名前だけを並べる", () => {
+it("コードの失敗の check だけを並べる", () => {
   expect(codeFailures([check("FAILURE", "test (ubuntu)"), check("CANCELLED", "test (macos)"), check("TIMED_OUT", "check"), check("SUCCESS", "lint")]))
-    .toEqual(["test (ubuntu)", "check"]);
+    .toEqual([check("FAILURE", "test (ubuntu)"), check("TIMED_OUT", "check")]);
 });

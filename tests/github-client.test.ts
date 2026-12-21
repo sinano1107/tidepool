@@ -870,7 +870,7 @@ it("getPullRequestState reads state, merge author, head, base, mergeable and che
   expect(await client.getPullRequestState({ workspace: await githubCheckout(), number: 8 })).toEqual({ state: "CLOSED", mergedBy: null, head: "abc8" });
   expect(await client.getPullRequestState({ workspace: await githubCheckout(), number: 9 })).toEqual({
     state: "OPEN", mergedBy: null, head: "abc9", mergeable: "CONFLICTING", headRef: { branch: "task/abc", repo: "old-fork/widget" }, base: { branch: "main", sha: "base9" },
-    checks: [{ name: "test (ubuntu)", verdict: "FAILURE", run: "50713129320" }, { name: "test (macos)", verdict: null }, { name: "ci/legacy", verdict: "SUCCESS" }],
+    checks: [{ name: "test (ubuntu)", verdict: "FAILURE", runId: "50713129320" }, { name: "test (macos)", verdict: null }, { name: "ci/legacy", verdict: "SUCCESS" }],
   });
 
   const invocations = await readFile(logPath, "utf8");
