@@ -8,7 +8,9 @@ import {
   ANSWER_CALL_LIMIT_MS,
   answerBoardCallEnv,
   boardCallEnv,
+  type ClaudeWorkerLaunchInput,
   checkAutoMemoryClosed,
+  claudeWorkerLaunch,
   pinnedModelFlags,
   probeToolSurfaceCapability,
   readInitReport,
@@ -17,7 +19,7 @@ import {
 } from "./claude-worker.js";
 import type { ModelProbe, ModelProbeResult } from "./cli-auth.js";
 import { SEED_EXECUTION_SETTINGS } from "./execution-setting.js";
-import { LANGUAGE_AND_OUTPUT_STYLE_PINNED } from "./sandbox.js";
+import { LANGUAGE_AND_OUTPUT_STYLE_PINNED, type WorkerSessionSettings } from "./sandbox.js";
 import { readInitAutoMemoryPath, readInitMcpServers, readInitOutputStyle } from "./stream-json.js";
 import { claudeUsageObservation, parseUsage } from "./usage.js";
 
@@ -62,6 +64,42 @@ export const workerShotSpec = ({
     limitMs: ANSWER_CALL_LIMIT_MS,
     input,
   });
+
+/** 適合試験の worker の形の走行が置く、task ごとの入力(path は script が用意する placeholder)。 */
+export type WorkerTurnPlaces = Pick<
+  ClaudeWorkerLaunchInput,
+  "workspacePath" | "taskTemp" | "configDir" | "gitConfig" | "subagentLedger" | "subagentLedgerLimit" | "lib64" | "mcpConfigPath" | "settingsPath" | "systemPromptFile"
+>;
+
+/** ADR 0465 決定4 の3つの面の worker の形の走行(ADR 0519 決定1): settings・tools・フラグ・env は worker の起動と同じ `claudeWorkerLaunch` から、
+ *  既定の work の task(許可ドメインの宣言・閉じる skill・subagent の deny・解錠の写しなし)として組む。測るための差分は2つだけ ——
+ *  安い model(haiku / low)と turn の上限。`settings` は呼び手が `settingsPath` に書く。 */
+export function workerTurnSpec(places: WorkerTurnPlaces, input: string): { spec: BoardCallSpec; settings: WorkerSessionSettings } {
+  const launch = claudeWorkerLaunch({
+    ...places,
+    taskType: "work",
+    routing: { provider: "anthropic", model: "haiku", effort: "low", moonshotApiKey: undefined },
+    placeReadPaths: [],
+    subagentDeny: [],
+    reviewAllowedCommands: [],
+    disableSlashCommands: false,
+    instructionFiles: { declared: [] },
+  });
+  return {
+    settings: launch.settings,
+    spec: claudeBoardCallSpec({
+      kind: "conformance worker-shaped turn",
+      posture: "worker-shaped",
+      configDir: places.configDir,
+      command: "claude",
+      args: [...launch.args, "--max-turns", "30"],
+      cwd: places.workspacePath,
+      env: launch.env,
+      limitMs: ANSWER_CALL_LIMIT_MS,
+      input,
+    }),
+  };
+}
 
 /** `.mcp.json` の面(ADR 0341 決定6)の fixture が置く stdio server の名前。 */
 export const MCP_JSON_SERVER = "conformance-mcp-json";

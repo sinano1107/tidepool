@@ -11,6 +11,7 @@ import { boardHalts } from "../src/board-halt.js";
 import { boardDoctrine, type PromptPart } from "../src/board-prose.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
 import { POSTURE_FLAGS } from "../src/claude-board-call-spec.js";
+import { workerTurnSpec } from "../src/claude-cli-conformance.js";
 import {
   ClaudeCodeWorker,
   claudeMcpReachabilityThrough,
@@ -1229,6 +1230,38 @@ describe("ClaudeCodeWorker", () => {
     for (const call of calls) {
       expect(call.args[call.args.indexOf("--setting-sources") + 1]).toBe("project");
     }
+  });
+
+  it("適合試験の worker の形の走行は、worker の起動と同じ task ごとの入力から同じ env・settings・tools・姿勢を受ける(ADR 0519 決定1)", async () => {
+    const open = vi.spyOn(TranscriptStore.prototype, "open");
+    onTestFinished(() => open.mockRestore());
+    const { start, calls, logDir, db } = await makeWorker();
+    const task = start();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const launch = calls[0]!;
+    const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
+    const settingsPath = flag(launch.args, "--settings")!;
+    const { spec, settings } = workerTurnSpec(
+      {
+        workspacePath: launch.cwd!,
+        taskTemp: launch.env!.TMPDIR!,
+        configDir: launch.env!.CLAUDE_CONFIG_DIR!,
+        gitConfig: launch.env!.GIT_CONFIG_GLOBAL!,
+        subagentLedger: claudeLedgerPath(logDir, task.id, sessionId(db, task.id)),
+        subagentLedgerLimit: open.mock.results[0]!.value.limit,
+        lib64: existsSync("/lib64"),
+        mcpConfigPath: flag(launch.args, "--mcp-config")!,
+        settingsPath,
+        systemPromptFile: flag(launch.args, "--append-system-prompt-file")!,
+      },
+      "q",
+    );
+    expect(spec.env).toEqual(launch.env);
+    expect(settings).toEqual(JSON.parse(readFileSync(settingsPath, "utf8")));
+    for (const name of ["--permission-mode", "--tools", "--disallowedTools", "--allowedTools", "--setting-sources", "--mcp-config", "--settings", "--append-system-prompt-file"]) {
+      expect(flag(spec.args, name)).toBe(flag(launch.args, name));
+    }
+    expect(spec.args).toContain("--strict-mcp-config");
   });
 
   // ADR 0039(issue #145): ADR 0038 の床が届かない層 — ファイル操作でない

@@ -15,7 +15,6 @@ import { join } from "node:path";
 import { platform } from "node:process";
 import { type BoardCallSpec, createBoardCalls, NO_PLACE_IN_AREA, readOutput } from "../src/board-call.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
-import { claudeBoardCallSpec } from "../src/claude-board-call-spec.js";
 import { cliAuthCommandThrough, createClaudeModelProbe } from "../src/claude-cli-auth.js";
 import {
   boardCallShotSpec,
@@ -27,28 +26,25 @@ import {
   SANDBOX_PROTECTED_PATHS,
   SYMLINK_SHAPES,
   workerShotSpec,
+  workerTurnSpec,
 } from "../src/claude-cli-conformance.js";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import {
-  ANSWER_CALL_LIMIT_MS,
-  boardCallEnv,
   checkUsageThrough,
   execThrough,
   inConfigDir,
-  pinnedModelFlags,
   plantToolSurfaceProbeSkills,
   skillEnumerationSpec,
-  spawnTools,
   toolSurfaceProbeSpec,
 } from "../src/claude-worker.js";
 import { SystemClock } from "../src/clock.js";
 import { openDb } from "../src/db.js";
 import { ProcessContainers } from "../src/process-container.js";
-import { buildSandboxSettings } from "../src/sandbox.js";
 import { parseStreamLine } from "../src/stream-json.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { writeAgentGitConfig } from "../src/worker.js";
 import { workerArea } from "../src/worker-area.js";
 import { firedMarkers, landedIn, MARKER_MCP_SERVER, markerFilterConfig, markerWriteScript, plainGit, plantNestedRepo, plantSymlinks } from "./conformance-plants.js";
 
@@ -133,47 +129,35 @@ const languageShot = (shape: "worker" | "board call") => {
 
 type ToolUse = { name?: string; input?: Record<string, unknown> };
 
-// ADR 0465 決定4 の3つの面(mid-session CLI git・sandbox-protected paths・Write through symlinks)の worker の形の走行 —— 盤面の sandbox の
-// profile(`buildSandboxSettings`)・acceptEdits・work の tool・haiku。
+// ADR 0465 決定4 の3つの面(mid-session CLI git・sandbox-protected paths・Write through symlinks)の worker の形の走行 —— 形は worker の起動と
+// 同じ組み立て(`workerTurnSpec`、ADR 0519 決定1)。task ごとの入力(git の身元・MCP 設定・system prompt)はここで placeholder を置く。
 // 仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ
 async function workerTurn<T>(
   plant: (dirs: { workspace: string; outside: string }) => { input: string; read: (turn: { toolUses: ToolUse[]; subagentStarted: boolean }) => T },
 ): Promise<T> {
   const created: string[] = [];
   try {
-    const [workspace, temp, outside] = ["workspace", "temp", "outside"].map((name) => {
+    const [workspace, temp, outside, gitConfigDir] = ["workspace", "temp", "outside", "git"].map((name) => {
       created.push(mkdtempSync(join(tmpdir(), `tidepool-conformance-${name}-`)));
       return realpathSync(created.at(-1)!);
-    }) as [string, string, string];
+    }) as [string, string, string, string];
     const { input, read } = plant({ workspace, outside });
     // 台帳は sandbox の外で走る hook が書く —— モデルの言い分に依らない subagent の起動の証拠
     const ledger = join(outside, "subagents.jsonl");
-    const settings = join(outside, "sandbox.json");
+    const settingsPath = join(outside, "sandbox.json");
+    const mcpConfigPath = join(outside, "mcp.json");
+    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: {} }));
+    const systemPromptFile = join(temp, "system-prompt.txt");
+    writeFileSync(systemPromptFile, "");
+    const gitConfig = writeAgentGitConfig(gitConfigDir, "conformance");
     const stdout = await atConfigDir((configDir) => {
-      writeFileSync(
-        settings,
-        JSON.stringify(buildSandboxSettings({ taskType: "work", workspacePath: workspace, allowedDomains: [], taskTemp: temp, configDir, subagentLedger: ledger, lib64: existsSync("/lib64") })),
+      const { spec, settings } = workerTurnSpec(
+        { workspacePath: workspace, taskTemp: temp, configDir, gitConfig, subagentLedger: ledger, lib64: existsSync("/lib64"), mcpConfigPath, settingsPath, systemPromptFile },
+        input,
       );
+      writeFileSync(settingsPath, JSON.stringify(settings));
       // 落ちた CLI は exit code と stderr を理由に投げる
-      return shotStdout(
-        claudeBoardCallSpec({
-          kind: "conformance worker-shaped turn",
-          posture: "worker-shaped",
-          configDir,
-          command: "claude",
-          args: [
-            "-p", "--output-format", "stream-json", "--verbose", ...pinnedModelFlags("haiku", "low"),
-            "--permission-mode", "acceptEdits",
-            "--tools", spawnTools("work", false).join(","),
-            "--settings", settings,
-            "--max-turns", "30",
-          ],
-          cwd: workspace,
-          env: boardCallEnv(temp),
-          limitMs: ANSWER_CALL_LIMIT_MS,
-          input,
-        }),
-      );
+      return shotStdout(spec);
     });
     const toolUses = stdout.split("\n").flatMap((line): ToolUse[] => {
       const event = parseStreamLine(line) as { type?: string; message?: { content?: Array<ToolUse & { type?: string }> } } | null;
