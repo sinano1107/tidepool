@@ -1498,7 +1498,8 @@ async function probePermission(
  *  `mcpUrl` だけを実物で上書きする(ADR 0331 決定8)。 */
 function placeholderSpawnConfig(
   taskType: Task["type"],
-  { codexHome, ...input }: Pick<Parameters<typeof spawnConfig>[0], "workspace" | "allowedDomains" | "taskTemp" | "executable" | "skills"> & { codexHome: string; mcpUrl?: string },
+  { codexHome, ...input }: Pick<Parameters<typeof spawnConfig>[0], "workspace" | "allowedDomains" | "taskTemp" | "executable" | "skills"> &
+    Partial<Pick<Parameters<typeof spawnConfig>[0], "readPaths" | "hooks">> & { codexHome: string; mcpUrl?: string },
 ): string[] {
   return spawnConfig({
     taskType,
@@ -1510,6 +1511,35 @@ function placeholderSpawnConfig(
     rootReads: checkoutRootReads(taskType, input.workspace),
     ...input,
   });
+}
+
+/** ADR 0519 決定1: 版上げの適合試験が worker の sandbox を撃つ形。`-c` は preflight と同じ placeholder の口で spawn の組み立てから
+ *  (ADR 0142 決定2)、env は `workerEnv` から取る —— 手で組むと spawn から取り残される。身元の global config の dir は spawn と同じく読みだけ開ける
+ *  (ADR 0515 決定1)。`hooks` を渡さなければ placeholder の宣言。 */
+export function workerShape(input: {
+  taskType: "work" | "review";
+  workspace: string;
+  taskTemp: string;
+  executable: string;
+  homes: CodexHomes;
+  gitConfig: string;
+  allowedDomains: readonly string[];
+  hooks?: readonly BoardHook[];
+}): { config: string[]; env: NodeJS.ProcessEnv } {
+  const { taskType, workspace, taskTemp, executable, homes, gitConfig, allowedDomains, hooks } = input;
+  return {
+    config: placeholderSpawnConfig(taskType, {
+      workspace,
+      allowedDomains,
+      taskTemp,
+      executable,
+      skills: closedSkillsConfig([]),
+      codexHome: homes.codexHome,
+      readPaths: [dirname(gitConfig)],
+      ...(hooks && { hooks }),
+    }),
+    env: workerEnv(executable, homes, taskTemp, gitConfig),
+  };
 }
 
 /** Worker MCP 到達性の probe(ADR 0331 決定8)の Codex 側。worker と同じ `codex exec` の形と、同じ spawnConfig を
@@ -1735,6 +1765,14 @@ function sessionDir(parent: string, prefix: string, dirs: string[]): string {
   return dir;
 }
 
+/** task temp を区画(ADR 0477 決定4)の下に task id の接頭辞で作り、worker のコマンドの `HOME` を置く(ADR 0518 決定1)。spawn と、
+ *  同じ長さの path で測る版上げの適合試験(ADR 0519 決定1、#1957)が使う。 */
+export function makeTaskTemp(area: string, taskId: string, dirs: string[]): string {
+  const taskTemp = sessionDir(area, taskTempPrefix(taskId), dirs);
+  makeCommandHome(taskTemp);
+  return taskTemp;
+}
+
 /** ADR 0358 決定2: 土台の上に Codex の注入一式だけを載せる —— API key も GitHub の token も列挙に無いので届かない(ADR 0098 / ADR 0024 決定3)。
  *  道具の書き込み先(XDG・npm)は土台が持つ(ADR 0460 決定3)。 */
 export function workerEnv(
@@ -1928,8 +1966,7 @@ export class CodexWorker implements WorkerAdapter {
         stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
         return;
       }
-      taskTemp = sessionDir(this.containers.areaPath, taskTempPrefix(task.id), sessionDirs);
-      makeCommandHome(taskTemp);
+      taskTemp = makeTaskTemp(this.containers.areaPath, task.id, sessionDirs);
       home = makeHome();
       // ADR 0515 決定1: agent の身元の global config。HOME の兄弟(worker は書けない置き場、ADR 0512 決定1)で、worker には読みだけ開ける
       gitConfig = writeAgentGitConfig(sessionDir(this.options.codexHomesDir, `${taskTempPrefix(task.id)}git-`, sessionDirs), agent.name);

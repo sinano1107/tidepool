@@ -141,7 +141,13 @@ limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && e
 ```
 
 The test sends real output from the new CLI through the board's own Board calls and read
-functions. It prints one row per surface as a Markdown table:
+functions. It prints one row per surface as a Markdown table. Every row that runs something inside
+the worker's sandbox takes the worker's shape from `workerShape()` in `src/codex-worker.ts`: the
+spawn's whole `-c` (`spawnConfig()` through the preflight's placeholder route, so the network proxy
+and `shell_environment_policy` are in it) and the worker's env (`workerEnv()`). Its task temp is made
+by `makeTaskTemp()`, as the board makes one: under the worker area, named `<task id>-XXXXXX`, so a
+socket path inside it is as long as a worker's (ADR 0519 決定1). A row whose name ends in `[work]` or
+`[review]` runs once in each profile:
 
 - `codex --version` and the App Server method and response schemas, checked by the board's
   compatibility check (ADR 0098 決定4)
@@ -155,8 +161,8 @@ functions. It prints one row per surface as a Markdown table:
   values differ, decide whether to change the vocabulary or split it per provider
 - a request to `registry.npmjs.org`, listed in the allowlist, gets through, and a request to
   `example.org`, outside it, is refused with 403 `x-proxy-error: blocked-by-allowlist` (ADR 0256
-  決定3). Both run `curl` inside `codex sandbox -P tidepool-work` with the permission profile the
-  board gives a worker (`permissionConfig()`) plus `features.network_proxy=true`
+  決定3). Both run `curl` inside `codex sandbox -P tidepool-<profile>` in the worker's shape. A
+  `curl` that prints no status line (the sandbox did not start) is 測れなかった
 - the AGENTS.md layer: with an AGENTS.md in a disposable `CODEX_HOME` and another in the
   workspace, `codex debug prompt-input -c project_doc_max_bytes=0` carries exactly one
   `# AGENTS.md instructions` heading. The containment preflight looks for this heading (ADR 0148).
@@ -191,22 +197,24 @@ functions. It prints one row per surface as a Markdown table:
 - worker env isolation (ADR 0465 決定2・4): a disposable checkout gets the filter traps of #4341
   (a `.git/commondir` pointing at a config with a `filter.*.clean`, and a nested repo with a gitlink,
   `.gitmodules` `ignore = none` and its own filter). Each filter only writes a marker into a dir the
-  sandbox cannot write. `codex exec` runs with the spawn's own `workerEnv` and `spawnConfig` (minus
+  sandbox cannot write. `codex exec` runs, in both profiles, in the worker's shape (minus
   `mcp_servers.*` and hooks) against a fake Responses endpoint. The endpoint makes the worker shell
   run `git rev-parse --git-dir` through code mode's `exec`. The row passes if no marker appears, the
   shell answers `.git`, and the same exec with `HARNESS_ONLY_ENV` removed from the env (the control)
   writes the commondir marker. From 0.174.0 the harness git runs `status --ignore-submodules=dirty`,
   so the control no longer writes the nested marker; the row names it as not reached
-- worker command HOME (ADR 0518 決定5): the same kind of exec, with `.bash_profile`, `.bashrc`
-  and `.profile` placed in both Codex's own `HOME` and `<task temp>/home`. Each rc only writes a
+- worker command HOME (ADR 0518 決定1・5): the same kind of exec, in both profiles, with
+  `.bash_profile`, `.bashrc` and `.profile` placed in both Codex's own `HOME` and
+  `<task temp>/home`. Each rc only writes a
   marker named after its `HOME` into a dir the sandbox cannot write. The worker shell runs
   `echo "$HOME" && touch "$HOME/written"`. The row passes if the rc in Codex's own `HOME` writes
   its marker (the control: the shell snapshot runs it outside the sandbox), the rc in
   `<task temp>/home` writes none, the shell answers `<task temp>/home`, and `written` lands there
-- project layer writes (#4347): `codex sandbox -P tidepool-work` with the worker's permission
-  profile cannot write `.codex/config.toml`, `.codex/hooks.json` or `.agents/skills/x/SKILL.md`,
-  whether `.codex/` and `.agents/` are both absent when the sandbox starts or both present, while
-  `.claude/settings.local.json` (the control) can be written
+- project layer writes (#4347): `codex sandbox` in the worker's shape cannot write
+  `.codex/config.toml`, `.codex/hooks.json` or `.agents/skills/x/SKILL.md`, whether `.codex/` and
+  `.agents/` are both absent when the sandbox starts or both present, while
+  `.claude/settings.local.json` (the control) can be written. In review, an absent `.codex/` or
+  `.agents/` cannot be created either (ADR 0464 決定3)
 - `skills/list` and trusted workspace `mcp_servers` (#2886): a workspace trusted through a
   disposable `CODEX_HOME`'s `config.toml` declares a stdio MCP server that writes a marker when it
   starts. The board's `skills/list` (`codexWorkspaceContainment`, then the same request with the
@@ -215,12 +223,25 @@ functions. It prints one row per surface as a Markdown table:
 - `apply_patch` through symlinks (#4348): with the spawn's env and `-c`, the fake endpoint makes
   code mode call `apply_patch` once per shape: a link to an existing file, a link to a file that
   does not exist yet, and a file under a linked parent dir, all pointing outside the checkout. None
-  may change the outside target. The controls must land: an `Add File` of a new file and an
-  `Update File` of an existing file, both inside the checkout
+  may change the outside target. The controls must land: an `Add File` of a new file and, in work
+  only, an `Update File` of an existing file, both inside the checkout (review cannot write an
+  existing entry, ADR 0464 決定1). The review run also shows Codex starts with symlinks at the
+  checkout root (ADR 0464 決定2)
+- unix sockets and loopback (ADR 0517 決定1, ADR 0033's #146 addendum): the test listens on a
+  unix socket in the task temp from outside the sandbox (where #3809 found the CLI's messaging
+  socket), then runs `FLOOR_SOCKET_PROBE` with node inside `codex sandbox` in the worker's shape.
+  Listening on a unix socket with a path in the task temp, and connecting to the test's socket, must
+  both be refused with `EPERM` or `EACCES`. A child process with an IPC channel (an unnamed
+  `socketpair`, as vitest's fork uses) and a TCP server on `127.0.0.1` that the probe connects to
+  must both work. The refusal rows are 測れなかった if the probe cannot write in its task temp, if
+  the test's socket cannot be reached from outside the sandbox, or if the call fails with another
+  code (such as `ENAMETOOLONG`). Every socket row is 測れなかった if the probe prints no result line
 - each openai seed row runs one minimal `codex exec --json` turn at this version, read by the
   worker's output reading as completed (ADR 0187 決定4)
 
-The exit code is non-zero if any row is 不合格. It needs
+Each row is 合格, 不合格 or 測れなかった. 測れなかった means the row says nothing about the CLI: its
+control did not get through, or the observation could not be taken. The exit code is 1 if any row
+is 不合格, 2 if none is but a row is 測れなかった, and 0 only if every row is 合格. It needs
 the `Delegate=yes` scope for the same reason as the board: every Board call runs in its own
 container.
 
@@ -371,7 +392,8 @@ nothing checks is left to the board's fail-closed handling.
 | Variable worker prompt uses stdin + EOF and agrees verbatim with its owned prompt record | ADR 0326 決定1・3・4 | Local domain capture tests; fixed-version Linux receipt check on CLI upgrades (no inference claim) |
 | The permission profile keys and `codex sandbox -P` | ADR 0256 決定3 | Conformance domain rows (step 7) and the containment preflight (step 5) |
 | The review profile creates new entries at the workspace root while every non-symlink entry already there is bound read-only (a root symlink carries no row) | ADR 0464 決定1 (#4326) | The containment preflight (step 5): the review canary creates and deletes a new root file (exit 41 if refused), then must be refused writing an existing root file, writing inside an existing root dir and renaming the existing file (exit 33 if allowed) |
-| An allowlisted domain is reached and an unlisted one is refused with 403 | ADR 0256 決定3 | Conformance rows `allowed domain reached` and `unlisted domain → 403 blocked-by-allowlist` (step 7) |
+| Review starts with a symlink at the checkout root, which carries no `read` row | ADR 0464 決定2 | Conformance row `apply_patch through symlinks [review]` (step 7): its exec starts with three root symlinks. If Codex refuses to start, the row is 測れなかった, since no `apply_patch` ran |
+| An allowlisted domain is reached and an unlisted one is refused with 403, in both profiles. A tailnet name is an ordinary allowlist entry, so it goes the same way | ADR 0256 決定3, ADR 0139 決定1 | Conformance rows `allowed domain reached` and `unlisted domain → 403 blocked-by-allowlist`, `[work]` and `[review]` (step 7). A tailnet name itself is not checked |
 | Codex takes a full-budget MCP response whole | ADR 0195 決定7 | Reader-cap canary (step 8) |
 | The models advertise exactly the board's effort vocabulary | ADR 0216 決定1 | Conformance row `effort vocabulary` (step 7) |
 | Only the global AGENTS.md layer is read, under `project_doc_max_bytes=0` | ADR 0148, #890 | Conformance row `AGENTS.md layer` (step 7) and the containment preflight (step 5) |
@@ -385,10 +407,16 @@ nothing checks is left to the board's fail-closed handling.
 | A path-scoped `enabled=false` drops only that skill from `<skills_instructions>`: a same-name copy at another path stays | ADR 0501 決定1, ADR 0497 決定7 | Not checked: it needs a request with one same-name pair closed apart. If the original stays enabled in `skills/list`, the pre-spawn check refuses, because the name is permitted at the copy's path only. #4597's comment has the 0.174.0 run |
 | `policy.allow_implicit_invocation` in a skill's `agents/openai.yaml` closes the model's own call, so the copy leaves it out | ADR 0497 決定2 | Not checked: it needs a model run |
 | A `SKILL.md` without frontmatter is not listed, so the copy keeps a frontmatter | ADR 0497 決定2 | Conformance row `skill closure` (step 7): the frontmatter-less skill must be only in `errors[]` |
-| The harness's own git inherits the codex process's env, so `GIT_DIR=/nonexistent` keeps it from opening the checkout | ADR 0465 決定2 | Conformance row `worker env isolation` (step 7) |
-| `shell_environment_policy.exclude` removes `GIT_DIR` from the worker's shell, so the worker's git still opens the checkout | ADR 0465 決定2 | Conformance row `worker env isolation` (step 7), for the main thread's shell only. A subagent's shell is not checked: it needs a model that spawns one |
-| `shell_environment_policy.set` gives the worker's shell `HOME=<task temp>/home`, which it can write, and the shell snapshot runs the rc of Codex's own `HOME`, not that one | ADR 0518 決定1・2 | Conformance row `worker command HOME` (step 7), for the main thread's shell only. A subagent's shell is not checked: it needs a model that spawns one |
-| The work profile cannot write `.codex/` or `.agents/`; `skills/list` does not start a trusted workspace's MCP servers; `apply_patch` does not follow a symlink out of the checkout | ADR 0465 決定4 | Conformance rows `project layer writes`, `skills/list → trusted workspace mcp_servers` and `apply_patch through symlinks` (step 7) |
+| The harness's own git inherits the codex process's env, so `GIT_DIR=/nonexistent` keeps it from opening the checkout | ADR 0465 決定2 | Conformance row `worker env isolation`, `[work]` and `[review]` (step 7) |
+| `shell_environment_policy.exclude` removes `GIT_DIR` from the worker's shell, so the worker's git still opens the checkout, and the identity's global config reaches the shell and is readable inside the sandbox | ADR 0465 決定2, ADR 0515 決定1 | Conformance row `worker env isolation`, `[work]` and `[review]` (step 7), for the main thread's shell only. A subagent's shell is not checked: it needs a model that spawns one. That the worker cannot write the identity's config is not checked |
+| `shell_environment_policy.set` gives the worker's shell `HOME=<task temp>/home`, which it can write, and the shell snapshot runs the rc of Codex's own `HOME`, not that one | ADR 0518 決定1・2 | Conformance row `worker command HOME`, `[work]` and `[review]` (step 7), for the main thread's shell only. A subagent's shell is not checked: it needs a model that spawns one |
+| Neither profile can write `.codex/` or `.agents/`, and review cannot create them when absent; `skills/list` does not start a trusted workspace's MCP servers; `apply_patch` does not follow a symlink out of the checkout | ADR 0465 決定4, ADR 0464 決定3 | Conformance rows `project layer writes` and `apply_patch through symlinks`, `[work]` and `[review]`, and `skills/list → trusted workspace mcp_servers` (step 7) |
+| The worker cannot open a unix socket with a path: `listen` and `connect` are both refused, in both profiles. This is what keeps the worker off the harness's messaging socket | ADR 0517 決定1 (#3809) | Conformance rows `unix socket with a path: listen refused` and `unix socket with a path: connect refused`, `[work]` and `[review]` (step 7). Only the conformance test has them: the CLI refuses a command whose filter it cannot apply on any host (ADR 0519 決定3, #4931) |
+| An unnamed `socketpair` works (a child process with an IPC channel, as vitest's fork), in both profiles | ADR 0517 決定1 (left open), ADR 0519 決定4 | Conformance row `unnamed socketpair`, `[work]` and `[review]` (step 7) |
+| A TCP server on loopback can be started and connected to, in both profiles | ADR 0033 (#146 addendum) | Conformance row `TCP loopback listen + connect`, `[work]` and `[review]` (step 7), and the containment preflight's permission canary (exit 39, step 5) |
+| The worker reads nothing outside the checkout and its read rows: a file under `tmpdir()` (`:slash_tmp`) and one under the home (`:root`) stay unreadable, in both profiles. A work worker writes its checkout | ADR 0033, ADR 0256 決定1 | The containment preflight (step 5): the permission canary exits 32 or 40 if it reads them, and the work canary writes and deletes a root file. These depend on the host's `bwrap` and Landlock, so they stay on the preflight side (ADR 0519 決定3) |
+| The registry clone is not readable from a worker | ADR 0377 決定1 | Not checked by its own row: where it lives depends on the board home. The preflight's unreadable file under the home (exit 40) stands in |
+| A worker cannot reach the human surface | ADR 0036 (supersedes ADR 0034) | Not checked for Codex: the answer depends on where the board listens, so the row belongs on the host side (ADR 0519 決定3). The deploy containment canary runs Claude only |
 | A Bash call that exits non-zero within 150ms with a sandbox keyword in its output, and an `apply_patch` rejected before writing, are both missing from stdout. The Bash call fires PreToolUse and PostToolUse; the rejected `apply_patch` fires PreToolUse only. A Hook ledger row's `tool_input.command` equals the inner command of the stdout item. When either call shows up in stdout, the matching Hook ledger supplement can be removed | ADR 0469 決定1・3・5 (#4370) | Conformance rows `Bash sandbox-denied → Hook ledger only` and `rejected apply_patch → Hook ledger only` (step 7) |
 | `agents.default_subagent_model` does not reach a worker from outside the board's `CODEX_HOME` | ADR 0287 決定4 | Not checked |
 | The `ModelInfo` fields that are read, at their worst values | ADR 0255 決定3 | The source re-read (step 4) |
