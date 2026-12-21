@@ -67,7 +67,7 @@ export interface ConformanceObservations {
   /** stdout と Hook の台帳の3行(ADR 0469 決定5)。review の permission profile(根の entry `sub/` を read に束縛)で、spawn と同じ env と
    *  `-c`(盤面の hook を Hook の台帳へ向けたもの)の exec に、偽の Responses endpoint が `STREAM_DROP_CALLS` を順に撃たせる。 */
   streamDrops: () => Promise<StreamDropObservation>;
-  /** 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記)と、node の fetch の到達の行(#4962)。script が task temp に path を持つ unix socket を sandbox の外で listen し、worker の形の
+  /** 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記)と、node の fetch の到達の行(ADR 0072 決定1、#4962)。script が task temp に path を持つ unix socket を sandbox の外で listen し、worker の形の
    *  `codex sandbox` の中で `FLOOR_PROBE` を撃つ(host は `FLOOR_EGRESS_HOSTS.allowed`)。 */
   floorProbe: (profile: WorkerProfile) => Promise<FloorProbeObservation>;
   /** テスト一式の差分の行(ADR 0519 決定5)。script が試す commit の tidepool の checkout と依存一式を置き、テストの部分集合を work の worker の形の

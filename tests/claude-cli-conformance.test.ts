@@ -96,8 +96,8 @@ const FLOOR_SURFACES = [
   "unnamed socketpair",
   "TCP loopback listen + connect",
   "allowed domain reached",
-  "allowed domain reached by node fetch",
   "unlisted domain → 403 blocked-by-allowlist",
+  "allowed domain reached by node fetch",
   "task temp writable",
 ];
 const perProfile = (surface: string) => [`${surface} [work]`, `${surface} [review]`];

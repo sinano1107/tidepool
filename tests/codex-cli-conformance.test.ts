@@ -893,7 +893,7 @@ it("worker の形の codex sandbox は、spawn の組み立てと同じ -c(netwo
   const input = { workspace, taskTemp: "/area/t-1", executable: "/opt/codex/bin/codex", homes, gitConfig: "/conformance/git/config", allowedDomains: ["registry.npmjs.org"] };
   const { call, specs } = capturingCall();
 
-  const output = await runInWorkerSandbox(call, { ...input, taskType: "review", kind: "conformance floor sockets", command: ["node", "probe.cjs"], limitMs: 60_000 });
+  const output = await runInWorkerSandbox(call, { ...input, taskType: "review", kind: "conformance floor probe", command: ["node", "probe.cjs"], limitMs: 60_000 });
 
   expect(output).toBe("probe out\n");
   const [spec] = specs;

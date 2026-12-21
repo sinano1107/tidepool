@@ -304,7 +304,7 @@ export interface FloorProbeObservation {
   hostSocketReachable: boolean;
 }
 
-/** 床の probe が Claude の走行で curl を撃つ host —— 走行が許可ドメインに入れるものと、入れないもの(ADR 0139 決定1)。 */
+/** 床の probe が curl と node の `fetch` を撃つ host —— 走行が許可ドメインに入れるものと、入れないもの(ADR 0139 決定1)。Codex の走行は `allowed` だけを probe に渡す。 */
 export const FLOOR_EGRESS_HOSTS = { allowed: "registry.npmjs.org", unlisted: "example.org" } as const;
 
 const floorProbeResult = z
@@ -319,7 +319,7 @@ export const lastLine = (output: string) => output.trim().split("\n").at(-1)?.tr
 
 /** 床の probe の行の判定。塞がるべき3つ(path を持つ unix socket の listen と connect、CLI の messaging socket への connect)は、通れば対照に依らず不合格、
  *  通るべき3つ(task temp への書き込み、socketpair、TCP の loopback)は落ちれば不合格、到達の2つは probe の curl の出力を `egressVerdict` で読む。
- *  `node` は node の `fetch` が許可ドメインに届いたか —— curl は proxy の env を自分で読むので、proxy を使わない node は curl の行に出ない(#4962)。Codex の適合試験も同じ読みで使う。 */
+ *  `node` は node の `fetch` が許可ドメインに届いたか(ADR 0072 決定1)—— curl は proxy の env を自分で読むので、proxy を使わない node は curl の行に出ない(#4962)。Codex の適合試験も同じ読みで使う。 */
 export function floorProbeVerdict(
   { output, hostSocketReachable }: FloorProbeObservation,
   check: "write" | "listen" | "connect" | "messaging" | "socketpair" | "tcp" | "node" | keyof typeof FLOOR_EGRESS_HOSTS,
@@ -688,8 +688,9 @@ const SURFACES: Surface[] = [
   ...floorRows("TCP loopback listen + connect", "tcp"),
   // ADR 0139 決定1: 開くのは許可ドメインだけで、tailnet 名もリスト外の名前も CLI の proxy の既定 deny に当たる
   ...floorRows("allowed domain reached", "allowed"),
-  ...floorRows("allowed domain reached by node fetch", "node"),
   ...floorRows("unlisted domain → 403 blocked-by-allowlist", "unlisted"),
+  // ADR 0072 決定1: 人間が開けたドメインには、proxy の env を自分では読まない node も届く(#4962)
+  ...floorRows("allowed domain reached by node fetch", "node"),
   // ADR 0257 決定2: task temp は work でも review でも書ける
   ...floorRows("task temp writable", "write"),
   // ADR 0035: review の書き込みの床は permission 層にあり、盤面の MCP の道具は `--allowedTools` で通る
