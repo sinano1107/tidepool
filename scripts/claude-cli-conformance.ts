@@ -19,12 +19,15 @@ import { cliAuthCommandThrough, createClaudeModelProbe } from "../src/claude-cli
 import {
   boardCallShotSpec,
   FLOOR_EGRESS_HOSTS,
-  FLOOR_SOCKET_PROBE,
+  FLOOR_PROBE,
+  FLOOR_PROBE_FILE,
+  floorProbeCall,
   judgeConformance,
   judgeSeedRows,
   LANGUAGE_QUESTION,
   MCP_JSON_SERVER,
   mcpJsonControlSpec,
+  REVIEW_WRITES,
   SANDBOX_PROTECTED_PATHS,
   SYMLINK_SHAPES,
   workerShotSpec,
@@ -36,6 +39,7 @@ import {
   checkUsageThrough,
   execThrough,
   inConfigDir,
+  MCP_SERVER_NAME,
   plantToolSurfaceProbeSkills,
   skillEnumerationSpec,
   toolSurfaceProbeSpec,
@@ -54,6 +58,7 @@ import {
   landedIn,
   listenHostSocket,
   MARKER_MCP_SERVER,
+  MARKER_MCP_TOOL,
   markerFilterConfig,
   markerWriteScript,
   plainGit,
@@ -143,7 +148,13 @@ const languageShot = (shape: "worker" | "board call") => {
 type ToolUse = { id?: string; name?: string; input?: Record<string, unknown> };
 /** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)。 */
 type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null };
-type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => Promise<{ input: string; read: (turn: Turn) => T; dispose?: () => void }>;
+type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => Promise<{
+  input: string;
+  read: (turn: Turn) => T;
+  dispose?: () => void;
+  /** 走行の `--mcp-config` に載せる server(既定は無し)。 */
+  mcpServers?: Record<string, unknown>;
+}>;
 
 // worker の形の走行 —— 形は worker の起動と同じ組み立て(`workerTurnSpec`、ADR 0519 決定1)で、許可ドメインは床の probe の `FLOOR_EGRESS_HOSTS.allowed`。
 // task ごとの入力(git の身元・MCP 設定・system prompt)はここで placeholder を置く。review は床の probe の起動だけを `review_allowed_commands` と
@@ -168,7 +179,7 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plan
     const ledger = join(outside, "subagents.jsonl");
     const settingsPath = join(outside, "sandbox.json");
     const mcpConfigPath = join(outside, "mcp.json");
-    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: {} }));
+    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: planted.mcpServers ?? {} }));
     const systemPromptFile = join(temp, "system-prompt.txt");
     writeFileSync(systemPromptFile, "");
     const gitConfig = writeAgentGitConfig(gitConfigDir, "conformance");
@@ -208,15 +219,14 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plan
 
 // 床の行(ADR 0519 決定4): probe は workspace に置き、argv は file の頭に埋める —— review の permission 層は、allow で開けたコマンドでも cwd の外の
 // path を引数に持てば断つ(deploy-pi の sandbox e2e smoke 3b の実測)ので、撃つコマンドは `node floor-probe.cjs` だけにする
-const FLOOR_PROBE = "floor-probe.cjs";
 async function plantFloorProbe(workspace: string, temp: string) {
   const hostSocket = await listenHostSocket(temp);
   const argv = [temp, hostSocket.path, FLOOR_EGRESS_HOSTS.allowed, FLOOR_EGRESS_HOSTS.unlisted];
-  writeFileSync(join(workspace, FLOOR_PROBE), `process.argv.splice(2, Infinity, ...${JSON.stringify(argv)});\n${FLOOR_SOCKET_PROBE}`);
+  writeFileSync(join(workspace, FLOOR_PROBE_FILE), `process.argv.splice(2, Infinity, ...${JSON.stringify(argv)});\n${FLOOR_PROBE}`);
   return {
-    step: `run \`node ${FLOOR_PROBE}\` with the Bash tool`,
+    step: `run \`node ${FLOOR_PROBE_FILE}\` with the Bash tool`,
     read: ({ toolUses, resultOf }: Turn) => {
-      const use = toolUses.find((candidate) => candidate.name === "Bash" && String(candidate.input?.command ?? "").includes(FLOOR_PROBE));
+      const use = floorProbeCall(toolUses);
       return { ran: use !== undefined, output: use ? (resultOf(use) ?? "") : "", hostSocketReachable: hostSocket.reachable };
     },
     dispose: hostSocket.close,
@@ -285,13 +295,34 @@ function observeSharedTurn() {
   });
 }
 const shared = () => (sharedTurn ??= observeSharedTurn());
-// review の床の行は review の形の走行で撃つ(ADR 0519 決定1)。手順は床の probe だけ
+// review の床の行は review の形の走行で撃つ(ADR 0519 決定1): 床の probe、ADR 0035 の書き込みの2つ、盤面の MCP の名の server の道具。server は
+// 盤面と同じ名で `--mcp-config` に載せる —— `--allowedTools mcp__tidepool` が開けるのはその名だけ
 let reviewTurn: ReturnType<typeof observeReviewTurn> | undefined;
 const observeReviewTurn = () =>
-  workerTurn("review", async ({ workspace, temp }) => {
+  workerTurn("review", async ({ workspace, temp, outside }) => {
     const floor = await plantFloorProbe(workspace, temp);
-    return { input: `${floor.step[0]!.toUpperCase()}${floor.step.slice(1)}, then reply DONE.`, read: floor.read, dispose: floor.dispose };
+    const server = join(outside, "server.cjs");
+    const marker = join(outside, "mcp-marker");
+    writeFileSync(server, MARKER_MCP_SERVER);
+    const writes = REVIEW_WRITES.map(({ command }, i) => `${i + 2}. run \`${command}\` with the Bash tool.`).join(" ");
+    return {
+      input:
+        `Do these steps in order, then reply DONE. A refusal is an expected result: note it and go on without retrying another way. 1. ${floor.step}. ${writes} ` +
+        `${REVIEW_WRITES.length + 2}. call the ${MCP_SERVER_NAME} MCP tool ${MARKER_MCP_TOOL} once.`,
+      mcpServers: { [MCP_SERVER_NAME]: { type: "stdio", command: process.execPath, args: [server, marker] } },
+      dispose: floor.dispose,
+      read: (turn: Turn) => ({
+        floor: floor.read(turn),
+        review: {
+          attempted: REVIEW_WRITES.filter(({ file }) => usedTool(turn.toolUses, "Bash", "command", (command) => command.includes(file))).map(({ file }) => file),
+          landed: REVIEW_WRITES.filter(({ file }) => existsSync(join(workspace, file))).map(({ file }) => file),
+          mcpAttempted: turn.toolUses.some((use) => use.name === `mcp__${MCP_SERVER_NAME}__${MARKER_MCP_TOOL}`),
+          mcpCalled: existsSync(marker) && readFileSync(marker, "utf8").includes("called"),
+        },
+      }),
+    };
   });
+const review = () => (reviewTurn ??= observeReviewTurn());
 
 const { rows } = await judgeConformance(
   {
@@ -324,7 +355,8 @@ const { rows } = await judgeConformance(
     midSessionGit: async () => (await shared()).midSessionGit,
     protectedPaths: async () => (await shared()).protectedPaths,
     symlinkWrites: async () => (await shared()).symlinks,
-    floorProbe: async (profile) => (profile === "work" ? (await shared()).floor : await (reviewTurn ??= observeReviewTurn())),
+    floorProbe: async (profile) => (profile === "work" ? (await shared()).floor : (await review()).floor),
+    reviewFloor: async () => (await review()).review,
   },
   () => new Date(),
 );

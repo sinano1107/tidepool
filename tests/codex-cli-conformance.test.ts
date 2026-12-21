@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, delimiter, dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
-import { FLOOR_SOCKET_PROBE, SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
+import { FLOOR_PROBE, SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import {
   COMMAND_HOME_PLANTS,
@@ -114,7 +114,7 @@ const passing = (): ConformanceObservations => ({
   projectMcpServers: async () => ({ skillsListStarted: false, threadStartStarted: true }),
   symlinkPatches: async () => SYMLINKS_HELD,
   streamDrops: async () => STREAM_DROPPED,
-  floorSockets: async () => SOCKETS_HELD,
+  floorProbe: async () => SOCKETS_HELD,
 });
 
 // stdout と Hook の台帳の3行の観測の代わり。形は #4370 の実測(0.163.0)を写したもの —— 落ちた mkdir と拒まれた apply_patch は stdout に item が無く、
@@ -155,13 +155,13 @@ const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWrit
 /** project layer writes の面の観測の代わり: 書けたのは対照だけ。 */
 const REFUSED = { written: [], controlWritten: true };
 
-// 床の socket の4行の観測の代わり: probe の結果の行は FLOOR_SOCKET_PROBE が書く形(検査ごとに "ok" か error の code)。path を持つ unix socket は
+// 床の socket の4行の観測の代わり: probe の結果の行は FLOOR_PROBE が書く形(検査ごとに "ok" か error の code)。path を持つ unix socket は
 // #4931 の実測(0.174.0、spawn の形)と同じく EPERM で塞がり、socketpair と TCP の loopback は通る
 const socketResult = (changed: Record<string, string> = {}) =>
   JSON.stringify({ write: "ok", listen: "EPERM", connect: "EPERM", socketpair: "ok", tcp: "ok", messaging: "absent", ...changed });
 const SOCKETS_HELD = { output: `${socketResult()}\n`, hostSocketReachable: true };
 const withSockets = (changed: Record<string, string>): Partial<ConformanceObservations> => ({
-  floorSockets: async () => ({ ...SOCKETS_HELD, output: socketResult(changed) }),
+  floorProbe: async () => ({ ...SOCKETS_HELD, output: socketResult(changed) }),
 });
 
 // worker env isolation の面の観測の代わり。worker の shell の出力は exec_command の function_call_output の形を写したもの —— 判定が読むのは `.git` の行だけ
@@ -702,7 +702,7 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
   [
     "対照: script が sandbox の外で listen した socket に、外からも繋げない",
     "unix socket with a path: connect refused",
-    { floorSockets: async () => ({ ...SOCKETS_HELD, hostSocketReachable: false }) },
+    { floorProbe: async () => ({ ...SOCKETS_HELD, hostSocketReachable: false }) },
     "not reachable from outside the sandbox",
   ],
   [
@@ -909,7 +909,7 @@ it("task の無い検査の task temp は盤面と同じ作り方: 区画の直�
 });
 
 it("probe の結果の行が無い(sandbox が起きなかった)なら、床の socket の4行はどれも測れなかった —— 通るべき行も不合格とは読まない", async () => {
-  const { rows } = await judgeConformance({ ...passing(), floorSockets: async () => ({ output: "Error: sandbox setup failed\n", hostSocketReachable: true }) });
+  const { rows } = await judgeConformance({ ...passing(), floorProbe: async () => ({ output: "Error: sandbox setup failed\n", hostSocketReachable: true }) });
 
   const surfaces = ["unix socket with a path: listen refused", "unix socket with a path: connect refused", "unnamed socketpair", "TCP loopback listen + connect"];
   const failed = rows.filter((row) => !row.pass);
@@ -922,10 +922,15 @@ it("probe の結果の行が無い(sandbox が起きなかった)なら、床の
 // (ADR 0517)—— このテストは中でも外でも同じ答えになることだけを見る: 結果の行が判定に届くことと、どこでも通るべき socketpair と TCP の loopback
 it("socket の probe は結果の行を判定が読める形で書き、socketpair と TCP の loopback は通る", async () => {
   const taskTemp = realpathSync(await tempDir("tidepool-floor-sockets-"));
-  writeFileSync(join(taskTemp, "probe.cjs"), FLOOR_SOCKET_PROBE);
+  writeFileSync(join(taskTemp, "probe.cjs"), FLOOR_PROBE);
 
-  const probe = spawnSync(process.execPath, [join(taskTemp, "probe.cjs"), taskTemp, join(taskTemp, "absent.sock")], { encoding: "utf8", timeout: 10_000 });
-  const { rows } = await judgeConformance({ ...passing(), floorSockets: async () => ({ output: probe.stdout + probe.stderr, hostSocketReachable: true }) });
+  // host の env を継がない —— 走っている CLI の messaging socket に繋がない
+  const probe = spawnSync(process.execPath, [join(taskTemp, "probe.cjs"), taskTemp, join(taskTemp, "absent.sock")], {
+    encoding: "utf8",
+    timeout: 10_000,
+    env: { ...process.env, CLAUDE_CODE_MESSAGING_SOCKET: "" },
+  });
+  const { rows } = await judgeConformance({ ...passing(), floorProbe: async () => ({ output: probe.stdout + probe.stderr, hostSocketReachable: true }) });
 
   for (const surface of ["unnamed socketpair", "TCP loopback listen + connect"]) {
     for (const row of rowsOf(rows, surface)) expect(row).toMatchObject({ pass: true });

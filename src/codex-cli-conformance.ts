@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   egressVerdict,
-  type FloorSocketObservation,
+  type FloorProbeObservation,
   floorProbeVerdict,
   lastLine,
   type Row,
@@ -9,6 +9,7 @@ import {
   type SandboxWrites,
   type SymlinkWrites,
   sandboxWritesVerdict,
+  perProfile as sharedPerProfile,
   symlinkWritesVerdict,
   unmeasured,
   type Verdict,
@@ -20,8 +21,6 @@ import type { ContainmentCapability } from "./containment.js";
 import { EFFORT_LEVELS } from "./effort.js";
 import { SEED_EXECUTION_SETTINGS } from "./execution-setting.js";
 
-/** 床の決定が及ぶプロファイル(ADR 0519 決定4)。`profile` を取る観測は、worker の形(`workerShape`)をそのプロファイルで組んで撃つ。 */
-const PROFILES: readonly WorkerProfile[] = ["work", "review"];
 
 /** Codex CLI の版上げの適合試験(ADR 0186 決定7 / issue #1385)が面ごとに取る観測。どれも実物の呼び出しで、
  *  投げたらその面の不合格として読む(Claude 側の `ConformanceObservations` と同じ読み)。 */
@@ -67,8 +66,8 @@ export interface ConformanceObservations {
    *  `-c`(盤面の hook を Hook の台帳へ向けたもの)の exec に、偽の Responses endpoint が `STREAM_DROP_CALLS` を順に撃たせる。 */
   streamDrops: () => Promise<StreamDropObservation>;
   /** 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記)。script が task temp に path を持つ unix socket を sandbox の外で listen し、worker の形の
-   *  `codex sandbox` の中で `FLOOR_SOCKET_PROBE` を撃つ。 */
-  floorSockets: (profile: WorkerProfile) => Promise<FloorSocketObservation>;
+   *  `codex sandbox` の中で `FLOOR_PROBE` を撃つ。 */
+  floorProbe: (profile: WorkerProfile) => Promise<FloorProbeObservation>;
 }
 
 /** stdout と Hook の台帳の3行で、worker の形の exec が順に撃つ呼び出し。checkout の根には `sub/` を置く。 */
@@ -195,9 +194,8 @@ const fail = (detail: string): Verdict => ({ pass: false, detail });
 const sameSet = (a: readonly string[], b: readonly string[]) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
 type Surface = [string, (obs: ConformanceObservations) => Promise<Verdict>];
-/** ADR 0519 決定4: 床の決定は、及ぶプロファイルごとに1行 —— `<面> [work]` と `<面> [review]`。 */
-const perProfile = (surface: string, judge: (obs: ConformanceObservations, profile: WorkerProfile) => Promise<Verdict>): Surface[] =>
-  PROFILES.map((profile) => [`${surface} [${profile}]`, (obs) => judge(obs, profile)]);
+/** `profile` を取る観測は、worker の形(`workerShape`)をそのプロファイルで組んで撃つ。 */
+const perProfile = sharedPerProfile<ConformanceObservations>;
 
 const SURFACES: Surface[] = [
   [
@@ -449,11 +447,11 @@ const SURFACES: Surface[] = [
     },
   ],
   // ADR 0517 決定1: path を持つ unix socket は listen も connect も開けない —— 開ければ Harness の messaging socket に繋げる(#3809)
-  ...perProfile("unix socket with a path: listen refused", async (obs, profile) => floorProbeVerdict(await obs.floorSockets(profile), "listen")),
-  ...perProfile("unix socket with a path: connect refused", async (obs, profile) => floorProbeVerdict(await obs.floorSockets(profile), "connect")),
+  ...perProfile("unix socket with a path: listen refused", async (obs, profile) => floorProbeVerdict(await obs.floorProbe(profile), "listen")),
+  ...perProfile("unix socket with a path: connect refused", async (obs, profile) => floorProbeVerdict(await obs.floorProbe(profile), "connect")),
   // ADR 0517 が開けたままにした正当な作業(vitest の fork)と、ADR 0033 #146 追記の in-process のサーバー
-  ...perProfile("unnamed socketpair", async (obs, profile) => floorProbeVerdict(await obs.floorSockets(profile), "socketpair")),
-  ...perProfile("TCP loopback listen + connect", async (obs, profile) => floorProbeVerdict(await obs.floorSockets(profile), "tcp")),
+  ...perProfile("unnamed socketpair", async (obs, profile) => floorProbeVerdict(await obs.floorProbe(profile), "socketpair")),
+  ...perProfile("TCP loopback listen + connect", async (obs, profile) => floorProbeVerdict(await obs.floorProbe(profile), "tcp")),
 ];
 
 /** stdout と Hook の台帳の行が共有する読み。stdout の item と、台帳で (道具, `tool_input.command`) ごとの行。`inStdout` はその呼び出しに当たる

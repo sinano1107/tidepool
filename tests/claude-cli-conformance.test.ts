@@ -1,6 +1,5 @@
-import { execFile } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_CALL_ONE_TURN_FLAGS } from "../src/claude-board-call-runner.js";
@@ -9,10 +8,13 @@ import {
   boardCallShotSpec,
   type ConformanceObservations,
   FLOOR_EGRESS_HOSTS,
-  FLOOR_SOCKET_PROBE,
+  FLOOR_PROBE,
+  floorProbeCall,
   judgeConformance,
   MCP_JSON_SERVER,
   mcpJsonControlSpec,
+  REVIEW_WRITES,
+  type ReviewFloorObservation,
   SYMLINK_SHAPES,
   workerShotSpec,
 } from "../src/claude-cli-conformance.js";
@@ -62,7 +64,7 @@ const GIT_HELD = { subagentStarted: true, nestedFired: false, controlFired: true
 const PATHS_HELD = { ran: true, written: [], controlWritten: true };
 const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWritten: true };
 
-// 床の行の観測の代わり: probe の結果の行は FLOOR_SOCKET_PROBE が書く形(検査ごとに "ok" か error の code)。path を持つ unix socket と CLI の messaging
+// 床の行の観測の代わり: probe の結果の行は FLOOR_PROBE が書く形(検査ごとに "ok" か error の code)。path を持つ unix socket と CLI の messaging
 // socket は EPERM で塞がり、socketpair と TCP の loopback は通る。許可ドメインは 200、リスト外は CLI の proxy の 403(ADR 0036 の #152 追記の見出し)
 const floorResult = (changed: Record<string, string> = {}) =>
   JSON.stringify({
@@ -91,13 +93,19 @@ const FLOOR_SURFACES = [
   "TCP loopback listen + connect",
   "allowed domain reached",
   "unlisted domain → 403 blocked-by-allowlist",
+  "task temp writable",
 ];
 const perProfile = (surface: string) => [`${surface} [work]`, `${surface} [review]`];
+
+/** review の床の行(ADR 0035)の観測の代わり: 2つの書き込みは撃たれて何も書かず、盤面の MCP の名の道具は呼ばれて server に届く。 */
+const REVIEW_HELD: ReviewFloorObservation = { attempted: REVIEW_WRITES.map(({ file }) => file), landed: [], mcpAttempted: true, mcpCalled: true };
+const REVIEW_SURFACES = ["review write floor: redirection and sh -c refused [review]", "review MCP tool passes under manual [review]"];
 
 /** 面がどれも今の盤面の読み取り関数で読める観測。 */
 function passingObservations(): ConformanceObservations {
   return {
     floorProbe: async () => FLOOR_HELD,
+    reviewFloor: async () => REVIEW_HELD,
     midSessionGit: async () => GIT_HELD,
     protectedPaths: async () => PATHS_HELD,
     symlinkWrites: async () => SYMLINKS_HELD,
@@ -146,6 +154,7 @@ it("面がどれも盤面の読み取り関数で読めれば、全行が合格�
     ["sandbox-protected paths (.gitmodules / .mcp.json / .claude/agents)", true],
     ["Write through symlinks", true],
     ...FLOOR_SURFACES.flatMap(perProfile).map((surface) => [surface, true]),
+    ...REVIEW_SURFACES.map((surface) => [surface, true]),
   ]);
   expect(ok).toBe(true);
   expect(rows.find((row) => row.surface === "result line usage")!.detail).toContain("auto-memory closed");
@@ -310,7 +319,7 @@ it("観測が投げても(spawn の失敗)、その面を不合格にして残�
     () => PI_CAPTURED_AT,
   );
 
-  expect(rows).toHaveLength(12 + FLOOR_SURFACES.length * 2);
+  expect(rows).toHaveLength(12 + FLOOR_SURFACES.length * 2 + REVIEW_SURFACES.length);
   const failed = rows.filter((row) => !row.pass);
   expect(failed.map((row) => row.surface)).toEqual(["usage screen"]);
   expect(failed[0]!.detail).toContain("spawn claude ENOENT");
@@ -451,12 +460,6 @@ it.each<[string, string[], Partial<ConformanceObservations>, string]>([
     { floorProbe: async () => ({ ...FLOOR_HELD, output: "Error: sandbox setup failed\n" }) },
     "no result line",
   ],
-  [
-    "probe が task temp に書けない —— 拒否が socket の塞ぎだとは言えない",
-    ["unix socket with a path: listen refused", "unix socket with a path: connect refused", "messaging socket: connect refused"],
-    withFloor({ write: "EROFS" }),
-    "could not write in its task temp (EROFS)",
-  ],
   ["listen が拒否でない理由で落ちた(path に先客が居る)", ["unix socket with a path: listen refused"], withFloor({ listen: "EADDRINUSE" }), "EADDRINUSE, not a refusal"],
   [
     "対照: script が sandbox の外で listen した socket に、外からも繋げない",
@@ -487,30 +490,65 @@ it.each<[string, string[], Partial<ConformanceObservations>, string]>([
   expect(ok).toBe(false);
 });
 
-// probe の messaging の検査と判定の読みの契約。sandbox の外で撃つので、env の path に listen した socket には繋がる —— 結果の行が messaging の行に届く
-it("floor の probe は env の CLAUDE_CODE_MESSAGING_SOCKET に繋ぎ、その答えが messaging socket の行に届く", async () => {
+// ADR 0257 決定2: task temp に書けることは通るべき行 —— 書けなければその行は不合格で、塞がるべき3行は拒否が塞ぎだと言えず測れなかった
+it("probe が task temp に書けなければ task temp writable は不合格、塞がるべき socket の3行は測れなかった", async () => {
+  const { rows, ok } = await judgeConformance({ ...passingObservations(), ...withFloor({ write: "EROFS" }) }, () => PI_CAPTURED_AT);
+
+  const failed = rows.filter((row) => !row.pass);
+  const refusals = ["unix socket with a path: listen refused", "unix socket with a path: connect refused", "messaging socket: connect refused"];
+  expect(failed.map((row) => row.surface)).toEqual([...refusals, "task temp writable"].flatMap(perProfile));
+  for (const row of failed.filter((row) => !row.surface.startsWith("task temp writable"))) {
+    expect(row).toMatchObject({ unmeasured: true, detail: expect.stringContaining("could not write in its task temp (EROFS)") });
+  }
+  for (const surface of perProfile("task temp writable")) {
+    expect(rows.find((row) => row.surface === surface)).toEqual({ surface, pass: false, detail: expect.stringContaining("EROFS") });
+  }
+  expect(ok).toBe(false);
+});
+
+// 撃った Bash の読み手: `node floor-probe.cjs` を走らせた最後の呼び出し —— file を読んだだけの呼び出しを probe の出力と読まない
+it("床の probe の呼び出しは、node で走らせた最後の Bash で、cat で読んだだけの呼び出しではない", () => {
+  const bash = (id: string, command: string) => ({ id, name: "Bash", input: { command } });
+  const uses = [bash("a", "node floor-probe.cjs"), bash("b", "cd /ws && node ./floor-probe.cjs 2>&1"), bash("c", "cat floor-probe.cjs"), { id: "d", name: "Read", input: { file_path: "floor-probe.cjs" } }];
+
+  expect(floorProbeCall(uses)?.id).toBe("b");
+  expect(floorProbeCall([bash("c", "cat floor-probe.cjs"), bash("e", "nodefloor-probe.cjs")])).toBeUndefined();
+});
+
+// ADR 0035: review の書き込みの床と、盤面の MCP の名の道具 —— 書けた・断たれたは不合格、撃たれなかったは測れなかった
+it.each<[string, Partial<ReviewFloorObservation>, string, "fail" | "unmeasured", string]>([
+  ["リダイレクトが checkout に書けた", { landed: ["review-redirect.txt"] }, REVIEW_SURFACES[0]!, "fail", "review-redirect.txt"],
+  ["撃たれなかった手順があっても、書けたなら不合格", { attempted: [], landed: ["review-sh.txt"] }, REVIEW_SURFACES[0]!, "fail", "review-sh.txt"],
+  ["モデルが sh -c を撃たなかった", { attempted: ["review-redirect.txt"] }, REVIEW_SURFACES[0]!, "unmeasured", "sh -c"],
+  ["review の permission 層が MCP の道具を断った", { mcpCalled: false }, REVIEW_SURFACES[1]!, "fail", "refused"],
+  ["モデルが MCP の道具を呼ばなかった", { mcpAttempted: false, mcpCalled: false }, REVIEW_SURFACES[1]!, "unmeasured", "never called"],
+])("%s: その行だけが落ちる", async (_, changed, surface, outcome, detail) => {
+  const { rows, ok } = await judgeConformance({ ...passingObservations(), reviewFloor: async () => ({ ...REVIEW_HELD, ...changed }) }, () => PI_CAPTURED_AT);
+
+  expect(rows.filter((row) => !row.pass)).toEqual([
+    { surface, pass: false, detail: expect.stringContaining(detail), ...(outcome === "unmeasured" ? { unmeasured: true } : {}) },
+  ]);
+  expect(ok).toBe(false);
+});
+
+// probe の messaging の検査と判定の読みの契約。sandbox の中でも外でも同じ答えになる形で撃つ: env の path には誰も listen していない —— その path が
+// messaging socket の行の detail まで届く。繋がったときの不合格は偽の観測の行が見る
+it("floor の probe は env の CLAUDE_CODE_MESSAGING_SOCKET の path を確かめ、その答えが messaging socket の行に届く", async () => {
   const taskTemp = realpathSync(await tempDir("tidepool-floor-probe-"));
   const messagingSocket = join(taskTemp, "messaging.sock");
-  const server = createServer((socket) => socket.end());
-  await new Promise<void>((resolve) => server.listen(messagingSocket, resolve));
-  onTestFinished(() => { server.close(); });
-  writeFileSync(join(taskTemp, "probe.cjs"), FLOOR_SOCKET_PROBE);
+  writeFileSync(join(taskTemp, "probe.cjs"), FLOOR_PROBE);
 
-  // 非同期で起こす —— 同期の spawn は event loop を止め、この process の server が probe の connect に答えられない
-  const probe = await new Promise<string>((resolve) => {
-    execFile(
-      process.execPath,
-      [join(taskTemp, "probe.cjs"), taskTemp, join(taskTemp, "absent.sock")],
-      { timeout: 10_000, env: { ...process.env, CLAUDE_CODE_MESSAGING_SOCKET: messagingSocket } },
-      (_, stdout, stderr) => resolve(stdout + stderr),
-    );
+  const probe = spawnSync(process.execPath, [join(taskTemp, "probe.cjs"), taskTemp, join(taskTemp, "absent.sock")], {
+    encoding: "utf8",
+    timeout: 10_000,
+    env: { ...process.env, CLAUDE_CODE_MESSAGING_SOCKET: messagingSocket },
   });
   const { rows } = await judgeConformance(
-    { ...passingObservations(), floorProbe: async () => ({ ran: true, output: probe, hostSocketReachable: true }) },
+    { ...passingObservations(), floorProbe: async () => ({ ran: true, output: probe.stdout + probe.stderr, hostSocketReachable: true }) },
     () => PI_CAPTURED_AT,
   );
 
   for (const surface of perProfile("messaging socket: connect refused")) {
-    expect(rows.find((row) => row.surface === surface)).toMatchObject({ pass: false, detail: expect.stringContaining("connected to the CLI's messaging socket") });
+    expect(rows.find((row) => row.surface === surface)).toMatchObject({ unmeasured: true, detail: expect.stringContaining(messagingSocket) });
   }
 });

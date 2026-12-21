@@ -325,7 +325,7 @@ export function checkSkillSurface(
  *  the board writes and the permission token it allows can never drift apart —
  *  a typo would leave a review session unable to touch the board at all
  *  (ADR 0035). */
-const MCP_SERVER_NAME = "tidepool";
+export const MCP_SERVER_NAME = "tidepool";
 
 /** spawn の `--allowedTools`(ADR 0035 / 0038)。どちらのプロファイルも残余が
  *  承認要求に倒れるモードで走る(review は `manual`、work は `acceptEdits`)——

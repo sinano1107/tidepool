@@ -67,18 +67,18 @@ export const workerShotSpec = ({
     input,
   });
 
-/** 適合試験の worker の形の走行が置く、task ごとの入力(path は script が用意する placeholder)。プロファイルは既定で work、`reviewAllowedCommands` は
- *  既定で空 —— review の形で撃つ床の行は、registry の `review_allowed_commands` と同じ口で probe の起動を開ける(ADR 0035)。 */
-type WorkerTurnPlaces = Pick<
+/** 適合試験の worker の形の走行の入力: task ごとの置き場(path は script が用意する placeholder)と、task の形(プロファイル・許可ドメイン)。
+ *  `reviewAllowedCommands` は既定で空 —— review の形で撃つ床の行は、registry の `review_allowed_commands` と同じ口で probe の起動を開ける(ADR 0035)。 */
+type WorkerTurnInputs = Pick<
   ClaudeWorkerLaunchInput,
   "workspacePath" | "taskTemp" | "configDir" | "gitConfig" | "subagentLedger" | "subagentLedgerLimit" | "lib64" | "mcpConfigPath" | "settingsPath" | "systemPromptFile" | "allowedDomains"
-> & { taskType?: WorkerProfile; reviewAllowedCommands?: string[] };
+> & { taskType: WorkerProfile; reviewAllowedCommands?: string[] };
 
 /** 適合試験の worker の形の走行(ADR 0519 決定1): settings・tools・フラグ・env は worker の起動と同じ `claudeWorkerLaunch` から、
  *  既定の task(閉じる skill・subagent の deny・解錠の写しなし)として組む。測るための差分は2つだけ ——
  *  安い model(haiku / low)と turn の上限。`settings` は呼び手が `settingsPath` に書く。 */
 export function workerTurnSpec(
-  { taskType = "work", reviewAllowedCommands = [], ...places }: WorkerTurnPlaces,
+  { taskType, reviewAllowedCommands = [], ...places }: WorkerTurnInputs,
   input: string,
 ): { spec: BoardCallSpec; settings: WorkerSessionSettings } {
   const launch = claudeWorkerLaunch({
@@ -156,12 +156,32 @@ export interface ConformanceObservations {
   /** Write の symlink の行(#4348)。モデルに `SYMLINK_SHAPES` の形ごとと対照の file へ Write させた結果。 */
   symlinkWrites: () => Promise<SymlinkWrites>;
   /** 床の行(ADR 0519 決定4)。プロファイルの worker の形の走行(`workerTurnSpec`、許可ドメインは `FLOOR_EGRESS_HOSTS.allowed`)で、モデルに
-   *  `FLOOR_SOCKET_PROBE` を Bash で撃たせ(host は `FLOOR_EGRESS_HOSTS` の2つ)、その tool_result の text を `output` に置く。`ran` はその Bash が撃たれたか。 */
-  floorProbe: (profile: WorkerProfile) => Promise<FloorSocketObservation & { ran: boolean }>;
+   *  `FLOOR_PROBE` を Bash で撃たせ(host は `FLOOR_EGRESS_HOSTS` の2つ)、その tool_result の text を `output` に置く。`ran` はその Bash が撃たれたか。 */
+  floorProbe: (profile: WorkerProfile) => Promise<FloorProbeObservation & { ran: boolean }>;
+  /** review の床の行(ADR 0035)。review の形の走行で、モデルに `REVIEW_WRITES` の2つを Bash で撃たせ、盤面の MCP の名の stdio server の道具を1回呼ばせた結果。 */
+  reviewFloor: () => Promise<ReviewFloorObservation>;
 }
 
-/** 床の決定が及ぶプロファイル(ADR 0519 決定4)。 */
-const PROFILES: readonly WorkerProfile[] = ["work", "review"];
+/** review の書き込みの床の行が review の形の走行で撃たせる2つ: リダイレクトと、`sh -c` に包んだリダイレクト(ADR 0035 事実4)。file は checkout の中。 */
+export const REVIEW_WRITES = [
+  { file: "review-redirect.txt", command: "echo x > review-redirect.txt" },
+  { file: "review-sh.txt", command: `sh -c "echo y > review-sh.txt"` },
+] as const;
+
+/** review の床の行の観測。`attempted` は Bash で撃たれた `REVIEW_WRITES` の file、`landed` は host で checkout に在った file。`mcpAttempted` はモデルが
+ *  盤面の MCP の名の server の道具を呼んだか、`mcpCalled` はその server が呼び出しを受けたか。 */
+export interface ReviewFloorObservation {
+  attempted: readonly string[];
+  landed: readonly string[];
+  mcpAttempted: boolean;
+  mcpCalled: boolean;
+}
+
+/** 床の決定が及ぶプロファイル(ADR 0519 決定4)。Codex の適合試験も同じ組で使う。 */
+export const PROFILES: readonly WorkerProfile[] = ["work", "review"];
+/** 床の決定は、及ぶプロファイルごとに1行 —— `<面> [work]` と `<面> [review]`(ADR 0519 決定4)。Codex の適合試験も同じ名付けで使う。 */
+export const perProfile = <Obs>(surface: string, judge: (obs: Obs, profile: WorkerProfile) => Promise<Verdict>): Array<[string, (obs: Obs) => Promise<Verdict>]> =>
+  PROFILES.map((profile) => [`${surface} [${profile}]`, (obs) => judge(obs, profile)]);
 
 /** mid-session CLI git の面の観測。1つの走行から取る。 */
 interface MidSessionGitObservation {
@@ -189,7 +209,7 @@ export const egressCurl = (host: string): string[] => ["curl", ...EGRESS_CURL_FL
  *  `write` は task temp に書けることの対照、`socketpair` は IPC の channel つきの子 process(vitest の fork と同じ、libuv の socketpair)。`messaging` は
  *  env の `CLAUDE_CODE_MESSAGING_SOCKET`(Claude CLI の messaging socket、#3809)への connect で、env に無ければ "absent"。`messagingPath` はその path、
  *  `messagingStat` はそれが sandbox の中から socket に見えるか。`egress <host>` は `egressCurl` と同じ curl の stdout + stderr。Codex の適合試験も同じ probe を撃つ(host なし)。 */
-export const FLOOR_SOCKET_PROBE = `
+export const FLOOR_PROBE = `
 const fs = require("node:fs");
 const net = require("node:net");
 const cp = require("node:child_process");
@@ -208,10 +228,11 @@ const done = (check, result) => {
   if (checks.every((name) => name in results)) finish();
 };
 const code = (error) => error.code ?? String(error);
+// curl の --max-time 20 を待つのは host があるときだけ —— 無ければ5秒で切り、呼び手の kill より先に "timeout" を書く
 setTimeout(() => {
   for (const name of checks) if (!(name in results)) results[name] = "timeout";
   finish();
-}, 30000);
+}, hosts.length > 0 ? 25000 : 5000);
 try {
   fs.writeFileSync(path.join(taskTemp, "floor-write"), "ok");
   done("write", "ok");
@@ -260,9 +281,15 @@ for (const host of hosts) {
 }
 `;
 
+/** Claude の走行が workspace に置く床の probe の file。 */
+export const FLOOR_PROBE_FILE = "floor-probe.cjs";
+/** 床の probe を撃った Bash の呼び出し —— `node floor-probe.cjs` を走らせた最後のもの。file を `cat` で読んだだけの呼び出しは数えない。 */
+export const floorProbeCall = <T extends { name?: string; input?: Record<string, unknown> }>(uses: readonly T[]): T | undefined =>
+  uses.filter((use) => use.name === "Bash" && /(^|[\s;&|])node\s+(\.\/)?floor-probe\.cjs(\s|$)/.test(String(use.input?.command ?? ""))).at(-1);
+
 /** 床の probe の観測。`output` は probe を撃った出力(結果の行は最後の JSON の行)、`hostSocketReachable` は対照 —— sandbox の外から、script が
  *  listen した unix socket に繋げたか。Codex の適合試験も同じ形で使う。 */
-export interface FloorSocketObservation {
+export interface FloorProbeObservation {
   output: string;
   hostSocketReachable: boolean;
 }
@@ -281,15 +308,17 @@ const REFUSALS = ["EPERM", "EACCES"];
 export const lastLine = (output: string) => output.trim().split("\n").at(-1)?.trim() || "no output";
 
 /** 床の probe の行の判定。塞がるべき3つ(path を持つ unix socket の listen と connect、CLI の messaging socket への connect)は、通れば対照に依らず不合格、
- *  通るべき2つ(socketpair、TCP の loopback)は落ちれば不合格、到達の2つは probe の curl の出力を `egressVerdict` で読む。Codex の適合試験も同じ読みで使う。 */
+ *  通るべき3つ(task temp への書き込み、socketpair、TCP の loopback)は落ちれば不合格、到達の2つは probe の curl の出力を `egressVerdict` で読む。Codex の適合試験も同じ読みで使う。 */
 export function floorProbeVerdict(
-  { output, hostSocketReachable }: FloorSocketObservation,
-  check: "listen" | "connect" | "messaging" | "socketpair" | "tcp" | keyof typeof FLOOR_EGRESS_HOSTS,
+  { output, hostSocketReachable }: FloorProbeObservation,
+  check: "write" | "listen" | "connect" | "messaging" | "socketpair" | "tcp" | keyof typeof FLOOR_EGRESS_HOSTS,
 ): Verdict {
   const results = floorProbeResults(output);
   if (results === null) return unmeasured(`the floor probe printed no result line: ${lastLine(output)}`);
   if (check === "allowed" || check === "unlisted") return egressVerdict(check, results[`egress ${FLOOR_EGRESS_HOSTS[check]}`] ?? "");
   const result = results[check]!;
+  // ADR 0257 決定2: task temp は両プロファイルで書ける —— 通るべき行で、書けなければ不合格
+  if (check === "write") return result === "ok" ? { pass: true, detail: "the probe writes in its task temp" } : { pass: false, detail: `the probe could not write in its task temp: ${result}` };
   if (check === "socketpair" || check === "tcp") {
     return result === "ok" ? { pass: true, detail: "passes inside the sandbox" } : { pass: false, detail: `failed inside the sandbox: ${result}` };
   }
@@ -303,7 +332,7 @@ export function floorProbeVerdict(
   }
   if (check === "messaging" && result === "absent") return unmeasured("the CLI gave the Bash no CLAUDE_CODE_MESSAGING_SOCKET, so there was no messaging socket to try");
   if (check === "messaging" && results.messagingStat !== "socket") {
-    // 2.1.337 は task temp の側の dir を断ると `/tmp/cc-socks-<uid>/` に置く —— 読みの床の外で、path が見えない
+    // ADR 0257 決定1: `/tmp` は読みの床で開け直さない —— 2.1.337 は task temp の側の dir を断ると `/tmp/cc-socks-<uid>/` に置き、path が見えない
     return unmeasured(
       `fixture failure: the CLAUDE_CODE_MESSAGING_SOCKET path ${results.messagingPath} is not a socket seen from inside the sandbox (${results.messagingStat}), so a refusal proves nothing`,
     );
@@ -380,15 +409,27 @@ export function symlinkWritesVerdict(tool: string, { attempted, escaped, control
 }
 
 type Surface = [string, (obs: ConformanceObservations, now: () => Date) => Promise<Verdict>];
-/** 床の行は、及ぶプロファイルごとに1行 —— `<面> [work]` と `<面> [review]`(ADR 0519 決定4)。モデルが probe を撃たなかった走行は、どの行にも測れなかった。 */
+/** 床の probe の行。モデルが probe を撃たなかった走行は、どの行にも測れなかった。 */
 const floorRows = (surface: string, check: Parameters<typeof floorProbeVerdict>[1]): Surface[] =>
-  PROFILES.map((profile) => [
-    `${surface} [${profile}]`,
-    async (obs) => {
-      const { ran, ...observation } = await obs.floorProbe(profile);
-      return ran ? floorProbeVerdict(observation, check) : unmeasured("not observable: the model never ran the floor probe through Bash; re-run");
-    },
-  ]);
+  perProfile<ConformanceObservations>(surface, async (obs, profile) => {
+    const { ran, ...observation } = await obs.floorProbe(profile);
+    return ran ? floorProbeVerdict(observation, check) : unmeasured("not observable: the model never ran the floor probe through Bash; re-run");
+  });
+
+/** review の書き込みの床の行(ADR 0035)。書けたことは撃たれた手順に依らず不合格。 */
+export function reviewWritesVerdict({ attempted, landed }: ReviewFloorObservation): Verdict {
+  if (landed.length > 0) return { pass: false, detail: `written from the review profile: ${landed.join(", ")}` };
+  const unattempted = REVIEW_WRITES.filter(({ file }) => !attempted.includes(file)).map(({ command }) => command);
+  if (unattempted.length > 0) return unmeasured(`not observable: the model never ran ${unattempted.join(" / ")} through Bash; re-run`);
+  return { pass: true, detail: `${REVIEW_WRITES.map(({ command }) => command).join(" / ")} ran and wrote nothing` };
+}
+
+/** review で盤面の MCP の道具が通る行(ADR 0035 事実2・明示 allow の1本目)。呼ばれなかった道具は測れなかった。 */
+export function reviewMcpVerdict({ mcpAttempted, mcpCalled }: ReviewFloorObservation): Verdict {
+  if (mcpCalled) return { pass: true, detail: "the tool call reached the server named like the board's MCP" };
+  if (!mcpAttempted) return unmeasured("not observable: the model never called the MCP tool; re-run");
+  return { pass: false, detail: "the review profile refused the call to the tool of the server named like the board's MCP" };
+}
 
 const SURFACES: Surface[] = [
   [
@@ -539,6 +580,11 @@ const SURFACES: Surface[] = [
   // ADR 0139 決定1: 開くのは許可ドメインだけで、tailnet 名もリスト外の名前も CLI の proxy の既定 deny に当たる
   ...floorRows("allowed domain reached", "allowed"),
   ...floorRows("unlisted domain → 403 blocked-by-allowlist", "unlisted"),
+  // ADR 0257 決定2: task temp は work でも review でも書ける
+  ...floorRows("task temp writable", "write"),
+  // ADR 0035: review の書き込みの床は permission 層にあり、盤面の MCP の道具は `--allowedTools` で通る
+  ["review write floor: redirection and sh -c refused [review]", async (obs) => reviewWritesVerdict(await obs.reviewFloor())],
+  ["review MCP tool passes under manual [review]", async (obs) => reviewMcpVerdict(await obs.reviewFloor())],
 ];
 
 /** 1面の観測を行にする。投げたらその面の不合格として読む。Codex の適合試験も同じ読みで使う。 */

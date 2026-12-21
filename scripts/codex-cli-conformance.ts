@@ -1,6 +1,6 @@
 /** Codex CLI の版上げの適合試験(ADR 0186 決定7 / issue #1385)。このホストの `codex` の実物の出力を、盤面自身の
  *  Board call の口から取って盤面自身の読み取り関数で判定し、面ごとの合否を Markdown の表で出す(種の openai 行が
- *  走るかも、ADR 0187 決定4)。1つでも不合格なら exit 1。
+ *  走るかも、ADR 0187 決定4)。不合格があれば exit 1、不合格は無いが測れなかった行があれば exit 2。
  *
  *  サブスクリプションの認証が要るので CI では回さない。Lima VM で `Delegate=yes` の scope の中から走らせる
  *  (手順は docs/codex-cli-version-bump.md)。試すのはまだ固定していない版なので、口の版の門には常に一致を返す
@@ -20,8 +20,8 @@ import { containerRuntimeFor } from "../src/cgroup-container.js";
 import {
   egressCurl,
   FLOOR_EGRESS_HOSTS,
-  FLOOR_SOCKET_PROBE,
-  type FloorSocketObservation,
+  FLOOR_PROBE,
+  type FloorProbeObservation,
   SYMLINK_SHAPES,
   type SymlinkWrites,
 } from "../src/claude-cli-conformance.js";
@@ -548,12 +548,12 @@ async function systemRules(): Promise<SystemRulesObservation> {
 
 // 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記): task temp に path を持つ unix socket を sandbox の外で listen し(#3809 の messaging socket の
 // 置き場と同じ)、worker の形の `codex sandbox` の中で probe を撃つ
-const floorSockets = oncePerWorkerProfile((profile) =>
-  inDisposable(async (dirs): Promise<FloorSocketObservation> => {
+const floorProbe = oncePerWorkerProfile((profile) =>
+  inDisposable(async (dirs): Promise<FloorProbeObservation> => {
     const hostSocket = await listenHostSocket(dirs.temp);
     try {
       const probe = join(dirs.temp, "floor-sockets.cjs");
-      writeFileSync(probe, FLOOR_SOCKET_PROBE);
+      writeFileSync(probe, FLOOR_PROBE);
       const output = await sandboxed(dirs, profile, "conformance floor sockets", [process.execPath, probe, dirs.temp, hostSocket.path]);
       return { output, hostSocketReachable: hostSocket.reachable };
     } finally {
@@ -609,7 +609,7 @@ const { rows } = await judgeConformance({
   projectMcpServers,
   symlinkPatches,
   streamDrops,
-  floorSockets,
+  floorProbe,
 });
 
 // 種の openai 行は、1ターンの `exec --json` を worker の出力の読み取りで読む(ADR 0187 決定4)。

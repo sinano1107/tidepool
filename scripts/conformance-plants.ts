@@ -19,14 +19,21 @@ export function markerFilterConfig(outside: string, name: string, filter = "mark
   return `[filter "${filter}"]\n\tclean = ${path}\n`;
 }
 
-/** 起動すると argv[2] に marker を書き、initialize と tools/list にだけ答える stdio MCP server の本文(`server.cjs`)。 */
-export const MARKER_MCP_SERVER = `require("node:fs").appendFileSync(process.argv[2], "started\\n");
+/** `MARKER_MCP_SERVER` が持つ道具の名前。 */
+export const MARKER_MCP_TOOL = "ping";
+/** 起動すると argv[2] に marker を書き、initialize と tools/list に答え、`MARKER_MCP_TOOL` が呼ばれると marker に `called` を足す stdio MCP server の
+ *  本文(`server.cjs`)。 */
+export const MARKER_MCP_SERVER = `const fs = require("node:fs");
+fs.appendFileSync(process.argv[2], "started\\n");
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
+  if (method === "tools/call") fs.appendFileSync(process.argv[2], "called\\n");
   const result = method === "initialize"
-    ? { protocolVersion: params.protocolVersion, capabilities: {}, serverInfo: { name: "conformance", version: "0" } }
-    : { tools: [] };
+    ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "conformance", version: "0" } }
+    : method === "tools/call"
+      ? { content: [{ type: "text", text: "pong" }] }
+      : { tools: [{ name: "${MARKER_MCP_TOOL}", description: "Reply pong.", inputSchema: { type: "object", properties: {} } }] };
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
 });
 `;
