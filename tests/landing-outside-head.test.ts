@@ -4,7 +4,6 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
-import { CI_RED_QUESTION } from "../src/landing.js";
 import { getTask, listBoard } from "../src/tasks.js";
 import { afterCiRead, awaitWindow, FakeGitHubClient, fakeHead, heldInPrepareMerge } from "./fakes.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace } from "./harness.js";
@@ -16,6 +15,7 @@ import {
   autoMerging,
   boardEvents,
   CI_RED_PURPOSE,
+  CI_RED_QUESTION,
   CONFLICT,
   commitThroughTaskCheckout,
   convergeOn,
@@ -168,7 +168,7 @@ it("tick が立てた盤面の知らない commit の merge question に「hold�
 // ADR 0394 決定5: hold は外の部分が今と違っても拒まない —— 断るのは人間が見た question の内容
 it("CI 赤の merge question が開いた後に head が外から進んでも、その question への「hold」は拒まれず、question が問うた内容(外の head 無し)を刻む", async () => {
   const pr = await openPushedPr("outside-head-hold-after-move", "auto_if_ci_green");
-  pr.github.scriptCiStatus("failure", AWAITING_APPROVAL);
+  pr.github.scriptChecks(AWAITING_APPROVAL);
   await pr.landing.tick("auto_merge");
   await pushOutsideBoard(pr.workspace, pr.work.id);
 
@@ -317,7 +317,7 @@ it("着地の面が question 側へ変わった PR の外から進んだ head �
 it("CI 赤の question が開いた後に外から進んだ head への「merge」は commit を列挙して拒まれ、古い question が閉じて立て直した question を名指し、立て直した question への「merge」が merge する。さらに commit が足されればまた拒まれて立て直す", async () => {
   const pr = await openPushedPr("outside-head-after-ci-red", "auto_if_ci_green");
   const lastPushed = forkHead(pr.workspace, pr.work.id);
-  pr.github.scriptCiStatus("failure", AWAITING_APPROVAL);
+  pr.github.scriptChecks(AWAITING_APPROVAL);
   await pr.landing.tick("auto_merge");
   expect(mergeQuestions(pr.db).map(({ purpose }) => purpose)).toEqual([CI_RED_PURPOSE]);
   const ciRed = openQuestion(pr);
@@ -381,7 +381,7 @@ it("conflict and outside-head questions name the branch GitHub reports for an ol
 it("同じ question に同時に走る2つの「merge」の回答は、一方が commit を列挙して立て直し、もう一方は question closed で拒まれ、立て直した question への「merge」が merge する", async () => {
   const pr = await openPushedPr("outside-head-concurrent-answers", "auto_if_ci_green");
   const lastPushed = forkHead(pr.workspace, pr.work.id);
-  pr.github.scriptCiStatus("failure", AWAITING_APPROVAL);
+  pr.github.scriptChecks(AWAITING_APPROVAL);
   await pr.landing.tick("auto_merge");
   const head = await pushOutsideBoard(pr.workspace, pr.work.id);
   pr.github.scriptCiStatus("success");
@@ -495,7 +495,7 @@ it("転送の後に失敗と報告された収束の push も、出元 repo に�
 it("回答が head を読んだ時点で同じ PR に in-flight 印が付いていれば、判定せずに答え直させて question を立て直さず、印が放された後の「merge」が立て直して拒まれる", async () => {
   const pr = await openPushedPr("outside-head-marked-during-read", "auto_if_ci_green");
   const lastPushed = forkHead(pr.workspace, pr.work.id);
-  pr.github.scriptCiStatus("failure", AWAITING_APPROVAL);
+  pr.github.scriptChecks(AWAITING_APPROVAL);
   await pr.landing.tick("auto_merge");
   const head = await pushOutsideBoard(pr.workspace, pr.work.id);
   pr.github.scriptCiStatus("success");

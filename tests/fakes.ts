@@ -60,7 +60,7 @@ import type {
   RepoRef,
   RepoSlug,
 } from "../src/github.js";
-import { BOARD_APP_LOGIN, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
+import { BOARD_APP_LOGIN, ciRepairVerdict, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { comparedRepo, headRepoId, headRepoRecordRef, landingHeadRepo, leaseCheckedPushArgs, networkDestination, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import type { DeliveredIssue } from "../src/issue-trust.js";
@@ -644,7 +644,6 @@ export class FakeGitHubClient implements GitHubClient {
   private issueFailures = new Map<number, Error>();
   private issueGate: Promise<void> | null = null;
   private nextNumber = 1;
-  private ciStatus: CiStatus = "success";
   private checks: PrCheck[] = DEFAULT_CHECKS.success;
   private issues = new Map<number, Issue & { state?: "open" | "closed" } & Partial<Pick<IssueView, "stateReason" | "duplicateOf">>>();
   private nextCommentId = 1000;
@@ -790,7 +789,7 @@ export class FakeGitHubClient implements GitHubClient {
     await this.ghGate();
     this.ciChecks.push({ path: ref.workspace.path, number: ref.number });
     if (unreadable) return { ci: "pending", state: "unreadable" };
-    return { ci: this.ciStatus, ...this.stateRead(ref) };
+    return { ci: this.ciStatus(), ...this.stateRead(ref) };
   }
 
   async prepareMerge(ref: PrRef): Promise<(head: string) => Promise<void>> {
@@ -1018,11 +1017,24 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   /** Scripts the CI readPullRequest returns from here on (issue #11) — default
-   *  "success" so tests unrelated to the merge dial never need to script it —— and the checks every PR read carries (ADR 0516 決定1),
-   *  by default one check named "test" with that colour's verdict: a "failure" is a code failure. */
-  scriptCiStatus(status: CiStatus, checks: PrCheck[] = DEFAULT_CHECKS[status]): void {
-    this.ciStatus = status;
+   *  "success" so tests unrelated to the merge dial never need to script it. The checks behind it are one check named "test" with
+   *  that colour's verdict: a "failure" is a code failure. */
+  scriptCiStatus(status: CiStatus): void {
+    this.checks = DEFAULT_CHECKS[status];
+  }
+
+  /** Scripts the checks every PR read carries from here on (ADR 0516 決定1); readPullRequest's CI colour is derived from them. */
+  scriptChecks(checks: PrCheck[]): void {
     this.checks = checks;
+  }
+
+  /** The real client's colour rule over the scripted checks (`ciStatusOf`, private to it): any red verdict is a failure, anything not
+   *  finished —— a running check or GitHub's final STALE —— is pending. */
+  private ciStatus(): CiStatus {
+    if (this.checks.length === 0) return "unreported";
+    const verdicts = this.checks.map((check) => ciRepairVerdict([check]));
+    if (verdicts.some((verdict) => verdict !== null && verdict !== "running")) return "failure";
+    return verdicts.includes("running") || this.checks.some(({ verdict }) => verdict === "STALE") ? "pending" : "success";
   }
 
   /** Like GitHub, the posted comment joins the scripted issue's thread under the App's name (ADR 0451 決定2); a number with nothing

@@ -3921,7 +3921,7 @@ export function registerMergeQuestion(
   now: Date,
   mergePathReview?: HumanMergePathReview,
   referenceWarning?: MergeReferenceWarning,
-  replaceOpen = false,
+  { replaceOpen = false }: { replaceOpen?: boolean } = {},
 ): string {
   return db.transaction(() => {
     const { pr, outside } = content;
@@ -4306,7 +4306,8 @@ function pendingChildType(pending: PendingChildSpec): "work" | RepairType {
   return pending.objection_repair?.type ?? "work";
 }
 
-/** ADR 0459 決定6: 人間が担う task と決着済みの異議対象には、登録を断った回答の後に運ぶ先が無い。 */
+/** ADR 0459 決定6: 人間が担う task と、決着済みの異議対象や CI 修理子の根(ADR 0516 決定5 —— PR を開いた根は完了している)には、登録を断った回答の後に
+ *  運ぶ先が無い。 */
 function carriesDeclineToSpawn(parent: Task, pending: PendingChildSpec): boolean {
   return !isHumanAssigned(parent) && (!(pending.objection_repair || pending.ci_repair) || !isSettled(parent.status));
 }
@@ -4953,11 +4954,15 @@ function awaitedChildSql(rowRef: string): string {
   // 提案を運ぶ question は付帯子(ADR 0120 決定3): 適用は盤面が行うので親は見届けない
   // 異議の修理の宛先を問う question も修理と同じ付帯子(ADR 0459 決定5 / ADR 0237 決定4)。CI 修理子の宛先も同じ(ADR 0516 決定5)
   return `(${rowRef}.based_on_decision IS NOT NULL OR (${rowRef}.type = 'question' AND ${rowRef}.question_proposal IS NULL
-    AND ${pendingObjectionRepairTypeSql(rowRef)} IS NULL AND json_extract(${rowRef}.question_pending_child, '$.ci_repair') IS NULL))`;
+    AND ${pendingObjectionRepairTypeSql(rowRef)} IS NULL AND ${pendingCiRepairSql(rowRef)} IS NULL))`;
 }
 
 function pendingObjectionRepairTypeSql(rowRef: string): string {
   return `json_extract(${rowRef}.question_pending_child, '$.objection_repair.type')`;
+}
+
+function pendingCiRepairSql(rowRef: string): string {
+  return `json_extract(${rowRef}.question_pending_child, '$.ci_repair')`;
 }
 
 function pendingWorkChildSql(rowRef: string): string {
@@ -5128,12 +5133,12 @@ export function registerCiRepair(
   })();
 }
 
-/** ADR 0516: 根の下で決着していない CI 修理子か、その宛先を問う question の id —— merge question の注釈が名指す。 */
+/** ADR 0516 決定5: 根の下で着地の門を閉じている CI 修理子か、その宛先を問う question の id(決着していないもの)—— merge question の注釈が名指す。 */
 export function unsettledCiRepairOf(db: Db, rootId: string): string | undefined {
   return db
     .prepare(
       `SELECT t.id FROM tasks t WHERE t.parent_id = ? AND ${unsettledSql("t.status")}
-         AND (json_extract(t.question_pending_child, '$.ci_repair') IS NOT NULL
+         AND (${pendingCiRepairSql("t")} IS NOT NULL
            OR EXISTS (SELECT 1 FROM events r WHERE r.task_id = t.id AND r.kind = 'task_registered' AND json_extract(r.payload, '$.ci_repair') IS NOT NULL))
        LIMIT 1`,
     )

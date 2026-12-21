@@ -350,6 +350,16 @@ it("readPullRequest の CI は cancel されたチェックを failure として
   expect(status).toBe("failure");
 });
 
+// ADR 0227 決定1 の fail-closed: GitHub の STALE(もう終わらない run)は緑に読まない
+it("readPullRequest の CI は STALE のチェックを success と読まない", async () => {
+  const dir = await fakeGhChecks('{"state":"OPEN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"},{"status":"COMPLETED","conclusion":"STALE"}]}', 0);
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  const { ci: status } = await ghClient(await makeAuth()).readPullRequest({ workspace: await githubCheckout(), number: 1 });
+  expect(status).toBe("pending");
+});
+
 it("readPullRequest の CI は token を取れなければ(仲介に届かない)pending を返す", async () => {
   // gh 自身は緑を答える —— pending の出どころが仲介の失敗だけであることを固定する
   const dir = await fakeGhChecks(

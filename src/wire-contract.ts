@@ -229,8 +229,6 @@ interface ApprovalAnnotation {
  *  `blocked_by` が回答可否、一般 question は null。 */
 interface LandingAnnotation {
   blocked_by: "attached_children" | "live_receivers" | "objections" | null;
-  /** ADR 0516: the unsettled CI repair (or the question choosing its assignee) holding the landing gate, when there is one. */
-  ci_repair?: string;
 }
 
 /** cancel で成果が捨てられる done の work(ADR 0271 決定4、src/tasks.ts の Discard)。タスクブランチに成果を持つもの(`task_branch_created`、ADR 0374 決定17)だけ、盤面の順。 */

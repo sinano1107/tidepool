@@ -112,8 +112,6 @@ export type TaskCheckoutWriteObservation =
 
 export type HiddenGitignoreObservation = { paths: string[] } | { reason: string };
 
-/** Payloads are typed per-kind; adding a kind forces the writer through this
- *  union, which is what kills the "wrote to log but forgot stats" bug class. */
 /** CI 修理子の印(ADR 0516 決定5): 直す PR と、コードの失敗を読んだ head。登録の event と、宛先を問う question の保留中の子が運ぶ。 */
 export interface CiRepairMark {
   pr_number: number;
@@ -126,6 +124,8 @@ export interface LineageCopy {
   ancestor_id: string;
 }
 
+/** Payloads are typed per-kind; adding a kind forces the writer through this
+ *  union, which is what kills the "wrote to log but forgot stats" bug class. */
 export type EventPayload =
   // based_on_decision points at the decision-log entry (event id) a decomposed
   // child rests on — stamped at registration so provenance never needs a join.
@@ -284,6 +284,8 @@ export type EventPayload =
   // leaves the PR to GitHub's own surface — ADR 0079) reads back. sha は PR の作成前に盤面が push した
   // タスクブランチの commit(ADR 0231 決定4)
   | { kind: "pr_opened"; pr_number: number; sha: string }
+  // ADR 0516 決定2: 盤面が最後に push した head の、run が全部終わった後のコードの失敗を読み、追うと決めた —— 根に head ごとに1回刻む。待つ tick は刻まない
+  | { kind: "ci_red_read"; pr_number: number; head: string; failed_checks: string[] }
   // ADR 0516 決定5・6: 盤面が最後に push した head のコードの失敗を読み、CI 修理子(担当が取れなければ代わりの担当の question)を立てた —— 根に刻む。
   // task_id はその子か question。「同じ head に1つ」「PR に2つ」はこれから導く
   | { kind: "ci_repair_registered"; pr_number: number; head: string; failed_checks: string[]; task_id: string }

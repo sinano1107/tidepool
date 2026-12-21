@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
 import { submitAnswer } from "../src/human-verbs.js";
-import { CI_RED_QUESTION, createLanding, landingAnnotation } from "../src/landing.js";
+import { createLanding, landingAnnotation } from "../src/landing.js";
 import type { MergeDial } from "../src/registry.js";
 import { getTask, listBoard, listChildren, registerTask, type Task } from "../src/tasks.js";
 import { recordTaskCheckoutTip } from "../src/workspace.js";
@@ -23,6 +23,7 @@ import {
   answerMergeQuestion,
   boardEvents,
   CI_RED_PURPOSE,
+  CI_RED_QUESTION,
   finish,
   mergeQuestions,
   openBoard,
@@ -46,7 +47,11 @@ async function prRoot(
   const { workspace } = await makeLandingWorkspace(name);
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const landingDeps = { defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile(merge), assigneeDeps, isProtectedWorkspace: () => isProtected };
+  let wakes = 0;
+  const landingDeps = {
+    defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile(merge), assigneeDeps, isProtectedWorkspace: () => isProtected,
+    pollNow: () => void wakes++,
+  };
   const landing = createLanding(landingDeps);
   const human = executor === HUMAN_ACTOR_ID;
   const registered = registerTask(
@@ -61,10 +66,13 @@ async function prRoot(
   if (human) completeOnTaskBranch(db, getTask(db, registered.id)!, HUMAN_ACTOR_ID, clock.now(), undefined, "webui");
   else finish(db, clock, registered);
   await landing.converge();
-  return { workspace, db, clock, github, landing, landingDeps, root: getTask(db, registered.id)! };
+  return { workspace, db, clock, github, landing, landingDeps, wakes: () => wakes, root: getTask(db, registered.id)! };
 }
 
 type Scene = Awaited<ReturnType<typeof prRoot>>;
+
+/** escalate の PR が CI 赤に倒れたときの merge question の文。 */
+const REPAIRS_DID_NOT_FIX = `"ship"'s PR #1 has CI red that the board's CI repairs did not fix. ${CI_RED_QUESTION}`;
 
 const ciRepairs = ({ db, root }: Scene) => listChildren(db, root.id).filter((child) => child.type === "work");
 const recipientQuestions = ({ db, root }: Scene) => listChildren(db, root.id).filter((child) => child.type === "question");
@@ -94,7 +102,8 @@ it.each([
 ] as const)("%s(保護 %s)の PR で、盤面が push した head のコードの失敗を読むと、根の Executor に根の review_by を継いだ CI 修理子を盤面の名義で立てる", async (merge, isProtected) => {
   const scene = await prRoot(`ci-repair-${merge}-${isProtected}`, merge, { reviewBy: ["kani"], isProtected });
   const head = git(scene.workspace.path, "rev-parse", `task/${scene.root.id}`);
-  scene.github.scriptCiStatus("failure", [{ name: "test (ubuntu)", verdict: "FAILURE" }, { name: "lint", verdict: "SUCCESS" }]);
+  scene.github.scriptChecks([{ name: "test (ubuntu)", verdict: "FAILURE" }, { name: "lint", verdict: "SUCCESS" }]);
+  const wakes = scene.wakes();
 
   await scene.landing.tick(tickFor(isProtected ? "escalate" : merge));
 
@@ -106,9 +115,14 @@ it.each([
   expect(boardEvents(scene.db, repair!.id, "task_registered")).toEqual([
     expect.objectContaining({ actor_id: BOARD_ACTOR_ID, origin: "board", payload: expect.objectContaining({ ci_repair: { pr_number: 1, head } }) }),
   ]);
+  expect(boardEvents(scene.db, scene.root.id, "ci_red_read")).toEqual([
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_red_read", pr_number: 1, head, failed_checks: ["test (ubuntu)"] } },
+  ]);
   expect(boardEvents(scene.db, scene.root.id, "ci_repair_registered")).toEqual([
     { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_repair_registered", pr_number: 1, head, failed_checks: ["test (ubuntu)"], task_id: repair!.id } },
   ]);
+  // ADR 0119 決定2: 登録は pickup の契機
+  expect(scene.wakes() - wakes).toBe(1);
   // auto の赤は question に倒さない —— merge question は立たず(escalate・保護は開いたまま)、PR は merge されない
   expect(mergeQuestions(scene.db)).toHaveLength(merge === "escalate" || isProtected ? 1 : 0);
   expect(scene.github.merged).toEqual([]);
@@ -144,22 +158,23 @@ it.each([
 ] as const)("%s間は CI 修理子を立てない —— escalate の merge question はそのまま", async (_, checks) => {
   const scene = await prRoot(`ci-repair-none-${checks[checks.length - 1]!.verdict}`, "escalate");
   const before = mergeQuestions(scene.db);
-  scene.github.scriptCiStatus("failure", [...checks]);
+  scene.github.scriptChecks([...checks]);
 
   await scene.landing.tick("outside_merge");
 
   expect(ciRepairs(scene)).toEqual([]);
   expect(mergeQuestions(scene.db)).toEqual(before);
+  expect(boardEvents(scene.db, scene.root.id, "ci_red_read")).toEqual([]);
 });
 
 it("auto の PR は、実行中と cancel だけの間はキューに残って待ち、承認待ちは今の CI 赤の question になる", async () => {
   const scene = await prRoot("ci-repair-auto-none", "auto_if_ci_green");
   for (const checks of [[{ name: "test", verdict: "FAILURE" }, { name: "test (macos)", verdict: null }], [{ name: "test", verdict: "CANCELLED" }]]) {
-    scene.github.scriptCiStatus("failure", checks);
+    scene.github.scriptChecks(checks);
     expect(await readOnNextTick(scene.landing, scene.github)).toEqual([1]);
     expect(mergeQuestions(scene.db)).toEqual([]);
   }
-  scene.github.scriptCiStatus("failure", [{ name: "test", verdict: "ACTION_REQUIRED" }]);
+  scene.github.scriptChecks([{ name: "test", verdict: "ACTION_REQUIRED" }]);
 
   await scene.landing.tick("auto_merge");
 
@@ -226,15 +241,20 @@ it("未決着の CI 修理子がある間、merge 回答は拒まれ、merge que
   scene.github.scriptCiStatus("failure");
   await scene.landing.tick("outside_merge");
   expect(ciRepairs(scene)).toHaveLength(1);
+  // 門が閉じて待つ tick は赤の読みを刻まない
+  expect(boardEvents(scene.db, scene.root.id, "ci_red_read")).toHaveLength(1);
 });
 
 it("担当が取れなければ代わりの担当の question が付帯子として着地の門を閉じ、その head の1つに数え、登録しないと答えた後は CI 赤の question に倒れる", async () => {
   const scene = await prRoot("ci-repair-recipient", "escalate", { assigneeDeps: { agentRegistered: () => false } });
   scene.github.scriptCiStatus("failure");
+  const wakes = scene.wakes();
 
   await scene.landing.tick("outside_merge");
   await scene.landing.tick("outside_merge");
 
+  // 拾える task は立っていない —— pickup を突かない
+  expect(scene.wakes() - wakes).toBe(0);
   const [question] = recipientQuestions(scene);
   expect(recipientQuestions(scene)).toHaveLength(1);
   expect(ciRepairs(scene)).toEqual([]);
@@ -245,7 +265,39 @@ it("担当が取れなければ代わりの担当の question が付帯子とし
   await scene.landing.tick("outside_merge");
 
   expect(recipientQuestions(scene).filter((q) => q.status === "todo")).toEqual([]);
-  expect(mergeQuestions(scene.db).map(({ purpose }) => purpose)).toEqual([`"ship"'s PR #1 has CI red that the board's CI repairs did not fix. ${CI_RED_QUESTION}`]);
+  expect(mergeQuestions(scene.db).map(({ purpose }) => purpose)).toEqual([REPAIRS_DID_NOT_FIX]);
+});
+
+it("代わりの担当の question に agent の名前で答えると、根の review_by を継いだ CI 修理子が立ち、注釈がそれを名指し、修理の登録は数え直さない", async () => {
+  const scene = await prRoot("ci-repair-recipient-named", "escalate", { reviewBy: ["kani"], assigneeDeps: { agentRegistered: (name) => name !== "worker" } });
+  scene.github.scriptCiStatus("failure");
+  await scene.landing.tick("outside_merge");
+  const [question] = recipientQuestions(scene);
+
+  await submitAnswer(
+    {
+      db: scene.db, pollNow: () => {}, landing: scene.landing, defaultAgentName: "tako",
+      registryCandidates: () => ({ assignees: ["tako", "deckhand", "human"], builtIns: [], workspaces: [], icons: {} }),
+    },
+    question!, ["deckhand"], undefined, () => scene.clock.now(), "webui",
+  );
+
+  const [repair] = ciRepairs(scene);
+  expect(repair).toMatchObject({ assignee: "deckhand", review_flag: 1, review_by: ["kani"] });
+  expect(landingAnnotation(scene.db, openMergeQuestion(scene))).toEqual({ blocked_by: "attached_children", ci_repair: repair!.id });
+  expect(boardEvents(scene.db, scene.root.id, "ci_repair_registered").map(({ payload }) => payload.kind === "ci_repair_registered" && payload.task_id)).toEqual([question!.id]);
+});
+
+// ADR 0516 決定2: conflict した PR は追いつきが受け持つ —— 追いつきに渡らない古い CONFLICTING の読みは、今どおり CI 赤の question に倒れる
+it("auto の PR が CONFLICTING と読まれれば、追いつきに渡らなくても CI 修理子を立てず、今の CI 赤の question になる", async () => {
+  const scene = await prRoot("ci-repair-auto-conflicting", "auto_if_ci_green");
+  scene.github.scriptCiStatus("failure");
+  scene.github.scriptMergeable(1, "CONFLICTING");
+
+  await scene.landing.tick("auto_merge");
+
+  expect(ciRepairs(scene)).toEqual([]);
+  expect(mergeQuestions(scene.db).map(({ purpose }) => purpose)).toEqual([CI_RED_PURPOSE]);
 });
 
 it("その head の修理が commit せずに完了して赤が残ると、起動し直した盤面も立て直さず、開いている merge question を CI 赤の文で立て直し、tick を重ねても question は増えない", async () => {
@@ -262,7 +314,7 @@ it("その head の修理が commit せずに完了して赤が残ると、起�
 
   expect(ciRepairs(scene)).toHaveLength(1);
   expect(mergeQuestions(scene.db)).toEqual([
-    { pr: 1, registrant: [BOARD_ACTOR_ID, "board"], recommendation: "hold", purpose: `"ship"'s PR #1 has CI red that the board's CI repairs did not fix. ${CI_RED_QUESTION}` },
+    { pr: 1, registrant: [BOARD_ACTOR_ID, "board"], recommendation: "hold", purpose: REPAIRS_DID_NOT_FIX },
   ]);
   expect(getTask(scene.db, original.id)!.status).not.toBe("todo");
   expect(boardEvents(scene.db, scene.root.id, "ci_red_fell")).toEqual([
@@ -332,5 +384,5 @@ it("修理の commit が merge back と収束の push で PR に届き、新し�
 
   expect(ciRepairs(scene)).toHaveLength(2);
   expect(boardEvents(scene.db, scene.root.id, "ci_red_fell").map(({ payload }) => payload.kind === "ci_red_fell" && payload.reason)).toEqual(["limit"]);
-  expect(mergeQuestions(scene.db).map(({ purpose }) => purpose)).toEqual([`"ship"'s PR #1 has CI red that the board's CI repairs did not fix. ${CI_RED_QUESTION}`]);
+  expect(mergeQuestions(scene.db).map(({ purpose }) => purpose)).toEqual([REPAIRS_DID_NOT_FIX]);
 });

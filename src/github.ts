@@ -543,48 +543,40 @@ interface RollupEntry {
   state?: string | null;
 }
 
-/** 緑と読める判定値 / 赤と読める判定値(GitHub の CheckConclusionState と
- *  StatusState)。どちらにも無い値は未完了か未知で、pending。 */
-const CI_PASSED = ["SUCCESS", "SKIPPED", "NEUTRAL"];
-const CI_FAILED = [
-  "FAILURE",
-  "CANCELLED",
-  "TIMED_OUT",
-  "ACTION_REQUIRED",
-  "STARTUP_FAILURE",
-  "ERROR",
-];
-
-function ciStatusOf(checks: PrCheck[]): CiStatus {
-  if (checks.length === 0) return "unreported";
-  // 判定の無い check はまだ完了していない。知らない判定値は pending 側に落とす。
-  const verdicts = checks.map((c) => c.verdict ?? "");
-  if (verdicts.some((v) => CI_FAILED.includes(v))) return "failure";
-  if (verdicts.some((v) => !CI_PASSED.includes(v))) return "pending";
-  return "success";
-}
-
 /** What a red CI asks of the board (ADR 0516 決定2): repair a code failure, wait out a cancel, or ask about a workflow approval. */
 export type CiRedKind = "code_failure" | "cancelled" | "action_required";
 
-/** GitHub's CheckConclusionState and StatusState, the closed vocabulary a check's verdict is read in. STALE is GitHub's mark on a run
- *  that never completed, so it waits like one still running. */
+/** GitHub's CheckConclusionState and StatusState, the closed vocabulary a check's verdict is read in —— the one table both the merge gate's
+ *  colour and the CI repair verdict read. STALE is GitHub's final mark on a run that will never complete: neither running nor red. */
 const CHECK_VERDICTS = {
   SUCCESS: "passed", SKIPPED: "passed", NEUTRAL: "passed",
   FAILURE: "code_failure", TIMED_OUT: "code_failure", STARTUP_FAILURE: "code_failure", ERROR: "code_failure",
   CANCELLED: "cancelled", ACTION_REQUIRED: "action_required",
-  PENDING: "running", EXPECTED: "running", STALE: "running",
-} as const satisfies Record<string, "passed" | "running" | CiRedKind>;
+  PENDING: "running", EXPECTED: "running", STALE: "stale",
+} as const satisfies Record<string, "passed" | "running" | "stale" | CiRedKind>;
 
-function checkKind({ verdict }: PrCheck): (typeof CHECK_VERDICTS)[keyof typeof CHECK_VERDICTS] {
+type CheckKind = (typeof CHECK_VERDICTS)[keyof typeof CHECK_VERDICTS];
+
+const RED_KINDS: readonly CheckKind[] = ["code_failure", "cancelled", "action_required"];
+
+function checkKind({ verdict }: PrCheck): CheckKind {
   // 判定の無い check も知らない判定値も、まだ終わっていない run として待つ
   return verdict !== null && Object.hasOwn(CHECK_VERDICTS, verdict) ? CHECK_VERDICTS[verdict as keyof typeof CHECK_VERDICTS] : "running";
 }
 
-/** ADR 0516 決定2: the board's reading of a PR's checks for CI repair —— "running" while any check has not finished (a red is acted on only
- *  once the whole run is over), then a code failure over an approval wait over cancels; null when nothing is red. Separate from the
- *  merge gate's colour (`CiStatus`), which stays as it is. */
-export function ciRedKind(checks: PrCheck[]): CiRedKind | "running" | null {
+function ciStatusOf(checks: PrCheck[]): CiStatus {
+  if (checks.length === 0) return "unreported";
+  const kinds = checks.map(checkKind);
+  if (kinds.some((kind) => RED_KINDS.includes(kind))) return "failure";
+  // 走っている・STALE・知らない判定値は緑に読まない(issue #427 の fail-closed)
+  if (kinds.some((kind) => kind !== "passed")) return "pending";
+  return "success";
+}
+
+/** ADR 0516 決定2: what a PR's checks ask of CI repair —— "running" while any check has not finished (a red is acted on only once the
+ *  whole run is over), then a code failure over an approval wait over cancels; null when nothing is red. Separate from the merge gate's
+ *  colour (`CiStatus`). */
+export function ciRepairVerdict(checks: PrCheck[]): CiRedKind | "running" | null {
   const kinds = new Set(checks.map(checkKind));
   return (["running", "code_failure", "action_required", "cancelled"] as const).find((kind) => kinds.has(kind)) ?? null;
 }

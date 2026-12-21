@@ -70,7 +70,7 @@ it("無人 merge の tick は、行がキューに残る回も question にな�
   expect(b.wakes()).toBe(1);
 
   b.openPr(b.root("other.txt"), 3, "auto_if_ci_green");
-  b.github.scriptCiStatus("failure", AWAITING_APPROVAL);
+  b.github.scriptChecks(AWAITING_APPROVAL);
   await b.landing.tick("auto_merge");
   expect(mergeQuestions(b.db)).toHaveLength(1);
   expect(b.wakes()).toBe(1);
