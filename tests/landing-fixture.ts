@@ -7,6 +7,7 @@ import type { AssigneeDeps } from "../src/assignee.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, listEventsOfKinds } from "../src/events.js";
+import type { PrCheck } from "../src/github.js";
 import { GitHubAuth, networkDestination } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import {
@@ -595,7 +596,12 @@ export function mergeQuestions(db: Db) {
 
 // ADR 0217 決定1・2(#1644): CI 赤の question も盤面の名義の行為なので、立てる直前に merge の枝と
 // 同じ順(profile → 門 → 着地の面、ADR 0232)で読み直す。CI を読んでいる間に変えるのは、既存の「merge の直前」と同じ形
-export const CI_RED_PURPOSE = '"ship"\'s auto_if_ci_green auto-merge found CI red on PR #1. Merge anyway, or hold?';
+/** ADR 0516 決定6(#3568): `ci_red` の question は「それでも merge」を訊かず、盤面が赤い PR を merge しないことと flaky の道を言う。 */
+export const CI_RED_QUESTION = "The board does not merge while CI is red: if the failure is flaky, re-run it on GitHub and answer merge once CI is green; otherwise hold.";
+export const CI_RED_PURPOSE = `"ship"'s auto_if_ci_green auto-merge found CI red on PR #1. ${CI_RED_QUESTION}`;
+
+/** ADR 0516 決定2: workflow の承認待ちの check —— 盤面が push した head でも CI 修理子を立てず、今の CI 赤の question になる赤。 */
+export const AWAITING_APPROVAL: PrCheck[] = [{ name: "test", verdict: "ACTION_REQUIRED" }];
 
 // ADR 0229: merge できない PR は状態で分けてキューから外す。tick は reject せず、1件の失敗は後ろの PR を巻き込まない
 // キューに残った行は次の tick で CI を読み直される —— 行の有無は行の直読みでなく振る舞いで見る(ADR 0107 決定2)

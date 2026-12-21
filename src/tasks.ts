@@ -10,7 +10,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { shortRef } from "./git.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
@@ -368,6 +368,8 @@ export type PendingChildSpec = (
   approval_reasons?: string[];
   /** ADR 0459 決定5: 宛先を問う異議の修理。分解判断でなく元の異議の束に乗る付帯子。 */
   objection_repair?: { type: "work" | RepairType; opened_on_event_ids: number[] };
+  /** ADR 0516 決定5: 宛先を問う CI 修理子。異議の修理と同じく付帯子として着地を待たせる。 */
+  ci_repair?: CiRepairMark;
   /** ADR 0384 決定3: the target workspace of an approved root placement. */
   workspace?: string;
   /** The review flag originally requested at decompose time, honored as-is
@@ -505,6 +507,8 @@ export interface RegisterTaskInput extends Partial<TaskContent>, Partial<Intervi
   audited_probe?: number;
   /** Board-internal only (ADR 0482 決定2 / ADR 0492 決定3): the resolver's write target and counterpart —— `registerResolver` writes it. */
   resolver?: ResolverMark;
+  /** Board-internal only (ADR 0516 決定5): the PR and head a CI repair fixes —— `registerCiRepair` writes it. */
+  ci_repair?: CiRepairMark;
   /** Board-internal only (ADR 0430 決定1): the repo the registration door read the issue from, as compared (ADR 0378 決定4). */
   issue_repo?: string;
   /** Board-internal only (ADR 0451 決定6・10): the title and body versions of that read, which the registration approves, and its
@@ -1833,6 +1837,7 @@ export function registerTask(
         ...(input.assignee_from_lineage && { assignee_from_lineage: input.assignee_from_lineage }),
         ...(input.audited_probe !== undefined && { audited_probe: input.audited_probe }),
         ...(input.resolver && { resolver: input.resolver }),
+        ...(input.ci_repair && { ci_repair: input.ci_repair }),
         ...(task.based_on_decision !== null && {
           based_on_decision: task.based_on_decision,
         }),
@@ -3916,13 +3921,15 @@ export function registerMergeQuestion(
   now: Date,
   mergePathReview?: HumanMergePathReview,
   referenceWarning?: MergeReferenceWarning,
+  { replaceOpen = false }: { replaceOpen?: boolean } = {},
 ): string {
   return db.transaction(() => {
     const { pr, outside } = content;
     const open = db.prepare(`SELECT id, question_pr_merge_outside_sha, question_pr_merge_outside_kind FROM tasks
       WHERE type = 'question' AND status = 'todo' AND question_pending_merge_task_id = ?`)
       .get(task.id) as Pick<Task, "id" | "question_pr_merge_outside_sha" | "question_pr_merge_outside_kind"> | undefined;
-    if (open?.question_pr_merge_outside_sha === (outside?.sha ?? null) && open.question_pr_merge_outside_kind === (outside?.kind ?? null) &&
+    // ADR 0516 決定6: CI の赤を倒すときは、同じ外の部分を問う question も `ci_red` の文で立て直す
+    if (!replaceOpen && open?.question_pr_merge_outside_sha === (outside?.sha ?? null) && open.question_pr_merge_outside_kind === (outside?.kind ?? null) &&
       (referenceWarning === undefined || namedMergeReferenceDigest(db, open.id) === referenceWarning.digest)) {
       return open.id;
     }
@@ -4299,9 +4306,10 @@ function pendingChildType(pending: PendingChildSpec): "work" | RepairType {
   return pending.objection_repair?.type ?? "work";
 }
 
-/** ADR 0459 決定6: 人間が担う task と決着済みの異議対象には、登録を断った回答の後に運ぶ先が無い。 */
+/** ADR 0459 決定6: 人間が担う task と、決着済みの異議対象や CI 修理子の根(ADR 0516 決定5 —— PR を開いた根は完了している)には、登録を断った回答の後に
+ *  運ぶ先が無い。 */
 function carriesDeclineToSpawn(parent: Task, pending: PendingChildSpec): boolean {
-  return !isHumanAssigned(parent) && (!pending.objection_repair || !isSettled(parent.status));
+  return !isHumanAssigned(parent) && (!(pending.objection_repair || pending.ci_repair) || !isSettled(parent.status));
 }
 
 /** 宛先の question の「登録しない」の肢と効果(ADR 0459 決定6・8)。異議した行と方向コメント、または再計画の材料が誰に届くかを、読む時点の親から組む。 */
@@ -4312,6 +4320,9 @@ function recipientDecline(db: Db, parent: Task, pending: PendingChildSpec): { op
       ? `No repair runs. If "${parent.title}" is still unsettled, whoever picks it up next (${next}) sees the objection and its steering.`
       : "No repair runs. The objection and its steering remain on the board.";
     return { option: "Don't register this repair", description };
+  }
+  if (pending.ci_repair) {
+    return { option: "Don't register this CI repair", description: `No repair runs. If PR #${pending.ci_repair.pr_number} is still red, the board stops repairing it and leaves the merge decision to you.` };
   }
   const what = parent.type === "review" ? "repair" : pending.workspace !== undefined ? "root" : "child";
   const option = `Don't register this ${what}`;
@@ -4941,13 +4952,17 @@ function earlyIntegrationReturnSql(parentRef: string): string {
  *  per read口. `rowRef` is the SQL alias of the child row. */
 function awaitedChildSql(rowRef: string): string {
   // 提案を運ぶ question は付帯子(ADR 0120 決定3): 適用は盤面が行うので親は見届けない
-  // 異議の修理の宛先を問う question も修理と同じ付帯子(ADR 0459 決定5 / ADR 0237 決定4)。
+  // 異議の修理の宛先を問う question も修理と同じ付帯子(ADR 0459 決定5 / ADR 0237 決定4)。CI 修理子の宛先も同じ(ADR 0516 決定5)
   return `(${rowRef}.based_on_decision IS NOT NULL OR (${rowRef}.type = 'question' AND ${rowRef}.question_proposal IS NULL
-    AND ${pendingObjectionRepairTypeSql(rowRef)} IS NULL))`;
+    AND ${pendingObjectionRepairTypeSql(rowRef)} IS NULL AND ${pendingCiRepairSql(rowRef)} IS NULL))`;
 }
 
 function pendingObjectionRepairTypeSql(rowRef: string): string {
   return `json_extract(${rowRef}.question_pending_child, '$.objection_repair.type')`;
+}
+
+function pendingCiRepairSql(rowRef: string): string {
+  return `json_extract(${rowRef}.question_pending_child, '$.ci_repair')`;
 }
 
 function pendingWorkChildSql(rowRef: string): string {
@@ -5082,6 +5097,53 @@ export function registerResolver(
     BOARD_ACTOR_ID,
     "board",
   );
+}
+
+/** ADR 0516 決定5: 盤面が PR を開いた根 `root` の下に、CI 修理子(`work` の付帯子)を盤面の名義で立てる。担当は系譜の既定(ADR 0459 決定1)で、
+ *  門を通らなければ代わりの担当を問う question を立てる(決定5 —— それも付帯子で、その head の1つに数える)。立てたことは根に同じ transaction で刻む。
+ *  agent に届く文は英語。 */
+export function registerCiRepair(
+  db: Db,
+  root: Task,
+  { prNumber, head, failedChecks }: { prNumber: number; head: string; failedChecks: string[] },
+  now: Date,
+  assigneeDeps: AssigneeDeps = {},
+): Task {
+  return db.transaction(() => {
+    const gated = gatedLineageCopy(db, root, BOARD_ACTOR_ID, assigneeDeps, { onRefusal: "ask" });
+    const copy = gated?.kind === "copied" ? gated.copy : undefined;
+    const pending = {
+      title: `Fix CI on PR #${prNumber}: ${root.title}`,
+      purpose:
+        `PR #${prNumber} of task "${root.title}" has CI failing on ${head}, the head the board pushed. ` +
+        `Failing checks: ${failedChecks.join(", ")}. Fix the code on your task branch so that these checks pass.`,
+      completion_criteria: "Your task branch fixes what made the failing CI checks above fail.",
+      // ADR 0516 決定5: 根の review_by を継いで完了時レビューを通す(ADR 0455 決定6 の例外)。人間の担う修理は完了の扉で指名する
+      ...(copy?.name !== HUMAN_ACTOR_ID && { review_flag: true, ...(root.review_by && { review_by: root.review_by }) }),
+      ci_repair: { pr_number: prNumber, head },
+    };
+    const registered = gated?.kind === "refused"
+      ? raiseRecipientQuestion(db, root, pending, gated.reason, BOARD_ACTOR_ID, now, "board")
+      : registerTask(db, { type: "work", parent_id: root.id, ...pending, ...(copy && { assignee: copy.name, assignee_from_lineage: copy }) }, now, BOARD_ACTOR_ID, "board");
+    appendEvent(db, {
+      taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board",
+      payload: { kind: "ci_repair_registered", pr_number: prNumber, head, failed_checks: failedChecks, task_id: registered.id }, at: now,
+    });
+    return registered;
+  })();
+}
+
+/** ADR 0516 決定5: 根の下で着地の門を閉じている CI 修理子か、その宛先を問う question の id(決着していないもの)—— merge question の注釈が名指す。 */
+export function unsettledCiRepairOf(db: Db, rootId: string): string | undefined {
+  return db
+    .prepare(
+      `SELECT t.id FROM tasks t WHERE t.parent_id = ? AND ${unsettledSql("t.status")}
+         AND (${pendingCiRepairSql("t")} IS NOT NULL
+           OR EXISTS (SELECT 1 FROM events r WHERE r.task_id = t.id AND r.kind = 'task_registered' AND json_extract(r.payload, '$.ci_repair') IS NOT NULL))
+       LIMIT 1`,
+    )
+    .pluck()
+    .get(rootId) as string | undefined;
 }
 
 /** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く(人間が受ける conflict は workspace の `humanReceivesConflict` が先に分ける)。区切り(conflict を見つけてから conflict の無い head を push する

@@ -46,6 +46,7 @@ import {
   squashTaskIntoOrigin,
 } from "./harness.js";
 import {
+  AWAITING_APPROVAL,
   afterEachPush,
   answerHoldOnPr,
   answerMergeQuestion,
@@ -885,7 +886,7 @@ it.each(["rewound", "rewritten"] as const)("記録済みの PR の head が盤�
 
 it("CI 赤の merge question を収束が書き換えの question に取り替え、同じ外の部分なら修理が届いても取り替えない", async () => {
   const c = await pushedRoot("outside-rewrite-replaces-ci-red", { pr: "recorded", commits: 2, merge: "auto_if_ci_green" });
-  c.github.scriptCiStatus("failure");
+  c.github.scriptChecks(AWAITING_APPROVAL);
   await c.landing.tick("auto_merge");
   const [ciQuestion] = listBoard(c.db).filter((q) => q.question_pending_merge_pr === 1);
   const original = getTask(c.db, ciQuestion!.id)!;
@@ -928,7 +929,7 @@ it("CI 赤の merge question を収束が書き換えの question に取り替�
 
 it.each(["state", "CI"] as const)("回答が %s の読みを待つ間に question が取り替われば、読めなくても question closed になる", async (read) => {
   const c = await pushedRoot(`outside-rewrite-answer-read-${read}`, { pr: "recorded", commits: 2, merge: "auto_if_ci_green" });
-  c.github.scriptCiStatus("failure");
+  c.github.scriptChecks(AWAITING_APPROVAL);
   await c.landing.tick("auto_merge");
   const original = getTask(c.db, listBoard(c.db).find((q) => q.question_pending_merge_pr === 1)!.id)!;
   const window = awaitWindow();
@@ -1850,7 +1851,7 @@ it("PR を開いた後の merge question も、CI red で止まった auto-merge
   const workspace = await makeWorkspace("landing-merge-question-registrant");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  github.scriptCiStatus("failure");
+  github.scriptChecks(AWAITING_APPROVAL);
   recordPrOpenedOutsideConvergence(db, landingWork(db, clock), 1, clock.now(), { authority: { merge: "escalate" } });
   recordPrOpenedOutsideConvergence(db, landingWork(db, clock), 2, clock.now(), { authority: { merge: "auto_if_ci_green" } });
 
@@ -2151,7 +2152,7 @@ it("CI 赤の PR でダイヤルが escalate へ変わっていたら、推奨 m
   const workspace = await makeWorkspace("landing-surface-red-ci");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  github.scriptCiStatus("failure");
+  github.scriptChecks(AWAITING_APPROVAL);
   queueAutoMerge(db, clock, 1);
   const landing = autoMerging(db, clock, workspace, github, () => profile("escalate"));
 
@@ -2239,7 +2240,7 @@ it("CI 赤を読んでいる間にダイヤルが external へ取り下げられ
   const github = new FakeGitHubClient();
   const work = queueAutoMerge(db, clock, 1);
   let dial: MergeDial = "auto_if_ci_green";
-  github.scriptCiStatus("failure");
+  github.scriptChecks(AWAITING_APPROVAL);
   afterCiRead(github, () => {
     dial = "external";
   });
@@ -2276,7 +2277,7 @@ it("CI 赤を読んでいる間にダイヤルが escalate へ取り下げられ
   const github = new FakeGitHubClient();
   queueAutoMerge(db, clock, 1);
   let dial: MergeDial = "auto_if_ci_green";
-  github.scriptCiStatus("failure");
+  github.scriptChecks(AWAITING_APPROVAL);
   afterCiRead(github, () => {
     dial = "escalate";
   });
@@ -2304,7 +2305,7 @@ it("CI 赤を読んでいる間に門が閉じた PR は、question なしでキ
   const github = new FakeGitHubClient();
   const work = queueAutoMerge(db, clock, 1);
   let child: Task | undefined;
-  github.scriptCiStatus("failure");
+  github.scriptChecks(AWAITING_APPROVAL);
   afterCiRead(github, () => {
     child ??= attachUnsettledChild(db, clock, work.id);
   });
@@ -2332,7 +2333,7 @@ it("CI 赤の question の登録が throw したら、PR は無言でキュー�
   const workspace = await makeWorkspace("landing-red-ci-question-throws");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  github.scriptCiStatus("failure");
+  github.scriptChecks(AWAITING_APPROVAL);
   queueAutoMerge(db, clock, 1);
   const landing = createLanding({
     defaultAgentName: "tako",

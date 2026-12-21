@@ -10,10 +10,10 @@ import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./co
 import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { appendEvent, type EventOrigin, type EventRowOf, latestEventOfTask, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type TaskScopedPayload } from "./events.js";
+import { appendEvent, type EventOrigin, type EventRowOf, latestEventOfTask, listEvents, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type TaskScopedPayload } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
-import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
+import { ciRepairVerdict, codeFailures, forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { composeGitHubBody, GITHUB_BODY_MAX, GITHUB_PR_TITLE_MAX, wrapReferencesInBackticks } from "./github-body.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
@@ -68,6 +68,7 @@ import {
   receiversAndPairQuestions,
   recordPrNumber,
   recordPrOpened,
+  registerCiRepair,
   registerMergeQuestion,
   registerResolver,
   registerTask,
@@ -81,6 +82,7 @@ import {
   type TaskType,
   type TierRef,
   teardownUnfinishedUnder,
+  unsettledCiRepairOf,
 } from "./tasks.js";
 import { stopResolverByBoard } from "./teardown.js";
 import { activeTriageSession } from "./triage.js";
@@ -647,7 +649,7 @@ export async function checkPrMergeContent(
 export function landingAnnotation(
   db: Db,
   task: QuestionColumns<TierRef>,
-): { blocked_by: LandingBlock["kind"] | null } | null {
+): { blocked_by: LandingBlock["kind"] | null; ci_repair?: string } | null {
   const kind = questionKindOf(task);
   let landingTaskId: string;
   switch (kind.kind) {
@@ -674,7 +676,9 @@ export function landingAnnotation(
     case "merge_back_failure":
       return null;
   }
-  return { blocked_by: landingBlock(db, landingTaskId)?.kind ?? null };
+  // ADR 0516 決定5: 決着していない CI 修理子(と宛先の question)は着地の門を閉じる —— 閉じているそれを名指す
+  const ciRepair = unsettledCiRepairOf(db, landingTaskId);
+  return { blocked_by: landingBlock(db, landingTaskId)?.kind ?? null, ...(ciRepair && { ci_repair: ciRepair }) };
 }
 
 /** `reraised` は回答の寄り道の中で question を立て直して拒んだこと(ADR 0394 決定3)。`notice` は retry の回答の取り込みが作業台を残したときの text C6 か、消せなかったと言う文(1つの作業台に1行)。`takenIn` は回答の取り込みが作業台の tip を
@@ -1505,14 +1509,15 @@ function askMerge(
   prompt?: MergeQuestionPrompt,
   mergePathReview?: HumanMergePathReview,
   referenceWarning = tryCheckMergeReferences(workspace, observed)?.warning,
+  { replaceOpen = false }: { replaceOpen?: boolean } = {},
 ): string {
   const { head, headRef } = observed;
   const outsideBody = origin.kind === "rewritten" ? outsidePushQuestionBody(task, pr, origin.outside, headRef)
     : origin.kind === "not_pushed" ? unrecordedHeadQuestionBody(task, pr, observed, origin.lastPushed) : undefined;
   if (outsideBody === undefined && prompt === undefined) throw new Error("a merge question must say why it was raised");
-  // ADR 0394 決定1: 外の head を先に言い、CI や面の変化は後ろに添える。
+  // ADR 0394 決定1: 外の head を先に言い、CI や面の変化は後ろに添える。ADR 0516 決定6: CI の赤には、盤面が merge しないことも添える
   const purpose = outsideBody === undefined ? `${prompt!.detail} ${prompt!.question}`
-    : prompt === undefined ? outsideBody : `${outsideBody}\n\n${prompt.detail}`;
+    : prompt === undefined ? outsideBody : `${outsideBody}\n\n${prompt.detail}${prompt.reason === "ci_red" ? ` ${prompt.question}` : ""}`;
   const tip = questionTip(task.id, () => workspace);
   const base = { pr, tip, reason: prompt?.reason ?? "outside_head" as const };
   const content: PrMergeQuestionContent = origin.kind === "rewritten"
@@ -1520,7 +1525,7 @@ function askMerge(
     : { ...base, outside: origin.kind === "not_pushed" ? { kind: "not_pushed", sha: head } : null, missingBranches: null };
   return db.transaction(() => {
     clearPendingAutoMerge(db, task.id);
-    return registerMergeQuestion(db, task, content, purpose, prompt?.recommendation ?? "hold", now, mergePathReview, referenceWarning);
+    return registerMergeQuestion(db, task, content, purpose, prompt?.recommendation ?? "hold", now, mergePathReview, referenceWarning, { replaceOpen });
   })();
 }
 
@@ -1563,6 +1568,24 @@ function refuseOutsidePushOnce(workspace: WorkspaceConfig, base: string, taskId:
   });
 }
 
+/** ADR 0516 決定6(issue #3568): `ci_red` の question が訊くこと —— 盤面は赤い PR を merge しないので「それでも merge」は訊かない。 */
+const CI_RED_QUESTION = "The board does not merge while CI is red: if the failure is flaky, re-run it on GitHub and answer merge once CI is green; otherwise hold.";
+
+const ciRedPrompt = (detail: string): MergeQuestionPrompt => ({ detail, question: CI_RED_QUESTION, reason: "ci_red", recommendation: "hold" });
+
+/** ADR 0516 決定2・6: 根の記録から、赤の読みを刻んだ head、PR に CI 修理子(代わりの担当の question を含む)を立てた head(立てた順)、人間へ倒した head。 */
+function ciRedRecordOf(db: Db, rootId: string, prNumber: number) {
+  const record = { read: new Set<string>(), repaired: [] as string[], fell: new Set<string>() };
+  for (const { payload } of listEvents(db, rootId)) {
+    if (payload.kind === "ci_red_read") record.read.add(payload.head);
+    else if (payload.kind === "ci_repair_registered" && payload.pr_number === prNumber) record.repaired.push(payload.head);
+    else if (payload.kind === "ci_red_fell") record.fell.add(payload.head);
+  }
+  return record;
+}
+
+type CiRedFall = Omit<Extract<TaskScopedPayload, { kind: "ci_red_fell" }>, "kind">;
+
 /** ADR 0394 決定3: question が問うていない外の部分への `merge` の回答の拒否 —— 今の外の部分で question を立て直し(決定2)、足された commit
  *  (`lastPushed..head`、ADR 0387 決定2 と同じ範囲)と立て直した question を名指す文を返す。呼び手はそれを投げる(立て直しは残る)。
  *  内容が落ちた head では作業台を開いてその head に「1回拒んだ」印を付け(ADR 0376 決定7)、拒否を1回にまとめる。`ciRed` は回答が読んだ
@@ -1580,7 +1603,7 @@ export function refuseUnaskedHead(
 ): string {
   const { number: prNumber, head, headRef } = pr;
   const prompt: MergeQuestionPrompt | undefined = ciRed
-    ? { detail: `"${root.title}"'s PR #${prNumber} has CI red.`, question: "Merge anyway, or hold?", reason: "ci_red", recommendation: "hold" }
+    ? ciRedPrompt(`"${root.title}"'s PR #${prNumber} has CI red.`)
     : undefined;
   const asked = askMerge(db, workspace, root, prNumber, now, pr, origin, prompt, pathReview);
   const replaced = asked !== answeredQuestion;
@@ -1917,6 +1940,48 @@ export function createLanding(deps: LandingDeps): Landing {
         console.error(`[landing] could not record the failed PR comment of root ${task.id}:`, recordError);
       }
     }
+  };
+  /** ADR 0516 決定2: 盤面が最後に push した head の、run が全部終わった後のコードの失敗。外の head・conflict(追いつきが受け持つ)・実行中・cancel だけ・
+   *  承認待ちは追わない。印は await の後に見る —— 印の付いた PR は執行中の回答か tick が扱う。 */
+  const codeFailureOnBoardHead = (rootId: string, read: PrStateRead | null): read is PrStateRead =>
+    read?.state === "OPEN" && !isMarked(rootId) && read.mergeable !== "CONFLICTING" && read.head === lastPushedHead(deps.db, rootId) &&
+    ciRepairVerdict(read.checks ?? []) === "code_failure";
+  /** ADR 0516 決定5・6: コードの失敗を読んだ PR に CI 修理子を立てる。門が閉じている(未決着の修理か、その宛先の question)・修理の commit がまだ push されて
+   *  いない・その head でもう倒した間は何もしない。その head の修理が赤を残して決着したか、PR に2つ立てた後なら、立てずに倒れる理由を返す —— 倒すのは面ごとの呼び手。 */
+  const pursueCiRepair = (root: Task, workspace: WorkspaceConfig, prNumber: number, { head, checks }: Pick<PrStateRead, "head" | "checks">): CiRedFall | undefined => {
+    if (landingBlock(deps.db, root.id) || hasContentLeftBehind(deps.db, workspace, root.id, head, "board")) return undefined;
+    const record = ciRedRecordOf(deps.db, root.id, prNumber);
+    if (record.fell.has(head)) return undefined;
+    const failedChecks = codeFailures(checks ?? []);
+    // 読んだ事実は登録か倒れる前に、head ごとに1回 —— 登録や question が落ちても読んだことは真なので、同じ transaction に入れない
+    if (!record.read.has(head)) recordBoardFact(root.id, { kind: "ci_red_read", pr_number: prNumber, head, failed_checks: failedChecks });
+    if (record.repaired.includes(head)) return { pr_number: prNumber, head, failed_checks: failedChecks, reason: "repaired_red" };
+    if (record.repaired.length >= 2) return { pr_number: prNumber, head, failed_checks: failedChecks, reason: "limit" };
+    // ADR 0119 決定2: 登録は pickup の契機 —— 宛先の question は拾うものが無いので突かない
+    if (registerCiRepair(deps.db, root, { prNumber, head, failedChecks }, deps.clock.now(), deps.assigneeDeps).type === "work") deps.pollNow?.();
+    return undefined;
+  };
+  /** ADR 0516 決定6: `escalate` と保護の PR は、開いている merge question を `ci_red` の文で立て直して倒す —— 倒した記録と同じ transaction で。 */
+  const fallToMergeQuestion = (root: Task, workspace: WorkspaceConfig, read: PrStateRead, fall: CiRedFall) =>
+    deps.db.transaction(() => {
+      const prompt = ciRedPrompt(`"${root.title}"'s PR #${fall.pr_number} has CI red that the board's CI repairs did not fix.`);
+      askMerge(deps.db, workspace, root, fall.pr_number, deps.clock.now(), read, { kind: "pushed" }, prompt, reviewMergePaths(workspace, root, read), undefined, { replaceOpen: true });
+      recordBoardFact(root.id, { kind: "ci_red_fell", ...fall });
+    })();
+  /** ADR 0516 決定6: `external` の PR には question が立たない —— 修理を止めたことを PR のコメントで GitHub に書き、GitHub が受けた後に刻む
+   *  (ADR 0405 決定3 (a))。落ちれば刻まず、次の tick が撃ち直す。 */
+  const commentCiRedFall = async (github: GitHubClient, root: Task, workspace: WorkspaceConfig, fall: CiRedFall) => {
+    const why = fall.reason === "limit" ? "this PR has had the two CI repairs the board gives a PR" : "the CI repair for this head settled with CI still red";
+    const body =
+      `The tidepool board stopped repairing this PR's red CI on ${fall.head}: ${why}. Failing checks: ${fall.failed_checks.join(", ")}. ` +
+      "If the failure is flaky, re-run the failed jobs here.";
+    try {
+      await github.addIssueComment({ workspace: checkedRoot(workspace, root.id), number: fall.pr_number, issueRepo: issueRepoOf(workspace)! }, body);
+    } catch (error) {
+      // GitHubClient.addIssueComment の契約: id を読めなかっただけで、コメントは GitHub に載った
+      if (!(error instanceof UnreadCommentIdError)) throw error;
+    }
+    recordBoardFact(root.id, { kind: "ci_red_fell", ...fall });
   };
   /** PR の根の着地は終わった —— 事実を根拠と着地した tip つきで1回刻み、以後この根は候補に入らない(ADR 0241 決定1 / ADR 0265 決定3 / ADR 0500 決定1)。 */
   const finishLanding = (
@@ -2950,6 +3015,12 @@ export function createLanding(deps: LandingDeps): Landing {
               recordPrOutcome(question.root, prOutcome(read, pr_number), deps.clock.now(), { question });
             }
             markIfConflicting(question.root, workspace, read);
+            // ADR 0516 決定1: merge question の開いている PR の CI を、ダイヤルに依らず読む
+            if (codeFailureOnBoardHead(question.root, read)) {
+              const root = getTask(deps.db, question.root)!;
+              const fall = pursueCiRepair(root, workspace, pr_number, read);
+              if (fall) fallToMergeQuestion(root, workspace, read, fall);
+            }
           } catch (error) {
             if (error instanceof DeclaredRepoMismatchError) {
               if (!isMarked(question.root) && getTask(deps.db, id)?.status === "todo") stopForRepoMismatch(question.root, error, deps.clock.now());
@@ -2978,6 +3049,10 @@ export function createLanding(deps: LandingDeps): Landing {
               settleConflictFromRecordedOutcome(id, exactProtectedBranchRef(workspace));
             }
             markIfConflicting(id, workspace, read);
+            if (codeFailureOnBoardHead(id, read)) {
+              const fall = pursueCiRepair(task, workspace, pr_number, read);
+              if (fall) await commentCiRedFall(github, task, workspace, fall);
+            }
           } catch (error) {
             if (error instanceof DeclaredRepoMismatchError) {
               if (!isMarked(id)) stopForRepoMismatch(id, error, deps.clock.now());
@@ -3042,19 +3117,18 @@ export function createLanding(deps: LandingDeps): Landing {
           // tick は印を持って読むので、収束の push と記録の間の値を読まない(ADR 0387 決定4)
           const lastPushed = lastPushedHead(deps.db, task_id);
           const red = ci === "failure" || (ci === "unreported" && unreportedCiGraceElapsed(deps.db, task_id, head, deps.clock.now()));
-          const ciPrompt: MergeQuestionPrompt | undefined = red
-            ? {
-                detail: `"${task.title}"'s auto_if_ci_green auto-merge ` +
-                  (ci === "failure"
-                    ? `found CI red on PR #${pr_number}`
-                    : `found no CI check reported on PR #${pr_number} in the ${UNREPORTED_CI_GRACE_TEXT} since ` +
-                      `${UNREPORTED_CI_GRACE_ORIGIN_TEXT}, so its CI-green condition cannot be observed`) +
-                  ".",
-                question: "Merge anyway, or hold?",
-                reason: ci === "failure" ? "ci_red" : "ci_unreported",
-                recommendation: "hold",
-              }
-            : undefined;
+          const ciPrompt: MergeQuestionPrompt | undefined = !red
+            ? undefined
+            : ci === "failure"
+              ? ciRedPrompt(`"${task.title}"'s auto_if_ci_green auto-merge found CI red on PR #${pr_number}.`)
+              : {
+                  detail: `"${task.title}"'s auto_if_ci_green auto-merge found no CI check reported on PR #${pr_number} in the ` +
+                    `${UNREPORTED_CI_GRACE_TEXT} since ${UNREPORTED_CI_GRACE_ORIGIN_TEXT}, so its CI-green condition cannot be observed.`,
+                  // ADR 0227 決定3: 猶予後の未報告は人間の merge が通るので、merge を選べる文のまま
+                  question: "Merge anyway, or hold?",
+                  reason: "ci_unreported",
+                  recommendation: "hold",
+                };
           // 積み残しは門と同じくキューに残す(ADR 0231 決定3)。CI を読んだ head と比べ、手元に無ければ sha で取る
           // (ADR 0242 決定1)。比べられなければ null(積み残し)。fetch を待つので面の読み直しより前に読む。
           // 最後に push した値と違う head は CI の色に依らず出所を読む(ADR 0387 決定1)
@@ -3089,10 +3163,26 @@ export function createLanding(deps: LandingDeps): Landing {
           };
           // ADR 0482 決定9: 保護ブランチとの conflict は追いつきへ渡し、この回は merge も question もしない。外の head は今の question の道のまま(決定4)
           if (pr.mergeable === "CONFLICTING" && head === lastPushed && catchUpIfBehind(pr)) continue;
+          // ADR 0516 決定2・5: 盤面が push した head の赤は、キューに残したまま修理を追う —— 承認待ちと、修理が倒れたときだけ今の CI 赤の question。
+          // 実行中が残る間と cancel だけの間は待つ。追いつきに渡らなかった CONFLICTING の読みは修理せず、今の道(question)へ
+          let fall: CiRedFall | undefined;
+          if (ci === "failure" && head === lastPushed && pr.mergeable !== "CONFLICTING") {
+            const verdict = ciRepairVerdict(pr.checks ?? []);
+            if (verdict === "running" || verdict === "cancelled") continue;
+            if (verdict === "code_failure") {
+              fall = pursueCiRepair(task, workspace, pr_number, pr);
+              if (!fall) continue;
+            }
+          }
           // 比べられなかった head は、最後に push した値と違えば祖先関係を確かめられない head と読む(ADR 0387 決定1)
           const origin: PrHeadOrigin = content?.head ?? (head === lastPushed ? { kind: "pushed" } : { kind: "not_pushed", lastPushed });
           const ask = (prompt?: MergeQuestionPrompt, referenceWarning?: MergeReferenceWarning) =>
-            askMerge(deps.db, workspace, task, pr_number, deps.clock.now(), pr, origin, prompt, pathReview, referenceWarning);
+            deps.db.transaction(() => {
+              const asked = askMerge(deps.db, workspace, task, pr_number, deps.clock.now(), pr, origin, prompt, pathReview, referenceWarning);
+              // ADR 0516 決定6: 倒した記録は、倒した question と同じ transaction で
+              if (fall && prompt === ciPrompt) recordBoardFact(task_id, { kind: "ci_red_fell", ...fall });
+              return asked;
+            })();
           const askSurface = (changed: string | null) => {
             if (changed === null && origin.kind !== "pushed") {
               ask(ciPrompt);

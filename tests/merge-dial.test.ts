@@ -763,7 +763,8 @@ it("CI 待ち行の PR が盤面の外で merge されていたら、次の poll
   expect(t.github.ciChecks).toHaveLength(before);
 });
 
-it("a CI failure during the auto_if_ci_green poll converts the queued auto-merge into an escalation question instead of merging", async () => {
+// ADR 0516 決定5: the board's own head failing as code is repaired under the root, not asked about
+it("a CI code failure during the auto_if_ci_green poll registers a CI repair under the root instead of merging or asking", async () => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
@@ -783,10 +784,8 @@ it("a CI failure during the auto_if_ci_green poll converts the queued auto-merge
 
   expect(t.github.merged).toEqual([]);
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
-  const question = board.find((x: any) => x.type === "question");
-  expect(question).toBeDefined();
-  expect(question.question_items[0].options).toEqual(["merge", "hold"]);
-  expect(question.question_items[0].recommendation).toBe("hold");
+  expect(board.filter((x: any) => x.type === "question")).toEqual([]);
+  expect(board.filter((x: any) => x.type === "work" && x.parent_id === task.id)).toHaveLength(1);
 });
 
 it("a risky decomposed child merges back, then its root integration PR asks for approval instead of auto-merge", async () => {

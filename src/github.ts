@@ -193,8 +193,15 @@ export interface PrHeadRef {
 /** GitHub's `mergeable` of a PR (ADR 0482 決定9): CONFLICTING is a conflict with its base; UNKNOWN is still being computed. */
 export type PrMergeable = "CONFLICTING" | "MERGEABLE" | "UNKNOWN";
 
-/** The PR's state, who merged it, head, live base and `mergeable`, read together (ADR 0265 決定5 / ADR 0376 決定1 / ADR 0395 決定4 /
- *  ADR 0482 決定9). `mergedBy` is `gh`'s `mergedBy.login`, null unless merged. */
+/** One check on the PR's head: a CheckRun's name and `conclusion`, or a StatusContext's context and `state`. `verdict` is null while
+ *  a CheckRun has not completed (ADR 0516 決定2). */
+export interface PrCheck {
+  name: string;
+  verdict: string | null;
+}
+
+/** The PR's state, who merged it, head, live base, `mergeable` and checks, read together (ADR 0265 決定5 / ADR 0376 決定1 / ADR 0395 決定4 /
+ *  ADR 0482 決定9 / ADR 0516 決定1). `mergedBy` is `gh`'s `mergedBy.login`, null unless merged. */
 export interface PrStateRead {
   state: PrState;
   mergedBy: string | null;
@@ -202,6 +209,7 @@ export interface PrStateRead {
   headRef?: PrHeadRef;
   base?: PrBase;
   mergeable?: PrMergeable;
+  checks?: PrCheck[];
 }
 
 /** The PR found on a task branch, whatever its state (ADR 0241 決定4). */
@@ -226,18 +234,20 @@ type GhPrState = {
   baseRefName?: string | null;
   baseRefOid?: string | null;
   mergeable?: PrMergeable;
+  statusCheckRollup?: RollupEntry[];
 };
 
 /** The `gh pr view --json` fields `prStateRead` parses. */
-const PR_STATE_FIELDS = "state,mergedBy,headRefOid,baseRefName,baseRefOid,headRefName,headRepository,mergeable";
+const PR_STATE_FIELDS = "state,mergedBy,headRefOid,baseRefName,baseRefOid,headRefName,headRepository,mergeable,statusCheckRollup";
 
 function prStateRead(parsed: GhPrState): PrStateRead {
-  const { state, mergedBy, headRefOid, headRefName, headRepository, baseRefName, baseRefOid, mergeable } = parsed;
+  const { state, mergedBy, headRefOid, headRefName, headRepository, baseRefName, baseRefOid, mergeable, statusCheckRollup } = parsed;
   return {
     state,
     mergedBy: mergedBy?.login ?? null,
     head: headRefOid,
     ...(mergeable && { mergeable }),
+    ...(statusCheckRollup && { checks: statusCheckRollup.map((c) => ({ name: c.name ?? c.context ?? "", verdict: c.conclusion || c.state || null })) }),
     ...(headRefName && headRepository?.nameWithOwner && { headRef: { branch: headRefName, repo: headRepository.nameWithOwner } }),
     ...(baseRefName && baseRefOid && { base: { branch: baseRefName, sha: baseRefOid } }),
   };
@@ -525,33 +535,55 @@ function authorshipOf(text: GqlAuthorship): IssueAuthorship {
 }
 
 /** One entry of `gh pr view --json statusCheckRollup`: a CheckRun carries its
- *  verdict in `conclusion`, a StatusContext in `state`. Only those two fields
- *  are read — `status` is implied by an empty `conclusion`. */
+ *  name in `name` and verdict in `conclusion`, a StatusContext in `context` and `state`. `status` is implied by an empty `conclusion`. */
 interface RollupEntry {
+  name?: string;
+  context?: string;
   conclusion?: string | null;
   state?: string | null;
 }
 
-/** 緑と読める判定値 / 赤と読める判定値(GitHub の CheckConclusionState と
- *  StatusState)。どちらにも無い値は未完了か未知で、pending。 */
-const CI_PASSED = ["SUCCESS", "SKIPPED", "NEUTRAL"];
-const CI_FAILED = [
-  "FAILURE",
-  "CANCELLED",
-  "TIMED_OUT",
-  "ACTION_REQUIRED",
-  "STARTUP_FAILURE",
-  "ERROR",
-];
+/** What a red CI asks of the board (ADR 0516 決定2): repair a code failure, wait out a cancel, or ask about a workflow approval. */
+export type CiRedKind = "code_failure" | "cancelled" | "action_required";
 
-function ciStatusOf(checks: RollupEntry[]): CiStatus {
+/** GitHub's CheckConclusionState and StatusState, the closed vocabulary a check's verdict is read in —— the one table both the merge gate's
+ *  colour and the CI repair verdict read. STALE is GitHub's final mark on a run that will never complete: neither running nor red. */
+const CHECK_VERDICTS = {
+  SUCCESS: "passed", SKIPPED: "passed", NEUTRAL: "passed",
+  FAILURE: "code_failure", TIMED_OUT: "code_failure", STARTUP_FAILURE: "code_failure", ERROR: "code_failure",
+  CANCELLED: "cancelled", ACTION_REQUIRED: "action_required",
+  PENDING: "running", EXPECTED: "running", STALE: "stale",
+} as const satisfies Record<string, "passed" | "running" | "stale" | CiRedKind>;
+
+type CheckKind = (typeof CHECK_VERDICTS)[keyof typeof CHECK_VERDICTS];
+
+const RED_KINDS: readonly CheckKind[] = ["code_failure", "cancelled", "action_required"];
+
+function checkKind({ verdict }: PrCheck): CheckKind {
+  // 判定の無い check も知らない判定値も、まだ終わっていない run として待つ
+  return verdict !== null && Object.hasOwn(CHECK_VERDICTS, verdict) ? CHECK_VERDICTS[verdict as keyof typeof CHECK_VERDICTS] : "running";
+}
+
+function ciStatusOf(checks: PrCheck[]): CiStatus {
   if (checks.length === 0) return "unreported";
-  // CheckRun は完了時の `conclusion`、StatusContext は `state` に判定を持つ。
-  // どちらも空 = まだ完了していない。知らない判定値は pending 側に落とす。
-  const verdicts = checks.map((c) => c.conclusion || c.state || "");
-  if (verdicts.some((v) => CI_FAILED.includes(v))) return "failure";
-  if (verdicts.some((v) => !CI_PASSED.includes(v))) return "pending";
+  const kinds = checks.map(checkKind);
+  if (kinds.some((kind) => RED_KINDS.includes(kind))) return "failure";
+  // 走っている・STALE・知らない判定値は緑に読まない(issue #427 の fail-closed)
+  if (kinds.some((kind) => kind !== "passed")) return "pending";
   return "success";
+}
+
+/** ADR 0516 決定2: what a PR's checks ask of CI repair —— "running" while any check has not finished (a red is acted on only once the
+ *  whole run is over), then a code failure over an approval wait over cancels; null when nothing is red. Separate from the merge gate's
+ *  colour (`CiStatus`). */
+export function ciRepairVerdict(checks: PrCheck[]): CiRedKind | "running" | null {
+  const kinds = new Set(checks.map(checkKind));
+  return (["running", "code_failure", "action_required", "cancelled"] as const).find((kind) => kinds.has(kind)) ?? null;
+}
+
+/** The names of the checks that failed as code (ADR 0516 決定2). */
+export function codeFailures(checks: PrCheck[]): string[] {
+  return checks.filter((c) => checkKind(c) === "code_failure").map(({ name }) => name);
 }
 
 /** Real implementation: shells out to `gh`/`git` as `tidepool-board[bot]` (ADR 0093)
@@ -741,20 +773,16 @@ export class GhCliClient implements GitHubClient {
     // `gh pr view --json statusCheckRollup` は未設定なら exit 0 + 空配列を返し、
     // 非ゼロ終了は「読めなかった」だけを意味する。token 取得(仲介への往復)も
     // 同じ try に入れて、どちらの失敗も pending / unreadable に倒す。
-    let parsed: GhPrState & { statusCheckRollup?: RollupEntry[] };
+    let parsed: GhPrState;
     try {
-      parsed = JSON.parse(
-        await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", `${PR_STATE_FIELDS},statusCheckRollup`]),
-      );
+      parsed = JSON.parse(await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]));
     } catch (err) {
       // ADR 0402 決定3: 版の門の拒否は読めなかったのではなく止まった —— 呼び手が待つか拒むかを決める
       if (err instanceof GhVersionError) throw err;
       return { ci: "pending", state: "unreadable" };
     }
-    return {
-      ci: ciStatusOf(parsed.statusCheckRollup ?? []),
-      ...prStateRead(parsed),
-    };
+    const read = prStateRead(parsed);
+    return { ci: ciStatusOf(read.checks ?? []), ...read };
   }
 
   async prepareMerge({ workspace, number }: PrRef): Promise<(head: string) => Promise<void>> {

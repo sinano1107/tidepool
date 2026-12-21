@@ -70,6 +70,7 @@ import {
   SETUP_REF_WRITE,
 } from "./harness.js";
 import {
+  AWAITING_APPROVAL,
   afterEachPush,
   agentQuarantines,
   answerLocalMerge,
@@ -760,7 +761,8 @@ it.each([
   const work = queueAutoMerge(db, clock, 1);
   let dial: MergeDial = "auto_if_ci_green";
   let child: Task | undefined;
-  github.scriptCiStatus(ci);
+  if (ci === "failure") github.scriptChecks(AWAITING_APPROVAL);
+  else github.scriptCiStatus(ci);
   afterCiRead(github, () => {
     dial = "escalate";
     child ??= attachUnsettledChild(db, clock, work.id);
@@ -2673,7 +2675,7 @@ it("CI 赤を読んでいる間に profile が解決できなくなった PR は
   const github = new FakeGitHubClient();
   queueAutoMerge(db, clock, 1);
   let resolveAuthority = (): AuthorityProfile => profile("auto_if_ci_green");
-  github.scriptCiStatus("failure");
+  github.scriptChecks(AWAITING_APPROVAL);
   afterCiRead(github, () => {
     if (github.ciChecks.length === 1) resolveAuthority = unresolvable;
   });

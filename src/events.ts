@@ -112,21 +112,28 @@ export type TaskCheckoutWriteObservation =
 
 export type HiddenGitignoreObservation = { paths: string[] } | { reason: string };
 
-/** Payloads are typed per-kind; adding a kind forces the writer through this
- *  union, which is what kills the "wrote to log but forgot stats" bug class. */
+/** CI 修理子の印(ADR 0516 決定5): 直す PR と、コードの失敗を読んだ head。登録の event と、宛先を問う question の保留中の子が運ぶ。 */
+export interface CiRepairMark {
+  pr_number: number;
+  head: string;
+}
+
 /** 担当を省いた書き込む子に写した担い手の名前と、その祖先(ADR 0459 決定1)。登録の event と承認待ちの子が運ぶ。 */
 export interface LineageCopy {
   name: string;
   ancestor_id: string;
 }
 
+/** Payloads are typed per-kind; adding a kind forces the writer through this
+ *  union, which is what kills the "wrote to log but forgot stats" bug class. */
 export type EventPayload =
   // based_on_decision points at the decision-log entry (event id) a decomposed
   // child rests on — stamped at registration so provenance never needs a join.
   // opened_on_event_ids: the events a repair / RCA child was opened on — its material objections (ADR 0171 決定1), or an RCA's one human stop (ADR 0310 決定4)
   // audited_probe: Interview の監査 review(ADR 0273 決定3・4)が監査する出題の event —— 監査の印はこれだけ
   // resolver: 解き手(ADR 0482 決定2 / ADR 0492 決定3)の印 —— 受ける書く先と、そこへ merge する相手側の ref。解き手の印はこれだけ
-  | { kind: "task_registered"; type: TaskType; title: string; based_on_decision?: number; integration_review?: boolean; opened_on_event_ids?: number[]; assignee_not_copied?: { name: string; reason: string }; assignee_from_lineage?: LineageCopy; audited_probe?: number; resolver?: ResolverMark }
+  // ci_repair: CI 修理子(ADR 0516 決定5)の印 —— 直す PR と、赤を読んだ head
+  | { kind: "task_registered"; type: TaskType; title: string; based_on_decision?: number; integration_review?: boolean; opened_on_event_ids?: number[]; assignee_not_copied?: { name: string; reason: string }; assignee_from_lineage?: LineageCopy; audited_probe?: number; resolver?: ResolverMark; ci_repair?: CiRepairMark }
   // interview_probe: Interview の root の出題(ADR 0253 決定1)。line は盤面が4つ全部から組む文で、読み手は今までどおり line を読む。
   // head は面接室の写しの commit —— 受験者は全部ここから分岐する(ADR 0263 決定6 / ADR 0273 決定3)。head の無い出題は無い(追記5)
   // judgment: 完了の verb が運ぶ判断(ADR 0278 決定4)。line は盤面が組む文で、読み手は今までどおり line を読む
@@ -277,6 +284,14 @@ export type EventPayload =
   // leaves the PR to GitHub's own surface — ADR 0079) reads back. sha は PR の作成前に盤面が push した
   // タスクブランチの commit(ADR 0231 決定4)
   | { kind: "pr_opened"; pr_number: number; sha: string }
+  // ADR 0516 決定2: 盤面が最後に push した head の、run が全部終わった後のコードの失敗を読み、追うと決めた —— 根に head ごとに1回刻む。待つ tick は刻まない
+  | { kind: "ci_red_read"; pr_number: number; head: string; failed_checks: string[] }
+  // ADR 0516 決定5・6: 盤面が最後に push した head のコードの失敗を読み、CI 修理子(担当が取れなければ代わりの担当の question)を立てた —— 根に刻む。
+  // task_id はその子か question。「同じ head に1つ」「PR に2つ」はこれから導く
+  | { kind: "ci_repair_registered"; pr_number: number; head: string; failed_checks: string[]; task_id: string }
+  // ADR 0516 決定6: CI 修理子を立てずに赤を人間へ倒した —— その head の修理が赤を残して決着したか(`repaired_red`)、PR の上限を超えたか(`limit`)。
+  // question か(`external` なら)PR のコメントと同じ時に根へ刻み、同じ head では倒し直さない
+  | { kind: "ci_red_fell"; pr_number: number; head: string; failed_checks: string[]; reason: "repaired_red" | "limit" }
   // ADR 0227 決定2: 盤面が開いている PR へ修理を push した —— 盤面名義の外向きの行為で、`pr_opened` と並んで
   // その sha の head の check 未報告の猶予の起点になる
   | { kind: "pr_branch_pushed"; pr_number: number; sha: string }

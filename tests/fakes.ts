@@ -48,6 +48,7 @@ import type {
   IssueView,
   OpenIssue,
   PostedComment,
+  PrCheck,
   PreparePushInput,
   PrMergeable,
   PrRef,
@@ -59,7 +60,7 @@ import type {
   RepoRef,
   RepoSlug,
 } from "../src/github.js";
-import { BOARD_APP_LOGIN, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
+import { BOARD_APP_LOGIN, ciRepairVerdict, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { comparedRepo, headRepoId, headRepoRecordRef, landingHeadRepo, leaseCheckedPushArgs, networkDestination, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import type { DeliveredIssue } from "../src/issue-trust.js";
@@ -599,6 +600,14 @@ interface FakePr {
   mergeable?: PrMergeable;
 }
 
+/** The checks a scripted CI colour carries unless a test names them. */
+const DEFAULT_CHECKS: Record<CiStatus, PrCheck[]> = {
+  success: [{ name: "test", verdict: "SUCCESS" }],
+  failure: [{ name: "test", verdict: "FAILURE" }],
+  pending: [{ name: "test", verdict: null }],
+  unreported: [],
+};
+
 /** The writer of a scripted issue and its string comments: a login with write on the repo. */
 const FAKE_ISSUE_WRITER = "maintainer";
 
@@ -635,7 +644,7 @@ export class FakeGitHubClient implements GitHubClient {
   private issueFailures = new Map<number, Error>();
   private issueGate: Promise<void> | null = null;
   private nextNumber = 1;
-  private ciStatus: CiStatus = "success";
+  private checks: PrCheck[] = DEFAULT_CHECKS.success;
   private issues = new Map<number, Issue & { state?: "open" | "closed" } & Partial<Pick<IssueView, "stateReason" | "duplicateOf">>>();
   private nextCommentId = 1000;
   readonly issueListFetches: CheckoutObservation<RepoRef>[] = [];
@@ -780,7 +789,7 @@ export class FakeGitHubClient implements GitHubClient {
     await this.ghGate();
     this.ciChecks.push({ path: ref.workspace.path, number: ref.number });
     if (unreadable) return { ci: "pending", state: "unreadable" };
-    return { ci: this.ciStatus, ...this.stateRead(ref) };
+    return { ci: this.ciStatus(), ...this.stateRead(ref) };
   }
 
   async prepareMerge(ref: PrRef): Promise<(head: string) => Promise<void>> {
@@ -876,6 +885,7 @@ export class FakeGitHubClient implements GitHubClient {
     const state = {
       state: this.stateOf(workspace, number), mergedBy: this.field(workspace, number, "merger") ?? null, head: this.headOf(workspace, number),
       mergeable: this.field(workspace, number, "mergeable") ?? "MERGEABLE",
+      checks: this.checks,
       ...(repo && branchName && { headRef: { repo, branch: branchName } }),
     };
     if (workspace.repo === undefined) return state;
@@ -1007,9 +1017,24 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   /** Scripts the CI readPullRequest returns from here on (issue #11) — default
-   *  "success" so tests unrelated to the merge dial never need to script it. */
+   *  "success" so tests unrelated to the merge dial never need to script it. The checks behind it are one check named "test" with
+   *  that colour's verdict: a "failure" is a code failure. */
   scriptCiStatus(status: CiStatus): void {
-    this.ciStatus = status;
+    this.checks = DEFAULT_CHECKS[status];
+  }
+
+  /** Scripts the checks every PR read carries from here on (ADR 0516 決定1); readPullRequest's CI colour is derived from them. */
+  scriptChecks(checks: PrCheck[]): void {
+    this.checks = checks;
+  }
+
+  /** The real client's colour rule over the scripted checks (`ciStatusOf`, private to it): any red verdict is a failure, anything not
+   *  finished —— a running check or GitHub's final STALE —— is pending. */
+  private ciStatus(): CiStatus {
+    if (this.checks.length === 0) return "unreported";
+    const verdicts = this.checks.map((check) => ciRepairVerdict([check]));
+    if (verdicts.some((verdict) => verdict !== null && verdict !== "running")) return "failure";
+    return verdicts.includes("running") || this.checks.some(({ verdict }) => verdict === "STALE") ? "pending" : "success";
   }
 
   /** Like GitHub, the posted comment joins the scripted issue's thread under the App's name (ADR 0451 決定2); a number with nothing
