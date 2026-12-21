@@ -5,7 +5,7 @@ import type { MergeDial } from "../src/registry.js";
 import { getTask, pickupTask, recordPrOpened, registerResolver, type Task } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace } from "./harness.js";
-import { finish, landingWork, mergeQuestions, openBoard, profile, promotionFailures, pushPrHead, recordPushedHeadRepo } from "./landing-fixture.js";
+import { AWAITING_APPROVAL, finish, landingWork, mergeQuestions, openBoard, profile, promotionFailures, pushPrHead, recordPushedHeadRepo } from "./landing-fixture.js";
 
 // ADR 0482 決定7 / ADR 0492 決定2: 根の解き手の pickup は、path が重なり人間を待たずに着地へ進む根と、path が重なる先の解き手を待つ。
 // 重なりは各根の `task/<root>` が保護ブランチに対して変える path で読む。
@@ -70,7 +70,7 @@ it("無人 merge の tick は、行がキューに残る回も question にな�
   expect(b.wakes()).toBe(1);
 
   b.openPr(b.root("other.txt"), 3, "auto_if_ci_green");
-  b.github.scriptCiStatus("failure");
+  b.github.scriptCiStatus("failure", AWAITING_APPROVAL);
   await b.landing.tick("auto_merge");
   expect(mergeQuestions(b.db)).toHaveLength(1);
   expect(b.wakes()).toBe(1);

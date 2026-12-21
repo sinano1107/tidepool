@@ -48,6 +48,7 @@ import type {
   IssueView,
   OpenIssue,
   PostedComment,
+  PrCheck,
   PreparePushInput,
   PrMergeable,
   PrRef,
@@ -599,6 +600,14 @@ interface FakePr {
   mergeable?: PrMergeable;
 }
 
+/** The checks a scripted CI colour carries unless a test names them. */
+const DEFAULT_CHECKS: Record<CiStatus, PrCheck[]> = {
+  success: [{ name: "test", verdict: "SUCCESS" }],
+  failure: [{ name: "test", verdict: "FAILURE" }],
+  pending: [{ name: "test", verdict: null }],
+  unreported: [],
+};
+
 /** The writer of a scripted issue and its string comments: a login with write on the repo. */
 const FAKE_ISSUE_WRITER = "maintainer";
 
@@ -636,6 +645,7 @@ export class FakeGitHubClient implements GitHubClient {
   private issueGate: Promise<void> | null = null;
   private nextNumber = 1;
   private ciStatus: CiStatus = "success";
+  private checks: PrCheck[] = DEFAULT_CHECKS.success;
   private issues = new Map<number, Issue & { state?: "open" | "closed" } & Partial<Pick<IssueView, "stateReason" | "duplicateOf">>>();
   private nextCommentId = 1000;
   readonly issueListFetches: CheckoutObservation<RepoRef>[] = [];
@@ -876,6 +886,7 @@ export class FakeGitHubClient implements GitHubClient {
     const state = {
       state: this.stateOf(workspace, number), mergedBy: this.field(workspace, number, "merger") ?? null, head: this.headOf(workspace, number),
       mergeable: this.field(workspace, number, "mergeable") ?? "MERGEABLE",
+      checks: this.checks,
       ...(repo && branchName && { headRef: { repo, branch: branchName } }),
     };
     if (workspace.repo === undefined) return state;
@@ -1007,9 +1018,11 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   /** Scripts the CI readPullRequest returns from here on (issue #11) — default
-   *  "success" so tests unrelated to the merge dial never need to script it. */
-  scriptCiStatus(status: CiStatus): void {
+   *  "success" so tests unrelated to the merge dial never need to script it —— and the checks every PR read carries (ADR 0516 決定1),
+   *  by default one check named "test" with that colour's verdict: a "failure" is a code failure. */
+  scriptCiStatus(status: CiStatus, checks: PrCheck[] = DEFAULT_CHECKS[status]): void {
     this.ciStatus = status;
+    this.checks = checks;
   }
 
   /** Like GitHub, the posted comment joins the scripted issue's thread under the App's name (ADR 0451 決定2); a number with nothing
