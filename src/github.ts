@@ -195,11 +195,18 @@ export type PrMergeable = "CONFLICTING" | "MERGEABLE" | "UNKNOWN";
 
 /** One check on the PR's head: a CheckRun's name and `conclusion`, or a StatusContext's context and `state`. `verdict` is null while
  *  a CheckRun has not completed (ADR 0516 決定2). `runId` is the Actions run a CheckRun's `detailsUrl` names, whose failed jobs' logs the
- *  board reads (決定7). */
+ *  board reads (決定7); `jobId` is its job, whose checkout names the merge ref's base (決定3). */
 export interface PrCheck {
   name: string;
   verdict: string | null;
   runId?: string;
+  jobId?: string;
+}
+
+/** A commit and its checks and statuses (ADR 0516 決定3). */
+export interface CommitChecks {
+  sha: string;
+  checks: PrCheck[];
 }
 
 /** The PR's state, who merged it, head, live base, `mergeable` and checks, read together (ADR 0265 決定5 / ADR 0376 決定1 / ADR 0395 決定4 /
@@ -256,8 +263,8 @@ function prStateRead(parsed: GhPrState): PrStateRead {
 }
 
 function prCheck({ name, context, conclusion, state, detailsUrl }: RollupEntry): PrCheck {
-  const runId = detailsUrl && /\/actions\/runs\/(\d+)\//.exec(detailsUrl)?.[1];
-  return { name: name ?? context ?? "", verdict: conclusion || state || null, ...(runId && { runId }) };
+  const [, runId, jobId] = (detailsUrl && /\/actions\/runs\/(\d+)\/(?:job\/(\d+))?/.exec(detailsUrl)) || [];
+  return { name: name ?? context ?? "", verdict: conclusion || state || null, ...(runId && { runId }), ...(jobId && { jobId }) };
 }
 
 /** ADR 0016's 確定的失敗 (permanent failure) of an issue-backed task's live
@@ -372,6 +379,12 @@ export interface GitHubClient {
   /** Reruns only the failed jobs of Actions run `runId` in the declared repo, as `gh run rerun --failed` does (ADR 0516 決定4).
    *  Throws when GitHub does not accept it. */
   rerunFailedJobs(ref: RepoRef, runId: string): Promise<void>;
+  /** One Actions job's whole log in the declared repo, as `gh run view --job <id> --log` prints it —— its checkout names the merge ref
+   *  the run tested (ADR 0516 決定3). Empty for a job with no log (cancelled before its first step). Throws when it cannot be read. */
+  readJobLog(ref: RepoRef, jobId: string): Promise<string>;
+  /** Each revision's commit (`main~3` follows first parents, as rev-parse does) and its checks and statuses in the declared repo, in one
+   *  read (ADR 0516 決定3); null for a revision that names no commit. Throws when it cannot be read. */
+  readCommitChecks(ref: RepoRef, revisions: string[]): Promise<Array<CommitChecks | null>>;
   /** The PR whose head is `branch` in the declared head repo, or null. Read before opening one (ADR 0241 決定4) and,
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
    *  Throws when it cannot be read. */
@@ -557,6 +570,11 @@ interface RollupEntry {
   detailsUrl?: string;
 }
 
+/** A commit's checks and statuses as the main check reads them (ADR 0516 決定3). A commit with over 100 is read by its first 100 ——
+ *  shortcut: a repo reporting more on one commit reads only part of it; page `contexts` when one does. */
+const COMMIT_CHECKS_FRAGMENT = `fragment commitChecks on Commit { oid statusCheckRollup { contexts(first: 100) { nodes { ` +
+  `... on CheckRun { name conclusion detailsUrl } ... on StatusContext { context state } } } } }`;
+
 /** What a red CI asks of the board (ADR 0516 決定2): repair a code failure, wait out a cancel, or ask about a workflow approval. */
 export type CiRedKind = "code_failure" | "cancelled" | "action_required";
 
@@ -593,6 +611,18 @@ function ciStatusOf(checks: PrCheck[]): CiStatus {
 export function ciRepairVerdict(checks: PrCheck[]): CiRedKind | "running" | null {
   const kinds = new Set(checks.map(checkKind));
   return (["running", "code_failure", "action_required", "cancelled"] as const).find((kind) => kinds.has(kind)) ?? null;
+}
+
+/** ADR 0516 決定3: why the board waits for the protected branch —— the failed run's base was red, cancelled, or reported nothing. */
+export type ProtectedBranchWaitReason = "failure" | "cancelled" | "unreported";
+
+/** ADR 0516 決定3: a protected branch commit's CI as the board's protected branch check reads it —— "running" while any check has not finished, then a cancel only
+ *  apart from passes, any other red as "failure", green only when every check passed, and "unreported" with none (or only STALE ones). */
+export function commitCiVerdict(checks: PrCheck[]): "success" | "running" | ProtectedBranchWaitReason {
+  const verdict = ciRepairVerdict(checks);
+  if (verdict === "running" || verdict === "cancelled") return verdict;
+  if (verdict !== null) return "failure";
+  return ciStatusOf(checks) === "success" ? "success" : "unreported";
 }
 
 /** ADR 0516 決定2・4: whether the CI repair flow acts on a PR's verdict —— a code failure (rerun, then repaired) or cancels only (rerun once). */
@@ -837,6 +867,36 @@ export class GhCliClient implements GitHubClient {
 
   async rerunFailedJobs({ workspace }: RepoRef, runId: string): Promise<void> {
     await this.gh(workspace, ["run", "rerun", runId, "--failed"]);
+  }
+
+  async readJobLog({ workspace }: RepoRef, jobId: string): Promise<string> {
+    try {
+      // a test job's whole log passes 1 MiB, Node's default output buffer
+      return await this.gh(workspace, ["run", "view", "--job", jobId, "--log"], undefined, { maxBuffer: 64 * 1024 * 1024 });
+    } catch (err) {
+      // a job cancelled before its first step has no log, and gh says `log not found` (job 156752398256): it has nothing to read, not a failed read
+      if (/log not found/.test(stderrOf(err))) return "";
+      throw err;
+    }
+  }
+
+  async readCommitChecks({ workspace }: RepoRef, revisions: string[]): Promise<Array<CommitChecks | null>> {
+    const repo = await this.warmDeclaredRepo(workspace, "gh api graphql");
+    const [owner = "", name = ""] = repo.split("/");
+    const query = `query($owner: String!, $name: String!, ${revisions.map((_, i) => `$r${i}: String!`).join(", ")}) { repository(owner: $owner, name: $name) { ` +
+      `${revisions.map((_, i) => `c${i}: object(expression: $r${i}) { ...commitChecks }`).join(" ")} } } ${COMMIT_CHECKS_FRAGMENT}`;
+    const output = await this.run(
+      ["api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, ...revisions.flatMap((revision, i) => ["-f", `r${i}=${revision}`])],
+      repo,
+      workspace,
+    );
+    type GqlCommit = { oid?: string; statusCheckRollup: { contexts: { nodes: RollupEntry[] } } | null } | null;
+    const commits = (parseJson(output) as { data?: { repository?: Record<string, GqlCommit> | null } } | undefined)?.data?.repository;
+    if (!commits) throw new Error(`\`gh api graphql\` returned no repository for ${repo}: ${excerpt(output) || "empty output"}`);
+    return revisions.map((_, i) => {
+      const commit = commits[`c${i}`];
+      return commit?.oid ? { sha: commit.oid, checks: (commit.statusCheckRollup?.contexts.nodes ?? []).map(prCheck) } : null;
+    });
   }
 
   /** ADR 0396 帰結: the author is the human who opened it, so the board's PR is matched by its head repo, never its author.

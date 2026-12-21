@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { ciFailureExcerpts } from "../src/ci-log.js";
+import { checkoutMergeBase, ciFailureExcerpts } from "../src/ci-log.js";
 
 // ADR 0516 決定7: 盤面が失敗したジョブのログ(`gh run view --log-failed`)から、ジョブごとのエラー箇所を切り出す。例は実際の CI のログを
 // 縮めたもの(shard の test は run 50713129320、lint は run 48988757762、typecheck は run 47507717349、20 分の上限で止まった shard は
@@ -122,4 +122,24 @@ it("抜粋の合計にも上限があり、使い切った後のジョブは名�
   expect(excerpts[0]!.text).not.toBe("");
   expect(excerpts.at(-1)).toEqual({ job: jobs.at(-1), text: "", truncated: true });
   expect(excerpts.reduce((sum, { text }) => sum + text.length, 0)).toBeLessThan(excerpts[0]!.text.length * jobs.length / 2);
+});
+
+// ADR 0516 決定3: 落ちた run が試した merge ref の base は、ジョブのログの `actions/checkout` の行から読む。例は run 50713129320 の check ジョブの
+// `gh run view --job <id> --log` を縮めたもの(#4917 の実測のコメント)
+const CHECKOUT_LOG = [
+  "check\tSet up job\t\uFEFF2026-12-21T02:16:58.1234567Z Current runner version: '2.330.0'",
+  "check\tRun actions/checkout@v7\t2026-12-21T02:17:00.5372130Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +0ecf3fee744d2bdf98f364b394b3bc4e3f05bcc0:refs/remotes/pull/4907/merge",
+  "check\tRun actions/checkout@v7\t2026-12-21T02:17:01.3019058Z Note: switching to 'refs/remotes/pull/4907/merge'.",
+  "check\tRun actions/checkout@v7\t2026-12-21T02:17:01.3023041Z HEAD is now at 0ecf3fe Merge 58fc30a2b8f1ac3de48aa39ac3b7950eff98a67b into fdf38edf4e1ca7310c3fe9e7a27e26911c2adecb",
+  "check\tRun npm run lint\t2026-12-21T02:17:20.0000000Z Checked 412 files.",
+].join("\n");
+
+it("checkout が PR の head を merge した行から、その base を読む", () => {
+  expect(checkoutMergeBase(CHECKOUT_LOG, "58fc30a2b8f1ac3de48aa39ac3b7950eff98a67b")).toBe("fdf38edf4e1ca7310c3fe9e7a27e26911c2adecb");
+});
+
+it("別の head を merge した checkout と、merge ref を checkout しないログからは base を読まない", () => {
+  expect(checkoutMergeBase(CHECKOUT_LOG, "1111111111111111111111111111111111111111")).toBeUndefined();
+  expect(checkoutMergeBase("check\tRun actions/checkout@v7\t2026-12-21T02:17:01.3023041Z HEAD is now at 58fc30a Fix the lint", "58fc30a2b8f1ac3de48aa39ac3b7950eff98a67b"))
+    .toBeUndefined();
 });

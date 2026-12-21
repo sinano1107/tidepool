@@ -74,3 +74,12 @@ function errorText(lines: string[]): { text: string; keepEnd: boolean } {
   if (playwright >= 0) return { text: text(lines.slice(playwright, end)), keepEnd: false };
   return { text: text(lines.slice(lines.lastIndexOf("##[endgroup]", error) + 1, end)), keepEnd: true };
 }
+
+/** `actions/checkout`'s line after checking out a `pull_request` run's merge ref: `HEAD is now at <short> Merge <head> into <base>`. */
+const CHECKOUT_MERGE = /HEAD is now at [0-9a-f]+ Merge ([0-9a-f]{40}) into ([0-9a-f]{40})\b/g;
+
+/** ADR 0516 決定3: the protected branch commit a run tested PR head `head` against —— the base of the merge ref one of its jobs' checkout
+ *  names (`gh run view --job <id> --log`). Undefined when the log has no checkout of a merge of that head. */
+export function checkoutMergeBase(log: string, head: string): string | undefined {
+  return [...log.matchAll(CHECKOUT_MERGE)].find(([, merged]) => merged === head)?.[2];
+}
