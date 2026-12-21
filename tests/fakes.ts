@@ -915,21 +915,29 @@ export class FakeGitHubClient implements GitHubClient {
     return log;
   }
 
-  /** The runs whose failed jobs were rerun (ADR 0516 決定4), in call order —— a refused rerun is not listed. */
+  /** The runs whose failed jobs a rerun was asked for (ADR 0516 決定4), in call order —— refused ones included. */
   readonly failedJobReruns: string[] = [];
-  private rerunFailure: Error | null = null;
+  private rerunFailures: Record<string, Error> = {};
+  private rerunGate: Promise<void> | null = null;
 
   /** Like GitHub, a rerun leaves the checks as scripted: the test scripts what the rerun's attempt reports. */
   async rerunFailedJobs({ workspace }: RepoRef, runId: string): Promise<void> {
     workspaceNetworkDestination(workspace);
     await this.ghGate();
-    if (this.rerunFailure) throw this.rerunFailure;
     this.failedJobReruns.push(runId);
+    if (this.rerunGate) await this.rerunGate;
+    const failure = this.rerunFailures[runId];
+    if (failure) throw failure;
   }
 
-  /** Makes every rerun from here on throw as GitHub refusing it; null accepts them again. */
-  scriptRerunFailure(err: Error | null): void {
-    this.rerunFailure = err;
+  /** Makes the reruns of these runs throw from here on, as GitHub refusing them; other runs are accepted. */
+  scriptRerunFailures(failures: Record<string, Error>): void {
+    this.rerunFailures = failures;
+  }
+
+  /** Holds every rerun (listed in `failedJobReruns` at once) until `gate` resolves; null lets later reruns through. */
+  scriptRerunGate(gate: Promise<void> | null): void {
+    this.rerunGate = gate;
   }
 
   /** Scripts what `gh run view <run> --log-failed` prints per run from here on, or the failure a run's read throws. */

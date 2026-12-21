@@ -595,9 +595,19 @@ export function ciRepairVerdict(checks: PrCheck[]): CiRedKind | "running" | null
   return (["running", "code_failure", "action_required", "cancelled"] as const).find((kind) => kinds.has(kind)) ?? null;
 }
 
+/** ADR 0516 決定2・4: whether the CI repair flow acts on a PR's verdict —— a code failure (rerun, then repaired) or cancels only (rerun once). */
+export function isPursuedCiRed(verdict: CiRedKind | "running" | null): verdict is "code_failure" | "cancelled" {
+  return verdict === "code_failure" || verdict === "cancelled";
+}
+
 /** The checks that failed as code (ADR 0516 決定2). */
 export function codeFailures(checks: PrCheck[]): PrCheck[] {
   return checks.filter((c) => checkKind(c) === "code_failure");
+}
+
+/** The checks that were cancelled (ADR 0516 決定2・4). */
+export function cancelledChecks(checks: PrCheck[]): PrCheck[] {
+  return checks.filter((c) => checkKind(c) === "cancelled");
 }
 
 /** What a `gh` child reads on stdin, and how much output it may print when more than Node's default 1 MiB. */

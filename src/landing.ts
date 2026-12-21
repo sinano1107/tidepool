@@ -14,7 +14,7 @@ import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventOrigin, type EventRowOf, latestEventOfTask, listEvents, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type TaskScopedPayload } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
-import { ciRepairVerdict, codeFailures, forkPrCredentialRefusal, type GitHubClient, type PrCheck, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
+import { cancelledChecks, ciRepairVerdict, codeFailures, forkPrCredentialRefusal, type GitHubClient, isPursuedCiRed, type PrCheck, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { composeGitHubBody, GITHUB_BODY_MAX, GITHUB_PR_TITLE_MAX, wrapReferencesInBackticks } from "./github-body.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
@@ -1574,18 +1574,24 @@ const CI_RED_QUESTION = "The board does not merge while CI is red: if the failur
 
 const ciRedPrompt = (detail: string): MergeQuestionPrompt => ({ detail, question: CI_RED_QUESTION, reason: "ci_red", recommendation: "hold" });
 
-/** ADR 0516 決定2・4・6: 根の記録から、赤の読みを刻んだ head、失敗したジョブを再実行させた head、PR に CI 修理子(代わりの担当の question を含む)を
- *  立てた head(立てた順)、人間へ倒した head。 */
+/** ADR 0516 決定2・4・6: 根の記録の PR `prNumber` から、赤の読みを刻んだ head、失敗したジョブを再実行させた head と run(`rerunKey`)、CI 修理子
+ *  (代わりの担当の question を含む)を立てた head(立てた順)、人間へ倒した head。 */
 function ciRedRecordOf(db: Db, rootId: string, prNumber: number) {
   const record = { read: new Set<string>(), rerun: new Set<string>(), repaired: [] as string[], fell: new Set<string>() };
   for (const { payload } of listEvents(db, rootId)) {
+    if (!("pr_number" in payload) || payload.pr_number !== prNumber) continue;
     if (payload.kind === "ci_red_read") record.read.add(payload.head);
-    else if (payload.kind === "ci_failed_jobs_rerun") record.rerun.add(payload.head);
-    else if (payload.kind === "ci_repair_registered" && payload.pr_number === prNumber) record.repaired.push(payload.head);
+    else if (payload.kind === "ci_failed_jobs_rerun") for (const runId of payload.run_ids) record.rerun.add(rerunKey(payload.head, runId));
+    else if (payload.kind === "ci_repair_registered") record.repaired.push(payload.head);
     else if (payload.kind === "ci_red_fell") record.fell.add(payload.head);
   }
   return record;
 }
+
+const rerunKey = (head: string, runId: string) => `${head} ${runId}`;
+
+/** The Actions runs behind `checks`, once each —— a check without a run (a commit status from another CI) has none. */
+const runIdsOf = (checks: PrCheck[]) => [...new Set(checks.flatMap(({ runId }) => (runId ? [runId] : [])))];
 
 type CiRedFall = Omit<Extract<TaskScopedPayload, { kind: "ci_red_fell" }>, "kind">;
 
@@ -1948,11 +1954,11 @@ export function createLanding(deps: LandingDeps): Landing {
    *  conflict(追いつきが受け持つ)・実行中・承認待ちは追わない。印は await の後に見る —— 印の付いた PR は執行中の回答か tick が扱う。 */
   const ciRedOnBoardHead = (rootId: string, read: PrStateRead | null): read is PrStateRead =>
     read?.state === "OPEN" && !isMarked(rootId) && read.mergeable !== "CONFLICTING" && read.head === lastPushedHead(deps.db, rootId) &&
-    ["code_failure", "cancelled"].includes(ciRepairVerdict(read.checks ?? []) ?? "");
+    isPursuedCiRed(ciRepairVerdict(read.checks ?? []));
   /** ADR 0516 決定7: 失敗したジョブのログ —— 盤面の身元で run ごとに1回読む。読めなかった run はその名を残し、読めた run の抜粋は使う。宣言の食い違いと
    *  版の門の拒否は読めなかったのでなく止まったので、呼び手の停止へ投げる。 */
   const readCiFailureLogs = async (github: GitHubClient, workspace: WorkspaceConfig, rootId: string, failed: PrCheck[]): Promise<CiFailureLogs> => {
-    const runIds = [...new Set(failed.flatMap(({ runId }) => (runId ? [runId] : [])))];
+    const runIds = runIdsOf(failed);
     const reads = await Promise.allSettled(runIds.map((runId) => github.readFailedJobLogs({ workspace: checkedRoot(workspace, rootId) }, runId)));
     const logs: string[] = [];
     const unreadRunIds: string[] = [];
@@ -1964,7 +1970,7 @@ export function createLanding(deps: LandingDeps): Landing {
     });
     return { runIds, unreadRunIds, excerpts: ciFailureExcerpts(logs) };
   };
-  /** ADR 0516 決定4・5・6: コードの失敗か cancel だけを読んだ PR で、まずその head の失敗した(cancel された)ジョブを1回再実行させ、また赤なら CI 修理子を立てる。
+  /** ADR 0516 決定4・5・6: コードの失敗か cancel だけを読んだ PR で、まずその head の失敗した・cancel されたジョブを run ごとに1回再実行させ、また赤なら CI 修理子を立てる。
    *  また cancel だけなら何もしない。門が閉じている(未決着の修理か、その宛先の question)・修理の commit がまだ push されていない・その head でもう倒した間は
    *  何もしない。その head の修理が赤を残して決着したか、PR に2つ立てた後なら、立てずに倒れる理由を返す —— 倒すのは面ごとの呼び手。
    *  `live` は PR がまだ呼び手の面にあるか(回答・決着・キューの外れ)—— ログを待った後に読み直す。 */
@@ -1976,18 +1982,26 @@ export function createLanding(deps: LandingDeps): Landing {
     const record = ciRedRecordOf(deps.db, root.id, prNumber);
     if (record.fell.has(head)) return undefined;
     const cancelledOnly = ciRepairVerdict(checks ?? []) === "cancelled";
-    const failed = cancelledOnly ? [] : codeFailures(checks ?? []);
+    const failed = codeFailures(checks ?? []);
     const failedChecks = failed.map(({ name }) => name);
     // 読んだ事実は登録か倒れる前に、head ごとに1回 —— 登録や question が落ちても読んだことは真なので、同じ transaction に入れない
     if (!cancelledOnly && !record.read.has(head)) recordBoardFact(root.id, { kind: "ci_red_read", pr_number: prNumber, head, failed_checks: failedChecks });
-    // ADR 0516 決定4: 修理か倒れる前に head ごとに1回、失敗したジョブだけを再実行させ、その結果は後の tick が読む。run の無い check(Actions でない status)は
-    // 再実行できないので飛ばす
-    const red = cancelledOnly ? (checks ?? []).filter((check) => ciRepairVerdict([check]) === "cancelled") : failed;
-    const runIds = [...new Set(red.flatMap(({ runId }) => (runId ? [runId] : [])))];
-    if (!record.rerun.has(head) && runIds.length > 0) {
-      await Promise.all(runIds.map((runId) => github.rerunFailedJobs({ workspace: checkedRoot(workspace, root.id) }, runId)));
-      // ADR 0405 決定3 (a): GitHub が全部受けた後に刻む —— 落ちれば刻まず、次の tick が撃ち直す
-      recordBoardFact(root.id, { kind: "ci_failed_jobs_rerun", pr_number: prNumber, head, run_ids: runIds });
+    // ADR 0516 決定4: 修理か倒れる前に、失敗した・cancel されたジョブを持つ run を head ごとに1回ずつ再実行させ、その結果は後の tick が読む —— 別の run の
+    // cancel を残すと、失敗が緑になった後に cancel だけが再実行されずに残る。run の無い check は再実行できないので飛ばす
+    const rerunTargets = [...failed, ...cancelledChecks(checks ?? [])];
+    const unrerun = runIdsOf(rerunTargets).filter((runId) => !record.rerun.has(rerunKey(head, runId)));
+    if (unrerun.length > 0) {
+      const reruns = await Promise.allSettled(unrerun.map((runId) => github.rerunFailedJobs({ workspace: checkedRoot(workspace, root.id) }, runId)));
+      // ADR 0405 決定3 (a): GitHub が受けた run だけを刻む —— 受けなかった run は刻まず、次の tick が撃ち直す。待つ間に重なった tick が刻んだ run は刻み直さない。
+      // 受けた外の書き込みは、待つ間に PR が面を離れても head が進んでも真なので刻む
+      const recorded = ciRedRecordOf(deps.db, root.id, prNumber).rerun;
+      const accepted = unrerun.filter((runId, i) => reruns[i]!.status === "fulfilled" && !recorded.has(rerunKey(head, runId)));
+      if (accepted.length > 0) recordBoardFact(root.id, { kind: "ci_failed_jobs_rerun", pr_number: prNumber, head, run_ids: accepted });
+      reruns.forEach((rerun, i) => {
+        if (rerun.status === "fulfilled") return;
+        if (rerun.reason instanceof DeclaredRepoMismatchError || rerun.reason instanceof GhVersionError) throw rerun.reason;
+        console.error(`[landing] GitHub did not rerun run ${unrerun[i]}'s failed jobs for root ${root.id}; the next tick retries:`, rerun.reason);
+      });
       return undefined;
     }
     // ADR 0516 決定2: 再実行でもまた cancel されたら、新しい head か GitHub での再実行で結果が変わるまで待つ —— 止めたのは人間か GitHub で、直すものが無い
@@ -3209,7 +3223,7 @@ export function createLanding(deps: LandingDeps): Landing {
           if (ci === "failure" && head === lastPushed && pr.mergeable !== "CONFLICTING") {
             const verdict = ciRepairVerdict(pr.checks ?? []);
             if (verdict === "running") continue;
-            if (verdict === "code_failure" || verdict === "cancelled") {
+            if (isPursuedCiRed(verdict)) {
               fall = await pursueCiRepair(github, task, workspace, pr_number, pr, () => isQueuedForAutoMerge(deps.db, task_id));
               if (!fall) continue;
             }

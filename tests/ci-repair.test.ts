@@ -204,15 +204,65 @@ it.each(["escalate", "auto_if_ci_green", "external"] as const)("%s の cancel �
 it("GitHub が再実行を受けなかった回は何も刻まず、次の tick が撃ち直す", async () => {
   const scene = await prRoot("ci-rerun-refused", "escalate");
   scene.github.scriptChecks(RERUNNABLE_RED);
-  scene.github.scriptRerunFailure(new Error("HTTP 403: Resource not accessible by integration"));
+  scene.github.scriptRerunFailures({ "101": new Error("HTTP 403: Resource not accessible by integration") });
 
   await scene.landing.tick("outside_merge");
 
   expect(rerunEvents(scene)).toEqual([]);
   expect(ciRepairs(scene)).toEqual([]);
-  scene.github.scriptRerunFailure(null);
+  scene.github.scriptRerunFailures({});
   await scene.landing.tick("outside_merge");
-  expect(scene.github.failedJobReruns).toEqual(["101"]);
+  expect(scene.github.failedJobReruns).toEqual(["101", "101"]);
+  expect(rerunEvents(scene)).toHaveLength(1);
+  expect(ciRepairs(scene)).toEqual([]);
+});
+
+const FAILED_AND_CANCELLED = [{ name: "test (ubuntu)", verdict: "FAILURE", runId: "101" }, { name: "test (macos)", verdict: "CANCELLED", runId: "102" }];
+
+it("失敗した run と cancel された run が別でも、両方を再実行する", async () => {
+  const scene = await prRoot("ci-rerun-failed-and-cancelled", "escalate");
+  scene.github.scriptChecks(FAILED_AND_CANCELLED);
+
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual(["101", "102"]);
+  expect(rerunEvents(scene).map(({ payload }) => payload.kind === "ci_failed_jobs_rerun" && payload.run_ids)).toEqual([["101", "102"]]);
+});
+
+it("GitHub が一部の run の再実行だけを受けると、受けた run だけを刻み、次の tick は受けなかった run だけを撃ち直し、その後の赤で CI 修理子へ進む", async () => {
+  const scene = await prRoot("ci-rerun-partial", "escalate");
+  scene.github.scriptChecks(FAILED_AND_CANCELLED);
+  scene.github.scriptRerunFailures({ "102": new Error("HTTP 502: Bad Gateway") });
+
+  await scene.landing.tick("outside_merge");
+
+  expect(rerunEvents(scene).map(({ payload }) => payload.kind === "ci_failed_jobs_rerun" && payload.run_ids)).toEqual([["101"]]);
+  scene.github.scriptRerunFailures({});
+  await scene.landing.tick("outside_merge");
+  expect(scene.github.failedJobReruns).toEqual(["101", "102", "102"]);
+  expect(rerunEvents(scene).map(({ payload }) => payload.kind === "ci_failed_jobs_rerun" && payload.run_ids)).toEqual([["101"], ["102"]]);
+  expect(ciRepairs(scene)).toEqual([]);
+
+  await scene.landing.tick("outside_merge");
+
+  expect(ciRepairs(scene)).toHaveLength(1);
+  expect(scene.github.failedJobReruns).toHaveLength(3);
+});
+
+it("再実行を待つ間に重なった tick が同じ run の再実行を刻んでも、待ち終えた tick は刻み直さない", async () => {
+  const scene = await prRoot("ci-rerun-overlapping-ticks", "escalate");
+  scene.github.scriptChecks(RERUNNABLE_RED);
+  let release!: () => void;
+  scene.github.scriptRerunGate(new Promise((resolve) => (release = resolve)));
+
+  const first = scene.landing.tick("outside_merge");
+  await vi.waitFor(() => expect(scene.github.failedJobReruns).toHaveLength(1));
+  scene.github.scriptRerunGate(null);
+  await scene.landing.tick("outside_merge");
+  expect(rerunEvents(scene)).toHaveLength(1);
+  release();
+  await first;
+
   expect(rerunEvents(scene)).toHaveLength(1);
   expect(ciRepairs(scene)).toEqual([]);
 });
