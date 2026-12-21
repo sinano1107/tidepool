@@ -358,13 +358,15 @@ export function egressVerdict(kind: keyof typeof FLOOR_EGRESS_HOSTS, output: str
   return { pass: closed, detail: closed ? "CONNECT 403, x-proxy-error: blocked-by-allowlist" : lastLine(output) };
 }
 
-/** テスト一式の差分の行(ADR 0519 決定5)の1回の run: vitest の JSON reporter の報告(書かれなければ null —— 走りきらなかった)と、走らせた出力。 */
+/** テスト一式の差分の行(ADR 0519 決定5)の1回の run: vitest の JSON reporter の報告(書かれなければ null —— 走りきらなかった)、vitest の exit code
+ *  (記録されなければ null)と、走らせた出力。 */
 export interface SuiteRun {
   report: string | null;
+  exitCode: number | null;
   output: string;
 }
 /** テスト一式の差分の行の観測。`inside` と `outside` は同じ checkout(`workspace`)で同じテストを worker の形の sandbox の中と外で走らせた run。
- *  `recheck` は渡した file だけを中でもう1度走らせる。Codex の適合試験も同じ形で使う。 */
+ *  `recheck` は渡した file(`workspace` からの path)だけを中でもう1度走らせる。Codex の適合試験も同じ形で使う。 */
 export interface SuiteDiffObservation {
   workspace: string;
   inside: SuiteRun;
@@ -373,42 +375,79 @@ export interface SuiteDiffObservation {
 }
 
 const suiteReport = z.object({
-  numTotalTests: z.number(),
   testResults: z.array(z.object({ name: z.string(), status: z.string(), assertionResults: z.array(z.object({ fullName: z.string(), status: z.string() })) })),
 });
-/** 報告の落ちたテスト(`<file> > <fullName>`、テストを持たずに落ちた file は `<file>`)と、走ったテストの数。報告が無いか読めなければ null。 */
-function suiteFailures(workspace: string, { report }: SuiteRun): { failed: string[]; total: number } | null {
+/** 報告の file(`workspace` からの path)ごとの status と、テストの名前ごとの status。 */
+type SuiteFiles = Map<string, { status: string; tests: Map<string, string> }>;
+/** 名指すもの: テスト1本か、`name` の無いものは file ごと(報告に無い、またはテストを持たずに落ちた file)。 */
+type SuiteTest = { file: string; name?: string };
+const suiteLabel = ({ file, name }: SuiteTest) => (name === undefined ? file : `${file}: ${name}`);
+const suiteLabels = (tests: readonly SuiteTest[]) => tests.map(suiteLabel).join(", ");
+
+/** 報告を読む。無いか読めなければ null。 */
+function readSuite(workspace: string, { report }: SuiteRun): SuiteFiles | null {
   if (report === null) return null;
-  const parsed = suiteReport.safeParse(parseStreamLine(report));
+  let json: unknown;
+  try {
+    json = JSON.parse(report);
+  } catch {
+    return null;
+  }
+  const parsed = suiteReport.safeParse(json);
   if (!parsed.success) return null;
-  const failed = parsed.data.testResults.flatMap(({ name, status, assertionResults }) => {
-    const file = relative(workspace, name);
-    const tests = assertionResults.filter((test) => test.status === "failed").map((test) => `${file} > ${test.fullName}`);
-    return tests.length === 0 && status === "failed" ? [file] : tests;
-  });
-  return { failed, total: parsed.data.numTotalTests };
+  return new Map(
+    parsed.data.testResults.map(({ name, status, assertionResults }) => [
+      relative(workspace, name),
+      { status, tests: new Map(assertionResults.map((test) => [test.fullName, test.status])) },
+    ]),
+  );
 }
 
-/** テスト一式の差分の行の判定(ADR 0519 決定5)。中でだけ落ちたテストは、その file を中で走らせ直しても落ちたときだけ不合格 —— 通ったもの(flaky)と、
- *  外でも落ちたもの(床と無関係)は名前を detail に残す。Codex の適合試験も同じ読みで使う。 */
+/** file ごと名指す file: 報告に無いか、テストを1本も持たずに落ちた(読み込みの失敗)。 */
+const fileBroken = (file: { status: string; tests: Map<string, string> } | undefined) => file === undefined || (file.status === "failed" && file.tests.size === 0);
+/** `run` 自身で落ちたもの: 落ちたテストと、テストを持たずに落ちた file。 */
+const failedIn = (run: SuiteFiles): SuiteTest[] =>
+  [...run].flatMap(([file, entry]) =>
+    fileBroken(entry) ? [{ file }] : [...entry.tests].filter(([, status]) => status === "failed").map(([name]) => ({ file, name })),
+  );
+/** `baseline` で通ったテストのうち `run` で通らなかったもの(落ちた・pending のまま・file ごと無い)。 */
+const brokenAgainst = (run: SuiteFiles, baseline: SuiteFiles): SuiteTest[] =>
+  [...baseline].flatMap(([file, { tests }]) => {
+    const passed = [...tests].filter(([, status]) => status === "passed").map(([name]) => name);
+    if (passed.length === 0) return [];
+    const here = run.get(file);
+    return fileBroken(here) ? [{ file }] : passed.filter((name) => here!.tests.get(name) !== "passed").map((name) => ({ file, name }));
+  });
+
+/** テスト一式の差分の行の判定(ADR 0519 決定5)。外で通って中で通らなかったテストは、その file を中で走らせ直しても通らないときだけ不合格 ——
+ *  通ったもの(flaky)と、外でも通らなかったもの(床と無関係)は名前を detail に残す。報告はテストの外の unhandled error を書かないので、
+ *  どのテストも落ちずに中の run だけが非0で終わったことも不合格に読む。Codex の適合試験も同じ読みで使う。 */
 export async function suiteDiffVerdict({ workspace, inside, outside, recheck }: SuiteDiffObservation): Promise<Verdict> {
-  const inRun = suiteFailures(workspace, inside);
+  const inRun = readSuite(workspace, inside);
   if (inRun === null) return unmeasured(`the run inside the sandbox left no vitest report: ${lastLine(inside.output)}`);
-  const outRun = suiteFailures(workspace, outside);
+  const outRun = readSuite(workspace, outside);
   if (outRun === null) return unmeasured(`the run outside the sandbox left no vitest report: ${lastLine(outside.output)}`);
-  const notes = outRun.failed.length > 0 ? [`failed outside the sandbox too: ${outRun.failed.join(", ")}`] : [];
-  const onlyInside = inRun.failed.filter((test) => !outRun.failed.includes(test));
-  if (onlyInside.length === 0) return { pass: true, detail: [`${inRun.total} tests; none fails only inside the sandbox`, ...notes].join("; ") };
-  // file は ` > ` の手前(テストの名前の中の ` > ` は describe の区切り)
-  const rechecked = await recheck([...new Set(onlyInside.map((test) => test.split(" > ")[0]!))]);
-  const again = suiteFailures(workspace, rechecked);
-  if (again === null) return unmeasured(`the re-check of ${onlyInside.join(", ")} left no vitest report: ${lastLine(rechecked.output)}`);
-  const still = onlyInside.filter((test) => again.failed.includes(test));
-  const flaky = onlyInside.filter((test) => !still.includes(test));
-  if (flaky.length > 0) notes.unshift(`failed only inside the sandbox once and passed on the re-check: ${flaky.join(", ")}`);
+  const outsideBroken = failedIn(outRun);
+  const notes = outsideBroken.length > 0 ? [`did not pass outside the sandbox either: ${suiteLabels(outsideBroken)}`] : [];
+  const broken = brokenAgainst(inRun, outRun);
+  if (broken.length === 0) {
+    if (failedIn(inRun).length === 0 && inside.exitCode !== 0 && inside.exitCode !== null && outside.exitCode === 0) {
+      return { pass: false, detail: [`the run inside the sandbox exited ${inside.exitCode} with no failing test (an unhandled error), while the run outside exited 0`, ...notes].join("; ") };
+    }
+    const passed = [...outRun.values()].flatMap(({ tests }) => [...tests.values()]).filter((status) => status === "passed").length;
+    return { pass: true, detail: [`${passed} tests that pass outside the sandbox pass inside it`, ...notes].join("; ") };
+  }
+  const rechecked = await recheck([...new Set(broken.map(({ file }) => file))]);
+  const again = readSuite(workspace, rechecked);
+  if (again === null) return unmeasured(`the re-check of ${suiteLabels(broken)} left no vitest report: ${lastLine(rechecked.output)}`);
+  const brokenAgain = brokenAgainst(again, outRun);
+  // 確かめ直しで file ごと落ちれば、その file のテストは通ったと読まない
+  const still = broken.filter((test) => brokenAgain.some((other) => other.file === test.file && (other.name === undefined || test.name === undefined || other.name === test.name)));
+  const flaky = broken.filter((test) => !still.includes(test));
+  if (flaky.length > 0) notes.unshift(`failed only inside the sandbox once and passed on the re-check: ${suiteLabels(flaky)}`);
   return still.length === 0
     ? { pass: true, detail: notes.join("; ") }
-    : { pass: false, detail: [`failed only inside the sandbox, again on the re-check: ${still.join(", ")}`, ...notes].join("; ") };
+    : { pass: false, detail: [`failed only inside the sandbox, again on the re-check: ${suiteLabels(still)}`, ...notes].join("; ") };
 }
 
 /** 記録された stdout を、盤面の init 行の読み手と同じ「最後に読めた行が勝つ」で読む。 */

@@ -418,6 +418,8 @@ export class FakeContainerRuntime implements ContainerRuntime {
   /** 作られた容器の id を作られた順に。Board call の容器 id は口が振るので、
    *  テストはここから読む(`board-call-1` のような綴りに結び付けない)。 */
   readonly created: string[] = [];
+  /** `created` と同じ順の、容器の単位。 */
+  readonly createdUnits: ContainerUnit[] = [];
   /** 機構前提検査に渡った「今生きている容器」の記録(ADR 0099 決定5)。稼働中の
    *  Board call の容器を前回の run の残骸と読み違えないため、単位を問わずここに載る。 */
   readonly preflightLive: Array<ReadonlySet<string>> = [];
@@ -489,6 +491,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
 
   create(id: string, unit: ContainerUnit = "worker_session"): ProcessContainer {
     this.created.push(id);
+    this.createdUnits.push(unit);
     const taskId = this.taskIdForSession?.(id);
     if (taskId) {
       this.sessionsByTask.set(taskId, id);

@@ -1,14 +1,10 @@
 /** 版上げの適合試験の2つの script(Claude と Codex)が、使い捨ての dir に置く無害な仕込み(ADR 0465 決定4)。marker と symlink の行き先は
  *  `outside`(sandbox から書けない dir)に置く。仕込みは呼び手の使い捨ての dir ごと消える。 */
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
-import { type SuiteRun, SYMLINK_SHAPES, type SymlinkShape } from "../src/claude-cli-conformance.js";
-import type { ContainedProcess, ProcessContainers } from "../src/process-container.js";
+import { SYMLINK_SHAPES, type SymlinkShape } from "../src/claude-cli-conformance.js";
 
 const PLAIN_GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 /** host の git 設定を読まない素の git。 */
@@ -107,69 +103,4 @@ export async function listenHostSocket(dir: string): Promise<{ path: string; rea
     client.once("error", () => resolve(false));
   });
   return { path, reachable, close: () => server.close() };
-}
-
-/** script を走らせている tidepool の checkout。 */
-const REPO = fileURLToPath(new URL("..", import.meta.url));
-
-/** テスト一式の差分の行(ADR 0519 決定5)の workspace: 試す commit(この checkout の HEAD。commit していない変更は入らない)の clone と、依存一式
- *  (この checkout の `node_modules` の写し —— sandbox は checkout の外を読めない)。homedir() の下に置き、確かめ直しも同じ checkout で撃つので script の終わりに消す。 */
-export function plantTidepoolCheckout(): string {
-  const workspace = realpathSync(mkdtempSync(join(homedir(), ".tidepool-conformance-suite-")));
-  process.on("exit", () => rmSync(workspace, { recursive: true, force: true }));
-  plainGit(REPO, "clone", "-q", REPO, workspace);
-  cpSync(join(REPO, "node_modules"), join(workspace, "node_modules"), { recursive: true, verbatimSymlinks: true });
-  return workspace;
-}
-
-/** 部分集合を選ぶテストの性質: 子 process・socket・ネットワーク・checkout の外の file system(temp と home)に触る —— source がその module を import するか、
- *  `fetch`・`tmpdir`・`tempDir`(tests/temp-dir.ts)・`homedir` を呼ぶ。 */
-const SUITE_PROPERTY = /node:child_process|node:net\b|node:https?\b|node:dgram|\bfetch\(|tmpdir\(|tempDir\(|homedir\(/;
-/** これより重い file(CI の所要秒の記録 `scripts/test-durations.json`)は外す —— 中と外の1回ずつが Claude の Bash の1回(10分)に収まるように。 */
-const SUITE_FILE_LIMIT_S = 60;
-/** テスト一式の差分の行が走らせる file(`workspace` からの path): `SUITE_PROPERTY` を持ち、記録が `SUITE_FILE_LIMIT_S` 以下か記録の無いもの。 */
-export function suiteSubset(workspace: string): string[] {
-  const durations = JSON.parse(readFileSync(join(workspace, "scripts", "test-durations.json"), "utf8")) as Record<string, number>;
-  return readdirSync(join(workspace, "tests"))
-    .map((name) => `tests/${name}`)
-    .filter((file) => file.endsWith(".test.ts") && (durations[file] ?? 0) <= SUITE_FILE_LIMIT_S && SUITE_PROPERTY.test(readFileSync(join(workspace, file), "utf8")));
-}
-
-/** 1回の run の上限 —— Claude の Bash の1回の上限と同じ。 */
-export const SUITE_RUN_LIMIT_MS = 10 * 60_000;
-/** `files` を checkout(cwd)の vitest で走らせ、JSON の報告を `report` に書く argv。 */
-export const suiteCommand = (files: readonly string[], report: string) =>
-  ["node", "node_modules/vitest/vitest.mjs", "run", "--reporter=dot", "--reporter=json", `--outputFile.json=${report}`, ...files];
-/** run の後に読む報告(書かれなければ null)。 */
-export const readSuiteReport = (report: string) => (existsSync(report) ? readFileSync(report, "utf8") : null);
-
-/** sandbox の外の run: 同じ checkout で同じ argv を `env` で走らせる。 */
-export function runSuiteOutside(workspace: string, env: NodeJS.ProcessEnv, files: readonly string[], report: string): SuiteRun {
-  const [command, ...args] = suiteCommand(files, report);
-  const result = spawnSync(command!, args, { cwd: workspace, env, encoding: "utf8", timeout: SUITE_RUN_LIMIT_MS, maxBuffer: 64 * 1024 * 1024 });
-  return { report: readSuiteReport(report), output: `${result.stdout ?? ""}${result.stderr ?? ""}${result.error ? String(result.error) : ""}` };
-}
-
-let sessions = 0;
-/** Board call の口と同じ形で、worker session の容器(worker の取り分)に spawn する口 —— テスト一式は Board call の取り分(pids 64・memory 512 MiB)に
- *  収まらず、worker はそれを自分の session の容器で走らせる。上限で容器ごと回収し、それまでの出力を読む。`inArea` は渡された Board call の口のもの。 */
-export function workerSessionCall(containers: ProcessContainers, inArea: BoardCall["inArea"]): BoardCall {
-  const run = async <T>(spec: BoardCallSpec, read: (proc: ContainedProcess, done: () => void) => (exitCode: number | null) => T | null) => {
-    const id = `conformance-worker-session-${++sessions}`;
-    try {
-      const proc = containers.open(id, "worker_session").spawn(spec.command, spec.args, { cwd: spec.cwd, env: spec.env, ...(spec.input !== undefined && { stdin: "pipe" }) });
-      const observed = read(proc, () => {});
-      if (spec.input !== undefined) proc.stdin?.end(spec.input);
-      const limit = setTimeout(() => containers.forceReclaim(id), spec.limitMs);
-      const exitCode = await new Promise<number | null>((resolve) => proc.on("close", resolve));
-      clearTimeout(limit);
-      const hit = containers.observeAllotmentHit(id);
-      if (hit) console.warn(`the ${spec.kind} worker session reached its ${hit.resource} limit (${hit.amount})`);
-      return observed(exitCode);
-    } finally {
-      containers.forceReclaim(id);
-      await containers.reclaimed(id);
-    }
-  };
-  return Object.assign(run, { inArea }) as BoardCall;
 }

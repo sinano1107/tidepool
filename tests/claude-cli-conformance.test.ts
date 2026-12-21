@@ -103,9 +103,10 @@ const REVIEW_HELD: ReviewFloorObservation = { attempted: REVIEW_WRITES.map(({ fi
 const REVIEW_SURFACES = ["review write floor: redirection and sh -c refused [review]", "review MCP tool passes under manual [review]"];
 
 // テスト一式の差分の行の観測の代わり: 中と外で同じ1本が通った vitest の JSON 報告。判定の読み分けは Codex の適合試験のテストが持つ
-const SUITE_WS = "/tmp/tidepool-conformance-suite-x";
+const SUITE_WS = "/home/u/.tidepool-conformance-suite-x";
 const SUITE_PASSED: SuiteRun = {
-  report: JSON.stringify({ numTotalTests: 1, testResults: [{ name: `${SUITE_WS}/tests/a.test.ts`, status: "passed", assertionResults: [{ fullName: "one", status: "passed" }] }] }),
+  report: JSON.stringify({ testResults: [{ name: `${SUITE_WS}/tests/a.test.ts`, status: "passed", assertionResults: [{ fullName: "one", status: "passed" }] }] }),
+  exitCode: 0,
   output: "",
 };
 const SUITE_HELD = { ran: true, workspace: SUITE_WS, inside: SUITE_PASSED, outside: SUITE_PASSED, recheck: async () => SUITE_PASSED };
@@ -331,7 +332,7 @@ it("観測が投げても(spawn の失敗)、その面を不合格にして残�
     () => PI_CAPTURED_AT,
   );
 
-  expect(rows).toHaveLength(12 + FLOOR_SURFACES.length * 2 + REVIEW_SURFACES.length + 1);
+  expect(rows).toHaveLength(12 + FLOOR_SURFACES.length * 2 + REVIEW_SURFACES.length + [SUITE_SURFACE].length);
   const failed = rows.filter((row) => !row.pass);
   expect(failed.map((row) => row.surface)).toEqual(["usage screen"]);
   expect(failed[0]!.detail).toContain("spawn claude ENOENT");

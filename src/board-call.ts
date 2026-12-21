@@ -123,8 +123,15 @@ export function readOutput(proc: ContainedProcess): (exitCode: number | null) =>
  *  並べて合成される —— 未回収の容器は worker session のものだけとは限らない。
  *  受理側の `acceptReclaimed` は持たない: 解放するものを持つのは slot を握る
  *  worker session だけである。 */
+/** worker session の容器で撃つ注文: Board call の注文から、版の門のための欄を外したもの。 */
+export type WorkerSessionOrder = Omit<BoardCallOrder, "harness" | "bypassVersionGate">;
+
 export interface BoardCalls {
   call: BoardCall;
+  /** ADR 0519 決定5: 注文を worker session の容器(worker の取り分)で1回撃つ。盤面は使わない —— 版上げの適合試験のテスト一式の行が、worker が
+   *  テストを走らせるのと同じ取り分で撃つための口(Board call の取り分には vitest の worker が収まらない)。版の門と Board call の場所は取らず、
+   *  容器・上限・force・回収の観測は Board call と同じ loop を通る。 */
+  inWorkerSession: <T>(spec: WorkerSessionOrder, read: (proc: ContainedProcess, done: () => void) => (exitCode: number | null) => T | null) => Promise<T | null>;
   /** まだ空を観測できていない Board call の容器を名乗る一句、無ければ undefined。 */
   pendingReclaim: () => string | undefined;
 }
@@ -249,6 +256,8 @@ export function createBoardCalls(deps: {
   };
 
   type AnySpec = BoardCallSpec & { pty?: PtyBoardCallSpec["pty"] };
+  /** 容器の loop が読む欄だけ —— Board call と worker session の口の注文の両方。 */
+  type AnyOrder = WorkerSessionOrder & { pty?: PtyBoardCallSpec["pty"] };
   type AnyRead<T> = (proc: ContainedProcess & PtyProcess, done: () => void) => (exitCode: number | null) => T | null;
 
   const call = async <T>(spec: AnySpec, read: AnyRead<T>): Promise<T | null> => {
@@ -285,16 +294,23 @@ export function createBoardCalls(deps: {
           return null;
         }
       }
-      // ADR 0477 決定4: どの呼び出しの `TMPDIR` も区画の下を指す。自分の置き場を渡さない注文には、ここで使い捨ての dir を作る —— 渡さなければ
-      // CLI は OS の既定(ホストの一時置き場)に書く。作るのは走れると決まった後 —— 待つ呼び出しと断られた呼び出しは区画に何も置かない
-      if (spec.env.TMPDIR?.startsWith(`${deps.containers.areaPath}/`)) return await run(spec, read, open);
-      return await inArea("tidepool-call-", (TMPDIR) => run({ ...spec, env: { ...spec.env, TMPDIR } }, read, open));
+      return await inAreaTemp(spec, read, open);
     } finally {
       if (!opened) leave();
     }
   };
 
-  const run = async <T>(spec: AnySpec, read: AnyRead<T>, open: (id: string) => ProcessContainer): Promise<T | null> => {
+  // ADR 0477 決定4: どの呼び出しの `TMPDIR` も区画の下を指す。自分の置き場を渡さない注文には、ここで使い捨ての dir を作る —— 渡さなければ
+  // CLI は OS の既定(ホストの一時置き場)に書く。作るのは走れると決まった後 —— 待つ呼び出しと断られた呼び出しは区画に何も置かない
+  const inAreaTemp = <T>(spec: AnyOrder, read: AnyRead<T>, open: (id: string) => ProcessContainer): Promise<T | null> =>
+    spec.env.TMPDIR?.startsWith(`${deps.containers.areaPath}/`)
+      ? run(spec, read, open)
+      : inArea("tidepool-call-", (TMPDIR) => run({ ...spec, env: { ...spec.env, TMPDIR } }, read, open));
+
+  const inWorkerSession = async <T>(spec: WorkerSessionOrder, read: (proc: ContainedProcess, done: () => void) => (exitCode: number | null) => T | null) =>
+    deps.containers.preflight().available ? inAreaTemp(spec, read as AnyRead<T>, (id) => deps.containers.open(id, "worker_session")) : null;
+
+  const run = async <T>(spec: AnyOrder, read: AnyRead<T>, open: (id: string) => ProcessContainer): Promise<T | null> => {
     const id = BOARD_CALL_PREFIX + ++counter;
     const container = open(id);
     let forcedAtExit = false;
@@ -382,6 +398,7 @@ export function createBoardCalls(deps: {
   return {
     // 実装は2つの overload の和で1本 —— process の型の出し分けは spec.pty の有無だけ
     call: Object.assign(call, { inArea }) as BoardCall,
+    inWorkerSession,
     // 容器の側を毎回読み直す(watchdog と同じ posture): 遅れて空になった容器は
     // もう保留ではないので、その場で帳簿から落とす。
     pendingReclaim: () => {

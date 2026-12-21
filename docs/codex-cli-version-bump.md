@@ -243,24 +243,20 @@ profile:
 - tidepool's own tests inside and outside the sandbox (ADR 0519 決定5), in the work profile: the
   test clones this checkout's `HEAD` under the home (uncommitted changes are left out) and copies
   its `node_modules` in, because the sandbox cannot read outside the checkout. It runs a subset of
-  the tests with vitest inside `codex sandbox -P tidepool-work` in the worker's shape, in a worker
-  session's container (a Board call's 64 pids cannot hold vitest's workers), then in the
-  same checkout outside the sandbox with the env the worker's shell gets (`HARNESS_ONLY_ENV`
-  removed, `HOME` at `<task temp>/home`). A test that fails only inside is run again inside, its
-  file only. The row is 不合格 if it fails again, and the detail names it. A test that passes on the
-  re-check, or that fails outside too, does not fail the row; the detail names it. A run that leaves
-  no vitest report is 測れなかった.
-  The subset is chosen by property, not by name (`suiteSubset` in `scripts/conformance-plants.ts`):
-  every `tests/*.test.ts` whose source imports `node:child_process`, `node:net`, `node:http`,
-  `node:https` or `node:dgram`, or calls `fetch`, `tmpdir`, `tempDir` or `homedir` (child
-  processes, sockets, the network and the file system outside the checkout), except a file whose
-  CI time in `scripts/test-durations.json` is over 60 seconds, so that one run fits in one Claude
-  Bash call (10 minutes). On 2026-12-21 the subset was 143 files and 3,144
-  tests. On the Lima VM (4 CPUs, 4 GiB) the Codex row took about 11 minutes (inside 5 min 50 s,
-  outside 4 min 55 s, a re-check of 6 files 25 s) and the Claude row about 8 minutes (the inside
-  turn 4 min 45 s, outside 3 min 25 s, no re-check). If one inside run nears 10 minutes, split the
-  subset across several runs. At 0.174.0 the row is 不合格 on the 18 tests of #4962, whose child
-  processes write node's `UNDICI-EHPA` warning under the network proxy's `NODE_USE_ENV_PROXY`.
+  the tests with vitest inside `codex sandbox -P tidepool-work` in the worker's shape, then in the
+  same checkout with the sandbox off and the env the worker's shell gets (`HARNESS_ONLY_ENV`
+  removed, `HOME` at `<task temp>/home`). Both runs go in a worker session's container, so they
+  differ only by the floor (a Board call's 64 pids cannot hold vitest's workers). A test that
+  passes outside but not inside (failed, left pending, or its file missing from the report) is run
+  again inside, its file only. The row is 不合格 if it still does not pass, and the detail names
+  it. It is also 不合格 if the inside run exits non-zero with no failing test while the outside run
+  exits 0: vitest's report leaves out unhandled errors. A test that passes on the re-check, or that
+  does not pass outside either, does not fail the row; the detail names it. A run that leaves no
+  vitest report is 測れなかった. `suiteSubset` in `scripts/conformance-suite.ts` chooses the subset
+  and says how. On 2026-12-22 the subset was 143 files, and on the Lima
+  VM (4 CPUs, 4 GiB) the row took about 6.5 minutes: inside 2 min 50 s, outside 3 min, a re-check
+  of 6 files 25 s. At 0.174.0 the row is 不合格 on the 18 tests of #4962, whose child processes write
+  node's `UNDICI-EHPA` warning under the network proxy's `NODE_USE_ENV_PROXY`.
 - each openai seed row runs one minimal `codex exec --json` turn at this version, read by the
   worker's output reading as completed (ADR 0187 決定4)
 

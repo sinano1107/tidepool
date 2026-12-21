@@ -168,6 +168,21 @@ it("呼び出し1回につき容器が1つ開き、重なった呼び出しは�
   await Promise.all([first, second]);
 });
 
+// ADR 0519 決定5: 版上げの適合試験のテスト一式の行は、worker がテストを走らせるのと同じ取り分で撃つ
+it("worker session の口は、注文を worker session の単位の容器で撃ち、Board call の場所を取らない", async () => {
+  const t = setup();
+  t.runtime.scriptBoardCallLimit(0);
+  const order = { kind: "conformance tidepool tests", command: "node", args: [], cwd: "/workspaces/sandbox", env: {}, limitMs: LIMIT };
+
+  const run = t.calls.inWorkerSession(order, readAll);
+  await t.spawned(1);
+  await t.say("report");
+  t.emitExit(1, null);
+
+  expect(await run).toBe("report");
+  expect(t.runtime.createdUnits).toEqual(["worker_session"]);
+});
+
 it("同時実行の上限を超えた呼び出しは失敗せずに待ち、走っている呼び出しの容器が空になると走る — 答えが返っただけでは空かない(ADR 0477 決定2)", async () => {
   const t = setup();
   t.runtime.scriptBoardCallLimit(1);

@@ -152,25 +152,21 @@ functions. It prints one row per surface as a Markdown table:
 - tidepool's own tests inside and outside the sandbox (ADR 0519 決定5): the test clones this
   checkout's `HEAD` under the home (uncommitted changes are left out) and copies its
   `node_modules` in, because the sandbox cannot read outside the checkout. One more haiku turn in
-  the shape of a work task's launch, in that checkout and in a worker session's container (a Board
-  call's 64 pids cannot hold vitest's workers), has the model run `sh conformance-suite.sh`
+  the shape of a work task's launch, in that checkout, has the model run `sh conformance-suite.sh`
   once through Bash with the tool's timeout at 10 minutes; the script runs a subset of the tests
-  with vitest. The test then runs the same command in the same checkout outside the sandbox, with
-  the turn's env minus the CLI's own credential (the CLI passes the rest to Bash). A test that
-  fails only inside is run again, its file only, in another such turn. The row is 不合格 if it fails
-  again, and the detail names it. A test that passes on the re-check, or that fails outside too,
-  does not fail the row; the detail names it. A run that leaves no vitest report, or a turn where
-  the model never ran the script, is 測れなかった.
-  The subset is chosen by property, not by name (`suiteSubset` in `scripts/conformance-plants.ts`):
-  every `tests/*.test.ts` whose source imports `node:child_process`, `node:net`, `node:http`,
-  `node:https` or `node:dgram`, or calls `fetch`, `tmpdir`, `tempDir` or `homedir` (child
-  processes, sockets, the network and the file system outside the checkout), except a file whose
-  CI time in `scripts/test-durations.json` is over 60 seconds, so that one run fits in one Claude
-  Bash call (10 minutes). On 2026-12-21 the subset was 143 files and 3,144
-  tests. On the Lima VM (4 CPUs, 4 GiB) the Codex row took about 11 minutes (inside 5 min 50 s,
-  outside 4 min 55 s, a re-check of 6 files 25 s) and the Claude row about 8 minutes (the inside
-  turn 4 min 45 s, outside 3 min 25 s, no re-check). If one inside run nears 10 minutes, split the
-  subset across several runs.
+  with vitest. The test then runs the same line in the same checkout with no sandbox, with the
+  turn's env minus the CLI's own credential (the CLI passes the rest to Bash). The turn and the
+  outside run both go in a worker session's container, so they differ only by the floor (a Board
+  call's 64 pids cannot hold vitest's workers). A test that passes outside but not inside (failed,
+  left pending, or its file missing from the report) is run again, its file only, in another such
+  turn. The row is 不合格 if it still does not pass, and the detail names it. It is also 不合格 if
+  the inside run exits non-zero with no failing test while the outside run exits 0: vitest's report
+  leaves out unhandled errors. A test that passes on the re-check, or that does not pass outside
+  either, does not fail the row; the detail names it. A run that leaves no vitest report, a turn
+  that did not finish, or a turn where the model never ran the script is 測れなかった.
+  `suiteSubset` in `scripts/conformance-suite.ts` chooses the subset and says how. On 2026-12-22
+  the subset was 143 files, and on the Lima VM (4 CPUs, 4 GiB) the row took about 7 minutes: the
+  inside turn 3 min 50 s, outside 3 min 10 s, no re-check.
 - each anthropic seed row (ADR 0187 決定4) runs one minimal turn at this version, judged by the
   board's own model probe
 
