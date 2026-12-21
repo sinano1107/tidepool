@@ -321,7 +321,7 @@ authority profile の必須フィールド。**人間の merge 判断がどの�
 
 ## CI 修理子(CI repair)
 
-盤面の開いた PR の CI が赤いとき、盤面が PR を開いた根の下に立てる work の付帯子(2026-12-21 の grilling、issue #4251 / ADR 0516)。担当は系譜の既定で根の Executor が取り、根の `review_by` を継いで完了時レビューを通す。立つのは、赤が盤面の最後に push した head のコードの失敗(cancel や承認待ちでない)で、保護ブランチに CI がある repo ならその CI が緑と確かめられ(赤い間は待ち、緑になってから続ける)、失敗したジョブの1回の再実行でも赤のままのときだけである —— 外の head、check の未報告、conflict、人間が hold で断った PR には立たない。同じ head に1つ、PR 1つに2つまでで、超えれば merge question に倒れる(`external` の PR では question を立てず、PR のコメントに書く)。根は「CI の赤を追わない」を持て、持つ根の PR には立たない。CI が赤い間、盤面はどのダイヤルでも merge しない。
+盤面の開いた PR の CI が赤いとき、盤面が PR を開いた根の下に立てる work の付帯子(2026-12-21 の grilling、issue #4251 / ADR 0516)。担当は系譜の既定で根の Executor が取り、根の `review_by` を継いで完了時レビューを通す。立つのは、赤が盤面の最後に push した head のコードの失敗(cancel や承認待ちでない)で、保護ブランチに CI がある repo ならその CI が緑と確かめられ(赤い間は待ち、緑になってから続ける)、失敗したジョブの1回の再実行でも赤のままのときだけである —— 外の head、check の未報告、conflict、人間が hold で断った PR には立たない。同じ head に1つ、PR 1つに2つまでで、超えたとき、または修理が commit せずに完了するか完了せずに決着して赤が残ったときは merge question に倒れる(`external` の PR では question を立てず、PR のコメントに書く)。cancel されただけの CI は1回再実行し、また cancel されれば修理も question もせず待つ。修理の途中で人間が hold すれば、盤面は修理を止める。根は「CI の赤を追わない」を持て、持つ根の PR には立たない。CI が赤い間、盤面はどのダイヤルでも merge しない。
 
 ## 危険な値(Dangerous value)
 
