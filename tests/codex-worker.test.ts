@@ -1018,10 +1018,9 @@ describe("CodexWorker (ADR 0098)", () => {
     const f = await fixture(undefined, "");
     await f.start(task(f.db));
 
-    const call = f.process.calls[0]!;
-    const taskTemp = call.env.TMPDIR!;
-    expect(call.args).toContain(
-      `permissions.tidepool-work.network={"enabled"=true,"domains"={"127.0.0.1"="allow"},"unix_sockets"={${JSON.stringify(taskTemp)}="allow"},"allow_local_binding"=true}`,
+    // ADR 0517 決定1: unix_sockets の行は書かない
+    expect(f.process.calls[0]!.args).toContain(
+      'permissions.tidepool-work.network={"enabled"=true,"domains"={"127.0.0.1"="allow"},"allow_local_binding"=true}',
     );
   });
 

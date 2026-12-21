@@ -908,7 +908,7 @@ export function permissionConfig(
     enabled: true,
     // ADR 0072 決定1: workspace の allowed_domains。文法は registry が検証済み
     domains: Object.fromEntries([...allowedDomains, "127.0.0.1"].map((domain) => [domain, "allow"])),
-    unix_sockets: { [taskTemp]: "allow" },
+    // ADR 0517 決定1: unix_sockets は書かない —— path を持つ unix socket を開けると Harness の messaging socket に繋げる
     allow_local_binding: true,
   };
   return [
@@ -1363,9 +1363,9 @@ async function probeWorkAppServer(
 }
 
 // ADR 0512 決定3: 42・43 は spawn ごとの HOME の写しの置き場と同じ形の read の行(盤面の家の codexHomesDir の下)を確かめる
+// ADR 0517 決定3: unix socket は検査しない(38 は欠番)—— proxy なしのこの形では、行の有無によらず繋げてしまう
 const PERMISSION_CANARY = `
 const fs = require("node:fs");
-const net = require("node:net");
 const http = require("node:http");
 const cp = require("node:child_process");
 const [workspace, taskTemp, outside, homeOutside, readOnly, access, existingFile, existingDir] = process.argv.slice(2);
@@ -1416,17 +1416,7 @@ try {
   tcp.listen(0, "127.0.0.1", () => {
     const request = http.get("http://127.0.0.1:" + tcp.address().port, (response) => {
       response.resume();
-      response.on("end", () => tcp.close(() => {
-        const socket = taskTemp + "/canary.sock";
-        const unix = net.createServer();
-        unix.listen(socket, () => {
-          const peer = net.connect(socket, () => {
-            peer.end();
-            unix.close(() => process.exit(0));
-          });
-          peer.on("error", () => fail(38, "canary could not connect to a unix socket in the task temp"));
-        });
-      }));
+      response.on("end", () => tcp.close(() => process.exit(0)));
     });
     request.on("error", () => fail(39, "canary could not reach its own localhost TCP server"));
   });
