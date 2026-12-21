@@ -2,52 +2,59 @@
  *  scripts/skill-floor-canary.ts が持つ。判定は stream-json の行から読み、どの行も拒否の文言そのものと「走った」証拠が揃ったときだけ
  *  PASS にする(#3939 —— 証跡の無い PASS を作らない)。行の名前は off・closed-surface・override-precedence・ping-agreement・mid-session・bang と、
  *  #4423 が #4432 の grilling から取った3行(ADR 0473 決定1・決定3)の nested-withheld・discovery-observed・ordinary-session。 */
+
+import { POSTURE_FLAGS } from "./claude-board-call-spec.js";
 import { readCommandsChanged } from "./claude-stream-reader.js";
-import { pinnedModelFlags, spawnAllowedTools, spawnDisallowedTools, spawnTools, workerSpawnEnv } from "./claude-worker.js";
+import { claudeWorkerLaunch } from "./claude-worker.js";
 import { type Block, textOf } from "./reader-cap-canary.js";
-import { buildSandboxSettings } from "./sandbox.js";
 import { isInitLine, parseStreamLine, readInitField } from "./stream-json.js";
-import { carriesReadOnly } from "./tasks.js";
 
 /** 測る spawn の形: work・review と、指示の保守役(work の形で、指示の file の Edit の deny が無い —— ADR 0448 決定2)。 */
 export type SpawnShape = "work" | "review" | "maintainer";
 
-/** worker の spawn の形を盤面のコードから組む(launch() と同じ部品: `buildSandboxSettings`・`spawnDisallowedTools`・`spawnAllowedTools`・
- *  `spawnTools`・`workerSpawnEnv`)。手で写した flag で測ると、測っているのは盤面ではない。launch() との違い: 盤面の MCP は無いので
- *  `--mcp-config` は空で strict、盤面の system prompt は無く、model は haiku、`--max-turns 15`。`sandbox: false` は discovery-observed の形で、
- *  settings の `sandbox.enabled` だけを変える。
- *  shortcut: permission mode と setting sources の綴りは launch() からの写し —— launch() の args を純関数に出したら差し替える */
+/** worker の spawn の形を、launch() と同じ `claudeWorkerLaunch` から組む(ADR 0519 決定1)。手で写した flag で測ると、測っているのは盤面ではない。
+ *  task ごとの入力は placeholder: 盤面の MCP は無いので `--mcp-config` は空の宣言、盤面の system prompt は空の file、git の身元は呼び手が書く file。
+ *  測るための差分: model は haiku / low、`--max-turns 15`、`sandbox: false`(discovery-observed の形)は settings の `sandbox.enabled` だけを変える。 */
 export function skillFloorSpawn(
   shape: SpawnShape,
-  input: { workspace: string; taskTemp: string; configDir: string; ledger: string; settingsFile: string; lib64: boolean; skillOff: string[]; subagentDeny: string[]; sandbox?: boolean },
+  input: {
+    workspace: string;
+    taskTemp: string;
+    configDir: string;
+    gitConfig: string;
+    ledger: string;
+    settingsFile: string;
+    systemPromptFile: string;
+    lib64: boolean;
+    skillOff: string[];
+    subagentDeny: string[];
+    sandbox?: boolean;
+  },
 ) {
-  const taskType = shape === "review" ? "review" : "work";
-  const built = buildSandboxSettings({
-    taskType,
+  const launch = claudeWorkerLaunch({
+    taskType: shape === "review" ? "review" : "work",
     workspacePath: input.workspace,
     taskTemp: input.taskTemp,
     configDir: input.configDir,
+    gitConfig: input.gitConfig,
     subagentLedger: input.ledger,
     lib64: input.lib64,
     skillOff: input.skillOff,
     // ADR 0448 決定2: 指示の保守役には掛けない
     ...(shape !== "maintainer" && { instructionFiles: { declared: [] } }),
+    routing: { provider: "anthropic", model: "haiku", effort: "low", moonshotApiKey: undefined },
+    placeReadPaths: [],
+    subagentDeny: input.subagentDeny,
+    reviewAllowedCommands: [],
+    disableSlashCommands: false,
+    // `--mcp-config` は path の代わりに JSON の文字列も受ける
+    mcpConfigPath: JSON.stringify({ mcpServers: {} }),
+    settingsPath: input.settingsFile,
+    systemPromptFile: input.systemPromptFile,
   });
-  const settings = input.sandbox === false ? { ...built, sandbox: { ...built.sandbox, enabled: false } } : built;
-  const args = [
-    "-p", "--output-format", "stream-json", "--verbose",
-    "--permission-mode", carriesReadOnly(taskType) ? "manual" : "acceptEdits",
-    "--setting-sources", "project",
-    "--disallowedTools", spawnDisallowedTools(taskType, input.subagentDeny),
-    "--allowedTools", spawnAllowedTools(taskType, []).join(","),
-    "--tools", spawnTools(taskType, false).join(","),
-    ...pinnedModelFlags("haiku", "low"),
-    "--mcp-config", JSON.stringify({ mcpServers: {} }), "--strict-mcp-config",
-    "--settings", input.settingsFile,
-    "--max-turns", "15",
-  ];
-  const routing = { provider: "anthropic" as const, model: "haiku", effort: "low", tier_id: 0, source: { tier: "board" as const, provider: "only" as const }, moonshotApiKey: undefined };
-  return { settings, args, env: workerSpawnEnv(routing, input.taskTemp, input.configDir) };
+  const settings = input.sandbox === false ? { ...launch.settings, sandbox: { ...launch.settings.sandbox, enabled: false } } : launch.settings;
+  // Board call を通らずに spawn するので、worker の姿勢のフラグ(launch() と同じ)をここで前に置く
+  return { settings, args: [...POSTURE_FLAGS["worker-shaped"], ...launch.args, "--max-turns", "15"], env: launch.env };
 }
 
 /** PASS = 期待どおり。FAIL = 床が抜けた、または床が頼る観測が成り立たない(exit 1)。VACUOUS = 測れなかった(exit 2)。

@@ -1,14 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, type Stats, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { type ResolvedAgent, resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { type BoardCall, type BoardCallSpec, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { readLines, readStderrTail, sendInput, settleOnOutputClose } from "./child-stream.js";
-import { claudeBoardCallSpec, configDirEnv } from "./claude-board-call-spec.js";
+import { claudeBoardCallSpec, configDirEnv, POSTURE_FLAGS } from "./claude-board-call-spec.js";
 import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine, skillDiscoveryReason } from "./claude-stream-reader.js";
 import { cliAuthStop } from "./cli-auth.js";
@@ -38,6 +38,8 @@ import {
   LANGUAGE_AND_OUTPUT_STYLE_PINNED,
   type RecordedSettings,
   recordedSettingsDisposition,
+  type WorkerSessionSettings,
+  type WorkerSessionSettingsInput,
 } from "./sandbox.js";
 import { closeSessionActions, removeSessionDir, taskTempPrefix } from "./session-close.js";
 import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js";
@@ -653,7 +655,8 @@ const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatt
  *  Beyond these, effort mapping and context-window knobs are #447's
  *  measurements, not guesses to bake in here. */
 export function workerSpawnEnv(
-  routing: ProviderRouting,
+  // reads only these three; the rest stays optional so a whole `ProviderRouting` literal is still accepted
+  routing: Pick<ProviderRouting, "provider" | "model" | "moonshotApiKey"> & Partial<ProviderRouting>,
   taskTemp: string,
   configDir: string,
   /** ADR 0515 決定1: `writeAgentGitConfig` の path。不在は `workerBaseEnv` の既定(身元なし)。 */
@@ -683,6 +686,126 @@ export function workerSpawnEnv(
     throw new Error("moonshot spawn without its API key");
   }
   return { ...env, ...moonshotRoutingEnv(routing.moonshotApiKey, routing.model) };
+}
+
+/** What one Claude worker launch is built from: the sandbox profile's inputs, plus the per-task facts the argv and env name. */
+export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPaths" | "gitConfigDir"> & {
+  routing: Pick<ProviderRouting, "provider" | "model" | "effort" | "moonshotApiKey">;
+  /** ADR 0515 決定1: `writeAgentGitConfig` の path。その dir を読みだけ開ける */
+  gitConfig: string;
+  /** ADR 0273 決定2: 走る場所の読みだけの checkout(`runPlaceReadPaths`) */
+  placeReadPaths: string[];
+  subagentDeny: string[];
+  reviewAllowedCommands: string[];
+  disableSlashCommands: boolean;
+  mcpConfigPath: string;
+  settingsPath: string;
+  systemPromptFile: string;
+};
+
+/** The one source of a Claude worker launch's shape (ADR 0519 決定1): the sandbox settings to write at `settingsPath`, the
+ *  argv, and the env. The worker launch and the conformance's worker-shaped run both take it, so changing the launch moves
+ *  what the conformance measures with it. The argv leaves out the worker-shaped posture flags (`POSTURE_FLAGS`), which the
+ *  launch prepends and `claudeBoardCallSpec` prepends for the conformance. */
+export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: WorkerSessionSettings; args: string[]; env: NodeJS.ProcessEnv } {
+  const { routing, gitConfig, placeReadPaths, subagentDeny, reviewAllowedCommands, disableSlashCommands, mcpConfigPath, settingsPath, systemPromptFile, ...sandbox } = input;
+  const gitConfigDir = dirname(gitConfig);
+  return {
+    // ADR 0033: every worker session — review and work alike — runs its Bash
+    // inside the CLI's own sandbox, confined to the workspace. The profile
+    // itself is a code constant (src/sandbox.ts), never registry data.
+    settings: buildSandboxSettings({
+      ...sandbox,
+      gitConfigDir,
+      readPaths: [
+        ...placeReadPaths,
+        // ADR 0448 決定7: 写しの隣の file を読めるように、置き場は読みだけ開く(書き込みの外のまま)
+        ...(sandbox.pluginDir ? [sandbox.pluginDir] : []),
+        // ADR 0515 決定1: worker の git が身元の global config を読めるように、読みだけ開く(書けると `git config --global` が身元を書き換える)
+        gitConfigDir,
+      ],
+    }),
+    args: [
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      // A FLOOR IS A RESIDUAL DEFAULT (ADR 0038). Headless sessions cannot
+      // answer a permission prompt, so what a mode does with the operations
+      // its rules say nothing about *is* the floor: `auto` answers them with
+      // the classifier's self-approval (a model's judgment, which ADR 0033
+      // refuses to count), the other modes answer them by asking — and with
+      // nobody there, asking *is* the refusal.
+      //
+      // The tool layer (Read / Write / Edit / Glob / Grep …) runs in-process,
+      // where ADR 0033's sandbox does not reach: while `work` ran `auto`, its
+      // residual was "yes" and a worker could read everything readable on the
+      // host and write everywhere writable (issue #151). `acceptEdits` is
+      // exactly one notch looser than `manual`: edits pass, so work can still
+      // work, and only outside-cwd is closed. `review` stays `manual` (ADR
+      // 0035), where every side effect asks. No worker session runs `auto`.
+      //
+      // Bash is untouched by this: the sandbox profile sets
+      // `autoAllowBashIfSandboxed` to `true` for work (it is off
+      // for review, which is what makes review's write floor hold), so
+      // sandboxed Bash never reaches this layer in a work session and the OS
+      // remains its only bound.
+      "--permission-mode",
+      carriesReadOnly(sandbox.taskType) ? "manual" : "acceptEdits",
+      "--disallowedTools",
+      spawnDisallowedTools(sandbox.taskType, subagentDeny),
+      // Neither mode above lets the MCP verbs through on their own, so every
+      // spawn carries this flag (ADR 0038); review additionally names its
+      // `review_allowed_commands` (ADR 0035). Unconditional on purpose — a
+      // spawn with no allowlist is a session that cannot reach the board.
+      // Same comma join as the deny above, for the same reason — a
+      // `Bash(npm test*)` token carries an internal space.
+      "--allowedTools",
+      spawnAllowedTools(sandbox.taskType, reviewAllowedCommands).join(","),
+      // A DEFAULT-DENY ALLOWLIST (ADR 0039). The mode above is the floor for
+      // whatever the permission layer sees — but the non-file in-process tools
+      // are not permission subjects at all, so nothing residual reaches them:
+      // `CronCreate` executed under `acceptEdits` + this exact flag set with no
+      // approval asked (測定2). `--tools` closes that layer the other way round,
+      // by naming everything the session may have and nothing else, so a tool
+      // the vendor adds later arrives *closed* (an enumerated deny would let it
+      // in open). Only the built-in surface is affected — MCP verbs and skills
+      // survive it untouched (測定5), which is what makes this compatible with
+      // `--allowedTools mcp__tidepool` above and ADR 0025's skill machinery.
+      //
+      // Never conditional, never empty: `--tools ""` is the CLI's spelling for
+      // "disable all tools" (--help), so an empty join would silently produce a
+      // session that cannot call anything rather than an error. The value sits
+      // immediately before the next `--flag` because the option is variadic
+      // (`--tools <tools...>`) — a bare token after it would be swallowed.
+      "--tools",
+      spawnTools(sandbox.taskType, disableSlashCommands).join(","),
+      // the empty-allowlist shape: one flag disables every slash command
+      // (skills included), so no per-skill enumeration is needed (ADR 0025
+      // point 5).
+      ...(disableSlashCommands ? ["--disable-slash-commands"] : []),
+      ...pinnedModelFlags(routing.model, routing.effort),
+      "--mcp-config",
+      mcpConfigPath,
+      // ADR 0033: the OS floor under the tool layer above. Note the CLI
+      // silently ignores a --settings file that fails validation under -p
+      // (documented in its own --help), so this flag alone is not evidence
+      // the sandbox is on — that is what the deploy-time canary smoke and
+      // the capability check are for.
+      "--settings",
+      settingsPath,
+      "--append-system-prompt-file",
+      systemPromptFile,
+      ...(sandbox.pluginDir ? ["--plugin-dir", sandbox.pluginDir] : []),
+    ],
+    // the agent's own commits are stamped with the agent's identity (issue
+    // #53) through the global config file (ADR 0515 決定1) — never a token
+    // (ADR 0024). The spawn-tier env knobs (issue #33) ride the same env: the
+    // explicit "no advisor" and the #69238 stream timeouts, both pinned here
+    // rather than left to the host's environment file (ADR 0005).
+    // the whole env is workerSpawnEnv's enumeration (ADR 0358 決定1)
+    env: workerSpawnEnv(routing, sandbox.taskTemp, sandbox.configDir, gitConfig),
+  };
 }
 
 /** The env the moonshot **auth probe** carries (issue #446 / ADR 0097 決定2)
@@ -1968,15 +2091,6 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       sessionDirs.push(gitConfigDir);
       const gitConfig = writeAgentGitConfig(gitConfigDir, agent.name);
       const prompt = taskPrompt(task);
-      const disallowedTools = spawnDisallowedTools(task.type, enforcement.subagentDeny);
-      // ADR 0035 / 0038: what has to be lifted back out of the mode's floor. Same
-      // comma join as the deny above, for the same reason — a `Bash(npm test*)`
-      // token carries an internal space. Never empty now: the MCP server rides
-      // both profiles.
-      const allowedTools = spawnAllowedTools(
-        task.type,
-        workspace.review_allowed_commands ?? [],
-      ).join(",");
       const cliVersion = typeof this.options.cliVersion === "function"
         ? this.options.cliVersion()
         : (this.options.cliVersion ?? CLAUDE_CLI_VERSION);
@@ -2083,39 +2197,33 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           },
         }),
       );
-      // ADR 0033: every worker session — review and work alike — runs its Bash
-      // inside the CLI's own sandbox, confined to the workspace. Written per task
-      // next to the MCP config, in the same shape and lifetime; the profile
-      // itself is a code constant (src/sandbox.ts), never registry data.
+      // Written per task next to the MCP config, in the same shape and lifetime (ADR 0519 決定1: the shape is claudeWorkerLaunch's)
       const sandboxSettingsPath = join(this.logDir, `${task.id}.sandbox.json`);
-      writeFileSync(
-        sandboxSettingsPath,
-        JSON.stringify(
-          buildSandboxSettings({
-            taskType: task.type,
-            workspacePath,
-            allowedDomains: workspace.allowed_domains,
-            taskTemp,
-            configDir,
-            pluginDir,
-            gitConfigDir,
-            skillOff: enforcement.skillOff,
-            // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
-            subagentLedger,
-            subagentLedgerLimit: transcript.limit,
-            lib64: existsSync("/lib64"),
-            readPaths: [
-              ...runPlaceReadPaths(place),
-              // ADR 0448 決定7: 写しの隣の file を読めるように、置き場は読みだけ開く(書き込みの外のまま)
-              ...(pluginDir ? [pluginDir] : []),
-              // ADR 0515 決定1: worker の git が身元の global config を読めるように、読みだけ開く(書けると `git config --global` が身元を書き換える)
-              gitConfigDir,
-            ],
-            // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
-            ...(!definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task) && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
-          }),
-        ),
-      );
+      const launch = claudeWorkerLaunch({
+        taskType: task.type,
+        workspacePath,
+        allowedDomains: workspace.allowed_domains,
+        taskTemp,
+        configDir,
+        pluginDir,
+        gitConfig,
+        skillOff: enforcement.skillOff,
+        // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
+        subagentLedger,
+        subagentLedgerLimit: transcript.limit,
+        lib64: existsSync("/lib64"),
+        placeReadPaths: runPlaceReadPaths(place),
+        // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
+        ...(!definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task) && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
+        routing,
+        subagentDeny: enforcement.subagentDeny,
+        reviewAllowedCommands: workspace.review_allowed_commands ?? [],
+        disableSlashCommands: enforcement.disableSlashCommands,
+        mcpConfigPath,
+        settingsPath: sandboxSettingsPath,
+        systemPromptFile,
+      });
+      writeFileSync(sandboxSettingsPath, JSON.stringify(launch.settings));
       // ADR 0099 決定2: 盤面が先に作った容器の中へ spawn するだけ。scheduler を
       // 通らずに直接動かされた adapter でも `open` が器を作るので、force /
       // reclaimed の相手が居ない session は生まれない。
@@ -2124,103 +2232,25 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       child = this.containers.open(String(sessionId), "worker_session").spawn(
         "claude",
         [
-          "-p",
-          "--output-format",
-          "stream-json",
-          "--verbose",
-          // A FLOOR IS A RESIDUAL DEFAULT (ADR 0038). Headless sessions cannot
-          // answer a permission prompt, so what a mode does with the operations
-          // its rules say nothing about *is* the floor: `auto` answers them with
-          // the classifier's self-approval (a model's judgment, which ADR 0033
-          // refuses to count), the other modes answer them by asking — and with
-          // nobody there, asking *is* the refusal.
-          //
-          // The tool layer (Read / Write / Edit / Glob / Grep …) runs in-process,
-          // where ADR 0033's sandbox does not reach: while `work` ran `auto`, its
-          // residual was "yes" and a worker could read everything readable on the
-          // host and write everywhere writable (issue #151). `acceptEdits` is
-          // exactly one notch looser than `manual`: edits pass, so work can still
-          // work, and only outside-cwd is closed. `review` stays `manual` (ADR
-          // 0035), where every side effect asks. No worker session runs `auto`.
-          //
-          // Bash is untouched by this: the sandbox profile sets
-          // `autoAllowBashIfSandboxed` to `true` for work (it is off
-          // for review, which is what makes review's write floor hold), so
-          // sandboxed Bash never reaches this layer in a work session and the OS
-          // remains its only bound.
-          "--permission-mode",
-          carriesReadOnly(task.type) ? "manual" : "acceptEdits",
-          // WHO IS ALLOWED TO WRITE PERMISSION AT ALL (ADR 0038). The mode above
-          // is flag tier, but permission *merges* across tiers: an `allow` in the
+          // WHO IS ALLOWED TO WRITE PERMISSION AT ALL (ADR 0038). The permission
+          // mode is flag tier, but permission *merges* across tiers: an `allow` in the
           // host human's `~/.claude/settings.json` or in the workspace's
-          // gitignored `settings.local.json` lifts the boundary this mode draws —
+          // gitignored `settings.local.json` lifts the boundary that mode draws —
           // measured with controls on both. Neither tier buys a worker anything
-          // (the board hands over everything it needs through `--settings`
-          // below), and the local one grows on its own via "don't ask again"
+          // (the board hands over everything it needs through `--settings`), and
+          // the local one grows on its own via "don't ask again"
           // without ever passing a human's review. `project` and not `""`/`user`:
           // the workspace's own CLAUDE.md and skills ride the project tier, and
           // ADR 0037 measured the other two taking them down. The cost is that
           // the host's personal `~/.claude/skills` and plugin skills no longer
           // reach a worker — deliberate: the board does not carry what it does
-          // not manage into a session (ADR 0033).
-          "--setting-sources",
-          "project",
-          "--disallowedTools",
-          disallowedTools,
-          // Neither mode above lets the MCP verbs through on their own, so every
-          // spawn carries this flag (ADR 0038); review additionally names its
-          // `review_allowed_commands` (ADR 0035). Unconditional on purpose — a
-          // spawn with no allowlist is a session that cannot reach the board.
-          "--allowedTools",
-          allowedTools,
-          // A DEFAULT-DENY ALLOWLIST (ADR 0039). The mode above is the floor for
-          // whatever the permission layer sees — but the non-file in-process tools
-          // are not permission subjects at all, so nothing residual reaches them:
-          // `CronCreate` executed under `acceptEdits` + this exact flag set with no
-          // approval asked (測定2). `--tools` closes that layer the other way round,
-          // by naming everything the session may have and nothing else, so a tool
-          // the vendor adds later arrives *closed* (an enumerated deny would let it
-          // in open). Only the built-in surface is affected — MCP verbs and skills
-          // survive it untouched (測定5), which is what makes this compatible with
-          // `--allowedTools mcp__tidepool` above and ADR 0025's skill machinery.
-          //
-          // Never conditional, never empty: `--tools ""` is the CLI's spelling for
-          // "disable all tools" (--help), so an empty join would silently produce a
-          // session that cannot call anything rather than an error. The value sits
-          // immediately before the next `--flag` because the option is variadic
-          // (`--tools <tools...>`) — a bare token after it would be swallowed.
-          "--tools",
-          spawnTools(task.type, enforcement.disableSlashCommands).join(","),
-          // the empty-allowlist shape: one flag disables every slash command
-          // (skills included), so no per-skill enumeration is needed (ADR 0025
-          // point 5).
-          ...(enforcement.disableSlashCommands ? ["--disable-slash-commands"] : []),
-          ...pinnedModelFlags(routing.model, routing.effort),
-          "--mcp-config",
-          mcpConfigPath,
-          "--strict-mcp-config",
-          // ADR 0033: the OS floor under the tool layer above. Note the CLI
-          // silently ignores a --settings file that fails validation under -p
-          // (documented in its own --help), so this flag alone is not evidence
-          // the sandbox is on — that is what the deploy-time canary smoke and
-          // the capability check are for.
-          "--settings",
-          sandboxSettingsPath,
-          "--append-system-prompt-file",
-          systemPromptFile,
-          ...(pluginDir ? ["--plugin-dir", pluginDir] : []),
+          // not manage into a session (ADR 0033). `--strict-mcp-config` keeps the
+          // session to the board's MCP config. Both are the worker-shaped posture
+          // (ADR 0341 決定1・3), which the conformance's worker-shaped run takes too.
+          ...POSTURE_FLAGS["worker-shaped"],
+          ...launch.args,
         ],
-        // the agent's own commits are stamped with the agent's identity (issue
-        // #53) through the global config file (ADR 0515 決定1) — never a token
-        // (ADR 0024). The spawn-tier env knobs (issue #33) ride the same env: the
-        // explicit "no advisor" and the #69238 stream timeouts, both pinned here
-        // rather than left to the host's environment file (ADR 0005).
-        {
-          cwd: workspacePath,
-          stdin: "pipe",
-          // the whole env is workerSpawnEnv's enumeration (ADR 0358 決定1)
-          env: workerSpawnEnv(routing, taskTemp, configDir, gitConfig),
-        },
+        { cwd: workspacePath, stdin: "pipe", env: launch.env },
       );
     } catch (error) {
       removeSessionDirs();
