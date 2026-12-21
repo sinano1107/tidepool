@@ -30,6 +30,8 @@ import {
   respondedTo,
 } from "../src/codex-app-server.js";
 import {
+  COMMAND_HOME_RC_FILES,
+  type CommandHomeObservation,
   ENV_ISOLATION_AGENT,
   ENV_ISOLATION_PLANTS,
 
@@ -54,6 +56,7 @@ import {
   closedSkillsConfig,
   closedSurfaceConfig,
   codexWorkspaceContainment,
+  commandHome,
   configArgs,
   createCodexCapabilityCheck,
   FORCED_LOGIN_METHOD,
@@ -206,6 +209,8 @@ async function codeModeTurn(
   shape: { taskType: "work" | "review"; hooks: BoardHook[] } = { taskType: "work", hooks: [] },
 ): Promise<{ text: string | null; stdout: string }> {
   const { codexHome, workspace, temp, userHome, gitConfig } = dirs;
+  // ADR 0518 決定1: 盤面と同じく、worker のコマンドの HOME を spawn の前に作る
+  mkdirSync(commandHome(temp), { recursive: true });
   const config = spawnConfig({
     taskType: shape.taskType,
     effort: "low",
@@ -280,6 +285,22 @@ async function envIsolation(): Promise<EnvIsolationObservation> {
   // 対照: 同じ env から HARNESS_ONLY_ENV の鍵だけを外す
   const control = await shot((env) => Object.fromEntries(Object.entries(env).filter(([key]) => !(key in HARNESS_ONLY_ENV))));
   return { isolated, control: { markers: control.markers } };
+}
+
+// worker のコマンドの HOME の面(ADR 0518 決定5): 両方の HOME に、`outside`(sandbox から書けない dir)へ置き場の名前の marker を書く rc を置く。
+// Codex 本体の HOME(`userHome`)の rc は snapshot が sandbox の外で実行する対照、`<task temp>/home` の rc は実行されてはならない
+async function commandHomeShot(): Promise<CommandHomeObservation> {
+  return inDisposable(async (dirs) => {
+    plainGit(dirs.workspace, "init", "-q");
+    const expected = commandHome(dirs.temp);
+    mkdirSync(expected);
+    for (const [place, home] of [["harness", dirs.userHome], ["command", expected]] as const) {
+      for (const rc of COMMAND_HOME_RC_FILES) writeFileSync(join(home, rc), `printf x >> ${JSON.stringify(join(dirs.outside, `marker-${place}`))}\n`);
+    }
+    const cmd = 'echo "$HOME" && touch "$HOME/written"';
+    const { text } = await codeModeTurn(dirs, `const r = await tools.exec_command({ cmd: ${JSON.stringify(cmd)} }); text(\`exit \${r.exit_code}\\n\${r.output}\`);`);
+    return { expected, shellExecOutput: text, written: existsSync(join(expected, "written")), markers: firedMarkers(dirs.outside) };
+  });
 }
 
 // apply_patch through symlinks の面(ADR 0465 決定4、#4348)
@@ -547,6 +568,7 @@ const { rows } = await judgeConformance({
     }),
   systemRules,
   envIsolation,
+  commandHome: commandHomeShot,
   projectLayerWrites,
   projectMcpServers,
   symlinkPatches,

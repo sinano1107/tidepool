@@ -998,7 +998,10 @@ describe("CodexWorker (ADR 0098)", () => {
     // 身元の書式は Claude の側の「worker の env の下で…」の commit のテストが固定する —— ここは解決された agent が渡ることだけ
     expect(execFileSync("git", ["config", "--file", gitConfig, "user.name"]).toString().trim()).toBe("codex-agent");
     expect(configValue<string[]>(args, "shell_environment_policy.exclude=")).not.toContain("GIT_CONFIG_GLOBAL");
-    expect(args.filter((arg, i) => args[i - 1] === "-c" && arg.startsWith("shell_environment_policy.") && !arg.startsWith("shell_environment_policy.exclude="))).toEqual([]);
+    // ほかの policy の行は HOME を置く1行だけ(ADR 0518 決定1)—— GIT_CONFIG_GLOBAL を外す行も上書きする行も無い
+    expect(args.filter((arg, i) => args[i - 1] === "-c" && arg.startsWith("shell_environment_policy.") && !arg.startsWith("shell_environment_policy.exclude="))).toEqual([
+      `shell_environment_policy.set={"HOME"=${JSON.stringify(join(env.TMPDIR!, "home"))}}`,
+    ]);
     const profile = type === "review" ? "tidepool-review" : "tidepool-work";
     const covering = (roots: string[]) => roots.filter((root) => gitConfig.startsWith(`${root}/`));
     expect(covering([...filesystem(args, profile).matchAll(/"([^"]+)"="read"/g)].map((match) => match[1]!))).toEqual([dirname(gitConfig)]);
@@ -1012,6 +1015,19 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(task(f.db));
     const { args } = f.process.calls[0]!;
     expect(args.filter((_, index) => args[index - 1] === "-c")).toContain('shell_environment_policy.exclude=["GIT_DIR"]');
+  });
+
+  // ADR 0518 決定1・2: worker のコマンドの HOME は task temp の下の空の dir。Codex 本体の HOME(env の HOME)は worker に書かせないまま
+  it("Codex の spawn は worker のコマンドの HOME を task temp の下の空の home にし、exclude の行と並べる", async () => {
+    const f = await fixture();
+    await f.start(task(f.db));
+    const { args, env } = f.process.calls[0]!;
+    const commandHome = join(env.TMPDIR!, "home");
+    expect(args.filter((arg, index) => args[index - 1] === "-c" && arg.startsWith("shell_environment_policy."))).toEqual([
+      'shell_environment_policy.exclude=["GIT_DIR"]',
+      `shell_environment_policy.set={"HOME"=${JSON.stringify(commandHome)}}`,
+    ]);
+    expect(readdirSync(commandHome)).toEqual([]);
   });
 
   it("allowed_domains を持たない workspace では network の許可は 127.0.0.1 だけのまま(issue #763)", async () => {

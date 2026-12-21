@@ -978,6 +978,10 @@ const DENY = `const deny = reason => process.stdout.write(JSON.stringify({hookSp
  *  spawnConfig の `shell_environment_policy.exclude` で戻さない。 */
 export const HARNESS_ONLY_ENV = { GIT_DIR: "/nonexistent" } as const;
 
+/** ADR 0518 決定1: worker のコマンドの `HOME` —— task temp の下の空の dir で、起こす側が spawn の前に作る。Codex 本体の `HOME`(`workerEnv` の
+ *  `home`)とは別で、hook は本体のほうを継ぐ。 */
+export const commandHome = (taskTemp: string) => join(taskTemp, "home");
+
 // ADR 0465 決定2: 下の hook(node)は HARNESS_ONLY_ENV を継ぐ —— git を撃たないことが前提
 /** Board-owned hook: deny a Tidepool MCP call that carries a subagent identifier.
  * The main thread omits `agent_id` entirely, so presence of the key — not its truthiness —
@@ -1136,6 +1140,8 @@ export function spawnConfig(input: {
     // ADR 0134 決定3: この key は版に依らず効く —— 絞るのではなく本数の意味を固定する
     "agents.max_concurrent_threads_per_session=3",
     `shell_environment_policy.exclude=${toml(Object.keys(HARNESS_ONLY_ENV))}`,
+    // ADR 0518 決定2: Codex 本体の `HOME` は worker に書かせない —— shell snapshot がその rc を sandbox の外で実行する
+    `shell_environment_policy.set=${tomlInline({ HOME: commandHome(input.taskTemp) })}`,
     input.skills,
     ...hookConfig(input.hooks),
   ];
@@ -1566,10 +1572,11 @@ export function codexMcpReachabilityThrough(options: { executable: string; codex
   };
 }
 
-/** task の無い起動の置き場(ADR 0477 決定4): task temp と空の `HOME`(ADR 0510 決定2)。`dir` は worker の区画の使い捨ての dir。 */
+/** task の無い起動の置き場(ADR 0477 決定4): task temp と空の `HOME`(ADR 0510 決定2)と、task temp の下の worker のコマンドの `HOME`(ADR 0518 決定1)。
+ *  `dir` は worker の区画の使い捨ての dir。 */
 function probePlaces(dir: string) {
   const places = { taskTemp: join(dir, "temp"), home: join(dir, "home") };
-  for (const place of Object.values(places)) mkdirSync(place);
+  for (const place of [...Object.values(places), commandHome(places.taskTemp)]) mkdirSync(place);
   return places;
 }
 
@@ -1914,6 +1921,7 @@ export class CodexWorker implements WorkerAdapter {
         return;
       }
       taskTemp = sessionDir(this.containers.areaPath, taskTempPrefix(task.id), sessionDirs);
+      mkdirSync(commandHome(taskTemp));
       home = makeHome();
       // ADR 0515 決定1: agent の身元の global config。HOME の兄弟(worker は書けない置き場、ADR 0512 決定1)で、worker には読みだけ開ける
       gitConfig = writeAgentGitConfig(sessionDir(this.options.codexHomesDir, `${taskTempPrefix(task.id)}git-`, sessionDirs), agent.name);
