@@ -2,6 +2,8 @@
 
 **Status 追記: 決定2 の「このポインタは担当を写せなかった修理にも効く」は消える —— 写せなければ人間に宛先を問い、分解の子と修理子は、同じ先の祖先が実行済みなら既定でなく担い手(その Executor)が取る。祖先が未実行なら、人間の登録では既定、異議の束ねでは宛先を問う([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定1〜3・5、2026-12-05、issue #4249)。**
 
+**Status 追記: 決定8 の機構は [ADR 0516](0516-a-red-ci-on-the-boards-pr-is-rerun-once-checked-against-main-and-then-repaired-by-the-roots-executor-at-most-twice.md) が決める(CI 修理子)。決定6 の「子のレビューの既定は根の `review_by` を継がない」には例外ができた —— CI 修理子は根の `review_by` を継いで完了時レビューを通す(ADR 0516 決定5、2026-12-21、issue #4251)。**
+
 2026-12-04 の grilling(issue #4034)で決定。ADR 0447 は、盤面の worker が `/implement` を使わず、実装専門の agent が
 実装し、完了時レビューが観点を持つ形を決めた。この grilling では、その形を registry の定義と盤面の機構に落とした。
 3回の見直しで、ADR 0447 決定3 の「`agents/fugu.md` で差し替える」が成り立たないことが分かった。現状の調べと
