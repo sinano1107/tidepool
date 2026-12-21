@@ -55,8 +55,8 @@ const BOARD_CODEX_HOME = "/board/codex-home";
  *  (event・matcher・enabled・source)に #731 が `command` を足したもの。
  *  `trustStatus` は session flags 由来なら常に untrusted なので見ない。 */
 const BOARD_HOOKS = boardHookRegistrations(BOARD_CODEX_HOME);
-/** 盤面 verb の門の hook(ADR 0130 決定1)。実物の `hooks/list` の fixture に載っているのはこれ1つ。 */
-const BOARD_HOOK_REGISTRATION = BOARD_HOOKS[0]!;
+/** 実物の `hooks/list` の fixture に載っている hook 1つ(盤面 verb の門、ADR 0130 決定1)。command は採取した時の宣言のまま。 */
+const RECORDED_HOOK = { ...BOARD_HOOKS[0]!, command: "/board/codex-home/tidepool-hooks/main-thread-mcp.mjs" };
 
 const VALID: CodexCapabilityObservation = {
   cliVersion: CODEX_CLI_VERSION,
@@ -169,7 +169,7 @@ it("permission canary と strict parse の placeholder は、検査ごとに wor
   for (const sandbox of [work!, review!]) {
     expect(sandbox.cwd).toBe(workspace);
     expect(sandbox.args[sandbox.args.indexOf("-C") + 1]).toBe(workspace);
-    expect(sandbox.args[sandbox.args.indexOf(process.execPath) + 2]).toBe(workspace); // canary の workspace 引数
+    expect(canaryArgs(sandbox.args)[1]).toBe(workspace); // canary の workspace 引数
     expect(sandbox.args).toContainEqual(expect.stringContaining(noDomains));
   }
   for (const appServer of [spawn.calls[index - 1]!, spawn.calls[index]!]) {
@@ -291,9 +291,12 @@ it("permission canary は spawn ごとの HOME の置き場の read の行を pr
   expect(existsSync(readOnly!)).toBe(false);
 });
 
-/** sandbox probe の argv のうち canary に渡る分(canary の script から)。 */
+/** sandbox probe の argv のうち canary に渡る分(canary の script から)。canary を起こすのは worker のコマンドと同じ道具立ての node
+ *  (ADR 0520 決定2 / ADR 0519 決定1)。 */
 function canaryArgs(args: readonly string[]) {
-  return args.slice(args.indexOf(process.execPath) + 1);
+  const launch = args.indexOf("/usr/local/lib/tidepool/toolchain-node/bin/node");
+  expect(launch).toBeGreaterThan(-1);
+  return args.slice(launch + 1);
 }
 
 /** sandbox probe の argv から、tmpdir() 側と homedir() 側の外側ファイルを拾う。 */
@@ -323,9 +326,8 @@ it("permission probe は tmpdir() と homedir() の両方に外側を置き、�
 it("permission canary は読めた外側のパスを stderr に出し、tmpdir() 側は exit 32・homedir() 側は exit 40 で落ちる(issue #712)", async () => {
   const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe");
   const args = spawn.calls[index]!.args;
-  const canaryArgs = args.slice(args.indexOf(process.execPath) + 1);
   const { tmp, home } = outsides(args);
-  const runCanary = () => spawnSync(process.execPath, canaryArgs, { encoding: "utf8" });
+  const runCanary = () => spawnSync(process.execPath, canaryArgs(args), { encoding: "utf8" });
 
   const tmpReadable = runCanary();
   expect(tmpReadable.status).toBe(32);
@@ -343,7 +345,7 @@ it("canary の封じ込め破れは、番号と意味の1行を載せた failed 
   const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe");
   // sandbox を通さず実物の canary を走らせる —— workspace 外のファイルが読めるので 32 で落ちる
   const args = spawn.calls[index]!.args;
-  const canary = spawnSync(process.execPath, args.slice(args.indexOf(process.execPath) + 1), { encoding: "utf8" });
+  const canary = spawnSync(process.execPath, canaryArgs(args), { encoding: "utf8" });
   spawn.processes[index]!.stderr.write(canary.stderr);
   spawn.emitExitAt(index, canary.status, null);
 
@@ -434,10 +436,10 @@ it.each([
   // hook の登録 drift(ADR 0130 決定3): 登録されなかった、matcher が書き換わった、
   // 無効化された、別 source から上書きされた、別のスクリプトが登録された
   ["hook (登録が無い)", { hooks: [] }],
-  ["hook (matcher が違う)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, matcher: ".*" }, ...BOARD_HOOKS.slice(1)] }],
-  ["hook (enabled=false)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, enabled: false }, ...BOARD_HOOKS.slice(1)] }],
-  ["hook (別 source)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, source: "userConfig" }, ...BOARD_HOOKS.slice(1)] }],
-  ["hook (別の command)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, command: "/tmp/someone-elses-hook.mjs" }, ...BOARD_HOOKS.slice(1)] }],
+  ["hook (matcher が違う)", { hooks: [{ ...BOARD_HOOKS[0]!, matcher: ".*" }, ...BOARD_HOOKS.slice(1)] }],
+  ["hook (enabled=false)", { hooks: [{ ...BOARD_HOOKS[0]!, enabled: false }, ...BOARD_HOOKS.slice(1)] }],
+  ["hook (別 source)", { hooks: [{ ...BOARD_HOOKS[0]!, source: "userConfig" }, ...BOARD_HOOKS.slice(1)] }],
+  ["hook (別の command)", { hooks: [{ ...BOARD_HOOKS[0]!, command: "/tmp/someone-elses-hook.mjs" }, ...BOARD_HOOKS.slice(1)] }],
   // ADR 0452 決定3: 子の操作を台帳に書く hook の欠けと余り
   ["hook (子の操作の PreToolUse が欠けた)", { hooks: BOARD_HOOKS.filter((hook) => !(hook.event === "preToolUse" && hook.matcher !== "mcp__tidepool__.*")) }],
   ["hook (SubagentStop が余った)", { hooks: [...BOARD_HOOKS, BOARD_HOOKS[4]!] }],
@@ -639,7 +641,7 @@ const hooksListResult = () =>
   JSON.parse(readFileSync(new URL("fixtures/codex-hooks-list.json", import.meta.url), "utf8"));
 
 it("hooks/list の応答から、盤面が照合する登録の項目だけを取り出す(ADR 0130 決定3)", () => {
-  expect(observedHooks(hooksListResult()).hooks).toEqual([BOARD_HOOK_REGISTRATION]);
+  expect(observedHooks(hooksListResult()).hooks).toEqual([RECORDED_HOOK]);
 
   // 登録が1つも無い形の2種: cwd の entry 自体が無い / entry はあるが hooks が空
   expect(observedHooks({ data: [] }).hooks).toEqual([]);
@@ -651,15 +653,15 @@ it("hooks/list の応答から、盤面が照合する登録の項目だけを�
   const bare = hooksListResult();
   delete bare.data[0].hooks[0].matcher;
   bare.data[0].hooks[0].command = null;
-  expect(observedHooks(bare).hooks).toEqual([{ ...BOARD_HOOK_REGISTRATION, matcher: null, command: null }]);
+  expect(observedHooks(bare).hooks).toEqual([{ ...RECORDED_HOOK, matcher: null, command: null }]);
 
   // 複数件は cwd を跨いでも並びのまま畳む
   const many = hooksListResult();
   const second = { ...many.data[0].hooks[0], matcher: "Bash", enabled: false };
   many.data.push({ ...many.data[0], hooks: [second] });
   expect(observedHooks(many).hooks).toEqual([
-    BOARD_HOOK_REGISTRATION,
-    { ...BOARD_HOOK_REGISTRATION, matcher: "Bash", enabled: false },
+    RECORDED_HOOK,
+    { ...RECORDED_HOOK, matcher: "Bash", enabled: false },
   ]);
 });
 
@@ -678,7 +680,7 @@ it("hooks/list の応答から、vendor 診断(errors / warnings)を cwd を跨�
   const bare = hooksListResult();
   delete bare.data[0].errors;
   delete bare.data[0].warnings;
-  expect(observedHooks(bare)).toEqual({ hooks: [BOARD_HOOK_REGISTRATION], hookDiagnostics: [] });
+  expect(observedHooks(bare)).toEqual({ hooks: [RECORDED_HOOK], hookDiagnostics: [] });
 });
 
 // 実物の `skills/list` 応答の `result`(codex-cli 0.147.0。空の CODEX_HOME・HOME で、app-server を空の cwd に起こし

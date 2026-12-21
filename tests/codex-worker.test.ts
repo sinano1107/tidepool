@@ -33,6 +33,7 @@ import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { announcePublishedRepo, assertRememberedRepo, withRememberedRepoCheck } from "../src/workspace.js";
+import { stubBoardNode } from "./board-node-path.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   answerSkillsFromDisk,
@@ -871,6 +872,7 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it("spawns the pinned Codex route with isolated auth home and closed worker surfaces", async () => {
+    stubBoardNode("/board/it's node/bin/node");
     const f = await fixture();
     const value = task(f.db);
     await f.start(value);
@@ -926,14 +928,16 @@ describe("CodexWorker (ADR 0098)", () => {
     // 並ぶ —— 同じ key の `-c` は後のものが前のものを置き換える。台帳は session ごとで、hook のコマンドの引数で渡る。Hook の台帳は記録の dir の
     // transcript の隣で、子の操作の台帳(Codex home)と別のファイル(ADR 0469 決定2)
     const spawnedId = listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!.id;
-    const ledgerHook = (ledger: string) => `'${join(f.codexHome, "tidepool-hooks", "ledger.mjs")}' '${ledger}'`;
+    // ADR 0520 決定2: どの hook も盤面の node を引用した絶対 path で起こす
+    const hook = (script: string) => `'/board/it'\\''s node/bin/node' '${join(f.codexHome, "tidepool-hooks", script)}'`;
+    const ledgerHook = (ledger: string) => `${hook("ledger.mjs")} '${ledger}'`;
     const record = ledgerHook(join(f.codexHome, "tidepool-ledgers", `${value.id}.${sessionId(f.db, value.id)}.jsonl`));
     const hookLedger = ledgerHook(join(f.logDir, `${value.id}.${spawnedId}.hooks.jsonl`));
     const declared = (matcher: string | null, command = record) => `{${matcher === null ? "" : `matcher="${matcher}",`}hooks=[{type="command",command=${JSON.stringify(command)}}]}`;
     const configs = call.args.filter((_, index) => call.args[index - 1] === "-c");
     // 上限(ADR 0477 決定3)は下のテストが固定する
-    expect(configs.filter((entry) => entry.startsWith("hooks.")).map((entry) => entry.replace(/(\.jsonl') \d+/g, "$1"))).toEqual([
-      `hooks.PreToolUse=[{matcher="mcp__tidepool__.*",hooks=[{type="command",command=${JSON.stringify(join(f.codexHome, "tidepool-hooks", "main-thread-mcp.mjs"))}}]},${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")},${declared("^(Bash|apply_patch)$", hookLedger)}]`,
+    expect(configs.filter((entry) => entry.startsWith("hooks.")).map((entry) => entry.replace(/(\.jsonl') '\d+'/g, "$1"))).toEqual([
+      `hooks.PreToolUse=[{matcher="mcp__tidepool__.*",hooks=[{type="command",command=${JSON.stringify(hook("main-thread-mcp.mjs"))}}]},${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")},${declared("^(Bash|apply_patch)$", hookLedger)}]`,
       `hooks.PostToolUse=[${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")},${declared("^(Bash|apply_patch)$", hookLedger)}]`,
       `hooks.SubagentStart=[${declared(null)}]`,
       `hooks.SubagentStop=[${declared(null)}]`,
@@ -957,6 +961,7 @@ describe("CodexWorker (ADR 0098)", () => {
   // ADR 0358 決定1・2・5: spawn env は盤面が列挙したものだけ —— host の囮(秘密の形の名前、OpenAI / Anthropic / GitHub の
   // 資格情報、host の PATH)はどれも届かず、expected は literal。TMPDIR は spawn ごとの mkdtemp なので観測から取る
   it("Codex の spawn env は列挙と完全一致し、host の囮は届かない", async () => {
+    stubBoardNode("/board/node/bin/node");
     const f = await fixture();
     stubHostEnvDecoys();
     vi.stubEnv("CODEX_API_KEY", "decoy-codex-api-key");
@@ -970,7 +975,8 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(env.HOME).not.toBe(process.env.HOME);
     expect(readdirSync(env.HOME!)).toEqual([]);
     expect(env).toStrictEqual({
-      PATH: ["/opt/tidepool/bin", dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
+      // ADR 0520 決定2: 盤面の node の dir でなく道具立ての node の dir
+      PATH: ["/opt/tidepool/bin", "/usr/local/lib/tidepool/toolchain-node/bin", "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
       HOME: env.HOME,
       TMPDIR: env.TMPDIR,
       // ADR 0460 決定3: 道具が $HOME の下に書く先は task temp の下(Claude の spawn env と同じ値)、offline の強制は無い
@@ -1101,6 +1107,16 @@ describe("CodexWorker (ADR 0098)", () => {
       expect(filesystemOf(type, "tidepool-review", reads)).toContain('":workspace_roots"={"."="write"},"/w/checkout"="write","/w/checkout/package.json"="read","/w/checkout/src"="read","/t"="write"');
     }
     expect(filesystemOf("work", "tidepool-work", reads)).toBe(filesystemOf("work", "tidepool-work", []));
+  });
+
+  // ADR 0520 決定2: 盤面の置いた hook は盤面の node で、worker のコマンドは道具立ての node で走る。道具立ては dir ごと —— `bin/npm` は
+  // `../lib/node_modules` への symlink。盤面の node は binary の dir だけ —— 1つ上は host 次第で `~/.local` のような所になる
+  it.each([["work", "tidepool-work"], ["review", "tidepool-review"]] as const)("%s の permissionConfig は盤面の node の binary の dir と道具立ての node の dir 全体を読みに開ける", (type, profile) => {
+    stubBoardNode("/board/node/bin/node");
+    const table = filesystem(configArgs(permissionConfig(type, "/w/checkout", "/t", "/usr/bin/codex", [], [], [])), profile);
+    expect(table).toContain('"/board/node/bin"="read"');
+    expect(table).toContain('"/usr/local/lib/tidepool/toolchain-node"="read"');
+    expect(table).not.toContain('"/board/node"=');
   });
 
   it("read-only 保証を運ぶ type の spawn は start() の時点で根に在る entry をすべて read に束縛し、symlink は渡さず、封じ込めの観測にも同じ行を載せる(ADR 0464 決定1・2 / ADR 0259 決定3)", async () => {
@@ -1241,7 +1257,7 @@ describe("CodexWorker (ADR 0098)", () => {
   /** spawn の `-c` を封じ込めの観測が撃つ形に戻す。違うのは Hook の台帳の置き場と台帳の上限だけ —— 置き場は worker_spawned の id で、上限は
    *  transcript を開いた時に決まり、観測はその前に走る(ADR 0469 決定2 / ADR 0477 決定3)。 */
   const asObserved = (codexHome: string, configPairs: string[]) =>
-    configPairs.map((arg) => arg.replace(/(\.jsonl') \d+/g, "$1").replace(/'[^']*\.hooks\.jsonl'/g, `'${join(codexHome, "tidepool-ledgers", "placeholder.hooks.jsonl")}'`));
+    configPairs.map((arg) => arg.replace(/(\.jsonl') '\d+'/g, "$1").replace(/'[^']*\.hooks\.jsonl'/g, `'${join(codexHome, "tidepool-ledgers", "placeholder.hooks.jsonl")}'`));
 
   it("spawn の skills.config は、空の cwd の app-server の skills/list が task の workspace について返したすべての path を、scope を問わず enabled=false で閉じ、同じ設定を --strict-config で当てた skills/list で観測してから spawn する(ADR 0259 決定2・3)", async () => {
     const f = await fixture();
@@ -2453,7 +2469,7 @@ describe("CodexWorker (ADR 0098)", () => {
     const { args, env } = f.process.calls[0]!;
     const commands = args.join("\n").match(/'[^'"]*ledger\.mjs' '[^']+\.jsonl'[^"]*/g)!;
     expect(commands.length).toBeGreaterThan(0);
-    expect(commands.filter((command) => !/ \d+$/.test(command))).toEqual([]);
+    expect(commands.filter((command) => !/ '\d+'$/.test(command))).toEqual([]);
 
     const ledger = join(f.codexHome, "tidepool-ledgers", "limited.jsonl");
     const invoke = (event: string) => execFileSync(process.execPath, [join(f.codexHome, "tidepool-hooks", "ledger.mjs"), ledger, "30"], { env, input: JSON.stringify({ hook_event_name: event }), encoding: "utf8" });

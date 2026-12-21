@@ -55,6 +55,7 @@ import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watc
 import { workbenchPath } from "../src/workbench.js";
 import { type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "../src/worker.js";
 import { type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { stubBoardNode } from "./board-node-path.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   asBoardCall,
@@ -4687,6 +4688,15 @@ You are Kipper, the tidepool board's Kimi work agent.
     expect(calls[0]!.args.join(" ")).toContain("--effort medium");
   });
 
+  // ADR 0520 決定2: worker のコマンドは道具立ての node で走る —— 人間の shell から起こした盤面の PATH は盤面の node の dir を持つ
+  it("spawn env の PATH は盤面の PATH から盤面の node の dir だけを落とす", () => {
+    stubBoardNode("/board/node/bin/node");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    vi.stubEnv("PATH", "/home/board/.local/bin:/board/node/bin:/usr/local/bin:/board/node/bin/:/usr/bin");
+    const env = workerSpawnEnv({ provider: "anthropic", model: "opus", moonshotApiKey: undefined }, "/t", "/c");
+    expect(env.PATH).toBe("/home/board/.local/bin:/usr/local/bin:/usr/bin");
+  });
+
   // 同じ土台の上に Moonshot の routing 一式(key file から)だけが載り、Claude の subscription は列挙に無い(ADR 0096 / ADR 0097 決定4 / ADR 0358 決定2)
   it("moonshot の spawn env は列挙と完全一致し、host の囮も Claude の token も届かない", async () => {
     stubHostEnvDecoys();
@@ -4781,8 +4791,6 @@ You are Kipper, the tidepool board's Kimi work agent.
       const env = calls[0]!.env;
       expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
       expect(env.ANTHROPIC_API_KEY).toBeUndefined();
-      // PATH は土台が名指しで渡す(子プロセスが死なない)
-      expect(env.PATH).toBe(process.env.PATH);
     } finally {
       vi.unstubAllEnvs();
     }

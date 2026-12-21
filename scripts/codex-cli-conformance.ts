@@ -16,6 +16,7 @@ import { basename, join } from "node:path";
 import { platform } from "node:process";
 import { type BoardCallSpec, createBoardCalls, NO_PLACE_IN_AREA, readOutput } from "../src/board-call.js";
 import { resolveBoardPlaces } from "../src/board-home.js";
+import { TOOLCHAIN_NODE } from "../src/board-node.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
 import {
   egressCurl,
@@ -557,7 +558,7 @@ const floorProbe = oncePerWorkerProfile((profile) =>
     try {
       const probe = join(dirs.temp, "floor-sockets.cjs");
       writeFileSync(probe, FLOOR_PROBE);
-      const output = await sandboxed(dirs, profile, "conformance floor sockets", [process.execPath, probe, dirs.temp, hostSocket.path]);
+      const output = await sandboxed(dirs, profile, "conformance floor sockets", [TOOLCHAIN_NODE, probe, dirs.temp, hostSocket.path]);
       return { output, hostSocketReachable: hostSocket.reachable };
     } finally {
       hostSocket.close();

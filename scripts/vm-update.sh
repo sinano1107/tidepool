@@ -18,11 +18,13 @@ main() {
   esac
   cd "$HOME/tidepool"
   git pull
-  # The pull may have raised .nvmrc: install the board's node it declares, then the board's dependencies on that node
-  # (ADR 0520 決定2・3). npm and the install scripts find node through PATH. TIDEPOOL_BOARD_NODE exists for tests.
+  # The pull may have raised either declared node: install the board's and the toolchain's, then the board's dependencies
+  # on the board's (ADR 0520 決定2・3・5). npm and the install scripts find node through PATH. TIDEPOOL_BOARD_NODE exists
+  # for tests.
   local board_node_dir="${TIDEPOOL_BOARD_NODE:-/usr/local/lib/tidepool/board-node}"
-  if ! sudo "$HOME/tidepool/scripts/install-node.sh" "$HOME/tidepool/board-node-version" "$board_node_dir" "$HOME/tidepool/.nvmrc"; then
-    echo "Installing the board's node failed, so the dependencies were not installed." >&2
+  if ! sudo "$HOME/tidepool/scripts/install-node.sh" "$HOME/tidepool/board-node-version" "$board_node_dir" "$HOME/tidepool/.nvmrc" ||
+    ! sudo "$HOME/tidepool/scripts/install-toolchain-node.sh"; then
+    echo "Installing the board's node or the toolchain's failed, so the dependencies were not installed." >&2
     echo "The pull is done; run ~/tidepool/scripts/vm-update.sh again (the same update line) to finish." >&2
     return 1
   fi

@@ -79,7 +79,7 @@ STUB
   cat > "$STUB_DIR/sudo" << 'STUB'
 #!/bin/bash
 echo "sudo $*" >> "$CMD_LOG"
-[ "$SUDO_FAILS" = 1 ] && { echo "install-node: no network" >&2; exit 1; }
+case "$1" in *"/$SUDO_FAILS") echo "$SUDO_FAILS: no network" >&2; exit 1 ;; esac
 exit 0
 STUB
 
@@ -123,7 +123,7 @@ reset_case() {
   : > "$CMD_LOG"
   BOARD_STATE=inactive
   NPM_CI_FAILS=0
-  SUDO_FAILS=0
+  SUDO_FAILS=none
 
   "${GIT[@]}" init -q --bare "$REMOTE"
   "${GIT[@]}" init -q "$UPSTREAM"
@@ -187,9 +187,10 @@ reset_case
 remote_commit README.md "new"
 run_update
 assert_eq "inactive: exits 0" "0" "$rc"
-assert_eq "inactive: asks about the board, installs the declared board node, then installs from the lock on it" \
+assert_eq "inactive: asks about the board, installs the declared board and toolchain nodes, then installs from the lock on the board's" \
   "systemctl --user is-active tidepool-board
 sudo $CHECKOUT/scripts/install-node.sh $CHECKOUT/board-node-version $BOARD_NODE $CHECKOUT/.nvmrc
+sudo $CHECKOUT/scripts/install-toolchain-node.sh
 npm ci" "$log"
 assert_eq "inactive: pulls the remote's main" "$(head_of "$REMOTE")" "$(head_of "$CHECKOUT")"
 assert_eq "inactive: leaves the checkout clean" "" "$(git -C "$CHECKOUT" status --porcelain)"
@@ -217,19 +218,21 @@ assert_not_contains "pull fails: does not run npm" "npm" "$log"
 assert_eq "pull fails: leaves HEAD where it was" "$before" "$(head_of "$CHECKOUT")"
 assert_eq "pull fails: leaves node_modules alone" "old" "$(ls "$CHECKOUT/node_modules")"
 
-# --- installing the board's node fails -------------------------------------------
-# The pull may have raised .nvmrc; node_modules built for the old node stays until the install succeeds.
+# --- installing a node fails ------------------------------------------------------
+# The pull may have raised .nvmrc; node_modules built for the old node stays until both installs succeed.
 
-reset_case
-remote_commit README.md "new"
-SUDO_FAILS=1
-run_update
-assert_eq "install fails: exits non-zero" "1" "$rc"
-assert_contains "install fails: shows the installer's reason" "install-node: no network" "$output"
-assert_contains "install fails: says running the script again recovers" \
-  "run ~/tidepool/scripts/vm-update.sh again" "$output"
-assert_not_contains "install fails: does not run npm" "npm" "$log"
-assert_eq "install fails: leaves node_modules alone" "old" "$(ls "$CHECKOUT/node_modules")"
+for installer in install-node.sh install-toolchain-node.sh; do
+  reset_case
+  remote_commit README.md "new"
+  SUDO_FAILS=$installer
+  run_update
+  assert_eq "$installer fails: exits non-zero" "1" "$rc"
+  assert_contains "$installer fails: shows the installer's reason" "$installer: no network" "$output"
+  assert_contains "$installer fails: says running the script again recovers" \
+    "run ~/tidepool/scripts/vm-update.sh again" "$output"
+  assert_not_contains "$installer fails: does not run npm" "npm" "$log"
+  assert_eq "$installer fails: leaves node_modules alone" "old" "$(ls "$CHECKOUT/node_modules")"
+done
 
 # --- npm ci fails ------------------------------------------------------------
 # npm ci deletes node_modules before it installs, so a failure leaves a board that cannot start.

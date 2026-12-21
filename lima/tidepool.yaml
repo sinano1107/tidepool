@@ -20,10 +20,6 @@ provision:
       set -eux -o pipefail
       apt-get update
       apt-get install -y bubblewrap socat git curl build-essential python3
-      if ! node --version 2> /dev/null | grep -q '^v22\.'; then
-        curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-        apt-get install -y nodejs
-      fi
       # The worker's file sandbox nests a user namespace inside bubblewrap, and
       # Ubuntu restricts that by default. Both halves have to come off (#476).
       echo "kernel.apparmor_restrict_unprivileged_userns = 0" > /etc/sysctl.d/60-tidepool.conf
@@ -46,6 +42,9 @@ provision:
       # runs on it: npm and the dependencies' install scripts find node through PATH. It keys on node_modules, so a
       # first boot that failed before it installs the dependencies on the next boot.
       sudo "$HOME/tidepool/scripts/install-node.sh" "$HOME/tidepool/board-node-version" /usr/local/lib/tidepool/board-node "$HOME/tidepool/.nvmrc"
+      # Workers' commands run on the toolchain's node instead, the one on PATH; it is pinned apart from the board's
+      # (ADR 0520 決定2・5).
+      sudo "$HOME/tidepool/scripts/install-toolchain-node.sh"
       if [ ! -d "$HOME/tidepool/node_modules" ]; then
         (cd "$HOME/tidepool" && PATH="/usr/local/lib/tidepool/board-node/bin:$PATH" npm ci)
       fi

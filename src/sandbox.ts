@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 
+import { boardNodeCommand } from "./board-node.js";
 import { diffTreeEntries, git, type TreeDeltaEntry } from "./git.js";
 import { instructionFileEditDeny } from "./instruction-files.js";
 import { carriesReadOnly, type Task } from "./tasks.js";
@@ -291,9 +292,10 @@ const AUTO_MEMORY_TOOL_DENY = `Edit(/${CLAUDE_AUTO_MEMORY_DIR}/**)`;
  *  input carries `agent_id` only for subagent calls (measured 2.1.235 —
  *  absent on the parent's own calls).
  *
- *  The command is deliberately self-contained (`node -e`): no script file to
- *  deploy, no path to resolve, and the floor stays one code constant
- *  (ADR 0013). node is guaranteed — the board itself runs on it.
+ *  The command is deliberately self-contained (`-e`): no script file to
+ *  deploy, and the floor stays in code (ADR 0013). It names the board's node
+ *  by absolute path: `node` on a worker's PATH is the toolchain's, and a hook
+ *  that cannot start may let the call through (ADR 0520 決定2).
  *
  *  Two guards inside:
  *  - unparseable hook input denies (we could not establish "parent thread";
@@ -313,27 +315,28 @@ const AUTO_MEMORY_TOOL_DENY = `Edit(/${CLAUDE_AUTO_MEMORY_DIR}/**)`;
  *  only" phrasing is load-bearing twice over: boardDoctrine (board-prose.ts)
  *  tells workers how to recover from this exact denial, and the deploy canary
  *  greps for the phrase (BOARD_HOOK_WORDING). Reword all three together. */
-const SUBAGENT_BOARD_VERB_DENY: WorkerSessionSettings["hooks"]["PreToolUse"][0] = {
+const subagentBoardVerbDeny = (): WorkerSessionSettings["hooks"]["PreToolUse"][0] => ({
   matcher: "mcp__tidepool__.*",
   hooks: [
     {
       type: "command",
-      command:
-        `node -e '` +
+      command: boardNodeCommand(
+        "-e",
         `let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{` +
         `let deny=true;` +
         `try{const i=JSON.parse(d);deny=i.agent_id!==undefined&&String(i.tool_name).startsWith("mcp__tidepool__")}catch{}` +
         `if(deny)console.log(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",` +
         `permissionDecision:"deny",` +
-        `permissionDecisionReason:"Board verbs are main-thread only; make this call from the parent thread, not a subagent."}}))})'`,
+        `permissionDecisionReason:"Board verbs are main-thread only; make this call from the parent thread, not a subagent."}}))})`,
+      ),
     },
   ],
-};
+});
 
 /** ADR 0452 決定3・5: append the hook input as one line to the session's ledger, which the running-subagent gate counts
  *  (`claudeSubagents`). The hook runs as a child of `claude`, outside the worker's sandbox (measured #4119), so it reaches a
  *  ledger the sandbox cannot write. Unparseable input is written as a JSON string, so the count closes instead of skipping it.
- *  Self-contained like `SUBAGENT_BOARD_VERB_DENY`. A SubagentStart hook cannot refuse the spawn, so a failed write is an
+ *  Self-contained like `subagentBoardVerbDeny`. A SubagentStart hook cannot refuse the spawn, so a failed write is an
  *  uncounted child; the deploy canary is what sees the hooks stop firing. A ledger that reached `limit` bytes takes no more
  *  lines: the board observes the same size, marks the ledger as cut and reclaims the session (ADR 0477 決定3). */
 function subagentLedgerHook(ledger: string, limit: number | undefined): WorkerSessionSettings["hooks"]["SubagentStart"][0] {
@@ -342,7 +345,7 @@ function subagentLedgerHook(ledger: string, limit: number | undefined): WorkerSe
     `let l;try{l=JSON.stringify(JSON.parse(d))}catch{l=JSON.stringify(d)}` +
     `const f=require("fs"),[,p,m]=process.argv;` +
     `if(!(f.statSync(p,{throwIfNoEntry:false})?.size>=m))f.appendFileSync(p,l+"\\n")})`;
-  return { hooks: [{ type: "command", command: `node -e '${script}' '${ledger.replaceAll("'", `'\\''`)}'${limit === undefined ? "" : ` ${limit}`}` }] };
+  return { hooks: [{ type: "command", command: boardNodeCommand("-e", script, ledger, ...(limit === undefined ? [] : [String(limit)])) }] };
 }
 
 export interface WorkerSessionSettingsInput {
@@ -449,7 +452,7 @@ export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerS
     // verb from either kind of worker, and the floor never depends on data
     // (ADR 0013). ADR 0452 決定1: every task type has a deliverable verb, so both profiles write the ledger.
     hooks: {
-      PreToolUse: [SUBAGENT_BOARD_VERB_DENY],
+      PreToolUse: [subagentBoardVerbDeny()],
       SubagentStart: [subagentLedgerHook(subagentLedger, subagentLedgerLimit)],
       SubagentStop: [subagentLedgerHook(subagentLedger, subagentLedgerLimit)],
     },

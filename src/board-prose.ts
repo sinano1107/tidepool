@@ -101,7 +101,7 @@ Board verbs (the tidepool MCP tools) are main-thread only: a subagent's call
 is denied by the harness, not by an attacker. If a subagent reports that
 denial, make the call yourself from the main thread.`;
 }
-// ^ the denial this paragraph teaches recovery from is SUBAGENT_BOARD_VERB_DENY
+// ^ the denial this paragraph teaches recovery from is subagentBoardVerbDeny
 // (src/sandbox.ts) — its "main-thread only" wording, this paragraph, and the
 // canary's BOARD_HOOK_WORDING move together.
 

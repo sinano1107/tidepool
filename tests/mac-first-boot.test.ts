@@ -65,6 +65,15 @@ describe("Lima テンプレート", () => {
     expect(install).toBeLessThan(user.indexOf("npm ci"));
   });
 
+  // ADR 0520 決定2・5: worker の node は checkout の宣言の版。nodesource からは入れず、残っていれば導入スクリプトが起動のたびに外す
+  it("checkout を作った後、起動のたびに道具立ての node を入れ、nodesource から node を入れない", () => {
+    const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
+    expect(user.indexOf('\nsudo "$HOME/tidepool/scripts/install-toolchain-node.sh"\n')).toBeGreaterThan(user.indexOf("git clone"));
+    for (const { script = "" } of template.provision ?? []) {
+      expect(script).not.toMatch(/deb\.nodesource\.com|apt-get install[^\n]*\bnodejs\b/);
+    }
+  });
+
   // ADR 0520 決定2: npm と依存の install script は `#!/usr/bin/env node` で node を PATH から引く
   it("初回の npm ci を盤面の node で走らせる", () => {
     const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";

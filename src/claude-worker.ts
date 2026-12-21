@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, type Stats, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { type ResolvedAgent, resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { type BoardCall, type BoardCallSpec, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
@@ -662,8 +662,11 @@ export function workerSpawnEnv(
   /** ADR 0515 決定1: `writeAgentGitConfig` の path。不在は `workerBaseEnv` の既定(身元なし)。 */
   gitConfig?: string,
 ): NodeJS.ProcessEnv {
+  const { PATH, ...base } = workerBaseEnv(taskTemp, gitConfig);
   const env: NodeJS.ProcessEnv = {
-    ...workerBaseEnv(taskTemp, gitConfig),
+    ...base,
+    // ADR 0520 決定2: a worker's commands run on the toolchain's node, so the board's node leaves the PATH it inherits
+    ...(PATH !== undefined && { PATH: PATH.split(delimiter).filter((dir) => resolve(dir) !== dirname(process.execPath)).join(delimiter) }),
     CLAUDE_CODE_TMPDIR: taskTemp,
     ...configDirEnv(configDir),
     CLAUDE_STREAM_IDLE_TIMEOUT_MS: String(STREAM_IDLE_TIMEOUT_MS),

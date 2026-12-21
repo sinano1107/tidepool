@@ -14,6 +14,7 @@ import {
   type WorkerSessionSettingsInput,
 } from "../src/sandbox.js";
 import { claudeLedgerPath, claudeSubagents } from "../src/subagent-ledger.js";
+import { stubBoardNode } from "./board-node-path.js";
 import { cutAtLimit } from "./fakes.js";
 import { addSubmodule, git } from "./harness.js";
 
@@ -314,10 +315,10 @@ describe("buildSandboxSettings の hooks(issue #378: 盤面 verb は親スレッ
       expect(hooks.PreToolUse[0]?.hooks).toHaveLength(1);
       const hook = hooks.PreToolUse[0]?.hooks[0];
       expect(hook?.type).toBe("command");
-      // コマンドは自己完結(node -e)— ファイル配備もパス解決も持ち込まない。
+      // コマンドは自己完結(-e)— ファイル配備を持ち込まない。
       // 文言は英語(worker 向けテキストは英語統一)。挙動そのものは下の
       // describe が実行して確かめるので、ここでは床の骨格だけを固定する。
-      expect(hook?.command).toContain("node -e");
+      expect(hook?.command).toContain(" '-e' ");
       expect(hook?.command).toContain("agent_id");
       expect(hook?.command).toContain('permissionDecision:"deny"');
     }
@@ -753,6 +754,17 @@ describe("盤面 verb deny hook の挙動(issue #378)", () => {
 /** ADR 0452 決定3・5: 走っている subagent の門の台帳を書く hook。宣言の形は #4119 で盤面の spawn に載せて発火を測った形
  *  (matcher の無い entry に command の hook 1つ)—— `-p` は検証に落ちた settings を黙って捨てるので、形を literal で固定する。 */
 describe("走っている subagent の台帳の hook(ADR 0452 決定3・5)", () => {
+  // ADR 0520 決定2: PATH の `node` は道具立てのもの。PreToolUse の門は床で、起動できなければ開いたまま通りうる
+  it("どちらのプロファイルも、どの hook の command も盤面の node を引用した絶対 path で起こす", () => {
+    stubBoardNode("/board/it's node/bin/node");
+    for (const taskType of ["work", "review"] as const) {
+      const { hooks } = buildSandboxSettings({ taskType, workspacePath: "/home/pi/work/tidepool", ...HOST });
+      const commands = Object.values(hooks).flatMap((entries) => entries.flatMap((entry) => entry.hooks.map((hook) => hook.command)));
+      expect(commands).toHaveLength(3);
+      for (const command of commands) expect(command.startsWith("'/board/it'\\''s node/bin/node' ")).toBe(true);
+    }
+  });
+
   it("どちらのプロファイルも SubagentStart / SubagentStop を matcher なしで宣言し、hook は session の台帳を名指す", () => {
     for (const taskType of ["work", "review"] as const) {
       const { hooks } = buildSandboxSettings({ taskType, workspacePath: "/home/pi/work/tidepool", ...HOST });
