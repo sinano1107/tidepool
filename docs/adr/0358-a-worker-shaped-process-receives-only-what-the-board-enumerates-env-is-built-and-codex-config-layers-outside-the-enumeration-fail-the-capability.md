@@ -1,5 +1,7 @@
 # worker の形で走る process は盤面が列挙したものだけを host から受け取る —— env は組み立て、Codex の列挙外の config 層は封じ込め能力の不成立
 
+**Status 追記: 決定2 の土台の `GIT_CONFIG_GLOBAL=/dev/null` と Claude の adapter の `GIT_*` の名義は、[ADR 0515](0515-the-workers-git-identity-is-delivered-as-a-global-config-file-not-env.md) で、worker の spawn では盤面が task ごとに書く身元のファイルに置き換わった** —— host の git config を閉じる目的は不変(2026-12-21、issue #4881)。
+
 **Status 追記: 決定2 の Codex の注入一式に、spawn ごとの `HOME` が加わる —— 土台の `HOME`(Claude の credentials のため)を、Codex の起動では盤面が spawn ごとに作る dir で上書きする([ADR 0510](0510-the-board-never-splits-what-it-delivers-per-spawn-by-closing-a-shared-place-the-harness-rereads-and-codex-gets-a-per-spawn-home.md))。**
 
 **Status 追記: 決定2 が Codex の注入一式に数えた「npm の固定値」は、共通の土台に移る —— 道具が `$HOME` の下に書く先(XDG の4変数と、XDG に従わない道具の固定値)は提供元ごとに分けない。Codex の `npm_config_offline` は消える([ADR 0460](0460-a-workers-toolchain-is-a-property-of-the-host-supplied-by-the-human-who-prepares-it-and-its-home-writes-go-to-the-task-temp.md) 決定3、2026-12-05、issue #4304)。**

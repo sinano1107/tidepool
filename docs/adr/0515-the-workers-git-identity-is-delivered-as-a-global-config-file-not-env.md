@@ -13,6 +13,7 @@ ADR 0071 は worker の env の注入を、盤面の注入と「対称な機構�
 
 1. **worker の身元は、盤面が task ごとに書く global config のファイルで渡す。** worker の env の `GIT_CONFIG_GLOBAL` をそのファイルに向け、身元の4変数は worker の env に入れない。
    これで身元は、人間の開発機の `~/.gitconfig` と同じ優先順位になる。worker 自身の commit は agent の身元になり、身元を自分で設定する fixture の側はその設定が勝つ。自分で身元を設定しない fixture には agent の身元が付く。
+   ファイルは worker から読めて書けない場所に置く。書ける場所にあると、repo のテストや setup が走らせる `git config --global user.name ...` が agent の身元を書き換え、以後の worker の commit が agent の commit として数えられなくなる。今の `/dev/null` に対しては、この書き込みは失敗する。書けない場所に置けば、その振る舞いは変わらない。
 2. **repo-local の config には置かない。** 置くと checkout の外に作る一時 repo に身元が無くなり、身元を設定しない fixture が新しく落ちる。
 3. **完了の門の見分け方は変えない。** 門は今までどおり author の email の domain で agent の commit を見分ける([ADR 0462](0462-an-agents-commit-message-has-its-github-references-wrapped-at-the-commit-and-the-board-writes-the-merge-commit-text-itself.md) 決定3)。
    移した後は、repo のツールが `-c` などで自分の身元を指定した commit は agent の commit として数えられない。

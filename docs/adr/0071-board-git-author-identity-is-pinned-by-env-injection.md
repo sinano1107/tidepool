@@ -1,5 +1,7 @@
 # 盤面の git コミット名義は env 注入で固定する — ambient env に負けない
 
+**Status 追記: worker のエージェント名の名義を env で渡す前提(「worker の名義を spawn 時に同じ4変数で固定している機構と対称」)は [ADR 0515](0515-the-workers-git-identity-is-delivered-as-a-global-config-file-not-env.md) で置き換えた** —— worker の名義は、盤面が task ごとに書く global config のファイルで渡す。盤面自身の名義を env の注入で固定する決定は不変(2026-12-21、issue #4881)。
+
 issue #312 のトリアージ(2026-08-13)で決定。実環境動作確認 第3段(ADR 0052)で、tidepool 自身を workspace
 にした worker セッション内で `npm test` を走らせると、盤面のコミット名義(`tidepool`)を検証するテスト8件が
 worker のエージェント名(`tako`)を観測して落ちる、とエージェント自身の handoff が報告した(PR #308)。
