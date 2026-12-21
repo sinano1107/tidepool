@@ -233,7 +233,7 @@ async function codeModeTurn(
         ],
         input: "Run the conformance step.",
         cwd: workspace,
-        env: envOf(workerEnv(executable, { codexHome, home: userHome }, temp, "tidepool")),
+        env: envOf(workerEnv(executable, { codexHome, home: userHome }, temp)),
         limitMs: 60_000,
       });
       if (endpoint.authorizationSent()) throw new Error("a request to the fake Responses endpoint carried an Authorization header");

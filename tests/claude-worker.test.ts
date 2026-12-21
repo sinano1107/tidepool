@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { agentNeedsHuman } from "../src/agent.js";
@@ -12,7 +12,6 @@ import { boardDoctrine, fenced, type PromptPart } from "../src/board-prose.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
 import { POSTURE_FLAGS } from "../src/claude-board-call-spec.js";
 import {
-  agentGitIdentityEnv,
   ClaudeCodeWorker,
   claudeMcpReachabilityThrough,
   type EnumerateSkillsFn,
@@ -52,7 +51,7 @@ import { getProviderUsage, reportProviderUsage } from "../src/throttle.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
-import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
+import { type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "../src/worker.js";
 import { type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
@@ -508,44 +507,27 @@ describe("ClaudeCodeWorker", () => {
     expect(call.args.join(" ")).toContain("--permission-mode acceptEdits");
   });
 
-  it("spawn する worker child の env に、spawn されたエージェント名義の GIT_* 4変数を機械注入する(issue #53)", async () => {
-    const { start, calls } = await makeWorker();
-    start();
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const { env } = calls[0]!;
-    // エージェントの善意に依存せず、盤面が author/committer 双方を焼き込む。
-    // 名義は spawn された既定エージェント(deckhand)、email は .invalid
-    // (RFC 2606 の到達不能ドメイン — 実在アドレスに化けない)。
-    expect(env.GIT_AUTHOR_NAME).toBe("deckhand");
-    expect(env.GIT_AUTHOR_EMAIL).toBe("deckhand@tidepool.invalid");
-    expect(env.GIT_COMMITTER_NAME).toBe("deckhand");
-    expect(env.GIT_COMMITTER_EMAIL).toBe("deckhand@tidepool.invalid");
-  });
-
-  it("GIT_* の名義は task.assignee で解決された実 spawn エージェントに従う(issue #53 / ADR 0012)", async () => {
+  // env の身元の4変数が無いことは下の列挙の完全一致が固定する
+  it("spawn env の GIT_CONFIG_GLOBAL は task.assignee で解決された実 spawn エージェントの身元を持つ(issue #53 / ADR 0012 / ADR 0515 決定1)", async () => {
     const { start, calls } = await makeWorker({ "agents/navigator.md": NAVIGATOR_MD });
     start("task-navigator", null, "navigator");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const { env } = calls[0]!;
-    expect(env.GIT_AUTHOR_NAME).toBe("navigator");
-    expect(env.GIT_AUTHOR_EMAIL).toBe("navigator@tidepool.invalid");
-    expect(env.GIT_COMMITTER_NAME).toBe("navigator");
-    expect(env.GIT_COMMITTER_EMAIL).toBe("navigator@tidepool.invalid");
+    const identity = (key: string) => execFileSync("git", ["config", "--file", calls[0]!.env.GIT_CONFIG_GLOBAL!, key]).toString().trim();
+    expect([identity("user.name"), identity("user.email")]).toEqual(["navigator", "navigator@tidepool.invalid"]);
   });
 
-  it("git は agentGitIdentityEnv の GIT_* を実際に尊重する: その env で打ったコミットの author がエージェント名になる(issue #53 完了基準 a)", async () => {
-    // spawn env に変数が載ることだけでなく、git がそれを本当に author/committer
-    // に反映することまで確かめる — 変数名が1つでも綴り違いなら、env には載るが
-    // 履歴には効かない。実 claude セッションは要らない: git 自体が GIT_* を
-    // 尊重する事実が、注入機構の end-to-end の正しさを担保する。
+  // ADR 0515 決定1: 身元は global config の優先順位 —— 自分で身元を指定しない commit には agent の身元が付き、指定した fixture の側が勝つ。
+  // 変数名やファイルの綴りが1つ違えば env には載るが履歴には効かないので、git に実際に commit させて確かめる
+  it.each([
+    ["身元を指定しない commit の author と committer はエージェント名になる(issue #53 完了基準 a)", [], "tako <tako@tidepool.invalid> / tako <tako@tidepool.invalid>"],
+    ["-c で身元を指定した commit の author は指定した身元になる(issue #4881)", ["-c", "user.name=test", "-c", "user.email=test@example.com"], "test <test@example.com> / test <test@example.com>"],
+  ])("worker の env の下で、%s", async (_, identity, expected) => {
     const repo = await tempDir("tidepool-git-identity-");
-    const env = { ...process.env, ...agentGitIdentityEnv("tako") };
-    execFileSync("git", ["init", "-q"], { cwd: repo });
-    execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "work"], { cwd: repo, env });
-    const author = execFileSync("git", ["log", "-1", "--format=%an <%ae>"], { cwd: repo })
-      .toString()
-      .trim();
-    expect(author).toBe("tako <tako@tidepool.invalid>");
+    // process.env を重ねない —— 盤面の外の身元の env(古い worker の env など)を持ち込まない
+    const env = workerBaseEnv(undefined, writeAgentGitConfig(await tempDir("tidepool-git-config-"), "tako"));
+    execFileSync("git", ["init", "-q"], { cwd: repo, env });
+    execFileSync("git", [...identity, "commit", "-q", "--allow-empty", "-m", "work"], { cwd: repo, env });
+    expect(execFileSync("git", ["log", "-1", "--format=%an <%ae> / %cn <%ce>"], { cwd: repo, env }).toString().trim()).toBe(expected);
   });
 
   it("worker の git は sparse な settings の stub があっても commit 後に S bit を保つ(#2943)", async () => {
@@ -583,18 +565,6 @@ describe("ClaudeCodeWorker", () => {
         expect(readFileSync(join(workspace.path, ".claude/settings.json"), "utf8")).toBe('{"env":{"PROJECT":"human"}}');
       }
     }
-  });
-
-  it("ADR 0024 の不変条件: 盤面が注入する identity env は GIT_* 4変数のみで、トークンを含まない", () => {
-    // 盤面が worker env に「足す」ものだけがこの issue の関心。その注入物は identity 変数
-    // だけに閉じ、GitHub トークンは決して混ざらない(トークンは github-auth.ts
-    // が execFileSync の env に都度注入するのみ — ADR 0024 の「効く場所は1箇所」)。
-    expect(Object.keys(agentGitIdentityEnv("deckhand")).sort()).toEqual([
-      "GIT_AUTHOR_EMAIL",
-      "GIT_AUTHOR_NAME",
-      "GIT_COMMITTER_EMAIL",
-      "GIT_COMMITTER_NAME",
-    ]);
   });
 
   it("task.workspace が設定されていれば、コンストラクタの workspace より優先して cwd に使う(issue #26)", async () => {
@@ -1925,6 +1895,17 @@ describe("ClaudeCodeWorker", () => {
     expect(allowWrite.filter((writable) => ledger === writable || ledger.startsWith(`${writable}/`))).toEqual([]);
   });
 
+  it.each(["work", "review"] as const)("%s の spawn 設定は env が指す身元の global config を読みだけ開き、ファイルは書き込み先の外にある(ADR 0515 決定1)", async (type) => {
+    const { start, calls, logDir } = await makeWorker();
+    start(`task-sbx-git-config-${type}`, null, "deckhand", type);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const gitConfig = calls[0]!.env.GIT_CONFIG_GLOBAL!;
+    const { allowRead, allowWrite } = sandboxSettings(calls[0]!.args, logDir).filesystem;
+    const covering = (paths: string[]) => paths.filter((path) => gitConfig.startsWith(`${path}/`));
+    expect(covering(allowRead)).toEqual([dirname(gitConfig)]);
+    expect(covering(allowWrite)).toEqual([]);
+  });
+
   it.each([
     ["シンボリックリンク経由で登録した workspace は、実体のパス", true],
     ["シンボリックリンクでない workspace は、登録したパスのまま", false],
@@ -2026,7 +2007,7 @@ describe("ClaudeCodeWorker", () => {
     expect(rootSandbox.filesystem.allowWrite).toEqual([rootCheckout, rootCall.env.TMPDIR]);
     expect(rootSandbox.filesystem.allowRead).toContain(read);
     expect(rootSandbox.filesystem.allowRead).not.toContain(room);
-    expect(JSON.parse(readFileSync(rootCall.args[rootCall.args.indexOf("--settings") + 1]!, "utf8")).permissions.allow).toEqual([`Read(/${read}/**)`]);
+    expect(JSON.parse(readFileSync(rootCall.args[rootCall.args.indexOf("--settings") + 1]!, "utf8")).permissions.allow).toEqual([`Read(/${read}/**)`, `Read(/${dirname(rootCall.env.GIT_CONFIG_GLOBAL!)}/**)`]);
     const childSandbox = sandboxSettings(childCall.args, logDir);
     expect(childSandbox.filesystem.allowRead).not.toContain(real);
     expect(childSandbox.filesystem.allowRead).not.toContain(room);
@@ -2102,7 +2083,8 @@ describe("ClaudeCodeWorker", () => {
     exits.forEach((_, i) => start(`task-temp-exit-${i}`));
     const files = calls.map((call) => call.args[call.args.indexOf("--append-system-prompt-file") + 1]!);
     expect(files.every((file) => existsSync(file))).toBe(true);
-    const taskTemps = calls.map((call) => call.env.TMPDIR!);
+    // ADR 0515 決定1: 身元の global config も task と一緒に片付く
+    const taskTemps = calls.flatMap((call) => [call.env.TMPDIR!, call.env.GIT_CONFIG_GLOBAL!]);
     expect(taskTemps.every((dir) => existsSync(dir))).toBe(true);
 
     exits.forEach(([code, signal], i) => emitExitAt(i, code, signal));
@@ -4644,7 +4626,8 @@ You are Kipper, the tidepool board's Kimi work agent.
       npm_config_userconfig: "/dev/null",
       npm_config_update_notifier: "false",
       CLAUDE_CODE_TMPDIR: env.TMPDIR,
-      GIT_CONFIG_GLOBAL: "/dev/null",
+      // 中身は「spawn env の GIT_CONFIG_GLOBAL は task.assignee で…」が固定する
+      GIT_CONFIG_GLOBAL: env.GIT_CONFIG_GLOBAL,
       GIT_CONFIG_NOSYSTEM: "1",
       CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR,
       CLAUDE_SECURESTORAGE_CONFIG_DIR: "",
@@ -4658,10 +4641,6 @@ You are Kipper, the tidepool board's Kimi work agent.
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: "sparse.expectFilesOutsideOfPatterns",
       GIT_CONFIG_VALUE_0: "true",
-      GIT_AUTHOR_NAME: "deckhand",
-      GIT_AUTHOR_EMAIL: "deckhand@tidepool.invalid",
-      GIT_COMMITTER_NAME: "deckhand",
-      GIT_COMMITTER_EMAIL: "deckhand@tidepool.invalid",
       CLAUDE_CODE_OAUTH_TOKEN: "claude-subscription-token",
     });
     expect([env.TMPDIR, env.CLAUDE_CONFIG_DIR]).toEqual([expect.any(String), expect.any(String)]);
@@ -4695,7 +4674,8 @@ You are Kipper, the tidepool board's Kimi work agent.
       npm_config_userconfig: "/dev/null",
       npm_config_update_notifier: "false",
       CLAUDE_CODE_TMPDIR: env.TMPDIR,
-      GIT_CONFIG_GLOBAL: "/dev/null",
+      // 中身は「spawn env の GIT_CONFIG_GLOBAL は task.assignee で…」が固定する
+      GIT_CONFIG_GLOBAL: env.GIT_CONFIG_GLOBAL,
       GIT_CONFIG_NOSYSTEM: "1",
       CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR,
       CLAUDE_SECURESTORAGE_CONFIG_DIR: "",
@@ -4709,10 +4689,6 @@ You are Kipper, the tidepool board's Kimi work agent.
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: "sparse.expectFilesOutsideOfPatterns",
       GIT_CONFIG_VALUE_0: "true",
-      GIT_AUTHOR_NAME: "kipper",
-      GIT_AUTHOR_EMAIL: "kipper@tidepool.invalid",
-      GIT_COMMITTER_NAME: "kipper",
-      GIT_COMMITTER_EMAIL: "kipper@tidepool.invalid",
       ANTHROPIC_BASE_URL: "https://api.moonshot.ai/anthropic",
       ANTHROPIC_AUTH_TOKEN: "sk-moonshot-test-key",
       ANTHROPIC_MODEL: "kimi-k3[1m]",

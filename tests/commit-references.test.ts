@@ -2,15 +2,13 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
-import { agentGitIdentityEnv } from "../src/claude-worker.js";
-import { type CommitWithReferences, commitMsgHook, commitsWithUnwrappedReferences } from "../src/commit-references.js";
+import { AGENT_EMAIL_DOMAIN, type CommitWithReferences, commitMsgHook, commitsWithUnwrappedReferences } from "../src/commit-references.js";
 import { git as boardGit, gitWithInput } from "../src/git.js";
 import { wrapReferencesInBackticks } from "../src/github-body.js";
 import { git, makeWorkspace } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
-const { GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL } = agentGitIdentityEnv("deckhand");
-const asAgent = (dir: string, message: string) => git(dir, "-c", `user.name=${GIT_AUTHOR_NAME}`, "-c", `user.email=${GIT_AUTHOR_EMAIL}`, "commit", "--quiet", "--allow-empty", "-m", message);
+const asAgent = (dir: string, message: string) => git(dir, "-c", "user.name=deckhand", "-c", `user.email=deckhand@${AGENT_EMAIL_DOMAIN}`, "commit", "--quiet", "--allow-empty", "-m", message);
 
 // ADR 0462 決定3 / ADR 0471 決定2: 数えるのは呼び手が挙げた身元で、基点のどれからも到達できず、包まれていない参照を持つ commit だけ。
 // 人間の身元はどの呼び手でも数えない

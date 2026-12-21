@@ -13,7 +13,6 @@ import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine, skillDiscoveryReason } from "./claude-stream-reader.js";
 import { cliAuthStop } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
-import { AGENT_EMAIL_DOMAIN } from "./commit-references.js";
 import { type ContainmentCapability, quarantineContainment } from "./containment.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -58,7 +57,7 @@ import { liveSession, type TeardownAction } from "./teardown.js";
 import { promptInput, RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { composeTerminalScreen } from "./usage.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
-import { boardEnvByName, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv } from "./worker.js";
+import { boardEnvByName, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import {
   excludeWorkspaceProjectSettings,
   quarantineWorkspace,
@@ -657,9 +656,11 @@ export function workerSpawnEnv(
   routing: ProviderRouting,
   taskTemp: string,
   configDir: string,
+  /** ADR 0515 決定1: `writeAgentGitConfig` の path。不在は `workerBaseEnv` の既定(身元なし)。 */
+  gitConfig?: string,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
-    ...workerBaseEnv(taskTemp),
+    ...workerBaseEnv(taskTemp, gitConfig),
     CLAUDE_CODE_TMPDIR: taskTemp,
     ...configDirEnv(configDir),
     CLAUDE_STREAM_IDLE_TIMEOUT_MS: String(STREAM_IDLE_TIMEOUT_MS),
@@ -699,24 +700,6 @@ export function moonshotCliAuthEnv(keyFile: string | undefined): NodeJS.ProcessE
     ...workerBaseEnv(),
     ...BOARD_CLI_CLOSED,
     ...moonshotRoutingEnv(readMoonshotApiKey(resolveMoonshotApiKeyFile(keyFile)), MOONSHOT_DEFAULT_MODEL),
-  };
-}
-
-/** The agent's own git identity, injected into the worker child's env so the
- *  commits a task session makes carry the agent's name, not the host's git
- *  config (issue #53). Mechanical, not entrusted to the agent's good will — the
- *  four GIT_* vars pin both author and committer. The email's `.invalid` TLD
- *  (RFC 2606) can never resolve to a real deliverable address, so an agent
- *  name never masquerades as a person's inbox. ADR 0024 invariant: the worker
- *  env never carries a GitHub token (the board injects
- *  those per-call in github-auth.ts, never into the worker env). */
-export function agentGitIdentityEnv(agentName: string): Record<string, string> {
-  const email = `${agentName}@${AGENT_EMAIL_DOMAIN}`;
-  return {
-    GIT_AUTHOR_NAME: agentName,
-    GIT_AUTHOR_EMAIL: email,
-    GIT_COMMITTER_NAME: agentName,
-    GIT_COMMITTER_EMAIL: email,
   };
 }
 
@@ -1980,6 +1963,10 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     try {
       const configDir = mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}config-`));
       sessionDirs.push(configDir);
+      // ADR 0515 決定1: agent の身元の global config。task temp の兄弟で、sandbox には読みだけ開ける(下の readPaths)
+      const gitConfigDir = realpathSync(mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}git-`)));
+      sessionDirs.push(gitConfigDir);
+      const gitConfig = writeAgentGitConfig(gitConfigDir, agent.name);
       const prompt = taskPrompt(task);
       const disallowedTools = spawnDisallowedTools(task.type, enforcement.subagentDeny);
       // ADR 0035 / 0038: what has to be lifted back out of the mode's floor. Same
@@ -2117,7 +2104,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             subagentLedgerLimit: transcript.limit,
             lib64: existsSync("/lib64"),
             // ADR 0448 決定7: 写しの隣の file を読めるように、置き場は読みだけ開く(書き込みの外のまま)
-            readPaths: [...runPlaceReadPaths(place), ...(pluginDir ? [pluginDir] : [])],
+            readPaths: [...runPlaceReadPaths(place), ...(pluginDir ? [pluginDir] : []), gitConfigDir],
             // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
             ...(!definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task) && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
           }),
@@ -2218,19 +2205,15 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           ...(pluginDir ? ["--plugin-dir", pluginDir] : []),
         ],
         // the agent's own commits are stamped with the agent's identity (issue
-        // #53), merged over the built env — never a token (ADR 0024). The
-        // spawn-tier env knobs (issue #33) ride the same merge: the explicit
-        // "no advisor" and the #69238 stream timeouts, both pinned here rather
-        // than left to the host's environment file (ADR 0005).
+        // #53) through the global config file (ADR 0515 決定1) — never a token
+        // (ADR 0024). The spawn-tier env knobs (issue #33) ride the same env: the
+        // explicit "no advisor" and the #69238 stream timeouts, both pinned here
+        // rather than left to the host's environment file (ADR 0005).
         {
           cwd: workspacePath,
           stdin: "pipe",
-          // the whole env is workerSpawnEnv's enumeration (ADR 0358 決定1); the
-          // git identity carries no key it sets, so layering it after is safe.
-          env: {
-            ...workerSpawnEnv(routing, taskTemp, configDir),
-            ...agentGitIdentityEnv(agent.name),
-          },
+          // the whole env is workerSpawnEnv's enumeration (ADR 0358 決定1)
+          env: workerSpawnEnv(routing, taskTemp, configDir, gitConfig),
         },
       );
     } catch (error) {

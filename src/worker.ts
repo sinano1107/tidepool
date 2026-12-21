@@ -1,4 +1,6 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { AGENT_EMAIL_DOMAIN } from "./commit-references.js";
 import type { EventPayload, ModelSwap, RowRefusal } from "./events.js";
 import type { ExecutionSetting } from "./execution-setting.js";
 import type { InjectionQuery } from "./memory.js";
@@ -27,8 +29,9 @@ export function boardEnvByName(...names: string[]): NodeJS.ProcessEnv {
  *  2つは `HOME` が運ぶ host の git config を閉じる。`TMPDIR` は temp を渡す呼び出しだけが持ち、渡さない Board call には口が worker の区画の dir を足す。
  *  ADR 0460 決定3: 道具が `$HOME` の下に書く先(XDG の4変数と、XDG に従わない npm の cache)も temp を渡す呼び出しだけが持ち、
  *  temp の下に向ける —— worker の sandbox は `$HOME` に書けない。提供元ごとには分けない。npm の userconfig を `/dev/null` に
- *  するのは書き込み先でなく、`HOME` が運ぶ host の `~/.npmrc`(registry の token を持ちうる)を閉じるため —— git config の2つと同じ。 */
-export function workerBaseEnv(temp?: string): NodeJS.ProcessEnv {
+ *  するのは書き込み先でなく、`HOME` が運ぶ host の `~/.npmrc`(registry の token を持ちうる)を閉じるため —— git config の2つと同じ。
+ *  ADR 0515 決定1: worker の spawn は `gitConfig` に agent の身元のファイル(`writeAgentGitConfig`)を渡し、検査の起動は渡さない。 */
+export function workerBaseEnv(temp?: string, gitConfig = "/dev/null"): NodeJS.ProcessEnv {
   return {
     ...boardEnvByName("PATH", "HOME"),
     ...(temp === undefined
@@ -43,9 +46,18 @@ export function workerBaseEnv(temp?: string): NodeJS.ProcessEnv {
           npm_config_userconfig: "/dev/null",
           npm_config_update_notifier: "false",
         }),
-    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_GLOBAL: gitConfig,
     GIT_CONFIG_NOSYSTEM: "1",
   };
+}
+
+/** ADR 0515 決定1: worker の agent の身元を `dir/config` に書いて path を返す —— worker の env の `GIT_CONFIG_GLOBAL` がこれを指す。
+ *  env の身元と違い `-c` や repo の config が勝つので、身元を自分で設定する fixture はその身元で commit する。`dir` は worker が読めて
+ *  書けない session の dir(書けると `git config --global` が身元を書き換える)。email の domain は完了の門の見分け方(ADR 0462 決定3)。 */
+export function writeAgentGitConfig(dir: string, agentName: string): string {
+  const path = join(dir, "config");
+  writeFileSync(path, `[user]\n\tname = ${JSON.stringify(agentName)}\n\temail = ${JSON.stringify(`${agentName}@${AGENT_EMAIL_DOMAIN}`)}\n`);
+  return path;
 }
 
 /** root process の exit の観測(ADR 0145)。証拠は `worker_exited` そのものなので、その部分集合。

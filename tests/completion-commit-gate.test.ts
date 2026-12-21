@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { agentGitIdentityEnv } from "../src/claude-worker.js";
+import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, latestPickupBoardRefs, listEvents } from "../src/events.js";
@@ -205,8 +205,7 @@ it("stub の path に中身のある file を置いて add -A で commit する�
 });
 
 function commitAsAgent(checkout: string, ...args: string[]) {
-  const { GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL } = agentGitIdentityEnv("deckhand");
-  git(checkout, "-c", `user.name=${GIT_AUTHOR_NAME}`, "-c", `user.email=${GIT_AUTHOR_EMAIL}`, "commit", "--quiet", ...args);
+  git(checkout, "-c", "user.name=deckhand", "-c", `user.email=deckhand@${AGENT_EMAIL_DOMAIN}`, "commit", "--quiet", ...args);
 }
 
 // ADR 0462 決定3: dirty な呼び直しも含め、拒否した commit を記録に入れず同じ session の worker が書き直せるようにする

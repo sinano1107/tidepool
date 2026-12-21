@@ -976,15 +976,32 @@ describe("CodexWorker (ADR 0098)", () => {
       npm_config_cache: join(env.TMPDIR!, "npm-cache"),
       npm_config_userconfig: "/dev/null",
       npm_config_update_notifier: "false",
-      GIT_CONFIG_GLOBAL: "/dev/null",
+      // 中身と置き場は下の「身元の global config」のテストが固定する
+      GIT_CONFIG_GLOBAL: env.GIT_CONFIG_GLOBAL,
       GIT_CONFIG_NOSYSTEM: "1",
       CODEX_HOME: f.codexHome,
       GIT_DIR: "/nonexistent",
-      GIT_AUTHOR_NAME: "codex-agent",
-      GIT_AUTHOR_EMAIL: "codex-agent@tidepool.invalid",
-      GIT_COMMITTER_NAME: "codex-agent",
-      GIT_COMMITTER_EMAIL: "codex-agent@tidepool.invalid",
     });
+  });
+
+  // ADR 0515 決定1: 身元は env の4変数でなく global config のファイル(env に4変数が無いことは上の列挙が固定する)。ファイルは worker の
+  // shell に届き(shell_environment_policy が外さない)、読みだけ開き、書ける root の下に無い
+  it.each(["work", "review"] as const)("%s の Codex の spawn は身元の global config を worker の shell に渡し、読みだけ開き、書き込み先の外に置く", async (type) => {
+    const f = await fixture();
+    await f.start(type === "review" ? reviewTask(f.db) : task(f.db));
+    const { env, args } = f.process.calls[0]!;
+    const gitConfig = env.GIT_CONFIG_GLOBAL!;
+    const identity = (key: string) => execFileSync("git", ["config", "--file", gitConfig, key]).toString().trim();
+    expect([identity("user.name"), identity("user.email")]).toEqual(["codex-agent", "codex-agent@tidepool.invalid"]);
+    expect(configValue<string[]>(args, "shell_environment_policy.exclude=")).not.toContain("GIT_CONFIG_GLOBAL");
+    expect(args.filter((arg, i) => args[i - 1] === "-c" && arg.startsWith("shell_environment_policy.") && !arg.startsWith("shell_environment_policy.exclude="))).toEqual([]);
+    const configs = args.filter((_, index) => args[index - 1] === "-c");
+    const profile = type === "review" ? "tidepool-review" : "tidepool-work";
+    const rows = configs.find((entry) => entry.startsWith(`permissions.${profile}.filesystem=`))!;
+    const roots = configs.find((entry) => entry.startsWith(`permissions.${profile}.workspace_roots=`))!;
+    const covering = (access: string) => [...rows.matchAll(new RegExp(`"(/[^"]+)"="${access}"`, "g"))].map((match) => match[1]!).filter((root) => gitConfig.startsWith(`${root}/`));
+    expect(covering("read")).toEqual([dirname(gitConfig)]);
+    expect([...covering("write"), ...[...roots.matchAll(/"([^"]+)"=true/g)].map((match) => match[1]!).filter((root) => gitConfig.startsWith(`${root}/`))]).toEqual([]);
   });
 
   // ADR 0465 決定2 / #4341: 2つは組でだけ働く。値を消すと Codex harness 自身の git が sandbox の外で checkout を repo として開き、
@@ -2807,7 +2824,8 @@ describe("CodexWorker (ADR 0098)", () => {
     const f = await fixture();
     const exits = [[0, null], [2, null], [null, "SIGKILL"]] as const;
     for (const [i] of exits.entries()) await f.start(task(f.db, `codex-exit-${i}`));
-    const taskTemps = f.process.calls.map((call) => call.env.TMPDIR!);
+    // ADR 0515 決定1: 身元の global config も task と一緒に片付く
+    const taskTemps = f.process.calls.flatMap((call) => [call.env.TMPDIR!, call.env.GIT_CONFIG_GLOBAL!]);
     expect(taskTemps.every((dir) => existsSync(dir))).toBe(true);
 
     exits.forEach(([code, signal], i) => f.process.emitExitAt(i, code, signal));
