@@ -32,7 +32,7 @@ async function makeMainRegistry(): Promise<string> {
 describe("createAgent: 正常系(issue #70)", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it("ambient な worker 名義があっても agents/<name>.md は Tidepool 名義でコミットされ、loadRegistry が全フィールドを返す(issue #312)", async () => {
+  it("継いだ env に GIT_* の名義があっても、盤面の env の名義が勝って agents/<name>.md は Tidepool 名義でコミットされ、loadRegistry が全フィールドを返す(issue #312 / ADR 0071)", async () => {
     const registryDir = await makeMainRegistry();
     vi.stubEnv("GIT_AUTHOR_NAME", "tako");
     vi.stubEnv("GIT_AUTHOR_EMAIL", "tako@tidepool.invalid");

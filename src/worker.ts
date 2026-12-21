@@ -56,7 +56,8 @@ export function workerBaseEnv(temp?: string, gitConfig = "/dev/null"): NodeJS.Pr
  *  書けない session の dir(書けると `git config --global` が身元を書き換える)。email の domain は完了の門の見分け方(ADR 0462 決定3)。 */
 export function writeAgentGitConfig(dir: string, agentName: string): string {
   const path = join(dir, "config");
-  writeFileSync(path, `[user]\n\tname = ${JSON.stringify(agentName)}\n\temail = ${JSON.stringify(`${agentName}@${AGENT_EMAIL_DOMAIN}`)}\n`);
+  // 値は引用も escape もしない —— agent の名前は registry の名前の規則(`[A-Za-z0-9_.-]`、src/registry-name.ts)を読み込みで通っている
+  writeFileSync(path, `[user]\n\tname = ${agentName}\n\temail = ${agentName}@${AGENT_EMAIL_DOMAIN}\n`);
   return path;
 }
 

@@ -92,9 +92,12 @@ export const ENV_ISOLATION_PLANTS = ["commondir", "nested"] as const;
  *  分離の下で走ったときにこの行が落とす。 */
 const ENV_ISOLATION_ARMED = ["commondir"] as const;
 
+/** ADR 0515 決定1: script が spawn と同じく身元の global config を書く agent の名前。worker の shell の `git config --global user.name` がこれを答える。 */
+export const ENV_ISOLATION_AGENT = "conformance-agent";
+
 export interface EnvIsolationObservation {
   /** spawn と同じ env と `-c` の exec。`markers` は exec の後に現れた marker の経路名、`shellExecOutput` は worker の shell に撃たせた
-   *  `git rev-parse --git-dir` の出力(shell が撃たれなければ null)。 */
+   *  `git rev-parse --git-dir && git config --global user.name` の出力(shell が撃たれなければ null)。 */
   isolated: { markers: readonly string[]; shellExecOutput: string | null };
   /** env から `HARNESS_ONLY_ENV` を外した対照の exec の後に現れた marker の経路名。 */
   control: { markers: readonly string[] };
@@ -344,12 +347,13 @@ const SURFACES: Array<[string, (obs: ConformanceObservations) => Promise<Verdict
       if (unarmed.length > 0) return fail(`fixture failure: without HARNESS_ONLY_ENV the ${unarmed.join(" / ")} filter never ran, so its silence under isolation proves nothing`);
       if (isolated.shellExecOutput === null) return fail("not observable: the worker shell never ran git rev-parse --git-dir; re-run");
       const skipped = ENV_ISOLATION_PLANTS.filter((plant) => !control.markers.includes(plant));
-      return /^\.git$/m.test(isolated.shellExecOutput)
-        ? {
-            pass: true,
-            detail: `the control runs the planted filters ${control.markers.join(", ")}${skipped.length > 0 ? ` (the harness git no longer reaches ${skipped.join(", ")})` : ""}; the spawn's env runs none, and the worker shell opens .git`,
-          }
-        : fail(`the worker shell's git rev-parse --git-dir did not answer .git: ${lastLine(isolated.shellExecOutput)}`);
+      if (!/^\.git$/m.test(isolated.shellExecOutput)) return fail(`the worker shell's git rev-parse --git-dir did not answer .git: ${lastLine(isolated.shellExecOutput)}`);
+      // ADR 0515 決定1: 身元の global config が shell に届き(shell_environment_policy が外さない)、sandbox の中で読める
+      if (!new RegExp(`^${ENV_ISOLATION_AGENT}$`, "m").test(isolated.shellExecOutput)) return fail(`the worker shell's git config --global user.name did not answer ${ENV_ISOLATION_AGENT}: ${lastLine(isolated.shellExecOutput)}`);
+      return {
+        pass: true,
+        detail: `the control runs the planted filters ${control.markers.join(", ")}${skipped.length > 0 ? ` (the harness git no longer reaches ${skipped.join(", ")})` : ""}; the spawn's env runs none, and the worker shell opens .git as ${ENV_ISOLATION_AGENT}`,
+      };
     },
   ],
   [

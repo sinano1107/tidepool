@@ -1,9 +1,10 @@
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { AGENT_EMAIL_DOMAIN, type CountedIdentity } from "../src/commit-references.js";
+import type { CountedIdentity } from "../src/commit-references.js";
 import { git as boardGit } from "../src/git.js";
 import {
+  AS_AGENT,
   addTaskChange,
   api,
   attachChild,
@@ -612,7 +613,7 @@ async function completeWithRecordedReferences(task: { id: string }, identity: Co
   const message = ["commit", "--quiet", "--allow-empty", "--no-verify", "-m", "Ship the feature", "-m", "Closes #12"];
   if (identity === "board") boardGit(checkout, ...message);
   else {
-    git(checkout, "-c", "user.name=deckhand", "-c", `user.email=deckhand@${AGENT_EMAIL_DOMAIN}`, ...message);
+    git(checkout, ...AS_AGENT, ...message);
   }
   const sha = git(checkout, "rev-parse", "HEAD");
   writeFileSync(join(checkout, "notes.txt"), "half-finished notes\n");

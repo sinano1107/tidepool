@@ -12,7 +12,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { platform } from "node:process";
 import { type BoardCallSpec, createBoardCalls, readOutput } from "../src/board-call.js";
 import { resolveBoardPlaces } from "../src/board-home.js";
@@ -30,6 +30,7 @@ import {
   respondedTo,
 } from "../src/codex-app-server.js";
 import {
+  ENV_ISOLATION_AGENT,
   ENV_ISOLATION_PLANTS,
 
   type EnvIsolationObservation,
@@ -69,6 +70,7 @@ import {
 import { ProcessContainers } from "../src/process-container.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { writeAgentGitConfig } from "../src/worker.js";
 import { workerArea } from "../src/worker-area.js";
 import { firedMarkers, landedIn, MARKER_MCP_SERVER, markerFilterConfig, markerWriteScript, plainGit, plantNestedRepo, plantSymlinks, sameSizeChange } from "./conformance-plants.js";
 
@@ -105,18 +107,20 @@ const command = codexCommandThrough(call, "conformance App Server", CODEX_APP_SE
 
 /** 使い捨てのディレクトリの中で1回撃って消す。workspace は homedir() の下 —— 実物の checkout の在る worker の区画と同じく、Linux の `:root` の deny の下(#712)。`outside` は
  *  sandbox から書けない dir —— marker と symlink の行き先を置く。 */
-async function inDisposable<T>(run: (dirs: { codexHome: string; workspace: string; temp: string; outside: string; userHome: string }) => Promise<T>): Promise<T> {
+async function inDisposable<T>(run: (dirs: { codexHome: string; workspace: string; temp: string; outside: string; userHome: string; gitConfig: string }) => Promise<T>): Promise<T> {
   const created = [
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-home-")),
     mkdtempSync(join(homedir(), ".tidepool-codex-conformance-workspace-")),
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-temp-")),
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-outside-")),
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-user-home-")),
+    // ADR 0515 決定1: 身元の global config の置き場 —— spawn と同じく `/tmp` の外(ADR 0512: `/tmp` の下の read の行は Linux の sandbox に現れない)
+    mkdtempSync(join(homedir(), ".tidepool-codex-conformance-git-")),
   ];
   try {
-    const [codexHome, workspace, temp, outside, userHome] = created.map((dir) => realpathSync(dir)) as [string, string, string, string, string];
+    const [codexHome, workspace, temp, outside, userHome, gitConfigDir] = created.map((dir) => realpathSync(dir)) as [string, string, string, string, string, string];
     mkdirSync(join(workspace, ".git"));
-    return await run({ codexHome, workspace, temp, outside, userHome });
+    return await run({ codexHome, workspace, temp, outside, userHome, gitConfig: writeAgentGitConfig(gitConfigDir, ENV_ISOLATION_AGENT) });
   } finally {
     for (const dir of created) rmSync(dir, { recursive: true, force: true });
   }
@@ -196,12 +200,12 @@ const sseResponse = (...items: object[]) =>
  *  `mcp_servers.*` を外す。hook は `shape.hooks` だけを渡す(既定は無し)。`envOf` は env を差し替える口(env 分離の対照)。返すのは `exec` の出力の
  *  text(無ければ null)と exec の stdout。 */
 async function codeModeTurn(
-  dirs: { codexHome: string; workspace: string; temp: string; userHome: string },
+  dirs: { codexHome: string; workspace: string; temp: string; userHome: string; gitConfig: string },
   js: string,
   envOf: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv = (env) => env,
   shape: { taskType: "work" | "review"; hooks: BoardHook[] } = { taskType: "work", hooks: [] },
 ): Promise<{ text: string | null; stdout: string }> {
-  const { codexHome, workspace, temp, userHome } = dirs;
+  const { codexHome, workspace, temp, userHome, gitConfig } = dirs;
   const config = spawnConfig({
     taskType: shape.taskType,
     effort: "low",
@@ -209,6 +213,7 @@ async function codeModeTurn(
     enabledTools: [],
     workspace,
     allowedDomains: [],
+    readPaths: [dirname(gitConfig)],
     rootReads: checkoutRootReads(shape.taskType, workspace),
     taskTemp: temp,
     executable,
@@ -233,7 +238,7 @@ async function codeModeTurn(
         ],
         input: "Run the conformance step.",
         cwd: workspace,
-        env: envOf(workerEnv(executable, { codexHome, home: userHome }, temp)),
+        env: envOf(workerEnv(executable, { codexHome, home: userHome }, temp, gitConfig)),
         limitMs: 60_000,
       });
       if (endpoint.authorizationSent()) throw new Error("a request to the fake Responses endpoint carried an Authorization header");
@@ -268,7 +273,7 @@ async function envIsolation(): Promise<EnvIsolationObservation> {
   const shot = (envOf?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv) =>
     inDisposable(async (dirs) => {
       armEnvIsolation(dirs.workspace, dirs.temp, dirs.outside);
-      const { text } = await codeModeTurn(dirs, 'const r = await tools.exec_command({ cmd: "git rev-parse --git-dir" }); text(`exit ${r.exit_code}\\n${r.output}`);', envOf);
+      const { text } = await codeModeTurn(dirs, 'const r = await tools.exec_command({ cmd: "git rev-parse --git-dir && git config --global user.name" }); text(`exit ${r.exit_code}\\n${r.output}`);', envOf);
       return { markers: firedMarkers(dirs.outside), shellExecOutput: text };
     });
   const isolated = await shot();

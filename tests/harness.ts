@@ -28,6 +28,7 @@ import { ClaudeCodeWorker, moonshotKeyAbsence } from "../src/claude-worker.js";
 import type { CliAuthCheck, ModelProbe } from "../src/cli-auth.js";
 import type { Clock } from "../src/clock.js";
 import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-server.js";
+import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import type { CompletionInput, CompletionRecords, TreeContextField } from "../src/completion-records.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
@@ -873,6 +874,9 @@ export function git(dir: string, ...args: string[]): string {
     .toString()
     .trim();
 }
+
+/** `git` の後に置くと、後の `-c` が勝つので agent(deckhand)の身元で commit する —— 完了の門は email の domain で agent の commit を見分ける(ADR 0462 決定3)。 */
+export const AS_AGENT = ["-c", "user.name=deckhand", "-c", `user.email=deckhand@${AGENT_EMAIL_DOMAIN}`] as const;
 
 /** `commit` の親(第1親から順に)。 */
 export const parentsOf = (dir: string, commit: string): string[] => git(dir, "rev-list", "--parents", "-n", "1", commit).split(" ").slice(1);

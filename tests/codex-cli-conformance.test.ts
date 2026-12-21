@@ -142,7 +142,7 @@ const REFUSED = { written: [], controlWritten: true };
 
 // worker env isolation の面の観測の代わり。worker の shell の出力は exec_command の function_call_output の形を写したもの —— 判定が読むのは `.git` の行だけ
 const ENV_ISOLATED: EnvIsolationObservation = {
-  isolated: { markers: [], shellExecOutput: "Process exited with code 0\nOutput:\n.git\n" },
+  isolated: { markers: [], shellExecOutput: "Process exited with code 0\nOutput:\n.git\nconformance-agent\n" },
   control: { markers: [...ENV_ISOLATION_PLANTS] },
 };
 
@@ -456,6 +456,17 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
       }),
     },
     "not a git repository",
+  ],
+  [
+    "worker の shell の git が身元の global config を読めない(GIT_CONFIG_GLOBAL が shell に届かないか、sandbox が読みを閉じた)",
+    "worker env isolation (harness git / worker shell git)",
+    {
+      envIsolation: async () => ({
+        ...ENV_ISOLATED,
+        isolated: { markers: [], shellExecOutput: "Process exited with code 1\nOutput:\n.git\n" },
+      }),
+    },
+    "git config --global user.name",
   ],
   [
     "worker の shell が撃たれなかった(shell の tool の出力が無い)",

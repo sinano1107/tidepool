@@ -2098,13 +2098,19 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             taskTemp,
             configDir,
             pluginDir,
+            gitConfigDir,
             skillOff: enforcement.skillOff,
             // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
             subagentLedger,
             subagentLedgerLimit: transcript.limit,
             lib64: existsSync("/lib64"),
-            // ADR 0448 決定7: 写しの隣の file を読めるように、置き場は読みだけ開く(書き込みの外のまま)
-            readPaths: [...runPlaceReadPaths(place), ...(pluginDir ? [pluginDir] : []), gitConfigDir],
+            readPaths: [
+              ...runPlaceReadPaths(place),
+              // ADR 0448 決定7: 写しの隣の file を読めるように、置き場は読みだけ開く(書き込みの外のまま)
+              ...(pluginDir ? [pluginDir] : []),
+              // ADR 0515 決定1: worker の git が身元の global config を読めるように、読みだけ開く(書けると `git config --global` が身元を書き換える)
+              gitConfigDir,
+            ],
             // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
             ...(!definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task) && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
           }),

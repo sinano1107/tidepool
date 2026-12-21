@@ -1967,7 +1967,13 @@ export class CodexWorker implements WorkerAdapter {
         ...input,
         hooks,
         workspace: at,
-        readPaths: [...input.readPaths, ...bundledSkillReads(this.options.codexHome, translation), ...(copies ? [copies.root] : []), dirname(gitConfig)],
+        readPaths: [
+          ...input.readPaths,
+          ...bundledSkillReads(this.options.codexHome, translation),
+          ...(copies ? [copies.root] : []),
+          // ADR 0515 決定1: worker の git が身元の global config を読めるように、読みだけ開く(書けると `git config --global` が身元を書き換える)
+          dirname(gitConfig),
+        ],
         taskTemp,
         rootReads: reads,
         skills: closedSkillsConfig(translation.deny),

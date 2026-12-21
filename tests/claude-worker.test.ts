@@ -512,15 +512,15 @@ describe("ClaudeCodeWorker", () => {
     const { start, calls } = await makeWorker({ "agents/navigator.md": NAVIGATOR_MD });
     start("task-navigator", null, "navigator");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const identity = (key: string) => execFileSync("git", ["config", "--file", calls[0]!.env.GIT_CONFIG_GLOBAL!, key]).toString().trim();
-    expect([identity("user.name"), identity("user.email")]).toEqual(["navigator", "navigator@tidepool.invalid"]);
+    // 身元の書式は「worker の env の下で…」の commit のテストが固定する —— ここは解決された agent が渡ることだけ
+    expect(execFileSync("git", ["config", "--file", calls[0]!.env.GIT_CONFIG_GLOBAL!, "user.name"]).toString().trim()).toBe("navigator");
   });
 
   // ADR 0515 決定1: 身元は global config の優先順位 —— 自分で身元を指定しない commit には agent の身元が付き、指定した fixture の側が勝つ。
   // 変数名やファイルの綴りが1つ違えば env には載るが履歴には効かないので、git に実際に commit させて確かめる
   it.each([
     ["身元を指定しない commit の author と committer はエージェント名になる(issue #53 完了基準 a)", [], "tako <tako@tidepool.invalid> / tako <tako@tidepool.invalid>"],
-    ["-c で身元を指定した commit の author は指定した身元になる(issue #4881)", ["-c", "user.name=test", "-c", "user.email=test@example.com"], "test <test@example.com> / test <test@example.com>"],
+    ["-c で身元を指定した commit の author と committer は指定した身元になる(issue #4881)", ["-c", "user.name=test", "-c", "user.email=test@example.com"], "test <test@example.com> / test <test@example.com>"],
   ])("worker の env の下で、%s", async (_, identity, expected) => {
     const repo = await tempDir("tidepool-git-identity-");
     // process.env を重ねない —— 盤面の外の身元の env(古い worker の env など)を持ち込まない
@@ -1895,7 +1895,7 @@ describe("ClaudeCodeWorker", () => {
     expect(allowWrite.filter((writable) => ledger === writable || ledger.startsWith(`${writable}/`))).toEqual([]);
   });
 
-  it.each(["work", "review"] as const)("%s の spawn 設定は env が指す身元の global config を読みだけ開き、ファイルは書き込み先の外にある(ADR 0515 決定1)", async (type) => {
+  it.each(["work", "review"] as const)("%s の spawn 設定は env が指す身元の global config を読みだけ開き、ファイルは書き込み先と Edit の外にある(ADR 0515 決定1)", async (type) => {
     const { start, calls, logDir } = await makeWorker();
     start(`task-sbx-git-config-${type}`, null, "deckhand", type);
     await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -1904,6 +1904,9 @@ describe("ClaudeCodeWorker", () => {
     const covering = (paths: string[]) => paths.filter((path) => gitConfig.startsWith(`${path}/`));
     expect(covering(allowRead)).toEqual([dirname(gitConfig)]);
     expect(covering(allowWrite)).toEqual([]);
+    // project 層の Edit の allow でも開かない(config dir・plugin dir と同じ deny)
+    const { deny } = JSON.parse(readFileSync(calls[0]!.args[calls[0]!.args.indexOf("--settings") + 1]!, "utf8")).permissions;
+    expect(deny).toContain(`Edit(/${dirname(gitConfig)}/**)`);
   });
 
   it.each([
@@ -2077,18 +2080,17 @@ describe("ClaudeCodeWorker", () => {
     expect(calls[0]!.env.TMPDIR).not.toBe(calls[1]!.env.TMPDIR);
   });
 
-  it("worker の exit(0 / 非0 / signal)の後、task temp は残らない(ADR 0257 / issue #705 と同じ)", async () => {
+  it("worker の exit(0 / 非0 / signal)の後、task temp と身元の global config の dir は残らない(ADR 0257 / issue #705 と同じ / ADR 0515 決定1)", async () => {
     const { start, calls, emitExitAt } = await makeWorker();
     const exits = [[0, null], [2, null], [null, "SIGKILL"]] as const;
     exits.forEach((_, i) => start(`task-temp-exit-${i}`));
     const files = calls.map((call) => call.args[call.args.indexOf("--append-system-prompt-file") + 1]!);
     expect(files.every((file) => existsSync(file))).toBe(true);
-    // ADR 0515 決定1: 身元の global config も task と一緒に片付く
-    const taskTemps = calls.flatMap((call) => [call.env.TMPDIR!, call.env.GIT_CONFIG_GLOBAL!]);
-    expect(taskTemps.every((dir) => existsSync(dir))).toBe(true);
+    const sessionDirs = calls.flatMap((call) => [call.env.TMPDIR!, dirname(call.env.GIT_CONFIG_GLOBAL!)]);
+    expect(sessionDirs.every((dir) => existsSync(dir))).toBe(true);
 
     exits.forEach(([code, signal], i) => emitExitAt(i, code, signal));
-    expect(taskTemps.filter((dir) => existsSync(dir))).toEqual([]);
+    expect(sessionDirs.filter((dir) => existsSync(dir))).toEqual([]);
     expect(files.some((file) => existsSync(file))).toBe(false);
   });
 
@@ -4627,7 +4629,7 @@ You are Kipper, the tidepool board's Kimi work agent.
       npm_config_update_notifier: "false",
       CLAUDE_CODE_TMPDIR: env.TMPDIR,
       // 中身は「spawn env の GIT_CONFIG_GLOBAL は task.assignee で…」が固定する
-      GIT_CONFIG_GLOBAL: env.GIT_CONFIG_GLOBAL,
+      GIT_CONFIG_GLOBAL: expect.any(String),
       GIT_CONFIG_NOSYSTEM: "1",
       CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR,
       CLAUDE_SECURESTORAGE_CONFIG_DIR: "",
@@ -4675,7 +4677,7 @@ You are Kipper, the tidepool board's Kimi work agent.
       npm_config_update_notifier: "false",
       CLAUDE_CODE_TMPDIR: env.TMPDIR,
       // 中身は「spawn env の GIT_CONFIG_GLOBAL は task.assignee で…」が固定する
-      GIT_CONFIG_GLOBAL: env.GIT_CONFIG_GLOBAL,
+      GIT_CONFIG_GLOBAL: expect.any(String),
       GIT_CONFIG_NOSYSTEM: "1",
       CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR,
       CLAUDE_SECURESTORAGE_CONFIG_DIR: "",
