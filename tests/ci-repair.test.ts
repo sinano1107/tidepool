@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
 import { submitAnswer } from "../src/human-verbs.js";
-import { createLanding, landingAnnotation, lastPushedHead } from "../src/landing.js";
+import { createLanding, landingAnnotation, lastPushedHead, PROTECTED_BRANCH_CI_HISTORY } from "../src/landing.js";
 import type { MergeDial } from "../src/registry.js";
 import { getTask, listBoard, listChildren, registerTask, type Task } from "../src/tasks.js";
 import { recordTaskCheckoutTip } from "../src/workspace.js";
@@ -611,50 +611,58 @@ it("修理の commit が merge back と収束の push で PR に届き、新し�
   expect(mergeQuestions(scene.db).map(({ purpose }) => purpose)).toEqual([REPAIRS_DID_NOT_FIX]);
 });
 
-// ADR 0516 決定3: 再実行の前に、落ちた run が試した merge ref の base(保護ブランチの commit)の CI を確かめる。main が赤い間は待ち、後の main の
-// commit が緑になったら追いつきで PR の CI を走らせ直し、それを1回の再実行に数える。保護ブランチに CI が無い repo では確かめない
+// ADR 0516 決定3: 再実行の前に、落ちた run が試した merge ref の base(保護ブランチの commit)の CI を確かめる。保護ブランチが赤い間は待ち、base より
+// 後の commit が緑になったら追いつきで PR の CI を走らせ直し、それを1回の再実行に数える。保護ブランチに CI が無い repo では確かめない
 const BASE = "b".repeat(40);
 const LATER = "c".repeat(40);
 /** 保護ブランチの commit と、その commit に報告された check(`verdict` が undefined なら check も status も無い)。 */
-const mainCommit = (sha: string, verdict?: string | null) => ({ sha, checks: verdict === undefined ? [] : [{ name: "test", verdict }] });
-const BRANCH = Array.from({ length: 10 }, (_, i) => `refs/heads/main~${i}`);
-const mainChecks = ({ db, root }: Scene) => boardEvents(db, root.id, "ci_main_checked").map(({ payload }) => payload);
-const mainWaitEnds = ({ db, root }: Scene) => boardEvents(db, root.id, "ci_main_wait_ended").map(({ payload }) => payload);
+const protectedCommit = (sha: string, verdict?: string | null) => ({ sha, checks: verdict === undefined ? [] : [{ name: "test", verdict }] });
+const BRANCH = Array.from({ length: PROTECTED_BRANCH_CI_HISTORY }, (_, i) => `refs/heads/main~${i}`);
+const branchChecks = ({ db, root }: Scene) => boardEvents(db, root.id, "ci_protected_branch_checked").map(({ payload }) => payload);
+const waitEnds = ({ db, root }: Scene) => boardEvents(db, root.id, "ci_protected_branch_wait_ended").map(({ payload }) => payload);
 const pushes = ({ db, root }: Scene) => boardEvents(db, root.id, "pr_branch_pushed");
+const checkoutLine = (head: string, base: string) =>
+  `test (ubuntu)\tRun actions/checkout@v7\t2026-12-21T02:17:01.3023041Z HEAD is now at 0ecf3fe Merge ${head} into ${base}`;
 
 /** 盤面が最後に push した head が、run 101 のジョブ 9001 で落ちる —— そのログの checkout が、head を保護ブランチの `base` に merge した merge ref を名指す。 */
 function failOnBase(scene: Scene, base = BASE) {
   const head = lastPushedHead(scene.db, scene.root.id)!;
   scene.github.scriptChecks([{ name: "test (ubuntu)", verdict: "FAILURE", runId: "101", jobId: "9001" }]);
-  scene.github.scriptJobLogs({ "9001": `test (ubuntu)\tRun actions/checkout@v7\t2026-12-21T02:17:01.3023041Z HEAD is now at 0ecf3fe Merge ${head} into ${base}` });
+  scene.github.scriptJobLogs({ "9001": checkoutLine(head, base) });
   return head;
 }
 
-it("base の CI が緑なら、main の確認を盤面の名義で刻み、失敗したジョブの再実行へ進む", async () => {
-  const scene = await prRoot("ci-main-green", "escalate");
+/** 保護ブランチの CI を直し、base より後の commit を緑にする —— 追いつきが取り込むものを GitHub の保護ブランチに置く。 */
+function fixProtectedBranch(scene: Scene, base = BASE, baseVerdict: string | undefined = "FAILURE") {
+  scene.publish("fixed-main.txt", "fixed\n", "fix main on GitHub");
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, "SUCCESS"), protectedCommit(base, baseVerdict)]);
+}
+
+it("base の CI が緑なら、保護ブランチの確認を盤面の名義で刻み、失敗したジョブの再実行へ進む", async () => {
+  const scene = await prRoot("ci-branch-green", "escalate");
   const head = failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([mainCommit(LATER, null), mainCommit(BASE, "SUCCESS")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, null), protectedCommit(BASE, "SUCCESS")]);
 
   await scene.landing.tick("outside_merge");
 
   expect(scene.github.commitChecksReads).toEqual([BRANCH]);
   expect(scene.github.jobLogReads).toEqual(["9001"]);
-  expect(boardEvents(scene.db, scene.root.id, "ci_main_checked")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_main_checked", pr_number: 1, head, base: BASE, result: "success" } },
+  expect(boardEvents(scene.db, scene.root.id, "ci_protected_branch_checked")).toEqual([
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_protected_branch_checked", pr_number: 1, head, base: BASE, result: "success" } },
   ]);
   expect(scene.github.failedJobReruns).toEqual(["101"]);
 });
 
 it.each(["escalate", "auto_if_ci_green", "external"] as const)("%s の PR は、base の CI が赤なら再実行も修理も question もせずに待ち、待ちの始まりを1回刻む", async (merge) => {
-  const scene = await prRoot(`ci-main-red-${merge}`, merge);
+  const scene = await prRoot(`ci-branch-red-${merge}`, merge);
   const questions = mergeQuestions(scene.db);
   const head = failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([mainCommit(LATER, "FAILURE"), mainCommit(BASE, "FAILURE")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, "FAILURE"), protectedCommit(BASE, "FAILURE")]);
 
   await scene.landing.tick(tickFor(merge));
   await scene.landing.tick(tickFor(merge));
 
-  expect(mainChecks(scene)).toEqual([{ kind: "ci_main_checked", pr_number: 1, head, base: BASE, result: "failure" }]);
+  expect(branchChecks(scene)).toEqual([{ kind: "ci_protected_branch_checked", pr_number: 1, head, base: BASE, result: "failure" }]);
   expect(scene.github.failedJobReruns).toEqual([]);
   expect(ciRepairs(scene)).toEqual([]);
   expect(recipientQuestions(scene)).toEqual([]);
@@ -669,37 +677,35 @@ it.each(["escalate", "auto_if_ci_green", "external"] as const)("%s の PR は、
 it.each([
   ["cancel された", "CANCELLED", "cancelled"],
   ["報告の無い", undefined, "unreported"],
-] as const)("base の run が%s ときも、後の commit の結果を待つ", async (_, verdict, result) => {
-  const scene = await prRoot(`ci-main-${result}`, "escalate");
+] as const)("base の run が%sときも、後の commit の結果を待つ", async (_, verdict, result) => {
+  const scene = await prRoot(`ci-branch-${result}`, "escalate");
   failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([mainCommit(LATER, null), mainCommit(BASE, verdict)]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, null), protectedCommit(BASE, verdict)]);
 
   await scene.landing.tick("outside_merge");
 
-  expect(mainChecks(scene).map((payload) => payload.kind === "ci_main_checked" && payload.result)).toEqual([result]);
+  expect(branchChecks(scene).map((payload) => payload.kind === "ci_protected_branch_checked" && payload.result)).toEqual([result]);
   expect(scene.github.failedJobReruns).toEqual([]);
   expect(pushes(scene)).toEqual([]);
 
-  scene.publish("fixed-main.txt", "fixed\n", "fix main on GitHub");
-  scene.github.scriptProtectedBranchCommits([mainCommit(LATER, "SUCCESS"), mainCommit(BASE, verdict)]);
+  fixProtectedBranch(scene, BASE, verdict);
   await scene.landing.tick("outside_merge");
 
-  expect(mainWaitEnds(scene).map((payload) => payload.kind === "ci_main_wait_ended" && payload.green)).toEqual([LATER]);
+  expect(waitEnds(scene).map((payload) => payload.kind === "ci_protected_branch_wait_ended" && payload.reason)).toEqual(["later_green"]);
   expect(pushes(scene)).toHaveLength(1);
 });
 
-it("待っている PR は、後の main の commit が緑になると保護ブランチを取り込んで push し、その head の赤は再実行せずに CI 修理子へ進む", async () => {
-  const scene = await prRoot("ci-main-restart", "escalate");
+it("待っている PR は、後の保護ブランチの commit が緑になると保護ブランチを取り込んで push し、その head の赤は再実行せずに CI 修理子へ進む", async () => {
+  const scene = await prRoot("ci-branch-restart", "escalate");
   const head = failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([mainCommit(BASE, "FAILURE")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
   await scene.landing.tick("outside_merge");
   expect(pushes(scene)).toEqual([]);
 
-  scene.publish("fixed-main.txt", "fixed\n", "fix main on GitHub");
-  scene.github.scriptProtectedBranchCommits([mainCommit(LATER, "SUCCESS"), mainCommit(BASE, "FAILURE")]);
+  fixProtectedBranch(scene);
   await scene.landing.tick("outside_merge");
 
-  expect(mainWaitEnds(scene)).toEqual([{ kind: "ci_main_wait_ended", pr_number: 1, head, green: LATER }]);
+  expect(waitEnds(scene)).toEqual([{ kind: "ci_protected_branch_wait_ended", pr_number: 1, head, reason: "later_green", green: LATER }]);
   const restarted = lastPushedHead(scene.db, scene.root.id)!;
   expect(restarted).not.toBe(head);
   expect(git(scene.workspace.head_repo!, "rev-parse", `task/${scene.root.id}`)).toBe(restarted);
@@ -709,72 +715,114 @@ it("待っている PR は、後の main の commit が緑になると保護ブ�
   failOnBase(scene, LATER);
   await scene.landing.tick("outside_merge");
 
-  expect(mainChecks(scene).map((payload) => payload.kind === "ci_main_checked" && [payload.head, payload.result])).toEqual([[head, "failure"], [restarted, "success"]]);
+  expect(branchChecks(scene).map((payload) => payload.kind === "ci_protected_branch_checked" && [payload.head, payload.result])).toEqual([[head, "failure"], [restarted, "success"]]);
   expect(scene.github.failedJobReruns).toEqual([]);
   expect(boardEvents(scene.db, scene.root.id, "ci_repair_registered").map(({ payload }) => payload.kind === "ci_repair_registered" && payload.head)).toEqual([restarted]);
 });
 
-it("base が赤く、今の main がもう緑なら、最初の tick で待ちを始めて終え、すぐ走らせ直す", async () => {
-  const scene = await prRoot("ci-main-already-green", "auto_if_ci_green");
+it("走らせ直した head の赤も、その run の base がまた赤なら、CI 修理子を立てずにもう一度待つ", async () => {
+  const scene = await prRoot("ci-branch-restart-red-again", "escalate");
+  failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
+  await scene.landing.tick("outside_merge");
+  fixProtectedBranch(scene);
+  await scene.landing.tick("outside_merge");
+  const restarted = lastPushedHead(scene.db, scene.root.id)!;
+
+  failOnBase(scene, LATER);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, "FAILURE"), protectedCommit(BASE, "FAILURE")]);
+  await scene.landing.tick("outside_merge");
+
+  expect(branchChecks(scene).at(-1)).toEqual({ kind: "ci_protected_branch_checked", pr_number: 1, head: restarted, base: LATER, result: "failure" });
+  expect(ciRepairs(scene)).toEqual([]);
+  expect(scene.github.failedJobReruns).toEqual([]);
+});
+
+it("base が赤く、今の保護ブランチがもう緑なら、最初の tick で待ちを始めて終え、すぐ走らせ直す", async () => {
+  const scene = await prRoot("ci-branch-already-green", "auto_if_ci_green");
   const head = failOnBase(scene);
-  scene.publish("fixed-main.txt", "fixed\n", "fix main on GitHub");
-  scene.github.scriptProtectedBranchCommits([mainCommit(LATER, "SUCCESS"), mainCommit(BASE, "FAILURE")]);
+  fixProtectedBranch(scene);
 
   await scene.landing.tick("auto_merge");
 
-  expect(mainChecks(scene).map((payload) => payload.kind === "ci_main_checked" && payload.result)).toEqual(["failure"]);
-  expect(mainWaitEnds(scene)).toEqual([{ kind: "ci_main_wait_ended", pr_number: 1, head, green: LATER }]);
+  expect(branchChecks(scene).map((payload) => payload.kind === "ci_protected_branch_checked" && payload.result)).toEqual(["failure"]);
+  expect(waitEnds(scene)).toEqual([{ kind: "ci_protected_branch_wait_ended", pr_number: 1, head, reason: "later_green", green: LATER }]);
   expect(pushes(scene)).toHaveLength(1);
   expect(scene.github.failedJobReruns).toEqual([]);
   expect(mergeQuestions(scene.db)).toEqual([]);
 });
 
 it("待つ間に base 自身が緑になれば、待ちを終えて失敗したジョブの再実行へ進み、走らせ直しはしない", async () => {
-  const scene = await prRoot("ci-main-base-turns-green", "escalate");
+  const scene = await prRoot("ci-branch-base-turns-green", "escalate");
   const head = failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([mainCommit(BASE, "FAILURE")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
   await scene.landing.tick("outside_merge");
 
-  scene.github.scriptProtectedBranchCommits([mainCommit(BASE, "SUCCESS")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "SUCCESS")]);
   await scene.landing.tick("outside_merge");
 
   expect(scene.github.commitChecksReads).toEqual([BRANCH, [...BRANCH, BASE]]);
-  expect(mainWaitEnds(scene)).toEqual([{ kind: "ci_main_wait_ended", pr_number: 1, head, green: BASE }]);
+  expect(waitEnds(scene)).toEqual([{ kind: "ci_protected_branch_wait_ended", pr_number: 1, head, reason: "base_green" }]);
   expect(scene.github.failedJobReruns).toEqual(["101"]);
   expect(pushes(scene)).toEqual([]);
 });
 
-it("保護ブランチの直近の commit に check も status も無い repo では、ログも base も読まずに再実行へ進む", async () => {
-  const scene = await prRoot("ci-main-no-ci", "escalate");
+it("待つ間に PR の CI が緑になれば(人間が GitHub で再実行した)、待ちを終え、注釈から待ちが消える", async () => {
+  const scene = await prRoot("ci-branch-pr-turns-green", "escalate");
   const head = failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits(Array.from({ length: 10 }, (_, i) => mainCommit(String(i).repeat(40))));
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
+  await scene.landing.tick("outside_merge");
+
+  scene.github.scriptChecks([{ name: "test (ubuntu)", verdict: "SUCCESS", runId: "101", jobId: "9001" }]);
+  await scene.landing.tick("outside_merge");
+  await scene.landing.tick("outside_merge");
+
+  expect(waitEnds(scene)).toEqual([{ kind: "ci_protected_branch_wait_ended", pr_number: 1, head, reason: "pr_green" }]);
+  expect(landingAnnotation(scene.db, openMergeQuestion(scene))).toEqual({ blocked_by: null });
+  expect(pushes(scene)).toEqual([]);
+});
+
+it("保護ブランチの直近の commit に check も status も無い repo では、ログも base も読まずに再実行へ進む", async () => {
+  const scene = await prRoot("ci-branch-no-ci", "escalate");
+  const head = failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits(BRANCH.map((_, i) => protectedCommit(String(i).repeat(40))));
 
   await scene.landing.tick("outside_merge");
   await scene.landing.tick("outside_merge");
 
-  expect(mainChecks(scene)).toEqual([{ kind: "ci_main_checked", pr_number: 1, head, base: null, result: "no_ci" }]);
+  expect(branchChecks(scene)).toEqual([{ kind: "ci_protected_branch_checked", pr_number: 1, head, result: "no_ci" }]);
   expect(scene.github.commitChecksReads).toEqual([BRANCH]);
   expect(scene.github.jobLogReads).toEqual([]);
   expect(scene.github.failedJobReruns).toEqual(["101"]);
   expect(ciRepairs(scene)).toHaveLength(1);
 });
 
-it("直近の commit に実行中の check が1件あれば CI のある repo と読み、base を確かめる —— base より古い commit の緑では走らせ直さない", async () => {
-  const scene = await prRoot("ci-main-running-only", "escalate");
+it("直近の commit の報告が実行中の check 1件だけでも、CI のある repo と読んで base を確かめる", async () => {
+  const scene = await prRoot("ci-branch-running-only", "escalate");
   failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([mainCommit(LATER, null), mainCommit(BASE), mainCommit("d".repeat(40), "SUCCESS")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, null), protectedCommit(BASE)]);
 
   await scene.landing.tick("outside_merge");
 
-  expect(mainChecks(scene).map((payload) => payload.kind === "ci_main_checked" && payload.result)).toEqual(["unreported"]);
+  expect(branchChecks(scene).map((payload) => payload.kind === "ci_protected_branch_checked" && payload.result)).toEqual(["unreported"]);
   expect(scene.github.failedJobReruns).toEqual([]);
-  expect(mainWaitEnds(scene)).toEqual([]);
+});
+
+it("base より古い commit が緑でも走らせ直さない", async () => {
+  const scene = await prRoot("ci-branch-older-green", "escalate");
+  failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, null), protectedCommit(BASE, "FAILURE"), protectedCommit("d".repeat(40), "SUCCESS")]);
+
+  await scene.landing.tick("outside_merge");
+
+  expect(waitEnds(scene)).toEqual([]);
+  expect(pushes(scene)).toEqual([]);
 });
 
 it("base が直近の commit に無ければ、その commit だけを読み直して確かめる", async () => {
-  const scene = await prRoot("ci-main-old-base", "escalate");
+  const scene = await prRoot("ci-branch-old-base", "escalate");
   failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([...Array.from({ length: 10 }, (_, i) => mainCommit(String(i).repeat(40), null)), mainCommit(BASE, "SUCCESS")]);
+  scene.github.scriptProtectedBranchCommits([...BRANCH.map((_, i) => protectedCommit(String(i).repeat(40), null)), protectedCommit(BASE, "SUCCESS")]);
 
   await scene.landing.tick("outside_merge");
 
@@ -783,77 +831,95 @@ it("base が直近の commit に無ければ、その commit だけを読み直�
 });
 
 it("base の実行中の間は何も刻まず、次の tick で読み直す", async () => {
-  const scene = await prRoot("ci-main-base-running", "escalate");
+  const scene = await prRoot("ci-branch-base-running", "escalate");
   failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([mainCommit(BASE, null)]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, null)]);
 
   await scene.landing.tick("outside_merge");
 
-  expect(mainChecks(scene)).toEqual([]);
+  expect(branchChecks(scene)).toEqual([]);
   expect(scene.github.failedJobReruns).toEqual([]);
-  scene.github.scriptProtectedBranchCommits([mainCommit(BASE, "SUCCESS")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "SUCCESS")]);
   await scene.landing.tick("outside_merge");
   expect(scene.github.failedJobReruns).toEqual(["101"]);
 });
 
 it("どのジョブのログも merge ref の checkout を名指さなければ、base を確かめずに再実行へ進む", async () => {
-  const scene = await prRoot("ci-main-no-base", "escalate");
+  const scene = await prRoot("ci-branch-no-base", "escalate");
   const head = failOnBase(scene);
   scene.github.scriptJobLogs({ "9001": "test (ubuntu)\tRun actions/checkout@v7\t2026-12-21T02:17:01.3023041Z HEAD is now at 0ecf3fe Fix" });
-  scene.github.scriptProtectedBranchCommits([mainCommit(BASE, "FAILURE")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
 
   await scene.landing.tick("outside_merge");
 
-  expect(mainChecks(scene)).toEqual([{ kind: "ci_main_checked", pr_number: 1, head, base: null, result: "no_base" }]);
+  expect(branchChecks(scene)).toEqual([{ kind: "ci_protected_branch_checked", pr_number: 1, head, result: "no_base" }]);
   expect(scene.github.failedJobReruns).toEqual(["101"]);
 });
 
+it("base は落ちた・cancel された run のジョブのログから読み、ログの無いジョブは飛ばす", async () => {
+  const scene = await prRoot("ci-branch-log-not-found", "escalate");
+  const head = lastPushedHead(scene.db, scene.root.id)!;
+  scene.github.scriptChecks([
+    { name: "lint", verdict: "SUCCESS", runId: "100", jobId: "9000" },
+    { name: "test (macos)", verdict: "CANCELLED", runId: "101", jobId: "9001" },
+    { name: "test (ubuntu)", verdict: "FAILURE", runId: "101", jobId: "9002" },
+  ]);
+  // 9001 は step を走らせずに cancel されたジョブ —— 本物の client は `log not found` を空のログとして返す
+  scene.github.scriptJobLogs({ "9000": checkoutLine(head, BASE), "9002": checkoutLine(head, BASE) });
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
+
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.jobLogReads).toEqual(["9001", "9002"]);
+  expect(branchChecks(scene).map((payload) => payload.kind === "ci_protected_branch_checked" && payload.result)).toEqual(["failure"]);
+});
+
 it("盤面を起動し直しても待ちは続き、走らせ直しを決めた後に起動し直した盤面は push を1回だけ撃つ", async () => {
-  const scene = await prRoot("ci-main-board-restart", "escalate");
+  const scene = await prRoot("ci-branch-board-restart", "escalate");
   failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([mainCommit(BASE, "FAILURE")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
   await scene.landing.tick("outside_merge");
 
   await createLanding(scene.landingDeps).tick("outside_merge");
   expect(scene.github.failedJobReruns).toEqual([]);
-  expect(mainChecks(scene)).toHaveLength(1);
+  expect(branchChecks(scene)).toHaveLength(1);
 
-  // 走らせ直しを決めたが、取り込む main がまだ写しに無く push は届かない —— 起動し直した盤面が追いつきを突き直す
-  scene.github.scriptProtectedBranchCommits([mainCommit(LATER, "SUCCESS"), mainCommit(BASE, "FAILURE")]);
+  // 走らせ直しを決めたが、取り込む commit がまだ GitHub の保護ブランチに無く push は届かない —— 起動し直した盤面が追いつきを突き直す
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, "SUCCESS"), protectedCommit(BASE, "FAILURE")]);
   await scene.landing.tick("outside_merge");
-  expect(mainWaitEnds(scene)).toHaveLength(1);
+  expect(waitEnds(scene)).toHaveLength(1);
   expect(pushes(scene)).toEqual([]);
   scene.publish("fixed-main.txt", "fixed\n", "fix main on GitHub");
   await createLanding(scene.landingDeps).tick("outside_merge");
   await createLanding(scene.landingDeps).tick("outside_merge");
 
-  expect(mainWaitEnds(scene)).toHaveLength(1);
+  expect(waitEnds(scene)).toHaveLength(1);
   expect(pushes(scene)).toHaveLength(1);
   expect(scene.github.failedJobReruns).toEqual([]);
 });
 
-it("main を待つ PR の merge question の注釈は、待っている base とその理由を名指す", async () => {
-  const scene = await prRoot("ci-main-annotation", "escalate");
+it("保護ブランチを待つ PR の merge question の注釈は、待っている base とその理由を名指す", async () => {
+  const scene = await prRoot("ci-branch-annotation", "escalate");
   failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([mainCommit(BASE, "FAILURE")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
 
   await scene.landing.tick("outside_merge");
 
-  expect(landingAnnotation(scene.db, openMergeQuestion(scene))).toEqual({ blocked_by: null, ci_main_wait: { base: BASE, result: "failure" } });
+  expect(landingAnnotation(scene.db, openMergeQuestion(scene))).toEqual({ blocked_by: null, ci_protected_branch_wait: { base: BASE, result: "failure" } });
 });
 
 it.each([
-  ["保護ブランチの commit の読み", (scene: Scene) => scene.github.scriptCommitChecksFailure(new Error("HTTP 502: Bad Gateway"))],
-  ["ジョブのログの読み", (scene: Scene) => scene.github.scriptJobLogs({ "9001": new Error("HTTP 502: Bad Gateway") })],
-] as const)("%sが失敗した回は何も刻まず、再実行もせず、次の tick が読み直す", async (_, fail) => {
-  const scene = await prRoot(`ci-main-unreadable-${_.length}`, "escalate");
+  ["保護ブランチの commit の読み", "commits", (scene: Scene) => scene.github.scriptCommitChecksFailure(new Error("HTTP 502: Bad Gateway"))],
+  ["ジョブのログの読み", "job-log", (scene: Scene) => scene.github.scriptJobLogs({ "9001": new Error("HTTP 502: Bad Gateway") })],
+] as const)("%sが失敗した回は何も刻まず、再実行もせず、次の tick が読み直す", async (_, slug, fail) => {
+  const scene = await prRoot(`ci-branch-unreadable-${slug}`, "escalate");
   failOnBase(scene);
-  scene.github.scriptProtectedBranchCommits([mainCommit(BASE, "SUCCESS")]);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "SUCCESS")]);
   fail(scene);
 
   await scene.landing.tick("outside_merge");
 
-  expect(mainChecks(scene)).toEqual([]);
+  expect(branchChecks(scene)).toEqual([]);
   expect(scene.github.failedJobReruns).toEqual([]);
   scene.github.scriptCommitChecksFailure(null);
   failOnBase(scene);

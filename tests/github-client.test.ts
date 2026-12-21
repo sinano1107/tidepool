@@ -921,6 +921,22 @@ it("readJobLog は gh run view --job <job> --log を宣言の repo に撃ち、�
   expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["run", "view", "--job", "156487972294", "--log", "-R", "acme/widget"]);
 });
 
+// ADR 0516 決定3: step を1つも走らせずに cancel されたジョブにはログが無く、gh は `log not found` で落ちる(job 156752398256 の実測)
+it("readJobLog は、ログの無いジョブを空のログとして返し、それ以外の失敗は投げる", async () => {
+  const dir = await tempDir("tidepool-fakebin-");
+  writeFileSync(
+    join(dir, "gh"),
+    `#!/bin/sh\ncase "$4" in 1) echo "log not found: 1" >&2;; *) echo "HTTP 502: Bad Gateway" >&2;; esac\nexit 1\n`,
+    { mode: 0o755 },
+  );
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+  const client = ghClient(await makeAuth());
+
+  expect(await client.readJobLog({ workspace: await githubCheckout() }, "1")).toBe("");
+  await expect(client.readJobLog({ workspace: await githubCheckout() }, "2")).rejects.toThrow();
+});
+
 // ADR 0516 決定3: 保護ブランチの直近の commit(`~N` は first parent を辿る)と固定した base の check と status を、1回の GraphQL で読む
 it("readCommitChecks は revision ごとの commit とその check と status を1回の gh api graphql で読み、commit を指さない revision は null にする", async () => {
   const dir = await tempDir("tidepool-fakebin-");
@@ -963,14 +979,15 @@ it("readCommitChecks は revision ごとの commit とその check と status �
     { sha: "b".repeat(40), checks: [] },
     null,
   ]);
-  const [api, graphql, ...args] = (await readFile(logPath, "utf8")).trim().split("\n");
-  expect([api, graphql]).toEqual(["api", "graphql"]);
-  expect(args.filter((_, i) => i % 2 === 1 && !args[i]!.startsWith("query="))).toEqual([
-    "owner=acme", "name=widget", "r0=refs/heads/main~0", "r1=refs/heads/main~1", `r2=${"c".repeat(40)}`,
+  expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual([
+    "api", "graphql",
+    "-f", "query=query($owner: String!, $name: String!, $r0: String!, $r1: String!, $r2: String!) { repository(owner: $owner, name: $name) { " +
+      "c0: object(expression: $r0) { ...commitChecks } c1: object(expression: $r1) { ...commitChecks } c2: object(expression: $r2) { ...commitChecks } } } " +
+      "fragment commitChecks on Commit { oid statusCheckRollup { contexts(first: 100) { nodes { " +
+      "... on CheckRun { name conclusion detailsUrl } ... on StatusContext { context state } } } } }",
+    "-f", "owner=acme", "-f", "name=widget",
+    "-f", "r0=refs/heads/main~0", "-f", "r1=refs/heads/main~1", "-f", `r2=${"c".repeat(40)}`,
   ]);
-  const query = args.find((arg) => arg.startsWith("query="))!;
-  expect(query).toContain("c0: object(expression: $r0) { ...commitChecks } c1: object(expression: $r1) { ...commitChecks } c2: object(expression: $r2) { ...commitChecks }");
-  expect(query).toContain("fragment commitChecks on Commit { oid statusCheckRollup { contexts(first: 100)");
 });
 
 // ADR 0451 決定2: 扉が記録する comment id は、gh issue comment が刷る URL の `#issuecomment-<id>`(GraphQL の databaseId と同じ、#4085 の実測)

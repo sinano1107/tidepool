@@ -5,6 +5,7 @@ import type { Cause } from "./cause.js";
 import type { TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { ExecutionSetting, ExecutionSettingRow, ExecutionSettingsChange, routingPinChanges } from "./execution-setting.js";
+import type { ProtectedBranchWaitReason } from "./github.js";
 import type { GitHubVerbsHidden } from "./github-verbs.js";
 import type { PassedApproval, ReviewInstructionPlan } from "./instruction-files.js";
 import type { InvalidationReason, MemoryDropReason, MemoryEntryFields, MemoryJudgmentItem } from "./memory.js";
@@ -124,8 +125,9 @@ export interface LineageCopy {
   ancestor_id: string;
 }
 
-/** ADR 0516 決定3: why the board waits for the protected branch —— the failed run's base was red, cancelled, or reported nothing. */
-export type MainWaitReason = "failure" | "cancelled" | "unreported";
+/** ADR 0516 決定3: the protected branch check's results that go on to the rerun without checking a base —— no CI on the protected branch, or no
+ *  job log naming the base. */
+export type UncheckedProtectedBranch = "no_ci" | "no_base";
 
 /** Payloads are typed per-kind; adding a kind forces the writer through this
  *  union, which is what kills the "wrote to log but forgot stats" bug class. */
@@ -293,12 +295,16 @@ export type EventPayload =
   // 根へ刻む(ADR 0405 決定3 (a))。「同じ head に1回」はこれから導く
   | { kind: "ci_failed_jobs_rerun"; pr_number: number; head: string; run_ids: string[] }
   // ADR 0516 決定3: 盤面が最後に push した head の赤で、落ちた run が試した merge ref の base(保護ブランチの commit)の CI を確かめた結果 —— head ごとに
-  // 結果が出た時に1回刻む。`failure`・`cancelled`・`unreported` は main 待ちの始まり。`no_ci` は保護ブランチの直近の commit に check も status も無く、
-  // `no_base` はジョブのログから base が読めず、どちらも確かめずに再実行へ進んだ(base は null)
-  | { kind: "ci_main_checked"; pr_number: number; head: string; base: string | null; result: "success" | "no_ci" | "no_base" | MainWaitReason }
-  // ADR 0516 決定3: main 待ちが終わった —— `green` は緑と読んだ保護ブランチの commit。待っていた base なら再実行へ進み、base より後の commit なら
-  // 追いつきで PR の CI を走らせ直す(その push の head は1回の再実行を済ませたと数える)。走らせ直しを決めた事実で、push は自分の記録を持つ
-  | { kind: "ci_main_wait_ended"; pr_number: number; head: string; green: string }
+  // 結果が出た時に1回刻む。`failure`・`cancelled`・`unreported` は保護ブランチ待ちの始まり。`no_ci` は保護ブランチの直近の commit に check も status も
+  // 無く、`no_base` はジョブのログから base が読めず、どちらも確かめずに再実行へ進んだ
+  | ({ kind: "ci_protected_branch_checked"; pr_number: number; head: string } & (
+    | { base: string; result: "success" | ProtectedBranchWaitReason }
+    | { result: UncheckedProtectedBranch }
+  ))
+  // ADR 0516 決定3: 保護ブランチ待ちが終わった —— `base_green` は待っていた base が緑になり再実行へ進む。`later_green` は base より後の commit `green` が
+  // 緑になり、追いつきで PR の CI を走らせ直すと決めた(その push の head は1回の再実行を済ませたと数える。push は自分の記録を持つ)。`pr_green` は
+  // PR の CI が緑になった(人間が GitHub で再実行した)
+  | ({ kind: "ci_protected_branch_wait_ended"; pr_number: number; head: string } & ({ reason: "base_green" | "pr_green" } | { reason: "later_green"; green: string }))
   // ADR 0516 決定5・6: 盤面が最後に push した head のコードの失敗を読み、CI 修理子(担当が取れなければ代わりの担当の question)を立てた —— 根に刻む。
   // task_id はその子か question。「同じ head に1つ」「PR に2つ」はこれから導く
   | { kind: "ci_repair_registered"; pr_number: number; head: string; failed_checks: string[]; task_id: string }

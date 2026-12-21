@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { DomainError } from "./domain-error.js";
-import type { MainWaitReason } from "./events.js";
 import { assertGhVersion, GH_CLI_VERSION, GhVersionError } from "./gh-cli-version.js";
 import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, recordMatches, workspaceNetworkDestination } from "./github-auth.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
@@ -381,7 +380,7 @@ export interface GitHubClient {
    *  Throws when GitHub does not accept it. */
   rerunFailedJobs(ref: RepoRef, runId: string): Promise<void>;
   /** One Actions job's whole log in the declared repo, as `gh run view --job <id> --log` prints it —— its checkout names the merge ref
-   *  the run tested (ADR 0516 決定3). Throws when it cannot be read. */
+   *  the run tested (ADR 0516 決定3). Empty for a job with no log (cancelled before its first step). Throws when it cannot be read. */
   readJobLog(ref: RepoRef, jobId: string): Promise<string>;
   /** Each revision's commit (`main~3` follows first parents, as rev-parse does) and its checks and statuses in the declared repo, in one
    *  read (ADR 0516 決定3); null for a revision that names no commit. Throws when it cannot be read. */
@@ -614,9 +613,12 @@ export function ciRepairVerdict(checks: PrCheck[]): CiRedKind | "running" | null
   return (["running", "code_failure", "action_required", "cancelled"] as const).find((kind) => kinds.has(kind)) ?? null;
 }
 
-/** ADR 0516 決定3: a protected branch commit's CI as the main check reads it —— "running" while any check has not finished, then a cancel only
+/** ADR 0516 決定3: why the board waits for the protected branch —— the failed run's base was red, cancelled, or reported nothing. */
+export type ProtectedBranchWaitReason = "failure" | "cancelled" | "unreported";
+
+/** ADR 0516 決定3: a protected branch commit's CI as the board's protected branch check reads it —— "running" while any check has not finished, then a cancel only
  *  apart from passes, any other red as "failure", green only when every check passed, and "unreported" with none (or only STALE ones). */
-export function commitCiVerdict(checks: PrCheck[]): "success" | "running" | "unreported" | MainWaitReason {
+export function commitCiVerdict(checks: PrCheck[]): "success" | "running" | ProtectedBranchWaitReason {
   const verdict = ciRepairVerdict(checks);
   if (verdict === "running" || verdict === "cancelled") return verdict;
   if (verdict !== null) return "failure";
@@ -868,8 +870,14 @@ export class GhCliClient implements GitHubClient {
   }
 
   async readJobLog({ workspace }: RepoRef, jobId: string): Promise<string> {
-    // a test job's whole log passes 1 MiB, Node's default output buffer
-    return this.gh(workspace, ["run", "view", "--job", jobId, "--log"], undefined, { maxBuffer: 64 * 1024 * 1024 });
+    try {
+      // a test job's whole log passes 1 MiB, Node's default output buffer
+      return await this.gh(workspace, ["run", "view", "--job", jobId, "--log"], undefined, { maxBuffer: 64 * 1024 * 1024 });
+    } catch (err) {
+      // a job cancelled before its first step has no log, and gh says `log not found` (job 156752398256): it has nothing to read, not a failed read
+      if (/log not found/.test(stderrOf(err))) return "";
+      throw err;
+    }
   }
 
   async readCommitChecks({ workspace }: RepoRef, revisions: string[]): Promise<Array<CommitChecks | null>> {
