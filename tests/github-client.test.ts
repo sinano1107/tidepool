@@ -892,6 +892,19 @@ it("readFailedJobLogs は gh run view <run> --log-failed を宣言の repo に�
   expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["run", "view", "50713129320", "--log-failed", "-R", "acme/widget"]);
 });
 
+// ADR 0516 決定4: 失敗したジョブだけの再実行は、盤面の身元で宣言の repo の run に撃つ
+it("rerunFailedJobs は gh run rerun <run> --failed を宣言の repo に撃つ", async () => {
+  const dir = await tempDir("tidepool-fakebin-");
+  const logPath = join(dir, "gh-invocations.log");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${logPath}"\n`, { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  await ghClient(await makeAuth()).rerunFailedJobs({ workspace: await githubCheckout() }, "50767360381");
+
+  expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["run", "rerun", "50767360381", "--failed", "-R", "acme/widget"]);
+});
+
 // ADR 0451 決定2: 扉が記録する comment id は、gh issue comment が刷る URL の `#issuecomment-<id>`(GraphQL の databaseId と同じ、#4085 の実測)
 /** 書き込みの `gh` の代役: 引数を1つ1行で log に書き(区切りは `--`)、stdin を `<log>.stdin` に写し、`stdout` を返すか、`stderr` を書いて
  *  exit 1 する。 */
