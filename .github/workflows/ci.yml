@@ -55,6 +55,25 @@ jobs:
           path: vitest-report.json
           retention-days: 14
 
+  # ADR 0520 決定6: worker の spawn の env の下で full suite を走らせる —— spawn の env が原因で落ちるテスト(#4881)は床が無くても落ちる。
+  # env は scripts/worker-env-test.ts が spawn の env を組む関数から作る。盤面と同じ Linux で、ubuntu の test と同じ2つの shard に割る
+  worker-env:
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [codex, claude-code]
+        shard: [1/2, 2/2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: node --import tsx scripts/worker-env-test.ts ${{ matrix.harness }} --shard=${{ matrix.shard }}
+
   # 実ブラウザでのみ見える React 配線層の昇格済みスモーク(ADR 0027 / 0055)。
   # サーバー境界の test job と失敗シグナルを分け、並列に走らせる。
   e2e:
