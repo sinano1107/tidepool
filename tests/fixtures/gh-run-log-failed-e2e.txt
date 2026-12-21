@@ -1,0 +1,156 @@
+e2e	Run npm run e2e	﻿2026-12-11T03:41:15.8330542Z ##[group]Run npm run e2e
+e2e	Run npm run e2e	2026-12-11T03:41:15.8330851Z ^[[36;1mnpm run e2e^[[0m
+e2e	Run npm run e2e	2026-12-11T03:41:15.8363429Z shell: /usr/bin/bash -e {0}
+e2e	Run npm run e2e	2026-12-11T03:41:15.8363703Z ##[endgroup]
+e2e	Run npm run e2e	2026-12-11T03:41:15.9375695Z 
+e2e	Run npm run e2e	2026-12-11T03:41:15.9376309Z > e2e
+e2e	Run npm run e2e	2026-12-11T03:41:15.9376801Z > playwright test
+e2e	Run npm run e2e	2026-12-11T03:41:15.9377035Z 
+e2e	Run npm run e2e	2026-12-11T03:41:21.4376258Z 
+e2e	Run npm run e2e	2026-12-11T03:41:21.4377030Z Running 84 tests using 2 workers
+e2e	Run npm run e2e	2026-12-11T03:41:21.4397941Z 
+e2e	Run npm run e2e	2026-12-11T03:41:25.1358279Z   ✘   2 e2e/agent-form-tier.spec.ts:72:1 › 既定ティアも advisor も持たない agent は既定の見え方を出し、advisor のトグルで Save が開く (1.9s)
+e2e	Run npm run e2e	2026-12-11T03:41:25.1987761Z   ✘   1 e2e/agent-form-tier.spec.ts:53:1 › 盤面の既定ティアと advisor を持つ agent は両方を見せ、フォームに段の select は無い (2.0s)
+e2e	Run npm run e2e	2026-12-11T03:41:28.5744332Z   ✘   3 e2e/agent-form-tier.spec.ts:87:1 › 新規 agent フォームも advisor のチェックボックスを持ち段の select を持たず、描画で落ちない (1.8s)
+e2e	Run npm run e2e	2026-12-11T03:41:31.5784763Z   ✘   5 e2e/answer-refusal-in-card.spec.ts:68:1 › 拒否を持つ着地 question が merge の段に入り直して回答不能の側へ移っても、その行に拒否文が出る (1.6s)
+e2e	Run npm run e2e	2026-12-11T03:41:32.7361355Z   ✘   4 e2e/answer-refusal-in-card.spec.ts:39:1 › merge の段で拒まれた着地 question の拒否文はカードに残り、段を往復しても消えず、答え直すと消えて回答済みになる (5.8s)
+e2e	Run npm run e2e	2026-12-11T03:41:39.3745730Z   ✘   6 e2e/answer-refusal-in-card.spec.ts:98:1 › 一般 question の段の拒否文は改行を保ち長い path も枠の中で折り返し、入力を残し、段を往復しても残り、答え直して通ればカードは回答済みになる (6.1s)
+e2e	Run npm run e2e	2026-12-11T03:41:40.3068643Z   ✘   7 e2e/answer-refusal-in-card.spec.ts:140:1 › 単独 question 画面の拒否文はカードの中にだけ出て次の送信まで残る(画面下の固定表示は無い) (5.6s)
+e2e	Run npm run e2e	2026-12-11T03:41:42.7840206Z   ✘   8 e2e/board-assignee.spec.ts:4:1 › assignee 未指定の review は Board で Auditor の名前とアイコンを描く(issue #221) (1.7s)
+e2e	Run npm run e2e	2026-12-11T03:41:43.2338009Z   ✘   9 e2e/board-registrant.spec.ts:4:1 › root question(親なし)のカードが盤面のマークとラベル tidepool を描く(issue #220 / #261) (1.1s)
+e2e	Run npm run e2e	2026-12-11T03:41:46.1755173Z   ✘  10 e2e/board-registrant.spec.ts:24:1 › human 名義の decision log エントリが🧍と"you"で描かれる、イニシャル h にならない(issue #261) (1.6s)
+e2e	Run npm run e2e	2026-12-11T03:41:46.5946437Z   ✘  11 e2e/board-wide-halts.spec.ts:5:1 › Pause 中の queue ↑ は操作を隠さず、slot と toast が停止理由を名指す(ADR 0058) (1.6s)
+e2e	Run npm run e2e	2026-12-11T03:41:49.6259960Z   ✘  12 e2e/board-wide-halts.spec.ts:22:1 › 容器機構が不成立なら slot と queue ↑ の toast が同じ停止理由を示す(ADR 0058) (1.8s)
+e2e	Run npm run e2e	2026-12-11T03:41:50.0595549Z   ✘  13 e2e/board-wide-halts.spec.ts:38:1 › registry remote に到達できなければ slot と queue ↑ の toast が同じ停止理由を示す(ADR 0058) (1.6s)
+e2e	Run npm run e2e	2026-12-11T03:41:53.0231701Z   ✘  14 e2e/board-wide-halts.spec.ts:58:1 › triage と Pause が同時なら slot はサーバ順序の先頭(triage)を描く(ADR 0068 決定1) (1.7s)
+e2e	Run npm run e2e	2026-12-11T03:41:53.4330751Z   ✘  15 e2e/board-wide-halts.spec.ts:77:1 › 実行中に Pause すると slot が「完走して後が続かない」と言う(issue #34) (1.6s)
+e2e	Run npm run e2e	2026-12-11T03:41:56.7585987Z   ✘  16 e2e/execution-settings.spec.ts:20:1 › Provider 順位・優先順位の既定・advisor の上限を1カードで編集して保存できる (2.0s)
+e2e	Run npm run e2e	2026-12-11T03:41:57.5472618Z   ✘  17 e2e/execution-settings.spec.ts:47:1 › 表の行を消す・価格を直す・行を足すのが1回の保存で反映される (2.2s)
+e2e	Run npm run e2e	2026-12-11T03:42:00.5203800Z   ✘  18 e2e/execution-settings.spec.ts:83:1 › 表の行ごとに Remove の aria-label が一意で、model が空の新規行でも壊れない(#861) (2.0s)
+e2e	Run npm run e2e	2026-12-11T03:42:01.3926573Z   ✘  19 e2e/execution-settings.spec.ts:114:1 › agent の既定ティアのカードで設定・解除を1回の保存で送り、registry に無い名前の行を Remove で消せる(ADR 0410 決定3・5) (1.9s)
+e2e	Run npm run e2e	2026-12-11T03:43:51.5971904Z   ✘  76 e2e/triage-session-lifecycle.spec.ts:174:1 › 本物の commit 失敗では既読カーソルを進めない(#279) (3.1s)
+e2e	Run npm run e2e	2026-12-11T03:43:54.6110319Z   ✘  78 e2e/triage-session-lifecycle.spec.ts:235:1 › Triage の最初の回答でセッションが開き pickup が止まる(issue #225) (2.4s)
+e2e	Run npm run e2e	2026-12-11T03:43:55.5033436Z   ✘  79 e2e/triage-session-lifecycle.spec.ts:264:1 › 開いている triage session 中に queue の ↑ を押すと、停止理由と解除口が全タブで見える(#225 / ADR 0058) (2.0s)
+e2e	Run npm run e2e	2026-12-11T03:43:58.5280104Z   ✘  81 e2e/triage-session-lifecycle.spec.ts:325:1 › scratchpad の行ごとに × の aria-label が一意で、行を消しても他行は残る(#861) (1.2s)
+e2e	Run npm run e2e	2026-12-11T03:44:00.3625375Z   ✘  80 e2e/triage-session-lifecycle.spec.ts:289:1 › 回答が唯一の項目だった triage も再読み込み後に Commit へ到達できる(#417) (3.7s)
+e2e	Run npm run e2e	2026-12-11T03:44:02.3455759Z   ✘  82 e2e/your-tasks-completion-draft.spec.ts:28:1 › 親を塞ぐ human タスクの Done は完了ダイアログを開き、draft を完了報告と木の文脈に写して送れる (1.9s)
+e2e	Run npm run e2e	2026-12-11T03:44:04.1137336Z   ✘  83 e2e/your-tasks-completion-draft.spec.ts:71:1 › draft client 不在(503)でもダイアログは使え、欄が空のまま完了して親が blocked から外れる (1.7s)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4525356Z   ✘  84 e2e/your-tasks-completion.spec.ts:7:1 › 孤立した human タスクは Your tasks に現れ、行を識別する Done で消える (1.2s)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4872800Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.4958766Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.4964828Z   1) e2e/agent-form-tier.spec.ts:53:1 › 盤面の既定ティアと advisor を持つ agent は両方を見せ、フォームに段の select は無い ──────
+e2e	Run npm run e2e	2026-12-11T03:44:05.4965713Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.4966128Z     Error: Vitest failed to access its internal state.
+e2e	Run npm run e2e	2026-12-11T03:44:05.4966600Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.4966972Z     One of the following is possible:
+e2e	Run npm run e2e	2026-12-11T03:44:05.4967771Z     - "vitest" is imported directly without running "vitest" command
+e2e	Run npm run e2e	2026-12-11T03:44:05.4969180Z     - "vitest" is imported inside "globalSetup" (to fix this, use "setupFiles" instead, because "globalSetup" runs in a different context)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4970424Z     - "vitest" is imported inside Vite / Vitest config file
+e2e	Run npm run e2e	2026-12-11T03:44:05.4971578Z     - Otherwise, it might be a Vitest bug. Please report it to https://github.com/vitest-dev/vitest/issues
+e2e	Run npm run e2e	2026-12-11T03:44:05.4972501Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.4972515Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.4972735Z        at ../tests/fakes.ts:1620
+e2e	Run npm run e2e	2026-12-11T03:44:05.4973090Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.4973722Z       1618 |    *  exit を撃たない・spawn に届かなかった session は出力が終わらず投影も走らないので待たない。 */
+e2e	Run npm run e2e	2026-12-11T03:44:05.4974477Z       1619 |   untilSettled(db: Db): Promise<void> {
+e2e	Run npm run e2e	2026-12-11T03:44:05.4975058Z     > 1620 |     return vi.waitFor(
+e2e	Run npm run e2e	2026-12-11T03:44:05.4975471Z            |               ^
+e2e	Run npm run e2e	2026-12-11T03:44:05.4975717Z       1621 |       () => {
+e2e	Run npm run e2e	2026-12-11T03:44:05.4976372Z       1622 |         const unsettled = [...this.outputs].filter(([id, output]) => output.writableEnded && projectionPending(db, id)).map(([id]) => id);
+e2e	Run npm run e2e	2026-12-11T03:44:05.4977200Z       1623 |         expect(unsettled, "sessions whose projection never settled").toEqual([]);
+e2e	Run npm run e2e	2026-12-11T03:44:05.4978323Z         at getWorkerState (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/utils.BX5Fg8C4.js:10:26)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4979177Z         at state (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3455:22)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4979975Z         at timers (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3459:11)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4981739Z         at Object.isFakeTimers (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3482:11)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4983553Z         at checkCallback (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3380:11)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4985076Z         at /home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3402:7
+e2e	Run npm run e2e	2026-12-11T03:44:05.4986635Z         at Object.waitFor (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3363:9)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4988199Z         at SettlingTranscripts.untilSettled (/home/runner/work/tidepool/tidepool/tests/fakes.ts:1620:15)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4989389Z         at /home/runner/work/tidepool/tidepool/tests/harness.ts:520:73
+e2e	Run npm run e2e	2026-12-11T03:44:05.4990402Z         at stopServer (/home/runner/work/tidepool/tidepool/tests/harness.ts:525:4)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4991502Z         at Object.stop (/home/runner/work/tidepool/tidepool/tests/harness.ts:543:31)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4993114Z         at Object.boot (/home/runner/work/tidepool/tidepool/e2e/fixtures.ts:38:37)
+e2e	Run npm run e2e	2026-12-11T03:44:05.4993724Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.4994548Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+e2e	Run npm run e2e	2026-12-11T03:44:05.4996021Z     test-results/agent-form-tier-盤面の既定ティアと--29b15-t-は両方を見せ、フォームに段の-select-は無い/test-failed-1.png
+e2e	Run npm run e2e	2026-12-11T03:44:05.4997348Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+e2e	Run npm run e2e	2026-12-11T03:44:05.4997883Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.4998720Z     Error Context: test-results/agent-form-tier-盤面の既定ティアと--29b15-t-は両方を見せ、フォームに段の-select-は無い/error-context.md
+e2e	Run npm run e2e	2026-12-11T03:44:05.4999472Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5000201Z     attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+e2e	Run npm run e2e	2026-12-11T03:44:05.5001484Z     test-results/agent-form-tier-盤面の既定ティアと--29b15-t-は両方を見せ、フォームに段の-select-は無い/trace.zip
+e2e	Run npm run e2e	2026-12-11T03:44:05.5002577Z     Usage:
+e2e	Run npm run e2e	2026-12-11T03:44:05.5002786Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5003709Z         npx playwright show-trace test-results/agent-form-tier-盤面の既定ティアと--29b15-t-は両方を見せ、フォームに段の-select-は無い/trace.zip
+e2e	Run npm run e2e	2026-12-11T03:44:05.5004519Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5005153Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+e2e	Run npm run e2e	2026-12-11T03:44:05.5005676Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5006408Z   2) e2e/agent-form-tier.spec.ts:72:1 › 既定ティアも advisor も持たない agent は既定の見え方を出し、advisor のトグルで Save が開く 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5007067Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5007372Z     Error: Vitest failed to access its internal state.
+e2e	Run npm run e2e	2026-12-11T03:44:05.5007770Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5007997Z     One of the following is possible:
+e2e	Run npm run e2e	2026-12-11T03:44:05.5008699Z     - "vitest" is imported directly without running "vitest" command
+e2e	Run npm run e2e	2026-12-11T03:44:05.5010050Z     - "vitest" is imported inside "globalSetup" (to fix this, use "setupFiles" instead, because "globalSetup" runs in a different context)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5011629Z     - "vitest" is imported inside Vite / Vitest config file
+e2e	Run npm run e2e	2026-12-11T03:44:05.5012733Z     - Otherwise, it might be a Vitest bug. Please report it to https://github.com/vitest-dev/vitest/issues
+e2e	Run npm run e2e	2026-12-11T03:44:05.5013476Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5013488Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5013711Z        at ../tests/fakes.ts:1620
+e2e	Run npm run e2e	2026-12-11T03:44:05.5014011Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5014607Z       1618 |    *  exit を撃たない・spawn に届かなかった session は出力が終わらず投影も走らないので待たない。 */
+e2e	Run npm run e2e	2026-12-11T03:44:05.5015389Z       1619 |   untilSettled(db: Db): Promise<void> {
+e2e	Run npm run e2e	2026-12-11T03:44:05.5015943Z     > 1620 |     return vi.waitFor(
+e2e	Run npm run e2e	2026-12-11T03:44:05.5016519Z            |               ^
+e2e	Run npm run e2e	2026-12-11T03:44:05.5016922Z       1621 |       () => {
+e2e	Run npm run e2e	2026-12-11T03:44:05.5017973Z       1622 |         const unsettled = [...this.outputs].filter(([id, output]) => output.writableEnded && projectionPending(db, id)).map(([id]) => id);
+e2e	Run npm run e2e	2026-12-11T03:44:05.5018821Z       1623 |         expect(unsettled, "sessions whose projection never settled").toEqual([]);
+e2e	Run npm run e2e	2026-12-11T03:44:05.5019866Z         at getWorkerState (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/utils.BX5Fg8C4.js:10:26)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5020708Z         at state (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3455:22)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5021499Z         at timers (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3459:11)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5022563Z         at Object.isFakeTimers (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3482:11)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5023509Z         at checkCallback (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3380:11)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5024296Z         at /home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3402:7
+e2e	Run npm run e2e	2026-12-11T03:44:05.5025080Z         at Object.waitFor (/home/runner/work/tidepool/tidepool/node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:3363:9)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5025921Z         at SettlingTranscripts.untilSettled (/home/runner/work/tidepool/tidepool/tests/fakes.ts:1620:15)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5026547Z         at /home/runner/work/tidepool/tidepool/tests/harness.ts:520:73
+e2e	Run npm run e2e	2026-12-11T03:44:05.5027086Z         at stopServer (/home/runner/work/tidepool/tidepool/tests/harness.ts:525:4)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5027665Z         at Object.stop (/home/runner/work/tidepool/tidepool/tests/harness.ts:543:31)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5028227Z         at Object.boot (/home/runner/work/tidepool/tidepool/e2e/fixtures.ts:38:37)
+e2e	Run npm run e2e	2026-12-11T03:44:05.5028540Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5028986Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+e2e	Run npm run e2e	2026-12-11T03:44:05.5029791Z     test-results/agent-form-tier-既定ティアも-adv-cb883-方を出し、advisor-のトグルで-Save-が開く/test-failed-1.png
+e2e	Run npm run e2e	2026-12-11T03:44:05.5030609Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+e2e	Run npm run e2e	2026-12-11T03:44:05.5030925Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5031387Z     Error Context: test-results/agent-form-tier-既定ティアも-adv-cb883-方を出し、advisor-のトグルで-Save-が開く/error-context.md
+e2e	Run npm run e2e	2026-12-11T03:44:05.5031802Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5032189Z     attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+e2e	Run npm run e2e	2026-12-11T03:44:05.5033182Z     test-results/agent-form-tier-既定ティアも-adv-cb883-方を出し、advisor-のトグルで-Save-が開く/trace.zip
+e2e	Run npm run e2e	2026-12-11T03:44:05.5033722Z     Usage:
+e2e	Run npm run e2e	2026-12-11T03:44:05.5033886Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5034641Z         npx playwright show-trace test-results/agent-form-tier-既定ティアも-adv-cb883-方を出し、advisor-のトグルで-Save-が開く/trace.zip
+e2e	Run npm run e2e	2026-12-11T03:44:05.5035317Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5035839Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+e2e	Run npm run e2e	2026-12-11T03:44:05.5036323Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.5037015Z   3) e2e/agent-form-tier.spec.ts:87:1 › 新規 agent フォームも advisor のチェックボックスを持ち段の select を持たず、描画で落ちない ──
+e2e	Run npm run e2e	2026-12-11T03:44:05.5037867Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6457707Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6458035Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+e2e	Run npm run e2e	2026-12-11T03:44:05.6458047Z 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6458128Z   84 failed
+e2e	Run npm run e2e	2026-12-11T03:44:05.6458524Z     e2e/agent-form-tier.spec.ts:53:1 › 盤面の既定ティアと advisor を持つ agent は両方を見せ、フォームに段の select は無い ───────
+e2e	Run npm run e2e	2026-12-11T03:44:05.6458906Z     e2e/agent-form-tier.spec.ts:72:1 › 既定ティアも advisor も持たない agent は既定の見え方を出し、advisor のトグルで Save が開く 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6459508Z     e2e/agent-form-tier.spec.ts:87:1 › 新規 agent フォームも advisor のチェックボックスを持ち段の select を持たず、描画で落ちない ───
+e2e	Run npm run e2e	2026-12-11T03:44:05.6459972Z     e2e/answer-refusal-in-card.spec.ts:39:1 › merge の段で拒まれた着地 question の拒否文はカードに残り、段を往復しても消えず、答え直すと消えて回答済みになる 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6460381Z     e2e/answer-refusal-in-card.spec.ts:68:1 › 拒否を持つ着地 question が merge の段に入り直して回答不能の側へ移っても、その行に拒否文が出る 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6460872Z     e2e/answer-refusal-in-card.spec.ts:98:1 › 一般 question の段の拒否文は改行を保ち長い path も枠の中で折り返し、入力を残し、段を往復しても残り、答え直して通ればカードは回答済みになる 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6461275Z     e2e/answer-refusal-in-card.spec.ts:140:1 › 単独 question 画面の拒否文はカードの中にだけ出て次の送信まで残る(画面下の固定表示は無い) ──
+e2e	Run npm run e2e	2026-12-11T03:44:05.6492558Z     e2e/triage-session-lifecycle.spec.ts:208:1 › agent の未読より新しい human エントリも既読 fold に残る(#279) ───────
+e2e	Run npm run e2e	2026-12-11T03:44:05.6492962Z     e2e/triage-session-lifecycle.spec.ts:235:1 › Triage の最初の回答でセッションが開き pickup が止まる(issue #225) ────
+e2e	Run npm run e2e	2026-12-11T03:44:05.6493453Z     e2e/triage-session-lifecycle.spec.ts:264:1 › 開いている triage session 中に queue の ↑ を押すと、停止理由と解除口が全タブで見える(#225 / ADR 0058) 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6493845Z     e2e/triage-session-lifecycle.spec.ts:289:1 › 回答が唯一の項目だった triage も再読み込み後に Commit へ到達できる(#417) ───
+e2e	Run npm run e2e	2026-12-11T03:44:05.6494272Z     e2e/triage-session-lifecycle.spec.ts:325:1 › scratchpad の行ごとに × の aria-label が一意で、行を消しても他行は残る(#861) 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6494717Z     e2e/your-tasks-completion-draft.spec.ts:28:1 › 親を塞ぐ human タスクの Done は完了ダイアログを開き、draft を完了報告と木の文脈に写して送れる 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6495167Z     e2e/your-tasks-completion-draft.spec.ts:71:1 › draft client 不在(503)でもダイアログは使え、欄が空のまま完了して親が blocked から外れる 
+e2e	Run npm run e2e	2026-12-11T03:44:05.6495552Z     e2e/your-tasks-completion.spec.ts:7:1 › 孤立した human タスクは Your tasks に現れ、行を識別する Done で消える ────────
+e2e	Run npm run e2e	2026-12-11T03:44:05.6506807Z ##[error]Process completed with exit code 1.

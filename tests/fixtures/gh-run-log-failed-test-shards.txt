@@ -1,0 +1,111 @@
+test (macos-latest, 5/5)	UNKNOWN STEP	﻿2026-12-21T02:16:41.9984320Z Current runner version: '2.338.2'
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:42.0004650Z ##[group]Runner Image Provisioner
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:42.0005440Z Hosted Compute Agent
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:58.8130830Z ##[group]Run npm run test -- --shard=5/5 --reporter=default --reporter=json --outputFile.json=vitest-report.json
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:58.8133070Z ^[[36;1mnpm run test -- --shard=5/5 --reporter=default --reporter=json --outputFile.json=vitest-report.json^[[0m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:58.8231150Z shell: /bin/bash -e {0}
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:58.8231460Z ##[endgroup]
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:59.1128650Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:59.1230220Z > pretest
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:59.1332510Z > node scripts/test-preflight.mjs
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:59.1434050Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:16:59.2827180Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:52.5791270Z    ^[[33m^[[2m✓^[[22m^[[39m prod workspace のタスクの merge 回答は、CI チェックと merge を prod の checkout に対して行う ^[[33m 6512^[[2mms^[[22m^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:53.0664650Z  ^[[32m✓^[[39m tests/api-validation-errors.test.ts ^[[2m(^[[22m^[[2m3 tests^[[22m^[[2m)^[[22m^[[32m 168^[[2mms^[[22m^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:53.4690120Z  ^[[32m✓^[[39m tests/harness-stop.test.ts ^[[2m(^[[22m^[[2m2 tests^[[22m^[[2m)^[[22m^[[32m 81^[[2mms^[[22m^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:53.9331450Z  ^[[32m✓^[[39m tests/register-question-rejected.test.ts ^[[2m(^[[22m^[[2m1 test^[[22m^[[2m)^[[22m^[[32m 104^[[2mms^[[22m^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3123320Z  ^[[32m✓^[[39m tests/push-vapid-endpoint.test.ts ^[[2m(^[[22m^[[2m1 test^[[22m^[[2m)^[[22m^[[32m 84^[[2mms^[[22m^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3177540Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3181010Z ^[[31m⎯⎯⎯⎯⎯⎯⎯^[[39m^[[1m^[[41m Failed Tests 1 ^[[49m^[[22m^[[31m⎯⎯⎯⎯⎯⎯⎯^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3185360Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3188920Z ^[[41m^[[1m FAIL ^[[22m^[[49m tests/codex-worker.test.ts^[[2m > ^[[22mCodex の受験者は再実行でも出題の head の AGENTS.md から節を落とした版と注入する skill を受け取る(ADR 0493 決定5)
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3191770Z ^[[31m^[[1mAssertionError^[[22m: expected [ { …(5) }, { …(5) }, { …(5) } ] to have a length of 4 but got 3^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3192470Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3192990Z ^[[32m- Expected^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3193620Z ^[[31m+ Received^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3193920Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3194090Z ^[[32m- 4^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3194500Z ^[[31m+ 3^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3195100Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3195680Z ^[[36m ^[[2m❯^[[22m tests/codex-worker.test.ts:^[[2m331:45^[[22m^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3245020Z     ^[[90m329|^[[39m   expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answ…
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3246320Z     ^[[90m330|^[[39m   await runNow(t, examinee!);
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3247490Z     ^[[90m331|^[[39m   await vi.waitFor(() => expect(proc.calls).toHaveLength(4));
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3248300Z     ^[[90m   |^[[39m                                             ^[[31m^^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3248870Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3249190Z     ^[[90m332|^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3249890Z     ^[[90m333|^[[39m   const userTurn = proc.processes[3]!.stdin.read()?.toString();
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3253060Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3254410Z ^[[31m^[[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯^[[22m^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3255190Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3259290Z ^[[2m Test Files ^[[22m ^[[1m^[[31m1 failed^[[39m^[[22m^[[2m | ^[[22m^[[1m^[[32m88 passed^[[39m^[[22m^[[90m (89)^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3288250Z ^[[2m      Tests ^[[22m ^[[1m^[[31m1 failed^[[39m^[[22m^[[2m | ^[[22m^[[1m^[[32m2015 passed^[[39m^[[22m^[[2m | ^[[22m^[[33m3 skipped^[[39m^[[90m (2019)^[[39m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3290000Z ^[[2m   Start at ^[[22m 02:16:59
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3291720Z ^[[2m   Duration ^[[22m 954.00s^[[2m (transform 7.52s, setup 0ms, import 75.09s, tests 1821.04s, environment 8ms)^[[22m
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3295150Z 
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.3367020Z JSON report written to /Users/runner/work/tidepool/tidepool/vitest-report.json
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.4569220Z ##[error]Process completed with exit code 1.
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.4733250Z ##[group]Run actions/upload-artifact@v7
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.4733620Z with:
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.4733820Z   name: vitest-report-macos-6
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.4734080Z   path: vitest-report.json
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.4734360Z   retention-days: 14
+test (macos-latest, 5/5)	UNKNOWN STEP	2026-12-21T02:32:54.4734590Z   if-no-files-found: warn
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	﻿2026-12-21T02:16:46.6071892Z Current runner version: '2.338.2'
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:16:46.6093560Z ##[group]Runner Image Provisioner
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:16:46.6094452Z Hosted Compute Agent
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:17:09.6233954Z ##[group]Run npm run test -- --shard=1/2 --reporter=default --reporter=json --outputFile.json=vitest-report.json
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:17:09.6234762Z ^[[36;1mnpm run test -- --shard=1/2 --reporter=default --reporter=json --outputFile.json=vitest-report.json^[[0m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:17:09.6270787Z shell: /usr/bin/bash -e {0}
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:17:09.6271007Z ##[endgroup]
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:17:09.7137509Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:17:09.7138133Z > pretest
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:17:09.7138581Z > node scripts/test-preflight.mjs
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:17:09.7138864Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:17:09.7554522Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:54.7823951Z  ^[[32m✓^[[39m tests/register-question-rejected.test.ts ^[[2m(^[[22m^[[2m1 test^[[22m^[[2m)^[[22m^[[32m 119^[[2mms^[[22m^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.0846111Z  ^[[32m✓^[[39m tests/containment-event-origin.test.ts ^[[2m(^[[22m^[[2m1 test^[[22m^[[2m)^[[22m^[[32m 13^[[2mms^[[22m^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.1956389Z  ^[[32m✓^[[39m tests/tasks-schema.test.ts ^[[2m(^[[22m^[[2m1 test^[[22m^[[2m)^[[22m^[[32m 11^[[2mms^[[22m^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.2408676Z  ^[[32m✓^[[39m tests/registry-name.test.ts ^[[2m(^[[22m^[[2m1 test^[[22m^[[2m)^[[22m^[[32m 3^[[2mms^[[22m^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3224826Z  ^[[32m✓^[[39m tests/preview.test.ts ^[[2m(^[[22m^[[2m1 test^[[22m^[[2m)^[[22m^[[32m 150^[[2mms^[[22m^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3461468Z  ^[[32m✓^[[39m tests/task-status.test.ts ^[[2m(^[[22m^[[2m1 test^[[22m^[[2m)^[[22m^[[32m 3^[[2mms^[[22m^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3574656Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3575692Z ^[[31m⎯⎯⎯⎯⎯⎯⎯^[[39m^[[1m^[[41m Failed Tests 2 ^[[49m^[[22m^[[31m⎯⎯⎯⎯⎯⎯⎯^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3576143Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3577678Z ^[[41m^[[1m FAIL ^[[22m^[[49m tests/instruction-spawn-line.test.ts^[[2m > ^[[22mreview は置き換えた path と diff の読み方を英語の1文で受け取り、解放しても task ref に commit を足さない(再起動=false、ADR 0448 決定5 / ADR 0053)
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3579733Z ^[[41m^[[1m FAIL ^[[22m^[[49m tests/instruction-spawn-line.test.ts^[[2m > ^[[22mreview は置き換えた path と diff の読み方を英語の1文で受け取り、解放しても task ref に commit を足さない(再起動=true、ADR 0448 決定5 / ADR 0053)
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3580892Z ^[[31m^[[1mAssertionError^[[22m: expected true to be falsy^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3581226Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3581849Z ^[[32m- Expected^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3582189Z ^[[31m+ Received^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3582364Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3582522Z ^[[32m- false^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3582806Z ^[[31m+ true^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3582957Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3588630Z ^[[36m ^[[2m❯^[[22m tests/instruction-spawn-line.test.ts:^[[2m654:86^[[22m^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3776539Z     ^[[90m652|^[[39m   commitWork(checkout, "CLAUDE.local.md/appendix.txt", "The table of c…
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3778712Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3799551Z     ^[[90m653|^[[39m   ^[[35mconst^[[39m tip ^[[33m=^[[39m ^[[34mgit^[[39m(checkout^[[33m,^[[39m ^[[32m"rev-parse"^[[39m^[[33m,^[[39m ^[[32m"HEAD"^[[39m)^[[33m;^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3802921Z ^[[2m Test Files ^[[22m ^[[1m^[[31m1 failed^[[39m^[[22m^[[2m | ^[[22m^[[1m^[[32m314 passed^[[39m^[[22m^[[90m (315)^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3805719Z     ^[[90m654|^[[39m   expect((await callAsTask(t, parent.id, "complete_task", WORK_COMPLET…
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3806880Z     ^[[90m   |^[[39m                                                                                      ^[[31m^^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3807487Z     ^[[90m655|^[[39m   booted^[[33m.^[[39mproc^[[33m.^[[39m^[[34memitExit^[[39m(^[[34m0^[[39m^[[33m,^[[39m ^[[35mnull^[[39m)^[[33m;^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3808315Z     ^[[90m656|^[[39m   ^[[35mawait^[[39m vi^[[33m.^[[39m^[[34mwaitFor^[[39m(() ^[[33m=>^[[39m ^[[34mexpect^[[39m(^[[34mexistsSync^[[39m(checkout))^[[33m.^[[39m^[[34mtoBe^[[39m(^[[35mfalse^[[39m))^[[33m;^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3808748Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3808964Z ^[[31m^[[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯^[[22m^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3809133Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3844064Z ^[[2m      Tests ^[[22m ^[[1m^[[31m2 failed^[[39m^[[22m^[[2m | ^[[22m^[[1m^[[32m5326 passed^[[39m^[[22m^[[90m (5328)^[[39m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3844904Z ^[[2m   Start at ^[[22m 02:17:10
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3855314Z ^[[2m   Duration ^[[22m 765.19s^[[2m (transform 9.47s, setup 0ms, import 223.19s, tests 2031.61s, environment 30ms)^[[22m
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.3855826Z 
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4125430Z JSON report written to /home/runner/work/tidepool/tidepool/vitest-report.json
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4879651Z ##[error]Process completed with exit code 1.
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4961545Z ##[group]Run actions/upload-artifact@v7
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4961784Z with:
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4961968Z   name: vitest-report-ubuntu-0
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4962184Z   path: vitest-report.json
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4962388Z   retention-days: 14
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4962573Z   if-no-files-found: warn
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4962765Z   compression-level: 6
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4962955Z   overwrite: false
+test (ubuntu-latest, 1/2)	UNKNOWN STEP	2026-12-21T02:29:55.4963133Z   include-hidden-files: false

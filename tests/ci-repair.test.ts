@@ -128,6 +128,86 @@ it.each([
   expect(scene.github.merged).toEqual([]);
 });
 
+// ADR 0516 決定7: 失敗の詳細は盤面が自分の身元で取り、ジョブごとのエラー箇所を指示と分けた引用のデータとして purpose に入れる。切り出しと文面は
+// domain 層(tests/ci-log.test.ts・tests/ci-repair-purpose.test.ts)が釘を打つ —— ここは run ごとの読みと、それが purpose に届くことだけを見る
+const FAILED_JOBS = [
+  { name: "test (macos-latest, 5/5)", verdict: "FAILURE", runId: "101" },
+  { name: "test (ubuntu-latest, 1/2)", verdict: "FAILURE", runId: "101" },
+  { name: "check", verdict: "FAILURE", runId: "102" },
+];
+/** `--log-failed` の形で、ジョブごとに落ちた step の1行 `marker` を持つ run のログ。 */
+const runLog = (jobs: Record<string, string>) =>
+  Object.entries(jobs)
+    .flatMap(([job, marker]) => ["##[endgroup]", marker, "##[error]Process completed with exit code 1."].map((text) => `${job}\tRun step\t2026-12-21T07:29:47.6426882Z ${text}`))
+    .join("\n");
+const LOGS = { "101": runLog({ "test (macos-latest, 5/5)": "macos marker", "test (ubuntu-latest, 1/2)": "ubuntu marker" }), "102": runLog({ check: "check ```marker```" }) };
+
+it("CI 修理子の purpose は、失敗したジョブのログを run ごとに1回読み、ジョブの見出しと fence で囲んだ引用のデータとして運ぶ", async () => {
+  const scene = await prRoot("ci-repair-excerpts", "escalate");
+  scene.github.scriptChecks(FAILED_JOBS);
+  scene.github.scriptFailedJobLogs(LOGS);
+
+  await scene.landing.tick("outside_merge");
+
+  const [repair] = ciRepairs(scene);
+  expect(scene.github.failedJobLogReads).toEqual(["101", "102"]);
+  expect(repair!.purpose).toContain("### test (macos-latest, 5/5)\n\n```text\nmacos marker\n```");
+  expect(repair!.purpose).toContain("### test (ubuntu-latest, 1/2)\n\n```text\nubuntu marker\n```");
+  expect(repair!.purpose).toContain("### check\n\n````text\ncheck ```marker```\n````");
+});
+
+it("読めない run があっても CI 修理子は立ち、読めた run の抜粋を運び、読めなかった run を名指す", async () => {
+  const scene = await prRoot("ci-repair-log-unreadable", "escalate");
+  scene.github.scriptChecks(FAILED_JOBS);
+  scene.github.scriptFailedJobLogs({ ...LOGS, "101": new Error("HTTP 403: Resource not accessible by integration") });
+
+  await scene.landing.tick("outside_merge");
+
+  const [repair] = ciRepairs(scene);
+  expect(ciRepairs(scene)).toHaveLength(1);
+  expect(repair!.purpose).toContain("Failing checks: test (macos-latest, 5/5), test (ubuntu-latest, 1/2), check.");
+  expect(repair!.purpose).toContain("The board could not read the failed job logs of run 101; the jobs in them have only their names above.");
+  expect(repair!.purpose).toContain("### check\n\n````text\ncheck ```marker```\n````");
+  expect(repair!.purpose).not.toContain("macos marker");
+});
+
+it("ログを読む間に人間が hold と答えた PR には、読み終えても CI 修理子を立てない", async () => {
+  const scene = await prRoot("ci-repair-held-mid-read", "escalate");
+  scene.github.scriptChecks(FAILED_JOBS);
+  scene.github.scriptFailedJobLogs(LOGS);
+  let release!: () => void;
+  scene.github.scriptFailedJobLogGate(new Promise((resolve) => (release = resolve)));
+
+  const ticking = scene.landing.tick("outside_merge");
+  await vi.waitFor(() => expect(scene.github.failedJobLogReads).toHaveLength(2));
+  await submitAnswer(
+    { db: scene.db, pollNow: () => {}, landing: scene.landing, workspace: scene.workspace, github: scene.github },
+    openMergeQuestion(scene), ["hold"], undefined, () => scene.clock.now(), "webui",
+  );
+  release();
+  await ticking;
+
+  expect(ciRepairs(scene)).toEqual([]);
+});
+
+it("ログを読む間に重なった tick が同じ head の CI 修理子を立てても、読み終えた tick は2つ目を立てない", async () => {
+  const scene = await prRoot("ci-repair-overlapping-ticks", "escalate");
+  scene.github.scriptChecks(FAILED_JOBS);
+  scene.github.scriptFailedJobLogs(LOGS);
+  let release!: () => void;
+  scene.github.scriptFailedJobLogGate(new Promise((resolve) => (release = resolve)));
+
+  const first = scene.landing.tick("outside_merge");
+  await vi.waitFor(() => expect(scene.github.failedJobLogReads).toHaveLength(2));
+  scene.github.scriptFailedJobLogGate(null);
+  await scene.landing.tick("outside_merge");
+  expect(ciRepairs(scene)).toHaveLength(1);
+  release();
+  await first;
+
+  expect(ciRepairs(scene)).toHaveLength(1);
+});
+
 it("auto の PR は CI 修理子の間もキューに残り、修理が完了して門が開いた後の tick で CI を読み直される", async () => {
   const scene = await prRoot("ci-repair-auto-queue", "auto_if_ci_green");
   scene.github.scriptCiStatus("failure");

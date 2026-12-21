@@ -645,6 +645,11 @@ export class FakeGitHubClient implements GitHubClient {
   private issueGate: Promise<void> | null = null;
   private nextNumber = 1;
   private checks: PrCheck[] = DEFAULT_CHECKS.success;
+  /** Each run's failed job logs or the failure its read throws (ADR 0516 決定7); a run not scripted has no failed job's log. */
+  private failedJobLogs: Record<string, string | Error> = {};
+  private failedJobLogGate: Promise<void> | null = null;
+  /** The runs whose failed job logs were read, in call order. */
+  readonly failedJobLogReads: string[] = [];
   private issues = new Map<number, Issue & { state?: "open" | "closed" } & Partial<Pick<IssueView, "stateReason" | "duplicateOf">>>();
   private nextCommentId = 1000;
   readonly issueListFetches: CheckoutObservation<RepoRef>[] = [];
@@ -898,6 +903,26 @@ export class FakeGitHubClient implements GitHubClient {
     } catch {
       return state;
     }
+  }
+
+  async readFailedJobLogs({ workspace }: RepoRef, runId: string): Promise<string> {
+    workspaceNetworkDestination(workspace);
+    await this.ghGate();
+    this.failedJobLogReads.push(runId);
+    if (this.failedJobLogGate) await this.failedJobLogGate;
+    const log = this.failedJobLogs[runId] ?? "";
+    if (log instanceof Error) throw log;
+    return log;
+  }
+
+  /** Scripts what `gh run view <run> --log-failed` prints per run from here on, or the failure a run's read throws. */
+  scriptFailedJobLogs(logs: Record<string, string | Error>): void {
+    this.failedJobLogs = logs;
+  }
+
+  /** Holds every failed job log read (recorded in `failedJobLogReads` at once) until `gate` resolves; null lets later reads through. */
+  scriptFailedJobLogGate(gate: Promise<void> | null): void {
+    this.failedJobLogGate = gate;
   }
 
   /** Makes the state read on one PR throw — an offline Pi, a repo the token

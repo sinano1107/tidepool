@@ -2,10 +2,11 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { boardDoctrine, boardProse, fenced, rosterOf } from "../src/board-prose.js";
+import { boardDoctrine, boardProse, rosterOf } from "../src/board-prose.js";
 import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEvents, type TaskDiffRecord } from "../src/events.js";
+import { fenced } from "../src/fence.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE } from "../src/registry.js";
 import {
   answerQuestion,

@@ -194,10 +194,12 @@ export interface PrHeadRef {
 export type PrMergeable = "CONFLICTING" | "MERGEABLE" | "UNKNOWN";
 
 /** One check on the PR's head: a CheckRun's name and `conclusion`, or a StatusContext's context and `state`. `verdict` is null while
- *  a CheckRun has not completed (ADR 0516 決定2). */
+ *  a CheckRun has not completed (ADR 0516 決定2). `runId` is the Actions run a CheckRun's `detailsUrl` names, whose failed jobs' logs the
+ *  board reads (決定7). */
 export interface PrCheck {
   name: string;
   verdict: string | null;
+  runId?: string;
 }
 
 /** The PR's state, who merged it, head, live base, `mergeable` and checks, read together (ADR 0265 決定5 / ADR 0376 決定1 / ADR 0395 決定4 /
@@ -247,10 +249,15 @@ function prStateRead(parsed: GhPrState): PrStateRead {
     mergedBy: mergedBy?.login ?? null,
     head: headRefOid,
     ...(mergeable && { mergeable }),
-    ...(statusCheckRollup && { checks: statusCheckRollup.map((c) => ({ name: c.name ?? c.context ?? "", verdict: c.conclusion || c.state || null })) }),
+    ...(statusCheckRollup && { checks: statusCheckRollup.map(prCheck) }),
     ...(headRefName && headRepository?.nameWithOwner && { headRef: { branch: headRefName, repo: headRepository.nameWithOwner } }),
     ...(baseRefName && baseRefOid && { base: { branch: baseRefName, sha: baseRefOid } }),
   };
+}
+
+function prCheck({ name, context, conclusion, state, detailsUrl }: RollupEntry): PrCheck {
+  const runId = detailsUrl && /\/actions\/runs\/(\d+)\//.exec(detailsUrl)?.[1];
+  return { name: name ?? context ?? "", verdict: conclusion || state || null, ...(runId && { runId }) };
 }
 
 /** ADR 0016's 確定的失敗 (permanent failure) of an issue-backed task's live
@@ -359,6 +366,9 @@ export interface GitHubClient {
    *  its merge decisions, in the conflict scan (ADR 0482 決定9), and before pushing a repair (issue #400 / ADR 0376 決定1).
    *  Those reads also provide outcome observations for `external` PRs (ADR 0502 決定2). Throws when unreadable. */
   getPullRequestState(ref: PrRef): Promise<PrStateRead>;
+  /** The failed jobs' logs of Actions run `runId` in the declared repo, as `gh run view --log-failed` prints them (ADR 0516 決定7).
+   *  Throws when they cannot be read. */
+  readFailedJobLogs(ref: RepoRef, runId: string): Promise<string>;
   /** The PR whose head is `branch` in the declared head repo, or null. Read before opening one (ADR 0241 決定4) and,
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
    *  Throws when it cannot be read. */
@@ -541,6 +551,7 @@ interface RollupEntry {
   context?: string;
   conclusion?: string | null;
   state?: string | null;
+  detailsUrl?: string;
 }
 
 /** What a red CI asks of the board (ADR 0516 決定2): repair a code failure, wait out a cancel, or ask about a workflow approval. */
@@ -581,9 +592,15 @@ export function ciRepairVerdict(checks: PrCheck[]): CiRedKind | "running" | null
   return (["running", "code_failure", "action_required", "cancelled"] as const).find((kind) => kinds.has(kind)) ?? null;
 }
 
-/** The names of the checks that failed as code (ADR 0516 決定2). */
-export function codeFailures(checks: PrCheck[]): string[] {
-  return checks.filter((c) => checkKind(c) === "code_failure").map(({ name }) => name);
+/** The checks that failed as code (ADR 0516 決定2). */
+export function codeFailures(checks: PrCheck[]): PrCheck[] {
+  return checks.filter((c) => checkKind(c) === "code_failure");
+}
+
+/** What a `gh` child reads on stdin, and how much output it may print when more than Node's default 1 MiB. */
+interface GhIo {
+  stdin?: string;
+  maxBuffer?: number;
 }
 
 /** Real implementation: shells out to `gh`/`git` as `tidepool-board[bot]` (ADR 0093)
@@ -630,14 +647,14 @@ export class GhCliClient implements GitHubClient {
 
   /** 宣言の repo への `-R` を取る `gh`(`gh pr`・`gh issue`)はここを通る。merge だけは `prepareMerge` が `prepareGh` を直に使い、撃つのを
    *  呼び手の同期区間まで遅らせる。 */
-  private async gh(workspace: WorkspaceConfig, args: string[], issue?: IssueReadRef, stdin?: string): Promise<string> {
-    return (await this.prepareGh(workspace, args, issue, stdin))();
+  private async gh(workspace: WorkspaceConfig, args: string[], issue?: IssueReadRef, io?: GhIo): Promise<string> {
+    return (await this.prepareGh(workspace, args, issue, io))();
   }
 
   /** 宣言の repo の token を温め(ADR 0378 決定1)、版を読み、`args` の後ろに残りの引数と `-R` を足して撃つ関数を返す。 */
-  private async prepareGh(workspace: WorkspaceConfig, args: string[], issue?: IssueReadRef, stdin?: string): Promise<(...rest: string[]) => Promise<string>> {
+  private async prepareGh(workspace: WorkspaceConfig, args: string[], issue?: IssueReadRef, io?: GhIo): Promise<(...rest: string[]) => Promise<string>> {
     const repo = await this.warmDeclaredRepo(workspace, `gh ${args[0]} ${args[1]}`);
-    const fire = await this.prepareSpawn(repo, workspace, issue, stdin);
+    const fire = await this.prepareSpawn(repo, workspace, issue, io);
     return (...rest) => fire([...args, ...rest, "-R", repo]);
   }
 
@@ -655,16 +672,16 @@ export class GhCliClient implements GitHubClient {
 
   /** Every gh call goes through here and then `spawn`: ADR 0402 決定2's version gate sits in this one place, read first; it
    *  awaits, so it sits before the spawn's synchronous section. */
-  private async prepareSpawn(repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef, stdin?: string): Promise<(args: string[]) => Promise<string>> {
+  private async prepareSpawn(repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef, io?: GhIo): Promise<(args: string[]) => Promise<string>> {
     await assertGhVersion(this.readGhVersion, this.ghVersion);
-    return (args) => this.spawn(args, repo, workspace, issue, stdin);
+    return (args) => this.spawn(args, repo, workspace, issue, io);
   }
 
   /** ADR 0330 決定1・4 / ADR 0399 決定3: recheck the destination in the same synchronous section as spawning `gh` — nothing
    *  here awaits before the spawn. `gh` を非同期の子として撃つ —— 待つ間も盤面の実行の糸は止まらない(決定1)。上限はこの1箇所で効く
    *  (決定4)。上限超過は untyped の一時的失敗で、どの呼び出しが何 ms で切れたかを人間が読める文で持つ(決定2)。それ以外の失敗は
    *  `stderr` を持ったまま投げ直す(not-found の判定が読む)。 */
-  private spawn(args: string[], repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef, stdin?: string): Promise<string> {
+  private spawn(args: string[], repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef, { stdin, maxBuffer }: GhIo = {}): Promise<string> {
     const destination = workspace && workspaceNetworkDestination(workspace);
     // ADR 0430 決定2: the recorded repo is compared with the live destination first, so a re-registration before or during the
     // token's await is the issue's own refusal, not a changed destination
@@ -672,7 +689,7 @@ export class GhCliClient implements GitHubClient {
     if (refusal) throw refusal;
     if (workspace && destination?.key !== repo) throw new Error(`workspace ${workspace.name}'s GitHub destination changed while acquiring its token`);
     const cwd = workspace?.path;
-    const running = execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs });
+    const running = execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs, ...(maxBuffer && { maxBuffer }) });
     if (stdin !== undefined) {
       // gh が読まずに終われば書き込みは EPIPE で落ちる —— 結末は gh の終了が言うので、ここでは飲み込む
       running.child.stdin?.on("error", () => {});
@@ -798,6 +815,11 @@ export class GhCliClient implements GitHubClient {
   async getPullRequestState(ref: PrRef): Promise<PrStateRead> {
     const output = await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]);
     return prStateRead(JSON.parse(output) as GhPrState);
+  }
+
+  async readFailedJobLogs({ workspace }: RepoRef, runId: string): Promise<string> {
+    // a failed run's logs pass 1 MiB, Node's default output buffer
+    return this.gh(workspace, ["run", "view", runId, "--log-failed"], undefined, { maxBuffer: 64 * 1024 * 1024 });
   }
 
   /** ADR 0396 帰結: the author is the human who opened it, so the board's PR is matched by its head repo, never its author.
@@ -973,7 +995,7 @@ export class GhCliClient implements GitHubClient {
   async addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment> {
     let output: string;
     try {
-      output = await this.gh(ref.workspace, ["issue", "comment", String(ref.number), "--body-file", "-"], ref, body);
+      output = await this.gh(ref.workspace, ["issue", "comment", String(ref.number), "--body-file", "-"], ref, { stdin: body });
     } catch (err) {
       // `gh issue comment` finds its issue with the same lookup as `gh issue view` (gh v2.105.0 pkg/cmd/issue/comment/comment.go) ——
       // only the issue-level answer names a missing number; "Could not resolve to a Repository" is not the issue's
@@ -990,7 +1012,7 @@ export class GhCliClient implements GitHubClient {
     try {
       // `--label` is a pflag StringSlice read as one CSV line (pflag v1.1.0 string_slice.go): a quoted field arrives as one label
       const labels = label.flatMap((name) => ["--label", `"${name.replaceAll('"', '""')}"`]);
-      output = await this.gh(ref.workspace, ["issue", "create", "--title", title, "--body-file", "-", ...labels], undefined, body);
+      output = await this.gh(ref.workspace, ["issue", "create", "--title", title, "--body-file", "-", ...labels], undefined, { stdin: body });
     } catch (err) {
       const unknown = /could not add label: '(.*)' not found/.exec(stderrOf(err))?.[1];
       if (unknown !== undefined) throw new UnknownLabelError(unknown);
