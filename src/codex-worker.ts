@@ -987,6 +987,10 @@ export const HARNESS_ONLY_ENV = { GIT_DIR: "/nonexistent" } as const;
  *  `HOME`(`workerEnv` の `home`)とは別で、hook は本体のほうを継ぐ。 */
 export const commandHome = (taskTemp: string) => join(taskTemp, "home");
 
+/** worker のコマンドが受け取る env の方針(spawnConfig の `shell_environment_policy`): `HARNESS_ONLY_ENV` は戻さず(ADR 0465 決定2)、
+ *  `HOME` は task temp の下(ADR 0518 決定1)—— Codex 本体の `HOME` は env のまま(hook も継ぐ)。 */
+export const commandEnvPolicy = (taskTemp: string) => ({ exclude: Object.keys(HARNESS_ONLY_ENV), set: { HOME: commandHome(taskTemp) } });
+
 /** `commandHome` の空の dir を作って返す —— Codex を起こすどの経路もこれを1回呼ぶ。 */
 export function makeCommandHome(taskTemp: string): string {
   const dir = commandHome(taskTemp);
@@ -1151,9 +1155,8 @@ export function spawnConfig(input: {
     ...boardMcpConfig(input.mcpUrl, input.enabledTools),
     // ADR 0134 決定3: この key は版に依らず効く —— 絞るのではなく本数の意味を固定する
     "agents.max_concurrent_threads_per_session=3",
-    `shell_environment_policy.exclude=${toml(Object.keys(HARNESS_ONLY_ENV))}`,
-    // ADR 0518 決定1: worker のコマンドにだけ task temp の下の `HOME` を渡す —— Codex 本体の `HOME` は env のまま(hook も継ぐ)
-    `shell_environment_policy.set=${tomlInline({ HOME: commandHome(input.taskTemp) })}`,
+    `shell_environment_policy.exclude=${toml(commandEnvPolicy(input.taskTemp).exclude)}`,
+    `shell_environment_policy.set=${tomlInline(commandEnvPolicy(input.taskTemp).set)}`,
     input.skills,
     ...hookConfig(input.hooks),
   ];
