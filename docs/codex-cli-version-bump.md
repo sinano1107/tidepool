@@ -197,6 +197,12 @@ functions. It prints one row per surface as a Markdown table:
   shell answers `.git`, and the same exec with `HARNESS_ONLY_ENV` removed from the env (the control)
   writes the commondir marker. From 0.174.0 the harness git runs `status --ignore-submodules=dirty`,
   so the control no longer writes the nested marker; the row names it as not reached
+- worker command HOME (ADR 0518 決定5): the same kind of exec, with `.bash_profile`, `.bashrc`
+  and `.profile` placed in both Codex's own `HOME` and `<task temp>/home`. Each rc only writes a
+  marker named after its `HOME` into a dir the sandbox cannot write. The worker shell runs
+  `echo "$HOME" && touch "$HOME/written"`. The row passes if the rc in Codex's own `HOME` writes
+  its marker (the control: the shell snapshot runs it outside the sandbox), the rc in
+  `<task temp>/home` writes none, the shell answers `<task temp>/home`, and `written` lands there
 - project layer writes (#4347): `codex sandbox -P tidepool-work` with the worker's permission
   profile cannot write `.codex/config.toml`, `.codex/hooks.json` or `.agents/skills/x/SKILL.md`,
   whether `.codex/` and `.agents/` are both absent when the sandbox starts or both present, while
@@ -381,6 +387,7 @@ nothing checks is left to the board's fail-closed handling.
 | A `SKILL.md` without frontmatter is not listed, so the copy keeps a frontmatter | ADR 0497 決定2 | Conformance row `skill closure` (step 7): the frontmatter-less skill must be only in `errors[]` |
 | The harness's own git inherits the codex process's env, so `GIT_DIR=/nonexistent` keeps it from opening the checkout | ADR 0465 決定2 | Conformance row `worker env isolation` (step 7) |
 | `shell_environment_policy.exclude` removes `GIT_DIR` from the worker's shell, so the worker's git still opens the checkout | ADR 0465 決定2 | Conformance row `worker env isolation` (step 7), for the main thread's shell only. A subagent's shell is not checked: it needs a model that spawns one |
+| `shell_environment_policy.set` gives the worker's shell `HOME=<task temp>/home`, which it can write, and the shell snapshot runs the rc of Codex's own `HOME`, not that one | ADR 0518 決定1・2 | Conformance row `worker command HOME` (step 7), for the main thread's shell only. A subagent's shell is not checked: it needs a model that spawns one |
 | The work profile cannot write `.codex/` or `.agents/`; `skills/list` does not start a trusted workspace's MCP servers; `apply_patch` does not follow a symlink out of the checkout | ADR 0465 決定4 | Conformance rows `project layer writes`, `skills/list → trusted workspace mcp_servers` and `apply_patch through symlinks` (step 7) |
 | A Bash call that exits non-zero within 150ms with a sandbox keyword in its output, and an `apply_patch` rejected before writing, are both missing from stdout. The Bash call fires PreToolUse and PostToolUse; the rejected `apply_patch` fires PreToolUse only. A Hook ledger row's `tool_input.command` equals the inner command of the stdout item. When either call shows up in stdout, the matching Hook ledger supplement can be removed | ADR 0469 決定1・3・5 (#4370) | Conformance rows `Bash sandbox-denied → Hook ledger only` and `rejected apply_patch → Hook ledger only` (step 7) |
 | `agents.default_subagent_model` does not reach a worker from outside the board's `CODEX_HOME` | ADR 0287 決定4 | Not checked |

@@ -174,6 +174,16 @@ it("Codex の probe は probe ごとに作る空の HOME で起こし、終わ�
   expect(existsSync(home)).toBe(false);
 });
 
+// ADR 0518 決定1 / ADR 0477 決定4: task の無い起動も spawn と同じ形 —— worker のコマンドの HOME は task temp の下に在る空の dir
+it("Codex の probe は worker のコマンドの HOME を task temp の下の空の home にして起こす", async () => {
+  const probe = await startCodexProbe();
+  const commandHome = join(probe.spawn.calls[0]!.env.TMPDIR!, "home");
+  expect(probe.args).toContain(`shell_environment_policy.set={"HOME"=${JSON.stringify(commandHome)}}`);
+  expect(readdirSync(commandHome)).toEqual([]);
+  probe.spawn.emitExit(1, null);
+  await probe.result;
+});
+
 it("Codex の probe は thread.started を観測すれば成立", async () => {
   const probe = await startCodexProbe();
   probe.spawn.processes[0]!.stdout.write(`${JSON.stringify({ type: "thread.started", thread_id: "t-1" })}\n`);

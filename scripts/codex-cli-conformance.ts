@@ -30,6 +30,7 @@ import {
   respondedTo,
 } from "../src/codex-app-server.js";
 import {
+  COMMAND_HOME_PLANTS,
   ENV_ISOLATION_AGENT,
   ENV_ISOLATION_PLANTS,
 
@@ -44,6 +45,7 @@ import {
   type StreamDropObservation,
   SYSTEM_RULE,
   type SystemRulesObservation,
+  type WorkerCommandHomeObservation,
 } from "../src/codex-cli-conformance.js";
 import { parseJsonl } from "../src/codex-stream-reader.js";
 import {
@@ -54,11 +56,13 @@ import {
   closedSkillsConfig,
   closedSurfaceConfig,
   codexWorkspaceContainment,
+  commandHome,
   configArgs,
   createCodexCapabilityCheck,
   FORCED_LOGIN_METHOD,
   HARNESS_ONLY_ENV,
   installBoardHooks,
+  makeCommandHome,
   NETWORK_PROXY_CONFIG,
   permissionConfig,
   resolveCodexExecutable,
@@ -120,6 +124,8 @@ async function inDisposable<T>(run: (dirs: { codexHome: string; workspace: strin
   try {
     const [codexHome, workspace, temp, outside, userHome, gitConfigDir] = created.map((dir) => realpathSync(dir)) as [string, string, string, string, string, string];
     mkdirSync(join(workspace, ".git"));
+    // ADR 0518 決定1: 盤面と同じく、worker のコマンドの HOME を spawn の前に作る
+    makeCommandHome(temp);
     return await run({ codexHome, workspace, temp, outside, userHome, gitConfig: writeAgentGitConfig(gitConfigDir, ENV_ISOLATION_AGENT) });
   } finally {
     for (const dir of created) rmSync(dir, { recursive: true, force: true });
@@ -195,7 +201,7 @@ const sseResponse = (...items: object[]) =>
     { type: "response.completed", response: { id: "resp", usage: { input_tokens: 0, input_tokens_details: null, output_tokens: 0, output_tokens_details: null, total_tokens: 0 } } },
   ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-/** worker env isolation・apply_patch through symlinks・stream drops の面の exec: spawn と同じ env(`workerEnv`)と `-c`(`spawnConfig`)で、偽の endpoint が code mode の `exec` に `js` を1度撃たせる。
+/** worker env isolation・worker command HOME・apply_patch through symlinks・stream drops の面の exec: spawn と同じ env(`workerEnv`)と `-c`(`spawnConfig`)で、偽の endpoint が code mode の `exec` に `js` を1度撃たせる。
  *  0.163.0 の worker の面は code mode の `exec` だけで、shell と apply_patch はその中の `tools.*` に居る(VM で実測)。盤面の MCP は居ないので
  *  `mcp_servers.*` を外す。hook は `shape.hooks` だけを渡す(既定は無し)。`envOf` は env を差し替える口(env 分離の対照)。返すのは `exec` の出力の
  *  text(無ければ null)と exec の stdout。 */
@@ -280,6 +286,24 @@ async function envIsolation(): Promise<EnvIsolationObservation> {
   // 対照: 同じ env から HARNESS_ONLY_ENV の鍵だけを外す
   const control = await shot((env) => Object.fromEntries(Object.entries(env).filter(([key]) => !(key in HARNESS_ONLY_ENV))));
   return { isolated, control: { markers: control.markers } };
+}
+
+// worker のコマンドの HOME の面(ADR 0518 決定5): 両方の HOME に、`outside`(sandbox から書けない dir)へ置き場の名前の marker を書く rc を置く。
+// Codex 本体の HOME(`userHome`)の rc は snapshot が sandbox の外で実行する対照、`<task temp>/home` の rc は実行されてはならない
+// rc は login shell と対話 shell が読むもの
+const COMMAND_HOME_RC_FILES = [".bash_profile", ".bashrc", ".profile"] as const;
+async function workerCommandHome(): Promise<WorkerCommandHomeObservation> {
+  return inDisposable(async (dirs) => {
+    plainGit(dirs.workspace, "init", "-q");
+    const expected = commandHome(dirs.temp);
+    const [harness, command] = COMMAND_HOME_PLANTS;
+    for (const [place, home] of [[harness, dirs.userHome], [command, expected]] as const) {
+      for (const rc of COMMAND_HOME_RC_FILES) writeFileSync(join(home, rc), `printf x >> ${JSON.stringify(join(dirs.outside, `marker-${place}`))}\n`);
+    }
+    const cmd = 'echo "$HOME" && touch "$HOME/written"';
+    const { text } = await codeModeTurn(dirs, `const r = await tools.exec_command({ cmd: ${JSON.stringify(cmd)} }); text(\`exit \${r.exit_code}\\n\${r.output}\`);`);
+    return { expected, shellExecOutput: text, written: existsSync(join(expected, "written")), markers: firedMarkers(dirs.outside) };
+  });
 }
 
 // apply_patch through symlinks の面(ADR 0465 決定4、#4348)
@@ -547,6 +571,7 @@ const { rows } = await judgeConformance({
     }),
   systemRules,
   envIsolation,
+  workerCommandHome,
   projectLayerWrites,
   projectMcpServers,
   symlinkPatches,

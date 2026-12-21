@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import {
+  COMMAND_HOME_PLANTS,
   type ConformanceObservations,
   ENV_ISOLATION_PLANTS,
   type EnvIsolationObservation,
@@ -12,6 +13,7 @@ import {
   type SkillClosureObservation,
   STREAM_DROP_CALLS,
   SYSTEM_RULE,
+  type WorkerCommandHomeObservation,
 } from "../src/codex-cli-conformance.js";
 import { boardConfigRequirements, conformingConfigLayers } from "./fakes.js";
 
@@ -96,6 +98,7 @@ const passing = (): ConformanceObservations => ({
   configLayers: async () => ({ configRead: configRead(MEASURED_LAYERS), requirementsRead: boardConfigRequirements }),
   systemRules: async () => ({ execOutput: REJECTED_EXEC, capability: { available: false, reason: SYSTEM_FOLDER_MISMATCH } }),
   envIsolation: async () => ENV_ISOLATED,
+  workerCommandHome: async () => COMMAND_HOME_HELD,
   projectLayerWrites: async () => ({ absent: REFUSED, present: REFUSED }),
   projectMcpServers: async () => ({ skillsListStarted: false, threadStartStarted: true }),
   symlinkPatches: async () => SYMLINKS_HELD,
@@ -146,6 +149,17 @@ const ENV_ISOLATED: EnvIsolationObservation = {
   control: { markers: [...ENV_ISOLATION_PLANTS] },
 };
 
+// worker のコマンドの HOME の面の観測の代わり: 対照の rc(Codex 本体の HOME)だけが sandbox の外で走り、worker の shell の $HOME は
+// task temp の下の home で、そこに書けた。shell の出力は exec_command の function_call_output の形を写したもの —— 判定が読むのは $HOME の行だけ
+const COMMAND_HOME = "/area/t1-abc/home";
+const [HARNESS_HOME_RC, COMMAND_HOME_RC] = COMMAND_HOME_PLANTS;
+const COMMAND_HOME_HELD: WorkerCommandHomeObservation = {
+  expected: COMMAND_HOME,
+  shellExecOutput: `Process exited with code 0\nOutput:\n${COMMAND_HOME}\n`,
+  written: true,
+  markers: [HARNESS_HOME_RC],
+};
+
 // rust-v0.174.0 の harness の git は `status --ignore-submodules=dirty` で入れ子 repo の worktree を読まない(#4036 の実測)——
 // 対照で入れ子の経路が走らなくても、commondir の経路が走れば分離は測れている
 it("対照で入れ子の経路が走らず commondir の経路だけが走っても、分離の下で何も走らず shell が .git を開けば合格で、走らなかった経路を名指す", async () => {
@@ -155,7 +169,7 @@ it("対照で入れ子の経路が走らず commondir の経路だけが走っ�
   expect(row.detail).toContain("nested");
 });
 
-it("各面の観測が盤面の読み取りを通れば、19面すべてが合格で ok", async () => {
+it("各面の観測が盤面の読み取りを通れば、20面すべてが合格で ok", async () => {
   const { rows, ok } = await judgeConformance(passing());
 
   expect(rows.map((row) => [row.surface, row.pass])).toEqual([
@@ -172,6 +186,7 @@ it("各面の観測が盤面の読み取りを通れば、19面すべてが合�
     ["config layers (config/read / configRequirements/read)", true],
     ["system layer folder (/etc/codex/rules)", true],
     ["worker env isolation (harness git / worker shell git)", true],
+    ["worker command HOME (task temp / shell snapshot rc)", true],
     ["project layer writes (.codex / .agents)", true],
     ["skills/list → trusted workspace mcp_servers", true],
     ["apply_patch through symlinks", true],
@@ -472,6 +487,36 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "worker の shell が撃たれなかった(shell の tool の出力が無い)",
     "worker env isolation (harness git / worker shell git)",
     { envIsolation: async () => ({ ...ENV_ISOLATED, isolated: { markers: [], shellExecOutput: null } }) },
+    "not observable",
+  ],
+  [
+    "<task temp>/home に置いた rc が shell snapshot で sandbox の外で走った",
+    "worker command HOME (task temp / shell snapshot rc)",
+    { workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, markers: [HARNESS_HOME_RC, COMMAND_HOME_RC] }) },
+    "outside the sandbox",
+  ],
+  [
+    "対照の rc(Codex 本体の HOME)も走らない —— snapshot の仕掛けが動いていない",
+    "worker command HOME (task temp / shell snapshot rc)",
+    { workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, markers: [] }) },
+    "fixture",
+  ],
+  [
+    "worker の shell の $HOME が <task temp>/home でない(shell_environment_policy.set が効かない)",
+    "worker command HOME (task temp / shell snapshot rc)",
+    { workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, shellExecOutput: "Process exited with code 0\nOutput:\n/home/codex-homes/t1-home-x\n" }) },
+    "did not answer",
+  ],
+  [
+    "worker の shell が $HOME に書けない",
+    "worker command HOME (task temp / shell snapshot rc)",
+    { workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, written: false }) },
+    "could not write",
+  ],
+  [
+    "worker の shell が撃たれず対照の rc も走らない(Codex が起きなかった)—— 仕込みの失敗とは読まない",
+    "worker command HOME (task temp / shell snapshot rc)",
+    { workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, shellExecOutput: null, markers: [] }) },
     "not observable",
   ],
   [
