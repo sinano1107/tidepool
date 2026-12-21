@@ -286,6 +286,9 @@ export type EventPayload =
   | { kind: "pr_opened"; pr_number: number; sha: string }
   // ADR 0516 決定2: 盤面が最後に push した head の、run が全部終わった後のコードの失敗を読み、追うと決めた —— 根に head ごとに1回刻む。待つ tick は刻まない
   | { kind: "ci_red_read"; pr_number: number; head: string; failed_checks: string[] }
+  // ADR 0516 決定2・4: 盤面が最後に push した head の失敗した(cancel だけなら cancel された)ジョブだけを run ごとに再実行させた —— GitHub が全部受けた後に
+  // 根へ刻む(ADR 0405 決定3 (a))。「同じ head に1回」はこれから導く
+  | { kind: "ci_failed_jobs_rerun"; pr_number: number; head: string; run_ids: string[] }
   // ADR 0516 決定5・6: 盤面が最後に push した head のコードの失敗を読み、CI 修理子(担当が取れなければ代わりの担当の question)を立てた —— 根に刻む。
   // task_id はその子か question。「同じ head に1つ」「PR に2つ」はこれから導く
   | { kind: "ci_repair_registered"; pr_number: number; head: string; failed_checks: string[]; task_id: string }

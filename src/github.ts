@@ -369,6 +369,9 @@ export interface GitHubClient {
   /** The failed jobs' logs of Actions run `runId` in the declared repo, as `gh run view --log-failed` prints them (ADR 0516 決定7).
    *  Throws when they cannot be read. */
   readFailedJobLogs(ref: RepoRef, runId: string): Promise<string>;
+  /** Reruns only the failed jobs of Actions run `runId` in the declared repo, as `gh run rerun --failed` does (ADR 0516 決定4).
+   *  Throws when GitHub does not accept it. */
+  rerunFailedJobs(ref: RepoRef, runId: string): Promise<void>;
   /** The PR whose head is `branch` in the declared head repo, or null. Read before opening one (ADR 0241 決定4) and,
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
    *  Throws when it cannot be read. */
@@ -592,9 +595,19 @@ export function ciRepairVerdict(checks: PrCheck[]): CiRedKind | "running" | null
   return (["running", "code_failure", "action_required", "cancelled"] as const).find((kind) => kinds.has(kind)) ?? null;
 }
 
+/** ADR 0516 決定2・4: whether the CI repair flow acts on a PR's verdict —— a code failure (rerun, then repaired) or cancels only (rerun once). */
+export function isPursuedCiRed(verdict: CiRedKind | "running" | null): verdict is "code_failure" | "cancelled" {
+  return verdict === "code_failure" || verdict === "cancelled";
+}
+
 /** The checks that failed as code (ADR 0516 決定2). */
 export function codeFailures(checks: PrCheck[]): PrCheck[] {
   return checks.filter((c) => checkKind(c) === "code_failure");
+}
+
+/** The checks that were cancelled (ADR 0516 決定2・4). */
+export function cancelledChecks(checks: PrCheck[]): PrCheck[] {
+  return checks.filter((c) => checkKind(c) === "cancelled");
 }
 
 /** What a `gh` child reads on stdin, and how much output it may print when more than Node's default 1 MiB. */
@@ -820,6 +833,10 @@ export class GhCliClient implements GitHubClient {
   async readFailedJobLogs({ workspace }: RepoRef, runId: string): Promise<string> {
     // a failed run's logs pass 1 MiB, Node's default output buffer
     return this.gh(workspace, ["run", "view", runId, "--log-failed"], undefined, { maxBuffer: 64 * 1024 * 1024 });
+  }
+
+  async rerunFailedJobs({ workspace }: RepoRef, runId: string): Promise<void> {
+    await this.gh(workspace, ["run", "rerun", runId, "--failed"]);
   }
 
   /** ADR 0396 帰結: the author is the human who opened it, so the board's PR is matched by its head repo, never its author.

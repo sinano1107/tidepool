@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   CODEX_CLI_VERSION,
@@ -14,14 +15,17 @@ import {
   createCodexCapabilityCheck,
   enabledSkills,
   listedSkillPaths,
+  NETWORK_PROXY_CONFIG,
   observedAgentsMdLayer,
   observedHooks,
   observedSkills,
   observedWorkerPrompts,
   resolveCodexExecutable,
+  workerEnv,
 } from "../src/codex-worker.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { ProcessContainers } from "../src/process-container.js";
+import { taskTempPrefix } from "../src/session-close.js";
 import {
   asBoardCall,
   boardHookRegistrations,
@@ -183,6 +187,34 @@ it("permission canary と strict parse の placeholder は、検査ごとに wor
   spawn.emitExitAt(index, 1, null);
   expect((await capability).available).toBe(false);
   expect(existsSync(workspace)).toBe(false);
+});
+
+it("permission canary は spawn の設定の組み立ての全部・worker の env・盤面と同じ作り方の task temp で `codex sandbox` を走らせる(ADR 0519 決定1)", async () => {
+  const codexHome = await tempDir("tidepool-codex-home-");
+  const { spawn, capability, index, areaPath } = await driveCodexPreflight("reviewAppServer", { codexHome });
+  const [work, review] = spawn.calls.filter((call) => call.args[0] === "sandbox");
+  const configOf = (args: readonly string[]) => args.filter((_, i) => args[i - 1] === "-c");
+  const [, , taskTemp] = canaryArgs(work!.args);
+
+  // strict parse が `--strict-config` で読む placeholder の spawn の設定と同じ組み立て —— proxy と shell の env の方針を含む
+  expect(configOf(work!.args)).toEqual(configOf(spawn.calls[index - 1]!.args));
+  expect(configOf(review!.args)).toEqual(configOf(spawn.calls[index]!.args));
+  for (const [sandbox, taskType] of [[work!, "work"], [review!, "review"]] as const) {
+    expect(sandbox.args.slice(0, 3)).toEqual(["sandbox", "-P", `tidepool-${taskType}`]);
+    expect(configOf(sandbox.args)).toContain(NETWORK_PROXY_CONFIG);
+    expect(configOf(sandbox.args)).toContainEqual(expect.stringMatching(/^shell_environment_policy\.exclude=/));
+    expect(configOf(sandbox.args)).toContainEqual(expect.stringMatching(/^shell_environment_policy\.set=/));
+    expect(canaryArgs(sandbox.args)[2]).toBe(taskTemp);
+    // Codex 本体の `HOME` は区画の使い捨ての dir(ADR 0510 決定2)
+    expect(sandbox.env.HOME!.startsWith(`${areaPath}/`)).toBe(true);
+    expect(sandbox.env).toEqual(workerEnv("/opt/tidepool/bin/codex", { codexHome, home: sandbox.env.HOME! }, taskTemp!));
+  }
+  // 区画の直下に、task id(UUID)と同じ長さの接頭辞 + mkdtemp の6文字 —— socket の path の上限で答えを変えない
+  expect(dirname(taskTemp!)).toBe(areaPath);
+  expect(basename(taskTemp!)).toHaveLength(`${taskTempPrefix(randomUUID())}XXXXXX`.length);
+  spawn.emitExitAt(index, 1, null);
+  expect((await capability).available).toBe(false);
+  expect(existsSync(taskTemp!)).toBe(false);
 });
 
 it("review の permission probe は spawn と同じく根を write にして在る entry(file と dir)を read に束縛し、canary は根に新しい entry を作れなければ exit 41、在る file や dir に書けるか在る file を動かせれば exit 33 で落ちる(ADR 0464 決定1)", async () => {
