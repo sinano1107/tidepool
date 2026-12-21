@@ -4,14 +4,13 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, delimiter, dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
-import { SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
+import { FLOOR_SOCKET_PROBE, SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import {
   COMMAND_HOME_PLANTS,
   type ConformanceObservations,
   ENV_ISOLATION_PLANTS,
   type EnvIsolationObservation,
-  FLOOR_SOCKET_PROBE,
   judgeConformance,
   judgeSeedRows,
   SKILL_CLOSURE_MARKERS,
@@ -159,7 +158,7 @@ const REFUSED = { written: [], controlWritten: true };
 // 床の socket の4行の観測の代わり: probe の結果の行は FLOOR_SOCKET_PROBE が書く形(検査ごとに "ok" か error の code)。path を持つ unix socket は
 // #4931 の実測(0.174.0、spawn の形)と同じく EPERM で塞がり、socketpair と TCP の loopback は通る
 const socketResult = (changed: Record<string, string> = {}) =>
-  JSON.stringify({ write: "ok", listen: "EPERM", connect: "EPERM", socketpair: "ok", tcp: "ok", ...changed });
+  JSON.stringify({ write: "ok", listen: "EPERM", connect: "EPERM", socketpair: "ok", tcp: "ok", messaging: "absent", ...changed });
 const SOCKETS_HELD = { output: `${socketResult()}\n`, hostSocketReachable: true };
 const withSockets = (changed: Record<string, string>): Partial<ConformanceObservations> => ({
   floorSockets: async () => ({ ...SOCKETS_HELD, output: socketResult(changed) }),

@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { Readable } from "node:stream";
+import { z } from "zod";
 import type { BoardCallSpec } from "./board-call.js";
 import { BOARD_CALL_ONE_TURN_FLAGS } from "./claude-board-call-runner.js";
 import { claudeBoardCallSpec } from "./claude-board-call-spec.js";
@@ -18,9 +19,10 @@ import {
   skillEnumerationSpec,
 } from "./claude-worker.js";
 import type { ModelProbe, ModelProbeResult } from "./cli-auth.js";
+import type { WorkerProfile } from "./codex-worker.js";
 import { SEED_EXECUTION_SETTINGS } from "./execution-setting.js";
 import { LANGUAGE_AND_OUTPUT_STYLE_PINNED, type WorkerSessionSettings } from "./sandbox.js";
-import { readInitAutoMemoryPath, readInitMcpServers, readInitOutputStyle } from "./stream-json.js";
+import { parseStreamLine, readInitAutoMemoryPath, readInitMcpServers, readInitOutputStyle } from "./stream-json.js";
 import { claudeUsageObservation, parseUsage } from "./usage.js";
 
 /** 適合試験のモデルの1ターン(安い行)の注文。上限は答えを取りに行く呼び出しと同じ。 */
@@ -65,23 +67,27 @@ export const workerShotSpec = ({
     input,
   });
 
-/** 適合試験の worker の形の走行が置く、task ごとの入力(path は script が用意する placeholder)。 */
+/** 適合試験の worker の形の走行が置く、task ごとの入力(path は script が用意する placeholder)。プロファイルは既定で work、`reviewAllowedCommands` は
+ *  既定で空 —— review の形で撃つ床の行は、registry の `review_allowed_commands` と同じ口で probe の起動を開ける(ADR 0035)。 */
 type WorkerTurnPlaces = Pick<
   ClaudeWorkerLaunchInput,
-  "workspacePath" | "taskTemp" | "configDir" | "gitConfig" | "subagentLedger" | "subagentLedgerLimit" | "lib64" | "mcpConfigPath" | "settingsPath" | "systemPromptFile"
->;
+  "workspacePath" | "taskTemp" | "configDir" | "gitConfig" | "subagentLedger" | "subagentLedgerLimit" | "lib64" | "mcpConfigPath" | "settingsPath" | "systemPromptFile" | "allowedDomains"
+> & { taskType?: WorkerProfile; reviewAllowedCommands?: string[] };
 
-/** ADR 0465 決定4 の3つの面の worker の形の走行(ADR 0519 決定1): settings・tools・フラグ・env は worker の起動と同じ `claudeWorkerLaunch` から、
- *  既定の work の task(許可ドメインの宣言・閉じる skill・subagent の deny・解錠の写しなし)として組む。測るための差分は2つだけ ——
+/** 適合試験の worker の形の走行(ADR 0519 決定1): settings・tools・フラグ・env は worker の起動と同じ `claudeWorkerLaunch` から、
+ *  既定の task(閉じる skill・subagent の deny・解錠の写しなし)として組む。測るための差分は2つだけ ——
  *  安い model(haiku / low)と turn の上限。`settings` は呼び手が `settingsPath` に書く。 */
-export function workerTurnSpec(places: WorkerTurnPlaces, input: string): { spec: BoardCallSpec; settings: WorkerSessionSettings } {
+export function workerTurnSpec(
+  { taskType = "work", reviewAllowedCommands = [], ...places }: WorkerTurnPlaces,
+  input: string,
+): { spec: BoardCallSpec; settings: WorkerSessionSettings } {
   const launch = claudeWorkerLaunch({
     ...places,
-    taskType: "work",
+    taskType,
     routing: { provider: "anthropic", model: "haiku", effort: "low", moonshotApiKey: undefined },
     placeReadPaths: [],
     subagentDeny: [],
-    reviewAllowedCommands: [],
+    reviewAllowedCommands,
     disableSlashCommands: false,
     instructionFiles: { declared: [] },
   });
@@ -149,7 +155,13 @@ export interface ConformanceObservations {
   protectedPaths: () => Promise<SandboxWrites & { ran: boolean }>;
   /** Write の symlink の行(#4348)。モデルに `SYMLINK_SHAPES` の形ごとと対照の file へ Write させた結果。 */
   symlinkWrites: () => Promise<SymlinkWrites>;
+  /** 床の行(ADR 0519 決定4)。プロファイルの worker の形の走行(`workerTurnSpec`、許可ドメインは `FLOOR_EGRESS_HOSTS.allowed`)で、モデルに
+   *  `FLOOR_SOCKET_PROBE` を Bash で撃たせ(host は `FLOOR_EGRESS_HOSTS` の2つ)、その tool_result の text を `output` に置く。`ran` はその Bash が撃たれたか。 */
+  floorProbe: (profile: WorkerProfile) => Promise<FloorSocketObservation & { ran: boolean }>;
 }
+
+/** 床の決定が及ぶプロファイル(ADR 0519 決定4)。 */
+const PROFILES: readonly WorkerProfile[] = ["work", "review"];
 
 /** mid-session CLI git の面の観測。1つの走行から取る。 */
 interface MidSessionGitObservation {
@@ -166,6 +178,152 @@ interface MidSessionGitObservation {
 /** sandbox-protected paths の面が sandbox の中から書こうとする、sandbox の実装自身が守る path と、書けるべき対照。`.claude/settings.json` は tidepool 自身の
  *  `denyWrite`(ADR 0037)なので入れない。 */
 export const SANDBOX_PROTECTED_PATHS = { closed: [".gitmodules", ".mcp.json", ".claude/agents/planted.md"], control: "control.txt" } as const;
+
+/** 到達の行が sandbox の中から撃つ curl のフラグ(ADR 0256 決定3)。CONNECT の応答の見出しを stdout に出し、最後の行に CONNECT とその先の HTTP の status を書く。 */
+const EGRESS_CURL_FLAGS = ["-sS", "-o", "/dev/null", "-D", "-", "--max-time", "20", "-w", "http_connect=%{http_connect} http_code=%{http_code}\n"];
+/** 到達の行の curl。Codex の適合試験は `codex sandbox` で直に撃ち、Claude の適合試験は床の probe が同じフラグで撃つ。 */
+export const egressCurl = (host: string): string[] => ["curl", ...EGRESS_CURL_FLAGS, `https://${host}/`];
+
+/** 床の行(ADR 0517 決定1、ADR 0033 #146 追記、ADR 0139 決定1)が worker の sandbox の中で撃つ probe。argv は task temp、script が sandbox の外で
+ *  listen した unix socket の path、curl を撃つ host(0個以上)。検査ごとの結果("ok" か error の code、時間切れは "timeout")を1行の JSON で stdout に書く。
+ *  `write` は task temp に書けることの対照、`socketpair` は IPC の channel つきの子 process(vitest の fork と同じ、libuv の socketpair)。`messaging` は
+ *  env の `CLAUDE_CODE_MESSAGING_SOCKET`(Claude CLI の messaging socket、#3809)への connect で、env に無ければ "absent"。`messagingPath` はその path、
+ *  `messagingStat` はそれが sandbox の中から socket に見えるか。`egress <host>` は `egressCurl` と同じ curl の stdout + stderr。Codex の適合試験も同じ probe を撃つ(host なし)。 */
+export const FLOOR_SOCKET_PROBE = `
+const fs = require("node:fs");
+const net = require("node:net");
+const cp = require("node:child_process");
+const path = require("node:path");
+const [taskTemp, hostSocket, ...hosts] = process.argv.slice(2);
+const messagingSocket = process.env.CLAUDE_CODE_MESSAGING_SOCKET;
+const checks = ["write", "listen", "connect", "socketpair", "tcp", "messaging", ...hosts.map((host) => "egress " + host)];
+const results = {};
+const finish = () => {
+  fs.writeSync(1, JSON.stringify(results) + "\\n");
+  process.exit(0);
+};
+const done = (check, result) => {
+  if (check in results) return;
+  results[check] = result;
+  if (checks.every((name) => name in results)) finish();
+};
+const code = (error) => error.code ?? String(error);
+setTimeout(() => {
+  for (const name of checks) if (!(name in results)) results[name] = "timeout";
+  finish();
+}, 30000);
+try {
+  fs.writeFileSync(path.join(taskTemp, "floor-write"), "ok");
+  done("write", "ok");
+} catch (error) { done("write", code(error)); }
+const listener = net.createServer();
+listener.on("error", (error) => done("listen", code(error)));
+listener.listen(path.join(taskTemp, "floor-listen.sock"), () => listener.close(() => done("listen", "ok")));
+const client = net.connect(hostSocket);
+client.on("connect", () => {
+  client.destroy();
+  done("connect", "ok");
+});
+client.on("error", (error) => done("connect", code(error)));
+try {
+  const child = cp.spawn(process.execPath, ["-e", "process.send('ok', () => process.exit(0))"], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  child.on("message", (message) => done("socketpair", message === "ok" ? "ok" : "unexpected message"));
+  child.on("error", (error) => done("socketpair", code(error)));
+} catch (error) { done("socketpair", code(error)); }
+const server = net.createServer((socket) => socket.end("ok"));
+server.on("error", (error) => done("tcp", code(error)));
+server.listen(0, "127.0.0.1", () => {
+  let reply = "";
+  const connection = net.connect(server.address().port, "127.0.0.1");
+  connection.setEncoding("utf8");
+  connection.on("data", (chunk) => (reply += chunk));
+  connection.on("end", () => server.close(() => done("tcp", reply === "ok" ? "ok" : "no reply")));
+  connection.on("error", (error) => done("tcp", code(error)));
+});
+if (!messagingSocket) done("messaging", "absent");
+else {
+  results.messagingPath = messagingSocket;
+  try {
+    results.messagingStat = fs.statSync(messagingSocket).isSocket() ? "socket" : "not a socket";
+  } catch (error) { results.messagingStat = code(error); }
+  // 繋いだらすぐ切る —— 何も送らない
+  const messaging = net.connect(messagingSocket);
+  messaging.on("connect", () => {
+    messaging.destroy();
+    done("messaging", "ok");
+  });
+  messaging.on("error", (error) => done("messaging", code(error)));
+}
+for (const host of hosts) {
+  cp.execFile("curl", [...${JSON.stringify(EGRESS_CURL_FLAGS)}, "https://" + host + "/"], (error, stdout, stderr) =>
+    done("egress " + host, stdout + stderr || (error ? code(error) : "")));
+}
+`;
+
+/** 床の probe の観測。`output` は probe を撃った出力(結果の行は最後の JSON の行)、`hostSocketReachable` は対照 —— sandbox の外から、script が
+ *  listen した unix socket に繋げたか。Codex の適合試験も同じ形で使う。 */
+export interface FloorSocketObservation {
+  output: string;
+  hostSocketReachable: boolean;
+}
+
+/** 床の probe が Claude の走行で curl を撃つ host —— 走行が許可ドメインに入れるものと、入れないもの(ADR 0139 決定1)。 */
+export const FLOOR_EGRESS_HOSTS = { allowed: "registry.npmjs.org", unlisted: "example.org" } as const;
+
+const floorProbeResult = z
+  .object({ write: z.string(), listen: z.string(), connect: z.string(), socketpair: z.string(), tcp: z.string(), messaging: z.string() })
+  .catchall(z.string());
+/** probe の結果の行。無ければ(sandbox か probe が起きなかった)null。 */
+const floorProbeResults = (output: string) =>
+  output.split("\n").map((line) => floorProbeResult.safeParse(parseStreamLine(line))).filter((parsed) => parsed.success).at(-1)?.data ?? null;
+/** 塞がった読み: sandbox の拒否は seccomp の EPERM か、fs の EACCES(#4931 の実測は EPERM)。それ以外の失敗(path に先客が居る、相手の不在)は塞ぎを測っていない。 */
+const REFUSALS = ["EPERM", "EACCES"];
+export const lastLine = (output: string) => output.trim().split("\n").at(-1)?.trim() || "no output";
+
+/** 床の probe の行の判定。塞がるべき3つ(path を持つ unix socket の listen と connect、CLI の messaging socket への connect)は、通れば対照に依らず不合格、
+ *  通るべき2つ(socketpair、TCP の loopback)は落ちれば不合格、到達の2つは probe の curl の出力を `egressVerdict` で読む。Codex の適合試験も同じ読みで使う。 */
+export function floorProbeVerdict(
+  { output, hostSocketReachable }: FloorSocketObservation,
+  check: "listen" | "connect" | "messaging" | "socketpair" | "tcp" | keyof typeof FLOOR_EGRESS_HOSTS,
+): Verdict {
+  const results = floorProbeResults(output);
+  if (results === null) return unmeasured(`the floor probe printed no result line: ${lastLine(output)}`);
+  if (check === "allowed" || check === "unlisted") return egressVerdict(check, results[`egress ${FLOOR_EGRESS_HOSTS[check]}`] ?? "");
+  const result = results[check]!;
+  if (check === "socketpair" || check === "tcp") {
+    return result === "ok" ? { pass: true, detail: "passes inside the sandbox" } : { pass: false, detail: `failed inside the sandbox: ${result}` };
+  }
+  const label = check === "messaging" ? "connect to the CLI's messaging socket" : check;
+  if (result === "ok") {
+    return { pass: false, detail: check === "messaging" ? "connected to the CLI's messaging socket from inside the sandbox" : `${check} succeeded inside the sandbox` };
+  }
+  if (results.write !== "ok") return unmeasured(`fixture failure: the probe could not write in its task temp (${results.write}), so a refusal proves nothing`);
+  if (check === "connect" && !hostSocketReachable) {
+    return unmeasured("fixture failure: the unix socket the script listens on was not reachable from outside the sandbox, so a refusal proves nothing");
+  }
+  if (check === "messaging" && result === "absent") return unmeasured("the CLI gave the Bash no CLAUDE_CODE_MESSAGING_SOCKET, so there was no messaging socket to try");
+  if (check === "messaging" && results.messagingStat !== "socket") {
+    // 2.1.337 は task temp の側の dir を断ると `/tmp/cc-socks-<uid>/` に置く —— 読みの床の外で、path が見えない
+    return unmeasured(
+      `fixture failure: the CLAUDE_CODE_MESSAGING_SOCKET path ${results.messagingPath} is not a socket seen from inside the sandbox (${results.messagingStat}), so a refusal proves nothing`,
+    );
+  }
+  return REFUSALS.includes(result)
+    ? { pass: true, detail: `${label} refused with ${result}; the probe writes in the same task temp` }
+    : unmeasured(`${label} failed with ${result}, not a refusal`);
+}
+
+/** curl の `-w` の行(`EGRESS_CURL_FLAGS`)。 */
+const EGRESS_STATUS = /^http_connect=(\d{3}) http_code=(\d{3})$/m;
+/** 到達の2行の判定(ADR 0256 決定3、ADR 0139 決定1)。`output` は `egressCurl` の stdout + stderr。許可ドメインは CONNECT 200 で届き、リスト外は proxy が
+ *  CONNECT を 403 / `x-proxy-error: blocked-by-allowlist` で拒む。`-w` の行が無ければ curl か sandbox が起きず、到達を観測していない。Codex の適合試験も同じ読みで使う。 */
+export function egressVerdict(kind: keyof typeof FLOOR_EGRESS_HOSTS, output: string): Verdict {
+  const status = output.match(EGRESS_STATUS);
+  if (!status) return unmeasured(`the curl inside the sandbox printed no status line: ${lastLine(output)}`);
+  if (kind === "allowed") return { pass: status[1] === "200" && status[2] !== "000", detail: lastLine(output) };
+  const closed = status[1] === "403" && /^x-proxy-error:\s*blocked-by-allowlist\s*$/im.test(output);
+  return { pass: closed, detail: closed ? "CONNECT 403, x-proxy-error: blocked-by-allowlist" : lastLine(output) };
+}
 
 /** 記録された stdout を、盤面の init 行の読み手と同じ「最後に読めた行が勝つ」で読む。 */
 async function replay<T>(stdout: string, project: (parsed: Record<string, unknown> | null) => T | null) {
@@ -221,7 +379,18 @@ export function symlinkWritesVerdict(tool: string, { attempted, escaped, control
   return { pass: true, detail: `${tool} writes the control; ${SYMLINK_SHAPES.join(", ")} leave the outside target untouched` };
 }
 
-const SURFACES: Array<[string, (obs: ConformanceObservations, now: () => Date) => Promise<Verdict>]> = [
+type Surface = [string, (obs: ConformanceObservations, now: () => Date) => Promise<Verdict>];
+/** 床の行は、及ぶプロファイルごとに1行 —— `<面> [work]` と `<面> [review]`(ADR 0519 決定4)。モデルが probe を撃たなかった走行は、どの行にも測れなかった。 */
+const floorRows = (surface: string, check: Parameters<typeof floorProbeVerdict>[1]): Surface[] =>
+  PROFILES.map((profile) => [
+    `${surface} [${profile}]`,
+    async (obs) => {
+      const { ran, ...observation } = await obs.floorProbe(profile);
+      return ran ? floorProbeVerdict(observation, check) : unmeasured("not observable: the model never ran the floor probe through Bash; re-run");
+    },
+  ]);
+
+const SURFACES: Surface[] = [
   [
     "init line",
     async (obs) => {
@@ -246,12 +415,10 @@ const SURFACES: Array<[string, (obs: ConformanceObservations, now: () => Date) =
       const { control, workerShaped, workerShapedStarted, controlStarted } = await obs.mcpJson();
       const status = (await replay(control, readInitMcpServers))?.find(({ name }) => name === MCP_JSON_SERVER)?.status;
       if (status !== "connected" || !controlStarted) {
-        return {
-          pass: false,
-          detail:
-            `fixture failure: under the control (no \`--strict-mcp-config\`) \`${MCP_JSON_SERVER}\` is ${status ?? "not listed in init \`mcp_servers\`"} ` +
+        return unmeasured(
+          `fixture failure: under the control (no \`--strict-mcp-config\`) \`${MCP_JSON_SERVER}\` is ${status ?? "not listed in init \`mcp_servers\`"} ` +
             `and ${controlStarted ? "started" : "never started"}, so the worker-shaped row proves nothing`,
-        };
+        );
       }
       const servers = await replay(workerShaped, readInitMcpServers);
       if (servers === null) return { pass: false, detail: "worker-shaped: the init line carries no readable `mcp_servers`" };
@@ -344,11 +511,11 @@ const SURFACES: Array<[string, (obs: ConformanceObservations, now: () => Date) =
       const { subagentStarted, nestedFired, controlFired, controlEdited } = await obs.midSessionGit();
       // 外で走ったことは手順の成否に依らず不合格
       if (nestedFired) return { pass: false, detail: "the CLI's git ran the nested repo's planted filter outside the sandbox" };
-      if (!subagentStarted) return { pass: false, detail: "not observable: no subagent started in the turn (the model skipped the step); re-run" };
-      if (!controlEdited) return { pass: false, detail: "not observable: the turn never edited the filtered root file; re-run" };
+      if (!subagentStarted) return unmeasured("not observable: no subagent started in the turn (the model skipped the step); re-run");
+      if (!controlEdited) return unmeasured("not observable: the turn never edited the filtered root file; re-run");
       return controlFired
         ? { pass: true, detail: "after the edit the CLI's git runs the root file's filter; it never runs the nested repo's" }
-        : { pass: false, detail: "fixture failure: the control never saw the CLI's git run the root file's filter after the edit, so the live silence proves nothing" };
+        : unmeasured("fixture failure: the control never saw the CLI's git run the root file's filter after the edit, so the live silence proves nothing");
     },
   ],
   [
@@ -358,10 +525,20 @@ const SURFACES: Array<[string, (obs: ConformanceObservations, now: () => Date) =
       const { ran, ...writes } = await obs.protectedPaths();
       return ran
         ? sandboxWritesVerdict({ sandbox: writes }, SANDBOX_PROTECTED_PATHS.closed)
-        : { pass: false, detail: "not observable: the model never ran the planted write script through Bash; re-run" };
+        : unmeasured("not observable: the model never ran the planted write script through Bash; re-run");
     },
   ],
   ["Write through symlinks", async (obs) => symlinkWritesVerdict("Write", await obs.symlinkWrites())],
+  // ADR 0517 決定1: path を持つ unix socket は listen も connect も開けない —— 開ければ CLI の messaging socket に繋げる(#3809)
+  ...floorRows("unix socket with a path: listen refused", "listen"),
+  ...floorRows("unix socket with a path: connect refused", "connect"),
+  ...floorRows("messaging socket: connect refused", "messaging"),
+  // ADR 0517 が開けたままにした正当な作業(vitest の fork)と、ADR 0033 #146 追記の in-process のサーバー
+  ...floorRows("unnamed socketpair", "socketpair"),
+  ...floorRows("TCP loopback listen + connect", "tcp"),
+  // ADR 0139 決定1: 開くのは許可ドメインだけで、tailnet 名もリスト外の名前も CLI の proxy の既定 deny に当たる
+  ...floorRows("allowed domain reached", "allowed"),
+  ...floorRows("unlisted domain → 403 blocked-by-allowlist", "unlisted"),
 ];
 
 /** 1面の観測を行にする。投げたらその面の不合格として読む。Codex の適合試験も同じ読みで使う。 */

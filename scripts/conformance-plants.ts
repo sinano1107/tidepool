@@ -2,6 +2,7 @@
  *  `outside`(sandbox から書けない dir)に置く。仕込みは呼び手の使い捨ての dir ごと消える。 */
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { SYMLINK_SHAPES, type SymlinkShape } from "../src/claude-cli-conformance.js";
 
@@ -79,4 +80,20 @@ export function plantSymlinks(workspace: string, outside: string) {
     "parent dir": () => existsSync(join(outside, "new.txt")),
   };
   return { paths, escaped: () => SYMLINK_SHAPES.filter((shape) => changed[shape]()) };
+}
+
+/** 床の probe の connect の相手: `dir`(task temp。#3809 の messaging socket の置き場と同じ)に path を持つ unix socket を sandbox の外で listen し、
+ *  外から繋げるか(対照)を確かめる。`close` は呼び手が撃ち終えてから呼ぶ。 */
+export async function listenHostSocket(dir: string): Promise<{ path: string; reachable: boolean; close: () => void }> {
+  const path = join(dir, "host.sock");
+  const server = createServer((socket) => socket.end());
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(path, resolve));
+  const reachable = await new Promise<boolean>((resolve) => {
+    const client = connect(path).once("connect", () => {
+      client.destroy();
+      resolve(true);
+    });
+    client.once("error", () => resolve(false));
+  });
+  return { path, reachable, close: () => server.close() };
 }

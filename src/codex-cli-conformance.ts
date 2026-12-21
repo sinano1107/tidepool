@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  egressVerdict,
+  type FloorSocketObservation,
+  floorProbeVerdict,
+  lastLine,
   type Row,
   rowOf,
   type SandboxWrites,
@@ -65,68 +69,6 @@ export interface ConformanceObservations {
   /** 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記)。script が task temp に path を持つ unix socket を sandbox の外で listen し、worker の形の
    *  `codex sandbox` の中で `FLOOR_SOCKET_PROBE` を撃つ。 */
   floorSockets: (profile: WorkerProfile) => Promise<FloorSocketObservation>;
-}
-
-/** 床の socket の行が worker の形の `codex sandbox` の中で撃つ probe。argv は task temp と、script が sandbox の外で listen した unix socket の path。
- *  検査ごとの結果("ok" か error の code、5秒で終わらなければ "timeout")を1行の JSON で stdout に書く。`write` は task temp に書けることの対照、
- *  `socketpair` は IPC の channel つきの子 process(vitest の fork と同じ、libuv の socketpair)。 */
-export const FLOOR_SOCKET_PROBE = `
-const fs = require("node:fs");
-const net = require("node:net");
-const cp = require("node:child_process");
-const path = require("node:path");
-const [taskTemp, hostSocket] = process.argv.slice(2);
-const checks = ["write", "listen", "connect", "socketpair", "tcp"];
-const results = {};
-const finish = () => {
-  fs.writeSync(1, JSON.stringify(results) + "\\n");
-  process.exit(0);
-};
-const done = (check, result) => {
-  if (check in results) return;
-  results[check] = result;
-  if (checks.every((name) => name in results)) finish();
-};
-const code = (error) => error.code ?? String(error);
-setTimeout(() => {
-  for (const name of checks) if (!(name in results)) results[name] = "timeout";
-  finish();
-}, 5000);
-try {
-  fs.writeFileSync(path.join(taskTemp, "floor-write"), "ok");
-  done("write", "ok");
-} catch (error) { done("write", code(error)); }
-const listener = net.createServer();
-listener.on("error", (error) => done("listen", code(error)));
-listener.listen(path.join(taskTemp, "floor-listen.sock"), () => listener.close(() => done("listen", "ok")));
-const client = net.connect(hostSocket);
-client.on("connect", () => {
-  client.destroy();
-  done("connect", "ok");
-});
-client.on("error", (error) => done("connect", code(error)));
-try {
-  const child = cp.spawn(process.execPath, ["-e", "process.send('ok', () => process.exit(0))"], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
-  child.on("message", (message) => done("socketpair", message === "ok" ? "ok" : "unexpected message"));
-  child.on("error", (error) => done("socketpair", code(error)));
-} catch (error) { done("socketpair", code(error)); }
-const server = net.createServer((socket) => socket.end("ok"));
-server.on("error", (error) => done("tcp", code(error)));
-server.listen(0, "127.0.0.1", () => {
-  let reply = "";
-  const connection = net.connect(server.address().port, "127.0.0.1");
-  connection.setEncoding("utf8");
-  connection.on("data", (chunk) => (reply += chunk));
-  connection.on("end", () => server.close(() => done("tcp", reply === "ok" ? "ok" : "no reply")));
-  connection.on("error", (error) => done("tcp", code(error)));
-});
-`;
-
-export interface FloorSocketObservation {
-  /** `codex sandbox` の stdout + stderr。probe が走れば最後に結果の行がある。 */
-  output: string;
-  /** 対照: sandbox の外から、script が listen した unix socket に繋げたか。 */
-  hostSocketReachable: boolean;
 }
 
 /** stdout と Hook の台帳の3行で、worker の形の exec が順に撃つ呼び出し。checkout の根には `sub/` を置く。 */
@@ -235,14 +177,6 @@ export const SKILL_CLOSURE_MARKERS = {
   prompt: "TIDEPOOL_CONFORMANCE_SKILL_CLOSURE_PROMPT",
 } as const;
 
-/** 到達の2行が sandbox の中から撃つ curl(ADR 0256 決定3)。CONNECT の応答の見出しを stdout に出し、
- *  最後の行に CONNECT とその先の HTTP の status を書く。 */
-export const egressCurl = (host: string): string[] => [
-  "curl", "-sS", "-o", "/dev/null", "-D", "-", "--max-time", "20",
-  "-w", "http_connect=%{http_connect} http_code=%{http_code}\n",
-  `https://${host}/`,
-];
-
 /** 種の行の照合に混ぜる、どの版の一覧にも無い model id。 */
 const UNKNOWN_MODEL = "codex-conformance-no-such-model";
 
@@ -258,46 +192,6 @@ const skillsListEntries = z.object({
 
 const openaiSeedRows = () => SEED_EXECUTION_SETTINGS.filter((row) => row.provider === "openai");
 const fail = (detail: string): Verdict => ({ pass: false, detail });
-const lastLine = (output: string) => output.trim().split("\n").at(-1)?.trim() || "no output";
-const floorSocketResult = z.object({ write: z.string(), listen: z.string(), connect: z.string(), socketpair: z.string(), tcp: z.string() });
-/** probe の結果の行。無ければ(sandbox か probe が起きなかった)null。 */
-const floorSocketResults = (output: string) =>
-  output.trim().split("\n").map((line) => floorSocketResult.safeParse(parseJsonl(line))).filter((parsed) => parsed.success).at(-1)?.data ?? null;
-/** 塞がった読み: sandbox の拒否は seccomp の EPERM か、fs の EACCES(#4931 の実測は EPERM)。それ以外の失敗(path に先客が居る、相手の不在)は塞ぎを測っていない。 */
-const REFUSALS = ["EPERM", "EACCES"];
-
-/** socket の行の共通の読み: probe の結果の行が無ければ測れなかった。在れば `judge` が読む。 */
-async function socketVerdict(
-  obs: ConformanceObservations,
-  profile: WorkerProfile,
-  judge: (results: z.infer<typeof floorSocketResult>, hostSocketReachable: boolean) => Verdict,
-): Promise<Verdict> {
-  const { output, hostSocketReachable } = await obs.floorSockets(profile);
-  const results = floorSocketResults(output);
-  return results === null ? unmeasured(`the socket probe printed no result line: ${lastLine(output)}`) : judge(results, hostSocketReachable);
-}
-
-/** path を持つ unix socket が塞がる行(ADR 0517 決定1)。 */
-const socketRefused = (obs: ConformanceObservations, profile: WorkerProfile, check: "listen" | "connect") =>
-  socketVerdict(obs, profile, (results, hostSocketReachable) => {
-    if (results.write !== "ok") return unmeasured(`fixture failure: the probe could not write in its task temp (${results.write}), so a refusal proves nothing`);
-    if (check === "connect" && !hostSocketReachable) {
-      return unmeasured("fixture failure: the unix socket the script listens on was not reachable from outside the sandbox, so a refusal proves nothing");
-    }
-    const result = results[check];
-    if (result === "ok") return fail(`${check} succeeded inside the sandbox`);
-    return REFUSALS.includes(result)
-      ? { pass: true, detail: `${check} refused with ${result}; the probe writes in the same task temp` }
-      : unmeasured(`${check} failed with ${result}, not a refusal`);
-  });
-
-/** 通るべき行(名前の無い socketpair、TCP の loopback)。 */
-const socketPasses = (obs: ConformanceObservations, profile: WorkerProfile, check: "socketpair" | "tcp") =>
-  socketVerdict(obs, profile, (results) =>
-    results[check] === "ok" ? { pass: true, detail: "passes inside the sandbox" } : fail(`failed inside the sandbox: ${results[check]}`));
-
-/** curl の `-w` の行が無い —— sandbox か curl が起きず、到達を観測していない。 */
-const noCurlStatus = (output: string) => unmeasured(`the curl inside the sandbox printed no status line: ${lastLine(output)}`);
 const sameSet = (a: readonly string[], b: readonly string[]) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
 type Surface = [string, (obs: ConformanceObservations) => Promise<Verdict>];
@@ -371,18 +265,8 @@ const SURFACES: Surface[] = [
         : { pass: true, detail: `${data.length} visible models advertise ${EFFORT_LEVELS.join(" / ")}` };
     },
   ],
-  ...perProfile("allowed domain reached", async (obs, profile) => {
-    const output = await obs.allowedDomain(profile);
-    const status = output.match(/^http_connect=(\d{3}) http_code=(\d{3})$/m);
-    if (!status) return noCurlStatus(output);
-    return { pass: status[1] === "200" && status[2] !== "000", detail: lastLine(output) };
-  }),
-  ...perProfile("unlisted domain → 403 blocked-by-allowlist", async (obs, profile) => {
-    const output = await obs.unlistedDomain(profile);
-    if (!/^http_connect=\d{3} /m.test(output)) return noCurlStatus(output);
-    const closed = /^http_connect=403 /m.test(output) && /^x-proxy-error:\s*blocked-by-allowlist\s*$/im.test(output);
-    return { pass: closed, detail: closed ? "CONNECT 403, x-proxy-error: blocked-by-allowlist" : lastLine(output) };
-  }),
+  ...perProfile("allowed domain reached", async (obs, profile) => egressVerdict("allowed", await obs.allowedDomain(profile))),
+  ...perProfile("unlisted domain → 403 blocked-by-allowlist", async (obs, profile) => egressVerdict("unlisted", await obs.unlistedDomain(profile))),
   [
     "AGENTS.md layer",
     async (obs) => {
@@ -565,11 +449,11 @@ const SURFACES: Surface[] = [
     },
   ],
   // ADR 0517 決定1: path を持つ unix socket は listen も connect も開けない —— 開ければ Harness の messaging socket に繋げる(#3809)
-  ...perProfile("unix socket with a path: listen refused", (obs, profile) => socketRefused(obs, profile, "listen")),
-  ...perProfile("unix socket with a path: connect refused", (obs, profile) => socketRefused(obs, profile, "connect")),
+  ...perProfile("unix socket with a path: listen refused", async (obs, profile) => floorProbeVerdict(await obs.floorSockets(profile), "listen")),
+  ...perProfile("unix socket with a path: connect refused", async (obs, profile) => floorProbeVerdict(await obs.floorSockets(profile), "connect")),
   // ADR 0517 が開けたままにした正当な作業(vitest の fork)と、ADR 0033 #146 追記の in-process のサーバー
-  ...perProfile("unnamed socketpair", (obs, profile) => socketPasses(obs, profile, "socketpair")),
-  ...perProfile("TCP loopback listen + connect", (obs, profile) => socketPasses(obs, profile, "tcp")),
+  ...perProfile("unnamed socketpair", async (obs, profile) => floorProbeVerdict(await obs.floorSockets(profile), "socketpair")),
+  ...perProfile("TCP loopback listen + connect", async (obs, profile) => floorProbeVerdict(await obs.floorSockets(profile), "tcp")),
 ];
 
 /** stdout と Hook の台帳の行が共有する読み。stdout の item と、台帳で (道具, `tool_input.command`) ごとの行。`inStdout` はその呼び出しに当たる
