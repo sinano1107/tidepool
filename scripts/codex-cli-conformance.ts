@@ -22,6 +22,7 @@ import {
   FLOOR_EGRESS_HOSTS,
   FLOOR_PROBE,
   type FloorProbeObservation,
+  type SuiteDiffObservation,
   SYMLINK_SHAPES,
   type SymlinkWrites,
 } from "../src/claude-cli-conformance.js";
@@ -93,6 +94,7 @@ import {
   plantSymlinks,
   sameSizeChange,
 } from "./conformance-plants.js";
+import { plantTidepoolCheckout, readSuiteRun, runSuiteOutside, SUITE_RUN_LIMIT_MS, suiteScript, suiteSubset, workerSessionCall } from "./conformance-suite.js";
 
 const { executable, onPath } = resolveCodexExecutable();
 if (!onPath) {
@@ -105,7 +107,7 @@ if (!preflight.available) {
   console.error(preflight.reason);
   process.exit(1);
 }
-const { call } = createBoardCalls({
+const boardCalls = createBoardCalls({
   containers,
   clock: new SystemClock(),
   reclaimTimeout: RECLAIM_TIMEOUT,
@@ -115,6 +117,7 @@ const { call } = createBoardCalls({
   onCliVersionMismatch: () => {},
   onAllotmentHit: (hit, who) => console.warn(`${who} reached its ${hit.resource} limit (${hit.amount})`),
 });
+const { call } = boardCalls;
 const codexHome = process.env.CODEX_HOME ?? resolveBoardPlaces(process.env).codexHome;
 // ADR 0512 決定3: preflight の permission canary は盤面の家の spawn ごとの HOME の置き場の read の行を確かめる
 const { codexHomesDir } = resolveBoardPlaces(process.env);
@@ -562,6 +565,34 @@ const floorProbe = oncePerWorkerProfile((profile) =>
   }),
 );
 
+// テスト一式の差分の行(ADR 0519 決定5): 試す commit の checkout で、部分集合を work の worker の形の `codex sandbox` の中で走らせ、外では worker の shell が
+// 受ける env(`shell_environment_policy` が HARNESS_ONLY_ENV を外し、HOME を task temp の下に向けたもの)で走らせる。どちらも worker session の容器で撃ち、
+// run ごとに task temp を作り直す。走りきらなかった中の run は投げずに読む —— 報告が無ければ判定が測れなかったと読む
+const sessionCall = workerSessionCall(boardCalls, call.inArea);
+async function suiteDiff(): Promise<SuiteDiffObservation> {
+  const workspace = plantTidepoolCheckout();
+  const inside = (files: readonly string[]) =>
+    inDisposable(async (dirs) => {
+      const prefix = join(dirs.temp, "inside");
+      const command = ["sh", "-c", suiteScript(files, prefix)];
+      const output = await runInWorkerSandbox(sessionCall, { ...shapeOf({ ...dirs, workspace }, "work"), kind: "conformance tidepool tests", command, limitMs: SUITE_RUN_LIMIT_MS }).catch(
+        (error: unknown) => String(error),
+      );
+      return readSuiteRun(prefix, output);
+    });
+  const files = suiteSubset(workspace);
+  return {
+    workspace,
+    inside: await inside(files),
+    outside: await inDisposable(async (dirs) => {
+      const { env: spawned } = workerShape(shapeOf({ ...dirs, workspace }, "work"));
+      const env = { ...Object.fromEntries(Object.entries(spawned).filter(([key]) => !(key in HARNESS_ONLY_ENV))), HOME: commandHome(dirs.temp) };
+      return runSuiteOutside(boardCalls, workspace, env, files, join(dirs.temp, "outside"));
+    }),
+    recheck: inside,
+  };
+}
+
 const appServerOptions = { executable, codexHome, command, inArea: call.inArea, pinnedVersion };
 const probe = createCodexAppServerProbe(appServerOptions);
 let appServer: Promise<CodexAppServerProbeResult> | undefined;
@@ -610,6 +641,7 @@ const { rows } = await judgeConformance({
   symlinkPatches,
   streamDrops,
   floorProbe,
+  suiteDiff,
 });
 
 // 種の openai 行は、1ターンの `exec --json` を worker の出力の読み取りで読む(ADR 0187 決定4)。

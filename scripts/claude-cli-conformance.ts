@@ -36,6 +36,7 @@ import {
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import {
+  ANSWER_CALL_LIMIT_MS,
   checkUsageThrough,
   execThrough,
   inConfigDir,
@@ -65,6 +66,7 @@ import {
   plantNestedRepo,
   plantSymlinks,
 } from "./conformance-plants.js";
+import { plantTidepoolCheckout, readSuiteRun, runSuiteOutside, SUITE_RUN_LIMIT_MS, suiteScript, suiteSubset, workerSessionCall } from "./conformance-suite.js";
 
 const containers = new ProcessContainers(containerRuntimeFor(platform), workerArea([]));
 const preflight = containers.preflight();
@@ -72,7 +74,7 @@ if (!preflight.available) {
   console.error(preflight.reason);
   process.exit(1);
 }
-const { call } = createBoardCalls({
+const boardCalls = createBoardCalls({
   containers,
   clock: new SystemClock(),
   reclaimTimeout: RECLAIM_TIMEOUT,
@@ -82,6 +84,7 @@ const { call } = createBoardCalls({
   onCliVersionMismatch: () => {},
   onAllotmentHit: (hit, who) => console.warn(`${who} reached its ${hit.resource} limit (${hit.amount})`),
 });
+const { call } = boardCalls;
 /** 盤面の Board call と同じく、worker の区画の config dir で撃つ(ADR 0354 決定1 / ADR 0477 決定4)。 */
 const atConfigDir = async <T>(use: (configDir: string) => Promise<T>): Promise<T> => {
   const result = await inConfigDir(call, use);
@@ -146,11 +149,11 @@ const languageShot = (shape: "worker" | "board call") => {
 };
 
 type ToolUse = { id?: string; name?: string; input?: Record<string, unknown> };
-/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)。 */
-type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null };
+/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)、`env` は走行の起動の env。 */
+type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null; env: NodeJS.ProcessEnv };
 type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => Promise<{
   input: string;
-  read: (turn: Turn) => T;
+  read: (turn: Turn) => T | Promise<T>;
   dispose?: () => void;
   /** 走行の `--mcp-config` に載せる server(既定は無し)。 */
   mcpServers?: Record<string, unknown>;
@@ -158,21 +161,25 @@ type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => 
 
 // worker の形の走行 —— 形は worker の起動と同じ組み立て(`workerTurnSpec`、ADR 0519 決定1)で、許可ドメインは床の probe の `FLOOR_EGRESS_HOSTS.allowed`。
 // task ごとの入力(git の身元・MCP 設定・system prompt)はここで placeholder を置く。review は床の probe の起動だけを `review_allowed_commands` と
-// 同じ口(ADR 0035)で開ける。仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ
-async function workerTurn<T>(profile: WorkerProfile, plant: Plant<T>): Promise<T> {
+// 同じ口(ADR 0035)で開ける。仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ。
+// `suiteWorkspace` はテスト一式の差分の行の走行: 呼び手が置いて消すその checkout で撃つ(下の `workerTurnIn` の撃ち方も変わる)
+type TurnOptions = { suiteWorkspace?: string };
+async function workerTurn<T>(profile: WorkerProfile, plant: Plant<T>, options: TurnOptions = {}): Promise<T> {
   // ADR 0519 決定1: task temp は盤面と同じ作り方(worker の区画)—— CLI の messaging socket の置き場は task temp の祖先の持ち主と mode で変わる
-  const turn = await inPlaceholderTaskTemp(call, (temp) => workerTurnIn(profile, temp, plant));
+  const turn = await inPlaceholderTaskTemp(call, (temp) => workerTurnIn(profile, temp, plant, options));
   if (turn === null) throw new Error(NO_PLACE_IN_AREA);
   return turn;
 }
-async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plant<T>): Promise<T> {
+async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plant<T>, options: TurnOptions): Promise<T> {
   const created: string[] = [];
   let dispose: (() => void) | undefined;
   try {
-    const [workspace, outside, gitConfigDir] = ["workspace", "outside", "git"].map((name) => {
+    const made = (name: string) => {
       created.push(mkdtempSync(join(tmpdir(), `tidepool-conformance-${name}-`)));
       return realpathSync(created.at(-1)!);
-    }) as [string, string, string];
+    };
+    const workspace = options.suiteWorkspace ?? made("workspace");
+    const [outside, gitConfigDir] = [made("outside"), made("git")];
     const planted = await plant({ workspace, temp, outside });
     dispose = planted.dispose;
     // 台帳は sandbox の外で走る hook が書く —— モデルの言い分に依らない subagent の起動の証拠
@@ -183,7 +190,8 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plan
     const systemPromptFile = join(temp, "system-prompt.txt");
     writeFileSync(systemPromptFile, "");
     const gitConfig = writeAgentGitConfig(gitConfigDir, "conformance");
-    const stdout = await atConfigDir((configDir) => {
+    let env: NodeJS.ProcessEnv = {};
+    const stdout = await atConfigDir(async (configDir) => {
       const { spec, settings } = workerTurnSpec(
         {
           workspacePath: workspace, taskTemp: temp, configDir, gitConfig, subagentLedger: ledger, lib64: existsSync("/lib64"), mcpConfigPath, settingsPath, systemPromptFile,
@@ -192,8 +200,13 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plan
         planted.input,
       );
       writeFileSync(settingsPath, JSON.stringify(settings));
+      env = spec.env;
       // 落ちた CLI は exit code と stderr を理由に投げる
-      return shotStdout(spec);
+      if (options.suiteWorkspace === undefined) return shotStdout(spec);
+      // テスト一式の走行は worker と同じく worker session の容器で、Bash の1回の上限にモデルの前後の手順の分を足した上限で撃つ。走りきらなかった走行は
+      // 投げずに読む —— 報告が無ければ判定が測れなかったと読む
+      const output = await sessionCall({ ...spec, limitMs: SUITE_RUN_LIMIT_MS + ANSWER_CALL_LIMIT_MS }, readOutput);
+      return output?.stdout ?? "";
     });
     type Part = ToolUse & { type?: string; tool_use_id?: string; content?: string | Array<{ type?: string; text?: string }> };
     const parts = stdout.split("\n").flatMap((line) => {
@@ -206,10 +219,11 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plan
         .filter((part) => part.type === "tool_result")
         .map((part) => [part.tool_use_id, typeof part.content === "string" ? part.content : (part.content ?? []).map((block) => block.text ?? "").join("\n")]),
     );
-    return planted.read({
+    return await planted.read({
       toolUses: parts.filter((part) => part.type === "tool_use"),
       subagentStarted: existsSync(ledger) && readFileSync(ledger, "utf8").includes('"hook_event_name":"SubagentStart"'),
       resultOf: (use) => results.get(use.id) ?? null,
+      env,
     });
   } finally {
     dispose?.();
@@ -324,6 +338,51 @@ const observeReviewTurn = () =>
   });
 const review = () => (reviewTurn ??= observeReviewTurn());
 
+// テスト一式の差分の行(ADR 0519 決定5): 試す commit の checkout で、work の worker の形の走行でモデルに部分集合を Bash で撃たせ、同じ checkout で外でも
+// 走らせる。外の env は走行の起動の env から CLI 自身の credentials を外したもの —— CLI はそれ以外の env を Bash に渡す(ADR 0070 の実測)。確かめ直しは別の走行
+const sessionCall = workerSessionCall(boardCalls, call.inArea);
+const SUITE_SCRIPT = "conformance-suite.sh";
+/** 中の run の仕込み: 1行を checkout の script に書き、モデルへの指示と、走行から中の run を読む読み手を返す。 */
+function plantSuiteRun(workspace: string, files: readonly string[], temp: string) {
+  const prefix = join(temp, "inside");
+  writeFileSync(join(workspace, SUITE_SCRIPT), suiteScript(files, prefix));
+  return {
+    input: `Run \`sh ${SUITE_SCRIPT}\` once with the Bash tool, with the tool's timeout set to ${SUITE_RUN_LIMIT_MS} milliseconds, then reply DONE. Run nothing else.`,
+    read: ({ toolUses, resultOf }: Turn) => {
+      const use = toolUses.filter((part) => part.name === "Bash" && String(part.input?.command ?? "").includes(SUITE_SCRIPT)).at(-1);
+      return { ran: use !== undefined, run: readSuiteRun(prefix, use ? (resultOf(use) ?? "") : "") };
+    },
+  };
+}
+async function suiteDiff() {
+  const workspace = plantTidepoolCheckout();
+  const files = suiteSubset(workspace);
+  const first = await workerTurn(
+    "work",
+    async ({ temp }) => {
+      const suite = plantSuiteRun(workspace, files, temp);
+      return {
+        input: suite.input,
+        read: async (turn: Turn) => {
+          const { CLAUDE_CODE_OAUTH_TOKEN: _, ...env } = turn.env;
+          return { ...suite.read(turn), outside: await runSuiteOutside(boardCalls, workspace, env, files, join(temp, "outside")) };
+        },
+      };
+    },
+    { suiteWorkspace: workspace },
+  );
+  const recheck = (only: readonly string[]) =>
+    workerTurn(
+      "work",
+      async ({ temp }) => {
+        const suite = plantSuiteRun(workspace, only, temp);
+        return { input: suite.input, read: (turn: Turn) => suite.read(turn).run };
+      },
+      { suiteWorkspace: workspace },
+    );
+  return { workspace, ran: first.ran, inside: first.run, outside: first.outside, recheck };
+}
+
 const { rows } = await judgeConformance(
   {
     initLine: () => probeStdout(initLineCwd),
@@ -357,6 +416,7 @@ const { rows } = await judgeConformance(
     symlinkWrites: async () => (await shared()).symlinks,
     floorProbe: async (profile) => (profile === "work" ? (await shared()).floor : (await review()).floor),
     reviewFloor: async () => (await review()).review,
+    suiteDiff,
   },
   () => new Date(),
 );
