@@ -13,7 +13,7 @@ argument-hint: "<issue> [decision already taken]"
 
 `/implementation-delegation` is what picks the implementation model, the effort, and the review strength.
 
-**Anything after the issue number is a decision already taken — do not run the delegation skill again.** Read it as prose rather than by position: model names carry spaces (`Opus 5.6 / high`, `GPT-6.2 Sol / xhigh`), so there is nothing to split on. When it names one model, that is the implementation's and the review takes the same setting. With nothing after the issue number, run `/implementation-delegation <issue> <codex|claude>` with the current provider and state what it decided. If the decision is on hold, resolve the missing specification before creating a branch or dispatching an agent.
+**Anything after the issue number is a decision already taken — do not run the delegation skill again.** Read it as prose rather than by position: model names carry spaces (`Opus 5.6 / high`, `GPT-6.2 Sol / xhigh`), so there is nothing to split on. When it names one model, that is the implementation's, and the review strength follows §2 of [the delegation skill](../implementation-delegation/SKILL.md). With nothing after the issue number, run `/implementation-delegation <issue> <codex|claude>` with the current provider and state what it decided. If the decision is on hold, resolve the missing specification before creating a branch or dispatching an agent.
 
 Either way, before touching the branch, say which models the run will use. They land like this:
 
@@ -51,7 +51,7 @@ Add one line to each review sub-agent's brief: "Separately, list anything wrong 
 
 Judge each finding rather than applying the set wholesale. One finding is never yours to apply: one that contradicts a decision recorded in an ADR. The ADR is the decision of record, and overturning it is a fresh decision, not a fix. A finding that a behaviour is stated above its lowest seam is yours, like the seams were: move the test down when the behaviour shows at the lower seam, and when it does not, say why in the pull request. Every other call is yours too, and it is accountable because it goes in the pull request.
 
-Send the findings you decided to apply to the same implementation agent, continued rather than re-dispatched, so the fixes are written under ponytail and its one commit is the next stage. When that agent can no longer be reached, dispatch a new `ponytail-implementer` with the findings and the branch, and record it with the delegation decision in the PR (below).
+Send the findings you decided to apply to the same implementation agent, continued rather than re-dispatched, so the fixes are written under ponytail and its one commit is the next stage. When that agent can no longer be reached, dispatch a new `ponytail-implementer` with the findings and the branch, and record it with the delegation decision in the PR (below). When the findings mean the implementation has to be redone rather than patched, take the next setting from 「失敗したときの切り替え」 in [the delegation skill](../implementation-delegation/SKILL.md), dispatch a new `ponytail-implementer` at it, and record the switch and the kind of failure the same way.
 
 ## Filing what the run found
 

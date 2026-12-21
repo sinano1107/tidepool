@@ -40,7 +40,7 @@ Print the clusters to the user — issue numbers and a one-line reason each, plu
 
 ## 4. Dispatch
 
-One general-purpose sub-agent per cluster on Opus 5.5 (`model: opus`), all dispatched at once. The count is not what needs bounding: VM clones, the one resource the Mac can run out of, are bounded by the slots [take-vm-slot.sh](scripts/take-vm-slot.sh) hands out, and the CPU contention left over only slows runs down, since PROCEDURE.md has a timeout confirmed by rerunning the file alone. The main tier is enough: every outcome is read by the maintainer before anything moves. Each prompt carries:
+One general-purpose sub-agent per cluster on Opus 5.6 (`model: opus`), all dispatched at once. The count is not what needs bounding: VM clones, the one resource the Mac can run out of, are bounded by the slots [take-vm-slot.sh](scripts/take-vm-slot.sh) hands out, and the CPU contention left over only slows runs down, since PROCEDURE.md has a timeout confirmed by rerunning the file alone. The main tier is enough: every outcome is read by the maintainer before anything moves. Each prompt carries:
 
 - the absolute path of [PROCEDURE.md](PROCEDURE.md) (this skill's base directory + `PROCEDURE.md`), with the instruction to read it first and follow it;
 - the cluster's issue numbers, newest first, and the reason they were grouped;
