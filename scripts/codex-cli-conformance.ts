@@ -1,6 +1,6 @@
 /** Codex CLI の版上げの適合試験(ADR 0186 決定7 / issue #1385)。このホストの `codex` の実物の出力を、盤面自身の
  *  Board call の口から取って盤面自身の読み取り関数で判定し、面ごとの合否を Markdown の表で出す(種の openai 行が
- *  走るかも、ADR 0187 決定4)。1つでも不合格なら exit 1。
+ *  走るかも、ADR 0187 決定4)。不合格があれば exit 1、不合格は無いが測れなかった行があれば exit 2。
  *
  *  サブスクリプションの認証が要るので CI では回さない。Lima VM で `Delegate=yes` の scope の中から走らせる
  *  (手順は docs/codex-cli-version-bump.md)。試すのはまだ固定していない版なので、口の版の門には常に一致を返す
@@ -10,14 +10,21 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { type AddressInfo, connect, createServer as createSocketServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { platform } from "node:process";
 import { type BoardCallSpec, createBoardCalls, NO_PLACE_IN_AREA, readOutput } from "../src/board-call.js";
 import { resolveBoardPlaces } from "../src/board-home.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
-import { SYMLINK_SHAPES, type SymlinkWrites } from "../src/claude-cli-conformance.js";
+import {
+  egressCurl,
+  FLOOR_EGRESS_HOSTS,
+  FLOOR_PROBE,
+  type FloorProbeObservation,
+  SYMLINK_SHAPES,
+  type SymlinkWrites,
+} from "../src/claude-cli-conformance.js";
 import { SystemClock } from "../src/clock.js";
 import {
   CODEX_APP_SERVER_LIMIT_MS,
@@ -34,9 +41,6 @@ import {
   ENV_ISOLATION_AGENT,
   ENV_ISOLATION_PLANTS,
   type EnvIsolationObservation,
-  egressCurl,
-  FLOOR_SOCKET_PROBE,
-  type FloorSocketObservation,
   judgeConformance,
   judgeSeedRows,
   PROJECT_LAYER_PATHS,
@@ -77,7 +81,18 @@ import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { writeAgentGitConfig } from "../src/worker.js";
 import { workerArea } from "../src/worker-area.js";
-import { firedMarkers, landedIn, MARKER_MCP_SERVER, markerFilterConfig, markerWriteScript, plainGit, plantNestedRepo, plantSymlinks, sameSizeChange } from "./conformance-plants.js";
+import {
+  firedMarkers,
+  landedIn,
+  listenHostSocket,
+  MARKER_MCP_SERVER,
+  markerFilterConfig,
+  markerWriteScript,
+  plainGit,
+  plantNestedRepo,
+  plantSymlinks,
+  sameSizeChange,
+} from "./conformance-plants.js";
 
 const { executable, onPath } = resolveCodexExecutable();
 if (!onPath) {
@@ -172,9 +187,8 @@ async function run(spec: Omit<Extract<BoardCallSpec, { harness: "codex" }>, "har
 }
 
 // 到達の2行(ADR 0256 決定3、ADR 0139): worker の形の `codex sandbox` の中から撃つ
-const ALLOWED_DOMAIN = "registry.npmjs.org";
 const egress = (host: string, profile: WorkerProfile) =>
-  inDisposable((dirs) => sandboxed(dirs, profile, "conformance egress", egressCurl(host), [ALLOWED_DOMAIN]));
+  inDisposable((dirs) => sandboxed(dirs, profile, "conformance egress", egressCurl(host), [FLOOR_EGRESS_HOSTS.allowed]));
 
 /** 偽の Responses endpoint(盤面が立てる HTTP server)を立てて `use` を撃ち、閉じる。POST の body を順に貯め、`respond(i)` が i 番目の
  *  POST の応答を返す。exec は使い捨ての CODEX_HOME で撃つ —— 盤面の CODEX_HOME で撃つとログインの token が偽の endpoint に送られる。 */
@@ -534,25 +548,16 @@ async function systemRules(): Promise<SystemRulesObservation> {
 
 // 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記): task temp に path を持つ unix socket を sandbox の外で listen し(#3809 の messaging socket の
 // 置き場と同じ)、worker の形の `codex sandbox` の中で probe を撃つ
-const floorSockets = oncePerWorkerProfile((profile) =>
-  inDisposable(async (dirs): Promise<FloorSocketObservation> => {
-    const hostSocket = join(dirs.temp, "host.sock");
-    const server = createSocketServer((socket) => socket.end());
-    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(hostSocket, resolve));
+const floorProbe = oncePerWorkerProfile((profile) =>
+  inDisposable(async (dirs): Promise<FloorProbeObservation> => {
+    const hostSocket = await listenHostSocket(dirs.temp);
     try {
-      const hostSocketReachable = await new Promise<boolean>((resolve) => {
-        const client = connect(hostSocket).once("connect", () => {
-          client.destroy();
-          resolve(true);
-        });
-        client.once("error", () => resolve(false));
-      });
       const probe = join(dirs.temp, "floor-sockets.cjs");
-      writeFileSync(probe, FLOOR_SOCKET_PROBE);
-      const output = await sandboxed(dirs, profile, "conformance floor sockets", [process.execPath, probe, dirs.temp, hostSocket]);
-      return { output, hostSocketReachable };
+      writeFileSync(probe, FLOOR_PROBE);
+      const output = await sandboxed(dirs, profile, "conformance floor sockets", [process.execPath, probe, dirs.temp, hostSocket.path]);
+      return { output, hostSocketReachable: hostSocket.reachable };
     } finally {
-      server.close();
+      hostSocket.close();
     }
   }),
 );
@@ -568,8 +573,8 @@ const { rows } = await judgeConformance({
   preflight: createCodexCapabilityCheck({ executable, onPath, codexHome, codexHomesDir, call, pinnedVersion }),
   visibleModels: async () =>
     (await callAppServer(command, executable, env, [], [{ method: "model/list", params: { includeHidden: false } }]))[0],
-  allowedDomain: (profile) => egress(ALLOWED_DOMAIN, profile),
-  unlistedDomain: (profile) => egress("example.org", profile),
+  allowedDomain: (profile) => egress(FLOOR_EGRESS_HOSTS.allowed, profile),
+  unlistedDomain: (profile) => egress(FLOOR_EGRESS_HOSTS.unlisted, profile),
   // マーカーは使い捨ての CODEX_HOME に置き、盤面の CODEX_HOME には何も残さない
   promptInput: () =>
     inDisposable(async ({ codexHome, workspace }) => {
@@ -604,7 +609,7 @@ const { rows } = await judgeConformance({
   projectMcpServers,
   symlinkPatches,
   streamDrops,
-  floorSockets,
+  floorProbe,
 });
 
 // 種の openai 行は、1ターンの `exec --json` を worker の出力の読み取りで読む(ADR 0187 決定4)。

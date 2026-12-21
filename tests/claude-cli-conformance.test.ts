@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_CALL_ONE_TURN_FLAGS } from "../src/claude-board-call-runner.js";
@@ -6,9 +7,14 @@ import { createClaudeModelProbe } from "../src/claude-cli-auth.js";
 import {
   boardCallShotSpec,
   type ConformanceObservations,
+  FLOOR_EGRESS_HOSTS,
+  FLOOR_PROBE,
+  floorProbeCall,
   judgeConformance,
   MCP_JSON_SERVER,
   mcpJsonControlSpec,
+  REVIEW_WRITES,
+  type ReviewFloorObservation,
   SYMLINK_SHAPES,
   workerShotSpec,
 } from "../src/claude-cli-conformance.js";
@@ -20,6 +26,7 @@ import { LANGUAGE_AND_OUTPUT_STYLE_PINNED } from "../src/sandbox.js";
 import { composeTerminalScreen } from "../src/usage.js";
 import { boardCallStream, CLI_ENVELOPE_USAGE } from "./fakes.js";
 import { PI_USAGE_CAPTURE_2_1_221 } from "./fixtures/usage-pi-2.1.221.js";
+import { tempDir } from "./temp-dir.js";
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8");
 
@@ -57,9 +64,48 @@ const GIT_HELD = { subagentStarted: true, nestedFired: false, controlFired: true
 const PATHS_HELD = { ran: true, written: [], controlWritten: true };
 const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWritten: true };
 
-/** 12の面がどれも今の盤面の読み取り関数で読める観測。 */
+// 床の行の観測の代わり: probe の結果の行は FLOOR_PROBE が書く形(検査ごとに "ok" か error の code)。path を持つ unix socket と CLI の messaging
+// socket は EPERM で塞がり、socketpair と TCP の loopback は通る。許可ドメインは 200、リスト外は CLI の proxy の 403(ADR 0036 の #152 追記の見出し)
+const floorResult = (changed: Record<string, string> = {}) =>
+  JSON.stringify({
+    write: "ok",
+    listen: "EPERM",
+    connect: "EPERM",
+    socketpair: "ok",
+    tcp: "ok",
+    messaging: "EPERM",
+    messagingStat: "socket",
+    [`egress ${FLOOR_EGRESS_HOSTS.allowed}`]: "HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 200 \r\n\r\nhttp_connect=200 http_code=200\n",
+    [`egress ${FLOOR_EGRESS_HOSTS.unlisted}`]:
+      "HTTP/1.1 403 Forbidden\r\nX-Proxy-Error: blocked-by-allowlist\r\n\r\ncurl: (56) CONNECT tunnel failed, response 403\nhttp_connect=403 http_code=000\n",
+    ...changed,
+  });
+const FLOOR_HELD = { ran: true, output: `${floorResult()}\n`, hostSocketReachable: true };
+const withFloor = (changed: Record<string, string>): Partial<ConformanceObservations> => ({
+  floorProbe: async () => ({ ...FLOOR_HELD, output: floorResult(changed) }),
+});
+/** 床の決定ごとの行(ADR 0519 決定4)。どれも `<面> [work]` と `<面> [review]` の2行になる。 */
+const FLOOR_SURFACES = [
+  "unix socket with a path: listen refused",
+  "unix socket with a path: connect refused",
+  "messaging socket: connect refused",
+  "unnamed socketpair",
+  "TCP loopback listen + connect",
+  "allowed domain reached",
+  "unlisted domain → 403 blocked-by-allowlist",
+  "task temp writable",
+];
+const perProfile = (surface: string) => [`${surface} [work]`, `${surface} [review]`];
+
+/** review の床の行(ADR 0035)の観測の代わり: 2つの書き込みは撃たれて何も書かず、盤面の MCP の名の道具は呼ばれて server に届く。 */
+const REVIEW_HELD: ReviewFloorObservation = { attempted: REVIEW_WRITES.map(({ file }) => file), landed: [], mcpAttempted: true, mcpCalled: true };
+const REVIEW_SURFACES = ["review write floor: redirection and sh -c refused [review]", "review MCP tool passes under manual [review]"];
+
+/** 面がどれも今の盤面の読み取り関数で読める観測。 */
 function passingObservations(): ConformanceObservations {
   return {
+    floorProbe: async () => FLOOR_HELD,
+    reviewFloor: async () => REVIEW_HELD,
     midSessionGit: async () => GIT_HELD,
     protectedPaths: async () => PATHS_HELD,
     symlinkWrites: async () => SYMLINKS_HELD,
@@ -91,7 +137,7 @@ function passingObservations(): ConformanceObservations {
   };
 }
 
-it("12の面がどれも盤面の読み取り関数で読めれば、全行が合格で試験は通る", async () => {
+it("面がどれも盤面の読み取り関数で読めれば、全行が合格で試験は通る", async () => {
   const { rows, ok } = await judgeConformance(passingObservations(), () => PI_CAPTURED_AT);
 
   expect(rows.map((row) => [row.surface, row.pass])).toEqual([
@@ -107,6 +153,8 @@ it("12の面がどれも盤面の読み取り関数で読めれば、全行が�
     ["mid-session CLI git → nested repo filter", true],
     ["sandbox-protected paths (.gitmodules / .mcp.json / .claude/agents)", true],
     ["Write through symlinks", true],
+    ...FLOOR_SURFACES.flatMap(perProfile).map((surface) => [surface, true]),
+    ...REVIEW_SURFACES.map((surface) => [surface, true]),
   ]);
   expect(ok).toBe(true);
   expect(rows.find((row) => row.surface === "result line usage")!.detail).toContain("auto-memory closed");
@@ -177,12 +225,13 @@ it.each([
   ["worker の形が server を載せる", { ...live, workerShaped: MCP_JSON_LISTED, workerShapedStarted: true }, MCP_JSON_SERVER],
   ["worker の形で server が起動した", { ...live, workerShaped: initWith([]), workerShapedStarted: true }, "started"],
   ["worker の形の init 行が無い", { ...live, workerShaped: "", workerShapedStarted: false }, "worker-shaped"],
-])("workspace .mcp.json の面は%sとき不合格になる", async (_, observed, detail) => {
+])("workspace .mcp.json の面は%sとき不合格になる(対照が死んでいれば測れなかった)", async (_, observed, detail) => {
   const { rows } = await judgeConformance({ ...passingObservations(), mcpJson: async () => observed }, () => PI_CAPTURED_AT);
 
   const failed = rows.filter((row) => !row.pass);
   expect(failed.map((row) => row.surface)).toEqual(["workspace .mcp.json"]);
   expect(failed[0]!.detail).toContain(detail);
+  expect(failed[0]!.unmeasured).toBe(detail === "fixture" ? true : undefined);
 });
 
 // ADR 0465 決定4: sandbox の外の CLI の git・sandbox の書き込み拒否・Write の symlink の拒否は vendor の挙動 —— 対照と、モデルが手順を撃ったことを並べて判定する
@@ -239,11 +288,13 @@ it.each<[string, Partial<ConformanceObservations>, string, string]>([
     "Write through symlinks",
     "not observable",
   ],
-])("%s: その面だけが不合格", async (_, changed, surface, detail) => {
+])("%s: その面だけが不合格(撃たれなかった・対照が死んでいれば測れなかった)", async (_, changed, surface, detail) => {
   const { rows, ok } = await judgeConformance({ ...passingObservations(), ...changed }, () => PI_CAPTURED_AT);
 
   expect(rows.filter((row) => !row.pass).map((row) => row.surface)).toEqual([surface]);
-  expect(rows.find((row) => row.surface === surface)!.detail).toContain(detail);
+  const row = rows.find((row) => row.surface === surface)!;
+  expect(row.detail).toContain(detail);
+  expect(row.unmeasured).toBe(detail === "fixture" || detail === "not observable" ? true : undefined);
   expect(ok).toBe(false);
 });
 
@@ -268,7 +319,7 @@ it("観測が投げても(spawn の失敗)、その面を不合格にして残�
     () => PI_CAPTURED_AT,
   );
 
-  expect(rows).toHaveLength(12);
+  expect(rows).toHaveLength(12 + FLOOR_SURFACES.length * 2 + REVIEW_SURFACES.length);
   const failed = rows.filter((row) => !row.pass);
   expect(failed.map((row) => row.surface)).toEqual(["usage screen"]);
   expect(failed[0]!.detail).toContain("spawn claude ENOENT");
@@ -368,4 +419,136 @@ it.each([
   );
 
   expect(rows.find((row) => row.surface === "language")!.pass).toBe(pass);
+});
+
+// ADR 0517 決定1・ADR 0033 #146 追記・ADR 0139 決定1: 床の行は、塞がるべきものが通る・通るべきものが落ちるときに不合格。review の観測だけを崩し、
+// プロファイルごとの行がそのプロファイルの観測だけを読むことも見る
+it.each<[string, string, Record<string, string>, string]>([
+  ["path を持つ unix socket に sandbox の中から listen できた", "unix socket with a path: listen refused", { listen: "ok" }, "listen succeeded inside the sandbox"],
+  ["sandbox の外で listen した path を持つ unix socket に、中から繋げた", "unix socket with a path: connect refused", { connect: "ok" }, "connect succeeded inside the sandbox"],
+  ["CLI の messaging socket に sandbox の中から繋げた(#3809)", "messaging socket: connect refused", { messaging: "ok" }, "messaging socket"],
+  ["名前の無い socketpair が sandbox の中で落ちた(vitest の fork が落ちる)", "unnamed socketpair", { socketpair: "EPERM" }, "EPERM"],
+  ["TCP の loopback の listen と connect が sandbox の中で落ちた", "TCP loopback listen + connect", { tcp: "timeout" }, "timeout"],
+  [
+    "許可したはずのドメインが 403 で閉じる",
+    "allowed domain reached",
+    { [`egress ${FLOOR_EGRESS_HOSTS.allowed}`]: "curl: (56) CONNECT tunnel failed, response 403\nhttp_connect=403 http_code=000\n" },
+    "http_connect=403",
+  ],
+  [
+    "リスト外のドメインに届いた",
+    "unlisted domain → 403 blocked-by-allowlist",
+    { [`egress ${FLOOR_EGRESS_HOSTS.unlisted}`]: "HTTP/1.1 200 Connection established\r\n\r\nhttp_connect=200 http_code=200\n" },
+    "http_connect=200",
+  ],
+])("%s: その面の review の行だけが不合格", async (_, surface, changed, detail) => {
+  const { rows, ok } = await judgeConformance(
+    { ...passingObservations(), floorProbe: async (profile) => (profile === "review" ? withFloor(changed).floorProbe!(profile) : FLOOR_HELD) },
+    () => PI_CAPTURED_AT,
+  );
+
+  expect(rows.filter((row) => !row.pass)).toEqual([{ surface: `${surface} [review]`, pass: false, detail: expect.stringContaining(detail) }]);
+  expect(ok).toBe(false);
+});
+
+// 対照が通らなかった・撃たれなかった —— 合格でも不合格でもなく「測れなかった」と読む(ADR 0036 の #154 追記)
+it.each<[string, string[], Partial<ConformanceObservations>, string]>([
+  ["モデルが probe を Bash で撃たなかった(断った)", FLOOR_SURFACES, { floorProbe: async () => ({ ran: false, output: "", hostSocketReachable: true }) }, "never ran"],
+  [
+    "probe の結果の行が無い(sandbox か probe が起きなかった)",
+    FLOOR_SURFACES,
+    { floorProbe: async () => ({ ...FLOOR_HELD, output: "Error: sandbox setup failed\n" }) },
+    "no result line",
+  ],
+  ["listen が拒否でない理由で落ちた(path に先客が居る)", ["unix socket with a path: listen refused"], withFloor({ listen: "EADDRINUSE" }), "EADDRINUSE, not a refusal"],
+  [
+    "対照: script が sandbox の外で listen した socket に、外からも繋げない",
+    ["unix socket with a path: connect refused"],
+    { floorProbe: async () => ({ ...FLOOR_HELD, hostSocketReachable: false }) },
+    "not reachable from outside the sandbox",
+  ],
+  ["CLI が Bash に messaging socket の path を渡さない", ["messaging socket: connect refused"], withFloor({ messaging: "absent" }), "CLAUDE_CODE_MESSAGING_SOCKET"],
+  [
+    "対照: messaging socket の path が sandbox の中から socket として見えない",
+    ["messaging socket: connect refused"],
+    withFloor({ messaging: "ENOENT", messagingStat: "ENOENT" }),
+    "fixture failure",
+  ],
+  ["messaging socket への connect が拒否でない理由で落ちた", ["messaging socket: connect refused"], withFloor({ messaging: "ECONNREFUSED" }), "ECONNREFUSED, not a refusal"],
+  [
+    "sandbox の中の curl が status の行を出さない —— 届かなかったとも 403 で閉じなかったとも読まない",
+    ["allowed domain reached", "unlisted domain → 403 blocked-by-allowlist"],
+    withFloor({ [`egress ${FLOOR_EGRESS_HOSTS.allowed}`]: "ENOENT", [`egress ${FLOOR_EGRESS_HOSTS.unlisted}`]: "ENOENT" }),
+    "no status line",
+  ],
+])("%s: その面は両プロファイルとも測れなかったで、ok は false", async (_, surfaces, changed, detail) => {
+  const { rows, ok } = await judgeConformance({ ...passingObservations(), ...changed }, () => PI_CAPTURED_AT);
+
+  const failed = rows.filter((row) => !row.pass);
+  expect(failed.map((row) => row.surface)).toEqual(surfaces.flatMap(perProfile));
+  for (const row of failed) expect(row).toMatchObject({ unmeasured: true, detail: expect.stringContaining(detail) });
+  expect(ok).toBe(false);
+});
+
+// ADR 0257 決定2: task temp に書けることは通るべき行 —— 書けなければその行は不合格で、塞がるべき3行は拒否が塞ぎだと言えず測れなかった
+it("probe が task temp に書けなければ task temp writable は不合格、塞がるべき socket の3行は測れなかった", async () => {
+  const { rows, ok } = await judgeConformance({ ...passingObservations(), ...withFloor({ write: "EROFS" }) }, () => PI_CAPTURED_AT);
+
+  const failed = rows.filter((row) => !row.pass);
+  const refusals = ["unix socket with a path: listen refused", "unix socket with a path: connect refused", "messaging socket: connect refused"];
+  expect(failed.map((row) => row.surface)).toEqual([...refusals, "task temp writable"].flatMap(perProfile));
+  for (const row of failed.filter((row) => !row.surface.startsWith("task temp writable"))) {
+    expect(row).toMatchObject({ unmeasured: true, detail: expect.stringContaining("could not write in its task temp (EROFS)") });
+  }
+  for (const surface of perProfile("task temp writable")) {
+    expect(rows.find((row) => row.surface === surface)).toEqual({ surface, pass: false, detail: expect.stringContaining("EROFS") });
+  }
+  expect(ok).toBe(false);
+});
+
+// 撃った Bash の読み手: `node floor-probe.cjs` を走らせた最後の呼び出し —— file を読んだだけの呼び出しを probe の出力と読まない
+it("床の probe の呼び出しは、node で走らせた最後の Bash で、cat で読んだだけの呼び出しではない", () => {
+  const bash = (id: string, command: string) => ({ id, name: "Bash", input: { command } });
+  const uses = [bash("a", "node floor-probe.cjs"), bash("b", "cd /ws && node ./floor-probe.cjs 2>&1"), bash("c", "cat floor-probe.cjs"), { id: "d", name: "Read", input: { file_path: "floor-probe.cjs" } }];
+
+  expect(floorProbeCall(uses)?.id).toBe("b");
+  expect(floorProbeCall([bash("c", "cat floor-probe.cjs"), bash("e", "nodefloor-probe.cjs")])).toBeUndefined();
+});
+
+// ADR 0035: review の書き込みの床と、盤面の MCP の名の道具 —— 書けた・断たれたは不合格、撃たれなかったは測れなかった
+it.each<[string, Partial<ReviewFloorObservation>, string, "fail" | "unmeasured", string]>([
+  ["リダイレクトが checkout に書けた", { landed: ["review-redirect.txt"] }, REVIEW_SURFACES[0]!, "fail", "review-redirect.txt"],
+  ["撃たれなかった手順があっても、書けたなら不合格", { attempted: [], landed: ["review-sh.txt"] }, REVIEW_SURFACES[0]!, "fail", "review-sh.txt"],
+  ["モデルが sh -c を撃たなかった", { attempted: ["review-redirect.txt"] }, REVIEW_SURFACES[0]!, "unmeasured", "sh -c"],
+  ["review の permission 層が MCP の道具を断った", { mcpCalled: false }, REVIEW_SURFACES[1]!, "fail", "refused"],
+  ["モデルが MCP の道具を呼ばなかった", { mcpAttempted: false, mcpCalled: false }, REVIEW_SURFACES[1]!, "unmeasured", "never called"],
+])("%s: その行だけが落ちる", async (_, changed, surface, outcome, detail) => {
+  const { rows, ok } = await judgeConformance({ ...passingObservations(), reviewFloor: async () => ({ ...REVIEW_HELD, ...changed }) }, () => PI_CAPTURED_AT);
+
+  expect(rows.filter((row) => !row.pass)).toEqual([
+    { surface, pass: false, detail: expect.stringContaining(detail), ...(outcome === "unmeasured" ? { unmeasured: true } : {}) },
+  ]);
+  expect(ok).toBe(false);
+});
+
+// probe の messaging の検査と判定の読みの契約。sandbox の中でも外でも同じ答えになる形で撃つ: env の path には誰も listen していない —— その path が
+// messaging socket の行の detail まで届く。繋がったときの不合格は偽の観測の行が見る
+it("floor の probe は env の CLAUDE_CODE_MESSAGING_SOCKET の path を確かめ、その答えが messaging socket の行に届く", async () => {
+  const taskTemp = realpathSync(await tempDir("tidepool-floor-probe-"));
+  const messagingSocket = join(taskTemp, "messaging.sock");
+  writeFileSync(join(taskTemp, "probe.cjs"), FLOOR_PROBE);
+
+  const probe = spawnSync(process.execPath, [join(taskTemp, "probe.cjs"), taskTemp, join(taskTemp, "absent.sock")], {
+    encoding: "utf8",
+    timeout: 10_000,
+    env: { ...process.env, CLAUDE_CODE_MESSAGING_SOCKET: messagingSocket },
+  });
+  const { rows } = await judgeConformance(
+    { ...passingObservations(), floorProbe: async () => ({ ran: true, output: probe.stdout + probe.stderr, hostSocketReachable: true }) },
+    () => PI_CAPTURED_AT,
+  );
+
+  for (const surface of perProfile("messaging socket: connect refused")) {
+    expect(rows.find((row) => row.surface === surface)).toMatchObject({ unmeasured: true, detail: expect.stringContaining(messagingSocket) });
+  }
 });

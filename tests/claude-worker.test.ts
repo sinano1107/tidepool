@@ -1232,11 +1232,11 @@ describe("ClaudeCodeWorker", () => {
     }
   });
 
-  it("適合試験の worker の形の走行は、worker の起動と同じ task ごとの入力から同じ env・settings・tools・姿勢を受ける(ADR 0519 決定1)", async () => {
+  it.each(["work", "review"] as const)("適合試験の %s の形の走行は、worker の起動と同じ task ごとの入力から同じ env・settings・tools・姿勢を受ける(ADR 0519 決定1)", async (taskType) => {
     const open = vi.spyOn(TranscriptStore.prototype, "open");
     onTestFinished(() => open.mockRestore());
     const { start, calls, logDir, db } = await makeWorker();
-    const task = start();
+    const task = start(undefined, null, "deckhand", taskType);
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     const launch = calls[0]!;
     const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
@@ -1253,6 +1253,7 @@ describe("ClaudeCodeWorker", () => {
         mcpConfigPath: flag(launch.args, "--mcp-config")!,
         settingsPath,
         systemPromptFile: flag(launch.args, "--append-system-prompt-file")!,
+        taskType,
       },
       "q",
     );

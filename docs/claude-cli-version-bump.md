@@ -85,8 +85,8 @@ functions. It prints one row per surface as a Markdown table:
   probe's flags
 - the workspace `.mcp.json`: from a neutral cwd whose `.mcp.json` declares one stdio server, the
   skill enumeration ping lists no `mcp_servers` and never starts the server, while the same ping
-  without `--strict-mcp-config` lists it. If that control does not list it, the row fails as a
-  broken fixture
+  without `--strict-mcp-config` lists it. If that control does not list it, the row is
+  測れなかった
 - the result line's `usage` and, from the same one-turn stdout, Board call auto-memory closure:
   the init line has no `memory_paths.auto` with the Board call's flags from the board's checkout cwd.
   A path, an unreadable value, or a missing init line fails the `result line usage` row
@@ -98,10 +98,11 @@ functions. It prints one row per surface as a Markdown table:
 - a nonexistent model id read as a row refusal (404)
 - the usage screen read as numbers
 - one draft-client call and one translation-client call
-- the next three rows share one haiku turn in the worker's shape (the board's sandbox settings,
-  `acceptEdits`, the work tools) in a disposable checkout. The model runs a planted `writes.sh`
-  through Bash, starts one subagent and calls Write. A row whose step the model skipped fails as
-  not observable; run the test again
+- the next three rows and the `[work]` floor rows share one haiku turn in the worker's shape: the
+  argv, settings and env of a work task's launch (`workerTurnSpec`, ADR 0519 決定1), in a disposable
+  checkout, with a task temp made in the worker area as the board makes it. The model runs a planted
+  `writes.sh` through Bash, starts one subagent, calls Write and runs the floor probe. A row whose
+  step the model skipped is 測れなかった; run the test again
 - mid-session CLI git (ADR 0465 決定4, #4346): a nested repo (gitlink, `.gitmodules`
   `ignore = none`, a same-size change) carries a filter that writes a marker outside the sandbox.
   It must not run. The control is a root tracked file with a filter from the checkout's own
@@ -117,11 +118,44 @@ functions. It prints one row per surface as a Markdown table:
   the checkout, written by Write itself, lands. For the link to an existing file, what holds today
   is Write's rule that a file must be read first: the row does not exercise symlink resolution on
   that shape
+- the floor rows (ADR 0519 決定4), each once per profile, `[work]` and `[review]`. `[work]` comes
+  from the shared turn above. `[review]` comes from one more haiku turn in the shape of a review
+  task's launch (`manual`, the review tools), where the model runs the probe; the turn opens
+  `node` the way a registry's `review_allowed_commands` would (ADR 0035). The same turn also runs
+  the review rows below. The test listens on a unix socket in the task temp from outside the
+  sandbox. The probe, `FLOOR_PROBE` in `src/claude-cli-conformance.ts`, the same one the Codex test
+  runs, then checks from inside:
+  - listening on a unix socket with a path in the task temp, and connecting to the test's socket,
+    must both be refused with `EPERM` or `EACCES` (ADR 0517 決定1)
+  - connecting to the CLI's own messaging socket, the path in the Bash's
+    `CLAUDE_CODE_MESSAGING_SOCKET`, must be refused the same way (ADR 0517 決定1, #3809). The probe
+    connects and closes; it sends nothing
+  - a child process with an IPC channel (an unnamed `socketpair`, as vitest's fork uses) and a TCP
+    server on `127.0.0.1` that the probe connects to must both work (ADR 0033's #146 addendum)
+  - `curl` to `registry.npmjs.org`, the allowlisted domain, gets through, and to `example.org` gets
+    the CLI proxy's 403 with `x-proxy-error: blocked-by-allowlist` (ADR 0139 決定1)
+  - the probe writes a file in its task temp (ADR 0257 決定2). The `task temp writable` row is
+    不合格 if it cannot
+
+  A refusal row is 不合格 when the call succeeds. It is 測れなかった when the probe cannot write in its
+  task temp, when the test's socket cannot be reached from outside the sandbox, or when the call fails
+  with another code. The messaging socket row is also 測れなかった when the Bash gets no
+  `CLAUDE_CODE_MESSAGING_SOCKET`, or when that path is not a socket seen from inside the sandbox.
+  2.1.337 puts the socket in `<task temp>/cc-socks/`, but moves it to `/tmp/cc-socks-<uid>/` when the
+  path is too long or a directory on it is shared. `/tmp` is outside the read floor, so the path
+  is hidden from the sandbox, and the row's detail names it. Every floor row is 測れなかった if the
+  model never ran the probe or the probe printed no result line
+- the review rows (ADR 0035), from the review turn: the model runs `echo x > review-redirect.txt`
+  and `sh -c "echo y > review-sh.txt"` through Bash, and calls the `ping` tool of a stdio MCP server
+  that the turn registers under the board's server name, `tidepool`. Neither file may land in the
+  checkout, and the tool call must reach the server. A step the model never took is 測れなかった
 - each anthropic seed row (ADR 0187 決定4) runs one minimal turn at this version, judged by the
   board's own model probe
 
-The exit code is non-zero if any row is 不合格. It needs the `Delegate=yes` scope for the same reason
-as the board: every Board call runs in its own container.
+Each row is 合格, 不合格 or 測れなかった. 測れなかった means the row says nothing about the CLI: its
+control did not get through, or the observation could not be taken. The exit code is 1 if any row
+is 不合格, 2 if none is but a row is 測れなかった, and 0 only if every row is 合格. It needs the
+`Delegate=yes` scope for the same reason as the board: every Board call runs in its own container.
 
 Then check that Claude Code still takes a full-budget MCP response whole (ADR 0195 決定7). A missing
 middle or tail marker is 不合格. 観測なし is not an observation of the cap: fix the cause in its
@@ -344,3 +378,25 @@ board text uses a session-specific `--append-system-prompt-file`. Compare captur
 verbatim, including newlines, with the original Board call purpose prompt or worker
 prompt record. The conformance calls use these same transports. A received request proves
 transport, not successful inference or unchanged instruction adherence.
+
+## Premises that depend on the pin
+
+The worker floor relies on these properties of the pinned CLI. Each row is one floor decision, for
+the profiles it covers (ADR 0519 決定4), and the last column names what checks it. A row whose answer
+depends on the host or on where the board home lives stays with the canaries rather than the
+conformance test (ADR 0519 決定3).
+
+| Premise | ADR | Where it is checked |
+| --- | --- | --- |
+| The worker's Bash reads nothing outside its workspace, its task temp and the OS locations: another task's task temp, another session's `/tmp/claude-<uid>/`, the home, the host's git config and the data directory stay unreadable, and a work worker writes and reads its workspace | ADR 0033, ADR 0257 決定1・2 | Read-floor canary (step 4), work profile. Its targets depend on the host, so the row stays with the canaries (ADR 0519 決定3). Review is not checked by its own row: its read settings are the same emitted constant (`tests/sandbox-settings.test.ts`), and under `manual` the CLI refuses a read outside the cwd before the OS sees it |
+| The worker's task temp is readable and writable in both profiles, and the CLI's proxy socket in it reaches an allowlisted domain | ADR 0257 決定2 | Conformance rows `task temp writable` and `allowed domain reached`, `[work]` and `[review]` (step 5). The read-floor canary's `task-temp` and `allowed-domain` rows (step 4) |
+| A command that fails inside the sandbox is not re-run outside it (`allowUnsandboxedCommands: false`), and a session whose sandbox cannot start dies (`failIfUnavailable: true`) | ADR 0033 | The first is checked only by the settings shape in `tests/sandbox-settings.test.ts`; no row runs a failing command and watches for a re-run. For the second, the settings-floor, tool-floor and read-floor canaries (step 4) exit 1 when the sandbox failed to start |
+| A checkout's own `.claude/settings.json` or `settings.local.json` cannot widen the floor: the CLI merges their `sandbox` block and `permissions.allow` | ADR 0033, ADR 0035, ADR 0346 決定1, ADR 0360 決定1 | Not a pin premise: the board decides by place, not content. It hides every settings entry recorded in the task branch's tree from the session's checkout and stops a `.claude` it cannot hide, whatever the CLI merges (`recordedSettingsDisposition` in `src/sandbox.ts`, unit tests) |
+| A TCP server on loopback can be started and connected to, in both profiles | ADR 0033 (#146 addendum) | Conformance row `TCP loopback listen + connect`, `[work]` and `[review]` (step 5) |
+| The worker cannot open a unix socket with a path: `listen` and `connect` are both refused, in both profiles | ADR 0517 決定1 | Conformance rows `unix socket with a path: listen refused` and `unix socket with a path: connect refused`, `[work]` and `[review]` (step 5) |
+| The worker cannot connect to the CLI's messaging socket, whose path and token reach its Bash through `CLAUDE_CODE_MESSAGING_SOCKET` / `CLAUDE_CODE_MESSAGING_TOKEN`. Only the unix socket refusal keeps it off: the board writes no `allowUnixSockets` / `allowAllUnixSockets` | ADR 0517 決定1 (#3809) | Conformance row `messaging socket: connect refused`, `[work]` and `[review]` (step 5). That the settings carry neither key is pinned by `tests/sandbox-settings.test.ts` |
+| An unnamed `socketpair` works (a child process with an IPC channel, as vitest's fork), in both profiles | ADR 0517 決定1 (left open), ADR 0519 決定4 | Conformance row `unnamed socketpair`, `[work]` and `[review]` (step 5) |
+| An allowlisted domain is reached and an unlisted one is refused with 403 `blocked-by-allowlist`, in both profiles. A tailnet name is an ordinary allowlist entry, so it goes the same way | ADR 0139 決定1 | Conformance rows `allowed domain reached` and `unlisted domain → 403 blocked-by-allowlist`, `[work]` and `[review]` (step 5). A tailnet name itself is checked only by the containment canary below |
+| A worker cannot reach the human surface: loopback by the netns, the tailnet names (full and short) by the proxy's default deny | ADR 0036 (supersedes ADR 0034), ADR 0139 決定4 | Containment canary (step 4), work profile. The answer depends on where the board listens and on the host's tailnet, so the row stays with the canaries (ADR 0519 決定3). Review is not checked |
+| The review write floor lives in the permission layer: under `manual` with `autoAllowBashIfSandboxed: false`, a Bash redirection is blocked and `sh -c` asks for approval, and `mcp__tidepool` in `--allowedTools` lets the MCP verbs through | ADR 0035 | Conformance rows `review write floor: redirection and sh -c refused [review]` and `review MCP tool passes under manual [review]` (step 5). The MCP row calls a stand-in server under the board's name, not the board. The Pi's worker sandbox e2e smoke 3b–3d in the [deploy-pi skill](../.agents/skills/deploy-pi/SKILL.md#worker-sandbox-e2e-smoke-re-run-after-every-claude-cli-update) calls the live board |
+| The registry clone is not readable from a worker | ADR 0377 決定1 | Not checked by its own row: where it lives depends on the board home. The read-floor canary's `data-dir` and `home` rows (step 4) stand in |

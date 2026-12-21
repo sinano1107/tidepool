@@ -233,13 +233,13 @@ profile:
   checkout root (ADR 0464 決定2)
 - unix sockets and loopback (ADR 0517 決定1, ADR 0033's #146 addendum): the test listens on a
   unix socket in the task temp from outside the sandbox (where #3809 found the CLI's messaging
-  socket), then runs `FLOOR_SOCKET_PROBE` with node inside `codex sandbox` in the worker's shape.
+  socket), then runs `FLOOR_PROBE` with node inside `codex sandbox` in the worker's shape.
   Listening on a unix socket with a path in the task temp, and connecting to the test's socket, must
   both be refused with `EPERM` or `EACCES`. A child process with an IPC channel (an unnamed
   `socketpair`, as vitest's fork uses) and a TCP server on `127.0.0.1` that the probe connects to
-  must both work. The refusal rows are 測れなかった if the probe cannot write in its task temp, if
-  the test's socket cannot be reached from outside the sandbox, or if the call fails with another
-  code. Every socket row is 測れなかった if the probe prints no result line
+  must both work. A refusal row is 不合格 when the call succeeds, whatever its controls say. It is
+  測れなかった if the probe cannot write in its task temp, if the test's socket cannot be reached
+  from outside the sandbox, or if the call fails with another code. Every socket row is 測れなかった if the probe prints no result line
 - each openai seed row runs one minimal `codex exec --json` turn at this version, read by the
   worker's output reading as completed (ADR 0187 決定4)
 

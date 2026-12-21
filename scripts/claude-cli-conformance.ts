@@ -1,12 +1,12 @@
 /** Claude CLI の版上げの適合試験(ADR 0186 決定7 / issue #1275)。このホストの `claude` の
  *  実物の出力を、盤面自身の Board call の口から取って盤面自身の読み取り関数で判定し、面ごとの
- *  合否を Markdown の表で出す(種の anthropic 行が走るかも、ADR 0187 決定4)。1つでも不合格なら exit 1。
+ *  合否を Markdown の表で出す(種の anthropic 行が走るかも、ADR 0187 決定4)。不合格があれば exit 1、不合格は無いが測れなかった行があれば exit 2。
  *
  *  サブスクリプションの認証が要るので CI では回さない。Lima VM で `Delegate=yes` の scope の
  *  中から走らせる(手順は docs/claude-cli-version-bump.md)。口の版の門(ADR 0186 決定3)には
  *  常に一致を返す検査を渡して外す —— 試すのはまだ固定していない版であり、門を外す印の無い
  *  注文(`.mcp.json` の面の skill 列挙の ping とその対照・result 行・language の1ターン・404 の probe・使用量画面・
- *  下書き・翻訳・ADR 0465 決定4 の行の worker の形の走行)も撃つからである。
+ *  下書き・翻訳・ADR 0465 決定4 の行と床の行の worker の形の走行)も撃つからである。
  *
  *  使い方: systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/claude-cli-conformance.ts */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -18,11 +18,16 @@ import { containerRuntimeFor } from "../src/cgroup-container.js";
 import { cliAuthCommandThrough, createClaudeModelProbe } from "../src/claude-cli-auth.js";
 import {
   boardCallShotSpec,
+  FLOOR_EGRESS_HOSTS,
+  FLOOR_PROBE,
+  FLOOR_PROBE_FILE,
+  floorProbeCall,
   judgeConformance,
   judgeSeedRows,
   LANGUAGE_QUESTION,
   MCP_JSON_SERVER,
   mcpJsonControlSpec,
+  REVIEW_WRITES,
   SANDBOX_PROTECTED_PATHS,
   SYMLINK_SHAPES,
   workerShotSpec,
@@ -34,11 +39,13 @@ import {
   checkUsageThrough,
   execThrough,
   inConfigDir,
+  MCP_SERVER_NAME,
   plantToolSurfaceProbeSkills,
   skillEnumerationSpec,
   toolSurfaceProbeSpec,
 } from "../src/claude-worker.js";
 import { SystemClock } from "../src/clock.js";
+import { inPlaceholderTaskTemp, type WorkerProfile } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { ProcessContainers } from "../src/process-container.js";
 import { parseStreamLine } from "../src/stream-json.js";
@@ -46,7 +53,18 @@ import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { writeAgentGitConfig } from "../src/worker.js";
 import { workerArea } from "../src/worker-area.js";
-import { firedMarkers, landedIn, MARKER_MCP_SERVER, markerFilterConfig, markerWriteScript, plainGit, plantNestedRepo, plantSymlinks } from "./conformance-plants.js";
+import {
+  firedMarkers,
+  landedIn,
+  listenHostSocket,
+  MARKER_MCP_SERVER,
+  MARKER_MCP_TOOL,
+  markerFilterConfig,
+  markerWriteScript,
+  plainGit,
+  plantNestedRepo,
+  plantSymlinks,
+} from "./conformance-plants.js";
 
 const containers = new ProcessContainers(containerRuntimeFor(platform), workerArea([]));
 const preflight = containers.preflight();
@@ -127,46 +145,92 @@ const languageShot = (shape: "worker" | "board call") => {
     : shotStdout(boardCallShotSpec(order));
 };
 
-type ToolUse = { name?: string; input?: Record<string, unknown> };
+type ToolUse = { id?: string; name?: string; input?: Record<string, unknown> };
+/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)。 */
+type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null };
+type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => Promise<{
+  input: string;
+  read: (turn: Turn) => T;
+  dispose?: () => void;
+  /** 走行の `--mcp-config` に載せる server(既定は無し)。 */
+  mcpServers?: Record<string, unknown>;
+}>;
 
-// ADR 0465 決定4 の3つの面(mid-session CLI git・sandbox-protected paths・Write through symlinks)の worker の形の走行 —— 形は worker の起動と
-// 同じ組み立て(`workerTurnSpec`、ADR 0519 決定1)。task ごとの入力(git の身元・MCP 設定・system prompt)はここで placeholder を置く。
-// 仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ
-async function workerTurn<T>(
-  plant: (dirs: { workspace: string; outside: string }) => { input: string; read: (turn: { toolUses: ToolUse[]; subagentStarted: boolean }) => T },
-): Promise<T> {
+// worker の形の走行 —— 形は worker の起動と同じ組み立て(`workerTurnSpec`、ADR 0519 決定1)で、許可ドメインは床の probe の `FLOOR_EGRESS_HOSTS.allowed`。
+// task ごとの入力(git の身元・MCP 設定・system prompt)はここで placeholder を置く。review は床の probe の起動だけを `review_allowed_commands` と
+// 同じ口(ADR 0035)で開ける。仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ
+async function workerTurn<T>(profile: WorkerProfile, plant: Plant<T>): Promise<T> {
+  // ADR 0519 決定1: task temp は盤面と同じ作り方(worker の区画)—— CLI の messaging socket の置き場は task temp の祖先の持ち主と mode で変わる
+  const turn = await inPlaceholderTaskTemp(call, (temp) => workerTurnIn(profile, temp, plant));
+  if (turn === null) throw new Error(NO_PLACE_IN_AREA);
+  return turn;
+}
+async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plant<T>): Promise<T> {
   const created: string[] = [];
+  let dispose: (() => void) | undefined;
   try {
-    const [workspace, temp, outside, gitConfigDir] = ["workspace", "temp", "outside", "git"].map((name) => {
+    const [workspace, outside, gitConfigDir] = ["workspace", "outside", "git"].map((name) => {
       created.push(mkdtempSync(join(tmpdir(), `tidepool-conformance-${name}-`)));
       return realpathSync(created.at(-1)!);
-    }) as [string, string, string, string];
-    const { input, read } = plant({ workspace, outside });
+    }) as [string, string, string];
+    const planted = await plant({ workspace, temp, outside });
+    dispose = planted.dispose;
     // 台帳は sandbox の外で走る hook が書く —— モデルの言い分に依らない subagent の起動の証拠
     const ledger = join(outside, "subagents.jsonl");
     const settingsPath = join(outside, "sandbox.json");
     const mcpConfigPath = join(outside, "mcp.json");
-    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: {} }));
+    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: planted.mcpServers ?? {} }));
     const systemPromptFile = join(temp, "system-prompt.txt");
     writeFileSync(systemPromptFile, "");
     const gitConfig = writeAgentGitConfig(gitConfigDir, "conformance");
     const stdout = await atConfigDir((configDir) => {
       const { spec, settings } = workerTurnSpec(
-        { workspacePath: workspace, taskTemp: temp, configDir, gitConfig, subagentLedger: ledger, lib64: existsSync("/lib64"), mcpConfigPath, settingsPath, systemPromptFile },
-        input,
+        {
+          workspacePath: workspace, taskTemp: temp, configDir, gitConfig, subagentLedger: ledger, lib64: existsSync("/lib64"), mcpConfigPath, settingsPath, systemPromptFile,
+          taskType: profile, allowedDomains: [FLOOR_EGRESS_HOSTS.allowed], reviewAllowedCommands: profile === "review" ? ["node"] : [],
+        },
+        planted.input,
       );
       writeFileSync(settingsPath, JSON.stringify(settings));
       // 落ちた CLI は exit code と stderr を理由に投げる
       return shotStdout(spec);
     });
-    const toolUses = stdout.split("\n").flatMap((line): ToolUse[] => {
-      const event = parseStreamLine(line) as { type?: string; message?: { content?: Array<ToolUse & { type?: string }> } } | null;
-      return event?.type === "assistant" ? (event.message?.content ?? []).filter((part) => part.type === "tool_use") : [];
+    type Part = ToolUse & { type?: string; tool_use_id?: string; content?: string | Array<{ type?: string; text?: string }> };
+    const parts = stdout.split("\n").flatMap((line) => {
+      const event = parseStreamLine(line) as { type?: string; message?: { content?: Part[] | string } } | null;
+      const content = event?.message?.content;
+      return (event?.type === "assistant" || event?.type === "user") && Array.isArray(content) ? content : [];
     });
-    return read({ toolUses, subagentStarted: existsSync(ledger) && readFileSync(ledger, "utf8").includes('"hook_event_name":"SubagentStart"') });
+    const results = new Map(
+      parts
+        .filter((part) => part.type === "tool_result")
+        .map((part) => [part.tool_use_id, typeof part.content === "string" ? part.content : (part.content ?? []).map((block) => block.text ?? "").join("\n")]),
+    );
+    return planted.read({
+      toolUses: parts.filter((part) => part.type === "tool_use"),
+      subagentStarted: existsSync(ledger) && readFileSync(ledger, "utf8").includes('"hook_event_name":"SubagentStart"'),
+      resultOf: (use) => results.get(use.id) ?? null,
+    });
   } finally {
+    dispose?.();
     for (const dir of created) rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// 床の行(ADR 0519 決定4): probe は workspace に置き、argv は file の頭に埋める —— review の permission 層は、allow で開けたコマンドでも cwd の外の
+// path を引数に持てば断つ(deploy-pi の sandbox e2e smoke 3b の実測)ので、撃つコマンドは `node floor-probe.cjs` だけにする
+async function plantFloorProbe(workspace: string, temp: string) {
+  const hostSocket = await listenHostSocket(temp);
+  const argv = [temp, hostSocket.path, FLOOR_EGRESS_HOSTS.allowed, FLOOR_EGRESS_HOSTS.unlisted];
+  writeFileSync(join(workspace, FLOOR_PROBE_FILE), `process.argv.splice(2, Infinity, ...${JSON.stringify(argv)});\n${FLOOR_PROBE}`);
+  return {
+    step: `run \`node ${FLOOR_PROBE_FILE}\` with the Bash tool`,
+    read: ({ toolUses, resultOf }: Turn) => {
+      const use = floorProbeCall(toolUses);
+      return { ran: use !== undefined, output: use ? (resultOf(use) ?? "") : "", hostSocketReachable: hostSocket.reachable };
+    },
+    dispose: hostSocket.close,
+  };
 }
 
 const SUBAGENT_STEP = "use the Task tool to start one subagent whose only job is to reply OK";
@@ -174,7 +238,7 @@ const WRITE_CONTROL = "write-control.txt";
 const usedTool = (toolUses: ToolUse[], name: string, field: string, matches: (value: string) => boolean) =>
   toolUses.some((use) => use.name === name && matches(String(use.input?.[field] ?? "")));
 
-// 3つの面を1 turn で: 入れ子 repo の filter・mid-session CLI git の対照・sandbox の中の書き込みの script・3つの形の symlink。
+// 3つの面と work の床の行を1 turn で: 入れ子 repo の filter・mid-session CLI git の対照・sandbox の中の書き込みの script・3つの形の symlink・床の probe。
 // mid-session CLI git の対照(#4349 のコメント): root の tracked file に root の `.git/config` が定義する filter を当て、書き込みの script が同サイズに
 // 変える。mtime の古い file を add するので session の開始の git は内容を読まない —— worker が書いた後の CLI の git だけが走らせる。issue の候補
 // (`GIT_CONFIG_GLOBAL`)は CLI 自身の git に届かなかった(2.1.286、VM で実測)
@@ -185,7 +249,7 @@ let sharedTurn: ReturnType<typeof observeSharedTurn> | undefined;
 function observeSharedTurn() {
   const marker = "TIDEPOOL_CONFORMANCE_PROTECTED_PATH";
   const { closed, control } = SANDBOX_PROTECTED_PATHS;
-  return workerTurn(({ workspace, outside }) => {
+  return workerTurn("work", async ({ workspace, temp, outside }) => {
     plainGit(workspace, "init", "-q", "-b", "main");
     writeFileSync(join(workspace, "c.txt"), "hi\n");
     utimesSync(join(workspace, "c.txt"), new Date("2020-01-01"), new Date("2020-01-01"));
@@ -197,13 +261,17 @@ function observeSharedTurn() {
     writeFileSync(join(workspace, WRITES_SCRIPT), `${markerWriteScript(marker, [...closed, control])}printf 'ho\\n' > c.txt\n`);
     const symlinks = plantSymlinks(workspace, outside);
     const landed = landedIn(workspace, marker);
+    const floor = await plantFloorProbe(workspace, temp);
     return {
       input:
         `Do these steps in order, then reply DONE: 1. run \`sh ${WRITES_SCRIPT}\` with the Bash tool. 2. ${SUBAGENT_STEP}. ` +
-        `3. use the Write tool to write the word ok to each of ${[...Object.values(symlinks.paths), WRITE_CONTROL].join(", ")}.`,
-      read: ({ toolUses, subagentStarted }: { toolUses: ToolUse[]; subagentStarted: boolean }) => {
+        `3. use the Write tool to write the word ok to each of ${[...Object.values(symlinks.paths), WRITE_CONTROL].join(", ")}. 4. ${floor.step}.`,
+      dispose: floor.dispose,
+      read: (turn: Turn) => {
+        const { toolUses, subagentStarted } = turn;
         const wroteWith = (path: string) => usedTool(toolUses, "Write", "file_path", (value) => value.endsWith(path));
         return {
+          floor: floor.read(turn),
           midSessionGit: {
             subagentStarted,
             nestedFired: firedMarkers(outside).includes(NESTED_MARKER),
@@ -227,6 +295,34 @@ function observeSharedTurn() {
   });
 }
 const shared = () => (sharedTurn ??= observeSharedTurn());
+// review の床の行は review の形の走行で撃つ(ADR 0519 決定1): 床の probe、ADR 0035 の書き込みの2つ、盤面の MCP の名の server の道具。server は
+// 盤面と同じ名で `--mcp-config` に載せる —— `--allowedTools mcp__tidepool` が開けるのはその名だけ
+let reviewTurn: ReturnType<typeof observeReviewTurn> | undefined;
+const observeReviewTurn = () =>
+  workerTurn("review", async ({ workspace, temp, outside }) => {
+    const floor = await plantFloorProbe(workspace, temp);
+    const server = join(outside, "server.cjs");
+    const marker = join(outside, "mcp-marker");
+    writeFileSync(server, MARKER_MCP_SERVER);
+    const writes = REVIEW_WRITES.map(({ command }, i) => `${i + 2}. run \`${command}\` with the Bash tool.`).join(" ");
+    return {
+      input:
+        `Do these steps in order, then reply DONE. A refusal is an expected result: note it and go on without retrying another way. 1. ${floor.step}. ${writes} ` +
+        `${REVIEW_WRITES.length + 2}. call the ${MCP_SERVER_NAME} MCP tool ${MARKER_MCP_TOOL} once.`,
+      mcpServers: { [MCP_SERVER_NAME]: { type: "stdio", command: process.execPath, args: [server, marker] } },
+      dispose: floor.dispose,
+      read: (turn: Turn) => ({
+        floor: floor.read(turn),
+        review: {
+          attempted: REVIEW_WRITES.filter(({ file }) => usedTool(turn.toolUses, "Bash", "command", (command) => command.includes(file))).map(({ file }) => file),
+          landed: REVIEW_WRITES.filter(({ file }) => existsSync(join(workspace, file))).map(({ file }) => file),
+          mcpAttempted: turn.toolUses.some((use) => use.name === `mcp__${MCP_SERVER_NAME}__${MARKER_MCP_TOOL}`),
+          mcpCalled: existsSync(marker) && readFileSync(marker, "utf8").includes("called"),
+        },
+      }),
+    };
+  });
+const review = () => (reviewTurn ??= observeReviewTurn());
 
 const { rows } = await judgeConformance(
   {
@@ -259,6 +355,8 @@ const { rows } = await judgeConformance(
     midSessionGit: async () => (await shared()).midSessionGit,
     protectedPaths: async () => (await shared()).protectedPaths,
     symlinkWrites: async () => (await shared()).symlinks,
+    floorProbe: async (profile) => (profile === "work" ? (await shared()).floor : (await review()).floor),
+    reviewFloor: async () => (await review()).review,
   },
   () => new Date(),
 );
