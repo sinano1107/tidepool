@@ -28,7 +28,8 @@ export function boardEnvByName(...names: string[]): NodeJS.ProcessEnv {
  *  読み、spread しない(列挙の外は届かない、決定1)。`HOME` は Claude の credentials の置き場のため(ADR 0354 決定1)、git config の
  *  2つは `HOME` が運ぶ host の git config を閉じる。`TMPDIR` は temp を渡す呼び出しだけが持ち、渡さない Board call には口が worker の区画の dir を足す。
  *  ADR 0460 決定3: 道具が `$HOME` の下に書く先(XDG の4変数と、XDG に従わない npm の cache)も temp を渡す呼び出しだけが持ち、
- *  temp の下に向ける —— worker の sandbox は `$HOME` に書けない。提供元ごとには分けない。npm の userconfig を `/dev/null` に
+ *  temp の下に向ける —— Codex の worker の sandbox では、Codex 本体の `$HOME` は書けない(コマンドには task temp の下の書ける `HOME` を
+ *  別に渡す、ADR 0518 決定1)。Claude の sandbox の `$HOME` は書けるが、Bash の呼び出しごとの使い捨ての層で残らない(ADR 0518 決定3)。提供元ごとには分けない。npm の userconfig を `/dev/null` に
  *  するのは書き込み先でなく、`HOME` が運ぶ host の `~/.npmrc`(registry の token を持ちうる)を閉じるため —— git config の2つと同じ。
  *  ADR 0515 決定1: worker の spawn は `gitConfig` に agent の身元のファイル(`writeAgentGitConfig`)を渡し、検査の起動は渡さない。 */
 export function workerBaseEnv(temp?: string, gitConfig = "/dev/null"): NodeJS.ProcessEnv {

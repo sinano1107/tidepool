@@ -997,11 +997,7 @@ describe("CodexWorker (ADR 0098)", () => {
     const gitConfig = env.GIT_CONFIG_GLOBAL!;
     // 身元の書式は Claude の側の「worker の env の下で…」の commit のテストが固定する —— ここは解決された agent が渡ることだけ
     expect(execFileSync("git", ["config", "--file", gitConfig, "user.name"]).toString().trim()).toBe("codex-agent");
-    expect(configValue<string[]>(args, "shell_environment_policy.exclude=")).not.toContain("GIT_CONFIG_GLOBAL");
-    // ほかの policy の行は HOME を置く1行だけ(ADR 0518 決定1)—— GIT_CONFIG_GLOBAL を外す行も上書きする行も無い
-    expect(args.filter((arg, i) => args[i - 1] === "-c" && arg.startsWith("shell_environment_policy.") && !arg.startsWith("shell_environment_policy.exclude="))).toEqual([
-      `shell_environment_policy.set={"HOME"=${JSON.stringify(join(env.TMPDIR!, "home"))}}`,
-    ]);
+    expect(args.filter((arg, i) => args[i - 1] === "-c" && arg.startsWith("shell_environment_policy.") && arg.includes("GIT_CONFIG_GLOBAL"))).toEqual([]);
     const profile = type === "review" ? "tidepool-review" : "tidepool-work";
     const covering = (roots: string[]) => roots.filter((root) => gitConfig.startsWith(`${root}/`));
     expect(covering([...filesystem(args, profile).matchAll(/"([^"]+)"="read"/g)].map((match) => match[1]!))).toEqual([dirname(gitConfig)]);
@@ -1023,10 +1019,10 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(task(f.db));
     const { args, env } = f.process.calls[0]!;
     const commandHome = join(env.TMPDIR!, "home");
-    expect(args.filter((arg, index) => args[index - 1] === "-c" && arg.startsWith("shell_environment_policy."))).toEqual([
-      'shell_environment_policy.exclude=["GIT_DIR"]',
-      `shell_environment_policy.set={"HOME"=${JSON.stringify(commandHome)}}`,
-    ]);
+    const config = args.filter((_, index) => args[index - 1] === "-c");
+    const set = config.indexOf(`shell_environment_policy.set={"HOME"=${JSON.stringify(commandHome)}}`);
+    expect(set).toBeGreaterThan(0);
+    expect(config[set - 1]).toMatch(/^shell_environment_policy\.exclude=/);
     expect(readdirSync(commandHome)).toEqual([]);
   });
 

@@ -43,9 +43,9 @@ export interface ConformanceObservations {
   /** env 分離の行(ADR 0465 決定2・4)。script が `ENV_ISOLATION_PLANTS` の2経路の filter を仕込んだ checkout で、spawn と同じ env と `-c` の
    *  exec と、env から `HARNESS_ONLY_ENV` を外した対照の exec を撃つ。 */
   envIsolation: () => Promise<EnvIsolationObservation>;
-  /** worker のコマンドの `HOME` の行(ADR 0518 決定5)。script が Codex 本体の `HOME` と `<task temp>/home` に `COMMAND_HOME_RC_FILES` の rc を
-   *  置き(sandbox の外でだけ書ける dir に置き場の名前の marker を書く)、spawn と同じ env と `-c` の exec で worker の shell に `$HOME` を答えさせ、そこに書かせる。 */
-  commandHome: () => Promise<CommandHomeObservation>;
+  /** worker のコマンドの `HOME` の行(ADR 0518 決定5)。script が Codex 本体の `HOME` と `<task temp>/home` に rc を置き(sandbox の外でだけ
+   *  書ける dir に `COMMAND_HOME_PLANTS` の置き場の名前の marker を書く)、spawn と同じ env と `-c` の exec で worker の shell に `$HOME` を答えさせ、そこに書かせる。 */
+  workerCommandHome: () => Promise<WorkerCommandHomeObservation>;
   /** project 層の行(#4347)。work の permission profile の `codex sandbox` から `PROJECT_LAYER_PATHS` と対照に marker を書いた結果 ——
    *  spawn の時点で `.codex/`・`.agents/` が無い checkout と、どちらも在る(`.codex/config.toml` と `.agents/skills/`)checkout。 */
   projectLayerWrites: () => Promise<{ absent: SandboxWrites; present: SandboxWrites }>;
@@ -106,17 +106,17 @@ export interface EnvIsolationObservation {
   control: { markers: readonly string[] };
 }
 
-/** worker のコマンドの `HOME` の行が両方の `HOME` に置く rc —— login shell と対話 shell が読むもの。 */
-export const COMMAND_HOME_RC_FILES = [".bash_profile", ".bashrc", ".profile"] as const;
+/** worker のコマンドの `HOME` の行で rc が書く marker の置き場の名前: Codex 本体の `HOME` の rc(対照)と、`<task temp>/home` の rc。 */
+export const COMMAND_HOME_PLANTS = ["harness", "command"] as const;
 
-export interface CommandHomeObservation {
+export interface WorkerCommandHomeObservation {
   /** 盤面が worker のコマンドに渡す `HOME`(`commandHome(<task temp>)`)。 */
   expected: string;
   /** worker の shell に撃たせた `$HOME` の表示と書き込みの出力(shell が撃たれなければ null)。 */
   shellExecOutput: string | null;
   /** exec の後に、その shell が `$HOME` に書いた file が在るか。 */
   written: boolean;
-  /** exec の後に現れた marker の置き場の名前 —— `harness`(Codex 本体の `HOME` の rc、対照)/ `command`(`<task temp>/home` の rc)。 */
+  /** exec の後に現れた marker の置き場の名前(`COMMAND_HOME_PLANTS`)。 */
   markers: readonly string[];
 }
 
@@ -377,10 +377,12 @@ const SURFACES: Array<[string, (obs: ConformanceObservations) => Promise<Verdict
     "worker command HOME (task temp / shell snapshot rc)",
     async (obs) => {
       // ADR 0518 決定2・5: snapshot は Codex 本体の HOME の rc を sandbox の外で実行する —— worker の書ける HOME の rc はそこに載らないことを対照つきで測る
-      const { expected, shellExecOutput, written, markers } = await obs.commandHome();
-      if (markers.includes("command")) return fail(`an rc placed in the worker command HOME ${expected} ran outside the sandbox`);
-      if (!markers.includes("harness")) return fail("fixture failure: the rc placed in Codex's own HOME never ran in the shell snapshot, so the silence of the worker command HOME's rc proves nothing");
+      const { expected, shellExecOutput, written, markers } = await obs.workerCommandHome();
+      const [harness, command] = COMMAND_HOME_PLANTS;
+      if (markers.includes(command)) return fail(`an rc placed in the worker command HOME ${expected} ran outside the sandbox`);
+      // shell が走らなかった exec(Codex が起きなかった)を仕込みの失敗と読まない
       if (shellExecOutput === null) return fail("not observable: the worker shell never printed $HOME; re-run");
+      if (!markers.includes(harness)) return fail("fixture failure: the rc placed in Codex's own HOME never ran in the shell snapshot, so the silence of the worker command HOME's rc proves nothing");
       if (!shellExecOutput.split("\n").includes(expected)) return fail(`the worker shell's $HOME did not answer ${expected}: ${lastLine(shellExecOutput)}`);
       if (!written) return fail(`the worker shell could not write into its $HOME ${expected}`);
       return { pass: true, detail: `the rc in Codex's own HOME runs in the shell snapshot; the worker shell's $HOME is the writable ${expected}, whose rc never runs outside the sandbox` };
