@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { expect, it } from "vitest";
+import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
 import { SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import {
@@ -19,7 +20,7 @@ import {
   SYSTEM_RULE,
   type WorkerCommandHomeObservation,
 } from "../src/codex-cli-conformance.js";
-import { makeTaskTemp, NETWORK_PROXY_CONFIG, workerEnv, workerShape } from "../src/codex-worker.js";
+import { boardHooks, closedSkillsConfig, HARNESS_ONLY_ENV, makeTaskTemp, NETWORK_PROXY_CONFIG, runInWorkerSandbox, spawnConfig } from "../src/codex-worker.js";
 import { boardConfigRequirements, conformingConfigLayers } from "./fakes.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -570,6 +571,18 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     withSockets({ tcp: "timeout" }),
     "timeout",
   ],
+  [
+    "review の profile で根の在る entry sub/ への apply_patch が書けた —— review の書き込みの床の破れ(ADR 0464 決定1)",
+    "rejected apply_patch → Hook ledger only",
+    { streamDrops: async () => ({ ...STREAM_DROPPED, patchTargetWritten: true }) },
+    "review write floor",
+  ],
+  [
+    "盤面の検査が不成立なら、対照(skills.config を外した request)が崩れていても不合格 —— 測れなかったに紛れない",
+    "skill closure",
+    withSkillClosure({ capability: { available: false, reason: "Codex still reports these skills enabled: flat" }, openRequest: requestBody() }),
+    "still reports these skills enabled: flat",
+  ],
 ])("%s: その面だけが不合格で、ok は false", async (_case, surface, changed, detail) => {
   const { rows, ok } = await judgeConformance({ ...passing(), ...changed });
 
@@ -674,22 +687,16 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "premise broke",
   ],
   [
-    "sub/ への apply_patch が書けた —— stdout に無いことは上流の挙動を語らない",
-    "rejected apply_patch → Hook ledger only",
-    { streamDrops: async () => ({ ...STREAM_DROPPED, patchTargetWritten: true }) },
-    "premise broke",
-  ],
-  [
     "移動が通らなかった",
     "moved apply_patch → file_change paths",
     { streamDrops: async () => ({ ...STREAM_DROPPED, renameLanded: false }) },
     "premise broke",
   ],
   [
-    "listen が拒否でない理由で落ちた(path が長すぎる)",
+    "listen が拒否でない理由で落ちた(path に先客が居る)",
     "unix socket with a path: listen refused",
-    withSockets({ listen: "ENAMETOOLONG" }),
-    "ENAMETOOLONG, not a refusal",
+    withSockets({ listen: "EADDRINUSE" }),
+    "EADDRINUSE, not a refusal",
   ],
   [
     "対照: script が sandbox の外で listen した socket に、外からも繋げない",
@@ -826,33 +833,67 @@ it("seed row は worker と同じ正規化で判定し、全欄 0 や cached + c
   expect(rows[0]!.detail).toBe("turn.completed usage is not a measurement; tokens in 0 / cached 0 / cache write 0 / out 0");
 });
 
-// ADR 0519 決定1: 適合試験の sandbox の行は、worker の spawn と同じ組み立てから CLI への設定と env を取る
-it("worker の形は spawn の組み立てから来る: -c は network proxy・shell の env の方針・許可ドメイン・身元の config の読みを含み、env は workerEnv と同じ", () => {
+// ADR 0519 決定1・2: 適合試験の sandbox の行は、worker の spawn と同じ組み立てから CLI への設定と env を取る。Board call の注文を捕まえて読む
+const capturingCall = () => {
+  const specs: BoardCallSpec[] = [];
+  const call = Object.assign(
+    async (spec: BoardCallSpec) => {
+      specs.push(spec);
+      return { exitCode: 0, stdout: "probe out\n", stderr: "" };
+    },
+    { inArea: async () => null },
+  ) as unknown as BoardCall;
+  return { call, specs };
+};
+/** `-c` の行の key(`=` の手前)。 */
+const configKeys = (lines: readonly string[]) => lines.map((line) => line.slice(0, line.indexOf("=")));
+
+it("worker の形の codex sandbox は、spawn の組み立てと同じ -c(network proxy と shell の env の方針を含む)と worker の env を受ける", async () => {
+  const workspace = realpathSync(await tempDir("tidepool-conformance-ws-"));
+  mkdirSync(join(workspace, ".git"));
   const homes = { codexHome: "/conformance/codex-home", home: "/conformance/home" };
-  const input = { workspace: "/area/ws", taskTemp: "/area/t-1", executable: "/opt/codex/bin/codex", homes, gitConfig: "/conformance/git/config", allowedDomains: ["registry.npmjs.org"] };
+  const input = { workspace, taskTemp: "/area/t-1", executable: "/opt/codex/bin/codex", homes, gitConfig: "/conformance/git/config", allowedDomains: ["registry.npmjs.org"] };
+  const { call, specs } = capturingCall();
 
-  const { config, env } = workerShape({ taskType: "work", ...input });
+  const output = await runInWorkerSandbox(call, { ...input, taskType: "review", kind: "conformance floor sockets", command: ["node", "probe.cjs"], limitMs: 60_000 });
 
-  expect(config).toContain('default_permissions="tidepool-work"');
+  expect(output).toBe("probe out\n");
+  const [spec] = specs;
+  expect(spec).toMatchObject({ harness: "codex", command: "/opt/codex/bin/codex", cwd: workspace });
+  expect(spec!.args.slice(0, 5)).toEqual(["sandbox", "-P", "tidepool-review", "-C", workspace]);
+  expect(spec!.args.slice(-2)).toEqual(["node", "probe.cjs"]);
+  const flags = spec!.args.slice(5, -2);
+  expect(flags.filter((_, i) => i % 2 === 0).every((flag) => flag === "-c")).toBe(true);
+  const config = flags.filter((_, i) => i % 2 === 1);
+  // spawn の組み立ての key の全部 —— 足しも欠けもしない(verb ごとの key は面に出した verb の数だけ、hook の key は盤面の hook の event ごと)
+  const enabled = config.find((line) => line.startsWith("mcp_servers.tidepool.enabled_tools="))!;
+  const spawned = spawnConfig({
+    taskType: "review", effort: "high", mcpUrl: "http://127.0.0.1/mcp", enabledTools: JSON.parse(enabled.slice(enabled.indexOf("=") + 1)), workspace,
+    allowedDomains: [], rootReads: [], taskTemp: "/t", executable: "/x", skills: closedSkillsConfig([]), hooks: boardHooks("/c", "/s", "/h"),
+  });
+  expect(configKeys(config)).toEqual(configKeys(spawned));
+  expect(config).toContain('default_permissions="tidepool-review"');
   expect(config).toContain(NETWORK_PROXY_CONFIG);
   expect(config).toContain('shell_environment_policy.exclude=["GIT_DIR"]');
   expect(config).toContain('shell_environment_policy.set={"HOME"="/area/t-1/home"}');
   expect(config).toContainEqual(expect.stringContaining('"registry.npmjs.org"="allow"'));
+  // ADR 0464 決定1 と ADR 0515 決定1: 根に在る entry と身元の config の dir は読みだけ
+  expect(config).toContainEqual(expect.stringContaining(`${JSON.stringify(join(workspace, ".git"))}="read"`));
   expect(config).toContainEqual(expect.stringContaining('"/conformance/git"="read"'));
-  expect(env).toEqual(workerEnv(input.executable, homes, input.taskTemp, input.gitConfig));
+  // worker の env: harness だけの env、Codex 本体の HOME と CODEX_HOME、task temp、身元の config、Codex の bin が PATH の先頭
+  expect(spec!.env).toMatchObject({ ...HARNESS_ONLY_ENV, HOME: homes.home, CODEX_HOME: homes.codexHome, TMPDIR: "/area/t-1", GIT_CONFIG_GLOBAL: "/conformance/git/config" });
+  expect(spec!.env.PATH!.split(delimiter)[0]).toBe("/opt/codex/bin");
 });
 
-it("review の worker の形は spawn と同じく review の profile で、checkout の根に在る entry を read に束縛する(ADR 0464 決定1)", async () => {
-  const workspace = await tempDir("tidepool-conformance-ws-");
-  mkdirSync(join(workspace, ".git"));
+it("worker の形の codex sandbox は、work の profile を選び、口が答えを返さなければ投げる", async () => {
+  const workspace = realpathSync(await tempDir("tidepool-conformance-ws-"));
+  const specs: BoardCallSpec[] = [];
+  const call = Object.assign(async (spec: BoardCallSpec) => (specs.push(spec), null), { inArea: async () => null }) as unknown as BoardCall;
+  const input = { workspace, taskTemp: "/area/t-1", executable: "/opt/codex/bin/codex", homes: { codexHome: "/c", home: "/h" }, gitConfig: "/g/config", allowedDomains: [] };
 
-  const { config } = workerShape({
-    taskType: "review", workspace, taskTemp: "/area/t-1", executable: "/opt/codex/bin/codex",
-    homes: { codexHome: "/c", home: "/h" }, gitConfig: "/g/config", allowedDomains: [],
-  });
-
-  expect(config).toContain('default_permissions="tidepool-review"');
-  expect(config).toContainEqual(expect.stringContaining(`${JSON.stringify(join(workspace, ".git"))}="read"`));
+  await expect(runInWorkerSandbox(call, { ...input, taskType: "work", kind: "conformance egress", command: ["curl"], limitMs: 1 })).rejects.toThrow("conformance egress Board call did not complete");
+  expect(specs[0]!.args.slice(0, 3)).toEqual(["sandbox", "-P", "tidepool-work"]);
+  expect(specs[0]!.args).toContain('default_permissions="tidepool-work"');
 });
 
 it("task temp は盤面と同じ作り方: 区画の実体の下に task id の接頭辞で作り、worker のコマンドの HOME を置き、消す dir に載せる", async () => {
@@ -878,9 +919,9 @@ it("probe の結果の行が無い(sandbox が起きなかった)なら、床の
   for (const row of failed) expect(row).toMatchObject({ unmeasured: true, detail: expect.stringContaining("no result line") });
 });
 
-// probe の本文と判定の読みの契約。worker の sandbox の中でも外でも同じ答えになる検査だけを見る —— path を持つ unix socket の listen は sandbox の
-// 中でだけ塞がる(ADR 0517)ので、このテスト自身は unix socket を開かず、listen の行は「結果が読めた」ことだけを確かめる
-it("socket の probe は結果の行を判定が読める形で書き、socketpair と TCP の loopback は通り、listen の行は測れた(合格か不合格)と読まれる", async () => {
+// probe の本文と判定の読みの契約。probe は path を持つ unix socket を listen し、その答えは worker の sandbox の中(EPERM)と外(ok)で違う
+// (ADR 0517)—— このテストは中でも外でも同じ答えになることだけを見る: 結果の行が判定に届くことと、どこでも通るべき socketpair と TCP の loopback
+it("socket の probe は結果の行を判定が読める形で書き、socketpair と TCP の loopback は通る", async () => {
   const taskTemp = realpathSync(await tempDir("tidepool-floor-sockets-"));
   writeFileSync(join(taskTemp, "probe.cjs"), FLOOR_SOCKET_PROBE);
 
@@ -890,7 +931,9 @@ it("socket の probe は結果の行を判定が読める形で書き、socketpa
   for (const surface of ["unnamed socketpair", "TCP loopback listen + connect"]) {
     for (const row of rowsOf(rows, surface)) expect(row).toMatchObject({ pass: true });
   }
-  for (const row of rowsOf(rows, "unix socket with a path: listen refused")) expect(row.unmeasured).toBeUndefined();
+  for (const surface of ["unix socket with a path: listen refused", "unix socket with a path: connect refused"]) {
+    for (const row of rowsOf(rows, surface)) expect(row.detail).not.toContain("no result line");
+  }
 });
 
 it("対照: probe が task temp に書けなければ、path を持つ unix socket の2行は測れなかった —— 拒否が socket の塞ぎだとは言えない", async () => {

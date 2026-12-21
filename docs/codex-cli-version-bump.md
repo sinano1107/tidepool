@@ -146,8 +146,11 @@ the worker's sandbox takes the worker's shape from `workerShape()` in `src/codex
 spawn's whole `-c` (`spawnConfig()` through the preflight's placeholder route, so the network proxy
 and `shell_environment_policy` are in it) and the worker's env (`workerEnv()`). Its task temp is made
 by `makeTaskTemp()`, as the board makes one: under the worker area, named `<task id>-XXXXXX`, so a
-socket path inside it is as long as a worker's (ADR 0519 決定1). A row whose name ends in `[work]` or
-`[review]` runs once in each profile:
+socket path inside it is as long as a worker's (ADR 0519 決定1). The exec rows take the worker's
+`codex exec` argv from `workerExecArgs()`, as the spawn does; such a row is 不合格 if its `codex exec`
+never reaches the fake Responses endpoint, which always asks for the tool, because then Codex
+rejected the worker's shape. A row whose name ends in `[work]` or `[review]` runs once in each
+profile:
 
 - `codex --version` and the App Server method and response schemas, checked by the board's
   compatibility check (ADR 0098 決定4)
@@ -235,7 +238,7 @@ socket path inside it is as long as a worker's (ADR 0519 決定1). A row whose n
   `socketpair`, as vitest's fork uses) and a TCP server on `127.0.0.1` that the probe connects to
   must both work. The refusal rows are 測れなかった if the probe cannot write in its task temp, if
   the test's socket cannot be reached from outside the sandbox, or if the call fails with another
-  code (such as `ENAMETOOLONG`). Every socket row is 測れなかった if the probe prints no result line
+  code. Every socket row is 測れなかった if the probe prints no result line
 - each openai seed row runs one minimal `codex exec --json` turn at this version, read by the
   worker's output reading as completed (ADR 0187 決定4)
 
@@ -392,7 +395,7 @@ nothing checks is left to the board's fail-closed handling.
 | Variable worker prompt uses stdin + EOF and agrees verbatim with its owned prompt record | ADR 0326 決定1・3・4 | Local domain capture tests; fixed-version Linux receipt check on CLI upgrades (no inference claim) |
 | The permission profile keys and `codex sandbox -P` | ADR 0256 決定3 | Conformance domain rows (step 7) and the containment preflight (step 5) |
 | The review profile creates new entries at the workspace root while every non-symlink entry already there is bound read-only (a root symlink carries no row) | ADR 0464 決定1 (#4326) | The containment preflight (step 5): the review canary creates and deletes a new root file (exit 41 if refused), then must be refused writing an existing root file, writing inside an existing root dir and renaming the existing file (exit 33 if allowed) |
-| Review starts with a symlink at the checkout root, which carries no `read` row | ADR 0464 決定2 | Conformance row `apply_patch through symlinks [review]` (step 7): its exec starts with three root symlinks. If Codex refuses to start, the row is 測れなかった, since no `apply_patch` ran |
+| Review starts with a symlink at the checkout root, which carries no `read` row | ADR 0464 決定2 | Conformance row `apply_patch through symlinks [review]` (step 7): its exec starts with three root symlinks. If Codex refuses to start, no request reaches the fake endpoint and the row is 不合格 |
 | An allowlisted domain is reached and an unlisted one is refused with 403, in both profiles. A tailnet name is an ordinary allowlist entry, so it goes the same way | ADR 0256 決定3, ADR 0139 決定1 | Conformance rows `allowed domain reached` and `unlisted domain → 403 blocked-by-allowlist`, `[work]` and `[review]` (step 7). A tailnet name itself is not checked |
 | Codex takes a full-budget MCP response whole | ADR 0195 決定7 | Reader-cap canary (step 8) |
 | The models advertise exactly the board's effort vocabulary | ADR 0216 決定1 | Conformance row `effort vocabulary` (step 7) |
@@ -416,7 +419,10 @@ nothing checks is left to the board's fail-closed handling.
 | A TCP server on loopback can be started and connected to, in both profiles | ADR 0033 (#146 addendum) | Conformance row `TCP loopback listen + connect`, `[work]` and `[review]` (step 7), and the containment preflight's permission canary (exit 39, step 5) |
 | The worker reads nothing outside the checkout and its read rows: a file under `tmpdir()` (`:slash_tmp`) and one under the home (`:root`) stay unreadable, in both profiles. A work worker writes its checkout | ADR 0033, ADR 0256 決定1 | The containment preflight (step 5): the permission canary exits 32 or 40 if it reads them, and the work canary writes and deletes a root file. These depend on the host's `bwrap` and Landlock, so they stay on the preflight side (ADR 0519 決定3) |
 | The registry clone is not readable from a worker | ADR 0377 決定1 | Not checked by its own row: where it lives depends on the board home. The preflight's unreadable file under the home (exit 40) stands in |
-| A worker cannot reach the human surface | ADR 0036 (supersedes ADR 0034) | Not checked for Codex: the answer depends on where the board listens, so the row belongs on the host side (ADR 0519 決定3). The deploy containment canary runs Claude only |
+| A worker cannot reach the human surface | ADR 0036 (supersedes ADR 0034) | Not checked for Codex (#4965): the answer depends on where the board listens, so the row belongs on the host side (ADR 0519 決定3). The deploy containment canary runs Claude only |
+| The review write floor lives in the permission layer (`--permission-mode manual`) | ADR 0035 | Claude only. Codex's review write floor is its permission profile: ADR 0464 決定1 above |
+| The worker's read floor is default deny and reopens only the workspace, the task temp and the OS locations | ADR 0257 | Claude only. Codex's counterpart is the `:root` and `:slash_tmp` deny: ADR 0033 and ADR 0256 決定1 above |
+| A tool that writes under `$HOME` writes into the task temp | ADR 0460 決定3, ADR 0518 決定1 | Conformance row `worker command HOME`, `[work]` and `[review]` (step 7): a write to `$HOME` lands in `<task temp>/home`. That the XDG and npm variables reach the worker's shell and point into the task temp is not checked |
 | A Bash call that exits non-zero within 150ms with a sandbox keyword in its output, and an `apply_patch` rejected before writing, are both missing from stdout. The Bash call fires PreToolUse and PostToolUse; the rejected `apply_patch` fires PreToolUse only. A Hook ledger row's `tool_input.command` equals the inner command of the stdout item. When either call shows up in stdout, the matching Hook ledger supplement can be removed | ADR 0469 決定1・3・5 (#4370) | Conformance rows `Bash sandbox-denied → Hook ledger only` and `rejected apply_patch → Hook ledger only` (step 7) |
 | `agents.default_subagent_model` does not reach a worker from outside the board's `CODEX_HOME` | ADR 0287 決定4 | Not checked |
 | The `ModelInfo` fields that are read, at their worst values | ADR 0255 決定3 | The source re-read (step 4) |

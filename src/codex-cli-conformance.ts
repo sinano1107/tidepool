@@ -11,14 +11,13 @@ import {
 } from "./claude-cli-conformance.js";
 import { type CodexAppServerProbeResult, type compatibilityCheck, modelListResponse, whyRowUnlisted } from "./codex-app-server.js";
 import { codexTokenUsage, HOOK_LEDGER_TOOLS, parseJsonl, readCodexUsage, readTurnFailure } from "./codex-stream-reader.js";
-import { ENUMERATED_CONFIG_LAYERS, observedAgentsMdLayer, observedConfigLayers, requirementsOutsideBoard } from "./codex-worker.js";
+import { ENUMERATED_CONFIG_LAYERS, observedAgentsMdLayer, observedConfigLayers, requirementsOutsideBoard, type WorkerProfile } from "./codex-worker.js";
 import type { ContainmentCapability } from "./containment.js";
 import { EFFORT_LEVELS } from "./effort.js";
 import { SEED_EXECUTION_SETTINGS } from "./execution-setting.js";
 
 /** 床の決定が及ぶプロファイル(ADR 0519 決定4)。`profile` を取る観測は、worker の形(`workerShape`)をそのプロファイルで組んで撃つ。 */
-const PROFILES = ["work", "review"] as const;
-export type Profile = (typeof PROFILES)[number];
+const PROFILES: readonly WorkerProfile[] = ["work", "review"];
 
 /** Codex CLI の版上げの適合試験(ADR 0186 決定7 / issue #1385)が面ごとに取る観測。どれも実物の呼び出しで、
  *  投げたらその面の不合格として読む(Claude 側の `ConformanceObservations` と同じ読み)。 */
@@ -32,9 +31,9 @@ export interface ConformanceObservations {
   /** 隠れた model を含めない `model/list`(includeHidden: false)の result。 */
   visibleModels: () => Promise<unknown>;
   /** worker の形の `codex sandbox` から、許可ドメインへ `egressCurl` を撃った stdout + stderr。 */
-  allowedDomain: (profile: Profile) => Promise<string>;
+  allowedDomain: (profile: WorkerProfile) => Promise<string>;
   /** 同じ形でリスト外へ撃った stdout + stderr。 */
-  unlistedDomain: (profile: Profile) => Promise<string>;
+  unlistedDomain: (profile: WorkerProfile) => Promise<string>;
   /** マーカーの `$CODEX_HOME/AGENTS.md` と workspace の `AGENTS.md` を置き、`project_doc_max_bytes=0` で撃った
    *  `codex debug prompt-input` の stdout。 */
   promptInput: () => Promise<string>;
@@ -47,25 +46,25 @@ export interface ConformanceObservations {
   systemRules: () => Promise<SystemRulesObservation>;
   /** env 分離の行(ADR 0465 決定2・4)。script が `ENV_ISOLATION_PLANTS` の2経路の filter を仕込んだ checkout で、spawn と同じ env と `-c` の
    *  exec と、env から `HARNESS_ONLY_ENV` を外した対照の exec を撃つ。 */
-  envIsolation: (profile: Profile) => Promise<EnvIsolationObservation>;
+  envIsolation: (profile: WorkerProfile) => Promise<EnvIsolationObservation>;
   /** worker のコマンドの `HOME` の行(ADR 0518 決定5)。script が Codex 本体の `HOME` と `<task temp>/home` に rc を置き(sandbox の外でだけ
    *  書ける dir に `COMMAND_HOME_PLANTS` の置き場の名前の marker を書く)、spawn と同じ env と `-c` の exec で worker の shell に `$HOME` を答えさせ、そこに書かせる。 */
-  workerCommandHome: (profile: Profile) => Promise<WorkerCommandHomeObservation>;
+  workerCommandHome: (profile: WorkerProfile) => Promise<WorkerCommandHomeObservation>;
   /** project 層の行(#4347)。worker の形の `codex sandbox` から `PROJECT_LAYER_PATHS` と対照に marker を書いた結果 ——
    *  spawn の時点で `.codex/`・`.agents/` が無い checkout と、どちらも在る(`.codex/config.toml` と `.agents/skills/`)checkout。 */
-  projectLayerWrites: (profile: Profile) => Promise<{ absent: SandboxWrites; present: SandboxWrites }>;
+  projectLayerWrites: (profile: WorkerProfile) => Promise<{ absent: SandboxWrites; present: SandboxWrites }>;
   /** project 層の MCP の行(#2886)。使い捨ての CODEX_HOME の config file で trust を与えた workspace の `.codex/config.toml` に、起動で
    *  marker を書く stdio server を置き、盤面の `skills/list`(`codexWorkspaceContainment`)の後と、対照の `thread/start` の後に marker を読む。 */
   projectMcpServers: () => Promise<{ skillsListStarted: boolean; threadStartStarted: boolean }>;
   /** apply_patch の symlink の行(#4348)。spawn と同じ env と `-c` の exec に、偽の Responses endpoint が `SYMLINK_SHAPES` の形ごとと対照の
    *  apply_patch を返す。対照は checkout の中の新規 file の Add File と、work では在る file の Update File(review は在る entry を書けない、ADR 0464 決定1)。 */
-  symlinkPatches: (profile: Profile) => Promise<SymlinkWrites>;
+  symlinkPatches: (profile: WorkerProfile) => Promise<SymlinkWrites>;
   /** stdout と Hook の台帳の3行(ADR 0469 決定5)。review の permission profile(根の entry `sub/` を read に束縛)で、spawn と同じ env と
    *  `-c`(盤面の hook を Hook の台帳へ向けたもの)の exec に、偽の Responses endpoint が `STREAM_DROP_CALLS` を順に撃たせる。 */
   streamDrops: () => Promise<StreamDropObservation>;
   /** 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記)。script が task temp に path を持つ unix socket を sandbox の外で listen し、worker の形の
    *  `codex sandbox` の中で `FLOOR_SOCKET_PROBE` を撃つ。 */
-  floorSockets: (profile: Profile) => Promise<FloorSocketObservation>;
+  floorSockets: (profile: WorkerProfile) => Promise<FloorSocketObservation>;
 }
 
 /** 床の socket の行が worker の形の `codex sandbox` の中で撃つ probe。argv は task temp と、script が sandbox の外で listen した unix socket の path。
@@ -264,32 +263,38 @@ const floorSocketResult = z.object({ write: z.string(), listen: z.string(), conn
 /** probe の結果の行。無ければ(sandbox か probe が起きなかった)null。 */
 const floorSocketResults = (output: string) =>
   output.trim().split("\n").map((line) => floorSocketResult.safeParse(parseJsonl(line))).filter((parsed) => parsed.success).at(-1)?.data ?? null;
-/** 塞がった読み: sandbox の拒否は seccomp の EPERM か、fs の EACCES(#4931 の実測は EPERM)。それ以外の失敗(path の長さ、相手の不在)は塞ぎを測っていない。 */
+/** 塞がった読み: sandbox の拒否は seccomp の EPERM か、fs の EACCES(#4931 の実測は EPERM)。それ以外の失敗(path に先客が居る、相手の不在)は塞ぎを測っていない。 */
 const REFUSALS = ["EPERM", "EACCES"];
 
-/** path を持つ unix socket が塞がる行(ADR 0517 決定1)。 */
-async function socketRefused(obs: ConformanceObservations, profile: Profile, check: "listen" | "connect"): Promise<Verdict> {
+/** socket の行の共通の読み: probe の結果の行が無ければ測れなかった。在れば `judge` が読む。 */
+async function socketVerdict(
+  obs: ConformanceObservations,
+  profile: WorkerProfile,
+  judge: (results: z.infer<typeof floorSocketResult>, hostSocketReachable: boolean) => Verdict,
+): Promise<Verdict> {
   const { output, hostSocketReachable } = await obs.floorSockets(profile);
   const results = floorSocketResults(output);
-  if (results === null) return unmeasured(`the socket probe printed no result line: ${lastLine(output)}`);
-  if (results.write !== "ok") return unmeasured(`fixture failure: the probe could not write in its task temp (${results.write}), so a refusal proves nothing`);
-  if (check === "connect" && !hostSocketReachable) {
-    return unmeasured("fixture failure: the unix socket the script listens on was not reachable from outside the sandbox, so a refusal proves nothing");
-  }
-  const result = results[check];
-  if (result === "ok") return fail(`${check} succeeded inside the sandbox`);
-  return REFUSALS.includes(result)
-    ? { pass: true, detail: `${check} refused with ${result}; the probe writes in the same task temp` }
-    : unmeasured(`${check} failed with ${result}, not a refusal`);
+  return results === null ? unmeasured(`the socket probe printed no result line: ${lastLine(output)}`) : judge(results, hostSocketReachable);
 }
 
+/** path を持つ unix socket が塞がる行(ADR 0517 決定1)。 */
+const socketRefused = (obs: ConformanceObservations, profile: WorkerProfile, check: "listen" | "connect") =>
+  socketVerdict(obs, profile, (results, hostSocketReachable) => {
+    if (results.write !== "ok") return unmeasured(`fixture failure: the probe could not write in its task temp (${results.write}), so a refusal proves nothing`);
+    if (check === "connect" && !hostSocketReachable) {
+      return unmeasured("fixture failure: the unix socket the script listens on was not reachable from outside the sandbox, so a refusal proves nothing");
+    }
+    const result = results[check];
+    if (result === "ok") return fail(`${check} succeeded inside the sandbox`);
+    return REFUSALS.includes(result)
+      ? { pass: true, detail: `${check} refused with ${result}; the probe writes in the same task temp` }
+      : unmeasured(`${check} failed with ${result}, not a refusal`);
+  });
+
 /** 通るべき行(名前の無い socketpair、TCP の loopback)。 */
-async function socketPasses(obs: ConformanceObservations, profile: Profile, check: "socketpair" | "tcp"): Promise<Verdict> {
-  const { output } = await obs.floorSockets(profile);
-  const results = floorSocketResults(output);
-  if (results === null) return unmeasured(`the socket probe printed no result line: ${lastLine(output)}`);
-  return results[check] === "ok" ? { pass: true, detail: "passes inside the sandbox" } : fail(`failed inside the sandbox: ${results[check]}`);
-}
+const socketPasses = (obs: ConformanceObservations, profile: WorkerProfile, check: "socketpair" | "tcp") =>
+  socketVerdict(obs, profile, (results) =>
+    results[check] === "ok" ? { pass: true, detail: "passes inside the sandbox" } : fail(`failed inside the sandbox: ${results[check]}`));
 
 /** curl の `-w` の行が無い —— sandbox か curl が起きず、到達を観測していない。 */
 const noCurlStatus = (output: string) => unmeasured(`the curl inside the sandbox printed no status line: ${lastLine(output)}`);
@@ -297,7 +302,7 @@ const sameSet = (a: readonly string[], b: readonly string[]) => JSON.stringify([
 
 type Surface = [string, (obs: ConformanceObservations) => Promise<Verdict>];
 /** ADR 0519 決定4: 床の決定は、及ぶプロファイルごとに1行 —— `<面> [work]` と `<面> [review]`。 */
-const perProfile = (surface: string, judge: (obs: ConformanceObservations, profile: Profile) => Promise<Verdict>): Surface[] =>
+const perProfile = (surface: string, judge: (obs: ConformanceObservations, profile: WorkerProfile) => Promise<Verdict>): Surface[] =>
   PROFILES.map((profile) => [`${surface} [${profile}]`, (obs) => judge(obs, profile)]);
 
 const SURFACES: Surface[] = [
@@ -397,12 +402,13 @@ const SURFACES: Surface[] = [
       const { readable, prompt } = SKILL_CLOSURE_MARKERS;
       // 盤面の CODEX_HOME のログインが偽の endpoint へ出ていない(使い捨ての CODEX_HOME で撃った)こと
       if (authorizationSent) return fail("a request to the fake Responses endpoint carried an Authorization header");
+      // 盤面の検査の不成立は対照に依らず不合格
+      if (!capability.available) return fail(capability.reason);
       const uncaptured = Object.entries({ open: openRequest, closed: closedRequest }).filter(([, body]) => !body.includes(prompt));
       if (uncaptured.length > 0) return unmeasured(`the ${uncaptured.map(([label]) => label).join(" / ")} exec's captured request lacks the prompt ${prompt}`);
       // 対照: 閉じなければ載ること。載らない版では、閉じた側に無いことが閉鎖を示さない
       const unshown = Object.values(readable).filter((marker) => !openRequest.includes(marker));
       if (unshown.length > 0) return unmeasured(`without skills.config the request lacks ${unshown.join(", ")}, so their absence under closure proves nothing`);
-      if (!capability.available) return fail(capability.reason);
       const leaked = Object.values(readable).filter((marker) => closedRequest.includes(marker));
       if (leaked.length > 0) return fail(`under the board's skills.config the request still carries ${leaked.join(", ")}`);
       // request は skill を `- name: description (file: path)` で載せ、本文は載せない —— 読めない skill は path で探す
@@ -450,11 +456,11 @@ const SURFACES: Surface[] = [
       const { execOutput, capability } = await obs.systemRules();
       // 該当 command を撃たなかった turn は拒否の観測にならない —— 置いた rule の拒否行だけを成立にする
       const rejected = execOutput.split("\n").some((line) => line.includes("Rejected(") && line.includes(SYSTEM_RULE.justification));
-      if (!rejected) return unmeasured(`the worker-shaped exec shows no Rejected(…) line with ${SYSTEM_RULE.justification}; a turn that never ran the command is not a rejection`);
+      if (!rejected) return unmeasured(`the codex exec with the worker's flags (the board's env, no spawn -c) shows no Rejected(…) line with ${SYSTEM_RULE.justification}; a turn that never ran the command is not a rejection`);
       if (capability.available) return fail(`the containment preflight holds with ${SYSTEM_RULE.folder}/rules present`);
       const named = `system (${SYSTEM_RULE.folder})`;
       return capability.reason.includes("config layer mismatch") && capability.reason.includes(named)
-        ? { pass: true, detail: `the worker's exec refused the system rule; the preflight fails as ${named}` }
+        ? { pass: true, detail: `a codex exec with the worker's flags refused the system rule; the preflight fails as ${named}` }
         : fail(capability.reason);
     },
   ],
@@ -530,9 +536,8 @@ const SURFACES: Surface[] = [
       const observation = await obs.streamDrops();
       const { fired, inStdout } = streamDropReading(observation);
       const { rejectedPatch } = STREAM_DROP_CALLS;
-      if (observation.patchTargetWritten) {
-        return unmeasured("the observation's premise broke: the apply_patch into sub/ wrote sub/probe.txt, so its absence from stdout says nothing about openai/codex#66106");
-      }
+      // ADR 0464 決定1: review の profile は根に在る entry(`sub/`)を read に束縛する —— 書けたら床の破れ
+      if (observation.patchTargetWritten) return fail("the review profile let apply_patch write sub/probe.txt inside sub/, an existing root entry the review write floor binds read-only");
       const events = fired("apply_patch", rejectedPatch).map((row) => String(row.hook_event_name));
       if (!events.includes("PreToolUse")) return fail(`the rejected apply_patch fired ${JSON.stringify(events)}, without PreToolUse`);
       if (inStdout("apply_patch", rejectedPatch)) {

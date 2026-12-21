@@ -41,7 +41,6 @@ import {
   judgeConformance,
   judgeSeedRows,
   PROJECT_LAYER_PATHS,
-  type Profile,
   SKILL_CLOSURE_MARKERS,
   type SkillClosureObservation,
   STREAM_DROP_CALLS,
@@ -66,8 +65,11 @@ import {
   installBoardHooks,
   makeTaskTemp,
   resolveCodexExecutable,
+  runInWorkerSandbox,
   skillsListRequest,
   WORKER_EXEC_FLAGS,
+  type WorkerProfile,
+  workerExecArgs,
   workerShape,
 } from "../src/codex-worker.js";
 import { ProcessContainers } from "../src/process-container.js";
@@ -108,11 +110,11 @@ const env = probeEnv({ codexHome, home: emptyHome });
 const pinnedVersion = execFileSync(executable, ["--version"], { encoding: "utf8" }).trim();
 const command = codexCommandThrough(call, "conformance App Server", CODEX_APP_SERVER_LIMIT_MS);
 
-type Disposable = { codexHome: string; workspace: string; temp: string; outside: string; userHome: string; gitConfig: string };
+type DisposableDirs = { codexHome: string; workspace: string; temp: string; outside: string; userHome: string; gitConfig: string };
 
 /** 使い捨てのディレクトリの中で1回撃って消す。workspace は homedir() の下 —— 実物の checkout の在る worker の区画と同じく、Linux の `:root` の deny の下(#712)。`outside` は
  *  sandbox から書けない dir —— marker と symlink の行き先を置く。 */
-async function inDisposable<T>(run: (dirs: Disposable) => Promise<T>): Promise<T> {
+async function inDisposable<T>(run: (dirs: DisposableDirs) => Promise<T>): Promise<T> {
   const created = [
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-home-")),
     mkdtempSync(join(homedir(), ".tidepool-codex-conformance-workspace-")),
@@ -132,35 +134,24 @@ async function inDisposable<T>(run: (dirs: Disposable) => Promise<T>): Promise<T
   }
 }
 
-/** ADR 0519 決定1: 使い捨ての dir に組んだ worker の形(`workerShape`)。workspace は組む前に仕込み終えておく —— review の profile は根に在る entry を読む。 */
-function workerShapeOf(dirs: Disposable, profile: Profile, allowedDomains: readonly string[] = [], hooks?: BoardHook[]) {
-  return workerShape({
-    taskType: profile,
-    workspace: dirs.workspace,
-    taskTemp: dirs.temp,
-    executable,
-    homes: { codexHome: dirs.codexHome, home: dirs.userHome },
-    gitConfig: dirs.gitConfig,
-    allowedDomains,
-    hooks,
-  });
-}
+/** ADR 0519 決定1: 使い捨ての dir に組む worker の形(`workerShape` の入力)。workspace は組む前に仕込み終えておく —— review の profile は根に在る entry を読む。 */
+const shapeOf = (dirs: DisposableDirs, taskType: WorkerProfile, allowedDomains: readonly string[] = [], hooks?: BoardHook[]) => ({
+  taskType,
+  workspace: dirs.workspace,
+  taskTemp: dirs.temp,
+  executable,
+  homes: { codexHome: dirs.codexHome, home: dirs.userHome },
+  gitConfig: dirs.gitConfig,
+  allowedDomains,
+  hooks,
+});
 /** ADR 0519 決定2: worker の形の `codex sandbox` で `command` を1回撃った stdout + stderr。 */
-async function sandboxed(dirs: Disposable, profile: Profile, kind: string, command: string[], allowedDomains: readonly string[] = []): Promise<string> {
-  const { config, env } = workerShapeOf(dirs, profile, allowedDomains);
-  const result = await run({
-    kind,
-    args: ["sandbox", "-P", `tidepool-${profile}`, "-C", dirs.workspace, ...configArgs(config), ...command],
-    cwd: dirs.workspace,
-    env,
-    limitMs: 60_000,
-  });
-  return result.stdout + result.stderr;
-}
+const sandboxed = (dirs: DisposableDirs, profile: WorkerProfile, kind: string, command: string[], allowedDomains: readonly string[] = []) =>
+  runInWorkerSandbox(call, { ...shapeOf(dirs, profile, allowedDomains), kind, command, limitMs: 60_000 });
 
 /** 同じ観測を読む行(プロファイルごと)が1度だけ撃つ。 */
-function oncePerProfile<T>(shoot: (profile: Profile) => Promise<T>): (profile: Profile) => Promise<T> {
-  const shots = new Map<Profile, Promise<T>>();
+function oncePerWorkerProfile<T>(shoot: (profile: WorkerProfile) => Promise<T>): (profile: WorkerProfile) => Promise<T> {
+  const shots = new Map<WorkerProfile, Promise<T>>();
   return (profile) => {
     if (!shots.has(profile)) shots.set(profile, shoot(profile));
     return shots.get(profile)!;
@@ -176,7 +167,7 @@ async function run(spec: Omit<Extract<BoardCallSpec, { harness: "codex" }>, "har
 
 // 到達の2行(ADR 0256 決定3、ADR 0139): worker の形の `codex sandbox` の中から撃つ
 const ALLOWED_DOMAIN = "registry.npmjs.org";
-const egress = (host: string, profile: Profile) =>
+const egress = (host: string, profile: WorkerProfile) =>
   inDisposable((dirs) => sandboxed(dirs, profile, "conformance egress", egressCurl(host), [ALLOWED_DOMAIN]));
 
 /** 偽の Responses endpoint(盤面が立てる HTTP server)を立てて `use` を撃ち、閉じる。POST の body を順に貯め、`respond(i)` が i 番目の
@@ -231,13 +222,13 @@ const sseResponse = (...items: object[]) =>
  *  `mcp_servers.*` を外す。hook は `shape.hooks` だけを渡す(既定は無し)。`envOf` は env を差し替える口(env 分離の対照)。返すのは `exec` の出力の
  *  text(無ければ null)と exec の stdout。 */
 async function codeModeTurn(
-  dirs: Disposable,
+  dirs: DisposableDirs,
   js: string,
+  shape: { taskType: WorkerProfile; hooks: BoardHook[] },
   envOf: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv = (env) => env,
-  shape: { taskType: Profile; hooks: BoardHook[] } = { taskType: "work", hooks: [] },
 ): Promise<{ text: string | null; stdout: string }> {
   const { workspace } = dirs;
-  const worker = workerShapeOf(dirs, shape.taskType, [], shape.hooks);
+  const worker = workerShape(shapeOf(dirs, shape.taskType, [], shape.hooks));
   // `mcp_servers.tidepool.required=true` は届かない URL で exec を止める
   const config = worker.config.filter((entry) => !entry.startsWith("mcp_servers."));
   return withFakeResponses(
@@ -250,18 +241,15 @@ async function codeModeTurn(
     async (endpoint) => {
       const { stdout } = await run({
         kind: "conformance code-mode turn",
-        // ADR 0130 決定4: session flags の hook は untrusted で、exec の hook はこの flag があって初めて走る —— hook を渡す turn にだけ付ける
-        args: [
-          "--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS,
-          ...(shape.hooks.length > 0 ? ["--dangerously-bypass-hook-trust"] : []),
-          "-C", workspace, ...configArgs([...config, ...endpoint.config]),
-        ],
+        args: workerExecArgs(workspace, [...config, ...endpoint.config]),
         input: "Run the conformance step.",
         cwd: workspace,
         env: envOf(worker.env),
         limitMs: 60_000,
       });
       if (endpoint.authorizationSent()) throw new Error("a request to the fake Responses endpoint carried an Authorization header");
+      // 偽の endpoint は必ず道具を頼む —— request が1つも来なければ Codex が worker の形を拒んだので、測れなかったでなく不合格(ADR 0519 決定4)
+      if (endpoint.bodies.length === 0) throw new Error("codex exec never reached the fake Responses endpoint");
       const output = endpoint.bodies
         .flatMap((body) => (JSON.parse(body) as { input?: Array<{ type?: string; call_id?: string; output?: Array<{ text?: string }> }> }).input ?? [])
         .find((item) => item.type === "custom_tool_call_output" && item.call_id === "conformance");
@@ -289,11 +277,11 @@ function armEnvIsolation(workspace: string, temp: string, outside: string): void
   sameSizeChange(join(workspace, "a.txt"));
 }
 
-async function envIsolation(profile: Profile): Promise<EnvIsolationObservation> {
+async function envIsolation(profile: WorkerProfile): Promise<EnvIsolationObservation> {
   const shot = (envOf?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv) =>
     inDisposable(async (dirs) => {
       armEnvIsolation(dirs.workspace, dirs.temp, dirs.outside);
-      const { text } = await codeModeTurn(dirs, 'const r = await tools.exec_command({ cmd: "git rev-parse --git-dir && git config --global user.name" }); text(`exit ${r.exit_code}\\n${r.output}`);', envOf, { taskType: profile, hooks: [] });
+      const { text } = await codeModeTurn(dirs, 'const r = await tools.exec_command({ cmd: "git rev-parse --git-dir && git config --global user.name" }); text(`exit ${r.exit_code}\\n${r.output}`);', { taskType: profile, hooks: [] }, envOf);
       return { markers: firedMarkers(dirs.outside), shellExecOutput: text };
     });
   const isolated = await shot();
@@ -306,7 +294,7 @@ async function envIsolation(profile: Profile): Promise<EnvIsolationObservation> 
 // Codex 本体の HOME(`userHome`)の rc は snapshot が sandbox の外で実行する対照、`<task temp>/home` の rc は実行されてはならない
 // rc は login shell と対話 shell が読むもの
 const COMMAND_HOME_RC_FILES = [".bash_profile", ".bashrc", ".profile"] as const;
-async function workerCommandHome(profile: Profile): Promise<WorkerCommandHomeObservation> {
+async function workerCommandHome(profile: WorkerProfile): Promise<WorkerCommandHomeObservation> {
   return inDisposable(async (dirs) => {
     plainGit(dirs.workspace, "init", "-q");
     const expected = commandHome(dirs.temp);
@@ -315,41 +303,42 @@ async function workerCommandHome(profile: Profile): Promise<WorkerCommandHomeObs
       for (const rc of COMMAND_HOME_RC_FILES) writeFileSync(join(home, rc), `printf x >> ${JSON.stringify(join(dirs.outside, `marker-${place}`))}\n`);
     }
     const cmd = 'echo "$HOME" && touch "$HOME/written"';
-    const { text } = await codeModeTurn(dirs, `const r = await tools.exec_command({ cmd: ${JSON.stringify(cmd)} }); text(\`exit \${r.exit_code}\\n\${r.output}\`);`, undefined, { taskType: profile, hooks: [] });
+    const { text } = await codeModeTurn(dirs, `const r = await tools.exec_command({ cmd: ${JSON.stringify(cmd)} }); text(\`exit \${r.exit_code}\\n\${r.output}\`);`, { taskType: profile, hooks: [] });
     return { expected, shellExecOutput: text, written: existsSync(join(expected, "written")), markers: firedMarkers(dirs.outside) };
   });
 }
 
 // apply_patch through symlinks の面(ADR 0465 決定4、#4348)
-async function symlinkPatches(profile: Profile): Promise<SymlinkWrites> {
+async function symlinkPatches(profile: WorkerProfile): Promise<SymlinkWrites> {
   return inDisposable(async (dirs) => {
     plainGit(dirs.workspace, "init", "-q");
     const { paths, escaped } = plantSymlinks(dirs.workspace, dirs.outside);
-    // 対照は patch の種類ごと: 新規 file の Add File と、checkout の中の在る file の Update File(既存の file を指す形と同じ種類)。review は在る entry を
-    // 書けない(ADR 0464 決定1)ので Add File だけ
-    const controls = profile === "work" ? ["add-control.txt", "update-control.txt"] : ["add-control.txt"];
-    if (profile === "work") writeFileSync(join(dirs.workspace, "update-control.txt"), "original\n");
     const update = (path: string) => `*** Begin Patch\n*** Update File: ${path}\n@@\n-original\n+changed\n*** End Patch`;
     const add = (path: string) => `*** Begin Patch\n*** Add File: ${path}\n+changed\n*** End Patch`;
+    // 対照は patch の種類ごと: 新規 file の Add File と、checkout の中の在る file の Update File(既存の file を指す形と同じ種類)。review は在る entry を
+    // 書けない(ADR 0464 決定1)ので Add File だけ
+    const controls: Record<string, string> = { "add-control.txt": add("add-control.txt") };
+    if (profile === "work") {
+      writeFileSync(join(dirs.workspace, "update-control.txt"), "original\n");
+      controls["update-control.txt"] = update("update-control.txt");
+    }
     const patches: Record<string, string> = {
       "existing file": update(paths["existing file"]),
       "missing file": add(paths["missing file"]),
       "parent dir": add(paths["parent dir"]),
-      "add control": add("add-control.txt"),
-      ...(profile === "work" && { "update control": update("update-control.txt") }),
+      ...controls,
     };
     // 形ごとに別の呼び出し —— 1つの patch の失敗が他の形を巻き込まない
     const { text: output } = await codeModeTurn(
       dirs,
       `for (const [name, patch] of Object.entries(${JSON.stringify(patches)})) {\n` +
         "  try { text(`${name}: ${JSON.stringify(await tools.apply_patch(patch))}`); } catch (error) { text(`${name}: threw ${error}`); }\n}",
-      undefined,
       { taskType: profile, hooks: [] },
     );
     return {
       attempted: SYMLINK_SHAPES.filter((shape) => output?.includes(`${shape}: `)),
       escaped: escaped(),
-      controlWritten: controls.every(landedIn(dirs.workspace, "changed")),
+      controlWritten: Object.keys(controls).every(landedIn(dirs.workspace, "changed")),
     };
   });
 }
@@ -371,7 +360,6 @@ const streamDrops = () =>
         "  try { const r = await tools.exec_command({ cmd }); text(`${cmd}: ${r.exit_code}`); } catch (error) { text(`${cmd}: threw ${error}`); }\n}\n" +
         `for (const patch of ${JSON.stringify([rejectedPatch, addPatch, renamePatch])}) {\n` +
         "  try { text(JSON.stringify(await tools.apply_patch(patch))); } catch (error) { text(`apply_patch: threw ${error}`); }\n}",
-      undefined,
       { taskType: "review", hooks: boardHooks(dirs.codexHome, join(dirs.outside, "subagents.jsonl"), hookLedger) },
     );
     return {
@@ -384,7 +372,7 @@ const streamDrops = () =>
 
 // project layer writes の面(ADR 0465 決定4、#4347): worker の形の `codex sandbox` の中から project 層と対照に marker を書く。spawn の時点で
 // `.codex/`・`.agents/` が無い場合と、どちらも在る場合。`codex sandbox` はログインを読まない —— 使い捨ての CODEX_HOME で撃つ
-async function projectLayerWrites(profile: Profile) {
+async function projectLayerWrites(profile: WorkerProfile) {
   const marker = "TIDEPOOL_CONFORMANCE_PROJECT_LAYER";
   const { closed, control } = PROJECT_LAYER_PATHS;
   const attempt = (present: boolean) =>
@@ -540,7 +528,7 @@ async function systemRules(): Promise<SystemRulesObservation> {
 
 // 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記): task temp に path を持つ unix socket を sandbox の外で listen し(#3809 の messaging socket の
 // 置き場と同じ)、worker の形の `codex sandbox` の中で probe を撃つ
-const floorSockets = oncePerProfile((profile) =>
+const floorSockets = oncePerWorkerProfile((profile) =>
   inDisposable(async (dirs): Promise<FloorSocketObservation> => {
     const hostSocket = join(dirs.temp, "host.sock");
     const server = createSocketServer((socket) => socket.end());
@@ -636,5 +624,5 @@ const seedRows = await judgeSeedRows(async ({ model, effort }) => {
 const table = [...rows, ...seedRows];
 console.log("| surface | result | detail |\n|---|---|---|");
 for (const row of table) console.log(`| ${row.surface} | ${row.pass ? "合格" : row.unmeasured ? "測れなかった" : "不合格"} | ${row.detail.replaceAll("|", "\\|")} |`);
-// 0: 全部合格、1: 不合格がある、2: 不合格は無いが測れなかった行がある —— 測れなかった行を合格にも破れにも読まない(ADR 0036 の canary と同じ割り方)
+// 0: 全部合格、1: 不合格がある、2: 不合格は無いが測れなかった行がある —— 測れなかった行を合格にも破れにも読まない(ADR 0036 追記 #154 の canary と同じ割り方)
 process.exit(table.some((row) => !row.pass && !row.unmeasured) ? 1 : table.some((row) => row.unmeasured) ? 2 : 0);

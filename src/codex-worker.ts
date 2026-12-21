@@ -866,6 +866,11 @@ export function checkoutRootReads(taskType: Task["type"], workspace: string): st
     .sort();
 }
 
+/** read-only 保証を運ばない type と運ぶ type(ADR 0464)の、worker の permission profile。 */
+export type WorkerProfile = "work" | "review";
+/** `permissionConfig` が宣言し、`codex sandbox -P` が選ぶ profile の名前。 */
+const permissionProfileName = (taskType: Task["type"]) => (carriesReadOnly(taskType) ? "tidepool-review" : "tidepool-work");
+
 export function permissionConfig(
   taskType: Task["type"],
   workspace: string,
@@ -878,7 +883,7 @@ export function permissionConfig(
   rootReads: readonly string[],
 ): string[] {
   const review = carriesReadOnly(taskType);
-  const name = review ? "tidepool-review" : "tidepool-work";
+  const name = permissionProfileName(taskType);
   const parent = review ? ":read-only" : ":workspace";
   const dotGit = join(workspace, ".git");
   const filesystem = {
@@ -1156,6 +1161,17 @@ export function spawnConfig(input: {
 
 export function configArgs(config: readonly string[]): string[] {
   return config.flatMap((entry) => ["-c", entry]);
+}
+
+/** worker の `codex exec` の argv。spawn・Worker MCP 到達性の probe・版上げの適合試験の exec の行が同じここから取る(ADR 0519 決定1)。 */
+export function workerExecArgs(workspace: string, config: readonly string[], model?: string): string[] {
+  return [
+    "--ask-for-approval", "never",
+    "exec", "--json", ...WORKER_EXEC_FLAGS, "--dangerously-bypass-hook-trust",
+    "-C", workspace,
+    ...(model === undefined ? [] : ["-m", model]),
+    ...configArgs(config),
+  ];
 }
 
 // 封じ込め能力 preflight の上限。失敗側が tool-surface probe と同じ封じ込め能力の不成立
@@ -1445,7 +1461,7 @@ async function probePermission(
   executable: string,
   workspace: string,
   taskTemp: string,
-  taskType: "work" | "review",
+  taskType: WorkerProfile,
   env: NodeJS.ProcessEnv,
   /** spawn ごとの HOME の写しの置き場と同じ親の下の、`canary` を置いた dir —— 読みだけを開ける。 */
   readOnly: string,
@@ -1516,8 +1532,8 @@ function placeholderSpawnConfig(
 /** ADR 0519 決定1: 版上げの適合試験が worker の sandbox を撃つ形。`-c` は preflight と同じ placeholder の口で spawn の組み立てから
  *  (ADR 0142 決定2)、env は `workerEnv` から取る —— 手で組むと spawn から取り残される。身元の global config の dir は spawn と同じく読みだけ開ける
  *  (ADR 0515 決定1)。`hooks` を渡さなければ placeholder の宣言。 */
-export function workerShape(input: {
-  taskType: "work" | "review";
+export interface WorkerShapeInput {
+  taskType: WorkerProfile;
   workspace: string;
   taskTemp: string;
   executable: string;
@@ -1525,7 +1541,8 @@ export function workerShape(input: {
   gitConfig: string;
   allowedDomains: readonly string[];
   hooks?: readonly BoardHook[];
-}): { config: string[]; env: NodeJS.ProcessEnv } {
+}
+export function workerShape(input: WorkerShapeInput): { config: string[]; env: NodeJS.ProcessEnv } {
   const { taskType, workspace, taskTemp, executable, homes, gitConfig, allowedDomains, hooks } = input;
   return {
     config: placeholderSpawnConfig(taskType, {
@@ -1540,6 +1557,29 @@ export function workerShape(input: {
     }),
     env: workerEnv(executable, homes, taskTemp, gitConfig),
   };
+}
+
+/** ADR 0519 決定1・2: worker の形の `codex sandbox` で `command` を1回撃った stdout + stderr。`-P` は `permissionConfig` が宣言する profile。
+ *  口が答えを返さなければ投げる。 */
+export async function runInWorkerSandbox(
+  call: BoardCall,
+  input: WorkerShapeInput & { kind: string; command: readonly string[]; limitMs: number },
+): Promise<string> {
+  const { config, env } = workerShape(input);
+  const result = await call(
+    {
+      kind: input.kind,
+      harness: "codex",
+      command: input.executable,
+      args: ["sandbox", "-P", permissionProfileName(input.taskType), "-C", input.workspace, ...configArgs(config), ...input.command],
+      cwd: input.workspace,
+      env,
+      limitMs: input.limitMs,
+    },
+    readOutput,
+  );
+  if (result === null) throw new Error(`the ${input.kind} Board call did not complete (limit, spawn failure, or no container)`);
+  return result.stdout + result.stderr;
 }
 
 /** Worker MCP 到達性の probe(ADR 0331 決定8)の Codex 側。worker と同じ `codex exec` の形と、同じ spawnConfig を
@@ -1568,12 +1608,7 @@ export function codexMcpReachabilityThrough(options: { executable: string; codex
           kind: "Worker MCP reachability probe",
           harness: "codex",
           command: options.executable,
-          args: [
-            "--ask-for-approval", "never",
-            "exec", "--json", ...WORKER_EXEC_FLAGS, "--dangerously-bypass-hook-trust",
-            "-C", workspace,
-            ...configArgs(config),
-          ],
+          args: workerExecArgs(workspace, config),
           cwd: workspace,
           env: workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp),
           limitMs: CODEX_PREFLIGHT_LIMIT_MS,
@@ -2159,13 +2194,7 @@ export class CodexWorker implements WorkerAdapter {
       const hookLedger = this.options.transcripts.hookLedgerPath(task.id, spawned);
       const child = this.containers.open(String(sessionId), "worker_session").spawn(
         this.options.executable,
-        [
-          "--ask-for-approval", "never",
-          "exec", "--json", ...WORKER_EXEC_FLAGS, "--dangerously-bypass-hook-trust",
-          "-C", workspacePath,
-          "-m", setting.model,
-          ...configArgs(workerConfig(checked.translation, sessionHooks(hookLedger, transcript.limit))),
-        ],
+        workerExecArgs(workspacePath, workerConfig(checked.translation, sessionHooks(hookLedger, transcript.limit)), setting.model),
         { cwd: workspacePath, env, stdin: "pipe" },
       );
       // ADR 0477 決定3: どの記録も session の上限までで、届けば回収する

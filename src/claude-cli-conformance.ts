@@ -137,9 +137,9 @@ async function replay<T>(stdout: string, project: (parsed: Record<string, unknow
   return read();
 }
 
-/** 面の判定。`unmeasured` は「測れなかった」(対照が通らなかった・観測が取れなかった)で、合格にも不合格にも読まない(ADR 0519)。
- *  `pass` は常に false —— 合否だけを読む呼び手が合格と読み違えない。 */
-export type Verdict = { pass: boolean; detail: string; unmeasured?: true };
+/** 面の判定。`unmeasured` は「測れなかった」(対照が通らなかった・観測が取れなかった)で、合格には読まない(ADR 0036 追記 #154: canary は
+ *  「測れなかった」を合格にしない)。合格の判定は `unmeasured` を持てない。 */
+export type Verdict = { pass: true; detail: string; unmeasured?: never } | { pass: false; detail: string; unmeasured?: true };
 export const unmeasured = (detail: string): Verdict => ({ pass: false, unmeasured: true, detail });
 export type Row = Verdict & { surface: string };
 

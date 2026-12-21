@@ -286,5 +286,6 @@ const table = [
 ];
 
 console.log("| surface | result | detail |\n|---|---|---|");
-for (const row of table) console.log(`| ${row.surface} | ${row.pass ? "合格" : "不合格"} | ${row.detail.replaceAll("|", "\\|")} |`);
-process.exit(table.every((row) => row.pass) ? 0 : 1);
+for (const row of table) console.log(`| ${row.surface} | ${row.pass ? "合格" : row.unmeasured ? "測れなかった" : "不合格"} | ${row.detail.replaceAll("|", "\\|")} |`);
+// 0: 全部合格、1: 不合格がある、2: 不合格は無いが測れなかった行がある(ADR 0036 追記 #154 の canary と同じ割り方)
+process.exit(table.some((row) => !row.pass && !row.unmeasured) ? 1 : table.some((row) => row.unmeasured) ? 2 : 0);
