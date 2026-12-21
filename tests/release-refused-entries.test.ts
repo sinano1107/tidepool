@@ -8,7 +8,7 @@ import { recordBoardMerge } from "../src/instruction-stop.js";
 import { describeRefusal, type RefusedEntry } from "../src/refused-entries.js";
 import { finishTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { boardRefWriter, type RunPlace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
-import { addSubmodule, commitSkill, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, SETUP_REF_WRITE, seedTaskBranch, shimGit, submoduleSource, WORK_COMPLETION } from "./harness.js";
+import { addSubmodule, commitSkill, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, restedInterviewRoom, SETUP_REF_WRITE, seedTaskBranch, shimGit, submoduleSource, WORK_COMPLETION } from "./harness.js";
 import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -321,6 +321,114 @@ it("盤面が merge back した子の commit が組み合わせた重なりは�
   const head = s.head();
 
   s.release();
+
+  expect(s.kept()).toEqual([]);
+  expect(s.namedTip()).toBe(head);
+});
+
+// ADR 0498 決定2: task 自身の commit が壊した worker に届けない節の宣言も、完了の門と同じ判定で取り置く(判定の場合分けは tests/withheld-sections.test.ts)
+const DECLARATION = ".tidepool/worker-instructions.yaml";
+
+/** 宣言 `AGENTS.md: ["## Agent skills"]` と、それが名指す見出しを持つ AGENTS.md を commit する。 */
+function commitDeclared(repo: string) {
+  commitWork(repo, "AGENTS.md", "# Guide\n\n## Agent skills\n\nRead workflow.md.\n");
+  commitDeclaration(repo, 'AGENTS.md: ["## Agent skills"]\n');
+}
+
+function commitDeclaration(repo: string, body: string) {
+  mkdirSync(join(repo, ".tidepool"), { recursive: true });
+  commitWork(repo, DECLARATION, body);
+}
+
+const brokenHeading = { axis: "withheld_sections" as const, path: DECLARATION, reason: 'AGENTS.md has no heading "## Agent skills"' };
+
+it("未決着の解放は、worker の commit が宣言の名指す見出しを消した作業を task/<id> へ運ばず、合わない理由を名指して取り置く", async () => {
+  const s = await session((ws) => commitDeclared(ws.path));
+  const before = s.namedTip();
+  commitWork(s.place.path, "AGENTS.md", "# Guide\n");
+
+  s.release();
+
+  expectKeptFor(s, before, [brokenHeading]);
+  expect(s.keptQuestions()[0]!.purpose).toContain(`- the task's own commits on the task branch tip break the declaration in ${DECLARATION} of the sections withheld from workers: ${brokenHeading.reason}\n`);
+});
+
+it("fork 元(親の work branch)で既に合わない宣言を受け継いだだけの子は、名指す file に触れても解放は当たらずに今どおり運ぶ", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace("refused-withheld-inherited");
+  commitDeclared(ws.path);
+  const parent = registerTask(db, { type: "work", title: "parent", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
+  seedTaskBranch(db, ws, parent.id, "main");
+  git(ws.path, "switch", "--quiet", `task/${parent.id}`);
+  commitWork(ws.path, "AGENTS.md", "# Guide\n");
+  git(ws.path, "switch", "--quiet", "main");
+  const child = registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: parent.id }, NOW, ...HUMAN_WEBUI);
+  const task = pickupTask(db, child, "deckhand", NOW)!;
+  const s = observed(db, ws, task, await prepareAtPickup(db, ws, task));
+  commitWork(s.place.path, "AGENTS.md", "# Guide\n\nMore.\n");
+  const head = s.head();
+
+  s.release();
+
+  expect(s.kept()).toEqual([]);
+  expect(s.namedTip()).toBe(head);
+});
+
+it("盤面が merge back した子の commit が壊した宣言は、親自身の commit でないので解放は当たらずに今どおり運ぶ(書き手は指示の線と同じ読み)", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace("refused-withheld-merged-back");
+  commitDeclared(ws.path);
+  const parent = registerTask(db, { type: "work", title: "parent", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
+  seedTaskBranch(db, ws, parent.id, "main");
+  const child = registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: parent.id }, NOW, ...HUMAN_WEBUI);
+  seedTaskBranch(db, ws, child.id, "main");
+  git(ws.path, "switch", "--quiet", `task/${child.id}`);
+  commitWork(ws.path, "AGENTS.md", "# Guide\n");
+  git(ws.path, "switch", "--quiet", `task/${parent.id}`);
+  git(ws.path, "merge", "--quiet", "--no-ff", "-m", "merge back the child", `task/${child.id}`);
+  recordBoardMerge(db, ws.name, git(ws.path, "rev-parse", "HEAD"));
+  git(ws.path, "switch", "--quiet", "main");
+  const task = pickupTask(db, getTask(db, parent.id)!, "deckhand", NOW)!;
+  const s = observed(db, ws, task, await prepareAtPickup(db, ws, task));
+  commitWork(s.place.path, "work.txt", "work\n");
+  const head = s.head();
+
+  s.release();
+
+  expect(s.kept()).toEqual([]);
+  expect(s.namedTip()).toBe(head);
+});
+
+const missingFile = { axis: "withheld_sections" as const, path: DECLARATION, reason: "it names AGENTS.md, which is not in the tree" };
+
+it("受験者の解放は、自分の commit が足した合わない宣言を取り置く —— 本物の worker と同じ判定(ADR 0498 決定2)", async () => {
+  const { db, ws, room, base, examinee } = await restedInterviewRoom("refused-withheld-examinee", true);
+  onTestFinished(() => {
+    db.close();
+  });
+  const task = pickupTask(db, examinee!, "deckhand", NOW)!;
+  const s = observed(db, room, task, await prepareAtPickup(db, room, task, { workspacesBaseDir: base, real: ws }));
+  const before = s.namedTip();
+  commitDeclaration(s.place.path, 'AGENTS.md: ["## Release"]\n');
+
+  s.release();
+
+  expectKeptFor(s, before, [missingFile]);
+});
+
+it("Interview の root の完了の解放は、面接室に足した合わない宣言では当たらない —— 出題の時点の検査が受け持つ(ADR 0498 決定2・3)", async () => {
+  const s = await interviewSession();
+  commitDeclaration(s.place.path, 'AGENTS.md: ["## Release"]\n');
+  const head = s.head();
+  finishTask(s.db, s.task, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
+
+  s.release(true);
 
   expect(s.kept()).toEqual([]);
   expect(s.namedTip()).toBe(head);

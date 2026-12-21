@@ -1,7 +1,10 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { WithheldSectionsMismatchError, withheldSectionsPlan } from "../src/withheld-sections.js";
+import { diffTreeEntries } from "../src/git.js";
+import { describeRefusal } from "../src/refused-entries.js";
+import { ownWithheldSectionsMismatch, WithheldSectionsMismatchError, withheldSectionsPlan } from "../src/withheld-sections.js";
+import { leaks } from "./board-term-check.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -101,4 +104,58 @@ it("名指した file ごとに、tree の mode と節を落とした本文を�
     declaration: git(ws.path, "rev-parse", "HEAD:.tidepool/worker-instructions.yaml"),
     files: [{ path: "AGENTS.md", mode: "100644", body: "# Guide\n\n## Agent skills\n\n## Testing\n\nRun npm test.\n", headings: ["## Agent skills > ### Workflow"] }],
   });
+});
+
+// ADR 0498 決定2: 完了の門と門の無い解放が呼ぶ判定 —— 始点で合い、tip で合わず、task 自身の commit が宣言か宣言が名指す file に触れたときだけ当たる。
+// 書き手の読み(指示の線と同じ)は呼び手が渡す。門と解放の配線は tests/release-refused-entries.test.ts。
+
+/** `base` から `commit` で tip を作り、判定を呼ぶ。`own` は task 自身が書いたと読む path を選ぶ(既定はすべて)。 */
+function judgeOwn(ws: { name: string; path: string }, base: string, own: (paths: string[]) => string[] = (paths) => paths) {
+  const tip = git(ws.path, "rev-parse", "HEAD");
+  return ownWithheldSectionsMismatch(ws, { base, tip, delta: diffTreeEntries(ws.path, base, tip) }, own);
+}
+
+it("task 自身の commit が宣言の名指す見出しを消したら、file と見出しを名指す理由を返す", async () => {
+  const { ws } = await declaredRepo('AGENTS.md: ["## Agent skills"]\n');
+  const base = git(ws.path, "rev-parse", "HEAD");
+  commitWork(ws.path, "AGENTS.md", "# Guide\n\n## Testing\n\nRun npm test.\n");
+
+  expect(judgeOwn(ws, base)).toBe('AGENTS.md has no heading "## Agent skills"');
+});
+
+it("task 自身の commit が無い見出しを名指す宣言を足したら当たる —— 宣言の無い始点は合うと数える", async () => {
+  const ws = await makeWorkspace("withheld-own-added");
+  commitWork(ws.path, "AGENTS.md", GUIDE);
+  const base = git(ws.path, "rev-parse", "HEAD");
+  mkdirSync(join(ws.path, ".tidepool"), { recursive: true });
+  commitWork(ws.path, ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Release"]\n');
+
+  expect(judgeOwn(ws, base)).toBe('AGENTS.md has no heading "## Release"');
+});
+
+it("始点で既に合わない宣言を受け継いだだけなら、task が名指す file に触れても当たらない", async () => {
+  const { ws } = await declaredRepo('AGENTS.md: ["## Release"]\n');
+  const base = git(ws.path, "rev-parse", "HEAD");
+  commitWork(ws.path, "AGENTS.md", `${GUIDE}\nMore.\n`);
+
+  expect(judgeOwn(ws, base)).toBeUndefined();
+});
+
+it("宣言にも名指す file にも task 自身が書いていなければ(子の merge back が組み合わせた壊れ)当たらない", async () => {
+  const { ws } = await declaredRepo('AGENTS.md: ["## Agent skills"]\n');
+  const base = git(ws.path, "rev-parse", "HEAD");
+  commitWork(ws.path, "AGENTS.md", "# Guide\n");
+  commitWork(ws.path, "work.txt", "work\n");
+
+  expect(judgeOwn(ws, base, (paths) => paths.filter((path) => path === "work.txt"))).toBeUndefined();
+});
+
+it("拒否の文は宣言の file と理由を名指し、宣言を直すか名指すものを戻して commit し直す手を言い、盤面の語を定義なしに使わない", () => {
+  const text = describeRefusal({ axis: "withheld_sections", reason: 'AGENTS.md has no heading "## Agent skills"' });
+
+  expect(text).toBe(
+    "the task's own commits on the task branch tip break the declaration in .tidepool/worker-instructions.yaml of the sections withheld from workers: " +
+      'AGENTS.md has no heading "## Agent skills" — fix the declaration, or put back the file or heading it names, and commit, then call complete_task again',
+  );
+  expect(leaks(new Map([["withheld sections refusal", text]]))).toEqual([]);
 });

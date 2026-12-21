@@ -159,7 +159,7 @@ import {
 } from "./github-auth.js";
 import { wrapReferencesInBackticks } from "./github-body.js";
 import { countHeldCheckout } from "./held-checkout.js";
-import type { InstructionVersion, InstructionWrite } from "./instruction-files.js";
+import { type InstructionVersion, type InstructionWrite, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import { branchCutShaOf, type JudgedTip, judgedTip, judgeIntakeInstructions, pathsWrittenByTask, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
@@ -296,7 +296,7 @@ import {
   teardownUnfinishedUnder,
   wasOverCopyLimit,
 } from "./tasks.js";
-import { SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
+import { ownWithheldSectionsMismatch, SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
 import { BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
@@ -1111,6 +1111,9 @@ export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: 
     ...gitlinkChanges(judged.delta).map((path) => ({ axis: "gitlink" as const, path })),
     ...ownSkillNameOverlaps(named.path, judged, (paths) => pathsWrittenByTask(db, named, task, tip, paths)).map((path) => ({ axis: "skill_name_overlap" as const, path })),
   ];
+  // ADR 0498 決定2・3: 節の宣言の壊れは書き手の task に返す —— Interview の root の面接室は出題の時点の検査が受け持つ
+  const sections = task.type === "interview" ? undefined : ownWithheldSectionsMismatch(named, judged, (paths) => pathsWrittenByTask(db, named, task, tip, paths));
+  if (sections !== undefined) entries.push({ axis: "withheld_sections", path: WORKER_INSTRUCTIONS_PATH, reason: sections });
   if (entries.length === 0 && unrecordableNested) entries.push(...unrecordableNested().map((path) => ({ axis: "nested_repo" as const, path })));
   const refused: RefusedWork = { kind: "diff", start, entries };
   const [refusal] = refusals(refused);
