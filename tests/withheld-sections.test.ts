@@ -150,6 +150,30 @@ it("宣言にも名指す file にも task 自身が書いていなければ(子
   expect(judgeOwn(ws, base, (paths) => paths.filter((path) => path === "work.txt"))).toBeUndefined();
 });
 
+it("task 自身が書いた名指す file が合わない理由の file でなければ(子の merge back が別の file を壊した)当たらない", async () => {
+  const ws = await makeWorkspace("withheld-own-other-file");
+  commitWork(ws.path, "AGENTS.md", GUIDE);
+  commitWork(ws.path, "CLAUDE.md", GUIDE);
+  mkdirSync(join(ws.path, ".tidepool"), { recursive: true });
+  commitWork(ws.path, ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Agent skills"]\nCLAUDE.md: ["## Agent skills"]\n');
+  const base = git(ws.path, "rev-parse", "HEAD");
+  commitWork(ws.path, "AGENTS.md", `${GUIDE}\nMore.\n`);
+  commitWork(ws.path, "CLAUDE.md", "# Guide\n");
+
+  expect(judgeOwn(ws, base, (paths) => paths.filter((path) => path === "AGENTS.md"))).toBeUndefined();
+});
+
+it("task 自身の commit が、子の merge back が足した宣言だけが名指す見出しを消したら当たる", async () => {
+  const ws = await makeWorkspace("withheld-own-tip-named");
+  commitWork(ws.path, "AGENTS.md", GUIDE);
+  const base = git(ws.path, "rev-parse", "HEAD");
+  mkdirSync(join(ws.path, ".tidepool"), { recursive: true });
+  commitWork(ws.path, ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Agent skills"]\n');
+  commitWork(ws.path, "AGENTS.md", "# Guide\n");
+
+  expect(judgeOwn(ws, base, (paths) => paths.filter((path) => path === "AGENTS.md"))).toBe('AGENTS.md has no heading "## Agent skills"');
+});
+
 it("拒否の文は宣言の file と理由を名指し、宣言を直すか名指すものを戻して commit し直す手を言い、盤面の語を定義なしに使わない", () => {
   const text = describeRefusal({ axis: "withheld_sections", reason: 'AGENTS.md has no heading "## Agent skills"' });
 

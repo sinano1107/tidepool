@@ -107,9 +107,8 @@ it("worker が bit を外して書き換えを commit しても黙って運ば�
 
   const refused = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
-  // 文面は domain 層(tests/withheld-sections.test.ts)が述べる —— ここは worker への拒否と名指しだけ
+  // 文面は domain 層(tests/withheld-sections.test.ts)が述べる —— ここは worker への拒否だけ
   expect(refused.isError).toBe(true);
-  expect(refused.content[0].text).toContain('AGENTS.md has no heading "## Agent skills > ### Workflow"');
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 });
 
@@ -297,7 +296,7 @@ it("人間の手の commit が壊した宣言は、spawn せずにその task �
 
   const failure = (await questions(t)).find((q: any) => q.parent_id === child.id && q.status === "todo");
   expect(failure.title).toBe("worker never started for task: tidy the docs");
-  expect(failure.purpose).toContain('AGENTS.md has no heading "## Agent skills > ### Release"');
+  // 本文が投げた文を持つことは tests/spawn-failure.test.ts、文が file と見出しを名指すことは tests/task-checkout.test.ts が述べる
   expect(failure.question_items[0].options).toEqual(["abandon"]);
   expect(t.worker.started.some(({ id }) => id === child.id)).toBe(false);
   expect(await openWorkspaceQuarantine(ws.name)).toBeUndefined();
