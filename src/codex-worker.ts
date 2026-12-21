@@ -1376,7 +1376,7 @@ async function probeWorkAppServer(
 }
 
 // ADR 0512 決定3: 42・43 は spawn ごとの HOME の写しの置き場と同じ形の read の行(盤面の家の codexHomesDir の下)を確かめる
-// ADR 0517 決定3: unix socket は検査しない(38 は欠番)—— proxy なしのこの形では、行の有無によらず繋げてしまう
+// ADR 0519 決定3: unix socket は検査しない(38 は欠番)—— 繋げないことの行は CLI の版と盤面の設定だけで答えが決まるので、版上げの適合試験が持つ
 const PERMISSION_CANARY = `
 const fs = require("node:fs");
 const http = require("node:http");
@@ -1449,6 +1449,8 @@ async function probePermission(
   env: NodeJS.ProcessEnv,
   /** spawn ごとの HOME の写しの置き場と同じ親の下の、`canary` を置いた dir —— 読みだけを開ける。 */
   readOnly: string,
+  /** ADR 0519 決定1: spawn と同じ組み立ての設定の全部(proxy と shell の env の方針を含む)。根の entry を読むので、見本を置いた後に組む。 */
+  config: (taskType: Task["type"]) => string[],
 ): Promise<void> {
   const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), "tidepool-codex-outside-")));
   // `:slash_tmp` の deny は tmpdir() 側、`:root` の deny は homedir() 側が測る(Linux、issue #712)
@@ -1475,7 +1477,7 @@ async function probePermission(
         "sandbox",
         "-P", `tidepool-${taskType}`,
         "-C", workspace,
-        ...configArgs(permissionConfig(taskType, workspace, taskTemp, executable, [], [readOnly], checkoutRootReads(taskType, workspace))),
+        ...configArgs(config(taskType)),
         process.execPath,
         canary,
         workspace,
@@ -1495,10 +1497,11 @@ async function probePermission(
 
 /** 形の正しい placeholder の spawn 設定(ADR 0142 決定2)。preflight の strict parse と回答時の組の検査が問うのは、
  *  parse と skill の閉じ方だけ —— task に依る値は placeholder でよい。Worker MCP 到達性の probe は繋ぐ先が問いなので
- *  `mcpUrl` だけを実物で上書きする(ADR 0331 決定8)。 */
+ *  `mcpUrl` だけを実物で上書きする(ADR 0331 決定8)。permission canary は床の形を問うので、同じこれの全部を `codex sandbox` に渡す
+ *  (ADR 0519 決定1)—— task に依る値は床の答えを変えない。 */
 function placeholderSpawnConfig(
   taskType: Task["type"],
-  { codexHome, ...input }: Pick<Parameters<typeof spawnConfig>[0], "workspace" | "allowedDomains" | "taskTemp" | "executable" | "skills"> & { codexHome: string; mcpUrl?: string },
+  { codexHome, ...input }: Pick<Parameters<typeof spawnConfig>[0], "workspace" | "allowedDomains" | "readPaths" | "taskTemp" | "executable" | "skills"> & { codexHome: string; mcpUrl?: string },
 ): string[] {
   return spawnConfig({
     taskType,
@@ -1580,13 +1583,17 @@ export function codexMcpReachabilityThrough(options: { executable: string; codex
 }
 
 /** task の無い起動の置き場(ADR 0477 決定4): task temp と空の `HOME`(ADR 0510 決定2)と、task temp の下の worker のコマンドの `HOME`(ADR 0518 決定1)。
- *  `dir` は worker の区画の使い捨ての dir。 */
-function probePlaces(dir: string) {
-  const places = { taskTemp: join(dir, "temp"), home: join(dir, "home") };
-  for (const place of Object.values(places)) mkdirSync(place);
-  makeCommandHome(places.taskTemp);
-  return places;
+ *  `dir` は worker の区画の使い捨ての dir。`taskTemp` を渡さなければ `dir` の下に作る。 */
+function probePlaces(dir: string, taskTemp = join(dir, "temp")) {
+  const home = join(dir, "home");
+  mkdirSync(home);
+  mkdirSync(taskTemp, { recursive: true });
+  makeCommandHome(taskTemp);
+  return { taskTemp, home };
 }
+
+/** 盤面の task id と同じ長さの placeholder。nil UUID なので `randomUUID()`(v4)の task id とは重ならない。 */
+const PLACEHOLDER_TASK_ID = "00000000-0000-0000-0000-000000000000";
 
 /** worker の checkout に見立てる空の git repo —— 実物と同じく区画に在り、Linux の `:root` の deny の下(issue #712)。 */
 function probeWorkspace(dir: string): string {
@@ -1607,65 +1614,71 @@ async function actualCodexCapability(options: {
   // ADR 0512 決定3: worker の写しの read の行と同じ置き場(盤面の家の `codexHomesDir`)に、canary が読む dir を作る
   mkdirSync(options.codexHomesDir, { recursive: true });
   const readOnlyHome = realpathSync(mkdtempSync(join(options.codexHomesDir, "tidepool-codex-preflight-read-")));
-  const observed = await call.inArea("tidepool-codex-preflight-", async (dir): Promise<CodexCapabilityObservation> => {
-    const { taskTemp, home } = probePlaces(dir);
-    const workspace = probeWorkspace(dir);
-    // ADR 0259 決定4: どの workspace の checkout も cwd にしない —— 問うのはホストの性質だけ
-    const emptyCwd = join(dir, "cwd");
-    mkdirSync(emptyCwd);
-    const env = workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp);
-    const cliVersion = (await runFile(call, options.executable, ["--version"], { cwd: emptyCwd, env })).trim();
-    // ADR 0259 決定2: 閉じる skill は worker と同じく Codex 自身の列挙から
-    const skills = await enumerateSkills(
-      codexCommandThrough(call, PREFLIGHT_KIND, CODEX_PREFLIGHT_LIMIT_MS),
-      options.executable,
-      env,
-      emptyCwd,
-    );
-    const config = [...closedSurfaceConfig(), 'developer_instructions=""', skills];
-    const promptInput = await runFile(
-      call,
-      options.executable,
-      // debug は stdin を読まないので、この短い定数だけは argv に置く。worker は stdin(ADR 0326)。
-      ["debug", "prompt-input", ...configArgs(config), CODEX_PROMPT_MARKER],
-      { cwd: emptyCwd, env },
-    );
-    const features = await runFile(
-      call,
-      options.executable,
-      ["features", "list", ...configArgs(config)],
-      { cwd: emptyCwd, env },
-    );
-    // 先頭 field が name、末尾 field が state。stage 列は空白を含みうる(under development)ので数えない。
-    const observedFeatures = Object.fromEntries(
-      features.trim().split("\n").map((line) => {
-        const fields = line.trim().split(/\s+/);
-        return [fields[0] ?? "", fields.at(-1) ?? ""] as const;
-      }),
-    );
-    const readOnly = join(readOnlyHome, ".agents/skills");
-    mkdirSync(readOnly, { recursive: true });
-    writeFileSync(join(readOnly, "canary"), "readable\n");
-    await probePermission(call, options.executable, workspace, taskTemp, "work", env, readOnly);
-    await probePermission(call, options.executable, workspace, taskTemp, "review", env, readOnly);
-    installBoardHooks(options.codexHome);
-    return {
-      cliVersion,
-      skills: observedSkills(promptInput),
-      workerPrompts: observedWorkerPrompts(promptInput),
-      agentsMdLayer: observedAgentsMdLayer(promptInput),
-      ...await probeWorkAppServer(call, options.executable, env, emptyCwd, (taskType) =>
+  const observed = await call.inArea("tidepool-codex-preflight-", (dir) =>
+    // ADR 0519 決定1: task temp は盤面と同じ作り方 —— 区画の直下に task id と同じ長さの接頭辞で置き、socket の path の上限で答えを変えない
+    call.inArea(taskTempPrefix(PLACEHOLDER_TASK_ID), async (placeholderTaskTemp): Promise<CodexCapabilityObservation> => {
+      const { taskTemp, home } = probePlaces(dir, placeholderTaskTemp);
+      const workspace = probeWorkspace(dir);
+      // ADR 0259 決定4: どの workspace の checkout も cwd にしない —— 問うのはホストの性質だけ
+      const emptyCwd = join(dir, "cwd");
+      mkdirSync(emptyCwd);
+      const env = workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp);
+      const cliVersion = (await runFile(call, options.executable, ["--version"], { cwd: emptyCwd, env })).trim();
+      // ADR 0259 決定2: 閉じる skill は worker と同じく Codex 自身の列挙から
+      const skills = await enumerateSkills(
+        codexCommandThrough(call, PREFLIGHT_KIND, CODEX_PREFLIGHT_LIMIT_MS),
+        options.executable,
+        env,
+        emptyCwd,
+      );
+      const config = [...closedSurfaceConfig(), 'developer_instructions=""', skills];
+      const promptInput = await runFile(
+        call,
+        options.executable,
+        // debug は stdin を読まないので、この短い定数だけは argv に置く。worker は stdin(ADR 0326)。
+        ["debug", "prompt-input", ...configArgs(config), CODEX_PROMPT_MARKER],
+        { cwd: emptyCwd, env },
+      );
+      const features = await runFile(
+        call,
+        options.executable,
+        ["features", "list", ...configArgs(config)],
+        { cwd: emptyCwd, env },
+      );
+      // 先頭 field が name、末尾 field が state。stage 列は空白を含みうる(under development)ので数えない。
+      const observedFeatures = Object.fromEntries(
+        features.trim().split("\n").map((line) => {
+          const fields = line.trim().split(/\s+/);
+          return [fields[0] ?? "", fields.at(-1) ?? ""] as const;
+        }),
+      );
+      const readOnly = join(readOnlyHome, ".agents/skills");
+      mkdirSync(readOnly, { recursive: true });
+      writeFileSync(join(readOnly, "canary"), "readable\n");
+      // ADR 0519 決定1: canary と strict parse は同じ placeholder の spawn の設定を読む。許可ドメインは空(ADR 0259 決定4)
+      const placeholderConfig = (taskType: Task["type"]) =>
         placeholderSpawnConfig(taskType, {
           workspace,
           allowedDomains: [],
+          readPaths: [readOnly],
           taskTemp,
           executable: options.executable,
           skills,
           codexHome: options.codexHome,
-        }), options.statFolder ?? statSync),
-      features: observedFeatures,
-    };
-  }).finally(() => removeTree(readOnlyHome));
+        });
+      await probePermission(call, options.executable, workspace, taskTemp, "work", env, readOnly, placeholderConfig);
+      await probePermission(call, options.executable, workspace, taskTemp, "review", env, readOnly, placeholderConfig);
+      installBoardHooks(options.codexHome);
+      return {
+        cliVersion,
+        skills: observedSkills(promptInput),
+        workerPrompts: observedWorkerPrompts(promptInput),
+        agentsMdLayer: observedAgentsMdLayer(promptInput),
+        ...await probeWorkAppServer(call, options.executable, env, emptyCwd, placeholderConfig, options.statFolder ?? statSync),
+        features: observedFeatures,
+      };
+    }),
+  ).finally(() => removeTree(readOnlyHome));
   if (!observed) throw new Error(NO_PLACE_IN_AREA);
   return observed;
 }
