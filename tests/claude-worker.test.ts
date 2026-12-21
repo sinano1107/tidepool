@@ -1258,10 +1258,10 @@ describe("ClaudeCodeWorker", () => {
     );
     expect(spec.env).toEqual(launch.env);
     expect(settings).toEqual(JSON.parse(readFileSync(settingsPath, "utf8")));
-    for (const name of ["--permission-mode", "--tools", "--disallowedTools", "--allowedTools", "--setting-sources", "--mcp-config", "--settings", "--append-system-prompt-file"]) {
-      expect(flag(spec.args, name)).toBe(flag(launch.args, name));
-    }
-    expect(spec.args).toContain("--strict-mcp-config");
+    // 適合試験の名指した差分(model / effort と turn の上限)だけを除けば、argv は丸ごと同じ
+    const deltas = ["--model", "--effort", "--max-turns"];
+    const withoutDeltas = (args: string[]) => args.filter((arg, i) => !deltas.includes(arg) && !deltas.includes(args[i - 1]!));
+    expect(withoutDeltas(spec.args)).toEqual(withoutDeltas(launch.args));
   });
 
   // ADR 0039(issue #145): ADR 0038 の床が届かない層 — ファイル操作でない

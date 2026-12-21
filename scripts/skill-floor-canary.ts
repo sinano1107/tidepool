@@ -45,6 +45,7 @@ import {
   skillFloorSpawn,
 } from "../src/skill-floor-canary.js";
 import { parseStreamLine } from "../src/stream-json.js";
+import { writeAgentGitConfig } from "../src/worker.js";
 import { plainGit } from "./conformance-plants.js";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "tidepool-skill-floor-")));
@@ -156,8 +157,14 @@ async function main(): Promise<0 | 1 | 2> {
   function run(label: string, kind: Plant, shape: SpawnShape, close: { skillOff: string[]; subagentDeny: string[] }, prompt: (s: Session) => string, sandbox = true) {
     const s = session(label);
     plant(kind, s);
+    // task ごとの入力の placeholder: 空の system prompt と、sandbox の外の git の身元(ADR 0515 決定1)
+    const systemPromptFile = join(s.temp, "system-prompt.txt");
+    writeFileSync(systemPromptFile, "");
+    const gitConfigDir = join(root, label, "git");
+    mkdirSync(gitConfigDir, { recursive: true });
     const { settings, args, env } = skillFloorSpawn(shape, {
-      workspace: s.ws, taskTemp: s.temp, configDir: s.config, ledger: s.ledger, settingsFile: s.settings, lib64: existsSync("/lib64"), ...close, sandbox,
+      workspace: s.ws, taskTemp: s.temp, configDir: s.config, gitConfig: writeAgentGitConfig(gitConfigDir, "canary"), ledger: s.ledger, settingsFile: s.settings,
+      systemPromptFile, lib64: existsSync("/lib64"), ...close, sandbox,
     });
     writeFileSync(s.settings, JSON.stringify(settings));
     return new Promise<{ s: Session; stream: string }>((resolve) => {

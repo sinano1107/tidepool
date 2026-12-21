@@ -66,7 +66,7 @@ export const workerShotSpec = ({
   });
 
 /** 適合試験の worker の形の走行が置く、task ごとの入力(path は script が用意する placeholder)。 */
-export type WorkerTurnPlaces = Pick<
+type WorkerTurnPlaces = Pick<
   ClaudeWorkerLaunchInput,
   "workspacePath" | "taskTemp" | "configDir" | "gitConfig" | "subagentLedger" | "subagentLedgerLimit" | "lib64" | "mcpConfigPath" | "settingsPath" | "systemPromptFile"
 >;

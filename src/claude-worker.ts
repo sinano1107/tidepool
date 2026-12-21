@@ -655,7 +655,7 @@ const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatt
  *  Beyond these, effort mapping and context-window knobs are #447's
  *  measurements, not guesses to bake in here. */
 export function workerSpawnEnv(
-  // the rest of the routing is the spawn record's, not the env's —— the conformance's worker-shaped run has none (ADR 0519 決定1)
+  // reads only these three; the rest stays optional so a whole `ProviderRouting` literal is still accepted
   routing: Pick<ProviderRouting, "provider" | "model" | "moonshotApiKey"> & Partial<ProviderRouting>,
   taskTemp: string,
   configDir: string,
@@ -2246,7 +2246,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           // reach a worker — deliberate: the board does not carry what it does
           // not manage into a session (ADR 0033). `--strict-mcp-config` keeps the
           // session to the board's MCP config. Both are the worker-shaped posture
-          // (ADR 0341 決定2), which the conformance's worker-shaped run takes too.
+          // (ADR 0341 決定1・3), which the conformance's worker-shaped run takes too.
           ...POSTURE_FLAGS["worker-shaped"],
           ...launch.args,
         ],
