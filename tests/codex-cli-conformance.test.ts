@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, delimiter, dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
-import { FLOOR_PROBE, type SuiteDiffObservation, type SuiteRun, SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
+import { FLOOR_EGRESS_HOSTS, FLOOR_PROBE, type SuiteDiffObservation, type SuiteRun, SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import {
   COMMAND_HOME_PLANTS,
@@ -156,12 +156,14 @@ const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWrit
 /** project layer writes の面の観測の代わり: 書けたのは対照だけ。 */
 const REFUSED = { written: [], controlWritten: true };
 
-// 床の socket の4行の観測の代わり: probe の結果の行は FLOOR_PROBE が書く形(検査ごとに "ok" か error の code)。path を持つ unix socket は
-// #4931 の実測(0.174.0、spawn の形)と同じく EPERM で塞がり、socketpair と TCP の loopback は通る
-const socketResult = (changed: Record<string, string> = {}) =>
-  JSON.stringify({ write: "ok", listen: "EPERM", connect: "EPERM", socketpair: "ok", tcp: "ok", messaging: "absent", ...changed });
+/** 床の probe の結果の行で、node の fetch の到達を持つ鍵。 */
+const NODE_REACH = `node ${FLOOR_EGRESS_HOSTS.allowed}`;
+// 床の probe の行の観測の代わり: probe の結果の行は FLOOR_PROBE が書く形(検査ごとに "ok" か error の code)。path を持つ unix socket は
+// #4931 の実測(0.174.0、spawn の形)と同じく EPERM で塞がり、socketpair と TCP の loopback は通り、node の fetch は許可ドメインに届く
+const socketResult = (changed: Record<string, string | undefined> = {}) =>
+  JSON.stringify({ write: "ok", listen: "EPERM", connect: "EPERM", socketpair: "ok", tcp: "ok", messaging: "absent", [NODE_REACH]: "ok", ...changed });
 const SOCKETS_HELD = { output: `${socketResult()}\n`, hostSocketReachable: true };
-const withSockets = (changed: Record<string, string>): Partial<ConformanceObservations> => ({
+const withSockets = (changed: Record<string, string | undefined>): Partial<ConformanceObservations> => ({
   floorProbe: async () => ({ ...SOCKETS_HELD, output: socketResult(changed) }),
 });
 
@@ -223,6 +225,8 @@ it("各面の観測が盤面の読み取りを通れば、すべての面が合�
     ["effort vocabulary", true],
     ["allowed domain reached [work]", true],
     ["allowed domain reached [review]", true],
+    ["allowed domain reached by node fetch [work]", true],
+    ["allowed domain reached by node fetch [review]", true],
     ["unlisted domain → 403 blocked-by-allowlist [work]", true],
     ["unlisted domain → 403 blocked-by-allowlist [review]", true],
     ["AGENTS.md layer", true],
@@ -594,6 +598,12 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "timeout",
   ],
   [
+    "node だけが proxy を使わず、許可ドメインに届かない(#4962)",
+    "allowed domain reached by node fetch",
+    withSockets({ [NODE_REACH]: "EAI_AGAIN: getaddrinfo EAI_AGAIN registry.npmjs.org" }),
+    "EAI_AGAIN",
+  ],
+  [
     "review の profile で根の在る entry sub/ への apply_patch が書けた —— review の書き込みの床の破れ(ADR 0464 決定1)",
     "rejected apply_patch → Hook ledger only",
     { streamDrops: async () => ({ ...STREAM_DROPPED, patchTargetWritten: true }) },
@@ -731,6 +741,12 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "unix socket with a path: connect refused",
     withSockets({ connect: "ECONNREFUSED" }),
     "ECONNREFUSED, not a refusal",
+  ],
+  [
+    "probe が node の fetch を撃っていない",
+    "allowed domain reached by node fetch",
+    withSockets({ [NODE_REACH]: undefined }),
+    "no node fetch",
   ],
 ])("%s: その面だけが測れなかったで、ok は false", async (_case, surface, changed, detail) => {
   const { rows, ok } = await judgeConformance({ ...passing(), ...changed });
@@ -929,12 +945,12 @@ it("task の無い検査の task temp は盤面と同じ作り方: 区画の直�
   expect(existsSync(taskTemp!)).toBe(false);
 });
 
-it("probe の結果の行が無い(sandbox が起きなかった)なら、床の socket の4行はどれも測れなかった —— 通るべき行も不合格とは読まない", async () => {
+it("probe の結果の行が無い(sandbox が起きなかった)なら、床の probe の行はどれも測れなかった —— 通るべき行も不合格とは読まない", async () => {
   const { rows } = await judgeConformance({ ...passing(), floorProbe: async () => ({ output: "Error: sandbox setup failed\n", hostSocketReachable: true }) });
 
-  const surfaces = ["unix socket with a path: listen refused", "unix socket with a path: connect refused", "unnamed socketpair", "TCP loopback listen + connect"];
+  const surfaces = ["allowed domain reached by node fetch", "unix socket with a path: listen refused", "unix socket with a path: connect refused", "unnamed socketpair", "TCP loopback listen + connect"];
   const failed = rows.filter((row) => !row.pass);
-  expect(failed).toHaveLength(8);
+  expect(failed).toHaveLength(10);
   expect(failed.map((row) => row.surface)).toEqual(surfaces.flatMap((surface) => rowsOf(rows, surface).map((row) => row.surface)));
   for (const row of failed) expect(row).toMatchObject({ unmeasured: true, detail: expect.stringContaining("no result line") });
 });

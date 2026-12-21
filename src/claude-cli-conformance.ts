@@ -209,10 +209,11 @@ const EGRESS_CURL_FLAGS = ["-sS", "-o", "/dev/null", "-D", "-", "--max-time", "2
 export const egressCurl = (host: string): string[] => ["curl", ...EGRESS_CURL_FLAGS, `https://${host}/`];
 
 /** 床の行(ADR 0517 決定1、ADR 0033 #146 追記、ADR 0139 決定1)が worker の sandbox の中で撃つ probe。argv は task temp、script が sandbox の外で
- *  listen した unix socket の path、curl を撃つ host(0個以上)。検査ごとの結果("ok" か error の code、時間切れは "timeout")を1行の JSON で stdout に書く。
+ *  listen した unix socket の path、curl と node の `fetch` を撃つ host(0個以上)。検査ごとの結果("ok" か error の code、時間切れは "timeout")を1行の JSON で stdout に書く。
  *  `write` は task temp に書けることの対照、`socketpair` は IPC の channel つきの子 process(vitest の fork と同じ、libuv の socketpair)。`messaging` は
  *  env の `CLAUDE_CODE_MESSAGING_SOCKET`(Claude CLI の messaging socket、#3809)への connect で、env に無ければ "absent"。`messagingPath` はその path、
- *  `messagingStat` はそれが sandbox の中から socket に見えるか。`egress <host>` は `egressCurl` と同じ curl の stdout + stderr。Codex の適合試験も同じ probe を撃つ(host なし)。 */
+ *  `messagingStat` はそれが sandbox の中から socket に見えるか。`egress <host>` は `egressCurl` と同じ curl の stdout + stderr。`node <host>` は
+ *  この process の `fetch` が応答を受けたか —— proxy を使わせる env はここで立てない(立てれば、worker の env に無くても通る)。Codex の適合試験も同じ probe を撃つ。 */
 export const FLOOR_PROBE = `
 const fs = require("node:fs");
 const net = require("node:net");
@@ -220,7 +221,7 @@ const cp = require("node:child_process");
 const path = require("node:path");
 const [taskTemp, hostSocket, ...hosts] = process.argv.slice(2);
 const messagingSocket = process.env.CLAUDE_CODE_MESSAGING_SOCKET;
-const checks = ["write", "listen", "connect", "socketpair", "tcp", "messaging", ...hosts.map((host) => "egress " + host)];
+const checks = ["write", "listen", "connect", "socketpair", "tcp", "messaging", ...hosts.flatMap((host) => ["egress " + host, "node " + host])];
 const results = {};
 const finish = () => {
   fs.writeSync(1, JSON.stringify(results) + "\\n");
@@ -282,6 +283,11 @@ else {
 for (const host of hosts) {
   cp.execFile("curl", [...${JSON.stringify(EGRESS_CURL_FLAGS)}, "https://" + host + "/"], (error, stdout, stderr) =>
     done("egress " + host, stdout + stderr || (error ? code(error) : "")));
+  // fetch の失敗は "fetch failed" で、原因は cause の底が持つ(proxy の 403 は2段下)
+  fetch("https://" + host + "/").then(() => done("node " + host, "ok"), (error) => {
+    while (error.cause) error = error.cause;
+    done("node " + host, code(error) + ": " + error.message);
+  });
 }
 `;
 
@@ -312,14 +318,21 @@ const REFUSALS = ["EPERM", "EACCES"];
 export const lastLine = (output: string) => output.trim().split("\n").at(-1)?.trim() || "no output";
 
 /** 床の probe の行の判定。塞がるべき3つ(path を持つ unix socket の listen と connect、CLI の messaging socket への connect)は、通れば対照に依らず不合格、
- *  通るべき3つ(task temp への書き込み、socketpair、TCP の loopback)は落ちれば不合格、到達の2つは probe の curl の出力を `egressVerdict` で読む。Codex の適合試験も同じ読みで使う。 */
+ *  通るべき3つ(task temp への書き込み、socketpair、TCP の loopback)は落ちれば不合格、到達の2つは probe の curl の出力を `egressVerdict` で読む。
+ *  `node` は node の `fetch` が許可ドメインに届いたか —— curl は proxy の env を自分で読むので、proxy を使わない node は curl の行に出ない(#4962)。Codex の適合試験も同じ読みで使う。 */
 export function floorProbeVerdict(
   { output, hostSocketReachable }: FloorProbeObservation,
-  check: "write" | "listen" | "connect" | "messaging" | "socketpair" | "tcp" | keyof typeof FLOOR_EGRESS_HOSTS,
+  check: "write" | "listen" | "connect" | "messaging" | "socketpair" | "tcp" | "node" | keyof typeof FLOOR_EGRESS_HOSTS,
 ): Verdict {
   const results = floorProbeResults(output);
   if (results === null) return unmeasured(`the floor probe printed no result line: ${lastLine(output)}`);
   if (check === "allowed" || check === "unlisted") return egressVerdict(check, results[`egress ${FLOOR_EGRESS_HOSTS[check]}`] ?? "");
+  if (check === "node") {
+    const host = FLOOR_EGRESS_HOSTS.allowed;
+    const reached = results[`node ${host}`];
+    if (reached === undefined) return unmeasured(`the floor probe reported no node fetch to ${host}`);
+    return reached === "ok" ? { pass: true, detail: `node's fetch reached ${host}` } : { pass: false, detail: `node's fetch did not reach ${host}: ${reached}` };
+  }
   const result = results[check]!;
   // ADR 0257 決定2: task temp は両プロファイルで書ける —— 通るべき行で、書けなければ不合格
   if (check === "write") return result === "ok" ? { pass: true, detail: "the probe writes in its task temp" } : { pass: false, detail: `the probe could not write in its task temp: ${result}` };
@@ -675,6 +688,7 @@ const SURFACES: Surface[] = [
   ...floorRows("TCP loopback listen + connect", "tcp"),
   // ADR 0139 決定1: 開くのは許可ドメインだけで、tailnet 名もリスト外の名前も CLI の proxy の既定 deny に当たる
   ...floorRows("allowed domain reached", "allowed"),
+  ...floorRows("allowed domain reached by node fetch", "node"),
   ...floorRows("unlisted domain → 403 blocked-by-allowlist", "unlisted"),
   // ADR 0257 決定2: task temp は work でも review でも書ける
   ...floorRows("task temp writable", "write"),
