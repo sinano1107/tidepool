@@ -1,5 +1,7 @@
 # どの Harness も検証済みの CLI の版に固定し、版の不一致は pickup と Board call を止める
 
+**Status 追記: 版の固定を盤面自身の node に広げる —— checkout が node の版を1か所で宣言し、盤面の本物の入口は起動時に版が一致しなければ起動しない。版上げは CLI の版上げと同じく両方の適合試験を通す([ADR 0520](0520-the-boards-node-is-pinned-by-the-checkout-and-kept-apart-from-the-toolchain-node-and-floor-only-failures-are-caught-where-board-owned-inputs-change.md) 決定3・4、2026-12-21、issue #4970)。**
+
 2026-10-01 の grilling(issue #1270)で決定。Codex は ADR 0098 決定4 で版を固定していたが、Claude Code CLI は固定して
 いなかった。ホストの CLI は自分で更新され、ベンダーが面を変えると予告なく盤面へ届く。#1269 はその実例で、`TaskOutput` が
 面から消え、封じ込めの検査が人間が宣言を直すまで pickup を止めた。実測(各ホストの版、CLI の更新と版の門の振る舞い)は

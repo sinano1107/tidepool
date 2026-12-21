@@ -1,5 +1,7 @@
 # worker の sandbox を測る検査は spawn と同じ組み立てから形を取り、床の行は版上げの適合試験に置く
 
+**Status 追記: 決定5 の行は、Harness の版上げのほかに、盤面の node の版上げ(両方の適合試験を丸ごと)と template の道具立ての node の更新でも走らせる。spawn の env が原因の失敗は床と無関係と読まれるので、CI で worker の env の下でテストを走らせて検知する([ADR 0520](0520-the-boards-node-is-pinned-by-the-checkout-and-kept-apart-from-the-toolchain-node-and-floor-only-failures-are-caught-where-board-owned-inputs-change.md) 決定4〜6、2026-12-21、issue #4970)。**
+
 2026-12-21 の grilling(issue #4931)で決定。canary は、主に「塞がるべきものが塞がるか」を測ってきた。#4910 の unix socket の `EPERM` は canary ではなく worker の review で偶然見つかり、Codex の permission canary は worker の spawn と違う形(network proxy 無し)で測っていたので、同じ listen が通って見えた(#4912)。
 spawn の形の写しは、Codex だけで少なくとも3箇所あった —— spawn の本物、permission canary、適合試験の egress の行 —— そのうち2箇所が spawn とずれていた。Claude の適合試験の worker の形の走行も、env が worker と違っていた。測定(どの `-c` が答えを分けるか、`codex sandbox` と `codex exec` の比較)は issue #4931 にある。
 
