@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { openHumanCredential, resolvePublicOrigins } from "./auth.js";
 import type { BoardCall } from "./board-call.js";
 import { openBoardHome, resolveBoardPlaces, startBoardOnHome } from "./board-home.js";
+import { boardNodeMismatch, declaredBoardNode } from "./board-node.js";
 import { captureBoardRevision } from "./board-revision.js";
 import { boardStatePaths } from "./board-state.js";
 import { ClaudeTranslationClient } from "./claude-translation-client.js";
@@ -24,6 +25,17 @@ import { startServer } from "./server.js";
 import { buildServerOptions, declaredRegistryMode } from "./server-options.js";
 import type { TranslationClient } from "./translate.js";
 import { installUnhandledRejectionFloor } from "./unhandled-rejection-floor.js";
+
+// ADR 0520 決定3: 宣言の外の node では何も書かずに起動を拒む(bootTidepool の外 —— テストの node は preflight が見る)
+const nodeMismatch = boardNodeMismatch(
+  process.versions.node,
+  declaredBoardNode(),
+  "Install the declared version on this host and start the board with it.",
+);
+if (nodeMismatch !== null) {
+  console.error(`The board refuses to start: ${nodeMismatch}`);
+  process.exit(1);
+}
 
 // ADR 0294 決定4 / ADR 0389 決定3: 起動の最初に未処理の reject を記録する床を置く(bootTidepool の外 —— テストは reject と throw を失敗として見る)
 installUnhandledRejectionFloor();

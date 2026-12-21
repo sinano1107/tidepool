@@ -9,7 +9,7 @@
   "scripts": {
     "prepare": "node scripts/install-git-hooks.mjs",
     "postinstall": "chmod +x node_modules/node-pty/prebuilds/*/spawn-helper 2>/dev/null || true",
-    "pretest": "node scripts/test-preflight.mjs",
+    "pretest": "node --import tsx scripts/test-preflight.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "canary:container": "TIDEPOOL_CANARY=1 vitest run tests/canary/container-contract.canary.test.ts",
