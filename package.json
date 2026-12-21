@@ -15,12 +15,12 @@
     "canary:container": "TIDEPOOL_CANARY=1 vitest run tests/canary/container-contract.canary.test.ts",
     "e2e": "playwright test",
     "e2e:scratch": "PLAYWRIGHT_SCRATCH=1 playwright test",
-    "start": "tsx src/main.ts",
-    "github-login": "tsx scripts/github-login.ts",
-    "init-registry": "tsx scripts/init-registry.ts",
-    "token": "tsx scripts/token.ts",
-    "create-home": "tsx scripts/create-home.ts",
-    "mark-belonging": "tsx scripts/mark-belonging.ts",
+    "start": "node --import tsx src/main.ts",
+    "github-login": "node --import tsx scripts/github-login.ts",
+    "init-registry": "node --import tsx scripts/init-registry.ts",
+    "token": "node --import tsx scripts/token.ts",
+    "create-home": "node --import tsx scripts/create-home.ts",
+    "mark-belonging": "node --import tsx scripts/mark-belonging.ts",
     "typecheck": "tsc --noEmit && tsc -p webui",
     "lint": "biome check --error-on-warnings",
     "lint:fix": "biome check --write",
@@ -28,7 +28,7 @@
     "build:ds-bundle": "node scripts/build-ds-bundle.mjs",
     "build:adr-index": "node scripts/build-adr-index.mjs",
     "build:ds-sync-inputs": "node scripts/build-ds-sync-inputs.mjs",
-    "preview:settings": "tsx scripts/preview-settings.ts"
+    "preview:settings": "node --import tsx scripts/preview-settings.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
