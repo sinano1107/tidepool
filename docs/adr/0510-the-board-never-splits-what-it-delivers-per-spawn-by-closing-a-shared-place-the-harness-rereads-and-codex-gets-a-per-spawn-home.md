@@ -1,5 +1,7 @@
 # 盤面は spawn ごとに届けるものを、Harness が読み直す共有の置き場の開け閉めで分けず、Codex には spawn ごとの HOME を渡す
 
+**Status 追記: 決定2 の「worker には読みだけを開ける」は、写しの root(`<HOME>/.agents/skills`)だけを開けると読む。`HOME` そのものは開けず、worker に書かせない —— Codex の shell snapshot は `HOME` の rc を sandbox の外で実行する。worker のコマンドには別の `HOME`(`<task temp>/home`)を渡す([ADR 0518](0518-codex-worker-commands-get-a-writable-home-in-the-task-temp-and-the-harness-home-stays-unwritable.md) 決定1・2・4、2026-12-21、issue #4911)。**
+
 **Status 追記: 決定2 の「task temp の兄弟の session の dir として作る」は改めた。`HOME` は `/tmp` の外の盤面の家の置き場に作る。Linux では `:slash_tmp` の deny の下で、`/tmp` に置いた読みの行が sandbox に現れなかった** ([ADR 0512](0512-the-codex-per-spawn-home-lives-in-the-board-home-outside-tmp.md)、2026-12-17、issue #4710)。
 
 2026-12-17 の grilling(issue #4597、#4710 の実装前の調査で戻った)で決定。#4710 は、Codex の写しを盤面の

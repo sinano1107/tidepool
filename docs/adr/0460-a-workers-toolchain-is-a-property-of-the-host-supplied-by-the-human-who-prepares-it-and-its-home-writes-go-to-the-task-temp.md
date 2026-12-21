@@ -1,5 +1,7 @@
 # worker の道具立ては host の性質で、host を用意する人間が供給する —— `$HOME` の下の書き込みは task temp へ向け、read-only を運ぶ型もテストを回せるようにする
 
+**Status 追記: 決定3 の「`HOME` そのものは付け替えない」は、Codex の worker のコマンドについても改める —— 盤面は Codex の起動ごとに空の `<task temp>/home` を作り、worker のコマンドの `HOME` にする。`$HOME` に直接書く道具は、XDG と npm の付け替えでは救えなかった。Claude の `HOME` は変えない([ADR 0518](0518-codex-worker-commands-get-a-writable-home-in-the-task-temp-and-the-harness-home-stays-unwritable.md) 決定1・3、2026-12-21、issue #4911)。**
+
 **Status 追記: 決定3 の「`HOME` そのものは付け替えない」は、Codex の起動では改める —— Codex の起動には、盤面が spawn ごとに作る `HOME` を渡し、解錠の列の写しをその下の `.agents/skills` に置く。道具が `$HOME` の下に書く先を task temp へ向ける土台と、Claude に盤面の `HOME` を渡すことは変わらない([ADR 0510](0510-the-board-never-splits-what-it-delivers-per-spawn-by-closing-a-shared-place-the-harness-rereads-and-codex-gets-a-per-spawn-home.md))。**
 
 **Status 追記: 決定7 の Codex の機構「checkout の中にしか置けない依存の dir にだけ書き込みを開ける」は改める —— 依存の dir を入れ子の書ける root にすると、Codex がその直下に重ねる mountpoint で `npm ci` が落ちる。checkout の根を書けるようにし、spawn の時点で根の直下に在る entry をすべて読むだけに束縛する。決定7 の目的と Claude の側は変わらない([ADR 0464](0464-codex-read-only-types-write-only-what-was-absent-from-the-checkout-root-at-spawn.md) 決定1、2026-12-06、issue #4326)。**

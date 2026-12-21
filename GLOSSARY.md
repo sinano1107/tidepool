@@ -195,7 +195,7 @@ _Avoid_: 異議の重み、severity、worker evaluation、session への異議(�
 
 ## 道具立て(Toolchain)
 
-worker が workspace で build・テスト・依存解決に使う、言語の実行環境とパッケージ管理ツール、およびそれらの書き込み先(cache など)。盤面自身が動くための道具とは別の概念だが、置き場所は同じ host である。**道具立ては workspace の持ち物ではなく、worker が走る host の性質である** —— 供給するのは host を用意する人間で、workspace も worker も足せない(2026-12-05 の grilling、issue #4304)。依存(`node_modules` のような workspace ごとの中身)は道具立てではない。
+worker が workspace で build・テスト・依存解決に使う、言語の実行環境とパッケージ管理ツール、およびそれらの書き込み先(cache など)。盤面自身が動くための道具とは別の概念だが、置き場所は同じ host である。**道具立ては workspace の持ち物ではなく、worker が走る host の性質である** —— 供給するのは host を用意する人間で、workspace も worker も足せない(2026-12-05 の grilling、issue #4304)。依存(`node_modules` のような workspace ごとの中身)は道具立てではない。道具立ての書き込み先(cache や `$HOME` の下)は task の一時領域か、それより短命な使い捨ての層にあり、session を越えて残らない。worker のコマンドが見る `HOME` は、Harness 自身が設定を読む `HOME` とは別のものであってよく、後者を worker に書かせることはない —— 書けば、Harness が sandbox の外で worker の書いた設定を読む(2026-12-21 の grilling、issue #4911 / ADR 0518)。
 _Avoid_: 実行環境(言語の runtime だけを指して狭い)、ツールチェーン(片仮名表記)
 
 ## 登場人物(Cast)
