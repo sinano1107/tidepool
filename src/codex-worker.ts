@@ -22,7 +22,6 @@ import { type BoardCall, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap, resolveForComparison } from "./board-state.js";
 import { readLines, readStderrTail, sendInput, settleOnOutputClose } from "./child-stream.js";
-import { agentGitIdentityEnv } from "./claude-worker.js";
 import type { Clock } from "./clock.js";
 import {
   CODEX_APP_SERVER_VERSION,
@@ -71,7 +70,7 @@ import { liveSession, type TeardownAction } from "./teardown.js";
 
 import { promptInput, RecordContainerError, recordSession, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
-import { type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv } from "./worker.js";
+import { type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import {
   NamedPlaceFetchError,
   protectedBranch,
@@ -1543,7 +1542,7 @@ export function codexMcpReachabilityThrough(options: { executable: string; codex
             ...configArgs(config),
           ],
           cwd: workspace,
-          env: workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp, "tidepool"),
+          env: workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp),
           limitMs: CODEX_PREFLIGHT_LIMIT_MS,
           stdin: "pipe",
           input: "Reply with OK.",
@@ -1609,7 +1608,7 @@ async function actualCodexCapability(options: {
     // ADR 0259 決定4: どの workspace の checkout も cwd にしない —— 問うのはホストの性質だけ
     const emptyCwd = join(dir, "cwd");
     mkdirSync(emptyCwd);
-    const env = workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp, "tidepool");
+    const env = workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp);
     const cliVersion = (await runFile(call, options.executable, ["--version"], { cwd: emptyCwd, env })).trim();
     // ADR 0259 決定2: 閉じる skill は worker と同じく Codex 自身の列挙から
     const skills = await enumerateSkills(
@@ -1700,7 +1699,7 @@ export function createCodexWorkspaceCheck(options: {
         return codexWorkspaceContainment({
           call: options.call,
           executable: options.executable,
-          env: workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp, "tidepool"),
+          env: workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp),
           workspace,
           // ADR 0337 決定3: agent に依らない検査は列挙の全部を閉じる placeholder のまま
           allowlist: [],
@@ -1738,15 +1737,15 @@ export function workerEnv(
   /** ADR 0510 決定2: `home` はその起動の `HOME`(盤面の `HOME` は渡さない)。 */
   { codexHome, home }: CodexHomes,
   taskTemp: string,
-  agentName: string,
+  /** ADR 0515 決定1: `writeAgentGitConfig` の path。不在(検査の起動)は `workerBaseEnv` の既定(身元なし)。 */
+  gitConfig?: string,
 ): NodeJS.ProcessEnv {
   return {
-    ...workerBaseEnv(taskTemp),
+    ...workerBaseEnv(taskTemp, gitConfig),
     HOME: home,
     CODEX_HOME: codexHome,
     ...HARNESS_ONLY_ENV,
     PATH: [dirname(executable), dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
-    ...agentGitIdentityEnv(agentName),
   };
 }
 
@@ -1916,6 +1915,7 @@ export class CodexWorker implements WorkerAdapter {
     let injection: ReturnType<typeof spawnSkillInjection>;
     let taskTemp: string;
     let home: string;
+    let gitConfig: string;
     try {
       injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "codex", agent.definition, makeHome);
       if (injection.missing) {
@@ -1925,6 +1925,8 @@ export class CodexWorker implements WorkerAdapter {
       }
       taskTemp = sessionDir(this.containers.areaPath, taskTempPrefix(task.id), sessionDirs);
       home = makeHome();
+      // ADR 0515 決定1: agent の身元の global config。HOME の兄弟(worker は書けない置き場、ADR 0512 決定1)で、worker には読みだけ開ける
+      gitConfig = writeAgentGitConfig(sessionDir(this.options.codexHomesDir, `${taskTempPrefix(task.id)}git-`, sessionDirs), agent.name);
     } catch (error) {
       removeSessionDirs();
       throw error;
@@ -1952,7 +1954,7 @@ export class CodexWorker implements WorkerAdapter {
       // ADR 0342 決定5: 印は一撃が返った後 —— 失敗した書き込みを記録済みと読まない
       recorded = true;
     };
-    const env = workerEnv(this.options.executable, { codexHome: this.options.codexHome, home }, taskTemp, agent.name);
+    const env = workerEnv(this.options.executable, { codexHome: this.options.codexHome, home }, taskTemp, gitConfig);
     // ADR 0259 決定2・3・6: spawn の前に Codex 自身の列挙で skill を閉じ、閉じた設定の下で観測する。ここから先は
     // scheduler の catch の外なので、失敗は自分で spawn_failed に落とす(Claude adapter の skill 列挙と同じ形)。
     // 列挙・観測の間に session が終わったら(停止・解放・再 pickup)、session の dir(task temp と HOME)だけ片付けて何も書かずに終わる(#1973)
@@ -1965,7 +1967,13 @@ export class CodexWorker implements WorkerAdapter {
         ...input,
         hooks,
         workspace: at,
-        readPaths: [...input.readPaths, ...bundledSkillReads(this.options.codexHome, translation), ...(copies ? [copies.root] : [])],
+        readPaths: [
+          ...input.readPaths,
+          ...bundledSkillReads(this.options.codexHome, translation),
+          ...(copies ? [copies.root] : []),
+          // ADR 0515 決定1: worker の git が身元の global config を読めるように、読みだけ開く(書けると `git config --global` が身元を書き換える)
+          dirname(gitConfig),
+        ],
         taskTemp,
         rootReads: reads,
         skills: closedSkillsConfig(translation.deny),

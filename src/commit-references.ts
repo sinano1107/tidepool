@@ -3,8 +3,9 @@
 import { TIDEPOOL_BOT_NOREPLY_EMAIL, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { REFERENCE, unwrappedReferences } from "./github-body.js";
 
-/** 盤面が worker に注入する agent の身元のメールの domain(`<agent>@tidepool.invalid`、`agentGitIdentityEnv`)。claude-worker.ts に置かないのは、
- *  claude-worker.ts が workspace.ts を読み、workspace.ts がこの module を読むから —— 置けば import が輪になり、hook の生成が worker の依存を全部引く。 */
+/** 盤面が worker に渡す agent の身元のメールの domain(`<agent>@tidepool.invalid`)。書き手は worker.ts の `writeAgentGitConfig`、読み手は
+ *  この module の agent の commit の見分け方(ADR 0462 決定3)。worker.ts でなくここに置くのは、この module が commit-msg hook を生成し
+ *  workspace.ts から読まれるから —— worker.ts から読むと、hook の生成が worker.ts の依存(registry.ts)を引く。 */
 export const AGENT_EMAIL_DOMAIN = "tidepool.invalid";
 
 /** worker の指示文と hook の知らせが同じく言う1文 —— 片方だけ変わらないよう1つに持つ。 */
