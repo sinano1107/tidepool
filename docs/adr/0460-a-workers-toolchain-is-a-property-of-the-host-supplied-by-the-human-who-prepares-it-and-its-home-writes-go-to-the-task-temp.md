@@ -1,6 +1,6 @@
 # worker の道具立ては host の性質で、host を用意する人間が供給する —— `$HOME` の下の書き込みは task temp へ向け、read-only を運ぶ型もテストを回せるようにする
 
-**Status 追記: 盤面自身の node は道具立てに含めない —— worker のコマンドは道具立ての node で走り、盤面が worker の中に置くプログラムは盤面の node を絶対 path で指す。Lima の template は道具立ての node を正確な版で入れる。決定2(版は host に1つ)を repo ごとの選択へ開け直すかは issue #4977 で決める([ADR 0520](0520-the-boards-node-is-pinned-by-the-checkout-and-kept-apart-from-the-toolchain-node-and-floor-only-failures-are-caught-where-board-owned-inputs-change.md) 決定2・5、2026-12-21、issue #4970)。**
+**Status 追記: 盤面自身の node は道具立てに含めない —— worker のコマンドは道具立ての node で走り、盤面が worker の中に置くプログラムは盤面の node を絶対 path で指す。道具立ての node の既定の版は checkout のファイルに置き、VM は起動のたびにその正確な版を入れる。決定2(版は host に1つ)を repo ごとの選択へ開け直すかは issue #4977 で決める([ADR 0520](0520-the-boards-node-is-pinned-by-the-checkout-and-kept-apart-from-the-toolchain-node-and-floor-only-failures-are-caught-where-board-owned-inputs-change.md) 決定2・5、2026-12-21、issue #4970)。**
 
 **Status 追記: 決定3 の「`HOME` そのものは付け替えない」は、Codex の worker のコマンドについても改める —— 盤面は Codex の起動ごとに空の `<task temp>/home` を作り、worker のコマンドの `HOME` にする。`$HOME` に直接書く道具は、XDG と npm の付け替えでは救えなかった。Claude の `HOME` は、揃えるかを issue #4936 で決めるまで変えない([ADR 0518](0518-codex-worker-commands-get-a-writable-home-in-the-task-temp-and-the-harness-home-stays-unwritable.md) 決定1・3、2026-12-21、issue #4911)。**
 
