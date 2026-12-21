@@ -870,7 +870,9 @@ it("getPullRequestState reads state, merge author, head, base, mergeable and che
   expect(await client.getPullRequestState({ workspace: await githubCheckout(), number: 8 })).toEqual({ state: "CLOSED", mergedBy: null, head: "abc8" });
   expect(await client.getPullRequestState({ workspace: await githubCheckout(), number: 9 })).toEqual({
     state: "OPEN", mergedBy: null, head: "abc9", mergeable: "CONFLICTING", headRef: { branch: "task/abc", repo: "old-fork/widget" }, base: { branch: "main", sha: "base9" },
-    checks: [{ name: "test (ubuntu)", verdict: "FAILURE", runId: "50713129320" }, { name: "test (macos)", verdict: null }, { name: "ci/legacy", verdict: "SUCCESS" }],
+    checks: [
+      { name: "test (ubuntu)", verdict: "FAILURE", runId: "50713129320", jobId: "156600000001" }, { name: "test (macos)", verdict: null }, { name: "ci/legacy", verdict: "SUCCESS" },
+    ],
   });
 
   const invocations = await readFile(logPath, "utf8");
@@ -903,6 +905,72 @@ it("rerunFailedJobs は gh run rerun <run> --failed を宣言の repo に撃つ"
   await ghClient(await makeAuth()).rerunFailedJobs({ workspace: await githubCheckout() }, "50767360381");
 
   expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["run", "rerun", "50767360381", "--failed", "-R", "acme/widget"]);
+});
+
+// ADR 0516 決定3: 落ちた run が試した merge ref の base は、ジョブのログの checkout の行にだけある(#4917 の実測)
+it("readJobLog は gh run view --job <job> --log を宣言の repo に撃ち、ログをそのまま返す", async () => {
+  const dir = await tempDir("tidepool-fakebin-");
+  const logPath = join(dir, "gh-invocations.log");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${logPath}"\nprintf 'check\\tRun actions/checkout@v7\\t2026-12-21T02:17:01.3023041Z HEAD is now at 0ecf3fe Merge\\n'\n`, { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  const log = await ghClient(await makeAuth()).readJobLog({ workspace: await githubCheckout() }, "156487972294");
+
+  expect(log).toBe("check\tRun actions/checkout@v7\t2026-12-21T02:17:01.3023041Z HEAD is now at 0ecf3fe Merge\n");
+  expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["run", "view", "--job", "156487972294", "--log", "-R", "acme/widget"]);
+});
+
+// ADR 0516 決定3: 保護ブランチの直近の commit(`~N` は first parent を辿る)と固定した base の check と status を、1回の GraphQL で読む
+it("readCommitChecks は revision ごとの commit とその check と status を1回の gh api graphql で読み、commit を指さない revision は null にする", async () => {
+  const dir = await tempDir("tidepool-fakebin-");
+  const logPath = join(dir, "gh-invocations.log");
+  const response = {
+    data: {
+      repository: {
+        c0: {
+          oid: "a".repeat(40),
+          statusCheckRollup: {
+            contexts: {
+              nodes: [
+                { name: "check", conclusion: "CANCELLED", detailsUrl: "https://github.com/acme/widget/actions/runs/50780964141/job/156706949108" },
+                { name: "test", conclusion: null, detailsUrl: "https://github.com/acme/widget/actions/runs/50780964141/job/156706949218" },
+                { context: "ci/legacy", state: "SUCCESS" },
+              ],
+            },
+          },
+        },
+        c1: { oid: "b".repeat(40), statusCheckRollup: null },
+        c2: null,
+      },
+    },
+  };
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${logPath}"\nprintf '%s' '${JSON.stringify(response)}'\n`, { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  const commits = await ghClient(await makeAuth()).readCommitChecks({ workspace: await githubCheckout() }, ["refs/heads/main~0", "refs/heads/main~1", "c".repeat(40)]);
+
+  expect(commits).toEqual([
+    {
+      sha: "a".repeat(40),
+      checks: [
+        { name: "check", verdict: "CANCELLED", runId: "50780964141", jobId: "156706949108" },
+        { name: "test", verdict: null, runId: "50780964141", jobId: "156706949218" },
+        { name: "ci/legacy", verdict: "SUCCESS" },
+      ],
+    },
+    { sha: "b".repeat(40), checks: [] },
+    null,
+  ]);
+  const [api, graphql, ...args] = (await readFile(logPath, "utf8")).trim().split("\n");
+  expect([api, graphql]).toEqual(["api", "graphql"]);
+  expect(args.filter((_, i) => i % 2 === 1 && !args[i]!.startsWith("query="))).toEqual([
+    "owner=acme", "name=widget", "r0=refs/heads/main~0", "r1=refs/heads/main~1", `r2=${"c".repeat(40)}`,
+  ]);
+  const query = args.find((arg) => arg.startsWith("query="))!;
+  expect(query).toContain("c0: object(expression: $r0) { ...commitChecks } c1: object(expression: $r1) { ...commitChecks } c2: object(expression: $r2) { ...commitChecks }");
+  expect(query).toContain("fragment commitChecks on Commit { oid statusCheckRollup { contexts(first: 100)");
 });
 
 // ADR 0451 決定2: 扉が記録する comment id は、gh issue comment が刷る URL の `#issuecomment-<id>`(GraphQL の databaseId と同じ、#4085 の実測)

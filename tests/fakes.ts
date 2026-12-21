@@ -33,6 +33,7 @@ import { type ExecutionSetting, type ExecutionSettingRow, SEED_EXECUTION_SETTING
 import { assertGhVersion, GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import type {
   CiStatus,
+  CommitChecks,
   CreatedIssue,
   CreatePrInput,
   ForkPrCredentialSetting,
@@ -938,6 +939,53 @@ export class FakeGitHubClient implements GitHubClient {
   /** Holds every rerun (listed in `failedJobReruns` at once) until `gate` resolves; null lets later reruns through. */
   scriptRerunGate(gate: Promise<void> | null): void {
     this.rerunGate = gate;
+  }
+
+  /** Each job's whole log or the failure its read throws (ADR 0516 決定3); a job not scripted has an empty log. */
+  private jobLogs: Record<string, string | Error> = {};
+  /** The jobs whose logs were read, in call order. */
+  readonly jobLogReads: string[] = [];
+
+  async readJobLog({ workspace }: RepoRef, jobId: string): Promise<string> {
+    workspaceNetworkDestination(workspace);
+    await this.ghGate();
+    this.jobLogReads.push(jobId);
+    const log = this.jobLogs[jobId] ?? "";
+    if (log instanceof Error) throw log;
+    return log;
+  }
+
+  /** Scripts what `gh run view --job <job> --log` prints per job from here on, or the failure a job's read throws. */
+  scriptJobLogs(logs: Record<string, string | Error>): void {
+    this.jobLogs = logs;
+  }
+
+  /** The protected branch's commits newest first, each with its checks —— default none, a repo whose protected branch reports no CI. */
+  private branchCommits: CommitChecks[] = [];
+  private commitChecksFailure: Error | null = null;
+  /** The revisions of each commit checks read, in call order. */
+  readonly commitChecksReads: string[][] = [];
+
+  /** Like GitHub's rev-parse over the scripted history: `refs/heads/<branch>~N` is the Nth commit, a full sha names its commit. */
+  async readCommitChecks({ workspace }: RepoRef, revisions: string[]): Promise<Array<CommitChecks | null>> {
+    workspaceNetworkDestination(workspace);
+    await this.ghGate();
+    this.commitChecksReads.push(revisions);
+    if (this.commitChecksFailure) throw this.commitChecksFailure;
+    return revisions.map((revision) => {
+      const nth = /^refs\/heads\/[^~]+~(\d+)$/.exec(revision);
+      return (nth ? this.branchCommits[Number(nth[1])] : this.branchCommits.find(({ sha }) => sha === revision)) ?? null;
+    });
+  }
+
+  /** Scripts the protected branch's commits from here on, newest first, with the checks and statuses each carries. */
+  scriptProtectedBranchCommits(commits: CommitChecks[]): void {
+    this.branchCommits = commits;
+  }
+
+  /** Makes every commit checks read throw from here on, as GitHub being unreachable; null lets them through. */
+  scriptCommitChecksFailure(failure: Error | null): void {
+    this.commitChecksFailure = failure;
   }
 
   /** Scripts what `gh run view <run> --log-failed` prints per run from here on, or the failure a run's read throws. */

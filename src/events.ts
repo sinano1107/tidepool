@@ -124,6 +124,9 @@ export interface LineageCopy {
   ancestor_id: string;
 }
 
+/** ADR 0516 決定3: why the board waits for the protected branch —— the failed run's base was red, cancelled, or reported nothing. */
+export type MainWaitReason = "failure" | "cancelled" | "unreported";
+
 /** Payloads are typed per-kind; adding a kind forces the writer through this
  *  union, which is what kills the "wrote to log but forgot stats" bug class. */
 export type EventPayload =
@@ -289,6 +292,13 @@ export type EventPayload =
   // ADR 0516 決定2・4: 盤面が最後に push した head の失敗した(cancel だけなら cancel された)ジョブだけを run ごとに再実行させた —— GitHub が全部受けた後に
   // 根へ刻む(ADR 0405 決定3 (a))。「同じ head に1回」はこれから導く
   | { kind: "ci_failed_jobs_rerun"; pr_number: number; head: string; run_ids: string[] }
+  // ADR 0516 決定3: 盤面が最後に push した head の赤で、落ちた run が試した merge ref の base(保護ブランチの commit)の CI を確かめた結果 —— head ごとに
+  // 結果が出た時に1回刻む。`failure`・`cancelled`・`unreported` は main 待ちの始まり。`no_ci` は保護ブランチの直近の commit に check も status も無く、
+  // `no_base` はジョブのログから base が読めず、どちらも確かめずに再実行へ進んだ(base は null)
+  | { kind: "ci_main_checked"; pr_number: number; head: string; base: string | null; result: "success" | "no_ci" | "no_base" | MainWaitReason }
+  // ADR 0516 決定3: main 待ちが終わった —— `green` は緑と読んだ保護ブランチの commit。待っていた base なら再実行へ進み、base より後の commit なら
+  // 追いつきで PR の CI を走らせ直す(その push の head は1回の再実行を済ませたと数える)。走らせ直しを決めた事実で、push は自分の記録を持つ
+  | { kind: "ci_main_wait_ended"; pr_number: number; head: string; green: string }
   // ADR 0516 決定5・6: 盤面が最後に push した head のコードの失敗を読み、CI 修理子(担当が取れなければ代わりの担当の question)を立てた —— 根に刻む。
   // task_id はその子か question。「同じ head に1つ」「PR に2つ」はこれから導く
   | { kind: "ci_repair_registered"; pr_number: number; head: string; failed_checks: string[]; task_id: string }
