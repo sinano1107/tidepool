@@ -5101,11 +5101,11 @@ export function registerResolver(
 
 /** ADR 0516 決定5: 盤面が PR を開いた根 `root` の下に、CI 修理子(`work` の付帯子)を盤面の名義で立てる。担当は系譜の既定(ADR 0459 決定1)で、
  *  門を通らなければ代わりの担当を問う question を立てる(決定5 —— それも付帯子で、その head の1つに数える)。立てたことは根に同じ transaction で刻む。
- *  agent に届く文は英語。 */
+ *  agent に届く文は英語。`logSection` は失敗したジョブのログの節(決定7、`ciFailureSection`)。 */
 export function registerCiRepair(
   db: Db,
   root: Task,
-  { prNumber, head, failedChecks }: { prNumber: number; head: string; failedChecks: string[] },
+  { prNumber, head, failedChecks, logSection }: { prNumber: number; head: string; failedChecks: string[]; logSection: string },
   now: Date,
   assigneeDeps: AssigneeDeps = {},
 ): Task {
@@ -5114,9 +5114,13 @@ export function registerCiRepair(
     const copy = gated?.kind === "copied" ? gated.copy : undefined;
     const pending = {
       title: `Fix CI on PR #${prNumber}: ${root.title}`,
-      purpose:
+      purpose: [
         `PR #${prNumber} of task "${root.title}" has CI failing on ${head}, the head the board pushed. ` +
-        `Failing checks: ${failedChecks.join(", ")}. Fix the code on your task branch so that these checks pass.`,
+          `Failing checks: ${failedChecks.join(", ")}. Fix the code on your task branch so that these checks pass. ` +
+          // ADR 0516 決定7: CI でだけ落ちる失敗(macOS だけ、など)も直せるように
+          "If you cannot reproduce a failure locally, fix it from the log, leave confirming the fix to CI, and say in your completion report that it did not reproduce.",
+        ...(logSection ? [logSection] : []),
+      ].join("\n\n"),
       completion_criteria: "Your task branch fixes what made the failing CI checks above fail.",
       // ADR 0516 決定5: 根の review_by を継いで完了時レビューを通す(ADR 0455 決定6 の例外)。人間の担う修理は完了の扉で指名する
       ...(copy?.name !== HUMAN_ACTOR_ID && { review_flag: true, ...(root.review_by && { review_by: root.review_by }) }),

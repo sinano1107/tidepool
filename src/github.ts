@@ -194,10 +194,12 @@ export interface PrHeadRef {
 export type PrMergeable = "CONFLICTING" | "MERGEABLE" | "UNKNOWN";
 
 /** One check on the PR's head: a CheckRun's name and `conclusion`, or a StatusContext's context and `state`. `verdict` is null while
- *  a CheckRun has not completed (ADR 0516 決定2). */
+ *  a CheckRun has not completed (ADR 0516 決定2). `run` is the Actions run a CheckRun's `detailsUrl` names, whose failed jobs' logs the
+ *  board reads (決定7). */
 export interface PrCheck {
   name: string;
   verdict: string | null;
+  run?: string;
 }
 
 /** The PR's state, who merged it, head, live base, `mergeable` and checks, read together (ADR 0265 決定5 / ADR 0376 決定1 / ADR 0395 決定4 /
@@ -247,10 +249,15 @@ function prStateRead(parsed: GhPrState): PrStateRead {
     mergedBy: mergedBy?.login ?? null,
     head: headRefOid,
     ...(mergeable && { mergeable }),
-    ...(statusCheckRollup && { checks: statusCheckRollup.map((c) => ({ name: c.name ?? c.context ?? "", verdict: c.conclusion || c.state || null })) }),
+    ...(statusCheckRollup && { checks: statusCheckRollup.map(prCheck) }),
     ...(headRefName && headRepository?.nameWithOwner && { headRef: { branch: headRefName, repo: headRepository.nameWithOwner } }),
     ...(baseRefName && baseRefOid && { base: { branch: baseRefName, sha: baseRefOid } }),
   };
+}
+
+function prCheck({ name, context, conclusion, state, detailsUrl }: RollupEntry): PrCheck {
+  const run = detailsUrl && /\/actions\/runs\/(\d+)\//.exec(detailsUrl)?.[1];
+  return { name: name ?? context ?? "", verdict: conclusion || state || null, ...(run && { run }) };
 }
 
 /** ADR 0016's 確定的失敗 (permanent failure) of an issue-backed task's live
@@ -359,6 +366,9 @@ export interface GitHubClient {
    *  its merge decisions, in the conflict scan (ADR 0482 決定9), and before pushing a repair (issue #400 / ADR 0376 決定1).
    *  Those reads also provide outcome observations for `external` PRs (ADR 0502 決定2). Throws when unreadable. */
   getPullRequestState(ref: PrRef): Promise<PrStateRead>;
+  /** The failed jobs' logs of Actions run `run` in the declared repo, as `gh run view --log-failed` prints them (ADR 0516 決定7).
+   *  Throws when they cannot be read. */
+  readFailedJobLogs(ref: RepoRef, run: string): Promise<string>;
   /** The PR whose head is `branch` in the declared head repo, or null. Read before opening one (ADR 0241 決定4) and,
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
    *  Throws when it cannot be read. */
@@ -541,6 +551,7 @@ interface RollupEntry {
   context?: string;
   conclusion?: string | null;
   state?: string | null;
+  detailsUrl?: string;
 }
 
 /** What a red CI asks of the board (ADR 0516 決定2): repair a code failure, wait out a cancel, or ask about a workflow approval. */
@@ -672,7 +683,8 @@ export class GhCliClient implements GitHubClient {
     if (refusal) throw refusal;
     if (workspace && destination?.key !== repo) throw new Error(`workspace ${workspace.name}'s GitHub destination changed while acquiring its token`);
     const cwd = workspace?.path;
-    const running = execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs });
+    // a failed run's logs pass 1 MiB, Node's default buffer (ADR 0516 決定7)
+    const running = execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs, maxBuffer: 64 * 1024 * 1024 });
     if (stdin !== undefined) {
       // gh が読まずに終われば書き込みは EPIPE で落ちる —— 結末は gh の終了が言うので、ここでは飲み込む
       running.child.stdin?.on("error", () => {});
@@ -798,6 +810,10 @@ export class GhCliClient implements GitHubClient {
   async getPullRequestState(ref: PrRef): Promise<PrStateRead> {
     const output = await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]);
     return prStateRead(JSON.parse(output) as GhPrState);
+  }
+
+  async readFailedJobLogs({ workspace }: RepoRef, run: string): Promise<string> {
+    return this.gh(workspace, ["run", "view", run, "--log-failed"]);
   }
 
   /** ADR 0396 帰結: the author is the human who opened it, so the board's PR is matched by its head repo, never its author.

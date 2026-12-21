@@ -1,0 +1,27 @@
+check	UNKNOWN STEP	﻿2026-12-05T10:07:17.2820989Z Current runner version: '2.338.2'
+check	UNKNOWN STEP	2026-12-05T10:07:17.2846115Z ##[group]Runner Image Provisioner
+check	UNKNOWN STEP	2026-12-05T10:07:17.2846999Z Hosted Compute Agent
+check	UNKNOWN STEP	2026-12-05T10:07:33.9142085Z ##[group]Run npm run lint
+check	UNKNOWN STEP	2026-12-05T10:07:33.9142528Z ^[[36;1mnpm run lint^[[0m
+check	UNKNOWN STEP	2026-12-05T10:07:33.9184716Z shell: /usr/bin/bash -e {0}
+check	UNKNOWN STEP	2026-12-05T10:07:33.9185140Z ##[endgroup]
+check	UNKNOWN STEP	2026-12-05T10:07:34.0203268Z 
+check	UNKNOWN STEP	2026-12-05T10:07:34.0204061Z > lint
+check	UNKNOWN STEP	2026-12-05T10:07:34.0204608Z > biome check --error-on-warnings
+check	UNKNOWN STEP	2026-12-05T10:07:34.0204954Z 
+check	UNKNOWN STEP	2026-12-05T10:07:43.1003929Z Checked 842 files in 9s. No fixes applied.
+check	UNKNOWN STEP	2026-12-05T10:07:43.3278550Z ##[group]Run npm run typecheck
+check	UNKNOWN STEP	2026-12-05T10:07:43.3278889Z ^[[36;1mnpm run typecheck^[[0m
+check	UNKNOWN STEP	2026-12-05T10:07:43.3311192Z shell: /usr/bin/bash -e {0}
+check	UNKNOWN STEP	2026-12-05T10:07:43.3311461Z ##[endgroup]
+check	UNKNOWN STEP	2026-12-05T10:07:43.4313499Z 
+check	UNKNOWN STEP	2026-12-05T10:07:43.4314141Z > typecheck
+check	UNKNOWN STEP	2026-12-05T10:07:43.4315038Z > tsc --noEmit && tsc -p webui
+check	UNKNOWN STEP	2026-12-05T10:07:43.4315276Z 
+check	UNKNOWN STEP	2026-12-05T10:08:04.8076958Z ##[error]tests/board-term-prose.test.ts(114,30): error TS2345: Argument of type '{ db: BetterSqlite3.Database; recordDir: string; registry: Registry; task: Task; spawnedEventId: number; definition: { systemPrompt: string; version: string; }; ... 5 more ...; material: { ...; } | null; }' is not assignable to parameter of type '{ db: Database; recordDir: string; registry: Registry; task: Task; spawnedEventId: number; definition: Pick<AgentDefinition, "version" | "systemPrompt" | "builtin">; ... 8 more ...; material: { ...; } | null; }'.
+check	UNKNOWN STEP	2026-12-05T10:08:04.8087788Z   Property 'githubVerbs' is missing in type '{ db: BetterSqlite3.Database; recordDir: string; registry: Registry; task: Task; spawnedEventId: number; definition: { systemPrompt: string; version: string; }; ... 5 more ...; material: { ...; } | null; }' but required in type '{ db: Database; recordDir: string; registry: Registry; task: Task; spawnedEventId: number; definition: Pick<AgentDefinition, "version" | "systemPrompt" | "builtin">; ... 8 more ...; material: { ...; } | null; }'.
+check	UNKNOWN STEP	2026-12-05T10:08:04.9402396Z ##[error]Process completed with exit code 2.
+check	UNKNOWN STEP	2026-12-05T10:08:04.9540258Z Post job cleanup.
+check	UNKNOWN STEP	2026-12-05T10:08:05.0416125Z [command]/usr/bin/git version
+check	UNKNOWN STEP	2026-12-05T10:08:05.0466525Z git version 2.56.1
+check	UNKNOWN STEP	2026-12-05T10:08:05.0508346Z Temporarily overriding HOME='/home/runner/work/_temp/2029a057-e310-4e3a-bde9-6af7d4d708bb' before making global git config changes

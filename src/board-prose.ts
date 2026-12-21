@@ -6,6 +6,7 @@ import { authorityScope, BOARD_TERMS, definitionsOf, withDefinitions } from "./b
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
 import { type EventRow, keptWorkRefPrefix, keptWorktreeRef, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { fenced } from "./fence.js";
 import { displayWorktreePath } from "./git.js";
 import { resolverInstructionReworkText } from "./instruction-stop.js";
 import { projectSession, readsWholeSession, skillsFollowed } from "./precedent.js";
@@ -297,12 +298,6 @@ function authoritySection(guidance: string, boardWritten: boolean): string {
 function reviewAssignableTo(db: Db, review: Task, spawnedEventId: number | undefined): string[] {
   const executor = reviewedTaskExecutor(db, review, spawnedEventId);
   return executor !== undefined ? [executor] : (REVIEWER_AUTHORITY_PROFILE.assignable_to ?? []);
-}
-
-/** 本文を中の backtick の列より長い fence で包む —— 包んだ文の見出しや fence が外の節と混ざらない。 */
-export function fenced(text: string, info = ""): string {
-  const fence = "`".repeat(Math.max(2, ...(text.match(/`+/g) ?? []).map((run) => run.length)) + 1);
-  return `${fence}${info}\n${text}\n${fence}`;
 }
 
 type PartOf<P extends PromptPart["part"]> = PromptPart & { part: P };

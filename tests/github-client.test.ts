@@ -853,13 +853,13 @@ it("prepareMerge が返した関数は、呼んだ同期区間のうちに gh �
 
 // ADR 0265 決定5: merge した名義は状態と同じ1回の読み取りで読む。7 の綴りは App が merge した PR の実測(#2079)。
 // ADR 0376 決定1: 収束が push の前に確かめる head も同じ読み取りで読む。ADR 0482 決定9: 保護ブランチとの conflict(`mergeable`)も同じ読み取りで読む
-// ADR 0516 決定1: CI 修理子が読む check の一覧も、conflict の走査と同じ読み取りで読む
+// ADR 0516 決定1: CI 修理子が読む check の一覧も、conflict の走査と同じ読み取りで読む。決定7: Actions の check は詳細の URL からログを読む run を持つ
 it("getPullRequestState reads state, merge author, head, base, mergeable and checks in one GitHub call", async () => {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
   writeFileSync(
     join(dir, "gh"),
-    `#!/bin/sh\necho "$@" >> "${logPath}"\ncase "$3" in 7) printf '{"headRefOid":"abc7","mergedBy":{"is_bot":true,"login":"app/tidepool-board"},"state":"MERGED"}';; 8) printf '{"headRefOid":"abc8","mergedBy":null,"state":"CLOSED"}';; *) printf '{"headRefOid":"abc9","headRefName":"task/abc","headRepository":{"nameWithOwner":"old-fork/widget"},"baseRefName":"main","baseRefOid":"base9","mergedBy":null,"mergeable":"CONFLICTING","state":"OPEN","statusCheckRollup":[{"__typename":"CheckRun","name":"test (ubuntu)","status":"COMPLETED","conclusion":"FAILURE"},{"__typename":"CheckRun","name":"test (macos)","status":"IN_PROGRESS","conclusion":""},{"__typename":"StatusContext","context":"ci/legacy","state":"SUCCESS"}]}';; esac\n`,
+    `#!/bin/sh\necho "$@" >> "${logPath}"\ncase "$3" in 7) printf '{"headRefOid":"abc7","mergedBy":{"is_bot":true,"login":"app/tidepool-board"},"state":"MERGED"}';; 8) printf '{"headRefOid":"abc8","mergedBy":null,"state":"CLOSED"}';; *) printf '{"headRefOid":"abc9","headRefName":"task/abc","headRepository":{"nameWithOwner":"old-fork/widget"},"baseRefName":"main","baseRefOid":"base9","mergedBy":null,"mergeable":"CONFLICTING","state":"OPEN","statusCheckRollup":[{"__typename":"CheckRun","name":"test (ubuntu)","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/acme/widget/actions/runs/50713129320/job/156600000001"},{"__typename":"CheckRun","name":"test (macos)","status":"IN_PROGRESS","conclusion":""},{"__typename":"StatusContext","context":"ci/legacy","state":"SUCCESS"}]}';; esac\n`,
   );
   chmodSync(join(dir, "gh"), 0o755);
   originalPath = process.env.PATH;
@@ -870,11 +870,26 @@ it("getPullRequestState reads state, merge author, head, base, mergeable and che
   expect(await client.getPullRequestState({ workspace: await githubCheckout(), number: 8 })).toEqual({ state: "CLOSED", mergedBy: null, head: "abc8" });
   expect(await client.getPullRequestState({ workspace: await githubCheckout(), number: 9 })).toEqual({
     state: "OPEN", mergedBy: null, head: "abc9", mergeable: "CONFLICTING", headRef: { branch: "task/abc", repo: "old-fork/widget" }, base: { branch: "main", sha: "base9" },
-    checks: [{ name: "test (ubuntu)", verdict: "FAILURE" }, { name: "test (macos)", verdict: null }, { name: "ci/legacy", verdict: "SUCCESS" }],
+    checks: [{ name: "test (ubuntu)", verdict: "FAILURE", run: "50713129320" }, { name: "test (macos)", verdict: null }, { name: "ci/legacy", verdict: "SUCCESS" }],
   });
 
   const invocations = await readFile(logPath, "utf8");
   expect(invocations.trim().split("\n")).toEqual([7, 8, 9].map((n) => `pr view ${n} --json state,mergedBy,headRefOid,baseRefName,baseRefOid,headRefName,headRepository,mergeable,statusCheckRollup -R acme/widget`));
+});
+
+// ADR 0516 決定7: 失敗したジョブのログは盤面の身元で、宣言の repo の run から読む
+it("readFailedJobLogs は gh run view <run> --log-failed を宣言の repo に撃ち、ログをそのまま返す", async () => {
+  const dir = await tempDir("tidepool-fakebin-");
+  const logPath = join(dir, "gh-invocations.log");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${logPath}"\nprintf 'check\\tRun npm run lint\\t2026-12-12T15:01:08.9004105Z Found 1 error.\\n'\n`);
+  chmodSync(join(dir, "gh"), 0o755);
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  const log = await ghClient(await makeAuth()).readFailedJobLogs({ workspace: await githubCheckout() }, "50713129320");
+
+  expect(log).toBe("check\tRun npm run lint\t2026-12-12T15:01:08.9004105Z Found 1 error.\n");
+  expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["run", "view", "50713129320", "--log-failed", "-R", "acme/widget"]);
 });
 
 // ADR 0451 決定2: 扉が記録する comment id は、gh issue comment が刷る URL の `#issuecomment-<id>`(GraphQL の databaseId と同じ、#4085 の実測)

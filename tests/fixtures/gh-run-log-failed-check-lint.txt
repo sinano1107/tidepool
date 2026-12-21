@@ -1,0 +1,44 @@
+check	Run npm run lint	﻿2026-12-12T15:01:02.3420556Z ##[group]Run npm run lint
+check	Run npm run lint	2026-12-12T15:01:02.3420788Z ^[[36;1mnpm run lint^[[0m
+check	Run npm run lint	2026-12-12T15:01:02.3438041Z shell: /usr/bin/bash -e {0}
+check	Run npm run lint	2026-12-12T15:01:02.3438253Z ##[endgroup]
+check	Run npm run lint	2026-12-12T15:01:02.4145178Z 
+check	Run npm run lint	2026-12-12T15:01:02.4146029Z > lint
+check	Run npm run lint	2026-12-12T15:01:02.4146379Z > biome check --error-on-warnings
+check	Run npm run lint	2026-12-12T15:01:02.4146575Z 
+check	Run npm run lint	2026-12-12T15:01:08.9004105Z src/landing.ts:1934:65 lint/correctness/noVoidTypeReturn ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+check	Run npm run lint	2026-12-12T15:01:08.9004635Z 
+check	Run npm run lint	2026-12-12T15:01:08.9005163Z   × The function should not return a value because its return type is void.
+check	Run npm run lint	2026-12-12T15:01:08.9005721Z   
+check	Run npm run lint	2026-12-12T15:01:08.9006732Z     1932 │   const cancelObservedResolver = (resolverId: string, observed: PrOutsideChange): void => {
+check	Run npm run lint	2026-12-12T15:01:08.9007338Z     1933 │     const reason = { resolver_observed: observed };
+check	Run npm run lint	2026-12-12T15:01:08.9008614Z   > 1934 │     if (getTask(deps.db, resolverId)?.status !== "in_progress") return cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now());
+check	Run npm run lint	2026-12-12T15:01:08.9009592Z          │                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+check	Run npm run lint	2026-12-12T15:01:08.9010156Z     1935 │     deps.stopSession?.(resolverId, () =>
+check	Run npm run lint	2026-12-12T15:01:08.9010613Z     1936 │       deps.db.transaction(() => {
+check	Run npm run lint	2026-12-12T15:01:08.9010918Z   
+check	Run npm run lint	2026-12-12T15:01:08.9011137Z   i The function is here:
+check	Run npm run lint	2026-12-12T15:01:08.9011395Z   
+check	Run npm run lint	2026-12-12T15:01:08.9013855Z     1930 │   /** ADR 0482 決定4: 外の変化を観測した解き手を盤面の名義で cancel する。走っている解き手は watchdog がその session を止める手の中で cancel する ——
+check	Run npm run lint	2026-12-12T15:01:08.9014414Z     1931 │    *  止められなければ(止める口が無い・走っていない・終わりかけ)cancel せず、次の観測が読み直す。 */
+check	Run npm run lint	2026-12-12T15:01:08.9014996Z   > 1932 │   const cancelObservedResolver = (resolverId: string, observed: PrOutsideChange): void => {
+check	Run npm run lint	2026-12-12T15:01:08.9015584Z          │                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+check	Run npm run lint	2026-12-12T15:01:08.9016045Z   > 1933 │     const reason = { resolver_observed: observed };
+check	Run npm run lint	2026-12-12T15:01:08.9016426Z           ...
+check	Run npm run lint	2026-12-12T15:01:08.9016651Z   > 1940 │     );
+check	Run npm run lint	2026-12-12T15:01:08.9016884Z   > 1941 │   };
+check	Run npm run lint	2026-12-12T15:01:08.9017117Z          │   ^
+check	Run npm run lint	2026-12-12T15:01:08.9017649Z     1942 │   /** ADR 0482 決定4・5: 根の PR の読みが外の変化なら、根の解き手を盤面の名義で cancel し、「解けなかった」の印を外す —— 印は外の merge・close か、
+check	Run npm run lint	2026-12-12T15:01:08.9018534Z     1943 │    *  head が外で動いて conflict が無くなった(MERGEABLE)ときだけ外れ、開いている作業台の question は観測で閉じる。着地の記録には何も書かない
+check	Run npm run lint	2026-12-12T15:01:08.9018930Z   
+check	Run npm run lint	2026-12-12T15:01:08.9019343Z   i 'void' signals the absence of value. The returned value is likely to be ignored by the caller.
+check	Run npm run lint	2026-12-12T15:01:08.9019762Z   
+check	Run npm run lint	2026-12-12T15:01:08.9019867Z 
+check	Run npm run lint	2026-12-12T15:01:08.9020078Z Checked 889 files in 6s. No fixes applied.
+check	Run npm run lint	2026-12-12T15:01:08.9020375Z Found 1 error.
+check	Run npm run lint	2026-12-12T15:01:09.0816124Z check ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+check	Run npm run lint	2026-12-12T15:01:09.0816437Z 
+check	Run npm run lint	2026-12-12T15:01:09.0816610Z   × Some errors were emitted while running checks.
+check	Run npm run lint	2026-12-12T15:01:09.0816892Z   
+check	Run npm run lint	2026-12-12T15:01:09.0816983Z 
+check	Run npm run lint	2026-12-12T15:01:09.1057107Z ##[error]Process completed with exit code 1.

@@ -5,6 +5,7 @@ import { BOARD_ACTOR_ID } from "./actor-id.js";
 import type { AssigneeDeps } from "./assignee.js";
 import type { BoardState } from "./board-state.js";
 import { withDefinitions } from "./board-terms.js";
+import { ciFailureExcerpts, ciFailureSection } from "./ci-log.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
 import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-records.js";
@@ -13,7 +14,7 @@ import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventOrigin, type EventRowOf, latestEventOfTask, listEvents, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type TaskScopedPayload } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
-import { ciRepairVerdict, codeFailures, forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
+import { ciRepairVerdict, codeFailures, forkPrCredentialRefusal, type GitHubClient, type PrCheck, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { composeGitHubBody, GITHUB_BODY_MAX, GITHUB_PR_TITLE_MAX, wrapReferencesInBackticks } from "./github-body.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
@@ -1946,10 +1947,25 @@ export function createLanding(deps: LandingDeps): Landing {
   const codeFailureOnBoardHead = (rootId: string, read: PrStateRead | null): read is PrStateRead =>
     read?.state === "OPEN" && !isMarked(rootId) && read.mergeable !== "CONFLICTING" && read.head === lastPushedHead(deps.db, rootId) &&
     ciRepairVerdict(read.checks ?? []) === "code_failure";
+  /** ADR 0516 決定7: 失敗したジョブのログの節 —— 盤面の身元で run ごとに1回読む。読めなければジョブの名前だけで立てる節(宣言の食い違いは呼び手の停止へ)。 */
+  const ciFailureLogSection = async (github: GitHubClient, workspace: WorkspaceConfig, rootId: string, failed: PrCheck[]): Promise<string> => {
+    const runs = new Set(failed.flatMap(({ run }) => (run ? [run] : [])));
+    try {
+      const logs = await Promise.all([...runs].map((run) => github.readFailedJobLogs({ workspace: checkedRoot(workspace, rootId) }, run)));
+      return ciFailureSection(logs.flatMap(ciFailureExcerpts));
+    } catch (error) {
+      if (error instanceof DeclaredRepoMismatchError) throw error;
+      console.error(`[landing] could not read the failed job logs for root ${rootId}'s CI repair; its purpose names the jobs only:`, error);
+      return ciFailureSection(null);
+    }
+  };
   /** ADR 0516 決定5・6: コードの失敗を読んだ PR に CI 修理子を立てる。門が閉じている(未決着の修理か、その宛先の question)・修理の commit がまだ push されて
    *  いない・その head でもう倒した間は何もしない。その head の修理が赤を残して決着したか、PR に2つ立てた後なら、立てずに倒れる理由を返す —— 倒すのは面ごとの呼び手。 */
-  const pursueCiRepair = (root: Task, workspace: WorkspaceConfig, prNumber: number, { head, checks }: Pick<PrStateRead, "head" | "checks">): CiRedFall | undefined => {
-    if (landingBlock(deps.db, root.id) || hasContentLeftBehind(deps.db, workspace, root.id, head, "board")) return undefined;
+  const pursueCiRepair = async (
+    github: GitHubClient, root: Task, workspace: WorkspaceConfig, prNumber: number, { head, checks }: Pick<PrStateRead, "head" | "checks">,
+  ): Promise<CiRedFall | undefined> => {
+    const blocked = () => landingBlock(deps.db, root.id) || hasContentLeftBehind(deps.db, workspace, root.id, head, "board");
+    if (blocked()) return undefined;
     const record = ciRedRecordOf(deps.db, root.id, prNumber);
     if (record.fell.has(head)) return undefined;
     const failedChecks = codeFailures(checks ?? []);
@@ -1957,8 +1973,11 @@ export function createLanding(deps: LandingDeps): Landing {
     if (!record.read.has(head)) recordBoardFact(root.id, { kind: "ci_red_read", pr_number: prNumber, head, failed_checks: failedChecks });
     if (record.repaired.includes(head)) return { pr_number: prNumber, head, failed_checks: failedChecks, reason: "repaired_red" };
     if (record.repaired.length >= 2) return { pr_number: prNumber, head, failed_checks: failedChecks, reason: "limit" };
+    const logSection = await ciFailureLogSection(github, workspace, root.id, (checks ?? []).filter(({ name }) => failedChecks.includes(name)));
+    // ログを待つ間に重なった tick がこの head の修理を立てたかもしれない —— 門と、その head の修理を読み直す
+    if (blocked() || ciRedRecordOf(deps.db, root.id, prNumber).repaired.includes(head)) return undefined;
     // ADR 0119 決定2: 登録は pickup の契機 —— 宛先の question は拾うものが無いので突かない
-    if (registerCiRepair(deps.db, root, { prNumber, head, failedChecks }, deps.clock.now(), deps.assigneeDeps).type === "work") deps.pollNow?.();
+    if (registerCiRepair(deps.db, root, { prNumber, head, failedChecks, logSection }, deps.clock.now(), deps.assigneeDeps).type === "work") deps.pollNow?.();
     return undefined;
   };
   /** ADR 0516 決定6: `escalate` と保護の PR は、開いている merge question を `ci_red` の文で立て直して倒す —— 倒した記録と同じ transaction で。 */
@@ -3018,7 +3037,7 @@ export function createLanding(deps: LandingDeps): Landing {
             // ADR 0516 決定1: merge question の開いている PR の CI を、ダイヤルに依らず読む
             if (codeFailureOnBoardHead(question.root, read)) {
               const root = getTask(deps.db, question.root)!;
-              const fall = pursueCiRepair(root, workspace, pr_number, read);
+              const fall = await pursueCiRepair(github, root, workspace, pr_number, read);
               if (fall) fallToMergeQuestion(root, workspace, read, fall);
             }
           } catch (error) {
@@ -3050,7 +3069,7 @@ export function createLanding(deps: LandingDeps): Landing {
             }
             markIfConflicting(id, workspace, read);
             if (codeFailureOnBoardHead(id, read)) {
-              const fall = pursueCiRepair(task, workspace, pr_number, read);
+              const fall = await pursueCiRepair(github, task, workspace, pr_number, read);
               if (fall) await commentCiRedFall(github, task, workspace, fall);
             }
           } catch (error) {
@@ -3170,7 +3189,7 @@ export function createLanding(deps: LandingDeps): Landing {
             const verdict = ciRepairVerdict(pr.checks ?? []);
             if (verdict === "running" || verdict === "cancelled") continue;
             if (verdict === "code_failure") {
-              fall = pursueCiRepair(task, workspace, pr_number, pr);
+              fall = await pursueCiRepair(github, task, workspace, pr_number, pr);
               if (!fall) continue;
             }
           }
