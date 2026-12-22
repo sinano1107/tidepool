@@ -178,16 +178,23 @@ function runWithoutHistoryOverrides(runner: Runner, cwd: string, args: string[],
   return runner(cwd, ["--no-replace-objects", ...args], { GIT_GRAFT_FILE: "/dev/null" }, input);
 }
 
-/** `cat-file --batch` の出力(`<sha> <type> <size>\n<content>\n` の繰り返し)を、渡した object の順の本文に切る。本文は文字数でなく
- *  byte 数で切る(マルチバイトの本文では両者がずれる)。 */
-export function splitCatFileBatch(out: Buffer, count: number): string[] {
+/** `cat-file --batch` の出力(`<sha> blob <size>\n<content>\n` の繰り返し)を、渡した blob の順の本文に切る。本文は文字数でなく
+ *  byte 数で切る(マルチバイトの本文では両者がずれる)。git は無い object を `<sha> missing` と言って exit 0 で終わるので、出力の形が
+ *  合わなければその blob を(`path` があれば path も)名指して投げる。blob が0件なら出力を見ない(空の入力にも git は ` missing` の1行を返す)。 */
+export function splitCatFileBatch(out: Buffer, blobs: readonly { sha: string; path?: string }[]): string[] {
   const texts: string[] = [];
   let offset = 0;
-  for (let index = 0; index < count; index++) {
+  for (const [index, { sha, path }] of blobs.entries()) {
+    const unreadable = (why: string) => new Error(`cannot read ${path === undefined ? `blob ${sha}` : `${path} (blob ${sha})`}: ${why}`);
     const headerEnd = out.indexOf(0x0a, offset);
-    const size = Number(out.toString("utf8", offset, headerEnd).split(" ")[2]);
-    texts.push(out.toString("utf8", headerEnd + 1, headerEnd + 1 + size));
-    offset = headerEnd + 1 + size + 1;
+    const header = out.toString("utf8", offset, headerEnd).match(/^([0-9a-f]+) blob (\d+)$/);
+    if (header?.[1] !== sha) throw unreadable("git did not answer with its header, so the object is missing or broken");
+    const end = headerEnd + 1 + Number(header[2]);
+    // 出力の末尾を越えた切り出しもここで落ちる(`out[end]` が undefined)
+    if (out[end] !== 0x0a) throw unreadable("its content does not have the length its header says");
+    texts.push(out.toString("utf8", headerEnd + 1, end));
+    offset = end + 1;
+    if (index === blobs.length - 1 && offset !== out.length) throw unreadable("git answered more than its content");
   }
   return texts;
 }
@@ -195,7 +202,7 @@ export function splitCatFileBatch(out: Buffer, count: number): string[] {
 /** ADR 0369 決定7: 記録の object の本文を、history の上書きを読まずに1回の `cat-file --batch` で読む。 */
 export function objectTextsWithoutHistoryOverrides(cwd: string, shas: readonly string[]): string[] {
   if (shas.length === 0) return [];
-  return splitCatFileBatch(runWithoutHistoryOverrides(run, cwd, ["cat-file", "--batch"], `${shas.join("\n")}\n`), shas.length);
+  return splitCatFileBatch(runWithoutHistoryOverrides(run, cwd, ["cat-file", "--batch"], `${shas.join("\n")}\n`), shas.map((sha) => ({ sha })));
 }
 
 /** Machine-readable working-tree status, including every untracked file regardless of Git config. */

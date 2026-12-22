@@ -789,7 +789,7 @@ function readRegistryFiles(dir: string, commit: string): Map<string, string> {
     );
     if (match) blobs.push({ sha: match[1]!, path: match[2]! });
   }
-  const texts = splitCatFileBatch(gitBytesWithInput(`${blobs.map((b) => b.sha).join("\n")}\n`, dir, "cat-file", "--batch"), blobs.length);
+  const texts = splitCatFileBatch(gitBytesWithInput(`${blobs.map((b) => b.sha).join("\n")}\n`, dir, "cat-file", "--batch"), blobs);
   return new Map(blobs.map(({ path }, index) => [path, texts[index]!]));
 }
 
