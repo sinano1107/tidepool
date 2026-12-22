@@ -31,6 +31,9 @@ export function boardEnvByName(...names: string[]): NodeJS.ProcessEnv {
  *  temp の下に向ける —— Codex の worker の sandbox では、Codex 本体の `$HOME` は書けない(コマンドには task temp の下の書ける `HOME` を
  *  別に渡す、ADR 0518 決定1)。Claude の sandbox の `$HOME` は書けるが、Bash の呼び出しごとの使い捨ての層で残らない(ADR 0518 決定3)。提供元ごとには分けない。npm の userconfig を `/dev/null` に
  *  するのは書き込み先でなく、`HOME` が運ぶ host の `~/.npmrc`(registry の token を持ちうる)を閉じるため —— git config の2つと同じ。
+ *  node の2つ(#4962)も temp を渡す呼び出しだけが持つ。`NODE_USE_ENV_PROXY` は床が渡した proxy の宛先を node に使わせるスイッチで、宛先ではない
+ *  (ADR 0358 決定2 の「proxy は渡さない」のまま)—— Claude の床は立てず、無いと node だけが許可ドメイン(ADR 0072 決定1)に届かない。`NODE_NO_WARNINGS` は、それが立つと
+ *  node が stderr に書く警告を止める(子 process の stderr を照合するテストが床の中でだけ落ちる)。
  *  ADR 0515 決定1: worker の spawn は `gitConfig` に agent の身元のファイル(`writeAgentGitConfig`)を渡し、検査の起動は渡さない。 */
 export function workerBaseEnv(temp?: string, gitConfig = "/dev/null"): NodeJS.ProcessEnv {
   return {
@@ -46,6 +49,8 @@ export function workerBaseEnv(temp?: string, gitConfig = "/dev/null"): NodeJS.Pr
           npm_config_cache: join(temp, "npm-cache"),
           npm_config_userconfig: "/dev/null",
           npm_config_update_notifier: "false",
+          NODE_NO_WARNINGS: "1",
+          NODE_USE_ENV_PROXY: "1",
         }),
     GIT_CONFIG_GLOBAL: gitConfig,
     GIT_CONFIG_NOSYSTEM: "1",

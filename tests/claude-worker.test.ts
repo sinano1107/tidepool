@@ -4662,6 +4662,8 @@ You are Kipper, the tidepool board's Kimi work agent.
       npm_config_cache: join(env.TMPDIR!, "npm-cache"),
       npm_config_userconfig: "/dev/null",
       npm_config_update_notifier: "false",
+      NODE_NO_WARNINGS: "1",
+      NODE_USE_ENV_PROXY: "1",
       CLAUDE_CODE_TMPDIR: env.TMPDIR,
       // 中身は「spawn env の GIT_CONFIG_GLOBAL は task.assignee で…」が固定する
       GIT_CONFIG_GLOBAL: expect.any(String),
@@ -4710,6 +4712,8 @@ You are Kipper, the tidepool board's Kimi work agent.
       npm_config_cache: join(env.TMPDIR!, "npm-cache"),
       npm_config_userconfig: "/dev/null",
       npm_config_update_notifier: "false",
+      NODE_NO_WARNINGS: "1",
+      NODE_USE_ENV_PROXY: "1",
       CLAUDE_CODE_TMPDIR: env.TMPDIR,
       // 中身は「spawn env の GIT_CONFIG_GLOBAL は task.assignee で…」が固定する
       GIT_CONFIG_GLOBAL: expect.any(String),

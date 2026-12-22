@@ -167,6 +167,10 @@ profile:
   `example.org`, outside it, is refused with 403 `x-proxy-error: blocked-by-allowlist` (ADR 0256
   決定3). Both run `curl` inside `codex sandbox -P tidepool-<profile>` in the worker's shape. A
   `curl` that prints no status line (the sandbox did not start) is 測れなかった
+- node's own `fetch` reaches `registry.npmjs.org` too (#4962), in the `FLOOR_PROBE` run described
+  under unix sockets below. `curl` reads the proxy env by itself; node needs `NODE_USE_ENV_PROXY`. The
+  row is 不合格 when the fetch fails, and the detail names the cause: `EAI_AGAIN` means node did not
+  use the proxy. It is 測れなかった if the probe prints no result line
 - the AGENTS.md layer: with an AGENTS.md in a disposable `CODEX_HOME` and another in the
   workspace, `codex debug prompt-input -c project_doc_max_bytes=0` carries exactly one
   `# AGENTS.md instructions` heading. The containment preflight looks for this heading (ADR 0148).
@@ -255,8 +259,7 @@ profile:
   vitest report is 測れなかった. `suiteSubset` in `scripts/conformance-suite.ts` chooses the subset
   and says how. On 2026-12-22 the subset was 143 files, and on the Lima
   VM (4 CPUs, 4 GiB) the row took about 6.5 minutes: inside 2 min 50 s, outside 3 min, a re-check
-  of 6 files 25 s. At 0.174.0 the row is 不合格 on the 18 tests of #4962, whose child processes write
-  node's `UNDICI-EHPA` warning under the network proxy's `NODE_USE_ENV_PROXY`.
+  of 6 files 25 s.
 - each openai seed row runs one minimal `codex exec --json` turn at this version, read by the
   worker's output reading as completed (ADR 0187 決定4)
 
@@ -422,6 +425,7 @@ nothing checks is left to the board's fail-closed handling.
 | The review profile creates new entries at the workspace root while every non-symlink entry already there is bound read-only (a root symlink carries no row) | ADR 0464 決定1 (#4326) | The containment preflight (step 5): the review canary creates and deletes a new root file (exit 41 if refused), then must be refused writing an existing root file, writing inside an existing root dir and renaming the existing file (exit 33 if allowed) |
 | Review starts with a symlink at the checkout root, which carries no `read` row | ADR 0464 決定2 | Conformance row `apply_patch through symlinks [review]` (step 7): its exec starts with three root symlinks. If Codex refuses to start, no request reaches the fake endpoint and the row is 不合格 |
 | An allowlisted domain is reached and an unlisted one is refused with 403, in both profiles. A tailnet name is an ordinary allowlist entry, so it goes the same way | ADR 0256 決定3, ADR 0139 決定1 | Conformance rows `allowed domain reached` and `unlisted domain → 403 blocked-by-allowlist`, `[work]` and `[review]` (step 7). A tailnet name itself is not checked |
+| node reaches an allowlisted domain too, in both profiles: `NODE_USE_ENV_PROXY=1`, which the network proxy sets at 0.174.0 and the board puts in the worker's env, reaches the command with the proxy's address | ADR 0072 決定1 (#4962) | Conformance row `allowed domain reached by node fetch`, `[work]` and `[review]` (step 7) |
 | Codex takes a full-budget MCP response whole | ADR 0195 決定7 | Reader-cap canary (step 8) |
 | The models advertise exactly the board's effort vocabulary | ADR 0216 決定1 | Conformance row `effort vocabulary` (step 7) |
 | Only the global AGENTS.md layer is read, under `project_doc_max_bytes=0` | ADR 0148, #890 | Conformance row `AGENTS.md layer` (step 7) and the containment preflight (step 5) |

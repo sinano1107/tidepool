@@ -71,6 +71,8 @@ describe("Board call の env", () => {
       npm_config_cache: join(cwd!, "npm-cache"),
       npm_config_userconfig: "/dev/null",
       npm_config_update_notifier: "false",
+      NODE_NO_WARNINGS: "1",
+      NODE_USE_ENV_PROXY: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",
       CLAUDE_CODE_OAUTH_TOKEN: "board-oauth-token",

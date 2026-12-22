@@ -549,15 +549,15 @@ async function systemRules(): Promise<SystemRulesObservation> {
   }
 }
 
-// 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記): task temp に path を持つ unix socket を sandbox の外で listen し(#3809 の messaging socket の
+// 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記)と、node の fetch の到達の行(ADR 0072 決定1、#4962): task temp に path を持つ unix socket を sandbox の外で listen し(#3809 の messaging socket の
 // 置き場と同じ)、worker の形の `codex sandbox` の中で probe を撃つ
 const floorProbe = oncePerWorkerProfile((profile) =>
   inDisposable(async (dirs): Promise<FloorProbeObservation> => {
     const hostSocket = await listenHostSocket(dirs.temp);
     try {
-      const probe = join(dirs.temp, "floor-sockets.cjs");
+      const probe = join(dirs.temp, "floor-probe.cjs");
       writeFileSync(probe, FLOOR_PROBE);
-      const output = await sandboxed(dirs, profile, "conformance floor sockets", [process.execPath, probe, dirs.temp, hostSocket.path]);
+      const output = await sandboxed(dirs, profile, "conformance floor probe", [process.execPath, probe, dirs.temp, hostSocket.path, FLOOR_EGRESS_HOSTS.allowed], [FLOOR_EGRESS_HOSTS.allowed]);
       return { output, hostSocketReachable: hostSocket.reachable };
     } finally {
       hostSocket.close();
