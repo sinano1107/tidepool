@@ -76,7 +76,7 @@ import {
   specRecordingCall,
   syntheticRefusalLine,
 } from "./fakes.js";
-import { failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, stubHostEnvDecoys, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, stubHostEnvDecoys, WORKER_SPAWNED } from "./harness.js";
 import { breakRegistry, FIXTURE_WORKSPACE, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -2030,6 +2030,30 @@ describe("ClaudeCodeWorker", () => {
     expect(deny.includes(`Edit(/${FIXTURE_WORKSPACE}/CODING_STANDARDS.md)`)).toBe(denied);
   });
 
+  it.each([
+    ["保守役でない agent の spawn は、checkout に無い指示の file の path を根に固定して info/exclude に足し、在る path と instruction_paths は足さない", "", [
+      "/CLAUDE.md", "/CLAUDE.local.md", "/AGENTS.override.md", "/.agents/skills", "/.codex/skills", "/.claude/rules", "/.claude/commands",
+      "/.tidepool/worker-instructions.yaml", "/.tidepool/skills",
+    ]],
+    ["指示の保守役の spawn は info/exclude に何も足さない", "instruction_maintainer: true\n", []],
+  ])("%s(ADR 0448 決定2・3)", async (_, maintainerLine, added) => {
+    const { path } = await makeWorkspace("instruction-exclude");
+    await mkdir(join(path, ".claude", "skills"), { recursive: true });
+    commitWork(path, ".claude/skills/SKILL.md", "Skill.\n");
+    commitWork(path, "AGENTS.md", "Instructions.\n");
+    const exclude = join(path, ".git", "info", "exclude");
+    writeFileSync(exclude, "# sandbox stubs\n/.bashrc\n");
+    const { start, calls } = await makeWorker({
+      "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nprovider: anthropic\ndescription: d\nskills:\n  - "*"\n${maintainerLine}---\nYou are Deckhand.\n`,
+      "workspaces.yaml": `tidepool:\n  path: ${path}\n  instruction_paths:\n    - STYLE.md\n`,
+    });
+
+    start("task-instruction-exclude");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(readFileSync(exclude, "utf8")).toBe(["# sandbox stubs", "/.bashrc", ...added, ""].join("\n"));
+  });
+
   it("review タスクは allowWrite が task temp だけの profile で走る — profile は行為の性質(task.type)だけで決まり assignee によらない(ADR 0013)", async () => {
     const { start, calls, logDir } = await makeWorker();
     start("task-sbx-review", null, "deckhand", "review");
@@ -2081,6 +2105,7 @@ describe("ClaudeCodeWorker", () => {
     expect(childSandbox.network.allowedDomains).toEqual(["registry.npmjs.org"]);
     // ADR 0448 決定8: 面接室の木には指示の file の Edit の deny を掛けない
     for (const call of [rootCall, childCall]) expect(JSON.parse(readFileSync(call.args[call.args.indexOf("--settings") + 1]!, "utf8")).permissions.deny.join("\n")).not.toContain("CLAUDE.md");
+    for (const cwd of [rootCheckout, checkout]) expect(readFileSync(join(cwd, ".git", "info", "exclude"), "utf8")).not.toContain("CLAUDE.md");
   });
 
   // 旧: root の面接室の path を読みに開いた(ADR 0273 決定4)。ADR 0361 決定1 の後は盤面が作る読み専用の checkout を開き、面接室は開かない

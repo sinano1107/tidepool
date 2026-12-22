@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, type Stats, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, type Stats, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
@@ -21,6 +21,7 @@ import { appendEvent, type ResourceStop } from "./events.js";
 import { type ExecutionSetting, MOONSHOT_DEFAULT_MODEL } from "./execution-setting.js";
 import { githubVerbSurface } from "./github-verbs.js";
 import { claudeWorkspaceContainment, pairStopReason, rereadsProtectedTip, UnhideableTaskSettingsError } from "./harness-containment.js";
+import { INSTRUCTION_ROOT_PATHS } from "./instruction-files.js";
 import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, recordMemoryInjection, recordMetaReviewMaterial, registryDeclarations } from "./memory.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
@@ -2224,6 +2225,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       );
       // Written per task next to the MCP config, in the same shape and lifetime (ADR 0519 決定1: the shape is claudeWorkerLaunch's)
       const sandboxSettingsPath = join(this.logDir, `${task.id}.sandbox.json`);
+      // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
+      const deniesInstructionEdits = !definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task);
       const launch = claudeWorkerLaunch({
         taskType: task.type,
         workspacePath,
@@ -2239,8 +2242,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         subagentLedgerLimit: transcript.limit,
         lib64: existsSync("/lib64"),
         placeReadPaths: runPlaceReadPaths(place),
-        // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
-        ...(!definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task) && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
+        ...(deniesInstructionEdits && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
         routing,
         subagentDeny: enforcement.subagentDeny,
         reviewAllowedCommands: workspace.review_allowed_commands ?? [],
@@ -2250,6 +2252,12 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         systemPromptFile,
       });
       writeFileSync(sandboxSettingsPath, JSON.stringify(launch.settings));
+      // #5012: deny した path の置き物を worker の git status / add -A から外す。checkout を開くときの stub の行(`openTaskCheckout`)に足す ——
+      // 書ける worker(保守役・Codex)で外すと、新しく作った指示の file が add -A から漏れる
+      if (deniesInstructionEdits) {
+        const absent = INSTRUCTION_ROOT_PATHS.filter((path) => !existsSync(join(workspacePath, path)));
+        appendFileSync(join(workspacePath, ".git", "info", "exclude"), absent.map((path) => `/${path}\n`).join(""));
+      }
       // ADR 0099 決定2: 盤面が先に作った容器の中へ spawn するだけ。scheduler を
       // 通らずに直接動かされた adapter でも `open` が器を作るので、force /
       // reclaimed の相手が居ない session は生まれない。
