@@ -87,6 +87,8 @@ merge: external
 outward_ceiling: read
 `;
 
+const runDir = process.env.TIDEPOOL_TEST_RUN_DIR;
+
 /** 既定の workspace の実在する checkout。launch が workspace の path を実体化するので(issue #1954)、
  *  無いパスでは spawn に届かない。中身は空で、実体のパスで持つ(run の dir が実体のパス)。
  *  同じ pool のテストファイルが共有するディレクトリなので読み取り専用にし、書き込むテストは
@@ -94,8 +96,8 @@ outward_ceiling: read
  *  空の commit 1つの repo でもある —— spawn の判定は名前の場所の task branch の tree を読む(ADR 0360 決定1)ので、unit 盤面の
  *  準備の代わり(`recordCheckoutAtWorkspace`)が `.git` にだけ task branch を置く。`.git` を書くので pool ごとに分ける。
  *  run の dir(scripts/test-run-dir.ts)の下に作るので、前の run の状態は届かない。vitest の外(preview)では作らず、無いパスを指す。 */
-export const FIXTURE_WORKSPACE = join(process.env.TIDEPOOL_TEST_RUN_DIR ?? "/nonexistent", `fixture-workspace-${process.env.VITEST_POOL_ID ?? "0"}`);
-if (process.env.TIDEPOOL_TEST_RUN_DIR !== undefined && !existsSync(join(FIXTURE_WORKSPACE, ".git"))) {
+export const FIXTURE_WORKSPACE = join(runDir ?? "/nonexistent", `fixture-workspace-${process.env.VITEST_POOL_ID ?? "0"}`);
+if (runDir !== undefined && !existsSync(join(FIXTURE_WORKSPACE, ".git"))) {
   mkdirSync(FIXTURE_WORKSPACE);
   const fixtureGit = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: FIXTURE_WORKSPACE, stdio: "pipe" });
