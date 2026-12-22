@@ -1,17 +1,20 @@
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
+import { listEvents } from "../src/events.js";
 import { openQuarantineValues } from "../src/quarantine.js";
 import { loadRegistry, refreshRegistry } from "../src/registry.js";
+import { loadRegistryOrStop } from "../src/registry-unreadable.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import type { ServerOptions } from "../src/server.js";
 import { buildServerOptions, implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { listBoard, registerTask, type Task } from "../src/tasks.js";
+import { getTask, listBoard, registerTask, type Task } from "../src/tasks.js";
+import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import type { WorkerAdapter } from "../src/worker.js";
 import { composition } from "./board-composition.js";
 import { FakeClock, fakeContainers, healthyUsageText, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { HUMAN_WEBUI } from "./harness.js";
-import { breakRegistry, makeRegistry, makeRemoteBackedRegistry } from "./registry-fixture.js";
+import { breakRegistry, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 // ここが測るのは**ゲートが spawn の手前で実際に fetch を撃つこと**である。worker は
 // fake なので、実 worker がどの ref を読むかはここでは測れない —— それは
@@ -203,5 +206,51 @@ it("todo の候補を読む poll が registry の読み込みで投げても、r
     pollFailures: openQuarantineValues(db, "pollFailure"),
     stops: openQuarantineValues(db, "registryUnreadable"),
   }).toEqual({ started: [], lastPollFailure: undefined, pollFailures: [], stops: [null] });
+  scheduler.stop();
+});
+
+it("門を通った後の worker.start で registry が読めなくなると、開くのは registry の止まり1枚だけで、task は spawn の失敗にならず todo の元の位置へ戻る(ADR 0444 決定3)", async () => {
+  const registryDir = await makeRegistry();
+  const db = openDb(":memory:");
+  const clock = new FakeClock();
+  const slot = new Slot();
+  const containers = fakeContainers();
+  const worker = new (class extends ScriptedWorker {
+    override start(...args: Parameters<ScriptedWorker["start"]>): void {
+      super.start(...args);
+      breakRegistry(registryDir);
+      loadRegistryOrStop(db, { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, clock);
+    }
+  })(clock);
+  const teardown = { db, clock, slot, resolve: undefined, pollNow: () => scheduler.pollNow() };
+  const scheduler = startScheduler({
+    retrospectiveCalls: noRetrospectiveCalls,
+    converge: async () => [],
+    db,
+    clock,
+    slot,
+    worker,
+    containers,
+    onSpawnFailed: spawnFailureHandler(teardown, containers),
+    onRecordContainerFailed: () => {},
+    onPickupStopped: queueReturnHandler(teardown, containers, { defaultWorkspaceName: "tidepool" }),
+    onInstructionStop: () => {},
+    taskExecutionCandidates: implicitTaskExecutionCandidates(db),
+  });
+  const register = (title: string) => registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c" }, clock.now(), ...HUMAN_WEBUI);
+  const head = register("picked up while the registry breaks");
+  register("next in line");
+
+  await clock.advance(HOURLY * 2);
+
+  expect(worker.started.map((task) => task.id)).toEqual([head.id]);
+  expect(listBoard(db).filter((task) => task.type === "question").map((task) => task.title)).toEqual(["registry is unavailable — pickup and landing are stopped"]);
+  const events = listEvents(db, head.id);
+  expect(events.filter((event) => event.kind === "pickup_stopped").map((event) => event.payload)).toEqual([
+    { kind: "pickup_stopped", quarantine: "registryUnreadable", value: null, reason: expect.stringContaining("tidepool: [unclosed") },
+  ]);
+  expect(events.map((event) => event.kind)).not.toContain("spawn_failed");
+  expect(getTask(db, head.id)).toMatchObject({ status: "todo", sort_key: head.sort_key });
+  expect(slot.currentTaskId).toBeNull();
   scheduler.stop();
 });

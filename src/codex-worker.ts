@@ -57,6 +57,7 @@ import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
 import { registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import type { RegistrySource } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
+import { raisedRegistryStop } from "./registry-unreadable-error.js";
 import { removeTree } from "./remove-tree.js";
 import { CODEX_OUTPUT_TOKEN_LIMIT } from "./response-budget.js";
 import { routingRepairVerbs } from "./routing-review.js";
@@ -2112,6 +2113,7 @@ export class CodexWorker implements WorkerAdapter {
             });
           } catch (error) {
             if (!live()) return removeSessionDirs();
+            if (raisedRegistryStop(error)) throw error; // 下の catch が `todo` へ戻す(ADR 0444 決定3)
             // ADR 0411 追記 / 決定3: 保護ブランチの閉包を名前の場所から受け取れない —— pickup の strict な検査と同じく名前の場所の Quarantine で止め、task を責めない
             if (!opened && error instanceof NamedPlaceFetchError) {
               removeSessionDirs();
@@ -2320,6 +2322,12 @@ export class CodexWorker implements WorkerAdapter {
       if (error instanceof RecordContainerError) {
         removeSessionDirs();
         this.options.onRecordContainerFailed?.(task.id, sessionId, error);
+        return;
+      }
+      // ADR 0444 決定3: 止まりは読み込みの1点が立て済み —— spawn の失敗にせず `todo` へ戻す
+      if (raisedRegistryStop(error)) {
+        removeSessionDirs();
+        stopped({ quarantine: "registryUnreadable", value: null, reason: error.reason });
         return;
       }
       this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする

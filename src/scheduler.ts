@@ -58,7 +58,8 @@ import {
   isUnresolvableAgentError,
   type RegistryAvailabilityCheck,
 } from "./registry.js";
-import { RegistryUnreadableError, registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
+import { registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
+import { raisedRegistryStop } from "./registry-unreadable-error.js";
 import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospective.js";
 import { assertCheckoutInjectionSkills, assertNoSkillNameOverlap, MissingInjectionSkillsError, SkillNameOverlapError, SpawnSkillNameOverlapError } from "./skill-injection.js";
 import { type ParentBriefing, REVIEWED_TASK_REQUEST_ABOUT, type Slot, type TaskText } from "./slot.js";
@@ -757,8 +758,8 @@ export function startScheduler(deps: {
           if (err instanceof FirstCaptureRefusedError) return stopped(err.stop);
           // ADR 0356 決定2: task の checkout の番地に repo を作れないのは host 側の失敗 —— 名前の場所を quarantine せず spawn の失敗へ
           if (err instanceof CheckoutHostError) throw err;
-          // ADR 0373 決定13: 確認が registry を読めないのは、task 自身の名前の解決が registry を読めないのと同じ spawn の失敗
-          if (err instanceof FirstCaptureRegistryReadError || err instanceof RegistryUnreadableError) throw err;
+          // registry が読めないのは名前の場所の失敗ではない —— 行き先は外の catch が決める(ADR 0373 決定13 / ADR 0444 決定3)
+          if (err instanceof FirstCaptureRegistryReadError || raisedRegistryStop(err)) throw err;
           // その task だけの失敗(`TASK_FAILURES`)—— 名前の場所を quarantine しない
           if (taskFailureKind(err) !== undefined) throw err;
           // ADR 0419 決定2: the task's stop, not the named place's —— the outer catch writes it
@@ -822,6 +823,8 @@ export function startScheduler(deps: {
       if (err instanceof RecordContainerError) return oneShot(() => onRecordContainerFailed(picked.id, sessionId, err));
       // ADR 0419 決定1・2: a re-registration in an await after the entrance —— the entrance's stop, returned to todo, no spawn_failed event
       if (err instanceof DeclaredRepoMismatchError) return oneShot(() => onSpawnFailed(picked.id, sessionId, { error_code: null, message: err.message, kind: "repo-disagreement" }));
+      // ADR 0444 決定3: 止まりは読み込みの1点が立て済み —— spawn の失敗にせず `todo` へ戻す
+      if (raisedRegistryStop(err)) return oneShot(() => onPickupStopped(picked.id, sessionId, { kind: "pickup_stopped", quarantine: "registryUnreadable", value: null, reason: err.reason }));
       // ADR 0118 / ADR 0294 決定3: worker が1度も走らなかった pickup。観測点がこの event を書き、
       // 記録と後始末は adapter の非同期 spawn 失敗と同じ一撃に落とす。event の書き込みも一撃の step(#2036)
       const failure = { error_code: null, message: err instanceof Error ? err.message : String(err) };
