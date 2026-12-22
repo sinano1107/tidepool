@@ -264,17 +264,6 @@ it("Codex の work の user turn の Workspace instructions は、workspace が�
   expect(userTurn).not.toContain("Read workflow.md first.");
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
-// Codex には指示の file の Edit を deny しない(ADR 0448 決定2)ので、新しく作った指示の file は worker の git add -A に載る
-it("Codex の spawn は指示の file の path を task の checkout の info/exclude に足さない", async () => {
-  const workspace = await makeWorkspace("work");
-  const proc = await bootCodexOn(workspace);
-  const work = await registerWork(t, "add the agent guide", workspace.name);
-  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
-
-  const checkout = checkoutOf(t.db, work.id);
-  expect(readFileSync(join(checkout, ".git", "info", "exclude"), "utf8")).not.toMatch(/AGENTS|CLAUDE|skills|rules/);
-}, GIT_FIXTURE_TEST_TIMEOUT);
-
 it("Codex の review は置き換え後の AGENTS.md と注入する skill を user turn で受け取る(ADR 0448 決定5・6・7)", async () => {
   const workspace = await makeWorkspace("work");
   const skill = ".agents/skills/style-guide/SKILL.md";
@@ -783,6 +772,18 @@ describe("CodexWorker (ADR 0098)", () => {
     const userTurn = f.process.processes[0]!.stdin.read()?.toString();
     expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nWorkspace instructions.\n");
     expect(userTurn).not.toContain("Outside instructions.");
+  });
+
+  // Codex には指示の file の Edit を deny しない(ADR 0448 決定2)ので、新しく作った指示の file は worker の git add -A に載る
+  it("Codex の spawn は task の checkout の info/exclude を変えない", async () => {
+    const f = await fixture();
+    const exclude = join(f.workspace, ".git", "info", "exclude");
+    writeFileSync(exclude, "# sandbox stubs\n/.bashrc\n");
+
+    await f.start(task(f.db));
+
+    expect(f.process.calls).toHaveLength(1);
+    expect(readFileSync(exclude, "utf8")).toBe("# sandbox stubs\n/.bashrc\n");
   });
 
   it("registry が読めないと、start() は RegistryUnreadableError を投げて registryUnreadable を1枚立てる(ADR 0403 決定5)", async () => {

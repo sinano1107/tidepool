@@ -100,7 +100,8 @@ export function instructionFileEditDeny(workspacePath: string, declared: readonl
   ];
 }
 
-/** `instructionFileEditDeny` が名指す root の path(workspace が宣言した glob を除く)。CLI はこのうち checkout に無いものに置き物を作る。 */
+/** `instructionFileEditDeny` が名指す root の path(workspace が宣言した glob を除く)。checkout に無いものには CLI が
+ *  置き物を作ると読んでいる(deny が sandbox の bind に変わるところは直接確かめていない)。 */
 export const INSTRUCTION_ROOT_PATHS: readonly string[] = [...INSTRUCTION_BASENAMES, ...INSTRUCTION_DIRS, WORKER_INSTRUCTIONS_PATH, TIDEPOOL_SKILLS_DIR];
 
 /** 書き手は盤面の記録から引く(どの task のブランチで、どの門を通ったか)—— git の author 欄からは引かない(ADR 0448 決定1)。 */

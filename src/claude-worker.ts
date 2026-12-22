@@ -2253,7 +2253,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       });
       writeFileSync(sandboxSettingsPath, JSON.stringify(launch.settings));
       // #5012: deny した path の置き物を worker の git status / add -A から外す。checkout を開くときの stub の行(`openTaskCheckout`)に足す ——
-      // 書ける worker(保守役・Codex)で外すと、新しく作った指示の file が add -A から漏れる
+      // 指示の file を書ける worker(保守役・Codex。ADR 0448 決定2)で外すと、新しく作った指示の file が add -A から漏れる
       if (deniesInstructionEdits) {
         const absent = INSTRUCTION_ROOT_PATHS.filter((path) => !existsSync(join(workspacePath, path)));
         appendFileSync(join(workspacePath, ".git", "info", "exclude"), absent.map((path) => `/${path}\n`).join(""));
