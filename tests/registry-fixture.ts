@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -88,21 +88,21 @@ outward_ceiling: read
 `;
 
 /** 既定の workspace の実在する checkout。launch が workspace の path を実体化するので(issue #1954)、
- *  無いパスでは spawn に届かない。中身は空で、実体のパスで持つ(macOS の tmpdir は symlink)。
- *  全テストファイルが共有する固定のディレクトリなので読み取り専用にし、書き込むテストは
+ *  無いパスでは spawn に届かない。中身は空で、実体のパスで持つ(run の dir が実体のパス)。
+ *  同じ pool のテストファイルが共有するディレクトリなので読み取り専用にし、書き込むテストは
  *  無いパスだった頃と同じく音を立てて落ちる(黙って他のテストへ漏れない)。
  *  空の commit 1つの repo でもある —— spawn の判定は名前の場所の task branch の tree を読む(ADR 0360 決定1)ので、unit 盤面の
- *  準備の代わり(`recordCheckoutAtWorkspace`)が `.git` にだけ task branch を置く。`.git` を書くので pool ごとに分ける。 */
-export const FIXTURE_WORKSPACE = join(realpathSync(tmpdir()), `tidepool-fixture-workspace-${process.env.VITEST_POOL_ID ?? "0"}`);
-mkdirSync(FIXTURE_WORKSPACE, { recursive: true });
-if (!existsSync(join(FIXTURE_WORKSPACE, ".git"))) {
-  chmodSync(FIXTURE_WORKSPACE, 0o755);
+ *  準備の代わり(`recordCheckoutAtWorkspace`)が `.git` にだけ task branch を置く。`.git` を書くので pool ごとに分ける。
+ *  run の dir(scripts/test-run-dir.ts)の下に作るので、前の run の状態は届かない。vitest の外(preview)では作らず、無いパスを指す。 */
+export const FIXTURE_WORKSPACE = join(process.env.TIDEPOOL_TEST_RUN_DIR ?? "/nonexistent", `fixture-workspace-${process.env.VITEST_POOL_ID ?? "0"}`);
+if (process.env.TIDEPOOL_TEST_RUN_DIR !== undefined && !existsSync(join(FIXTURE_WORKSPACE, ".git"))) {
+  mkdirSync(FIXTURE_WORKSPACE);
   const fixtureGit = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: FIXTURE_WORKSPACE, stdio: "pipe" });
   fixtureGit("init", "--quiet", "--initial-branch=main");
   fixtureGit("commit", "--quiet", "--allow-empty", "-m", "fixture workspace");
+  chmodSync(FIXTURE_WORKSPACE, 0o555);
 }
-chmodSync(FIXTURE_WORKSPACE, 0o555);
 
 const WORKSPACES_YAML = `tidepool:
   path: ${FIXTURE_WORKSPACE}
