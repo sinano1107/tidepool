@@ -134,7 +134,7 @@ it("後始末の途中で再起動しても failure question は残り、cap と
   await settle();
 
   expect(await neverStarted()).toHaveLength(1);
-  expect((await questions(t)).some((q: any) => q.title.includes("restart interrupted"))).toBe(false);
+  expect((await questions(t)).some((q: any) => q.title.includes("board process ended"))).toBe(false);
   expect(await status(task.id)).toBe("blocked");
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();
   expect(git(ws.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");

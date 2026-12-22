@@ -64,7 +64,7 @@ it.each([false, true])("restart recovers cap teardown without a failure question
     runtime.scriptPreflight("previous session may still be alive");
     t = await bootTidepool({ dir: t.dir, workspace: ws, containerRuntime: runtime });
     expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
-    expect((await questions(t)).some((q: any) => q.title.includes("interrupted task"))).toBe(false);
+    expect((await questions(t)).some((q: any) => q.title.includes("board process ended"))).toBe(false);
     expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown.taskId).toBe(task.id);
     expect(git(checkout, "status", "--porcelain")).toContain("wip.txt");
     await t.stopServer();
@@ -74,7 +74,7 @@ it.each([false, true])("restart recovers cap teardown without a failure question
   await settle();
   const queue = (await api(t.baseUrl, "GET", "/api/queue")).json;
   expect(queue.teardown).toBeUndefined();
-  expect((await questions(t)).some((q: any) => q.title.includes("interrupted task"))).toBe(false);
+  expect((await questions(t)).some((q: any) => q.title.includes("board process ended"))).toBe(false);
   expect(git(ws.path, "show", `task/${task.id}:wip.txt`)).toBe("unfinished work");
   if (failPreflight) {
     // 前提検査が一度落ちた盤面では、その Containment quarantine の確認 question が pickup を止めている
