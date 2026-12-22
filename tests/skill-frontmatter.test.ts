@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -199,6 +199,18 @@ describe("checkSkillFrontmatter", () => {
       ".codex/skills/deep/nested/SKILL.md",
       ".claude/commands/grp/inner.md",
     ]);
+  });
+
+  it("先に読む blob が object store に無い tree は、空の file と読まずに blob の sha を名指して投げる", async () => {
+    const repo = await tempDir("tidepool-skill-missing-blob-");
+    writeFileSync(join(repo, "SKILL.md"), skill("name: gone\n"));
+    git(repo, "init", "--quiet");
+    git(repo, "add", "-A");
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "skill");
+    const sha = git(repo, "rev-parse", "HEAD:SKILL.md");
+    rmSync(join(repo, ".git/objects", sha.slice(0, 2), sha.slice(2)));
+
+    expect(() => gitTreeReader(repo, "HEAD", [], () => true)).toThrow(`cannot read blob ${sha}`);
   });
 
   it("Claude には、違反した .claude/skills の entry と command に加え、鍵の検査が通ると判じなかった carried の entry と、CLI が link を辿って読む command を届けない", async () => {

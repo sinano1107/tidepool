@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
+import { rmSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   assertValidAgentDefinition,
@@ -496,5 +498,54 @@ describe("loadRegistry", () => {
     const registry = loadRegistry(dir, "purely-local");
     expect(registry.workspaces.tidepool!.path).toBe(FIXTURE_WORKSPACE);
     expect(registry.workspaces.tidepool!.branch).toBeUndefined();
+  });
+
+  /** `main` の `path` の blob の sha と loose object の file。 */
+  function looseBlob(dir: string, path: string): { sha: string; file: string } {
+    const sha = execFileSync("git", ["rev-parse", `main:${path}`], { cwd: dir, encoding: "utf8" }).trim();
+    return { sha, file: join(dir, ".git", "objects", sha.slice(0, 2), sha.slice(2)) };
+  }
+
+  // 読む順は ls-tree の順(agents → authority → workspaces.yaml)なので、この3つが列の先頭・中間・末尾になる
+  const FIRST_MIDDLE_LAST = ["agents/deckhand.md", "authority/standard.yaml", "workspaces.yaml"];
+
+  it.each(FIRST_MIDDLE_LAST)("%s の blob が object store に無い registry は、その path と sha を名指して読み込みを倒す", async (path) => {
+    const dir = await makeRegistry();
+    const { sha, file } = looseBlob(dir, path);
+    rmSync(file);
+    expect(() => loadRegistry(dir, "purely-local")).toThrow(`cannot read ${path} (blob ${sha})`);
+  });
+
+  it.each(FIRST_MIDDLE_LAST)("%s の blob の本文が header の size より短い registry は、その path と sha を名指して読み込みを倒す", async (path) => {
+    const dir = await makeRegistry();
+    const { sha, file } = looseBlob(dir, path);
+    const body = execFileSync("git", ["cat-file", "blob", sha], { cwd: dir });
+    rmSync(file);
+    writeFileSync(file, deflateSync(Buffer.concat([Buffer.from(`blob ${body.length}\0`), body.subarray(0, -5)])));
+    expect(() => loadRegistry(dir, "purely-local")).toThrow(`cannot read ${path} (blob ${sha})`);
+  });
+
+  it("最後の blob の本文が header の size より長い registry は、その path と sha を名指して読み込みを倒す", async () => {
+    const dir = await makeRegistry();
+    const { sha, file } = looseBlob(dir, "workspaces.yaml");
+    const body = execFileSync("git", ["cat-file", "blob", sha], { cwd: dir });
+    rmSync(file);
+    writeFileSync(file, deflateSync(Buffer.concat([Buffer.from(`blob ${body.length}\0`), body, Buffer.from("\nleftover")])));
+    expect(() => loadRegistry(dir, "purely-local")).toThrow(`cannot read workspaces.yaml (blob ${sha})`);
+  });
+
+  it("マルチバイトの本文を持つ file があっても、その本文も後ろの file も欠けずに読む", async () => {
+    const dir = await makeRegistry({
+      "agents/deckhand.md": VALID_AGENT_MD.replace("Body.", "あなたは甲板員です。🧭"),
+    });
+    const registry = loadRegistry(dir, "purely-local");
+    expect(registry.agents.deckhand!.systemPrompt.trim()).toBe("あなたは甲板員です。🧭");
+    expect(registry.workspaces.tidepool!.path).toBe(FIXTURE_WORKSPACE);
+  });
+
+  it("読む file を1つも持たない commit は、workspaces.yaml が無いと言って読み込みを倒す", async () => {
+    const dir = await makeRegistry({}, {});
+    const commit = execFileSync("git", ["rev-parse", "main"], { cwd: dir, encoding: "utf8" }).trim();
+    expect(() => loadRegistry(dir, "purely-local")).toThrow(`workspaces.yaml is missing at ${commit}`);
   });
 });
