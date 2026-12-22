@@ -677,9 +677,9 @@ it.each(["escalate", "auto_if_ci_green", "external"] as const)("%s の PR は、
 });
 
 it.each([
-  ["cancel された", "CANCELLED", "cancelled"],
-  ["報告の無い", undefined, "unreported"],
-] as const)("base の run が%sときも、後の commit の結果を待つ", async (_, verdict, result) => {
+  ["cancel され、再実行できる Actions の run を持たない", "CANCELLED", "cancelled"],
+  ["報告されていない", undefined, "unreported"],
+] as const)("base の check が%sときも、後の commit の結果を待つ", async (_, verdict, result) => {
   const scene = await prRoot(`ci-branch-${result}`, "escalate");
   failOnBase(scene);
   scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, null), protectedCommit(BASE, verdict)]);
@@ -1050,4 +1050,45 @@ it("base の run の再実行を待つ間に重なった tick は、同じ run �
   expect(scene.github.failedJobReruns).toEqual([MAIN_RUN]);
   expect([...mainReruns(scene), ...mainReruns(second)]).toHaveLength(1);
   for (const pr of [scene, second]) expectWaitingOnCancelledBase(pr);
+});
+
+it("base の run の再実行を待つ間に人間が hold と答えた PR は、GitHub が再実行を受けず後の commit が緑でも、待ちを終えず push もしない", async () => {
+  const scene = await prRoot("ci-main-rerun-held", "escalate");
+  failOnBase(scene);
+  scene.publish("fixed-main.txt", "fixed\n", "fix main on GitHub");
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, "SUCCESS"), cancelledBase()]);
+  scene.github.scriptRerunFailures({ [MAIN_RUN]: new Error("HTTP 403") });
+  let release!: () => void;
+  scene.github.scriptRerunGate(new Promise((resolve) => (release = resolve)));
+
+  const ticking = scene.landing.tick("outside_merge");
+  await vi.waitFor(() => expect(scene.github.failedJobReruns).toEqual([MAIN_RUN]));
+  await submitAnswer(
+    { db: scene.db, pollNow: () => {}, landing: scene.landing, workspace: scene.workspace, github: scene.github },
+    openMergeQuestion(scene), ["hold"], undefined, () => scene.clock.now(), "webui",
+  );
+  release();
+  await ticking;
+
+  expect(waitEnds(scene)).toEqual([]);
+  expect(pushes(scene)).toEqual([]);
+});
+
+it("base の結果を読む間に重なった tick が同じ結果を刻んだら、読み終えた tick は刻み直さない", async () => {
+  const scene = await prRoot("ci-main-rerun-result-overlapping", "escalate");
+  failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits([cancelledBase()]);
+  await scene.landing.tick("outside_merge");
+  scene.github.scriptProtectedBranchCommits([cancelledBase("FAILURE")]);
+  let release!: () => void;
+  scene.github.scriptCommitChecksGate(new Promise((resolve) => (release = resolve)));
+
+  const first = scene.landing.tick("outside_merge");
+  await vi.waitFor(() => expect(scene.github.commitChecksReads).toHaveLength(2));
+  scene.github.scriptCommitChecksGate(null);
+  await scene.landing.tick("outside_merge");
+  release();
+  await first;
+
+  expect(branchChecks(scene).map((payload) => payload.kind === "ci_protected_branch_checked" && payload.result)).toEqual(["cancelled", "failure"]);
 });

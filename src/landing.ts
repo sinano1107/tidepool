@@ -2016,7 +2016,7 @@ export function createLanding(deps: LandingDeps): Landing {
       console.error(`[landing] GitHub did not rerun run ${runIds[i]}'s failed jobs for root ${root.id}; the next tick retries:`, rerun.reason);
     });
   };
-  // GitHub の答えを待っている保護ブランチの run —— 重なった tick が別の PR から同じ run を撃たないため。撃ったことは記録が持つ
+  // ADR 0516 決定3: GitHub の答えを待っている保護ブランチの run —— 重なった tick が別の PR から同じ run を撃たないため。撃ったことは記録が持つ
   const protectedBranchRerunsInFlight = new Set<string>();
   /** ADR 0516 決定3: cancel された base の run のうち、どの PR もまだ再実行させていないものを再実行させる。run の id は GitHub 全体で一意なので、盤面全体の
    *  記録から導く。再実行させたか、重なった tick が撃っている間は `wait`。もう済んでいる(また cancel された)か GitHub が1つも受けなければ
@@ -2048,7 +2048,6 @@ export function createLanding(deps: LandingDeps): Landing {
     github: GitHubClient; root: Task; workspace: WorkspaceConfig; prNumber: number; head: string; jobIds: string[]; current: () => boolean; catchUp: () => void;
   }): Promise<"proceed" | "wait"> => {
     const stageNow = () => ciRedRecordOf(deps.db, root.id, prNumber).protectedBranchStage(head);
-    const stepOf = (stage: ProtectedBranchStage) => (typeof stage === "object" ? "waiting" : (stage ?? "unchecked"));
     const was = stageNow();
     if (was === "passed") return "proceed";
     // 走らせ直しの push がまだ届いていない —— 追いつきは取り込む内容が無ければ push しないので、突き直しても撃ち直さない
@@ -2072,7 +2071,8 @@ export function createLanding(deps: LandingDeps): Landing {
     // 待つ間の base は記録から読む
     const located = was ? { base: was.base, checks: read[PROTECTED_BRANCH_CI_HISTORY]?.checks ?? [] } : await locateBase();
     // 読みを待つ間に面を離れたか、head が進んだか、重なった tick が同じ head の段を進めたかもしれない
-    if (!current() || stepOf(stageNow()) !== stepOf(was)) return "wait";
+    const stage = stageNow();
+    if (!current() || typeof stage === "string" || Boolean(stage) !== Boolean(was)) return "wait";
     const checked = (fact: { result: UncheckedProtectedBranch } | { base: string; result: "success" | ProtectedBranchWaitReason }) =>
       recordBoardFact(root.id, { kind: "ci_protected_branch_checked", pr_number: prNumber, head, ...fact });
     if (typeof located === "string") {
@@ -2089,11 +2089,11 @@ export function createLanding(deps: LandingDeps): Landing {
       else checked({ base, result: "success" });
       return "proceed";
     }
-    if (typeof was !== "object" || was.result !== verdict) checked({ base, result: verdict });
+    if (stage?.result !== verdict) checked({ base, result: verdict });
     if (verdict === "cancelled") {
       if ((await rerunProtectedBranchRuns(github, root, workspace, { prNumber, head, base, runIds: idsOf(cancelledChecks(located.checks), "runId") })) === "wait") return "wait";
       // 再実行を待つ間に面を離れたか、重なった tick が待ちを終えたかもしれない
-      if (!current() || stepOf(stageNow()) !== "waiting") return "wait";
+      if (!current() || typeof stageNow() !== "object") return "wait";
     }
     // base より後の commit —— base が直近に無ければ(古い base)直近の全部
     const at = history.findIndex(({ sha }) => sha === base);
@@ -2142,6 +2142,7 @@ export function createLanding(deps: LandingDeps): Landing {
     const unrerun = record.restarted.has(head) ? [] : pursuedRuns.filter((runId) => !record.rerun.has(rerunKey(head, runId)));
     if (unrerun.length > 0) {
       // 待つ間に重なった tick が刻んだ run は刻み直さない。受けた外の書き込みは、待つ間に PR が面を離れても head が進んでも真なので刻む
+      // (ADR 0405 決定3 (a))
       await rerunRuns(github, root, workspace, unrerun, (runs) => {
         const recorded = ciRedRecordOf(deps.db, root.id, prNumber).rerun;
         const accepted = runs.filter((runId) => !recorded.has(rerunKey(head, runId)));
