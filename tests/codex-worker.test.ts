@@ -774,6 +774,18 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(userTurn).not.toContain("Outside instructions.");
   });
 
+  // Codex には指示の file の Edit を deny しない(ADR 0448 決定2)ので、新しく作った指示の file は worker の git add -A に載る
+  it("Codex の spawn は task の checkout の info/exclude を変えない", async () => {
+    const f = await fixture();
+    const exclude = join(f.workspace, ".git", "info", "exclude");
+    writeFileSync(exclude, "# sandbox stubs\n/.bashrc\n");
+
+    await f.start(task(f.db));
+
+    expect(f.process.calls).toHaveLength(1);
+    expect(readFileSync(exclude, "utf8")).toBe("# sandbox stubs\n/.bashrc\n");
+  });
+
   it("registry が読めないと、start() は RegistryUnreadableError を投げて registryUnreadable を1枚立てる(ADR 0403 決定5)", async () => {
     const f = await fixture();
     const value = task(f.db);
