@@ -1,5 +1,7 @@
 # worker の sandbox を測る検査は spawn と同じ組み立てから形を取り、床の行は版上げの適合試験に置く
 
+**Status 追記: 決定1 の「spawn と同じ組み立て」には checkout の置き場も含める —— 床を測る検査の checkout は worker の区画に置く。置き場だけで床の中の答えが変わった([ADR 0521](0521-claude-worker-commands-also-get-a-writable-home-in-the-task-temp-and-floor-checks-run-from-a-checkout-in-the-worker-area.md) 決定2)(2026-12-22、issue #5006)。**
+
 **Status 追記: 決定5 の行は、Harness の版上げのほかに、盤面の node の版上げ(両方の適合試験を丸ごと)と 道具立ての node の既定の版の更新でも走らせる。spawn の env が原因の失敗は床と無関係と読まれるので、CI で worker の env の下でテストを走らせて検知する([ADR 0520](0520-the-boards-node-is-pinned-by-the-checkout-and-kept-apart-from-the-toolchain-node-and-floor-only-failures-are-caught-where-board-owned-inputs-change.md) 決定4〜6、2026-12-21、issue #4970)。**
 
 2026-12-21 の grilling(issue #4931)で決定。canary は、主に「塞がるべきものが塞がるか」を測ってきた。#4910 の unix socket の `EPERM` は canary ではなく worker の review で偶然見つかり、Codex の permission canary は worker の spawn と違う形(network proxy 無し)で測っていたので、同じ listen が通って見えた(#4912)。
