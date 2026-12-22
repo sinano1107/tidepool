@@ -3,7 +3,7 @@
 
 import { TASK_DIFF_START_REF } from "./events.js";
 import { displayWorktreePath } from "./git.js";
-import { TIDEPOOL_SKILLS_DIR } from "./instruction-files.js";
+import { TIDEPOOL_SKILLS_DIR, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import type { RecordedSettings } from "./sandbox.js";
 
 /** 盤面が settings を隠せない `.claude` の形(ADR 0360 決定4)—— 門の文が名指す object の種類を持つ。 */
@@ -11,8 +11,12 @@ export type UnhideableEntry = { axis: "unhideable_claude" } & NonNullable<Record
 
 /** 門が拒む entry —— 軸と path。人間しか書けない path(ADR 0362 決定2)と gitlink(ADR 0365 決定2)は task の差分の始点からの差分で当たる。
  *  skill の名前の重なり(ADR 0498 決定6)は、始点に無く tip にある重なりを task 自身の commit が書いたとき、重なった entry の path で当たる。
+ *  worker に届けない節の宣言(ADR 0498 決定2)は、始点で合い tip で合わない宣言を task 自身の commit が壊したとき、宣言の path と合わない理由で当たる。
  *  記録が持てない入れ子の repo(ADR 0494 決定1)は worktree で当たる。 */
-export type RefusedEntry = UnhideableEntry | { axis: "human_only" | "gitlink" | "skill_name_overlap" | "nested_repo"; path: string };
+export type RefusedEntry =
+  | UnhideableEntry
+  | { axis: "human_only" | "gitlink" | "skill_name_overlap" | "nested_repo"; path: string }
+  | { axis: "withheld_sections"; path: string; reason: string };
 
 /** 判定の3つの形: 始点が取れて差分を読んだ(`diff`)、fork 元と履歴を共有しない(`no_shared_history`)、fork 元を解けない(`unresolved_start` ——
  *  解放だけが取る形、`reason` は解けない理由)。始点が無い形の entry は tip の tree だけで当たる `.claude` の形。当たりは entry か始点の無いこと。 */
@@ -29,9 +33,10 @@ export type Refusal =
   // ADR 0482 決定6: 完了の門だけが掛ける —— 解き手の tip が pickup で記録した値(`missing` はそのうち tip に無いもの)を祖先に持たない
   | { axis: "lacks_recorded_values"; missing: string[] }
   | { axis: "human_only" | "gitlink"; start: string; paths: string[] }
-  | { axis: "skill_name_overlap" | "nested_repo"; paths: string[] };
+  | { axis: "skill_name_overlap" | "nested_repo"; paths: string[] }
+  | { axis: "withheld_sections"; reason: string };
 
-/** 判定の当たりを門の順(`.claude` の形 → 始点 → 人間しか書けない path → gitlink → skill の名前の重なり → 入れ子の repo)に。始点の無い形は必ず当たる。 */
+/** 判定の当たりを門の順(`.claude` の形 → 始点 → 人間しか書けない path → gitlink → skill の名前の重なり → 節の宣言 → 入れ子の repo)に。始点の無い形は必ず当たる。 */
 export function refusals(work: Exclude<RefusedWork, { kind: "diff" }>): [Refusal, ...Refusal[]];
 export function refusals(work: RefusedWork): Refusal[];
 export function refusals(work: RefusedWork): Refusal[] {
@@ -46,7 +51,8 @@ export function refusals(work: RefusedWork): Refusal[] {
     if (paths.length === 0) return [];
     return [axis === "human_only" || axis === "gitlink" ? { axis, start, paths } : { axis, paths }];
   };
-  return [...shapes, ...pathsOn("human_only"), ...pathsOn("gitlink"), ...pathsOn("skill_name_overlap"), ...pathsOn("nested_repo")];
+  const sections = entries.flatMap((entry): Refusal[] => (entry.axis === "withheld_sections" ? [{ axis: entry.axis, reason: entry.reason }] : []));
+  return [...shapes, ...pathsOn("human_only"), ...pathsOn("gitlink"), ...pathsOn("skill_name_overlap"), ...sections, ...pathsOn("nested_repo")];
 }
 
 /** ADR 0491 決定5: 当たりを名指す事実(`fact`)と直し方(`fix`)—— 事実は完了の門の拒否と取り置きの読み手(question・次の pickup の注入)が
@@ -88,6 +94,12 @@ export function refusalWording(refusal: Refusal, verb = "complete_task", { retry
       return {
         fact: `the task's own commits on the task branch tip give a skill in ${TIDEPOOL_SKILLS_DIR}/ and a checkout skill the same name, so the name does not say which one a worker gets`,
         fix: `rename or remove one skill of each shared name and commit, then call ${verb} again`,
+      };
+    case "withheld_sections":
+      // ADR 0498 決定2: 理由が file と見出しを名指す —— 直すのは宣言か、名指すものを戻すか
+      return {
+        fact: `the task's own commits on the task branch tip break the declaration in ${WORKER_INSTRUCTIONS_PATH} of the sections withheld from workers: ${refusal.reason}`,
+        fix: `fix the declaration, or put back the file or heading it names, and commit, then call ${verb} again`,
       };
     case "nested_repo":
       // ADR 0494 決定2: 直し方は2つだけ —— checkout の外へ移す手と ignore で隠す手は示さない

@@ -319,7 +319,8 @@ it("Codex の受験者は再実行でも出題の head の AGENTS.md から節�
   expect(firstTurn).not.toContain("Use the examiner's editor.");
 
   git(checkoutOf(t.db, examinee!), "update-index", "--no-skip-worktree", "AGENTS.md");
-  git(checkoutOf(t.db, examinee!), "rm", "-f", "AGENTS.md");
+  // ADR 0498 決定2: 名指す見出しを消すと門の無い解放が取り置く —— 見出しは残して書き換える
+  commitWork(checkoutOf(t.db, examinee!), "AGENTS.md", "Use the answer writer's parser guide.\n## Local workflow\nUse the answer writer's editor.\n");
   commitWork(checkoutOf(t.db, examinee!), "AGENTS.override.md", "Use the answer writer's parser guide.\n");
   commitWork(checkoutOf(t.db, examinee!), skill, "---\nname: parser-guide\n---\nApply the answer writer's parser skill.\n");
   const escalated = await callAsTask(t, examinee!, "escalate", {

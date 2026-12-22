@@ -644,8 +644,9 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, parent.id)).toBeDefined());
   const checkout = checkoutOf(t.db, parent.id);
   commitWork(checkout, "CLAUDE.md", "Use the extended style guide.\n");
-  commitWork(checkout, "AGENTS.md", "Use the extended examples.\n");
-  commitWork(checkout, ".tidepool/worker-instructions.yaml", 'AGENTS.override.md: ["## Proposed workflow"]\n');
+  commitWork(checkout, "AGENTS.md", "Use the extended examples.\n\n## Proposed workflow\n\nOpen the proposed editor.\n");
+  // ADR 0498 決定2: task 自身の commit が宣言を壊すと完了の門が拒む —— tip に在る見出しを名指す
+  commitWork(checkout, ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Proposed workflow"]\n');
   git(checkout, "rm", "CLAUDE.local.md", "AGENTS.override.md");
   git(checkout, "mv", "-f", "guide/AGENTS.md", "guide/agents.md");
   mkdirSync(join(checkout, "CLAUDE.local.md"));

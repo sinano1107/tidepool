@@ -99,16 +99,17 @@ it("書き換えは git status に出ず、git checkout で戻らず、完了の
   expect(git(ws.path, "show", `task/${task.id}:notes.txt`)).toBe("notes");
 });
 
-it("worker が bit を外して書き換えを commit しても黙って運ばれず、完了の門の承認 question に止まる", async () => {
+// 旧: 完了の門の承認 question に止まった —— 宣言が名指す見出しを自分の commit で消したので、門は先に worker へ拒否で返す(ADR 0498 決定2)
+it("worker が bit を外して書き換えを commit しても黙って運ばれず、完了の門が名指す見出しを消したと拒む", async () => {
   const { task, checkout } = await runningWork("withheld-forced-commit");
   git(checkout, "update-index", "--no-skip-worktree", "AGENTS.md");
   git(checkout, "commit", "-am", "commit the withheld guide");
 
-  await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+  const refused = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
-  const stop = (await questions(t)).find((q: any) => q.parent_id === task.id && q.status === "todo");
-  expect(stop.question_instruction_stop.raised_at).toBe("completion_gate");
-  expect(stop.purpose).toContain('"AGENTS.md"');
+  // 文面は domain 層(tests/withheld-sections.test.ts)が述べる —— ここは worker への拒否だけ
+  expect(refused.isError).toBe(true);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 });
 
 it("commit の無い作業の退避は書き換えを運ばない", async () => {
@@ -123,11 +124,12 @@ it("commit の無い作業の退避は書き換えを運ばない", async () => 
 
 it("worker が節を落とした file に書いた未 commit の変更は worker の変更として退避に運ばれ、次の spawn の線に止まる", async () => {
   const { ws, task, checkout } = await runningWork("withheld-worker-write");
-  writeFileSync(join(checkout, "AGENTS.md"), "The worker's own guide.\n");
+  // 宣言が名指す見出しは残す —— 消せば門の無い解放が取り置く(tests/release-refused-entries.test.ts)
+  writeFileSync(join(checkout, "AGENTS.md"), `${GUIDE}\nThe worker's own line.\n`);
 
   expect((await escalate(task.id)).isError ?? false).toBe(false);
 
-  expect(git(ws.path, "show", `task/${task.id}:AGENTS.md`)).toBe("The worker's own guide.");
+  expect(git(ws.path, "show", `task/${task.id}:AGENTS.md`)).toBe(`${GUIDE}\nThe worker's own line.`);
   const stopOf = async () => (await questions(t)).find((q: any) => q.parent_id === task.id && q.status === "todo");
   expect((await api(t.baseUrl, "POST", `/api/tasks/${(await stopOf()).id}/answer`, { answers: ["plain"] })).status).toBe(200);
   await t.clock.advance(HOUR);
@@ -278,23 +280,25 @@ it("Claude の受験者の checkout は出題の head の指示から宣言し�
   expect(readFileSync(join(resumed.cwd, "CLAUDE.md"), "utf8")).toBe(WITHHELD);
 });
 
-// ADR 0498 決定4: spawn の時点で初めて見える不一致は書き手に返せない —— workspace を止めず、その task の失敗(出口は abandon だけ)
-it("task のブランチの宣言が合わなければ、spawn の線を通った後でも spawn せずに task の失敗になり、workspace は止まらない", async () => {
-  const { ws, task, checkout } = await runningWork("withheld-own-branch");
-  commitWork(checkout, ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Agent skills > ### Release"]\n');
-  expect((await escalate(task.id)).isError ?? false).toBe(false);
-  const stopOf = async () => (await questions(t)).find((q: any) => q.parent_id === task.id && q.status === "todo");
-  expect((await api(t.baseUrl, "POST", `/api/tasks/${(await stopOf()).id}/answer`, { answers: ["plain"] })).status).toBe(200);
-  await t.clock.advance(HOUR);
-  // spawn の線(ADR 0448 決定4 ②)が先に止め、人間が宣言の変更を通す
-  expect((await api(t.baseUrl, "POST", `/api/tasks/${(await stopOf()).id}/answer`, { answers: ["approve"] })).status).toBe(200);
+// ADR 0498 決定4: spawn の時点で初めて見える不一致は書き手に返せない —— workspace を止めず、その task の失敗(出口は abandon だけ)。
+// 旧: worker の commit → escalate → 承認で届かせた —— その task 自身の commit の壊れは門の無い解放が取り置くので(決定2)、人間の親の作業台の取り込みで届かせる
+it("人間の手の commit が壊した宣言は、spawn せずにその task の失敗になり、workspace は止まらない", async () => {
+  const ws = await declaredWorkspace("withheld-own-branch");
+  t = await bootTidepool({ workspace: ws });
+  const parent = await registerWork(t, "write the declaration myself", undefined, "human");
+  const workbench = (await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/start-work`, {})).json.path;
+  commitWork(workbench, ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Agent skills > ### Release"]\n');
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/take-in`, {})).status).toBe(200);
+  const child = (await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "work", title: "tidy the docs", purpose: "p", completion_criteria: "c", parent_id: parent.id, decompose_reason: "tidy what the declaration names", assignee: "tako",
+  })).json;
   await t.clock.advance(HOUR);
 
-  const failure = await stopOf();
+  const failure = (await questions(t)).find((q: any) => q.parent_id === child.id && q.status === "todo");
   expect(failure.title).toBe("worker never started for task: tidy the docs");
+  // 本文が投げた文を持つことは tests/spawn-failure.test.ts、文が file と見出しを名指すことは tests/task-checkout.test.ts が述べる
   expect(failure.question_items[0].options).toEqual(["abandon"]);
-  expect(t.worker.started.filter(({ id }) => id === task.id)).toHaveLength(1);
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("blocked");
+  expect(t.worker.started.some(({ id }) => id === child.id)).toBe(false);
   expect(await openWorkspaceQuarantine(ws.name)).toBeUndefined();
 
   const next = await registerWork(t, "write the notes");

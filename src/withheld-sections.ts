@@ -4,7 +4,13 @@ import { instructionFilePathTest, WORKER_INSTRUCTIONS_PATH, withholdSections } f
 
 /** ADR 0493 決定3 / ADR 0498 決定1・4: 保護ブランチの宣言が合わない —— pickup の門の項で workspace の Quarantine にする。
  *  spawn の時点の不一致は直す所が保護ブランチでないので、この型の Quarantine にしない。 */
-export class WithheldSectionsMismatchError extends Error {}
+export class WithheldSectionsMismatchError extends Error {
+  /** 合わない理由だけ(名指した file と見出し)—— 完了の門の拒否は workspace と commit を言わずにこれを名指す(ADR 0498 決定2)。
+   *  `path` は理由が言う名指した file —— 宣言そのものが読めないときは無い。 */
+  constructor(message: string, readonly reason: string, readonly path?: string) {
+    super(message);
+  }
+}
 /** ADR 0498 決定4: spawn の時点で worker の版を作る tree の宣言が合わない —— 書き手に返せない、その task の失敗。
  *  門の経路の型と分けるのは、投げた場所で分類し保護ブランチの Quarantine を取り違えないため。 */
 export class SpawnWithheldSectionsMismatchError extends Error {}
@@ -32,9 +38,11 @@ function regularFileAt(repo: string, commit: string, path: string, fail: (reason
  *  宣言が読めない、指示の file の集合の外や md 以外を名指す、名指した file や見出しが無い・曖昧、名指した path かその途中が symlink —— のどれでも
  *  投げる。`repair` は直し方の文 —— spawn の時点の task の失敗には人間が直す文が無い(ADR 0498 決定4)。 */
 export function withheldSectionsPlan(place: InstructionPlace, commit: string, repair?: string): { declaration: string; files: WithheldFile[] } | undefined {
-  const fail = (reason: string): never => {
+  const fail = (reason: string, path?: string): never => {
     throw new WithheldSectionsMismatchError(
       `workspace ${place.name}: the worker-withheld sections declared in ${WORKER_INSTRUCTIONS_PATH} at ${commit} cannot be applied: ${reason}.${repair === undefined ? "" : ` ${repair}`}`,
+      reason,
+      path,
     );
   };
   const declaration = regularFileAt(place.path, commit, WORKER_INSTRUCTIONS_PATH, fail);
@@ -56,17 +64,59 @@ export function withheldSectionsPlan(place: InstructionPlace, commit: string, re
   }
   const isInstructionFile = instructionFilePathTest({ declared: place.instruction_paths, trees: [instructionTreeAt(place.path, commit, boardGit)] });
   const files = declared.map(([path, headings]: [string, string[]]): WithheldFile => {
-    if (!path.toLowerCase().endsWith(".md")) fail(`it names ${path}, which is not a Markdown file`);
-    if (!isInstructionFile(path)) fail(`it names ${path}, which is not an instruction file`);
-    const entry = regularFileAt(place.path, commit, path, fail) ?? fail(`it names ${path}, which is not in the tree`);
+    const failAt = (reason: string): never => fail(reason, path);
+    if (!path.toLowerCase().endsWith(".md")) failAt(`it names ${path}, which is not a Markdown file`);
+    if (!isInstructionFile(path)) failAt(`it names ${path}, which is not an instruction file`);
+    const entry = regularFileAt(place.path, commit, path, failAt) ?? failAt(`it names ${path}, which is not in the tree`);
     const { body, results } = withholdSections(gitTextWithoutHistoryOverrides(place.path, "cat-file", "blob", entry.sha), headings);
     for (const result of results) {
       if (result.dropped) continue;
       const name = JSON.stringify(result.name);
-      if (result.matches === 0) fail(`${path} has no heading ${name}`);
-      fail(`${path} has the heading ${JSON.stringify(result.step)} ${result.matches} times, so ${name} is ambiguous — name its parent heading too`);
+      if (result.matches === 0) failAt(`${path} has no heading ${name}`);
+      failAt(`${path} has the heading ${JSON.stringify(result.step)} ${result.matches} times, so ${name} is ambiguous — name its parent heading too`);
     }
     return { path, mode: entry.mode, body, headings };
   });
   return { declaration: declaration.sha, files: files.filter(({ headings }) => headings.length > 0) };
+}
+
+/** `commit` の tree で宣言が合わない理由と、理由が言う名指した file。合えば(宣言が無いときも)undefined。 */
+function mismatchAt(place: InstructionPlace, commit: string): { reason: string; path?: string } | undefined {
+  try {
+    withheldSectionsPlan(place, commit);
+    return undefined;
+  } catch (error) {
+    if (error instanceof WithheldSectionsMismatchError) return { reason: error.reason, path: error.path };
+    throw error;
+  }
+}
+
+/** `commit` の宣言が名指す path —— 読めない宣言は何も名指さない(その tree は合わないので、呼び手は当てない)。 */
+function declaredPaths(repo: string, commit: string): string[] {
+  const entry = entryAt(repo, commit, WORKER_INSTRUCTIONS_PATH);
+  if (entry?.type !== "blob") return [];
+  try {
+    const parsed: unknown = parseYaml(gitTextWithoutHistoryOverrides(repo, "cat-file", "blob", entry.sha));
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? Object.keys(parsed) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** ADR 0498 決定2: その task 自身の commit が壊した宣言 —— 始点 `base` で合い(宣言が無くても合う)、`tip` で合わず、宣言か tip の理由が言う
+ *  file を task 自身が最後に書いた(`writtenByTask` が path のうち task 自身が最後に書いたものを返す)ときだけ、合わない理由を返す。受け継いだ壊れと
+ *  子の merge back が組み合わせただけの壊れ(task が書いたのが別の名指す file でも)は返さない(spawn の時点の task の失敗が持つ)。宣言にも
+ *  始点か tip の宣言が名指す file にも触れない差分では宣言を検査しない。 */
+export function ownWithheldSectionsMismatch(
+  place: InstructionPlace,
+  { base, tip, delta }: { base: string; tip: string; delta: readonly { path: string }[] },
+  writtenByTask: (paths: string[]) => string[],
+): string | undefined {
+  const named = new Set([WORKER_INSTRUCTIONS_PATH, ...declaredPaths(place.path, base), ...declaredPaths(place.path, tip)]);
+  const touched = new Set(delta.map(({ path }) => path).filter((path) => named.has(path)));
+  if (touched.size === 0) return undefined;
+  const mismatch = mismatchAt(place, tip);
+  if (mismatch === undefined || mismatchAt(place, base) !== undefined) return undefined;
+  const broken = [WORKER_INSTRUCTIONS_PATH, ...(mismatch.path === undefined ? [] : [mismatch.path])].filter((path) => touched.has(path));
+  return broken.length > 0 && writtenByTask(broken).length > 0 ? mismatch.reason : undefined;
 }
