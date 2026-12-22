@@ -1,19 +1,21 @@
-import { expect, it } from "vitest";
-import { openDb } from "../src/db.js";
+import { expect, it, onTestFinished } from "vitest";
+import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
-import { openQuarantineValues } from "../src/quarantine.js";
+import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
+import { openQuarantineQuestion, openQuarantineValues } from "../src/quarantine.js";
 import { loadRegistry, refreshRegistry } from "../src/registry.js";
 import { loadRegistryOrStop } from "../src/registry-unreadable.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import type { ServerOptions } from "../src/server.js";
 import { buildServerOptions, implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { getTask, listBoard, registerTask, type Task } from "../src/tasks.js";
+import { getTask, listBoard, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import type { WorkerAdapter } from "../src/worker.js";
+import { withRememberedRepoCheck } from "../src/workspace.js";
 import { composition } from "./board-composition.js";
-import { FakeClock, fakeContainers, healthyUsageText, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { HUMAN_WEBUI } from "./harness.js";
+import { FakeClock, FakeGitHubClient, fakeContainers, healthyUsageText, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
+import { completeOnTaskBranch, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, makeWorkspace, seedTaskBranch } from "./harness.js";
 import { breakRegistry, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 // ここが測るのは**ゲートが spawn の手前で実際に fetch を撃つこと**である。worker は
@@ -253,4 +255,140 @@ it("門を通った後の worker.start で registry が読めなくなると、�
   expect(getTask(db, head.id)).toMatchObject({ status: "todo", sort_key: head.sort_key });
   expect(slot.currentTaskId).toBeNull();
   scheduler.stop();
+});
+
+/** registry を持つ盤面の scheduler。`failOneRead` は壊れた registry を盤面の読み込みの1点で1回読み(止まりを立てて投げる)、registry を
+ *  直しておく —— 次の読みは通るので、失敗を受けた catch の行き先だけが残る。 */
+async function readableRegistryBoard(depsOf: (registry: { db: Db; clock: FakeClock; failOneRead: () => void }) => Partial<SchedulerDeps>) {
+  const registryDir = await makeRegistry();
+  const db = openDb(":memory:");
+  const clock = new FakeClock();
+  const slot = new Slot();
+  const containers = fakeContainers();
+  const worker = new ScriptedWorker(clock);
+  const failOneRead = () => {
+    const repair = breakRegistry(registryDir);
+    try {
+      loadRegistryOrStop(db, { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, clock);
+    } finally {
+      repair();
+    }
+  };
+  const teardown = { db, clock, slot, resolve: undefined, pollNow: () => scheduler.pollNow() };
+  const scheduler = startScheduler({
+    retrospectiveCalls: noRetrospectiveCalls,
+    converge: async () => [],
+    db,
+    clock,
+    slot,
+    worker,
+    containers,
+    onSpawnFailed: spawnFailureHandler(teardown, containers),
+    onRecordContainerFailed: () => {},
+    onPickupStopped: queueReturnHandler(teardown, containers, { defaultWorkspaceName: "tidepool" }),
+    onInstructionStop: () => {},
+    taskExecutionCandidates: implicitTaskExecutionCandidates(db),
+    ...depsOf({ db, clock, failOneRead }),
+  });
+  onTestFinished(() => scheduler.stop());
+  /** 1時間進めて、契機の poll の終わりを待つ。 */
+  const poll = async () => {
+    await clock.advance(HOURLY);
+    await scheduler.idle();
+  };
+  return { db, clock, scheduler, poll };
+}
+
+it("issue の展開の中で registry が読めなくても展開の失敗に数えず、止まりの受理の後に GitHub が落ち続けたときの issueExpansion の question は GitHub の失敗から数える(ADR 0444 決定1・4)", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  const github = new FakeGitHubClient();
+  const b = await readableRegistryBoard(({ failOneRead }) => {
+    github.getIssue = async () => {
+      failOneRead();
+      throw new Error("unreachable: the registry read throws");
+    };
+    return { github, workspace, resolveWorkspace: () => workspace };
+  });
+  registerTask(b.db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo }, b.clock.now(), ...HUMAN_WEBUI);
+
+  await b.poll();
+
+  expect(openQuarantineValues(b.db, "registryUnreadable")).toEqual([null]);
+  expect(b.scheduler.lastIssueExpansionFailure()).toBeUndefined();
+  expect(b.scheduler.lastPollFailure()).toBeUndefined();
+
+  await submitAnswer(
+    { db: b.db, pollNow() {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, registryAvailability: async () => ({ available: true }) }) },
+    getTask(b.db, openQuarantineQuestion(b.db, "registryUnreadable", null)!.id)!,
+    ["repaired by hand"],
+    undefined,
+    () => b.clock.now(),
+    "webui",
+  );
+  github.getIssue = async () => {
+    throw new Error("GitHub is down");
+  };
+  await b.poll();
+  expect(openQuarantineValues(b.db, "issueExpansion")).toEqual([]);
+  await b.poll();
+
+  const question = getTask(b.db, openQuarantineQuestion(b.db, "issueExpansion", null)!.id)!;
+  expect(question.purpose).toContain("First exception: GitHub is down");
+});
+
+it("pickup の門の述語の中で registry が読めなくても workspace の Quarantine は立たず、task は spawn の失敗にならず todo へ戻る(ADR 0444 決定3・4)", async () => {
+  const workspace = await makeWorkspace("tidepool");
+  let broken = true;
+  const b = await readableRegistryBoard(({ db, clock, failOneRead }) => ({
+    workspace,
+    // 合成 root の resolver と同じく、覚えた repo の確かめが registry を読み直す —— その最初の読み直しが門の述語の中
+    resolveWorkspace: () => withRememberedRepoCheck(db, workspace, () => clock.now(), () => {
+      if (broken) {
+        broken = false;
+        failOneRead();
+      }
+      return workspace;
+    }),
+  }));
+  const task = registerTask(b.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", workspace: "tidepool" }, b.clock.now(), ...HUMAN_WEBUI);
+
+  await b.poll();
+
+  expect({ workspaces: openQuarantineValues(b.db, "workspace"), stops: openQuarantineValues(b.db, "registryUnreadable") }).toEqual({ workspaces: [], stops: [null] });
+  const kinds = listEvents(b.db, task.id).map((event) => event.kind);
+  expect(kinds).toContain("pickup_stopped");
+  expect(kinds).not.toContain("spawn_failed");
+  expect(getTask(b.db, task.id)!.status).toBe("todo");
+});
+
+it("入口を通った head の内容の床を読む間に registry が読めなくても workspace の Quarantine は立たず、task を拾わない(ADR 0444 決定4)", async () => {
+  const workspace = await makeWorkspace("tidepool");
+  let broken = false;
+  const b = await readableRegistryBoard(({ db, clock, failOneRead }) => ({
+    workspace,
+    resolveWorkspace: () => withRememberedRepoCheck(db, workspace, () => clock.now(), () => {
+      if (broken) {
+        broken = false;
+        failOneRead();
+      }
+      return workspace;
+    }),
+    // 入口の後、床の前に撃たれる
+    cancelResolverBeforePickup: async () => {
+      broken = true;
+      return false;
+    },
+  }));
+  const task = registerTask(b.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", workspace: "tidepool" }, b.clock.now(), ...HUMAN_WEBUI);
+  seedTaskBranch(b.db, workspace, task.id);
+  // 床は done の子の帰り先を読む
+  const [child] = humanDecomposeTaskViaWebui(b.db, task, { reason: "split", children: [{ title: "c", purpose: "p", completion_criteria: "c" }] }, b.clock.now());
+  const picked = pickupTask(b.db, child!, "deckhand", b.clock.now())!;
+  seedTaskBranch(b.db, workspace, picked.id);
+  completeOnTaskBranch(b.db, picked, "deckhand", b.clock.now());
+
+  await b.poll();
+
+  expect({ workspaces: openQuarantineValues(b.db, "workspace"), stops: openQuarantineValues(b.db, "registryUnreadable") }).toEqual({ workspaces: [], stops: [null] });
+  expect(listEvents(b.db, task.id).map((event) => event.kind)).not.toContain("task_picked_up");
 });

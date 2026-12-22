@@ -21,6 +21,7 @@ import {
 } from "../src/landing.js";
 import { openQuarantineQuestion, openQuarantineValues, registerResourceStop, workspaceContainmentValue } from "../src/quarantine.js";
 import { type AuthorityProfile, loadRegistry, UnknownAgentError } from "../src/registry.js";
+import { loadRegistryOrStop } from "../src/registry-unreadable.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
@@ -128,7 +129,7 @@ import {
   resolversOf,
   unreadableRefsRefusal,
 } from "./landing-fixture.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0486 決定2: 削除の手は木の中の mode では止まらない —— 作業台を消せない形は手の差し替え(`failRemovalOf`)で起こす
@@ -2685,6 +2686,23 @@ it("着地の比較: 最初の撮りの確認が registry を読めなければ�
   expect(quarantineQuestion(db, "workspace", held.name)).toBeUndefined();
   expect(quarantineQuestion(db, "workspace", rowless.name)).toBeUndefined();
   expect(promotionFailures(db, work.id)).toHaveLength(1);
+});
+
+it("着地の比較: 最初の撮りの確認の中で盤面の registry の読み込みが止まりを立てて投げれば、根は記録を決めずに待ち、開くのは registry の止まりだけ(ADR 0444 決定1・4)", async () => {
+  const registryDir = await makeRegistry();
+  breakRegistry(registryDir);
+  let failRead = () => {};
+  const { rowless, db, clock, landing, work } = await rowlessRootBesideHeldWorkspace("landing-compare-registry-stop", () => {
+    failRead();
+    throw new Error("unreachable: the registry read throws");
+  });
+  failRead = () => loadRegistryOrStop(db, { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, clock);
+
+  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", error: expect.stringContaining("could not verify refs") });
+
+  expect({ workspaces: openQuarantineValues(db, "workspace"), stops: openQuarantineValues(db, "registryUnreadable") }).toEqual({ workspaces: [], stops: [null] });
+  expect(promotionFailures(db, work.id)).toEqual([]);
+  expect(holdsBaseline(db, rowless.name)).toBe(false);
 });
 
 it("着地の比較: 行の無い名前自身の Quarantine の間は最初の撮りをせず、その名前で待つ", async () => {

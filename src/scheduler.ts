@@ -563,7 +563,8 @@ export function startScheduler(deps: {
     } catch (error) {
       result = { error };
     }
-    if ("error" in result && (result.error instanceof DeclaredRepoMismatchError || result.error instanceof WorkspaceRepoMismatchError)) throw result.error;
+    // ADR 0444 決定4: registry の失敗は GitHub の天候ではない —— poll の catch に任せる
+    if ("error" in result && (raisedRegistryStop(result.error) || result.error instanceof DeclaredRepoMismatchError || result.error instanceof WorkspaceRepoMismatchError)) throw result.error;
     if ("value" in result || result.error instanceof IssueGoneError) issueExpansionAnswered();
     // ADR 0399 決定3・5: a reply can arrive after the task's declaration has changed, including an old repo's Gone result.
     if (checkedWorkspace?.checkDeclaredRepo) {
