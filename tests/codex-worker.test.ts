@@ -1726,7 +1726,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
       expect(getTask(f.db, question.id)?.status).toBe("done");
       expect(git(f.workspace, "rev-parse", "main^2")).toBe(tip);
-    });
+    }, GIT_FIXTURE_TEST_TIMEOUT);
 
     it("修理の後に修理前の branch から切った子も task の失敗になり、直した組を止め直さない(ADR 0379 決定4、pin G4)", async () => {
       const f = await onBoard({ taskCheckout: await taskCheckoutWithSkill(), appServer: answerSkillsFromDisk }, (db) => {

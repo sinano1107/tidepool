@@ -23,9 +23,9 @@ import { answerQuestionViaWebui, decomposeTaskViaWorker, failureQuestion, HUMAN_
 const ROOT = { type: "interview" as const, title: "interview", hypothesis: "the targets write the parser", tier: "standard" };
 /** Interview でない task の欄。 */
 const PLAIN = { title: "interview", purpose: "the original task", completion_criteria: "every target scored" };
-const opusHigh = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
+const opusHigh = { provider: "anthropic", model: "claude-opus-5-6", effort: "high" };
 const haikuNull = { provider: "anthropic", model: "claude-haiku-4-5", effort: null };
-const sonnetHigh = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "high" };
+const sonnetHigh = { provider: "anthropic", model: "claude-sonnet-5-6", effort: "high" };
 
 type RootFields = Partial<InterviewFields> & { workspace?: string; review_tier?: string; assignee?: string; tier?: string };
 function registerInterview(db = openDb(":memory:"), targets: Array<Record<string, unknown>> = [opusHigh], fields: RootFields = {}) {
@@ -81,7 +81,7 @@ it("登録の扉は3欄一致の対象を2つ含む一覧を拒み、effort の 
 });
 
 it("表の行と一致する対象かは3欄 + root の測る段で決まる —— 同じ3欄でも root の段に行が無ければ表の行でない(ADR 0199 決定2 / ADR 0273 決定6)", () => {
-  // 種の表は claude-opus-5-5 / medium を standard に持つ
+  // 種の表は claude-opus-5-6 / medium を standard に持つ
   const opusMedium = { ...opusHigh, effort: "medium" };
   const examineeAt = (tier: string) => {
     const { db, root } = registerInterview(undefined, [opusMedium], { tier });
@@ -512,7 +512,7 @@ function runnablePort(db: Db, ...providers: Provider[]) {
 }
 /** 旧い root 以外の root の数 —— retry が登録した新しい Interview。 */
 const otherRoots = (db: Db, root: Task) => listBoard(db).filter((task) => task.parent_id === null && task.interview_root_id === null && task.id !== root.id).length;
-const UNRUNNABLE_RETRY = /target \{"provider":"anthropic","model":"claude-opus-5-5".*cannot run as the default agent.*answer "retry" again.*answer "abandon"/;
+const UNRUNNABLE_RETRY = /target \{"provider":"anthropic","model":"claude-opus-5-6".*cannot run as the default agent.*answer "retry" again.*answer "abandon"/;
 
 it("同じ盤面で、probe の破綻の報告の question への retry も答えごと拒まれ、question は todo のまま、root は cancel されず、新しい Interview も登録されない(ADR 0253 決定3 / ADR 0251 決定2)", () => {
   const { db, root } = scoringRoot();
@@ -561,7 +561,7 @@ it("名指していない root の retry は assignee を空のまま登録す�
 it("走れない対象を写す root の retry は対象を名指して拒まれ、root・受験者・question は変わらず、新しい Interview も登録されない(ADR 0253 決定3)", () => {
   const { db, root, unsettled, questions } = examineesWithOpenQuestions();
   const { runnable } = runnablePort(db, "openai");
-  expect(() => retryRoot(db, root, undefined, runnable)).toThrow(/target \{"provider":"anthropic","model":"claude-opus-5-5".*cannot run as the default agent/);
+  expect(() => retryRoot(db, root, undefined, runnable)).toThrow(/target \{"provider":"anthropic","model":"claude-opus-5-6".*cannot run as the default agent/);
   expect([root, ...unsettled, ...questions].map(({ id }) => getTask(db, id)!.status)).toEqual(["todo", "todo", "todo", "todo", "todo"]);
   expect(otherRoots(db, root)).toBe(0);
 });
@@ -588,10 +588,10 @@ it("出題前の root・Interview でない task・受験者・決着済みの r
 });
 
 it("断られた対象の question が開いたまま root を retry すると、新しい root がその対象を持つので question は開いたままで、決着の記録も無い(ADR 0199 追記)", () => {
-  const unrowed = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "high" };
+  const unrowed = { provider: "anthropic", model: "claude-sonnet-5-6", effort: "high" };
   const { db, root } = registerInterview(undefined, [unrowed], { tier: "economy" });
   poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
-  registerQuarantine(db, "interviewTarget", tableRowValue("anthropic", "claude-sonnet-5-5"), "API error 404 for this model id", new Date(0));
+  registerQuarantine(db, "interviewTarget", tableRowValue("anthropic", "claude-sonnet-5-6"), "API error 404 for this model id", new Date(0));
   const question = listBoard(db).find((task) => task.question_quarantine_kind === "interviewTarget")!;
 
   retryRoot(db, root);
@@ -649,10 +649,10 @@ it("workspace を指定しない付帯子の review が開く場所の名前は�
 
 /** 断られた対象の question が開いたまま probe の破綻を報告した root(question は直接立てる)。断られた受験者は未決着のまま(#2132 の盤面)。 */
 function brokenWithRefusedTarget() {
-  const unrowed = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "high" };
+  const unrowed = { provider: "anthropic", model: "claude-sonnet-5-6", effort: "high" };
   const { db, root } = registerInterview(undefined, [unrowed], { tier: "economy" });
   poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
-  registerQuarantine(db, "interviewTarget", tableRowValue("anthropic", "claude-sonnet-5-5"), "API error 404 for this model id", new Date(0));
+  registerQuarantine(db, "interviewTarget", tableRowValue("anthropic", "claude-sonnet-5-6"), "API error 404 for this model id", new Date(0));
   const question = listBoard(db).find((task) => task.question_quarantine_kind === "interviewTarget")!;
   return { db, root, question, report: report(db, root) };
 }
@@ -665,7 +665,7 @@ it("probe の破綻の報告への abandon で root が cancel されると、�
   expect(getTask(db, question.id)).toMatchObject({ status: "done", question_answer: null });
   const cancelled = listEvents(db, root.id).find((event) => event.kind === "task_cancelled")!;
   expect(listEvents(db, question.id).filter((event) => event.kind === "quarantine_released").map((event) => event.payload)).toEqual([
-    { kind: "quarantine_released", quarantine: "interviewTarget", value: "anthropic/claude-sonnet-5-5", observed_event_id: cancelled.id },
+    { kind: "quarantine_released", quarantine: "interviewTarget", value: "anthropic/claude-sonnet-5-6", observed_event_id: cancelled.id },
   ]);
 });
 
@@ -679,14 +679,14 @@ it("probe の破綻の報告への retry では、新しい root がその対象
 });
 
 it("鍵の受験者が前に決着した Interview の root が、model の鍵への「この対象は測らない」で空になって cancel されても、effort の鍵の question の観測はその鍵を走らせうる最後の Interview の受験者の cancel を指す(ADR 0199 追記、issue #2219)", () => {
-  const sonnet = (effort: string) => ({ provider: "anthropic", model: "claude-sonnet-5-5", effort });
+  const sonnet = (effort: string) => ({ provider: "anthropic", model: "claude-sonnet-5-6", effort });
   const { db, root: a } = registerInterview(undefined, [sonnet("low"), sonnet("high")], { tier: "economy" });
   const [aLow, aHigh] = poseAccepted(db, a, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
   // A.low は前の transaction で決着する
   registerFailureQuestion(db, aLow!, "worker failed", "The worker ended without a report.", new Date(0));
   answerQuestionViaWebui(db, listChildren(db, aLow!.id)[0]!, ["abandon"], new Date(0));
-  registerQuarantine(db, "interviewTarget", tableRowValue("anthropic", "claude-sonnet-5-5"), "API error 404 for this model id", new Date(0));
-  registerQuarantine(db, "interviewTargetEffort", tableRowEffortValue("anthropic", "claude-sonnet-5-5", "low"), "another observation", new Date(0));
+  registerQuarantine(db, "interviewTarget", tableRowValue("anthropic", "claude-sonnet-5-6"), "API error 404 for this model id", new Date(0));
+  registerQuarantine(db, "interviewTargetEffort", tableRowEffortValue("anthropic", "claude-sonnet-5-6", "low"), "another observation", new Date(0));
   const [model, effort] = ["interviewTarget", "interviewTargetEffort"].map((kind) => getTask(db, listBoard(db).find((task) => task.question_quarantine_kind === kind)!.id)!);
   const { root: b } = registerInterview(db, [sonnet("low"), opusHigh], { tier: "economy" });
   const [bLow] = poseAccepted(db, b, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
@@ -699,7 +699,7 @@ it("鍵の受験者が前に決着した Interview の root が、model の鍵�
   expect(cancelledAt(a.id)).toBeGreaterThan(cancelledAt(bLow!.id));
   expect(getTask(db, effort!.id)).toMatchObject({ status: "done", question_answer: null });
   expect(listEvents(db, effort!.id).filter((event) => event.kind === "quarantine_released").map((event) => event.payload)).toEqual([
-    { kind: "quarantine_released", quarantine: "interviewTargetEffort", value: "anthropic/claude-sonnet-5-5/low", observed_event_id: cancelledAt(bLow!.id) },
+    { kind: "quarantine_released", quarantine: "interviewTargetEffort", value: "anthropic/claude-sonnet-5-6/low", observed_event_id: cancelledAt(bLow!.id) },
   ]);
 });
 
@@ -847,9 +847,9 @@ it("出題は判断ログの1件(型つきの欄つき)を入れ、監査の受�
   for (const text of Object.values(POSE)) expect((decision!.payload as { line: string }).line).toContain(text);
   expect(listExaminees(db, root.id).map((child) => child.id)).toEqual(children.map((child) => child.id));
   expect(children.map((child) => [pinOf(db, child.id)?.model, pinOf(db, child.id)?.effort, child.tier])).toEqual([
-    ["claude-opus-5-5", "high", "standard"],
+    ["claude-opus-5-6", "high", "standard"],
     ["claude-haiku-4-5", null, "standard"],
-    ["claude-sonnet-5-5", "high", "standard"],
+    ["claude-sonnet-5-6", "high", "standard"],
   ]);
   for (const child of children) {
     expect(child).toMatchObject({ type: "work", title: POSE.title, purpose: POSE.probe, completion_criteria: POSE.completion_criteria, assignee: null, workspace: "reef", parent_id: null, based_on_decision: null });

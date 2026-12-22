@@ -5,10 +5,11 @@ import { undatedClaudeId } from "./claude-model-alias.js";
  *  WebUI (ADR 0209) read one list without an import cycle. */
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-/** How Claude CLI 2.1.337's built-in model rules treat effort, per undated id (ADR 0218 決定3): a copy of the binary's fixed
+/** How Claude CLI 2.1.355's built-in model rules treat effort, per undated id (ADR 0218 決定3): a copy of the CLI's fixed
  *  refusal list, not the served catalog. `runsAsHigh` lists the values the CLI lowers to `high`; `dropsEffort` the ids it sends
  *  without effort, and `dropsEffortPrefix` the older generation it sends without effort by prefix (its ids put the generation
- *  before the family, so `undatedClaudeId` does not read them). Every other id, unknown ones included, takes all five. Checked at each CLI bump. */
+ *  before the family, so `undatedClaudeId` does not read them). Every other id, unknown ones included, takes all five. Checked at each CLI bump with
+ *  `scripts/claude-effort-rules.mjs`. */
 const CLAUDE_EFFORT_RULES = {
   runsAsHigh: { "claude-opus-4-5": ["xhigh", "max"], "claude-opus-4-6": ["xhigh"], "claude-sonnet-4-6": ["xhigh"] } as Record<string, readonly string[]>,
   dropsEffort: ["claude-opus-4-0", "claude-opus-4-1", "claude-sonnet-4-0", "claude-sonnet-4-5", "claude-haiku-4-5"] as readonly string[],

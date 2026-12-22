@@ -30,7 +30,7 @@ function routingMaterialOf(db: Db, taskId: string) {
 /** 節の部分 `heading` の本文(次の見出しまで)。 */
 const partOf = (section: string, heading: string) => section.split(`### ${heading}\n`)[1]?.split("\n### ")[0] ?? "";
 
-const opus = executionSetting("anthropic", "claude-opus-5-5");
+const opus = executionSetting("anthropic", "claude-opus-5-6");
 const sol = executionSetting("openai", "gpt-5.6-sol");
 const none = { board: { accepted: 0, rejected: 0 }, workspace: { accepted: 0, rejected: 0 }, seed: null };
 /** recordShadow へ渡す組(setup のみ): 実績は空。 */
@@ -57,7 +57,7 @@ function posedInterview(db: Db, target: Target, tier = "standard") {
   return { root, examinee: examinee!, score };
 }
 /** 表に (provider, model, effort) の行の無い対象(既定の表の opus は effort medium だけ)。 */
-const opusLow: Target = { provider: "anthropic", model: "claude-opus-5-5", effort: "low" };
+const opusLow: Target = { provider: "anthropic", model: "claude-opus-5-6", effort: "low" };
 
 type MaterialRecord = Extract<EventPayload, { kind: "meta_review_material_injected"; subject: "routing" }>;
 type RoutingKind = keyof (typeof META_REVIEW_SUBJECTS)["routing"]["material"];
@@ -239,7 +239,7 @@ it("表に (provider, model, effort) の行の無い対象の受理の採点は�
 
 it("別の段に同じ (provider, model, effort) の行がある対象の受理の採点は、その行が Items to judge に入り complete_routing_review がその行の判断を求める(ADR 0319 決定4 / ADR 0278 追記5)", () => {
   const db = openDb(":memory:");
-  const { score } = posedInterview(db, { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, "frontier");
+  const { score } = posedInterview(db, { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" }, "frontier");
   register(db, true);
   const scored = score("accepted");
   const review = register(db);
@@ -247,10 +247,10 @@ it("別の段に同じ (provider, model, effort) の行がある対象の受理�
   const items = injectRoutingMaterial(db, review, "auditor", at);
 
   expect(routingMaterialOf(db, review).parts.cells).toMatchObject([{ seeds: [{ tier: "frontier", event_id: scored }] }]);
-  const opusRow = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" };
+  const opusRow = { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" };
   expect(items).toEqual([{ row: opusRow, tier: "standard" }, { learner: true }]);
   expect(() => completeRoutingReview(db, getTask(db, review)!, { judgments: [{ learner: true }] }, "auditor", at, "worker", [], declared)).toThrow(
-    "unjudged: anthropic / claude-opus-5-5 at effort medium —",
+    "unjudged: anthropic / claude-opus-5-6 at effort medium —",
   );
 });
 

@@ -68,7 +68,7 @@ const WORK_EXERCISE = {
 };
 
 /** 表の行1つ(盤面の表の行の綴り)。 */
-const ROW = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 5, price_out: 25 };
+const ROW = { provider: "anthropic", tier: "standard", model: "claude-opus-5-6", effort: "high", price_in: 5, price_out: 25 };
 
 it("宣言の loader は課題ディレクトリの exercise.json を読み、名前はディレクトリ名", () => {
   const exercise = loadExercise(exerciseDir(WORK_EXERCISE));
@@ -105,7 +105,7 @@ it("learner の読みを持つ課題は表の行を2つ以上宣言し、行は�
   const { price_in: _, ...unpriced } = ROW;
   expect(() => loadExercise(exerciseDir({ ...WORK_EXERCISE, table_rows: [unpriced] }))).toThrow(/→ at table_rows\[0\]\.price_in/);
 
-  const two = [ROW, { ...ROW, model: "claude-sonnet-5-5" }];
+  const two = [ROW, { ...ROW, model: "claude-sonnet-5-6" }];
   expect(loadExercise(exerciseDir({ ...learner, table_rows: two }))).toMatchObject({ table_rows: two });
 });
 
@@ -116,7 +116,7 @@ it("Interview の課題は人間が出せる登録欄を持ち、期待解のテ
     interview: {
       hypothesis: "sonnet writes the parser as well as opus",
       tier: "standard",
-      targets: [{ provider: "anthropic", model: "claude-sonnet-5-5", effort: "high" }],
+      targets: [{ provider: "anthropic", model: "claude-sonnet-5-6", effort: "high" }],
     },
   };
 
@@ -182,7 +182,7 @@ const interviewExercise = (name: string): Exercise =>
     name,
     title: "Interview the parser tier",
     readings: ["interview"],
-    interview: { hypothesis: "h", tier: "standard", targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] },
+    interview: { hypothesis: "h", tier: "standard", targets: [{ provider: "anthropic", model: "claude-opus-5-6", effort: "high" }] },
   }) as Exercise;
 
 /** fixture の transcript(stream と prompt)を、盤面の TranscriptStore と同じ名前(`<task>.<worker_spawned の id>.stream.jsonl` /
@@ -538,7 +538,7 @@ it("harness の helper で組んだ盤面(task・判断ログ・meta-review の�
   ]);
   // learner の shadow 行
   expect(record.shadow).toEqual([
-    expect.objectContaining({ recommended: expect.objectContaining({ model: "claude-sonnet-5-5" }), actual: expect.objectContaining({ model: "claude-opus-5-5" }), diverged: true }),
+    expect.objectContaining({ recommended: expect.objectContaining({ model: "claude-sonnet-5-6" }), actual: expect.objectContaining({ model: "claude-opus-5-6" }), diverged: true }),
   ]);
   // meta-review が店を直接書き換えた記録
   expect(record.memory_writes).toEqual([

@@ -9,8 +9,8 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 const [economy, standard, frontier] = SEED_TIERS;
-const OPUS = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "medium", price_in: 4, price_out: 20 };
-const OPUS_KEY = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" };
+const OPUS = { provider: "anthropic", tier: "standard", model: "claude-opus-5-6", effort: "medium", price_in: 4, price_out: 20 };
+const OPUS_KEY = { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" };
 const CAREFUL = { name: "careful", description: "Work where standard missed a cross-file invariant but frontier is more than needed.", position: 2 };
 
 /** routing の材料で poll させ、slot に入った routing meta-review から opus の行を standard と frontier の間の新しい段へ移す提案を立てる。 */
@@ -42,7 +42,7 @@ const change = (body: Record<string, unknown>) => api(t.baseUrl, "POST", "/api/s
 /** 段の一覧と opus の行(行の Quarantine の question id は落とす)。 */
 const settings = async () => {
   const { tiers, table } = (await api(t.baseUrl, "GET", "/api/settings/execution")).json;
-  const { quarantine_question_id: _, ...opus } = (table as any[]).find((r) => r.model === "claude-opus-5-5");
+  const { quarantine_question_id: _, ...opus } = (table as any[]).find((r) => r.model === "claude-opus-5-6");
   return { tiers, opus };
 };
 
@@ -60,7 +60,7 @@ it("提案は meta-review の子に1 item の question を立て、段・移す�
       question_proposal: { kind: "routing", op: "add_tier", tier: CAREFUL, row: OPUS_KEY, evidence, pin: { row: OPUS, below: standard, above: frontier } },
       question_items: [{ options: ["approve", "reject"], recommendation: "approve" }],
     });
-    for (const shown of ["careful", CAREFUL.description, "anthropic / claude-opus-5-5", "opus split 6 / 6 on standard work."]) {
+    for (const shown of ["careful", CAREFUL.description, "anthropic / claude-opus-5-6", "opus split 6 / 6 on standard work."]) {
       expect(question.question_items[0].detail).toContain(shown);
     }
   } finally {

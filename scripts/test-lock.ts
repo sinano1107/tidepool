@@ -34,8 +34,9 @@ function isAlive(pid: number): boolean {
 // 1本の run の壁時計の上限。テストの時間制限は worker のタイマーで動くので、解決済みの Promise だけで回る無限ループ
 // (#2002 の実装中に full suite が3時間止まり、その間 lock を握り続けた)では発火しない。main process はループに
 // 巻き込まれないのでここで測り、超えたら worker ごと落として exit する —— lock は exit の経路で手放される。
-// CI の full suite は約5分(ADR 0155)。時計は lock を取ってから回すので、前の run を待つ間は数えない。
-const RUN_LIMIT_MS = 20 * 60_000;
+// CI の macOS の shard は 17〜20 分(#4760)。CI の job の上限(ci.yml の 30 分)より先に発火させ、準備の時間と、この文と report を残す時間を
+// 空ける —— job の上限が先だと、run は理由を言わずに止まる。時計は lock を取ってから回すので、前の run を待つ間は数えない。
+const RUN_LIMIT_MS = 27 * 60_000;
 
 function armRunLimit(): void {
   setTimeout(() => {

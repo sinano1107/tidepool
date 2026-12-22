@@ -110,7 +110,7 @@ describe("ClaudeDraftClient", () => {
         const client = new ClaudeDraftClient({ db, exec: exec(envelope) });
         const err = await client.draftTask("dump", "English").catch((e: unknown) => e);
         expect(err).toBeInstanceOf(RowRefusalError);
-        expect(err).toMatchObject({ cause, provider: "anthropic", model: "claude-sonnet-5-5" });
+        expect(err).toMatchObject({ cause, provider: "anthropic", model: "claude-sonnet-5-6" });
       });
     }
   }
@@ -265,7 +265,7 @@ describe("ClaudeDraftClient", () => {
 
     expect(calls).toHaveLength(3);
     for (const { args } of calls) {
-      expect(args.join(" ")).toContain("--model claude-sonnet-5-5 --effort medium");
+      expect(args.join(" ")).toContain("--model claude-sonnet-5-6 --effort medium");
     }
   });
 
@@ -289,7 +289,7 @@ describe("ClaudeDraftClient", () => {
     );
     await client.draftTask("dump", "English");
 
-    expect(calls[0]!.args.join(" ")).toContain("--model claude-sonnet-5-5 --effort medium");
+    expect(calls[0]!.args.join(" ")).toContain("--model claude-sonnet-5-6 --effort medium");
     // effort「無い」の行の Board call は --effort を省く(ADR 0218 決定5)
     expect(calls[1]!.args.join(" ")).toContain("--model claude-haiku-4-5");
     expect(calls[1]!.args).not.toContain("--effort");
@@ -309,7 +309,7 @@ describe("ClaudeDraftClient", () => {
     applyExecutionSettingsChange(board, { setting: "default_tier", value: "standard" }, "webui", NOW);
     await client.draftTask("dump", "English");
 
-    expect(calls[0]!.args.join(" ")).toContain("--model claude-opus-5-5 --effort medium");
+    expect(calls[0]!.args.join(" ")).toContain("--model claude-opus-5-6 --effort medium");
   });
 
   it("表に anthropic × economy の行が無い・Anthropic の窓が閉じているときは、CLI を spawn せずに理由付きで reject する(ADR 0192)", async () => {
@@ -319,7 +319,7 @@ describe("ClaudeDraftClient", () => {
       return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ title: "t", purpose: "p", completion_criteria: "c" }) });
     };
     const noRow = openDb(":memory:");
-    applyExecutionSettingsChange(noRow, { setting: "delete_row", provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" }, "webui", NOW);
+    applyExecutionSettingsChange(noRow, { setting: "delete_row", provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" }, "webui", NOW);
     const closed = openDb(":memory:");
     // 行の model の窓だけが閉じている —— Provider 全体の除外では、行の model を窓の確認に渡していることが釘にならない
     const later = new Date(NOW.getTime() + 3_600_000);
@@ -330,7 +330,7 @@ describe("ClaudeDraftClient", () => {
       cliVersion: null,
       observedAt: NOW,
       windows: [
-        { window: "sonnet", model: "claude-sonnet-5-5", usedPercent: 100, durationMs: 3_600_000, resetsAt: later, throttled: true, resumesAt: later },
+        { window: "sonnet", model: "claude-sonnet-5-6", usedPercent: 100, durationMs: 3_600_000, resetsAt: later, throttled: true, resumesAt: later },
       ],
     });
 
@@ -371,7 +371,7 @@ describe("ClaudeDraftClient", () => {
 
     await client.draftTask("dump", "English");
 
-    expect(calls[0]!.args.join(" ")).toContain("--model claude-sonnet-5-5 --effort medium");
+    expect(calls[0]!.args.join(" ")).toContain("--model claude-sonnet-5-6 --effort medium");
   });
 
   it("--max-turns 1 を指定する(MCPツールを持たない単発JSON生成のため)", async () => {

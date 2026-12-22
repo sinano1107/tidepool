@@ -503,11 +503,11 @@ it("盤面設定 judgement_tier を standard にすると、次の配分評価�
   expect((await annotations(t, task.id)).map((e: any) => e.payload)).toMatchObject([
     {
       worker_spawned_event_id: spawnedId,
-      judge: { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" },
+      judge: { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" },
     },
   ]);
   expect(allocationClient.calls).toEqual([
-    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "medium" }) }),
+    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-6", effort: "medium" }) }),
   ]);
 });
 
@@ -516,7 +516,7 @@ it("選んだティアの anthropic 行が無ければ、frontier に退避せ�
   t = await bootTidepool({ allocationClient });
   const { task, review } = await reviewedWork(t);
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "judgement_tier", value: "standard" })).status).toBe(200);
-  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-5", effort: "medium" })).status).toBe(200);
+  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-6", effort: "medium" })).status).toBe(200);
 
   await completeReview(t, review.id);
   await nextPoll(t);

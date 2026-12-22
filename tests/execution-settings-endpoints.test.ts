@@ -87,7 +87,7 @@ it("表の行は (provider, model, effort) を鍵に追加・編集(key つき)�
   const { table } = await state();
   expect(table.filter((row: any) => row.provider === "anthropic" && row.tier === "economy")).toEqual([
     { ...haiku, effort: "high", quarantine_question_id: null },
-    { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "medium", price_in: 2, price_out: 10, quarantine_question_id: null },
+    { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-6", effort: "medium", price_in: 2, price_out: 10, quarantine_question_id: null },
   ]);
   expect(table.find((row: any) => row.model === "gpt-6.2-astra")).toBeUndefined();
 });
@@ -132,7 +132,7 @@ it("行を足す扉(settings タブ / 管理MCP)で「観測ありとして始�
 it("「観測ありとして始める」は行の追加だけが受け、編集(key つき)と空の根拠は両方の扉で断られて表は変わらない", async () => {
   t = await bootTidepool();
   const before = await state();
-  const opusKey = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" };
+  const opusKey = { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" };
   const edit = { setting: "row", key: opusKey, row: { ...opusKey, tier: "standard", price_in: 5, price_out: 25 }, seed: { comment: "moved after an Interview" } };
   const blank = { setting: "row", row: { provider: "anthropic", tier: "economy", model: "claude-haiku-5-5", effort: "low", price_in: 1, price_out: 5 }, seed: { comment: "  " } };
   const refusedEdit = await api(t.baseUrl, "POST", "/api/settings/execution", edit);
@@ -192,13 +192,13 @@ it("anthropic の alias の行は settings タブと管理MCP の両方の扉で
     expect(viaMcp.content[0].text).toContain("concrete model id");
     expect(await state()).toEqual(before);
 
-    const opusKey = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" };
-    expect((await api(t.baseUrl, "POST", "/api/settings/execution", { ...row("anthropic", "claude-opus-5-5"), key: opusKey })).status).toBe(200);
+    const opusKey = { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" };
+    expect((await api(t.baseUrl, "POST", "/api/settings/execution", { ...row("anthropic", "claude-opus-5-6"), key: opusKey })).status).toBe(200);
     expect(((await client.callTool({ name: "change_execution_settings", arguments: { change: row("openai", "gpt-5.7-sol") } })) as any).isError).not.toBe(true);
   } finally {
     await client.close();
   }
-  expect((await state()).table.map((r: any) => r.model)).toEqual(expect.arrayContaining(["claude-opus-5-5", "gpt-5.7-sol"]));
+  expect((await state()).table.map((r: any) => r.model)).toEqual(expect.arrayContaining(["claude-opus-5-6", "gpt-5.7-sol"]));
 });
 
 /** task が pickup されたときの実行設定(設定の変更は routing meta-review の材料なので、それが先に slot を取りうる)。 */
@@ -215,7 +215,7 @@ it("Provider 順位の変更は次の pickup から効く —— 「今週は Cl
   t = await bootTidepool(boardWith(["anthropic", "openai"]));
   const first = await registerWork(t, "before the rank change");
   await t.clock.advance(HOUR);
-  expect(t.worker.startedSettings[0]).toMatchObject({ provider: "anthropic", model: "claude-sonnet-5-5" });
+  expect(t.worker.startedSettings[0]).toMatchObject({ provider: "anthropic", model: "claude-sonnet-5-6" });
 
   await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "provider_rank", value: ["openai", "anthropic", "moonshot"] });
   const client = await mcpClient(t.mcpBaseUrl, first.id);
@@ -239,7 +239,7 @@ it("registry なしの盤面の暗黙の entry は Selector の表に追随す�
     setting: "row",
     row: { provider: "anthropic", tier: "economy", model: "claude-haiku-4-5", effort: null, price_in: 1, price_out: 5 },
   });
-  await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" });
+  await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" });
   const work = await registerWork(t, "runs on the replaced row");
   await completeMetaReviews(t);
   expect(settingsOf(work.id)).toMatchObject({ provider: "anthropic", model: "claude-haiku-4-5", effort: null });
@@ -249,7 +249,7 @@ it("優先順位の既定を cost にすると、要求の無い task は最安�
   t = await bootTidepool(boardWith(["anthropic", "openai"]));
   // economy の最安は openai の terra(out 12)ではなく anthropic の sonnet(out 10)なので、
   // sonnet の行を消してから cost にする —— 両方の変更が同じ pickup に効くことを1度で言う
-  await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" });
+  await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" });
   await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "priority", value: "cost" });
   const work = await registerWork(t, "cheapest economy row that is left");
   await t.clock.advance(HOUR);
@@ -372,7 +372,7 @@ const quarantineRow = (provider: Provider, model: string) => {
   registerQuarantine(t.db, "tableRow", value, "refused in a test", t.clock.now());
   return openQuarantineQuestion(t.db, "tableRow", value)!.id;
 };
-const SONNET = { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "medium", price_in: 2, price_out: 10 } as const;
+const SONNET = { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-6", effort: "medium", price_in: 2, price_out: 10 } as const;
 
 /** settings タブと管理MCP —— 1つの変更を撃つ2つの扉。 */
 const doors: Array<[string, (change: unknown) => Promise<void>]> = [
@@ -397,18 +397,18 @@ const doors: Array<[string, (change: unknown) => Promise<void>]> = [
 
 it.each(doors)("Quarantine 中の行の model を新しい行の追加 → 古い行の delete_row で差し替えると、question は回答なしで盤面名義に決着する(%s)", async (_door, change) => {
   t = await bootTidepool();
-  const questionId = quarantineRow("anthropic", "claude-sonnet-5-5");
+  const questionId = quarantineRow("anthropic", "claude-sonnet-5-6");
 
   await change({ setting: "row", row: { ...SONNET, model: "claude-sonnet-5" } });
   expect((await api(t.baseUrl, "GET", `/api/tasks/${questionId}`)).json.status).toBe("todo");
-  await change({ setting: "delete_row", provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" });
+  await change({ setting: "delete_row", provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" });
 
   expect((await api(t.baseUrl, "GET", `/api/tasks/${questionId}`)).json).toMatchObject({ status: "done", question_answer: null });
   const timeline = (await api(t.baseUrl, "GET", `/api/tasks/${questionId}/events`)).json as any[];
   expect(timeline.find((e) => e.kind === "quarantine_released")).toMatchObject({
     actor_id: "tidepool",
     origin: "board",
-    payload: { kind: "quarantine_released", quarantine: "tableRow", value: "anthropic/claude-sonnet-5-5", observed_event_id: expect.any(Number) },
+    payload: { kind: "quarantine_released", quarantine: "tableRow", value: "anthropic/claude-sonnet-5-6", observed_event_id: expect.any(Number) },
   });
   expect(timeline.map((e) => e.kind)).not.toContain("question_answered");
   expect(timeline.map((e) => e.kind)).not.toContain("decision_logged");
@@ -416,7 +416,7 @@ it.each(doors)("Quarantine 中の行の model を新しい行の追加 → 古�
 
 it("Quarantine 中の行の effort / 価格 / ティアだけを書き換えても question は開いたまま", async () => {
   t = await bootTidepool();
-  const questionId = quarantineRow("anthropic", "claude-sonnet-5-5");
+  const questionId = quarantineRow("anthropic", "claude-sonnet-5-6");
 
   // 鍵は1つ前の編集の後の effort
   for (const [effort, row] of [["medium", { ...SONNET, effort: "max" }], ["max", { ...SONNET, price_in: 3, price_out: 15 }], ["medium", { ...SONNET, tier: "standard" }]] as const) {
@@ -428,11 +428,11 @@ it("Quarantine 中の行の effort / 価格 / ティアだけを書き換えて�
 
 it("GET /api/settings/execution は Quarantine 中の行にその question の id を、他の行に null を載せる", async () => {
   t = await bootTidepool();
-  const questionId = quarantineRow("anthropic", "claude-sonnet-5-5");
+  const questionId = quarantineRow("anthropic", "claude-sonnet-5-6");
 
   const { table } = await state();
   expect(table.filter((row: any) => row.quarantine_question_id !== null).map((row: any) => [row.model, row.quarantine_question_id])).toEqual([
-    ["claude-sonnet-5-5", questionId],
+    ["claude-sonnet-5-6", questionId],
   ]);
 });
 
@@ -513,12 +513,12 @@ it("挿入した段は、人間の Register・register_task・decompose が受�
   await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "insert_tier", ...premium, position: 3 });
   await api(t.baseUrl, "POST", "/api/settings/execution", {
     setting: "row",
-    row: { provider: "anthropic", tier: "premium", model: "claude-opus-5-5", effort: "max", price_in: 5, price_out: 25 },
+    row: { provider: "anthropic", tier: "premium", model: "claude-opus-5-6", effort: "max", price_in: 5, price_out: 25 },
   });
   const work = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", title: "w", purpose: "p", completion_criteria: "c", tier: "premium" })).json;
   await t.clock.advance(HOUR);
   await completeMetaReviews(t);
-  expect(settingsOf(work.id)).toMatchObject({ model: "claude-opus-5-5", effort: "max", source: { tier: "task" } });
+  expect(settingsOf(work.id)).toMatchObject({ model: "claude-opus-5-6", effort: "max", source: { tier: "task" } });
 
   const worker = await mcpClient(t.mcpBaseUrl, work.id);
   const management = await managementMcpClient(t.baseUrl);

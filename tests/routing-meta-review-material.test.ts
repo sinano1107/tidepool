@@ -240,9 +240,9 @@ it("決着した提案は回答か陳腐化が窓の中にあるものだけを 
       declared,
     ).question_id;
   const answer = (id: string, answers: string[], comment?: string, amendment?: { tier: "economy" }) => answerQuestionViaWebui(db, getTask(db, id)!, answers, at, { comment, amendment });
-  const early = propose("claude-sonnet-5-5");
+  const early = propose("claude-sonnet-5-6");
   answer(early, ["reject"], "Too early.");
-  const [rejected, stale, open, late] = ["claude-opus-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5"].map(propose) as [string, string, string, string];
+  const [rejected, stale, open, late] = ["claude-opus-5-6", "claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6"].map(propose) as [string, string, string, string];
   const agentTier = registerTask(
     db,
     {
@@ -262,7 +262,7 @@ it("決着した提案は回答か陳腐化が窓の中にあるものだけを 
   answer(rejected, ["approve"], "Amended.", { tier: "economy" });
   applyExecutionSettingsChange(
     db,
-    { setting: "row", key: { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, row: { provider: "anthropic", tier: "frontier", model: "claude-opus-5-5", effort: "medium", price_in: 5, price_out: 25 } },
+    { setting: "row", key: { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" }, row: { provider: "anthropic", tier: "frontier", model: "claude-opus-5-6", effort: "medium", price_in: 5, price_out: 25 } },
     "webui",
     at,
   );
@@ -337,8 +337,8 @@ it("Items to judge は complete_routing_review の鍵で評価の対象を並べ
   const { db, work, spawn, exit, allocate } = board();
   register(db, true);
   const ran = work("ran");
-  recordShadow(db, ran, shadow(sol, executionSetting("anthropic", "claude-opus-5-5", { effort: "medium" })), at, markPickedUp(db, ran, at));
-  allocate(ran, spawn(ran, "deckhand", executionSetting("anthropic", "claude-opus-5-5", { effort: "medium", source: { tier: "agent", provider: "rank" } })), "overpowered");
+  recordShadow(db, ran, shadow(sol, executionSetting("anthropic", "claude-opus-5-6", { effort: "medium" })), at, markPickedUp(db, ran, at));
+  allocate(ran, spawn(ran, "deckhand", executionSetting("anthropic", "claude-opus-5-6", { effort: "medium", source: { tier: "agent", provider: "rank" } })), "overpowered");
   // session に辿り着かなかった乖離 shadow 行は走っていない
   const neverSpawned = work("never spawned");
   recordShadow(db, neverSpawned, shadow(opus, executionSetting("openai", "gpt-6.2-sol", { effort: "medium" })), at, markPickedUp(db, neverSpawned, at));
@@ -352,7 +352,7 @@ it("Items to judge は complete_routing_review の鍵で評価の対象を並べ
   const { parts, section } = routingMaterialOf(db, review);
 
   expect(parts.items).toEqual([
-    { row: { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, tier: "standard" },
+    { row: { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" }, tier: "standard" },
     { row: haiku, tier: "economy" },
     { row: { provider: "openai", model: "gpt-6.1-terra", effort: "medium" }, tier: "economy" },
     { agent: "deckhand" },
@@ -387,7 +387,7 @@ it("乖離 shadow 行で走った行が spawn の前に表から消されてい�
   applyExecutionSettingsChange(db, { setting: "insert_tier", name: "careful", description: "Careful work.", position: 1 }, "webui", at);
   const careful = tierIdOf(db, "careful");
   const task = work("t");
-  allocate(task, spawn(task, "reef-crab", executionSetting("anthropic", "claude-opus-5-5", { tier_id: careful, source: { tier: "task", provider: "rank" } })), "appropriate");
+  allocate(task, spawn(task, "reef-crab", executionSetting("anthropic", "claude-opus-5-6", { tier_id: careful, source: { tier: "task", provider: "rank" } })), "appropriate");
   applyExecutionSettingsChange(db, { setting: "delete_tier", name: "careful" }, "webui", at);
   const review = register(db);
 
@@ -439,7 +439,7 @@ it("窓で異議された前の routing meta-review の判断の行が名指す�
   applyExecutionSettingsChange(db, { setting: "row", row: haikuRow }, "webui", at);
   applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "medium" }, "webui", at);
   applyExecutionSettingsChange(db, { setting: "delete_tier", name: "careful" }, "webui", at);
-  const opusRow = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "medium" };
+  const opusRow = { provider: "anthropic" as const, model: "claude-opus-5-6", effort: "medium" };
   for (const object of [
     { row: opusRow },
     { row: haiku },

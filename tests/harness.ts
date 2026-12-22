@@ -1666,7 +1666,7 @@ export async function restedInterviewRoom(name: string, pose: boolean) {
   const at = new Date("2026-11-03T00:00:00.000Z");
   const db = openDb(":memory:");
   const ws = await makeWorkspace(name);
-  const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: ws.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, at, ...HUMAN_WEBUI);
+  const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: ws.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-6", effort: "high" }] }, at, ...HUMAN_WEBUI);
   openInterviewRoom(db, root, await tempDir(`${name}-rooms-`), at);
   const { room, place } = await pickUpInterviewRoot(db, root, ws);
   const [examinee] = pose ? (poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", at, "worker", commitRoomCopy(db, place, root.id, at)) as [Task]) : [];
@@ -1676,7 +1676,7 @@ export async function restedInterviewRoom(name: string, pose: boolean) {
 }
 
 /** setup のみ: 実環境 `name` を読む Interview の root を登録し、面接室を開いて拾った姿。 */
-export async function pickedInterviewRoot(db: Db, name: string, at: Date, targets: object[] = [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }]) {
+export async function pickedInterviewRoot(db: Db, name: string, at: Date, targets: object[] = [{ provider: "anthropic", model: "claude-opus-5-6", effort: "high" }]) {
   const workspace = await makeWorkspace(name);
   const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "the targets write the parser", tier: "standard", workspace: workspace.name, interview_targets: targets as never }, at, ...HUMAN_WEBUI);
   openTestInterviewRoom(db, root);
@@ -1687,7 +1687,7 @@ export async function pickedInterviewRoot(db: Db, name: string, at: Date, target
  *  面接室(名前の場所)は `makeWorkspace` と同じ README.md を pickup の前に持つ。 */
 export async function completedInterviewRoot(db: Db, name: string, at: Date) {
   const workspace = await makeWorkspace(name);
-  const registered = registerTask(db, { type: "interview", title: "interview", hypothesis: "the targets write the parser", tier: "standard", workspace: workspace.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, at, ...HUMAN_WEBUI);
+  const registered = registerTask(db, { type: "interview", title: "interview", hypothesis: "the targets write the parser", tier: "standard", workspace: workspace.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-6", effort: "high" }] }, at, ...HUMAN_WEBUI);
   openTestInterviewRoom(db, registered);
   commitWork(recordedInterviewRoom(db, registered.id)!.path, "README.md", "workspace\n");
   const picked = await pickUpInterviewRoot(db, registered, workspace);
@@ -1767,7 +1767,7 @@ export function approveCandidateForTest(db: Db, id: number, replaces: number[], 
 export function interviewExaminee(db: Db, at: Date): Task {
   const interview = registerTask(
     db,
-    { type: "interview", title: "interview", hypothesis: "the target writes the parser", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] },
+    { type: "interview", title: "interview", hypothesis: "the target writes the parser", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-6", effort: "high" }] },
     at,
     ...HUMAN_WEBUI,
   );
@@ -2069,7 +2069,7 @@ export function auditorRcaOn(db: Db, task: Task, at: Date, worker = "auditor"): 
 }
 
 /** routing の材料の setup で走る行(段 standard)。 */
-export const OPUS_ROW = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "medium" };
+export const OPUS_ROW = { provider: "anthropic" as const, model: "claude-opus-5-6", effort: "medium" };
 /** registry の agent deckhand(組み込みでない)。`deckhandOnTier` が盤面の既定ティアを書く。 */
 export const DECKHAND_AGENT: AgentView = { name: "deckhand", version: "1", authority: "standard", description: "agent", provider: "anthropic", skills: ["*"], unknownFields: [], systemPrompt: "p" };
 
@@ -2113,7 +2113,7 @@ export const NO_RECORD: TrackRecord = { board: { accepted: 0, rejected: 0 }, wor
 export function routedOpusSessions(db: Db, at: Date): number[] {
   deckhandOnTier(db, at);
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier: "standard", workspace: "reef" }, at, ...HUMAN_WEBUI).id;
-  recordShadow(db, work, { recommended: executionSetting("anthropic", "claude-sonnet-5-5"), actual: executionSetting("anthropic", OPUS_ROW.model, { effort: OPUS_ROW.effort }), basis: "prior", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, work, at));
+  recordShadow(db, work, { recommended: executionSetting("anthropic", "claude-sonnet-5-6"), actual: executionSetting("anthropic", OPUS_ROW.model, { effort: OPUS_ROW.effort }), basis: "prior", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, work, at));
   const spawn = (tier: "agent" | "task") =>
     appendEvent(db, { taskId: work, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, ...OPUS_ROW, tier_id: tierIdOf(db, "standard"), source: { tier, provider: "rank" } } });
   const evidence = [spawn("agent"), spawn("task")];
@@ -2133,7 +2133,7 @@ export function divergedSession(
   at: Date,
   options: { learner?: boolean; tier?: string; workspace?: string | null; learnerModel?: string; learnerRecord?: TrackRecord; tableRecord?: TrackRecord } = {},
 ): number {
-  const { learner = false, tier = "standard", workspace = "reef", learnerModel = "claude-sonnet-5-5", learnerRecord = NO_RECORD, tableRecord = NO_RECORD } = options;
+  const { learner = false, tier = "standard", workspace = "reef", learnerModel = "claude-sonnet-5-6", learnerRecord = NO_RECORD, tableRecord = NO_RECORD } = options;
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier, workspace: workspace ?? undefined }, at, ...HUMAN_WEBUI).id;
   const tier_id = tierIdOf(db, tier);
   const table = executionSetting("anthropic", OPUS_ROW.model, { effort: OPUS_ROW.effort, tier_id, source: { tier: "task", provider: "rank" } });

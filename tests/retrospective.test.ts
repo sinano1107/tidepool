@@ -422,7 +422,7 @@ it("判定の段の最安の行の model 固有の窓だけが閉じていれば
   const { task, entries } = await objectedWork(t, "next row", ["picked the quick hack"]);
   attributionClient.scriptJudgment(entries[0].id, { cause: "preference", evidence: "taste" });
   await object(t, entries[0].id, "do it properly");
-  const row = { provider: "anthropic", tier: "frontier", model: "claude-opus-5-5", effort: "max", price_in: 5, price_out: 25 };
+  const row = { provider: "anthropic", tier: "frontier", model: "claude-opus-5-6", effort: "max", price_in: 5, price_out: 25 };
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", row })).status).toBe(200);
   const resumesAt = new Date(t.clock.now().getTime() + HOUR);
   reportProviderUsage(t.db, {
@@ -663,7 +663,7 @@ it("選んだティアの anthropic 行が無ければ、帰責も起草も clie
   const s = await objectedForDraft("tiered-draft-fail", { initial: { cause: "preference", evidence: "taste" } });
   t = s.t;
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "judgement_tier", value: "standard" })).status).toBe(200);
-  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-5", effort: "medium" })).status).toBe(200);
+  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-6", effort: "medium" })).status).toBe(200);
 
   const { res } = await commit(t, s.task.id, "tiered-draft-fail");
 
@@ -968,10 +968,10 @@ it("盤面設定 judgement_tier を standard にすると、帰責の判定も B
   await s.commit();
 
   expect(s.attributionClient.calls).toEqual([
-    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "medium" }) }),
+    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-6", effort: "medium" }) }),
   ]);
   expect(s.behaviorDraftClient.calls).toEqual([
-    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "medium" }) }),
+    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-6", effort: "medium" }) }),
   ]);
 });
 
@@ -1435,7 +1435,7 @@ it("初回の帰責が失敗した未帰責の entry は、RCA 子がすべて�
 it("第2回の帰責が行の拒否で断られると行の Quarantine が立ち失敗 event は残らず、次の poll は待たずに同じ段の次の行で撃って確定する(ADR 0202 決定3)", async () => {
   const s = await objectedForDraft("refused-rca");
   t = s.t;
-  const row = { provider: "anthropic", tier: "frontier", model: "claude-opus-5-5", effort: "max", price_in: 50, price_out: 250 };
+  const row = { provider: "anthropic", tier: "frontier", model: "claude-opus-5-6", effort: "max", price_in: 50, price_out: 250 };
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", row })).status).toBe(200);
   const { self, auditor } = await commit(t, s.task.id, "refused-rca");
   s.attributionClient.scriptJudgment(s.entry.id, refused());
@@ -1455,7 +1455,7 @@ it("第2回の帰責が行の拒否で断られると行の Quarantine が立ち
     ["initial", "uncertain"],
     ["after_rca", "requirement_change"],
   ]);
-  expect(s.attributionClient.calls.map((c) => c.setting.model)).toEqual(["claude-fable-5-2", "claude-fable-5-2", "claude-opus-5-5"]);
+  expect(s.attributionClient.calls.map((c) => c.setting.model)).toEqual(["claude-fable-5-2", "claude-fable-5-2", "claude-opus-5-6"]);
 });
 
 it("第2回の帰責が 401 で終わると Provider 認証の Quarantine が立ち、失敗 event は残らない(ADR 0205)", async () => {

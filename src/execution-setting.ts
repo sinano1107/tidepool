@@ -203,11 +203,11 @@ function applyTierChange(
  *  anthropic と openai の行の effort が `medium` なのは #4254 の 2026-12-09 の決定による —— maintainer は段の表を
  *  medium で走らせるつもりで門の盤面の行も手で medium にしていたが、盤面の表は種から一度だけ初期化され以後は DB が
  *  正本なので、種が high のままだと作り直した盤面は high に戻る。
- *  moonshot の行の `high` は、その行を種に残すかと合わせて #4254 で未決。価格は #4036(出典は 2026-12-09 の
+ *  moonshot の行の `high` は、その行を種に残すかと合わせて #4254 で未決。価格は #4036 と #5005(出典は 2026-12-09 と 2026-12-22 の
  *  platform.claude.com/docs/en/about-claude/pricing と developers.openai.com/api/docs/pricing)。 */
 export const SEED_EXECUTION_SETTINGS: ExecutionSettingTable = [
-  { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "medium", price_in: 2, price_out: 10 },
-  { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "medium", price_in: 4, price_out: 20 },
+  { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-6", effort: "medium", price_in: 2, price_out: 10 },
+  { provider: "anthropic", tier: "standard", model: "claude-opus-5-6", effort: "medium", price_in: 4, price_out: 20 },
   { provider: "anthropic", tier: "frontier", model: "claude-fable-5-2", effort: "medium", price_in: 8, price_out: 40 },
   { provider: "moonshot", tier: "economy", model: MOONSHOT_DEFAULT_MODEL, effort: "high", price_in: 3, price_out: 15 },
   { provider: "openai", tier: "economy", model: "gpt-6.1-terra", effort: "medium", price_in: 1, price_out: 5 },

@@ -460,7 +460,7 @@ fi
 # only staleness, not an inverted ternary; tests/claude-worker.test.ts is the
 # board-side drift guard. (tool-floor-canary.sh carries the identical check.)
 if ! grep -q '"acceptEdits"' "$REPO/src/claude-worker.ts" 2>/dev/null ||
-   ! grep -q '"--setting-sources"' "$REPO/src/claude-worker.ts" 2>/dev/null; then
+   ! grep -qs '"--setting-sources"' "$REPO/src/claude-worker.ts" "$REPO/src/claude-board-call-spec.ts"; then
   fail "$REPO/src/claude-worker.ts does not spawn the ADR 0038 shape — that checkout predates it."
   fail "  Deploy first; the flags below would measure a shape that board never spawns."
   exit 1

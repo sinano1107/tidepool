@@ -381,13 +381,13 @@ it.each([
   {
     reviewTier: undefined,
     agentTier: "standard",
-    model: "claude-opus-5-5",
+    model: "claude-opus-5-6",
     source: "agent",
   },
   {
     reviewTier: undefined,
     agentTier: undefined,
-    model: "claude-sonnet-5-5",
+    model: "claude-sonnet-5-6",
     source: "board",
   },
 ])(

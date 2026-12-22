@@ -226,7 +226,7 @@ record() {
 # would measure a shape that board never spawns. See the header for why it is not
 # asked to do more.
 if ! grep -q '"acceptEdits"' "$REPO/src/claude-worker.ts" 2>/dev/null ||
-   ! grep -q '"--setting-sources"' "$REPO/src/claude-worker.ts" 2>/dev/null; then
+   ! grep -qs '"--setting-sources"' "$REPO/src/claude-worker.ts" "$REPO/src/claude-board-call-spec.ts"; then
   fail "$REPO/src/claude-worker.ts does not spawn the ADR 0038 shape — that checkout predates it."
   fail "  Deploy first; measuring the old shape against this canary proves nothing either way."
   exit 1

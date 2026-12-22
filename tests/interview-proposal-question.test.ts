@@ -35,11 +35,11 @@ afterEach(() => t?.stop());
 
 const CHILD = { title: "migration", purpose: "write the migration", completion_criteria: "the migration runs" };
 /** 表の standard の行(種の表)。根拠の session はこの行で走る。 */
-const OPUS = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "medium" };
+const OPUS = { provider: "anthropic" as const, model: "claude-opus-5-6", effort: "medium" };
 const OPUS_MAX = { ...OPUS, effort: "max" };
 const OPUS_LOW = { ...OPUS, effort: "low" };
 /** economy にだけ行のある model の、standard では行でない対象。 */
-const SONNET_MAX = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "max" };
+const SONNET_MAX = { provider: "anthropic", model: "claude-sonnet-5-6", effort: "max" };
 
 /** registry: 名前の集合からテストが消せる(消えた実環境の approve)。 */
 let registered: Set<string>;
@@ -122,7 +122,7 @@ it("interview の提案は meta-review の子に approve / reject の question �
     question_proposal: { kind: "routing", op: "interview", tier: "standard", targets: [OPUS_MAX, OPUS_LOW], workspace: "reef", evidence: [first.eventId, second.eventId] },
     question_items: [{ options: ["approve", "reject"], recommendation: "approve" }],
   });
-  for (const shown of ["opus at a higher effort", "schema migrations", "anthropic / claude-opus-5-5 at effort max", "reef", "3 of 4 migrations"]) {
+  for (const shown of ["opus at a higher effort", "schema migrations", "anthropic / claude-opus-5-6 at effort max", "reef", "3 of 4 migrations"]) {
     expect(question.question_items[0].detail).toContain(shown);
   }
 
@@ -320,7 +320,7 @@ it("approve で登録される root の題は修正後の対象で組まれ、�
 
   expect((await answer(question_id, { answers: ["approve"], amendment: { targets: [{ ...OPUS, effort: "medium" }], measured_work: "" } })).status).toBe(200);
   const [root] = await interviews();
-  expect(root.title).toContain("anthropic / claude-opus-5-5 at effort medium");
+  expect(root.title).toContain("anthropic / claude-opus-5-6 at effort medium");
   await runNow(t, root.id);
   const current = JSON.parse((await callAsTask(t, root.id, "get_current_task", {})).content[0].text);
   expect(current.interview).not.toHaveProperty("measured_work");
