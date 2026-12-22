@@ -2,7 +2,7 @@
 # Installs the toolchain's default node, which workers' commands run on, at the version toolchain-node-version pins
 # (ADR 0520 決定2・5): points /usr/local/bin at it, then takes the nodesource node off the machine, so that no worker
 # finds that one on PATH. The Lima provision runs it on every boot and vm-update.sh on every update, so what is already
-# done is left alone.
+# done is left alone. To change the version, follow docs/toolchain-node-version-bump.md.
 #
 # Usage: sudo install-toolchain-node.sh
 set -euo pipefail

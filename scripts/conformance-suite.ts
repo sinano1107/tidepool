@@ -40,13 +40,15 @@ export function suiteSubset(workspace: string): string[] {
 /** 1回の run の上限 —— Claude の Bash の1回の上限と同じ。 */
 export const SUITE_RUN_LIMIT_MS = 10 * 60_000;
 /** `files` を checkout(cwd)の vitest で走らせ、JSON の報告を `<prefix>.json` に、vitest の exit code を `<prefix>.exit` に書く shell の1行 —— 報告は
- *  テストの外の unhandled error を書かないので、exit code も残す。 */
+ *  テストの外の unhandled error を書かないので、exit code も残す。vitest を起動する node の path も同じ PATH で解いて `<prefix>.node` に書く。`node` を絶対 path で
+ *  書かないのは、worker の PATH が別の node を引くようになったことに気づくため(ADR 0520 決定2)。 */
 export const suiteScript = (files: readonly string[], prefix: string) =>
-  `node node_modules/vitest/vitest.mjs run --reporter=dot --reporter=json ${JSON.stringify(`--outputFile.json=${prefix}.json`)} ${files.join(" ")}; echo $? > ${JSON.stringify(`${prefix}.exit`)}\n`;
-/** run の後に読む: `suiteScript` が書いた報告と exit code(書かれなければ null)と、走らせた出力。 */
+  `node -p process.execPath > ${JSON.stringify(`${prefix}.node`)}; node node_modules/vitest/vitest.mjs run --reporter=dot --reporter=json ${JSON.stringify(`--outputFile.json=${prefix}.json`)} ${files.join(" ")}; echo $? > ${JSON.stringify(`${prefix}.exit`)}\n`;
+/** run の後に読む: `suiteScript` が書いた報告と exit code と node の path(書かれなければ null)と、走らせた出力。 */
 export function readSuiteRun(prefix: string, output: string): SuiteRun {
   const exit = existsSync(`${prefix}.exit`) ? Number.parseInt(readFileSync(`${prefix}.exit`, "utf8"), 10) : Number.NaN;
-  return { report: existsSync(`${prefix}.json`) ? readFileSync(`${prefix}.json`, "utf8") : null, exitCode: Number.isInteger(exit) ? exit : null, output };
+  const node = existsSync(`${prefix}.node`) ? readFileSync(`${prefix}.node`, "utf8").trim() : "";
+  return { report: existsSync(`${prefix}.json`) ? readFileSync(`${prefix}.json`, "utf8") : null, exitCode: Number.isInteger(exit) ? exit : null, node: node || null, output };
 }
 
 /** `inWorkerSession` を Board call の口の形にする —— worker の形の組み立て(`runInWorkerSandbox`、Claude の worker の形の走行)を worker session の容器で撃つ。

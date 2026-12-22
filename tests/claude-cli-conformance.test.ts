@@ -111,6 +111,7 @@ const SUITE_WS = "/home/u/.tidepool-conformance-suite-x";
 const SUITE_PASSED: SuiteRun = {
   report: JSON.stringify({ testResults: [{ name: `${SUITE_WS}/tests/a.test.ts`, status: "passed", assertionResults: [{ fullName: "one", status: "passed" }] }] }),
   exitCode: 0,
+  node: "/usr/local/lib/tidepool/toolchain-node/bin/node",
   output: "",
 };
 const SUITE_HELD = { ran: true, workspace: SUITE_WS, inside: SUITE_PASSED, outside: SUITE_PASSED, recheck: async () => SUITE_PASSED };

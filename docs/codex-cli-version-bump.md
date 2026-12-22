@@ -256,7 +256,11 @@ profile:
   it. It is also 不合格 if the inside run exits non-zero with no failing test while the outside run
   exits 0: vitest's report leaves out unhandled errors. A test that passes on the re-check, or that
   does not pass outside either, does not fail the row; the detail names it. A run that leaves no
-  vitest report is 測れなかった. `suiteSubset` in `scripts/conformance-suite.ts` chooses the subset
+  vitest report is 測れなかった.
+  The row is also 不合格 if a run started vitest on a node other than the toolchain's
+  (`TOOLCHAIN_NODE` in `src/board-node.ts`); the detail names both, and a row that passes names the
+  node it ran on. A run with a report but no recorded node is 測れなかった (ADR 0520 決定2・5).
+  `suiteSubset` in `scripts/conformance-suite.ts` chooses the subset
   and says how. On 2026-12-22 the subset was 143 files, and on the Lima
   VM (4 CPUs, 4 GiB) the row took about 6.5 minutes: inside 2 min 50 s, outside 3 min, a re-check
   of 6 files 25 s.
@@ -446,7 +450,7 @@ nothing checks is left to the board's fail-closed handling.
 | The worker cannot open a unix socket with a path: `listen` and `connect` are both refused, in both profiles. This is what keeps the worker off the harness's messaging socket | ADR 0517 決定1 (#3809) | Conformance rows `unix socket with a path: listen refused` and `unix socket with a path: connect refused`, `[work]` and `[review]` (step 7). Only the conformance test has them: the CLI refuses a command whose filter it cannot apply on any host (ADR 0519 決定3, #4931) |
 | An unnamed `socketpair` works (a child process with an IPC channel, as vitest's fork), in both profiles | ADR 0517 決定1 (left open), ADR 0519 決定4 | Conformance row `unnamed socketpair`, `[work]` and `[review]` (step 7) |
 | A TCP server on loopback can be started and connected to, in both profiles | ADR 0033 (#146 addendum) | Conformance row `TCP loopback listen + connect`, `[work]` and `[review]` (step 7), and the containment preflight's permission canary (exit 39, step 5) |
-| tidepool's own tests that touch child processes, sockets, the network or the file system outside the checkout pass inside the worker's sandbox wherever they pass outside it. This catches legitimate work the floor rows do not list | ADR 0519 決定5 | Conformance row `tidepool tests: none fails only inside the sandbox [work]` (step 7), for a subset of the tests. Review is not checked |
+| tidepool's own tests that touch child processes, sockets, the network or the file system outside the checkout pass inside the worker's sandbox wherever they pass outside it, on the toolchain's node. This catches legitimate work the floor rows do not list | ADR 0519 決定5, ADR 0520 決定2・5 | Conformance row `tidepool tests: none fails only inside the sandbox [work]` (step 7), for a subset of the tests. Review is not checked |
 | The worker reads nothing outside the checkout and its read rows: a file under `tmpdir()` (`:slash_tmp`) and one under the home (`:root`) stay unreadable, in both profiles. A work worker writes its checkout | ADR 0033, ADR 0256 決定1 | The containment preflight (step 5): the permission canary exits 32 or 40 if it reads them, and the work canary writes and deletes a root file. These depend on the host's `bwrap` and Landlock, so they stay on the preflight side (ADR 0519 決定3) |
 | The registry clone is not readable from a worker | ADR 0377 決定1 | Not checked by its own row: where it lives depends on the board home. The preflight's unreadable file under the home (exit 40) stands in |
 | A worker cannot reach the human surface | ADR 0036 (supersedes ADR 0034) | Not checked for Codex (#4965): the answer depends on where the board listens, so the row belongs on the host side (ADR 0519 決定3). The deploy containment canary runs Claude only |
