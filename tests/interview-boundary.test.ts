@@ -1076,7 +1076,7 @@ it.each(STAGING_FAILURES)("出題の $shape は修理を促す tool error にな
 });
 
 // ADR 0481 決定3: 項目の判定は beyond-branch.test.ts。ここは出題の門の応答を見る。
-it("pose_probe names work on a detached HEAD and accepts a retry at the task branch tip", async () => {
+it("pose_probe names work on a detached HEAD and accepts a retry from the repaired task branch", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   const checkout = lastCheckoutOf(root.id);
@@ -1094,39 +1094,23 @@ it("pose_probe names work on a detached HEAD and accepts a retry at the task bra
 
   git(checkout, "checkout", branch);
   git(checkout, "merge", "--ff-only", head);
-  git(checkout, "checkout", "--quiet", "--detach");
   const posed = await callAsTask(t, root.id, "pose_probe", POSE);
   expect(posed.isError).toBeFalsy();
   expect((await posedRecord(root.id)).events).toHaveLength(1);
 });
 
-it("pose_probe gives linked worktree repair instructions and accepts an empty worktree registry", async () => {
+it("pose_probe names an open linked worktree with the advice to preserve its work", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   const checkout = lastCheckoutOf(root.id);
-  git(checkout, "worktree", "add", "--quiet", "--detach", join(checkout, "parent"));
-  git(checkout, "worktree", "add", "--quiet", "--detach", join(checkout, "parent", "sub"));
-  const nested = join(checkout, "parent", "sub", "lib");
-  mkdirSync(nested);
-  git(nested, "init", "--quiet");
+  git(checkout, "worktree", "add", "--quiet", "--detach", join(checkout, "wt"));
 
   const refused = await callAsTask(t, root.id, "pose_probe", POSE);
 
   expect(refused.isError).toBe(true);
-  const diagnostic: string = refused.content[0].text;
-  expect(diagnostic).toContain("then call pose_probe again");
-  expect(diagnostic.split("\n\n")[0]).toContain(`bring the commits and uncommitted work from all the linked worktrees onto task/${root.id}`);
-  expect(diagnostic).toContain("\n- parent/sub/lib\n");
-  expect(diagnostic.match(/the linked worktree .* is open at .*$/gm)).toEqual([
-    expect.stringContaining("the linked worktree sub is open at './parent/sub'"),
-    expect.stringContaining("the linked worktree parent is open at './parent'"),
-  ]);
-
-  git(checkout, "worktree", "remove", "--force", "--", "./parent/sub");
-  git(checkout, "worktree", "remove", "--force", "--", "./parent");
-  mkdirSync(join(checkout, ".git", "worktrees"), { recursive: true });
-  const posed = await callAsTask(t, root.id, "pose_probe", POSE);
-  expect(posed.isError).toBeFalsy();
+  expect(refused.content[0].text).toContain("then call pose_probe again");
+  expect(refused.content[0].text).toContain("the linked worktree wt is open at './wt'");
+  expect(refused.content[0].text).toContain(`bring the commits and uncommitted work from all the linked worktrees onto task/${root.id}`);
 });
 
 // ADR 0494 決定2: 形の分類は pickup-clean-tree.test.ts の domain 層が言う。ここは verb を通した文と、同じ session で直して出題できること

@@ -94,7 +94,7 @@ export function beyondBranchWording(item: BeyondBranchItem, branch: string, link
       return { fact: `a \`git ${item.operation}\` is in progress`, fix: `finish it (\`git ${item.operation} --continue\`) or abort it (\`git ${item.operation} --abort\`)` };
     case "linked_worktree": {
       const fact = `the linked worktree ${item.name} is open`;
-      // Only the completion gate supplies a path or reports that no path could be confirmed.
+      // Only the completion gate and the probe gate supply a path or report that no path could be confirmed.
       if (linkedPath === undefined) return { fact, fix: `commit what it holds on ${branch}, then remove it (\`git worktree remove ${item.name}\`)` };
       const preserve = `bring its commits and uncommitted work onto ${branch}`;
       const registration = markdownCommand(`rm -r -- ${shellWord(`./.git/worktrees/${item.name}`)}`);
