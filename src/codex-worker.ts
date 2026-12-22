@@ -1,6 +1,5 @@
 import {
   accessSync,
-  chmodSync,
   closeSync,
   constants as fsConstants,
   fstatSync,
@@ -19,6 +18,7 @@ import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { type BoardCall, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
+import { TOOLCHAIN_NODE, TOOLCHAIN_NODE_DIR } from "./board-node.js";
 import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap, resolveForComparison } from "./board-state.js";
 import { readLines, readStderrTail, sendInput, settleOnOutputClose } from "./child-stream.js";
@@ -61,6 +61,7 @@ import { removeTree } from "./remove-tree.js";
 import { CODEX_OUTPUT_TOKEN_LIMIT } from "./response-budget.js";
 import { routingRepairVerbs } from "./routing-review.js";
 import { closeSessionActions, removeSessionDir, taskTempPrefix } from "./session-close.js";
+import { boardNodeCommand } from "./shell-command.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
 import { codexLedgerDir, codexLedgerPath } from "./subagent-ledger.js";
 
@@ -904,7 +905,9 @@ export function permissionConfig(
     }),
     ...Object.fromEntries(readPaths.map((path) => [path, "read"])),
     [taskTemp]: "write",
+    // ADR 0520 決定2: 盤面の node は binary の dir だけ(hook が起こす)、道具立ての node は dir ごと(`bin/npm` は `../lib` への symlink)
     [dirname(process.execPath)]: "read",
+    [TOOLCHAIN_NODE_DIR]: "read",
     [dirname(executable)]: "read",
     "/Library/Developer/CommandLineTools/usr/bin": "read",
     "/System/Library/OpenSSL": "read",
@@ -1002,8 +1005,7 @@ export function makeCommandHome(taskTemp: string): string {
 /** Board-owned hook: deny a Tidepool MCP call that carries a subagent identifier.
  * The main thread omits `agent_id` entirely, so presence of the key — not its truthiness —
  * is the gate. Parsing failures deny too; an unenforced hook must never fail open. */
-const MAIN_THREAD_HOOK = `#!/usr/bin/env node
-import { readFileSync } from "node:fs";
+const MAIN_THREAD_HOOK = `import { readFileSync } from "node:fs";
 ${DENY}
 try {
   const input = JSON.parse(readFileSync(0, "utf8"));
@@ -1017,8 +1019,7 @@ try {
  * record is denied, so no unrecorded call starts; other events cannot be stopped. Unparseable input is recorded as an unreadable line,
  * so the readers close or count it instead of skipping it. A ledger that reached argv[3] bytes takes no more lines: the board observes
  * the same size and reclaims the session (ADR 0477 決定3). */
-const LEDGER_HOOK = `#!/usr/bin/env node
-import { appendFileSync, readFileSync, statSync } from "node:fs";
+const LEDGER_HOOK = `import { appendFileSync, readFileSync, statSync } from "node:fs";
 ${DENY}
 let event;
 let line;
@@ -1048,7 +1049,6 @@ export function installBoardHooks(codexHome: string): void {
     const path = hookScriptPath(codexHome, name);
     const staged = `${path}.${process.pid}.tmp`;
     writeFileSync(staged, text);
-    chmodSync(staged, 0o700);
     renameSync(staged, path);
   }
 }
@@ -1060,17 +1060,14 @@ export interface BoardHook {
   command: string;
 }
 
-/** Codex は hook のコマンドを `$SHELL -lc` で走らせる(rust-v0.163.0 の `build_command`)ので、引数は shell の単語にする。 */
-const shellWord = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
-
 /** 盤面の hook の宣言の表。`-c` の宣言と preflight が期待する登録はここから導く(ADR 0130 決定3)。盤面 verb の門(ADR 0130 決定1)、
  *  子の操作を session の子の操作の台帳(`subagentLedger`)に書く hook(ADR 0452 決定3)、stdout が落とす呼び出しの出所として Bash と
  *  apply_patch を session の Hook の台帳(`hookLedger`)に書く hook(ADR 0469 決定1)。`limit` は台帳1つの大きさの上限(ADR 0477 決定3)——
- *  無いのは、session の無い preflight と検査だけ。 */
+ *  無いのは、session の無い preflight と検査だけ。Codex は command を `$SHELL -lc` で走らせる(rust-v0.163.0 の `build_command`)。 */
 export function boardHooks(codexHome: string, subagentLedger: string, hookLedger: string, limit?: number): BoardHook[] {
-  const ledgerCommand = (path: string) => `${shellWord(hookScriptPath(codexHome, "ledger.mjs"))} ${shellWord(path)}${limit === undefined ? "" : ` ${limit}`}`;
+  const ledgerCommand = (path: string) => boardNodeCommand(hookScriptPath(codexHome, "ledger.mjs"), path, ...(limit === undefined ? [] : [String(limit)]));
   return [
-    { event: "PreToolUse", matcher: BOARD_HOOK_MATCHER, command: hookScriptPath(codexHome, "main-thread-mcp.mjs") },
+    { event: "PreToolUse", matcher: BOARD_HOOK_MATCHER, command: boardNodeCommand(hookScriptPath(codexHome, "main-thread-mcp.mjs")) },
     { event: "PreToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand(subagentLedger) },
     { event: "PreToolUse", matcher: HOOK_LEDGER_MATCHER, command: ledgerCommand(hookLedger) },
     { event: "PostToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand(subagentLedger) },
@@ -1499,7 +1496,7 @@ async function probePermission(
       call,
       executable,
       workerSandboxArgs(taskType, workspace, config(taskType), [
-        process.execPath,
+        TOOLCHAIN_NODE,
         canary,
         workspace,
         taskTemp,
@@ -1850,7 +1847,7 @@ export function workerEnv(
     HOME: home,
     CODEX_HOME: codexHome,
     ...HARNESS_ONLY_ENV,
-    PATH: [dirname(executable), dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
+    PATH: [dirname(executable), dirname(TOOLCHAIN_NODE), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
   };
 }
 

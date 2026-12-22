@@ -10,3 +10,10 @@ export function declaredBoardNode(): string {
 export function boardNodeMismatch(running: string, declared: string, howToInstall: string): string | null {
   return running === declared ? null : `Node ${running} is running, but this checkout's .nvmrc declares Node ${declared}. ${howToInstall}`;
 }
+
+/** ADR 0520 決定2: 盤面の node だけを置く、VM の固定の dir(`lima/tidepool.yaml` と `scripts/vm-update.sh` が入れる)。 */
+export const BOARD_NODE_DIR = "/usr/local/lib/tidepool/board-node";
+
+/** ADR 0520 決定2・5: worker のコマンドが走る道具立ての node の置き場。`scripts/install-toolchain-node.sh` が入れる dir。 */
+export const TOOLCHAIN_NODE_DIR = "/usr/local/lib/tidepool/toolchain-node";
+export const TOOLCHAIN_NODE = `${TOOLCHAIN_NODE_DIR}/bin/node`;

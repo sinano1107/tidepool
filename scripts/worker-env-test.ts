@@ -37,7 +37,7 @@ if (process.argv[1] === import.meta.filename) {
   if (harness !== "codex" && harness !== "claude-code") throw new Error(`usage: worker-env-test.ts <codex|claude-code> [args...], got ${harness}`);
   const dir = mkdtempSync(join(tmpdir(), "tidepool-worker-env-"));
   try {
-    // npm は env の PATH で引く —— Codex の PATH の盤面の node の dir に npm も並ぶ
+    // npm は env の PATH で引く —— Codex は道具立ての node の dir(CI の job が install-toolchain-node.sh で入れておく)、Claude は受け継いだ PATH の先頭の npm
     const run = spawnSync("npm", ["test", "--", ...args], { env: workerTestEnv(harness, dir), stdio: "inherit" });
     if (run.error) throw run.error;
     process.exitCode = run.status ?? 1;

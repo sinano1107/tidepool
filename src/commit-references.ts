@@ -2,6 +2,7 @@
 
 import { TIDEPOOL_BOT_NOREPLY_EMAIL, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { REFERENCE, unwrappedReferences } from "./github-body.js";
+import { shellWord } from "./shell-command.js";
 
 /** 盤面が worker に渡す agent の身元のメールの domain(`<agent>@tidepool.invalid`)。書き手は worker.ts の `writeAgentGitConfig`、読み手は
  *  この module の agent の commit の見分け方(ADR 0462 決定3)。worker.ts でなくここに置くのは、この module が commit-msg hook を生成し
@@ -37,15 +38,14 @@ export function commitsWithUnwrappedReferences(checkout: string, tip: string, ba
 
 /** ADR 0462 決定2: task の checkout に置く `commit-msg` hook —— message の参照を backtick で包んで commit を通し、包んだら stderr に1行出す。
  *  worker の sandbox からは盤面のソースが読めないので、参照の定義を埋め込み、包む手順は `wrapReferencesInBackticks` を写して持つ(同じ出力に
- *  なることはテストが言う)。起動できない hook では git が commit を止めるので、入口は /bin/sh で必ず exit 0 —— `nodePath` は盤面の node、無ければ
- *  PATH の node。message は bytes のまま(latin1)読み書きし、包めた後に別のファイルから置き換える:どこで落ちても message は書いたまま。 */
+ *  なることはテストが言う)。起動できない hook では git が commit を止めるので、入口は /bin/sh で必ず exit 0。`nodePath` は盤面の node で、
+ *  PATH の node には落ちない(ADR 0520 決定2)—— 失敗は stderr に名指す。message は bytes のまま(latin1)読み書きし、包めた後に別のファイルから置き換える:どこで落ちても message は書いたまま。 */
 export function commitMsgHook(nodePath: string): string {
   return `#!/bin/sh
 # Placed by tidepool in this task checkout. It wraps GitHub references (#N, GH-N, owner/repo#N, issue and pull request
 # links, @mentions) in the commit message in backticks so they do not link or close anything. If it fails, the message
 # is left as written and the commit goes through.
-node='${nodePath.replaceAll("'", "'\\''")}'
-[ -x "$node" ] || node=node
+node=${shellWord(nodePath)}
 "$node" - "$1" >&2 2>/dev/null <<'TIDEPOOL_COMMIT_MSG'
 const fs = require("node:fs");
 const file = process.argv[2];
@@ -64,6 +64,8 @@ if (text !== written) {
   console.log(${JSON.stringify(`tidepool wrapped the GitHub references in this commit message in backticks so they do not link or close issues. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`)});
 }
 TIDEPOOL_COMMIT_MSG
+status=$?
+[ "$status" -eq 0 ] || echo "tidepool's check of this commit message for GitHub references did not finish: '$node' failed with exit status $status. The message is left as written." >&2
 exit 0
 `;
 }

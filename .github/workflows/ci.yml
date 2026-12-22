@@ -72,6 +72,8 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      # Codex の worker の env の PATH は道具立ての node を VM と同じ置き場で引く(ADR 0520 決定2)
+      - run: sudo scripts/install-toolchain-node.sh
       - run: node --import tsx scripts/worker-env-test.ts ${{ matrix.harness }} --shard=${{ matrix.shard }}
 
   # 実ブラウザでのみ見える React 配線層の昇格済みスモーク(ADR 0027 / 0055)。

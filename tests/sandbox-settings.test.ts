@@ -14,6 +14,7 @@ import {
   type WorkerSessionSettingsInput,
 } from "../src/sandbox.js";
 import { claudeLedgerPath, claudeSubagents } from "../src/subagent-ledger.js";
+import { stubBoardNode } from "./board-node-path.js";
 import { cutAtLimit } from "./fakes.js";
 import { addSubmodule, git } from "./harness.js";
 
@@ -314,12 +315,24 @@ describe("buildSandboxSettings の hooks(issue #378: 盤面 verb は親スレッ
       expect(hooks.PreToolUse[0]?.hooks).toHaveLength(1);
       const hook = hooks.PreToolUse[0]?.hooks[0];
       expect(hook?.type).toBe("command");
-      // コマンドは自己完結(node -e)— ファイル配備もパス解決も持ち込まない。
+      // コマンドは自己完結(-e)— ファイル配備を持ち込まない。
       // 文言は英語(worker 向けテキストは英語統一)。挙動そのものは下の
       // describe が実行して確かめるので、ここでは床の骨格だけを固定する。
-      expect(hook?.command).toContain("node -e");
+      expect(hook?.command).toContain(" '-e' ");
       expect(hook?.command).toContain("agent_id");
       expect(hook?.command).toContain('permissionDecision:"deny"');
+    }
+  });
+
+  // 盤面の node を絶対 path で指し、PATH の `node`(道具立てのもの)に頼らない(ADR 0520 決定2)。PreToolUse の門は、起動できなければ
+  // 開いたまま通るおそれがある(測っていない)
+  it("どちらのプロファイルも、どの hook の command も盤面の node を引用した絶対 path で起こす", () => {
+    stubBoardNode("/board/it's node/bin/node");
+    for (const taskType of ["work", "review"] as const) {
+      const { hooks } = buildSandboxSettings({ taskType, workspacePath: "/home/pi/work/tidepool", ...HOST });
+      const commands = Object.values(hooks).flatMap((entries) => entries.flatMap((entry) => entry.hooks.map((hook) => hook.command)));
+      expect(commands).toHaveLength(3);
+      for (const command of commands) expect(command.startsWith("'/board/it'\\''s node/bin/node' ")).toBe(true);
     }
   });
 });

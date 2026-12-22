@@ -34,26 +34,30 @@ linux_arm64=<sha256 of node-v<version>-linux-arm64.tar.gz>
 linux_amd64=<sha256 of node-v<version>-linux-x64.tar.gz>
 ```
 
-The installer refuses a `board-node-version` whose version differs from `.nvmrc`. Keep the change
-until step 5's PR merges, then put the files back before pulling:
+The installer refuses a `board-node-version` whose version differs from `.nvmrc`. Keep this change and
+step 2's until step 5's PR merges, then put the files back before pulling:
 
 ```bash
-limactl shell tidepool -- bash -lc 'git -C ~/tidepool checkout .nvmrc board-node-version'
+limactl shell tidepool -- bash -lc 'git -C ~/tidepool checkout .nvmrc board-node-version toolchain-node-version'
 ```
 
 ## 2. Raise the toolchain's default node version
 
-Once the toolchain node has its own pin file (#4981), write the same version into it in the same
-change.
+Workers' commands run on a node of their own, which `toolchain-node-version` pins in the same form as
+`board-node-version`. Raise it in the same change: write the three lines from step 1 into it too.
+Otherwise a worker that develops Tidepool cannot run its tests, which need the version `.nvmrc`
+names (ADR 0520 決定5).
 
 ## 3. Install the new version in the VM
 
 Install the version `board-node-version` names, then reinstall the dependencies on it, since native
-modules are built for the node that installs them:
+modules are built for the node that installs them. The last line installs the toolchain's node and
+prints its version:
 
 ```bash
 limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/install-node.sh ~/tidepool/board-node-version /usr/local/lib/tidepool/board-node ~/tidepool/.nvmrc'
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && PATH="/usr/local/lib/tidepool/board-node/bin:$PATH" npm ci && /usr/local/lib/tidepool/board-node/bin/node --version'
+limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/install-toolchain-node.sh && /usr/local/bin/node --version'
 ```
 
 ## 4. Run both conformance tests in full
@@ -71,5 +75,5 @@ Keep both tables.
 
 ## 5. Open the PR that changes the version
 
-Write the new `.nvmrc` and `board-node-version` at the repo root, and paste both tables from step 4
-into the PR description.
+Write the new `.nvmrc`, `board-node-version` and `toolchain-node-version` at the repo root, and paste
+both tables from step 4 into the PR description.

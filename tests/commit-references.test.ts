@@ -65,14 +65,14 @@ it("log.showSignature が有効でも署名の診断を commit の sha に混ぜ
   expect(commitsWithUnwrappedReferences(path, sha, [base], ["agent"])).toEqual([{ sha, subject: "Closes #12", references: ["#12"] }]);
 });
 
-/** 生成した hook を一時 dir に置き、message のファイルに対して `env` で走らせる。 */
-async function runHook(message: string, { node = process.execPath, env = process.env }: { node?: string; env?: NodeJS.ProcessEnv } = {}) {
+/** 生成した hook を一時 dir に置き、message のファイルに対して走らせる。 */
+async function runHook(message: string, { node = process.execPath }: { node?: string } = {}) {
   const dir = await tempDir("commit-msg-hook-");
   const hook = join(dir, "commit-msg");
   writeFileSync(hook, commitMsgHook(node), { mode: 0o755 });
   const file = join(dir, "COMMIT_EDITMSG");
   writeFileSync(file, message);
-  const result = spawnSync(hook, [file], { env });
+  const result = spawnSync(hook, [file]);
   return { status: result.status, stderr: result.stderr.toString(), message: readFileSync(file, "utf8"), hook, dir };
 }
 
@@ -107,16 +107,28 @@ it("参照の無い message は変えず、何も出さない", async () => {
 });
 
 // ADR 0462 決定2: hook が塞ぐと agent はどの commit も作れない —— hook 自体の失敗では message を変えずに通す
-it("インタプリタが無ければ exit 0 で message を変えない", async () => {
-  const run = await runHook("Fixes #12\n", { node: "/nonexistent/node", env: { PATH: await tempDir("empty-path-") } });
+// ADR 0520 決定2: 盤面の node だけを使う —— PATH に node があっても落ちず、黙っても通さない
+it.each([
+  ["無ければ", () => {}],
+  ["実行できなければ", (node: string) => writeFileSync(node, "", { mode: 0o644 })],
+  ["exec に失敗すれば", (node: string) => writeFileSync(node, "#!/nonexistent/interpreter\n", { mode: 0o755 })],
+])("盤面の node が%s、PATH の node に落ちず、exit 0 で message を変えずに失敗を stderr に名指す", async (_name, place) => {
+  const node = join(await tempDir("it's a board node-"), "node");
+  place(node);
+
+  const run = await runHook("Fixes #12\n", { node });
 
   expect([run.message, run.status]).toEqual(["Fixes #12\n", 0]);
+  expect(run.stderr).toMatch(/^tidepool's check of this commit message for GitHub references did not finish: '.*' failed with exit status 12[67]\. The message is left as written\.\n$/);
+  expect(run.stderr).toContain(node);
 });
 
 it("message のファイルが読めなければ exit 0 で終わる", async () => {
   const { dir, hook } = await runHook("");
 
-  expect(spawnSync(hook, [join(dir, "missing")]).status).toBe(0);
+  const missing = spawnSync(hook, [join(dir, "missing")], { encoding: "utf8" });
+  expect(missing.status).toBe(0);
+  expect(missing.stderr).toContain("The message is left as written.");
   expect(spawnSync(hook, [dir]).status).toBe(0);
 });
 
