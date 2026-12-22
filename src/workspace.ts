@@ -2116,7 +2116,7 @@ export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, n
         () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path),
         read.beyondBranch!,
         () => unrecordableNestedRepos(place, read),
-        () => completionLinkedWorktrees(place, read),
+        () => refuseWorkBeyondTaskBranch(place, read, branch, "complete_task"),
       ) : tip,
     })).result;
   }, check && latestPickupBoardRefs(db, taskId));
@@ -2135,19 +2135,34 @@ function judgeAndWriteWorkerTip<T extends { tip: string }>(db: Db, named: Worksp
 }
 
 /** 完了の門の検査: 受け取った tip、同じ写しの view(`changedPaths`)、同じ読みで判じたブランチ外の作業(ADR 0481 決定2・3)、同じ写しの view で
- *  数えた記録が持てない入れ子の repo(`unrecordableNested`、ADR 0494 決定1)。 */
+ *  数えた記録が持てない入れ子の repo(`unrecordableNested`、ADR 0494 決定1)、出題の門と共有する拒否(`refuseBeyondBranch`)。 */
 export type TipCheck<T> = (
   tip: string,
   changedPaths: () => string[],
   beyondBranch: BeyondBranchItem[],
   unrecordableNested: () => string[],
-  linkedWorktrees: () => CompletionLinkedWorktrees,
+  refuseBeyondBranch: () => void,
 ) => T;
 
-type CompletionLinkedWorktrees = { paths: Map<string, string>; nestedRepos: string[] };
+function refuseWorkBeyondTaskBranch(place: TaskCheckoutPlace, read: VerifiedTip, branch: string, verb: "complete_task" | "pose_probe"): void {
+  // ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じて名指す
+  const beyondBranch = read.beyondBranch!;
+  if (beyondBranch.length > 0) {
+    const linked = beyondBranch.some(({ kind }) => kind === "linked_worktree") ? linkedWorktreeRepairDetails(place, read) : undefined;
+    const nested = linked?.nestedRepos.length ? `${describeRefusal({ axis: "nested_repo", paths: linked.nestedRepos }, undefined, { retry: false })}\n\n` : "";
+    // Removing a parent with --force also deletes any child worktree in its directory.
+    const depth = (item: BeyondBranchItem) => item.kind === "linked_worktree" ? linked?.paths.get(item.name)?.split("/").length ?? 0 : Number.MAX_SAFE_INTEGER;
+    const items = linked ? [...beyondBranch].sort((a, b) => depth(b) - depth(a)) : beyondBranch;
+    const preserve = linked ? `Before removing any worktree or pruning any registration, bring the commits and uncommitted work from all the linked worktrees onto ${branch}. Then run the removal steps from the task checkout in the order shown.\n\n` : "";
+    throw new DomainError(
+      `your work is not all on your task branch ${branch}, and the board records only that branch — fix each of these, then call ${verb} again\n` +
+        preserve + nested + items.map((item) => `- ${describeBeyondBranch(item, branch, item.kind === "linked_worktree" ? linked?.paths.get(item.name) ?? null : undefined)}`).join("\n"),
+    );
+  }
+}
 
 /** ADR 0494 決定1: only the linked checkout itself is exempt from the nested-repo check. */
-function completionLinkedWorktrees(place: TaskCheckoutPlace, { origins, own }: VerifiedTip): CompletionLinkedWorktrees {
+function linkedWorktreeRepairDetails(place: TaskCheckoutPlace, { origins, own }: VerifiedTip): { paths: Map<string, string>; nestedRepos: string[] } {
   const read = untrustedRead(untrustedTaskCheckout(place));
   try {
     const { inside } = linkedWorktrees(place, origins!, read, completeGitPath);
@@ -2157,13 +2172,13 @@ function completionLinkedWorktrees(place: TaskCheckoutPlace, { origins, own }: V
       const cwd = realOrSelf(dir);
       const path = relative(checkout, cwd);
       if (!cwd.startsWith(`${checkout}${sep}`) || basename(gitdir) !== ".git") return [];
-      const identity = completionPathIdentity(checkout, path);
+      const identity = worktreePathIdentity(checkout, path);
       if (identity === undefined || !hasLinkedWorktreeBacklink(place, read, path, name, completeGitPath)) return [];
       paths.set(name, path);
       const requireSamePath = () => {
         try {
           if (
-            completionPathIdentity(checkout, path) === identity &&
+            worktreePathIdentity(checkout, path) === identity &&
             registeredWorktreeGitdir(read, name, completeGitPath) === gitdir &&
             hasLinkedWorktreeBacklink(place, read, path, name, completeGitPath)
           ) return;
@@ -2196,7 +2211,7 @@ function completionLinkedWorktrees(place: TaskCheckoutPlace, { origins, own }: V
 }
 
 /** Check each ancestor: a swap can leave the worktree inode in place under a different pathname. */
-function completionPathIdentity(checkout: string, path: string): string | undefined {
+function worktreePathIdentity(checkout: string, path: string): string | undefined {
   let at = checkout;
   const entries: string[] = [];
   for (const part of ["", ...path.split(sep)]) {
@@ -3820,7 +3835,9 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
   const room = place.namedPlace;
   const checkout = untrustedTaskCheckout(place);
   const subject = subjectOf(checkout);
-  return withVerifiedUntrustedTip(checkout, taskBranch(taskId), (read) => {
+  const branch = taskBranch(taskId);
+  return withVerifiedUntrustedTip(checkout, branch, (read) => {
+    refuseWorkBeyondTaskBranch(place, read, branch, "pose_probe");
     const { tip, verified, budget } = read;
     const parent = git(room.path, "rev-parse", "--verify", exactProtectedBranchRef(room));
     const exclude = boardViewExcludes(db, place, taskId, tip, verified);
@@ -3850,7 +3867,7 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
       boardRefWriter(db, room, { reason: "interview_room_copy", taskId, at: now })(ref, head, () => git(room.path, "update-ref", ref, head));
       return head;
     }, exclude, budget);
-  });
+  }, latestPickupBoardRefs(db, taskId));
 }
 
 /** 修理子の type は review と同じく lineage に透明(ADR 0272 決定6 / ADR 0279 決定4)。

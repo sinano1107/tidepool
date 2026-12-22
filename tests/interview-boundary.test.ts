@@ -1075,6 +1075,60 @@ it.each(STAGING_FAILURES)("出題の $shape は修理を促す tool error にな
   expect((await posedRecord(root.id)).events).toHaveLength(1);
 });
 
+// ADR 0481 決定3: 項目の判定は beyond-branch.test.ts。ここは出題の門の応答を見る。
+it("pose_probe names work on a detached HEAD and accepts a retry at the task branch tip", async () => {
+  t = await boot();
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  const checkout = lastCheckoutOf(root.id);
+  const branch = `task/${root.id}`;
+  git(checkout, "checkout", "--quiet", "--detach");
+  commitWork(checkout, "probe.txt", "the environment\n");
+  const head = git(checkout, "rev-parse", "HEAD");
+
+  const refused = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("then call pose_probe again");
+  expect(refused.content[0].text).toContain(`\n- HEAD is detached at ${head}, not at the tip of ${branch}`);
+  expect(await posedRecord(root.id)).toEqual({ events: [], examinees: [] });
+
+  git(checkout, "checkout", branch);
+  git(checkout, "merge", "--ff-only", head);
+  git(checkout, "checkout", "--quiet", "--detach");
+  const posed = await callAsTask(t, root.id, "pose_probe", POSE);
+  expect(posed.isError).toBeFalsy();
+  expect((await posedRecord(root.id)).events).toHaveLength(1);
+});
+
+it("pose_probe gives linked worktree repair instructions and accepts an empty worktree registry", async () => {
+  t = await boot();
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  const checkout = lastCheckoutOf(root.id);
+  git(checkout, "worktree", "add", "--quiet", "--detach", join(checkout, "parent"));
+  git(checkout, "worktree", "add", "--quiet", "--detach", join(checkout, "parent", "sub"));
+  const nested = join(checkout, "parent", "sub", "lib");
+  mkdirSync(nested);
+  git(nested, "init", "--quiet");
+
+  const refused = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(refused.isError).toBe(true);
+  const diagnostic: string = refused.content[0].text;
+  expect(diagnostic).toContain("then call pose_probe again");
+  expect(diagnostic.split("\n\n")[0]).toContain(`bring the commits and uncommitted work from all the linked worktrees onto task/${root.id}`);
+  expect(diagnostic).toContain("\n- parent/sub/lib\n");
+  expect(diagnostic.match(/the linked worktree .* is open at .*$/gm)).toEqual([
+    expect.stringContaining("the linked worktree sub is open at './parent/sub'"),
+    expect.stringContaining("the linked worktree parent is open at './parent'"),
+  ]);
+
+  git(checkout, "worktree", "remove", "--force", "--", "./parent/sub");
+  git(checkout, "worktree", "remove", "--force", "--", "./parent");
+  mkdirSync(join(checkout, ".git", "worktrees"), { recursive: true });
+  const posed = await callAsTask(t, root.id, "pose_probe", POSE);
+  expect(posed.isError).toBeFalsy();
+});
+
 // ADR 0494 決定2: 形の分類は pickup-clean-tree.test.ts の domain 層が言う。ここは verb を通した文と、同じ session で直して出題できること
 it("root の checkout に入れ子の repo があれば、出題は path と2つの直し方の tool error で拒まれ、.git を消して commit すれば出題できる(ADR 0494 決定2)", async () => {
   t = await boot();
