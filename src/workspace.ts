@@ -754,6 +754,14 @@ function openThrowawayCheckout(named: WorkspaceConfig, area: string, source: str
   }
 }
 
+/** ADR 0521 決定2: task の無い検査(版上げの適合試験)の worker の形の走行の checkout になる空の dir —— task の checkout と同じ番地に作り、path の形と長さで
+ *  床の答えを変えない。鍵は task id と同じ形の使い捨ての id で、盤面の記録には載らない。pickup の event id は5桁に置く(番地の長さを左右するのはその桁数だけ)。 */
+export function openPlaceholderTaskCheckout(area: string): ThrowawayCheckout {
+  const at = CHECKOUT_LAYOUT.task.at(area, randomUUID(), 10_000);
+  mkdirSync(at, { recursive: true });
+  return { path: realpathSync(at), remove: () => removeBoardCheckout(at, CHECKOUT_LAYOUT.task.parents) };
+}
+
 /** 開いた使い捨ての checkout を `use` に渡し、どの出口でも消す。 */
 async function inThrowawayCheckout<T>({ path, remove }: ThrowawayCheckout, use: (path: string) => Promise<T>): Promise<T> {
   try {

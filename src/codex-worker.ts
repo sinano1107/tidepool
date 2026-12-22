@@ -71,7 +71,7 @@ import { liveSession, type TeardownAction } from "./teardown.js";
 
 import { promptInput, RecordContainerError, recordSession, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
-import { type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
+import { commandHome, makeCommandHome, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import {
   NamedPlaceFetchError,
   protectedBranch,
@@ -986,20 +986,9 @@ const DENY = `const deny = reason => process.stdout.write(JSON.stringify({hookSp
  *  spawnConfig の `shell_environment_policy.exclude` で戻さない。 */
 export const HARNESS_ONLY_ENV = { GIT_DIR: "/nonexistent" } as const;
 
-/** ADR 0518 決定1: worker のコマンドの `HOME` —— task temp の下の空の dir で、起こす側が spawn の前に `makeCommandHome` で作る。Codex 本体の
- *  `HOME`(`workerEnv` の `home`)とは別で、hook は本体のほうを継ぐ。 */
-export const commandHome = (taskTemp: string) => join(taskTemp, "home");
-
 /** worker のコマンドが受け取る env の方針(spawnConfig の `shell_environment_policy`): `HARNESS_ONLY_ENV` は戻さず(ADR 0465 決定2)、
  *  `HOME` は task temp の下(ADR 0518 決定1)—— Codex 本体の `HOME` は env のまま(hook も継ぐ)。 */
 export const commandEnvPolicy = (taskTemp: string) => ({ exclude: Object.keys(HARNESS_ONLY_ENV), set: { HOME: commandHome(taskTemp) } });
-
-/** `commandHome` の空の dir を作って返す —— Codex を起こすどの経路もこれを1回呼ぶ。 */
-export function makeCommandHome(taskTemp: string): string {
-  const dir = commandHome(taskTemp);
-  mkdirSync(dir);
-  return dir;
-}
 
 // ADR 0465 決定2: 下の hook(node)は HARNESS_ONLY_ENV を継ぐ —— git を撃たないことが前提
 /** Board-owned hook: deny a Tidepool MCP call that carries a subagent identifier.

@@ -4,10 +4,9 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, delimiter, dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
-import { FLOOR_EGRESS_HOSTS, FLOOR_PROBE, type SuiteDiffObservation, type SuiteRun, SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
+import { COMMAND_HOME_PLANTS, FLOOR_EGRESS_HOSTS, FLOOR_PROBE, type SuiteDiffObservation, type SuiteRun, SYMLINK_SHAPES, type WorkerCommandHomeObservation } from "../src/claude-cli-conformance.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import {
-  COMMAND_HOME_PLANTS,
   type ConformanceObservations,
   ENV_ISOLATION_PLANTS,
   type EnvIsolationObservation,
@@ -17,7 +16,6 @@ import {
   type SkillClosureObservation,
   STREAM_DROP_CALLS,
   SYSTEM_RULE,
-  type WorkerCommandHomeObservation,
 } from "../src/codex-cli-conformance.js";
 import { boardHooks, closedSkillsConfig, HARNESS_ONLY_ENV, inPlaceholderTaskTemp, NETWORK_PROXY_CONFIG, runInWorkerSandbox, spawnConfig } from "../src/codex-worker.js";
 import { ProcessContainers } from "../src/process-container.js";

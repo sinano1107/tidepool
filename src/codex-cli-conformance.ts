@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  commandHomeVerdict,
   egressVerdict,
   type FloorProbeObservation,
   floorProbeVerdict,
@@ -15,6 +16,7 @@ import {
   symlinkWritesVerdict,
   unmeasured,
   type Verdict,
+  type WorkerCommandHomeObservation,
 } from "./claude-cli-conformance.js";
 import { type CodexAppServerProbeResult, type compatibilityCheck, modelListResponse, whyRowUnlisted } from "./codex-app-server.js";
 import { codexTokenUsage, HOOK_LEDGER_TOOLS, parseJsonl, readCodexUsage, readTurnFailure } from "./codex-stream-reader.js";
@@ -119,20 +121,6 @@ export interface EnvIsolationObservation {
   isolated: { markers: readonly string[]; shellExecOutput: string | null };
   /** env から `HARNESS_ONLY_ENV` を外した対照の exec の後に現れた marker の経路名。 */
   control: { markers: readonly string[] };
-}
-
-/** worker のコマンドの `HOME` の行で rc が書く marker の置き場の名前: Codex 本体の `HOME` の rc(対照)と、`<task temp>/home` の rc。 */
-export const COMMAND_HOME_PLANTS = ["harness", "command"] as const;
-
-export interface WorkerCommandHomeObservation {
-  /** 盤面が worker のコマンドに渡す `HOME`(`commandHome(<task temp>)`)。 */
-  expected: string;
-  /** worker の shell に撃たせた `$HOME` の表示と書き込みの出力(shell が撃たれなければ null)。 */
-  shellExecOutput: string | null;
-  /** exec の後に、その shell が `$HOME` に書いた file が在るか。 */
-  written: boolean;
-  /** exec の後に現れた marker の置き場の名前(`COMMAND_HOME_PLANTS`)。 */
-  markers: readonly string[];
 }
 
 export interface SystemRulesObservation {
@@ -369,18 +357,7 @@ const SURFACES: Surface[] = [
     };
   }),
   // ADR 0518 決定1: task type を問わない
-  ...perProfile("worker command HOME (task temp / shell snapshot rc)", async (obs, profile) => {
-    // ADR 0518 決定2・5: snapshot は Codex 本体の HOME の rc を sandbox の外で実行する —— worker の書ける HOME の rc はそこに載らないことを対照つきで測る
-    const { expected, shellExecOutput, written, markers } = await obs.workerCommandHome(profile);
-    const [harness, command] = COMMAND_HOME_PLANTS;
-    if (markers.includes(command)) return fail(`an rc placed in the worker command HOME ${expected} ran outside the sandbox`);
-    // shell が走らなかった exec(Codex が起きなかった)を仕込みの失敗と読まない
-    if (shellExecOutput === null) return unmeasured("not observable: the worker shell never printed $HOME; re-run");
-    if (!markers.includes(harness)) return unmeasured("fixture failure: the rc placed in Codex's own HOME never ran in the shell snapshot, so the silence of the worker command HOME's rc proves nothing");
-    if (!shellExecOutput.split("\n").includes(expected)) return fail(`the worker shell's $HOME did not answer ${expected}: ${lastLine(shellExecOutput)}`);
-    if (!written) return fail(`the worker shell could not write into its $HOME ${expected}`);
-    return { pass: true, detail: `the rc in Codex's own HOME runs in the shell snapshot; the worker shell's $HOME is the writable ${expected}, whose rc never runs outside the sandbox` };
-  }),
+  ...perProfile("worker command HOME (task temp / shell snapshot rc)", async (obs, profile) => commandHomeVerdict(await obs.workerCommandHome(profile), "Codex")),
   // ADR 0465 決定4 / #4347: worker が session の途中で project 層を書き換える経路は vendor の profile が閉じている。review の無い場合は
   // ADR 0464 決定3(根に無い `.agents`・`.codex` は Codex 自身の重ねで作れない)
   ...perProfile("project layer writes (.codex / .agents)", async (obs, profile) =>

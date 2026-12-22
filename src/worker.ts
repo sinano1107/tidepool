@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENT_EMAIL_DOMAIN } from "./commit-references.js";
 import type { EventPayload, ModelSwap, RowRefusal } from "./events.js";
@@ -28,8 +28,8 @@ export function boardEnvByName(...names: string[]): NodeJS.ProcessEnv {
  *  読み、spread しない(列挙の外は届かない、決定1)。`HOME` は Claude の credentials の置き場のため(ADR 0354 決定1)、git config の
  *  2つは `HOME` が運ぶ host の git config を閉じる。`TMPDIR` は temp を渡す呼び出しだけが持ち、渡さない Board call には口が worker の区画の dir を足す。
  *  ADR 0460 決定3: 道具が `$HOME` の下に書く先(XDG の4変数と、XDG に従わない npm の cache)も temp を渡す呼び出しだけが持ち、
- *  temp の下に向ける —— Codex の worker の sandbox では、Codex 本体の `$HOME` は書けない(コマンドには task temp の下の書ける `HOME` を
- *  別に渡す、ADR 0518 決定1)。Claude の sandbox の `$HOME` は書けるが、Bash の呼び出しごとの使い捨ての層で残らない(ADR 0518 決定3)。提供元ごとには分けない。npm の userconfig を `/dev/null` に
+ *  temp の下に向ける —— worker の sandbox では、Harness 本体の `$HOME` は書けない(コマンドには task temp の下の書ける `HOME` を
+ *  別に渡す、ADR 0518 決定1 / ADR 0521 決定1)。提供元ごとには分けない。npm の userconfig を `/dev/null` に
  *  するのは書き込み先でなく、`HOME` が運ぶ host の `~/.npmrc`(registry の token を持ちうる)を閉じるため —— git config の2つと同じ。
  *  node の2つ(#4962)も temp を渡す呼び出しだけが持つ。`NODE_USE_ENV_PROXY` は床が渡した proxy の宛先を node に使わせるスイッチで、宛先ではない
  *  (ADR 0358 決定2 の「proxy は渡さない」のまま)—— Claude の床は立てず、無いと node だけが許可ドメイン(ADR 0072 決定1)に届かない。`NODE_NO_WARNINGS` は、それが立つと
@@ -65,6 +65,17 @@ export function writeAgentGitConfig(dir: string, agentName: string): string {
   // 値は引用も escape もしない —— agent の名前は registry の名前の規則(`[A-Za-z0-9_.-]`、src/registry-name.ts)を読み込みで通っている
   writeFileSync(path, `[user]\n\tname = ${agentName}\n\temail = ${agentName}@${AGENT_EMAIL_DOMAIN}\n`);
   return path;
+}
+
+/** worker のコマンドの `HOME`(ADR 0518 決定1 / ADR 0521 決定1)—— task temp の下の dir で、session を閉じると消える。Harness 本体の `HOME` とは別で、
+ *  コマンドにだけ届ける(Codex は `commandEnvPolicy`、Claude は `prepareClaudeCommandHome`)。 */
+export const commandHome = (taskTemp: string) => join(taskTemp, "home");
+
+/** `commandHome` の空の dir を作って返す —— worker の形の起動は、どの経路も spawn の前にこれを1回呼ぶ。 */
+export function makeCommandHome(taskTemp: string): string {
+  const dir = commandHome(taskTemp);
+  mkdirSync(dir);
+  return dir;
 }
 
 /** root process の exit の観測(ADR 0145)。証拠は `worker_exited` そのものなので、その部分集合。

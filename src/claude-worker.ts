@@ -43,6 +43,7 @@ import {
   type WorkerSessionSettingsInput,
 } from "./sandbox.js";
 import { closeSessionActions, removeSessionDir, taskTempPrefix } from "./session-close.js";
+import { shellWord } from "./shell-command.js";
 import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js";
 import { claudeWithheldSkills, type WithheldSkill } from "./skill-frontmatter.js";
 import { parseStreamLine, readInitAutoMemoryPath, readInitField, readInitMcpServers } from "./stream-json.js";
@@ -60,7 +61,7 @@ import { liveSession, type TeardownAction } from "./teardown.js";
 import { promptInput, RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { composeTerminalScreen } from "./usage.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
-import { boardEnvByName, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
+import { boardEnvByName, makeCommandHome, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import {
   excludeWorkspaceProjectSettings,
   quarantineWorkspace,
@@ -597,6 +598,15 @@ export interface ProviderRouting extends ExecutionSetting {
 /** ADR 0293 追記: the Git config that keeps a sparse S bit when a file sits at a path outside the patterns. */
 const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatterns", value: "true" } as const;
 
+/** ADR 0521 決定1: 空の `<task temp>/home` と、CLI が Bash のコマンドの前に足すファイル(`CLAUDE_ENV_FILE`)を作り、そのファイルの path を返す。
+ *  CLI はファイルが無くても止まらず元の `HOME` で走るので、`claudeWorkerLaunch` はこの path を必須の入力で受ける —— 用意を忘れた呼び手は型で落ちる。
+ *  ファイルは config dir(worker は sandbox でも Edit / Write でも書けない)に置く。 */
+export function prepareClaudeCommandHome(taskTemp: string, configDir: string): string {
+  const path = join(configDir, "command-env.sh");
+  writeFileSync(path, `export HOME=${shellWord(makeCommandHome(taskTemp))}\n`);
+  return path;
+}
+
 /** The env a worker spawn receives (ADR 0358 決定1・2): the worker base (`PATH`,
  *  `HOME`, `TMPDIR` at the task temp, host git config closed) plus the Claude
  *  adapter's injection set, and nothing else — a host var reaches the worker
@@ -635,6 +645,10 @@ const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatt
  *  9. `MCP_DESCRIPTION_LENGTH_ENV` above the longest worker tool description:
  *     the CLI cuts a tool description at its default (4096 at 2.1.337), which
  *     would drop the board-term definitions its tail carries (#3977).
+ *  10. `CLAUDE_ENV_FILE` at the file `prepareClaudeCommandHome` wrote, whose
+ *     lines the CLI runs ahead of every Bash command: it gives the commands a
+ *     writable `HOME` in the task temp, while the CLI's own `HOME` stays the
+ *     board's, where its credentials live (ADR 0521 決定1).
  *
  *  Not in the enumeration, so whatever the host exports never arrives: the
  *  refusal-swap stoppers (a refusal's same-model retry and model swap stay
@@ -660,6 +674,8 @@ export function workerSpawnEnv(
   routing: Pick<ProviderRouting, "provider" | "model" | "moonshotApiKey"> & Partial<ProviderRouting>,
   taskTemp: string,
   configDir: string,
+  /** ADR 0521 決定1: `prepareClaudeCommandHome` の path */
+  commandEnvFile: string,
   /** ADR 0515 決定1: `writeAgentGitConfig` の path。不在は `workerBaseEnv` の既定(身元なし)。 */
   gitConfig?: string,
 ): NodeJS.ProcessEnv {
@@ -671,6 +687,7 @@ export function workerSpawnEnv(
     ...(PATH !== undefined && { PATH: PATH.split(delimiter).filter((dir) => resolve(dir) !== join(BOARD_NODE_DIR, "bin")).join(delimiter) }),
     CLAUDE_CODE_TMPDIR: taskTemp,
     ...configDirEnv(configDir),
+    CLAUDE_ENV_FILE: commandEnvFile,
     CLAUDE_STREAM_IDLE_TIMEOUT_MS: String(STREAM_IDLE_TIMEOUT_MS),
     API_TIMEOUT_MS: String(STREAM_IDLE_TIMEOUT_MS),
     [AUTOUPDATER_DISABLE_ENV]: "1",
@@ -696,6 +713,8 @@ export function workerSpawnEnv(
 /** What one Claude worker launch is built from: the sandbox profile's inputs, plus the per-task facts the argv and env name. */
 export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPaths" | "gitConfigDir"> & {
   routing: Pick<ProviderRouting, "provider" | "model" | "effort" | "moonshotApiKey">;
+  /** ADR 0521 決定1: `prepareClaudeCommandHome` の path */
+  commandEnvFile: string;
   /** ADR 0515 決定1: `writeAgentGitConfig` の path。その dir を読みだけ開ける */
   gitConfig: string;
   /** ADR 0273 決定2: 走る場所の読みだけの checkout(`runPlaceReadPaths`) */
@@ -713,7 +732,7 @@ export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPath
  *  what the conformance measures with it. The argv leaves out the worker-shaped posture flags (`POSTURE_FLAGS`), which the
  *  launch prepends and `claudeBoardCallSpec` prepends for the conformance. */
 export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: WorkerSessionSettings; args: string[]; env: NodeJS.ProcessEnv } {
-  const { routing, gitConfig, placeReadPaths, subagentDeny, reviewAllowedCommands, disableSlashCommands, mcpConfigPath, settingsPath, systemPromptFile, ...sandbox } = input;
+  const { routing, commandEnvFile, gitConfig, placeReadPaths, subagentDeny, reviewAllowedCommands, disableSlashCommands, mcpConfigPath, settingsPath, systemPromptFile, ...sandbox } = input;
   const gitConfigDir = dirname(gitConfig);
   return {
     // ADR 0033: every worker session — review and work alike — runs its Bash
@@ -809,7 +828,7 @@ export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: 
     // explicit "no advisor" and the #69238 stream timeouts, both pinned here
     // rather than left to the host's environment file (ADR 0005).
     // the whole env is workerSpawnEnv's enumeration (ADR 0358 決定1)
-    env: workerSpawnEnv(routing, sandbox.taskTemp, sandbox.configDir, gitConfig),
+    env: workerSpawnEnv(routing, sandbox.taskTemp, sandbox.configDir, commandEnvFile, gitConfig),
   };
 }
 
@@ -2091,6 +2110,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     try {
       const configDir = mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}config-`));
       sessionDirs.push(configDir);
+      const commandEnvFile = prepareClaudeCommandHome(taskTemp, configDir);
       // ADR 0515 決定1: agent の身元の global config。task temp の兄弟で、sandbox には読みだけ開ける(下の readPaths)
       const gitConfigDir = realpathSync(mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}git-`)));
       sessionDirs.push(gitConfigDir);
@@ -2210,6 +2230,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         allowedDomains: workspace.allowed_domains,
         taskTemp,
         configDir,
+        commandEnvFile,
         pluginDir,
         gitConfig,
         skillOff: enforcement.skillOff,

@@ -98,11 +98,12 @@ functions. It prints one row per surface as a Markdown table:
 - a nonexistent model id read as a row refusal (404)
 - the usage screen read as numbers
 - one draft-client call and one translation-client call
-- the next three rows and the `[work]` floor rows share one haiku turn in the worker's shape: the
-  argv, settings and env of a work task's launch (`workerTurnSpec`, ADR 0519 決定1), in a disposable
-  checkout, with a task temp made in the worker area as the board makes it. The model runs a planted
-  `writes.sh` through Bash, starts one subagent, calls Write and runs the floor probe. A row whose
-  step the model skipped is 測れなかった; run the test again
+- the next three rows, the `[work]` floor rows and `worker command HOME [work]` share one haiku turn
+  in the worker's shape: the argv, settings and env of a work task's launch (`workerTurnSpec`, ADR
+  0519 決定1), in a disposable checkout and with a task temp, both made in the worker area where the
+  board makes them (ADR 0521 決定2: where the checkout lives alone changes what the sandbox
+  answers). The model runs a planted `writes.sh` through Bash, starts one subagent, calls Write and
+  runs the two probes. A row whose step the model skipped is 測れなかった; run the test again
 - mid-session CLI git (ADR 0465 決定4, #4346): a nested repo (gitlink, `.gitmodules`
   `ignore = none`, a same-size change) carries a filter that writes a marker outside the sandbox.
   It must not run. The control is a root tracked file with a filter from the checkout's own
@@ -148,17 +149,29 @@ functions. It prints one row per surface as a Markdown table:
   path is too long or a directory on it is shared. `/tmp` is outside the read floor, so the path
   is hidden from the sandbox, and the row's detail names it. Every floor row is 測れなかった if the
   model never ran the probe or the probe printed no result line
+- worker command HOME (ADR 0521 決定3), once per profile, from the same two turns. The board puts
+  `CLAUDE_ENV_FILE` in the worker's env; the CLI runs that file's `export HOME=<task temp>/home` ahead of
+  every Bash command, while its own `HOME` stays the board's. The model runs `node command-home.cjs write`
+  and then, in a separate Bash call, `node command-home.cjs read`. Both must answer `<task temp>/home`,
+  the first must write a file there and the second must still see it. If the CLI cannot read the file it
+  goes on with its own `HOME`, so only this row says why tools that write under `$HOME` fail. The
+  test also puts `.bash_profile`, `.bashrc`, `.profile`, `.zshenv` and `.zshrc` in `<task temp>/home`; each only
+  writes a marker into a dir the sandbox cannot write, and no marker may appear. The control is one
+  more haiku turn whose CLI gets a disposable `HOME` with the same files (and a link to `~/.claude`, for
+  the login): there the CLI's shell snapshot must run them. If it does not, or the model skipped a
+  call, the row is 測れなかった. The host's own rc files are not touched
 - the review rows (ADR 0035), from the review turn: the model runs `echo x > review-redirect.txt`
   and `sh -c "echo y > review-sh.txt"` through Bash, and calls the `ping` tool of a stdio MCP server
   that the turn registers under the board's server name, `tidepool`. Neither file may land in the
   checkout, and the tool call must reach the server. A step the model never took is 測れなかった
 - tidepool's own tests inside and outside the sandbox (ADR 0519 決定5): the test clones this
-  checkout's `HEAD` under the home (uncommitted changes are left out) and copies its
-  `node_modules` in, because the sandbox cannot read outside the checkout. One more haiku turn in
-  the shape of a work task's launch, in that checkout, has the model run `sh conformance-suite.sh`
+  checkout's `HEAD` into the worker area, at a path shaped like a task checkout's (uncommitted changes
+  are left out), and copies its `node_modules` in, because the sandbox cannot read outside the
+  checkout. One more haiku turn in the shape of a work task's launch, in that checkout, has the model run `sh conformance-suite.sh`
   once through Bash with the tool's timeout at 10 minutes; the script runs a subset of the tests
   with vitest. The test then runs the same line in the same checkout with no sandbox, with the
-  turn's env minus the CLI's own credential (the CLI passes the rest to Bash). The turn and the
+  turn's env minus the CLI's own credential (the CLI passes the rest to Bash) and with the `HOME` the
+  commands inside get, `<task temp>/home`. The turn and the
   outside run both go in a worker session's container, so they differ only by the floor (a Board
   call's 64 pids cannot hold vitest's workers). A test that passes outside but not inside (failed,
   left pending, or its file missing from the report) is run again, its file only, in another such
@@ -429,6 +442,7 @@ conformance test (ADR 0519 決定3).
 | --- | --- | --- |
 | The worker's Bash reads nothing outside its workspace, its task temp and the OS locations: another task's task temp, another session's `/tmp/claude-<uid>/`, the home, the host's git config and the data directory stay unreadable, and a work worker writes and reads its workspace | ADR 0033, ADR 0257 決定1・2 | Read-floor canary (step 4), work profile. Its targets depend on the host, so the row stays with the canaries (ADR 0519 決定3). Review is not checked by its own row: its read settings are the same emitted constant (`tests/sandbox-settings.test.ts`), and under `manual` the CLI refuses a read outside the cwd before the OS sees it |
 | The worker's task temp is readable and writable in both profiles, and the CLI's proxy socket in it reaches an allowlisted domain | ADR 0257 決定2 | Conformance rows `task temp writable` and `allowed domain reached`, `[work]` and `[review]` (step 5). The read-floor canary's `task-temp` and `allowed-domain` rows (step 4) |
+| `CLAUDE_ENV_FILE` gives the worker's Bash commands `HOME=<task temp>/home`, which they can write and which lasts across Bash calls, in both profiles, and the shell snapshot runs the rc of the CLI's own `HOME`, not that one | ADR 0521 決定1, ADR 0460 決定3 | Conformance row `worker command HOME`, `[work]` and `[review]` (step 5), for the main thread's Bash only. A subagent's Bash is not checked. That the worker cannot write the file `CLAUDE_ENV_FILE` names is not checked either: it lives in the session's config dir, whose `Edit` deny `tests/sandbox-settings.test.ts` pins and which no `allowWrite` entry names |
 | A command that fails inside the sandbox is not re-run outside it (`allowUnsandboxedCommands: false`), and a session whose sandbox cannot start dies (`failIfUnavailable: true`) | ADR 0033 | The first is checked only by the settings shape in `tests/sandbox-settings.test.ts`; no row runs a failing command and watches for a re-run. For the second, the settings-floor, tool-floor and read-floor canaries (step 4) exit 1 when the sandbox failed to start |
 | A checkout's own `.claude/settings.json` or `settings.local.json` cannot widen the floor: the CLI merges their `sandbox` block and `permissions.allow` | ADR 0033, ADR 0035, ADR 0346 決定1, ADR 0360 決定1 | Not a pin premise: the board decides by place, not content. It hides every settings entry recorded in the task branch's tree from the session's checkout and stops a `.claude` it cannot hide, whatever the CLI merges (`recordedSettingsDisposition` in `src/sandbox.ts`, unit tests) |
 | A TCP server on loopback can be started and connected to, in both profiles | ADR 0033 (#146 addendum) | Conformance row `TCP loopback listen + connect`, `[work]` and `[review]` (step 5) |

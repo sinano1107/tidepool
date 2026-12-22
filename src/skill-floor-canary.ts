@@ -21,6 +21,8 @@ export function skillFloorSpawn(
     workspace: string;
     taskTemp: string;
     configDir: string;
+    /** `prepareClaudeCommandHome` の path(ADR 0521 決定1) */
+    commandEnvFile: string;
     gitConfig: string;
     ledger: string;
     settingsFile: string;
@@ -36,6 +38,7 @@ export function skillFloorSpawn(
     workspacePath: input.workspace,
     taskTemp: input.taskTemp,
     configDir: input.configDir,
+    commandEnvFile: input.commandEnvFile,
     gitConfig: input.gitConfig,
     subagentLedger: input.ledger,
     lib64: input.lib64,

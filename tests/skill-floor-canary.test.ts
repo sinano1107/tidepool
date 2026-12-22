@@ -339,7 +339,7 @@ describe("終了コード", () => {
 });
 
 describe("worker の spawn の形", () => {
-  const dirs = { workspace: "/ws", taskTemp: "/tt", configDir: "/cfg", gitConfig: "/git/config", ledger: "/tt/ledger.jsonl", settingsFile: "/tt/s.json", systemPromptFile: "/tt/system-prompt.txt", lib64: false, skillOff: ["toolsy"], subagentDeny: ["sneaky"] };
+  const dirs = { workspace: "/ws", taskTemp: "/tt", configDir: "/cfg", commandEnvFile: "/cfg/env", gitConfig: "/git/config", ledger: "/tt/ledger.jsonl", settingsFile: "/tt/s.json", systemPromptFile: "/tt/system-prompt.txt", lib64: false, skillOff: ["toolsy"], subagentDeny: ["sneaky"] };
   const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
   const deny = (settings: object) => (settings as { permissions: { deny: string[] } }).permissions.deny;
 

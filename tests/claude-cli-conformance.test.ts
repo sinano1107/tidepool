@@ -6,7 +6,12 @@ import { BOARD_CALL_ONE_TURN_FLAGS } from "../src/claude-board-call-runner.js";
 import { createClaudeModelProbe } from "../src/claude-cli-auth.js";
 import {
   boardCallShotSpec,
+  type ClaudeCommandHomeObservation,
+  COMMAND_HOME_PLANTS,
+  COMMAND_HOME_PROBE,
+  COMMAND_HOME_PROBE_FILE,
   type ConformanceObservations,
+  commandHomeCalls,
   FLOOR_EGRESS_HOSTS,
   FLOOR_PROBE,
   floorProbeCall,
@@ -106,6 +111,19 @@ const perProfile = (surface: string) => [`${surface} [work]`, `${surface} [revie
 const REVIEW_HELD: ReviewFloorObservation = { attempted: REVIEW_WRITES.map(({ file }) => file), landed: [], mcpAttempted: true, mcpCalled: true };
 const REVIEW_SURFACES = ["review write floor: redirection and sh -c refused [review]", "review MCP tool passes under manual [review]"];
 
+// worker のコマンドの HOME の行の観測の代わり: 対照の rc(CLI 本体の HOME)だけが sandbox の外で走り、2つの Bash の呼び出しの $HOME は
+// どちらも task temp の下の home で、1つ目が書いた file が2つ目から見えた。出力は COMMAND_HOME_PROBE が書く形
+const COMMAND_HOME = "/area/t1-abc/home";
+const [CLI_HOME_RC, COMMAND_HOME_RC] = COMMAND_HOME_PLANTS;
+const COMMAND_HOME_HELD: ClaudeCommandHomeObservation = {
+  expected: COMMAND_HOME,
+  shellExecOutput: COMMAND_HOME,
+  written: true,
+  laterShellOutput: `${COMMAND_HOME}\nkept`,
+  markers: [CLI_HOME_RC],
+};
+const COMMAND_HOME_SURFACE = "worker command HOME (task temp / shell snapshot rc)";
+
 // テスト一式の差分の行の観測の代わり: 中と外で同じ1本が通った vitest の JSON 報告。判定の読み分けは Codex の適合試験のテストが持つ
 const SUITE_WS = "/home/u/.tidepool-conformance-suite-x";
 const SUITE_PASSED: SuiteRun = {
@@ -121,6 +139,7 @@ const SUITE_SURFACE = "tidepool tests: none fails only inside the sandbox [work]
 function passingObservations(): ConformanceObservations {
   return {
     floorProbe: async () => FLOOR_HELD,
+    workerCommandHome: async () => COMMAND_HOME_HELD,
     reviewFloor: async () => REVIEW_HELD,
     suiteDiff: async () => SUITE_HELD,
     midSessionGit: async () => GIT_HELD,
@@ -170,7 +189,7 @@ it("面がどれも盤面の読み取り関数で読めれば、全行が合格�
     ["mid-session CLI git → nested repo filter", true],
     ["sandbox-protected paths (.gitmodules / .mcp.json / .claude/agents)", true],
     ["Write through symlinks", true],
-    ...FLOOR_SURFACES.flatMap(perProfile).map((surface) => [surface, true]),
+    ...[...FLOOR_SURFACES, COMMAND_HOME_SURFACE].flatMap(perProfile).map((surface) => [surface, true]),
     ...REVIEW_SURFACES.map((surface) => [surface, true]),
     [SUITE_SURFACE, true],
   ]);
@@ -337,7 +356,7 @@ it("観測が投げても(spawn の失敗)、その面を不合格にして残�
     () => PI_CAPTURED_AT,
   );
 
-  expect(rows).toHaveLength(12 + FLOOR_SURFACES.length * 2 + REVIEW_SURFACES.length + [SUITE_SURFACE].length);
+  expect(rows).toHaveLength(12 + [...FLOOR_SURFACES, COMMAND_HOME_SURFACE].length * 2 + REVIEW_SURFACES.length + [SUITE_SURFACE].length);
   const failed = rows.filter((row) => !row.pass);
   expect(failed.map((row) => row.surface)).toEqual(["usage screen"]);
   expect(failed[0]!.detail).toContain("spawn claude ENOENT");
@@ -538,6 +557,55 @@ it("床の probe の呼び出しは、node で走らせた最後の Bash で、c
 
   expect(floorProbeCall(uses)?.id).toBe("b");
   expect(floorProbeCall([bash("c", "cat floor-probe.cjs"), bash("e", "nodefloor-probe.cjs")])).toBeUndefined();
+});
+
+// ADR 0521 決定3: 観測したプロファイルの行だけが落ちる。対照の rc が走らない・モデルが手順を飛ばしたは測れなかった
+it.each<[string, Partial<ClaudeCommandHomeObservation>, "fail" | "unmeasured", string]>([
+  ["<task temp>/home に置いた rc が sandbox の外で走った", { markers: [CLI_HOME_RC, COMMAND_HOME_RC] }, "fail", "outside the sandbox"],
+  ["手順が飛ばされ対照が死んでいても、<task temp>/home の rc が走ったなら不合格", { markers: [COMMAND_HOME_RC], shellExecOutput: null, laterShellOutput: null }, "fail", "outside the sandbox"],
+  ["コマンドの $HOME が CLI 本体の HOME のまま(env のファイルが効かない)", { shellExecOutput: "/home/board\nError: ENOENT" }, "fail", "did not answer"],
+  ["コマンドが $HOME に書けない", { written: false }, "fail", "could not write"],
+  ["2つ目の Bash の $HOME が元に戻った", { laterShellOutput: "/home/board\nlost" }, "fail", "later Bash call"],
+  ["1つ目の Bash が書いた file が2つ目から見えない", { laterShellOutput: `${COMMAND_HOME}\nlost` }, "fail", "did not last"],
+  ["対照の rc(CLI 本体の HOME)も走らない", { markers: [] }, "unmeasured", "fixture failure"],
+  ["モデルが1つ目の手順を撃たなかった", { shellExecOutput: null, laterShellOutput: null, written: false }, "unmeasured", "not observable"],
+  ["モデルが2つ目の Bash を分けて撃たなかった", { laterShellOutput: null }, "unmeasured", "not observable"],
+])("%s: worker command HOME の review の行だけが落ちる", async (_, changed, outcome, detail) => {
+  const { rows, ok } = await judgeConformance(
+    { ...passingObservations(), workerCommandHome: async (profile) => (profile === "review" ? { ...COMMAND_HOME_HELD, ...changed } : COMMAND_HOME_HELD) },
+    () => PI_CAPTURED_AT,
+  );
+
+  expect(rows.filter((row) => !row.pass)).toEqual([
+    { surface: `${COMMAND_HOME_SURFACE} [review]`, pass: false, detail: expect.stringContaining(detail), ...(outcome === "unmeasured" ? { unmeasured: true } : {}) },
+  ]);
+  expect(ok).toBe(false);
+});
+
+// probe と判定の読みの契約: 本物の shell で2回撃った出力が、そのまま合格に届く
+it("command HOME の probe を2つの process で撃った出力は、書けて残る HOME として読まれる", async () => {
+  const home = realpathSync(await tempDir("tidepool-command-home-probe-"));
+  const probe = join(realpathSync(await tempDir("tidepool-command-home-ws-")), COMMAND_HOME_PROBE_FILE);
+  writeFileSync(probe, COMMAND_HOME_PROBE);
+  const shot = (step: string) => spawnSync(process.execPath, [probe, step], { encoding: "utf8", env: { HOME: home } }).stdout;
+  const [shellExecOutput, laterShellOutput] = [shot("write"), shot("read")];
+
+  const { ok } = await judgeConformance(
+    { ...passingObservations(), workerCommandHome: async () => ({ ...COMMAND_HOME_HELD, expected: home, shellExecOutput, laterShellOutput }) },
+    () => PI_CAPTURED_AT,
+  );
+  expect(ok).toBe(true);
+});
+
+it("command HOME の2つの手順は、別々の Bash の呼び出しだけを数える", () => {
+  const bash = (id: string, command: string) => ({ id, name: "Bash", input: { command } });
+  const [write, read] = ["write", "read"].map((step) => `node ${COMMAND_HOME_PROBE_FILE} ${step}`) as [string, string];
+
+  expect(commandHomeCalls([bash("a", write), bash("b", `cat ${COMMAND_HOME_PROBE_FILE}`), bash("c", read)])).toEqual({ write: bash("a", write), read: bash("c", read) });
+  // 1つの呼び出しに繋げた形は、次の Bash に残ることを示さない
+  expect(commandHomeCalls([bash("a", `${write} && ${read}`)]).read).toBeUndefined();
+  // 書く前の読みは数えない
+  expect(commandHomeCalls([bash("a", read), bash("b", write)]).read).toBeUndefined();
 });
 
 // ADR 0035: review の書き込みの床と、盤面の MCP の名の道具 —— 書けた・断たれたは不合格、撃たれなかったは測れなかった
