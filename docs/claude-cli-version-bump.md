@@ -373,10 +373,18 @@ limactl shell tidepool -- bash -lc 'B=~/.local/share/claude/versions/<new versio
 If the count is 0, the version has no advisor: remove `ADVISOR_DISABLE_ENV` from
 `src/claude-worker.ts` and its assertions from the tests in the same PR. Otherwise keep it.
 
-Then compare the new binary's built-in effort rules with `CLAUDE_EFFORT_RULES` in `src/effort.ts`
-(ADR 0218 決定3): the fixed list of ids it sends without effort, and the values it lowers to `high`
-per id. If either changed, update `CLAUDE_EFFORT_RULES` in the same PR. Until then, the table's door
-accepts a value the model no longer runs as written, or refuses one it now does.
+Then compare the new version's effort rules with `CLAUDE_EFFORT_RULES` in `src/effort.ts` (ADR 0218
+決定3): the ids it sends without effort, and the values it lowers to `high` per id. From 2.1.355 the
+binary no longer carries its JS source, so read them from the requests it sends. The script runs both
+versions against a stub API, with no login and no cost:
+
+```bash
+limactl shell tidepool -- bash -lc 'node ~/tidepool/scripts/claude-effort-rules.mjs <old version> <new version>'
+```
+
+The table lists the effort each version sent: `none` is an id sent without effort, `no request` a run
+that said nothing. If either rule changed, update `CLAUDE_EFFORT_RULES` in the same PR. Until then, the
+table's door accepts a value the model no longer runs as written, or refuses one it now does.
 
 Then check which instruction files the new version reads (ADR 0448 決定2). The spawn line and the
 completion gate count the files named by `INSTRUCTION_BASENAMES` and `INSTRUCTION_DIRS` in

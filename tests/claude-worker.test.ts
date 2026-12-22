@@ -995,7 +995,7 @@ describe("ClaudeCodeWorker", () => {
 
   it("Interview の pin の子の system prompt には、分けない doctrine が載る(ADR 0245 決定2)", async () => {
     const { worker, setting, slot, calls, db } = await makeWorker();
-    const target = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
+    const target = { provider: "anthropic", model: "claude-opus-5-6", effort: "high" };
     const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [target] }, new Date(0), ...HUMAN_WEBUI);
     openTestInterviewRoom(db, root);
     const [child] = poseAccepted(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "auditor", new Date(0), "worker", POSED_HEAD);
@@ -1010,7 +1010,7 @@ describe("ClaudeCodeWorker", () => {
 
   it("出題前の Interview の root の system prompt には、pose_probe を足した verb の差し替えの doctrine が載る(ADR 0253 決定5)", async () => {
     const { worker, setting, slot, calls, db } = await makeWorker();
-    const target = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
+    const target = { provider: "anthropic", model: "claude-opus-5-6", effort: "high" };
     const root = registerTask(db, { type: "interview", assignee: "deckhand", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [target] }, new Date(0), ...HUMAN_WEBUI);
     openTestInterviewRoom(db, root);
     slot.occupy(root.id, sessionId(db, root.id));
@@ -1023,7 +1023,7 @@ describe("ClaudeCodeWorker", () => {
 
   it("出題済みの Interview の root の system prompt には、分けない doctrine が載り decompose を指す文は載らない(ADR 0247 決定3)", async () => {
     const { worker, setting, slot, calls, db } = await makeWorker();
-    const target = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
+    const target = { provider: "anthropic", model: "claude-opus-5-6", effort: "high" };
     const root = registerTask(db, { type: "interview", assignee: "deckhand", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [target] }, new Date(0), ...HUMAN_WEBUI);
     openTestInterviewRoom(db, root);
     poseAccepted(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "auditor", new Date(0), "worker", POSED_HEAD);
@@ -2023,7 +2023,7 @@ describe("ClaudeCodeWorker", () => {
   it("Interview の root は自分の task の checkout を cwd に acceptEdits で走り、実環境の読み専用の checkout を開き Read の許可も足す。受験者は自分の task の checkout を cwd に走り、実環境を開かずに許可ドメインだけを受け取る(ADR 0273 決定1・2・8 / ADR 0356 決定1・2 / ADR 0426 決定2)", async () => {
     const real = await realpath(await tempDir("tidepool-claude-real-env-"));
     const { worker, setting, slot, calls, logDir, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${real}\n  allowed_domains:\n    - registry.npmjs.org\n` });
-    const target = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
+    const target = { provider: "anthropic", model: "claude-opus-5-6", effort: "high" };
     const root = registerTask(db, { type: "interview", assignee: "deckhand", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [target] }, new Date(0), ...HUMAN_WEBUI);
     openTestInterviewRoom(db, root);
     const rootCheckout = openTestInterviewCheckout(db, root, "tidepool");
@@ -2059,7 +2059,7 @@ describe("ClaudeCodeWorker", () => {
   it.each(["監査 review", "監査の判断行への異議から立つ RCA review(監査の子)"] as const)("Interview の%sは実環境を cwd に manual で走り、書けるのは task temp だけで、root の面接室の読み専用の checkout を読みに開き Read の許可も足し、面接室の path は開かない —— 付帯子の review は親の読みの面を継ぐ(ADR 0273 決定1・4 / ADR 0361 決定1)", async (reviewer) => {
     const real = await realpath(await tempDir("tidepool-claude-real-env-"));
     const { worker, setting, slot, calls, logDir, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${real}\n` }, { auditorName: "deckhand" });
-    const target = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
+    const target = { provider: "anthropic", model: "claude-opus-5-6", effort: "high" };
     const root = registerTask(db, { type: "interview", assignee: "deckhand", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [target] }, new Date(0), ...HUMAN_WEBUI);
     openTestInterviewRoom(db, root);
     const audit = poseProbe(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "deckhand", new Date(0), "worker", POSED_HEAD);
@@ -2875,7 +2875,7 @@ describe("ClaudeCodeWorker", () => {
     const { start, calls } = await makeWorker();
     start();
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0]!.args.join(" ")).toContain("--model claude-sonnet-5-5");
+    expect(calls[0]!.args.join(" ")).toContain("--model claude-sonnet-5-6");
   });
 
   it("agent の既定ティアが盤面にあればその段の行の model を使う(ADR 0410 決定1)", async () => {
@@ -2912,7 +2912,7 @@ describe("ClaudeCodeWorker", () => {
       listEvents(board.db, "task-setting-board").find((e) => e.kind === "worker_spawned")!.payload,
     ).toMatchObject({
       provider: "anthropic",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       effort: "medium",
       source: { tier: "board", provider: "only" },
     });
@@ -2939,7 +2939,7 @@ describe("ClaudeCodeWorker", () => {
     const { worker, db, calls } = await makeWorker();
     const task = makeTask("task-carried-setting", null, "deckhand", "work");
     insertTask(db, task);
-    // 盤面の表の economy 行は claude-sonnet-5-5。渡された設定はそれと違う値で、しかも
+    // 盤面の表の economy 行は claude-sonnet-5-6。渡された設定はそれと違う値で、しかも
     // 「順位で選ばれた」出所を持つ —— どちらも再解決からは出てこない
     worker.start(task, sessionId(db, task.id), {
       provider: "anthropic",
@@ -4568,7 +4568,7 @@ describe("spawn の env と worker_exited の stream 由来の欄", () => {
     // 1段目の拒否の実物(2.1.286、`-p` stream-json、2026-11-25、VM、#1615)。逐語で、1行目の thinking の signature だけ省いた。
     // 止められた応答(stop_reason: null)、通知、合成の user 行の順
     const FIRST_STAGE_REFUSAL = [
-      `{"type":"assistant","message":{"model":"claude-sonnet-5-5","id":"msg_011ChNzQv43VT5qkCRf8Fxkn","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"<omitted>"}],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":1296,"cache_read_input_tokens":30309,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1296},"output_tokens":3,"service_tier":"standard","inference_geo":"global","speed":"standard"},"input_transformations":[],"diagnostics":null,"context_management":null},"parent_tool_use_id":null,"session_id":"297d86fe-1ed4-4a7f-a77f-e58a4cbe0bb7","uuid":"59c43a3d-8a12-48fe-85e3-acfa03b40d80","timestamp":"2026-11-25T04:09:45.759Z","request_id":"req_011ChNzQuucJ5RrJ33Fod6Gh"}`,
+      `{"type":"assistant","message":{"model":"claude-sonnet-5-6","id":"msg_011ChNzQv43VT5qkCRf8Fxkn","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"<omitted>"}],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":1296,"cache_read_input_tokens":30309,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1296},"output_tokens":3,"service_tier":"standard","inference_geo":"global","speed":"standard"},"input_transformations":[],"diagnostics":null,"context_management":null},"parent_tool_use_id":null,"session_id":"297d86fe-1ed4-4a7f-a77f-e58a4cbe0bb7","uuid":"59c43a3d-8a12-48fe-85e3-acfa03b40d80","timestamp":"2026-11-25T04:09:45.759Z","request_id":"req_011ChNzQuucJ5RrJ33Fod6Gh"}`,
       `{"type":"system","subtype":"informational","content":"Sonnet 5.5's safeguards stopped the response above · continuing once with that noted","level":"notice","uuid":"58544d22-17dc-4145-a0ab-413d7cc0216e","session_id":"297d86fe-1ed4-4a7f-a77f-e58a4cbe0bb7"}`,
       `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Your response above was stopped by a safety classifier — this is not a tool or API error. The rest of it was withheld, and tool calls in it that had not finished did not run. Do not produce that content again, even reworded."}]},"parent_tool_use_id":null,"session_id":"297d86fe-1ed4-4a7f-a77f-e58a4cbe0bb7","uuid":"d21a293d-ec0e-42a7-92da-92372fedd449","timestamp":"2026-11-25T04:09:45.765Z","isSynthetic":true}`,
     ];
@@ -4686,7 +4686,7 @@ You are Kipper, the tidepool board's Kimi work agent.
     expect([env.TMPDIR, env.CLAUDE_CONFIG_DIR]).toEqual([expect.any(String), expect.any(String)]);
     // 実効挙動不変の根拠: モデルは env ではなくフラグでピン留めされる
     // (値の出所は盤面の表 —— ADR 0110 決定3)
-    expect(calls[0]!.args.join(" ")).toContain("--model claude-sonnet-5-5");
+    expect(calls[0]!.args.join(" ")).toContain("--model claude-sonnet-5-6");
     expect(calls[0]!.args.join(" ")).toContain("--effort medium");
   });
 
@@ -4992,7 +4992,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
 
     const spawned = listEvents(db, task.id).find((e) => e.kind === "worker_spawned")!;
     expect(order).toEqual([
-      { refusal: { provider: "anthropic", model: "claude-sonnet-5-5", worker_spawned_event_id: spawned.id, cause: "api_404" } },
+      { refusal: { provider: "anthropic", model: "claude-sonnet-5-6", worker_spawned_event_id: spawned.id, cause: "api_404" } },
     ]);
   });
 

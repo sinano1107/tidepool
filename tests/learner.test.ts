@@ -17,13 +17,13 @@ import { declared } from "./declared.js";
 import { FakeClock, fakeContainers, healthyOpenai, listedOpenaiModels, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { bundledObjection, completeAtGate, executionSetting, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, POSED_HEAD, poseAccepted, QUIET_EXIT, REPORT_ONLY_COMPLETION, settleReview, tempDirSync, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
-const opus = executionSetting("anthropic", "claude-opus-5-5");
+const opus = executionSetting("anthropic", "claude-opus-5-6");
 const sol = executionSetting("openai", "gpt-5.6-sol");
 
 /** 観測された episode の既定形。テストが言いたい1点だけを上書きする。 */
 function episode(overrides: Partial<LearnerEpisode> = {}): LearnerEpisode {
   return {
-    cell: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" },
+    cell: { provider: "anthropic", model: "claude-opus-5-6", effort: "high" },
     interview: false,
     tier_id: 1,
     workspace: "tidepool",
@@ -132,7 +132,7 @@ it("同じ episode 列を与えると同じ推薦を返し、並び順にも依�
 });
 
 it("盤面全体の事後分布が workspace の事前分布 —— 自分の workspace の観測が他所の観測より重く、観測の無い workspace は盤面の事後分布に従う", () => {
-  const opusCell = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" } as const;
+  const opusCell = { provider: "anthropic", model: "claude-opus-5-6", effort: "high" } as const;
   const solCell = { provider: "openai", model: "gpt-5.6-sol", effort: "high" } as const;
   const episodes = [
     ...Array.from({ length: 3 }, () => episode({ cell: opusCell, workspace: "other", outcome: "rejected" })),
@@ -370,7 +370,7 @@ it("work task の pickup ごとに shadow 行が1件記録され、selector の�
   await b.clock.advance(HOUR);
 
   expect(b.worker.startedSettings).toEqual([opus]);
-  const cell = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
+  const cell = { provider: "anthropic", model: "claude-opus-5-6", effort: "high" };
   expect(shadowRows(b)).toEqual([
     { task_id: work.id, recommended: cell, actual: cell, source: opus.source, basis: "prior", candidates: 2 },
   ]);
@@ -439,7 +439,7 @@ it("観測が効くと shadow 行は selector と乖離しうるが、選択は�
   expect(shadowRows(b).at(-1)).toEqual({
     task_id: later.id,
     recommended: { provider: "openai", model: "gpt-5.6-sol", effort: "high" },
-    actual: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" },
+    actual: { provider: "anthropic", model: "claude-opus-5-6", effort: "high" },
     source: opus.source,
     basis: "data",
     candidates: 2,
@@ -476,7 +476,7 @@ it("同じ entry の前の異議群が capability、後の異議群が preferenc
 it("行を段 T から T' へ settings で移すと T' の pickup の shadow 行は未観測(prior)、T へ戻すと T の観測がまた数えられて data に戻る(ADR 0210 決定2)", async () => {
   const b = scheduledBoard();
   // 動かすのは standard の opus の行 —— 盤面既定の economy には sonnet の行が残る
-  const key = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" } as const;
+  const key = { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" } as const;
   // standard の opus の行で走り、受理された session
   await settledSession(b, executionSetting(key.provider, key.model, { effort: key.effort, tier_id: tierIdOf(b.db, "standard") }));
   const moveTo = (tier: Tier) =>
@@ -515,7 +515,7 @@ it("advisor を fable に pin した過去の worker_spawned の session は (pr
   expect(shadowRows(b).at(-1)).toMatchObject({ task_id: later.id, recommended: cellOf(sol), actual: cellOf(opus), basis: "data" });
 });
 
-it("行との照合は完全一致 —— 行 claude-opus-5 は claude-opus-5-5 のセルの却下を数えず、未観測の先頭のまま(ADR 0182 決定3)", () => {
+it("行との照合は完全一致 —— 行 claude-opus-5 は claude-opus-5-6 のセルの却下を数えず、未観測の先頭のまま(ADR 0182 決定3)", () => {
   const opus5 = executionSetting("anthropic", "claude-opus-5");
   expect(recommendFor([episode({ outcome: "rejected" }), solAccepted], [opus5, sol])).toEqual({ recommended: opus5, basis: "data" });
 });
@@ -829,7 +829,7 @@ it.each([
 
 // ── 種(issue #2194 / ADR 0273 決定7)──────────────────────────────────
 
-const opusTarget = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" } as const;
+const opusTarget = { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" } as const;
 
 /** 1対象の Interview を出題し、受験者を完了させる。root と受験者を返す(採点は呼び手)。 */
 function posedInterview(b: Board, tier: Tier = "standard") {

@@ -140,7 +140,7 @@ function routedSession(db: Db, declaration: Declaration, workspace = "charts"): 
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier, workspace }, at, ...HUMAN_WEBUI).id;
   stampTaskRecord(db, task, declaration);
   const run = executionSetting("anthropic", OPUS_ROW.model, { tier_id: tierIdOf(db, tier) });
-  recordShadow(db, task, { recommended: executionSetting("anthropic", "claude-sonnet-5-5"), actual: run, basis: "prior", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, task, at));
+  recordShadow(db, task, { recommended: executionSetting("anthropic", "claude-sonnet-5-6"), actual: run, basis: "prior", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, task, at));
   const spawned = appendEvent(db, { taskId: task, actorId: WORKER, origin: "board", at, payload: { ...WORKER_SPAWNED, ...OPUS_ROW, tier_id: tierIdOf(db, tier), source: { tier: "task", provider: "rank" } } });
   const review = { kind: "allocation_reviewed", review_task_id: "r", worker_spawned_event_id: spawned, judge: { provider: "anthropic", model: "fable", effort: "high" }, allocation: "overpowered", cause: "uncertain", evidence: "e" } as const;
   appendEvent(db, { taskId: task, actorId: "tidepool", origin: "board", at, payload: review });

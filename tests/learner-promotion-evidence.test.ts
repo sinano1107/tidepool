@@ -44,7 +44,7 @@ it("根拠は乖離した shadow 行の session の worker_spawned に限る —
   const registered = latestEventOfTask(db, work, "task_registered")!.id;
   // review の session: pickup に shadow 行を書かない
   const reviewSession = appendEvent(db, { taskId: review, actorId: "auditor", origin: "board", at, payload: WORKER_SPAWNED });
-  const run = executionSetting("anthropic", "claude-opus-5-5");
+  const run = executionSetting("anthropic", "claude-opus-5-6");
   recordShadow(db, work, { recommended: run, actual: run, basis: "data", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, work, at));
   const matched = appendEvent(db, { taskId: work, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
 
@@ -66,8 +66,8 @@ it("昇格の根拠は出所が学習器でない行(昇格前)、降格の根�
 
 const taskOf = (db: Db, spawned: number) => getEvent(db, spawned)!.task_id!;
 const detailOf = (db: Db, questionId: string) => getTask(db, questionId)!.question_items![0]!.detail!;
-const SONNET = "anthropic / claude-sonnet-5-5 at effort high";
-const OPUS = "anthropic / claude-opus-5-5 at effort medium";
+const SONNET = "anthropic / claude-sonnet-5-6 at effort high";
+const OPUS = "anthropic / claude-opus-5-6 at effort medium";
 
 it("昇格前の昇格の提案は、根拠を (段, workspace, 学習器のセル, 表のセル) ごとに1行にまとめ、件数・task id・直近の引用した pickup 時点の両セルの実績を出し、outcome は出さない。question_proposal は evidence を持ち pin は { promoted } のまま", () => {
   const { db, propose } = board();
@@ -110,7 +110,7 @@ it("引用の外の乖離も盤面が1行で見せる —— 今の導出の版�
   divergedSession(db, at, { learner: true });
   const otherVersion = divergedSession(db, at);
   db.prepare("UPDATE learner_shadow SET derivation_version = ? WHERE task_id = ?").run(SHADOW_DERIVATION_VERSION + 1, taskOf(db, otherVersion));
-  const run = executionSetting("anthropic", "claude-opus-5-5");
+  const run = executionSetting("anthropic", "claude-opus-5-6");
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI).id;
   for (const candidates of [2, 1]) recordShadow(db, work, { recommended: run, actual: run, basis: "data", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates }, at, markPickedUp(db, work, at));
 

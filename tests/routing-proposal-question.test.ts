@@ -11,7 +11,7 @@ import { api, bootTidepool, completeRoutingReviewViaMcp, divergedSession, HOUR, 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-const OPUS = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "medium", price_in: 4, price_out: 20 };
+const OPUS = { provider: "anthropic", tier: "standard", model: "claude-opus-5-6", effort: "medium", price_in: 4, price_out: 20 };
 
 /** routing の材料で poll させ、slot に入った routing meta-review の接続を返す。 */
 async function boardWithRoutingReview() {
@@ -25,7 +25,7 @@ async function boardWithRoutingReview() {
     const result: any = await client.callTool({ name, arguments: args });
     return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
   };
-  const propose = async (change: Record<string, unknown> = { tier: "frontier" }, row: { provider: string; model: string; effort: string | null } = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }) =>
+  const propose = async (change: Record<string, unknown> = { tier: "frontier" }, row: { provider: string; model: string; effort: string | null } = { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" }) =>
     (await call("propose_routing_change", { op: "row", row, change, evidence: [rowSession(t.db, row, t.clock.now(), "deckhand", null)], rationale: "12 of 14 opus episodes were underpowered." })).question_id as string;
   return { review, client, call, propose };
 }
@@ -42,12 +42,12 @@ it("行の提案は meta-review の子に1 item の question を立て、その�
       type: "question",
       status: "todo",
       parent_id: review.id,
-      question_proposal: { kind: "routing", op: "row", row: { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, change: { tier: "frontier", effort: "max" }, pin: OPUS },
+      question_proposal: { kind: "routing", op: "row", row: { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" }, change: { tier: "frontier", effort: "max" }, pin: OPUS },
       question_items: [{ options: ["approve", "reject"], recommendation: "approve" }],
     });
     expect(question.question_items).toHaveLength(1);
     const { detail } = question.question_items[0];
-    for (const shown of ["anthropic / claude-opus-5-5", "tier: standard -> frontier", "effort: medium -> max", "12 of 14 opus episodes were underpowered."]) {
+    for (const shown of ["anthropic / claude-opus-5-6", "tier: standard -> frontier", "effort: medium -> max", "12 of 14 opus episodes were underpowered."]) {
       expect(detail).toContain(shown);
     }
     expect(detail).toMatch(/\nWhile this question is open, the next routing meta-review is not registered\.$/);
@@ -61,9 +61,9 @@ it("表に無い行の提案と schema 違反の変更は断られ、question �
   try {
     for (const [row, change] of [
       [{ provider: "anthropic", model: "haiku", effort: "high" }, { tier: "economy" }],
-      [{ provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, { tier: "ultra" }],
+      [{ provider: "anthropic", model: "claude-opus-5-6", effort: "medium" }, { tier: "ultra" }],
     ]) {
-      const evidence = [rowSession(t.db, { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, t.clock.now(), "deckhand", null)];
+      const evidence = [rowSession(t.db, { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" }, t.clock.now(), "deckhand", null)];
       expect(await call("propose_routing_change", { op: "row", row, change, evidence, rationale: "r" })).toMatchObject({
         error: expect.stringMatching(/has no row for|a row change takes tier/),
       });
@@ -103,7 +103,7 @@ it("approve で表の行が提案の値になり、推奨どおりに数えら�
 
     expect((await answer(questionId, { answers: ["approve"] })).status).toBe(200);
 
-    expect(await row("claude-opus-5-5")).toEqual({ ...OPUS, tier: "frontier" });
+    expect(await row("claude-opus-5-6")).toEqual({ ...OPUS, tier: "frontier" });
     // 適用は回答の印を持ち、人間が変えた行として meta-review に読まれない(ADR 0151)—— 読まれるのは setup の材料の行の編集(moonshot)だけ
     expect((await call("list_routing_cells", { since_watermark: 0 })).rows.map((r: any) => r.row.provider)).toEqual(["moonshot"]);
     expect((await events(questionId)).find((e) => e.kind === "question_answered").payload).toEqual(
@@ -121,7 +121,7 @@ it("修正値つき approve では行が提案に修正値を重ねた値にな�
 
     expect((await answer(questionId, { answers: ["approve"], amendment: { effort: "max" } })).status).toBe(200);
 
-    expect(await row("claude-opus-5-5")).toEqual({ ...OPUS, tier: "frontier", effort: "max" });
+    expect(await row("claude-opus-5-6")).toEqual({ ...OPUS, tier: "frontier", effort: "max" });
     expect((await events(questionId)).find((e) => e.kind === "question_answered").payload).toMatchObject({
       answers: [{ answer: "approve", recommendation_accepted: false }],
       amendment: { effort: "max" },
@@ -151,7 +151,7 @@ it("schema 違反の修正値・reject に添えた修正値・memory の提案�
     }
     expect(await task(questionId)).toMatchObject({ status: "todo", question_answer: null });
     expect((await events(questionId)).map((e) => e.kind)).toEqual(["task_registered"]);
-    expect(await row("claude-opus-5-5")).toEqual(OPUS);
+    expect(await row("claude-opus-5-6")).toEqual(OPUS);
   } finally {
     await client.close();
   }
@@ -199,7 +199,7 @@ it("reject で表は変わらず、コメントが回答に残る", async () => 
 
     expect((await answer(questionId, { answers: ["reject"], comment: "opus struggled only on the migration tasks" })).status).toBe(200);
 
-    expect(await row("claude-opus-5-5")).toEqual(OPUS);
+    expect(await row("claude-opus-5-6")).toEqual(OPUS);
     expect(await task(questionId)).toMatchObject({ status: "done", question_answer: ["reject"], question_answer_comment: "opus struggled only on the migration tasks" });
   } finally {
     await client.close();
@@ -213,10 +213,10 @@ it("pin の行を settings タブで編集する・管理MCP で消すと open �
   const management = await managementMcpClient(t.baseUrl);
   try {
     const edited = await propose({ tier: "frontier" });
-    const deleted = await propose({ effort: "max" }, { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" });
+    const deleted = await propose({ effort: "max" }, { provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" });
 
-    expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", key: { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, row: { ...OPUS, price_out: 30 } })).status).toBe(200);
-    const removal: any = await management.callTool({ name: "change_execution_settings", arguments: { change: { setting: "delete_row", provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" } } });
+    expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", key: { provider: "anthropic", model: "claude-opus-5-6", effort: "medium" }, row: { ...OPUS, price_out: 30 } })).status).toBe(200);
+    const removal: any = await management.callTool({ name: "change_execution_settings", arguments: { change: { setting: "delete_row", provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" } } });
     expect(removal.isError).not.toBe(true);
 
     expect(await task(edited)).toMatchObject({ status: "done", question_answer: null });
@@ -256,7 +256,7 @@ it("read_routing_settings は過去の routing の提案を、回答・修正値
     const amended = await propose({ tier: "frontier" });
     const rejected = await propose({ effort: "low" }, { provider: "openai", model: "gpt-6.2-sol", effort: "medium" });
     const stale = await propose({ tier: "economy" }, { provider: "openai", model: "gpt-6.2-astra", effort: "medium" });
-    const open = await propose({ effort: "max" }, { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" });
+    const open = await propose({ effort: "max" }, { provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" });
     expect((await answer(amended, { answers: ["approve"], amendment: { effort: "max" }, comment: "and give it room" })).status).toBe(200);
     expect((await answer(rejected, { answers: ["reject"], comment: "sol is fine at high" })).status).toBe(200);
     const astra = { provider: "openai", tier: "frontier", model: "gpt-6.2-astra", effort: "medium", price_in: 12, price_out: 40 };
@@ -367,7 +367,7 @@ it("行の提案が触れる段(pin の段・変更の段)を改名しても que
     expect((await call("read_routing_settings")).proposals).toMatchObject([{ question_id: questionId, proposal: question.question_proposal }]);
 
     expect((await answer(questionId, { answers: ["approve"] })).status).toBe(200);
-    expect(await row("claude-opus-5-5")).toEqual({ ...OPUS, tier: "top" });
+    expect(await row("claude-opus-5-6")).toEqual({ ...OPUS, tier: "top" });
   } finally {
     await client.close();
   }
@@ -376,13 +376,13 @@ it("行の提案が触れる段(pin の段・変更の段)を改名しても que
 it("改名で空いた旧い名前で新しい段を足しても、旧い名前を焼いた行の提案はその新しい段に付け替わらず、改名した段へ適用される(issue #1436)", async () => {
   const { client, propose } = await boardWithRoutingReview();
   try {
-    const questionId = await propose({ tier: "standard" }, { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" });
+    const questionId = await propose({ tier: "standard" }, { provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" });
     expect((await settingsChange({ setting: "rename_tier", name: "standard", to: "mid" })).status).toBe(200);
     expect((await settingsChange({ setting: "insert_tier", name: "standard", description: "A new tier reusing the old name.", position: 1 })).status).toBe(200);
 
     expect((await task(questionId)).question_proposal).toMatchObject({ change: { tier: "mid" } });
     expect((await answer(questionId, { answers: ["approve"] })).status).toBe(200);
-    expect(await row("claude-sonnet-5-5")).toMatchObject({ tier: "mid" });
+    expect(await row("claude-sonnet-5-6")).toMatchObject({ tier: "mid" });
   } finally {
     await client.close();
   }
@@ -393,7 +393,7 @@ it("行の提案の変更の段が消されると提案は削除の時点で観�
   try {
     const careful = { setting: "insert_tier", name: "careful", description: "A tier the proposal moves the row into.", position: 1 };
     expect((await settingsChange(careful)).status).toBe(200);
-    const questionId = await propose({ tier: "careful" }, { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" });
+    const questionId = await propose({ tier: "careful" }, { provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" });
     expect((await settingsChange({ setting: "delete_tier", name: "careful" })).status).toBe(200);
 
     expect(await task(questionId)).toMatchObject({ status: "done", question_answer: null });
@@ -403,7 +403,7 @@ it("行の提案の変更の段が消されると提案は削除の時点で観�
 
     expect((await settingsChange({ ...careful, description: "A new tier reusing the deleted name." })).status).toBe(200);
     expect((await answer(questionId, { answers: ["approve"] })).status).toBe(409);
-    expect(await row("claude-sonnet-5-5")).toMatchObject({ tier: "economy" });
+    expect(await row("claude-sonnet-5-6")).toMatchObject({ tier: "economy" });
   } finally {
     await client.close();
   }
