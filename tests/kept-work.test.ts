@@ -392,6 +392,18 @@ it("continue の後の checkout は取り置きの ref を持ち、名前と値�
   expect(inspect()).toEqual([{ kind: "ref", ref, sha: third }]);
 });
 
+it("取り置きの ref を持つ面接室の checkout で拾い直した root は出題できる(ADR 0481 決定6)", async () => {
+  const s = await interviewSession(false);
+  const side = leaveSideBranch(s);
+  await s.teardown();
+  answerQuestionViaWebui(s.db, s.keptQuestions()[0]!, ["continue"], s.clock.now());
+  const task = pickupTask(s.db, current(s), "deckhand", s.clock.now())!;
+  const { place } = await pickUpInterviewRoot(s.db, task, s.real, { now: s.clock.now() });
+  expect(git(place.path, "rev-parse", "--verify", `${s.prefix}0`)).toBe(side);
+
+  expect(() => commitRoomCopy(s.db, place, s.task.id, s.clock.now())).not.toThrow();
+});
+
 it("複数の pickup の取り置きは fetch の広告で隠れていても同じ task のものが揃い、tag は追わない(ADR 0481 決定6・10)", async () => {
   const ws = await makeWorkspace("accumulated-kept-work");
   git(ws.path, "config", "uploadpack.hideRefs", "refs/board/kept/");
