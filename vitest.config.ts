@@ -16,7 +16,8 @@ export default defineConfig({
     // 次の test lock の `git rev-parse --git-common-dir` も全 worker の git も覆う —— 順を入れ替えると lock が呼び手の repo に queue を作る。
     // test lock は worktree 間の直列化。main process で1度だけ走る面なので globalSetup に置く(worker ごとの setupFiles ではない)
     // Node の版と localhost の bind の検査(#4593)は git を使わないので最初に置く —— 走れない環境で lock を待たずに止まる
-    globalSetup: ["scripts/test-runtime-check.mjs", "scripts/repo-location-git-env.mjs", "scripts/test-lock.ts"],
+    // run の dir は lock を取ってから作る —— 前の run を待つ間に止められた run が dir を残さない
+    globalSetup: ["scripts/test-runtime-check.mjs", "scripts/repo-location-git-env.mjs", "scripts/test-lock.ts", "scripts/test-run-dir.ts"],
     // --shard を CI の実測の所要秒で均す(scripts/test-sequencer.ts)。shard しない run の順は既定のまま
     sequence: { sequencer: DurationSequencer },
     // テストの git(src/ から起動するものも含む)に auto maintenance を走らせない(issue #842)
