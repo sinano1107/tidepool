@@ -1,23 +1,20 @@
 /** 版上げの適合試験の2つの script(Claude と Codex)のテスト一式の差分の行(ADR 0519 決定5): 試す commit の checkout と依存一式、走らせるテストの
  *  部分集合、vitest を走らせる1行と、その run の読み。checkout は script の終わりに消える。 */
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { cpSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type BoardCall, type BoardCalls, readOutput } from "../src/board-call.js";
 import type { SuiteRun } from "../src/claude-cli-conformance.js";
-import { plainGit } from "./conformance-plants.js";
+import { plainGit, plantCheckout } from "./conformance-plants.js";
 
 /** script を走らせている tidepool の checkout。 */
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 
 /** 行の workspace: 試す commit(この checkout の HEAD。commit していない変更は入らない)の clone と、依存一式(この checkout の `node_modules` の写し ——
- *  sandbox は checkout の外を読めない)。homedir() の下に置き、確かめ直しも同じ checkout で撃つので script の終わりに消す。中断(SIGINT / SIGTERM)も
- *  exit を通して消す。 */
-export function plantTidepoolCheckout(): string {
-  const workspace = realpathSync(mkdtempSync(join(homedir(), ".tidepool-conformance-suite-")));
-  process.on("exit", () => rmSync(workspace, { recursive: true, force: true }));
-  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) process.once(signal, () => process.exit(code));
+ *  sandbox は checkout の外を読めない)。worker の区画の task の checkout の番地に置き(ADR 0521 決定2)、確かめ直しも同じ checkout で撃つので
+ *  script の終わりに消す。 */
+export function plantTidepoolCheckout(area: string): string {
+  const { path: workspace } = plantCheckout(area);
   plainGit(REPO, "clone", "-q", REPO, workspace);
   cpSync(join(REPO, "node_modules"), join(workspace, "node_modules"), { recursive: true, verbatimSymlinks: true });
   return workspace;

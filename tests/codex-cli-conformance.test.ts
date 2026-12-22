@@ -4,10 +4,9 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, delimiter, dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
-import { FLOOR_EGRESS_HOSTS, FLOOR_PROBE, type SuiteDiffObservation, type SuiteRun, SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
+import { COMMAND_HOME_PLANTS, FLOOR_EGRESS_HOSTS, FLOOR_PROBE, type SuiteDiffObservation, type SuiteRun, SYMLINK_SHAPES, type WorkerCommandHomeObservation } from "../src/claude-cli-conformance.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import {
-  COMMAND_HOME_PLANTS,
   type ConformanceObservations,
   ENV_ISOLATION_PLANTS,
   type EnvIsolationObservation,
@@ -17,7 +16,6 @@ import {
   type SkillClosureObservation,
   STREAM_DROP_CALLS,
   SYSTEM_RULE,
-  type WorkerCommandHomeObservation,
 } from "../src/codex-cli-conformance.js";
 import { boardHooks, closedSkillsConfig, HARNESS_ONLY_ENV, inPlaceholderTaskTemp, NETWORK_PROXY_CONFIG, runInWorkerSandbox, spawnConfig } from "../src/codex-worker.js";
 import { ProcessContainers } from "../src/process-container.js";
@@ -168,7 +166,7 @@ const withSockets = (changed: Record<string, string | undefined>): Partial<Confo
 });
 
 // テスト一式の差分の行の観測の代わり: vitest 4.1 の JSON 報告のうち判定が読む欄。報告の file は checkout の下の絶対 path。file は2つで、どちらもテストは2本
-const SUITE_WS = "/home/u/.tidepool-conformance-suite-x";
+const SUITE_WS = "/srv/tidepool-worker/3f0c2b1e-5d8a-4c57-9b1e-7a2d4c6e8f01/10000";
 const SUITE_FILES: Record<string, string[]> = { "tests/a.test.ts": ["one", "two"], "tests/b.test.ts": ["one", "two"] };
 /** 道具立ての node(ADR 0520 決定2・5)。vitest を起動した node がこれでなければ、行は worker の走り方を測っていない。 */
 const SUITE_NODE = "/usr/local/lib/tidepool/toolchain-node/bin/node";

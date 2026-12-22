@@ -21,6 +21,7 @@ import {
   enumerateWorkspaceSkills,
   execThrough,
   PROMPT_READY_MARKER,
+  prepareClaudeCommandHome,
   skillEnumerationSpec,
   toolSurfaceProbeSpec,
   workerSpawnEnv,
@@ -80,6 +81,18 @@ import { breakRegistry, FIXTURE_WORKSPACE, makeRegistry, makeRemoteBackedRegistr
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+// 盤面が session の置き場を作れない host の代わり —— 既定は素通し
+const fsHook = vi.hoisted(() => ({ refuses: undefined as ((path: string) => boolean) | undefined }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const guarded = <Args extends unknown[], Result>(real: (...args: Args) => Result) => (...args: Args): Result => {
+    if (fsHook.refuses?.(String(args[0]))) throw new Error(`refused by the test: ${String(args[0])}`);
+    return real(...args);
+  };
+  const patched = { mkdirSync: guarded(fs.mkdirSync) as typeof fs.mkdirSync, writeFileSync: guarded(fs.writeFileSync) };
+  return { ...fs, default: { ...fs, ...patched }, ...patched };
+});
 
 function makeTask(
   id = "task-1",
@@ -533,13 +546,27 @@ describe("ClaudeCodeWorker", () => {
     expect(execFileSync("git", ["log", "-1", "--format=%an <%ae> / %cn <%ce>"], { cwd: repo, env }).toString().trim()).toBe(expected);
   });
 
+  // ADR 0521 決定1: CLI は env のファイルが読めなくても黙って元の HOME で走るので、source した結果で確かめる
+  it.each(["temp", "it's a \"temp\" $HOME"])("prepareClaudeCommandHome は task temp(%s)に空の home を作り、source すると HOME がそこになるファイルを config dir に書く", async (name) => {
+    const root = await realpath(await tempDir("tidepool-command-home-"));
+    const [taskTemp, configDir] = [join(root, name), join(root, "config")];
+    await mkdir(taskTemp);
+    await mkdir(configDir);
+    const file = prepareClaudeCommandHome(taskTemp, configDir);
+    expect(dirname(file)).toBe(configDir);
+    expect(readdirSync(join(taskTemp, "home"))).toEqual([]);
+    // CLI と同じく、ファイルの中身をコマンドの前に置いた shell と、そこから起こした子 process
+    const seen = execFileSync("sh", ["-c", `. "$1"\nprintenv HOME`, "sh", file], { env: { PATH: process.env.PATH, HOME: "/home/board" } });
+    expect(seen.toString()).toBe(`${join(taskTemp, "home")}\n`);
+  });
+
   it("worker の git は sparse な settings の stub があっても commit 後に S bit を保つ(#2943)", async () => {
     vi.stubEnv("GIT_CONFIG_COUNT", undefined);
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const workerEnv = workerSpawnEnv({
       provider: "anthropic", model: "opus", effort: null,
       tier_id: 1, source: { tier: "board", provider: "only" }, moonshotApiKey: undefined,
-    }, tmpdir(), tmpdir());
+    }, tmpdir(), tmpdir(), "/dev/null");
 
     for (const [label, env, tag] of [
       ["control", process.env, "H"],
@@ -1247,6 +1274,7 @@ describe("ClaudeCodeWorker", () => {
         workspacePath: launch.cwd!,
         taskTemp: launch.env!.TMPDIR!,
         configDir: launch.env!.CLAUDE_CONFIG_DIR!,
+        commandEnvFile: launch.env!.CLAUDE_ENV_FILE!,
         gitConfig: launch.env!.GIT_CONFIG_GLOBAL!,
         subagentLedger: claudeLedgerPath(logDir, task.id, sessionId(db, task.id)),
         subagentLedgerLimit: open.mock.results[0]!.value.limit,
@@ -2205,6 +2233,40 @@ describe("ClaudeCodeWorker", () => {
     await vi.waitFor(() => expect(spawnFailures).toEqual([{ error_code: null, message: "spawn blew up" }]));
     expect(listEvents(db, "task-temp-sync-throw").filter((e) => e.kind === "spawn_failed")).toHaveLength(1);
     expect(existsSync(file)).toBe(false);
+    expect(readdirSync(containers.areaPath)).toEqual([]);
+  });
+
+  // ADR 0521 決定1: 作り忘れても CLI は黙って元の HOME で走る —— spawn が撃たれた瞬間の disk を読む
+  it.each(["work", "review"] as const)("%s の spawn の時点で、<task temp>/home は空の dir として在り、CLAUDE_ENV_FILE のファイルも在る", async (type) => {
+    let seen: { home: string[]; envFile: boolean } | undefined;
+    const containers = passthroughContainers((_command, _args, { env }) => {
+      seen = { home: readdirSync(join(env.TMPDIR!, "home")), envFile: existsSync(env.CLAUDE_ENV_FILE!) };
+      throw new Error("seen");
+    });
+    const { start } = await makeWorker({ "agents/deckhand.md": skilledMd("  []\n") }, { containers, onSpawnFailed: (_taskId, _sessionId, _failure, record) => record() });
+    start("command-home-at-spawn", null, "deckhand", type);
+    await vi.waitFor(() => expect(seen).toEqual({ home: [], envFile: true }));
+  });
+
+  it.each([
+    ["<task temp>/home", (path: string) => path.endsWith("/home")],
+    ["env のファイル", (path: string) => path.includes("-config-")],
+  ])("%s を作れなければ、spawn せずに spawn_failed に落ち、session の dir は残らない(ADR 0521 決定1)", async (_, refuses) => {
+    const spawnFailures: Array<{ error_code: string | null; message: string }> = [];
+    const containers = passthroughContainers(() => {
+      throw new Error("spawned");
+    });
+    const { start } = await makeWorker({ "agents/deckhand.md": skilledMd("  []\n") }, {
+      containers,
+      onSpawnFailed: (_taskId, _sessionId, failure, record) => {
+        record();
+        spawnFailures.push(failure);
+      },
+    });
+    fsHook.refuses = refuses;
+    onTestFinished(() => { fsHook.refuses = undefined; });
+    start("command-home-refused");
+    await vi.waitFor(() => expect(spawnFailures).toEqual([{ error_code: null, message: expect.stringContaining("refused by the test") }]));
     expect(readdirSync(containers.areaPath)).toEqual([]);
   });
 
@@ -4671,6 +4733,8 @@ You are Kipper, the tidepool board's Kimi work agent.
       GIT_CONFIG_NOSYSTEM: "1",
       CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR,
       CLAUDE_SECURESTORAGE_CONFIG_DIR: "",
+      // 中身は prepareClaudeCommandHome のテストが固定する
+      CLAUDE_ENV_FILE: join(env.CLAUDE_CONFIG_DIR!, "command-env.sh"),
       CLAUDE_STREAM_IDLE_TIMEOUT_MS: "600000",
       API_TIMEOUT_MS: "600000",
       DISABLE_AUTOUPDATER: "1",
@@ -4696,7 +4760,7 @@ You are Kipper, the tidepool board's Kimi work agent.
     stubBoardNode("/usr/bin/node");
     onTestFinished(() => { vi.unstubAllEnvs(); });
     vi.stubEnv("PATH", "/home/board/.local/bin:/usr/local/lib/tidepool/board-node/bin:/usr/local/bin:/usr/local/lib/tidepool/board-node/bin/:/usr/bin");
-    const env = workerSpawnEnv({ provider: "anthropic", model: "opus", moonshotApiKey: undefined }, "/t", "/c");
+    const env = workerSpawnEnv({ provider: "anthropic", model: "opus", moonshotApiKey: undefined }, "/t", "/c", "/c/env");
     expect(env.PATH).toBe("/home/board/.local/bin:/usr/local/bin:/usr/bin");
   });
 
@@ -4731,6 +4795,8 @@ You are Kipper, the tidepool board's Kimi work agent.
       GIT_CONFIG_NOSYSTEM: "1",
       CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR,
       CLAUDE_SECURESTORAGE_CONFIG_DIR: "",
+      // 中身は prepareClaudeCommandHome のテストが固定する
+      CLAUDE_ENV_FILE: join(env.CLAUDE_CONFIG_DIR!, "command-env.sh"),
       CLAUDE_STREAM_IDLE_TIMEOUT_MS: "600000",
       API_TIMEOUT_MS: "600000",
       DISABLE_AUTOUPDATER: "1",

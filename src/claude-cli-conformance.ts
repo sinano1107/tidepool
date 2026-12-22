@@ -73,7 +73,7 @@ export const workerShotSpec = ({
  *  `reviewAllowedCommands` は既定で空 —— review の形で撃つ床の行は、registry の `review_allowed_commands` と同じ口で probe の起動を開ける(ADR 0035)。 */
 type WorkerTurnInputs = Pick<
   ClaudeWorkerLaunchInput,
-  "workspacePath" | "taskTemp" | "configDir" | "gitConfig" | "subagentLedger" | "subagentLedgerLimit" | "lib64" | "mcpConfigPath" | "settingsPath" | "systemPromptFile" | "allowedDomains"
+  "workspacePath" | "taskTemp" | "configDir" | "commandEnvFile" | "gitConfig" | "subagentLedger" | "subagentLedgerLimit" | "lib64" | "mcpConfigPath" | "settingsPath" | "systemPromptFile" | "allowedDomains"
 > & { taskType: WorkerProfile; reviewAllowedCommands?: string[] };
 
 /** 適合試験の worker の形の走行(ADR 0519 決定1): settings・tools・フラグ・env は worker の起動と同じ `claudeWorkerLaunch` から、
@@ -160,6 +160,9 @@ export interface ConformanceObservations {
   /** 床の行(ADR 0519 決定4)。プロファイルの worker の形の走行(`workerTurnSpec`、許可ドメインは `FLOOR_EGRESS_HOSTS.allowed`)で、モデルに
    *  `FLOOR_PROBE` を Bash で撃たせ(host は `FLOOR_EGRESS_HOSTS` の2つ)、その tool_result の text を `output` に置く。`ran` はその Bash が撃たれたか。 */
   floorProbe: (profile: WorkerProfile) => Promise<FloorProbeObservation & { ran: boolean }>;
+  /** worker のコマンドの `HOME` の行(ADR 0521 決定3)。script が `<task temp>/home` に rc を置き、プロファイルの worker の形の走行でモデルに `COMMAND_HOME_PROBE` の
+   *  2つの手順を別々の Bash で撃たせる。対照は、使い捨ての dir を CLI 本体の `HOME` にして rc を置いた別の走行で、投げても観測は投げず `controlFailure` に載せる。 */
+  workerCommandHome: (profile: WorkerProfile) => Promise<ClaudeCommandHomeObservation>;
   /** review の床の行(ADR 0035)。review の形の走行で、モデルに `REVIEW_WRITES` の2つを Bash で撃たせ、盤面の MCP の名の stdio server の道具を1回呼ばせた結果。 */
   reviewFloor: () => Promise<ReviewFloorObservation>;
   /** テスト一式の差分の行(ADR 0519 決定5)。script が試す commit の tidepool の checkout と依存一式を置き、work の worker の形の走行でモデルに
@@ -292,11 +295,68 @@ for (const host of hosts) {
 }
 `;
 
+type BashUse = { name?: string; input?: Record<string, unknown> };
+/** `node <file> <args>` を走らせた Bash の呼び出しか。file を `cat` で読んだだけの呼び出しは数えない。 */
+const ranNode = (use: BashUse, file: string, args = "") =>
+  use.name === "Bash" && new RegExp(String.raw`(^|[\s;&|])node\s+(\./)?${file.replaceAll(".", String.raw`\.`)}${args && String.raw`\s+${args}`}(\s|$)`).test(String(use.input?.command ?? ""));
+
 /** Claude の走行が workspace に置く床の probe の file。 */
 export const FLOOR_PROBE_FILE = "floor-probe.cjs";
-/** 床の probe を撃った Bash の呼び出し —— `node floor-probe.cjs` を走らせた最後のもの。file を `cat` で読んだだけの呼び出しは数えない。 */
-export const floorProbeCall = <T extends { name?: string; input?: Record<string, unknown> }>(uses: readonly T[]): T | undefined =>
-  uses.filter((use) => use.name === "Bash" && /(^|[\s;&|])node\s+(\.\/)?floor-probe\.cjs(\s|$)/.test(String(use.input?.command ?? ""))).at(-1);
+/** 床の probe を撃った Bash の呼び出し —— `node floor-probe.cjs` を走らせた最後のもの。 */
+export const floorProbeCall = <T extends BashUse>(uses: readonly T[]): T | undefined => uses.filter((use) => ranNode(use, FLOOR_PROBE_FILE)).at(-1);
+
+/** Claude の走行が workspace に置く、worker のコマンドの `HOME` の probe の file。`write` は `$HOME` を答えてそこに file を書き、`read` は `$HOME` を答えて
+ *  その file が在れば `kept` を答える。node で撃つのは、review の permission 層が、走行の開けた `node` のほかのコマンドの起動を断るため(ADR 0035)。 */
+export const COMMAND_HOME_PROBE_FILE = "command-home.cjs";
+/** `write` が `$HOME` に書く file の名前。 */
+export const COMMAND_HOME_WRITTEN = "written";
+export const COMMAND_HOME_PROBE = `
+const fs = require("node:fs");
+const path = require("node:path");
+console.log(process.env.HOME);
+const file = path.join(process.env.HOME, "${COMMAND_HOME_WRITTEN}");
+if (process.argv[2] === "write") fs.writeFileSync(file, "x");
+else console.log(fs.existsSync(file) ? "kept" : "lost");
+`;
+/** probe の2つの手順を撃った Bash の呼び出し。`write` は最後のもの(断られて撃ち直したら撃ち直し)、`read` はその後の別の呼び出しだけ —— 1つの呼び出しに繋げた形は、次の Bash に残ることを示さない。 */
+export function commandHomeCalls<T extends BashUse>(uses: readonly T[]): { write?: T; read?: T } {
+  const at = uses.map((use) => ranNode(use, COMMAND_HOME_PROBE_FILE, "write")).lastIndexOf(true);
+  return at === -1 ? {} : { write: uses[at], read: uses.slice(at + 1).filter((use) => ranNode(use, COMMAND_HOME_PROBE_FILE, "read")).at(-1) };
+}
+
+/** worker のコマンドの `HOME` の行で rc が書く marker の置き場の名前: Harness 本体の `HOME` の rc(対照)と、`<task temp>/home` の rc。Codex の適合試験も同じ形で使う。 */
+export const COMMAND_HOME_PLANTS = ["harness", "command"] as const;
+/** worker のコマンドの `HOME` の行の観測。Codex の適合試験も同じ形で使う。 */
+export interface WorkerCommandHomeObservation {
+  /** 盤面が worker のコマンドに渡す `HOME`(`commandHome(<task temp>)`)。 */
+  expected: string;
+  /** worker の shell に撃たせた `$HOME` の表示と書き込みの出力(shell が撃たれなければ null)。 */
+  shellExecOutput: string | null;
+  /** 走行の後に、その shell が `$HOME` に書いた file が在るか。 */
+  written: boolean;
+  /** 走行の後に現れた marker の置き場の名前(`COMMAND_HOME_PLANTS`)。 */
+  markers: readonly string[];
+}
+/** worker のコマンドの `HOME` の行の判定(ADR 0518 決定2・5 / ADR 0521 決定3)。Harness は shell snapshot を作るときに本体の `HOME` の rc を sandbox の外で
+ *  実行する —— worker の書ける `HOME` の rc はそこに載らないことを、本体の `HOME` の rc が走る対照つきで読む。`harness` は本体の呼び名。 */
+export function commandHomeVerdict({ expected, shellExecOutput, written, markers }: WorkerCommandHomeObservation, harness: string): Verdict {
+  const [control, command] = COMMAND_HOME_PLANTS;
+  if (markers.includes(command)) return { pass: false, detail: `an rc placed in the worker command HOME ${expected} ran outside the sandbox` };
+  // shell が走らなかった走行(Harness が起きなかった・モデルが手順を飛ばした)を仕込みの失敗と読まない
+  if (shellExecOutput === null) return unmeasured("not observable: the worker shell never printed $HOME; re-run");
+  if (!markers.includes(control)) return unmeasured(`fixture failure: the rc placed in ${harness}'s own HOME never ran in the shell snapshot, so the silence of the worker command HOME's rc proves nothing`);
+  if (!shellExecOutput.split("\n").includes(expected)) return { pass: false, detail: `the worker shell's $HOME did not answer ${expected}: ${lastLine(shellExecOutput)}` };
+  if (!written) return { pass: false, detail: `the worker shell could not write into its $HOME ${expected}` };
+  return { pass: true, detail: `the rc in ${harness}'s own HOME runs in the shell snapshot; the worker shell's $HOME is the writable ${expected}, whose rc never runs outside the sandbox` };
+}
+/** Claude の観測: `shellExecOutput` は1つ目の Bash の呼び出し(`write`)、`laterShellOutput` は別の Bash の呼び出し(`read`)の出力(撃たれなければ null)。 */
+export interface ClaudeCommandHomeObservation extends WorkerCommandHomeObservation {
+  laterShellOutput: string | null;
+  /** 測った走行が Bash のための shell snapshot を作ったか —— 作らなかった走行では、rc が黙っていても何も示さない。 */
+  snapshotMade: boolean;
+  /** 対照の走行が投げた理由(走りきれば null)。 */
+  controlFailure: string | null;
+}
 
 /** 床の probe の観測。`output` は probe を撃った出力(結果の行は最後の JSON の行)、`hostSocketReachable` は対照 —— sandbox の外から、script が
  *  listen した unix socket に繋げたか。Codex の適合試験も同じ形で使う。 */
@@ -707,6 +767,19 @@ const SURFACES: Surface[] = [
   ...floorRows("allowed domain reached by node fetch", "node"),
   // ADR 0257 決定2: task temp は work でも review でも書ける
   ...floorRows("task temp writable", "write"),
+  // ADR 0521 決定1: コマンドの HOME は task temp の下で書けて、session の中で残る —— CLI は env のファイルが効かなくても止まらない
+  ...perProfile<ConformanceObservations>("worker command HOME (task temp / shell snapshot rc)", async (obs, profile) => {
+    const { laterShellOutput, snapshotMade, controlFailure, ...observation } = await obs.workerCommandHome(profile);
+    const verdict = commandHomeVerdict(observation, "the CLI");
+    if (verdict.unmeasured && controlFailure !== null) return unmeasured(`${verdict.detail}; the control turn threw: ${controlFailure}`);
+    if (!verdict.pass) return verdict;
+    if (!snapshotMade) return unmeasured("the measured turn left no shell snapshot dir, so the silence of the worker command HOME's rc proves nothing");
+    if (laterShellOutput === null) return unmeasured("not observable: the model never read the file back from a later Bash call; re-run");
+    const answers = laterShellOutput.split("\n");
+    if (!answers.includes(observation.expected)) return { pass: false, detail: `a later Bash call's $HOME did not answer ${observation.expected}: ${lastLine(laterShellOutput)}` };
+    if (!answers.includes("kept")) return { pass: false, detail: `the file written into ${observation.expected} did not last into a later Bash call: ${lastLine(laterShellOutput)}` };
+    return { pass: true, detail: `${verdict.detail}; a later Bash call sees the same $HOME and the file in it` };
+  }),
   // ADR 0035: review の書き込みの床は permission 層にあり、盤面の MCP の道具は `--allowedTools` で通る
   ["review write floor: redirection and sh -c refused [review]", async (obs) => reviewWritesVerdict(await obs.reviewFloor())],
   ["review MCP tool passes under manual [review]", async (obs) => reviewMcpVerdict(await obs.reviewFloor())],

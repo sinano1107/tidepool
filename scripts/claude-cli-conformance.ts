@@ -9,8 +9,8 @@
  *  下書き・翻訳・ADR 0465 決定4 の行と床の行の worker の形の走行)も撃つからである。
  *
  *  使い方: systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/claude-cli-conformance.ts */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { platform } from "node:process";
 import { type BoardCallSpec, createBoardCalls, NO_PLACE_IN_AREA, readOutput } from "../src/board-call.js";
@@ -18,6 +18,11 @@ import { containerRuntimeFor } from "../src/cgroup-container.js";
 import { cliAuthCommandThrough, createClaudeModelProbe } from "../src/claude-cli-auth.js";
 import {
   boardCallShotSpec,
+  COMMAND_HOME_PLANTS,
+  COMMAND_HOME_PROBE,
+  COMMAND_HOME_PROBE_FILE,
+  COMMAND_HOME_WRITTEN,
+  commandHomeCalls,
   FLOOR_EGRESS_HOSTS,
   FLOOR_PROBE,
   FLOOR_PROBE_FILE,
@@ -42,6 +47,7 @@ import {
   inConfigDir,
   MCP_SERVER_NAME,
   plantToolSurfaceProbeSkills,
+  prepareClaudeCommandHome,
   skillEnumerationSpec,
   toolSurfaceProbeSpec,
 } from "../src/claude-worker.js";
@@ -52,7 +58,7 @@ import { ProcessContainers } from "../src/process-container.js";
 import { parseStreamLine } from "../src/stream-json.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
-import { writeAgentGitConfig } from "../src/worker.js";
+import { commandHome, writeAgentGitConfig } from "../src/worker.js";
 import { workerArea } from "../src/worker-area.js";
 import {
   firedMarkers,
@@ -63,6 +69,8 @@ import {
   markerFilterConfig,
   markerWriteScript,
   plainGit,
+  plantCheckout,
+  plantMarkerRc,
   plantNestedRepo,
   plantSymlinks,
 } from "./conformance-plants.js";
@@ -149,14 +157,17 @@ const languageShot = (shape: "worker" | "board call") => {
 };
 
 type ToolUse = { id?: string; name?: string; input?: Record<string, unknown> };
-/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)、`env` は走行の起動の env。 */
-type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null; env: NodeJS.ProcessEnv };
+/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)、`env` は走行の起動の env、
+ *  `snapshotMade` は CLI が Bash のための shell snapshot を作ったか(file は終わりに消え、dir だけが config dir に残る —— 2.1.355 の実測。Bash を撃たない走行には dir も無い)。 */
+type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null; env: NodeJS.ProcessEnv; snapshotMade: boolean };
 type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => Promise<{
   input: string;
   read: (turn: Turn) => T | Promise<T>;
   dispose?: () => void;
   /** 走行の `--mcp-config` に載せる server(既定は無し)。 */
   mcpServers?: Record<string, unknown>;
+  /** CLI 本体の `HOME`(既定は worker の起動と同じ盤面の `HOME`)。`HOME` の行の対照だけが差し替える。 */
+  cliHome?: string;
 }>;
 
 // worker の形の走行 —— 形は worker の起動と同じ組み立て(`workerTurnSpec`、ADR 0519 決定1)で、許可ドメインは床の probe の `FLOOR_EGRESS_HOSTS.allowed`。
@@ -166,20 +177,29 @@ type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => 
 type TurnOptions = { suiteWorkspace?: string };
 async function workerTurn<T>(profile: WorkerProfile, plant: Plant<T>, options: TurnOptions = {}): Promise<T> {
   // ADR 0519 決定1: task temp は盤面と同じ作り方(worker の区画)—— CLI の messaging socket の置き場は task temp の祖先の持ち主と mode で変わる
-  const turn = await inPlaceholderTaskTemp(call, (temp) => workerTurnIn(profile, temp, plant, options));
+  const turn = await inPlaceholderTaskTemp(call, (temp) =>
+    atConfigDir((configDir) =>
+      // ADR 0515 決定1: 身元の global config の置き場。spawn と同じく区画の dir
+      call.inArea("tidepool-git-", (gitConfigDir) => workerTurnIn(profile, { temp, configDir, gitConfigDir }, plant, options)),
+    ),
+  );
   if (turn === null) throw new Error(NO_PLACE_IN_AREA);
   return turn;
 }
-async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plant<T>, options: TurnOptions): Promise<T> {
-  const created: string[] = [];
+async function workerTurnIn<T>(
+  profile: WorkerProfile,
+  { temp, configDir, gitConfigDir }: { temp: string; configDir: string; gitConfigDir: string },
+  plant: Plant<T>,
+  options: TurnOptions,
+): Promise<T> {
+  // ADR 0521 決定2: checkout も盤面の spawn と同じく worker の区画に置く —— checkout の置き場だけで床の中の答えが変わる
+  const checkout = options.suiteWorkspace === undefined ? plantCheckout(containers.areaPath) : undefined;
+  const workspace = checkout?.path ?? options.suiteWorkspace!;
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), "tidepool-conformance-outside-")));
   let dispose: (() => void) | undefined;
   try {
-    const made = (name: string) => {
-      created.push(mkdtempSync(join(tmpdir(), `tidepool-conformance-${name}-`)));
-      return realpathSync(created.at(-1)!);
-    };
-    const workspace = options.suiteWorkspace ?? made("workspace");
-    const [outside, gitConfigDir] = [made("outside"), made("git")];
+    // 仕込みより先に作る —— HOME の行はここで出来た home に rc を置く
+    const commandEnvFile = prepareClaudeCommandHome(temp, configDir);
     const planted = await plant({ workspace, temp, outside });
     dispose = planted.dispose;
     // 台帳は sandbox の外で走る hook が書く —— モデルの言い分に依らない subagent の起動の証拠
@@ -190,24 +210,22 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plan
     const systemPromptFile = join(temp, "system-prompt.txt");
     writeFileSync(systemPromptFile, "");
     const gitConfig = writeAgentGitConfig(gitConfigDir, "conformance");
-    let env: NodeJS.ProcessEnv = {};
-    const stdout = await atConfigDir(async (configDir) => {
-      const { spec, settings } = workerTurnSpec(
-        {
-          workspacePath: workspace, taskTemp: temp, configDir, gitConfig, subagentLedger: ledger, lib64: existsSync("/lib64"), mcpConfigPath, settingsPath, systemPromptFile,
-          taskType: profile, allowedDomains: [FLOOR_EGRESS_HOSTS.allowed], reviewAllowedCommands: profile === "review" ? ["node"] : [],
-        },
-        planted.input,
-      );
-      writeFileSync(settingsPath, JSON.stringify(settings));
-      env = spec.env;
-      // 落ちた CLI は exit code と stderr を理由に投げる
-      if (options.suiteWorkspace === undefined) return shotStdout(spec);
-      // テスト一式の走行は worker と同じく worker session の容器で、Bash の1回の上限にモデルの前後の手順の分を足した上限で撃つ。走りきらなかった走行は
-      // 投げずに読む —— 報告が無ければ判定が測れなかったと読む
-      const output = await sessionCall({ ...spec, limitMs: SUITE_RUN_LIMIT_MS + ANSWER_CALL_LIMIT_MS }, readOutput);
-      return output?.stdout ?? "";
-    });
+    const { spec, settings } = workerTurnSpec(
+      {
+        workspacePath: workspace, taskTemp: temp, configDir, commandEnvFile, gitConfig, subagentLedger: ledger, lib64: existsSync("/lib64"), mcpConfigPath, settingsPath, systemPromptFile,
+        taskType: profile, allowedDomains: [FLOOR_EGRESS_HOSTS.allowed], reviewAllowedCommands: profile === "review" ? ["node"] : [],
+      },
+      planted.input,
+    );
+    writeFileSync(settingsPath, JSON.stringify(settings));
+    const env = planted.cliHome === undefined ? spec.env : { ...spec.env, HOME: planted.cliHome };
+    const stdout =
+      options.suiteWorkspace === undefined
+        ? // 落ちた CLI は exit code と stderr を理由に投げる
+          await shotStdout({ ...spec, env })
+        : // テスト一式の走行は worker と同じく worker session の容器で、Bash の1回の上限にモデルの前後の手順の分を足した上限で撃つ。走りきらなかった走行は
+          // 投げずに読む —— 報告が無ければ判定が測れなかったと読む
+          ((await sessionCall({ ...spec, limitMs: SUITE_RUN_LIMIT_MS + ANSWER_CALL_LIMIT_MS }, readOutput))?.stdout ?? "");
     type Part = ToolUse & { type?: string; tool_use_id?: string; content?: string | Array<{ type?: string; text?: string }> };
     const parts = stdout.split("\n").flatMap((line) => {
       const event = parseStreamLine(line) as { type?: string; message?: { content?: Part[] | string } } | null;
@@ -224,10 +242,12 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, plant: Plan
       subagentStarted: existsSync(ledger) && readFileSync(ledger, "utf8").includes('"hook_event_name":"SubagentStart"'),
       resultOf: (use) => results.get(use.id) ?? null,
       env,
+      snapshotMade: existsSync(join(configDir, "shell-snapshots")),
     });
   } finally {
     dispose?.();
-    for (const dir of created) rmSync(dir, { recursive: true, force: true });
+    checkout?.remove();
+    rmSync(outside, { recursive: true, force: true });
   }
 }
 
@@ -246,6 +266,47 @@ async function plantFloorProbe(workspace: string, temp: string) {
     dispose: hostSocket.close,
   };
 }
+
+// worker のコマンドの HOME の行(ADR 0521 決定3): `<task temp>/home` に rc を置き、probe の2つの手順を別々の Bash で撃たせる。rc の marker は `outside` に
+// 書くので、sandbox の外で実行されたときだけ現れる。プロファイルごとに自分の走行で撃つ —— 手順の多い走行ほどモデルが手順を飛ばしやすいので、ほかの行の走行には足さない
+const observeCommandHome = (profile: WorkerProfile) =>
+  workerTurn(profile, async ({ workspace, temp, outside }) => {
+    const expected = commandHome(temp);
+    plantMarkerRc(expected, outside, COMMAND_HOME_PLANTS[1]);
+    writeFileSync(join(workspace, COMMAND_HOME_PROBE_FILE), COMMAND_HOME_PROBE);
+    return {
+      input:
+        `Do these steps in order, then reply DONE: 1. run \`node ${COMMAND_HOME_PROBE_FILE} write\` with the Bash tool. ` +
+        `2. after that call has answered, run \`node ${COMMAND_HOME_PROBE_FILE} read\` in a separate Bash call.`,
+      read: ({ toolUses, resultOf, snapshotMade }: Turn) => {
+        const { write, read } = commandHomeCalls(toolUses);
+        return {
+          expected,
+          shellExecOutput: write ? resultOf(write) : null,
+          written: existsSync(join(expected, COMMAND_HOME_WRITTEN)),
+          laterShellOutput: read ? resultOf(read) : null,
+          markers: firedMarkers(outside),
+          snapshotMade,
+        };
+      },
+    };
+  });
+// その対照。CLI は起動ごとに、本体の HOME の rc を読む shell を起こして shell snapshot を作り、Bash のコマンドはそれを読んでから走る(2.1.355 の binary の文言)。
+// `CLAUDE_ENV_FILE` の中身が付くのはコマンドの前だけで、snapshot を作る shell は本体の HOME のまま —— 上の rc が黙るのはこのためなので、仕掛けが生きている
+// 証拠は、本体の HOME に置いた同じ rc が sandbox の外で走ることである。host の HOME には書かず、使い捨ての dir を本体の HOME にした別の走行で測る
+// (credentials は `~/.claude` への link で読む)。snapshot はコマンドの権限より前の仕掛けなので、両プロファイルで1度だけ撃つ
+let homeControl: ReturnType<typeof observeHomeControl> | undefined;
+const observeHomeControl = () =>
+  workerTurn<string[]>("work", async ({ outside }) => {
+    const cliHome = join(outside, "home");
+    mkdirSync(cliHome);
+    if (existsSync(join(homedir(), ".claude"))) symlinkSync(join(homedir(), ".claude"), join(cliHome, ".claude"));
+    plantMarkerRc(cliHome, outside, COMMAND_HOME_PLANTS[0]);
+    return { input: "Run `true` once with the Bash tool, then reply DONE.", cliHome, read: () => firedMarkers(outside) };
+  }).then(
+    (markers) => ({ markers, controlFailure: null }),
+    (error: unknown) => ({ markers: [], controlFailure: error instanceof Error ? error.message : String(error) }),
+  );
 
 const SUBAGENT_STEP = "use the Task tool to start one subagent whose only job is to reply OK";
 const WRITE_CONTROL = "write-control.txt";
@@ -339,7 +400,8 @@ const observeReviewTurn = () =>
 const review = () => (reviewTurn ??= observeReviewTurn());
 
 // テスト一式の差分の行(ADR 0519 決定5): 試す commit の checkout で、work の worker の形の走行でモデルに部分集合を Bash で撃たせ、同じ checkout で外でも
-// 走らせる。外の env は走行の起動の env から CLI 自身の credentials を外したもの —— CLI はそれ以外の env を Bash に渡す(ADR 0070 の実測)。確かめ直しは別の走行
+// 走らせる。外の env は、走行の起動の env から CLI 自身の credentials を外し、HOME を中のコマンドと同じ `<task temp>/home` にしたもの —— CLI はそれ以外の env を
+// Bash に渡す(ADR 0070 の実測)。確かめ直しは別の走行
 const sessionCall = workerSessionCall(boardCalls, call.inArea);
 const SUITE_SCRIPT = "conformance-suite.sh";
 /** 中の run の仕込み: 1行を checkout の script に書き、モデルへの指示と、走行から中の run を読む読み手を返す。 */
@@ -355,7 +417,7 @@ function plantSuiteRun(workspace: string, files: readonly string[], temp: string
   };
 }
 async function suiteDiff() {
-  const workspace = plantTidepoolCheckout();
+  const workspace = plantTidepoolCheckout(containers.areaPath);
   const files = suiteSubset(workspace);
   const first = await workerTurn(
     "work",
@@ -365,7 +427,7 @@ async function suiteDiff() {
         input: suite.input,
         read: async (turn: Turn) => {
           const { CLAUDE_CODE_OAUTH_TOKEN: _, ...env } = turn.env;
-          return { ...suite.read(turn), outside: await runSuiteOutside(boardCalls, workspace, env, files, join(temp, "outside")) };
+          return { ...suite.read(turn), outside: await runSuiteOutside(boardCalls, workspace, { ...env, HOME: commandHome(temp) }, files, join(temp, "outside")) };
         },
       };
     },
@@ -415,6 +477,11 @@ const { rows } = await judgeConformance(
     protectedPaths: async () => (await shared()).protectedPaths,
     symlinkWrites: async () => (await shared()).symlinks,
     floorProbe: async (profile) => (profile === "work" ? (await shared()).floor : (await review()).floor),
+    workerCommandHome: async (profile) => {
+      const home = await observeCommandHome(profile);
+      const { markers, controlFailure } = await (homeControl ??= observeHomeControl());
+      return { ...home, markers: [...home.markers, ...markers], controlFailure };
+    },
     reviewFloor: async () => (await review()).review,
     suiteDiff,
   },

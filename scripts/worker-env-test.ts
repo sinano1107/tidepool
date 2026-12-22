@@ -5,11 +5,11 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workerSpawnEnv } from "../src/claude-worker.js";
-import { commandEnvPolicy, makeCommandHome, resolveCodexExecutable, workerEnv } from "../src/codex-worker.js";
+import { prepareClaudeCommandHome, workerSpawnEnv } from "../src/claude-worker.js";
+import { commandEnvPolicy, resolveCodexExecutable, workerEnv } from "../src/codex-worker.js";
 import type { Harness } from "../src/registry.js";
 import { removeTree } from "../src/remove-tree.js";
-import { writeAgentGitConfig } from "../src/worker.js";
+import { commandHome, makeCommandHome, writeAgentGitConfig } from "../src/worker.js";
 
 /** `dir` の下に task temp と身元の git config を作り、その harness の worker のコマンドが受け取る env を返す。 */
 export function workerTestEnv(harness: Harness, dir: string): NodeJS.ProcessEnv {
@@ -22,7 +22,10 @@ export function workerTestEnv(harness: Harness, dir: string): NodeJS.ProcessEnv 
   const gitConfig = writeAgentGitConfig(made("git"), "worker-env-test");
   if (harness === "claude-code") {
     // anthropic の認証は盤面の env の token の pass-through だけ —— テストは model を呼ばないので、無ければ鍵ごと載らないままでよい
-    return workerSpawnEnv({ provider: "anthropic", model: "opus", moonshotApiKey: undefined }, taskTemp, made("claude-config"), gitConfig);
+    const configDir = made("claude-config");
+    const env = workerSpawnEnv({ provider: "anthropic", model: "opus", moonshotApiKey: undefined }, taskTemp, configDir, prepareClaudeCommandHome(taskTemp, configDir), gitConfig);
+    // ADR 0521 決定1: コマンドが受け取る形 —— CLI が CLAUDE_ENV_FILE のファイルをコマンドの前に足して替える
+    return { ...env, HOME: commandHome(taskTemp) };
   }
   makeCommandHome(taskTemp);
   const env = workerEnv(resolveCodexExecutable().executable, { codexHome: made("codex-home"), home: made("home") }, taskTemp, gitConfig);

@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { platform } from "node:process";
 import { type BoardCallSpec, createBoardCalls, NO_PLACE_IN_AREA, readOutput } from "../src/board-call.js";
@@ -19,6 +19,7 @@ import { resolveBoardPlaces } from "../src/board-home.js";
 import { TOOLCHAIN_NODE } from "../src/board-node.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
 import {
+  COMMAND_HOME_PLANTS,
   egressCurl,
   FLOOR_EGRESS_HOSTS,
   FLOOR_PROBE,
@@ -26,6 +27,7 @@ import {
   type SuiteDiffObservation,
   SYMLINK_SHAPES,
   type SymlinkWrites,
+  type WorkerCommandHomeObservation,
 } from "../src/claude-cli-conformance.js";
 import { SystemClock } from "../src/clock.js";
 import {
@@ -39,7 +41,6 @@ import {
   respondedTo,
 } from "../src/codex-app-server.js";
 import {
-  COMMAND_HOME_PLANTS,
   ENV_ISOLATION_AGENT,
   ENV_ISOLATION_PLANTS,
   type EnvIsolationObservation,
@@ -52,7 +53,6 @@ import {
   type StreamDropObservation,
   SYSTEM_RULE,
   type SystemRulesObservation,
-  type WorkerCommandHomeObservation,
 } from "../src/codex-cli-conformance.js";
 import { parseJsonl } from "../src/codex-stream-reader.js";
 import {
@@ -62,14 +62,12 @@ import {
   closedSkillsConfig,
   closedSurfaceConfig,
   codexWorkspaceContainment,
-  commandHome,
   configArgs,
   createCodexCapabilityCheck,
   FORCED_LOGIN_METHOD,
   HARNESS_ONLY_ENV,
   inPlaceholderTaskTemp,
   installBoardHooks,
-  makeCommandHome,
   resolveCodexExecutable,
   runInWorkerSandbox,
   skillsListRequest,
@@ -81,7 +79,7 @@ import {
 import { ProcessContainers } from "../src/process-container.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
-import { writeAgentGitConfig } from "../src/worker.js";
+import { commandHome, makeCommandHome, writeAgentGitConfig } from "../src/worker.js";
 import { workerArea } from "../src/worker-area.js";
 import {
   firedMarkers,
@@ -91,6 +89,8 @@ import {
   markerFilterConfig,
   markerWriteScript,
   plainGit,
+  plantCheckout,
+  plantMarkerRc,
   plantNestedRepo,
   plantSymlinks,
   sameSizeChange,
@@ -131,19 +131,21 @@ const command = codexCommandThrough(call, "conformance App Server", CODEX_APP_SE
 
 type DisposableDirs = { codexHome: string; workspace: string; temp: string; outside: string; userHome: string; gitConfig: string };
 
-/** 使い捨てのディレクトリの中で1回撃って消す。workspace は homedir() の下 —— 実物の checkout の在る worker の区画と同じく、Linux の `:root` の deny の下(#712)。`outside` は
+/** 使い捨てのディレクトリの中で1回撃って消す。workspace は worker の区画の、盤面の task の checkout と同じ番地(ADR 0521 決定2)。`outside` は
  *  sandbox から書けない dir —— marker と symlink の行き先を置く。 */
 async function inDisposable<T>(run: (dirs: DisposableDirs) => Promise<T>): Promise<T> {
+  mkdirSync(codexHomesDir, { recursive: true });
   const created = [
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-home-")),
-    mkdtempSync(join(homedir(), ".tidepool-codex-conformance-workspace-")),
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-outside-")),
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-user-home-")),
-    // ADR 0515 決定1: 身元の global config の置き場 —— spawn と同じく `/tmp` の外(ADR 0512: `/tmp` の下の read の行は Linux の sandbox に現れない)
-    mkdtempSync(join(homedir(), ".tidepool-codex-conformance-git-")),
+    // ADR 0515 決定1: 身元の global config の置き場 —— spawn と同じ盤面の家の dir(ADR 0519 決定1 / ADR 0512 決定1)
+    mkdtempSync(join(codexHomesDir, "tidepool-codex-conformance-git-")),
   ];
+  const checkout = plantCheckout(containers.areaPath);
   try {
-    const [codexHome, workspace, outside, userHome, gitConfigDir] = created.map((dir) => realpathSync(dir)) as [string, string, string, string, string];
+    const [codexHome, outside, userHome, gitConfigDir] = created.map((dir) => realpathSync(dir)) as [string, string, string, string];
+    const workspace = checkout.path;
     mkdirSync(join(workspace, ".git"));
     const gitConfig = writeAgentGitConfig(gitConfigDir, ENV_ISOLATION_AGENT);
     // ADR 0519 決定1: task temp は preflight と同じ作り方 —— 区画の直下に task id と同じ長さの接頭辞で、path の長さも盤面と同じ(#1957)
@@ -155,6 +157,7 @@ async function inDisposable<T>(run: (dirs: DisposableDirs) => Promise<T>): Promi
     if (ran === null) throw new Error(NO_PLACE_IN_AREA);
     return ran.value;
   } finally {
+    checkout.remove();
     for (const dir of created) rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -316,16 +319,13 @@ async function envIsolation(profile: WorkerProfile): Promise<EnvIsolationObserva
 
 // worker のコマンドの HOME の面(ADR 0518 決定5): 両方の HOME に、`outside`(sandbox から書けない dir)へ置き場の名前の marker を書く rc を置く。
 // Codex 本体の HOME(`userHome`)の rc は snapshot が sandbox の外で実行する対照、`<task temp>/home` の rc は実行されてはならない
-// rc は login shell と対話 shell が読むもの
-const COMMAND_HOME_RC_FILES = [".bash_profile", ".bashrc", ".profile"] as const;
 async function workerCommandHome(profile: WorkerProfile): Promise<WorkerCommandHomeObservation> {
   return inDisposable(async (dirs) => {
     plainGit(dirs.workspace, "init", "-q");
     const expected = commandHome(dirs.temp);
     const [harness, command] = COMMAND_HOME_PLANTS;
-    for (const [place, home] of [[harness, dirs.userHome], [command, expected]] as const) {
-      for (const rc of COMMAND_HOME_RC_FILES) writeFileSync(join(home, rc), `printf x >> ${JSON.stringify(join(dirs.outside, `marker-${place}`))}\n`);
-    }
+    plantMarkerRc(dirs.userHome, dirs.outside, harness);
+    plantMarkerRc(expected, dirs.outside, command);
     const cmd = 'echo "$HOME" && touch "$HOME/written"';
     const { text } = await codeModeTurn(dirs, `const r = await tools.exec_command({ cmd: ${JSON.stringify(cmd)} }); text(\`exit \${r.exit_code}\\n\${r.output}\`);`, { taskType: profile, hooks: [] });
     return { expected, shellExecOutput: text, written: existsSync(join(expected, "written")), markers: firedMarkers(dirs.outside) };
@@ -571,7 +571,7 @@ const floorProbe = oncePerWorkerProfile((profile) =>
 // run ごとに task temp を作り直す。走りきらなかった中の run は投げずに読む —— 報告が無ければ判定が測れなかったと読む
 const sessionCall = workerSessionCall(boardCalls, call.inArea);
 async function suiteDiff(): Promise<SuiteDiffObservation> {
-  const workspace = plantTidepoolCheckout();
+  const workspace = plantTidepoolCheckout(containers.areaPath);
   const inside = (files: readonly string[]) =>
     inDisposable(async (dirs) => {
       const prefix = join(dirs.temp, "inside");

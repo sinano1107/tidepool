@@ -731,7 +731,7 @@ const namedClosureUnreadable = (named: WorkspaceConfig, what: string, made: stri
   );
 
 /** 検査の間だけ disk にある checkout。`remove` は検査のどの出口でも呼ぶ。 */
-type ThrowawayCheckout = { path: string; remove: () => void };
+export type ThrowawayCheckout = { path: string; remove: () => void };
 
 /** ADR 0379 決定2: 封じ込めの検査が列挙させる使い捨ての checkout —— task の checkout と同じ作り手で、同じ区画の下に、閉包を全部持つ複製で
  *  作る(ADR 0411 決定7)。名前の場所には何も書かない。`from` は `source` を引く repo(既定は名前の場所)。作れなければ作りかけを残さず投げる ——
@@ -752,6 +752,14 @@ function openThrowawayCheckout(named: WorkspaceConfig, area: string, source: str
     }
     throw err;
   }
+}
+
+/** ADR 0521 決定2: task の無い検査(版上げの適合試験)の worker の形の走行の checkout になる空の dir —— task の checkout と同じ番地に作り、path の形と長さで
+ *  床の答えを変えない。鍵は task id と同じ形の使い捨ての id で、盤面の記録には載らない。pickup の event id は5桁に置く(番地の長さを左右するのはその桁数だけ)。 */
+export function openPlaceholderTaskCheckout(area: string): ThrowawayCheckout {
+  const at = CHECKOUT_LAYOUT.task.at(area, randomUUID(), 10_000);
+  mkdirSync(at, { recursive: true });
+  return { path: realpathSync(at), remove: () => removeBoardCheckout(at, CHECKOUT_LAYOUT.task.parents) };
 }
 
 /** 開いた使い捨ての checkout を `use` に渡し、どの出口でも消す。 */

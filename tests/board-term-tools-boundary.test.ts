@@ -123,7 +123,7 @@ it("テスト2: tool の文に出た盤面の語は、出所の定義を運ぶ�
 
 it("worker の tool の説明は、Claude worker の spawn が CLI に渡す説明の上限より短い —— 末尾の定義が切られない(#3977)", async () => {
   await renderAll();
-  const cap = Number(workerSpawnEnv({ provider: "anthropic" } as Parameters<typeof workerSpawnEnv>[0], "/tmp", "/tmp").CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH);
+  const cap = Number(workerSpawnEnv({ provider: "anthropic" } as Parameters<typeof workerSpawnEnv>[0], "/tmp", "/tmp", "/dev/null").CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH);
   expect(workerDescriptions
     .filter(({ description }) => description.length >= cap)
     .map(({ reader, name, description }) => ({ reader, name, length: description.length }))).toEqual([]);

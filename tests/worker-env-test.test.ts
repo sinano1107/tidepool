@@ -1,11 +1,12 @@
-import { readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { workerTestEnv } from "../scripts/worker-env-test.js";
 import { workerSpawnEnv } from "../src/claude-worker.js";
 import { commandEnvPolicy, resolveCodexExecutable, workerEnv } from "../src/codex-worker.js";
 import { tempDir } from "./temp-dir.js";
 
-type Paths = Record<"TMPDIR" | "HOME" | "CODEX_HOME" | "CLAUDE_CONFIG_DIR" | "GIT_CONFIG_GLOBAL", string>;
+type Paths = Record<"TMPDIR" | "HOME" | "CODEX_HOME" | "CLAUDE_CONFIG_DIR" | "CLAUDE_ENV_FILE" | "GIT_CONFIG_GLOBAL", string>;
 
 // ADR 0520 決定6: CI の job の env は worker の spawn の env を組む関数から取り、手で写さない
 describe("workerTestEnv", () => {
@@ -19,11 +20,12 @@ describe("workerTestEnv", () => {
     expect(readFileSync(GIT_CONFIG_GLOBAL, "utf8")).toContain("[user]");
   });
 
-  it("Claude は workerSpawnEnv を返す", async () => {
+  it("Claude は workerSpawnEnv を、コマンドが受け取る HOME(<task temp>/home)に替えた形で返す(ADR 0521 決定1)", async () => {
     const env = workerTestEnv("claude-code", await tempDir("tidepool-worker-env-"));
-    const { TMPDIR, CLAUDE_CONFIG_DIR, GIT_CONFIG_GLOBAL } = env as Paths;
-    expect(env).toEqual(workerSpawnEnv({ provider: "anthropic", model: "opus", moonshotApiKey: undefined }, TMPDIR, CLAUDE_CONFIG_DIR, GIT_CONFIG_GLOBAL));
-    expect(statSync(TMPDIR).isDirectory()).toBe(true);
+    const { TMPDIR, CLAUDE_CONFIG_DIR, CLAUDE_ENV_FILE, GIT_CONFIG_GLOBAL } = env as Paths;
+    const spawned = workerSpawnEnv({ provider: "anthropic", model: "opus", moonshotApiKey: undefined }, TMPDIR, CLAUDE_CONFIG_DIR, CLAUDE_ENV_FILE, GIT_CONFIG_GLOBAL);
+    expect(env).toEqual({ ...spawned, HOME: join(TMPDIR, "home") });
+    expect(readdirSync(join(TMPDIR, "home"))).toEqual([]);
     expect(readFileSync(GIT_CONFIG_GLOBAL, "utf8")).toContain("[user]");
   });
 });

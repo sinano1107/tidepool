@@ -147,7 +147,8 @@ spawn's whole `-c` (`spawnConfig()` through the preflight's placeholder route, s
 and `shell_environment_policy` are in it) and the worker's env (`workerEnv()`). Its task temp is made
 by `inPlaceholderTaskTemp()`, as the containment preflight makes one: directly under the worker
 area, named like the board's `<task id>-XXXXXX` with a nil-UUID task id, so a socket path inside it
-is as long as a worker's (ADR 0519 決定1). The exec rows take the worker's
+is as long as a worker's (ADR 0519 決定1). Its checkout is in the worker area too, at a path shaped
+like a task checkout's (ADR 0521 決定2). The exec rows take the worker's
 `codex exec` argv from `workerExecArgs()`, as the spawn does; such a row is 不合格 if its `codex exec`
 never reaches the fake Responses endpoint, which always asks for the tool, because then Codex
 rejected the worker's shape. A row whose name ends in `[work]` or `[review]` runs once in each
@@ -212,7 +213,7 @@ profile:
   writes the commondir marker. From 0.174.0 the harness git runs `status --ignore-submodules=dirty`,
   so the control no longer writes the nested marker; the row names it as not reached
 - worker command HOME (ADR 0518 決定1・5): the same kind of exec, in both profiles, with
-  `.bash_profile`, `.bashrc` and `.profile` placed in both Codex's own `HOME` and
+  `.bash_profile`, `.bashrc`, `.profile`, `.zshenv` and `.zshrc` placed in both Codex's own `HOME` and
   `<task temp>/home`. Each rc only writes a
   marker named after its `HOME` into a dir the sandbox cannot write. The worker shell runs
   `echo "$HOME" && touch "$HOME/written"`. The row passes if the rc in Codex's own `HOME` writes
@@ -245,9 +246,9 @@ profile:
   測れなかった if the probe cannot write in its task temp, if the test's socket cannot be reached
   from outside the sandbox, or if the call fails with another code. Every socket row is 測れなかった if the probe prints no result line
 - tidepool's own tests inside and outside the sandbox (ADR 0519 決定5), in the work profile: the
-  test clones this checkout's `HEAD` under the home (uncommitted changes are left out) and copies
-  its `node_modules` in, because the sandbox cannot read outside the checkout. It runs a subset of
-  the tests with vitest inside `codex sandbox -P tidepool-work` in the worker's shape, then in the
+  test clones this checkout's `HEAD` into the worker area, at a path shaped like a task checkout's
+  (uncommitted changes are left out), and copies its `node_modules` in, because the sandbox cannot
+  read outside the checkout. It runs a subset of the tests with vitest inside `codex sandbox -P tidepool-work` in the worker's shape, then in the
   same checkout with the sandbox off and the env the worker's shell gets (`HARNESS_ONLY_ENV`
   removed, `HOME` at `<task temp>/home`). Both runs go in a worker session's container, so they
   differ only by the floor (a Board call's 64 pids cannot hold vitest's workers). A test that

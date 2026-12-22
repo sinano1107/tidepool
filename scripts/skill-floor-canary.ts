@@ -27,7 +27,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { readInitEnumeration, resolveSpawnClosing, scanWorkspaceSkills, skillEnumerationSpec } from "../src/claude-worker.js";
+import { prepareClaudeCommandHome, readInitEnumeration, resolveSpawnClosing, scanWorkspaceSkills, skillEnumerationSpec } from "../src/claude-worker.js";
 import {
   exitCode,
   type Judged,
@@ -163,7 +163,7 @@ async function main(): Promise<0 | 1 | 2> {
     const gitConfigDir = join(root, label, "git");
     mkdirSync(gitConfigDir, { recursive: true });
     const { settings, args, env } = skillFloorSpawn(shape, {
-      workspace: s.ws, taskTemp: s.temp, configDir: s.config, gitConfig: writeAgentGitConfig(gitConfigDir, "canary"), ledger: s.ledger, settingsFile: s.settings,
+      workspace: s.ws, taskTemp: s.temp, configDir: s.config, commandEnvFile: prepareClaudeCommandHome(s.temp, s.config), gitConfig: writeAgentGitConfig(gitConfigDir, "canary"), ledger: s.ledger, settingsFile: s.settings,
       systemPromptFile, lib64: existsSync("/lib64"), ...close, sandbox,
     });
     writeFileSync(s.settings, JSON.stringify(settings));
