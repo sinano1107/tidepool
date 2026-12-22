@@ -1695,11 +1695,14 @@ describe("CodexWorker (ADR 0098)", () => {
       expect(quarantineQuestion(f.db, "workspaceContainment", "codex/work")?.purpose).toContain("If the skill is tracked in the repository: Push the fix to origin's main from your own clone, then answer.");
     });
 
-    it("skill 検査の途中で registry が読めなくなると、開くのは registry の止まり1枚だけで、task は spawn の失敗にならず todo の元の位置へ戻る(ADR 0444 決定3)", async () => {
+    it.each([
+      ["1段目", () => true],
+      ["2段目(使い捨ての checkout)", (cwds: readonly string[]) => cwds.some(thrownAway)],
+    ])("skill 検査の%sの途中で registry が読めなくなると、開くのは registry の止まり1枚だけで、task は spawn の失敗にならず todo の元の位置へ戻る(ADR 0444 決定3)", async (_stage, during) => {
       let breakOnce = () => {};
       const f = await onBoard({
         appServer: (args, cwds) => {
-          if (args.includes("--strict-config")) breakOnce();
+          if (args.includes("--strict-config") && during(cwds)) breakOnce();
           return answerSkillsFromDisk(args, cwds);
         },
       });

@@ -216,6 +216,7 @@ import {
   remoteBranchSha,
   type WorkspaceEntry,
 } from "./registry.js";
+import { raisedRegistryStop } from "./registry-unreadable-error.js";
 import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
@@ -2948,7 +2949,7 @@ const holdsTargetBranch = (at: string, branch: string) =>
   placeHasRepository(at) && readingWorkbench(at, () => workbenchAnswer(at, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) !== undefined);
 
 /** ADR 0373 決定9: 組の停止が開く作業台 —— 開くのは鍵ごとに冪等で、書く先の branch のある作業台は作り直さない(無視された file も人間のもの)。
- *  作りかけは開く手の規則で作り直す。返すのは修理の道の文(text B8、ADR 0382 決定4 の句)。開けなければそう言う(fail-closed)。 */
+ *  作りかけは開く手の規則で作り直す。返すのは修理の道の文(text B8、ADR 0382 決定4 の句)。開けなければそう言う(fail-closed)。registry の止まりだけは投げ直す。 */
 function containmentStopRoute(db: Db, named: WorkspaceConfig, base: string, now: Date): string {
   const branch = protectedBranch(named);
   try {
@@ -2961,6 +2962,7 @@ function containmentStopRoute(db: Db, named: WorkspaceConfig, base: string, now:
     } else opened = openWorkbench(named, base, branch);
     return `${commitFixInWorkbench(opened.path, branch)}${heldCommitsClause(opened.owner, branch)}`;
   } catch (err) {
+    if (raisedRegistryStop(err)) throw err; // ADR 0444 決定1: 止まりは立て済み —— 組の停止を重ねない
     return ` ${couldNotOpenWorkbench(err, openWorkbenchExit(branch))}`;
   }
 }

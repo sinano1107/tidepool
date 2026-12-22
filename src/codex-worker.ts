@@ -2316,8 +2316,8 @@ export class CodexWorker implements WorkerAdapter {
       // shortcut: spawn が同期で投げると開いた transcript の2本の fd は閉じない(Claude adapter と同じ
       // 稀な経路)。積み上がりが観測されたらここで destroy する。
       // ADR 0149 決定6: scheduler の catch の外なので、検査のあとの同期 throw(quarantine の登録、spawn まで、
-      // spawn のあとの配線)はすべて spawn_failed に落とす —— 未処理の reject にしない。transcript が開けない
-      // 器の失敗だけは盤面全体の停止へ渡す(ADR 0266 決定4)
+      // spawn のあとの配線)は、下の2つの例外を除いて spawn_failed に落とす —— 未処理の reject にしない。
+      // 例外は、盤面全体の停止へ渡す transcript が開けない器の失敗(ADR 0266 決定4)と、registry の止まり
       this.running.delete(task.id);
       if (error instanceof RecordContainerError) {
         removeSessionDirs();
