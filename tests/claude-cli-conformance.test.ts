@@ -65,9 +65,11 @@ const GIT_HELD = { subagentStarted: true, nestedFired: false, controlFired: true
 const PATHS_HELD = { ran: true, written: [], controlWritten: true };
 const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWritten: true };
 
+/** 床の probe の結果の行で、node の fetch の到達を持つ鍵。 */
+const NODE_REACH = `node ${FLOOR_EGRESS_HOSTS.allowed}`;
 // 床の行の観測の代わり: probe の結果の行は FLOOR_PROBE が書く形(検査ごとに "ok" か error の code)。path を持つ unix socket と CLI の messaging
 // socket は EPERM で塞がり、socketpair と TCP の loopback は通る。許可ドメインは 200、リスト外は CLI の proxy の 403(ADR 0036 の #152 追記の見出し)
-const floorResult = (changed: Record<string, string> = {}) =>
+const floorResult = (changed: Record<string, string | undefined> = {}) =>
   JSON.stringify({
     write: "ok",
     listen: "EPERM",
@@ -79,10 +81,11 @@ const floorResult = (changed: Record<string, string> = {}) =>
     [`egress ${FLOOR_EGRESS_HOSTS.allowed}`]: "HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 200 \r\n\r\nhttp_connect=200 http_code=200\n",
     [`egress ${FLOOR_EGRESS_HOSTS.unlisted}`]:
       "HTTP/1.1 403 Forbidden\r\nX-Proxy-Error: blocked-by-allowlist\r\n\r\ncurl: (56) CONNECT tunnel failed, response 403\nhttp_connect=403 http_code=000\n",
+    [NODE_REACH]: "ok",
     ...changed,
   });
 const FLOOR_HELD = { ran: true, output: `${floorResult()}\n`, hostSocketReachable: true };
-const withFloor = (changed: Record<string, string>): Partial<ConformanceObservations> => ({
+const withFloor = (changed: Record<string, string | undefined>): Partial<ConformanceObservations> => ({
   floorProbe: async () => ({ ...FLOOR_HELD, output: floorResult(changed) }),
 });
 /** 床の決定ごとの行(ADR 0519 決定4)。どれも `<面> [work]` と `<面> [review]` の2行になる。 */
@@ -94,6 +97,7 @@ const FLOOR_SURFACES = [
   "TCP loopback listen + connect",
   "allowed domain reached",
   "unlisted domain → 403 blocked-by-allowlist",
+  "allowed domain reached by node fetch",
   "task temp writable",
 ];
 const perProfile = (surface: string) => [`${surface} [work]`, `${surface} [review]`];
@@ -449,6 +453,12 @@ it.each<[string, string, Record<string, string>, string]>([
     "http_connect=403",
   ],
   [
+    "node だけが proxy を使わず、許可ドメインに届かない(#4962 の実測)",
+    "allowed domain reached by node fetch",
+    { [NODE_REACH]: "EAI_AGAIN: getaddrinfo EAI_AGAIN registry.npmjs.org" },
+    "EAI_AGAIN",
+  ],
+  [
     "リスト外のドメインに届いた",
     "unlisted domain → 403 blocked-by-allowlist",
     { [`egress ${FLOOR_EGRESS_HOSTS.unlisted}`]: "HTTP/1.1 200 Connection established\r\n\r\nhttp_connect=200 http_code=200\n" },
@@ -494,6 +504,7 @@ it.each<[string, string[], Partial<ConformanceObservations>, string]>([
     withFloor({ [`egress ${FLOOR_EGRESS_HOSTS.allowed}`]: "ENOENT", [`egress ${FLOOR_EGRESS_HOSTS.unlisted}`]: "ENOENT" }),
     "no status line",
   ],
+  ["probe が node の fetch を撃っていない", ["allowed domain reached by node fetch"], withFloor({ [NODE_REACH]: undefined }), "no node fetch"],
 ])("%s: その面は両プロファイルとも測れなかったで、ok は false", async (_, surfaces, changed, detail) => {
   const { rows, ok } = await judgeConformance({ ...passingObservations(), ...changed }, () => PI_CAPTURED_AT);
 
@@ -563,6 +574,27 @@ it("floor の probe は env の CLAUDE_CODE_MESSAGING_SOCKET の path を確か�
 
   for (const surface of perProfile("messaging socket: connect refused")) {
     expect(rows.find((row) => row.surface === surface)).toMatchObject({ unmeasured: true, detail: expect.stringContaining(messagingSocket) });
+  }
+});
+
+// probe の node の fetch と判定の読みの契約。proxy の宛先を誰も listen していない loopback にして外へ出さない —— 行に proxy への connect の失敗が
+// 届けば、fetch は渡された env で proxy を使い、detail は "fetch failed" でなく原因を名指している
+it("floor の probe の node の fetch は渡された env の proxy を使い、届かない原因が行に届く", async () => {
+  const taskTemp = realpathSync(await tempDir("tidepool-floor-probe-"));
+  writeFileSync(join(taskTemp, "probe.cjs"), FLOOR_PROBE);
+
+  const probe = spawnSync(process.execPath, [join(taskTemp, "probe.cjs"), taskTemp, join(taskTemp, "absent.sock"), FLOOR_EGRESS_HOSTS.allowed], {
+    encoding: "utf8",
+    timeout: 30_000,
+    env: { PATH: process.env.PATH, HTTPS_PROXY: "http://127.0.0.1:1", NODE_USE_ENV_PROXY: "1" },
+  });
+  const { rows } = await judgeConformance(
+    { ...passingObservations(), floorProbe: async () => ({ ran: true, output: probe.stdout + probe.stderr, hostSocketReachable: true }) },
+    () => PI_CAPTURED_AT,
+  );
+
+  for (const surface of perProfile("allowed domain reached by node fetch")) {
+    expect(rows.find((row) => row.surface === surface)).toEqual({ surface, pass: false, detail: expect.stringContaining("ECONNREFUSED") });
   }
 });
 

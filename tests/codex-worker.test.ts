@@ -987,6 +987,8 @@ describe("CodexWorker (ADR 0098)", () => {
       npm_config_cache: join(env.TMPDIR!, "npm-cache"),
       npm_config_userconfig: "/dev/null",
       npm_config_update_notifier: "false",
+      NODE_NO_WARNINGS: "1",
+      NODE_USE_ENV_PROXY: "1",
       // 中身と置き場は下の「身元の global config」のテストが固定する
       GIT_CONFIG_GLOBAL: expect.any(String),
       GIT_CONFIG_NOSYSTEM: "1",
