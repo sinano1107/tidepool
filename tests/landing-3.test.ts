@@ -18,7 +18,7 @@ import {
   registerPrPromotionFailureQuestion,
   taskIdsAwaitingLandingInWorkspace,
 } from "../src/landing.js";
-import { openQuarantineValues, RESTORE_THE_BASELINE } from "../src/quarantine.js";
+import { openQuarantineQuestion, openQuarantineValues, RESTORE_THE_BASELINE } from "../src/quarantine.js";
 import { type AuthorityProfile, type MergeDial, } from "../src/registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "../src/registry-unreadable.js";
 import {
@@ -1987,6 +1987,59 @@ it("同じ回で先の根が registry の止まりを立てた後、想定外の
 
   expect(await convergeOn(c.landing, second)).toMatchObject({ ...LANDING_FAILED, error: expect.stringContaining("the board hit a bug") });
   expect({ failures: promotionFailures(c.db, second), stops: openQuarantineValues(c.db, "registryUnreadable") }).toEqual({ failures: [], stops: [null] });
+});
+
+it("開いた PR を読み返す間に registry が1回読めなければ、開くのは registry の止まりだけで、受理の後の収束が PR を無人 merge キューに記録する(ADR 0444 決定1・4)", async () => {
+  const { db, clock, workspace, github, work } = await pushedRoot("registry-stop-opened-pr-read");
+  const registryDir = await makeRegistry();
+  let failNextRead = false;
+  const landing = createLanding({
+    defaultAgentName: "tako",
+    db,
+    clock,
+    workspace,
+    github,
+    resolveAuthority: () => profile("auto_if_ci_green"),
+    // 盤面の resolver と同じく registry を読んでから解決する —— 落ちるのは1回だけで、直後の読みは通る
+    resolveWorkspace: () => {
+      if (failNextRead) {
+        failNextRead = false;
+        const repair = breakRegistry(registryDir);
+        try {
+          loadRegistryOrStop(db, { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, clock);
+        } finally {
+          repair();
+        }
+      }
+      return workspace;
+    },
+  });
+  const read = github.getPullRequestState.bind(github);
+  vi.spyOn(github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    const state = await read(ref);
+    failNextRead = true;
+    return state;
+  });
+
+  const verdict = await convergeOn(landing, work.id);
+
+  expect({ stops: openQuarantineValues(db, "registryUnreadable"), merges: mergeQuestions(db), failures: promotionFailures(db, work.id), pr: getTask(db, work.id)!.pr_number })
+    .toEqual({ stops: [null], merges: [], failures: [], pr: null });
+  expect(verdict).toMatchObject({ kind: "failed", reason: "promotion_failed", error: expect.stringContaining("could not read the registry") });
+  expect(github.requests).toHaveLength(1);
+
+  await submitAnswer(
+    { db, pollNow() {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, registryAvailability: async () => ({ available: true }) }) },
+    getTask(db, openQuarantineQuestion(db, "registryUnreadable", null)!.id)!,
+    ["repaired by hand"],
+    undefined,
+    () => clock.now(),
+    "webui",
+  );
+
+  expect(await convergeOn(landing, work.id)).toMatchObject({ kind: "landed", prNumber: 1 });
+  expect({ merges: mergeQuestions(db), pr: getTask(db, work.id)!.pr_number, requests: github.requests.length }).toEqual({ merges: [], pr: 1, requests: 1 });
+  expect(await readOnNextTick(landing, github)).toEqual([1]);
 });
 
 // ADR 0240 決定5: 拒否文は積み残しを運ぶ面を名指しする。どちらも無ければ、盤面が運んでいる途中である

@@ -10,6 +10,7 @@ import { appendEvent, listEventsOfKinds } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { createLanding } from "../src/landing.js";
 import { quarantineStops } from "../src/quarantine.js";
+import { loadRegistryOrStop } from "../src/registry-unreadable.js";
 import { cancelTaskDirectly, getTask, listBoard, nextSlotTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import {
@@ -29,7 +30,7 @@ import { openWorkspaceWorkbench } from "../src/workspace-create.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
 import { commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, prepareAtPickup, seedTaskBranch, seedZeroPaddedTree, shimGit, WORKER_SPAWNED, withHistoryOnlyBlob, withLooseSub, withPushDuringWrap } from "./harness.js";
 import { completeThroughTaskCheckout, convergeOn } from "./landing-fixture.js";
-import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
+import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // `open_workbench` と `intake` question(ADR 0371 決定6 / ADR 0382 決定4〜6、spec #3273 group A の pin A7・A11・A13〜A15・B12 の intake の分)を
@@ -295,6 +296,23 @@ it("最初の撮りの確認が registry を読めなければ、open_workbench 
   expect(listBoard(u.db).filter((task) => task.question_quarantine_kind !== null)).toEqual([]);
   expect(existsSync(workbenchPath(u.base, { workspace: u.ws.name }))).toBe(false);
   expect(openIntakeQuestionId(u.db, u.ws.name)).toBeUndefined();
+});
+
+// ADR 0444 決定4: 止まりを立て済みの型は包みを越えて届くが、人間の扉は同じ文で理由を返す
+it("最初の撮りの確認の中で盤面の registry の読み込みが止まりを立てて投げても、open_workbench はその理由を言って拒み、workspace の Quarantine を立てない", async () => {
+  const u = await untouched();
+  await u.captureOther();
+  const registryDir = await makeRegistry();
+  breakRegistry(registryDir);
+
+  const refused = u.open(() => {
+    loadRegistryOrStop(u.db, { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, u.clock);
+    throw new Error("unreachable: the registry read throws");
+  });
+
+  await expect(refused).rejects.toThrow(DomainError);
+  await expect(refused).rejects.toThrow(/^cannot open a workbench: the board could not read the registry \(/);
+  expect(listBoard(u.db).flatMap((task) => task.question_quarantine_kind ?? [])).toEqual(["registryUnreadable"]);
 });
 
 // ADR 0383 決定2: 答える時点で基準の行が無いのは盤面 DB の直接の書き換えだけ —— Quarantine を立てずに開き直しを言う

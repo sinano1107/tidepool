@@ -32,6 +32,7 @@ import { openQuarantineQuestion, parseWorkspaceContainmentValue, type Quarantine
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
 import { type AuthorityProfile, isUnresolvableAgentError, type MergeDial, type RegistryCandidates } from "./registry.js";
 import { registryUnreadableOpen } from "./registry-unreadable.js";
+import { raisedRegistryStop } from "./registry-unreadable-error.js";
 import { repositoryLabel } from "./repo-access.js";
 import { unsettledSql } from "./task-status.js";
 import {
@@ -404,8 +405,8 @@ export function assertLandingRefs(
     // ADR 0399 決定5: 根の記録と宣言の食い違いは根の止まり —— その名前の Quarantine にせず、呼び手の根の止まりへ素で返す
     if (error instanceof DeclaredRepoMismatchError) throw error;
     const unverifiedMessage = `could not verify refs for workspace "${workspace.name}" before landing: ${(error instanceof Error ? error.message : String(error)).trim()}`;
-    // 最初の撮りの確認が registry を読めなかったのは checkout の故障ではない —— どの名前の Quarantine でもなく根の失敗にする(ADR 0373 決定13)
-    if (error instanceof FirstCaptureRegistryReadError) throw new LandingRefCheckError(unverifiedMessage);
+    // registry を読めなかったのは checkout の故障ではない —— どの名前の Quarantine でもなく根の失敗にする(ADR 0373 決定13 / ADR 0444 決定4)
+    if (error instanceof FirstCaptureRegistryReadError || raisedRegistryStop(error)) throw new LandingRefCheckError(unverifiedMessage);
     // ADR 0403 決定4: git の失敗で読めない checkout も、根ごとの question でなくその workspace の Quarantine で1回止める
     const cause = error instanceof RefsMovedError ? error : new Error(unverifiedMessage);
     quarantineWorkspace(db, workspace.name, cause, now);
@@ -631,9 +632,10 @@ export async function checkPrMergeContent(
   // ADR 0395 決定4: the path floor still needs the exact head when there is no local task branch to compare.
   const liveBase = protectedPrBaseSha(workspace, pr);
   const forPaths = liveBase !== undefined && COMMIT_OID.test(pr.head);
-  // 積み残しを比べないなら、取れない head は拒まず、祖先関係を確かめられない head と読む(ADR 0387 決定1)
+  // 積み残しを比べないなら、取れない head は拒まず、祖先関係を確かめられない head と読む(ADR 0387 決定1)。
+  // registry の失敗は取れない head に数えない —— 止まりは立て済み(ADR 0444 決定4)
   const unfetched = (error: unknown) => {
-    if (forContent || error instanceof WorkspaceRepoMismatchError) throw error;
+    if (forContent || raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError) throw error;
   };
   const fetching = forContent || forPaths || pr.head !== pr.lastPushed ? prepareFetchCommitIfMissing(db, workspace, pr.head, auth, now) : undefined;
   // ADR 0462 決定3: 人間の merge も、着地済みの commit を除くために PR の保護ブランチの履歴を読める必要がある。
@@ -1436,7 +1438,8 @@ function prepareProtectedPrBaseFetch(db: Db, workspace: WorkspaceConfig, pr: PrD
 function prepareQuestionProtectedBaseFetch(db: Db, workspace: WorkspaceConfig, pr: PrDiff, auth: GitHubAuth | undefined, now: () => Date) {
   const unreadable = (error: unknown) => {
     // ADR 0462 決定3: 問う経路は残し、読む必要がある merge の検査で止める。
-    if (error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof GhVersionError) throw error;
+    // ADR 0444 決定4: registry の失敗は止まりを立て済みなので、読めない base に数えず型のまま呼び手の catch に届ける。
+    if (raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof GhVersionError) throw error;
     return undefined;
   };
   return prepareProtectedPrBaseFetch(db, workspace, pr, auth, now)?.then((fetch) => () => {
@@ -1729,17 +1732,24 @@ export function createLanding(deps: LandingDeps): Landing {
     if (dial === "external" || workspace.repo === undefined) return undefined;
     try {
       return reviewHumanMergePaths(deps.resolveWorkspace?.(workspace.name) ?? workspace, pr);
-    } catch {
+    } catch (error) {
+      // ADR 0444 決定1: 読めない path と数えれば auto-merge を取り下げて merge question を立てる —— 止まりは立て済みなので数えない
+      if (raisedRegistryStop(error)) throw error;
       return { kind: "unreadable" } as const;
     }
   };
+  // The annotation must not block an already-required replacement question.
   const reviewMergePaths: Landing["reviewMergePaths"] = (workspace, task, pr) => {
+    let dial: MergeDial | undefined;
     try {
-      const dial = isHumanAssigned(task) ? undefined : deps.resolveAuthority?.(task.assignee, task.type)?.merge;
+      dial = isHumanAssigned(task) ? undefined : deps.resolveAuthority?.(task.assignee, task.type)?.merge;
+    } catch {
+      return undefined;
+    }
+    try {
       return mergePathReview(workspace, pr, dial);
     } catch {
-      // The annotation must not block an already-required replacement question.
-      return undefined;
+      return { kind: "unreadable" };
     }
   };
   const readPrState = async (github: GitHubClient, workspace: WorkspaceConfig, number: number): Promise<PrStateRead> => {
@@ -2872,9 +2882,10 @@ export function createLanding(deps: LandingDeps): Landing {
         let protectedWorkspace = deps.isProtectedWorkspace?.(workspace.name);
         const inspectPr = dial !== "external" && (dial !== undefined || protectedWorkspace || humanRoot);
         // ADR 0395 決定4: Check the actual PR diff, including when an earlier PR creation was recovered.
-        // ADR 0402 決定3: 版の門の拒否は読めなかった PR ではない —— 根は待ち、次の回の探索が作った PR を見つける(ADR 0241 決定4)
+        // ADR 0402 決定3: 版の門の拒否は読めなかった PR ではない —— 根は待ち、次の回の探索が作った PR を見つける(ADR 0241 決定4)。
+        // ADR 0444 決定4: registry の失敗も同じ —— 止まりは立て済みで、読めない PR に数えれば merge question を重ねる
         const unreadable = (error: unknown) => {
-          if (error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof GhVersionError) throw error;
+          if (raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof GhVersionError) throw error;
           return undefined;
         };
         const openedPr = inspectPr ? await readPrState(github, workspace, prNumber).catch(unreadable) : undefined;
@@ -3344,7 +3355,7 @@ export function createLanding(deps: LandingDeps): Landing {
                 now,
                 compareRefs: () => assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now()),
               }).catch((error) => {
-                if (error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof LandingRefCheckError) throw error;
+                if (raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof LandingRefCheckError) throw error;
                 return null;
               })
               : null;
@@ -3440,7 +3451,7 @@ export function createLanding(deps: LandingDeps): Landing {
             const failure = await github.prepareMerge(ref).then(
               (merge) => actIfGateOpen<null, typeof stoppedBeforeMerge>(gate, () => merge(head).then(() => null)),
             ).catch((error: unknown) => {
-              if (error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof LandingRefCheckError || error instanceof GhVersionError) throw error;
+              if (raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof LandingRefCheckError || error instanceof GhVersionError) throw error;
               return error instanceof Error ? error.message : String(error);
             });
             if (failure === stoppedBeforeMerge) return;

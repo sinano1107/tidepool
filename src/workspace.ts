@@ -216,7 +216,7 @@ import {
   remoteBranchSha,
   type WorkspaceEntry,
 } from "./registry.js";
-import { raisedRegistryStop } from "./registry-unreadable-error.js";
+import { type RegistryUnreadableError, raisedRegistryStop } from "./registry-unreadable-error.js";
 import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
@@ -479,9 +479,9 @@ export class PickupGateError extends Error {
   }
 
   /** ADR 0399 決定5: 根の記録と宣言の食い違いは場所の失敗でなく根の止まり —— 包まずにそのまま返し、どの呼び手にも素で届く。ADR 0433 決定5:
-   *  host の失敗も場所の失敗ではない —— 包まずに返す。 */
-  static of(place: WorkspaceConfig, cause: unknown, describe?: string): PickupGateError | DeclaredRepoMismatchError | CheckoutHostError {
-    return cause instanceof DeclaredRepoMismatchError ? cause : (hostFailure(cause) ?? new PickupGateError(place, cause, describe));
+   *  host の失敗も場所の失敗ではない —— 包まずに返す。ADR 0444 決定4: 止まりを立て済みの registry の失敗も同じ。 */
+  static of(place: WorkspaceConfig, cause: unknown, describe?: string): PickupGateError | DeclaredRepoMismatchError | CheckoutHostError | RegistryUnreadableError {
+    return cause instanceof DeclaredRepoMismatchError || raisedRegistryStop(cause) ? cause : (hostFailure(cause) ?? new PickupGateError(place, cause, describe));
   }
 }
 
@@ -3128,6 +3128,8 @@ export async function quarantineWithRepoAccessGuidance(
   live: () => boolean = () => true,
 ): Promise<ResourceStop | undefined> {
   if (!live()) return undefined;
+  // ADR 0444 決定4: registry の失敗は名前の場所の故障ではない —— 止まりは立て済みなので、呼び手の外の catch に任せる
+  if (raisedRegistryStop(err)) throw err;
   const pickupCause = err instanceof PickupGateError ? err.cause : err;
   // ADR 0377 決定4: keep the fixed-point refusal when a workspace also has repo drift.
   // ADR 0436 決定4: 別の家の印も、直すのは人間の付け替えで、token の問い合わせは結果を変えない
@@ -3165,7 +3167,7 @@ async function preparedOrRefused(
     await prepare();
   } catch (err) {
     if (err instanceof FirstCaptureRefusedError) throw stopped(err.stop);
-    if (err instanceof FirstCaptureRegistryReadError) throw new DomainError(`cannot ${verb}: the board could not read the registry (${err.message}).`);
+    if (err instanceof FirstCaptureRegistryReadError || raisedRegistryStop(err)) throw new DomainError(`cannot ${verb}: the board could not read the registry (${err.message}).`);
     if (err instanceof CheckoutHostError) throw new DomainError(`cannot ${verb}: ${err.message}`);
     const place = err instanceof PickupGateError ? err.place : workspace;
     if (err instanceof RefsMovedError || (err instanceof PickupGateError && err.cause instanceof RefsMovedError)) {
@@ -4651,8 +4653,8 @@ export class FirstCaptureRefusedError extends Error {
   }
 }
 
-/** ADR 0373 決定13: 最初の撮りの確認が registry を読めなかった —— 引けない名前に数えず、task 自身の registry の読みの失敗と同じく
- *  走らなかった pickup の失敗にする(どの名前の Quarantine でもない)。 */
+/** ADR 0373 決定13: 最初の撮りの確認が名前を引く口が、registry に名前が無い以外の理由で落ちた —— 引けない名前に数えず、どの名前の
+ *  Quarantine でもない失敗にする。止まりを立て済みの `RegistryUnreadableError` は包まずに素で投げる(ADR 0444 決定4)。 */
 export class FirstCaptureRegistryReadError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
@@ -4683,7 +4685,9 @@ function prepareRefBaseline(db: Db, workspace: WorkspaceConfig, board: { resolve
  *  撮りをする(ADR 0383 決定2 の Status 追記 / ADR 0399 決定7 —— 最初に触れる入口はどれも同じ項を通る。ADR 0373 決定13 の確認は
  *  `prepareRefBaseline` が掛ける)。項は同期で撃ち、撮るまで await を挟まない。落ちた項は `PickupGateError`(覚えた repo の食い違いは
  *  自分で Quarantine を立てる `WorkspaceRepoMismatchError` のまま、根の記録と宣言の食い違いは素の `DeclaredRepoMismatchError`)。
- *  撮れない間は、止めている Quarantine を持つ `FirstCaptureRefusedError` を投げる(決定13 追記の待ち)。 */
+ *  撮れない間は、止めている Quarantine を持つ `FirstCaptureRefusedError` を投げる(決定13 追記の待ち)。最初の撮りの確認が名前を引く口が、
+ *  registry に名前が無い以外の理由で落ちれば `FirstCaptureRegistryReadError`。registry の止まりを立て済みの失敗は、項でも確認でも包まず素の
+ *  `RegistryUnreadableError` で投げる(ADR 0444 決定4)。 */
 export function compareRefsBeforeLanding(
   db: Db,
   workspace: WorkspaceConfig,
@@ -4715,7 +4719,7 @@ function isInterviewRoomName(db: Db, name: string): boolean {
 
 /** ADR 0373 決定13: registry の名前の最初の撮りの前に、基準の行を持つ workspace(面接室を除く)が全部引けて基準どおりであることを
  *  確かめる —— `workspaces.yaml` の手編集の改名が比べずに基準をやり直さない。比較はいつもの比較器で、通れば2値行を畳む。引けないのは
- *  registry に名前が無いときだけで、registry が読めない失敗は `FirstCaptureRegistryReadError` で投げる(数えない)。落ちた名前の Quarantine を立てて投げる。 */
+ *  registry に名前が無いときだけで、それ以外の失敗は `FirstCaptureRegistryReadError` で、registry の止まりを立て済みの失敗は素で投げる(数えない)。落ちた名前の Quarantine を立てて投げる。 */
 function confirmBaselinesBeforeFirstCapture(db: Db, resolveRegistered: WorkspaceResolver, now: Date): void {
   const names = db.prepare("SELECT name FROM workspace_state WHERE ref_snapshot <> '' ORDER BY name").pluck().all() as string[];
   for (const name of names.filter((name) => !isInterviewRoomName(db, name))) {
@@ -4723,6 +4727,7 @@ function confirmBaselinesBeforeFirstCapture(db: Db, resolveRegistered: Workspace
     try {
       place = resolveRegistered(name);
     } catch (err) {
+      if (raisedRegistryStop(err)) throw err; // ADR 0444 決定4: 止まりを立て済みの型は包まない
       if (!(err instanceof UnknownWorkspaceError)) throw new FirstCaptureRegistryReadError(err);
       throw new FirstCaptureRefusedError(quarantineWorkspace(db, name, err, now));
     }

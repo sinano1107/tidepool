@@ -4,7 +4,8 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
-import { registerQuarantine, workspaceContainmentValue } from "../src/quarantine.js";
+import { openQuarantineValues, registerQuarantine, workspaceContainmentValue } from "../src/quarantine.js";
+import { loadRegistryOrStop } from "../src/registry-unreadable.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
@@ -13,6 +14,7 @@ import { queueReturnHandler } from "../src/watchdog.js";
 import { holdsBaseline, mergeTaskToProtected, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { CLEAN_LANDING_INTAKE, commitWork, defaultingTo, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion } from "./harness.js";
+import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // registry の名前の最初の撮りの前に、基準の行を持つ workspace を全部確かめる(ADR 0373 決定13、spec #3273 pin B16・B22)
@@ -123,12 +125,15 @@ it("止まった最初の撮りは新しい名前の sparse の pin を書かず
 });
 
 /** scheduler の盤面。`registry` に載っている名前だけが引け、載っていない名前は registry drift(`UnknownWorkspaceError`)。
- *  `unreadable` を立てると、名前を引く口が registry を読めずに投げる —— 既定の名前(`fallback`)だけは引ける。 */
+ *  `unreadable` を立てると、名前を引く口が registry を読めずに投げる(関数なら、それが投げる)—— 既定の名前(`fallback`)だけは引ける。 */
 async function board(fallback: WorkspaceConfig, registry: WorkspaceConfig[]) {
-  const state = { unreadable: false };
+  const state: { unreadable: boolean | (() => void) } = { unreadable: false };
   const resolveWorkspace = (name: string | null) => {
     const found = registry.find((entry) => entry.name === (name ?? fallback.name));
-    if (state.unreadable && found !== fallback) throw new Error("workspaces.yaml could not be parsed");
+    if (state.unreadable && found !== fallback) {
+      if (typeof state.unreadable === "function") state.unreadable();
+      throw new Error("workspaces.yaml could not be parsed");
+    }
     if (!found) throw new UnknownWorkspaceError(name ?? fallback.name);
     return found;
   };
@@ -190,7 +195,7 @@ it("最初の撮りに来た task は落ちた workspace の Quarantine の停�
   await vi.waitFor(() => expect(b.worker.started.map((t) => t.id)).toEqual([task.id]));
 });
 
-it("確認の中で registry が読めなければ、task 自身の registry の読みの失敗と同じく走らなかった pickup の失敗になり、どの名前にも Quarantine を立てない(ADR 0373 決定13)", async () => {
+it("確認の中で名前を引く口が型の無い失敗で投げれば、走らなかった pickup の失敗になり、どの名前にも Quarantine を立てない(ADR 0373 決定13)", async () => {
   db = openDb(":memory:");
   const old = await rested("old");
   const fresh = await makeWorkspace("fresh");
@@ -204,6 +209,28 @@ it("確認の中で registry が読めなければ、task 自身の registry の
   expect(listEvents(db, task.id).map((e) => e.kind)).not.toContain("pickup_stopped");
   expect(quarantineQuestion(db, "workspace", "fresh")).toBeUndefined();
   expect(quarantineQuestion(db, "workspace", "old")).toBeUndefined();
+  expect(holdsBaseline(db, "fresh")).toBe(false);
+});
+
+it("確認の中で盤面の registry の読み込みが止まりを立てて投げれば、開くのは registry の止まりだけで、task は spawn の失敗にならず todo へ戻る(ADR 0444 決定3・4)", async () => {
+  db = openDb(":memory:");
+  const old = await rested("old");
+  const fresh = await makeWorkspace("fresh");
+  const b = await board(fresh, [fresh, old]);
+  const registryDir = await makeRegistry();
+  breakRegistry(registryDir);
+  b.state.unreadable = () => loadRegistryOrStop(db, { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, b.clock);
+  const task = work("comes for a fresh name", "fresh");
+
+  await b.clock.advance(HOURLY);
+  await b.scheduler.idle();
+
+  expect(listEvents(db, task.id).filter((e) => e.kind === "pickup_stopped").map((e) => e.payload)).toEqual([
+    { kind: "pickup_stopped", quarantine: "registryUnreadable", value: null, reason: expect.stringContaining("the board could not read the registry") },
+  ]);
+  expect(listEvents(db, task.id).map((e) => e.kind)).not.toContain("spawn_failed");
+  expect(getTask(db, task.id)!.status).toBe("todo");
+  expect({ workspaces: openQuarantineValues(db, "workspace"), stops: openQuarantineValues(db, "registryUnreadable") }).toEqual({ workspaces: [], stops: [null] });
   expect(holdsBaseline(db, "fresh")).toBe(false);
 });
 
