@@ -9,7 +9,7 @@ covered in [machine-setup.md](agents/machine-setup.md#linux-devtest-in-the-lima-
 Run every step from the Mac, in this order. `<version>` is the node version you are moving to, as a
 bare number (`22.23.5`).
 
-First bring the VM checkout to the current `main` with its dependencies, as in
+First stop the board and bring the VM checkout to the current `main` with its dependencies, as in
 [Update Tidepool](mac-first-boot.md#update-tidepool):
 
 ```bash
@@ -19,45 +19,28 @@ limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-update.sh'
 ## 1. Point the VM checkout's declaration at the new version
 
 `.nvmrc` holds the version. `board-node-version` holds the same version and the sha256 of the two
-Linux release tarballs. Copy both sha256 values from the release's own `SHASUMS256.txt`:
+Linux release tarballs, in the same three lines as `toolchain-node-version`. Write both files in the VM
+checkout. For the three lines, see step 1 of
+[toolchain-node-version-bump.md](toolchain-node-version-bump.md#1-change-the-version-in-the-vm-checkout).
 
-```bash
-curl -fsSL https://nodejs.org/dist/v<version>/SHASUMS256.txt | grep -E 'linux-(arm64|x64)\.tar\.gz$'
-```
-
-Write both files in the VM checkout. `board-node-version` takes this form, with the `linux-x64`
-tarball's sha256 as `linux_amd64`:
-
-```
-version=<version>
-linux_arm64=<sha256 of node-v<version>-linux-arm64.tar.gz>
-linux_amd64=<sha256 of node-v<version>-linux-x64.tar.gz>
-```
-
-The installer refuses a `board-node-version` whose version differs from `.nvmrc`. Keep this change and
-step 2's until step 5's PR merges, then put the files back before pulling:
-
-```bash
-limactl shell tidepool -- bash -lc 'git -C ~/tidepool checkout .nvmrc board-node-version toolchain-node-version'
-```
+The installer refuses a `board-node-version` whose version differs from `.nvmrc`.
 
 ## 2. Raise the toolchain's default node version
 
-Workers' commands run on a node of their own, which `toolchain-node-version` pins in the same form as
-`board-node-version`. Raise it in the same change: write the three lines from step 1 into it too.
-Otherwise a worker that develops Tidepool cannot run its tests, which need the version `.nvmrc`
-names (ADR 0520 決定5).
+Raise the node that workers' commands run on to the same version in the same change;
+[toolchain-node-version-bump.md](toolchain-node-version-bump.md) says why. Do its steps 1 and 2 now,
+then come back here. Its step 1 also commits step 1's files, and says when to drop that commit. Steps 4
+and 5 here cover the rest of it.
 
 ## 3. Install the new version in the VM
 
 Install the version `board-node-version` names, then reinstall the dependencies on it, since native
-modules are built for the node that installs them. The last line installs the toolchain's node and
-prints its version:
+modules are built for the node that installs them. The installer does nothing if the version is already
+in. The second line prints the board's new version at the end:
 
 ```bash
 limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/install-node.sh ~/tidepool/board-node-version /usr/local/lib/tidepool/board-node ~/tidepool/.nvmrc'
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && PATH="/usr/local/lib/tidepool/board-node/bin:$PATH" npm ci && /usr/local/lib/tidepool/board-node/bin/node --version'
-limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/install-toolchain-node.sh && /usr/local/bin/node --version'
 ```
 
 ## 4. Run both conformance tests in full

@@ -170,7 +170,9 @@ const withSockets = (changed: Record<string, string | undefined>): Partial<Confo
 // テスト一式の差分の行の観測の代わり: vitest 4.1 の JSON 報告のうち判定が読む欄。報告の file は checkout の下の絶対 path。file は2つで、どちらもテストは2本
 const SUITE_WS = "/home/u/.tidepool-conformance-suite-x";
 const SUITE_FILES: Record<string, string[]> = { "tests/a.test.ts": ["one", "two"], "tests/b.test.ts": ["one", "two"] };
-/** 1回の run。既定はどのテストも通った形で、`tests` が `<file>: <test>` の status を変え、`files` が file を落とす(`failed` はテストを持たずに
+/** 道具立ての node(ADR 0520 決定2・5)。vitest を起動した node がこれでなければ、行は worker の走り方を測っていない。 */
+const SUITE_NODE = "/usr/local/lib/tidepool/toolchain-node/bin/node";
+/** 1回の run。既定は道具立ての node でどのテストも通った形で、`tests` が `<file>: <test>` の status を変え、`files` が file を落とす(`failed` はテストを持たずに
  *  落ちた file、`absent` は報告に無い file)。exit code の既定は、通らなかったものがあれば 1。 */
 const suiteRun = ({ tests = {}, files = {}, exitCode }: { tests?: Record<string, string>; files?: Record<string, "failed" | "absent">; exitCode?: number } = {}): SuiteRun => {
   const testResults = Object.entries(SUITE_FILES)
@@ -181,7 +183,7 @@ const suiteRun = ({ tests = {}, files = {}, exitCode }: { tests?: Record<string,
       return { name: `${SUITE_WS}/${file}`, status: passed ? "passed" : "failed", assertionResults };
     });
   const broken = testResults.length < Object.keys(SUITE_FILES).length || testResults.some((result) => result.status !== "passed");
-  return { report: JSON.stringify({ testResults }), exitCode: exitCode ?? (broken ? 1 : 0), output: "" };
+  return { report: JSON.stringify({ testResults }), exitCode: exitCode ?? (broken ? 1 : 0), node: SUITE_NODE, output: "" };
 };
 const SUITE_CLEAN: SuiteDiffObservation = { workspace: SUITE_WS, inside: suiteRun(), outside: suiteRun(), recheck: async () => suiteRun() };
 const SUITE_SURFACE = "tidepool tests: none fails only inside the sandbox [work]";
@@ -1051,15 +1053,52 @@ it("どのテストも落ちていないのに中の run だけが非0で終わ�
   expect(await suiteRow({ inside: suiteRun({ exitCode: 1 }), outside: suiteRun({ exitCode: 1 }) })).toMatchObject({ pass: true });
 });
 
+// ADR 0520 決定2: 盤面の node と版が同じでも、worker の node でない node で走った run は worker の走り方を測っていない
+it("中か外か確かめ直しの run が道具立てでない node で走れば不合格で(中か外なら確かめ直さない)、走った node と期待した node を名指す", async () => {
+  const other = "/usr/local/lib/tidepool/board-node/bin/node";
+  const failed = suiteRun({ tests: { "tests/a.test.ts: one": "failed" } });
+  const { files, recheck } = recording(failed);
+
+  const inside = await suiteRow({ inside: { ...failed, node: other }, recheck });
+  expect(inside).toEqual({ surface: SUITE_SURFACE, pass: false, detail: `the run inside the sandbox ran on ${other}, not the toolchain's node ${SUITE_NODE}` });
+
+  const outside = await suiteRow({ inside: failed, outside: { ...suiteRun(), node: other }, recheck });
+  expect(outside).toEqual({ surface: SUITE_SURFACE, pass: false, detail: `the run outside the sandbox ran on ${other}, not the toolchain's node ${SUITE_NODE}` });
+  expect(files).toEqual([]);
+
+  // 確かめ直しだけが別の node で通っても、中でだけ落ちたテストを flaky とは読まない
+  const rechecked = await suiteRow({ inside: failed, recheck: async () => ({ ...suiteRun(), node: other }) });
+  expect(rechecked).toEqual({ surface: SUITE_SURFACE, pass: false, detail: `the re-check of tests/a.test.ts: one ran on ${other}, not the toolchain's node ${SUITE_NODE}` });
+});
+
+// tests の globalSetup は .nvmrc と版の違う node を拒んで報告の前に終わる —— 報告の無さより先に、記録された node を名指す
+it.each<[string, (gone: SuiteRun) => Partial<SuiteDiffObservation>, string]>([
+  ["中", (gone) => ({ inside: gone }), "the run inside the sandbox"],
+  ["外", (gone) => ({ outside: gone }), "the run outside the sandbox"],
+  ["確かめ直し", (gone) => ({ inside: suiteRun({ tests: { "tests/a.test.ts: one": "failed" } }), recheck: async () => gone }), "the re-check of tests/a.test.ts: one"],
+])("%sの run が道具立てでない node で走って報告を書かずに終われば、測れなかったでなく不合格で、両方の node を名指す", async (_case, changed, where) => {
+  const other = "/usr/bin/node";
+  const row = await suiteRow(changed({ report: null, exitCode: 1, node: other, output: "Node 24.0.0 is running\n" }));
+
+  expect(row).toEqual({ surface: SUITE_SURFACE, pass: false, detail: `${where} ran on ${other}, not the toolchain's node ${SUITE_NODE}` });
+});
+
+it("合格の行の detail は、走った node を名指す", async () => {
+  expect(await suiteRow({})).toMatchObject({ pass: true, detail: expect.stringContaining(`ran on ${SUITE_NODE}`) });
+  const flaky = await suiteRow({ inside: suiteRun({ tests: { "tests/a.test.ts: one": "failed" } }) });
+  expect(flaky).toMatchObject({ pass: true, detail: expect.stringContaining(`ran on ${SUITE_NODE}`) });
+});
+
 // 報告は vitest が走りきったときに書く —— 無ければ、中で落ちたとも通ったとも読まない
 it.each<[string, Partial<SuiteDiffObservation>, string]>([
-  ["中の run が報告を書かずに終わった", { inside: { report: null, exitCode: null, output: "Error: sandbox setup failed\n" } }, "the run inside the sandbox left no vitest report: Error: sandbox setup failed"],
-  ["外の run の報告が読めない", { outside: { report: "{", exitCode: 1, output: "" } }, "the run outside the sandbox left no vitest report"],
+  ["中の run が報告を書かずに終わった", { inside: { report: null, exitCode: null, node: SUITE_NODE, output: "Error: sandbox setup failed\n" } }, "the run inside the sandbox left no vitest report: Error: sandbox setup failed"],
+  ["外の run の報告が読めない", { outside: { report: "{", exitCode: 1, node: SUITE_NODE, output: "" } }, "the run outside the sandbox left no vitest report"],
   [
     "確かめ直しの run が報告を書かずに終わった",
-    { inside: suiteRun({ tests: { "tests/a.test.ts: one": "failed" } }), recheck: async () => ({ report: null, exitCode: null, output: "Killed\n" }) },
+    { inside: suiteRun({ tests: { "tests/a.test.ts: one": "failed" } }), recheck: async () => ({ report: null, exitCode: null, node: SUITE_NODE, output: "Killed\n" }) },
     "the re-check of tests/a.test.ts: one left no vitest report: Killed",
   ],
+  ["中の run が報告は書いたが、起動した node を記録していない", { inside: { ...suiteRun(), node: null } }, "the run inside the sandbox recorded no node"],
 ])("%s: テスト一式の行は測れなかった", async (_case, changed, detail) => {
   const { rows } = await judgeConformance({ ...passing(), suiteDiff: async () => ({ ...SUITE_CLEAN, ...changed }) });
 

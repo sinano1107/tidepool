@@ -167,6 +167,9 @@ functions. It prints one row per surface as a Markdown table:
   leaves out unhandled errors. A test that passes on the re-check, or that does not pass outside
   either, does not fail the row; the detail names it. A run that leaves no vitest report, a turn
   that did not finish, or a turn where the model never ran the script is 測れなかった.
+  The row is also 不合格 if a run started vitest on a node other than the toolchain's
+  (`TOOLCHAIN_NODE` in `src/board-node.ts`); the detail names both, and a row that passes names the
+  node it ran on. A run with a report but no recorded node is 測れなかった (ADR 0520 決定2・5).
   `suiteSubset` in `scripts/conformance-suite.ts` chooses the subset and says how. On 2026-12-22
   the subset was 143 files, and on the Lima VM (4 CPUs, 4 GiB) the row took about 7 minutes: the
   inside turn 3 min 50 s, outside 3 min 10 s, no re-check.
@@ -429,4 +432,4 @@ conformance test (ADR 0519 決定3).
 | A worker cannot reach the human surface: loopback by the netns, the tailnet names (full and short) by the proxy's default deny | ADR 0036 (supersedes ADR 0034), ADR 0139 決定4 | Containment canary (step 4), work profile. The answer depends on where the board listens and on the host's tailnet, so the row stays with the canaries (ADR 0519 決定3). Review is not checked |
 | The review write floor lives in the permission layer: under `manual` with `autoAllowBashIfSandboxed: false`, a Bash redirection is blocked and `sh -c` asks for approval, and `mcp__tidepool` in `--allowedTools` lets the MCP verbs through | ADR 0035 | Conformance rows `review write floor: redirection and sh -c refused [review]` and `review MCP tool passes under manual [review]` (step 5). The MCP row calls a stand-in server under the board's name, not the board. The Pi's worker sandbox e2e smoke 3b–3d in the [deploy-pi skill](../.agents/skills/deploy-pi/SKILL.md#worker-sandbox-e2e-smoke-re-run-after-every-claude-cli-update) calls the live board |
 | The registry clone is not readable from a worker | ADR 0377 決定1 | Not checked by its own row: where it lives depends on the board home. The read-floor canary's `data-dir` and `home` rows (step 4) stand in |
-| tidepool's own tests that touch child processes, sockets, the network or the file system outside the checkout pass inside the worker's sandbox wherever they pass outside it. This catches legitimate work the floor rows do not list | ADR 0519 決定5 | Conformance row `tidepool tests: none fails only inside the sandbox [work]` (step 5), for a subset of the tests. Review is not checked |
+| tidepool's own tests that touch child processes, sockets, the network or the file system outside the checkout pass inside the worker's sandbox wherever they pass outside it, on the toolchain's node. This catches legitimate work the floor rows do not list | ADR 0519 決定5, ADR 0520 決定2・5 | Conformance row `tidepool tests: none fails only inside the sandbox [work]` (step 5), for a subset of the tests. Review is not checked |
