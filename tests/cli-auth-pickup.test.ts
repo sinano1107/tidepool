@@ -111,3 +111,29 @@ it("使用量を読めない poll が撃った認証 probe は、usage を返せ
     { use: "cli_auth_probe", ...boardCall.setting, fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: clock.now().toISOString() },
   ]);
 });
+
+it("認証 probe の401の停止を記録できなければ、分類の失敗でなく記録の失敗と warn に出す(ADR 0342 決定1)", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const { db, scheduler } = usageBlindScheduler(async () => ({ status: "unauthorized", reason: "API returned 401" }));
+  db.exec("CREATE TRIGGER stop_fails BEFORE INSERT ON tasks WHEN NEW.type = 'question' BEGIN SELECT RAISE(ABORT, 'stop write failed'); END");
+
+  await scheduler.rerunPoll();
+  scheduler.stop();
+
+  expect(warn.mock.calls).toEqual([
+    ["[cli-auth] probe result (unauthorized) could not be recorded", expect.objectContaining({ message: "stop write failed" })],
+  ]);
+});
+
+it("認証 probe 自体が投げれば、分類の失敗と warn に出す(ADR 0342 決定1)", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const failure = new Error("probe crashed");
+  const { scheduler } = usageBlindScheduler(async () => {
+    throw failure;
+  });
+
+  await scheduler.rerunPoll();
+  scheduler.stop();
+
+  expect(warn.mock.calls).toEqual([["[cli-auth] usage failure could not be classified", failure]]);
+});

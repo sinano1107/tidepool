@@ -1,7 +1,7 @@
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import { boardHalts } from "./board-halt.js";
 import type { BoardState } from "./board-state.js";
-import { type CliAuthCheck, quarantineCliAuthForProvider, recordProbeBoardCall } from "./cli-auth.js";
+import { type CliAuthCheck, type CliAuthResult, quarantineCliAuthForProvider, recordProbeBoardCall } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
 import { type CodexAppServerProbe, type CodexAppServerProbeResult, codexProbeStop, whyRowUnlisted } from "./codex-app-server.js";
 import {
@@ -271,15 +271,22 @@ async function readClaudeUsage(
   // only if a second probe produces the definitive structured 401 evidence
   // (ADR 0070; the halt is resource-scoped since ADR 0098 決定6).
   if (resultText === null && cliAuth) {
+    let auth: CliAuthResult | undefined;
     try {
-      const auth = await cliAuth();
-      recordProbeBoardCall(db, "cli_auth_probe", auth, clock.now());
-      if (auth.status === "unauthorized") quarantineCliAuthForProvider(db, "anthropic", clock.now());
-      else if (auth.status === "unknown") {
-        console.warn("[cli-auth] usage failure could not be classified", auth.reason);
-      }
+      auth = await cliAuth();
     } catch (err) {
       console.warn("[cli-auth] usage failure could not be classified", err);
+    }
+    if (auth) {
+      try {
+        recordProbeBoardCall(db, "cli_auth_probe", auth, clock.now());
+        if (auth.status === "unauthorized") quarantineCliAuthForProvider(db, "anthropic", clock.now());
+        else if (auth.status === "unknown") {
+          console.warn("[cli-auth] usage failure could not be classified", auth.reason);
+        }
+      } catch (err) {
+        console.warn(`[cli-auth] probe result (${auth.status}) could not be recorded`, err);
+      }
     }
   }
   return resultText !== null
