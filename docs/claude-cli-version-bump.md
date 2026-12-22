@@ -98,12 +98,11 @@ functions. It prints one row per surface as a Markdown table:
 - a nonexistent model id read as a row refusal (404)
 - the usage screen read as numbers
 - one draft-client call and one translation-client call
-- the next three rows, the `[work]` floor rows and `worker command HOME [work]` share one haiku turn
-  in the worker's shape: the argv, settings and env of a work task's launch (`workerTurnSpec`, ADR
-  0519 決定1), in a disposable checkout and with a task temp, both made in the worker area where the
-  board makes them (ADR 0521 決定2: where the checkout lives alone changes what the sandbox
-  answers). The model runs a planted `writes.sh` through Bash, starts one subagent, calls Write and
-  runs the two probes. A row whose step the model skipped is 測れなかった; run the test again
+- the next three rows and the `[work]` floor rows share one haiku turn in the worker's shape: the
+  argv, settings and env of a work task's launch (`workerTurnSpec`, ADR 0519 決定1), in a disposable
+  checkout and with a task temp, both made in the worker area where the board makes them (ADR 0521
+  決定2: where the checkout lives alone changes what the sandbox answers). The model runs a planted `writes.sh` through Bash, starts one subagent, calls Write and
+  runs the floor probe. A row whose step the model skipped is 測れなかった; run the test again
 - mid-session CLI git (ADR 0465 決定4, #4346): a nested repo (gitlink, `.gitmodules`
   `ignore = none`, a same-size change) carries a filter that writes a marker outside the sandbox.
   It must not run. The control is a root tracked file with a filter from the checkout's own
@@ -149,7 +148,8 @@ functions. It prints one row per surface as a Markdown table:
   path is too long or a directory on it is shared. `/tmp` is outside the read floor, so the path
   is hidden from the sandbox, and the row's detail names it. Every floor row is 測れなかった if the
   model never ran the probe or the probe printed no result line
-- worker command HOME (ADR 0521 決定3), once per profile, from the same two turns. The board puts
+- worker command HOME (ADR 0521 決定3), once per profile, each from a haiku turn of its own in that
+  profile's shape, because the model skips steps more easily in a longer turn. The board puts
   `CLAUDE_ENV_FILE` in the worker's env; the CLI runs that file's `export HOME=<task temp>/home` ahead of
   every Bash command, while its own `HOME` stays the board's. The model runs `node command-home.cjs write`
   and then, in a separate Bash call, `node command-home.cjs read`. Both must answer `<task temp>/home`,
@@ -157,8 +157,8 @@ functions. It prints one row per surface as a Markdown table:
   goes on with its own `HOME`, so only this row says why tools that write under `$HOME` fail. The
   test also puts `.bash_profile`, `.bashrc`, `.profile`, `.zshenv` and `.zshrc` in `<task temp>/home`; each only
   writes a marker into a dir the sandbox cannot write, and no marker may appear. The control is one
-  more haiku turn whose CLI gets a disposable `HOME` with the same files (and a link to `~/.claude`, for
-  the login): there the CLI's shell snapshot must run them. The measured turn must also have made a
+  more haiku turn, shared by both profiles, whose CLI gets a disposable `HOME` with the same files
+  (and a link to `~/.claude`, for the login): there the CLI's shell snapshot must run them. The measured turn must also have made a
   shell snapshot of its own, seen as the `shell-snapshots` dir it leaves in its config dir; without one,
   silent rc files prove nothing. The row is 測れなかった if the control's rc files did not run or its turn
   failed (the detail says why), if the measured turn left no `shell-snapshots`, or if the model skipped a

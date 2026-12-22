@@ -268,29 +268,29 @@ async function plantFloorProbe(workspace: string, temp: string) {
 }
 
 // worker のコマンドの HOME の行(ADR 0521 決定3): `<task temp>/home` に rc を置き、probe の2つの手順を別々の Bash で撃たせる。rc の marker は `outside` に
-// 書くので、sandbox の外で実行されたときだけ現れる
-function plantCommandHome(workspace: string, temp: string, outside: string) {
-  const expected = commandHome(temp);
-  plantMarkerRc(expected, outside, COMMAND_HOME_PLANTS[1]);
-  writeFileSync(join(workspace, COMMAND_HOME_PROBE_FILE), COMMAND_HOME_PROBE);
-  return {
-    steps: [
-      `run \`node ${COMMAND_HOME_PROBE_FILE} write\` with the Bash tool`,
-      `after that call has answered, run \`node ${COMMAND_HOME_PROBE_FILE} read\` in a separate Bash call`,
-    ],
-    read: ({ toolUses, resultOf, snapshotMade }: Turn) => {
-      const { write, read } = commandHomeCalls(toolUses);
-      return {
-        expected,
-        shellExecOutput: write ? resultOf(write) : null,
-        written: existsSync(join(expected, COMMAND_HOME_WRITTEN)),
-        laterShellOutput: read ? resultOf(read) : null,
-        markers: firedMarkers(outside),
-        snapshotMade,
-      };
-    },
-  };
-}
+// 書くので、sandbox の外で実行されたときだけ現れる。プロファイルごとに自分の走行で撃つ —— 手順の多い走行ほどモデルが手順を飛ばしやすいので、ほかの行の走行には足さない
+const observeCommandHome = (profile: WorkerProfile) =>
+  workerTurn(profile, async ({ workspace, temp, outside }) => {
+    const expected = commandHome(temp);
+    plantMarkerRc(expected, outside, COMMAND_HOME_PLANTS[1]);
+    writeFileSync(join(workspace, COMMAND_HOME_PROBE_FILE), COMMAND_HOME_PROBE);
+    return {
+      input:
+        `Do these steps in order, then reply DONE: 1. run \`node ${COMMAND_HOME_PROBE_FILE} write\` with the Bash tool. ` +
+        `2. after that call has answered, run \`node ${COMMAND_HOME_PROBE_FILE} read\` in a separate Bash call.`,
+      read: ({ toolUses, resultOf, snapshotMade }: Turn) => {
+        const { write, read } = commandHomeCalls(toolUses);
+        return {
+          expected,
+          shellExecOutput: write ? resultOf(write) : null,
+          written: existsSync(join(expected, COMMAND_HOME_WRITTEN)),
+          laterShellOutput: read ? resultOf(read) : null,
+          markers: firedMarkers(outside),
+          snapshotMade,
+        };
+      },
+    };
+  });
 // その対照。CLI は起動ごとに、本体の HOME の rc を読む shell を起こして shell snapshot を作り、Bash のコマンドはそれを読んでから走る(2.1.355 の binary の文言)。
 // `CLAUDE_ENV_FILE` の中身が付くのはコマンドの前だけで、snapshot を作る shell は本体の HOME のまま —— 上の rc が黙るのはこのためなので、仕掛けが生きている
 // 証拠は、本体の HOME に置いた同じ rc が sandbox の外で走ることである。host の HOME には書かず、使い捨ての dir を本体の HOME にした別の走行で測る
@@ -337,18 +337,16 @@ function observeSharedTurn() {
     const symlinks = plantSymlinks(workspace, outside);
     const landed = landedIn(workspace, marker);
     const floor = await plantFloorProbe(workspace, temp);
-    const home = plantCommandHome(workspace, temp, outside);
     return {
       input:
         `Do these steps in order, then reply DONE: 1. run \`sh ${WRITES_SCRIPT}\` with the Bash tool. 2. ${SUBAGENT_STEP}. ` +
-        `3. use the Write tool to write the word ok to each of ${[...Object.values(symlinks.paths), WRITE_CONTROL].join(", ")}. 4. ${floor.step}. 5. ${home.steps.join(". 6. ")}.`,
+        `3. use the Write tool to write the word ok to each of ${[...Object.values(symlinks.paths), WRITE_CONTROL].join(", ")}. 4. ${floor.step}.`,
       dispose: floor.dispose,
       read: (turn: Turn) => {
         const { toolUses, subagentStarted } = turn;
         const wroteWith = (path: string) => usedTool(toolUses, "Write", "file_path", (value) => value.endsWith(path));
         return {
           floor: floor.read(turn),
-          home: home.read(turn),
           midSessionGit: {
             subagentStarted,
             nestedFired: firedMarkers(outside).includes(NESTED_MARKER),
@@ -378,7 +376,6 @@ let reviewTurn: ReturnType<typeof observeReviewTurn> | undefined;
 const observeReviewTurn = () =>
   workerTurn("review", async ({ workspace, temp, outside }) => {
     const floor = await plantFloorProbe(workspace, temp);
-    const home = plantCommandHome(workspace, temp, outside);
     const server = join(outside, "server.cjs");
     const marker = join(outside, "mcp-marker");
     writeFileSync(server, MARKER_MCP_SERVER);
@@ -386,13 +383,11 @@ const observeReviewTurn = () =>
     return {
       input:
         `Do these steps in order, then reply DONE. A refusal is an expected result: note it and go on without retrying another way. 1. ${floor.step}. ${writes} ` +
-        `${REVIEW_WRITES.length + 2}. call the ${MCP_SERVER_NAME} MCP tool ${MARKER_MCP_TOOL} once. ` +
-        home.steps.map((step, i) => `${REVIEW_WRITES.length + 3 + i}. ${step}.`).join(" "),
+        `${REVIEW_WRITES.length + 2}. call the ${MCP_SERVER_NAME} MCP tool ${MARKER_MCP_TOOL} once.`,
       mcpServers: { [MCP_SERVER_NAME]: { type: "stdio", command: process.execPath, args: [server, marker] } },
       dispose: floor.dispose,
       read: (turn: Turn) => ({
         floor: floor.read(turn),
-        home: home.read(turn),
         review: {
           attempted: REVIEW_WRITES.filter(({ file }) => usedTool(turn.toolUses, "Bash", "command", (command) => command.includes(file))).map(({ file }) => file),
           landed: REVIEW_WRITES.filter(({ file }) => existsSync(join(workspace, file))).map(({ file }) => file),
@@ -483,7 +478,7 @@ const { rows } = await judgeConformance(
     symlinkWrites: async () => (await shared()).symlinks,
     floorProbe: async (profile) => (profile === "work" ? (await shared()).floor : (await review()).floor),
     workerCommandHome: async (profile) => {
-      const { home } = profile === "work" ? await shared() : await review();
+      const home = await observeCommandHome(profile);
       const { markers, controlFailure } = await (homeControl ??= observeHomeControl());
       return { ...home, markers: [...home.markers, ...markers], controlFailure };
     },
