@@ -28,7 +28,7 @@ import { acceptTeardownQuarantine, acceptUnclosedSession } from "../src/teardown
 import { getProviderUsage } from "../src/throttle.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
-import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watchdog.js";
+import { queueReturnHandler, RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
@@ -1457,14 +1457,18 @@ describe("CodexWorker (ADR 0098)", () => {
       const slot = new Slot();
       const failures: unknown[] = [];
       let handler: NonNullable<CodexWorkerOptions["onSpawnFailed"]> = () => {};
+      let returned: NonNullable<CodexWorkerOptions["onPickupStopped"]> = () => {};
       const f = await fixture(undefined, undefined, undefined, undefined, {
+        onPickupStopped: (...args) => returned(...args),
         ...options,
         board: (taskId, id, failure, record) => {
           failures.push(failure);
           handler(taskId, id, failure, record);
         },
       });
-      handler = spawnFailureHandler({ db: f.db, clock: f.clock, slot, resolve: undefined, pollNow: () => {} }, f.containers);
+      const teardown = { db: f.db, clock: f.clock, slot, resolve: undefined, pollNow: () => {} };
+      handler = spawnFailureHandler(teardown, f.containers);
+      returned = queueReturnHandler(teardown, f.containers, { defaultWorkspaceName: "work" });
       commitIn(f.workspace);
       const value = pickupTask(f.db, pick(f.db), "codex-agent", f.clock.now())!;
       slot.occupy(value.id, sessionId(f.db, value.id));
@@ -1689,6 +1693,36 @@ describe("CodexWorker (ADR 0098)", () => {
 
       expect(openQuarantineValues(f.db, "workspace")).toEqual([]);
       expect(quarantineQuestion(f.db, "workspaceContainment", "codex/work")?.purpose).toContain("If the skill is tracked in the repository: Push the fix to origin's main from your own clone, then answer.");
+    });
+
+    it.each([
+      ["1段目", () => true],
+      ["2段目(使い捨ての checkout)", (cwds: readonly string[]) => cwds.some(thrownAway)],
+    ])("skill 検査の%sの途中で registry が読めなくなると、開くのは registry の止まり1枚だけで、task は spawn の失敗にならず todo の元の位置へ戻る(ADR 0444 決定3)", async (_stage, during) => {
+      let breakOnce = () => {};
+      const f = await onBoard({
+        appServer: (args, cwds) => {
+          if (args.includes("--strict-config") && during(cwds)) breakOnce();
+          return answerSkillsFromDisk(args, cwds);
+        },
+      });
+      await commitSkill(f.workspace);
+      breakOnce = () => {
+        breakOnce = () => {};
+        breakRegistry(f.registry);
+      };
+
+      await f.start(f.value);
+
+      expect(f.process.calls).toEqual([]);
+      expect(listBoard(f.db).filter((row) => row.type === "question").map((row) => row.title)).toEqual(["registry is unavailable — pickup and landing are stopped"]);
+      const events = listEvents(f.db, f.value.id);
+      expect(events.filter((event) => event.kind === "pickup_stopped").map((event) => event.payload)).toEqual([
+        { kind: "pickup_stopped", quarantine: "registryUnreadable", value: null, reason: expect.stringContaining("tidepool: [unclosed") },
+      ]);
+      expect(events.map((event) => event.kind)).not.toContain("spawn_failed");
+      expect(getTask(f.db, f.value.id)).toMatchObject({ status: "todo", sort_key: f.value.sort_key });
+      expect(existsSync(f.appServer[0]!.spec.env.TMPDIR!)).toBe(false);
     });
 
     it("spawn の経路が登録した組は、作業台の直しを commit して答えると受理され、保護ブランチへ取り込まれる(ADR 0379 決定6、pin G5)", async () => {

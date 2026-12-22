@@ -280,7 +280,8 @@ it("classifies a registry that becomes unreadable during the skill preflight as 
   const task = await registerWork(t, "needs a readable registry at preflight");
   const registryStop = async () => (await questions(t)).find((q) => q.question_quarantine_kind === "registryUnreadable");
   await vi.waitFor(async () => expect(await registryStop()).toBeDefined());
-  await vi.waitFor(async () => expect((await eventsOf(task.id)).some(({ kind }) => kind === "spawn_failed")).toBe(true));
+  await vi.waitFor(async () => expect((await eventsOf(task.id)).some(({ kind }) => kind === "pickup_stopped")).toBe(true));
+  expect((await eventsOf(task.id)).some(({ kind }) => kind === "spawn_failed")).toBe(false);
   expect((await questions(t)).some((q) => q.question_quarantine_kind === "workspace")).toBe(false);
   expect(claudeSpawnOf(board.proc, task.id)).toBeUndefined();
 });
