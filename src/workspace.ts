@@ -4685,7 +4685,9 @@ function prepareRefBaseline(db: Db, workspace: WorkspaceConfig, board: { resolve
  *  撮りをする(ADR 0383 決定2 の Status 追記 / ADR 0399 決定7 —— 最初に触れる入口はどれも同じ項を通る。ADR 0373 決定13 の確認は
  *  `prepareRefBaseline` が掛ける)。項は同期で撃ち、撮るまで await を挟まない。落ちた項は `PickupGateError`(覚えた repo の食い違いは
  *  自分で Quarantine を立てる `WorkspaceRepoMismatchError` のまま、根の記録と宣言の食い違いは素の `DeclaredRepoMismatchError`)。
- *  撮れない間は、止めている Quarantine を持つ `FirstCaptureRefusedError` を投げる(決定13 追記の待ち)。 */
+ *  撮れない間は、止めている Quarantine を持つ `FirstCaptureRefusedError` を投げる(決定13 追記の待ち)。最初の撮りの確認が名前を引く口が、
+ *  registry に名前が無い以外の理由で落ちれば `FirstCaptureRegistryReadError`。registry の止まりを立て済みの失敗は、項でも確認でも包まず素の
+ *  `RegistryUnreadableError` で投げる(ADR 0444 決定4)。 */
 export function compareRefsBeforeLanding(
   db: Db,
   workspace: WorkspaceConfig,

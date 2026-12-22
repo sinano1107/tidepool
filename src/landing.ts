@@ -632,9 +632,10 @@ export async function checkPrMergeContent(
   // ADR 0395 決定4: the path floor still needs the exact head when there is no local task branch to compare.
   const liveBase = protectedPrBaseSha(workspace, pr);
   const forPaths = liveBase !== undefined && COMMIT_OID.test(pr.head);
-  // 積み残しを比べないなら、取れない head は拒まず、祖先関係を確かめられない head と読む(ADR 0387 決定1)
+  // 積み残しを比べないなら、取れない head は拒まず、祖先関係を確かめられない head と読む(ADR 0387 決定1)。
+  // registry の失敗は取れない head に数えない —— 止まりは立て済み(ADR 0444 決定4)
   const unfetched = (error: unknown) => {
-    if (forContent || error instanceof WorkspaceRepoMismatchError) throw error;
+    if (forContent || raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError) throw error;
   };
   const fetching = forContent || forPaths || pr.head !== pr.lastPushed ? prepareFetchCommitIfMissing(db, workspace, pr.head, auth, now) : undefined;
   // ADR 0462 決定3: 人間の merge も、着地済みの commit を除くために PR の保護ブランチの履歴を読める必要がある。
@@ -1437,6 +1438,7 @@ function prepareProtectedPrBaseFetch(db: Db, workspace: WorkspaceConfig, pr: PrD
 function prepareQuestionProtectedBaseFetch(db: Db, workspace: WorkspaceConfig, pr: PrDiff, auth: GitHubAuth | undefined, now: () => Date) {
   const unreadable = (error: unknown) => {
     // ADR 0462 決定3: 問う経路は残し、読む必要がある merge の検査で止める。
+    // ADR 0444 決定4: registry の失敗は止まりを立て済みなので、読めない base に数えず型のまま呼び手の catch に届ける。
     if (raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof GhVersionError) throw error;
     return undefined;
   };
@@ -2880,9 +2882,10 @@ export function createLanding(deps: LandingDeps): Landing {
         let protectedWorkspace = deps.isProtectedWorkspace?.(workspace.name);
         const inspectPr = dial !== "external" && (dial !== undefined || protectedWorkspace || humanRoot);
         // ADR 0395 決定4: Check the actual PR diff, including when an earlier PR creation was recovered.
-        // ADR 0402 決定3: 版の門の拒否は読めなかった PR ではない —— 根は待ち、次の回の探索が作った PR を見つける(ADR 0241 決定4)
+        // ADR 0402 決定3: 版の門の拒否は読めなかった PR ではない —— 根は待ち、次の回の探索が作った PR を見つける(ADR 0241 決定4)。
+        // ADR 0444 決定4: registry の失敗も同じ —— 止まりは立て済みで、読めない PR に数えれば merge question を重ねる
         const unreadable = (error: unknown) => {
-          if (error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof GhVersionError) throw error;
+          if (raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof GhVersionError) throw error;
           return undefined;
         };
         const openedPr = inspectPr ? await readPrState(github, workspace, prNumber).catch(unreadable) : undefined;
