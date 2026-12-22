@@ -65,14 +65,14 @@ it("log.showSignature が有効でも署名の診断を commit の sha に混ぜ
   expect(commitsWithUnwrappedReferences(path, sha, [base], ["agent"])).toEqual([{ sha, subject: "Closes #12", references: ["#12"] }]);
 });
 
-/** 生成した hook を一時 dir に置き、message のファイルに対して `env` で走らせる。 */
-async function runHook(message: string, { node = process.execPath, env = process.env }: { node?: string; env?: NodeJS.ProcessEnv } = {}) {
+/** 生成した hook を一時 dir に置き、message のファイルに対して走らせる。 */
+async function runHook(message: string, { node = process.execPath }: { node?: string } = {}) {
   const dir = await tempDir("commit-msg-hook-");
   const hook = join(dir, "commit-msg");
   writeFileSync(hook, commitMsgHook(node), { mode: 0o755 });
   const file = join(dir, "COMMIT_EDITMSG");
   writeFileSync(file, message);
-  const result = spawnSync(hook, [file], { env });
+  const result = spawnSync(hook, [file]);
   return { status: result.status, stderr: result.stderr.toString(), message: readFileSync(file, "utf8"), hook, dir };
 }
 

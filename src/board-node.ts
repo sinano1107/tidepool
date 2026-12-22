@@ -11,12 +11,9 @@ export function boardNodeMismatch(running: string, declared: string, howToInstal
   return running === declared ? null : `Node ${running} is running, but this checkout's .nvmrc declares Node ${declared}. ${howToInstall}`;
 }
 
+/** ADR 0520 決定2: 盤面の node だけを置く、VM の固定の dir(`lima/tidepool.yaml` と `scripts/vm-update.sh` が入れる)。 */
+export const BOARD_NODE_DIR = "/usr/local/lib/tidepool/board-node";
+
 /** ADR 0520 決定2・5: worker のコマンドが走る道具立ての node の置き場。`scripts/install-toolchain-node.sh` が入れる dir。 */
 export const TOOLCHAIN_NODE_DIR = "/usr/local/lib/tidepool/toolchain-node";
 export const TOOLCHAIN_NODE = `${TOOLCHAIN_NODE_DIR}/bin/node`;
-
-/** 値を shell の1単語にする。 */
-export const shellWord = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
-
-/** ADR 0520 決定2: 盤面が worker の中に置く hook の shell のコマンド —— 盤面の node を絶対 path で起こす(PATH の node は道具立てのもの)。 */
-export const boardNodeCommand = (...args: string[]) => [process.execPath, ...args].map(shellWord).join(" ");

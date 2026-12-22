@@ -42,8 +42,8 @@ provision:
       # runs on it: npm and the dependencies' install scripts find node through PATH. It keys on node_modules, so a
       # first boot that failed before it installs the dependencies on the next boot.
       sudo "$HOME/tidepool/scripts/install-node.sh" "$HOME/tidepool/board-node-version" /usr/local/lib/tidepool/board-node "$HOME/tidepool/.nvmrc"
-      # Workers' commands run on the toolchain's node instead, the one on PATH; it is pinned apart from the board's
-      # (ADR 0520 決定2・5).
+      # Workers' commands run on the toolchain's node instead, the one /usr/local/bin points at; it is pinned apart from
+      # the board's (ADR 0520 決定2・5).
       sudo "$HOME/tidepool/scripts/install-toolchain-node.sh"
       if [ ! -d "$HOME/tidepool/node_modules" ]; then
         (cd "$HOME/tidepool" && PATH="/usr/local/lib/tidepool/board-node/bin:$PATH" npm ci)

@@ -4688,11 +4688,12 @@ You are Kipper, the tidepool board's Kimi work agent.
     expect(calls[0]!.args.join(" ")).toContain("--effort medium");
   });
 
-  // ADR 0520 決定2: worker のコマンドは道具立ての node で走る —— 人間の shell から起こした盤面の PATH は盤面の node の dir を持つ
-  it("spawn env の PATH は盤面の PATH から盤面の node の dir だけを落とす", () => {
-    stubBoardNode("/board/node/bin/node");
+  // ADR 0520 決定2: worker のコマンドは道具立ての node で走る —— 人間の shell から起こした盤面の PATH は盤面の node の dir を持つ。
+  // 盤面が `/usr/bin/node` で走る host でも、git や sh の居る共有の dir は落とさない
+  it("spawn env の PATH は盤面の PATH から盤面の node の専用の dir だけを落とす", () => {
+    stubBoardNode("/usr/bin/node");
     onTestFinished(() => { vi.unstubAllEnvs(); });
-    vi.stubEnv("PATH", "/home/board/.local/bin:/board/node/bin:/usr/local/bin:/board/node/bin/:/usr/bin");
+    vi.stubEnv("PATH", "/home/board/.local/bin:/usr/local/lib/tidepool/board-node/bin:/usr/local/bin:/usr/local/lib/tidepool/board-node/bin/:/usr/bin");
     const env = workerSpawnEnv({ provider: "anthropic", model: "opus", moonshotApiKey: undefined }, "/t", "/c");
     expect(env.PATH).toBe("/home/board/.local/bin:/usr/local/bin:/usr/bin");
   });

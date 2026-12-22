@@ -18,7 +18,7 @@ import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { type BoardCall, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
-import { boardNodeCommand, TOOLCHAIN_NODE, TOOLCHAIN_NODE_DIR } from "./board-node.js";
+import { TOOLCHAIN_NODE, TOOLCHAIN_NODE_DIR } from "./board-node.js";
 import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap, resolveForComparison } from "./board-state.js";
 import { readLines, readStderrTail, sendInput, settleOnOutputClose } from "./child-stream.js";
@@ -61,6 +61,7 @@ import { removeTree } from "./remove-tree.js";
 import { CODEX_OUTPUT_TOKEN_LIMIT } from "./response-budget.js";
 import { routingRepairVerbs } from "./routing-review.js";
 import { closeSessionActions, removeSessionDir, taskTempPrefix } from "./session-close.js";
+import { boardNodeCommand } from "./shell-command.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
 import { codexLedgerDir, codexLedgerPath } from "./subagent-ledger.js";
 

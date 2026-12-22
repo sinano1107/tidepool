@@ -1,8 +1,8 @@
 // ADR 0462 / ADR 0471: commit message に入った GitHub の参照 —— 包まれていない参照を持つ agent と盤面の commit を数える。
 
-import { shellWord } from "./board-node.js";
 import { TIDEPOOL_BOT_NOREPLY_EMAIL, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { REFERENCE, unwrappedReferences } from "./github-body.js";
+import { shellWord } from "./shell-command.js";
 
 /** 盤面が worker に渡す agent の身元のメールの domain(`<agent>@tidepool.invalid`)。書き手は worker.ts の `writeAgentGitConfig`、読み手は
  *  この module の agent の commit の見分け方(ADR 0462 決定3)。worker.ts でなくここに置くのは、この module が commit-msg hook を生成し

@@ -72,7 +72,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      # worker の env の PATH は道具立ての node を VM と同じ置き場で引く(ADR 0520 決定2)
+      # Codex の worker の env の PATH は道具立ての node を VM と同じ置き場で引く(ADR 0520 決定2)
       - run: sudo scripts/install-toolchain-node.sh
       - run: node --import tsx scripts/worker-env-test.ts ${{ matrix.harness }} --shard=${{ matrix.shard }}
 

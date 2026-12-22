@@ -45,11 +45,11 @@ it("道具立ての node を src の名指す dir に入れ、/usr/local/bin か
   for (const name of ["node", "npm", "npx", "corepack"]) {
     expect(readlinkSync(join(root, "usr/local/bin", name))).toBe(join(root, TOOLCHAIN_NODE_DIR, "bin", name));
   }
-  expect(apt()).toBe("purge -y nodejs\n");
+  expect(apt()).toBe("-o DPkg::Lock::Timeout=120 purge -y nodejs\n");
   expect(left()).toEqual([]);
 
   expect(run("").status).toBe(0);
-  expect(apt()).toBe("purge -y nodejs\n");
+  expect(apt()).toBe("-o DPkg::Lock::Timeout=120 purge -y nodejs\n");
 });
 
 it("node の取得に失敗すれば、nodesource の node を残して失敗する", async () => {

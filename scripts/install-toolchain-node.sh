@@ -19,7 +19,8 @@ for name in node npm npx corepack; do
   ln -sfn "$DIR/bin/$name" "$ROOT/usr/local/bin/$name"
 done
 
+# The wait: Ubuntu's own updates hold the dpkg lock for a while after boot.
 case "$(dpkg-query -W -f='${db:Status-Status} ${Version}' nodejs 2> /dev/null)" in
-  "installed "*nodesource*) DEBIAN_FRONTEND=noninteractive apt-get purge -y nodejs ;;
+  "installed "*nodesource*) DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 purge -y nodejs ;;
 esac
 rm -f "$ROOT"/etc/apt/sources.list.d/nodesource.{list,sources} "$ROOT"/{etc/apt,usr/share}/keyrings/nodesource.gpg

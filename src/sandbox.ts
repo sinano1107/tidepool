@@ -3,9 +3,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 
-import { boardNodeCommand } from "./board-node.js";
 import { diffTreeEntries, git, type TreeDeltaEntry } from "./git.js";
 import { instructionFileEditDeny } from "./instruction-files.js";
+import { boardNodeCommand } from "./shell-command.js";
 import { carriesReadOnly, type Task } from "./tasks.js";
 
 
@@ -294,8 +294,9 @@ const AUTO_MEMORY_TOOL_DENY = `Edit(/${CLAUDE_AUTO_MEMORY_DIR}/**)`;
  *
  *  The command is deliberately self-contained (`-e`): no script file to
  *  deploy, and the floor stays in code (ADR 0013). It names the board's node
- *  by absolute path: `node` on a worker's PATH is the toolchain's, and a hook
- *  that cannot start may let the call through (ADR 0520 決定2).
+ *  by absolute path and never falls back to PATH, whose `node` is the
+ *  toolchain's (ADR 0520 決定2). A hook that cannot start may let the call
+ *  through — unmeasured.
  *
  *  Two guards inside:
  *  - unparseable hook input denies (we could not establish "parent thread";

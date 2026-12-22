@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { BOARD_NODE_DIR } from "../src/board-node.js";
 import { workerArea } from "../src/worker-area.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -12,9 +13,6 @@ const template = parse(readFileSync(join(ROOT, "lima/tidepool.yaml"), "utf8")) a
 };
 
 const guide = readFileSync(join(ROOT, "docs/mac-first-boot.md"), "utf8");
-
-/** ADR 0520 決定2・3: 盤面の node の置き場。PATH には入れず、盤面自身のコマンドが名指す。 */
-const BOARD_NODE = "/usr/local/lib/tidepool/board-node";
 
 /** ADR 0436 決定1 で廃した置き場ごとの env。 */
 const REMOVED_KEYS = /TIDEPOOL_(DB|WORKER_LOGS|CODEX_HOME|API_TOKEN_FILE|REGISTRY)\b/;
@@ -59,7 +57,7 @@ describe("Lima テンプレート", () => {
   it("checkout を作った後、npm ci の前に、宣言の版の盤面の node を入れる", () => {
     const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
     const install = user.indexOf(
-      `sudo "$HOME/tidepool/scripts/install-node.sh" "$HOME/tidepool/board-node-version" ${BOARD_NODE} "$HOME/tidepool/.nvmrc"\n`,
+      `sudo "$HOME/tidepool/scripts/install-node.sh" "$HOME/tidepool/board-node-version" ${BOARD_NODE_DIR} "$HOME/tidepool/.nvmrc"\n`,
     );
     expect(install).toBeGreaterThan(user.indexOf("git clone"));
     expect(install).toBeLessThan(user.indexOf("npm ci"));
@@ -77,14 +75,14 @@ describe("Lima テンプレート", () => {
   // ADR 0520 決定2: npm と依存の install script は `#!/usr/bin/env node` で node を PATH から引く
   it("初回の npm ci を盤面の node で走らせる", () => {
     const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
-    expect(user).toContain(`PATH="${BOARD_NODE}/bin:$PATH" npm ci)`);
+    expect(user).toContain(`PATH="${BOARD_NODE_DIR}/bin:$PATH" npm ci)`);
   });
 
   // ADR 0520 決定2: 人間が VM で打つのは盤面のコマンド。手順書の `limactl shell … bash -lc` は .profile だけを読み
   // (Ubuntu の .bashrc は非対話で先に return する)、対話の shell は .bashrc を読む
   it.each([".profile", ".bashrc"])("人間の shell の PATH で node と npm を盤面の node に先に解決する(%s)", (file) => {
     const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
-    expect(user).toContain(`|| echo 'export PATH="${BOARD_NODE}/bin:$PATH"' >> "$HOME/${file}"\n`);
+    expect(user).toContain(`|| echo 'export PATH="${BOARD_NODE_DIR}/bin:$PATH"' >> "$HOME/${file}"\n`);
   });
 
   // 初回の起動で node や gh の取得が落ちても、次の起動で依存を入れる
@@ -96,7 +94,7 @@ describe("Lima テンプレート", () => {
   // ADR 0520 決定2: vm-update.sh の盤面の node の既定はテストが差し替えるので、template と同じ path であることをここで見る
   it("vm-update.sh の盤面の node の既定の置き場が template と同じ", () => {
     const script = readFileSync(join(ROOT, "scripts/vm-update.sh"), "utf8");
-    expect(script).toContain(`"\${TIDEPOOL_BOARD_NODE:-${BOARD_NODE}}"`);
+    expect(script).toContain(`"\${TIDEPOOL_BOARD_NODE:-${BOARD_NODE_DIR}}"`);
   });
 
   // ADR 0520 決定3: 版の正本は .nvmrc。sha256 のファイルはそれと同じ版を書く
@@ -127,7 +125,7 @@ describe("VM の起動の一行", () => {
     const script = readFileSync(join(ROOT, "scripts/vm-board.sh"), "utf8");
     const start = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { scripts: { start: string } }).scripts.start;
     expect(start).toMatch(/^node /);
-    expect(script).toContain(`exec ${BOARD_NODE}/bin/${start}'`);
+    expect(script).toContain(`exec ${BOARD_NODE_DIR}/bin/${start}'`);
     expect(script).not.toContain("npm start");
   });
 });
