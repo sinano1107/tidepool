@@ -101,7 +101,7 @@ it("前提検査が落ちた起動では、再起動中断の workspace を書�
 
   expect(git(checkout, "status", "--porcelain")).toContain("wip.txt");
   expect(git(ws.path, "log", "--format=%s", `task/${task.id}`)).not.toContain("WIP");
-  expect((await questions(t)).map((q) => q.title)).toContain(`restart interrupted task: ${task.title}`);
+  expect((await questions(t)).map((q) => q.title)).toContain(`board process ended during task: ${task.title}`);
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: task.id, settlement: "released" });
 });
 
@@ -136,7 +136,7 @@ it("Harness 封じ込めを持たない盤面では、前提検査の通る次�
   expect(git(ws.path, "show", `task/${task.id}:wip.txt`)).toBe("unfinished work");
   expect(git(ws.path, "status", "--porcelain")).toBe("");
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();
-  expect((await questions(t)).filter((q) => q.title.startsWith("restart interrupted task"))).toHaveLength(1);
+  expect((await questions(t)).filter((q) => q.title.startsWith("board process ended during task"))).toHaveLength(1);
 });
 
 it("後始末の印が書けなかった起動は、再起動中断の failure question も残さない —— タスクは in_progress のまま(issue #1936)", async () => {
@@ -175,14 +175,14 @@ it("後始末の step が盤面のバグで投げたまま再起動すると、�
   t = await bootTidepool({ dir: t.dir, workspace: ws });
 
   const open = await questions(t);
-  expect(open.map((q) => q.title).sort()).toEqual([FAILED_TEARDOWN_QUESTION_TITLE, `restart interrupted task: ${task.title}`].sort());
+  expect(open.map((q) => q.title).sort()).toEqual([FAILED_TEARDOWN_QUESTION_TITLE, `board process ended during task: ${task.title}`].sort());
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: task.id });
   const failed = open.find((q) => q.title === FAILED_TEARDOWN_QUESTION_TITLE)!;
   expect((await api(t.baseUrl, "POST", `/api/tasks/${failed.id}/answer`, { answers: ["repaired by hand"] })).status).toBe(200);
 
   expect(git(ws.path, "show", `task/${task.id}:wip.txt`)).toBe("unfinished work");
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();
-  expect((await questions(t)).map((q) => q.title)).toEqual([`restart interrupted task: ${task.title}`]);
+  expect((await questions(t)).map((q) => q.title)).toEqual([`board process ended during task: ${task.title}`]);
 });
 
 it("前提検査が通らない間、Containment と落ちた後始末の回答は workspace を書かず、修理後に同じ後始末の question への回答で枠を空ける", async () => {

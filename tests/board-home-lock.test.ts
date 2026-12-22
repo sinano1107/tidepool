@@ -38,14 +38,14 @@ it("同じ盤面の家で2つ目の盤面を起動すると、家のパスを言
   expect(await served(board, taskId)).toEqual(before);
 });
 
-it("拒まれた2つ目のあと、1つ目を止めれば同じ盤面の家で起動し直せ、中断した task は restart interrupted になる", async () => {
+it("拒まれた2つ目のあと、1つ目を止めれば同じ盤面の家で起動し直せ、中断した task は board process ended の failure question になる", async () => {
   const { board, taskId } = await boardWithARunningSession();
   await expect(bootTidepool({ dir: board.dir })).rejects.toThrow(BoardHomeLockedError);
   await board.stopServer();
 
   t = await bootTidepool({ dir: board.dir });
 
-  expect((await questions(t)).map((q) => q.title)).toEqual(["restart interrupted task: running when a second board starts"]);
+  expect((await questions(t)).map((q) => q.title)).toEqual(["board process ended during task: running when a second board starts"]);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${taskId}`)).json.status).toBe("blocked");
 });
 
@@ -66,5 +66,5 @@ it("起動が途中で失敗したあと、同じ盤面の家で起動し直せ�
 
   t = await bootTidepool({ dir: t.dir });
 
-  expect((await questions(t)).map((q) => q.title)).toEqual([`restart interrupted task: ${task.title}`]);
+  expect((await questions(t)).map((q) => q.title)).toEqual([`board process ended during task: ${task.title}`]);
 });

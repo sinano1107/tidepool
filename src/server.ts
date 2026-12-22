@@ -452,13 +452,12 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     .get() as { id: string } | undefined;
   if (interrupted) {
     const task = getTask(db, interrupted.id)!;
-    // 「restart never drains gracefully」は ADR 0001
+    // ADR 0342 決定2: 盤面は書きの拒否でも終わり、起動は終わった原因を読めないので、文面は原因を言わない
     registerFailureAndMarkTeardown(
       db,
       task,
-      `restart interrupted task: ${task.title}`,
-      "the server restarted while this task was in progress; no self-report is " +
-        "possible (a restart never drains gracefully).",
+      `board process ended during task: ${task.title}`,
+      "the board process ended while this task was in progress; there is no self-report.",
       options.clock.now(),
     );
   }
