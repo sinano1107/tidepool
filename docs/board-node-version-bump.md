@@ -9,7 +9,7 @@ covered in [machine-setup.md](agents/machine-setup.md#linux-devtest-in-the-lima-
 Run every step from the Mac, in this order. `<version>` is the node version you are moving to, as a
 bare number (`22.23.5`).
 
-First bring the VM checkout to the current `main` with its dependencies, as in
+First stop the board and bring the VM checkout to the current `main` with its dependencies, as in
 [Update Tidepool](mac-first-boot.md#update-tidepool):
 
 ```bash
@@ -27,19 +27,19 @@ The installer refuses a `board-node-version` whose version differs from `.nvmrc`
 
 ## 2. Raise the toolchain's default node version
 
-Raise the node that workers' commands run on to the same version in the same change. Otherwise a worker
-that develops Tidepool cannot run its tests, which need the version `.nvmrc` names (ADR 0520 決定5).
+Raise the node that workers' commands run on to the same version in the same change;
+[toolchain-node-version-bump.md](toolchain-node-version-bump.md) says why. Do its steps 1 and 2 now,
+then come back here. Its step 1 also commits step 1's files, and says when to drop that commit. Steps 4
+and 5 here cover the rest of it.
 
-Do steps 1 and 2 of [toolchain-node-version-bump.md](toolchain-node-version-bump.md) now, then come back
-here. Its step 1 also commits step 1's files, and says when to drop that commit. Its restart also
-installs the version `board-node-version` names. Steps 4 and 5 here cover the rest of it.
+## 3. Install the new version in the VM
 
-## 3. Reinstall the dependencies on the new version
-
-Native modules are built for the node that installs them. The command prints the board's new version
-at the end:
+Install the version `board-node-version` names, then reinstall the dependencies on it, since native
+modules are built for the node that installs them. The installer does nothing if the version is already
+in. The second line prints the board's new version at the end:
 
 ```bash
+limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/install-node.sh ~/tidepool/board-node-version /usr/local/lib/tidepool/board-node ~/tidepool/.nvmrc'
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && PATH="/usr/local/lib/tidepool/board-node/bin:$PATH" npm ci && /usr/local/lib/tidepool/board-node/bin/node --version'
 ```
 

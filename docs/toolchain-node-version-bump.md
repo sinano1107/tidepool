@@ -48,18 +48,22 @@ line also commits the board's two files if you changed them:
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && git switch -c node-bump && git -c user.name=node-bump -c user.email=node-bump@localhost commit -m "Raise node" -- toolchain-node-version board-node-version .nvmrc'
 ```
 
-Keep the branch until step 4's PR merges, then drop it before you update the checkout:
+Keep the branch until the PR that changes the version merges, then drop it before you update the checkout:
 
 ```bash
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && git switch main && git branch -D node-bump'
 ```
 
-## 2. Restart the VM
+## 2. Restart the VM and install the version
 
-Each VM start installs the version the checkout names. The second line prints it:
+Restart the VM, then run the installer yourself. Lima copies its template when it creates a VM, so a VM
+made before the template had the installer's line does not install the version at start
+([#4987](https://github.com/sinano1107/tidepool/issues/4987)). The installer does nothing if the
+version is already in. The last line prints the version:
 
 ```bash
 limactl restart tidepool
+limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/install-toolchain-node.sh'
 limactl shell tidepool -- /usr/local/bin/node --version
 ```
 

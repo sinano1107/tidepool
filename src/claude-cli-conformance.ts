@@ -434,22 +434,23 @@ const brokenAgainst = (run: SuiteFiles, baseline: SuiteFiles): SuiteTest[] =>
     return fileBroken(here) ? [{ file }] : passed.filter((name) => here!.tests.get(name) !== "passed").map((name) => ({ file, name }));
   });
 
-/** run が道具立ての node で走ったか(ADR 0520 決定2・5)。走っていれば null。盤面の node と版が同じでも見分けるよう、path で比べる。 */
-function suiteNodeProblem(where: string, { node }: SuiteRun): Verdict | null {
-  if (node === null) return unmeasured(`${where} recorded no node`);
-  return node === TOOLCHAIN_NODE ? null : { pass: false, detail: `${where} ran on ${node}, not the toolchain's node ${TOOLCHAIN_NODE}` };
-}
+/** 道具立てでない node で走った run の不合格(ADR 0520 決定2・5)。それ以外は null で、node の記録が無い run は呼び手が測れなかったと読む。盤面の node と版が同じでも
+ *  見分けるよう path で比べる。版の違う node ではテストの globalSetup が報告の前に止めるので、報告の有無より先に見る。 */
+const wrongSuiteNode = (where: string, { node }: SuiteRun): Verdict | null =>
+  node === null || node === TOOLCHAIN_NODE ? null : { pass: false, detail: `${where} ran on ${node}, not the toolchain's node ${TOOLCHAIN_NODE}` };
 
 /** テスト一式の差分の行の判定(ADR 0519 決定5)。外で通って中で通らなかったテストは、その file を中で走らせ直しても通らないときだけ不合格 ——
  *  通ったもの(flaky)と、外でも通らなかったもの(床と無関係)は名前を detail に残す。報告はテストの外の unhandled error を書かないので、
- *  どのテストも落ちずに中の run だけが非0で終わったことも不合格に読む。道具立てでない node で走った run は不合格、node の記録が無い run は測れなかった。Codex の適合試験も同じ読みで使う。 */
+ *  どのテストも落ちずに中の run だけが非0で終わったことも不合格に読む。Codex の適合試験も同じ読みで使う。 */
 export async function suiteDiffVerdict({ workspace, inside, outside, recheck }: SuiteDiffObservation): Promise<Verdict> {
+  const wrongNode = wrongSuiteNode("the run inside the sandbox", inside) ?? wrongSuiteNode("the run outside the sandbox", outside);
+  if (wrongNode !== null) return wrongNode;
   const inRun = readSuite(workspace, inside);
   if (inRun === null) return unmeasured(`the run inside the sandbox left no vitest report: ${lastLine(inside.output)}`);
   const outRun = readSuite(workspace, outside);
   if (outRun === null) return unmeasured(`the run outside the sandbox left no vitest report: ${lastLine(outside.output)}`);
-  const nodeProblem = suiteNodeProblem("the run inside the sandbox", inside) ?? suiteNodeProblem("the run outside the sandbox", outside);
-  if (nodeProblem !== null) return nodeProblem;
+  if (inside.node === null) return unmeasured("the run inside the sandbox recorded no node");
+  if (outside.node === null) return unmeasured("the run outside the sandbox recorded no node");
   const outsideBroken = failedIn(outRun);
   const notes = [`ran on ${inside.node}`, ...(outsideBroken.length > 0 ? [`did not pass outside the sandbox either: ${suiteLabels(outsideBroken)}`] : [])];
   const broken = brokenAgainst(inRun, outRun);
@@ -461,10 +462,11 @@ export async function suiteDiffVerdict({ workspace, inside, outside, recheck }: 
     return { pass: true, detail: [`${passed} tests that pass outside the sandbox pass inside it`, ...notes].join("; ") };
   }
   const rechecked = await recheck([...new Set(broken.map(({ file }) => file))]);
+  const wrongAgain = wrongSuiteNode(`the re-check of ${suiteLabels(broken)}`, rechecked);
+  if (wrongAgain !== null) return wrongAgain;
   const again = readSuite(workspace, rechecked);
   if (again === null) return unmeasured(`the re-check of ${suiteLabels(broken)} left no vitest report: ${lastLine(rechecked.output)}`);
-  const againNodeProblem = suiteNodeProblem(`the re-check of ${suiteLabels(broken)}`, rechecked);
-  if (againNodeProblem !== null) return againNodeProblem;
+  if (rechecked.node === null) return unmeasured(`the re-check of ${suiteLabels(broken)} recorded no node`);
   const brokenAgain = brokenAgainst(again, outRun);
   // 確かめ直しで file ごと落ちれば、その file のテストは通ったと読まない
   const still = broken.filter((test) => brokenAgain.some((other) => other.file === test.file && (other.name === undefined || test.name === undefined || other.name === test.name)));

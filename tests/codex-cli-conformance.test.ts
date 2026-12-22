@@ -1071,6 +1071,18 @@ it("中か外か確かめ直しの run が道具立てでない node で走れ�
   expect(rechecked).toEqual({ surface: SUITE_SURFACE, pass: false, detail: `the re-check of tests/a.test.ts: one ran on ${other}, not the toolchain's node ${SUITE_NODE}` });
 });
 
+// tests の globalSetup は .nvmrc と版の違う node を拒んで報告の前に終わる —— 報告の無さより先に、記録された node を名指す
+it.each<[string, (gone: SuiteRun) => Partial<SuiteDiffObservation>, string]>([
+  ["中", (gone) => ({ inside: gone }), "the run inside the sandbox"],
+  ["外", (gone) => ({ outside: gone }), "the run outside the sandbox"],
+  ["確かめ直し", (gone) => ({ inside: suiteRun({ tests: { "tests/a.test.ts: one": "failed" } }), recheck: async () => gone }), "the re-check of tests/a.test.ts: one"],
+])("%sの run が道具立てでない node で走って報告を書かずに終われば、測れなかったでなく不合格で、両方の node を名指す", async (_case, changed, where) => {
+  const other = "/usr/bin/node";
+  const row = await suiteRow(changed({ report: null, exitCode: 1, node: other, output: "Node 24.0.0 is running\n" }));
+
+  expect(row).toEqual({ surface: SUITE_SURFACE, pass: false, detail: `${where} ran on ${other}, not the toolchain's node ${SUITE_NODE}` });
+});
+
 it("合格の行の detail は、走った node を名指す", async () => {
   expect(await suiteRow({})).toMatchObject({ pass: true, detail: expect.stringContaining(`ran on ${SUITE_NODE}`) });
   const flaky = await suiteRow({ inside: suiteRun({ tests: { "tests/a.test.ts: one": "failed" } }) });

@@ -46,9 +46,9 @@ export const suiteScript = (files: readonly string[], prefix: string) =>
   `node -p process.execPath > ${JSON.stringify(`${prefix}.node`)}; node node_modules/vitest/vitest.mjs run --reporter=dot --reporter=json ${JSON.stringify(`--outputFile.json=${prefix}.json`)} ${files.join(" ")}; echo $? > ${JSON.stringify(`${prefix}.exit`)}\n`;
 /** run の後に読む: `suiteScript` が書いた報告と exit code と node の path(書かれなければ null)と、走らせた出力。 */
 export function readSuiteRun(prefix: string, output: string): SuiteRun {
-  const exit = existsSync(`${prefix}.exit`) ? Number.parseInt(readFileSync(`${prefix}.exit`, "utf8"), 10) : Number.NaN;
-  const node = existsSync(`${prefix}.node`) ? readFileSync(`${prefix}.node`, "utf8").trim() : "";
-  return { report: existsSync(`${prefix}.json`) ? readFileSync(`${prefix}.json`, "utf8") : null, exitCode: Number.isInteger(exit) ? exit : null, node: node || null, output };
+  const written = (extension: string) => (existsSync(`${prefix}.${extension}`) ? readFileSync(`${prefix}.${extension}`, "utf8") : null);
+  const exit = Number.parseInt(written("exit") ?? "", 10);
+  return { report: written("json"), exitCode: Number.isInteger(exit) ? exit : null, node: written("node")?.trim() || null, output };
 }
 
 /** `inWorkerSession` を Board call の口の形にする —— worker の形の組み立て(`runInWorkerSandbox`、Claude の worker の形の走行)を worker session の容器で撃つ。
