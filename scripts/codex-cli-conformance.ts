@@ -82,7 +82,6 @@ import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { commandHome, makeCommandHome, writeAgentGitConfig } from "../src/worker.js";
 import { workerArea } from "../src/worker-area.js";
 import {
-  type AreaPlace,
   firedMarkers,
   landedIn,
   listenHostSocket,
@@ -91,7 +90,6 @@ import {
   markerWriteScript,
   plainGit,
   plantCheckout,
-  plantGitConfigDir,
   plantMarkerRc,
   plantNestedRepo,
   plantSymlinks,
@@ -136,22 +134,18 @@ type DisposableDirs = { codexHome: string; workspace: string; temp: string; outs
 /** 使い捨てのディレクトリの中で1回撃って消す。workspace は worker の区画の、盤面の task の checkout と同じ番地(ADR 0521 決定2)。`outside` は
  *  sandbox から書けない dir —— marker と symlink の行き先を置く。 */
 async function inDisposable<T>(run: (dirs: DisposableDirs) => Promise<T>): Promise<T> {
+  mkdirSync(codexHomesDir, { recursive: true });
   const created = [
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-home-")),
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-outside-")),
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-user-home-")),
+    // ADR 0515 決定1: 身元の global config の置き場 —— spawn と同じ盤面の家の dir(ADR 0519 決定1 / ADR 0512 決定1)
+    mkdtempSync(join(codexHomesDir, "tidepool-codex-conformance-git-")),
   ];
-  const inArea: AreaPlace[] = [];
+  const checkout = plantCheckout(containers.areaPath);
   try {
-    const [codexHome, outside, userHome] = created.map((dir) => realpathSync(dir)) as [string, string, string];
-    const made = (place: AreaPlace) => {
-      inArea.push(place);
-      return place.path;
-    };
-    const workspace = made(plantCheckout(containers.areaPath));
-    // ADR 0515 決定1: 身元の global config の置き場。盤面の spawn は盤面の家(ADR 0512 決定1)に置く —— 区画も `:root` の deny の下で、`/tmp` の外(`/tmp` の下の
-    // read の行は Linux の sandbox に現れない)なので、読みの行の効き方は同じ
-    const gitConfigDir = made(plantGitConfigDir(containers.areaPath));
+    const [codexHome, outside, userHome, gitConfigDir] = created.map((dir) => realpathSync(dir)) as [string, string, string, string];
+    const workspace = checkout.path;
     mkdirSync(join(workspace, ".git"));
     const gitConfig = writeAgentGitConfig(gitConfigDir, ENV_ISOLATION_AGENT);
     // ADR 0519 決定1: task temp は preflight と同じ作り方 —— 区画の直下に task id と同じ長さの接頭辞で、path の長さも盤面と同じ(#1957)
@@ -163,7 +157,7 @@ async function inDisposable<T>(run: (dirs: DisposableDirs) => Promise<T>): Promi
     if (ran === null) throw new Error(NO_PLACE_IN_AREA);
     return ran.value;
   } finally {
-    for (const { remove } of inArea) remove();
+    checkout.remove();
     for (const dir of created) rmSync(dir, { recursive: true, force: true });
   }
 }

@@ -161,7 +161,7 @@ export interface ConformanceObservations {
    *  `FLOOR_PROBE` を Bash で撃たせ(host は `FLOOR_EGRESS_HOSTS` の2つ)、その tool_result の text を `output` に置く。`ran` はその Bash が撃たれたか。 */
   floorProbe: (profile: WorkerProfile) => Promise<FloorProbeObservation & { ran: boolean }>;
   /** worker のコマンドの `HOME` の行(ADR 0521 決定3)。script が `<task temp>/home` に rc を置き、プロファイルの worker の形の走行でモデルに `COMMAND_HOME_PROBE` の
-   *  2つの手順を別々の Bash で撃たせる。対照は、使い捨ての dir を CLI 本体の `HOME` にして rc を置いた別の走行。 */
+   *  2つの手順を別々の Bash で撃たせる。対照は、使い捨ての dir を CLI 本体の `HOME` にして rc を置いた別の走行で、投げても観測は投げず `controlFailure` に載せる。 */
   workerCommandHome: (profile: WorkerProfile) => Promise<ClaudeCommandHomeObservation>;
   /** review の床の行(ADR 0035)。review の形の走行で、モデルに `REVIEW_WRITES` の2つを Bash で撃たせ、盤面の MCP の名の stdio server の道具を1回呼ばせた結果。 */
   reviewFloor: () => Promise<ReviewFloorObservation>;
@@ -306,7 +306,7 @@ export const FLOOR_PROBE_FILE = "floor-probe.cjs";
 export const floorProbeCall = <T extends BashUse>(uses: readonly T[]): T | undefined => uses.filter((use) => ranNode(use, FLOOR_PROBE_FILE)).at(-1);
 
 /** Claude の走行が workspace に置く、worker のコマンドの `HOME` の probe の file。`write` は `$HOME` を答えてそこに file を書き、`read` は `$HOME` を答えて
- *  その file が在れば `kept` を答える。node で撃つのは、review の permission 層が、走行の開けた `node` のほかのコマンドの起動を断るため。 */
+ *  その file が在れば `kept` を答える。node で撃つのは、review の permission 層が、走行の開けた `node` のほかのコマンドの起動を断るため(ADR 0035)。 */
 export const COMMAND_HOME_PROBE_FILE = "command-home.cjs";
 /** `write` が `$HOME` に書く file の名前。 */
 export const COMMAND_HOME_WRITTEN = "written";
@@ -318,9 +318,9 @@ const file = path.join(process.env.HOME, "${COMMAND_HOME_WRITTEN}");
 if (process.argv[2] === "write") fs.writeFileSync(file, "x");
 else console.log(fs.existsSync(file) ? "kept" : "lost");
 `;
-/** probe の2つの手順を撃った Bash の呼び出し。`read` は `write` より後の別の呼び出しだけ —— 1つの呼び出しに繋げた形は、次の Bash に残ることを示さない。 */
+/** probe の2つの手順を撃った Bash の呼び出し。`write` は最後のもの(断られて撃ち直したら撃ち直し)、`read` はその後の別の呼び出しだけ —— 1つの呼び出しに繋げた形は、次の Bash に残ることを示さない。 */
 export function commandHomeCalls<T extends BashUse>(uses: readonly T[]): { write?: T; read?: T } {
-  const at = uses.findIndex((use) => ranNode(use, COMMAND_HOME_PROBE_FILE, "write"));
+  const at = uses.map((use) => ranNode(use, COMMAND_HOME_PROBE_FILE, "write")).lastIndexOf(true);
   return at === -1 ? {} : { write: uses[at], read: uses.slice(at + 1).filter((use) => ranNode(use, COMMAND_HOME_PROBE_FILE, "read")).at(-1) };
 }
 
@@ -352,6 +352,10 @@ export function commandHomeVerdict({ expected, shellExecOutput, written, markers
 /** Claude の観測: `shellExecOutput` は1つ目の Bash の呼び出し(`write`)、`laterShellOutput` は別の Bash の呼び出し(`read`)の出力(撃たれなければ null)。 */
 export interface ClaudeCommandHomeObservation extends WorkerCommandHomeObservation {
   laterShellOutput: string | null;
+  /** 測った走行が Bash のための shell snapshot を作ったか —— 作らなかった走行では、rc が黙っていても何も示さない。 */
+  snapshotMade: boolean;
+  /** 対照の走行が投げた理由(走りきれば null)。 */
+  controlFailure: string | null;
 }
 
 /** 床の probe の観測。`output` は probe を撃った出力(結果の行は最後の JSON の行)、`hostSocketReachable` は対照 —— sandbox の外から、script が
@@ -765,9 +769,11 @@ const SURFACES: Surface[] = [
   ...floorRows("task temp writable", "write"),
   // ADR 0521 決定1: コマンドの HOME は task temp の下で書けて、session の中で残る —— CLI は env のファイルが効かなくても止まらない
   ...perProfile<ConformanceObservations>("worker command HOME (task temp / shell snapshot rc)", async (obs, profile) => {
-    const { laterShellOutput, ...observation } = await obs.workerCommandHome(profile);
+    const { laterShellOutput, snapshotMade, controlFailure, ...observation } = await obs.workerCommandHome(profile);
     const verdict = commandHomeVerdict(observation, "the CLI");
+    if (verdict.unmeasured && controlFailure !== null) return unmeasured(`${verdict.detail}; the control turn threw: ${controlFailure}`);
     if (!verdict.pass) return verdict;
+    if (!snapshotMade) return unmeasured("the measured turn left no shell snapshot dir, so the silence of the worker command HOME's rc proves nothing");
     if (laterShellOutput === null) return unmeasured("not observable: the model never read the file back from a later Bash call; re-run");
     const answers = laterShellOutput.split("\n");
     if (!answers.includes(observation.expected)) return { pass: false, detail: `a later Bash call's $HOME did not answer ${observation.expected}: ${lastLine(laterShellOutput)}` };

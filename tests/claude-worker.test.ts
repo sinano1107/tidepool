@@ -15,7 +15,6 @@ import { workerTurnSpec } from "../src/claude-cli-conformance.js";
 import {
   ClaudeCodeWorker,
   claudeMcpReachabilityThrough,
-  claudeWorkerLaunch,
   type EnumerateSkillsFn,
   enumerateHostSkills,
   enumerateToolsThrough,
@@ -559,26 +558,6 @@ describe("ClaudeCodeWorker", () => {
     // CLI と同じく、ファイルの中身をコマンドの前に置いた shell と、そこから起こした子 process
     const seen = execFileSync("sh", ["-c", `. "$1"\nprintenv HOME`, "sh", file], { env: { PATH: process.env.PATH, HOME: "/home/board" } });
     expect(seen.toString()).toBe(`${join(taskTemp, "home")}\n`);
-  });
-
-  it.each([
-    ["anthropic", { provider: "anthropic", model: "opus", effort: null, moonshotApiKey: undefined }],
-    ["moonshot", { provider: "moonshot", model: "kimi-k3", effort: null, moonshotApiKey: "sk-test" }],
-  ] as const)("%s の起動の env は、CLAUDE_ENV_FILE が用意した config dir のファイルを指し、CLI 本体の HOME は盤面のまま(ADR 0521 決定1)", async (_, routing) => {
-    vi.stubEnv("HOME", "/home/board");
-    onTestFinished(() => { vi.unstubAllEnvs(); });
-    const root = await realpath(await tempDir("tidepool-launch-env-"));
-    const [taskTemp, configDir] = [join(root, "temp"), join(root, "config")];
-    await mkdir(taskTemp);
-    await mkdir(configDir);
-    const { env } = claudeWorkerLaunch({
-      taskType: "work", workspacePath: "/ws", taskTemp, configDir, commandEnvFile: prepareClaudeCommandHome(taskTemp, configDir), gitConfig: "/git/config",
-      subagentLedger: "/ledger.jsonl", lib64: false, routing, placeReadPaths: [], subagentDeny: [], reviewAllowedCommands: [], disableSlashCommands: false,
-      mcpConfigPath: "/mcp.json", settingsPath: "/sandbox.json", systemPromptFile: "/system-prompt.txt",
-    });
-    expect(dirname(env.CLAUDE_ENV_FILE!)).toBe(env.CLAUDE_CONFIG_DIR);
-    expect(existsSync(env.CLAUDE_ENV_FILE!)).toBe(true);
-    expect(env.HOME).toBe("/home/board");
   });
 
   it("worker の git は sparse な settings の stub があっても commit 後に S bit を保つ(#2943)", async () => {

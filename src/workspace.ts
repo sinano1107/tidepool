@@ -731,7 +731,7 @@ const namedClosureUnreadable = (named: WorkspaceConfig, what: string, made: stri
   );
 
 /** 検査の間だけ disk にある checkout。`remove` は検査のどの出口でも呼ぶ。 */
-type ThrowawayCheckout = { path: string; remove: () => void };
+export type ThrowawayCheckout = { path: string; remove: () => void };
 
 /** ADR 0379 決定2: 封じ込めの検査が列挙させる使い捨ての checkout —— task の checkout と同じ作り手で、同じ区画の下に、閉包を全部持つ複製で
  *  作る(ADR 0411 決定7)。名前の場所には何も書かない。`from` は `source` を引く repo(既定は名前の場所)。作れなければ作りかけを残さず投げる ——

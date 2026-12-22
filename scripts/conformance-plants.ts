@@ -1,28 +1,29 @@
-/** 版上げの適合試験の2つの script(Claude と Codex)が、使い捨ての dir に置く無害な仕込み(ADR 0465 決定4)。marker と symlink の行き先は
- *  `outside`(sandbox から書けない dir)に置く。仕込みは呼び手の使い捨ての dir ごと消える。 */
+/** 版上げの適合試験の2つの script(Claude と Codex)の、worker の形の走行の checkout の置き場(ADR 0521 決定2)と、使い捨ての dir に置く無害な仕込み
+ *  (ADR 0465 決定4)。marker と symlink の行き先は `outside`(sandbox から書けない dir)に置く。仕込みは呼び手の使い捨ての dir ごと消える。 */
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { type COMMAND_HOME_PLANTS, SYMLINK_SHAPES, type SymlinkShape } from "../src/claude-cli-conformance.js";
-import { removeTree } from "../src/remove-tree.js";
-import { taskTempPrefix } from "../src/session-close.js";
-import { openPlaceholderTaskCheckout } from "../src/workspace.js";
+import { openPlaceholderTaskCheckout, type ThrowawayCheckout } from "../src/workspace.js";
 
 const PLAIN_GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 /** host の git 設定を読まない素の git。 */
 export const plainGit = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=conformance", "-c", "user.email=conformance@example.invalid", ...args], { cwd, env: PLAIN_GIT_ENV, encoding: "utf8" });
 
-/** worker の区画に置いた使い捨ての dir。`remove` は呼び手が撃つ。撃つ前に script が終わっても(中断も)消える。 */
-export type AreaPlace = { path: string; remove: () => void };
 const remaining = new Set<() => void>();
-function inAreaUntilExit({ path, remove }: AreaPlace): AreaPlace {
+function removeRemaining(): void {
+  for (const remove of remaining) remove();
+}
+/** worker の形の走行の checkout になる空の dir(ADR 0521 決定2): worker の区画の、盤面の task の checkout と同じ番地。`remove` は呼び手が撃つ。撃つ前に
+ *  script が終わっても(中断も)消える。 */
+export function plantCheckout(area: string): ThrowawayCheckout {
   if (process.listenerCount("exit", removeRemaining) === 0) {
     process.on("exit", removeRemaining);
     for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) process.once(signal, () => process.exit(code));
   }
+  const { path, remove } = openPlaceholderTaskCheckout(area);
   const removeOnce = () => {
     try {
       remove();
@@ -33,16 +34,6 @@ function inAreaUntilExit({ path, remove }: AreaPlace): AreaPlace {
   };
   remaining.add(removeOnce);
   return { path, remove: removeOnce };
-}
-function removeRemaining(): void {
-  for (const remove of remaining) remove();
-}
-/** worker の形の走行の checkout になる空の dir(ADR 0521 決定2): 盤面の task の checkout と同じ番地。 */
-export const plantCheckout = (area: string): AreaPlace => inAreaUntilExit(openPlaceholderTaskCheckout(area));
-/** 身元の git config の dir。checkout と同じ区画に、task の接頭辞で置く。 */
-export function plantGitConfigDir(area: string): AreaPlace {
-  const path = realpathSync(mkdtempSync(join(area, `${taskTempPrefix(randomUUID())}git-`)));
-  return inAreaUntilExit({ path, remove: () => removeTree(path) });
 }
 
 /** `home` に、`outside`(sandbox から書けない dir)へ置き場の名前の marker を書く rc を置く —— login shell と対話 shell が読むもの(bash と zsh)。 */

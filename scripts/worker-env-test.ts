@@ -24,7 +24,7 @@ export function workerTestEnv(harness: Harness, dir: string): NodeJS.ProcessEnv 
     // anthropic の認証は盤面の env の token の pass-through だけ —— テストは model を呼ばないので、無ければ鍵ごと載らないままでよい
     const configDir = made("claude-config");
     const env = workerSpawnEnv({ provider: "anthropic", model: "opus", moonshotApiKey: undefined }, taskTemp, configDir, prepareClaudeCommandHome(taskTemp, configDir), gitConfig);
-    // コマンドが受け取る形 —— CLI が CLAUDE_ENV_FILE のファイルをコマンドの前に足して替える
+    // ADR 0521 決定1: コマンドが受け取る形 —— CLI が CLAUDE_ENV_FILE のファイルをコマンドの前に足して替える
     return { ...env, HOME: commandHome(taskTemp) };
   }
   makeCommandHome(taskTemp);

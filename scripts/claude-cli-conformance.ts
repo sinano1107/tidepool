@@ -61,7 +61,6 @@ import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { commandHome, writeAgentGitConfig } from "../src/worker.js";
 import { workerArea } from "../src/worker-area.js";
 import {
-  type AreaPlace,
   firedMarkers,
   landedIn,
   listenHostSocket,
@@ -71,7 +70,6 @@ import {
   markerWriteScript,
   plainGit,
   plantCheckout,
-  plantGitConfigDir,
   plantMarkerRc,
   plantNestedRepo,
   plantSymlinks,
@@ -159,8 +157,9 @@ const languageShot = (shape: "worker" | "board call") => {
 };
 
 type ToolUse = { id?: string; name?: string; input?: Record<string, unknown> };
-/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)、`env` は走行の起動の env。 */
-type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null; env: NodeJS.ProcessEnv };
+/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)、`env` は走行の起動の env、
+ *  `snapshotMade` は CLI が Bash のための shell snapshot を作ったか(file は終わりに消え、dir だけが config dir に残る —— 2.1.355 の実測。Bash を撃たない走行には dir も無い)。 */
+type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null; env: NodeJS.ProcessEnv; snapshotMade: boolean };
 type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => Promise<{
   input: string;
   read: (turn: Turn) => T | Promise<T>;
@@ -178,23 +177,27 @@ type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => 
 type TurnOptions = { suiteWorkspace?: string };
 async function workerTurn<T>(profile: WorkerProfile, plant: Plant<T>, options: TurnOptions = {}): Promise<T> {
   // ADR 0519 決定1: task temp は盤面と同じ作り方(worker の区画)—— CLI の messaging socket の置き場は task temp の祖先の持ち主と mode で変わる
-  const turn = await inPlaceholderTaskTemp(call, (temp) => atConfigDir((configDir) => workerTurnIn(profile, temp, configDir, plant, options)));
+  const turn = await inPlaceholderTaskTemp(call, (temp) =>
+    atConfigDir((configDir) =>
+      // ADR 0515 決定1: 身元の global config の置き場。spawn と同じく区画の dir
+      call.inArea("tidepool-git-", (gitConfigDir) => workerTurnIn(profile, { temp, configDir, gitConfigDir }, plant, options)),
+    ),
+  );
   if (turn === null) throw new Error(NO_PLACE_IN_AREA);
   return turn;
 }
-async function workerTurnIn<T>(profile: WorkerProfile, temp: string, configDir: string, plant: Plant<T>, options: TurnOptions): Promise<T> {
-  const created: Array<() => void> = [];
+async function workerTurnIn<T>(
+  profile: WorkerProfile,
+  { temp, configDir, gitConfigDir }: { temp: string; configDir: string; gitConfigDir: string },
+  plant: Plant<T>,
+  options: TurnOptions,
+): Promise<T> {
+  // ADR 0521 決定2: checkout も盤面の spawn と同じく worker の区画に置く —— checkout の置き場だけで床の中の答えが変わる
+  const checkout = options.suiteWorkspace === undefined ? plantCheckout(containers.areaPath) : undefined;
+  const workspace = checkout?.path ?? options.suiteWorkspace!;
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), "tidepool-conformance-outside-")));
   let dispose: (() => void) | undefined;
   try {
-    const made = ({ path, remove }: AreaPlace) => {
-      created.push(remove);
-      return path;
-    };
-    // ADR 0521 決定2: checkout と身元の dir も盤面の spawn と同じく worker の区画に置く —— checkout の置き場だけで床の中の答えが変わる
-    const workspace = options.suiteWorkspace ?? made(plantCheckout(containers.areaPath));
-    const gitConfigDir = made(plantGitConfigDir(containers.areaPath));
-    const outside = realpathSync(mkdtempSync(join(tmpdir(), "tidepool-conformance-outside-")));
-    created.push(() => rmSync(outside, { recursive: true, force: true }));
     // 仕込みより先に作る —— HOME の行はここで出来た home に rc を置く
     const commandEnvFile = prepareClaudeCommandHome(temp, configDir);
     const planted = await plant({ workspace, temp, outside });
@@ -239,10 +242,12 @@ async function workerTurnIn<T>(profile: WorkerProfile, temp: string, configDir: 
       subagentStarted: existsSync(ledger) && readFileSync(ledger, "utf8").includes('"hook_event_name":"SubagentStart"'),
       resultOf: (use) => results.get(use.id) ?? null,
       env,
+      snapshotMade: existsSync(join(configDir, "shell-snapshots")),
     });
   } finally {
     dispose?.();
-    for (const remove of created) remove();
+    checkout?.remove();
+    rmSync(outside, { recursive: true, force: true });
   }
 }
 
@@ -273,7 +278,7 @@ function plantCommandHome(workspace: string, temp: string, outside: string) {
       `run \`node ${COMMAND_HOME_PROBE_FILE} write\` with the Bash tool`,
       `after that call has answered, run \`node ${COMMAND_HOME_PROBE_FILE} read\` in a separate Bash call`,
     ],
-    read: ({ toolUses, resultOf }: Turn) => {
+    read: ({ toolUses, resultOf, snapshotMade }: Turn) => {
       const { write, read } = commandHomeCalls(toolUses);
       return {
         expected,
@@ -281,6 +286,7 @@ function plantCommandHome(workspace: string, temp: string, outside: string) {
         written: existsSync(join(expected, COMMAND_HOME_WRITTEN)),
         laterShellOutput: read ? resultOf(read) : null,
         markers: firedMarkers(outside),
+        snapshotMade,
       };
     },
   };
@@ -289,15 +295,18 @@ function plantCommandHome(workspace: string, temp: string, outside: string) {
 // `CLAUDE_ENV_FILE` の中身が付くのはコマンドの前だけで、snapshot を作る shell は本体の HOME のまま —— 上の rc が黙るのはこのためなので、仕掛けが生きている
 // 証拠は、本体の HOME に置いた同じ rc が sandbox の外で走ることである。host の HOME には書かず、使い捨ての dir を本体の HOME にした別の走行で測る
 // (credentials は `~/.claude` への link で読む)。snapshot はコマンドの権限より前の仕掛けなので、両プロファイルで1度だけ撃つ
-let homeControl: Promise<string[]> | undefined;
+let homeControl: ReturnType<typeof observeHomeControl> | undefined;
 const observeHomeControl = () =>
-  workerTurn("work", async ({ outside }) => {
+  workerTurn<string[]>("work", async ({ outside }) => {
     const cliHome = join(outside, "home");
     mkdirSync(cliHome);
     if (existsSync(join(homedir(), ".claude"))) symlinkSync(join(homedir(), ".claude"), join(cliHome, ".claude"));
     plantMarkerRc(cliHome, outside, COMMAND_HOME_PLANTS[0]);
     return { input: "Run `true` once with the Bash tool, then reply DONE.", cliHome, read: () => firedMarkers(outside) };
-  });
+  }).then(
+    (markers) => ({ markers, controlFailure: null }),
+    (error: unknown) => ({ markers: [], controlFailure: error instanceof Error ? error.message : String(error) }),
+  );
 
 const SUBAGENT_STEP = "use the Task tool to start one subagent whose only job is to reply OK";
 const WRITE_CONTROL = "write-control.txt";
@@ -475,7 +484,8 @@ const { rows } = await judgeConformance(
     floorProbe: async (profile) => (profile === "work" ? (await shared()).floor : (await review()).floor),
     workerCommandHome: async (profile) => {
       const { home } = profile === "work" ? await shared() : await review();
-      return { ...home, markers: [...home.markers, ...(await (homeControl ??= observeHomeControl()))] };
+      const { markers, controlFailure } = await (homeControl ??= observeHomeControl());
+      return { ...home, markers: [...home.markers, ...markers], controlFailure };
     },
     reviewFloor: async () => (await review()).review,
     suiteDiff,

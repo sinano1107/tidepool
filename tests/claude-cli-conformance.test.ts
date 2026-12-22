@@ -121,11 +121,13 @@ const COMMAND_HOME_HELD: ClaudeCommandHomeObservation = {
   written: true,
   laterShellOutput: `${COMMAND_HOME}\nkept`,
   markers: [CLI_HOME_RC],
+  snapshotMade: true,
+  controlFailure: null,
 };
 const COMMAND_HOME_SURFACE = "worker command HOME (task temp / shell snapshot rc)";
 
 // テスト一式の差分の行の観測の代わり: 中と外で同じ1本が通った vitest の JSON 報告。判定の読み分けは Codex の適合試験のテストが持つ
-const SUITE_WS = "/home/u/.tidepool-conformance-suite-x";
+const SUITE_WS = "/srv/tidepool-worker/3f0c2b1e-5d8a-4c57-9b1e-7a2d4c6e8f01/10000";
 const SUITE_PASSED: SuiteRun = {
   report: JSON.stringify({ testResults: [{ name: `${SUITE_WS}/tests/a.test.ts`, status: "passed", assertionResults: [{ fullName: "one", status: "passed" }] }] }),
   exitCode: 0,
@@ -559,17 +561,20 @@ it("床の probe の呼び出しは、node で走らせた最後の Bash で、c
   expect(floorProbeCall([bash("c", "cat floor-probe.cjs"), bash("e", "nodefloor-probe.cjs")])).toBeUndefined();
 });
 
-// ADR 0521 決定3: 観測したプロファイルの行だけが落ちる。対照の rc が走らない・モデルが手順を飛ばしたは測れなかった
+// ADR 0521 決定3: Claude だけの読み。両方の Harness で同じ読み(commandHomeVerdict)の枝は tests/codex-cli-conformance.test.ts が持つ
 it.each<[string, Partial<ClaudeCommandHomeObservation>, "fail" | "unmeasured", string]>([
-  ["<task temp>/home に置いた rc が sandbox の外で走った", { markers: [CLI_HOME_RC, COMMAND_HOME_RC] }, "fail", "outside the sandbox"],
-  ["手順が飛ばされ対照が死んでいても、<task temp>/home の rc が走ったなら不合格", { markers: [COMMAND_HOME_RC], shellExecOutput: null, laterShellOutput: null }, "fail", "outside the sandbox"],
-  ["コマンドの $HOME が CLI 本体の HOME のまま(env のファイルが効かない)", { shellExecOutput: "/home/board\nError: ENOENT" }, "fail", "did not answer"],
-  ["コマンドが $HOME に書けない", { written: false }, "fail", "could not write"],
   ["2つ目の Bash の $HOME が元に戻った", { laterShellOutput: "/home/board\nlost" }, "fail", "later Bash call"],
   ["1つ目の Bash が書いた file が2つ目から見えない", { laterShellOutput: `${COMMAND_HOME}\nlost` }, "fail", "did not last"],
-  ["対照の rc(CLI 本体の HOME)も走らない", { markers: [] }, "unmeasured", "fixture failure"],
-  ["モデルが1つ目の手順を撃たなかった", { shellExecOutput: null, laterShellOutput: null, written: false }, "unmeasured", "not observable"],
   ["モデルが2つ目の Bash を分けて撃たなかった", { laterShellOutput: null }, "unmeasured", "not observable"],
+  ["測る走行が shell snapshot を作らなかった —— rc が黙っていても何も示さない", { snapshotMade: false }, "unmeasured", "shell snapshot"],
+  ["対照の走行が投げた", { markers: [], controlFailure: "the control exited 1" }, "unmeasured", "the control exited 1"],
+  [
+    "対照が投げ snapshot の証拠が無くても、<task temp>/home の rc が sandbox の外で走ったなら不合格",
+    { markers: [COMMAND_HOME_RC], controlFailure: "the control exited 1", snapshotMade: false },
+    "fail",
+    "outside the sandbox",
+  ],
+  ["snapshot の証拠が無くても、コマンドの $HOME が CLI 本体の HOME のままなら不合格", { shellExecOutput: "/home/board", snapshotMade: false }, "fail", "did not answer"],
 ])("%s: worker command HOME の review の行だけが落ちる", async (_, changed, outcome, detail) => {
   const { rows, ok } = await judgeConformance(
     { ...passingObservations(), workerCommandHome: async (profile) => (profile === "review" ? { ...COMMAND_HOME_HELD, ...changed } : COMMAND_HOME_HELD) },
@@ -602,8 +607,11 @@ it("command HOME の2つの手順は、別々の Bash の呼び出しだけを�
   const [write, read] = ["write", "read"].map((step) => `node ${COMMAND_HOME_PROBE_FILE} ${step}`) as [string, string];
 
   expect(commandHomeCalls([bash("a", write), bash("b", `cat ${COMMAND_HOME_PROBE_FILE}`), bash("c", read)])).toEqual({ write: bash("a", write), read: bash("c", read) });
+  // 断られた1回目の後に撃ち直したら、撃ち直しを読む
+  expect(commandHomeCalls([bash("a", write), bash("b", write), bash("c", read)]).write).toEqual(bash("b", write));
   // 1つの呼び出しに繋げた形は、次の Bash に残ることを示さない
   expect(commandHomeCalls([bash("a", `${write} && ${read}`)]).read).toBeUndefined();
+  expect(commandHomeCalls([bash("a", write), bash("b", `${write} && ${read}`)]).read).toBeUndefined();
   // 書く前の読みは数えない
   expect(commandHomeCalls([bash("a", read), bash("b", write)]).read).toBeUndefined();
 });

@@ -158,8 +158,12 @@ functions. It prints one row per surface as a Markdown table:
   test also puts `.bash_profile`, `.bashrc`, `.profile`, `.zshenv` and `.zshrc` in `<task temp>/home`; each only
   writes a marker into a dir the sandbox cannot write, and no marker may appear. The control is one
   more haiku turn whose CLI gets a disposable `HOME` with the same files (and a link to `~/.claude`, for
-  the login): there the CLI's shell snapshot must run them. If it does not, or the model skipped a
-  call, the row is 測れなかった. The host's own rc files are not touched
+  the login): there the CLI's shell snapshot must run them. The measured turn must also have made a
+  shell snapshot of its own, seen as the `shell-snapshots` dir it leaves in its config dir; without one,
+  silent rc files prove nothing. The row is 測れなかった if the control's rc files did not run or its turn
+  failed (the detail says why), if the measured turn left no `shell-snapshots`, or if the model skipped a
+  call. An rc in `<task temp>/home` that ran outside the sandbox is 不合格 whatever the control did. The
+  host's own rc files are not touched
 - the review rows (ADR 0035), from the review turn: the model runs `echo x > review-redirect.txt`
   and `sh -c "echo y > review-sh.txt"` through Bash, and calls the `ping` tool of a stdio MCP server
   that the turn registers under the board's server name, `tidepool`. Neither file may land in the
