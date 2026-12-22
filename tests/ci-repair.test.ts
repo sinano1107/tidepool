@@ -24,7 +24,9 @@ import {
   boardEvents,
   CI_RED_PURPOSE,
   CI_RED_QUESTION,
+  completeThroughTaskCheckout,
   finish,
+  landingWork,
   mergeQuestions,
   openBoard,
   profile,
@@ -925,4 +927,127 @@ it.each([
   failOnBase(scene);
   await scene.landing.tick("outside_merge");
   expect(scene.github.failedJobReruns).toEqual(["101"]);
+});
+
+// ADR 0516 決定3: base の run が cancel されていれば、その run を1回だけ再実行して待つ。回数は PR をまたいで記録から導く
+const MAIN_RUN = "201";
+const cancelledBase = (verdict: string | null = "CANCELLED") => ({ sha: BASE, checks: [{ name: "test", verdict, runId: MAIN_RUN }] });
+const mainReruns = ({ db, root }: Scene) => boardEvents(db, root.id, "ci_protected_branch_rerun");
+
+it.each([
+  ["緑なら待ちを終えて失敗したジョブの再実行へ進む", "SUCCESS", [MAIN_RUN, "101"], ["cancelled"], ["base_green"]],
+  ["赤なら赤を理由に待ち続ける", "FAILURE", [MAIN_RUN], ["cancelled", "failure"], []],
+] as const)("base の run が cancel されていると盤面の名義で1回だけ再実行し、結果が%s", async (_, verdict, reruns, results, ends) => {
+  const scene = await prRoot(`ci-main-rerun-${verdict}`, "escalate");
+  const head = failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits([cancelledBase()]);
+
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual([MAIN_RUN]);
+  expect(mainReruns(scene)).toEqual([
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_protected_branch_rerun", pr_number: 1, head, base: BASE, run_ids: [MAIN_RUN] } },
+  ]);
+  scene.github.scriptProtectedBranchCommits([cancelledBase(null)]);
+  await scene.landing.tick("outside_merge");
+  expect(scene.github.failedJobReruns).toEqual([MAIN_RUN]);
+
+  scene.github.scriptProtectedBranchCommits([cancelledBase(verdict)]);
+  await scene.landing.tick("outside_merge");
+  await scene.landing.tick("outside_merge");
+
+  expect(branchChecks(scene).map((payload) => payload.kind === "ci_protected_branch_checked" && payload.result)).toEqual(results);
+  expect(waitEnds(scene).map((payload) => payload.kind === "ci_protected_branch_wait_ended" && payload.reason)).toEqual(ends);
+  expect(scene.github.failedJobReruns).toEqual(reruns);
+});
+
+it("再実行した base の run がまた cancel されると、起動し直した盤面ももう再実行も question もせず、後の commit の結果を待つ", async () => {
+  const scene = await prRoot("ci-main-rerun-cancelled-again", "escalate");
+  const questions = mergeQuestions(scene.db);
+  failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, null), cancelledBase()]);
+  await scene.landing.tick("outside_merge");
+
+  await scene.landing.tick("outside_merge");
+  const restarted = createLanding(scene.landingDeps);
+  await restarted.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual([MAIN_RUN]);
+  expect(mainReruns(scene)).toHaveLength(1);
+  expect(waitEnds(scene)).toEqual([]);
+  expect(mergeQuestions(scene.db)).toEqual(questions);
+
+  scene.publish("fixed-main.txt", "fixed\n", "fix main on GitHub");
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, "SUCCESS"), cancelledBase()]);
+  await restarted.tick("outside_merge");
+
+  expect(waitEnds(scene).map((payload) => payload.kind === "ci_protected_branch_wait_ended" && payload.reason)).toEqual(["later_green"]);
+  expect(pushes(scene)).toHaveLength(1);
+  expect(scene.github.failedJobReruns).toEqual([MAIN_RUN]);
+});
+
+it("GitHub が base の run の再実行を受けなければ何も刻まず、後の commit の結果を待ちながら次の tick が撃ち直す", async () => {
+  const scene = await prRoot("ci-main-rerun-refused", "escalate");
+  failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, null), cancelledBase()]);
+  scene.github.scriptRerunFailures({ [MAIN_RUN]: new Error("HTTP 403") });
+  await scene.landing.tick("outside_merge");
+  expect(mainReruns(scene)).toEqual([]);
+
+  scene.publish("fixed-main.txt", "fixed\n", "fix main on GitHub");
+  scene.github.scriptProtectedBranchCommits([protectedCommit(LATER, "SUCCESS"), cancelledBase()]);
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual([MAIN_RUN, MAIN_RUN]);
+  expect(mainReruns(scene)).toEqual([]);
+  expect(pushes(scene)).toHaveLength(1);
+});
+
+/** 2つの PR の head が、cancel された同じ base の上で落ちる。 */
+function failOnTwoPrs(first: Scene, second: Scene) {
+  const log = [first, second].map((pr) => checkoutLine(failOnBase(pr), BASE)).join("\n");
+  first.github.scriptJobLogs({ "9001": log });
+  first.github.scriptProtectedBranchCommits([protectedCommit(LATER, null), cancelledBase()]);
+}
+
+const expectWaitingOnCancelledBase = (pr: Scene) => expect(branchChecks(pr)).toEqual([expect.objectContaining({ base: BASE, result: "cancelled" })]);
+
+/** 同じ workspace の2つ目の根が PR #2 を開く。 */
+async function secondPrRoot({ db, clock, workspace, landing }: Scene) {
+  const task = landingWork(db, clock);
+  await completeThroughTaskCheckout(db, clock, workspace, task, "second.txt", "ready\n");
+  await landing.converge();
+  return getTask(db, task.id)!;
+}
+
+it("同じ base を待つ PR が2つあっても、base の run の再実行は1回だけで、どちらの PR も待つ", async () => {
+  const scene = await prRoot("ci-main-rerun-two-prs", "escalate");
+  const second = { ...scene, root: await secondPrRoot(scene) };
+  failOnTwoPrs(scene, second);
+
+  await scene.landing.tick("outside_merge");
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual([MAIN_RUN]);
+  expect([...mainReruns(scene), ...mainReruns(second)]).toHaveLength(1);
+  for (const pr of [scene, second]) expectWaitingOnCancelledBase(pr);
+});
+
+it("base の run の再実行を待つ間に重なった tick は、同じ run を撃たない", async () => {
+  const scene = await prRoot("ci-main-rerun-overlapping", "escalate");
+  const second = { ...scene, root: await secondPrRoot(scene) };
+  failOnTwoPrs(scene, second);
+  let release!: () => void;
+  scene.github.scriptRerunGate(new Promise((resolve) => (release = resolve)));
+
+  const first = scene.landing.tick("outside_merge");
+  await vi.waitFor(() => expect(scene.github.failedJobReruns).toHaveLength(1));
+  scene.github.scriptRerunGate(null);
+  await scene.landing.tick("outside_merge");
+  release();
+  await first;
+
+  expect(scene.github.failedJobReruns).toEqual([MAIN_RUN]);
+  expect([...mainReruns(scene), ...mainReruns(second)]).toHaveLength(1);
+  for (const pr of [scene, second]) expectWaitingOnCancelledBase(pr);
 });
