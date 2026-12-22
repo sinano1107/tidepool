@@ -295,12 +295,15 @@ export type EventPayload =
   // 根へ刻む(ADR 0405 決定3 (a))。「同じ head に1回」はこれから導く
   | { kind: "ci_failed_jobs_rerun"; pr_number: number; head: string; run_ids: string[] }
   // ADR 0516 決定3: 盤面が最後に push した head の赤で、落ちた run が試した merge ref の base(保護ブランチの commit)の CI を確かめた結果 —— head ごとに
-  // 結果が出た時に1回刻む。`failure`・`cancelled`・`unreported` は保護ブランチ待ちの始まり。`no_ci` は保護ブランチの直近の commit に check も status も
+  // 結果が出た時に刻み、待つ間は結果が変わった時に刻み直す。`failure`・`cancelled`・`unreported` は保護ブランチ待ちの始まりか続き。`no_ci` は保護ブランチの直近の commit に check も status も
   // 無く、`no_base` はジョブのログから base が読めず、どちらも確かめずに再実行へ進んだ
   | ({ kind: "ci_protected_branch_checked"; pr_number: number; head: string } & (
     | { base: string; result: "success" | ProtectedBranchWaitReason }
     | { result: UncheckedProtectedBranch }
   ))
+  // ADR 0516 決定3: cancel された base の run を再実行させた —— GitHub が受けた後に、撃った PR の根へ刻む(ADR 0405 決定3 (a))。run ごとに1回で、PR を
+  // またいでこの記録から導く
+  | { kind: "ci_protected_branch_rerun"; pr_number: number; head: string; base: string; run_ids: string[] }
   // ADR 0516 決定3: 保護ブランチ待ちが終わった —— `base_green` は待っていた base が緑になり再実行へ進む。`later_green` は base より後の commit `green` が
   // 緑になり、追いつきで PR の CI を走らせ直すと決めた(その push の head は1回の再実行を済ませたと数える。push は自分の記録を持つ)。`pr_green` は
   // PR の CI が緑になった(人間が GitHub で再実行した)

@@ -919,7 +919,7 @@ export class FakeGitHubClient implements GitHubClient {
     return log;
   }
 
-  /** The runs whose failed jobs a rerun was asked for (ADR 0516 決定4), in call order —— refused ones included. */
+  /** The runs whose failed jobs a rerun was asked for (ADR 0516 決定3・4), in call order —— refused ones included. */
   readonly failedJobReruns: string[] = [];
   private rerunFailures: Record<string, Error> = {};
   private rerunGate: Promise<void> | null = null;
@@ -966,6 +966,7 @@ export class FakeGitHubClient implements GitHubClient {
   /** The protected branch's commits newest first, each with its checks —— default none, a repo whose protected branch reports no CI. */
   private branchCommits: CommitChecks[] = [];
   private commitChecksFailure: Error | null = null;
+  private commitChecksGate: Promise<void> | null = null;
   /** The revisions of each commit checks read, in call order. */
   readonly commitChecksReads: string[][] = [];
 
@@ -974,6 +975,7 @@ export class FakeGitHubClient implements GitHubClient {
     workspaceNetworkDestination(workspace);
     await this.ghGate();
     this.commitChecksReads.push(revisions);
+    if (this.commitChecksGate) await this.commitChecksGate;
     if (this.commitChecksFailure) throw this.commitChecksFailure;
     return revisions.map((revision) => {
       const nth = /^refs\/heads\/[^~]+~(\d+)$/.exec(revision);
@@ -989,6 +991,11 @@ export class FakeGitHubClient implements GitHubClient {
   /** Makes every commit checks read throw from here on, as GitHub being unreachable; null lets them through. */
   scriptCommitChecksFailure(failure: Error | null): void {
     this.commitChecksFailure = failure;
+  }
+
+  /** Holds every commit checks read (recorded in `commitChecksReads` at once) until `gate` resolves; null lets later reads through. */
+  scriptCommitChecksGate(gate: Promise<void> | null): void {
+    this.commitChecksGate = gate;
   }
 
   /** Scripts what `gh run view <run> --log-failed` prints per run from here on, or the failure a run's read throws. */
