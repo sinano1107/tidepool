@@ -59,6 +59,7 @@
           <a class="underline" href="#explore">候補 9–14(Worth exploring)</a>
           <a class="underline" href="#small">小粒</a>
           <a class="underline" href="#deep">既に deep</a>
+          <a class="underline" href="#unread">読んでいない場所</a>
           <a class="underline" href="#issues">既存 issue の現状</a>
           <a class="underline" href="#top-recommendation">Top recommendation</a>
         </nav>
@@ -840,6 +841,22 @@ sequenceDiagram
         </div>
       </section>
 
+      <!-- ───────────── not read ───────────── -->
+      <section id="unread" class="space-y-4">
+        <h2 class="font-serif text-3xl">読んでいない場所</h2>
+        <div class="bg-white rounded-2xl border border-stone-200 p-5">
+          <ul class="text-sm text-slate-700 space-y-1 list-disc pl-5">
+            <li><code>workspace-create.ts</code> · <code>quarantine.ts</code> · <code>instruction-stop.ts</code> · <code>pickup-predicates.ts</code> — outline と export の数だけ</li>
+            <li><code>execution-setting.ts</code> · <code>codex-app-server.ts</code> — outline だけ</li>
+            <li><code>routing-review.ts</code> · <code>github-auth.ts</code> — 引用した箇所だけ</li>
+            <li><code>workspace.ts</code> の catch 135箇所のうち、読んだのは約40</li>
+            <li><code>webui/queue-screen.tsx</code> · <code>board-screen.tsx</code> · <code>single-question-view.tsx</code>、settings の記憶と実行の card — outline と数えだけ</li>
+            <li><code>scripts/</code>、<code>e2e/</code>、deploy の canary 5本のうち4本</li>
+            <li><code>tests/harness.ts</code> と <code>tests/fakes.ts</code> — 呼ばれ方は数えたが、module としては評価していない</li>
+          </ul>
+        </div>
+      </section>
+
       <!-- ───────────── existing issues ───────────── -->
       <section id="issues" class="space-y-4">
         <h2 class="font-serif text-3xl">既存 issue の現状</h2>
@@ -852,8 +869,8 @@ sequenceDiagram
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#665</td><td class="px-4 py-2">成立。ただし「<code>bootTidepool</code> 経由でしか届かない」はもう正確でない(30 test file が <code>startScheduler</code> を直接組む)。session 開始の半分も届かず、<code>prepareAtPickup</code> が手で再現している</td></tr>
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2465</td><td class="px-4 py-2">一部成立。本文の file:line は全部古い。「この名前は面接室か」は今4箇所</td></tr>
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2466 · #352</td><td class="px-4 py-2">一部解消(RCA の材料は <code>rcaMaterialAnchors</code> 1つに、halt の種類は型付けされた)</td></tr>
-              <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#2471</td><td class="px-4 py-2">記述のコードが無い。<code>materializeWorkspaceProjectSettings</code> は <code>src/</code> に0件(grep で確認)。懸念が別の形で残っているかは未確認</td></tr>
-              <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#4749</td><td class="px-4 py-2">解消済みに見える。<code>SKILL_PLACES = CHECKOUT_SKILL_DIRS</code>(<code>src/skill-frontmatter.ts:25</code>、grep で確認)</td></tr>
+              <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#2471</td><td class="px-4 py-2">#3032 の duplicate で close した。sparse の snapshot と戻しは 31b5eb0a で仕組みごと無くなり、隠すのは pickup ごとに作り直す task の checkout だけ</td></tr>
+              <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#4749</td><td class="px-4 py-2">#4709 の duplicate で close した。<code>SKILL_PLACES = CHECKOUT_SKILL_DIRS</code>(<code>src/skill-frontmatter.ts:25</code>、62d44375)</td></tr>
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2473</td><td class="px-4 py-2">名指しの file は clean。同じ直読みは別の19 test file にある</td></tr>
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">#663 · #2462 · #2464 · #2467 · #2468 · #2472 · #2474 · #4543 · #4607 · #4801 · #4975 · #4941 · #670</td><td class="px-4 py-2">記述どおり</td></tr>
             </tbody>
@@ -874,7 +891,7 @@ sequenceDiagram
           </ul>
           <p class="text-sm text-slate-300">次点は <a class="underline" href="#c2">候補 2 — 完了の門</a>。2つの探索が独立に同じ場所に着き、テストの代役の量が最も多い。</p>
         </div>
-        <p class="text-xs text-slate-500">カードの番号は、その候補を持つ issue(既存の issue へのコメントで足したものを含む)。候補とは別の点の発見は #5058〜#5067。数字は sub-agent の grep と読みによる。行番号と主要な数は抜き取りで照合した。「未実行」「読みのみ」と書いた挙動は、テストでも実機でも確かめていない。</p>
+        <p class="text-xs text-slate-500">カードの番号は、その候補を持つ issue(既存の issue へのコメントで足したものを含む)。候補とは別の点の発見は #5058〜#5067、起票の再確認で足したものは #5068〜#5074。数字は sub-agent の grep と読みによる。行番号と主要な数は抜き取りで照合した。「未実行」「読みのみ」と書いた挙動は、テストでも実機でも確かめていない。</p>
       </section>
     </main>
   </body>
