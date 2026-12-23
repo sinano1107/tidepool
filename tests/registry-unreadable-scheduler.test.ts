@@ -318,7 +318,7 @@ it("issue の展開の中で registry が読めなくても展開の失敗に数
   expect(b.scheduler.lastPollFailure()).toBeUndefined();
 
   await submitAnswer(
-    { db: b.db, pollNow() {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, registryAvailability: async () => ({ available: true }) }) },
+    { db: b.db, pollNow() {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, clock: b.clock, registryAvailability: async () => ({ available: true }) }) },
     getTask(b.db, openQuarantineQuestion(b.db, "registryUnreadable", null)!.id)!,
     ["repaired by hand"],
     undefined,

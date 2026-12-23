@@ -41,9 +41,13 @@ async function quarantined(ws: WorkspaceConfig, remember = rememberFixtureHeadRe
   return { ws, db, task, question: quarantineQuestion(db, "workspace", ws.name)! };
 }
 
+/** 回答の検査が書く記録の時刻 —— 盤面のほかの記録と同じ NOW。 */
+const boardClock = new FakeClock();
+await boardClock.advance(NOW.getTime());
+
 /** 名前 `name` の開いている workspace の Quarantine に人間が `text` で答える(回答の口)。 */
-function answerAs(db: Db, name: string, checks: Omit<QuarantineCheckDeps, "db" | "quarantineResolvers">, text: string) {
-  return submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, ...checks }) }, quarantineQuestion(db, "workspace", name)!, [text], undefined, () => NOW, "webui");
+function answerAs(db: Db, name: string, checks: Omit<QuarantineCheckDeps, "db" | "clock" | "quarantineResolvers"> & { clock?: FakeClock }, text: string) {
+  return submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock: boardClock, ...checks }) }, quarantineQuestion(db, "workspace", name)!, [text], undefined, () => NOW, "webui");
 }
 
 /** `ws` は回答の時点で引ける workspace。 */

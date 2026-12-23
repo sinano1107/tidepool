@@ -453,7 +453,7 @@ it("面接室を作り直すと、古い取り置きの event が残っても新
   quarantineWorkspace(s.db, s.ws.name, new Error("the interview room is gone"), s.clock.now());
   const question = quarantineQuestion(s.db, "workspace", s.ws.name)!;
   const workspacesDir = join(s.ws.path, "..");
-  const quarantine = quarantineChecks({ quarantineResolvers: {}, db: s.db, workspacesDir });
+  const quarantine = quarantineChecks({ quarantineResolvers: {}, db: s.db, clock: s.clock, workspacesDir });
   await submitAnswer({ db: s.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantine }, question, ["run with an empty room"], undefined, () => s.clock.now(), "webui");
   openInterviewRoom(s.db, current(s), workspacesDir, s.clock.now());
   const task = pickupTask(s.db, current(s), "deckhand", s.clock.now())!;

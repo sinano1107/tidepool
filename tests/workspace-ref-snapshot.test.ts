@@ -418,7 +418,7 @@ async function publishableBoard(name: string): Promise<{
     boot: {
       workspace: ws,
       resolveWorkspace: (taskWorkspace) => resolveExecutionWorkspace(loadRegistry(registryDir, deps.registry.mode), name, taskWorkspace, workspacesBaseDir),
-      workspaceAdmin: { publish: (input) => publishWorkspace(input, { ...deps, db: t.db }) },
+      workspaceAdmin: { publish: (input) => publishWorkspace(input, { ...deps, db: t.db, clock: t.clock }) },
       boardState: { paths: [], listWorkspaces: () => [ws] },
     },
   };

@@ -193,7 +193,7 @@ it.each(["登録されていない名前", "面接室の名前"])("open_workbenc
       ? registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: ws.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, new Date(), ...HUMAN_WEBUI).id
       : "nowhere";
 
-  await expect(openWorkspaceWorkbench({ name }, "webui", { registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, workspacesBaseDir: base, db })).rejects.toThrow(UnknownWorkspaceError);
+  await expect(openWorkspaceWorkbench({ name }, "webui", { registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, workspacesBaseDir: base, db, clock: new FakeClock() })).rejects.toThrow(UnknownWorkspaceError);
   expect(openIntakeQuestionId(db, name)).toBeUndefined();
   expect(existsSync(workbenchPath(base, { workspace: name }))).toBe(false);
 });

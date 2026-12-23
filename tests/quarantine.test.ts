@@ -19,7 +19,7 @@ import {
 import { pickupExclusions } from "../src/scheduler.js";
 import { cancelTaskDirectly, completeTask, getTask, interviewRoomPath, listBoard, listQueue, nextSlotTask, registerTask } from "../src/tasks.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
-import { FakeGitHubClient } from "./fakes.js";
+import { FakeClock, FakeGitHubClient } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, openTestInterviewCheckout, openTestInterviewRoom, poseAccepted, shimGit, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -383,7 +383,7 @@ describe("workspace の Quarantine の本文が予告する受理の検査", () 
     // 引けない head は受験者の項と面接室の項(ADR 0361 決定1)の両方で落ち、先に撃つ受験者の項が理由になる
     // (旧: 面接室の項が先だった。ADR 0386 決定4 の後は受験者を含む項が面接室の項より先)
     expect(failed.map((predicate) => predicate.describe)).toEqual([expect.stringContaining("posed head"), expect.stringContaining("posed head")]);
-    await expect(quarantineChecks({ quarantineResolvers: {}, db }).workspace!(root.id, undefined, "webui")).rejects.toThrow(failed[0]!.describe);
+    await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui")).rejects.toThrow(failed[0]!.describe);
   }, GIT_FIXTURE_TEST_TIMEOUT);
 
   it("受験者の (task, 面接室) の項は、面接室の repo が無ければ git の生のエラーでなく面接室が消えた理由で止まる", () => {
@@ -409,7 +409,7 @@ describe("workspace の Quarantine の本文が予告する受理の検査", () 
     const checkout = openTestInterviewCheckout(db, examinee!);
     writeFileSync(join(checkout, "wip.txt"), "uncommitted answer\n");
 
-    await expect(quarantineChecks({ quarantineResolvers: {}, db }).workspace!(root.id, undefined, "webui")).resolves.toBeUndefined();
+    await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui")).resolves.toBeUndefined();
   }, GIT_FIXTURE_TEST_TIMEOUT);
 
 });
@@ -427,7 +427,7 @@ it("GitHub workspace の解除は cached token を fresh に取り直して fetc
   const github = new FakeGitHubClient();
   try {
     await auth.ensureToken("acme/reef");
-    await quarantineChecks({ quarantineResolvers: {}, db, workspace, github, githubAuth: auth }).workspace!(workspace.name, undefined, "webui");
+    await quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), workspace, github, githubAuth: auth }).workspace!(workspace.name, undefined, "webui");
 
     expect(broker.requests.map((r) => r.repo)).toEqual(["acme/reef", "acme/reef"]);
     expect(github.repoAccessCalls).toBe(0);

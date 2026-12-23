@@ -47,9 +47,9 @@ it.each([
   const registry = { dir: await makeRegistry(files), mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
   const workspacesBaseDir = await tempDir("tidepool-unreadable-");
   t = await bootTidepool({
-    workspaceAdmin: { create: (input) => createWorkspace(input, { registry, workspacesBaseDir, db: t.db }) },
-    agentAdmin: { create: (input) => createAgent(input, { registry, db: t.db }) },
-    profileAdmin: { create: (input) => createProfile(input, { registry, db: t.db }) },
+    workspaceAdmin: { create: (input) => createWorkspace(input, { registry, workspacesBaseDir, db: t.db, clock: t.clock }) },
+    agentAdmin: { create: (input) => createAgent(input, { registry, db: t.db, clock: t.clock }) },
+    profileAdmin: { create: (input) => createProfile(input, { registry, db: t.db, clock: t.clock }) },
   });
 
   expect((await api(t.baseUrl, "POST", path, body)).status).toBe(503);
@@ -62,9 +62,9 @@ it.each(["/api/agents", "/api/workspaces", "/api/profiles"])("registry が読め
   const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
   const workspacesBaseDir = await tempDir("tidepool-unreadable-");
   t = await bootTidepool({
-    workspaceAdmin: { list: () => listWorkspaceViews({ registry, workspacesBaseDir, db: t.db }, "configured") },
-    agentAdmin: { list: () => listAgentViews({ registry, db: t.db }) },
-    profileAdmin: { list: () => listProfileViews({ registry, db: t.db }) },
+    workspaceAdmin: { list: () => listWorkspaceViews({ registry, workspacesBaseDir, db: t.db, clock: t.clock }, "configured") },
+    agentAdmin: { list: () => listAgentViews({ registry, db: t.db, clock: t.clock }) },
+    profileAdmin: { list: () => listProfileViews({ registry, db: t.db, clock: t.clock }) },
   });
 
   expect((await api(t.baseUrl, "GET", path)).status).toBe(503);

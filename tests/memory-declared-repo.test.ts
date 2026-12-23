@@ -224,10 +224,10 @@ it("別の登録の記録の Definition を復元しても、同じ記録の下�
 it(
   "削除の扉 → 登録の扉で別の repo に登録し直すと、registry から引く今の宣言で旧い記録は注入に出ない —— checkout の path だけを移した登録し直しでは出続ける",
   async () => {
-    const { db } = await openBoard();
+    const { db, clock } = await openBoard();
     const task = registerTask(db, { type: "work", title: "fix tide chart", purpose: "chart drifts", completion_criteria: "tests pass" }, at, ...HUMAN_WEBUI);
     const { workspace: old } = await makeRemoteBackedWorkspace("reef-old");
-    const reef = await registeredReef(old);
+    const reef = await registeredReef(old, clock);
     const id = recordKnowledge(
       db,
       fixtureMemoryWrites(currentDeclarations({ resolveWorkspace: reef.resolve })),

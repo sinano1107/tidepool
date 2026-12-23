@@ -902,10 +902,10 @@ it("RCA が読む却下した監査の出題の head が面接室から消える
   expect(failed).toBeInstanceOf(PickupGateError);
   expect((failed as PickupGateError).place.name).toBe(root.id);
   expect((failed as PickupGateError).message).toContain(rejected);
-  await expect(quarantineChecks({ quarantineResolvers: {}, db }).workspace!(root.id, undefined, "webui")).rejects.toThrow(rejected);
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui")).rejects.toThrow(rejected);
 
   restore();
-  await expect(quarantineChecks({ quarantineResolvers: {}, db }).workspace!(root.id, undefined, "webui")).resolves.toBeUndefined();
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui")).resolves.toBeUndefined();
   const place = await prepareAtPickup(db, workspace, rca, { workspacesBaseDir: base, reads: await pickupGate(db, workspace, rca, base, () => NOW) });
   expect(git(place.reads[0]!.path, "for-each-ref", "--format=%(objectname)")).toBe(rejected);
   db.close();
@@ -947,7 +947,7 @@ it.each([
   expect(failed).toBeInstanceOf(PickupGateError);
   expect((failed as PickupGateError).place.name).toBe(root.id);
   expect((failed as PickupGateError).message).toContain(oid);
-  await expect(quarantineChecks({ quarantineResolvers: {}, db }).workspace!(root.id, undefined, "webui")).rejects.toThrow(oid);
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui")).rejects.toThrow(oid);
   db.close();
 });
 
@@ -962,7 +962,7 @@ it("出題の head の commit が残り blob が欠けた面接室では、未�
   expect(failed).toBeInstanceOf(PickupGateError);
   expect((failed as PickupGateError).place.name).toBe(root.id);
   expect((failed as PickupGateError).message).toContain(blob);
-  await expect(quarantineChecks({ quarantineResolvers: {}, db }).workspace!(root.id, undefined, "webui")).rejects.toThrow(blob);
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui")).rejects.toThrow(blob);
   db.close();
 });
 
@@ -1022,7 +1022,7 @@ it.each([
   expect(failed).toBeInstanceOf(PickupGateError);
   expect((failed as PickupGateError).place.name).toBe(root.id);
   expect((failed as PickupGateError).message).toContain(`task/${task.id}`);
-  await expect(quarantineChecks({ quarantineResolvers: {}, db }).workspace!(root.id, undefined, "webui")).rejects.toThrow(`task/${task.id}`);
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui")).rejects.toThrow(`task/${task.id}`);
   db.close();
 });
 
@@ -1044,7 +1044,7 @@ it.each([
   const reader = await reading(db, evidence);
   dropObject(room, git(room.path, "rev-parse", `${head}:probe.txt`));
 
-  const refused = quarantineChecks({ quarantineResolvers: {}, db }).workspace!(root.id, undefined, "webui");
+  const refused = quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui");
 
   // 旧: 開く task の項は1つで、拒否が読む root を名指した。ADR 0385 決定1 の後は出口ごとに項が分かれ、先に撃つ面接室の root と受験者の項が
   // 拒否の理由になり、読む root の項は別に落ちる
@@ -1114,7 +1114,7 @@ it.each([
 });
 
 /** 面接室の名前の Quarantine を立て、回答の口(`submitAnswer`)から答える。`checks` は解除の門の map(既定は合成 root と同じ組み方)。 */
-async function answerRoom(db: Db, rootId: string, answer: string, checks: QuarantineChecks = quarantineChecks({ db, quarantineResolvers: {} })) {
+async function answerRoom(db: Db, rootId: string, answer: string, checks: QuarantineChecks = quarantineChecks({ db, clock: new FakeClock(), quarantineResolvers: {} })) {
   registerQuarantine(db, "workspace", rootId, "the place broke", NOW);
   const question = getTask(db, openQuarantineQuestion(db, "workspace", rootId)!.id)!;
   await submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: checks }, question, [answer], undefined, () => NOW, "webui");
@@ -1123,7 +1123,7 @@ async function answerRoom(db: Db, rootId: string, answer: string, checks: Quaran
 
 /** 回答の口を通さずに検査だけを撃ち、受理の段(回答の transaction の中で撃つもの)を返す —— 検査と回答の transaction の間に盤面を動かす test が使う。 */
 async function checkedAnswer(db: Db, rootId: string, answer: string) {
-  const accepted = await quarantineChecks({ db, quarantineResolvers: {} }).workspace!(rootId, answer, "webui");
+  const accepted = await quarantineChecks({ db, clock: new FakeClock(), quarantineResolvers: {} }).workspace!(rootId, answer, "webui");
   return (accepted as { withAnswer: (questionId: string) => void }).withAnswer;
 }
 
@@ -1265,7 +1265,7 @@ it("倒す RCA の担当を resolver が写す種類の Quarantine(Harness の�
   const self = rcas.find((rca) => rca.assignee !== null)!;
   registerQuarantine(db, "harnessContainment", "claude-code", "the sandbox broke", NOW);
   const harnessQuestion = openQuarantineQuestion(db, "harnessContainment", "claude-code")!;
-  const checks = quarantineChecks({ db, quarantineResolvers: { harnessContainment: () => [self.assignee!] } });
+  const checks = quarantineChecks({ db, clock: new FakeClock(), quarantineResolvers: { harnessContainment: () => [self.assignee!] } });
 
   await expect(answerRoom(db, root.id, CANCEL_THE_RCAS, checks)).rejects.toThrow(harnessQuestion.id);
   expect(statuses()).toEqual(["todo", "todo"]);
@@ -1304,7 +1304,7 @@ it("同じ姿で、検査の後に面接室を開く task が立てば、回答�
   const { workspace, room, root, statuses } = await rcasBeforeAnswer(db);
   cancelTaskDirectly(db, getTask(db, root.id)!, null, NOW, {}, "webui");
   rmSync(room.path, { recursive: true });
-  const real = quarantineChecks({ db, quarantineResolvers: {} });
+  const real = quarantineChecks({ db, clock: new FakeClock(), quarantineResolvers: {} });
   const checks: QuarantineChecks = {
     workspace: async (value, answer, origin) => {
       const accepted = await real.workspace!(value, answer, origin);
@@ -1447,7 +1447,7 @@ it("記録された面接室で root のブランチが無く保護ブランチ�
   expect((failed as PickupGateError).place.name).toBe(root.id);
   expect((failed as PickupGateError).message).toContain(blob);
   expect((failed as PickupGateError).message).toContain(`The check that failed: every object reachable from the task branch \`task/${root.id}\` of ${root.id}`);
-  await expect(quarantineChecks({ quarantineResolvers: {}, db }).workspace!(root.id, undefined, "webui")).rejects.toThrow(blob);
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui")).rejects.toThrow(blob);
   db.close();
 });
 
@@ -1549,7 +1549,7 @@ it("面接室が記録に無く未決着の受験者が居る名前の Quarantin
   const [examinee] = poseAccepted(db, root, POSE, "auditor", NOW, "worker", "0123456789abcdef0123456789abcdef01234567") as [Task];
   const base = await tempDir("tidepool-rooms-");
 
-  const refused = await refusal(answerRoom(db, root.id, "repaired by hand", quarantineChecks({ db, quarantineResolvers: {}, workspacesDir: base })));
+  const refused = await refusal(answerRoom(db, root.id, "repaired by hand", quarantineChecks({ db, clock: new FakeClock(), quarantineResolvers: {}, workspacesDir: base })));
 
   expect(refused).toContain(`The check that failed: every object reachable from the task branch \`task/${examinee.id}\` of the examinee ${examinee.id}`);
   expect(existsSync(join(base, root.id))).toBe(false);

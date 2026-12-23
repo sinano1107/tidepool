@@ -652,7 +652,7 @@ it("面接室の作り直しへの回答は、root の取り置きの question �
   rmSync(room.path, { recursive: true, force: true });
   quarantineWorkspace(db, room.name, new Error("the interview room is gone"), NOW);
 
-  const quarantine = quarantineChecks({ quarantineResolvers: {}, db, workspacesDir: dirname(room.path) });
+  const quarantine = quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), workspacesDir: dirname(room.path) });
   await submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantine }, quarantineQuestion(db, "workspace", room.name)!, ["run with an empty room"], undefined, () => NOW, "webui");
 
   expect(getTask(db, question!.id)).toMatchObject({ status: "done", question_answer: ["continue"] });

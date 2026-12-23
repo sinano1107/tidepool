@@ -4,7 +4,7 @@ import { parseDocument } from "yaml";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { claimBelongingMark } from "./belonging-mark.js";
 import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./board-state.js";
-import { type Clock, SystemClock } from "./clock.js";
+import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import type { EventOrigin } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
@@ -139,7 +139,7 @@ export interface WorkspaceAdminDeps {
   registry: RegistrySource;
   /** 読み込みの1点が読めない registry の止まりを立てる盤面の db と時計(ADR 0403 決定5)。 */
   db: Db;
-  clock?: Clock;
+  clock: Clock;
   workspacesBaseDir: string;
   /** ADR 0040 / issue #149: the board's own state paths (fixed for the whole
    *  process), threaded in by the composition root. The creation gate refuses
@@ -206,7 +206,7 @@ export async function openWorkspaceWorkbench(input: { name: string }, origin: Ev
   // ADR 0373 決定13 の確認は名前を引くたびに registry を読み直す —— pickup の口と同じ
   const resolveRegistered = (name: string | null) =>
     resolveExecutionWorkspace(loadRegistryOrStop(deps.db, deps.registry, deps.clock), input.name, name, deps.workspacesBaseDir);
-  return openHumanContentWorkbench(deps.db, resolveRegistered(input.name), deps.workspacesBaseDir, { actorId: HUMAN_ACTOR_ID, origin }, () => (deps.clock ?? new SystemClock()).now(), {
+  return openHumanContentWorkbench(deps.db, resolveRegistered(input.name), deps.workspacesBaseDir, { actorId: HUMAN_ACTOR_ID, origin }, () => deps.clock.now(), {
     resolveRegistered,
     boardState: deps.boardState,
   });
@@ -587,11 +587,11 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
     return;
   }
   // ADR 0436 決定3・4: タスクブランチの送り出しが名前の場所に書く(送った記録の ref)前の照合
-  assertWorkspaceBelongingMark(deps.db, { name: input.name, path }, deps.boardState?.homeId, (deps.clock ?? new SystemClock()).now());
+  assertWorkspaceBelongingMark(deps.db, { name: input.name, path }, deps.boardState?.homeId, deps.clock.now());
   // the parsed `owner/name`, never the spelling sent: a URL may carry credentials into the registry and the list views
   if (head) next.head_repo = githubKey(head.head);
   else delete next.head_repo;
-  const now = () => (deps.clock ?? new SystemClock()).now();
+  const now = () => deps.clock.now();
   const workspace = { name: input.name, path, repo: entry.repo, head_repo: entry.head_repo };
   writeHeadRepo(deps.db, workspace, head && { repo: next.head_repo!, id: head.id }, now, commit);
   if (next.head_repo === undefined) return;
@@ -731,7 +731,7 @@ export async function deleteWorkspace(
   // 読み直す —— 拒否の検査の後に立ったもの(この名前の B9 など)も残さない
   deps.db.transaction(() => {
     dropWorkspaceState(deps.db, input.name);
-    const now = (deps.clock ?? new SystemClock()).now();
+    const now = deps.clock.now();
     // ADR 0421 決定1: 終える集合も行を消すのと同じ transaction で読む —— registry の refresh を待つ間に完了した task も終わる
     endLandingOnWorkspaceDeletion(deps.db, input.name, now);
     for (const { id, kind, value } of openQuarantinesNaming(deps.db, input.name)) {
@@ -803,7 +803,7 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
   const entry = ownEntry(registry.workspaces, input.name);
   if (!entry) throw new UnknownWorkspaceError(input.name);
   const { name } = input;
-  const now = () => (deps.clock ?? new SystemClock()).now();
+  const now = () => deps.clock.now();
   const path = entryCheckoutPath(entry, name, deps.workspacesBaseDir);
   assertRememberedRepo(deps.db, { name, path, repo: entry.repo }, now());
   if (entry.repo !== undefined) throw new WorkspaceAlreadyPublishedError(input.name, entry.repo);

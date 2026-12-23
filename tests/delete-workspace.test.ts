@@ -77,7 +77,7 @@ function deletionDeps(db: Db, dir: string, workspacesBaseDir = "/workspaces") {
   const registry = { dir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
   const resolveIn = (name: string) => (taskWorkspace: string | null) => resolveExecutionWorkspace(loadRegistry(dir, registry.mode), name, taskWorkspace, workspacesBaseDir);
   return {
-    db, registry, workspacesBaseDir,
+    db, clock: new FakeClock(), registry, workspacesBaseDir,
     countUnsettledTasks: (name: string) => countUnsettledTasksReferencing(db, "workspace", name),
     listAwaitingLandingTaskIds: (name: string) => taskIdsAwaitingLandingInWorkspace(db, resolveIn(name), name),
     listUnpushedPrRootIds: (name: string) => prRootIdsWithUnpushedContentInWorkspace(db, resolveIn(name), name),
@@ -325,7 +325,7 @@ describe("deleteWorkspace: 盤面がその名前でまだ運ぶものを持つ�
   async function reefWithPrRoot() {
     const { db, clock } = await openBoard();
     const { workspace: old } = await makeLandingWorkspace("reef-old");
-    const reef = await registeredReef(old);
+    const reef = await registeredReef(old, clock);
     giveHeadRepo(db, reef, old.head_repo!);
     const github = new FakeGitHubClient();
     const workspace = reef.resolve("reef");
@@ -395,7 +395,7 @@ describe("deleteWorkspace: 盤面がその名前でまだ運ぶものを持つ�
     await expect(r.door()).rejects.toMatchObject({ reasons: [{ code: "teardown_unfinished", task_ids: [repair.id] }] });
     broken = false;
     await submitAnswer(
-      { db: r.db, pollNow() {}, landing: r.landing, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: r.db, teardownQuarantine: (id) => acceptTeardownQuarantine(deps, id) }) },
+      { db: r.db, pollNow() {}, landing: r.landing, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: r.db, clock: r.clock, teardownQuarantine: (id) => acceptTeardownQuarantine(deps, id) }) },
       question,
       ["repaired by hand"],
       undefined,

@@ -43,20 +43,20 @@ export async function bootPreview(): Promise<Preview> {
     const profileDeps = { registry };
     const board = await bootTidepool({
       workspaceAdmin: {
-        create: (input) => createWorkspace(input, { ...workspaceDeps, db: board.db }),
-        list: () => listWorkspaceViews({ ...workspaceDeps, db: board.db }, "configured"),
-        update: (input) => updateWorkspace(input, { ...workspaceDeps, db: board.db }),
+        create: (input) => createWorkspace(input, { ...workspaceDeps, db: board.db, clock: board.clock }),
+        list: () => listWorkspaceViews({ ...workspaceDeps, db: board.db, clock: board.clock }, "configured"),
+        update: (input) => updateWorkspace(input, { ...workspaceDeps, db: board.db, clock: board.clock }),
       },
       agentAdmin: {
-        create: (input) => createAgent(input, { ...agentDeps, db: board.db }),
-        list: () => listAgentViews({ ...agentDeps, db: board.db }),
-        update: (input) => updateAgent(input, { ...agentDeps, db: board.db }),
+        create: (input) => createAgent(input, { ...agentDeps, db: board.db, clock: board.clock }),
+        list: () => listAgentViews({ ...agentDeps, db: board.db, clock: board.clock }),
+        update: (input) => updateAgent(input, { ...agentDeps, db: board.db, clock: board.clock }),
         authorityProfiles: () => Object.keys(loadRegistry(registryDir, "purely-local").authority),
       },
       profileAdmin: {
-        create: (input) => createProfile(input, { ...profileDeps, db: board.db }),
-        list: () => listProfileViews({ ...profileDeps, db: board.db }),
-        update: (input) => updateProfile(input, { ...profileDeps, db: board.db }),
+        create: (input) => createProfile(input, { ...profileDeps, db: board.db, clock: board.clock }),
+        list: () => listProfileViews({ ...profileDeps, db: board.db, clock: board.clock }),
+        update: (input) => updateProfile(input, { ...profileDeps, db: board.db, clock: board.clock }),
       },
       hostSkills: async () => ["tdd", "review", "design-sync"],
     });

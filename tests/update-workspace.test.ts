@@ -52,6 +52,7 @@ async function makeDeps(registryDir: string) {
     registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME },
     workspacesBaseDir: await tempDir("tidepool-ws-base-"),
     db,
+    clock: new FakeClock(),
   };
 }
 

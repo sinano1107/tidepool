@@ -103,7 +103,7 @@ it("holds one agent/workspace pair and clears it after rechecking the refreshed 
       "workspaces.yaml": `${ws.name}:\n  path: ${JSON.stringify(ws.path)}\n  repo: ${JSON.stringify(ws.repo)}\n${other.name}:\n  path: ${JSON.stringify(other.path)}\n`,
     },
     resolveWorkspace: (name) => name === null ? ws : current.get(name)!,
-    agentAdmin: { list: () => listAgentViews({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
+    agentAdmin: { list: () => listAgentViews({ db: t.db, clock: t.clock, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
   });
   t = board.t;
   const first = await registerWork(t, "needs a harbor guide");
@@ -149,7 +149,7 @@ it("holds the pair on an unlock name in no skill place, and runs with it recorde
       "agents/deckhand.md": deckhandWithInjection("unlock_skills: [harbor-guide]\n"),
       "workspaces.yaml": `${ws.name}:\n  path: ${JSON.stringify(ws.path)}\n  repo: ${JSON.stringify(ws.repo)}\n`,
     },
-    agentAdmin: { list: () => listAgentViews({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
+    agentAdmin: { list: () => listAgentViews({ db: t.db, clock: t.clock, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
   });
   t = board.t;
   const task = await registerWork(t, "needs an unlocked harbor guide");
@@ -180,7 +180,7 @@ it("reads the registry again after the fetch when rechecking a pair", async () =
   let editOnFetch = false;
   const board = await bootClaudeOn(ws, {
     registryFiles: { "agents/deckhand.md": deckhandWithInjection("inject_skills: [harbor-guide]\n") },
-    agentAdmin: { list: () => listAgentViews({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
+    agentAdmin: { list: () => listAgentViews({ db: t.db, clock: t.clock, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
     registryAvailability: async () => {
       if (editOnFetch) {
         editOnFetch = false;
@@ -201,7 +201,7 @@ it("reads the registry again after the fetch when rechecking a pair", async () =
 
 it("repairs a purely-local skill through a workbench while the pair is held", async () => {
   const ws = await makeWorkspace("workbench-skill-repair");
-  const deps = () => ({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: join(t.dir, "workspaces") });
+  const deps = () => ({ db: t.db, clock: t.clock, registry: { dir: board.registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: join(t.dir, "workspaces") });
   const board: Awaited<ReturnType<typeof bootClaudeOn>> = await bootClaudeOn(ws, {
     registryFiles: { "agents/deckhand.md": deckhandWithInjection("inject_skills: [harbor-guide]\n").replace("provider: anthropic\n", "") },
     agentAdmin: { list: () => listAgentViews(deps()) },
@@ -236,7 +236,7 @@ it("names a held task's pinned branch when a repair on protected main cannot rea
       "agents/deckhand.md": deckhandWithInjection(""),
       "workspaces.yaml": `${ws.name}:\n  path: ${JSON.stringify(ws.path)}\n  repo: ${JSON.stringify(ws.repo)}\n`,
     },
-    agentAdmin: { list: () => listAgentViews({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
+    agentAdmin: { list: () => listAgentViews({ db: t.db, clock: t.clock, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
   });
   t = board.t;
   const task = await registerWork(t, "keeps work on its branch");
@@ -273,7 +273,7 @@ it("classifies a registry that becomes unreadable during the skill preflight as 
         brokeRegistry = true;
         breakRegistry(board.registryDir);
       }
-      return listAgentViews({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
+      return listAgentViews({ db: t.db, clock: t.clock, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
     } },
   });
   t = board.t;

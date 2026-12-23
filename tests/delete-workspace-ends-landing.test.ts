@@ -88,7 +88,7 @@ it("merge question に hold と答えた PR の根も、削除が着地を終え
 /** purely-local の名前 `reef` で、local merge question が立った根。 */
 async function localReefWithQuestion() {
   const { db, clock } = await openBoard();
-  const reef = await registeredReef(await makeWorkspace("reef-local"));
+  const reef = await registeredReef(await makeWorkspace("reef-local"), clock);
   const github = new FakeGitHubClient();
   const landing = createLanding({ defaultAgentName: "tako", db, clock, resolveWorkspace: reef.resolve, github: null });
   const root = await completeThroughTaskCheckout(db, clock, reef.resolve("reef"), landingWork(db, clock, "reef"), "feature.txt", "ready\n");
@@ -227,7 +227,7 @@ it("purely-local の名前で、local 着地を執行した根・タスクブラ
 async function reefAwaitingRegistry() {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("reef-window");
-  const reef = await registeredReef(old, { remoteBacked: true });
+  const reef = await registeredReef(old, clock, { remoteBacked: true });
   const github = new FakeGitHubClient();
   const workspace = reef.resolve("reef");
   const work = landingWork(db, clock, "reef");
@@ -304,7 +304,7 @@ it("registry の refresh を待つ間に盤面が PR の merge を観測すれ�
 // 終える集合が収束の候補と違う唯一の端: local 着地の question が開いた根は、入口では未決着で拒まれ、窓の中で立てば終える側が閉じる
 it("purely-local の名前で registry の refresh を待つ間に完了して local merge question が立った根も、扉がその question ごと着地を終える", async () => {
   const { db, clock } = await openBoard();
-  const reef = await registeredReef(await makeWorkspace("reef-local-window"), { remoteBacked: true });
+  const reef = await registeredReef(await makeWorkspace("reef-local-window"), clock, { remoteBacked: true });
   const landing = createLanding({ defaultAgentName: "tako", db, clock, resolveWorkspace: reef.resolve, github: null });
   const { window, githubAuth } = fetchHeldAtToken();
   const deleting = deleteWorkspace({ name: "reef", confirm: true }, { ...reef.admin, db, githubAuth, ...deletionReaders(db, reef.resolve, landing) });

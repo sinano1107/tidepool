@@ -18,7 +18,7 @@ async function reRegisteredWithSameNumber() {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("reef-old");
   const { workspace: moved } = await makeLandingWorkspace("reef-new");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const { resolve } = reef;
   const github = new FakeGitHubClient();
   const landing = createLanding({ defaultAgentName: "tako", db, clock, resolveWorkspace: resolve, github });

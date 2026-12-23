@@ -17,7 +17,7 @@ import {
   quarantineCliAuthForProvider,
   recordProbeBoardCall,
 } from "./cli-auth.js";
-import { type Clock, SystemClock } from "./clock.js";
+import type { Clock } from "./clock.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
 import type { ContainmentCapability, ContainmentCheck } from "./containment.js";
 import type { Db } from "./db.js";
@@ -798,11 +798,10 @@ export interface QuarantineCheckDeps {
   readGhVersion?: () => Promise<string>;
   /** ADR 0097 決定2 / issue #446: provider ごとの probe。その provider の口が無ければ拒む。 */
   providerCliAuth?: Partial<Record<Provider, CliAuthCheck>>;
-  /** ADR 0184 決定5: 行の Quarantine の probe。その Provider の口が無い行への回答は拒む。
-   *  `clock` は probe が 401 を返したとき Provider 認証の経路へ落とす時刻と、probe の行(ADR 0299)の時刻 ——
-   *  無ければ providerAuth と行の回答の検査は map に載らない。 */
+  /** ADR 0184 決定5: 行の Quarantine の probe。その Provider の口が無い行への回答は拒む。 */
   modelProbes?: Partial<Record<Provider, ModelProbe>>;
-  clock?: Clock;
+  /** 検査が書く記録の時刻 —— 既定を持たない(ADR 0404 決定6)。 */
+  clock: Clock;
   /** ADR 0098: re-run the named Harness check before accepting repair. */
   harnessContainment?: HarnessContainmentCheck;
   /** ADR 0473 決定3: claude-code の封じ込めの受理の検査に足す入れ子の探索の probe(行は `clock` の時刻)。Absent → その回答は拒まれる。 */
@@ -852,10 +851,9 @@ function checkoutArea({ containers }: Pick<QuarantineCheckDeps, "containers">): 
  *  回答は拒まれる —— 検証できないまま受理する経路は無い。 */
 export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
   const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, recordDir, containers } = deps;
-  // modelProbes / clock は下の `modelProbes && clock` の内側でだけ呼ぶので、絞った型で受け取る
+  // modelProbes は下の `modelProbes &&` の内側でだけ呼ぶので、絞った型で受け取る
   const recheckRow = async (
     presentProbes: Partial<Record<Provider, ModelProbe>>,
-    presentClock: Clock,
     { provider, model, effort }: { provider: Provider; model: string; effort?: string | null },
   ) => {
     const row = [provider, model, effort].filter(Boolean).join(" / ");
@@ -863,9 +861,9 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     if (!probe) throw new DomainError(`this board cannot verify that ${row} runs`);
     const result = await probe(model, effort ?? undefined);
     // the turn ran whether or not the answer is accepted (ADR 0299 決定3・6)
-    recordProbeBoardCall(deps.db, "model_probe", result, presentClock.now());
+    recordProbeBoardCall(deps.db, "model_probe", result, clock.now());
     if (result.status === "runs") return;
-    if (result.status === "unauthorized") quarantineCliAuthForProvider(deps.db, provider, presentClock.now(), result.reason);
+    if (result.status === "unauthorized") quarantineCliAuthForProvider(deps.db, provider, clock.now(), result.reason);
     throw new DomainError(`${row} still cannot run: ${result.reason}`);
   };
   // workspace の検査の失敗は、どれも理由を人間へ返す回答の拒否である。ADR 0485 決定3: 理由(解放した checkout を消せない fs の失敗など)が
@@ -894,7 +892,6 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     const restore = answer === RESTORE_THE_BASELINE || giveUp;
     const emptyRoom = room && answer === RUN_WITH_AN_EMPTY_ROOM;
     const cancelRcas = room && answer === CANCEL_THE_RCAS;
-    const clock = deps.clock ?? new SystemClock();
     // ADR 0064: 後半の checkout は、その名前を開く session と後始末が終わるまで待つ。ADR 0373 帰結: 解放の中で立った Quarantine はどの選択肢でも
     // その後始末が終わるまで答えられない
     const assertNoSessionRunning = () => {
@@ -1082,7 +1079,6 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
   // harness で分けず、違うのは保護ブランチの tip に当てる検査だけ。ADR 0371 決定6: 取り込んだ後の tree は書く前に判定する —— Claude は取り込みの
   // 検査の中で tree を読み、Codex は Board call を待つので書く前に当てる
   const acceptContainmentRepair = async (harness: Harness, workspace: string, target: WorkspaceConfig, origin: EventOrigin, questionId: string | undefined): Promise<{ notice: string } | undefined> => {
-    const clock = deps.clock ?? new SystemClock();
     const checked = withRememberedRepoCheck(deps.db, target, () => clock.now());
     const workbenchBase = resolveWorkspacesBaseDir(deps.workspacesDir);
     const intake = { workbenchBase, answerer: { actorId: HUMAN_ACTOR_ID, origin }, now: () => clock.now(), humanInstructionSource: questionId };
@@ -1172,7 +1168,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       const target = resolveWorkspaceForAnswer(deps, workspace, "cannot verify repair");
       return withWorkspaceInFlightKey(deps.db, workspace, () => acceptContainmentRepair(harness, workspace, target, origin, questionId));
     },
-    ...(deps.listAgents && clock && {
+    ...(deps.listAgents && {
       skillInjection: async (value, _answer, _origin, questionId) => {
         const { agent, workspace } = parseSkillInjectionPairValue(value!);
         const checked = await refuseOnError(async () => {
@@ -1264,7 +1260,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       },
     }),
     // ADR 0477 決定6 の Status 追記: 検査を通らない「走らせない」と「pickup を再開する」は完全一致だけで選ぶ —— 綴りの違う回答で、広げていない取り分の停止が解けないように
-    ...(containers && clock && recordDir !== undefined && {
+    ...(containers && recordDir !== undefined && {
       workerAllotment: async (value, answer) => {
         const stop = parseAllotmentStopValue(value!);
         const { task_id } = stop;
@@ -1335,7 +1331,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     }),
     // ADR 0097 決定2 / issue #446: 確認を鵜呑みにせず、その provider を喋る
     // 再検証を回答受理の直前に撃つ(GLOSSARY.md「Quarantine」の検証つき解除)。
-    ...(providerCliAuth && clock && {
+    ...(providerCliAuth && {
       providerAuth: async (value) => {
         const provider = value as Provider;
         const check = providerCliAuth[provider];
@@ -1349,8 +1345,8 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       },
     }),
     // ADR 0184 決定5: その id で最小の1ターン。通ったときだけ受理し、401 は Provider 認証の経路に落としてから拒む
-    ...(modelProbes && clock && {
-      tableRow: (value) => recheckRow(modelProbes, clock, parseTableRowValue(value!)),
+    ...(modelProbes && {
+      tableRow: (value) => recheckRow(modelProbes, parseTableRowValue(value!)),
       // ADR 0218 決定2: effort ごとの行は、その effort でも検査し直す(Codex は一覧の読み直し)。起動時の照合の行は、その probe が
       // effort を読まないので回答では決着させない(決定6)。項目の無い question は `assertAnswerable` が先に拒むので、ここは二重の門
       tableRowEffort: async (value) => {
@@ -1358,11 +1354,11 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         if (tableRowEffortTrigger(row.provider) === "startupReconciliation") {
           throw new DomainError("only a table edit settles this question: change this row's effort or delete the row in the settings tab");
         }
-        await recheckRow(modelProbes, clock, row);
+        await recheckRow(modelProbes, row);
       },
       // 行でない Interview の対象の「走らせ直す」(ADR 0199 決定4): 行の Quarantine の受理と同じ検査
-      interviewTarget: (value) => recheckRow(modelProbes, clock, parseTableRowValue(value!)),
-      interviewTargetEffort: (value) => recheckRow(modelProbes, clock, parseTableRowEffortValue(value!)),
+      interviewTarget: (value) => recheckRow(modelProbes, parseTableRowValue(value!)),
+      interviewTargetEffort: (value) => recheckRow(modelProbes, parseTableRowEffortValue(value!)),
     }),
     ...(harnessContainment && {
       harnessContainment: async (value) => {
@@ -1376,7 +1372,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         if (harness !== "claude-code") return;
         // ADR 0473 決定3: gate が外れたままの再開を通さない。安い検査が通った後にだけ model のターンを払う
         const { nestedDiscoveryProbe } = deps;
-        if (!nestedDiscoveryProbe || !clock) throw new DomainError(`${harness} Harness containment cannot be verified: the nested-discovery probe is not wired`);
+        if (!nestedDiscoveryProbe) throw new DomainError(`${harness} Harness containment cannot be verified: the nested-discovery probe is not wired`);
         const probe = await nestedDiscoveryProbe();
         // 拒否の前に書く記録(CODING_STANDARDS.md 2つ目): probe のターンが払われたことは回答が拒まれても真(ADR 0299 決定3)
         recordProbeBoardCall(deps.db, "nested_discovery_probe", probe, clock.now());

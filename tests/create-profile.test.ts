@@ -4,10 +4,12 @@ import { openDb } from "../src/db.js";
 import { createProfile, listProfileViews, ProfileConfirmationRequiredError } from "../src/profile-create.js";
 import { InvalidAuthorityProfileNameError, loadRegistry } from "../src/registry.js";
 import { RegistryFetchFailedError, RegistryPushFailedError } from "../src/registry-write.js";
+import { FakeClock } from "./fakes.js";
 import { makeRegistry, makeRemoteBackedRegistry, rejectRegistryPushes, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 // 管理の扉は読めない registry の止まりを盤面の db に立てる(ADR 0403 決定5)—— ここの registry はどれも読めるので、何も書かれない
 const db = openDb(":memory:");
+const clock = new FakeClock();
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] })
@@ -40,7 +42,7 @@ describe("createProfile: 正常系(issue #76)", () => {
         // テストの主題はラウンドトリップで、門そのものは別 describe が見る
         confirmDangerous: true,
       },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     const profile = loadRegistry(registryDir, "purely-local").authority.risky;
@@ -72,7 +74,7 @@ describe("createProfile: 正常系(issue #76)", () => {
         outward_ceiling: "read",
         confirmDangerous: true,
       },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     // ADR 0052 決定6: 書き込みは使い捨て worktree の中で起こる — registryDir 自身
@@ -107,7 +109,7 @@ describe("createProfile: name 検証(issue #76 — assertValidAgentName と同�
       const registryDir = await makeMainRegistry();
       const before = git(registryDir, "rev-parse", "HEAD");
 
-      await expect(createProfile({ ...base, name }, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } })).rejects.toThrow(
+      await expect(createProfile({ ...base, name }, { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } })).rejects.toThrow(
         InvalidAuthorityProfileNameError,
       );
       expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -119,7 +121,7 @@ describe("createProfile: name 検証(issue #76 — assertValidAgentName と同�
     const before = git(registryDir, "rev-parse", "HEAD");
 
     await expect(
-      createProfile({ ...base, name: "standard" }, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }),
+      createProfile({ ...base, name: "standard" }, { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }),
     ).rejects.toThrow(InvalidAuthorityProfileNameError);
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
     // fixture の standard はそのまま(assignable_to は "*" のみ)
@@ -142,7 +144,7 @@ describe("createProfile: checkout の位置に依存しない書き込み(ADR 00
     const { registryDir } = await makeRemoteBackedRegistry();
     git(registryDir, "checkout", "-b", "task/registry-edit-1");
 
-    await createProfile(input, { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } });
+    await createProfile(input, { db, clock, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } });
 
     expect(loadRegistry(registryDir, "remote-backed").authority.risky).toBeDefined();
     expect(git(registryDir, "log", "-1", "--format=%s", "refs/remotes/origin/main")).toBe(
@@ -156,7 +158,7 @@ describe("createProfile: checkout の位置に依存しない書き込み(ADR 00
     rejectRegistryPushes(registryDir);
 
     await expect(
-      createProfile(input, { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } }),
+      createProfile(input, { db, clock, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } }),
     ).rejects.toThrow(RegistryPushFailedError);
 
     expect(loadRegistry(registryDir, "remote-backed").authority.risky).toBeUndefined();
@@ -167,7 +169,7 @@ describe("createProfile: checkout の位置に依存しない書き込み(ADR 00
     git(registryDir, "remote", "set-url", "origin", "/no/such/remote");
 
     await expect(
-      createProfile(input, { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } }),
+      createProfile(input, { db, clock, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } }),
     ).rejects.toThrow(RegistryFetchFailedError);
 
     expect(loadRegistry(registryDir, "remote-backed").authority.risky).toBeUndefined();
@@ -177,7 +179,7 @@ describe("createProfile: checkout の位置に依存しない書き込み(ADR 00
     const registryDir = await makeMainRegistry();
     git(registryDir, "checkout", "-b", "task/registry-edit-1");
 
-    await createProfile(input, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
+    await createProfile(input, { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
 
     expect(loadRegistry(registryDir, "purely-local").authority.risky).toBeDefined();
     expect(git(registryDir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("task/registry-edit-1");
@@ -189,10 +191,10 @@ describe("listProfileViews: 編集フォーム用の一覧(issue #76 — listAge
     const registryDir = await makeMainRegistry();
     await createProfile(
       { name: "risky", guidance: "g", assignable_to: ["*"], merge: "external", outward_ceiling: "read", confirmDangerous: true },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
-    const views = listProfileViews({ db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
+    const views = listProfileViews({ db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
 
     expect(views.map((v) => v.name).sort()).toEqual(["risky", "standard"]);
     expect(views.find((v) => v.name === "risky")).toEqual({
@@ -221,7 +223,7 @@ describe("createProfile: 危険な値の確認(ADR 0061 決定1 — 執行はド
     const before = git(registryDir, "rev-parse", "HEAD");
 
     await expect(
-      createProfile(DANGEROUS, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }),
+      createProfile(DANGEROUS, { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }),
     ).rejects.toThrow(ProfileConfirmationRequiredError);
 
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -234,7 +236,7 @@ describe("createProfile: 危険な値の確認(ADR 0061 決定1 — 執行はド
     await expect(
       createProfile(
         { ...DANGEROUS, merge: "auto_if_ci_green" },
-        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+        { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toMatchObject({
       name: "ProfileConfirmationRequiredError",
@@ -248,7 +250,7 @@ describe("createProfile: 危険な値の確認(ADR 0061 決定1 — 執行はド
 
     await createProfile(
       { ...DANGEROUS, confirmDangerous: true },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "purely-local").authority.risky).toEqual({
@@ -265,7 +267,7 @@ describe("createProfile: 危険な値の確認(ADR 0061 決定1 — 執行はド
     const registryDir = await makeMainRegistry();
 
     await expect(
-      createProfile({ ...DANGEROUS, name: "../escape" }, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }),
+      createProfile({ ...DANGEROUS, name: "../escape" }, { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }),
     ).rejects.toThrow(InvalidAuthorityProfileNameError);
   });
 });

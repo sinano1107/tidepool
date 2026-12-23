@@ -16,12 +16,12 @@ async function bootWithRegistry() {
   const registry: RegistrySource = { dir, mode: "purely-local", homeId: TEST_BOARD_HOME };
   t = await bootTidepool({
     agentAdmin: {
-      create: (input) => createAgent(input, { registry, db: t.db }),
-      list: () => listAgentViews({ registry, db: t.db }),
-      update: (input) => updateAgent(input, { registry, db: t.db }),
+      create: (input) => createAgent(input, { registry, db: t.db, clock: t.clock }),
+      list: () => listAgentViews({ registry, db: t.db, clock: t.clock }),
+      update: (input) => updateAgent(input, { registry, db: t.db, clock: t.clock }),
       authorityProfiles: () => Object.keys(loadRegistry(dir, "purely-local").authority),
     },
-    workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, registry, workspacesBaseDir: t.dir }) },
+    workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir }) },
   });
   return dir;
 }

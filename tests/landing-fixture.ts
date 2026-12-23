@@ -755,7 +755,7 @@ export function answerWorkspaceQuarantine(
   answer = "repaired by hand",
 ) {
   return submitAnswer(
-    { db, pollNow, landing, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, workspace, workspacesDir: workbenchBase }) },
+    { db, pollNow, landing, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock, workspace, workspacesDir: workbenchBase }) },
     getTask(db, question.id)!,
     [answer],
     undefined,
@@ -942,9 +942,9 @@ export function fetchHeldAtToken() {
   return { window, githubAuth: { ensureToken: () => window.hold(), env: () => process.env } as unknown as GitHubAuth };
 }
 
-/** The name `reef` registered for `old`'s checkout (`repo:` only when `old` declares one): the registry, the doors' materials, and the resolver
+/** The name `reef` registered for `old`'s checkout on the board that runs on `clock` (`repo:` only when `old` declares one): the registry, the doors' materials, and the resolver
  *  that reads it fresh. `remoteBacked` gives the registry a bare origin —— 書く扉の registry の refresh が `githubAuth` の token を await する盤面。 */
-export async function registeredReef(old: WorkspaceConfig, { remoteBacked = false } = {}) {
+export async function registeredReef(old: WorkspaceConfig, clock: FakeClock, { remoteBacked = false } = {}) {
   const registryDir = await makeRegistry({ "workspaces.yaml": `reef:\n  path: ${old.path}\n${old.repo === undefined ? "" : `  repo: ${old.repo}\n`}` });
   const mode = remoteBacked ? ("remote-backed" as const) : ("purely-local" as const);
   if (remoteBacked) {
@@ -953,7 +953,7 @@ export async function registeredReef(old: WorkspaceConfig, { remoteBacked = fals
     git(registryDir, "remote", "add", "origin", origin);
     git(registryDir, "push", "-u", "origin", "main");
   }
-  const admin = { registry: { dir: registryDir, mode, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-ws-base-") };
+  const admin = { registry: { dir: registryDir, mode, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-ws-base-"), clock };
   const resolve = (name: string | null) => resolveExecutionWorkspace(loadRegistry(registryDir, mode), name ?? "reef", null, admin.workspacesBaseDir);
   return { registryDir, admin, resolve };
 }
@@ -976,7 +976,7 @@ export function deletionReaders(db: Db, resolve: WorkspaceResolver | undefined, 
 export async function reefWithPrRootAndChild(merge: "external" | "escalate" = "external") {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeLandingWorkspace("reef-old");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   giveHeadRepo(db, reef, old.head_repo!);
   const github = new FakeGitHubClient();
   const workspace = reef.resolve("reef");

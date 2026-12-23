@@ -85,7 +85,7 @@ it("別の repo で登録し直した名前へ再 pickup すると、その task
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("pickup-old");
   const { workspace: moved } = await makeRemoteBackedWorkspace("pickup-moved");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const task = landingWork(db, clock, "reef");
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   await reRegisterBeforeRequeue(db, reef, moved, [task]);
@@ -111,7 +111,7 @@ it("token を待つ間に扉で別の repo へ登録し直しても、その rep
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("pickup-await-old");
   const { workspace: moved } = await makeRemoteBackedWorkspace("pickup-await-moved");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const task = landingWork(db, clock, "reef");
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   const calls = await shimGit();
@@ -145,7 +145,7 @@ it.each(["own", "parent"] as const)("再 pickup の repo の食い違いは %s i
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("issue-pickup-old");
   const { workspace: moved } = await makeRemoteBackedWorkspace("issue-pickup-moved");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const issueTask = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old), ...(source === "parent" && { assignee: HUMAN_ACTOR_ID }) }, clock.now(), ...HUMAN_WEBUI);
   const task = source === "own" ? issueTask : registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: issueTask.id }, clock.now(), ...HUMAN_WEBUI);
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
@@ -169,7 +169,7 @@ it("issue の token を待つ間に別の repo へ登録し直すと、gh を撃
   const repo = "https://github.com/acme/reef.git";
   await shimGit({ route: [repo, old.repo!] });
   git(old.path, "remote", "set-url", "origin", repo);
-  const reef = await registeredReef({ ...old, repo });
+  const reef = await registeredReef({ ...old, repo }, clock);
   const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: "acme/reef" }, clock.now(), ...HUMAN_WEBUI);
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   const bin = await tempDir("tidepool-pickup-gh-");
@@ -198,7 +198,7 @@ it("登録し直した後に旧い repo の closed が届いても、issue の�
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("issue-reply-old");
   const { workspace: moved } = await makeRemoteBackedWorkspace("issue-reply-moved");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old) }, clock.now(), ...HUMAN_WEBUI);
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   const github = new DestinationCheckingGitHub();
@@ -228,7 +228,7 @@ async function movedInPlace(name: string, { issue = false, between = (_checkouts
   const { db, clock } = await openBoard();
   const { workspace: old, publish: publishOld } = await makeRemoteBackedWorkspace(`${name}-old`);
   const { workspace: moved, publish: publishMoved } = await makeRemoteBackedWorkspace(`${name}-moved`);
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const task = issue ? registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old) }, clock.now(), ...HUMAN_WEBUI) : landingWork(db, clock, "reef");
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   await reRegisterBeforeRequeue(db, reef, { ...old, repo: moved.repo }, [task], () => {
@@ -262,7 +262,7 @@ it.each(["preparation", "issue"] as const)("残った head-repo remote があれ
 it("issue を読む await の間に path だけを手で書き換えても、準備は今の場所で入口の比較を使い、workspace の Quarantine を立てずに走る (ADR 0419 決定3、#3922)", async () => {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("path-edit");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old) }, clock.now(), ...HUMAN_WEBUI);
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   const copy = `${old.path}-copy`;
@@ -342,7 +342,7 @@ it.each(["entrance", "origin read"] as const)("分解元の issue が別の work
   const { workspace: old } = await makeRemoteBackedWorkspace(`${name}-old`);
   const { workspace: moved } = await makeRemoteBackedWorkspace(`${name}-moved`);
   const { workspace: lagoon } = await makeRemoteBackedWorkspace(`${name}-lagoon`);
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   setWorkspaceEntry(reef.registryDir, "lagoon", "path", lagoon.path);
   setWorkspaceEntry(reef.registryDir, "lagoon", "repo", lagoon.repo!);
   const origin = registerTask(db, { type: "work", workspace: "lagoon", github_issue_number: 49, assignee: HUMAN_ACTOR_ID, issue_repo: issueRepoOf(lagoon) }, clock.now(), ...HUMAN_WEBUI);
@@ -381,7 +381,7 @@ it.each(["own", "parent"] as const)("`repo:` を手で書き換えた workspace 
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace(`hand-edit-${source}`);
   const { workspace: elsewhere } = await makeRemoteBackedWorkspace(`hand-edit-${source}-elsewhere`);
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   await leaveBaseline(db, reef.resolve("reef"));
   const issueTask = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old), ...(source === "parent" && { assignee: HUMAN_ACTOR_ID }) }, clock.now(), ...HUMAN_WEBUI);
   const task = source === "own" ? issueTask : registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: issueTask.id }, clock.now(), ...HUMAN_WEBUI);
@@ -409,7 +409,7 @@ it.each([
 ])("自分の issue の記録が今の宣言と食い違う(記録 $record)pickup は issue を読まず failure question を1つ立て、$recommendation を勧める", async ({ record, recommendation, says }) => {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace(`unread-own-${recommendation}`);
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: record }, clock.now(), ...HUMAN_WEBUI);
   const github = new FakeGitHubClient();
   github.scriptIssue(49, { title: "the new repo's unrelated issue", body: "b", comments: [] });
@@ -435,7 +435,7 @@ it("分解元の issue の workspace だけを別の repo へ宣言し直すと�
   const { workspace: old } = await makeRemoteBackedWorkspace("cross-lagoon-moved-old");
   const { workspace: lagoon } = await makeRemoteBackedWorkspace("cross-lagoon-moved-lagoon");
   const { workspace: elsewhere } = await makeRemoteBackedWorkspace("cross-lagoon-moved-elsewhere");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   setWorkspaceEntry(reef.registryDir, "lagoon", "path", lagoon.path);
   setWorkspaceEntry(reef.registryDir, "lagoon", "repo", lagoon.repo!);
   const origin = registerTask(db, { type: "work", workspace: "lagoon", github_issue_number: 49, assignee: HUMAN_ACTOR_ID, issue_repo: issueRepoOf(lagoon) }, clock.now(), ...HUMAN_WEBUI);
@@ -460,7 +460,7 @@ it.each(["broken", "intact"] as const)("root 配下の監査 review は比べら
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("audit-room-old");
   const { workspace: moved } = await makeRemoteBackedWorkspace("audit-room-moved");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const real = reef.resolve("reef");
   const base = await tempDir("audit-room-rooms-");
   const root = registerTask(db, {
@@ -533,7 +533,7 @@ it("開いた後の項の fetch が token を待つ間に、同じ名前を別�
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("after-open-old");
   const { workspace: moved } = await makeRemoteBackedWorkspace("after-open-moved");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const task = landingWork(db, clock, "reef");
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   const place = pickupRepoCheck(db, getTask(db, task.id)!, () => clock.now(), reef.resolve)!(reef.resolve("reef"));

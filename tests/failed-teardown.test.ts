@@ -126,7 +126,7 @@ const answer = (f: Fixture, question: Task, deps: TeardownDeps = f.deps) =>
       pollNow() {},
       landing: unusedLanding,
       quarantineChecks: quarantineChecks({ quarantineResolvers: {},
-        db: f.db,
+        db: f.db, clock: f.clock,
         teardownQuarantine: (taskId: string) => acceptTeardownQuarantine(deps, taskId),
       }),
     },

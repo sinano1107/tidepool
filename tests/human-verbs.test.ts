@@ -1078,7 +1078,7 @@ it("workspace quarantine の回答は tree が clean と確認できなければ
         db,
         pollNow: () => {},
         quarantineChecks: quarantineChecks({ quarantineResolvers: {},
-          db,
+          db, clock: new FakeClock(),
           resolveWorkspace: (name) => ({ name: name!, path: "/workspace/does-not-exist" }),
         }),
         landing: unusedLanding,
@@ -1122,7 +1122,7 @@ it("agent quarantine の回答は解除検査が拒むと DomainError になり�
       {
         db,
         pollNow: () => {},
-        quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, agentRegistered: () => false }),
+        quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), agentRegistered: () => false }),
         landing: unusedLanding,
       },
       question,
@@ -1145,10 +1145,10 @@ it("組み込みに解決される名前は agent quarantine の解除で regist
   db = openDb(":memory:");
   registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c", assignee: "fugu" }, NOW, ...HUMAN_WEBUI);
 
-  await expect(quarantineChecks({ quarantineResolvers: {}, db, ...BUILT_IN_FUGU }).agent!("fugu", undefined, "webui")).rejects.toThrow(
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), ...BUILT_IN_FUGU }).agent!("fugu", undefined, "webui")).rejects.toThrow(
     "agent fugu is not back in the registry and still has unsettled tasks assigned",
   );
-  await expect(quarantineChecks({ quarantineResolvers: {}, db, ...SHADOWED_FUGU }).agent!("fugu", undefined, "webui")).resolves.toBeUndefined();
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), ...SHADOWED_FUGU }).agent!("fugu", undefined, "webui")).resolves.toBeUndefined();
 });
 
 // issue #1745: 組み込みを work として解決すると定義の不成立になるので、組み込みの判定を先に置く
@@ -1157,7 +1157,7 @@ it("組み込みに解決される名前は、定義の解決が通らないと�
   registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", assignee: "fugu" }, NOW, ...HUMAN_WEBUI);
 
   await expect(
-    quarantineChecks({ quarantineResolvers: {}, db, ...BUILT_IN_FUGU, agentDefinitionFailure: () => "the built-in agent runs only reviews, Interviews, memory repairs and routing repairs" }).agent!("fugu", undefined, "webui"),
+    quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), ...BUILT_IN_FUGU, agentDefinitionFailure: () => "the built-in agent runs only reviews, Interviews, memory repairs and routing repairs" }).agent!("fugu", undefined, "webui"),
   ).resolves.toBeUndefined();
 });
 
@@ -1177,7 +1177,7 @@ it("エントリはあるが定義が成立しない名前の agent quarantine �
         db,
         pollNow: () => {},
         quarantineChecks: quarantineChecks({ quarantineResolvers: {},
-          db,
+          db, clock: new FakeClock(),
           agentRegistered: () => true,
           agentDefinitionFailure: () => 'unknown tier "x"',
         }),
@@ -1558,12 +1558,13 @@ it("merge 回答の merge が失敗したら印は放され、次の merge 回�
 it("GitHub の無い盤面の agent quarantine の解除検査は、無人 merge キューの PR を観測せずに拒む", async () => {
   db = openDb(":memory:");
   const queued = queuedForAutoMerge(db, NOW, "specialist");
+  const clock = new FakeClock();
 
   await expect(
     quarantineChecks({ quarantineResolvers: {},
-      db,
+      db, clock,
       agentRegistered: () => false,
-      landing: createLanding({ defaultAgentName: "tako", db, clock: new FakeClock(), workspace: PRODUCT, github: null }),
+      landing: createLanding({ defaultAgentName: "tako", db, clock, workspace: PRODUCT, github: null }),
     }).agent!("specialist", undefined, "webui"),
   ).rejects.toThrow(DomainError);
   expect(listEvents(db, queued.id).filter((event) => event.kind === "pr_merge_observed")).toEqual([]);
@@ -1575,11 +1576,12 @@ it("agent quarantine の解除検査は、盤面の外で merge 済みのキュ�
   stampTaskRecord(db, queued.id, PRODUCT);
   const github = new FakeGitHubClient();
   github.scriptMergedOutside(7);
+  const clock = new FakeClock();
 
   await quarantineChecks({ quarantineResolvers: {},
-    db,
+    db, clock,
     agentRegistered: () => false,
-    landing: createLanding({ defaultAgentName: "tako", db, clock: new FakeClock(), workspace: PRODUCT, github }),
+    landing: createLanding({ defaultAgentName: "tako", db, clock, workspace: PRODUCT, github }),
   }).agent!("specialist", undefined, "webui");
 
   expect({
@@ -1609,7 +1611,7 @@ it("containment quarantine の回答は host 能力の再検査が通るまで�
         db,
         pollNow: () => {},
         quarantineChecks: quarantineChecks({ quarantineResolvers: {},
-          db,
+          db, clock: new FakeClock(),
           containment: async () => ({ available: false, reason: "sandbox remains unavailable" }),
         }),
         landing: unusedLanding,

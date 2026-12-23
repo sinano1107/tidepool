@@ -101,7 +101,7 @@ const answer = (f: Fixture, deps: TeardownDeps = f.deps, closeLeftOpenSessions?:
       landing: unusedLanding,
       quarantineChecks: quarantineChecks({
         quarantineResolvers: {},
-        db: f.db,
+        db: f.db, clock: f.clock,
         registryAvailability: registryAvailability(f),
         teardownAwaitingRegistry: () => acceptRegistryWait(deps, () => true, closeLeftOpenSessions),
       }),
@@ -314,7 +314,7 @@ it("registry を待つ残りを持つ間に session の束の手が落ちても�
       db: f.db,
       pollNow() {},
       landing: unusedLanding,
-      quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: f.db, closeUnclosedSession: (id) => acceptUnclosedSession(f.deps, id, () => {}) }),
+      quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: f.db, clock: f.clock, closeUnclosedSession: (id) => acceptUnclosedSession(f.deps, id, () => {}) }),
     },
     getTask(f.db, openQuarantineQuestion(f.db, "unclosedSession", String(spawned))!.id)!,
     ["closed by hand"],

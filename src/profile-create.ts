@@ -96,7 +96,7 @@ export interface ProfileAdminDeps {
   registry: RegistrySource;
   /** 読み込みの1点が読めない registry の止まりを立てる盤面の db と時計(ADR 0403 決定5)。 */
   db: Db;
-  clock?: Clock;
+  clock: Clock;
   /** The board's GitHub identity (ADR 0024) for the registry push (ADR 0052
    *  決定1: 失敗は致命 — #210), absent when no secrets file is configured —
    *  same shape as AgentAdminDeps. */

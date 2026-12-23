@@ -1,5 +1,5 @@
 import { assertRegistryBelongs } from "./belonging-mark.js";
-import { type Clock, SystemClock } from "./clock.js";
+import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { git } from "./git.js";
 import { openQuarantineQuestion, quarantineUnlessClear, registerQuarantine } from "./quarantine.js";
@@ -46,7 +46,7 @@ export function registryUnreadableOpen(db: Db): boolean {
 /** 盤面の registry を読む1点(ADR 0403 決定5): 読めなければ `registryUnreadable` を立ててから投げる —— 呼び手は何もしない。
  *  開いていれば重ねない(`registerQuarantine` は冪等)。名前ごとの解決の失敗はここを通らない。止まりは拒否の前に書く記録で、
  *  呼び手の状態の変化が起きても起きなくても真なので、呼び手の transaction の外に置く(ADR 0405 決定3(a))。 */
-export function loadRegistryOrStop(db: Db, source: RegistrySource, clock: Pick<Clock, "now"> = new SystemClock()): Registry {
+export function loadRegistryOrStop(db: Db, source: RegistrySource, clock: Pick<Clock, "now">): Registry {
   try {
     // ADR 0436 決定3・4: 印を中身より先に照合し、両方を同じ1つの commit から読む —— 別の家の registry は中身が壊れていても印で止まる
     const commit = git(source.dir, "rev-parse", registryRef(source.mode));

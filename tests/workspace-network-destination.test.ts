@@ -58,7 +58,7 @@ it.each(["no baseline", "unlearned baseline", "purely-local baseline"] as const)
   await expect(gate()).rejects.toThrow(reason);
   const question = quarantineQuestion(db, "workspace", workspace.name)!;
   expect(question.purpose).toContain(reason);
-  const answer = () => submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, workspace, resolveWorkspace: () => declared }) }, question, ["repaired by hand"], undefined, () => NOW, "webui");
+  const answer = () => submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), workspace, resolveWorkspace: () => declared }) }, question, ["repaired by hand"], undefined, () => NOW, "webui");
   const dirtyFile = join(workspace.path, "uncommitted");
   writeFileSync(dirtyFile, "dirty\n");
   await expect(answer()).rejects.toThrow(reason);
@@ -191,7 +191,7 @@ describe("覚えた出元 repo(ADR 0395 決定2)", () => {
     const reason = `workspace ${workspace.name} declares head repo acme/fork, but its checkout's 'head-repo' remote is https://github.com/acme/elsewhere.git. In ${workspace.path}, run \`git remote set-url head-repo https://github.com/acme/fork.git\`.`;
 
     await expect(pickupGate(db, declared, task, base, () => NOW)).rejects.toThrow(reason);
-    const accept = quarantineChecks({ quarantineResolvers: {}, db, workspace: declared }).workspace!;
+    const accept = quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), workspace: declared }).workspace!;
     await expect(accept(workspace.name, "repaired by hand", "webui")).rejects.toThrow(reason);
     expect(calls().filter(({ args }) => args.includes("ls-remote") || args.includes("fetch"))).toEqual([]);
 
@@ -338,7 +338,7 @@ it("refuses pickup and Quarantine acceptance before contacting a re-pointed orig
   const reason = `workspace declared declares repo ${workspace.repo}, but its checkout's origin is ${other.workspace.repo}. In ${workspace.path}, run \`git remote set-url origin ${workspace.repo}\`. To move the workspace to another repository, delete it and register it again.`;
 
   await expect(pickupGate(db, workspace, task, base, () => NOW)).rejects.toThrow(reason);
-  const accept = quarantineChecks({ quarantineResolvers: {}, db, workspace }).workspace!;
+  const accept = quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), workspace }).workspace!;
   await expect(accept(workspace.name, "repaired by hand", "webui")).rejects.toThrow(reason);
   expect(calls().filter(({ args }) => args.includes("ls-remote") || args.includes("fetch"))).toEqual([]);
   expect(protectedAndCopy()).toBe(before);
@@ -497,7 +497,8 @@ it("refuses first pickup when registration observed a rewritten non-GitHub origi
   const base = await tempDir("tidepool-destination-checkouts-");
   const db = openDb(":memory:");
   onTestFinished(() => { db.close(); });
-  await createWorkspace({ name: "rewritten", mode: "register", path, confirm: true }, { registry, workspacesBaseDir: base, db });
+  const clock = new FakeClock();
+  await createWorkspace({ name: "rewritten", mode: "register", path, confirm: true }, { registry, workspacesBaseDir: base, db, clock });
   const registered = resolveExecutionWorkspace(loadRegistry(registry.dir, registry.mode), "rewritten", "rewritten", base);
   expect(registered.repo).toBe(workspace.repo);
   const task = registerTask(db, { type: "work", title: "first pickup", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
@@ -505,7 +506,7 @@ it("refuses first pickup when registration observed a rewritten non-GitHub origi
   await expect(gate()).rejects.toThrow(`declares repo ${workspace.repo}, but its checkout's origin is ${origin}`);
   git(path, "remote", "set-url", "origin", workspace.repo!);
   await expect(gate()).resolves.toBeDefined();
-  await expect(quarantineChecks({ quarantineResolvers: {}, db, workspace: registered }).workspace!(registered.name, undefined, "webui")).resolves.toBeUndefined();
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock, workspace: registered }).workspace!(registered.name, undefined, "webui")).resolves.toBeUndefined();
 
   const locallyDeclared = { ...registered, repo: undefined };
   await expect(pickupGate(db, locallyDeclared, task, base, () => NOW)).rejects.toThrow(

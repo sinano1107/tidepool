@@ -102,6 +102,7 @@ async function makeBoard(entries?: string) {
       workspacesBaseDir: await tempDir("tidepool-ws-base-"),
       githubAuth: await makeGitHubAuth(),
       db,
+      clock: new FakeClock(),
     },
     checkout,
   };
@@ -154,6 +155,7 @@ async function publishInChild(board: Awaited<ReturnType<typeof makeBoard>>, repo
     [
       "--import", "tsx", "--input-type=module", "-e",
       `const { openDb } = await import(${module("../src/db.ts")});
+       const { FakeClock } = await import(${module("./fakes.ts")});
        const { GitHubAuth } = await import(${module("../src/github-auth.ts")});
        const { publishWorkspace } = await import(${module("../src/workspace-create.ts")});
        const db = openDb(${JSON.stringify(board.deps.db.name)});
@@ -164,6 +166,7 @@ async function publishInChild(board: Awaited<ReturnType<typeof makeBoard>>, repo
          workspacesBaseDir: ${JSON.stringify(board.deps.workspacesBaseDir)},
          githubAuth: new GitHubAuth("/nonexistent-token"),
          db,
+         clock: new FakeClock(),
        });`,
     ],
     { timeout: 30_000, encoding: "utf8" },
@@ -189,8 +192,7 @@ async function publishWithFullBoard(board: Awaited<ReturnType<typeof makeBoard>>
 describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
   it("remembers a published destination and accepts a new one after repair, delete and register", async () => {
     const { registryDir, deps, checkout } = await makeBoard();
-    const clock = new FakeClock();
-    const now = () => clock.now();
+    const now = () => deps.clock.now();
     const resolve = () => resolveExecutionWorkspace(loadRegistry(registryDir, "purely-local"), "sandbox", null, deps.workspacesBaseDir);
     const refresh = () => refreshProtectedBranch(deps.db, resolve(), deps.githubAuth, now, null);
     const declare = async (repo?: string) => {
@@ -211,7 +213,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     await declare(replacement.repo);
     await expect(refresh()).rejects.toThrow(repair);
     const question = quarantineQuestion(deps.db, "workspace", "sandbox")!;
-    const answer = () => submitAnswer({ db: deps.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: deps.db, resolveWorkspace: resolve }) }, question, ["repaired by hand"], undefined, now, "webui");
+    const answer = () => submitAnswer({ db: deps.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: deps.db, clock: deps.clock, resolveWorkspace: resolve }) }, question, ["repaired by hand"], undefined, now, "webui");
     await expect(answer()).rejects.toThrow(repair);
     await declare(dest);
     await answer();

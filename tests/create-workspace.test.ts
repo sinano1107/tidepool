@@ -22,7 +22,7 @@ import {
   OrphanCheckoutMismatchError,
   RelativeClonePathError,
 } from "../src/workspace-create.js";
-import { FakeGitHubClient } from "./fakes.js";
+import { FakeClock, FakeGitHubClient } from "./fakes.js";
 import { startGitHttpRemote, startRecordingHttpRemote } from "./git-http-remote.js";
 import { leaveBaseline, makeWorkspace } from "./harness.js";
 import { commitWorkspaceDeletion, makeRegistry, makeRemoteBackedRegistry, registryCloneOverlap, registryFixedPoints, rejectRegistryPushes, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -166,6 +166,7 @@ async function makeDeps(registryDir: string) {
     workspacesBaseDir: await tempDir("tidepool-ws-base-"),
     github: new FakeGitHubClient(),
     db: openDb(":memory:"),
+    clock: new FakeClock(),
   };
 }
 
@@ -679,8 +680,9 @@ describe("createWorkspace: 生きた dev checkout の信号(issue #383)", () => 
         "--import", "tsx", "--input-type=module", "-e",
         `const { createWorkspace } = await import(${module("../src/workspace-create.ts")});
          const { openDb } = await import(${module("../src/db.ts")});
+         const { FakeClock } = await import(${module("./fakes.ts")});
          await createWorkspace({ mode: "register", name: "sandbox", path: ${JSON.stringify(path)} },
-           { registry: { dir: ${JSON.stringify(registryDir)}, mode: "purely-local", homeId: ${JSON.stringify(TEST_BOARD_HOME)} }, workspacesBaseDir: ${JSON.stringify(workspacesBaseDir)}, db: openDb(":memory:") });`,
+           { registry: { dir: ${JSON.stringify(registryDir)}, mode: "purely-local", homeId: ${JSON.stringify(TEST_BOARD_HOME)} }, workspacesBaseDir: ${JSON.stringify(workspacesBaseDir)}, db: openDb(":memory:"), clock: new FakeClock() });`,
       ],
       { timeout: 5000, encoding: "utf8" },
     );

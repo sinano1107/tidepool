@@ -24,9 +24,9 @@ it.each([
   const deps = { registry };
   const workspacesBaseDir = await tempDir("tidepool-name-rule-");
   t = await bootTidepool({
-    workspaceAdmin: { create: (input) => createWorkspace(input, { registry, workspacesBaseDir, db: t.db }) },
-    agentAdmin: { create: (input) => createAgent(input, { ...deps, db: t.db }), update: (input) => updateAgent(input, { ...deps, db: t.db }) },
-    profileAdmin: { create: (input) => createProfile(input, { registry, db: t.db }) },
+    workspaceAdmin: { create: (input) => createWorkspace(input, { registry, workspacesBaseDir, db: t.db, clock: t.clock }) },
+    agentAdmin: { create: (input) => createAgent(input, { ...deps, db: t.db, clock: t.clock }), update: (input) => updateAgent(input, { ...deps, db: t.db, clock: t.clock }) },
+    profileAdmin: { create: (input) => createProfile(input, { registry, db: t.db, clock: t.clock }) },
   });
   const res = await api(t.baseUrl, method, path, body);
   expect(res.status).toBe(400);
