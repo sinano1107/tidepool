@@ -872,8 +872,8 @@ sequenceDiagram
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2466 · #352</td><td class="px-4 py-2">一部解消(RCA の材料は <code>rcaMaterialAnchors</code> 1つに、halt の種類は型付けされた)</td></tr>
               <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#2471</td><td class="px-4 py-2">#3032 の duplicate で close した。sparse の snapshot と戻しは 31b5eb0a で仕組みごと無くなり、隠すのは pickup ごとに作り直す task の checkout だけ</td></tr>
               <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#4749</td><td class="px-4 py-2">#4709 の duplicate で close した。<code>SKILL_PLACES = CHECKOUT_SKILL_DIRS</code>(<code>src/skill-frontmatter.ts:25</code>、62d44375)</td></tr>
-              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2473</td><td class="px-4 py-2">名指しの file は clean。同じ直読みは別の19 test file にある</td></tr>
-              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#675 · #3350 · #676</td><td class="px-4 py-2">#675 と #676 は成立(同じ形が1つずつ増えた)。#3350 は3つの名前のうち1つだけが残り、それは #675 の対象</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2473</td><td class="px-4 py-2">名指しの file は clean。同じ直読みは別の19 test file にあり、#3337 と #3058 が持つ。#3337 の duplicate で close した</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#675 · #3350 · #676</td><td class="px-4 py-2">#675 と #676 は成立(同じ形が1つずつ増えた)。#3350 は3つの名前のうち1つだけが残り、それは #675 の対象なので、#675 の duplicate で close した</td></tr>
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#4333 · #4029 · #3086</td><td class="px-4 py-2">成立。今のコードとの差をコメントした</td></tr>
               <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#3947</td><td class="px-4 py-2">#4587 の duplicate で close した(対象の catch が ADR 0492 決定9 で無くなった)</td></tr>
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">#663 · #2462 · #2464 · #2467 · #2468 · #2472 · #2474 · #4543 · #4607 · #4801 · #4975 · #4941 · #670</td><td class="px-4 py-2">記述どおり</td></tr>
@@ -896,7 +896,7 @@ sequenceDiagram
           </ul>
           <p class="text-sm text-slate-300">次点は <a class="underline" href="#c2">候補 2 — 完了の門</a>。2つの探索が独立に同じ場所に着き、テストの代役の量が最も多い。</p>
         </div>
-        <p class="text-xs text-slate-500">カードの番号は、その候補を持つ issue(既存の issue へのコメントで足したものを含む)。候補とは別の点の発見は #5058〜#5067(候補2 に #5061、候補5 に #5058、候補8 に #5059・#5060、候補11 に #5062 が付く)、起票の再確認で足したものは #5068〜#5070、根の issue は #5075・#5076。候補1 は ADR 0522 で着地し(spec #5080、tickets #5082〜#5096)、その派生は #5071〜#5074・#5077〜#5079・#5081。数字は sub-agent の grep と読みによる。行番号と主要な数は抜き取りで照合した。「未実行」「読みのみ」と書いた挙動は、テストでも実機でも確かめていない。</p>
+        <p class="text-xs text-slate-500">カードの番号は、その候補を持つ issue(既存の issue へのコメントで足したものを含む)。候補とは別の点の発見は #5058〜#5067(候補2 に #5061(疑いは成り立たず close)、候補5 に #5058、候補8 に #5059・#5060、候補11 に #5062 が付く)、起票の再確認で足したものは #5068〜#5070、根の issue は #5075・#5076。候補1 は ADR 0522 で着地し(spec #5080、tickets #5082〜#5096)、その派生は #5071〜#5074・#5077〜#5079・#5081。数字は sub-agent の grep と読みによる。行番号と主要な数は抜き取りで照合した。「未実行」「読みのみ」と書いた挙動は、テストでも実機でも確かめていない。</p>
       </section>
     </main>
   </body>
