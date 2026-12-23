@@ -137,13 +137,14 @@ describe("deleteWorkspace: workspace_state の行(ADR 0351 決定7)", () => {
     { reason: "既定 workspace", defaultWorkspaceName: "tidepool" },
   ])("確認で買えない拒否($reason)のとき、行はそのまま", async ({ seed, defaultWorkspaceName }) => {
     const s = await sessionWithState("tidepool");
-    await seed?.(s, new FakeClock());
+    const clock = new FakeClock();
+    await seed?.(s, clock);
     const registryDir = await makeRegistry({ "workspaces.yaml": `${s.ws.name}:\n  path: ${s.ws.path}\n` });
 
     await expect(
       deleteWorkspace(
         { name: "tidepool", confirm: true },
-        { ...deletionDeps(s.db, registryDir), defaultWorkspaceName },
+        { ...deletionDeps(s.db, registryDir), clock, defaultWorkspaceName },
       ),
     ).rejects.toMatchObject({ name: "DeletionBlockedError" });
 
@@ -183,11 +184,12 @@ describe("deleteWorkspace: 開いた Quarantine と基準(ADR 0373 決定14)", (
     ["封じ込め", "workspaceContainment", workspaceContainmentValue("claude-code", "tidepool")],
   ] as const)("基準の行を持たない名前は消せ、開いていた %s の Quarantine は削除が閉じて quarantine_released を残す(ADR 0373 決定14)", async (_kind, quarantine, value) => {
     const db = openDb(":memory:");
-    registerQuarantine(db, quarantine, value, "pickup failed before its first capture", new Date());
-    const question = quarantineQuestion(db, quarantine, value)!;
     const registryDir = await makeMainRegistry();
+    const deps = deletionDeps(db, registryDir);
+    registerQuarantine(db, quarantine, value, "pickup failed before its first capture", deps.clock.now());
+    const question = quarantineQuestion(db, quarantine, value)!;
 
-    await deleteWorkspace({ name: "tidepool", confirm: true }, deletionDeps(db, registryDir));
+    await deleteWorkspace({ name: "tidepool", confirm: true }, deps);
 
     expect(loadRegistry(registryDir, "purely-local").workspaces.tidepool).toBeUndefined();
     expect(getTask(db, question.id)!.status).toBe("done");
@@ -276,7 +278,7 @@ describe("deleteWorkspace: 確認で買えない拒否(ADR 0087 決定2/3)", () 
     await expect(
       deleteWorkspace(
         { name: "tidepool", confirm: true },
-        deletionDeps(db, registryDir),
+        { ...deletionDeps(db, registryDir), clock },
       ),
     ).rejects.toMatchObject({
       name: "DeletionBlockedError",

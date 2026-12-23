@@ -59,6 +59,9 @@ import {
 } from "./harness.js";
 
 const NOW = new Date("2026-08-06T00:00:00.000Z");
+/** 回答の検査が書く記録の時刻 —— 盤面のほかの記録と同じ NOW。 */
+const boardClock = new FakeClock();
+await boardClock.advance(NOW.getTime());
 
 let db: Db;
 // merge 回答は積み残しを workspace の git で読む —— 読めない path は比べられず拒まれる(ADR 0242 決定3)ので、本物の checkout
@@ -1078,7 +1081,7 @@ it("workspace quarantine の回答は tree が clean と確認できなければ
         db,
         pollNow: () => {},
         quarantineChecks: quarantineChecks({ quarantineResolvers: {},
-          db, clock: new FakeClock(),
+          db, clock: boardClock,
           resolveWorkspace: (name) => ({ name: name!, path: "/workspace/does-not-exist" }),
         }),
         landing: unusedLanding,
@@ -1122,7 +1125,7 @@ it("agent quarantine の回答は解除検査が拒むと DomainError になり�
       {
         db,
         pollNow: () => {},
-        quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), agentRegistered: () => false }),
+        quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock: boardClock, agentRegistered: () => false }),
         landing: unusedLanding,
       },
       question,
@@ -1145,10 +1148,10 @@ it("組み込みに解決される名前は agent quarantine の解除で regist
   db = openDb(":memory:");
   registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c", assignee: "fugu" }, NOW, ...HUMAN_WEBUI);
 
-  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), ...BUILT_IN_FUGU }).agent!("fugu", undefined, "webui")).rejects.toThrow(
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: boardClock, ...BUILT_IN_FUGU }).agent!("fugu", undefined, "webui")).rejects.toThrow(
     "agent fugu is not back in the registry and still has unsettled tasks assigned",
   );
-  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), ...SHADOWED_FUGU }).agent!("fugu", undefined, "webui")).resolves.toBeUndefined();
+  await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: boardClock, ...SHADOWED_FUGU }).agent!("fugu", undefined, "webui")).resolves.toBeUndefined();
 });
 
 // issue #1745: 組み込みを work として解決すると定義の不成立になるので、組み込みの判定を先に置く
@@ -1157,7 +1160,7 @@ it("組み込みに解決される名前は、定義の解決が通らないと�
   registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", assignee: "fugu" }, NOW, ...HUMAN_WEBUI);
 
   await expect(
-    quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), ...BUILT_IN_FUGU, agentDefinitionFailure: () => "the built-in agent runs only reviews, Interviews, memory repairs and routing repairs" }).agent!("fugu", undefined, "webui"),
+    quarantineChecks({ quarantineResolvers: {}, db, clock: boardClock, ...BUILT_IN_FUGU, agentDefinitionFailure: () => "the built-in agent runs only reviews, Interviews, memory repairs and routing repairs" }).agent!("fugu", undefined, "webui"),
   ).resolves.toBeUndefined();
 });
 
@@ -1177,7 +1180,7 @@ it("エントリはあるが定義が成立しない名前の agent quarantine �
         db,
         pollNow: () => {},
         quarantineChecks: quarantineChecks({ quarantineResolvers: {},
-          db, clock: new FakeClock(),
+          db, clock: boardClock,
           agentRegistered: () => true,
           agentDefinitionFailure: () => 'unknown tier "x"',
         }),
@@ -1558,7 +1561,7 @@ it("merge 回答の merge が失敗したら印は放され、次の merge 回�
 it("GitHub の無い盤面の agent quarantine の解除検査は、無人 merge キューの PR を観測せずに拒む", async () => {
   db = openDb(":memory:");
   const queued = queuedForAutoMerge(db, NOW, "specialist");
-  const clock = new FakeClock();
+  const clock = boardClock;
 
   await expect(
     quarantineChecks({ quarantineResolvers: {},
@@ -1576,7 +1579,7 @@ it("agent quarantine の解除検査は、盤面の外で merge 済みのキュ�
   stampTaskRecord(db, queued.id, PRODUCT);
   const github = new FakeGitHubClient();
   github.scriptMergedOutside(7);
-  const clock = new FakeClock();
+  const clock = boardClock;
 
   await quarantineChecks({ quarantineResolvers: {},
     db, clock,
@@ -1611,7 +1614,7 @@ it("containment quarantine の回答は host 能力の再検査が通るまで�
         db,
         pollNow: () => {},
         quarantineChecks: quarantineChecks({ quarantineResolvers: {},
-          db, clock: new FakeClock(),
+          db, clock: boardClock,
           containment: async () => ({ available: false, reason: "sandbox remains unavailable" }),
         }),
         landing: unusedLanding,

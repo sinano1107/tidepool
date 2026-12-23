@@ -27,6 +27,9 @@ import { tempDir } from "./temp-dir.js";
  *  このテストも足した行について同じことを述べる —— 足すのは下の見本の値だけである。 */
 
 const NOW = new Date("2026-09-21T00:00:00.000Z");
+/** 回答の検査が書く記録の時刻 —— 盤面のほかの記録と同じ NOW。 */
+const boardClock = new FakeClock();
+await boardClock.advance(NOW.getTime());
 /** 消えた出題前の面接室の出口の句(spec #3273 text B12)。出題済みの面接室の項には出ない —— 選択肢の説明(本文、text B1)は面接室の名前に常に出る。 */
 const GONE_ROOM_EMPTY_EXIT = "answer `run with an empty room` to have the board re-create it empty";
 
@@ -383,7 +386,7 @@ describe("workspace の Quarantine の本文が予告する受理の検査", () 
     // 引けない head は受験者の項と面接室の項(ADR 0361 決定1)の両方で落ち、先に撃つ受験者の項が理由になる
     // (旧: 面接室の項が先だった。ADR 0386 決定4 の後は受験者を含む項が面接室の項より先)
     expect(failed.map((predicate) => predicate.describe)).toEqual([expect.stringContaining("posed head"), expect.stringContaining("posed head")]);
-    await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui")).rejects.toThrow(failed[0]!.describe);
+    await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: boardClock }).workspace!(root.id, undefined, "webui")).rejects.toThrow(failed[0]!.describe);
   }, GIT_FIXTURE_TEST_TIMEOUT);
 
   it("受験者の (task, 面接室) の項は、面接室の repo が無ければ git の生のエラーでなく面接室が消えた理由で止まる", () => {
@@ -409,7 +412,7 @@ describe("workspace の Quarantine の本文が予告する受理の検査", () 
     const checkout = openTestInterviewCheckout(db, examinee!);
     writeFileSync(join(checkout, "wip.txt"), "uncommitted answer\n");
 
-    await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock() }).workspace!(root.id, undefined, "webui")).resolves.toBeUndefined();
+    await expect(quarantineChecks({ quarantineResolvers: {}, db, clock: boardClock }).workspace!(root.id, undefined, "webui")).resolves.toBeUndefined();
   }, GIT_FIXTURE_TEST_TIMEOUT);
 
 });
@@ -427,7 +430,7 @@ it("GitHub workspace の解除は cached token を fresh に取り直して fetc
   const github = new FakeGitHubClient();
   try {
     await auth.ensureToken("acme/reef");
-    await quarantineChecks({ quarantineResolvers: {}, db, clock: new FakeClock(), workspace, github, githubAuth: auth }).workspace!(workspace.name, undefined, "webui");
+    await quarantineChecks({ quarantineResolvers: {}, db, clock: boardClock, workspace, github, githubAuth: auth }).workspace!(workspace.name, undefined, "webui");
 
     expect(broker.requests.map((r) => r.repo)).toEqual(["acme/reef", "acme/reef"]);
     expect(github.repoAccessCalls).toBe(0);
