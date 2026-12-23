@@ -11,6 +11,7 @@ import { loadRegistryOrStop } from "../src/registry-unreadable.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
 import { registerTask } from "../src/tasks.js";
 import { holdsBaseline, runPlaceReadPaths } from "../src/workspace.js";
+import { FakeClock } from "./fakes.js";
 import { HUMAN_WEBUI, initWorkspaceCheckout, makeWorkspace, prepareAtPickup } from "./harness.js";
 import { breakRegistry, makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -146,7 +147,7 @@ describe("assertRegistryBelongs: registry の所属の印を照合する", () =>
     const dir = await makeRegistry({}, undefined, "home-a");
     breakRegistry(dir);
 
-    expect(() => loadRegistryOrStop(openDb(":memory:"), { dir, mode: "purely-local", homeId: "home-b" })).toThrow("npm run mark-belonging -- --registry");
+    expect(() => loadRegistryOrStop(openDb(":memory:"), { dir, mode: "purely-local", homeId: "home-b" }, new FakeClock())).toThrow("npm run mark-belonging -- --registry");
   });
 });
 

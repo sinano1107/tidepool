@@ -52,7 +52,7 @@ it("POST /api/workspaces/:name/publish は送った範囲と次の手順を返�
   const token = join(await tempDir("tidepool-token-"), "token");
   writeFileSync(token, "ghp_test\n");
   const deps = { registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-ws-base-"), githubAuth: new GitHubAuth(token) };
-  t = await bootTidepool({ workspaceAdmin: { publish: (input) => publishWorkspace(input, { ...deps, db: t.db }) } });
+  t = await bootTidepool({ workspaceAdmin: { publish: (input) => publishWorkspace(input, { ...deps, db: t.db, clock: t.clock }) } });
 
   const res = await api(t.baseUrl, "POST", "/api/workspaces/sandbox/publish", { repo: dest });
 
@@ -69,7 +69,7 @@ it("資格情報を持つ宛先への publish は 400 を返す", async () => {
   const token = join(await tempDir("tidepool-token-"), "token");
   writeFileSync(token, "ghp_test\n");
   const deps = { registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-ws-base-"), githubAuth: new GitHubAuth(token) };
-  t = await bootTidepool({ workspaceAdmin: { publish: (input) => publishWorkspace(input, { ...deps, db: t.db }) } });
+  t = await bootTidepool({ workspaceAdmin: { publish: (input) => publishWorkspace(input, { ...deps, db: t.db, clock: t.clock }) } });
 
   const res = await api(t.baseUrl, "POST", "/api/workspaces/sandbox/publish", { repo: "https://user:ghp_secret@git.example.com/acme/sandbox.git" });
 

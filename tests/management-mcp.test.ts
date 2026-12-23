@@ -134,7 +134,7 @@ it("update_workspace の出元 repo の差し替えは危険な値として WebU
   const github = new FakeGitHubClient();
   github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
   const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
-  t = await bootTidepool({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, github, registry, workspacesBaseDir: t.dir }) } });
+  t = await bootTidepool({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, clock: t.clock, github, registry, workspacesBaseDir: t.dir }) } });
   const client = await managementMcpClient(t.baseUrl);
   try {
     const replaced: any = await client.callTool({ name: "update_workspace", arguments: { name: "lagoon", head_repo: "acme/fork" } });

@@ -52,6 +52,7 @@ async function makeDeps(registryDir: string) {
     registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME },
     workspacesBaseDir: await tempDir("tidepool-ws-base-"),
     db,
+    clock: new FakeClock(),
   };
 }
 
@@ -621,7 +622,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
   // ADR 0376 決定6 / ADR 0395 Status 追記(#3605): 扉は写しのあるタスクブランチを送らないので、収束が text D2 で止めた巻き戻しを上書きしない
   it("convergence refuses to overwrite a rewind of a task branch sent only by publish, and declaring the same head repo again leaves the rewind for retry to keep refusing", async () => {
     const { deps, workspace, sha, fork, set } = await headRepoBoard();
-    const clock = new FakeClock();
+    const { clock } = deps;
     git(workspace.path, "update-ref", "refs/remotes/origin/main", sha);
     const work = landingWork(deps.db, clock, workspace.name);
     checkoutTaskBranch(deps.db, workspace, work.id);
@@ -633,7 +634,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     await expect(set()).rejects.toBeInstanceOf(HeadRepoTaskBranchesNotSentError);
     expect(git(fork, "rev-parse", branch)).toBe(pushed);
     git(fork, "update-ref", branch, sha);
-    const landing = createLanding({ ...deps, defaultAgentName: "tako", clock, workspace: { ...workspace, head_repo: "acme/fork" } });
+    const landing = createLanding({ ...deps, defaultAgentName: "tako", workspace: { ...workspace, head_repo: "acme/fork" } });
 
     await expect(convergeOn(landing, work.id)).resolves.toMatchObject({
       kind: "failed", reason: "promotion_failed", error: expect.stringContaining(`head repo acme/fork's task/${work.id} was rewound`),
@@ -705,10 +706,10 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
   // ADR 0422 帰結の未測定: PR の記録のある根の task/<root> を、戻った扉が記録無しに PR の head へ送らない
   it("A → B → A の後、PR の記録のある根の task/<root> を扉は A へ送らない", async () => {
     const { deps, workspace, sha, fork, calls } = await headRepoBoard();
-    const clock = new FakeClock();
+    const { clock } = deps;
     const { work, branch } = doneRoot(deps, workspace, sha, clock);
     await declare(deps, "acme/fork");
-    const landing = createLanding({ ...deps, defaultAgentName: "tako", clock, workspace: { ...workspace, head_repo: "acme/fork" } });
+    const landing = createLanding({ ...deps, defaultAgentName: "tako", workspace: { ...workspace, head_repo: "acme/fork" } });
     await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "landed", form: "pull_request_opened" });
     const prHead = git(fork, "rev-parse", branch);
     // 盤面がまだ push していない内容(修理など)が local に載る
@@ -732,7 +733,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     ["A を巻き戻してから B → A、戻る扉の送出は網で落ちる", "door-push-fails"],
   ])("A → B → A の後の PR の無い根の巻き戻しを、収束は text D2 で止める(%s)", async (_, when) => {
     const { deps, workspace, sha, fork, calls } = await headRepoBoard();
-    const clock = new FakeClock();
+    const { clock } = deps;
     const { work, branch } = doneRoot(deps, workspace, sha, clock);
     await declare(deps, "acme/fork");
     expect(git(fork, "rev-parse", branch)).not.toBe(sha);
@@ -748,7 +749,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     // 戻る扉の送出が落ちた形は、扉が fork を動かしていないことを確かめて、収束だけの経路を測る
     if (when === "door-push-fails") expect(git(fork, "rev-parse", branch)).toBe(sha);
     if (when === "after-return") git(fork, "update-ref", branch, sha);
-    const landing = createLanding({ ...deps, defaultAgentName: "tako", clock, workspace: { ...workspace, head_repo: "acme/fork" } });
+    const landing = createLanding({ ...deps, defaultAgentName: "tako", workspace: { ...workspace, head_repo: "acme/fork" } });
 
     await expect(convergeOn(landing, work.id)).resolves.toMatchObject({
       kind: "failed", reason: "promotion_failed", error: expect.stringContaining(`head repo acme/fork's task/${work.id} was rewound`),
@@ -847,7 +848,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
   // ADR 0422(spec #3897): 記録は refs/remotes/ の外 —— checkout で人間が撃つ fetch の既定の refspec は記録を書き換えない
   it("checkout で `git fetch head-repo` を撃っても記録は動かず、収束は A の巻き戻しを text D2 で止める", async () => {
     const { deps, workspace, sha, fork } = await headRepoBoard();
-    const clock = new FakeClock();
+    const { clock } = deps;
     const { work, branch } = doneRoot(deps, workspace, sha, clock);
     await declare(deps, "acme/fork");
     git(fork, "update-ref", branch, sha);
@@ -855,7 +856,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     git(workspace.path, "-c", `url.${fork}.insteadOf=https://github.com/acme/fork.git`, "fetch", "--quiet", "head-repo");
     // 既定の refspec が git の remote-tracking ref を巻き戻した値へ書いた(盤面の記録ではない)
     expect(git(workspace.path, "rev-parse", `refs/remotes/head-repo/task/${work.id}`)).toBe(sha);
-    const landing = createLanding({ ...deps, defaultAgentName: "tako", clock, workspace: { ...workspace, head_repo: "acme/fork" } });
+    const landing = createLanding({ ...deps, defaultAgentName: "tako", workspace: { ...workspace, head_repo: "acme/fork" } });
 
     await expect(convergeOn(landing, work.id)).resolves.toMatchObject({
       kind: "failed", reason: "promotion_failed", error: expect.stringContaining(`head repo acme/fork's task/${work.id} was rewound`),

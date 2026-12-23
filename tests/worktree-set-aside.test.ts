@@ -33,6 +33,9 @@ vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => ({
 }));
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 const NOW = new Date("2026-12-14T00:00:00.000Z");
+/** 回答の検査が書く記録の時刻 —— 盤面のほかの記録と同じ NOW。 */
+const boardClock = new FakeClock();
+await boardClock.advance(NOW.getTime());
 let db: Db;
 afterEach(() => db?.close());
 
@@ -652,7 +655,7 @@ it("面接室の作り直しへの回答は、root の取り置きの question �
   rmSync(room.path, { recursive: true, force: true });
   quarantineWorkspace(db, room.name, new Error("the interview room is gone"), NOW);
 
-  const quarantine = quarantineChecks({ quarantineResolvers: {}, db, workspacesDir: dirname(room.path) });
+  const quarantine = quarantineChecks({ quarantineResolvers: {}, db, clock: boardClock, workspacesDir: dirname(room.path) });
   await submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantine }, quarantineQuestion(db, "workspace", room.name)!, ["run with an empty room"], undefined, () => NOW, "webui");
 
   expect(getTask(db, question!.id)).toMatchObject({ status: "done", question_answer: ["continue"] });

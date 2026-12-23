@@ -51,11 +51,11 @@ async function copied(from: Declaration): Promise<Declaration> {
 
 /** registry に repo を宣言しない `reef` を登録した盤面 —— 今の宣言は registry から引き(currentDeclarations)、読み手は今の登録で注入を組む。 */
 async function reefBoard() {
-  const { db } = await openBoard();
+  const { db, clock } = await openBoard();
   const task = registerTask(db, { type: "work", title: "fix tide chart", purpose: "chart drifts", completion_criteria: "tests pass" }, at, ...HUMAN_WEBUI);
   const { path } = await makeWorkspace("reef");
   commitWork(path, "tide.csv", `tides of ${path}\n`);
-  const reef = await registeredReef({ name: "reef", path });
+  const reef = await registeredReef({ name: "reef", path }, clock);
   const write = (title = "Tide chart source") =>
     recordKnowledge(db, fixtureMemoryWrites(currentDeclarations({ resolveWorkspace: reef.resolve })), humanEntryInput(db, { workspace: "reef", path: "tide", title, text: `${title}.` }), "webui", at).entry_id;
   const injected = (reader: Task) => buildMemoryInjection(db, reader, reef.resolve("reef"), "deckhand").entries.map((e) => e.id);

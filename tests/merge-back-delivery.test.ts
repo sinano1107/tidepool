@@ -536,7 +536,7 @@ it("別の理由の Quarantine の受理は、生きている受け手のいる�
   quarantineWorkspace(b.db, b.ws.name, new Error("an unrelated failure"), b.clock.now());
 
   await submitAnswer(
-    { db: b.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, workspace: b.ws, workspacesDir: b.base }) },
+    { db: b.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, clock: b.clock, workspace: b.ws, workspacesDir: b.base }) },
     quarantineQuestion(b.db, "workspace", b.ws.name)!, ["repaired by hand"], undefined, () => b.clock.now(), "webui",
   );
 
@@ -828,7 +828,7 @@ async function giveUp(b: Board, ...taskIds: string[]) {
   git(b.ws.path, "gc", "--quiet", "--prune=now");
   quarantineWorkspace(b.db, b.ws.name, new Error("a human deleted task branches"), b.clock.now());
   await submitAnswer(
-    { db: b.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, workspace: b.ws, workspacesDir: b.base }) },
+    { db: b.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, clock: b.clock, workspace: b.ws, workspacesDir: b.base }) },
     quarantineQuestion(b.db, "workspace", b.ws.name)!, [GIVE_UP_THE_LOST_REFS], undefined, () => b.clock.now(), "webui",
   );
   expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();

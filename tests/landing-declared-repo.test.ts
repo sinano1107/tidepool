@@ -51,7 +51,7 @@ async function reRegisteredWithRepairedRoot({ repair = true } = {}) {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("reef-old");
   const { workspace: moved } = await makeLandingWorkspace("reef-new");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const github = new FakeGitHubClient();
 
   const root = landingWork(db, clock, "reef");
@@ -129,7 +129,7 @@ async function changedDuringAwait(
 ) {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeLandingWorkspace("reef-old");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   giveHeadRepo(db, reef, old.head_repo!);
   const github = new FakeGitHubClient();
   const root = landingWork(db, clock, "reef");
@@ -238,7 +238,7 @@ it("merge 済みの根が保護ブランチの写しを読み直す token の aw
 async function reRegisteredPurelyLocal(moved: (old: WorkspaceConfig, root: Task) => Promise<{ workspace: WorkspaceConfig; between?: () => void }>) {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("reef-old");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const root = landingWork(db, clock, "reef");
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), root, "feature.txt", "ready\n");
   const done = finish(db, clock, root);

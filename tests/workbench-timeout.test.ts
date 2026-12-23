@@ -9,6 +9,7 @@ import { workbenchPath } from "../src/workbench.js";
 import { openHumanContentWorkbench } from "../src/workspace.js";
 import { deleteWorkspace } from "../src/workspace-create.js";
 import { stallCarriedVerification } from "./carried-verification-fixture.js";
+import { FakeClock } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
 import { deletionReaders } from "./landing-fixture.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -99,7 +100,7 @@ it("削除の扉が作業台を読む git が上限で止まれば、参照の�
     const failed = await deleteWorkspace({ name: ws.name, confirm: true }, {
       registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
       workspacesBaseDir: base,
-      db,
+      db, clock: new FakeClock(),
       ...deletionReaders(db, () => ws),
     }).catch((err: Error) => err);
 

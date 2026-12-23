@@ -900,7 +900,7 @@ it("merge back のやり直しの fetch の await の間に人間が動かした
   } as unknown as GitHubAuth;
 
   const refused = submitAnswer(
-    { db, pollNow: () => {}, landing: pr.landing, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, workspace, githubAuth }) },
+    { db, pollNow: () => {}, landing: pr.landing, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock, workspace, githubAuth }) },
     getTask(db, question.id)!, ["repaired by hand"], undefined, () => clock.now(), "webui",
   );
 
@@ -2029,7 +2029,7 @@ it("開いた PR を読み返す間に registry が1回読めなければ、開�
   expect(github.requests).toHaveLength(1);
 
   await submitAnswer(
-    { db, pollNow() {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, registryAvailability: async () => ({ available: true }) }) },
+    { db, pollNow() {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock, registryAvailability: async () => ({ available: true }) }) },
     getTask(db, openQuarantineQuestion(db, "registryUnreadable", null)!.id)!,
     ["repaired by hand"],
     undefined,
@@ -2366,7 +2366,7 @@ it.each(LANDINGS_WITHOUT_RECORD)("%s の着地の後に記録だけ欠け、タ�
   commitOutOfBand(workspace, `task/${work.id}`);
   quarantineWorkspace(db, workspace.name, new Error("task branch moved outside the board"), clock.now());
   const quarantine = quarantineQuestion(db, "workspace", workspace.name)!;
-  await submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, workspace }) }, quarantine, [RESTORE_THE_BASELINE], undefined, () => clock.now(), "webui");
+  await submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock, workspace }) }, quarantine, [RESTORE_THE_BASELINE], undefined, () => clock.now(), "webui");
 
   await answerLocalMerge(local);
 

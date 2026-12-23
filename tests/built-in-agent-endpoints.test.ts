@@ -30,10 +30,10 @@ async function bootWithRegistry(files: Record<string, string> = {}): Promise<Tid
   return bootTidepool({
     workerId: "deckhand",
     agentAdmin: {
-      create: (input) => createAgent(input, { ...deps, db: t.db }),
-      list: () => listAgentViews({ ...deps, db: t.db }),
-      update: (input) => updateAgent(input, { ...deps, db: t.db }),
-      delete: (input, refs) => deleteAgent(input, { ...deps, ...refs, db: t.db }),
+      create: (input) => createAgent(input, { ...deps, db: t.db, clock: t.clock }),
+      list: () => listAgentViews({ ...deps, db: t.db, clock: t.clock }),
+      update: (input) => updateAgent(input, { ...deps, db: t.db, clock: t.clock }),
+      delete: (input, refs) => deleteAgent(input, { ...deps, ...refs, db: t.db, clock: t.clock }),
       authorityProfiles: () => Object.keys(load().authority),
     },
     agentRegistered: (name) => ownEntry(load().agents, name) !== undefined,

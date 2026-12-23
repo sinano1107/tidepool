@@ -38,7 +38,7 @@ async function reefWithPr(merge: "auto_if_ci_green" | "escalate" | "external", d
   }
   // 盤面は出元 repo へ push する(ADR 0395 決定2)—— 新しい repo の根も出元 repo を記録して PR を開く(ADR 0399 決定1)
   const { workspace: moved } = await makeLandingWorkspace("reef-new");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   giveHeadRepo(db, reef, old.head_repo!);
   const github = new FakeGitHubClient();
 
@@ -539,7 +539,7 @@ it("別の checkout で登録し直した名前でも、着地を終えた根の
 async function heldAfterPrCreated(during: (fixture: { db: Db; reef: RegisteredReef; old: WorkspaceConfig; landing: Landing }) => Promise<void> | void) {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeLandingWorkspace("reef-old");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   giveHeadRepo(db, reef, old.head_repo!);
   const github = new FakeGitHubClient();
   const root = landingWork(db, clock, "reef");

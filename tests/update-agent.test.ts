@@ -4,10 +4,12 @@ import { updateAgent } from "../src/agent-create.js";
 import { openDb } from "../src/db.js";
 import { InvalidAgentDefinitionError, loadRegistry, UnknownAgentError, UnknownAuthorityProfileError } from "../src/registry.js";
 import { RegistryPushFailedError } from "../src/registry-write.js";
+import { FakeClock } from "./fakes.js";
 import { makeRegistry, makeRemoteBackedRegistry, rejectRegistryPushes, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 // 管理の扉は読めない registry の止まりを盤面の db に立てる(ADR 0403 決定5)—— ここの registry はどれも読めるので、何も書かれない
 const db = openDb(":memory:");
+const clock = new FakeClock();
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] })
@@ -36,7 +38,7 @@ describe("updateAgent: version 自動インクリメント(issue #70 — 機械�
         skills: ["@workspace"],
         systemPrompt: "You are Deckhand, rewritten.",
       },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     const agent = loadRegistry(registryDir, "purely-local").agents.deckhand;
@@ -64,7 +66,7 @@ describe("updateAgent: version 自動インクリメント(issue #70 — 機械�
 
     await updateAgent(
       { name: "crab", authority: "standard", provider: "anthropic", description: "d2", skills: ["*"], systemPrompt: "p" },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "purely-local").agents.crab!.version).toBe("4");
@@ -77,7 +79,7 @@ describe("updateAgent: version 自動インクリメント(issue #70 — 機械�
 
     await updateAgent(
       { name: "crab", authority: "standard", provider: "anthropic", description: "d2", skills: ["*"], systemPrompt: "p" },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "purely-local").agents.crab!.version).toBe("1");
@@ -98,7 +100,7 @@ describe("updateAgent: checkout の位置に依存しない書き込み(ADR 0052
         skills: ["@workspace"],
         systemPrompt: "You are Deckhand, rewritten.",
       },
-      { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "remote-backed").agents.deckhand?.description).toBe(
@@ -124,7 +126,7 @@ describe("updateAgent: checkout の位置に依存しない書き込み(ADR 0052
           skills: ["@workspace"],
           systemPrompt: "You are Deckhand, rewritten.",
         },
-        { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } },
+        { db, clock, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toThrow(RegistryPushFailedError);
 
@@ -149,7 +151,7 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
         skills: ["*"],
         systemPrompt: "p",
       },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({
@@ -174,7 +176,7 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
 
     await updateAgent(
       { name: "crab", authority: "standard", provider: "anthropic", description: "d", skills: ["*"], systemPrompt: "p" },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(git(registryDir, "rev-parse", "main")).not.toBe(before);
@@ -191,7 +193,7 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
 
     await updateAgent(
       { name: "crab", authority: "standard", provider: "anthropic", description: "d", skills: ["*"], systemPrompt: "p" },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(git(registryDir, "rev-parse", "main")).not.toBe(before);
@@ -205,7 +207,7 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
 
     await updateAgent(
       { name: "crab", authority: "standard", provider: "anthropic", description: "d2", skills: ["*"], systemPrompt: "p" },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ description: "d2", githubVerbs: ["gh_issue_list", "gh_issue_view"] });
@@ -225,7 +227,7 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
     };
     const before = git(registryDir, "rev-parse", "HEAD");
 
-    await updateAgent(same, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
+    await updateAgent(same, { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
 
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
     expect(loadRegistry(registryDir, "purely-local").agents.deckhand!.version).toBe("0.3.1");
@@ -245,7 +247,7 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
         systemPrompt:
           "You are Deckhand, the tidepool board's general work agent.\nWork only through the tidepool MCP verbs.\n",
       },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -267,7 +269,7 @@ describe("updateAgent: provider 検証(ADR 0097 — 編集でも登録時と同�
         systemPrompt:
           "You are Deckhand, the tidepool board's general work agent.\nWork only through the tidepool MCP verbs.",
       },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "purely-local").agents.deckhand).toMatchObject({
@@ -284,7 +286,7 @@ describe("updateAgent: provider 検証(ADR 0097 — 編集でも登録時と同�
     await expect(
       updateAgent(
         { name: "deckhand", authority: "standard", provider: "moonshto", description: "d", skills: ["*"], systemPrompt: "p" },
-        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+        { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toThrow(InvalidAgentDefinitionError);
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -299,7 +301,7 @@ describe("updateAgent: authority 検証(issue #70 — 編集でも既存プロ�
     await expect(
       updateAgent(
         { name: "deckhand", authority: "no-such-profile", provider: "anthropic", description: "d", skills: ["*"], systemPrompt: "p" },
-        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+        { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toThrow(UnknownAuthorityProfileError);
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -314,7 +316,7 @@ describe("updateAgent: 存在しないエージェント(issue #70 — 編集は
     await expect(
       updateAgent(
         { name: "ghost", authority: "standard", provider: "anthropic", description: "d", skills: ["*"], systemPrompt: "p" },
-        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+        { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toThrow(UnknownAgentError);
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);

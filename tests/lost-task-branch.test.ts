@@ -137,7 +137,7 @@ async function giveUpAfter(b: Board, incident: () => void, ...taskIds: string[])
 /** 開いている workspace の Quarantine に `option` で答える(回答の verb と、その検査)。 */
 function answerQuarantine(b: Board, option: string) {
   return submitAnswer(
-    { db: b.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, workspace: b.ws, workspacesDir: b.base }) },
+    { db: b.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, clock: b.clock, workspace: b.ws, workspacesDir: b.base }) },
     quarantineQuestion(b.db, "workspace", b.ws.name)!,
     [option],
     undefined,
@@ -764,7 +764,7 @@ it("盤面が失われる task に執行の印を持つ間の give-up は、何�
   const release = landing.takeInFlightMark(root.id)!;
   const giveUpWith = () =>
     submitAnswer(
-      { db: b.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, workspace: b.ws, workspacesDir: b.base, landing }) },
+      { db: b.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, clock: b.clock, workspace: b.ws, workspacesDir: b.base, landing }) },
       quarantineQuestion(b.db, "workspace", b.ws.name)!,
       [GIVE_UP],
       undefined,
@@ -1862,7 +1862,7 @@ function loseByHand(c: RemoteBoard, task: Task, alsoOnFork = false): void {
 function giveUpOnRemote(c: RemoteBoard) {
   if (!quarantineQuestion(c.db, "workspace", c.workspace.name)) quarantineWorkspace(c.db, c.workspace.name, new Error("a human deleted task branches"), c.clock.now());
   return submitAnswer(
-    { db: c.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: c.db, workspace: c.workspace, landing: c.landing }) },
+    { db: c.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: c.db, clock: c.clock, workspace: c.workspace, landing: c.landing }) },
     quarantineQuestion(c.db, "workspace", c.workspace.name)!,
     [GIVE_UP],
     undefined,

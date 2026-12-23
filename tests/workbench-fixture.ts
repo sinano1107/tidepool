@@ -84,7 +84,7 @@ export function answer(board: Omit<Board, "parent">) {
   const receiver = openReceiver(db);
   if (receiver) return takeInReceiver(board, receiver.id);
   return submitAnswer(
-    { db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, workspace: ws, workspacesDir: base }) },
+    { db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock, workspace: ws, workspacesDir: base }) },
     quarantineQuestion(db, "workspace", ws.name)!,
     ["repaired by hand"],
     undefined,

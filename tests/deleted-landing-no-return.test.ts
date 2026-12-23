@@ -54,7 +54,7 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 async function reefAwaitingRegistry() {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("reef-old");
-  const reef = await registeredReef(old, { remoteBacked: true });
+  const reef = await registeredReef(old, clock, { remoteBacked: true });
   const github = new FakeGitHubClient();
   const landing = createLanding({ defaultAgentName: "tako", db, clock, resolveWorkspace: reef.resolve, github });
   const work = landingWork(db, clock, "reef");
@@ -339,7 +339,7 @@ it("着地済みの祖先の着地した tip を名前の場所で読む前に�
 it("purely-local の名前で local 着地を執行した根の下に、根のブランチが無い checkout で登録し直した後に足した子は、拾われて保護ブランチから分かれる", async () => {
   const { db, clock } = await openBoard();
   const old = await makeWorkspace("reef-local");
-  const reef = await registeredReef(old);
+  const reef = await registeredReef(old, clock);
   const github = new FakeGitHubClient();
   const landing = createLanding({ defaultAgentName: "tako", db, clock, resolveWorkspace: reef.resolve, github: null });
   const root = await completeThroughTaskCheckout(db, clock, reef.resolve("reef"), landingWork(db, clock, "reef"), "feature.txt", "ready\n");

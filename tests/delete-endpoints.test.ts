@@ -204,7 +204,7 @@ it("DELETE refuses a workspace referenced only through an unsettled task's ances
   t = await bootTidepool({
     workspaceAdmin: {
       delete: (input, refs) => deleteWorkspace(input, {
-        ...refs, db: t.db, registry: { dir, mode: "purely-local", homeId: TEST_BOARD_HOME }, workspacesBaseDir: t.dir,
+        ...refs, db: t.db, clock: t.clock, registry: { dir, mode: "purely-local", homeId: TEST_BOARD_HOME }, workspacesBaseDir: t.dir,
       }),
     },
   });

@@ -5,11 +5,13 @@ import { openDb } from "../src/db.js";
 import { loadRegistry } from "../src/registry.js";
 import { DeletionConfirmationRequiredError } from "../src/registry-write.js";
 import { countUnsettledTasksReferencing, countUnsettledWorkAssignedTo, registerTask } from "../src/tasks.js";
+import { FakeClock } from "./fakes.js";
 import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 // 管理の扉は読めない registry の止まりを盤面の db に立てる(ADR 0403 決定5)—— ここの registry はどれも読めるので、何も書かれない
 const db = openDb(":memory:");
+const clock = new FakeClock();
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] })
@@ -32,7 +34,7 @@ describe("deleteAgent: 正常系(issue #205 / ADR 0087 決定1)", () => {
 
     await deleteAgent(
       { name: "deckhand", confirm: true },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, ...NO_REFERENCES },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, ...NO_REFERENCES },
     );
 
     expect(loadRegistry(registryDir, "purely-local").agents.deckhand).toBeUndefined();
@@ -48,7 +50,7 @@ describe("deleteAgent: 確認の門(issue #205 / ADR 0087)", () => {
     await expect(
       deleteAgent(
         { name: "deckhand" },
-        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, ...NO_REFERENCES },
+        { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, ...NO_REFERENCES },
       ),
     ).rejects.toThrow(DeletionConfirmationRequiredError);
 
@@ -64,7 +66,7 @@ describe("deleteAgent: 確認で買えない拒否(ADR 0087 決定2/3)", () => {
     await expect(
       deleteAgent(
         { name: "deckhand", confirm: true },
-        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, ...NO_REFERENCES, unsettledTaskCount: 2 },
+        { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, ...NO_REFERENCES, unsettledTaskCount: 2 },
       ),
     ).rejects.toMatchObject({
       name: "DeletionBlockedError",
@@ -80,7 +82,7 @@ describe("deleteAgent: 確認で買えない拒否(ADR 0087 決定2/3)", () => {
     await expect(
       deleteAgent(
         { name: "deckhand", confirm: true },
-        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, ...NO_REFERENCES, awaitingLandingTaskIds: ["t1", "t2"] },
+        { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, ...NO_REFERENCES, awaitingLandingTaskIds: ["t1", "t2"] },
       ),
     ).rejects.toMatchObject({
       name: "DeletionBlockedError",
@@ -103,7 +105,7 @@ describe("deleteAgent: 確認で買えない拒否(ADR 0087 決定2/3)", () => {
     await expect(
       deleteAgent(
         { name: "fugu", confirm: true },
-        { db, registry, ...NO_REFERENCES, unsettledTaskCount: 3, unsettledWorkTaskCount: 1, awaitingLandingTaskIds: ["t1", "t2"] },
+        { db, clock, registry, ...NO_REFERENCES, unsettledTaskCount: 3, unsettledWorkTaskCount: 1, awaitingLandingTaskIds: ["t1", "t2"] },
       ),
     ).rejects.toMatchObject({
       name: "DeletionBlockedError",
@@ -113,7 +115,7 @@ describe("deleteAgent: 確認で買えない拒否(ADR 0087 決定2/3)", () => {
       ],
     });
 
-    await deleteAgent({ name: "fugu", confirm: true }, { db, registry, ...NO_REFERENCES, unsettledTaskCount: 2 });
+    await deleteAgent({ name: "fugu", confirm: true }, { db, clock, registry, ...NO_REFERENCES, unsettledTaskCount: 2 });
 
     expect(loadRegistry(registryDir, "purely-local").agents.fugu).toMatchObject({ builtin: true });
   });
@@ -125,7 +127,7 @@ describe("deleteAgent: 確認で買えない拒否(ADR 0087 決定2/3)", () => {
       deleteAgent(
         { name: "deckhand", confirm: true },
         {
-          db,
+          db, clock,
           registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           ...NO_REFERENCES,
           defaultAgentName: "deckhand",
@@ -144,7 +146,7 @@ describe("deleteAgent: 確認で買えない拒否(ADR 0087 決定2/3)", () => {
       deleteAgent(
         { name: "deckhand", confirm: true },
         {
-          db,
+          db, clock,
           registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           ...NO_REFERENCES,
           auditorName: "deckhand",
@@ -163,7 +165,7 @@ describe("deleteAgent: 確認で買えない拒否(ADR 0087 決定2/3)", () => {
       deleteAgent(
         { name: "deckhand", confirm: true },
         {
-          db,
+          db, clock,
           registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           ...NO_REFERENCES,
           interviewerName: "deckhand",
@@ -182,7 +184,7 @@ describe("deleteAgent: 確認で買えない拒否(ADR 0087 決定2/3)", () => {
       deleteAgent(
         { name: "deckhand", confirm: true },
         {
-          db,
+          db, clock,
           registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           ...NO_REFERENCES,
           defaultAgentName: "deckhand",
@@ -209,7 +211,7 @@ describe("deleteAgent: 確認で買えない拒否(ADR 0087 決定2/3)", () => {
 
     await deleteAgent(
       { name: "deckhand", confirm: true },
-      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, ...NO_REFERENCES },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, ...NO_REFERENCES },
     );
 
     expect(loadRegistry(registryDir, "purely-local").agents.deckhand).toBeUndefined();

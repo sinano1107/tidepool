@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { createBoardHome, resolveBoardPlaces } from "../src/board-home.js";
 import { openDb } from "../src/db.js";
 import { loadRegistryOrStop } from "../src/registry-unreadable.js";
+import { FakeClock } from "./fakes.js";
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -52,7 +53,7 @@ describe("npm run mark-belonging -- --registry", () => {
     // 人間の merge の代わり
     git(remote, "update-ref", "refs/heads/main", git(remote, "rev-parse", branch));
     git(clone, "fetch", "--quiet", "origin");
-    expect(() => loadRegistryOrStop(openDb(":memory:"), { dir: clone, mode: "remote-backed", homeId: identifier })).not.toThrow();
+    expect(() => loadRegistryOrStop(openDb(":memory:"), { dir: clone, mode: "remote-backed", homeId: identifier }, new FakeClock())).not.toThrow();
 
     const again = runMark(home);
     expect(again.status, again.stderr).toBe(0);

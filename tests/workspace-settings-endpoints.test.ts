@@ -223,7 +223,7 @@ describe("出元 repo の宣言(ADR 0395 決定2)", () => {
     github.scriptRepositoryIdAndParent("acme/registry", null);
     github.scriptRepositoryIdAndParent("acme/lagoon", null);
     github.scriptRepositoryIdAndParent("acme/stranger", "acme/elsewhere");
-    t = await bootTidepool({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, github, registry, workspacesBaseDir: t.dir }) } });
+    t = await bootTidepool({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, clock: t.clock, github, registry, workspacesBaseDir: t.dir }) } });
     const entry = () => loadRegistry(registryDir, "purely-local").workspaces.lagoon!;
     // 扉の外の手編集(registry-edit の PR の merge と同じ形)
     const handEdit = (head: string) => {

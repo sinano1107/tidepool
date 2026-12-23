@@ -79,6 +79,21 @@ export function findCurrentTimeDates(program: ts.Program, root: string, permanen
   return { reports, exempted: [...exempted] };
 }
 
+/** ADR 0404 の追記(決定6): `SystemClock` を構築する箇所の file。型で見るので、別名の import も拾う */
+export function findSystemClockConstructions(program: ts.Program, root: string): string[] {
+  const checker = program.getTypeChecker();
+  const found: string[] = [];
+  for (const sourceFile of program.getSourceFiles()) {
+    if (sourceFile.isDeclarationFile || program.isSourceFileFromExternalLibrary(sourceFile)) continue;
+    const visit = (node: ts.Node) => {
+      if (ts.isNewExpression(node) && checker.getTypeAtLocation(node).getSymbol()?.getName() === "SystemClock") found.push(relative(root, sourceFile.fileName));
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+  return found;
+}
+
 function isFunction(node: ts.Node): node is ts.FunctionLikeDeclaration {
   return ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node);
 }

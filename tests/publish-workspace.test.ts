@@ -102,14 +102,14 @@ async function makeBoard(entries?: string) {
       workspacesBaseDir: await tempDir("tidepool-ws-base-"),
       githubAuth: await makeGitHubAuth(),
       db,
+      clock: new FakeClock(),
     },
     checkout,
   };
 }
 
 /** publish の最中に走っているセッション —— checkout を pickup した状態。 */
-async function runningSession(db: Db, checkout: string) {
-  const clock = new FakeClock();
+async function runningSession(db: Db, checkout: string, clock: FakeClock) {
   const task = registerTask(
     db,
     { type: "work", title: "runs while the human publishes", purpose: "keep working", completion_criteria: "done" },
@@ -154,6 +154,7 @@ async function publishInChild(board: Awaited<ReturnType<typeof makeBoard>>, repo
     [
       "--import", "tsx", "--input-type=module", "-e",
       `const { openDb } = await import(${module("../src/db.ts")});
+       const { FakeClock } = await import(${module("./fakes.ts")});
        const { GitHubAuth } = await import(${module("../src/github-auth.ts")});
        const { publishWorkspace } = await import(${module("../src/workspace-create.ts")});
        const db = openDb(${JSON.stringify(board.deps.db.name)});
@@ -164,6 +165,7 @@ async function publishInChild(board: Awaited<ReturnType<typeof makeBoard>>, repo
          workspacesBaseDir: ${JSON.stringify(board.deps.workspacesBaseDir)},
          githubAuth: new GitHubAuth("/nonexistent-token"),
          db,
+         clock: new FakeClock(),
        });`,
     ],
     { timeout: 30_000, encoding: "utf8" },
@@ -189,8 +191,7 @@ async function publishWithFullBoard(board: Awaited<ReturnType<typeof makeBoard>>
 describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
   it("remembers a published destination and accepts a new one after repair, delete and register", async () => {
     const { registryDir, deps, checkout } = await makeBoard();
-    const clock = new FakeClock();
-    const now = () => clock.now();
+    const now = () => deps.clock.now();
     const resolve = () => resolveExecutionWorkspace(loadRegistry(registryDir, "purely-local"), "sandbox", null, deps.workspacesBaseDir);
     const refresh = () => refreshProtectedBranch(deps.db, resolve(), deps.githubAuth, now, null);
     const declare = async (repo?: string) => {
@@ -211,7 +212,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     await declare(replacement.repo);
     await expect(refresh()).rejects.toThrow(repair);
     const question = quarantineQuestion(deps.db, "workspace", "sandbox")!;
-    const answer = () => submitAnswer({ db: deps.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: deps.db, resolveWorkspace: resolve }) }, question, ["repaired by hand"], undefined, now, "webui");
+    const answer = () => submitAnswer({ db: deps.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: deps.db, clock: deps.clock, resolveWorkspace: resolve }) }, question, ["repaired by hand"], undefined, now, "webui");
     await expect(answer()).rejects.toThrow(repair);
     await declare(dest);
     await answer();
@@ -258,7 +259,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
   ])("publish の push が%sとき、走っているセッションの解放は写しが畳まれなかった側の値へ動いたことを違反と読む", async (_, rejected) => {
     const { deps, checkout } = await makeBoard();
     git(checkout, "branch", "task/abc123");
-    const session = await runningSession(deps.db, checkout);
+    const session = await runningSession(deps.db, checkout, deps.clock);
     const dest = await makeDestination();
     if (rejected) await seedDestination(dest);
 
@@ -295,7 +296,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
   // 読み返して畳むので(ADR 0243 決定2)、基準は予告の前(行が無い)へ戻る
   it("push が通った後に registry のコミットが落ちて巻き戻っても、走っているセッションの解放は違反にならない", async () => {
     const { registryDir, deps, checkout } = await makeBoard();
-    const session = await runningSession(deps.db, checkout);
+    const session = await runningSession(deps.db, checkout, deps.clock);
     const dest = await makeDestination();
     // registry の着地(`update-ref`)だけを落とす —— ref の lock を先に置く
     await writeFile(join(registryDir, ".git", "refs", "heads", "main.lock"), "");
@@ -325,7 +326,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     git(checkout, "config", "branch.main.remote", "origin");
     git(checkout, "config", "--remove-section", "remote.origin");
-    const session = await runningSession(deps.db, checkout);
+    const session = await runningSession(deps.db, checkout, deps.clock);
     const dest = await makeDestination();
     if (failure === "rejected") await seedDestination(dest);
     else await writeFile(join(registryDir, ".git", "refs", "heads", "main.lock"), "");
@@ -354,7 +355,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     // 前に落ちた publish が書いた写しの側(節は人間が修理文どおりに外した)。その後の commit で、今回押す値は行のどちらとも違う
     git(checkout, "update-ref", copy, earlier);
     git(checkout, "commit", "--allow-empty", "-m", "after the earlier publish");
-    const session = await runningSession(deps.db, checkout);
+    const session = await runningSession(deps.db, checkout, deps.clock);
     deps.db.prepare("UPDATE workspace_state SET ref_snapshot = replace(ref_snapshot, ?, ?) WHERE name = ?").run(`${earlier} ${copy}`, `${old}|${earlier} ${copy}`, "sandbox");
     expect(deps.db.prepare("SELECT ref_snapshot FROM workspace_state WHERE name = ?").pluck().get("sandbox")).toContain(`${old}|${earlier} ${copy}`);
     const dest = await makeDestination();

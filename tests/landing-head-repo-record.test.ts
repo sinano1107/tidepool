@@ -296,8 +296,8 @@ async function lagoonWithPurelyLocalDoneRoot() {
   const githubAuth = new GitHubAuth(tokenFile, broker.url);
   const github = new FakeGitHubClient();
   github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
-  const admin = { registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-ws-base-") };
-  const doors = { ...admin, db, github, githubAuth, clock };
+  const admin = { registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-ws-base-"), clock };
+  const doors = { ...admin, db, github, githubAuth };
   const resolve = (name?: string | null) => resolveExecutionWorkspace(loadRegistry(registryDir, "purely-local"), name ?? "lagoon", null, admin.workspacesBaseDir);
   await shimGit({ route: [REPO, origin] });
   await shimGit({ route: ["https://github.com/acme/fork.git", fork] });
