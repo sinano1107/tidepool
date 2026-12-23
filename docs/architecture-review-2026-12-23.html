@@ -90,7 +90,7 @@
               <li>帰責: route 1 + テスト24箇所</li>
             </ul>
             <p class="text-xs text-slate-500">順序の持ち主は transport(<code>mcp.ts</code>)、closure(<code>startScheduler</code>)、adapter の <code>start()</code>、テストの harness</p>
-            <p class="text-xs"><a class="underline" href="#c2">候補2</a> · <a class="underline" href="#c3">3</a> · <a class="underline" href="#c7">7</a> · <a class="underline" href="#c8">8</a> · <a class="underline" href="#c9">9</a> · <a class="underline" href="#c11">11</a></p>
+            <p class="text-xs"><a class="underline" href="#c2">候補2</a> · <a class="underline" href="#c3">3</a> · <a class="underline" href="#c7">7</a> · <a class="underline" href="#c8">8</a> · <a class="underline" href="#c9">9</a> · <a class="underline" href="#c11">11</a> · <a class="underline" href="#c12">12</a></p>
           </div>
           <div class="bg-white border border-stone-200 rounded-xl p-5 space-y-3">
             <p class="lbl">根 C</p>
@@ -108,9 +108,9 @@
           <p class="lbl !text-amber-700">3つに共通する読み(解釈)</p>
           <p class="text-sm text-slate-800">規則は ADR で決まっている。コードでは、その規則を呼び手の文の並びとコメントが守っている。漏れは review が拾い、1箇所ずつ直る。</p>
           <ul class="text-xs text-slate-700 grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc pl-4">
-            <li>ADR 0511 決定3 は3回目の形。引いている issue は9件</li>
-            <li>ADR 0519 は Status の追記が2回、どちらも「形」を広げた</li>
-            <li>ADR 0444 が棄却した「観測者の段を列挙に足す」が、コードの形そのもの</li>
+            <li>ADR 0511 決定3 は3回目の形。引いている issue は12件</li>
+            <li>ADR 0519 は Status の追記が2回、うち1回が「形」を広げた</li>
+            <li>ADR 0444 が棄却した「観測者の段を列挙に足す」が、コードの形そのもの(ADR 0522 が置き場を決めた)</li>
             <li>ADR 0336 決定3 が名指す門の関数が存在せず、写しが4つある</li>
           </ul>
         </div>
@@ -190,7 +190,7 @@
             <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 1つの表を全 catch が引く</li>
             <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — 族 × 段の表が1つ。catch ごとは「引いている」だけ</li>
           </ul>
-          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR と衝突なし。spec #3942 の tickets #3944 · #3945 · #3946 · #3993(ready-for-agent)は catch ごとの編集として書かれている。この module を通す形に組み直すかが論点。#3999(投げる側の型付け)は前提、#3947 は対象の catch がもう無い。#5033 · #5034 は同じ漏れ。</p>
+          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR と衝突なし。spec #3942 の tickets #3944 · #3945 · #3946 · #3993(ready-for-agent)は catch ごとの編集として書かれている。同じ日に ADR 0522 で決まった: 表はまず今の挙動を写し、4本は表の欄を直す tickets として残る(spec #5080、tickets #5082〜#5096)。#3999(投げる側の型付け)は前提、#3947 は対象の catch がもう無く、#4587 の duplicate で close した。#5033 · #5034 は同じ漏れ。</p>
         </article>
 
         <!-- 2 -->
@@ -211,8 +211,8 @@
               <div class="grid grid-cols-3 gap-2">
                 <div class="space-y-1">
                   <p class="text-[11px] font-medium">worker の complete_task<br/><span class="font-mono text-slate-500">mcp.ts</span></p>
-                  <div class="copy">assertCompletable</div>
                   <div class="copy">tip を記録へ + callback に5値</div>
+                  <div class="copy">assertCompletable(記録の中で)</div>
                   <div class="copy">解き手の引退</div>
                   <div class="copy">resolution review</div>
                   <div class="copy">指示の停止 か finishTask</div>
@@ -420,7 +420,7 @@ flowchart TB
             <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 1つの扉を adapter 2つが使う</li>
             <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — 振る舞いは扉で1回。adapter は対応付けだけ</li>
           </ul>
-          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0032 と整合。adapter に残す差は決定済み: ADR 0195(管理MCP の予算)· 0230 · 0088 · 0036 · 0221 · #191。#663 · #4607 は入力の形の側で、別の対象。</p>
+          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0032 と整合。adapter に残す差は決定済み: ADR 0195(管理MCP の予算)· 0230 · 0088 · 0034 · 0221 · #191。#663 · #4607 は入力の形の側で、別の対象。</p>
         </article>
 
         <!-- 5 -->
@@ -540,7 +540,7 @@ flowchart TB
             </div>
           </div>
           <dl class="grid md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
-            <div><dt class="lbl">Problem</dt><dd>「worker の形の process を起動する」interface が implementation とほぼ同じ大きさ。ADR 0519 の Status 追記は2回とも、床でだけ落ちた後に「形」を広げている。</dd></div>
+            <div><dt class="lbl">Problem</dt><dd>「worker の形の process を起動する」interface が implementation とほぼ同じ大きさ。ADR 0519 の Status 追記の1回は、床でだけ落ちた後に「形」を広げている。</dd></div>
             <div><dt class="lbl">Solution</dt><dd>場所と file の用意から片付けまでを、形を返す関数と同じ module が持つ。</dd></div>
           </dl>
           <ul class="text-sm grid md:grid-cols-3 gap-2">
@@ -613,7 +613,7 @@ sequenceDiagram
           <ul class="text-sm grid md:grid-cols-3 gap-2">
             <li class="bg-stone-50 rounded px-3 py-2"><b>locality</b> — ADR 0437 決定2 の述語は1箇所</li>
             <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 3つの書き手が同じ口を通る</li>
-            <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — 手書きの payload 46個が本番の書き込みに</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — 手書きの payload(46個、うち約11は期待値)が本番の書き込みに</li>
           </ul>
           <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">開け直す ADR は無い(0115 · 0168 · 0170 · 0171 · 0310 · 0336 · 0437 · 0204 を保つ)。#669 の3 · #2367 · #2466 · #4206 と部分的に重なる。</p>
         </article>
@@ -682,7 +682,7 @@ sequenceDiagram
             </div>
           </div>
           <dl class="grid md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
-            <div><dt class="lbl">Problem</dt><dd>adapter を書くには27 module の71名を1つの順序で呼ぶ必要があり、その順序は2つの method と「Claude adapter と同じ」のコメントにある。#2855 は Codex 側だけ直っている。</dd></div>
+            <div><dt class="lbl">Problem</dt><dd>adapter を書くには27 module の71名を1つの順序で呼ぶ必要があり、その順序は2つの method と「Claude adapter と同じ」のコメントにある。片側だけの修正の疑いは #5059。</dd></div>
             <div><dt class="lbl">Solution</dt><dd>Harness に依らない生涯を1つの module が持ち、adapter は Harness が変えるものだけを持つ。</dd></div>
           </dl>
           <ul class="text-sm grid md:grid-cols-3 gap-2">
@@ -727,7 +727,7 @@ sequenceDiagram
               <div class="text-slate-500">→</div>
               <div><div class="deep"><p class="text-sm font-medium">盤面の判断</p><p class="in mt-1">CI の色 · 盤面の PR の選び方 · 「読めない」への畳み込み · 版の門 · 宣言 repo の再確認</p></div><div class="seam bg-white"></div><div class="grid grid-cols-2 gap-1 text-center"><div class="mod">gh</div><div class="mod">in-memory</div></div></div>
             </div>
-            <p class="text-sm">port は本物(adapter 2つ)だが高すぎる。50 test file が写しを通り、これまでの修正は全部「fake を本物に合わせる」だった(#3622 · #3632 · #4090 · #3655 · #1824 · #3744)。</p>
+            <p class="text-sm">port は本物(adapter 2つ)だが高すぎる。50 test file が写しを通り、fake と本物の食い違いが open のまま6件ある(#3622 · #3632 · #4090 · #3655 · #1824 · #3744)。</p>
             <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0330 決定1 · 4 と 0402 決定2 の順序は保つ。下げすぎるとテストが gh の JSON を話す。影響は 50 test file。</p>
           </article>
 
@@ -741,7 +741,7 @@ sequenceDiagram
               <div class="text-slate-500">→</div>
               <div><div class="rounded-t border border-emerald-500 bg-white text-[11px] px-2 py-1.5">task と時刻を渡す → したことが返る</div><div class="deep !rounded-t-none"><p class="in">決着を記録から導く · 運んだ / 残した / 保留 / 観測 / 失敗 / 名前の場所を止めた</p></div></div>
             </div>
-            <p class="text-sm">テストの355呼び出しのうち58が決着を書き直し、うち5件は直前に書いた記録と食い違う(読みのみ、未実行)。本番の呼び手3つは今は一致している。</p>
+            <p class="text-sm">テストの355呼び出しのうち58が決着を書き直す。別の5件は決着を省いて、直前に書いた記録と食い違う(読みのみ、未実行。#5062)。本番の呼び手は一致している。</p>
             <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0113 決定3 の対応付けを呼ぶこと(2つ目を作らない)。ADR 0204 が置き場所を縛る。#2465 と重なる。</p>
           </article>
 
@@ -762,7 +762,7 @@ sequenceDiagram
               <div class="deep"><p class="text-sm font-medium">書く先の受け手</p><p class="in mt-1">今の受け手は誰か · 次は誰が、なぜ受けるか · 最後の受け手は倒れたか · 組の引退 · 持ち主と一緒に倒す</p></div>
             </div>
             <p class="text-sm">「生きている受け手」が5通り。<code>liveMergeBackReceiverOn</code>(tasks.ts:5298)と <code>liveMergeBackReceiver</code>(workspace.ts:7092)は名前がほぼ同じで答えが違う。<code>$.resolver</code> の生読みが10箇所。</p>
-            <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0482 · 0492 · 0503 · 0504 は規則を決めていて、置き場所は決めていない。tasks の表を厳格な repository にしない決定とは矛盾しない。</p>
+            <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0482 · 0492 · 0503 · 0504 は規則を決めていて、置き場所は決めていない。</p>
           </article>
 
           <article id="c13" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-6 space-y-3">
@@ -815,8 +815,8 @@ sequenceDiagram
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">settings の card の手順を1つに <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5054">#5054</a></td><td class="px-4 py-2 text-slate-700"><code>webui/settings-screen.tsx</code> の card 12 と form 3 が、同じ約9つの義務を手で書く。246d7640 は別の card の form を閉じた不具合</td><td class="px-4 py-2 whitespace-nowrap">Worth exploring</td><td class="px-4 py-2 text-slate-600">得るのは locality だけ。テストは Playwright のまま。ADR 0133 に収まる</td></tr>
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">baseline の、単一の ref の読み <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5055">#5055</a></td><td class="px-4 py-2 text-slate-700">「この ref は記録のままか」が4通り(<code>workspace.ts:3898 · 6976 · 7055 · 7800</code>)。19 test file が <code>workspace_state</code> を直接触る</td><td class="px-4 py-2 whitespace-nowrap">Worth exploring</td><td class="px-4 py-2 text-slate-600">不具合は観測していない。#2473 と同類</td></tr>
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">refire の門と、種類ごとの事実 <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/2803">#2803</a></td><td class="px-4 py-2 text-slate-700"><code>retrospective.ts</code> に門の写しが4つ。種類を1つ足すと9箇所</td><td class="px-4 py-2 whitespace-nowrap">Worth exploring</td><td class="px-4 py-2 text-slate-600">小さく、1 file に閉じる。ADR 0336 決定3 の実装。#2803</td></tr>
-              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">Harness が答える問いを1箇所に <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5056">#5056</a></td><td class="px-4 py-2 text-slate-700">Harness 名での選び分けが約12箇所。三項は Claude に倒れるので、3つ目の Harness は黙って Claude の枝を通る</td><td class="px-4 py-2 whitespace-nowrap">Worth exploring</td><td class="px-4 py-2 text-slate-600">得るのは locality。3つ目の Harness の予定次第。#670 · #2472</td></tr>
-              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">今の Worker session の読み <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5057">#5057</a></td><td class="px-4 py-2 text-slate-700"><code>latestEventOfTask(…, "task_picked_up")</code> と id の比較が8 file に18箇所</td><td class="px-4 py-2 whitespace-nowrap">Speculative</td><td class="px-4 py-2 text-slate-600">追えた不具合は無い。fixture 約70 file の機械的な変更になる</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">Harness が答える問いを1箇所に <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5056">#5056</a></td><td class="px-4 py-2 text-slate-700">Harness 名での選び分けが16箇所。三項の多くは Claude に倒れるので、3つ目の Harness は黙って Claude の枝を通る</td><td class="px-4 py-2 whitespace-nowrap">Worth exploring</td><td class="px-4 py-2 text-slate-600">得るのは locality。3つ目の Harness の予定次第。#670 · #2472</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">今の Worker session の読み <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5057">#5057</a></td><td class="px-4 py-2 text-slate-700"><code>latestEventOfTask(…, "task_picked_up")</code> と id の比較が7 file に18箇所</td><td class="px-4 py-2 whitespace-nowrap">Speculative</td><td class="px-4 py-2 text-slate-600">追えた不具合は無い。fixture 約70 file の機械的な変更になる</td></tr>
             </tbody>
           </table>
         </div>
@@ -852,7 +852,8 @@ sequenceDiagram
             <li><code>workspace.ts</code> の catch 135箇所のうち、読んだのは約40</li>
             <li><code>webui/queue-screen.tsx</code> · <code>board-screen.tsx</code> · <code>single-question-view.tsx</code>、settings の記憶と実行の card — outline と数えだけ</li>
             <li><code>scripts/</code>、<code>e2e/</code>、deploy の canary 5本のうち4本</li>
-            <li><code>tests/harness.ts</code> と <code>tests/fakes.ts</code> — 呼ばれ方は数えたが、module としては評価していない</li>
+            <li><code>tests/harness.ts</code> と <code>tests/fakes.ts</code> — 呼ばれ方は数えたが、中身は評価していない(<code>bootTidepool</code> を deep と書いたのは、呼び手から見た interface の話)</li>
+            <li>前回までのレビューの issue のうち #667 · #668 · #672 は、今回読んでいない</li>
           </ul>
         </div>
       </section>
@@ -872,6 +873,9 @@ sequenceDiagram
               <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#2471</td><td class="px-4 py-2">#3032 の duplicate で close した。sparse の snapshot と戻しは 31b5eb0a で仕組みごと無くなり、隠すのは pickup ごとに作り直す task の checkout だけ</td></tr>
               <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#4749</td><td class="px-4 py-2">#4709 の duplicate で close した。<code>SKILL_PLACES = CHECKOUT_SKILL_DIRS</code>(<code>src/skill-frontmatter.ts:25</code>、62d44375)</td></tr>
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2473</td><td class="px-4 py-2">名指しの file は clean。同じ直読みは別の19 test file にある</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#675 · #3350 · #676</td><td class="px-4 py-2">#675 と #676 は成立(同じ形が1つずつ増えた)。#3350 は3つの名前のうち1つだけが残り、それは #675 の対象</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#4333 · #4029 · #3086</td><td class="px-4 py-2">成立。今のコードとの差をコメントした</td></tr>
+              <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#3947</td><td class="px-4 py-2">#4587 の duplicate で close した(対象の catch が ADR 0492 決定9 で無くなった)</td></tr>
               <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">#663 · #2462 · #2464 · #2467 · #2468 · #2472 · #2474 · #4543 · #4607 · #4801 · #4975 · #4941 · #670</td><td class="px-4 py-2">記述どおり</td></tr>
             </tbody>
           </table>
@@ -888,10 +892,11 @@ sequenceDiagram
             <li>ready-for-agent の tickets 4本(#3944 · #3945 · #3946 · #3993)が、catch ごとの編集として実装を待っている。module が先なら、それらは表に行を足す作業になる。順序が逆なら同じ catch をもう一度触る。</li>
             <li>in-process で、新しい port が要らない。8つの中で依存が最も軽い。</li>
             <li>ここで決まる形は、同じ根の候補5(人間面の拒否の種類)にそのまま使える。</li>
+            <li>同じ日に着地した: ADR 0522、spec #5080、tickets #5082〜#5096。</li>
           </ul>
           <p class="text-sm text-slate-300">次点は <a class="underline" href="#c2">候補 2 — 完了の門</a>。2つの探索が独立に同じ場所に着き、テストの代役の量が最も多い。</p>
         </div>
-        <p class="text-xs text-slate-500">カードの番号は、その候補を持つ issue(既存の issue へのコメントで足したものを含む)。候補とは別の点の発見は #5058〜#5067、起票の再確認で足したものは #5068〜#5074、根の issue は #5075・#5076。候補1 は ADR 0522 で着地し、挙動を変える話は #5073・#5077・#5078・#5079 に分けた。数字は sub-agent の grep と読みによる。行番号と主要な数は抜き取りで照合した。「未実行」「読みのみ」と書いた挙動は、テストでも実機でも確かめていない。</p>
+        <p class="text-xs text-slate-500">カードの番号は、その候補を持つ issue(既存の issue へのコメントで足したものを含む)。候補とは別の点の発見は #5058〜#5067(候補2 に #5061、候補5 に #5058、候補8 に #5059・#5060、候補11 に #5062 が付く)、起票の再確認で足したものは #5068〜#5070、根の issue は #5075・#5076。候補1 は ADR 0522 で着地し(spec #5080、tickets #5082〜#5096)、その派生は #5071〜#5074・#5077〜#5079・#5081。数字は sub-agent の grep と読みによる。行番号と主要な数は抜き取りで照合した。「未実行」「読みのみ」と書いた挙動は、テストでも実機でも確かめていない。</p>
       </section>
     </main>
   </body>
