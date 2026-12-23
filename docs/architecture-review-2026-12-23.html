@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>Architecture review for tidepool</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+
+
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose", fontSize: 12 });
+    </script>
+    <style>
+      .mod { border: 1px solid #94a3b8; border-radius: 6px; padding: 5px 8px; font-size: 11px; letter-spacing: .03em; background: #fff; line-height: 1.35; }
+      .copy { border: 1px solid #dc2626; color: #991b1b; background: #fef2f2; border-radius: 6px; padding: 5px 8px; font-size: 11px; line-height: 1.35; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); color: #f8fafc; border-radius: 10px; padding: 12px 14px; border: 2px solid #0f172a; }
+      .deep .in { color: #cbd5e1; font-size: 11px; line-height: 1.5; opacity: .8; }
+      .ghost { border: 1px dashed #94a3b8; color: #64748b; border-radius: 6px; padding: 5px 8px; font-size: 11px; background: transparent; }
+      .seam { border-top: 2px dashed #64748b; margin: 8px 0; position: relative; }
+      .seam::after { content: "seam"; position: absolute; right: 0; top: -9px; font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: #64748b; background: inherit; padding-left: 6px; }
+      .lbl { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: #64748b; }
+      .on { display: inline-block; width: 11px; height: 11px; border-radius: 9999px; background: #0f172a; }
+      .off { display: inline-block; width: 11px; height: 11px; border-radius: 9999px; border: 2px solid #dc2626; }
+      .na { display: inline-block; width: 11px; height: 2px; background: #cbd5e1; vertical-align: middle; }
+      .arrow { text-align: center; color: #64748b; font-size: 14px; line-height: 1; margin: 4px 0; }
+      .pane { border-radius: 10px; border: 1px solid #e2e8f0; background: #f8fafc; padding: 14px; min-height: 320px; }
+      .pane.after { border-color: #a7f3d0; background: #f0fdf4; }
+      code { font-size: .92em; }
+      .mermaid { background: transparent; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans">
+    <main class="max-w-6xl mx-auto px-6 py-12 space-y-16">
+
+      <!-- ───────────── header ───────────── -->
+      <header class="space-y-6">
+        <div>
+          <p class="lbl">Architecture review</p>
+          <h1 class="font-serif text-5xl mt-1">tidepool</h1>
+          <p class="text-sm text-slate-600 mt-2">2026-12-23 · 基準は前回のレビュー(2026-10-22、#2462〜#2474)· 6つの領域を sub-agent が読んだ結果</p>
+        </div>
+        <div class="flex flex-wrap gap-3 items-center text-xs text-slate-600">
+          <span class="mod">module</span>
+          <span class="deep !py-1 !px-3 text-xs">deep module</span>
+          <span class="copy">写し・漏れ</span>
+          <span class="ghost">既に deep / 触らない</span>
+          <span class="inline-flex items-center gap-2"><span class="inline-block w-10 border-t-2 border-dashed border-slate-500"></span>seam</span>
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div class="bg-white border border-stone-200 rounded-lg p-4"><p class="lbl">src/ の行数</p><p class="font-serif text-2xl mt-1">45,831 → 75,116</p><p class="text-xs text-slate-500 mt-1">10-22 → 12-23</p></div>
+          <div class="bg-white border border-stone-200 rounded-lg p-4"><p class="lbl">workspace.ts</p><p class="font-serif text-2xl mt-1">1,579 → 7,943</p><p class="text-xs text-slate-500 mt-1">commit 521件、うち134件が review 指摘の反映</p></div>
+          <div class="bg-white border border-stone-200 rounded-lg p-4"><p class="lbl">instanceof …Error</p><p class="font-serif text-2xl mt-1">407</p><p class="text-xs text-slate-500 mt-1">素の Error 87 class / DomainError 7</p></div>
+          <div class="bg-white border border-stone-200 rounded-lg p-4"><p class="lbl">「〜と同じ」のコメント</p><p class="font-serif text-2xl mt-1">746</p><p class="text-xs text-slate-500 mt-1">文字列の一致数。workspace.ts に100</p></div>
+          <div class="bg-white border border-stone-200 rounded-lg p-4"><p class="lbl">harness が再現する順序</p><p class="font-serif text-2xl mt-1">317 · 355 · 223</p><p class="text-xs text-slate-500 mt-1">prepareAtPickup · releaseWorkspace · WORKER_SPAWNED</p></div>
+        </div>
+        <nav class="text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+          <a class="underline" href="#roots">共通の根</a>
+          <a class="underline" href="#candidates">候補 1–8(Strong)</a>
+          <a class="underline" href="#explore">候補 9–14(Worth exploring)</a>
+          <a class="underline" href="#small">小粒</a>
+          <a class="underline" href="#deep">既に deep</a>
+          <a class="underline" href="#issues">既存 issue の現状</a>
+          <a class="underline" href="#top-recommendation">Top recommendation</a>
+        </nav>
+      </header>
+
+      <!-- ───────────── roots ───────────── -->
+      <section id="roots" class="space-y-6">
+        <h2 class="font-serif text-3xl">共通の根</h2>
+        <div class="grid md:grid-cols-3 gap-4">
+          <div class="bg-white border border-stone-200 rounded-xl p-5 space-y-3">
+            <p class="lbl">根 A</p>
+            <h3 class="font-serif text-xl">失敗の種類を、受けた側が決める</h3>
+            <ul class="text-sm text-slate-700 space-y-1 list-disc pl-4">
+              <li>無人の過程: 投げ直す型の並びが9箇所で7通り</li>
+              <li>人間面: registry の拒否の並びが adapter 2つに9本</li>
+              <li>「準備の失敗 → どの停止か」が <code>scheduler.ts</code> と <code>workspace.ts</code> に2回</li>
+            </ul>
+            <p class="text-xs text-slate-500">済んでいる側: 盤面 DB(ADR 0389)、手元の git の子(ADR 0441)。agent verb(ADR 0442 決定3)は決定済みで未実装(#4010)</p>
+            <p class="text-xs"><a class="underline" href="#c1">候補1</a> · <a class="underline" href="#c5">候補5</a></p>
+          </div>
+          <div class="bg-white border border-stone-200 rounded-xl p-5 space-y-3">
+            <p class="lbl">根 B</p>
+            <h3 class="font-serif text-xl">手順の部品が export され、順序は呼び手が持つ</h3>
+            <ul class="text-sm text-slate-700 space-y-1 list-disc pl-4">
+              <li>完了の門: 本番3通り + テスト4通り</li>
+              <li>stage → commit → 検査 → 運ぶ: 4箇所</li>
+              <li>開いた PR の読み: 6通り</li>
+              <li>帰責: route 1 + テスト24箇所</li>
+            </ul>
+            <p class="text-xs text-slate-500">順序の持ち主は transport(<code>mcp.ts</code>)、closure(<code>startScheduler</code>)、adapter の <code>start()</code>、テストの harness</p>
+            <p class="text-xs"><a class="underline" href="#c2">候補2</a> · <a class="underline" href="#c3">3</a> · <a class="underline" href="#c7">7</a> · <a class="underline" href="#c8">8</a> · <a class="underline" href="#c9">9</a> · <a class="underline" href="#c11">11</a></p>
+          </div>
+          <div class="bg-white border border-stone-200 rounded-xl p-5 space-y-3">
+            <p class="lbl">根 C</p>
+            <h3 class="font-serif text-xl">adapter が2つある seam の高さが合っていない</h3>
+            <ul class="text-sm text-slate-700 space-y-1 list-disc pl-4">
+              <li>HTTP / 管理MCP: 依存の欄 28中27 が共通、<code>api.ts</code> の commit 114件中68件が両方を触る</li>
+              <li>Claude / Codex: 同じ27 module の同じ71名を import</li>
+              <li>GitHub: fake 670行 &gt; 本物 462行</li>
+            </ul>
+            <p class="text-xs text-slate-500">seam は本物。adapter のものでない知識が両側に写っている</p>
+            <p class="text-xs"><a class="underline" href="#c4">候補4</a> · <a class="underline" href="#c6">6</a> · <a class="underline" href="#c8">8</a> · <a class="underline" href="#c10">10</a></p>
+          </div>
+        </div>
+        <div class="bg-amber-50 border border-amber-200 rounded-xl p-5 space-y-2">
+          <p class="lbl !text-amber-700">3つに共通する読み(解釈)</p>
+          <p class="text-sm text-slate-800">規則は ADR で決まっている。コードでは、その規則を呼び手の文の並びとコメントが守っている。漏れは review が拾い、1箇所ずつ直る。</p>
+          <ul class="text-xs text-slate-700 grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc pl-4">
+            <li>ADR 0511 決定3 は3回目の形。引いている issue は9件</li>
+            <li>ADR 0519 は Status の追記が2回、どちらも「形」を広げた</li>
+            <li>ADR 0444 が棄却した「観測者の段を列挙に足す」が、コードの形そのもの</li>
+            <li>ADR 0336 決定3 が名指す門の関数が存在せず、写しが4つある</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ───────────── candidates: strong ───────────── -->
+      <section id="candidates" class="space-y-10">
+        <h2 class="font-serif text-3xl">候補 1–8</h2>
+
+        <!-- 1 -->
+        <article id="c1" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-7 space-y-5">
+          <div class="space-y-2">
+            <p class="lbl">候補 1 · 根 A</p>
+            <h3 class="font-serif text-2xl">無人の過程の catch が「誰の失敗か」を1つの module に訊く</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5042" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5042</a>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium">Strong</span>
+              <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">in-process</span>
+              <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">#3938 の族と重なる</span>
+            </div>
+            <p class="font-mono text-xs text-slate-600">src/landing.ts · src/scheduler.ts · src/workspace.ts · src/human-verbs.ts · src/registry-unreadable-error.ts · src/watchdog.ts</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="pane">
+              <p class="lbl mb-2">Before — 投げ直す型の並び、catch ごと</p>
+              <table class="w-full text-[11px]">
+                <thead>
+                  <tr class="text-slate-500">
+                    <th class="text-left font-normal py-1">catch</th>
+                    <th class="font-normal px-1">registry</th><th class="font-normal px-1">Workspace<br/>Repo</th><th class="font-normal px-1">Declared<br/>Repo</th><th class="font-normal px-1">Gh<br/>Version</th><th class="font-normal px-1">Landing<br/>RefCheck</th>
+                  </tr>
+                </thead>
+                <tbody class="font-mono text-center">
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">landing.ts:638</td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td><td><span class="off"></span></td><td><span class="off"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">landing.ts:1442</td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">landing.ts:2888</td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">landing.ts:3358</td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td><td><span class="on"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">landing.ts:3454</td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">landing.ts:2012 · 2025</td><td><span class="off"></span></td><td><span class="off"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">human-verbs.ts:2269</td><td><span class="off"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td><td><span class="on"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">human-verbs.ts:2330</td><td><span class="off"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td></tr>
+                </tbody>
+              </table>
+              <p class="text-[11px] text-slate-600 mt-3"><span class="on"></span> 投げ直す <span class="off ml-2"></span> 吸収する — どの空きが決定で、どれが漏れかは読めない</p>
+              <p class="text-[11px] text-slate-600 mt-1">12-23 の commit 4本(3ba81512 · f745eed3 · 92d3ceaf · 8552056b)は、この表の registry の列を1箇所ずつ埋めたもの</p>
+            </div>
+            <div class="pane after">
+              <p class="lbl mb-2">After</p>
+              <div class="grid grid-cols-4 gap-2">
+                <div class="mod text-center">pickup</div><div class="mod text-center">着地</div><div class="mod text-center">後始末</div><div class="mod text-center">人間の扉</div>
+              </div>
+              <p class="text-[11px] text-slate-600 text-center mt-1">段が渡すのは、自分が撃つ名前の場所と、帰属の分からない失敗の行き先だけ</p>
+              <div class="arrow">↓</div>
+              <div class="deep">
+                <p class="text-sm font-medium">失敗の帰属</p>
+                <div class="in mt-2 grid grid-cols-2 gap-x-3">
+                  <span>立て済みの停止 → 何も足さず待つ</span>
+                  <span>repo の食い違い → 根の question 1つ</span>
+                  <span>名前の場所 → Quarantine</span>
+                  <span>host の失敗</span>
+                  <span>task 自身の失敗</span>
+                  <span>記録の容器の失敗</span>
+                  <span class="col-span-2">どれでもない → 盤面のバグとして段の行き先へ</span>
+                </div>
+              </div>
+              <div class="grid grid-cols-2 gap-2 mt-3">
+                <div class="ghost">投げる側 — 手元の git(ADR 0441)と registry の読み(ADR 0403)は型付け済み。網に出る git は #3999</div>
+                <div class="ghost">agent verb の受け側 — ADR 0442 決定3 は1箇所と決めたが未実装(#4010)</div>
+              </div>
+            </div>
+          </div>
+          <dl class="grid md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
+            <div><dt class="lbl">Problem</dt><dd>1つの規則(ADR 0433 · 0443 · 0444)が16以上の catch に手書きの部分集合として実装されている。族を足すと全部の catch を編集し、漏れは黙って通る。</dd></div>
+            <div><dt class="lbl">Solution</dt><dd>無人の段が捕まえた失敗の持ち主と行き先を1つの module が答える。</dd></div>
+          </dl>
+          <ul class="text-sm grid md:grid-cols-3 gap-2">
+            <li class="bg-stone-50 rounded px-3 py-2"><b>locality</b> — 族の追加は1箇所</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 1つの表を全 catch が引く</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — 族 × 段の表が1つ。catch ごとは「引いている」だけ</li>
+          </ul>
+          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR と衝突なし。spec #3942 の tickets #3944 · #3945 · #3946 · #3993(ready-for-agent)は catch ごとの編集として書かれている。この module を通す形に組み直すかが論点。#3999(投げる側の型付け)は前提、#3947 は対象の catch がもう無い。#5033 · #5034 は同じ漏れ。</p>
+        </article>
+
+        <!-- 2 -->
+        <article id="c2" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-7 space-y-5">
+          <div class="space-y-2">
+            <p class="lbl">候補 2 · 根 B</p>
+            <h3 class="font-serif text-2xl">完了の門が verdict を返す1つの module になる</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5043" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5043</a>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium">Strong</span>
+              <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">local-substitutable</span>
+              <span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">2つの探索が独立に報告</span>
+            </div>
+            <p class="font-mono text-xs text-slate-600">src/mcp.ts:451–537, 1097–1151 · src/workspace.ts:2085–2146, 7141–7159 · src/tasks.ts:1906–2017 · src/human-verbs.ts:1414–1424, 1787–1830 · src/instruction-stop.ts</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="pane">
+              <p class="lbl mb-2">Before — 同じ部品を、出口ごとに並べる</p>
+              <div class="grid grid-cols-3 gap-2">
+                <div class="space-y-1">
+                  <p class="text-[11px] font-medium">worker の complete_task<br/><span class="font-mono text-slate-500">mcp.ts</span></p>
+                  <div class="copy">assertCompletable</div>
+                  <div class="copy">tip を記録へ + callback に5値</div>
+                  <div class="copy">解き手の引退</div>
+                  <div class="copy">resolution review</div>
+                  <div class="copy">指示の停止 か finishTask</div>
+                  <div class="copy">trust の記録</div>
+                </div>
+                <div class="space-y-1">
+                  <p class="text-[11px] font-medium">人間の扉<br/><span class="font-mono text-slate-500">human-verbs.ts:1787</span></p>
+                  <div class="copy">completeHumanWork + finish の callback</div>
+                  <div class="copy">trust の記録</div>
+                  <p class="text-[11px] font-medium pt-2">承認の回答<br/><span class="font-mono text-slate-500">human-verbs.ts:1414</span></p>
+                  <div class="copy">解き手の引退 —「門と同じ判定」</div>
+                  <div class="copy">unjudged の分岐</div>
+                </div>
+                <div class="space-y-1">
+                  <p class="text-[11px] font-medium">テストの組み直し<br/><span class="font-mono text-slate-500">× 4</span></p>
+                  <div class="copy">resolver.test.ts:93</div>
+                  <div class="copy">completion-commit-gate.test.ts:553</div>
+                  <div class="copy">nested-repo-completion-gate.test.ts:27</div>
+                  <div class="copy">landing-fixture.ts</div>
+                  <div class="mod">代役: completeAtGate · completeOnTaskBranch — 48 file</div>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-600 mt-3">順序を守るのは実行時の throw 2つ(<code>mcp.ts:789</code> · <code>tasks.ts:2015</code>)。テストの <code>recordTaskCheckoutTip</code> 95呼び出し中85は検査を渡さない</p>
+            </div>
+            <div class="pane after">
+              <p class="lbl mb-2">After</p>
+              <div class="grid grid-cols-3 gap-2">
+                <div class="mod text-center">MCP の verb<br/><span class="text-slate-500">文言 · 拒否か回収か</span></div>
+                <div class="mod text-center">人間の扉</div>
+                <div class="mod text-center">承認の回答</div>
+              </div>
+              <div class="arrow">↓</div>
+              <div class="deep">
+                <p class="text-sm font-medium">完了の門</p>
+                <div class="in mt-2 grid grid-cols-2 gap-x-3">
+                  <span>この verb で終わる task か</span>
+                  <span>task branch の外の作業</span>
+                  <span>解き手の記録値</span>
+                  <span>拒否する entry(nested repo を含む)</span>
+                  <span>tip を記録へ</span>
+                  <span>commit していない変更</span>
+                  <span>解き手の引退 · resolution review</span>
+                  <span>指示の停止か完了か · trust</span>
+                </div>
+              </div>
+              <div class="arrow">↓</div>
+              <div class="grid grid-cols-2 gap-2">
+                <div class="mod text-center border-emerald-500">受理 — 判断済みの diff と fork 元</div>
+                <div class="mod text-center border-emerald-500">拒否 — 軸つき</div>
+              </div>
+            </div>
+          </div>
+          <dl class="grid md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
+            <div><dt class="lbl">Problem</dt><dd>門の順序の規則(ADR 0481 · 0482 · 0491 · 0494)は呼び手2つの文の並びにしか無い。門が transport の中にあるので、他の出口とテストは組み直す。</dd></div>
+            <div><dt class="lbl">Solution</dt><dd>executor として task を完了させる判断と記録を1つの module が順に行い、値で答える。</dd></div>
+          </dl>
+          <ul class="text-sm grid md:grid-cols-3 gap-2">
+            <li class="bg-stone-50 rounded px-3 py-2"><b>locality</b> — 門の順序は1箇所</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 3つの出口が同じ門を通る</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — 48 file の代役が本物の門に。server の seam は対応付けだけ</li>
+          </ul>
+          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0084 決定1(門を MCP の verb に置く)と食い違う。その前提だった「人間の経路には workspace が無い」は ADR 0374 で変わっているので、この一段落だけ開け直す価値がある。ADR 0363 決定3 · 0359 決定1 · 0424 は保つ。先例は ADR 0106。</p>
+        </article>
+
+        <!-- 3 -->
+        <article id="c3" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-7 space-y-5">
+          <div class="space-y-2">
+            <p class="lbl">候補 3 · 根 B</p>
+            <h3 class="font-serif text-2xl">task checkout を記録と照らす読みを1つにする</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5044" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5044</a>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium">Strong</span>
+              <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">local-substitutable</span>
+              <span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">ADR 0511 を構造にする</span>
+            </div>
+            <p class="font-mono text-xs text-slate-600">src/git.ts:285–1130 · src/workspace.ts:3837–3875, 6024–6718</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="pane">
+              <p class="lbl mb-2">Before — 入力を経路ごとに導き直す</p>
+              <div class="grid grid-cols-4 gap-2 text-center">
+                <div class="mod">完了の解放<br/><span class="font-mono text-slate-500 break-all">releaseTip</span></div>
+                <div class="mod">残した作業<br/><span class="font-mono text-slate-500 break-all">keepBeyondBranch</span></div>
+                <div class="mod">WIP<br/><span class="font-mono text-slate-500 break-all">stageWorktree</span></div>
+                <div class="mod">出題の写し<br/><span class="font-mono text-slate-500 break-all">commitRoomCopy</span></div>
+              </div>
+              <div class="grid grid-cols-4 gap-2 mt-2">
+                <div class="copy text-center">基準<br/>× 9</div>
+                <div class="copy text-center">除外<br/>× 5</div>
+                <div class="copy text-center">linked worktree の判定<br/>× 4</div>
+                <div class="copy text-center">stage → commit → 検査 → 運ぶ<br/>× 4</div>
+              </div>
+              <div class="arrow">↓ 位置引数 6 · 8 · 7</div>
+              <div class="flex items-stretch gap-2">
+                <div class="flex-1">
+                  <div class="rounded-t border border-red-400 bg-red-50 text-[11px] text-red-800 px-2 py-3">interface — どの worktree か、それぞれの基準、盤面の path、linked worktree の定義、順序、誰に帰責するか</div>
+                  <div class="rounded-b border border-t-0 border-slate-400 bg-white text-[11px] px-2 py-3">implementation — <code>boardWriteTree</code> · <code>boardWriteNestedTrees</code> · <code>boardWriteWorktree</code></div>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-600 mt-3">呼び手が知るべきことが、関数のすることとほぼ同じ大きさ</p>
+            </div>
+            <div class="pane after">
+              <p class="lbl mb-2">After</p>
+              <div class="grid grid-cols-3 gap-2 text-center">
+                <div class="mod">解放の4経路</div>
+                <div class="mod">門の nested repo の検査</div>
+                <div class="mod">隠した .gitignore の検査</div>
+              </div>
+              <div class="arrow">↓</div>
+              <div class="flex items-stretch gap-2">
+                <div class="flex-1">
+                  <div class="rounded-t border border-emerald-500 bg-white text-[11px] px-2 py-1.5">interface — 1回の解放につき、この checkout を読む</div>
+                  <div class="deep !rounded-t-none">
+                    <p class="text-sm font-medium">checkout の読み</p>
+                    <div class="in mt-2 grid grid-cols-2 gap-x-3">
+                      <span>worktree の列</span>
+                      <span>それぞれの基準</span>
+                      <span>記録が持てないもの</span>
+                      <span>盤面だけの path</span>
+                      <span class="col-span-2">読める .git か、記録の親が代わりに立つか(ADR 0509)</span>
+                      <span class="col-span-2">stage した tree を、名前の場所で完全な commit にする道</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-600 mt-3">書き手と読み手が同じ1つの読みを使うので、ADR 0511 決定1 は呼び手の決まりでなく形になる</p>
+            </div>
+          </div>
+          <dl class="grid md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
+            <div><dt class="lbl">Problem</dt><dd>stage の関数は implementation が deep で interface が shallow。ADR 0511 は呼び手への決まりで、コードは基準の closure を5つの関数に通して守っている。</dd></div>
+            <div><dt class="lbl">Solution</dt><dd>1回の解放につき checkout を1度だけ読み、書き手と読み手がその読みを使う。</dd></div>
+          </dl>
+          <ul class="text-sm grid md:grid-cols-3 gap-2">
+            <li class="bg-stone-50 rounded px-3 py-2"><b>locality</b> —「基準とは何か」は1箇所</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 1つの読みを6つの消費者が使う</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — 入力を手で組む <code>git.ts</code> のテストが fixture 1つに</li>
+          </ul>
+          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0511 が棄却した案(基準を event に刻む、読み手が記録の tree から導く)は採らない。ADR 0441 決定1 · 3 が seam の位置を縛る。open の #4832 · #4600 はこの読みの中で決まる。</p>
+        </article>
+
+        <!-- 4 -->
+        <article id="c4" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-7 space-y-5">
+          <div class="space-y-2">
+            <p class="lbl">候補 4 · 根 C</p>
+            <h3 class="font-serif text-2xl">人間面の読みと、task 以外の操作に扉を置く</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5045" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5045</a>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium">Strong</span>
+              <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">in-process + local-substitutable</span>
+              <span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">2つの探索が独立に報告</span>
+            </div>
+            <p class="font-mono text-xs text-slate-600">src/api.ts:1979–2037, 2317–2417 · src/management-mcp.ts:390–485, 901–1084 · src/human-verbs.ts · src/server.ts:822–893</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="pane">
+              <p class="lbl mb-2">Before — 扉があるのは task の verb だけ</p>
+              <pre class="mermaid">
+flowchart TB
+  H["HTTP route 88"] --> D["人間の扉 11 route / 12 verb"]
+  M["管理MCP 52 verb"] --> D
+  H -.-> X1["memory.ts"]
+  H -.-> X2["landing.ts"]
+  H -.-> X3["tasks.ts"]
+  M -.-> X1
+  M -.-> X2
+  M -.-> X3
+  classDef leak stroke:#dc2626,stroke-width:2px,color:#991b1b,fill:#fef2f2;
+  class X1,X2,X3 leak
+  linkStyle 2,3,4,5,6,7 stroke:#dc2626
+              </pre>
+              <table class="w-full text-[11px] mt-2">
+                <thead><tr class="text-slate-500"><th class="text-left font-normal">欄</th><th class="font-normal">GET /api/tasks</th><th class="font-normal">list_board</th><th class="font-normal">GET /api/tasks/:id</th><th class="font-normal">get_task</th></tr></thead>
+                <tbody class="text-center font-mono">
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">landing_state</td><td><span class="on"></span></td><td><span class="off"></span></td><td><span class="on"></span></td><td><span class="off"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">discards</td><td><span class="off"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">human_stops · blocking_root …</td><td><span class="na"></span></td><td><span class="na"></span></td><td><span class="on"></span></td><td><span class="off"></span></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="pane after">
+              <p class="lbl mb-2">After</p>
+              <div class="grid grid-cols-2 gap-2 text-center">
+                <div class="mod">HTTP route</div>
+                <div class="mod">管理MCP</div>
+              </div>
+              <div class="arrow">↓</div>
+              <div class="deep">
+                <p class="text-sm font-medium">人間面の扉と読み</p>
+                <div class="in mt-2 grid grid-cols-2 gap-x-3">
+                  <span>人間の名義と門</span>
+                  <span>書いた後の poll と読み直し</span>
+                  <span>盤面 · queue · task の詳細の読み</span>
+                  <span>pickup が見る queue の入力(今は9引数を5箇所)</span>
+                </div>
+              </div>
+              <div class="arrow">↓</div>
+              <div class="ghost text-center">memory · landing · tasks · quarantine · workspace</div>
+              <p class="text-[11px] text-slate-600 mt-3">adapter に残るもの: zod の形、status と tool error、応答の予算、<code>satisfies WireContract</code></p>
+            </div>
+          </div>
+          <dl class="grid md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
+            <div><dt class="lbl">Problem</dt><dd>記憶 · 設定 · 読みには扉が無く、人間の名義、書いた後の手順、読みの中身を adapter 2つがそれぞれ持つ。注釈の食い違いは #1179 · #1304 で直し、3回目の #3817 が open。</dd></div>
+            <div><dt class="lbl">Solution</dt><dd>task 以外の操作と読みに人間の扉を置き、adapter は transport だけを持つ。</dd></div>
+          </dl>
+          <ul class="text-sm grid md:grid-cols-3 gap-2">
+            <li class="bg-stone-50 rounded px-3 py-2"><b>locality</b> — 注釈を足す場所が1つ</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 1つの扉を adapter 2つが使う</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — 振る舞いは扉で1回。adapter は対応付けだけ</li>
+          </ul>
+          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0032 と整合。adapter に残す差は決定済み: ADR 0195(管理MCP の予算)· 0230 · 0088 · 0036 · 0221 · #191。#663 · #4607 は入力の形の側で、別の対象。</p>
+        </article>
+
+        <!-- 5 -->
+        <article id="c5" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-7 space-y-5">
+          <div class="space-y-2">
+            <p class="lbl">候補 5 · 根 A</p>
+            <h3 class="font-serif text-2xl">registry の扉の拒否が、自分の種類を名乗る</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/666" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#666</a>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium">Strong</span>
+              <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">in-process</span>
+            </div>
+            <p class="font-mono text-xs text-slate-600">src/api.ts:732–752, 941–1077, 1117–1196, 1325–1366 · src/management-mcp.ts:252–301</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="pane">
+              <p class="lbl mb-2">Before — 受け側の並びが種類を決める</p>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <p class="text-[11px] font-medium mb-1">api.ts — 並び8本、instanceof 77</p>
+                  <div class="space-y-0.5">
+                    <div class="h-3 bg-red-200 rounded-sm w-full"></div><div class="h-3 bg-red-200 rounded-sm w-11/12"></div><div class="h-3 bg-red-200 rounded-sm w-10/12"></div><div class="h-3 bg-red-200 rounded-sm w-9/12"></div>
+                    <div class="h-3 bg-red-200 rounded-sm w-8/12"></div><div class="h-3 bg-red-200 rounded-sm w-6/12"></div><div class="h-3 bg-red-200 rounded-sm w-5/12"></div><div class="h-3 bg-red-200 rounded-sm w-5/12"></div>
+                  </div>
+                  <p class="text-[11px] text-slate-600 mt-1">落ちた先は 502</p>
+                </div>
+                <div>
+                  <p class="text-[11px] font-medium mb-1">registryToolError — 34 class の1本</p>
+                  <div class="h-[118px] bg-red-200 rounded-sm w-full"></div>
+                  <p class="text-[11px] text-slate-600 mt-1">落ちた先は upstream error</p>
+                </div>
+              </div>
+              <div class="copy mt-3"><code>OrphanCheckoutMismatchError</code> — HTTP では 400、管理MCP の並びには無い</div>
+              <p class="text-[11px] text-slate-600 mt-2">review が抜けを拾った class: <code>WorkspaceMergePathsChanged</code> · <code>ShallowRepository</code> · <code>WorkspaceRepoMismatch</code> · <code>BelongingMarkMismatch</code></p>
+            </div>
+            <div class="pane after">
+              <p class="lbl mb-2">After</p>
+              <div class="deep">
+                <p class="text-sm font-medium">拒否は投げる場所で種類を述べる</p>
+                <div class="in mt-2 grid grid-cols-2 gap-x-3">
+                  <span>呼び手が直せる</span>
+                  <span>名前が無い</span>
+                  <span>Dangerous value の確認が要る</span>
+                  <span>塞がっている</span>
+                  <span>未設定</span>
+                  <span>外の手順の失敗</span>
+                </div>
+              </div>
+              <div class="arrow">↓</div>
+              <div class="grid grid-cols-2 gap-2 text-center">
+                <div class="mod">HTTP — 種類 → status</div>
+                <div class="mod">管理MCP — 種類 → tool error</div>
+              </div>
+              <p class="text-[11px] text-slate-600 mt-3">adapter が名指すのは error class 30余りでなく、種類が数個</p>
+            </div>
+          </div>
+          <dl class="grid md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
+            <div><dt class="lbl">Problem</dt><dd>枝が抜けても tsc は黙り、拒否は盤面の故障として報告される。10-22 以降、24件の commit が枝を足している。</dd></div>
+            <div><dt class="lbl">Solution</dt><dd>拒否の種類を投げる場所で述べ、adapter は種類を transport に写す。</dd></div>
+          </dl>
+          <ul class="text-sm grid md:grid-cols-3 gap-2">
+            <li class="bg-stone-50 rounded px-3 py-2"><b>locality</b> — 新しい拒否は投げる場所だけ</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 1つの分類を adapter 2つが使う</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — class ごとの block が、adapter ごとの表1つに</li>
+          </ul>
+          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">衝突なし。先例は ADR 0389(盤面 DB の拒否の分類を、受け側の写し90箇所から投げる場所へ)。<code>OrphanCheckoutMismatchError</code> の食い違いは並びの読みと grep で確認、実行はしていない。</p>
+        </article>
+
+        <!-- 6 -->
+        <article id="c6" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-7 space-y-5">
+          <div class="space-y-2">
+            <p class="lbl">候補 6 · 根 C</p>
+            <h3 class="font-serif text-2xl">Harness ごとの worker の起動を、場所と片付けまで1つにする</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5046" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5046</a>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium">Strong</span>
+              <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">in-process + local-substitutable</span>
+              <span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">ADR 0519 を仕上げる</span>
+            </div>
+            <p class="font-mono text-xs text-slate-600">src/claude-worker.ts:605–735, 2098–2260 · src/codex-worker.ts:876–1157, 1510–1663, 1998–2087 · scripts/claude-cli-conformance.ts · scripts/codex-cli-conformance.ts · scripts/worker-env-test.ts · scripts/skill-floor-canary.ts · scripts/emit-sandbox-settings.ts</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="pane">
+              <p class="lbl mb-2">Before — 形は1つ、用意は呼び手ごと</p>
+              <div class="grid grid-cols-4 gap-1.5 text-center">
+                <div class="mod">本番 Claude</div><div class="mod">本番 Codex</div><div class="mod">適合試験 × 2</div><div class="mod">canary</div>
+                <div class="mod">worker-env-test</div><div class="mod">emit-sandbox-settings</div><div class="mod">probe</div><div class="mod">deploy の shell</div>
+              </div>
+              <div class="copy mt-2 text-center">各自: 場所を作る · file を書く · flags を足す · cwd を決める · 片付ける</div>
+              <div class="arrow">↓</div>
+              <div class="mod text-center">形を返す関数 — <code>claudeWorkerLaunch</code> · <code>spawnConfig</code></div>
+              <p class="lbl mt-4 mb-1">床の変更1件で触った file 数</p>
+              <div class="space-y-1 text-[11px] font-mono">
+                <div class="flex items-center gap-2"><span class="w-12">#4881</span><div class="h-3 bg-red-300 rounded-sm" style="width:40%"></div><span>10</span></div>
+                <div class="flex items-center gap-2"><span class="w-12">#4911</span><div class="h-3 bg-red-300 rounded-sm" style="width:28%"></div><span>7</span></div>
+                <div class="flex items-center gap-2"><span class="w-12">#4981</span><div class="h-3 bg-red-300 rounded-sm" style="width:100%"></div><span>25</span></div>
+                <div class="flex items-center gap-2"><span class="w-12">#5006</span><div class="h-3 bg-red-300 rounded-sm" style="width:88%"></div><span>22</span></div>
+              </div>
+            </div>
+            <div class="pane after">
+              <p class="lbl mb-2">After</p>
+              <div class="grid grid-cols-4 gap-1.5 text-center">
+                <div class="mod">本番</div><div class="mod">適合試験</div><div class="mod">canary · probe</div><div class="mod">CI の env の job</div>
+              </div>
+              <p class="text-[11px] text-slate-600 text-center mt-1">渡すのは task の事実(profile、checkout、Domain allowlist、agent、routing)</p>
+              <div class="arrow">↓</div>
+              <div class="deep">
+                <p class="text-sm font-medium">worker の起動(Harness ごとに1つ)</p>
+                <div class="in mt-2 grid grid-cols-2 gap-x-3">
+                  <span>worker の領域に場所を作る</span>
+                  <span>settings · git の身元 · HOME を書く</span>
+                  <span>起動の並びを返す</span>
+                  <span>終わったら全部片付ける</span>
+                  <span class="col-span-2">「worker のコマンドが見る env は何か」に答える</span>
+                </div>
+              </div>
+              <div class="seam bg-[#f0fdf4]"></div>
+              <div class="ghost text-center">CLI は外。module は並びを返すだけで、走らせない</div>
+            </div>
+          </div>
+          <dl class="grid md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
+            <div><dt class="lbl">Problem</dt><dd>「worker の形の process を起動する」interface が implementation とほぼ同じ大きさ。ADR 0519 の Status 追記は2回とも、床でだけ落ちた後に「形」を広げている。</dd></div>
+            <div><dt class="lbl">Solution</dt><dd>場所と file の用意から片付けまでを、形を返す関数と同じ module が持つ。</dd></div>
+          </dl>
+          <ul class="text-sm grid md:grid-cols-3 gap-2">
+            <li class="bg-stone-50 rounded px-3 py-2"><b>locality</b> — 床の変更は1箇所</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 本番と検査が同じ口を通る</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — argv と env の検査 約64本が、adapter を立てずに書ける</li>
+          </ul>
+          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0519 決定1 · ADR 0521 決定2 の実装。ADR 0108 決定3(tool surface の probe は task ごとの settings を持たない)は保つ。#4941 · #4964 · #2994 · #1957 と、#4975 の大半を含む。</p>
+        </article>
+
+        <!-- 7 -->
+        <article id="c7" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-7 space-y-5">
+          <div class="space-y-2">
+            <p class="lbl">候補 7 · 根 B</p>
+            <h3 class="font-serif text-2xl">帰責の記録と、それが起こすものに持ち主を1つ置く</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5047" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5047</a>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium">Strong</span>
+              <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">local-substitutable · 判事は既存の port</span>
+            </div>
+            <p class="font-mono text-xs text-slate-600">src/triage.ts:281–508, 703–721 · src/retrospective.ts:438–449, 559–742 · src/api.ts:2255–2257 · src/events.ts:1135–1181</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="pane">
+              <p class="lbl mb-2">Before — route が順序を持つ</p>
+              <pre class="mermaid">
+sequenceDiagram
+  participant R as route api.ts
+  participant A as retrospective.ts
+  participant T as triage.ts
+  R->>A: attributeObjections を await
+  A-->>R: judgments の Map
+  R->>T: commitTriage に Map を渡す
+  Note over T: 束が変わっていないか検査
+  T->>T: objection_attributed と RCA の子
+  Note over A,T: 2巡目も同じ event と RCA の子
+              </pre>
+              <div class="grid grid-cols-4 gap-1.5 mt-2 text-center">
+                <div class="copy">判断の event の書き手 × 3</div>
+                <div class="copy">RCA の子の登録 × 2</div>
+                <div class="copy">「worker の行だけ」× 6</div>
+                <div class="copy">テストの2段呼び出し × 24</div>
+              </div>
+            </div>
+            <div class="pane after">
+              <p class="lbl mb-2">After</p>
+              <div class="grid grid-cols-3 gap-2 text-center">
+                <div class="mod">Triage session の commit</div>
+                <div class="mod">RCA の後の2巡目</div>
+                <div class="mod">人間の停止の帰責</div>
+              </div>
+              <div class="arrow">↓</div>
+              <div class="deep">
+                <p class="text-sm font-medium">帰責の書き込み</p>
+                <div class="in mt-2 grid grid-cols-2 gap-x-3">
+                  <span>門を通った判断の event</span>
+                  <span>束が変わっていないかの検査</span>
+                  <span>失敗の event</span>
+                  <span>原因が求める RCA の子</span>
+                  <span class="col-span-2">session の異議を判断して閉じる、を1つの操作に(await は transaction の外)</span>
+                  <span class="col-span-2">「この行は帰責の対象か」の述語</span>
+                </div>
+              </div>
+              <div class="ghost mt-3">読みは <code>events.ts:1135–1181</code> に既に deep にある — そのまま</div>
+            </div>
+          </div>
+          <dl class="grid md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
+            <div><dt class="lbl">Problem</dt><dd><code>commitTriage</code> の interface に「この Map は、同じ開いた session の <code>attributeObjections</code> から来た」という順序の制約が入っていて、route 1つと検査2つが守っている。</dd></div>
+            <div><dt class="lbl">Solution</dt><dd>判断を書くことと、session を判断して閉じることを、1つの module の操作にする。</dd></div>
+          </dl>
+          <ul class="text-sm grid md:grid-cols-3 gap-2">
+            <li class="bg-stone-50 rounded px-3 py-2"><b>locality</b> — ADR 0437 決定2 の述語は1箇所</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 3つの書き手が同じ口を通る</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — 手書きの payload 46個が本番の書き込みに</li>
+          </ul>
+          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">開け直す ADR は無い(0115 · 0168 · 0170 · 0171 · 0310 · 0336 · 0437 · 0204 を保つ)。#669 の3 · #2367 · #2466 · #4206 と部分的に重なる。</p>
+        </article>
+
+        <!-- 8 -->
+        <article id="c8" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-7 space-y-5">
+          <div class="space-y-2">
+            <p class="lbl">候補 8 · 根 B と C</p>
+            <h3 class="font-serif text-2xl">Worker session の生涯を1つの module が持つ</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/664" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#664</a>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium">Strong — 大きい</span>
+              <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">true external · 既存の seam の裏</span>
+              <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">既存 #664 — 拡大</span>
+            </div>
+            <p class="font-mono text-xs text-slate-600">src/claude-worker.ts:1824–2528 · src/codex-worker.ts:1904–2339 · src/scheduler.ts:820–853 · src/session-close.ts · src/board-call.ts:313–396</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="pane">
+              <p class="lbl mb-2">Before — 同じ順序が2つの method に</p>
+              <table class="w-full text-[11px]">
+                <thead><tr class="text-slate-500"><th class="text-left font-normal">段</th><th class="font-normal">Claude</th><th class="font-normal">Codex</th></tr></thead>
+                <tbody class="font-mono">
+                  <tr class="border-t border-slate-200"><td class="py-0.5 font-sans">registry · workspace · 場所</td><td class="text-center bg-red-50">1828–1876</td><td class="text-center bg-red-50">1905–1922</td></tr>
+                  <tr class="border-t border-slate-200"><td class="py-0.5 font-sans">agent の解決 · provider の検査</td><td class="text-center bg-red-50">1916–1961</td><td class="text-center bg-red-50">1923–1943</td></tr>
+                  <tr class="border-t border-slate-200"><td class="py-0.5 font-sans">session の dir</td><td class="text-center bg-red-50">2098–2118</td><td class="text-center bg-red-50">1998–2026</td></tr>
+                  <tr class="border-t border-slate-200"><td class="py-0.5 font-sans">preflight · fail-closed</td><td class="text-center bg-red-50">1978–2036</td><td class="text-center bg-red-50">2054–2147</td></tr>
+                  <tr class="border-t border-slate-200"><td class="py-0.5 font-sans">worker_spawned と記憶の記録</td><td class="text-center bg-red-50">2123–2175</td><td class="text-center bg-red-50">2151–2185</td></tr>
+                  <tr class="border-t border-slate-200"><td class="py-0.5 font-sans">prose · prompt · Transcript</td><td class="text-center bg-red-50">2182–2211</td><td class="text-center bg-red-50">2187–2210</td></tr>
+                  <tr class="border-t border-slate-200"><td class="py-0.5 font-sans">容器 · spawn · tee</td><td class="text-center bg-red-50">2266–2347</td><td class="text-center bg-red-50">2211–2233</td></tr>
+                  <tr class="border-t border-slate-200"><td class="py-0.5 font-sans">settle · worker_exited · close</td><td class="text-center bg-red-50">2353–2429</td><td class="text-center bg-red-50">2235–2314</td></tr>
+                  <tr class="border-t border-slate-200"><td class="py-0.5 font-sans">走らなかったときの分岐</td><td class="text-center bg-red-50">2022–2032</td><td class="text-center bg-red-50">2315–2338</td></tr>
+                </tbody>
+              </table>
+              <div class="flex items-end gap-3 mt-3 text-[11px] font-mono">
+                <div class="text-center"><div class="w-10 bg-red-200 rounded-sm" style="height:19px"></div>165<br/><span class="text-slate-500">09-16</span></div>
+                <div class="text-center"><div class="w-10 bg-red-300 rounded-sm" style="height:33px"></div>289<br/><span class="text-slate-500">10-22</span></div>
+                <div class="text-center"><div class="w-10 bg-red-400 rounded-sm" style="height:50px"></div>436<br/><span class="text-slate-500">今</span></div>
+                <p class="font-sans text-slate-600 flex-1">Codex の <code>start()</code> の行数。コード行の55%が Claude 側と同一か近似。3つ目の写しが <code>scheduler.ts:820–853</code></p>
+              </div>
+            </div>
+            <div class="pane after">
+              <p class="lbl mb-2">After</p>
+              <div class="grid grid-cols-2 gap-2 text-center">
+                <div class="mod">Claude の adapter</div>
+                <div class="mod">Codex の adapter</div>
+              </div>
+              <p class="text-[11px] text-slate-600 text-center mt-1">adapter が持つのは、閉じる preflight、起動(候補6)、stream の読み、Harness 固有の停止</p>
+              <div class="arrow">↓</div>
+              <div class="deep">
+                <p class="text-sm font-medium">Worker session の生涯</p>
+                <p class="in mt-2 !opacity-100 text-slate-200">a — worker に伝えることと、記録すること</p>
+                <div class="in grid grid-cols-2 gap-x-3">
+                  <span>verb · 記憶と材料</span>
+                  <span>worker_spawned の transaction</span>
+                  <span>prose · prompt の記録</span>
+                  <span>Transcript を開く</span>
+                </div>
+                <p class="in mt-2 !opacity-100 text-slate-200">b — process</p>
+                <div class="in grid grid-cols-2 gap-x-3">
+                  <span>容器を開く · spawn · tee</span>
+                  <span>settle · close の段</span>
+                  <span class="col-span-2">走らなかったときの分岐</span>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-600 mt-3">2つに切れる。a が最も逐語的に重なっている半分</p>
+            </div>
+          </div>
+          <dl class="grid md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
+            <div><dt class="lbl">Problem</dt><dd>adapter を書くには27 module の71名を1つの順序で呼ぶ必要があり、その順序は2つの method と「Claude adapter と同じ」のコメントにある。#2855 は Codex 側だけ直っている。</dd></div>
+            <div><dt class="lbl">Solution</dt><dd>Harness に依らない生涯を1つの module が持ち、adapter は Harness が変えるものだけを持つ。</dd></div>
+          </dl>
+          <ul class="text-sm grid md:grid-cols-3 gap-2">
+            <li class="bg-stone-50 rounded px-3 py-2"><b>locality</b> — 片側だけの修正が起きない</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>leverage</b> — 1つの生涯を Harness 2つが使う</li>
+            <li class="bg-stone-50 rounded px-3 py-2"><b>テスト</b> — 題名の重なる27本が1本に。<code>WORKER_SPAWNED</code> の fixture(223箇所)の理由が消える</li>
+          </ul>
+          <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0098 · 0099 決定1 と整合。ADR 0338 決定4 · 0342 決定6 は「内容と順序は adapter のもの」と書いているので、Status の追記が要る(意図は保つ)。#4556 · #4557 · #2405 と重なる。</p>
+        </article>
+      </section>
+
+      <!-- ───────────── candidates: worth exploring ───────────── -->
+      <section id="explore" class="space-y-6">
+        <h2 class="font-serif text-3xl">候補 9–14</h2>
+        <div class="grid md:grid-cols-2 gap-5">
+
+          <article id="c9" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-6 space-y-3">
+            <p class="lbl">候補 9 · 根 B</p>
+            <h3 class="font-serif text-xl">着地の面に共通する、開いた PR の読みを1つにする</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5048" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5048</a><span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">Worth exploring</span><span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">true external · 既存の port</span></div>
+            <p class="font-mono text-xs text-slate-600">src/landing.ts:2289–2330, 3119–3508</p>
+            <div class="grid grid-cols-[1fr_auto_1fr] gap-3 items-center">
+              <div class="grid grid-cols-1 gap-1 min-w-0"><div class="copy break-all">observePullRequestOutcome</div><div class="copy break-all">observeAutoMergeOutcomes</div><div class="copy break-all">observeOutsideChange</div><div class="copy">merge question の走査</div><div class="copy">external の走査</div><div class="copy">queue の loop</div></div>
+              <div class="text-slate-500">→</div>
+              <div class="deep"><p class="text-sm font-medium">1回の読みが意味すること</p><p class="in mt-1">repo の検査と根の停止 · 印の確認 · PR の決着 · catch-up · CI の赤の追跡</p></div>
+            </div>
+            <p class="text-sm">repo の食い違いの停止が6箇所で guard は4種、<code>pursueCiRepair</code> の前提が2通り。#4937 は <code>landingEnded</code> を見るのが external の走査だけ、という食い違い。</p>
+            <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">形は #2463(merge の門)と一緒に決める。queue の loop は読みの間ずっと印を持ち、走査は await の後で確かめる(ADR 0236 · 0387 決定4)。#4923 · #4924 が各面に枝を足す予定。</p>
+          </article>
+
+          <article id="c10" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-6 space-y-3">
+            <p class="lbl">候補 10 · 根 C</p>
+            <h3 class="font-serif text-xl">GitHub の port を下げる</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5049" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5049</a><span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">Worth exploring</span><span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">true external · mock</span></div>
+            <p class="font-mono text-xs text-slate-600">src/github.ts:351–1115 · tests/fakes.ts:629–1298</p>
+            <div class="grid grid-cols-[1fr_auto_1fr] gap-3 items-center">
+              <div class="flex items-end gap-2 text-[11px] font-mono text-center">
+                <div><div class="w-16 border border-slate-400 bg-white" style="height:74px"></div>本物 462</div>
+                <div><div class="w-16 border border-red-400 bg-red-100" style="height:107px"></div>fake 670</div>
+                <p class="font-sans text-left text-slate-600">fake は判断を写す: CI の色、gh の版の門、「本物と同じ lease」</p>
+              </div>
+              <div class="text-slate-500">→</div>
+              <div><div class="deep"><p class="text-sm font-medium">盤面の判断</p><p class="in mt-1">CI の色 · 盤面の PR の選び方 · 「読めない」への畳み込み · 版の門 · 宣言 repo の再確認</p></div><div class="seam bg-white"></div><div class="grid grid-cols-2 gap-1 text-center"><div class="mod">gh</div><div class="mod">in-memory</div></div></div>
+            </div>
+            <p class="text-sm">port は本物(adapter 2つ)だが高すぎる。50 test file が写しを通り、これまでの修正は全部「fake を本物に合わせる」だった(#3622 · #3632 · #4090 · #3655 · #1824 · #3744)。</p>
+            <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0330 決定1 · 4 と 0402 決定2 の順序は保つ。下げすぎるとテストが gh の JSON を話す。影響は 50 test file。</p>
+          </article>
+
+          <article id="c11" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-6 space-y-3">
+            <p class="lbl">候補 11 · 根 B</p>
+            <h3 class="font-serif text-xl">解放が自分の決着を記録から読み、したことを答える</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5050" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5050</a><span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">Worth exploring</span><span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">local-substitutable</span></div>
+            <p class="font-mono text-xs text-slate-600">src/workspace.ts:5852–5868, 6799– · src/teardown.ts:97–109, 439–520 · src/human-verbs.ts:1016–1061</p>
+            <div class="grid grid-cols-[1fr_auto_1fr] gap-3 items-center">
+              <div><div class="rounded-t border border-red-400 bg-red-50 text-[11px] text-red-800 px-2 py-4">位置引数 10個 · 返り値なし — 決着と fetch の有無は呼び手が言う</div><div class="rounded-b border border-t-0 border-slate-400 text-[11px] px-2 py-2">結果は event 8種に散り、呼び手が読み返す</div></div>
+              <div class="text-slate-500">→</div>
+              <div><div class="rounded-t border border-emerald-500 bg-white text-[11px] px-2 py-1.5">task と時刻を渡す → したことが返る</div><div class="deep !rounded-t-none"><p class="in">決着を記録から導く · 運んだ / 残した / 保留 / 観測 / 失敗 / 名前の場所を止めた</p></div></div>
+            </div>
+            <p class="text-sm">テストの355呼び出しのうち58が決着を書き直し、うち5件は直前に書いた記録と食い違う(読みのみ、未実行)。本番の呼び手3つは今は一致している。</p>
+            <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0113 決定3 の対応付けを呼ぶこと(2つ目を作らない)。ADR 0204 が置き場所を縛る。#2465 と重なる。</p>
+          </article>
+
+          <article id="c12" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-6 space-y-3">
+            <p class="lbl">候補 12 · 根 B</p>
+            <h3 class="font-serif text-xl">書く先の conflict の受け手を、1つの概念として持つ</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5051" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5051</a><span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">Worth exploring</span><span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">local-substitutable</span></div>
+            <p class="font-mono text-xs text-slate-600">src/tasks.ts:4993–5376 · src/landing.ts:1719, 2323 · src/workspace.ts:7092, 7239–7272</p>
+            <div class="grid grid-cols-[1fr_auto_1fr] gap-3 items-center">
+              <div class="grid grid-cols-7 gap-0.5">
+                <div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div>
+                <div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div>
+                <div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div>
+                <div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div><div class="h-3 bg-red-200 rounded-sm"></div>
+                <p class="col-span-7 text-[11px] text-slate-600 mt-1">export 28本。合成は <code>landing.ts</code> と <code>workspace.ts</code> がそれぞれ行う</p>
+              </div>
+              <div class="text-slate-500">→</div>
+              <div class="deep"><p class="text-sm font-medium">書く先の受け手</p><p class="in mt-1">今の受け手は誰か · 次は誰が、なぜ受けるか · 最後の受け手は倒れたか · 組の引退 · 持ち主と一緒に倒す</p></div>
+            </div>
+            <p class="text-sm">「生きている受け手」が5通り。<code>liveMergeBackReceiverOn</code>(tasks.ts:5298)と <code>liveMergeBackReceiver</code>(workspace.ts:7092)は名前がほぼ同じで答えが違う。<code>$.resolver</code> の生読みが10箇所。</p>
+            <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0482 · 0492 · 0503 · 0504 は規則を決めていて、置き場所は決めていない。tasks の表を厳格な repository にしない決定とは矛盾しない。</p>
+          </article>
+
+          <article id="c13" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-6 space-y-3">
+            <p class="lbl">候補 13</p>
+            <h3 class="font-serif text-xl">記憶の store が「誰が書いているか」を1度だけ訊く</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/5052" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#5052</a><span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">Worth exploring</span><span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">local-substitutable</span><span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">#2464 を含む</span></div>
+            <p class="font-mono text-xs text-slate-600">src/memory.ts:594–1292, 1411–1637 · src/mcp.ts:1725–2472 · src/retrospective.ts:1104–1243</p>
+            <div class="grid grid-cols-[1fr_auto_1fr] gap-3 items-center">
+              <table class="text-[11px] font-mono w-full">
+                <tr><td class="font-sans pr-2">define</td><td><span class="copy !py-0">2</span></td><td class="font-sans px-2">fold</td><td><span class="copy !py-0">2</span></td></tr>
+                <tr><td class="font-sans pr-2 pt-1">move</td><td class="pt-1"><span class="copy !py-0">2</span></td><td class="font-sans px-2 pt-1">move branch</td><td class="pt-1"><span class="copy !py-0">3</span></td></tr>
+                <tr><td class="font-sans pr-2 pt-1">invalidate</td><td class="pt-1"><span class="copy !py-0">2</span></td><td class="font-sans px-2 pt-1">restore</td><td class="pt-1"><span class="copy !py-0">2</span></td></tr>
+                <tr><td colspan="4" class="font-sans text-slate-600 pt-2">6操作に export 13本。書き手ごとに選ぶ</td></tr>
+              </table>
+              <div class="text-slate-500">→</div>
+              <div class="deep"><p class="text-sm font-medium">操作と書き手を名指す</p><p class="in mt-1">最初の状態 · いつ supersede が無効にするか · 書き込みの記録 · 出所の種類 · 届く範囲</p></div>
+            </div>
+            <p class="text-sm">書き手は6種。相関する引数3〜5個の組み合わせで表し、中で18箇所が導き直す。<code>tests/harness.ts:2043</code> は本番の呼び手が作らない組み合わせで書く。</p>
+            <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0281 決定1 と整合。全部の条件を entry を知る前に決められるかは未確認。open の #4184 · #4067 が同じ行列に足す。</p>
+          </article>
+
+          <article id="c14" class="bg-white rounded-2xl border border-stone-200 shadow-sm p-6 space-y-3">
+            <p class="lbl">候補 14</p>
+            <h3 class="font-serif text-xl">Precedent の読みを1つにする</h3>
+            <div class="flex flex-wrap gap-2 text-xs"><a href="https://github.com/sinano1107/tidepool/issues/2468" class="px-2 py-0.5 rounded-full bg-indigo-600 text-white">#2468</a><span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium">Strong — 使われていない半分</span><span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">Worth exploring — 置き場所</span><span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">local-substitutable</span></div>
+            <p class="font-mono text-xs text-slate-600">src/precedent.ts:945–1117 · src/memory.ts:2737–2771 · src/triage.ts:772–830</p>
+            <div class="grid grid-cols-[1fr_auto_1fr] gap-3 items-center">
+              <div class="grid grid-cols-2 gap-1">
+                <div class="copy">precedent.ts — outcome の半分は本番の読み手が無い</div>
+                <div class="mod">memory.ts — meta-review が実際に読む行</div>
+                <p class="col-span-2 text-[11px] text-slate-600">既に2点で食い違う: <code>$.line</code> を生で読むか、帰責を窓で切るか</p>
+              </div>
+              <div class="text-slate-500">→</div>
+              <div class="deep"><p class="text-sm font-medium">判断1件の Precedent の行</p><p class="in mt-1">line · 表示済み · 異議 · その時点の帰責 · session の結果</p></div>
+            </div>
+            <p class="text-sm">1つの GLOSSARY の概念に read model が2つ。<code>precedent.ts</code> 側の outcome を消しても本番は変わらない(テストだけが固定している)。</p>
+            <p class="text-xs bg-amber-50 border border-amber-200 rounded px-3 py-2">ADR 0083 決定7 · 0312 はそのまま。#2468 に足りなかった事実: 写しは2つあり、使われていないのは <code>precedent.ts</code> の側。</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ───────────── small ───────────── -->
+      <section id="small" class="space-y-4">
+        <h2 class="font-serif text-3xl">小粒</h2>
+        <div class="bg-white rounded-2xl border border-stone-200 overflow-hidden">
+          <table class="w-full text-sm">
+            <thead class="bg-stone-100 text-left"><tr><th class="px-4 py-2 font-medium">候補</th><th class="px-4 py-2 font-medium">根拠</th><th class="px-4 py-2 font-medium">強さ</th><th class="px-4 py-2 font-medium">備考</th></tr></thead>
+            <tbody>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">HTTP route の列を、宣言された値にする <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5053">#5053</a></td><td class="px-4 py-2 text-slate-700"><code>api.ts</code> に safeParse → 400 が40回。テスト2本が express の <code>router.stack</code> を覗き、1本が source を grep する</td><td class="px-4 py-2 whitespace-nowrap">Worth exploring</td><td class="px-4 py-2 text-slate-600">候補4 · 5 の後なら大きく縮む。ADR 0138 が検討済みの案</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">settings の card の手順を1つに <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5054">#5054</a></td><td class="px-4 py-2 text-slate-700"><code>webui/settings-screen.tsx</code> の card 12 と form 3 が、同じ約9つの義務を手で書く。246d7640 は別の card の form を閉じた不具合</td><td class="px-4 py-2 whitespace-nowrap">Worth exploring</td><td class="px-4 py-2 text-slate-600">得るのは locality だけ。テストは Playwright のまま。ADR 0133 に収まる</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">baseline の、単一の ref の読み <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5055">#5055</a></td><td class="px-4 py-2 text-slate-700">「この ref は記録のままか」が4通り(<code>workspace.ts:3898 · 6976 · 7055 · 7800</code>)。19 test file が <code>workspace_state</code> を直接触る</td><td class="px-4 py-2 whitespace-nowrap">Worth exploring</td><td class="px-4 py-2 text-slate-600">不具合は観測していない。#2473 と同類</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">refire の門と、種類ごとの事実 <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/2803">#2803</a></td><td class="px-4 py-2 text-slate-700"><code>retrospective.ts</code> に門の写しが4つ。種類を1つ足すと9箇所</td><td class="px-4 py-2 whitespace-nowrap">Worth exploring</td><td class="px-4 py-2 text-slate-600">小さく、1 file に閉じる。ADR 0336 決定3 の実装。#2803</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">Harness が答える問いを1箇所に <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5056">#5056</a></td><td class="px-4 py-2 text-slate-700">Harness 名での選び分けが約12箇所。三項は Claude に倒れるので、3つ目の Harness は黙って Claude の枝を通る</td><td class="px-4 py-2 whitespace-nowrap">Worth exploring</td><td class="px-4 py-2 text-slate-600">得るのは locality。3つ目の Harness の予定次第。#670 · #2472</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">今の Worker session の読み <a class="underline text-indigo-700" href="https://github.com/sinano1107/tidepool/issues/5057">#5057</a></td><td class="px-4 py-2 text-slate-700"><code>latestEventOfTask(…, "task_picked_up")</code> と id の比較が8 file に18箇所</td><td class="px-4 py-2 whitespace-nowrap">Speculative</td><td class="px-4 py-2 text-slate-600">追えた不具合は無い。fixture 約70 file の機械的な変更になる</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ───────────── already deep ───────────── -->
+      <section id="deep" class="space-y-4">
+        <h2 class="font-serif text-3xl">既に deep — 触らない</h2>
+        <div class="grid md:grid-cols-3 gap-3 text-sm">
+          <div class="ghost !text-slate-700 !text-sm"><b>registry の読み</b> — 停止を立てる1点と lint(ADR 0403)</div>
+          <div class="ghost !text-slate-700 !text-sm"><b>収束</b> — ADR 0106 はこの半分で持ちこたえた。<code>recordPrOutcome</code> が PR の決着の唯一の書き手</div>
+          <div class="ghost !text-slate-700 !text-sm"><b>watchdog の handler</b> と <b>scheduler の task の門</b>(<code>GateVerdict</code>)</div>
+          <div class="ghost !text-slate-700 !text-sm"><b>merge back の配達と引退</b> · <b>作業台の受け入れ</b> · <b>信頼しない tip の検証済みの写し</b></div>
+          <div class="ghost !text-slate-700 !text-sm"><b>ref の書き込み口</b> — <code>writeBoardRefs</code></div>
+          <div class="ghost !text-slate-700 !text-sm"><b><code>boardRows</code></b> と blocked / held / stopped の SQL · <b><code>cancelScope</code></b></div>
+          <div class="ghost !text-slate-700 !text-sm"><b><code>events.ts</code> の store</b> と session の窓 · <b>帰責の読み</b></div>
+          <div class="ghost !text-slate-700 !text-sm"><b><code>board-prose.ts</code></b> — adapter 2つの本物の seam</div>
+          <div class="ghost !text-slate-700 !text-sm"><b><code>readerSight</code></b> · FTS の前処理 · <b><code>fireSpan</code></b> · Board call の口</div>
+          <div class="ghost !text-slate-700 !text-sm"><b>容器</b>(<code>ProcessContainers</code>)· stream の reader 2つ · <code>buildSandboxSettings</code></div>
+          <div class="ghost !text-slate-700 !text-sm"><b><code>bootTidepool</code></b> — 1,241呼び出し、うち423は引数なし · <b><code>auth.ts</code></b></div>
+          <div class="ghost !text-slate-700 !text-sm"><b>wire contract</b> と型付きの <code>api()</code> · rules の leaf entry · <code>*ThroughHumanDoor</code></div>
+        </div>
+      </section>
+
+      <!-- ───────────── existing issues ───────────── -->
+      <section id="issues" class="space-y-4">
+        <h2 class="font-serif text-3xl">既存 issue の現状</h2>
+        <div class="bg-white rounded-2xl border border-stone-200 overflow-hidden">
+          <table class="w-full text-sm">
+            <thead class="bg-stone-100 text-left"><tr><th class="px-4 py-2 font-medium">issue</th><th class="px-4 py-2 font-medium">今のコード</th></tr></thead>
+            <tbody>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#664</td><td class="px-4 py-2">成立、拡大(165 → 436行)。候補8</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2463</td><td class="px-4 py-2">成立、拡大。<code>human-verbs.ts</code> が <code>landing.ts</code> から28名を import し、catch の並びも食い違う。候補9 と一緒に決める</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#665</td><td class="px-4 py-2">成立。ただし「<code>bootTidepool</code> 経由でしか届かない」はもう正確でない(30 test file が <code>startScheduler</code> を直接組む)。session 開始の半分も届かず、<code>prepareAtPickup</code> が手で再現している</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2465</td><td class="px-4 py-2">一部成立。本文の file:line は全部古い。「この名前は面接室か」は今4箇所</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2466 · #352</td><td class="px-4 py-2">一部解消(RCA の材料は <code>rcaMaterialAnchors</code> 1つに、halt の種類は型付けされた)</td></tr>
+              <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#2471</td><td class="px-4 py-2">記述のコードが無い。<code>materializeWorkspaceProjectSettings</code> は <code>src/</code> に0件(grep で確認)。懸念が別の形で残っているかは未確認</td></tr>
+              <tr class="border-t border-stone-200 align-top bg-amber-50"><td class="px-4 py-2 whitespace-nowrap">#4749</td><td class="px-4 py-2">解消済みに見える。<code>SKILL_PLACES = CHECKOUT_SKILL_DIRS</code>(<code>src/skill-frontmatter.ts:25</code>、grep で確認)</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2 whitespace-nowrap">#2473</td><td class="px-4 py-2">名指しの file は clean。同じ直読みは別の19 test file にある</td></tr>
+              <tr class="border-t border-stone-200 align-top"><td class="px-4 py-2">#663 · #2462 · #2464 · #2467 · #2468 · #2472 · #2474 · #4543 · #4607 · #4801 · #4975 · #4941 · #670</td><td class="px-4 py-2">記述どおり</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ───────────── top recommendation ───────────── -->
+      <section id="top-recommendation" class="space-y-4">
+        <h2 class="font-serif text-3xl">Top recommendation</h2>
+        <div class="deep !p-8 space-y-4">
+          <p class="lbl !text-slate-300">最初に手を付ける</p>
+          <h3 class="font-serif text-3xl"><a class="underline decoration-emerald-400" href="#c1">候補 1 — 無人の過程の失敗の帰属</a></h3>
+          <ul class="text-sm text-slate-200 space-y-2 list-disc pl-5">
+            <li>ready-for-agent の tickets 4本(#3944 · #3945 · #3946 · #3993)が、catch ごとの編集として実装を待っている。module が先なら、それらは表に行を足す作業になる。順序が逆なら同じ catch をもう一度触る。</li>
+            <li>in-process で、新しい port が要らない。8つの中で依存が最も軽い。</li>
+            <li>ここで決まる形は、同じ根の候補5(人間面の拒否の種類)にそのまま使える。</li>
+          </ul>
+          <p class="text-sm text-slate-300">次点は <a class="underline" href="#c2">候補 2 — 完了の門</a>。2つの探索が独立に同じ場所に着き、テストの代役の量が最も多い。</p>
+        </div>
+        <p class="text-xs text-slate-500">カードの番号は、その候補を持つ issue(既存の issue へのコメントで足したものを含む)。候補とは別の点の発見は #5058〜#5067。数字は sub-agent の grep と読みによる。行番号と主要な数は抜き取りで照合した。「未実行」「読みのみ」と書いた挙動は、テストでも実機でも確かめていない。</p>
+      </section>
+    </main>
+  </body>
+</html>
