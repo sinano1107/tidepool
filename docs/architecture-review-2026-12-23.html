@@ -73,7 +73,7 @@
             <p class="lbl">根 A</p>
             <h3 class="font-serif text-xl">失敗の種類を、受けた側が決める</h3>
             <ul class="text-sm text-slate-700 space-y-1 list-disc pl-4">
-              <li>無人の過程: 投げ直す型の並びが9箇所で7通り</li>
+              <li>無人の過程: 投げ直す型の並びが9箇所で7通り(うち2箇所は人間の回答の経路)</li>
               <li>人間面: registry の拒否の並びが adapter 2つに9本</li>
               <li>「準備の失敗 → どの停止か」が <code>scheduler.ts</code> と <code>workspace.ts</code> に2回</li>
             </ul>
@@ -149,11 +149,11 @@
                   <tr class="border-t border-slate-200"><td class="text-left py-1">landing.ts:3358</td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td><td><span class="on"></span></td></tr>
                   <tr class="border-t border-slate-200"><td class="text-left py-1">landing.ts:3454</td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td></tr>
                   <tr class="border-t border-slate-200"><td class="text-left py-1">landing.ts:2012 · 2025</td><td><span class="off"></span></td><td><span class="off"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td></tr>
-                  <tr class="border-t border-slate-200"><td class="text-left py-1">human-verbs.ts:2269</td><td><span class="off"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td><td><span class="on"></span></td></tr>
-                  <tr class="border-t border-slate-200"><td class="text-left py-1">human-verbs.ts:2330</td><td><span class="off"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">human-verbs.ts:2269 ※</td><td><span class="off"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td><td><span class="on"></span></td></tr>
+                  <tr class="border-t border-slate-200"><td class="text-left py-1">human-verbs.ts:2330 ※</td><td><span class="off"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="on"></span></td><td><span class="off"></span></td></tr>
                 </tbody>
               </table>
-              <p class="text-[11px] text-slate-600 mt-3"><span class="on"></span> 投げ直す <span class="off ml-2"></span> 吸収する — どの空きが決定で、どれが漏れかは読めない</p>
+              <p class="text-[11px] text-slate-600 mt-3"><span class="on"></span> 投げ直す <span class="off ml-2"></span> 吸収する — どの空きが決定で、どれが漏れかは読めない。※ は人間の回答の経路</p>
               <p class="text-[11px] text-slate-600 mt-1">12-23 の commit 4本(3ba81512 · f745eed3 · 92d3ceaf · 8552056b)は、この表の registry の列を1箇所ずつ埋めたもの</p>
             </div>
             <div class="pane after">
@@ -891,7 +891,7 @@ sequenceDiagram
           </ul>
           <p class="text-sm text-slate-300">次点は <a class="underline" href="#c2">候補 2 — 完了の門</a>。2つの探索が独立に同じ場所に着き、テストの代役の量が最も多い。</p>
         </div>
-        <p class="text-xs text-slate-500">カードの番号は、その候補を持つ issue(既存の issue へのコメントで足したものを含む)。候補とは別の点の発見は #5058〜#5067、起票の再確認で足したものは #5068〜#5074。数字は sub-agent の grep と読みによる。行番号と主要な数は抜き取りで照合した。「未実行」「読みのみ」と書いた挙動は、テストでも実機でも確かめていない。</p>
+        <p class="text-xs text-slate-500">カードの番号は、その候補を持つ issue(既存の issue へのコメントで足したものを含む)。候補とは別の点の発見は #5058〜#5067、起票の再確認で足したものは #5068〜#5074、根の issue は #5075・#5076。候補1 は ADR 0522 で着地し、挙動を変える話は #5073・#5077・#5078・#5079 に分けた。数字は sub-agent の grep と読みによる。行番号と主要な数は抜き取りで照合した。「未実行」「読みのみ」と書いた挙動は、テストでも実機でも確かめていない。</p>
       </section>
     </main>
   </body>
