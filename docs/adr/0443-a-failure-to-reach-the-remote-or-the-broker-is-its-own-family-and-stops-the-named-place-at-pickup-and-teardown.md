@@ -1,5 +1,7 @@
 # remote か仲介に届かない失敗は1つの族として型を持ち、pickup と後始末では名前の場所を止める
 
+**Status 追記: 決定3 の「catch は包みの中身の型で行き先を分ける」は、分ける手が表に移る —— 門の包みは残り、表が中身の型を読む。挙動は変わらない([ADR 0522](0522-the-destination-of-a-failure-caught-by-an-unattended-process-lives-in-one-table-of-family-by-stage-catches-hand-failures-to-it-and-a-failed-read-declares-what-it-folds.md) 決定5、2026-12-23、issue #5042)。**
+
 2026-11-28 の triage → grilling(issue #3999、#3943 の実装レビューの派生)で決定。ADR 0433 決定2 で、無人の過程の catch の型の無い
 失敗は盤面のバグの行き先へ行くようになった。網に出る失敗(remote や仲介に届かない、断られる、remote にブランチや object が無い)は
 どの族の型も持たないので、#3944 / #3945 が catch を型の付いた失敗に絞ると、pickup の修復案内(ADR 0067 決定2)が落ち、後始末の

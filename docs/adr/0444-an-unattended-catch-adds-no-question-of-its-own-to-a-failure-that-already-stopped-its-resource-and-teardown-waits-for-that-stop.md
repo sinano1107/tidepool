@@ -1,5 +1,7 @@
 # 止まりを立て済みの失敗に無人の catch は自分の question を重ねず、後始末はその止まりの受理を待つ
 
+**Status 追記: 決定1 の置き場(無人の過程で失敗を question に変える catch すべて)は表になり、決定4 の「包みを越える」は失敗した読みの宣言に出所つきで並ぶ。「止まりを立て済みの型」に入れてよいのは、止まりを渡さなければ作れず、その止まりが throw による巻き戻しで消えない型だけである。挙動は変わらない([ADR 0522](0522-the-destination-of-a-failure-caught-by-an-unattended-process-lives-in-one-table-of-family-by-stage-catches-hand-failures-to-it-and-a-failed-read-declares-what-it-folds.md) 決定3・6・7、2026-12-23、issue #5042)。**
+
 2026-11-28 の triage → grilling(issue #4017、#4010 の triage の再確認の派生)で決定。registry の読みが落ちると、読み込みの1点が
 盤面全体の registry の止まりを立ててから投げる(ADR 0403 決定5)。重複を避ける判定は「収束の失敗の境界と poll の catch」と列挙して
 置かれていたため、列挙に無い registry の観測者の段(ADR 0442)が自分の question を重ねていた —— 後始末は落ちた後始末を、
