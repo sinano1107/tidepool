@@ -3,13 +3,14 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { markNamedPlace } from "../src/belonging-mark.js";
 import { type Db, openDb } from "../src/db.js";
-import { type EventKind, listEvents } from "../src/events.js";
+import { appendEvent, type EventKind, listEvents } from "../src/events.js";
 import { CheckoutHostError, CopyOverLimitError, GitToolError } from "../src/git.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { getTask, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import {
   NamedPlaceSideError,
+  NoReturnLineageError,
   RefsMovedError,
   redoSetAside,
   releaseWorkspace,
@@ -18,7 +19,7 @@ import {
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
-import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, shimGit } from "./harness.js";
+import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, seedTaskBranch, shimGit } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath } from "./kept-work-fixture.js";
 
 // Where the teardown's release sends each kind of failure, for the cells of the failure table (ADR 0522) no other test covers. This pins today's
@@ -46,11 +47,15 @@ interface Scene {
   place: TaskCheckoutPlace;
 }
 
-async function pickedUp(name: string, type: TaskType = "work"): Promise<Scene> {
+/** `child` puts the task under a parent that has a task branch. */
+async function pickedUp(name: string, type: TaskType = "work", { child = false } = {}): Promise<Scene> {
   const db = openDb(":memory:");
   onTestFinished(() => void db.close());
   const named = await makeWorkspace(name);
-  const registered = registerTask(db, { type, title: type, purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
+  const register = (parent_id?: string) => registerTask(db, { type, title: type, purpose: "why", completion_criteria: "done", parent_id }, NOW, ...HUMAN_WEBUI);
+  const parent = child ? register() : undefined;
+  if (parent) seedTaskBranch(db, named, parent.id, "main");
+  const registered = register(parent?.id);
   const task = pickupTask(db, registered, "deckhand", NOW)!;
   return { db, named, task, place: (await prepareAtPickup(db, named, task)) as TaskCheckoutPlace };
 }
@@ -285,28 +290,62 @@ it("worktree の取り置きが名前の場所の側か型の無い失敗で落�
   });
 });
 
-// The human door that answers a held checkout shares the set-aside
-it("取り置きをやり直す答えは、名前の場所の側の失敗と型の無い失敗を同じ失敗のまま投げ、checkout を持ったままにする", async () => {
-  const { db, named, task, place } = await pickedUp("release-redo-set-aside");
+/** A checkout the board holds, and the human door that sets its worktree aside again: what it throws, with the checkout still held. */
+async function heldCheckout(name: string, options?: { child: boolean }) {
+  const scene = await pickedUp(name, "work", options);
+  const { db, named, task, place } = scene;
   rmSync(join(place.path, ".git"), { recursive: true });
   leaveUntreeablePath(place.path);
   releaseWorkspace(db, place, task, NOW);
   const question = keptQuestions(db, task.id)[0]!;
+  const redo = (declared: WorkspaceConfig = named): unknown => {
+    try {
+      redoSetAside(db, declared, question, NOW, "webui");
+    } catch (error) {
+      expect(getTask(db, question.id)).toEqual(question);
+      expect(existsSync(place.path)).toBe(true);
+      return error;
+    }
+  };
+  return { ...scene, redo };
+}
+
+// The human door that answers a held checkout shares the set-aside
+it("取り置きをやり直す答えは、名前の場所の側の失敗と型の無い失敗を同じ失敗のまま投げ、checkout を持ったままにする", async () => {
+  const { db, redo } = await heldCheckout("release-redo-set-aside");
 
   for (const failure of [NAMED_PLACE, GIT_TOOL, BUG]) {
     thenTakenBack(db, () => {
       failRead(db, "worker_spawned", failure);
-      let thrown: unknown;
-      try {
-        redoSetAside(db, named, question, NOW, "webui");
-      } catch (error) {
-        thrown = error;
-      }
-      expect(thrown).toBe(failure);
-      expect(getTask(db, question.id)).toEqual(question);
-      expect(existsSync(place.path)).toBe(true);
+      expect(redo()).toBe(failure);
     });
   }
+});
+
+// Without `task/<id>` the set-aside reads the fork source, and the declaration with it
+it("取り置きをやり直す答えは、task/<id> が無いとき、宣言の読み直しの失敗を同じ失敗のまま投げ、checkout を持ったままにする", async () => {
+  const { db, named, task, redo } = await heldCheckout("release-redo-declaration");
+  git(named.path, "update-ref", "-d", `refs/heads/task/${task.id}`);
+
+  // the declaration's repo was changed by hand: the check stops the workspace itself (ADR 0378 決定8)
+  thenTakenBack(db, () => {
+    expect(redo({ ...named, repo: "https://github.com/acme/other.git" })).toBeInstanceOf(WorkspaceRepoMismatchError);
+    expect(quarantineQuestion(db, "workspace", named.name)).toBeDefined();
+  });
+  for (const failure of [DRIFT, REGISTRY_STOP, REMOTE_MISMATCH]) {
+    expect(redo({ ...named, checkRememberedRepo: () => { throw failure; } })).toBe(failure);
+    expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  }
+});
+
+// #5154 decides whether the board should set it aside instead
+it("取り置きをやり直す答えは、task/<id> も親のブランチも失われた task では、帰り先の無い系譜の失敗を投げ、checkout を持ったままにする", async () => {
+  const { db, named, task, redo } = await heldCheckout("release-redo-no-return", { child: true });
+  git(named.path, "update-ref", "-d", `refs/heads/task/${task.id}`);
+  appendEvent(db, { taskId: task.parent_id!, actorId: "board", origin: "board", payload: { kind: "task_branch_lost", sha: "0".repeat(40) }, at: NOW });
+
+  expect(redo()).toBeInstanceOf(NoReturnLineageError);
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
 // ADR 0499 決定5
@@ -323,7 +362,7 @@ it.each([["git の道具の失敗", GIT_TOOL], ["host の失敗", HOST], ["名�
   expect(existsSync(place.path)).toBe(false);
 });
 
-// ADR 0481 決定4: a linked worktree is read only where it is known to lie inside the checkout
+// ADR 0481 決定4: a linked worktree is read only where its real directory lies inside the checkout
 it("登録された dir がもう無い linked worktree は、checkout の外のものとして読まずに記録する", async () => {
   const scene = await pickedUp("release-linked-worktree-gone");
   const { db, task, place } = scene;

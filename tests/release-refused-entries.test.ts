@@ -434,7 +434,7 @@ it("Interview の root の完了の解放は、面接室に足した合わない
   expect(s.namedTip()).toBe(head);
 });
 
-it("fork 元を解けない task の分岐は、始点の無い履歴と名指さずに、ブランチ外の作業として取り置き、名前の場所を止めない(ADR 0491 決定3)", async () => {
+it("fork 元を解けない task の分岐は、始点の無い履歴と名指さずに、ブランチ外の作業として取り置き、名前の場所を止めない", async () => {
   const s = await noReturnSession((s) => {
     const base = s.namedTip();
     const ref = `refs/heads/${s.branch}`;

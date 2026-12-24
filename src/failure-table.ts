@@ -471,7 +471,8 @@ const WRITE_TARGET_PASS = {
   },
 } satisfies Record<string, Column>;
 
-/** Looking a workspace up by its name: only a name the registry does not hold stops it. */
+/** Looking a workspace up by its name: only a name the registry does not hold stops it. ADR 0363 決定2 names the pickup and the teardown as the
+ *  observers of a drift; ADR 0366 決定4 adds landing's polls. */
 const nameLookup = {
   drift: decided("placeQuarantine", "0363 決定2"),
   stopRaised: decided("passOn", "0444 決定1"),
@@ -516,6 +517,8 @@ const TEARDOWN = {
     // What lags is a board bug. The row also holds the failures of the network and the broker until they have a type (#3999), whose workspace
     // Quarantine ADR 0443 決定2 decides. They must leave it before the cell changes
     unclassified: lagging("placeQuarantine", "0433 決定2", 3944),
+    // `noReturnLineage`: `worktreeSetAside` throws it only when the named place holds neither `task/<id>` nor a baseline row that expects it, and no
+    // way for a release to find that is known (#5154)
     ...cells(
       unreached("placeQuarantine"),
       "copyOverLimit", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
@@ -536,6 +539,7 @@ const TEARDOWN = {
     rememberedRepo: decided("passOn", "0378 決定8"),
     remoteMismatch: decided("passOn", "0378 決定3"),
     ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "unclassified"),
+    // `noReturnLineage`: `releaseForkSource` answers it. What the hand of `unreadable` throws is not judged here again: it goes on by itself
     ...cells(
       unreached("passOn"),
       "remoteSide", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
@@ -557,12 +561,19 @@ const TEARDOWN = {
   /** Setting aside the worktree of a checkout whose repository cannot be read. `passOn` goes to `taskCheckoutRelease`, or refuses the answer that
    *  sets it aside again. */
   worktreeSetAside: {
+    // A family sent here needs a word of its own in `heldCauseOf`, which calls every other failure `untreeable`
     ...cells(decided("holdCheckout", "0485 決定2"), "host", "copyOverLimit", "checkoutUnreadable"),
     ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "unclassified"),
+    // Where the named place holds no `task/<id>`, the fork source is read, and the declaration with it, as in `taskCheckoutCarry`
+    drift: decided("passOn", "0363 決定2"),
+    stopRaised: decided("passOn", "0444 決定1"),
+    rememberedRepo: decided("passOn", "0378 決定8"),
+    remoteMismatch: decided("passOn", "0378 決定3"),
+    noReturnLineage: copied("passOn", 5154),
     ...cells(
       unreached("passOn"),
-      "remoteSide", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved",
-      "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
+      "remoteSide", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "belongingMark",
     ),
   },
   /** Removing a workbench after its work was written, shared by landing and the human doors. */
@@ -850,8 +861,9 @@ const TEARDOWN_READS = {
     ...counted({ kind: "decided", adr: "0463 決定2" }, "host"),
     ...counted({ kind: "unreached" }, "copyOverLimit"), // `taskCheckoutWrites` answers it
   },
-  /** Where the task's changes start, for the entries the completion gate refuses and for the history a kept branch shares. */
-  releaseForkSource: counted({ kind: "decided", adr: "0491 決定2" }, "noReturnLineage"),
+  /** Where the task's changes start. The judgement of work about to go onto the task branch (`releaseRefusedWork`) then keeps the work off it, as
+   *  work whose start is unknown. Work that is kept already (`orphanedTaskBranch`) then gets no word about its history. */
+  releaseForkSource: counted({ kind: "copied", issue: 4567 }, "noReturnLineage"),
   /** The hidden `.gitignore` files of a released checkout. The event says why they were not read. */
   hiddenGitignores: {
     ...counted({ kind: "decided", adr: "0499 決定5" }, "namedPlaceSide", "gitTool", "host", "checkoutUnreadable", "unclassified"),
@@ -861,8 +873,9 @@ const TEARDOWN_READS = {
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
     ),
   },
-  /** Whether a linked worktree lies inside the checkout. Unreadable is outside, so it is not read. The verbs that take a checkout's tip share it. */
-  linkedWorktreeInside: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** Whether a linked worktree lies inside the checkout. The decision reads one only where its real directory does, so one whose directory cannot be
+   *  resolved is not read. The verbs that take a checkout's tip share it. */
+  linkedWorktreeInside: untypedOnly({ kind: "decided", adr: "0481 決定4" }),
   /** The files of a checkout the board holds. The list says that it is not complete. */
   heldCheckoutFiles: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The files the declaration of the withheld sections names. Unreadable names none. The completion gate shares it. */

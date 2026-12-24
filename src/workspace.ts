@@ -5886,7 +5886,7 @@ function settleBranches(db: Db, workspace: WorkspaceConfig, task: Task, now: () 
   // 完了の後始末は保護ブランチの写しを fetch する(収束が帰り先を読む写し)。token は呼び出し元が
   // `ensureWorkspaceToken` で温めてある(ADR 0093)。温められなかったときは、その
   // 失敗を fetch が落ちたのと同じ位置で投げる —— WIP は既に退避済みで、行き先は
-  // 同じ quarantine(ADR 0052)。呼び出し元で投げると slot が解放されない。
+  // 同じ quarantine(ADR 0443 決定2)。呼び出し元で投げると slot が解放されない。
   if (fetchProtected) {
     if (tokenFailure !== undefined) throw tokenFailure;
     // ADR 0351 決定3: 基準は切れないので、後始末の fetch も口を通す
@@ -6156,7 +6156,7 @@ function releaseBases(named: WorkspaceConfig, taskId: string, tip: string, kept:
 
 function releaseRefusedWork(db: Db, named: WorkspaceConfig, task: Task, now: Date, tip: string): RefusedWork | undefined {
   const judged = tryRead("releaseForkSource", () => refusedEntries(db, named, task, () => now, tip));
-  // ADR 0491 決定2: 解けない fork 元は取れない始点として取り置く(fail-closed)—— 名前の場所を止めず、tree で当たる形も名指す
+  // 解けない fork 元は取れない始点として取り置く(fail-closed、#4567)—— 名前の場所を止めず、tree で当たる形も名指す
   if (!judged.ok) return { kind: "unresolved_start", reason: (judged.reason as Error).message, entries: unhideableEntries(named, tip) };
   return judged.value.refusal && judged.value.refused;
 }
@@ -6393,9 +6393,9 @@ const overLimitSentence = (taskId: string, limit: number) =>
  *  落ちれば checkout を持つ。どちらも取り置きの question を立て、未決着なら worker の repo の故障の failure question も立てる(今どおり ——
  *  retry は取り置きの question に答えるまで再開しない)。`task_checkout_release_failed` は書かない。やり直しの鍵は #4501 の規則: 取り置きか
  *  持つ event のある pickup は何もしない、ref があって event が無ければ event と question だけを足す。名前の場所の側の失敗は投げる(解放を負う)。
- *  写しの上限超過(ADR 0477 決定6)も同じ道を通るが、repo は読めるので題と理由は上限 `overLimit` を名指す。`because` は failure question が先に言う、走らせない理由。
+ *  写しの上限超過(ADR 0477 決定6)も同じ道を通るが、repo は読めるので題と理由は上限 `limit` を名指す。`because` は failure question が先に言う、走らせない理由。
  *  返すのは、この経路で分かる base(ADR 0511 決定3)。 */
-function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, failure: Error, overLimit: number | undefined, now: Date, because?: string): RouteBases {
+function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, failure: Error, limit: number | undefined, now: Date, because?: string): RouteBases {
   const pickup = releasePickup(db, task.id);
   // 取り置きの ref と question の鍵は pickup —— 盤面の pickup は checkout を開く前に必ず刻む(`openTaskCheckout`)
   if (pickup === undefined) throw new Error(`task ${task.id} opened its task checkout without a pickup to key the set-aside`);
@@ -6409,8 +6409,8 @@ function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip
   };
   if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup || holdsCheckout(db, task.id, pickup)) return bases;
   const outcome = keepOrCountWorktree(db, place, task, pickup, namedTip, now);
-  const reason = overLimit !== undefined
-    ? overLimitSentence(task.id, overLimit)
+  const reason = limit !== undefined
+    ? overLimitSentence(task.id, limit)
     : `The board could not read the git repository of the task checkout of task ${task.id}: ${hideTaskCheckoutLocations(db, task.id, failure.message)}`;
   db.transaction(() => {
     recordWorktreeOutcome(db, place, task, pickup, outcome, reason, now, (title, context) => raiseKeptWorkQuestion(db, getTask(db, task.id)!, pickup, title, context, now));
@@ -6420,8 +6420,8 @@ function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip
     registerFailureQuestion(
       db,
       current,
-      overLimit !== undefined ? `the work is over the limit of ${showAmount.tip(overLimit)}: ${current.title}` : `the git repository of the task checkout could not be read: ${current.title}`,
-      `${because ? `${because}\n\n` : ""}${overLimit !== undefined ? reason : failure.message}\n\n${"kept" in outcome ? "The board kept the last state of the worktree" : "The board holds the task checkout"}; the kept-work question on this task says what it holds.`,
+      limit !== undefined ? `the work is over the limit of ${showAmount.tip(limit)}: ${current.title}` : `the git repository of the task checkout could not be read: ${current.title}`,
+      `${because ? `${because}\n\n` : ""}${limit !== undefined ? reason : failure.message}\n\n${"kept" in outcome ? "The board kept the last state of the worktree" : "The board holds the task checkout"}; the kept-work question on this task says what it holds.`,
       now,
       `"retry" picks this task up again at the queue head in a new task checkout, but it does not resume until the kept-work question is answered. `,
     );

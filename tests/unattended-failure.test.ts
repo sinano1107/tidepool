@@ -401,18 +401,23 @@ it("task の checkout の作業を運ぶ段は、読めない checkout・上限�
 });
 
 it("運べない作業になるのは読めない checkout だけで、取り置けない worktree を盤面が持つのは host の失敗と上限を超える写しもである", () => {
-  const namedPlace = { "名前の場所の側の失敗": "passOn(決定 0485 決定1)", "git の道具の失敗": "passOn(決定 0485 決定1)", "どの族にも属さない失敗": "passOn(決定 0485 決定1)" };
+  const passedOn = { "名前の場所の側の失敗": "passOn(決定 0485 決定1)", "git の道具の失敗": "passOn(決定 0485 決定1)", "どの族にも属さない失敗": "passOn(決定 0485 決定1)" };
   expectColumn("uncarryableWork", "passOn", {
-    ...namedPlace,
+    ...passedOn,
     "host の失敗": "passOn(決定 0485 決定1)",
     "上限を超える写し": "passOn(決定 0477 決定6)",
     "読めない checkout": "uncarryable(遅れ 0485 決定1 #4536)",
   });
   expectColumn("worktreeSetAside", "passOn", {
-    ...namedPlace,
+    ...passedOn,
     "host の失敗": "holdCheckout(決定 0485 決定2)",
     "上限を超える写し": "holdCheckout(決定 0485 決定2)",
     "読めない checkout": "holdCheckout(決定 0485 決定2)",
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定1)",
+    "drift": "passOn(決定 0363 決定2)",
+    "宣言が覚えた repo と違う失敗": "passOn(決定 0378 決定8)",
+    "宣言と実態のずれ": "passOn(決定 0378 決定3)",
+    "帰り先の無い系譜": "passOn(写し #5154)",
   });
 });
 
@@ -568,7 +573,7 @@ it("issue の答えが届いた後の宣言の確かめは、drift と宣言と�
 it("後始末の解放の読みは、読めない checkout や解けない fork 元など、名指した族だけを「読めない」に数える", () => {
   expect(declared("taskCheckoutWrites").unreadable).toEqual({ "決定 0359 決定5": ["読めない checkout"], "決定 0485 決定1": ["上限を超える写し"] });
   expect(declared("readOnlyResidue").unreadable).toEqual({ "決定 0463 決定2": ["host の失敗"], "届かない": ["上限を超える写し"] });
-  expect(declared("releaseForkSource").unreadable).toEqual({ "決定 0491 決定2": ["帰り先の無い系譜"] });
+  expect(declared("releaseForkSource").unreadable).toEqual({ "写し #4567": ["帰り先の無い系譜"] });
   expect(declared("workspaceDeclaration").unreadable).toEqual({ "決定 0363 決定2": ["drift"] });
 });
 
@@ -651,7 +656,7 @@ it.each<[Declared, string]>([
   ["codexResponse", "決定 0098 決定4"],
   ["codexAppServerCall", "写し #5078"],
   ["checkoutSkillPath", "写し #5078"],
-  ["linkedWorktreeInside", "写し #5078"],
+  ["linkedWorktreeInside", "決定 0481 決定4"],
   ["heldCheckoutFiles", "写し #5078"],
 ])("%s: 型の付かない失敗だけが届く読みも、どの族も「読めない」に数える(%s)", (read, from) => {
   expect(declared(read)).toEqual({ unreadable: { [from]: [UNCLASSIFIED], "届かない": Object.keys(FAMILIES).filter((name) => name !== UNCLASSIFIED) }, passed: [] });
