@@ -18,7 +18,7 @@ const DECLARED = "https://github.com/acme/widget.git";
 const BOTH = ["gh_issue_list", "gh_issue_view"];
 const WRITES = ["gh_issue_create", "gh_issue_comment"];
 const READER: AuthorityProfile = { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
-const WRITER: AuthorityProfile = { ...READER, name: "writer", outward_ceiling: "external_write" };
+const WRITER: AuthorityProfile = { ...READER, name: "writer", outward_ceiling: "external_append" };
 
 /** 既定 agent(ScriptedWorker の id、icon 🦀)が `request` を要求し、`profile` を持つ盤面。pickup は purely-local の checkout で済ませ、拾った後に
  *  宣言を `repo` へ変える —— GitHub の repo を宣言した checkout の pickup は網に出るので、verb が読む今の宣言だけを差し替える。 */

@@ -389,7 +389,7 @@ describe("loadRegistry", () => {
     expect(loadRegistry(dir, "purely-local").authority.standard!.outward_ceiling).toBe(value);
   });
 
-  it("outward_ceiling が分類の4値の外の値なら registry ロード時にエラーになる(ADR 0450 決定4)", async () => {
+  it("outward_ceiling が分類の4値の外の値なら registry ロード時にエラーになる(ADR 0450 決定4、ADR 0495 決定4)", async () => {
     const dir = await makeRegistry({
       "authority/standard.yaml": `guidance: be careful\nassignable_to:\n  - "*"\nmerge: external\noutward_ceiling: write\n`,
     });

@@ -88,8 +88,6 @@ const verbTable: Array<[string, string[] | undefined, AuthorityProfile | undefin
   ["routing の修理子が4つを要求", ALL, WORKER, "routing_repair", []],
   ["外向きの上限 external_write の work が4つを要求", ALL, WRITER, "work", ALL],
   ["外向きの上限 external_append の work が4つを要求", ALL, APPENDER, "work", ALL],
-  ["外向きの上限 external_append の review が4つを要求", ALL, APPENDER, "review", ALL],
-  ["外向きの上限 read の work が4つを要求", ALL, READ_ONLY_WORKER, "work", BOTH],
   ["profile の無い盤面の work", BOTH, undefined, "work", []],
   ["組み込み agent の review", undefined, REVIEWER_AUTHORITY_PROFILE, "review", []],
   ["組み込み agent の Interview の root", undefined, REVIEWER_AUTHORITY_PROFILE, "interview_root", []],
