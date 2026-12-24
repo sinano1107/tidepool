@@ -421,6 +421,70 @@ const CONTAINER_AND_TRANSCRIPT = {
   transcriptLost: allButUnclassified(unreached("reportOnce"), decided("reportOnce", "0149 決定4")),
 } satisfies Record<string, Column>;
 
+/** Comparing a named place's refs with the baseline, and what comes before a first capture. The pickup and the human doors go through these
+ *  too, except `landingRefCheck`, which the landing and the answers that land share. */
+const REF_BASELINE = {
+  /** The landing's ref check. `placeQuarantine` gives the failure itself as the reason, `unverifiedQuarantine` says that the refs could not be
+   *  verified; a check that failed before the open keeps the gate's wrapper as its reason under both. `rootFailure` stops no place. */
+  landingRefCheck: {
+    gitTool: decided("unverifiedQuarantine", "0403 決定4"),
+    // ADR 0433 決定5 sends it to the stage's own host line, and no ADR draws one for the landing
+    host: copied("unverifiedQuarantine", 5073),
+    stopRaised: decided("rootFailure", "0444 決定1"),
+    refsMoved: decided("placeQuarantine", "0370 決定1"),
+    // Not known to reach here: the read of the destination before the `try` meets it first, in the same synchronous stretch. Not `unreached`,
+    // because the catch never sent it where it sends the rest
+    declaredRepo: decided("passOn", "0399 決定5"),
+    // The check that throws it stopped the workspace
+    rememberedRepo: decided("passOn", "0378 決定8"),
+    firstCaptureRefused: decided("openQuestion", "0373 決定13"),
+    // It holds what the name's lookup threw, except a drift and the registry's stop: a board bug
+    firstCaptureUnresolved: decided("rootFailure", "0433 決定2"),
+    remoteMismatch: decided("unverifiedQuarantine", "0378 決定3"),
+    belongingMark: decided("unverifiedQuarantine", "0436 決定4"),
+    // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided, at the landing too (ADR 0399 決定7):
+    // BoardStateOverlapError (ADR 0377 決定4), GitDirNotADirectoryError and NoOwnGitDirError (ADR 0146 決定2). They must leave it before the
+    // cell changes
+    unclassified: lagging("unverifiedQuarantine", "0433 決定2", 3946),
+    ...cells(
+      unreached("unverifiedQuarantine"),
+      // `drift`: as `declaredRepo`
+      "drift",
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "ghVersion", "unresolvableAgent", "recordContainer", "noReturnLineage", "checkoutUnreadable",
+    ),
+  },
+  /** Before a first capture: looking up each name the board holds a baseline for. `unresolvedName` counts against no name. */
+  firstCaptureLookup: {
+    stopRaised: decided("passOn", "0444 決定4"),
+    drift: decided("placeQuarantine", "0373 決定13"),
+    unclassified: decided("unresolvedName", "0373 決定13"),
+    ...cells(
+      unreached("unresolvedName"),
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Before a first capture: comparing each of those places with its baseline. */
+  firstCaptureComparison: {
+    gitTool: decided("placeQuarantine", "0433 決定3"),
+    host: lagging("placeQuarantine", "0433 決定5", 3993),
+    refsMoved: decided("placeQuarantine", "0373 決定13"),
+    unclassified: lagging("placeQuarantine", "0433 決定2", 3993),
+    ...cells(
+      unreached("placeQuarantine"),
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Comparing the belonging mark, outside the checks before an open. Its hand stops the place and rethrows. */
+  belongingMarkCheck: {
+    ...allButUnclassified(unreached("passOn"), decided("passOn", "0433 決定2")),
+    belongingMark: decided("placeQuarantine", "0436 決定4"),
+  },
+  /** Folding the announced baseline after the write itself failed. It never passes on: the write's failure is the one to throw. */
+  failedWriteFold: allButUnclassified(unreached("logged"), copied("logged", 5129)),
+} satisfies Record<string, Column>;
+
 /** ADR 0522 決定2〜4: stage → family → destination, today's behaviour as it is. Each process keeps its own part; an empty cell is a type error. */
 export const FAILURE_TABLE = {
   ...GATE_WRAPPER,
@@ -431,6 +495,7 @@ export const FAILURE_TABLE = {
   ...RESOLVER_REREAD,
   ...WORKER_PREPARATION,
   ...CONTAINER_AND_TRANSCRIPT,
+  ...REF_BASELINE,
 };
 
 /** ADR 0522 決定6: the families a failed read counts as unreadable, today's behaviour as it is. Every other failure passes through the read,
@@ -639,10 +704,39 @@ const PROBE_READS = {
   checkoutSkillPath: untypedOnly({ kind: "copied", issue: 5078 }),
 } satisfies Record<string, ReadDeclaration>;
 
+/** The reads around the ref baseline, which every process and the human doors share. */
+const REF_BASELINE_READS = {
+  /** Whether a checkout's remote agrees with the declaration, before a remembered repo folds. A transaction runs it after its first write,
+   *  which `tryRead` must not, so the function keeps its own catch and this only says what it counts. */
+  remoteAgreement: counted({ kind: "decided", adr: "0391 決定3" }, "remoteMismatch"),
+  /** One ref, or HEAD, mostly around the board's own write of it. A git that cannot read it answers "absent", as one that finds none does. */
+  refValue: {
+    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
+    ...counted({ kind: "copied", issue: 3910 }, "host"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** The deletion door's commit for a name that left the registry. Unreadable, the exit says that the board found none. */
+  deletionCommit: {
+    ...counted({ kind: "copied", issue: 3910 }, "gitTool", "host"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+} satisfies Record<string, ReadDeclaration>;
+
 /** Read → what it counts as unreadable. Each process keeps its own part, as in `FAILURE_TABLE`. */
 export const FAILED_READS = {
   ...LANDING_READS,
   ...PICKUP_READS,
   ...WORKER_PREPARATION_READS,
   ...PROBE_READS,
+  ...REF_BASELINE_READS,
 };

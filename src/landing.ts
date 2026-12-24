@@ -110,7 +110,6 @@ import {
   DeclaredRepoMismatchError,
   deliverMergeBacks,
   FirstCaptureRefusedError,
-  FirstCaptureRegistryReadError,
   heldByMergeBackRefusal,
   historyHolds,
   humanReceivesConflict,
@@ -121,13 +120,11 @@ import {
   noReturnAncestor,
   outsideCommitsStop,
   outsidePushRefusal,
-  PickupGateError,
   PromotionStopError,
   prepareFetchCommitIfMissing,
   protectedBranch,
   protectedBranchRef,
   quarantineWorkspace,
-  RefsMovedError,
   type RootConflictOutcome,
   readTaskBranchHead,
   recordHeadRepo,
@@ -373,7 +370,8 @@ function workspaceQuarantinedMessage(name: string): string {
  *  workspace の Quarantine を立てる(ADR 0399 決定7)。git の失敗で ref が読めない checkout も同じく Quarantine を立てる(ADR 0403 決定4)。
  *  ADR 0399 決定3・5: 比べる前に、渡された workspace が持つ確かめで登録を確かめ直す(素の workspace は確かめを持たない)—— 呼び手が
  *  await の後かを覚えなくても、その間の登録し直しを古い宣言で名前の場所を比べた workspace の Quarantine にせず、根の止まりにする。
- *  項が根の記録と宣言の食い違いに落ちたときも立てず、`DeclaredRepoMismatchError` のまま投げる(ADR 0399 決定5)。 */
+ *  項が根の記録と宣言の食い違いに落ちたときも立てず、`DeclaredRepoMismatchError` のまま投げる(ADR 0399 決定5)。どの失敗がどこへ行くかは
+ *  表の `landingRefCheck`。 */
 export function assertLandingRefs(
   db: Db,
   workspace: WorkspaceConfig,
@@ -386,32 +384,33 @@ export function assertLandingRefs(
   try {
     compareRefsBeforeLanding(db, workspace, { resolveRegistered, boardState, now });
   } catch (error) {
-    if (error instanceof FirstCaptureRefusedError) {
-      const { quarantine, value } = error.stop;
-      if (quarantine === "workspaceContainment") {
-        throw new LandingRefsRefusedError(
-          `the containment of workspace "${parseWorkspaceContainmentValue(value!).workspace}" is quarantined, and a workspace the board holds no baseline for ` +
-            `waits until it is closed; answer question ${openQuarantineQuestion(db, quarantine, value)?.id}`,
-        );
-      }
-      throw new LandingRefsRefusedError(workspaceQuarantinedMessage(value!));
-    }
-    // ADR 0399 決定7: 最初の撮りの前の項に落ちた名前もその名前の Quarantine。理由と落ちた項は question が持つ
-    if (error instanceof PickupGateError) {
-      quarantineWorkspace(db, workspace.name, error, now);
-      throw new LandingRefsRefusedError(workspaceQuarantinedMessage(workspace.name));
-    }
-    // 覚えた repo の食い違いは、投げた `assertRememberedRepo` / `assertRememberedHeadRepo` がもう Quarantine を立てている —— 重ねずに素で返す
-    if (error instanceof WorkspaceRepoMismatchError) throw error;
-    // ADR 0399 決定5: 根の記録と宣言の食い違いは根の止まり —— その名前の Quarantine にせず、呼び手の根の止まりへ素で返す
-    if (error instanceof DeclaredRepoMismatchError) throw error;
     const unverifiedMessage = `could not verify refs for workspace "${workspace.name}" before landing: ${(error instanceof Error ? error.message : String(error)).trim()}`;
-    // registry を読めなかったのは checkout の故障ではない —— どの名前の Quarantine でもなく根の失敗にする(ADR 0373 決定13 / ADR 0444 決定4)
-    if (error instanceof FirstCaptureRegistryReadError || raisedRegistryStop(error)) throw new LandingRefCheckError(unverifiedMessage);
-    // ADR 0403 決定4: git の失敗で読めない checkout も、根ごとの question でなくその workspace の Quarantine で1回止める
-    const cause = error instanceof RefsMovedError ? error : new Error(unverifiedMessage);
-    quarantineWorkspace(db, workspace.name, cause, now);
-    throw new LandingRefsRefusedError(`${cause.message}; answer the quarantine question of workspace "${workspace.name}" before landing`);
+    // `place`: 開く前の項の失敗は門の包みで来る —— 理由と落ちた項は question が持つので、着地には止まっていることだけを返す
+    const refusedAfterStop = (place: WorkspaceConfig | undefined, reason: string) =>
+      new LandingRefsRefusedError(place ? workspaceQuarantinedMessage(workspace.name) : `${reason}; answer the quarantine question of workspace "${workspace.name}" before landing`);
+    settleFailure("landingRefCheck", error, {
+      openQuestion: ({ cause }) => {
+        const { quarantine, value } = (cause as FirstCaptureRefusedError).stop;
+        if (quarantine === "workspaceContainment") {
+          throw new LandingRefsRefusedError(
+            `the containment of workspace "${parseWorkspaceContainmentValue(value!).workspace}" is quarantined, and a workspace the board holds no baseline for ` +
+              `waits until it is closed; answer question ${openQuarantineQuestion(db, quarantine, value)?.id}`,
+          );
+        }
+        throw new LandingRefsRefusedError(workspaceQuarantinedMessage(value!));
+      },
+      rootFailure: () => {
+        throw new LandingRefCheckError(unverifiedMessage);
+      },
+      placeQuarantine: ({ error, place }) => {
+        quarantineWorkspace(db, workspace.name, error, now);
+        throw refusedAfterStop(place, (error as Error).message);
+      },
+      unverifiedQuarantine: ({ error, place }) => {
+        quarantineWorkspace(db, workspace.name, place ? error : new Error(unverifiedMessage), now);
+        throw refusedAfterStop(place, unverifiedMessage);
+      },
+    });
   }
 }
 

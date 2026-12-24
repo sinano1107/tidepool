@@ -2,7 +2,6 @@ import type { Exception } from "../unattended-catch-guard.js";
 
 export default [
   { fn: "prRootIdsWithUnpushedContentInWorkspace", sites: ["catch folds", "catch folds"], kind: "humanDoor", reason: "the door that deletes a workspace counts the roots it would lose" },
-  { fn: "assertLandingRefs", sites: ["catch reads DeclaredRepoMismatchError, FirstCaptureRefusedError, FirstCaptureRegistryReadError, RefsMovedError, WorkspaceRepoMismatchError, quarantineWorkspace, raisedRegistryStop; rewraps; rethrows"], kind: "notMoved", ticket: 5088, reason: "chooses a destination itself and rewraps the rest" },
   { fn: "questionTip", sites: ["catch folds", "catch folds"], kind: "notMoved", ticket: 5089, reason: "folds a failed read" },
   { fn: "reaskedLocalMergePurpose", sites: ["catch folds"], kind: "notMoved", ticket: 5089, reason: "folds a failed read" },
   { fn: "prepareQuestionProtectedBaseFetch>unreadable", sites: ["read raisedRegistryStop", "read WorkspaceRepoMismatchError", "read DeclaredRepoMismatchError", "read GhVersionError"], kind: "notMoved", ticket: 5089, reason: "the named handler of the reads above" },
