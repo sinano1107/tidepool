@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
 import { listEventsOfKinds } from "../src/events.js";
 import { applyExecutionSettingsChange, executionSettingsFor, SEED_EXECUTION_SETTINGS } from "../src/execution-setting.js";
@@ -17,6 +17,7 @@ import {
   HOUR,
   managementMcpClient,
   mcpClient,
+  queueWork,
   registerWork,
   routingMaterialViaWebui,
   runNow,
@@ -374,12 +375,14 @@ const quarantineRow = (provider: Provider, model: string) => {
 };
 const SONNET = { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-6", effort: "medium", price_in: 2, price_out: 10 } as const;
 
-/** settings タブと管理MCP —— 1つの変更を撃つ2つの扉。 */
-const doors: Array<[string, (change: unknown) => Promise<void>]> = [
+/** settings タブと管理MCP —— 1つの変更を撃ち、応答の設定を返す2つの扉。 */
+const doors: Array<[string, (change: unknown) => Promise<any>]> = [
   [
     "POST /api/settings/execution",
     async (change) => {
-      expect((await api(t.baseUrl, "POST", "/api/settings/execution", change)).status).toBe(200);
+      const res = await api(t.baseUrl, "POST", "/api/settings/execution", change);
+      expect(res.status).toBe(200);
+      return res.json;
     },
   ],
   [
@@ -387,13 +390,41 @@ const doors: Array<[string, (change: unknown) => Promise<void>]> = [
     async (change) => {
       const client = await managementMcpClient(t.baseUrl);
       try {
-        expect(((await client.callTool({ name: "change_execution_settings", arguments: { change } })) as any).isError).not.toBe(true);
+        const res = (await client.callTool({ name: "change_execution_settings", arguments: { change } })) as any;
+        expect(res.isError).not.toBe(true);
+        return JSON.parse(res.content[0].text);
       } finally {
         await client.close();
       }
     },
   ],
 ];
+
+it.each(doors)("実行設定の変更は、変更後の設定を返し、tick を待たずに pickup の契機になる(%s)", async (_door, change) => {
+  t = await bootTidepool(boardWith(["anthropic", "openai"]));
+  const waiting = queueWork(t, "waiting");
+
+  const returned = await change({ setting: "provider_rank", value: ["openai", "anthropic", "moonshot"] });
+
+  expect(returned.providerRank).toEqual(["openai", "anthropic", "moonshot"]);
+  expect(returned).toEqual(await state());
+  await vi.waitFor(() => expect(settingsOf(waiting.id)).toMatchObject({ provider: "openai" }));
+});
+
+it("拒まれた実行設定の変更は、どちらの扉でも pickup の契機にならない", async () => {
+  t = await bootTidepool();
+  queueWork(t, "waiting");
+  const change = { setting: "delete_tier", name: "standard" };
+  expect((await api(t.baseUrl, "POST", "/api/settings/execution", change)).status).toBe(400);
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    expect(((await client.callTool({ name: "change_execution_settings", arguments: { change } })) as any).isError).toBe(true);
+  } finally {
+    await client.close();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(t.worker.started).toEqual([]);
+});
 
 it.each(doors)("Quarantine 中の行の model を新しい行の追加 → 古い行の delete_row で差し替えると、question は回答なしで盤面名義に決着する(%s)", async (_door, change) => {
   t = await bootTidepool();

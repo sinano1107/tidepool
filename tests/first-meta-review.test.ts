@@ -1,8 +1,8 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { listEventsOfKinds } from "../src/events.js";
+import { appendEvent, listEventsOfKinds } from "../src/events.js";
 import { applyExecutionSettingsChange, readExecutionSettings } from "../src/execution-setting.js";
 import { buildMetaReviewMaterial, defineMemoryByMetaReview, HUMAN_AUTHOR, invalidateMemoryByMetaReview, recordKnowledge } from "../src/memory.js";
 import {
@@ -14,9 +14,11 @@ import {
   registerDueMetaReviews,
   startFirstMetaReview,
 } from "../src/meta-review.js";
+import { proposeRoutingChange } from "../src/routing-review.js";
 import { listBoard, registerTask, type Task } from "../src/tasks.js";
+import { tierIdOf } from "../src/tier.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { answerQuestionViaWebui, api, bootTidepool, failureQuestion, HUMAN_WEBUI, managementMcpClient, settleReview, type Tidepool, writerTask } from "./harness.js";
+import { answerQuestionViaWebui, api, bootTidepool, DECKHAND_AGENT, failureQuestion, HUMAN_WEBUI, managementMcpClient, queueWork, settleReview, type Tidepool, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 /** 主題の初回の meta-review(ADR 0300)のドメイン層: 初回は周期では立たず、人間が扉で起こす。以後は周期。 */
 const at = new Date("2026-10-22T00:00:00.000Z");
@@ -35,6 +37,23 @@ function material(db: Db, subject: MetaReviewSubject, now = at) {
   } else {
     editRow(db, now, "mcp");
   }
+}
+
+/** 決着した meta-review が残した、既定ティアを持つ agent deckhand の段を下げる提案 question(未決着)。 */
+function staleAgentTierProposal(db: Db, now: Date) {
+  const review = registerTask(db, { type: "review", title: "t", purpose: "p", completion_criteria: "c", meta_review_subject: "routing" }, now, ...HUMAN_WEBUI);
+  const session = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
+  const evidence = appendEvent(db, {
+    taskId: session.id,
+    actorId: "deckhand",
+    origin: "board",
+    at: now,
+    payload: { ...WORKER_SPAWNED, provider: "openai", model: "gpt-6.2-astra", effort: "medium", tier_id: tierIdOf(db, "frontier"), source: { tier: "agent", provider: "only" }, harness: "codex" },
+  });
+  const listAgents = () => [{ ...DECKHAND_AGENT, provider: "openai" }];
+  applyExecutionSettingsChange(db, { setting: "agent_tier", agent: "deckhand", tier: "frontier" }, "webui", now, { listAgents });
+  proposeRoutingChange(db, review.id, { op: "agent_tier", agent: "deckhand", to: "standard", evidence: [evidence], rationale: "r" }, "auditor", now, declared, listAgents);
+  settleReview(db, review, "auditor", now);
 }
 
 const registrations = (db: Db, subject: MetaReviewSubject) => listEventsOfKinds(db, ["meta_review_registered"]).filter((e) => e.payload.subject === subject);
@@ -176,6 +195,58 @@ it("管理MCP: 一覧に初回の状態の読みと扉があり、説明が門�
   } finally {
     await client.close();
   }
+});
+
+/** 2つの面の扉 —— 拒否の文か、応答そのものを返す。 */
+const doors: Array<[string, (subject: MetaReviewSubject) => Promise<{ refused?: string; json?: unknown }>]> = [
+  [
+    "POST /api/settings/meta-review/first",
+    async (subject) => {
+      const { status, json } = await api(t.baseUrl, "POST", "/api/settings/meta-review/first", { subject });
+      return status === 200 ? { json } : { refused: json.error };
+    },
+  ],
+  [
+    "管理MCP の start_first_meta_review",
+    async (subject) => {
+      const client = await managementMcpClient(t.baseUrl);
+      try {
+        const { isError, content } = (await client.callTool({ name: "start_first_meta_review", arguments: { subject } })) as any;
+        return isError ? { refused: content[0].text } : { json: JSON.parse(content[0].text) };
+      } finally {
+        await client.close();
+      }
+    },
+  ],
+];
+
+it.each(doors)("初回の meta-review の開始は、id だけを返し、tick を待たずに pickup の契機になる(%s)", async (_door, start) => {
+  t = await bootTidepool();
+  knowledgeOn(t);
+
+  const { json } = await start("memory");
+
+  expect(json).toEqual({ id: registrations(t.db, "memory")[0]!.task_id });
+  await vi.waitFor(() => expect(t.worker.started.map(({ id }) => ({ id }))).toEqual([json]));
+});
+
+it.each(doors)("拒まれた初回の meta-review の開始は pickup の契機にならない(%s)", async (_door, start) => {
+  t = await bootTidepool();
+  queueWork(t, "waiting");
+
+  expect(await start("memory")).toEqual({ refused: expect.stringContaining("no memory meta-review material") });
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(t.worker.started).toEqual([]);
+});
+
+// 扉が registry の agent 一覧を渡さなければ、agent の消えた提案は決着せず、未決着の門に当たる
+it.each(doors)("初回の routing の meta-review の開始は、agent が registry から消えた段の提案を先に決着させる(%s)", async (_door, start) => {
+  t = await bootTidepool({ agentAdmin: { list: () => [] } });
+  staleAgentTierProposal(t.db, t.clock.now());
+  material(t.db, "routing");
+
+  expect(await start("routing")).toEqual({ json: { id: expect.any(String) } });
 });
 
 /** 扉の拒否は登録も task も増やさない(routing の未決着の門の前の陳腐化の決着は、agents を渡せば周期の登録と同じく残る)。 */
