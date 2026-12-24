@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -38,6 +38,7 @@ import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   answerSkillsFromDisk,
   answerSkillsList,
+  areaFullAtSpawn,
   CODEX_DISK_SKILL,
   closedCodexSkillsCall,
   codexSkillsListAt,
@@ -100,6 +101,7 @@ import {
   unhandledRejectionsDuring,
   WORK_COMPLETION,
   WORKER_SPAWNED,
+  whenPrepared,
 } from "./harness.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -1640,6 +1642,65 @@ describe("CodexWorker (ADR 0098)", () => {
       expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
     });
 
+    // #5099 decides where the first three go
+    it.each<[string, (f: Awaited<ReturnType<typeof fixture>>, declare: (yaml: string) => void) => void, string[], string]>([
+      ["drift", (_f, declare) => declare("other:\n  path: /elsewhere\n"), [], "unknown workspace: work"],
+      ["宣言が覚えた repo と違う失敗", (f, declare) => {
+        f.db.prepare("INSERT INTO workspace_state (name, ref_snapshot, remembered_repo) VALUES ('work', 'stand-in', 'null')").run();
+        declare(`work:\n  path: ${f.workspace}\n  repo: https://github.com/acme/widget.git\n`);
+      }, ["work"], "was registered as purely-local"],
+      ["宣言と実態のずれ", (_f, declare) => declare("work:\n  path: /elsewhere\n"), [], "the registered checkout path changed"],
+      ["型の無い失敗", (f) => whenPrepared(f.db, "remembered_repo", () => { throw new TypeError("a board bug"); }), [], "TypeError: a board bug"],
+      ["区画の外の host の失敗", (f) => writeFileSync(join(f.containers.areaPath, "@containment-check"), "not a directory"), [], "the throwaway checkout of main cannot be created"],
+    ])("2段目の checkout を開く前の%sは、task の素の spawn_failed になる", async (_family, breakPlace, stopped, reason) => {
+      let breakOnce = () => {};
+      const f = await onBoard({
+        taskCheckout: await taskCheckoutWithSkill(),
+        appServer: (args, cwds) => {
+          if (args.includes("--strict-config")) breakOnce();
+          return answerSkillsFromDisk(args, cwds);
+        },
+      });
+      breakOnce = () => {
+        breakOnce = () => {};
+        breakPlace(f, (yaml) => {
+          writeFileSync(join(f.registry, "workspaces.yaml"), yaml);
+          git(f.registry, "add", "-A");
+          commitIn(f.registry);
+        });
+      };
+
+      await f.start(f.value);
+
+      expect(f.failures).toEqual([{ error_code: null, message: expect.stringMatching(/^the board could not prepare the throwaway checkout of main for the Codex skill check; the worker was not spawned \(no fail-open\): /) }]);
+      expect(f.failures).toEqual([expect.objectContaining({ message: expect.stringContaining(reason) })]);
+      expect(openQuarantineValues(f.db, "workspace")).toEqual(stopped);
+      expect(openQuarantineValues(f.db, "workerAllotment")).toEqual([]);
+      expect(openQuarantineValues(f.db, "workspaceContainment")).toEqual([]);
+      expect(failureQuestion(f.db, f.value.id).question_items![0]).toMatchObject({ options: ["retry", "abandon"] });
+      expect(existsSync(f.appServer[0]!.spec.env.TMPDIR!)).toBe(false);
+    });
+
+    it("使い捨ての checkout を検査の後に消せなければ、検査の失敗と同じ素の spawn_failed になる", async () => {
+      const f = await onBoard({
+        taskCheckout: await taskCheckoutWithSkill(),
+        appServer: (args, cwds) => {
+          const at = cwds.find(thrownAway);
+          if (at && args.includes("--strict-config")) {
+            chmodSync(dirname(at), 0o555);
+            onTestFinished(() => chmodSync(dirname(at), 0o755));
+          }
+          return answerSkillsFromDisk(args, cwds);
+        },
+      });
+
+      await f.start(f.value);
+
+      expect(f.failures).toEqual([{ error_code: null, message: expect.stringMatching(/^Codex skills\/list failed .*; the worker was not spawned \(no fail-open\): Error: EACCES/) }]);
+      expect(openQuarantineValues(f.db, "workspaceContainment")).toEqual([]);
+      expect(openQuarantineValues(f.db, "workspace")).toEqual([]);
+    });
+
     it("2段目の間に session が終われば何も書かず、使い捨ての checkout も task temp も残さない(#1973)", async () => {
       const onSpawnFailed = vi.fn();
       const onPickupStopped = vi.fn();
@@ -2938,6 +2999,19 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(readdirSync(f.containers.areaPath)).toEqual([]);
   });
 
+  it("spawn までの同期の失敗が区画の尽きたことによるなら、盤面側の一撃が呼ばれる前に取り分の当たりとして観測される(ADR 0477 決定6)", async () => {
+    const containers = areaFullAtSpawn();
+    const hits: unknown[] = [];
+    const f = await fixture(undefined, undefined, undefined, undefined, {
+      containers,
+      board: (_taskId, session, failure) => hits.push([failure, containers.observeAllotmentHit(String(session))]),
+    });
+
+    await f.start(task(f.db));
+
+    expect(hits).toEqual([[{ error_code: "ENOSPC", message: "ENOSPC: no space left on device" }, expect.objectContaining({ resource: expect.any(String) })]]);
+  });
+
   it("spawn のあとの配線で投げても未処理の reject にせず、spawn_failed を1度だけ書いて盤面側の一撃を呼ぶ(ADR 0118)", async () => {
     const calls: Array<[string, { error_code: string | null; message: string }]> = [];
     const f = await fixture((taskId, _sessionId, failure) => calls.push([taskId, failure]), undefined, undefined, () => ({ on() {}, kill() {} }) as never);
@@ -3222,6 +3296,13 @@ describe("上限到達による中断は exit の直後に読み直した使用�
       expect(cap).toBe(false);
       expect(exited.usage_recheck).toEqual({ result: "unreadable", reason });
     }
+  });
+
+  it("使用量の読み直しが同期で投げても、reject と同じく usage_recheck は unreadable で理由を持つ", async () => {
+    const { cap, exited } = await exitAfter("codex-unreadable-sync", () => { throw new Error("probe blew up"); });
+
+    expect(cap).toBe(false);
+    expect(exited.usage_recheck).toEqual({ result: "unreadable", reason: "Error: probe blew up" });
   });
 
   it("turn.completed で exit 0 した session は、窓が 100% でも使用量を読み直さず、usage_recheck の欄を持たない", async () => {

@@ -21,7 +21,7 @@ import { type BoardCall, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { TOOLCHAIN_NODE, TOOLCHAIN_NODE_DIR } from "./board-node.js";
 import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap, resolveForComparison } from "./board-state.js";
-import { readLines, readStderrTail, sendInput, settleOnOutputClose } from "./child-stream.js";
+import { readLines, readStderrTail, sendWorkerPrompt, settleOnOutputClose } from "./child-stream.js";
 import type { Clock } from "./clock.js";
 import {
   CODEX_APP_SERVER_VERSION,
@@ -57,7 +57,7 @@ import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
 import { registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import type { RegistrySource } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
-import { raisedRegistryStop } from "./registry-unreadable-error.js";
+import type { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { removeTree } from "./remove-tree.js";
 import { CODEX_OUTPUT_TOKEN_LIMIT } from "./response-budget.js";
 import { routingRepairVerbs } from "./routing-review.js";
@@ -70,11 +70,11 @@ import { carriesReadOnly, isSubjectReaderRca, metaReviewSubjectOf, type PickupSt
 import { liveSession, type TeardownAction } from "./teardown.js";
 
 
-import { promptInput, RecordContainerError, recordSession, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
+import { promptInput, type RecordContainerError, recordSession, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
+import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { commandHome, makeCommandHome, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import {
-  NamedPlaceFetchError,
   protectedBranch,
   quarantineWorkspace,
   resolveExecutionWorkspace,
@@ -610,11 +610,8 @@ function translateCodexSkills(input: {
   const copyRoot = input.copies?.root;
   const unique = (scope: string, name: string) => listed.filter((skill) => skill.scope === scope && skill.name === name).length === 1;
   const under = (path: string, root: string) => {
-    try {
-      return realpathSync(path).startsWith(root + sep);
-    } catch {
-      return false;
-    }
+    const real = tryRead("checkoutFiles", () => realpathSync(path));
+    return real.ok && real.value.startsWith(root + sep);
   };
   const carried = listed.filter((skill) => skill.scope === "repo" && unique("repo", skill.name) && under(skill.path, input.workspace));
   const bundled = listed.filter((skill) => skill.scope === "system" && unique("system", skill.name));
@@ -793,12 +790,10 @@ export async function checkCodexCapability(
   codexHome: string,
   pinnedVersion = CODEX_CLI_VERSION,
 ): Promise<ContainmentCapability> {
-  let observed: CodexCapabilityObservation;
-  try {
-    observed = await probe();
-  } catch (error) {
-    return { available: false, reason: `Codex containment preflight failed: ${String(error)}` };
-  }
+  // The async closure turns a synchronous throw of `probe` into a failed read too
+  const read = await tryReadAsync("codexCapability", (async () => probe())());
+  if (!read.ok) return { available: false, reason: `Codex containment preflight failed: ${String(read.reason)}` };
+  const observed = read.value;
   const mismatch = (
     [
       ["version", [pinnedVersion], [observed.cliVersion]],
@@ -1843,7 +1838,7 @@ export function workerEnv(
 
 /** ADR 0261 決定2 / ADR 0348 決定1・4: 1度の読みから満杯の窓と資源の停止を導き、Throttle には書かない。 */
 async function recheckUsage(probe: CodexAppServerProbe, now: () => Date): Promise<{ usage_recheck: NonNullable<WorkerExit["usage_recheck"]>; stop?: ResourceStop }> {
-  try {
+  const read = await tryReadAsync("codexUsageRecheck", (async (): ReturnType<typeof recheckUsage> => {
     const observed = await probe(now);
     const stop = codexProbeStop(observed);
     if (observed.status !== "observed") return { usage_recheck: { result: "unreadable", reason: observed.reason }, ...(stop && { stop }) };
@@ -1854,9 +1849,8 @@ async function recheckUsage(probe: CodexAppServerProbe, now: () => Date): Promis
           result: "full",
           windows: full.map((window) => ({ name: window.name, used_percent: window.usedPercent, resets_at: window.resetsAt })),
         } };
-  } catch (error) {
-    return { usage_recheck: { result: "unreadable", reason: String(error) } };
-  }
+  })());
+  return read.ok ? read.value : { usage_recheck: { result: "unreadable", reason: String(read.reason) } };
 }
 
 const ROOT_INSTRUCTION_PATHS = ["AGENTS.override.md", "AGENTS.md"] as const;
@@ -2090,10 +2084,14 @@ export class CodexWorker implements WorkerAdapter {
       try {
         checked = await containmentAt(workspacePath);
       } catch (error) {
-        if (!live()) return removeSessionDirs();
-        spawnFailed({
-          error_code: null,
-          message: `${SKILL_CHECK_FAILED}; the worker was not spawned (no fail-open): ${String(error)}`,
+        settleFailure("codexSkillCheck", error, {
+          spawnFailed: () => {
+            if (!live()) return removeSessionDirs();
+            spawnFailed({
+              error_code: null,
+              message: `${SKILL_CHECK_FAILED}; the worker was not spawned (no fail-open): ${String(error)}`,
+            });
+          },
         });
         return;
       }
@@ -2113,16 +2111,21 @@ export class CodexWorker implements WorkerAdapter {
             });
           } catch (error) {
             if (!live()) return removeSessionDirs();
-            if (raisedRegistryStop(error)) throw error; // 下の catch が `todo` へ戻す(ADR 0444 決定3)
-            // ADR 0411 追記 / 決定3: 保護ブランチの閉包を名前の場所から受け取れない —— pickup の strict な検査と同じく名前の場所の Quarantine で止め、task を責めない
-            if (!opened && error instanceof NamedPlaceFetchError) {
-              removeSessionDirs();
-              stopped(quarantineWorkspace(this.options.db, named.name, error, this.options.clock.now()));
-              return;
+            const notSpawned = (failed: string) => () => {
+              this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
+              spawnFailed({ error_code: null, message: `${failed}; the worker was not spawned (no fail-open): ${String(error)}` });
+            };
+            if (opened) settleFailure("codexTipCheck", error, { spawnFailed: notSpawned(SKILL_CHECK_FAILED) });
+            else {
+              settleFailure("codexTipCheckout", error, {
+                // ADR 0411 追記 / 決定3: 保護ブランチの閉包を名前の場所から受け取れない —— pickup の strict な検査と同じく名前の場所の Quarantine で止め、task を責めない
+                placeQuarantine: () => {
+                  removeSessionDirs();
+                  stopped(quarantineWorkspace(this.options.db, named.name, error, this.options.clock.now()));
+                },
+                spawnFailed: notSpawned(`the board could not prepare the throwaway checkout of ${protectedBranch(named)} for the Codex skill check`),
+              });
             }
-            this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
-            const failed = opened ? SKILL_CHECK_FAILED : `the board could not prepare the throwaway checkout of ${protectedBranch(named)} for the Codex skill check`;
-            spawnFailed({ error_code: null, message: `${failed}; the worker was not spawned (no fail-open): ${String(error)}` });
             return;
           }
           if (!live()) return removeSessionDirs();
@@ -2220,17 +2223,20 @@ export class CodexWorker implements WorkerAdapter {
       const flushStdout = readLines(child.stdout, (line) => observeCodexLine(streamObserved, parseJsonl(line)));
       const finishStderrTail = readStderrTail(child.stderr);
       this.running.set(task.id, child);
-      child.on("error", (error) => {
-        const errno = error as NodeJS.ErrnoException;
-        // "error" は spawn 専用ではない(kill の失敗も撃つ)—— 走っている session を落とさず、
-        // worker が1度も走らなかった事実も書かない(Claude adapter と同じ、ADR 0118)
-        if (!errno.syscall?.startsWith("spawn")) {
-          console.error(`[codex-worker] error on task ${task.id}:`, error);
-          return;
-        }
-        this.running.delete(task.id);
-        spawnFailed({ error_code: errno.code ?? null, message: error.message });
-      });
+      child.on("error", (error) =>
+        settleFailure("codexSpawnError", error, {
+          spawnFailed: () => {
+            const errno = error as NodeJS.ErrnoException;
+            // "error" は spawn 専用ではない(kill の失敗も撃つ)—— 走っている session を落とさず、
+            // worker が1度も走らなかった事実も書かない(Claude adapter と同じ、ADR 0118)
+            if (!errno.syscall?.startsWith("spawn")) {
+              console.error(`[codex-worker] error on task ${task.id}:`, error);
+              return;
+            }
+            this.running.delete(task.id);
+            spawnFailed({ error_code: errno.code ?? null, message: error.message });
+          },
+        }));
       // ADR 0201: 確定点は exit でなく root の出力の読み切り(see settleOnOutputClose)。
       const settle = (code: number | null, signal: NodeJS.Signals | null, outputClosed: boolean) => {
         if (this.running.get(task.id) === child) this.running.delete(task.id);
@@ -2308,32 +2314,31 @@ export class CodexWorker implements WorkerAdapter {
       // ADR 0109 決定4: root の exit は容器に残るものが孤児である証拠 —— 読み切りを待たずに
       // 強制回収を撃つ(ADR 0201 決定1)。Harness 非依存に、盤面 supervisor 経由。
       settleOnOutputClose(child, this.options.clock, this.options.reclaimTimeout ?? RECLAIM_TIMEOUT, () => this.containers.forceReclaim(String(sessionId)), settle);
-      sendInput(child, submitted.user, (error) => {
-        console.error(`[codex-worker] could not send prompt for task ${task.id}:`, error);
-        this.containers.forceReclaim(String(sessionId));
-      });
+      sendWorkerPrompt(child, submitted.user, `[codex-worker] could not send prompt for task ${task.id}:`, () => this.containers.forceReclaim(String(sessionId)));
     })().catch((error) => {
       // shortcut: spawn が同期で投げると開いた transcript の2本の fd は閉じない(Claude adapter と同じ
       // 稀な経路)。積み上がりが観測されたらここで destroy する。
-      // ADR 0149 決定6: scheduler の catch の外なので、検査のあとの同期 throw(quarantine の登録、spawn まで、
+      // ADR 0433 決定2: scheduler の catch の外なので、検査のあとの同期 throw(quarantine の登録、spawn まで、
       // spawn のあとの配線)は、下の2つの例外を除いて spawn_failed に落とす —— 未処理の reject にしない。
       // 例外は、盤面全体の停止へ渡す transcript が開けない器の失敗(ADR 0266 決定4)と、registry の止まり
       this.running.delete(task.id);
-      if (error instanceof RecordContainerError) {
-        removeSessionDirs();
-        this.options.onRecordContainerFailed?.(task.id, sessionId, error);
-        return;
-      }
-      // ADR 0444 決定3: 止まりは読み込みの1点が立て済み —— spawn の失敗にせず `todo` へ戻す
-      if (raisedRegistryStop(error)) {
-        removeSessionDirs();
-        stopped({ quarantine: "registryUnreadable", value: null, reason: error.reason });
-        return;
-      }
-      this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
-      spawnFailed({
-        error_code: (error as NodeJS.ErrnoException).code ?? null,
-        message: error instanceof Error ? error.message : String(error),
+      settleFailure("codexNeverRan", error, {
+        recordContainerHalt: ({ cause }) => {
+          removeSessionDirs();
+          this.options.onRecordContainerFailed?.(task.id, sessionId, cause as RecordContainerError);
+        },
+        // ADR 0444 決定3: 止まりは読み込みの1点が立て済み —— spawn の失敗にせず `todo` へ戻す
+        raisedStop: ({ cause }) => {
+          removeSessionDirs();
+          stopped((cause as RegistryUnreadableError).stop);
+        },
+        spawnFailed: () => {
+          this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
+          spawnFailed({
+            error_code: (error as NodeJS.ErrnoException).code ?? null,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        },
       });
     });
   }

@@ -1690,6 +1690,14 @@ export function passthroughContainers(spawn: ContainerSpawn = defaultSpawn): Pro
   return new ProcessContainers(passthroughContainerRuntime(spawn), new FakeWorkerArea());
 }
 
+/** Containers whose spawn throws because the worker area ran out of space. */
+export function areaFullAtSpawn(): ProcessContainers {
+  const containers = passthroughContainers(() => {
+    throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC", path: join(containers.areaPath, "a-session-dir") });
+  });
+  return containers;
+}
+
 /** registry が assignee を解決できない2つの形(agent 名の quarantine の入口が受ける型)。
  *  入口ごとのテストがこの表で両方を回す。 */
 export const UNRESOLVABLE_AGENT: Array<[string, (name: string) => Error]> = [

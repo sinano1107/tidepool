@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { appendEvent } from "../src/events.js";
 import { createBehaviorCandidate } from "../src/memory.js";
-import { listChildren, registerFailureQuestion } from "../src/tasks.js";
+import { completeTask, listBoard, listChildren, placeInAnotherWorkspace, type RegisterTaskInput, registerFailureQuestion, registerTask } from "../src/tasks.js";
 import { fixtureMemoryWrites } from "./declared.js";
 import {
   api,
@@ -11,26 +13,40 @@ import {
   completeViaMcp,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
+  HUMAN_WEBUI,
   interviewExaminee,
   makeWorkspace,
   managementMcpClient,
   mcpClient,
+  POSED_HEAD,
+  queueChild,
+  recordTaskBranchCreated,
   registerWork,
   startFirstMetaReviewViaWebui,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
+import { recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
-// 管理MCP の各口は、対応する HTTP の口と同じ注釈を持つ(issue #1179・#1304): `list_board` は `GET /api/tasks` と、
-// `get_task` は `GET /api/tasks/:id` と同じ注釈(ANNOTATIONS)。注釈の値そのものは HTTP 側のテスト
-// (#757・ADR 0162 決定6・ADR 0092 決定4・ADR 0179 決定4・#1309)と domain 層のテスト(ADR 0456 決定2)が言うので、ここは HTTP の同じ行との一致だけを言う。
-// 各テストの値の assert は、fixture が狙ったケース(承認・移動・着地・通常)になっていることの確認である。
+// 管理MCP の各口は、対応する HTTP の口と同じ欄を同じ値で持ち、差は口が返さないと宣言した欄だけである(ADR 0525 決定1、issue #1179・#1304):
+// `list_board` は `GET /api/tasks` と、`get_task` は `GET /api/tasks/:id` と比べる。どの行にどの欄が付くかは domain 層のテスト
+// (human-reads.test.ts)が、値は各関数のテストが言う。各テストの値の assert は、fixture が狙ったケースになっていることの確認である。
 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-const ANNOTATIONS = ["landing", "approval", "moved", "blocking", "needs_comment", "free_text", "only_this_target", "cancel_may_end_interview", "option_descriptions", "recipient", "held_checkout", "allowlist_refusals"] as const;
+/** 口の届け方の差(ADR 0525): issue の live 展開が HTTP の行に足す欄と、管理MCP の event と続きの印。 */
+const DELIVERY = ["issue_live_state", "issue_texts", "issue_reference", "events", "next"];
+
+/** 同じ行の2つの読みの、片方の口だけが返す欄。両方が返す欄は同じ値である。 */
+function onlyOn({ http, mcp }: { http: any; mcp: any }) {
+  const missingFrom = (other: any, row: any) => Object.keys(row).filter((field) => !(field in other) && !DELIVERY.includes(field)).sort();
+  const shared = (row: any) => Object.fromEntries(Object.entries(row).filter(([field]) => field in http && field in mcp));
+  expect(shared(mcp)).toEqual(shared(http));
+  return { http: missingFrom(mcp, http), mcp: missingFrom(http, mcp) };
+}
 
 /** 同じ task を HTTP の一覧・単体ビューと管理MCP の list_board・get_task から読む。
  *  MCP の読取は DB を変えない — 共有 connection を read-only にしてから読む。 */
@@ -51,14 +67,10 @@ async function readFourWays(t: Tidepool, taskId: string) {
   }
 }
 
-/** 一覧の口どうし・単体の口どうしで、注釈が同じ値。 */
-function expectSameAnnotations(read: Awaited<ReturnType<typeof readFourWays>>) {
-  for (const key of ANNOTATIONS) {
-    expect(read.mcpRow).toHaveProperty(key);
-    expect(read.mcpRow[key]).toEqual(read.httpRow[key]);
-    expect(read.mcpSingle).toHaveProperty(key);
-    expect(read.mcpSingle[key]).toEqual(read.httpSingle[key]);
-  }
+/** question の行は、一覧ではどちらの口も同じ欄を、単体では HTTP だけが停止と置いた根を足して返す。 */
+function expectSameQuestionRow({ httpRow, httpSingle, mcpRow, mcpSingle }: Awaited<ReturnType<typeof readFourWays>>) {
+  expect(onlyOn({ http: httpRow, mcp: mcpRow })).toEqual({ http: [], mcp: [] });
+  expect(onlyOn({ http: httpSingle, mcp: mcpSingle })).toEqual({ http: ["human_stops", "placed_roots"], mcp: [] });
 }
 
 it("承認 question(risk ありの子 × risk なしの親)は list_board と get_task で HTTP と同じ approval と blocking を持つ", async () => {
@@ -81,7 +93,7 @@ it("承認 question(risk ありの子 × risk なしの親)は list_board と ge
 
   const read = await readFourWays(t, question.id);
 
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   expect(read.mcpRow.approval).toEqual({ raises_parent_risk: true });
   expect(read.mcpSingle.blocking).toBe(parent.id);
 });
@@ -117,7 +129,7 @@ it("pin した entry を移した memory の提案 question は list_board と g
 
   const read = await readFourWays(t, questionId);
 
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   expect(read.mcpRow.moved).toHaveLength(1);
 });
 
@@ -135,7 +147,7 @@ it("着地 question は list_board と get_task で HTTP と同じ landing を�
 
   const read = await readFourWays(t, question.id);
 
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   expect(read.mcpRow.landing).toEqual({ blocked_by: null });
 });
 
@@ -159,7 +171,7 @@ it("通常の escalate question は list_board と get_task で approval: null�
 
   const read = await readFourWays(t, question.id);
 
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   for (const view of [read.mcpRow, read.mcpSingle]) expect(view).toMatchObject({ approval: null, moved: [] });
 });
 
@@ -171,7 +183,7 @@ it("受験者の failure question は list_board と get_task で HTTP と同じ
 
   const read = await readFourWays(t, question.id);
 
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   expect(read.mcpRow).toMatchObject({ only_this_target: true, cancel_may_end_interview: true });
 });
 
@@ -194,7 +206,7 @@ it("宛先の question は list_board と get_task で HTTP と同じ候補と�
   const [first, second] = listChildren(t.db, parent.id);
 
   const read = await readFourWays(t, first!.id);
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   expect(read.mcpRow.recipient.candidates).toEqual(["navigator", "human"]);
   expect(Object.keys(read.mcpRow.option_descriptions)).toEqual(["Don't register this child"]);
 
@@ -213,14 +225,47 @@ it("宛先の question は list_board と get_task で HTTP と同じ候補と�
   expect(board.filter((x) => x.parent_id === parent.id && x.type === "work").map(({ title, assignee }) => [title, assignee])).toEqual([["one", "navigator"]]);
 });
 
-it("question でないタスクは list_board にも get_task にも注釈のキーを持たない", async () => {
-  t = await bootTidepool();
-  const task = await registerWork(t, "plain work");
+it("question でない行は、一覧では HTTP が着地の状態を、管理MCP が捨てる成果を返し、単体では HTTP だけが着地・停止・置いた根・塞ぐ根・Interview の欄を返す —— 無い task はどちらの口も断る", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("reef") });
+  const now = t.clock.now();
+  const work = (title: string, more: Partial<RegisterTaskInput> = {}) =>
+    registerTask(t.db, { type: "work", title, purpose: "p", completion_criteria: "c", ...more }, now, ...HUMAN_WEBUI);
+  const landed = work("ship");
+  // 自分の子を待つ子: 盤面には blocked と見え、保存された status は todo
+  const waiting = work("repair", { parent_id: landed.id });
+  queueChild(t, "part of the repair", waiting.id);
+  recordPrOpenedOutsideConvergence(t.db, completeTask(t.db, landed, WORK_COMPLETION, "deckhand", now, "worker"), 1, now);
+  appendEvent(t.db, { taskId: landed.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at: now });
+  const byHand = work("by hand", { assignee: HUMAN_ACTOR_ID });
+  recordTaskBranchCreated(t.db, byHand.id);
+  const planned = work("plan");
+  placeInAnotherWorkspace(t.db, planned, { reason: "the registry lives elsewhere", root: { title: "elsewhere", purpose: "p", completion_criteria: "c", workspace: "atoll" } }, now, "webui");
+  appendEvent(t.db, { taskId: planned.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "session_stopped_by_human", reason: "wrong direction" }, at: now });
+  interviewExaminee(t.db, now);
+  const interview = listBoard(t.db).find((task) => task.type === "interview")!;
+  const issueBacked = registerTask(t.db, { type: "work", workspace: "reef", github_issue_number: 49 }, now, ...HUMAN_WEBUI);
 
-  const read = await readFourWays(t, task.id);
+  const read = async (task: { id: string }) => {
+    const { httpRow, httpSingle, mcpRow, mcpSingle } = await readFourWays(t, task.id);
+    expect(onlyOn({ http: httpRow, mcp: mcpRow })).toEqual({ http: ["landing_state"], mcp: ["discards"] });
+    const single = onlyOn({ http: httpSingle, mcp: mcpSingle });
+    expect(single.mcp).toEqual([]);
+    return { httpSingle, onlyHttp: single.http };
+  };
+  const always = ["human_stops", "landing_state", "placed_roots"];
 
-  for (const key of ANNOTATIONS) {
-    expect(read.mcpRow).not.toHaveProperty(key);
-    expect(read.mcpSingle).not.toHaveProperty(key);
+  expect(await read(landed)).toMatchObject({ onlyHttp: always, httpSingle: { landing_state: "pr_left" } });
+  expect(await read(waiting)).toMatchObject({ onlyHttp: ["blocking_root", ...always], httpSingle: { status: "blocked", blocking_root: { task_id: landed.id } } });
+  expect(await read(byHand)).toMatchObject({ onlyHttp: always, httpSingle: { workbench: null } });
+  expect(await read(planned)).toMatchObject({ onlyHttp: always, httpSingle: { human_stops: [{ reason: "wrong direction" }], placed_roots: [{ title: "elsewhere", status: "todo" }] } });
+  expect(await read(interview)).toMatchObject({ onlyHttp: ["human_stops", "interview_room", "landing_state", "placed_roots", "posed_head"], httpSingle: { interview_room: null, posed_head: POSED_HEAD } });
+  expect(await read(issueBacked)).toMatchObject({ onlyHttp: always, httpSingle: { issue_live_state: "unreadable" } });
+
+  expect(await api(t.baseUrl, "GET", "/api/tasks/no-such-task")).toMatchObject({ status: 404, json: { error: "task not found" } });
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    expect(await client.callTool({ name: "get_task", arguments: { task_id: "no-such-task" } })).toMatchObject({ isError: true, content: [{ text: "task not found" }] });
+  } finally {
+    await client.close();
   }
 });

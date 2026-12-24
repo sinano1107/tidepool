@@ -7,7 +7,6 @@ import {
   type AuthorityProfile,
   assertValidAgentDefinition,
   InvalidAgentDefinitionError,
-  isUnresolvableAgentError,
   ownEntry,
   REVIEWER_AUTHORITY_PROFILE,
   type Registry,
@@ -15,6 +14,7 @@ import {
 } from "./registry.js";
 import { unsettledSql } from "./task-status.js";
 import { type TaskType, typeAwareDefaultAgentSql } from "./tasks.js";
+import { settleFailure } from "./unattended-failure.js";
 import { whyAssigneeCannotTake } from "./webui-rules.js";
 import type { WorkspaceResolver } from "./workspace.js";
 
@@ -100,10 +100,14 @@ export function resolveAgentOrQuarantine(
   try {
     return resolve(taskAssignee);
   } catch (err) {
-    if (!isUnresolvableAgentError(err)) throw err;
-    const stop = quarantineAgent(db, err.agentName, err, now);
-    onStop?.(stop);
-    return undefined;
+    return settleFailure("agentResolution", err, {
+      agentQuarantine: ({ cause }) => {
+        const unresolvable = cause as UnknownAgentError | InvalidAgentDefinitionError;
+        const stop = quarantineAgent(db, unresolvable.agentName, unresolvable, now);
+        onStop?.(stop);
+        return undefined;
+      },
+    });
   }
 }
 
