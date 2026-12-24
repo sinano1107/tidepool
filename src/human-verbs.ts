@@ -122,7 +122,9 @@ import {
   checkHumanCompletionReview,
   completeReportedTask,
   completeTask,
+  type Discard,
   derivedWorkspace,
+  directCancelDiscards,
   dropsRefusedTarget,
   type EditTaskInput,
   END_LANDING_OPTION,
@@ -1874,7 +1876,7 @@ export function stopThroughHumanDoor(
   }
 }
 
-/** Shared human-surface direct cancel. */
+/** Shared human-surface direct cancel. `discarded` is the done work this cancel discarded (ADR 0271 決定4・5). */
 export async function cancelThroughHumanDoor(
   deps: CancelThroughHumanDoorDeps,
   taskId: string,
@@ -1882,19 +1884,22 @@ export async function cancelThroughHumanDoor(
   now: () => Date,
   origin: EventOrigin,
   stopApproval?: string,
-): Promise<HumanVerbResult<BoardTask>> {
+): Promise<HumanVerbResult<{ task: BoardTask; discarded: Discard[] }>> {
   const task = getTask(deps.db, taskId);
   if (!task) return { ok: false, failure: { kind: "not_found", error: "task not found" } };
   try {
     const at = now();
     // ADR 0492 決定8: 持ち主と一緒に倒れる走っている解き手は、人間の承認なしに盤面が止める
     const falling = stopApproval === undefined ? runningResolverFallingWith(deps.db, [task.id]) : undefined;
+    const defaults = humanCancelDefaults(deps);
+    // ADR 0525 決定6: cancel の後は根が cancelled で読みが空になるので先に読む。閉じた根の述語は cancel の門と同じ1本。gate にはしない
+    const discarded = directCancelDiscards(deps.db, task, defaults.blockingRootOf);
     cancelTaskDirectly(
       deps.db,
       task,
       reason ?? null,
       at,
-      humanCancelDefaults(deps),
+      defaults,
       origin,
       undefined,
       stopApproval !== undefined
@@ -1911,7 +1916,7 @@ export async function cancelThroughHumanDoor(
           : undefined,
     );
     deps.pollNow();
-    return { ok: true, value: presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName) };
+    return { ok: true, value: { task: presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName), discarded } };
   } catch (err) {
     if (err instanceof DomainError) {
       return { ok: false, failure: { ...err.details ?? { kind: "domain_error" }, error: err.message } };
