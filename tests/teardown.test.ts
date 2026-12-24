@@ -92,7 +92,7 @@ it.each([false, true])("restart recovers cap teardown without a failure question
 
 it("容器が生きている間は次の task が pickup されない —— 進めるのは回収済み観測である", async () => {
   t = await bootTidepool();
-  // first の完了時レビューは second より先に枠を取る(ADR 0524)
+  // first の完了時レビューは second より先に枠を取る(ADR 0524 決定1)
   quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME);
   const first = await registerWork(t, "first");
   const second = await registerWork(t, "second");
@@ -146,7 +146,7 @@ it("decompose と escalate も同じ —— 枠を握っているのは task で
     expect(started()).toEqual([first.id]);
     t.containers.fireEmpty(String(sessionId(t.db, first.id)));
     await t.clock.advance(HOUR);
-    // 分解した子は親についていく(ADR 0524)
+    // 分解した子は親についていく(ADR 0524 決定1)
     const next = verb === "decompose" ? JSON.parse(result.content[0].text).child_ids[0] : second.id;
     expect(started()).toEqual([first.id, next]);
     await t.stop();

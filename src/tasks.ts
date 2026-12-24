@@ -1644,7 +1644,7 @@ export function queueDescendants(db: Db, taskId: string): Array<Pick<Task, "id" 
     .all({ taskId }) as Array<Pick<Task, "id" | "status">>;
 }
 
-/** 行 `before`(null なら末尾)のすぐ前に並ぶ `count` 個の sort_key —— 登録と移動の位置の計算はここ1つ(ADR 0524)。`moving` の行は隣に
+/** 行 `before`(null なら末尾)のすぐ前に並ぶ `count` 個の sort_key —— 登録と移動の位置の計算はここ1つ(ADR 0524 決定1・3)。`moving` の行は隣に
  *  数えない。呼び手の transaction の中で呼び、sort_key は渡された Task から読まない(振り直しで古くなる)。 */
 function queueKeysBefore(db: Db, before: string | null, count: number, moving: string[] = []): number[] {
   const high = before === null ? undefined : (db.prepare("SELECT sort_key FROM tasks WHERE id = ?").pluck().get(before) as number);
@@ -4453,7 +4453,7 @@ interface DecomposeInput {
 
 /** Decomposition: one decision splits the remaining work into child tasks.
  *  One atomic call — the reason lands as a decision-log entry, the children
- *  queue in order behind the parent's lineage (ADR 0524), and the parent returns to `todo` (derived
+ *  queue in order behind the parent's lineage (ADR 0524 決定1), and the parent returns to `todo` (derived
  *  blocked) until every child is done. It then becomes pickable again in
  *  plain queue order — no head jump (ADR 0003) — to integrate and complete
  *  for real: completion is recorded only once the whole criteria are met. */

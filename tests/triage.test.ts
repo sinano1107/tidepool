@@ -573,7 +573,7 @@ it("displaying a new log entry keeps an open triage session alive", async () => 
 
 it("commit bundles the objections into one repair task per objected task", async () => {
   t = await bootTidepool();
-  quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME); // its review would take the slot first (ADR 0524)
+  quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME); // its review would take the slot first (ADR 0524 決定1)
   const a = await registerWork(t, "work A");
   const b = await registerWork(t, "work B");
   await t.clock.advance(HOUR); // A into the slot

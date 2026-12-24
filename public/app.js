@@ -344,7 +344,7 @@ function TpQueueList({ tasks, onReorder, onFront, headId }) {
           const moved = next.splice(d.index, 1)[0];
           next.splice(d.projected, 0, moved);
           skipFlip.current = true;
-          onReorder(next, d.id, d.projected + 1);
+          onReorder(next, d.id);
         }
       }, reduced() ? 0 : 310);
     };
@@ -390,7 +390,7 @@ function QueueScreen({ data, paused, onTogglePause, spendDown, onSpendDown, onFr
   React.useEffect(() => {
     lucide.createIcons();
   });
-  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Queue"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, "FIFO \xB7 new tasks append \xB7 reorder never resets \xB7 concurrency=1"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 10, minHeight: 30 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: slot.color, textTransform: "uppercase", letterSpacing: "0.08em" } }, "slot"), slot.taskId && /* @__PURE__ */ React.createElement(IdChip, { id: slot.taskId }), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, minWidth: 0, fontSize: "var(--text-sm)", color: !paused && !data.running ? "var(--text-muted)" : "var(--text-body)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, slot.line), /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Queue"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, "FIFO \xB7 new roots append \xB7 children follow their parent \xB7 reorder never resets \xB7 concurrency=1"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 10, minHeight: 30 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: slot.color, textTransform: "uppercase", letterSpacing: "0.08em" } }, "slot"), slot.taskId && /* @__PURE__ */ React.createElement(IdChip, { id: slot.taskId }), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, minWidth: 0, fontSize: "var(--text-sm)", color: !paused && !data.running ? "var(--text-muted)" : "var(--text-body)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, slot.line), /* @__PURE__ */ React.createElement(
     "button",
     {
       onClick: onTogglePause,
@@ -5266,19 +5266,21 @@ function App() {
       say("danger", "failed to close triage session", String(err.message || err));
     }
   };
+  const sayPollFired = (fresh, id) => {
+    if (fresh.pickupHalt) {
+      const { kind, msg, detail } = fresh.pickupHalt.toast;
+      say(kind, msg, detail);
+    } else {
+      say("success", "moved to front \u2014 immediate poll fired", id);
+    }
+  };
   const moveFront = async (id) => {
     try {
       const { poll_fired } = await api("POST /api/tasks/:id/move", { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      if (!poll_fired) {
-        say("info", "moved to front", "reordered only \u2014 press \u2191 again to run it now");
-      } else if (fresh.pickupHalt) {
-        const { kind, msg, detail } = fresh.pickupHalt.toast;
-        say(kind, msg, detail);
-      } else {
-        say("success", "moved to front \u2014 immediate poll fired", id);
-      }
+      if (poll_fired) sayPollFired(fresh, id);
+      else say("info", "moved to front", "reordered only \u2014 press \u2191 again to run it now");
     } catch (err) {
       say("danger", "move failed", String(err.message || err));
     }
@@ -5325,14 +5327,16 @@ function App() {
       say("danger", "spend-down failed", String(err.message || err));
     }
   };
-  const reorder = async (next, movedId, pos) => {
+  const reorder = async (next, movedId) => {
     try {
       const idx = next.findIndex((t) => t.id === movedId);
       const after = idx <= 0 ? null : next[idx - 1].id;
       setData((d) => ({ ...d, queue: next }));
-      await api(`/api/tasks/${movedId}/move`, { after });
-      await refresh();
-      say("info", "queue reordered", `${movedId} \u2192 position ${pos}`);
+      const { poll_fired } = await api("POST /api/tasks/:id/move", { params: { id: movedId }, body: { after } });
+      const fresh = await refresh();
+      const position = fresh.queue.findIndex((t) => t.id === movedId) + 1;
+      if (poll_fired) sayPollFired(fresh, movedId);
+      else say("info", "queue reordered", position === 0 ? movedId : `${movedId} \u2192 position ${position}`);
     } catch (err) {
       await refresh();
       say("danger", "reorder failed", String(err.message || err));

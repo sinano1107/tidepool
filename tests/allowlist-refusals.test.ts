@@ -66,7 +66,7 @@ async function complete(tidepool: Tidepool, taskId: string) {
 
 it("完了報告の行はその task のまとめを載せ、拒否の無い task の完了報告と判断の行は null を載せる", async () => {
   t = await bootTidepool();
-  // refused の完了時レビューは clean より先に枠を取る(ADR 0524)
+  // refused の完了時レビューは clean より先に枠を取る(ADR 0524 決定1)
   quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME);
   const refused = await registerWork(t, "review the parser");
   const clean = await registerWork(t, "review the printer");

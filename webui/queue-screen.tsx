@@ -29,7 +29,7 @@ interface QueueScreenDrag {
 interface TpQueueListProps {
   tasks: QueueScreenTask[];
   /** 省略時は並べ替え不能(triage のプレビューがこの形で使う)。 */
-  onReorder?: (next: QueueScreenTask[], id: string, position: number) => void;
+  onReorder?: (next: QueueScreenTask[], id: string) => void;
   onFront?: (id: string) => void;
   headId?: string | null;
 }
@@ -142,7 +142,7 @@ function TpQueueList({ tasks, onReorder, onFront, headId }: TpQueueListProps) {
           const moved = next.splice(d.index, 1)[0]!;
           next.splice(d.projected, 0, moved);
           skipFlip.current = true;
-          onReorder(next, d.id, d.projected + 1);
+          onReorder(next, d.id);
         }
       }, reduced() ? 0 : 310);
     };
@@ -200,7 +200,7 @@ interface QueueScreenProps {
   onSpendDown: (provider: string, window: string, armed: boolean) => void;
   onFront: (id: string) => void;
   onDoneHuman: (id: string) => void;
-  onReorder: (next: QueueScreenTask[], id: string, position: number) => void;
+  onReorder: (next: QueueScreenTask[], id: string) => void;
 }
 
 /** 停止ではないが pickup を待たせている失敗の1行(後始末の行と同じ「行 + いつ」の形)。 */
@@ -245,7 +245,7 @@ function QueueScreen({ data, paused, onTogglePause, spendDown, onSpendDown, onFr
   return (
     <div style={{ padding: '20px 16px' }}>
       <h1 style={{ fontSize: 'var(--text-xl)', margin: '0 0 2px' }}>Queue</h1>
-      <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 16px' }}>FIFO · new tasks append · reorder never resets · concurrency=1</p>
+      <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 16px' }}>FIFO · new roots append · children follow their parent · reorder never resets · concurrency=1</p>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 10, minHeight: 30 }}>
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: slot.color, textTransform: 'uppercase', letterSpacing: '0.08em' }}>slot</span>

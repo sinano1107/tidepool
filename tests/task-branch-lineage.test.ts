@@ -586,7 +586,7 @@ it("後始末の merge back が conflict しても完了は維持し、workspace
   await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["mine"] });
   commitWork(checkoutOf(t.db, child.id), "shared.txt", "child version\n");
   const unrelated = queueWork(t, "an unrelated root");
-  // 親の系譜の後ろに並ぶので、人間が前へ動かしておく(ADR 0524)
+  // 親の系譜の後ろに並ぶので、人間が前へ動かしておく(ADR 0524 決定1)
   await api(t.baseUrl, "POST", `/api/tasks/${unrelated.id}/move`, { after: null });
 
   await complete(child.id);

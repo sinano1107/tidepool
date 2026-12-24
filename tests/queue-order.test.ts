@@ -62,7 +62,7 @@ it.each(RETURNS)("盤面が %s で todo へ戻した task は拾われる前の�
   expect(ids.flatMap((id) => listEvents(db, id)).filter((e) => e.kind === "task_moved" && e.actor_id === BOARD_ACTOR_ID)).toEqual([]);
 });
 
-// ---- ADR 0524: 子は親についていく ----
+// ---- 子は親についていく(ADR 0524 決定1〜3) ----
 
 const NOW = new Date("2026-12-24T00:00:00.000Z");
 const board = () => openDb(":memory:");
@@ -262,7 +262,7 @@ it("動かした task を分解元に持つ根もついてくる", () => {
   expect(titles(db)).toEqual(["B", "placed", "A"]);
 });
 
-it("同じ2行の間への登録と移動を100回ずつ続けても、sort_key は重複せず順は保たれる(ADR 0524)", () => {
+it("同じ2行の間への登録と移動を100回ずつ続けても、sort_key は重複せず順は保たれる(ADR 0524 決定1・3)", () => {
   const db = board();
   const a = add(db, "A");
   const b = add(db, "B");
@@ -274,6 +274,22 @@ it("同じ2行の間への登録と移動を100回ずつ続けても、sort_key 
   for (const mover of movers) move(db, mover, b);
 
   expect(titles(db)).toEqual(["A", ...registered, "B", ...movers.map((m) => m.title).reverse()]);
+  const keys = listBoard(db).map((t) => t.sort_key);
+  expect(new Set(keys).size).toBe(keys.length);
+});
+
+it("子孫を持つ task を同じ隙間へ続けて動かして振り直しが要っても、系譜ごとの順は保たれ sort_key は重複しない(ADR 0524 決定3)", () => {
+  const db = board();
+  const a = add(db, "A");
+  const families = Array.from({ length: 40 }, (_, i) => {
+    const root = add(db, `f${i}`);
+    split(db, root, [`f${i}a`, `f${i}b`, `f${i}c`]);
+    return root;
+  });
+
+  for (const root of families) move(db, root, a);
+
+  expect(titles(db)).toEqual(["A", ...families.map(({ title }) => [title, `${title}a`, `${title}b`, `${title}c`]).reverse().flat()]);
   const keys = listBoard(db).map((t) => t.sort_key);
   expect(new Set(keys).size).toBe(keys.length);
 });

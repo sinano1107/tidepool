@@ -291,7 +291,7 @@ it("報告せずに終わった session の未 commit の作業が上限を超�
 
 it("決着した task の checkout が上限を超えても停止は立たない —— 成果はもう記録されている", async () => {
   const { task, next, onBranch } = await bigWork({ commit: true });
-  // task の完了時レビューは next より先に枠を取るので、人間が next を前へ動かしておく(ADR 0524)
+  // task の完了時レビューは next より先に枠を取るので、人間が next を前へ動かしておく(ADR 0524 決定1)
   await api(t.baseUrl, "POST", `/api/tasks/${next.id}/move`, { after: null });
   t.containers.hold(task.id);
   const session = String(sessionId(t.db, task.id));

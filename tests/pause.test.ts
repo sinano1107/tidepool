@@ -29,7 +29,7 @@ it("pause 中は scheduler の poll が新規 pickup をしない", async () => 
 
 it("pause 中も実行中タスクは完走し、resume で即時 pickup が発火して先頭から走る", async () => {
   t = await bootTidepool();
-  quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME); // its review would take the slot first (ADR 0524)
+  quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME); // its review would take the slot first (ADR 0524 決定1)
   const running = queueWork(t, "already running");
   const next = queueWork(t, "waits behind it");
   await t.clock.advance(HOUR); // "already running" picked up

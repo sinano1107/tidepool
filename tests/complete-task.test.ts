@@ -12,7 +12,7 @@ afterEach(() => t?.stop());
 
 it("complete_task stores a work task's completion report and ordered tree context", async () => {
   t = await bootTidepool();
-  quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME); // its review would take the slot first (ADR 0524)
+  quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME); // its review would take the slot first (ADR 0524 決定1)
   const first = (
     await api(t.baseUrl, "POST", "/api/tasks", {
       type: "work",

@@ -112,7 +112,7 @@ async function moveMetaReviewToHead(subject: MetaReviewSubject): Promise<void> {
   await api(t.baseUrl, "POST", `/api/tasks/${review.id}/move`, { after: null });
 }
 
-/** 初回の routing meta-review を先頭へ置き、出題で空いた slot を取らせる(setup)—— 監査は root についていく(ADR 0524)ので、後ろに並べると監査が先に走る。 */
+/** 初回の routing meta-review を先頭へ置き、出題で空いた slot を取らせる(setup)—— 監査は root についていく(ADR 0524 決定1)ので、後ろに並べると監査が先に走る。 */
 async function queueRoutingReviewAhead(): Promise<void> {
   await routingMaterialViaWebui(t);
   await startFirstMetaReviewViaWebui(t, "routing");

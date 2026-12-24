@@ -32,7 +32,7 @@ it("未決着・実行中でない親への人間の子追加は成功し、追�
 });
 
 // 承認に回った子の応答は、親の子のうち最後に登録したものを引く
-it("人間が子を後ろへ動かした後でも、承認に回った子の追加は今登録した question を返す(ADR 0524)", async () => {
+it("人間が子を後ろへ動かした後でも、承認に回った子の追加は今登録した question を返す(ADR 0524 決定3)", async () => {
   t = await bootTidepool();
   const parent = queueWork(t, "parent");
   const first = queueChild(t, "first child", parent.id);
