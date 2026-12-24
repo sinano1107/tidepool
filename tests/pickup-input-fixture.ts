@@ -19,7 +19,7 @@ export const issueBacked = (t: Tidepool, github_issue_number: number, issue_repo
   registerTask(t.db, { type: "work", workspace: "lagoon", assignee: "deckhand", github_issue_number, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
 
 /** pickup の入力の1つだけで pickup が飛ばす行を、入力ごとに1つ足す。全部を1つの盤面に足しても、行の理由は1つのまま。 */
-export const ROW_STOPPED_BY: Record<string, (t: Tidepool, issue_repo: string) => Task | Promise<Task>> = {
+export const ROW_STOPPED_BY = {
   "GitHub が読めない": async (t, issue_repo) => {
     const row = issueBacked(t, 49, issue_repo);
     t.github.scriptIssueFailure(new Error("GitHub is down"));
@@ -50,4 +50,4 @@ export const ROW_STOPPED_BY: Record<string, (t: Tidepool, issue_repo: string) =>
     appendEvent(t.db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at: now });
     return repair;
   },
-};
+} satisfies Record<string, (t: Tidepool, issue_repo: string) => Task | Promise<Task>>;

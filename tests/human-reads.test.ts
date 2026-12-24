@@ -5,6 +5,8 @@ import { type Db, openDb } from "../src/db.js";
 import { advanceLogCursor, appendEvent } from "../src/events.js";
 import type { Issue } from "../src/github.js";
 import { readDecisionLog, readQueue } from "../src/human-reads.js";
+import { registerQuarantine, registerResourceStop, workspaceContainmentValue } from "../src/quarantine.js";
+import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { expandIssue, logDecision, raiseIssueVersionQuestion, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
@@ -12,6 +14,7 @@ import { reportProviderUsage } from "../src/throttle.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { FakeContainerRuntime, recordingSpawn } from "./fakes.js";
 import { api, attachChild, bootTidepool, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, holdChildren, makeWorkspace, managementMcpClient, QUIET_EXIT, queueChild, readFollowingNext, type Tidepool } from "./harness.js";
+import { recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 import { bootWithDefaults, elsewhere, issueBacked, ROW_STOPPED_BY } from "./pickup-input-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -120,6 +123,31 @@ it.each<[string, (db: Db) => Partial<Parameters<typeof readQueue>[0]> | void]>([
   expect(frame(occur(db) ?? {})).toEqual(["halts", field]);
 });
 
+it("行の読みが registry を読めずに立てた盤面全体の停止は、その同じ読みの停止の列挙に載る", () => {
+  const db = openDb(":memory:");
+  const root = refusedWork(db);
+  registerTask(db, { type: "work", title: "repair", purpose: "p", completion_criteria: "c", parent_id: root.id }, at, ...HUMAN_WEBUI);
+  recordPrOpenedOutsideConvergence(db, completeOnTaskBranch(db, root, "deckhand", at), 1, at);
+  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", at, payload: { kind: "landing_ended_pr_left", question_ids: [] } });
+  const resolveWorkspace = () => {
+    throw new RegistryUnreadableError(registerResourceStop(db, "registryUnreadable", null, "the registry is broken", at), { cause: new Error("broken") });
+  };
+
+  expect(readQueue({ ...quiet(db), resolveWorkspace }, {}).halts).toEqual([{ kind: "registryUnreadable" }]);
+});
+
+// ADR 0259 決定1 / ADR 0368 決定4: 組の停止が数える場所の名前は、workspace を名指さない行では既定の workspace
+it("既定の workspace と Harness の組の停止は、workspace を名指さない行を skipped に見せる", () => {
+  const db = openDb(":memory:");
+  const unnamed = refusedWork(db);
+  const deps = { ...quiet(db), workspace: { name: "reef", path: "/reef" }, taskExecutionCandidates: implicitTaskExecutionCandidates(db) };
+  const status = () => readQueue(deps, {}).tasks.find(({ id }) => id === unnamed.id)?.status;
+  expect(status()).toBe("todo");
+
+  registerQuarantine(db, "workspaceContainment", workspaceContainmentValue("claude-code", "reef"), "unsafe settings", at);
+  expect(status()).toBe("skipped");
+});
+
 /** setup: 枠の欄の全部と、pickup の入力ごとの飛ばされる行を同時に持つ盤面。 */
 async function stalledQueue(): Promise<Tidepool> {
   const recorder = recordingSpawn();
@@ -139,8 +167,8 @@ async function stalledQueue(): Promise<Tidepool> {
   vi.spyOn(console, "error").mockImplementation(() => {});
 
   // issue 展開の失敗(と、その前の使用量の観測)、続けて poll の失敗
-  const [gitHubUnreadable, ...otherStops] = Object.values(ROW_STOPPED_BY);
-  const unreadable = await gitHubUnreadable!(t, board.issue_repo);
+  const { "GitHub が読めない": gitHubUnreadable, ...otherStops } = ROW_STOPPED_BY;
+  const unreadable = await gitHubUnreadable(t, board.issue_repo);
   registryBroken = true;
   await t.clock.advance(HOUR);
   registryBroken = false;
@@ -155,7 +183,7 @@ async function stalledQueue(): Promise<Tidepool> {
   await skills;
   await t.clock.advance(RECLAIM_TIMEOUT);
 
-  for (const stop of otherStops) await stop(t, board.issue_repo);
+  for (const stop of Object.values(otherStops)) await stop(t);
   elsewhere(t, "no entry", { assignee: "no-entry" });
   elsewhere(t, "runnable");
   const asked = elsewhere(t, "asks the human");

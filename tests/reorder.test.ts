@@ -192,10 +192,10 @@ it("a skipped row at the raw head does not swallow the ↑ of the task below it"
   expect(t.worker.started.map((x) => x.id)).toEqual([runnable.id]);
 });
 
-it.each(Object.keys(ROW_STOPPED_BY))("%sで飛ばされる行が先頭にあっても、その下の行の1回の ↑ は run now になる", async (input) => {
+it.each(Object.entries(ROW_STOPPED_BY))("%sで飛ばされる行が先頭にあっても、その下の行の1回の ↑ は run now になる", async (_input, stopRow) => {
   const board = await bootWithDefaults();
   t = board.t;
-  const stopped = await ROW_STOPPED_BY[input]!(t, board.issue_repo);
+  const stopped = await stopRow(t, board.issue_repo);
   const runnable = elsewhere(t, "runnable");
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((x: any) => x.id === stopped.id).status).toBe("skipped");
 

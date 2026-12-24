@@ -65,7 +65,8 @@ export function readDecisionLog<Omitted extends keyof OmittableLogFields = never
 }
 
 /** queue の枠の欄:「今なぜ pickup が起きないか」。型は wire の契約から —— 口は枠を spread で応答に合成するので、ここで照らさないと
- *  欄の改名が `satisfies` をすり抜ける(spread された欄は excess property 検査の外)。queue と pause の両方が spread するので、両方の行に照らす。 */
+ *  欄の改名が `satisfies` をすり抜ける(spread された欄は excess property 検査の外)。pause も spread するので、
+ *  pause の行が宣言する欄はその行にも照らす(`teardown` は宣言に無い)。 */
 type QueueFrame = Omit<WireContract["GET /api/queue"], "tasks"> & Pick<WireContract["GET /api/pause"], "halts" | "pendingReclaim" | "providerUsage">;
 
 type QueueFrameDeps = Pick<HumanSurfaceDeps, "db" | "queueFailuresJson"> & { reclaim?: Pick<PendingReclaim, "pendingReclaim"> };
@@ -77,7 +78,7 @@ const QUEUE_FRAME: { [Field in keyof QueueFrame]-?: (deps: QueueFrameDeps) => Qu
   halts: ({ db }) => boardHalts(db),
   // ADR 0109 決定2 / GLOSSARY.md「後始末」: 「今なぜ pickup が起きないか」に答える
   // 読み口は、盤面全体の停止の列挙と**並べて**後始末を報せる。想定どおり走っている
-  // 後始末は停止ではなく枠がまだ空いていないだけなので、列挙には入らない —— 人間から
+  // 後始末は停止ではなく slot がまだ空いていないだけなので、列挙には入らない —— 人間から
   // 見れば「タスクは done なのに次が始まらない」であり、説明が無ければ古い停止と
   // 誤読される。**落ちた**後始末だけは列挙の側にも `failedTeardown` として現れ
   // (ADR 0112 決定1)、同じ session について2つが同時に出る —— このフィールドが言う
@@ -94,7 +95,7 @@ const QUEUE_FRAME: { [Field in keyof QueueFrame]-?: (deps: QueueFrameDeps) => Qu
   },
 };
 
-/** 枠のうち `fields` の欄。同期で、何も書かない。 */
+/** 枠のうち `fields` の欄。同期で、何も書かない(行の読みは書きうる —— `readQueue`)。 */
 export function readQueueFrame<Field extends keyof QueueFrame>(deps: QueueFrameDeps, fields: readonly Field[]): Pick<QueueFrame, Field> {
   return Object.fromEntries(fields.map((field) => [field, QUEUE_FRAME[field](deps)]).filter(([, value]) => value !== undefined)) as Pick<QueueFrame, Field>;
 }
@@ -124,28 +125,27 @@ export function pickupInputs(deps: PickupInputDeps) {
 }
 
 /** 人間面の queue の読み。枠は盤面がなぜ静かかを言い、行の `skipped` はその行に固有の資源単位の理由だけを言う(ADR 0068 決定3・4)。
- *  同期で、何も書かない —— 枠と行は同じ瞬間の読みなので食い違わない(ADR 0068 決定6)。 */
+ *  同期の1区間で読むので、枠と行は食い違わない(ADR 0068 決定6)。行を先に読む —— 行の塞ぐ根の判定は registry を読み、読めなければ
+ *  盤面全体の停止を立てて行には出さない(ADR 0403 決定5)。枠を先に読むと、その停止が同じ応答の `halts` から漏れる。 */
 export function readQueue<Omitted extends keyof QueueFrame = never>(
   deps: QueueFrameDeps & PickupInputDeps,
   omitted: Omissions<Omitted>,
 ): Omit<QueueFrame, Omitted> & { tasks: BoardTask[] } {
   const returned = (Object.keys(QUEUE_FRAME) as (keyof QueueFrame)[]).filter((field) => !(field in omitted));
   const inputs = pickupInputs(deps);
-  return {
-    ...(readQueueFrame(deps, returned) as Omit<QueueFrame, Omitted>),
-    // 資源単位の skip(開いた quarantine ADR 0137 決定6・全 entry の除外 ADR
-    // 0110 決定3)に該当するタスクだけが skipped に見える — 盤面全体の停止は
-    // 行に現れず、枠の halts が一度に答える
-    tasks: listQueue(
-      deps.db,
-      inputs.defaultWorkspaceName,
-      inputs.defaultAgentName,
-      inputs.auditorName,
-      inputs.stopped,
-      inputs.entriesAllExcluded,
-      inputs.blockingRoot,
-      inputs.interviewerName,
-      inputs.gitHubUnreadable,
-    ),
-  };
+  // 資源単位の skip(開いた quarantine ADR 0137 決定6・全 entry の除外 ADR
+  // 0110 決定3)に該当するタスクだけが skipped に見える — 盤面全体の停止は
+  // 行に現れず、枠の halts が一度に答える
+  const tasks = listQueue(
+    deps.db,
+    inputs.defaultWorkspaceName,
+    inputs.defaultAgentName,
+    inputs.auditorName,
+    inputs.stopped,
+    inputs.entriesAllExcluded,
+    inputs.blockingRoot,
+    inputs.interviewerName,
+    inputs.gitHubUnreadable,
+  );
+  return { ...(readQueueFrame(deps, returned) as Omit<QueueFrame, Omitted>), tasks };
 }
