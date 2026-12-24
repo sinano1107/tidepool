@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
 import { FAILED_READS, FAILURE_TABLE } from "../src/failure-table.js";
@@ -200,6 +201,25 @@ it("届かない欄は、その段の「どの族にも属さない失敗」と�
   const strays = Object.entries(FAILURE_TABLE).flatMap(([stage, cells]) =>
     Object.entries(cells).filter(([, cell]) => cell.from.kind === "unreached" && cell.to !== cells.unclassified.to).map(([family]) => `${stage}.${family}`));
   expect(strays).toEqual([]);
+});
+
+it("決定と遅れの欄が指す ADR は、表でも読みの宣言でも実在する(ADR 0522 決定3)", () => {
+  const written = new Set(readdirSync(new URL("../docs/adr", import.meta.url)).map((name) => name.slice(0, 4)));
+  const cells = [
+    ...Object.entries(FAILURE_TABLE).flatMap(([stage, column]) => Object.entries(column).map(([family, { from }]) => ({ at: `${stage}.${family}`, from }))),
+    ...Object.entries(FAILED_READS).flatMap(([read, families]) => Object.entries(families).map(([family, from]) => ({ at: `${read}.${family}`, from }))),
+  ];
+  const cited = cells.flatMap(({ at, from }) => ("adr" in from ? [{ at, adr: from.adr }] : []));
+  expect(cited.length).toBeGreaterThan(0);
+  expect(cited.filter(({ adr }) => !written.has(adr.slice(0, 4)))).toEqual([]);
+});
+
+it("GLOSSARY.md「失敗の族」が名付けた族と表の行は、過不足なく対応する", () => {
+  const glossary = readFileSync(new URL("../GLOSSARY.md", import.meta.url), "utf8");
+  const section = glossary.split(/^## /m).find((text) => text.startsWith("失敗の族"))!;
+  const rowOf = (name: string) => (name === "remote の側の失敗" ? "remoteSide" : FAMILIES[name] ? failureFamilyOf(FAMILIES[name]) : `${name} has no row`);
+  const named = [...section.matchAll(/\*\*(.+?)\*\*/g)].map(([, name]) => rowOf(name!));
+  expect(named.sort()).toEqual(Object.keys(FAILURE_TABLE.gateWrapper).sort());
 });
 
 type Declared = keyof typeof FAILED_READS;

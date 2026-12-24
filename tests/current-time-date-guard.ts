@@ -1,5 +1,6 @@
 import { relative } from "node:path";
 import ts from "typescript";
+import { valueSymbolOf } from "./ts-program.js";
 
 /**
  * ADR 0404 決定5 の検出器。(a) Promise を返す関数の、Date か Date の欄を持つ object に解決される引数(`file fn(param)` /
@@ -57,10 +58,7 @@ export function findCurrentTimeDates(program: ts.Program, root: string, permanen
       }
       return false;
     };
-    // `{ now }` の now は property の symbol に解決されるので、値の側の symbol で比べる
-    const refers = (id: ts.Identifier) =>
-      (ts.isShorthandPropertyAssignment(id.parent) ? checker.getShorthandAssignmentValueSymbol(id.parent) : checker.getSymbolAtLocation(id)) === symbol;
-    if (references(sourceFile, (id) => id !== name && refers(id)).some(late)) {
+    if (references(sourceFile, (id) => id !== name && valueSymbolOf(checker, id) === symbol).some(late)) {
       report(`${file} ${nameOf(variable.parent)}: ${name.text}`, name.text);
     }
   };
