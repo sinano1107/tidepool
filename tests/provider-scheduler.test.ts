@@ -13,7 +13,6 @@ import {
   executionSetting,
   HOUR,
   HUMAN_WEBUI,
-  managementMcpClient,
   mcpClient,
   queueWork,
   registerWork,
@@ -480,17 +479,6 @@ it("候補の解決が定義違反で倒れても queue の読み口は 200 を�
   expect(queue.status).toBe(200);
   // 判定できないものを skipped とは言わない —— quarantine の枝がその行を答える
   expect((queue.json.tasks as any[]).find((task) => task.id === drifted.id)?.status).toBe("todo");
-
-  const mcp = await managementMcpClient(t.baseUrl);
-  try {
-    const result = (await mcp.callTool({ name: "list_queue", arguments: {} })) as {
-      content: { text: string }[];
-    };
-    const payload = JSON.parse(result.content[0]!.text);
-    expect(payload.tasks.find((task: any) => task.id === drifted.id).status).toBe("todo");
-  } finally {
-    await mcp.close();
-  }
 });
 
 /* ------------------------------------------------------------------ *

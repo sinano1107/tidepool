@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setPaused } from "../src/pause.js";
-import { api, bootTidepool, HOUR, listQueueViaMcp, queueWork, servedQuarantineQuestion, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HOUR, queueWork, servedQuarantineQuestion, type Tidepool } from "./harness.js";
 
 let t: Tidepool | undefined;
 afterEach(async () => {
@@ -12,8 +12,8 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
-// ADR 0294 決定1: 行の振る舞いは domain 層(tests/scheduler-poll-failure.test.ts)が言う。ここは2つの読み口への写像だけ
-it("最後の poll の失敗は GET /api/queue と list_queue の封筒に同じ欄で載る", async () => {
+// ADR 0294 決定1: 行の振る舞いは domain 層(tests/scheduler-poll-failure.test.ts)が、list_queue が同じ欄を返すことは tests/human-reads.test.ts が言う
+it("最後の poll の失敗は GET /api/queue の封筒に、いつと例外の本文で載る", async () => {
   let broken = false;
   t = await bootTidepool({
     taskExecutionCandidates: () => {
@@ -26,9 +26,7 @@ it("最後の poll の失敗は GET /api/queue と list_queue の封筒に同じ
   await t.clock.advance(HOUR);
   broken = false;
 
-  const expected = { at: t.clock.now().toISOString(), message: "registry is broken" };
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastPollFailure).toEqual(expected);
-  expect((await listQueueViaMcp(t.baseUrl)).lastPollFailure).toEqual(expected);
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastPollFailure).toEqual({ at: t.clock.now().toISOString(), message: "registry is broken" });
 });
 
 /** 投げ続ける候補の読みで、成功を挟まず1時間離れた2回の失敗 → 続く poll の失敗の question(ADR 0294 決定2)。 */

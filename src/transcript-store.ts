@@ -7,6 +7,7 @@ import type { PromptPart } from "./board-prose.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import type { ContainedProcess } from "./process-container.js";
 import type { Harness } from "./registry.js";
+import { settleFailure } from "./unattended-failure.js";
 
 /** 盤面の記録の器(worker transcript を置く dir)への書き込みが fs の例外で落ちた(ADR 0266 決定3)。
  *  どの task の・どの path への書き込みが・どの例外で落ちたかを運ぶ —— 原因の所在は断言しない。 */
@@ -130,7 +131,7 @@ export function recordSession(
         appendFileSync(path, `${CUT_MARK}\n`);
       } catch (err) {
         // 印が書けなくても session は回収済み —— stream の listener から投げて盤面を落とさない
-        console.error(`[transcript] could not mark ${path} as cut:`, err);
+        settleFailure("ledgerCutMark", err, { log: () => console.error(`[transcript] could not mark ${path} as cut:`, err) });
       }
     }
   };
@@ -197,13 +198,16 @@ export class TranscriptStore {
     }
     let reported = false;
     const watch = (file: TranscriptFailure["file"], path: string, out: WriteStream) =>
-      out.on("error", (err: NodeJS.ErrnoException) => {
-        if (reported) return;
-        this.onFailed({ taskId, sessionId, workerSpawnedEventId, error_code: err.code ?? null, message: err.message, file, path: resolve(path) });
-        // ADR 0342 決定5・6: 印は一撃が返った後。盤面のバグで rollback した書き込みは落ちた後始末の question が持つ(受理が書き直す)ので、
-        // 次の fd の error は2行目を書かない
-        reported = true;
-      });
+      out.on("error", (err: NodeJS.ErrnoException) =>
+        settleFailure("transcriptLost", err, {
+          reportOnce: () => {
+            if (reported) return;
+            this.onFailed({ taskId, sessionId, workerSpawnedEventId, error_code: err.code ?? null, message: err.message, file, path: resolve(path) });
+            // ADR 0342 決定5・6: 印は一撃が返った後。盤面のバグで rollback した書き込みは落ちた後始末の question が持つ(受理が書き直す)ので、
+            // 次の fd の error は2行目を書かない
+            reported = true;
+          },
+        }));
     return {
       streamPath,
       stream: watch("stream", streamPath, createWriteStream("", { fd: streamFd })),

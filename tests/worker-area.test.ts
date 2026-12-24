@@ -67,6 +67,22 @@ it.each([
   expect(area.size()).toEqual({ disk: 10_000 * 4096, inodes: 10_000 });
 });
 
+it("空きを読めない区画は尽きたと言わない — 無いことは前提検査が言う", async () => {
+  const { path } = await host();
+
+  expect(workerArea([], { path }).exhausted()).toBeUndefined();
+});
+
+it("盤面の置き場の device を読めない失敗は、不成立に畳まれずに投げられる — 畳むのは区画に書けるかの読みだけ", async () => {
+  const { path, places } = await host();
+  mkdirSync(path);
+  const device = () => {
+    throw new Error("EIO: i/o error, stat");
+  };
+
+  expect(() => workerArea(places, { path, device }).preflight()).toThrow("EIO");
+});
+
 it("inode の数を数えない filesystem では、空きの inode が 0 でも尽きたと読まない", async () => {
   const { path } = await host();
 
