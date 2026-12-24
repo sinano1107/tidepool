@@ -86,37 +86,44 @@ function failingOnceArmed(db: Db, workspace: WorkspaceConfig, failure: Error): {
   };
 }
 
-/** One delivery whose conflict receiver cannot be raised because of `failure`. */
-async function receiverFails(name: string, failure: Error) {
+/** A scene whose merge back conflicts, and one delivery there whose conflict receiver cannot be raised because of `failure`. */
+async function receiverFails(name: string) {
   const scene = await undelivered(name, { conflicting: true });
   const { db, workspace, base, clock } = scene;
-  const compareRefs = vi.fn(() => true);
-  const deliver = () => deliverMergeBacks(db, workspace, workspace.name, base, () => clock.now(), compareRefs, { assigneeDeps: { agentRegistered: failing(failure) } });
-  return { ...scene, compareRefs, deliver };
+  const deliver = (failure: Error, compareRefs = () => true) =>
+    deliverMergeBacks(db, workspace, workspace.name, base, () => clock.now(), compareRefs, { assigneeDeps: { agentRegistered: failing(failure) } });
+  return { ...scene, deliver };
 }
 
-// ADR 0492 決定1
-it.each(named(NAMED_PLACE, GIT_TOOL, HOST, OVER_LIMIT, MOVED, DRIFT, BUNDLED_RESOURCE))("merge back の %s は配達を止める question を立てず、比べ直さずに同じ失敗のまま呼び手に届く", async (_, failure) => {
-  const { db, deliver, compareRefs } = await receiverFails("carry-resource-failure", failure);
-  let thrown: unknown;
-
+/** What `run` throws, or undefined. */
+function thrownBy(run: () => void): unknown {
   try {
-    deliver();
+    run();
   } catch (error) {
-    thrown = error;
+    return error;
   }
+}
 
-  expect(thrown).toBe(failure);
-  expect(compareRefs).toHaveBeenCalledTimes(1);
-  expect(deliveryStops(db)).toEqual([]);
+// ADR 0492 決定1. The failure comes before anything is written, so the cases share a scene.
+it("merge back の資源の故障は、配達を止める question を立てず、比べ直さずに同じ失敗のまま呼び手に届く", async () => {
+  const { db, deliver } = await receiverFails("carry-resource-failure");
+
+  for (const [name, failure] of named(NAMED_PLACE, GIT_TOOL, HOST, OVER_LIMIT, MOVED, DRIFT, BUNDLED_RESOURCE)) {
+    const compareRefs = vi.fn(() => true);
+
+    expect(thrownBy(() => deliver(failure, compareRefs)), name).toBe(failure);
+
+    expect(compareRefs, name).toHaveBeenCalledTimes(1);
+    expect(deliveryStops(db), name).toEqual([]);
+  }
 });
 
 // ADR 0492 決定9
 it.each(named(REGISTRY_STOP, REMEMBERED, DECLARED, REMOTE_MISMATCH, BUG, BUNDLED_BUGS))("merge back の %s は投げず、その書く先への配達を止める question になる", async (_, failure) => {
-  const { db, workspace, target, deliver } = await receiverFails("carry-board-bug", failure);
+  const { db, workspace, target, deliver } = await receiverFails("carry-board-bug");
   vi.spyOn(console, "error").mockImplementation(() => {});
 
-  deliver();
+  deliver(failure);
 
   expect(deliveryStops(db)).toEqual([expect.objectContaining({ question_merge_back_failure_target: target, purpose: expect.stringContaining(failure.message) })]);
   expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
@@ -174,26 +181,24 @@ it.each(named(GIT_TOOL, BUG, BUNDLED_RESOURCE, BUNDLED_BUGS))("Quarantine の受
 
 const READ_FAILURES = named(GIT_TOOL, HOST, DRIFT, REGISTRY_STOP, REMEMBERED, DECLARED, REMOTE_MISMATCH, BUG);
 
-// ADR 0370 決定1
-it.each(READ_FAILURES)("比べる前の候補の読みが %s で落ちれば1回だけ比べ、比べられなければ失敗を投げずに終え、比べられれば同じ失敗のまま投げる", async (_, failure) => {
+// ADR 0370 決定1. Nothing is written, so the cases share a scene.
+it("比べる前の候補の読みが落ちれば1回だけ比べ、比べられなければ失敗を投げずに終え、比べられれば同じ失敗のまま投げる", async () => {
   const { db, workspace, clock, base, target, repair } = await undelivered("candidate-read-failure");
-  const unread = failingOnceArmed(db, workspace, failure);
-  const deliver = (comparable: boolean) => {
-    const compareRefs = vi.fn(() => comparable);
-    whenPrepared(db, UNDELIVERED_READ, unread.arm);
-    let thrown: unknown;
-    try {
-      deliverMergeBacks(db, unread.workspace, workspace.name, base, () => clock.now(), compareRefs);
-    } catch (error) {
-      thrown = error;
-    }
-    expect(compareRefs).toHaveBeenCalledTimes(1);
-    return thrown;
-  };
 
-  expect(deliver(false)).toBeUndefined();
-  expect(deliver(true)).toBe(failure);
-  expect(holds(workspace, target, repair.id)).toBe(false);
+  for (const [name, failure] of READ_FAILURES) {
+    const unread = failingOnceArmed(db, workspace, failure);
+    const deliver = (comparable: boolean) => {
+      const compareRefs = vi.fn(() => comparable);
+      whenPrepared(db, UNDELIVERED_READ, unread.arm);
+      const thrown = thrownBy(() => deliverMergeBacks(db, unread.workspace, workspace.name, base, () => clock.now(), compareRefs));
+      expect(compareRefs, name).toHaveBeenCalledTimes(1);
+      return thrown;
+    };
+
+    expect(deliver(false), name).toBeUndefined();
+    expect(deliver(true), name).toBe(failure);
+    expect(holds(workspace, target, repair.id), name).toBe(false);
+  }
 });
 
 it.each(READ_FAILURES)("収束の書く先の pass が %s で候補を読めなければ、workspace の Quarantine になる", async (_, failure) => {
@@ -242,15 +247,18 @@ it.each(named(DRIFT, REGISTRY_STOP, BUG))("書く先の pass は、%s で解決�
   expect(quarantineQuestion(db, "workspace", "gone")).toBeUndefined();
 });
 
-// ADR 0504 決定4
-it.each(READ_FAILURES)("%s で組の生死を判じられなければ、退かせる理由を答えない", async (_, failure) => {
+// ADR 0504 決定4. It only reads, so the cases share a scene.
+it("組の生死を判じられなければ、退かせる理由を答えない", async () => {
   const { db, workspace, clock, target, repair } = await undelivered("pair-unjudged");
-  const unread = failingOnceArmed(db, workspace, failure);
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-  unread.arm();
 
-  expect(judgedPairRetirement(db, unread.workspace, { target, carried: `refs/heads/task/${repair.id}` }, () => clock.now())).toBeUndefined();
-  expect(logged).toHaveBeenCalledWith(expect.stringContaining("could not judge whether"), failure);
+  for (const [name, failure] of READ_FAILURES) {
+    const unread = failingOnceArmed(db, workspace, failure);
+    unread.arm();
+
+    expect(judgedPairRetirement(db, unread.workspace, { target, carried: `refs/heads/task/${repair.id}` }, () => clock.now()), name).toBeUndefined();
+    expect(logged, name).toHaveBeenLastCalledWith(expect.stringContaining("could not judge whether"), failure);
+  }
 });
 
 const NOT_OPENED = /holds commits the board did not push \([0-9a-f]{40}\)\. The board could not open the workbench \([\s\S]*\); answer again and it opens it again\.$/;
@@ -280,7 +288,7 @@ it.each([
   expect(refused).toContain(stderr);
 });
 
-it.each(named(OVER_LIMIT, DRIFT, REGISTRY_STOP, REMEMBERED, DECLARED, REMOTE_MISMATCH, BUG))("拒否の中で作業台を開く手が %s で落ちても、投げずに拒否文がその理由と答え直しを言う", async (_, failure) => {
+it.each(named(DRIFT, REGISTRY_STOP, REMEMBERED, DECLARED, REMOTE_MISMATCH, BUG))("拒否の中で作業台を開く手が %s で落ちても、投げずに拒否文がその理由と答え直しを言う", async (_, failure) => {
   const { workspace, refusal } = await outsideCommit("workbench-not-opened-typed");
 
   const refused = refusal({ ...workspace, checkRememberedRepo: failing(failure) });

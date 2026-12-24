@@ -2957,7 +2957,8 @@ export function createLanding(deps: LandingDeps): Landing {
   const stopWriteTargets = (name: string) => ({ placeQuarantine: ({ error }: Failure) => quarantineWorkspace(deps.db, name, error, now()) });
   /** ADR 0492 決定4: 書く先の pass —— 根の pass より前に、根の止め(開いている PR、failure question、後始末中の根、registry)を当てずに走る。
    *  名前の場所の故障が人間に出ている workspace には書かない。ref が基準から動いていれば比較がその workspace を Quarantine に落とし、資源の故障で
-   *  運べなければ workspace の Quarantine(決定1)。盤面のバグはその書く先への配達だけを止める question になり、ここへは来ない(決定9)。 */
+   *  運べなければ workspace の Quarantine(決定1)。merge back の盤面のバグはその書く先への配達だけを止める question になる(決定9)。
+   *  候補の読みで投げられた盤面のバグはここへ届き、workspace の Quarantine になる(#3946)。 */
   const deliverToWriteTargets = () => {
     const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
     if (!resolve) return;

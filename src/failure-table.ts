@@ -424,17 +424,19 @@ const CONTAINER_AND_TRANSCRIPT = {
 /** The convergence's write-target pass (ADR 0492 決定4). What `copied` #3946 leaves open is whether a failure is one of the place's resources
  *  (ADR 0492 決定1) or a board bug (決定9). */
 const WRITE_TARGET_PASS = {
-  /** One merge back, and raising the receiver of its conflict. `passOn` goes to `mergeBackPass`, or, from the human door that accepts a repair,
-   *  to that door, which hands nothing to the table. A bundle is opened here (`BUNDLES`). */
+  /** One merge back, and raising the receiver of its conflict. `passOn` goes to `mergeBackPass`. The human door that accepts a repair shares the
+   *  loop but never asks this column: there every failure is rethrown first. A bundle is opened here (`BUNDLES`). */
   mergeBackCarry: {
     ...cells(decided("passOn", "0492 決定1"), "gitTool", "remoteSide", "host"),
-    // Not known to reach here; not `unreached`, because the catch never sent them where it sends the rest
+    refsMoved: decided("passOn", "0370 決定1"),
+    // `namedPlaceSide` and `copyOverLimit` are not known to reach here; not `unreached`, because the catch never sent them where it sends the rest
     namedPlaceSide: decided("passOn", "0492 決定1"),
     copyOverLimit: decided("passOn", "0477 決定3"),
-    refsMoved: decided("passOn", "0370 決定1"),
     drift: copied("passOn", 3946),
     stopRaised: lagging("stopDelivery", "0444 決定1", 5033),
-    ...cells(copied("stopDelivery", 3946), "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    declaredRepo: copied("stopDelivery", 3946),
+    rememberedRepo: lagging("stopDelivery", "0378 決定8", 5144),
+    remoteMismatch: lagging("stopDelivery", "0378 決定3", 5144),
     unclassified: decided("stopDelivery", "0492 決定9"),
     ...cells(
       unreached("stopDelivery"),
@@ -444,12 +446,12 @@ const WRITE_TARGET_PASS = {
   /** One workspace's deliveries. A failure from before the refs were compared may come from a ref that moved, so `compareRefsFirst` compares
    *  them and drops the failure when that stops the workspace; every other failure it throws on to `writeTargetPass`. */
   mergeBackPass: {
-    ...cells(decided("compareRefsFirst", "0370 決定1"), "gitTool", "host", "refsMoved"),
+    ...cells(decided("compareRefsFirst", "0370 決定1"), "gitTool", "remoteSide", "host", "refsMoved"),
     ...cells(copied("compareRefsFirst", 3946), "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "unclassified"),
     stopRaised: copied("compareRefsFirst", 5033),
     ...cells(
       unreached("compareRefsFirst"),
-      "namedPlaceSide", "remoteSide", "copyOverLimit", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "namedPlaceSide", "copyOverLimit", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
       "noReturnLineage", "belongingMark", "checkoutUnreadable",
     ),
   },
@@ -484,7 +486,7 @@ export const FAILURE_TABLE = {
 
 /** Stage → where a bundle (`AggregateError`) goes when one failure in it, at any depth, goes there. A bundle without one, and any bundle at a
  *  stage not named here, goes where `unclassified` does. */
-export const BUNDLES: Partial<Record<keyof typeof FAILURE_TABLE, Cell>> = {
+export const BUNDLES: { [S in keyof typeof FAILURE_TABLE]?: Cell<(typeof FAILURE_TABLE)[S][FailureFamily]["to"]> } = {
   // A write whose rollback failed too: the worktree it left is broken
   mergeBackCarry: copied("passOn", 3946),
 };
@@ -590,15 +592,16 @@ const WRITE_TARGET_READS = {
   },
   /** Opening the workbench a refusal or a question points at. The text says why it did not open. */
   workbenchOpening: {
-    ...counted({ kind: "decided", adr: "0411 決定3" }, "namedPlaceSide"),
     ...counted(
       { kind: "copied", issue: 5112 },
-      "gitTool", "host", "copyOverLimit", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "checkoutUnreadable",
+      "namedPlaceSide", "gitTool", "host", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "checkoutUnreadable",
     ),
-    // The row also holds the workbench that cannot be read, whose type only this read looks at
+    // The row also holds the workbench that cannot be read (`WorkbenchUnreadableError`), which has no family
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted(
       { kind: "unreached" },
+      // `copyOverLimit`: the limit is on what a session wrote (ADR 0477 決定3), and a workbench is no session's
+      "copyOverLimit",
       "remoteSide", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
       "belongingMark",
     ),

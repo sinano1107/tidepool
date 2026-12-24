@@ -7612,8 +7612,8 @@ function stopDeliveryOnBoardBug(db: Db, { taskId, target, error }: { taskId: str
 }
 
 /** 届いていない merge back を1つずつ運ぶ(1つ運ぶたびに読み直す —— 子孫を運んだ子は、親へ運ぶ内容を新しく持つ)。新しい行から運ぶので、深い
- *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に、盤面のバグで落ちた書く先は `onBoardBug` に渡して
- *  この回はもう書かない(`onBoardBug` が無ければ投げる)。資源の故障は投げる。 */
+ *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に、失敗の表の `mergeBackCarry` が
+ *  `stopDelivery` へ送る失敗で落ちた書く先は `onBoardBug` に渡して、この回はもう書かない。残りの失敗と、`onBoardBug` が無いときの失敗は投げる。 */
 function carryMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
@@ -7658,8 +7658,9 @@ function carryMergeBacks(
 
 /** ADR 0492 決定4: 収束の書く先の pass —— その workspace(`root` があればその分解ツリー)の届いていない内容を記録と内容から導き、clean なら
  *  運び、conflict すれば受け手を立てる(ほかの手が専有する書く先には書かない —— 決定5)。根の止め(開いている PR、failure question、後始末中の
- *  根、registry)は当てない。名前の場所の故障が人間に出ている workspace には書かない。書く先への merge back の盤面のバグはその書く先への配達だけを
- *  止める question にする(決定9)。内容を比べられないことと資源の故障は投げる(呼び手が workspace の Quarantine にする、決定1)。merge back は名前の場所の HEAD を動かさないので休止位置へ戻す手は要らない。 */
+ *  根、registry)は当てない。名前の場所の故障が人間に出ている workspace には書かない。書く先への merge back の失敗のうち、盤面のバグ(決定9)など
+ *  失敗の表の `mergeBackCarry` が `stopDelivery` へ送るものは、その書く先への配達だけを止める question にする。残りと、内容を比べられないことは投げる(呼び手が workspace の
+ *  Quarantine にする、決定1)。merge back は名前の場所の HEAD を動かさないので休止位置へ戻す手は要らない。 */
 export function deliverMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
