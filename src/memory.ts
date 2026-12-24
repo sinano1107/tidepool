@@ -1293,7 +1293,7 @@ export function requireDecision(db: Db, eventId: number, taskId: string): number
 
 /** 人間の面(settings の HTTP / 管理MCP)の書き込み欄(spec #586 F)。workspace は null = 盤面全体、
  *  original_title / original_text は人間の原文で、original_language はその申告(管理MCP は原文を送るなら必須、WebUI は送らない
- *  —— ADR 0230)。申告が無ければ写しの一致か表示言語(ADR 0223 決定2)。出所欄は Behavior(任意)と Exemplar(必須)だけが持つ(ADR 0083 追記5 / ADR 0153 決定3)。 */
+ *  —— ADR 0230)。申告が無ければ写しの一致か表示言語(ADR 0223 決定2)。出所欄は Behavior(任意)と Exemplar(supersedes の揃った出所を継ぐときだけ省ける)だけが持つ(ADR 0083 追記5 / ADR 0153 決定3)。 */
 const originalLanguageSchema = z.enum(SUPPORTED_DISPLAY_LANGUAGES).optional();
 const humanEntryFields = {
   workspace: requiredTextSchema.nullable(),
@@ -1354,7 +1354,7 @@ export const metaReviewInvalidationSchema = z.object({ reason: z.enum(INVALIDATI
 /** 人間の面の無効化(ADR 0161 決定4)と提案の invalidate op の理由: meta-review と同じく後継なしで落とすだけで、`rejected` は
  *  提案 question の reject と meta-review の candidate の引退(issue #954)だけが書く。 */
 export const invalidationSchema = metaReviewInvalidationSchema.extend({ reason: metaReviewInvalidationSchema.shape.reason.exclude(["rejected"]) });
-/** 人間の面の移動(ADR 0162 決定4)。workspace null = 盤面全体。エントリ1件は移動先(扉が entry_id を足す)、枝ごとは移動元と移動先と
+/** 人間の面の移動(ADR 0162 決定4)。workspace null = 盤面全体。エントリ1件は移動先(口が entry_id を足す)、枝ごとは移動元と移動先と
  *  統合の申告 merge(ADR 0177 決定2)。 */
 export const memoryMoveSchema = z.object({ workspace: humanEntryFields.workspace, path: requiredTextSchema });
 export const memoryBranchMoveSchema = z.object({

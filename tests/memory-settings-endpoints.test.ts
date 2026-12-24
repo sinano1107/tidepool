@@ -1,12 +1,9 @@
 import { afterEach, expect, it } from "vitest";
-import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
-import { listEventsOfKinds } from "../src/events.js";
 import { defineMemoryBranch, HUMAN_AUTHOR, previewCase, recordKnowledge } from "../src/memory.js";
 import { logDecision, registerTask } from "../src/tasks.js";
 import { fixtureMemoryWrites } from "./declared.js";
 import { FakeTranslationClient } from "./fakes.js";
 import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeRemoteBackedWorkspace, managementMcpClient, registryOf, type Tidepool } from "./harness.js";
-import { makeRegistryAgentCheck } from "./registry-fixture.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -557,11 +554,11 @@ const HUMAN_WRITES = {
 type HumanWrite = (write: keyof typeof HUMAN_WRITES, args: Record<string, unknown>) => Promise<{ refused: false | number | "tool error"; json: any }>;
 
 /** 9つの操作を2つの口のそれぞれから撃つ。`refused` は HTTP の 200 以外の status か管理MCP の tool error、`json` はそのとき拒否文。 */
-async function throughEachMouth(tp: Tidepool, run: (write: HumanWrite, origin: "webui" | "mcp") => Promise<void>) {
+async function throughEachMouth(tp: Tidepool, run: (write: HumanWrite, mouth: "http" | "mcp") => Promise<void>) {
   await run(async (write, { entry_id, ...body }) => {
     const { status, json } = await api(tp.baseUrl, "POST", `/api/settings/memory/${HUMAN_WRITES[write][0].replace(":entry_id", String(entry_id))}`, body);
     return { refused: status !== 200 && status, json: status === 200 ? json : json.error };
-  }, "webui");
+  }, "http");
   const client = await managementMcpClient(tp.baseUrl);
   try {
     const call = toolCaller(client);
@@ -580,20 +577,18 @@ function caseDecision(tp: Tidepool) {
   return logDecision(tp.db, task, "split the migration", "deckhand", tp.clock.now(), "worker");
 }
 
-it("人間が記憶に書く9つの操作は、HTTP からは webui・管理MCP からは mcp の経路で記録に残る(ADR 0036)", async () => {
+it("人間が記憶に書く9つの操作は、両方の口で書いた id だけを返す —— 枝の移動は HTTP が旧 id → 複製の id を、管理MCP が件数と行き先を返す(ADR 0195)", async () => {
   t = await bootTidepool();
   const source_event_id = caseDecision(t);
-  await throughEachMouth(t, async (write, origin) => {
-    /** 書けて、その書き込みの event がどれもこの口の経路を持つこと。返すのはエントリの id。 */
-    const written = async (...args: Parameters<HumanWrite>): Promise<number> => {
-      const before = listEventsOfKinds(t.db, ["memory_entry_created", "memory_entry_invalidated"]).at(-1)?.id ?? 0;
-      const result = await write(...args);
-      expect(result, args[0]).toMatchObject({ refused: false });
-      const events = listEventsOfKinds(t.db, ["memory_entry_created", "memory_entry_invalidated"], { after: before });
-      expect([...new Set(events.map((e) => e.origin))], args[0]).toEqual([origin]);
+  await throughEachMouth(t, async (write, mouth) => {
+    const id = expect.any(Number);
+    /** 応答の欄が `response` ちょうどであること。返すのはエントリの id。 */
+    const written = async (kind: Parameters<HumanWrite>[0], args: Record<string, unknown>, response: unknown = { entry_id: id, event_id: id }): Promise<number> => {
+      const result = await write(kind, args);
+      expect(result, kind).toEqual({ refused: false, json: response });
       return result.json.entry_id;
     };
-    const place = { workspace: null, path: `${origin}/notes` };
+    const place = { workspace: null, path: `${mouth}/notes` };
     const annotations = [{ anchor: "whole", polarity: "imitate", text: "Split it." }];
 
     const replaced = await written("knowledge", { ...place, title: "t", text: "x" });
@@ -601,11 +596,16 @@ it("人間が記憶に書く9つの操作は、HTTP からは webui・管理MCP 
     await written("behavior", { ...place, title: "t", text: "x", addressee: null });
     await written("exemplar", { ...place, title: "t", addressee: null, source_event_id, annotations });
     const kept = await written("knowledge", { ...place, title: "t", text: "y" });
-    await written("fold", { replaces: [replaced], successor_id: kept });
-    await written("move", { entry_id: kept, workspace: null, path: `${origin}/alone` });
-    await written("moveBranch", { workspace: null, path: `${origin}/alone`, to_workspace: null, to_path: `${origin}/carried` });
+    await written("fold", { replaces: [replaced], successor_id: kept }, { entry_id: kept, event_ids: [id] });
+    const moved = await written("move", { entry_id: kept, workspace: null, path: `${mouth}/alone` });
+    const destination = { to_workspace: null, to_path: `${mouth}/carried` };
+    await written(
+      "moveBranch",
+      { workspace: null, path: `${mouth}/alone`, ...destination },
+      mouth === "http" ? { moved: [{ entry_id: moved, successor_id: id }], folded: [] } : { moved: 1, folded: 0, ...destination },
+    );
     const dropped = await written("knowledge", { ...place, title: "t", text: "z" });
-    await written("invalidate", { entry_id: dropped, reason: "capability" });
+    await written("invalidate", { entry_id: dropped, reason: "capability" }, { event_id: id });
     await written("restore", { entry_id: dropped });
   });
 });
@@ -626,26 +626,11 @@ it("重ねた1本の木の門の拒否は、管理MCP では今の英語の文�
 
 it("扉の参照名の門の拒否は、HTTP では 400、管理MCP では tool error に、同じ文で写る(ADR 0173 決定1)", async () => {
   t = await bootTidepool(registryOf(new Set(), new Set(["tidepool"])));
-  await throughEachMouth(t, async (write, origin) => {
-    const refused = (json: string) => ({ refused: origin === "webui" ? 400 : "tool error", json });
+  await throughEachMouth(t, async (write, mouth) => {
+    const refused = (json: string) => ({ refused: mouth === "http" ? 400 : "tool error", json });
     const place = { workspace: "reeef", path: "build", title: "t", text: "x" };
     expect(await write("knowledge", place)).toEqual(refused("unknown workspace: reeef"));
     expect(await write("behavior", { ...place, addressee: "ghost" })).toEqual(refused("unknown agent: ghost"));
-  });
-});
-
-it("組み込みの auditor は registry の合成エントリとして宛先に通る(ADR 0173 決定1)", async () => {
-  t = await bootTidepool({ agentRegistered: await makeRegistryAgentCheck() });
-  const source_event_id = caseDecision(t);
-  await throughEachMouth(t, async (write) => {
-    const place = { workspace: null, path: "habits", title: "t" };
-    for (const [kind, body] of [
-      ["behavior", { ...place, text: "x" }],
-      ["exemplar", { ...place, source_event_id, annotations: [{ anchor: "whole", polarity: "imitate", text: "Split it." }] }],
-    ] as const) {
-      expect(await write(kind, { ...body, addressee: DEFAULT_AUDITOR_NAME })).toMatchObject({ refused: false });
-      expect((await write(kind, { ...body, addressee: "ghost" })).json).toBe("unknown agent: ghost");
-    }
   });
 });
 

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
+import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { listEventsOfKinds } from "../src/events.js";
 import { type HumanMemoryDoorDeps, humanMemoryDoor } from "../src/human-memory-door.js";
 import { listMemoryEntries } from "../src/memory.js";
@@ -7,8 +8,9 @@ import { logDecision, registerTask } from "../src/tasks.js";
 import { declared } from "./declared.js";
 import { FakeClock } from "./fakes.js";
 import { HUMAN_WEBUI, registryOf } from "./harness.js";
+import { makeRegistryAgentCheck } from "./registry-fixture.js";
 
-/** 人間の記憶の書き込みの扉(ADR 0525 決定4・5)の domain 層: 名義、参照名の門、宣言の読み直し。口の写し(status・tool error・経路)は
+/** 人間の記憶の書き込みの扉(ADR 0525 決定4・5)の domain 層: 名義、参照名の門、宣言の読み直し。口の写し(応答・status・tool error)は
  *  tests/memory-settings-endpoints.test.ts、store の書き込みそのものは tests/memory.test.ts が言う。 */
 function board(registry: Omit<HumanMemoryDoorDeps, "db" | "clock"> = {}) {
   const db = openDb(":memory:");
@@ -26,18 +28,29 @@ function board(registry: Omit<HumanMemoryDoorDeps, "db" | "clock"> = {}) {
   return { db, clock, door, source_event_id, storeEventsOf };
 }
 
-it("4つの記録は人間が書き手のエントリを、渡された経路の人間の event として残す", () => {
-  const { door, source_event_id, storeEventsOf } = board();
-  const place = { workspace: null, path: "notes" };
+/** 4つの記録を、path を変えながら撃つ(Definition は枝ごとに1つ)。 */
+function recorders({ door, source_event_id }: ReturnType<typeof board>) {
+  let n = 0;
+  const path = () => `habits/${n++}`;
   const annotations = [{ anchor: "whole" as const, polarity: "imitate" as const, text: "Split it." }];
+  return {
+    addressed: {
+      behavior: (workspace: string | null, addressee: string | null) => door.recordBehavior({ workspace, addressee, path: path(), title: "t", text: "x" }),
+      exemplar: (workspace: string | null, addressee: string | null) => door.recordExemplar({ workspace, addressee, path: path(), title: "t", source_event_id, annotations }),
+    },
+    unaddressed: {
+      knowledge: (workspace: string | null) => door.recordKnowledge({ workspace, path: path(), title: "t", text: "x" }),
+      definition: (workspace: string | null) => door.defineBranch({ workspace, path: path(), text: "x" }),
+    },
+  };
+}
 
-  for (const write of [
-    () => door.recordKnowledge({ ...place, title: "t", text: "x" }),
-    () => door.defineBranch({ ...place, text: "x" }),
-    () => door.recordBehavior({ ...place, title: "t", text: "x", addressee: null }),
-    () => door.recordExemplar({ ...place, title: "t", addressee: null, source_event_id, annotations }),
-  ]) {
-    expect(storeEventsOf(write)).toMatchObject([
+it("4つの記録は人間が書き手のエントリを、渡された経路の人間の event として残す", () => {
+  const b = board();
+  const { addressed, unaddressed } = recorders(b);
+
+  for (const record of [...Object.values(addressed), ...Object.values(unaddressed)]) {
+    expect(b.storeEventsOf(() => record(null, null))).toMatchObject([
       { kind: "memory_entry_created", actor_id: "human", origin: "mcp", payload: { entry: { state: "approved", author: { activity: "human", name: "human" } } } },
     ]);
   }
@@ -59,23 +72,6 @@ it("畳み・無効化・移動・枝の移動・復元は、人間の event と
   expect(storeEventsOf(() => door.restore({ entry_id: dropped }))).toMatchObject([{ kind: "memory_entry_created", ...human }]);
 });
 
-/** 4つの記録を、path を変えながら撃つ(Definition は枝ごとに1つ)。 */
-function recorders({ door, source_event_id }: ReturnType<typeof board>) {
-  let n = 0;
-  const path = () => `habits/${n++}`;
-  const annotations = [{ anchor: "whole" as const, polarity: "imitate" as const, text: "Split it." }];
-  return {
-    addressed: {
-      behavior: (workspace: string | null, addressee: string | null) => door.recordBehavior({ workspace, addressee, path: path(), title: "t", text: "x" }),
-      exemplar: (workspace: string | null, addressee: string | null) => door.recordExemplar({ workspace, addressee, path: path(), title: "t", source_event_id, annotations }),
-    },
-    unaddressed: {
-      knowledge: (workspace: string | null) => door.recordKnowledge({ workspace, path: path(), title: "t", text: "x" }),
-      definition: (workspace: string | null) => door.defineBranch({ workspace, path: path(), text: "x" }),
-    },
-  };
-}
-
 it("4つの記録は registry に無い宛先・workspace を名前つきで拒み、null と registry にある名前は通す(ADR 0173 決定1)", () => {
   const { addressed, unaddressed } = recorders(board(registryOf(new Set(["deckhand"]), new Set(["tidepool"]), undefined, { declareRepos: true })));
 
@@ -89,6 +85,15 @@ it("4つの記録は registry に無い宛先・workspace を名前つきで拒�
     expect(() => record("tidepol")).toThrow("unknown workspace: tidepol");
     expect(() => record("tidepool")).not.toThrow();
     expect(() => record(null)).not.toThrow();
+  }
+});
+
+it("組み込みの auditor は registry の合成エントリとして宛先に通る(ADR 0173 決定1)", async () => {
+  const { addressed } = recorders(board({ agentRegistered: await makeRegistryAgentCheck() }));
+
+  for (const record of Object.values(addressed)) {
+    expect(() => record(null, DEFAULT_AUDITOR_NAME)).not.toThrow();
+    expect(() => record(null, "ghost")).toThrow("unknown agent: ghost");
   }
 });
 
