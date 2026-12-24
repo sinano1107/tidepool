@@ -313,7 +313,7 @@ export function readBudgeted<A extends Record<string, unknown>, R>(
 
 /** 書き込みの ack に載せる task の識別と状態(ADR 0195)。本文(purpose・完了基準・完了報告など)は呼び手が持っているか get_task で読む。 */
 const taskAck = ({ id, type, status, assignee, raw_assignee }: BoardTask) => ({ id, type, status, assignee, raw_assignee });
-/** ADR 0516 決定8 */
+/** ADR 0516 決定8: 赤と分かっているのは変更ごとの知識なので、workspace でなく根に付ける。 */
 const LEAVE_CI_RED =
   "Roots only: refused on a task with a parent. true tells the board to leave red CI on this root's pull request alone: no rerun, no wait for the protected branch and " +
   "no CI repair; it asks you in the merge question at once (on an external pull request it says so in a comment). false or omitted: the board pursues red CI.";
@@ -1027,7 +1027,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   server.registerTool(
     "edit_task",
     {
-      description: withDefinitions("Edit the unconsumed fields of a human-authored task.", "reviewFlag", "riskFlag"),
+      description: withDefinitions("Edit the unconsumed fields of a human-authored task.", "reviewFlag", "riskFlag", "ciRepair"),
       inputSchema: {
         task_id: z.string(),
         title: z.string().optional(),
@@ -1202,7 +1202,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "each target without staking production work on it. An Interview takes title, hypothesis, tier (the tier it measures) and " +
         "interview_targets, and optionally measured_work, evidence_task_ids, review_tier, workspace (the real environment its root reads) " +
         `and assignee (the board's Interviewer when omitted); it takes no purpose or completion_criteria. ${TASK_ACK_DESCRIPTION} ` +
-        "A child registered with parent_id also returns `warning` when the parent's workbench holds commits not taken in yet (take_in_work).", "tier", "settled", "interview", "reviewFlag", "riskFlag"),
+        "A child registered with parent_id also returns `warning` when the parent's workbench holds commits not taken in yet (take_in_work).", "tier", "settled", "interview", "reviewFlag", "riskFlag", "ciRepair"),
       inputSchema: {
         type: z.string(),
         title: z.string().optional(),

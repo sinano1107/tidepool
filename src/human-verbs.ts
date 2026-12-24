@@ -176,7 +176,7 @@ import {
   unsettledOpenersOf,
   whyNoReturnDestination,
 } from "./tasks.js";
-import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, stopResolverByBoard, teardownStep, type UnclosedSessionCheck, writeStopping, writeStoppingFallingResolver } from "./teardown.js";
+import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, teardownStep, type UnclosedSessionCheck, writeStopping, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
@@ -1842,7 +1842,7 @@ export function editThroughHumanDoor(
     // ADR 0492 決定7: 人間担当への付け替えは生きている解き手を倒す —— 走っていれば盤面が同じ行為でその session を終わらせる(ADR 0304 決定1)
     const resolver = input.assignee === HUMAN_ACTOR_ID && !isHumanAssigned(task) ? liveResolverOn(deps.db, `task/${task.id}`) : undefined;
     const edit = () => editTask(deps.db, task, input, at, origin, resolver);
-    if (resolver !== undefined && getTask(deps.db, resolver)!.status === "in_progress") stopResolverOrRefuse(deps, resolver, at, edit);
+    if (resolver !== undefined && getTask(deps.db, resolver)!.status === "in_progress") writeStopping(deps.db, deps.stopSession, resolver, at, edit);
     else if (input.leave_ci_red && task.pr_number !== null) {
       const pr = task.pr_number;
       // ADR 0516 決定9: 印を付けた同じ transaction で、盤面が追っている CI の赤を止める
@@ -1860,12 +1860,6 @@ export function editThroughHumanDoor(
     }
     throw err;
   }
-}
-
-/** 人間の扉が倒す走っている解き手(`stopResolverByBoard`)—— 止められなければ何も書かずに拒む。 */
-function stopResolverOrRefuse(deps: { db: Db; stopSession?: StopSession }, resolverId: string, at: Date, act: () => void): void {
-  const refusal = stopResolverByBoard(deps.db, deps.stopSession, resolverId, at, act);
-  if (refusal) throw new DomainError(`cannot stop task ${resolverId}: ${refusal}`);
 }
 
 /** One human stop door: the handle checks the slot before the domain transaction writes. */
@@ -1924,7 +1918,7 @@ export async function cancelThroughHumanDoor(
             },
           }
         : falling !== undefined
-          ? { taskId: falling, stop: (cancel) => stopResolverOrRefuse(deps, falling, at, cancel) }
+          ? { taskId: falling, stop: (cancel) => writeStopping(deps.db, deps.stopSession, falling, at, cancel) }
           : undefined,
     );
     deps.pollNow();

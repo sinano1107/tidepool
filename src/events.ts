@@ -320,7 +320,7 @@ export type EventPayload =
   | { kind: "ci_red_fell"; pr_number: number; head: string; failed_checks: string[]; reason: "repaired_red" | "limit" | "leave_ci_red" }
   // ADR 0516 決定9: 盤面が最後に push した head の赤を追うのを、人間の hold か「CI の赤を追わない」の印で止めた —— 再実行・保護ブランチの待ちと再実行・
   // 走らせ直しを捨て、`cancelled_task_id` は一緒に cancel した CI 修理子(か宛先の question)。止めた行為と同じ transaction で根へ刻む。
-  // 撃った再実行の結果を盤面がまだ読んでいなくても刻む
+  // head の CI はもう緑かもしれない —— 撃った再実行の結果を盤面がまだ読んでいなくても、再実行で緑になったと読んだ後でも刻む
   | { kind: "ci_pursuit_stopped"; pr_number: number; head: string; reason: CiPursuitStop; cancelled_task_id?: string }
   // ADR 0227 決定2: 盤面が開いている PR へ修理を push した —— 盤面名義の外向きの行為で、`pr_opened` と並んで
   // その sha の head の check 未報告の猶予の起点になる

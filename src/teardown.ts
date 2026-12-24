@@ -527,14 +527,15 @@ export function redoReleasesOverLimit(
   return owed();
 }
 
-/** ADR 0304 決定1 / ADR 0482 決定4 / ADR 0492 決定7・8: 盤面が走っている解き手を倒す —— その session を止める手の中で、解き手の cancel を含む `act` と後始末の
- *  印を1つの transaction で書く。止められなければ何も書かず、止められない理由を返す(観測は読み直しに任せて捨て、人間の扉は拒否にする)。 */
-export function stopResolverByBoard(db: Db, stopSession: StopSession | undefined, resolverId: string, now: Date, act: () => void): string | undefined {
+/** ADR 0304 決定1: 盤面が走っている task を倒す —— 解き手(ADR 0482 決定4 / ADR 0492 決定7・8)か、CI 修理子の cancel の範囲で走っている task(ADR 0516 決定9)。
+ *  その session を止める手の中で、task の cancel を含む `act` と後始末の印を1つの transaction で書く。止められなければ何も書かず、止められない理由を
+ *  返す(観測は読み直しに任せて捨て、人間の扉は拒否にする)。 */
+export function stopRunningTaskByBoard(db: Db, stopSession: StopSession | undefined, taskId: string, now: Date, act: () => void): string | undefined {
   if (!stopSession) return "session stopping is unavailable";
-  return stopSession(resolverId, () =>
+  return stopSession(taskId, () =>
     db.transaction(() => {
       act();
-      markTeardown(db, resolverId, now);
+      markTeardown(db, taskId, now);
     })(),
   );
 }
@@ -550,7 +551,7 @@ export function writeStoppingFallingResolver<T>(db: Db, stopSession: StopSession
 export function writeStopping<T>(db: Db, stopSession: StopSession | undefined, falling: string | undefined, now: Date, write: (stopped?: string) => T): T {
   if (falling === undefined) return write();
   let written: { value: T } | undefined;
-  const refusal = stopResolverByBoard(db, stopSession, falling, now, () => {
+  const refusal = stopRunningTaskByBoard(db, stopSession, falling, now, () => {
     written = { value: write(falling) };
   });
   if (refusal) throw new DomainError(`cannot stop task ${falling}: ${refusal}`);

@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
-import { editTask, logDecision, registerTask } from "../src/tasks.js";
+import { editTask, logDecision, pickupTask, registerTask } from "../src/tasks.js";
 import { api, bootTidepool, HUMAN_WEBUI, queueWork, type Tidepool } from "./harness.js";
 
 // ADR 0516 決定8: 根は「CI の赤を追わない」(`leave_ci_red`)を持てる。既定(null)は追う。workspace の欄と同じく子は持たない。
@@ -31,14 +31,14 @@ it("登録と Edit の API で、根に leave_ci_red を付け外しでき、変
   ]);
 });
 
-it("印だけの編集は、実行中の根にも通る", async () => {
-  t = await bootTidepool();
-  const { id } = (await api(t.baseUrl, "POST", "/api/tasks", content("running"))).json;
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json.status).toBe("in_progress");
+it("印だけの編集は、実行中の根にも通る", () => {
+  const db = openDb(":memory:");
+  const now = new Date("2026-12-25T00:00:00Z");
+  const root = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
+  const running = pickupTask(db, root, "worker", now)!;
+  expect(running.status).toBe("in_progress");
 
-  const edited = await api(t.baseUrl, "PATCH", `/api/tasks/${id}`, { leave_ci_red: true });
-
-  expect([edited.status, edited.json.leave_ci_red]).toEqual([200, 1]);
+  expect(editTask(db, running, { leave_ci_red: true }, now, "webui").leave_ci_red).toBe(1);
 });
 
 it("印だけの編集は agent が文面を書いた根にも通り、文面の編集は拒まれたまま", () => {
