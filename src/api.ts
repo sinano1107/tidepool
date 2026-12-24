@@ -20,13 +20,14 @@ import {
 import { DomainError } from "./domain-error.js";
 import { type ChildDraftContext, draftCompletion, draftTask } from "./draft.js";
 import { advanceLogCursor, hideTaskCheckoutLocations, listEventsForHumans } from "./events.js";
-import { applyExecutionSettingsChange, executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
+import { executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
 import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
 import { questionAnnotations, readDecisionLog } from "./human-reads.js";
+import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
   addIssueCommentThroughHumanDoor,
@@ -69,7 +70,6 @@ import {
   metaReviewSettingsChangeSchema,
   readMetaReviewSettings,
   readMetaReviewStatus,
-  startFirstMetaReview,
 } from "./meta-review.js";
 import { whyInvalidOffset } from "./pace-offset-rule.js";
 import {
@@ -665,6 +665,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   } = deps;
   const { issueContent, vapidPublicKey, hostSkills, githubTokenFile, translationClient, retrospectiveCalls } = http;
   const memoryDoor = humanMemoryDoor(deps, "webui");
+  const settingsDoor = humanSettingsDoor(deps, "webui");
   const router = Router();
   router.use(json());
   /** 「この行は全 entry が除外されているか」。scheduler の poll が同じ式を、同じ
@@ -1406,7 +1407,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(result.failure.kind === "not_found" ? 404 : 400), result.failure.kind === "running_task" ? result.failure satisfies WireContract["POST /api/tasks/:id/cancel 400"] : { error: result.failure.error });
       return;
     }
-    sendJson(res, result.value);
+    // 捨てた done の work は載せない(ADR 0525 決定6)
+    sendJson(res, result.value.task);
   });
 
   // Interview の root の retry(ADR 0267 決定4): 拒否は回答の拒否と同じ 409
@@ -1710,15 +1712,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
 
   // 1 リクエスト = 1 変更(行の upsert / 削除、段の挿入・編集・改名・削除、Provider 順位、優先
   // 順位の既定、盤面既定の段、判断の段、agent の既定ティア)。不正値(未知の Provider / ティア / 優先順位、負の価格、順列でない
-  // 順位)はこの入口で弾く。保存後は provider-pace-offsets と同じく即時再評価(issue #296)
-  router.post(
-    "/settings/execution",
-    validatedWrite(executionSettingsChangeSchema, async (change) => {
-      applyExecutionSettingsChange(db, change, "webui", clock.now(), { listAgents: agentAdmin?.list });
-      pollNow();
-      return readExecutionSettingsWithQuarantine(db);
-    }),
-  );
+  // 順位)はこの入口で弾く
+  router.post("/settings/execution", validatedWrite(executionSettingsChangeSchema, settingsDoor.changeExecutionSettings));
 
   // spec #586 C / issue #592: spawn 注入のトークン上限。次の spawn から効くので再評価は無い
   router.get("/settings/memory", (_req, res) => {
@@ -1770,11 +1765,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   });
   router.post(
     "/settings/meta-review/first",
-    validatedWrite(firstMetaReviewSchema, ({ subject }) => {
-      const { id } = startFirstMetaReview(db, subject, "webui", clock.now(), agentAdmin?.list);
-      pollNow();
-      return { id } satisfies WireContract["POST /api/settings/meta-review/first"];
-    }),
+    validatedWrite(firstMetaReviewSchema, (input) => settingsDoor.startFirstMetaReview(input) satisfies WireContract["POST /api/settings/meta-review/first"]),
   );
   router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, memoryDoor.recordKnowledge));
   router.post("/settings/memory/definitions", validatedWrite(humanDefinitionSchema, memoryDoor.defineBranch));

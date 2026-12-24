@@ -14,7 +14,6 @@ import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { listEventsForHumans } from "./events.js";
 import {
-  applyExecutionSettingsChange,
   executionSettingsChangeSchema,
   interviewTargetSchema,
   PRIORITY_FIELD_DESCRIPTION,
@@ -24,6 +23,7 @@ import {
 } from "./execution-setting.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
 import { type OmissionSource, questionAnnotations, readDecisionLog } from "./human-reads.js";
+import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
   addIssueCommentThroughHumanDoor,
@@ -79,7 +79,6 @@ import {
   metaReviewSettingsChangeSchema,
   readMetaReviewSettings,
   readMetaReviewStatus,
-  startFirstMetaReview,
 } from "./meta-review.js";
 import { GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -334,6 +333,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   /** その task を直接 cancel したときに捨てられる done の work(ADR 0271 決定5)。閉じた根の述語は cancel の門と同じ1本。 */
   const discardsOf = (taskId: string) => directCancelDiscards(deps.db, getTask(deps.db, taskId)!, blockingRoot);
   const memoryDoor = humanMemoryDoor(deps, "mcp");
+  const settingsDoor = humanSettingsDoor(deps, "mcp");
   const server = wrapEveryVerb(
     new McpServer({ name: "tidepool-management", version: "0.0.0" }, { instructions: MANAGEMENT_MCP_INSTRUCTIONS }),
     { db: deps.db, clock: deps.clock, surface: "management" },
@@ -733,16 +733,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "Takes effect at the next pickup or Board call.", "tier", "settled", "learner", "metaReview", "boardCall", "builtInAgent"),
       inputSchema: { change: executionSettingsChangeSchema },
     },
-    async ({ change }) => {
-      try {
-        applyExecutionSettingsChange(deps.db, change, "mcp", deps.clock.now(), { listAgents: deps.agentAdmin?.list });
-      } catch (err) {
-        if (err instanceof DomainError) return toolError(err.message);
-        throw err;
-      }
-      deps.pollNow();
-      return toolResult(readExecutionSettingsWithQuarantine(deps.db));
-    },
+    async ({ change }) => domainResult(() => settingsDoor.changeExecutionSettings(change)),
   );
   server.registerTool(
     "read_memory_settings",
@@ -802,12 +793,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "unsettled task or proposal question of the subject is open. Returns the id of the registered meta-review.", "settled", "metaReview"),
       inputSchema: firstMetaReviewSchema.shape,
     },
-    async ({ subject }) =>
-      domainResult(() => {
-        const { id } = startFirstMetaReview(deps.db, subject, "mcp", deps.clock.now(), deps.agentAdmin?.list);
-        deps.pollNow();
-        return { id };
-      }),
+    async (input) => domainResult(() => settingsDoor.startFirstMetaReview(input)),
   );
   // spec #586 F / issue #593: the human's memory surface. No approve verb (ADR 0152):
   // wording the human writes here is approved on write, and AI-drafted wording is approved
@@ -1046,8 +1032,6 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
       inputSchema: { task_id: z.string(), reason: requiredTextSchema.optional(), stop_approval: requiredTextSchema.optional() },
     },
     async ({ task_id, reason, stop_approval }) => {
-      // cancel の後は根が cancelled で読みが空になるので先に読む(ADR 0271 決定5)。gate にはしない
-      const discarded = getTask(deps.db, task_id) ? discardsOf(task_id) : [];
       const result = await cancelThroughHumanDoor(
         deps,
         task_id,
@@ -1056,7 +1040,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "mcp",
         stop_approval,
       );
-      return result.ok ? toolResult({ ...taskAck(result.value), discarded }) : toolError(result.failure.error);
+      return result.ok ? toolResult({ ...taskAck(result.value.task), discarded: result.value.discarded }) : toolError(result.failure.error);
     },
   );
   server.registerTool(

@@ -374,12 +374,14 @@ const quarantineRow = (provider: Provider, model: string) => {
 };
 const SONNET = { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-6", effort: "medium", price_in: 2, price_out: 10 } as const;
 
-/** settings タブと管理MCP —— 1つの変更を撃つ2つの扉。 */
-const doors: Array<[string, (change: unknown) => Promise<void>]> = [
+/** settings タブと管理MCP —— 1つの変更を撃ち、応答の設定を返す2つの扉。 */
+const doors: Array<[string, (change: unknown) => Promise<any>]> = [
   [
     "POST /api/settings/execution",
     async (change) => {
-      expect((await api(t.baseUrl, "POST", "/api/settings/execution", change)).status).toBe(200);
+      const res = await api(t.baseUrl, "POST", "/api/settings/execution", change);
+      expect(res.status).toBe(200);
+      return res.json;
     },
   ],
   [
@@ -387,13 +389,24 @@ const doors: Array<[string, (change: unknown) => Promise<void>]> = [
     async (change) => {
       const client = await managementMcpClient(t.baseUrl);
       try {
-        expect(((await client.callTool({ name: "change_execution_settings", arguments: { change } })) as any).isError).not.toBe(true);
+        const res = (await client.callTool({ name: "change_execution_settings", arguments: { change } })) as any;
+        expect(res.isError).not.toBe(true);
+        return JSON.parse(res.content[0].text);
       } finally {
         await client.close();
       }
     },
   ],
 ];
+
+it.each(doors)("実行設定の変更の応答は、変更後の設定(%s)", async (_door, change) => {
+  t = await bootTidepool();
+
+  const returned = await change({ setting: "provider_rank", value: ["openai", "anthropic", "moonshot"] });
+
+  expect(returned.providerRank).toEqual(["openai", "anthropic", "moonshot"]);
+  expect(returned).toEqual(await state());
+});
 
 it.each(doors)("Quarantine 中の行の model を新しい行の追加 → 古い行の delete_row で差し替えると、question は回答なしで盤面名義に決着する(%s)", async (_door, change) => {
   t = await bootTidepool();
