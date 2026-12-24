@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   type CheckoutEntry,
   type CheckoutRead,
@@ -263,6 +263,24 @@ describe("checkSkillFrontmatter", () => {
     writeFileSync(join(parent, "cmds", "run.md"), "body\n");
     symlinkSync(join(parent, "cmds"), join(root, ".claude/commands"));
     expect(claudeWithheldSkills(root, []).map(({ name }) => name)).toEqual(["run"]);
+  });
+
+  it("読めない file は checkout に無いのと同じに読む —— CLI の辿り方で開けた command だけが、鍵を判じられないものとして閉じる", async () => {
+    const root = join(await tempDir("tidepool-unreadable-"), "ws");
+    const unreadable = [".claude/skills/shut/SKILL.md", ".claude/commands/shut.md", ".claude/commands/grp"];
+    for (const path of [...unreadable.slice(0, 2), ".claude/commands/grp/run.md"]) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), skill("hooks: x\n"));
+    }
+    symlinkSync("gone.md", join(root, ".claude/commands/dangling.md"));
+    for (const path of unreadable) chmodSync(join(root, path), 0);
+    onTestFinished(() => chmodSync(join(root, ".claude/commands/grp"), 0o755));
+
+    const read = checkoutFileReader(root);
+    expect([...unreadable, ".claude/commands/gone.md"].map(read)).toEqual([undefined, undefined, undefined, undefined]);
+    expect(claudeWithheldSkills(root, ["shut"])).toEqual([
+      { name: "shut", path: ".claude/commands/shut.md", unparseable: "the command is behind a link the board does not follow inside the checkout" },
+    ]);
   });
 
   it("この repo の skill は許す鍵だけなので全部通る", () => {
