@@ -1066,7 +1066,7 @@ const CONVERGENCE_READS = {
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
   },
   /** The record of a push, read back after the push has landed. Unreadable, the root goes on as pushed, to the ref check that stops the place. */
-  pushedRecord: counted({ kind: "decided", adr: "0526 決定4" }, "gitTool", "host"),
+  pushedRecord: counted({ kind: "decided", adr: "0427 決定2" }, "gitTool", "host"),
   /** Comparing a workspace's refs before the write-target pass writes there. What stops the place is `landingRefCheck`'s; the row of `unclassified`
    *  also holds the types it answers with, which only the landing looks at (ADR 0522 決定8). */
   writeTargetRefs: {
@@ -1220,13 +1220,8 @@ const REF_BASELINE_READS = {
   /** The target of a checkout move that may have stopped part-way, for the note a refusal carries. Unreadable leaves the note out: the refusal
    *  stands without it. */
   stalledCheckoutMove: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
     ...counted({ kind: "copied", issue: 3913 }, "gitTool", "host"),
-    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
-    ...counted(
-      { kind: "unreached" },
-      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
-      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
-    ),
   },
   /** The deletion door's commit for a name that left the registry. Unreadable, the exit says so, not that the board found none. */
   deletionCommit: {

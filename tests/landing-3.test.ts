@@ -1833,7 +1833,7 @@ it.each([
   expect(openQuarantineValues(db, "workspace")).toEqual([workspace.name]);
   expect(quarantineQuestion(db, "workspace", workspace.name)?.purpose).toContain(quarantine ? "repair the checkout" : "could not verify refs");
   expect(promotionFailures(db, work.id)).toEqual([]);
-  // ADR 0526 決定4: 記録を読み返せなくても、届いた push は届いたと刻む
+  // ADR 0427 決定2: 記録を読み返せなくても届いた push は届いたと刻み、場所は後の ref の確認で止まる
   expect(boardEvents(db, work.id, "pr_branch_pushed")).toHaveLength(1);
 });
 

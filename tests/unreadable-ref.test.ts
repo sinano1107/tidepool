@@ -85,7 +85,8 @@ type Damage = [form: string, ref: string, breaks: Break];
 const BROKEN: Damage[] = [
   ["ゴミの入った loose ref", KEEP, looseHolding("garbage\n")],
   ["空の loose ref", KEEP, looseHolding("")],
-  ["権限で読めない loose ref", KEEP, withoutPermission],
+  // root reads a file without permission, so nothing breaks
+  ...(process.getuid?.() === 0 ? [] : [["権限で読めない loose ref", KEEP, withoutPermission] satisfies Damage]),
   ["packed-refs の先頭の壊れた行", "refs/heads/aaa", packedLine],
   ["packed-refs の途中の壊れた行", KEEP, packedLine],
 ];

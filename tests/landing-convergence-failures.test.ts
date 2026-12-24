@@ -351,6 +351,23 @@ it.each(FETCH_FAILURES)("落ちた push の後に出元 repo の head を %s で
   expect(listEvents(c.db, c.work.id).filter(({ kind }) => kind === "pr_branch_pushed")).toEqual([]);
 });
 
+it.each(named(GIT_TOOL, HOST))("push が %s で落ちれば、記録の読み返しの失敗に数えず、push を記録せずに push の失敗を昇格の失敗にする", async (_, failure) => {
+  const c = await pushedRoot("failed-push-typed", { pr: "recorded" });
+  const token = failingToken(HOST, false);
+  const landing = createLanding({ defaultAgentName: "tako", db: c.db, clock: c.clock, workspace: c.workspace, github: c.github, githubAuth: token.githubAuth });
+  c.github.scriptPushFailure(failure);
+  const prepare = c.github.preparePush.bind(c.github);
+  vi.spyOn(c.github, "preparePush").mockImplementation(async (input) => {
+    const push = await prepare(input);
+    token.arm();
+    return push;
+  });
+
+  expect(await convergeOn(landing, c.work.id)).toEqual({ kind: "failed", reason: "promotion_failed", error: failure.message });
+
+  expect(listEvents(c.db, c.work.id).filter(({ kind }) => kind === "pr_branch_pushed")).toEqual([]);
+});
+
 /** An auto-merge PR with CI green, and what the paths of its head answer. */
 async function reviewedPr(name: string, { resolveWorkspace, resolveAuthority = () => profile("escalate") }: { resolveWorkspace?: (workspace: WorkspaceConfig) => WorkspaceConfig; resolveAuthority?: () => ReturnType<typeof profile> } = {}) {
   const pr = await openPushedPr(name, "auto_if_ci_green");

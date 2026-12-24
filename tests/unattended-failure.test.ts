@@ -697,7 +697,7 @@ it("issue の答えが届いた後の宣言の確かめは、drift と宣言と�
 });
 
 it("届いた push の記録の読み返しは、git の道具の失敗と host の失敗だけを「読めない」に数える", () => {
-  expect(declared("pushedRecord").unreadable).toEqual({ "決定 0526 決定4": ["git の道具の失敗", "host の失敗"] });
+  expect(declared("pushedRecord").unreadable).toEqual({ "決定 0427 決定2": ["git の道具の失敗", "host の失敗"] });
 });
 
 it("remote が宣言と揃うかの読みは、宣言と実態のずれだけを「揃っていない」に数える", () => {

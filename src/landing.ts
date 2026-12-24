@@ -2764,7 +2764,7 @@ export function createLanding(deps: LandingDeps): Landing {
               recordHeadRepo(deps.db, task.id, headRepo);
               pushed = true;
             }));
-          // ADR 0526 決定4: 届いた push は、記録を読み返せなくても失敗ではない —— 後の ref の確認が場所を止める(ADR 0427 決定2)
+          // ADR 0427 決定2: 届いた push は記録を読み返せなくても先へ進み、後の ref の確認が場所を1つの止まりで止める
           if (!written.ok && !pushed) throw written.reason;
           return null;
         });

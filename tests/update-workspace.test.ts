@@ -584,7 +584,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     expect(git(fork, "rev-parse", "task/bbb")).toBe(sha);
   });
 
-  // ADR 0526 決定4: 読み返せないのは送った後 —— 送れたタスクブランチを「送れなかった」と言わない
+  // issue #5149: 読み返せないのは送った後 —— 送れたタスクブランチを「送れなかった」と言わない
   it.each([false, true])("送った後に記録を読み返せなければ、送ったが盤面が ref を確かめられなかったと言い、撃ち直しは送れたものを送り直さない(送れなかったタスクブランチもある = %s)", async (someRejected) => {
     const { entry, workspace, sha, fork, calls, set } = await headRepoBoard();
     git(workspace.path, "branch", "task/ccc");

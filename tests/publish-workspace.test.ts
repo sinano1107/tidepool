@@ -252,7 +252,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     ]);
   });
 
-  // ADR 0526 決定4: 読み返せないのは push と registry の commit が済んだ後 —— 済んだ publish を「失敗した」と言わない
+  // issue #5149: 読み返せないのは push と registry の commit が済んだ後 —— 済んだ publish を「失敗した」と言わない
   it("registry の commit の後に写しを読み返せなければ、publish は済んだと答え、盤面が ref を確かめられなかったと言い、直した後の比較が書き込みを記録する", async () => {
     const { registryDir, deps, checkout } = await makeBoard();
     const workspace = { name: "sandbox", path: checkout };

@@ -451,8 +451,7 @@ function writeHeadRepo(db: Db, workspace: WorkspaceConfig, next: HeadRepoIdentit
       }
     }
     if (failures.length > 0) {
-      const text = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
-      throw new Error(`setting the head repo of workspace ${name} failed: ${text(err)}; rolling it back failed: ${failures.map(text).join("; ")}`, { cause: err });
+      throw new Error(`setting the head repo of workspace ${name} failed: ${reasonOf(err)}; rolling it back failed: ${failures.map(reasonOf).join("; ")}`, { cause: err });
     }
     throw err;
   }
@@ -648,7 +647,8 @@ function sendTaskBranches(db: Db, workspace: WorkspaceConfig, headRepo: string, 
       }
     }, { reason: "head_repo_send", taskId: null, at: now });
   } catch (err) {
-    // ADR 0526 決定4: 書く前の記録を読めなければ何も送っていない。送った後に読み返せなければ、送れたものは送れたと言う
+    // ADR 0526 決定4: 書く前の記録を読めなければ何も送っていない。
+    // issue #5149: 済んだ操作は失敗と呼ばない —— 送った後に読み返せなければ、送れたものは送れたと言う
     if (!sending) throw new HeadRepoTaskBranchesNotSentError(workspace.name, headRepo, `no task branch was sent to it: ${reasonOf(err)}.`);
     unconfirmed = reasonOf(err);
   }
@@ -923,8 +923,7 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
       // ADR 0391 決定3: the remembered repo folds by the check's own rule —— back to the value before the announcement only once origin is gone
       attempt(() => assertRememberedRepo(deps.db, { name, path: dir, repo: fresh.repo }, now()));
       if (failures.length > 0) {
-        const text = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
-        throw new Error(`publish of workspace ${input.name} failed: ${text(err)}; rolling it back failed: ${failures.map(text).join("; ")}`, { cause: err });
+        throw new Error(`publish of workspace ${input.name} failed: ${reasonOf(err)}; rolling it back failed: ${failures.map(reasonOf).join("; ")}`, { cause: err });
       }
       throw err;
     }
@@ -936,7 +935,7 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
   try {
     writeBoardRefs(deps.db, { name: input.name, path: dir }, writes, publish, { reason: "publish", taskId: null, at: now() }, () => announcePublishedRepo(deps.db, declaration));
   } catch (err) {
-    // ADR 0526 決定4: push も registry の commit も済んだ後の読み返しの失敗は、publish の失敗ではない
+    // issue #5149: 済んだ操作は失敗と呼ばない —— push も registry の commit も済んだ後の読み返しの失敗は、publish の失敗ではない
     if (!published) throw err;
     unconfirmed = ` But the board could not confirm the ref it wrote for that branch in the checkout: ${reasonOf(err)}.`;
   }

@@ -132,7 +132,6 @@ import {
   stagingHostStep,
   stashEntries,
   throwIfDangling,
-  UnreadableRefError,
   type WorktreeChange,
   WorktreeStatusError,
   withBoardGit,
@@ -3876,9 +3875,7 @@ function fixTaskAndUnstartedAncestors(
     const actual = current.get(ref);
     if (actual === undefined) {
       // ADR 0427 決定1: 一覧が黙って飛ばす行き先の無い symref と、ref が無い場合を区別する。
-      if (gitAnswers(() => gitListing(workspace.path, ["symbolic-ref", "--quiet", "--no-recurse", ref]))) {
-        throw new UnreadableRefError(`git could not read ${ref} before the task branch was fixed: the symbolic ref has no resolved value.`);
-      }
+      throwIfDangling(workspace.path, ref);
       continue;
     }
     const expected = baseline.get(ref);
@@ -3947,7 +3944,7 @@ export function resolveTaskBranchLineage(
     beforeFixing?: { defaultWorkspaceName: string | undefined };
   } = {},
 ): { branch: string | undefined; outlivedForkSource: boolean; noReturn?: true; landedTip?: string; landedBy?: string; missingTips?: MissingLandedTip[] } {
-  const readingRefs = () => {
+  const beforeFirstRefRead = () => {
     beforeRefRead?.();
     beforeRefRead = undefined;
   };
@@ -3957,7 +3954,7 @@ export function resolveTaskBranchLineage(
   if (transparentToLineage(task.type)) {
     // ADR 0380 決定3: 失われた親のブランチは git で読まない —— 死んだ task に残る RCA は保護ブランチを読む
     if (task.parent_id && taskBranchLostInForce(db, task.parent_id)) return { branch: undefined, outlivedForkSource: false };
-    if (task.parent_id) readingRefs();
+    if (task.parent_id) beforeFirstRefRead();
     return {
       branch:
         task.parent_id && taskBranchExists(workspace, task.parent_id)
@@ -3986,7 +3983,7 @@ export function resolveTaskBranchLineage(
     }
     // 候補が保護ブランチなら、その ref は最初の ref の読み(`beforeRefRead`)より前に読む —— 下の内容の読みは覚えた値を使う
     if (candidate === undefined) readProtectedRef();
-    readingRefs();
+    beforeFirstRefRead();
     // ADR 0500 決定2: 着地を終えた記録を持つ祖先は内容で読み直さずに飛ばし、着地した tip を覚える。ADR 0421 決定5 の、ブランチが名前の場所に無い
     // 祖先を読まずに飛ばす形もこれに含まれる。tip の commit が名前の場所に無ければ(別の checkout で登録し直した名前)、下は今の比較(ADR 0507)で読む
     const tip = landedTipForLineage(db, ancestor.id);
