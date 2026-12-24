@@ -27,7 +27,7 @@ it.each([
   ["DELETE", "/api/profiles/risky", {}],
 ] as const)("registry が読めないと、%s %s は 503 を返す", async (method, path, body) => {
   const unreadable = async (): Promise<never> => {
-    throw new RegistryUnreadableError(new Error("workspaces.yaml does not parse"));
+    throw new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "workspaces.yaml does not parse" });
   };
   t = await bootTidepool({
     workspaceAdmin: { create: unreadable, update: unreadable, publish: unreadable, delete: unreadable },

@@ -1,12 +1,15 @@
 import { readFileSync } from "node:fs";
 import { DomainError } from "./domain-error.js";
+import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 
 /** 盤面が撃つ gh の固定の版(ADR 0402 決定1)。正本は repo 直下の `gh-cli-version` の1か所で、導入スクリプト
  *  (`scripts/install-gh.sh`)も同じファイルを読む。 */
 export const GH_CLI_VERSION = /^version=(\S+)$/m.exec(readFileSync(new URL("../gh-cli-version", import.meta.url), "utf8"))![1]!;
 
 /** gh を撃つ前の版の読みが宣言と一致しなかった(読めなかったことも含む)—— 「gh の版」の Quarantine の契機(ADR 0402 決定2・3)。 */
-export class GhVersionError extends DomainError {}
+export class GhVersionError extends DomainError {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "ghVersion";
+}
 
 /** 人間の verb と読みの拒否の文: 版の門の拒否なら版の不一致を名指し(ADR 0402 決定3)、それ以外は呼び手の一般の文。 */
 export const ghRefusalText = (err: unknown, generic: string): string => (err instanceof GhVersionError ? err.message : generic);

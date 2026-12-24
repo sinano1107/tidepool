@@ -82,6 +82,7 @@ import {
   type UnreadWorktree,
 } from "./events.js";
 import { sessionHaltQuestion } from "./failed-teardown.js";
+import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import {
   applyInstructionReplacement,
   type BaseWorktree,
@@ -216,7 +217,7 @@ import {
   remoteBranchSha,
   type WorkspaceEntry,
 } from "./registry.js";
-import { type RegistryUnreadableError, raisedRegistryStop } from "./registry-unreadable-error.js";
+import { raisedRegistryStop } from "./registry-unreadable-error.js";
 import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
@@ -297,10 +298,12 @@ import {
   teardownUnfinishedUnder,
   wasOverCopyLimit,
 } from "./tasks.js";
+import { PickupGateError } from "./unattended-failure.js";
 import { ownWithheldSectionsMismatch, SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
 import { BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
+export { PickupGateError } from "./unattended-failure.js";
 
 /** The board's workspace: registry name + path of a real git checkout. The
  *  branch discipline and the slot-release tree rule (issue #8) act on it —
@@ -387,6 +390,7 @@ export function workspacesBaseDirSource(configured: string | undefined): Workspa
 /** A task's `workspace` (or the board's default) names a workspace absent
  *  from the registry — registry drift (issue #26). */
 export class UnknownWorkspaceError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "drift";
   /** `registry`: 名前を引いた registry —— B9 の文が削除の扉の commit を探す先(ADR 0401 決定5)。 */
   constructor(public readonly workspaceName: string, public readonly registry?: Pick<RegistrySource, "dir" | "mode">) {
     super(`unknown workspace: ${workspaceName}`);
@@ -468,22 +472,9 @@ export function recordedInterviewRoom(db: Db, rootId: string): WorkspaceConfig |
   return path === undefined ? undefined : { name: rootId, path };
 }
 
-/** ADR 0433 決定5: host の失敗(disk が満ちた git を含む)は段の型(名前の場所の側・pickup の門)に包み直さず、そのまま段ごとの host の線へ
- *  届ける —— 包む手は `hostFailure(cause) ?? 包んだ型` と書く。 */
+/** ADR 0433 決定5: host の失敗(disk が満ちた git を含む)は段の型(名前の場所の側)に包み直さず、そのまま段ごとの host の線へ
+ *  届ける —— 包む手は `hostFailure(cause) ?? 包んだ型` と書く(pickup の門の包みは表に訊く、`PickupGateError.of`)。 */
 const hostFailure = (cause: unknown): CheckoutHostError | undefined => (cause instanceof CheckoutHostError ? cause : undefined);
-
-/** ADR 0329 決定10: 落ちた項の説明と場所を pickup / 解除で共有する。作るのは `of` だけ。 */
-export class PickupGateError extends Error {
-  private constructor(readonly place: WorkspaceConfig, cause: unknown, describe?: string) {
-    super(`${cause instanceof Error ? cause.message : String(cause)}${describe ? `\n\nThe check that failed: ${describe}` : ""}`, { cause });
-  }
-
-  /** ADR 0399 決定5: 根の記録と宣言の食い違いは場所の失敗でなく根の止まり —— 包まずにそのまま返し、どの呼び手にも素で届く。ADR 0433 決定5:
-   *  host の失敗も場所の失敗ではない —— 包まずに返す。ADR 0444 決定4: 止まりを立て済みの registry の失敗も同じ。 */
-  static of(place: WorkspaceConfig, cause: unknown, describe?: string): PickupGateError | DeclaredRepoMismatchError | CheckoutHostError | RegistryUnreadableError {
-    return cause instanceof DeclaredRepoMismatchError || raisedRegistryStop(cause) ? cause : (hostFailure(cause) ?? new PickupGateError(place, cause, describe));
-  }
-}
 
 /** pickup の門(ADR 0329 追記 決定7・8): task が開く場所すべてを、走る場所を開く**前**に種類付きで列挙し、種類ごとの一覧を撃つ。
  *  集合は停止の門(tasks.ts の `openedPlaceNamesSql`)が数える名前に含まれる(停止の門は受験者の `workspace` 列の実環境も数える、
@@ -1249,7 +1240,9 @@ export class RoomCopyStrictError extends Error {
 
 /** ADR 0433 決定4: 盤面が名前の場所の状態を観測して投げる失敗 —— 名前の場所を直せば通る。fetch の失敗(`NamedPlaceFetchError`)の読み手は
  *  子の型だけを読む: 文の整形と拒否が違う。 */
-export class NamedPlaceSideError extends Error {}
+export class NamedPlaceSideError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "namedPlaceSide";
+}
 
 /** ADR 0492 決定1: merge back の conflict —— 内容の状態で、名前の場所の故障ではない。止めるのは書く先だけで、workspace の Quarantine にしない。
  *  `carried` は運ばれる側の `task/<id>`(ADR 0382 決定1)。 */
@@ -4158,6 +4151,7 @@ function writeWithWorktree(db: Db, workspace: WorkspaceConfig, oldTip: string, t
 /** 帰り先の無い系譜の task の fork 元を問われた —— その task の失敗で、出口は cancel(ADR 0421 決定3)。名前の場所は quarantine しない。
  *  登録の床と人間の扉が先に拒むので、届くのは削除の扉が着地を終える前に登録された task だけである。 */
 export class NoReturnLineageError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "noReturnLineage";
   constructor(task: Pick<Task, "id">, taken: NoReturnAncestor) {
     super(`task ${task.id} has no branch to return to: ${noReturnCause(taken)}. Cancel task ${task.id}.`);
   }
@@ -4648,6 +4642,7 @@ function headValue(workspace: WorkspaceConfig): string {
 /** ADR 0373 決定13: 最初の撮りの確認に落ちた —— 落ちた workspace の Quarantine はもう立っていて、`stop` がそれを名指す。
  *  撮りに来た task(や着地)はこの停止で待つ(spec #3273)。 */
 export class FirstCaptureRefusedError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "firstCaptureRefused";
   constructor(readonly stop: ResourceStop) {
     super(stop.reason);
   }
@@ -4656,6 +4651,7 @@ export class FirstCaptureRefusedError extends Error {
 /** ADR 0373 決定13: 最初の撮りの確認が名前を引く口が、registry に名前が無い以外の理由で落ちた —— 引けない名前に数えず、どの名前の
  *  Quarantine でもない失敗にする。止まりを立て済みの `RegistryUnreadableError` は包まずに素で投げる(ADR 0444 決定4)。 */
 export class FirstCaptureRegistryReadError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "firstCaptureUnresolved";
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
   }
@@ -4789,7 +4785,9 @@ function remoteAgrees(assertMatches: (workspace: WorkspaceConfig) => void, works
   }
 }
 
-export class WorkspaceRepoMismatchError extends DomainError {}
+export class WorkspaceRepoMismatchError extends DomainError {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "rememberedRepo";
+}
 
 /** A disagreement with what the board remembered is a workspace stop (ADR 0378 決定6〜8): quarantine the workspace, then throw. */
 function stopOnRememberedRepo(db: Db, name: string, reason: string, now: Date): never {
@@ -4995,7 +4993,9 @@ export function declaredRepoDisagreement(db: Db, taskId: string, current: Pick<W
   return stop(`the board has no record of the head repo its PR #${prNumber} was pushed from`, declaresHead);
 }
 
-export class DeclaredRepoMismatchError extends DomainError {}
+export class DeclaredRepoMismatchError extends DomainError {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "declaredRepo";
+}
 
 /** ADR 0399 決定1・3: a prior task branch records that preparation reached the repo. A pickup stopped before then can still try for the first time. */
 export function pickupRepoCheck(db: Db, task: Task, now: () => Date, resolveRegistered: WorkspaceResolver | undefined) {
@@ -5146,7 +5146,9 @@ function recordedRef(db: Db, workspaceName: string, ref: string): string | undef
 /** 基準の比較で動いた ref が見つかった —— pickup と解放は workspace quarantine に落とし(pickup は repo アクセスの案内を付けない ——
  *  fetch の失敗ではなく、案内は repo アクセスの失敗の瞬間だけのもの、ADR 0067 決定2)、完了の門は資源の停止を登録せず session を回収し
  *  (ADR 0424 決定2・3)、受理のやり直しは回答の拒否として投げる。 */
-export class RefsMovedError extends Error {}
+export class RefsMovedError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "refsMoved";
+}
 
 /** ADR 0064 の不変条件の1つの比較器で、通れば2値行を畳む(ADR 0351 決定2・4): ref がすべて基準の値のままであることを要求する ——
  *  移動・削除・新規作成のいずれも違反で、削除が最も静かな破壊であるからこそ「動いたものだけを見る」綴りは選ばない(ADR 0064 決定2)。

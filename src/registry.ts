@@ -7,6 +7,7 @@ import { z } from "zod";
 import { isNonAgentActorId } from "./actor-id.js";
 import { withDefinitions } from "./board-terms.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
+import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import { git, gitBytesWithInput, splitCatFileBatch } from "./git.js";
 import {
   authedFetch,
@@ -260,6 +261,7 @@ export function isBuiltInAgentName(name: string): boolean {
  *  absent from the registry — the agent-name generalization of
  *  UnknownWorkspaceError (ADR 0012 / issue #36). */
 export class UnknownAgentError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "unresolvableAgent";
   constructor(public readonly agentName: string) {
     super(`unknown agent: ${agentName}`);
   }
@@ -273,6 +275,7 @@ export class UnknownAgentError extends Error {
  *  名指す定義もこの型だが、投げるのは pickup 解決だけである(issue #1648。
  *  登録の門は UnknownAuthorityProfileError で拒む)。 */
 export class InvalidAgentDefinitionError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "unresolvableAgent";
   constructor(
     public readonly agentName: string,
     public readonly reason: string,
