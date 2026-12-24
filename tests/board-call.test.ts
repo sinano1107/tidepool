@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { type BoardCallSpec, createBoardCalls, type PtyBoardCallSpec, readOutput } from "../src/board-call.js";
 import { claudeBoardCallSpec } from "../src/claude-board-call-spec.js";
 import { execThrough } from "../src/claude-worker.js";
@@ -43,10 +43,10 @@ const readAll = (proc: ContainedProcess) => {
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(onReclaimTimeout?: (reason: string, clock: FakeClock) => void, onAllotmentHit: () => void = () => {}) {
+function setup(onReclaimTimeout?: (reason: string, clock: FakeClock) => void, onAllotmentHit: () => void = () => {}, spawn?: ConstructorParameters<typeof FakeContainerRuntime>[0]) {
   const { calls: spawns, ...recorder } = recordingSpawn();
   const clock = new FakeClock();
-  const runtime = new FakeContainerRuntime(recorder.spawn);
+  const runtime = new FakeContainerRuntime(spawn ?? recorder.spawn);
   const area = new FakeWorkerArea();
   const containers = new ProcessContainers(runtime, area);
   const quarantined: string[] = [];
@@ -691,6 +691,38 @@ it("本文送信中のEPIPEは成功した出力があっても失敗となり�
   t.processes[0]!.stdin.emit("error", Object.assign(new Error("broken pipe"), { code: "EPIPE" }));
   expect(await result).toBeNull();
   expect(t.runtime.forceReclaims).toHaveLength(1);
+});
+
+it.each([
+  ["起こす手が投げれば", true],
+  ["起こした process が error を出せば", false],
+])("%s、process は生まれておらず、口は null を返して容器を回収する(ADR 0136)", async (_, throws) => {
+  const missing = Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT", syscall: "spawn claude" });
+  const t = setup(undefined, undefined, throws ? () => { throw missing; } : undefined);
+  const result = t.calls.call(spec, readAll);
+  if (!throws) {
+    await t.spawned(1);
+    t.emitError(missing);
+  }
+  expect(await result).toBeNull();
+  expect(t.runtime.forceReclaims).toEqual(t.runtime.created);
+});
+
+it("置き場を消せなくても、呼び出しの答えはそのまま返り、消せなかった dir は log が名指す", async () => {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => said.mockRestore());
+  const t = setup();
+  onTestFinished(() => chmodSync(t.area.path, 0o755));
+  let place = "";
+
+  const answer = await t.calls.call.inArea("tidepool-config-", async (dir) => {
+    place = dir;
+    chmodSync(t.area.path, 0o555);
+    return "ok";
+  });
+
+  expect(answer).toBe("ok");
+  expect(said.mock.calls).toEqual([[`[board-call] could not remove ${place}:`, expect.objectContaining({ code: "EACCES" })]]);
 });
 
 it.each([["解決"], ["reject"]])("置き場は worker の区画の下に呼び出しの間だけ空で在り、%s の後には無い(ADR 0354 決定1 / ADR 0477 決定4)", async (settle) => {
