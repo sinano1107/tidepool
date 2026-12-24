@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
-import { questionAnnotations } from "../src/memory.js";
+import { questionAnnotations } from "../src/human-reads.js";
 import { type RegisterTaskInput, registerTask } from "../src/tasks.js";
 import { HUMAN_WEBUI } from "./harness.js";
 

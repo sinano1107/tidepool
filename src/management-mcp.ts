@@ -22,7 +22,7 @@ import {
   withAgentTiers,
 } from "./execution-setting.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { readDecisionLog } from "./human-reads.js";
+import { type OmissionSource, questionAnnotations, readDecisionLog } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
@@ -69,7 +69,6 @@ import {
   memoryMoveSchema,
   memorySettingsChangeSchema,
   previewCaseWithLineIds,
-  questionAnnotations,
   readMemorySettings,
   rebuildMemoryIndex,
   TOKENIZER,
@@ -257,8 +256,31 @@ WebUI themselves. This implies:
   you for log awareness, relay what you read; the same entries will still
   appear the next time they skim the log in the WebUI.`;
 
+/** question の注釈の説明を欄ごとに持つ —— 欄を足して説明を書かなければ型検査が落ちる(ADR 0525 決定8)。説明の無い欄は出所を宣言する。文に並ぶのはこの順。 */
+const QUESTION_ANNOTATION_DESCRIPTIONS: Record<keyof ReturnType<typeof questionAnnotations>, string | OmissionSource> = {
+  landing: "null for a general question; for a landing question, `blocked_by` says why a `merge` answer would be rejected right now — `attached_children`, `live_receivers` (a merge conflict into a branch it lands is still unresolved: a conflict resolver is working on it, or its merge back workbench question is open) or `objections` — or null when it would be accepted; `ci_repair`, present while a CI repair the board raised for the PR's red CI, or the question choosing its assignee, is unsettled, is that task's id; `ci_protected_branch_wait`, present while the board waits on the protected branch before rerunning the PR's red CI, has `base`, the protected branch commit the failed run tested, and `result`, why it waits — `failure`, `cancelled` or `unreported` (that commit's CI was red, cancelled, or reported nothing)",
+  approval: "for a child-approval question, whether approving raises the parent's risk; otherwise null",
+  blocking: "the id of the parent task it holds up, or null",
+  moved: "for a memory proposal, one element per pinned entry moved since the proposal was shown: `id` is the entry as pinned, `tail_id` is where it lives now with its current `path` / `scope`, and an answer applies to `tail_id`",
+  needs_comment: "the answers that `answer_question` refuses without a non-blank comment; empty when every answer takes an optional one",
+  free_text: "false when an answer must match one of the item's options verbatim, or for a recipient question one of `recipient.candidates`; true when free text is accepted",
+  option_descriptions: "option → one line saying what that answer does and who acts next; empty when the question carries none",
+  held_checkout: "on a question the board raised after setting a task checkout's work aside: `held`, whether the board holds this question's task checkout — while it does, the question takes only `discard` or `redo_set_aside`, and neither closes it — and `board`, how many task checkouts the board holds and their total size in bytes as recorded when it took them, `at_least` when a count stopped at its limit; otherwise null",
+  allowlist_refusals: "for an escalation, failure or premise-breach question, those of its parent's worker sessions; for a stop-reason question, those of the stopped task: `command` for shell commands and `domain` for network destinations, each present only when some session could be refused that way, with `refused`, each refused text and how many times it was refused, and `unobserved`, true when the board did not observe some session for it; null when none was observed or for any other question",
+  recipient: "for a recipient question: `candidates`, the assignees that can take it now with the default agent first as the initial choice, and `description`, what answering with one of them does; answer_question takes one of `candidates` or the item's option, and refuses any other name; otherwise null",
+  discards: "for a failure or premise-breach question, the done work that holds an artifact on its task branch, as `id` and `title`, which its cancel option discards; otherwise empty",
+  only_this_target: "true when the question's parent is an Interview examinee: the answer and comment reach only this target of the Interview — tell the human so; otherwise false",
+  cancel_may_end_interview: "true when, in addition, the question has a cancel option: if no other target of this Interview is done or still unsettled, the Interview ends too — tell the human so; otherwise false",
+  settled_by_observation: { kind: "undecided", issue: 4277 },
+  room_rca_choice: { kind: "undecided", issue: 4277 },
+};
+
+const describedAnnotations = Object.entries(QUESTION_ANNOTATION_DESCRIPTIONS).flatMap(([field, description]) =>
+  typeof description === "string" ? [`\`${field}\` (${description})`] : [],
+);
 const QUESTION_ANNOTATIONS_DESCRIPTION =
-  "A question also carries `landing` (null for a general question; for a landing question, `blocked_by` says why a `merge` answer would be rejected right now — `attached_children`, `live_receivers` (a merge conflict into a branch it lands is still unresolved: a conflict resolver is working on it, or its merge back workbench question is open) or `objections` — or null when it would be accepted; `ci_repair`, present while a CI repair the board raised for the PR's red CI, or the question choosing its assignee, is unsettled, is that task's id; `ci_protected_branch_wait`, present while the board waits on the protected branch before rerunning the PR's red CI, has `base`, the protected branch commit the failed run tested, and `result`, why it waits — `failure`, `cancelled` or `unreported` (that commit's CI was red, cancelled, or reported nothing)), `approval` (for a child-approval question, whether approving raises the parent's risk; otherwise null), `blocking` (the id of the parent task it holds up, or null), `moved` (for a memory proposal, one element per pinned entry moved since the proposal was shown: `id` is the entry as pinned, `tail_id` is where it lives now with its current `path` / `scope`, and an answer applies to `tail_id`), `needs_comment` (the answers that `answer_question` refuses without a non-blank comment; empty when every answer takes an optional one), `free_text` (false when an answer must match one of the item's options verbatim, or for a recipient question one of `recipient.candidates`; true when free text is accepted), `option_descriptions` (option → one line saying what that answer does and who acts next; empty when the question carries none), `held_checkout` (on a question the board raised after setting a task checkout's work aside: `held`, whether the board holds this question's task checkout — while it does, the question takes only `discard` or `redo_set_aside`, and neither closes it — and `board`, how many task checkouts the board holds and their total size in bytes as recorded when it took them, `at_least` when a count stopped at its limit; otherwise null), `allowlist_refusals` (for an escalation, failure or premise-breach question, those of its parent's worker sessions; for a stop-reason question, those of the stopped task: `command` for shell commands and `domain` for network destinations, each present only when some session could be refused that way, with `refused`, each refused text and how many times it was refused, and `unobserved`, true when the board did not observe some session for it; null when none was observed or for any other question), `recipient` (for a recipient question: `candidates`, the assignees that can take it now with the default agent first as the initial choice, and `description`, what answering with one of them does; answer_question takes one of `candidates` or the item's option, and refuses any other name; otherwise null), `discards` (for a failure or premise-breach question, the done work that holds an artifact on its task branch, as `id` and `title`, which its cancel option discards; otherwise empty), `only_this_target` (true when the question's parent is an Interview examinee: the answer and comment reach only this target of the Interview — tell the human so; otherwise false), and `cancel_may_end_interview` (true when, in addition, the question has a cancel option: if no other target of this Interview is done or still unsettled, the Interview ends too — tell the human so; otherwise false). A non-question task carries none of these; it carries `discards` instead: the done work holding an artifact on its task branch that a direct cancel_task of it would discard, empty when it cannot be directly cancelled or nothing would be discarded. " +
+  `A question also carries ${new Intl.ListFormat("en").format(describedAnnotations)}` +
+  ". A non-question task carries none of these; it carries `discards` instead: the done work holding an artifact on its task branch that a direct cancel_task of it would discard, empty when it cannot be directly cancelled or nothing would be discarded. " +
   definitionsOf("recipientQuestion", "conflictResolver", "allowlistRefusal", "ciRepair");
 
 const ORIGINAL_LANGUAGES = SUPPORTED_DISPLAY_LANGUAGES.join(", ");

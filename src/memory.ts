@@ -2,7 +2,6 @@ import { createRequire } from "node:module";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
-import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Cause } from "./cause.js";
 import { renderTreeContext } from "./completion-records.js";
@@ -12,7 +11,6 @@ import { getDisplayLanguage, SUPPORTED_DISPLAY_LANGUAGES } from "./display-langu
 import { DomainError } from "./domain-error.js";
 import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isDecisionLogEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
 import { protectedCommitSource, recordedForm } from "./github-auth.js";
-import { landingAnnotation, settledByObservation } from "./landing.js";
 import {
   attributionParts,
   completeMetaReview,
@@ -38,17 +36,14 @@ import {
 import { exactProtectedBranchRef, protectedBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { displayedEntries, entriesReadBefore, entriesSeenBefore, episodesOfMarkers, mergedPr } from "./precedent.js";
-import { roomRcaChoice } from "./quarantine.js";
-import { questionKindOf } from "./question-kind.js";
 import type { Registry } from "./registry.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { type Packed, packItems, readPosition } from "./response-budget.js";
 import { type RegistryAgent, routingMaterial } from "./routing-review.js";
-import { ancestorsSql, approvalAnnotation, type BoardTask, derivedWorkspace, getTask, heldCheckoutTotals, holdsCheckout, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, optionDescriptions, type QuestionProposal, questionBlocking, questionCancelDiscards, type RecipientRegistry, recipientAnnotation, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
+import { ancestorsSql, derivedWorkspace, getTask, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, type QuestionProposal, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
 import { entryObjections, logRow, objectionsById } from "./triage.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
-import type { AllowlistRefusalSummary } from "./wire-contract.js";
 import { buildWorkspaceResolver, resolveExecutionWorkspace, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
 
 /** 無効化の理由コード(spec #586 A)。自由記述は持たない。置換と path の付け替えは後継 id
@@ -1658,43 +1653,6 @@ export function movedPins(db: Db, proposal: QuestionProposal<TierRef> | null): A
     const tail = movedTail(db, id);
     return tail.id === id ? [] : [{ id, tail_id: tail.id, path: tail.path, scope: tail.scope }];
   });
-}
-
-/** question 行が読むときに運ぶ注釈(issue #1179・ADR 0092 決定4・ADR 0179 決定4・issue #1309・#1304・ADR 0265 決定7・ADR 0271 決定4・ADR 0385 決定5・ADR 0456 決定2・ADR 0490 決定5)。HTTP の `GET /api/tasks`・
- *  `GET /api/tasks/:id` と管理MCP の `list_board`・`get_task` がここを広げる。 */
-export function questionAnnotations(
-  db: Db,
-  task: Task | BoardTask,
-  /** 宛先の question の候補を読む registry(ADR 0459 決定5)。Absent → registry の無い盤面の候補。 */
-  registry: RecipientRegistry = {},
-) {
-  // ADR 0456 決定2: 人間にだけ見せる Interview の文は、親が受験者という事実から示す —— purpose には入れない
-  const examineeParent = task.parent_id !== null && getTask(db, task.parent_id)?.interview_target_id != null;
-  return {
-    only_this_target: examineeParent,
-    cancel_may_end_interview: examineeParent && task.question_cancel_option !== null,
-    landing: landingAnnotation(db, task),
-    approval: approvalAnnotation(db, task),
-    moved: movedPins(db, task.question_proposal),
-    blocking: questionBlocking(db, task.id),
-    needs_comment: needsComment(task),
-    free_text: !isFixedChoiceQuestion(task),
-    settled_by_observation: settledByObservation(db, task),
-    discards: questionCancelDiscards(db, task),
-    room_rca_choice: roomRcaChoice(db, task),
-    option_descriptions: optionDescriptions(db, task),
-    recipient: recipientAnnotation(task, registry),
-    // ADR 0485 決定3: 取り置きの question の欄が、盤面が持つ checkout の数と大きさを出す
-    held_checkout: task.question_kept_pickup !== null ? { held: holdsCheckout(db, task.parent_id!, task.question_kept_pickup), board: heldCheckoutTotals(db) } : null,
-    allowlist_refusals: questionAllowlistRefusals(db, task),
-  };
-}
-
-/** ADR 0490 決定5: worker の session を持つ task についての question は、結ばれた task(停止の理由は止められた task、ほかは親)の許可リストの拒否を載せる。 */
-function questionAllowlistRefusals(db: Db, task: Task | BoardTask): AllowlistRefusalSummary | null {
-  const kind = questionKindOf<TierRef>(task);
-  if (kind.kind === "stop_reason") return allowlistRefusalSummary(db, kind.task_id);
-  return (kind.kind === "escalation" || kind.kind === "failure" || kind.kind === "premise_breach") && task.parent_id !== null ? allowlistRefusalSummary(db, task.parent_id) : null;
 }
 
 /** pin 検査(ADR 0120 決定4): candidate が未無効化の Behavior / Exemplar candidate(invalidate op は target、既存の後継の
