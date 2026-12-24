@@ -381,6 +381,41 @@ it.each<[Stage, string, string, Record<string, string>]>([
   expectColumn(stage, rest, reached);
 });
 
+it.each<[Stage, string, string, Record<string, string>]>([
+  ["landingAuthority", "profile の読み", "passOn", {
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定1)",
+    "解決できない agent": "agentQuarantine(決定 0217 決定3)",
+    "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
+  }],
+  ["rootLanding", "根の失敗の境界", "promotionFailure", {
+    "名前の場所の側の失敗": "promotionFailure(写し #3946)",
+    "git の道具の失敗": "promotionFailure(写し #3946)",
+    "host の失敗": "promotionFailure(写し #5073)",
+    "止まりを立て済みの失敗": "promotionFailure(決定 0403 決定5)",
+    "動いた ref": "promotionFailure(写し #3946)",
+    "drift": "promotionFailure(写し #3946)",
+    "repo の食い違い": "repoMismatch(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": "promotionFailure(決定 0378 決定8)",
+    "gh の版の不一致": "rootWaits(決定 0402 決定3)",
+    "宣言と実態のずれ": "promotionFailure(写し #3946)",
+    "読めない checkout": "promotionFailure(写し #3946)",
+    "どの族にも属さない失敗": "promotionFailure(決定 0403 決定2)",
+  }],
+  ["rootPass", "根ごとの catch", "promotionFailure", { "どの族にも属さない失敗": "promotionFailure(決定 0403 決定3)" }],
+  ["laterWorkComment", "PR へのコメント", "failureRecorded", {
+    "止まりを立て済みの失敗": "failureRecorded(写し #5034)",
+    "drift": "failureRecorded(写し #5129)",
+    "repo の食い違い": "failureRecorded(写し #5129)",
+    "宣言が覚えた repo と違う失敗": "failureRecorded(決定 0378 決定8)",
+    "gh の版の不一致": "failureRecorded(写し #5129)",
+    "宣言と実態のずれ": "failureRecorded(写し #5129)",
+    "どの族にも属さない失敗": "failureRecorded(写し #5129)",
+  }],
+  ["convergenceHand", "回を止めない手", "logged", { "どの族にも属さない失敗": "logged(写し #5129)" }],
+])("%s: 収束の%sが受けた失敗の行き先と出所", (stage, _, rest, reached) => {
+  expectColumn(stage, rest, reached);
+});
+
 it("書く先の pass の merge back の段は、資源の故障を呼び手へ通し、残りをその書く先への配達の停止へ送る", () => {
   expectColumn("mergeBackCarry", "stopDelivery", {
     "名前の場所の側の失敗": "passOn(決定 0492 決定1)",
@@ -677,6 +712,9 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["issueRead", ["stopRaised", "declaredRepo", "rememberedRepo"]],
     ["issueDeclaration", allBut("drift", "remoteMismatch")],
     ["remoteAgreement", allBut("remoteMismatch")],
+    ["questionCommitFetch", ["stopRaised", "declaredRepo", "rememberedRepo", "ghVersion"]],
+    ["openedPrState", ["stopRaised", "declaredRepo", "rememberedRepo", "ghVersion"]],
+    ["humanMergePathDeclaration", ["stopRaised"]],
     ["taskCheckoutWrites", allBut("checkoutUnreadable", "copyOverLimit")],
     ["readOnlyResidue", allBut("host", "copyOverLimit")],
     ["releaseForkSource", allBut("noReturnLineage")],
@@ -714,6 +752,15 @@ it.each<[Declared, string, Record<string, string[]>, string[]]>([
     "写し #5112": ["drift", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗"]],
+  ["questionCommitFetch", "merge question のために取る commit", {
+    "写し #5112": ["git の道具の失敗", "host の失敗", "drift", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致"]],
+  ["openedPrState", "開いた PR の読み返し", {
+    "写し #5112": ["drift", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致"]],
+  ["humanMergePathDeclaration", "人間が merge する path の今の宣言", { "写し #5112": ["drift"], "写し #5078": [UNCLASSIFIED] }, ["止まりを立て済みの失敗"]],
 ])("%s: %sの読みは、それ自身の止まりを通し、残りを「読めない」に数える", (read, _, reached, passed) => {
   const unreached = Object.keys(FAMILIES).filter((name) => ![...Object.values(reached).flat(), ...passed].includes(name));
   expect(declared(read)).toEqual({ unreadable: { ...reached, "届かない": unreached }, passed });
@@ -747,6 +794,30 @@ it.each<[Declared, string, Record<string, string[]>]>([
     "写し #5034": ["止まりを立て済みの失敗"],
     "写し #5078": [UNCLASSIFIED],
   }],
+  ["questionTip", "問いに写す tip の読み", { "決定 0403 決定1": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", UNCLASSIFIED] }],
+  ["arrivedContent", "hold の後に届いた内容の読み", {
+    "写し #5112": ["git の道具の失敗", "host の失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
+  ["questionReferences", "merge question に添える参照の検査", { "写し #5112": ["git の道具の失敗", "host の失敗", "読めない checkout"], "写し #5078": [UNCLASSIFIED] }],
+  ["humanMergePaths", "人間が merge する path の差分の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["questionPathReview", "立て直す question に添える path の答え", { "写し #5034": ["止まりを立て済みの失敗"] }],
+  ["mergeDial", "根の merge の dial の読み", { "写し #5034": ["止まりを立て済みの失敗"], "写し #5112": ["解決できない agent"], "写し #5078": [UNCLASSIFIED] }],
+  ["outsideCommits", "盤面の知らない commit の列挙", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["headBeforePush", "push の前の head の読み", {
+    "決定 0376 決定2": ["git の道具の失敗", "host の失敗"],
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5112": ["drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
+  ["failedPushHead", "落ちた push の後の head の読み", {
+    "写し #5112": ["git の道具の失敗", "host の失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
+  ["writeTargetRefs", "書く先の pass の前の ref の比較", { "決定 0378 決定8": ["宣言が覚えた repo と違う失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["landingCandidates", "着地の根の候補の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["workbenchOpening", "作業台を開く手", {
     "写し #5112": [
       "名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ", "読めない checkout",
