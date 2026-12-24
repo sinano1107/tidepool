@@ -26,7 +26,7 @@ import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { readDecisionLog } from "./human-reads.js";
+import { questionAnnotations, readDecisionLog } from "./human-reads.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
   addIssueCommentThroughHumanDoor,
@@ -61,7 +61,6 @@ import {
   memorySettingsChangeSchema,
   OneTreeError,
   previewCase,
-  questionAnnotations,
   readMemorySettings,
 } from "./memory.js";
 import {

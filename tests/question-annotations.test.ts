@@ -1,10 +1,12 @@
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
+import { questionAnnotations } from "../src/human-reads.js";
 import { approvalAnnotation, getTask, needsComment, type RegisterTaskInput, registerTask } from "../src/tasks.js";
 import { answerQuestionViaWebui, HUMAN_WEBUI } from "./harness.js";
 
 // question の注釈 approval / needs_comment の規則(issue #757・ADR 0179 決定4)を domain 層で1度だけ述べる。
 // サーバ境界(tests/approval-annotation.test.ts)は口が同じ注釈を写すことだけを見る(ADR 0107)。
+// `questionAnnotations` が欄に載せることは、ほかのテストが値で言わない needs_comment と held_checkout の null だけをここで言う。
 
 const at = new Date("2026-10-01T00:00:00.000Z");
 
@@ -75,4 +77,16 @@ it("理由必須の選択肢 needs_comment は memory 提案で reject と defer
   expect(needsComment(agentTier)).toEqual(["reject"]);
   expect(needsComment(approval("migrate", { risk_flag: true }))).toEqual(["reject"]);
   expect(needsComment(question({}))).toEqual([]);
+});
+
+it("question の注釈は、理由が必須の選択肢を needs_comment に載せる", () => {
+  const { db, approval } = board();
+
+  expect(questionAnnotations(db, approval("migrate")).needs_comment).toEqual(["reject"]);
+});
+
+it("取り置きの question でなければ held_checkout 注釈は null", () => {
+  const { db, question } = board();
+
+  expect(questionAnnotations(db, question({})).held_checkout).toBeNull();
 });
