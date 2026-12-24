@@ -8,7 +8,6 @@ import {
   InvalidAgentIconError,
 } from "./agent-create.js";
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
-import { boardHalts } from "./board-halt.js";
 import { definitionsOf, withDefinitions } from "./board-terms.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
@@ -22,7 +21,7 @@ import {
   withAgentTiers,
 } from "./execution-setting.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { type OmissionSource, questionAnnotations, readDecisionLog } from "./human-reads.js";
+import { type OmissionSource, questionAnnotations, readDecisionLog, readQueue } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
@@ -83,7 +82,6 @@ import {
 import { GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { ProfileConfirmationRequiredError } from "./profile-create.js";
-import { quarantineStops } from "./quarantine.js";
 import {
   authorityProfileSchema,
   InvalidAgentDefinitionError,
@@ -102,21 +100,16 @@ import { RepoAccessMissingError, RepoCredentialError } from "./repo-access.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, type ReadPosition, readNext } from "./response-budget.js";
 import { listHaltedRefires, markHaltedRefire, refireKeySchema } from "./retrospective.js";
-import {
-  entryExclusionPredicate,
-} from "./scheduler.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import {
   type BoardTask,
   directCancelDiscards,
   getTask,
   listBoard,
-  listQueue,
   listYourTasks,
   presentTask,
   type Unstored,
 } from "./tasks.js";
-import { sessionInTeardown } from "./teardown.js";
 import { buildWorkspaceResolver, humanWorkbenchDisplay, resolveWorkspacesBaseDir, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "./workspace.js";
 import {
   BoardNamedProtectedBranchError,
@@ -359,10 +352,6 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   // ADR 0068 決定3: the envelope is this ADR's real fix — an agent reading the
   // queue here receives "why is it quiet" in the same one read, since MCP has
   // no banner channel to fill the gap.
-  /** queue の skipped 表示を scheduler のゲートと同じ式から導く(ADR 0110 決定3)。 */
-  const skippedByEntries = (deps: HumanSurfaceDeps) =>
-    entryExclusionPredicate(deps.db, deps.taskExecutionCandidates, deps.workspace?.name);
-
   server.registerTool(
     "list_queue",
     {
@@ -376,31 +365,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     },
     async (input) =>
       readBudgeted("list_queue", input, (read) => {
-        // 停止ではないが pickup を待たせているもの(ADR 0109 決定2)。列挙には加えない ——
-        // ただし**落ちた**後始末は列挙の側にも出る(ADR 0112 決定1)。このフィールドが言う
-        // のは「いつ後始末に入ったか」、列挙が言うのは「止まっている」で、同時に出る重複は
-        // 承知の上である
-        const teardown = sessionInTeardown(deps.db);
-        // ADR 0347 決定3: 後始末と同じく列挙の外で pickup を待たせているもの。門が読む一句と同じ
-        const pendingReclaim = deps.reclaim?.pendingReclaim();
-        const failures = deps.queueFailuresJson();
-        const tasks = listQueue(
-          deps.db,
-          deps.workspace?.name,
-          deps.defaultAgentName,
-          deps.auditorName,
-          quarantineStops(deps.db),
-          skippedByEntries(deps),
-          blockingRoot,
-          deps.interviewerName,
-          failures.lastIssueExpansionFailure !== undefined,
-        );
-        return packItems(read, "tasks", tasks, {
-          halts: boardHalts(deps.db),
-          ...(teardown ? { teardown } : {}),
-          ...(pendingReclaim === undefined ? {} : { pendingReclaim }),
-          ...failures,
-        });
+        const { tasks, ...frame } = readQueue(deps, { providerUsage: { kind: "undecided", issue: 3817 } });
+        return packItems(read, "tasks", tasks, frame);
       }),
   );
   server.registerTool(
