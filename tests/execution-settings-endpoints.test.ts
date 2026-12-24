@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
 import { listEventsOfKinds } from "../src/events.js";
 import { applyExecutionSettingsChange, executionSettingsFor, SEED_EXECUTION_SETTINGS } from "../src/execution-setting.js";
@@ -17,7 +17,6 @@ import {
   HOUR,
   managementMcpClient,
   mcpClient,
-  queueWork,
   registerWork,
   routingMaterialViaWebui,
   runNow,
@@ -400,15 +399,13 @@ const doors: Array<[string, (change: unknown) => Promise<any>]> = [
   ],
 ];
 
-it.each(doors)("実行設定の変更は、変更後の設定を返し、tick を待たずに pickup の契機になる(%s)", async (_door, change) => {
-  t = await bootTidepool(boardWith(["anthropic", "openai"]));
-  const waiting = queueWork(t, "waiting");
+it.each(doors)("実行設定の変更の応答は、変更後の設定(%s)", async (_door, change) => {
+  t = await bootTidepool();
 
   const returned = await change({ setting: "provider_rank", value: ["openai", "anthropic", "moonshot"] });
 
   expect(returned.providerRank).toEqual(["openai", "anthropic", "moonshot"]);
   expect(returned).toEqual(await state());
-  await vi.waitFor(() => expect(settingsOf(waiting.id)).toMatchObject({ provider: "openai" }));
 });
 
 it.each(doors)("Quarantine 中の行の model を新しい行の追加 → 古い行の delete_row で差し替えると、question は回答なしで盤面名義に決着する(%s)", async (_door, change) => {

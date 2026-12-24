@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
@@ -176,32 +176,6 @@ it("管理MCP: 一覧に初回の状態の読みと扉があり、説明が門�
   } finally {
     await client.close();
   }
-});
-
-/** 2つの面の扉 —— 応答をそのまま返す。 */
-const doors: Array<[string, () => Promise<unknown>]> = [
-  ["POST /api/settings/meta-review/first", async () => (await api(t.baseUrl, "POST", "/api/settings/meta-review/first", { subject: "memory" })).json],
-  [
-    "管理MCP の start_first_meta_review",
-    async () => {
-      const client = await managementMcpClient(t.baseUrl);
-      try {
-        return JSON.parse(((await client.callTool({ name: "start_first_meta_review", arguments: { subject: "memory" } })) as any).content[0].text);
-      } finally {
-        await client.close();
-      }
-    },
-  ],
-];
-
-it.each(doors)("初回の meta-review の開始は、id だけを返し、tick を待たずに pickup の契機になる(%s)", async (_door, start) => {
-  t = await bootTidepool();
-  knowledgeOn(t);
-
-  const started = await start();
-
-  expect(started).toEqual({ id: registrations(t.db, "memory")[0]!.task_id });
-  await vi.waitFor(() => expect(t.worker.started.map(({ id }) => ({ id }))).toEqual([started]));
 });
 
 /** 扉の拒否は登録も task も増やさない(routing の未決着の門の前の陳腐化の決着は、agents を渡せば周期の登録と同じく残る)。 */

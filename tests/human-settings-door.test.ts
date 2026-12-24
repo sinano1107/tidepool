@@ -22,13 +22,13 @@ function board(onPoll: (db: Db) => void = () => {}, agentAdmin?: HumanSettingsDo
 }
 
 it("実行設定の変更の扉は、書いてから pickup を1回促し、促した後の設定を Quarantine の印つきで返す", () => {
-  const [row] = readExecutionSettings(openDb(":memory:")).table;
-  const value = tableRowValue(row!.provider, row!.model);
   const seen: string[] = [];
   const { db, clock, pollNow, door } = board((db) => {
     seen.push(readExecutionSettings(db).priority);
     registerQuarantine(db, "tableRow", value, "refused in a test", clock.now());
   });
+  const [row] = readExecutionSettings(db).table;
+  const value = tableRowValue(row!.provider, row!.model);
 
   const settings = door.changeExecutionSettings({ setting: "priority", value: "cost" });
 

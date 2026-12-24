@@ -13,8 +13,8 @@ export interface HumanSettingsDoorDeps {
   agentAdmin?: Partial<Pick<AgentAdmin, "list">>;
 }
 
-/** 人間の設定の書き込みのうち、書いた後に pickup を促す2つの扉(ADR 0525 決定4)。促すのは、古い設定で止まった pickup と表示を次の tick まで
- *  待たせないため(issue #296)。拒否は例外のまま通し(決定5)、促さない。書いて読み直すだけの設定(記憶、meta-review の周期)は扉にしない。 */
+/** 人間の設定の書き込みのうち、書いた後に pickup を促す2つの扉(ADR 0525 決定4)。次の tick を待たずに、変えた設定で判定し直し(issue #296)、
+ *  登録した meta-review を拾うため。拒否は例外のまま通し(決定5)、促さない。書いて読み直すだけの設定(記憶、meta-review の周期)は扉にしない。 */
 export function humanSettingsDoor({ db, clock, pollNow, agentAdmin }: HumanSettingsDoorDeps, origin: "webui" | "mcp") {
   return {
     changeExecutionSettings: (change: ExecutionSettingsChange) => {

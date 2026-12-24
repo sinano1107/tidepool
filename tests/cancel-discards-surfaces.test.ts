@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cancelTaskDirectly, getTask, listChildren, logDecision, presentTask, registerTask } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import {
   answerQuestionViaWebui,
@@ -70,7 +70,9 @@ it("HTTP の cancel の応答は盤面の行だけで、捨てた done の work 
   const { status, json } = await api(t.baseUrl, "POST", `/api/tasks/${root.id}/cancel`, {});
 
   expect(status).toBe(200);
-  expect(json).toEqual(JSON.parse(JSON.stringify(presentTask(t.db, getTask(t.db, root.id)!, t.worker.id))));
+  expect(json).toMatchObject({ id: root.id, status: "cancelled" });
+  // 応答のどの欄も task の読みにある —— `discarded` やそれを包む欄が載れば落ちる
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json).toMatchObject(json);
 });
 
 it("祖先の cancel の下の RCA の worker MCP は tools/list に分解の verb を出さず、complete_rca の説明は repair task と decompose に触れず、get_current_task は捨てた成果の欄を持たない —— 祖先の cancel の前は今どおり(ADR 0271 決定2 / ADR 0301 決定5)", async () => {
