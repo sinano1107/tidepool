@@ -29,12 +29,12 @@ export const verbsCarrying = (operations: readonly GitHubOperation[]): GitHubVer
 
 /** 要求 ∩ 上限が開く操作を伏せる3つの場合(ADR 0450 決定2)。`no_declared_repo` は GitHub の repo の宣言が無い —— GitHub でない
  *  repo の宣言も verb には読む先が無いので同じ。 */
-type GitHubVerbHiding = "no_declared_repo" | "no_github_identity" | "issue_repo_mismatch";
+type GitHubOperationHiding = "no_declared_repo" | "no_github_identity" | "issue_repo_mismatch";
 
 /** spawn の記録に残す、伏せた操作とその理由(ADR 0450 決定2 / ADR 0495 決定2)。 */
 export interface GitHubOperationsHidden {
   operations: GitHubOperation[];
-  reason: GitHubVerbHiding;
+  reason: GitHubOperationHiding;
 }
 
 /** 面を決める材料: agent 定義の要求と、その task を走らせる agent の profile(ADR 0450 決定4)、task の workspace の宣言(解けなければ
@@ -63,7 +63,7 @@ export function githubVerbSurface(db: Db, task: Task, inputs: GitHubVerbInputs):
   return reason === undefined ? { operations, verbs: verbsCarrying(operations) } : { operations: [], verbs: [], hidden: { operations, reason } };
 }
 
-function whyHidden(db: Db, task: Task, { workspace, identity }: GitHubVerbInputs): GitHubVerbHiding | undefined {
+function whyHidden(db: Db, task: Task, { workspace, identity }: GitHubVerbInputs): GitHubOperationHiding | undefined {
   if (workspace === undefined || parseGitHubRepo(workspace.repo) === undefined) return "no_declared_repo";
   if (!identity) return "no_github_identity";
   // ADR 0430 決定2: 番号は repo を跨いで同じ issue を指さない —— issue に連動した木(自身と祖先のうち issue を持つもの)の記録と今の宣言の比較

@@ -7,8 +7,8 @@ import type { WorkspaceConfig } from "../src/workspace.js";
 import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, mcpClient, queueWork, type Tidepool } from "./harness.js";
 
 // 盤面の GitHub の verb(ADR 0450 決定1・2・3)の盤面境界。どの操作が開くかの交わりは role.test.ts の表、伏せた事実の spawn の
-// 記録は adapter の seam(codex-worker.test.ts / claude-worker.test.ts)、伏せる理由の分類・1呼び出し1行の記録(書き込みの行の欄)・一覧の並びは
-// github-verbs-domain.test.ts が言う。
+// 記録は adapter の seam(codex-worker.test.ts / claude-worker.test.ts)、開いた操作を運ぶ verb の面・伏せる理由の分類・1呼び出し1行の記録
+// (書き込みの行の欄)・一覧の並びは github-verbs-domain.test.ts が言う。ここの面は、agent の要求が tools/list に届く配線を言う。
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 let t: Tidepool;
@@ -49,9 +49,8 @@ const toolNames = async (client: Awaited<ReturnType<typeof mcpClient>>) => (awai
 const body = (result: unknown) => JSON.parse((result as { content: Array<{ text: string }> }).content[0]!.text);
 
 
-it("worker の session の面には、要求 ∩ 上限が開いた操作の verb だけが出る(ADR 0495 決定2)", async () => {
-  // issue_view は要求せず、issue_create は要求しても外向きの上限 read が届かない
-  const declare = await boot({ request: ["issue_list", "issue_create"] });
+it("worker の session の面には、開いた操作の verb だけが出る(ADR 0495 決定2)", async () => {
+  const declare = await boot({ request: ["issue_list"] });
   const client = await pickUp(declare, queueWork(t, "read issues"));
   expect((await toolNames(client)).filter((name) => name.startsWith("gh_"))).toEqual(["gh_issue_list"]);
   await client.close();

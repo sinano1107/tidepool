@@ -10,7 +10,8 @@ import { expandIssue, registerTask } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
-// GitHub の verb の domain 層: 伏せる理由の分類、1呼び出し1行の記録(書き込みの行の欄)、続きの並び。床の拒否と面は盤面境界(github-verbs.test.ts)が言う。
+// GitHub の verb の domain 層: 開いた操作を運ぶ verb の面、伏せる理由の分類、1呼び出し1行の記録(書き込みの行の欄)、続きの並び。床の拒否と、面が
+// tools/list に届く配線は盤面境界(github-verbs.test.ts)が言う。
 const NOW = new Date("2026-12-03T00:00:00.000Z");
 const DECLARED = { name: "widget", path: "/workspaces/widget", repo: "https://github.com/acme/widget.git" };
 const READER: AuthorityProfile = { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
@@ -31,6 +32,11 @@ function pickedUpWork(parentRepo?: string) {
   );
   return { db, task, session: markPickedUp(db, task.id, NOW, "crab") };
 }
+
+it("開いた操作を運ぶ verb だけが面に出て、伏せた記録は持たない(ADR 0495 決定2)", () => {
+  const { db, task } = pickedUpWork();
+  expect(githubVerbSurface(db, task, { ...INPUTS, requested: ["issue_list", "issue_create"] })).toEqual({ operations: ["issue_list"], verbs: ["gh_issue_list"] });
+});
 
 // ADR 0450 決定2: 伏せた記録(spawn に残る値)は要求 ∩ 上限が操作を開くときだけ —— 上限が届かないのは伏せたのではない
 it.each([
