@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
-import { FAILED_READS, FAILURE_TABLE } from "../src/failure-table.js";
+import { FAILURE_FAMILY, type FailureFamily } from "../src/failure-family.js";
+import { BUNDLES, FAILED_READS, FAILURE_TABLE } from "../src/failure-table.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { CheckoutHostError, CheckoutUnreadableError, CopyOverLimitError, GitOutOfSpaceError, GitToolError, WorktreeStatusError } from "../src/git.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
@@ -332,6 +333,70 @@ it.each<[Stage, string, string, Record<string, string>]>([
   expectColumn(stage, rest, reached);
 });
 
+it("書く先の pass の merge back の段は、資源の故障を呼び手へ通し、残りをその書く先への配達の停止へ送る", () => {
+  expectColumn("mergeBackCarry", "stopDelivery", {
+    "名前の場所の側の失敗": "passOn(決定 0492 決定1)",
+    "git の道具の失敗": "passOn(決定 0492 決定1)",
+    "host の失敗": "passOn(決定 0492 決定1)",
+    "上限を超える写し": "passOn(決定 0477 決定3)",
+    "止まりを立て済みの失敗": "stopDelivery(遅れ 0444 決定1 #5033)",
+    "動いた ref": "passOn(決定 0370 決定1)",
+    "drift": "passOn(写し #3946)",
+    "repo の食い違い": "stopDelivery(写し #3946)",
+    "宣言が覚えた repo と違う失敗": "stopDelivery(遅れ 0378 決定8 #5144)",
+    "宣言と実態のずれ": "stopDelivery(遅れ 0378 決定3 #5144)",
+    "どの族にも属さない失敗": "stopDelivery(決定 0492 決定9)",
+  });
+});
+
+it("remote の側の失敗は、型が付けば、書く先の pass では配達の停止でなく workspace の停止になる(ADR 0492 決定1)", () => {
+  // No type carries the family yet (#3999)
+  class RemoteSideError extends Error {
+    static readonly [FAILURE_FAMILY]: FailureFamily = "remoteSide";
+  }
+  expect([destination("mergeBackCarry", new RemoteSideError()), destination("writeTargetPass", new RemoteSideError())]).toEqual(["passOn", "placeQuarantine"]);
+  expect([FAILURE_TABLE.mergeBackCarry, FAILURE_TABLE.mergeBackPass, FAILURE_TABLE.writeTargetPass].map(({ remoteSide }) => provenance(remoteSide.from)))
+    .toEqual(["決定 0492 決定1", "決定 0370 決定1", "決定 0492 決定1"]);
+});
+
+it("書く先の pass の残りの2段は、型に依らず、比べる前の失敗なら ref を比べてから投げ、投げられた失敗で workspace を止める", () => {
+  expectColumn("mergeBackPass", "compareRefsFirst", {
+    "git の道具の失敗": "compareRefsFirst(決定 0370 決定1)",
+    "host の失敗": "compareRefsFirst(決定 0370 決定1)",
+    "止まりを立て済みの失敗": "compareRefsFirst(写し #5033)",
+    "動いた ref": "compareRefsFirst(決定 0370 決定1)",
+    "drift": "compareRefsFirst(写し #3946)",
+    "repo の食い違い": "compareRefsFirst(写し #3946)",
+    "宣言が覚えた repo と違う失敗": "compareRefsFirst(写し #3946)",
+    "宣言と実態のずれ": "compareRefsFirst(写し #3946)",
+    "どの族にも属さない失敗": "compareRefsFirst(写し #3946)",
+  });
+  expectColumn("writeTargetPass", "placeQuarantine", {
+    "git の道具の失敗": "placeQuarantine(決定 0492 決定1)",
+    "host の失敗": "placeQuarantine(決定 0492 決定1)",
+    "止まりを立て済みの失敗": "placeQuarantine(遅れ 0444 決定1 #5033)",
+    "動いた ref": "placeQuarantine(決定 0370 決定1)",
+    "drift": "placeQuarantine(写し #3946)",
+    "repo の食い違い": "placeQuarantine(写し #3946)",
+    "宣言が覚えた repo と違う失敗": "placeQuarantine(決定 0378 決定8)",
+    "宣言と実態のずれ": "placeQuarantine(決定 0378 決定3)",
+    "どの族にも属さない失敗": "placeQuarantine(写し #3946)",
+  });
+});
+
+it("束になった失敗は、merge back の段だけが中を見て、1つでも資源の故障があれば(入れ子でも)呼び手へ通す。ほかの段はどれも、どの族にも属さない失敗として送る", () => {
+  const bug = new TypeError("a board bug");
+  const holding = (error: Error) => new AggregateError([bug, new AggregateError([error])]);
+  const resources = ["名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "上限を超える写し", "動いた ref", "drift"];
+
+  expect(Object.keys(FAMILIES).filter((name) => destination("mergeBackCarry", holding(FAMILIES[name]!)) === "passOn")).toEqual(resources);
+
+  const stages = (Object.keys(FAILURE_TABLE) as Stage[]).filter((stage) => stage !== "mergeBackCarry");
+  const opened = stages.filter((stage) => Object.values(FAMILIES).some((error) => destination(stage, holding(error)) !== destination(stage, bug)));
+  expect(opened).toEqual([]);
+  expect(BUNDLES.mergeBackCarry!.from).toEqual({ kind: "copied", issue: 3946 });
+});
+
 it("門の包みは、場所を止めない失敗だけを素で通し、残りを場所と落ちた項の説明つきで包む", () => {
   const passed = Object.keys(FAMILIES).filter((name) => PickupGateError.of(reef, FAMILIES[name]) === FAMILIES[name]);
   expect(passed).toEqual(["host の失敗", "上限を超える写し", "止まりを立て済みの失敗", "repo の食い違い"]);
@@ -504,6 +569,18 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["landingRootWorkspace", "着地の根の workspace の読み", { "写し #5112": ["止まりを立て済みの失敗", "drift"], "写し #5078": [UNCLASSIFIED] }],
   ["landingRootLineage", "着地の根の lineage の読み", {
     "写し #5112": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
+  ["writeTargetWorkspace", "書く先の workspace の読み", { "写し #5112": ["止まりを立て済みの失敗", "drift"], "写し #5078": [UNCLASSIFIED] }],
+  ["judgedPairRetirement", "受け手の組の生死の読み", {
+    "決定 0504 決定4": ["git の道具の失敗", "host の失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
+  ["workbenchOpening", "作業台を開く手", {
+    "写し #5112": [
+      "名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ", "読めない checkout",
+    ],
     "写し #5078": [UNCLASSIFIED],
   }],
   ["skillEnumeration", "worker の skill の列挙の読み", { "決定 0025 決定6": [UNCLASSIFIED] }],
