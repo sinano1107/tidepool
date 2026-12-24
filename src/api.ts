@@ -7,7 +7,6 @@ import {
   BuiltInAgentNotEditableError,
   InvalidAgentIconError,
 } from "./agent-create.js";
-import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { listTranslationUsage } from "./board-call-usage.js";
 import { boardHalts } from "./board-halt.js";
@@ -24,12 +23,13 @@ import {
 } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { type ChildDraftContext, type DraftClient, draftCompletion, draftTask } from "./draft.js";
-import { advanceLogCursor, getLogCursor, hideTaskCheckoutLocations, listEventsForHumans, withCheckoutLocationsHidden } from "./events.js";
+import { advanceLogCursor, hideTaskCheckoutLocations, listEventsForHumans } from "./events.js";
 import { applyExecutionSettingsChange, executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
 import { type GitHubClient, OPEN_ISSUES_LIMIT } from "./github.js";
 import { type GitHubAuth, githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
+import { readDecisionLog } from "./human-reads.js";
 import {
   addIssueCommentThroughHumanDoor,
   answerInputSchema,
@@ -148,7 +148,6 @@ import {
   listYourTasks,
   moveTask,
   nextSlotTask,
-  passedCompletionId,
   placedRoots,
   presentTask,
   queueDescendants,
@@ -176,7 +175,6 @@ import {
   closeTriageSessionOnly,
   commitTriage,
   consumePendingDump,
-  listLog,
   listPendingDumps,
   listScratchpad,
   raiseObjection,
@@ -187,7 +185,7 @@ import {
   triagePreview,
 } from "./triage.js";
 import type { PendingReclaim, StopSession } from "./watchdog.js";
-import type { AllowlistRefusalSummary, WireContract } from "./wire-contract.js";
+import type { WireContract } from "./wire-contract.js";
 import {
   buildWorkspaceResolver,
   heldCheckoutPath,
@@ -1766,30 +1764,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   // the decision log: events narrowed to human-facing kinds, oldest first,
   // plus the human's read position
   router.get("/log", (_req, res) => {
-    const cursor = getLogCursor(db);
-    // task ごとに1回だけ引く
-    const passedIds = new Map<string, number | undefined>();
-    const passedId = (taskId: string) => {
-      if (!passedIds.has(taskId)) passedIds.set(taskId, passedCompletionId(db, getTask(db, taskId)!));
-      return passedIds.get(taskId);
-    };
-    const allowlistRefusals = new Map<string, AllowlistRefusalSummary | null>();
-    const allowlistRefusalsOf = (taskId: string) => {
-      if (!allowlistRefusals.has(taskId)) allowlistRefusals.set(taskId, allowlistRefusalSummary(db, taskId));
-      return allowlistRefusals.get(taskId)!;
-    };
-    // ADR 0485 決定3: 判断ログは event を人間に出す面 —— task の checkout の在り処を伏せる
-    const entries = withCheckoutLocationsHidden(db, listLog(db, workspace?.name)).map((entry) => ({
-      ...entry,
-      // A human-authored entry remains in the log and can still be objected
-      // to, but it is never new information to that same single human.
-      unread: entry.actor_id !== HUMAN_ACTOR_ID && entry.id > cursor,
-      // ADR 0466 決定6・9: WebUI の完了の行の展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す
-      passed_completion: entry.payload.kind === "completion_reported" && passedId(entry.task_id) === entry.id,
-      // ADR 0490 決定5: 完了報告の行は、その task の全 session の許可リストの拒否を載せる
-      allowlist_refusals: entry.payload.kind === "completion_reported" ? allowlistRefusalsOf(entry.task_id) : null,
-    }));
-    sendJson(res, { entries, cursor } satisfies WireContract["GET /api/log"]);
+    sendJson(res, readDecisionLog(db, workspace?.name, {}) satisfies WireContract["GET /api/log"]);
   });
 
   router.post("/log/cursor", (req, res) => {
