@@ -246,7 +246,7 @@ const WORKER_PREPARATION = {
   /** Codex: the child's `error` event. */
   codexSpawnError: onlyUnclassified(decided("spawnFailed", "0118 決定2")),
   /** Both adapters: the prompt could not be written to the child. */
-  workerPrompt: onlyUnclassified(copied("forceReclaim", 0)),
+  workerPrompt: onlyUnclassified(copied("forceReclaim", 5137)),
   /** The Ctrl-C that ends the usage TUI. A session that does not end by it is reclaimed after the grace period. */
   usageExitKeys: onlyUnclassified(decided("ignored", "0136 決定8")),
 } satisfies Record<string, Column>;

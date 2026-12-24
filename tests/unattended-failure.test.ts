@@ -206,7 +206,7 @@ it.each<[Stage, string, string]>([
   ["claudeSpawnError", "spawnFailed", "決定 0118 決定2"],
   ["codexSpawnError", "spawnFailed", "決定 0118 決定2"],
   ["codexSkillCheck", "spawnFailed", "決定 0259 決定6"],
-  ["workerPrompt", "forceReclaim", "写し #0"],
+  ["workerPrompt", "forceReclaim", "写し #5137"],
   ["usageExitKeys", "ignored", "決定 0136 決定8"],
 ])("%s は、型の無い失敗だけが届き、%s へ送る", (stage, to, from) => {
   expectColumn(stage, to, { "どの族にも属さない失敗": `${to}(${from})` });
