@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { claimBelongingMark } from "./belonging-mark.js";
 import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./board-state.js";
 import type { Db } from "./db.js";
+import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import { git, readCheckoutRemote, resolvedCommit } from "./git.js";
 import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetworkDestination } from "./github-auth.js";
 import { TIDEPOOL_SKILLS_DIR, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
@@ -506,7 +507,9 @@ export function originUrl(checkoutPath: string): string | undefined {
   }
 }
 
-export class RemoteRepositoryMismatchError extends Error {}
+export class RemoteRepositoryMismatchError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "remoteMismatch";
+}
 
 function remoteRepairInstruction(
   verb: "add" | "set-url",

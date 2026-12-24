@@ -81,7 +81,7 @@ it("候補の外の名前 —— work を取れない組み込み、question を
 
 it("registry が読めない間は、宛先の question の候補は空で、どの名前の答えも拒まれる —— 他の question の注釈は registry を読まない(ADR 0459 決定5)", () => {
   const { db, work, question } = recipientQuestion();
-  const unreadable: RecipientRegistry = { registryCandidates: () => { throw new RegistryUnreadableError("registry clone is gone"); }, defaultAgentName: "tako" };
+  const unreadable: RecipientRegistry = { registryCandidates: () => { throw new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "registry clone is gone" }); }, defaultAgentName: "tako" };
   const escalation = escalateTask(db, getTask(db, work.id)!, { context: "c", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] }, "kani", NOW, "worker");
 
   expect(questionAnnotations(db, question, unreadable).recipient).toEqual({ candidates: [], description: "Registers it with the assignee you choose." });

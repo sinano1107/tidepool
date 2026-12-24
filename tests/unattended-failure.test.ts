@@ -1,0 +1,203 @@
+import { expect, it } from "vitest";
+import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
+import { FAILURE_TABLE } from "../src/failure-table.js";
+import { GhVersionError } from "../src/gh-cli-version.js";
+import { CheckoutHostError, CheckoutUnreadableError, CopyOverLimitError, GitOutOfSpaceError, GitToolError, WorktreeStatusError } from "../src/git.js";
+import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
+import { InvalidAgentDefinitionError, UnknownAgentError } from "../src/registry.js";
+import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
+import type { NoReturnAncestor } from "../src/tasks.js";
+import { RecordContainerError } from "../src/transcript-store.js";
+import { failureFamilyOf, PickupGateError, settleFailure } from "../src/unattended-failure.js";
+import { WorkbenchGitError } from "../src/workbench.js";
+import { WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
+import {
+  DeclaredRepoMismatchError,
+  FirstCaptureRefusedError,
+  FirstCaptureRegistryReadError,
+  NamedPlaceFetchError,
+  NamedPlaceSideError,
+  NoReturnLineageError,
+  RefsMovedError,
+  UnknownWorkspaceError,
+  WorkspaceRepoMismatchError,
+} from "../src/workspace.js";
+
+const reef = { name: "reef", path: "/reef" };
+const stop = { quarantine: "registryUnreadable" as const, value: null, reason: "the registry does not parse" };
+
+/** A real instance per family, under its name in GLOSSARY.md「失敗の族」. remote の側の失敗 is absent: no type carries it yet (#3999). */
+const FAMILIES: Record<string, Error> = {
+  "名前の場所の側の失敗": new NamedPlaceSideError("diverged"),
+  "git の道具の失敗": new GitToolError("git failed"),
+  "host の失敗": new CheckoutHostError("no checkout"),
+  "上限を超える写し": new CopyOverLimitError(1),
+  "止まりを立て済みの失敗": new RegistryUnreadableError(stop),
+  "動いた ref": new RefsMovedError("moved"),
+  "drift": new UnknownWorkspaceError("reef"),
+  "repo の食い違い": new DeclaredRepoMismatchError("another repo"),
+  "宣言が覚えた repo と違う失敗": new WorkspaceRepoMismatchError("remembered another"),
+  "gh の版の不一致": new GhVersionError("another gh"),
+  "最初の撮りの確認に落ちた失敗": new FirstCaptureRefusedError(stop),
+  "最初の撮りの確認で名前を引けなかった失敗": new FirstCaptureRegistryReadError(new Error("x")),
+  "解決できない agent": new UnknownAgentError("tako"),
+  "記録の器が書けない失敗": new RecordContainerError("task", "/logs", "EACCES"),
+  "帰り先の無い系譜": new NoReturnLineageError({ id: "task" }, { ancestor: { id: "parent", title: "parent" }, kind: "deleted" } as NoReturnAncestor),
+  "宣言と実態のずれ": new RemoteRepositoryMismatchError("origin points elsewhere"),
+  "所属の印の食い違い": new BelongingMarkMismatchError("/reef", "home-b", "home-a"),
+  "読めない checkout": new CheckoutUnreadableError("no repo"),
+  "どの族にも属さない失敗": new TypeError("a board bug"),
+};
+
+type Stage = keyof typeof FAILURE_TABLE;
+
+/** Where the entry the catches call sends `error`: the name of the hand it runs, or `passOn` when it rethrows the failure itself. */
+function destination(stage: Stage, error: Error): string {
+  const hands = new Proxy({}, { get: (_, name) => () => name }) as Parameters<typeof settleFailure<Stage, string>>[2];
+  try {
+    return settleFailure(stage, error, hands);
+  } catch (thrown) {
+    expect(thrown).toBe(error);
+    return "passOn";
+  }
+}
+
+function provenance(from: (typeof FAILURE_TABLE)["pickupGate"]["unclassified"]["from"]): string {
+  switch (from.kind) {
+    case "decided": return `決定 ${from.adr}`;
+    case "copied": return `写し #${from.issue}`;
+    case "lagging": return `遅れ ${from.adr} #${from.issue}`;
+    case "unreached": return "届かない";
+  }
+}
+
+const column = (stage: Stage) =>
+  Object.entries(FAMILIES).map(([name, error]) => `${name}: ${destination(stage, error)}(${provenance(FAILURE_TABLE[stage][failureFamilyOf(error)].from)})`);
+
+it("slot を握った後の pickup の門が受けた失敗の行き先と出所", () => {
+  expect(column("pickupGate")).toEqual([
+    "名前の場所の側の失敗: guidedPlaceQuarantine(届かない)",
+    "git の道具の失敗: guidedPlaceQuarantine(決定 0433 決定3)",
+    "host の失敗: passOn(決定 0433 決定5)",
+    "上限を超える写し: passOn(決定 0477 決定3)",
+    "止まりを立て済みの失敗: passOn(決定 0444 決定3)",
+    "動いた ref: guidedPlaceQuarantine(届かない)",
+    "drift: guidedPlaceQuarantine(写し #5099)",
+    "repo の食い違い: guidedPlaceQuarantine(届かない)",
+    "宣言が覚えた repo と違う失敗: guidedPlaceQuarantine(決定 0378 決定8)",
+    "gh の版の不一致: guidedPlaceQuarantine(届かない)",
+    "最初の撮りの確認に落ちた失敗: guidedPlaceQuarantine(届かない)",
+    "最初の撮りの確認で名前を引けなかった失敗: guidedPlaceQuarantine(届かない)",
+    "解決できない agent: guidedPlaceQuarantine(届かない)",
+    "記録の器が書けない失敗: guidedPlaceQuarantine(届かない)",
+    "帰り先の無い系譜: guidedPlaceQuarantine(届かない)",
+    "宣言と実態のずれ: guidedPlaceQuarantine(決定 0378 決定3)",
+    "所属の印の食い違い: guidedPlaceQuarantine(決定 0436 決定4)",
+    "読めない checkout: guidedPlaceQuarantine(届かない)",
+    "どの族にも属さない失敗: guidedPlaceQuarantine(遅れ 0433 決定2 #3945)",
+  ]);
+});
+
+it("面接室を開く段は、型に依らず面接室を止める", () => {
+  const reached: Record<string, string> = {
+    "git の道具の失敗": "決定 0433 決定3",
+    "host の失敗": "遅れ 0433 決定5 #3945",
+    "どの族にも属さない失敗": "遅れ 0433 決定2 #3945",
+  };
+  expect(column("pickupRoom")).toEqual(Object.keys(FAMILIES).map((name) => `${name}: placeQuarantine(${reached[name] ?? "届かない"})`));
+});
+
+it("準備が受けた失敗の行き先と出所", () => {
+  expect(column("pickupPreparation")).toEqual([
+    "名前の場所の側の失敗: guidedPlaceQuarantine(遅れ 0443 #3945)",
+    "git の道具の失敗: guidedPlaceQuarantine(決定 0433 決定3)",
+    "host の失敗: passOn(決定 0356 決定2)",
+    "上限を超える写し: passOn(決定 0477 決定3)",
+    "止まりを立て済みの失敗: passOn(決定 0444 決定3)",
+    "動いた ref: placeQuarantine(決定 0351 決定2)",
+    "drift: guidedPlaceQuarantine(写し #5099)",
+    "repo の食い違い: passOn(決定 0419 決定2)",
+    "宣言が覚えた repo と違う失敗: guidedPlaceQuarantine(決定 0378 決定8)",
+    "gh の版の不一致: guidedPlaceQuarantine(届かない)",
+    "最初の撮りの確認に落ちた失敗: raisedStop(決定 0373 決定13)",
+    "最初の撮りの確認で名前を引けなかった失敗: passOn(決定 0373 決定13)",
+    "解決できない agent: guidedPlaceQuarantine(届かない)",
+    "記録の器が書けない失敗: guidedPlaceQuarantine(届かない)",
+    "帰り先の無い系譜: passOn(決定 0421 決定3)",
+    "宣言と実態のずれ: guidedPlaceQuarantine(決定 0378 決定3)",
+    "所属の印の食い違い: guidedPlaceQuarantine(届かない)",
+    "読めない checkout: guidedPlaceQuarantine(届かない)",
+    "どの族にも属さない失敗: guidedPlaceQuarantine(遅れ 0433 決定2 #3945)",
+  ]);
+});
+
+it("worker が走らなかった pickup の外側の catch が受けた失敗の行き先と出所", () => {
+  expect(column("pickupNeverRan")).toEqual([
+    "名前の場所の側の失敗: spawnFailed(写し #5099)",
+    "git の道具の失敗: spawnFailed(写し #5099)",
+    "host の失敗: spawnFailed(決定 0356 決定2)",
+    "上限を超える写し: spawnFailed(決定 0477 決定3)",
+    "止まりを立て済みの失敗: raisedStop(決定 0444 決定3)",
+    "動いた ref: spawnFailed(届かない)",
+    "drift: spawnFailed(写し #5099)",
+    "repo の食い違い: repoDisagreement(決定 0419 決定2)",
+    "宣言が覚えた repo と違う失敗: spawnFailed(写し #5099)",
+    "gh の版の不一致: spawnFailed(届かない)",
+    "最初の撮りの確認に落ちた失敗: spawnFailed(届かない)",
+    "最初の撮りの確認で名前を引けなかった失敗: spawnFailed(写し #5099)",
+    "解決できない agent: spawnFailed(届かない)",
+    "記録の器が書けない失敗: recordContainerHalt(決定 0266 決定3)",
+    "帰り先の無い系譜: noReturnFailure(決定 0421 決定3)",
+    "宣言と実態のずれ: spawnFailed(写し #5099)",
+    "所属の印の食い違い: spawnFailed(届かない)",
+    "読めない checkout: spawnFailed(写し #5099)",
+    "どの族にも属さない失敗: spawnFailed(決定 0433 決定2)",
+  ]);
+});
+
+it("門の包みは、場所を止めない失敗だけを素で通し、残りを場所と落ちた項の説明つきで包む", () => {
+  const passed = Object.keys(FAMILIES).filter((name) => PickupGateError.of(reef, FAMILIES[name]) === FAMILIES[name]);
+  expect(passed).toEqual(["host の失敗", "上限を超える写し", "止まりを立て済みの失敗", "repo の食い違い"]);
+
+  const cause = new GitToolError("git failed");
+  const wrapped = PickupGateError.of(reef, cause, "the head resolves");
+  expect(wrapped).toBeInstanceOf(PickupGateError);
+  expect(wrapped).toMatchObject({ place: reef, cause, message: "git failed\n\nThe check that failed: the head resolves" });
+});
+
+it("門の包みは中身の族で行き先が決まり、行き先の実行は包みと中身と場所を受け取る", () => {
+  const moved = new RefsMovedError("moved");
+  const wrapped = PickupGateError.of(reef, moved);
+
+  const settled = settleFailure("pickupPreparation", wrapped, {
+    raisedStop: () => "raisedStop",
+    guidedPlaceQuarantine: () => "guided",
+    placeQuarantine: (failure) => failure,
+  });
+
+  expect(settled).toEqual({ error: wrapped, cause: moved, place: reef });
+});
+
+it.each([
+  ["NamedPlaceFetchError", "名前の場所の側の失敗", new NamedPlaceFetchError("fetch")],
+  ["GitOutOfSpaceError", "host の失敗", new GitOutOfSpaceError("full")],
+  ["InvalidAgentDefinitionError", "解決できない agent", new InvalidAgentDefinitionError("tako", "no provider")],
+  ["WorkerTreeGitTimeoutError", "読めない checkout", new WorkerTreeGitTimeoutError("status", 1, "")],
+  ["WorkerGitCopyTimeoutError", "読めない checkout", new WorkerGitCopyTimeoutError(1)],
+  ["WorktreeStatusError", "読めない checkout", new WorktreeStatusError("status")],
+  ["WorkbenchGitError", "読めない checkout", new WorkbenchGitError("/bench", "fatal", {})],
+])("下位型と、同じ族のほかの型も同じ族に読まれる: %s → %s", (_name, family, error) => {
+  expect(failureFamilyOf(error)).toBe(failureFamilyOf(FAMILIES[family]));
+});
+
+it("族の名前はどれも別の行で、Error でない throw はどの族にも属さない", () => {
+  const families = Object.values(FAMILIES).map(failureFamilyOf);
+  expect(new Set(families).size).toBe(families.length);
+  expect(["a string", undefined, null, { message: "x" }].map(failureFamilyOf)).toEqual(Array(4).fill(failureFamilyOf(new TypeError("x"))));
+});
+
+it("届かない欄は、その段の「どの族にも属さない失敗」と同じ行き先である(ADR 0522 決定3)", () => {
+  const strays = Object.entries(FAILURE_TABLE).flatMap(([stage, cells]) =>
+    Object.entries(cells).filter(([, cell]) => cell.from.kind === "unreached" && cell.to !== cells.unclassified.to).map(([family]) => `${stage}.${family}`));
+  expect(strays).toEqual([]);
+});

@@ -59,7 +59,7 @@ import {
   type RegistryAvailabilityCheck,
 } from "./registry.js";
 import { registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
-import { raisedRegistryStop } from "./registry-unreadable-error.js";
+import { type RegistryUnreadableError, raisedRegistryStop } from "./registry-unreadable-error.js";
 import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospective.js";
 import { assertCheckoutInjectionSkills, assertNoSkillNameOverlap, MissingInjectionSkillsError, SkillNameOverlapError, SpawnSkillNameOverlapError } from "./skill-injection.js";
 import { type ParentBriefing, REVIEWED_TASK_REQUEST_ABOUT, type Slot, type TaskText } from "./slot.js";
@@ -103,22 +103,20 @@ import {
   type ProviderUsageObservation,
   reportProviderUsage,
 } from "./throttle.js";
-import { RecordContainerError, TranscriptStore } from "./transcript-store.js";
+import { type RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import type { TranslationClient } from "./translate.js";
 import { translateSource } from "./translation.js";
+import { settleFailure } from "./unattended-failure.js";
 import { claudeUsageObservation, parseUsage, type UsageSnapshot } from "./usage.js";
 import type { IssueExpansionFailure, PollFailure } from "./wire-contract.js";
 import { SpawnWithheldSectionsMismatchError } from "./withheld-sections.js";
 import type { SpawnFailure, WorkerAdapter } from "./worker.js";
 import {
   buildWorkspaceResolver,
-  CheckoutHostError,
   DeclaredRepoMismatchError,
   type EnteredPlace,
   enteredAt,
-  FirstCaptureRefusedError,
-  FirstCaptureRegistryReadError,
-  NoReturnLineageError,
+  type FirstCaptureRefusedError,
   openInterviewRoom,
   PickupGateError,
   pickupEntrance,
@@ -128,7 +126,6 @@ import {
   prepareWorkspaceAtPickup,
   quarantineWithRepoAccessGuidance as quarantineWithGuidance,
   quarantineWorkspace,
-  RefsMovedError,
   resolveOrQuarantine,
   resolveWorkspacesBaseDir,
   settleCleanResolverAtPickup,
@@ -349,11 +346,10 @@ const SUCCEEDED: PollOutcome = { outcome: "succeeded" };
 const IN_FLIGHT: PollOutcome = { outcome: "blocked", reason: "another poll is in flight" };
 
 /** pickup の失敗のうち、その task だけの失敗で同じ tree の retry が同じ失敗になる型と、その spawn failure の kind(`SpawnFailure.kind`)。
- *  準備の catch は名前の場所を quarantine せずに投げ直し、spawn failure の記録が kind を写す(出口は abandon だけ)。 */
+ *  準備の catch は名前の場所を quarantine せずに投げ直し、spawn failure の記録が kind を写す(出口は abandon だけ)。
+ *  ADR 0522 決定8: only the pickup's catches read these types, so they are not families. 帰り先の無い系譜 is one, and the table holds it. */
 const TASK_FAILURES = [
   [UnhideableTaskSettingsError, "unhideable-task-settings"],
-  // ADR 0421 決定3: 帰り先の無い系譜の task の fork 元
-  [NoReturnLineageError, "no-return-lineage"],
   // ADR 0498 決定4: spawn の時点で worker の版を作る tree の、worker に届けない節の宣言が合わない
   [SpawnWithheldSectionsMismatchError, "withheld-sections-mismatch"],
   // ADR 0498 決定6: spawn の時点で worker の版を作る tree の、`.tidepool/skills/` と checkout の skill の名前の重なり
@@ -689,6 +685,9 @@ export function startScheduler(deps: {
     const sessionId = latestEventOfTask(db, picked.id, "task_picked_up")!.id;
     // slot を握った後の一撃は後始末の手 —— 投げれば落ちた後始末(ADR 0294 決定3 / ADR 0342 決定6)
     const oneShot = (...steps: TeardownAction[]) => () => void runTeardownSteps({ db, clock, slot }, picked.id, ...steps);
+    // ADR 0274: 資源の Quarantine が止めた pickup は失敗にせず、`todo` へ戻して後始末を通す
+    // 停止が無い(準備の失敗が session の終わった後に届いた、#1973)なら一撃も無い
+    const stopped = (stop: ResourceStop | undefined) => stop && oneShot(() => onPickupStopped(picked.id, sessionId, { kind: "pickup_stopped", ...stop }));
     let line: { checkout: string; tip: string; passed: Omit<Extract<EventPayload, { kind: "instruction_line_passed" }>, "kind"> } | undefined;
     try {
       // 呼び手には pickupTask が書いた task_picked_up の id を渡す —— shadow 行はこの event に乗る(ADR 0319 決定1)
@@ -701,9 +700,6 @@ export function startScheduler(deps: {
       // branch discipline is the board's own, not the worker's: by the time
       // the worker starts, the workspace already sits on the task branch
       const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
-      // ADR 0274: 資源の Quarantine が止めた pickup は失敗にせず、`todo` へ戻して後始末を通す
-      // 停止が無い(準備の失敗が session の終わった後に届いた、#1973)なら一撃も無い
-      const stopped = (stop: ResourceStop | undefined) => stop && oneShot(() => onPickupStopped(picked.id, sessionId, { kind: "pickup_stopped", ...stop }));
       if (resolve) {
         let drift: (() => void) | undefined;
         const resolved = resolveOrQuarantine(db, resolve, picked.workspace, clock.now(), (stop) => (drift = stopped(stop)));
@@ -728,8 +724,13 @@ export function startScheduler(deps: {
         try {
           checks = await pickupGate(db, resolved, picked, base, () => clock.now(), boardState, live);
         } catch (err) {
-          if (!(err instanceof PickupGateError)) throw err;
-          return stopped(await quarantineWithRepoAccessGuidance(err.place, err, live));
+          return stopped(await settleFailure("pickupGate", err, {
+            guidedPlaceQuarantine: ({ error, place }) => {
+              // a failure outside the predicates names no place to stop —— the outer catch takes it
+              if (!place) throw error;
+              return quarantineWithRepoAccessGuidance(place, error, live);
+            },
+          }));
         }
         if (!live()) return;
         // ADR 0273 決定1・8: interview の root の最初の pickup は面接室を開く。作れなければ面接室(root id)の quarantine に落ちる
@@ -740,7 +741,9 @@ export function startScheduler(deps: {
           if (picked.type === "interview") openInterviewRoom(db, picked, base, clock.now());
           place = taskNamedPlace(db, picked, resolved);
         } catch (err) {
-          return stopped(quarantineWorkspace(db, interviewRootIdOf(db, picked)!, err, clock.now()));
+          return stopped(settleFailure("pickupRoom", err, {
+            placeQuarantine: ({ error }) => quarantineWorkspace(db, interviewRootIdOf(db, picked)!, error, clock.now()),
+          }));
         }
         try {
           await prepareWorkspaceAtPickup(db, entered ? enteredAt(entered, place) : place, picked, {
@@ -755,22 +758,14 @@ export function startScheduler(deps: {
           if (err instanceof MissingInjectionSkillsError) {
             return stopped(holdSkillInjection(db, agent, place, err, sessionId, clock.now()));
           }
-          // ADR 0373 決定13: 最初の撮りの確認に落ちた —— 落ちた workspace の Quarantine はもう立っている
-          if (err instanceof FirstCaptureRefusedError) return stopped(err.stop);
-          // ADR 0356 決定2: task の checkout の番地に repo を作れないのは host 側の失敗 —— 名前の場所を quarantine せず spawn の失敗へ
-          if (err instanceof CheckoutHostError) throw err;
-          // registry が読めないのは名前の場所の失敗ではない —— 行き先は外の catch が決める(ADR 0373 決定13 / ADR 0444 決定3)
-          if (err instanceof FirstCaptureRegistryReadError || raisedRegistryStop(err)) throw err;
           // その task だけの失敗(`TASK_FAILURES`)—— 名前の場所を quarantine しない
           if (taskFailureKind(err) !== undefined) throw err;
-          // ADR 0419 決定2: the task's stop, not the named place's —— the outer catch writes it
-          if (err instanceof DeclaredRepoMismatchError) throw err;
-          const failedPlace = err instanceof PickupGateError ? err.place : place;
-          // ADR 0067 決定2: 修復案内は repo アクセスの失敗の瞬間だけのもの —— 基準の違反には付けず、落ちた場所の名前で止める(受験者は root id、ADR 0276 決定3)
-          if (err instanceof RefsMovedError || (err instanceof PickupGateError && err.cause instanceof RefsMovedError)) {
-            return stopped(quarantineWorkspace(db, failedPlace.name, err, clock.now()));
-          }
-          return stopped(await quarantineWithRepoAccessGuidance(failedPlace, err, live));
+          // 止めるのは落ちた場所の名前(受験者は root id、ADR 0276 決定3)—— 門の包みが運ばなければ準備していた場所
+          return stopped(await settleFailure<"pickupPreparation", ResourceStop | undefined | Promise<ResourceStop | undefined>>("pickupPreparation", err, {
+            raisedStop: ({ cause }) => (cause as FirstCaptureRefusedError).stop,
+            placeQuarantine: ({ error, place: failed = place }) => quarantineWorkspace(db, failed.name, error, clock.now()),
+            guidedPlaceQuarantine: ({ error, place: failed = place }) => quarantineWithRepoAccessGuidance(failed, error, live),
+          }));
         }
         if (!live()) return;
         const checkout = taskCheckoutPath(db, picked.id);
@@ -820,36 +815,39 @@ export function startScheduler(deps: {
     } catch (err) {
       // await の後に届いた想定外の throw(修復の問い合わせの reject など)も、session が終わっていれば何も書かない(#1973)
       if (!live()) return;
-      // ADR 0266 決定4: transcript の open が器に書けなかった —— spawn_failed ではなく盤面全体の停止
-      if (err instanceof RecordContainerError) return oneShot(() => onRecordContainerFailed(picked.id, sessionId, err));
-      // ADR 0419 決定1・2: a re-registration in an await after the entrance —— the entrance's stop, returned to todo, no spawn_failed event
-      if (err instanceof DeclaredRepoMismatchError) return oneShot(() => onSpawnFailed(picked.id, sessionId, { error_code: null, message: err.message, kind: "repo-disagreement" }));
-      // ADR 0444 決定3: 止まりは読み込みの1点が立て済み —— spawn の失敗にせず `todo` へ戻す
-      if (raisedRegistryStop(err)) return oneShot(() => onPickupStopped(picked.id, sessionId, { kind: "pickup_stopped", quarantine: "registryUnreadable", value: null, reason: err.reason }));
+      const failure = { error_code: null, message: err instanceof Error ? err.message : String(err) };
       // ADR 0118 / ADR 0294 決定3: worker が1度も走らなかった pickup。観測点がこの event を書き、
       // 記録と後始末は adapter の非同期 spawn 失敗と同じ一撃に落とす。event の書き込みも一撃の step(#2036)
-      const failure = { error_code: null, message: err instanceof Error ? err.message : String(err) };
-      console.error(`[scheduler] worker failed to start ${picked.id}:`, err);
-      // ADR 0477 決定6: 置き場を区画に作れなかった pickup は失敗にしない —— `onSpawnFailed` が取り分の停止で `todo` へ戻す
-      const reachedLimit = containers.observeAllotmentHit(String(sessionId), err) !== undefined;
-      return oneShot(
-        () => {
-          if (reachedLimit) return;
-          appendEvent(db, {
-            taskId: picked.id,
-            actorId: agent,
-            origin: "board",
-            payload: { kind: "spawn_failed", ...failure },
-            at: clock.now(),
-          });
-        },
-        () =>
-          onSpawnFailed(
-            picked.id,
-            sessionId,
-            taskFailureKind(err) === undefined ? failure : { ...failure, kind: taskFailureKind(err) },
-          ),
-      );
+      const spawnFailed = (kind?: SpawnFailure["kind"]) => {
+        console.error(`[scheduler] worker failed to start ${picked.id}:`, err);
+        // ADR 0477 決定6: 置き場を区画に作れなかった pickup は失敗にしない —— `onSpawnFailed` が取り分の停止で `todo` へ戻す
+        const reachedLimit = containers.observeAllotmentHit(String(sessionId), err) !== undefined;
+        return oneShot(
+          () => {
+            if (reachedLimit) return;
+            appendEvent(db, {
+              taskId: picked.id,
+              actorId: agent,
+              origin: "board",
+              payload: { kind: "spawn_failed", ...failure },
+              at: clock.now(),
+            });
+          },
+          () => onSpawnFailed(picked.id, sessionId, kind === undefined ? failure : { ...failure, kind }),
+        );
+      };
+      const ownKind = taskFailureKind(err);
+      if (ownKind !== undefined) return spawnFailed(ownKind);
+      return settleFailure("pickupNeverRan", err, {
+        // ADR 0266 決定4: transcript の open が器に書けなかった —— spawn_failed ではなく盤面全体の停止
+        recordContainerHalt: ({ cause }) => oneShot(() => onRecordContainerFailed(picked.id, sessionId, cause as RecordContainerError)),
+        // ADR 0419 決定1・2: a re-registration in an await after the entrance —— the entrance's stop, returned to todo, no spawn_failed event
+        repoDisagreement: () => oneShot(() => onSpawnFailed(picked.id, sessionId, { ...failure, kind: "repo-disagreement" })),
+        // ADR 0444 決定3: 止まりは読み込みの1点が立て済み —— spawn の失敗にせず `todo` へ戻す
+        raisedStop: ({ cause }) => stopped((cause as RegistryUnreadableError).stop),
+        noReturnFailure: () => spawnFailed("no-return-lineage"),
+        spawnFailed: () => spawnFailed(),
+      });
     }
   }
 

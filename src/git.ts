@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { currentIngestLimit, showAmount } from "./allotments.js";
+import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import type { InstructionTree, InstructionVersion, ReviewInstructionPlan } from "./instruction-files.js";
 import { removeTree } from "./remove-tree.js";
 import { type AreaAmounts, exhaustedIn } from "./worker-area.js";
@@ -546,11 +547,15 @@ function isDirectoryBeneath(cwd: string, rel: string): boolean {
 }
 
 /** ADR 0356 決定2 / ADR 0371 決定4: 盤面が信じない checkout(task の checkout と作業台)が読めない。文の主語は投げる側が決める。 */
-export class CheckoutUnreadableError extends Error {}
+export class CheckoutUnreadableError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "checkoutUnreadable";
+}
 
 /** ADR 0356 決定2 / ADR 0364 決定2 / ADR 0367 決定1: checkout や盤面の一時 repo を用意する host 側の失敗。ADR 0433 決定5: 盤面のどの git でも、
  *  disk が満ちて落ちたもの(`GitOutOfSpaceError`)も含む。 */
-export class CheckoutHostError extends Error {}
+export class CheckoutHostError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "host";
+}
 
 /** ADR 0433 決定5: git の実行の出所が、disk が満ちて落ちた git を投げる host の失敗。文は git のもの —— 段は自分の文で包み直す。 */
 export class GitOutOfSpaceError extends CheckoutHostError {
@@ -561,6 +566,7 @@ export class GitOutOfSpaceError extends CheckoutHostError {
 /** ADR 0477 決定3: session の作業の写しが上限を超える —— 写す前に投げる。worker の repo の故障でも名前の場所の側でもないので、host の失敗の線に
  *  乗る。取り分の停止にするのは `bringTaskCheckout`(解放)と agent の verb の回収(`reclaimUnfixable`)。 */
 export class CopyOverLimitError extends CheckoutHostError {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "copyOverLimit";
   constructor(readonly limit: number) {
     super(`copying the work out of the task checkout would exceed the limit of ${showAmount.tip(limit)}, so the board copied nothing more`);
   }
@@ -1105,7 +1111,9 @@ function porcelainChanges(output: string): WorktreeChange[] {
   return output.split("\0").filter(Boolean).map((line) => ({ path: line.slice(3), status: line.slice(0, 2) }));
 }
 
-export class WorktreeStatusError extends Error {}
+export class WorktreeStatusError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "checkoutUnreadable";
+}
 
 /** ADR 0356 決定3: a task checkout read only through the board's view — a fresh index from `head`'s tree and `objectsFrom`'s
  *  objects. Nothing runs in the worker's repo, so its real index is not read, and the view excludes nested repos (ADR 0365 決定3): a
@@ -1313,6 +1321,7 @@ type GitToolFields = Pick<GitToolError, "status" | "stderr" | "stdout" | "code" 
 /** ADR 0433 決定3: 盤面の git が非零で終わった・起動できなかった・cwd が無い失敗。message と欄は `execFileSync` の失敗のまま —— 述語の答え
  *  (`status` 1)と stderr を読む手が今までどおり読む。path は持たない —— どの場所かは段の帰責が決める。 */
 export class GitToolError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "gitTool";
   status?: number | null;
   stderr?: Buffer | string;
   stdout?: Buffer | string;

@@ -2,7 +2,7 @@ import { assertRegistryBelongs } from "./belonging-mark.js";
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { git } from "./git.js";
-import { openQuarantineQuestion, quarantineUnlessClear, registerQuarantine } from "./quarantine.js";
+import { openQuarantineQuestion, quarantineUnlessClear, registerResourceStop } from "./quarantine.js";
 import { loadRegistry, type Registry, type RegistryAvailabilityCheck, type RegistrySource, registryRef } from "./registry.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 
@@ -53,9 +53,9 @@ export function loadRegistryOrStop(db: Db, source: RegistrySource, clock: Pick<C
     assertRegistryBelongs(source.dir, commit, source.homeId);
     return loadRegistry(source.dir, source.mode, commit);
   } catch (err) {
-    const error = new RegistryUnreadableError(err);
-    const stop = () => registerQuarantine(db, "registryUnreadable", null, error.reason, clock.now());
-    stop();
+    const reason = `the board could not read the registry: ${err instanceof Error ? err.message : String(err)}`;
+    const stop = () => registerResourceStop(db, "registryUnreadable", null, reason, clock.now());
+    const error = new RegistryUnreadableError(stop(), { cause: err });
     // ADR 0403 決定5: 止まりは呼び手の transaction の rollback で消えない —— 同じ接続しか無い(:memory: も、書き込み中の transaction の
     // 下の2本目の接続も使えない)ので、transaction の中なら抜けた後にもう一度立てる。commit されていれば2度目は何もしない
     if (db.inTransaction) {

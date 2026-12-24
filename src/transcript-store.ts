@@ -4,12 +4,14 @@ import { appendFileSync, closeSync, createWriteStream, openSync, readFileSync, r
 import { join, resolve } from "node:path";
 import { currentIngestLimit, type RecordFile } from "./allotments.js";
 import type { PromptPart } from "./board-prose.js";
+import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import type { ContainedProcess } from "./process-container.js";
 import type { Harness } from "./registry.js";
 
 /** 盤面の記録の器(worker transcript を置く dir)への書き込みが fs の例外で落ちた(ADR 0266 決定3)。
  *  どの task の・どの path への書き込みが・どの例外で落ちたかを運ぶ —— 原因の所在は断言しない。 */
 export class RecordContainerError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "recordContainer";
   constructor(
     readonly taskId: string,
     readonly path: string,

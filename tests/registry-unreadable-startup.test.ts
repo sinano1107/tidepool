@@ -55,7 +55,7 @@ it("起動時の Harness の検査が registry を読めなくても、人間面
     harnessContainment: async () => ({ available: true }),
     quarantineResolvers: {
       harnessContainment: () => {
-        throw new RegistryUnreadableError(new Error("workspaces.yaml does not parse"));
+        throw new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "workspaces.yaml does not parse" });
       },
     },
   });

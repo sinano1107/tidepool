@@ -15,15 +15,15 @@ import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, Scri
 import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, shimGit } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
-// slot を握った後の pickup の段(門・面接室を開く・準備・外側)が受けた失敗の行き先のうち、ほかのテストが言っていないもの。今の挙動を固定する ——
-// ADR 0433 に遅れている行き先(「遅れ」)は、それを直す #3945 が反転させる。
+// Where the slot-held pickup's stages (gate, interview room, preparation, outer catch) send the failures no other test covers. This pins
+// today's behaviour: #3945 flips the destinations that lag ADR 0433, and #5099 decides the ones marked "copied" in the table.
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 const REPO = "https://github.com/acme/widget.git";
 
-/** scheduler を直接組んだ盤面。slot を握った後に、門の項(`checkRememberedRepo`)か準備(固定の前の skill の検査が引く `listAgents`)が
- *  `failure` を投げる。`lasting` は1度でなく投げ続ける —— registry から消えた名前は引き直しても消えている。 */
+/** A directly built scheduler. Once the slot is held, a gate predicate (`checkRememberedRepo`) or the preparation (`listAgents`, read by the
+ *  skill check before the branch is fixed) throws `failure`. `lasting` keeps throwing: a name gone from the registry stays gone. */
 async function board(workspace: WorkspaceConfig, inject: { at?: "gate" | "preparation"; failure?: Error; lasting?: boolean } = {}) {
   const db = openDb(":memory:");
   onTestFinished(() => void db.close());
@@ -66,7 +66,7 @@ async function board(workspace: WorkspaceConfig, inject: { at?: "gate" | "prepar
   });
   onTestFinished(() => scheduler.stop());
   const register = () => registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", workspace: workspace.name }, clock.now(), ...HUMAN_WEBUI);
-  /** 1回の poll の後に人間と記録から見えるもの。`guided` は repo アクセスの修復案内の問い合わせ(ADR 0067 決定2)が撃たれたか。 */
+  /** What a human and the record show after one poll. `guided`: the repair guidance asked for repo access (ADR 0067 決定2). */
   const pickUp = async (task: Task) => {
     await scheduler.rerunPoll();
     const settled = ["pickup_stopped", "spawn_failed", "record_container_unwritable"];
@@ -82,7 +82,7 @@ async function board(workspace: WorkspaceConfig, inject: { at?: "gate" | "prepar
   return { db, clock, worker, register, pickUp };
 }
 
-/** 修復案内の問い合わせ先(GitHub)を持つ名前の場所。fetch は手元の bare な origin へ通る。 */
+/** A named place on GitHub, which the repair guidance can ask about. Its fetches reach a local bare origin. */
 async function gitHubWorkspace(): Promise<WorkspaceConfig> {
   const { workspace } = await makeRemoteBackedWorkspace("reef");
   git(workspace.path, "remote", "set-url", "origin", REPO);

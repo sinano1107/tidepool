@@ -1,0 +1,148 @@
+import type { FailureFamily } from "./failure-family.js";
+
+/** Where a cell's destination comes from (ADR 0522 決定3). `adr` is a citation address: "0433 決定3" is ADR 0433 決定3. */
+type Provenance =
+  | { kind: "decided"; adr: string }
+  | { kind: "copied"; issue: number } // no decision found; the issue decides
+  | { kind: "lagging"; adr: string; issue: number } // differs from the decision; the issue corrects it
+  | { kind: "unreached" }; // same destination as the column's `unclassified`
+
+type Cell<D extends string = string> = { to: D; from: Provenance };
+type Column = Record<FailureFamily, Cell>;
+
+const decided = <D extends string>(to: D, adr: string): Cell<D> => ({ to, from: { kind: "decided", adr } });
+const copied = <D extends string>(to: D, issue: number): Cell<D> => ({ to, from: { kind: "copied", issue } });
+const lagging = <D extends string>(to: D, adr: string, issue: number): Cell<D> => ({ to, from: { kind: "lagging", adr, issue } });
+const unreached = <D extends string>(to: D): Cell<D> => ({ to, from: { kind: "unreached" } });
+
+/** The pickup's stages after it holds the slot. Destinations: `passOn` rethrows to the outer catch; `guidedPlaceQuarantine` is
+ *  `quarantineWithRepoAccessGuidance`, which still decides by type whether guidance is added (#5085 moves that here). */
+const SLOT_HELD_PICKUP = {
+  /** The gate's list of before-open predicates. */
+  pickupGate: {
+    namedPlaceSide: unreached("guidedPlaceQuarantine"),
+    gitTool: decided("guidedPlaceQuarantine", "0433 決定3"),
+    remoteSide: unreached("guidedPlaceQuarantine"),
+    host: decided("passOn", "0433 決定5"),
+    copyOverLimit: decided("passOn", "0477 決定3"),
+    stopRaised: decided("passOn", "0444 決定3"),
+    refsMoved: unreached("guidedPlaceQuarantine"),
+    drift: copied("guidedPlaceQuarantine", 5099),
+    declaredRepo: unreached("guidedPlaceQuarantine"),
+    rememberedRepo: decided("guidedPlaceQuarantine", "0378 決定8"),
+    ghVersion: unreached("guidedPlaceQuarantine"),
+    firstCaptureRefused: unreached("guidedPlaceQuarantine"),
+    firstCaptureUnresolved: unreached("guidedPlaceQuarantine"),
+    unresolvableAgent: unreached("guidedPlaceQuarantine"),
+    recordContainer: unreached("guidedPlaceQuarantine"),
+    noReturnLineage: unreached("guidedPlaceQuarantine"),
+    remoteMismatch: decided("guidedPlaceQuarantine", "0378 決定3"),
+    belongingMark: decided("guidedPlaceQuarantine", "0436 決定4"),
+    checkoutUnreadable: unreached("guidedPlaceQuarantine"),
+    unclassified: lagging("guidedPlaceQuarantine", "0433 決定2", 3945),
+  },
+  /** Opening the interview room. */
+  pickupRoom: {
+    namedPlaceSide: unreached("placeQuarantine"),
+    gitTool: decided("placeQuarantine", "0433 決定3"),
+    remoteSide: unreached("placeQuarantine"),
+    host: lagging("placeQuarantine", "0433 決定5", 3945),
+    copyOverLimit: unreached("placeQuarantine"),
+    stopRaised: unreached("placeQuarantine"),
+    refsMoved: unreached("placeQuarantine"),
+    drift: unreached("placeQuarantine"),
+    declaredRepo: unreached("placeQuarantine"),
+    rememberedRepo: unreached("placeQuarantine"),
+    ghVersion: unreached("placeQuarantine"),
+    firstCaptureRefused: unreached("placeQuarantine"),
+    firstCaptureUnresolved: unreached("placeQuarantine"),
+    unresolvableAgent: unreached("placeQuarantine"),
+    recordContainer: unreached("placeQuarantine"),
+    noReturnLineage: unreached("placeQuarantine"),
+    remoteMismatch: unreached("placeQuarantine"),
+    belongingMark: unreached("placeQuarantine"),
+    checkoutUnreadable: unreached("placeQuarantine"),
+    unclassified: lagging("placeQuarantine", "0433 決定2", 3945),
+  },
+  /** Preparing the named place and opening the task checkout. */
+  pickupPreparation: {
+    // ADR 0443 (rejected options): this family takes no repair guidance
+    namedPlaceSide: lagging("guidedPlaceQuarantine", "0443", 3945),
+    gitTool: decided("guidedPlaceQuarantine", "0433 決定3"),
+    remoteSide: unreached("guidedPlaceQuarantine"),
+    host: decided("passOn", "0356 決定2"),
+    copyOverLimit: decided("passOn", "0477 決定3"),
+    stopRaised: decided("passOn", "0444 決定3"),
+    // ADR 0067 決定2: guidance belongs to a repo access failure only, so a baseline violation gets none
+    refsMoved: decided("placeQuarantine", "0351 決定2"),
+    drift: copied("guidedPlaceQuarantine", 5099),
+    declaredRepo: decided("passOn", "0419 決定2"),
+    rememberedRepo: decided("guidedPlaceQuarantine", "0378 決定8"),
+    ghVersion: unreached("guidedPlaceQuarantine"),
+    firstCaptureRefused: decided("raisedStop", "0373 決定13"),
+    firstCaptureUnresolved: decided("passOn", "0373 決定13"),
+    unresolvableAgent: unreached("guidedPlaceQuarantine"),
+    recordContainer: unreached("guidedPlaceQuarantine"),
+    noReturnLineage: decided("passOn", "0421 決定3"),
+    remoteMismatch: decided("guidedPlaceQuarantine", "0378 決定3"),
+    belongingMark: unreached("guidedPlaceQuarantine"),
+    checkoutUnreadable: unreached("guidedPlaceQuarantine"),
+    unclassified: lagging("guidedPlaceQuarantine", "0433 決定2", 3945),
+  },
+  /** The outer catch: the slot is held and the worker never ran. */
+  pickupNeverRan: {
+    namedPlaceSide: copied("spawnFailed", 5099),
+    gitTool: copied("spawnFailed", 5099),
+    remoteSide: unreached("spawnFailed"),
+    host: decided("spawnFailed", "0356 決定2"),
+    copyOverLimit: decided("spawnFailed", "0477 決定3"),
+    stopRaised: decided("raisedStop", "0444 決定3"),
+    refsMoved: unreached("spawnFailed"),
+    drift: copied("spawnFailed", 5099),
+    declaredRepo: decided("repoDisagreement", "0419 決定2"),
+    rememberedRepo: copied("spawnFailed", 5099),
+    ghVersion: unreached("spawnFailed"),
+    firstCaptureRefused: unreached("spawnFailed"),
+    firstCaptureUnresolved: copied("spawnFailed", 5099),
+    unresolvableAgent: unreached("spawnFailed"),
+    recordContainer: decided("recordContainerHalt", "0266 決定3"),
+    noReturnLineage: decided("noReturnFailure", "0421 決定3"),
+    remoteMismatch: copied("spawnFailed", 5099),
+    belongingMark: unreached("spawnFailed"),
+    checkoutUnreadable: copied("spawnFailed", 5099),
+    unclassified: decided("spawnFailed", "0433 決定2"),
+  },
+} satisfies Record<string, Column>;
+
+/** Shared by the pickup, landing and human doors: whether the gate's wrapper (`PickupGateError`) takes the failure, to carry its place, or
+ *  lets it through as it is. */
+const GATE_WRAPPER = {
+  gateWrapper: {
+    namedPlaceSide: decided("wrap", "0443 決定3"),
+    gitTool: decided("wrap", "0443 決定3"),
+    remoteSide: unreached("wrap"),
+    host: decided("passOn", "0433 決定5"),
+    copyOverLimit: decided("passOn", "0477 決定3"),
+    stopRaised: decided("passOn", "0444 決定4"),
+    refsMoved: decided("wrap", "0443 決定3"),
+    drift: decided("wrap", "0443 決定3"),
+    declaredRepo: decided("passOn", "0399 決定5"),
+    rememberedRepo: decided("wrap", "0443 決定3"),
+    ghVersion: unreached("wrap"),
+    firstCaptureRefused: unreached("wrap"),
+    firstCaptureUnresolved: unreached("wrap"),
+    unresolvableAgent: unreached("wrap"),
+    recordContainer: unreached("wrap"),
+    noReturnLineage: unreached("wrap"),
+    remoteMismatch: decided("wrap", "0443 決定3"),
+    belongingMark: decided("wrap", "0443 決定3"),
+    checkoutUnreadable: unreached("wrap"),
+    unclassified: decided("wrap", "0443 決定3"),
+  },
+} satisfies Record<string, Column>;
+
+/** ADR 0522 決定2〜4: stage → family → destination, today's behaviour as it is. Each process keeps its own part; an empty cell is a type error. */
+export const FAILURE_TABLE = {
+  ...GATE_WRAPPER,
+  ...SLOT_HELD_PICKUP,
+};
