@@ -509,6 +509,13 @@ it("`claude --version` が読めなければ不成立 — 理由は読めなか�
   expect(result.available === false && result.reason).toContain("ENOENT");
 });
 
+it("`claude --version` を起こす手が同期で投げても、reject と同じく不成立", async () => {
+  const result = await checkClaudeCliVersion(() => {
+    throw new Error("spawn claude EMFILE");
+  });
+  expect(result.available === false && result.reason).toContain("`claude --version` is unreadable (Error: spawn claude EMFILE)");
+});
+
 it("`claude --version` の出力が版として読めなければ不成立", async () => {
   expect((await checkClaudeCliVersion(async () => "")).available).toBe(false);
 });

@@ -14,6 +14,9 @@ const decided = <D extends string>(to: D, adr: string): Cell<D> => ({ to, from: 
 const copied = <D extends string>(to: D, issue: number): Cell<D> => ({ to, from: { kind: "copied", issue } });
 const lagging = <D extends string>(to: D, adr: string, issue: number): Cell<D> => ({ to, from: { kind: "lagging", adr, issue } });
 const unreached = <D extends string>(to: D): Cell<D> => ({ to, from: { kind: "unreached" } });
+/** One cell for the families it names. They are named, so a new family leaves the column a type error. */
+const cells = <D extends string, F extends FailureFamily>(cell: Cell<D>, ...families: F[]) =>
+  Object.fromEntries(families.map((family) => [family, cell])) as Record<F, Cell<D>>;
 
 /** `rest` for every family but `unclassified`: for the stages and reads whose work throws no typed failure. A new family gets one line here and
  *  is "unreached" in all of them at once, with no cell left empty to say so: whoever adds it checks whether it reaches any of them. */
@@ -172,6 +175,104 @@ const GATE_WRAPPER = {
   },
 } satisfies Record<string, Column>;
 
+/** The worker's preparation, in both adapters. `passOn` ends in the scheduler's outer catch (`pickupNeverRan`), or, in the Codex adapter's
+ *  asynchronous part, in `codexNeverRan`. */
+const WORKER_PREPARATION = {
+  /** Resolving the agent. */
+  agentResolution: {
+    ...cells(
+      unreached("passOn"),
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
+      "firstCaptureRefused", "firstCaptureUnresolved", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+    unresolvableAgent: decided("agentQuarantine", "0012"),
+    unclassified: decided("passOn", "0433 決定2"),
+  },
+  /** Claude: judging the settings from the recorded tree in the named place. */
+  claudeSettings: {
+    ...cells(
+      unreached("placeQuarantine"),
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+    gitTool: decided("placeQuarantine", "0433 決定3"),
+    rememberedRepo: decided("placeQuarantine", "0378 決定8"),
+    host: lagging("placeQuarantine", "0433 決定5", 3945),
+    unclassified: lagging("placeQuarantine", "0433 決定2", 3945),
+  },
+  /** Claude: hiding the settings in the task checkout. The hand rethrows a failure that hit the allotment (ADR 0477 決定6). */
+  claudeSettingsHiding: {
+    ...cells(
+      unreached("placeQuarantine"),
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+    // This git runs in the task checkout, not in the named place
+    gitTool: lagging("placeQuarantine", "0433 決定3", 3945),
+    host: lagging("placeQuarantine", "0433 決定5", 3945),
+    // What lags is a board bug. The row also holds the check that the settings are gone, whose workspace Quarantine is decided (ADR 0360 決定2).
+    // It must leave the row before the cell changes
+    unclassified: lagging("placeQuarantine", "0433 決定2", 3945),
+  },
+  /** Claude: `launch`, from its continuation after the enumeration. */
+  claudeNeverRan: {
+    ...cells(
+      unreached("spawnFailed"),
+      // `stopRaised`: `launch` is handed the registry `start` loaded and loads none itself (#5074)
+      "stopRaised",
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
+      "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+    recordContainer: decided("recordContainerHalt", "0266 決定4"),
+    unclassified: decided("spawnFailed", "0149 決定6"),
+  },
+  /** Claude: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
+  claudeSpawnError: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0118 決定2")),
+  /** Codex: the skill check of the task checkout. */
+  codexSkillCheck: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0259 決定6")),
+  /** Codex: opening the throwaway checkout of the protected branch's tip, for the second skill check. */
+  codexTipCheckout: {
+    ...cells(
+      unreached("spawnFailed"),
+      "remoteSide", "copyOverLimit", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
+      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+    // Only `NamedPlaceFetchError` gets here: parking, merging back and releasing throw the family's other types, and opening the checkout does none
+    // of them
+    namedPlaceSide: decided("placeQuarantine", "0411 決定3"),
+    // What lags is a git that reads the named place. The row also holds the git that builds the throwaway checkout (`symbolic-ref`, `read-tree`),
+    // which ADR 0433 決定3 does not send to the named place's Quarantine. It must leave the row before the cell changes
+    gitTool: lagging("spawnFailed", "0433 決定3", 3945),
+    host: decided("spawnFailed", "0433 決定5"),
+    stopRaised: decided("passOn", "0444 決定3"),
+    ...cells(copied("spawnFailed", 5099), "drift", "rememberedRepo", "remoteMismatch"),
+    unclassified: decided("spawnFailed", "0433 決定2"),
+  },
+  /** Codex: the skill check in the open throwaway checkout, and the checkout's removal, whose failure ADR 0433 決定2 sends to the same place. */
+  codexTipCheck: {
+    ...allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0259 決定6")),
+    // Nothing here loads the registry, so none arrives; today's catch rethrows one all the same
+    stopRaised: decided("passOn", "0444 決定3"),
+  },
+  /** Codex: everything after `start` returned its promise, up to the wiring of the spawned child. */
+  codexNeverRan: {
+    ...cells(
+      unreached("spawnFailed"),
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
+      "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+    stopRaised: decided("raisedStop", "0444 決定3"),
+    recordContainer: decided("recordContainerHalt", "0266 決定4"),
+    unclassified: decided("spawnFailed", "0433 決定2"),
+  },
+  /** Codex: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
+  codexSpawnError: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0118 決定2")),
+  /** Both adapters: the prompt could not be written to the child. */
+  workerPrompt: allButUnclassified(unreached("forceReclaim"), copied("forceReclaim", 5137)),
+  /** The Ctrl-C that ends the usage TUI. A session that does not end by it is reclaimed after the grace period. */
+  usageExitKeys: allButUnclassified(unreached("ignored"), decided("ignored", "0136 決定8")),
+} satisfies Record<string, Column>;
+
 /** The container, the CLI probes and the transcript store. What fails there is a file, a process or a stream, and no such failure has a type. */
 const CONTAINER_AND_TRANSCRIPT = {
   /** A hand whose failure is not said: removing an empty container, writing `cgroup.kill`, watching the allotment, a CLI's stdin. */
@@ -190,6 +291,7 @@ const CONTAINER_AND_TRANSCRIPT = {
 export const FAILURE_TABLE = {
   ...GATE_WRAPPER,
   ...SLOT_HELD_PICKUP,
+  ...WORKER_PREPARATION,
   ...CONTAINER_AND_TRANSCRIPT,
 };
 
@@ -270,6 +372,23 @@ const LANDING_READS = {
 
 const untypedOnly = (from: Provenance): ReadDeclaration => allButUnclassified<Provenance>({ kind: "unreached" }, from);
 
+/** The adapters' reads. The answers to a Quarantine read the Claude CLI's version and the Codex capability too. `unclassified` is decided only
+ *  where the decision settles the whole row, a board bug included; where a board bug would go elsewhere (ADR 0433 決定2), #5078 decides. */
+const WORKER_PREPARATION_READS = {
+  /** The two pings that enumerate the skills and subagents. Unreadable ends as `spawn_failed`, where a board bug goes too. */
+  skillEnumeration: untypedOnly({ kind: "decided", adr: "0025 決定6" }),
+  /** The files of a checkout, or of the spawn's copied skills, that the adapter looks through for skills and subagents. Unreadable is absent. */
+  checkoutFiles: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The Moonshot API key. The read throws nothing but the missing key's type, so no board bug is in the row. */
+  moonshotKey: untypedOnly({ kind: "decided", adr: "0331 決定5" }),
+  claudeCliVersion: untypedOnly({ kind: "copied", issue: 5078 }),
+  codexCapability: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The usage read again after a Codex exit. ADR 0261 決定6 decides a usage that cannot be read, not a board bug. */
+  codexUsageRecheck: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** Composing the usage TUI's screen. */
+  usageScreen: untypedOnly({ kind: "copied", issue: 5078 }),
+} satisfies Record<string, ReadDeclaration>;
+
 /** The probes of the container and the CLIs, and the reads of a checkout's skill files. They read, write and watch files and run CLIs, and none
  *  of those failures has a type, so only `unclassified` is reached. Where that cell is "decided", the ADR decides these failures; that the cell
  *  folds a board bug too is #5078. */
@@ -304,5 +423,6 @@ const PROBE_READS = {
 /** Read → what it counts as unreadable. Each process keeps its own part, as in `FAILURE_TABLE`. */
 export const FAILED_READS = {
   ...LANDING_READS,
+  ...WORKER_PREPARATION_READS,
   ...PROBE_READS,
 };

@@ -156,6 +156,70 @@ it("worker が走らなかった pickup の外側の catch が受けた失敗の
   ]);
 });
 
+/** A stage's column: every family goes to `rest` and does not reach, except the ones `reached` names. */
+const expectColumn = (stage: Stage, rest: string, reached: Record<string, string>) =>
+  expect(column(stage)).toEqual(Object.keys(FAMILIES).map((name) => `${name}: ${reached[name] ?? `${rest}(届かない)`}`));
+
+it("worker の準備の agent の解決は、解決できない agent だけを止め、残りは呼び手へ投げ直す", () => {
+  expectColumn("agentResolution", "passOn", {
+    "解決できない agent": "agentQuarantine(決定 0012)",
+    "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
+  });
+});
+
+it("Claude の settings の判定と隠しは、型に依らず workspace を止める", () => {
+  const lagging = {
+    "host の失敗": "placeQuarantine(遅れ 0433 決定5 #3945)",
+    "どの族にも属さない失敗": "placeQuarantine(遅れ 0433 決定2 #3945)",
+  };
+  expectColumn("claudeSettings", "placeQuarantine", {
+    ...lagging,
+    "git の道具の失敗": "placeQuarantine(決定 0433 決定3)",
+    "宣言が覚えた repo と違う失敗": "placeQuarantine(決定 0378 決定8)",
+  });
+  expectColumn("claudeSettingsHiding", "placeQuarantine", { ...lagging, "git の道具の失敗": "placeQuarantine(遅れ 0433 決定3 #3945)" });
+});
+
+it("Codex の保護ブランチの tip の checkout を開く段は、名前の場所の側の失敗だけを名前の場所の停止にし、止まりを立て済みの失敗は呼び手へ投げ直す", () => {
+  expectColumn("codexTipCheckout", "spawnFailed", {
+    "名前の場所の側の失敗": "placeQuarantine(決定 0411 決定3)",
+    "git の道具の失敗": "spawnFailed(遅れ 0433 決定3 #3945)",
+    "host の失敗": "spawnFailed(決定 0433 決定5)",
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定3)",
+    "drift": "spawnFailed(写し #5099)",
+    "宣言が覚えた repo と違う失敗": "spawnFailed(写し #5099)",
+    "宣言と実態のずれ": "spawnFailed(写し #5099)",
+    "どの族にも属さない失敗": "spawnFailed(決定 0433 決定2)",
+  });
+});
+
+it("開いた後の tip の検査は、止まりを立て済みの失敗だけを呼び手へ投げ直す", () => {
+  expectColumn("codexTipCheck", "spawnFailed", {
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定3)",
+    "どの族にも属さない失敗": "spawnFailed(決定 0259 決定6)",
+  });
+});
+
+it("worker が走らなかった adapter の非同期の段は、記録の器を盤面全体の停止へ送り、registry の止まりを todo へ戻すのは Codex だけである", () => {
+  const recordContainer = { "記録の器が書けない失敗": "recordContainerHalt(決定 0266 決定4)" };
+  expectColumn("claudeNeverRan", "spawnFailed", { ...recordContainer, "どの族にも属さない失敗": "spawnFailed(決定 0149 決定6)" });
+  expectColumn("codexNeverRan", "spawnFailed", {
+    ...recordContainer,
+    "止まりを立て済みの失敗": "raisedStop(決定 0444 決定3)",
+    "どの族にも属さない失敗": "spawnFailed(決定 0433 決定2)",
+  });
+});
+
+it.each<[Stage, string, string]>([
+  ["claudeSpawnError", "spawnFailed", "決定 0118 決定2"],
+  ["codexSpawnError", "spawnFailed", "決定 0118 決定2"],
+  ["codexSkillCheck", "spawnFailed", "決定 0259 決定6"],
+  ["workerPrompt", "forceReclaim", "写し #5137"],
+  ["usageExitKeys", "ignored", "決定 0136 決定8"],
+])("%s は、型の無い失敗だけが届き、%s へ送る", (stage, to, from) => {
+  expectColumn(stage, to, { "どの族にも属さない失敗": `${to}(${from})` });
+});
+
 it("門の包みは、場所を止めない失敗だけを素で通し、残りを場所と落ちた項の説明つきで包む", () => {
   const passed = Object.keys(FAMILIES).filter((name) => PickupGateError.of(reef, FAMILIES[name]) === FAMILIES[name]);
   expect(passed).toEqual(["host の失敗", "上限を超える写し", "止まりを立て済みの失敗", "repo の食い違い"]);
@@ -293,6 +357,13 @@ it.each<[Declared, string, Record<string, string[]>]>([
     "写し #5112": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }],
+  ["skillEnumeration", "worker の skill の列挙の読み", { "決定 0025 決定6": [UNCLASSIFIED] }],
+  ["checkoutFiles", "checkout の skill と subagent の file の読み", { "写し #5078": [UNCLASSIFIED] }],
+  ["moonshotKey", "Moonshot の鍵の読み", { "決定 0331 決定5": [UNCLASSIFIED] }],
+  ["claudeCliVersion", "Claude CLI の版の読み", { "写し #5078": [UNCLASSIFIED] }],
+  ["codexCapability", "Codex の封じ込め能力の読み", { "写し #5078": [UNCLASSIFIED] }],
+  ["codexUsageRecheck", "Codex の exit の後の使用量の読み", { "写し #5078": [UNCLASSIFIED] }],
+  ["usageScreen", "使用量の画面の合成の読み", { "写し #5078": [UNCLASSIFIED] }],
 ])("%s: %sは、どの族も「読めない」に数える", (read, _, reached) => {
   const unreached = Object.keys(FAMILIES).filter((name) => !Object.values(reached).flat().includes(name));
   expect(declared(read)).toEqual({ unreadable: { ...reached, "届かない": unreached }, passed: [] });

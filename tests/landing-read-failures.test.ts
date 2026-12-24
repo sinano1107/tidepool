@@ -9,7 +9,7 @@ import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { DeclaredRepoMismatchError, stampTaskRecord, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
-import { blockingRootTree, completedWork, GIT_FIXTURE_TEST_TIMEOUT, git, leaveBaseline, makeLandingWorkspace, shimGit } from "./harness.js";
+import { blockingRootTree, completedWork, GIT_FIXTURE_TEST_TIMEOUT, git, leaveBaseline, makeLandingWorkspace, shimGit, whenPrepared } from "./harness.js";
 import { attachUnsettledChild, convergeOn, finish, forkHead, landingWork, openBoard, openPushedPr, pushOutsideBoard } from "./landing-fixture.js";
 
 // What the landing's reads answer when they fail, for the families no other test covers (ADR 0522 決定6). This pins today's behaviour:
@@ -43,18 +43,6 @@ function failingOnceArmed(db: Db, workspace: WorkspaceConfig, failure: Error): {
       },
     },
   };
-}
-
-/** Calls `then` once, when the board prepares the SQL that holds `fragment`: the read under test starts there. */
-function whenPrepared(db: Db, fragment: string, then: () => void): void {
-  const prepare = db.prepare.bind(db);
-  const spy = vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
-    if (sql.includes(fragment)) {
-      spy.mockRestore();
-      then();
-    }
-    return prepare(sql);
-  }) as typeof db.prepare);
 }
 
 /** A child under a root that blocks it: the root's PR was closed outside the board, or a human ended its landing. */
