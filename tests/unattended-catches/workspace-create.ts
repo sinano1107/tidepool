@@ -3,8 +3,8 @@ import type { Exception } from "../unattended-catch-guard.js";
 export default [
   { fn: "readHeadRepoIdAndParent", sites: ["catch reads GhVersionError; rewraps"], kind: "humanDoor", reason: "the door that sets a head repo" },
   { fn: "writeHeadRepo", sites: ["catch rewraps; rethrows", "catch folds"], kind: "humanDoor", reason: "the door that sets a head repo" },
-  { fn: "sendTaskBranches", sites: ["catch folds"], kind: "humanDoor", reason: "the door that sets a head repo" },
-  { fn: "publishWorkspace", sites: ["catch rewraps"], kind: "humanDoor", reason: "the door that publishes a workspace" },
+  { fn: "sendTaskBranches", sites: ["catch folds", "catch folds; rewraps"], kind: "humanDoor", reason: "the door that sets a head repo" },
+  { fn: "publishWorkspace", sites: ["catch rewraps", "catch folds; rethrows"], kind: "humanDoor", reason: "the door that publishes a workspace" },
   { fn: "publishWorkspace>publish", sites: ["catch rewraps; rethrows"], kind: "humanDoor", reason: "the door that publishes a workspace" },
   { fn: "publishWorkspace>publish>attempt", sites: ["catch folds"], kind: "humanDoor", reason: "the door that publishes a workspace" },
   { fn: "settingsDeclareHooks", sites: ["catch folds"], kind: "humanDoor", reason: "the door that registers a workspace" },

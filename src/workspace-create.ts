@@ -609,6 +609,16 @@ export class HeadRepoTaskBranchesNotSentError extends Error {
   }
 }
 
+/** ADR 0526 決定4: 宣言もタスクブランチの送りも済んだが、盤面が書いた記録を読み返せなかった。2値の行が残り、次の比較が畳む。 */
+export class HeadRepoSendUnconfirmedError extends Error {
+  constructor(name: string, headRepo: string, reason: string) {
+    super(`The head repo ${headRepo} of workspace ${name} was saved and its task branches were sent to it, but the board could not confirm the refs it wrote for them: ${reason}.`);
+    this.name = "HeadRepoSendUnconfirmedError";
+  }
+}
+
+const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
 /** ADR 0395 決定3: 出元 repo が宣言されたとき `task/*` を出元 repo へ送る。1本ずつ送る —— 分岐したタスクブランチが1本あっても、
  *  他のタスクブランチの送り直しを毎回塞がないよう atomic にしない。記録は送れたタスクブランチの、宣言中の fork の id の記録だけで、
  *  巻き戻しはそれを読む(ADR 0376 決定3)。issue #3563: 失敗しても宣言は残る。ADR 0395 Status 追記(#3605) / ADR 0422 決定1・2: 送るのは
@@ -623,17 +633,30 @@ function sendTaskBranches(db: Db, workspace: WorkspaceConfig, headRepo: string, 
     .filter(([branch]) => !sent.has(branch));
   const writes = branches.map(([branch, sha]) => [headRepoRecordRef(id, branch), sha] as const);
   const failures: string[] = [];
-  writeBoardRefs(db, workspace, writes, () => {
-    // shortcut: N synchronous pushes — an unreachable fork holds the board for up to N stall bounds (ADR 0334), upgrade if task branches pile up
-    for (const [branch, sha] of branches) {
-      try {
-        authedPush(auth, workspace, GIT_NETWORK_TIMEOUT_MS, [[branch, sha]], HEAD_REPO_REMOTE);
-      } catch (err) {
-        failures.push(`${branch} (${err instanceof Error ? err.message : String(err)})`);
+  let sending = false;
+  let unconfirmed: string | undefined;
+  try {
+    writeBoardRefs(db, workspace, writes, () => {
+      sending = true;
+      // shortcut: N synchronous pushes — an unreachable fork holds the board for up to N stall bounds (ADR 0334), upgrade if task branches pile up
+      for (const [branch, sha] of branches) {
+        try {
+          authedPush(auth, workspace, GIT_NETWORK_TIMEOUT_MS, [[branch, sha]], HEAD_REPO_REMOTE);
+        } catch (err) {
+          failures.push(`${branch} (${reasonOf(err)})`);
+        }
       }
-    }
-  }, { reason: "head_repo_send", taskId: null, at: now });
-  if (failures.length > 0) throw new HeadRepoTaskBranchesNotSentError(workspace.name, headRepo, `these task branches were not sent to it: ${failures.join("; ")}.`);
+    }, { reason: "head_repo_send", taskId: null, at: now });
+  } catch (err) {
+    // ADR 0526 決定4: 書く前の記録を読めなければ何も送っていない。送った後に読み返せなければ、送れたものは送れたと言う
+    if (!sending) throw new HeadRepoTaskBranchesNotSentError(workspace.name, headRepo, `no task branch was sent to it: ${reasonOf(err)}.`);
+    unconfirmed = reasonOf(err);
+  }
+  if (failures.length > 0) {
+    const rest = unconfirmed === undefined ? "" : ` The board could not confirm the refs it wrote for the rest: ${unconfirmed}.`;
+    throw new HeadRepoTaskBranchesNotSentError(workspace.name, headRepo, `these task branches were not sent to it: ${failures.join("; ")}.${rest}`);
+  }
+  if (unconfirmed !== undefined) throw new HeadRepoSendUnconfirmedError(workspace.name, headRepo, unconfirmed);
 }
 
 /** ADR 0087 決定1/4 の workspace 半分: registry エントリだけを committed main から
@@ -856,6 +879,7 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
   const priorCopies = readCopies();
   const { githubAuth } = deps;
   // 巻き戻しも口の内側に置く —— 畳みは写しを戻した後の ref を読み返して2択で畳む(ADR 0243 決定2)
+  let published = false;
   const publish = () => {
     git(dir, "remote", "add", "origin", input.repo);
     try {
@@ -906,10 +930,18 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
     }
     // ADR 0066 決定5: outside the rollback —— rolling back after the registry commit would leave a declared `repo:` with no origin, the drift itself
     assertRememberedRepo(deps.db, declaration, now());
+    published = true;
   };
-  writeBoardRefs(deps.db, { name: input.name, path: dir }, writes, publish, { reason: "publish", taskId: null, at: now() }, () => announcePublishedRepo(deps.db, declaration));
+  let unconfirmed = "";
+  try {
+    writeBoardRefs(deps.db, { name: input.name, path: dir }, writes, publish, { reason: "publish", taskId: null, at: now() }, () => announcePublishedRepo(deps.db, declaration));
+  } catch (err) {
+    // ADR 0526 決定4: push も registry の commit も済んだ後の読み返しの失敗は、publish の失敗ではない
+    if (!published) throw err;
+    unconfirmed = ` But the board could not confirm the ref it wrote for that branch in the checkout: ${reasonOf(err)}.`;
+  }
   const label = repositoryLabel(input.repo);
-  return `Published workspace ${name}: sent its protected branch ${branch} to origin (${label}); task branches were not sent. ` +
+  return `Published workspace ${name}: sent its protected branch ${branch} to origin (${label}); task branches were not sent.${unconfirmed} ` +
     `Next, fork ${label} and set the fork as this workspace's head repo in the workspace settings; that sends the task branches to the fork.`;
 }
 

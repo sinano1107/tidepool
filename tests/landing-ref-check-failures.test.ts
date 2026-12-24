@@ -26,7 +26,7 @@ import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry } from "./regi
 
 // Where the landing's ref check, the confirmation before a first capture and the reads of the ref baseline send a failure (ADR 0522), where no
 // other test says it, or says it without the exact reason and refusal. What a git that cannot read the refs does to a rested place is in
-// landing-3 and landing-4. This pins today's behaviour: #3946, #3993, #5073 and #3910 decide the cells that differ from a decision or have none.
+// landing-3 and landing-4. This pins today's behaviour: #3946, #3993 and #5073 decide the cells that differ from a decision or have none.
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 

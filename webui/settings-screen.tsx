@@ -1016,7 +1016,7 @@ function useWorkspaceSave(say: AppSay, onDone: () => Promise<void> | void) {
     dialogTitle: 'Save a change that widens what agents may do?',
     dialogLead: 'This change widens what agents may do here. Review before saving:',
     confirmOf: dangerousValuesOf('PATCH /api/workspaces/:name 409'),
-    savedOf: (err) => apiErrorDetail(err, 'PATCH /api/workspaces/:name 502')?.saved ? 'workspace updated — some task branches were not sent' : null,
+    savedOf: (err) => apiErrorDetail(err, 'PATCH /api/workspaces/:name 502')?.saved ? 'workspace updated — its task branches need a look' : null,
   });
 }
 

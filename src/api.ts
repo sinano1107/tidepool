@@ -163,6 +163,7 @@ import {
   CheckoutHasOriginError,
   GitHubIdentityMissingError,
   HeadRepoRejectedError,
+  HeadRepoSendUnconfirmedError,
   HeadRepoTaskBranchesNotSentError,
   LeftoverWorkspaceStateError,
   LiveCheckoutSignalsError,
@@ -864,8 +865,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       } else if (err instanceof WorkspaceRegistryUnprotectError) {
         // ADR 0377 決定6 / ADR 0381 決定1: confirmation cannot override protection computed from the declared repo.
         sendJson(res.status(403), { error: err.message });
-      } else if (err instanceof HeadRepoTaskBranchesNotSentError) {
-        // issue #3563: the push failed after the declaration was saved, so the client reloads instead of reading "not saved"
+      } else if (err instanceof HeadRepoTaskBranchesNotSentError || err instanceof HeadRepoSendUnconfirmedError) {
+        // issue #3563: the push, or reading the refs back after it, failed after the declaration was saved, so the client reloads instead of reading "not saved"
         sendJson(res.status(502), { error: err.message, saved: true } satisfies WireContract["PATCH /api/workspaces/:name 502"]);
       } else {
         sendExternalStepFailure(res, err);

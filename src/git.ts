@@ -1292,7 +1292,8 @@ export function readingRefs<T>(cwd: string, what: string, read: () => T): T {
 }
 
 /** ADR 0526 決定2: every ref of a named place in `format`, or a throw that names the one git could not read. No pattern: with one, git passes over
- *  a corrupt packed-refs line without a word. A dangling symref is left out as silently (決定3); `throwIfDangling` asks about one ref. */
+ *  a corrupt packed-refs line without a word. A dangling symref is left out as silently (決定3); `throwIfDangling` asks about one ref.
+ *  shortcut: git says nothing about a directory under refs/ it may not open, so those refs count as absent; walk refs/ here if that happens. */
 export function everyRef(cwd: string, format = "--format=%(refname)"): string {
   return readingRefs(cwd, "a ref", () => gitListing(cwd, ["for-each-ref", format]));
 }

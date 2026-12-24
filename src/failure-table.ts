@@ -1065,6 +1065,8 @@ const CONVERGENCE_READS = {
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
   },
+  /** The record of a push, read back after the push has landed. Unreadable, the root goes on as pushed, to the ref check that stops the place. */
+  pushedRecord: counted({ kind: "decided", adr: "0526 決定4" }, "gitTool", "host"),
   /** Comparing a workspace's refs before the write-target pass writes there. What stops the place is `landingRefCheck`'s; the row of `unclassified`
    *  also holds the types it answers with, which only the landing looks at (ADR 0522 決定8). */
   writeTargetRefs: {
