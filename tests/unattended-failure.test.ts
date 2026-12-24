@@ -350,6 +350,72 @@ it("書く先の pass の残りの2段は、型に依らず、比べる前の失
   });
 });
 
+it.each<[Stage, string]>([
+  ["workspaceLookup", "名前を引く手"],
+  ["teardownPlaceLookup", "後始末が解放する場所を引く手"],
+])("%s: %sは、drift だけを名前の場所の停止にし、残りを呼び手へ投げ直す", (stage) => {
+  expectColumn(stage, "passOn", {
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定1)",
+    "drift": "placeQuarantine(決定 0363 決定2)",
+    "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
+  });
+});
+
+it("後始末の手は、registry の止まりを立て済みの失敗だけを question 無しで待たせ、残りを落ちた後始末にする", () => {
+  expectColumn("teardownHand", "failedTeardown", {
+    "止まりを立て済みの失敗": "holdForRegistry(決定 0444 決定2)",
+    "どの族にも属さない失敗": "failedTeardown(決定 0342 決定1)",
+  });
+});
+
+it("後始末の解放の段は、型に依らず名前の場所を止める", () => {
+  expectColumn("taskCheckoutRelease", "placeQuarantine", {
+    "名前の場所の側の失敗": "placeQuarantine(決定 0433 決定4)",
+    "git の道具の失敗": "placeQuarantine(決定 0433 決定3)",
+    "host の失敗": "placeQuarantine(遅れ 0433 決定5 #3944)",
+    "止まりを立て済みの失敗": "placeQuarantine(遅れ 0444 決定1 #3944)",
+    "動いた ref": "placeQuarantine(決定 0351 決定2)",
+    "drift": "placeQuarantine(決定 0363 決定2)",
+    "宣言が覚えた repo と違う失敗": "placeQuarantine(決定 0378 決定8)",
+    "宣言と実態のずれ": "placeQuarantine(決定 0378 決定3)",
+    "所属の印の食い違い": "placeQuarantine(決定 0436 決定4)",
+    "どの族にも属さない失敗": "placeQuarantine(遅れ 0433 決定2 #3944)",
+  });
+  expect(FAILURE_TABLE.taskCheckoutRelease.remoteSide).toEqual({ to: "placeQuarantine", from: { kind: "decided", adr: "0443 決定2" } });
+});
+
+it("task の checkout の作業を運ぶ段は、読めない checkout・上限を超える写し・host の失敗を自分で引き受け、残りを呼び手へ通す", () => {
+  expectColumn("taskCheckoutCarry", "passOn", {
+    "名前の場所の側の失敗": "passOn(決定 0485 決定1)",
+    "git の道具の失敗": "passOn(決定 0485 決定1)",
+    "host の失敗": "hostFailure(遅れ 0485 決定1 #4538)",
+    "上限を超える写し": "overCopyLimit(決定 0477 決定6)",
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定1)",
+    "動いた ref": "passOn(決定 0373 決定12)",
+    "drift": "passOn(決定 0363 決定2)",
+    "宣言が覚えた repo と違う失敗": "passOn(決定 0378 決定8)",
+    "宣言と実態のずれ": "passOn(決定 0378 決定3)",
+    "読めない checkout": "unreadable(決定 0485 決定1)",
+    "どの族にも属さない失敗": "passOn(決定 0485 決定1)",
+  });
+});
+
+it("運べない作業になるのは読めない checkout だけで、取り置けない worktree を盤面が持つのは host の失敗と上限を超える写しもである", () => {
+  const namedPlace = { "名前の場所の側の失敗": "passOn(決定 0485 決定1)", "git の道具の失敗": "passOn(決定 0485 決定1)", "どの族にも属さない失敗": "passOn(決定 0485 決定1)" };
+  expectColumn("uncarryableWork", "passOn", {
+    ...namedPlace,
+    "host の失敗": "passOn(決定 0485 決定1)",
+    "上限を超える写し": "passOn(決定 0477 決定6)",
+    "読めない checkout": "uncarryable(遅れ 0485 決定1 #4536)",
+  });
+  expectColumn("worktreeSetAside", "passOn", {
+    ...namedPlace,
+    "host の失敗": "holdCheckout(決定 0485 決定2)",
+    "上限を超える写し": "holdCheckout(決定 0485 決定2)",
+    "読めない checkout": "holdCheckout(決定 0485 決定2)",
+  });
+});
+
 it("束になった失敗は、merge back の段だけが中を見て、1つでも資源の故障があれば(入れ子でも)呼び手へ通す。ほかの段はどれも、どの族にも属さない失敗として送る", () => {
   const bug = new TypeError("a board bug");
   const holding = (error: Error) => new AggregateError([bug, new AggregateError([error])]);
@@ -499,13 +565,25 @@ it("issue の答えが届いた後の宣言の確かめは、drift と宣言と�
   expect(declared("issueDeclaration").unreadable).toEqual({ "写し #4091": ["drift", "宣言と実態のずれ"] });
 });
 
-it("読みの宣言が持たない族は、PR の head の取得と issue の読みが通すものだけである", () => {
+it("後始末の解放の読みは、読めない checkout や解けない fork 元など、名指した族だけを「読めない」に数える", () => {
+  expect(declared("taskCheckoutWrites").unreadable).toEqual({ "決定 0359 決定5": ["読めない checkout"], "決定 0485 決定1": ["上限を超える写し"] });
+  expect(declared("readOnlyResidue").unreadable).toEqual({ "決定 0463 決定2": ["host の失敗"], "届かない": ["上限を超える写し"] });
+  expect(declared("releaseForkSource").unreadable).toEqual({ "決定 0491 決定2": ["帰り先の無い系譜"] });
+  expect(declared("workspaceDeclaration").unreadable).toEqual({ "決定 0363 決定2": ["drift"] });
+});
+
+it("族を通す読みは、ここに並ぶものだけである", () => {
   const families = Object.keys(FAILURE_TABLE.gateWrapper);
+  const allBut = (...counted: string[]) => families.filter((family) => !counted.includes(family));
   const undeclared = Object.entries(FAILED_READS).map(([read, cells]) => [read, families.filter((family) => !(family in cells))] as const);
   expect(undeclared.filter(([, lacking]) => lacking.length > 0)).toEqual([
     ["prHeadFetch", ["stopRaised", "rememberedRepo"]],
     ["issueRead", ["stopRaised", "declaredRepo", "rememberedRepo"]],
-    ["issueDeclaration", families.filter((family) => !["drift", "remoteMismatch"].includes(family))],
+    ["issueDeclaration", allBut("drift", "remoteMismatch")],
+    ["taskCheckoutWrites", allBut("checkoutUnreadable", "copyOverLimit")],
+    ["readOnlyResidue", allBut("host", "copyOverLimit")],
+    ["releaseForkSource", allBut("noReturnLineage")],
+    ["workspaceDeclaration", allBut("drift")],
   ]);
 });
 
@@ -544,6 +622,10 @@ it.each<[Declared, string, Record<string, string[]>]>([
     ],
     "写し #5078": [UNCLASSIFIED],
   }],
+  ["hiddenGitignores", "隠れた .gitignore の検査", {
+    "決定 0499 決定5": ["名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "読めない checkout", UNCLASSIFIED],
+  }],
+  ["withheldSectionPaths", "届けない節の宣言が名指す file の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["skillEnumeration", "worker の skill の列挙の読み", { "決定 0025 決定6": [UNCLASSIFIED] }],
   ["checkoutFiles", "checkout の skill と subagent の file の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["moonshotKey", "Moonshot の鍵の読み", { "決定 0331 決定5": [UNCLASSIFIED] }],
@@ -569,6 +651,8 @@ it.each<[Declared, string]>([
   ["codexResponse", "決定 0098 決定4"],
   ["codexAppServerCall", "写し #5078"],
   ["checkoutSkillPath", "写し #5078"],
+  ["linkedWorktreeInside", "写し #5078"],
+  ["heldCheckoutFiles", "写し #5078"],
 ])("%s: 型の付かない失敗だけが届く読みも、どの族も「読めない」に数える(%s)", (read, from) => {
   expect(declared(read)).toEqual({ unreadable: { [from]: [UNCLASSIFIED], "届かない": Object.keys(FAMILIES).filter((name) => name !== UNCLASSIFIED) }, passed: [] });
 });
@@ -578,6 +662,8 @@ it.each<[Stage, string, string]>([
   ["containedProcessError", "countNeverSpawned", "決定 0118 決定3"],
   ["ledgerCutMark", "log", "写し #5129"],
   ["transcriptLost", "reportOnce", "決定 0149 決定4"],
+  ["sessionCloseHand", "unclosedSession", "決定 0344 決定1"],
+  ["writtenWorkbenchRemoval", "sayWhatIsLeft", "決定 0401 決定1"],
 ])("%s: 型の付かない失敗だけが届く段は、型に依らず %s へ行く(%s)", (stage, to, from) => {
   expect(column(stage)).toEqual(Object.keys(FAMILIES).map((name) => `${name}: ${to}(${name === UNCLASSIFIED ? from : "届かない"})`));
 });

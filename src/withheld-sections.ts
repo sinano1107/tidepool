@@ -1,6 +1,7 @@
 import { parse as parseYaml } from "yaml";
 import { boardGit, entryAt, gitTextWithoutHistoryOverrides, type InstructionPlace, instructionTreeAt } from "./git.js";
 import { instructionFilePathTest, WORKER_INSTRUCTIONS_PATH, withholdSections } from "./instruction-files.js";
+import { tryRead } from "./unattended-failure.js";
 
 /** ADR 0493 決定3 / ADR 0498 決定1・4: 保護ブランチの宣言が合わない —— pickup の門の項で workspace の Quarantine にする。
  *  spawn の時点の不一致は直す所が保護ブランチでないので、この型の Quarantine にしない。 */
@@ -95,12 +96,10 @@ function mismatchAt(place: InstructionPlace, commit: string): { reason: string; 
 function declaredPaths(repo: string, commit: string): string[] {
   const entry = entryAt(repo, commit, WORKER_INSTRUCTIONS_PATH);
   if (entry?.type !== "blob") return [];
-  try {
-    const parsed: unknown = parseYaml(gitTextWithoutHistoryOverrides(repo, "cat-file", "blob", entry.sha));
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? Object.keys(parsed) : [];
-  } catch {
-    return [];
-  }
+  const declared = tryRead("withheldSectionPaths", (): unknown => parseYaml(gitTextWithoutHistoryOverrides(repo, "cat-file", "blob", entry.sha)));
+  if (!declared.ok) return [];
+  const parsed = declared.value;
+  return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? Object.keys(parsed) : [];
 }
 
 /** ADR 0498 決定2: その task 自身の commit が壊した宣言 —— 始点 `base` で合い(宣言が無くても合う)、`tip` で合わず、宣言か tip の理由が言う
