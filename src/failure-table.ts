@@ -421,6 +421,54 @@ const CONTAINER_AND_TRANSCRIPT = {
   transcriptLost: allButUnclassified(unreached("reportOnce"), decided("reportOnce", "0149 決定4")),
 } satisfies Record<string, Column>;
 
+/** The convergence's write-target pass (ADR 0492 決定4). What `copied` #3946 leaves open is whether a failure is one of the place's resources
+ *  (ADR 0492 決定1) or a board bug (決定9). */
+const WRITE_TARGET_PASS = {
+  /** One merge back, and raising the receiver of its conflict. `passOn` goes to `mergeBackPass`, or, from the human door that accepts a repair,
+   *  to that door, which hands nothing to the table. A bundle is opened here (`BUNDLES`). */
+  mergeBackCarry: {
+    ...cells(decided("passOn", "0492 決定1"), "gitTool", "remoteSide", "host"),
+    // Not known to reach here; not `unreached`, because the catch never sent them where it sends the rest
+    namedPlaceSide: decided("passOn", "0492 決定1"),
+    copyOverLimit: decided("passOn", "0477 決定3"),
+    refsMoved: decided("passOn", "0370 決定1"),
+    drift: copied("passOn", 3946),
+    stopRaised: lagging("stopDelivery", "0444 決定1", 5033),
+    ...cells(copied("stopDelivery", 3946), "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    unclassified: decided("stopDelivery", "0492 決定9"),
+    ...cells(
+      unreached("stopDelivery"),
+      "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** One workspace's deliveries. A failure from before the refs were compared may come from a ref that moved, so `compareRefsFirst` compares
+   *  them and drops the failure when that stops the workspace; every other failure it throws on to `writeTargetPass`. */
+  mergeBackPass: {
+    ...cells(decided("compareRefsFirst", "0370 決定1"), "gitTool", "host", "refsMoved"),
+    ...cells(copied("compareRefsFirst", 3946), "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "unclassified"),
+    stopRaised: copied("compareRefsFirst", 5033),
+    ...cells(
+      unreached("compareRefsFirst"),
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** What the pass throws, over every workspace or over one root's tree. */
+  writeTargetPass: {
+    ...cells(decided("placeQuarantine", "0492 決定1"), "gitTool", "remoteSide", "host"),
+    refsMoved: decided("placeQuarantine", "0370 決定1"),
+    rememberedRepo: decided("placeQuarantine", "0378 決定8"),
+    remoteMismatch: decided("placeQuarantine", "0378 決定3"),
+    stopRaised: lagging("placeQuarantine", "0444 決定1", 5033),
+    ...cells(copied("placeQuarantine", 3946), "drift", "declaredRepo", "unclassified"),
+    ...cells(
+      unreached("placeQuarantine"),
+      "namedPlaceSide", "copyOverLimit", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
+      "belongingMark", "checkoutUnreadable",
+    ),
+  },
+} satisfies Record<string, Column>;
+
 /** ADR 0522 決定2〜4: stage → family → destination, today's behaviour as it is. Each process keeps its own part; an empty cell is a type error. */
 export const FAILURE_TABLE = {
   ...GATE_WRAPPER,
@@ -431,6 +479,14 @@ export const FAILURE_TABLE = {
   ...RESOLVER_REREAD,
   ...WORKER_PREPARATION,
   ...CONTAINER_AND_TRANSCRIPT,
+  ...WRITE_TARGET_PASS,
+};
+
+/** Stage → where a bundle (`AggregateError`) goes when one failure in it, at any depth, goes there. A bundle without one, and any bundle at a
+ *  stage not named here, goes where `unclassified` does. */
+export const BUNDLES: Partial<Record<keyof typeof FAILURE_TABLE, Cell>> = {
+  // A write whose rollback failed too: the worktree it left is broken
+  mergeBackCarry: copied("passOn", 3946),
 };
 
 /** ADR 0522 決定6: the families a failed read counts as unreadable, today's behaviour as it is. Every other failure passes through the read,
@@ -504,6 +560,47 @@ const LANDING_READS = {
       { kind: "unreached" },
       "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved",
       "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+} satisfies Record<string, ReadDeclaration>;
+
+/** The reads of the write-target pass. Human doors share the last two. */
+const WRITE_TARGET_READS = {
+  /** Resolving a workspace the pass may write to; the pass leaves it out. */
+  writeTargetWorkspace: {
+    ...counted({ kind: "copied", issue: 5112 }, "stopRaised", "drift"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Whether a pair of write target and carried side is still carried. The answer that approves an instruction stop asks it in its transaction
+   *  after the first write, which `tryRead` must not, so the function keeps its own catch and this only says what it counts. */
+  judgedPairRetirement: {
+    ...counted({ kind: "decided", adr: "0504 決定4" }, "gitTool", "host", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
+      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Opening the workbench a refusal or a question points at. The text says why it did not open. */
+  workbenchOpening: {
+    ...counted({ kind: "decided", adr: "0411 決定3" }, "namedPlaceSide"),
+    ...counted(
+      { kind: "copied", issue: 5112 },
+      "gitTool", "host", "copyOverLimit", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "checkoutUnreadable",
+    ),
+    // The row also holds the workbench that cannot be read, whose type only this read looks at
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "remoteSide", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
+      "belongingMark",
     ),
   },
 } satisfies Record<string, ReadDeclaration>;
@@ -645,4 +742,5 @@ export const FAILED_READS = {
   ...PICKUP_READS,
   ...WORKER_PREPARATION_READS,
   ...PROBE_READS,
+  ...WRITE_TARGET_READS,
 };
