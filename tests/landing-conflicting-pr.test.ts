@@ -835,17 +835,19 @@ it("根に盤面の印が付いている間に食い違いへ当たった読み�
   expect(promotionFailures(c.db, c.work.id)).toEqual([]);
 });
 
-/** The failures the resolver's re-read can meet. How long each lasts decides which of its two catches takes it. */
-const REREAD_FAILURES = [
+/** The failures resolving the owner's workspace can meet, where the resolver's re-read judges its pair and again where it reads the PR. */
+const RESOLVE_FAILURES = [
   ["drift", () => new UnknownWorkspaceError("tidepool")],
   ["registry の止まり", () => new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" })],
   ["型の無い失敗", () => new TypeError("a board bug")],
+] as const;
+
+it.each([
+  ...RESOLVE_FAILURES,
   ["宣言が覚えた repo と違う失敗", () => new WorkspaceRepoMismatchError("workspace tidepool remembers another repo.")],
   ["宣言と実態のずれ", () => new RemoteRepositoryMismatchError("the registered checkout path changed")],
   ["gh の版の不一致", () => new GhVersionError("gh version mismatch")],
-] as const;
-
-it.each(REREAD_FAILURES)("pickup の直前の読み直しが%sで落ちれば、理由に依らず解き手を拾わせず、question も Quarantine も立てない", async (_family, failure) => {
+] as const)("pickup の直前の読み直しが%sで落ちれば、理由に依らず解き手を拾わせず、question も Quarantine も立てない", async (_family, failure) => {
   const c = await prOnMovedProtected("resolver-pickup-reread-fails", "escalate");
   c.github.scriptMergeable(1, "CONFLICTING");
   await c.landing.tick("outside_merge");
@@ -863,7 +865,7 @@ it.each(REREAD_FAILURES)("pickup の直前の読み直しが%sで落ちれば、
 });
 
 // The first resolve only judges whether the pair is still carried; the re-read resolves the name again
-it.each(REREAD_FAILURES.slice(0, 3))("組が導かれるかを判じる所だけで workspace の解決が%sで落ちれば、判じずに PR の読み直しへ進み、外の変化が無い解き手は拾わせる", async (_family, failure) => {
+it.each(RESOLVE_FAILURES)("組が導かれるかを判じる所だけで workspace の解決が%sで落ちれば、判じずに PR の読み直しへ進み、外の変化が無い解き手は拾わせる", async (_family, failure) => {
   let failing: (() => Error) | undefined;
   const c = await prOnMovedProtected("resolver-pickup-unjudged", "escalate", {
     resolveWorkspace: (workspace) => {

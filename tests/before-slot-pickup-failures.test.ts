@@ -2,8 +2,9 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
 import { type Db, openDb } from "../src/db.js";
+import { standingCommit } from "../src/declarations.js";
 import { listEvents } from "../src/events.js";
-import { CheckoutHostError, GitToolError } from "../src/git.js";
+import { git as boardGit, CheckoutHostError, GitOutOfSpaceError, GitToolError } from "../src/git.js";
 import { assertOwnGitDirectory, RemoteRepositoryMismatchError, safeRealpath } from "../src/pickup-predicates.js";
 import { openQuarantineValues, registerResourceStop } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -243,6 +244,21 @@ it("自分の `.git` を持たず、git がどの repo も見つけられない 
   const path = await tempDir("no-repository-");
 
   expect(() => assertOwnGitDirectory(path)).not.toThrow();
+});
+
+// git that dies on a full disk is the host's failure (ADR 0433 決定5), and these reads count it as their answer too
+it("disk の満杯で落ちた git も、外側の repo が見つからないことと、記録の立つ commit が引けないことに数える", async () => {
+  const { workspace } = await makeRemoteBackedWorkspace("reef");
+  const outside = await tempDir("no-repository-");
+  const head = git(workspace.path, "rev-parse", "HEAD");
+  const full = "fatal: write error: No space left on device";
+
+  await shimGit({ fails: ["merge-base", full] });
+  expect(standingCommit(workspace, head)).toBeNull();
+  await shimGit({ fails: ["rev-parse", full] });
+  expect(() => boardGit(workspace.path, "rev-parse", "HEAD")).toThrow(GitOutOfSpaceError);
+  expect(standingCommit(workspace, head)).toBeUndefined();
+  expect(() => assertOwnGitDirectory(outside)).not.toThrow();
 });
 
 it("実体の綴りを引けない path は、渡された綴りのまま返る", async () => {

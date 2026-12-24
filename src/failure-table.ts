@@ -14,6 +14,32 @@ const decided = <D extends string>(to: D, adr: string): Cell<D> => ({ to, from: 
 const copied = <D extends string>(to: D, issue: number): Cell<D> => ({ to, from: { kind: "copied", issue } });
 const lagging = <D extends string>(to: D, adr: string, issue: number): Cell<D> => ({ to, from: { kind: "lagging", adr, issue } });
 const unreached = <D extends string>(to: D): Cell<D> => ({ to, from: { kind: "unreached" } });
+
+/** `rest` for every family but `unclassified`: for the stages and reads whose work throws no typed failure. A new family gets one line here and
+ *  is "unreached" in all of them at once, with no cell left empty to say so: whoever adds it checks whether it reaches any of them. */
+const allButUnclassified = <T>(rest: T, unclassified: T): Record<FailureFamily, T> => ({
+  namedPlaceSide: rest,
+  gitTool: rest,
+  remoteSide: rest,
+  host: rest,
+  copyOverLimit: rest,
+  stopRaised: rest,
+  refsMoved: rest,
+  drift: rest,
+  declaredRepo: rest,
+  rememberedRepo: rest,
+  ghVersion: rest,
+  firstCaptureRefused: rest,
+  firstCaptureUnresolved: rest,
+  unresolvableAgent: rest,
+  recordContainer: rest,
+  noReturnLineage: rest,
+  remoteMismatch: rest,
+  belongingMark: rest,
+  checkoutUnreadable: rest,
+  unclassified,
+});
+
 /** The same cell for each of `families`. It names them, so a family missing from the column is still a type error. */
 const each = <D extends string, F extends FailureFamily>(cell: Cell<D>, ...families: F[]) => Object.fromEntries(families.map((family) => [family, cell])) as Record<F, Cell<D>>;
 
@@ -99,23 +125,9 @@ const BEFORE_SLOT_PICKUP = {
 /** The pickup's hands whose failure must not stop their stage. They do the same; they are apart because their cells come from different places. */
 const PICKUP_SIDE_HANDS = {
   /** Raising the question of the poll's failures, and settling it. */
-  pollFailureQuestion: {
-    unclassified: decided("logged", "0294 決定1"),
-    ...each(
-      unreached("logged"),
-      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
-      "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
-    ),
-  },
+  pollFailureQuestion: allButUnclassified(unreached("logged"), decided("logged", "0294 決定1")),
   /** Recording what the authentication probe answered. */
-  authProbeRecord: {
-    unclassified: copied("logged", 5078),
-    ...each(
-      unreached("logged"),
-      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
-      "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
-    ),
-  },
+  authProbeRecord: allButUnclassified(unreached("logged"), copied("logged", 5129)),
   /** Writing the learner's shadow row, which asks the learner first when it did not choose. */
   shadowRow: {
     ...each(decided("logged", "0405 決定3"), "stopRaised", "unclassified"),
@@ -277,8 +289,9 @@ const GATE_WRAPPER = {
   },
 } satisfies Record<string, Column>;
 
-/** Shared by the pickup and the human doors: a failure met while looking up where the repair guidance would ask for access. A stop for that
- *  failure needs no guidance; the rest is no fault of the place, so the caller's catch takes it instead of the failure being guided. */
+/** Asked by the guidance function the pickup and the human doors share, about its own lookup of where the guidance would ask for access. A
+ *  stop for a failure met there needs no guidance; the rest is no fault of the place, so the caller's catch takes it instead of the failure
+ *  being guided. */
 const REPAIR_GUIDANCE = {
   guidanceDestination: {
     stopRaised: decided("passOn", "0444 決定4"),
@@ -286,6 +299,7 @@ const REPAIR_GUIDANCE = {
     declaredRepo: decided("passOn", "0419 決定2"),
     rememberedRepo: decided("placeQuarantine", "0378 決定8"),
     remoteMismatch: decided("placeQuarantine", "0378 決定3"),
+    // That decision names no stage before the slot; there ADR 0294 決定1 sends the failure on to the poll's catch
     unclassified: decided("passOn", "0433 決定2"),
     ...each(
       unreached("passOn"),
@@ -380,6 +394,8 @@ const LANDING_READS = {
   },
 } satisfies Record<string, ReadDeclaration>;
 
+const untypedOnly = (from: Provenance): ReadDeclaration => allButUnclassified<Provenance>({ kind: "unreached" }, from);
+
 /** The reads of the pickup before it holds the slot, and the ones it shares with other processes and doors. */
 const PICKUP_READS = {
   /** A head's issue, or the one its parent's text comes from. The three families it lets through are the registry's stop (ADR 0444 決定4) and
@@ -398,23 +414,9 @@ const PICKUP_READS = {
   /** Comparing the declaration once more when the issue has answered: with no comparison to make, the answer stands. */
   issueDeclaration: counted({ kind: "copied", issue: 4091 }, "drift", "remoteMismatch"),
   /** The probe that tells an expired login from a usage panel that did not render. */
-  authProbe: {
-    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
-    ...counted(
-      { kind: "unreached" },
-      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
-      "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
-    ),
-  },
+  authProbe: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The English view of the text the injection is looked up by. */
-  injectionView: {
-    ...counted({ kind: "decided", adr: "0175 決定4" }, "unclassified"),
-    ...counted(
-      { kind: "unreached" },
-      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
-      "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
-    ),
-  },
+  injectionView: untypedOnly({ kind: "decided", adr: "0175 決定4" }),
   /** The learner's choice; without it the table's first setting runs. */
   learnerChoice: {
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
@@ -426,14 +428,7 @@ const PICKUP_READS = {
     ),
   },
   /** The text of a thrown value that is no error. */
-  thrownText: {
-    ...counted({ kind: "decided", adr: "0294 決定1" }, "unclassified"),
-    ...counted(
-      { kind: "unreached" },
-      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
-      "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
-    ),
-  },
+  thrownText: untypedOnly({ kind: "decided", adr: "0294 決定1" }),
   /** The registry's agents, which an open proposal to lower an agent's tier is compared with. */
   registryAgents: {
     ...counted({ kind: "decided", adr: "0403 決定5" }, "stopRaised"),
@@ -458,30 +453,25 @@ const PICKUP_READS = {
   /** The repository a path without a `.git` of its own lies in. */
   outerRepository: {
     ...counted({ kind: "decided", adr: "0146" }, "gitTool"),
+    ...counted({ kind: "copied", issue: 5112 }, "host"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted(
       { kind: "unreached" },
-      "namedPlaceSide", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
     ),
   },
   /** A path's real spelling. */
-  realPath: {
-    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
-    ...counted(
-      { kind: "unreached" },
-      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
-      "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
-    ),
-  },
+  realPath: untypedOnly({ kind: "copied", issue: 5078 }),
   /** `standingCommit`'s two reads. A memory write runs them in its transaction after its first write, which `tryRead` must not, so the
    *  function keeps its own catches and this only says what they count. */
   standingCommit: {
-    ...counted({ kind: "copied", issue: 3910 }, "gitTool"),
+    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
+    ...counted({ kind: "copied", issue: 3910 }, "host"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted(
       { kind: "unreached" },
-      "namedPlaceSide", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
     ),
   },

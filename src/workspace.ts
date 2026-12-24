@@ -3101,15 +3101,19 @@ export function refuseWhileHeld(db: Db, name: string, verb: string): void {
 
 /** The types of no family whose repair is local: a place that overlaps the board's fixed points (ADR 0377 決定4), a worker-withheld sections
  *  declaration that does not apply (ADR 0493 決定3), and a skill name overlap on the protected branch (ADR 0498 決定6). Of the
- *  unattended processes only the pickup looks at them, so they are no family (ADR 0522 決定8). */
+ *  unattended receivers only the pickup looks at them, so they are no family (ADR 0522 決定8); `withheld-sections.ts` turning its own type
+ *  into a value is no receiver. */
 const LOCAL_REPAIRS = [BoardStateOverlapError, WithheldSectionsMismatchError, SkillNameOverlapError] as const;
-const repairedLocally = (cause: unknown): boolean => LOCAL_REPAIRS.some((type) => cause instanceof type);
+const repairedLocally = (err: unknown): boolean => LOCAL_REPAIRS.some((type) => (err instanceof PickupGateError ? err.cause : err) instanceof type);
 
-/** For the human doors, which take no destination from the table (ADR 0522 決定1): a failure no token probe can repair, so no repo-access
- *  guidance is added. For the pickup, its cells `placeQuarantine` say so —— a different origin or declared repo (ADR 0378 決定3・6〜8), another
- *  home's belonging mark (ADR 0436 決定4). */
+/** The families whose repair is local: a different origin or declared repo (ADR 0378 決定3・6〜8), another home's belonging mark (ADR 0436
+ *  決定4). */
+const LOCAL_REPAIR_FAMILIES: readonly FailureFamily[] = ["remoteMismatch", "rememberedRepo", "belongingMark"];
+
+/** A failure no token probe can repair, so no repo-access guidance is added. The human doors ask this, because they take no destination from
+ *  the table for the failure they caught (ADR 0522 決定1); the pickup's cells `placeQuarantine` say the same. */
 export function isLocalRepair(err: unknown): boolean {
-  return ["remoteMismatch", "rememberedRepo", "belongingMark"].includes(failureFamilyOf(err)) || repairedLocally(err instanceof PickupGateError ? err.cause : err);
+  return LOCAL_REPAIR_FAMILIES.includes(failureFamilyOf(err)) || repairedLocally(err);
 }
 
 /** ADR 0067 決定2 の pickup 側の扉(修復の中身は ADR 0093 決定8)。pickup の門と準備が落ちた瞬間に**1回だけ**、その repo の token を
@@ -3130,7 +3134,7 @@ export async function quarantineWithRepoAccessGuidance(
 ): Promise<ResourceStop | undefined> {
   if (!live()) return undefined;
   let guidance: string | null = null;
-  if (!repairedLocally(err instanceof PickupGateError ? err.cause : err)) {
+  if (!repairedLocally(err)) {
     // 宣言そのものが無い(`isRemoteBacked` が偽)workspace も、非 GitHub の remote と同じ `undefined` に落ちる —— どちらもこの扉を持たない
     let ref: RepoSlug | undefined;
     try {

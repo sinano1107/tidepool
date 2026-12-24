@@ -216,7 +216,7 @@ it.each<[Stage, string, Record<string, string>, string]>([
     "どの族にも属さない失敗": "pollFailure(決定 0294 決定1)",
   }, "pollFailure"],
   ["pollFailureQuestion", "poll の失敗の question を立てる手と閉じる手", { "どの族にも属さない失敗": "logged(決定 0294 決定1)" }, "logged"],
-  ["authProbeRecord", "認証 probe の結果を記録する手", { "どの族にも属さない失敗": "logged(写し #5078)" }, "logged"],
+  ["authProbeRecord", "認証 probe の結果を記録する手", { "どの族にも属さない失敗": "logged(写し #5129)" }, "logged"],
   ["shadowRow", "学習器の shadow 行を書く手", {
     "止まりを立て済みの失敗": "logged(決定 0405 決定3)",
     "どの族にも属さない失敗": "logged(決定 0405 決定3)",
@@ -404,9 +404,9 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["thrownText", "poll が受けた例外の本文", { "決定 0294 決定1": [UNCLASSIFIED] }],
   ["registryAgents", "提案の agent を照合する registry の一覧", { "決定 0403 決定5": ["止まりを立て済みの失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["resolverTarget", "解き手の書く先の workspace", { "決定 0504 決定4": ["drift"], "写し #5034": ["止まりを立て済みの失敗"], "写し #5078": [UNCLASSIFIED] }],
-  ["outerRepository", "自分の .git の無い path を抱える repo", { "決定 0146": ["git の道具の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["outerRepository", "自分の .git の無い path を抱える repo", { "決定 0146": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["realPath", "path の実体の綴り", { "写し #5078": [UNCLASSIFIED] }],
-  ["standingCommit", "記録が立つ保護ブランチの commit", { "写し #3910": ["git の道具の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["standingCommit", "記録が立つ保護ブランチの commit", { "遅れ 0427 決定1 #3910": ["git の道具の失敗"], "写し #3910": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["blockingRoot", "子を塞ぐ根の読み", {
     "決定 0413 決定5": ["git の道具の失敗", "host の失敗", "drift"],
     "写し #5112": ["止まりを立て済みの失敗"],

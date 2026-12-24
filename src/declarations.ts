@@ -49,9 +49,9 @@ export type DeclaredSight = ReturnType<typeof declaredSight>;
 /** ADR 0435 決定2: the protected-branch commit a record written under a repo-less `declaration` stands on —— for a writer whose task branch
  *  was cut in this workspace from `fork` (its fork 元), where its lineage left the protected branch: the fork 元 may be an ancestor task's
  *  tip (ADR 0053), so the merge-base with the protected branch rather than the fork 元 itself. Otherwise (no fork, or a fork 元 the checkout
- *  does not hold —— an Interview root's branch is cut in its room, ADR 0273 決定8) the protected branch's tip. Git only, no board write:
- *  callers run it outside a transaction. undefined when the protected branch does not resolve (each writer decides what that means); null
- *  when the fork 元 has no history left on the protected branch, which matches nothing. A memory write also calls it in its transaction, after
+ *  does not hold —— an Interview root's branch is cut in its room, ADR 0273 決定8) the protected branch's tip. Git only, no board write.
+ *  undefined when the protected branch does not resolve (each writer decides what that means); null when the fork 元 has no history left on
+ *  the protected branch, which matches nothing. A pickup calls it outside a transaction; a memory write calls it in its own, sometimes after
  *  its first write, so the two reads keep their own catches; `FAILED_READS.standingCommit` says what they count. */
 export function standingCommit(declaration: Declaration, fork: string | undefined): string | null | undefined {
   let tip: string | undefined;
