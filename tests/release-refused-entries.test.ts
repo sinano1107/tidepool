@@ -433,3 +433,22 @@ it("Interview の root の完了の解放は、面接室に足した合わない
   expect(s.kept()).toEqual([]);
   expect(s.namedTip()).toBe(head);
 });
+
+it("fork 元を解けない task の分岐は、始点の無い履歴と名指さずに、ブランチ外の作業として取り置き、名前の場所を止めない(ADR 0491 決定3)", async () => {
+  const s = await noReturnSession((s) => {
+    const base = s.namedTip();
+    const ref = `refs/heads/${s.branch}`;
+    const advanced = git(s.ws.path, "commit-tree", `${base}^{tree}`, "-p", base, "-m", "advance the recorded branch");
+    boardRefWriter(s.db, s.ws, SETUP_REF_WRITE)(ref, advanced, () => git(s.ws.path, "update-ref", ref, advanced, base));
+    commitWork(s.place.path, "work.txt", "work\n");
+  });
+  const head = s.head();
+
+  s.release();
+
+  expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
+  expect(s.keptShas()).toContain(head);
+  expect(s.kept()).toHaveLength(1);
+  expect(s.kept()[0]!.refused).toBeUndefined();
+  expect(s.kept()[0]!.items).toContainEqual(expect.objectContaining({ kind: "head", sha: head }));
+});
