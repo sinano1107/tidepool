@@ -238,7 +238,7 @@ it("積み残しの比較の読みは、どの族も「比べられない」に�
   });
 });
 
-it("PR の head の取得の読みは、止まりを立てた失敗2つを通し、残りを「取れない」に数える", () => {
+it("PR の head の取得の読みは、止まりを立て済みの失敗と宣言が覚えた repo と違う失敗を通し、残りを「取れない」に数える", () => {
   expect(declared("prHeadFetch")).toEqual({
     unreadable: {
       "決定 0387 決定1": ["git の道具の失敗", "host の失敗"],
@@ -250,6 +250,19 @@ it("PR の head の取得の読みは、止まりを立てた失敗2つを通し
       ],
     },
     passed: ["止まりを立て済みの失敗", "宣言が覚えた repo と違う失敗"],
+  });
+});
+
+it("読みの宣言が持たない族は、PR の head の取得の読みが通す2つだけである", () => {
+  const families = Object.keys(FAILURE_TABLE.gateWrapper);
+  const undeclared = Object.fromEntries(Object.entries(FAILED_READS).map(([read, cells]) => [read, families.filter((family) => !(family in cells))]));
+  expect(undeclared).toEqual({
+    contentLeftBehind: [],
+    prHeadFetch: ["stopRaised", "rememberedRepo"],
+    prHeadAncestry: [],
+    blockingRoot: [],
+    landingRootWorkspace: [],
+    landingRootLineage: [],
   });
 });
 

@@ -943,7 +943,7 @@ function landingRootOf(
     return { task, outlivedForkSource: false, lineageError: lineageRead.reason };
   }
   const lineage = lineageRead.value;
-  // ADR 0508 決定4: 収束の読みは引けなかった着地した tip を刻む(着地を待つ task の数えは時刻を渡さず、何も書かない)—— 刻む失敗を読めない lineage と取り違えないよう 読みの外で
+  // ADR 0508 決定4: 収束の読みは引けなかった着地した tip を刻む(着地を待つ task の数えは時刻を渡さず、何も書かない)—— 刻む失敗を読めない lineage と取り違えないよう読みの外で
   if (recordMissingTipAt) recordLandedTipsMissing(db, lineage.missingTips, recordMissingTipAt);
   // ADR 0380 決定3: 帰り先なしは「自分が根」と別の答え —— 着地の根に数えない。解き手は候補に入らない(`landingUnendedSql`、ADR 0500 決定8)
   if (lineage.branch || lineage.noReturn) return undefined;
