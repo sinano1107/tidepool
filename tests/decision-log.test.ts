@@ -222,7 +222,7 @@ it("the log is a filtered view of the event stream, not a copy in its own table"
   // the same records, byte for byte — same ids, same payloads, same
   // timestamps; the log view additionally carries resolved `workspace`
   // (issue #44), `unread` (ADR 0065), `objections` (ADR 0085), and the
-  // latest attribution `cause` (ADR 0115) with its `wrong_memory_entries` (ADR 0166) and `evidence` (ADR 0213), and the containing session `worker_spawned_event_id` (#953), and the Interview mark `interview` (ADR 0268), and `passed_completion` (ADR 0466)
+  // latest attribution `cause` (ADR 0115) with its `wrong_memory_entries` (ADR 0166) and `evidence` (ADR 0213), and the containing session `worker_spawned_event_id` (#953), and the Interview mark `interview` (ADR 0268), and `no_work_repair` (ADR 0301), and `passed_completion` (ADR 0466), and `allowlist_refusals` (ADR 0490)
   // presentation annotations that the raw event view doesn't have
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
   const humanFacing = events.filter((e: any) =>
