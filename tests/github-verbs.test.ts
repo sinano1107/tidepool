@@ -219,8 +219,8 @@ it("起票とコメントは宣言の repo に届き、本文の末尾に帰属�
   await client.close();
 });
 
-// ADR 0450 決定5: review の役の上限は external_write —— 担う agent の定義が要求し profile が届けば、範囲外の指摘を起票できる
-it("書き込みを要求する agent が担う review は、profile が external_write に届けば起票とコメントが面に出て呼べる", async () => {
+// ADR 0495 決定5: review の役の上限は external_append —— 担う agent の定義が要求し profile が届けば、範囲外の指摘を起票できる
+it("書き込みを要求する agent が担う review は、profile が external_append に届けば起票とコメントが面に出て呼べる", async () => {
   const declare = await boot({ request: WRITES, profile: WRITER });
   const review = registerTask(
     t.db,

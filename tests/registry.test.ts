@@ -381,7 +381,15 @@ describe("loadRegistry", () => {
     expect(() => loadRegistry(dir, "purely-local")).toThrow(/outward_ceiling/);
   });
 
-  it("outward_ceiling が read / external_write / workspace_or_host_write の外の値なら registry ロード時にエラーになる(ADR 0450 決定4)", async () => {
+  // 値の綴りは spec の側(ADR 0495 決定4)から書く —— OUTWARD_CEILING_VALUES を引けば、値が消えても落ちない
+  it.each(["read", "external_append", "external_write", "workspace_or_host_write"])("outward_ceiling: %s を宣言した authority profile は読み込める(ADR 0495 決定4)", async (value) => {
+    const dir = await makeRegistry({
+      "authority/standard.yaml": `guidance: be careful\nassignable_to:\n  - "*"\nmerge: external\noutward_ceiling: ${value}\n`,
+    });
+    expect(loadRegistry(dir, "purely-local").authority.standard!.outward_ceiling).toBe(value);
+  });
+
+  it("outward_ceiling が分類の4値の外の値なら registry ロード時にエラーになる(ADR 0450 決定4)", async () => {
     const dir = await makeRegistry({
       "authority/standard.yaml": `guidance: be careful\nassignable_to:\n  - "*"\nmerge: external\noutward_ceiling: write\n`,
     });

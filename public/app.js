@@ -2057,7 +2057,8 @@ const MERGE_OPTIONS = [
 const OUTWARD_CEILING_OPTIONS = [
   { value: "", label: "choose one \u2014 the ceiling is required" },
   { value: "read", label: "read \u2014 only read outside the board" },
-  { value: "external_write", label: "external_write \u2014 also write to services outside the board" },
+  { value: "external_append", label: "external_append \u2014 also add to outside services, never changing what others wrote" },
+  { value: "external_write", label: "external_write \u2014 also change what others wrote in outside services" },
   { value: "workspace_or_host_write", label: "workspace_or_host_write \u2014 also change a workspace or the host" }
 ];
 function sameStrings(a, b) {

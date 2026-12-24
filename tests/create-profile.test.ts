@@ -37,7 +37,7 @@ describe("createProfile: 正常系(issue #76)", () => {
         assignable_to: ["deckhand", "tako"],
 
         merge: "auto_if_ci_green",
-        outward_ceiling: "external_write",
+        outward_ceiling: "external_append",
         // 危険な値を含むペイロードなので確認が要る(ADR 0061 決定1)— この
         // テストの主題はラウンドトリップで、門そのものは別 describe が見る
         confirmDangerous: true,
@@ -52,7 +52,7 @@ describe("createProfile: 正常系(issue #76)", () => {
       assignable_to: ["deckhand", "tako"],
 
       merge: "auto_if_ci_green",
-      outward_ceiling: "external_write",
+      outward_ceiling: "external_append",
     });
     // 手編集(帯域外)ではなくコミット済み — ADR 0020 の読み取り規律と両立する。
     // registryDir 自身の working tree は checkout ではなく着地先の ref だけを見る

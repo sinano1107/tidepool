@@ -632,12 +632,13 @@ const MERGE_OPTIONS = [
   { value: 'external', label: 'external — the merge lives on GitHub, off the board' },
 ];
 
-// The outward ceiling (ADR 0450 決定4): required like the merge dial, so the same
+// The outward ceiling (ADR 0450 決定4, values ADR 0495 決定4): required like the merge dial, so the same
 // "not chosen yet" lead and no default.
 const OUTWARD_CEILING_OPTIONS = [
   { value: '', label: 'choose one — the ceiling is required' },
   { value: 'read', label: 'read — only read outside the board' },
-  { value: 'external_write', label: 'external_write — also write to services outside the board' },
+  { value: 'external_append', label: 'external_append — also add to outside services, never changing what others wrote' },
+  { value: 'external_write', label: 'external_write — also change what others wrote in outside services' },
   { value: 'workspace_or_host_write', label: 'workspace_or_host_write — also change a workspace or the host' },
 ];
 
