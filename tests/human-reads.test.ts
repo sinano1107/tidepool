@@ -1,10 +1,18 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { enumerateHostSkills } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { advanceLogCursor, appendEvent } from "../src/events.js";
+import type { Issue } from "../src/github.js";
 import { readDecisionLog } from "../src/human-reads.js";
-import { logDecision, registerTask, type Task } from "../src/tasks.js";
-import { api, bootTidepool, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, managementMcpClient, QUIET_EXIT, readFollowingNext, type Tidepool } from "./harness.js";
+import { expandIssue } from "../src/tasks.js";
+import { implicitTaskExecutionCandidates } from "../src/server-options.js";
+import { logDecision, raiseIssueVersionQuestion, registerTask, type Task } from "../src/tasks.js";
+import { markTeardown } from "../src/teardown.js";
+import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { FakeContainerRuntime, recordingSpawn } from "./fakes.js";
+import { api, attachChild, bootTidepool, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, holdChildren, makeWorkspace, managementMcpClient, QUIET_EXIT, queueChild, readFollowingNext, type Tidepool } from "./harness.js";
+import { bootWithDefaults, elsewhere, issueBacked, ROW_STOPPED_BY } from "./pickup-input-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -93,4 +101,98 @@ it("read_decision_log の行は GET /api/log の同じ行から宣言した欄�
   } finally {
     await client.close();
   }
+});
+
+/** setup: 枠の欄の全部と、pickup の入力ごとの飛ばされる行を同時に持つ盤面。 */
+async function stalledQueue(): Promise<Tidepool> {
+  const recorder = recordingSpawn();
+  const runtime = new FakeContainerRuntime(recorder.spawn);
+  let registryBroken = false;
+  const board = await bootWithDefaults({
+    containerRuntime: runtime,
+    hostSkills: enumerateHostSkills,
+    harnessContainment: async () => ({ available: true }),
+    taskExecutionCandidates: (task) => {
+      if (registryBroken) throw new Error("registry is broken");
+      return task.assignee === "no-entry" ? [] : implicitTaskExecutionCandidates(t!.db)(task);
+    },
+  });
+  t = board.t;
+  const now = () => t!.clock.now();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+
+  // issue 展開の失敗(と、その前の使用量の観測)、続けて poll の失敗
+  const [gitHubUnreadable, ...otherStops] = Object.values(ROW_STOPPED_BY);
+  const unreadable = await gitHubUnreadable!(t, board.issue_repo);
+  registryBroken = true;
+  await t.clock.advance(HOUR);
+  registryBroken = false;
+
+  // 回収 timeout まで空にならない Board call の容器
+  const skills = api(t.baseUrl, "GET", "/api/skills");
+  await vi.waitFor(() => expect(recorder.calls).toHaveLength(1));
+  runtime.hold(runtime.created[0]!);
+  recorder.processes[0]!.stdout.write(`${JSON.stringify({ type: "system", subtype: "init", skills: [] })}\n`);
+  await new Promise((resolve) => setImmediate(resolve));
+  recorder.emitExit(0, null);
+  await skills;
+  await t.clock.advance(RECLAIM_TIMEOUT);
+
+  for (const stop of otherStops) await stop(t, board.issue_repo);
+  elsewhere(t, "no entry", { assignee: "no-entry" });
+  elsewhere(t, "runnable");
+  const asked = elsewhere(t, "asks the human");
+  queueChild(t, "held by the question", asked.id);
+  holdChildren(t, asked.id);
+  const issue: Issue = { title: "t", body: "b", author: "stranger", editor: "stranger", lastEditedAt: "2026-12-02T00:00:00Z", comments: [], roles: { stranger: "read" } };
+  const settled = issueBacked(t, 50, board.issue_repo);
+  attachChild(t, settled.id, "waits for the approval", "deckhand");
+  raiseIssueVersionQuestion(t.db, settled, issue, expandIssue(t.db, issue, { issueRepo: board.issue_repo, number: 50 }, settled.id), now());
+  markTeardown(t.db, unreadable.id, now());
+  return t;
+}
+
+it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言した providerUsage だけである", async () => {
+  t = await stalledQueue();
+  const http = (await api(t.baseUrl, "GET", "/api/queue")).json;
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    const responses = (await readFollowingNext(client, "list_queue")).map(({ payload }) => payload);
+    const { next: _next, remaining: _remaining, ...mcp } = { ...responses[0], tasks: responses.flatMap(({ tasks }) => tasks) };
+
+    // 比べる盤面が欄と理由を持つこと: 停止の行は、入力の1つだけで飛ばされる
+    expect(Object.keys(http).sort()).toEqual(["halts", "lastIssueExpansionFailure", "lastPollFailure", "pendingReclaim", "providerUsage", "tasks", "teardown"]);
+    expect(http.halts).toHaveLength(1);
+    expect(Object.fromEntries(http.tasks.map((row: any) => [row.title, [row.status, ...["blocking_root", "awaiting_issue_version"].filter((field) => row[field])]]))).toEqual({
+      "#49": ["skipped"],
+      "names no workspace": ["skipped"],
+      "names no agent": ["skipped"],
+      "names no reviewer": ["skipped"],
+      "names no interviewer": ["skipped"],
+      "landing ended": ["done"],
+      "repairs under it": ["skipped", "blocking_root"],
+      "review: landing ended": ["skipped", "blocking_root"],
+      "no entry": ["skipped"],
+      runnable: ["todo"],
+      "asks the human": ["blocked"],
+      "held by the question": ["held"],
+      "#50": ["blocked"],
+      "waits for the approval": ["held", "awaiting_issue_version"],
+    });
+
+    const missing = Object.keys(http).filter((field) => !(field in mcp));
+    expect(missing).toEqual(["providerUsage"]);
+    const tasks = http.tasks.map(({ issue_live_state: _state, issue_texts: _texts, issue_reference: _reference, ...row }: any) => row);
+    expect(mcp).toEqual(Object.fromEntries(Object.entries({ ...http, tasks }).filter(([field]) => !missing.includes(field))));
+  } finally {
+    await client.close();
+  }
+});
+
+it("GET /api/pause は、GET /api/queue と同じ枠から2つの失敗の欄を除いたものと spendDown を返す", async () => {
+  t = await stalledQueue();
+  const { tasks: _tasks, lastPollFailure, lastIssueExpansionFailure, ...frame } = (await api(t.baseUrl, "GET", "/api/queue")).json;
+  expect([lastPollFailure, lastIssueExpansionFailure]).not.toContain(undefined);
+
+  expect((await api(t.baseUrl, "GET", "/api/pause")).json).toEqual({ ...frame, spendDown: expect.anything() });
 });
