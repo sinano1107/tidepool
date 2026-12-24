@@ -6,6 +6,7 @@ import { currentIngestLimit, showAmount } from "./allotments.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import type { InstructionTree, InstructionVersion, ReviewInstructionPlan } from "./instruction-files.js";
 import { removeTree } from "./remove-tree.js";
+import { QUIETLY, settleFailure, tryRead } from "./unattended-failure.js";
 import { type AreaAmounts, exhaustedIn } from "./worker-area.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
@@ -138,7 +139,8 @@ function readConfig(readGit: (args: string[]) => Buffer, args: string[]): string
 
 const CHECKOUT_ORIGIN_TIMEOUT_MS = 2_000;
 
-/** A readable checkout without the remote (origin by default) returns undefined. An unreadable checkout returns null. */
+/** A readable checkout without the remote (origin by default) returns undefined. An unreadable checkout returns null. It keeps its own catch, because
+ *  a transaction may run it after its first write; `FAILED_READS.checkoutRemote` says what it counts. */
 export function readCheckoutRemote(cwd: string, selection: "first" | "last" = "last", name = "origin"): string | undefined | null {
   // Git can block opening a config include, so both reads share a deadline.
   const deadline = Date.now() + CHECKOUT_ORIGIN_TIMEOUT_MS;
@@ -516,11 +518,8 @@ function trackedNestedRepos(cwd: string, lines: string[]): string[] {
     for (let i = 1; i <= depth; i++) paths.add(parts.slice(0, i).join("/"));
   }
   const hasGit = (path: string) => {
-    try {
-      return lstatSync(join(cwd, path, ".git"), { throwIfNoEntry: false }) !== undefined;
-    } catch {
-      return false;
-    }
+    const read = tryRead("untrustedPath", () => lstatSync(join(cwd, path, ".git"), { throwIfNoEntry: false }));
+    return read.ok && read.value !== undefined;
   };
   const nested: string[] = [];
   for (const path of [...paths].sort()) {
@@ -538,11 +537,8 @@ function isDirectoryBeneath(cwd: string, rel: string): boolean {
   let path = cwd;
   return rel.split("/").every((part) => {
     path = join(path, part);
-    try {
-      return lstatSync(path).isDirectory();
-    } catch {
-      return false;
-    }
+    const read = tryRead("untrustedPath", () => lstatSync(path).isDirectory());
+    return read.ok && read.value;
   });
 }
 
@@ -590,14 +586,8 @@ export class CopyBudget {
   /** これから写す `paths`(`cwd` からの相対)を見積もる。lstat できない path は数えない —— 写せるかは写す手が判じる。 */
   takeFiles(cwd: string, paths: Iterable<string | Buffer>): void {
     for (const path of paths) {
-      let bytes: number;
-      try {
-        const stat = lstatSync(typeof path === "string" ? join(cwd, path) : Buffer.concat([Buffer.from(`${cwd}/`), path]));
-        bytes = stat.isDirectory() ? 0 : stat.blocks * 512;
-      } catch {
-        continue;
-      }
-      this.take(bytes);
+      const read = tryRead("copiedFileSize", () => lstatSync(typeof path === "string" ? join(cwd, path) : Buffer.concat([Buffer.from(`${cwd}/`), path])));
+      if (read.ok) this.take(read.value.isDirectory() ? 0 : read.value.blocks * 512);
     }
   }
 
@@ -641,7 +631,8 @@ export function outOfSpace(dir: string, cause: unknown): boolean {
   return saysOutOfSpace(cause) || noFreeSpace(dir);
 }
 
-/** 容量切れで落ちた `dir` の fs で尽きたもの。今の空きから言えなければ容量。 */
+/** 容量切れで落ちた `dir` の fs で尽きたもの。今の空きから言えなければ容量。transaction の最初の書き込みの後に落ちた git も訊くので catch を自分で
+ *  持ち、何を数えるかは `FAILED_READS.freeSpace` が言う。 */
 function exhaustedAt(dir: string): keyof AreaAmounts {
   try {
     return exhaustedIn(statfsSync(dir)) ?? "disk";
@@ -663,7 +654,7 @@ export function ranOutOfSpaceUnder(dir: string, cause: unknown): keyof AreaAmoun
 export const saysOutOfSpace = (cause: unknown) =>
   (cause as NodeJS.ErrnoException | null)?.code === "ENOSPC" || String((cause as { stderr?: unknown } | null)?.stderr ?? "").includes("No space left on device");
 
-/** `dir` の fs に、盤面のユーザーが使える空きが無い —— 容量切れと言わない書き込みの失敗を読む。 */
+/** `dir` の fs に、盤面のユーザーが使える空きが無い —— 容量切れと言わない書き込みの失敗を読む。catch を自分で持つのは `exhaustedAt` と同じ。 */
 function noFreeSpace(dir: string): boolean {
   try {
     return statfsSync(dir).bavail === 0;
@@ -717,7 +708,8 @@ function boundedRunner(deadline: number, strict: (args: string[]) => boolean = (
       return Buffer.from(stdout);
     } catch (err) {
       // check-ignore can say "no match" and still warn about rules it couldn't read.
-      if (err instanceof GitToolError && err.status === 1 && warnings(String(err.stderr ?? ""))) throw new Error(err.message, { cause: err });
+      const { status, stderr, message } = err as Error & GitToolFields;
+      if (status === 1 && warnings(String(stderr ?? ""))) throw new Error(message, { cause: err });
       throw err;
     }
   };
@@ -1207,8 +1199,8 @@ const timeoutOptions = (timeout: number | undefined) => timeout !== undefined &&
 function throwTimedOut(err: unknown, pid: number | undefined, stderr: Buffer | string | undefined, args: string[], bound: number): never {
   try {
     if (pid) process.kill(-pid, "SIGTERM");
-  } catch {
-    // the group has already exited
+  } catch (killErr) {
+    settleFailure("quietHand", killErr, QUIETLY); // the group has already exited
   }
   throw new WorkerTreeGitTimeoutError(subcommandOf(args), bound, stderr?.toString().split("\n")[0]?.trim() ?? "", { cause: err });
 }

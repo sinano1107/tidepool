@@ -5,6 +5,7 @@ import { GitOutOfSpaceError, GitToolError, git, gitAnswers, gitWithoutHistoryOve
 import type { RepoSlug } from "./github.js";
 import { removeTree } from "./remove-tree.js";
 import { parseGitHubRepo, repositoryLabel, sameRepository } from "./repo-access.js";
+import { tryRead, tryReadAsync } from "./unattended-failure.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 /** ADR 0093 (issue #392): the board's GitHub identity is the single GitHub App
@@ -143,7 +144,8 @@ const TOKEN_REFRESH_MARGIN_MS = 5 * 60_000;
 /** The broker's JSON body, or null when there is none to read — an unreadable
  *  body and a wrong-shaped one are the same answer at both call sites below. */
 async function brokerBody(response: Response): Promise<Record<string, unknown> | null> {
-  return (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  const read = await tryReadAsync("brokerBody", response.json());
+  return read.ok ? (read.value as Record<string, unknown> | null) : null;
 }
 
 /** The broker answers every failure with `{ "error": <code> }` and no token
@@ -196,11 +198,8 @@ export function originRepo(cwd: string): string | undefined {
 /** The checkout's raw `remote.origin.url` — the value before any `insteadOf` (ADR 0339 決定4), read as the registry's
  *  network calls read it. `undefined` with no origin or outside a checkout. */
 export function originValue(cwd: string): string | undefined {
-  try {
-    return checkoutOrigin(cwd, "config");
-  } catch {
-    return undefined;
-  }
+  const read = tryRead("checkoutOriginValue", () => checkoutOrigin(cwd, "config"));
+  return read.ok ? read.value : undefined;
 }
 
 /** `originValue` for a network call: no origin, or a missing `cwd`, throws naming `verb`. */
@@ -253,7 +252,8 @@ export type WrittenRecord = { repo: string | null; commit: string | null };
  *  record it is. Both repos → compared as repos; otherwise the record's commit must be in the history of `protectedRef` in the
  *  declaration's checkout, read once per matcher without history overrides (ADR 0369 決定7). The answer is true, false (differs, or no
  *  record), or undefined when git cannot answer —— the ref does not resolve or its history cannot be read —— so a gate can stay
- *  closed while a reader leaves the record out.
+ *  closed while a reader leaves the record out. It keeps its own catch, because a memory write compares records in its transaction after its
+ *  first write; `FAILED_READS.protectedHistory` says what it counts.
  *  shortcut: the whole history goes into one Set (git's 64 MiB output cap, about a million commits) —— read only the commits on records
  *  if a checkout outgrows it. */
 export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">, protectedRef: string): (record: WrittenRecord) => boolean | undefined {

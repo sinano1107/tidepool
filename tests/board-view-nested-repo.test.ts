@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
-import { boardViewStatus, boardWriteTree, CheckoutHostError, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { boardViewNestedRepos, boardViewStatus, boardWriteNestedTrees, boardWriteTree, CheckoutHostError, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
 import { addSubmodule, breakCheckoutStaging, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, makeWorkspace, STAGING_FAILURES, shimGit, submoduleSource } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -263,4 +263,35 @@ it("stage は untracked な入れ子の repo を use に渡し、base の gitlin
   writeTree(path, head, path, (_tree, _staged, nested) => {
     expect(nested).toEqual(["scaffold"]);
   });
+});
+
+it("記録にある dir が読めなければ、中に `.git` があっても入れ子の repo に数えない", async () => {
+  const { path } = await checkout("nested-unreadable");
+  const mod = join(path, "mod");
+  mkdirSync(mod);
+  commitWork(path, "mod/inside.txt", "tracked\n");
+  git(mod, "init", "--quiet");
+  const head = git(path, "rev-parse", "HEAD");
+  expect(boardViewNestedRepos(path, head, path)).toEqual(["mod"]);
+
+  chmodSync(mod, 0o000);
+  onTestFinished(() => chmodSync(mod, 0o755));
+
+  expect(boardViewNestedRepos(path, head, path)).toEqual([]);
+});
+
+it("親の ignore の規則が読めなければ、どれにも当たらないという答えを信じず、入れ子の repo を取らずに投げる(#4743)", async () => {
+  const { path, head } = await checkout("nested-unreadable-rules");
+  const mod = join(path, "mod");
+  mkdirSync(mod);
+  writeFileSync(join(mod, "inside.txt"), "the nested repo's file\n");
+  git(mod, "init", "--quiet");
+  const rules = join(path, ".gitignore");
+  writeFileSync(rules, "*.log\n");
+  const take = () => boardWriteNestedTrees(path, [{ path: "", head }], ["mod"], path, Date.now() + 60_000, (_tree, _gitDir, repos) => repos, new CopyBudget());
+  expect(take()).toEqual(["mod"]);
+
+  chmodSync(rules, 0o000);
+
+  expect(take).toThrow(expect.objectContaining({ constructor: CheckoutUnreadableError, message: expect.stringContaining(".gitignore") }));
 });

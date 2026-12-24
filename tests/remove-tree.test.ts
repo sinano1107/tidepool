@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { removeTree } from "../src/remove-tree.js";
@@ -20,6 +20,15 @@ function tree(base: string): string {
   mkdirSync(join(root, "sub"), { recursive: true });
   writeFileSync(join(root, "sub", "out.txt"), "generated\n");
   return root;
+}
+
+function thrown(run: () => unknown): Error {
+  try {
+    run();
+  } catch (error) {
+    return error as Error;
+  }
+  throw new Error("nothing was thrown");
 }
 
 const mode = (path: string) => statSync(path).mode & 0o7777;
@@ -87,4 +96,17 @@ it("木の親が 0555 なら今どおり投げ、親の mode は変えず、根�
 
   expect(mode(parent)).toBe(0o555);
   expect(mode(root)).toBe(0o755);
+});
+
+it("木の親が 000 で権限も足せなければ、足す手の失敗でなく削除の失敗を投げる", async () => {
+  const parent = join(await tempDir("remove-tree-"), "parent");
+  mkdirSync(parent);
+  const root = tree(parent);
+  lock(parent, 0o000);
+
+  const removal = thrown(() => rmSync(root, { recursive: true, force: true }));
+  const adding = thrown(() => lstatSync(root));
+  expect(adding.message).not.toBe(removal.message);
+
+  expect(thrown(() => removeTree(root)).message).toBe(removal.message);
 });

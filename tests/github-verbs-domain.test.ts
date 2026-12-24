@@ -1,12 +1,16 @@
 import { expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import type { AgentView } from "../src/agent-create.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import type { IssueListItem } from "../src/github.js";
 import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, runGitHubVerb } from "../src/github-verbs.js";
 import { issueVersionOf, recordDoorComment } from "../src/issue-trust.js";
-import type { AuthorityProfile } from "../src/registry.js";
+import { surfacedGitHubOperations } from "../src/mcp.js";
+import { type AuthorityProfile, UnknownAgentError } from "../src/registry.js";
+import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { expandIssue, registerTask } from "../src/tasks.js";
+import { UnknownWorkspaceError } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
@@ -36,6 +40,31 @@ function pickedUpWork(parentRepo?: string) {
 it("開いた操作を運ぶ verb だけが面に出て、伏せた記録は持たない(ADR 0495 決定2)", () => {
   const { db, task } = pickedUpWork();
   expect(githubVerbSurface(db, task, { ...INPUTS, requested: ["issue_list", "issue_create"] })).toEqual({ operations: ["issue_list"], verbs: ["gh_issue_list"] });
+});
+
+it.each([
+  ["registry の止まりを立て済みの失敗", new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" })],
+  ["drift", new UnknownWorkspaceError("widget")],
+  ["解決できない agent", new UnknownAgentError("crab")],
+  ["盤面のバグ", new TypeError("a board bug")],
+])("面の材料が%sで読めなければ、投げずに開いた操作は無いと答える", (_, failure) => {
+  const { db, task } = pickedUpWork();
+  let broken = false;
+  const deps = {
+    db,
+    defaultAgentName: "crab",
+    github: new FakeGitHubClient(),
+    resolveAuthority: () => READER,
+    resolveWorkspace: () => {
+      if (broken) throw failure;
+      return DECLARED;
+    },
+    agentAdmin: { list: () => [{ name: "crab", githubOperations: ["issue_view"] } as AgentView] },
+  } as unknown as Parameters<typeof surfacedGitHubOperations>[0];
+  expect(surfacedGitHubOperations(deps, task)).toEqual(["issue_view"]);
+
+  broken = true;
+  expect(surfacedGitHubOperations(deps, task)).toEqual([]);
 });
 
 // ADR 0450 決定2: 伏せた記録(spawn に残る値)は要求 ∩ 上限が操作を開くときだけ —— 上限が届かないのは伏せたのではない

@@ -7,6 +7,7 @@ import { diffTreeEntries, git, type TreeDeltaEntry } from "./git.js";
 import { instructionFileEditDeny } from "./instruction-files.js";
 import { boardNodeCommand } from "./shell-command.js";
 import { carriesReadOnly, type Task } from "./tasks.js";
+import { tryRead } from "./unattended-failure.js";
 
 
 /** The CLI's own settings shape for a worker session (vendor shape, hence
@@ -617,17 +618,10 @@ export function checkSandboxCapability(
 export const CAPABILITY_PROBE_TIMEOUT_MS = 5_000;
 
 const defaultRunOk: RunOkFn = (command, args) => {
-  try {
-    const result = spawnSync(command, args, {
-      stdio: "ignore",
-      timeout: CAPABILITY_PROBE_TIMEOUT_MS,
-    });
-    return result.error === undefined && result.status === 0;
-  } catch {
-    // a spawn that throws outright (ENOENT on some platforms) is the same
-    // answer as a non-zero exit
-    return false;
-  }
+  // a spawn that throws outright (ENOENT on some platforms) is the same
+  // answer as a non-zero exit
+  const probed = tryRead("sandboxProbe", () => spawnSync(command, args, { stdio: "ignore", timeout: CAPABILITY_PROBE_TIMEOUT_MS }));
+  return probed.ok && probed.value.error === undefined && probed.value.status === 0;
 };
 
 /** What the board does with the workspace's settings is decided from the record — the tree of `ref` in the named place
