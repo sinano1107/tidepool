@@ -698,6 +698,11 @@ it("後始末の解放の読みは、読めない checkout や解けない fork 
   expect(declared("workspaceDeclaration").unreadable).toEqual({ "決定 0363 決定2": ["drift"] });
 });
 
+it("registry を読めるかの読みは止まりを立て済みの失敗だけを、agent が Harness を通るかの読みは解決できない agent だけを「読めない」に数える", () => {
+  expect(declared("registryAvailability").unreadable).toEqual({ "決定 0403 決定5": ["止まりを立て済みの失敗"] });
+  expect(declared("agentHarnesses").unreadable).toEqual({ "写し #5112": ["解決できない agent"] });
+});
+
 it("族を通す読みは、ここに並ぶものだけである", () => {
   const families = Object.keys(FAILURE_TABLE.gateWrapper);
   const allBut = (...counted: string[]) => families.filter((family) => !counted.includes(family));
@@ -719,6 +724,8 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["readOnlyResidue", allBut("host", "copyOverLimit")],
     ["releaseForkSource", allBut("noReturnLineage")],
     ["workspaceDeclaration", allBut("drift")],
+    ["registryAvailability", allBut("stopRaised")],
+    ["agentHarnesses", allBut("unresolvableAgent")],
   ]);
 });
 
@@ -837,6 +844,15 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["usageScreen", "使用量の画面の合成の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["refValue", "1つの ref の読み", { "遅れ 0427 決定1 #3910": ["git の道具の失敗"], "写し #3910": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["deletionCommit", "削除の扉の commit の読み", { "写し #3910": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["checkoutRemote", "checkout の remote の設定の読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "読めない checkout"], "写し #5078": [UNCLASSIFIED] }],
+  ["checkoutOriginValue", "網に出る呼び出しの名義を決める origin の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["registryRefresh", "registry の refresh", { "決定 0052 決定5": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["registryDefaultBranch", "registry clone の origin/HEAD の読み", { "遅れ 0427 決定1 #3910": ["git の道具の失敗"], "写し #3910": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["githubOperationSurface", "task に開いた GitHub の操作の読み", {
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5112": ["drift", "解決できない agent"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
 ])("%s: %sは、どの族も「読めない」に数える", (read, _, reached) => {
   const unreached = Object.keys(FAMILIES).filter((name) => !Object.values(reached).flat().includes(name));
   expect(declared(read)).toEqual({ unreadable: { ...reached, "届かない": unreached }, passed: [] });
@@ -858,12 +874,25 @@ it.each<[Declared, string]>([
   ["linkedWorktreeInside", "決定 0481 決定4"],
   ["heldCheckoutFiles", "写し #5078"],
   ["installationToken", "写し #5078"],
+  ["untrustedPath", "写し #5078"],
+  ["copiedFileSize", "写し #5078"],
+  ["freeSpace", "写し #5078"],
+  ["brokerBody", "写し #5078"],
+  ["protectedHistory", "写し #3910"],
+  ["registryStopOpen", "写し #5078"],
+  ["harnessCliVersion", "写し #5078"],
+  ["comparedPath", "決定 0040"],
+  ["humanSurfaceProbe", "決定 0036"],
+  ["sandboxProbe", "決定 0033"],
 ])("%s: 型の付かない失敗だけが届く読みも、どの族も「読めない」に数える(%s)", (read, from) => {
   expect(declared(read)).toEqual({ unreadable: { [from]: [UNCLASSIFIED], "届かない": Object.keys(FAMILIES).filter((name) => name !== UNCLASSIFIED) }, passed: [] });
 });
 
 it.each<[Stage, string, string]>([
   ["quietHand", "goOn", "写し #5129"],
+  ["boardCallPlace", "nullIfAreaFull", "決定 0477 決定6"],
+  ["boardCallProcess", "noAnswer", "写し #5129"],
+  ["loggedHand", "logged", "写し #5129"],
   ["containedProcessError", "countNeverSpawned", "決定 0118 決定3"],
   ["ledgerCutMark", "log", "写し #5129"],
   ["transcriptLost", "reportOnce", "決定 0149 決定4"],

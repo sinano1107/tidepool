@@ -128,6 +128,7 @@ import {
 } from "./tasks.js";
 import { markTeardown, redecomposeStoppingResolver, runTeardown, type TeardownDeps, teardownStep } from "./teardown.js";
 import { readTiers } from "./tier.js";
+import { tryRead } from "./unattended-failure.js";
 import { reclaimIntoTeardown, registerFailureAndMarkTeardown, type StopSession } from "./watchdog.js";
 import { type WorkProcess, workProcesses } from "./work-processes.js";
 import { WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
@@ -398,13 +399,12 @@ function githubToolConfig<V extends GitHubVerb, P extends Record<(typeof GITHUB_
 /** ADR 0451 決定4: pickup uses the same surface as tools/list, limited to the repo of the issue it is showing. */
 export function surfacedGitHubOperations(deps: GitHubVerbDeps, task: Task | undefined, issueRepo?: string): GitHubOperation[] {
   if (!task || task.type === "question") return [];
-  try {
+  const surface = tryRead("githubOperationSurface", () => {
     const inputs = githubVerbInputs(deps, task, attributedProfile(deps, task));
     if (issueRepo !== undefined && (!inputs.workspace || issueRepoOf(inputs.workspace) !== issueRepo)) return [];
     return githubVerbSurface(deps.db, task, inputs).operations;
-  } catch {
-    return [];
-  }
+  });
+  return surface.ok ? surface.value : [];
 }
 
 /** 読み手へ出す口(ADR 0220): 解決を通っていない行は型で拒む。 */

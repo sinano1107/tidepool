@@ -91,6 +91,7 @@ import { claudeSubagents, codexSubagents } from "./subagent-ledger.js";
 import { type PickupStopped, resolveTaskAgent, type Task, type TaskType } from "./tasks.js";
 import { type RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import type { TranslationClient } from "./translate.js";
+import { tryRead } from "./unattended-failure.js";
 import type { WatchdogConfig } from "./watchdog.js";
 import { CanonicalWorkerRouter, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification } from "./worker.js";
 import { workerArea } from "./worker-area.js";
@@ -410,14 +411,12 @@ function agentsUsingHarnessesResolver(
   return (harnesses) =>
     Object.values(loadBoardRegistry(board, db).agents)
       .filter((agent) => {
-        try {
+        const uses = tryRead("agentHarnesses", () => {
           assertValidAgentDefinition(agent.name, agent);
           // Provider のどれか1つでもその Harness なら該当する(ADR 0110 決定1)
           return agent.provider.some((name) => harnesses.includes(canonicalHarness(name as Provider)));
-        } catch (error) {
-          if (error instanceof InvalidAgentDefinitionError) return false;
-          throw error;
-        }
+        });
+        return uses.ok && uses.value;
       })
       .map((agent) => agent.name);
 }
@@ -508,13 +507,8 @@ function registryAvailabilityCheck(board: BoardComposition, db: Db): (() => Prom
       const reachability = await checkRegistryAvailability(remote, board.githubAuth);
       if (!reachability.available) return reachability;
     }
-    try {
-      loadBoardRegistry(board, db);
-      return { available: true };
-    } catch (err) {
-      if (!(err instanceof RegistryUnreadableError)) throw err;
-      return { available: false, reason: err.reason };
-    }
+    const loaded = tryRead("registryAvailability", () => loadBoardRegistry(board, db));
+    return loaded.ok ? { available: true } : { available: false, reason: (loaded.reason as RegistryUnreadableError).reason };
   };
 }
 

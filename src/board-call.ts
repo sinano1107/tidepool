@@ -6,6 +6,7 @@ import type { ContainmentCapability } from "./containment.js";
 import type { AllotmentHit, ContainedProcess, ProcessContainer, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
 import type { Harness } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
+import { type Failure, loggedAs, settleFailure, tryReadAsync } from "./unattended-failure.js";
 
 /** Claude の Board call の姿勢(ADR 0341 決定1): CLI が設定のどの層を読み、何を起動するか。値ごとのフラグは
  *  Claude の adapter(`claudeBoardCallSpec`)だけが導く(ADR 0341 決定2)。 */
@@ -234,6 +235,16 @@ export function createBoardCalls(deps: {
     }
   };
 
+  /** The execution of the `boardCallPlace` stage: only a worker area that ran out answers null here (ADR 0477 決定6). */
+  const placeHands = {
+    nullIfAreaFull: ({ error }: Failure): null => {
+      const hit = deps.containers.hitByPlaceFailure(error);
+      if (!hit) throw error;
+      if (hit.boardCall) reportHit(hit.boardCall, "A Board call");
+      return null;
+    },
+  };
+
   /** 同時実行の場所は取らない —— `use` の中から呼ぶ Board call が取るので、取れば入れ子の呼び出しが自分を待って止まる。 */
   const inArea: InArea = async (prefix, use) => {
     if (!deps.containers.preflight().available) return null;
@@ -242,15 +253,12 @@ export function createBoardCalls(deps: {
       dir = realpathSync(mkdtempSync(join(deps.containers.areaPath, prefix)));
       return await use(dir);
     } catch (error) {
-      const hit = deps.containers.hitByPlaceFailure(error);
-      if (!hit) throw error;
-      if (hit.boardCall) reportHit(hit.boardCall, "A Board call");
-      return null;
+      return settleFailure("boardCallPlace", error, placeHands);
     } finally {
       try {
         if (dir !== undefined) removeTree(dir);
       } catch (error) {
-        console.error(`[board-call] could not remove ${dir}:`, error);
+        settleFailure("loggedHand", error, loggedAs(`[board-call] could not remove ${dir}`));
       }
     }
   };
@@ -278,12 +286,10 @@ export function createBoardCalls(deps: {
       if (waited && !deps.containers.preflight().available) return null;
       if (!spec.bypassVersionGate) {
         // 読めない版は一致とは読まない(fail-closed、ADR 0186)
-        const version = await deps.checkCliVersion(spec.harness).catch(
-          (error: unknown): ContainmentCapability => ({
-            available: false,
-            reason: `the board could not read this host's ${spec.harness} CLI version: ${String(error)}`,
-          }),
-        );
+        const checked = await tryReadAsync("harnessCliVersion", deps.checkCliVersion(spec.harness));
+        const version: ContainmentCapability = checked.ok
+          ? checked.value
+          : { available: false, reason: `the board could not read this host's ${spec.harness} CLI version: ${String(checked.reason)}` };
         if (!version.available) {
           // 報告が投げても口の契約(null = fail-closed)は壊さない —— 失敗は `report` と同じく結果とは別に盤面へ上げる
           try {
@@ -330,6 +336,8 @@ export function createBoardCalls(deps: {
       cancelLimit = deps.clock.setTimeout(() => settle(() => null), spec.limitMs);
       let observed!: (exitCode: number | null) => T | null;
       const done = (): void => settle(() => observed(null));
+      /** The execution of the `boardCallProcess` stage, shared by the ways a process fails to start or to take its input. */
+      const processHands = { noAnswer: () => settle(() => null) };
       // spawn の throw だけを「何も生まれていない」と読む —— 読み手の throw まで null に畳まない
       // process が1つも生まれていない(ENOENT / PATH の誤り / pty が立たない)= 容器は空
       if (spec.pty) {
@@ -337,8 +345,8 @@ export function createBoardCalls(deps: {
         let proc: PtyProcess;
         try {
           proc = container.spawnPty(launch, spec.command, spec.args, { cwd: spec.cwd, env: spec.env, cols, rows });
-        } catch {
-          settle(() => null);
+        } catch (error) {
+          settleFailure("boardCallProcess", error, processHands);
           return;
         }
         observed = read(proc as ContainedProcess & PtyProcess, done);
@@ -349,12 +357,12 @@ export function createBoardCalls(deps: {
       let proc: ContainedProcess;
       try {
         proc = container.spawn(spec.command, spec.args, { cwd: spec.cwd, env: spec.env, stdin: spec.input === undefined ? spec.stdin : "pipe" });
-      } catch {
-        settle(() => null);
+      } catch (error) {
+        settleFailure("boardCallProcess", error, processHands);
         return;
       }
       observed = read(proc as ContainedProcess & PtyProcess, done);
-      if (spec.input !== undefined) sendInput(proc, spec.input, () => settle(() => null));
+      if (spec.input !== undefined) sendInput(proc, spec.input, (error) => settleFailure("boardCallProcess", error, processHands));
       // ADR 0109 決定4 の形: root の exit は容器が空になった証拠ではないが、
       // 残っているものが孤児である証拠ではある。行儀のよい exit は待たない。
       // 結果は exit でなく root の出力の読み切り(close)で決着させる —— exit の時点では
@@ -365,7 +373,7 @@ export function createBoardCalls(deps: {
         deps.containers.forceReclaim(id);
       });
       proc.on("close", (code) => settle(() => observed(code)));
-      proc.on("error", () => settle(() => null));
+      proc.on("error", (error) => settleFailure("boardCallProcess", error, processHands));
     }).catch((error: unknown) => () => {
       // 読み手の throw は呼び手へ投げ直すが、回収は通常の経路を通す —— 容器が残ると場所が戻らない
       throw error;
