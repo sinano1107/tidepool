@@ -1,11 +1,9 @@
 import { afterEach, expect, it } from "vitest";
-import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { defineMemoryBranch, HUMAN_AUTHOR, previewCase, recordKnowledge } from "../src/memory.js";
 import { logDecision, registerTask } from "../src/tasks.js";
 import { fixtureMemoryWrites } from "./declared.js";
 import { FakeTranslationClient } from "./fakes.js";
 import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeRemoteBackedWorkspace, managementMcpClient, registryOf, type Tidepool } from "./harness.js";
-import { makeRegistryAgentCheck } from "./registry-fixture.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -459,122 +457,6 @@ it("registry の無い盤面では、両方の人間の面の一覧に孤立の�
   }
 });
 
-/** 直書き4つを両方の人間の面(settings の HTTP と管理MCP)で撃ち、[HTTP, 管理MCP] の拒否の文言(通れば null)を返す。
- *  置き場の path は撃つたびに変える(定義は枝ごとに1つ)。Exemplar の出所は decision を1つ作って使う。 */
-function directWriter(tp: Tidepool) {
-  const task = registerTask(tp.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, tp.clock.now(), ...HUMAN_WEBUI);
-  const decision = logDecision(tp.db, task, "split the migration", "deckhand", tp.clock.now(), "worker");
-  const routes = {
-    knowledge: ["knowledge", "record_knowledge", { title: "t", text: "x" }],
-    definition: ["definitions", "define_memory_branch", { text: "x" }],
-    behavior: ["behaviors", "record_behavior", { title: "t", text: "x", addressee: null }],
-    exemplar: ["exemplars", "record_exemplar", { title: "t", addressee: null, source_event_id: decision, annotations: [{ anchor: "whole", polarity: "imitate", text: "Split it." }] }],
-  } as const;
-  let n = 0;
-  return async (kind: keyof typeof routes, ref: { workspace: string | null; addressee?: string | null }) => {
-    const [route, tool, body] = routes[kind];
-    const http = await api(tp.baseUrl, "POST", `/api/settings/memory/${route}`, { ...body, ...ref, path: `habits/${n++}` });
-    const client = await managementMcpClient(tp.baseUrl);
-    try {
-      const mcp = await toolCaller(client)(tool, { ...body, ...ref, path: `habits/${n++}` });
-      return [http.status === 200 ? null : http.json.error, mcp.isError ? mcp.json : null];
-    } finally {
-      await client.close();
-    }
-  };
-}
-
-it("直書き4つは両方の人間の面で registry に無い宛先・workspace を名前つきで拒み、null と registry にある名前は通す(ADR 0173 決定1)", async () => {
-  t = await bootTidepool(registryOf(new Set(["deckhand"]), new Set(["tidepool"]), undefined, { declareRepos: true }));
-  const write = directWriter(t);
-
-  for (const kind of ["behavior", "exemplar"] as const) {
-    expect(await write(kind, { workspace: "tidepool", addressee: "deckhnad" })).toEqual(["unknown agent: deckhnad", "unknown agent: deckhnad"]);
-    expect(await write(kind, { workspace: "tidepool", addressee: "deckhand" })).toEqual([null, null]);
-  }
-  for (const kind of ["knowledge", "definition", "behavior", "exemplar"] as const) {
-    expect(await write(kind, { workspace: "tidepol" })).toEqual(["unknown workspace: tidepol", "unknown workspace: tidepol"]);
-    expect(await write(kind, { workspace: null })).toEqual([null, null]);
-  }
-});
-
-it("registry の無い盤面では、直書き4つはどの宛先・workspace の名前も両方の人間の面で通す(ADR 0173 決定1)", async () => {
-  t = await bootTidepool();
-  const write = directWriter(t);
-
-  for (const kind of ["behavior", "exemplar"] as const) {
-    expect(await write(kind, { workspace: "tidepol", addressee: "deckhnad" })).toEqual([null, null]);
-  }
-  for (const kind of ["knowledge", "definition"] as const) {
-    expect(await write(kind, { workspace: "tidepol" })).toEqual([null, null]);
-  }
-});
-
-it("人間の移動(エントリ1件・枝ごと)は両方の面で registry に無い行き先の workspace を名前つきで拒み、移動元の workspace が消えた枝は生きた行き先へ移せる(ADR 0173 決定2)", async () => {
-  const workspaces = new Set(["tidepool", "reef"]);
-  t = await bootTidepool(registryOf(new Set(), workspaces, undefined, { declareRepos: true }));
-  const entry = agentKnowledge(t, "One");
-  const client = await managementMcpClient(t.baseUrl);
-  const call = toolCaller(client);
-  try {
-    expect((await api(t.baseUrl, "POST", `/api/settings/memory/entries/${entry}/move`, { workspace: "reeef", path: "x" })).json.error).toBe("unknown workspace: reeef");
-    expect((await call("move_memory_entry", { entry_id: entry, workspace: "reeef", path: "x" })).json).toBe("unknown workspace: reeef");
-    const toTypo = { workspace: "tidepool", path: "build", to_workspace: "reeef", to_path: "ci" };
-    expect((await api(t.baseUrl, "POST", "/api/settings/memory/branches/move", toTypo)).json.error).toBe("unknown workspace: reeef");
-    expect((await call("move_memory_branch", toTypo)).json).toBe("unknown workspace: reeef");
-
-    workspaces.delete("tidepool");
-    expect((await call("move_memory_branch", { ...toTypo, to_workspace: "reef" })).isError).toBe(false);
-    workspaces.delete("reef");
-    const home = await api(t.baseUrl, "POST", "/api/settings/memory/branches/move", { workspace: "reef", path: "ci", to_workspace: null, to_path: "build" });
-    expect(home.status).toBe(200);
-  } finally {
-    await client.close();
-  }
-
-  // registry の無い盤面は行き先の名前を照合しない
-  await t.stop();
-  t = await bootTidepool();
-  const [one, other] = [agentKnowledge(t, "One"), agentKnowledge(t, "Other")];
-  expect((await api(t.baseUrl, "POST", `/api/settings/memory/entries/${one}/move`, { workspace: "reeef", path: "x" })).status).toBe(200);
-  expect((await api(t.baseUrl, "POST", "/api/settings/memory/branches/move", { workspace: "tidepool", path: "build", to_workspace: "reeef", to_path: "ci" })).json).toEqual({
-    moved: [{ entry_id: other, successor_id: expect.any(Number) }],
-    folded: [],
-  });
-});
-
-it("宛先の agent が消えた孤立は復元できるが、同じ宛先のままの編集は両方の面で拒まれ、生きた宛先への付け替えは通る(ADR 0173 決定3)", async () => {
-  const agents = new Set(["deckhand", "anemone"]);
-  t = await bootTidepool(registryOf(agents, new Set(["tidepool"]), undefined, { declareRepos: true }));
-  const behavior = { workspace: "tidepool", path: "habits", title: "t", text: "x", addressee: "deckhand" };
-  const old = (await api(t.baseUrl, "POST", "/api/settings/memory/behaviors", behavior)).json.entry_id;
-  await api(t.baseUrl, "POST", `/api/settings/memory/entries/${old}/invalidate`, { reason: "capability" });
-  agents.delete("deckhand");
-
-  const restored = await api(t.baseUrl, "POST", `/api/settings/memory/entries/${old}/restore`, {});
-  expect(restored).toMatchObject({ status: 200, json: { entry_id: expect.any(Number) } });
-  const edit = { ...behavior, text: "y", supersedes: [restored.json.entry_id] };
-  expect((await api(t.baseUrl, "POST", "/api/settings/memory/behaviors", edit)).json.error).toBe("unknown agent: deckhand");
-  const client = await managementMcpClient(t.baseUrl);
-  const call = toolCaller(client);
-  try {
-    expect((await call("record_behavior", edit)).json).toBe("unknown agent: deckhand");
-    expect((await call("record_behavior", { ...edit, addressee: "anemone" })).isError).toBe(false);
-  } finally {
-    await client.close();
-  }
-});
-
-it("組み込みの auditor は registry の合成エントリとして宛先に通る(ADR 0173 決定1)", async () => {
-  t = await bootTidepool({ agentRegistered: await makeRegistryAgentCheck() });
-  const write = directWriter(t);
-
-  for (const kind of ["behavior", "exemplar"] as const) {
-    expect(await write(kind, { workspace: null, addressee: DEFAULT_AUDITOR_NAME })).toEqual([null, null]);
-    expect(await write(kind, { workspace: null, addressee: "ghost" })).toEqual(["unknown agent: ghost", "unknown agent: ghost"]);
-  }
-});
-
 it("盤面全体のエントリを置く人間の口(書き込み4種別・1件の移動・枝ごとの移動・復元)は、門の拒否を 409 と今の英語の error と名指した組で返し、ほかの DomainError は 400 のまま(ADR 0221)", { timeout: GIT_FIXTURE_TEST_TIMEOUT }, async () => {
   t = await tidepoolBoard();
   const task = registerTask(t.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
@@ -651,6 +533,113 @@ it("管理MCP の record_exemplar は top-level の original_language / original
       expect([extra, result.isError, result.content[0].text]).toEqual([extra, true, expect.stringContaining(Object.keys(extra)[0]!)]);
     }
     expect((await api(t.baseUrl, "GET", "/api/settings/memory/entries")).json.entries.filter((e: any) => e.author.activity === "human")).toEqual([]);
+  } finally {
+    await client.close();
+  }
+});
+
+/** 人間が記憶に書く9つの操作の HTTP の route(`/api/settings/memory/` の下)と管理MCP の tool。 */
+const HUMAN_WRITES = {
+  knowledge: ["knowledge", "record_knowledge"],
+  definition: ["definitions", "define_memory_branch"],
+  behavior: ["behaviors", "record_behavior"],
+  exemplar: ["exemplars", "record_exemplar"],
+  fold: ["fold", "fold_memory_entries"],
+  invalidate: ["entries/:entry_id/invalidate", "invalidate_memory_entry"],
+  move: ["entries/:entry_id/move", "move_memory_entry"],
+  moveBranch: ["branches/move", "move_memory_branch"],
+  restore: ["entries/:entry_id/restore", "restore_memory_entry"],
+} as const;
+
+type HumanWrite = (write: keyof typeof HUMAN_WRITES, args: Record<string, unknown>) => Promise<{ refused: false | number | "tool error"; json: any }>;
+
+/** 9つの操作を2つの口のそれぞれから撃つ。`refused` は HTTP の 200 以外の status か管理MCP の tool error、`json` はそのとき拒否文。 */
+async function throughEachMouth(tp: Tidepool, run: (write: HumanWrite, mouth: "http" | "mcp") => Promise<void>) {
+  await run(async (write, { entry_id, ...body }) => {
+    const { status, json } = await api(tp.baseUrl, "POST", `/api/settings/memory/${HUMAN_WRITES[write][0].replace(":entry_id", String(entry_id))}`, body);
+    return { refused: status !== 200 && status, json: status === 200 ? json : json.error };
+  }, "http");
+  const client = await managementMcpClient(tp.baseUrl);
+  try {
+    const call = toolCaller(client);
+    await run(async (write, args) => {
+      const { isError, json } = await call(HUMAN_WRITES[write][1], args);
+      return { refused: isError && "tool error", json };
+    }, "mcp");
+  } finally {
+    await client.close();
+  }
+}
+
+/** 事例に選べる decision を1つ(setup)。 */
+function caseDecision(tp: Tidepool) {
+  const task = registerTask(tp.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, tp.clock.now(), ...HUMAN_WEBUI);
+  return logDecision(tp.db, task, "split the migration", "deckhand", tp.clock.now(), "worker");
+}
+
+it("人間が記憶に書く9つの操作は、両方の口で書いた id だけを返す —— 枝の移動は HTTP が旧 id → 複製の id を、管理MCP が件数と行き先を返す(ADR 0195)", async () => {
+  t = await bootTidepool();
+  const source_event_id = caseDecision(t);
+  await throughEachMouth(t, async (write, mouth) => {
+    const id = expect.any(Number);
+    /** 応答の欄が `response` ちょうどであること。返すのはエントリの id。 */
+    const written = async (kind: Parameters<HumanWrite>[0], args: Record<string, unknown>, response: unknown = { entry_id: id, event_id: id }): Promise<number> => {
+      const result = await write(kind, args);
+      expect(result, kind).toEqual({ refused: false, json: response });
+      return result.json.entry_id;
+    };
+    const place = { workspace: null, path: `${mouth}/notes` };
+    const annotations = [{ anchor: "whole", polarity: "imitate", text: "Split it." }];
+
+    const replaced = await written("knowledge", { ...place, title: "t", text: "x" });
+    await written("definition", { ...place, text: "x" });
+    await written("behavior", { ...place, title: "t", text: "x", addressee: null });
+    await written("exemplar", { ...place, title: "t", addressee: null, source_event_id, annotations });
+    const kept = await written("knowledge", { ...place, title: "t", text: "y" });
+    await written("fold", { replaces: [replaced], successor_id: kept }, { entry_id: kept, event_ids: [id] });
+    const moved = await written("move", { entry_id: kept, workspace: null, path: `${mouth}/alone` });
+    const destination = { to_workspace: null, to_path: `${mouth}/carried` };
+    await written(
+      "moveBranch",
+      { workspace: null, path: `${mouth}/alone`, ...destination },
+      mouth === "http" ? { moved: [{ entry_id: moved, successor_id: id }], folded: [] } : { moved: 1, folded: 0, ...destination },
+    );
+    const dropped = await written("knowledge", { ...place, title: "t", text: "z" });
+    await written("invalidate", { entry_id: dropped, reason: "capability" }, { event_id: id });
+    await written("restore", { entry_id: dropped });
+  });
+});
+
+it("重ねた1本の木の門の拒否は、管理MCP では今の英語の文だけの tool error になる(ADR 0221)", async () => {
+  t = await bootTidepool();
+  const build = defineMemoryBranch(t.db, t.declarations, { scope: "tidepool", path: "build", text: "How tidepool builds.", author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    expect(await client.callTool({ name: "record_knowledge", arguments: { workspace: null, path: "build/a", title: "t", text: "x" } })).toEqual({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining(`lies at or under workspace definition ${build} at build in scope tidepool`) }],
+    });
+  } finally {
+    await client.close();
+  }
+});
+
+it("扉の参照名の門の拒否は、HTTP では 400、管理MCP では tool error に、同じ文で写る(ADR 0173 決定1)", async () => {
+  t = await bootTidepool(registryOf(new Set(), new Set(["tidepool"])));
+  await throughEachMouth(t, async (write, mouth) => {
+    const refused = (json: string) => ({ refused: mouth === "http" ? 400 : "tool error", json });
+    const place = { workspace: "reeef", path: "build", title: "t", text: "x" };
+    expect(await write("knowledge", place)).toEqual(refused("unknown workspace: reeef"));
+    expect(await write("behavior", { ...place, addressee: "ghost" })).toEqual(refused("unknown agent: ghost"));
+  });
+});
+
+it("管理MCP の言語の申告の検査は、扉の参照名の門より前に掛かる(ADR 0230 決定1)", async () => {
+  t = await bootTidepool(registryOf(new Set(), new Set()));
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    const refused = await toolCaller(client)("record_knowledge", { workspace: "reeef", path: "build", title: "t", text: "x", original_title: "題", original_text: "原文" });
+    expect(refused).toEqual({ isError: true, json: expect.stringContaining("needs original_language") });
   } finally {
     await client.close();
   }
