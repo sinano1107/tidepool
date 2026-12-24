@@ -1903,15 +1903,15 @@ it("人間の cancel の扉は、捨てる done の work を cancel の前に読
   expect(result).toMatchObject({ ok: true, value: { task: { id: root.id, status: "cancelled" }, discarded: [{ id: part.id, title: "part" }] } });
 });
 
-it("人間の cancel の扉は、盤面の外で閉じた PR の根に塞がれた子が捨てる done の work も、cancel の門と同じ述語で読む", async () => {
+it("人間の cancel の扉は、盤面の外で閉じた PR の根に塞がれた盤面名義の付帯子が捨てる done の work も、cancel の門と同じ述語で読む", async () => {
   const tree = await blockingRootTree("cancel-discards-closed-root");
   db = tree.db;
-  const repair = tree.repairs.find(({ type }) => type === "work")!;
-  const fix = doneChildOf(repair, "fix");
+  const rca = tree.repairs.find(({ title }) => title.startsWith("rca"))!;
+  const fix = doneChildOf(rca, "fix");
 
-  const result = await cancelThroughHumanDoor({ db, pollNow: () => {}, workspace: tree.workspace }, repair.id, undefined, () => NOW, "webui");
+  const result = await cancelThroughHumanDoor({ db, pollNow: () => {}, workspace: tree.workspace }, rca.id, undefined, () => NOW, "webui");
 
-  expect(result).toMatchObject({ ok: true, value: { task: { id: repair.id, status: "cancelled" }, discarded: [{ id: fix.id, title: "fix" }] } });
+  expect(result).toMatchObject({ ok: true, value: { task: { id: rca.id, status: "cancelled" }, discarded: [{ id: fix.id, title: "fix" }] } });
 });
 
 
