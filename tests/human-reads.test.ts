@@ -4,11 +4,11 @@ import { enumerateHostSkills } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { advanceLogCursor, appendEvent } from "../src/events.js";
 import type { Issue } from "../src/github.js";
-import { readDecisionLog } from "../src/human-reads.js";
-import { expandIssue } from "../src/tasks.js";
+import { readDecisionLog, readQueue } from "../src/human-reads.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
-import { logDecision, raiseIssueVersionQuestion, registerTask, type Task } from "../src/tasks.js";
+import { expandIssue, logDecision, raiseIssueVersionQuestion, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
+import { reportProviderUsage } from "../src/throttle.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { FakeContainerRuntime, recordingSpawn } from "./fakes.js";
 import { api, attachChild, bootTidepool, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, holdChildren, makeWorkspace, managementMcpClient, QUIET_EXIT, queueChild, readFollowingNext, type Tidepool } from "./harness.js";
@@ -101,6 +101,23 @@ it("read_decision_log の行は GET /api/log の同じ行から宣言した欄�
   } finally {
     await client.close();
   }
+});
+
+/** setup: 今 pickup を待たせている事実が1つも無い盤面の、queue の読みの依存。 */
+const quiet = (db: Db): Parameters<typeof readQueue>[0] => ({ db, queueFailuresJson: () => ({}), reclaim: { pendingReclaim: () => undefined }, taskExecutionCandidates: () => [] });
+
+it.each<[string, (db: Db) => Partial<Parameters<typeof readQueue>[0]> | void]>([
+  ["teardown", (db) => markTeardown(db, refusedWork(db).id, at)],
+  ["pendingReclaim", () => ({ reclaim: { pendingReclaim: () => "the container for task 42" } })],
+  ["lastPollFailure", () => ({ queueFailuresJson: () => ({ lastPollFailure: { at: at.toISOString(), message: "broken" } }) })],
+  ["lastIssueExpansionFailure", () => ({ queueFailuresJson: () => ({ lastIssueExpansionFailure: { at: at.toISOString(), message: "down", taskId: "42" } }) })],
+  ["providerUsage", (db) => void reportProviderUsage(db, { provider: "openai", status: "observed", plan: null, cliVersion: null, observedAt: at, windows: [] })],
+])("queue の枠の %s は、その事実があるときだけ載る。停止の列挙は空でも載る", (field, occur) => {
+  const db = openDb(":memory:");
+  const frame = (deps = {}) => Object.keys(readQueue({ ...quiet(db), ...deps }, {})).filter((key) => key !== "tasks");
+  expect(frame()).toEqual(["halts"]);
+
+  expect(frame(occur(db) ?? {})).toEqual(["halts", field]);
 });
 
 /** setup: 枠の欄の全部と、pickup の入力ごとの飛ばされる行を同時に持つ盤面。 */

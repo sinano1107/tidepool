@@ -1,10 +1,19 @@
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
+import { boardHalts } from "./board-halt.js";
 import type { Db } from "./db.js";
 import { getLogCursor, withCheckoutLocationsHidden } from "./events.js";
-import { getTask, passedCompletionId } from "./tasks.js";
+import type { HumanSurfaceDeps } from "./human-surface-deps.js";
+import { blockingRootOf } from "./landing.js";
+import { quarantineStops } from "./quarantine.js";
+import { entryExclusionPredicate } from "./scheduler.js";
+import { type BoardTask, getTask, listQueue, passedCompletionId } from "./tasks.js";
+import { sessionInTeardown } from "./teardown.js";
+import { getProviderUsage } from "./throttle.js";
 import { type LogEntry, listLog } from "./triage.js";
-import type { AllowlistRefusalSummary } from "./wire-contract.js";
+import type { PendingReclaim } from "./watchdog.js";
+import type { AllowlistRefusalSummary, WireContract } from "./wire-contract.js";
+import { buildWorkspaceResolver } from "./workspace.js";
 
 /** 口が欄を返さないことの出所(ADR 0525 決定1): 省くと決めた ADR の番号か、省くかを決める issue の番号。 */
 export type OmissionSource = { kind: "decided"; adr: string } | { kind: "undecided"; issue: number };
@@ -53,4 +62,90 @@ export function readDecisionLog<Omitted extends keyof OmittableLogFields = never
     ...(Object.fromEntries(returned.map(([field, read]) => [field, read(entry)])) as Omit<OmittableLogFields, Omitted>),
   }));
   return { entries, cursor };
+}
+
+/** queue の枠の欄:「今なぜ pickup が起きないか」。型は wire の契約から —— 口は枠を spread で応答に合成するので、ここで照らさないと
+ *  欄の改名が `satisfies` をすり抜ける(spread された欄は excess property 検査の外)。queue と pause の両方が spread するので、両方の行に照らす。 */
+type QueueFrame = Omit<WireContract["GET /api/queue"], "tasks"> & Pick<WireContract["GET /api/pause"], "halts" | "pendingReclaim" | "providerUsage">;
+
+type QueueFrameDeps = Pick<HumanSurfaceDeps, "db" | "queueFailuresJson"> & { reclaim?: Pick<PendingReclaim, "pendingReclaim"> };
+
+/** 枠の欄の全部(ADR 0525 決定3)。undefined の欄は載らない。 */
+const QUEUE_FRAME: { [Field in keyof QueueFrame]-?: (deps: QueueFrameDeps) => QueueFrame[Field] } = {
+  // 盤面全体の停止は列挙が1回で答える(ADR 0068 決定3)。throttle は資源単位なので
+  // 列挙に居ず、Provider ごとの使用量(providerUsage)が言う(ADR 0140 決定4)
+  halts: ({ db }) => boardHalts(db),
+  // ADR 0109 決定2 / GLOSSARY.md「後始末」: 「今なぜ pickup が起きないか」に答える
+  // 読み口は、盤面全体の停止の列挙と**並べて**後始末を報せる。想定どおり走っている
+  // 後始末は停止ではなく枠がまだ空いていないだけなので、列挙には入らない —— 人間から
+  // 見れば「タスクは done なのに次が始まらない」であり、説明が無ければ古い停止と
+  // 誤読される。**落ちた**後始末だけは列挙の側にも `failedTeardown` として現れ
+  // (ADR 0112 決定1)、同じ session について2つが同時に出る —— このフィールドが言う
+  // のは「いつ後始末に入ったか」、列挙が言うのは「止まっている」で、別の事実である
+  // (把握して受け入れた重複)。
+  teardown: ({ db }) => sessionInTeardown(db),
+  // ADR 0347 決定3: 後始末の欄と同じく停止の列挙の外で、門が読む一句と同じ。question が開いていれば question とこの欄の両方が出る(把握して受け入れた重複)
+  pendingReclaim: ({ reclaim }) => reclaim?.pendingReclaim(),
+  lastPollFailure: ({ queueFailuresJson }) => queueFailuresJson().lastPollFailure,
+  lastIssueExpansionFailure: ({ queueFailuresJson }) => queueFailuresJson().lastIssueExpansionFailure,
+  providerUsage: ({ db }) => {
+    const providerUsage = getProviderUsage(db);
+    return providerUsage.length === 0 ? undefined : providerUsage;
+  },
+};
+
+/** 枠のうち `fields` の欄。同期で、何も書かない。 */
+export function readQueueFrame<Field extends keyof QueueFrame>(deps: QueueFrameDeps, fields: readonly Field[]): Pick<QueueFrame, Field> {
+  return Object.fromEntries(fields.map((field) => [field, QUEUE_FRAME[field](deps)]).filter(([, value]) => value !== undefined)) as Pick<QueueFrame, Field>;
+}
+
+type PickupInputDeps = Pick<
+  HumanSurfaceDeps,
+  "db" | "workspace" | "resolveWorkspace" | "defaultAgentName" | "auditorName" | "interviewerName" | "taskExecutionCandidates" | "queueFailuresJson"
+>;
+
+/** 人間面が queue の行と Pickable head の判定に渡す pickup の入力(ADR 0525 決定3)。scheduler のゲートと同じ式から組む(ADR 0110 決定3)。
+ *  呼んだ時点の停止と除外を持つので、読むたびに組む。 */
+export function pickupInputs(deps: PickupInputDeps) {
+  const { db, workspace, resolveWorkspace, defaultAgentName, auditorName, interviewerName } = deps;
+  return {
+    defaultWorkspaceName: workspace?.name,
+    defaultAgentName,
+    auditorName,
+    interviewerName,
+    stopped: quarantineStops(db),
+    entriesAllExcluded: entryExclusionPredicate(db, deps.taskExecutionCandidates, workspace?.name),
+    // 閉じた根に塞がれた子(ADR 0265 決定6): Pickable head とキューの skipped が scheduler と同じ1本を通る
+    blockingRoot: blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace)),
+    // issue 展開の一時的失敗が続く間(ADR 0328 決定7): GitHub を読む task を Pickable head から外し、キューでは skipped に見せる —— poll の除外は
+    // poll 内の memory なので近似(次の poll は1度は試す)だが、scheduler と同じ引数を通る
+    gitHubUnreadable: deps.queueFailuresJson().lastIssueExpansionFailure !== undefined,
+  };
+}
+
+/** 人間面の queue の読み。枠は盤面がなぜ静かかを言い、行の `skipped` はその行に固有の資源単位の理由だけを言う(ADR 0068 決定3・4)。
+ *  同期で、何も書かない —— 枠と行は同じ瞬間の読みなので食い違わない(ADR 0068 決定6)。 */
+export function readQueue<Omitted extends keyof QueueFrame = never>(
+  deps: QueueFrameDeps & PickupInputDeps,
+  omitted: Omissions<Omitted>,
+): Omit<QueueFrame, Omitted> & { tasks: BoardTask[] } {
+  const returned = (Object.keys(QUEUE_FRAME) as (keyof QueueFrame)[]).filter((field) => !(field in omitted));
+  const inputs = pickupInputs(deps);
+  return {
+    ...(readQueueFrame(deps, returned) as Omit<QueueFrame, Omitted>),
+    // 資源単位の skip(開いた quarantine ADR 0137 決定6・全 entry の除外 ADR
+    // 0110 決定3)に該当するタスクだけが skipped に見える — 盤面全体の停止は
+    // 行に現れず、枠の halts が一度に答える
+    tasks: listQueue(
+      deps.db,
+      inputs.defaultWorkspaceName,
+      inputs.defaultAgentName,
+      inputs.auditorName,
+      inputs.stopped,
+      inputs.entriesAllExcluded,
+      inputs.blockingRoot,
+      inputs.interviewerName,
+      inputs.gitHubUnreadable,
+    ),
+  };
 }

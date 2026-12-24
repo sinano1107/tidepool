@@ -8,7 +8,6 @@ import {
 } from "./agent-create.js";
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { listTranslationUsage } from "./board-call-usage.js";
-import { boardHalts } from "./board-halt.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import { whyInvalidClockTime } from "./clock-time.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -26,7 +25,7 @@ import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { readDecisionLog } from "./human-reads.js";
+import { pickupInputs, readDecisionLog, readQueue, readQueueFrame } from "./human-reads.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
   addIssueCommentThroughHumanDoor,
@@ -84,7 +83,6 @@ import { whyNotPositiveInteger } from "./positive-integer.js";
 import { ProfileConfirmationRequiredError } from "./profile-create.js";
 import { PROVIDER_VALUES } from "./provider.js";
 import { removePushSubscription, savePushSubscription } from "./push.js";
-import { quarantineStops } from "./quarantine.js";
 import { getQuietHours, setBoardTimezone, setQuietHours } from "./quiet-hours.js";
 import {
   authorityProfileSchema,
@@ -109,9 +107,6 @@ import { RepoAccessMissingError, RepoCredentialError } from "./repo-access.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { listFloorRows } from "./response-budget.js";
 import { attributeObjections, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireKeySchema } from "./retrospective.js";
-import {
-  entryExclusionPredicate,
-} from "./scheduler.js";
 import { sendJson } from "./send-json.js";
 import { clearSpendDown, getSpendDown, isKnownSpendDownTarget, setSpendDown } from "./spend-down.js";
 import {
@@ -125,7 +120,6 @@ import {
   latestPosedProbe,
   listBoard,
   listChildren,
-  listQueue,
   listYourTasks,
   moveTask,
   nextSlotTask,
@@ -136,8 +130,6 @@ import {
   type Task,
   taskHistoryRows,
 } from "./tasks.js";
-import { sessionInTeardown } from "./teardown.js";
-import { getProviderUsage } from "./throttle.js";
 import { PRIORITIES } from "./tier.js";
 import type { TranslationClient } from "./translate.js";
 import {
@@ -655,27 +647,19 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     defaultAgentName,
     agentRegistered,
     resolvesToBuiltIn,
-    reclaim,
     auditorName,
     interviewerName,
     workspaceAdmin,
     agentAdmin,
     profileAdmin,
-    taskExecutionCandidates,
     workspacesDir,
   } = deps;
   const { issueContent, vapidPublicKey, hostSkills, githubTokenFile, translationClient, retrospectiveCalls } = http;
   const memoryDoor = humanMemoryDoor(deps, "webui");
   const router = Router();
   router.use(json());
-  /** 「この行は全 entry が除外されているか」。scheduler の poll が同じ式を、同じ
-   *  poll で観測し直した除外集合に対して当てる(ADR 0110 決定3)。 */
-  const entriesAllExcluded = () => entryExclusionPredicate(db, taskExecutionCandidates, workspace?.name);
-  // 閉じた根に塞がれた子(ADR 0265 決定6): Pickable head とキューの skipped が scheduler と同じ1本を通る
+  // 閉じた根に塞がれた子(ADR 0265 決定6)—— task 1件の読みも scheduler と同じ1本を通る
   const blockingRoot = blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace));
-  // issue 展開の一時的失敗が続く間(ADR 0328 決定7): GitHub を読む task を Pickable head とキューの skipped から外す —— poll の除外は
-  // poll 内の memory なので近似(次の poll は1度は試す)だが、scheduler と同じ引数を通る
-  const gitHubUnreadable = () => deps.queueFailuresJson().lastIssueExpansionFailure !== undefined;
 
   router.post("/tasks", async (req, res) => {
     const parsed = registerTaskSchema.safeParse(req.body);
@@ -1277,21 +1261,21 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   /** Pickable head(issue #299 / ADR 0110 決定3): slot が実際に歩く述語と同じ
    *  歩き方 —— 全 entry が除外された task は候補ではないので、次を見る。 */
   function pickableHead() {
-    const excluded = entriesAllExcluded();
+    const inputs = pickupInputs(deps);
     const skipped: string[] = [];
     for (;;) {
       const head = nextSlotTask(
         db,
-        workspace?.name,
-        defaultAgentName,
-        auditorName,
-        quarantineStops(db),
+        inputs.defaultWorkspaceName,
+        inputs.defaultAgentName,
+        inputs.auditorName,
+        inputs.stopped,
         skipped,
-        blockingRoot,
-        interviewerName,
-        gitHubUnreadable(),
+        inputs.blockingRoot,
+        inputs.interviewerName,
+        inputs.gitHubUnreadable,
       );
-      if (!head || !excluded(head)) return head;
+      if (!head || !inputs.entriesAllExcluded(head)) return head;
       skipped.push(head.id);
     }
   }
@@ -1317,7 +1301,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       after = found;
     }
     // the *pickable* head, not the raw todo head (issue #299): the same
-    // predicate the slot itself walks, with the same argument tuple
+    // predicate the slot itself walks, with the same inputs
     // `GET /queue` passes — a raw head that could never be picked (a blocked
     // parent, a held row, a quarantined workspace/agent, a row whose every
     // entry is excluded) must not swallow the human's first ↑.
@@ -1876,43 +1860,10 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     );
   }
 
-  // 返り値型は wire の契約から —— 呼び手は spread で合成するので、ここで照らさないと
-  // 欄の改名が satisfies をすり抜ける(spread された欄は excess property 検査の外)。
-  // queue と pause の両方が spread するので、両方の行に照らす
-  function providerUsageJson(): Pick<WireContract["GET /api/queue"], "providerUsage"> &
-    Pick<WireContract["GET /api/pause"], "providerUsage"> {
-    const providerUsage = getProviderUsage(db);
-    return providerUsage.length === 0 ? {} : { providerUsage };
-  }
-
-  // ADR 0109 決定2 / GLOSSARY.md「後始末」: 「今なぜ pickup が起きないか」に答える
-  // 読み口は、盤面全体の停止の列挙と**並べて**後始末を報せる。想定どおり走っている
-  // 後始末は停止ではなく枠がまだ空いていないだけなので、列挙には入らない —— 人間から
-  // 見れば「タスクは done なのに次が始まらない」であり、説明が無ければ古い停止と
-  // 誤読される。**落ちた**後始末だけは列挙の側にも `failedTeardown` として現れ
-  // (ADR 0112 決定1)、同じ session について2つが同時に出る —— このフィールドが言う
-  // のは「いつ後始末に入ったか」、列挙が言うのは「止まっている」で、別の事実である
-  // (把握して受け入れた重複)。
-  function teardownJson(): Pick<WireContract["GET /api/queue"], "teardown"> {
-    const teardown = sessionInTeardown(db);
-    return teardown ? { teardown } : {};
-  }
-
-  // ADR 0347 決定3: 後始末の欄と同じく停止の列挙の外。question が開いていれば question とこの欄の両方が出る(把握して受け入れた重複)
-  function pendingReclaimJson(): Pick<WireContract["GET /api/queue"], "pendingReclaim"> {
-    const pendingReclaim = reclaim?.pendingReclaim();
-    return pendingReclaim === undefined ? {} : { pendingReclaim };
-  }
-
-  // 盤面全体の停止は列挙が1回で答える(ADR 0068 決定3)。throttle は資源単位なので
-  // 列挙に居ず、Provider ごとの使用量(providerUsage)が言う(ADR 0140 決定4)
   router.get("/pause", (_req, res) => {
     sendJson(res, {
-      halts: boardHalts(db),
-      ...teardownJson(),
-      ...pendingReclaimJson(),
+      ...readQueueFrame(deps, ["halts", "teardown", "pendingReclaim", "providerUsage"]),
       spendDown: spendDownJson(),
-      ...providerUsageJson(),
     } satisfies WireContract["GET /api/pause"]);
   });
 
@@ -2116,34 +2067,10 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     sendJson(res, (await presentLive(listYourTasks(db))) satisfies WireContract["GET /api/your-tasks"]);
   });
 
-  // the queue view (#10): an envelope (ADR 0068 決定3) — `halts` says why the
-  // board is quiet, `tasks` carries the rows, and a row's `skipped` is its own
-  // resource-scoped reason alone. Both come from the same read at the same
-  // instant, so no gap between two fetches can make them disagree.
+  // the queue view (#10): the live expansion awaits only after the frame and the rows are read (ADR 0068 決定6)
   router.get("/queue", async (_req, res) => {
-    sendJson(res, {
-      halts: boardHalts(db),
-      ...teardownJson(),
-      ...pendingReclaimJson(),
-      ...deps.queueFailuresJson(),
-      ...providerUsageJson(),
-      tasks: await presentLive(
-        // 資源単位の skip(開いた quarantine ADR 0137 決定6・全 entry の除外 ADR
-        // 0110 決定3)に該当するタスクだけが skipped に見える — 盤面全体の停止は
-        // 行に現れず、上の halts が一度に答える
-        listQueue(
-          db,
-          workspace?.name,
-          defaultAgentName,
-          auditorName,
-          quarantineStops(db),
-          entriesAllExcluded(),
-          blockingRoot,
-          interviewerName,
-          gitHubUnreadable(),
-        ),
-      ),
-    } satisfies WireContract["GET /api/queue"]);
+    const { tasks, ...frame } = readQueue(deps, {});
+    sendJson(res, { ...frame, tasks: await presentLive(tasks) } satisfies WireContract["GET /api/queue"]);
   });
 
   router.get("/tasks/:id/events", (req, res) => {
