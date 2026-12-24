@@ -3,14 +3,16 @@ import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import type { Db } from "./db.js";
 import { getLogCursor, withCheckoutLocationsHidden } from "./events.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
-import { blockingRootOf, landingState } from "./landing.js";
-import { questionAnnotations } from "./memory.js";
-import { directCancelDiscards, getTask, interviewRoomPath, latestPosedProbe, listBoard, passedCompletionId, placedRoots, presentTask, type Task, taskHistoryRows } from "./tasks.js";
+import { blockingRootOf, landingAnnotation, landingState, settledByObservation } from "./landing.js";
+import { movedPins } from "./memory.js";
+import { roomRcaChoice } from "./quarantine.js";
+import { questionKindOf } from "./question-kind.js";
+import { approvalAnnotation, type BoardTask, directCancelDiscards, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, needsComment, optionDescriptions, passedCompletionId, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, recipientAnnotation, type Task, type TierRef, taskHistoryRows } from "./tasks.js";
 import { listLog } from "./triage.js";
 import type { AllowlistRefusalSummary } from "./wire-contract.js";
 import { buildWorkspaceResolver, humanWorkbenchDisplay, resolveWorkspacesBaseDir } from "./workspace.js";
 
-/** 口が欄を返さないことの出所(ADR 0525 決定1): 省くと決めた ADR の番号か、省くかを決める issue の番号。 */
+/** 口が欄を返さないこと(ADR 0525 決定1)か、返す欄に説明が無いこと(決定8)の出所: そう決めた ADR の番号か、どうするかを決める issue の番号。 */
 export type OmissionSource = { kind: "decided"; adr: string } | { kind: "undecided"; issue: number };
 
 /** 人間面の口が、ある読みから返さない欄の宣言。宣言した欄は計算もされず、行を消せばその欄が応答に載る(ADR 0525 決定1)。 */
@@ -123,4 +125,41 @@ export function readDecisionLog<Omitted extends "unread" | "passed_completion" |
     ),
   }));
   return { entries, cursor };
+}
+
+/** question 行が読むときに運ぶ注釈(issue #1179・ADR 0092 決定4・ADR 0179 決定4・issue #1309・#1304・ADR 0265 決定7・ADR 0271 決定4・ADR 0385 決定5・ADR 0456 決定2・ADR 0490 決定5)。HTTP の `GET /api/tasks`・
+ *  `GET /api/tasks/:id` と管理MCP の `list_board`・`get_task` がここを広げる。 */
+export function questionAnnotations(
+  db: Db,
+  task: Task | BoardTask,
+  /** 宛先の question の候補を読む registry(ADR 0459 決定5)。Absent → registry の無い盤面の候補。 */
+  registry: RecipientRegistry = {},
+) {
+  // ADR 0456 決定2: 人間にだけ見せる Interview の文は、親が受験者という事実から示す —— purpose には入れない
+  const examineeParent = task.parent_id !== null && getTask(db, task.parent_id)?.interview_target_id != null;
+  return {
+    only_this_target: examineeParent,
+    cancel_may_end_interview: examineeParent && task.question_cancel_option !== null,
+    landing: landingAnnotation(db, task),
+    approval: approvalAnnotation(db, task),
+    moved: movedPins(db, task.question_proposal),
+    blocking: questionBlocking(db, task.id),
+    needs_comment: needsComment(task),
+    free_text: !isFixedChoiceQuestion(task),
+    settled_by_observation: settledByObservation(db, task),
+    discards: questionCancelDiscards(db, task),
+    room_rca_choice: roomRcaChoice(db, task),
+    option_descriptions: optionDescriptions(db, task),
+    recipient: recipientAnnotation(task, registry),
+    // ADR 0485 決定3: 取り置きの question の欄が、盤面が持つ checkout の数と大きさを出す
+    held_checkout: task.question_kept_pickup !== null ? { held: holdsCheckout(db, task.parent_id!, task.question_kept_pickup), board: heldCheckoutTotals(db) } : null,
+    allowlist_refusals: questionAllowlistRefusals(db, task),
+  };
+}
+
+/** ADR 0490 決定5: worker の session を持つ task についての question は、結ばれた task(停止の理由は止められた task、ほかは親)の許可リストの拒否を載せる。 */
+function questionAllowlistRefusals(db: Db, task: Task | BoardTask): AllowlistRefusalSummary | null {
+  const kind = questionKindOf<TierRef>(task);
+  if (kind.kind === "stop_reason") return allowlistRefusalSummary(db, kind.task_id);
+  return (kind.kind === "escalation" || kind.kind === "failure" || kind.kind === "premise_breach") && task.parent_id !== null ? allowlistRefusalSummary(db, task.parent_id) : null;
 }
