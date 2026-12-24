@@ -7,8 +7,8 @@ import { latestEventOfTask, listEvents } from "../src/events.js";
 import { boardViewStatus, boardWriteTree, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
 import { completeTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
-import { commitRoomCopy, recordTaskCheckoutTip, releaseWorkspace } from "../src/workspace.js";
-import { stallCarriedVerification } from "./carried-verification-fixture.js";
+import { commitRoomCopy, NamedPlaceFetchError, recordTaskCheckoutTip, releaseWorkspace } from "../src/workspace.js";
+import { interceptGit, packingAt, stallCarriedVerification } from "./carried-verification-fixture.js";
 import {
   api,
   bootTidepool,
@@ -587,6 +587,57 @@ exec "${realGit}" "$@"
   expect(packs()).toBe(before + 1);
   expect(existsSync(loose)).toBe(looseRemains);
   expect(git(named.path, "rev-parse", `refs/heads/task/${task.id}`)).toBe(parent);
+});
+
+/** 完了の門が一度運んだ blob を名前の場所で壊し、worker に commit を1つ積ませる —— 次の門は fetch に通り、運んだ後の確かめで損傷を見つける。 */
+function damageCarriedBlob({ db, named, task, place }: Awaited<ReturnType<typeof pickedUp>>): void {
+  commitWork(place.path, "kept.txt", "kept by the worker\n");
+  recordTaskCheckoutTip(db, place, task.id, NOW);
+  const blob = git(place.path, "rev-parse", "HEAD:kept.txt");
+  const loose = join(named.path, ".git", "objects", blob.slice(0, 2), blob.slice(2));
+  rmSync(loose);
+  writeFileSync(loose, "not zlib");
+}
+
+const STALL = "sleep 5; exit 0";
+const FETCH_FAILS = `if [ "$1" = fetch ]; then echo "fatal: refused" >&2; exit 128; fi`;
+
+it.each([
+  ["名前の場所への fetch", `if [ "$1" = fetch ]; then ${STALL}; fi`, "fetch"],
+  ["落ちた fetch の後の判定", `${FETCH_FAILS}\n${packingAt("*/carried/read", STALL)}`, "pack-objects"],
+  ["入れ直し", packingAt("*/tidepool-reinsert-*", STALL), "pack-objects"],
+])("%sが上限を越えれば、名前の場所の側の失敗に包まず worker の repo の故障のまま投げ、名前の場所に pack も ref も足さない(ADR 0423 決定4)", async (_, intercept, subcommand) => {
+  const scene = await pickedUp("worker-tree-carry-timeout");
+  damageCarriedBlob(scene);
+  const { db, named, task, place } = scene;
+  commitWork(place.path, "more.txt", "more\n");
+  const written = () => [readdirSync(join(named.path, ".git", "objects", "pack")), git(named.path, "rev-parse", `refs/heads/task/${task.id}`)];
+  const before = written();
+  await interceptGit(intercept);
+  try {
+    const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
+    expect(failure).toBeInstanceOf(WorkerTreeGitTimeoutError);
+    expect(failure).toMatchObject({ subcommand, timeoutMs: 1000 });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(written()).toEqual(before);
+});
+
+it("入れ直しが落ちた後、欠けた object を名指す読みが上限を越えても、運べない理由は名前の場所の側の失敗のままである(ADR 0388 決定2)", async () => {
+  const scene = await pickedUp("worker-tree-naming-timeout");
+  damageCarriedBlob(scene);
+  const { db, task, place } = scene;
+  commitWork(place.path, "more.txt", "more\n");
+  await interceptGit(`${packingAt("*/tidepool-reinsert-*", "exit 128")}\nif [ "$1 $2" = "cat-file --batch-check" ]; then ${STALL}; fi`);
+  try {
+    expect(thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW))).toMatchObject({
+      constructor: NamedPlaceFetchError,
+      message: expect.stringMatching(/missing or corrupt there, and reinserting it failed: /),
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it.each([
