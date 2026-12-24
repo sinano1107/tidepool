@@ -2,7 +2,6 @@ import { type ErrorRequestHandler, json, type RequestHandler, type Response, Rou
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import {
-  type AgentAdmin,
   AgentConfirmationRequiredError,
   BuiltInAgentNotEditableError,
   InvalidAgentIconError,
@@ -11,11 +10,8 @@ import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { listTranslationUsage } from "./board-call-usage.js";
 import { boardHalts } from "./board-halt.js";
-import type { BoardState } from "./board-state.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
-import type { Clock } from "./clock.js";
 import { whyInvalidClockTime } from "./clock-time.js";
-import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import {
   getDisplayLanguage,
@@ -23,13 +19,14 @@ import {
   setDisplayLanguage,
 } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
-import { type ChildDraftContext, type DraftClient, draftCompletion, draftTask } from "./draft.js";
+import { type ChildDraftContext, draftCompletion, draftTask } from "./draft.js";
 import { advanceLogCursor, getLogCursor, hideTaskCheckoutLocations, listEventsForHumans, withCheckoutLocationsHidden } from "./events.js";
 import { applyExecutionSettingsChange, executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
-import { type GitHubClient, OPEN_ISSUES_LIMIT } from "./github.js";
-import { type GitHubAuth, githubLoggedIn } from "./github-auth.js";
+import { OPEN_ISSUES_LIMIT } from "./github.js";
+import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
+import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
   addIssueCommentThroughHumanDoor,
   answerInputSchema,
@@ -44,14 +41,13 @@ import {
   placeThroughHumanDoor,
   registerThroughHumanDoor,
   retryInterviewThroughHumanDoor,
-  type SubmitAnswerDeps,
   startWorkThroughHumanDoor,
   stopThroughHumanDoor,
   submitAnswer,
   takeInWorkThroughHumanDoor,
 } from "./human-verbs.js";
-import { IssueContentCache, type Live } from "./issue-view.js";
-import { blockingRootOf, type Landing, landingState, mergedPrRootIdsWithUnfinishedLandingInWorkspace, prRootIdsWithUnpushedContentInWorkspace, taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace, taskIdsBeingLandedInWorkspace } from "./landing.js";
+import type { IssueContentCache, Live } from "./issue-view.js";
+import { blockingRootOf, landingState, mergedPrRootIdsWithUnfinishedLandingInWorkspace, prRootIdsWithUnpushedContentInWorkspace, taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace, taskIdsBeingLandedInWorkspace } from "./landing.js";
 import {
   changeMemorySettings,
   currentDeclarations,
@@ -98,10 +94,10 @@ import {
 import { isPaused, setPaused } from "./pause.js";
 import { GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import { type ProfileAdmin, ProfileConfirmationRequiredError } from "./profile-create.js";
+import { ProfileConfirmationRequiredError } from "./profile-create.js";
 import { PROVIDER_VALUES } from "./provider.js";
 import { removePushSubscription, savePushSubscription } from "./push.js";
-import { type QuarantineChecks, type QuarantineResolvers, quarantineStops } from "./quarantine.js";
+import { quarantineStops } from "./quarantine.js";
 import { getQuietHours, setBoardTimezone, setQuietHours } from "./quiet-hours.js";
 import {
   authorityProfileSchema,
@@ -114,7 +110,6 @@ import {
   InvalidWorkspaceNameError,
   isBuiltInAgentName,
   PROVIDER_OPTIONS,
-  type RegistryCandidates,
   UnknownAgentError,
   UnknownAuthorityProfileError,
 } from "./registry.js";
@@ -129,7 +124,6 @@ import { listFloorRows } from "./response-budget.js";
 import { attributeObjections, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireKeySchema } from "./retrospective.js";
 import {
   entryExclusionPredicate,
-  type TaskExecutionCandidates,
 } from "./scheduler.js";
 import { sendJson } from "./send-json.js";
 import { clearSpendDown, getSpendDown, isKnownSpendDownTarget, setSpendDown } from "./spend-down.js";
@@ -185,7 +179,6 @@ import {
   TriageError,
   triagePreview,
 } from "./triage.js";
-import type { PendingReclaim, StopSession } from "./watchdog.js";
 import type { AllowlistRefusalSummary, WireContract } from "./wire-contract.js";
 import {
   buildWorkspaceResolver,
@@ -209,7 +202,6 @@ import {
   OrphanCheckoutMismatchError,
   ProtectedBranchMissingError,
   RelativeClonePathError,
-  type WorkspaceAdmin,
   WorkspaceAlreadyPublishedError,
   WorkspaceConfirmationRequiredError,
   WorkspaceMergePathsChangedError,
@@ -601,102 +593,14 @@ const closeSchema = z.object({
     .default([]),
 });
 
-export interface ApiRouterDeps {
-  db: Db;
-  issueContent?: IssueContentCache;
-  clock: Clock;
-  pollNow: () => void;
-  /** 最後の poll の失敗と issue 展開の失敗の欄(ADR 0294 決定1 / ADR 0328 決定7)。`list_queue` と同じ1つを server が配る。 */
-  queueFailuresJson: () => Pick<WireContract["GET /api/queue"], "lastPollFailure" | "lastIssueExpansionFailure">;
-  /** The board's workspace path — where `gh` runs for the merge dial's live
-   *  CI check (issue #11). Absent → a merge-decision "merge" answer can't
-   *  check CI and is rejected. */
-  workspace?: WorkspaceConfig;
-  /** Resolves a task's execution workspace against the registry (issue #26 /
-   *  ADR 0009), read fresh every call — used to verify a quarantine
-   *  Confirmation question's workspace by name, whatever workspace it names.
-   *  Absent → quarantine answers verify only against the board's single
-   *  fixed `workspace` (pre-#26 behavior). */
-  resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
-  /** The GitHub-facing seam (issue #19), reused here for the merge dial's
-   *  CI-check-then-merge (issue #11). Absent → same as no workspace. */
-  github?: GitHubClient;
-  githubAuth?: GitHubAuth;
-  landing: Landing;
-  /** Assignee/workspace name candidates for the registration screen (issue
-   *  #12), resolved from the agent registry by the caller (main.ts) — the
-   *  API layer never touches the filesystem/git registry loader itself.
-   *  A provider, not a snapshot: it is called per request so an agent or
-   *  workspace created through the settings surface (issue #72/#57) shows up
-   *  on the register screen without a server restart. Absent → no registry
-   *  configured, so no candidates to suggest. */
-  registryCandidates?: () => RegistryCandidates | undefined;
-  /** The LLM draft seam (issue #12). Absent → /tasks/draft reports the LLM
-   *  as unreachable. */
-  draftClient?: DraftClient;
-  /** The board's default agent name (ADR 0012 / issue #36), mirroring
-   *  `workspace?.name` above — gates `/api/queue`'s `skipped` display on
-   *  agent-name quarantine the same way `workspace` gates it on workspace
-   *  quarantine. Absent → no agent tracking exists, so the gate is skipped
-   *  entirely (nextSlotTask's own shape). */
-  defaultAgentName?: string;
-  /** Whether an agent name is currently registered (read fresh against the
-   *  registry by the caller, main.ts) — the registration doors' assignee /
-   *  reviewer check. Absent → no registry configured at all. */
-  agentRegistered?: (name: string) => boolean;
-  /** その名前がいま組み込み agent に解決されるか(ADR 0228)。Absent → registry の無い盤面。 */
-  resolvesToBuiltIn?: (name: string) => boolean;
-  /** ADR 0099 決定3: 受理された Containment quarantine の確認回答が slot を解放する門。
-   *  受理された Harness Containment の確認回答は、再起動を越えた後始末(`resumeTeardown`)だけを走らせる。
-   *  `pendingReclaim` は `GET /api/queue` と `GET /api/pause` の欄も読む(ADR 0347 決定3)。 */
-  reclaim?: PendingReclaim;
-  stopSession?: StopSession;
-  /** ADR 0137 決定5: 解除の門の map。合成 root が組む。 */
-  quarantineChecks?: QuarantineChecks;
-  /** ADR 0137 決定6: 資源単位の quarantine の値 → agent 名。直接 cancel の門が読む。
-   *  resolver の無い kind(registry を持たない盤面では値が undefined)の行は何も止めない。 */
-  quarantineResolvers?: QuarantineResolvers;
-  /** ADR 0110 決定1/3 / issue #544: この task が走りうる実行設定(Provider 順位
-   *  で並び、除外は当たっていない)。queue の skipped 表示と Pickable head の判定が
-   *  scheduler のゲートと同じ式を共有するための口。 */
-  taskExecutionCandidates: TaskExecutionCandidates;
-  /** 作業台の基点 —— 回答の口(`submitAnswer`)へそのまま渡す。 */
-  workspacesDir?: string;
-  /** 盤面の固定点(ADR 0040 / ADR 0377 決定3)と家の識別子(ADR 0436 決定3): 人間担当の work の扉の準備が pickup と同じ門で交差と
-   *  所属の印を見て、回答の口(`submitAnswer`)の merge の回答の最初の撮りも同じ項で見る(ADR 0399 決定7)。 */
-  boardState?: BoardState;
+/** HTTP の口だけの依存。管理MCP と共有する分は `HumanSurfaceDeps`(ADR 0525 決定7)。 */
+interface HttpOnlyDeps {
+  /** `HumanSurfaceDeps.issueReadRecorded` が無効にする cache。 */
+  issueContent: IssueContentCache;
   /** The public half of the board's VAPID keypair (issue #14) — the WebUI
    *  needs this to call `pushManager.subscribe`. Absent → push is not
    *  configured on this board at all. */
   vapidPublicKey?: string;
-  /** The board's Auditor pointer (GLOSSARY.md / issue #15 layer 2), threaded to
-   *  `/api/queue`'s `skipped` display: a `review` task's unset assignee gates
-   *  on this pointer's quarantine instead of `defaultAgentName` (issue #42,
-   *  `listQueue`'s own `typeAwareDefaultAgentSql`). Same shape as
-   *  `defaultAgentName` above — absent, this gate is skipped for the review
-   *  rows that would have fallen back to it. */
-  auditorName?: string;
-  /** Interview の root の空の assignee が解決する先(ADR 0269 決定2)。Absent → `DEFAULT_INTERVIEWER_NAME`。 */
-  interviewerName?: string;
-  /** The settings surface's workspace verbs (issue #57), threaded in by
-   *  main.ts with the registry clone / base dir / GitHub deps already bound —
-   *  the API layer never touches the registry clone itself. Absent (or a verb
-   *  absent — tests fake them singly) → not configured, the route reports
-   *  503. */
-  workspaceAdmin?: Partial<WorkspaceAdmin>;
-  /** The settings surface's agent verbs (issue #71), workspaceAdmin's twin —
-   *  threaded in by main.ts with the registry clone already bound. Absent (or
-   *  a verb absent — tests fake them singly) → not configured, the route
-   *  reports 503. */
-  agentAdmin?: Partial<AgentAdmin>;
-  /** 回答の口が読む task の agent の決裁権(ADR 0448 決定4 ③の割り当て直せる保守役)。Absent → 制限しない。 */
-  resolveAuthority?: SubmitAnswerDeps["resolveAuthority"];
-  /** The settings surface's profile verbs (issue #77), agentAdmin's twin —
-   *  threaded in by main.ts with the registry clone already bound. The danger
-   *  gate lives inside these verbs (ADR 0061 決定1); this layer only maps their
-   *  `ProfileConfirmationRequiredError` to a 409. Absent (or a verb absent —
-   *  tests fake them singly) → not configured, the route reports 503. */
-  profileAdmin?: Partial<ProfileAdmin>;
   /** The skills picker's candidate source (issue #106 / ADR 0025 点4), bound by
    *  server-options.ts to claude-worker.ts's `enumerateHostSkills` — the skills of the
    *  neutral-cwd `/usage` ping the spawn also reads for its bundled set (the spawn then
@@ -751,7 +655,7 @@ function respondToDeletionFailure(res: Response, err: unknown): void {
   }
 }
 
-export function createApiRouter(deps: ApiRouterDeps): Router {
+export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Router {
   const {
     db,
     clock,
@@ -759,7 +663,6 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     workspace,
     resolveWorkspace,
     github,
-    githubAuth,
     landing,
     registryCandidates,
     draftClient,
@@ -767,30 +670,17 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     agentRegistered,
     resolvesToBuiltIn,
     reclaim,
-    quarantineChecks,
-    vapidPublicKey,
     auditorName,
     interviewerName,
     workspaceAdmin,
     agentAdmin,
-    resolveAuthority,
     profileAdmin,
-    hostSkills,
-    githubTokenFile,
-    translationClient,
-    retrospectiveCalls,
-    quarantineResolvers,
     taskExecutionCandidates,
     workspacesDir,
-    boardState,
   } = deps;
-  // 人間担当の work の扉(`start_work` と完了)が名前の場所に届く束(ADR 0374 決定2・9)
-  const humanWorkDeps = { db, pollNow, agentRegistered, workspace, resolveWorkspace, github: github ?? undefined, githubAuth, workspacesDir, boardState, defaultAgentName, auditorName, interviewerName };
-  // registry で名前を引く人間の扉(task の編集・記憶の書き込みと一覧)が共有する束
-  const memoryRefDeps = { db, agentRegistered, workspace, resolveWorkspace };
+  const { issueContent, vapidPublicKey, hostSkills, githubTokenFile, translationClient, retrospectiveCalls } = http;
   const router = Router();
   router.use(json());
-  const issueContent = deps.issueContent ?? new IssueContentCache(db);
   /** 「この行は全 entry が除外されているか」。scheduler の poll が同じ式を、同じ
    *  poll で観測し直した除外集合に対して当てる(ADR 0110 決定3)。 */
   const entriesAllExcluded = () => entryExclusionPredicate(db, taskExecutionCandidates, workspace?.name);
@@ -809,22 +699,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     // human-verbs is the canonical registration door shared by the WebUI and
     // the management MCP; this route owns only HTTP status mapping.
     const result = await registerThroughHumanDoor(
-      {
-        db,
-        workspace,
-        resolveWorkspace,
-        workspacesDir,
-        github,
-        issueReadRecorded: issueContent.invalidate,
-        draftClient,
-        agentRegistered,
-        resolvesToBuiltIn,
-        pollNow,
-        defaultAgentName,
-        auditorName,
-        interviewerName,
-        taskExecutionCandidates,
-      },
+      deps,
       parsed.data,
       () => clock.now(),
       "webui",
@@ -856,7 +731,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return;
     }
     const result = await addIssueCommentThroughHumanDoor(
-      { db, github, workspace, resolveWorkspace },
+      deps,
       parsed.data,
       () => clock.now(),
     );
@@ -1484,7 +1359,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return;
     }
     const result = editThroughHumanDoor(
-      { ...memoryRefDeps, pollNow, stopSession: deps.stopSession, resolvesToBuiltIn, defaultAgentName, auditorName, interviewerName },
+      deps,
       req.params.id,
       parsed.data,
       () => clock.now(),
@@ -1505,7 +1380,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     }
     const { reason, ...root } = parsed.data;
     const result = placeThroughHumanDoor(
-      { db, workspace, resolveWorkspace, agentRegistered, resolvesToBuiltIn, pollNow, defaultAgentName, auditorName, interviewerName },
+      deps,
       req.params.id,
       { reason, root },
       () => clock.now(),
@@ -1540,17 +1415,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return;
     }
     const result = await cancelThroughHumanDoor(
-      {
-        db,
-        pollNow,
-        workspace,
-        resolveWorkspace,
-        defaultAgentName,
-        auditorName,
-        interviewerName,
-        quarantineResolvers,
-        stopSession: deps.stopSession,
-      },
+      deps,
       req.params.id,
       parsed.data.reason,
       () => clock.now(),
@@ -1572,7 +1437,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return;
     }
     const result = retryInterviewThroughHumanDoor(
-      { db, pollNow, workspace, resolveWorkspace, defaultAgentName, auditorName, interviewerName, quarantineResolvers, taskExecutionCandidates },
+      deps,
       req.params.id,
       parsed.data.comment,
       () => clock.now(),
@@ -1601,29 +1466,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     }
     try {
       const question = await submitAnswer(
-        {
-          db,
-          pollNow,
-          stopSession: deps.stopSession,
-          workspace,
-          resolveWorkspace,
-          github,
-          githubAuth,
-          landing,
-          reclaim,
-          quarantineChecks,
-          agentAdmin,
-          resolveAuthority,
-          agentRegistered,
-          resolvesToBuiltIn,
-          registryCandidates,
-          defaultAgentName,
-          auditorName,
-          interviewerName,
-          taskExecutionCandidates,
-          workspacesDir,
-          boardState,
-        },
+        deps,
         task,
         parsed.data.answers,
         parsed.data.comment,
@@ -1649,7 +1492,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       sendJson(res.status(400), { error: formatValidationError(parsed.error) });
       return;
     }
-    const result = await completeThroughHumanDoor(humanWorkDeps, req.params.id, parsed.data, () => clock.now(), "webui");
+    const result = await completeThroughHumanDoor(deps, req.params.id, parsed.data, () => clock.now(), "webui");
     if (!result.ok) {
       sendJson(res.status(result.failure.kind === "not_found" ? 404 : 409), { error: result.failure.error });
       return;
@@ -1659,7 +1502,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
 
   // ADR 0374 決定2: 書き始める(`start_work`)—— 人間面だけの扉。応答は作業台の在り処
   router.post("/tasks/:id/start-work", async (req, res) => {
-    const result = await startWorkThroughHumanDoor(humanWorkDeps, req.params.id, () => clock.now(), "webui");
+    const result = await startWorkThroughHumanDoor(deps, req.params.id, () => clock.now(), "webui");
     if (!result.ok) {
       sendJson(res.status(result.failure.kind === "not_found" ? 404 : 409), { error: result.failure.error });
       return;
@@ -1669,7 +1512,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
 
   // ADR 0374 決定5: 完了を伴わない取り込み(`take_in_work`)—— 人間面だけの扉。応答は text C6
   router.post("/tasks/:id/take-in", async (req, res) => {
-    const result = await takeInWorkThroughHumanDoor(humanWorkDeps, req.params.id, () => clock.now(), "webui");
+    const result = await takeInWorkThroughHumanDoor(deps, req.params.id, () => clock.now(), "webui");
     if (!result.ok) {
       sendJson(res.status(result.failure.kind === "not_found" ? 404 : 409), { error: result.failure.error });
       return;
@@ -1937,7 +1780,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     const { workspace: scope, board_wide, ...filter } = parsed.data;
     try {
       sendJson(res, {
-        entries: listMemoryEntriesForHuman(memoryRefDeps, { ...filter, scope: board_wide ? null : scope }),
+        entries: listMemoryEntriesForHuman(deps, { ...filter, scope: board_wide ? null : scope }),
       } satisfies WireContract["GET /api/settings/memory/entries"]);
     } catch (err) {
       // 不正な path(#1209)
@@ -1976,10 +1819,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return { id } satisfies WireContract["POST /api/settings/meta-review/first"];
     }),
   );
-  router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, (input) => recordKnowledge(db, memoryWriteDeps(currentDeclarations(memoryRefDeps)), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
-  router.post("/settings/memory/definitions", validatedWrite(humanDefinitionSchema, (input) => defineMemoryBranch(db, currentDeclarations(memoryRefDeps), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
-  router.post("/settings/memory/behaviors", validatedWrite(humanBehaviorSchema, (input) => recordBehavior(db, currentDeclarations(memoryRefDeps), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
-  router.post("/settings/memory/exemplars", validatedWrite(humanExemplarSchema, (input) => recordExemplar(db, currentDeclarations(memoryRefDeps), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
+  router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, (input) => recordKnowledge(db, memoryWriteDeps(currentDeclarations(deps)), gatedHumanEntryInput(deps, input), "webui", clock.now())));
+  router.post("/settings/memory/definitions", validatedWrite(humanDefinitionSchema, (input) => defineMemoryBranch(db, currentDeclarations(deps), gatedHumanEntryInput(deps, input), "webui", clock.now())));
+  router.post("/settings/memory/behaviors", validatedWrite(humanBehaviorSchema, (input) => recordBehavior(db, currentDeclarations(deps), gatedHumanEntryInput(deps, input), "webui", clock.now())));
+  router.post("/settings/memory/exemplars", validatedWrite(humanExemplarSchema, (input) => recordExemplar(db, currentDeclarations(deps), gatedHumanEntryInput(deps, input), "webui", clock.now())));
   // ADR 0153 決定3: Exemplar の anchor を選ぶための case 描画。読むだけだが検査と DomainError の写し方は書き込みと同じ
   router.get(
     "/settings/memory/cases/:event_id",
@@ -1994,20 +1837,20 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     })),
   );
   // ADR 0162 決定1: 既にある後継への畳み。畳んだ者(human)は無効化 event の activity に載る
-  router.post("/settings/memory/fold", validatedWrite(memoryFoldSchema, (input) => foldMemoryEntries(db, currentDeclarations(memoryRefDeps), { ...input, author: HUMAN_AUTHOR }, "webui", clock.now())));
+  router.post("/settings/memory/fold", validatedWrite(memoryFoldSchema, (input) => foldMemoryEntries(db, currentDeclarations(deps), { ...input, author: HUMAN_AUTHOR }, "webui", clock.now())));
   // ADR 0162 決定4: 盤面が本文を写す移動。移した者(human)は event の activity に載り、書き手は旧を継ぐ
   router.post(
     "/settings/memory/entries/:entry_id/move",
     validatedWrite(memoryMoveSchema.extend({ entry_id: z.coerce.number().int().positive() }), ({ entry_id, workspace, path }) => {
-      assertMemoryReferencesKnown(memoryRefDeps, { workspace });
-      return moveMemory(db, currentDeclarations(memoryRefDeps), { entry_id, scope: workspace, path, mover: HUMAN_AUTHOR }, "webui", clock.now());
+      assertMemoryReferencesKnown(deps, { workspace });
+      return moveMemory(db, currentDeclarations(deps), { entry_id, scope: workspace, path, mover: HUMAN_AUTHOR }, "webui", clock.now());
     }),
   );
   // ADR 0163: 無効化済みのエントリの本文の側を同じ置き場に写す復元。復元した者(human)は作成 event の activity に載る
   router.post(
     "/settings/memory/entries/:entry_id/restore",
     validatedWrite(z.object({ entry_id: z.coerce.number().int().positive() }), ({ entry_id }) =>
-      restoreMemoryEntry(db, currentDeclarations(memoryRefDeps), { entry_id, restorer: HUMAN_AUTHOR }, "webui", clock.now()),
+      restoreMemoryEntry(db, currentDeclarations(deps), { entry_id, restorer: HUMAN_AUTHOR }, "webui", clock.now()),
     ),
   );
   // ADR 0164 決定5 / ADR 0172 決定3: 撃ち直しを打ち切った振り返り Board call(起草・第2回の帰責・配分評価)。
@@ -2032,8 +1875,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     "/settings/memory/branches/move",
     // 門は行き先だけ —— 移動元が消えた workspace の孤立を生きた置き場へ移せるように(ADR 0173 決定2)
     validatedWrite(memoryBranchMoveSchema, ({ workspace, path, to_workspace, to_path, merge }) => {
-      assertMemoryReferencesKnown(memoryRefDeps, { workspace: to_workspace });
-      return moveMemoryBranch(db, currentDeclarations(memoryRefDeps), { scope: workspace, path, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, "webui", clock.now());
+      assertMemoryReferencesKnown(deps, { workspace: to_workspace });
+      return moveMemoryBranch(db, currentDeclarations(deps), { scope: workspace, path, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, "webui", clock.now());
     }),
   );
 

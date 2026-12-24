@@ -3,20 +3,15 @@ import type { Router } from "express";
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import {
-  type AgentAdmin,
   AgentConfirmationRequiredError,
   BuiltInAgentNotEditableError,
   InvalidAgentIconError,
 } from "./agent-create.js";
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { boardHalts } from "./board-halt.js";
-import type { BoardState } from "./board-state.js";
 import { definitionsOf, withDefinitions } from "./board-terms.js";
-import type { Clock } from "./clock.js";
-import type { Db } from "./db.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
-import type { DraftClient } from "./draft.js";
 import { getLogCursor, listEventsForHumans, withCheckoutLocationsHidden } from "./events.js";
 import {
   applyExecutionSettingsChange,
@@ -27,8 +22,7 @@ import {
   tierFieldDescriptions,
   withAgentTiers,
 } from "./execution-setting.js";
-import type { GitHubClient } from "./github.js";
-import type { GitHubAuth } from "./github-auth.js";
+import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
   addIssueCommentThroughHumanDoor,
   answerInputSchema,
@@ -41,16 +35,14 @@ import {
   humanCompletionInputSchema,
   listMemoryEntriesForHuman,
   placeThroughHumanDoor,
-  type RegisterThroughHumanDoorDeps,
   registerThroughHumanDoor,
   retryInterviewThroughHumanDoor,
-  type SubmitAnswerDeps,
   startWorkThroughHumanDoor,
   stopThroughHumanDoor,
   submitAnswer,
   takeInWorkThroughHumanDoor,
 } from "./human-verbs.js";
-import { blockingRootOf, type Landing } from "./landing.js";
+import { blockingRootOf } from "./landing.js";
 import {
   JUDGED_AFTER_THE_EDIT,
   MEMORY_BRANCHES_DESCRIPTION,
@@ -104,8 +96,8 @@ import {
 } from "./meta-review.js";
 import { GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import { type ProfileAdmin, ProfileConfirmationRequiredError } from "./profile-create.js";
-import { type QuarantineChecks, type QuarantineResolvers, quarantineStops } from "./quarantine.js";
+import { ProfileConfirmationRequiredError } from "./profile-create.js";
+import { quarantineStops } from "./quarantine.js";
 import {
   authorityProfileSchema,
   InvalidAgentDefinitionError,
@@ -116,7 +108,6 @@ import {
   InvalidSkillAllowlistError,
   InvalidWorkspaceNameError,
   isBuiltInAgentName,
-  type RegistryCandidates,
   UnknownAgentError,
   UnknownAuthorityProfileError,
 } from "./registry.js";
@@ -127,7 +118,6 @@ import { nextDescription, packItems, type ReadPosition, readNext } from "./respo
 import { listHaltedRefires, markHaltedRefire, refireKeySchema } from "./retrospective.js";
 import {
   entryExclusionPredicate,
-  type TaskExecutionCandidates,
 } from "./scheduler.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import {
@@ -142,9 +132,7 @@ import {
 } from "./tasks.js";
 import { sessionInTeardown } from "./teardown.js";
 import { listLog } from "./triage.js";
-import type { PendingReclaim, StopSession } from "./watchdog.js";
-import type { WireContract } from "./wire-contract.js";
-import { buildWorkspaceResolver, humanWorkbenchDisplay, resolveWorkspacesBaseDir, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "./workspace.js";
+import { buildWorkspaceResolver, humanWorkbenchDisplay, resolveWorkspacesBaseDir, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "./workspace.js";
 import {
   BoardNamedProtectedBranchError,
   BoardStateOverlapError,
@@ -157,57 +145,11 @@ import {
   NotAGitRepositoryError,
   ProtectedBranchMissingError,
   RelativeClonePathError,
-  type WorkspaceAdmin,
   WorkspaceAlreadyPublishedError,
   WorkspaceConfirmationRequiredError,
   WorkspaceMergePathsChangedError,
   WorkspaceRegistryUnprotectError,
 } from "./workspace-create.js";
-
-export interface ManagementMcpDeps {
-  db: Db;
-  clock: Clock;
-  workspace?: WorkspaceConfig;
-  resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
-  github?: GitHubClient;
-  issueReadRecorded?: RegisterThroughHumanDoorDeps["issueReadRecorded"];
-  githubAuth?: GitHubAuth;
-  landing: Landing;
-  draftClient?: DraftClient;
-  pollNow: () => void;
-  /** 最後の poll の失敗と issue 展開の失敗の欄(ADR 0294 決定1 / ADR 0328 決定7)。`GET /api/queue` と同じ1つ。 */
-  queueFailuresJson: () => Pick<WireContract["GET /api/queue"], "lastPollFailure" | "lastIssueExpansionFailure">;
-  defaultAgentName?: string;
-  auditorName?: string;
-  interviewerName?: string;
-  agentRegistered?: (name: string) => boolean;
-  resolvesToBuiltIn?: (name: string) => boolean;
-  /** 宛先の question の候補(ADR 0459 決定5)—— 宛先の question を読むときだけ registry から。Absent → registry の無い盤面。 */
-  registryCandidates?: () => RegistryCandidates | undefined;
-  /** ADR 0099 決定3: 受理された Containment quarantine の確認回答が slot を解放する門。
-   *  受理された Harness Containment の確認回答は、再起動を越えた後始末(`resumeTeardown`)だけを走らせる。
-   *  `pendingReclaim` は `list_queue` の欄も読む(ADR 0347 決定3)。 */
-  reclaim?: PendingReclaim;
-  stopSession?: StopSession;
-  /** ADR 0137 決定5: 解除の門の map(WebUI 側と同じ配線)。 */
-  quarantineChecks?: QuarantineChecks;
-  /** ADR 0137 決定6: 資源単位の quarantine の値 → agent 名 —— 直接 cancel の門が読む
-   *  (WebUI 側と同じ配線)。 */
-  quarantineResolvers?: QuarantineResolvers;
-  /** ADR 0110 決定1/3 / issue #544: queue の skipped 表示が scheduler のゲートと
-   *  同じ式を通るための口(api.ts と同じもの)。 */
-  taskExecutionCandidates: TaskExecutionCandidates;
-  /** 作業台の基点 —— 回答の口(`submitAnswer`)へそのまま渡す。 */
-  workspacesDir?: string;
-  /** 盤面の固定点(ADR 0040 / ADR 0377 決定3)と家の識別子(ADR 0436 決定3): 人間担当の work の扉の準備が pickup と同じ門で交差と
-   *  所属の印を見て、回答の口(`submitAnswer`)の merge の回答の最初の撮りも同じ項で見る(ADR 0399 決定7)。 */
-  boardState?: BoardState;
-  workspaceAdmin?: Partial<WorkspaceAdmin>;
-  agentAdmin?: Partial<AgentAdmin>;
-  /** 回答の口が読む task の agent の決裁権(ADR 0448 決定4 ③の割り当て直せる保守役)。Absent → 制限しない。 */
-  resolveAuthority?: SubmitAnswerDeps["resolveAuthority"];
-  profileAdmin?: Partial<ProfileAdmin>;
-}
 
 // issue #685: top-level の union は SDK が object と認識せず引数を1つも advertise
 // しない。平らな object にして、mode と path / repo の組み合わせは refine で強制する
@@ -376,7 +318,7 @@ export function readBudgeted<A extends Record<string, unknown>, R>(
 const taskAck = ({ id, type, status, assignee, raw_assignee }: BoardTask) => ({ id, type, status, assignee, raw_assignee });
 const TASK_ACK_DESCRIPTION = "Returns the task's id, type, status, assignee and raw_assignee only; read the rest with get_task.";
 
-function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
+function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   const tierDescriptions = tierFieldDescriptions(deps.db);
   // 閉じた根に塞がれた子(ADR 0265 決定6)—— scheduler と同じ1本
   const blockingRoot = blockingRootOf(deps.db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
@@ -408,7 +350,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   // queue here receives "why is it quiet" in the same one read, since MCP has
   // no banner channel to fill the gap.
   /** queue の skipped 表示を scheduler のゲートと同じ式から導く(ADR 0110 決定3)。 */
-  const skippedByEntries = (deps: ManagementMcpDeps) =>
+  const skippedByEntries = (deps: HumanSurfaceDeps) =>
     entryExclusionPredicate(deps.db, deps.taskExecutionCandidates, deps.workspace?.name);
 
   server.registerTool(
@@ -1290,12 +1232,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     },
     async (input) => {
       const result = await addIssueCommentThroughHumanDoor(
-        {
-          db: deps.db,
-          github: deps.github,
-          workspace: deps.workspace,
-          resolveWorkspace: deps.resolveWorkspace,
-        },
+        deps,
         input,
         () => deps.clock.now(),
       );
@@ -1402,6 +1339,6 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   return server;
 }
 
-export function createManagementMcpRouter(deps: ManagementMcpDeps): Router {
+export function createManagementMcpRouter(deps: HumanSurfaceDeps): Router {
   return createStatelessMcpRouter(() => buildManagementMcpServer(deps));
 }

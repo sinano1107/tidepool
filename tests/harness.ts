@@ -14,6 +14,7 @@ import {
 } from "../src/actor-id.js";
 import type { AgentAdmin, AgentView } from "../src/agent-create.js";
 import type { AllocationClient } from "../src/allocation-review.js";
+import { createApiRouter } from "../src/api.js";
 import {
   bootstrapUrl as authBootstrapUrl,
   generateToken,
@@ -39,6 +40,7 @@ import { GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import type { GitHubClient } from "../src/github.js";
 import { type GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
+import { IssueContentCache } from "../src/issue-view.js";
 import { recordShadow, type TrackRecord } from "../src/learner.js";
 import { buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, invalidateMemoryEntry, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
@@ -135,11 +137,13 @@ import {
   FakePushClient,
   FakeWorkerArea,
   fakeHead,
+  noRetrospectiveCalls,
   noSkillPings,
   pinnedCliVersions,
   recordingSpawn,
   ScriptedWorker,
   SettlingTranscripts,
+  unusedLanding,
   withHealthyUsage,
 } from "./fakes.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -552,6 +556,23 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     stopServer,
     stop: () => (removing ??= stopServer().then(() => rm(dir, { recursive: true, force: true }))),
   };
+}
+
+/** `/api` のルートを実装から列挙するためだけの router —— 盤面は起こさず、route は撃たない。 */
+export function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
+  const issueContent = new IssueContentCache(db);
+  return createApiRouter(
+    {
+      db,
+      issueReadRecorded: issueContent.invalidate,
+      clock: new FakeClock(),
+      pollNow: () => {},
+      queueFailuresJson: () => ({}),
+      landing: unusedLanding,
+      taskExecutionCandidates: () => [],
+    },
+    { issueContent, retrospectiveCalls: noRetrospectiveCalls },
+  );
 }
 
 /** 実物の Claude adapter で `workspace` を追跡する盤面を起こす(spawn は `proc` が記録するだけ)。`beforeStart` は pickup の準備の後・
