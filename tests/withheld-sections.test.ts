@@ -5,7 +5,7 @@ import { diffTreeEntries } from "../src/git.js";
 import { describeRefusal } from "../src/refused-entries.js";
 import { ownWithheldSectionsMismatch, WithheldSectionsMismatchError, withheldSectionsPlan } from "../src/withheld-sections.js";
 import { leaks } from "./board-term-check.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace, shimGit } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 宣言の読み(ADR 0493 決定2・3): `.tidepool/worker-instructions.yaml` が名指す file と見出しを tree で確かめ、合わなければ投げる。
@@ -137,6 +137,19 @@ it("始点で既に合わない宣言を受け継いだだけなら、task が�
   const { ws } = await declaredRepo('AGENTS.md: ["## Release"]\n');
   const base = git(ws.path, "rev-parse", "HEAD");
   commitWork(ws.path, "AGENTS.md", `${GUIDE}\nMore.\n`);
+
+  expect(judgeOwn(ws, base)).toBeUndefined();
+});
+
+it.each([
+  ["YAML でない", "AGENTS.md: [unclosed\n", undefined],
+  ["git の道具の失敗で読めない", 'AGENTS.md: ["## Agent skills"]\n', "fatal: the object store cannot be read"],
+  ["host の失敗で読めない", 'AGENTS.md: ["## Agent skills"]\n', "error: unable to write file: No space left on device"],
+])("宣言が%sなら、宣言は何も名指さず、file への commit では当たらない", async (_, declaration, stderr) => {
+  const { ws } = await declaredRepo(declaration);
+  const base = git(ws.path, "rev-parse", "HEAD");
+  commitWork(ws.path, "AGENTS.md", "# Guide\n");
+  if (stderr !== undefined) await shimGit({ fails: ["cat-file blob", stderr] });
 
   expect(judgeOwn(ws, base)).toBeUndefined();
 });

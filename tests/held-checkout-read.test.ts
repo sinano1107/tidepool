@@ -1,6 +1,6 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { countHeldCheckout, listHeldCheckout, readHeldFile } from "../src/held-checkout.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -35,6 +35,18 @@ it("一覧は 5,000 件で止まり、数えは下限になる", async () => {
   expect(entries).toHaveLength(5_000);
   expect(complete).toBe(false);
   expect(countHeldCheckout(checkout)).toEqual({ files: 5_000, bytes: 5_000, at_least: true });
+});
+
+it.each([["一覧できない", 0o000], ["中を引けない", 0o444]])("%s dir があれば、読めた分だけを出して一覧を下限にする", async (_, mode) => {
+  const checkout = await tempDir("tidepool-held-list-unreadable-");
+  writeFileSync(join(checkout, "README.md"), "readme\n");
+  const dir = join(checkout, "notes");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "a.txt"), "a\n");
+  chmodSync(dir, mode);
+  onTestFinished(() => chmodSync(dir, 0o755));
+
+  expect(listHeldCheckout(checkout)).toEqual({ complete: false, entries: [{ path: "README.md", size: 7, kind: "file" }] });
 });
 
 it("中身は binary なら大きさだけ、UTF-8 でない byte は置き換え文字、256 KiB を超えれば先頭だけ", async () => {

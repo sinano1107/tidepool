@@ -1,6 +1,7 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { DomainError } from "./domain-error.js";
+import { tryRead } from "./unattended-failure.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS } from "./worker-tree-git-timeout.js";
 
 // ADR 0485 決定3: 盤面が持つ checkout は、盤面が lstat で読んだ file の一覧と中身として人間に見せる —— git は使わない。
@@ -22,25 +23,22 @@ export function listHeldCheckout(checkout: string): { entries: HeldEntry[]; comp
   const pending = [""];
   while (pending.length > 0) {
     const dir = pending.shift()!;
-    let names: string[];
-    try {
-      names = readdirSync(join(checkout, dir)).sort();
-    } catch {
+    const names = tryRead("heldCheckoutFiles", () => readdirSync(join(checkout, dir)).sort());
+    if (!names.ok) {
       complete = false;
       continue;
     }
-    for (const name of names) {
+    for (const name of names.value) {
       if (name === ".git") continue;
       if (entries.length >= HELD_LIST_LIMIT || Date.now() > deadline) return { entries, complete: false };
       const path = dir === "" ? name : `${dir}/${name}`;
-      let stat: Stats | undefined;
-      try {
-        stat = lstatSync(join(checkout, path), { throwIfNoEntry: false });
-      } catch {
+      const read = tryRead("heldCheckoutFiles", () => lstatSync(join(checkout, path), { throwIfNoEntry: false }));
+      if (!read.ok) {
         // x の無い dir の下(EACCES)—— 読めない dir と同じく数えず、一覧を下限にする
         complete = false;
         continue;
       }
+      const stat = read.value;
       if (stat === undefined) continue;
       if (stat.isDirectory()) pending.push(path);
       else entries.push({ path, size: stat.size, kind: stat.isFile() ? "file" : stat.isSymbolicLink() ? "symlink" : "other" });

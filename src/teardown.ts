@@ -11,6 +11,7 @@ import { raisedRegistryStop, registryStillUnavailable } from "./registry-unreada
 
 import type { Slot } from "./slot.js";
 import { getTask, owedReleases, redecompose, redecomposeCancelRoots, releasePickup, returnToQueue, runningResolverFallingWith, type Task, wasOverCopyLimit } from "./tasks.js";
+import { settleFailure } from "./unattended-failure.js";
 import type { StopSession } from "./watchdog.js";
 import {
   ensureWorkspaceToken,
@@ -21,7 +22,7 @@ import {
   releaseWorkspace,
   removeReleasedTaskCheckout,
   taskRunPlaceForBoard,
-  UnknownWorkspaceError,
+  type UnknownWorkspaceError,
   type WorkspaceConfig,
   workspaceNeedsHuman,
 } from "./workspace.js";
@@ -230,13 +231,16 @@ function holdThrownRest(deps: Pick<TeardownDeps, "db" | "clock" | "slot">, taskI
   console.error(`[teardown] task ${taskId}:`, cause);
   const spawnId = actions[0]?.closesSpawn;
   if (spawnId !== undefined) {
-    quarantineUnclosedSession(deps.db, spawnId, taskId, cause, deps.clock.now());
+    settleFailure("sessionCloseHand", cause, { unclosedSession: () => quarantineUnclosedSession(deps.db, spawnId, taskId, cause, deps.clock.now()) });
     appendUnclosedRest(deps.slot, spawnId, { actions, cause });
     return;
   }
   if (deps.slot.currentTaskId !== taskId) return;
-  // ADR 0444 決定2: registry の止まりを立て済みの失敗は question を重ねず、残りと枠を握ったまま止まりの受理を待つ(`acceptRegistryWait`)
-  if (!raisedRegistryStop(cause)) quarantineFailedTeardown(deps.db, taskId, cause, deps.clock.now());
+  settleFailure("teardownHand", cause, {
+    failedTeardown: () => quarantineFailedTeardown(deps.db, taskId, cause, deps.clock.now()),
+    // ADR 0444 決定2: question を重ねず、残りと枠を握ったまま止まりの受理を待つ(`acceptRegistryWait`)
+    holdForRegistry: () => {},
+  });
   deps.slot.appendFailedTeardownRest(taskId, { actions, cause });
 }
 
@@ -486,18 +490,19 @@ function runPlaceToRelease({ db, clock, resolve }: Pick<TeardownDeps, "db" | "cl
   try {
     return taskRunPlaceForBoard(db, task, resolve);
   } catch (err) {
-    if (err instanceof UnknownWorkspaceError) {
-      // issue #3105 の spec: 読み専用の checkout は記録の価値が無いので、解放を飛ばしても消す
-      releaseReadCheckouts(db, task.id);
-      // ADR 0369 決定6: 理由は解決の失敗だけ —— 残した checkout は受理が運ぶので、在り処を告げない
-      quarantineWorkspace(db, err.workspaceName, err, clock.now());
-      removeReleasedTaskCheckout(db, task.id, clock.now());
-      return undefined;
-    }
     // この session の task の checkout が開いていなければ worker も走っておらず、触る checkout が無い(ADR 0356 決定2)。
     // 開いた event は repo 完成後に書く(ADR 0329)。repo が消えた checkout は解放が worker の repo の故障として読む
     if (err instanceof PlaceNotOpenError) return undefined;
-    throw err;
+    return settleFailure("teardownPlaceLookup", err, {
+      placeQuarantine: ({ cause }) => {
+        // issue #3105 の spec: 読み専用の checkout は記録の価値が無いので、解放を飛ばしても消す
+        releaseReadCheckouts(db, task.id);
+        // ADR 0369 決定6: 理由は解決の失敗だけ —— 残した checkout は受理が運ぶので、在り処を告げない
+        quarantineWorkspace(db, (cause as UnknownWorkspaceError).workspaceName, cause, clock.now());
+        removeReleasedTaskCheckout(db, task.id, clock.now());
+        return undefined;
+      },
+    });
   }
 }
 

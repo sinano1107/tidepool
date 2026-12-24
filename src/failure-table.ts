@@ -540,6 +540,115 @@ const WRITE_TARGET_PASS = {
   },
 } satisfies Record<string, Column>;
 
+/** Looking a workspace up by its name: only a name the registry does not hold stops it. ADR 0363 決定2 names the pickup and the teardown as the
+ *  observers of a drift; ADR 0366 決定4 adds landing's polls. */
+const nameLookup = {
+  drift: decided("placeQuarantine", "0363 決定2"),
+  stopRaised: decided("passOn", "0444 決定1"),
+  unclassified: decided("passOn", "0433 決定2"),
+  ...cells(
+    unreached("passOn"),
+    "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+    "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+  ),
+} satisfies Column;
+
+/** The teardown and the release it runs. Human doors share parts of the release: the answer to the allotment's stop runs all of it, the answer that
+ *  accepts a workspace's repair runs `taskCheckoutCarry` and what is under it, and the answer to a held checkout runs `worktreeSetAside`. */
+const TEARDOWN = {
+  /** Shared by the pickup, the adapters, landing and the door that starts human work (`resolveOrQuarantine`). `passOn` goes to the caller. */
+  workspaceLookup: nameLookup,
+  /** The place the teardown releases. The hand also removes the checkouts that need no place. `passOn` goes to `teardownHand`, or refuses the
+   *  answer that ran the teardown or the release again. */
+  teardownPlaceLookup: nameLookup,
+  /** A hand that closes the session's record. */
+  sessionCloseHand: allButUnclassified(unreached("unclosedSession"), decided("unclosedSession", "0344 決定1")),
+  /** Every other hand of the teardown, while its session holds the slot. `holdForRegistry` asks nothing: the answer to the registry's stop runs the
+   *  hand again. */
+  teardownHand: {
+    ...allButUnclassified(unreached("failedTeardown"), decided("failedTeardown", "0342 決定1")),
+    stopRaised: decided("holdForRegistry", "0444 決定2"),
+  },
+  /** The release's three steps: the belonging mark, carrying the work (what `taskCheckoutCarry` passes on), and comparing the refs and parking the
+   *  named place. */
+  taskCheckoutRelease: {
+    namedPlaceSide: decided("placeQuarantine", "0433 決定4"),
+    gitTool: decided("placeQuarantine", "0433 決定3"),
+    remoteSide: decided("placeQuarantine", "0443 決定2"),
+    host: lagging("placeQuarantine", "0433 決定5", 3944),
+    stopRaised: lagging("placeQuarantine", "0444 決定1", 3944),
+    refsMoved: decided("placeQuarantine", "0351 決定2"),
+    drift: decided("placeQuarantine", "0363 決定2"),
+    rememberedRepo: decided("placeQuarantine", "0378 決定8"),
+    remoteMismatch: decided("placeQuarantine", "0378 決定3"),
+    // Only the mark's step throws it, and nobody has stopped the workspace for it yet. On other paths it was stopped already (#5072)
+    belongingMark: decided("placeQuarantine", "0436 決定4"),
+    // What lags is a board bug. The row also holds the failures of the network and the broker until they have a type (#3999), whose workspace
+    // Quarantine ADR 0443 決定2 decides, and a mark the file system cannot read, which no decision names. They must leave it before the cell changes
+    unclassified: lagging("placeQuarantine", "0433 決定2", 3944),
+    // `noReturnLineage`: `worktreeSetAside` throws it only when the named place holds neither `task/<id>` nor a baseline row that expects it, and no
+    // way for a release to find that is known (#5154)
+    ...cells(
+      unreached("placeQuarantine"),
+      "copyOverLimit", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
+      "checkoutUnreadable",
+    ),
+  },
+  /** Reading the task checkout and carrying its work into the named place. `passOn` goes to `taskCheckoutRelease`, or refuses the answer that accepts
+   *  a repair. `unreadable` only observes the checkout when the gate recorded the tip, and sets its worktree aside when it did not. */
+  taskCheckoutCarry: {
+    checkoutUnreadable: decided("unreadable", "0485 決定1"),
+    // The hand stops the allotment for an unsettled task, and goes on as `unreadable` does for the others
+    copyOverLimit: decided("overCopyLimit", "0477 決定6"),
+    // What lags is a completion: its hand throws the failure on to `taskCheckoutRelease`. Without one it goes on as `unreadable` does
+    host: lagging("hostFailure", "0485 決定1", 4538),
+    refsMoved: decided("passOn", "0373 決定12"),
+    drift: decided("passOn", "0363 決定2"),
+    stopRaised: decided("passOn", "0444 決定1"),
+    rememberedRepo: decided("passOn", "0378 決定8"),
+    remoteMismatch: decided("passOn", "0378 決定3"),
+    ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "unclassified"),
+    // `noReturnLineage`: `releaseForkSource` answers it. What the hand of `unreadable` throws is not judged here again: it goes on by itself
+    ...cells(
+      unreached("passOn"),
+      "remoteSide", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
+      "belongingMark",
+    ),
+  },
+  /** The checks on work before it enters the named place, and keeping work off the task branch. `passOn` goes to `taskCheckoutCarry`. */
+  uncarryableWork: {
+    // Fails the task and leaves the checkout, where the decision asks for the worktree to be set aside
+    checkoutUnreadable: lagging("uncarryable", "0485 決定1", 4536),
+    copyOverLimit: decided("passOn", "0477 決定6"),
+    ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "host", "unclassified"),
+    ...cells(
+      unreached("passOn"),
+      "remoteSide", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved",
+      "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
+    ),
+  },
+  /** Setting aside the worktree of a checkout whose repository cannot be read. `passOn` goes to `taskCheckoutRelease`, or refuses the answer that
+   *  sets it aside again. */
+  worktreeSetAside: {
+    // A family sent here needs a word of its own in `heldCauseOf`, which calls every other failure `untreeable`
+    ...cells(decided("holdCheckout", "0485 決定2"), "host", "copyOverLimit", "checkoutUnreadable"),
+    ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "unclassified"),
+    // Where the named place holds no `task/<id>`, the fork source is read, and the declaration with it, as in `taskCheckoutCarry`
+    drift: decided("passOn", "0363 決定2"),
+    stopRaised: decided("passOn", "0444 決定1"),
+    rememberedRepo: decided("passOn", "0378 決定8"),
+    remoteMismatch: decided("passOn", "0378 決定3"),
+    noReturnLineage: copied("passOn", 5154),
+    ...cells(
+      unreached("passOn"),
+      "remoteSide", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "belongingMark",
+    ),
+  },
+  /** Removing a workbench after its work was written, shared by landing and the human doors. */
+  writtenWorkbenchRemoval: allButUnclassified(unreached("sayWhatIsLeft"), decided("sayWhatIsLeft", "0401 決定1")),
+} satisfies Record<string, Column>;
+
 /** ADR 0522 決定2〜4: stage → family → destination, today's behaviour as it is. Each process keeps its own part; an empty cell is a type error. */
 export const FAILURE_TABLE = {
   ...GATE_WRAPPER,
@@ -552,6 +661,7 @@ export const FAILURE_TABLE = {
   ...CONTAINER_AND_TRANSCRIPT,
   ...REF_BASELINE,
   ...WRITE_TARGET_PASS,
+  ...TEARDOWN,
 };
 
 /** Stage → where a bundle (`AggregateError`) goes when one failure in it, at any depth, goes there. A bundle without one, and any bundle at a
@@ -837,6 +947,52 @@ const REF_BASELINE_READS = {
   },
 } satisfies Record<string, ReadDeclaration>;
 
+/** The reads of the teardown's release. Human doors share them all, and the agent's verbs share the ones that say so. */
+const TEARDOWN_READS = {
+  /** What the worker left in the checkout after its completion, or in a read-only one. */
+  taskCheckoutWrites: {
+    ...counted({ kind: "decided", adr: "0359 決定5" }, "checkoutUnreadable"),
+    ...counted({ kind: "decided", adr: "0485 決定1" }, "copyOverLimit"),
+  },
+  /** The same of a read-only checkout, where a host failure is unreadable too: it holds no work to keep. */
+  readOnlyResidue: {
+    ...counted({ kind: "decided", adr: "0463 決定2" }, "host"),
+    ...counted({ kind: "unreached" }, "copyOverLimit"), // `taskCheckoutWrites` answers it
+  },
+  /** Where the task's changes start. The judgement of work about to go onto the task branch (`releaseRefusedWork`) then keeps the work off it, as
+   *  work whose start is unknown. Work that is kept already (`orphanedTaskBranch`) then gets no word about its history. */
+  releaseForkSource: counted({ kind: "copied", issue: 4567 }, "noReturnLineage"),
+  /** The hidden `.gitignore` files of a released checkout. The event says why they were not read. */
+  hiddenGitignores: {
+    ...counted({ kind: "decided", adr: "0499 決定5" }, "namedPlaceSide", "gitTool", "host", "checkoutUnreadable", "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
+    ),
+  },
+  /** Whether a linked worktree lies inside the checkout. The decision reads one only where its real directory does, so one whose directory cannot be
+   *  resolved is not read. The verbs that take a checkout's tip share it. */
+  linkedWorktreeInside: untypedOnly({ kind: "decided", adr: "0481 決定4" }),
+  /** The files of a checkout the board holds. The list says that it is not complete. */
+  heldCheckoutFiles: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The files the declaration of the withheld sections names. Unreadable names none. The completion gate shares it. */
+  withheldSectionPaths: {
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
+    // The row also holds a declaration that is not YAML
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** A workspace's declaration, for the memory's readers and writers, the pickup among them, and for the envelope of an interview
+   *  (`resolveUnlessDrifted`). A memory write asks it in its transaction, sometimes after its first write, which `tryRead` must not, so the
+   *  function keeps its own catch and this only says what it counts. */
+  workspaceDeclaration: counted({ kind: "decided", adr: "0363 決定2" }, "drift"),
+} satisfies Record<string, ReadDeclaration>;
+
 /** Read → what it counts as unreadable. Each process keeps its own part, as in `FAILURE_TABLE`. */
 export const FAILED_READS = {
   ...LANDING_READS,
@@ -845,4 +1001,5 @@ export const FAILED_READS = {
   ...PROBE_READS,
   ...REF_BASELINE_READS,
   ...WRITE_TARGET_READS,
+  ...TEARDOWN_READS,
 };
