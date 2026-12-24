@@ -111,7 +111,7 @@ it("準備が受けた失敗の行き先と出所", () => {
   expect(column("pickupPreparation")).toEqual([
     "名前の場所の側の失敗: guidedPlaceQuarantine(遅れ 0443 #3945)",
     "git の道具の失敗: guidedPlaceQuarantine(決定 0433 決定3)",
-    "host の失敗: passOn(決定 0356 決定2)",
+    "host の失敗: passOn(決定 0433 決定5)",
     "上限を超える写し: passOn(決定 0477 決定3)",
     "止まりを立て済みの失敗: passOn(決定 0444 決定3)",
     "動いた ref: placeQuarantine(決定 0351 決定2)",
@@ -120,7 +120,7 @@ it("準備が受けた失敗の行き先と出所", () => {
     "宣言が覚えた repo と違う失敗: guidedPlaceQuarantine(決定 0378 決定8)",
     "gh の版の不一致: guidedPlaceQuarantine(届かない)",
     "最初の撮りの確認に落ちた失敗: raisedStop(決定 0373 決定13)",
-    "最初の撮りの確認で名前を引けなかった失敗: passOn(決定 0373 決定13)",
+    "最初の撮りの確認で名前を引けなかった失敗: passOn(写し #5099)",
     "解決できない agent: guidedPlaceQuarantine(届かない)",
     "記録の器が書けない失敗: guidedPlaceQuarantine(届かない)",
     "帰り先の無い系譜: passOn(決定 0421 決定3)",
@@ -135,7 +135,7 @@ it("worker が走らなかった pickup の外側の catch が受けた失敗の
   expect(column("pickupNeverRan")).toEqual([
     "名前の場所の側の失敗: spawnFailed(写し #5099)",
     "git の道具の失敗: spawnFailed(写し #5099)",
-    "host の失敗: spawnFailed(決定 0356 決定2)",
+    "host の失敗: spawnFailed(決定 0433 決定5)",
     "上限を超える写し: spawnFailed(決定 0477 決定3)",
     "止まりを立て済みの失敗: raisedStop(決定 0444 決定3)",
     "動いた ref: spawnFailed(届かない)",

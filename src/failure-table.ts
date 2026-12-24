@@ -16,7 +16,9 @@ const lagging = <D extends string>(to: D, adr: string, issue: number): Cell<D> =
 const unreached = <D extends string>(to: D): Cell<D> => ({ to, from: { kind: "unreached" } });
 
 /** The pickup's stages after it holds the slot. Destinations: `passOn` rethrows to the outer catch; `guidedPlaceQuarantine` is
- *  `quarantineWithRepoAccessGuidance`, which still decides by type whether guidance is added (#5085 moves that here). */
+ *  `quarantineWithRepoAccessGuidance`, which still decides by type whether guidance is added (#5085 moves that here).
+ *  For `drift`, in the gate and in the preparation, it looks the name up again and rethrows while the name stays unresolved, so the pickup
+ *  ends as spawn_failed and no place is quarantined. */
 const SLOT_HELD_PICKUP = {
   /** The gate's list of before-open predicates. */
   pickupGate: {
@@ -39,6 +41,8 @@ const SLOT_HELD_PICKUP = {
     remoteMismatch: decided("guidedPlaceQuarantine", "0378 決定3"),
     belongingMark: decided("guidedPlaceQuarantine", "0436 決定4"),
     checkoutUnreadable: unreached("guidedPlaceQuarantine"),
+    // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided: BoardStateOverlapError
+    // (ADR 0040, ADR 0377 決定4), GitDirNotADirectoryError and NoOwnGitDirError (ADR 0146 決定2). They must leave it before the cell changes
     unclassified: lagging("guidedPlaceQuarantine", "0433 決定2", 3945),
   },
   /** Opening the interview room. */
@@ -70,7 +74,7 @@ const SLOT_HELD_PICKUP = {
     namedPlaceSide: lagging("guidedPlaceQuarantine", "0443", 3945),
     gitTool: decided("guidedPlaceQuarantine", "0433 決定3"),
     remoteSide: unreached("guidedPlaceQuarantine"),
-    host: decided("passOn", "0356 決定2"),
+    host: decided("passOn", "0433 決定5"),
     copyOverLimit: decided("passOn", "0477 決定3"),
     stopRaised: decided("passOn", "0444 決定3"),
     // ADR 0067 決定2: guidance belongs to a repo access failure only, so a baseline violation gets none
@@ -80,13 +84,15 @@ const SLOT_HELD_PICKUP = {
     rememberedRepo: decided("guidedPlaceQuarantine", "0378 決定8"),
     ghVersion: unreached("guidedPlaceQuarantine"),
     firstCaptureRefused: decided("raisedStop", "0373 決定13"),
-    firstCaptureUnresolved: decided("passOn", "0373 決定13"),
+    firstCaptureUnresolved: copied("passOn", 5099),
     unresolvableAgent: unreached("guidedPlaceQuarantine"),
     recordContainer: unreached("guidedPlaceQuarantine"),
     noReturnLineage: decided("passOn", "0421 決定3"),
     remoteMismatch: decided("guidedPlaceQuarantine", "0378 決定3"),
     belongingMark: unreached("guidedPlaceQuarantine"),
     checkoutUnreadable: unreached("guidedPlaceQuarantine"),
+    // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided: WithheldSectionsMismatchError
+    // (ADR 0493 決定3), SkillNameOverlapError (ADR 0498 決定6), ShallowRepositoryError (ADR 0411 決定5). They must leave it before the cell changes
     unclassified: lagging("guidedPlaceQuarantine", "0433 決定2", 3945),
   },
   /** The outer catch: the slot is held and the worker never ran. */
@@ -94,7 +100,7 @@ const SLOT_HELD_PICKUP = {
     namedPlaceSide: copied("spawnFailed", 5099),
     gitTool: copied("spawnFailed", 5099),
     remoteSide: unreached("spawnFailed"),
-    host: decided("spawnFailed", "0356 決定2"),
+    host: decided("spawnFailed", "0433 決定5"),
     copyOverLimit: decided("spawnFailed", "0477 決定3"),
     stopRaised: decided("raisedStop", "0444 決定3"),
     refsMoved: unreached("spawnFailed"),
