@@ -63,7 +63,7 @@ import {
   stoppedSessionEnded,
 } from "./instruction-stop.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -110,6 +110,7 @@ import {
   assertInterviewFields,
   assertNoGatingQuestion,
   assertNoUnsettledIssueRef,
+  assertRootTakesLeaveCiRed,
   assertTargetsRunnable,
   assertUnsettledNotInProgress,
   assigneeNeedsApproval,
@@ -164,6 +165,7 @@ import {
   resolveTaskAgent,
   retireLandingDecisions,
   retryInterviewRoot,
+  runningInCiRepairOf,
   runningResolverFallingWith,
   settleQuestionAsObserved,
   type Task,
@@ -174,7 +176,7 @@ import {
   unsettledOpenersOf,
   whyNoReturnDestination,
 } from "./tasks.js";
-import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, stopResolverByBoard, teardownStep, type UnclosedSessionCheck, writeStoppingFallingResolver } from "./teardown.js";
+import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, teardownStep, type UnclosedSessionCheck, writeStopping, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
@@ -574,6 +576,8 @@ export async function registerThroughHumanDoor(
     const issueBacked = input.github_issue_number !== undefined;
     const isHumanDecomposeChild = input.parent_id !== undefined && input.type === "work" && !issueBacked;
     if (!issueBacked && !hasWorkspaceField(input) && input.workspace !== undefined) throw new DomainError(CHILD_TAKES_NO_WORKSPACE);
+    // 分解を通る子は registerTask の検査に欄が届かない。issue つきは子になるか根になるかを registerTask が決めてから検査する
+    if (!issueBacked) assertRootTakesLeaveCiRed(input, input);
     if (issueBacked && input.parent_id !== undefined && !getTask(deps.db, input.parent_id)) {
       return { ok: false, failure: { kind: "not_found", error: "parent task not found" } };
     }
@@ -1838,8 +1842,16 @@ export function editThroughHumanDoor(
     // ADR 0492 決定7: 人間担当への付け替えは生きている解き手を倒す —— 走っていれば盤面が同じ行為でその session を終わらせる(ADR 0304 決定1)
     const resolver = input.assignee === HUMAN_ACTOR_ID && !isHumanAssigned(task) ? liveResolverOn(deps.db, `task/${task.id}`) : undefined;
     const edit = () => editTask(deps.db, task, input, at, origin, resolver);
-    if (resolver !== undefined && getTask(deps.db, resolver)!.status === "in_progress") stopResolverOrRefuse(deps, resolver, at, edit);
-    else edit();
+    if (resolver !== undefined && getTask(deps.db, resolver)!.status === "in_progress") writeStopping(deps.db, deps.stopSession, resolver, at, edit);
+    else if (input.leave_ci_red && task.pr_number !== null) {
+      const pr = task.pr_number;
+      // ADR 0516 決定9: 印を付けた同じ transaction で、盤面が追っている CI の赤を止める
+      writeStopping(deps.db, deps.stopSession, runningInCiRepairOf(deps.db, task.id), at, (stopped) => deps.db.transaction(() => {
+        edit();
+        stopCiPursuit(deps.db, task.id, pr, "leave_ci_red", at, stopped);
+      })());
+      deps.pollNow();
+    } else edit();
     if (resolver !== undefined) deps.pollNow();
     return { ok: true, value: presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName) };
   } catch (err) {
@@ -1848,12 +1860,6 @@ export function editThroughHumanDoor(
     }
     throw err;
   }
-}
-
-/** 人間の扉が倒す走っている解き手(`stopResolverByBoard`)—— 止められなければ何も書かずに拒む。 */
-function stopResolverOrRefuse(deps: { db: Db; stopSession?: StopSession }, resolverId: string, at: Date, act: () => void): void {
-  const refusal = stopResolverByBoard(deps.db, deps.stopSession, resolverId, at, act);
-  if (refusal) throw new DomainError(`cannot stop task ${resolverId}: ${refusal}`);
 }
 
 /** One human stop door: the handle checks the slot before the domain transaction writes. */
@@ -1912,7 +1918,7 @@ export async function cancelThroughHumanDoor(
             },
           }
         : falling !== undefined
-          ? { taskId: falling, stop: (cancel) => stopResolverOrRefuse(deps, falling, at, cancel) }
+          ? { taskId: falling, stop: (cancel) => writeStopping(deps.db, deps.stopSession, falling, at, cancel) }
           : undefined,
     );
     deps.pollNow();
@@ -2540,6 +2546,7 @@ export async function submitAnswer(
     // export(pin 不一致の DomainError は回答ごと巻き戻す)、reject は reject の export、defer は何もしない(ADR 0165)。routing の approve は表の書き口で
     // 行を書く —— 回答が先に question を done にするので、書き口の陳腐化の hook はこの question 自身を決着させない
     // ADR 0492 決定8: 回答の cancel と一緒に倒れる走っている解き手は、盤面がその session を止める手の中で回答ごと書く
+    const heldPr = kind.kind === "pr_merge" && rootRecord?.payload.kind === "landing_declined" ? kind.pr : undefined;
     const write = (falling?: string) => deps.db.transaction(() => {
       withAnswer?.(task.id);
       const answered = answerQuestion(
@@ -2567,6 +2574,8 @@ export async function submitAnswer(
           payload: rootRecord.payload,
           at: now(),
         });
+        // ADR 0516 決定9: 断った PR の CI の赤を追うのを、hold と同じ transaction で止める
+        if (heldPr !== undefined) stopCiPursuit(deps.db, rootRecord.root, heldPr, "held", now(), falling);
         // ADR 0413 決定2: 着地を終えた根の下に未決着の子があれば、盤面名義の告知を同じ transaction で(ADR 0405 決定2)。応答の notice には足さない
         if (rootRecord.payload.kind === "landing_ended_pr_left") announceBlockingRoot(deps.db, rootRecord.root, now());
       }
@@ -2609,7 +2618,8 @@ export async function submitAnswer(
         );
       }
     })();
-    writeStoppingFallingResolver(deps.db, deps.stopSession, answerCancelRoots(deps.db, task, answers[0]!), now(), write);
+    if (heldPr !== undefined) writeStopping(deps.db, deps.stopSession, runningInCiRepairOf(deps.db, rootRecord!.root), now(), write);
+    else writeStoppingFallingResolver(deps.db, deps.stopSession, answerCancelRoots(deps.db, task, answers[0]!), now(), write);
     // 受理された確認回答が slot を解放する唯一の門(ADR 0099 決定3)。空の再観測は
     // 上の検証節で済んでいる — ここは効果の側で、slot-release tree rule はこの
     // 解放と対で走る。再起動を越えて後始末の印だけが残っていれば、その後始末を走らせる

@@ -313,6 +313,11 @@ export function readBudgeted<A extends Record<string, unknown>, R>(
 
 /** 書き込みの ack に載せる task の識別と状態(ADR 0195)。本文(purpose・完了基準・完了報告など)は呼び手が持っているか get_task で読む。 */
 const taskAck = ({ id, type, status, assignee, raw_assignee }: BoardTask) => ({ id, type, status, assignee, raw_assignee });
+/** ADR 0516 決定8: 赤と分かっているのは変更ごとの知識なので、workspace でなく根に付ける。 */
+const LEAVE_CI_RED =
+  "Roots only: refused on a task with a parent. true tells the board to leave red CI on this root's pull request alone: no rerun, no wait for the protected branch and " +
+  "no CI repair; it asks you in the merge question at once (on an external pull request it says so in a comment). false or omitted: the board pursues red CI.";
+
 const TASK_ACK_DESCRIPTION = "Returns the task's id, type, status, assignee and raw_assignee only; read the rest with get_task.";
 
 function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
@@ -1022,7 +1027,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   server.registerTool(
     "edit_task",
     {
-      description: withDefinitions("Edit the unconsumed fields of a human-authored task.", "reviewFlag", "riskFlag"),
+      description: withDefinitions("Edit the unconsumed fields of a human-authored task.", "reviewFlag", "riskFlag", "ciRepair"),
       inputSchema: {
         task_id: z.string(),
         title: z.string().optional(),
@@ -1033,6 +1038,10 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
           .describe("Roots only: a task with a parent takes no workspace (refused) — a child always runs in its parent's workspace."),
         risk_flag: z.boolean().optional(),
         review_flag: z.boolean().optional().describe(`${REVIEW_FLAG_ONLY_ON_WORK_CHILDREN}\n${JUDGED_AFTER_THE_EDIT}`),
+        leave_ci_red: z.boolean().optional().describe(
+          `${LEAVE_CI_RED} Setting it stops the repair, rerun or wait in progress. An edit of this field alone is accepted on any work root that ` +
+            "is not cancelled, including a completed one with an open pull request.",
+        ),
         review_by: z.array(requiredTextSchema).optional()
           .describe(`${REVIEWER_NAMES} ${ONLY_WHERE_COMPLETION_REVIEW_FIRES}\n${JUDGED_AFTER_THE_EDIT}`),
       },
@@ -1193,7 +1202,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "each target without staking production work on it. An Interview takes title, hypothesis, tier (the tier it measures) and " +
         "interview_targets, and optionally measured_work, evidence_task_ids, review_tier, workspace (the real environment its root reads) " +
         `and assignee (the board's Interviewer when omitted); it takes no purpose or completion_criteria. ${TASK_ACK_DESCRIPTION} ` +
-        "A child registered with parent_id also returns `warning` when the parent's workbench holds commits not taken in yet (take_in_work).", "tier", "settled", "interview", "reviewFlag", "riskFlag"),
+        "A child registered with parent_id also returns `warning` when the parent's workbench holds commits not taken in yet (take_in_work).", "tier", "settled", "interview", "reviewFlag", "riskFlag", "ciRepair"),
       inputSchema: {
         type: z.string(),
         title: z.string().optional(),
@@ -1209,6 +1218,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
           .describe("Required for a GitHub issue reference. With parent_id, an issue becomes a child in a fixed, matching tree or a separate root carrying that origin. Other tasks with parent_id take no workspace."),
         risk_flag: z.boolean().optional(),
         review_flag: z.boolean().optional().describe(REVIEW_FLAG_ONLY_ON_WORK_CHILDREN),
+        leave_ci_red: z.boolean().optional().describe(LEAVE_CI_RED),
         tier: z
           .string()
           .optional()

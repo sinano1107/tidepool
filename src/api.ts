@@ -204,6 +204,7 @@ const registerTaskSchema = z.object({
   workspace: z.string().optional(),
   risk_flag: z.boolean().optional(),
   review_flag: z.boolean().optional(),
+  leave_ci_red: z.boolean().optional(),
   review_by: z.array(requiredTextSchema).optional(),
   review_tier: z.string().optional(),
   // the execution request (ADR 0110 決定2): open strings here, same
@@ -265,6 +266,7 @@ const editTaskSchema = z.strictObject({
   workspace: z.string().optional(),
   risk_flag: z.boolean().optional(),
   review_flag: z.boolean().optional(),
+  leave_ci_red: z.boolean().optional(),
   review_by: z.array(requiredTextSchema).optional(),
 });
 

@@ -131,6 +131,8 @@ export interface BoardTask extends QueueTask {
   /** 解決前の workspace の名前。Interview の root と受験者では実環境の名前で、受験者の走る場所は面接室(ADR 0273 決定8)。 */
   workspace: string | null;
   review_flag: number;
+  /** 根の「CI の赤を追わない」(ADR 0516 決定8)—— 1 か null(追う)。 */
+  leave_ci_red: number | null;
   review_by: string[] | null;
   raw_assignee?: string | null;
   github_issue_number: number | null;

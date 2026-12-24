@@ -113,6 +113,7 @@ function makeTask(
     completion_criteria: "no drip for 24h",
     risk_flag: 0,
     review_flag: 0,
+    leave_ci_red: null,
     review_by: null,
     review_tier: null,
     tier: null,
