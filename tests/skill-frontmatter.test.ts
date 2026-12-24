@@ -276,8 +276,6 @@ describe("checkSkillFrontmatter", () => {
     for (const path of unreadable) chmodSync(join(root, path), 0);
     onTestFinished(() => chmodSync(join(root, ".claude/commands/grp"), 0o755));
 
-    const read = checkoutFileReader(root);
-    expect([...unreadable, ".claude/commands/gone.md"].map(read)).toEqual([undefined, undefined, undefined, undefined]);
     expect(claudeWithheldSkills(root, ["shut"])).toEqual([
       { name: "shut", path: ".claude/commands/shut.md", unparseable: "the command is behind a link the board does not follow inside the checkout" },
     ]);

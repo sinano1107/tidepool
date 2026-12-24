@@ -481,7 +481,7 @@ export function createCodexAppServerProbe(options: {
         reason: `App Server probe failed: ${failed}`,
       };
     }
-    const read = tryRead("codexConformance", (): CodexAppServerProbeResult => {
+    const read = tryRead("codexResponse", (): CodexAppServerProbeResult => {
       const responses = parseResponses(observed.stdout);
       const unauthorized = (reason: string): CodexAppServerProbeResult =>
         ({ status: "unauthorized", provider: "openai", cliVersion: compatible.cliVersion, reason });

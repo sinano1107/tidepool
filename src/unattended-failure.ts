@@ -41,7 +41,7 @@ export function settleFailure<S extends Stage, R>(stage: S, error: unknown, hand
   return (hands as Record<string, (failure: Failure) => R>)[to]!(failure);
 }
 
-/** The execution of the `quietHand` stage, whose catches are in more than one module. */
+/** The execution of the `quietHand` stage. A stage declares it once and its catches share it (ADR 0522 決定5); these are in more than one module. */
 export const QUIETLY = { goOn: () => {} };
 
 type Read = keyof typeof FAILED_READS;

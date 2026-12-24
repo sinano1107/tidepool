@@ -301,13 +301,14 @@ it.each<[Declared, string, Record<string, string[]>]>([
 it.each<[Declared, string]>([
   ["boardCgroup", "決定 0099 決定5"],
   ["containerEmpty", "決定 0099 決定3"],
-  ["leftoverContainers", "写し #5078"],
+  ["leftoverContainers", "遅れ 0109 決定5 #5128"],
   ["containerCreation", "決定 0099 決定5"],
   ["workerShare", "決定 0477 決定7"],
   ["allotmentCounts", "写し #5078"],
   ["workerAreaWritable", "決定 0477 決定7"],
   ["workerAreaFree", "写し #5078"],
   ["codexConformance", "決定 0098 決定4"],
+  ["codexResponse", "決定 0098 決定4"],
   ["codexAppServerCall", "写し #5078"],
   ["checkoutSkillPath", "写し #5078"],
 ])("%s: 型の付かない失敗だけが届く読みも、どの族も「読めない」に数える(%s)", (read, from) => {
@@ -315,9 +316,9 @@ it.each<[Declared, string]>([
 });
 
 it.each<[Stage, string, string]>([
-  ["quietHand", "goOn", "写し #5078"],
+  ["quietHand", "goOn", "写し #5129"],
   ["containedProcessError", "countNeverSpawned", "決定 0118 決定3"],
-  ["ledgerCutMark", "log", "写し #5078"],
+  ["ledgerCutMark", "log", "写し #5129"],
   ["transcriptLost", "reportOnce", "決定 0149 決定4"],
 ])("%s: 型の付かない失敗だけが届く段は、型に依らず %s へ行く(%s)", (stage, to, from) => {
   expect(column(stage)).toEqual(Object.keys(FAMILIES).map((name) => `${name}: ${to}(${name === UNCLASSIFIED ? from : "届かない"})`));

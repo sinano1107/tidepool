@@ -490,5 +490,5 @@ function leftoverContainers(parent: string, live: ReadonlySet<string>): string[]
           !live.has(e.name.slice(CONTAINER_PREFIX.length)),
       )
       .map((e) => join(parent, e.name)));
-  return left.ok ? left.value : []; // 容器の親がまだ無いか読めない —— 読めないことは下の mkdir 検査が答える
+  return left.ok ? left.value : []; // 容器の親がまだ無いか読めない —— 読めないことは、下の mkdir も落ちるときだけ不成立になる(#5128)
 }

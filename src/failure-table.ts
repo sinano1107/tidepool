@@ -15,7 +15,8 @@ const copied = <D extends string>(to: D, issue: number): Cell<D> => ({ to, from:
 const lagging = <D extends string>(to: D, adr: string, issue: number): Cell<D> => ({ to, from: { kind: "lagging", adr, issue } });
 const unreached = <D extends string>(to: D): Cell<D> => ({ to, from: { kind: "unreached" } });
 
-/** `rest` for every family but `unclassified`. */
+/** `rest` for every family but `unclassified`: for the stages and reads whose work throws no typed failure. A new family gets one line here and
+ *  is "unreached" in all of them at once, with no cell left empty to say so: whoever adds it checks whether it reaches any of them. */
 const allButUnclassified = <T>(rest: T, unclassified: T): Record<FailureFamily, T> => ({
   namedPlaceSide: rest,
   gitTool: rest,
@@ -174,12 +175,13 @@ const GATE_WRAPPER = {
 /** The container, the CLI probes and the transcript store. What fails there is a file, a process or a stream, and no such failure has a type. */
 const CONTAINER_AND_TRANSCRIPT = {
   /** A hand whose failure is not said: removing an empty container, writing `cgroup.kill`, watching the allotment, a CLI's stdin. */
-  quietHand: allButUnclassified(unreached("goOn"), copied("goOn", 5078)),
-  /** The error of a process started in a container. A process that never came to be leaves the container empty, so the teardown can observe
-   *  it reclaimed; after any other error the process is still in there (ADR 0099 決定3). */
+  quietHand: allButUnclassified(unreached("goOn"), copied("goOn", 5129)),
+  /** The error of a process started in a container. ADR 0118 決定3 tears down a process that never came to be through an empty container,
+   *  so it is counted out. Any other error does not say that the process ended, so it counts nothing out: only an observed empty container is
+   *  reclaimed (ADR 0099 決定3). */
   containedProcessError: allButUnclassified(unreached("countNeverSpawned"), decided("countNeverSpawned", "0118 決定3")),
   /** Marking a ledger as cut. */
-  ledgerCutMark: allButUnclassified(unreached("log"), copied("log", 5078)),
+  ledgerCutMark: allButUnclassified(unreached("log"), copied("log", 5129)),
   /** A transcript that stopped being writable after its session started. */
   transcriptLost: allButUnclassified(unreached("reportOnce"), decided("reportOnce", "0149 決定4")),
 } satisfies Record<string, Column>;
@@ -268,15 +270,16 @@ const LANDING_READS = {
 
 const untypedOnly = (from: Provenance): ReadDeclaration => allButUnclassified<Provenance>({ kind: "unreached" }, from);
 
-/** The probes of the container and the CLIs, and the reads of a checkout's skill files. They read files and run CLIs, whose failures have no
- *  type, so `unclassified` holds the failures an ADR decided; that it folds a board bug too is #5078. */
+/** The probes of the container and the CLIs, and the reads of a checkout's skill files. They read, write and watch files and run CLIs, and none
+ *  of those failures has a type, so only `unclassified` is reached. Where that cell is "decided", the ADR decides these failures; that the cell
+ *  folds a board bug too is #5078. */
 const PROBE_READS = {
   /** The board's own cgroup. */
   boardCgroup: untypedOnly({ kind: "decided", adr: "0099 決定5" }),
   /** Whether a container is empty: its count, and the watch for the moment it empties. */
   containerEmpty: untypedOnly({ kind: "decided", adr: "0099 決定3" }),
-  /** The containers a previous run left. */
-  leftoverContainers: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The containers a previous run left. An unreadable parent answers "none left", which is no proof that no process of that run remains. */
+  leftoverContainers: untypedOnly({ kind: "lagging", adr: "0109 決定5", issue: 5128 }),
   /** Whether the board can create containers. */
   containerCreation: untypedOnly({ kind: "decided", adr: "0099 決定5" }),
   /** The workers' share of the host: deriving it, and writing it as limits. */
@@ -287,8 +290,11 @@ const PROBE_READS = {
   workerAreaWritable: untypedOnly({ kind: "decided", adr: "0477 決定7" }),
   /** What is left in the worker area. */
   workerAreaFree: untypedOnly({ kind: "copied", issue: 5078 }),
-  /** Whether the Codex CLI is the one the board knows: its version, its generated schema and the shape of the App Server's response. */
+  /** Whether the Codex CLI is the one the board knows: its version and its generated schema. */
   codexConformance: untypedOnly({ kind: "decided", adr: "0098 決定4" }),
+  /** What the App Server answered. Most of what fails here is a response that left the known schema; the error rows and
+   *  `requiresOpenaiAuth: false` are ADR 0127 決定1・2. */
+  codexResponse: untypedOnly({ kind: "decided", adr: "0098 決定4" }),
   /** Running the App Server. */
   codexAppServerCall: untypedOnly({ kind: "copied", issue: 5078 }),
   /** One path of a checkout's skills and commands. */
