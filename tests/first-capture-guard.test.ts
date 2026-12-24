@@ -1,4 +1,4 @@
-import { cpSync, existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -13,8 +13,7 @@ import { cancelTaskDirectly, getTask, registerTask } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
 import { holdsBaseline, mergeTaskToProtected, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, commitWork, defaultingTo, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, shimGit } from "./harness.js";
-import { breakPackedRefs } from "./landing-fixture.js";
+import { CLEAN_LANDING_INTAKE, commitWork, defaultingTo, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion } from "./harness.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -233,29 +232,6 @@ it("確認の中で盤面の registry の読み込みが止まりを立てて投
   expect(getTask(db, task.id)!.status).toBe("todo");
   expect({ workspaces: openQuarantineValues(db, "workspace"), stops: openQuarantineValues(db, "registryUnreadable") }).toEqual({ workspaces: [], stops: [null] });
   expect(holdsBaseline(db, "fresh")).toBe(false);
-});
-
-// 今の挙動を固定する。host の失敗と型の無い失敗まで名前の場所を止めるのは ADR 0433 決定2・5 への遅れで、#3993 が反転させる
-it.each<[string, (old: WorkspaceConfig) => WorkspaceConfig | Promise<WorkspaceConfig>, string]>([
-  ["git の道具の失敗", (old) => (breakPackedRefs(old), old), "not a packed ref"],
-  ["host の失敗", async (old) => (await shimGit({ fails: ["for-each-ref", "fatal: write error: No space left on device", realpathSync(old.path)] }), old), "the host is out of space"],
-  ["型の無い失敗", () => ({ name: "old", get path(): string { throw new TypeError("a board bug"); } }), "a board bug"],
-])("確認の比較が%sに落ちれば、比べていた名前を止め、最初の撮りに来た task はその停止で待つ(ADR 0373 決定13)", async (_, broken, why) => {
-  db = openDb(":memory:");
-  const old = await rested("old");
-  const fresh = await makeWorkspace("fresh");
-  const b = await board(fresh, [fresh, await broken(old)]);
-  const task = work("comes for a fresh name", "fresh");
-
-  await afterOnePoll(b, task.id, "pickup_stopped");
-
-  expect(listEvents(db, task.id).filter((e) => e.kind === "pickup_stopped").map((e) => e.payload)).toEqual([
-    { kind: "pickup_stopped", quarantine: "workspace", value: "old", reason: expect.stringContaining(why) },
-  ]);
-  expect(openQuarantineValues(db, "workspace")).toEqual(["old"]);
-  expect(holdsBaseline(db, "fresh")).toBe(false);
-  expect(getTask(db, task.id)!.status).toBe("todo");
-  expect(b.worker.started).toEqual([]);
 });
 
 /** 実環境 `real` を読む Interview の root。面接室は開いてある。 */

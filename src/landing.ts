@@ -389,7 +389,7 @@ export function assertLandingRefs(
     const refusedAfterStop = (place: WorkspaceConfig | undefined, reason: string) =>
       new LandingRefsRefusedError(place ? workspaceQuarantinedMessage(workspace.name) : `${reason}; answer the quarantine question of workspace "${workspace.name}" before landing`);
     settleFailure("landingRefCheck", error, {
-      openQuestion: ({ cause }) => {
+      raisedStop: ({ cause }) => {
         const { quarantine, value } = (cause as FirstCaptureRefusedError).stop;
         if (quarantine === "workspaceContainment") {
           throw new LandingRefsRefusedError(

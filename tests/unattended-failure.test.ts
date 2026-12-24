@@ -306,7 +306,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "動いた ref": "placeQuarantine(決定 0370 決定1)",
     "repo の食い違い": "passOn(決定 0399 決定5)",
     "宣言が覚えた repo と違う失敗": "passOn(決定 0378 決定8)",
-    "最初の撮りの確認に落ちた失敗": "openQuestion(決定 0373 決定13)",
+    "最初の撮りの確認に落ちた失敗": "raisedStop(決定 0373 決定13)",
     "最初の撮りの確認で名前を引けなかった失敗": "rootFailure(決定 0433 決定2)",
     "宣言と実態のずれ": "unverifiedQuarantine(決定 0378 決定3)",
     "所属の印の食い違い": "unverifiedQuarantine(決定 0436 決定4)",
@@ -325,7 +325,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
   }],
   ["belongingMarkCheck", "所属の印の照合", "passOn", {
     "所属の印の食い違い": "placeQuarantine(決定 0436 決定4)",
-    "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
+    "どの族にも属さない失敗": "passOn(写し #3946)",
   }],
   ["failedWriteFold", "落ちた書き込みの後の基準の畳み", "logged", { "どの族にも属さない失敗": "logged(写し #5129)" }],
 ])("%s: %sが受けた失敗の行き先と出所", (stage, _, rest, reached) => {

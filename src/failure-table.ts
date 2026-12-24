@@ -183,7 +183,8 @@ const SLOT_HELD_PICKUP = {
     belongingMark: decided("placeQuarantine", "0436 決定4"),
     checkoutUnreadable: unreached("guidedPlaceQuarantine"),
     // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided: BoardStateOverlapError
-    // (ADR 0040, ADR 0377 決定4), GitDirNotADirectoryError and NoOwnGitDirError (ADR 0146 決定2). They must leave it before the cell changes
+    // (ADR 0040, ADR 0377 決定4), GitDirNotADirectoryError (ADR 0146 決定2) and NoOwnGitDirError (ADR 0146 追記). They must leave it before
+    // the cell changes
     unclassified: lagging("guidedPlaceQuarantine", "0433 決定2", 3945),
   },
   /** Opening the interview room. */
@@ -421,8 +422,9 @@ const CONTAINER_AND_TRANSCRIPT = {
   transcriptLost: allButUnclassified(unreached("reportOnce"), decided("reportOnce", "0149 決定4")),
 } satisfies Record<string, Column>;
 
-/** Comparing a named place's refs with the baseline, and what comes before a first capture. The pickup and the human doors go through these
- *  too, except `landingRefCheck`, which the landing and the answers that land share. */
+/** The stages around a named place's ref baseline. The human doors go through them too. Of the unattended processes, only the landing goes
+ *  through `landingRefCheck` and `belongingMarkCheck`, the pickup shares the two before a first capture, and every one that writes a ref
+ *  shares `failedWriteFold`. */
 const REF_BASELINE = {
   /** The landing's ref check. `placeQuarantine` gives the failure itself as the reason, `unverifiedQuarantine` says that the refs could not be
    *  verified; a check that failed before the open keeps the gate's wrapper as its reason under both. `rootFailure` stops no place. */
@@ -437,14 +439,15 @@ const REF_BASELINE = {
     declaredRepo: decided("passOn", "0399 決定5"),
     // The check that throws it stopped the workspace
     rememberedRepo: decided("passOn", "0378 決定8"),
-    firstCaptureRefused: decided("openQuestion", "0373 決定13"),
-    // It holds what the name's lookup threw, except a drift and the registry's stop: a board bug
+    firstCaptureRefused: decided("raisedStop", "0373 決定13"),
+    // It holds what the name's lookup threw, except a drift and the registry's stop: a board bug. The convergence turns it into the promotion
+    // failure question that decision names; the auto-merge tick only logs it and keeps the PR queued (ADR 0229 決定1; #5077 asks again)
     firstCaptureUnresolved: decided("rootFailure", "0433 決定2"),
     remoteMismatch: decided("unverifiedQuarantine", "0378 決定3"),
     belongingMark: decided("unverifiedQuarantine", "0436 決定4"),
     // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided, at the landing too (ADR 0399 決定7):
-    // BoardStateOverlapError (ADR 0377 決定4), GitDirNotADirectoryError and NoOwnGitDirError (ADR 0146 決定2). They must leave it before the
-    // cell changes
+    // BoardStateOverlapError (ADR 0040, ADR 0377 決定4), GitDirNotADirectoryError (ADR 0146 決定2) and NoOwnGitDirError (ADR 0146 追記). They
+    // must leave it before the cell changes
     unclassified: lagging("unverifiedQuarantine", "0433 決定2", 3946),
     ...cells(
       unreached("unverifiedQuarantine"),
@@ -478,7 +481,9 @@ const REF_BASELINE = {
   },
   /** Comparing the belonging mark, outside the checks before an open. Its hand stops the place and rethrows. */
   belongingMarkCheck: {
-    ...allButUnclassified(unreached("passOn"), decided("passOn", "0433 決定2")),
+    // The row holds a board bug, which ADR 0433 決定2 decides, and a file system's failure on the mark, which is the place's own and which no
+    // decision names: #3946 sorts the untyped failures that reach the landing's ref check
+    ...allButUnclassified(unreached("passOn"), copied("passOn", 3946)),
     belongingMark: decided("placeQuarantine", "0436 決定4"),
   },
   /** Folding the announced baseline after the write itself failed. It never passes on: the write's failure is the one to throw. */
@@ -704,7 +709,7 @@ const PROBE_READS = {
   checkoutSkillPath: untypedOnly({ kind: "copied", issue: 5078 }),
 } satisfies Record<string, ReadDeclaration>;
 
-/** The reads around the ref baseline, which every process and the human doors share. */
+/** The reads around the ref baseline, which the unattended processes and the human doors share. */
 const REF_BASELINE_READS = {
   /** Whether a checkout's remote agrees with the declaration, before a remembered repo folds. A transaction runs it after its first write,
    *  which `tryRead` must not, so the function keeps its own catch and this only says what it counts. */

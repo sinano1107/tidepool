@@ -3,12 +3,11 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BelongingMarkMismatchError, claimBelongingMark } from "../src/belonging-mark.js";
 import { type Db, openDb } from "../src/db.js";
-import { DomainError } from "../src/domain-error.js";
 import { listEventsOfKinds } from "../src/events.js";
 import { CheckoutHostError, GitToolError } from "../src/git.js";
 import { assertLandingRefs, LandingRefCheckError } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
-import { openQuarantineQuestion, openQuarantineValues } from "../src/quarantine.js";
+import { openQuarantineValues } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import {
   assertWorkspaceBelongingMark,
@@ -16,19 +15,18 @@ import {
   DeclaredRepoMismatchError,
   holdsBaseline,
   leftoverStateExit,
-  openHumanContentWorkbench,
   UnknownWorkspaceError,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
   type WorkspaceResolver,
 } from "../src/workspace.js";
-import { dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, quarantineQuestion, SETUP_REF_WRITE, shimGit } from "./harness.js";
+import { dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, leaveBaseline, makeWorkspace, quarantineQuestion, SETUP_REF_WRITE, shimGit } from "./harness.js";
 import { breakPackedRefs, repairPackedRefs } from "./landing-fixture.js";
 import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry } from "./registry-fixture.js";
-import { tempDir } from "./temp-dir.js";
 
-// Where the landing's ref check, the confirmation before a first capture and the reads of the ref baseline send the failures no other test
-// covers (ADR 0522). This pins today's behaviour: #3946, #3993, #5073 and #3910 decide the cells that differ from a decision or have none.
+// Where the landing's ref check, the confirmation before a first capture and the reads of the ref baseline send a failure (ADR 0522), where no
+// other test says it, or says it without the exact reason and refusal. What a git that cannot read the refs does to a rested place is in
+// landing-3 and landing-4. This pins today's behaviour: #3946, #3993, #5073 and #3910 decide the cells that differ from a decision or have none.
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -81,6 +79,7 @@ const unverified = (name: string, why: string) => `could not verify refs for wor
 const answerFirst = (name: string) => `; answer the quarantine question of workspace "${name}" before landing`;
 const isQuarantined = (name: string) => `workspace "${name}" is quarantined and needs human attention before landing; answer its quarantine question`;
 
+// landing-3 and landing-4 pin that a moved ref stops the workspace; this adds the question's exact reason and the refusal's end
 it("基準の比較が動いた ref を見つければ、その文のまま workspace を止め、着地には答える question を足して返す", async () => {
   const db = board();
   const reef = await rested(db, "reef");
@@ -91,23 +90,21 @@ it("基準の比較が動いた ref を見つければ、その文のまま work
   expect(reasonOf(db, "reef")).toBe(`${reason}.`);
 });
 
-it.each<[string, (reef: WorkspaceConfig) => unknown, RegExp]>([
-  ["git の道具の失敗", breakPackedRefs, /^Command failed: git for-each-ref .*not a packed ref/s],
-  ["host の失敗", (reef) => failGit("for-each-ref", NO_SPACE, reef.path), /^the host is out of space: Command failed: git for-each-ref /],
-])("基準を持つ workspace の ref が%sで読めなければ、確かめられなかったと言って workspace を止める", async (_, arrange, why) => {
+it("基準を持つ workspace の ref が host の失敗で読めなければ、確かめられなかったと言って workspace を止める", async () => {
   const db = board();
   const reef = await rested(db, "reef");
-  await arrange(reef);
+  await failGit("for-each-ref", NO_SPACE, reef.path);
 
   const { kind, message } = refCheck(db, reef);
 
   expect(kind).toBe("refused");
   const reason = message.slice(0, -answerFirst("reef").length);
   expect(message).toBe(`${reason}${answerFirst("reef")}`);
-  expect(reason.slice(unverified("reef", "").length)).toMatch(why);
+  expect(reason.slice(unverified("reef", "").length)).toMatch(/^the host is out of space: Command failed: git for-each-ref /);
   expect(reasonOf(db, "reef")).toBe(`${reason}${reason.endsWith(".") ? "" : "."}`);
 });
 
+// belonging-mark pins that the workspace stops; this adds which text the question and the refusal carry
 it("基準を持つ workspace の印が別の家を指せば、照合が印の文で止め、着地には確かめられなかったと返す(ADR 0436 決定4)", async () => {
   const db = board();
   const reef = await rested(db, "reef");
@@ -188,8 +185,6 @@ function failingAt(nth: number, workspace: WorkspaceConfig, failure: Error): Wor
 }
 
 const BARE: [string, Error][] = [
-  ["git の道具の失敗", new GitToolError("git failed")],
-  ["host の失敗", new CheckoutHostError("no checkout")],
   ["drift", new UnknownWorkspaceError("reef")],
   ["宣言と実態のずれ", new RemoteRepositoryMismatchError("origin points elsewhere")],
   ["型の無い失敗", new TypeError("a board bug")],
@@ -204,7 +199,7 @@ it.each(BARE)("最初の撮りの直前の%sは、包まれずに届き、確か
   expect(reasonOf(db, "reef")).toBe(`${reason}.`);
 });
 
-it.each(BARE.filter(([name]) => name !== "host の失敗"))("開く前の項の%sは、包みのまま届き、包みの文で workspace を止める", async (_, failure) => {
+it.each<[string, Error]>([["git の道具の失敗", new GitToolError("git failed")], ...BARE])("開く前の項の%sは、包みのまま届き、包みの文で workspace を止める", async (_, failure) => {
   const db = board();
   const reef = failingAt(2, await makeWorkspace("reef"), failure);
 
@@ -245,8 +240,7 @@ async function freshBesideHeld() {
   const db = board();
   const held = await rested(db, "held");
   const fresh = await makeWorkspace("fresh");
-  return { db, held, fresh, openWorkbench: async (resolveRegistered: WorkspaceResolver) =>
-    openHumanContentWorkbench(db, fresh, await tempDir("first-capture-workbenches-"), { actorId: HUMAN_WEBUI[0], origin: HUMAN_WEBUI[1] }, () => NOW, { resolveRegistered }) };
+  return { db, held, fresh };
 }
 
 /** A resolver that finds `held` in its place, or throws. */
@@ -255,26 +249,25 @@ const holding = (held: WorkspaceConfig | Error): WorkspaceResolver => () => {
   return held;
 };
 
-const quarantinedDoor = (db: Db, name: string) => new DomainError(`cannot open a workbench: workspace ${name} is quarantined — answer question ${openQuarantineQuestion(db, "workspace", name)!.id} first.`);
-
-it.each(["着地", "作業台を開く扉"].flatMap((entrance) => ([
+// Every entrance receives these as the same `FirstCaptureRefusedError`, so the failures are listed here only (ADR 0107 決定3); the pickup's own
+// mapping of it is in first-capture-guard, the workbench door's in intake-workbench
+it.each<[string, (held: WorkspaceConfig) => unknown, RegExp]>([
   ["引けない名前", () => new UnknownWorkspaceError("held"), /^unknown workspace: held\. The board holds a baseline for "held"/],
   ["動いた ref", (held) => (git(held.path, "tag", "intruder"), held), /^workspace held: refs changed while the checkout rested since the last session — now: \S+ refs\/tags\/intruder\.$/],
   ["git の道具の失敗", (held) => (breakPackedRefs(held), held), /^Command failed: git for-each-ref .*not a packed ref/s],
   ["host の失敗", (held) => failGit("for-each-ref", NO_SPACE, held.path).then(() => held), /^the host is out of space: Command failed: git for-each-ref /],
   ["型の無い失敗", () => ({ name: "held", get path(): string { throw new TypeError("a board bug"); } }), /^a board bug\.$/],
-] as [string, (held: WorkspaceConfig) => unknown, RegExp][]).map(([failure, arrange, why]) => ({ entrance, failure, arrange, why }))))("最初の撮りの前の確認が$failureに落ちれば、$entranceは、落ちた名前だけを止めてその question を名指す", async ({ entrance, arrange, why }) => {
-  const { db, held, fresh, openWorkbench } = await freshBesideHeld();
+])("最初の撮りの前の確認が%sに落ちれば、落ちた名前だけを止め、着地にはその question を名指す", async (_, arrange, why) => {
+  const { db, held, fresh } = await freshBesideHeld();
   const resolve = holding((await arrange(held)) as WorkspaceConfig | Error);
 
-  if (entrance === "着地") expect(refCheck(db, fresh, { resolve })).toMatchObject({ kind: "refused", message: isQuarantined("held") });
-  else expect(await openWorkbench(resolve).then(() => undefined, (error: unknown) => error)).toEqual(quarantinedDoor(db, "held"));
-
+  expect(refCheck(db, fresh, { resolve })).toMatchObject({ kind: "refused", message: isQuarantined("held") });
   expect(openQuarantineValues(db, "workspace")).toEqual(["held"]);
   expect(reasonOf(db, "held")).toMatch(why);
   expect(holdsBaseline(db, "fresh")).toBe(false);
 });
 
+// landing-4 pins that the root fails and no name stops; this adds the exact text
 it("確認の中で名前を引く口が型の無い失敗で投げれば、どの名前も止めず、着地には根の失敗を返す", async () => {
   const { db, fresh } = await freshBesideHeld();
 
