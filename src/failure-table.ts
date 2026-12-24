@@ -18,6 +18,31 @@ const unreached = <D extends string>(to: D): Cell<D> => ({ to, from: { kind: "un
 const cells = <D extends string, F extends FailureFamily>(cell: Cell<D>, ...families: F[]) =>
   Object.fromEntries(families.map((family) => [family, cell])) as Record<F, Cell<D>>;
 
+/** `rest` for every family but `unclassified`: for the stages and reads whose work throws no typed failure. A new family gets one line here and
+ *  is "unreached" in all of them at once, with no cell left empty to say so: whoever adds it checks whether it reaches any of them. */
+const allButUnclassified = <T>(rest: T, unclassified: T): Record<FailureFamily, T> => ({
+  namedPlaceSide: rest,
+  gitTool: rest,
+  remoteSide: rest,
+  host: rest,
+  copyOverLimit: rest,
+  stopRaised: rest,
+  refsMoved: rest,
+  drift: rest,
+  declaredRepo: rest,
+  rememberedRepo: rest,
+  ghVersion: rest,
+  firstCaptureRefused: rest,
+  firstCaptureUnresolved: rest,
+  unresolvableAgent: rest,
+  recordContainer: rest,
+  noReturnLineage: rest,
+  remoteMismatch: rest,
+  belongingMark: rest,
+  checkoutUnreadable: rest,
+  unclassified,
+});
+
 /** The pickup's stages after it holds the slot. Destinations: `passOn` rethrows to the outer catch; `guidedPlaceQuarantine` is
  *  `quarantineWithRepoAccessGuidance`, which still decides by type whether guidance is added (#5085 moves that here).
  *  For `drift`, in the gate and in the preparation, it looks the name up again and rethrows while the name stays unresolved, so the pickup
@@ -150,17 +175,6 @@ const GATE_WRAPPER = {
   },
 } satisfies Record<string, Column>;
 
-/** Every family with a type. The columns and the reads of the preparation that use the list whole get only raw errors: a child's `error` event,
- *  a write to a child, a file operation, a Board call's answer. A family added here must reach none of them. */
-const TYPED_FAMILIES = [
-  "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
-  "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
-  "checkoutUnreadable",
-] as const;
-
-/** A column no typed failure reaches. */
-const onlyUnclassified = <D extends string>(cell: Cell<D>) => ({ ...cells(unreached(cell.to), ...TYPED_FAMILIES), unclassified: cell });
-
 /** The worker's preparation, in both adapters. `passOn` ends in the scheduler's outer catch (`pickupNeverRan`), or, in the Codex adapter's
  *  asynchronous part, in `codexNeverRan`. */
 const WORKER_PREPARATION = {
@@ -213,9 +227,9 @@ const WORKER_PREPARATION = {
     unclassified: decided("spawnFailed", "0149 決定6"),
   },
   /** Claude: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
-  claudeSpawnError: onlyUnclassified(decided("spawnFailed", "0118 決定2")),
+  claudeSpawnError: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0118 決定2")),
   /** Codex: the skill check of the task checkout. */
-  codexSkillCheck: onlyUnclassified(decided("spawnFailed", "0259 決定6")),
+  codexSkillCheck: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0259 決定6")),
   /** Codex: opening the throwaway checkout of the protected branch's tip, for the second skill check. */
   codexTipCheckout: {
     ...cells(
@@ -236,7 +250,7 @@ const WORKER_PREPARATION = {
   },
   /** Codex: the skill check in the open throwaway checkout, and the checkout's removal, whose failure ADR 0433 決定2 sends to the same place. */
   codexTipCheck: {
-    ...onlyUnclassified(decided("spawnFailed", "0259 決定6")),
+    ...allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0259 決定6")),
     // Nothing here loads the registry, so none arrives; today's catch rethrows one all the same
     stopRaised: decided("passOn", "0444 決定3"),
   },
@@ -252,11 +266,25 @@ const WORKER_PREPARATION = {
     unclassified: decided("spawnFailed", "0433 決定2"),
   },
   /** Codex: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
-  codexSpawnError: onlyUnclassified(decided("spawnFailed", "0118 決定2")),
+  codexSpawnError: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0118 決定2")),
   /** Both adapters: the prompt could not be written to the child. */
-  workerPrompt: onlyUnclassified(copied("forceReclaim", 5137)),
+  workerPrompt: allButUnclassified(unreached("forceReclaim"), copied("forceReclaim", 5137)),
   /** The Ctrl-C that ends the usage TUI. A session that does not end by it is reclaimed after the grace period. */
-  usageExitKeys: onlyUnclassified(decided("ignored", "0136 決定8")),
+  usageExitKeys: allButUnclassified(unreached("ignored"), decided("ignored", "0136 決定8")),
+} satisfies Record<string, Column>;
+
+/** The container, the CLI probes and the transcript store. What fails there is a file, a process or a stream, and no such failure has a type. */
+const CONTAINER_AND_TRANSCRIPT = {
+  /** A hand whose failure is not said: removing an empty container, writing `cgroup.kill`, watching the allotment, a CLI's stdin. */
+  quietHand: allButUnclassified(unreached("goOn"), copied("goOn", 5129)),
+  /** The error of a process started in a container. ADR 0118 決定3 tears down a process that never came to be through an empty container,
+   *  so it is counted out. Any other error does not say that the process ended, so it counts nothing out: only an observed empty container is
+   *  reclaimed (ADR 0099 決定3). */
+  containedProcessError: allButUnclassified(unreached("countNeverSpawned"), decided("countNeverSpawned", "0118 決定3")),
+  /** Marking a ledger as cut. */
+  ledgerCutMark: allButUnclassified(unreached("log"), copied("log", 5129)),
+  /** A transcript that stopped being writable after its session started. */
+  transcriptLost: allButUnclassified(unreached("reportOnce"), decided("reportOnce", "0149 決定4")),
 } satisfies Record<string, Column>;
 
 /** ADR 0522 決定2〜4: stage → family → destination, today's behaviour as it is. Each process keeps its own part; an empty cell is a type error. */
@@ -264,6 +292,7 @@ export const FAILURE_TABLE = {
   ...GATE_WRAPPER,
   ...SLOT_HELD_PICKUP,
   ...WORKER_PREPARATION,
+  ...CONTAINER_AND_TRANSCRIPT,
 };
 
 /** ADR 0522 決定6: the families a failed read counts as unreadable, today's behaviour as it is. Every other failure passes through the read,
@@ -341,28 +370,59 @@ const LANDING_READS = {
   },
 } satisfies Record<string, ReadDeclaration>;
 
-/** A read no typed failure reaches, and that counts every failure. */
-const countsAll = (from: Provenance): ReadDeclaration => ({ ...counted({ kind: "unreached" }, ...TYPED_FAMILIES), unclassified: from });
+const untypedOnly = (from: Provenance): ReadDeclaration => allButUnclassified<Provenance>({ kind: "unreached" }, from);
 
 /** The adapters' reads. The answers to a Quarantine read the Claude CLI's version and the Codex capability too. `unclassified` is decided only
  *  where the decision settles the whole row, a board bug included; where a board bug would go elsewhere (ADR 0433 決定2), #5078 decides. */
 const WORKER_PREPARATION_READS = {
   /** The two pings that enumerate the skills and subagents. Unreadable ends as `spawn_failed`, where a board bug goes too. */
-  skillEnumeration: countsAll({ kind: "decided", adr: "0025 決定6" }),
+  skillEnumeration: untypedOnly({ kind: "decided", adr: "0025 決定6" }),
   /** The files of a checkout, or of the spawn's copied skills, that the adapter looks through for skills and subagents. Unreadable is absent. */
-  checkoutFiles: countsAll({ kind: "copied", issue: 5078 }),
+  checkoutFiles: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The Moonshot API key. The read throws nothing but the missing key's type, so no board bug is in the row. */
-  moonshotKey: countsAll({ kind: "decided", adr: "0331 決定5" }),
-  claudeCliVersion: countsAll({ kind: "copied", issue: 5078 }),
-  codexCapability: countsAll({ kind: "copied", issue: 5078 }),
+  moonshotKey: untypedOnly({ kind: "decided", adr: "0331 決定5" }),
+  claudeCliVersion: untypedOnly({ kind: "copied", issue: 5078 }),
+  codexCapability: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The usage read again after a Codex exit. ADR 0261 決定6 decides a usage that cannot be read, not a board bug. */
-  codexUsageRecheck: countsAll({ kind: "copied", issue: 5078 }),
+  codexUsageRecheck: untypedOnly({ kind: "copied", issue: 5078 }),
   /** Composing the usage TUI's screen. */
-  usageScreen: countsAll({ kind: "copied", issue: 5078 }),
+  usageScreen: untypedOnly({ kind: "copied", issue: 5078 }),
+} satisfies Record<string, ReadDeclaration>;
+
+/** The probes of the container and the CLIs, and the reads of a checkout's skill files. They read, write and watch files and run CLIs, and none
+ *  of those failures has a type, so only `unclassified` is reached. Where that cell is "decided", the ADR decides these failures; that the cell
+ *  folds a board bug too is #5078. */
+const PROBE_READS = {
+  /** The board's own cgroup. */
+  boardCgroup: untypedOnly({ kind: "decided", adr: "0099 決定5" }),
+  /** Whether a container is empty: its count, and the watch for the moment it empties. */
+  containerEmpty: untypedOnly({ kind: "decided", adr: "0099 決定3" }),
+  /** The containers a previous run left. An unreadable parent answers "none left", which is no proof that no process of that run remains. */
+  leftoverContainers: untypedOnly({ kind: "lagging", adr: "0109 決定5", issue: 5128 }),
+  /** Whether the board can create containers. */
+  containerCreation: untypedOnly({ kind: "decided", adr: "0099 決定5" }),
+  /** The workers' share of the host: deriving it, and writing it as limits. */
+  workerShare: untypedOnly({ kind: "decided", adr: "0477 決定7" }),
+  /** The kernel's counts that say a container reached its allotment. */
+  allotmentCounts: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** Whether the board can write to the worker area. */
+  workerAreaWritable: untypedOnly({ kind: "decided", adr: "0477 決定7" }),
+  /** What is left in the worker area. */
+  workerAreaFree: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** Whether the Codex CLI is the one the board knows: its version and its generated schema. */
+  codexConformance: untypedOnly({ kind: "decided", adr: "0098 決定4" }),
+  /** What the App Server answered. Most of what fails here is a response that left the known schema; the error rows and
+   *  `requiresOpenaiAuth: false` are ADR 0127 決定1・2. */
+  codexResponse: untypedOnly({ kind: "decided", adr: "0098 決定4" }),
+  /** Running the App Server. */
+  codexAppServerCall: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** One path of a checkout's skills and commands. */
+  checkoutSkillPath: untypedOnly({ kind: "copied", issue: 5078 }),
 } satisfies Record<string, ReadDeclaration>;
 
 /** Read → what it counts as unreadable. Each process keeps its own part, as in `FAILURE_TABLE`. */
 export const FAILED_READS = {
   ...LANDING_READS,
   ...WORKER_PREPARATION_READS,
+  ...PROBE_READS,
 };

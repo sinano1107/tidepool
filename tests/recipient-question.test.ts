@@ -3,7 +3,7 @@ import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { boardProse } from "../src/board-prose.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
-import { questionAnnotations } from "../src/memory.js";
+import { questionAnnotations } from "../src/human-reads.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";

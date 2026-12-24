@@ -1,8 +1,9 @@
+import type { ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { boardContainerRuntimeFor, containerRuntimeFor } from "../src/cgroup-container.js";
-import { type ContainerRuntime, type ContainerRuntimeCapability, type ContainerUnit, ProcessContainers } from "../src/process-container.js";
+import { type ContainerRuntime, type ContainerRuntimeCapability, type ContainerUnit, type ProcessContainer, ProcessContainers } from "../src/process-container.js";
 import { type FakeCgroupfs, fakeCgroupfs } from "./fake-cgroupfs.js";
 import { FakeWorkerArea } from "./fakes.js";
 
@@ -170,6 +171,48 @@ it("稼働中の session の容器は残骸ではない — pickup と回答時�
   expect(linux(paths).preflight(new Set(["task-42"]))).toEqual({ available: true });
 });
 
+const RUN_UNDER_DELEGATION = "run the board under a systemd unit with Delegate=yes so that the cgroup subtree belongs to it";
+
+it.each<[string, (paths: FakeCgroupfs) => void, (paths: FakeCgroupfs) => string]>([
+  [
+    "自分がどの cgroup に居るかを答えるファイルが読めない",
+    (paths) => rmSync(paths.selfCgroup),
+    ({ selfCgroup }) => `the board's own cgroup could not be read from ${selfCgroup} (no "0::" line) — the board must run under a cgroup v2 hierarchy, not a v1 or hybrid one`,
+  ],
+  [
+    "容器の親を作れない",
+    (paths) => writeFileSync(paths.containers, ""),
+    ({ own, containers }) => {
+      const probe = join(containers, "container-preflight");
+      return `the board cannot create containers under its own cgroup ${own} (ENOTDIR: not a directory, mkdir '${probe}') — ${RUN_UNDER_DELEGATION}`;
+    },
+  ],
+  [
+    "委譲された controller の一覧が読めない",
+    (paths) => rmSync(join(paths.own, "cgroup.controllers")),
+    ({ own }) => `the board cannot derive its workers' share of this host: ENOENT: no such file or directory, open '${join(own, "cgroup.controllers")}'`,
+  ],
+  [
+    "取り分を書けない",
+    (paths) => mkdirSync(join(paths.containers, "memory.max"), { recursive: true }),
+    ({ own, containers }) =>
+      `the board cannot limit memory and processes under its own cgroup ${own} (EISDIR: illegal operation on a directory, open '${join(containers, "memory.max")}') — ` +
+      "restart the board under a systemd unit with Delegate=yes, so that it may move its own processes and write memory.max and pids.max there",
+  ],
+])("前提検査の読みや書きが投げたら、投げずに不成立を答え、理由は落ちた手と失敗の文を運ぶ: %s", async (_, broken, text) => {
+  const paths = await fakeCgroupfs();
+  broken(paths);
+
+  expect(linux(paths).preflight()).toEqual({ available: false, reason: text(paths) });
+});
+
+it("空かどうかを読めない残骸は、空と数えずに不成立になる(ADR 0099 決定3)", async () => {
+  const paths = await fakeCgroupfs();
+  rmSync(join(leftover(paths, "task-42", 0), "cgroup.events"));
+
+  expect(reason(linux(paths).preflight())).toContain("still populated");
+});
+
 const collect = (stream: NodeJS.ReadableStream): Promise<string> =>
   new Promise((resolve) => {
     let out = "";
@@ -261,6 +304,61 @@ it("force の送達は空の観測ではない — 生きている子が居る�
   await settle();
 
   expect(observed).toBe(false);
+  child.kill("SIGKILL");
+});
+
+/** 回収済み観測が届いたか。 */
+function observing(container: ProcessContainer): () => boolean {
+  let observed = false;
+  void container.reclaimed.then(() => {
+    observed = true;
+  });
+  return () => observed;
+}
+
+it("空の監視を張れない容器への強制回収は投げず、空とも数えない(ADR 0099 決定3)", async () => {
+  const paths = await fakeCgroupfs();
+  const container = ready(paths).create("task-13", "worker_session"); // cgroup.events が無い
+  const observed = observing(container);
+
+  container.forceReclaim();
+  await settle();
+
+  expect(observed()).toBe(false);
+});
+
+it("cgroup.kill へ書けなくても強制回収は投げず、空の観測へ進む", async () => {
+  const paths = await fakeCgroupfs();
+  const container = ready(paths).create("task-14", "worker_session");
+  events(paths, "task-14", 0);
+  mkdirSync(join(paths.containers, "container-task-14", "cgroup.kill"));
+
+  container.forceReclaim();
+
+  await container.reclaimed;
+});
+
+it("生まれなかった process は容器に居ないと数える — 強制回収を待たずに空が観測できる", async () => {
+  const paths = await fakeCgroupfs();
+  const container = ready(paths).create("task-15", "worker_session");
+  events(paths, "task-15", 0);
+
+  container.spawn("/bin/echo", ["hi"], { cwd: join(paths.mount, "gone"), env: process.env });
+
+  await container.reclaimed;
+});
+
+it("生まれた process の error は終わりと数えない — その process はまだ容器に居る", async () => {
+  const paths = await fakeCgroupfs();
+  const container = ready(paths).create("task-16", "worker_session");
+  events(paths, "task-16", 0);
+  const child = container.spawn("/bin/sleep", ["5"], { cwd: paths.mount, env: process.env }) as ChildProcess;
+  const observed = observing(container);
+
+  child.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM", syscall: "kill" }));
+  await settle();
+
+  expect(observed()).toBe(false);
   child.kill("SIGKILL");
 });
 
@@ -425,7 +523,7 @@ async function limitedContainer() {
   };
   kernel({});
   const killed = () => existsSync(join(dir, "cgroup.kill"));
-  return { containers, container, kernel, killed, cwd: paths.mount };
+  return { containers, container, kernel, killed, cwd: paths.mount, dir };
 }
 
 const MIB = 1024 ** 2;
@@ -482,4 +580,24 @@ it("当たったのと同時に空になった容器でも、当たった事実�
   await container.reclaimed;
 
   expect(containers.observeAllotmentHit("call-1")).toMatchObject({ resource: "memory" });
+});
+
+it("数を読めない容器は、当たったと言わず、投げもしない", async () => {
+  const { containers, killed, dir } = await limitedContainer();
+  rmSync(join(dir, "memory.events"));
+
+  expect(containers.observeAllotmentHit("call-1")).toBeUndefined();
+  expect(killed()).toBe(false);
+});
+
+it("監視を1つ張れなくても spawn は投げず、先に張れた監視は当たりを拾い続ける", async () => {
+  const { container, kernel, killed, cwd, dir } = await limitedContainer();
+  rmSync(join(dir, "pids.events"));
+  const child = container.spawn("/bin/sleep", ["5"], { cwd, env: process.env });
+  onTestFinished(() => void child.kill("SIGKILL"));
+  await settle(); // macOS の監視は張った直後の書き込みを落とす(inotify は同期)
+
+  kernel({ oomKill: 1 });
+
+  await vi.waitFor(() => expect(killed()).toBe(true));
 });
