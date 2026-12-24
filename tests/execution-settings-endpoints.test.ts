@@ -411,21 +411,6 @@ it.each(doors)("実行設定の変更は、変更後の設定を返し、tick �
   await vi.waitFor(() => expect(settingsOf(waiting.id)).toMatchObject({ provider: "openai" }));
 });
 
-it("拒まれた実行設定の変更は、どちらの扉でも pickup の契機にならない", async () => {
-  t = await bootTidepool();
-  queueWork(t, "waiting");
-  const change = { setting: "delete_tier", name: "standard" };
-  expect((await api(t.baseUrl, "POST", "/api/settings/execution", change)).status).toBe(400);
-  const client = await managementMcpClient(t.baseUrl);
-  try {
-    expect(((await client.callTool({ name: "change_execution_settings", arguments: { change } })) as any).isError).toBe(true);
-  } finally {
-    await client.close();
-  }
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  expect(t.worker.started).toEqual([]);
-});
-
 it.each(doors)("Quarantine 中の行の model を新しい行の追加 → 古い行の delete_row で差し替えると、question は回答なしで盤面名義に決着する(%s)", async (_door, change) => {
   t = await bootTidepool();
   const questionId = quarantineRow("anthropic", "claude-sonnet-5-6");

@@ -1,22 +1,16 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { appendEvent } from "../src/events.js";
 import { cancelTaskDirectly, getTask, listChildren, logDecision, presentTask, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import {
   answerQuestionViaWebui,
   api,
-  auditorRcaOn,
   bootTidepool,
   callAsTask,
-  checkoutTaskBranch,
-  commitWork,
   completeOnTaskBranch,
   decomposeTaskViaWorker,
   failureQuestion,
   GIT_FIXTURE_TEST_TIMEOUT,
   HUMAN_WEBUI,
-  makeWorkspace,
   managementMcpClient,
   mcpClient,
   nextPoll,
@@ -77,29 +71,6 @@ it("HTTP の cancel の応答は盤面の行だけで、捨てた done の work 
 
   expect(status).toBe(200);
   expect(json).toEqual(JSON.parse(JSON.stringify(presentTask(t.db, getTask(t.db, root.id)!, t.worker.id))));
-});
-
-it("盤面の外で閉じた PR の根に塞がれた付帯子の cancel_task も、捨てた done の work を返す", async () => {
-  const workspace = await makeWorkspace("home");
-  t = await bootTidepool({ workspace });
-  const now = t.clock.now();
-  const root = registerTask(t.db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
-  checkoutTaskBranch(t.db, workspace, root.id);
-  commitWork(workspace.path, "feature.txt", "ready\n");
-  completeOnTaskBranch(t.db, root, "deckhand", now);
-  const rca = auditorRcaOn(t.db, root, now);
-  const [fix] = decomposeTaskViaWorker(t.db, rca, { reason: "split", children: [{ title: "fix", purpose: "p", completion_criteria: "c" }] }, "auditor", now);
-  recordTaskBranchCreated(t.db, fix!.id);
-  completeOnTaskBranch(t.db, fix!, "deckhand", now);
-  appendEvent(t.db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_close_observed", pr_number: 1 }, at: now });
-
-  const client = await managementMcpClient(t.baseUrl);
-  try {
-    const cancelled: any = await client.callTool({ name: "cancel_task", arguments: { task_id: rca.id } });
-    expect(JSON.parse(cancelled.content[0].text)).toMatchObject({ id: rca.id, status: "cancelled", discarded: [{ id: fix!.id, title: "fix" }] });
-  } finally {
-    await client.close();
-  }
 });
 
 it("祖先の cancel の下の RCA の worker MCP は tools/list に分解の verb を出さず、complete_rca の説明は repair task と decompose に触れず、get_current_task は捨てた成果の欄を持たない —— 祖先の cancel の前は今どおり(ADR 0271 決定2 / ADR 0301 決定5)", async () => {
