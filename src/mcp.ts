@@ -1178,7 +1178,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       "decompose",
       {
         description: "Split the remaining work into child tasks in one decision: records the " +
-          "reason in the decision log, queues the children at the tail, blocks the " +
+          "reason in the decision log, queues the children in order behind the current task and ahead of the next unrelated one, blocks the " +
           "current task until they all finish. Set place_in_workspace on a piece " +
           "that should run as a separate root in another workspace after human approval; a review other than an RCA cannot place roots. Once every child " +
           "settles, the task becomes pickable again in normal queue order to " +

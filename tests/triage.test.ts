@@ -4,6 +4,7 @@ import { boardProse } from "../src/board-prose.js";
 import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
+import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, registerPrPromotionFailureQuestion } from "../src/landing.js";
@@ -35,6 +36,7 @@ import {
   makeWorkspace,
   markPickedUp,
   mcpClient,
+  quarantineTestAgent,
   queueWork,
   rcaFindings,
   registerWork,
@@ -571,6 +573,7 @@ it("displaying a new log entry keeps an open triage session alive", async () => 
 
 it("commit bundles the objections into one repair task per objected task", async () => {
   t = await bootTidepool();
+  quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME); // its review would take the slot first (ADR 0524)
   const a = await registerWork(t, "work A");
   const b = await registerWork(t, "work B");
   await t.clock.advance(HOUR); // A into the slot

@@ -189,13 +189,38 @@ it("a skipped row at the raw head does not swallow the ↑ of the task below it"
   expect(t.worker.started.map((x) => x.id)).toEqual([runnable.id]);
 });
 
-it("a blocked parent is never the pickable head: ↑ on it fires nothing, however often", async () => {
+it("↑ on a root waiting on children runs its lineage now when a descendant is already the pickable head (ADR 0524 決定5)", async () => {
   t = await bootTidepool();
   const parent = queueWork(t, "parent");
-  queueChild(t, "child", parent.id);
+  const child = queueChild(t, "child", parent.id);
 
-  await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/move`, { after: null });
-  await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/move`, { after: null });
+  const res = await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/move`, { after: null });
+  expect(res.json).toMatchObject({ id: parent.id, poll_fired: true });
+  expect(t.worker.started.map((x) => x.id)).toEqual([child.id]);
+});
+
+it("↑ on a waiting root whose lineage is not at the pickable head only reorders; the second ↑ runs its child (ADR 0524 決定5)", async () => {
+  t = await bootTidepool();
+  queueWork(t, "other");
+  const parent = queueWork(t, "parent");
+  const child = queueChild(t, "child", parent.id);
+
+  const first = await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/move`, { after: null });
+  expect(first.json.poll_fired).toBe(false);
+  expect(t.worker.started).toEqual([]);
+
+  const second = await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/move`, { after: null });
+  expect(second.json.poll_fired).toBe(true);
+  expect(t.worker.started.map((x) => x.id)).toEqual([child.id]);
+});
+
+it("moving a waiting root right after its own child fires nothing, though the child is the pickable head", async () => {
+  t = await bootTidepool();
+  const parent = queueWork(t, "parent");
+  const child = queueChild(t, "child", parent.id);
+
+  const res = await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/move`, { after: child.id });
+  expect(res.json.poll_fired).toBe(false);
   expect(t.worker.started).toEqual([]);
 });
 

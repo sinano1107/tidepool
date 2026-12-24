@@ -846,7 +846,7 @@ export function resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: T
       rootOverlaps(task_id),
   );
   if (landingRoot) return landingRoot.task_id;
-  return rootResolversAhead(db, resolver, protectedRef).find((id) => rootOverlaps(getTask(db, id)!.parent_id!));
+  return rootResolversAhead(db, resolver.id, protectedRef).find((id) => rootOverlaps(getTask(db, id)!.parent_id!));
 }
 
 /** question 自身の記録に残る観測(ADR 0265 決定1)。根から導く種類を除いた印の全部 —— 種類を足してここを足さないと typecheck が落ちる。 */

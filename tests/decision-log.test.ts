@@ -20,7 +20,7 @@ const decomposition = {
   ],
 };
 
-it("decompose queues the children at the tail, blocks the parent, and releases the slot", async () => {
+it("decompose queues the children in order behind the parent, blocks the parent, and releases the slot", async () => {
   t = await bootTidepool();
   const parent = await registerWork(t, "build the toolchain");
   await t.clock.advance(HOUR); // parent picked up into the slot
@@ -29,7 +29,7 @@ it("decompose queues the children at the tail, blocks the parent, and releases t
   expect(res.isError ?? false).toBe(false);
   await client.close();
 
-  // children joined the queue tail in the given order, linked to the parent
+  // children joined the queue in the given order, linked to the parent
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.map((x: any) => x.title)).toEqual([
     "build the toolchain",

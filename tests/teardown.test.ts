@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { quarantineFailedTeardown } from "../src/failed-teardown.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE } from "../src/quarantine.js";
 import { markTeardown } from "../src/teardown.js";
@@ -18,6 +19,7 @@ import {
   HOUR,
   makeWorkspace,
   mcpClient,
+  quarantineTestAgent,
   questions,
   registerWork,
   sessionId,
@@ -90,6 +92,8 @@ it.each([false, true])("restart recovers cap teardown without a failure question
 
 it("容器が生きている間は次の task が pickup されない —— 進めるのは回収済み観測である", async () => {
   t = await bootTidepool();
+  // first の完了時レビューは second より先に枠を取る(ADR 0524)
+  quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME);
   const first = await registerWork(t, "first");
   const second = await registerWork(t, "second");
   await t.clock.advance(HOUR);
@@ -142,7 +146,9 @@ it("decompose と escalate も同じ —— 枠を握っているのは task で
     expect(started()).toEqual([first.id]);
     t.containers.fireEmpty(String(sessionId(t.db, first.id)));
     await t.clock.advance(HOUR);
-    expect(started()).toEqual([first.id, second.id]);
+    // 分解した子は親についていく(ADR 0524)
+    const next = verb === "decompose" ? JSON.parse(result.content[0].text).child_ids[0] : second.id;
+    expect(started()).toEqual([first.id, next]);
     await t.stop();
   }
 });

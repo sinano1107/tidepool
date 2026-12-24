@@ -1271,8 +1271,8 @@ function InterviewTargetsField({ value, onChange, providers }) {
 }
 const REGISTER_SCREEN_COPY = {
   root: { heading: "Register", submit: "Register \u2014 appends to queue tail" },
-  child: { heading: "Add child", submit: "Add child \u2014 appends to queue tail" },
-  place: { heading: "Place in another workspace", submit: "Place \u2014 appends to queue tail" }
+  child: { heading: "Add child", submit: "Add child \u2014 queues after its parent" },
+  place: { heading: "Place in another workspace", submit: "Place \u2014 queues after the task it came from" }
 };
 function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child", onClose }) {
   const { Button, Card, Input, Select, Checkbox } = window.TidepoolDesignSystem_8a0ead;
@@ -5267,12 +5267,11 @@ function App() {
     }
   };
   const moveFront = async (id) => {
-    const wasHead = data.queue.find((r) => !r.blocked && !r.skipped && !r.heldReason)?.id === id;
     try {
-      await api(`/api/tasks/${id}/move`, { after: null });
+      const { poll_fired } = await api("POST /api/tasks/:id/move", { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      if (!wasHead) {
+      if (!poll_fired) {
         say("info", "moved to front", "reordered only \u2014 press \u2191 again to run it now");
       } else if (fresh.pickupHalt) {
         const { kind, msg, detail } = fresh.pickupHalt.toast;
@@ -5370,7 +5369,7 @@ function App() {
       const t = await api("POST /api/tasks", { body: fields });
       say(
         "info",
-        t.type === "question" ? "sent for approval" : "child added \u2014 appended to queue tail",
+        t.type === "question" ? "sent for approval" : "child added \u2014 queued after its parent",
         [t.warning, t.notice].filter(Boolean).join(" \xB7 ") || t.id
       );
       await refreshFull();
@@ -5384,7 +5383,7 @@ function App() {
     const { type: _type, parent_id: _parent, decompose_reason, review_flag: _review, ...root } = fields;
     try {
       const t = await api("POST /api/tasks/:id/place", { params: { id: placeFrom.id }, body: { ...root, reason: decompose_reason } });
-      say("info", "placed in another workspace \u2014 appended to queue tail", t.id);
+      say("info", "placed in another workspace \u2014 queued after the task it came from", t.id);
       await refreshFull();
     } catch (err) {
       say("danger", "place in another workspace failed", String(err.message || err));

@@ -422,6 +422,8 @@ export interface WireContract {
   /** 人間の分解の子は、親の作業台に取り込まれていない commit があれば警告の1行を添える(spec #3273 group C)。 */
   /** notice: 登録が承認するタイトル・本文の書き手を盤面が信頼しないときの名指し(ADR 0451 決定6)。 */
   "POST /api/tasks": Pick<BoardTask, "id" | "type"> & { warning?: string; notice?: string };
+  /** `poll_fired`: 先頭への move が run now として poll を撃ったか(ADR 0524 決定5)—— 画面の toast はこれを言う。 */
+  "POST /api/tasks/:id/move": BoardTask & { poll_fired: boolean };
   /** 人間の「別の workspace に置く」が登録した分解元つきの根(ADR 0384 決定3)。 */
   "POST /api/tasks/:id/place": BoardTask;
   /** 観測決着も 200 で、印が回答は記録されていないことを言う(ADR 0265 決定7)。status は答えた後の question —— 盤面が checkout を持つ間の答えは

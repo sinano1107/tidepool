@@ -36,6 +36,7 @@ import {
   lineageCarrier,
   listBoard,
   moveTask,
+  queueDescendants,
   type RecipientReason,
   type RepairType,
   raiseRecipientQuestion,
@@ -631,8 +632,9 @@ export function stagedFrontInserts(db: Db, sessionId: number): string[] {
 export type PreviewTask = BoardTask & { front_inserted: boolean };
 
 /** The S3 staged-queue preview: the queue as commit will leave it — this
- *  session's front-inserts on top (highlighted), the rest in live order. The
- *  live queue itself stays untouched until commit. */
+ *  session's front-inserts on top (highlighted), each with its descendants
+ *  behind it, the rest in live order. The live queue itself stays untouched
+ *  until commit. */
 export function triagePreview(
   db: Db,
   sessionId: number | undefined,
@@ -644,14 +646,14 @@ export function triagePreview(
   const queue = listBoard(db, defaultAgentName, auditorName, interviewerName).filter(
     (task) => task.status === "todo" || task.status === "blocked",
   );
-  const fronts = staged
-    .map((id) => queue.find((task) => task.id === id))
-    .filter((task): task is BoardTask => task !== undefined)
-    .map((task) => ({ ...task, front_inserted: true }));
-  const rest = queue
-    .filter((task) => !staged.includes(task.id))
-    .map((task) => ({ ...task, front_inserted: false }));
-  return [...fronts, ...rest];
+  // the same moves, in the same order, as closeTriageSession's — including a held row the preview leaves out, whose descendants still follow
+  for (const taskId of [...staged].reverse()) {
+    if (getTask(db, taskId)?.status !== "todo") continue;
+    const family = new Set(queueDescendants(db, taskId).map(({ id }) => id));
+    const rank = (task: BoardTask) => (task.id === taskId ? 0 : family.has(task.id) ? 1 : 2);
+    queue.sort((a, b) => rank(a) - rank(b));
+  }
+  return queue.map((task) => ({ ...task, front_inserted: staged.includes(task.id) }));
 }
 
 /** Apply the steering held by one session and record who closed it.

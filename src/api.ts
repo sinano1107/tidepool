@@ -151,6 +151,7 @@ import {
   passedCompletionId,
   placedRoots,
   presentTask,
+  queueDescendants,
   type RecipientRegistry,
   type Task,
   taskHistoryRows,
@@ -1461,18 +1462,18 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     // entry is excluded) must not swallow the human's first ↑.
     const headBefore = pickableHead()?.id;
     const moved = moveTask(db, task, after, clock.now(), HUMAN_ACTOR_ID, "webui");
-    // "run now" is specifically a todo already at the pickable head, moved to
-    // the head again — an explicit immediate-poll trigger (issue #82
-    // follow-up). Promoting a *different* task to the head is pure
-    // reordering: it never itself forces a pickup attempt, waiting instead
+    // "run now" is specifically a task moved to the head while it, or a
+    // descendant that follows it, already is the pickable head — an explicit
+    // immediate-poll trigger (issue #82 follow-up / ADR 0524 決定5: a root
+    // waiting on children never is the pickable head itself). Promoting a
+    // *different* lineage to the head is pure reordering: it never itself forces a pickup attempt, waiting instead
     // for the next natural trigger (the running task's teardown freeing the
     // slot, or the hourly tick — ADR 0119) — otherwise every reorder, drag
     // included, would silently double as a pickup request. No pickable candidate at all → nothing to match,
     // so nothing fires.
-    if (after === null && moved.status === "todo" && headBefore === task.id) {
-      pollNow();
-    }
-    sendJson(res, presentTask(db, moved, defaultAgentName, auditorName, interviewerName));
+    const poll_fired = after === null && headBefore !== undefined && (headBefore === task.id || queueDescendants(db, task.id).some(({ id }) => id === headBefore));
+    if (poll_fired) pollNow();
+    sendJson(res, { ...presentTask(db, moved, defaultAgentName, auditorName, interviewerName), poll_fired } satisfies WireContract["POST /api/tasks/:id/move"]);
   });
 
   // The shared human door owns lookup, registry checks, and domain rules;

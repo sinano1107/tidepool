@@ -1452,23 +1452,18 @@ function App() {
   };
 
   // One endpoint, two meanings the server itself distinguishes (issue #82
-  // follow-up): a todo already at the head, moved to the head again, is an
-  // explicit "run now" (immediate-poll trigger); promoting a different task
-  // is pure reordering and fires nothing on its own. The button's color
-  // already told the human which one they clicked (queue-screen.tsx); the
-  // toast just has to describe honestly what actually happened rather than
-  // always claiming success (#79's lesson, ADR 0028).
+  // follow-up / ADR 0524 決定5): moving to the head a task whose lineage is
+  // already the pickable head is an explicit "run now" (immediate-poll
+  // trigger); promoting a different lineage is pure reordering and fires
+  // nothing on its own. The server says which one happened (`poll_fired`);
+  // the toast describes that honestly rather than always claiming success
+  // (#79's lesson, ADR 0028).
   const moveFront = async (id: string) => {
-    // the *pickable* head, the same predicate the server fires on (issue
-    // #299) — not `queue[0]`, which can be a row the slot could never take.
-    // question / human rows never reach `data.queue` at all, nor held rows other than an issue version wait (mapData
-    // above), so what is left to skip here is blocked, held and skipped.
-    const wasHead = data!.queue.find((r) => !r.blocked && !r.skipped && !r.heldReason)?.id === id;
     try {
-      await api(`/api/tasks/${id}/move`, { after: null });
+      const { poll_fired } = await api('POST /api/tasks/:id/move', { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      if (!wasHead) {
+      if (!poll_fired) {
         say('info', 'moved to front', 'reordered only — press ↑ again to run it now');
       } else if (fresh.pickupHalt) {
         const { kind, msg, detail } = fresh.pickupHalt.toast;
@@ -1607,7 +1602,7 @@ function App() {
       const t = await api('POST /api/tasks', { body: fields });
       say(
         'info',
-        t.type === 'question' ? 'sent for approval' : 'child added — appended to queue tail',
+        t.type === 'question' ? 'sent for approval' : 'child added — queued after its parent',
         [t.warning, t.notice].filter(Boolean).join(' · ') || t.id,
       );
       await refreshFull();
@@ -1623,7 +1618,7 @@ function App() {
     const { type: _type, parent_id: _parent, decompose_reason, review_flag: _review, ...root } = fields;
     try {
       const t = await api('POST /api/tasks/:id/place', { params: { id: placeFrom.id }, body: { ...root, reason: decompose_reason } });
-      say('info', 'placed in another workspace — appended to queue tail', t.id);
+      say('info', 'placed in another workspace — queued after the task it came from', t.id);
       await refreshFull();
     } catch (err) {
       say('danger', 'place in another workspace failed', String((err as Error).message || err));

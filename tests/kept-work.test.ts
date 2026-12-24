@@ -19,6 +19,7 @@ import {
   finishTask,
   getTask,
   listChildren,
+  moveTask,
   pickupTask,
   presentTask,
   redecompose,
@@ -540,6 +541,8 @@ it.each(["the escalation first", "the kept-work question first"])("開いた取�
   await s.teardown();
   const escalation = listChildren(s.db, s.task.id).find((child) => child.type === "question" && questionKindOf(child).kind === "escalation")!;
   const [kept] = s.keptQuestions();
+  const ahead = registerTask(s.db, { type: "work", title: "ahead", purpose: "why", completion_criteria: "done" }, s.clock.now(), ...HUMAN_WEBUI);
+  moveTask(s.db, ahead, null, s.clock.now(), ...HUMAN_WEBUI);
   const { sort_key } = current(s);
   const answers: [Task, string][] = [[escalation, "a"], [kept!, "continue"]];
   if (order === "the kept-work question first") answers.reverse();
@@ -553,6 +556,7 @@ it.each(["the escalation first", "the kept-work question first"])("開いた取�
   const moved = Math.min(...sortKeys);
   expect(moved).toBeLessThan(sort_key);
   expect(sortKeys).toEqual(order === "the escalation first" ? [moved, moved] : [sort_key, moved]);
+  expect(listEvents(s.db, s.task.id).filter((e) => e.kind === "task_moved")).toHaveLength(1);
   expect(presentTask(s.db, s.task).status).toBe("todo");
 });
 

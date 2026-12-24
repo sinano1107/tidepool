@@ -126,8 +126,8 @@ type RegisterScreenGate = WireContract['POST /api/tasks 422'] & { fields: Regist
 type RegisterScreenMode = 'root' | 'child' | 'place';
 const REGISTER_SCREEN_COPY: Record<RegisterScreenMode, { heading: string; submit: string }> = {
   root: { heading: 'Register', submit: 'Register — appends to queue tail' },
-  child: { heading: 'Add child', submit: 'Add child — appends to queue tail' },
-  place: { heading: 'Place in another workspace', submit: 'Place — appends to queue tail' },
+  child: { heading: 'Add child', submit: 'Add child — queues after its parent' },
+  place: { heading: 'Place in another workspace', submit: 'Place — queues after the task it came from' },
 };
 interface RegisterScreenProps {
   onRegister: (fields: RegisterScreenFields) => Promise<void>;

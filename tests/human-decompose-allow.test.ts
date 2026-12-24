@@ -3,7 +3,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { escalateTask, getTask, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
-import { answerQuestionViaWebui, api, bootTidepool, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, mcpClient, queueWork, registerWork, type Tidepool } from "./harness.js";
+import { answerQuestionViaWebui, api, bootTidepool, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, mcpClient, queueChild, queueWork, registerWork, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -29,6 +29,28 @@ it("未決着・実行中でない親への人間の子追加は成功し、追�
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.find((x: any) => x.title === "child")).toBeDefined();
   expect(board.find((x: any) => x.id === parent.id).status).toBe("blocked");
+});
+
+// 承認に回った子の応答は、親の子のうち最後に登録したものを引く
+it("人間が子を後ろへ動かした後でも、承認に回った子の追加は今登録した question を返す(ADR 0524)", async () => {
+  t = await bootTidepool();
+  const parent = queueWork(t, "parent");
+  const first = queueChild(t, "first child", parent.id);
+  const other = queueWork(t, "other");
+  await api(t.baseUrl, "POST", `/api/tasks/${first.id}/move`, { after: other.id });
+
+  const res = await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "work",
+    title: "risky child",
+    purpose: "purpose",
+    completion_criteria: "criteria",
+    parent_id: parent.id,
+    decompose_reason: "this part cannot be undone",
+    risk_flag: true,
+  });
+
+  expect(res.status).toBe(201);
+  expect(res.json).toMatchObject({ type: "question", parent_id: parent.id });
 });
 
 it("分解理由を書くと decision log エントリとして残る", async () => {
