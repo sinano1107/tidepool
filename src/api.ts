@@ -25,7 +25,7 @@ import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { pickupInputs, readDecisionLog, readQueue, readQueueFrame } from "./human-reads.js";
+import { pickupInputs, questionAnnotations, readDecisionLog, readQueue, readQueueFrame } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
@@ -61,7 +61,6 @@ import {
   memorySettingsChangeSchema,
   OneTreeError,
   previewCase,
-  questionAnnotations,
   readMemorySettings,
 } from "./memory.js";
 import {
