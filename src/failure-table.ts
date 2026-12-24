@@ -563,6 +563,10 @@ const TEARDOWN = {
   teardownPlaceLookup: nameLookup,
   /** A hand that closes the session's record. */
   sessionCloseHand: allButUnclassified(unreached("unclosedSession"), decided("unclosedSession", "0344 決定1")),
+  /** The start-up's recovery of a session the last board left unclosed. Its hand also ends the scan: the next start closes the rest. */
+  unclosedSessionRecovery: allButUnclassified(unreached("unclosedSession"), decided("unclosedSession", "0344 決定2")),
+  /** Removing a directory of a session, shared by the adapters and that recovery. Its failure must not stop the closing. */
+  sessionDirRemoval: allButUnclassified(unreached("logged"), copied("logged", 5129)),
   /** Every other hand of the teardown, while its session holds the slot. `holdForRegistry` asks nothing: the answer to the registry's stop runs the
    *  hand again. */
   teardownHand: {
@@ -643,6 +647,21 @@ const TEARDOWN = {
       unreached("passOn"),
       "remoteSide", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
       "belongingMark",
+    ),
+  },
+  /** The first fetch of the board's copy into the named place, by the gate, the release, the interview's copy and the human doors that take a workbench
+   *  in. `reinsert` puts back what is damaged there and fetches once more. */
+  carriedFetch: {
+    namedPlaceSide: decided("reinsert", "0425 決定1"),
+    host: decided("passOn", "0433 決定5"),
+    // Only the time limit gets here
+    checkoutUnreadable: decided("passOn", "0423 決定4"),
+    // `gitTool` and `unclassified`: `fetchFromBoardCopy` puts the named place's type on them
+    ...cells(
+      unreached("passOn"),
+      "gitTool", "unclassified",
+      "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
     ),
   },
   /** Removing a workbench after its work was written, shared by landing and the human doors. */
@@ -993,6 +1012,60 @@ const TEARDOWN_READS = {
   workspaceDeclaration: counted({ kind: "decided", adr: "0363 決定2" }, "drift"),
 } satisfies Record<string, ReadDeclaration>;
 
+/** What the git that reads or writes the carried objects in the named place counts. The time limit passes: it found no damage, and it is the carried
+ *  checkout's failure (ADR 0423 決定4・5). */
+const onCarriedObjects = (adr: string): ReadDeclaration => ({
+  ...counted({ kind: "decided", adr }, "gitTool"),
+  // A full disk. The caller throws it on as the host failure it is
+  ...counted({ kind: "decided", adr: "0433 決定5" }, "host"),
+  // The row holds the file system's failures, which the carry's ADRs cover, and a board bug, which they do not
+  ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+  ...counted(
+    { kind: "unreached" },
+    "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+    "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
+  ),
+});
+
+/** The reads around carrying work out of a checkout the board does not trust. The gate, the release, the interview's copy and the human doors of a
+ *  workbench share them; only the gate and the release ask the last. */
+const CARRY_READS = {
+  /** Whether the carried objects read whole in the named place. Unreadable is damage, or damage nothing can name. */
+  carriedObjects: onCarriedObjects("0408 決定1"),
+  /** Putting the damaged objects back, then moving their loose files aside. The carry's failure gives the reason. */
+  carriedReinsertion: onCarriedObjects("0388 決定2"),
+  /** Which objects are missing, for the text of a carry that failed already. Unreadable, only those git's stderr named are said. */
+  missingCarriedObjects: {
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "checkoutUnreadable"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
+    ),
+  },
+  /** The return branch's value, which the count of other tasks' commits leaves out (ADR 0417 決定2). Unreadable, its commits are counted. */
+  returnBranchValue: {
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "stopRaised", "drift", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved",
+      "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+} satisfies Record<string, ReadDeclaration>;
+
+/** What closing a session from its record reads: the start-up's recovery, and the answer to the stop of a session it could not close. */
+const SESSION_RECORD_READS = {
+  /** The transcript. Unreadable marks the exit `stream_read: false`. */
+  closedTranscript: untypedOnly({ kind: "decided", adr: "0432 決定1" }),
+  /** The end of the stderr log. Unreadable leaves the field empty. */
+  closedStderrTail: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The directories a session may have left. Unreadable leaves them where they are. */
+  sessionDirNames: untypedOnly({ kind: "copied", issue: 5078 }),
+} satisfies Record<string, ReadDeclaration>;
+
 /** Read → what it counts as unreadable. Each process keeps its own part, as in `FAILURE_TABLE`. */
 export const FAILED_READS = {
   ...LANDING_READS,
@@ -1002,4 +1075,6 @@ export const FAILED_READS = {
   ...REF_BASELINE_READS,
   ...WRITE_TARGET_READS,
   ...TEARDOWN_READS,
+  ...CARRY_READS,
+  ...SESSION_RECORD_READS,
 };

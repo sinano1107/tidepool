@@ -434,6 +434,14 @@ it("task の checkout の作業を運ぶ段は、読めない checkout・上限�
   });
 });
 
+it("名前の場所への最初の fetch が受けた失敗は、名前の場所の側だけが入れ直しへ進み、残りは包まずに投げ直す", () => {
+  expectColumn("carriedFetch", "passOn", {
+    "名前の場所の側の失敗": "reinsert(決定 0425 決定1)",
+    "host の失敗": "passOn(決定 0433 決定5)",
+    "読めない checkout": "passOn(決定 0423 決定4)",
+  });
+});
+
 it("運べない作業になるのは読めない checkout だけで、取り置けない worktree を盤面が持つのは host の失敗と上限を超える写しもである", () => {
   const passedOn = { "名前の場所の側の失敗": "passOn(決定 0485 決定1)", "git の道具の失敗": "passOn(決定 0485 決定1)", "どの族にも属さない失敗": "passOn(決定 0485 決定1)" };
   expectColumn("uncarryableWork", "passOn", {
@@ -615,6 +623,19 @@ it("後始末の解放の読みは、読めない checkout や解けない fork 
   expect(declared("workspaceDeclaration").unreadable).toEqual({ "決定 0363 決定2": ["drift"] });
 });
 
+it.each<[Declared, string]>([["carriedObjects", "決定 0408 決定1"], ["carriedReinsertion", "決定 0388 決定2"]])("%s: 運んだ object を名前の場所で読み書きする git は、上限超過の族を通し、残りを「読めない」に数える", (read, from) => {
+  const reached = ["git の道具の失敗", "host の失敗", "どの族にも属さない失敗", "読めない checkout"];
+  expect(declared(read)).toEqual({
+    unreadable: {
+      [from]: ["git の道具の失敗"],
+      "決定 0433 決定5": ["host の失敗"],
+      "写し #5078": ["どの族にも属さない失敗"],
+      "届かない": Object.keys(FAMILIES).filter((name) => !reached.includes(name)),
+    },
+    passed: ["読めない checkout"],
+  });
+});
+
 it("族を通す読みは、ここに並ぶものだけである", () => {
   const families = Object.keys(FAILURE_TABLE.gateWrapper);
   const allBut = (...counted: string[]) => families.filter((family) => !counted.includes(family));
@@ -628,6 +649,8 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["readOnlyResidue", allBut("host", "copyOverLimit")],
     ["releaseForkSource", allBut("noReturnLineage")],
     ["workspaceDeclaration", allBut("drift")],
+    ["carriedObjects", ["checkoutUnreadable"]],
+    ["carriedReinsertion", ["checkoutUnreadable"]],
   ]);
 });
 
@@ -669,6 +692,11 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["hiddenGitignores", "隠れた .gitignore の検査", {
     "決定 0499 決定5": ["名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "読めない checkout", UNCLASSIFIED],
   }],
+  ["missingCarriedObjects", "運べなかった object を名指す読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "読めない checkout"], "写し #5078": [UNCLASSIFIED] }],
+  ["returnBranchValue", "worker の tip が持つ他の task の commit を数えるときの帰り先の値", {
+    "写し #5112": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
   ["withheldSectionPaths", "届けない節の宣言が名指す file の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["skillEnumeration", "worker の skill の列挙の読み", { "決定 0025 決定6": [UNCLASSIFIED] }],
   ["checkoutFiles", "checkout の skill と subagent の file の読み", { "写し #5078": [UNCLASSIFIED] }],
@@ -699,6 +727,9 @@ it.each<[Declared, string]>([
   ["checkoutSkillPath", "写し #5078"],
   ["linkedWorktreeInside", "決定 0481 決定4"],
   ["heldCheckoutFiles", "写し #5078"],
+  ["closedTranscript", "決定 0432 決定1"],
+  ["closedStderrTail", "写し #5078"],
+  ["sessionDirNames", "写し #5078"],
 ])("%s: 型の付かない失敗だけが届く読みも、どの族も「読めない」に数える(%s)", (read, from) => {
   expect(declared(read)).toEqual({ unreadable: { [from]: [UNCLASSIFIED], "届かない": Object.keys(FAMILIES).filter((name) => name !== UNCLASSIFIED) }, passed: [] });
 });
@@ -709,6 +740,8 @@ it.each<[Stage, string, string]>([
   ["ledgerCutMark", "log", "写し #5129"],
   ["transcriptLost", "reportOnce", "決定 0149 決定4"],
   ["sessionCloseHand", "unclosedSession", "決定 0344 決定1"],
+  ["unclosedSessionRecovery", "unclosedSession", "決定 0344 決定2"],
+  ["sessionDirRemoval", "logged", "写し #5129"],
   ["writtenWorkbenchRemoval", "sayWhatIsLeft", "決定 0401 決定1"],
 ])("%s: 型の付かない失敗だけが届く段は、型に依らず %s へ行く(%s)", (stage, to, from) => {
   expect(column(stage)).toEqual(Object.keys(FAMILIES).map((name) => `${name}: ${to}(${name === UNCLASSIFIED ? from : "届かない"})`));

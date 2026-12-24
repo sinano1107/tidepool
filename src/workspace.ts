@@ -1721,12 +1721,11 @@ function receiveWorkerTip(db: Db, place: TaskCheckoutPlace, task: Task, current:
   carryIntoNamed(namedPlace, subjectOf(checkout), { source: verified, ref: tipRef, own, tip, description });
   // #3824 の spec: 帰り先は系譜の解決(`lineageTaskBranch`)が答えるブランチの値。無い・読めなければ足さない —— 数える側に倒れる
   const returnValue = () => {
-    try {
+    const value = tryRead("returnBranchValue", () => {
       const lineage = lineageTaskBranch(db, namedPlace, task, exactProtectedBranchRef(namedPlace));
       return lineage && git(namedPlace.path, "rev-parse", "--verify", `refs/heads/${lineage}`);
-    } catch {
-      return undefined;
-    }
+    });
+    return value.ok ? value.value : undefined;
   };
   let branches: string[];
   try {
@@ -1760,8 +1759,10 @@ function carryIntoNamed(named: WorkspaceConfig, from: UntrustedSubject, { source
   const fetch = () => fetchFromBoardCopy(named, source, ref, copy.tip, copy.description, anyObjectType);
   try {
     fetch();
-  } catch (first) {
-    if (!(first instanceof NamedPlaceFetchError) || !reinsertDamaged(named, from, copy, first)) throw first;
+  } catch (err) {
+    // `fetchFromBoardCopy` throws no other type of the named place's side
+    const first: NamedPlaceFetchError = settleFailure("carriedFetch", err, { reinsert: ({ error }) => error as NamedPlaceFetchError });
+    if (!reinsertDamaged(named, from, copy, first)) throw first;
     try {
       fetch();
     } catch (second) {
@@ -1833,23 +1834,19 @@ function reinsertDamaged(named: WorkspaceConfig, from: UntrustedSubject, copy: C
     const reading = readCarried(named, from, copy);
     if (!reading) return false;
     const { ids, objects, reader, probe, misnamedIn } = reading;
-    let damaged: string[];
-    try {
+    // ADR 0423 決定4: 上限超過は worker の故障 —— 読みが投げ、入れ直しに進まない
+    const damaged = tryRead("carriedObjects", () => {
       const loose = unreadableBy((asked) => misnamedIn(probe, asked), looseIds(objects, ids));
       const missing = missingIn(reader, ids);
       const fetchStderr = stderrOf(first.cause);
       const held = ids.filter((id) => !loose.includes(id) && !missing.has(id));
-      damaged = [...loose, ...ids.filter((id) => !loose.includes(id) && missing.has(id) && fetchStderr.includes(id)), ...unreadableBy((asked) => misnamedIn(reader, asked), held)];
-    } catch (cause) {
-      // ADR 0423 決定4: 上限超過は worker の故障 —— 入れ直しに進まない
-      if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
-      if (outOfSpace(reader, cause)) throw copyHostError(from.noun, cause);
-      // 読めない id を名指せなければ入れ直すものが無い —— 最初の失敗のまま
-      return false;
-    }
-    if (damaged.length === 0) return false;
-    verifyOwnObjects(from, copy.own, damaged);
-    const failure = reinsertAndMoveAside(from, copy.own, reading, damaged);
+      return [...loose, ...ids.filter((id) => !loose.includes(id) && missing.has(id) && fetchStderr.includes(id)), ...unreadableBy((asked) => misnamedIn(reader, asked), held)];
+    });
+    if (!damaged.ok && outOfSpace(reader, damaged.reason)) throw copyHostError(from.noun, damaged.reason);
+    // 読めない id を名指せなければ入れ直すものが無い —— 最初の失敗のまま
+    if (!damaged.ok || damaged.value.length === 0) return false;
+    verifyOwnObjects(from, copy.own, damaged.value);
+    const failure = reinsertAndMoveAside(from, copy.own, reading, damaged.value);
     if (failure !== undefined) {
       throw hostFailure(failure) ?? new NamedPlaceFetchError(`${endSentence(first.message)} Reinserting what did not read whole there failed: ${failure instanceof Error ? failure.message : String(failure)}`, { cause: failure });
     }
@@ -1871,17 +1868,15 @@ function ensureCarriedWhole(named: WorkspaceConfig, from: UntrustedSubject, copy
   // ADR 0408 決定1: 最初の確かめと確かめ直しの1つの判定 —— 名前の場所に loose を持つ集合の id はその loose を全部、loose だけを見せる repo で
   // 読み(git 2.53 以降の blob の stream の読み手は loose を pack より先に開く)、集合の全部を pack を先に読む repo で読む。
   const unreadable = (): unknown => {
-    try {
+    const read = tryRead("carriedObjects", () => {
       // 退避で移した loose は数え直しで落ちる
       const loose = looseIds(objects, ids);
-      let misnamed = loose.length === 0 ? [] : misnamedIn(probe, loose);
-      if (misnamed.length === 0) misnamed = misnamedIn(reader, ids);
-      return misnamed.length === 0 ? undefined : new MisnamedObjects(misnamed);
-    } catch (cause) {
-      if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
-      if (outOfSpace(reader, cause)) throw copyHostError(from.noun, cause);
-      return cause;
-    }
+      const misnamed = loose.length === 0 ? [] : misnamedIn(probe, loose);
+      return misnamed.length === 0 ? misnamedIn(reader, ids) : misnamed;
+    });
+    if (read.ok) return read.value.length === 0 ? undefined : new MisnamedObjects(read.value);
+    if (outOfSpace(reader, read.reason)) throw copyHostError(from.noun, read.reason);
+    return read.reason;
   };
   const first = unreadable();
   if (first === undefined) return;
@@ -1896,21 +1891,13 @@ function ensureCarriedWhole(named: WorkspaceConfig, from: UntrustedSubject, copy
 
 /** ADR 0388 決定2: `ids` を `own` から名前の場所へ入れ直し、その loose のうち読めないものを退ける。落ちた手の失敗を返す(上限超過と容量切れは投げる)。 */
 function reinsertAndMoveAside(from: UntrustedSubject, own: string, { objects, format, probe, misnamedIn }: CarriedReading, ids: string[]): unknown {
-  try {
-    reinsertOwnObjects(objects, format, own, ids.join("\n"));
-  } catch (cause) {
-    // ADR 0357 決定2: 入れ直しの pack は worker の byte の写しから組む —— 上限超過は worker の repo の故障
-    if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
-    return cause;
-  }
-  try {
-    moveAsideDamagedLoose(objects, (asked) => misnamedIn(probe, asked), ids);
-  } catch (cause) {
-    if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
-    if (outOfSpace(own, cause)) throw copyHostError(from.noun, cause);
-    return cause;
-  }
-  return undefined;
+  // ADR 0357 決定2: 入れ直しの pack は worker の byte の写しから組む —— 上限超過は worker の repo の故障で、読みが投げる
+  const reinserted = tryRead("carriedReinsertion", () => reinsertOwnObjects(objects, format, own, ids.join("\n")));
+  if (!reinserted.ok) return reinserted.reason;
+  const movedAside = tryRead("carriedReinsertion", () => moveAsideDamagedLoose(objects, (asked) => misnamedIn(probe, asked), ids));
+  if (movedAside.ok) return undefined;
+  if (outOfSpace(own, movedAside.reason)) throw copyHostError(from.noun, movedAside.reason);
+  return movedAside.reason;
 }
 
 /** ADR 0388 決定2 / ADR 0364 決定2: 入れ直しに要る object は運んだ場所の byte の写し `own` から組む —— `own` は ADR 0364 の `index-pack --strict` を通った写しではなく、
@@ -1980,16 +1967,13 @@ function unreadableBy(read: (asked: string[]) => string[], ids: string[]): strin
   const bad: string[] = [];
   let pending = ids;
   while (pending.length > 0) {
-    try {
-      return [...bad, ...read(pending)];
-    } catch (cause) {
-      if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
-      const stderr = stderrOf(cause);
-      const named = pending.filter((id) => stderr.includes(id));
-      if (named.length === 0) throw cause;
-      bad.push(...named);
-      pending = pending.filter((id) => !named.includes(id));
-    }
+    const misnamed = tryRead("carriedObjects", () => read(pending));
+    if (misnamed.ok) return [...bad, ...misnamed.value];
+    const stderr = stderrOf(misnamed.reason);
+    const named = pending.filter((id) => stderr.includes(id));
+    if (named.length === 0) throw misnamed.reason;
+    bad.push(...named);
+    pending = pending.filter((id) => !named.includes(id));
   }
   return bad;
 }
@@ -2004,13 +1988,9 @@ function missingIn(reader: string, ids: string[], deadline = Date.now() + WORKER
  *  名指すもの(body を切り詰めた loose は header が読めて batch-check を通る)。どちらも集合の id に限る。 */
 function unreadableIds(reader: string, ids: string[], failure: unknown): string[] {
   const stderr = stderrOf(failure);
-  let missing = new Set<string>();
-  try {
-    missing = missingIn(reader, ids);
-  } catch {
-    // 名指せなくても拒む理由は変わらない —— stderr の id で言う
-  }
-  return ids.filter((id) => missing.has(id) || stderr.includes(id));
+  // 名指せなくても拒む理由は変わらない —— stderr の id で言う
+  const missing = tryRead("missingCarriedObjects", () => missingIn(reader, ids));
+  return ids.filter((id) => (missing.ok && missing.value.has(id)) || stderr.includes(id));
 }
 
 const REINSERT_PREFIX = "tidepool-reinsert-";
@@ -2161,9 +2141,9 @@ function linkedWorktreeRepairDetails(place: TaskCheckoutPlace, { origins, own }:
   try {
     const { inside } = linkedWorktrees(place, origins!, read, completeGitPath);
     const paths = new Map<string, string>();
-    const checkout = realOrSelf(place.path);
+    const checkout = safeRealpath(place.path);
     const worktrees = inside.flatMap(({ name, dir, gitdir, head }) => {
-      const cwd = realOrSelf(dir);
+      const cwd = safeRealpath(dir);
       const path = relative(checkout, cwd);
       if (!cwd.startsWith(`${checkout}${sep}`) || basename(gitdir) !== ".git") return [];
       const identity = worktreePathIdentity(checkout, path);
@@ -2229,9 +2209,9 @@ function withoutLinkedWorktrees(place: TaskCheckoutPlace, candidates: string[]):
   if (candidates.length === 0) return [];
   const read = untrustedRead(untrustedTaskCheckout(place));
   try {
-    const names = new Map(linkedWorktrees(place, readCheckoutOrigins(read)).inside.map(({ name, dir }) => [realOrSelf(dir), name]));
+    const names = new Map(linkedWorktrees(place, readCheckoutOrigins(read)).inside.map(({ name, dir }) => [safeRealpath(dir), name]));
     return candidates.filter((path) => {
-      const name = names.get(realOrSelf(join(place.path, path)));
+      const name = names.get(safeRealpath(join(place.path, path)));
       return name === undefined || !hasLinkedWorktreeBacklink(place, read, path, name);
     });
   } catch (cause) {
@@ -2239,17 +2219,8 @@ function withoutLinkedWorktrees(place: TaskCheckoutPlace, candidates: string[]):
   }
 }
 
-/** path の実体 —— 読めなければ綴りのまま。 */
-function realOrSelf(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
-
 /** checkout 自身の repo の linked worktree `name` の git dir の実体。 */
-const linkedWorktreeGitDir = (place: TaskCheckoutPlace, name: string) => realOrSelf(join(place.path, ".git", "worktrees", name));
+const linkedWorktreeGitDir = (place: TaskCheckoutPlace, name: string) => safeRealpath(join(place.path, ".git", "worktrees", name));
 
 type ReadGitPath = (read: UntrustedRead, rel: string) => string | undefined;
 const firstGitPath: ReadGitPath = (read, rel) => findUntrustedLine(read, rel, (line) => line);
@@ -2274,7 +2245,7 @@ const lexicalGitfileTarget = (checkout: string, path: string, content: string | 
 function gitfileTarget(place: TaskCheckoutPlace, read: UntrustedRead, path: string, readPath = firstGitPath): string | undefined {
   if (!lstatSync(join(place.path, path, ".git"), { throwIfNoEntry: false })?.isFile()) return undefined;
   const target = lexicalGitfileTarget(place.path, path, readPath(read, `${path}/.git`));
-  return target === undefined ? undefined : realOrSelf(target);
+  return target === undefined ? undefined : safeRealpath(target);
 }
 
 /** ADR 0509 決定2: 読めない worker の git の代わりに gitfile の文面だけを使う。 */
@@ -6315,8 +6286,8 @@ const firstStageBases = (origins: CheckoutOrigins, worktrees: { path: string; he
 
 /** checkout の中の linked worktree に、checkout からの相対の path を付ける。 */
 function withCheckoutPaths(checkout: string, inside: LinkedWorktree[]): (LinkedWorktree & { path: string })[] {
-  const root = inside.length > 0 ? realOrSelf(checkout) : checkout;
-  return inside.map((worktree) => ({ ...worktree, path: relative(root, realOrSelf(worktree.dir)) }));
+  const root = inside.length > 0 ? safeRealpath(checkout) : checkout;
+  return inside.map((worktree) => ({ ...worktree, path: relative(root, safeRealpath(worktree.dir)) }));
 }
 
 /** ADR 0511 決定2・3 / ADR 0509 決定1: 2段目の取り置きが種にした worktree と base —— 本体も、gitfile で見分けた linked worktree も、記録の
