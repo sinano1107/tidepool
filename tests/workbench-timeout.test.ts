@@ -4,13 +4,15 @@ import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
+import { submitAnswer } from "../src/human-verbs.js";
 import { loadRegistry } from "../src/registry.js";
+import { getTask } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
-import { openHumanContentWorkbench } from "../src/workspace.js";
+import { openHumanContentWorkbench, openIntakeQuestionId, stopContainmentPair } from "../src/workspace.js";
 import { deleteWorkspace } from "../src/workspace-create.js";
-import { stallCarriedVerification } from "./carried-verification-fixture.js";
-import { FakeClock } from "./fakes.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
+import { interceptGit, stallCarriedVerification } from "./carried-verification-fixture.js";
+import { FakeClock, unusedLanding } from "./fakes.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
 import { deletionReaders } from "./landing-fixture.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -22,6 +24,15 @@ vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => ({
   WORKER_TREE_GIT_TIMEOUT_MS: 1000,
 }));
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+/** 人間自身の内容の作業台を開いた盤面。 */
+async function openedWorkbench() {
+  const db = openDb(":memory:");
+  const ws = await makeWorkspace("intake");
+  const base = await tempDir("tidepool-workbenches-");
+  await openHumanContentWorkbench(db, ws, base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, () => new Date(), { resolveRegistered: undefined });
+  return { db, ws, base, workbench: realpathSync(workbenchPath(base, { workspace: ws.name })) };
+}
 
 it("作業台の作業ツリーを読む git が上限で止まった取り込みの拒否は、作業台の在り処を名指す", async () => {
   const c = await conflicted();
@@ -82,6 +93,37 @@ it("開く手が既にある作業台を読む git が上限で止まれば、�
   } finally {
     rmSync(fifo, { force: true });
   }
+});
+
+it("組の停止が既にある作業台を読む git が上限で止まれば、作業台を消さず、理由と開き直す手を言って組を止める", async () => {
+  const { ws, base, workbench } = await openedWorkbench();
+  // 読み手の無い FIFO の .gitignore —— 未追跡の列挙がそこで止まる
+  const fifo = join(workbench, ".gitignore");
+  execFileSync("mkfifo", [fifo]);
+  try {
+    const { reason } = stopContainmentPair(openDb(":memory:"), "claude-code", ws, "the pair's reason", base, new Date(0));
+
+    expect(reason).toMatch(/^the pair's reason\. The board could not open the workbench \([\s\S]*did not finish within 1 s[\s\S]*\); open it with `open_workbench`/);
+    expect(existsSync(fifo)).toBe(true);
+  } finally {
+    rmSync(fifo, { force: true });
+  }
+});
+
+it("取り込みの後に作業台の branch を進める git が上限で止まっても、取り込みは拒まれず、応答が merge を言う", async () => {
+  const { db, ws, base, workbench } = await openedWorkbench();
+  commitWork(workbench, "notes.txt", "the human's\n");
+  const tip = git(workbench, "rev-parse", "main");
+  await interceptGit(`case "$PWD: $* " in "${workbench}: "*"update-ref refs/heads/main "*) sleep 5; exit 0;; esac`);
+  try {
+    const question = getTask(db, openIntakeQuestionId(db, ws.name)!)!;
+    const { notice } = await submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace: ws, workspacesDir: base }, question, ["take in"], undefined, () => new Date(), "webui");
+
+    expect(notice).toMatch(new RegExp(`^took ${tip} in as [\\s\\S]* Merge \`board/main\` into your branch before the next take-in\\.$`));
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(git(workbench, "rev-parse", "main")).toBe(tip);
 });
 
 // #3587: 削除の扉で作業台を読む git の上限超過は参照の拒否ではない —— そのまま投げ、文は作業台の在り処を名指す
