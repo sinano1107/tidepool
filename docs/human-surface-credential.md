@@ -86,15 +86,24 @@ npm run token
 
 ### 管理MCP の再登録 — 手順はここが正本
 
-管理MCP(ADR 0032 / issue #131)は人間面に相乗りして bearer ヘッダで認証するため、その平文は
-`claude mcp add --header` により**クライアント側の** `~/.claude.json` に保存される。したがって
-`npm run token` を打つたびに保存済みのヘッダが無効になり、打ち直しが要る。
+管理MCP(ADR 0032 / issue #131)は人間面に相乗りして bearer ヘッダで認証する。Claude Code の設定
+(`~/.claude.json`)には平文を書かず、接続のたびにヘッダを作るコマンド(`headersHelper`)だけを置く。
+平文は Mac の Keychain に置く。`claude mcp add --header` は平文を設定ファイルに書くので使わない。
+
+初めて設定するとき(対話セッションを走らせているホストで):
 
 ```sh
-# 対話セッションを走らせているホスト(= 盤面のホストとは限らない)で
-claude mcp remove tidepool
-claude mcp add --transport http tidepool https://raspberrypi.tailc0084f.ts.net:8443/mcp \
-  --header "Authorization: Bearer <npm run token が出した新しい token>"
+# -w を最後に値なしで置くと、token を画面に出さずに尋ねる(npm run token が出した平文を貼る)
+security add-generic-password -s tidepool-admin -a "$USER" -w
+claude mcp add-json tidepool-admin '{"type":"http","url":"http://127.0.0.1:4589/admin-mcp","headersHelper":"printf \"{\\\"Authorization\\\":\\\"Bearer %s\\\"}\" \"$(security find-generic-password -s tidepool-admin -w)\""}'
+```
+
+URL は盤面に届くもの(Lima の盤面なら上のとおり)。path は `/admin-mcp` で、`/mcp` は別ポートの Worker MCP である。
+
+`npm run token` を打つたびに前の token は無効になる。登録はそのままでよく、Keychain の値だけを差し替える:
+
+```sh
+security add-generic-password -U -s tidepool-admin -a "$USER" -w
 ```
 
 **置き場所の判断(issue #154)**: これはデプロイの手順ではなく **credential のライフサイクルの
@@ -103,19 +112,7 @@ claude mcp add --transport http tidepool https://raspberrypi.tailc0084f.ts.net:8
 端末を増やした、単に回した)ため、deploy-pi にコピーを置くと「デプロイのときだけやる作業」に
 読み替えられ、しかも2箇所が別々に古くなる。`npm run token` の出力自体にもこの旨が印字される。
 
-打ち直す先は**盤面のホストではなく、対話セッションが走っているホスト**であることに注意
-(下記の運用制約の通り、worker を走らせるホストにはそもそも設定しない)。
-
-## 運用制約(#151 が解決するまで)
-
-**worker を走らせるホストでは管理MCP を設定しない。**
-
-管理MCP は bearer で認証するため、その平文は `claude mcp add --header` により `~/.claude.json` に
-保存される。盤面側のハッシュ保存が切るのは盤面側の依存だけで、**クライアント側の複製は #151 の
-読み取り床に依存する**(work プロファイルの `Read` はパスの床を持たない)。
-
-いまは対話セッションが Mac、worker が Pi で同居していないため潜在的。**Mac に盤面を立てるなら
-#151 が先。** この制約は #151 の解決とともに消える(ADR 0036 の該当段落も消える)。
+差し替える先は**盤面のホストではなく、対話セッションが走っているホスト**であることに注意。
 
 ## 認証が成立しない盤面(fail-open と、それを支えるゲート)
 

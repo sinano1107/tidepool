@@ -1,5 +1,7 @@
 # 人間面は credential で守る: worker のネットワーク到達を塞ぐ設計をアプリ層の認証に置き換える
 
+**Status 追記: 「クライアント側の複製のどれか1つは必ず平文でディスクに存在し…設計で回避できる箇所ではない」は、Claude Code では当てはまらなくなった(2026-12-24)。** `headersHelper` が接続のたびにコマンドでヘッダを作るので、設定にはコマンドだけが残り、平文は Mac の Keychain に置ける(手順は `docs/human-surface-credential.md`)。同じ段落の運用制約「worker を走らせるホストでは管理MCP を設定しない」は、#151 が閉じた(ADR 0038)時点で自身の条件どおり終わっている。盤面がハッシュだけを持つ決定は変わらない。
+
 **Status 追記: Worker MCP のアクセス制御の節(「`?task=` が slot の現在タスクと一致すること」)は [ADR 0439](0439-a-worker-mcp-call-is-the-workers-only-with-its-spawns-tally-and-the-tally-never-reaches-the-workers-tools.md) が覆す(2026-11-27、issue #3978)** —— ADR 0437 で出所 `worker` が worker の判断の判定になり、門は書き手を証明しなければならなくなった。根拠は spawn ごとの合札で、task id の一致ではない。人間面を credential で守る決定は変わらない。
 
 issue #140 の再グリリング(2026-07-29)で決定。**ADR 0034 を supersede する** — 不変条件の枠組みは受け継ぐが、執行の主機構・極性・二段構造のすべてが実機実験の結果で置き換わった。0034 は却下オプションの記録として無傷で残す。ただし却下理由が全部生き残るわけではない — pf / nftables と WebFetch 丸ごと deny の却下理由は今も有効だが、**netns の却下理由(「macOS に無く dev/prod 乖離原則に正面衝突」)は実測が逆を示した**。Linux backend の netns は本番 Pi の不変条件を追加設定ゼロで支えている当のものであり、本 ADR の canary 節もその事実に依存している。生き残るのは「tidepool が**自前で** netns 層を足す手は採らない」という狭い主張だけである。
