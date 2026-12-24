@@ -85,15 +85,15 @@ it("slot を握った後の pickup の門が受けた失敗の行き先と出所
     "動いた ref: guidedPlaceQuarantine(届かない)",
     "drift: guidedPlaceQuarantine(写し #5099)",
     "repo の食い違い: guidedPlaceQuarantine(届かない)",
-    "宣言が覚えた repo と違う失敗: guidedPlaceQuarantine(決定 0378 決定8)",
+    "宣言が覚えた repo と違う失敗: placeQuarantine(決定 0378 決定8)",
     "gh の版の不一致: guidedPlaceQuarantine(届かない)",
     "最初の撮りの確認に落ちた失敗: guidedPlaceQuarantine(届かない)",
     "最初の撮りの確認で名前を引けなかった失敗: guidedPlaceQuarantine(届かない)",
     "解決できない agent: guidedPlaceQuarantine(届かない)",
     "記録の器が書けない失敗: guidedPlaceQuarantine(届かない)",
     "帰り先の無い系譜: guidedPlaceQuarantine(届かない)",
-    "宣言と実態のずれ: guidedPlaceQuarantine(決定 0378 決定3)",
-    "所属の印の食い違い: guidedPlaceQuarantine(決定 0436 決定4)",
+    "宣言と実態のずれ: placeQuarantine(決定 0378 決定3)",
+    "所属の印の食い違い: placeQuarantine(決定 0436 決定4)",
     "読めない checkout: guidedPlaceQuarantine(届かない)",
     "どの族にも属さない失敗: guidedPlaceQuarantine(遅れ 0433 決定2 #3945)",
   ]);
@@ -118,15 +118,15 @@ it("準備が受けた失敗の行き先と出所", () => {
     "動いた ref: placeQuarantine(決定 0351 決定2)",
     "drift: guidedPlaceQuarantine(写し #5099)",
     "repo の食い違い: passOn(決定 0419 決定2)",
-    "宣言が覚えた repo と違う失敗: guidedPlaceQuarantine(決定 0378 決定8)",
+    "宣言が覚えた repo と違う失敗: placeQuarantine(決定 0378 決定8)",
     "gh の版の不一致: guidedPlaceQuarantine(届かない)",
     "最初の撮りの確認に落ちた失敗: raisedStop(決定 0373 決定13)",
     "最初の撮りの確認で名前を引けなかった失敗: passOn(写し #5099)",
     "解決できない agent: guidedPlaceQuarantine(届かない)",
     "記録の器が書けない失敗: guidedPlaceQuarantine(届かない)",
     "帰り先の無い系譜: passOn(決定 0421 決定3)",
-    "宣言と実態のずれ: guidedPlaceQuarantine(決定 0378 決定3)",
-    "所属の印の食い違い: guidedPlaceQuarantine(届かない)",
+    "宣言と実態のずれ: placeQuarantine(決定 0378 決定3)",
+    "所属の印の食い違い: placeQuarantine(決定 0436 決定4)",
     "読めない checkout: guidedPlaceQuarantine(届かない)",
     "どの族にも属さない失敗: guidedPlaceQuarantine(遅れ 0433 決定2 #3945)",
   ]);
@@ -154,6 +154,84 @@ it("worker が走らなかった pickup の外側の catch が受けた失敗の
     "読めない checkout: spawnFailed(写し #5099)",
     "どの族にも属さない失敗: spawnFailed(決定 0433 決定2)",
   ]);
+});
+
+it.each<[Stage, string, Record<string, string>, string]>([
+  ["pickupEntrance", "slot を握る前の pickup の入口の門", {
+    "git の道具の失敗": "guidedPlaceQuarantine(写し #5081)",
+    "host の失敗": "passOn(決定 0433 決定5)",
+    "上限を超える写し": "passOn(決定 0477 決定3)",
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
+    "drift": "guidedPlaceQuarantine(写し #5081)",
+    "宣言が覚えた repo と違う失敗": "placeQuarantine(決定 0378 決定8)",
+    "宣言と実態のずれ": "placeQuarantine(決定 0378 決定3)",
+    "所属の印の食い違い": "placeQuarantine(決定 0436 決定4)",
+    "どの族にも属さない失敗": "guidedPlaceQuarantine(写し #5081)",
+  }, "guidedPlaceQuarantine"],
+  ["pickupPlaceRead", "入口を通った head の名前の場所の読み", {
+    "git の道具の失敗": "guidedPlaceQuarantine(写し #5081)",
+    "host の失敗": "guidedPlaceQuarantine(写し #5081)",
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
+    "動いた ref": "guidedPlaceQuarantine(写し #5081)",
+    "drift": "guidedPlaceQuarantine(写し #5081)",
+    "repo の食い違い": "passOn(決定 0419 決定2)",
+    "宣言が覚えた repo と違う失敗": "passOn(決定 0378 決定8)",
+    "宣言と実態のずれ": "placeQuarantine(決定 0378 決定3)",
+    "所属の印の食い違い": "placeQuarantine(決定 0436 決定4)",
+    "どの族にも属さない失敗": "guidedPlaceQuarantine(写し #5081)",
+  }, "guidedPlaceQuarantine"],
+  ["guidanceDestination", "修復案内の行き先の読み", {
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
+    "drift": "passOn(写し #5099)",
+    "repo の食い違い": "passOn(決定 0419 決定2)",
+    "宣言が覚えた repo と違う失敗": "placeQuarantine(決定 0378 決定8)",
+    "宣言と実態のずれ": "placeQuarantine(決定 0378 決定3)",
+    "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
+  }, "passOn"],
+  ["pickupTaskGates", "head の門の全体", {
+    "host の失敗": "passOn(決定 0294 決定1)",
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
+    "drift": "passOn(決定 0294 決定1)",
+    "repo の食い違い": "repoDisagreement(決定 0419 決定2)",
+    "宣言が覚えた repo と違う失敗": "skipHead(決定 0378 決定8)",
+    "宣言と実態のずれ": "passOn(決定 0294 決定1)",
+    "どの族にも属さない失敗": "passOn(決定 0294 決定1)",
+  }, "passOn"],
+  ["pickupCandidates", "候補の実行設定の読み", {
+    "止まりを立て済みの失敗": "passOn(決定 0403 決定5)",
+    "解決できない agent": "agentQuarantine(決定 0012)",
+    "どの族にも属さない失敗": "passOn(決定 0294 決定1)",
+  }, "passOn"],
+  ["issueExpansion", "読めなかった issue", {
+    "drift": "countFailure(写し #4091)",
+    "gh の版の不一致": "raisedStop(決定 0402 決定4)",
+    "宣言と実態のずれ": "countFailure(写し #4091)",
+    "どの族にも属さない失敗": "countFailure(決定 0328 決定3)",
+  }, "countFailure"],
+  ["poll", "poll の catch", {
+    "host の失敗": "pollFailure(決定 0294 決定1)",
+    "止まりを立て済みの失敗": "pollFailure(決定 0403 決定5)",
+    "drift": "pollFailure(決定 0294 決定1)",
+    "宣言と実態のずれ": "pollFailure(決定 0294 決定1)",
+    "どの族にも属さない失敗": "pollFailure(決定 0294 決定1)",
+  }, "pollFailure"],
+  ["pollFailureQuestion", "poll の失敗の question を立てる手と閉じる手", { "どの族にも属さない失敗": "logged(決定 0294 決定1)" }, "logged"],
+  ["authProbeRecord", "認証 probe の結果を記録する手", { "どの族にも属さない失敗": "logged(写し #5078)" }, "logged"],
+  ["shadowRow", "学習器の shadow 行を書く手", {
+    "止まりを立て済みの失敗": "logged(決定 0405 決定3)",
+    "どの族にも属さない失敗": "logged(決定 0405 決定3)",
+  }, "logged"],
+  ["resolverReread", "解き手の pickup の直前の PR の読み直し", {
+    "止まりを立て済みの失敗": "resolverWaits(写し #5034)",
+    "drift": "resolverWaits(写し #5112)",
+    "repo の食い違い": "stopRoot(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": "resolverWaits(決定 0378 決定8)",
+    "gh の版の不一致": "resolverWaits(決定 0402 決定3)",
+    "宣言と実態のずれ": "resolverWaits(写し #5112)",
+    "どの族にも属さない失敗": "resolverWaits(写し #5078)",
+  }, "resolverWaits"],
+])("%s: %sが受けた失敗の行き先と出所", (stage, _, reached, rest) => {
+  expect(column(stage)).toEqual(Object.keys(FAMILIES).map((name) => `${name}: ${reached[name] ?? `${rest}(届かない)`}`));
 });
 
 it("門の包みは、場所を止めない失敗だけを素で通し、残りを場所と落ちた項の説明つきで包む", () => {
@@ -273,7 +351,26 @@ it("PR の head の取得の読みは、止まりを立て済みの失敗と宣�
   });
 });
 
-it("読みの宣言が持たない族は、PR の head の取得の読みが通す2つだけである", () => {
+it("issue の読みは、止まりを立て済みの失敗と2つの repo の食い違いを通し、残りを「読めない」に数える", () => {
+  expect(declared("issueRead")).toEqual({
+    unreadable: {
+      "決定 0402 決定3": ["gh の版の不一致"],
+      "写し #4091": ["drift", "宣言と実態のずれ"],
+      "写し #5078": ["どの族にも属さない失敗"],
+      "届かない": [
+        "名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "上限を超える写し", "動いた ref", "最初の撮りの確認に落ちた失敗", "最初の撮りの確認で名前を引けなかった失敗",
+        "解決できない agent", "記録の器が書けない失敗", "帰り先の無い系譜", "所属の印の食い違い", "読めない checkout",
+      ],
+    },
+    passed: ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗"],
+  });
+});
+
+it("issue の答えが届いた後の宣言の確かめは、drift と宣言と実態のずれだけを「比べられない」に数える", () => {
+  expect(declared("issueDeclaration").unreadable).toEqual({ "写し #4091": ["drift", "宣言と実態のずれ"] });
+});
+
+it("読みの宣言が持たない族は、PR の head の取得と issue の読みが通すものだけである", () => {
   const families = Object.keys(FAILURE_TABLE.gateWrapper);
   const undeclared = Object.fromEntries(Object.entries(FAILED_READS).map(([read, cells]) => [read, families.filter((family) => !(family in cells))]));
   expect(undeclared).toEqual({
@@ -283,6 +380,17 @@ it("読みの宣言が持たない族は、PR の head の取得の読みが通�
     blockingRoot: [],
     landingRootWorkspace: [],
     landingRootLineage: [],
+    issueRead: ["stopRaised", "declaredRepo", "rememberedRepo"],
+    issueDeclaration: families.filter((family) => !["drift", "remoteMismatch"].includes(family)),
+    authProbe: [],
+    injectionView: [],
+    learnerChoice: [],
+    thrownText: [],
+    registryAgents: [],
+    resolverTarget: [],
+    outerRepository: [],
+    realPath: [],
+    standingCommit: [],
   });
 });
 
@@ -290,6 +398,15 @@ const UNCLASSIFIED = "どの族にも属さない失敗";
 
 it.each<[Declared, string, Record<string, string[]>]>([
   ["prHeadAncestry", "PR の head の祖先関係の読み", { "決定 0387 決定1": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["authProbe", "認証 probe", { "写し #5078": [UNCLASSIFIED] }],
+  ["injectionView", "注入の関連 leaf を引く文面の翻訳", { "決定 0175 決定4": [UNCLASSIFIED] }],
+  ["learnerChoice", "学習器の選択", { "写し #5034": ["止まりを立て済みの失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["thrownText", "poll が受けた例外の本文", { "決定 0294 決定1": [UNCLASSIFIED] }],
+  ["registryAgents", "提案の agent を照合する registry の一覧", { "決定 0403 決定5": ["止まりを立て済みの失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["resolverTarget", "解き手の書く先の workspace", { "決定 0504 決定4": ["drift"], "写し #5034": ["止まりを立て済みの失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["outerRepository", "自分の .git の無い path を抱える repo", { "決定 0146": ["git の道具の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["realPath", "path の実体の綴り", { "写し #5078": [UNCLASSIFIED] }],
+  ["standingCommit", "記録が立つ保護ブランチの commit", { "写し #3910": ["git の道具の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["blockingRoot", "子を塞ぐ根の読み", {
     "決定 0413 決定5": ["git の道具の失敗", "host の失敗", "drift"],
     "写し #5112": ["止まりを立て済みの失敗"],

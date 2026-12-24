@@ -12,6 +12,7 @@ import { placeHasRepository, recordedPlace } from "./recorded-place.js";
 import { repositoryLabel, sameRepository } from "./repo-access.js";
 import { assertNoSkillNameOverlap } from "./skill-injection.js";
 import { auditedPosedEventId, getTask, interviewRole, interviewRoomPath, interviewRootIdOf, isRca, latestPosedProbe, posedProbe, type Task, unsettledOpenersOf } from "./tasks.js";
+import { tryRead } from "./unattended-failure.js";
 import { withheldSectionsPlan } from "./withheld-sections.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
@@ -439,13 +440,8 @@ export function assertOwnGitDirectory(path: string): void {
   const stat = statSync(join(path, ".git"), { throwIfNoEntry: false });
   if (stat && !stat.isDirectory()) throw new GitDirNotADirectoryError(path);
   if (stat) return;
-  let toplevel: string;
-  try {
-    toplevel = git(path, "rev-parse", "--show-toplevel");
-  } catch {
-    return;
-  }
-  throw new NoOwnGitDirError(path, toplevel);
+  const toplevel = tryRead("outerRepository", () => git(path, "rev-parse", "--show-toplevel"));
+  if (toplevel.ok) throw new NoOwnGitDirError(path, toplevel.value);
 }
 
 /** ADR 0411 決定2・5: shallow な repo は branch の閉包を持たないので、task の checkout と作業台(どちらも閉包を全部持つ複製)を作れない。 */
@@ -569,9 +565,6 @@ export function assertHeadRemoteMatchesDeclaration(workspace: WorkspaceConfig): 
 }
 
 export function safeRealpath(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
+  const real = tryRead("realPath", () => realpathSync(path));
+  return real.ok ? real.value : path;
 }

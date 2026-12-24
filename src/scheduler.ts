@@ -1,7 +1,7 @@
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import { boardHalts } from "./board-halt.js";
 import type { BoardState } from "./board-state.js";
-import { type CliAuthCheck, type CliAuthResult, quarantineCliAuthForProvider, recordProbeBoardCall } from "./cli-auth.js";
+import { type CliAuthCheck, quarantineCliAuthForProvider, recordProbeBoardCall } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
 import { type CodexAppServerProbe, type CodexAppServerProbeResult, codexProbeStop, whyRowUnlisted } from "./codex-app-server.js";
 import {
@@ -23,7 +23,6 @@ import {
   selectable,
   windowMatchesModel,
 } from "./execution-setting.js";
-import { GhVersionError } from "./gh-cli-version.js";
 import { gitWithoutHistoryOverrides } from "./git.js";
 import { type GitHubClient, type Issue, IssueGoneError, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
@@ -34,7 +33,7 @@ import { blockingRootOf, resolverPickupAwaits } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
 import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
 import { registerDueMetaReviews } from "./meta-review.js";
-import { RemoteRepositoryMismatchError, roomForkSource } from "./pickup-predicates.js";
+import { roomForkSource } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import type { Provider } from "./provider.js";
 import {
@@ -59,7 +58,7 @@ import {
   type RegistryAvailabilityCheck,
 } from "./registry.js";
 import { registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
-import { type RegistryUnreadableError, raisedRegistryStop } from "./registry-unreadable-error.js";
+import type { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospective.js";
 import { assertCheckoutInjectionSkills, assertNoSkillNameOverlap, MissingInjectionSkillsError, SkillNameOverlapError, SpawnSkillNameOverlapError } from "./skill-injection.js";
 import { type ParentBriefing, REVIEWED_TASK_REQUEST_ABOUT, type Slot, type TaskText } from "./slot.js";
@@ -106,34 +105,31 @@ import {
 import { type RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import type { TranslationClient } from "./translate.js";
 import { translateSource } from "./translation.js";
-import { settleFailure } from "./unattended-failure.js";
+import { type Failure, type ReadResult, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { claudeUsageObservation, parseUsage, type UsageSnapshot } from "./usage.js";
 import type { IssueExpansionFailure, PollFailure } from "./wire-contract.js";
 import { SpawnWithheldSectionsMismatchError } from "./withheld-sections.js";
 import type { SpawnFailure, WorkerAdapter } from "./worker.js";
 import {
   buildWorkspaceResolver,
-  DeclaredRepoMismatchError,
+  type DeclaredRepoMismatchError,
   type EnteredPlace,
   enteredAt,
   type FirstCaptureRefusedError,
   openInterviewRoom,
-  PickupGateError,
   pickupEntrance,
   pickupGate,
   prepareReviewInstructions,
   prepareWithheldSections,
   prepareWorkspaceAtPickup,
-  quarantineWithRepoAccessGuidance as quarantineWithGuidance,
+  quarantineWithRepoAccessGuidance,
   quarantineWorkspace,
   resolveOrQuarantine,
   resolveWorkspacesBaseDir,
   settleCleanResolverAtPickup,
   taskNamedPlace,
-  UnknownWorkspaceError,
   undeliveredInto,
   type WorkspaceConfig,
-  WorkspaceRepoMismatchError,
   type WorkspaceResolver,
 } from "./workspace.js";
 
@@ -143,11 +139,8 @@ const FAILURE_QUESTION_AFTER = 10 * 60 * 1000;
 /** poll が受けた例外の本文。`String()` で文字にできない値(null prototype の object など)でも投げない —— poll の失敗の後始末は投げない(ADR 0294 決定1)。 */
 const pollFailureMessage = (err: unknown): string => {
   if (err instanceof Error) return err.message;
-  try {
-    return String(err);
-  } catch {
-    return Object.prototype.toString.call(err);
-  }
+  const text = tryRead("thrownText", () => String(err));
+  return text.ok ? text.value : Object.prototype.toString.call(err);
 };
 
 /** candidates を引くのに要る task の断面。queue の行(`BoardTask`)からも引けるので、
@@ -269,13 +262,11 @@ async function readClaudeUsage(
   // only if a second probe produces the definitive structured 401 evidence
   // (ADR 0070; the halt is resource-scoped since ADR 0098 決定6).
   if (resultText === null && cliAuth) {
-    let auth: CliAuthResult | undefined;
-    try {
-      auth = await cliAuth();
-    } catch (err) {
-      console.warn("[cli-auth] usage failure could not be classified", err);
-    }
-    if (auth) {
+    // Started inside the read, so a probe that throws before it returns its promise is an unreadable one too
+    const probe = await tryReadAsync("authProbe", Promise.resolve().then(cliAuth));
+    if (!probe.ok) console.warn("[cli-auth] usage failure could not be classified", probe.reason);
+    else {
+      const auth = probe.value;
       try {
         recordProbeBoardCall(db, "cli_auth_probe", auth, clock.now());
         if (auth.status === "unauthorized") quarantineCliAuthForProvider(db, "anthropic", clock.now());
@@ -283,7 +274,7 @@ async function readClaudeUsage(
           console.warn("[cli-auth] usage failure could not be classified", auth.reason);
         }
       } catch (err) {
-        console.warn(`[cli-auth] probe result (${auth.status}) could not be recorded`, err);
+        settleFailure("authProbeRecord", err, { logged: ({ error }) => console.warn(`[cli-auth] probe result (${auth.status}) could not be recorded`, error) });
       }
     }
   }
@@ -337,6 +328,8 @@ export interface Scheduler {
  *  drift と Gone は門が記録する。task の repo の食い違いは入口の読みが記録し、`repo` は入口の後の await で読んだ食い違いの中断だけ ——
  *  loop がそれを入口と同じ止まり(`stopForRepoDisagreement`)にする(ADR 0419 決定1・2)。 */
 type GateVerdict<T> = { pass: T } | { skip: "head" } | { skip: "gitHub"; ref: IssueReadRef; error: unknown } | { skip: "repo"; error: DeclaredRepoMismatchError };
+/** What stopping a place answers: the stop, or undefined when the session is over. */
+type PlaceStop = ResourceStop | undefined | Promise<ResourceStop | undefined>;
 /** 門を通った head が spawn へ運ぶもの。 */
 type TaskGated = { content: Partial<TaskContent>; parentBriefing: ParentBriefing | undefined; entered: EnteredPlace | undefined };
 
@@ -485,6 +478,8 @@ export function startScheduler(deps: {
   } = deps;
   let inFlight = false;
   let lastPollFailure: PollFailure | undefined;
+  /** The execution of `logged`: a hand of the pickup that failed is said in the log, and its stage goes on. */
+  const loggedAs = (failed: string) => ({ error }: Failure) => console.error(`[scheduler] ${failed}:`, error);
   /** 成功を挟まず続く失敗の計測(ADR 0294 決定2): 最初の失敗と回数。行と同じく memory だけ。 */
   let streak: { first: PollFailure; count: number } | undefined;
   /** slot を握る前の想定外の例外: 盤面は落とさず、行に残して次の poll に任せる。後始末の一撃の盤面のバグは runner が落ちた後始末に
@@ -509,9 +504,10 @@ export function startScheduler(deps: {
         now,
       );
     } catch (questionErr) {
-      console.error("[scheduler] could not raise the poll failure question:", questionErr);
+      settleFailure("pollFailureQuestion", questionErr, { logged: loggedAs("could not raise the poll failure question") });
     }
   };
+  const pollHands = { pollFailure: ({ error }: Failure) => pollFailed(error) };
   /** 本体に入った poll が投げずに終わった: 行と計測を戻し、開いた question を観測で決着させる(ADR 0184 決定5 の形)。 */
   const pollSucceeded = () => {
     lastPollFailure = streak = undefined;
@@ -520,7 +516,7 @@ export function startScheduler(deps: {
       const open = openQuarantineQuestion(db, "pollFailure", null);
       if (open) settleQuestionAsObserved(db, open.id, { kind: "quarantine_released", quarantine: "pollFailure", value: null }, clock.now());
     } catch (settleErr) {
-      console.error("[scheduler] could not settle the poll failure question:", settleErr);
+      settleFailure("pollFailureQuestion", settleErr, { logged: loggedAs("could not settle the poll failure question") });
     }
   };
   /** 成功を挟まず続く issue 展開の一時的失敗(ADR 0328 決定3)。poll の計測(`streak`)とは別の1本 —— 1本にすると片方の回復が
@@ -552,26 +548,12 @@ export function startScheduler(deps: {
   };
   /** pickup の GitHub の読み1つ: 網の結果を値で返し、答えたかの会計を足す。会計の DB 書き込みはどの try の中にも置かない ——
    *  その失敗は poll の throw であって GitHub の失敗に数えない(ADR 0328 決定6)。 */
-  async function readGitHub<T>(read: Promise<T>, checkedWorkspace?: WorkspaceConfig): Promise<{ value: T } | { error: unknown }> {
-    let result: { value: T } | { error: unknown };
-    try {
-      result = { value: await read };
-    } catch (error) {
-      result = { error };
-    }
-    // ADR 0444 決定4: registry の失敗は GitHub の天候ではない —— poll の catch に任せる
-    if ("error" in result && (raisedRegistryStop(result.error) || result.error instanceof DeclaredRepoMismatchError || result.error instanceof WorkspaceRepoMismatchError)) throw result.error;
-    if ("value" in result || result.error instanceof IssueGoneError) issueExpansionAnswered();
+  async function readGitHub<T>(running: Promise<T>, checkedWorkspace?: WorkspaceConfig): Promise<ReadResult<T>> {
+    const read = await tryReadAsync("issueRead", running);
+    if (read.ok || read.reason instanceof IssueGoneError) issueExpansionAnswered();
     // ADR 0399 決定3・5: a reply can arrive after the task's declaration has changed, including an old repo's Gone result.
-    if (checkedWorkspace?.checkDeclaredRepo) {
-      try {
-        workspaceNetworkDestination(checkedWorkspace);
-      } catch (error) {
-        if (error instanceof RemoteRepositoryMismatchError || error instanceof UnknownWorkspaceError) return result;
-        throw error;
-      }
-    }
-    return result;
+    if (checkedWorkspace?.checkDeclaredRepo) tryRead("issueDeclaration", () => workspaceNetworkDestination(checkedWorkspace));
+    return read;
   }
   const resumeTimer = createResumeTimers(clock, pollNow);
 
@@ -610,8 +592,7 @@ export function startScheduler(deps: {
       if (entrance.outcome === "stopped") return { skip: "head" };
       return { pass: entrance.outcome === "compared" ? entrance.entered : undefined };
     } catch (err) {
-      if (!(err instanceof PickupGateError)) throw err;
-      await quarantineWithRepoAccessGuidance(err.place, err, () => true);
+      await settleFailure("pickupEntrance", err, stopPlace());
       return { skip: "head" };
     }
   }
@@ -642,9 +623,22 @@ export function startScheduler(deps: {
     return taskIssueRef(db, task.id, number, place);
   }
 
-  /** ADR 0067 決定2: pickup の門と準備が落ちた瞬間の修復案内つき quarantine(人間担当の work の扉と共有)。 */
-  const quarantineWithRepoAccessGuidance = (workspace: WorkspaceConfig, err: unknown, live: () => boolean) =>
-    quarantineWithGuidance(db, github, workspace, err, () => clock.now(), live);
+  /** The executions of `placeQuarantine` and `guidedPlaceQuarantine`, for every stage of the pickup that names them. They stop the place the
+   *  gate's wrapper carries, else `at`; with neither, no place failed and the failure goes on to the next catch. Neither writes once the
+   *  session is over (`live`, #1973). */
+  const stopPlace = (at?: WorkspaceConfig, live: () => boolean = () => true) => {
+    const failed = ({ error, place = at }: Failure): WorkspaceConfig => {
+      if (!place) throw error;
+      return place;
+    };
+    return {
+      placeQuarantine: (failure: Failure): PlaceStop => {
+        const place = failed(failure);
+        return live() ? quarantineWorkspace(db, place.name, failure.error, clock.now()) : undefined;
+      },
+      guidedPlaceQuarantine: (failure: Failure): PlaceStop => quarantineWithRepoAccessGuidance(db, github, failed(failure), failure.error, () => clock.now(), live),
+    };
+  };
 
   /** `setting` は selector が pickup の瞬間に選んだ実行設定(ADR 0110 決定3)。
    *  adapter へそのまま運ぶ —— spawn 側で解決し直すと、除外の文脈を持たない再解決が
@@ -724,13 +718,7 @@ export function startScheduler(deps: {
         try {
           checks = await pickupGate(db, resolved, picked, base, () => clock.now(), boardState, live);
         } catch (err) {
-          return stopped(await settleFailure("pickupGate", err, {
-            guidedPlaceQuarantine: ({ error, place }) => {
-              // a failure outside the predicates names no place to stop —— the outer catch takes it
-              if (!place) throw error;
-              return quarantineWithRepoAccessGuidance(place, error, live);
-            },
-          }));
+          return stopped(await settleFailure("pickupGate", err, stopPlace(undefined, live)));
         }
         if (!live()) return;
         // ADR 0273 決定1・8: interview の root の最初の pickup は面接室を開く。作れなければ面接室(root id)の quarantine に落ちる
@@ -761,11 +749,7 @@ export function startScheduler(deps: {
           // その task だけの失敗(`TASK_FAILURES`)—— 名前の場所を quarantine しない
           if (taskFailureKind(err) !== undefined) throw err;
           // 止めるのは落ちた場所の名前(受験者は root id、ADR 0276 決定3)—— 門の包みが運ばなければ準備していた場所
-          return stopped(await settleFailure<"pickupPreparation", ResourceStop | undefined | Promise<ResourceStop | undefined>>("pickupPreparation", err, {
-            raisedStop: ({ cause }) => (cause as FirstCaptureRefusedError).stop,
-            placeQuarantine: ({ error, place: failed = place }) => quarantineWorkspace(db, failed.name, error, clock.now()),
-            guidedPlaceQuarantine: ({ error, place: failed = place }) => quarantineWithRepoAccessGuidance(failed, error, live),
-          }));
+          return stopped(await settleFailure("pickupPreparation", err, { ...stopPlace(place, live), raisedStop: ({ cause }): PlaceStop => (cause as FirstCaptureRefusedError).stop }));
         }
         if (!live()) return;
         const checkout = taskCheckoutPath(db, picked.id);
@@ -857,12 +841,9 @@ export function startScheduler(deps: {
   async function injectionQuery(task: Task): Promise<InjectionQuery | undefined> {
     if (!carriesHumanWords(db, task.id) || getDisplayLanguage(db) === "English") return undefined;
     if (!translationClient) return { reason: "throttled" };
-    try {
-      const outcome = await translateSource(db, translationClient, injectionQueryText(task), "English", () => clock.now());
-      return outcome.status === "translated" ? { view: outcome.text } : { reason: "throttled" };
-    } catch (err) {
-      return { reason: "failed", message: err instanceof Error ? err.message : String(err) };
-    }
+    const read = await tryReadAsync("injectionView", translateSource(db, translationClient, injectionQueryText(task), "English", () => clock.now()));
+    if (!read.ok) return { reason: "failed", message: read.reason instanceof Error ? read.reason.message : String(read.reason) };
+    return read.value.status === "translated" ? { view: read.value.text } : { reason: "throttled" };
   }
 
   /** The issue-backed pickup gate (issue #49 §5 / ADR 0016): an issue-backed
@@ -889,8 +870,8 @@ export function startScheduler(deps: {
     if (ref instanceof IssueRepoMismatchError) return unreadOwnIssue(head, ref);
     const read = await readGitHub(github.getIssue(ref), checked);
     // 文面の導出は読みの分類の外(ADR 0328 決定6)
-    if ("value" in read) return issueVersionGate(head, head, read.value, ref, (expansion) => ({ pass: expansion.content }));
-    const err = read.error;
+    if (read.ok) return issueVersionGate(head, head, read.value, ref, (expansion) => ({ pass: expansion.content }));
+    const err = read.reason;
     if (err instanceof IssueRepoMismatchError) return unreadOwnIssue(head, err);
     if (!(err instanceof IssueGoneError)) return { skip: "gitHub", ref, error: err };
     // 確定的失敗 (ADR 0016): the reference is dead for good, not this
@@ -949,7 +930,7 @@ export function startScheduler(deps: {
 
   /** 入口を通った head の名前の場所で `read` を読み、head を外すか(true)を返す。名前が registry から消えていればその名前を Quarantine にして外す。
    *  読めなければ、入口の他の項と同じく修復案内つきの workspace の Quarantine にして外す —— 内容を比べられないのは名前の場所の資源の故障で
-   *  (ADR 0492 決定1)、盤面全体の pickup を止めない。 */
+   *  (ADR 0492 決定1)、盤面全体の pickup を止めない。どの失敗がそうなるかは表の `pickupPlaceRead`。 */
   async function skipsAtPickupPlace(head: Task, entered: EnteredPlace | undefined, read: (named: WorkspaceConfig) => boolean | Promise<boolean>): Promise<boolean> {
     const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
     if (!resolve) return false;
@@ -958,8 +939,7 @@ export function startScheduler(deps: {
     try {
       return await read(entered ? enteredAt(entered, named) : named);
     } catch (err) {
-      if (err instanceof DeclaredRepoMismatchError || err instanceof WorkspaceRepoMismatchError) throw err;
-      await quarantineWithRepoAccessGuidance(named, err, () => true);
+      await settleFailure("pickupPlaceRead", err, stopPlace(named));
       return true;
     }
   }
@@ -999,10 +979,11 @@ export function startScheduler(deps: {
       const parentBriefing = await parentBriefingAtPickup(head, entered);
       return "pass" in parentBriefing ? { pass: { content: content.pass, parentBriefing: parentBriefing.pass, entered } } : parentBriefing;
     } catch (err) {
-      // ADR 0419 決定2: a re-registration in an await after the entrance aborts the read; the loop writes the entrance's stop for it
-      if (err instanceof DeclaredRepoMismatchError) return { skip: "repo", error: err };
-      if (err instanceof WorkspaceRepoMismatchError) return { skip: "head" };
-      throw err;
+      return settleFailure<"pickupTaskGates", GateVerdict<TaskGated>>("pickupTaskGates", err, {
+        // ADR 0419 決定2: a re-registration in an await after the entrance aborts the read; the loop writes the entrance's stop for it
+        repoDisagreement: ({ cause }) => ({ skip: "repo", error: cause as DeclaredRepoMismatchError }),
+        skipHead: () => ({ skip: "head" }),
+      });
     }
   }
 
@@ -1057,8 +1038,8 @@ export function startScheduler(deps: {
     const unread = (err: IssueRepoMismatchError) => ({ pass: { issue: { number: err.number, state: "unreadable" as const, repo: err.recorded } } });
     if (ref instanceof IssueRepoMismatchError) return unread(ref);
     const read = await readGitHub(github.getIssueWithState(ref), checked);
-    if ("error" in read) {
-      const err = read.error;
+    if (!read.ok) {
+      const err = read.reason;
       if (err instanceof IssueRepoMismatchError) return unread(err);
       if (err instanceof IssueGoneError && err.reason === "not_found") return { pass: { issue: { number: ref.number, state: "not_found" } } };
       return { skip: "gitHub", ref, error: err };
@@ -1263,11 +1244,9 @@ export function startScheduler(deps: {
         // Interview の子は pin で走り、学習器は選ばない —— 出所 interview を learner で上書きしない(ADR 0199 決定2)
         if (promoted && isWorkSide(task.type) && task.interview_target_id === null && pool.length > 0) {
           // 学習器が倒れたら表の先頭で走る —— 出所は表のままなので記録は偽らず、盤面も止まらない
-          try {
-            branched = branch(pool);
-          } catch (err) {
-            console.error(`[scheduler] learner failed for ${task.id}; running the table's choice:`, err);
-          }
+          const choice = tryRead("learnerChoice", () => branch(pool));
+          if (choice.ok) branched = choice.value;
+          else console.error(`[scheduler] learner failed for ${task.id}; running the table's choice:`, choice.reason);
         }
         return branched?.chosen ?? pool[0] ?? null;
       };
@@ -1277,11 +1256,14 @@ export function startScheduler(deps: {
         try {
           candidates = pairFiltered(task);
           return true;
-        } catch (error) {
-          if (!isUnresolvableAgentError(error)) throw error;
-          const assignee = resolveTaskAgent(task, worker.id, auditorName, interviewerName);
-          quarantineAgent(db, assignee, error, clock.now());
-          stopped.assignees.push(assignee);
+        } catch (err) {
+          settleFailure("pickupCandidates", err, {
+            agentQuarantine: ({ error }) => {
+              const assignee = resolveTaskAgent(task, worker.id, auditorName, interviewerName);
+              quarantineAgent(db, assignee, error, clock.now());
+              stopped.assignees.push(assignee);
+            },
+          });
           return false;
         }
       };
@@ -1377,8 +1359,12 @@ export function startScheduler(deps: {
         excludedTasks.push(head.id);
         if (verdict.skip === "gitHub") {
           gitHubUnreadable = true;
-          // ADR 0402 決定4: 版の不一致は天候ではない —— 展開失敗の streak に数えず、question は「gh の版」が持つ
-          if (!(verdict.error instanceof GhVersionError)) issueExpansionFailed(head.id, verdict.ref, verdict.error);
+          const { id } = head;
+          settleFailure("issueExpansion", verdict.error, {
+            countFailure: ({ error }) => issueExpansionFailed(id, verdict.ref, error),
+            // ADR 0402 決定4: 版の不一致は天候ではない —— 展開失敗の streak に数えず、question は「gh の版」が持つ
+            raisedStop: () => {},
+          });
         } else if (verdict.skip === "repo") {
           stopForRepoDisagreement(db, head, selectedWorkspaceName, verdict.error.message, clock.now());
         } else stopped = quarantineStops(db);
@@ -1397,13 +1383,13 @@ export function startScheduler(deps: {
         try {
           recordShadow(db, head.id, (branched ?? branch(selectable(candidates, entryExcluded))).shadow, clock.now(), pickupEventId);
         } catch (err) {
-          console.error(`[scheduler] learner shadow row failed for ${head.id}:`, err);
+          settleFailure("shadowRow", err, { logged: loggedAs(`learner shadow row failed for ${head.id}`) });
         }
       };
       afterPoll = await pickup(head, chosen, content, parentBriefing, entered, recordShadowRow);
     } catch (err) {
       succeeded = false;
-      pollFailed(err);
+      settleFailure("poll", err, pollHands);
       return { outcome: "threw", message: pollFailureMessage(err) };
     } finally {
       inFlight = false;
@@ -1413,7 +1399,7 @@ export function startScheduler(deps: {
     try {
       afterPoll?.();
     } catch (err) {
-      pollFailed(err);
+      settleFailure("poll", err, pollHands);
     }
     return SUCCEEDED;
   }
@@ -1467,10 +1453,10 @@ export function startScheduler(deps: {
       if (!ref || !github) throw new Error("no failed issue read is known since the board last started — this question settles once an issue expansion succeeds");
       const read = await readGitHub(github.getIssueWithState(ref));
       // ADR 0430 決定2: a reference the declaration no longer reads cannot show whether GitHub answers
-      if ("error" in read && read.error instanceof IssueRepoMismatchError) {
+      if (!read.ok && read.reason instanceof IssueRepoMismatchError) {
         throw new Error(`the last failed reference, issue #${ref.number}, is no longer read under its workspace's current declaration — this question settles once another issue expansion succeeds`);
       }
-      if ("error" in read && !(read.error instanceof IssueGoneError)) throw read.error;
+      if (!read.ok && !(read.reason instanceof IssueGoneError)) throw read.reason;
     },
   };
 }

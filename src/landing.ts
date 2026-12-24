@@ -94,7 +94,7 @@ import {
 } from "./tasks.js";
 import { stopResolverByBoard } from "./teardown.js";
 import { activeTriageSession } from "./triage.js";
-import { type ReadResult, tryRead, tryReadAsync } from "./unattended-failure.js";
+import { type ReadResult, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import type { StopSession } from "./watchdog.js";
 import type { LandingState, RootSettledByObservation, SettledByObservation } from "./wire-contract.js";
 import {
@@ -3159,13 +3159,8 @@ export function createLanding(deps: LandingDeps): Landing {
       if (!owner || !resolve) return false;
       // ADR 0504 決定3: 収束が退かせる前の窓に拾われる解き手 —— (書く先, 運ばれる側) がもう導かれなければ、checkout を開かずに cancel する。workspace を
       // 解けなければ判じない(下の読み直しへ)
-      let named: WorkspaceConfig | undefined;
-      try {
-        named = resolve(derivedWorkspace(deps.db, owner));
-      } catch {
-        named = undefined;
-      }
-      const retire = named && resolverRetirement(deps.db, named, head, now);
+      const named = tryRead("resolverTarget", () => resolve(derivedWorkspace(deps.db, owner)));
+      const retire = named.ok && resolverRetirement(deps.db, named.value, head, now);
       if (retire) {
         retire(deps.clock.now());
         return true;
@@ -3182,11 +3177,12 @@ export function createLanding(deps: LandingDeps): Landing {
         return getTask(deps.db, head.id)?.status !== "todo";
       } catch (error) {
         // 確かめられなければ拾わない —— 解き手は todo のまま次の pickup か tick を待つ。食い違いは tick と同じく根を止める
-        if (error instanceof DeclaredRepoMismatchError) {
-          if (!isMarked(owner.id)) stopForRepoMismatch(owner.id, error, deps.clock.now());
-        } else {
-          console.error(`[landing] the pickup re-read of PR #${owner.pr_number} (task ${owner.id}) failed; resolver ${head.id} waits for a later pickup:`, error);
-        }
+        settleFailure("resolverReread", error, {
+          stopRoot: ({ cause }) => {
+            if (!isMarked(owner.id)) stopForRepoMismatch(owner.id, cause as DeclaredRepoMismatchError, deps.clock.now());
+          },
+          resolverWaits: () => console.error(`[landing] the pickup re-read of PR #${owner.pr_number} (task ${owner.id}) failed; resolver ${head.id} waits for a later pickup:`, error),
+        });
         return true;
       }
     },
