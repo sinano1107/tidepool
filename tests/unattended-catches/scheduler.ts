@@ -1,0 +1,26 @@
+import type { Exception } from "../unattended-catch-guard.js";
+
+export default [
+  { fn: "pollFailureMessage", sites: ["catch folds"], kind: "notMoved", ticket: 5085, reason: "words a failure whose own text cannot be read" },
+  { fn: "allEntriesExcluded", sites: ["catch reads isUnresolvableAgentError; rethrows"], kind: "humanDoor", reason: "the queue reads of the WebUI and the management MCP" },
+  { fn: "readClaudeUsage", sites: ["catch folds"], kind: "notMoved", ticket: 5085, reason: "folds a failed read" },
+  { fn: "readClaudeUsage", sites: ["catch folds"], kind: "notMoved", ticket: 5085, reason: "swallows the failure of a hand that must not stop its stage" },
+  { fn: "startScheduler>pollFailed", sites: ["catch folds"], kind: "notMoved", ticket: 5085, reason: "swallows the failure of a hand that must not stop its stage" },
+  { fn: "startScheduler>pollSucceeded", sites: ["catch folds"], kind: "notMoved", ticket: 5085, reason: "swallows the failure of a hand that must not stop its stage" },
+  { fn: "startScheduler>readGitHub", sites: ["catch folds"], kind: "notMoved", ticket: 5085, reason: "folds a failed read" },
+  { fn: "startScheduler>readGitHub", sites: ["read raisedRegistryStop", "read DeclaredRepoMismatchError", "read WorkspaceRepoMismatchError"], kind: "notMoved", ticket: 5085, reason: "looks at a failure a catch returned as a value" },
+  { fn: "startScheduler>readGitHub", sites: ["catch reads RemoteRepositoryMismatchError, UnknownWorkspaceError; rethrows"], kind: "notMoved", ticket: 5085, reason: "folds a family it picks itself and rethrows the rest" },
+  { fn: "startScheduler>pickupEntranceOf", sites: ["catch reads quarantineWithRepoAccessGuidance; folds; rethrows"], kind: "notMoved", ticket: 5085, reason: "chooses a destination itself" },
+  { fn: "startScheduler>quarantineWithRepoAccessGuidance", sites: ["read quarantineWithGuidance"], kind: "notMoved", ticket: 5085, reason: "hands a caught failure on to the shared repair guidance" },
+  { fn: "startScheduler>pickup", sites: ["catch folds; hands over"], kind: "conformsOutOfSight", reason: "returns first when the session is already over (#1973) and settles the failures that are the task's own, which only the pickup looks at (`TASK_FAILURES`, ADR 0522 決定8)" },
+  { fn: "startScheduler>injectionQuery", sites: ["catch folds"], kind: "notMoved", ticket: 5085, reason: "folds a failed read" },
+  { fn: "startScheduler>skipsAtPickupPlace", sites: ["catch reads DeclaredRepoMismatchError, WorkspaceRepoMismatchError, quarantineWithRepoAccessGuidance; folds; rethrows"], kind: "notMoved", ticket: 5085, reason: "chooses a destination itself" },
+  { fn: "startScheduler>taskGates", sites: ["catch reads DeclaredRepoMismatchError, WorkspaceRepoMismatchError; rethrows"], kind: "notMoved", ticket: 5085, reason: "chooses a destination itself" },
+  { fn: "startScheduler>poll>pick", sites: ["catch folds"], kind: "notMoved", ticket: 5085, reason: "folds a failed read" },
+  { fn: "startScheduler>poll>loadCandidates", sites: ["catch reads isUnresolvableAgentError; rethrows"], kind: "notMoved", ticket: 5085, reason: "chooses a destination itself" },
+  { fn: "startScheduler>poll", sites: ["read GhVersionError"], kind: "notMoved", ticket: 5085, reason: "looks at a failure a catch returned as a value" },
+  { fn: "startScheduler>poll", sites: ["catch folds", "catch folds"], kind: "notMoved", ticket: 5085, reason: "chooses a destination itself" },
+  { fn: "startScheduler>poll>recordShadowRow", sites: ["catch folds"], kind: "notMoved", ticket: 5085, reason: "swallows the failure of a hand that must not stop its stage" },
+  { fn: "startScheduler>loggedEnd", sites: [".then folds"], kind: "outsideStages", reason: "the poll's trigger waits for a poll to end, not for its result (#3711)" },
+  { fn: "startScheduler>pollNow", sites: [".catch folds"], kind: "outsideStages", reason: "the poll's trigger, called from an interval (#4029)" },
+] satisfies Exception[];

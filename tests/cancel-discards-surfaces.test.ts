@@ -26,16 +26,20 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("GET /api/tasks/:id・question の読み・管理MCP の get_task / list_board に discards、cancel_task の ack に discarded が載る", async () => {
-  t = await bootTidepool();
+/** 2つに分解した根と、cancel が捨てるその done の子。 */
+function rootWithDiscard() {
   const now = t.clock.now();
   const root = registerTask(t.db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
-  decomposeTaskViaWorker(t.db, root, { reason: "split", children: [{ title: "a", purpose: "p", completion_criteria: "c" }, { title: "b", purpose: "p", completion_criteria: "c" }] }, "deckhand", now);
-  const a = listChildren(t.db, root.id).find((c) => c.title === "a")!;
-  recordTaskBranchCreated(t.db, a.id);
-  completeOnTaskBranch(t.db, a, "deckhand", now);
-  const question = failureQuestion(t.db, root.id, now);
-  const discards = [{ id: a.id, title: "a" }];
+  const [a] = decomposeTaskViaWorker(t.db, root, { reason: "split", children: [{ title: "a", purpose: "p", completion_criteria: "c" }, { title: "b", purpose: "p", completion_criteria: "c" }] }, "deckhand", now);
+  recordTaskBranchCreated(t.db, a!.id);
+  completeOnTaskBranch(t.db, a!, "deckhand", now);
+  return { root, discards: [{ id: a!.id, title: "a" }] };
+}
+
+it("GET /api/tasks/:id・question の読み・管理MCP の get_task / list_board に discards、cancel_task の ack に discarded が載る", async () => {
+  t = await bootTidepool();
+  const { root, discards } = rootWithDiscard();
+  const question = failureQuestion(t.db, root.id, t.clock.now());
 
   expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json.discards).toEqual(discards);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.discards).toEqual(discards);
@@ -57,6 +61,18 @@ it("GET /api/tasks/:id・question の読み・管理MCP の get_task / list_boar
   } finally {
     await client.close();
   }
+});
+
+it("HTTP の cancel の応答は盤面の行だけで、捨てた done の work を載せない(ADR 0525 決定6)", async () => {
+  t = await bootTidepool();
+  const { root } = rootWithDiscard();
+
+  const { status, json } = await api(t.baseUrl, "POST", `/api/tasks/${root.id}/cancel`, {});
+
+  expect(status).toBe(200);
+  expect(json).toMatchObject({ id: root.id, status: "cancelled" });
+  // 応答のどの欄も task の読みにある —— `discarded` やそれを包む欄が載れば落ちる
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json).toMatchObject(json);
 });
 
 it("祖先の cancel の下の RCA の worker MCP は tools/list に分解の verb を出さず、complete_rca の説明は repair task と decompose に触れず、get_current_task は捨てた成果の欄を持たない —— 祖先の cancel の前は今どおり(ADR 0271 決定2 / ADR 0301 決定5)", async () => {

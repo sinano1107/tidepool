@@ -1,30 +1,10 @@
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import type ts from "typescript";
 import { beforeAll, describe, expect, it } from "vitest";
 import { findCurrentTimeDates, findSystemClockConstructions } from "./current-time-date-guard.js";
-
-const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, lib: ["lib.es2022.d.ts"], strict: true, types: [], noEmit: true };
-// lib の .d.ts は fixture ごとに parse し直すと遅いので、program を跨いで使い回す
-const libFiles = new Map<string, ts.SourceFile | undefined>();
-
-function programOf(source: string) {
-  const host = ts.createCompilerHost(options);
-  const fixture = "/fixture/a.ts";
-  const defaultGetSourceFile = host.getSourceFile;
-  host.getSourceFile = (fileName, languageVersion) => {
-    if (fileName === fixture) return ts.createSourceFile(fileName, source, languageVersion);
-    if (!libFiles.has(fileName)) libFiles.set(fileName, defaultGetSourceFile(fileName, languageVersion));
-    return libFiles.get(fileName);
-  };
-  const defaultFileExists = host.fileExists;
-  host.fileExists = (fileName) => fileName === fixture || defaultFileExists(fileName);
-  return ts.createProgram([fixture], options, host);
-}
+import { programOf, root, srcProgram } from "./ts-program.js";
 
 function detect(source: string, permanent: string[] = []) {
-  return findCurrentTimeDates(programOf(source), "/fixture", new Set(permanent));
+  return findCurrentTimeDates(programOf({ "/fixture/a.ts": source }), "/fixture", new Set(permanent));
 }
 
 describe("the current-time Date detector", () => {
@@ -180,7 +160,7 @@ describe("the SystemClock construction detector", () => {
     ["a default parameter", "export function f(clock = new SystemClock()) { return clock; }"],
     ["an alias", "const Wall = SystemClock; export const clock = new Wall();"],
   ])("reports %s", (_form, source) => {
-    expect(findSystemClockConstructions(programOf(`class SystemClock { now() { return new Date(); } } ${source}`), "/fixture")).toEqual(["a.ts"]);
+    expect(findSystemClockConstructions(programOf({ "/fixture/a.ts": `class SystemClock { now() { return new Date(); } } ${source}` }), "/fixture")).toEqual(["a.ts"]);
   });
 });
 
@@ -190,16 +170,10 @@ describe("the current-time Date guard over src", () => {
   // ADR 0404 決定4: 現在時刻でない事実の時刻。型では区別できないので、引数か欄の名で当て、理由を添える
   const permanent = new Map([["cliAuthExpiresAt", "a recorded expiry, not the current time"]]);
 
-  const root = fileURLToPath(new URL("..", import.meta.url));
   let program: ts.Program;
   // src の型検査は数秒かかり、vitest の既定(test 5 s、hook 10 s)に近い
   beforeAll(() => {
-    const config = ts.getParsedCommandLineOfConfigFile(join(root, "tsconfig.json"), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} });
-    if (!config) throw new Error("tsconfig.json did not parse");
-    const sources = readdirSync(join(root, "src"), { recursive: true, encoding: "utf8" })
-      .filter((name) => name.endsWith(".ts"))
-      .map((name) => join(root, "src", name));
-    program = ts.createProgram(sources, config.options);
+    program = srcProgram();
   }, 60_000);
 
   it("reports exactly the allowlist", { timeout: 60_000 }, () => {
