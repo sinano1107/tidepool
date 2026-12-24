@@ -1462,8 +1462,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     // entry is excluded) must not swallow the human's first ↑.
     const headBefore = pickableHead()?.id;
     const moved = moveTask(db, task, after, clock.now(), HUMAN_ACTOR_ID, "webui");
-    // Promoting another lineage waits for the next natural trigger (ADR 0119) — else every drag would double as a pickup request (ADR 0524 決定5)
-    const poll_fired = after === null && headBefore !== undefined && (headBefore === task.id || queueDescendants(db, task.id).some(({ id }) => id === headBefore));
+    // A move that changes the pickable head waits for the next natural trigger (ADR 0119) — else every drag would double as a pickup request (ADR 0524 決定5)
+    const poll_fired =
+      after === null && headBefore !== undefined && pickableHead()?.id === headBefore &&
+      (headBefore === task.id || queueDescendants(db, task.id).some(({ id }) => id === headBefore));
     if (poll_fired) pollNow();
     sendJson(res, { ...presentTask(db, moved, defaultAgentName, auditorName, interviewerName), poll_fired } satisfies WireContract["POST /api/tasks/:id/move"]);
   });
