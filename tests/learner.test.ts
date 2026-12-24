@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { Cause } from "../src/cause.js";
 import type { CodexAppServerProbe, CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import { type Db, openDb } from "../src/db.js";
@@ -6,13 +6,14 @@ import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { appendEvent, type EventPayload, listEventsOfKinds, type TaskScopedPayload } from "../src/events.js";
 import { applyExecutionSettingsChange, type ExecutionSetting } from "../src/execution-setting.js";
 import { episodeOutcome, type LearnerEpisode, loadEpisodes, loadSeeds, observedInTier, recommend, type Seed, selectorBranch } from "../src/learner.js";
+import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { listRoutingShadow } from "../src/routing-review.js";
 import { startScheduler, type TaskExecutionCandidates } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, completeInterview, completeTask, getTask, listBoard, listChildren, logDecision, pickupTask, registerTask } from "../src/tasks.js";
 import { type Tier, tierIdOf } from "../src/tier.js";
-import { recordTaskCheckoutTip, releaseWorkspace, stampTaskRecord, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { recordTaskCheckoutTip, releaseWorkspace, stampTaskRecord, taskRunPlace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { FakeClock, fakeContainers, healthyOpenai, listedOpenaiModels, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { bundledObjection, completeAtGate, executionSetting, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, POSED_HEAD, poseAccepted, QUIET_EXIT, REPORT_ONLY_COMPLETION, settleReview, tempDirSync, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
@@ -271,7 +272,7 @@ const WORKER = "fake-worker";
 type Board = { db: Db; clock: FakeClock };
 
 /** 自前の db に scheduler を直接組む(pickup だけが要るので、server の合成は通さない)。 */
-function scheduledBoard(options: { candidates?: TaskExecutionCandidates; workspace?: WorkspaceConfig; openaiUsage?: CodexAppServerProbe } = {}) {
+function scheduledBoard(options: { candidates?: TaskExecutionCandidates; workspace?: WorkspaceConfig; resolveWorkspace?: WorkspaceResolver; openaiUsage?: CodexAppServerProbe } = {}) {
   const db = openDb(":memory:");
   const clock = new FakeClock();
   const worker = new ScriptedWorker(clock);
@@ -292,6 +293,7 @@ function scheduledBoard(options: { candidates?: TaskExecutionCandidates; workspa
     onInstructionStop: () => {},
     taskExecutionCandidates: options.candidates ?? implicitTaskExecutionCandidates(db),
     workspace: options.workspace,
+    resolveWorkspace: options.resolveWorkspace,
     openaiUsage: options.openaiUsage,
   });
   onTestFinished(() => {
@@ -635,6 +637,43 @@ it("昇格中も学習器の選択は Throttle の除外を通る —— 選ん�
   // 候補数は除外を当てた後の行の数 —— openai が外れて opus の1行だけ
   expect(shadowRows(b).at(-1)).toMatchObject({ task_id: later.id, recommended: cellOf(opus), actual: cellOf(opus), candidates: 1 });
 });
+
+// 学習器は、head と同じ workspace の session の記録を比べるときだけ宣言を引く —— 候補を引いた後の最初の解決がそれで、そこだけが落ちる盤面
+it.each([
+  ["昇格中", "registry の止まり", true, () => new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" })],
+  ["昇格中", "盤面のバグ", true, () => new TypeError("a board bug")],
+  ["昇格前", "盤面のバグ", false, () => new TypeError("a board bug")],
+])("%sの学習器が%sで落ちても、pickup は表の先頭の設定で進み、shadow 行は残らない", async (_when, _failure, promoted, failure) => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => void vi.restoreAllMocks());
+  const reef = await makeWorkspace("reef");
+  let failing = false;
+  const b = scheduledBoard({
+    openaiUsage: healthyOpenai,
+    candidates: () => {
+      failing = true;
+      return [opus, sol];
+    },
+    resolveWorkspace: () => {
+      const thrown = failing && failure();
+      failing = false;
+      if (thrown) throw thrown;
+      return reef;
+    },
+  });
+  if (promoted) promote(b);
+  const inReef = (title: string) => registerTask(b.db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: "reef" }, b.clock.now(), ...HUMAN_WEBUI);
+  const earlier = pickupTask(b.db, inReef("earlier"), WORKER, b.clock.now())!;
+  stampTaskRecord(b.db, earlier.id, reef);
+  recordSpawn(b, earlier.id, { ...cellOf(sol), tier_id: sol.tier_id });
+  accept(b, earlier.id);
+
+  const later = inReef("later");
+  await b.clock.advance(HOUR);
+
+  await vi.waitFor(() => expect(settingsOf(b, later.id)).toEqual(opus));
+  expect(shadowRows(b)).toEqual([]);
+}, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("別タスクの entry への帰責は、id 窓が重なっても開いたままの session の episode に混ざらない —— cause はタスクの照合で決まる(loadEpisodes)", () => {
   const b = bareBoard();

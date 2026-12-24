@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
 import { openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { CheckoutHostError, CheckoutUnreadableError, GitToolError } from "../src/git.js";
@@ -6,11 +7,14 @@ import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { openQuarantineValues } from "../src/quarantine.js";
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
+import { SkillNameOverlapError } from "../src/skill-injection.js";
 import { Slot } from "../src/slot.js";
 import { getTask, listChildren, registerTask, type Task } from "../src/tasks.js";
 import { RecordContainerError } from "../src/transcript-store.js";
 import { queueReturnHandler, recordContainerHaltHandler, spawnFailureHandler } from "../src/watchdog.js";
+import { WithheldSectionsMismatchError } from "../src/withheld-sections.js";
 import { NamedPlaceFetchError, NamedPlaceSideError, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
+import { BoardStateOverlapError } from "../src/workspace-create.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, shimGit } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -99,6 +103,8 @@ const rememberedRepo = () => new WorkspaceRepoMismatchError("workspace reef reme
 it.each([
   ["git の道具の失敗", gitTool, placeStopped(true)],
   ["宣言が覚えた repo と違う失敗", rememberedRepo, placeStopped(false)],
+  ["所属の印の食い違い", () => new BelongingMarkMismatchError("/reef", "home-b", "home-a"), placeStopped(false)],
+  ["盤面の固定点との交差", () => new BoardStateOverlapError("reef overlaps the registry clone"), placeStopped(false)],
   ["型の無い失敗", () => new TypeError("a board bug"), placeStopped(true)],
   ["host の失敗", () => new CheckoutHostError("the host is out of space"), spawnFailed],
 ])("門の項が%sで落ちたときの行き先", async (_family, failure, outcome) => {
@@ -112,6 +118,8 @@ it.each([
   ["名前の場所の側の失敗", () => new NamedPlaceSideError("the protected branch cannot be checked out"), placeStopped(true)],
   ["宣言が覚えた repo と違う失敗", rememberedRepo, placeStopped(false)],
   ["宣言と実態のずれ", () => new RemoteRepositoryMismatchError("the registered checkout path changed"), placeStopped(false)],
+  ["worker に届けない節の宣言の不一致", () => new WithheldSectionsMismatchError("the declared heading is gone", "the declared heading is gone"), placeStopped(false)],
+  ["保護ブランチの skill の名前の重なり", () => new SkillNameOverlapError("two skills share a name"), placeStopped(false)],
   ["型の無い失敗", () => new TypeError("a board bug"), placeStopped(true)],
 ])("準備が%sで落ちたときの行き先", async (_family, failure, outcome) => {
   const b = await board(await gitHubWorkspace(), { at: "preparation", failure: failure() });
