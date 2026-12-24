@@ -5819,7 +5819,7 @@ export function buildWorkspaceResolver(
  *  never escapes to the caller; it quarantines the name in its place and the
  *  caller treats the workspace step as absent for this cycle. A human's own
  *  synchronous request (registration, a quarantine/merge answer) is not this
- *  seam — those fail fast with a DomainError instead (ADR 0009). `onStop` は止めた資源を pickup の呼び手へ渡す(ADR 0274)。
+ *  seam — those fail fast with a DomainError instead (ADR 0009). `onStop` は止めた資源を呼び手へ渡す(ADR 0274)。
  *  ADR 0363 決定2: worker の verb は呼ばない —— 走った後の drift の観測者は後始末、session の後に PR が待つ間は landing の
  *  2 つの poll で(ADR 0366 決定4)、verb は資源の停止を登録しない(拒むか回収する、ADR 0424 決定2・3)。 */
 export function resolveOrQuarantine(

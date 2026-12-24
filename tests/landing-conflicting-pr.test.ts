@@ -143,6 +143,23 @@ it.each([
   expect(mergeQuestions(c.db).map(({ recommendation }) => recommendation)).toEqual(["hold"]);
 });
 
+it("追いつきを撃つ収束が落ちても、tick は落ちずに理由を log に出し、次の tick が読み直して撃つ", async () => {
+  const c = await prOnMovedProtected("conflicting-catch-up-threw", "auto_if_ci_green");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  const failure = new Error("the running poll could not be awaited");
+  const pickupIdle = vi.fn<() => Promise<void>>().mockRejectedValueOnce(failure).mockResolvedValue();
+  const landing = createLanding({ defaultAgentName: "tako", db: c.db, clock: c.clock, workspace: c.workspace, github: c.github, resolveAuthority: () => profile("auto_if_ci_green"), pickupIdle });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await landing.tick("auto_merge");
+
+  expect(logged.mock.calls).toEqual([[expect.stringContaining("the catch-up the tick asked for"), failure]]);
+  expect(c.resolvers()).toEqual([]);
+
+  await landing.tick("auto_merge");
+  expect(c.resolvers()).toHaveLength(1);
+});
+
 it("MERGEABLE の PR には追いつきを撃たず、今どおり merge する", async () => {
   const c = await prOnMovedProtected("conflicting-queue-mergeable", "auto_if_ci_green");
 

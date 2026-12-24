@@ -12,10 +12,9 @@ import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-r
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import {
-  appendEvent, type EventOrigin, type EventRowOf, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type TaskScopedPayload,
-  type UncheckedProtectedBranch,
+  appendEvent, type EventOrigin, type EventRowOf, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type ResourceStop,
+  type TaskScopedPayload, type UncheckedProtectedBranch,
 } from "./events.js";
-import { GhVersionError } from "./gh-cli-version.js";
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import {
   cancelledChecks, ciRepairVerdict, codeFailures, commitCiVerdict, forkPrCredentialRefusal, type GitHubClient, isPursuedCiRed, type PrCheck, type PrHeadRef, 
@@ -30,9 +29,8 @@ import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
 import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked, taskIdOfBranch } from "./pickup-predicates.js";
 import { openQuarantineQuestion, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
-import { type AuthorityProfile, isUnresolvableAgentError, type MergeDial, type RegistryCandidates } from "./registry.js";
+import type { AuthorityProfile, InvalidAgentDefinitionError, MergeDial, RegistryCandidates, UnknownAgentError } from "./registry.js";
 import { registryUnreadableOpen } from "./registry-unreadable.js";
-import { raisedRegistryStop } from "./registry-unreadable-error.js";
 import { repositoryLabel } from "./repo-access.js";
 import { unsettledSql } from "./task-status.js";
 import {
@@ -142,7 +140,6 @@ import {
   taskBranch,
   taskBranchExists,
   taskBranchTip,
-  UnknownWorkspaceError,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
   type WorkspaceResolver,
@@ -322,7 +319,7 @@ function declinedContentChanged(
   if (declined.tip === null || !resolve) return true;
   if (declined.outside?.sha !== current.outside?.sha || declined.outside?.kind !== current.outside?.kind) return true;
   if (branchSet(declined.missing_branches) !== branchSet(current.missing_branches)) return true;
-  return questionTip(task.id, () => resolve(task.workspace)) !== declined.tip;
+  return resolvedQuestionTip(task, resolve) !== declined.tip;
 }
 
 /** ADR 0394 決定6: 根の断る記録のうち、`kind` の question を断った最新のもの —— 効いている間だけ返す。種類は記録が指す question から
@@ -1193,29 +1190,31 @@ function registerPrPromotionQuestion(
   );
 }
 
+function noTip(taskId: string, reason: unknown): null {
+  console.error(`[landing] could not read the tip of ${taskBranch(taskId)}:`, reason);
+  return null;
+}
+
 /** ADR 0394 決定1 / ADR 0370 決定1: 問う内容は基準と比べずに読む。完全修飾 ref の解決に他の ref の曖昧さは要らない。
- *  ADR 0403 決定1: 問いに写す tip の読み(と、断った記録の tip との比較)はこれ1つで、投げない —— workspace を解決できない・`.git` が無い・
- *  git が exit 1 以外で落ちたときは理由をログに1行出して null(問いには特定の sha を見せていない記録になり、断る回答は効かない)。
- *  ブランチが無い(git の exit 1)のは読めた答え。 */
-function questionTip(taskId: string, workspaceOf: () => WorkspaceConfig | undefined): string | null {
-  const noTip = (reason: unknown) => {
-    console.error(`[landing] could not read the tip of ${taskBranch(taskId)}:`, reason);
-    return null;
-  };
-  let workspace: WorkspaceConfig | undefined;
+ *  ADR 0403 決定1: 問いに写す tip の読みは(workspace の解決から始める `resolvedQuestionTip` も)これ1つで、投げない —— workspace を解決できない・
+ *  `.git` が無い・git が exit 1 以外で落ちたときは理由をログに1行出して null(問いには特定の sha を見せていない記録になり、断る回答は効かない)。
+ *  ブランチが無い(git の exit 1)のは読めた答え。transaction の最初の書き込みの後にも問うので catch を自分で持つ —— 何を畳むかは
+ *  `FAILED_READS.questionTip` が言う。 */
+function questionTip(taskId: string, workspace: WorkspaceConfig | undefined): string | null {
+  if (!workspace) return noTip(taskId, "no workspace is configured");
   try {
-    workspace = workspaceOf();
-  } catch (error) {
-    return noTip(error);
-  }
-  if (!workspace) return noTip("no workspace is configured");
-  try {
-    if (lstatSync(join(workspace.path, ".git"), { throwIfNoEntry: false }) === undefined) return noTip(`${workspace.path} has no .git`);
+    if (lstatSync(join(workspace.path, ".git"), { throwIfNoEntry: false }) === undefined) return noTip(taskId, `${workspace.path} has no .git`);
     return git(workspace.path, "-c", "core.warnAmbiguousRefs=false", "rev-parse", "--verify", "--quiet", `refs/heads/${taskBranch(taskId)}`);
   } catch (error) {
     if ((error as { status?: number } | null)?.status === 1) return null;
-    return noTip(error);
+    return noTip(taskId, error);
   }
+}
+
+/** workspace をまだ解決していない読み手の `questionTip` —— 昇格失敗・断念の問い直しと、断った記録の tip との比較。 */
+function resolvedQuestionTip(task: Task, resolve: WorkspaceResolver | undefined): string | null {
+  const resolved = tryRead("questionTip", () => resolve?.(task.workspace));
+  return resolved.ok ? questionTip(task.id, resolved.value) : noTip(task.id, resolved.reason);
 }
 
 /** ADR 0079 決定3/4 / ADR 0229 決定4: retires a merge question whose PR turned out to be
@@ -1284,14 +1283,13 @@ export function registerLocalMergeQuestion(
 /** ADR 0289 決定3: hold の後に内容が変わった根の立て直しの purpose —— hold の head に無く、今のタスクブランチには届いた
  *  子孫のブランチ(届いた修理)を名指す。head が無いか比べられなければ、届いたものは名指さない。 */
 function reaskedLocalMergePurpose(db: Db, workspace: WorkspaceConfig, task: Task, head: string | null): string {
-  let arrived: string[] = [];
-  try {
-    if (head !== null) {
-      const notYet = new Set(contentLeftBehindLocally(db, workspace, task.id, taskBranch(task.id), "board"));
-      // hold の head は hold の時のローカルのタスクブランチ(盤面が書く値、ADR 0507 決定1)
-      arrived = contentLeftBehindLocally(db, workspace, task.id, head, "board").filter((id) => id !== task.id && !notYet.has(id));
-    }
-  } catch {}
+  const compared = tryRead("arrivedContent", () => {
+    if (head === null) return [];
+    const notYet = new Set(contentLeftBehindLocally(db, workspace, task.id, taskBranch(task.id), "board"));
+    // hold の head は hold の時のローカルのタスクブランチ(盤面が書く値、ADR 0507 決定1)
+    return contentLeftBehindLocally(db, workspace, task.id, head, "board").filter((id) => id !== task.id && !notYet.has(id));
+  });
+  const arrived = compared.ok ? compared.value : [];
   const root = taskBranch(task.id);
   return (
     `Landing of completed task "${task.title}" was held, but ${root} no longer matches (or could not be compared with) ` +
@@ -1425,20 +1423,19 @@ function prepareProtectedPrBaseFetch(db: Db, workspace: WorkspaceConfig, pr: PrD
   return sha === undefined ? undefined : prepareFetchCommitIfMissing(db, workspace, sha, auth, now, "origin");
 }
 
+/** ADR 0462 決定3: 読めない base でも問う経路は残し、読む必要がある merge の検査で止める。 */
 function prepareQuestionProtectedBaseFetch(db: Db, workspace: WorkspaceConfig, pr: PrDiff, auth: GitHubAuth | undefined, now: () => Date) {
-  const unreadable = (error: unknown) => {
-    // ADR 0462 決定3: 問う経路は残し、読む必要がある merge の検査で止める。
-    // ADR 0444 決定4: registry の失敗は止まりを立て済みなので、読めない base に数えず型のまま呼び手の catch に届ける。
-    if (raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof GhVersionError) throw error;
-    return undefined;
+  const preparing = prepareProtectedPrBaseFetch(db, workspace, pr, auth, now);
+  return preparing && prepareQuestionCommitFetch(preparing);
+}
+
+/** merge question を判じる commit の fetch: token の await の後、呼び手が ref を比べた同期区間で撃つ(ADR 0370 決定1)。取れなくても問う ——
+ *  何を「取れない」に数えるかは `FAILED_READS.questionCommitFetch` が言う。 */
+async function prepareQuestionCommitFetch(preparing: Promise<() => void>): Promise<() => void> {
+  const prepared = await tryReadAsync("questionCommitFetch", preparing);
+  return () => {
+    if (prepared.ok) tryRead("questionCommitFetch", prepared.value);
   };
-  return prepareProtectedPrBaseFetch(db, workspace, pr, auth, now)?.then((fetch) => () => {
-    try {
-      fetch();
-    } catch (error) {
-      unreadable(error);
-    }
-  }, unreadable);
 }
 
 export type MergeReferenceCheck = { head: string; base: string; warning?: MergeReferenceWarning };
@@ -1469,6 +1466,7 @@ function checkMergeReferences(workspace: WorkspaceConfig, pr: PrDiff, previous?:
   };
 }
 
+/** transaction の最初の書き込みの後にも問うので catch を自分で持つ —— 何を畳むかは `FAILED_READS.questionReferences` が言う。 */
 function tryCheckMergeReferences(workspace: WorkspaceConfig, pr: PrDiff): MergeReferenceCheck | undefined {
   try {
     return checkMergeReferences(workspace, pr);
@@ -1485,17 +1483,16 @@ function reviewHumanMergePaths(workspace: WorkspaceConfig, pr: PrDiff | undefine
   if (pr.base.branch !== expected) return { kind: "retargeted", actual: pr.base.branch, expected };
   const baseSha = protectedPrBaseSha(workspace, pr);
   if (baseSha === undefined || !COMMIT_OID.test(pr.head)) return { kind: "unreadable" };
-  try {
+  const read = tryRead("humanMergePaths", () => {
     const { base, tip, delta } = judgedTip(workspace, baseSha, pr.head);
     // ADR 0448 決定3: 指示の file に触れる PR は書き手を問わず人間の merge を待つ。
-    const paths = new Set([
+    return [...new Set([
       ...humanMergePathChanges(delta, workspace.human_merge_paths ?? []),
       ...changedInstructionFiles(workspace, delta, [base, baseSha, tip]).map(({ path }) => path),
-    ]);
-    if (paths.size > 0) return { kind: "matches", paths: [...paths] };
-  } catch {
-    return { kind: "unreadable" };
-  }
+    ])];
+  });
+  if (!read.ok) return { kind: "unreadable" };
+  return read.value.length > 0 ? { kind: "matches", paths: read.value } : undefined;
 }
 /** 書き換えの question の盤面の部分が名指す欠けたブランチ(ADR 0394 決定1)。無ければ null。 */
 function missingBranchesOf({ droppedBranches, unpushedBranches }: OutsidePush): string[] | null {
@@ -1524,7 +1521,7 @@ function askMerge(
   // ADR 0394 決定1: 外の head を先に言い、CI や面の変化は後ろに添える。ADR 0516 決定6: CI の赤には、盤面が merge しないことも添える
   const purpose = outsideBody === undefined ? `${prompt!.detail} ${prompt!.question}`
     : prompt === undefined ? outsideBody : `${outsideBody}\n\n${prompt.detail}${prompt.reason === "ci_red" ? ` ${prompt.question}` : ""}`;
-  const tip = questionTip(task.id, () => workspace);
+  const tip = questionTip(task.id, workspace);
   const base = { pr, tip, reason: prompt?.reason ?? "outside_head" as const };
   const content: PrMergeQuestionContent = origin.kind === "rewritten"
     ? { ...base, outside: { kind: "rewritten", sha: head }, missingBranches: missingBranchesOf(origin.outside) }
@@ -1647,14 +1644,10 @@ export function refuseUnaskedHead(
   const closing = replaced ? ` This question is closed — question ${asked} now asks about this head; answer \`merge\` there to merge it.` : "";
   const lastPushed = origin.kind === "rewritten" ? origin.outside.lastPushed : origin.lastPushed;
   const subject = unrecordedHeadText.subject(prNumber, head, headRef);
-  let commits: string[] | undefined;
-  if (lastPushed !== undefined) {
-    try {
-      commits = git(workspace.path, "log", "--format=%H %s", `${lastPushed}..${head}`).split("\n").filter(Boolean);
-    } catch {
-      // 最後に push した値か head が手元に無い —— 列挙できない
-    }
-  }
+  // 最後に push した値か head が手元に無ければ、列挙できない
+  const read = lastPushed === undefined ? undefined
+    : tryRead("outsideCommits", () => git(workspace.path, "log", "--format=%H %s", `${lastPushed}..${head}`).split("\n").filter(Boolean));
+  const commits = read?.ok ? read.value : undefined;
   const log = lastPushed === undefined ? "" : unrecordedHeadText.log(lastPushed, head);
   const more = commits !== undefined && commits.length > LISTED_COMMITS ? `; and ${commits.length - LISTED_COMMITS} more — see them with ${log}` : "";
   const listed = commits === undefined || commits.length === 0 ? "" : `${commits.slice(0, LISTED_COMMITS).join("; ")}${more}`;
@@ -1720,27 +1713,18 @@ export function createLanding(deps: LandingDeps): Landing {
   const workbenchBase = resolveWorkspacesBaseDir(deps.workspacesDir);
   const mergePathReview = (workspace: WorkspaceConfig, pr: PrDiff | undefined, dial: MergeDial | undefined) => {
     if (dial === "external" || workspace.repo === undefined) return undefined;
-    try {
-      return reviewHumanMergePaths(deps.resolveWorkspace?.(workspace.name) ?? workspace, pr);
-    } catch (error) {
-      // ADR 0444 決定1: 読めない path と数えれば auto-merge を取り下げて merge question を立てる —— 止まりは立て済みなので数えない
-      if (raisedRegistryStop(error)) throw error;
-      return { kind: "unreadable" } as const;
-    }
+    const review = tryRead("humanMergePathDeclaration", () => reviewHumanMergePaths(deps.resolveWorkspace?.(workspace.name) ?? workspace, pr));
+    return review.ok ? review.value : ({ kind: "unreadable" } as const);
   };
+  /** 根の今の merge の dial —— 人間の根には無い。引けなければ、その agent の Quarantine は着地の読み手(`readAuthority`)が立てる。 */
+  const readMergeDial = (task: Task) =>
+    tryRead("mergeDial", (): MergeDial | undefined => (isHumanAssigned(task) ? undefined : deps.resolveAuthority?.(task.assignee, task.type)?.merge));
   // The annotation must not block an already-required replacement question.
   const reviewMergePaths: Landing["reviewMergePaths"] = (workspace, task, pr) => {
-    let dial: MergeDial | undefined;
-    try {
-      dial = isHumanAssigned(task) ? undefined : deps.resolveAuthority?.(task.assignee, task.type)?.merge;
-    } catch {
-      return undefined;
-    }
-    try {
-      return mergePathReview(workspace, pr, dial);
-    } catch {
-      return { kind: "unreadable" };
-    }
+    const dial = readMergeDial(task);
+    if (!dial.ok) return undefined;
+    const review = tryRead("questionPathReview", () => mergePathReview(workspace, pr, dial.value));
+    return review.ok ? review.value : { kind: "unreadable" };
   };
   const readPrState = async (github: GitHubClient, workspace: WorkspaceConfig, number: number): Promise<PrStateRead> => {
     workspaceNetworkDestination(workspace);
@@ -1761,10 +1745,14 @@ export function createLanding(deps: LandingDeps): Landing {
     if (isHumanAssigned(task)) return { profile: undefined };
     try {
       return { profile: deps.resolveAuthority?.(task.assignee, task.type) };
-    } catch (err) {
-      if (!isUnresolvableAgentError(err)) throw err;
-      quarantineAgent(deps.db, err.agentName, err, now);
-      return { quarantinedAgent: err.agentName };
+    } catch (error) {
+      return settleFailure("landingAuthority", error, {
+        agentQuarantine: ({ cause }) => {
+          const { agentName } = cause as UnknownAgentError | InvalidAgentDefinitionError;
+          quarantineAgent(deps.db, agentName, cause, now);
+          return { quarantinedAgent: agentName };
+        },
+      });
     }
   };
   /** ADR 0217 決定1・2: いま着地しても無人 merge キューに入るかを読み直し、入らなければ
@@ -1844,10 +1832,10 @@ export function createLanding(deps: LandingDeps): Landing {
     /** 根の workspace の名前 —— 解決済みならその名前、まだなら静かな解決。解決できない根は Quarantine の名前を持たない。 */
     workspaceName: () => string | undefined;
   };
-  const readQuestionTip = (task: Task) => questionTip(task.id, () => buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace));
+  const readQuestionTip = (task: Task) => resolvedQuestionTip(task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
   const retireFailures = (taskId: string, ctx: RootContext) =>
     settlePrPromotionQuestionsAsObserved(deps.db, taskId, deps.clock.now(), ctx.answering);
-  const failed = (task: Task, reason: LandingFailureReason, error: unknown, ctx: RootContext): LandingVerdict => {
+  const failed = (task: Task, reason: LandingFailureReason, error: unknown, ctx: RootContext, repoMismatch = false): LandingVerdict => {
     const message = error instanceof Error ? error.message : String(error);
     // ADR 0482 決定5: 作業台へ倒れた事実は、回答の中(question を立てない)でも外でも根に刻む —— 印はこれと開いている昇格の question から導く
     if (error instanceof CatchUpConflictStop) recordBoardFact(task.id, { kind: "conflict_fell_to_workbench" });
@@ -1856,7 +1844,7 @@ export function createLanding(deps: LandingDeps): Landing {
     return stopOrAsk(ctx.workspaceName(), ctx.intake !== undefined || asked, () =>
       // ADR 0371 決定11: 作業台を開いた時点で question が立つ場面は、本文がその在り処を言う —— 追いつきの conflict(text A2)と出元 repo の盤面の
       // 知らない commit(text D1)の文そのもの。巻き戻しの文(text D2)も本文になる(ADR 0376 決定6)。食い違いの文は tick が立てる本文と同じにする
-      registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now(), error instanceof PromotionStopError || error instanceof DeclaredRepoMismatchError ? message : undefined, readQuestionTip(task), error instanceof DeclaredRepoMismatchError),
+      registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now(), error instanceof PromotionStopError || repoMismatch ? message : undefined, readQuestionTip(task), repoMismatch),
     ) ?? { kind: "failed", reason, error: message };
   };
   // ADR 0399 決定5: 食い違った根だけに問う。ADR 0456 決定3: 食い違いの question が開いている間は、中身が変わっても tick は問い直さない
@@ -1869,6 +1857,8 @@ export function createLanding(deps: LandingDeps): Landing {
       settleFailure("repoMismatchQuestion", questionError, { logged: () => console.error(`[landing] could not ask about the repo mismatch for root ${root}:`, questionError) });
     }
   };
+  /** The execution of the `convergenceHand` stage, shared by its catches: `failure` says which hand failed. */
+  const loggedAs = (failure: string) => ({ logged: ({ error }: Failure) => console.error(`[landing] ${failure}:`, error) });
   /** The execution of the `outsideScan` stage, shared by the scans' three catches: `scan` names the one that failed, and `open` says whether the
    *  record it scans is still open. */
   const outsideScan = (root: string, scan: string, open = () => true) => ({
@@ -1909,11 +1899,8 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   /** 根の workspace を解決する。解決できなければ undefined —— 解決の失敗は主経路の解決が扱う。 */
   const quietlyResolved = (task: Task) => {
-    try {
-      return buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace);
-    } catch {
-      return undefined;
-    }
+    const resolved = tryRead("landingRootWorkspace", () => buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace));
+    return resolved.ok ? resolved.value : undefined;
   };
   // ADR 0241 決定6: Quarantine が抱える根に着地の失敗 question を重ねない。
   const stopRootIfRefsMoved = (workspace: WorkspaceConfig) => {
@@ -1988,14 +1975,18 @@ export function createLanding(deps: LandingDeps): Landing {
         unposted = unposted.filter((id) => !taskIds.includes(id));
       }
     } catch (error) {
-      try {
-        const reason = error instanceof Error ? error.message : String(error);
-        const last = latestEventOfTask(deps.db, task.id, "pr_comment_failed");
-        if (last?.payload.reason === reason && last.payload.task_ids.join() === unposted.join()) return;
-        recordBoardFact(task.id, { kind: "pr_comment_failed", pr_number: prNumber, task_ids: unposted, reason });
-      } catch (recordError) {
-        console.error(`[landing] could not record the failed PR comment of root ${task.id}:`, recordError);
-      }
+      settleFailure("laterWorkComment", error, {
+        failureRecorded: () => {
+          try {
+            const reason = error instanceof Error ? error.message : String(error);
+            const last = latestEventOfTask(deps.db, task.id, "pr_comment_failed");
+            if (last?.payload.reason === reason && last.payload.task_ids.join() === unposted.join()) return;
+            recordBoardFact(task.id, { kind: "pr_comment_failed", pr_number: prNumber, task_ids: unposted, reason });
+          } catch (recordError) {
+            settleFailure("convergenceHand", recordError, loggedAs(`could not record the failed PR comment of root ${task.id}`));
+          }
+        },
+      });
     }
   };
   /** ADR 0516 決定2: 盤面が最後に push した head の、run が全部終わった後のコードの失敗か cancel だけ(1回の再実行だけをする)。外の head・
@@ -2246,14 +2237,6 @@ export function createLanding(deps: LandingDeps): Landing {
       inFlight.delete(rootId);
     };
   };
-  /** tick が読む根の今の merge の dial —— 人間の根と引けない dial は undefined(その agent の Quarantine は着地の読み手が立てる)。 */
-  const mergeDialOf = (task: Task): MergeDial | undefined => {
-    try {
-      return isHumanAssigned(task) ? undefined : deps.resolveAuthority?.(task.assignee, task.type)?.merge;
-    } catch {
-      return undefined;
-    }
-  };
   /** ADR 0482 決定4: 根の PR の読み `read` が言う外の変化 —— 外の merge・close、盤面の最後に push した値から外で動いた head。盤面自身の merge は外でない。
    *  ADR 0387 決定4 と Status 追記(2): 読みの await の後の同期区間で呼ぶ —— 印があるか、読む前の最後に push した値(`pushedBefore`)から変わって
    *  いれば盤面自身の push の途中か直後なので判じず、無ければ最後に push した値をその場で読む。 */
@@ -2437,17 +2420,12 @@ export function createLanding(deps: LandingDeps): Landing {
       if (!resolve) {
         return failed(task, "workspace_unavailable", "no workspace is configured for landing", ctx);
       }
-      let workspace: WorkspaceConfig;
-      try {
-        workspace = resolve(task.workspace);
-      } catch (err) {
-        if (!(err instanceof UnknownWorkspaceError)) throw err;
-        quarantineWorkspace(deps.db, err.workspaceName, err, deps.clock.now());
-        return quarantined("workspace", err.workspaceName);
-      }
-      resolvedWorkspace = workspace.name;
+      const stops: ResourceStop[] = [];
+      const named = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now(), (stop) => stops.push(stop));
+      if (!named) return quarantined("workspace", stops[0]!.value!);
+      resolvedWorkspace = named.name;
       // ADR 0399 決定3: この根の push・PR の作成・PR の読みは、行き先を読むたびに根の記録を今の宣言と比べる
-      workspace = checkedRoot(workspace, task.id);
+      const workspace = checkedRoot(named, task.id);
       const remoteBacked = isRemoteBacked(workspace);
       // ADR 0241 決定7: push しても積み残しが消えなければ、着地したとは言わない —— quarantine が抱えていなければ失敗 question を1回立てる
       const afterPush = (landed: LandingVerdict, pushed: string): LandingVerdict => {
@@ -2469,14 +2447,16 @@ export function createLanding(deps: LandingDeps): Landing {
               `has not reached ${root}. Answer \`retry\` and the board runs those merge backs again; a merge back that conflicts is ` +
               "resolved separately and does not refuse this answer.",
             deps.clock.now(),
-            questionTip(task.id, () => workspace),
+            questionTip(task.id, workspace),
             "left_behind",
           ),
         ) ?? { kind: "failed", reason: "content_left_behind", error: `pushed ${root}, but the content of ${branches} has not reached it` };
       };
       // lineage が読めなかった候補は、根かどうか分からないまま人間に見せる(根ごとの失敗)—— 門が閉じていれば、見せる前に待つ(ADR 0241 決定3)
       if (lineageError !== undefined) {
-        return rootStop(workspace.name, { record: true, quarantine: true }) ?? failed(task, "promotion_failed", lineageError, ctx);
+        const stopped = rootStop(workspace.name, { record: true, quarantine: true });
+        if (stopped) return stopped;
+        throw lineageError;
       }
       stopRootIfRefsMoved(workspace);
       // ADR 0500 決定4: merge を記録した根は、書く先の pass も内容の比較もせずに着地を終える。落ちた回の失敗は根の失敗の出口へ(`failed`)
@@ -2528,7 +2508,7 @@ export function createLanding(deps: LandingDeps): Landing {
             : `Workspace "${workspace.name}" is purely-local and has no GitHub merge surface ` +
               `for "${task.title}". Land its task branch on the protected branch now?`;
         // ADR 0405 決定5: 問うことと、それで閉じる失敗 question を1つの transaction で。tip は git を読むので transaction の前に
-        const tip = questionTip(task.id, () => workspace);
+        const tip = questionTip(task.id, workspace);
         deps.db.transaction(() => {
           registerLocalMergeQuestion(deps.db, task, purpose, deps.clock.now(), tip);
           retireFailures(task.id, ctx);
@@ -2602,31 +2582,22 @@ export function createLanding(deps: LandingDeps): Landing {
       ): Promise<LandingVerdict | string> => {
         const branch = taskBranch(task.id);
         // ADR 0376 決定2: 読めなかった head には push を撃たない(text D4)
-        const unread = (error: unknown) => {
-          return new Error(`could not read head repo ${headRepoLabel}'s ${branch} (${error instanceof Error ? error.message : String(error)}), so the board did not push.`);
+        const readable = <T>(read: ReadResult<T>): T => {
+          if (read.ok) return read.value;
+          throw new Error(`could not read head repo ${headRepoLabel}'s ${branch} (${read.reason instanceof Error ? read.reason.message : String(read.reason)}), so the board did not push.`);
         };
-        let head: string | undefined;
-        let fetchingHead: ReturnType<typeof prepareFetchCommitIfMissing>;
-        try {
-          head = pr?.head ?? (await readTaskBranchHead(deps.db, workspace, deps.githubAuth, branch, now));
-          fetchingHead = head === undefined ? undefined : prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now);
-        } catch (error) {
-          throw unread(error);
-        }
+        const head = pr?.head ?? readable(await tryReadAsync("headBeforePush", readTaskBranchHead(deps.db, workspace, deps.githubAuth, branch, now)));
+        const fetchingHead = head === undefined ? undefined : readable(tryRead("headBeforePush", () => prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now)));
         const fetchingBase = pr && prepareQuestionProtectedBaseFetch(deps.db, workspace, pr, deps.githubAuth, now);
         const [fetch, fetchBase] = fetchingHead || fetchingBase
-          ? await Promise.all([fetchingHead?.catch((error) => { throw unread(error); }), fetchingBase]) : [];
+          ? await Promise.all([fetchingHead && tryReadAsync("headBeforePush", fetchingHead).then(readable), fetchingBase]) : [];
         const closed = closedMergeAnswer();
         if (closed) return closed;
         const settled = recordedPrVerdict();
         if (settled) return settled;
         // head の読みと token の await の後、fetch が交渉用の ref を読む前・取り込み・追いつき・tip の読みの前(ADR 0370 決定1)
         stopRootIfRefsMoved(workspace);
-        try {
-          fetch?.();
-        } catch (error) {
-          throw unread(error);
-        }
+        if (fetch) readable(tryRead("headBeforePush", fetch));
         fetchBase?.();
         if (head === undefined) return "";
         const prNumber = task.pr_number;
@@ -2800,8 +2771,8 @@ export function createLanding(deps: LandingDeps): Landing {
           // 転送の後に失敗と報告された push(ADR 0243 決定2 の形)も、出元 repo に載っていれば盤面の push —— 印を持ったまま1度だけ読んで刻む。
           // 刻まなければ、次の tick と回答は盤面自身の commit を盤面の push していない head と読む(ADR 0387 決定1)。読めなければ刻まない
           if (!(error instanceof RootStopped)) {
-            const landed = await readTaskBranchHead(deps.db, workspace, deps.githubAuth, taskBranch(task.id), now).catch(() => undefined);
-            if (landed === sha) recordBoardFact(task.id, { kind: "pr_branch_pushed", pr_number: task.pr_number, sha });
+            const landed = await tryReadAsync("failedPushHead", readTaskBranchHead(deps.db, workspace, deps.githubAuth, taskBranch(task.id), now));
+            if (landed.ok && landed.value === sha) recordBoardFact(task.id, { kind: "pr_branch_pushed", pr_number: task.pr_number, sha });
           }
           throw error;
         } finally {
@@ -2874,25 +2845,18 @@ export function createLanding(deps: LandingDeps): Landing {
         let protectedWorkspace = deps.isProtectedWorkspace?.(workspace.name);
         const inspectPr = dial !== "external" && (dial !== undefined || protectedWorkspace || humanRoot);
         // ADR 0395 決定4: Check the actual PR diff, including when an earlier PR creation was recovered.
-        // ADR 0402 決定3: 版の門の拒否は読めなかった PR ではない —— 根は待ち、次の回の探索が作った PR を見つける(ADR 0241 決定4)。
-        // ADR 0444 決定4: registry の失敗も同じ —— 止まりは立て済みで、読めない PR に数えれば merge question を重ねる
-        const unreadable = (error: unknown) => {
-          if (raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof GhVersionError) throw error;
-          return undefined;
-        };
-        const openedPr = inspectPr ? await readPrState(github, workspace, prNumber).catch(unreadable) : undefined;
+        // ADR 0402 決定3 / ADR 0444 決定4: 版の門の拒否と registry の失敗は、読めなかった PR に数えない(`FAILED_READS.openedPrState`)—— 根は待ち、
+        // 次の回の探索が作った PR を見つける(ADR 0241 決定4)
+        const reread = inspectPr ? await tryReadAsync("openedPrState", readPrState(github, workspace, prNumber)) : undefined;
+        const openedPr = reread?.ok ? reread.value : undefined;
         if (inspectPr) {
           // ADR 0370 決定1 / ADR 0395 決定4: the new or recovered PR may already have a head absent from the checkout.
           const fetching = openedPr && protectedPrBaseSha(workspace, openedPr) !== undefined && COMMIT_OID.test(openedPr.head)
             ? prepareFetchCommitIfMissing(deps.db, workspace, openedPr.head, deps.githubAuth, now) : undefined;
           const fetchingBase = openedPr && prepareQuestionProtectedBaseFetch(deps.db, workspace, openedPr, deps.githubAuth, now);
-          const [fetchHead, fetchBase] = fetching || fetchingBase ? await Promise.all([fetching?.catch(unreadable), fetchingBase]) : [];
+          const [fetchHead, fetchBase] = fetching || fetchingBase ? await Promise.all([fetching && prepareQuestionCommitFetch(fetching), fetchingBase]) : [];
           stopRootIfRefsMoved(workspace);
-          try {
-            fetchHead?.();
-          } catch (error) {
-            unreadable(error);
-          }
+          fetchHead?.();
           fetchBase?.();
           protectedWorkspace = deps.isProtectedWorkspace?.(workspace.name);
         }
@@ -2913,10 +2877,15 @@ export function createLanding(deps: LandingDeps): Landing {
       }
     } catch (error) {
       if (error instanceof RootStopped) throw error;
-      // ADR 0402 決定3: 版の門が止めた根は昇格失敗の question を立てずに待ち、次の収束が撃ち直す。答えている回答は版の不一致を名指して拒まれる
-      if (error instanceof GhVersionError) throw new RootStopped({ kind: "quarantined", error: error.message });
       // 主経路の解決より前の断念・hold の枝で落ちた根も同じ失敗の出口を通る(ADR 0403 決定2)
-      return failed(task, "promotion_failed", error, ctx);
+      return settleFailure("rootLanding", error, {
+        // ADR 0402 決定3: 版の門が止めた根は昇格失敗の question を立てずに待ち、次の収束が撃ち直す。答えている回答は版の不一致を名指して拒まれる
+        rootWaits: ({ cause }) => {
+          throw new RootStopped({ kind: "quarantined", error: (cause as Error).message });
+        },
+        repoMismatch: () => failed(task, "promotion_failed", error, ctx, true),
+        promotionFailure: () => failed(task, "promotion_failed", error, ctx),
+      });
     }
   };
   /** ADR 0504 決定1・2・4: 収束が (書く先, 運ばれる側) をもう届いていない内容として導かない受け手を退かせ(解き手は cancel)、その組を名指す question
@@ -2929,12 +2898,9 @@ export function createLanding(deps: LandingDeps): Landing {
       byWorkspace.set(name, [...(byWorkspace.get(name) ?? []), held]);
     }
     for (const [name, held] of byWorkspace) {
-      let workspace: WorkspaceConfig;
-      try {
-        workspace = resolve(name);
-      } catch {
-        continue;
-      }
+      const resolved = tryRead("writeTargetWorkspace", () => resolve(name));
+      if (!resolved.ok) continue;
+      const workspace = resolved.value;
       if (workspaceNeedsHuman(deps.db, workspace.name) || !refsAsRecorded(workspace, "the pass that retires conflict receivers")) continue;
       for (const { id, resolver, ...pair } of held) {
         const retired = judgedPairRetirement(deps.db, workspace, pair, now);
@@ -2946,13 +2912,9 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   /** 書く先の pass の前の比較(ADR 0370 決定1)—— Quarantine に落とすものは比較自身が落とし、根ごとの食い違いは根の pass が名指す。比べられなければ false。 */
   const refsAsRecorded = (workspace: WorkspaceConfig, before: string) => {
-    try {
-      stopRootIfRefsMoved(workspace);
-      return true;
-    } catch (error) {
-      if (!(error instanceof RootStopped)) console.error(`[landing] could not compare the refs of workspace ${workspace.name} before ${before}:`, error);
-      return false;
-    }
+    const compared = tryRead("writeTargetRefs", () => stopRootIfRefsMoved(workspace));
+    if (!compared.ok && !(compared.reason instanceof RootStopped)) console.error(`[landing] could not compare the refs of workspace ${workspace.name} before ${before}:`, compared.reason);
+    return compared.ok;
   };
   /** The execution of the `writeTargetPass` stage, shared by its two catches. */
   const stopWriteTargets = (name: string) => ({ placeQuarantine: ({ error }: Failure) => quarantineWorkspace(deps.db, name, error, now()) });
@@ -2983,13 +2945,11 @@ export function createLanding(deps: LandingDeps): Landing {
     try {
       deliverToWriteTargets();
     } catch (error) {
-      console.error("[landing] the write-target pass failed; the next trigger runs it again:", error);
+      settleFailure("convergenceHand", error, loggedAs("the write-target pass failed; the next trigger runs it again"));
     }
-    let ids: string[];
-    try {
-      ids = landingCandidateIds(deps.db);
-    } catch (error) {
-      console.error("[landing] reading the landing roots failed; the next trigger runs the convergence again:", error);
+    const candidates = tryRead("landingCandidates", () => landingCandidateIds(deps.db));
+    if (!candidates.ok) {
+      console.error("[landing] reading the landing roots failed; the next trigger runs the convergence again:", candidates.reason);
       return [];
     }
     // ADR 0403 決定5: registry の止まりが開いていれば根を撃たずに終える —— どの根もどのみち registry を読めない。答えている回答は止まりを名指して拒む
@@ -3002,7 +2962,7 @@ export function createLanding(deps: LandingDeps): Landing {
     const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
     const verdicts: RootVerdict[] = [];
     // 候補ごとに、撃つ直前に根かを導く —— 同じ回で先に終わった根の子孫が、取り残されずにこの回で自分で根になる(ADR 0265 決定3・帰結)
-    for (const id of ids) {
+    for (const id of candidates.value) {
       const outcome: IntakeOutcome = { kept: [], takenIn: false };
       const record = (verdict: LandingVerdict) =>
         verdicts.push({
@@ -3031,24 +2991,28 @@ export function createLanding(deps: LandingDeps): Landing {
           record(error.verdict);
           continue;
         }
-        console.error(`[landing] landing root ${id} failed; the pass goes on with the rest:`, error);
-        // ADR 0394 決定4: 例外で verdict を落とすと、回答の拒否文が「根でなくなった」と事実と違うことを言う
-        const message = error instanceof Error ? error.message : String(error);
-        let verdict: LandingVerdict = { kind: "failed", reason: "landing_failed", error: `the board failed to land task ${id} (${message}); answer again` };
-        // ADR 0403 決定3: 想定外の例外でも、無人の回なら tip 無しの昇格失敗 question を立てる —— 開いた question がある根は撃たれないので重ねず、
-        // 答えている回答は拒否文で失敗を知る
-        try {
-          const task = getTask(deps.db, id);
-          const attended = [...answering.keys()].some((question) => answeredRootOf(deps.db, question) === id);
-          if (task && openPrPromotionQuestionIds(deps.db, id).length === 0) {
-            verdict =
-              stopOrAsk(quietlyResolved(task)?.name, attended, () => registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now())) ?? verdict;
-          }
-        } catch (questionError) {
-          console.error(`[landing] could not ask about the failed landing of root ${id}:`, questionError);
-        }
-        // ADR 0394 決定4: question の段が落ちても verdict は刻む
-        record(verdict);
+        settleFailure("rootPass", error, {
+          promotionFailure: () => {
+            console.error(`[landing] landing root ${id} failed; the pass goes on with the rest:`, error);
+            // ADR 0394 決定4: 例外で verdict を落とすと、回答の拒否文が「根でなくなった」と事実と違うことを言う
+            const message = error instanceof Error ? error.message : String(error);
+            let verdict: LandingVerdict = { kind: "failed", reason: "landing_failed", error: `the board failed to land task ${id} (${message}); answer again` };
+            // ADR 0403 決定3: 想定外の例外でも、無人の回なら tip 無しの昇格失敗 question を立てる —— 開いた question がある根は撃たれないので重ねず、
+            // 答えている回答は拒否文で失敗を知る
+            try {
+              const task = getTask(deps.db, id);
+              const attended = [...answering.keys()].some((question) => answeredRootOf(deps.db, question) === id);
+              if (task && openPrPromotionQuestionIds(deps.db, id).length === 0) {
+                verdict =
+                  stopOrAsk(quietlyResolved(task)?.name, attended, () => registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now())) ?? verdict;
+              }
+            } catch (questionError) {
+              settleFailure("convergenceHand", questionError, loggedAs(`could not ask about the failed landing of root ${id}`));
+            }
+            // ADR 0394 決定4: question の段が落ちても verdict は刻む
+            record(verdict);
+          },
+        });
       }
     }
     // ADR 0394 決定4: 回答が待つ根をこの回が飛ばしたなら、なぜかを verdict にする —— 回答はそれで拒まれる
@@ -3079,7 +3043,8 @@ export function createLanding(deps: LandingDeps): Landing {
       },
       run: async () => {
         if (!marked) return;
-        await landing.converge().catch((error: unknown) => console.error("[landing] the catch-up the tick asked for (a conflicting PR, or a CI restart after the protected branch turned green) failed; the next tick reads them again:", error));
+        await landing.converge().catch((error: unknown) =>
+          settleFailure("convergenceHand", error, loggedAs("the catch-up the tick asked for (a conflicting PR, or a CI restart after the protected branch turned green) failed; the next tick reads them again")));
       },
     };
   };
@@ -3225,7 +3190,8 @@ export function createLanding(deps: LandingDeps): Landing {
         // ADR 0482 決定9: `external` の開いている PR も conflict を読む。ADR 0502 決定2: この読みで見た決着も根へ刻む
         for (const { id, pr_number } of openPrRootsOffTheBoardSurfaces(deps.db)) {
           const task = getTask(deps.db, id)!;
-          if (mergeDialOf(task) !== "external") continue;
+          const dial = readMergeDial(task);
+          if (!dial.ok || dial.value !== "external") continue;
           try {
             const workspace = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
             if (!workspace) continue;

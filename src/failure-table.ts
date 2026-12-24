@@ -605,6 +605,49 @@ const LANDING_TICKS = {
   repoMismatchQuestion: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
 
+/** The convergence. Its other failures are in `WRITE_TARGET_PASS`, `REF_BASELINE` and `workspaceLookup`. */
+const CONVERGENCE = {
+  /** Reading the authority profile a root lands under, right before its surface is chosen. The auto-merge tick shares it. */
+  landingAuthority: {
+    ...allButUnclassified(unreached("passOn"), decided("passOn", "0433 決定2")),
+    stopRaised: decided("passOn", "0444 決定1"),
+    unresolvableAgent: decided("agentQuarantine", "0217 決定3"),
+  },
+  /** The boundary of one root's landing. `promotionFailure` and `repoMismatch` ask on that root, unless an open stop or an answer on its way has the
+   *  signal already; the two differ in the question's text and mark. `rootWaits` asks nothing. A root that the convergence itself stopped
+   *  (`RootStopped`) never gets here. */
+  rootLanding: {
+    // The check or the read that throws these two raised a stop, which the hand finds open
+    rememberedRepo: decided("promotionFailure", "0378 決定8"),
+    stopRaised: decided("promotionFailure", "0403 決定5"),
+    declaredRepo: decided("repoMismatch", "0399 決定5"),
+    ghVersion: decided("rootWaits", "0402 決定3"),
+    // ADR 0403 決定2 has one exit for every failure in the boundary. ADR 0433 決定3・4, ADR 0370 決定1 and ADR 0378 決定3 send some of these to the named
+    // place's Quarantine, and none says whether that reaches here
+    ...cells(copied("promotionFailure", 3946), "namedPlaceSide", "gitTool", "refsMoved", "drift", "remoteMismatch", "checkoutUnreadable"),
+    host: copied("promotionFailure", 5073),
+    // The row also holds the network failures until they have a type (#3999)
+    unclassified: decided("promotionFailure", "0403 決定2"),
+    ...cells(
+      unreached("promotionFailure"),
+      "remoteSide", "copyOverLimit", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark",
+    ),
+  },
+  /** One root of the pass, around that boundary: deriving the root, and what the boundary's own hands throw. */
+  rootPass: allButUnclassified(unreached("promotionFailure"), decided("promotionFailure", "0403 決定3")),
+  /** Commenting later work on a root's open PR. The failure is recorded on the root, and the next convergence comments again. */
+  laterWorkComment: {
+    // The check that throws it stopped the workspace
+    rememberedRepo: decided("failureRecorded", "0378 決定8"),
+    stopRaised: copied("failureRecorded", 5034),
+    ...cells(copied("failureRecorded", 5129), "drift", "declaredRepo", "remoteMismatch", "ghVersion", "unclassified"),
+    ...cells(unreached("failureRecorded"), ...notMetByGitHubCalls),
+  },
+  /** A hand whose failure must not stop the pass or the tick: the write-target pass as a whole, asking about a root that failed, recording a failed
+   *  comment, and the catch-up a tick asked for. */
+  convergenceHand: allButUnclassified(unreached("logged"), copied("logged", 5129)),
+} satisfies Record<string, Column>;
+
 /** Looking a workspace up by its name: only a name the registry does not hold stops it. ADR 0363 決定2 names the pickup and the teardown as the
  *  observers of a drift; ADR 0366 決定4 adds landing's polls. */
 const nameLookup = {
@@ -727,6 +770,7 @@ export const FAILURE_TABLE = {
   ...REF_BASELINE,
   ...WRITE_TARGET_PASS,
   ...LANDING_TICKS,
+  ...CONVERGENCE,
   ...TEARDOWN,
 };
 
@@ -790,7 +834,7 @@ const LANDING_READS = {
       "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
     ),
   },
-  /** Resolving the workspace of a landing candidate. */
+  /** Resolving the workspace of a landing candidate, there and where the convergence goes on without it. */
   landingRootWorkspace: {
     ...counted({ kind: "copied", issue: 5112 }, "stopRaised", "drift"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
@@ -876,7 +920,7 @@ const GITHUB_READS = {
 
 /** The reads of the write-target pass. Human doors share the last two. */
 const WRITE_TARGET_READS = {
-  /** Resolving a workspace the pass may write to; the pass leaves it out. */
+  /** Resolving a workspace the pass may write to, or where it may retire a conflict's receiver; the pass leaves it out. */
   writeTargetWorkspace: {
     ...counted({ kind: "copied", issue: 5112 }, "stopRaised", "drift"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
@@ -917,6 +961,100 @@ const WRITE_TARGET_READS = {
 } satisfies Record<string, ReadDeclaration>;
 
 const untypedOnly = (from: Provenance): ReadDeclaration => allButUnclassified<Provenance>({ kind: "unreached" }, from);
+
+/** The reads of the convergence. The auto-merge tick shares the ones a merge question is asked with, and the answer to a merge question some of those. */
+const CONVERGENCE_READS = {
+  /** The tip a question copies, from resolving the workspace. The question is asked all the same, without a tip. Asking may come after the first write
+   *  of its transaction, where `tryRead` must not run, so `questionTip` keeps its own catch around git and this says what it counts too. */
+  questionTip: {
+    ...untypedOnly({ kind: "decided", adr: "0403 決定1" }),
+    ...counted({ kind: "decided", adr: "0403 決定1" }, "gitTool", "host", "stopRaised", "drift"),
+  },
+  /** What has reached a held root since. The question asked again then names none of it. */
+  arrivedContent: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
+  },
+  /** Fetching a commit a merge question is judged by: the head of the PR just opened, or the PR's protected base. The question is asked all the same.
+   *  The four that pass are stops of their own (ADR 0444 決定4, ADR 0399 決定5, ADR 0378 決定8, ADR 0402 決定3). */
+  questionCommitFetch: {
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "drift", "remoteMismatch"),
+    // The row also holds the network failures until they have a type (#3999)
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Reading a PR back right after opening it. The same four pass: the PR stays unrecorded, and a later pass finds it. */
+  openedPrState: {
+    ...counted({ kind: "copied", issue: 5112 }, "drift", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted({ kind: "unreached" }, ...notMetByGitHubCalls),
+  },
+  /** Inspecting the commits' references for a merge question, which is then asked without the warning; the merge itself inspects them again
+   *  (`mergeReferenceCheck`). It too may come after a transaction's first write, so `tryCheckMergeReferences` keeps its own catch. */
+  questionReferences: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "checkoutUnreadable"),
+  },
+  /** The paths of a PR that need a human merge, by git. Unreadable needs one too. */
+  humanMergePaths: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
+  },
+  /** Looking up the current declaration that names those paths. `stopRaised` passes: counted, it would take a PR off the auto-merge queue
+   *  (ADR 0444 決定1). */
+  humanMergePathDeclaration: {
+    ...counted({ kind: "copied", issue: 5112 }, "drift"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Both, for a question that has to be asked anyway. Only what `humanMergePathDeclaration` lets through is left to count. */
+  questionPathReview: {
+    ...untypedOnly({ kind: "unreached" }),
+    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
+  },
+  /** A root's merge dial, where it only picks what to look at. Unreadable is no dial; `landingAuthority` stops the agent where the board acts on it. */
+  mergeDial: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "unresolvableAgent"),
+    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
+  },
+  /** The commits on a head that the board has no record of pushing. The refusal then names the command that lists them. */
+  outsideCommits: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
+  },
+  /** The head on GitHub before a push: the branch, then its commit. Unreadable fails the root with a text of its own, which leaves the type behind. */
+  headBeforePush: {
+    // The row also holds the network failures until they have a type (#3999); ADR 0376 決定2 decides those
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "decided", adr: "0376 決定2" }, "gitTool", "host"),
+    ...counted({ kind: "copied", issue: 5112 }, "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
+  },
+  /** The head on GitHub after a push that failed. Unreadable records no push, and the push's own failure goes on. */
+  failedPushHead: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
+  },
+  /** Comparing a workspace's refs before the write-target pass writes there. What stops the place is `landingRefCheck`'s; the row of `unclassified`
+   *  also holds the types it answers with, which only the landing looks at (ADR 0522 決定8). */
+  writeTargetRefs: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "decided", adr: "0378 決定8" }, "rememberedRepo"),
+  },
+  /** The roots a pass may land. Unreadable ends the pass, and the next trigger runs it again. */
+  landingCandidates: untypedOnly({ kind: "copied", issue: 5078 }),
+} satisfies Record<string, ReadDeclaration>;
 
 /** The reads of the pickup before it holds the slot, and the ones it shares with other processes and doors. */
 const PICKUP_READS = {
@@ -1126,5 +1264,6 @@ export const FAILED_READS = {
   ...PROBE_READS,
   ...REF_BASELINE_READS,
   ...WRITE_TARGET_READS,
+  ...CONVERGENCE_READS,
   ...TEARDOWN_READS,
 };

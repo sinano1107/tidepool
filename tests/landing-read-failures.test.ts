@@ -10,7 +10,7 @@ import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { DeclaredRepoMismatchError, stampTaskRecord, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { blockingRootTree, completedWork, GIT_FIXTURE_TEST_TIMEOUT, git, leaveBaseline, makeLandingWorkspace, shimGit, whenPrepared } from "./harness.js";
-import { attachUnsettledChild, convergeOn, finish, forkHead, landingWork, openBoard, openPushedPr, pushOutsideBoard } from "./landing-fixture.js";
+import { attachUnsettledChild, convergeOn, finish, forkHead, landingWork, openBoard, openPushedPr, promotionFailures, pushOutsideBoard } from "./landing-fixture.js";
 
 // What the landing's reads answer when they fail, for the families no other test covers (ADR 0522 決定6). This pins today's behaviour:
 // the issues named in the declarations (src/failure-table.ts) decide the ones marked "copied".
@@ -104,6 +104,24 @@ it.each(named(DRIFT, REGISTRY_STOP, REMEMBERED, REMOTE_MISMATCH, HOST, BUG))("%s
   whenPrepared(db, "t.pr_number AS prNumber", failing.arm);
 
   expect(await convergeOn(landing, root.id)).toEqual({ kind: "deferred", reason: "attached_children", count: 1 });
+});
+
+// ADR 0241 決定3
+it("lineage を読めない候補は、門が開いていれば昇格失敗 question を1枚立てる", async () => {
+  const { workspace } = await makeLandingWorkspace("lineage-read-failure-open-gate");
+  const { db, clock } = await openBoard();
+  const failing = failingOnceArmed(db, workspace, HOST);
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, github: new FakeGitHubClient(), resolveWorkspace: () => failing.workspace });
+  const root = landingWork(db, clock);
+  git(workspace.path, "branch", `task/${root.id}`);
+  stampTaskRecord(db, root.id, workspace);
+  finish(db, clock, root);
+  await leaveBaseline(db, workspace);
+  whenPrepared(db, "t.pr_number AS prNumber", failing.arm);
+
+  expect(await convergeOn(landing, root.id)).toEqual({ kind: "failed", reason: "promotion_failed", error: HOST.message });
+
+  expect(promotionFailures(db, root.id)).toHaveLength(1);
 });
 
 // ADR 0242 決定3
