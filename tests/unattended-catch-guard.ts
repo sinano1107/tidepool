@@ -1,5 +1,6 @@
 import { relative } from "node:path";
 import ts from "typescript";
+import { valueSymbolOf } from "./ts-program.js";
 
 /** A receiver of a failure that does not go through the failure table. `site` says what it does, without its line, so a list can name it. */
 export interface UntabledSite {
@@ -18,31 +19,33 @@ export type Exception = { fn: string; sites: string[]; reason: string } & (
         | "typesAtSource" // puts a type on the failure where it is thrown, so it is not a receiver
         | "answerOnly" // reads an exit code, an errno or a parse failure as an answer and folds nothing else
         | "notAFamilyQuestion" // reads a family type for another answer than the family; its callers are not reads
-        | "restReachesTable" // settles only what this process alone looks at and hands the rest to the table (ADR 0522 決定8)
+        | "conformsOutOfSight" // hands over or rethrows all but what ADR 0522 決定8 lets it settle, on a path this check cannot follow
         | "humanDoor" // reached only by a human door (ADR 0522 決定1)
         | "agentVerb" // reached only by an agent's verb (ADR 0522 決定1)
-        | "outsideStages" // reached only by an entrance with no stage: start-up, the poll's trigger (ADR 0522 決定1)
-        | "fromTheStart"; // where an ADR put the stop itself, or a span another ADR owns
+        | "outsideStages" // reached from an entrance with no stage, start-up or the poll's trigger, and from no unattended process (ADR 0522 決定1)
+        | "ownedByAnotherAdr"; // another ADR put the stop here, or owns the span
     }
 );
 
-/** The sites no entry covers, and the entries no site answers to. */
-export function compareWithLists(found: UntabledSite[], lists: Record<string, Exception[]>): { unlisted: string[]; stale: string[] } {
+/** The sites no entry covers, and the entries and the `outside` files (file → why no unattended process receives a failure there) no site answers to. */
+export function compareWithLists(found: UntabledSite[], lists: Record<string, Exception[]>, outside: Record<string, string> = {}): { unlisted: string[]; stale: string[] } {
   const entries = Object.entries(lists).flatMap(([file, exceptions]) => exceptions.flatMap(({ fn, sites }) => sites.map((site) => `${file} ${fn}: ${site}`)));
   const unlisted = found.filter(({ file, fn, site }) => {
+    if (file in outside) return false;
     const at = entries.indexOf(`${file} ${fn}: ${site}`);
     if (at >= 0) entries.splice(at, 1);
     return at < 0;
   });
-  return { unlisted: unlisted.map(({ file, line, fn, site }) => `${file}:${line} ${fn}: ${site}`), stale: entries };
+  const empty = Object.keys(outside).filter((file) => !found.some((site) => site.file === file));
+  return { unlisted: unlisted.map(({ file, line, fn, site }) => `${file}:${line} ${fn}: ${site}`), stale: [...entries, ...empty] };
 }
 
 /**
- * ADR 0522 決定9: the receivers in `targets` that settle a failure without the failure table. A receiver conforms when, on every path, the
+ * ADR 0522 決定9: the receivers that settle a failure without the failure table. A receiver conforms when, on every path, the
  * failure is handed to the table or rethrown as it was caught. `notFamilyQuestions` (`file function`) names the helpers that read a family type
  * for another answer than the family; calling one is not a read.
  */
-export function findUntabledSites(program: ts.Program, root: string, targets: ReadonlySet<string>, notFamilyQuestions: ReadonlySet<string> = new Set()): UntabledSite[] {
+export function findUntabledSites(program: ts.Program, root: string, notFamilyQuestions: ReadonlySet<string> = new Set()): UntabledSite[] {
   const checker = program.getTypeChecker();
   const found: UntabledSite[] = [];
 
@@ -100,20 +103,34 @@ export function findUntabledSites(program: ts.Program, root: string, targets: Re
     }
     return [at];
   };
-  const valueSymbol = (node: ts.Node): ts.Symbol | undefined =>
-    ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
   const standsFor = (expression: ts.Expression, names: ReadonlySet<ts.Symbol>, exact = false): boolean => {
-    const named = (value: ts.Expression) => ts.isIdentifier(value) && names.has(valueSymbol(value)!);
+    const named = (value: ts.Expression) => ts.isIdentifier(value) && names.has(valueSymbolOf(checker, value)!);
     return exact ? valuesOf(expression, exact).every(named) : valuesOf(expression, exact).some(named);
   };
   /** `names`, with the locals of `body` that stand for one of them. */
-  const withAliases = (body: ts.Node, names: ts.Symbol[], exact = false): Set<ts.Symbol> => {
-    const all = new Set(names);
+  const withAliases = (body: ts.Node, names: ts.Symbol[], exact = false, reassigned: ReadonlySet<ts.Symbol> = new Set()): Set<ts.Symbol> => {
+    const all = new Set(names.filter((name) => !reassigned.has(name)));
     if (all.size > 0) {
       walk(body, (node) => {
-        if (ts.isVariableDeclaration(node) && node.initializer && standsFor(node.initializer, all, exact)) for (const name of boundNames(node.name)) all.add(checker.getSymbolAtLocation(name)!);
+        if (ts.isVariableDeclaration(node) && node.initializer && standsFor(node.initializer, all, exact)) {
+          for (const name of boundNames(node.name)) if (!reassigned.has(checker.getSymbolAtLocation(name)!)) all.add(checker.getSymbolAtLocation(name)!);
+        }
       });
     }
+    return all;
+  };
+
+  /** What `body` assigns to: such a name no longer stands for the value it was bound to. */
+  const reassignedIn = (body: ts.Node): Set<ts.Symbol> => {
+    const all = new Set<ts.Symbol>();
+    const target = (node: ts.Node): void => {
+      if (ts.isIdentifier(node)) all.add(valueSymbolOf(checker, node)!);
+      else if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) ts.forEachChild(node, target);
+    };
+    walk(body, (node) => {
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(node.left);
+      if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) target(node.initializer);
+    });
     return all;
   };
 
@@ -175,32 +192,36 @@ export function findUntabledSites(program: ts.Program, root: string, targets: Re
     return symbol !== undefined && (symbol.flags & ts.SymbolFlags.Class) !== 0 && !families.has(symbol) && !isTableEntry(name as ts.Expression, "PickupGateError");
   };
 
-  /** A read of a family type that counts wherever it stands. A helper inside the check is reported in its own body, so its callers count only
-   *  when they hand it the failure they caught; no list can hold a helper outside the check, so every call of it counts. */
-  const readAnywhere = (node: ts.Node): string | undefined => {
+  /** A read of a family type: naming one, or handing a failure to a helper that tests it for one. A text or an error built on the spot is no
+   *  failure anybody caught. The table runs a hand, so what a hand calls is not a look of its own. */
+  const readOf = (node: ts.Node): string | undefined => {
     if (ts.isIdentifier(node)) return familyRead(node);
-    if (!ts.isCallExpression(node) || readsFamilyOf(node).length === 0) return undefined;
-    return targets.has(relative(root, functionOf(node.expression)!.getSourceFile().fileName)) ? undefined : calleeName(node);
+    if (!ts.isCallExpression(node) || !readsFamilyOf(node).some(holdsFailure) || inHand(node)) return undefined;
+    return calleeName(node);
   };
+  const holdsFailure = (argument: ts.Expression): boolean =>
+    !ts.isNewExpression(bare(argument)) && (checker.getTypeAtLocation(argument).flags & ts.TypeFlags.StringLike) === 0;
   const calleeName = (call: ts.CallExpression): string => (ts.isPropertyAccessExpression(call.expression) ? call.expression.name : call.expression).getText();
-  /** The table runs a hand, so what a hand calls is not the catch's own look at the type. */
-  const inHand = (node: ts.Node, body: ts.Node): boolean =>
-    ts.findAncestor(node.parent, (at) => (at === body ? "quit" : ts.isCallExpression(at) && isTableEntry(at.expression, "settleFailure"))) !== undefined;
+  const inHand = (node: ts.Node): boolean =>
+    ts.findAncestor(node.parent, (at) => ts.isCallExpression(at) && isTableEntry(at.expression, "settleFailure")) !== undefined;
   /** The bodies that receive a failure where they stand; a family type read elsewhere is a site of its own. */
   const receivers = new Set<ts.Node>();
 
-  /** What `body` does with the failure bound to `binding` on the paths where neither the table nor a rethrow took it. */
+  /** What `body` does with the failure bound to `binding`: nothing when the table or a rethrow takes it on every path. Otherwise also whether a path
+   *  does so, so that a listed site changes its text when that path goes. */
   const outcomesOf = (body: ts.ConciseBody, binding: ts.Identifier | undefined): string[] => {
     const outcomes = new Set<string>();
     const names = binding ? [checker.getSymbolAtLocation(binding)!] : [];
-    const same = withAliases(body, names, true);
-    const failure = withAliases(body, names);
+    const reassigned = reassignedIn(body);
+    const same = withAliases(body, names, true, reassigned);
+    const failure = withAliases(body, names, false, reassigned);
     const isFailure = (expression: ts.Expression | undefined): boolean => expression !== undefined && standsFor(expression, same, true);
     const handsOver = (call: ts.CallExpression): boolean => {
-      if (isTableEntry(call.expression, "settleFailure", "of")) return isFailure(call.arguments[1]);
+      if (isTableEntry(call.expression, "settleFailure")) return isFailure(call.arguments[1]);
       const run = isTableEntry(call.expression, "tryRead") && call.arguments[1];
       return run && isFunction(run) && ts.isBlock(run.body!) ? run.body.statements.some((statement) => ts.isThrowStatement(statement) && isFailure(statement.expression)) : false;
     };
+    const gateWraps = (expression: ts.Expression): boolean => ts.isCallExpression(expression) && isTableEntry(expression.expression, "of") && isFailure(expression.arguments[1]);
     const rejects = (call: ts.CallExpression): boolean => call.expression.getText() === "Promise.reject" && isFailure(call.arguments[0]);
     // `live` = the failure can still be here, untaken and of a type nobody looked at. Each step answers whether it can be here after that step.
     /** Whether it can be here when `condition` holds, and when it does not. */
@@ -249,7 +270,7 @@ export function findUntabledSites(program: ts.Program, root: string, targets: Re
         const [holds, fails] = narrow(at.condition, evaluate(at.condition, live));
         thrown(at.whenTrue, holds);
         thrown(at.whenFalse, fails);
-      } else if (evaluate(at, live) && !isFailure(at)) outcomes.add("rewraps");
+      } else if (evaluate(at, live) && !isFailure(at) && !gateWraps(at)) outcomes.add("rewraps");
     };
     const sequence = (statements: readonly ts.Statement[], live: boolean): boolean => statements.reduce<boolean>((still, next) => flow(next, still), live);
     const flow = (statement: ts.Statement, live: boolean): boolean => {
@@ -273,6 +294,11 @@ export function findUntabledSites(program: ts.Program, root: string, targets: Re
         const recovered = statement.catchClause !== undefined && flow(statement.catchClause.block, live);
         return statement.finallyBlock ? flow(statement.finallyBlock, tried || recovered) : tried || recovered;
       }
+      if (ts.isLabeledStatement(statement)) {
+        let left = false;
+        walk(statement.statement, (node) => void (left ||= ts.isBreakStatement(node) && node.label?.text === statement.label.text));
+        return flow(statement.statement, live) || left;
+      }
       // A loop may not run its body and a switch may match no clause, so the failure is still here after either
       if (ts.isIterationStatement(statement, false)) {
         flow(statement.statement, live);
@@ -294,14 +320,23 @@ export function findUntabledSites(program: ts.Program, root: string, targets: Re
     if (ts.isBlock(body) ? flow(body, true) : evaluate(body, true)) outcomes.add("folds");
 
     const reads = new Set<string>();
+    const conforming = new Set<string>();
     const visit = (node: ts.Node) => {
       if (node !== body && receivers.has(node)) return;
-      const read = readAnywhere(node) ?? (ts.isCallExpression(node) && !inHand(node, body) && readsFamilyOf(node).some((argument) => standsFor(argument, failure)) ? calleeName(node) : undefined);
+      const read = readOf(node);
       if (read) reads.add(read);
+      if (ts.isThrowStatement(node)) {
+        const values = valuesOf(node.expression, true);
+        if (values.some(isFailure)) conforming.add("rethrows");
+        if (values.some(gateWraps)) conforming.add("wraps as the gate does");
+      }
+      if (ts.isCallExpression(node) && handsOver(node)) conforming.add("hands over");
+      if (ts.isCallExpression(node) && rejects(node)) conforming.add("rethrows");
       ts.forEachChild(node, visit);
     };
     visit(body);
-    return [...(reads.size > 0 ? [`reads ${[...reads].sort().join(", ")}`] : []), ...[...outcomes].sort()];
+    if (reads.size === 0 && outcomes.size === 0) return [];
+    return [...(reads.size > 0 ? [`reads ${[...reads].sort().join(", ")}`] : []), ...[...outcomes].sort(), ...[...conforming].sort()];
   };
 
   const receiverCall = (call: ts.CallExpression): { shape: string; handler?: ts.Expression } | undefined => {
@@ -316,18 +351,32 @@ export function findUntabledSites(program: ts.Program, root: string, targets: Re
     if (method === "then" && second && isPromise()) return { shape: ".then", handler: second };
     return undefined;
   };
-  /** Every reason the function around an `allSettled` reads is thrown or handed to the table, and it reads one. */
+  /** Every reason read from the results of this `allSettled` is thrown or handed to the table, and one is read. */
   const reasonsReachTable = (call: ts.Node): boolean => {
+    const results = new Set<ts.Symbol>();
+    const fromCall = (node: ts.Node): boolean => {
+      let from = false;
+      walk(node, (at) => void (from ||= at === call || (ts.isIdentifier(at) && results.has(valueSymbolOf(checker, at)!))));
+      return from;
+    };
+    const bind = (name: ts.BindingName) => {
+      for (const bound of boundNames(name)) results.add(checker.getSymbolAtLocation(bound)!);
+    };
     const reasons: ts.Expression[] = [];
     walk(ts.findAncestor<ts.Node>(call, isFunction) ?? call.getSourceFile(), (node) => {
-      if (ts.isPropertyAccessExpression(node) && node.name.text === "reason" && checker.getTypeAtLocation(node.expression).symbol?.getName() === "PromiseRejectedResult") reasons.push(node);
+      if (ts.isVariableDeclaration(node) && node.initializer && !isFunction(node.initializer) && fromCall(node.initializer)) bind(node.name);
+      if (ts.isForOfStatement(node) && ts.isVariableDeclarationList(node.initializer) && fromCall(node.expression)) bind(node.initializer.declarations[0]!.name);
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && fromCall(node.expression.expression)) {
+        for (const callback of node.arguments) if (isFunction(callback) && callback.parameters[0]) bind(callback.parameters[0].name);
+      }
+      if (ts.isPropertyAccessExpression(node) && node.name.text === "reason" && fromCall(node.expression)) reasons.push(node);
     });
     return reasons.length > 0 && reasons.every(({ parent }) => ts.isThrowStatement(parent) || (ts.isCallExpression(parent) && isTableEntry(parent.expression, "settleFailure")));
   };
 
   for (const sourceFile of program.getSourceFiles()) {
+    if (sourceFile.isDeclarationFile || program.isSourceFileFromExternalLibrary(sourceFile)) continue;
     const file = relative(root, sourceFile.fileName);
-    if (!targets.has(file)) continue;
     const report = (node: ts.Node, shape: string, does: string[]) => {
       if (does.length === 0) return;
       const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart());
@@ -354,7 +403,7 @@ export function findUntabledSites(program: ts.Program, root: string, targets: Re
     });
     for (const run of judged) run();
     walk(sourceFile, (node) => {
-      const read = readAnywhere(node);
+      const read = readOf(node);
       if (read && !ts.findAncestor(node, (at) => receivers.has(at))) report(node, "read", [read]);
     });
   }
