@@ -1,7 +1,7 @@
-/** The entry to the failure table (ADR 0522): which family a caught failure is, and where a stage sends it. It judges by type alone
- *  (ADR 0444 決定1) and touches no DB, clock or I/O. */
+/** The entry to the failure table (ADR 0522): which family a caught failure is, where a stage sends it, and whether a read counts it as
+ *  unreadable. It judges by type alone (ADR 0444 決定1) and touches no DB, clock or I/O. */
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
-import { FAILURE_TABLE } from "./failure-table.js";
+import { FAILED_READS, FAILURE_TABLE } from "./failure-table.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 type Stage = keyof typeof FAILURE_TABLE;
@@ -39,4 +39,29 @@ export function settleFailure<S extends Stage, R>(stage: S, error: unknown, hand
   if (to === "passOn") throw error;
   const failure = error instanceof PickupGateError ? { error, cause: error.cause, place: error.place } : { error, cause: error };
   return (hands as Record<string, (failure: Failure) => R>)[to]!(failure);
+}
+
+type Read = keyof typeof FAILED_READS;
+
+/** What a read answers: the value, or the failure that made it unreadable. */
+export type ReadResult<T> = { ok: true; value: T } | { ok: false; reason: unknown };
+
+function unreadable(read: Read, reason: unknown): { ok: false; reason: unknown } {
+  if (!(failureFamilyOf(reason) in FAILED_READS[read])) throw reason;
+  return { ok: false, reason };
+}
+
+/** ADR 0522 決定6: runs a read and answers with a value; a failure the read does not count as unreadable is rethrown as it was thrown.
+ *  In a transaction, only before its first write: a failure turned into a value does not roll the write back. */
+export function tryRead<T>(read: Read, run: () => T): ReadResult<T> {
+  try {
+    return { ok: true, value: run() };
+  } catch (reason) {
+    return unreadable(read, reason);
+  }
+}
+
+/** `tryRead` for a read already running. When a synchronous step has to follow the await, run that step through `tryRead` with the same read. */
+export function tryReadAsync<T>(read: Read, running: Promise<T>): Promise<ReadResult<T>> {
+  return running.then((value) => ({ ok: true, value }), (reason) => unreadable(read, reason));
 }

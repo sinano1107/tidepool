@@ -94,6 +94,7 @@ import {
 } from "./tasks.js";
 import { stopResolverByBoard } from "./teardown.js";
 import { activeTriageSession } from "./triage.js";
+import { type ReadResult, tryRead, tryReadAsync } from "./unattended-failure.js";
 import type { StopSession } from "./watchdog.js";
 import type { LandingState, RootSettledByObservation, SettledByObservation } from "./wire-contract.js";
 import {
@@ -431,11 +432,8 @@ function hasContentLeftBehind(
   candidate: string | undefined,
   writer: CandidateWriter,
 ): boolean {
-  try {
-    return contentLeftBehindLocally(db, workspace, taskId, candidate, writer).length > 0;
-  } catch {
-    return true;
-  }
+  const left = tryRead("contentLeftBehind", () => contentLeftBehindLocally(db, workspace, taskId, candidate, writer));
+  return !left.ok || left.value.length > 0;
 }
 
 /** 手元の candidate に積み残しを運ぶタスクの id —— 比べられなければ throw する。ローカル着地の merge 回答は同期で読み、
@@ -530,17 +528,15 @@ export type PrHeadOrigin = { kind: "pushed" } | { kind: "rewritten"; outside: Ou
  *  `not_pushed`(fail-closed)。`lastPushed` は呼び手が head を読んだ同期区間で読んだ値(ADR 0387 決定4)。 */
 function prHeadOrigin(workspace: WorkspaceConfig, taskId: string, head: string, lastPushed: string | undefined, targets: string[]): PrHeadOrigin {
   if (head === lastPushed) return { kind: "pushed" };
-  let rewritten = false;
-  try {
-    rewritten =
+  const rewritten = tryRead(
+    "prHeadAncestry",
+    () =>
       lastPushed !== undefined &&
       resolvedCommit(workspace, lastPushed) !== undefined &&
       resolvedCommit(workspace, head) !== undefined &&
-      !isAncestor(workspace, lastPushed, head);
-  } catch {
-    // 祖先関係を読めない
-  }
-  const outside = rewritten ? outsidePushOf(workspace, taskId, head, targets, lastPushed) : undefined;
+      !isAncestor(workspace, lastPushed, head),
+  );
+  const outside = rewritten.ok && rewritten.value ? outsidePushOf(workspace, taskId, head, targets, lastPushed) : undefined;
   return outside ? { kind: "rewritten", outside } : { kind: "not_pushed", lastPushed };
 }
 
@@ -632,23 +628,20 @@ export async function checkPrMergeContent(
   // ADR 0395 決定4: the path floor still needs the exact head when there is no local task branch to compare.
   const liveBase = protectedPrBaseSha(workspace, pr);
   const forPaths = liveBase !== undefined && COMMIT_OID.test(pr.head);
-  // 積み残しを比べないなら、取れない head は拒まず、祖先関係を確かめられない head と読む(ADR 0387 決定1)。
-  // registry の失敗は取れない head に数えない —— 止まりは立て済み(ADR 0444 決定4)
-  const unfetched = (error: unknown) => {
-    if (forContent || raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError) throw error;
+  // 積み残しを比べないなら、取れない head は拒まず、祖先関係を確かめられない head と読む(ADR 0387 決定1)
+  const headFetched = <T>(read: ReadResult<T>): T | undefined => {
+    if (read.ok) return read.value;
+    if (forContent) throw read.reason;
+    return undefined;
   };
   const fetching = forContent || forPaths || pr.head !== pr.lastPushed ? prepareFetchCommitIfMissing(db, workspace, pr.head, auth, now) : undefined;
   // ADR 0462 決定3: 人間の merge も、着地済みの commit を除くために PR の保護ブランチの履歴を読める必要がある。
   const fetchingBase = fetchProtectedBase ? prepareProtectedPrBaseFetch(db, workspace, pr, auth, now) : undefined;
   if (fetching || fetchingBase) {
-    const [fetch, fetchBase] = await Promise.all([fetching?.catch(unfetched), fetchingBase]);
+    const [fetch, fetchBase] = await Promise.all([fetching && tryReadAsync("prHeadFetch", fetching).then(headFetched), fetchingBase]);
     compareRefs();
     fetchBase?.();
-    try {
-      fetch?.();
-    } catch (error) {
-      unfetched(error);
-    }
+    if (fetch) headFetched(tryRead("prHeadFetch", fetch));
     targets = leftBehindTargets(db, workspace, taskId);
   }
   const left = targetsLeftBehind(workspace, taskId, targets, pr.head, "outside");
@@ -802,7 +795,7 @@ export function blockingRootOf(db: Db, resolve: WorkspaceResolver | undefined): 
     if (task.type === "question" || !resolve || !ancestors.some((a) => rootBlocking(db, a) !== undefined)) return null;
     const ended = ancestors.find((a) => endedLanding(db, a));
     const endedBlock = ended && { task_id: ended.id, ...endedLanding(db, ended)! };
-    try {
+    const block = tryRead("blockingRoot", () => {
       const workspace = resolve(derivedWorkspace(db, task));
       if (endedBlock && !taskBranchExists(workspace, endedBlock.task_id)) return endedBlock;
       const base = declaredProtectedBranchRef(workspace);
@@ -814,9 +807,8 @@ export function blockingRootOf(db: Db, resolve: WorkspaceResolver | undefined): 
         if (blocking !== undefined) return taskHasContentToLand(workspace, target.id, base) ? { task_id: target.id, ...blocking } : null;
         current = target;
       }
-    } catch {
-      return endedBlock ?? null;
-    }
+    });
+    return block.ok ? block.value : (endedBlock ?? null);
   };
 }
 
@@ -938,21 +930,20 @@ function landingRootOf(
   // ADR 0407 決定1: 候補は回の始めに読んだ一覧なので、回の途中で着地が終わった根(失われた ref の give-up を含む)を撃つ直前に読み直す
   if (landingEnded(db, id) || rootPrOutcome(db, id)?.state === "CLOSED" || openPrRootAbove(db, id)) return undefined;
   const task = getTask(db, id)!;
-  let workspace: WorkspaceConfig | undefined;
-  try {
-    workspace = resolve?.(task.workspace);
-  } catch {}
+  const resolved = tryRead("landingRootWorkspace", () => resolve?.(task.workspace));
+  const workspace = resolved.ok ? resolved.value : undefined;
   if (!workspace) return { task, outlivedForkSource: false };
-  let lineage: ReturnType<typeof resolveTaskBranchLineage>;
-  try {
-    // ADR 0370 決定1: 収束だけが、lineage が ref を読む直前に比べる —— 表示と扉の読みは比べない
-    const resolved = workspace;
-    lineage = resolveTaskBranchLineage(db, resolved, task, readBase(resolved), { beforeRefRead: compareBeforeLineage && (() => compareBeforeLineage(resolved)) });
-  } catch (lineageError) {
-    if (lineageError instanceof RootStopped) throw lineageError;
-    return { task, outlivedForkSource: false, lineageError };
+  // ADR 0370 決定1: 収束だけが、lineage が ref を読む直前に比べる —— 表示と扉の読みは比べない
+  const lineageRead = tryRead("landingRootLineage", () =>
+    resolveTaskBranchLineage(db, workspace, task, readBase(workspace), { beforeRefRead: compareBeforeLineage && (() => compareBeforeLineage(workspace)) }),
+  );
+  if (!lineageRead.ok) {
+    // 比較が根を止めた合図は、読めない lineage ではない(ADR 0522 決定8: 着地だけが見る型)
+    if (lineageRead.reason instanceof RootStopped) throw lineageRead.reason;
+    return { task, outlivedForkSource: false, lineageError: lineageRead.reason };
   }
-  // ADR 0508 決定4: 収束の読みは引けなかった着地した tip を刻む(着地を待つ task の数えは時刻を渡さず、何も書かない)—— 刻む失敗を読めない lineage と取り違えないよう try の外で
+  const lineage = lineageRead.value;
+  // ADR 0508 決定4: 収束の読みは引けなかった着地した tip を刻む(着地を待つ task の数えは時刻を渡さず、何も書かない)—— 刻む失敗を読めない lineage と取り違えないよう 読みの外で
   if (recordMissingTipAt) recordLandedTipsMissing(db, lineage.missingTips, recordMissingTipAt);
   // ADR 0380 決定3: 帰り先なしは「自分が根」と別の答え —— 着地の根に数えない。解き手は候補に入らない(`landingUnendedSql`、ADR 0500 決定8)
   if (lineage.branch || lineage.noReturn) return undefined;

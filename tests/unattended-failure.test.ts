@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
-import { FAILURE_TABLE } from "../src/failure-table.js";
+import { FAILED_READS, FAILURE_TABLE } from "../src/failure-table.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { CheckoutHostError, CheckoutUnreadableError, CopyOverLimitError, GitOutOfSpaceError, GitToolError, WorktreeStatusError } from "../src/git.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
@@ -8,7 +8,7 @@ import { InvalidAgentDefinitionError, UnknownAgentError } from "../src/registry.
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import type { NoReturnAncestor } from "../src/tasks.js";
 import { RecordContainerError } from "../src/transcript-store.js";
-import { failureFamilyOf, PickupGateError, settleFailure } from "../src/unattended-failure.js";
+import { failureFamilyOf, PickupGateError, settleFailure, tryRead, tryReadAsync } from "../src/unattended-failure.js";
 import { WorkbenchGitError } from "../src/workbench.js";
 import { WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
 import {
@@ -200,4 +200,85 @@ it("届かない欄は、その段の「どの族にも属さない失敗」と�
   const strays = Object.entries(FAILURE_TABLE).flatMap(([stage, cells]) =>
     Object.entries(cells).filter(([, cell]) => cell.from.kind === "unreached" && cell.to !== cells.unclassified.to).map(([family]) => `${stage}.${family}`));
   expect(strays).toEqual([]);
+});
+
+type Declared = keyof typeof FAILED_READS;
+
+/** What the entry does with each family at `read`: the ones it counts as unreadable, by where the declaration says that comes from, and the
+ *  ones it lets through. */
+function declared(read: Declared): { unreadable: Record<string, string[]>; passed: string[] } {
+  const unreadable: Record<string, string[]> = {};
+  const passed: string[] = [];
+  for (const [name, error] of Object.entries(FAMILIES)) {
+    try {
+      expect(tryRead(read, () => { throw error; })).toEqual({ ok: false, reason: error });
+    } catch (thrown) {
+      expect(thrown).toBe(error);
+      passed.push(name);
+      continue;
+    }
+    const from = provenance(FAILED_READS[read][failureFamilyOf(error)]!);
+    unreadable[from] = [...(unreadable[from] ?? []), name];
+  }
+  return { unreadable, passed };
+}
+
+it("積み残しの比較の読みは、どの族も「比べられない」に数える", () => {
+  expect(declared("contentLeftBehind")).toEqual({
+    unreadable: {
+      "決定 0242 決定3": ["git の道具の失敗", "host の失敗"],
+      "写し #5112": ["止まりを立て済みの失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+      "写し #5078": ["どの族にも属さない失敗"],
+      "届かない": [
+        "名前の場所の側の失敗", "上限を超える写し", "動いた ref", "gh の版の不一致", "最初の撮りの確認に落ちた失敗", "最初の撮りの確認で名前を引けなかった失敗",
+        "解決できない agent", "記録の器が書けない失敗", "帰り先の無い系譜", "所属の印の食い違い", "読めない checkout",
+      ],
+    },
+    passed: [],
+  });
+});
+
+it("PR の head の取得の読みは、止まりを立てた失敗2つを通し、残りを「取れない」に数える", () => {
+  expect(declared("prHeadFetch")).toEqual({
+    unreadable: {
+      "決定 0387 決定1": ["git の道具の失敗", "host の失敗"],
+      "写し #5112": ["drift", "repo の食い違い", "宣言と実態のずれ"],
+      "写し #5078": ["どの族にも属さない失敗"],
+      "届かない": [
+        "名前の場所の側の失敗", "上限を超える写し", "動いた ref", "gh の版の不一致", "最初の撮りの確認に落ちた失敗", "最初の撮りの確認で名前を引けなかった失敗",
+        "解決できない agent", "記録の器が書けない失敗", "帰り先の無い系譜", "所属の印の食い違い", "読めない checkout",
+      ],
+    },
+    passed: ["止まりを立て済みの失敗", "宣言が覚えた repo と違う失敗"],
+  });
+});
+
+const UNCLASSIFIED = "どの族にも属さない失敗";
+
+it.each<[Declared, string, Record<string, string[]>]>([
+  ["prHeadAncestry", "PR の head の祖先関係の読み", { "決定 0387 決定1": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["blockingRoot", "子を塞ぐ根の読み", {
+    "決定 0413 決定5": ["git の道具の失敗", "host の失敗", "drift"],
+    "写し #5112": ["止まりを立て済みの失敗"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
+  ["landingRootWorkspace", "着地の根の workspace の読み", { "写し #5112": ["止まりを立て済みの失敗", "drift"], "写し #5078": [UNCLASSIFIED] }],
+  ["landingRootLineage", "着地の根の lineage の読み", {
+    "写し #5112": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
+])("%s: %sは、どの族も「読めない」に数える", (read, _, reached) => {
+  const unreached = Object.keys(FAMILIES).filter((name) => !Object.values(reached).flat().includes(name));
+  expect(declared(read)).toEqual({ unreadable: { ...reached, "届かない": unreached }, passed: [] });
+});
+
+it("読みの入口は、同期の形も非同期の形も、読めた値か読めない理由を返し、数えない失敗を同じ object のまま投げる", async () => {
+  const [folded, passed] = [FAMILIES["drift"]!, FAMILIES["止まりを立て済みの失敗"]!];
+
+  expect(tryRead("prHeadFetch", () => "sha")).toEqual({ ok: true, value: "sha" });
+  expect(await tryReadAsync("prHeadFetch", Promise.resolve("sha"))).toEqual({ ok: true, value: "sha" });
+
+  const read = await tryReadAsync("prHeadFetch", Promise.reject(folded));
+  expect(read.ok ? undefined : read.reason).toBe(folded);
+  await expect(tryReadAsync("prHeadFetch", Promise.reject(passed))).rejects.toBe(passed);
 });
