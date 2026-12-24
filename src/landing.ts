@@ -12,7 +12,7 @@ import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-r
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import {
-  appendEvent, type EventOrigin, type EventRowOf, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type ResourceStop,
+  appendEvent, type CiPursuitStop, type EventOrigin, type EventRowOf, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type ResourceStop,
   type TaskScopedPayload, type UncheckedProtectedBranch,
 } from "./events.js";
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
@@ -37,6 +37,7 @@ import {
   ancestorsSql,
   type BlockingRoot,
   type BlockingRootOf,
+  cancelCiRepairByBoard,
   cancelResolverByBoard,
   clearPendingAutoMerge,
   contentGivenUp,
@@ -90,7 +91,7 @@ import {
   teardownUnfinishedUnder,
   unsettledCiRepairOf,
 } from "./tasks.js";
-import { stopResolverByBoard } from "./teardown.js";
+import { stopRunningTaskByBoard } from "./teardown.js";
 import { activeTriageSession } from "./triage.js";
 import { type Failure, type ReadResult, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import type { StopSession } from "./watchdog.js";
@@ -1582,11 +1583,11 @@ type ProtectedBranchWait = { base: string; result: ProtectedBranchWaitReason };
 /** ADR 0516 決定3: head の保護ブランチの確認の段 —— 通った(再実行へ進む)、走らせ直しの push 待ち、base を待っている、まだ確かめていない(undefined)。 */
 type ProtectedBranchStage = "passed" | "restarting" | ProtectedBranchWait | undefined;
 
-/** ADR 0516 決定2〜4・6: 根の記録の PR `prNumber` から、赤の読みを刻んだ head、失敗したジョブを再実行させた head と run(`rerunKey`)、CI 修理子
- *  (代わりの担当の question を含む)を立てた head(立てた順)、人間へ倒した head、走らせ直しの push の head(1回の再実行を済ませた)と、head ごとの
- *  保護ブランチの確認の段。 */
+/** ADR 0516 決定2〜4・6・8・9: 根の記録の PR `prNumber` から、赤の読みを刻んだ head、失敗したジョブを再実行させた head と run(`rerunKey`)、CI 修理子
+ *  (代わりの担当の question を含む)を立てた head(立てた順)、人間へ倒した head(「CI の赤を追わない」で倒した head は `left`)、走らせ直しの push の
+ *  head(1回の再実行を済ませた)、赤を追っている途中の head(`pursued`)と、head ごとの保護ブランチの確認の段。 */
 function ciRedRecordOf(db: Db, rootId: string, prNumber: number) {
-  const record = { read: new Set<string>(), rerun: new Set<string>(), repaired: [] as string[], fell: new Set<string>(), restarted: new Set<string>() };
+  const record = { read: new Set<string>(), rerun: new Set<string>(), repaired: [] as string[], fell: new Set<string>(), left: new Set<string>(), restarted: new Set<string>(), pursued: new Set<string>() };
   const stages = new Map<string, Exclude<ProtectedBranchStage, undefined>>();
   let pushed: string | undefined;
   for (const { payload } of listEvents(db, rootId)) {
@@ -1594,19 +1595,50 @@ function ciRedRecordOf(db: Db, rootId: string, prNumber: number) {
     if (payload.kind === "pr_opened" || payload.kind === "pr_branch_pushed") {
       // ADR 0516 決定3: 走らせ直すと決めた head の次の push を、その head の1回の再実行に数える。追いつきの push かどうかは記録に無いが、どの道の push
       // でも GitHub はその時の保護ブランチの tip —— 緑と読んだ commit 以後 —— の上に merge ref を作り直して PR の CI を走らせるので、同じ走らせ直しである
-      if (pushed !== undefined && stages.get(pushed) === "restarting") record.restarted.add(payload.sha);
+      if (pushed !== undefined && stages.get(pushed) === "restarting") {
+        record.restarted.add(payload.sha);
+        record.pursued.add(payload.sha);
+      }
       pushed = payload.sha;
     } else if (payload.kind === "ci_protected_branch_checked") {
+      record.pursued.add(payload.head);
       stages.set(payload.head, "base" in payload && payload.result !== "success" ? { base: payload.base, result: payload.result } : "passed");
     } else if (payload.kind === "ci_protected_branch_wait_ended") {
-      if (payload.reason === "pr_green") stages.delete(payload.head);
-      else stages.set(payload.head, payload.reason === "base_green" ? "passed" : "restarting");
-    } else if (payload.kind === "ci_red_read") record.read.add(payload.head);
-    else if (payload.kind === "ci_failed_jobs_rerun") for (const runId of payload.run_ids) record.rerun.add(rerunKey(payload.head, runId));
-    else if (payload.kind === "ci_repair_registered") record.repaired.push(payload.head);
-    else if (payload.kind === "ci_red_fell") record.fell.add(payload.head);
+      if (payload.reason === "pr_green") {
+        stages.delete(payload.head);
+        record.pursued.delete(payload.head);
+      } else stages.set(payload.head, payload.reason === "base_green" ? "passed" : "restarting");
+    } else if (payload.kind === "ci_red_read") {
+      record.read.add(payload.head);
+      record.pursued.add(payload.head);
+    } else if (payload.kind === "ci_failed_jobs_rerun") {
+      for (const runId of payload.run_ids) record.rerun.add(rerunKey(payload.head, runId));
+      record.pursued.add(payload.head);
+    } else if (payload.kind === "ci_repair_registered") record.repaired.push(payload.head);
+    else if (payload.kind === "ci_red_fell") {
+      record[payload.reason === "leave_ci_red" ? "left" : "fell"].add(payload.head);
+      record.pursued.delete(payload.head);
+    } else if (payload.kind === "ci_pursuit_stopped") {
+      // 保護ブランチを確かめ終えた段は残す —— 印が外れた後に確かめ直さない
+      if (stages.get(payload.head) !== "passed") stages.delete(payload.head);
+      record.pursued.delete(payload.head);
+    }
   }
   return { ...record, protectedBranchStage: (head: string): ProtectedBranchStage => stages.get(head) };
+}
+
+/** ADR 0516 決定9: 人間が PR `prNumber` の CI の赤を追うのを止めた —— 決着していない CI 修理子を cancel し、待っている再実行と保護ブランチの待ちを捨てる。
+ *  待ちは記録から導くので、止めた記録がそのまま捨てる。倒す CI 修理子が無く、追っている途中でもないか PR の決着を刻んだ後なら、何も刻まない。
+ *  呼び手が止めた行為と同じ transaction で呼ぶ。`stoppedTaskId` は、呼び手が session を止める手の中で倒す走っている task(`runningInCiRepairOf`)。 */
+export function stopCiPursuit(db: Db, rootId: string, prNumber: number, reason: CiPursuitStop, now: Date, stoppedTaskId?: string): void {
+  const head = lastPushedHead(db, rootId);
+  const repair = unsettledCiRepairOf(db, rootId);
+  if (head === undefined || (repair === undefined && (rootPrOutcome(db, rootId) !== null || !ciRedRecordOf(db, rootId, prNumber).pursued.has(head)))) return;
+  if (repair !== undefined) cancelCiRepairByBoard(db, repair, reason, now, stoppedTaskId);
+  appendEvent(db, {
+    taskId: rootId, actorId: BOARD_ACTOR_ID, origin: "board",
+    payload: { kind: "ci_pursuit_stopped", pr_number: prNumber, head, reason, ...(repair !== undefined && { cancelled_task_id: repair }) }, at: now,
+  });
 }
 
 const rerunKey = (head: string, runId: string) => `${head} ${runId}`;
@@ -1617,6 +1649,9 @@ export const PROTECTED_BRANCH_CI_HISTORY = 10;
 
 /** The Actions runs (`runId`) or jobs (`jobId`) behind `checks`, once each —— a check without a run (a commit status from another CI) has none. */
 const idsOf = (checks: PrCheck[], key: "runId" | "jobId") => [...new Set(checks.flatMap((check) => check[key] ?? []))];
+
+/** tick が追いつきを求める理由 —— 保護ブランチとの conflict(ADR 0482 決定9)か、PR の CI の走らせ直し(ADR 0516 決定3)。 */
+type CatchUpReason = "conflict" | "ci_restart";
 
 type CiRedFall = Omit<Extract<TaskScopedPayload, { kind: "ci_red_fell" }>, "kind">;
 
@@ -2127,18 +2162,24 @@ export function createLanding(deps: LandingDeps): Landing {
     catchUp: () => void,
   ): Promise<CiRedFall | undefined> => {
     const blocked = () => landingBlock(deps.db, root.id) || hasContentLeftBehind(deps.db, workspace, root.id, head, "board");
-    if (blocked()) return undefined;
+    // PR の状態を読む間に人間が答えたかもしれない
+    if (!live() || blocked()) return undefined;
     const seen = ciRedRecordOf(deps.db, root.id, prNumber);
     if (seen.fell.has(head)) return undefined;
     const cancelledOnly = ciRepairVerdict(checks ?? []) === "cancelled";
     const failed = codeFailures(checks ?? []);
     const failedChecks = failed.map(({ name }) => name);
+    // ADR 0516 決定8: 追わない根の赤は、再実行も修理もせずに倒す。cancel だけなら直すものが無いので(決定2)、何もせずに待つ
+    const leavesCiRed = () => getTask(deps.db, root.id)!.leave_ci_red !== null;
+    if (leavesCiRed()) {
+      return cancelledOnly || seen.left.has(head) ? undefined : { pr_number: prNumber, head, failed_checks: failedChecks, reason: "leave_ci_red" };
+    }
     // 読んだ事実は登録か倒れる前に、head ごとに1回 —— 登録や question が落ちても読んだことは真なので、同じ transaction に入れない
     if (!cancelledOnly && !seen.read.has(head)) recordBoardFact(root.id, { kind: "ci_red_read", pr_number: prNumber, head, failed_checks: failedChecks });
     // ADR 0516 決定3・4: 失敗した・cancel されたジョブを持つ run —— base を読むログも、再実行もこの run のもの
     const pursuedRuns = idsOf([...failed, ...cancelledChecks(checks ?? [])], "runId");
     const jobIds = idsOf((checks ?? []).filter(({ runId }) => runId !== undefined && pursuedRuns.includes(runId)), "jobId");
-    const current = () => live() && lastPushedHead(deps.db, root.id) === head && !blocked();
+    const current = () => live() && lastPushedHead(deps.db, root.id) === head && !blocked() && !leavesCiRed();
     if ((await checkProtectedBranchCi({ github, root, workspace, prNumber, head, jobIds, current, catchUp })) === "wait") return undefined;
     const record = ciRedRecordOf(deps.db, root.id, prNumber);
     // ADR 0516 決定4: 修理か倒れる前に、失敗した・cancel されたジョブを持つ run を head ごとに1回ずつ再実行させ、その結果は後の tick が読む —— 別の run の
@@ -2160,8 +2201,8 @@ export function createLanding(deps: LandingDeps): Landing {
     if (record.repaired.includes(head)) return { pr_number: prNumber, head, failed_checks: failedChecks, reason: "repaired_red" };
     if (record.repaired.length >= 2) return { pr_number: prNumber, head, failed_checks: failedChecks, reason: "limit" };
     const logs = await readCiFailureLogs(github, workspace, root.id, failed);
-    // ログを待つ間に、人間が答えたか PR が決着したか、盤面が head を進めたか、重なった tick がこの head の修理を立てたかもしれない
-    if (!live() || lastPushedHead(deps.db, root.id) !== head || blocked() || ciRedRecordOf(deps.db, root.id, prNumber).repaired.includes(head)) return undefined;
+    // ログを待つ間に、人間が答えたか止めたか PR が決着したか、盤面が head を進めたか、重なった tick がこの head の修理を立てたかもしれない
+    if (!current() || ciRedRecordOf(deps.db, root.id, prNumber).repaired.includes(head)) return undefined;
     // ADR 0119 決定2: 登録は pickup の契機 —— 宛先の question は拾うものが無いので突かない
     if (registerCiRepair(deps.db, root, { prNumber, head, failedChecks, logs }, deps.clock.now(), deps.assigneeDeps).type === "work") deps.pollNow?.();
     return undefined;
@@ -2169,14 +2210,22 @@ export function createLanding(deps: LandingDeps): Landing {
   /** ADR 0516 決定6: `escalate` と保護の PR は、開いている merge question を `ci_red` の文で立て直して倒す —— 倒した記録と同じ transaction で。 */
   const fallToMergeQuestion = (root: Task, workspace: WorkspaceConfig, read: PrStateRead, fall: CiRedFall) =>
     deps.db.transaction(() => {
-      const prompt = ciRedPrompt(`"${root.title}"'s PR #${fall.pr_number} has CI red that the board's CI repairs did not fix.`);
+      // 印が外れても question は開いたまま残るので、立てた時のことを過去形で言う
+      const why = fall.reason === "leave_ci_red"
+        ? "had CI red while its root was marked to leave CI red, so the board raised this question instead of rerunning or repairing it."
+        : "has CI red that the board's CI repairs did not fix.";
+      const prompt = ciRedPrompt(`"${root.title}"'s PR #${fall.pr_number} ${why}`);
       askMerge(deps.db, workspace, root, fall.pr_number, deps.clock.now(), read, { kind: "pushed" }, prompt, reviewMergePaths(workspace, root, read), undefined, { replaceOpen: true });
       recordBoardFact(root.id, { kind: "ci_red_fell", ...fall });
     })();
   /** ADR 0516 決定6: `external` の PR には question が立たない —— 修理を止めたことを PR のコメントで GitHub に書き、GitHub が受けた後に刻む
    *  (ADR 0405 決定3 (a))。落ちれば刻まず、次の tick が撃ち直す。 */
   const commentCiRedFall = async (github: GitHubClient, root: Task, workspace: WorkspaceConfig, fall: CiRedFall) => {
-    const why = fall.reason === "limit" ? "this PR has had the two CI repairs the board gives a PR" : "the CI repair for this head settled with CI still red";
+    const why = {
+      limit: "this PR has had the two CI repairs the board gives a PR",
+      repaired_red: "the CI repair for this head settled with CI still red",
+      leave_ci_red: "this PR's task is marked to leave CI red",
+    }[fall.reason];
     const body =
       `The tidepool board stopped repairing this PR's red CI on ${fall.head}: ${why}. Failing checks: ${fall.failed_checks.join(", ")}. ` +
       "If the failure is flaky, re-run the failed jobs here.";
@@ -2225,7 +2274,7 @@ export function createLanding(deps: LandingDeps): Landing {
   const inFlight = new Map<string, "write" | "auto_merge_read">();
   // tick が追いつきを求めた PR の根 —— 保護ブランチとの conflict と読んだ(ADR 0482 決定9)か、保護ブランチ待ちの後に PR の CI を走らせ直す(ADR 0516
   // 決定3)。次の収束がその根に1回だけ追いつきを撃つ。tick が毎回読み直すので DB には持たない
-  const catchUpRequested = new Set<string>();
+  const catchUpRequested = new Map<string, CatchUpReason>();
   // ADR 0399 決定2: 鍵は PR を開いた根の id —— 登録し直した名前では、別の根が同じ番号の PR を持ちうる
   const isMarked = (rootId: string) => inFlight.has(rootId);
   // ADR 0407 決定2 追記(#3732): 収束が今着地させている根の id を、根の workspace の名前で。印(ADR 0236)とは別に持ち、印の読み手は読まない
@@ -2253,7 +2302,7 @@ export function createLanding(deps: LandingDeps): Landing {
       cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now());
       return;
     }
-    stopResolverByBoard(deps.db, deps.stopSession, resolverId, deps.clock.now(), () => cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now(), resolverId));
+    stopRunningTaskByBoard(deps.db, deps.stopSession, resolverId, deps.clock.now(), () => cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now(), resolverId));
   };
   /** ADR 0482 決定4・5: 根の PR の読みが外の変化なら、根の解き手を盤面の名義で cancel し、「解けなかった」の印を外す —— 印は外の merge・close か、
    *  head が外で動いて conflict が無くなった(MERGEABLE)ときだけ外れ、開いている作業台の question は観測で閉じる。 */
@@ -2320,7 +2369,8 @@ export function createLanding(deps: LandingDeps): Landing {
     answering: ReadonlyMap<string, Answerer>,
     outcome: IntakeOutcome,
   ): Promise<LandingVerdict | undefined> => {
-    const catchUpRequestedByTick = catchUpRequested.delete(task.id);
+    const catchUpRequestedByTick = catchUpRequested.get(task.id);
+    catchUpRequested.delete(task.id);
     const open = openPrPromotionQuestionIds(deps.db, task.id);
     // ADR 0500 決定4・5: merge を記録して着地がまだ終わっていない根 —— 写しの読み直しか head の取り込みが前の回で落ちた。人間の答えを待たずに毎回書き直す
     const settled = rootPrOutcome(deps.db, task.id);
@@ -2519,12 +2569,15 @@ export function createLanding(deps: LandingDeps): Landing {
       // 外の push が落とした内容の `merge` は、最後に push した値と同じ tip でも head に戻す(ADR 0376 決定7)
       // 追いつきを撃つ回: tick が conflict と読んだ(ADR 0482 決定9)か保護ブランチ待ちの後に走らせ直す(ADR 0516 決定3)、区切りの解き手の後の push
       // (ADR 0482 決定5 —— conflict し直せば同じ区切りに数える)、追いつきの作業台を取り込む retry(ADR 0376 決定8)
-      const catchUpDue = catchUpRequestedByTick || resolverRaisedInPeriod(deps.db, task.id, exactProtectedBranchRef(workspace)) ||
+      const catchUpDueAnyway = catchUpRequestedByTick === "conflict" || resolverRaisedInPeriod(deps.db, task.id, exactProtectedBranchRef(workspace)) ||
         (ctx.intake?.entry === "promotion_retry" && catchUpWorkbenchExists(workspace, task.id, workbenchBase));
+      // ADR 0516 決定9: 走らせ直しは頼んだ後でも人間が止める —— 止めた記録が head の段を消すので、await の後に読み直す
+      const catchUpDue = () => catchUpDueAnyway || (catchUpRequestedByTick === "ci_restart" && task.pr_number !== null &&
+        ciRedRecordOf(deps.db, task.id, task.pr_number).protectedBranchStage(lastPushedHead(deps.db, task.id) ?? "") === "restarting");
       // 追いつきのためだけに進んだ回(積み残しも回答も無い)は、追いつきだけを撃つ
       let catchUpOnly = false;
       if (task.pr_number !== null && ctx.intake?.entry !== "landing_merge" && !hasContentLeftBehind(deps.db, workspace, task.id, lastPushedHead(deps.db, task.id), "board")) {
-        if (!catchUpDue) {
+        if (!catchUpDue()) {
           retireFailures(task.id, ctx);
           return { kind: "up_to_date", prNumber: task.pr_number };
         }
@@ -2538,7 +2591,7 @@ export function createLanding(deps: LandingDeps): Landing {
       // ADR 0376 決定8: retry は人間の tip の取り込み → 追いつき → push の順。conflict は作業台を開く(text A2)
       // ADR 0482 決定2・9(ADR 0105 決定2 の上書き): fork 元に先立たれた根に加え、GitHub が conflict と言う PR の根にも撃つ
       const catchUp = (): LandingVerdict | undefined => {
-        if (!outlivedForkSource && !catchUpDue) return undefined;
+        if (!outlivedForkSource && !catchUpDue()) return undefined;
         const caughtUp = ctx.intake && takeInCatchUp(deps.db, workspace, task.id, ctx.intake);
         if (caughtUp) ctx.outcome.kept.push(caughtUp);
         // ADR 0492 決定5・6: 取り込みが追いつきの作業台の専有を解く —— その間待たせた配達を、追いつきと push の前に運ぶ(人間の tip を先に取り込む順)。
@@ -2676,7 +2729,9 @@ export function createLanding(deps: LandingDeps): Landing {
       // 盤面の push は写しを動かすので、口を通す(ADR 0243)
       const { github } = deps;
       let authority: AuthorityProfile | undefined;
-      const push = async (sha: string, expected: string) => {
+      /** `contentToPush` は、門の読みの後・push と同じ同期区間で押す sha を決める。押さないなら verdict を返す。 */
+      const push = async (contentToPush: () => string | LandingVerdict, expected: string) => {
+        let sha: string;
         const withheld = await forkPrCredentialRefusal(github, workspace, headRepoLabel);
         if (withheld) throw new Error(`${withheld} Then retry.`);
         const pushBranch = await github.preparePush({ workspace, branch: taskBranch(task.id), expected });
@@ -2692,6 +2747,9 @@ export function createLanding(deps: LandingDeps): Landing {
             if (!("profile" in resolved)) return quarantined("agent", resolved.quarantinedAgent);
             authority = resolved.profile;
           }
+          const content = contentToPush();
+          if (typeof content !== "string") return content;
+          sha = content;
           return null;
         }, async () => {
           // ADR 0399 決定3 / ADR 0378 決定7: 行き先は比較と同じ同期区間で読み、await を挟まずに push する
@@ -2734,7 +2792,7 @@ export function createLanding(deps: LandingDeps): Landing {
         // ADR 0482 決定4・9: 追いつきだけの回は、tick の読みの後に head が外で動いたなら退く
         if (catchUpOnly && pr.head !== lastPushedHead(deps.db, task.id)) return undefined;
         // 追いつきは保護ブランチの写しを merge する —— GitHub の保護ブランチは写しより進んでいうるので、先に読み直す
-        if (catchUpDue) {
+        if (catchUpDue()) {
           await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
           stopRootIfRefsMoved(workspace);
         }
@@ -2752,25 +2810,44 @@ export function createLanding(deps: LandingDeps): Landing {
         if (closed) return closed;
         const settledBeforePush = recordedPrVerdict();
         if (settledBeforePush) return await settledBeforePush;
-        const resolverWait = catchUp();
-        if (resolverWait) return resolverWait;
-        const sha = taskBranchTip(workspace, task.id);
-        // 追いつきが何も変えなければ push しない —— 同じ head の push の記録は区切り(ADR 0482 決定5)を閉じ、tick ごとに積もる
-        if (catchUpOnly && sha === expected) return { kind: "up_to_date", prNumber };
+        const upToDate: LandingVerdict = { kind: "up_to_date", prNumber };
+        const caughtUpTip = (): string | LandingVerdict => {
+          if (catchUpOnly && !catchUpDue()) return upToDate;
+          const resolverWait = catchUp();
+          if (resolverWait) return resolverWait;
+          const tip = taskBranchTip(workspace, task.id);
+          // 追いつきが何も変えなければ push しない —— 同じ head の push の記録は区切り(ADR 0482 決定5)を閉じ、tick ごとに積もる
+          return catchUpOnly && tip === expected ? upToDate : tip;
+        };
+        // ADR 0516 決定9: 走らせ直しのためだけの追いつきは、push の準備の await の後、push と同じ同期区間で取り込む —— 先に取り込むと、準備の間に
+        // 止められても、取り込んだ commit が積み残しに数えられ、次の収束が push する
+        const restarting = catchUpRequestedByTick === "ci_restart" && !catchUpDueAnyway && !ctx.intake;
+        let sha: string | undefined;
+        if (!restarting) {
+          const tip = caughtUpTip();
+          if (typeof tip !== "string") return tip;
+          sha = tip;
+        } else if (catchUpOnly && (!catchUpDue() || isAncestor(workspace, protectedBranchRef(workspace), `refs/heads/${branch}`))) {
+          return upToDate;
+        }
         // ADR 0387 決定4: push の前から最後に push した値を書くまで、tick と人間の merge 回答と同じ根の印を持つ —— その間に読まれた
         // 盤面自身の head を、盤面の push していない head と読ませない。取れなければ撃たず次の突きへ回す(回答の中の収束なら答え直させる)。
         // 決着の読み(上の `isMarked`)は印を取る前に読んだ
         const release = takeInFlightMark(task.id);
         if (!release) return ctx.intake ? failedAnswer(prInFlightRefusal(task.pr_number)) : undefined;
         try {
-          const refusal = await push(sha, expected);
+          const refusal = await push(() => {
+            const content = sha ?? caughtUpTip();
+            if (typeof content === "string") sha = content;
+            return content;
+          }, expected);
           if (refusal) return refusal;
           // push の直後に刻む —— 後段が throw しても、GitHub に載った head の猶予の起点は失わない(ADR 0227 決定2)
-          recordBoardFact(task.id, { kind: "pr_branch_pushed", pr_number: task.pr_number, sha });
+          recordBoardFact(task.id, { kind: "pr_branch_pushed", pr_number: task.pr_number, sha: sha! });
         } catch (error) {
           // 転送の後に失敗と報告された push(ADR 0243 決定2 の形)も、出元 repo に載っていれば盤面の push —— 印を持ったまま1度だけ読んで刻む。
           // 刻まなければ、次の tick と回答は盤面自身の commit を盤面の push していない head と読む(ADR 0387 決定1)。読めなければ刻まない
-          if (!(error instanceof RootStopped)) {
+          if (sha !== undefined && !(error instanceof RootStopped)) {
             const landed = await tryReadAsync("failedPushHead", readTaskBranchHead(deps.db, workspace, deps.githubAuth, taskBranch(task.id), now));
             if (landed.ok && landed.value === sha) recordBoardFact(task.id, { kind: "pr_branch_pushed", pr_number: task.pr_number, sha });
           }
@@ -2780,7 +2857,7 @@ export function createLanding(deps: LandingDeps): Landing {
         }
         // 拒否が伝えた head は push で上書きされた —— 同じ head へまた動かされれば、新しい外の push としてもう一度拒む
         clearRefusedOnce(workspace, workbenchBase, task.id);
-        return afterPush({ kind: "landed", form: "open_pull_request_updated", prNumber: task.pr_number }, sha);
+        return afterPush({ kind: "landed", form: "open_pull_request_updated", prNumber: task.pr_number }, sha!);
       }
       // ADR 0407 決定2 / ADR 0236: 探索から PR の作成・見つけた PR への push、記録まで処理中の印を持つ —— その間に根を失わせる give-up は、
       // キューの行と question の片づけがこの行為と競るので拒まれる。収束の回は盤面全体で1つなので、取れないのは PR の無い根に印を持つ
@@ -2818,7 +2895,7 @@ export function createLanding(deps: LandingDeps): Landing {
         let prNumber: number;
         if (found) {
           // 見つけた開いている PR にも、作るときと同じく今のタスクブランチを押してから記録する —— 落ちた後に帰った修理も載る
-          const refusal = await push(sha, expected);
+          const refusal = await push(() => sha, expected);
           if (refusal) return refusal;
           prNumber = found.number;
         } else {
@@ -2827,7 +2904,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // registry の読みが落ちても、push 済みで PR の無いブランチを残さない。人間の根は agent でなく、registry を引かない(ADR 0374 決定13)
           const body = composePrBody(task, authorOf(task, task.assignee ?? deps.defaultAgentName));
           // PR の作成は push 済みのブランチに作成の要求だけを撃つ —— その失敗や所要時間は予告の範囲に入らない
-          const refusal = await push(sha, expected);
+          const refusal = await push(() => sha, expected);
           if (refusal) return refusal;
           landingHeadRepo(workspace);
           const created = await deps.github.createPullRequest({
@@ -3035,9 +3112,10 @@ export function createLanding(deps: LandingDeps): Landing {
   const tickCatchUps = () => {
     let marked = false;
     return {
-      mark: (root: string) => {
+      mark: (root: string, reason: CatchUpReason) => {
         if (openPrPromotionQuestionIds(deps.db, root).length > 0) return false;
-        catchUpRequested.add(root);
+        // conflict の追いつきは CI の赤を追うのを止めても撃つので、走らせ直しの印で置き換えない
+        if (catchUpRequested.get(root) !== "conflict") catchUpRequested.set(root, reason);
         marked = true;
         return true;
       },
@@ -3161,7 +3239,7 @@ export function createLanding(deps: LandingDeps): Landing {
          *  head は今の question の道のまま(決定4)、UNKNOWN は次の tick で読み直す。 */
         const markIfConflicting = (root: string, workspace: WorkspaceConfig, read: PrStateRead | null) => {
           if (read?.state === "OPEN" && read.mergeable === "CONFLICTING" && read.base?.branch === protectedBranch(workspace) && read.head === lastPushedHead(deps.db, root)) {
-            catchUps.mark(root);
+            catchUps.mark(root, "conflict");
           }
         };
         for (const question of listOpenMergeQuestions(deps.db)) {
@@ -3179,7 +3257,7 @@ export function createLanding(deps: LandingDeps): Landing {
             // ADR 0516 決定1: merge question の開いている PR の CI を、ダイヤルに依らず読む
             if (ciRedOnBoardHead(question.root, read)) {
               const root = getTask(deps.db, question.root)!;
-              const fall = await pursueCiRepair(github, root, workspace, pr_number, read, () => getTask(deps.db, id)?.status === "todo", () => catchUps.mark(question.root));
+              const fall = await pursueCiRepair(github, root, workspace, pr_number, read, () => getTask(deps.db, id)?.status === "todo", () => catchUps.mark(question.root, "ci_restart"));
               if (fall) fallToMergeQuestion(root, workspace, read, fall);
             }
           } catch (error) {
@@ -3204,8 +3282,10 @@ export function createLanding(deps: LandingDeps): Landing {
             }
             markIfConflicting(id, workspace, read);
             endProtectedBranchWaitIfGreen(id, pr_number, read);
+            // ADR 0516 決定1: hold で断った PR は追わない —— ダイヤルが `external` でも、保護 workspace の PR は merge question を持つ
             if (ciRedOnBoardHead(id, read)) {
-              const fall = await pursueCiRepair(github, task, workspace, pr_number, read, () => !landingEnded(deps.db, id), () => catchUps.mark(id));
+              const live = () => !landingEnded(deps.db, id) && !declineInForce(deps.db, id, "pr_merge");
+              const fall = await pursueCiRepair(github, task, workspace, pr_number, read, live, () => catchUps.mark(id, "ci_restart"));
               if (fall) await commentCiRedFall(github, task, workspace, fall);
             }
           } catch (error) {
@@ -3308,7 +3388,7 @@ export function createLanding(deps: LandingDeps): Landing {
             const base = protectedPrBaseSha(workspace, observed);
             if (base === undefined) return false;
             const holds = tryRead("protectedBranchInHead", () => isAncestor(workspace, base, observed.head));
-            return holds.ok && !holds.value && catchUps.mark(task_id);
+            return holds.ok && !holds.value && catchUps.mark(task_id, "conflict");
           };
           // ADR 0482 決定9: 保護ブランチとの conflict は追いつきへ渡し、この回は merge も question もしない。外の head は今の question の道のまま(決定4)
           if (pr.mergeable === "CONFLICTING" && head === lastPushed && catchUpIfBehind(pr)) continue;
@@ -3319,7 +3399,7 @@ export function createLanding(deps: LandingDeps): Landing {
             const verdict = ciRepairVerdict(pr.checks ?? []);
             if (verdict === "running") continue;
             if (isPursuedCiRed(verdict)) {
-              fall = await pursueCiRepair(github, task, workspace, pr_number, pr, () => isQueuedForAutoMerge(deps.db, task_id), () => catchUps.mark(task_id));
+              fall = await pursueCiRepair(github, task, workspace, pr_number, pr, () => isQueuedForAutoMerge(deps.db, task_id), () => catchUps.mark(task_id, "ci_restart"));
               if (!fall) continue;
             }
           }

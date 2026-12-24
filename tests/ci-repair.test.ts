@@ -2,12 +2,14 @@ import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { submitAnswer } from "../src/human-verbs.js";
-import { createLanding, landingAnnotation, lastPushedHead, PROTECTED_BRANCH_CI_HISTORY } from "../src/landing.js";
+import { editThroughHumanDoor, submitAnswer } from "../src/human-verbs.js";
+import { createLanding, landingAnnotation, lastPushedHead, PROTECTED_BRANCH_CI_HISTORY, rootPrOutcome } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import type { MergeDial } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
-import { getTask, listBoard, listChildren, registerTask, type Task } from "../src/tasks.js";
+import { getTask, listBoard, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { sessionInTeardown } from "../src/teardown.js";
+import type { StopSession } from "../src/watchdog.js";
 import { DeclaredRepoMismatchError, recordTaskCheckoutTip, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import {
@@ -1183,4 +1185,312 @@ it("base の結果を読む間に重なった tick が同じ結果を刻んだ�
   await first;
 
   expect(branchChecks(scene).map((payload) => payload.kind === "ci_protected_branch_checked" && payload.result)).toEqual(["cancelled", "failure"]);
+});
+
+// ADR 0516 決定8・9: 根の「CI の赤を追わない」(`leave_ci_red`)と hold は、盤面に CI の赤を追うのをやめさせる
+const LEFT_RED = `"ship"'s PR #1 had CI red while its root was marked to leave CI red, so the board raised this question instead of rerunning or repairing it. ${CI_RED_QUESTION}`;
+const pursuitStops = ({ db, root }: Scene) => boardEvents(db, root.id, "ci_pursuit_stopped");
+const boardStopComments = ({ github }: Scene) => github.issueComments.flatMap(({ body }) => (body.startsWith("The tidepool board stopped") ? [body] : []));
+/** 走っている session を止める口の偽物: 止めた task を記録し、記録の手を撃つ。 */
+function recordingStop(): { stopped: string[]; stopSession: StopSession } {
+  const stopped: string[] = [];
+  return { stopped, stopSession: (taskId, recordStop) => (stopped.push(taskId), recordStop(), undefined) };
+}
+const leaveCiRed = ({ db, clock, root }: Scene, leave_ci_red = true, stopSession?: StopSession) =>
+  editThroughHumanDoor({ db, pollNow: () => {}, stopSession }, root.id, { leave_ci_red }, () => clock.now(), "webui");
+const hold = (scene: Scene, stopSession?: StopSession) =>
+  submitAnswer(
+    { db: scene.db, pollNow: () => {}, landing: scene.landing, workspace: scene.workspace, github: scene.github, stopSession },
+    openMergeQuestion(scene), ["hold"], undefined, () => scene.clock.now(), "webui",
+  );
+
+it.each(["escalate", "auto_if_ci_green", "external"] as const)("%s の、CI の赤を追わない根の PR は、赤を読むと再実行も CI 修理子も立てずにすぐ倒れ、tick を重ねても倒し直さない", async (merge) => {
+  const scene = await prRoot(`ci-left-${merge}`, merge);
+  expect(leaveCiRed(scene).ok).toBe(true);
+  // 追っていないので、止めた事実も無い
+  expect(pursuitStops(scene)).toEqual([]);
+  const head = failOnBase(scene);
+
+  await scene.landing.tick(tickFor(merge));
+  await scene.landing.tick(tickFor(merge));
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual([]);
+  expect(scene.github.commitChecksReads).toEqual([]);
+  expect([...ciRepairs(scene), ...recipientQuestions(scene)]).toEqual([]);
+  expect(boardEvents(scene.db, scene.root.id, "ci_red_fell")).toEqual([
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_red_fell", pr_number: 1, head, failed_checks: ["test (ubuntu)"], reason: "leave_ci_red" } },
+  ]);
+  expect(mergeQuestions(scene.db).map(({ purpose }) => purpose)).toEqual({ escalate: [LEFT_RED], auto_if_ci_green: [CI_RED_PURPOSE], external: [] }[merge]);
+  expect(boardStopComments(scene)).toEqual(merge !== "external" ? [] : [
+    `The tidepool board stopped repairing this PR's red CI on ${head}: this PR's task is marked to leave CI red. Failing checks: test (ubuntu). ` +
+      "If the failure is flaky, re-run the failed jobs here.",
+  ]);
+});
+
+it("CI の赤を追わない根の PR は、cancel だけの CI を再実行も question もせずに待つ", async () => {
+  const scene = await prRoot("ci-left-cancelled", "escalate");
+  leaveCiRed(scene);
+  const questions = mergeQuestions(scene.db);
+  scene.github.scriptChecks([{ name: "test", verdict: "CANCELLED", runId: "101" }]);
+
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual([]);
+  expect(mergeQuestions(scene.db)).toEqual(questions);
+});
+
+it("CI の赤を追わない印を外すと、倒れた後の同じ head でも赤を追い直す", async () => {
+  const scene = await prRoot("ci-left-resumed", "escalate");
+  leaveCiRed(scene);
+  scene.github.scriptChecks(RERUNNABLE_RED);
+  await scene.landing.tick("outside_merge");
+
+  leaveCiRed(scene, false);
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual(["101"]);
+});
+
+it.each([
+  ["hold", (scene: Scene, stop?: StopSession) => hold(scene, stop), "held"],
+  ["CI の赤を追わない印", async (scene: Scene, stop?: StopSession) => leaveCiRed(scene, true, stop), "leave_ci_red"],
+] as const)("修理の途中の%sは、走っている CI 修理子の session を止めて盤面の名義で cancel し、その commit は PR へ push されず、起動し直しても止まったまま", async (_, stopPursuit, reason) => {
+  const scene = await prRoot(`ci-stop-running-${reason}`, "escalate");
+  scene.github.scriptCiStatus("failure");
+  await scene.landing.tick("outside_merge");
+  const [repair] = ciRepairs(scene);
+  const head = lastPushedHead(scene.db, scene.root.id)!;
+  const place = await prepareAtPickup(scene.db, scene.workspace, pickupTask(scene.db, repair!, "worker", scene.clock.now())!);
+  commitWork(place.path, "fix.txt", "half done\n");
+  expect(getTask(scene.db, repair!.id)!.status).toBe("in_progress");
+  const { stopped, stopSession } = recordingStop();
+
+  await stopPursuit(scene, stopSession);
+
+  expect(stopped).toEqual([repair!.id]);
+  expect(getTask(scene.db, repair!.id)!.status).toBe("cancelled");
+  expect(sessionInTeardown(scene.db)?.taskId).toBe(repair!.id);
+  expect(boardEvents(scene.db, repair!.id, "task_cancelled")).toEqual([
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_cancelled", ci_pursuit_stopped: reason } },
+  ]);
+  expect(pursuitStops(scene)).toEqual([
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_pursuit_stopped", pr_number: 1, head, reason, cancelled_task_id: repair!.id } },
+  ]);
+
+  tearDownRepair(scene.db, scene.clock, scene.workspace, getTask(scene.db, repair!.id)!);
+  const restarted = createLanding(scene.landingDeps);
+  await restarted.converge();
+  await restarted.tick("outside_merge");
+  await restarted.tick("outside_merge");
+
+  expect(git(scene.workspace.head_repo!, "rev-parse", `task/${scene.root.id}`)).toBe(head);
+  expect(ciRepairs(scene)).toHaveLength(1);
+  expect(pursuitStops(scene)).toHaveLength(1);
+  // hold した PR はもう問わず、印の付いた根の PR は question に倒れる
+  expect(mergeQuestions(scene.db).map(({ purpose }) => purpose)).toEqual(reason === "leave_ci_red" ? [LEFT_RED] : []);
+});
+
+it.each([
+  ["hold", (scene: Scene, stop: StopSession) => hold(scene, stop).then(() => undefined, (error: Error) => error.message)],
+  ["CI の赤を追わない印", async (scene: Scene, stop: StopSession) => {
+    const result = leaveCiRed(scene, true, stop);
+    return !result.ok && "error" in result.failure ? result.failure.error : undefined;
+  }],
+] as const)("走っている CI 修理子の session を止められなければ、%sは何も書かずに拒まれる", async (_, stopPursuit) => {
+  const scene = await prRoot("ci-stop-refused", "escalate");
+  scene.github.scriptCiStatus("failure");
+  await scene.landing.tick("outside_merge");
+  const [repair] = ciRepairs(scene);
+  pickupTask(scene.db, repair!, "worker", scene.clock.now());
+
+  expect(await stopPursuit(scene, () => "already ending")).toBe(`cannot stop task ${repair!.id}: already ending`);
+
+  expect(getTask(scene.db, repair!.id)!.status).toBe("in_progress");
+  expect(getTask(scene.db, scene.root.id)!.leave_ci_red).toBeNull();
+  expect(openMergeQuestion(scene).status).toBe("todo");
+  expect(pursuitStops(scene)).toEqual([]);
+});
+
+/** 盤面が赤を追っている途中の3つの待ち。 */
+const WAITS = {
+  "再実行の結果": (scene: Scene) => scene.github.scriptChecks(RERUNNABLE_RED),
+  "保護ブランチの緑": (scene: Scene) => {
+    failOnBase(scene);
+    scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
+  },
+  "保護ブランチの再実行": (scene: Scene) => {
+    failOnBase(scene);
+    scene.github.scriptProtectedBranchCommits([cancelledBase()]);
+  },
+} as const;
+
+it.each((Object.keys(WAITS) as Array<keyof typeof WAITS>).flatMap((wait) => [[wait, "held"], [wait, "leave_ci_red"]] as const))("%sを待つ間に止める(%s)と、盤面の名義で刻み、起動し直した盤面も再実行・走らせ直し・修理をしない", async (wait, reason) => {
+  const scene = await prRoot("ci-stop-wait", "escalate");
+  WAITS[wait](scene);
+  await scene.landing.tick("outside_merge");
+  const head = lastPushedHead(scene.db, scene.root.id)!;
+  const reruns = [...scene.github.failedJobReruns];
+
+  if (reason === "held") await hold(scene);
+  else leaveCiRed(scene);
+
+  expect(pursuitStops(scene)).toEqual([
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_pursuit_stopped", pr_number: 1, head, reason } },
+  ]);
+  if (reason === "leave_ci_red") expect(landingAnnotation(scene.db, openMergeQuestion(scene))).toEqual({ blocked_by: null });
+
+  fixProtectedBranch(scene);
+  const restarted = createLanding(scene.landingDeps);
+  await restarted.tick("outside_merge");
+  await restarted.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual(reruns);
+  expect(pushes(scene)).toEqual([]);
+  expect(ciRepairs(scene)).toEqual([]);
+  // 保護ブランチを取り込んでいないので、path の注記が後ろに付く
+  expect(mergeQuestions(scene.db).map(({ purpose }) => purpose)).toEqual(reason === "leave_ci_red" ? [expect.stringContaining(LEFT_RED)] : []);
+});
+
+/** 走らせ直しを決めた後、その push までに止める手が届く所。`pickupIdle` は tick の終わりの収束の回の始め、残りは根の着地が待つ GitHub の読みと push の準備。 */
+const RESTART_AWAITS = ["pickupIdle", "getPullRequestState", "findPullRequestByHead", "preparePush"] as const;
+
+/** `scene` の盤面を、収束が `at` を待つ間に1回だけ `stop` を撃つように組み直す。 */
+function stoppingAt(scene: Scene, at: (typeof RESTART_AWAITS)[number], stop: () => unknown) {
+  let converging = false;
+  let fired = false;
+  const once = async () => {
+    if (fired) return;
+    fired = true;
+    await stop();
+  };
+  if (at !== "pickupIdle") {
+    const real = scene.github[at].bind(scene.github) as (input: unknown) => Promise<unknown>;
+    vi.spyOn(scene.github, at).mockImplementation((async (input: unknown) => {
+      const result = await real(input);
+      if (converging) await once();
+      return result;
+    }) as never);
+  }
+  return createLanding({
+    ...scene.landingDeps,
+    pickupIdle: async () => {
+      converging = true;
+      if (at === "pickupIdle") await once();
+    },
+  });
+}
+
+// ADR 0516 決定9: 走らせ直しの push は、頼んだ後でも撃つ直前まで止められる
+it.each(RESTART_AWAITS.flatMap((at) => [[at, "held"], [at, "leave_ci_red"]] as const))("走らせ直しを決めた後、収束が %s を待つ間に止める(%s)と、保護ブランチを取り込まず push もせず、後の収束も撃たない", async (at, reason) => {
+  const scene = await prRoot("ci-stop-restart", "escalate");
+  const head = failOnBase(scene);
+  fixProtectedBranch(scene);
+  const landing = stoppingAt(scene, at, () => (reason === "held" ? hold(scene) : leaveCiRed(scene)));
+
+  await landing.tick("outside_merge");
+  await landing.converge();
+
+  expect(waitEnds(scene).map((payload) => payload.kind === "ci_protected_branch_wait_ended" && payload.reason)).toEqual(["later_green"]);
+  expect(pursuitStops(scene).map(({ payload }) => payload.kind === "ci_pursuit_stopped" && [payload.head, payload.reason])).toEqual([[head, reason]]);
+  expect(git(scene.workspace.path, "rev-parse", `task/${scene.root.id}`)).toBe(head);
+  expect(git(scene.workspace.head_repo!, "rev-parse", `task/${scene.root.id}`)).toBe(head);
+  expect(pushes(scene)).toEqual([]);
+  expect(promotionFailures(scene.db, scene.root.id)).toEqual([]);
+});
+
+// ADR 0482 決定9: conflict の追いつきは CI の走らせ直しではない
+it("保護ブランチと conflict した PR の追いつきは、収束の途中で CI の赤を追うのを止めても push する", async () => {
+  const scene = await prRoot("ci-stop-conflict-catch-up", "escalate");
+  const head = failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
+  await scene.landing.tick("outside_merge");
+  fixProtectedBranch(scene);
+  scene.github.scriptMergeable(1, "CONFLICTING");
+
+  await stoppingAt(scene, "findPullRequestByHead", () => leaveCiRed(scene)).tick("outside_merge");
+
+  expect(pursuitStops(scene)).toHaveLength(1);
+  expect(pushes(scene)).toHaveLength(1);
+  expect(git(scene.workspace.head_repo!, "rev-parse", `task/${scene.root.id}^1`)).toBe(head);
+});
+
+it.each(["merged", "closed"] as const)("PR の決着(%s)を刻んだ後の根に CI の赤を追わない印を付けても、止めた事実を刻まない", async (state) => {
+  const scene = await prRoot(`ci-stop-settled-${state}`, "escalate");
+  scene.github.scriptChecks(RERUNNABLE_RED);
+  await scene.landing.tick("outside_merge");
+  expect(rerunEvents(scene)).toHaveLength(1);
+  if (state === "merged") scene.github.scriptMergedOutside(1);
+  else scene.github.scriptClosedOutside(1);
+  await scene.landing.tick("outside_merge");
+  expect(rootPrOutcome(scene.db, scene.root.id)?.prNumber).toBe(1);
+
+  expect(leaveCiRed(scene)).toMatchObject({ ok: true, value: { leave_ci_red: 1 } });
+
+  expect(pursuitStops(scene)).toEqual([]);
+});
+
+it("代わりの担当を問う CI 修理子の question も、CI の赤を追わない印で cancel される", async () => {
+  const scene = await prRoot("ci-stop-recipient", "escalate", { assigneeDeps: { agentRegistered: () => false } });
+  scene.github.scriptCiStatus("failure");
+  await scene.landing.tick("outside_merge");
+  const [question] = recipientQuestions(scene);
+
+  leaveCiRed(scene);
+
+  expect(getTask(scene.db, question!.id)!.status).toBe("cancelled");
+  expect(pursuitStops(scene).map(({ payload }) => payload.kind === "ci_pursuit_stopped" && payload.cancelled_task_id)).toEqual([question!.id]);
+});
+
+it("ログを読む間に CI の赤を追わない印が付いた根には、読み終えても CI 修理子を立てない", async () => {
+  const scene = await prRoot("ci-left-mid-read", "auto_if_ci_green");
+  scene.github.scriptChecks(FAILED_JOBS);
+  scene.github.scriptFailedJobLogs(LOGS);
+  await scene.landing.tick("auto_merge");
+  let release!: () => void;
+  scene.github.scriptFailedJobLogGate(new Promise((resolve) => (release = resolve)));
+
+  const ticking = scene.landing.tick("auto_merge");
+  await vi.waitFor(() => expect(scene.github.failedJobLogReads).toHaveLength(2));
+  leaveCiRed(scene);
+  release();
+  await ticking;
+
+  expect(ciRepairs(scene)).toEqual([]);
+});
+
+it("PR の状態を読む間に人間が hold と答えた PR は、赤と読んでも再実行しない", async () => {
+  const scene = await prRoot("ci-held-mid-state-read", "escalate");
+  scene.github.scriptChecks(RERUNNABLE_RED);
+  const read = scene.github.getPullRequestState.bind(scene.github);
+  vi.spyOn(scene.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    const state = await read(ref);
+    await hold(scene);
+    return state;
+  });
+
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual([]);
+  expect(boardEvents(scene.db, scene.root.id, "ci_red_read")).toEqual([]);
+});
+
+it("ダイヤルが external の保護 workspace の PR も、hold と答えた後は赤を追わない", async () => {
+  const scene = await prRoot("ci-held-protected-external", "external", { isProtected: true });
+  scene.github.scriptChecks(RERUNNABLE_RED);
+  await hold(scene);
+
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.failedJobReruns).toEqual([]);
+  expect(boardStopComments(scene)).toEqual([]);
+});
+
+it("PR が開いた後の根の編集は CI の赤を追わない印だけを通し、他の欄を混ぜると拒む", async () => {
+  const scene = await prRoot("ci-left-after-pr", "escalate");
+  const mixed = editThroughHumanDoor({ db: scene.db, pollNow: () => {} }, scene.root.id, { leave_ci_red: true, title: "other" }, () => scene.clock.now(), "webui");
+  expect(mixed).toMatchObject({ ok: false, failure: { error: "a settled task cannot be edited" } });
+  expect(getTask(scene.db, scene.root.id)!.leave_ci_red).toBeNull();
+
+  expect(leaveCiRed(scene)).toMatchObject({ ok: true, value: { leave_ci_red: 1 } });
 });

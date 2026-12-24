@@ -1,6 +1,6 @@
 import { constants } from "node:buffer";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "../src/claude-stream-reader.js";
@@ -9,7 +9,7 @@ import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, getEvent, listEvents } from "../src/events.js";
 import { EXTRACTOR_VERSION, listEpisodes, projectWhenTranscriptCloses } from "../src/precedent.js";
 import { quarantineExcludedProviders, UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
-import { closeUnclosedSessions } from "../src/session-close.js";
+import { closeUnclosedSessions, removeSessionDir } from "../src/session-close.js";
 import { Slot } from "../src/slot.js";
 import { parseStreamLine } from "../src/stream-json.js";
 import { listBoard, pickupTask, registerTask } from "../src/tasks.js";
@@ -170,6 +170,64 @@ it("一時領域の置き場が読めなくても削除は log だけで、残�
   const [exited] = b.exits();
   expect(exited?.payload).toMatchObject({ exit_observed: false, worker_spawned_event_id: b.spawns[0] });
   expect(episodeOf(b.db, b.spawns[0]!)).toMatchObject({ workerExitedEventId: exited!.id });
+  expect(questions(b.db)).toEqual([]);
+});
+
+/** Makes `parent` refuse the removal of what is in it: `removeTree` does not touch the mode of the parent (ADR 0486 決定2). */
+function refuseRemovalIn(parent: string): void {
+  chmodSync(parent, 0o555);
+  onTestFinished(() => chmodSync(parent, 0o755));
+}
+
+it("一時領域を消せなくても削除は log だけで、残りの一時領域を掃き、exit と Episode を書いて question は立てない(issue #705)", async () => {
+  const silenced = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => { silenced.mockRestore(); });
+  const b = await board();
+  const stuck = ["a", "b"].map((name) => join(b.tmpDir, `${b.task.id}-${name}`));
+  const home = join(b.codexHomesDir, `${b.task.id}-home-x`);
+  for (const dir of [...stuck, home]) mkdirSync(dir);
+  refuseRemovalIn(b.tmpDir);
+
+  b.close();
+
+  expect(silenced.mock.calls.sort()).toEqual(stuck.map((dir) => [`[recovery] could not remove ${dir}:`, expect.objectContaining({ code: "EACCES" })]));
+  expect(existsSync(home)).toBe(false);
+  expect(episodeOf(b.db, b.spawns[0]!)).toMatchObject({ workerExitedEventId: b.exits()[0]!.id });
+  expect(questions(b.db)).toEqual([]);
+});
+
+it("一時領域の置き場が無ければ、log もせずに飛ばす", async () => {
+  const silenced = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => { silenced.mockRestore(); });
+  const b = await board();
+
+  closeUnclosedSessions(b.db, { logDir: b.logDir, sessionDirParents: [join(b.tmpDir, "never-made")], watermark: Number.MAX_SAFE_INTEGER, now: at });
+
+  expect(b.exits()).toHaveLength(1);
+  expect(silenced).not.toHaveBeenCalled();
+});
+
+it("adapter が撃つ session の dir の削除は、消せなくても log だけで投げない(issue #705)", async () => {
+  const silenced = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => { silenced.mockRestore(); });
+  const parent = await tempDir("tidepool-close-stuck-");
+  const dir = join(parent, "session");
+  mkdirSync(dir);
+  refuseRemovalIn(parent);
+
+  removeSessionDir(dir);
+
+  expect(silenced.mock.calls).toEqual([[`[worker] could not remove ${dir}:`, expect.objectContaining({ code: "EACCES" })]]);
+});
+
+it("stderr の記録が読めない session は、stderr の末尾だけを欠測にして閉じる", async () => {
+  const b = await board(0);
+  const spawned = spawnWith(b, "codex", CODEX_STREAM.join("\n"));
+  mkdirSync(join(b.logDir, `${b.task.id}.${spawned}.stderr.log`));
+
+  b.close();
+
+  expect(b.exits().map((e) => e.payload)).toEqual([expect.objectContaining({ stderr_tail: null, last_message: "parsed" })]);
   expect(questions(b.db)).toEqual([]);
 });
 

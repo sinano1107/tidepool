@@ -113,6 +113,9 @@ export type TaskCheckoutWriteObservation =
 
 export type HiddenGitignoreObservation = { paths: string[] } | { reason: string };
 
+/** ADR 0516 決定9: what made the board stop pursuing a PR's red CI —— a `hold` answer, or the root's `leave_ci_red`. */
+export type CiPursuitStop = "held" | "leave_ci_red";
+
 /** CI 修理子の印(ADR 0516 決定5): 直す PR と、コードの失敗を読んだ head。登録の event と、宛先を問う question の保留中の子が運ぶ。 */
 export interface CiRepairMark {
   pr_number: number;
@@ -311,9 +314,14 @@ export type EventPayload =
   // ADR 0516 決定5・6: 盤面が最後に push した head のコードの失敗を読み、CI 修理子(担当が取れなければ代わりの担当の question)を立てた —— 根に刻む。
   // task_id はその子か question。「同じ head に1つ」「PR に2つ」はこれから導く
   | { kind: "ci_repair_registered"; pr_number: number; head: string; failed_checks: string[]; task_id: string }
-  // ADR 0516 決定6: CI 修理子を立てずに赤を人間へ倒した —— その head の修理が赤を残して決着したか(`repaired_red`)、PR の上限を超えたか(`limit`)。
-  // question か(`external` なら)PR のコメントと同じ時に根へ刻み、同じ head では倒し直さない
-  | { kind: "ci_red_fell"; pr_number: number; head: string; failed_checks: string[]; reason: "repaired_red" | "limit" }
+  // ADR 0516 決定6・8: CI 修理子を立てずに赤を人間へ倒した —— その head の修理が赤を残して決着したか(`repaired_red`)、PR の上限を超えたか(`limit`)、
+  // 根が「CI の赤を追わない」を持つか(`leave_ci_red`)。question か(`external` なら)PR のコメントと同じ時に根へ刻み、同じ head では倒し直さない ——
+  // `leave_ci_red` は、印が外れれば同じ head でも追い直す
+  | { kind: "ci_red_fell"; pr_number: number; head: string; failed_checks: string[]; reason: "repaired_red" | "limit" | "leave_ci_red" }
+  // ADR 0516 決定9: 盤面が最後に push した head の赤を追うのを、人間の hold か「CI の赤を追わない」の印で止めた —— 再実行・保護ブランチの待ちと再実行・
+  // 走らせ直しを捨て、`cancelled_task_id` は一緒に cancel した CI 修理子(か宛先の question)。止めた行為と同じ transaction で根へ刻む。
+  // head の CI はもう緑かもしれない —— 撃った再実行の結果を盤面がまだ読んでいなくても、再実行で緑になったと読んだ後でも刻む
+  | { kind: "ci_pursuit_stopped"; pr_number: number; head: string; reason: CiPursuitStop; cancelled_task_id?: string }
   // ADR 0227 決定2: 盤面が開いている PR へ修理を push した —— 盤面名義の外向きの行為で、`pr_opened` と並んで
   // その sha の head の check 未報告の猶予の起点になる
   | { kind: "pr_branch_pushed"; pr_number: number; sha: string }
@@ -390,6 +398,8 @@ export type EventPayload =
   | { kind: "task_cancelled"; origin_breach_task_id: string }
   // 盤面の名義の解き手の cancel(`ResolverBoardCancel`)—— 倒れでなく、作業台を開かない
   | ({ kind: "task_cancelled" } & ResolverBoardCancel)
+  // ADR 0516 決定9: 盤面の名義の CI 修理子(と宛先の question、その配下)の cancel —— 人間が CI の赤を追うのを止めた
+  | { kind: "task_cancelled"; ci_pursuit_stopped: CiPursuitStop }
   | { kind: "task_cancelled"; resolver_handoff: { question_id: string; tip: string } }
   // issue #130: a human's direct cancel — the second cancel path (GLOSSARY.md's
   // Cancel), no failure question above it, so reason is the human's own free

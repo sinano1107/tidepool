@@ -177,6 +177,8 @@ function initializeDb(db: Db): void {
       completion_criteria TEXT,
       risk_flag           INTEGER NOT NULL DEFAULT 0,
       review_flag         INTEGER NOT NULL DEFAULT 0,
+      -- ADR 0516 決定8: 1 on a root whose PR's red CI the board leaves alone. NULL (the default) is pursued; a child is always NULL.
+      leave_ci_red        INTEGER,
       review_by           TEXT,
       review_tier_id      INTEGER REFERENCES tiers(id),
       parent_id           TEXT REFERENCES tasks(id),

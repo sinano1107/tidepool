@@ -11,7 +11,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { fenced } from "./fence.js";
 import { shortRef } from "./git.js";
@@ -127,6 +127,8 @@ export interface Task {
   completion_criteria: string;
   risk_flag: number;
   review_flag: number;
+  /** ADR 0516 決定8:「CI の赤を追わない」—— 1 か null(既定、追う)。根だけが持つ。 */
+  leave_ci_red: number | null;
   review_by: string[] | null;
   review_tier: Tier | null;
   /** The task's execution request (GLOSSARY.md「要求」, ADR 0110 決定2): the
@@ -527,6 +529,8 @@ export interface RegisterTaskInput extends Partial<TaskContent>, Partial<Intervi
   /** GLOSSARY.md's review flag — opts this task into on-completion review
    *  (layer 1) at registration time (issue #12). */
   review_flag?: boolean;
+  /** ADR 0516 決定8: the board neither reruns nor repairs red CI on this root's PR. Roots only. */
+  leave_ci_red?: boolean;
   /** Pre-assigns the task to a specific worker at registration (issue #11). */
   assignee?: string;
   /** Registers the task against a specific workspace (issue #11). Absent →
@@ -1752,6 +1756,7 @@ export function registerTask(
     }
   }
   if (!hasWorkspaceField(input) && input.workspace !== undefined) throw new DomainError(CHILD_TAKES_NO_WORKSPACE);
+  assertRootTakesLeaveCiRed(input, input);
   assertExecutionRequest(db, input);
   assertReviewFieldsTakeEffectWithCopy(input, input.review_by, input.review_tier, input.assignee_from_lineage);
   assertReviewByDistinct(input.review_by);
@@ -1784,6 +1789,7 @@ export function registerTask(
     completion_criteria: content.completion_criteria,
     risk_flag: input.risk_flag ? 1 : 0,
     review_flag: input.review_flag ? 1 : 0,
+    leave_ci_red: input.leave_ci_red ? 1 : null,
     review_by: input.review_by?.length ? input.review_by : null,
     review_tier: input.review_tier ?? null,
     // assertExecutionRequest above has already closed these to the board's tiers and the priorities
@@ -1834,13 +1840,13 @@ export function registerTask(
     task.sort_key = registrationKey(db, task);
     db.prepare(
       `INSERT INTO tasks (id, type, status, assignee, workspace, title, purpose, completion_criteria,
-         risk_flag, review_flag, review_by, review_tier_id, tier_id, priority, parent_id, based_on_decision, origin_task_id, origin_decision, sort_key, pr_number,
+         risk_flag, review_flag, leave_ci_red, review_by, review_tier_id, tier_id, priority, parent_id, based_on_decision, origin_task_id, origin_decision, sort_key, pr_number,
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
          question_pending_child, question_recipient_reason, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_pr_promotion_left_behind, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
          question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, question_kept_pickup, question_merge_back_target, question_merge_back_carried, question_merge_back_failure_target, question_merge_back_failure_carried, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
-         @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @pr_number,
+         @risk_flag, @review_flag, @leave_ci_red, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
          @question_pending_child, @question_recipient_reason, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_pr_promotion_left_behind, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
@@ -2389,8 +2395,8 @@ export function stopForRepoDisagreement(db: Db, candidate: Task, workspaceName: 
  *  `fellLostBranchAttachments` (ADR 0375 決定4), for the same reason: its roots sit under
  *  a work task that lost its branch, so none is an Interview root or an examinee — and
  *  `cancelResolverByBoard` (ADR 0482 決定4・6: the clean merge at pickup and the board's
- *  cancel on an outside change), for the same reason: its root is a resolver, a child of
- *  a work task, so neither it nor anything under it is an Interview root or an examinee. */
+ *  cancel on an outside change) and `cancelCiRepairByBoard` (ADR 0516 決定9), for the same reason: the root is a
+ *  child of a work task, so neither it nor anything under it is an Interview root or an examinee. */
 function cancelUnsettledSubtree(
   db: Db,
   rootTaskIds: string[],
@@ -3918,6 +3924,13 @@ export const CHILD_TAKES_NO_WORKSPACE =
   "a task with a parent takes no workspace — it runs in its parent's workspace; to put the work in another workspace, " +
   'use "place in another workspace" on the parent, which registers a root with the parent as its origin';
 
+/** ADR 0516 決定8: 子は「CI の赤を追わない」を持たない —— 盤面が PR を開くのは根だけ。workspace と同じく、値に依らず拒む。 */
+export function assertRootTakesLeaveCiRed(task: { parent_id?: string | null }, input: { leave_ci_red?: boolean }): void {
+  if (task.parent_id && input.leave_ci_red !== undefined) {
+    throw new DomainError("a task with a parent takes no leave_ci_red — the board opens a pull request only for a root; set it on the root");
+  }
+}
+
 export interface ChildSpec extends TaskContent {
   review_by?: string[];
   review_tier?: string;
@@ -4788,6 +4801,8 @@ export interface EditTaskInput {
   workspace?: string;
   risk_flag?: boolean;
   review_flag?: boolean;
+  /** ADR 0516 決定8: `false` clears it back to null (the board pursues red CI). Roots only. */
+  leave_ci_red?: boolean;
   /** Replaces the list; `[]` clears it back to the board Auditor (issue #1498). */
   review_by?: string[];
 }
@@ -4841,9 +4856,16 @@ export function editTask(
   /** ADR 0492 決定7: 人間担当への付け替えが倒す生きている解き手 —— 扉が読み、走っていればその session を止める手の中で呼ぶ(ADR 0304 決定1)。 */
   fellResolver?: string,
 ): Task {
-  assertHumanEditableScope(db, task);
+  assertRootTakesLeaveCiRed(task, input);
   input = { ...input };
   if (input.review_by) input.review_by = input.review_by.map(normalizeText);
+  // ADR 0516 決定8: 「CI の赤を追わない」だけの編集は、PR が開いた後(done)も通す —— 文面でも分解判断でもなく、PR の扱いを盤面に言う欄なので、
+  // 書き手も問わない
+  if (task.type === "work" && input.leave_ci_red !== undefined && Object.entries(input).every(([field, value]) => field === "leave_ci_red" || value === undefined)) {
+    if (task.status === "cancelled") throw new DomainError("a cancelled task cannot be edited");
+  } else {
+    assertHumanEditableScope(db, task);
+  }
   assertReviewFieldsTakeEffect(
     {
       type: task.type,
@@ -4935,6 +4957,9 @@ export function editTask(
     if (next !== undefined && (next ? 1 : 0) !== task[field]) {
       changes.push({ field, from: flag(task[field]), to: flag(next ? 1 : 0), value: next ? 1 : 0 });
     }
+  }
+  if (input.leave_ci_red !== undefined && input.leave_ci_red !== (task.leave_ci_red !== null)) {
+    changes.push({ field: "leave_ci_red", from: String(!input.leave_ci_red), to: String(input.leave_ci_red), value: input.leave_ci_red ? 1 : null });
   }
   // review_by: the stored JSON text is both the column value and the event's
   // from/to; an empty list means "no reviewer named" and is stored as null
@@ -5221,6 +5246,18 @@ export function unsettledCiRepairOf(db: Db, rootId: string): string | undefined 
     )
     .pluck()
     .get(rootId) as string | undefined;
+}
+
+/** ADR 0516 決定9: CI 修理子の cancel が倒す範囲で走っている task —— 盤面がその session を止める手の中で cancel する。無ければ undefined。 */
+export function runningInCiRepairOf(db: Db, rootId: string): string | undefined {
+  const repair = unsettledCiRepairOf(db, rootId);
+  return repair && unsettledCancelScope(db, [repair]).find((id) => getTask(db, id)!.status === "in_progress");
+}
+
+/** ADR 0516 決定9: 人間が CI の赤を追うのを止めたので、決着していない CI 修理子(か宛先の question)を盤面の名義で cancel する。走っている task は、
+ *  その session を止める手(`approvedStopTaskId`)の中でだけ cancel できる。 */
+export function cancelCiRepairByBoard(db: Db, repairId: string, reason: CiPursuitStop, now: Date, approvedStopTaskId?: string): void {
+  cancelUnsettledSubtree(db, [repairId], BOARD_ACTOR_ID, now, { kind: "task_cancelled", ci_pursuit_stopped: reason }, "board", approvedStopTaskId);
 }
 
 /** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く(人間が受ける conflict は workspace の `humanReceivesConflict` が先に分ける)。区切り(conflict を見つけてから conflict の無い head を push する
@@ -6508,7 +6545,8 @@ function cancelOrigin(
     return { origin_direct_cancel: { reason } };
   }
   // ADR 0482 決定4・6・11: 盤面の観測で倒れた解き手と、人間の回答をまだ受けていない託しには人間の判断の一跳びが無い。
-  if (isResolverBoardCancel(payload) || "resolver_handoff" in payload) return {};
+  // ADR 0516 決定9: CI の赤を追うのを止めた cancel も盤面の名義で、答えた question を名指さない
+  if (isResolverBoardCancel(payload) || "resolver_handoff" in payload || "ci_pursuit_stopped" in payload) return {};
   if ("origin_breach_task_id" in payload) {
     const declarer = getTask(db, payload.origin_breach_task_id)!;
     return { origin_breach: { title: declarer.title, reason: premiseBreachReason(db, declarer.id) } };

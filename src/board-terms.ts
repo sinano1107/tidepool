@@ -116,7 +116,8 @@ export const BOARD_TERMS = {
     glossary: "CI repair",
     definition:
       "A CI repair is a work task the board attaches to the root of its own pull request when CI fails as code on the head the board last pushed, assigned to whoever implemented the root; " +
-      "while it, or the question choosing its assignee, is unsettled, the pull request does not land; the board raises at most one per head and two per pull request, and past that it asks a human instead (on an external pull request it says so in a comment)",
+      "while it, or the question choosing its assignee, is unsettled, the pull request does not land; the board raises at most one per head and two per pull request, and past that it asks a human instead (on an external pull request it says so in a comment); " +
+      "a root marked leave_ci_red gets none, and the board cancels an unsettled one when a human sets that mark or answers hold",
   },
   /** ADR 0490 決定5: 管理MCP の question の `allowlist_refusals` 注釈を読む人間の代理(#4565)。 */
   allowlistRefusal: {
