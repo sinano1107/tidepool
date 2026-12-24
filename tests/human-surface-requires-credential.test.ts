@@ -1,10 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { createApiRouter } from "../src/api.js";
 import type { Db } from "../src/db.js";
-import { FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
-import { bootTidepool, mcpClient, TEST_TOKEN, type Tidepool } from "./harness.js";
+import { apiRouterForRoutes, bootTidepool, mcpClient, TEST_TOKEN, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -14,15 +12,7 @@ afterEach(() => t?.stop());
  *  (tests/human-get-endpoints-are-read-only.test.ts と同じ手口)。GET だけでなく
  *  全メソッドを拾う: credential は読取も操作も等しく要求する(ADR 0036)。 */
 function listRoutes(db: Db): { method: string; path: string }[] {
-  const router = createApiRouter({
-    retrospectiveCalls: noRetrospectiveCalls,
-    db,
-    clock: new FakeClock(),
-    pollNow: () => {},
-    queueFailuresJson: () => ({}),
-    landing: unusedLanding,
-    taskExecutionCandidates: () => [],
-  });
+  const router = apiRouterForRoutes(db);
   const stack = (
     router as unknown as {
       stack: { route?: { path: string; methods: Record<string, boolean> } }[];

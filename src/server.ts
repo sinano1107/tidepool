@@ -38,6 +38,7 @@ import {
   type HarnessContainmentCheck,
   harnessContainmentPickupBlocked,
 } from "./harness-containment.js";
+import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import { quarantineChecks } from "./human-verbs.js";
 import { requeueApprovedInstructionStops } from "./instruction-stop.js";
 import { IssueContentCache } from "./issue-view.js";
@@ -819,78 +820,49 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     const lastIssueExpansionFailure = scheduler.lastIssueExpansionFailure();
     return { ...(lastPollFailure && { lastPollFailure }), ...(lastIssueExpansionFailure && { lastIssueExpansionFailure }) };
   };
+  const humanSurface: HumanSurfaceDeps = {
+    db,
+    issueReadRecorded: issueContent.invalidate,
+    clock: options.clock,
+    pollNow,
+    queueFailuresJson,
+    workspace: options.workspace,
+    resolveWorkspace: options.resolveWorkspace,
+    github: options.github,
+    githubAuth: options.githubAuth,
+    landing,
+    registryCandidates: options.registryCandidates,
+    draftClient: options.draftClient,
+    defaultAgentName: worker.id,
+    auditorName,
+    interviewerName,
+    agentRegistered: options.agentRegistered,
+    resolvesToBuiltIn: options.resolvesToBuiltIn,
+    // ADR 0099 決定3: 受理された確認回答が tree rule を走らせて slot を解放する
+    reclaim,
+    stopSession,
+    quarantineChecks: checks,
+    quarantineResolvers: options.quarantineResolvers,
+    taskExecutionCandidates: options.taskExecutionCandidates,
+    workspacesDir: options.workspacesDir,
+    boardState: placeBoardState,
+    workspaceAdmin,
+    agentAdmin,
+    resolveAuthority: options.resolveAuthority,
+    profileAdmin,
+  };
   app.use(
     "/api",
-    createApiRouter({
-      db,
+    createApiRouter(humanSurface, {
       issueContent,
-      clock: options.clock,
-      pollNow,
-      queueFailuresJson,
-      workspace: options.workspace,
-      resolveWorkspace: options.resolveWorkspace,
-      github: options.github,
-      githubAuth: options.githubAuth,
-      landing,
-      registryCandidates: options.registryCandidates,
-      draftClient: options.draftClient,
-      defaultAgentName: worker.id,
-      agentRegistered: options.agentRegistered,
-      resolvesToBuiltIn: options.resolvesToBuiltIn,
-      // ADR 0099 決定3: 受理された確認回答が tree rule を走らせて slot を解放する
-      reclaim,
-      stopSession,
-      quarantineChecks: checks,
       vapidPublicKey: options.vapidPublicKey,
-      auditorName,
-      interviewerName,
-      workspaceAdmin,
-      agentAdmin,
-      resolveAuthority: options.resolveAuthority,
-      profileAdmin,
       hostSkills: options.hostSkills && (() => options.hostSkills!(boardCalls.call)),
       githubTokenFile: options.githubTokenFile,
       translationClient: options.translationClient,
       retrospectiveCalls,
-      quarantineResolvers: options.quarantineResolvers,
-      taskExecutionCandidates: options.taskExecutionCandidates,
-      workspacesDir: options.workspacesDir,
-      boardState: placeBoardState,
     }),
   );
-  app.use(
-    "/admin-mcp",
-    createManagementMcpRouter({
-      db,
-      issueReadRecorded: issueContent.invalidate,
-      clock: options.clock,
-      pollNow,
-      queueFailuresJson,
-      workspace: options.workspace,
-      resolveWorkspace: options.resolveWorkspace,
-      github: options.github,
-      githubAuth: options.githubAuth,
-      landing,
-      draftClient: options.draftClient,
-      defaultAgentName: worker.id,
-      auditorName,
-      interviewerName,
-      agentRegistered: options.agentRegistered,
-      resolvesToBuiltIn: options.resolvesToBuiltIn,
-      registryCandidates: options.registryCandidates,
-      reclaim,
-      stopSession,
-      quarantineChecks: checks,
-      quarantineResolvers: options.quarantineResolvers,
-      taskExecutionCandidates: options.taskExecutionCandidates,
-      workspacesDir: options.workspacesDir,
-      boardState: placeBoardState,
-      workspaceAdmin,
-      agentAdmin,
-      resolveAuthority: options.resolveAuthority,
-      profileAdmin,
-    }),
-  );
+  app.use("/admin-mcp", createManagementMcpRouter(humanSurface));
   // its own app/port (issue #37): `/mcp` never shares `port`, so publishing
   // `port` via `tailscale serve` can never also expose MCP tool calls
   const mcpApp = express();

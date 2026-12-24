@@ -2,13 +2,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { createApiRouter } from "../src/api.js";
 import type { Db } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { getTask, listChildren, logDecision, raiseKeptWorkQuestion } from "../src/tasks.js";
-import { FakeClock, FakeTranslationClient, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
+import { FakeTranslationClient } from "./fakes.js";
 import {
   AUTH_HEADERS,
+  apiRouterForRoutes,
   bootTidepool,
   GIT_FIXTURE_TEST_TIMEOUT,
   makeWorkspace,
@@ -34,15 +34,7 @@ const STATIC_GET_PATHS = ["/", "/styles.css", "/_ds_bundle.js"];
 // リストは将来のルート追加がこのテストの射程から黙って漏れる — 列挙が実装と
 // 同じ源から出ていれば、新しい GET は登録された瞬間からここを通る。
 function listGetRoutes(db: Db): string[] {
-  const router = createApiRouter({
-    retrospectiveCalls: noRetrospectiveCalls,
-    db,
-    clock: new FakeClock(),
-    pollNow: () => {},
-    queueFailuresJson: () => ({}),
-    landing: unusedLanding,
-    taskExecutionCandidates: () => [],
-  });
+  const router = apiRouterForRoutes(db);
   return (router as unknown as { stack: { route?: { path: string; methods: Record<string, boolean> } }[] }).stack
     .filter((layer) => layer.route?.methods.get)
     .map((layer) => layer.route!.path);
