@@ -1351,6 +1351,18 @@ export async function makeShallowWorkspace(name: string): Promise<WorkspaceConfi
   return { ...source, name, path };
 }
 
+/** Calls `then` once, when the board prepares the SQL that holds `fragment`: the read under test starts there. */
+export function whenPrepared(db: Db, fragment: string, then: () => void): void {
+  const prepare = db.prepare.bind(db);
+  const spy = vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+    if (sql.includes(fragment)) {
+      spy.mockRestore();
+      then();
+    }
+    return prepare(sql);
+  }) as typeof db.prepare);
+}
+
 /** `shimGit` が記録した git の呼び出し1回ぶん。`alternates` は `--git-dir` の repo の `objects/info/alternates`。 */
 export interface GitCall {
   args: string[];

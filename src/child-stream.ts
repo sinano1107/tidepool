@@ -120,11 +120,11 @@ export function sendInput(proc: ContainedProcess, text: string, failed: (error: 
 }
 
 /** Send a worker its prompt. One that cannot be sent reclaims the session, whose exit then goes the way of any exit without a report. */
-export function sendWorkerPrompt(child: ContainedProcess, prompt: string, log: string, forceReclaim: () => void): void {
+export function sendWorkerPrompt(child: ContainedProcess, prompt: string, message: string, forceReclaim: () => void): void {
   sendInput(child, prompt, (error) =>
     settleFailure("workerPrompt", error, {
       forceReclaim: () => {
-        console.error(log, error);
+        console.error(message, error);
         forceReclaim();
       },
     }));

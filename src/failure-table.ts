@@ -212,25 +212,33 @@ const WORKER_PREPARATION = {
     recordContainer: decided("recordContainerHalt", "0266 決定4"),
     unclassified: decided("spawnFailed", "0149 決定6"),
   },
-  /** Claude: the child's `error` event. */
+  /** Claude: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
   claudeSpawnError: onlyUnclassified(decided("spawnFailed", "0118 決定2")),
   /** Codex: the skill check of the task checkout. */
   codexSkillCheck: onlyUnclassified(decided("spawnFailed", "0259 決定6")),
-  /** Codex: the skill check of the protected branch's tip, in a throwaway checkout. */
-  codexProtectedTip: {
+  /** Codex: opening the throwaway checkout of the protected branch's tip, for the second skill check. */
+  codexTipCheckout: {
     ...cells(
       unreached("spawnFailed"),
       "remoteSide", "copyOverLimit", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
       "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
     ),
-    // Only `NamedPlaceFetchError` gets here: parking, merging back and releasing throw the family's other types, and the throwaway checkout does none
-    // of them. The hand sends it to `spawnFailed` once the checkout is open
+    // Only `NamedPlaceFetchError` gets here: parking, merging back and releasing throw the family's other types, and opening the checkout does none
+    // of them
     namedPlaceSide: decided("placeQuarantine", "0411 決定3"),
+    // What lags is a git that reads the named place. The row also holds the git that builds the throwaway checkout (`symbolic-ref`, `read-tree`),
+    // which ADR 0433 決定3 does not send to the named place's Quarantine. It must leave the row before the cell changes
     gitTool: lagging("spawnFailed", "0433 決定3", 3945),
     host: decided("spawnFailed", "0433 決定5"),
     stopRaised: decided("passOn", "0444 決定3"),
     ...cells(copied("spawnFailed", 5099), "drift", "rememberedRepo", "remoteMismatch"),
-    unclassified: decided("spawnFailed", "0259 決定6"),
+    unclassified: decided("spawnFailed", "0433 決定2"),
+  },
+  /** Codex: the skill check in the open throwaway checkout, and the checkout's removal, whose failure ADR 0433 決定2 sends to the same place. */
+  codexTipCheck: {
+    ...onlyUnclassified(decided("spawnFailed", "0259 決定6")),
+    // Nothing here loads the registry, so none arrives; today's catch rethrows one all the same
+    stopRaised: decided("passOn", "0444 決定3"),
   },
   /** Codex: everything after `start` returned its promise, up to the wiring of the spawned child. */
   codexNeverRan: {
@@ -241,9 +249,9 @@ const WORKER_PREPARATION = {
     ),
     stopRaised: decided("raisedStop", "0444 決定3"),
     recordContainer: decided("recordContainerHalt", "0266 決定4"),
-    unclassified: decided("spawnFailed", "0149 決定6"),
+    unclassified: decided("spawnFailed", "0433 決定2"),
   },
-  /** Codex: the child's `error` event. */
+  /** Codex: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
   codexSpawnError: onlyUnclassified(decided("spawnFailed", "0118 決定2")),
   /** Both adapters: the prompt could not be written to the child. */
   workerPrompt: onlyUnclassified(copied("forceReclaim", 5137)),
@@ -336,17 +344,18 @@ const LANDING_READS = {
 /** A read no typed failure reaches, and that counts every failure. */
 const countsAll = (from: Provenance): ReadDeclaration => ({ ...counted({ kind: "unreached" }, ...TYPED_FAMILIES), unclassified: from });
 
-/** The adapters' reads. The answers to a Quarantine read the Claude CLI's version and the Codex capability too. */
+/** The adapters' reads. The answers to a Quarantine read the Claude CLI's version and the Codex capability too. `unclassified` is decided only
+ *  where the decision settles the whole row, a board bug included; where a board bug would go elsewhere (ADR 0433 決定2), #5078 decides. */
 const WORKER_PREPARATION_READS = {
-  /** The two pings that enumerate the skills and subagents. */
+  /** The two pings that enumerate the skills and subagents. Unreadable ends as `spawn_failed`, where a board bug goes too. */
   skillEnumeration: countsAll({ kind: "decided", adr: "0025 決定6" }),
   /** The files of a checkout, or of the spawn's copied skills, that the adapter looks through for skills and subagents. Unreadable is absent. */
   checkoutFiles: countsAll({ kind: "copied", issue: 5078 }),
-  /** The Moonshot API key: only the missing key's type is thrown. */
+  /** The Moonshot API key. The read throws nothing but the missing key's type, so no board bug is in the row. */
   moonshotKey: countsAll({ kind: "decided", adr: "0331 決定5" }),
   claudeCliVersion: countsAll({ kind: "copied", issue: 5078 }),
   codexCapability: countsAll({ kind: "copied", issue: 5078 }),
-  /** The usage read again after a Codex exit. ADR 0261 決定6 decides a usage that cannot be read; the row also holds a board bug. */
+  /** The usage read again after a Codex exit. ADR 0261 決定6 decides a usage that cannot be read, not a board bug. */
   codexUsageRecheck: countsAll({ kind: "copied", issue: 5078 }),
   /** Composing the usage TUI's screen. */
   usageScreen: countsAll({ kind: "copied", issue: 5078 }),

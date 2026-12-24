@@ -2111,20 +2111,21 @@ export class CodexWorker implements WorkerAdapter {
             });
           } catch (error) {
             if (!live()) return removeSessionDirs();
-            const checkFailed = () => {
+            const notSpawned = (failed: string) => () => {
               this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
-              const failed = opened ? SKILL_CHECK_FAILED : `the board could not prepare the throwaway checkout of ${protectedBranch(named)} for the Codex skill check`;
               spawnFailed({ error_code: null, message: `${failed}; the worker was not spawned (no fail-open): ${String(error)}` });
             };
-            settleFailure("codexProtectedTip", error, {
-              // ADR 0411 追記 / 決定3: 保護ブランチの閉包を名前の場所から受け取れない —— pickup の strict な検査と同じく名前の場所の Quarantine で止め、task を責めない
-              placeQuarantine: () => {
-                if (opened) return checkFailed();
-                removeSessionDirs();
-                stopped(quarantineWorkspace(this.options.db, named.name, error, this.options.clock.now()));
-              },
-              spawnFailed: checkFailed,
-            });
+            if (opened) settleFailure("codexTipCheck", error, { spawnFailed: notSpawned(SKILL_CHECK_FAILED) });
+            else {
+              settleFailure("codexTipCheckout", error, {
+                // ADR 0411 追記 / 決定3: 保護ブランチの閉包を名前の場所から受け取れない —— pickup の strict な検査と同じく名前の場所の Quarantine で止め、task を責めない
+                placeQuarantine: () => {
+                  removeSessionDirs();
+                  stopped(quarantineWorkspace(this.options.db, named.name, error, this.options.clock.now()));
+                },
+                spawnFailed: notSpawned(`the board could not prepare the throwaway checkout of ${protectedBranch(named)} for the Codex skill check`),
+              });
+            }
             return;
           }
           if (!live()) return removeSessionDirs();
@@ -2317,7 +2318,7 @@ export class CodexWorker implements WorkerAdapter {
     })().catch((error) => {
       // shortcut: spawn が同期で投げると開いた transcript の2本の fd は閉じない(Claude adapter と同じ
       // 稀な経路)。積み上がりが観測されたらここで destroy する。
-      // ADR 0149 決定6: scheduler の catch の外なので、検査のあとの同期 throw(quarantine の登録、spawn まで、
+      // ADR 0433 決定2: scheduler の catch の外なので、検査のあとの同期 throw(quarantine の登録、spawn まで、
       // spawn のあとの配線)は、下の2つの例外を除いて spawn_failed に落とす —— 未処理の reject にしない。
       // 例外は、盤面全体の停止へ渡す transcript が開けない器の失敗(ADR 0266 決定4)と、registry の止まり
       this.running.delete(task.id);

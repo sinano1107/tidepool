@@ -60,6 +60,7 @@ import { type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { stubBoardNode } from "./board-node-path.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
+  areaFullAtSpawn,
   asBoardCall,
   containerHarness,
   definitionPart,
@@ -77,7 +78,7 @@ import {
   specRecordingCall,
   syntheticRefusalLine,
 } from "./fakes.js";
-import { commitWork, failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, shimGit, stubHostEnvDecoys, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, shimGit, stubHostEnvDecoys, WORKER_SPAWNED, whenPrepared } from "./harness.js";
 import { breakRegistry, FIXTURE_WORKSPACE, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -5720,12 +5721,7 @@ describe("worker の準備が受けた失敗の行き先", () => {
 
   it("settings の判定が型の無い失敗で落ちても、その workspace の Quarantine で止まる", async () => {
     const f = await preparedPlace("unhideable");
-    const prepare = f.db.prepare.bind(f.db);
-    vi.spyOn(f.db, "prepare").mockImplementation(((sql: string) => {
-      if (!sql.includes("remembered_repo")) return prepare(sql);
-      vi.mocked(f.db.prepare).mockRestore();
-      throw new TypeError("a board bug");
-    }) as typeof f.db.prepare);
+    whenPrepared(f.db, "remembered_repo", () => { throw new TypeError("a board bug"); });
 
     f.start();
 
@@ -5745,9 +5741,7 @@ describe("worker の準備が受けた失敗の行き先", () => {
   });
 
   it("spawn までの同期の失敗が区画の尽きたことによるなら、盤面側の一撃が呼ばれる前に取り分の当たりとして観測される(ADR 0477 決定6)", async () => {
-    const containers = passthroughContainers(() => {
-      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC", path: join(containers.areaPath, "a-session-dir") });
-    });
+    const containers = areaFullAtSpawn();
     const hits: unknown[] = [];
     const { start } = await makeWorker({}, {
       containers,

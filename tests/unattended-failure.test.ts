@@ -180,8 +180,8 @@ it("Claude の settings の判定と隠しは、型に依らず workspace を止
   expectColumn("claudeSettingsHiding", "placeQuarantine", { ...lagging, "git の道具の失敗": "placeQuarantine(遅れ 0433 決定3 #3945)" });
 });
 
-it("Codex の保護ブランチの tip の検査は、名前の場所の側の失敗だけを名前の場所の停止にし、止まりを立て済みの失敗は呼び手へ投げ直す", () => {
-  expectColumn("codexProtectedTip", "spawnFailed", {
+it("Codex の保護ブランチの tip の checkout を開く段は、名前の場所の側の失敗だけを名前の場所の停止にし、止まりを立て済みの失敗は呼び手へ投げ直す", () => {
+  expectColumn("codexTipCheckout", "spawnFailed", {
     "名前の場所の側の失敗": "placeQuarantine(決定 0411 決定3)",
     "git の道具の失敗": "spawnFailed(遅れ 0433 決定3 #3945)",
     "host の失敗": "spawnFailed(決定 0433 決定5)",
@@ -189,17 +189,25 @@ it("Codex の保護ブランチの tip の検査は、名前の場所の側の�
     "drift": "spawnFailed(写し #5099)",
     "宣言が覚えた repo と違う失敗": "spawnFailed(写し #5099)",
     "宣言と実態のずれ": "spawnFailed(写し #5099)",
+    "どの族にも属さない失敗": "spawnFailed(決定 0433 決定2)",
+  });
+});
+
+it("開いた後の tip の検査は、止まりを立て済みの失敗だけを呼び手へ投げ直す", () => {
+  expectColumn("codexTipCheck", "spawnFailed", {
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定3)",
     "どの族にも属さない失敗": "spawnFailed(決定 0259 決定6)",
   });
 });
 
 it("worker が走らなかった adapter の非同期の段は、記録の器を盤面全体の停止へ送り、registry の止まりを todo へ戻すのは Codex だけである", () => {
-  const both = {
-    "記録の器が書けない失敗": "recordContainerHalt(決定 0266 決定4)",
-    "どの族にも属さない失敗": "spawnFailed(決定 0149 決定6)",
-  };
-  expectColumn("claudeNeverRan", "spawnFailed", both);
-  expectColumn("codexNeverRan", "spawnFailed", { ...both, "止まりを立て済みの失敗": "raisedStop(決定 0444 決定3)" });
+  const recordContainer = { "記録の器が書けない失敗": "recordContainerHalt(決定 0266 決定4)" };
+  expectColumn("claudeNeverRan", "spawnFailed", { ...recordContainer, "どの族にも属さない失敗": "spawnFailed(決定 0149 決定6)" });
+  expectColumn("codexNeverRan", "spawnFailed", {
+    ...recordContainer,
+    "止まりを立て済みの失敗": "raisedStop(決定 0444 決定3)",
+    "どの族にも属さない失敗": "spawnFailed(決定 0433 決定2)",
+  });
 });
 
 it.each<[Stage, string, string]>([
