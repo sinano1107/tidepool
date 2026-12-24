@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
+import { questionAnnotations } from "../src/memory.js";
 import { approvalAnnotation, getTask, needsComment, type RegisterTaskInput, registerTask } from "../src/tasks.js";
 import { answerQuestionViaWebui, HUMAN_WEBUI } from "./harness.js";
 
@@ -63,7 +64,7 @@ it("assignee だけが理由の子(risk_flag なし)の承認 question は、親
 });
 
 it("理由必須の選択肢 needs_comment は memory 提案で reject と defer、routing 提案(agent の段の提案も)と承認 question で reject、ほかは空", () => {
-  const { question, approval } = board();
+  const { db, question, approval } = board();
   const memory = question({ question_kind: { kind: "proposal", proposal: { kind: "memory", op: "approve", candidate_id: 1, replaces: [] } } });
   const routing = question({ question_kind: { kind: "proposal", proposal: { kind: "routing", op: "promote", evidence: [1], pin: { promoted: false } } } });
   const agentTier = question({
@@ -73,6 +74,7 @@ it("理由必須の選択肢 needs_comment は memory 提案で reject と defer
   expect(needsComment(memory)).toEqual(["reject", "defer"]);
   expect(needsComment(routing)).toEqual(["reject"]);
   expect(needsComment(agentTier)).toEqual(["reject"]);
-  expect(needsComment(approval("migrate", { risk_flag: true }))).toEqual(["reject"]);
+  // 読み口の行へは注釈の欄として載る
+  expect(questionAnnotations(db, approval("migrate", { risk_flag: true })).needs_comment).toEqual(["reject"]);
   expect(needsComment(question({}))).toEqual([]);
 });

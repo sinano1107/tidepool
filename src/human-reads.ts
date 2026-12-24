@@ -17,7 +17,7 @@ export type OmissionSource = { kind: "decided"; adr: string } | { kind: "undecid
 export type Omissions<Field extends string> = Readonly<Record<Field, OmissionSource>>;
 
 /** 宣言されていない欄だけを計算する(ADR 0525 決定1)。その行に当たらない条件つきの欄は、宣言でなく `fields` に入れないことで表す。 */
-function undeclaredFields<Fields extends { [field: string]: (() => unknown) | undefined }, Omitted extends string>(fields: Fields, omitted: Omissions<Omitted>) {
+function undeclaredFields<Fields extends { [field: string]: (() => unknown) | undefined }, Omitted extends keyof Fields & string>(fields: Fields, omitted: Omissions<Omitted>) {
   return Object.fromEntries(Object.entries(fields).flatMap(([field, read]) => (read && !(field in omitted) ? [[field, read()]] : []))) as {
     [Field in keyof Fields as Exclude<Field, Omitted>]: ReturnType<NonNullable<Fields[Field]>>;
   };
@@ -41,7 +41,7 @@ export function readBoard<Omitted extends "landing_state" | "discards" = never>(
           ...undeclaredFields(
             {
               landing_state: () => landingState(db, row),
-              // ADR 0271 決定5: 直接の cancel の門は保存された行で判定する —— 応答の行の status と assignee は表示用に導いた値
+              // 直接の cancel が捨てる成果(ADR 0271 決定5)。その門は保存された行で判定する —— 応答の行の status と assignee は表示用に導いた値
               discards: () => directCancelDiscards(db, getTask(db, row.id)!, blockingRoot),
             },
             omitted.nonQuestion,

@@ -68,7 +68,7 @@ async function readFourWays(t: Tidepool, taskId: string) {
 }
 
 /** question の行は、一覧ではどちらの口も同じ欄を、単体では HTTP だけが停止と置いた根を足して返す。 */
-function expectSameAnnotations({ httpRow, httpSingle, mcpRow, mcpSingle }: Awaited<ReturnType<typeof readFourWays>>) {
+function expectSameQuestionRow({ httpRow, httpSingle, mcpRow, mcpSingle }: Awaited<ReturnType<typeof readFourWays>>) {
   expect(onlyOn({ http: httpRow, mcp: mcpRow })).toEqual({ http: [], mcp: [] });
   expect(onlyOn({ http: httpSingle, mcp: mcpSingle })).toEqual({ http: ["human_stops", "placed_roots"], mcp: [] });
 }
@@ -93,7 +93,7 @@ it("承認 question(risk ありの子 × risk なしの親)は list_board と ge
 
   const read = await readFourWays(t, question.id);
 
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   expect(read.mcpRow.approval).toEqual({ raises_parent_risk: true });
   expect(read.mcpSingle.blocking).toBe(parent.id);
 });
@@ -129,7 +129,7 @@ it("pin した entry を移した memory の提案 question は list_board と g
 
   const read = await readFourWays(t, questionId);
 
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   expect(read.mcpRow.moved).toHaveLength(1);
 });
 
@@ -147,7 +147,7 @@ it("着地 question は list_board と get_task で HTTP と同じ landing を�
 
   const read = await readFourWays(t, question.id);
 
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   expect(read.mcpRow.landing).toEqual({ blocked_by: null });
 });
 
@@ -171,7 +171,7 @@ it("通常の escalate question は list_board と get_task で approval: null�
 
   const read = await readFourWays(t, question.id);
 
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   for (const view of [read.mcpRow, read.mcpSingle]) expect(view).toMatchObject({ approval: null, moved: [] });
 });
 
@@ -183,7 +183,7 @@ it("受験者の failure question は list_board と get_task で HTTP と同じ
 
   const read = await readFourWays(t, question.id);
 
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   expect(read.mcpRow).toMatchObject({ only_this_target: true, cancel_may_end_interview: true });
 });
 
@@ -206,7 +206,7 @@ it("宛先の question は list_board と get_task で HTTP と同じ候補と�
   const [first, second] = listChildren(t.db, parent.id);
 
   const read = await readFourWays(t, first!.id);
-  expectSameAnnotations(read);
+  expectSameQuestionRow(read);
   expect(read.mcpRow.recipient.candidates).toEqual(["navigator", "human"]);
   expect(Object.keys(read.mcpRow.option_descriptions)).toEqual(["Don't register this child"]);
 
@@ -227,24 +227,23 @@ it("宛先の question は list_board と get_task で HTTP と同じ候補と�
 
 it("question でない行は、一覧では HTTP が着地の状態を、管理MCP が捨てる成果を返し、単体では HTTP だけが着地・停止・置いた根・塞ぐ根・Interview の欄を返す —— 無い task はどちらの口も断る", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("reef") });
-  const { db } = t;
   const now = t.clock.now();
   const work = (title: string, more: Partial<RegisterTaskInput> = {}) =>
-    registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", ...more }, now, ...HUMAN_WEBUI);
+    registerTask(t.db, { type: "work", title, purpose: "p", completion_criteria: "c", ...more }, now, ...HUMAN_WEBUI);
   const landed = work("ship");
   // 自分の子を待つ子: 盤面には blocked と見え、保存された status は todo
   const waiting = work("repair", { parent_id: landed.id });
   queueChild(t, "part of the repair", waiting.id);
-  recordPrOpenedOutsideConvergence(db, completeTask(db, landed, WORK_COMPLETION, "deckhand", now, "worker"), 1, now);
-  appendEvent(db, { taskId: landed.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at: now });
+  recordPrOpenedOutsideConvergence(t.db, completeTask(t.db, landed, WORK_COMPLETION, "deckhand", now, "worker"), 1, now);
+  appendEvent(t.db, { taskId: landed.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at: now });
   const byHand = work("by hand", { assignee: HUMAN_ACTOR_ID });
-  recordTaskBranchCreated(db, byHand.id);
+  recordTaskBranchCreated(t.db, byHand.id);
   const planned = work("plan");
-  placeInAnotherWorkspace(db, planned, { reason: "the registry lives elsewhere", root: { title: "elsewhere", purpose: "p", completion_criteria: "c", workspace: "atoll" } }, now, "webui");
-  appendEvent(db, { taskId: planned.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "session_stopped_by_human", reason: "wrong direction" }, at: now });
-  interviewExaminee(db, now);
-  const interview = listBoard(db).find((task) => task.type === "interview")!;
-  const issueBacked = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49 }, now, ...HUMAN_WEBUI);
+  placeInAnotherWorkspace(t.db, planned, { reason: "the registry lives elsewhere", root: { title: "elsewhere", purpose: "p", completion_criteria: "c", workspace: "atoll" } }, now, "webui");
+  appendEvent(t.db, { taskId: planned.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "session_stopped_by_human", reason: "wrong direction" }, at: now });
+  interviewExaminee(t.db, now);
+  const interview = listBoard(t.db).find((task) => task.type === "interview")!;
+  const issueBacked = registerTask(t.db, { type: "work", workspace: "reef", github_issue_number: 49 }, now, ...HUMAN_WEBUI);
 
   const read = async (task: { id: string }) => {
     const { httpRow, httpSingle, mcpRow, mcpSingle } = await readFourWays(t, task.id);
