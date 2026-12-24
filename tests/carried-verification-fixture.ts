@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { vi } from "vitest";
 import type { Db } from "../src/db.js";
 import type { Task } from "../src/tasks.js";
-import { recordTaskCheckoutTip, type RunPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { type RunPlace, recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
 import { commitWork, git } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
