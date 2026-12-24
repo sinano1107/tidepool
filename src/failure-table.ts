@@ -563,7 +563,7 @@ const TEARDOWN = {
   teardownPlaceLookup: nameLookup,
   /** A hand that closes the session's record. */
   sessionCloseHand: allButUnclassified(unreached("unclosedSession"), decided("unclosedSession", "0344 決定1")),
-  /** The start-up's recovery of a session the last board left unclosed. Its hand also ends the scan: the next start closes the rest. */
+  /** The start-up's recovery of a session the last board left unclosed. The catch also ends the scan (ADR 0344 決定2): the next start closes the rest. */
   unclosedSessionRecovery: allButUnclassified(unreached("unclosedSession"), decided("unclosedSession", "0344 決定2")),
   /** Removing a directory of a session, shared by the adapters and that recovery. Its failure must not stop the closing. */
   sessionDirRemoval: allButUnclassified(unreached("logged"), copied("logged", 5129)),

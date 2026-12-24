@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -8,8 +8,8 @@ import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { NamedPlaceFetchError, recordTaskCheckoutTip, type TaskCheckoutPlace, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
-import { interceptGit, packingAt } from "./carried-verification-fixture.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, seedOtherTaskBranch, withHistoryOnlyBlob } from "./harness.js";
+import { corruptLoose, damageCarriedBlob, interceptGit, packingAt } from "./carried-verification-fixture.js";
+import { beforeRead, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, seedOtherTaskBranch, withHistoryOnlyBlob } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // What carrying a worker's tip into the named place answers when one of its own reads fails, for the declarations and cells of the failure table
@@ -51,11 +51,6 @@ function failureOf(run: () => unknown): Error {
 }
 
 const objectsOf = (named: WorkspaceConfig) => join(named.path, ".git", "objects");
-const corrupt = (named: WorkspaceConfig, id: string) => {
-  const loose = join(objectsOf(named), id.slice(0, 2), id.slice(2));
-  rmSync(loose);
-  writeFileSync(loose, "not zlib");
-};
 /** The packs of the named place, and the loose files the board moved aside there. */
 const putThere = (named: WorkspaceConfig) => ({
   packs: readdirSync(join(objectsOf(named), "pack")).filter((name) => name.endsWith(".pack")).length,
@@ -72,18 +67,13 @@ async function sound(name: string): Promise<Scene> {
 /** The fetch passes, and the check after it finds the blob `kept` damaged. */
 async function damagedBlob(name: string): Promise<Scene & { kept: string }> {
   const scene = await pickedUp(name);
-  commitWork(scene.place.path, "kept.txt", "kept by the worker\n");
-  carry(scene);
-  const kept = git(scene.place.path, "rev-parse", "HEAD:kept.txt");
-  corrupt(scene.named, kept);
-  commitWork(scene.place.path, "more.txt", "more\n");
-  return { ...scene, kept };
+  return { ...scene, kept: damageCarriedBlob(scene, NOW).blob };
 }
 
 /** The fetch itself fails on a damaged tree of the closure (ADR 0425 決定1). */
 async function damagedTree(name: string): Promise<Scene> {
   const scene = await pickedUp(name, withHistoryOnlyBlob);
-  corrupt(scene.named, git(scene.named.path, "rev-parse", "HEAD~1^{tree}"));
+  corruptLoose(scene.named, git(scene.named.path, "rev-parse", "HEAD~1^{tree}"));
   commitWork(scene.place.path, "old.txt", "only in the history\n");
   return scene;
 }
@@ -225,18 +215,10 @@ it("帰り先を引く途中の宣言の読み直しが落ちても、型に依�
     new RemoteRepositoryMismatchError("origin points elsewhere"),
     new TypeError("a board bug"),
   ];
-  const prepare = db.prepare.bind(db);
   for (const failure of failures) {
     // The count reads the task's registration, then the declaration for the protected branch, then again for the return branch
     let reads: number | undefined;
-    vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
-      const statement = prepare(sql);
-      if (!sql.startsWith("SELECT * FROM events WHERE task_id = ? AND kind = ?")) return statement;
-      return { get: (...args: [string, string, number]) => {
-        if (args[1] === "task_registered") reads ??= 0;
-        return statement.get(...args);
-      } };
-    }) as typeof db.prepare);
+    beforeRead(db, "task_registered", () => void (reads ??= 0));
     const checkRememberedRepo = (declared: WorkspaceConfig) => {
       if (reads !== undefined && ++reads === 2) throw failure;
       return declared;
