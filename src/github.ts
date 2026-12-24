@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { DomainError } from "./domain-error.js";
-import { assertGhVersion, GH_CLI_VERSION, GhVersionError } from "./gh-cli-version.js";
+import { assertGhVersion, GH_CLI_VERSION } from "./gh-cli-version.js";
 import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, recordMatches, workspaceNetworkDestination } from "./github-auth.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { parseGitHubRepo, repositoryLabel } from "./repo-access.js";
+import { QUIETLY, settleFailure, tryReadAsync } from "./unattended-failure.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 const execFileAsync = promisify(execFile);
@@ -446,24 +446,21 @@ const FORK_PR_CREDENTIAL_LABELS: Record<ForkPrCredentialSetting, string> = {
 /** ADR 0395 決定6 and its 2026-11-22 Status line (#3564): why the board must not push to the head repo of `workspace`, or null.
  *  A private declared repo that sends write tokens or secrets to fork PRs' workflows would hand the pushed content its
  *  credentials; an unreadable setting refuses too (fail-closed). Landing's push and the declaration's task-branch send both ask
- *  this. A DomainError from the read (the declaration changed under it) is that stop, not a failed read, and is rethrown. */
+ *  this. A declaration that changed under the read, or a gh the board refuses to run, is that stop, not a failed read, and is rethrown. */
 export async function forkPrCredentialRefusal(github: GitHubClient, workspace: WorkspaceConfig, headRepoLabel: string): Promise<string | null> {
   const repo = repositoryLabel(workspace.repo ?? workspace.name);
   const where = `${repo}'s Settings → Actions → General → "Fork pull request workflows in private repositories"`;
-  let settings: ForkPrCredentialSetting[];
-  try {
-    settings = await github.forkPrCredentialSettings({ workspace });
-  } catch (error) {
-    if (error instanceof DomainError) throw error;
-    const cause = error instanceof Error ? error.message : String(error);
+  const read = await tryReadAsync("forkPrCredentials", github.forkPrCredentialSettings({ workspace }));
+  if (!read.ok) {
+    const cause = read.reason instanceof Error ? read.reason.message : String(read.reason);
     // only a refusal of the token says the permission is missing; a timeout, an outage or a malformed answer keeps its own cause
     const permission = /HTTP 403|Resource not accessible by integration/.test(cause)
       ? ` The ${GITHUB_APP_SLUG} App needs the Administration: read repository permission to read them (${where}).`
       : "";
     return `could not read declared repo ${repo}'s fork pull request workflow settings (${cause}), so the board did not push to head repo ${headRepoLabel}.${permission}`;
   }
-  if (settings.length === 0) return null;
-  return `declared repo ${repo} sends credentials to workflows from fork pull requests (${settings.map((key) => FORK_PR_CREDENTIAL_LABELS[key]).join("; ")}), ` +
+  if (read.value.length === 0) return null;
+  return `declared repo ${repo} sends credentials to workflows from fork pull requests (${read.value.map((key) => FORK_PR_CREDENTIAL_LABELS[key]).join("; ")}), ` +
     `so the board did not push to head repo ${headRepoLabel}. Turn them off in ${where}.`;
 }
 
@@ -735,7 +732,7 @@ export class GhCliClient implements GitHubClient {
     const running = execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs, ...(maxBuffer && { maxBuffer }) });
     if (stdin !== undefined) {
       // gh が読まずに終われば書き込みは EPIPE で落ちる —— 結末は gh の終了が言うので、ここでは飲み込む
-      running.child.stdin?.on("error", () => {});
+      running.child.stdin?.on("error", (error) => settleFailure("quietHand", error, QUIETLY));
       running.child.stdin?.end(stdin);
     }
     return running.then(
@@ -832,17 +829,15 @@ export class GhCliClient implements GitHubClient {
     // ネットワーク失敗と区別がつかない —— 取得失敗が緑に化ける(issue #427)。
     // `gh pr view --json statusCheckRollup` は未設定なら exit 0 + 空配列を返し、
     // 非ゼロ終了は「読めなかった」だけを意味する。token 取得(仲介への往復)も
-    // 同じ try に入れて、どちらの失敗も pending / unreadable に倒す。
-    let parsed: GhPrState;
-    try {
-      parsed = JSON.parse(await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]));
-    } catch (err) {
-      // ADR 0402 決定3: 版の門の拒否は読めなかったのではなく止まった —— 呼び手が待つか拒むかを決める
-      if (err instanceof GhVersionError) throw err;
-      return { ci: "pending", state: "unreadable" };
-    }
-    const read = prStateRead(parsed);
-    return { ci: ciStatusOf(read.checks ?? []), ...read };
+    // 同じ読みに入れて、どちらの失敗も pending / unreadable に倒す。
+    // ADR 0402 決定3: 版の門の拒否は読めなかったのではなく止まった —— 読みが通し、呼び手が待つか拒むかを決める
+    const read = await tryReadAsync(
+      "prStatus",
+      this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]).then((text) => JSON.parse(text) as GhPrState),
+    );
+    if (!read.ok) return { ci: "pending", state: "unreadable" };
+    const pr = prStateRead(read.value);
+    return { ci: ciStatusOf(pr.checks ?? []), ...pr };
   }
 
   async prepareMerge({ workspace, number }: PrRef): Promise<(head: string) => Promise<void>> {
@@ -1101,15 +1096,12 @@ export class GhCliClient implements GitHubClient {
   }
 
   async tokenRefusal(ref: RepoSlug): Promise<string | null> {
-    try {
-      // 扉は再検査である: キャッシュに残る token で「書ける」と答えてはならない
-      // (install が外された直後でも 1 時間は出せたことになる)。仲介に撃ち直す。
-      await this.auth.ensureToken(`${ref.owner}/${ref.name}`, { fresh: true });
-      return null;
-    } catch (err) {
-      // 仲介の断り(status + code)も到達失敗も同じ「まだ出せない」であり、
-      // どちらも人間の案内にそのまま載る材料である
-      return err instanceof Error ? err.message : String(err);
-    }
+    // 扉は再検査である: キャッシュに残る token で「書ける」と答えてはならない
+    // (install が外された直後でも 1 時間は出せたことになる)。仲介に撃ち直す。
+    const read = await tryReadAsync("installationToken", this.auth.ensureToken(`${ref.owner}/${ref.name}`, { fresh: true }));
+    if (read.ok) return null;
+    // 仲介の断り(status + code)も到達失敗も同じ「まだ出せない」であり、
+    // どちらも人間の案内にそのまま載る材料である
+    return read.reason instanceof Error ? read.reason.message : String(read.reason);
   }
 }
