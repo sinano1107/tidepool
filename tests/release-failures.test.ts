@@ -19,7 +19,7 @@ import {
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
-import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, seedTaskBranch, shimGit } from "./harness.js";
+import { beforeRead, commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, seedTaskBranch, shimGit } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath } from "./kept-work-fixture.js";
 
 // Where the teardown's release sends each kind of failure, for the cells of the failure table (ADR 0522) no other test covers. This pins today's
@@ -72,19 +72,7 @@ function thenTakenBack(db: Db, release: () => void): void {
   }
 }
 
-/** Runs `then` before each of the board's reads of the latest `kind` event: each kind is read in one step of the release. */
-function beforeRead(db: Db, kind: EventKind, then: () => void): void {
-  const prepare = db.prepare.bind(db);
-  vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
-    const statement = prepare(sql);
-    if (!sql.startsWith("SELECT * FROM events WHERE task_id = ? AND kind = ?")) return statement;
-    return { get: (...args: [string, string, number]) => {
-      if (args[1] === kind) then();
-      return statement.get(...args);
-    } };
-  }) as typeof db.prepare);
-}
-
+/** Each event kind is read in one step of the release. */
 const failRead = (db: Db, kind: EventKind, failure: Error) => beforeRead(db, kind, () => { throw failure; });
 
 /** What the release recorded about the checkout, after the pickup opened it. */

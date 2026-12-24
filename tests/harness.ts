@@ -34,7 +34,7 @@ import type { CompletionInput, CompletionRecords, TreeContextField } from "../sr
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
 import type { DraftClient } from "../src/draft.js";
-import { appendEvent, type EventOrigin, type EventPayload, type EventRow, getEvent, type Judgment, latestEventOfTask, listEvents, type ReadCheckout } from "../src/events.js";
+import { appendEvent, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, type Judgment, latestEventOfTask, listEvents, type ReadCheckout } from "../src/events.js";
 import { applyExecutionSettingsChange, type ExecutionSetting, matchesRowKey, readExecutionSettings } from "../src/execution-setting.js";
 import { GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import type { GitHubClient } from "../src/github.js";
@@ -940,6 +940,19 @@ export function commitWork(path: string, file: string, body: string | Buffer): v
   // 残している sandbox shadow まで巻き込んで測りたい差を消す。-f: task の checkout の info/exclude が stub の path を外す(#4460)
   git(path, "add", "-f", "--", file);
   git(path, "commit", "-m", `add ${file}`);
+}
+
+/** Runs `then` before each of the board's reads of a task's latest `kind` event. */
+export function beforeRead(db: Db, kind: EventKind, then: () => void): void {
+  const prepare = db.prepare.bind(db);
+  vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+    const statement = prepare(sql);
+    if (!sql.startsWith("SELECT * FROM events WHERE task_id = ? AND kind = ?")) return statement;
+    return { get: (...args: [string, string, number]) => {
+      if (args[1] === kind) then();
+      return statement.get(...args);
+    } };
+  }) as typeof db.prepare);
 }
 
 /** skill の置き場の file を、親の dir を作ってから `commitWork` で commit する。 */

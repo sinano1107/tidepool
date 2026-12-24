@@ -13,17 +13,19 @@ import { parseStreamLine } from "./stream-json.js";
 import { getTask, opensReviewCommandAllowlist } from "./tasks.js";
 import type { TeardownAction } from "./teardown.js";
 import { readRecordFile, wasCut } from "./transcript-store.js";
+import { settleFailure, tryRead } from "./unattended-failure.js";
 
 /** session の一時領域の名前の頭(ADR 0257 決定2)。adapter の mkdtemp と起動時の復旧の削除が共有する(ADR 0315 決定5)。短いのは CLI の socket の
  *  path の上限のため(`WORKER_AREA_PATH`)。末尾の `-` で、同じ区画に並ぶ checkout の番地(`<task id>`、`<task id>.checkout` など)には当たらない。 */
 export const taskTempPrefix = (taskId: string) => `${taskId}-`;
 
-/** session の dir の削除(ADR 0257 決定2): 失敗は log だけで、残りの後始末を止めない(issue #705)。Claude と Codex の adapter が共有する。 */
-export function removeSessionDir(dir: string): void {
+/** session の dir の削除(ADR 0257 決定2): 失敗は log だけで、残りの後始末を止めない(issue #705)。`by` は log の名乗りで、Claude と Codex の
+ *  adapter は既定で呼ぶ。 */
+export function removeSessionDir(dir: string, by: "worker" | "recovery" = "worker"): void {
   try {
     removeTree(dir);
-  } catch (error) {
-    console.error(`[worker] could not remove ${dir}:`, error);
+  } catch (err) {
+    settleFailure("sessionDirRemoval", err, { logged: ({ error }) => console.error(`[${by}] could not remove ${dir}:`, error) });
   }
 }
 
@@ -60,10 +62,15 @@ export function closeUnclosedSessions(db: Db, opts: RecordCloseOptions): void {
     try {
       closeSpawned(db, events, spawned, opts);
     } catch (err) {
-      // 行は例外の本文だけを持つので、stack は log に残す(後始末の runner の fail と同じ)
-      console.error(`[recovery] could not close session ${spawned.id} of task ${spawned.task_id}:`, err);
+      const { id, task_id: taskId } = spawned;
+      settleFailure("unclosedSessionRecovery", err, {
+        unclosedSession: ({ error }) => {
+          // 行は例外の本文だけを持つので、stack は log に残す(後始末の runner の fail と同じ)
+          console.error(`[recovery] could not close session ${id} of task ${taskId}:`, error);
+          quarantineUnclosedSession(db, id, taskId, error, opts.now);
+        },
+      });
       // ADR 0344 決定2: 1原因に session の数だけ回答を求めない —— 残りは直して立て直した次の起動の復旧に任せる
-      quarantineUnclosedSession(db, spawned.id, spawned.task_id, err, opts.now);
       return;
     }
   }
@@ -135,12 +142,8 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
  *  末尾の改行の無い行も1行として読む(live の flush と同じ)。無い・読めない transcript は欄を欠測にし(決定2)、`stream_read: false` の印を付ける(ADR 0432 決定1)—— 閉じる事実は変わらない(決定2)。
  *  上限で切れた transcript も同じ欠測にする(ADR 0477 決定3)—— 切れた先にあった拒否・差し替え・応答を「無かった」と記録しない。 */
 function streamExitFields(harness: Harness, path: string, commandFloor: boolean) {
-  let lines: string[] | undefined;
-  try {
-    lines = readRecordFile(path)?.split("\n");
-  } catch {
-    // 下で欠測にする
-  }
+  const read = tryRead("closedTranscript", () => readRecordFile(path)?.split("\n"));
+  const lines = read.ok ? read.value : undefined;
   if (lines === undefined || wasCut(lines)) {
     // ADR 0432 決定1: 欠測を印で残す —— 配列の欄は `[]` のままで、印が無ければ「読んで無かった」と区別できない
     // ADR 0487 決定5: 読めなかった transcript を0ターンとは記録しない
@@ -163,31 +166,21 @@ function observedExitFields(harness: Harness, lines: readonly string[], commandF
 }
 
 function readStderrTail(path: string): string | null {
-  try {
-    return stderrTail(readRecordFile(path) ?? "");
-  } catch {
-    return null;
-  }
+  const tail = tryRead("closedStderrTail", () => stderrTail(readRecordFile(path) ?? ""));
+  return tail.ok ? tail.value : null;
 }
 
 function removeTaskTemps(parents: readonly string[], taskId: string): void {
   // 削除の失敗は log だけで、閉じる手を投げない(adapter の削除の手と同じ、issue #705)—— 投げると行が立ち、閉じ直しは window.exited で削除を撃たないまま受理を通す
   for (const parent of parents) {
-    let names: string[];
-    try {
-      names = readdirSync(parent);
-    } catch (error) {
+    const names = tryRead("sessionDirNames", () => readdirSync(parent));
+    if (!names.ok) {
       // Codex の HOME の置き場は、Codex の worker を1度も起こしていない家には無い
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error(`[recovery] could not read ${parent}:`, error);
+      if ((names.reason as NodeJS.ErrnoException).code !== "ENOENT") console.error(`[recovery] could not read ${parent}:`, names.reason);
       continue;
     }
-    for (const name of names) {
-      if (!name.startsWith(taskTempPrefix(taskId))) continue;
-      try {
-        removeTree(join(parent, name));
-      } catch (error) {
-        console.error(`[recovery] could not remove ${join(parent, name)}:`, error);
-      }
+    for (const name of names.value) {
+      if (name.startsWith(taskTempPrefix(taskId))) removeSessionDir(join(parent, name), "recovery");
     }
   }
 }
