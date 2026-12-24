@@ -299,6 +299,40 @@ it.each<[Stage, string, string]>([
   expectColumn(stage, to, { "どの族にも属さない失敗": `${to}(${from})` });
 });
 
+it.each<[Stage, string, string, Record<string, string>]>([
+  ["landingRefCheck", "着地の ref の確認", "unverifiedQuarantine", {
+    "git の道具の失敗": "unverifiedQuarantine(決定 0403 決定4)",
+    "host の失敗": "unverifiedQuarantine(写し #5073)",
+    "止まりを立て済みの失敗": "rootFailure(決定 0444 決定1)",
+    "動いた ref": "placeQuarantine(決定 0370 決定1)",
+    "repo の食い違い": "passOn(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": "passOn(決定 0378 決定8)",
+    "最初の撮りの確認に落ちた失敗": "raisedStop(決定 0373 決定13)",
+    "最初の撮りの確認で名前を引けなかった失敗": "rootFailure(決定 0433 決定2)",
+    "宣言と実態のずれ": "unverifiedQuarantine(決定 0378 決定3)",
+    "所属の印の食い違い": "unverifiedQuarantine(決定 0436 決定4)",
+    "どの族にも属さない失敗": "unverifiedQuarantine(遅れ 0433 決定2 #3946)",
+  }],
+  ["firstCaptureLookup", "最初の撮りの前の確認で名前を引く手", "unresolvedName", {
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
+    "drift": "placeQuarantine(決定 0373 決定13)",
+    "どの族にも属さない失敗": "unresolvedName(決定 0373 決定13)",
+  }],
+  ["firstCaptureComparison", "最初の撮りの前の確認の比較", "placeQuarantine", {
+    "git の道具の失敗": "placeQuarantine(決定 0433 決定3)",
+    "host の失敗": "placeQuarantine(遅れ 0433 決定5 #3993)",
+    "動いた ref": "placeQuarantine(決定 0373 決定13)",
+    "どの族にも属さない失敗": "placeQuarantine(遅れ 0433 決定2 #3993)",
+  }],
+  ["belongingMarkCheck", "所属の印の照合", "passOn", {
+    "所属の印の食い違い": "placeQuarantine(決定 0436 決定4)",
+    "どの族にも属さない失敗": "passOn(写し #3946)",
+  }],
+  ["failedWriteFold", "落ちた書き込みの後の基準の畳み", "logged", { "どの族にも属さない失敗": "logged(写し #5129)" }],
+])("%s: %sが受けた失敗の行き先と出所", (stage, _, rest, reached) => {
+  expectColumn(stage, rest, reached);
+});
+
 it("書く先の pass の merge back の段は、資源の故障を呼び手へ通し、残りをその書く先への配達の停止へ送る", () => {
   expectColumn("mergeBackCarry", "stopDelivery", {
     "名前の場所の側の失敗": "passOn(決定 0492 決定1)",
@@ -499,13 +533,18 @@ it("issue の答えが届いた後の宣言の確かめは、drift と宣言と�
   expect(declared("issueDeclaration").unreadable).toEqual({ "写し #4091": ["drift", "宣言と実態のずれ"] });
 });
 
-it("読みの宣言が持たない族は、PR の head の取得と issue の読みが通すものだけである", () => {
+it("remote が宣言と揃うかの読みは、宣言と実態のずれだけを「揃っていない」に数える", () => {
+  expect(declared("remoteAgreement").unreadable).toEqual({ "決定 0391 決定3": ["宣言と実態のずれ"] });
+});
+
+it("読みの宣言が持たない族は、PR の head の取得と issue の読みと remote の読みが通すものだけである", () => {
   const families = Object.keys(FAILURE_TABLE.gateWrapper);
   const undeclared = Object.entries(FAILED_READS).map(([read, cells]) => [read, families.filter((family) => !(family in cells))] as const);
   expect(undeclared.filter(([, lacking]) => lacking.length > 0)).toEqual([
     ["prHeadFetch", ["stopRaised", "rememberedRepo"]],
     ["issueRead", ["stopRaised", "declaredRepo", "rememberedRepo"]],
     ["issueDeclaration", families.filter((family) => !["drift", "remoteMismatch"].includes(family))],
+    ["remoteAgreement", families.filter((family) => family !== "remoteMismatch")],
   ]);
 });
 
@@ -551,6 +590,8 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["codexCapability", "Codex の封じ込め能力の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["codexUsageRecheck", "Codex の exit の後の使用量の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["usageScreen", "使用量の画面の合成の読み", { "写し #5078": [UNCLASSIFIED] }],
+  ["refValue", "1つの ref の読み", { "遅れ 0427 決定1 #3910": ["git の道具の失敗"], "写し #3910": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["deletionCommit", "削除の扉の commit の読み", { "写し #3910": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
 ])("%s: %sは、どの族も「読めない」に数える", (read, _, reached) => {
   const unreached = Object.keys(FAMILIES).filter((name) => !Object.values(reached).flat().includes(name));
   expect(declared(read)).toEqual({ unreadable: { ...reached, "届かない": unreached }, passed: [] });

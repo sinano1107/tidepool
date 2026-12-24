@@ -183,7 +183,8 @@ const SLOT_HELD_PICKUP = {
     belongingMark: decided("placeQuarantine", "0436 決定4"),
     checkoutUnreadable: unreached("guidedPlaceQuarantine"),
     // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided: BoardStateOverlapError
-    // (ADR 0040, ADR 0377 決定4), GitDirNotADirectoryError and NoOwnGitDirError (ADR 0146 決定2). They must leave it before the cell changes
+    // (ADR 0040, ADR 0377 決定4), GitDirNotADirectoryError (ADR 0146 決定2) and NoOwnGitDirError (ADR 0146 追記). They must leave it before
+    // the cell changes
     unclassified: lagging("guidedPlaceQuarantine", "0433 決定2", 3945),
   },
   /** Opening the interview room. */
@@ -421,6 +422,74 @@ const CONTAINER_AND_TRANSCRIPT = {
   transcriptLost: allButUnclassified(unreached("reportOnce"), decided("reportOnce", "0149 決定4")),
 } satisfies Record<string, Column>;
 
+/** The stages around a named place's ref baseline. The human doors go through them too. Of the unattended processes, only the landing goes
+ *  through `landingRefCheck` and `belongingMarkCheck`, the pickup shares the two before a first capture, and every one that writes a ref
+ *  shares `failedWriteFold`. */
+const REF_BASELINE = {
+  /** The landing's ref check. `placeQuarantine` gives the failure itself as the reason, `unverifiedQuarantine` says that the refs could not be
+   *  verified; a check that failed before the open keeps the gate's wrapper as its reason under both. `rootFailure` stops no place. */
+  landingRefCheck: {
+    gitTool: decided("unverifiedQuarantine", "0403 決定4"),
+    // ADR 0433 決定5 sends it to the stage's own host line, and no ADR draws one for the landing
+    host: copied("unverifiedQuarantine", 5073),
+    stopRaised: decided("rootFailure", "0444 決定1"),
+    refsMoved: decided("placeQuarantine", "0370 決定1"),
+    // Not known to reach here: the read of the destination before the `try` meets it first, in the same synchronous stretch. Not `unreached`,
+    // because the catch never sent it where it sends the rest
+    declaredRepo: decided("passOn", "0399 決定5"),
+    // The check that throws it stopped the workspace
+    rememberedRepo: decided("passOn", "0378 決定8"),
+    firstCaptureRefused: decided("raisedStop", "0373 決定13"),
+    // It holds what the name's lookup threw, except a drift and the registry's stop: a board bug. The convergence turns it into the promotion
+    // failure question that decision names; the auto-merge tick only logs it and keeps the PR queued (ADR 0229 決定1; #5077 asks again)
+    firstCaptureUnresolved: decided("rootFailure", "0433 決定2"),
+    remoteMismatch: decided("unverifiedQuarantine", "0378 決定3"),
+    belongingMark: decided("unverifiedQuarantine", "0436 決定4"),
+    // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided, at the landing too (ADR 0399 決定7):
+    // BoardStateOverlapError (ADR 0040, ADR 0377 決定4), GitDirNotADirectoryError (ADR 0146 決定2) and NoOwnGitDirError (ADR 0146 追記). They
+    // must leave it before the cell changes
+    unclassified: lagging("unverifiedQuarantine", "0433 決定2", 3946),
+    ...cells(
+      unreached("unverifiedQuarantine"),
+      // `drift`: as `declaredRepo`
+      "drift",
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "ghVersion", "unresolvableAgent", "recordContainer", "noReturnLineage", "checkoutUnreadable",
+    ),
+  },
+  /** Before a first capture: looking up each name the board holds a baseline for. `unresolvedName` counts against no name. */
+  firstCaptureLookup: {
+    stopRaised: decided("passOn", "0444 決定4"),
+    drift: decided("placeQuarantine", "0373 決定13"),
+    unclassified: decided("unresolvedName", "0373 決定13"),
+    ...cells(
+      unreached("unresolvedName"),
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Before a first capture: comparing each of those places with its baseline. */
+  firstCaptureComparison: {
+    gitTool: decided("placeQuarantine", "0433 決定3"),
+    host: lagging("placeQuarantine", "0433 決定5", 3993),
+    refsMoved: decided("placeQuarantine", "0373 決定13"),
+    unclassified: lagging("placeQuarantine", "0433 決定2", 3993),
+    ...cells(
+      unreached("placeQuarantine"),
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Comparing the belonging mark, outside the checks before an open. Its hand stops the place and rethrows. */
+  belongingMarkCheck: {
+    // The row holds a board bug, which ADR 0433 決定2 decides, and a file system's failure on the mark, which is the place's own and which no
+    // decision names: #3946 sorts the untyped failures that reach the landing's ref check
+    ...allButUnclassified(unreached("passOn"), copied("passOn", 3946)),
+    belongingMark: decided("placeQuarantine", "0436 決定4"),
+  },
+  /** Folding the announced baseline after the write itself failed. It never passes on: the write's failure is the one to throw. */
+  failedWriteFold: allButUnclassified(unreached("logged"), copied("logged", 5129)),
+} satisfies Record<string, Column>;
+
 /** The convergence's write-target pass (ADR 0492 決定4). What `copied` #3946 leaves open is whether a failure is one of the place's resources
  *  (ADR 0492 決定1) or a board bug (決定9). */
 const WRITE_TARGET_PASS = {
@@ -481,6 +550,7 @@ export const FAILURE_TABLE = {
   ...RESOLVER_REREAD,
   ...WORKER_PREPARATION,
   ...CONTAINER_AND_TRANSCRIPT,
+  ...REF_BASELINE,
   ...WRITE_TARGET_PASS,
 };
 
@@ -739,11 +809,40 @@ const PROBE_READS = {
   checkoutSkillPath: untypedOnly({ kind: "copied", issue: 5078 }),
 } satisfies Record<string, ReadDeclaration>;
 
+/** The reads around the ref baseline, which the unattended processes and the human doors share. */
+const REF_BASELINE_READS = {
+  /** Whether a checkout's remote agrees with the declaration, before a remembered repo folds. A transaction runs it after its first write,
+   *  which `tryRead` must not, so the function keeps its own catch and this only says what it counts. */
+  remoteAgreement: counted({ kind: "decided", adr: "0391 決定3" }, "remoteMismatch"),
+  /** One ref, or HEAD, mostly around the board's own write of it. A git that cannot read it answers "absent", as one that finds none does. */
+  refValue: {
+    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
+    ...counted({ kind: "copied", issue: 3910 }, "host"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** The deletion door's commit for a name that left the registry. Unreadable, the exit says that the board found none. */
+  deletionCommit: {
+    ...counted({ kind: "copied", issue: 3910 }, "gitTool", "host"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+} satisfies Record<string, ReadDeclaration>;
+
 /** Read → what it counts as unreadable. Each process keeps its own part, as in `FAILURE_TABLE`. */
 export const FAILED_READS = {
   ...LANDING_READS,
   ...PICKUP_READS,
   ...WORKER_PREPARATION_READS,
   ...PROBE_READS,
+  ...REF_BASELINE_READS,
   ...WRITE_TARGET_READS,
 };
