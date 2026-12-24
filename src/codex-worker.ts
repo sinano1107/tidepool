@@ -1951,7 +1951,7 @@ export class CodexWorker implements WorkerAdapter {
     const verbs = taskVerbSwap(this.options.db, task.id);
     const withheld: readonly string[] = verbs.withheld;
     // ADR 0450 決定2: MCP の面と同じ材料で引く —— 面に出る verb は enabled_tools に足し、伏せた事実は spawn の記録に残す
-    const github = githubVerbSurface(this.options.db, task, { requested: agent.definition.githubVerbs, profile: agent.profile, workspace, identity: this.options.githubIdentity === true });
+    const github = githubVerbSurface(this.options.db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.options.githubIdentity === true });
     const taskMcpUrl = new URL(this.options.mcpUrl);
     taskMcpUrl.searchParams.set("task", task.id);
     const subagentLedger = codexLedgerPath(this.options.codexHome, task.id, sessionId);
@@ -2178,7 +2178,7 @@ export class CodexWorker implements WorkerAdapter {
             // (ADR 0501 決定2: 届け損ねで封じ込めの崩れではないので走らせる)—— と、写しで落とした集合の外の鍵
             ...(unlockMissing.length > 0 && { unlock_missing: unlockMissing }),
             ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
-            ...(github.hidden && { github_verbs_hidden: github.hidden }),
+            ...(github.hidden && { github_operations_hidden: github.hidden }),
           },
           at: this.options.clock.now(),
         });

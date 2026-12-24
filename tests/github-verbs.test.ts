@@ -6,7 +6,7 @@ import { registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, mcpClient, queueWork, type Tidepool } from "./harness.js";
 
-// 盤面の GitHub の verb(ADR 0450 決定1・2・3)の盤面境界。どの verb が面に出るかの交わりは role.test.ts の表、伏せた事実の spawn の
+// 盤面の GitHub の verb(ADR 0450 決定1・2・3)の盤面境界。どの操作が開くかの交わりは role.test.ts の表、伏せた事実の spawn の
 // 記録は adapter の seam(codex-worker.test.ts / claude-worker.test.ts)、伏せる理由の分類・1呼び出し1行の記録(書き込みの行の欄)・一覧の並びは
 // github-verbs-domain.test.ts が言う。
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -15,20 +15,21 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 const DECLARED = "https://github.com/acme/widget.git";
-const BOTH = ["gh_issue_list", "gh_issue_view"];
+const READ_OPERATIONS = ["issue_list", "issue_view"];
+const WRITE_OPERATIONS = ["issue_create", "issue_comment"];
 const WRITES = ["gh_issue_create", "gh_issue_comment"];
 const READER: AuthorityProfile = { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
 const WRITER: AuthorityProfile = { ...READER, name: "writer", outward_ceiling: "external_append" };
 
 /** 既定 agent(ScriptedWorker の id、icon 🦀)が `request` を要求し、`profile` を持つ盤面。pickup は purely-local の checkout で済ませ、拾った後に
  *  宣言を `repo` へ変える —— GitHub の repo を宣言した checkout の pickup は網に出るので、verb が読む今の宣言だけを差し替える。 */
-async function boot({ request = BOTH, github, profile = READER }: { request?: string[]; github?: null; profile?: AuthorityProfile } = {}) {
+async function boot({ request = READ_OPERATIONS, github, profile = READER }: { request?: string[]; github?: null; profile?: AuthorityProfile } = {}) {
   const local = await makeWorkspace("widget");
   let current: WorkspaceConfig = local;
   t = await bootTidepool({
     resolveWorkspace: () => current,
     resolveAuthority: () => profile,
-    agentAdmin: { list: () => [{ name: "fake-worker", icon: "🦀", githubVerbs: request } as AgentView] },
+    agentAdmin: { list: () => [{ name: "fake-worker", icon: "🦀", githubOperations: request } as AgentView] },
     ...(github === null && { github }),
   });
   return (repo: string | null) => {
@@ -48,10 +49,11 @@ const toolNames = async (client: Awaited<ReturnType<typeof mcpClient>>) => (awai
 const body = (result: unknown) => JSON.parse((result as { content: Array<{ text: string }> }).content[0]!.text);
 
 
-it("要求する agent の work task では一覧・閲覧が面に出て、要求しない agent の面には出ない", async () => {
-  const declare = await boot();
+it("worker の session の面には、要求 ∩ 上限が開いた操作の verb だけが出る(ADR 0495 決定2)", async () => {
+  // issue_view は要求せず、issue_create は要求しても外向きの上限 read が届かない
+  const declare = await boot({ request: ["issue_list", "issue_create"] });
   const client = await pickUp(declare, queueWork(t, "read issues"));
-  expect(await toolNames(client)).toEqual(expect.arrayContaining(BOTH));
+  expect((await toolNames(client)).filter((name) => name.startsWith("gh_"))).toEqual(["gh_issue_list"]);
   await client.close();
   await t.stop();
 
@@ -62,7 +64,7 @@ it("要求する agent の work task では一覧・閲覧が面に出て、要�
 });
 
 it("一覧と閲覧は宣言の repo を盤面の client で読み、呼び出しは get_current_task の history を増やさない", async () => {
-  const declare = await boot({ request: [...BOTH, ...WRITES], profile: WRITER });
+  const declare = await boot({ request: [...READ_OPERATIONS, ...WRITE_OPERATIONS], profile: WRITER });
   const task = queueWork(t, "read issues");
   const client = await pickUp(declare, task);
   const issue = { number: 12, title: "parser bug", state: "open", url: "https://github.com/acme/widget/issues/12" } as const;
@@ -193,7 +195,7 @@ it.each([
 
 // ADR 0450 決定3: 書き込みは呼んだ時点で宣言の repo に出し、本文の末尾に agent と task の段落を足す。ラベルとメンションは書いたまま、件数の上限は無い
 it("起票とコメントは宣言の repo に届き、本文の末尾に帰属の段落が付き、ラベルとメンションは書いたまま、何度でも通る", async () => {
-  const declare = await boot({ request: WRITES, profile: WRITER });
+  const declare = await boot({ request: WRITE_OPERATIONS, profile: WRITER });
   const task = queueWork(t, "file findings");
   const client = await pickUp(declare, task);
   t.github.scriptIssue(12, { title: "parser bug", body: "steps", comments: [] });
@@ -221,7 +223,7 @@ it("起票とコメントは宣言の repo に届き、本文の末尾に帰属�
 
 // ADR 0495 決定5: review の役の上限は external_append —— 担う agent の定義が要求し profile が届けば、範囲外の指摘を起票できる
 it("書き込みを要求する agent が担う review は、profile が external_append に届けば起票とコメントが面に出て呼べる", async () => {
-  const declare = await boot({ request: WRITES, profile: WRITER });
+  const declare = await boot({ request: WRITE_OPERATIONS, profile: WRITER });
   const review = registerTask(
     t.db,
     { type: "review", title: "review the parser", purpose: "independent review", completion_criteria: "findings land", workspace: "widget", assignee: "fake-worker" },
@@ -239,7 +241,7 @@ it("書き込みを要求する agent が担う review は、profile が externa
 
 // ADR 0424 決定1: 直せる失敗(知らないラベル・無い番号・空の題)は拒否文で返って session は続き、issue は作られない。直せない失敗は回収
 it("知らないラベル・無い番号・空の題は拒否文で返って何も書かれずに session は続き、agent に直せない起票の失敗は session を回収する", async () => {
-  const declare = await boot({ request: WRITES, profile: WRITER });
+  const declare = await boot({ request: WRITE_OPERATIONS, profile: WRITER });
   const task = queueWork(t, "file findings");
   const client = await pickUp(declare, task);
 
@@ -266,7 +268,7 @@ it("知らないラベル・無い番号・空の題は拒否文で返って何�
 
 // GitHub は 65,536 字を超える本文を拒む(#3273 の実測)—— 帰属の段落を足した後で超えるなら、worker が使える字数を告げて拒む
 it("帰属の段落を足すと GitHub の上限 65536 字を超える本文は、使える字数を告げて拒まれ、上限ちょうどは書かれる", async () => {
-  const declare = await boot({ request: WRITES, profile: WRITER });
+  const declare = await boot({ request: WRITE_OPERATIONS, profile: WRITER });
   const task = queueWork(t, "file findings");
   const client = await pickUp(declare, task);
   t.github.scriptIssue(12, { title: "parser bug", body: "steps", comments: [] });
@@ -291,7 +293,7 @@ it("帰属の段落を足すと GitHub の上限 65536 字を超える本文は�
 
 // 書いたが gh の出力が読めなかった書き込みは失敗でない —— 回収せず、書いたことを worker に告げる(扉の unrecorded と同じ語)
 it("書いたが gh の出力が読めない起票とコメントは、書いたことと番号が読めなかったことを返し、session は続く", async () => {
-  const declare = await boot({ request: WRITES, profile: WRITER });
+  const declare = await boot({ request: WRITE_OPERATIONS, profile: WRITER });
   const task = queueWork(t, "file findings");
   const client = await pickUp(declare, task);
   t.github.scriptIssue(12, { title: "parser bug", body: "steps", comments: [] });

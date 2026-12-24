@@ -14,8 +14,8 @@ import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 const NOW = new Date("2026-12-03T00:00:00.000Z");
 const DECLARED = { name: "widget", path: "/workspaces/widget", repo: "https://github.com/acme/widget.git" };
 const READER: AuthorityProfile = { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
-const INPUTS: GitHubVerbCallInputs = { requested: ["gh_issue_list", "gh_issue_view"], profile: READER, workspace: DECLARED, identity: true, author: { name: "crab" } };
-const WRITE_INPUTS: GitHubVerbCallInputs = { ...INPUTS, requested: ["gh_issue_view", "gh_issue_create", "gh_issue_comment"], profile: { ...READER, outward_ceiling: "external_write" } };
+const INPUTS: GitHubVerbCallInputs = { requested: ["issue_list", "issue_view"], profile: READER, workspace: DECLARED, identity: true, author: { name: "crab" } };
+const WRITE_INPUTS: GitHubVerbCallInputs = { ...INPUTS, requested: ["issue_view", "issue_create", "issue_comment"], profile: { ...READER, outward_ceiling: "external_write" } };
 
 function pickedUpWork(parentRepo?: string) {
   const db = openDb(":memory:");
@@ -32,7 +32,7 @@ function pickedUpWork(parentRepo?: string) {
   return { db, task, session: markPickedUp(db, task.id, NOW, "crab") };
 }
 
-// ADR 0450 決定2: 伏せた記録(spawn に残る値)は要求 ∩ 上限が verb を出すときだけ —— 上限が届かないのは伏せたのではない
+// ADR 0450 決定2: 伏せた記録(spawn に残る値)は要求 ∩ 上限が操作を開くときだけ —— 上限が届かないのは伏せたのではない
 it.each([
   ["workspace に宣言の repo が無い", { workspace: { name: "widget", path: "/workspaces/widget" } }, undefined, "no_declared_repo"],
   ["盤面に GitHub 身元が無い", { identity: false }, undefined, "no_github_identity"],
@@ -41,8 +41,9 @@ it.each([
 ] as const)("%s とき、GitHub の verb は面に出ず、伏せた理由はその場合の名前", (_, inputs, parentRepo, reason) => {
   const { db, task } = pickedUpWork(parentRepo);
   expect(githubVerbSurface(db, task, { ...INPUTS, ...inputs })).toEqual({
+    operations: [],
     verbs: [],
-    ...(reason !== undefined && { hidden: { verbs: ["gh_issue_list", "gh_issue_view"], reason } }),
+    ...(reason !== undefined && { hidden: { operations: ["issue_list", "issue_view"], reason } }),
   });
 });
 

@@ -8,10 +8,11 @@ import type { Db } from "./db.js";
 import { type EventRow, keptWorkRefPrefix, keptWorktreeRef, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { fenced } from "./fence.js";
 import { displayWorktreePath } from "./git.js";
+import type { GitHubVerb } from "./github-verbs.js";
 import { resolverInstructionReworkText } from "./instruction-stop.js";
 import { projectSession, readsWholeSession, skillsFollowed } from "./precedent.js";
 import { refusedWorkFacts } from "./refused-entries.js";
-import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
+import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
 import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
 import {

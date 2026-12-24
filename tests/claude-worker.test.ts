@@ -939,20 +939,20 @@ describe("ClaudeCodeWorker", () => {
   });
 
   // ADR 0450 決定2: Claude は MCP の server 丸ごとを許すので面は MCP が決め、spawn は伏せた事実だけを残す
-  it("GitHub の verb を要求する agent の workspace に宣言の repo が無ければ、伏せた verb と理由を worker_spawned に残す", async () => {
-    const reader = NAVIGATOR_MD.replace("description: Navigation specialist\n", "description: Navigation specialist\ngithub_verbs:\n  - gh_issue_list\n  - gh_issue_view\n");
+  it("GitHub の操作を要求する agent の workspace に宣言の repo が無ければ、伏せた操作と理由を worker_spawned に残す", async () => {
+    const reader = NAVIGATOR_MD.replace("description: Navigation specialist\n", "description: Navigation specialist\ngithub_operations:\n  - issue_list\n  - issue_view\n");
     const { calls, start, db } = await makeWorker({ "agents/navigator.md": reader }, { githubIdentity: true });
     start("task-github-hidden", null, "navigator");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     expect(listEvents(db, "task-github-hidden").find((e) => e.kind === "worker_spawned")?.payload).toMatchObject({
-      github_verbs_hidden: { verbs: ["gh_issue_list", "gh_issue_view"], reason: "no_declared_repo" },
+      github_operations_hidden: { operations: ["issue_list", "issue_view"], reason: "no_declared_repo" },
     });
     // ADR 0455 決定7: 面に出ない session の文は gh_* を指さない —— 文面は board-prose.test.ts が釘にする(issue #4255)
     expect(systemText(calls[0]!.args)).not.toContain("gh_*");
   });
 
   it("GitHub の verb が面に出る agent の規則の節は、gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {
-    const reader = NAVIGATOR_MD.replace("description: Navigation specialist\n", "description: Navigation specialist\ngithub_verbs:\n  - gh_issue_view\n");
+    const reader = NAVIGATOR_MD.replace("description: Navigation specialist\n", "description: Navigation specialist\ngithub_operations:\n  - issue_view\n");
     const { calls, start } = await makeWorker(
       { "agents/navigator.md": reader, "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}\n  repo: https://github.com/acme/widget.git\n` },
       { githubIdentity: true },

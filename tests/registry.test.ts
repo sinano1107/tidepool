@@ -182,19 +182,23 @@ describe("loadRegistry", () => {
     expect(registry.agents.tako!.icon).toBe("\u{1F419}");
   });
 
-  // ADR 0450 決定4: GitHub の verb の要求は agent 定義のキー。綴り違いのキーも知らない verb の名前も読み込みを倒さず、門が名指して拒む(issue #2694 / ADR 0097 決定3)
-  it("github_verbs は読み込まれて門を通り、キーの綴り違いと知らない verb の名前は門が名指して拒む", async () => {
+  // ADR 0450 決定4: GitHub の操作の要求は agent 定義のキー(ADR 0495 決定2)。改名前のキー github_verbs も知らない操作の名前も読み込みを倒さず、門が名指して拒む(issue #2694 / ADR 0097 決定3)
+  it("github_operations は読み込まれて門を通り、改名前の github_verbs と知らない操作の名前(verb の名前を含む)は門が名指して拒む", async () => {
     const agent = (name: string, line: string) => `---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: d\n${line}\n---\n${name}\n`;
     const dir = await makeRegistry({
-      "agents/reader.md": agent("reader", "github_verbs:\n  - gh_issue_list\n  - gh_issue_view\n  - gh_issue_create\n  - gh_issue_comment"),
-      "agents/typo.md": agent("typo", "github_verb:\n  - gh_issue_list"),
-      "agents/unknown.md": agent("unknown", "github_verbs:\n  - gh_issue_list\n  - gh_issue_delete"),
+      "agents/reader.md": agent("reader", "github_operations:\n  - issue_list\n  - issue_view\n  - issue_create\n  - issue_comment"),
+      "agents/renamed.md": agent("renamed", "github_verbs:\n  - issue_list"),
+      "agents/unknown.md": agent("unknown", "github_operations:\n  - issue_list\n  - issue_delete"),
+      "agents/verb.md": agent("verb", "github_operations:\n  - gh_issue_list"),
     });
     const registry = loadRegistry(dir, "purely-local");
-    expect(registry.agents.reader!.githubVerbs).toEqual(["gh_issue_list", "gh_issue_view", "gh_issue_create", "gh_issue_comment"]);
+    expect(registry.agents.reader!.githubOperations).toEqual(["issue_list", "issue_view", "issue_create", "issue_comment"]);
     expect(() => assertValidAgentDefinition("reader", registry.agents.reader!)).not.toThrow();
-    expect(() => assertValidAgentDefinition("typo", registry.agents.typo!)).toThrow("agent typo: agent.md has keys it does not accept: github_verb.");
-    expect(() => assertValidAgentDefinition("unknown", registry.agents.unknown!)).toThrow('agent unknown: unknown GitHub verb "gh_issue_delete" in github_verbs');
+    expect(() => assertValidAgentDefinition("renamed", registry.agents.renamed!)).toThrow("agent renamed: agent.md has keys it does not accept: github_verbs.");
+    expect(() => assertValidAgentDefinition("unknown", registry.agents.unknown!)).toThrow(
+      'agent unknown: unknown GitHub operation "issue_delete" in github_operations (expected any of issue_list / issue_view / issue_create / issue_comment)',
+    );
+    expect(() => assertValidAgentDefinition("verb", registry.agents.verb!)).toThrow('agent verb: unknown GitHub operation "gh_issue_list" in github_operations');
   });
 
   it("frontmatter の description は必須: 欠落は登録時にエラーになる(roster の1行を担う散文 — issue #43 / ADR 0014)", async () => {
@@ -234,7 +238,7 @@ describe("loadRegistry", () => {
     expect(check("deckhand")).toThrow(InvalidAgentDefinitionError);
     expect(check("deckhand")).toThrow(
       "agent deckhand: agent.md has keys it does not accept: providers / mcp_servers. Accepted keys: " +
-        "version / authority / description / provider / icon / skills / inject_skills / unlock_skills / instruction_maintainer / github_verbs",
+        "version / authority / description / provider / icon / skills / inject_skills / unlock_skills / instruction_maintainer / github_operations",
     );
   });
 

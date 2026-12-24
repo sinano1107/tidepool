@@ -13,7 +13,7 @@ it("get_current_task はissue参照タスクの場合、spawn で信頼の判定
   t = await bootTidepool({
     workspace,
     authority: { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" },
-    agentAdmin: { list: () => [{ name: "fake-worker", githubVerbs: ["gh_issue_view"] } as AgentView] },
+    agentAdmin: { list: () => [{ name: "fake-worker", githubOperations: ["issue_view"] } as AgentView] },
   });
 
   const task = registerTask(

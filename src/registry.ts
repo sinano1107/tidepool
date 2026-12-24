@@ -77,9 +77,9 @@ export interface AgentDefinition {
   unlockSkills?: string[];
   /** 指示の保守役(ADR 0448 決定3): 指示の file を変えてよい agent。省略は保守役でない。立てるのは危険な値の門を通る。 */
   instructionMaintainer?: true;
-  /** 使いたい GitHub の verb(ADR 0450 決定4 の要求 —— 効くのは外向きの上限・役の上限との交わりだけ)。名前は自由文字列のまま持ち、
-   *  `GITHUB_VERB_CLASSES` に無い名前は門が拒む(provider と同じ、ADR 0097 決定3)。省略は何も要求しない。 */
-  githubVerbs?: string[];
+  /** 使いたい GitHub の操作(ADR 0450 決定4 の要求、単位は ADR 0495 決定2 —— 効くのは外向きの上限・役の上限との交わりだけ)。名前は自由文字列のまま持ち、
+   *  `GITHUB_OPERATION_CLASSES` に無い名前は門が拒む(provider と同じ、ADR 0097 決定3)。省略は何も要求しない。 */
+  githubOperations?: string[];
   systemPrompt: string;
   /** 組み込み agent の印(ADR 0117 決定2)。`parseAgentFile` は決して立てない ——
    *  立てるのは `loadRegistry` が名前の不在を見て synthesize する1箇所だけで、
@@ -160,15 +160,16 @@ export const REVIEWER_AUTHORITY_PROFILE: AuthorityProfile = {
 export const OUTWARD_CEILING_VALUES = ["read", "external_append", "external_write", "workspace_or_host_write"] as const;
 export type OutwardCeiling = (typeof OUTWARD_CEILING_VALUES)[number];
 
-/** 盤面の GitHub の verb の分類(ADR 0450 決定4 —— 盤面のコードが固定する): 一覧・閲覧は `read`、起票・コメントは `external_append`(ADR 0495 決定4)。agent 定義の `github_verbs` が取れる名前もこの鍵。 */
-export const GITHUB_VERB_CLASSES = {
-  gh_issue_list: "read",
-  gh_issue_view: "read",
-  gh_issue_create: "external_append",
-  gh_issue_comment: "external_append",
+/** GitHub の操作 —— worker に与える権限の単位(ADR 0495 決定2)—— の分類(ADR 0450 決定4 —— 盤面のコードが固定する): 一覧・閲覧は `read`、
+ *  起票・コメントは `external_append`(ADR 0495 決定4)。agent 定義の `github_operations` が取れる名前もこの鍵。 */
+export const GITHUB_OPERATION_CLASSES = {
+  issue_list: "read",
+  issue_view: "read",
+  issue_create: "external_append",
+  issue_comment: "external_append",
 } as const satisfies Record<string, OutwardCeiling>;
-export type GitHubVerb = keyof typeof GITHUB_VERB_CLASSES;
-export const isGitHubVerb = (name: unknown): name is GitHubVerb => typeof name === "string" && Object.hasOwn(GITHUB_VERB_CLASSES, name);
+export type GitHubOperation = keyof typeof GITHUB_OPERATION_CLASSES;
+export const isGitHubOperation = (name: unknown): name is GitHubOperation => typeof name === "string" && Object.hasOwn(GITHUB_OPERATION_CLASSES, name);
 
 /** The merge dial's values, one source for both the schema below and every TS
  *  union that spells them (same shape as MERGE_QUESTION_OPTIONS in tasks.ts) —
@@ -301,7 +302,7 @@ export interface AgentDefinitionCheck {
   skills?: readonly string[];
   injectSkills?: readonly string[];
   unlockSkills?: readonly string[];
-  githubVerbs?: readonly string[];
+  githubOperations?: readonly string[];
   systemPrompt?: string;
 }
 
@@ -325,7 +326,7 @@ function assertAllowedSkillReferences(agent: string, { skills = [], injectSkills
  *  ずれることがない。 */
 export function assertValidAgentDefinition(agentName: string, definition: AgentDefinitionCheck): void {
   assertAllowedSkillReferences(agentName, definition);
-  const { provider: providers, unknownFields = [], githubVerbs = [] } = definition;
+  const { provider: providers, unknownFields = [], githubOperations = [] } = definition;
   // 拒否文は盤面のコードが発する文なので、ADR の引用は文でなくここに置く(ADR 0207)
   // issue #2694 / ADR 0410 決定1: 段も、専用の文を持たずここで拒む
   if (unknownFields.length > 0) {
@@ -335,11 +336,11 @@ export function assertValidAgentDefinition(agentName: string, definition: AgentD
         `Accepted keys: ${Object.keys(agentFrontmatterSchema.shape).join(" / ")}`,
     );
   }
-  const unknownVerb = githubVerbs.find((verb) => !isGitHubVerb(verb));
-  if (unknownVerb !== undefined) {
+  const unknownOperation = githubOperations.find((operation) => !isGitHubOperation(operation));
+  if (unknownOperation !== undefined) {
     throw new InvalidAgentDefinitionError(
       agentName,
-      `unknown GitHub verb "${unknownVerb}" in github_verbs (expected any of ${Object.keys(GITHUB_VERB_CLASSES).join(" / ")})`,
+      `unknown GitHub operation "${unknownOperation}" in github_operations (expected any of ${Object.keys(GITHUB_OPERATION_CLASSES).join(" / ")})`,
     );
   }
   // ADR 0116 決定1(省略は Provider 全部に展開されるので、空になるのは書かれた空の列だけ —— ADR 0337 決定1)
@@ -628,7 +629,7 @@ const agentFrontmatterSchema = z.looseObject({
   inject_skills: z.array(z.string()).optional(),
   unlock_skills: z.array(z.string()).optional(),
   instruction_maintainer: z.boolean().optional(),
-  github_verbs: z.array(z.string()).optional(),
+  github_operations: z.array(z.string()).optional(),
 });
 
 /** ADR 0020: the branch the board reads the registry from is a code constant,
@@ -840,7 +841,7 @@ function parseAgentFile(name: string, raw: string): AgentDefinition {
     ...(meta.inject_skills?.length && { injectSkills: meta.inject_skills }),
     ...(meta.unlock_skills?.length && { unlockSkills: meta.unlock_skills }),
     ...(meta.instruction_maintainer === true && { instructionMaintainer: true as const }),
-    ...(meta.github_verbs?.length && { githubVerbs: meta.github_verbs }),
+    ...(meta.github_operations?.length && { githubOperations: meta.github_operations }),
     systemPrompt: body.trim(),
   };
   assertAllowedSkillReferences(name, definition);

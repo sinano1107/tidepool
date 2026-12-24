@@ -2113,7 +2113,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const material = buildMetaReviewMaterial(this.options.db, task.id, registryDeclarations(registry, this.workspacesDir), Object.values(registry.agents));
       const verbs = taskVerbSwap(this.options.db, task.id);
       // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実だけを spawn の記録に残す(Claude は MCP の server 丸ごとを許すので面は MCP が決める)
-      const github = githubVerbSurface(this.options.db, task, { requested: definition.githubVerbs, profile, workspace, identity: this.options.githubIdentity === true });
+      const github = githubVerbSurface(this.options.db, task, { requested: definition.githubOperations, profile, workspace, identity: this.options.githubIdentity === true });
       // issue #379: 1タスクに複数の worker session(retry・decompose からの統合
       // 復帰・quarantine 復帰)がありうるため、`worker_spawned` の event id で
       // transcript / stderr のファイル名をセッションごとに一意にする。イベント
@@ -2153,7 +2153,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             // ADR 0448 決定7: 解錠の列が名指したが届けなかった skill
             ...(injection.unlockMissing.length > 0 && { unlock_missing: injection.unlockMissing }),
             ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
-            ...(github.hidden && { github_verbs_hidden: github.hidden }),
+            ...(github.hidden && { github_operations_hidden: github.hidden }),
           },
           at: this.options.clock.now(),
         });

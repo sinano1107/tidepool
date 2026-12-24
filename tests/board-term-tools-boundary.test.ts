@@ -67,7 +67,7 @@ const renderAll = once(async () => {
   t = await bootTidepool({
     resolveWorkspace: () => current,
     resolveAuthority: () => reader,
-    agentAdmin: { list: () => [{ name: "fake-worker", icon: "🦀", githubVerbs: ["gh_issue_list", "gh_issue_view", "gh_issue_create", "gh_issue_comment"] } as AgentView] },
+    agentAdmin: { list: () => [{ name: "fake-worker", icon: "🦀", githubOperations: ["issue_list", "issue_view", "issue_create", "issue_comment"] } as AgentView] },
     listAgents: () => [{ name: "deckhand", description: "General work agent" }],
   });
   // GitHub の verb は拾った後に repo を宣言した task の面に出る(tests/github-verbs.test.ts と同じ形)

@@ -10,7 +10,7 @@ import {
   assertValidAgentName,
   assertValidSkillAllowlist,
   isBuiltInAgentName,
-  isGitHubVerb,
+  isGitHubOperation,
   isSingleTwemojiGrapheme,
   normalizeProviders,
   ownEntry,
@@ -173,10 +173,10 @@ export async function updateAgent(input: UpdateAgentInput, deps: AgentAdminDeps)
   // pickup で quarantine される定義の唯一の修復経路が registry repo の手編集
   // だけになる。人間面の credential(ADR 0036)を通った編集であり、フォームは
   // 定義を丸ごと提出するので、黙って直したことにはならない。
-  // shortcut: フォームも管理 MCP も github_verbs を運ばないので保存側の値を持ち越す —— 盤面の扉から変えたくなったら入力に欄を足す。
-  // 知らない verb の名前は schema に無いキーと同じく書き直しで落とす(塞ぐとこの編集が修復経路でなくなる)
-  const githubVerbs = existing.githubVerbs?.filter(isGitHubVerb);
-  const definition = { ...normalizedDefinition(input), ...(githubVerbs?.length && { githubVerbs }) };
+  // shortcut: フォームも管理 MCP も github_operations を運ばないので保存側の値を持ち越す —— 盤面の扉から変えたくなったら入力に欄を足す。
+  // 知らない操作の名前は schema に無いキーと同じく書き直しで落とす(塞ぐとこの編集が修復経路でなくなる)
+  const githubOperations = existing.githubOperations?.filter(isGitHubOperation);
+  const definition = { ...normalizedDefinition(input), ...(githubOperations?.length && { githubOperations }) };
   assertValidAgentDefinition(input.name, definition);
   assertMaintainerConfirmed(input, existing);
   if (!sameEffectiveFields(existing, definition)) {
@@ -216,7 +216,7 @@ function sameEffectiveFields(
     sameNames(existing.skills, input.skills) &&
     sameNames(existing.injectSkills ?? [], input.injectSkills ?? []) &&
     sameNames(existing.unlockSkills ?? [], input.unlockSkills ?? []) &&
-    sameNames(existing.githubVerbs ?? [], input.githubVerbs ?? []) &&
+    sameNames(existing.githubOperations ?? [], input.githubOperations ?? []) &&
     existing.instructionMaintainer === input.instructionMaintainer &&
     existing.systemPrompt === input.systemPrompt.trim()
   );
@@ -402,7 +402,7 @@ function serializeAgentFile(definition: AgentDefinition): string {
   if (definition.injectSkills?.length) meta.inject_skills = definition.injectSkills;
   if (definition.unlockSkills?.length) meta.unlock_skills = definition.unlockSkills;
   if (definition.instructionMaintainer) meta.instruction_maintainer = true;
-  if (definition.githubVerbs?.length) meta.github_verbs = definition.githubVerbs;
+  if (definition.githubOperations?.length) meta.github_operations = definition.githubOperations;
   // 外側の空白は trim して書く: parseAgentFile が body.trim() で読む以上、
   // 保存できるのは trim 済みの正規形だけ — 書き込み側も同じ正規形に揃える
   // ことでラウンドトリップと no-change 判定(sameEffectiveFields)が一致する

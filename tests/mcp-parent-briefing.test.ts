@@ -83,7 +83,7 @@ it.each(["same repository", "different repository"] as const)("the child only ge
     workspace,
     resolveWorkspace: (name) => name === "origin" ? origin.workspace : workspace,
     authority: { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" },
-    agentAdmin: { list: () => [{ name: "fake-worker", githubVerbs: ["gh_issue_view"] } as AgentView] },
+    agentAdmin: { list: () => [{ name: "fake-worker", githubOperations: ["issue_view"] } as AgentView] },
   });
   const parent = registerTask(t.db, {
     type: "work", workspace: origin.workspace.name, github_issue_number: 49, issue_repo: origin.issue_repo, assignee: HUMAN_ACTOR_ID,

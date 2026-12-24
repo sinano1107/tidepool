@@ -2107,14 +2107,14 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   // ADR 0450 決定2: GitHub の verb は MCP の面と同じ材料で引き、面に出る verb は enabled_tools に、伏せた事実は spawn の記録に載る
-  const GITHUB_AGENT = { "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\ngithub_verbs:\n  - gh_issue_list\n  - gh_issue_view\n---\nYou are the Codex worker." };
+  const GITHUB_AGENT = { "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\ngithub_operations:\n  - issue_list\n  - issue_view\n---\nYou are the Codex worker." };
   const GITHUB_REPO = "https://github.com/acme/widget.git";
-  const GITHUB_VERBS = ["gh_issue_list", "gh_issue_view"];
+  const GITHUB_OPERATIONS = ["issue_list", "issue_view"];
 
-  it("GitHub の読みと書き込みの verb を要求する agent の work task でも、spawn が Codex に宣言する enabled_tools と盤面の server が出す verb が集合として一致する(ADR 0125 決定2)", async () => {
-    const allVerbs = [...GITHUB_VERBS, "gh_issue_create", "gh_issue_comment"];
+  it("GitHub の読みと書き込みの操作を要求する agent の work task でも、spawn が Codex に宣言する enabled_tools と盤面の server が出す verb が集合として一致する(ADR 0125 決定2)", async () => {
+    const allOperations = [...GITHUB_OPERATIONS, "issue_create", "issue_comment"];
     const registryFiles = {
-      "agents/codex-agent.md": GITHUB_AGENT["agents/codex-agent.md"].replace("  - gh_issue_view\n", "  - gh_issue_view\n  - gh_issue_create\n  - gh_issue_comment\n"),
+      "agents/codex-agent.md": GITHUB_AGENT["agents/codex-agent.md"].replace("  - issue_view\n", "  - issue_view\n  - issue_create\n  - issue_comment\n"),
       "authority/standard.yaml": `guidance: ""\nassignable_to:\n  - "*"\nmerge: external\noutward_ceiling: external_write\n`,
     };
     const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles, repo: GITHUB_REPO, githubIdentity: true });
@@ -2122,12 +2122,12 @@ describe("CodexWorker (ADR 0098)", () => {
     const profile = loadRegistry(f.registry, "purely-local").authority.standard!;
     t = await bootTidepool({
       resolveAuthority: () => profile,
-      agentAdmin: { list: () => [{ name: "codex-agent", githubVerbs: allVerbs } as AgentView] },
+      agentAdmin: { list: () => [{ name: "codex-agent", githubOperations: allOperations } as AgentView] },
       resolveWorkspace: () => ({ name: "work", path: f.workspace, repo: GITHUB_REPO }),
     });
     const client = await mcpClient(t.mcpBaseUrl, task(t.db).id);
     try {
-      expect(enabledTools(f.process.calls[0]!.args)).toEqual(expect.arrayContaining(allVerbs));
+      expect(enabledTools(f.process.calls[0]!.args)).toEqual(expect.arrayContaining(["gh_issue_list", "gh_issue_view", "gh_issue_create", "gh_issue_comment"]));
       expect(enabledTools(f.process.calls[0]!.args).sort()).toEqual((await client.listTools()).tools.map((tool) => tool.name).sort());
     } finally {
       await client.close();
@@ -2137,12 +2137,12 @@ describe("CodexWorker (ADR 0098)", () => {
   it.each([
     ["盤面に GitHub 身元が無い", { repo: GITHUB_REPO }, "no_github_identity"],
     ["workspace に宣言の repo が無い", { githubIdentity: true }, "no_declared_repo"],
-  ] as const)("%s とき、GitHub の verb を enabled_tools に載せず、伏せた verb と理由を worker_spawned に残し、盤面の文はその verb を名指さない", async (_, options, reason) => {
+  ] as const)("%s とき、GitHub の verb を enabled_tools に載せず、伏せた操作と理由を worker_spawned に残し、盤面の文は GitHub の verb を名指さない", async (_, options, reason) => {
     const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles: GITHUB_AGENT, ...options });
     const value = task(f.db);
     await f.start(value);
     const spawned = listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!;
-    expect(spawned.payload).toMatchObject({ github_verbs_hidden: { verbs: GITHUB_VERBS, reason } });
+    expect(spawned.payload).toMatchObject({ github_operations_hidden: { operations: GITHUB_OPERATIONS, reason } });
     expect(enabledTools(f.process.calls[0]!.args).filter((verb) => verb.startsWith("gh_"))).toEqual([]);
     expect(boardText(f.process.calls[0]!.args)).not.toContain("gh_issue");
     // ADR 0455 決定7: 面に出ない session の文は gh_* を指さない —— 文面は board-prose.test.ts が釘にする(issue #4255)
@@ -2155,11 +2155,11 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(boardText(f.process.calls[0]!.args)).toContain("gh_*");
   });
 
-  it("要求の無い agent の spawn は伏せた記録を持たない —— 伏せたのは要求 ∩ 上限が出す verb があるときだけ", async () => {
+  it("要求の無い agent の spawn は伏せた記録を持たない —— 伏せたのは要求 ∩ 上限が開く操作があるときだけ", async () => {
     const f = await fixture();
     const value = task(f.db);
     await f.start(value);
-    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!.payload).not.toHaveProperty("github_verbs_hidden");
+    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!.payload).not.toHaveProperty("github_operations_hidden");
   });
 
   it("見える approved の記憶があれば work / review task とも注入節を user turn の盤面部分の末尾に置き(Claude と同じ位置 —— ADR 0157 決定1)、worker_spawned の直後に memory_injected を書く。無ければ節を置かず entries 空で残す(spec #586 C / issue #592)", async () => {
