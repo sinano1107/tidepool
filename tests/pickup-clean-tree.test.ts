@@ -492,3 +492,10 @@ it("Quarantine の受理の clean の検査も、予告を読めるときは同�
 
   expect(() => verifyWorkspaceClean(db, workspace)).toThrow(`\`git diff ${to}\``);
 });
+
+it("注記のための ref を読めなければ、注記を足さずに元の拒否文を返す(ADR 0401 決定7, #3913)", async () => {
+  const { workspace } = await stalledCheckoutMove("verify-stalled-move-unreadable");
+  writeFileSync(join(workspace.path, ".git", "refs", "heads", "main"), "garbage\n");
+
+  expect(() => verifyWorkspaceClean(db, workspace)).toThrow(`workspace ${workspace.name} still has uncommitted changes.${discardUncommitted()}`);
+});
