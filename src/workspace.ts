@@ -298,7 +298,7 @@ import {
   teardownUnfinishedUnder,
   wasOverCopyLimit,
 } from "./tasks.js";
-import { type Failure, failureFamilyOf, PickupGateError, settleFailure, tryRead } from "./unattended-failure.js";
+import { type Failure, failureFamilyOf, PickupGateError, QUIETLY, settleFailure, tryRead } from "./unattended-failure.js";
 import { ownWithheldSectionsMismatch, SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
 import { BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
@@ -739,8 +739,8 @@ function openThrowawayCheckout(named: WorkspaceConfig, area: string, source: str
   } catch (err) {
     try {
       remove();
-    } catch {
-      // 作れなかった理由を消さない
+    } catch (left) {
+      settleFailure("quietHand", left, QUIETLY); // 作れなかった理由を消さない
     }
     throw err;
   }
@@ -887,8 +887,7 @@ function openTaskCheckout(
     } catch (err) {
       // 番地を作れないのは host 側の失敗のまま(ADR 0356 決定2)。面接室の外の fetch の失敗は名前の場所の側で、呼び手が今までどおり
       // 名前の場所の Quarantine にする(ADR 0411 決定5 / ADR 0414 決定5)
-      if (role === undefined || err instanceof CheckoutHostError) throw err;
-      throw PickupGateError.of(named, err, itemOf(named));
+      throw role === undefined ? err : PickupGateError.of(named, err, itemOf(named));
     }
     // 読み手の出題の head も面接室が提供する答え(ADR 0386 決定1)—— 出題前は無い
     reads = readCopies.map(({ room, at: readAt }) => {
@@ -912,8 +911,8 @@ function openTaskCheckout(
     for (const copy of copies) {
       try {
         removeBoardCheckout(copy.at, copy.parents);
-      } catch {
-        // 作れなかった理由を消さない
+      } catch (left) {
+        settleFailure("quietHand", left, QUIETLY); // 作れなかった理由を消さない
       }
     }
     throw err;
@@ -2401,8 +2400,11 @@ function repointOpened(named: WorkspaceConfig, path: string, made: boolean, carr
 /** 作業台を開けなかった扉の文を `stop` で閉じる。名前の場所の側の拒否(ADR 0411 決定3・5)は開き直しでは直らないので、その文をそのまま言い、
  *  開き直しも作業台を消すことも誘わない。ほかは開けなかった理由と扉の答え直し `retry`(`subject` が文の頭)。 */
 function couldNotOpenWorkbench(err: unknown, retry: string, { subject = "The board", stop = "." } = {}): string {
-  if (err instanceof NamedPlaceFetchError) return `${err.message.replace(/\.$/, "")}${stop}`;
-  return `${subject} could not open the workbench (${err instanceof Error ? err.message : String(err)}); ${retry}${stop}`;
+  const why = err instanceof Error ? err.message : String(err);
+  return settleFailure("workbenchNotOpened", err, {
+    sayRefusal: () => `${why.replace(/\.$/, "")}${stop}`,
+    sayRetry: () => `${subject} could not open the workbench (${why}); ${retry}${stop}`,
+  });
 }
 
 /** 落ちた git の stderr(無ければ空)。 */
@@ -2496,16 +2498,25 @@ const INCOMING_REFS = "refs/tidepool-incoming/";
 
 /** `repo` の `prefix` の下の ref を1つずつ消す —— 消せない ref があっても残りを消す(読めなければ何もしない)。 */
 function deleteRefs(repo: string, prefix: string): void {
-  let refs: string[];
-  try {
-    refs = git(repo, "for-each-ref", "--format=%(refname)", prefix).split("\n").filter(Boolean);
-  } catch {
-    return;
-  }
-  for (const ref of refs) {
+  const refs = tryRead("workbenchRefs", () => git(repo, "for-each-ref", "--format=%(refname)", prefix).split("\n").filter(Boolean));
+  if (!refs.ok) return;
+  for (const ref of refs.value) {
     try {
       git(repo, "update-ref", "-d", ref);
-    } catch {}
+    } catch (err) {
+      settleFailure("workbenchRefRemoval", err, QUIETLY);
+    }
+  }
+}
+
+/** `board/*` を引き直す。名前の場所の側か host で落ちれば、包む commit も `board/*` の今の値も作業台に届いていないので、その理由を返す。作業台の
+ *  中の失敗は言わない —— 次の拒否か開く手が引き直す。 */
+function repointOrWhyNot(named: WorkspaceConfig, workbench: string, carried?: Carried): string | undefined {
+  try {
+    repointBoardRefs(named, workbench, carried);
+    return undefined;
+  } catch (err) {
+    return settleFailure("workbenchRepoint", err, { sayWhy: ({ error }) => (error as Error).message, goOn: () => undefined });
   }
 }
 
@@ -2514,13 +2525,10 @@ function repointingOnRefusal<T>(named: WorkspaceConfig, workbench: string, intak
   try {
     return intake();
   } catch (err) {
-    try {
-      repointBoardRefs(named, workbench, carried);
-    } catch (repoint) {
-      // 引き直せなくても拒否の理由を人間に返す —— 次の拒否か開く手が引き直す。名前の場所の側で落ちれば `board/*` は消えたので、拒否の文が誘う
-      // `board/*` の merge は届かない —— 拒否の型のまま、その理由を足す
-      if ((repoint instanceof NamedPlaceFetchError || hostFailure(repoint)) && err instanceof Error) err.message = `${endSentence(err.message)} ${(repoint as Error).message}`;
-    }
+    // 引き直せなくても拒否の理由を人間に返す。名前の場所の側で落ちれば `board/*` は消えたので、拒否の文が誘う `board/*` の merge は届かない ——
+    // 拒否の型のまま、その理由を足す
+    const why = repointOrWhyNot(named, workbench, carried);
+    if (why !== undefined && err instanceof Error) err.message = `${endSentence(err.message)} ${why}`;
     throw err;
   }
 }
@@ -2534,18 +2542,16 @@ const tookIn = (target: string, { tip, commit }: { tip: string; commit: string }
  *  なので、作業台の失敗では拒まない。`board/*` を名前の場所の側で引き直せなければ、進めずにその理由を言う。 */
 function advanceKeptWorkbench(named: WorkspaceConfig, workbench: string, target: string, { tip, commit }: { tip: string; commit: string }, carried?: Carried): string {
   // 包む commit は名前の場所にしか無い —— `board/*` を引き直して object ごと作業台に届けてから進める(ADR 0411 決定2)
-  try {
-    repointBoardRefs(named, workbench, carried);
-  } catch (err) {
-    // 名前の場所の側で引き直せなければ包む commit は作業台に届かない —— 進めず、`board/*` の merge を誘わずにその拒否を言う
-    if (err instanceof NamedPlaceFetchError || hostFailure(err)) return `took ${tip} in as ${commit} on ${target}. ${(err as Error).message}`;
-  }
-  let advanced = false;
+  const why = repointOrWhyNot(named, workbench, carried);
+  // 包む commit が作業台に届いていない —— 進めず、`board/*` の merge を誘わずにその理由を言う
+  if (why !== undefined) return `${tookIn(target, { tip, commit })} ${why}`;
+  let advanced = true;
   try {
     // ADR 0401 決定4: 死の前に包む commit へ進めた作業台(答え直し)は進んだまま
     if (workerRepoGit(workbench, "rev-parse", `refs/heads/${target}`) !== commit) workerRepoGit(workbench, "update-ref", `refs/heads/${target}`, commit, tip);
-    advanced = true;
-  } catch {}
+  } catch (err) {
+    advanced = settleFailure("workbenchAdvance", err, { leaveToHuman: () => false });
+  }
   return (
     `${tookIn(target, { tip, commit })} In a clone, fetch the workbench and fast-forward to \`${boardBranch(target)}\` before you write on.` +
     (advanced ? "" : ` Merge \`${boardBranch(target)}\` into your branch before the next take-in.`)
@@ -2867,13 +2873,9 @@ function settleTakenInWorkbench(
   taken: { tip: string; commit: string } | undefined,
   reanswer: boolean,
 ): string | undefined {
-  let judged: { owner: WorkbenchOwner; tip: string | undefined };
-  try {
-    judged = judgeWorkbench(named, place, target, { carried, boardMove: true }, (owner, read) => ({ owner, tip: read?.tip }));
-  } catch {
-    return reanswer || taken === undefined ? undefined : advanceKeptWorkbench(named, place.path, target, taken, carried);
-  }
-  const { owner, tip } = judged;
+  const judged = tryRead("takenInWorkbench", () => judgeWorkbench(named, place, target, { carried, boardMove: true }, (owner, read) => ({ owner, tip: read?.tip })));
+  if (!judged.ok) return reanswer || taken === undefined ? undefined : advanceKeptWorkbench(named, place.path, target, taken, carried);
+  const { owner, tip } = judged.value;
   if (reanswer && owner.kind === "mine") return notTakenInKept(place.path);
   if (taken === undefined) return undefined;
   const takenIn = tip === taken.tip || (reanswer && tip === taken.commit);
@@ -2928,10 +2930,11 @@ const holdsTargetBranch = (at: string, branch: string) =>
   placeHasRepository(at) && readingWorkbench(at, () => workbenchAnswer(at, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) !== undefined);
 
 /** ADR 0373 決定9: 組の停止が開く作業台 —— 開くのは鍵ごとに冪等で、書く先の branch のある作業台は作り直さない(無視された file も人間のもの)。
- *  作りかけは開く手の規則で作り直す。返すのは修理の道の文(text B8、ADR 0382 決定4 の句)。開けなければそう言う(fail-closed)。registry の止まりだけは投げ直す。 */
+ *  作りかけは開く手の規則で作り直す。返すのは修理の道の文(text B8、ADR 0382 決定4 の句)。開けなければそう言う(fail-closed)。registry の止まりだけは投げ直す
+ *  —— 止まりは立て済みで、組の停止を重ねない(ADR 0444 決定1)。 */
 function containmentStopRoute(db: Db, named: WorkspaceConfig, base: string, now: Date): string {
   const branch = protectedBranch(named);
-  try {
+  const route = tryRead("containmentWorkbench", () => {
     if (isRemoteBacked(withRememberedRepoCheck(db, named, () => now))) return pushFixToOrigin(branch);
     const at = CHECKOUT_LAYOUT.workbench.at(base, named, branch);
     let opened: { path: string; owner: WorkbenchOwner };
@@ -2940,10 +2943,8 @@ function containmentStopRoute(db: Db, named: WorkspaceConfig, base: string, now:
       repointBoardRefs(named, opened.path);
     } else opened = openWorkbench(named, base, branch);
     return `${commitFixInWorkbench(opened.path, branch)}${heldCommitsClause(opened.owner, branch)}`;
-  } catch (err) {
-    if (raisedRegistryStop(err)) throw err; // ADR 0444 決定1: 止まりは立て済み —— 組の停止を重ねない
-    return ` ${couldNotOpenWorkbench(err, openWorkbenchExit(branch))}`;
-  }
+  });
+  return route.ok ? route.value : ` ${couldNotOpenWorkbench(route.reason, openWorkbenchExit(branch))}`;
 }
 
 /** ADR 0373 決定9: (Harness, workspace) の組を止める唯一の口 —— purely-local の workspace なら人間自身の内容の作業台を開いて、組の Quarantine を
@@ -4321,10 +4322,7 @@ export async function readTaskBranchHead(db: Db, workspace: WorkspaceConfig, aut
 /** ADR 0242 決定1: GitHub の commit が手元に無ければ sha で取る。token の取得と、交渉用に ref を読む同期の fetch を分ける
  *  (ADR 0370 決定1)。ADR 0395 決定1: head は出元 repo から取り、fetch は `refs/` に何も書かない(FETCH_HEAD だけ)。 */
 export function prepareFetchCommitIfMissing(db: Db, workspace: WorkspaceConfig, sha: string, auth: GitHubAuth | undefined, now: () => Date, remote: GitRemote = HEAD_REPO_REMOTE): Promise<() => void> | undefined {
-  try {
-    git(workspace.path, "cat-file", "-e", `${sha}^{commit}`);
-    return;
-  } catch {}
+  if (tryRead("commitPresence", () => git(workspace.path, "cat-file", "-e", `${sha}^{commit}`)).ok) return;
   const checked = withRememberedRepoCheck(db, workspace, now);
   const token = remote === HEAD_REPO_REMOTE ? ensureHeadRepoToken(checked, auth) : ensureWorkspaceToken(checked, auth);
   return token.then(() => () => fetchCommit(checked, auth, sha, remote));
@@ -4544,8 +4542,11 @@ async function preparePickupPlace(db: Db, workspace: WorkspaceConfig, task: Task
     try {
       prepareRefBaseline(db, read.place, board);
     } catch (err) {
-      if (err instanceof FirstCaptureRefusedError || err instanceof FirstCaptureRegistryReadError) throw err;
-      throw PickupGateError.of(read.place, err);
+      settleFailure("readPlaceBaseline", err, {
+        wrapWithPlace: ({ error }) => {
+          throw PickupGateError.of(read.place, error);
+        },
+      });
     }
     await firePickupPredicates(db, read.place, read.predicates, "after-open", board);
     if (board.live?.() === false) return;

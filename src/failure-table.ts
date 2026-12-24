@@ -241,6 +241,22 @@ const SLOT_HELD_PICKUP = {
     // (ADR 0493 決定3), SkillNameOverlapError (ADR 0498 決定6), ShallowRepositoryError (ADR 0411 決定5). They must leave it before the cell changes
     unclassified: lagging("guidedPlaceQuarantine", "0433 決定2", 3945),
   },
+  /** Inside the preparation: comparing the refs of a place the task also reads, or capturing them first. `wrapWithPlace` puts the gate's wrapper on,
+   *  so that `pickupPreparation` stops that place and not the one the task runs in. */
+  readPlaceBaseline: {
+    ...cells(decided("wrapWithPlace", "0443 決定3"), "gitTool", "refsMoved", "drift", "rememberedRepo", "remoteMismatch", "unclassified"),
+    host: decided("passOn", "0433 決定5"),
+    stopRaised: decided("passOn", "0444 決定4"),
+    // The confirmation before the capture stopped the workspace that failed it, or found no name to blame. The place read here is neither
+    ...cells(decided("passOn", "0373 決定13"), "firstCaptureRefused", "firstCaptureUnresolved"),
+    // Not known to reach here; not `unreached`, because the gate's wrapper lets them through
+    copyOverLimit: decided("passOn", "0477 決定3"),
+    declaredRepo: decided("passOn", "0399 決定5"),
+    ...cells(
+      unreached("wrapWithPlace"),
+      "namedPlaceSide", "remoteSide", "ghVersion", "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
   /** The outer catch: the slot is held and the worker never ran. */
   pickupNeverRan: {
     namedPlaceSide: copied("spawnFailed", 5099),
@@ -414,7 +430,8 @@ const WORKER_PREPARATION = {
 /** The container, the CLI probes and the transcript store. What fails there is a file, a process or a stream, and no such failure has a type. */
 const CONTAINER_AND_TRANSCRIPT = {
   /** A hand whose failure is not said: removing an empty container, writing `cgroup.kill`, watching the allotment, a CLI's stdin, ending the
-   *  process group of a git that ran out of time, adding the owner's permissions to a tree that could not be removed. */
+   *  process group of a git that ran out of time, adding the owner's permissions to a tree that could not be removed, removing what is left of a
+   *  checkout that could not be made. */
   quietHand: allButUnclassified(unreached("goOn"), copied("goOn", 5129)),
   /** The error of a process started in a container. ADR 0118 決定3 tears down a process that never came to be through an empty container,
    *  so it is counted out. Any other error does not say that the process ended, so it counts nothing out: only an observed empty container is
@@ -793,6 +810,47 @@ const TEARDOWN = {
   writtenWorkbenchRemoval: allButUnclassified(unreached("sayWhatIsLeft"), decided("sayWhatIsLeft", "0401 決定1")),
 } satisfies Record<string, Column>;
 
+/** The hands on a workbench, and the text of one that did not open. Most run for a human's answer, through its door or the convergence it asked
+ *  for. The stop of a containment pair (the worker's preparation) and the stop for outside commits (landing) open a workbench without an answer. */
+const WORKBENCH = {
+  /** Fetching `board/*` again, after a take-in and after a refusal. `sayWhy` adds the failure to the board's answer. */
+  workbenchRepoint: {
+    // Only `NamedPlaceFetchError` gets here
+    namedPlaceSide: decided("sayWhy", "0411 決定5"),
+    host: decided("sayWhy", "0433 決定5"),
+    ...cells(copied("goOn", 5129), "gitTool", "unclassified"),
+    ...cells(
+      unreached("goOn"),
+      "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Deleting one ref of `board/*`, or of what a fetch received. It does as `quietHand`, but it runs git, whose failures have a type. */
+  workbenchRefRemoval: {
+    ...allButUnclassified(unreached("goOn"), copied("goOn", 5129)),
+    ...cells(copied("goOn", 5129), "gitTool", "host"),
+  },
+  /** Moving the workbench's branch to the commit that took its tip in. `leaveToHuman` leaves the branch, and the answer asks for a merge. */
+  workbenchAdvance: {
+    ...allButUnclassified(unreached("leaveToHuman"), copied("leaveToHuman", 5129)),
+    // `checkoutUnreadable`: only the time limit
+    ...cells(copied("leaveToHuman", 5129), "gitTool", "host", "checkoutUnreadable"),
+  },
+  /** What is said of a workbench that did not open. `sayRefusal` gives the failure's own text: opening again does not help, so none is offered.
+   *  `sayRetry` is copied from the reads that count the failure (`workbenchOpening`, `containmentWorkbench`). */
+  workbenchNotOpened: {
+    // Only `NamedPlaceFetchError` gets here
+    namedPlaceSide: decided("sayRefusal", "0411 決定5"),
+    ...cells(copied("sayRetry", 5112), "gitTool", "host", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "checkoutUnreadable"),
+    unclassified: copied("sayRetry", 5078),
+    ...cells(
+      unreached("sayRetry"),
+      "remoteSide", "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "belongingMark",
+    ),
+  },
+} satisfies Record<string, Column>;
+
 /** ADR 0522 決定2〜4: stage → family → destination, today's behaviour as it is. Each process keeps its own part; an empty cell is a type error. */
 export const FAILURE_TABLE = {
   ...GATE_WRAPPER,
@@ -809,6 +867,7 @@ export const FAILURE_TABLE = {
   ...LANDING_TICKS,
   ...CONVERGENCE,
   ...TEARDOWN,
+  ...WORKBENCH,
 };
 
 /** Stage → where a bundle (`AggregateError`) goes when one failure in it, at any depth, goes there. A bundle without one, and any bundle at a
@@ -1416,6 +1475,43 @@ const SESSION_RECORD_READS = {
   sessionDirNames: untypedOnly({ kind: "copied", issue: 5078 }),
 } satisfies Record<string, ReadDeclaration>;
 
+/** The reads of a workbench, and the one before a fetch by sha. Human doors share all but `containmentWorkbench`. */
+const WORKBENCH_READS = {
+  /** Whether a commit is in the named place already. Unreadable is absent, and the commit is fetched. */
+  commitPresence: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    // The cell holds a commit that is absent, and a git that could not tell
+    ...counted({ kind: "decided", adr: "0242 決定1" }, "gitTool"),
+    ...counted({ kind: "copied", issue: 5112 }, "host"),
+  },
+  /** The refs to delete from a workbench. Unreadable, none is deleted. */
+  workbenchRefs: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
+  },
+  /** Whose the workbench is after its tip was taken in. Unreadable, it is kept: the first answer still moves its branch forward, and a repeated one
+   *  leaves it as it is. */
+  takenInWorkbench: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "gitTool", "host", "checkoutUnreadable"),
+  },
+  /** Opening the workbench that the stop of a containment pair points at. Unreadable, the stop says why it did not open. `stopRaised` passes: no
+   *  second stop is added to it (ADR 0444 決定1). */
+  containmentWorkbench: {
+    ...counted(
+      { kind: "copied", issue: 5112 },
+      "namedPlaceSide", "gitTool", "host", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "checkoutUnreadable",
+    ),
+    // The row also holds the workbench that cannot be read, as in `workbenchOpening`
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "remoteSide", "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "belongingMark",
+    ),
+  },
+} satisfies Record<string, ReadDeclaration>;
+
 /** Read → what it counts as unreadable. Each process keeps its own part, as in `FAILURE_TABLE`. */
 export const FAILED_READS = {
   ...LANDING_READS,
@@ -1431,4 +1527,5 @@ export const FAILED_READS = {
   ...NETWORK_AND_REGISTRY_READS,
   ...CARRY_READS,
   ...SESSION_RECORD_READS,
+  ...WORKBENCH_READS,
 };
