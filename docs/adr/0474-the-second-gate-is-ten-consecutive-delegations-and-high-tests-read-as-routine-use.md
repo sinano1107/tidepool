@@ -1,5 +1,7 @@
 # 2つ目の門は委任の連続10件で、high のテストは常用で読む
 
+**Status 追記: この門(#4463)は 2026-12-23 に通過した。次の門は #5098 で、決定2 のテストは4番を除く5つが残り、候補の issue・spec・ticket も `high` になる([ADR 0523](0523-the-third-gate-is-the-code-consolidation-landed-and-run-on-the-real-board-and-only-labels-whose-meaning-changed-are-reread.md) 決定1・3、2026-12-24)。**
+
 **Status 追記: 門 #4463 への blocked-by の edge はやめ、`priority:high` の label だけが門の blocker の一覧になる([ADR 0496](0496-the-gate-issue-carries-no-blocked-by-edges-and-the-priority-high-label-alone-is-its-blocker-list.md)、#4590)。**
 
 2026-12-09 の grilling(issue #4463)で決定。門 #1879(Mac で実運用を始める)は 2026-12-09 に委任の1周を観測して閉じた。

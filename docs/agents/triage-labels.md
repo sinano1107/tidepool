@@ -42,10 +42,10 @@ the board's 「優先順位」 (a task's `quality` / `cost` key, ADR 0114) is a 
 The exception is a `/wayfinder` map and its tickets: they carry only `wayfinder:` labels, because they
 hold decisions, not work queued against the gate.
 
-**Current gate: ten consecutive implementation delegations through the board alone — #4463** (the previous
-gate, #1879, was starting real use on the maintainer's own Mac). The issue body says what counts and what resets the
-count. When the gate is passed, write the next gate on this line first, then relabel every open issue; until then the
-old labels are not read.
+**Current gate: the code consolidation landed and run on the real board — #5098** (the previous gate, #4463, was ten
+consecutive implementation delegations through the board alone). The issue body says what closes it. When the gate is
+passed, write the next gate on this line first, then relabel the open issues whose label the new meaning changes
+(ADR 0523); until then those labels are not read.
 
 | Label             | Meaning                                                                                                   |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
@@ -54,11 +54,12 @@ old labels are not read.
 | `priority:low`    | Looked at after the gate. Not in any human queue until then.                                              |
 | (none)            | Forgotten. The sweep picks these first and labels them.                                                   |
 
-Six tests put an issue on `high` (ADR 0474, replacing ADR 0445's five). Each asks what is lost, or what stops, while
-implementation is delegated to the board:
+An issue goes on `high` in either of two ways (ADR 0523). The first is by name: it is one of the consolidation issues
+#5098 lists, or a spec or ticket written for one of them. The second is one of the five
+remaining tests of ADR 0474. Each asks what is lost, or what stops, while implementation is delegated to the board:
 
-1. **Fixing it needs a backfill or a reinterpretation of rows or registrations the gate has already accumulated.**
-   Those records are the next gate's material, so they are not lost. Reshaping an existing table or column counts (renaming,
+1. **Fixing it needs a backfill or a reinterpretation of rows or registrations the board has already accumulated.**
+   Those records are what the optimisation processes will read later, so they are not lost. Reshaping an existing table or column counts (renaming,
    removing or moving a column, tightening its type, NOT NULL or CHECK), and so does an additive change whose
    readers treat an old row's missing value as a mismatch or a stop. A new table, a nullable column old rows can
    leave empty, an index, or a loosened constraint does not count. A question counts before it is answered when
@@ -66,7 +67,7 @@ implementation is delegated to the board:
 2. **A writer of records drops or misrecords a fact that cannot be reconstructed later** (decision log, events,
    episodes, usage, PR outcome, fields derived from the transcript).
 3. **It damages the repo or the wallet while delegation is in routine use.**
-4. **It makes the gate's count of delegations observe something false.**
+4. Retired with #4463 (it guarded the count of delegations). The numbers stay because issues cite them.
 5. **Text that reaches an agent running a delegation can change its judgment** through a missing
    definition or a wrong fact.
 6. **A delegation cannot reach merge without the human changing code or repairing state outside the board.**
@@ -74,8 +75,9 @@ implementation is delegated to the board:
 A suspicion goes on `high` when it would meet a test if true. Its first step is the measurement, and it
 comes down (or closes) when the measurement says otherwise. A defect that only fires through an operation the
 human running the gate has chosen not to perform does not go on `high`. The list of those operations is the
-human's and is not kept here. A ticket split from a spec does not inherit the spec's priority: test each
-ticket. The spec stays on `high` only while one of its tickets does. No sub-ranking inside `high`: take the
+human's and is not kept here. A ticket split from a spec that is `high` by a test does not inherit its priority: test each
+ticket. That spec stays on `high` only while one of its tickets does. Tickets of a consolidation issue are all `high`, because
+the gate needs every one of them. No sub-ranking inside `high`: take the
 oldest `high` with no open blocker.
 
 What remains before the gate is `gh issue list --label priority:high --state open`, less the gate issue itself.

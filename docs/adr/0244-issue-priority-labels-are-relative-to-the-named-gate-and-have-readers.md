@@ -1,5 +1,7 @@
 # issue の優先度 label は名指しの門に相対し、読み手を持つ
 
+**Status 追記: 決定1 の「門を越えたら open 全件を付け直す」は、意味が変わった分だけの付け直しになる。3つ目の門は #5098([ADR 0523](0523-the-third-gate-is-the-code-consolidation-landed-and-run-on-the-real-board-and-only-labels-whose-meaning-changed-are-reread.md) 決定1・4、2026-12-24)。**
+
 **Status 追記: 決定5 の門の issue への blocked-by の edge はやめ、`priority:high` の label だけが門の blocker の一覧になる([ADR 0496](0496-the-gate-issue-carries-no-blocked-by-edges-and-the-priority-high-label-alone-is-its-blocker-list.md)、#4590)。**
 
 2026-10-13 の grilling(issue #1879)で決定。open issue が 220 件、毎月の起票が close を 50〜100 件上回り、
