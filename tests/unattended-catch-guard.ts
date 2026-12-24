@@ -352,8 +352,10 @@ export function findUntabledSites(program: ts.Program, root: string, notFamilyQu
     if (method === "then" && second && isPromise()) return { shape: ".then", handler: second };
     return undefined;
   };
-  /** Every reason read from the results of this `allSettled` is thrown or handed to the table, and one is read. */
+  /** Every reason read from the results of this `allSettled` is thrown or handed to the table, and one is read. The reason a table read answered with
+   *  (`ReadResult`, which has `ok`) is not one of them. */
   const reasonsReachTable = (call: ts.Node): boolean => {
+    const isReadAnswer = (node: ts.Expression) => checker.getTypeAtLocation(node).getProperty("ok") !== undefined;
     const results = new Set<ts.Symbol>();
     const fromCall = (node: ts.Node): boolean => {
       let from = false;
@@ -370,7 +372,7 @@ export function findUntabledSites(program: ts.Program, root: string, notFamilyQu
       if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && fromCall(node.expression.expression)) {
         for (const callback of node.arguments) if (isFunction(callback) && callback.parameters[0]) bind(callback.parameters[0].name);
       }
-      if (ts.isPropertyAccessExpression(node) && node.name.text === "reason" && fromCall(node.expression)) reasons.push(node);
+      if (ts.isPropertyAccessExpression(node) && node.name.text === "reason" && fromCall(node.expression) && !isReadAnswer(node.expression)) reasons.push(node);
     });
     return reasons.length > 0 && reasons.every(({ parent }) => ts.isThrowStatement(parent) || (ts.isCallExpression(parent) && isTableEntry(parent.expression, "settleFailure")));
   };
