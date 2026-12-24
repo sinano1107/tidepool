@@ -45,6 +45,7 @@ import { quarantineWorkspace, stampTaskRecord, UnknownWorkspaceError, type Works
 import { afterCiRead, awaitWindow, BOARD_CALL_USAGE, boardCallStream, FakeClock, FakeDraftClient, FakeGitHubClient, fakeHead, heldInPrepareMerge, holdAfterMerge, unusedLanding } from "./fakes.js";
 import {
   answerQuestionViaWebui,
+  blockingRootTree,
   completeOnTaskBranch,
   decomposeTaskViaWorker,
   defaultingTo,
@@ -1883,6 +1884,34 @@ it("人間の完了の扉と cancel の扉は拒否された呼び出しで poll
   ];
 
   expect({ ok: results.map((r) => r.ok), polls }).toEqual({ ok: [false, false, false], polls: 0 });
+});
+
+/** `parent` を1つに分解し、その子をタスクブランチに成果を持つ done の work にする。 */
+function doneChildOf(parent: Task, title: string): Task {
+  const [child] = decomposeTaskViaWorker(db, parent, { reason: "split", children: [{ title, purpose: "p", completion_criteria: "c" }] }, "deckhand", NOW);
+  recordTaskBranchCreated(db, child!.id);
+  return completeOnTaskBranch(db, child!, "deckhand", NOW);
+}
+
+it("人間の cancel の扉は、捨てる done の work を cancel の前に読んで結果に載せる(ADR 0525 決定6)", async () => {
+  db = openDb(":memory:");
+  const root = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const part = doneChildOf(root, "part");
+
+  const result = await cancelHumanTask(db, root.id, () => {});
+
+  expect(result).toMatchObject({ ok: true, value: { task: { id: root.id, status: "cancelled" }, discarded: [{ id: part.id, title: "part" }] } });
+});
+
+it("人間の cancel の扉は、盤面の外で閉じた PR の根に塞がれた盤面名義の付帯子が捨てる done の work も、cancel の門と同じ述語で読む", async () => {
+  const tree = await blockingRootTree("cancel-discards-closed-root");
+  db = tree.db;
+  const rca = tree.repairs.find(({ title }) => title.startsWith("rca"))!;
+  const fix = doneChildOf(rca, "fix");
+
+  const result = await cancelThroughHumanDoor({ db, pollNow: () => {}, workspace: tree.workspace }, rca.id, undefined, () => NOW, "webui");
+
+  expect(result).toMatchObject({ ok: true, value: { task: { id: rca.id, status: "cancelled" }, discarded: [{ id: fix.id, title: "fix" }] } });
 });
 
 
