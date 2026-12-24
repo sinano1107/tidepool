@@ -41,6 +41,9 @@ export function settleFailure<S extends Stage, R>(stage: S, error: unknown, hand
   return (hands as Record<string, (failure: Failure) => R>)[to]!(failure);
 }
 
+/** The execution of the `quietHand` stage, whose catches are in more than one module. */
+export const QUIETLY = { goOn: () => {} };
+
 type Read = keyof typeof FAILED_READS;
 
 /** What a read answers: the value, or the failure that made it unreadable. */

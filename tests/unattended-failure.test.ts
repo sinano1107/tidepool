@@ -275,15 +275,8 @@ it("PR の head の取得の読みは、止まりを立て済みの失敗と宣�
 
 it("読みの宣言が持たない族は、PR の head の取得の読みが通す2つだけである", () => {
   const families = Object.keys(FAILURE_TABLE.gateWrapper);
-  const undeclared = Object.fromEntries(Object.entries(FAILED_READS).map(([read, cells]) => [read, families.filter((family) => !(family in cells))]));
-  expect(undeclared).toEqual({
-    contentLeftBehind: [],
-    prHeadFetch: ["stopRaised", "rememberedRepo"],
-    prHeadAncestry: [],
-    blockingRoot: [],
-    landingRootWorkspace: [],
-    landingRootLineage: [],
-  });
+  const undeclared = Object.entries(FAILED_READS).map(([read, cells]) => [read, families.filter((family) => !(family in cells))] as const);
+  expect(undeclared.filter(([, lacking]) => lacking.length > 0)).toEqual([["prHeadFetch", ["stopRaised", "rememberedRepo"]]]);
 });
 
 const UNCLASSIFIED = "どの族にも属さない失敗";
@@ -303,6 +296,31 @@ it.each<[Declared, string, Record<string, string[]>]>([
 ])("%s: %sは、どの族も「読めない」に数える", (read, _, reached) => {
   const unreached = Object.keys(FAMILIES).filter((name) => !Object.values(reached).flat().includes(name));
   expect(declared(read)).toEqual({ unreadable: { ...reached, "届かない": unreached }, passed: [] });
+});
+
+it.each<[Declared, string]>([
+  ["boardCgroup", "決定 0099 決定5"],
+  ["containerEmpty", "決定 0099 決定3"],
+  ["leftoverContainers", "写し #5078"],
+  ["containerCreation", "決定 0099 決定5"],
+  ["workerShare", "決定 0477 決定7"],
+  ["allotmentCounts", "写し #5078"],
+  ["workerAreaWritable", "決定 0477 決定7"],
+  ["workerAreaFree", "写し #5078"],
+  ["codexConformance", "決定 0098 決定4"],
+  ["codexAppServerCall", "写し #5078"],
+  ["checkoutSkillPath", "写し #5078"],
+])("%s: 型の付かない失敗だけが届く読みも、どの族も「読めない」に数える(%s)", (read, from) => {
+  expect(declared(read)).toEqual({ unreadable: { [from]: [UNCLASSIFIED], "届かない": Object.keys(FAMILIES).filter((name) => name !== UNCLASSIFIED) }, passed: [] });
+});
+
+it.each<[Stage, string, string]>([
+  ["quietHand", "goOn", "写し #5078"],
+  ["containedProcessError", "countNeverSpawned", "決定 0118 決定3"],
+  ["ledgerCutMark", "log", "写し #5078"],
+  ["transcriptLost", "reportOnce", "決定 0149 決定4"],
+])("%s: 型の付かない失敗だけが届く段は、型に依らず %s へ行く(%s)", (stage, to, from) => {
+  expect(column(stage)).toEqual(Object.keys(FAMILIES).map((name) => `${name}: ${to}(${name === UNCLASSIFIED ? from : "届かない"})`));
 });
 
 it("読みの入口は、同期の形も非同期の形も、読めた値か読めない理由を返し、数えない失敗を同じ object のまま投げる", async () => {
