@@ -17,7 +17,7 @@ import type { Db } from "./db.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import type { DraftClient } from "./draft.js";
-import { getLogCursor, listEventsForHumans, withCheckoutLocationsHidden } from "./events.js";
+import { listEventsForHumans } from "./events.js";
 import {
   applyExecutionSettingsChange,
   executionSettingsChangeSchema,
@@ -30,6 +30,7 @@ import {
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
+import { readDecisionLog } from "./human-reads.js";
 import {
   addIssueCommentThroughHumanDoor,
   answerInputSchema,
@@ -128,7 +129,6 @@ import {
   type Unstored,
 } from "./tasks.js";
 import { sessionInTeardown } from "./teardown.js";
-import { listLog } from "./triage.js";
 import type { PendingReclaim, StopSession } from "./watchdog.js";
 import type { WireContract } from "./wire-contract.js";
 import { buildWorkspaceResolver, humanWorkbenchDisplay, resolveWorkspacesBaseDir, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "./workspace.js";
@@ -482,9 +482,14 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
       inputSchema: { next: z.string().optional() },
     },
     async (input) =>
-      readBudgeted("read_decision_log", input, (read) =>
-        packItems(read, "entries", withCheckoutLocationsHidden(deps.db, listLog(deps.db, deps.workspace?.name)).reverse(), { cursor: getLogCursor(deps.db) }, { resumeByKey: decisionLogResumesByKey }),
-      ),
+      readBudgeted("read_decision_log", input, (read) => {
+        const { entries, cursor } = readDecisionLog(deps.db, deps.workspace?.name, {
+          unread: { kind: "undecided", issue: 5101 },
+          passed_completion: { kind: "undecided", issue: 5101 },
+          allowlist_refusals: { kind: "undecided", issue: 5101 },
+        });
+        return packItems(read, "entries", entries.reverse(), { cursor }, { resumeByKey: decisionLogResumesByKey });
+      }),
   );
   server.registerTool(
     "create_workspace",

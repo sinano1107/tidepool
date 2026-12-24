@@ -152,3 +152,83 @@ export const FAILURE_TABLE = {
   ...GATE_WRAPPER,
   ...SLOT_HELD_PICKUP,
 };
+
+/** ADR 0522 決定6: the families a failed read counts as unreadable, today's behaviour as it is. Every other failure passes through the read,
+ *  so a new family is added to the reads that count it. A read that counts `unclassified` also names the families that do not reach it. */
+type ReadDeclaration = Partial<Record<FailureFamily, Provenance>>;
+
+const counted = (from: Provenance, ...families: FailureFamily[]): ReadDeclaration => Object.fromEntries(families.map((family) => [family, from]));
+
+/** The reads of the landing's read model. */
+const LANDING_READS = {
+  /** Comparing the content the board carries with a head. */
+  contentLeftBehind: {
+    ...counted({ kind: "decided", adr: "0242 決定3" }, "gitTool", "host"),
+    ...counted({ kind: "copied", issue: 5112 }, "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
+      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Fetching a PR's head: the token, then the commit. `stopRaised` passes (ADR 0444 決定4); so does `rememberedRepo`, whose check raised the
+   *  workspace's Quarantine (ADR 0378 決定8). */
+  prHeadFetch: {
+    ...counted({ kind: "decided", adr: "0387 決定1" }, "gitTool", "host"),
+    ...counted({ kind: "copied", issue: 5112 }, "drift", "declaredRepo", "remoteMismatch"),
+    // The row also holds the network failures until they have a type (#3999); ADR 0387 決定1 decides those
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
+      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Whether a PR's head holds what the board last pushed. */
+  prHeadAncestry: {
+    ...counted({ kind: "decided", adr: "0387 決定1" }, "gitTool", "host"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Which root blocks a child: resolving the workspace, then reading the lineage and the root's content. */
+  blockingRoot: {
+    ...counted({ kind: "decided", adr: "0413 決定5" }, "gitTool", "host", "drift"),
+    ...counted({ kind: "copied", issue: 5112 }, "stopRaised"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved",
+      "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Resolving the workspace of a landing candidate. */
+  landingRootWorkspace: {
+    ...counted({ kind: "copied", issue: 5112 }, "stopRaised", "drift"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Whether a landing candidate is a root. The answer carries the failure, and `landRoot` shows it. */
+  landingRootLineage: {
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "stopRaised", "drift", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved",
+      "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+} satisfies Record<string, ReadDeclaration>;
+
+/** Read → what it counts as unreadable. Each process keeps its own part, as in `FAILURE_TABLE`. */
+export const FAILED_READS = {
+  ...LANDING_READS,
+};
