@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, type Stats, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
@@ -8,7 +8,7 @@ import { type BoardCall, type BoardCallSpec, NO_PLACE_IN_AREA, readOutput } from
 import { BOARD_NODE_DIR } from "./board-node.js";
 import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap } from "./board-state.js";
-import { readLines, readStderrTail, sendInput, settleOnOutputClose } from "./child-stream.js";
+import { readLines, readStderrTail, sendWorkerPrompt, settleOnOutputClose } from "./child-stream.js";
 import { claudeBoardCallSpec, configDirEnv, POSTURE_FLAGS } from "./claude-board-call-spec.js";
 import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine, skillDiscoveryReason } from "./claude-stream-reader.js";
@@ -59,7 +59,8 @@ import {
   taskVerbSwap,
 } from "./tasks.js";
 import { liveSession, type TeardownAction } from "./teardown.js";
-import { promptInput, RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
+import { promptInput, type RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
+import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { composeTerminalScreen } from "./usage.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { boardEnvByName, makeCommandHome, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
@@ -500,12 +501,7 @@ export class MoonshotApiKeyMissingError extends Error {
  *  読めて空でない鍵が無ければ path を名指す理由だけを返し、鍵の内容は返さない。 */
 export function moonshotKeyAbsence(keyFile: string | undefined): string | undefined {
   const path = resolveMoonshotApiKeyFile(keyFile);
-  try {
-    readMoonshotApiKey(path);
-    return undefined;
-  } catch {
-    return `no readable, non-empty Moonshot API key at ${path}`;
-  }
+  return tryRead("moonshotKey", () => readMoonshotApiKey(path)).ok ? undefined : `no readable, non-empty Moonshot API key at ${path}`;
 }
 
 /** Read the Moonshot key for the pickup gate and spawn — never cached, so a
@@ -1388,12 +1384,9 @@ export async function probeClaudeHarnessCapability(
  *  完全一致。封じ込めの検査と Board call の口の門が共有する —— 暇な盤面では門が先に
  *  question を登録するので、文面を分けると入れるためのコマンドが運用者に届かない。 */
 export async function checkClaudeCliVersion(readVersion: () => Promise<string>): Promise<ContainmentCapability> {
-  let observed: string;
-  try {
-    observed = (await readVersion()).split(/\s+/)[0] ?? "";
-  } catch (error) {
-    observed = `unreadable (${String(error)})`;
-  }
+  // The async closure turns a synchronous throw of `readVersion` into a failed read too
+  const read = await tryReadAsync("claudeCliVersion", (async () => (await readVersion()).split(/\s+/)[0] ?? "")());
+  const observed = read.ok ? read.value : `unreadable (${String(read.reason)})`;
   if (observed === CLAUDE_CLI_VERSION) return { available: true };
   // 固定の版を入れる手順は ADR 0186
   return {
@@ -1440,7 +1433,7 @@ export const enumerateHostSkills = (call: BoardCall): Promise<string[] | null> =
  *  error (a workspace need not carry any skills). */
 export function scanWorkspaceSkills(workspacePath: string): CheckoutSkills {
   const skillsDir = join(workspacePath, ".claude", "skills");
-  try {
+  const read = tryRead("checkoutFiles", () => {
     // real paths on both sides: the workspace path itself may pass through a symlink (macOS /var -> /private/var)
     const checkout = realpathSync(workspacePath);
     const entries = readdirSync(skillsDir).sort();
@@ -1448,20 +1441,14 @@ export function scanWorkspaceSkills(workspacePath: string): CheckoutSkills {
       carried: entries.filter((entry) => isDirInsideCheckout(join(skillsDir, entry), checkout)),
       entries,
     };
-  } catch {
-    return { carried: [], entries: [] };
-  }
+  });
+  return read.ok ? read.value : { carried: [], entries: [] };
 }
 
 /** ADR 0472 決定2・4: what this spawn withholds from the checkout. An unreadable checkout is none: launch fails on it. */
 function withheldSkills(workspacePath: string, carried: string[]): WithheldSkill[] {
-  let root: string;
-  try {
-    root = realpathSync(workspacePath);
-  } catch {
-    return [];
-  }
-  return claudeWithheldSkills(root, carried);
+  const root = tryRead("checkoutFiles", () => realpathSync(workspacePath));
+  return root.ok ? claudeWithheldSkills(root.value, carried) : [];
 }
 
 /** What the checkout's `.claude/agents/` defines (ADR 0354 決定2): the frontmatter names, and whether some definition
@@ -1479,32 +1466,22 @@ function scanCheckoutSubagentNames(workspacePath: string): CheckoutSubagents {
   let unparsed = false;
   const walked = new Set<string>();
   const walk = (dir: string) => {
-    let entries: string[];
-    try {
+    const entries = tryRead("checkoutFiles", () => {
       const real = realpathSync(dir);
-      if (walked.has(real)) return;
+      if (walked.has(real)) return [];
       walked.add(real);
-      entries = readdirSync(dir);
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
+      return readdirSync(dir);
+    });
+    if (!entries.ok) return;
+    for (const entry of entries.value) {
       const path = join(dir, entry);
-      let stat: Stats;
-      try {
-        stat = statSync(path);
-      } catch {
-        continue; // a broken link
-      }
-      if (stat.isDirectory()) walk(path);
-      if (!stat.isFile() || !entry.endsWith(".md")) continue;
-      let text: string;
-      try {
-        text = normalizeCheckoutFrontmatter(readFileSync(path, "utf8"));
-      } catch {
-        continue;
-      }
-      const split = splitFrontmatter(text);
+      const stat = tryRead("checkoutFiles", () => statSync(path));
+      if (!stat.ok) continue; // a broken link
+      if (stat.value.isDirectory()) walk(path);
+      if (!stat.value.isFile() || !entry.endsWith(".md")) continue;
+      const text = tryRead("checkoutFiles", () => normalizeCheckoutFrontmatter(readFileSync(path, "utf8")));
+      if (!text.ok) continue;
+      const split = splitFrontmatter(text.value);
       if (!split) continue;
       let meta: unknown;
       try {
@@ -1600,12 +1577,11 @@ export function spawnDisallowedTools(taskType: Task["type"], subagentDeny: strin
 /** ADR 0335 決定1: every entry's resolved directory must be inside the checkout, even through parent links.
  *  Unreadable means not counted, so one entry never stops the scan. */
 function isDirInsideCheckout(entry: string, checkout: string): boolean {
-  try {
+  const inside = tryRead("checkoutFiles", () => {
     const target = realpathSync(entry);
     return target.startsWith(checkout + sep) && statSync(target).isDirectory();
-  } catch {
-    return false;
-  }
+  });
+  return inside.ok && inside.value;
 }
 
 // 答えを取りに行く呼び出し(下書き・翻訳・配分評価・帰責・Behavior candidate の起草)の
@@ -1884,8 +1860,10 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         protectedContainment = claudeWorkspaceContainment(withRememberedRepoCheck(this.options.db, place.namedPlace, () => this.options.clock.now()));
       }
     } catch (err) {
-      // 判定の入力が読めない名前の場所は、pickup の準備の失敗と同じく workspace の quarantine(ADR 0360 決定1)
-      stopped(quarantineWorkspace(this.options.db, place.name, err, this.options.clock.now()));
+      settleFailure("claudeSettings", err, {
+        // 判定の入力が読めない名前の場所は、pickup の準備の失敗と同じく workspace の quarantine(ADR 0360 決定1)
+        placeQuarantine: ({ error }) => stopped(quarantineWorkspace(this.options.db, place.name, error, this.options.clock.now())),
+      });
       return;
     }
     // Claude にしか効かない settings なので、止めるのは (claude-code, workspace) の組だけ(ADR 0259 決定1)
@@ -1902,9 +1880,13 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const withheld = withheldSettingsDisposition(this.options.db, task.id, place.path);
       excludeWorkspaceProjectSettings(place, task.id, recorded.hide, withheld.paths, { reapplied: withheld.reapplied });
     } catch (err) {
-      // ADR 0477 決定6: 区画が尽きて隠せなかったのは workspace の性質ではない —— scheduler の catch が取り分の停止にする
-      if (this.containers.observeAllotmentHit(String(sessionId), err)) throw err;
-      stopped(quarantineWorkspace(this.options.db, place.name, err, this.options.clock.now()));
+      settleFailure("claudeSettingsHiding", err, {
+        placeQuarantine: ({ error }) => {
+          // ADR 0477 決定6: 区画が尽きて隠せなかったのは workspace の性質ではない —— scheduler の catch が取り分の停止にする
+          if (this.containers.observeAllotmentHit(String(sessionId), error)) throw error;
+          stopped(quarantineWorkspace(this.options.db, place.name, error, this.options.clock.now()));
+        },
+      });
       return;
     }
     // a review task's unset assignee resolves to the Auditor pointer, not
@@ -1978,11 +1960,13 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const live = liveSession(this.options.db, task.id);
       // a rejected probe is the same "could not enumerate" as null — never the old wedge
       void Promise.all([
-        this.enumerateSkills(place.path, injection.copyDir).catch(() => null),
-        this.enumerateHostSkills().catch(() => null),
+        tryReadAsync("skillEnumeration", this.enumerateSkills(place.path, injection.copyDir)),
+        tryReadAsync("skillEnumeration", this.enumerateHostSkills()),
       ])
-        .then(([enumerated, bundled]) => {
+        .then(([workspaceRead, bundledRead]) => {
           if (!live()) return;
+          const enumerated = workspaceRead.ok ? workspaceRead.value : null;
+          const bundled = bundledRead.ok ? bundledRead.value : null;
           if (enumerated === null || bundled === null) {
             // spawn failure with no fail-open (ADR 0025 決定6): the skills to
             // close and the subagent deny list could not be resolved, so no process starts and the allowlist is
@@ -2023,11 +2007,15 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection);
             pluginDirOwner = "launch";
           } catch (err) {
-            if (err instanceof RecordContainerError) return this.options.onRecordContainerFailed?.(task.id, sessionId, err);
-            this.containers.observeAllotmentHit(String(sessionId), err); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
-            this.recordSpawnFailed(task, sessionId, agent, {
-              error_code: (err as NodeJS.ErrnoException).code ?? null,
-              message: err instanceof Error ? err.message : String(err),
+            settleFailure("claudeNeverRan", err, {
+              recordContainerHalt: ({ cause }) => this.options.onRecordContainerFailed?.(task.id, sessionId, cause as RecordContainerError),
+              spawnFailed: () => {
+                this.containers.observeAllotmentHit(String(sessionId), err); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
+                this.recordSpawnFailed(task, sessionId, agent, {
+                  error_code: (err as NodeJS.ErrnoException).code ?? null,
+                  message: err instanceof Error ? err.message : String(err),
+                });
+              },
             });
           }
         })
@@ -2334,17 +2322,20 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     // issue #32). "error" is not spawn-exclusive (e.g. a failed kill() also
     // fires it), so err.syscall is the discriminator: Node stamps spawn
     // failures with syscall "spawn <command>".
-    child.on("error", (err) => {
-      const errno = err as NodeJS.ErrnoException;
-      if (!errno.syscall?.startsWith("spawn")) {
-        console.error(`[worker] error on task ${task.id}:`, err);
-        return;
-      }
-      this.running.delete(task.id);
-      removeSessionDirs();
-      console.error(`[worker] failed to spawn claude for task ${task.id}:`, err);
-      this.recordSpawnFailed(task, sessionId, agent, { error_code: errno.code ?? null, message: err.message });
-    });
+    child.on("error", (err) =>
+      settleFailure("claudeSpawnError", err, {
+        spawnFailed: () => {
+          const errno = err as NodeJS.ErrnoException;
+          if (!errno.syscall?.startsWith("spawn")) {
+            console.error(`[worker] error on task ${task.id}:`, err);
+            return;
+          }
+          this.running.delete(task.id);
+          removeSessionDirs();
+          console.error(`[worker] failed to spawn claude for task ${task.id}:`, err);
+          this.recordSpawnFailed(task, sessionId, agent, { error_code: errno.code ?? null, message: err.message });
+        },
+      }));
     // usage is settled at the root's output close — after the completion is reported via MCP
     // (completion_reported, and task_completed unless the completion gate stops it),
     // not before (issue #32) — so kill/crash sessions still get a worker_exited
@@ -2423,10 +2414,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     // (ADR 0201 決定1)。これは**送達であって回収の完了ではなく**、ADR 0099 決定1 の
     // 語彙は不変である: 門は回収済み観測ただ1つで、後始末はその後ろでしか走らない。
     settleOnOutputClose(child, this.options.clock, this.options.reclaimTimeout ?? RECLAIM_TIMEOUT, () => this.containers.forceReclaim(String(sessionId)), settle);
-    sendInput(child, input, (error) => {
-      console.error(`[worker] could not send prompt for task ${task.id}:`, error);
-      this.containers.forceReclaim(String(sessionId));
-    });
+    sendWorkerPrompt(child, input, `[worker] could not send prompt for task ${task.id}:`, () => this.containers.forceReclaim(String(sessionId)));
   }
 
   /** ADR 0039 決定3 の**深層防御側**: 走っているセッション自身の init 行の `tools`
@@ -2599,7 +2587,9 @@ export async function checkUsageThrough(
     }),
     (session, done) => scrapeUsage(session, done),
   );
-  return capture === null ? null : composeTerminalScreen(capture, PTY_COLS, PTY_ROWS).catch(() => null);
+  if (capture === null) return null;
+  const screen = await tryReadAsync("usageScreen", composeTerminalScreen(capture, PTY_COLS, PTY_ROWS));
+  return screen.ok ? screen.value : null;
 }
 
 /** checkUsage の読み手: 画面を読み、読み終えたら teardown する。答え(生の capture)は
@@ -2627,8 +2617,9 @@ function scrapeUsage(session: PtyProcess, done: () => void): () => string | null
     graceTimer = setTimeout(done, USAGE_EXIT_GRACE_MS);
     try {
       session.write(CTRL_C + CTRL_C);
-    } catch {
+    } catch (err) {
       // exiting as we speak — its exit (or the grace) settles the call
+      settleFailure("usageExitKeys", err, { ignored: () => {} });
     }
   };
 
@@ -2639,8 +2630,8 @@ function scrapeUsage(session: PtyProcess, done: () => void): () => string | null
     // あるため、合成画面(ADR 0074)から文字を含む行だけを繋ぐ —— #738 の実測。
     // 合成を待ってから畳む —— 呼び手が観測不能を記録するより先に痕跡を出す
     if (!promptSeen) {
-      const screen = await composeTerminalScreen(buffer, PTY_COLS, PTY_ROWS).catch(() => "");
-      console.warn(`[usage] timed out before the CLI prompt: ${gates(screen)}`);
+      const screen = await tryReadAsync("usageScreen", composeTerminalScreen(buffer, PTY_COLS, PTY_ROWS));
+      console.warn(`[usage] timed out before the CLI prompt: ${gates(screen.ok ? screen.value : "")}`);
     }
     finish(hasUsagePanel(buffer) ? buffer : null);
   }, USAGE_TIMEOUT_MS);

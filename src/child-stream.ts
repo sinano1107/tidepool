@@ -1,6 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import type { Clock } from "./clock.js";
 import type { ContainedProcess } from "./process-container.js";
+import { settleFailure } from "./unattended-failure.js";
 
 /** 子プロセスの出力を読む vendor 中立の層(issue #1299)。chunk 単位の toString() は
  *  UTF-8 文字を境界で割ると置換文字に化ける(#1298)ので、StringDecoder が境界を
@@ -116,4 +117,15 @@ export function sendInput(proc: ContainedProcess, text: string, failed: (error: 
   } catch (error) {
     fail(error instanceof Error ? error : new Error(String(error)));
   }
+}
+
+/** Send a worker its prompt. One that cannot be sent reclaims the session, whose exit then goes the way of any exit without a report. */
+export function sendWorkerPrompt(child: ContainedProcess, prompt: string, log: string, forceReclaim: () => void): void {
+  sendInput(child, prompt, (error) =>
+    settleFailure("workerPrompt", error, {
+      forceReclaim: () => {
+        console.error(log, error);
+        forceReclaim();
+      },
+    }));
 }
