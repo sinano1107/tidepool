@@ -1,5 +1,7 @@
 # high は実運用の後に直せないものだけで門を塞ぐ
 
+**Status 追記: 決定3(spec を割った ticket は spec の priority を引き継がない)は、テストで `high` になった spec の話として残る。門 #5098 が名指す候補の ticket は、全部の着地が条件なので全部 `high` にする([ADR 0523](0523-the-third-gate-is-the-code-consolidation-landed-and-run-on-the-real-board-and-only-labels-whose-meaning-changed-are-reread.md) 決定3、2026-12-24)。**
+
 2026-11-28 の triage(#1879 の残量の見直し)で決定。門(#1879)を置いた 2026-10-13 以降、`priority:high` は約 750 件起票され約 700 件
 閉じたが、open は 70 件前後から減らず、その 63 件はこの 7 日の起票だった。見直しの懸念は全件起票し、確かめていない疑いも基準に
 当たれば high にし、spec を割った ticket が high を引き継ぐので、直してレビューするたびに同じ領域から high が出ていた。open の 69 件を
