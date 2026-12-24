@@ -35,6 +35,7 @@ import {
   tierIdOf,
   tierNames,
 } from "./tier.js";
+import { tryRead } from "./unattended-failure.js";
 import type { AgentTierRow } from "./wire-contract.js";
 
 /** 要求2列を受け取る入口(管理MCP の `register_task` / `decompose_task`、worker MCP の `decompose`)が
@@ -915,12 +916,9 @@ export function settleStaleProposals(db: Db, at: Date, observedEventId: number |
   const notSeenGone = (agent: string) => {
     if (!listAgents) return true;
     if (agents === undefined) {
-      try {
-        agents = listAgents();
-      } catch (err) {
-        console.warn(`[execution-setting] agent tier proposals not checked against the registry: ${String(err)}`);
-        agents = null;
-      }
+      const read = tryRead("registryAgents", listAgents);
+      if (!read.ok) console.warn(`[execution-setting] agent tier proposals not checked against the registry: ${String(read.reason)}`);
+      agents = read.ok ? read.value : null;
     }
     return agents === null || registryAgentOf(agents, agent) !== undefined;
   };

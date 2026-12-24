@@ -1394,7 +1394,8 @@ export async function shimGit(
       `{ echo ---; for a in "$@"; do echo "arg=$a"; done; [ -f "$alt" ] && echo "alternates=$(cat "$alt")"; ` +
       `echo "env.GH_TOKEN=\${GH_TOKEN-}"; echo "env.GIT_TERMINAL_PROMPT=\${GIT_TERMINAL_PROMPT-}"; ` +
       `echo "env.GIT_OBJECT_DIRECTORY=\${GIT_OBJECT_DIRECTORY-}"; } >> "${log}"\n` +
-      (options.fails ? `case " $* " in *" ${options.fails[0]} "*) if ${inFailCwd}; then printf '%s\\n' '${options.fails[1]}' >&2; exit 128; fi;; esac\n` : "") +
+      // it reads its input first: git's caller gets EPIPE, not this stderr, from a child that exits before the input is written
+      (options.fails ? `case " $* " in *" ${options.fails[0]} "*) if ${inFailCwd}; then [ -t 0 ] || cat >/dev/null; printf '%s\\n' '${options.fails[1]}' >&2; exit 128; fi;; esac\n` : "") +
       (fake ? `case " $* " in ${fake}) case " $* " in *" ls-remote "*) printf '%s' '${options.lsRemote ?? ""}';; esac; exit 0;; esac\n` : "") +
       Object.entries(options.env ?? {}).map(([key, value]) => `export ${key}='${value}'\n`).join("") +
       `exec "${real}" "$@"\n`,

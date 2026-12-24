@@ -1,17 +1,20 @@
 import { realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
 import { appendEvent, listEvents } from "../src/events.js";
+import { GhVersionError } from "../src/gh-cli-version.js";
 import { blockingRootOf, createLanding, lastPushedHead, registerPrPromotionFailureQuestion, rootPrOutcome, settledByObservation } from "../src/landing.js";
+import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { mergedPr } from "../src/precedent.js";
 import { openQuarantineQuestions } from "../src/quarantine.js";
 import type { AuthorityProfile, MergeDial } from "../src/registry.js";
+import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { completeTask, getTask, listQueue, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerResolver, resolverMarkOf } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
-import { DeclaredRepoMismatchError, refreshProtectedBranch } from "../src/workspace.js";
+import { DeclaredRepoMismatchError, refreshProtectedBranch, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { awaitWindow, FakeGitHubClient } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, settleReviews, WORK_COMPLETION } from "./harness.js";
 import {
@@ -58,7 +61,8 @@ async function prOnMovedProtected(
     assigneeDeps,
     stopSession,
     authority = () => profile(merge),
-  }: { conflict?: boolean; moved?: boolean; assigneeDeps?: AssigneeDeps; stopSession?: StopSession; authority?: () => AuthorityProfile } = {},
+    resolveWorkspace,
+  }: { conflict?: boolean; moved?: boolean; assigneeDeps?: AssigneeDeps; stopSession?: StopSession; authority?: () => AuthorityProfile; resolveWorkspace?: (workspace: WorkspaceConfig) => WorkspaceConfig } = {},
 ) {
   const { workspace, publish } = await makeLandingWorkspace(name);
   const { db, clock } = await openBoard();
@@ -66,7 +70,7 @@ async function prOnMovedProtected(
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
   let converged = 0;
   const pickupIdle = async () => void converged++;
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, workspacesDir: workbenchBase, assigneeDeps, pickupIdle, stopSession, resolveAuthority: authority });
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, workspacesDir: workbenchBase, assigneeDeps, pickupIdle, stopSession, resolveAuthority: authority, ...(resolveWorkspace && { resolveWorkspace: () => resolveWorkspace(workspace) }) });
   const work = landingWork(db, clock);
   const target = `task/${work.id}`;
   checkoutTaskBranch(db, workspace, work.id);
@@ -814,6 +818,73 @@ it("pickup の直前の読み直しが根の記録と宣言の食い違いに当
 
   expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
   expect(promotionFailures(c.db, c.work.id).map(({ question_pr_promotion_repo_mismatch }) => question_pr_promotion_repo_mismatch)).toEqual([1]);
+});
+
+it("根に盤面の印が付いている間に食い違いへ当たった読み直しは、question を立てずに解き手を拾わせない", async () => {
+  const c = await prOnMovedProtected("resolver-pickup-repo-mismatch-marked", "escalate");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  c.github.scriptStateReadFailure(1, new DeclaredRepoMismatchError("the root's recorded repo differs from the declaration"));
+  const release = c.landing.takeInFlightMark(c.work.id)!;
+
+  expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(true);
+
+  release();
+  expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+});
+
+/** The failures resolving the owner's workspace can meet, where the resolver's re-read judges its pair and again where it reads the PR. */
+const RESOLVE_FAILURES = [
+  ["drift", () => new UnknownWorkspaceError("tidepool")],
+  ["registry の止まり", () => new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" })],
+  ["型の無い失敗", () => new TypeError("a board bug")],
+] as const;
+
+it.each([
+  ...RESOLVE_FAILURES,
+  ["宣言が覚えた repo と違う失敗", () => new WorkspaceRepoMismatchError("workspace tidepool remembers another repo.")],
+  ["宣言と実態のずれ", () => new RemoteRepositoryMismatchError("the registered checkout path changed")],
+  ["gh の版の不一致", () => new GhVersionError("gh version mismatch")],
+] as const)("pickup の直前の読み直しが%sで落ちれば、理由に依らず解き手を拾わせず、question も Quarantine も立てない", async (_family, failure) => {
+  const c = await prOnMovedProtected("resolver-pickup-reread-fails", "escalate");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  c.github.scriptStateReadFailure(1, failure());
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => logged.mockRestore());
+
+  expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(true);
+
+  expect(logged).toHaveBeenCalledWith(expect.stringContaining(`resolver ${resolver!.id} waits for a later pickup`), expect.any(Error));
+  expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+  expect(openQuarantineQuestions(c.db, "workspace").size).toBe(0);
+});
+
+// The first resolve only judges whether the pair is still carried; the re-read resolves the name again
+it.each(RESOLVE_FAILURES)("組が導かれるかを判じる所だけで workspace の解決が%sで落ちれば、判じずに PR の読み直しへ進み、外の変化が無い解き手は拾わせる", async (_family, failure) => {
+  let failing: (() => Error) | undefined;
+  const c = await prOnMovedProtected("resolver-pickup-unjudged", "escalate", {
+    resolveWorkspace: (workspace) => {
+      const thrown = failing?.();
+      failing = undefined;
+      if (thrown) throw thrown;
+      return workspace;
+    },
+  });
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  const reads = c.github.stateChecks.length;
+  failing = failure;
+
+  expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(false);
+
+  expect(c.github.stateChecks).toHaveLength(reads + 1);
+  expect(openQuarantineQuestions(c.db, "workspace").size).toBe(0);
 });
 
 // ADR 0502 決定2・3: 収束で読んだ決着は、dial に依らず根に刻み、次の回は記録で読む

@@ -26,7 +26,7 @@ export function failureFamilyOf(error: unknown): FailureFamily {
 }
 
 /** `error` as caught, `cause` what the gate's wrapper held (else `error`), and the place the wrapper carried. */
-type Failure = { error: unknown; cause: unknown; place?: WorkspaceConfig };
+export type Failure = { error: unknown; cause: unknown; place?: WorkspaceConfig };
 
 /** A stage's own execution of each destination its column names. `passOn` needs none. */
 type Hands<S extends Stage, R> = {

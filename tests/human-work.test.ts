@@ -2,20 +2,25 @@ import { chmodSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
 import { quarantineContainment } from "../src/containment.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, latestEventOfTask, listEvents, listEventsOfKinds } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { quarantineFailedTeardown, quarantineUnclosedSession } from "../src/failed-teardown.js";
+import { GitToolError } from "../src/git.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { completeThroughHumanDoor, decomposeThroughHumanDoor, type HumanCompletionInput, startWorkThroughHumanDoor, submitAnswer, takeInWorkThroughHumanDoor } from "../src/human-verbs.js";
 import { createLanding, landingBlock } from "../src/landing.js";
+import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { REVIEWER_AUTHORITY_PROFILE, UnknownAgentError } from "../src/registry.js";
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
+import { SkillNameOverlapError } from "../src/skill-injection.js";
 import { Slot } from "../src/slot.js";
 import { type CompletionReviewRequest, cancelTaskDirectly, decomposeTask, editTask, getTask, listBoard, listChildren, pickupTask, presentTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, teardownStep } from "../src/teardown.js";
+import { WithheldSectionsMismatchError } from "../src/withheld-sections.js";
 import { workbenchCommands, workbenchPath } from "../src/workbench.js";
 import {
   boardRefWriter,
@@ -30,9 +35,12 @@ import {
   refreshProtectedBranch,
   releaseWorkspace,
   takeWorkspaceInFlightKey,
+  UnknownWorkspaceError,
   type WorkspaceConfig,
+  WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
-import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
+import { BoardStateOverlapError } from "../src/workspace-create.js";
+import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, failEventInsert, failRefWrite, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
 import { openLocalMergeQuestions, resolversOf } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -413,6 +421,50 @@ it("その workspace の Quarantine が開いている間、start_work・take_in
 
   expect((await startWork(b, other)).ok).toBe(true);
   expect((await complete(b, h)).ok).toBe(true);
+});
+
+/** 人間担当の work の扉の準備。GitHub の repo を宣言した名前の場所で、準備の門の最初の項が `failure` で落ち、`lasting` は落ち続ける。 */
+async function doorPreparationFails(failure: Error, { lasting = false } = {}) {
+  const b = await board("door-guidance");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  const github = new FakeGitHubClient();
+  let thrown = false;
+  const place: WorkspaceConfig = {
+    ...b.ws,
+    repo: "https://github.com/acme/widget.git",
+    checkRememberedRepo: (current) => {
+      if (thrown && !lasting) return current;
+      thrown = true;
+      throw failure;
+    },
+  };
+  const refusal = await prepareHumanWork(b.db, place, h, "start work", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name, github })
+    .then(() => undefined, (err: unknown) => err as Error);
+  return { b, refusal, asked: github.repoAccessCalls, question: quarantineQuestion(b.db, "workspace", b.ws.name) };
+}
+
+// ADR 0067 決定2 / ADR 0378 決定3・8 / ADR 0436 決定4: the door asks for repo access where the pickup does, and leaves it where the repair is local
+it.each([
+  ["git の道具の失敗", new GitToolError("Command failed: git rev-list"), 1],
+  ["型の無い失敗", new TypeError("a board bug"), 1],
+  ["宣言が覚えた repo と違う失敗", new WorkspaceRepoMismatchError("workspace reef remembers another repo."), 0],
+  ["宣言と実態のずれ", new RemoteRepositoryMismatchError("the registered checkout path changed"), 0],
+  ["所属の印の食い違い", new BelongingMarkMismatchError("/reef", "home-b", "home-a"), 0],
+  ["盤面の固定点との交差", new BoardStateOverlapError("reef overlaps the registry clone"), 0],
+  ["worker に届けない節の宣言の不一致", new WithheldSectionsMismatchError("the declared heading is gone", "the declared heading is gone"), 0],
+  ["保護ブランチの skill の名前の重なり", new SkillNameOverlapError("two skills share a name"), 0],
+])("人間担当の work の準備が%sで落ちれば、名前の場所を止めてその Quarantine を名指して拒み、repo アクセスを訊くのは案内が直しうるときだけである", async (_family, failure, asked) => {
+  const door = await doorPreparationFails(failure);
+
+  expect(door.question?.purpose).toContain(failure.message);
+  expect(door.refusal?.message).toBe(`cannot start work: workspace ${door.b.ws.name} is quarantined — answer question ${door.question!.id} first.`);
+  expect(door.asked).toBe(asked);
+});
+
+it("人間担当の work の準備の間に名前が registry から消えていれば、Quarantine を立てずにその失敗のまま投げる", async () => {
+  const gone = new UnknownWorkspaceError("reef");
+
+  expect(await doorPreparationFails(gone, { lasting: true })).toMatchObject({ refusal: gone, asked: 0, question: undefined });
 });
 
 it("準備が落ちれば start_work は pickup と同じ workspace の Quarantine を立てて text C1a で拒み、task に何も書かない —— 準備がした最初の撮りは残る(pin C2)", async () => {

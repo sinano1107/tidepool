@@ -43,10 +43,123 @@ const allButUnclassified = <T>(rest: T, unclassified: T): Record<FailureFamily, 
   unclassified,
 });
 
-/** The pickup's stages after it holds the slot. Destinations: `passOn` rethrows to the outer catch; `guidedPlaceQuarantine` is
- *  `quarantineWithRepoAccessGuidance`, which still decides by type whether guidance is added (#5085 moves that here).
- *  For `drift`, in the gate and in the preparation, it looks the name up again and rethrows while the name stays unresolved, so the pickup
- *  ends as spawn_failed and no place is quarantined. */
+/** The pickup's stages before it holds the slot. Destinations: `passOn` rethrows, in the end to the poll's catch; `placeQuarantine` stops the
+ *  place that failed; `guidedPlaceQuarantine` also asks whether the board can reach its repo, and adds the repair guidance when it cannot. */
+const BEFORE_SLOT_PICKUP = {
+  /** The entrance's gate, on the places the head opens. `copied` is what its catch does with a failure it does not look at (#5081). */
+  pickupEntrance: {
+    ...cells(copied("guidedPlaceQuarantine", 5081), "gitTool", "drift", "unclassified"),
+    host: decided("passOn", "0433 決定5"),
+    copyOverLimit: decided("passOn", "0477 決定3"),
+    stopRaised: decided("passOn", "0444 決定4"),
+    rememberedRepo: decided("placeQuarantine", "0378 決定8"),
+    remoteMismatch: decided("placeQuarantine", "0378 決定3"),
+    belongingMark: decided("placeQuarantine", "0436 決定4"),
+    ...cells(
+      unreached("guidedPlaceQuarantine"),
+      "namedPlaceSide", "remoteSide", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "checkoutUnreadable",
+    ),
+  },
+  /** The reads of the head's named place after the entrance: a resolver's overlap and clean merge, and the content floor. `copied` as above. */
+  pickupPlaceRead: {
+    ...cells(copied("guidedPlaceQuarantine", 5081), "gitTool", "host", "refsMoved", "drift", "unclassified"),
+    stopRaised: decided("passOn", "0444 決定4"),
+    declaredRepo: decided("passOn", "0419 決定2"),
+    rememberedRepo: decided("passOn", "0378 決定8"),
+    remoteMismatch: decided("placeQuarantine", "0378 決定3"),
+    belongingMark: decided("placeQuarantine", "0436 決定4"),
+    ...cells(
+      unreached("guidedPlaceQuarantine"),
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "checkoutUnreadable",
+    ),
+  },
+  /** All the gates of one head. */
+  pickupTaskGates: {
+    ...cells(decided("passOn", "0294 決定1"), "host", "drift", "remoteMismatch", "unclassified"),
+    stopRaised: decided("passOn", "0444 決定4"),
+    declaredRepo: decided("repoDisagreement", "0419 決定2"),
+    // The check that throws it stopped the workspace
+    rememberedRepo: decided("skipHead", "0378 決定8"),
+    ...cells(
+      unreached("passOn"),
+      "namedPlaceSide", "gitTool", "remoteSide", "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
+      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Reading the execution settings a head can run with. */
+  pickupCandidates: {
+    stopRaised: decided("passOn", "0403 決定5"),
+    unresolvableAgent: decided("agentQuarantine", "0012"),
+    unclassified: decided("passOn", "0294 決定1"),
+    ...cells(
+      unreached("passOn"),
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** An issue the head's gate could not read (`FAILED_READS.issueRead`). Counting the failures in a row, and the question, are `countFailure`'s own. */
+  issueExpansion: {
+    ghVersion: decided("raisedStop", "0402 決定4"),
+    ...cells(copied("countFailure", 4091), "drift", "remoteMismatch"),
+    unclassified: decided("countFailure", "0328 決定3"),
+    ...cells(
+      unreached("countFailure"),
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "stopRaised", "refsMoved", "declaredRepo", "rememberedRepo", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** The poll's own catches. `pollFailure` keeps the last failure and asks when they go on, unless the registry's stop is open. */
+  poll: {
+    ...cells(decided("pollFailure", "0294 決定1"), "host", "drift", "remoteMismatch", "unclassified"),
+    stopRaised: decided("pollFailure", "0403 決定5"),
+    ...cells(
+      unreached("pollFailure"),
+      "namedPlaceSide", "gitTool", "remoteSide", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+} satisfies Record<string, Column>;
+
+/** The pickup's hands whose failure must not stop their stage. They do the same; they are apart because their cells come from different places. */
+const PICKUP_SIDE_HANDS = {
+  /** Raising the question of the poll's failures, and settling it. */
+  pollFailureQuestion: allButUnclassified(unreached("logged"), decided("logged", "0294 決定1")),
+  /** Recording what the authentication probe answered. */
+  authProbeRecord: allButUnclassified(unreached("logged"), copied("logged", 5129)),
+  /** Writing the learner's shadow row, which asks the learner first when it did not choose. */
+  shadowRow: {
+    ...cells(decided("logged", "0405 決定3"), "stopRaised", "unclassified"),
+    ...cells(
+      unreached("logged"),
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+} satisfies Record<string, Column>;
+
+/** Reading a root's PR again right before its resolver is picked up. `resolverWaits` leaves the resolver for a later pickup. */
+const RESOLVER_REREAD = {
+  resolverReread: {
+    declaredRepo: decided("stopRoot", "0399 決定5"),
+    // The check that throws it stopped the workspace
+    rememberedRepo: decided("resolverWaits", "0378 決定8"),
+    ghVersion: decided("resolverWaits", "0402 決定3"),
+    stopRaised: copied("resolverWaits", 5034),
+    ...cells(copied("resolverWaits", 5112), "drift", "remoteMismatch"),
+    unclassified: copied("resolverWaits", 5078),
+    ...cells(
+      unreached("resolverWaits"),
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
+      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+} satisfies Record<string, Column>;
+
+/** The pickup's stages after it holds the slot. Destinations as before the slot, except that `passOn` rethrows to the outer catch. A `drift`
+ *  in the gate or the preparation asks for guidance, whose destination looks the name up again (`guidanceDestination`): while the name stays
+ *  unresolved the pickup ends as spawn_failed and no place is quarantined. */
 const SLOT_HELD_PICKUP = {
   /** The gate's list of before-open predicates. */
   pickupGate: {
@@ -59,15 +172,15 @@ const SLOT_HELD_PICKUP = {
     refsMoved: unreached("guidedPlaceQuarantine"),
     drift: copied("guidedPlaceQuarantine", 5099),
     declaredRepo: unreached("guidedPlaceQuarantine"),
-    rememberedRepo: decided("guidedPlaceQuarantine", "0378 決定8"),
+    rememberedRepo: decided("placeQuarantine", "0378 決定8"),
     ghVersion: unreached("guidedPlaceQuarantine"),
     firstCaptureRefused: unreached("guidedPlaceQuarantine"),
     firstCaptureUnresolved: unreached("guidedPlaceQuarantine"),
     unresolvableAgent: unreached("guidedPlaceQuarantine"),
     recordContainer: unreached("guidedPlaceQuarantine"),
     noReturnLineage: unreached("guidedPlaceQuarantine"),
-    remoteMismatch: decided("guidedPlaceQuarantine", "0378 決定3"),
-    belongingMark: decided("guidedPlaceQuarantine", "0436 決定4"),
+    remoteMismatch: decided("placeQuarantine", "0378 決定3"),
+    belongingMark: decided("placeQuarantine", "0436 決定4"),
     checkoutUnreadable: unreached("guidedPlaceQuarantine"),
     // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided: BoardStateOverlapError
     // (ADR 0040, ADR 0377 決定4), GitDirNotADirectoryError and NoOwnGitDirError (ADR 0146 決定2). They must leave it before the cell changes
@@ -109,15 +222,16 @@ const SLOT_HELD_PICKUP = {
     refsMoved: decided("placeQuarantine", "0351 決定2"),
     drift: copied("guidedPlaceQuarantine", 5099),
     declaredRepo: decided("passOn", "0419 決定2"),
-    rememberedRepo: decided("guidedPlaceQuarantine", "0378 決定8"),
+    rememberedRepo: decided("placeQuarantine", "0378 決定8"),
     ghVersion: unreached("guidedPlaceQuarantine"),
     firstCaptureRefused: decided("raisedStop", "0373 決定13"),
     firstCaptureUnresolved: copied("passOn", 5099),
     unresolvableAgent: unreached("guidedPlaceQuarantine"),
     recordContainer: unreached("guidedPlaceQuarantine"),
     noReturnLineage: decided("passOn", "0421 決定3"),
-    remoteMismatch: decided("guidedPlaceQuarantine", "0378 決定3"),
-    belongingMark: unreached("guidedPlaceQuarantine"),
+    remoteMismatch: decided("placeQuarantine", "0378 決定3"),
+    // Not known to reach here; not `unreached`, because the catch never sent it where it sends the rest
+    belongingMark: decided("placeQuarantine", "0436 決定4"),
     checkoutUnreadable: unreached("guidedPlaceQuarantine"),
     // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided: WithheldSectionsMismatchError
     // (ADR 0493 決定3), SkillNameOverlapError (ADR 0498 決定6), ShallowRepositoryError (ADR 0411 決定5). They must leave it before the cell changes
@@ -172,6 +286,26 @@ const GATE_WRAPPER = {
     belongingMark: decided("wrap", "0443 決定3"),
     checkoutUnreadable: unreached("wrap"),
     unclassified: decided("wrap", "0443 決定3"),
+  },
+} satisfies Record<string, Column>;
+
+/** Asked by the guidance function the pickup and the human doors share, about its own lookup of where the guidance would ask for access. A
+ *  stop for a failure met there needs no guidance; the rest is no fault of the place, so the caller's catch takes it instead of the failure
+ *  being guided. */
+const REPAIR_GUIDANCE = {
+  guidanceDestination: {
+    stopRaised: decided("passOn", "0444 決定4"),
+    drift: copied("passOn", 5099),
+    declaredRepo: decided("passOn", "0419 決定2"),
+    rememberedRepo: decided("placeQuarantine", "0378 決定8"),
+    remoteMismatch: decided("placeQuarantine", "0378 決定3"),
+    // That decision names no stage before the slot; there ADR 0294 決定1 sends the failure on to the poll's catch
+    unclassified: decided("passOn", "0433 決定2"),
+    ...cells(
+      unreached("passOn"),
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
+      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
   },
 } satisfies Record<string, Column>;
 
@@ -290,7 +424,11 @@ const CONTAINER_AND_TRANSCRIPT = {
 /** ADR 0522 決定2〜4: stage → family → destination, today's behaviour as it is. Each process keeps its own part; an empty cell is a type error. */
 export const FAILURE_TABLE = {
   ...GATE_WRAPPER,
+  ...REPAIR_GUIDANCE,
+  ...BEFORE_SLOT_PICKUP,
+  ...PICKUP_SIDE_HANDS,
   ...SLOT_HELD_PICKUP,
+  ...RESOLVER_REREAD,
   ...WORKER_PREPARATION,
   ...CONTAINER_AND_TRANSCRIPT,
 };
@@ -372,6 +510,87 @@ const LANDING_READS = {
 
 const untypedOnly = (from: Provenance): ReadDeclaration => allButUnclassified<Provenance>({ kind: "unreached" }, from);
 
+/** The reads of the pickup before it holds the slot, and the ones it shares with other processes and doors. */
+const PICKUP_READS = {
+  /** A head's issue, or the one its parent's text comes from. The three families it lets through are the registry's stop (ADR 0444 決定4) and
+   *  the two disagreements about the repo (ADR 0419 決定2, ADR 0378 決定8), which are no weather of GitHub's. */
+  issueRead: {
+    ...counted({ kind: "decided", adr: "0402 決定3" }, "ghVersion"),
+    ...counted({ kind: "copied", issue: 4091 }, "drift", "remoteMismatch"),
+    // The row also holds what GitHub's API does on a bad day, which has no type; ADR 0328 決定1 decides that
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
+      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Comparing the declaration once more when the issue has answered: with no comparison to make, the answer stands. */
+  issueDeclaration: counted({ kind: "copied", issue: 4091 }, "drift", "remoteMismatch"),
+  /** The probe that tells an expired login from a usage panel that did not render. */
+  authProbe: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The English view of the text the injection is looked up by. */
+  injectionView: untypedOnly({ kind: "decided", adr: "0175 決定4" }),
+  /** The learner's choice; without it the table's first setting runs. */
+  learnerChoice: {
+    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** The text of a thrown value that is no error. */
+  thrownText: untypedOnly({ kind: "decided", adr: "0294 決定1" }),
+  /** The registry's agents, which an open proposal to lower an agent's tier is compared with. */
+  registryAgents: {
+    ...counted({ kind: "decided", adr: "0403 決定5" }, "stopRaised"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** The workspace of the owner a resolver writes to, to judge whether its pair is still carried. */
+  resolverTarget: {
+    ...counted({ kind: "decided", adr: "0504 決定4" }, "drift"),
+    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** The repository a path without a `.git` of its own lies in. */
+  outerRepository: {
+    ...counted({ kind: "decided", adr: "0146" }, "gitTool"),
+    ...counted({ kind: "copied", issue: 5112 }, "host"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** A path's real spelling. */
+  realPath: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** `standingCommit`'s two reads. A memory write runs them in its transaction after its first write, which `tryRead` must not, so the
+   *  function keeps its own catches and this only says what they count. */
+  standingCommit: {
+    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
+    ...counted({ kind: "copied", issue: 3910 }, "host"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+} satisfies Record<string, ReadDeclaration>;
+
 /** The adapters' reads. The answers to a Quarantine read the Claude CLI's version and the Codex capability too. `unclassified` is decided only
  *  where the decision settles the whole row, a board bug included; where a board bug would go elsewhere (ADR 0433 決定2), #5078 decides. */
 const WORKER_PREPARATION_READS = {
@@ -423,6 +642,7 @@ const PROBE_READS = {
 /** Read → what it counts as unreadable. Each process keeps its own part, as in `FAILURE_TABLE`. */
 export const FAILED_READS = {
   ...LANDING_READS,
+  ...PICKUP_READS,
   ...WORKER_PREPARATION_READS,
   ...PROBE_READS,
 };

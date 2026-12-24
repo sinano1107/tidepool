@@ -334,6 +334,52 @@ describe("続く poll の失敗の question(ADR 0294 決定2)", () => {
   });
 });
 
+it("続く poll の失敗の question の登録が投げても、poll は同じ失敗を返し、unhandledRejection は撃たれない(ADR 0294 決定1)", async () => {
+  quietErrors();
+  const { db, clock, scheduler } = board();
+  await trigger(scheduler);
+  await clock.advance(10 * MINUTE);
+  const repair = failQuestionWrite(db, "INSERT");
+
+  const rejections = await unhandledRejectionsDuring(async () => {
+    expect(await scheduler.rerunPoll()).toEqual({ outcome: "threw", message: "registry is broken" });
+  });
+
+  expect(rejections).toEqual([]);
+  expect(listBoardQuestions(db)).toEqual([]);
+  repair();
+  await trigger(scheduler);
+  expect(quarantineQuestion(db, "pollFailure", null)!.purpose).toContain("the board's poll has thrown 3 times");
+  scheduler.stop();
+});
+
+it("開いた question の観測での決着が投げても、成功した poll は成功のままで、次の成功が決着させる(ADR 0294 決定1)", async () => {
+  quietErrors();
+  const { db, clock, scheduler, state, head } = board();
+  await trigger(scheduler);
+  await clock.advance(10 * MINUTE);
+  await trigger(scheduler);
+  const question = quarantineQuestion(db, "pollFailure", null)!;
+  cancelTaskDirectly(db, head, null, clock.now(), {}, "webui");
+  state.broken = false;
+  const repair = failQuestionWrite(db, "UPDATE");
+
+  expect(await scheduler.rerunPoll()).toEqual({ outcome: "succeeded" });
+
+  expect(getTask(db, question.id)!.status).toBe("todo");
+  expect(scheduler.lastPollFailure()).toBeUndefined();
+  repair();
+  await trigger(scheduler);
+  expect(getTask(db, question.id)!.status).toBe("done");
+  scheduler.stop();
+});
+
+/** question の行の書き込みだけを落とす。返すのは直す手。 */
+function failQuestionWrite(db: ReturnType<typeof openDb>, operation: "INSERT" | "UPDATE") {
+  db.exec(`CREATE TRIGGER question_write_fails BEFORE ${operation} ON tasks WHEN NEW.type = 'question' BEGIN SELECT RAISE(ABORT, 'question write failed'); END`);
+  return () => db.exec("DROP TRIGGER question_write_fails");
+}
+
 describe("撃ち直しの口(ADR 0294 決定2 の受理の検査)", () => {
   beforeEach(() => void quietErrors());
 

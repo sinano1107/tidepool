@@ -23,6 +23,7 @@ export type Exception = { fn: string; sites: string[]; reason: string } & (
         | "humanDoor" // reached only by a human door (ADR 0522 決定1)
         | "agentVerb" // reached only by an agent's verb (ADR 0522 決定1)
         | "outsideStages" // reached from an entrance with no stage, start-up or the poll's trigger, and from no unattended process (ADR 0522 決定1)
+        | "readAfterWrite" // a read that also runs in a transaction after its first write, where `tryRead` may not; its declaration is in `FAILED_READS`
         | "ownedByAnotherAdr"; // another ADR put the stop here, or owns the span
     }
 );

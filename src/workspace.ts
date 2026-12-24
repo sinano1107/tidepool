@@ -298,7 +298,7 @@ import {
   teardownUnfinishedUnder,
   wasOverCopyLimit,
 } from "./tasks.js";
-import { PickupGateError } from "./unattended-failure.js";
+import { failureFamilyOf, PickupGateError, settleFailure } from "./unattended-failure.js";
 import { ownWithheldSectionsMismatch, SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
 import { BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
@@ -3099,19 +3099,31 @@ export function refuseWhileHeld(db: Db, name: string, verb: string): void {
   if (held) throw quarantinedRefusal(verb, held.workspace, held.question);
 }
 
-/** ADR 0067 決定2 の pickup 側の扉(修復の中身は ADR 0093 決定8)。pickup の門と準備が落ちた瞬間に**1回だけ**、その repo の token を
- *  仲介が出せるかを訊き、出せなければ install の案内を quarantine の理由に連ねる。pickup と人間担当の work の扉の準備が共有する。
- *
- *  訊かない条件は2つで、どちらも今日どおり quarantine に落ちる: `github` 不在(盤面が GitHub 身元を持たない)と、`repo` が github.com を
- *  指していない(非 GitHub の remote / remote 正本の宣言そのものが無い)。撃ち直しはしない —— install も push 権限も GitHub 側の人間の
- *  操作であり、盤面がこの場で直せる手は無い。`live` は pickup の継続の門(#1973): 失敗が届いた時点か修復の問い合わせの後に session が
- *  終わっていれば、問い合わせも quarantine もせず undefined —— 資源の事実は次の pickup が同じ準備でやり直す。 */
-/** ADR 0378 決定3・6〜8: a different origin or declared repo is a local repair, and so is a worker-withheld sections declaration that does
- *  not apply (ADR 0493 決定3) and a skill name overlap on the protected branch (ADR 0498 決定6). A token probe cannot change the result, so no repo-access guidance is added. */
-export const isLocalRepair = (cause: unknown): boolean =>
-  cause instanceof RemoteRepositoryMismatchError || cause instanceof WorkspaceRepoMismatchError || cause instanceof WithheldSectionsMismatchError ||
-  cause instanceof SkillNameOverlapError;
+/** The types of no family whose repair is local: a place that overlaps the board's fixed points (ADR 0377 決定4), a worker-withheld sections
+ *  declaration that does not apply (ADR 0493 決定3), and a skill name overlap on the protected branch (ADR 0498 決定6). Of the
+ *  unattended receivers only the pickup looks at them, so they are no family (ADR 0522 決定8); `withheld-sections.ts` turning its own type
+ *  into a value is no receiver. */
+const LOCAL_REPAIRS = [BoardStateOverlapError, WithheldSectionsMismatchError, SkillNameOverlapError] as const;
+const repairedLocally = (err: unknown): boolean => LOCAL_REPAIRS.some((type) => (err instanceof PickupGateError ? err.cause : err) instanceof type);
 
+/** The families whose repair is local: a different origin or declared repo (ADR 0378 決定3・6〜8), another home's belonging mark (ADR 0436
+ *  決定4). */
+const LOCAL_REPAIR_FAMILIES: readonly FailureFamily[] = ["remoteMismatch", "rememberedRepo", "belongingMark"];
+
+/** A failure no token probe can repair, so no repo-access guidance is added. The human doors ask this, because they take no destination from
+ *  the table for the failure they caught (ADR 0522 決定1); the pickup's cells `placeQuarantine` say the same. */
+export function isLocalRepair(err: unknown): boolean {
+  return LOCAL_REPAIR_FAMILIES.includes(failureFamilyOf(err)) || repairedLocally(err);
+}
+
+/** ADR 0067 決定2 の pickup 側の扉(修復の中身は ADR 0093 決定8)。pickup の門と準備が落ちた瞬間に**1回だけ**、その repo の token を
+ *  仲介が出せるかを訊き、出せなければ install の案内を quarantine の理由に連ねる。表の `guidedPlaceQuarantine` の実行で、人間担当の work の扉の
+ *  準備も使う —— どの失敗がここへ来るかは呼び手が決める(pickup は表、扉は `preparedOrRefused`)。
+ *
+ *  訊かない条件は3つで、どれも今日どおり quarantine に落ちる: 族に入れていない型の、案内の要らない失敗(`LOCAL_REPAIRS`)、`github` 不在(盤面が
+ *  GitHub 身元を持たない)、`repo` が github.com を指していない(非 GitHub の remote / remote 正本の宣言そのものが無い)。撃ち直しはしない ——
+ *  install も push 権限も GitHub 側の人間の操作であり、盤面がこの場で直せる手は無い。`live` は pickup の継続の門(#1973): 失敗が届いた時点か
+ *  修復の問い合わせの後に session が終わっていれば、問い合わせも quarantine もせず undefined —— 資源の事実は次の pickup が同じ準備でやり直す。 */
 export async function quarantineWithRepoAccessGuidance(
   db: Db,
   github: GitHubClient | undefined,
@@ -3121,32 +3133,26 @@ export async function quarantineWithRepoAccessGuidance(
   live: () => boolean = () => true,
 ): Promise<ResourceStop | undefined> {
   if (!live()) return undefined;
-  // ADR 0444 決定4: registry の失敗は名前の場所の故障ではない —— 止まりは立て済みなので、呼び手の外の catch に任せる
-  if (raisedRegistryStop(err)) throw err;
-  const pickupCause = err instanceof PickupGateError ? err.cause : err;
-  // ADR 0377 決定4: keep the fixed-point refusal when a workspace also has repo drift.
-  // ADR 0436 決定4: 別の家の印も、直すのは人間の付け替えで、token の問い合わせは結果を変えない
-  if (pickupCause instanceof BoardStateOverlapError || pickupCause instanceof BelongingMarkMismatchError) return quarantineWorkspace(db, workspace.name, err, now());
-  if (isLocalRepair(pickupCause)) return quarantineWorkspace(db, workspace.name, err, now());
-  // 宣言そのものが無い(`isRemoteBacked` が偽)workspace も、非 GitHub の remote と同じ `undefined` に落ちる —— どちらもこの扉を持たない
-  let ref: RepoSlug | undefined;
-  try {
-    ref = workspaceNetworkDestination(workspace)?.github;
-  } catch (cause) {
-    if (!(cause instanceof WorkspaceRepoMismatchError || cause instanceof RemoteRepositoryMismatchError)) throw cause;
-    return quarantineWorkspace(db, workspace.name, cause, now());
-  }
   let guidance: string | null = null;
-  // 仲介の断りも到達失敗も `tokenRefusal` が理由の文字列に畳むので、ここは投げない
-  if (github && ref) guidance = (await repairRepoAccess(github, ref)).guidance;
-  if (!live()) return undefined;
+  if (!repairedLocally(err)) {
+    // 宣言そのものが無い(`isRemoteBacked` が偽)workspace も、非 GitHub の remote と同じ `undefined` に落ちる —— どちらもこの扉を持たない
+    let ref: RepoSlug | undefined;
+    try {
+      ref = workspaceNetworkDestination(workspace)?.github;
+    } catch (cause) {
+      return settleFailure("guidanceDestination", cause, { placeQuarantine: ({ error }) => quarantineWorkspace(db, workspace.name, error, now()) });
+    }
+    // 仲介の断りも到達失敗も `tokenRefusal` が理由の文字列に畳むので、ここは投げない
+    if (github && ref) guidance = (await repairRepoAccess(github, ref)).guidance;
+    if (!live()) return undefined;
+  }
   // 案内は元の原因を**置き換えず**に連結する —— なぜ落ちたか(生の git のエラー)と何をすれば直るかは別の情報で、どちらも人間の1つの question に載る
   const cause = guidance ? new Error(`${err instanceof Error ? err.message : String(err)}\n\n${guidance}`) : err;
   return quarantineWorkspace(db, workspace.name, cause, now());
 }
 
 /** text C1a: `prepare`(pickup と同じ準備)の失敗を pickup と同じ workspace の Quarantine にして、止めた Quarantine を名指して拒む。
- *  基準の違反は落ちた場所の名前で止め、ほかは repo アクセスの修復案内を添える(scheduler の pickup と同じ枝)。registry が読めない落ち方は
+ *  基準の違反と、その場で直す故障(`isLocalRepair`)は落ちた場所の名前で止め、ほかは repo アクセスの修復案内を添える(scheduler の pickup と同じ枝)。registry が読めない落ち方は
  *  Quarantine を立てずにその理由を、盤面の側の checkout が作れない落ち方は名前の場所を止めずにその理由を言う。 */
 async function preparedOrRefused(
   db: Db,
@@ -3163,7 +3169,7 @@ async function preparedOrRefused(
     if (err instanceof FirstCaptureRegistryReadError || raisedRegistryStop(err)) throw new DomainError(`cannot ${verb}: the board could not read the registry (${err.message}).`);
     if (err instanceof CheckoutHostError) throw new DomainError(`cannot ${verb}: ${err.message}`);
     const place = err instanceof PickupGateError ? err.place : workspace;
-    if (err instanceof RefsMovedError || (err instanceof PickupGateError && err.cause instanceof RefsMovedError)) {
+    if (err instanceof RefsMovedError || (err instanceof PickupGateError && err.cause instanceof RefsMovedError) || isLocalRepair(err)) {
       throw stopped(quarantineWorkspace(db, place.name, err, board.now()));
     }
     throw stopped((await quarantineWithRepoAccessGuidance(db, board.github, place, err, board.now))!);
