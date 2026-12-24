@@ -1628,7 +1628,62 @@ export function checkHumanCompletionReview(db: Db, task: Task, request: Completi
   return { ...request, review_by, review_tier };
 }
 
-/** New tasks always join the queue tail: sort_key = max + 1. */
+/** キュー順での親(ADR 0524 決定2): `parent_id` の親か分解元、受験者なら Interview の root。1つの task に同居しない。`taskRef` は行の別名。 */
+function queueParentSql(taskRef: string): string {
+  return `COALESCE(${parentOrOriginSql(taskRef)}, (SELECT task_id FROM interview_targets WHERE id = ${taskRef}.interview_target_id))`;
+}
+
+/** `taskId` にキュー順でついていく系譜の子孫(自身は除く)を盤面の順に —— 決着した子孫も通り抜けて含める(ADR 0524 決定1〜3)。 */
+export function queueDescendants(db: Db, taskId: string): Array<Pick<Task, "id" | "status">> {
+  return db
+    .prepare(
+      `WITH RECURSIVE edges(id, parent) AS MATERIALIZED (SELECT t.id, ${queueParentSql("t")} FROM tasks t),
+         family(id) AS (SELECT id FROM edges WHERE parent = @taskId UNION SELECT e.id FROM edges e JOIN family f ON e.parent = f.id)
+       SELECT id, status FROM tasks WHERE id IN (SELECT id FROM family) ORDER BY sort_key, rowid`,
+    )
+    .all({ taskId }) as Array<Pick<Task, "id" | "status">>;
+}
+
+/** 行 `before`(null なら末尾)のすぐ前に並ぶ `count` 個の sort_key —— 登録と移動の位置の計算はここ1つ(ADR 0524 決定1・3)。`moving` の行は隣に
+ *  数えない。呼び手の transaction の中で呼び、sort_key は渡された Task から読まない(振り直しで古くなる)。 */
+function queueKeysBefore(db: Db, before: string | null, count: number, moving: string[] = []): number[] {
+  const high = before === null ? undefined : (db.prepare("SELECT sort_key FROM tasks WHERE id = ?").pluck().get(before) as number);
+  const low = db
+    .prepare(
+      `SELECT sort_key FROM tasks WHERE id NOT IN (SELECT value FROM json_each(@moving))
+         AND (@before IS NULL OR (sort_key, rowid) < (SELECT sort_key, rowid FROM tasks WHERE id = @before))
+       ORDER BY sort_key DESC, rowid DESC LIMIT 1`,
+    )
+    .pluck()
+    .get({ before, moving: JSON.stringify(moving) }) as number | undefined;
+  const keys = Array.from({ length: count }, (_, i) =>
+    high === undefined ? (low ?? 0) + i + 1 : low === undefined ? high - count + i : low + ((high - low) * (i + 1)) / (count + 1),
+  );
+  const run = [low, ...keys, high].filter((key) => key !== undefined);
+  if (run.every((key, i) => i === 0 || run[i - 1]! < key)) return keys;
+  // 隣との間に REAL の値が残っていない: 順を保ったまま全行を整数へ振り直して取り直す
+  db.prepare(
+    `UPDATE tasks SET sort_key = ranked.position
+       FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY sort_key, rowid) AS position FROM tasks) ranked WHERE ranked.id = tasks.id`,
+  ).run();
+  return queueKeysBefore(db, before, count, moving);
+}
+
+/** 登録の位置(ADR 0524 決定1): 親より後ろで最初の「親の子孫でない未決着の task」のすぐ前。それが無いか、親が無ければ末尾。 */
+function registrationKey(db: Db, task: Task): number {
+  // Interview の root 自身は親を持たない —— root を引くのは受験者だけ
+  const parentId = parentOrOrigin(task).taskId ?? (task.interview_target_id === null ? undefined : interviewRootIdOf(db, task));
+  const next = parentId === undefined ? undefined : db
+    .prepare(
+      `SELECT t.id FROM tasks t WHERE ${unsettledSql("t.status")} AND t.id NOT IN (SELECT value FROM json_each(@family))
+         AND (t.sort_key, t.rowid) > (SELECT sort_key, rowid FROM tasks WHERE id = @parentId) ORDER BY t.sort_key, t.rowid LIMIT 1`,
+    )
+    .pluck()
+    .get({ parentId, family: JSON.stringify(queueDescendants(db, parentId).map(({ id }) => id)) }) as string | undefined;
+  return queueKeysBefore(db, next ?? null, 1)[0]!;
+}
+
+/** Registers one task at the place its parent gives it in queue order, or at the tail without a parent (ADR 0524 決定1). */
 export function registerTask(
   db: Db,
   input: RegisterTaskInput,
@@ -1708,9 +1763,6 @@ export function registerTask(
   if (issueWorkspace !== undefined) {
     assertNoUnsettledIssueRef(db, issueWorkspace, input.github_issue_number!);
   }
-  const { maxKey } = db
-    .prepare("SELECT COALESCE(MAX(sort_key), 0) AS maxKey FROM tasks")
-    .get() as { maxKey: number };
   // stored is nullable (issue #49); the in-memory Task returned to the
   // caller never is — an issue-backed task gets the same "#N" placeholder
   // rowToTask fills in on every later read, so registerTask's own return
@@ -1742,7 +1794,7 @@ export function registerTask(
     origin_task_id: input.origin_task_id ?? null,
     origin_decision: input.origin_decision ?? null,
     premise_breach_decision: null,
-    sort_key: maxKey + 1,
+    sort_key: 0, // written in the transaction below, once the parent is settled
     completion_report: null,
     tree_context: null,
     instruction_files_reverted_by_board: null,
@@ -1779,6 +1831,7 @@ export function registerTask(
         task.based_on_decision = decision;
       }
     }
+    task.sort_key = registrationKey(db, task);
     db.prepare(
       `INSERT INTO tasks (id, type, status, assignee, workspace, title, purpose, completion_criteria,
          risk_flag, review_flag, review_by, review_tier_id, tier_id, priority, parent_id, based_on_decision, origin_task_id, origin_decision, sort_key, pr_number,
@@ -2060,8 +2113,10 @@ export function completeReportedTask(
 }
 
 /** Place a task right after `after`, or at the top of the board when `after`
- *  is null. sort_key orders the whole board, so any task may move — for a todo
- *  task a move to the top is "run now", never a separate execution path.
+ *  is null. Its unsettled descendants follow right behind it in their own
+ *  order, without events of their own (ADR 0524 決定3). sort_key orders the
+ *  whole board, so any task may move — for a todo task a move to the top is
+ *  "run now", never a separate execution path.
  *  Human steering channel: reachable from the WebUI JSON API only, never MCP. */
 export function moveTask(
   db: Db,
@@ -2071,9 +2126,20 @@ export function moveTask(
   actorId: string,
   origin: EventOrigin,
 ): Task {
-  const sortKey = fractionalKeyAfter(db, task, after);
   db.transaction(() => {
-    db.prepare("UPDATE tasks SET sort_key = ? WHERE id = ?").run(sortKey, task.id);
+    const descendants = queueDescendants(db, task.id);
+    // ADR 0524 決定3: 自分の子孫の直後へは1行だけ動く —— 付帯の RCA を親より先に走らせる操作
+    const followers = descendants.some(({ id }) => id === after?.id) ? [] : descendants.filter(({ status }) => !isSettled(status));
+    const moving = [task.id, ...followers.map(({ id }) => id)];
+    const before = db
+      .prepare(
+        `SELECT id FROM tasks WHERE id NOT IN (SELECT value FROM json_each(@moving))
+           AND (@after IS NULL OR (sort_key, rowid) > (SELECT sort_key, rowid FROM tasks WHERE id = @after)) ORDER BY sort_key, rowid LIMIT 1`,
+      )
+      .pluck()
+      .get({ moving: JSON.stringify(moving), after: after?.id ?? null }) as string | undefined;
+    const place = db.prepare("UPDATE tasks SET sort_key = ? WHERE id = ?");
+    queueKeysBefore(db, before ?? null, moving.length, moving).forEach((key, i) => { place.run(key, moving[i]); });
     appendEvent(db, {
       taskId: task.id,
       actorId,
@@ -2105,19 +2171,6 @@ export function returnToQueue(db: Db, task: Task, payload: QueueReturnPayload, n
     db.prepare("UPDATE tasks SET status = 'todo' WHERE id = ?").run(task.id);
     appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: now });
   })();
-}
-
-function fractionalKeyAfter(db: Db, task: Task, after: Task | null): number {
-  if (after === null) {
-    const { minKey } = db
-      .prepare("SELECT COALESCE(MIN(sort_key), 0) AS minKey FROM tasks")
-      .get() as { minKey: number };
-    return minKey - 1;
-  }
-  const next = db
-    .prepare("SELECT sort_key FROM tasks WHERE sort_key > ? AND id <> ? ORDER BY sort_key LIMIT 1")
-    .get(after.sort_key, task.id) as { sort_key: number } | undefined;
-  return next === undefined ? after.sort_key + 1 : (after.sort_key + next.sort_key) / 2;
 }
 
 interface EscalateInput {
@@ -4400,7 +4453,7 @@ interface DecomposeInput {
 
 /** Decomposition: one decision splits the remaining work into child tasks.
  *  One atomic call — the reason lands as a decision-log entry, the children
- *  join the queue tail in order, and the parent returns to `todo` (derived
+ *  queue in order behind the parent's lineage (ADR 0524 決定1), and the parent returns to `todo` (derived
  *  blocked) until every child is done. It then becomes pickable again in
  *  plain queue order — no head jump (ADR 0003) — to integrate and complete
  *  for real: completion is recorded only once the whole criteria are met. */
@@ -4655,7 +4708,7 @@ function assertDirectlyCancellableScope(db: Db, task: Task, blockingRootOf: Bloc
 }
 
 /** Human decompose (issue #129): the same mechanics as agent decompose
- *  (`decomposeTask` — one decision, children queue at the tail, the parent
+ *  (`decomposeTask` — one decision, children queue behind the parent's lineage, the parent
  *  returns to `todo` and blocks on the derived-unfinished-children rule until
  *  they all settle) with the registering worker fixed to `human` and no
  *  authority restrictions (GLOSSARY.md's Worker: "人間は全権限を持つ
@@ -5329,13 +5382,14 @@ export function mergeBackResolverFell(db: Db, target: string, carried: string, p
   );
 }
 
-/** ADR 0482 決定7 / ADR 0492 決定2: 解き手 `resolver` より先にいる、保護ブランチ `protectedRef` との未決着の根の解き手(`isRootResolver`)の id ——
+/** ADR 0482 決定7 / ADR 0492 決定2: 解き手 `resolverId` より先にいる、保護ブランチ `protectedRef` との未決着の根の解き手(`isRootResolver`)の id ——
  *  走っているか、盤面の pickup 順(sort_key)で前にいる。merge back の解き手は数えない。 */
-export function rootResolversAhead(db: Db, resolver: Pick<Task, "id" | "sort_key">, protectedRef: string): string[] {
+export function rootResolversAhead(db: Db, resolverId: string, protectedRef: string): string[] {
   const ahead = db
-    .prepare(`SELECT t.id FROM tasks t WHERE ${unsettledSql("t.status")} AND ${resolverSql("t")} AND t.id <> ? AND (t.status = 'in_progress' OR t.sort_key < ?) ORDER BY t.sort_key`)
+    .prepare(`SELECT t.id FROM tasks t WHERE ${unsettledSql("t.status")} AND ${resolverSql("t")} AND t.id <> @resolverId
+       AND (t.status = 'in_progress' OR t.sort_key < (SELECT sort_key FROM tasks WHERE id = @resolverId)) ORDER BY t.sort_key`)
     .pluck()
-    .all(resolver.id, resolver.sort_key) as string[];
+    .all({ resolverId }) as string[];
   return ahead.filter((id) => isRootResolver(db, id, protectedRef));
 }
 
@@ -6216,16 +6270,15 @@ export function getTask(db: Db, id: string): Task | undefined {
   return row && rowToTask(row);
 }
 
-/** The task most recently registered under `parentId` — registration always
- *  assigns a new max(sort_key), so "latest" is just the highest sort_key
- *  among the parent's children. Used by the human decompose API route (issue
+/** The task most recently registered under `parentId`, by insertion order —
+ *  sort_key would name another child once a human has moved one. Used by the human decompose API route (issue
  *  #129) to report back whichever landed: a plain work child, or (when
  *  decomposeTask required approval) the
  *  pending-child approval question it registered instead — either way, the
  *  same single-Task response shape the plain registration door already has. */
 export function latestChild(db: Db, parentId: string): Task | undefined {
   const row = db
-    .prepare(`SELECT *, ${taskTierNamesSql("tasks")} FROM tasks WHERE parent_id = ? ORDER BY sort_key DESC LIMIT 1`)
+    .prepare(`SELECT *, ${taskTierNamesSql("tasks")} FROM tasks WHERE parent_id = ? ORDER BY rowid DESC LIMIT 1`)
     .get(parentId) as TaskRow | undefined;
   return row && rowToTask(row);
 }

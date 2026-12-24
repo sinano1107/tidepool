@@ -2,15 +2,17 @@ import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { resolveBoardPlaces } from "../src/board-home.js";
 import { openDb } from "../src/db.js";
+import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { completeTask, getTask, listChildren, registerTask } from "../src/tasks.js";
-import { api, bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, quarantineTestAgent, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
 it("complete_task stores a work task's completion report and ordered tree context", async () => {
   t = await bootTidepool();
+  quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME); // its review would take the slot first (ADR 0524 決定1)
   const first = (
     await api(t.baseUrl, "POST", "/api/tasks", {
       type: "work",

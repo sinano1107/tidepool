@@ -358,7 +358,7 @@ const TASK_FAILURES = [
 
 const taskFailureKind = (err: unknown): SpawnFailure["kind"] => TASK_FAILURES.find(([type]) => err instanceof type)?.[1];
 
-/** Hourly poll: if the slot is free, hand the queue head (lowest sort_key todo)
+/** Hourly poll: if the slot is free, hand the pickable head (`nextSlotTask`)
  *  to the worker and mark it in_progress. */
 export function startScheduler(deps: {
   db: Db;

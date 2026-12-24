@@ -6,7 +6,6 @@ import {
   BuiltInAgentNotEditableError,
   InvalidAgentIconError,
 } from "./agent-create.js";
-import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { listTranslationUsage } from "./board-call-usage.js";
 import { boardHalts } from "./board-halt.js";
@@ -20,22 +19,22 @@ import {
 } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { type ChildDraftContext, draftCompletion, draftTask } from "./draft.js";
-import { advanceLogCursor, getLogCursor, hideTaskCheckoutLocations, listEventsForHumans, withCheckoutLocationsHidden } from "./events.js";
+import { advanceLogCursor, hideTaskCheckoutLocations, listEventsForHumans } from "./events.js";
 import { applyExecutionSettingsChange, executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
 import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
+import { humanMemoryDoor } from "./human-memory-door.js";
+import { readDecisionLog } from "./human-reads.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
   addIssueCommentThroughHumanDoor,
   answerInputSchema,
-  assertMemoryReferencesKnown,
   cancelThroughHumanDoor,
   completeThroughHumanDoor,
   editThroughHumanDoor,
   type GateFailure,
-  gatedHumanEntryInput,
   humanCompletionInputSchema,
   listMemoryEntriesForHuman,
   placeThroughHumanDoor,
@@ -50,32 +49,20 @@ import type { IssueContentCache, Live } from "./issue-view.js";
 import { blockingRootOf, landingState, mergedPrRootIdsWithUnfinishedLandingInWorkspace, prRootIdsWithUnpushedContentInWorkspace, taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace, taskIdsBeingLandedInWorkspace } from "./landing.js";
 import {
   changeMemorySettings,
-  currentDeclarations,
-  defineMemoryBranch,
-  foldMemoryEntries,
-  HUMAN_AUTHOR,
   humanBehaviorSchema,
   humanDefinitionSchema,
   humanExemplarSchema,
   humanKnowledgeSchema,
-  invalidateMemoryEntry,
   invalidationSchema,
   memoryBranchMoveSchema,
   memoryFoldSchema,
   memoryListFilterSchema,
   memoryMoveSchema,
   memorySettingsChangeSchema,
-  memoryWriteDeps,
-  moveMemory,
-  moveMemoryBranch,
   OneTreeError,
   previewCase,
   questionAnnotations,
   readMemorySettings,
-  recordBehavior,
-  recordExemplar,
-  recordKnowledge,
-  restoreMemoryEntry,
 } from "./memory.js";
 import {
   changeMetaReviewSettings,
@@ -142,9 +129,9 @@ import {
   listYourTasks,
   moveTask,
   nextSlotTask,
-  passedCompletionId,
   placedRoots,
   presentTask,
+  queueDescendants,
   type RecipientRegistry,
   type Task,
   taskHistoryRows,
@@ -169,7 +156,6 @@ import {
   closeTriageSessionOnly,
   commitTriage,
   consumePendingDump,
-  listLog,
   listPendingDumps,
   listScratchpad,
   raiseObjection,
@@ -179,7 +165,7 @@ import {
   TriageError,
   triagePreview,
 } from "./triage.js";
-import type { AllowlistRefusalSummary, WireContract } from "./wire-contract.js";
+import type { WireContract } from "./wire-contract.js";
 import {
   buildWorkspaceResolver,
   heldCheckoutPath,
@@ -679,6 +665,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     workspacesDir,
   } = deps;
   const { issueContent, vapidPublicKey, hostSkills, githubTokenFile, translationClient, retrospectiveCalls } = http;
+  const memoryDoor = humanMemoryDoor(deps, "webui");
   const router = Router();
   router.use(json());
   /** 「この行は全 entry が除外されているか」。scheduler の poll が同じ式を、同じ
@@ -1336,18 +1323,12 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     // entry is excluded) must not swallow the human's first ↑.
     const headBefore = pickableHead()?.id;
     const moved = moveTask(db, task, after, clock.now(), HUMAN_ACTOR_ID, "webui");
-    // "run now" is specifically a todo already at the pickable head, moved to
-    // the head again — an explicit immediate-poll trigger (issue #82
-    // follow-up). Promoting a *different* task to the head is pure
-    // reordering: it never itself forces a pickup attempt, waiting instead
-    // for the next natural trigger (the running task's teardown freeing the
-    // slot, or the hourly tick — ADR 0119) — otherwise every reorder, drag
-    // included, would silently double as a pickup request. No pickable candidate at all → nothing to match,
-    // so nothing fires.
-    if (after === null && moved.status === "todo" && headBefore === task.id) {
-      pollNow();
-    }
-    sendJson(res, presentTask(db, moved, defaultAgentName, auditorName, interviewerName));
+    // A move that changes the pickable head waits for the next natural trigger (ADR 0119) — else every drag would double as a pickup request (ADR 0524 決定5)
+    const poll_fired =
+      after === null && headBefore !== undefined && pickableHead()?.id === headBefore &&
+      (headBefore === task.id || queueDescendants(db, task.id).some(({ id }) => id === headBefore));
+    if (poll_fired) pollNow();
+    sendJson(res, { ...presentTask(db, moved, defaultAgentName, auditorName, interviewerName), poll_fired } satisfies WireContract["POST /api/tasks/:id/move"]);
   });
 
   // The shared human door owns lookup, registry checks, and domain rules;
@@ -1614,30 +1595,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   // the decision log: events narrowed to human-facing kinds, oldest first,
   // plus the human's read position
   router.get("/log", (_req, res) => {
-    const cursor = getLogCursor(db);
-    // task ごとに1回だけ引く
-    const passedIds = new Map<string, number | undefined>();
-    const passedId = (taskId: string) => {
-      if (!passedIds.has(taskId)) passedIds.set(taskId, passedCompletionId(db, getTask(db, taskId)!));
-      return passedIds.get(taskId);
-    };
-    const allowlistRefusals = new Map<string, AllowlistRefusalSummary | null>();
-    const allowlistRefusalsOf = (taskId: string) => {
-      if (!allowlistRefusals.has(taskId)) allowlistRefusals.set(taskId, allowlistRefusalSummary(db, taskId));
-      return allowlistRefusals.get(taskId)!;
-    };
-    // ADR 0485 決定3: 判断ログは event を人間に出す面 —— task の checkout の在り処を伏せる
-    const entries = withCheckoutLocationsHidden(db, listLog(db, workspace?.name)).map((entry) => ({
-      ...entry,
-      // A human-authored entry remains in the log and can still be objected
-      // to, but it is never new information to that same single human.
-      unread: entry.actor_id !== HUMAN_ACTOR_ID && entry.id > cursor,
-      // ADR 0466 決定6・9: WebUI の完了の行の展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す
-      passed_completion: entry.payload.kind === "completion_reported" && passedId(entry.task_id) === entry.id,
-      // ADR 0490 決定5: 完了報告の行は、その task の全 session の許可リストの拒否を載せる
-      allowlist_refusals: entry.payload.kind === "completion_reported" ? allowlistRefusalsOf(entry.task_id) : null,
-    }));
-    sendJson(res, { entries, cursor } satisfies WireContract["GET /api/log"]);
+    sendJson(res, readDecisionLog(db, workspace?.name, {}) satisfies WireContract["GET /api/log"]);
   });
 
   router.post("/log/cursor", (req, res) => {
@@ -1819,10 +1777,10 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return { id } satisfies WireContract["POST /api/settings/meta-review/first"];
     }),
   );
-  router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, (input) => recordKnowledge(db, memoryWriteDeps(currentDeclarations(deps)), gatedHumanEntryInput(deps, input), "webui", clock.now())));
-  router.post("/settings/memory/definitions", validatedWrite(humanDefinitionSchema, (input) => defineMemoryBranch(db, currentDeclarations(deps), gatedHumanEntryInput(deps, input), "webui", clock.now())));
-  router.post("/settings/memory/behaviors", validatedWrite(humanBehaviorSchema, (input) => recordBehavior(db, currentDeclarations(deps), gatedHumanEntryInput(deps, input), "webui", clock.now())));
-  router.post("/settings/memory/exemplars", validatedWrite(humanExemplarSchema, (input) => recordExemplar(db, currentDeclarations(deps), gatedHumanEntryInput(deps, input), "webui", clock.now())));
+  router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, memoryDoor.recordKnowledge));
+  router.post("/settings/memory/definitions", validatedWrite(humanDefinitionSchema, memoryDoor.defineBranch));
+  router.post("/settings/memory/behaviors", validatedWrite(humanBehaviorSchema, memoryDoor.recordBehavior));
+  router.post("/settings/memory/exemplars", validatedWrite(humanExemplarSchema, memoryDoor.recordExemplar));
   // ADR 0153 決定3: Exemplar の anchor を選ぶための case 描画。読むだけだが検査と DomainError の写し方は書き込みと同じ
   router.get(
     "/settings/memory/cases/:event_id",
@@ -1832,26 +1790,16 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   );
   router.post(
     "/settings/memory/entries/:entry_id/invalidate",
-    validatedWrite(invalidationSchema.extend({ entry_id: z.coerce.number().int().positive() }), (input) => ({
-      event_id: invalidateMemoryEntry(db, input, HUMAN_ACTOR_ID, "webui", clock.now()),
-    })),
+    validatedWrite(invalidationSchema.extend({ entry_id: z.coerce.number().int().positive() }), memoryDoor.invalidate),
   );
-  // ADR 0162 決定1: 既にある後継への畳み。畳んだ者(human)は無効化 event の activity に載る
-  router.post("/settings/memory/fold", validatedWrite(memoryFoldSchema, (input) => foldMemoryEntries(db, currentDeclarations(deps), { ...input, author: HUMAN_AUTHOR }, "webui", clock.now())));
-  // ADR 0162 決定4: 盤面が本文を写す移動。移した者(human)は event の activity に載り、書き手は旧を継ぐ
+  router.post("/settings/memory/fold", validatedWrite(memoryFoldSchema, memoryDoor.fold));
   router.post(
     "/settings/memory/entries/:entry_id/move",
-    validatedWrite(memoryMoveSchema.extend({ entry_id: z.coerce.number().int().positive() }), ({ entry_id, workspace, path }) => {
-      assertMemoryReferencesKnown(deps, { workspace });
-      return moveMemory(db, currentDeclarations(deps), { entry_id, scope: workspace, path, mover: HUMAN_AUTHOR }, "webui", clock.now());
-    }),
+    validatedWrite(memoryMoveSchema.extend({ entry_id: z.coerce.number().int().positive() }), memoryDoor.move),
   );
-  // ADR 0163: 無効化済みのエントリの本文の側を同じ置き場に写す復元。復元した者(human)は作成 event の activity に載る
   router.post(
     "/settings/memory/entries/:entry_id/restore",
-    validatedWrite(z.object({ entry_id: z.coerce.number().int().positive() }), ({ entry_id }) =>
-      restoreMemoryEntry(db, currentDeclarations(deps), { entry_id, restorer: HUMAN_AUTHOR }, "webui", clock.now()),
-    ),
+    validatedWrite(z.object({ entry_id: z.coerce.number().int().positive() }), memoryDoor.restore),
   );
   // ADR 0164 決定5 / ADR 0172 決定3: 撃ち直しを打ち切った振り返り Board call(起草・第2回の帰責・配分評価)。
   // Retry / Dismiss は打ち切りの行にだけ効き、他は DomainError で 400
@@ -1871,14 +1819,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     "/settings/execution/halted-refires/:refire/:target/dismiss",
     validatedWrite(haltedRefireKey, (key) => ({ event_id: markHaltedRefire(db, "refire_dismissed", key, "webui", clock.now()) })),
   );
-  router.post(
-    "/settings/memory/branches/move",
-    // 門は行き先だけ —— 移動元が消えた workspace の孤立を生きた置き場へ移せるように(ADR 0173 決定2)
-    validatedWrite(memoryBranchMoveSchema, ({ workspace, path, to_workspace, to_path, merge }) => {
-      assertMemoryReferencesKnown(deps, { workspace: to_workspace });
-      return moveMemoryBranch(db, currentDeclarations(deps), { scope: workspace, path, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, "webui", clock.now());
-    }),
-  );
+  router.post("/settings/memory/branches/move", validatedWrite(memoryBranchMoveSchema, memoryDoor.moveBranch));
 
   router.get("/settings/timezone", (_req, res) => {
     sendJson(res, { tz: getQuietHours(db).tz } satisfies WireContract["GET /api/settings/timezone"]);

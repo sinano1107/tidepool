@@ -20,7 +20,7 @@ const decomposition = {
   ],
 };
 
-it("decompose queues the children at the tail, blocks the parent, and releases the slot", async () => {
+it("decompose queues the children in order behind the parent, blocks the parent, and releases the slot", async () => {
   t = await bootTidepool();
   const parent = await registerWork(t, "build the toolchain");
   await t.clock.advance(HOUR); // parent picked up into the slot
@@ -29,7 +29,7 @@ it("decompose queues the children at the tail, blocks the parent, and releases t
   expect(res.isError ?? false).toBe(false);
   await client.close();
 
-  // children joined the queue tail in the given order, linked to the parent
+  // children joined the queue in the given order, linked to the parent
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.map((x: any) => x.title)).toEqual([
     "build the toolchain",
@@ -222,7 +222,7 @@ it("the log is a filtered view of the event stream, not a copy in its own table"
   // the same records, byte for byte — same ids, same payloads, same
   // timestamps; the log view additionally carries resolved `workspace`
   // (issue #44), `unread` (ADR 0065), `objections` (ADR 0085), and the
-  // latest attribution `cause` (ADR 0115) with its `wrong_memory_entries` (ADR 0166) and `evidence` (ADR 0213), and the containing session `worker_spawned_event_id` (#953), and the Interview mark `interview` (ADR 0268), and `passed_completion` (ADR 0466)
+  // latest attribution `cause` (ADR 0115) with its `wrong_memory_entries` (ADR 0166) and `evidence` (ADR 0213), and the containing session `worker_spawned_event_id` (#953), and the Interview mark `interview` (ADR 0268), and `no_work_repair` (ADR 0301), and `passed_completion` (ADR 0466), and `allowlist_refusals` (ADR 0490)
   // presentation annotations that the raw event view doesn't have
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
   const humanFacing = events.filter((e: any) =>
