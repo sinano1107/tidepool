@@ -10,7 +10,7 @@ import { approvalAnnotation, type BoardTask, getTask, heldCheckoutTotals, holdsC
 import { type LogEntry, listLog } from "./triage.js";
 import type { AllowlistRefusalSummary } from "./wire-contract.js";
 
-/** 口が欄を返さないことの出所(ADR 0525 決定1): 省くと決めた ADR の番号か、省くかを決める issue の番号。 */
+/** 口が欄を返さないこと(ADR 0525 決定1)か、返す欄に説明が無いこと(決定8)の出所: そう決めた ADR の番号か、どうするかを決める issue の番号。 */
 export type OmissionSource = { kind: "decided"; adr: string } | { kind: "undecided"; issue: number };
 
 /** 人間面の口が、ある読みから返さない欄の宣言。宣言した欄は計算もされず、行を消せばその欄が応答に載る(ADR 0525 決定1)。 */
