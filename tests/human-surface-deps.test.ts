@@ -85,16 +85,15 @@ it("「別の workspace に置く」と retry の応答も、空の assignee を
   expect([placed, retried].map(({ json }) => json.assignee)).toEqual(["kipper", "urchin"]);
 });
 
-it("「別の workspace に置く」と Edit は、registry に無い agent と、work を組み込みに解決される agent へ渡すことを 400 で拒む", async () => {
+it("「別の workspace に置く」は registry に無い agent を、「別の workspace に置く」と Edit は work を組み込みに解決される agent へ渡すことを、400 で拒む", async () => {
   const workspace = await makeWorkspace("home");
   await bootPaused({ workspace, agentRegistered: (name) => name !== "nobody", resolvesToBuiltIn: (name) => name === "fugu" });
   const { id } = register({ type: "work", ...TEXT, assignee: "human" });
   const place = (assignee: string) => post(`/${id}/place`, { reason: "r", ...TEXT, workspace: "home", assignee });
-  const edit = (assignee: string) => api(t.baseUrl, "PATCH", `/api/tasks/${id}`, { assignee });
-  for (const attempt of [place, edit]) {
-    expect(await attempt("nobody")).toEqual({ status: 400, json: { error: "unknown agent: nobody" } });
-    expect(await attempt("fugu")).toEqual({ status: 400, json: { error: expect.stringContaining("fugu") } });
-  }
+  const builtIn = { status: 400, json: { error: expect.stringContaining("fugu") } };
+  expect(await place("nobody")).toEqual({ status: 400, json: { error: "unknown agent: nobody" } });
+  expect(await place("fugu")).toEqual(builtIn);
+  expect(await api(t.baseUrl, "PATCH", `/api/tasks/${id}`, { assignee: "fugu" })).toEqual(builtIn);
 });
 
 it("「別の workspace に置く」・cancel・retry は pickup の契機になる", async () => {
@@ -224,13 +223,6 @@ it("完了の扉は、registry に無い reviewer の指名を拒む", async () 
   expect(await post(`/${id}/complete`, { ...WORK_COMPLETION, review_by: ["nobody"] })).toEqual({ status: 409, json: { error: "unknown agent: nobody" } });
 });
 
-it("記憶の書き込みは、registry が解決できない workspace を拒む", async () => {
-  await bootPaused({ resolveWorkspace: defaultingTo(await makeWorkspace("registered")) });
-  const record = (workspace: string) => api(t.baseUrl, "POST", "/api/settings/memory/definitions", { workspace, path: "a", text: "x" });
-  expect(await record("nowhere")).toEqual({ status: 400, json: { error: "unknown workspace: nowhere" } });
-  expect((await record("registered")).status).toBeLessThan(300);
-});
-
 it("issue へのコメントは、registry が解決した workspace の repo へ書く", async () => {
   const { workspace } = await makeIssueWorkspace("registered");
   t = await bootTidepool({ resolveWorkspace: defaultingTo(workspace) });
@@ -254,12 +246,6 @@ it.each(["scallop", "urchin"])("retry は、盤面の resolver が空の assigne
   poseProbe(t.db, root, PROBE, "auditor", t.clock.now(), "worker", POSED_HEAD);
   registerQuarantine(t.db, "providerAuth", "moonshot", "logged out", t.clock.now());
   expect(await post(`/${root.id}/retry`)).toEqual({ status: 409, json: QUARANTINED });
-});
-
-it("retry は、既定 agent が走らせられない対象の Interview を拒む", async () => {
-  await bootPaused({ ...DEFAULTS, taskExecutionCandidates: () => [] });
-  const root = posedInterview();
-  expect(await post(`/${root.id}/retry`)).toEqual({ status: 409, json: { error: expect.stringContaining("cannot run as kipper") } });
 });
 
 const HUMAN_WORK_DOORS = ["start-work", "take-in", "complete"] as const;

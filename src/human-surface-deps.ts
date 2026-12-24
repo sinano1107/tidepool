@@ -42,18 +42,19 @@ export interface HumanSurfaceDeps {
   githubAuth?: GitHubAuth;
   landing: Landing;
   /** Assignee/workspace name candidates for the registration screen (issue
-   *  #12), resolved from the agent registry by the caller (main.ts) — the
-   *  API layer never touches the filesystem/git registry loader itself.
+   *  #12), resolved from the agent registry by the caller (main.ts) — neither
+   *  mouth touches the filesystem/git registry loader itself.
    *  A provider, not a snapshot: it is called per request so an agent or
    *  workspace created through the settings surface (issue #72/#57) shows up
    *  on the register screen without a server restart. Absent → no registry
    *  configured, so no candidates to suggest. 宛先の question の候補(ADR 0459 決定5)もここから読む。 */
   registryCandidates?: () => RegistryCandidates | undefined;
-  /** The LLM draft seam (issue #12). Absent → /tasks/draft reports the LLM
-   *  as unreachable. */
+  /** The LLM draft seam (issue #12), also the registration door's issue
+   *  inspection (issue #49). Absent → HTTP's /tasks/draft reports the LLM as
+   *  unreachable, and an issue is registered from either mouth uninspected. */
   draftClient?: DraftClient;
   /** The board's default agent name (ADR 0012 / issue #36), mirroring
-   *  `workspace?.name` above — gates `/api/queue`'s `skipped` display on
+   *  `workspace?.name` above — gates `/api/queue`'s and `list_queue`'s `skipped` display on
    *  agent-name quarantine the same way `workspace` gates it on workspace
    *  quarantine. Absent → no agent tracking exists, so the gate is skipped
    *  entirely (nextSlotTask's own shape). */
@@ -84,7 +85,7 @@ export interface HumanSurfaceDeps {
    *  所属の印を見て、回答の口(`submitAnswer`)の merge の回答の最初の撮りも同じ項で見る(ADR 0399 決定7)。 */
   boardState?: BoardState;
   /** The board's Auditor pointer (GLOSSARY.md / issue #15 layer 2), threaded to
-   *  `/api/queue`'s `skipped` display: a `review` task's unset assignee gates
+   *  `/api/queue`'s and `list_queue`'s `skipped` display: a `review` task's unset assignee gates
    *  on this pointer's quarantine instead of `defaultAgentName` (issue #42,
    *  `listQueue`'s own `typeAwareDefaultAgentSql`). Same shape as
    *  `defaultAgentName` above — absent, this gate is skipped for the review
@@ -92,23 +93,25 @@ export interface HumanSurfaceDeps {
   auditorName?: string;
   /** Interview の root の空の assignee が解決する先(ADR 0269 決定2)。Absent → `DEFAULT_INTERVIEWER_NAME`。 */
   interviewerName?: string;
-  /** The settings surface's workspace verbs (issue #57), threaded in by
+  /** The workspace settings verbs (issue #57), threaded in by
    *  main.ts with the registry clone / base dir / GitHub deps already bound —
-   *  the API layer never touches the registry clone itself. Absent (or a verb
+   *  neither mouth touches the registry clone itself. Absent (or a verb
    *  absent — tests fake them singly) → not configured, the route reports
    *  503 and the tool an error. */
   workspaceAdmin?: Partial<WorkspaceAdmin>;
-  /** The settings surface's agent verbs (issue #71), workspaceAdmin's twin —
+  /** The agent settings verbs (issue #71), workspaceAdmin's twin —
    *  threaded in by main.ts with the registry clone already bound. Absent (or
    *  a verb absent — tests fake them singly) → not configured, the route
-   *  reports 503. */
+   *  reports 503 and the tool an error. */
   agentAdmin?: Partial<AgentAdmin>;
   /** 回答の口が読む task の agent の決裁権(ADR 0448 決定4 ③の割り当て直せる保守役)。Absent → 制限しない。 */
   resolveAuthority?: SubmitAnswerDeps["resolveAuthority"];
-  /** The settings surface's profile verbs (issue #77), agentAdmin's twin —
+  /** The profile settings verbs (issue #77), agentAdmin's twin —
    *  threaded in by main.ts with the registry clone already bound. The danger
-   *  gate lives inside these verbs (ADR 0061 決定1); this layer only maps their
-   *  `ProfileConfirmationRequiredError` to a 409. Absent (or a verb absent —
-   *  tests fake them singly) → not configured, the route reports 503. */
+   *  gate lives inside these verbs (ADR 0061 決定1); each mouth only maps their
+   *  `ProfileConfirmationRequiredError` — HTTP to a 409, MCP to a tool error
+   *  that points at the WebUI (ADR 0088). Absent (or a verb absent — tests
+   *  fake them singly) → not configured, the route reports 503 and the tool
+   *  an error. */
   profileAdmin?: Partial<ProfileAdmin>;
 }
