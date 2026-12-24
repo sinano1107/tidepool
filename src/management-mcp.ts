@@ -21,7 +21,7 @@ import {
   withAgentTiers,
 } from "./execution-setting.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { type OmissionSource, questionAnnotations, readDecisionLog, readQueue } from "./human-reads.js";
+import { type OmissionSource, type questionAnnotations, readBoard, readDecisionLog, readQueue, readTask } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
@@ -41,7 +41,6 @@ import {
   submitAnswer,
   takeInWorkThroughHumanDoor,
 } from "./human-verbs.js";
-import { blockingRootOf } from "./landing.js";
 import {
   JUDGED_AFTER_THE_EDIT,
   MEMORY_BRANCHES_DESCRIPTION,
@@ -103,14 +102,11 @@ import { listHaltedRefires, markHaltedRefire, refireKeySchema } from "./retrospe
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import {
   type BoardTask,
-  directCancelDiscards,
   getTask,
-  listBoard,
   listYourTasks,
-  presentTask,
   type Unstored,
 } from "./tasks.js";
-import { buildWorkspaceResolver, humanWorkbenchDisplay, resolveWorkspacesBaseDir, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "./workspace.js";
+import { UnknownWorkspaceError, WorkspaceRepoMismatchError } from "./workspace.js";
 import {
   BoardNamedProtectedBranchError,
   BoardStateOverlapError,
@@ -321,17 +317,12 @@ const TASK_ACK_DESCRIPTION = "Returns the task's id, type, status, assignee and 
 
 function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   const tierDescriptions = tierFieldDescriptions(deps.db);
-  // 閉じた根に塞がれた子(ADR 0265 決定6)—— scheduler と同じ1本
-  const blockingRoot = blockingRootOf(deps.db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
-  /** その task を直接 cancel したときに捨てられる done の work(ADR 0271 決定5)。閉じた根の述語は cancel の門と同じ1本。 */
-  const discardsOf = (taskId: string) => directCancelDiscards(deps.db, getTask(deps.db, taskId)!, blockingRoot);
   const memoryDoor = humanMemoryDoor(deps, "mcp");
   const settingsDoor = humanSettingsDoor(deps, "mcp");
   const server = wrapEveryVerb(
     new McpServer({ name: "tidepool-management", version: "0.0.0" }, { instructions: MANAGEMENT_MCP_INSTRUCTIONS }),
     { db: deps.db, clock: deps.clock, surface: "management" },
   );
-  // issue #1179: 各口は対応する HTTP の口(GET /api/tasks・GET /api/tasks/:id)と同じ注釈を持つ
   server.registerTool(
     "list_board",
     {
@@ -340,13 +331,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     },
     async (input) =>
       readBudgeted("list_board", input, (read) =>
-        packItems(
-          read,
-          "tasks",
-          listBoard(deps.db, deps.defaultAgentName, deps.auditorName, deps.interviewerName).map((task) =>
-            task.type === "question" ? { ...task, ...questionAnnotations(deps.db, task, deps) } : { ...task, discards: discardsOf(task.id) },
-          ),
-        ),
+        packItems(read, "tasks", readBoard(deps, { nonQuestion: { landing_state: { kind: "undecided", issue: 3817 } } })),
       ),
   );
   // ADR 0068 決定3: the envelope is this ADR's real fix — an agent reading the
@@ -392,13 +377,14 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         if (read.args.task_id === undefined) throw new DomainError("pass task_id, or next from a previous get_task");
         const task = getTask(deps.db, read.args.task_id);
         if (!task) throw new DomainError("task not found");
-        const presented = presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName);
-        const envelope = {
-          ...presented,
-          ...(task.type === "question" ? questionAnnotations(deps.db, task, deps) : { discards: discardsOf(task.id) }),
-          // ADR 0374 決定2: 人間担当の work 自身の作業台の在り処とコマンド —— HTTP の task の読みと同じ
-          ...(presented.has_task_branch && humanWorkbenchDisplay(resolveWorkspacesBaseDir(deps.workspacesDir), task)),
-        };
+        const envelope = readTask(deps, task, {
+          landing_state: { kind: "undecided", issue: 3817 },
+          human_stops: { kind: "undecided", issue: 3817 },
+          placed_roots: { kind: "undecided", issue: 3817 },
+          blocking_root: { kind: "undecided", issue: 3817 },
+          interview_room: { kind: "undecided", issue: 3817 },
+          posed_head: { kind: "undecided", issue: 3817 },
+        });
         return packItems(read, "events", listEventsForHumans(deps.db, task.id).reverse(), envelope, { resumeByKey: getTaskResumesByKey });
       }),
   );

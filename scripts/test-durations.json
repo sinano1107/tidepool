@@ -463,7 +463,6 @@
   "tests/task-checkout.test.ts": 162.2,
   "tests/task-completion-records-shape.test.ts": 0.2,
   "tests/task-detail-assignee.test.ts": 0.4,
-  "tests/task-detail-blocking-root.test.ts": 0.2,
   "tests/task-execution-request-boundary.test.ts": 1.3,
   "tests/task-execution-request-columns.test.ts": 0,
   "tests/task-execution-request.test.ts": 0,

@@ -25,7 +25,7 @@ import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { pickupInputs, questionAnnotations, readDecisionLog, readQueue, readQueueFrame } from "./human-reads.js";
+import { pickupInputs, readBoard, readDecisionLog, readQueue, readQueueFrame, readTask } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
@@ -46,7 +46,7 @@ import {
   takeInWorkThroughHumanDoor,
 } from "./human-verbs.js";
 import type { IssueContentCache, Live } from "./issue-view.js";
-import { blockingRootOf, landingState, mergedPrRootIdsWithUnfinishedLandingInWorkspace, prRootIdsWithUnpushedContentInWorkspace, taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace, taskIdsBeingLandedInWorkspace } from "./landing.js";
+import { mergedPrRootIdsWithUnfinishedLandingInWorkspace, prRootIdsWithUnpushedContentInWorkspace, taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace, taskIdsBeingLandedInWorkspace } from "./landing.js";
 import {
   changeMemorySettings,
   humanBehaviorSchema,
@@ -112,22 +112,15 @@ import {
   type BoardTask,
   countUnsettledTasksReferencing,
   countUnsettledWorkAssignedTo,
-  directCancelDiscards,
   getTask,
   holdsCheckout,
-  interviewRoomPath,
-  latestPosedProbe,
-  listBoard,
   listChildren,
   listYourTasks,
   moveTask,
   nextSlotTask,
-  placedRoots,
   presentTask,
   queueDescendants,
-  type RecipientRegistry,
   type Task,
-  taskHistoryRows,
 } from "./tasks.js";
 import { PRIORITIES } from "./tier.js";
 import type { TranslationClient } from "./translate.js";
@@ -160,8 +153,6 @@ import type { WireContract } from "./wire-contract.js";
 import {
   buildWorkspaceResolver,
   heldCheckoutPath,
-  humanWorkbenchDisplay,
-  resolveWorkspacesBaseDir,
   UnknownWorkspaceError,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
@@ -651,15 +642,12 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     workspaceAdmin,
     agentAdmin,
     profileAdmin,
-    workspacesDir,
   } = deps;
   const { issueContent, vapidPublicKey, hostSkills, githubTokenFile, translationClient, retrospectiveCalls } = http;
   const memoryDoor = humanMemoryDoor(deps, "webui");
   const settingsDoor = humanSettingsDoor(deps, "webui");
   const router = Router();
   router.use(json());
-  // 閉じた根に塞がれた子(ADR 0265 決定6)—— task 1件の読みも scheduler と同じ1本を通る
-  const blockingRoot = blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace));
 
   router.post("/tasks", async (req, res) => {
     const parsed = registerTaskSchema.safeParse(req.body);
@@ -2034,19 +2022,9 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     issueContent.present(task, github, displayWorkspace(task.workspace), () => clock.now());
   const presentLive = <T extends BoardTask>(tasks: T[]): Promise<Array<Live<T>>> => Promise.all(tasks.map(presentLiveIssue));
 
-  // ADR 0092 決定4: question 行は「一般 question」と「着地 question」に分かれて出る。
-  // 着地 question は `landing` を持ち、その `blocked_by` が回答可否そのもの — 判定は
-  // ここ(盤面)で行い、WebUI は描画だけを担う。
-  // 宛先の question の候補は、宛先の question を読むときだけ registry から(ADR 0459 決定5)
-  const recipientRegistry: RecipientRegistry = { registryCandidates, defaultAgentName };
   router.get("/tasks", async (_req, res) => {
-    const board = await presentLive(listBoard(db, defaultAgentName, auditorName, interviewerName));
-    sendJson(
-      res,
-      board.map((task) =>
-        task.type === "question" ? { ...task, ...questionAnnotations(db, task, recipientRegistry) } : { ...task, landing_state: landingState(db, task) },
-      ) satisfies WireContract["GET /api/tasks"],
-    );
+    const board = readBoard(deps, { nonQuestion: { discards: { kind: "undecided", issue: 3817 } } });
+    sendJson(res, (await presentLive(board)) satisfies WireContract["GET /api/tasks"]);
   });
 
   // the persistent your-tasks list (issue #13): every unsettled human-
@@ -2096,25 +2074,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(404), { error: "task not found" });
       return;
     }
-    const row = presentTask(db, task, defaultAgentName, auditorName, interviewerName);
-    const presented = await issueContent.present(row, github, displayWorkspace(row.workspace), () => clock.now(), true);
-    // push の単体ビューは親の行を持たない — 承認 question・着地 question の判定は一覧と同じくここで載せる
-    sendJson(res, {
-      ...presented,
-      human_stops: taskHistoryRows(db, task.id).flatMap(({ id, entry }) => "stopped_by_human" in entry ? [{ id, ...entry.stopped_by_human }] : []),
-      // ADR 0384 決定3: 分解元の側から、ここから別の workspace に置いた根を辿る(根の側は origin_task_id)
-      placed_roots: placedRoots(db, task.id),
-      ...(task.type === "question"
-        ? questionAnnotations(db, task, recipientRegistry)
-        : { landing_state: landingState(db, task), discards: directCancelDiscards(db, task, blockingRoot) }),
-      // ADR 0413 決定3: 塞ぐ根の理由は、保存された status が todo の task に返す(キューは todo / skipped と見える行に当てる)。キューに載らない
-      // 人間担当の task は走らせる側が盤面でないので返さない(`listQueue` と同じ線)。question には述語が当たらない
-      ...(task.status === "todo" && task.assignee !== HUMAN_ACTOR_ID && { blocking_root: blockingRoot(task) ?? undefined }),
-      // 見えないことだけが穴(ADR 0082 の線): Interview の root の面接室のホスト上の在り処と、受験者が分岐する出題の head(ADR 0273 決定1・3)
-      ...(task.type === "interview" && { interview_room: interviewRoomPath(db, task.id) ?? null, posed_head: latestPosedProbe(db, task.id)?.head ?? null }),
-      // ADR 0374 決定2: 人間担当の work 自身の作業台の在り処(完了の dialog が text C4 で言う)と、開いている間のコマンド
-      ...(presented.has_task_branch && humanWorkbenchDisplay(resolveWorkspacesBaseDir(workspacesDir), task)),
-    } satisfies WireContract["GET /api/tasks/:id"]);
+    const row = readTask(deps, task, {});
+    sendJson(res, (await issueContent.present(row, github, displayWorkspace(row.workspace), () => clock.now(), true)) satisfies WireContract["GET /api/tasks/:id"]);
   });
 
   // ADR 0403 決定5: 人間の要求が読めない registry に当たったら、止まりは読み込みの1点が立て済み —— 要求にはその場で理由を返す
