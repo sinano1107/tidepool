@@ -2,9 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { advanceLogCursor, appendEvent } from "../src/events.js";
-import { readDecisionLog } from "../src/human-reads.js";
-import { logDecision, registerTask, type Task } from "../src/tasks.js";
-import { api, bootTidepool, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, managementMcpClient, QUIET_EXIT, readFollowingNext, type Tidepool } from "./harness.js";
+import { readBoard, readDecisionLog, readTask, type TaskReadDeps } from "../src/human-reads.js";
+import { questionAnnotations } from "../src/memory.js";
+import { getTask, listBoard, logDecision, presentTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
+import { api, bootTidepool, completeOnTaskBranch, decomposeTaskViaWorker, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, interviewExaminee, makeWorkspace, managementMcpClient, QUIET_EXIT, readFollowingNext, recordTaskBranchCreated, type Tidepool } from "./harness.js";
+import { recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -65,6 +67,58 @@ it("許可リストの拒否は、通した完了かどうかによらず、task
   completeOnTaskBranch(db, task, "deckhand", at);
 
   expect(rows(db).map((e) => e.allowlist_refusals)).toEqual([REFUSALS, REFUSALS]);
+});
+
+/** 人間面の読みが元の行に足した欄。 */
+const added = (row: object, base: object) => Object.entries(row).filter(([field, value]) => !(field in base) && value !== undefined).map(([field]) => field).sort();
+
+it("一覧の行が盤面の行に足すのは、question なら question の注釈の全部、それ以外なら着地の状態と直接の cancel が捨てる成果だけ", () => {
+  const db = openDb(":memory:");
+  const question = failureQuestion(db, refusedWork(db).id, at);
+  const base = new Map(listBoard(db).map((row) => [row.id, row]));
+
+  const [work, asked] = readBoard({ db }, { nonQuestion: {} }).map((row) => added(row, base.get(row.id)!));
+
+  expect(work).toEqual(["discards", "landing_state"]);
+  expect(asked).toEqual(Object.keys(questionAnnotations(db, question)).sort());
+});
+
+const single = (deps: TaskReadDeps, task: { id: string }) => readTask(deps, getTask(deps.db, task.id)!, {});
+
+it("task 1件の読みは、停止と置いた根をどの行にも、着地の状態と直接の cancel が捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に足す", () => {
+  const db = openDb(":memory:");
+  const work = refusedWork(db);
+  const question = failureQuestion(db, work.id, at);
+  const byHand = registerTask(db, { type: "work", title: "by hand", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, at, ...HUMAN_WEBUI);
+  const started = registerTask(db, { type: "work", title: "started by hand", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, at, ...HUMAN_WEBUI);
+  recordTaskBranchCreated(db, started.id);
+  interviewExaminee(db, at);
+  const interview = listBoard(db).find((row) => row.type === "interview")!;
+  const fields = (task: { id: string }) => added(single({ db, workspacesDir: "/dev/null/workspaces" }, task), presentTask(db, task));
+
+  const notQuestion = ["discards", "human_stops", "landing_state", "placed_roots"];
+  expect(fields(work)).toEqual(notQuestion);
+  expect(fields(question)).toEqual([...Object.keys(questionAnnotations(db, question)), "human_stops", "placed_roots"].sort());
+  expect(fields(byHand)).toEqual(notQuestion);
+  expect(fields(started)).toEqual([...notQuestion, "workbench"]);
+  expect(fields(interview)).toEqual([...notQuestion, "interview_room", "posed_head"].sort());
+});
+
+it("塞ぐ根は、保存された status が todo で人間担当でない行に載る —— 盤面には blocked と見える、自分の子を待つ行にも載る", async () => {
+  const db = openDb(":memory:");
+  const workspace = await makeWorkspace("reef");
+  const root = refusedWork(db);
+  const child = (title: string, more: Partial<RegisterTaskInput> = {}) =>
+    registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", parent_id: root.id, ...more }, at, ...HUMAN_WEBUI);
+  const [todo, waiting, byHand, finished] = [child("todo"), child("waits for its own child"), child("by hand", { assignee: HUMAN_ACTOR_ID }), child("finished")];
+  decomposeTaskViaWorker(db, waiting, { reason: "split", children: [{ title: "part", purpose: "p", completion_criteria: "c" }] }, "deckhand", at);
+  completeOnTaskBranch(db, finished, "deckhand", at);
+  recordPrOpenedOutsideConvergence(db, completeOnTaskBranch(db, root, "deckhand", at), 1, at);
+  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at });
+
+  const rows = [todo, waiting, byHand, finished].map((task) => single({ db, workspace }, task));
+
+  expect(rows.map((row) => [row.status, row.blocking_root?.task_id])).toEqual([["todo", root.id], ["blocked", root.id], ["todo", undefined], ["done", undefined]]);
 });
 
 it("read_decision_log の行は GET /api/log の同じ行から宣言した欄だけを除いたもので、どちらの口も盤面に書かない", async () => {
