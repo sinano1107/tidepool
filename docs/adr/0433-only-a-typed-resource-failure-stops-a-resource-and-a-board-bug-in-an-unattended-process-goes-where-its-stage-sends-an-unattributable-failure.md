@@ -1,5 +1,7 @@
 # 資源を止めるのは型で名指された資源の故障だけ —— 無人の過程の盤面のバグは、その段が帰属の分からない失敗を送る先へ行く
 
+**Status 追記: 決定3 の「git の道具の失敗」には、git が ref を読めなかったこと(exit 0 で件を落とした、exit 1 で「無い」と同じ答えを返した)も入る([ADR 0526](0526-an-unreadable-ref-is-a-git-tool-failure-no-ref-is-absent-while-another-is-unreadable-and-a-write-whose-read-back-failed-keeps-its-announcement.md) 決定1、2026-12-25、issue #3913)。**
+
 **Status 追記: 決定2・3 の受ける側の置き場は1つの表になる —— 族 × 段 → 行き先を表が持ち、catch は受けた失敗を表に渡して型を自分で並べない。族の名前は GLOSSARY.md「失敗の族」に置く。挙動は変わらない([ADR 0522](0522-the-destination-of-a-failure-caught-by-an-unattended-process-lives-in-one-table-of-family-by-stage-catches-hand-failures-to-it-and-a-failed-read-declares-what-it-folds.md) 決定2・3・5、2026-12-23、issue #5042)。**
 
 **Status 追記: 決定4・6 の「名前の場所を直せば通るものだけが名前の場所を止める」は、盤面が tree を検査して立てる止まりの一般則に広がった —— 直せば通る所が名前の場所なら Quarantine、書き手なら書いた時点の門の拒否、どちらでもなければ task の失敗([ADR 0498](0498-a-stop-raised-by-checking-a-tree-belongs-to-where-a-fix-makes-the-check-pass-the-named-place-the-writer-or-the-task.md) 決定1、2026-12-14、issue #4622)。**

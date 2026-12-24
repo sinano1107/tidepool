@@ -1,5 +1,7 @@
 # ref を読めなかった git の答えは「無い」ではなく「分からない」—— その場所の資源の停止で1回止まり、読み口は呼び手に選ばせない
 
+**Status 追記: 決定1・2 の「分からない」は「git の道具の失敗」の族になり、行き先は段の帰責が決める。その場所に読めない ref が1つでもある間は、どの ref も「無い」と答えない。行き先の無い symref は、読もうとしている ref 自身のときだけ読めないに数える([ADR 0526](0526-an-unreadable-ref-is-a-git-tool-failure-no-ref-is-absent-while-another-is-unreadable-and-a-write-whose-read-back-failed-keeps-its-announcement.md) 決定1〜3、2026-12-25、issue #3913)。**
+
 2026-11-26 の triage と grilling(issue #3910。#3867 の triage で族の根として分けた)で決定。
 
 git は、壊れた ref ファイルや packed-refs の壊れた行を読めないとき、warning だけを出して exit 0 で件を落とす。何も言わずに落とすこともある。1つの ref を読む `rev-parse --verify --quiet` は、壊れた ref で「無い」と同じ exit 1 を返す。盤面の呼び手の大半はこれを見ずに「無い」として判断していた。その結果は次の4つである。比較は壊れた ref を「削除された」と名指す。他の task のブランチの拒否と巻き戻しの検査はすり抜ける。出元 repo への送りは黙って漏れる。タスクブランチが無いと読んで fork 元を選ぶ。#3826 で読み口 `gitListing` が入ったが使うかは呼び手の任意で、大半の読みは使っていなかった。ADR 0409 は同じ線を、戻す先の object の判定に限って書いていた。呼び出し口の表と git の実測は #3910 に置く。

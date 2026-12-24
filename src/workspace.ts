@@ -28,7 +28,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { showAmount } from "./allotments.js";
 import type { AssigneeDeps } from "./assignee.js";
-import { BelongingMarkMismatchError, claimBelongingMark } from "./belonging-mark.js";
+import { claimBelongingMark } from "./belonging-mark.js";
 import {
   type BeyondBranchItem,
   type BoardRef,
@@ -4729,15 +4729,24 @@ function confirmBaselinesBeforeFirstCapture(db: Db, resolveRegistered: Workspace
     try {
       place = resolveRegistered(name);
     } catch (err) {
-      if (raisedRegistryStop(err)) throw err; // ADR 0444 決定4: 止まりを立て済みの型は包まない
-      if (!(err instanceof UnknownWorkspaceError)) throw new FirstCaptureRegistryReadError(err);
-      throw new FirstCaptureRefusedError(quarantineWorkspace(db, name, err, now));
+      place = settleFailure("firstCaptureLookup", err, {
+        placeQuarantine: ({ error }) => {
+          throw new FirstCaptureRefusedError(quarantineWorkspace(db, name, error, now));
+        },
+        unresolvedName: ({ error }) => {
+          throw new FirstCaptureRegistryReadError(error);
+        },
+      });
     }
     try {
       compareAndFoldBaseline(db, place, "while the checkout rested since the last session", now);
     } catch (err) {
-      // 読めない checkout も基準どおりとは言えない —— 違いと同じくその名前で止める
-      throw new FirstCaptureRefusedError(quarantineWorkspace(db, name, err, now));
+      settleFailure("firstCaptureComparison", err, {
+        // 読めない checkout も基準どおりとは言えない —— 違いと同じくその名前で止める
+        placeQuarantine: ({ error }) => {
+          throw new FirstCaptureRefusedError(quarantineWorkspace(db, name, error, now));
+        },
+      });
     }
   }
 }
@@ -4780,7 +4789,8 @@ function rememberedValues(saved: string): (string | null)[] {
 }
 
 /** A remote predicate (ADR 0378 決定3 for origin, ADR 0395 決定2 for the head repo) as a yes/no: does the checkout's remote agree
- *  with the declaration? */
+ *  with the declaration? It keeps its own catch, because a transaction may run it after its first write; `FAILED_READS.remoteAgreement` says
+ *  what it counts. */
 function remoteAgrees(assertMatches: (workspace: WorkspaceConfig) => void, workspace: WorkspaceConfig): boolean {
   try {
     assertMatches(workspace);
@@ -4809,8 +4819,12 @@ export function assertWorkspaceBelongingMark(db: Db, workspace: Pick<WorkspaceCo
   try {
     claimBelongingMark(workspace.path, homeId);
   } catch (err) {
-    if (err instanceof BelongingMarkMismatchError) quarantineWorkspace(db, workspace.name, err, now);
-    throw err;
+    settleFailure("belongingMarkCheck", err, {
+      placeQuarantine: ({ error }) => {
+        quarantineWorkspace(db, workspace.name, error, now);
+        throw error;
+      },
+    });
   }
 }
 
@@ -5095,14 +5109,13 @@ export function workspaceDeletionMessage(name: string): string {
 /** 名前の top-level の行を最後に変えた commit が削除の扉の commit ならその sha。後の再登録・手編集・revert があれば古い削除を名指さない。
  *  git が読めなければ条件つきの文へ落とす —— B9 の Quarantine を立てる前に投げない。 */
 function doorDeletionCommit(name: string, { dir, mode }: Pick<RegistrySource, "dir" | "mode">): string | undefined {
-  try {
+  const found = tryRead("deletionCommit", () => {
     // 名前の規則(英数字・`-`・`_`・`.`、registry の読みも課す)で正規表現に効くのは `.` だけ
     const keyLine = `^${name.replaceAll(".", "\\.")}:`;
     const [sha, subject] = git(dir, "log", "-1", "--format=%H%n%s", "-G", keyLine, registryRef(mode), "--", "workspaces.yaml").split("\n");
     return subject === workspaceDeletionMessage(name) ? sha : undefined;
-  } catch {
-    return undefined;
-  }
+  });
+  return found.ok ? found.value : undefined;
 }
 
 /** 盤面がその名前の基準の行を持つか(ADR 0373 決定13・14)。 */
@@ -5206,21 +5219,15 @@ function updateBaseline(db: Db, workspace: WorkspaceConfig, edit: (values: Map<s
 }
 
 function readRef(workspace: WorkspaceConfig, ref: string): string {
-  try {
-    return git(workspace.path, "rev-parse", "--verify", "--quiet", ref);
-  } catch {
-    return "";
-  }
+  const read = tryRead("refValue", () => git(workspace.path, "rev-parse", "--verify", "--quiet", ref));
+  return read.ok ? read.value : "";
 }
 
 /** 畳みの読み返し: 基準の行と同じ綴りで読む。HEAD だけ別なのは指し先で数えるから(ADR 0081)—— `readRef` の sha は未生の HEAD を見分ける呼び手が使う。 */
 function readCheckoutValue(workspace: WorkspaceConfig, ref: string): string {
   if (ref !== "HEAD") return readRef(workspace, ref);
-  try {
-    return headValue(workspace);
-  } catch {
-    return "";
-  }
+  const read = tryRead("refValue", () => headValue(workspace));
+  return read.ok ? read.value : "";
 }
 
 /** ADR 0478 決定4: 盤面の ref の書き込みを記録に残す文脈 —— 書いた理由、書いた task(無ければ盤面に付く)、時刻。 */
@@ -5303,7 +5310,9 @@ export function writeBoardRefs(
     try {
       fold();
     } catch (foldErr) {
-      console.warn(`[workspace] ${workspace.name}: folding the announced baseline failed after the write failed`, foldErr);
+      settleFailure("failedWriteFold", foldErr, {
+        logged: ({ error }) => console.warn(`[workspace] ${workspace.name}: folding the announced baseline failed after the write failed`, error),
+      });
     }
     throw err;
   }
