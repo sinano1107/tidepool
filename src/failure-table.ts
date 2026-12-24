@@ -139,6 +139,13 @@ const PICKUP_SIDE_HANDS = {
   },
 } satisfies Record<string, Column>;
 
+/** The families a call to GitHub for a root is not known to meet. It meets `ghVersion`, what the check of the declaration right before it throws
+ *  (`stopRaised`, `drift`, `declaredRepo`, `rememberedRepo`, `remoteMismatch`), and failures of no type. */
+const notMetByGitHubCalls = [
+  "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
+  "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+] as const;
+
 /** Reading a root's PR again right before its resolver is picked up. `resolverWaits` leaves the resolver for a later pickup. */
 const RESOLVER_REREAD = {
   resolverReread: {
@@ -149,11 +156,7 @@ const RESOLVER_REREAD = {
     stopRaised: copied("resolverWaits", 5034),
     ...cells(copied("resolverWaits", 5112), "drift", "remoteMismatch"),
     unclassified: copied("resolverWaits", 5078),
-    ...cells(
-      unreached("resolverWaits"),
-      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
-      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
-    ),
+    ...cells(unreached("resolverWaits"), ...notMetByGitHubCalls),
   },
 } satisfies Record<string, Column>;
 
@@ -540,13 +543,6 @@ const WRITE_TARGET_PASS = {
   },
 } satisfies Record<string, Column>;
 
-/** The families a call to GitHub for a root is not known to meet. It meets `ghVersion`, what the check of the declaration right before it throws
- *  (`stopRaised`, `drift`, `declaredRepo`, `rememberedRepo`, `remoteMismatch`), and failures of no type. */
-const notMetByGitHubCalls = [
-  "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
-  "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
-] as const;
-
 /** The landing's ticks. A failure that is logged is met again by the next tick. */
 const LANDING_TICKS = {
   /** The auto-merge tick, over one queued PR, which stays queued. `nextTick` says nothing: what stopped the PR has its own question. */
@@ -816,8 +812,8 @@ const LANDING_READS = {
   },
 } satisfies Record<string, ReadDeclaration>;
 
-/** The reads of the landing's ticks, and the GitHub client's own, which the convergence and the human doors share. In each, `unclassified` also holds
- *  what GitHub and the broker do on a bad day, which has no type. */
+/** The reads of the landing's ticks, and the GitHub client's own, which the convergence and the human doors share. In each that calls GitHub or the
+ *  broker (all but `protectedBranchInHead`, which reads only the local repo), `unclassified` also holds what they do on a bad day, which has no type. */
 const GITHUB_READS = {
   /** An open PR's state, for the outside-merge tick's scans. The next tick reads it again; ADR 0229 決定3 decides that for GitHub's own failures.
    *  `declaredRepo` passes: it stops the root (ADR 0399 決定5). */
@@ -931,11 +927,7 @@ const PICKUP_READS = {
     ...counted({ kind: "copied", issue: 4091 }, "drift", "remoteMismatch"),
     // The row also holds what GitHub's API does on a bad day, which has no type; ADR 0328 決定1 decides that
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
-    ...counted(
-      { kind: "unreached" },
-      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
-      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
-    ),
+    ...counted({ kind: "unreached" }, ...notMetByGitHubCalls),
   },
   /** Comparing the declaration once more when the issue has answered: with no comparison to make, the answer stands. */
   issueDeclaration: counted({ kind: "copied", issue: 4091 }, "drift", "remoteMismatch"),

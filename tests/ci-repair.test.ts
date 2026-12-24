@@ -326,7 +326,7 @@ const TYPED_FAILURES = [
   new WorkspaceRepoMismatchError("remembered another repo"),
   new RemoteRepositoryMismatchError("origin points elsewhere"),
 ].map((error) => [error.constructor.name, error] as const);
-/** ADR 0516 決定7: the two that stop it, with how many questions of the mismatch and how many lines in the log the scan then leaves. */
+/** ADR 0399 決定5 (repo の食い違い) / ADR 0402 決定3 (gh の版の不一致): the two that stop it, with how many questions of the mismatch and how many lines in the log the scan then leaves. */
 const STOPS = [
   ["repo の食い違い", new DeclaredRepoMismatchError("recorded another repo"), 1, 0],
   ["gh の版の不一致", new GhVersionError("gh version mismatch"), 0, 1],
