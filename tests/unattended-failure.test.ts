@@ -333,6 +333,54 @@ it.each<[Stage, string, string, Record<string, string>]>([
   expectColumn(stage, rest, reached);
 });
 
+it.each<[Stage, string, string, Record<string, string>]>([
+  ["autoMergeTick", "無人 merge の tick", "logged", {
+    "止まりを立て済みの失敗": "logged(写し #3840)",
+    "drift": "logged(写し #5112)",
+    "repo の食い違い": "stopRoot(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": "nextTick(決定 0378 決定8)",
+    "gh の版の不一致": "nextTick(決定 0402 決定3)",
+    "宣言と実態のずれ": "logged(写し #5112)",
+    "どの族にも属さない失敗": "logged(決定 0229 決定1)",
+  }],
+  ["outsideScan", "merge question と external の走査", "logged", {
+    "止まりを立て済みの失敗": "logged(写し #3840)",
+    "drift": "logged(写し #5112)",
+    "repo の食い違い": "stopRoot(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": "logged(決定 0378 決定8)",
+    "gh の版の不一致": "logged(決定 0402 決定3)",
+    "宣言と実態のずれ": "logged(写し #5112)",
+    "どの族にも属さない失敗": "logged(決定 0229 決定1)",
+  }],
+  ["autoMergeFire", "無人 merge を撃つ手", "mergeFailed", {
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
+    "drift": "mergeFailed(写し #3946)",
+    "repo の食い違い": "passOn(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": "passOn(決定 0378 決定8)",
+    "gh の版の不一致": "passOn(決定 0402 決定3)",
+    "宣言と実態のずれ": "mergeFailed(写し #3946)",
+    "どの族にも属さない失敗": "mergeFailed(遅れ 0433 決定8 #3946)",
+  }],
+  ["mergeReferenceCheck", "merge の直前の履歴の検査", "promotionFailure", {
+    "git の道具の失敗": "promotionFailure(写し #3946)",
+    "host の失敗": "promotionFailure(写し #5073)",
+    "読めない checkout": "promotionFailure(写し #3946)",
+    "どの族にも属さない失敗": "promotionFailure(決定 0433 決定8)",
+  }],
+  ["ciRerun", "CI の run の再実行", "logged", {
+    "止まりを立て済みの失敗": "logged(写し #5034)",
+    "drift": "logged(写し #5112)",
+    "repo の食い違い": "passOn(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": "logged(決定 0378 決定8)",
+    "gh の版の不一致": "passOn(決定 0402 決定3)",
+    "宣言と実態のずれ": "logged(写し #5112)",
+    "どの族にも属さない失敗": "logged(写し #5129)",
+  }],
+  ["repoMismatchQuestion", "食い違いの question を立てる手", "logged", { "どの族にも属さない失敗": "logged(写し #5129)" }],
+])("%s: 着地の%sが受けた失敗の行き先と出所", (stage, _, rest, reached) => {
+  expectColumn(stage, rest, reached);
+});
+
 it("書く先の pass の merge back の段は、資源の故障を呼び手へ通し、残りをその書く先への配達の停止へ送る", () => {
   expectColumn("mergeBackCarry", "stopDelivery", {
     "名前の場所の側の失敗": "passOn(決定 0492 決定1)",
@@ -621,6 +669,11 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
   const undeclared = Object.entries(FAILED_READS).map(([read, cells]) => [read, families.filter((family) => !(family in cells))] as const);
   expect(undeclared.filter(([, lacking]) => lacking.length > 0)).toEqual([
     ["prHeadFetch", ["stopRaised", "rememberedRepo"]],
+    ["openPrState", ["declaredRepo"]],
+    ["prStatus", ["ghVersion"]],
+    ["ciFailureLogs", ["declaredRepo", "ghVersion"]],
+    ["forkPrCredentials", ["declaredRepo", "rememberedRepo", "ghVersion"]],
+    ["queuedPrContent", ["stopRaised", "declaredRepo", "rememberedRepo"]],
     ["issueRead", ["stopRaised", "declaredRepo", "rememberedRepo"]],
     ["issueDeclaration", allBut("drift", "remoteMismatch")],
     ["remoteAgreement", allBut("remoteMismatch")],
@@ -633,7 +686,41 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
 
 const UNCLASSIFIED = "どの族にも属さない失敗";
 
+it.each<[Declared, string, Record<string, string[]>, string[]]>([
+  ["openPrState", "走査が読む PR の状態", {
+    "決定 0378 決定8": ["宣言が覚えた repo と違う失敗"],
+    "決定 0402 決定3": ["gh の版の不一致"],
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5112": ["drift", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["repo の食い違い"]],
+  ["prStatus", "PR の状態と CI", {
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5112": ["drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["gh の版の不一致"]],
+  ["ciFailureLogs", "失敗したジョブのログ", {
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5112": ["drift", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["repo の食い違い", "gh の版の不一致"]],
+  ["forkPrCredentials", "fork PR の設定", {
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5112": ["drift", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致"]],
+  ["queuedPrContent", "キューの PR の内容の比較", {
+    "決定 0242 決定3": ["git の道具の失敗", "host の失敗"],
+    "写し #5112": ["drift", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗"]],
+])("%s: %sの読みは、それ自身の止まりを通し、残りを「読めない」に数える", (read, _, reached, passed) => {
+  const unreached = Object.keys(FAMILIES).filter((name) => ![...Object.values(reached).flat(), ...passed].includes(name));
+  expect(declared(read)).toEqual({ unreadable: { ...reached, "届かない": unreached }, passed });
+});
+
 it.each<[Declared, string, Record<string, string[]>]>([
+  ["protectedBranchInHead", "保護ブランチが PR の head に入っているかの読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["prHeadAncestry", "PR の head の祖先関係の読み", { "決定 0387 決定1": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["authProbe", "認証 probe", { "写し #5078": [UNCLASSIFIED] }],
   ["injectionView", "注入の関連 leaf を引く文面の翻訳", { "決定 0175 決定4": [UNCLASSIFIED] }],
@@ -699,6 +786,7 @@ it.each<[Declared, string]>([
   ["checkoutSkillPath", "写し #5078"],
   ["linkedWorktreeInside", "決定 0481 決定4"],
   ["heldCheckoutFiles", "写し #5078"],
+  ["installationToken", "写し #5078"],
 ])("%s: 型の付かない失敗だけが届く読みも、どの族も「読めない」に数える(%s)", (read, from) => {
   expect(declared(read)).toEqual({ unreadable: { [from]: [UNCLASSIFIED], "届かない": Object.keys(FAMILIES).filter((name) => name !== UNCLASSIFIED) }, passed: [] });
 });

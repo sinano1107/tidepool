@@ -4,16 +4,21 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { GhCliClient, IssueGoneError, IssueRepoMismatchError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
+import { forkPrCredentialRefusal, GhCliClient, IssueGoneError, IssueRepoMismatchError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
+import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
+import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { registerTask, taskIssueRef } from "../src/tasks.js";
-import { stampTaskRecord, type WorkspaceConfig, withDeclaredRepoCheck, withRememberedRepoCheck } from "../src/workspace.js";
+import {
+  DeclaredRepoMismatchError, stampTaskRecord, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError, withDeclaredRepoCheck, withRememberedRepoCheck,
+} from "../src/workspace.js";
 import {
   type BrokerAnswer,
   type FakeBroker,
   issuedToken,
   startFakeBroker,
 } from "./fake-broker.js";
+import { FakeGitHubClient } from "./fakes.js";
 import { git, HUMAN_WEBUI, MATCHING_GH } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -1019,6 +1024,18 @@ it("addIssueComment は本文を stdin で gh issue comment --body-file - に渡
   expect(await loggedStdin(logPath)).toBe(body);
 });
 
+it("本文を読まずに終わった gh の結末は、書き込みの失敗でなく gh の終了コードと stderr が言う", async () => {
+  const dir = await tempDir("tidepool-fakebin-");
+  writeFileSync(join(dir, "gh"), "#!/bin/sh\necho 'HTTP 502: Bad Gateway' >&2\nexit 1\n", { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  // longer than a pipe holds, so the write is still going when gh ends
+  const posted = ghClient(await makeAuth()).addIssueComment({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" }, "x".repeat(4 * 1024 * 1024));
+
+  await expect(posted).rejects.toMatchObject({ code: 1, stderr: "HTTP 502: Bad Gateway\n" });
+});
+
 it("addIssueComment は gh が comment id を刷らなければ、投稿の失敗でなく id を読めなかった失敗で投げる", async () => {
   await fakeGhWrite({ stdout: "done" });
 
@@ -1342,6 +1359,43 @@ it("gh が返らない間も、同じ process の別の Promise は進む(ADR 03
   ]);
 
   expect(order).toEqual(["timer", "gh"]);
+});
+
+/** What the check of the declaration throws right before a call to GitHub. */
+const DECLARATION_FAILURES = {
+  drift: new UnknownWorkspaceError("widget"),
+  registryStop: new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" }),
+  remoteMismatch: new RemoteRepositoryMismatchError("origin points elsewhere"),
+  declaredRepo: new DeclaredRepoMismatchError("recorded another repo"),
+  rememberedRepo: new WorkspaceRepoMismatchError("remembered another repo"),
+  bug: new TypeError("a board bug"),
+};
+
+it.each(Object.entries(DECLARATION_FAILURES))("readPullRequest は宣言の確かめが落ちても(%s)CI を pending、状態を unreadable と読む", async (_, failure) => {
+  const workspace = { ...workspaceAt("/widget"), checkRememberedRepo: () => { throw failure; } };
+
+  expect(await ghClient(await makeAuth()).readPullRequest({ workspace, number: 1 })).toEqual({ ci: "pending", state: "unreadable" });
+});
+
+// ADR 0395 決定6. GitHub's own refusal is in landing-head-repo.test.ts.
+it.each(["drift", "registryStop", "remoteMismatch", "bug"] as const)("fork PR の設定を読めなければ(%s)、理由を言って出元 repo への push を断る", async (failure) => {
+  const github = new FakeGitHubClient();
+  github.scriptForkPrCredentialSettings(DECLARATION_FAILURES[failure]);
+
+  expect(await forkPrCredentialRefusal(github, workspaceAt("/widget", "acme/widget"), "reef-org/widget")).toBe(
+    `could not read declared repo acme/widget's fork pull request workflow settings (${DECLARATION_FAILURES[failure].message}), so the board did not push to head repo reef-org/widget.`,
+  );
+});
+
+it.each([
+  ["repo の食い違い", DECLARATION_FAILURES.declaredRepo],
+  ["宣言が覚えた repo と違う失敗", DECLARATION_FAILURES.rememberedRepo],
+  ["gh の版の不一致", new GhVersionError("gh version mismatch")],
+])("fork PR の設定の読みが%sに当たれば、読めないに数えず、同じ失敗のまま呼び手に届く", async (_, failure) => {
+  const github = new FakeGitHubClient();
+  github.scriptForkPrCredentialSettings(failure);
+
+  await expect(forkPrCredentialRefusal(github, workspaceAt("/widget", "acme/widget"), "reef-org/widget")).rejects.toBe(failure);
 });
 
 it("readPullRequest は gh が返らなくても上限で CI を pending、状態を unreadable と読む(ADR 0330)", async () => {

@@ -1866,8 +1866,21 @@ export function createLanding(deps: LandingDeps): Landing {
       if (!task || openPrPromotionQuestionIds(deps.db, root).some((id) => getTask(deps.db, id)?.question_pr_promotion_repo_mismatch === 1)) return;
       registerPrPromotionFailureQuestion(deps.db, task, error.message, now, error.message, null, true);
     } catch (questionError) {
-      console.error(`[landing] could not ask about the repo mismatch for root ${root}:`, questionError);
+      settleFailure("repoMismatchQuestion", questionError, { logged: () => console.error(`[landing] could not ask about the repo mismatch for root ${root}:`, questionError) });
     }
+  };
+  /** The execution of the `outsideScan` stage, shared by the scans' three catches: `scan` names the one that failed, and `open` says whether the
+   *  record it scans is still open. */
+  const outsideScan = (root: string, scan: string, open = () => true) => ({
+    stopRoot: ({ cause }: Failure) => {
+      if (!isMarked(root) && open()) stopForRepoMismatch(root, cause as DeclaredRepoMismatchError, deps.clock.now());
+    },
+    logged: ({ error }: Failure) => console.error(`[landing] ${scan}:`, error),
+  });
+  /** ADR 0229 決定3: a PR whose state cannot be read is left to the next tick without a word —— no log line for every blip of the network. */
+  const orNextTick = async (reading: Promise<PrStateRead>): Promise<PrStateRead | null> => {
+    const read = await tryReadAsync("openPrState", reading);
+    return read.ok ? read.value : null;
   };
   /** 答えている回答だけを拒む止まり —— 昇格失敗 question を立てない。 */
   const failedAnswer = (error: string): LandingVerdict => ({ kind: "failed", reason: "promotion_failed", error });
@@ -1994,13 +2007,13 @@ export function createLanding(deps: LandingDeps): Landing {
    *  版の門の拒否は読めなかったのでなく止まったので、呼び手の停止へ投げる。 */
   const readCiFailureLogs = async (github: GitHubClient, workspace: WorkspaceConfig, rootId: string, failed: PrCheck[]): Promise<CiFailureLogs> => {
     const runIds = idsOf(failed, "runId");
-    const reads = await Promise.allSettled(runIds.map((runId) => github.readFailedJobLogs({ workspace: checkedRoot(workspace, rootId) }, runId)));
+    const reads = await Promise.allSettled(runIds.map((runId) => tryReadAsync("ciFailureLogs", github.readFailedJobLogs({ workspace: checkedRoot(workspace, rootId) }, runId))));
     const logs: string[] = [];
     const unreadRunIds: string[] = [];
     reads.forEach((read, i) => {
-      if (read.status === "fulfilled") return void logs.push(read.value);
-      if (read.reason instanceof DeclaredRepoMismatchError || read.reason instanceof GhVersionError) throw read.reason;
-      console.error(`[landing] could not read run ${runIds[i]}'s failed job logs for root ${rootId}'s CI repair:`, read.reason);
+      if (read.status === "rejected") throw read.reason;
+      if (read.value.ok) return void logs.push(read.value.value);
+      console.error(`[landing] could not read run ${runIds[i]}'s failed job logs for root ${rootId}'s CI repair:`, read.value.reason);
       unreadRunIds.push(runIds[i]!);
     });
     return { runIds, unreadRunIds, excerpts: ciFailureExcerpts(logs) };
@@ -2012,8 +2025,9 @@ export function createLanding(deps: LandingDeps): Landing {
     record(runIds.filter((_, i) => reruns[i]!.status === "fulfilled"));
     reruns.forEach((rerun, i) => {
       if (rerun.status === "fulfilled") return;
-      if (rerun.reason instanceof DeclaredRepoMismatchError || rerun.reason instanceof GhVersionError) throw rerun.reason;
-      console.error(`[landing] GitHub did not rerun run ${runIds[i]}'s failed jobs for root ${root.id}; the next tick retries:`, rerun.reason);
+      settleFailure("ciRerun", rerun.reason, {
+        logged: ({ error }) => console.error(`[landing] GitHub did not rerun run ${runIds[i]}'s failed jobs for root ${root.id}; the next tick retries:`, error),
+      });
     });
   };
   // ADR 0516 決定3: GitHub の答えを待っている保護ブランチの run —— 重なった tick が別の PR から同じ run を撃たないため。撃ったことは記録が持つ
@@ -2275,24 +2289,19 @@ export function createLanding(deps: LandingDeps): Landing {
     return outcome !== null;
   };
   /** ADR 0387 決定4 と Status 追記(2): 読みの前に最後に push した値を読み、PR を読んで、await の後の同期区間で外の変化を判じる(`settleOnOutsideChange`)。
-   *  読みの失敗は `readFailed` が受け(投げれば呼び手へ届く)、判じない。判じた後の失敗は投げる。 */
+   *  読みの失敗をどう数えるかは `reading` が決める —— null なら判じず、投げれば呼び手へ届く。判じた後の失敗は投げる。 */
   const observeOutsideChange = async (
     github: GitHubClient,
     workspace: WorkspaceConfig,
     root: string,
     prNumber: number,
     protectedRef: string,
-    readFailed: (error: unknown) => void,
+    reading: (state: Promise<PrStateRead>) => Promise<PrStateRead | null>,
   ): Promise<void> => {
     if (settleConflictFromRecordedOutcome(root, protectedRef)) return;
     const pushedBefore = lastPushedHead(deps.db, root);
-    let read: PrStateRead;
-    try {
-      read = await readPrState(github, checkedRoot(workspace, root), prNumber);
-    } catch (error) {
-      return readFailed(error);
-    }
-    if (settleConflictFromRecordedOutcome(root, protectedRef)) return;
+    const read = await reading(readPrState(github, checkedRoot(workspace, root), prNumber));
+    if (!read || settleConflictFromRecordedOutcome(root, protectedRef)) return;
     const observed = outsideChangeOf(root, read, pushedBefore);
     if (observed !== undefined) settleOnOutsideChange(root, protectedRef, observed, read.mergeable);
   };
@@ -2311,16 +2320,9 @@ export function createLanding(deps: LandingDeps): Landing {
         if (!workspace) continue;
         const protectedRef = exactProtectedBranchRef(workspace);
         if (liveRootResolver(deps.db, id, protectedRef) === undefined && liveCatchUpWorkbench(deps.db, id, protectedRef) === undefined) continue;
-        // 状態が読めない(網・認証)回は黙って次の tick へ回す —— 食い違いは下で根を止め、判じた後の失敗はログへ
-        await observeOutsideChange(github, workspace, id, pr_number, protectedRef, (error) => {
-          if (error instanceof DeclaredRepoMismatchError) throw error;
-        });
+        await observeOutsideChange(github, workspace, id, pr_number, protectedRef, orNextTick);
       } catch (error) {
-        if (error instanceof DeclaredRepoMismatchError) {
-          if (!isMarked(id)) stopForRepoMismatch(id, error, deps.clock.now());
-          continue;
-        }
-        console.error(`[landing] outside-change scan of PR #${pr_number} (task ${id}) failed:`, error);
+        settleFailure("outsideScan", error, outsideScan(id, `outside-change scan of PR #${pr_number} (task ${id}) failed`));
       }
     }
   };
@@ -3169,9 +3171,7 @@ export function createLanding(deps: LandingDeps): Landing {
         const workspace = resolve(owner.workspace);
         const protectedRef = exactProtectedBranchRef(workspace);
         if (!isRootResolver(deps.db, head.id, protectedRef)) return false;
-        await observeOutsideChange(deps.github, workspace, owner.id, owner.pr_number, protectedRef, (error) => {
-          throw error;
-        });
+        await observeOutsideChange(deps.github, workspace, owner.id, owner.pr_number, protectedRef, (state) => state);
         // 盤面が cancel しなかった解き手だけが拾われる
         return getTask(deps.db, head.id)?.status !== "todo";
       } catch (error) {
@@ -3204,11 +3204,7 @@ export function createLanding(deps: LandingDeps): Landing {
           try {
             const workspace = resolveOrQuarantine(deps.db, resolve, taskWorkspace, deps.clock.now());
             if (!workspace) continue;
-            // 状態が読めない(網・認証)回は黙って次の tick へ回す —— 瞬断のたびにログを出さない
-            const read = await readPrState(github, checkedRoot(workspace, question.root), pr_number).catch((error) => {
-              if (error instanceof DeclaredRepoMismatchError) throw error;
-              return null;
-            });
+            const read = await orNextTick(readPrState(github, checkedRoot(workspace, question.root), pr_number));
             // 印は await の後に見る —— merge 回答が merge 中の PR の決着は回答が書く(ADR 0236 決定3)
             if (read && read.state !== "OPEN" && !isMarked(question.root)) {
               recordPrOutcome(question.root, prOutcome(read, pr_number), deps.clock.now(), { question });
@@ -3222,12 +3218,8 @@ export function createLanding(deps: LandingDeps): Landing {
               if (fall) fallToMergeQuestion(root, workspace, read, fall);
             }
           } catch (error) {
-            if (error instanceof DeclaredRepoMismatchError) {
-              if (!isMarked(question.root) && getTask(deps.db, id)?.status === "todo") stopForRepoMismatch(question.root, error, deps.clock.now());
-              continue;
-            }
             // ADR 0229 決定1: 分類できない失敗はログに出し、その question は open のまま残して次へ進む
-            console.error(`[landing] outside-merge scan of PR #${pr_number} (question ${id}) failed; it stays open:`, error);
+            settleFailure("outsideScan", error, outsideScan(question.root, `outside-merge scan of PR #${pr_number} (question ${id}) failed; it stays open`, () => getTask(deps.db, id)?.status === "todo"));
           }
         }
         // ADR 0482 決定9: `external` の開いている PR も conflict を読む。ADR 0502 決定2: この読みで見た決着も根へ刻む
@@ -3237,11 +3229,7 @@ export function createLanding(deps: LandingDeps): Landing {
           try {
             const workspace = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
             if (!workspace) continue;
-            // 状態が読めない回は黙って次の tick へ回す
-            const read = await readPrState(github, checkedRoot(workspace, id), pr_number).catch((error) => {
-              if (error instanceof DeclaredRepoMismatchError) throw error;
-              return null;
-            });
+            const read = await orNextTick(readPrState(github, checkedRoot(workspace, id), pr_number));
             // ADR 0502 決定3: 読みを待つ間に内容で終えた根に、後から閉じた観測を刻んで塞がない。
             if (landingEnded(deps.db, id)) continue;
             if (read && read.state !== "OPEN" && !isMarked(id) && rootPrOutcome(deps.db, id) === null) {
@@ -3255,11 +3243,7 @@ export function createLanding(deps: LandingDeps): Landing {
               if (fall) await commentCiRedFall(github, task, workspace, fall);
             }
           } catch (error) {
-            if (error instanceof DeclaredRepoMismatchError) {
-              if (!isMarked(id)) stopForRepoMismatch(id, error, deps.clock.now());
-              continue;
-            }
-            console.error(`[landing] conflict scan of external PR #${pr_number} (task ${id}) failed:`, error);
+            settleFailure("outsideScan", error, outsideScan(id, `conflict scan of external PR #${pr_number} (task ${id}) failed`));
           }
         }
         await catchUps.run();
@@ -3334,17 +3318,17 @@ export function createLanding(deps: LandingDeps): Landing {
           // 積み残しは門と同じくキューに残す(ADR 0231 決定3)。CI を読んだ head と比べ、手元に無ければ sha で取る
           // (ADR 0242 決定1)。比べられなければ null(積み残し)。fetch を待つので面の読み直しより前に読む。
           // 最後に push した値と違う head は CI の色に依らず出所を読む(ADR 0387 決定1)
-          const content =
+          const compared =
             ci === "success" || head !== lastPushed
-              ? await checkPrMergeContent(deps.db, workspace, task_id, { ...pr, number: pr_number, lastPushed }, {
+              ? await tryReadAsync("queuedPrContent", checkPrMergeContent(deps.db, workspace, task_id, { ...pr, number: pr_number, lastPushed }, {
                 auth: deps.githubAuth,
                 now,
                 compareRefs: () => assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now()),
-              }).catch((error) => {
-                if (raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof LandingRefCheckError) throw error;
-                return null;
-              })
-              : null;
+              }))
+              : undefined;
+          // ref の比較の止まりは「比べられない」ではない(ADR 0370 決定1)
+          if (compared?.ok === false && compared.reason instanceof LandingRefCheckError) throw compared.reason;
+          const content = compared?.ok ? compared.value : null;
           const fetchingBase = prepareQuestionProtectedBaseFetch(deps.db, workspace, pr, deps.githubAuth, now);
           if (fetchingBase) {
             const fetch = await fetchingBase;
@@ -3356,12 +3340,9 @@ export function createLanding(deps: LandingDeps): Landing {
            *  —— 古い CONFLICTING の読みでキューを黙って止めない。base が読めなければ入っていると読む(今の道は hold の question に倒れる)。 */
           const catchUpIfBehind = (observed: PrDiff) => {
             const base = protectedPrBaseSha(workspace, observed);
-            try {
-              if (base === undefined || isAncestor(workspace, base, observed.head)) return false;
-            } catch {
-              return false;
-            }
-            return catchUps.mark(task_id);
+            if (base === undefined) return false;
+            const holds = tryRead("protectedBranchInHead", () => isAncestor(workspace, base, observed.head));
+            return holds.ok && !holds.value && catchUps.mark(task_id);
           };
           // ADR 0482 決定9: 保護ブランチとの conflict は追いつきへ渡し、この回は merge も question もしない。外の head は今の question の道のまま(決定4)
           if (pr.mergeable === "CONFLICTING" && head === lastPushed && catchUpIfBehind(pr)) continue;
@@ -3421,12 +3402,15 @@ export function createLanding(deps: LandingDeps): Landing {
               try {
                 ({ warning } = checkMergeReferences(workspace, pr, inspected));
               } catch (error) {
-                // ADR 0433 決定8 / ADR 0403 決定3: 履歴の検査が落ちたのであり、gh の merge はまだ撃っていない。
-                if (openPrPromotionQuestionIds(deps.db, task_id).length === 0) {
-                  const reason = error instanceof Error ? error.message : String(error);
-                  const purpose = `Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in its commits: ${reason}`;
-                  stopOrAsk(workspace.name, false, () => registerPrPromotionFailureQuestion(deps.db, task, reason, deps.clock.now(), purpose));
-                }
+                settleFailure("mergeReferenceCheck", error, {
+                  // ADR 0433 決定8 / ADR 0403 決定3: 履歴の検査が落ちたのであり、gh の merge はまだ撃っていない。
+                  promotionFailure: () => {
+                    if (openPrPromotionQuestionIds(deps.db, task_id).length > 0) return;
+                    const reason = error instanceof Error ? error.message : String(error);
+                    const purpose = `Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in its commits: ${reason}`;
+                    stopOrAsk(workspace.name, false, () => registerPrPromotionFailureQuestion(deps.db, task, reason, deps.clock.now(), purpose));
+                  },
+                });
                 return stoppedBeforeMerge;
               }
               if (warning === undefined) return null;
@@ -3437,8 +3421,8 @@ export function createLanding(deps: LandingDeps): Landing {
             const failure = await github.prepareMerge(ref).then(
               (merge) => actIfGateOpen<null, typeof stoppedBeforeMerge>(gate, () => merge(head).then(() => null)),
             ).catch((error: unknown) => {
-              if (raisedRegistryStop(error) || error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof LandingRefCheckError || error instanceof GhVersionError) throw error;
-              return error instanceof Error ? error.message : String(error);
+              if (error instanceof LandingRefCheckError) throw error;
+              return settleFailure("autoMergeFire", error, { mergeFailed: () => (error instanceof Error ? error.message : String(error)) });
             });
             if (failure === stoppedBeforeMerge) return;
             if (failure === null) {
@@ -3481,13 +3465,15 @@ export function createLanding(deps: LandingDeps): Landing {
             if (!stop(askFailure, after)) askFailure();
           });
         } catch (error) {
-          if (error instanceof DeclaredRepoMismatchError) {
-            if (isQueuedForAutoMerge(deps.db, task_id)) stopForRepoMismatch(task_id, error, deps.clock.now());
-            continue;
-          }
-          // ADR 0402 決定3: 版の門が止めた PR はキューに残って次の tick を待つ —— 信号は「gh の版」の question が持つ
-          if (error instanceof WorkspaceRepoMismatchError || error instanceof LandingRefsRefusedError || error instanceof GhVersionError) continue;
-          console.error(`[landing] auto-merge of PR #${pr_number} (task ${task_id}) failed; it stays queued:`, error);
+          // 止めた workspace の question が信号を持つ
+          if (error instanceof LandingRefsRefusedError) continue;
+          settleFailure("autoMergeTick", error, {
+            stopRoot: ({ cause }) => {
+              if (isQueuedForAutoMerge(deps.db, task_id)) stopForRepoMismatch(task_id, cause as DeclaredRepoMismatchError, deps.clock.now());
+            },
+            nextTick: () => {},
+            logged: () => console.error(`[landing] auto-merge of PR #${pr_number} (task ${task_id}) failed; it stays queued:`, error),
+          });
         } finally {
           release?.();
         }

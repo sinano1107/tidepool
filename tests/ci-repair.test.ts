@@ -1,11 +1,14 @@
 import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
+import { GhVersionError } from "../src/gh-cli-version.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { createLanding, landingAnnotation, lastPushedHead, PROTECTED_BRANCH_CI_HISTORY } from "../src/landing.js";
+import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import type { MergeDial } from "../src/registry.js";
+import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { getTask, listBoard, listChildren, registerTask, type Task } from "../src/tasks.js";
-import { recordTaskCheckoutTip } from "../src/workspace.js";
+import { DeclaredRepoMismatchError, recordTaskCheckoutTip, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import {
   checkoutTaskBranch,
@@ -30,6 +33,7 @@ import {
   mergeQuestions,
   openBoard,
   profile,
+  promotionFailures,
   pushOutsideBoard,
   readOnNextTick,
   tearDownRepair,
@@ -313,6 +317,76 @@ it("読めない run があっても CI 修理子は立ち、読めた run の�
   expect(repair!.purpose).toContain("The board could not read the failed job logs of run 101; the jobs in them have only their names above.");
   expect(repair!.purpose).toContain("### check\n\n````text\ncheck ```marker```\n````");
   expect(repair!.purpose).not.toContain("macos marker");
+});
+
+/** The typed failures a call to GitHub can meet, besides the two that stop the repair. */
+const TYPED_FAILURES = [
+  new UnknownWorkspaceError("tidepool"),
+  new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" }),
+  new WorkspaceRepoMismatchError("remembered another repo"),
+  new RemoteRepositoryMismatchError("origin points elsewhere"),
+].map((error) => [error.constructor.name, error] as const);
+/** ADR 0399 決定5 (repo の食い違い) / ADR 0402 決定3 (gh の版の不一致): the two that stop it, with how many questions of the mismatch and how many lines in the log the scan then leaves. */
+const STOPS = [
+  ["repo の食い違い", new DeclaredRepoMismatchError("recorded another repo"), 1, 0],
+  ["gh の版の不一致", new GhVersionError("gh version mismatch"), 0, 1],
+] as const;
+const scanLog = [expect.stringContaining("outside-merge scan of PR #1 "), expect.any(Error)];
+const rerunRuns = (scene: Scene) => rerunEvents(scene).map(({ payload }) => payload.kind === "ci_failed_jobs_rerun" && payload.run_ids);
+
+it.each(TYPED_FAILURES)("run のログを %s で読めなくても、CI 修理子は読めなかった run を名指して立つ", async (_, failure) => {
+  const scene = await prRoot("ci-repair-log-typed-failure", "escalate");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  scene.github.scriptChecks(FAILED_JOBS);
+  scene.github.scriptFailedJobLogs({ ...LOGS, "101": failure });
+  await scene.landing.tick("outside_merge");
+
+  await scene.landing.tick("outside_merge");
+
+  expect(ciRepairs(scene).map(({ purpose }) => purpose)).toEqual([expect.stringContaining("The board could not read the failed job logs of run 101;")]);
+});
+
+it.each(STOPS)("run のログの読みが%sに当たれば、読めなかった run に数えず、CI 修理子を立てない", async (_, failure, questions, logs) => {
+  const scene = await prRoot("ci-repair-log-stopped", "escalate");
+  scene.github.scriptChecks(FAILED_JOBS);
+  await scene.landing.tick("outside_merge");
+  scene.github.scriptFailedJobLogs({ ...LOGS, "101": failure });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await scene.landing.tick("outside_merge");
+
+  expect(scene.github.failedJobLogReads).toEqual(["101", "102"]);
+  expect(ciRepairs(scene)).toEqual([]);
+  expect(promotionFailures(scene.db, scene.root.id)).toHaveLength(questions);
+  expect(logged.mock.calls).toEqual(Array.from({ length: logs }, () => scanLog));
+});
+
+it.each(TYPED_FAILURES)("run の再実行が %s で落ちれば、受けた run だけを刻み、理由を log に出して次の tick が撃ち直す", async (_, failure) => {
+  const scene = await prRoot("ci-rerun-typed-failure", "escalate");
+  scene.github.scriptChecks(FAILED_AND_CANCELLED);
+  scene.github.scriptRerunFailures({ "102": failure });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await scene.landing.tick("outside_merge");
+  await scene.landing.tick("outside_merge");
+
+  const refused = [expect.stringContaining("GitHub did not rerun run 102's failed jobs"), failure];
+  expect(logged.mock.calls).toEqual([refused, refused]);
+  expect(rerunRuns(scene)).toEqual([["101"]]);
+  expect(scene.github.failedJobReruns).toEqual(["101", "102", "102"]);
+});
+
+it.each(STOPS)("run の再実行が%sに当たれば、受けた run を刻んだ後に止まる", async (_, failure, questions, logs) => {
+  const scene = await prRoot("ci-rerun-stopped", "escalate");
+  scene.github.scriptChecks(FAILED_AND_CANCELLED);
+  scene.github.scriptRerunFailures({ "101": failure });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await scene.landing.tick("outside_merge");
+
+  expect(rerunRuns(scene)).toEqual([["102"]]);
+  expect(promotionFailures(scene.db, scene.root.id)).toHaveLength(questions);
+  expect(logged.mock.calls).toEqual(Array.from({ length: logs }, () => scanLog));
 });
 
 it("ログを読む間に人間が hold と答えた PR には、読み終えても CI 修理子を立てない", async () => {
@@ -927,6 +1001,24 @@ it.each([
   failOnBase(scene);
   await scene.landing.tick("outside_merge");
   expect(scene.github.failedJobReruns).toEqual(["101"]);
+});
+
+// ADR 0229 決定1 / ADR 0399 決定5: PR の状態を読んだ後の失敗は、走査の catch が受ける
+it.each((["escalate", "external"] as const).flatMap((merge) => [
+  ...TYPED_FAILURES.map(([name, failure]) => [merge, name, failure, 0, 1] as const),
+  ...STOPS.map((stop) => [merge, ...stop] as const),
+]))("%s の PR の走査が、状態を読んだ後に %s で落ちれば、食い違いだけを根の question にし、残りは log に出して次の tick を待つ", async (merge, _, failure, questions, logs) => {
+  const scene = await prRoot("ci-branch-typed-failure", merge);
+  failOnBase(scene);
+  scene.github.scriptCommitChecksFailure(failure);
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await scene.landing.tick("outside_merge");
+
+  expect(promotionFailures(scene.db, scene.root.id)).toHaveLength(questions);
+  const line = [expect.stringContaining(merge === "escalate" ? "outside-merge scan of PR #1 " : "conflict scan of external PR #1 "), failure];
+  expect(logged.mock.calls).toEqual(Array.from({ length: logs }, () => line));
+  expect(branchChecks(scene)).toEqual([]);
 });
 
 // ADR 0516 決定3: base の run が cancel されていれば、その run を1回だけ再実行して待つ。回数は PR をまたいで記録から導く

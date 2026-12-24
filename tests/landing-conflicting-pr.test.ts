@@ -16,7 +16,7 @@ import type { StopSession } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { DeclaredRepoMismatchError, refreshProtectedBranch, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { awaitWindow, FakeGitHubClient } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, settleReviews, WORK_COMPLETION } from "./harness.js";
+import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, settleReviews, shimGit, WORK_COMPLETION } from "./harness.js";
 import {
   answerMergeQuestion,
   answerPromotion,
@@ -125,6 +125,22 @@ it("CONFLICTING の PR の追いつきが clean なら、盤面が保護ブラ�
   c.github.scriptMergeable(1, "MERGEABLE");
   await c.landing.tick("auto_merge");
   expect(c.github.mergedHeads).toEqual([head]);
+});
+
+it.each([
+  ["git の道具の失敗", "fatal: the object store cannot be read"],
+  ["host の失敗", "fatal: write error: No space left on device"],
+])("GitHub の保護ブランチが head に入っているかを%sで読めなければ、入っていると読み、追いつきへ渡さず merge の失敗を hold の question にする", async (_family, stderr) => {
+  const c = await prOnMovedProtected("conflicting-ancestry-unread", "auto_if_ci_green");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  c.github.scriptMergeFailure(1, new Error(CONFLICT));
+  await shimGit({ fails: ["--is-ancestor", stderr] });
+
+  await c.landing.tick("auto_merge");
+
+  expect(c.resolvers()).toEqual([]);
+  expect(c.converged()).toBe(0);
+  expect(mergeQuestions(c.db).map(({ recommendation }) => recommendation)).toEqual(["hold"]);
 });
 
 it("MERGEABLE の PR には追いつきを撃たず、今どおり merge する", async () => {
@@ -842,12 +858,15 @@ const RESOLVE_FAILURES = [
   ["型の無い失敗", () => new TypeError("a board bug")],
 ] as const;
 
-it.each([
+/** The failures reading a PR's state can meet, besides the repo mismatch that stops the root. */
+const STATE_READ_FAILURES = [
   ...RESOLVE_FAILURES,
   ["宣言が覚えた repo と違う失敗", () => new WorkspaceRepoMismatchError("workspace tidepool remembers another repo.")],
   ["宣言と実態のずれ", () => new RemoteRepositoryMismatchError("the registered checkout path changed")],
   ["gh の版の不一致", () => new GhVersionError("gh version mismatch")],
-] as const)("pickup の直前の読み直しが%sで落ちれば、理由に依らず解き手を拾わせず、question も Quarantine も立てない", async (_family, failure) => {
+] as const;
+
+it.each(STATE_READ_FAILURES)("pickup の直前の読み直しが%sで落ちれば、理由に依らず解き手を拾わせず、question も Quarantine も立てない", async (_family, failure) => {
   const c = await prOnMovedProtected("resolver-pickup-reread-fails", "escalate");
   c.github.scriptMergeable(1, "CONFLICTING");
   await c.landing.tick("outside_merge");
@@ -885,6 +904,52 @@ it.each(RESOLVE_FAILURES)("組が導かれるかを判じる所だけで workspa
 
   expect(c.github.stateChecks).toHaveLength(reads + 1);
   expect(openQuarantineQuestions(c.db, "workspace").size).toBe(0);
+});
+
+const SCANNED = ["escalate", "external"] as const;
+
+// ADR 0229 決定3. The outside-change scan and the scan of the PR's own surface each read the state
+it.each(SCANNED.flatMap((merge) => STATE_READ_FAILURES.map(([family, failure]) => [merge, family, failure] as const)))("%s の PR の状態の読みが%sで落ちた回は、log にも question にも出さずに次の tick を待つ", async (merge, _family, failure) => {
+  const c = await prOnMovedProtected("scan-state-unread", merge);
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  const reads = c.github.stateChecks.length;
+  c.github.scriptStateReadFailure(1, failure());
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await c.landing.tick("outside_merge");
+
+  expect(c.github.stateChecks).toHaveLength(reads + 2);
+  expect(logged).not.toHaveBeenCalled();
+  expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+  expect(openQuarantineQuestions(c.db, "workspace").size).toBe(0);
+});
+
+// ADR 0229 決定1. A name that does not resolve (drift) stops its workspace: landing-3.test.ts
+it.each(SCANNED.flatMap((merge) => RESOLVE_FAILURES.slice(1).map(([family, failure]) => [merge, family, failure] as const)))("%s の PR の workspace の解決が%sで落ちた回は、どちらの走査も log に出し、question を足さずに次の tick を待つ", async (merge, _family, failure) => {
+  let failing: (() => Error) | undefined;
+  const c = await prOnMovedProtected("scan-unresolved", merge, {
+    resolveWorkspace: (workspace) => {
+      if (failing) throw failing();
+      return workspace;
+    },
+  });
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const reads = c.github.stateChecks.length;
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  failing = failure;
+
+  await c.landing.tick("outside_merge");
+
+  expect(logged.mock.calls).toEqual([
+    [expect.stringContaining("outside-change scan of PR #1 "), expect.any(Error)],
+    [expect.stringContaining(merge === "escalate" ? "outside-merge scan of PR #1 " : "conflict scan of external PR #1 "), expect.any(Error)],
+  ]);
+  expect(c.github.stateChecks).toHaveLength(reads);
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
 });
 
 // ADR 0502 決定2・3: 収束で読んだ決着は、dial に依らず根に刻み、次の回は記録で読む

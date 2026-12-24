@@ -148,6 +148,19 @@ describe("the other shapes that receive a failure", () => {
   });
 });
 
+it("an allSettled of reads through the table passes when it throws what a read lets through; the reason in a read's answer is no reason of its own", () => {
+  const run = (rejected: string) => `
+    export async function run() {
+      for (const result of await Promise.allSettled([tryReadAsync("read", start())])) {
+        if (result.status === "rejected") ${rejected}
+        else if (!result.value.ok) log(result.value.reason);
+      }
+    }`;
+  expect(detect(run("throw result.reason;"))).toEqual([]);
+  expect(detect(run("log(result.reason);"))).toEqual(["run: allSettled folds"]);
+  expect(detect(run("continue;"))).toEqual(["run: allSettled folds"]);
+});
+
 it("each allSettled is judged by its own reasons", () => {
   expect(detect(`
     export async function run() {
