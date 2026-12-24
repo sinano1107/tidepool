@@ -1451,31 +1451,23 @@ function App() {
     }
   };
 
-  // One endpoint, two meanings the server itself distinguishes (issue #82
-  // follow-up): a todo already at the head, moved to the head again, is an
-  // explicit "run now" (immediate-poll trigger); promoting a different task
-  // is pure reordering and fires nothing on its own. The button's color
-  // already told the human which one they clicked (queue-screen.tsx); the
-  // toast just has to describe honestly what actually happened rather than
-  // always claiming success (#79's lesson, ADR 0028).
+  // 撃ったかは盤面だけが知る(ADR 0524 決定5)—— 撃っても盤面が止まっていれば、toast は止まりを言う(ADR 0058)
+  const sayPollFired = (fresh: Awaited<ReturnType<typeof refresh>>, id: string) => {
+    if (fresh.pickupHalt) {
+      const { kind, msg, detail } = fresh.pickupHalt.toast;
+      say(kind, msg, detail);
+    } else {
+      say('success', 'moved to front — immediate poll fired', id);
+    }
+  };
+
   const moveFront = async (id: string) => {
-    // the *pickable* head, the same predicate the server fires on (issue
-    // #299) — not `queue[0]`, which can be a row the slot could never take.
-    // question / human rows never reach `data.queue` at all, nor held rows other than an issue version wait (mapData
-    // above), so what is left to skip here is blocked, held and skipped.
-    const wasHead = data!.queue.find((r) => !r.blocked && !r.skipped && !r.heldReason)?.id === id;
     try {
-      await api(`/api/tasks/${id}/move`, { after: null });
+      const { poll_fired } = await api('POST /api/tasks/:id/move', { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      if (!wasHead) {
-        say('info', 'moved to front', 'reordered only — press ↑ again to run it now');
-      } else if (fresh.pickupHalt) {
-        const { kind, msg, detail } = fresh.pickupHalt.toast;
-        say(kind, msg, detail);
-      } else {
-        say('success', 'moved to front — immediate poll fired', id);
-      }
+      if (poll_fired) sayPollFired(fresh, id);
+      else say('info', 'moved to front', 'reordered only — press ↑ again to run it now');
     } catch (err) {
       say('danger', 'move failed', String((err as Error).message || err));
     }
@@ -1539,14 +1531,17 @@ function App() {
     }
   };
 
-  const reorder = async (next: QueueScreenTask[], movedId: string, pos: number) => {
+  const reorder = async (next: QueueScreenTask[], movedId: string) => {
     try {
       const idx = next.findIndex((t) => t.id === movedId);
       const after = idx <= 0 ? null : next[idx - 1]!.id;
-      setData((d) => ({ ...d!, queue: next })); // optimistic: the rows already sit in the new order
-      await api(`/api/tasks/${movedId}/move`, { after });
-      await refresh();
-      say('info', 'queue reordered', `${movedId} → position ${pos}`);
+      setData((d) => ({ ...d!, queue: next })); // optimistic: the dragged row only — its descendants follow on refresh (ADR 0524 決定3)
+      const { poll_fired } = await api('POST /api/tasks/:id/move', { params: { id: movedId }, body: { after } });
+      const fresh = await refresh();
+      const position = fresh.queue.findIndex((t) => t.id === movedId) + 1;
+      if (poll_fired) sayPollFired(fresh, movedId);
+      // 0 は、読み直すまでに走り出して queue を出た行
+      else say('info', 'queue reordered', position === 0 ? movedId : `${movedId} → position ${position}`);
     } catch (err) {
       await refresh();
       say('danger', 'reorder failed', String((err as Error).message || err));
@@ -1607,7 +1602,7 @@ function App() {
       const t = await api('POST /api/tasks', { body: fields });
       say(
         'info',
-        t.type === 'question' ? 'sent for approval' : 'child added — appended to queue tail',
+        t.type === 'question' ? 'sent for approval' : 'child added — queued after its parent',
         [t.warning, t.notice].filter(Boolean).join(' · ') || t.id,
       );
       await refreshFull();
@@ -1623,7 +1618,7 @@ function App() {
     const { type: _type, parent_id: _parent, decompose_reason, review_flag: _review, ...root } = fields;
     try {
       const t = await api('POST /api/tasks/:id/place', { params: { id: placeFrom.id }, body: { ...root, reason: decompose_reason } });
-      say('info', 'placed in another workspace — appended to queue tail', t.id);
+      say('info', 'placed in another workspace — queued after the task it came from', t.id);
       await refreshFull();
     } catch (err) {
       say('danger', 'place in another workspace failed', String((err as Error).message || err));

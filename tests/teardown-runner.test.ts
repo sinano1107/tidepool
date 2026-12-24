@@ -1026,7 +1026,8 @@ describe("exits belong to their original worker session", () => {
     b.runtime.fireEmpty(String(sessionId(b.db, b.task.id)));
     await settle();
 
-    expect(questions(b.db)).toEqual([UNCLOSED_SESSION_QUESTION_TITLE, "watchdog killed task: one"]);
+    // 盤面の順 —— failure question は自分の task についていく(ADR 0524 決定2)
+    expect(questions(b.db)).toEqual(["watchdog killed task: one", UNCLOSED_SESSION_QUESTION_TITLE]);
     expect(b.slot.currentTaskId).toBeNull();
     // 枠の解放で残りは消えない(ADR 0344 決定2)
     steps.broken = false;
@@ -1346,7 +1347,8 @@ describe("live transcript projection", () => {
     await settle();
     await b.clock.advance(CONFIG.reclaimTimeout * 2);
     expect(b.slot.currentTaskId).toBeNull();
-    expect(questions(b.db)).toEqual([UNCLOSED_SESSION_QUESTION_TITLE, "watchdog killed task: one"]);
+    // 盤面の順 —— failure question は自分の task についていく(ADR 0524 決定2)
+    expect(questions(b.db)).toEqual(["watchdog killed task: one", UNCLOSED_SESSION_QUESTION_TITLE]);
   });
 
   it.each([false, true])("a projection bug halts its session with replayable work (already closed: %s)", async (closed) => {

@@ -3358,7 +3358,8 @@ describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 03
     expect(j.exitedEvents()[0]!.payload).toMatchObject({ usage_recheck: { result: "not_full" } });
     // ADR 0315 決定2: 所要時間はこの時刻から導く(`src/learner.ts`)—— 受理の時刻を書かない
     expect(j.exitedEvents()[0]!.created_at).toBe(observedAt);
-    expect(j.questions()).toEqual([UNCLOSED_SESSION_QUESTION_TITLE, `worker exited without reporting: ${j.value.title}`]);
+    // 盤面の順 —— failure question は自分の task についていく(ADR 0524 決定2)
+    expect(j.questions()).toEqual([`worker exited without reporting: ${j.value.title}`, UNCLOSED_SESSION_QUESTION_TITLE]);
     await vi.waitFor(() => expect(j.slot.currentTaskId).toBeNull());
   });
 

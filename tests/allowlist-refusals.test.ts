@@ -2,10 +2,11 @@ import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { allowlistRefusalSummary } from "../src/allowlist-refusals.js";
 import { type Db, openDb } from "../src/db.js";
+import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { type AllowlistRefusals, appendEvent } from "../src/events.js";
 import type { QuestionKind } from "../src/question-kind.js";
 import { registerTask } from "../src/tasks.js";
-import { api, bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, QUIET_EXIT, registerWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, QUIET_EXIT, quarantineTestAgent, registerWork, type Tidepool } from "./harness.js";
 
 // ADR 0490 決定5: 許可リストの拒否は task の全 session を床ごとにまとめ、完了報告の行と worker の session を持つ task についての question に載る。
 // まとめ方は domain の継ぎ目(allowlistRefusalSummary)で、どの行と question に載るかは server の境界で言う(ADR 0107)。
@@ -65,6 +66,8 @@ async function complete(tidepool: Tidepool, taskId: string) {
 
 it("完了報告の行はその task のまとめを載せ、拒否の無い task の完了報告と判断の行は null を載せる", async () => {
   t = await bootTidepool();
+  // refused の完了時レビューは clean より先に枠を取る(ADR 0524 決定1)
+  quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME);
   const refused = await registerWork(t, "review the parser");
   const clean = await registerWork(t, "review the printer");
   await t.clock.advance(HOUR);

@@ -7,7 +7,7 @@ import { DEFAULT_INTERVIEWER_NAME } from "../src/defaults.js";
 import { appendEvent, latestEventOfTask, listEvents, taskDecisionLog } from "../src/events.js";
 import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execution-setting.js";
 import { buildMemoryInjection } from "../src/memory.js";
-import { registerMetaReview } from "../src/meta-review.js";
+import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
 import { registerQuarantine, tableRowValue, workspaceContainmentValue } from "../src/quarantine.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { getTask, listChildren, sessionRealEnvironmentCheckout, type Task } from "../src/tasks.js";
@@ -105,6 +105,18 @@ async function boot({
   });
   if (promoted) applyExecutionSettingsChange(board.db, { setting: "learner_promoted", value: true }, "webui", board.clock.now());
   return board;
+}
+
+async function moveMetaReviewToHead(subject: MetaReviewSubject): Promise<void> {
+  const review = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.meta_review_subject === subject);
+  await api(t.baseUrl, "POST", `/api/tasks/${review.id}/move`, { after: null });
+}
+
+/** 初回の routing meta-review を先頭へ置き、出題で空いた slot を取らせる(setup)—— 監査は root についていく(ADR 0524 決定1)ので、後ろに並べると監査が先に走る。 */
+async function queueRoutingReviewAhead(): Promise<void> {
+  await routingMaterialViaWebui(t);
+  await startFirstMetaReviewViaWebui(t, "routing");
+  await moveMetaReviewToHead("routing");
 }
 
 it("登録の扉(WebUI の Register API・管理MCP)は interview を新しい欄で受け、扉の拒否をそれぞれの失敗(400・tool error)に写す —— 拒否の種類は interview.test.ts の domain 層(ADR 0273 決定9 / ADR 0107 決定3)", async () => {
@@ -557,9 +569,7 @@ it("根拠の root の面接室の `.git` が gitfile なら、それを読む r
 it("root の面接室の在り処が root の session の後に消えると、root 配下の監査の pickup は worker を起こさずに面接室の quarantine に落ちて todo へ戻る(ADR 0277 追記 決定1)", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
-  // 初回の routing meta-review を root の後ろに並べ、出題で空いた slot を取らせる
-  await routingMaterialViaWebui(t);
-  await startFirstMetaReviewViaWebui(t, "routing");
+  await queueRoutingReviewAhead();
   const { audit_id } = JSON.parse((await callAsTask(t, root.id, "pose_probe", POSE)).content[0].text);
   t.worker.exit(root.id);
   const room = roomOf(root.id);
@@ -590,8 +600,7 @@ it("root の session 中に面接室の在り処が消えると、escalate の�
 it("root の面接室の `.git` が gitfile なら、root 配下の監査の pickup は root id で止まり、解除は拒まれ、`.git` をディレクトリに戻した回答の後は監査が走る(ADR 0329 追記 決定7・8)", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
-  await routingMaterialViaWebui(t);
-  await startFirstMetaReviewViaWebui(t, "routing");
+  await queueRoutingReviewAhead();
   const { audit_id } = JSON.parse((await callAsTask(t, root.id, "pose_probe", POSE)).content[0].text);
   t.worker.exit(root.id);
   const restore = gitFileRoom(roomOf(root.id));
@@ -831,9 +840,7 @@ it("監査の pickup は読む面接室を remote へ追従させない —— �
 it("面接室の quarantine が開いている間、root 配下の監査と root の行への異議の RCA はキューで外れ、slot が空いても拾われず、回答で解けると監査が拾われて走る(issue #2265 / ADR 0273 追記)", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
-  // 初回の routing meta-review を root の後ろに並べ、出題で空いた slot を取らせる
-  await routingMaterialViaWebui(t);
-  await startFirstMetaReviewViaWebui(t, "routing");
+  await queueRoutingReviewAhead();
   const { audit_id } = JSON.parse((await callAsTask(t, root.id, "pose_probe", POSE)).content[0].text);
   await api(t.baseUrl, "POST", "/api/triage/start");
   await object(t, taskDecisionLog(t.db, root.id)[0]!.id, "the probe names the answer");
@@ -858,9 +865,7 @@ it("面接室の quarantine が開いている間、root 配下の監査と root
 it("(Harness, 面接室)の封じ込めの組が開いている間、root 配下の監査はキューで外れる(issue #2265 / ADR 0273 追記)", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
-  // 初回の routing meta-review を root の後ろに並べ、出題で空いた slot を取らせる
-  await routingMaterialViaWebui(t);
-  await startFirstMetaReviewViaWebui(t, "routing");
+  await queueRoutingReviewAhead();
   const { audit_id } = JSON.parse((await callAsTask(t, root.id, "pose_probe", POSE)).content[0].text);
 
   registerQuarantine(t.db, "workspaceContainment", workspaceContainmentValue("claude-code", root.id), "its settings widen the floor", t.clock.now());
@@ -1665,15 +1670,14 @@ async function lastExaminee() {
       interview_targets: [opus46, sonnet55, haiku45],
     })
   ).json;
-  // 初回の routing meta-review を root の後ろに並べる
-  await routingMaterialViaWebui(t);
-  await startFirstMetaReviewViaWebui(t, "routing");
+  await queueRoutingReviewAhead();
   await callAsTask(t, root.id, "log_decision", { line: `chose the parser probe over the lexer one ${ROOT_MARK}` });
   const rootKnowledge = { path: "parser", title: `parser ${TREE_MEMORY}`, text: `the parser ${TREE_MEMORY}`, source: { commit: git(workspace.path, "rev-parse", "refs/remotes/origin/main") } };
   const rootEntry = JSON.parse((await callAsTask(t, root.id, "record_knowledge", rootKnowledge)).content[0].text).entry_id;
-  // root の書き込みは記憶の材料 —— 出題の後、root が slot を空ける前に初回の memory meta-review を起こし、監査の後ろに並べる
+  // root の書き込みは記憶の材料 —— 出題の後、root が slot を空ける前に初回の memory meta-review を起こし、監査が slot を空ける前に受験者の前へ動かす
   const [done, cancelled, reader] = (await poseThroughAudit(t, root.id, SWEEP_POSE, async (taskId) => {
     if (taskId === root.id) await startFirstMetaReviewViaWebui(t, "memory");
+    else await moveMetaReviewToHead("memory");
     t.worker.exit(taskId);
   })) as [string, string, string];
   const posed = listEvents(t.db, root.id).find((e) => e.payload.kind === "decision_logged" && e.payload.interview_probe)!.id;
@@ -1686,9 +1690,6 @@ async function lastExaminee() {
     annotations: [{ anchor: "whole", polarity: "imitate", text: `the parser ${TREE_MEMORY}` }],
   });
   expect(exemplar.status).toBe(200);
-  // root の書き込みが記憶の meta-review を立てる —— 受験者より先に slot を取らせて、出題が立てた meta-review と一緒に終える
-  const memoryReview = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((x: any) => x.meta_review_subject === "memory");
-  await api(t.baseUrl, "POST", `/api/tasks/${memoryReview.id}/move`, { after: null });
   await completeMetaReviews(t);
   registerQuarantine(t.db, "interviewTarget", tableRowValue("anthropic", sonnet55.model), "the provider refused", t.clock.now());
   const refusal = (await questions(t)).find((q) => q.question_quarantine_kind === "interviewTarget");
