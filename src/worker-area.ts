@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, statfsSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import type { BoardStatePath } from "./board-state.js";
 import type { ContainerRuntimeCapability } from "./process-container.js";
+import { tryRead } from "./unattended-failure.js";
 
 /** worker の区画の在り処(ADR 0477 決定4)。作るのは人間のホストの用意(`scripts/worker-area.sh`)で、同じ path を書く。
  *  `/tmp` と `/var/tmp` は Codex の `:slash_tmp` が閉じ、`OS_READ`(src/sandbox.ts)の下はどの worker にも開くので、どちらの下にも置かない。
@@ -57,10 +58,9 @@ export function workerArea(
   return {
     path,
     preflight: () => {
-      try {
-        accessSync(path, constants.W_OK);
-      } catch (err) {
-        return unavailable(`the worker area ${path}, which holds everything worker sessions and Board calls write, is missing or the board cannot write to it (${(err as Error).message})`);
+      const writable = tryRead("workerAreaWritable", () => accessSync(path, constants.W_OK));
+      if (!writable.ok) {
+        return unavailable(`the worker area ${path}, which holds everything worker sessions and Board calls write, is missing or the board cannot write to it (${(writable.reason as Error).message})`);
       }
       const places = [{ label: "host's temporary directory", path: tmpdir() }, ...boardPlaces];
       const shared = places.find((place) => existsSync(place.path) && device(place.path) === device(path));
@@ -74,11 +74,8 @@ export function workerArea(
       return { disk: blocks * bsize, inodes: files };
     },
     exhausted: () => {
-      try {
-        return exhaustedIn(usage(path));
-      } catch {
-        return undefined;
-      }
+      const exhausted = tryRead("workerAreaFree", () => exhaustedIn(usage(path)));
+      return exhausted.ok ? exhausted.value : undefined;
     },
   };
 }

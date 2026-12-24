@@ -21,6 +21,7 @@ import {
   isSpawnFailure,
   type ProcessContainer,
 } from "./process-container.js";
+import { QUIETLY, settleFailure, tryRead } from "./unattended-failure.js";
 
 /** cgroupfs と procfs の読み書き先。既定は実カーネルの2つのパスで、テストは temp dir を
  *  渡して外部挙動だけを観測する(実カーネルの証明は #464 の contract suite が担う —
@@ -114,13 +115,9 @@ const selfCgroup = (paths: HostPaths): string => join(paths.proc, "self/cgroup")
  *  `/proc/self/cgroup` の `0::` 行1本で表される(v1 / hybrid にはこの行が無い)。
  *  前提検査が盤面を葉へ移した後はこの行が葉を指すので、その親に読み替える。 */
 function readBoardCgroup(paths: HostPaths): string | undefined {
-  let raw: string;
-  try {
-    raw = readFileSync(selfCgroup(paths), "utf8");
-  } catch {
-    return undefined;
-  }
-  const line = raw.split("\n").find((l) => l.startsWith("0::"));
+  const raw = tryRead("boardCgroup", () => readFileSync(selfCgroup(paths), "utf8"));
+  if (!raw.ok) return undefined;
+  const line = raw.value.split("\n").find((l) => l.startsWith("0::"));
   if (line === undefined) return undefined;
   const cgroup = join(paths.mount, line.slice(3).trim());
   return basename(cgroup) === BOARD_LEAF ? dirname(cgroup) : cgroup;
@@ -129,11 +126,8 @@ function readBoardCgroup(paths: HostPaths): string | undefined {
 /** 容器が**空である**ことの観測。読めなければ「空ではない」— 観測できなかった
  *  ことを空と数えない(ADR 0099 決定3)。 */
 function isEmpty(dir: string): boolean {
-  try {
-    return /^populated 0$/m.test(readFileSync(join(dir, "cgroup.events"), "utf8"));
-  } catch {
-    return false;
-  }
+  const events = tryRead("containerEmpty", () => readFileSync(join(dir, "cgroup.events"), "utf8"));
+  return events.ok && /^populated 0$/m.test(events.value);
 }
 
 const enableControllers = (dir: string): void => writeFileSync(join(dir, "cgroup.subtree_control"), "+memory +pids");
@@ -214,24 +208,24 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
         }
         try {
           rmdirSync(dir);
-        } catch {
-          // 空の容器が消せないのは掃除の失敗であって封じ込めの失敗ではない
+        } catch (err) {
+          settleFailure("quietHand", err, QUIETLY); // 空の容器が消せないのは掃除の失敗であって封じ込めの失敗ではない
         }
       }
       const probe = join(parent, `${CONTAINER_PREFIX}preflight`);
-      try {
+      const created = tryRead("containerCreation", () => {
         for (const dir of [join(own, BOARD_LEAF), parent]) if (!existsSync(dir)) mkdirSync(dir);
         mkdirSync(probe);
         rmdirSync(probe);
-      } catch (err) {
+      });
+      if (!created.ok) {
         return unavailable(
           `the board cannot create containers under its own cgroup ${own} ` +
-            `(${(err as Error).message}) — run the board under a systemd unit with ` +
+            `(${(created.reason as Error).message}) — run the board under a systemd unit with ` +
             "Delegate=yes so that the cgroup subtree belongs to it",
         );
       }
-      let next: Allotments;
-      try {
+      const share = tryRead("workerShare", (): Allotments | ContainerRuntimeCapability => {
         const delegated = readFileSync(join(own, "cgroup.controllers"), "utf8").trim().split(/\s+/);
         const missing = ["memory", "pids"].filter((controller) => !delegated.includes(controller));
         if (missing.length > 0) {
@@ -243,12 +237,13 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
                 : ""),
           );
         }
-        next = allotmentsFrom(readHostSize(paths, own));
-      } catch (err) {
-        return unavailable(`the board cannot derive its workers' share of this host: ${(err as Error).message}`);
-      }
+        return allotmentsFrom(readHostSize(paths, own));
+      });
+      if (!share.ok) return unavailable(`the board cannot derive its workers' share of this host: ${(share.reason as Error).message}`);
+      const next = share.value;
+      if ("available" in next) return next;
       // 読み直しのたびに通る。同じ値の書き直しは稼働中の容器に何も起こさない
-      try {
+      const limited = tryRead("workerShare", () => {
         moveBoardToLeaf(own);
         writeLimits(parent, next.worker);
         // memory.max は swap を縛らないので、swap のあるホストでは取り分の外へあふれる。親の 0 は全容器に効く。
@@ -256,10 +251,11 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
         const swap = join(parent, "memory.swap.max");
         if (existsSync(swap)) writeFileSync(swap, "0");
         enableControllers(parent);
-      } catch (err) {
+      });
+      if (!limited.ok) {
         return unavailable(
           `the board cannot limit memory and processes under its own cgroup ${own} ` +
-            `(${(err as Error).message}) — restart the board under a systemd unit with Delegate=yes, ` +
+            `(${(limited.reason as Error).message}) — restart the board under a systemd unit with Delegate=yes, ` +
             "so that it may move its own processes and write memory.max and pids.max there",
         );
       }
@@ -300,8 +296,8 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
       resolve();
       try {
         rmdirSync(dir); // 空の容器は残さない(populated 0 なら rmdir できる)
-      } catch {
-        // 消せなくても封じ込めは終わっている。次の boot の前提検査が掃き直す。
+      } catch (err) {
+        settleFailure("quietHand", err, QUIETLY); // 消せなくても封じ込めは終わっている。次の boot の前提検査が掃き直す。
       }
     };
   });
@@ -314,7 +310,8 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
   const armEmptyWatch = (): void => {
     if (armed) return;
     armed = true;
-    try {
+    // 監視が張れない = 空を観測できない(fail-closed の側)
+    tryRead("containerEmpty", () => {
       const watcher = watch(join(dir, "cgroup.events"), () => {
         if (!isEmpty(dir)) return;
         watcher.close();
@@ -325,9 +322,7 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
         watcher.close();
         markEmpty();
       }
-    } catch {
-      // 監視が張れない = 空を観測できない(fail-closed の側)
-    }
+    });
   };
 
   // 容器へ入ってから exec する command と argv。stream も pty も、入り方はここ1箇所で被せる。
@@ -360,9 +355,12 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
       const finish = track();
       child.on("exit", finish);
       // spawn そのものが失敗した process は生まれていない = 容器は空
-      child.on("error", (err: NodeJS.ErrnoException) => {
-        if (isSpawnFailure(err)) finish();
-      });
+      child.on("error", (err: NodeJS.ErrnoException) =>
+        settleFailure("containedProcessError", err, {
+          countNeverSpawned: () => {
+            if (isSpawnFailure(err)) finish();
+          },
+        }));
       return child;
     },
     spawnPty: (launch, command, args, opts) => {
@@ -375,8 +373,8 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
     forceReclaim: () => {
       try {
         writeFileSync(join(dir, "cgroup.kill"), "1");
-      } catch {
-        // 既に消えた容器への force は no-op(空の観測が先に届いている)
+      } catch (err) {
+        settleFailure("quietHand", err, QUIETLY); // 既に消えた容器への force は no-op(空の観測が先に届いている)
       }
       // 空の容器(spawn 前 / 既に全員 exit 済み)への force は、その場が空である。
       // 生きている子が居るなら読みにいかない — wrapper が容器へ入る前の
@@ -427,23 +425,21 @@ function watchAllotment(dir: string, limits: Amounts, onHit: (resource: keyof Am
   };
   const check = (): void => {
     if (hit) return;
-    let resource: keyof Amounts | undefined;
-    try {
-      resource = read();
-    } catch {
-      return; // もう消えた cgroup。読めないことを当たったとは言わない —— その session の exit は failure question で人間に届く
-    }
-    if (resource === undefined) return;
+    const reached = tryRead("allotmentCounts", read);
+    // 読めないのは、もう消えた cgroup。読めないことを当たったとは言わない —— その session の exit は failure question で人間に届く
+    if (!reached.ok || reached.value === undefined) return;
     hit = true;
     close();
-    onHit(resource);
+    onHit(reached.value);
   };
   /** 最初の spawn の前に張る。張れなければ signal は届かず、exit の決定と容器を消す直前の読みだけが当たりを拾う。 */
   const arm = (): void => {
     if (hit || watchers.length > 0) return;
     try {
       for (const file of ["memory.events", "pids.events"]) watchers.push(watch(join(dir, file), check));
-    } catch {}
+    } catch (err) {
+      settleFailure("quietHand", err, QUIETLY);
+    }
   };
   return { arm, check, close };
 }
@@ -485,16 +481,14 @@ function listProcesses(procsFile: string): ContainerProcess[] {
 }
 
 function leftoverContainers(parent: string, live: ReadonlySet<string>): string[] {
-  try {
-    return readdirSync(parent, { withFileTypes: true })
+  const left = tryRead("leftoverContainers", () =>
+    readdirSync(parent, { withFileTypes: true })
       .filter(
         (e) =>
           e.isDirectory() &&
           e.name.startsWith(CONTAINER_PREFIX) &&
           !live.has(e.name.slice(CONTAINER_PREFIX.length)),
       )
-      .map((e) => join(parent, e.name));
-  } catch {
-    return []; // 容器の親がまだ無いか読めない —— 読めないことは下の mkdir 検査が答える
-  }
+      .map((e) => join(parent, e.name)));
+  return left.ok ? left.value : []; // 容器の親がまだ無いか読めない —— 読めないことは、下の mkdir も落ちるときだけ不成立になる(#5128)
 }
