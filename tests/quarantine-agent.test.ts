@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   agentNeedsHuman,
   type ResolvedAgent,
@@ -78,6 +78,26 @@ describe("resolveAgentOrQuarantine", () => {
     expect(agentNeedsHuman(db, "deckhand")).toBe(true);
     const question = quarantineQuestion(db, "agent", "deckhand");
     expect(question?.purpose).toContain("moonshto");
+  });
+
+  it("解決できない agent でない失敗は同じ失敗のまま投げ、何も止めない", () => {
+    const db = openDb(":memory:");
+    const bug = new TypeError("a board bug");
+    const onStop = vi.fn();
+    const resolve = () => {
+      throw bug;
+    };
+
+    let thrown: unknown;
+    try {
+      resolveAgentOrQuarantine(db, resolve, "deckhand", new Date(0), onStop);
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(thrown).toBe(bug);
+    expect(onStop).not.toHaveBeenCalled();
+    expect(listBoard(db)).toEqual([]);
   });
 });
 

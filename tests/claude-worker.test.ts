@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import xtermHeadless from "@xterm/headless";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { agentNeedsHuman } from "../src/agent.js";
@@ -76,7 +77,7 @@ import {
   specRecordingCall,
   syntheticRefusalLine,
 } from "./fakes.js";
-import { commitWork, failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, stubHostEnvDecoys, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, shimGit, stubHostEnvDecoys, WORKER_SPAWNED } from "./harness.js";
 import { breakRegistry, FIXTURE_WORKSPACE, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -5665,5 +5666,175 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     await vi.waitFor(() => expect(made).toHaveLength(1));
     await vi.waitFor(() => expect(existsSync(made[0]!)).toBe(false));
     expect(calls).toEqual([]);
+  });
+});
+
+// Where the preparation sends the failures no other test covers (ADR 0522). This pins today's behaviour: #3945 flips the ones that lag ADR 0433.
+describe("worker の準備が受けた失敗の行き先", () => {
+  /** A named place whose recorded `.claude/settings.json` the board hides, or whose `.claude` is a symlink it cannot hide. The task checkout is
+   *  open; `start` hands the task to the adapter. */
+  async function preparedPlace(claude: "settings" | "unhideable") {
+    const ws = await makeWorkspace("preparation-failure");
+    if (claude === "settings") {
+      await mkdir(join(ws.path, ".claude"));
+      await writeFile(join(ws.path, ".claude", "settings.json"), "{}\n");
+    } else await symlink("shared", join(ws.path, ".claude"));
+    git(ws.path, "add", "-A");
+    git(ws.path, "commit", "-m", "track .claude");
+    const f = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${ws.path}\n` });
+    const task = makeTask("task-preparation-failure");
+    insertTask(f.db, task);
+    await prepareAtPickup(f.db, { name: "tidepool", path: ws.path }, task);
+    return { ...f, task, start: () => f.worker.start(task, sessionId(f.db, task.id), f.setting(task)) };
+  }
+
+  /** The workspace is stopped, the pickup returns to todo, and nothing else is stopped or recorded. */
+  function expectPlaceStopped({ db, task, stops, calls }: Awaited<ReturnType<typeof preparedPlace>>, reason: string) {
+    expect(stops).toEqual([[task.id, { kind: "pickup_stopped", quarantine: "workspace", value: "tidepool", reason: expect.stringContaining(reason) }]]);
+    expect(openQuarantineValues(db, "workspace")).toEqual(["tidepool"]);
+    expect(openQuarantineValues(db, "workspaceContainment")).toEqual([]);
+    expect(listEvents(db, task.id).map(({ kind }) => kind)).not.toContain("spawn_failed");
+    expect(calls).toEqual([]);
+  }
+
+  it.each([
+    ["git の道具の失敗", "fatal: the object store cannot be read"],
+    ["host の失敗", "fatal: write error: No space left on device"],
+  ])("settings の判定が名前の場所の tree を%sで読めなければ、その workspace の Quarantine で止まる", async (_family, stderr) => {
+    const f = await preparedPlace("settings");
+    await shimGit({ fails: ["show-ref", stderr] });
+
+    f.start();
+
+    expectPlaceStopped(f, stderr);
+  });
+
+  it("settings の判定が保護ブランチを読む前に、覚えた repo と違う宣言が見つかれば、その workspace の Quarantine で止まる(ADR 0378 決定8)", async () => {
+    const f = await preparedPlace("unhideable");
+    f.db.prepare("UPDATE workspace_state SET remembered_repo = ? WHERE name = 'tidepool'").run(JSON.stringify("https://github.com/acme/widget.git"));
+
+    f.start();
+
+    expectPlaceStopped(f, "its registry entry no longer declares one");
+  });
+
+  it("settings の判定が型の無い失敗で落ちても、その workspace の Quarantine で止まる", async () => {
+    const f = await preparedPlace("unhideable");
+    const prepare = f.db.prepare.bind(f.db);
+    vi.spyOn(f.db, "prepare").mockImplementation(((sql: string) => {
+      if (!sql.includes("remembered_repo")) return prepare(sql);
+      vi.mocked(f.db.prepare).mockRestore();
+      throw new TypeError("a board bug");
+    }) as typeof f.db.prepare);
+
+    f.start();
+
+    expectPlaceStopped(f, "a board bug");
+  });
+
+  it.each([
+    ["git の道具の失敗", "fatal: could not lock the sparse-checkout file"],
+    ["区画の外の host の失敗", "fatal: write error: No space left on device"],
+  ])("settings の隠しが%sで落ちれば、その workspace の Quarantine で止まる", async (_family, stderr) => {
+    const f = await preparedPlace("settings");
+    await shimGit({ fails: ["sparse-checkout", stderr] });
+
+    f.start();
+
+    expectPlaceStopped(f, stderr);
+  });
+
+  it("spawn までの同期の失敗が区画の尽きたことによるなら、盤面側の一撃が呼ばれる前に取り分の当たりとして観測される(ADR 0477 決定6)", async () => {
+    const containers = passthroughContainers(() => {
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC", path: join(containers.areaPath, "a-session-dir") });
+    });
+    const hits: unknown[] = [];
+    const { start } = await makeWorker({}, {
+      containers,
+      onSpawnFailed: (_taskId, session, failure) => hits.push([failure, containers.observeAllotmentHit(String(session))]),
+    });
+
+    start("task-area-full-at-launch");
+
+    await vi.waitFor(() => expect(hits).toEqual([[{ error_code: "ENOSPC", message: "ENOSPC: no space left on device" }, expect.objectContaining({ resource: expect.any(String) })]]));
+  });
+
+  it("列挙の間に checkout が消えれば、読めない checkout の skill と subagent は「無い」と読み、spawn_failed になる", async () => {
+    const wsDir = await tempDir("tidepool-ws-");
+    const failures: Array<{ error_code: string | null }> = [];
+    const { start, calls } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n` }, {
+      enumerateSkills: async () => {
+        await rm(wsDir, { recursive: true });
+        return { skills: [], agents: [], slashCommands: [] };
+      },
+      onSpawnFailed: (_taskId, _sessionId, failure) => failures.push(failure),
+    });
+
+    start("task-checkout-gone");
+
+    await vi.waitFor(() => expect(failures).toEqual([expect.objectContaining({ error_code: "ENOENT" })]));
+    expect(calls).toEqual([]);
+  });
+
+  it("checkout の .claude/agents の読めない dir・壊れた link・読めない定義は飛ばし、読める定義だけを deny する(ADR 0354 決定2)", async () => {
+    const wsDir = await tempDir("tidepool-ws-");
+    const agents = join(wsDir, ".claude", "agents");
+    await mkdir(join(agents, "locked"), { recursive: true });
+    await writeFile(join(agents, "locked", "inner.md"), "---\nname: inner\n---\n");
+    await writeFile(join(agents, "secret.md"), "---\nname: secret\n---\n");
+    await writeFile(join(agents, "open.md"), "---\nname: open\n---\n");
+    await symlink("missing.md", join(agents, "broken.md"));
+    for (const [name, mode] of [["locked", 0o755], ["secret.md", 0o644]] as const) {
+      await chmod(join(agents, name), 0o000);
+      onTestFinished(() => chmod(join(agents, name), mode));
+    }
+    const { start, calls } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n` });
+
+    start("task-unreadable-agents");
+
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow", "Agent(open)"]);
+  });
+
+  /** The terminal that composes the usage screen fails. */
+  const brokenTerminal = () => vi.spyOn(xtermHeadless.Terminal.prototype, "write").mockImplementation(() => { throw new TypeError("a broken terminal"); });
+
+  it("checkUsage は画面を合成できなければ null を返し、終わりの合図を書けなくても猶予の後に回収する", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const rec = recordingPty();
+    const { worker, runtime } = await makeUsageWorker((...args) => {
+      const session = rec.pty(...args);
+      return { ...session, write: (data) => { if (data === "\x03\x03") throw new Error("EIO: the session is gone"); session.write(data); } };
+    });
+    const terminal = brokenTerminal();
+    onTestFinished(() => terminal.mockRestore());
+    const pending = worker.checkUsage();
+    await vi.waitFor(() => expect(rec.calls).toHaveLength(1));
+    rec.emitData(`${PROMPT_READY_MARKER}Current session: 56% used\nCurrent week (all models): 12% used\n`);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    await expect(pending).resolves.toBeNull();
+    expect(terminal).toHaveBeenCalled();
+    expect(runtime.forceReclaims).toEqual(runtime.created);
+  });
+
+  it("checkUsage が REPL に着かないままタイムアウトし、止まった画面も合成できなければ、空の画面の1行を残して null を返す(ADR 0131 決定3)", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const terminal = brokenTerminal();
+    onTestFinished(() => [warn, terminal].forEach((spy) => void spy.mockRestore()));
+    const rec = recordingPty();
+    const { worker } = await makeUsageWorker(rec.pty);
+    const pending = worker.checkUsage();
+    await vi.waitFor(() => expect(rec.calls).toHaveLength(1));
+    rec.emitData("Welcome to Claude Code");
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    await expect(pending).resolves.toBeNull();
+    expect(warn).toHaveBeenCalledWith("[usage] timed out before the CLI prompt: ");
   });
 });

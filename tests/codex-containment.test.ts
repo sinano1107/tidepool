@@ -938,6 +938,13 @@ it.each([
   if (!capability.available) expect(capability.reason).toContain(diagnostic);
 });
 
+it.each<[string, () => Promise<never>]>([
+  ["reject", () => Promise.reject(new Error("no app-server"))],
+  ["同期の throw", () => { throw new Error("no app-server"); }],
+])("probe の%sは不成立で、理由は失敗を言う", async (_shape, probe) => {
+  expect(await checkCodexCapability(probe, BOARD_CODEX_HOME)).toEqual({ available: false, reason: "Codex containment preflight failed: Error: no app-server" });
+});
+
 it("診断が空なら hook 不一致の reason は変更前と同じ文字列(#734)", async () => {
   expect(await checkCodexCapability(async () => ({ ...VALID, hooks: [] }), BOARD_CODEX_HOME)).toEqual({
     available: false,
