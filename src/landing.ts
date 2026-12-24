@@ -2237,11 +2237,6 @@ export function createLanding(deps: LandingDeps): Landing {
       inFlight.delete(rootId);
     };
   };
-  /** tick が読む根の今の merge の dial —— 人間の根と引けない dial は undefined。 */
-  const mergeDialOf = (task: Task): MergeDial | undefined => {
-    const dial = readMergeDial(task);
-    return dial.ok ? dial.value : undefined;
-  };
   /** ADR 0482 決定4: 根の PR の読み `read` が言う外の変化 —— 外の merge・close、盤面の最後に push した値から外で動いた head。盤面自身の merge は外でない。
    *  ADR 0387 決定4 と Status 追記(2): 読みの await の後の同期区間で呼ぶ —— 印があるか、読む前の最後に push した値(`pushedBefore`)から変わって
    *  いれば盤面自身の push の途中か直後なので判じず、無ければ最後に push した値をその場で読む。 */
@@ -3195,7 +3190,8 @@ export function createLanding(deps: LandingDeps): Landing {
         // ADR 0482 決定9: `external` の開いている PR も conflict を読む。ADR 0502 決定2: この読みで見た決着も根へ刻む
         for (const { id, pr_number } of openPrRootsOffTheBoardSurfaces(deps.db)) {
           const task = getTask(deps.db, id)!;
-          if (mergeDialOf(task) !== "external") continue;
+          const dial = readMergeDial(task);
+          if (!dial.ok || dial.value !== "external") continue;
           try {
             const workspace = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
             if (!workspace) continue;

@@ -162,27 +162,22 @@ async function laterWork(name: string) {
   return { ...scene, repair, failures };
 }
 
-// A failure of no family is also in landing-pr-comments.test.ts, through the server
+// A failure of no family, and the posting once GitHub accepts the comment again, are in landing-pr-comments.test.ts, through the server
 it("PR へのコメントが落ちても、型に依らず理由を根に刻むだけで、着地の verdict も question も変えない", async () => {
   const { db, landing, github, root, repair, failures } = await laterWork("later-work-comment-failed");
   const asked = mergeQuestions(db);
-  const posted = github.issueComments.length;
 
-  for (const [name, failure] of named(DRIFT, REGISTRY_STOP, REMEMBERED, DECLARED, REMOTE_MISMATCH, GH_VERSION, BUG)) {
+  for (const [name, failure] of named(DRIFT, REGISTRY_STOP, REMEMBERED, DECLARED, REMOTE_MISMATCH, GH_VERSION)) {
     github.scriptCommentFailure(failure);
 
     expect(await convergeOn(landing, root.id), name).toMatchObject({ prNumber: 1 });
 
     expect(failures().at(-1), name).toEqual({ kind: "pr_comment_failed", pr_number: 1, task_ids: [repair.id], reason: failure.message });
   }
-  expect(failures()).toHaveLength(7);
+  expect(failures()).toHaveLength(6);
   expect(promotionFailures(db, root.id)).toEqual([]);
   expect(mergeQuestions(db)).toEqual(asked);
   expect(workspaceStops(db)).toEqual([]);
-
-  github.scriptCommentFailure(null);
-  await landing.converge();
-  expect(github.issueComments).toHaveLength(posted + 1);
 });
 
 it("落ちたコメントの理由を刻めなくても、理由を log に出し、着地の verdict は変えない", async () => {
@@ -255,7 +250,8 @@ async function openedPr(c: Awaited<ReturnType<typeof pushedRoot>>, landing = c.l
 const ASKED_WITHOUT_PATHS = { verdict: { kind: "landed", form: "pull_request_opened", prNumber: 1 }, pr: 1, questions: [expect.stringContaining(UNREADABLE_PATHS)] };
 const STOPPED_UNRECORDED = (failure: Error) => ({ verdict: { kind: "failed", reason: "promotion_failed", error: failure.message }, pr: null, questions: [] });
 
-// ADR 0402 決定3 / ADR 0444 決定4 / ADR 0399 決定5: the ones that pass are in landing-3.test.ts and landing-pr-repo.test.ts, except gh's version
+// ADR 0402 決定3. Of the failures that pass, the registry's stop is in landing-3.test.ts, gh's version in gh-version-quarantine.test.ts, and the repo
+// mismatches are below.
 it.each(named(DRIFT, REMOTE_MISMATCH, BUG))("開いた PR を %s で読み返せなくても、path を比べられなかったと言う merge question を立てて PR を記録する", async (_, failure) => {
   const c = await pushedRoot("opened-pr-unread", { merge: "escalate" });
   c.github.scriptStateReadFailure(1, failure);
@@ -263,18 +259,12 @@ it.each(named(DRIFT, REMOTE_MISMATCH, BUG))("開いた PR を %s で読み返せ
   expect(await openedPr(c)).toEqual(ASKED_WITHOUT_PATHS);
 });
 
-it("開いた PR を gh の版の不一致で読み返せなければ、question を立てず PR も記録せずに根を待たせる", async () => {
-  const c = await pushedRoot("opened-pr-gh-version", { merge: "escalate" });
-  const create = c.github.createPullRequest.bind(c.github);
-  vi.spyOn(c.github, "createPullRequest").mockImplementationOnce(async (input) => {
-    const created = await create(input);
-    c.github.scriptGhVersion("gh version 0.0.1 (2020-01-01)");
-    return created;
-  });
+// ADR 0444 決定4 / ADR 0399 決定5
+it.each(named(REMEMBERED, DECLARED))("開いた PR の読み返しが %s で止まれば、merge question を立てず PR も記録しない", async (_, failure) => {
+  const c = await pushedRoot("opened-pr-stopped", { merge: "escalate" });
+  c.github.scriptStateReadFailure(1, failure);
 
-  expect(await openedPr(c)).toEqual({ verdict: { kind: "quarantined", error: expect.stringContaining("0.0.1") }, pr: null, questions: [] });
-
-  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+  expect(await openedPr(c)).toEqual(STOPPED_UNRECORDED(failure));
 });
 
 /** A root whose opened PR reads back with a head or a protected base this checkout does not hold: the board fetches it to compare the paths. The token
