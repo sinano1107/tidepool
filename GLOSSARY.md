@@ -443,7 +443,7 @@ WebUI・/api・そこに mount される管理MCP からなる、**操作の帰�
 
 ## キュー順(Queue order)
 
-盤面の全 task が並ぶ1本の順。登録は末尾に入り、以後この順を動かすのは**人間の行為の帰結だけ**である —— move(run now を含む、Pickable head 参照)、failure question の retry / abandon の回答(retry は失敗 task を先頭へ、abandon は親を先頭へ —— Watchdog 参照)、回答で unblock された親の front-insert(Triage session 参照)。pickup はキュー順を変えず(status が変わるだけ)、盤面の都合で session が終わった task —— 上限到達による中断、行の拒否、対象の拒否、資源の停止で走らなかった pickup、盤面の記録の器が書けない pickup、0ターンで終わった session —— も位置を変えずに `todo` へ戻る: 盤面は判断していないものを「次に走れ」とは言わない(2026-10-31 の grilling、issue #2780 / ADR 0333。旧・これらは `todo` の先頭へ戻っていた —— ADR 0007 が retry 回答の先頭復帰を借用し、後続の ADR が形を写していた)。
+盤面の全 task が並ぶ1本の順。**順番は人間が決め、子は親についていく**: 親を持たない task の登録は末尾に入り、親を持つ task は、親より後ろで最初の「親の子孫でない未決着の task」の直前に入る(無ければ末尾)。ここでの親は `parent_id` の親・分解元・受験者にとっての Interview の root で、付帯子も question も同じ規則で入る。登録の後にこの順を動かすのは**人間の行為の帰結だけ**で、動いた task には未決着の子孫が互いの順を保ってついてくる(自分の子孫の直後へ動かすときは、その1行だけが動く)(2026-12-24、issue #5015 / ADR 0524。旧・登録はどれも末尾に入り、動くのは1行だけだった)。動かす行為は move(run now を含む、Pickable head 参照)、failure question の retry / abandon の回答(retry は失敗 task を先頭へ、abandon は親を先頭へ —— Watchdog 参照)、回答で unblock された親の front-insert(Triage session 参照)である。pickup はキュー順を変えず(status が変わるだけ)、盤面の都合で session が終わった task —— 上限到達による中断、行の拒否、対象の拒否、資源の停止で走らなかった pickup、盤面の記録の器が書けない pickup、0ターンで終わった session —— も位置を変えずに `todo` へ戻る: 盤面は判断していないものを「次に走れ」とは言わない(2026-10-31 の grilling、issue #2780 / ADR 0333。旧・これらは `todo` の先頭へ戻っていた —— ADR 0007 が retry 回答の先頭復帰を借用し、後続の ADR が形を写していた)。
 
 ## Pickable head(スロット候補の先頭)
 

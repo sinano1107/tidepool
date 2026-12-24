@@ -1,5 +1,7 @@
 # Decompose returns the parent for integration; a task with unfinished children cannot complete
 
+**Status 追記: 子は末尾でなく、親の系譜のすぐ後ろに登録される([ADR 0524](0524-a-child-follows-its-parent-in-queue-order-at-registration-and-when-the-parent-moves.md)、2026-12-24、issue #5015)。子が常に親より後ろにあり、復帰に専用機構が無いことは変わらない。**
+
 `decompose` は1コールで「理由 + 子タスク群」を受けて原子的に処理し、親をスロットから外す(escalate と同型)。親はその時点では完了せず、全子が done/cancelled になった後にキューへ復帰し、統合セッションが完了基準の全体を確認してから `complete_task` する。このため「未完了の子を持つタスクは完了できない」が completeTask の不変条件になっている。完了イベントは実際に基準が満たされた時にのみ流れる(decision log が嘘をつかない)。
 
 Considered options:
