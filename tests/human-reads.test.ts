@@ -38,23 +38,32 @@ const decided = (db: Db, task: Task, actorId = "deckhand") => logDecision(db, ta
 
 const rows = (db: Db) => readDecisionLog(db, undefined, {}).entries;
 
-it("判断ログの行は、未読カーソルが指す行までは未読でなく、その先の行が未読になる", () => {
+it("判断ログの行は、未読カーソルが指す行までは未読でなく、その先の行が未読になる。人間が書いた行は先にあっても未読でない(ADR 0065 決定6)", () => {
   const db = openDb(":memory:");
   const task = refusedWork(db);
-  const [last, next] = [decided(db, task), decided(db, task)];
+  const [last, next, own] = [decided(db, task), decided(db, task), decided(db, task, HUMAN_ACTOR_ID)];
   advanceLogCursor(db, last);
 
-  expect(rows(db).map((e) => [e.id, e.unread])).toEqual([[last, false], [next, true]]);
+  expect(rows(db).map((e) => [e.id, e.unread])).toEqual([[last, false], [next, true], [own, false]]);
 });
 
-it("許可リストの拒否は task の完了報告の行の全部に載り、完了していない task の報告は通した完了ではない", () => {
+it("通した完了の印は、task ごとに、完了した task の最後の完了報告の行だけに付く(ADR 0466 決定6)", () => {
+  const db = openDb(":memory:");
+  const [reworked, other, stopped] = [refusedWork(db), refusedWork(db), refusedWork(db)];
+  reported(db, reworked);
+  completeOnTaskBranch(db, reworked, "deckhand", at);
+  completeOnTaskBranch(db, other, "deckhand", at);
+  reported(db, stopped);
+
+  expect(rows(db).map((e) => [e.task_id, e.passed_completion])).toEqual([[reworked.id, false], [reworked.id, true], [other.id, true], [stopped.id, false]]);
+});
+
+it("許可リストの拒否は、通した完了かどうかによらず、task の完了報告の行の全部に載る(ADR 0490 決定5)", () => {
   const db = openDb(":memory:");
   const task = refusedWork(db);
   reported(db, task);
-  const stopped = rows(db).map((e) => [e.passed_completion, e.allowlist_refusals]);
   completeOnTaskBranch(db, task, "deckhand", at);
 
-  expect(stopped).toEqual([[false, REFUSALS]]);
   expect(rows(db).map((e) => e.allowlist_refusals)).toEqual([REFUSALS, REFUSALS]);
 });
 
@@ -72,15 +81,8 @@ it("read_decision_log の行は GET /api/log の同じ行から宣言した欄�
     const http = (await api(t.baseUrl, "GET", "/api/log")).json;
     const [mcp] = (await readFollowingNext(client, "read_decision_log")).map(({ payload }) => payload);
 
-    // 除かれる欄が、行ごとに違う値を持っている
-    expect(http.entries.map((e: any) => [e.unread, e.passed_completion, e.allowlist_refusals])).toEqual([
-      [false, false, REFUSALS],
-      [true, true, REFUSALS],
-      [true, false, null],
-      [false, false, null],
-    ]);
     const mcpRows = new Map<number, any>(mcp.entries.map((e: any) => [e.id, e]));
-    expect(mcpRows.size).toBe(http.entries.length);
+    expect([http.entries.length, mcpRows.size]).toEqual([4, 4]);
     for (const row of http.entries) {
       const mcpRow = mcpRows.get(row.id);
       const missing = Object.keys(row).filter((field) => !(field in mcpRow));

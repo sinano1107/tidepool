@@ -24,7 +24,7 @@ export function readDecisionLog<Omitted extends keyof OmittableLogFields = never
   db: Db,
   defaultWorkspaceName: string | undefined,
   omitted: Omissions<Omitted>,
-): { entries: Omit<LogEntry & OmittableLogFields, Omitted>[]; cursor: number } {
+): { entries: (LogEntry & Omit<OmittableLogFields, Omitted>)[]; cursor: number } {
   const cursor = getLogCursor(db);
   // task ごとに1回だけ引く
   const passedIds = new Map<string, number | undefined>();
@@ -38,7 +38,7 @@ export function readDecisionLog<Omitted extends keyof OmittableLogFields = never
     return allowlistRefusals.get(taskId)!;
   };
   const fields: { [Field in keyof OmittableLogFields]: (entry: LogEntry) => OmittableLogFields[Field] } = {
-    // A human-authored entry remains in the log and can still be objected
+    // ADR 0065 決定6: a human-authored entry remains in the log and can still be objected
     // to, but it is never new information to that same single human.
     unread: (entry) => entry.actor_id !== HUMAN_ACTOR_ID && entry.id > cursor,
     // ADR 0466 決定6・9: WebUI の完了の行の展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す
@@ -48,8 +48,9 @@ export function readDecisionLog<Omitted extends keyof OmittableLogFields = never
   };
   const returned = Object.entries(fields).filter(([field]) => !(field in omitted));
   // ADR 0485 決定3: 判断ログは event を人間に出す面 —— task の checkout の在り処を伏せる
-  const entries = withCheckoutLocationsHidden(db, listLog(db, defaultWorkspaceName)).map(
-    (entry) => ({ ...entry, ...Object.fromEntries(returned.map(([field, read]) => [field, read(entry)])) }) as LogEntry & OmittableLogFields,
-  );
+  const entries = withCheckoutLocationsHidden(db, listLog(db, defaultWorkspaceName)).map((entry) => ({
+    ...entry,
+    ...(Object.fromEntries(returned.map(([field, read]) => [field, read(entry)])) as Omit<OmittableLogFields, Omitted>),
+  }));
   return { entries, cursor };
 }
