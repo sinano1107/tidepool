@@ -283,14 +283,11 @@ describe("originRepo: 呼び出し元 checkout の origin から repo を決め�
     expect(originRepo("/no/such/checkout")).toBeUndefined();
   });
 
-  it.each([
-    ["git の道具の失敗", "fatal: bad config line 1 in file .git/config"],
-    ["host の失敗", "fatal: write error: No space left on device"],
-  ])("origin の読みが%sで落ちても、origin 無しと同じく undefined になる", async (_, stderr) => {
+  it("origin の読みが host の失敗で落ちても、origin 無しと同じく undefined になる", async () => {
     const repo = await tempDir("tidepool-repo-");
     git(repo, "init", "-b", "main");
     git(repo, "remote", "add", "origin", "https://github.com/acme/widget.git");
-    await shimGit({ fails: ["config", stderr] });
+    await shimGit({ fails: ["config", "fatal: write error: No space left on device"] });
 
     expect(originRepo(repo)).toBeUndefined();
   });

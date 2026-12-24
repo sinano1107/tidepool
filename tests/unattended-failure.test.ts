@@ -890,7 +890,6 @@ it.each<[Declared, string]>([
 
 it.each<[Stage, string, string]>([
   ["quietHand", "goOn", "写し #5129"],
-  ["boardCallPlace", "nullIfAreaFull", "決定 0477 決定6"],
   ["boardCallProcess", "noAnswer", "写し #5129"],
   ["loggedHand", "logged", "写し #5129"],
   ["containedProcessError", "countNeverSpawned", "決定 0118 決定3"],
@@ -900,6 +899,11 @@ it.each<[Stage, string, string]>([
   ["writtenWorkbenchRemoval", "sayWhatIsLeft", "決定 0401 決定1"],
 ])("%s: 型の付かない失敗だけが届く段は、型に依らず %s へ行く(%s)", (stage, to, from) => {
   expect(column(stage)).toEqual(Object.keys(FAMILIES).map((name) => `${name}: ${to}(${name === UNCLASSIFIED ? from : "届かない"})`));
+});
+
+it("Board call の置き場の段は、型に依らず、区画が尽きたことだけを答えにする手へ行く", () => {
+  const to = "nullIfAreaFull(決定 0477 決定6)";
+  expectColumn("boardCallPlace", "nullIfAreaFull", { "git の道具の失敗": to, "host の失敗": to, [UNCLASSIFIED]: to });
 });
 
 it("読みの入口は、同期の形も非同期の形も、読めた値か読めない理由を返し、数えない失敗を同じ object のまま投げる", async () => {

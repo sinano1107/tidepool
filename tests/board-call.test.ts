@@ -6,12 +6,13 @@ import { claudeBoardCallSpec } from "../src/claude-board-call-spec.js";
 import { execThrough } from "../src/claude-worker.js";
 import { type ContainmentCapability, quarantineContainment } from "../src/containment.js";
 import { openDb } from "../src/db.js";
+import { GitToolError, git } from "../src/git.js";
 import type { ContainedProcess, PtyFn, PtyProcess } from "../src/process-container.js";
 import { ProcessContainers } from "../src/process-container.js";
 import type { Harness } from "../src/registry.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { FakeClock, FakeContainerRuntime, FakeWorkerArea, recordingPty, recordingSpawn } from "./fakes.js";
-import { failQuarantineQuestion, quarantineQuestion, unhandledRejectionsDuring } from "./harness.js";
+import { failQuarantineQuestion, quarantineQuestion, shimGit, unhandledRejectionsDuring } from "./harness.js";
 
 /** Board call の口(ADR 0136)のドメイン層。容器機構は fake、process は scripted、
  *  時間は FakeClock —— 口が持つのは「容器・上限・force・観測の順序」だけなので、
@@ -696,7 +697,7 @@ it("本文送信中のEPIPEは成功した出力があっても失敗となり�
 it.each([
   ["起こす手が投げれば", true],
   ["起こした process が error を出せば", false],
-])("%s、process は生まれておらず、口は null を返して容器を回収する(ADR 0136)", async (_, throws) => {
+])("%s、process は生まれておらず、口は null を返す。容器は回収する(ADR 0136)", async (_, throws) => {
   const missing = Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT", syscall: "spawn claude" });
   const t = setup(undefined, undefined, throws ? () => { throw missing; } : undefined);
   const result = t.calls.call(spec, readAll);
@@ -777,6 +778,22 @@ it("worker session が走っていれば、置き場を作れなかったのは�
 it("区画に空きがあるときの容量切れは別の場所のもので、そのまま投げる", async () => {
   const t = setup();
   await expect(t.calls.call.inArea("tidepool-config-", async () => Promise.reject(NO_SPACE))).rejects.toBe(NO_SPACE);
+});
+
+it("区画の中の git が容量切れで落ちれば、null を返して取り分に当たったと知らせる(ADR 0477 決定6)", async () => {
+  await shimGit({ fails: ["init", "fatal: cannot mkdir .git: No space left on device"] });
+  const hits = vi.fn();
+  const t = setup(undefined, hits);
+
+  expect(await t.calls.call.inArea("tidepool-config-", async (dir) => git(dir, "init"))).toBeNull();
+  expect(hits).toHaveBeenCalledExactlyOnceWith({ unit: "board_call", resource: "disk", amount: t.area.amounts.disk }, expect.any(String));
+});
+
+it("区画の中の git の道具の失敗は、そのまま投げる", async () => {
+  const hits = vi.fn();
+  const failed = new GitToolError("fatal: cannot copy the templates");
+  await expect(setup(undefined, hits).calls.call.inArea("tidepool-config-", async () => Promise.reject(failed))).rejects.toBe(failed);
+  expect(hits).not.toHaveBeenCalled();
 });
 
 it.each([

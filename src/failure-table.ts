@@ -429,8 +429,12 @@ const CONTAINER_AND_TRANSCRIPT = {
 /** A Board call, and the hands of more than one module that are only logged. */
 const BOARD_CALL = {
   /** Making a Board call's disposable directory, and the call that runs in it. The hand answers null when the worker area ran out, and rethrows
-   *  every other failure: that split is by allotment, not by family. */
-  boardCallPlace: allButUnclassified(unreached("nullIfAreaFull"), decided("nullIfAreaFull", "0477 決定6")),
+   *  every other failure: that split is by allotment, not by family. `gitTool` and `host` come from the `git init` of the probes that make a repo
+   *  there. */
+  boardCallPlace: {
+    ...allButUnclassified(unreached("nullIfAreaFull"), decided("nullIfAreaFull", "0477 決定6")),
+    ...cells(decided("nullIfAreaFull", "0477 決定6"), "gitTool", "host"),
+  },
   /** A process that could not be started, or could not be given its input. The caller gets null, as from a call that ran out of time. */
   boardCallProcess: allButUnclassified(unreached("noAnswer"), copied("noAnswer", 5129)),
   /** A hand whose failure is only said in the log: removing a Board call's directory, raising or settling the question about gh's version, raising the
@@ -1289,7 +1293,8 @@ const GIT_READS = {
   },
 } satisfies Record<string, ReadDeclaration>;
 
-/** The reads of GitHub's broker and of the registry, and the pickup gate's own probes. */
+/** The reads of a broker's response, and of which repo a call or a record belongs to; of the registry, its stop, and what an agent may do by it; and
+ *  of the board's own host: a CLI's version, a path, the human surface, the sandbox. More than one process asks some of them, and so do human doors. */
 const NETWORK_AND_REGISTRY_READS = {
   /** The body of a broker's response. Unreadable is no code and no token. */
   brokerBody: untypedOnly({ kind: "copied", issue: 5078 }),
