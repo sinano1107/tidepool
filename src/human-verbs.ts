@@ -64,7 +64,7 @@ import {
 } from "./instruction-stop.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
-import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
+import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import type { AllotmentHit, ProcessContainers } from "./process-container.js";
@@ -482,7 +482,7 @@ export function assertWorkspaceKnown(
   if (!workspaceKnown(workspaceName, resolveWorkspace, workspace)) throw new DomainError(`unknown workspace: ${workspaceName}`);
 }
 
-type MemoryReferenceDeps = { agentRegistered?: (name: string) => boolean; workspace?: WorkspaceConfig; resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig };
+export type MemoryReferenceDeps = { agentRegistered?: (name: string) => boolean; workspace?: WorkspaceConfig; resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig };
 
 /** 人間と meta-review が記憶に書く参照名 —— 宛先の agent・scope の workspace —— は書く瞬間に registry で解決できなければ拒む
  *  (ADR 0173 決定1・2)。null(全員 / 盤面全体)は常に可、registry の無い盤面では通す。門は選択の入る操作の呼び手が掛け、
@@ -490,16 +490,6 @@ type MemoryReferenceDeps = { agentRegistered?: (name: string) => boolean; worksp
 export function assertMemoryReferencesKnown(deps: MemoryReferenceDeps, { addressee, workspace }: { addressee?: string | null; workspace?: string | null }): void {
   if (addressee != null && deps.agentRegistered && !deps.agentRegistered(addressee)) throw new DomainError(`unknown agent: ${addressee}`);
   if (workspace != null) assertWorkspaceKnown(workspace, deps.resolveWorkspace, deps.workspace);
-}
-
-/** 人間の面(settings の HTTP / 管理MCP)の直書きの入力: 参照名の門を通してから humanEntryInput。編集(supersedes)も
- *  同じ門を通り、削除済みの宛先・scope のままの編集は拒む(ADR 0173 決定3)。 */
-export function gatedHumanEntryInput<T extends { workspace: string | null; addressee?: string | null; original_title?: string; original_text?: string; original_language?: string }>(
-  deps: MemoryReferenceDeps & { db: Db },
-  input: T,
-) {
-  assertMemoryReferencesKnown(deps, input);
-  return humanEntryInput(deps.db, input);
 }
 
 /** 人間の面(WebUI と管理MCP)が共有する記憶の一覧(ADR 0173 決定5)。孤立の印 orphaned は宛先の agent・scope の

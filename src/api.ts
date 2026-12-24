@@ -30,15 +30,14 @@ import { ghRefusalText } from "./gh-cli-version.js";
 import { type GitHubClient, OPEN_ISSUES_LIMIT } from "./github.js";
 import { type GitHubAuth, githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
+import { humanMemoryDoor } from "./human-memory-door.js";
 import {
   addIssueCommentThroughHumanDoor,
   answerInputSchema,
-  assertMemoryReferencesKnown,
   cancelThroughHumanDoor,
   completeThroughHumanDoor,
   editThroughHumanDoor,
   type GateFailure,
-  gatedHumanEntryInput,
   humanCompletionInputSchema,
   listMemoryEntriesForHuman,
   placeThroughHumanDoor,
@@ -54,32 +53,20 @@ import { IssueContentCache, type Live } from "./issue-view.js";
 import { blockingRootOf, type Landing, landingState, mergedPrRootIdsWithUnfinishedLandingInWorkspace, prRootIdsWithUnpushedContentInWorkspace, taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace, taskIdsBeingLandedInWorkspace } from "./landing.js";
 import {
   changeMemorySettings,
-  currentDeclarations,
-  defineMemoryBranch,
-  foldMemoryEntries,
-  HUMAN_AUTHOR,
   humanBehaviorSchema,
   humanDefinitionSchema,
   humanExemplarSchema,
   humanKnowledgeSchema,
-  invalidateMemoryEntry,
   invalidationSchema,
   memoryBranchMoveSchema,
   memoryFoldSchema,
   memoryListFilterSchema,
   memoryMoveSchema,
   memorySettingsChangeSchema,
-  memoryWriteDeps,
-  moveMemory,
-  moveMemoryBranch,
   OneTreeError,
   previewCase,
   questionAnnotations,
   readMemorySettings,
-  recordBehavior,
-  recordExemplar,
-  recordKnowledge,
-  restoreMemoryEntry,
 } from "./memory.js";
 import {
   changeMetaReviewSettings,
@@ -789,6 +776,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   const humanWorkDeps = { db, pollNow, agentRegistered, workspace, resolveWorkspace, github: github ?? undefined, githubAuth, workspacesDir, boardState, defaultAgentName, auditorName, interviewerName };
   // registry で名前を引く人間の扉(task の編集・記憶の書き込みと一覧)が共有する束
   const memoryRefDeps = { db, agentRegistered, workspace, resolveWorkspace };
+  const memoryDoor = humanMemoryDoor({ ...memoryRefDeps, clock }, "webui");
   const router = Router();
   router.use(json());
   const issueContent = deps.issueContent ?? new IssueContentCache(db);
@@ -1971,10 +1959,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return { id } satisfies WireContract["POST /api/settings/meta-review/first"];
     }),
   );
-  router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, (input) => recordKnowledge(db, memoryWriteDeps(currentDeclarations(memoryRefDeps)), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
-  router.post("/settings/memory/definitions", validatedWrite(humanDefinitionSchema, (input) => defineMemoryBranch(db, currentDeclarations(memoryRefDeps), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
-  router.post("/settings/memory/behaviors", validatedWrite(humanBehaviorSchema, (input) => recordBehavior(db, currentDeclarations(memoryRefDeps), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
-  router.post("/settings/memory/exemplars", validatedWrite(humanExemplarSchema, (input) => recordExemplar(db, currentDeclarations(memoryRefDeps), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
+  router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, memoryDoor.recordKnowledge));
+  router.post("/settings/memory/definitions", validatedWrite(humanDefinitionSchema, memoryDoor.defineBranch));
+  router.post("/settings/memory/behaviors", validatedWrite(humanBehaviorSchema, memoryDoor.recordBehavior));
+  router.post("/settings/memory/exemplars", validatedWrite(humanExemplarSchema, memoryDoor.recordExemplar));
   // ADR 0153 決定3: Exemplar の anchor を選ぶための case 描画。読むだけだが検査と DomainError の写し方は書き込みと同じ
   router.get(
     "/settings/memory/cases/:event_id",
@@ -1984,26 +1972,16 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   );
   router.post(
     "/settings/memory/entries/:entry_id/invalidate",
-    validatedWrite(invalidationSchema.extend({ entry_id: z.coerce.number().int().positive() }), (input) => ({
-      event_id: invalidateMemoryEntry(db, input, HUMAN_ACTOR_ID, "webui", clock.now()),
-    })),
+    validatedWrite(invalidationSchema.extend({ entry_id: z.coerce.number().int().positive() }), memoryDoor.invalidate),
   );
-  // ADR 0162 決定1: 既にある後継への畳み。畳んだ者(human)は無効化 event の activity に載る
-  router.post("/settings/memory/fold", validatedWrite(memoryFoldSchema, (input) => foldMemoryEntries(db, currentDeclarations(memoryRefDeps), { ...input, author: HUMAN_AUTHOR }, "webui", clock.now())));
-  // ADR 0162 決定4: 盤面が本文を写す移動。移した者(human)は event の activity に載り、書き手は旧を継ぐ
+  router.post("/settings/memory/fold", validatedWrite(memoryFoldSchema, memoryDoor.fold));
   router.post(
     "/settings/memory/entries/:entry_id/move",
-    validatedWrite(memoryMoveSchema.extend({ entry_id: z.coerce.number().int().positive() }), ({ entry_id, workspace, path }) => {
-      assertMemoryReferencesKnown(memoryRefDeps, { workspace });
-      return moveMemory(db, currentDeclarations(memoryRefDeps), { entry_id, scope: workspace, path, mover: HUMAN_AUTHOR }, "webui", clock.now());
-    }),
+    validatedWrite(memoryMoveSchema.extend({ entry_id: z.coerce.number().int().positive() }), memoryDoor.move),
   );
-  // ADR 0163: 無効化済みのエントリの本文の側を同じ置き場に写す復元。復元した者(human)は作成 event の activity に載る
   router.post(
     "/settings/memory/entries/:entry_id/restore",
-    validatedWrite(z.object({ entry_id: z.coerce.number().int().positive() }), ({ entry_id }) =>
-      restoreMemoryEntry(db, currentDeclarations(memoryRefDeps), { entry_id, restorer: HUMAN_AUTHOR }, "webui", clock.now()),
-    ),
+    validatedWrite(z.object({ entry_id: z.coerce.number().int().positive() }), memoryDoor.restore),
   );
   // ADR 0164 決定5 / ADR 0172 決定3: 撃ち直しを打ち切った振り返り Board call(起草・第2回の帰責・配分評価)。
   // Retry / Dismiss は打ち切りの行にだけ効き、他は DomainError で 400
@@ -2023,14 +2001,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     "/settings/execution/halted-refires/:refire/:target/dismiss",
     validatedWrite(haltedRefireKey, (key) => ({ event_id: markHaltedRefire(db, "refire_dismissed", key, "webui", clock.now()) })),
   );
-  router.post(
-    "/settings/memory/branches/move",
-    // 門は行き先だけ —— 移動元が消えた workspace の孤立を生きた置き場へ移せるように(ADR 0173 決定2)
-    validatedWrite(memoryBranchMoveSchema, ({ workspace, path, to_workspace, to_path, merge }) => {
-      assertMemoryReferencesKnown(memoryRefDeps, { workspace: to_workspace });
-      return moveMemoryBranch(db, currentDeclarations(memoryRefDeps), { scope: workspace, path, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, "webui", clock.now());
-    }),
-  );
+  router.post("/settings/memory/branches/move", validatedWrite(memoryBranchMoveSchema, memoryDoor.moveBranch));
 
   router.get("/settings/timezone", (_req, res) => {
     sendJson(res, { tz: getQuietHours(db).tz } satisfies WireContract["GET /api/settings/timezone"]);

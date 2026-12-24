@@ -29,15 +29,14 @@ import {
 } from "./execution-setting.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
+import { humanMemoryDoor } from "./human-memory-door.js";
 import {
   addIssueCommentThroughHumanDoor,
   answerInputSchema,
-  assertMemoryReferencesKnown,
   cancelThroughHumanDoor,
   completeThroughHumanDoor,
   decomposeThroughHumanDoor,
   editThroughHumanDoor,
-  gatedHumanEntryInput,
   humanCompletionInputSchema,
   listMemoryEntriesForHuman,
   placeThroughHumanDoor,
@@ -65,15 +64,10 @@ import {
 import {
   ANCHOR_FIELDS,
   changeMemorySettings,
-  currentDeclarations,
-  defineMemoryBranch,
-  foldMemoryEntries,
-  HUMAN_AUTHOR,
   humanBehaviorSchema,
   humanDefinitionSchema,
   humanExemplarSchema,
   humanKnowledgeSchema,
-  invalidateMemoryEntry,
   invalidationSchema,
   listMemoryBranches,
   memoryBranchMoveSchema,
@@ -81,17 +75,10 @@ import {
   memoryListFilterSchema,
   memoryMoveSchema,
   memorySettingsChangeSchema,
-  memoryWriteDeps,
-  moveMemory,
-  moveMemoryBranch,
   previewCaseWithLineIds,
   questionAnnotations,
   readMemorySettings,
   rebuildMemoryIndex,
-  recordBehavior,
-  recordExemplar,
-  recordKnowledge,
-  restoreMemoryEntry,
   TOKENIZER,
 } from "./memory.js";
 import {
@@ -382,6 +369,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   const blockingRoot = blockingRootOf(deps.db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
   /** その task を直接 cancel したときに捨てられる done の work(ADR 0271 決定5)。閉じた根の述語は cancel の門と同じ1本。 */
   const discardsOf = (taskId: string) => directCancelDiscards(deps.db, getTask(deps.db, taskId)!, blockingRoot);
+  const memoryDoor = humanMemoryDoor(deps, "mcp");
   const server = wrapEveryVerb(
     new McpServer({ name: "tidepool-management", version: "0.0.0" }, { instructions: MANAGEMENT_MCP_INSTRUCTIONS }),
     { db: deps.db, clock: deps.clock, surface: "management" },
@@ -898,7 +886,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `English canonical wording; original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`, "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: humanKnowledgeSchema.shape,
     },
-    async (input) => domainResult(() => recordKnowledge(deps.db, memoryWriteDeps(currentDeclarations(deps)), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
+    async (input) => domainResult(() => memoryDoor.recordKnowledge(requireOriginalLanguage(input))),
   );
   server.registerTool(
     "define_memory_branch",
@@ -912,7 +900,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `${supersedesEffect} ${writtenAs}`, "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: humanDefinitionSchema.shape,
     },
-    async (input) => domainResult(() => defineMemoryBranch(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
+    async (input) => domainResult(() => memoryDoor.defineBranch(requireOriginalLanguage(input))),
   );
   server.registerTool(
     "record_behavior",
@@ -924,7 +912,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`, "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: humanBehaviorSchema.shape,
     },
-    async (input) => domainResult(() => recordBehavior(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
+    async (input) => domainResult(() => memoryDoor.recordBehavior(requireOriginalLanguage(input))),
   );
   server.registerTool(
     "preview_case",
@@ -962,7 +950,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "of the rendered case. title is the English one-line label. Written as the human, approved at once. workspace null = the whole board.", "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: humanExemplarSchema.shape,
     },
-    async (input) => domainResult(() => recordExemplar(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
+    async (input) => domainResult(() => memoryDoor.recordExemplar(requireOriginalLanguage(input))),
   );
   server.registerTool(
     "fold_memory_entries",
@@ -974,7 +962,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "already covers retires pointing at it. To replace entries with one you write now, pass them as supersedes on the write.", "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: memoryFoldSchema.shape,
     },
-    async (input) => domainResult(() => foldMemoryEntries(deps.db, currentDeclarations(deps), { ...input, author: HUMAN_AUTHOR }, "mcp", deps.clock.now())),
+    async (input) => domainResult(() => memoryDoor.fold(input)),
   );
   server.registerTool(
     "invalidate_memory_entry",
@@ -987,7 +975,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
       // strict な object ごと渡す —— .shape だと迷い込んだ successor_id が黙って捨てられる
       inputSchema: invalidationSchema.extend({ entry_id: z.number().int().positive() }),
     },
-    async (input) => domainResult(() => ({ event_id: invalidateMemoryEntry(deps.db, input, HUMAN_ACTOR_ID, "mcp", deps.clock.now()) })),
+    async (input) => domainResult(() => memoryDoor.invalidate(input)),
   );
   const moveEffect =
     "The board copies the body — title, text, originals, addressee, annotations, source, author, state and approval — to the new place " +
@@ -1002,11 +990,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `fold_memory_entries instead. ${moveEffect}`, "definition"),
       inputSchema: memoryMoveSchema.extend({ entry_id: z.number().int().positive() }).shape,
     },
-    async ({ entry_id, workspace, path }) =>
-      domainResult(() => {
-        assertMemoryReferencesKnown(deps, { workspace });
-        return moveMemory(deps.db, currentDeclarations(deps), { entry_id, scope: workspace, path, mover: HUMAN_AUTHOR }, "mcp", deps.clock.now());
-      }),
+    async (input) => domainResult(() => memoryDoor.move(input)),
   );
   server.registerTool(
     "move_memory_branch",
@@ -1022,12 +1006,10 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `list_memory_entries. ${moveEffect}`, "definition"),
       inputSchema: memoryBranchMoveSchema.shape,
     },
-    // 門は行き先だけ —— 移動元が消えた workspace の孤立を生きた置き場へ移せるように(ADR 0173 決定2)
-    async ({ workspace, path, to_workspace, to_path, merge }) =>
+    async (input) =>
       domainResult(() => {
-        assertMemoryReferencesKnown(deps, { workspace: to_workspace });
-        const { moved, folded } = moveMemoryBranch(deps.db, currentDeclarations(deps), { scope: workspace, path, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, "mcp", deps.clock.now());
-        return { moved: moved.length, folded: folded.length, to_workspace, to_path };
+        const { moved, folded } = memoryDoor.moveBranch(input);
+        return { moved: moved.length, folded: folded.length, to_workspace: input.to_workspace, to_path: input.to_path };
       }),
   );
   server.registerTool(
@@ -1041,7 +1023,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "a Definition whose branch already has a live Definition in that workspace.", "definition"),
       inputSchema: { entry_id: z.number().int().positive() },
     },
-    async ({ entry_id }) => domainResult(() => restoreMemoryEntry(deps.db, currentDeclarations(deps), { entry_id, restorer: HUMAN_AUTHOR }, "mcp", deps.clock.now())),
+    async (input) => domainResult(() => memoryDoor.restore(input)),
   );
   server.registerTool(
     "list_halted_refires",
