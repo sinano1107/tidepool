@@ -127,8 +127,8 @@ export function readDecisionLog<Omitted extends "unread" | "passed_completion" |
   return { entries, cursor };
 }
 
-/** question 行が読むときに運ぶ注釈(issue #1179・ADR 0092 決定4・ADR 0179 決定4・issue #1309・#1304・ADR 0265 決定7・ADR 0271 決定4・ADR 0385 決定5・ADR 0456 決定2・ADR 0490 決定5)。HTTP の `GET /api/tasks`・
- *  `GET /api/tasks/:id` と管理MCP の `list_board`・`get_task` がここを広げる。 */
+/** question 行が読むときに運ぶ注釈(issue #1179・ADR 0092 決定4・ADR 0179 決定4・issue #1309・#1304・ADR 0265 決定7・ADR 0271 決定4・ADR 0385 決定5・ADR 0456 決定2・ADR 0490 決定5)。`readBoard` と
+ *  `readTask` がここを広げる。 */
 export function questionAnnotations(
   db: Db,
   task: Task | BoardTask,
