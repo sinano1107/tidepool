@@ -14,12 +14,12 @@ const GITHUB_VERB_CEILING_ORDER: readonly GitHubVerbCeiling[] = ["none", ...OUTW
  *  Merge ダイヤルは順序の無い3値で交わりを取れない。review の側の役(review・Interview の root・出題の監査)は今どおり reviewer の定数の
  *  値 —— ダイヤル無し(PR を開かない)—— を持ち(`noMerge`)、他の役は profile の値を通す。修理子が通すのは、今の MCP の経路が修理子に
  *  定数を当てず executor の profile を引いていたから。着地(landing.ts)は work の executor の profile のダイヤルを直に読む。
- *  `githubVerb` は GitHub の verb の役の上限(コードの定数)。 */
+ *  `githubVerb` は GitHub の verb の役の上限(コードの定数、review の値は ADR 0495 決定5)。 */
 const ROLE_CEILINGS: Record<Role, { guidance?: string; assignable_to?: string[]; noMerge?: true; githubVerb: GitHubVerbCeiling }> = {
   work: { githubVerb: "workspace_or_host_write" },
   // ADR 0013: review の分解の宛先は空。Executor と担い手(ADR 0459 決定4)への修理だけは assigneeNeedsApproval が例外にする(ADR 0056: profile に焼かない)
   // ADR 0461 決定1: 指摘の扱いは review の purpose と完了基準が言う —— guidance は空文字で上限を掛け、executor の profile の文を通さない
-  review: { guidance: "", assignable_to: [], noMerge: true, githubVerb: "external_write" },
+  review: { guidance: "", assignable_to: [], noMerge: true, githubVerb: "external_append" },
   interview_root: { guidance: "", assignable_to: [], noMerge: true, githubVerb: "read" },
   probe_audit: { guidance: "", assignable_to: [], noMerge: true, githubVerb: "read" },
   examinee: { githubVerb: "none" },

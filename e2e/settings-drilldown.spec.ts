@@ -166,7 +166,7 @@ test("a new profile cannot be added until the merge dial is chosen (ADR 0079: �
     .getByPlaceholder("letters, digits, - _ . — becomes authority/<name>.yaml, not renameable later")
     .fill("cautious");
   await page.getByPlaceholder("how an agent carrying this authority should act").fill("ask first");
-  await page.getByLabel("Outward ceiling").selectOption("read");
+  await page.getByLabel("Outward ceiling").selectOption("external_append");
   // 名前も guidance も埋まっているのに、ダイヤル未選択のままでは保存できない
   await expect(add).toBeDisabled();
 

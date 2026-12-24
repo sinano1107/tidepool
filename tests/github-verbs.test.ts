@@ -18,7 +18,7 @@ const DECLARED = "https://github.com/acme/widget.git";
 const BOTH = ["gh_issue_list", "gh_issue_view"];
 const WRITES = ["gh_issue_create", "gh_issue_comment"];
 const READER: AuthorityProfile = { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
-const WRITER: AuthorityProfile = { ...READER, name: "writer", outward_ceiling: "external_write" };
+const WRITER: AuthorityProfile = { ...READER, name: "writer", outward_ceiling: "external_append" };
 
 /** 既定 agent(ScriptedWorker の id、icon 🦀)が `request` を要求し、`profile` を持つ盤面。pickup は purely-local の checkout で済ませ、拾った後に
  *  宣言を `repo` へ変える —— GitHub の repo を宣言した checkout の pickup は網に出るので、verb が読む今の宣言だけを差し替える。 */
@@ -219,8 +219,8 @@ it("起票とコメントは宣言の repo に届き、本文の末尾に帰属�
   await client.close();
 });
 
-// ADR 0450 決定5: review の役の上限は external_write —— 担う agent の定義が要求し profile が届けば、範囲外の指摘を起票できる
-it("書き込みを要求する agent が担う review は、profile が external_write に届けば起票とコメントが面に出て呼べる", async () => {
+// ADR 0495 決定5: review の役の上限は external_append —— 担う agent の定義が要求し profile が届けば、範囲外の指摘を起票できる
+it("書き込みを要求する agent が担う review は、profile が external_append に届けば起票とコメントが面に出て呼べる", async () => {
   const declare = await boot({ request: WRITES, profile: WRITER });
   const review = registerTask(
     t.db,

@@ -20,7 +20,7 @@ it("POST /api/profiles は profile を createProfile へ渡し、201 を返す",
 
   const res = await api(t.baseUrl, "POST", "/api/profiles", {
     name: "restricted",
-    outward_ceiling: "external_write",
+    outward_ceiling: "external_append",
     guidance: "Stay in your lane.",
     assignable_to: [],
 
@@ -32,7 +32,7 @@ it("POST /api/profiles は profile を createProfile へ渡し、201 を返す",
   expect(calls).toEqual([
     {
       name: "restricted",
-      outward_ceiling: "external_write",
+      outward_ceiling: "external_append",
       guidance: "Stay in your lane.",
       assignable_to: [],
 
@@ -157,7 +157,7 @@ it("PATCH /api/profiles/:name は URL の名前と body を updateProfile へ渡
     assignable_to: ["tako"],
 
     merge: "escalate",
-    outward_ceiling: "external_write",
+    outward_ceiling: "external_append",
   });
 
   expect(res.status).toBe(200);
@@ -165,7 +165,7 @@ it("PATCH /api/profiles/:name は URL の名前と body を updateProfile へ渡
   expect(calls).toEqual([
     {
       name: "restricted",
-      outward_ceiling: "external_write",
+      outward_ceiling: "external_append",
       guidance: "Updated guidance.",
       assignable_to: ["tako"],
 

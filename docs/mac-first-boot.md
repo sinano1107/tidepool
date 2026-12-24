@@ -134,8 +134,8 @@ that already has the field as it is:
 limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && set -e && tmp=$(mktemp -d) && git clone -q "$(git -C "$TIDEPOOL_HOME/registry" remote get-url origin)" "$tmp" && cd "$tmp" && for f in authority/*.yaml; do grep -q "^outward_ceiling:" "$f" || printf "\noutward_ceiling: read\n" >> "$f"; done && git add authority && { git diff --cached --quiet || git commit -qm "Add outward_ceiling to every authority profile"; } && git push -q origin HEAD:main && rm -rf "$tmp"'
 ```
 
-You can raise a profile to `external_write` or `workspace_or_host_write` later in the WebUI's
-settings.
+You can raise a profile to `external_append`, `external_write` or `workspace_or_host_write` later in
+the WebUI's settings.
 
 Then run `limactl restart tidepool`. Each VM start installs the `claude` CLI version that
 `~/tidepool/claude-cli-version` names; on any other version the board stops picking up tasks for

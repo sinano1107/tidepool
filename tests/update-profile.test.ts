@@ -201,7 +201,7 @@ describe("updateProfile: 部分パッチ(issue #266 / ADR 0086 — absent は触
     const before = git(registryDir, "rev-parse", "HEAD");
 
     await updateProfile(
-      { name: "roamer", outward_ceiling: "external_write" },
+      { name: "roamer", outward_ceiling: "external_append" },
       { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
@@ -211,7 +211,7 @@ describe("updateProfile: 部分パッチ(issue #266 / ADR 0086 — absent は触
       guidance: "old guidance",
       assignable_to: ["deckhand"],
       merge: "auto_if_ci_green",
-      outward_ceiling: "external_write",
+      outward_ceiling: "external_append",
     });
   });
 

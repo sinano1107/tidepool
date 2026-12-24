@@ -30,18 +30,18 @@ const READ_ONLY_WORKER: AuthorityProfile = { ...WORKER, name: "reader", outward_
 // Merge ダイヤル: 順序の無い3値なので交わりは取らない。review の側(review・Interview の root・出題の監査)は今どおり reviewer の定数の
 // ダイヤル無し(PR を開かない)、work・受験者・修理子は profile の値を通す(修理子は今の MCP の経路が executor の profile を引いていた)。
 // guidance: review・Interview の側は空(executor の profile の文を通さない —— ADR 0461 決定1)、修理子は修理の1行、work と受験者は profile の文。
-// GitHub の verb の上限: profile の外向きの上限と役の上限の小さいほう。役の上限は work が無し、review が external_write、
+// GitHub の verb の上限: profile の外向きの上限と役の上限の小さいほう。役の上限は work が無し、review が external_append(ADR 0495 決定5)、
 // Interview の root と出題の監査が read、受験者・修理子は none(何も届かない —— profile が取れない値)。
 const table: Array<[string, AuthorityProfile | undefined, Role, ReturnType<typeof effectiveAuthority>]> = [
   ["work", WORKER, "work", { guidance: WORKER.guidance, assignable_to: ["*"], merge: "auto_if_ci_green", github_verb_ceiling: "workspace_or_host_write" }],
-  ["review", WORKER, "review", { guidance: "", assignable_to: [], merge: undefined, github_verb_ceiling: "external_write" }],
+  ["review", WORKER, "review", { guidance: "", assignable_to: [], merge: undefined, github_verb_ceiling: "external_append" }],
   ["Interview の root", WORKER, "interview_root", { guidance: "", assignable_to: [], merge: undefined, github_verb_ceiling: "read" }],
   ["出題の監査", WORKER, "probe_audit", { guidance: "", assignable_to: [], merge: undefined, github_verb_ceiling: "read" }],
   ["受験者", WORKER, "examinee", { guidance: WORKER.guidance, assignable_to: ["*"], merge: "auto_if_ci_green", github_verb_ceiling: "none" }],
   ["記憶の修理子", WORKER, "memory_repair", { guidance: MEMORY_REPAIR_NOTICE, assignable_to: ["*"], merge: "auto_if_ci_green", github_verb_ceiling: "none" }],
   ["routing の修理子", WORKER, "routing_repair", { guidance: ROUTING_REPAIR_NOTICE, assignable_to: ["*"], merge: "auto_if_ci_green", github_verb_ceiling: "none" }],
   ["上限の低い profile の review", READ_ONLY_WORKER, "review", { guidance: "", assignable_to: [], merge: undefined, github_verb_ceiling: "read" }],
-  ["registry の reviewer の review", FUGU, "review", { guidance: "", assignable_to: [], merge: undefined, github_verb_ceiling: "external_write" }],
+  ["registry の reviewer の review", FUGU, "review", { guidance: "", assignable_to: [], merge: undefined, github_verb_ceiling: "external_append" }],
   ["registry の reviewer の出題の監査", FUGU, "probe_audit", { guidance: "", assignable_to: [], merge: undefined, github_verb_ceiling: "read" }],
   ["組み込み agent の review", REVIEWER_AUTHORITY_PROFILE, "review", { guidance: "", assignable_to: [], merge: undefined, github_verb_ceiling: "read" }],
   ["組み込み agent の Interview の root", REVIEWER_AUTHORITY_PROFILE, "interview_root", { guidance: "", assignable_to: [], merge: undefined, github_verb_ceiling: "read" }],
@@ -55,11 +55,12 @@ it.each(table)("役ごとの効く authority: %s(ADR 0450 決定5 の交わり�
   expect(effectiveAuthority(profile, role)).toEqual(expected);
 });
 
-// ADR 0450 決定4: 面に出る GitHub の verb = agent 定義の要求 ∩ 分類 ≤ 外向きの上限 ∩ 分類 ≤ 役の上限。一覧・閲覧の分類は read、起票・コメントは external_write。
+// ADR 0450 決定4: 面に出る GitHub の verb = agent 定義の要求 ∩ 分類 ≤ 外向きの上限 ∩ 分類 ≤ 役の上限。一覧・閲覧の分類は read、起票・コメントは external_append(ADR 0495 決定4)。
 // 組み込み agent は何も要求しない(定義に github_verbs が無い)ので、どの役でも空。
 const BOTH = ["gh_issue_list", "gh_issue_view"];
 const ALL = [...BOTH, "gh_issue_create", "gh_issue_comment"];
 const WRITER: AuthorityProfile = { ...WORKER, name: "writer", outward_ceiling: "external_write" };
+const APPENDER: AuthorityProfile = { ...WORKER, name: "appender", outward_ceiling: "external_append" };
 const verbTable: Array<[string, string[] | undefined, AuthorityProfile | undefined, Role, string[]]> = [
   ["work が両方を要求", BOTH, WORKER, "work", BOTH],
   ["review が両方を要求", BOTH, WORKER, "review", BOTH],
@@ -75,7 +76,7 @@ const verbTable: Array<[string, string[] | undefined, AuthorityProfile | undefin
   ["一覧だけを要求する work", ["gh_issue_list"], WORKER, "work", ["gh_issue_list"]],
   ["何も要求しない work", undefined, WORKER, "work", []],
   ["知らない名前だけを要求する work(門が先に拒む)", ["gh_pr_merge"], WORKER, "work", []],
-  // 起票・コメントの分類は external_write —— review は起票でき、Interview の root と出題の監査は読むだけ、受験者と修理子には何も届かない
+  // 起票・コメントの分類は external_append —— review は起票でき、Interview の root と出題の監査は読むだけ、受験者と修理子には何も届かない
   ["work が4つを要求", ALL, WORKER, "work", ALL],
   ["review が4つを要求", ALL, WORKER, "review", ALL],
   ["registry の reviewer の review が4つを要求", ALL, FUGU, "review", ALL],
@@ -86,6 +87,7 @@ const verbTable: Array<[string, string[] | undefined, AuthorityProfile | undefin
   ["記憶の修理子が4つを要求", ALL, WORKER, "memory_repair", []],
   ["routing の修理子が4つを要求", ALL, WORKER, "routing_repair", []],
   ["外向きの上限 external_write の work が4つを要求", ALL, WRITER, "work", ALL],
+  ["外向きの上限 external_append の work が4つを要求", ALL, APPENDER, "work", ALL],
   ["profile の無い盤面の work", BOTH, undefined, "work", []],
   ["組み込み agent の review", undefined, REVIEWER_AUTHORITY_PROFILE, "review", []],
   ["組み込み agent の Interview の root", undefined, REVIEWER_AUTHORITY_PROFILE, "interview_root", []],
