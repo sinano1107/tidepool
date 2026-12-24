@@ -94,7 +94,7 @@ import {
 } from "./tasks.js";
 import { stopResolverByBoard } from "./teardown.js";
 import { activeTriageSession } from "./triage.js";
-import { type ReadResult, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
+import { type Failure, type ReadResult, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import type { StopSession } from "./watchdog.js";
 import type { LandingState, RootSettledByObservation, SettledByObservation } from "./wire-contract.js";
 import {
@@ -2486,7 +2486,7 @@ export function createLanding(deps: LandingDeps): Landing {
           deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, { root: task.id, assigneeDeps: deps.assigneeDeps });
           return undefined;
         } catch (error) {
-          quarantineWorkspace(deps.db, workspace.name, error, deps.clock.now());
+          settleFailure("writeTargetPass", error, stopWriteTargets(workspace.name));
           return quarantined("workspace", workspace.name);
         }
       };
@@ -2953,26 +2953,26 @@ export function createLanding(deps: LandingDeps): Landing {
       return false;
     }
   };
+  /** The execution of the `writeTargetPass` stage, shared by its two catches. */
+  const stopWriteTargets = (name: string) => ({ placeQuarantine: ({ error }: Failure) => quarantineWorkspace(deps.db, name, error, now()) });
   /** ADR 0492 決定4: 書く先の pass —— 根の pass より前に、根の止め(開いている PR、failure question、後始末中の根、registry)を当てずに走る。
    *  名前の場所の故障が人間に出ている workspace には書かない。ref が基準から動いていれば比較がその workspace を Quarantine に落とし、資源の故障で
-   *  運べなければ workspace の Quarantine(決定1)。盤面のバグはその書く先への配達だけを止める question になり、ここへは来ない(決定9)。 */
+   *  運べなければ workspace の Quarantine(決定1)。merge back の盤面のバグはその書く先への配達だけを止める question になる(決定9)。
+   *  候補の読みで投げられた盤面のバグはここへ届き、workspace の Quarantine になる(#3946)。 */
   const deliverToWriteTargets = () => {
     const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
     if (!resolve) return;
     retireUnderivedPairs(resolve);
     for (const name of mergeBackWorkspaceNames(deps.db, deps.workspace?.name)) {
-      let workspace: WorkspaceConfig;
-      try {
-        workspace = resolve(name);
-      } catch {
-        continue;
-      }
+      const resolved = tryRead("writeTargetWorkspace", () => resolve(name));
+      if (!resolved.ok) continue;
+      const workspace = resolved.value;
       // 比べられなければこの回は書かない
       const compared = () => refsAsRecorded(workspace, "the write-target pass");
       try {
         deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, compared, { assigneeDeps: deps.assigneeDeps });
       } catch (error) {
-        quarantineWorkspace(deps.db, workspace.name, error, now());
+        settleFailure("writeTargetPass", error, stopWriteTargets(workspace.name));
       }
     }
   };

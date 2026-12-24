@@ -298,7 +298,7 @@ import {
   teardownUnfinishedUnder,
   wasOverCopyLimit,
 } from "./tasks.js";
-import { failureFamilyOf, PickupGateError, settleFailure } from "./unattended-failure.js";
+import { failureFamilyOf, PickupGateError, settleFailure, tryRead } from "./unattended-failure.js";
 import { ownWithheldSectionsMismatch, SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
 import { BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
@@ -7347,15 +7347,16 @@ const tipCondition = (target: string, source: string) =>
 
 /** 拒否の中で作業台を開く(ADR 0371 決定7)。開けなければ、在り処を言わない拒否文(text A7d)を返す —— `lead` は場面の文、`stop` で閉じる。 */
 function openWorkbenchOrSayWhy(workspace: WorkspaceConfig, base: string, target: string, carried: Carried, lead: string, stop: string, humanWork = false): { path: string; owner: WorkbenchOwner } | string {
-  try {
+  const opened = tryRead("workbenchOpening", () => {
     if (!humanWork) return openWorkbench(workspace, base, target, carried);
     // ADR 0382 決定3: 書き始めた人間担当の work には自身の作業台で —— 子の入口は鍵に入らない
     const { path } = openHumanWorkWorkbench(workspace, base, target);
     return { path, owner: judgeOnDisk(workspace, path, target, carried, false) };
-  } catch (err) {
-    if (err instanceof WorkbenchUnreadableError) return `${lead} The board cannot read the workbench at ${err.at} (${err.message}); remove it by hand, then answer again${stop}`;
-    return `${lead} ${couldNotOpenWorkbench(err, "answer again and it opens it again", { stop })}`;
-  }
+  });
+  if (opened.ok) return opened.value;
+  const { reason } = opened;
+  if (reason instanceof WorkbenchUnreadableError) return `${lead} The board cannot read the workbench at ${reason.at} (${reason.message}); remove it by hand, then answer again${stop}`;
+  return `${lead} ${couldNotOpenWorkbench(reason, "answer again and it opens it again", { stop })}`;
 }
 
 /** ADR 0376 決定4 / ADR 0395 決定1: 出元 repo の `task/<root>`(PR が在ればその head)に盤面の知らない commit がある —— head が local の `task/<root>` の祖先で
@@ -7581,15 +7582,6 @@ const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: s
     (candidate) => !heldByAnotherHand(db, workspace, candidate) && deliveryStopOn(db, candidate.target) === undefined,
   );
 
-/** ADR 0433 決定3〜5 / ADR 0492 決定1: 型で名指された資源の故障(名前の場所・git の道具・host・基準から動いた ref・registry に無い名前)——
- *  workspace の Quarantine に行く。残りは盤面のバグ(決定9)。worktree の巻き戻しまで落ちた書き込み(AggregateError)は、どれか1つが資源の故障なら資源の故障 —— 巻き戻せなかった
- *  worktree は壊れている(fail-closed)。
- *  shortcut: 共有の分け方がまだ無いので書く先の pass に置く —— #3944〜#3946 が族の分け方を入れたらそれに替える。 */
-const resourceFailure = (err: unknown): boolean =>
-  err instanceof AggregateError
-    ? err.errors.some(resourceFailure)
-    : err instanceof GitToolError || err instanceof NamedPlaceSideError || err instanceof CheckoutHostError || err instanceof RefsMovedError || err instanceof UnknownWorkspaceError;
-
 /** 盤面のバグが止めた配達の question の選択肢。 */
 export const MERGE_BACK_FAILURE_OPTIONS = ["retry", "abandon"] as const;
 
@@ -7620,8 +7612,8 @@ function stopDeliveryOnBoardBug(db: Db, { taskId, target, error }: { taskId: str
 }
 
 /** 届いていない merge back を1つずつ運ぶ(1つ運ぶたびに読み直す —— 子孫を運んだ子は、親へ運ぶ内容を新しく持つ)。新しい行から運ぶので、深い
- *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に、盤面のバグで落ちた書く先は `onBoardBug` に渡して
- *  この回はもう書かない(`onBoardBug` が無ければ投げる)。資源の故障は投げる。 */
+ *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に、失敗の表の `mergeBackCarry` が
+ *  `stopDelivery` へ送る失敗で落ちた書く先は `onBoardBug` に渡して、この回はもう書かない。残りの失敗と、`onBoardBug` が無いときの失敗は投げる。 */
 function carryMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
@@ -7657,8 +7649,8 @@ function carryMergeBacks(
         onConflict(err);
       }
     } catch (err) {
-      if (!onBoardBug || resourceFailure(err)) throw err;
-      onBoardBug({ taskId, target, error: err });
+      if (!onBoardBug) throw err;
+      settleFailure("mergeBackCarry", err, { stopDelivery: ({ error }) => onBoardBug({ taskId, target, error }) });
     }
     stopped.add(target);
   }
@@ -7666,8 +7658,9 @@ function carryMergeBacks(
 
 /** ADR 0492 決定4: 収束の書く先の pass —— その workspace(`root` があればその分解ツリー)の届いていない内容を記録と内容から導き、clean なら
  *  運び、conflict すれば受け手を立てる(ほかの手が専有する書く先には書かない —— 決定5)。根の止め(開いている PR、failure question、後始末中の
- *  根、registry)は当てない。名前の場所の故障が人間に出ている workspace には書かない。書く先への merge back の盤面のバグはその書く先への配達だけを
- *  止める question にする(決定9)。内容を比べられないことと資源の故障は投げる(呼び手が workspace の Quarantine にする、決定1)。merge back は名前の場所の HEAD を動かさないので休止位置へ戻す手は要らない。 */
+ *  根、registry)は当てない。名前の場所の故障が人間に出ている workspace には書かない。書く先への merge back の失敗のうち、盤面のバグ(決定9)など
+ *  失敗の表の `mergeBackCarry` が `stopDelivery` へ送るものは、その書く先への配達だけを止める question にする。残りと、内容を比べられないことは投げる(呼び手が workspace の
+ *  Quarantine にする、決定1)。merge back は名前の場所の HEAD を動かさないので休止位置へ戻す手は要らない。 */
 export function deliverMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
@@ -7690,9 +7683,13 @@ export function deliverMergeBacks(
       beforeFirstWrite: compareOnce,
     });
   } catch (err) {
-    // 比べる前の候補の読みの失敗は、ref が基準から動いたせいなら比較がその Quarantine を名指して立てる(ADR 0370 決定1)
-    if (compared === undefined && !compareOnce()) return;
-    throw err;
+    settleFailure("mergeBackPass", err, {
+      // 比べる前の候補の読みの失敗は、ref が基準から動いたせいなら比較がその Quarantine を名指して立てる(ADR 0370 決定1)
+      compareRefsFirst: ({ error }) => {
+        if (compared === undefined && !compareOnce()) return;
+        throw error;
+      },
+    });
   }
 }
 

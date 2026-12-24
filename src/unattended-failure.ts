@@ -1,7 +1,7 @@
 /** The entry to the failure table (ADR 0522): which family a caught failure is, where a stage sends it, and whether a read counts it as
  *  unreadable. It judges by type alone (ADR 0444 決定1) and touches no DB, clock or I/O. */
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
-import { FAILED_READS, FAILURE_TABLE } from "./failure-table.js";
+import { BUNDLES, FAILED_READS, FAILURE_TABLE } from "./failure-table.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 type Stage = keyof typeof FAILURE_TABLE;
@@ -33,9 +33,16 @@ type Hands<S extends Stage, R> = {
   [D in Exclude<(typeof FAILURE_TABLE)[S][FailureFamily]["to"], "passOn">]: (failure: Failure) => R;
 };
 
+/** Where the stage's column sends `error`; a stage in `BUNDLES` looks into a bundle. */
+function destinationOf(stage: Stage, error: unknown): string {
+  const bundle = BUNDLES[stage];
+  if (bundle && error instanceof AggregateError && error.errors.some((inner) => destinationOf(stage, inner) === bundle.to)) return bundle.to;
+  return FAILURE_TABLE[stage][failureFamilyOf(error)].to;
+}
+
 /** ADR 0522 決定5: hands a caught failure to the table and runs the destination it names; `passOn` rethrows the failure as it was caught. */
 export function settleFailure<S extends Stage, R>(stage: S, error: unknown, hands: Hands<S, R>): R {
-  const { to } = FAILURE_TABLE[stage][failureFamilyOf(error)];
+  const to = destinationOf(stage, error);
   if (to === "passOn") throw error;
   const failure = error instanceof PickupGateError ? { error, cause: error.cause, place: error.place } : { error, cause: error };
   return (hands as Record<string, (failure: Failure) => R>)[to]!(failure);
