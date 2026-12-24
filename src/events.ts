@@ -6,7 +6,7 @@ import type { TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { ExecutionSetting, ExecutionSettingRow, ExecutionSettingsChange, routingPinChanges } from "./execution-setting.js";
 import type { ProtectedBranchWaitReason } from "./github.js";
-import type { GitHubVerbsHidden } from "./github-verbs.js";
+import type { GitHubOperationsHidden } from "./github-verbs.js";
 import type { PassedApproval, ReviewInstructionPlan } from "./instruction-files.js";
 import type { InvalidationReason, MemoryDropReason, MemoryEntryFields, MemoryJudgmentItem } from "./memory.js";
 import type { Provider } from "./provider.js";
@@ -483,8 +483,8 @@ export type EventPayload =
       unlock_missing?: string[];
       /** ADR 0497 決定2: frontmatter keys outside the allowed set dropped from delivered copies, by source skill name. */
       unlock_dropped_keys?: { name: string; keys: string[] }[];
-      /** ADR 0450 決定2: the GitHub verbs request ∩ ceilings gave this session but the board hid from it, and why. Absent when none was. */
-      github_verbs_hidden?: GitHubVerbsHidden;
+      /** ADR 0450 決定2 / ADR 0495 決定2: the GitHub operations request ∩ ceilings gave this session but the board hid from it, and why. Absent when none was. */
+      github_operations_hidden?: GitHubOperationsHidden;
     }
   // ADR 0137 決定4: a quarantine Confirmation question's answer passed its
   // kind's check and was accepted — pickup resumes for what that kind stops.

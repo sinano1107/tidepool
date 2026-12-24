@@ -5,22 +5,36 @@ import { DomainError } from "./domain-error.js";
 import { type GitHubClient, IssueGoneError, IssueRepoMismatchError, type IssueSearch, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { GITHUB_BODY_MAX } from "./github-body.js";
-import type { AuthorityProfile, GitHubVerb } from "./registry.js";
+import type { AuthorityProfile, GitHubOperation } from "./registry.js";
 import { parseGitHubRepo } from "./repo-access.js";
 import { whyBlank } from "./required-text.js";
 import { packItems, readPosition } from "./response-budget.js";
-import { effectiveAuthority, effectiveGitHubVerbs, roleOfTask } from "./role.js";
+import { effectiveAuthority, effectiveGitHubOperations, roleOfTask } from "./role.js";
 import { ancestorsFromTop, expandIssue, type Task, taskIssueRef } from "./tasks.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
-/** 要求 ∩ 上限が出す verb を伏せる3つの場合(ADR 0450 決定2)。`no_declared_repo` は GitHub の repo の宣言が無い —— GitHub でない
- *  repo の宣言も verb には読む先が無いので同じ。 */
-type GitHubVerbHiding = "no_declared_repo" | "no_github_identity" | "issue_repo_mismatch";
+/** GitHub の verb と、それぞれが運ぶ操作(ADR 0495 決定2)。verb は、開いた操作を1つでも運ぶときだけ面に出る。 */
+export const GITHUB_VERB_OPERATIONS = {
+  gh_issue_list: ["issue_list"],
+  gh_issue_view: ["issue_view"],
+  gh_issue_create: ["issue_create"],
+  gh_issue_comment: ["issue_comment"],
+} as const satisfies Record<string, readonly GitHubOperation[]>;
+export type GitHubVerb = keyof typeof GITHUB_VERB_OPERATIONS;
+export const isGitHubVerb = (name: unknown): name is GitHubVerb => typeof name === "string" && Object.hasOwn(GITHUB_VERB_OPERATIONS, name);
 
-/** spawn の記録に残す、伏せた verb とその理由(ADR 0450 決定2)。 */
-export interface GitHubVerbsHidden {
-  verbs: GitHubVerb[];
-  reason: GitHubVerbHiding;
+/** `operations` のどれかを運ぶ verb。 */
+export const verbsCarrying = (operations: readonly GitHubOperation[]): GitHubVerb[] =>
+  (Object.keys(GITHUB_VERB_OPERATIONS) as GitHubVerb[]).filter((verb) => GITHUB_VERB_OPERATIONS[verb].some((operation) => operations.includes(operation)));
+
+/** 要求 ∩ 上限が開く操作を伏せる3つの場合(ADR 0450 決定2)。`no_declared_repo` は GitHub の repo の宣言が無い —— GitHub でない
+ *  repo の宣言も verb には読む先が無いので同じ。 */
+type GitHubOperationHiding = "no_declared_repo" | "no_github_identity" | "issue_repo_mismatch";
+
+/** spawn の記録に残す、伏せた操作とその理由(ADR 0450 決定2 / ADR 0495 決定2)。 */
+export interface GitHubOperationsHidden {
+  operations: GitHubOperation[];
+  reason: GitHubOperationHiding;
 }
 
 /** 面を決める材料: agent 定義の要求と、その task を走らせる agent の profile(ADR 0450 決定4)、task の workspace の宣言(解けなければ
@@ -41,15 +55,15 @@ export interface VerbAuthor {
 /** 1呼び出しの材料: 面の材料と、書き込みの帰属に名指す、その session が帰属する agent。 */
 export type GitHubVerbCallInputs = GitHubVerbInputs & { author: VerbAuthor };
 
-/** 面に出る GitHub の verb と、要求 ∩ 上限が空でないのに伏せたときはその記録。MCP の登録と床、両 Harness の spawn が同じこれを読む —— 効く上限は
+/** 開いた GitHub の操作とそれを運ぶ面の verb、要求 ∩ 上限が空でないのに伏せたときはその記録。MCP の登録と床、両 Harness の spawn が同じこれを読む —— 効く上限は
  *  profile と task の役の交わり(ADR 0450 決定5)。 */
-export function githubVerbSurface(db: Db, task: Task, inputs: GitHubVerbInputs): { verbs: GitHubVerb[]; hidden?: GitHubVerbsHidden } {
-  const verbs = effectiveGitHubVerbs(inputs.requested, effectiveAuthority(inputs.profile, roleOfTask(db, task)).github_verb_ceiling);
-  const reason = verbs.length === 0 ? undefined : whyHidden(db, task, inputs);
-  return reason === undefined ? { verbs } : { verbs: [], hidden: { verbs, reason } };
+export function githubVerbSurface(db: Db, task: Task, inputs: GitHubVerbInputs): { operations: GitHubOperation[]; verbs: GitHubVerb[]; hidden?: GitHubOperationsHidden } {
+  const operations = effectiveGitHubOperations(inputs.requested, effectiveAuthority(inputs.profile, roleOfTask(db, task)).github_operation_ceiling);
+  const reason = operations.length === 0 ? undefined : whyHidden(db, task, inputs);
+  return reason === undefined ? { operations, verbs: verbsCarrying(operations) } : { operations: [], verbs: [], hidden: { operations, reason } };
 }
 
-function whyHidden(db: Db, task: Task, { workspace, identity }: GitHubVerbInputs): GitHubVerbHiding | undefined {
+function whyHidden(db: Db, task: Task, { workspace, identity }: GitHubVerbInputs): GitHubOperationHiding | undefined {
   if (workspace === undefined || parseGitHubRepo(workspace.repo) === undefined) return "no_declared_repo";
   if (!identity) return "no_github_identity";
   // ADR 0430 決定2: 番号は repo を跨いで同じ issue を指さない —— issue に連動した木(自身と祖先のうち issue を持つもの)の記録と今の宣言の比較

@@ -20,7 +20,7 @@ import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from 
 import { CheckoutUnreadableError, CopyOverLimitError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
-import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, runGitHubVerb } from "./github-verbs.js";
+import { GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
@@ -66,9 +66,8 @@ import { quarantineAgent } from "./quarantine.js";
 import { describeRefusal, refusalWording } from "./refused-entries.js";
 import {
   type AuthorityProfile,
-  type GitHubVerb,
+  type GitHubOperation,
   type Harness,
-  isGitHubVerb,
   isUnresolvableAgentError,
   type RosterAgent,
 } from "./registry.js";
@@ -273,7 +272,7 @@ export interface McpDeps {
    *  only the fixed `human` line. */
   listAgents?: () => RosterAgent[];
   /** registry の agent 一覧(issue #920): routing meta-review の tier の提案、`complete_task` の指示の保守役の名前(ADR 0448 決定3)、
-   *  GitHub の verb の要求(ADR 0450 決定4)が agent の定義を読む。Absent → registry の無い盤面。 */
+   *  GitHub の操作の要求(ADR 0450 決定4、単位は ADR 0495 決定2)が agent の定義を読む。Absent → registry の無い盤面。 */
   agentAdmin?: Partial<Pick<AgentAdmin, "list">>;
   /** pickup と同じ候補の口(ADR 0110 決定3): 出題と Interview の登録が対象の走れる候補を確かめる(ADR 0253 決定3)。Absent → 確かめない。 */
   taskExecutionCandidates?: TaskExecutionCandidates;
@@ -329,7 +328,7 @@ function attributedProfileOrQuarantine(deps: McpDeps, task: Task): AuthorityProf
   }
 }
 
-/** この読み手の spawn の文面に Roster 節があるか(board-prose の rosterOf)。材料が読めなければ節なしと読む(surfacedGitHubVerbs と同じく
+/** この読み手の spawn の文面に Roster 節があるか(board-prose の rosterOf)。材料が読めなければ節なしと読む(surfacedGitHubOperations と同じく
  *  並べる要求そのものは落とさない)。 */
 function hasRosterSection(deps: McpDeps, task: Task | undefined): boolean {
   if (!task || task.type === "question") return false;
@@ -364,7 +363,7 @@ function githubVerbInputs(deps: GitHubVerbDeps, task: Task, profile: AuthorityPr
   const attributed = attributedActorId(deps, task);
   const agent = deps.agentAdmin?.list?.().find((view) => view.name === attributed);
   return {
-    requested: agent?.githubVerbs,
+    requested: agent?.githubOperations,
     author: { name: attributed, ...(agent?.icon !== undefined && { icon: agent.icon }) },
     profile,
     workspace: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace),
@@ -372,23 +371,37 @@ function githubVerbInputs(deps: GitHubVerbDeps, task: Task, profile: AuthorityPr
   };
 }
 
-/** 要求に応じて登録する GitHub の verb。`tools/list` は面に出る verb だけを並べ、材料が読めなければ何も並べない(並べる要求そのものは落とさない)。
- *  registry の読みは `loadRegistryOrStop` を通るので、読めなければ registry の止まりを立てうる(#4010)。`tools/call` は名指された verb を面に依らず
- *  登録し、handler の床が拒否・記録・回収を決める —— 「知らない tool」で落とさない。他の verb の要求では材料を読まない。 */
-function registeredGitHubVerbs(deps: McpDeps, taskId: string, body: unknown): GitHubVerb[] {
+/** 要求に応じて verb に登録する GitHub の操作(verb の欄と説明文はここから作る、ADR 0495 決定2)。`tools/list` は開いた操作だけを並べ、材料が読めなければ何も並べない(並べる要求そのものは落とさない)。
+ *  registry の読みは `loadRegistryOrStop` を通るので、読めなければ registry の止まりを立てうる(#4010)。`tools/call` は名指された verb の操作を面に依らず
+ *  すべて登録し、handler の床が拒否・記録・回収を決める —— 「知らない tool」で落とさない。他の verb の要求では材料を読まない。 */
+function registeredGitHubOperations(deps: McpDeps, taskId: string, body: unknown): GitHubOperation[] {
   const messages = [body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>;
-  const called = messages.flatMap((message) => (message?.method === "tools/call" && isGitHubVerb(message.params?.name) ? [message.params.name] : []));
-  const listed = messages.some((message) => message?.method === "tools/list") ? surfacedGitHubVerbs(deps, getTask(deps.db, taskId)) : [];
+  const called = messages.flatMap((message) => (message?.method === "tools/call" && isGitHubVerb(message.params?.name) ? GITHUB_VERB_OPERATIONS[message.params.name] : []));
+  const listed = messages.some((message) => message?.method === "tools/list") ? surfacedGitHubOperations(deps, getTask(deps.db, taskId)) : [];
   return [...new Set([...listed, ...called])];
 }
 
+/** union の全員を満たす型。 */
+type AllOf<U> = (U extends unknown ? (member: U) => void : never) extends (all: infer All) => void ? All : never;
+
+/** GitHub の verb の説明文と欄を、開いた操作の部品だけから作る(ADR 0495 決定2)。欄の型は全操作の分 —— `tools/call` は verb の操作をすべて
+ *  登録するので、handler に届く引数はこの型で検査済みである。 */
+function githubToolConfig<V extends GitHubVerb, P extends Record<(typeof GITHUB_VERB_OPERATIONS)[V][number], { description: string; inputSchema: z.ZodRawShape }>>(
+  verb: V,
+  open: readonly GitHubOperation[],
+  parts: P,
+): { description: string; inputSchema: AllOf<P[keyof P]["inputSchema"]> } {
+  const opened = (GITHUB_VERB_OPERATIONS[verb] as readonly (typeof GITHUB_VERB_OPERATIONS)[V][number][]).filter((operation) => open.includes(operation)).map((operation) => parts[operation]);
+  return { description: opened.map((part) => part.description).join(" "), inputSchema: Object.assign({}, ...opened.map((part) => part.inputSchema)) };
+}
+
 /** ADR 0451 決定4: pickup uses the same surface as tools/list, limited to the repo of the issue it is showing. */
-export function surfacedGitHubVerbs(deps: GitHubVerbDeps, task: Task | undefined, issueRepo?: string): GitHubVerb[] {
+export function surfacedGitHubOperations(deps: GitHubVerbDeps, task: Task | undefined, issueRepo?: string): GitHubOperation[] {
   if (!task || task.type === "question") return [];
   try {
     const inputs = githubVerbInputs(deps, task, attributedProfile(deps, task));
     if (issueRepo !== undefined && (!inputs.workspace || issueRepoOf(inputs.workspace) !== issueRepo)) return [];
-    return githubVerbSurface(deps.db, task, inputs).verbs;
+    return githubVerbSurface(deps.db, task, inputs).operations;
   } catch {
     return [];
   }
@@ -974,7 +987,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   // ADR 0310 決定4: 材料が停止の RCA の verb の文は材料の停止を指す
   const stopRca = attributedTaskId !== null && materialStop(deps.db, attributedTaskId) !== undefined;
   // ADR 0438 決定1: 読み手の持つ節を指す文は、spawn の文面と同じ組み方で節が組まれる読み手にだけ出す。説明は tools/list でしか読まれないので、
-  // 材料(registry)は tools/list の要求でだけ読む(registeredGitHubVerbs と同じ)
+  // 材料(registry)は tools/list の要求でだけ読む(registeredGitHubOperations と同じ)
   const listed = attributedTaskId !== null && [body].flat().some((message) => (message as { method?: unknown } | null)?.method === "tools/list")
     ? getTask(deps.db, attributedTaskId)
     : undefined;
@@ -1542,7 +1555,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   );
 
   // ADR 0450 決定1・2: 要求 ∩ 外向きの上限 ∩ 役の上限の GitHub の verb。伏せた場面では `tools/list` に並べず、説明も出さない
-  const githubVerbs = attributedTaskId === null ? [] : registeredGitHubVerbs(deps, attributedTaskId, body);
+  const githubOperations = attributedTaskId === null ? [] : registeredGitHubOperations(deps, attributedTaskId, body);
+  const githubVerbs = verbsCarrying(githubOperations);
   /** GitHub の verb の handler: 材料は呼ぶたびに読み直す(床)。agent に直せない失敗(材料の読みの失敗も)は記録の後に回収する(ADR 0424 決定2)。 */
   const githubVerb = (input: GitHubVerbInput) =>
     runVerb(deps, attributedTaskId, async (task) => {
@@ -1567,60 +1581,68 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   if (githubVerbs.includes("gh_issue_list")) {
     server.registerTool(
       "gh_issue_list",
-      {
-        description:
-          "List the issues of this task's repository, like `gh issue list`: each issue's number, title, state, state_reason and URL. " +
-          STATE_REASON_DESCRIPTION +
-          "search takes GitHub's issue search syntax, state is open (the default), closed or all, and limit is the most issues to list (default 30). " +
-          nextDescription("gh_issue_list", "issues"),
-        inputSchema: {
-          search: z.string().optional(),
-          state: z.enum(["open", "closed", "all"]).optional(),
-          limit: z.number().int().min(1).max(1000).optional(),
-          next,
+      githubToolConfig("gh_issue_list", githubOperations, {
+        issue_list: {
+          description:
+            "List the issues of this task's repository, like `gh issue list`: each issue's number, title, state, state_reason and URL. " +
+            STATE_REASON_DESCRIPTION +
+            "search takes GitHub's issue search syntax, state is open (the default), closed or all, and limit is the most issues to list (default 30). " +
+            nextDescription("gh_issue_list", "issues"),
+          inputSchema: {
+            search: z.string().optional(),
+            state: z.enum(["open", "closed", "all"]).optional(),
+            limit: z.number().int().min(1).max(1000).optional(),
+            next,
+          },
         },
-      },
+      }),
       async (args) => githubVerb({ verb: "gh_issue_list", args }),
     );
   }
   if (githubVerbs.includes("gh_issue_view")) {
     server.registerTool(
       "gh_issue_view",
-      {
-        description:
-          "Read one issue of this task's repository by number, like `gh issue view --comments`: its number, title, state, state_reason, " +
-          "duplicate_of, URL, author and body, and every comment with its id and author. Author headings name each writer, and unapproved texts carry a warning. " +
-          STATE_REASON_DESCRIPTION +
-          "duplicate_of is the URL of the issue a duplicate points at; when that issue is in this repository, call gh_issue_view with its number. " +
-          "It is null unless state_reason is duplicate, and also for a duplicate GitHub links to no issue (find the issue it points at in the comments) " +
-          "or whose linked issue cannot be read. " +
-          nextDescription("gh_issue_view", "comments", "The issue's other fields come"),
-        inputSchema: { number: z.number().int().positive().optional(), next },
-      },
+      githubToolConfig("gh_issue_view", githubOperations, {
+        issue_view: {
+          description:
+            "Read one issue of this task's repository by number, like `gh issue view --comments`: its number, title, state, state_reason, " +
+            "duplicate_of, URL, author and body, and every comment with its id and author. Author headings name each writer, and unapproved texts carry a warning. " +
+            STATE_REASON_DESCRIPTION +
+            "duplicate_of is the URL of the issue a duplicate points at; when that issue is in this repository, call gh_issue_view with its number. " +
+            "It is null unless state_reason is duplicate, and also for a duplicate GitHub links to no issue (find the issue it points at in the comments) " +
+            "or whose linked issue cannot be read. " +
+            nextDescription("gh_issue_view", "comments", "The issue's other fields come"),
+          inputSchema: { number: z.number().int().positive().optional(), next },
+        },
+      }),
       async (args) => githubVerb({ verb: "gh_issue_view", args }),
     );
   }
   if (githubVerbs.includes("gh_issue_create")) {
     server.registerTool(
       "gh_issue_create",
-      {
-        description:
-          "File an issue on this task's repository, like `gh issue create`, and return its number and URL. " +
-          "label adds labels the repository already has. The board appends a line naming you and this task to the body.",
-        inputSchema: { title: z.string(), body: z.string(), label: z.array(z.string()).optional() },
-      },
+      githubToolConfig("gh_issue_create", githubOperations, {
+        issue_create: {
+          description:
+            "File an issue on this task's repository, like `gh issue create`, and return its number and URL. " +
+            "label adds labels the repository already has. The board appends a line naming you and this task to the body.",
+          inputSchema: { title: z.string(), body: z.string(), label: z.array(z.string()).optional() },
+        },
+      }),
       async (args) => githubVerb({ verb: "gh_issue_create", args }),
     );
   }
   if (githubVerbs.includes("gh_issue_comment")) {
     server.registerTool(
       "gh_issue_comment",
-      {
-        description:
-          "Comment on an issue of this task's repository by number, like `gh issue comment`, and return the comment's id and URL. " +
-          "The board appends a line naming you and this task to the body.",
-        inputSchema: { number: z.number().int().positive(), body: z.string() },
-      },
+      githubToolConfig("gh_issue_comment", githubOperations, {
+        issue_comment: {
+          description:
+            "Comment on an issue of this task's repository by number, like `gh issue comment`, and return the comment's id and URL. " +
+            "The board appends a line naming you and this task to the body.",
+          inputSchema: { number: z.number().int().positive(), body: z.string() },
+        },
+      }),
       async (args) => githubVerb({ verb: "gh_issue_comment", args }),
     );
   }

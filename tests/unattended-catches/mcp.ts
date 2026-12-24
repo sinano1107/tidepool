@@ -1,10 +1,10 @@
 import type { Exception } from "../unattended-catch-guard.js";
 
 export default [
-  { fn: "attributedProfileOrQuarantine", sites: ["catch reads isUnresolvableAgentError; rethrows"], kind: "notMoved", ticket: 5094, reason: "reached by the verbs, and by the pickup through `surfacedGitHubVerbs`: quarantines an unresolvable agent and rethrows the rest" },
+  { fn: "attributedProfileOrQuarantine", sites: ["catch reads isUnresolvableAgentError; rethrows"], kind: "notMoved", ticket: 5094, reason: "reached by the verbs, and by the pickup through `surfacedGitHubOperations`: quarantines an unresolvable agent and rethrows the rest" },
   { fn: "hasRosterSection", sites: ["catch folds"], kind: "agentVerb", reason: "the listing of the tools" },
   { fn: "hasMemorySection", sites: ["catch folds"], kind: "agentVerb", reason: "the listing of the tools" },
-  { fn: "surfacedGitHubVerbs", sites: ["catch folds"], kind: "notMoved", ticket: 5094, reason: "reached by the verbs' listing, and by the pickup to tell whether an issue can be viewed: folds a failed read into no verbs" },
+  { fn: "surfacedGitHubOperations", sites: ["catch folds"], kind: "notMoved", ticket: 5094, reason: "reached by the verbs' listing, and by the pickup to tell whether an issue can be viewed: folds a failed read into no operations" },
   { fn: "runVerb", sites: ["catch folds; rethrows"], kind: "agentVerb", reason: "the shared body of the verbs" },
   { fn: "completionGatedPlace", sites: ["catch reads CheckoutUnreadableError, WorkerTreeGitTimeoutError, WorktreeStatusError, reclaimUnfixable; rewraps; rethrows"], kind: "agentVerb", reason: "the completion gate of the final verbs" },
   { fn: "reclaimUnfixable", sites: ["read CopyOverLimitError"], kind: "agentVerb", reason: "where a verb sends a failure its worker cannot fix (ADR 0424 決定2)" },

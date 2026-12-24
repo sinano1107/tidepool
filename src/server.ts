@@ -44,7 +44,7 @@ import { requeueApprovedInstructionStops } from "./instruction-stop.js";
 import { IssueContentCache } from "./issue-view.js";
 import { createLanding } from "./landing.js";
 import { createManagementMcpRouter } from "./management-mcp.js";
-import { createMcpRouter, type McpDeps, surfacedGitHubVerbs } from "./mcp.js";
+import { createMcpRouter, type McpDeps, surfacedGitHubOperations } from "./mcp.js";
 import { ensureMemoryIndex } from "./memory.js";
 import { type ContainerRuntime, ProcessContainers } from "./process-container.js";
 import type { ProfileAdmin } from "./profile-create.js";
@@ -694,7 +694,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     interviewerName,
     github: options.github,
     issueReadRecorded: issueContent.invalidate,
-    issueViewVisible: (task, issueRepo) => surfacedGitHubVerbs(workerMcpScope, task, issueRepo).includes("gh_issue_view"),
+    issueViewVisible: (task, issueRepo) => surfacedGitHubOperations(workerMcpScope, task, issueRepo).includes("issue_view"),
     openaiUsage: options.openaiUsage,
     credentialAbsence: options.credentialAbsence,
     taskExecutionCandidates: options.taskExecutionCandidates,
