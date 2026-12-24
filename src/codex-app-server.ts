@@ -5,6 +5,7 @@ import { type BoardCall, type InArea, NO_PLACE_IN_AREA, readOutput } from "./boa
 import { cliAuthStop } from "./cli-auth.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { ResourceStop } from "./events.js";
+import { QUIETLY, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { workerBaseEnv } from "./worker.js";
 
 export const CODEX_APP_SERVER_VERSION = "codex-cli 0.174.0";
@@ -176,7 +177,7 @@ export const codexCommandThrough =
         if (!options.until) return read;
         const stdin = proc.stdin!;
         // 読まずに exit した process への書き込み(EPIPE)で盤面を落とさない —— 失敗は exit code が言う
-        stdin.on("error", () => {});
+        stdin.on("error", (err) => settleFailure("quietHand", err, QUIETLY));
         const until = options.until;
         let open = true;
         let seen = "";
@@ -299,16 +300,13 @@ type CompatibilityResult = { ok: true; cliVersion: string } | { ok: false; cliVe
 
 async function checkCompatibility(options: CompatibilityOptions, env: NodeJS.ProcessEnv, schemaDir: string): Promise<CompatibilityResult> {
   const { executable, command, pinnedVersion = CODEX_APP_SERVER_VERSION } = options;
-  let versionResult: CodexCliCommandResult;
-  try {
-    versionResult = await command(executable, ["--version"], { env });
-  } catch (error) {
-    return { ok: false, cliVersion: null, reason: `version check failed: ${String(error)}` };
-  }
-  const version = versionResult.exitCode === 0 ? versionResult.stdout.trim() : null;
+  // The async wrapper, here and below: a synchronous throw of `command` or `inArea` is a failure of the read too
+  const versionRead = await tryReadAsync("codexConformance", (async () => command(executable, ["--version"], { env }))());
+  if (!versionRead.ok) return { ok: false, cliVersion: null, reason: `version check failed: ${String(versionRead.reason)}` };
+  const version = versionRead.value.exitCode === 0 ? versionRead.value.stdout.trim() : null;
   const mismatch = codexVersionMismatch(version, pinnedVersion);
   if (mismatch !== null) return { ok: false, cliVersion: version, reason: mismatch };
-  try {
+  const inspected = await tryReadAsync("codexConformance", (async (): Promise<CompatibilityResult> => {
     const generated = await command(
       executable,
       ["app-server", "generate-json-schema", "--out", schemaDir],
@@ -326,9 +324,8 @@ async function checkCompatibility(options: CompatibilityOptions, env: NodeJS.Pro
       return { ok: false, cliVersion: version, reason: "required App Server method or response schema drifted" };
     }
     return { ok: true, cliVersion: pinnedVersion };
-  } catch (error) {
-    return { ok: false, cliVersion: version, reason: `could not inspect generated schema: ${String(error)}` };
-  }
+  })());
+  return inspected.ok ? inspected.value : { ok: false, cliVersion: version, reason: `could not inspect generated schema: ${String(inspected.reason)}` };
 }
 
 /** error 行は id ごとに保たれる —— どの要求が失敗したかで答えが変わる(ADR 0127 決定2)。 */
@@ -463,18 +460,18 @@ export function createCodexAppServerProbe(options: {
       // hidden の id も走る(#1260 の実測)—— 既定の一覧で照合すると走る行が外れる
       { id: 4, method: "model/list", params: { includeHidden: true } },
     ].map((request) => JSON.stringify(request)).join("\n") + "\n";
-    let observed: CodexCliCommandResult | null;
-    try {
-      observed = await inArea(EMPTY_HOME_PREFIX, (home) =>
-        command(options.executable, ["app-server"], { env: probeEnv({ codexHome: options.codexHome, home }), input, until: respondedTo([1, 2, 3, 4]) }));
-    } catch (error) {
+    const ran = await tryReadAsync("codexAppServerCall", (async () =>
+      inArea(EMPTY_HOME_PREFIX, (home) =>
+        command(options.executable, ["app-server"], { env: probeEnv({ codexHome: options.codexHome, home }), input, until: respondedTo([1, 2, 3, 4]) })))());
+    if (!ran.ok) {
       return {
         status: "unobservable",
         provider: "openai",
         cliVersion: compatible.cliVersion,
-        reason: `App Server probe failed: ${String(error)}`,
+        reason: `App Server probe failed: ${String(ran.reason)}`,
       };
     }
+    const observed = ran.value;
     const failed = observed ? commandFailure(observed) : NO_PLACE_IN_AREA;
     if (!observed || failed) {
       return {
@@ -484,7 +481,7 @@ export function createCodexAppServerProbe(options: {
         reason: `App Server probe failed: ${failed}`,
       };
     }
-    try {
+    const read = tryRead("codexResponse", (): CodexAppServerProbeResult => {
       const responses = parseResponses(observed.stdout);
       const unauthorized = (reason: string): CodexAppServerProbeResult =>
         ({ status: "unauthorized", provider: "openai", cliVersion: compatible.cliVersion, reason });
@@ -557,13 +554,13 @@ export function createCodexAppServerProbe(options: {
           ]),
         ),
       };
-    } catch (error) {
-      return {
-        status: "unobservable",
-        provider: "openai",
-        cliVersion: compatible.cliVersion,
-        reason: `App Server response drift: ${String(error)}`,
-      };
-    }
+    });
+    if (read.ok) return read.value;
+    return {
+      status: "unobservable",
+      provider: "openai",
+      cliVersion: compatible.cliVersion,
+      reason: `App Server response drift: ${String(read.reason)}`,
+    };
   };
 }

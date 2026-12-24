@@ -17,6 +17,7 @@ import {
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
+import { bootWithDefaults, elsewhere, ROW_STOPPED_BY } from "./pickup-input-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -189,6 +190,16 @@ it("a skipped row at the raw head does not swallow the ↑ of the task below it"
 
   await api(t.baseUrl, "POST", `/api/tasks/${runnable.id}/move`, { after: null });
   expect(t.worker.started.map((x) => x.id)).toEqual([runnable.id]);
+});
+
+it.each(Object.entries(ROW_STOPPED_BY))("%sで飛ばされる行が先頭にあっても、その下の行の1回の ↑ は run now になる", async (_input, stopRow) => {
+  const board = await bootWithDefaults();
+  t = board.t;
+  const stopped = await stopRow(t, board.issue_repo);
+  const runnable = elsewhere(t, "runnable");
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((x: any) => x.id === stopped.id).status).toBe("skipped");
+
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${runnable.id}/move`, { after: null })).json.poll_fired).toBe(true);
 });
 
 it("↑ on a waiting root whose lineage is not at the pickable head only reorders; the second ↑ runs its child (ADR 0524 決定5)", async () => {

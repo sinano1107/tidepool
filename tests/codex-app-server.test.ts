@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
 import {
@@ -355,6 +356,7 @@ it.each([
 });
 
 type CodexBranch = "version" | "schema" | "appServer";
+const branchOf = (args: string[]): CodexBranch => (args[0] === "--version" ? "version" : args[1] === "generate-json-schema" ? "schema" : "appServer");
 type FakeCodexOptions = { version?: string; schemaFails?: boolean; drift?: (out: string) => void; rows?: unknown[] };
 
 /** 版・schema 生成・app-server 応答の3枝を差し替えられる codex。省略した枝は適合する。
@@ -362,8 +364,7 @@ type FakeCodexOptions = { version?: string; schemaFails?: boolean; drift?: (out:
 function fakeCodex(options: FakeCodexOptions = {}) {
   const calls: Array<{ branch: CodexBranch; args: string[]; input?: string; env: NodeJS.ProcessEnv }> = [];
   const command: CodexCliCommand = async (_executable, args, { input, env }) => {
-    const branch: CodexBranch =
-      args[0] === "--version" ? "version" : args[1] === "generate-json-schema" ? "schema" : "appServer";
+    const branch = branchOf(args);
     calls.push({ branch, args, input, env });
     if (branch === "version") {
       return { exitCode: 0, stdout: `${options.version ?? CODEX_APP_SERVER_VERSION}\n`, stderr: "" };
@@ -848,6 +849,67 @@ it("互換性検査が一度通れば、以後の呼び出しは版も schema �
   expect(await codex.probe()).toMatchObject({ status: "observed" });
   expect(await codex.probe()).toMatchObject({ status: "observed" });
   expect(codex.state).toMatchObject({ versionCalls: 1, schemaCalls: 1 });
+});
+
+const thrown = new Error("the mouth broke");
+
+it.each<[string, CodexBranch, string | null, string]>([
+  ["版の読み", "version", null, "version check failed: Error: the mouth broke"],
+  ["schema の生成", "schema", CODEX_APP_SERVER_VERSION, "could not inspect generated schema: Error: the mouth broke"],
+  ["App Server の呼び出し", "appServer", CODEX_APP_SERVER_VERSION, "App Server probe failed: Error: the mouth broke"],
+])("口が投げたら、reject でも同期の throw でも、probe は投げずに観測不能を答える: %s", async (_, broken, cliVersion, reason) => {
+  const { command } = fakeCodex();
+  const breaking = (fail: () => Promise<never>): CodexCliCommand => (executable, args, options) => (branchOf(args) === broken ? fail() : command(executable, args, options));
+  const answers = [
+    breaking(() => Promise.reject(thrown)),
+    breaking(() => {
+      throw thrown;
+    }),
+  ].map((failing) => createCodexAppServerProbe({ inArea: inTempArea, executable: "codex", codexHome: "/tmp/codex", command: failing })(() => new Date(1_000)));
+
+  const unobservable = { status: "unobservable", provider: "openai", cliVersion, reason };
+  expect(await Promise.all(answers)).toEqual([unobservable, unobservable]);
+});
+
+it("App Server の置き場を作る口が同期に投げても、probe は投げずに観測不能を答える", async () => {
+  let ready = true;
+  const inArea = ((prefix, use) => {
+    if (!ready) throw thrown;
+    return inTempArea(prefix, use);
+  }) as typeof inTempArea;
+  const probe = createCodexAppServerProbe({ inArea, executable: "codex", codexHome: "/tmp/codex", command: fakeCodex().command });
+  expect(await probe(() => new Date(1_000))).toMatchObject({ status: "observed" });
+
+  ready = false;
+
+  expect(await probe(() => new Date(1_000))).toEqual({
+    status: "unobservable",
+    provider: "openai",
+    cliVersion: CODEX_APP_SERVER_VERSION,
+    reason: "App Server probe failed: Error: the mouth broke",
+  });
+});
+
+it("App Server の応答が読めなければ、投げずに応答のずれとして観測不能を答える", async () => {
+  expect(await probe([{ ...INITIALIZED, result: undefined, error: { message: "not ready" } }])).toEqual({
+    status: "unobservable",
+    provider: "openai",
+    cliVersion: CODEX_APP_SERVER_VERSION,
+    reason: "App Server response drift: Error: initialize failed: not ready",
+  });
+});
+
+it("読まずに exit した process の stdin への書き込みが落ちても、口は exit code と stderr を答える", async () => {
+  const call = asBoardCall(async (_spec: BoardCallSpec, read: (proc: unknown) => (exitCode: number) => unknown) => {
+    const proc = { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() };
+    const answer = read(proc);
+    proc.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    return answer(3);
+  });
+
+  const answered = codexCommandThrough(call, "Codex App Server probe", CODEX_APP_SERVER_LIMIT_MS)("codex", ["app-server"], { env: {}, input: "{}", until: () => false });
+
+  expect(await answered).toEqual({ exitCode: 3, stdout: "", stderr: "" });
 });
 
 /** spec の cwd と、呼ばれた瞬間のその中身を写し取る偽の口。`fails` なら口が throw する。 */

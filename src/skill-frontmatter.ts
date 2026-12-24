@@ -4,6 +4,7 @@ import { isAlias, isMap, isScalar, parseDocument, visit } from "yaml";
 import { gitTextWithoutHistoryOverrides, gitWithoutHistoryOverrides, objectTextsWithoutHistoryOverrides } from "./git.js";
 import { CHECKOUT_SKILL_DIRS } from "./instruction-files.js";
 import { normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
+import { tryRead } from "./unattended-failure.js";
 
 /** ADR 0472 決定1: the frontmatter keys a checkout skill or command may carry. A board constant, so the floor does not
  *  depend on data (ADR 0013); a key the vendor adds next falls outside it. */
@@ -205,31 +206,27 @@ export function claudeWithheldSkills(root: string, carried: readonly string[]): 
 
 /** Opens a path under `root` following links wherever they go, as the CLI does; only directories and regular files open. */
 const followingOpen = (root: string) => (path: string): Opened => {
-  try {
+  const opened = tryRead("checkoutSkillPath", (): Opened => {
     const id = realpathSync(join(root, path));
     const stat = statSync(id);
     if (stat.isDirectory()) return { id, dir: readdirSync(id) };
-    if (stat.isFile()) return { id };
-  } catch {
-    // unreadable is the same as absent
-  }
-  return undefined;
+    return stat.isFile() ? { id } : undefined;
+  });
+  return opened.ok ? opened.value : undefined; // unreadable is the same as absent
 };
 
 /** The read port over a checkout's files. Only regular files are read, so a FIFO never blocks the spawn (#2935); anything
  *  unreadable is undefined. */
 export function checkoutFileReader(root: string): CheckoutRead {
   return (path) => {
-    try {
+    const entry = tryRead("checkoutSkillPath", (): CheckoutEntry | undefined => {
       const full = join(root, path);
       const stat = lstatSync(full);
       if (stat.isSymbolicLink()) return { kind: "link", target: readlinkSync(full) };
       if (stat.isDirectory()) return { kind: "dir", entries: readdirSync(full) };
-      if (stat.isFile()) return { kind: "file", content: readFileSync(full, "utf8") };
-    } catch {
-      // unreadable is the same as absent
-    }
-    return undefined;
+      return stat.isFile() ? { kind: "file", content: readFileSync(full, "utf8") } : undefined;
+    });
+    return entry.ok ? entry.value : undefined; // unreadable is the same as absent
   };
 }
 

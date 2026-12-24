@@ -1,11 +1,11 @@
 import { constants } from "node:buffer";
 import { once } from "node:events";
-import { appendFileSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { claudeLedgerPath, claudeSubagents } from "../src/subagent-ledger.js";
-import { type PromptRecord, recordSession, TranscriptStore, wasCut } from "../src/transcript-store.js";
+import { type PromptRecord, recordSession, type TranscriptFailure, TranscriptStore, wasCut } from "../src/transcript-store.js";
 import { tempDir } from "./temp-dir.js";
 
 // 盤面の側のディスクの空きを決める口 —— 既定は素通し
@@ -98,6 +98,44 @@ it("上限に届いた台帳は観測で当たりになり、印は1度だけ足
   expect(readFileSync(ledger, "utf8").split("\n").filter((line) => line.includes("tidepool_record_cut"))).toHaveLength(1);
   transcript.stream.destroy();
   transcript.stderr.destroy();
+});
+
+it("切れた印を台帳に足せなくても観測は投げず、当たりは1度だけ知らせ、落ちたことを log に残す", async () => {
+  const { transcript, hits, ledger, checkLedgers } = await recording();
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => logged.mockRestore());
+  writeFileSync(ledger, "x".repeat(MIB));
+  chmodSync(ledger, 0o444);
+
+  checkLedgers();
+  checkLedgers();
+
+  expect(hits).toEqual(["subagent_ledger"]);
+  expect(logged.mock.calls).toEqual([[`[transcript] could not mark ${ledger} as cut:`, expect.objectContaining({ code: "EACCES" })]]);
+  transcript.stream.destroy();
+  transcript.stderr.destroy();
+});
+
+it("走ってから書けなくなった transcript は盤面の一撃へ1度だけ渡り、一撃が投げた失敗は知らせたことに数えない(ADR 0149 決定4 / ADR 0342 決定5・6)", async () => {
+  const store = new TranscriptStore(await tempDir("tidepool-transcripts-"));
+  const failures: TranscriptFailure[] = [];
+  store.onFailed = (failure) => {
+    failures.push(failure);
+    if (failures.length === 1) throw new Error("the record rolled back");
+  };
+  const { stream, stderr } = store.open("t-1", 3, 7, PROMPT);
+  const enospc = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  const observed = (file: TranscriptFailure["file"], name: string) => ({
+    taskId: "t-1", sessionId: 3, workerSpawnedEventId: 7, error_code: "ENOSPC", message: "ENOSPC: no space left on device, write", file, path: join(store.dir, name),
+  });
+
+  expect(() => stream.emit("error", enospc())).toThrow("the record rolled back");
+  stderr.emit("error", enospc());
+  stream.emit("error", enospc());
+
+  expect(failures).toEqual([observed("stream", "t-1.7.stream.jsonl"), observed("stderr", "t-1.7.stderr.log")]);
+  stream.destroy();
+  stderr.destroy();
 });
 
 it("1つの文字列に読めない大きさの記録は、どの読み口でも上限で切れた記録に読まれ、投げない(ADR 0477 決定3)", async () => {
