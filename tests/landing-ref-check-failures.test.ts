@@ -26,7 +26,7 @@ import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry } from "./regi
 
 // Where the landing's ref check, the confirmation before a first capture and the reads of the ref baseline send a failure (ADR 0522), where no
 // other test says it, or says it without the exact reason and refusal. What a git that cannot read the refs does to a rested place is in
-// landing-3 and landing-4. This pins today's behaviour: #3946, #3993, #5073 and #3910 decide the cells that differ from a decision or have none.
+// landing-3 and landing-4. This pins today's behaviour: #3946, #3993 and #5073 decide the cells that differ from a decision or have none.
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -254,7 +254,7 @@ const holding = (held: WorkspaceConfig | Error): WorkspaceResolver => () => {
 it.each<[string, (held: WorkspaceConfig) => unknown, RegExp]>([
   ["引けない名前", () => new UnknownWorkspaceError("held"), /^unknown workspace: held\. The board holds a baseline for "held"/],
   ["動いた ref", (held) => (git(held.path, "tag", "intruder"), held), /^workspace held: refs changed while the checkout rested since the last session — now: \S+ refs\/tags\/intruder\.$/],
-  ["git の道具の失敗", (held) => (breakPackedRefs(held), held), /^Command failed: git for-each-ref .*not a packed ref/s],
+  ["git の道具の失敗", (held) => (breakPackedRefs(held), held), /^git could not read a ref in \S+ \(fatal: .*not a packed ref/s],
   ["host の失敗", (held) => failGit("for-each-ref", NO_SPACE, held.path).then(() => held), /^the host is out of space: Command failed: git for-each-ref /],
   ["型の無い失敗", () => ({ name: "held", get path(): string { throw new TypeError("a board bug"); } }), /^a board bug\.$/],
 ])("最初の撮りの前の確認が%sに落ちれば、落ちた名前だけを止め、着地にはその question を名指す", async (_, arrange, why) => {
@@ -279,52 +279,87 @@ it("確認の中で名前を引く口が型の無い失敗で投げれば、ど�
 const written = (db: Db, ref: string) =>
   listEventsOfKinds(db, ["ref_written", "ref_written_without_task"]).flatMap(({ payload }) => (payload.ref === ref ? [{ old: payload.old, new: payload.new }] : []));
 
-it.each<[string, (reef: WorkspaceConfig) => (() => void) | Promise<() => void>]>([
-  ["git の道具の失敗", (reef) => (breakPackedRefs(reef), () => repairPackedRefs(reef))],
-  ["host の失敗", (reef) => failGit("--verify", NO_SPACE, reef.path)],
-])("ref が%sで読めない間の書き込みは、前も後も「無い」と読み、基準を書く前の値に戻して何も記録しない", async (_, breakReads) => {
+// What each form of a broken ref does to the board's write is in unreadable-ref; here are a git that reads no ref at all and a host that fails it
+it.each<[string, (reef: WorkspaceConfig) => (() => void) | Promise<() => void>, RegExp]>([
+  ["git の道具の失敗", (reef) => (breakPackedRefs(reef), () => repairPackedRefs(reef)), /^git could not read refs\/heads\/keep in .*not a packed ref/s],
+  ["host の失敗", (reef) => failGit("--verify", NO_SPACE, reef.path), /^the host is out of space: /],
+])("ref が%sで読めなければ、盤面は書かずにその失敗を投げ、基準も記録も変えない(ADR 0526 決定4)", async (_, breakReads, why) => {
   const db = board();
   const reef = await rested(db, "reef");
   const ref = "refs/heads/keep";
   const sha = git(reef.path, "rev-parse", "main");
   git(reef.path, "update-ref", ref, sha);
   const repair = await breakReads(reef);
+  const write = vi.fn();
 
-  boardRefWriter(db, reef, SETUP_REF_WRITE)(ref, sha, () => {});
+  expect(thrownBy(() => boardRefWriter(db, reef, SETUP_REF_WRITE)(ref, sha, write)).message).toMatch(why);
   repair();
 
+  expect(write).not.toHaveBeenCalled();
   expect(written(db, ref)).toEqual([]);
   expect(refCheck(db, reef).message).toContain(`refs changed before landing read them — now: ${sha} ${ref};`);
 });
 
-it("書く前の ref が読めなければ「無い」と読み、読めるようになった後の記録は旧値を空にする", async () => {
+it("書いた後の ref が host の失敗で読み返せなければ、その失敗を投げて2値の行を残し、次の比較が畳んで記録する(ADR 0526 決定4)", async () => {
   const db = board();
   const reef = await rested(db, "reef");
   const main = git(reef.path, "rev-parse", "main");
   const next = git(reef.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "next");
-  breakPackedRefs(reef);
+  const repair = await failGit("--verify", NO_SPACE, reef.path);
+  const failing = process.env.PATH;
+  repair();
 
-  boardRefWriter(db, reef, SETUP_REF_WRITE)("refs/heads/main", next, () => {
-    repairPackedRefs(reef);
-    git(reef.path, "update-ref", "refs/heads/main", next, main);
-  });
+  const failure = thrownBy(() =>
+    boardRefWriter(db, reef, SETUP_REF_WRITE)("refs/heads/main", next, () => {
+      git(reef.path, "update-ref", "refs/heads/main", next, main);
+      process.env.PATH = failing;
+    }),
+  );
+  repair();
 
-  expect(written(db, "refs/heads/main")).toEqual([{ old: "", new: next }]);
+  expect(failure).toBeInstanceOf(CheckoutHostError);
+  expect(written(db, "refs/heads/main")).toEqual([]);
+  assertLandingRefs(db, reef, undefined, undefined, NOW);
+  expect(written(db, "refs/heads/main")).toEqual([{ old: main, new: next }]);
 });
 
-it.each<[string, string]>([
-  ["git の道具の失敗", "fatal: cannot read HEAD"],
-  ["host の失敗", NO_SPACE],
-])("HEAD が%sで読めない間の書き込みは、前も後も「無い」と読み、基準を書く前の値に戻して何も記録しない", async (_, stderr) => {
+it.each<[string, string, RegExp]>([
+  ["git の道具の失敗", "fatal: cannot read HEAD", /^git could not read HEAD in .*cannot read HEAD/s],
+  ["host の失敗", NO_SPACE, /^the host is out of space: /],
+])("HEAD が%sで読めなければ、盤面は HEAD を書かずにその失敗を投げ、基準も記録も変えない(ADR 0526 決定4)", async (_, stderr, why) => {
   const db = board();
   const reef = await rested(db, "reef");
   const repair = await failGit("-q", stderr, reef.path);
+  const write = vi.fn();
 
-  boardRefWriter(db, reef, SETUP_REF_WRITE)("HEAD", "symref=refs/heads/keep", () => git(reef.path, "symbolic-ref", "HEAD", "refs/heads/keep"));
+  expect(thrownBy(() => boardRefWriter(db, reef, SETUP_REF_WRITE)("HEAD", "symref=refs/heads/keep", write)).message).toMatch(why);
   repair();
 
+  expect(write).not.toHaveBeenCalled();
   expect(written(db, "HEAD")).toEqual([]);
-  expect(refCheck(db, reef).message).toContain("was: symref=refs/heads/main HEAD, now: symref=refs/heads/keep HEAD;");
+  assertLandingRefs(db, reef, undefined, undefined, NOW);
+});
+
+it("書き込みが落ちた後に ref も読み返せなければ、書き込みの失敗を同じ object のまま投げ、2値の行は次の比較が畳む", async () => {
+  const db = board();
+  const reef = await rested(db, "reef");
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => void warned.mockRestore());
+  const refused = new Error("git refused");
+  const main = git(reef.path, "rev-parse", "main");
+  const write = () => {
+    breakPackedRefs(reef);
+    throw refused;
+  };
+
+  expect(thrownBy(() => boardRefWriter(db, reef, SETUP_REF_WRITE)("refs/heads/keep", main, write))).toBe(refused);
+  expect(warned).toHaveBeenCalledTimes(1);
+  repairPackedRefs(reef);
+
+  assertLandingRefs(db, reef, undefined, undefined, NOW);
+  expect(written(db, "refs/heads/keep")).toEqual([]);
+  git(reef.path, "update-ref", "refs/heads/keep", main);
+  expect(refCheck(db, reef).message).toContain(`now: ${main} refs/heads/keep;`);
 });
 
 it("書き込みも畳みも落ちれば、書き込みの失敗を同じ object のまま投げ、畳みの失敗は log にだけ残す", async () => {
@@ -342,7 +377,7 @@ it("書き込みも畳みも落ちれば、書き込みの失敗を同じ object
 it.each<[string, (registryDir: string) => unknown]>([
   ["git の道具の失敗", (registryDir) => writeFileSync(join(registryDir, ".git", "packed-refs"), "not a packed ref\n")],
   ["host の失敗", (registryDir) => failGit("log", NO_SPACE, registryDir)],
-])("削除の扉の commit が%sで探せなければ、消えた名前の出口は commit を名指さない条件つきの文になる", async (_, arrange) => {
+])("削除の扉の commit が%sで探せなければ、消えた名前の出口は、見つからなかったでなく読めなかったと言い、条件つきの戻し方を言う(ADR 0427 決定1)", async (_, arrange) => {
   const dir = await makeRegistry();
   setWorkspaceEntry(dir, "reef", "path", "/reef");
   const deletion = commitWorkspaceDeletion(dir, "reef");
@@ -351,5 +386,8 @@ it.each<[string, (registryDir: string) => unknown]>([
 
   await arrange(dir);
 
-  expect(leftoverStateExit("reef", registry)).toContain('The board found no registry commit from the deletion door for "reef"');
+  const exit = leftoverStateExit("reef", registry);
+  expect(exit).toMatch(/^The board could not read the registry's history \(.+\), so it cannot tell whether the deletion door removed "reef"\. /s);
+  expect(exit).not.toContain("found no registry commit");
+  expect(exit).toContain("put the entry back in the registry under that name as it was before it was removed (in workspaces.yaml at the parent of the commit that removed it, if it was committed)");
 });

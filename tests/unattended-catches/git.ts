@@ -24,5 +24,6 @@ export default [
   { fn: "boardHiddenGitignores", sites: ["catch reads WorkerTreeGitTimeoutError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable checkout's type on the listing; the time limit keeps its own" },
   { fn: "boardViewStatus", sites: ["catch reads WorkerTreeGitTimeoutError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable status's type on the view; the time limit keeps its own (ADR 0357 決定3)" },
   { fn: "startGit", sites: ["catch rewraps"], kind: "typesAtSource", reason: "the one place a failed git child is typed" },
+  { fn: "readingRefs", sites: ["catch reads GitToolError; rethrows"], kind: "typesAtSource", reason: "puts the unreadable ref's type on a git that ended with an exit code, to name the ref and the place; the rest is rethrown (ADR 0526 決定1)" },
   { fn: "gitListing", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable listing's type on an exit 1 that says why; the rest is rethrown" },
 ] satisfies Exception[];

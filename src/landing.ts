@@ -2755,12 +2755,17 @@ export function createLanding(deps: LandingDeps): Landing {
           // ADR 0399 決定3 / ADR 0378 決定7: 行き先は比較と同じ同期区間で読み、await を挟まずに push する
           const declaredRepo = workspaceNetworkDestination(workspace);
           const headRepo = landingHeadRepo(workspace);
-          boardRefWriter(deps.db, workspace, { reason: "head_repo_push", taskId: task.id, at: deps.clock.now() })(headRepoRecordRef(headRepoId(workspace, headRepo), taskBranch(task.id)), sha, () => {
-            if (declaredRepo) recordPublishedDeclaredRepo(deps.db, task.id, declaredRepo);
-            pushBranch(sha);
-            // ADR 0399 決定1(Status 追記): 記録は push が届いた後 —— 届かなかった push の出元 repo で根を止めない
-            recordHeadRepo(deps.db, task.id, headRepo);
-          });
+          let pushed = false;
+          const written = tryRead("pushedRecord", () =>
+            boardRefWriter(deps.db, workspace, { reason: "head_repo_push", taskId: task.id, at: deps.clock.now() })(headRepoRecordRef(headRepoId(workspace, headRepo), taskBranch(task.id)), sha, () => {
+              if (declaredRepo) recordPublishedDeclaredRepo(deps.db, task.id, declaredRepo);
+              pushBranch(sha);
+              // ADR 0399 決定1(Status 追記): 記録は push が届いた後 —— 届かなかった push の出元 repo で根を止めない
+              recordHeadRepo(deps.db, task.id, headRepo);
+              pushed = true;
+            }));
+          // ADR 0427 決定2: 届いた push は記録を読み返せなくても先へ進み、後の ref の確認が場所を1つの止まりで止める
+          if (!written.ok && !pushed) throw written.reason;
           return null;
         });
       };

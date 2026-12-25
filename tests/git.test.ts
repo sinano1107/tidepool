@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { CheckoutHostError, GitOutOfSpaceError, GitToolError, git, gitReporting, isAncestor, ListingUnreadableError, overlapsAnyOf, readCheckoutRemote, stashEntries, withBoardGit, workerRepoGit } from "../src/git.js";
+import { CheckoutHostError, GitOutOfSpaceError, GitToolError, git, gitReporting, isAncestor, overlapsAnyOf, readCheckoutRemote, stashEntries, UnreadableRefError, withBoardGit, workerRepoGit } from "../src/git.js";
 import { authedFetch, GIT_NETWORK_TIMEOUT_MS } from "../src/github-auth.js";
 import { loadRegistry } from "../src/registry.js";
 import { recordedSettingsDisposition } from "../src/sandbox.js";
@@ -364,7 +364,7 @@ it("`stashEntries` は reflog の file が通常のファイルでない(FIFO)�
   expect(() => stashEntries(ws.path)).toThrow(`the reflog of refs/stash at ${stashLog(ws.path)} is not a regular file`);
 });
 
-// file の読みの失敗も読めない並び(`ListingUnreadableError`)—— 作業台の読みの失敗として答え直しへ回る
+// file の読みの失敗も読めない並び(`UnreadableRefError`)—— 作業台の読みの失敗として答え直しへ回る
 it("`stashEntries` は reflog の在り処が読めない(権限の無いディレクトリ)とき、読めない並びとして投げる", async ({ skip, onTestFinished }) => {
   if (process.getuid?.() === 0) skip("root reads a directory without permission");
   const ws = await makeWorkspace("stash-entries-unreadable-dir");
@@ -374,7 +374,7 @@ it("`stashEntries` は reflog の在り処が読めない(権限の無いディ�
   onTestFinished(() => chmodSync(dir, 0o755));
 
   const err = thrown(() => stashEntries(ws.path));
-  expect(err).toBeInstanceOf(ListingUnreadableError);
+  expect(err).toBeInstanceOf(UnreadableRefError);
   expect(err.message).toContain(`the reflog of refs/stash at ${stashLog(ws.path)} cannot be read`);
 });
 

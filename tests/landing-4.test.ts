@@ -2473,7 +2473,7 @@ it("着地の比較: checkout の ref が読めなければ、ローカル着地
   const { workspace, db, question } = local;
   breakPackedRefs(workspace);
 
-  await expect(answerLocalMerge(local)).rejects.toThrow(/^could not verify refs .* before landing: .*git for-each-ref/s);
+  await expect(answerLocalMerge(local)).rejects.toThrow(/^could not verify refs .* before landing: git could not read a ref in .*not a packed ref/s);
 
   expect(quarantineQuestion(db, "workspace", workspace.name)?.purpose).toContain("could not verify refs");
   expect(getTask(db, question.id)!.status).toBe("todo");
