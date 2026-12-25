@@ -21,7 +21,7 @@ export type Exception = {
     | "answerOnly" // reads an exit code, an errno or a parse failure as an answer and folds nothing else
     | "notAFamilyQuestion" // reads a family type for another answer than the family; its callers are not reads
     | "conformsOutOfSight" // hands over or rethrows all but what ADR 0522 決定8 lets it settle, on a path this check cannot follow
-    | "humanDoor" // reached only by a human door (ADR 0522 決定1)
+    | "humanDoor" // reached by a human door, alone or along with agents' verbs, and by no unattended process (ADR 0522 決定1)
     | "agentVerb" // reached only by an agent's verb (ADR 0522 決定1)
     | "outsideStages" // reached from an entrance with no stage, start-up or the poll's trigger, and from no unattended process (ADR 0522 決定1)
     | "readAfterWrite" // a read that also runs in a transaction after its first write, where `tryRead` may not; its declaration is in `FAILED_READS`
