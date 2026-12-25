@@ -1101,6 +1101,31 @@ it("addBlockedBy は待つ側の issue を gh issue edit --add-blocked-by で宣
   expect(await readFile(logPath, "utf8")).toBe("issue edit 7 --add-blocked-by 123 -R acme/widget\n");
 });
 
+it("blockedByEvent は待つ側の全頁から同じ repo の blocker の最後の追加だけを盤面の身元で読む", async () => {
+  const added = { __typename: "BlockedByAddedEvent", id: "a", actor: { __typename: "Bot", login: "tidepool-board" } };
+  const page = (...nodes: object[]) => ({ data: { repository: { issue: { timelineItems: { nodes } } } } });
+  const event = (number: number) => ({ ...added, blockingIssue: { number, repository: { nameWithOwner: "acme/widget" } } });
+  const log = await fakeGhWrite({ stdout: JSON.stringify([
+    page(event(1), event(2), event(3)),
+    page({ ...event(1), __typename: "BlockedByRemovedEvent" }, { ...event(2), actor: { __typename: "User", login: "owner" } },
+      { ...event(3), id: "b" }, { ...event(3), blockingIssue: { number: 3, repository: { nameWithOwner: "other/widget" } } }),
+  ]) }, { readsStdin: false });
+  const ref = { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" };
+  const client = ghClient(await makeAuth());
+  expect(await client.blockedByEvent(ref, 1)).toBeNull();
+  expect(await client.blockedByEvent(ref, 2)).toBeNull();
+  expect(await client.blockedByEvent(ref, 3)).toBe("b");
+  expect((await loggedArgs(log))[0]).toEqual(expect.arrayContaining(["graphql", "--paginate", "--slurp", "number=49", "owner=acme", "name=widget"]));
+});
+
+it("removeBlockedBy は待つ側から宣言の repo の依存を外す", async () => {
+  const { dir, logPath } = await fakeGhAnswering("");
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+  await ghClient(await makeAuth()).removeBlockedBy({ workspace: await githubCheckout(), number: 7, issueRepo: "acme/widget" }, 123);
+  expect(await readFile(logPath, "utf8")).toBe("issue edit 7 --remove-blocked-by 123 -R acme/widget\n");
+});
+
 it("tokenRefusal は仲介が token を出せれば null、断られたら status と error code を持つ理由を返す(ADR 0093 決定8)", async () => {
   const dir = await tempDir("tidepool-secrets-");
   const file = join(dir, "github-token");
@@ -1269,7 +1294,9 @@ const unansweredCalls: Array<[string, (client: GhCliClient, workspace: Workspace
   ["listIssues", (c, workspace) => c.listIssues({ workspace })],
   ["addIssueComment", (c, workspace) => c.addIssueComment({ workspace, number: 49, issueRepo: "acme/widget" }, "body")],
   ["createIssue", (c, workspace) => c.createIssue({ workspace }, { title: "t", body: "b", label: [] })],
+  ["blockedByEvent", (c, workspace) => c.blockedByEvent({ workspace, number: 49, issueRepo: "acme/widget" }, 50)],
   ["addBlockedBy", (c, workspace) => c.addBlockedBy({ workspace, number: 49, issueRepo: "acme/widget" }, 50)],
+  ["removeBlockedBy", (c, workspace) => c.removeBlockedBy({ workspace, number: 49, issueRepo: "acme/widget" }, 50)],
   ["repositoryIdAndParent", (c) => c.repositoryIdAndParent({ owner: "acme", name: "fork" })],
   ["forkPrCredentialSettings", (c, workspace) => c.forkPrCredentialSettings({ workspace })],
 ];

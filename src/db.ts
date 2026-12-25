@@ -699,6 +699,8 @@ function initializeDb(db: Db): void {
     -- issue。failure は盤面が edge を確かめられなかった理由で、timeout も含む(その edge は GitHub に
     -- 届いていることがある)。確かめられた edge は NULL。起票の番号が読めなかった呼び出しでは、その側が NULL。
     CREATE TABLE IF NOT EXISTS github_verb_dependencies (
+      addition_event_id TEXT,
+      removal_attempted INTEGER NOT NULL DEFAULT 0,
       id             INTEGER PRIMARY KEY,
       call_id        INTEGER NOT NULL REFERENCES github_verb_calls(id),
       waiting_issue  INTEGER,
@@ -708,6 +710,8 @@ function initializeDb(db: Db): void {
       CHECK (waiting_issue IS NOT NULL OR blocking_issue IS NOT NULL),
       CHECK (failure IS NOT NULL OR (waiting_issue IS NOT NULL AND blocking_issue IS NOT NULL))
     );
+
+    CREATE INDEX IF NOT EXISTS github_dependency_pair ON github_verb_dependencies(waiting_issue, blocking_issue, id);
 
     -- Precedent(前例)の派生索引 — 盤面の記録(events + worker transcript)から
     -- 投影した Episode(ADR 0083 決定8 / 追記 2、issue #356)。記録が正本なので
@@ -946,6 +950,10 @@ function initializeDb(db: Db): void {
   db.transaction(() => {
     if (!db.prepare("SELECT 1 FROM pragma_table_info('workspace_state') WHERE name = 'remembered_repo'").get()) {
       db.exec("ALTER TABLE workspace_state ADD COLUMN remembered_repo TEXT");
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('github_verb_dependencies') WHERE name = 'addition_event_id'").get()) {
+      db.exec("ALTER TABLE github_verb_dependencies ADD COLUMN addition_event_id TEXT");
+      db.exec("ALTER TABLE github_verb_dependencies ADD COLUMN removal_attempted INTEGER NOT NULL DEFAULT 0");
     }
   }).immediate();
   // 種の表からの初期化は**一度だけ**(ADR 0110 決定3: 以後は DB が正本)。

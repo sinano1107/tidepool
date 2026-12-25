@@ -441,7 +441,9 @@ export interface GitHubClient {
   /** Files an issue on the declared repo (the create verb, ADR 0450 決定1). A label the repo does not have throws `UnknownLabelError`. */
   createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue>;
   /** Makes issue `ref` wait for issue `blocker` of the same repo (ADR 0495 決定1). */
+  blockedByEvent(ref: IssueReadRef, blocker: number): Promise<string | null>;
   addBlockedBy(ref: IssueReadRef, blocker: number): Promise<void>;
+  removeBlockedBy(ref: IssueReadRef, blocker: number): Promise<void>;
   /** Why the broker refused a token for `ref`, or `null` when it minted one
    *  (ADR 0093 決定8). `null` is GLOSSARY.md's "書ける" verdict: the token
    *  broker issued an installation token for that one
@@ -1167,8 +1169,47 @@ export class GhCliClient implements GitHubClient {
     return { number: Number(match[2]), url: match[1]! };
   }
 
+  async blockedByEvent(ref: IssueReadRef, blocker: number): Promise<string | null> {
+    const repo = await this.warmDeclaredRepo(ref.workspace, "gh api graphql");
+    const query = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+      repository(owner: $owner, name: $name) {
+        issue(number: $number) {
+          timelineItems(itemTypes: [BLOCKED_BY_ADDED_EVENT, BLOCKED_BY_REMOVED_EVENT], first: 100, after: $endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              __typename
+              ... on BlockedByAddedEvent { id actor { __typename login } blockingIssue { number repository { nameWithOwner } } }
+              ... on BlockedByRemovedEvent { blockingIssue { number repository { nameWithOwner } } }
+            }
+          }
+        }
+      }
+    }`;
+    const output = await this.run(["api", "graphql", "--paginate", "--slurp", ...issueQueryArgs(query, repo, ref.number)], repo, ref.workspace, ref);
+    type Event = {
+      __typename: string;
+      id: string;
+      actor: GqlActor;
+      blockingIssue: { number: number; repository: { nameWithOwner: string } } | null;
+    };
+    const pages = JSON.parse(output) as Array<{ data: { repository: { issue: { timelineItems: { nodes: Event[] } } } } }>;
+    let current: string | null = null;
+    for (const page of pages) {
+      for (const event of page.data.repository.issue.timelineItems.nodes) {
+        const issue = event.blockingIssue;
+        if (!issue) return null;
+        if (issue.number !== blocker || issue.repository.nameWithOwner.toLowerCase() !== repo.toLowerCase()) continue;
+        current = event.__typename === "BlockedByAddedEvent" && loginOf(event.actor) === BOARD_APP_LOGIN ? event.id : null;
+      }
+    }
+    return current;
+  }
+
   async addBlockedBy(ref: IssueReadRef, blocker: number): Promise<void> {
     await this.gh(ref.workspace, ["issue", "edit", String(ref.number), "--add-blocked-by", String(blocker)], ref);
+  }
+  async removeBlockedBy(ref: IssueReadRef, blocker: number): Promise<void> {
+    await this.gh(ref.workspace, ["issue", "edit", String(ref.number), "--remove-blocked-by", String(blocker)], ref);
   }
 
   async tokenRefusal(ref: RepoSlug): Promise<string | null> {

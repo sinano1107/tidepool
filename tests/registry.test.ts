@@ -196,7 +196,7 @@ describe("loadRegistry", () => {
     expect(() => assertValidAgentDefinition("reader", registry.agents.reader!)).not.toThrow();
     expect(() => assertValidAgentDefinition("renamed", registry.agents.renamed!)).toThrow("agent renamed: agent.md has keys it does not accept: github_verbs.");
     expect(() => assertValidAgentDefinition("unknown", registry.agents.unknown!)).toThrow(
-      'agent unknown: unknown GitHub operation "issue_delete" in github_operations (expected any of issue_list / issue_view / issue_create / issue_comment / dependency_add / comment_edit:session / comment_edit:task / comment_edit:agent / comment_edit:any / issue_edit:session / issue_edit:task / issue_edit:agent / issue_edit:any)',
+      'agent unknown: unknown GitHub operation "issue_delete" in github_operations (expected any of issue_list / issue_view / issue_create / issue_comment / dependency_add / comment_edit:session / comment_edit:task / comment_edit:agent / comment_edit:any / issue_edit:session / issue_edit:task / issue_edit:agent / issue_edit:any / dependency_remove:session / dependency_remove:task / dependency_remove:agent / dependency_remove:any)',
     );
     expect(() => assertValidAgentDefinition("verb", registry.agents.verb!)).toThrow('agent verb: unknown GitHub operation "gh_issue_list" in github_operations');
   });

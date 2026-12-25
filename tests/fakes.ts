@@ -1260,6 +1260,13 @@ export class FakeGitHubClient implements GitHubClient {
 
   /** The blocked-by edges on the fake GitHub, with the declared repo each was sent to. */
   readonly blockedBy: Array<{ repo: string | undefined; waiting: number; blocker: number }> = [];
+  private nextDependencyEvent = 1;
+  private dependencyEvents = new Map<string, string>();
+
+  async blockedByEvent(ref: IssueReadRef, blocker: number): Promise<string | null> {
+    return this.dependencyEvents.get(`${ref.issueRepo}/${ref.number}/${blocker}`) ?? null;
+  }
+
   private blockedByFailures = new Map<number, Error>();
 
   /** Makes every edge that names `number` fail from here on. */
@@ -1284,7 +1291,17 @@ export class FakeGitHubClient implements GitHubClient {
       const stderr = `resolving --add-blocked-by reference "${blocker}": GraphQL: Could not resolve to an Issue with the number of ${blocker}. (repository.issue)\n`;
       throw Object.assign(new Error(`Command failed: gh issue edit ${ref.number}\n${stderr}`), { stderr });
     }
+    this.dependencyEvents.set(`${ref.issueRepo}/${ref.number}/${blocker}`, String(this.nextDependencyEvent++));
     this.blockedBy.push({ repo: workspaceNetworkDestination(ref.workspace)?.key, waiting: ref.number, blocker });
+  }
+
+  async removeBlockedBy(ref: IssueReadRef, blocker: number): Promise<void> {
+    await this.ghGate();
+    const repo = workspaceNetworkDestination(ref.workspace)?.key;
+    const index = this.blockedBy.findIndex((edge) => edge.repo === repo && edge.waiting === ref.number && edge.blocker === blocker);
+    if (index < 0) throw new Error("dependency not found");
+    this.dependencyEvents.delete(`${ref.issueRepo}/${ref.number}/${blocker}`);
+    this.blockedBy.splice(index, 1);
   }
 
   /** Scripts what getIssue(ref) returns for a given issue number (issue #49). The issue and every string comment are written by

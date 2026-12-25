@@ -353,6 +353,19 @@ it("コメント編集だけを開くと comment_id が必須で段を説明す�
   await client.close();
 });
 
+it.each([
+  ["dependency_add", ["number", "add_blocked_by", "add_blocking"], "dependency_add", "remove_blocking"],
+  ["dependency_remove:task", ["number", "remove_blocked_by", "remove_blocking"], "dependency_remove:task", "add_blocking"],
+] as const)("gh_issue_edit は %s だけを開いた session にその操作の欄と説明だけを出す", async (operation, fields, granted, hidden) => {
+  const client = await pickUp(await boot({ request: [operation], profile: WRITER }), queueWork(t, "correct"));
+  const tool = (await client.listTools()).tools.find((tool) => tool.name === "gh_issue_edit")!;
+  expect(Object.keys(tool.inputSchema.properties!)).toEqual(fields);
+  expect(tool.description).toContain(granted);
+  expect(tool.description).not.toContain(hidden);
+  expect(tool.description).not.toContain("issue_edit:");
+  await client.close();
+});
+
 it("gh_issue_edit は直せる欄を持ち、説明が開いた段を名指す", async () => {
   const client = await pickUp(await boot({ request: ["issue_edit:agent"], profile: WRITER }), queueWork(t, "correct"));
   const tool = (await client.listTools()).tools.find((tool) => tool.name === "gh_issue_edit")!;
