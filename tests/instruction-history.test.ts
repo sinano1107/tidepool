@@ -1,9 +1,11 @@
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { judgedTip, judgeIntakeInstructions, judgeOwnInstructionChanges, lastTrustedVersions, recordBoardMerge, recordInstructionTrust } from "../src/instruction-stop.js";
 import { registerTask } from "../src/tasks.js";
 import { boardRefWriter, commitTrustedVersions } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, SETUP_REF_WRITE } from "./harness.js";
+import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -99,4 +101,22 @@ it.each(["receiving", "transporting"] as const)("revert can select the prior tru
   } finally {
     db.close();
   }
+});
+
+// ADR 0425 決定1: 記録済みの tree は名前の場所から読み、git が 128 で落ちたときだけ、検証済みの写しで同じ入力を読む
+it("記録済みの tree を名前の場所でも写しでも読めなければ名前の場所の失敗を投げ、128 でない失敗はその場のまま投げる", async () => {
+  const db = openDb(":memory:");
+  const named = await makeWorkspace("intake-input-named");
+  const head = git(named.path, "rev-parse", "HEAD");
+  const absent = "f".repeat(40);
+  const noRepo = await tempDir("intake-input-no-repo-");
+  const gone = join(noRepo, "gone");
+  const judge = (path: string, verified: string, input: string) => () =>
+    judgeIntakeInstructions(db, { ...named, path }, verified, head, [input], [{ dstMode: "100644", path: "AGENTS.md" }], false);
+
+  expect(judge(noRepo, named.path, head)).not.toThrow();
+  expect(judge(named.path, noRepo, absent)).toThrow(absent);
+  expect(judge(named.path, noRepo, absent)).not.toThrow("not a git repository");
+  expect(judge(named.path, gone, absent)).toThrow(`the directory ${gone} does not exist`);
+  expect(judge(gone, named.path, head)).toThrow(`the directory ${gone} does not exist`);
 });

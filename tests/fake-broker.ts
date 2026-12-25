@@ -13,6 +13,8 @@ export interface BrokerRequest {
 export interface BrokerAnswer {
   status?: number;
   body?: unknown;
+  /** JSON でない本文 —— `body` の代わりにそのまま返す。 */
+  raw?: string;
   /** 応答せずに接続を切る —— 到達失敗(timeout も同じ catch 節)の再現。 */
   destroy?: boolean;
   /** 応答しないまま接続を持ち続ける —— 呼び手の上限の再現。 */
@@ -59,7 +61,7 @@ export async function startFakeBroker(
       }
       if (answer.hang) return;
       res.writeHead(answer.status ?? 200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(answer.body ?? {}));
+      res.end(answer.raw ?? JSON.stringify(answer.body ?? {}));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

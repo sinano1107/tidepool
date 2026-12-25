@@ -413,7 +413,8 @@ const WORKER_PREPARATION = {
 
 /** The container, the CLI probes and the transcript store. What fails there is a file, a process or a stream, and no such failure has a type. */
 const CONTAINER_AND_TRANSCRIPT = {
-  /** A hand whose failure is not said: removing an empty container, writing `cgroup.kill`, watching the allotment, a CLI's stdin. */
+  /** A hand whose failure is not said: removing an empty container, writing `cgroup.kill`, watching the allotment, a CLI's stdin, ending the
+   *  process group of a git that ran out of time, adding the owner's permissions to a tree that could not be removed. */
   quietHand: allButUnclassified(unreached("goOn"), copied("goOn", 5129)),
   /** The error of a process started in a container. ADR 0118 決定3 tears down a process that never came to be through an empty container,
    *  so it is counted out. Any other error does not say that the process ended, so it counts nothing out: only an observed empty container is
@@ -423,6 +424,22 @@ const CONTAINER_AND_TRANSCRIPT = {
   ledgerCutMark: allButUnclassified(unreached("log"), copied("log", 5129)),
   /** A transcript that stopped being writable after its session started. */
   transcriptLost: allButUnclassified(unreached("reportOnce"), decided("reportOnce", "0149 決定4")),
+} satisfies Record<string, Column>;
+
+/** A Board call, and the hands of more than one module that are only logged. */
+const BOARD_CALL = {
+  /** Making a Board call's disposable directory, and the call that runs in it. The hand answers null when the worker area ran out, and rethrows
+   *  every other failure: that split is by allotment, not by family. `gitTool` and `host` come from the `git init` of the probes that make a repo
+   *  there. */
+  boardCallPlace: {
+    ...allButUnclassified(unreached("nullIfAreaFull"), decided("nullIfAreaFull", "0477 決定6")),
+    ...cells(decided("nullIfAreaFull", "0477 決定6"), "gitTool", "host"),
+  },
+  /** A process that could not be started, or could not be given its input. The caller gets null, as from a call that ran out of time. */
+  boardCallProcess: allButUnclassified(unreached("noAnswer"), copied("noAnswer", 5129)),
+  /** A hand whose failure is only said in the log: removing a Board call's directory, raising or settling the question about gh's version, raising the
+   *  registry's stop again after the caller's transaction. */
+  loggedHand: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
 
 /** The stages around a named place's ref baseline. The human doors go through them too. Of the unattended processes, only the landing goes
@@ -786,6 +803,7 @@ export const FAILURE_TABLE = {
   ...RESOLVER_REREAD,
   ...WORKER_PREPARATION,
   ...CONTAINER_AND_TRANSCRIPT,
+  ...BOARD_CALL,
   ...REF_BASELINE,
   ...WRITE_TARGET_PASS,
   ...LANDING_TICKS,
@@ -1281,6 +1299,76 @@ const TEARDOWN_READS = {
   workspaceDeclaration: counted({ kind: "decided", adr: "0363 決定2" }, "drift"),
 } satisfies Record<string, ReadDeclaration>;
 
+/** The reads inside the git module, and of a checkout's own configuration. Every process and the human doors reach them. The first three only look at
+ *  the file system, whose failures have no type. */
+const GIT_READS = {
+  /** Whether a path in a task checkout is a real directory, and whether it holds a `.git`. Unreadable is no. */
+  untrustedPath: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The size of a file about to be copied out of a task checkout. One that cannot be read adds nothing to the estimate. */
+  copiedFileSize: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** What is left where a git failed. Unreadable, the failure is not called a full disk; on one that says so itself, it is the bytes that ran out. Any
+   *  failed git asks it, also in a transaction after its first write, where `tryRead` must not run, so `noFreeSpace` and `exhaustedAt` keep their
+   *  own catches and this only says what they count. */
+  freeSpace: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** A checkout's configured remote. Unreadable is an answer of its own (null), which the comparison with the declaration calls a mismatch (the
+   *  family then is `remoteMismatch`). `remoteAgreement` runs it after a transaction's first write, so `readCheckoutRemote` keeps its own catch. */
+  checkoutRemote: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    // `checkoutUnreadable`: only the time limit
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "checkoutUnreadable"),
+  },
+} satisfies Record<string, ReadDeclaration>;
+
+/** The reads of a broker's response, and of which repo a call or a record belongs to; of the registry, its stop, and what an agent may do by it; and
+ *  of the board's own host: a CLI's version, a path, the human surface, the sandbox. More than one process asks some of them, and so do human doors. */
+const NETWORK_AND_REGISTRY_READS = {
+  /** The body of a broker's response. Unreadable is no code and no token. */
+  brokerBody: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The origin a call from a checkout authenticates against. Unreadable is none, and the call runs anonymously. */
+  checkoutOriginValue: {
+    // The row also holds a checkout that has no origin
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
+  },
+  /** The protected branch's history, which a record without a repo is compared with. Unreadable, no such record is known to match. A git failure gets here
+   *  without its type: `protectedHistory` throws it again with the ref and the place named. A memory write compares records in its transaction after
+   *  its first write, where `tryRead` must not run, so `recordMatcher` keeps its own catch and this only says what it counts. */
+  protectedHistory: untypedOnly({ kind: "copied", issue: 3910 }),
+  /** Refreshing the registry clone from its remote. Unreadable stops the whole board at the pickup, and refuses a write at the human doors. */
+  registryRefresh: {
+    // The row also holds the failures of the network and the broker until they have a type (#3999); ADR 0052 決定5 and ADR 0093 決定7 decide those
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "decided", adr: "0052 決定5" }, "gitTool"),
+    ...counted({ kind: "copied", issue: 5112 }, "host"),
+  },
+  /** Where the registry clone's `origin/HEAD` points. A git that cannot read it answers as one that finds none does, and the check passes. */
+  registryDefaultBranch: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
+    ...counted({ kind: "copied", issue: 3910 }, "host"),
+  },
+  /** Loading the registry, for the pickup gate and the answer to its stop. */
+  registryAvailability: counted({ kind: "decided", adr: "0403 決定5" }, "stopRaised"),
+  /** Whether the registry's stop is open. Unreadable is not open, so the caller's own question or count is not left out (#3711). */
+  registryStopOpen: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** Whether an agent runs on a Harness, for the stops of one. An agent whose definition does not stand runs on none. */
+  agentHarnesses: counted({ kind: "copied", issue: 5112 }, "unresolvableAgent"),
+  /** The GitHub operations open to a task, for the listing of its verbs and for the issue text the pickup writes. Unreadable is none. */
+  githubOperationSurface: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
+    ...counted({ kind: "copied", issue: 5112 }, "drift", "unresolvableAgent"),
+  },
+  /** The version of a Harness's CLI, right before a Board call. Unreadable does not match the pinned one. */
+  harnessCliVersion: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The real spelling of a path compared with the board's own. Only the file system is asked, so no board bug is in the row. */
+  comparedPath: untypedOnly({ kind: "decided", adr: "0040" }),
+  /** Whether the human surface refuses a request without credentials. Only the request is inside. */
+  humanSurfaceProbe: untypedOnly({ kind: "decided", adr: "0036" }),
+  /** Whether a sandbox can be entered on this host. Only starting the process is inside. */
+  sandboxProbe: untypedOnly({ kind: "decided", adr: "0033" }),
+} satisfies Record<string, ReadDeclaration>;
+
 /** What the git that reads or writes the carried objects in the named place counts. The time limit passes: it found no damage, and it is the carried
  *  checkout's failure (ADR 0423 決定4・5). */
 const onCarriedObjects = (adr: string): ReadDeclaration => ({
@@ -1346,6 +1434,8 @@ export const FAILED_READS = {
   ...WRITE_TARGET_READS,
   ...CONVERGENCE_READS,
   ...TEARDOWN_READS,
+  ...GIT_READS,
+  ...NETWORK_AND_REGISTRY_READS,
   ...CARRY_READS,
   ...SESSION_RECORD_READS,
 };

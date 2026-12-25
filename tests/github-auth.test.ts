@@ -257,6 +257,15 @@ describe("GitHubAuth: 仲介経由の installation token(ADR 0093 決定2/6)", (
     const auth = new GitHubAuth(await makeTokenFile("gho_user\n", 0o600), broker.url);
     await expect(auth.ensureToken("acme/one")).rejects.toThrow(/invalid token response/);
   });
+
+  it.each([
+    ["断りの応答なら、code の分からない断り", 502, /refused a token for acme\/one \(HTTP 502: unrecognised broker error\)/],
+    ["成功の応答なら、無効な token の応答", 200, /invalid token response for acme\/one/],
+  ])("仲介の本文が JSON として読めなければ、%sとして投げる", async (_, status, message) => {
+    const broker = await openBroker(() => ({ status, raw: "<html>bad gateway</html>" }));
+    const auth = new GitHubAuth(await makeTokenFile("gho_user\n", 0o600), broker.url);
+    await expect(auth.ensureToken("acme/one")).rejects.toThrow(message);
+  });
 });
 
 describe("originRepo: 呼び出し元 checkout の origin から repo を決める(ADR 0093)", () => {
@@ -272,6 +281,15 @@ describe("originRepo: 呼び出し元 checkout の origin から repo を決め�
     git(repo, "config", "--replace-all", "remote.origin.url", "/srv/mirrors/widget.git");
     expect(originRepo(repo)).toBeUndefined();
     expect(originRepo("/no/such/checkout")).toBeUndefined();
+  });
+
+  it("origin の読みが host の失敗で落ちても、origin 無しと同じく undefined になる", async () => {
+    const repo = await tempDir("tidepool-repo-");
+    git(repo, "init", "-b", "main");
+    git(repo, "remote", "add", "origin", "https://github.com/acme/widget.git");
+    await shimGit({ fails: ["config", "fatal: write error: No space left on device"] });
+
+    expect(originRepo(repo)).toBeUndefined();
   });
 });
 
