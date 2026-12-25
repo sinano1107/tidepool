@@ -1,5 +1,7 @@
 # 3つ目の門はコードの整理の着地と実機の確認で、付け直すのは意味が変わった priority だけ
 
+**Status 追記: 決定1 の条件に、依存のある issue をまとめて積み、人間も session も触らずに全部が無人で merge まで届くことが加わり、最初に満たす。決定3 の名指しに、その条件に要る issue が加わる([ADR 0527](0527-the-third-gate-first-runs-dependent-issues-overnight-with-no-session-beside-the-board.md) 決定1・2、2026-12-25)。**
+
 2026-12-24 の grilling で決定(門の issue は #5098)。門 #4463(委任の連続10件、ADR 0474)は 2026-12-23 に通過した。この時点で
 open は 1,430 件、直近30日の起票 1,079 件に対し close は 497 件、`needs-triage` 871 件に対し `ready-for-agent` は 117 件だった。
 件数からは、詰まりは実装の速さより人間の判断待ちにあると読める。同じ日の architecture review は、決定が ADR にあり、コードでは
