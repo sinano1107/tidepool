@@ -2,6 +2,8 @@
 
 A dated snapshot taken while writing the README (issue #437, ADR 0095). Star counts and feature claims were checked against each project's own README/docs on the date above and will drift; the axis each project sits on is the part meant to last.
 
+**Re-read 2026-12-25.** Paperclip's row and the second reading below no longer hold. At commit [`e21eb105`](https://github.com/paperclipai/paperclip/tree/e21eb1050f61a123a1b18dff84ddb6c47d130214) an agent saves a question and is woken when it is resolved, the runtime enforces review and approval stages, and a reflection routine (paused by default) proposes instruction changes that take effect only once accepted. The other rows have not been re-read.
+
 Columns: (a) decision authority declared per agent or delegation, (b) asynchronous escalation — the agent asks, keeps working, the human answers later, (c) audit of *decisions* (not just events or transcripts), (d) read-only review with fix-forward. ✓ present, ~ partial, ✗ not documented.
 
 | Project | What it is | ★ | Lock-in | a | b | c | d |
