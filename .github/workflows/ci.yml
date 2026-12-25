@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+# 同じ PR の新しい run が始まったら、古い run を止める。main の push は run ごとに別の group にして止めない ——
+# 盤面が main の commit ごとの CI を読む(ADR 0516 決定3)。
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # lint と typecheck は OS に依らないので1回だけ走らせる。test の shard ごとに繰り返さない。
   check:
