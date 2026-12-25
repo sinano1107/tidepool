@@ -44,8 +44,8 @@ it("開いた操作を運ぶ verb だけが面に出て、伏せた記録は持�
 
 it("gh_issue_create は、依存の追加だけを開いても面に出ない —— 起票そのものの操作が要る", () => {
   const { db, task } = pickedUpWork();
-  expect(githubVerbSurface(db, task, { ...WRITE_INPUTS, requested: ["dependency_add"] }).verbs).toEqual([]);
-  expect(githubVerbSurface(db, task, { ...WRITE_INPUTS, requested: ["issue_create", "dependency_add"] }).verbs).toEqual(["gh_issue_create"]);
+  expect(githubVerbSurface(db, task, { ...WRITE_INPUTS, requested: ["dependency_add"] }).verbs).toEqual(["gh_issue_edit"]);
+  expect(githubVerbSurface(db, task, { ...WRITE_INPUTS, requested: ["issue_create", "dependency_add"] }).verbs).toEqual(["gh_issue_create", "gh_issue_edit"]);
 });
 
 // ADR 0495 決定2: 開いていない操作の欄は、渡されれば要る操作を理由に床で拒む
@@ -682,4 +682,89 @@ it("worker が直した本文は、登録済みの task の承認版と違えば
   expect(await awaiting()).toEqual([false, false]);
   await edit({ body: "b2" });
   expect(await awaiting()).toEqual([false, true]);
+});
+
+it("起票後の依存の追加は両方向の edge ごとに成否を返し、記録に残す", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  for (const number of [1, 7, 8]) github.scriptIssue(number, { title: "t", body: "b", comments: [] });
+  github.scriptBlockedByFailureFor(7, new Error("cycle"));
+  const result = await runGitHubVerb({
+    db, task, github, sessionId: session, now: () => NOW, inputsOf: () => ({ ...WRITE_INPUTS, requested: ["dependency_add"] }),
+    call: { verb: "gh_issue_edit", args: { number: 1, add_blocked_by: [7], add_blocking: [8] } },
+  });
+  const edges = [
+    { waiting_issue: 1, blocking_issue: 7, action: "add", failure: "cycle" },
+    { waiting_issue: 8, blocking_issue: 1, action: "add", failure: null },
+  ];
+  expect(result.dependencies).toEqual(edges);
+  expect(issueDependencyWrites(db, ISSUE)).toMatchObject(edges);
+  expect(github.blockedBy).toEqual([{ repo: "acme/widget", waiting: 8, blocker: 1 }]);
+});
+
+it.each([
+  ["session", "crab", "session", null],
+  ["session", "crab", "task", "dependency_remove:task"],
+  ["task", "crab", "task", null],
+  ["task", "crab", "other", "dependency_remove:agent"],
+  ["agent", "crab", "other", null],
+  ["agent", "fish", "other", "dependency_remove:any"],
+  ["any", "fish", "other", null],
+] as const)("dependency_remove:%s は edge を張った書き手の段で外す (%s, %s)", async (scope, agent, relation, refusal) => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  github.scriptIssue(7, { title: "t", body: "b", comments: [] });
+  await runGitHubVerb({
+    db, task, github, sessionId: session, now: () => NOW, inputsOf: () => DEPENDENCY_INPUTS,
+    call: { verb: "gh_issue_create", args: { title: "t", body: "b", blocking: [7] } },
+  });
+  const editor = relation === "other" ? registerTask(db, { type: "work", title: "edit", purpose: "p", completion_criteria: "c", workspace: "widget" }, NOW, ...HUMAN_WEBUI) : task;
+  const result = await runGitHubVerb({
+    db, task: editor, github, sessionId: relation === "session" ? session : markPickedUp(db, editor.id, NOW, agent), now: () => NOW,
+    inputsOf: () => ({ ...WRITE_INPUTS, requested: [`dependency_remove:${scope}`], author: { name: agent } }),
+    call: { verb: "gh_issue_edit", args: { number: 7, remove_blocked_by: [1] } },
+  });
+  const edge = { waiting_issue: 7, blocking_issue: 1, action: "remove", failure: refusal ? expect.stringContaining(refusal) : null };
+  expect(result.dependencies).toEqual([edge]);
+  expect(issueDependencyWrites(db, ISSUE).at(-1)).toMatchObject(edge);
+  expect(github.blockedBy).toHaveLength(refusal ? 1 : 0);
+});
+
+it("記録に無い依存は :any だけが外せ、外した後に人間が張り直した依存も同じ扱いになる", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  for (const number of [1, 7, 8]) github.scriptIssue(number, { title: "t", body: "b", comments: [] });
+  const edit = (requested: string[], args: Partial<Extract<GitHubVerbInput, { verb: "gh_issue_edit" }>["args"]>) => runGitHubVerb({
+    db, task, github, sessionId: session, now: () => NOW, inputsOf: () => ({ ...WRITE_INPUTS, requested }),
+    call: { verb: "gh_issue_edit", args: { number: 1, ...args } },
+  });
+  await edit(["dependency_add"], { add_blocking: [7] });
+  await edit(["dependency_remove:session"], { remove_blocking: [7] });
+  for (const number of [7, 8]) await github.addBlockedBy({ ...ISSUE, number }, 1);
+  const refused = await edit(["dependency_remove:agent"], { remove_blocking: [7, 8] });
+  expect(refused.dependencies).toEqual([7, 8].map((waiting_issue) => ({
+    waiting_issue, blocking_issue: 1, action: "remove", failure: expect.stringContaining("dependency_remove:any"),
+  })));
+  const result = await edit(["dependency_remove:any"], { remove_blocking: [9, 7, 8] });
+  const removed = [
+    { waiting_issue: 9, blocking_issue: 1, action: "remove", failure: "dependency not found" },
+    { waiting_issue: 7, blocking_issue: 1, action: "remove", failure: null },
+    { waiting_issue: 8, blocking_issue: 1, action: "remove", failure: null },
+  ];
+  expect(result.dependencies).toEqual(removed);
+  expect(issueDependencyWrites(db, ISSUE).slice(-3)).toMatchObject(removed);
+  expect(github.blockedBy).toEqual([]);
+});
+
+it.each([
+  ["dependency_add", { add_label: [] }, "issue_edit:session"],
+  ["issue_edit:any", { add_blocked_by: [] }, "dependency_add"],
+  ["dependency_add", { remove_blocking: [7] }, "dependency_remove:session"],
+  ["dependency_remove:any", { title: "t" }, "issue_edit:session"],
+])("%s だけの session は開いていない欄 %o を渡すと要る操作を理由に拒まれる", async (operation, args, needed) => {
+  const { db, task, session } = pickedUpWork();
+  await expect(runGitHubVerb({
+    db, task, github: new FakeGitHubClient(), sessionId: session, now: () => NOW, inputsOf: () => ({ ...WRITE_INPUTS, requested: [operation] }),
+    call: { verb: "gh_issue_edit", args: { number: 1, ...args } },
+  })).rejects.toThrow(needed);
 });

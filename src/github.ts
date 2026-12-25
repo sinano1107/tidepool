@@ -442,6 +442,7 @@ export interface GitHubClient {
   createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue>;
   /** Makes issue `ref` wait for issue `blocker` of the same repo (ADR 0495 決定1). */
   addBlockedBy(ref: IssueReadRef, blocker: number): Promise<void>;
+  removeBlockedBy(ref: IssueReadRef, blocker: number): Promise<void>;
   /** Why the broker refused a token for `ref`, or `null` when it minted one
    *  (ADR 0093 決定8). `null` is GLOSSARY.md's "書ける" verdict: the token
    *  broker issued an installation token for that one
@@ -1169,6 +1170,9 @@ export class GhCliClient implements GitHubClient {
 
   async addBlockedBy(ref: IssueReadRef, blocker: number): Promise<void> {
     await this.gh(ref.workspace, ["issue", "edit", String(ref.number), "--add-blocked-by", String(blocker)], ref);
+  }
+  async removeBlockedBy(ref: IssueReadRef, blocker: number): Promise<void> {
+    await this.gh(ref.workspace, ["issue", "edit", String(ref.number), "--remove-blocked-by", String(blocker)], ref);
   }
 
   async tokenRefusal(ref: RepoSlug): Promise<string | null> {

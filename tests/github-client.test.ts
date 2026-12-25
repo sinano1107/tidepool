@@ -1101,6 +1101,14 @@ it("addBlockedBy は待つ側の issue を gh issue edit --add-blocked-by で宣
   expect(await readFile(logPath, "utf8")).toBe("issue edit 7 --add-blocked-by 123 -R acme/widget\n");
 });
 
+it("removeBlockedBy は待つ側から宣言の repo の依存を外す", async () => {
+  const { dir, logPath } = await fakeGhAnswering("");
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+  await ghClient(await makeAuth()).removeBlockedBy({ workspace: await githubCheckout(), number: 7, issueRepo: "acme/widget" }, 123);
+  expect(await readFile(logPath, "utf8")).toBe("issue edit 7 --remove-blocked-by 123 -R acme/widget\n");
+});
+
 it("tokenRefusal は仲介が token を出せれば null、断られたら status と error code を持つ理由を返す(ADR 0093 決定8)", async () => {
   const dir = await tempDir("tidepool-secrets-");
   const file = join(dir, "github-token");
@@ -1270,6 +1278,7 @@ const unansweredCalls: Array<[string, (client: GhCliClient, workspace: Workspace
   ["addIssueComment", (c, workspace) => c.addIssueComment({ workspace, number: 49, issueRepo: "acme/widget" }, "body")],
   ["createIssue", (c, workspace) => c.createIssue({ workspace }, { title: "t", body: "b", label: [] })],
   ["addBlockedBy", (c, workspace) => c.addBlockedBy({ workspace, number: 49, issueRepo: "acme/widget" }, 50)],
+  ["removeBlockedBy", (c, workspace) => c.removeBlockedBy({ workspace, number: 49, issueRepo: "acme/widget" }, 50)],
   ["repositoryIdAndParent", (c) => c.repositoryIdAndParent({ owner: "acme", name: "fork" })],
   ["forkPrCredentialSettings", (c, workspace) => c.forkPrCredentialSettings({ workspace })],
 ];

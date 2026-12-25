@@ -1667,25 +1667,37 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
   const issueEditScope = editScope(githubOperations, "issue_edit");
-  if (issueEditScope) {
+  const dependencyAdd = githubOperations.includes("dependency_add");
+  const dependencyRemove = editScope(githubOperations, "dependency_remove");
+  if (githubVerbs.includes("gh_issue_edit")) {
+    const numbers = z.array(z.number().int().positive()).optional();
     server.registerTool(
       "gh_issue_edit",
       {
-        description:
-          "Edit an issue of this repository by number, like `gh issue edit`, and return its number and URL. title and body replace the current text; " +
-          "add_label and remove_label take labels the repository already has. " +
-          `You can change what was last written by ${EDIT_SCOPE_WRITERS[issueEditScope]} (issue_edit:${issueEditScope}): the title and the body go by their last editor, ` +
-          "each label by who last added or removed it, and a label nobody has touched by who filed the issue. If any field is refused, nothing is edited. " +
-          "When you replace the body, the board ends it with a line naming you and this task, in place of the line it had. " +
-          "labels_unchanged, when present, names the labels left as they were because they were already in the state you asked for: one in add_label was already on the issue, " +
-          "one in remove_label was not on it, so check its spelling. " +
-          "not_edited, when present, lists the fields that failed after the others were edited, with the reason: pass only those again.",
+        description: [
+          "Edit an issue of this repository by number, like `gh issue edit`, and return its number and URL.",
+          issueEditScope && "title and body replace the current text; " +
+            "add_label and remove_label take labels the repository already has. " +
+            `You can change what was last written by ${EDIT_SCOPE_WRITERS[issueEditScope]} (issue_edit:${issueEditScope}): the title and the body go by their last editor, ` +
+            "each label by who last added or removed it, and a label nobody has touched by who filed the issue. If a text or label scope check fails, nothing is edited. " +
+            "When you replace the body, the board ends it with a line naming you and this task, in place of the line it had. " +
+            "labels_unchanged, when present, names the labels left as they were because they were already in the state you asked for: one in add_label was already on the issue, " +
+            "one in remove_label was not on it, so check its spelling. " +
+            "not_edited, when present, lists the fields that failed after the others were edited, with the reason: pass only those again.",
+          dependencyAdd && "Use add_blocked_by for issues this issue waits for and add_blocking for issues that wait for it (dependency_add).",
+          dependencyRemove && `Use remove_blocked_by for issues this issue waits for and remove_blocking for issues that wait for it. You can remove dependencies added by ${EDIT_SCOPE_WRITERS[dependencyRemove]} (dependency_remove:${dependencyRemove}).`,
+          (dependencyAdd || dependencyRemove) && "Pass issue numbers in this repository. dependencies reports each waiting_issue, blocking_issue, action and failure (null on success).",
+        ].filter(Boolean).join(" "),
         inputSchema: {
           number: z.number().int().positive(),
-          title: z.string().optional(),
-          body: z.string().optional(),
-          add_label: z.array(z.string()).optional(),
-          remove_label: z.array(z.string()).optional(),
+          ...(issueEditScope && {
+            title: z.string().optional(),
+            body: z.string().optional(),
+            add_label: z.array(z.string()).optional(),
+            remove_label: z.array(z.string()).optional(),
+          }),
+          ...(dependencyAdd && { add_blocked_by: numbers, add_blocking: numbers }),
+          ...(dependencyRemove && { remove_blocked_by: numbers, remove_blocking: numbers }),
         },
       },
       async (args) => githubVerb({ verb: "gh_issue_edit", args }),

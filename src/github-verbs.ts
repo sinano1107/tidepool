@@ -29,7 +29,10 @@ export const GITHUB_VERB_OPERATIONS = {
   gh_issue_view: ["issue_view"],
   gh_issue_create: ["issue_create", "dependency_add"],
   gh_issue_comment: ["issue_comment", "comment_edit:session", "comment_edit:task", "comment_edit:agent", "comment_edit:any"],
-  gh_issue_edit: ["issue_edit:session", "issue_edit:task", "issue_edit:agent", "issue_edit:any"],
+  gh_issue_edit: [
+    "issue_edit:session", "issue_edit:task", "issue_edit:agent", "issue_edit:any", "dependency_add",
+    "dependency_remove:session", "dependency_remove:task", "dependency_remove:agent", "dependency_remove:any",
+  ],
 } as const satisfies Record<string, readonly GitHubOperation[]>;
 export type GitHubVerb = keyof typeof GITHUB_VERB_OPERATIONS;
 export const isGitHubVerb = (name: unknown): name is GitHubVerb => typeof name === "string" && Object.hasOwn(GITHUB_VERB_OPERATIONS, name);
@@ -119,8 +122,9 @@ function resignedBody(body: string, author: VerbAuthor, taskId: string): string 
 
 /** ADR 0495 決定3: 最後の書き手 `writer`(盤面の記録に無ければ undefined)の文を直すのに要る段が、開いた段 `open` を超えれば拒む。 */
 function assertWithinScope(
-  what: string, operation: EditOperation, open: EditScope, writer: SessionWriter | undefined, editor: { sessionId: number; taskId: string; agent: string }, hint = "",
+  what: string, operation: EditOperation, open: EditScope | undefined, writer: SessionWriter | undefined, editor: { sessionId: number; taskId: string; agent: string }, hint = "",
 ): void {
+  if (!open) throw new DomainError(`editing ${what} requires ${operation}:session or higher`);
   const needed: EditScope = !writer ? "any"
     : writer.session_id === editor.sessionId ? "session"
     : writer.task_id === editor.taskId ? "task"
@@ -221,7 +225,8 @@ export type GitHubVerbInput =
   | { verb: "gh_issue_create"; args: { title: string; body: string; label?: string[]; blocked_by?: number[]; blocking?: number[] } }
   | { verb: "gh_issue_comment"; args: { number: number; body: string; comment_id?: string } }
   | { verb: "gh_issue_edit"; args: IssueEditArgs };
-type IssueEditArgs = { number: number; title?: string; body?: string; add_label?: string[]; remove_label?: string[] };
+const dependencyFields = ["add_blocked_by", "add_blocking", "remove_blocked_by", "remove_blocking"] as const;
+type IssueEditArgs = Partial<Record<(typeof dependencyFields)[number], number[]>> & { number: number; title?: string; body?: string; add_label?: string[]; remove_label?: string[] };
 
 /** 直した欄1つの記録。label は GitHub の event の id が応答に無いので、直す前の最後の event を持ち、その次の event として引く(ADR 0495 決定3)。 */
 type IssueFieldEdit =
@@ -232,9 +237,9 @@ type IssueFieldEdit =
  *  書かずに拒める。最初に届いた書き込みより後の失敗は投げず `not_edited` に理由を返す —— 直った欄はもうある(ADR 0495 決定6 と同じ形)。
  *  `keep` は届いた書き込みを、待つ前に記録する。 */
 async function editIssue(
-  { db, github, ref, args, open, author, taskId, sessionId, view, keep }: {
-    db: Db; github: GitHubClient; ref: IssueReadRef; args: IssueEditArgs; open: EditScope; author: VerbAuthor; taskId: string; sessionId: number;
-    view: () => Promise<IssueView>; keep: (url: string, edits: IssueFieldEdit[], failure?: { fields: string[]; reason: string }) => void;
+  { db, github, ref, args, operations, author, taskId, sessionId, view, keep }: {
+    db: Db; github: GitHubClient; ref: IssueReadRef; args: IssueEditArgs; operations: readonly GitHubOperation[]; author: VerbAuthor; taskId: string; sessionId: number;
+    view: () => Promise<IssueView>; keep: (url: string, edits: IssueFieldEdit[], failure?: { fields: string[]; reason: string }) => number | bigint;
   },
 ): Promise<Record<string, unknown>> {
   const title = args.title?.trim();
@@ -242,7 +247,13 @@ async function editIssue(
   if (args.body !== undefined && whyBlank(args.body)) throw new DomainError("body must not be blank");
   const add = labelNames(args.add_label);
   const remove = labelNames(args.remove_label);
-  if (title === undefined && args.body === undefined && add.size + remove.size === 0) throw new DomainError("pass at least one of title, body, add_label and remove_label");
+  const open = editScope(operations, "issue_edit");
+  if (!open && (args.title !== undefined || args.body !== undefined || args.add_label || args.remove_label)) throw new DomainError("these fields require issue_edit:session or higher");
+  const dependencies = dependencyFields.filter((field) => args[field]?.length);
+  const removal = editScope(operations, "dependency_remove");
+  if (!removal && (args.remove_blocked_by || args.remove_blocking)) throw new DomainError("removing dependencies requires dependency_remove:session or higher");
+  if ((args.add_blocked_by || args.add_blocking) && !operations.includes("dependency_add")) throw new DomainError("adding dependencies requires dependency_add");
+  if (title === undefined && args.body === undefined && add.size + remove.size === 0 && !dependencies.length) throw new DomainError("pass at least one issue field or dependency");
   const both = [...add.keys()].find((key) => remove.has(key));
   if (both !== undefined) throw new DomainError(`label "${both}" is in both add_label and remove_label`);
 
@@ -293,25 +304,49 @@ async function editIssue(
     });
   }
 
-  let landed = false;
+  let callId: number | bigint | undefined;
   const notEdited: Array<{ fields: string[]; reason: string }> = [];
   for (const { fields, write } of steps) {
     let edits: IssueFieldEdit[];
     try {
       edits = await write();
     } catch (err) {
-      if (!landed) throw err instanceof UnknownLabelError ? new DomainError(`${err.message}; nothing was edited`) : err;
+      if (callId === undefined) throw err instanceof UnknownLabelError ? new DomainError(`${err.message}; nothing was edited`) : err;
       const failure = { fields, reason: gitFailureText(err) };
       keep(issue.url, [], failure);
       notEdited.push(failure);
       continue;
     }
-    keep(issue.url, edits);
-    landed = true;
+    callId = keep(issue.url, edits);
   }
-  if (!landed) keep(issue.url, []);
+  callId ??= keep(issue.url, []);
+  const results: DependencyWrite[] = [];
+  for (const field of dependencies) {
+    for (const other of new Set(args[field])) {
+      const [waiting, blocker] = field.endsWith("_blocked_by") ? [ref.number, other] : [other, ref.number];
+      const action = field.startsWith("add_") ? "add" : "remove";
+      let failure: string | null = null;
+      try {
+        const waitingRef = { ...ref, number: waiting };
+        if (action === "add") await github.addBlockedBy(waitingRef, blocker);
+        else {
+          // ADR 0495 決定3: 外せた後は張り直しの記録が要る。失敗した試行は書き手を替えない。
+          const last = issueDependencyWrites(db, waitingRef).reverse().find((edge) =>
+            edge.waiting_issue === waiting && edge.blocking_issue === blocker && edge.failure === null);
+          assertWithinScope("this dependency", "dependency_remove", removal, last?.action === "add" ? last : undefined, editor);
+          await github.removeBlockedBy(waitingRef, blocker);
+        }
+      } catch (err) {
+        failure = gitFailureText(err);
+      }
+      const edge: DependencyWrite = { waiting_issue: waiting, blocking_issue: blocker, action, failure };
+      recordDependency(db, callId, edge);
+      results.push(edge);
+    }
+  }
   return {
     number: ref.number, url: issue.url,
+    ...(results.length && { dependencies: results }),
     ...(unchanged.length > 0 && { labels_unchanged: unchanged }),
     ...(notEdited.length > 0 && { not_edited: notEdited }),
   };
@@ -441,7 +476,7 @@ export async function runGitHubVerb({
     } else if (verb === "gh_issue_edit") {
       const ref = { workspace, number: args.number, issueRepo };
       result = await editIssue({
-        db, github, ref, args, open: editScope(surface.operations, "issue_edit")!, author: inputs.author, taskId: task.id, sessionId,
+        db, github, ref, args, operations: surface.operations, author: inputs.author, taskId: task.id, sessionId,
         view: () => github.viewIssue(ref).catch(notFound(args.number)),
         keep: (url, edits, failure) => {
           callId = db.transaction(() => {
@@ -450,6 +485,7 @@ export async function runGitHubVerb({
             for (const field of failure?.fields ?? []) recordIssueEditFailure(db, id, field, failure!.reason);
             return id;
           })();
+          return callId;
         },
       });
     } else {

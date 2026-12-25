@@ -1287,6 +1287,14 @@ export class FakeGitHubClient implements GitHubClient {
     this.blockedBy.push({ repo: workspaceNetworkDestination(ref.workspace)?.key, waiting: ref.number, blocker });
   }
 
+  async removeBlockedBy(ref: IssueReadRef, blocker: number): Promise<void> {
+    await this.ghGate();
+    const repo = workspaceNetworkDestination(ref.workspace)?.key;
+    const index = this.blockedBy.findIndex((edge) => edge.repo === repo && edge.waiting === ref.number && edge.blocker === blocker);
+    if (index < 0) throw new Error("dependency not found");
+    this.blockedBy.splice(index, 1);
+  }
+
   /** Scripts what getIssue(ref) returns for a given issue number (issue #49). The issue and every string comment are written by
    *  `FAKE_ISSUE_WRITER`, who has write on the repo —— a trusted writer; a test about an untrusted text scripts that text's writer. */
   scriptIssue(number: number, { comments, roles, ...issue }: ScriptedIssue): void {

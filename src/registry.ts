@@ -178,10 +178,14 @@ export const GITHUB_OPERATION_CLASSES = {
   "issue_edit:task": "external_append",
   "issue_edit:agent": "external_append",
   "issue_edit:any": "external_write",
+  "dependency_remove:session": "external_append",
+  "dependency_remove:task": "external_append",
+  "dependency_remove:agent": "external_append",
+  "dependency_remove:any": "external_write",
 } as const satisfies Record<string, OutwardCeiling>;
 export type GitHubOperation = keyof typeof GITHUB_OPERATION_CLASSES;
 /** 編集の段を伴う、直す操作(ADR 0495 決定3)。 */
-export const EDIT_OPERATIONS = ["comment_edit", "issue_edit"] as const;
+export const EDIT_OPERATIONS = ["comment_edit", "issue_edit", "dependency_remove"] as const;
 export type EditOperation = (typeof EDIT_OPERATIONS)[number];
 export const isGitHubOperation = (name: unknown): name is GitHubOperation => typeof name === "string" && Object.hasOwn(GITHUB_OPERATION_CLASSES, name);
 
