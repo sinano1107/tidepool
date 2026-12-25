@@ -1623,6 +1623,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       async (args) => githubVerb({ verb: "gh_issue_view", args }),
     );
   }
+  const dependencyEffect = "An issue waits for another when work on it should not start until the other is closed; the board does not start its task until then.";
   if (githubVerbs.includes("gh_issue_create")) {
     server.registerTool(
       "gh_issue_create",
@@ -1638,7 +1639,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             "blocked_by and blocking take numbers of issues in this repository, like the flags of `gh issue create`: the new issue waits for each issue in blocked_by, " +
             "and each issue in blocking waits for the new issue. A dependency that cannot be added does not undo the issue: " +
             "dependencies_not_added lists each one with the reason, so do not file the issue again. " +
-            "A dependency whose reason is a timeout may have been added.",
+            "A dependency whose reason is a timeout may have been added. " + dependencyEffect,
           inputSchema: { blocked_by: z.array(z.number().int().positive()).optional(), blocking: z.array(z.number().int().positive()).optional() },
         },
       }),
@@ -1684,6 +1685,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             "labels_unchanged, when present, names the labels left as they were because they were already in the state you asked for: one in add_label was already on the issue, " +
             "one in remove_label was not on it, so check its spelling. " +
             "not_edited, when present, lists the fields that failed after the others were edited, with the reason: pass only those again.",
+          dependencyAdd && dependencyEffect,
           dependencyAdd && "Use add_blocked_by for issues this issue waits for and add_blocking for issues that wait for it (dependency_add).",
           dependencyRemove && `Use remove_blocked_by for issues this issue waits for and remove_blocking for issues that wait for it. You can remove dependencies added by ${EDIT_SCOPE_WRITERS[dependencyRemove]} (dependency_remove:${dependencyRemove}).`,
           (dependencyAdd || dependencyRemove) && "Pass issue numbers in this repository. dependencies reports each waiting_issue, blocking_issue, action and failure (null on success).",

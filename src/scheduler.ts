@@ -70,6 +70,7 @@ import {
   escalateTask,
   expandIssue,
   getTask,
+  hasTaskBranch,
   inInterviewRoomTree,
   interviewRootIdOf,
   isWorkSide,
@@ -323,10 +324,12 @@ export interface Scheduler {
   recheckIssueExpansion: () => Promise<void>;
 }
 
+type FailedIssueRef = IssueReadRef & { dependencies?: true };
+
 /** task の性質の門の答え(ADR 0328 決定6): 通す / この head を外す / GitHub が読めなかった —— 外す・計測・log は heads ループが行う。
  *  drift と Gone は門が記録する。task の repo の食い違いは入口の読みが記録し、`repo` は入口の後の await で読んだ食い違いの中断だけ ——
  *  loop がそれを入口と同じ止まり(`stopForRepoDisagreement`)にする(ADR 0419 決定1・2)。 */
-type GateVerdict<T> = { pass: T } | { skip: "head" } | { skip: "gitHub"; ref: IssueReadRef; error: unknown } | { skip: "repo"; error: DeclaredRepoMismatchError };
+type GateVerdict<T> = { pass: T } | { skip: "head" } | { skip: "gitHub"; ref: FailedIssueRef; error: unknown } | { skip: "repo"; error: DeclaredRepoMismatchError };
 /** What stopping a place answers: the stop, or undefined when the session is over. */
 type PlaceStop = ResourceStop | undefined | Promise<ResourceStop | undefined>;
 /** 門を通った head が spawn へ運ぶもの。 */
@@ -520,9 +523,9 @@ export function startScheduler(deps: {
   };
   /** 成功を挟まず続く issue 展開の一時的失敗(ADR 0328 決定3)。poll の計測(`streak`)とは別の1本 —— 1本にすると片方の回復が
    *  もう片方を消す(決定4)。`ref` は受理の検査が読み直す、最後に失敗した参照。 */
-  let issueStreak: { first: IssueExpansionFailure; latest: IssueExpansionFailure; count: number; ref: IssueReadRef } | undefined;
+  let issueStreak: { first: IssueExpansionFailure; latest: IssueExpansionFailure; count: number; ref: FailedIssueRef } | undefined;
   /** GitHub が読めなかった(呼び手が GitHub を読む task をこの poll から外す)。最初の失敗から10分以上なら question を1枚。 */
-  const issueExpansionFailed = (taskId: string, ref: IssueReadRef, err: unknown) => {
+  const issueExpansionFailed = (taskId: string, ref: FailedIssueRef, err: unknown) => {
     console.error(`[scheduler] issue expansion failed for ${taskId}; tasks that read GitHub sit out this poll:`, err);
     const now = clock.now();
     const latest = { at: now.toISOString(), message: err instanceof Error ? err.message : String(err), taskId };
@@ -845,6 +848,10 @@ export function startScheduler(deps: {
     return read.value.status === "translated" ? { view: read.value.text } : { reason: "throttled" };
   }
 
+  // ADR 0528 決定1・7: remember only the heads skipped for dependencies, never the edges.
+  let waiting = new Set<string>();
+  const unstartedRoot = (task: Task) => parentOrOrigin(task).taskId === null && !hasTaskBranch(db, task.id);
+
   /** The issue-backed pickup gate (issue #49 §5 / ADR 0016): an issue-backed
    *  head's content is expanded *before* pickupTask, so a dead or unreachable
    *  reference never wedges an in_progress task. A 一時的失敗 (network,
@@ -867,6 +874,21 @@ export function startScheduler(deps: {
     if (!checked) return { skip: "head" };
     const ref = issueRefOrRefusal(head, head.github_issue_number, checked);
     if (ref instanceof IssueRepoMismatchError) return unreadOwnIssue(head, ref);
+    if (unstartedRoot(head)) {
+      const dependencies = await tryReadAsync("issueRead", () => github.waitingOn(ref));
+      if (checked.checkDeclaredRepo) tryRead("issueDeclaration", () => workspaceNetworkDestination(checked));
+      // ADR 0328 決定3: when the body follows, only its answer can end a streak of body failures.
+      if (dependencies.ok && dependencies.value.length) {
+        issueExpansionAnswered();
+        waiting.add(head.id);
+        return { skip: "head" };
+      }
+      if (!dependencies.ok) {
+        const err = dependencies.reason;
+        if (err instanceof IssueRepoMismatchError) return unreadOwnIssue(head, err);
+        if (!(err instanceof IssueGoneError)) return { skip: "gitHub", ref: { ...ref, dependencies: true }, error: err };
+      }
+    }
     const read = await readGitHub(github.getIssue(ref), checked);
     // 文面の導出は読みの分類の外(ADR 0328 決定6)
     if (read.ok) return issueVersionGate(head, head, read.value, ref, (expansion) => ({ pass: expansion.content }));
@@ -1198,6 +1220,7 @@ export function startScheduler(deps: {
       // ADR 0110 決定3: 除外が当たるのは**その task の entry**であって agent では
       // ない —— 要求ティアが task ごとに違う以上、agent を丸ごと外すと別のモデルで
       // 走るはずの兄弟まで止まり、別の Provider を持つ entry まで道連れになる。
+      waiting = new Set();
       const excludedTasks: string[] = [];
       // GitHub が読めなかった poll は、GitHub を読む task をこの poll の残りから外す —— 失敗は task でなく API の性質(ADR 0328 決定2)
       let gitHubUnreadable = false;
@@ -1425,11 +1448,49 @@ export function startScheduler(deps: {
     });
   }
 
+  let watching = false;
+  async function watchDependencies() {
+    if (!github || watching || inFlight || !waiting.size) return;
+    const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
+    if (!resolve) return;
+    watching = true;
+    let released = false;
+    try {
+      const heads = waiting;
+      for (const id of heads) {
+        if (stopped || inFlight || heads !== waiting) break;
+        const task = getTask(db, id);
+        if (!task || task.status !== "todo" || task.github_issue_number === null || !unstartedRoot(task)) {
+          waiting.delete(id);
+          continue;
+        }
+        try {
+          const ref = issueRefOrRefusal(task, task.github_issue_number, resolve(derivedWorkspace(db, task)));
+          if (ref instanceof IssueRepoMismatchError) throw ref;
+          if ((await github.waitingOn(ref)).length) continue;
+        } catch (err) {
+          if (!(err instanceof IssueGoneError)) {
+            console.error(`[scheduler] dependency read failed for ${id}:`, err);
+            continue;
+          }
+        }
+        if (heads === waiting && waiting.delete(id)) released = true;
+      }
+    } finally {
+      watching = false;
+      if (released && !stopped) pollNow();
+    }
+  }
+
+  const cancelWatch = clock.setInterval(() => {
+    void watchDependencies().catch(err => console.error("[scheduler] dependency watch failed:", err));
+  }, 60_000);
   const cancel = clock.setInterval(pollNow, HOURLY);
   return {
     stop: () => {
       stopped = true;
       cancel();
+      cancelWatch();
       resumeTimer.cancel();
     },
     pollNow,
@@ -1450,7 +1511,7 @@ export function startScheduler(deps: {
       const ref = issueStreak?.ref;
       // 計測は memory なので再起動で消える —— 読み直す参照が無ければ検証できない。question は展開が1つ通れば観測で決着する
       if (!ref || !github) throw new Error("no failed issue read is known since the board last started — this question settles once an issue expansion succeeds");
-      const read = await readGitHub(github.getIssueWithState(ref));
+      const read = await readGitHub<unknown>(ref.dependencies ? github.waitingOn(ref) : github.getIssueWithState(ref));
       // ADR 0430 決定2: a reference the declaration no longer reads cannot show whether GitHub answers
       if (!read.ok && read.reason instanceof IssueRepoMismatchError) {
         throw new Error(`the last failed reference, issue #${ref.number}, is no longer read under its workspace's current declaration — this question settles once another issue expansion succeeds`);
