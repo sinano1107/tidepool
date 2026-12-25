@@ -1090,6 +1090,17 @@ it("createIssue は知らないラベルを gh の失敗の文から名指した
   expect(down).not.toBeInstanceOf(UnreadIssueUrlError);
 });
 
+// ADR 0495 決定1: 依存の edge は、issue #4590 で App の権限を実測した形 —— 待つ側を `gh issue edit --add-blocked-by` で直す —— だけで張る
+it("addBlockedBy は待つ側の issue を gh issue edit --add-blocked-by で宣言の repo に直す", async () => {
+  const { dir, logPath } = await fakeGhAnswering("https://github.com/acme/widget/issues/7\n");
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  await ghClient(await makeAuth()).addBlockedBy({ workspace: await githubCheckout(), number: 7, issueRepo: "acme/widget" }, 123);
+
+  expect(await readFile(logPath, "utf8")).toBe("issue edit 7 --add-blocked-by 123 -R acme/widget\n");
+});
+
 it("tokenRefusal は仲介が token を出せれば null、断られたら status と error code を持つ理由を返す(ADR 0093 決定8)", async () => {
   const dir = await tempDir("tidepool-secrets-");
   const file = join(dir, "github-token");
@@ -1258,6 +1269,7 @@ const unansweredCalls: Array<[string, (client: GhCliClient, workspace: Workspace
   ["listIssues", (c, workspace) => c.listIssues({ workspace })],
   ["addIssueComment", (c, workspace) => c.addIssueComment({ workspace, number: 49, issueRepo: "acme/widget" }, "body")],
   ["createIssue", (c, workspace) => c.createIssue({ workspace }, { title: "t", body: "b", label: [] })],
+  ["addBlockedBy", (c, workspace) => c.addBlockedBy({ workspace, number: 49, issueRepo: "acme/widget" }, 50)],
   ["repositoryIdAndParent", (c) => c.repositoryIdAndParent({ owner: "acme", name: "fork" })],
   ["forkPrCredentialSettings", (c, workspace) => c.forkPrCredentialSettings({ workspace })],
 ];
