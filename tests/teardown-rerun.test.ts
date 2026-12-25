@@ -485,6 +485,19 @@ it.each([
   expect(head(s)).toBe("main");
 });
 
+it("基準の行を失った名前の場所で門の無い後始末は、作業を運んで checkout を消した後に基準の比較で Quarantine に落ちる(ADR 0480 決定2 / ADR 0064 決定6)", async () => {
+  const s = await settledSession("interrupted");
+  const tip = git(s.place.path, "rev-parse", "HEAD");
+  s.db.exec("DELETE FROM workspace_state");
+
+  await runTeardown(s.deps, s.task.id, teardownStep(s.db, s.task.id));
+
+  expect(git(s.ws.path, "rev-parse", s.branch)).toBe(tip);
+  expect(listEvents(s.db, s.task.id).some(({ kind }) => kind === "task_checkout_released")).toBe(true);
+  expect(existsSync(s.place.path)).toBe(false);
+  expect(quarantineQuestion(s.db, "workspace", s.ws.name)?.purpose).toContain("changed during the session");
+});
+
 it("基準の行を失った名前の場所でも、完了の解放は記録の tip を完了の記録から読んで運び、後の基準の比較が quarantine に落ちる (ADR 0478 決定6)", async () => {
   const s = await settledSession("completed");
   s.db.exec("DELETE FROM workspace_state");

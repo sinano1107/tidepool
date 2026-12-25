@@ -6887,7 +6887,7 @@ function bringTaskCheckout(
       observation = observeTaskCheckout(db, place, task.id, [recorded]);
     } else {
       // ADR 0373 決定12: 書く前に基準の行と突き合わせる(門と同じ手)
-      namedTip = taskRefAsRecorded(db, namedPlace, taskRef, when);
+      namedTip = taskRefAsRecorded(db, namedPlace, taskRef, when, "release");
       // 比べてから worker の repo を読む —— 動いた ref を worker の repo の故障の陰に隠さない
       const cancelled = latestEventOfTask(db, task.id, "task_cancelled")?.payload;
       const handoff = cancelled && "resolver_handoff" in cancelled ? cancelled.resolver_handoff.tip : undefined;
@@ -7028,11 +7028,14 @@ function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, hidden
  *  WIP(ADR 0481 決定4 と Status 追記: 上限超過か厳しい検査への落第)。 */
 class UncarryableCheckoutError extends Error {}
 
-/** 盤面が `task/<id>` を書く前に、今の値が基準の行の値の直の ref であることを確かめて返す。違えば比較器と同じ `was: … / now: …` の形で名指す。 */
-function taskRefAsRecorded(db: Db, namedPlace: WorkspaceConfig, ref: string, when: string): string {
+/** 盤面が `task/<id>` を書く前に、直の ref であることを確かめ、基準と突き合わせて今の値を返す。 */
+function taskRefAsRecorded(db: Db, namedPlace: WorkspaceConfig, ref: string, when: string, operation?: "release"): string {
   const current = readRefSnapshotValue(namedPlace, ref);
-  const expected = recordedRef(db, namedPlace.name, ref);
-  if (current.startsWith("symref=") || !baselineAllows(expected, current)) throw taskRefMoved(namedPlace, ref, when, expected, current);
+  const snapshot = storedRefs(db, namedPlace.name);
+  const expected = refValues(snapshot).get(ref);
+  // ADR 0480 決定2: 基準の行が無い解放は、直の ref の今の値の上に運ぶ。
+  const compare = operation !== "release" || snapshot !== "";
+  if (current.startsWith("symref=") || (compare && !baselineAllows(expected, current))) throw taskRefMoved(namedPlace, ref, when, expected, current);
   return current;
 }
 

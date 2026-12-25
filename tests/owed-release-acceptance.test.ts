@@ -11,7 +11,7 @@ import { quarantineStops } from "../src/quarantine.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, completeTask, escalateTask, getTask, listBoard, pickupTask, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
-import { commitRoomCopy, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { commitRoomCopy, dropWorkspaceState, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeHead, unusedLanding } from "./fakes.js";
 import { commitOnRefByHand, commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedTaskBranch, sessionId, WORKER_SPAWNED } from "./harness.js";
 import { worktreeSetAsides } from "./kept-work-fixture.js";
@@ -99,6 +99,21 @@ it.each(["drift", "broken"] as const)("名前の場所の事情(%s)で済まな�
   const repicked = await prepareAtPickup(s.db, s.ws, pickupTask(s.db, getTask(s.db, s.task.id)!, "deckhand", s.clock.now())!, { now: s.clock.now() });
   expect(readFileSync(join(repicked.path, "work.txt"), "utf8")).toBe("work\n");
   expect(readFileSync(join(repicked.path, "wip.txt"), "utf8")).toBe("wip\n");
+});
+
+it("基準の行を失った名前の場所で門の無い解放を負えば、Quarantine の受理が WIP までタスクブランチに運んで解放を済ませる(ADR 0480 決定2)", async () => {
+  const s = await sessionWithWork("owed-without-baseline");
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+  const repair = breakNamedPlace(s, "drift");
+  await tearDown(s);
+  repair();
+  dropWorkspaceState(s.db, s.ws.name);
+
+  await answerQuarantine(s);
+
+  expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
+  expect(git(s.ws.path, "show", `${s.branch}:wip.txt`)).toBe("wip");
+  expect(released(s.db, s.task.id)).toHaveLength(1);
 });
 
 // #3147 の場面: 同じ workspace の PR が着地を待ち、landing の poll が後始末より先に drift の Quarantine を立てる
