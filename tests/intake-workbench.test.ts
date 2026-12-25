@@ -32,6 +32,7 @@ import { commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI,
 import { completeThroughTaskCheckout, convergeOn } from "./landing-fixture.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
+import { mergeFirst, tookIn } from "./workbench-fixture.js";
 
 // `open_workbench` と `intake` question(ADR 0371 決定6 / ADR 0382 決定4〜6、spec #3273 group A の pin A7・A11・A13〜A15・B12 の intake の分)を
 // domain 層で述べる。回答は人間の回答の verb を通す。人間面の写像は tests/open-workbench-boundary.test.ts。
@@ -115,10 +116,6 @@ const opened = (b: Board, held = "") =>
 
 /** spec #3273 への上書き(ADR 0382 決定4): 作業台が保護ブランチに無い commit をすでに持つときの句。 */
 const HELD = " The workbench already holds commits that main does not have; to start over from the board's value, run `git reset --hard board/main` there.";
-
-/** spec #3273 text C6。 */
-const tookIn = (tip: string, commit: string, merge = "") =>
-  `took ${tip} in as ${commit} on main. In a clone, fetch the workbench and fast-forward to \`board/main\` before you write on.${merge}`;
 
 // pin A13: 1度目は作業台を開いて question を1つ立て、2度目は何も変えない
 it("open_workbench は (workspace, 保護ブランチ) の作業台を開いて intake question を1つ立て、2度目は question を立てず作業台の commit も動かさない", async () => {
@@ -702,7 +699,7 @@ it("取り込みの間に作業台へ push が着けば、作業台の branch �
   const answered = await withPushDuringWrap(b.workbench(), () => b.answer("take in"));
 
   const commit = git(b.ws.path, "rev-parse", "main");
-  expect(answered.notice).toBe(tookIn(tip, commit, " Merge `board/main` into your branch before the next take-in."));
+  expect(answered.notice).toBe(tookIn(tip, commit) + mergeFirst());
   expect(git(b.workbench(), "rev-parse", "main^")).toBe(tip);
   expect(git(b.workbench(), "log", "-1", "--format=%s", "main")).toBe("pushed");
   expect(git(b.workbench(), "rev-parse", "board/main")).toBe(commit);

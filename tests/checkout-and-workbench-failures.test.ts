@@ -1,22 +1,17 @@
-import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { GitToolError } from "../src/git.js";
-import { submitAnswer } from "../src/human-verbs.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { openQuarantineValues } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
-import { getTask, registerTask } from "../src/tasks.js";
-import { workbenchPath } from "../src/workbench.js";
+import { registerTask } from "../src/tasks.js";
 import {
   CheckoutHostError,
   DeclaredRepoMismatchError,
   FirstCaptureRefusedError,
   FirstCaptureRegistryReadError,
-  openHumanContentWorkbench,
-  openIntakeQuestionId,
   openInterviewRoom,
   PickupGateError,
   prepareFetchCommitIfMissing,
@@ -28,10 +23,9 @@ import {
   withProtectedTipCheckout,
 } from "../src/workspace.js";
 import { interceptGit } from "./carried-verification-fixture.js";
-import { unusedLanding } from "./fakes.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, seedZeroPaddedTree, shimGit } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, seedZeroPaddedTree, shimGit } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
-import { answer, conflicted, openReceiver, resolveInWorkbench } from "./workbench-fixture.js";
+import { answer, conflicted, mergeFirst, openedWorkbench, openReceiver, resolveInWorkbench, tookIn } from "./workbench-fixture.js";
 
 // What the board answers when a checkout cannot be made, a place it reads cannot be prepared, or one of its hands on a workbench fails, for the
 // cells and declarations of the failure table (ADR 0522) no other test covers. This pins today's behaviour: the issues the table names
@@ -147,7 +141,7 @@ it("読む場所の基準を確かめる手の失敗は、host の失敗と止�
   }
 });
 
-it("読む場所の最初の撮りの確認に落ちた失敗は、読む場所で包まれずに届く(ADR 0373 決定13)", async () => {
+it("読む場所の最初の撮りの確認に落ちた失敗(ADR 0373 決定13)も、確認で名前を引けなかった失敗も、読む場所で包まれずに届く", async () => {
   const db = board();
   await leaveBaseline(db, await makeWorkspace("held"));
   const fresh = await makeWorkspace("fresh");
@@ -175,33 +169,8 @@ it.each(GIT_FAILURES)("commit が手元に在るかの読みが%sで落ちれば
   expect(await prepare()).toBeInstanceOf(Function);
 });
 
-/** A board whose human content workbench is open. */
-async function openedWorkbench(name: string) {
-  const db = board();
-  const ws = await makeWorkspace(name);
-  const base = await tempDir("tidepool-workbenches-");
-  const open = () => openHumanContentWorkbench(db, ws, base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, () => NOW, { resolveRegistered: undefined });
-  await open();
-  const workbench = realpathSync(workbenchPath(base, { workspace: ws.name }));
-  const takeIn = () => {
-    const question = getTask(db, openIntakeQuestionId(db, ws.name)!)!;
-    return submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace: ws, workspacesDir: base }, question, ["take in"], undefined, () => NOW, "webui");
-  };
-  /** The human commits in the workbench; the result is its tip. */
-  const commit = () => {
-    commitWork(workbench, "notes.txt", "the human's\n");
-    return git(workbench, "rev-parse", "main");
-  };
-  return { db, ws, base, open, workbench, takeIn, commit };
-}
-
 const boardRefs = (workbench: string) => git(workbench, "for-each-ref", "--format=%(refname)", "refs/heads/board/").split("\n").filter(Boolean);
 const refusesNamedPlace = (ws: WorkspaceConfig) => new RegExp(`^workspace ${ws.name}: the board cannot give the named workspace's branches to the workbench`);
-
-/** spec #3273 text C6 */
-const tookIn = (tip: string, commit: string, target: string) =>
-  `took ${tip} in as ${commit} on ${target}. In a clone, fetch the workbench and fast-forward to \`board/${target}\` before you write on.`;
-const mergeFirst = (target: string) => ` Merge \`board/${target}\` into your branch before the next take-in.`;
 
 it.each(GIT_FAILURES)("引き直せなかった `board/*` の1つを消す git が%sで落ちても、残りを消し、名前の場所の側の拒否を変えない", async (_, stderr) => {
   const b = await openedWorkbench("locked-board-ref");
@@ -248,6 +217,35 @@ it("引き直しが作業台の中の git の道具の失敗で落ちれば、�
   expect(notice).toBe(tookIn(tip, commit, "main"));
   expect(git(b.workbench, "rev-parse", "main")).toBe(commit);
   expect(git(b.workbench, "rev-parse", "board/main")).not.toBe(commit);
+});
+
+it.each(
+  [
+    registryStop(),
+    new UnknownWorkspaceError("reef"),
+    new DeclaredRepoMismatchError("another repo"),
+    new WorkspaceRepoMismatchError("remembered another repo"),
+    new RemoteRepositoryMismatchError("origin points elsewhere"),
+    new TypeError("a board bug"),
+  ].map((failure) => [failure.constructor.name, failure] as const),
+)("取り込みの後の引き直しが、fetch の前に宣言を確かめる手の %s で落ちれば、応答は理由を言わずに merge を言い、`board/*` は古い値のまま残る", async (_, failure) => {
+  const b = await openedWorkbench("repoint-declaration");
+  const before = git(b.workbench, "rev-parse", "board/main");
+  const tip = b.commit();
+  let takenIn = false;
+  eventHook.onTakenIn = () => {
+    takenIn = true;
+  };
+  const checkRememberedRepo = (place: WorkspaceConfig) => {
+    if (takenIn) throw failure;
+    return place;
+  };
+
+  const { notice } = await b.takeIn({ ...b.ws, checkRememberedRepo });
+
+  expect(notice).toBe(tookIn(tip, git(b.ws.path, "rev-parse", "main")) + mergeFirst());
+  expect(git(b.workbench, "rev-parse", "main")).toBe(tip);
+  expect(git(b.workbench, "rev-parse", "board/main")).toBe(before);
 });
 
 // A push that moved the branch meanwhile, a git tool failure, is in intake-workbench
