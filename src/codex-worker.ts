@@ -790,8 +790,7 @@ export async function checkCodexCapability(
   codexHome: string,
   pinnedVersion = CODEX_CLI_VERSION,
 ): Promise<ContainmentCapability> {
-  // The async closure turns a synchronous throw of `probe` into a failed read too
-  const read = await tryReadAsync("codexCapability", (async () => probe())());
+  const read = await tryReadAsync("codexCapability", probe);
   if (!read.ok) return { available: false, reason: `Codex containment preflight failed: ${String(read.reason)}` };
   const observed = read.value;
   const mismatch = (
@@ -1838,7 +1837,7 @@ export function workerEnv(
 
 /** ADR 0261 決定2 / ADR 0348 決定1・4: 1度の読みから満杯の窓と資源の停止を導き、Throttle には書かない。 */
 async function recheckUsage(probe: CodexAppServerProbe, now: () => Date): Promise<{ usage_recheck: NonNullable<WorkerExit["usage_recheck"]>; stop?: ResourceStop }> {
-  const read = await tryReadAsync("codexUsageRecheck", (async (): ReturnType<typeof recheckUsage> => {
+  const read = await tryReadAsync("codexUsageRecheck", async (): ReturnType<typeof recheckUsage> => {
     const observed = await probe(now);
     const stop = codexProbeStop(observed);
     if (observed.status !== "observed") return { usage_recheck: { result: "unreadable", reason: observed.reason }, ...(stop && { stop }) };
@@ -1849,7 +1848,7 @@ async function recheckUsage(probe: CodexAppServerProbe, now: () => Date): Promis
           result: "full",
           windows: full.map((window) => ({ name: window.name, used_percent: window.usedPercent, resets_at: window.resetsAt })),
         } };
-  })());
+  });
   return read.ok ? read.value : { usage_recheck: { result: "unreadable", reason: String(read.reason) } };
 }
 

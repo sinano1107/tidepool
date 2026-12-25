@@ -286,7 +286,7 @@ export function createBoardCalls(deps: {
       if (waited && !deps.containers.preflight().available) return null;
       if (!spec.bypassVersionGate) {
         // 読めない版は一致とは読まない(fail-closed、ADR 0186)
-        const checked = await tryReadAsync("harnessCliVersion", deps.checkCliVersion(spec.harness));
+        const checked = await tryReadAsync("harnessCliVersion", () => deps.checkCliVersion(spec.harness));
         const version: ContainmentCapability = checked.ok
           ? checked.value
           : { available: false, reason: `the board could not read this host's ${spec.harness} CLI version: ${String(checked.reason)}` };

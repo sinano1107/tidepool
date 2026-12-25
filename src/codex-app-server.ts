@@ -300,13 +300,12 @@ type CompatibilityResult = { ok: true; cliVersion: string } | { ok: false; cliVe
 
 async function checkCompatibility(options: CompatibilityOptions, env: NodeJS.ProcessEnv, schemaDir: string): Promise<CompatibilityResult> {
   const { executable, command, pinnedVersion = CODEX_APP_SERVER_VERSION } = options;
-  // The async wrapper, here and below: a synchronous throw of `command` or `inArea` is a failure of the read too
-  const versionRead = await tryReadAsync("codexConformance", (async () => command(executable, ["--version"], { env }))());
+  const versionRead = await tryReadAsync("codexConformance", () => command(executable, ["--version"], { env }));
   if (!versionRead.ok) return { ok: false, cliVersion: null, reason: `version check failed: ${String(versionRead.reason)}` };
   const version = versionRead.value.exitCode === 0 ? versionRead.value.stdout.trim() : null;
   const mismatch = codexVersionMismatch(version, pinnedVersion);
   if (mismatch !== null) return { ok: false, cliVersion: version, reason: mismatch };
-  const inspected = await tryReadAsync("codexConformance", (async (): Promise<CompatibilityResult> => {
+  const inspected = await tryReadAsync("codexConformance", async (): Promise<CompatibilityResult> => {
     const generated = await command(
       executable,
       ["app-server", "generate-json-schema", "--out", schemaDir],
@@ -324,7 +323,7 @@ async function checkCompatibility(options: CompatibilityOptions, env: NodeJS.Pro
       return { ok: false, cliVersion: version, reason: "required App Server method or response schema drifted" };
     }
     return { ok: true, cliVersion: pinnedVersion };
-  })());
+  });
   return inspected.ok ? inspected.value : { ok: false, cliVersion: version, reason: `could not inspect generated schema: ${String(inspected.reason)}` };
 }
 
@@ -460,9 +459,9 @@ export function createCodexAppServerProbe(options: {
       // hidden の id も走る(#1260 の実測)—— 既定の一覧で照合すると走る行が外れる
       { id: 4, method: "model/list", params: { includeHidden: true } },
     ].map((request) => JSON.stringify(request)).join("\n") + "\n";
-    const ran = await tryReadAsync("codexAppServerCall", (async () =>
+    const ran = await tryReadAsync("codexAppServerCall", () =>
       inArea(EMPTY_HOME_PREFIX, (home) =>
-        command(options.executable, ["app-server"], { env: probeEnv({ codexHome: options.codexHome, home }), input, until: respondedTo([1, 2, 3, 4]) })))());
+        command(options.executable, ["app-server"], { env: probeEnv({ codexHome: options.codexHome, home }), input, until: respondedTo([1, 2, 3, 4]) })));
     if (!ran.ok) {
       return {
         status: "unobservable",

@@ -1384,8 +1384,7 @@ export async function probeClaudeHarnessCapability(
  *  完全一致。封じ込めの検査と Board call の口の門が共有する —— 暇な盤面では門が先に
  *  question を登録するので、文面を分けると入れるためのコマンドが運用者に届かない。 */
 export async function checkClaudeCliVersion(readVersion: () => Promise<string>): Promise<ContainmentCapability> {
-  // The async closure turns a synchronous throw of `readVersion` into a failed read too
-  const read = await tryReadAsync("claudeCliVersion", (async () => (await readVersion()).split(/\s+/)[0] ?? "")());
+  const read = await tryReadAsync("claudeCliVersion", async () => (await readVersion()).split(/\s+/)[0] ?? "");
   const observed = read.ok ? read.value : `unreadable (${String(read.reason)})`;
   if (observed === CLAUDE_CLI_VERSION) return { available: true };
   // 固定の版を入れる手順は ADR 0186
@@ -1960,8 +1959,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const live = liveSession(this.options.db, task.id);
       // a rejected probe is the same "could not enumerate" as null — never the old wedge
       void Promise.all([
-        tryReadAsync("skillEnumeration", this.enumerateSkills(place.path, injection.copyDir)),
-        tryReadAsync("skillEnumeration", this.enumerateHostSkills()),
+        tryReadAsync("skillEnumeration", () => this.enumerateSkills(place.path, injection.copyDir)),
+        tryReadAsync("skillEnumeration", () => this.enumerateHostSkills()),
       ])
         .then(([workspaceRead, bundledRead]) => {
           if (!live()) return;
@@ -2588,7 +2587,7 @@ export async function checkUsageThrough(
     (session, done) => scrapeUsage(session, done),
   );
   if (capture === null) return null;
-  const screen = await tryReadAsync("usageScreen", composeTerminalScreen(capture, PTY_COLS, PTY_ROWS));
+  const screen = await tryReadAsync("usageScreen", () => composeTerminalScreen(capture, PTY_COLS, PTY_ROWS));
   return screen.ok ? screen.value : null;
 }
 
@@ -2630,7 +2629,7 @@ function scrapeUsage(session: PtyProcess, done: () => void): () => string | null
     // あるため、合成画面(ADR 0074)から文字を含む行だけを繋ぐ —— #738 の実測。
     // 合成を待ってから畳む —— 呼び手が観測不能を記録するより先に痕跡を出す
     if (!promptSeen) {
-      const screen = await tryReadAsync("usageScreen", composeTerminalScreen(buffer, PTY_COLS, PTY_ROWS));
+      const screen = await tryReadAsync("usageScreen", () => composeTerminalScreen(buffer, PTY_COLS, PTY_ROWS));
       console.warn(`[usage] timed out before the CLI prompt: ${gates(screen.ok ? screen.value : "")}`);
     }
     finish(hasUsagePanel(buffer) ? buffer : null);

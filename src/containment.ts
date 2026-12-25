@@ -66,7 +66,7 @@ export async function checkHumanSurfaceRefusesAnonymous(
   url: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ContainmentCapability> {
-  const probed = await tryReadAsync("humanSurfaceProbe", (async () => {
+  const probed = await tryReadAsync("humanSurfaceProbe", async () => {
     const res = await fetchImpl(url, {
       method: "GET",
       // credential を1つも提示しない — 測るのは「無認証で撃ったら断られるか」
@@ -78,7 +78,7 @@ export async function checkHumanSurfaceRefusesAnonymous(
     // socket を返す(keep-alive のまま放置すると poll のたびに1本ずつ溜まる)
     await res.arrayBuffer();
     return res.status;
-  })());
+  });
   if (!probed.ok) {
     return {
       available: false,

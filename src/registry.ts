@@ -737,11 +737,11 @@ export async function refreshRegistry(
   dir: string,
   auth: GitHubAuth | undefined,
 ): Promise<RegistryAvailability> {
-  const refreshed = await tryReadAsync("registryRefresh", (async () => {
+  const refreshed = await tryReadAsync("registryRefresh", async () => {
     await auth?.ensureToken(originRepo(dir));
     // ADR 0377 決定8: registry clone は基準を持たないので予告せずに書く —— 値を先に知る形は残す(spec #3273 group E: the registry fetch keeps its current shape)
     fetchBranchCopy(dir, auth, REGISTRY_BRANCH, (_ref, _sha, write) => write());
-  })());
+  });
   return refreshed.ok
     ? { available: true }
     : { available: false, reason: `the registry remote main could not be refreshed (${String(refreshed.reason)})` };
