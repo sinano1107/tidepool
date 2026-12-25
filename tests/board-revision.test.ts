@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { captureBoardRevision } from "../src/board-revision.js";
 import { git } from "../src/git.js";
+import { garbage } from "./broken-ref.js";
 import { GIT_FIXTURE_TEST_TIMEOUT } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -146,6 +147,15 @@ it("commit が読めない checkout では、理由を名指して投げる", as
   const unborn = await tempDir("tidepool-board-revision-unborn-");
   git(unborn, "init", "--quiet");
   expect(() => captureBoardRevision(unborn, keepRepo)).toThrow(/cannot read the commit of its checkout/);
+});
+
+// ADR 0427 決定1 / ADR 0476 決定4: 壊れた ref を「origin の main の ref が無い clone」と読まない
+it("origin の main の ref が壊れて読めなければ、ref を名指して投げる", async () => {
+  const { checkout, keepRepo } = await boardCheckout();
+  garbage({ path: checkout }, "refs/remotes/origin/main");
+
+  expect(() => captureBoardRevision(checkout, keepRepo)).toThrow(/cannot read the commit of its checkout at .*git could not read .*refs\/remotes\/origin\/main/s);
+  expect(existsSync(keepRepo)).toBe(false);
 });
 
 it("checkout が repo の最上位でなければ(.git の無い dir が別の repo の中にある)、外側の repo の commit を版にせず投げる", async () => {

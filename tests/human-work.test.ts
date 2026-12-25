@@ -5,6 +5,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
 import { quarantineContainment } from "../src/containment.js";
 import { type Db, openDb } from "../src/db.js";
+import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, listEventsOfKinds } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { quarantineFailedTeardown, quarantineUnclosedSession } from "../src/failed-teardown.js";
@@ -34,14 +35,16 @@ import {
   recordTaskCheckoutTip,
   refreshProtectedBranch,
   releaseWorkspace,
+  takeInHumanWork,
   takeWorkspaceInFlightKey,
   UnknownWorkspaceError,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
 import { BoardStateOverlapError } from "../src/workspace-create.js";
+import { type Break, danglingSymref, garbage, packedLine } from "./broken-ref.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, failEventInsert, failRefWrite, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, failEventInsert, failRefWrite, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, whenPrepared, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
 import { openLocalMergeQuestions, resolversOf } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { answer, openReceiver, openReceivers, receivingLanding, takeInReceiver } from "./workbench-fixture.js";
@@ -1957,4 +1960,62 @@ it("配達を止めた question が開いている間の完了は、その quest
         `answer question ${question} (\`retry\` or \`abandon\`), then complete again.`,
     ),
   );
+});
+
+// ADR 0427 決定3: 準備の比較の後に名前の場所の ref が壊れた窓 —— 完了と取り込みの同期区間は、素のエラーでなく ref を名指す拒否で返す
+it.each<[verb: "complete" | "take in", which: string, form: string, broken: (ids: { parent: Task; child: Task }) => Task, breaks: Break]>([
+  ["complete", "帰り先のブランチ", "ゴミの入った loose ref", ({ parent }) => parent, garbage],
+  ["complete", "帰り先のブランチ", "packed-refs の壊れた行", ({ parent }) => parent, packedLine],
+  ["complete", "帰り先のブランチ", "行き先の無い symref", ({ parent }) => parent, danglingSymref],
+  ["complete", "届いた子のブランチ", "ゴミの入った loose ref", ({ child }) => child, garbage],
+  ["take in", "帰り先のブランチ", "ゴミの入った loose ref", ({ parent }) => parent, garbage],
+  ["take in", "帰り先のブランチ", "行き先の無い symref", ({ parent }) => parent, danglingSymref],
+])("人間の作業の扉(%s)は、%sが壊れていれば(%s)、ref を名指して拒み、task・記録・`task/<H>` を変えず Quarantine も立てない", async (verb, _, _form, broken, breaks) => {
+  const b = await board("human-door-unreadable-ref");
+  const parent = work(b, "the owner");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID, parent_id: parent.id });
+  await startedWithCommit(b, h);
+  const child = await completedAgentChild(b, h, "child.txt", "child\n");
+  const ref = `refs/heads/task/${broken({ parent, child }).id}`;
+  const before = [getTask(b.db, h.id), listEvents(b.db, h.id), takenIn(b.db), git(b.ws.path, "rev-parse", `task/${h.id}`)];
+  const repair = breaks(b.ws, ref);
+  const caller = { actorId: HUMAN_ACTOR_ID, origin: "webui" } as const;
+  const door = () =>
+    verb === "complete"
+      ? completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, caller, b.clock.now(), () => { throw new Error("must not finish"); })
+      : takeInHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, caller, b.clock.now());
+
+  let refusal: unknown;
+  try {
+    door();
+  } catch (error) {
+    refusal = error;
+  }
+
+  expect(refusal).toBeInstanceOf(DomainError);
+  expect((refusal as Error).message).toMatch(/^git could not read /);
+  expect((refusal as Error).message).toContain(ref);
+  expect((refusal as Error).message).toContain(b.ws.path);
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+  repair();
+  expect([getTask(b.db, h.id), listEvents(b.db, h.id), takenIn(b.db), git(b.ws.path, "rev-parse", `task/${h.id}`)]).toEqual(before);
+});
+
+// ADR 0405: 人間の書いた指示の file の記録は `done` と同じ transaction —— ref を読めずに落ちれば、完了ごと巻き戻して拒む
+it("人間の書いた指示の file を記録する間に ref が読めなくなれば、完了は ref を名指して拒まれ、task は done にならない", async () => {
+  const b = await board("human-door-unreadable-at-record");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  await startedWithCommit(b, h);
+  let repair = () => {};
+  whenPrepared(b.db, "UPDATE tasks SET status = 'done', completion_report", () => {
+    repair = garbage(b.ws, `refs/heads/task/${h.id}`);
+  });
+
+  const result = await completeThroughHumanDoor(deps(b), h.id, WORK_COMPLETION, () => b.clock.now(), "webui");
+
+  expect(result).toEqual(refused(expect.stringMatching(new RegExp(`^git could not read .*refs/heads/task/${h.id}`, "s")) as unknown as string));
+  expect(getTask(b.db, h.id)!.status).toBe("todo");
+  expect(kinds(b.db, h.id)).not.toContain("completion_reported");
+  repair();
+  expect((await completeThroughHumanDoor(deps(b), h.id, WORK_COMPLETION, () => b.clock.now(), "webui")).ok).toBe(true);
 });

@@ -1306,6 +1306,9 @@ const REF_BASELINE_READS = {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
     ...counted({ kind: "copied", issue: 3913 }, "gitTool", "host"),
   },
+  /** The task branch of another stop that an `approve` lets through, read once that answer is committed. Unreadable, that stop's question stays open,
+   *  and the answer stands. */
+  approvedStopTip: counted({ kind: "decided", adr: "0427 決定1" }, "gitTool"),
   /** The deletion door's commit for a name that left the registry. Unreadable, the exit says so, not that the board found none. */
   deletionCommit: {
     ...counted({ kind: "decided", adr: "0427 決定1" }, "gitTool", "host"),

@@ -5,7 +5,7 @@ import { claimBelongingMark } from "./belonging-mark.js";
 import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./board-state.js";
 import type { Db } from "./db.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
-import { git, readCheckoutRemote, resolvedCommit } from "./git.js";
+import { git, readCheckoutRemote, refsOrAbsent, resolvedCommit } from "./git.js";
 import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetworkDestination } from "./github-auth.js";
 import { TIDEPOOL_SKILLS_DIR, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
@@ -333,16 +333,12 @@ export function taskBranchExists(workspace: WorkspaceConfig, taskId: string): bo
   return branchExists(workspace, taskBranch(taskId));
 }
 
-/** 「無い」は `rev-parse --verify --quiet` の exit 1 だけ —— 他の失敗は投げる(ADR 0242 決定3)。ref を剥かない —— tip の commit が
- *  欠けた ref は「ある」と読み、項の `resolvedCommit` が引けないで止める(準備はその ref を fetch する)。 */
+/** 「無い」は、場所のどの ref も読めて、無いと確かめられたときだけ —— 読めなければ投げる(ADR 0242 決定3 / ADR 0526 決定2)。ref を剥かない ——
+ *  tip の commit が欠けた ref は「ある」と読み、項の `resolvedCommit` が引けないで止める(準備はその ref を fetch する)。
+ *  shortcut: 無い branch を問うたびに場所の全 ref を読む —— branch の無い task が並ぶ呼び手が遅くなれば、まとめて `refsOrAbsent` に渡す。 */
 function branchExists(workspace: WorkspaceConfig, branch: string): boolean {
-  try {
-    git(workspace.path, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
-    return true;
-  } catch (err) {
-    if ((err as { status?: number } | null)?.status !== 1) throw err;
-    return false;
-  }
+  const ref = `refs/heads/${branch}`;
+  return refsOrAbsent(workspace.path, [ref]).get(ref) !== "";
 }
 
 /** sha たちから辿れる object のうち、その場所に欠けたもの。欠けは exit 0 の `?<oid>` 行で読み、他の失敗は投げる

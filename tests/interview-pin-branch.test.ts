@@ -34,6 +34,7 @@ import {
   type WorkspaceConfig,
   workspaceNeedsHuman,
 } from "../src/workspace.js";
+import { garbage } from "./broken-ref.js";
 import { FakeAttributionClient, FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
 import { commitWork, completeAtGate, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
@@ -1061,7 +1062,23 @@ it.each([
   db.close();
 });
 
-// 面接室の Quarantine の出口(issue #3159 / ADR 0385): 項の出口の文は項の持ち主を倒せる人間の扉から導き、読む head が欠けた RCA は回答で倒す
+// ADR 0427 決定1: 壊れた `task/<受験者>` を「まだ無い」と読めば、門は切る元(出題の head)を確かめて通り、受験者は書いた作業の無いブランチから走り直す
+it("受験者のブランチが壊れた面接室の (task, 面接室) の項は、切る元で代えずに、壊れた ref を名指して落ちる", async () => {
+  const db = openDb(":memory:");
+  const { root, room, examinees, base } = await posedInRoom(db);
+  const examinee = examinees[0]!;
+  await pickUp(db, examinee, room, base);
+  const item = namePickupPredicates(db, root.id, room, base).find((p) => p.describe.includes(`the task branch \`task/${examinee.id}\` of the examinee`))!;
+  const check = () => { if (item.phase === "before-open") item.check(); };
+  check();
+
+  garbage(room, `refs/heads/task/${examinee.id}`);
+
+  expect(check).toThrow(`refs/heads/task/${examinee.id}`);
+  db.close();
+});
+
+// 面接室の Quarantine の出口(issue #3159 / ADR 0385):項の出口の文は項の持ち主を倒せる人間の扉から導き、読む head が欠けた RCA は回答で倒す
 
 const CANCEL_THE_RCAS = "cancel the RCAs that need missing objects";
 

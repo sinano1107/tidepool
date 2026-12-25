@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -14,6 +14,7 @@ import { Slot } from "../src/slot.js";
 import { getTask, registerTask } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
 import { boardRefWriter, holdsBaseline, openInterviewRoom, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
+import { BROKEN_LOOSE, type Break, danglingSymref, packedLine } from "./broken-ref.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -48,45 +49,11 @@ async function rested(db: Db, name?: string): Promise<WorkspaceConfig> {
   return workspace;
 }
 
-/** Breaks `ref` in a place; the result repairs it by hand. */
-type Break = (workspace: Pick<WorkspaceConfig, "path">, ref: string) => () => void;
-
-const looseHolding = (content: string): Break => ({ path }, ref) => {
-  const sha = git(path, "rev-parse", ref);
-  const file = join(path, ".git", ref);
-  writeFileSync(file, content);
-  return () => writeFileSync(file, `${sha}\n`);
-};
-
-const withoutPermission: Break = ({ path }, ref) => {
-  const file = join(path, ".git", ref);
-  chmodSync(file, 0o000);
-  return () => chmodSync(file, 0o644);
-};
-
-/** Packs every ref and spoils the sha on the line of `ref`. */
-const packedLine: Break = ({ path }, ref) => {
-  git(path, "pack-refs", "--all");
-  const packed = join(path, ".git", "packed-refs");
-  const whole = readFileSync(packed, "utf8");
-  writeFileSync(packed, whole.replace(new RegExp(`^[0-9a-f]+ ${ref}$`, "m"), `zzzz ${ref}`));
-  return () => writeFileSync(packed, whole);
-};
-
-const danglingSymref: Break = ({ path }, ref) => {
-  const sha = git(path, "rev-parse", ref);
-  git(path, "symbolic-ref", ref, "refs/heads/gone");
-  return () => void git(path, "update-ref", "--no-deref", ref, sha);
-};
-
 type Damage = [form: string, ref: string, breaks: Break];
 
 /** The damage that makes the whole place unreadable, whichever of its refs is read. */
 const BROKEN: Damage[] = [
-  ["ゴミの入った loose ref", KEEP, looseHolding("garbage\n")],
-  ["空の loose ref", KEEP, looseHolding("")],
-  // root reads a file without permission, so nothing breaks
-  ...(process.getuid?.() === 0 ? [] : [["権限で読めない loose ref", KEEP, withoutPermission] satisfies Damage]),
+  ...BROKEN_LOOSE.map(([form, breaks]): Damage => [form, KEEP, breaks]),
   ["packed-refs の先頭の壊れた行", "refs/heads/aaa", packedLine],
   ["packed-refs の途中の壊れた行", KEEP, packedLine],
 ];

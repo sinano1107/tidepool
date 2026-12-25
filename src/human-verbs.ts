@@ -215,6 +215,7 @@ import {
   notCarriedNotice,
   notTakenInWarning,
   OutOfBandProtectedBranchError,
+  orHumanWorkRefusal,
   PickupGateError,
   prepareHumanWork,
   quarantineWorkspace,
@@ -1753,7 +1754,7 @@ export async function takeInWorkThroughHumanDoor(deps: HumanWorkDeps, taskId: st
     const message = await throughHumanWorkPlace(deps, task, "take in", now, (fresh, named, base) => {
       const taken = takeInHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, now());
       // ADR 0448 決定1: 人間名義の commit は信頼できる書き手
-      recordHumanTaskInstructions(deps.db, named, fresh.id, now());
+      orHumanWorkRefusal(named, () => recordHumanTaskInstructions(deps.db, named, fresh.id, now()));
       return taken;
     });
     return { ok: true, value: { message } };
@@ -1804,9 +1805,11 @@ export async function completeThroughHumanDoor(
         const checked = assertCompletable(deps.db, fresh, input);
         const designation = checkReview(fresh);
         return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, (forkSource, recordedTip) => {
-          finishTask(deps.db, fresh, { ...checked, fork_source: forkSource, recorded_tip: recordedTip }, HUMAN_ACTOR_ID, at, origin, designation);
-          // ADR 0448 決定1: 人間名義の commit は信頼できる書き手 —— 完了と同じ同期区間で、merge back の前に
-          recordHumanTaskInstructions(deps.db, named, fresh.id, at);
+          // ADR 0448 決定1: 人間名義の commit は信頼できる書き手 —— 完了と同じ transaction で。ref を読めずに落ちれば完了も書かず、扉が拒む(ADR 0427 決定3)
+          deps.db.transaction(() => {
+            finishTask(deps.db, fresh, { ...checked, fork_source: forkSource, recorded_tip: recordedTip }, HUMAN_ACTOR_ID, at, origin, designation);
+            recordHumanTaskInstructions(deps.db, named, fresh.id, at);
+          })();
         });
       });
     }
@@ -2432,7 +2435,7 @@ export async function submitAnswer(
         // 答えはその session の後始末が checkout を片付けるまで待たせる —— 答えが当たる tip を、解放が残した tip にする(#4203)
         if (!stoppedSessionEnded(deps.db, stop.task_id)) throw new DomainError(`task ${stop.task_id}'s session has not ended yet — try again once the session has ended.`);
         // registry の読みより先に —— registry が読めなくても、動いた tip の question を開いたままにしない
-        const tip = taskBranchTip(named, stop.task_id);
+        const tip = orHumanWorkRefusal(named, () => taskBranchTip(named, stop.task_id));
         if (tip !== stop.tip) returnMovedInstructionStop(deps, task, tip, now);
         let maintainers: ReadonlySet<string>;
         try {
@@ -2450,7 +2453,7 @@ export async function submitAnswer(
         const parentAuthority = parent && answers[0] === "rework" ? answerSideAuthority(deps, parent) : undefined;
         let answeredTip = tip;
         if (answers[0] !== "approve" && !policy.reworkAbandons) {
-          const reverted = lastTrustedVersions(deps.db, named, stop);
+          const reverted = orHumanWorkRefusal(named, () => lastTrustedVersions(deps.db, named, stop));
           const commit = commitTrustedVersions(deps.db, named, stop.task_id, reverted, `Revert instruction files to their last trusted versions\n\nA human answered "${answers[0]}" to question ${task.id}.`, now());
           // ADR 0405 決定3(a): ref を進めた事実は、回答が commit されなくても真。
           if (commit) appendEvent(deps.db, { taskId: stop.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_reverted", commit, paths: reverted.map(({ path }) => path), question_id: task.id }, at: now() });

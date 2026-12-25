@@ -2,12 +2,16 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
+import { judgedTip, judgeOwnInstructionChanges, raiseInstructionStop } from "../src/instruction-stop.js";
 import { createLanding, settledByObservation } from "../src/landing.js";
+import { exactProtectedBranchRef } from "../src/pickup-predicates.js";
 import { getTask, listBoard, pickupTask, resolverMarkOf } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
-import { boardRefWriter, prepareConflictHandoff, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, prepareConflictHandoff, recordTaskCheckoutTip, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
+import { BROKEN_LOOSE, type Break, danglingSymref, garbage, packedLine } from "./broken-ref.js";
 import { unusedLanding } from "./fakes.js";
 import { failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, shimGit } from "./harness.js";
 import {
@@ -282,4 +286,98 @@ it.each(["retry", "abandon"])("運ばれる側がもう書く先に入った後�
   expect(answered.notice).toBeUndefined();
   expect(getTask(db, question.id)?.status).toBe("done");
   expect(git(workspace.path, "rev-parse", `task/${root.id}`)).toBe(merged);
+});
+
+/** 運ばれる側のブランチの壊れ方(ADR 0427 / ADR 0526)—— 1つの ref を読む git は、どれにも「無い」と同じ答えを返しうる。 */
+const BROKEN_CARRIED: Array<[form: string, breaks: Break]> = [...BROKEN_LOOSE, ["packed-refs の壊れた行", packedLine], ["行き先の無い symref", danglingSymref]];
+
+const REFUSED_ANSWERS = [["take in", "workbench"], ["abandon", "delivery stop"]] as const;
+
+// ADR 0427 決定1・3: 読めない運ばれる側を「ブランチが無い」と読んで、何もせずに question を閉じない
+it.each(REFUSED_ANSWERS.flatMap(([answer, kind]) => BROKEN_CARRIED.map(([form, breaks]) => [answer, form, kind, breaks] as const)))(
+  "`%s` は、運ばれる側のブランチが壊れていれば(%s)、壊れた ref を名指して拒まれ、書く先に書かず、question は開いたままで workspace の Quarantine は立たない",
+  async (answer, _, kind, breaks) => {
+    const scene = await openQuestionOnRoot("receiver-retires-broken-carried", kind);
+    const { workspace, db, root, repair, question } = scene;
+    const rootTip = git(workspace.path, "rev-parse", `task/${root.id}`);
+    const repairByHand = breaks(workspace, `refs/heads/task/${repair.id}`);
+
+    const refused = (await answerQuestion(scene, question, [answer]).catch((err: unknown) => err)) as Error;
+
+    expect(refused).toBeInstanceOf(DomainError);
+    expect(refused.message).toMatch(/^git could not read /);
+    expect(refused.message).toContain(`refs/heads/task/${repair.id}`);
+    expect(refused.message).toContain(workspace.path);
+    expect(getTask(db, question.id)?.status).toBe("todo");
+    expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
+    repairByHand();
+    expect(git(workspace.path, "rev-parse", `task/${root.id}`)).toBe(rootTip);
+  },
+);
+
+// 書く先が壊れていれば、git は「Not a valid object name」とだけ言う —— 扉は場所に訊いて、壊れた ref を名指す
+it("書く先のブランチが壊れている間の `take in` も、壊れた ref を名指して拒まれ、question は開いたまま", async () => {
+  const scene = await openQuestionOnRoot("receiver-retires-broken-target", "workbench");
+  const { workspace, db, root, question } = scene;
+  garbage(workspace, `refs/heads/task/${root.id}`);
+
+  const refused = (await answerQuestion(scene, question, ["take in"]).catch((err: unknown) => err)) as Error;
+
+  expect(refused).toBeInstanceOf(DomainError);
+  expect(refused.message).toMatch(/^git could not read a ref in /);
+  expect(refused.message).toContain(`refs/heads/task/${root.id}`);
+  expect(getTask(db, question.id)?.status).toBe("todo");
+});
+
+// ADR 0504 決定4: 判じられない組への `retry` は今どおり閉じ、収束に任せる —— ブランチが無いとは言わない
+it("運ばれる側のブランチが壊れている間の `retry` は、諦められたともブランチが消えたとも言わずに閉じ、次の収束が ref を名指す workspace の Quarantine を立てる", async () => {
+  const scene = await openQuestionOnRoot("receiver-retires-broken-retry", "delivery stop");
+  const { workspace, db, landing, repair, question } = scene;
+  garbage(workspace, `refs/heads/task/${repair.id}`);
+
+  const answered = await answerQuestion(scene, question, ["retry"]);
+
+  expect(answered.notice).toBeUndefined();
+  expect(getTask(db, question.id)?.status).toBe("done");
+  expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
+  await landing.converge();
+  expect(quarantineQuestion(db, "workspace", workspace.name)?.purpose).toContain(`refs/heads/task/${repair.id}`);
+});
+
+// ADR 0504 決定3・4: 指示の file の承認が通す完了の門も、判じられない組の解き手を退かせない
+it("指示の file を変えて完了が止まった解き手への `approve` は、運ばれる側のブランチが壊れていても、`side_lost` で cancel せずに完了を通す", async () => {
+  const { workspace, db, clock, repair, resolver } = await mergeBackResolverUnderRoot("receiver-retires-broken-approve", { pr: false });
+  const { path: checkout } = await prepareAtPickup(db, workspace, resolver);
+  writeFileSync(join(checkout, "repair.txt"), "from the root\nfixed\n");
+  writeFileSync(join(checkout, "CLAUDE.md"), "A rule the resolver wrote.\n");
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "--quiet", "--no-edit");
+  const place = taskRunPlaceForBoard(db, resolver, () => workspace);
+  const tip = recordTaskCheckoutTip(db, place, resolver.id, clock.now());
+  const base = git(workspace.path, "merge-base", exactProtectedBranchRef(workspace), tip);
+  const judged = judgeOwnInstructionChanges(db, workspace, resolver, "worker", judgedTip(workspace, base, tip), () => new Set());
+  const question = raiseInstructionStop(db, getTask(db, resolver.id)!, workspace, judged, "completion_gate", { completion_report: "done", tree_context: null }, clock.now());
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  garbage(workspace, `refs/heads/task/${repair.id}`);
+
+  await submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace, workspacesDir: await tempDir("receiver-retires-workbenches-") }, getTask(db, question.id)!, ["approve"], undefined, () => clock.now(), "webui");
+
+  expect(getTask(db, resolver.id)?.status).toBe("done");
+  expect(cancelOf(db, resolver.id)).toBeUndefined();
+});
+
+// ADR 0504 決定4 / ADR 0526: `side_lost` は、ブランチが無いと確かめられたときだけの理由
+it("pickup の直前の読み直しは、運ばれる側のブランチが壊れていれば解き手を `side_lost` で退かせず、本当に無ければ退かせる", async () => {
+  const { workspace, db, landing, repair, resolver } = await mergeBackResolverUnderRoot("receiver-retires-broken-pickup", { pr: false });
+  const ref = `refs/heads/task/${repair.id}`;
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const repairByHand = garbage(workspace, ref);
+
+  await expect(landing.cancelResolverBeforePickup(resolver)).resolves.toBe(false);
+  expect(getTask(db, resolver.id)?.status).toBe("todo");
+
+  repairByHand();
+  git(workspace.path, "update-ref", "-d", ref);
+  await expect(landing.cancelResolverBeforePickup(resolver)).resolves.toBe(true);
+  expect(cancelOf(db, resolver.id)?.payload).toMatchObject({ resolver_retired: { reason: "side_lost" } });
 });

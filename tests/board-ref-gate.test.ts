@@ -4,12 +4,13 @@ import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
-import { namePickupPredicates } from "../src/pickup-predicates.js";
+import { checkoutPickupPredicates, namePickupPredicates } from "../src/pickup-predicates.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
 import { boardRefWriter, catchUpTaskBranch, commitRoomCopy, firePickupPredicates, mergeTaskToProtected, quarantineWorkspace, recordTaskCheckoutTip, refValues, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { packedLine } from "./broken-ref.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { CLEAN_LANDING_INTAKE, checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -279,6 +280,25 @@ it("parking can recreate a missing local protected branch from origin (ADR 0356 
     expect(git(ws.path, "rev-parse", "main")).toBe(git(ws.path, "rev-parse", "origin/main"));
     expect(git(ws.path, "status", "--porcelain")).toBe("");
     expect(readFileSync(join(ws.path, "remote.txt"), "utf8")).toBe("new remote content\n");
+  } finally {
+    db.close();
+  }
+});
+
+it("parking does not take a broken local protected branch for a missing one: it names the ref and writes nothing (ADR 0427 決定1)", async () => {
+  const { workspace: ws } = await makeRemoteBackedWorkspace("gate-broken-local-protected");
+  const db = openDb(":memory:");
+  try {
+    git(ws.path, "checkout", "-b", "other");
+    // a packed ref has no loose file, so git itself would let the board write a new branch over the broken line
+    packedLine(ws, "refs/heads/main");
+    // the comparison of every ref, which stops the place first at a pickup, comes after these checks
+    const parking = checkoutPickupPredicates(ws).filter(({ describe }) => describe.includes("can be checked out"));
+
+    await expect(firePickupPredicates(db, ws, parking, "after-open", { now: () => NOW })).rejects.toThrow("zzzz refs/heads/main");
+
+    expect(readFileSync(join(ws.path, ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/other\n");
+    expect(existsSync(join(ws.path, ".git", "refs", "heads", "main"))).toBe(false);
   } finally {
     db.close();
   }

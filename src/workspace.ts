@@ -132,6 +132,7 @@ import {
   stagingHostStep,
   stashEntries,
   throwIfDangling,
+  UnreadableRefError,
   type WorktreeChange,
   WorktreeStatusError,
   withBoardGit,
@@ -3253,6 +3254,20 @@ const workbenchGone = (at: string, target: string, verb: string) =>
  *  作業台を消す —— 読んだ後に tip が動いていれば残し、text C7 を返す。消せなければそう言う文を返す。ディレクトリがもう無ければ、消せたときと同じく
  *  文を返さない。 */
 export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date, finish: (forkSource: string, recordedTip: string) => void): string | undefined {
+  const { place, forkSource, taken, recordedTip } = orHumanWorkRefusal(named, () => takeInForCompletion(db, named, task, base, caller, now));
+  // ADR 0478 決定5: 記録の tip は完了が `task/<H>` に書いた値
+  // ADR 0492 決定4: `done` の後の merge back は撃たない —— 呼び手が収束を突き、書く先の pass が運ぶ
+  orHumanWorkRefusal(named, () => finish(forkSource, recordedTip));
+  // ADR 0401 決定1 の (3): `done` の後は在り処を読み直さない —— 取り込みの前に読んだ作業台を使い回す。読み直せば作業台が消えたときに記録を
+  // 書いた後で素の例外を投げ、扉は出口の文でなく例外を見せる
+  if (!place) return undefined;
+  return removeDoneWorkbench(named, place, taskBranch(task.id), taken?.tip);
+}
+
+/** `completeHumanWork` の `done` の前の半分: 検査し、作業台があれば取り込む。返すのは作業台、完了の記録が凍らせる fork 元、取り込んだもの、`task/<H>` の値。 */
+function takeInForCompletion(
+  db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date,
+): { place: UntrustedCheckout | undefined; forkSource: string; taken: { tip: string; commit: string } | undefined; recordedTip: string } {
   const target = taskBranch(task.id);
   const ref = `refs/heads/${target}`;
   const at = workbenchAt(named, base, target);
@@ -3288,32 +3303,18 @@ export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, ba
   };
   // ADR 0457 決定2: 完了の記録が凍らせる fork 元は、`task/<H>` を書く前に解く —— 解けなければ何も書かずに投げ、merge back の後は H 自身を含む
   const forkSource = taskForkSource(db, named, task, () => now);
-  let taken: { tip: string; commit: string } | undefined;
-  let recordedTip: string;
-  try {
-    if (place) {
-      taken = repointingOnRefusal(named, place.path, () =>
-        takeInWorkbench(db, named, place, target, undefined, task.id, { workbenchBase: base, entry: "complete_task", answerer: caller, now: () => now }, {
-          humanWork: { again: "complete again", gone: workbenchGone(at, target, "complete") },
-          otherTasks: taskWriteOtherTasks(db, named, { target, again: "complete again", returnValue: () => returnSha }),
-          returnValue: returnSha,
-          beforeWrite: ({ tip, verified }) => assertMerges(tip, { ...named, path: verified }),
-        }),
-      );
-    }
-    // tip が `task/<H>` に含まれる(取り込むものが無い)か作業台が無い —— 書く値は `task/<H>` の今の値
-    recordedTip = taken?.commit ?? git(named.path, "rev-parse", "--verify", ref);
-    if (!taken) assertMerges(recordedTip, named);
-  } catch (err) {
-    throwHumanWorkRefusal(err);
-  }
-  // ADR 0478 決定5: 記録の tip は完了が `task/<H>` に書いた値
-  // ADR 0492 決定4: `done` の後の merge back は撃たない —— 呼び手が収束を突き、書く先の pass が運ぶ
-  finish(forkSource, recordedTip);
-  // ADR 0401 決定1 の (3): `done` の後は在り処を読み直さない —— 取り込みの前に読んだ作業台を使い回す。読み直せば作業台が消えたときに記録を
-  // 書いた後で素の例外を投げ、扉は出口の文でなく例外を見せる
-  if (!place) return undefined;
-  return removeDoneWorkbench(named, place, target, taken?.tip);
+  const taken = place && repointingOnRefusal(named, place.path, () =>
+    takeInWorkbench(db, named, place, target, undefined, task.id, { workbenchBase: base, entry: "complete_task", answerer: caller, now: () => now }, {
+      humanWork: { again: "complete again", gone: workbenchGone(at, target, "complete") },
+      otherTasks: taskWriteOtherTasks(db, named, { target, again: "complete again", returnValue: () => returnSha }),
+      returnValue: returnSha,
+      beforeWrite: ({ tip, verified }) => assertMerges(tip, { ...named, path: verified }),
+    }),
+  );
+  // tip が `task/<H>` に含まれる(取り込むものが無い)か作業台が無い —— 書く値は `task/<H>` の今の値
+  const recordedTip = taken?.commit ?? git(named.path, "rev-parse", "--verify", ref);
+  if (!taken) assertMerges(recordedTip, named);
+  return { place, forkSource, taken, recordedTip };
 }
 
 /** ADR 0390 決定1〜3: 系譜の帰り先 `lineage`(`lineageTaskBranch` の値)のタスクブランチの持ち主が解放を負う間の拒否 —— 根(帰り先が
@@ -3343,15 +3344,31 @@ function returnBranchOf(db: Db, named: WorkspaceConfig, task: Task, verb: "take 
   if (taken) throw new DomainError(lostBranchRefusal(verb, `${taskBranch(taken.ancestor.id)}, the branch this task returns into,`, !isSettled(taken.ancestor.status)));
   const lineage = lineageTaskBranch(db, named, task, () => now);
   const ref = lineage ? `refs/heads/${lineage}` : exactProtectedBranchRef(named);
-  return { lineage, ref, name: lineage ?? protectedBranch(named), sha: git(named.path, "rev-parse", "--verify", ref) };
+  return { lineage, ref, name: lineage ?? protectedBranch(named), sha: readingRefs(named.path, ref, () => git(named.path, "rev-parse", "--verify", ref)) };
 }
 
-/** 人間担当の work の扉の取り込みの失敗のうち、人間が作業台で直せる拒否と名前の場所の側の失敗(文が名前の場所を名指す、ADR 0359 決定4 と同じく
- *  拒むだけ)を回答の拒否にする —— 盤面のほかの失敗は素のまま投げる。 */
-function throwHumanWorkRefusal(err: unknown): never {
-  const refusal = [IntakeRefusedError, CheckoutUnreadableError, WorktreeStatusError, WorkerTreeGitTimeoutError, CheckoutHostError, NamedPlaceFetchError].some((kind) => err instanceof kind);
-  if (refusal) throw new DomainError((err as Error).message);
-  throw err;
+/** 名前の場所 `named` に当たる人間の扉の1段 `step` を撃つ。失敗のうち、人間が作業台で直せる拒否と名前の場所の側の失敗(文が名前の場所を名指す、
+ *  ADR 0359 決定4 と同じく拒むだけ)を扉の拒否にする —— 盤面のほかの失敗は素のまま投げる。ADR 0427 決定3: 読めない ref は名指して拒む。壊れた ref を
+ *  渡された git は「読めない」とは言わないので、git の失敗では場所に訊く。 */
+export function orHumanWorkRefusal<T>(named: WorkspaceConfig, step: () => T): T {
+  try {
+    return step();
+  } catch (err) {
+    const cause = err instanceof GitToolError ? unreadableRefIn(named) ?? err : err;
+    const refusal = [IntakeRefusedError, CheckoutUnreadableError, WorktreeStatusError, WorkerTreeGitTimeoutError, CheckoutHostError, NamedPlaceFetchError, UnreadableRefError].some((kind) => cause instanceof kind);
+    if (refusal) throw new DomainError((cause as Error).message);
+    throw err;
+  }
+}
+
+/** 名前の場所に読めない ref があれば、それを名指す失敗。 */
+function unreadableRefIn(named: WorkspaceConfig): UnreadableRefError | undefined {
+  try {
+    everyRef(named.path);
+  } catch (err) {
+    if (err instanceof UnreadableRefError) return err;
+  }
+  return undefined;
 }
 
 /** ADR 0374 決定5〜7 / spec #3273 group C: 完了を伴わない取り込み(`take_in_work`)の、準備の後の同期区間 —— 作業台の tip を `task/<H>` へ
@@ -3364,23 +3381,18 @@ export function takeInHumanWork(db: Db, named: WorkspaceConfig, task: Task, base
   // ADR 0374 決定8: 作業台の在り処は disk で読む —— 完了の扉の帰り先との conflict の拒否が開いた作業台は `task_work_started` を持たない
   if (!placeHasRepository(at)) throw new DomainError(hasStartedWork(db, task.id) ? gone : NO_WORKBENCH);
   const place = workbenchPlace(named, realpathSync(at));
-  let taken: { tip: string; commit: string };
-  try {
-    // ADR 0374 決定7: 取り込むものが無い拒否も、拒否として `board/*` を引き直す
-    taken = repointingOnRefusal(named, place.path, () => {
-      // ADR 0374 決定6: 人間が merge した帰り先の値も入力の tip —— 完了と同じ
-      const returnValue = returnBranchOf(db, named, task, "take in", now).sha;
-      const intaken = takeInWorkbench(db, named, place, target, undefined, task.id, { workbenchBase: base, entry: "take_in_work", answerer: caller, now: () => now }, {
-        humanWork: { again: "take in again", gone },
-        otherTasks: taskWriteOtherTasks(db, named, { target, again: "take in again", returnValue: () => returnValue }),
-        returnValue,
-      });
-      if (!intaken) throw new DomainError(nothingToTakeIn(target, place.path));
-      return intaken;
+  // ADR 0374 決定7: 取り込むものが無い拒否も、拒否として `board/*` を引き直す
+  const taken = orHumanWorkRefusal(named, () => repointingOnRefusal(named, place.path, () => {
+    // ADR 0374 決定6: 人間が merge した帰り先の値も入力の tip —— 完了と同じ
+    const returnValue = returnBranchOf(db, named, task, "take in", now).sha;
+    const intaken = takeInWorkbench(db, named, place, target, undefined, task.id, { workbenchBase: base, entry: "take_in_work", answerer: caller, now: () => now }, {
+      humanWork: { again: "take in again", gone },
+      otherTasks: taskWriteOtherTasks(db, named, { target, again: "take in again", returnValue: () => returnValue }),
+      returnValue,
     });
-  } catch (err) {
-    throwHumanWorkRefusal(err);
-  }
+    if (!intaken) throw new DomainError(nothingToTakeIn(target, place.path));
+    return intaken;
+  }));
   return advanceKeptWorkbench(named, place.path, target, taken);
 }
 
@@ -4057,16 +4069,10 @@ export function lineageTaskBranch(
 function checkoutThroughGate(db: Db, workspace: WorkspaceConfig, branch: string, by: RefWriteBy): void {
   const ref = `refs/heads/${branch}`;
   const oldTip = git(workspace.path, "rev-parse", "--verify", "HEAD");
-  let tip: string;
-  const writes: Array<[string, string]> = [["HEAD", symrefValue(ref)]];
-  try {
-    tip = git(workspace.path, "rev-parse", "--verify", "--quiet", ref);
-  } catch (err) {
-    if ((err as { status?: number }).status !== 1 || !isRemoteBacked(workspace) || branch !== protectedBranch(workspace)) throw err;
-    // ADR 0356 決定5: preserve checkout's creation of a missing local protected branch from origin.
-    tip = git(workspace.path, "rev-parse", "--verify", remoteTrackingRef(branch));
-    writes.push([ref, tip]);
-  }
+  const local = refsOrAbsent(workspace.path, [ref]).get(ref)!;
+  // ADR 0356 決定5: preserve checkout's creation of a missing local protected branch from origin. Any other missing branch fails here, in git's words.
+  const tip = local || git(workspace.path, "rev-parse", "--verify", isRemoteBacked(workspace) && branch === protectedBranch(workspace) ? remoteTrackingRef(branch) : ref);
+  const writes: Array<[string, string]> = [["HEAD", symrefValue(ref)], ...(local ? [] : [[ref, tip] satisfies [string, string]])];
   writeBoardRefs(db, workspace, writes, () => {
     writeWithWorktree(db, workspace, oldTip, tip, () => {
       if (writes.length > 1) git(workspace.path, "update-ref", ref, tip, "");
@@ -7197,7 +7203,11 @@ export function prepareConflictHandoff(db: Db, resolver: Task, place: RunPlace, 
  *  文を返す。書く先が運ばれる側の tip をもう祖先に持つ(人間が `take_in_work` で取り込んだ、ADR 0507 決定3)か運ばれる側のブランチが無ければ、取り込まずに閉じる ——
  *  拒めば持ち主に出口が無い。ADR 0504 決定3: 収束が (書く先, 運ばれる側) をもう導かなければ取り込まずに閉じ、作業台の解決が運ばれないと言う文
  *  (`notCarriedNotice`)を返す。取り込むものが無ければ作業台を開き直し、その在り処を言って拒む。人間が作業台で直せる拒否は回答の拒否にする。 */
-export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { target, carried }: ConflictPair, intake: IntakeContext): string | undefined {
+export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, pair: ConflictPair, intake: IntakeContext): string | undefined {
+  return orHumanWorkRefusal(named, () => takeInConflictWorkbench(db, named, pair, intake));
+}
+
+function takeInConflictWorkbench(db: Db, named: WorkspaceConfig, { target, carried }: ConflictPair, intake: IntakeContext): string | undefined {
   const taskId = taskIdOfBranch(carried);
   if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId)) return undefined;
   const notCarried = notCarriedNotice(db, named, { target, carried }, intake.now, true);
@@ -7222,21 +7232,12 @@ export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { targe
         throw new IntakeRefusedError(`Resolve the remaining conflict markers and commit on ${target} before answering \`take in\`.\n${unresolved.map(({ path }) => `- ${displayWorktreePath(path)}`).join("\n")}`);
       }
     };
-    try {
-      const taken = takeInExistingWorkbench(db, named, target, ref, taskId, { ...intake, humanInstructionSource: taskIdOfBranch(target) }, { checks: { otherTasks, beforeWrite } });
-      if (taken) return taken.kept;
-      throw new DomainError(handoffWorkbenchText(named, intake.workbenchBase, target, carried, tip));
-    } catch (err) {
-      throwHumanWorkRefusal(err);
-    }
+    const taken = takeInExistingWorkbench(db, named, target, ref, taskId, { ...intake, humanInstructionSource: taskIdOfBranch(target) }, { checks: { otherTasks, beforeWrite } });
+    if (taken) return taken.kept;
+    throw new DomainError(handoffWorkbenchText(named, intake.workbenchBase, target, carried, tip));
   }
   if (historyHolds(named, `refs/heads/${target}`, `refs/heads/${carried}`)) return undefined;
-  let taken: { kept: string | undefined } | undefined;
-  try {
-    taken = takeInMergeBack(db, named, { taskId, target }, { ...intake, entry: "merge_back_workbench" });
-  } catch (err) {
-    throwHumanWorkRefusal(err);
-  }
+  const taken = takeInMergeBack(db, named, { taskId, target }, { ...intake, entry: "merge_back_workbench" });
   if (taken === undefined) {
     const conflict = new MergeBackConflictError(carried, target);
     throw new DomainError(

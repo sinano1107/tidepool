@@ -20,6 +20,7 @@ import {
 import { exactProtectedBranchRef, taskIdOfBranch } from "./pickup-predicates.js";
 import { treeDeltaEntries } from "./sandbox.js";
 import { abandonConsequence, escalateTask, getTask, settleQuestionAsObserved, subtreeSql, type Task, treeRootId } from "./tasks.js";
+import { tryRead } from "./unattended-failure.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS } from "./worker-tree-git-timeout.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
@@ -581,8 +582,9 @@ export function* settledInstructionStops(db: Db, place: Place, approved: readonl
   for (const { question, stop } of readyApprovedInstructionStops(db, { workspace: place.name })) {
     if (!stop.entries.some(({ path, commit }) => approved.some((entry) => entry.path === path && entry.commit === commit))) continue;
     // ADR 0448 決定4: 先に通した stop の merge back が、次に通す stop の tip を動かしうる。
-    const tip = resolvedCommit(place, `refs/heads/task/${stop.task_id}`, boardGit);
-    if (tip) yield { question, stop, tip };
+    const tip = tryRead("approvedStopTip", () => resolvedCommit(place, `refs/heads/task/${stop.task_id}`, boardGit));
+    if (!tip.ok) console.error(`[instruction-stop] could not read task/${stop.task_id}; its question ${question.id} stays open:`, tip.reason);
+    else if (tip.value) yield { question, stop, tip: tip.value };
   }
 }
 
