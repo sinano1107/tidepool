@@ -66,9 +66,9 @@ const GIT_FAILURES = [
   ["host の失敗", "fatal: write error: No space left on device"],
 ] as const;
 
-/** The same for a git that reaches the network: until #3999 its failure has no type, unless the host is out of space. */
+/** The same for a git that reaches the network. */
 const NETWORK_GIT_FAILURES = [
-  ["型の無い網の失敗", "fatal: the remote end hung up unexpectedly"],
+  ["remote の側の失敗", "fatal: the remote end hung up unexpectedly"],
   ["host の失敗", "fatal: write error: No space left on device"],
 ] as const;
 

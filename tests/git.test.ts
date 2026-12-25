@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CheckoutHostError, GitOutOfSpaceError, GitToolError, git, gitReporting, isAncestor, overlapsAnyOf, readCheckoutRemote, stashEntries, UnreadableRefError, withBoardGit, workerRepoGit } from "../src/git.js";
-import { authedFetch, GIT_NETWORK_TIMEOUT_MS } from "../src/github-auth.js";
+import { authedFetch, GIT_NETWORK_TIMEOUT_MS, RemoteSideError } from "../src/github-auth.js";
 import { loadRegistry } from "../src/registry.js";
 import { recordedSettingsDisposition } from "../src/sandbox.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
@@ -165,12 +165,12 @@ async function checkoutOfMissingRemote(name: string): Promise<{ repo: string; go
   return { repo, gone };
 }
 
-it("網に出る git の一般の失敗(無い remote への fetch)は git の道具の失敗にならず、今の素の Error と文で上がる(ADR 0441 決定4)", async () => {
+it("網に出る git の一般の失敗(無い remote への fetch)は git の道具の失敗にならず、remote の側の失敗で上がる(ADR 0443 決定1)", async () => {
   const { repo, gone } = await checkoutOfMissingRemote("network-general-failure");
 
   const err = thrown(() => authedFetch(undefined, repo, GIT_NETWORK_TIMEOUT_MS, "main"));
 
-  expect(err.constructor).toBe(Error);
+  expect(err.constructor).toBe(RemoteSideError);
   expect(err.message).toMatch(new RegExp(`^\`git fetch\` failed \\(in ${repo}\\): fatal: '${gone}' does not appear to be a git repository`));
 });
 

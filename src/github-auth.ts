@@ -1,12 +1,24 @@
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { GitOutOfSpaceError, GitToolError, git, gitAnswers, gitWithoutHistoryOverrides, isAncestor, networkGit, readOriginConfig, refsUnder, resolvedCommit } from "./git.js";
+import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
+import { GitOutOfSpaceError, GitToolError, git, gitAnswers, gitWithoutHistoryOverrides, hostDiskStep, isAncestor, missingDirectory, networkGit, readOriginConfig, refsUnder, resolvedCommit } from "./git.js";
 import type { RepoSlug } from "./github.js";
+import { NamedPlaceSideError } from "./named-place-side-error.js";
 import { removeTree } from "./remove-tree.js";
 import { parseGitHubRepo, repositoryLabel, sameRepository } from "./repo-access.js";
 import { tryRead, tryReadAsync } from "./unattended-failure.js";
 import type { WorkspaceConfig } from "./workspace.js";
+
+/** ADR 0443 決定1: a failure that passes once the remote or the broker is repaired, or by waiting. */
+export class RemoteSideError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "remoteSide";
+}
+
+/** What a token that could not be warmed is carried as: the failure itself, or a remote-side one when nothing was thrown with it. */
+export function tokenAcquisitionFailure(thrown: unknown): unknown {
+  return thrown ?? new RemoteSideError("GitHub token acquisition failed");
+}
 
 /** ADR 0093 (issue #392): the board's GitHub identity is the single GitHub App
  *  `tidepool`. The mode-600 file named by `TIDEPOOL_GITHUB_TOKEN_FILE` holds a
@@ -73,10 +85,10 @@ export class GitHubAuth {
         signal: AbortSignal.timeout(GIT_NETWORK_TIMEOUT_MS),
       });
     } catch (err) {
-      throw new Error(`the GitHub token broker could not be reached for ${repo}: ${String(err)}`);
+      throw new RemoteSideError(`the GitHub token broker could not be reached for ${repo}: ${String(err)}`);
     }
     if (!response.ok) {
-      throw new Error(
+      throw new RemoteSideError(
         `the GitHub token broker refused a token for ${repo} ` +
           `(HTTP ${response.status}: ${await brokerErrorCode(response)})`,
       );
@@ -100,7 +112,7 @@ export class GitHubAuth {
     if (repo === undefined) return base;
     const held = this.tokens.get(repo);
     if (!held || held.expiresAt <= Date.now()) {
-      throw new Error(`no unexpired GitHub installation token is held for ${repo}`);
+      throw new RemoteSideError(`no unexpired GitHub installation token is held for ${repo}`);
     }
     return { ...base, GH_TOKEN: held.token };
   }
@@ -163,7 +175,7 @@ async function readIssuedToken(
   const token = body?.token;
   const expiresAt = typeof body?.expires_at === "string" ? Date.parse(body.expires_at) : Number.NaN;
   if (typeof token !== "string" || token === "" || Number.isNaN(expiresAt)) {
-    throw new Error(`the GitHub token broker returned an invalid token response for ${repo}`);
+    throw new RemoteSideError(`the GitHub token broker returned an invalid token response for ${repo}`);
   }
   return { token, expiresAt };
 }
@@ -328,7 +340,7 @@ function declaredDestination(workspace: WorkspaceConfig & { namedPlace?: Workspa
 export function landingHeadRepo(workspace: WorkspaceConfig) {
   const destination = workspaceHeadRepoDestination(workspace);
   if (destination === undefined) {
-    throw new Error(`workspace ${workspace.name} has no declared head repo (head_repo). Set its fork in workspace settings to land task branches.`);
+    throw new NamedPlaceSideError(`workspace ${workspace.name} has no declared head repo (head_repo). Set its fork in workspace settings to land task branches.`);
   }
   if (!sameRepository(workspace.head_repo, destination.source)) {
     throw new Error(`workspace ${workspace.name}'s head repo changed to ${repositoryLabel(destination.source)} during landing. Retry with the current workspace settings.`);
@@ -430,13 +442,13 @@ function inBoardRepo<T>(
     : remote === "origin" ? networkDestination(checkoutOrigin(source, verb), source) : undefined);
   if (destination === undefined) throw new Error(`\`git ${verb}\` has no declared repo to reach (in ${checkout})`);
   const env = auth ? auth.env(destination.key) : githubChildEnv();
-  const boardRepo = mkdtempSync(join(env.HOME!, "repo-"));
+  const boardRepo = hostDiskStep(env.HOME!, () => mkdtempSync(join(env.HOME!, "repo-")));
   try {
     // ADR 0441 決定2・3: init は網に出ない —— env を持ち込まず local の git で走る
     git(boardRepo, "init", "--quiet", "--bare");
     // ADR 0339 退けた形: GIT_OBJECT_DIRECTORY で借りると、ref を持たない盤面 repo の gc が checkout の objects を全部消す
     const objects = git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "objects");
-    writeFileSync(join(boardRepo, "objects", "info", "alternates"), `${objects}\n`);
+    hostDiskStep(boardRepo, () => writeFileSync(join(boardRepo, "objects", "info", "alternates"), `${objects}\n`));
     // ADR 0422 決定2: the record is the reached fork's, named from the same read as the destination
     const record = head ? (branch: string) => headRepoRecordRef(headRepoId(source as WorkspaceConfig, head), branch) : remoteTrackingRef;
     return run({ env, boardRepo, where: checkout, timeoutMs, origin: destination.source, remote, record }, destination.url);
@@ -515,8 +527,9 @@ export function authedPush(
 /** ADR 0339 決定5: `clone` runs from the board-owned HOME, so no checkout's config — not even a parent of
  *  `dir` — is read; the new checkout's origin is the URL the board built. */
 export function authedClone(auth: GitHubAuth | undefined, source: string, dir: string, timeoutMs: number): void {
-  // cwd が置き場でなくなったので git clone は無い親を自分で作る —— 置き場が無ければ撃たずに名指す(issue #2722 の文)
-  if (!existsSync(dirname(dir))) throw new Error(`\`git clone\` cannot run: the directory ${dirname(dir)} does not exist`);
+  // cwd が置き場でなくなったので git clone は無い親を自分で作り、起動口は無い親を見ない —— 置き場が無ければ撃たずに、起動口と同じ失敗で名指す
+  // (issue #2722 / ADR 0443 決定4)
+  if (!existsSync(dirname(dir))) throw missingDirectory(["clone"], dirname(dir));
   const env = auth ? auth.env(repoKey(source)) : githubChildEnv();
   runAuthedGit({ env, boardRepo: undefined, where: dir, timeoutMs, origin: source }, ["clone", "--quiet", "--", networkDestination(source, env.HOME!).url, dir]);
 }
@@ -526,9 +539,9 @@ const SSH_OUTSIDE_GITHUB_REPAIR =
   " To declare it over https or as a local path instead, delete the workspace, point its checkout's `origin` at that value " +
   "and register it again with that value as `repo:` — the board refuses an edited `repo:` of a registered workspace.";
 
-/** ADR 0409 決定3: the remote answered that it does not serve `sha` (`upload-pack: not our ref <sha>`) —— the one network failure
+/** ADR 0409 決定3: the remote answered that it does not serve `sha` (`upload-pack: not our ref <sha>`) —— the one remote-side failure
  *  that reads as absent. It carries the sha the remote named; the caller compares it with the sha it asked for. */
-export class RemoteLacksObjectError extends Error {
+export class RemoteLacksObjectError extends RemoteSideError {
   constructor(readonly sha: string, message: string, options: ErrorOptions) {
     super(message, options);
   }
@@ -553,7 +566,8 @@ function runAuthedGit(call: AuthedCall, args: string[]): string {
       .toString()
       .trim();
   } catch (err) {
-    // ADR 0441 決定4: networkGit が型を付けるのは host の失敗と cwd が無い失敗だけ —— cwd が無い失敗はその型と文のまま通す
+    // ADR 0441 決定4: networkGit が型を付けるのは host の失敗と cwd が無い失敗だけ —— cwd が無い失敗はその型と文のまま通す。残りは remote の側の失敗
+    // (ADR 0443 決定1)
     if (err instanceof GitToolError) throw err;
     const target = call.remote === HEAD_REPO_REMOTE ? ` on head repo ${repositoryLabel(origin)}` : "";
     const stderr = (err as { stderr?: Buffer | string }).stderr?.toString();
@@ -565,11 +579,11 @@ function runAuthedGit(call: AuthedCall, args: string[]): string {
     }
     // ADR 0334 決定4: 接続前の無音では curl 28 が無く、Operation too slow だけが出る。
     if (stderr?.includes("Operation too slow")) {
-      throw new Error(`\`git ${args[0]}\` stalled: no bytes for ${Math.ceil(timeoutMs / 1000)} s (in ${where})${target}`, { cause: err });
+      throw new RemoteSideError(`\`git ${args[0]}\` stalled: no bytes for ${Math.ceil(timeoutMs / 1000)} s (in ${where})${target}`, { cause: err });
     }
     // ADR 0339 決定4: GitHub はどの綴りでも https に組むので、ssh が出る出所は非 GitHub の origin の値だけ
     if (stderr?.includes("transport 'ssh' not allowed")) {
-      throw new Error(
+      throw new RemoteSideError(
         `\`git ${args[0]}\` failed with \`transport 'ssh' not allowed\` (in ${where}): the board reaches a remote only over https or a local path — ` +
           // ADR 0373 決定16 / spec #3273 text A12(N2): ref を動かさない直し方 —— 覚えた repo は書き換えた `repo:` を拒む(ADR 0378 決定6〜8)ので、削除と登録し直し
           `the origin \`${origin}\` is an ssh remote outside GitHub.${SSH_OUTSIDE_GITHUB_REPAIR}`,
@@ -579,7 +593,7 @@ function runAuthedGit(call: AuthedCall, args: string[]): string {
     // ADR 0409 決定3: 手元の git が前に付ける部分(`fatal: remote error:`)は翻訳されうるので、相手の文だけを照合する
     const lacking = stderr?.match(/upload-pack: not our ref ([0-9a-f]+)/)?.[1];
     if (lacking !== undefined) throw new RemoteLacksObjectError(lacking, message, { cause: err });
-    throw new Error(message, { cause: err });
+    throw new RemoteSideError(message, { cause: err });
   }
 }
 
