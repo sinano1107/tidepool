@@ -15,7 +15,7 @@ import {
   appendEvent, type CiPursuitStop, type EventOrigin, type EventRowOf, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type ResourceStop,
   type TaskScopedPayload, type UncheckedProtectedBranch,
 } from "./events.js";
-import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
+import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, refsOrAbsent, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import {
   cancelledChecks, ciRepairVerdict, codeFailures, commitCiVerdict, forkPrCredentialRefusal, type GitHubClient, isPursuedCiRed, type PrCheck, type PrHeadRef, 
   type ProtectedBranchWaitReason, type PrStateRead,UnreadCommentIdError,
@@ -1196,18 +1196,18 @@ function noTip(taskId: string, reason: unknown): null {
   return null;
 }
 
-/** ADR 0394 決定1 / ADR 0370 決定1: 問う内容は基準と比べずに読む。完全修飾 ref の解決に他の ref の曖昧さは要らない。
+/** ADR 0394 決定1 / ADR 0370 決定1: 問う内容は基準と比べずに読む。
  *  ADR 0403 決定1: 問いに写す tip の読みは(workspace の解決から始める `resolvedQuestionTip` も)これ1つで、投げない —— workspace を解決できない・
- *  `.git` が無い・git が exit 1 以外で落ちたときは理由をログに1行出して null(問いには特定の sha を見せていない記録になり、断る回答は効かない)。
- *  ブランチが無い(git の exit 1)のは読めた答え。transaction の最初の書き込みの後にも問うので catch を自分で持つ —— 何を畳むかは
+ *  `.git` が無い・git が ref を読めないときは理由をログに1行出して null(問いには特定の sha を見せていない記録になり、断る回答は効かない)。
+ *  ブランチが無いと確かめられた(ADR 0526 決定2)のは読めた答え。transaction の最初の書き込みの後にも問うので catch を自分で持つ —— 何を畳むかは
  *  `FAILED_READS.questionTip` が言う。 */
 function questionTip(taskId: string, workspace: WorkspaceConfig | undefined): string | null {
   if (!workspace) return noTip(taskId, "no workspace is configured");
   try {
     if (lstatSync(join(workspace.path, ".git"), { throwIfNoEntry: false }) === undefined) return noTip(taskId, `${workspace.path} has no .git`);
-    return git(workspace.path, "-c", "core.warnAmbiguousRefs=false", "rev-parse", "--verify", "--quiet", `refs/heads/${taskBranch(taskId)}`);
+    const ref = `refs/heads/${taskBranch(taskId)}`;
+    return refsOrAbsent(workspace.path, [ref]).get(ref) || null;
   } catch (error) {
-    if ((error as { status?: number } | null)?.status === 1) return null;
     return noTip(taskId, error);
   }
 }

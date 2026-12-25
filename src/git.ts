@@ -50,15 +50,14 @@ export function gitAnswers(ask: () => unknown): boolean {
   }
 }
 
-/** sha(か ref)がその場所で commit に引ければ sha、引けなければ undefined。 */
-export function resolvedCommit(place: { path: string }, sha: string, readGit = git): string | undefined {
-  try {
-    return readGit(place.path, "rev-parse", "--verify", "--quiet", `${sha}^{commit}`);
-  } catch (err) {
-    // 「引けない」は exit 1 だけ —— 他の失敗はそのまま投げる(ADR 0242 決定3、taskBranchExists と同じ)
-    if ((err as { status?: number } | null)?.status !== 1) throw err;
-    return undefined;
-  }
+/** sha(か完全な名前の ref)がその場所で commit に引ければ sha、引けなければ undefined。「引けない」は git の exit 1 だけで、他の失敗は投げる
+ *  (ADR 0242 決定3)。ref は、引けないと答える前に読めない ref が無いことを確かめる(ADR 0526 決定2・3)—— sha には掛けない。 */
+export function resolvedCommit(place: { path: string }, rev: string, readGit = git): string | undefined {
+  let commit: string | undefined;
+  const resolves = () => gitAnswers(() => (commit = readGit(place.path, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`)));
+  if (!rev.startsWith("refs/")) resolves();
+  else if (!readingRefs(place.path, rev, resolves)) refsOrAbsent(place.path, [rev]);
+  return commit;
 }
 
 /** ADR 0373 決定4: 盤面が sha を持ち続ける ref の名前。 */
@@ -1385,6 +1384,8 @@ export class GitToolError extends Error {
   stdout?: Buffer | string;
   code?: string;
   pid?: number;
+  /** 落ちた git に渡した引数 —— 人間の扉が、読めなかった ref 自身に訊く(`unreadableRefIn`)。 */
+  args?: string[];
 }
 
 /** ADR 0433 決定3・5: `throwFailure` の失敗 `err` の出所 —— disk が満ちた失敗は host の失敗、残りは git の道具の失敗。元の失敗は欄に写すので
@@ -1399,7 +1400,7 @@ function gitFailure(cwd: string, args: string[], err: Error & GitToolFields, net
     return Object.assign(new GitOutOfSpaceError(`the host is out of space: ${message}`), { code, stderr, ranOut: { at: cwd, resource: exhaustedAt(cwd) } });
   }
   // ADR 0441 決定4: 網に出る git の一般の失敗の型は #3999 が決める —— git が投げたまま返す
-  return network ? err : Object.assign(new GitToolError(message), { status, stderr, stdout, code, pid });
+  return network ? err : Object.assign(new GitToolError(message), { status, stderr, stdout, code, pid, args });
 }
 
 /** ADR 0441 決定4: 網に出る git の stderr のうち手元の git の行 —— 相手が書いた行(`remote: …`、`fatal: remote error: …`)は相手の disk の話。 */

@@ -57,6 +57,7 @@ import {
   UnknownWorkspaceError,
   type WorkspaceConfig,
 } from "../src/workspace.js";
+import { garbage } from "./broken-ref.js";
 import { afterCiRead, awaitWindow, FakeClock, FakeGitHubClient, fakeContainers, holdAfterMerge, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote, } from "./git-http-remote.js";
 import {
@@ -2959,7 +2960,22 @@ it("tip 無しの question を断念した根の問い直しは、`.git` がリ�
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "promotion_failed" });
 
   expect(reAsked(db, work.id)).toEqual([expect.objectContaining({ status: "todo", question_landing_tip: null })]);
-  expect(logged).toHaveBeenCalledWith(expect.stringContaining(`could not read the tip of task/${work.id}`), expect.objectContaining({ status: 128 }));
+  expect(logged).toHaveBeenCalledWith(expect.stringContaining(`could not read the tip of task/${work.id}`), expect.objectContaining({ message: expect.stringContaining("not a git repository") }));
+});
+
+// ADR 0403 決定1 / ADR 0427 決定1: 壊れたブランチは「ブランチが無い」(読めた答え、log なし)ではない
+it("tip 無しの question を断念した根の問い直しは、タスクブランチが壊れて読めなければ、壊れた ref を名指す理由を log に出して tip 無しで立つ", async () => {
+  const { db, workspace, landing, work } = await abandonedPromotion("abandon-reask-broken-branch", { askedTip: false });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  garbage(workspace, `refs/heads/task/${work.id}`);
+
+  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "promotion_failed" });
+
+  expect(reAsked(db, work.id)).toEqual([expect.objectContaining({ status: "todo", question_landing_tip: null })]);
+  expect(logged).toHaveBeenCalledWith(
+    expect.stringContaining(`could not read the tip of task/${work.id}`),
+    expect.objectContaining({ message: expect.stringContaining(`refs/heads/task/${work.id}`) }),
+  );
 });
 
 const GATE_READ = "SELECT COUNT(*) AS n FROM tasks attached";

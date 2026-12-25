@@ -217,7 +217,7 @@ it.each(named(DRIFT, REGISTRY_STOP))("%s で workspace を解決できず問い�
 it.each(GIT_FAILURES)("%sで問いに写す tip を読めなくても、理由を log に出し、tip 無しで問い直す", async (_, stderr) => {
   const c = await abandoned("question-tip-git-failed");
   const logged = silenced();
-  await shimGit({ fails: ["core.warnAmbiguousRefs=false rev-parse", stderr] });
+  await shimGit({ fails: [`rev-parse --verify --quiet refs/heads/${c.target}`, stderr] });
 
   expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "failed", reason: "promotion_failed" });
 
