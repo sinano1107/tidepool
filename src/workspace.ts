@@ -5146,7 +5146,8 @@ function storedRefs(db: Db, workspaceName: string): string {
   const row = db
     .prepare("SELECT ref_snapshot FROM workspace_state WHERE name = ?")
     .get(workspaceName) as { ref_snapshot: string | null } | undefined;
-  // 行無しと NULL は空文字: 解放では比較が違反として止まる(ADR 0064 決定6)。pickup・作業台を開く操作・着地で最初に触れるときと
+  // 行無しと NULL は空文字: 運んだ後の全 ref の比較は違反として止まり(ADR 0064 決定6)、門の無い解放の書く前の検査は通る(ADR 0480 決定2)。
+  // pickup・作業台を開く操作・着地で最初に触れるときと
   // Quarantine の受理は「まだ基準を持ったことがない」と読む(ADR 0351 決定2 / ADR 0370 決定1 / ADR 0383 決定2)。
   return row?.ref_snapshot ?? "";
 }
@@ -6886,7 +6887,7 @@ function bringTaskCheckout(
     if (recorded) {
       observation = observeTaskCheckout(db, place, task.id, [recorded]);
     } else {
-      // ADR 0373 決定12: 書く前に基準の行と突き合わせる(門と同じ手)
+      // ADR 0373 決定12 / ADR 0480 決定2: 書く前に基準と突き合わせるが、行が無ければ比べない
       namedTip = taskRefAsRecorded(db, namedPlace, taskRef, when, "release");
       // 比べてから worker の repo を読む —— 動いた ref を worker の repo の故障の陰に隠さない
       const cancelled = latestEventOfTask(db, task.id, "task_cancelled")?.payload;
@@ -7028,13 +7029,12 @@ function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, hidden
  *  WIP(ADR 0481 決定4 と Status 追記: 上限超過か厳しい検査への落第)。 */
 class UncarryableCheckoutError extends Error {}
 
-/** 盤面が `task/<id>` を書く前に、直の ref であることを確かめ、基準と突き合わせて今の値を返す。 */
+/** 盤面が `task/<id>` を書く前に直の ref と基準を確かめ、今の値を返す。行の無い解放は比べず、不一致は `was: … / now: …` で拒む。 */
 function taskRefAsRecorded(db: Db, namedPlace: WorkspaceConfig, ref: string, when: string, operation?: "release"): string {
   const current = readRefSnapshotValue(namedPlace, ref);
-  const snapshot = storedRefs(db, namedPlace.name);
-  const expected = refValues(snapshot).get(ref);
-  // ADR 0480 決定2: 基準の行が無い解放は、直の ref の今の値の上に運ぶ。
-  const compare = operation !== "release" || snapshot !== "";
+  const expected = recordedRef(db, namedPlace.name, ref);
+  // ADR 0480 決定2: 人間は欠けた記録を直せず、拒めば回答を永久に拒むので、行の無い解放は比べずに運ぶ。
+  const compare = operation !== "release" || holdsBaseline(db, namedPlace.name);
   if (current.startsWith("symref=") || (compare && !baselineAllows(expected, current))) throw taskRefMoved(namedPlace, ref, when, expected, current);
   return current;
 }

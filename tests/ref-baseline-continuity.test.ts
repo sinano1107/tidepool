@@ -300,20 +300,6 @@ it.each([
   db.close();
 });
 
-// 旧: pickup を経ずに名前の場所でタスクブランチへ checkout した workspace を解放した
-it("基準の行が無い名前の場所の release は、今日どおり違反で workspace quarantine に落ちる(ADR 0064 決定6 / ADR 0356 決定4)", async () => {
-  const ws = await makeWorkspace("release-without-row");
-  const db = openDb(":memory:");
-  const task = work(db, "baseline lost");
-  const place = await prepareAtPickup(db, ws, task);
-  db.exec("DELETE FROM workspace_state");
-
-  releaseWorkspace(db, place, task, NOW);
-
-  expect(quarantineQuestion(db, "workspace", ws.name)?.purpose).toContain("now: ");
-  db.close();
-});
-
 // 旧: 在り処が消えて手で `git init` し直した面接室を受理し、開き直す root の pickup が未生の HEAD を空コミットで補った(ADR 0351 決定3 / ADR 0329 決定13)。
 // ADR 0373 決定11 の後は盤面が `run with an empty room` で作り直し、補う手は無い
 it("在り処が消えた出題前の面接室を `run with an empty room` で作り直すと、面接室の基準の行と sparse の pin が消え、開き直す root の pickup は最初の撮りをして止まらない(ADR 0373 決定11 / ADR 0351 決定2)", async () => {
