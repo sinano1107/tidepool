@@ -863,7 +863,7 @@ _Avoid_: handoff, handoff doc
 
 ## 環境事象(Environmental event)
 
-時間で自己回復する、盤面の外の事情による pickup の不成立。失敗ではないので failure question も失敗統計も触れず、人間を呼ばずに skip する。ただし skip が「失うのは回復可能な待ち時間だけ」の交換(Throttle 参照)であり続けるには3つの条件が要る: **除外が最も狭い単位であること**(poll 全体ではなく、その事象で走れない task の集合だけ)、**待ちが有界であること**(再開時刻か、続けば人間に届く時間の線)、**成功に数えないこと**(skip した poll が別の計測を戻さない)。例は Throttle(Provider / model 単位の除外、catch-up 時刻の再開)、issue 展開の一時的失敗(GitHub を読む task の集合の除外、10分の線の question — Issue-backed task 参照)、上限到達による中断(Cap interruption 参照)。反例は Registry availability と動力の認証 — 時間で自己回復しない故障なので環境事象ではなく、確認 question が立つ。新しい不成立をどちらに置くかは、自己回復するかと、この3条件を満たせるかで決める(2026-10-30 の grilling、issue #2704 / ADR 0328)。
+時間で自己回復する、盤面の外の事情による pickup の不成立。失敗ではないので failure question も失敗統計も触れず、人間を呼ばずに skip する。ただし skip が「失うのは回復可能な待ち時間だけ」の交換(Throttle 参照)であり続けるには3つの条件が要る: **除外が最も狭い単位であること**(poll 全体ではなく、その事象で走れない task の集合だけ)、**待ちが有界であること**(再開時刻か、続けば人間に届く時間の線)、**成功に数えないこと**(skip した poll が別の計測を戻さない)。例は Throttle(Provider / model 単位の除外、catch-up 時刻の再開)、issue 展開の一時的失敗(GitHub を読む task の集合の除外、10分の線の question — Issue-backed task 参照)、上限到達による中断(Cap interruption 参照)。反例は Registry availability と動力の認証 — 時間で自己回復しない故障なので環境事象ではなく、確認 question が立つ。依存を待つこと(依存 参照)は環境事象でも故障でもない —— 盤面の仕事の順序で、待ちに時間の上限は無く、続いても人間を呼ばない(2026-12-26 の grilling、issue #4735 / ADR 0528)。新しい不成立をどちらに置くかは、自己回復するかと、この3条件を満たせるかで決める(2026-10-30 の grilling、issue #2704 / ADR 0328)。
 
 ## Throttle(スロットル)
 

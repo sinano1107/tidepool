@@ -1,5 +1,7 @@
 # 子は親と同じ workspace に居て、別の workspace への分解は分解元つきの根になり、分解元は計画の work なら委譲の親、それ以外なら文脈だけを運ぶ
 
+**Status 追記: 決定4 の委譲の読み手に、依存(issue の blocked-by を待つこと)が加わる —— 委譲の側の親子をたどって計画の work へ下る([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md) 決定4、2026-12-26、issue #4735)。**
+
 2026-11-19 の grilling(issue #1796)で決定。`parent_id` は2種類の読み手に読まれている —— 委譲の読み手(親の文脈を子に渡す、親が子を
 待ち完了を拒む、決着した子の成果を受け取る、分解の判断ごとの abandon・前提の破綻・cancel の cascade)と、中身の読み手(子の中身を親の
 タスクブランチへ返す系譜、完了時レビューの根、着地、登録の床)。ADR 0372 決定4 の後、別の workspace の子の中身は親のブランチに入らず自分の
