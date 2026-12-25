@@ -168,6 +168,7 @@ import { wrapReferencesInBackticks } from "./github-body.js";
 import { countHeldCheckout } from "./held-checkout.js";
 import { type InstructionVersion, type InstructionWrite, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import { branchCutShaOf, type JudgedTip, judgedTip, judgeIntakeInstructions, pathsWrittenByTask, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
+import { NamedPlaceSideError } from "./named-place-side-error.js";
 import {
   assertHeadRemoteMatchesDeclaration,
   assertNotShallow,
@@ -673,6 +674,7 @@ const CHECKOUT_LAYOUT = {
 } as const;
 
 export { CheckoutHostError } from "./git.js";
+export { NamedPlaceSideError };
 
 /** ADR 0356 決定2: 番地 `at` に自分の git directory を空の template から作り、`from`(既定は名前の場所)の `source`(ref の名前か sha)を
  *  ローカルの `branch` へ fetch して checkout する。ADR 0481 決定6 の取り置きは `refspecs` で一緒に引く。
@@ -1237,12 +1239,6 @@ export class RoomCopyStrictError extends Error {
   constructor(readonly reason: string, options?: ErrorOptions) {
     super(`the probe's environment fails the board's strict check: ${reason}`, options);
   }
-}
-
-/** ADR 0433 決定4: 盤面が名前の場所の状態を観測して投げる失敗 —— 名前の場所を直せば通る。fetch の失敗(`NamedPlaceFetchError`)の読み手は
- *  子の型だけを読む: 文の整形と拒否が違う。 */
-export class NamedPlaceSideError extends Error {
-  static readonly [FAILURE_FAMILY]: FailureFamily = "namedPlaceSide";
 }
 
 /** ADR 0492 決定1: merge back の conflict —— 内容の状態で、名前の場所の故障ではない。止めるのは書く先だけで、workspace の Quarantine にしない。

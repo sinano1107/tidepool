@@ -344,3 +344,23 @@ it("書いたが gh の出力が読めない起票とコメントは、書いた
   expect((await api(t.baseUrl, "GET", "/api/tasks")).json.filter((row: any) => row.type === "question" && row.parent_id === task.id)).toEqual([]);
   await client.close();
 });
+
+it("コメント編集だけを開くと comment_id が必須で段を説明する", async () => {
+  const client = await pickUp(await boot({ request: ["comment_edit:task"], profile: WRITER }), queueWork(t, "correct"));
+  const tool = (await client.listTools()).tools.find(tool => tool.name === "gh_issue_comment")!;
+  expect(tool.inputSchema.required).toContain("comment_id");
+  expect(tool.description).toContain("comment_edit:task");
+  await client.close();
+});
+
+it("追記だけを開くと comment_id を伏せ、渡された編集を追記に変えない", async () => {
+  const declare = await boot({ request: ["issue_comment"], profile: WRITER });
+  const client = await pickUp(declare, queueWork(t, "append"));
+  t.github.scriptIssue(12, { title: "bug", body: "steps", comments: [] });
+  const tool = (await client.listTools()).tools.find(tool => tool.name === "gh_issue_comment")!;
+  expect(tool.inputSchema.properties).not.toHaveProperty("comment_id");
+  const result = await client.callTool({ name: "gh_issue_comment", arguments: { number: 12, body: "edit", comment_id: "IC_12_1" } });
+  expect(result.isError).toBe(true);
+  expect(t.github.issueComments).toEqual([]);
+  await client.close();
+});

@@ -1,10 +1,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
-import { FAILURE_FAMILY, type FailureFamily } from "../src/failure-family.js";
 import { BUNDLES, FAILED_READS, FAILURE_TABLE } from "../src/failure-table.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { CheckoutHostError, CheckoutUnreadableError, CopyOverLimitError, GitOutOfSpaceError, GitToolError, UnreadableRefError, WorktreeStatusError } from "../src/git.js";
+import { RemoteLacksObjectError, RemoteSideError } from "../src/github-auth.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { InvalidAgentDefinitionError, UnknownAgentError } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -28,10 +28,11 @@ import {
 const reef = { name: "reef", path: "/reef" };
 const stop = { quarantine: "registryUnreadable" as const, value: null, reason: "the registry does not parse" };
 
-/** A real instance per family, under its name in GLOSSARY.md「失敗の族」. remote の側の失敗 is absent: no type carries it yet (#3999). */
+/** A real instance per family, under its name in GLOSSARY.md「失敗の族」. */
 const FAMILIES: Record<string, Error> = {
   "名前の場所の側の失敗": new NamedPlaceSideError("diverged"),
   "git の道具の失敗": new GitToolError("git failed"),
+  "remote の側の失敗": new RemoteSideError("unreachable"),
   "host の失敗": new CheckoutHostError("no checkout"),
   "上限を超える写し": new CopyOverLimitError(1),
   "止まりを立て済みの失敗": new RegistryUnreadableError(stop),
@@ -80,6 +81,7 @@ it("slot を握った後の pickup の門が受けた失敗の行き先と出所
   expect(column("pickupGate")).toEqual([
     "名前の場所の側の失敗: guidedPlaceQuarantine(届かない)",
     "git の道具の失敗: guidedPlaceQuarantine(決定 0433 決定3)",
+    "remote の側の失敗: guidedPlaceQuarantine(届かない)",
     "host の失敗: passOn(決定 0433 決定5)",
     "上限を超える写し: passOn(決定 0477 決定3)",
     "止まりを立て済みの失敗: passOn(決定 0444 決定3)",
@@ -113,6 +115,7 @@ it("準備が受けた失敗の行き先と出所", () => {
   expect(column("pickupPreparation")).toEqual([
     "名前の場所の側の失敗: guidedPlaceQuarantine(遅れ 0443 #3945)",
     "git の道具の失敗: guidedPlaceQuarantine(決定 0433 決定3)",
+    "remote の側の失敗: guidedPlaceQuarantine(決定 0443 決定2)",
     "host の失敗: passOn(決定 0433 決定5)",
     "上限を超える写し: passOn(決定 0477 決定3)",
     "止まりを立て済みの失敗: passOn(決定 0444 決定3)",
@@ -137,6 +140,7 @@ it("worker が走らなかった pickup の外側の catch が受けた失敗の
   expect(column("pickupNeverRan")).toEqual([
     "名前の場所の側の失敗: spawnFailed(写し #5099)",
     "git の道具の失敗: spawnFailed(写し #5099)",
+    "remote の側の失敗: spawnFailed(届かない)",
     "host の失敗: spawnFailed(決定 0433 決定5)",
     "上限を超える写し: spawnFailed(決定 0477 決定3)",
     "止まりを立て済みの失敗: raisedStop(決定 0444 決定3)",
@@ -174,6 +178,7 @@ it.each<[Stage, string, Record<string, string>, string]>([
     "どの族にも属さない失敗": "guidedPlaceQuarantine(写し #5081)",
   }, "guidedPlaceQuarantine"],
   ["pickupPlaceRead", "入口を通った head の名前の場所の読み", {
+    "remote の側の失敗": "guidedPlaceQuarantine(決定 0443 決定2)",
     "git の道具の失敗": "guidedPlaceQuarantine(写し #5081)",
     "host の失敗": "guidedPlaceQuarantine(写し #5081)",
     "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
@@ -208,6 +213,7 @@ it.each<[Stage, string, Record<string, string>, string]>([
     "どの族にも属さない失敗": "passOn(決定 0294 決定1)",
   }, "passOn"],
   ["issueExpansion", "読めなかった issue", {
+    "remote の側の失敗": "countFailure(決定 0328 決定3)",
     "drift": "countFailure(写し #4091)",
     "gh の版の不一致": "raisedStop(決定 0402 決定4)",
     "宣言と実態のずれ": "countFailure(写し #4091)",
@@ -227,6 +233,7 @@ it.each<[Stage, string, Record<string, string>, string]>([
     "どの族にも属さない失敗": "logged(決定 0405 決定3)",
   }, "logged"],
   ["resolverReread", "解き手の pickup の直前の PR の読み直し", {
+    "remote の側の失敗": "resolverWaits(写し #5112)",
     "止まりを立て済みの失敗": "resolverWaits(写し #5034)",
     "drift": "resolverWaits(写し #5112)",
     "repo の食い違い": "stopRoot(決定 0399 決定5)",
@@ -335,6 +342,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
 
 it.each<[Stage, string, string, Record<string, string>]>([
   ["autoMergeTick", "無人 merge の tick", "logged", {
+    "remote の側の失敗": "logged(決定 0229 決定3)",
     "止まりを立て済みの失敗": "logged(写し #3840)",
     "drift": "logged(写し #5112)",
     "repo の食い違い": "stopRoot(決定 0399 決定5)",
@@ -344,6 +352,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "どの族にも属さない失敗": "logged(決定 0229 決定1)",
   }],
   ["outsideScan", "merge question と external の走査", "logged", {
+    "remote の側の失敗": "logged(決定 0229 決定3)",
     "止まりを立て済みの失敗": "logged(写し #3840)",
     "drift": "logged(写し #5112)",
     "repo の食い違い": "stopRoot(決定 0399 決定5)",
@@ -353,6 +362,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "どの族にも属さない失敗": "logged(決定 0229 決定1)",
   }],
   ["autoMergeFire", "無人 merge を撃つ手", "mergeFailed", {
+    "remote の側の失敗": "mergeFailed(写し #3946)",
     "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
     "drift": "mergeFailed(写し #3946)",
     "repo の食い違い": "passOn(決定 0399 決定5)",
@@ -368,6 +378,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "どの族にも属さない失敗": "promotionFailure(決定 0433 決定8)",
   }],
   ["ciRerun", "CI の run の再実行", "logged", {
+    "remote の側の失敗": "logged(写し #5112)",
     "止まりを立て済みの失敗": "logged(写し #5034)",
     "drift": "logged(写し #5112)",
     "repo の食い違い": "passOn(決定 0399 決定5)",
@@ -388,6 +399,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
   }],
   ["rootLanding", "根の失敗の境界", "promotionFailure", {
+    "remote の側の失敗": "promotionFailure(決定 0443 決定6)",
     "名前の場所の側の失敗": "promotionFailure(写し #3946)",
     "git の道具の失敗": "promotionFailure(写し #3946)",
     "host の失敗": "promotionFailure(写し #5073)",
@@ -403,6 +415,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
   }],
   ["rootPass", "根ごとの catch", "promotionFailure", { "どの族にも属さない失敗": "promotionFailure(決定 0403 決定3)" }],
   ["laterWorkComment", "PR へのコメント", "failureRecorded", {
+    "remote の側の失敗": "failureRecorded(写し #5129)",
     "止まりを立て済みの失敗": "failureRecorded(写し #5034)",
     "drift": "failureRecorded(写し #5129)",
     "repo の食い違い": "failureRecorded(写し #5129)",
@@ -420,6 +433,7 @@ it("書く先の pass の merge back の段は、資源の故障を呼び手へ�
   expectColumn("mergeBackCarry", "stopDelivery", {
     "名前の場所の側の失敗": "passOn(決定 0492 決定1)",
     "git の道具の失敗": "passOn(決定 0492 決定1)",
+    "remote の側の失敗": "passOn(決定 0492 決定1)",
     "host の失敗": "passOn(決定 0492 決定1)",
     "上限を超える写し": "passOn(決定 0477 決定3)",
     "止まりを立て済みの失敗": "stopDelivery(遅れ 0444 決定1 #5033)",
@@ -432,19 +446,10 @@ it("書く先の pass の merge back の段は、資源の故障を呼び手へ�
   });
 });
 
-it("remote の側の失敗は、型が付けば、書く先の pass では配達の停止でなく workspace の停止になる(ADR 0492 決定1)", () => {
-  // No type carries the family yet (#3999)
-  class RemoteSideError extends Error {
-    static readonly [FAILURE_FAMILY]: FailureFamily = "remoteSide";
-  }
-  expect([destination("mergeBackCarry", new RemoteSideError()), destination("writeTargetPass", new RemoteSideError())]).toEqual(["passOn", "placeQuarantine"]);
-  expect([FAILURE_TABLE.mergeBackCarry, FAILURE_TABLE.mergeBackPass, FAILURE_TABLE.writeTargetPass].map(({ remoteSide }) => provenance(remoteSide.from)))
-    .toEqual(["決定 0492 決定1", "決定 0370 決定1", "決定 0492 決定1"]);
-});
-
 it("書く先の pass の残りの2段は、型に依らず、比べる前の失敗なら ref を比べてから投げ、投げられた失敗で workspace を止める", () => {
   expectColumn("mergeBackPass", "compareRefsFirst", {
     "git の道具の失敗": "compareRefsFirst(決定 0370 決定1)",
+    "remote の側の失敗": "compareRefsFirst(決定 0370 決定1)",
     "host の失敗": "compareRefsFirst(決定 0370 決定1)",
     "止まりを立て済みの失敗": "compareRefsFirst(写し #5033)",
     "動いた ref": "compareRefsFirst(決定 0370 決定1)",
@@ -456,6 +461,7 @@ it("書く先の pass の残りの2段は、型に依らず、比べる前の失
   });
   expectColumn("writeTargetPass", "placeQuarantine", {
     "git の道具の失敗": "placeQuarantine(決定 0492 決定1)",
+    "remote の側の失敗": "placeQuarantine(決定 0492 決定1)",
     "host の失敗": "placeQuarantine(決定 0492 決定1)",
     "止まりを立て済みの失敗": "placeQuarantine(遅れ 0444 決定1 #5033)",
     "動いた ref": "placeQuarantine(決定 0370 決定1)",
@@ -487,6 +493,7 @@ it("後始末の手は、registry の止まりを立て済みの失敗だけを 
 
 it("後始末の解放の段は、型に依らず名前の場所を止める", () => {
   expectColumn("taskCheckoutRelease", "placeQuarantine", {
+    "remote の側の失敗": "placeQuarantine(決定 0443 決定2)",
     "名前の場所の側の失敗": "placeQuarantine(決定 0433 決定4)",
     "git の道具の失敗": "placeQuarantine(決定 0433 決定3)",
     "host の失敗": "placeQuarantine(遅れ 0433 決定5 #3944)",
@@ -498,7 +505,6 @@ it("後始末の解放の段は、型に依らず名前の場所を止める", (
     "所属の印の食い違い": "placeQuarantine(決定 0436 決定4)",
     "どの族にも属さない失敗": "placeQuarantine(遅れ 0433 決定2 #3944)",
   });
-  expect(FAILURE_TABLE.taskCheckoutRelease.remoteSide).toEqual({ to: "placeQuarantine", from: { kind: "decided", adr: "0443 決定2" } });
 });
 
 it("task の checkout の作業を運ぶ段は、読めない checkout・上限を超える写し・host の失敗を自分で引き受け、残りを呼び手へ通す", () => {
@@ -549,7 +555,7 @@ it("運べない作業になるのは読めない checkout だけで、取り置
 it("束になった失敗は、merge back の段だけが中を見て、1つでも資源の故障があれば(入れ子でも)呼び手へ通す。ほかの段はどれも、どの族にも属さない失敗として送る", () => {
   const bug = new TypeError("a board bug");
   const holding = (error: Error) => new AggregateError([bug, new AggregateError([error])]);
-  const resources = ["名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "上限を超える写し", "動いた ref", "drift"];
+  const resources = ["名前の場所の側の失敗", "git の道具の失敗", "remote の側の失敗", "host の失敗", "上限を超える写し", "動いた ref", "drift"];
 
   expect(Object.keys(FAMILIES).filter((name) => destination("mergeBackCarry", holding(FAMILIES[name]!)) === "passOn")).toEqual(resources);
 
@@ -585,6 +591,7 @@ it("門の包みは中身の族で行き先が決まり、行き先の実行は�
 it.each([
   ["NamedPlaceFetchError", "名前の場所の側の失敗", new NamedPlaceFetchError("fetch")],
   ["GitOutOfSpaceError", "host の失敗", new GitOutOfSpaceError("full")],
+  ["RemoteLacksObjectError", "remote の側の失敗", new RemoteLacksObjectError("1".repeat(40), "not our ref", {})],
   ["UnreadableRefError", "git の道具の失敗", new UnreadableRefError("a broken ref")],
   ["InvalidAgentDefinitionError", "解決できない agent", new InvalidAgentDefinitionError("tako", "no provider")],
   ["WorkerTreeGitTimeoutError", "読めない checkout", new WorkerTreeGitTimeoutError("status", 1, "")],
@@ -621,7 +628,7 @@ it("決定と遅れの欄が指す ADR は、表でも読みの宣言でも実�
 it("GLOSSARY.md「失敗の族」が名付けた族と表の行は、過不足なく対応する", () => {
   const glossary = readFileSync(new URL("../GLOSSARY.md", import.meta.url), "utf8");
   const section = glossary.split(/^## /m).find((text) => text.startsWith("失敗の族"))!;
-  const rowOf = (name: string) => (name === "remote の側の失敗" ? "remoteSide" : FAMILIES[name] ? failureFamilyOf(FAMILIES[name]) : `${name} has no row`);
+  const rowOf = (name: string) => (FAMILIES[name] ? failureFamilyOf(FAMILIES[name]) : `${name} has no row`);
   const named = [...section.matchAll(/\*\*(.+?)\*\*/g)].map(([, name]) => rowOf(name!));
   expect(named.sort()).toEqual(Object.keys(FAILURE_TABLE.gateWrapper).sort());
 });
@@ -654,7 +661,7 @@ it("積み残しの比較の読みは、どの族も「比べられない」に�
       "写し #5112": ["止まりを立て済みの失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
       "写し #5078": ["どの族にも属さない失敗"],
       "届かない": [
-        "名前の場所の側の失敗", "上限を超える写し", "動いた ref", "gh の版の不一致", "最初の撮りの確認に落ちた失敗", "最初の撮りの確認で名前を引けなかった失敗",
+        "名前の場所の側の失敗", "remote の側の失敗", "上限を超える写し", "動いた ref", "gh の版の不一致", "最初の撮りの確認に落ちた失敗", "最初の撮りの確認で名前を引けなかった失敗",
         "解決できない agent", "記録の器が書けない失敗", "帰り先の無い系譜", "所属の印の食い違い", "読めない checkout",
       ],
     },
@@ -665,11 +672,11 @@ it("積み残しの比較の読みは、どの族も「比べられない」に�
 it("PR の head の取得の読みは、止まりを立て済みの失敗と宣言が覚えた repo と違う失敗を通し、残りを「取れない」に数える", () => {
   expect(declared("prHeadFetch")).toEqual({
     unreadable: {
-      "決定 0387 決定1": ["git の道具の失敗", "host の失敗"],
-      "写し #5112": ["drift", "repo の食い違い", "宣言と実態のずれ"],
+      "決定 0387 決定1": ["git の道具の失敗", "remote の側の失敗", "host の失敗"],
+      "写し #5112": ["名前の場所の側の失敗", "drift", "repo の食い違い", "宣言と実態のずれ"],
       "写し #5078": ["どの族にも属さない失敗"],
       "届かない": [
-        "名前の場所の側の失敗", "上限を超える写し", "動いた ref", "gh の版の不一致", "最初の撮りの確認に落ちた失敗", "最初の撮りの確認で名前を引けなかった失敗",
+        "上限を超える写し", "動いた ref", "gh の版の不一致", "最初の撮りの確認に落ちた失敗", "最初の撮りの確認で名前を引けなかった失敗",
         "解決できない agent", "記録の器が書けない失敗", "帰り先の無い系譜", "所属の印の食い違い", "読めない checkout",
       ],
     },
@@ -680,6 +687,7 @@ it("PR の head の取得の読みは、止まりを立て済みの失敗と宣�
 it("issue の読みは、止まりを立て済みの失敗と2つの repo の食い違いを通し、残りを「読めない」に数える", () => {
   expect(declared("issueRead")).toEqual({
     unreadable: {
+      "決定 0328 決定1": ["remote の側の失敗"],
       "決定 0402 決定3": ["gh の版の不一致"],
       "写し #4091": ["drift", "宣言と実態のずれ"],
       "写し #5078": ["どの族にも属さない失敗"],
@@ -769,6 +777,7 @@ const UNCLASSIFIED = "どの族にも属さない失敗";
 
 it.each<[Declared, string, Record<string, string[]>, string[]]>([
   ["openPrState", "走査が読む PR の状態", {
+    "決定 0229 決定3": ["remote の側の失敗"],
     "決定 0378 決定8": ["宣言が覚えた repo と違う失敗"],
     "決定 0402 決定3": ["gh の版の不一致"],
     "写し #5034": ["止まりを立て済みの失敗"],
@@ -776,31 +785,33 @@ it.each<[Declared, string, Record<string, string[]>, string[]]>([
     "写し #5078": [UNCLASSIFIED],
   }, ["repo の食い違い"]],
   ["prStatus", "PR の状態と CI", {
+    "決定 0229 決定3": ["remote の側の失敗"],
     "写し #5034": ["止まりを立て済みの失敗"],
     "写し #5112": ["drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["gh の版の不一致"]],
   ["ciFailureLogs", "失敗したジョブのログ", {
     "写し #5034": ["止まりを立て済みの失敗"],
-    "写し #5112": ["drift", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5112": ["remote の側の失敗", "drift", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["repo の食い違い", "gh の版の不一致"]],
   ["forkPrCredentials", "fork PR の設定", {
+    "決定 0395 決定6": ["remote の側の失敗"],
     "写し #5034": ["止まりを立て済みの失敗"],
     "写し #5112": ["drift", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致"]],
   ["queuedPrContent", "キューの PR の内容の比較", {
-    "決定 0242 決定3": ["git の道具の失敗", "host の失敗"],
-    "写し #5112": ["drift", "宣言と実態のずれ"],
+    "決定 0242 決定3": ["git の道具の失敗", "remote の側の失敗", "host の失敗"],
+    "写し #5112": ["名前の場所の側の失敗", "drift", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗"]],
   ["questionCommitFetch", "merge question のために取る commit", {
-    "写し #5112": ["git の道具の失敗", "host の失敗", "drift", "宣言と実態のずれ"],
+    "写し #5112": ["名前の場所の側の失敗", "git の道具の失敗", "remote の側の失敗", "host の失敗", "drift", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致"]],
   ["openedPrState", "開いた PR の読み返し", {
-    "写し #5112": ["drift", "宣言と実態のずれ"],
+    "写し #5112": ["remote の側の失敗", "drift", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致"]],
   ["refValue", "1つの ref", { "写し #5078": [UNCLASSIFIED] }, ["git の道具の失敗", "host の失敗"]],
@@ -856,13 +867,13 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["mergeDial", "根の merge の dial の読み", { "写し #5034": ["止まりを立て済みの失敗"], "写し #5112": ["解決できない agent"], "写し #5078": [UNCLASSIFIED] }],
   ["outsideCommits", "盤面の知らない commit の列挙", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["headBeforePush", "push の前の head の読み", {
-    "決定 0376 決定2": ["git の道具の失敗", "host の失敗"],
+    "決定 0376 決定2": ["git の道具の失敗", "remote の側の失敗", "host の失敗"],
     "写し #5034": ["止まりを立て済みの失敗"],
-    "写し #5112": ["drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5112": ["名前の場所の側の失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }],
   ["failedPushHead", "落ちた push の後の head の読み", {
-    "写し #5112": ["git の道具の失敗", "host の失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5112": ["名前の場所の側の失敗", "git の道具の失敗", "remote の側の失敗", "host の失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
     "写し #5034": ["止まりを立て済みの失敗"],
     "写し #5078": [UNCLASSIFIED],
   }],
@@ -900,7 +911,8 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["deletionCommit", "削除の扉の commit の読み", { "決定 0427 決定1": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["checkoutRemote", "checkout の remote の設定の読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "読めない checkout"], "写し #5078": [UNCLASSIFIED] }],
   ["checkoutOriginValue", "網に出る呼び出しの名義を決める origin の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
-  ["registryRefresh", "registry の refresh", { "決定 0052 決定5": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["registryRefresh", "registry の refresh", { "決定 0052 決定5": ["git の道具の失敗", "remote の側の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["installationToken", "仲介が repo の token を出すかの読み", { "決定 0093 決定8": ["remote の側の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["registryDefaultBranch", "registry clone の origin/HEAD の読み", { "決定 0427 決定2": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["githubOperationSurface", "task に開いた GitHub の操作の読み", {
     "写し #5034": ["止まりを立て済みの失敗"],
@@ -930,7 +942,6 @@ it.each<[Declared, string]>([
   ["closedTranscript", "決定 0432 決定1"],
   ["closedStderrTail", "写し #5078"],
   ["sessionDirNames", "写し #5078"],
-  ["installationToken", "写し #5078"],
   ["untrustedPath", "写し #5078"],
   ["copiedFileSize", "写し #5078"],
   ["freeSpace", "写し #5078"],

@@ -633,6 +633,16 @@ export function outOfSpace(dir: string, cause: unknown): boolean {
   return saysOutOfSpace(cause) || noFreeSpace(dir);
 }
 
+/** ADR 0443 決定4: `dir` に書く fs の手 —— disk が満ちて落ちれば、そこで走る git と同じ判定で host の失敗にし、ほかの失敗はそのまま投げる。 */
+export function hostDiskStep<T>(dir: string, step: () => T): T {
+  try {
+    return step();
+  } catch (cause) {
+    if (!outOfSpace(dir, cause)) throw cause;
+    throw new CheckoutHostError(`the host is out of space: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
 /** 容量切れで落ちた `dir` の fs で尽きたもの。今の空きから言えなければ容量。transaction の最初の書き込みの後に落ちた git も訊くので catch を自分で
  *  持ち、何を数えるかは `FAILED_READS.freeSpace` が言う。 */
 function exhaustedAt(dir: string): keyof AreaAmounts {
@@ -1371,7 +1381,11 @@ export function workerRepoGitUntil(deadline: number, cwd: string, args: string[]
 /** Node は cwd が無いときも git が PATH に無いときも在り処を言わない「spawnSync git ENOENT」だけを投げ、それが quarantine の理由にそのまま
  *  載る(issue #2722)—— cwd が無いほうだけを在り処を名指す git の道具の失敗(ADR 0433 決定3)にする。 */
 const missingCwd = (code: string | undefined, cwd: string, args: string[], cause: unknown) =>
-  code === "ENOENT" && !existsSync(cwd) ? new GitToolError(`\`git ${subcommandOf(args)}\` cannot run: the directory ${cwd} does not exist`, { cause }) : undefined;
+  code === "ENOENT" && !existsSync(cwd) ? missingDirectory(args, cwd, { cause }) : undefined;
+
+/** その失敗そのもの —— clone は cwd でなく宛先の親が無いことを、撃つ前にこれで言う(ADR 0443 決定4)。 */
+export const missingDirectory = (args: string[], dir: string, options?: ErrorOptions) =>
+  new GitToolError(`\`git ${subcommandOf(args)}\` cannot run: the directory ${dir} does not exist`, options);
 
 /** The fields a failed git call carries — `execFileSync`'s, or `gitReporting`'s `status` and `stderr`. */
 type GitToolFields = Pick<GitToolError, "status" | "stderr" | "stdout" | "code" | "pid">;
@@ -1400,7 +1414,7 @@ function gitFailure(cwd: string, args: string[], err: Error & GitToolFields, net
     // `stderr` と `code` も持つ —— 写す段の `outOfSpace` が同じ欄で読む。staging と写す段はこの型を見て段の文で包み直す
     return Object.assign(new GitOutOfSpaceError(`the host is out of space: ${message}`), { code, stderr, ranOut: { at: cwd, resource: exhaustedAt(cwd) } });
   }
-  // ADR 0441 決定4: 網に出る git の一般の失敗の型は #3999 が決める —— git が投げたまま返す
+  // ADR 0441 決定4: 網に出る git の一般の失敗は git が投げたまま返す —— remote の側の失敗の型は github-auth が付ける(ADR 0443 決定1)
   return network ? err : Object.assign(new GitToolError(message), { status, stderr, stdout, code, pid, args });
 }
 

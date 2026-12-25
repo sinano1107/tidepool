@@ -17,6 +17,7 @@ import {
   type GitRemote,
   type GitSource,
   originRepo,
+  RemoteSideError,
   remoteTrackingRef,
   sourceCheckout,
 } from "./github-auth.js";
@@ -169,6 +170,10 @@ export const GITHUB_OPERATION_CLASSES = {
   issue_create: "external_append",
   issue_comment: "external_append",
   dependency_add: "external_append",
+  "comment_edit:session": "external_append",
+  "comment_edit:task": "external_append",
+  "comment_edit:agent": "external_append",
+  "comment_edit:any": "external_write",
 } as const satisfies Record<string, OutwardCeiling>;
 export type GitHubOperation = keyof typeof GITHUB_OPERATION_CLASSES;
 export const isGitHubOperation = (name: unknown): name is GitHubOperation => typeof name === "string" && Object.hasOwn(GITHUB_OPERATION_CLASSES, name);
@@ -686,7 +691,7 @@ export function remoteBranchSha(source: GitSource, auth: GitHubAuth | undefined,
  *  token は呼び手が温めておく。 */
 export function fetchBranchCopy(source: GitSource, auth: GitHubAuth | undefined, branch: string, writeRef: RefWriter): void {
   const sha = remoteBranchSha(source, auth, branch);
-  if (!sha) throw new Error(`origin has no branch ${branch}`);
+  if (!sha) throw new RemoteSideError(`origin has no branch ${branch}`);
   const copy = remoteTrackingRef(branch);
   writeRef(copy, sha, () => {
     fetchCommit(source, auth, sha);

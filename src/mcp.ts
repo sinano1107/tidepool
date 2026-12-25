@@ -20,7 +20,7 @@ import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from 
 import { CheckoutUnreadableError, CopyOverLimitError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
-import { GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
+import { commentEditScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
@@ -1643,16 +1643,28 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
   if (githubVerbs.includes("gh_issue_comment")) {
+    const scope = commentEditScope(githubOperations);
+    const append = githubOperations.includes("issue_comment");
+    const commentId = z.string().min(1);
     server.registerTool(
       "gh_issue_comment",
-      githubToolConfig("gh_issue_comment", githubOperations, {
-        issue_comment: {
-          description:
-            "Comment on an issue of this task's repository by number, like `gh issue comment`, and return the comment's id and URL. " +
-            "The board appends a line naming you and this task to the body.",
-          inputSchema: { number: z.number().int().positive(), body: z.string() },
+      {
+        description: [
+          append && "Post a comment on an issue of this repository by number.",
+          scope && `Pass comment_id from gh_issue_view to replace a comment (${scope}, up to ${{
+            "comment_edit:session": "this session",
+            "comment_edit:task": "this task",
+            "comment_edit:agent": "your own comments across tasks",
+            "comment_edit:any": "any writer",
+          }[scope]}). Board door comments are protected.`,
+          "The board appends a line naming you and this task and returns the comment's id and URL.",
+        ].filter(Boolean).join(" "),
+        inputSchema: {
+          number: z.number().int().positive(),
+          body: z.string(),
+          ...(scope && { comment_id: append ? commentId.optional() : commentId }),
         },
-      }),
+      },
       async (args) => githubVerb({ verb: "gh_issue_comment", args }),
     );
   }

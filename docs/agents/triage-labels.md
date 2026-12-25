@@ -42,8 +42,9 @@ the board's 「優先順位」 (a task's `quality` / `cost` key, ADR 0114) is a 
 The exception is a `/wayfinder` map and its tickets: they carry only `wayfinder:` labels, because they
 hold decisions, not work queued against the gate.
 
-**Current gate: the code consolidation landed and run on the real board — #5098** (the previous gate, #4463, was ten
-consecutive implementation delegations through the board alone). The issue body says what closes it. When the gate is
+**Current gate: a set of dependent issues run through the board with no human or session beside it, then the code
+consolidation landed and run on the real board — #5098** (ADR 0527; the previous gate, #4463, was ten consecutive
+implementation delegations through the board alone). The issue body says what closes it. When the gate is
 passed, write the next gate on this line first, then relabel the open issues whose label the new meaning changes
 (ADR 0523); until then those labels are not read.
 
@@ -54,8 +55,8 @@ passed, write the next gate on this line first, then relabel the open issues who
 | `priority:low`    | Looked at after the gate. Not in any human queue until then.                                              |
 | (none)            | Forgotten. The sweep picks these first and labels them.                                                   |
 
-An issue goes on `high` in either of two ways (ADR 0523). The first is by name: it is one of the consolidation issues
-#5098 lists, or a spec or ticket written for one of them. The second is one of the five
+An issue goes on `high` in either of two ways (ADR 0523). The first is by name: it is one of the issues
+#5098 lists (the unattended run or the consolidation), or a spec or ticket written for one of them. The second is one of the five
 remaining tests of ADR 0474. Each asks what is lost, or what stops, while implementation is delegated to the board:
 
 1. **Fixing it needs a backfill or a reinterpretation of rows or registrations the board has already accumulated.**
@@ -76,7 +77,7 @@ A suspicion goes on `high` when it would meet a test if true. Its first step is 
 comes down (or closes) when the measurement says otherwise. A defect that only fires through an operation the
 human running the gate has chosen not to perform does not go on `high`. The list of those operations is the
 human's and is not kept here. A ticket split from a spec that is `high` by a test does not inherit its priority: test each
-ticket. That spec stays on `high` only while one of its tickets does. Tickets of a consolidation issue are all `high`, because
+ticket. That spec stays on `high` only while one of its tickets does. Tickets of an issue #5098 lists are all `high`, because
 the gate needs every one of them. No sub-ranking inside `high`: take the
 oldest `high` with no open blocker.
 

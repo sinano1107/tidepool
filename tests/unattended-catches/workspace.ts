@@ -58,6 +58,7 @@ export default [
   { fn: "untilRepaired", sites: ["catch reads UnreadableRefError; rethrows"], kind: "humanDoor", reason: "the answer that accepts a workspace's repair" },
   { fn: "keepAroundCandidates", sites: ["catch rewraps"], kind: "humanDoor", reason: "the answer that accepts a workspace's repair" },
   { fn: "fetchLostTargets>passThrough", sites: ["read WorkspaceRepoMismatchError", "read RemoteRepositoryMismatchError"], kind: "humanDoor", reason: "the answer that accepts a workspace's repair" },
+  { fn: "fetchLostTargets>saysLacking", sites: ["read RemoteLacksObjectError"], kind: "notAFamilyQuestion", reason: "asks whether the remote named this commit as one it lacks, not which family the failure is (ADR 0409 決定3)" },
   { fn: "fetchLostTargets>warm", sites: ["catch reads passThrough; rewraps; rethrows"], kind: "humanDoor", reason: "the answer that accepts a workspace's repair" },
   { fn: "fetchLostTargets>fetchFrom", sites: ["catch reads passThrough; folds; rethrows"], kind: "humanDoor", reason: "the answer that accepts a workspace's repair" },
   { fn: "knownPresence", sites: ["catch folds"], kind: "humanDoor", reason: "the answer that accepts a workspace's repair" },
