@@ -538,7 +538,7 @@ it.each([...BROKEN, ...FORMS.map(([form, breaks]) => [`書く先のブランチ�
   for (const branch of ["aaa", "keep"]) git(b.workbench, "branch", branch);
   const repair = breaks({ path: b.workbench }, ref);
 
-  await openingRefused(b.open, ref, `the board cannot read the workbench at ${b.workbench} (`);
+  await openingRefused(b.open, ref, `the board cannot read the workbench at ${workbenchPath(b.base, { workspace: b.ws.name })} (`);
 
   repair();
   await b.open();
