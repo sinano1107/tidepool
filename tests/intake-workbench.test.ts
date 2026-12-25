@@ -27,6 +27,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { openWorkspaceWorkbench } from "../src/workspace-create.js";
+import { looseHolding } from "./broken-refs.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
 import { commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, prepareAtPickup, seedTaskBranch, seedZeroPaddedTree, shimGit, WORKER_SPAWNED, withHistoryOnlyBlob, withLooseSub, withPushDuringWrap } from "./harness.js";
 import { completeThroughTaskCheckout, convergeOn } from "./landing-fixture.js";
@@ -670,6 +671,24 @@ it("名前の場所の値との比較が名前の場所の欠けで落ちれば�
 
   const refused = b.answer("take in");
   await expect(refused).rejects.toThrow(new RegExp(`^workspace ${b.ws.name}: the board cannot compare the workbench's tip with the named workspace: [\\s\\S]*${pending}`));
+  unchanged();
+});
+
+// ADR 0427 決定1・3: 読めないブランチを数え漏らして tip を通さない。扉は ref を名指して拒むだけで、Quarantine は立てない
+it("作業台が merge した未決着の task のブランチの loose ref が名前の場所で壊れていれば、取り込みは他の task の commit を見落とさずに、ref を名指して拒み、何も書かない", async () => {
+  const b = await board("intake-unreadable-branch");
+  await b.open();
+  git(b.workbench(), "merge", "--no-edit", `board/task/${b.pending.id}`);
+  const unchanged = b.unchanged();
+  const repair = looseHolding("garbage\n")(b.ws, `refs/heads/task/${b.pending.id}`);
+
+  const refused = b.answer("take in");
+  await expect(refused).rejects.toThrow(DomainError);
+  await expect(refused).rejects.toThrow(
+    new RegExp(`^workspace ${b.ws.name}: the board cannot compare the workbench's tip with the named workspace: git could not read a ref in [\\s\\S]*refs/heads/task/${b.pending.id}`),
+  );
+  expect(quarantineStops(b.db).workspaces).toEqual([]);
+  repair();
   unchanged();
 });
 

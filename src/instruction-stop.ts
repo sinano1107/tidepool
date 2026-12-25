@@ -2,7 +2,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { CompletionRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { latestEventOfTask, listEvents } from "./events.js";
-import { boardGit, diffTreeEntries, entryAt, type InstructionPlace, instructionTreeAt, isAncestor, resolvedCommit, type TreeDeltaEntry, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
+import { boardGit, diffTreeEntries, entryAt, type InstructionPlace, instructionTreeAt, isAncestor, resolvedCommit, type TreeDeltaEntry, taskBranchesHolding, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
 import {
   INSTRUCTION_APPROVAL_OPTIONS,
   INSTRUCTION_STOP_POLICY,
@@ -183,9 +183,7 @@ export function recordInstructionTrust(db: Db, workspace: string, entries: reado
 /** ADR 0448 決定1 / ADR 0382 決定4: 作業台で受けた commit が task に由来するのは、その task が分かれた後に書いた commit だけ。 */
 function onWorkerBranch(db: Db, place: Place, commit: string): boolean {
   if (!resolvedCommit(place, commit, boardGit)) return false;
-  const branches = boardGit(place.path, "for-each-ref", "--format=%(refname:strip=2)", `--contains=${commit}`, "refs/heads/task/");
-  return branches.split("\n").some((branch) => {
-    if (!branch) return false;
+  return taskBranchesHolding(place.path, [commit], boardGit).some((branch) => {
     const task = getTask(db, taskIdOfBranch(branch));
     if (!task || task.assignee === HUMAN_ACTOR_ID) return false;
     const fork = branchCutShaOf(db, task.id);

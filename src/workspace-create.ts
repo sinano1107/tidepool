@@ -8,7 +8,7 @@ import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import type { EventOrigin } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
-import { git, readCheckoutRemote } from "./git.js";
+import { git, readCheckoutRemote, refsOrAbsent, refsUnder, shortRef, UnreadableRefError } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type RepoSlug } from "./github.js";
 import {
   authedClone,
@@ -79,7 +79,6 @@ import {
   leftoverStateExit,
   openHumanContentWorkbench,
   openIntakeQuestionId,
-  refValues,
   removeHumanContentWorkbench,
   resolveExecutionWorkspace,
   UnknownWorkspaceError,
@@ -626,15 +625,15 @@ const reasonOf = (err: unknown): string => (err instanceof Error ? err.message :
  *  fast-forward で元へ戻す。同じ値をもう一度通す撃ち直しは、送れなかったものだけを送る。 */
 function sendTaskBranches(db: Db, workspace: WorkspaceConfig, headRepo: string, auth: GitHubAuth | undefined, now: Date): void {
   const id = headRepoId(workspace);
-  const records = headRepoRecordRef(id, "");
-  const sent = new Set(git(workspace.path, "for-each-ref", "--format=%(refname)", records).split("\n").map((ref) => ref.slice(records.length)));
-  const branches = [...refValues(git(workspace.path, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads/task/"))]
-    .filter(([branch]) => !sent.has(branch));
-  const writes = branches.map(([branch, sha]) => [headRepoRecordRef(id, branch), sha] as const);
   const failures: string[] = [];
   let sending = false;
   let unconfirmed: string | undefined;
   try {
+    const sent = refsUnder(workspace.path, headRepoRecordRef(id, ""));
+    const branches = [...refsUnder(workspace.path, "refs/heads/task/")]
+      .map(([ref, sha]) => [shortRef(ref), sha] as const)
+      .filter(([branch]) => !sent.has(headRepoRecordRef(id, branch)));
+    const writes = branches.map(([branch, sha]) => [headRepoRecordRef(id, branch), sha] as const);
     writeBoardRefs(db, workspace, writes, () => {
       sending = true;
       // shortcut: N synchronous pushes — an unreachable fork holds the board for up to N stall bounds (ADR 0334), upgrade if task branches pile up
@@ -647,9 +646,12 @@ function sendTaskBranches(db: Db, workspace: WorkspaceConfig, headRepo: string, 
       }
     }, { reason: "head_repo_send", taskId: null, at: now });
   } catch (err) {
-    // ADR 0526 決定4: 書く前の記録を読めなければ何も送っていない。
+    // ADR 0427 決定1 / ADR 0526 決定4: 記録やタスクブランチを読めなければ何も送っていない。
     // issue #5149: 済んだ操作は失敗と呼ばない —— 送った後に読み返せなければ、送れたものは送れたと言う
-    if (!sending) throw new HeadRepoTaskBranchesNotSentError(workspace.name, headRepo, `no task branch was sent to it: ${reasonOf(err)}.`);
+    if (!sending) {
+      const repair = err instanceof UnreadableRefError ? " Repair it by hand first." : "";
+      throw new HeadRepoTaskBranchesNotSentError(workspace.name, headRepo, `no task branch was sent to it: ${reasonOf(err)}.${repair}`);
+    }
     unconfirmed = reasonOf(err);
   }
   if (failures.length > 0) {
@@ -862,21 +864,18 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
   // `<sha>:<ref>` でそのまま押し、その写しを口に予告する(ADR 0243 / ADR 0066 決定4): tip を読み直す push だと、押した写しが予告と食い違う。
   // 無ければ `remote add` の手前で落ちる —— refspec の無い push を撃たない
   const branch = protectedBranch({ ...declaration, branch: fresh.branch });
-  let sha: string;
-  try {
-    sha = git(dir, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
-  } catch {
-    throw new ProtectedBranchMissingError(name, branch, dir);
-  }
+  const protectedRef = `refs/heads/${branch}`;
+  const sha = refsOrAbsent(dir, [protectedRef]).get(protectedRef);
+  if (!sha) throw new ProtectedBranchMissingError(name, branch, dir);
+  // ADR 0066 決定5 の Status 追記(#3197): 巻き戻しの戻す先は、書く前に checkout にあった写しの値。基準の行は使わない —— 落ちて
+  // 残った行は次の比較まで残り(ADR 0351 決定4)、次の予告はその上に重なる(ADR 0373 決定3・5)ので、行からは戻す先が1つに決まらない
+  const readCopies = () => refsUnder(dir, remoteTrackingRef(""));
+  const priorCopies = readCopies();
   // ADR 0436 決定3・4: 名前の場所に書く(`remote add`・push の写し)直前の照合 —— 手編集で registry に入った名前の場所は登録の扉を通らない。
   // 拒まれた publish が印を残さないよう、ほかの拒否の後に置く
   assertWorkspaceBelongingMark(deps.db, declaration, deps.boardState?.homeId, now());
   const branches = [[branch, sha] as const];
   const writes = branches.map(([branch, sha]) => [remoteTrackingRef(branch), sha] as const);
-  // ADR 0066 決定5 の Status 追記(#3197): 巻き戻しの戻す先は、書く前に checkout にあった写しの値。基準の行は使わない —— 落ちて
-  // 残った行は次の比較まで残り(ADR 0351 決定4)、次の予告はその上に重なる(ADR 0373 決定3・5)ので、行からは戻す先が1つに決まらない
-  const readCopies = () => refValues(git(dir, "for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin/"));
-  const priorCopies = readCopies();
   const { githubAuth } = deps;
   // 巻き戻しも口の内側に置く —— 畳みは写しを戻した後の ref を読み返して2択で畳む(ADR 0243 決定2)
   let published = false;

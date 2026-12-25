@@ -1290,6 +1290,29 @@ export function everyRef(cwd: string, format = "--format=%(refname)"): string {
   return readingRefs(cwd, "a ref", () => gitListing(cwd, ["for-each-ref", format]));
 }
 
+/** `"<値> <refname>"` の行の集まりを refname → 値 に。値は objectname、symref の行では `symref=<指し先>`、盤面が
+ *  予告している行では `<old>|<new>`(ADR 0243 決定1)。無い側は空文字で綴る —— 作成の予告は `|<new>` になる。 */
+export function refValues(snapshot: string): Map<string, string> {
+  return new Map(
+    snapshot
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => [line.slice(line.indexOf(" ") + 1), line.slice(0, line.indexOf(" "))]),
+  );
+}
+
+/** The refs of a named place whose full name starts with `prefix`, name → sha. It narrows `everyRef`, so it throws when any ref there is unreadable. */
+export function refsUnder(cwd: string, prefix: string): Map<string, string> {
+  return new Map([...refValues(everyRef(cwd, "--format=%(objectname) %(refname)"))].filter(([ref]) => ref.startsWith(prefix)));
+}
+
+/** The branches under `task/` in a named place that hold any of `commits`. ADR 0427 決定1: it throws when any ref there is unreadable; the listing
+ *  narrowed by commit would pass over a broken branch. */
+export function taskBranchesHolding(cwd: string, commits: readonly string[], readGit = git): string[] {
+  everyRef(cwd);
+  return readGit(cwd, "for-each-ref", "--format=%(refname:strip=2)", ...commits.map((commit) => `--contains=${commit}`), "refs/heads/task/").split("\n").filter(Boolean);
+}
+
 /** The value of each of `refs` in a named place, `""` for an absent one. ADR 0526 決定2: "absent" is answered only when every ref of the place
  *  reads, which is asked once for all of `refs`; a ref that reads is answered as it is. An unborn HEAD is absent (決定3). */
 export function refsOrAbsent(cwd: string, refs: readonly string[]): Map<string, string> {
