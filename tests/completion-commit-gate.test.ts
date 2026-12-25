@@ -365,6 +365,29 @@ async function workspaceSharingSettings(name: string) {
   return ws;
 }
 
+it("settings を隠した checkout の `.claude` を commit せずに symlink にした complete_task は `.claude` を名指して拒み、symlink を外すと同じ session で完了できる", async () => {
+  const ws = await workspaceSharingSettings("uncommitted-claude-symlink");
+  t = await bootTidepool({ workspace: ws });
+  const task = await registerWork(t, "finish the work");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  commitWork(checkout, "work.txt", "work\n");
+  const claudeDir = join(checkout, ".claude");
+  rmSync(claudeDir, { recursive: true, force: true });
+  symlinkSync("missing", claudeDir);
+
+  const refused = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("the task workspace has uncommitted changes");
+  expect(refused.content[0].text.split("\n").slice(1)).toEqual(["- .claude"]);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
+
+  unlinkSync(claudeDir);
+  expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+});
+
 const writeBlob = (checkout: string, body: string) =>
   execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: checkout, input: body }).toString().trim();
 
