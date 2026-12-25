@@ -1,5 +1,7 @@
 # agent の commit message の GitHub の参照は commit の時点で包み、盤面の merge commit の文は盤面が書く
 
+**Status 追記: 帰結の「盤面が閉じる issue は根の issue だけ」に、完了した子孫の issue が加わる([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md) 決定10、2026-12-26、issue #4735)。**
+
 **Status 追記: 決定1 の包みは、盤面が commit message・PR title に埋め込む agent 由来の文(退避コミットの件名の題)にも掛かる。決定3 の第2段は、人間の身元の commit だけを外し、盤面の身元の commit も数える([ADR 0471](0471-agent-text-the-board-embeds-in-a-commit-is-wrapped-and-the-merge-check-counts-the-boards-own-commits.md) 決定1・2、2026-12-08、issue #4379)。**
 
 2026-12-05 の triage → grilling(issue #4266)で決定。盤面は根を `gh pr merge --merge` で着地させ、タスクブランチを書き換えない(ADR 0103 決定2)。

@@ -1,5 +1,7 @@
 # 未回答 question は配下を held にし、abandon は計画ごと破棄して親を再計画に戻す
 
+**Status 追記: 根拠1 の「兄弟間の依存エッジは存在しない」は、issue つきの task では成り立たなくなった —— issue の blocked-by が pickup を待たせる。abandon が判断ごと倒す範囲は根拠2 が支え、変わらない([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md)、2026-12-26、issue #4735)。**
+
 **Status 追記: issue の未承認の版の question も一般の question と同じ範囲を held にする。held は、計画の work を分解元に持つ根にも子と同じに届く(ADR 0384 決定4 の写し)([ADR 0458](0458-a-child-under-an-integration-review-receives-what-the-reviewed-task-was-asked-and-an-issue-version-question-is-a-child-of-the-issue-backed-task-that-holds-its-readers.md)、2026-12-05、issue #4247)。**
 
 失敗 question の「abandon」に実効を持たせる(#20)にあたり、次の2つを盤面の実行ルールとして採用する。(1) 祖先に未回答の question を持つタスクは slot に入らない(**held** — blocked と同じく導出のみで保存しない)。一般の question は自分の親のサブツリーを、cancel を持ち得る failure question は失敗タスクの親のサブツリー(兄弟含む)を held にする。(2) abandon 回答は失敗タスクのサブツリーに加え、**親の未完了子孫すべて**(巻き込まれた未回答 question を含む)を一括で cancelled にし、親を先頭復帰させて再計画させる(計画ごと破棄)。親より上へは波及しない — 親自身は生きているため祖父の計画は壊れていない。

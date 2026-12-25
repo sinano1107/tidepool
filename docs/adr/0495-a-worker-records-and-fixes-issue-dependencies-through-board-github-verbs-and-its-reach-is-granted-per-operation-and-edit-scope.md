@@ -1,5 +1,7 @@
 # worker は盤面の GitHub の verb で issue の依存を張り・直し、届く範囲は操作と編集の段で与える
 
+**Status 追記: 帰結の「盤面は blocked-by を読まない」は改まった —— 盤面は pickup のたびに読み、待つ相手が開いている task を始めない([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md)、2026-12-26、issue #4735)。**
+
 2026-12-12 の triage と grilling(issue #4590、#4526 の派生)で決定。ADR 0450 決定4・5、ADR 0327 決定3 の review の既定、ADR 0451 決定2・5 の書き手の判定を改める。タスク間の依存は GitHub の native blocked-by で表すと決まっているのに、
 worker の GitHub の verb(ADR 0450)には edge を張る口が無かった。repo の triage の手順で救う案(依存は本文に書かせ triage が張る)は
 その repo だけの特殊解なので、盤面の機能として決める。門の issue への edge は ADR 0496 でやめた。
