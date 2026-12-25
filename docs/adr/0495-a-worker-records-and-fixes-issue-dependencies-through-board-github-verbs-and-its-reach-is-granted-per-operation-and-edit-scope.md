@@ -1,5 +1,7 @@
 # worker は盤面の GitHub の verb で issue の依存を張り・直し、届く範囲は操作と編集の段で与える
 
+**Status 追記: 帰結の「tidepool では、未評価の発見は依存を本文に書き、`blocking` は評価済みの issue に張る」をやめる —— 依存は評価の状態に依らず native に張る。本文の依存を盤面は読まない([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md) 決定9、2026-12-26、issue #4667)。**
+
 **Status 追記: 帰結の「盤面は blocked-by を読まない」は改まった —— 盤面は pickup のたびに読み、待つ相手が開いている task を始めない([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md)、2026-12-26、issue #4735)。**
 
 2026-12-12 の triage と grilling(issue #4590、#4526 の派生)で決定。ADR 0450 決定4・5、ADR 0327 決定3 の review の既定、ADR 0451 決定2・5 の書き手の判定を改める。タスク間の依存は GitHub の native blocked-by で表すと決まっているのに、
