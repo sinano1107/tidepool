@@ -1209,9 +1209,17 @@ export class FakeGitHubClient implements GitHubClient {
     this.blockedByFailures.set(number, err);
   }
 
+  private blockedByGates = new Map<number, Promise<void>>();
+
+  /** Holds every edge that names `number` until `gate` resolves. */
+  scriptBlockedByGateFor(number: number, gate: Promise<void>): void {
+    this.blockedByGates.set(number, gate);
+  }
+
   /** A blocker the repo does not have fails with gh's own text (measured on issue #4590). */
   async addBlockedBy(ref: IssueReadRef, blocker: number): Promise<void> {
     await this.ghGate();
+    await (this.blockedByGates.get(ref.number) ?? this.blockedByGates.get(blocker));
     const scripted = this.blockedByFailures.get(ref.number) ?? this.blockedByFailures.get(blocker);
     if (scripted) throw scripted;
     if (!this.issues.has(blocker)) {

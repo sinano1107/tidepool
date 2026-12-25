@@ -501,7 +501,7 @@ function parseJson(text: string): unknown {
 }
 
 /** A failed child's stderr, which the not-found classifications read. */
-export function stderrOf(err: unknown): string {
+function stderrOf(err: unknown): string {
   return (err as { stderr?: Buffer | string }).stderr?.toString() ?? "";
 }
 

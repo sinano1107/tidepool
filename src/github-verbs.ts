@@ -2,7 +2,7 @@
 
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, stderrOf, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
+import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { GITHUB_BODY_MAX } from "./github-body.js";
 import type { AuthorityProfile, GitHubOperation } from "./registry.js";
@@ -11,7 +11,7 @@ import { whyBlank } from "./required-text.js";
 import { packItems, readPosition } from "./response-budget.js";
 import { effectiveAuthority, effectiveGitHubOperations, roleOfTask } from "./role.js";
 import { ancestorsFromTop, expandIssue, type Task, taskIssueRef } from "./tasks.js";
-import type { WorkspaceConfig } from "./workspace.js";
+import { gitFailureText, type WorkspaceConfig } from "./workspace.js";
 
 /** GitHub の verb と、それぞれが運ぶ操作(ADR 0495 決定2)。どの操作が開けば面に出るかは `verbsCarrying`。 */
 export const GITHUB_VERB_OPERATIONS = {
@@ -106,8 +106,8 @@ interface Written {
   url: string | null;
 }
 
-/** 呼び出しが触れた依存の edge 1本: `waiting_issue` が `blocking_issue` を待つ。`failure` は届かなかった理由(届けば null)。起票の番号が
- *  読めなかったときは、その側が null。 */
+/** 呼び出しが触れた依存の edge 1本: `waiting_issue` が `blocking_issue` を待つ。`failure` は盤面が edge を確かめられなかった理由(確かめられれば
+ *  null)で、timeout も含む —— timeout の edge は GitHub に届いていることがある。起票の番号が読めなかったときは、その側が null。 */
 interface DependencyWrite {
   waiting_issue: number | null;
   blocking_issue: number | null;
@@ -115,31 +115,34 @@ interface DependencyWrite {
   failure: string | null;
 }
 
-/** 1呼び出しの記録の行(ADR 0450 決定3)と、触れた edge の子の行(ADR 0495 決定6)。盤面の状態を変えない外の読み・外への書き込みの記録 ——
- *  状態の変化が commit したかに依らず真なので、他の記録の transaction に入れない(ADR 0405 決定3(a))。 */
+/** 1呼び出しの記録の行(ADR 0450 決定3)を書いて、その id を返す。盤面の状態を変えない外の読み・外への書き込みの記録 —— 状態の変化が
+ *  commit したかに依らず真なので、他の記録の transaction に入れない(ADR 0405 決定3(a))。 */
 function recordCall(
   db: Db,
-  call: { taskId: string; sessionId: number; verb: GitHubVerb; args: object; outcome: GitHubVerbOutcome; detail: string | null; written?: Written; dependencies: DependencyWrite[]; at: Date },
-): void {
-  db.transaction(() => {
-    const { lastInsertRowid } = db.prepare(
-      "INSERT INTO github_verb_calls (task_id, session_id, verb, arguments, outcome, detail, issue_repo, issue_number, comment_id, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(
-      call.taskId,
-      call.sessionId,
-      call.verb,
-      JSON.stringify(call.args),
-      call.outcome,
-      call.detail,
-      call.written?.issue_repo ?? null,
-      call.written?.issue_number ?? null,
-      call.written?.comment_id ?? null,
-      call.written?.url ?? null,
-      call.at.toISOString(),
-    );
-    const insert = db.prepare("INSERT INTO github_verb_dependencies (call_id, waiting_issue, blocking_issue, action, failure) VALUES (?, ?, ?, ?, ?)");
-    for (const edge of call.dependencies) insert.run(lastInsertRowid, edge.waiting_issue, edge.blocking_issue, edge.action, edge.failure);
-  })();
+  call: { taskId: string; sessionId: number; verb: GitHubVerb; args: object; outcome: GitHubVerbOutcome; detail: string | null; written?: Written; at: Date },
+): number | bigint {
+  return db.prepare(
+    "INSERT INTO github_verb_calls (task_id, session_id, verb, arguments, outcome, detail, issue_repo, issue_number, comment_id, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).run(
+    call.taskId,
+    call.sessionId,
+    call.verb,
+    JSON.stringify(call.args),
+    call.outcome,
+    call.detail,
+    call.written?.issue_repo ?? null,
+    call.written?.issue_number ?? null,
+    call.written?.comment_id ?? null,
+    call.written?.url ?? null,
+    call.at.toISOString(),
+  ).lastInsertRowid;
+}
+
+/** 呼び出しが触れた edge 1本の子の行(ADR 0495 決定6)。これも外への書き込みの記録(ADR 0405 決定3(a))で、edge の結果が分かるたびに
+ *  書く —— edge の帰属はこの行だけが持つので、残りの edge を待つ間に盤面が止まっても失わない。 */
+function recordDependency(db: Db, callId: number | bigint, edge: DependencyWrite): void {
+  db.prepare("INSERT INTO github_verb_dependencies (call_id, waiting_issue, blocking_issue, action, failure) VALUES (?, ?, ?, ?, ?)")
+    .run(callId, edge.waiting_issue, edge.blocking_issue, edge.action, edge.failure);
 }
 
 /** task の GitHub の verb の呼び出しの記録を呼んだ順に(ADR 0450 決定3)。`session_id` はその session の `task_picked_up` の event id。
@@ -182,7 +185,9 @@ export type GitHubVerbInput =
  *  待つことはどれにも当たらず、ADR 0450 は「天候で返す」案を退けた。rate limit で断られた書き込みは GitHub に出ていないので、撃ち直す
  *  session は重ねて書かない。上限で切った gh(timeout)はそうとは限らない —— 書き込みが届いた後に切れていれば、撃ち直しは重ねて書きうる。
  *  gh が書き込みを終えて出力だけが読めなかったもの(`UnreadIssueUrlError`・`UnreadCommentIdError`)は失敗でない: 分かっていることで ok の行を
- *  残し、書いたことを worker に告げる(扉の `unrecorded` と同じ扱い)。 */
+ *  残し、書いたことを worker に告げる(扉の `unrecorded` と同じ扱い)。
+ *  起票に添えた edge の失敗も例外: agent に直せないものも投げず、`dependencies_not_added` の理由として返す(ADR 0495 決定6)—— issue は
+ *  もうあるので、拒否や回収にすると起票し直して重複を作る。 */
 export async function runGitHubVerb({
   db,
   task,
@@ -201,8 +206,9 @@ export async function runGitHubVerb({
   now: () => Date;
 }): Promise<Record<string, unknown>> {
   const record = (outcome: GitHubVerbOutcome, detail: string | null, written?: Written) =>
-    recordCall(db, { taskId: task.id, sessionId, verb, args, outcome, detail, written, dependencies, at: now() });
-  const dependencies: DependencyWrite[] = [];
+    recordCall(db, { taskId: task.id, sessionId, verb, args, outcome, detail, written, at: now() });
+  // 起票は edge を張る前に記録する —— その後で何が投げても、呼び出しの行は1本のまま
+  let callId: number | bigint | undefined;
   try {
     const inputs = inputsOf();
     const { workspace } = inputs;
@@ -266,7 +272,7 @@ export async function runGitHubVerb({
         result = { unrecorded: "the issue was created, but the board could not read its number or URL from gh's output; do not file it again" };
         written = { issue_repo: issueRepo, issue_number: null, comment_id: null, url: null };
       }
-      // ADR 0495 決定6: issue はもうあるので、edge の失敗はどれも投げずに理由として返す —— 拒否や回収にすると起票し直して重複を作る
+      callId = record("ok", null, written);
       const created = written.issue_number;
       const notAdded: Array<{ blocked_by?: number; blocking?: number; reason: string }> = [];
       for (const field of ["blocked_by", "blocking"] as const) {
@@ -278,10 +284,10 @@ export async function runGitHubVerb({
             try {
               await github.addBlockedBy({ workspace, number: waiting, issueRepo }, blocker);
             } catch (err) {
-              failure = stderrOf(err).trim() || (err instanceof Error ? err.message : String(err));
+              failure = gitFailureText(err);
             }
           }
-          dependencies.push({ waiting_issue: waiting, blocking_issue: blocker, action: "add", failure });
+          recordDependency(db, callId, { waiting_issue: waiting, blocking_issue: blocker, action: "add", failure });
           if (failure !== null) notAdded.push({ [field]: other, reason: failure });
         }
       }
@@ -299,10 +305,10 @@ export async function runGitHubVerb({
         written = { issue_repo: issueRepo, issue_number: args.number, comment_id: null, url: null };
       }
     }
-    record("ok", null, written);
+    callId ??= record("ok", null, written);
     return result;
   } catch (err) {
-    record(err instanceof DomainError ? "refused" : "failed", err instanceof Error ? err.message : String(err));
+    callId ??= record(err instanceof DomainError ? "refused" : "failed", err instanceof Error ? err.message : String(err));
     throw err;
   }
 }

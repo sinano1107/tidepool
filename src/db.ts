@@ -675,7 +675,8 @@ function initializeDb(db: Db): void {
     CREATE INDEX IF NOT EXISTS github_verb_calls_issue_writes ON github_verb_calls (issue_repo, issue_number) WHERE issue_number IS NOT NULL;
 
     -- 呼び出しが触れた依存の edge の1本1行(ADR 0495 決定6)。waiting_issue が blocking_issue を待ち、どちらも呼び出しの行の issue_repo の
-    -- issue。failure は張れなかった(外せなかった)理由で、届いた edge は NULL。起票の番号が読めなかった呼び出しでは、その側が NULL。
+    -- issue。failure は盤面が edge を確かめられなかった理由で、timeout も含む(その edge は GitHub に
+    -- 届いていることがある)。確かめられた edge は NULL。起票の番号が読めなかった呼び出しでは、その側が NULL。
     CREATE TABLE IF NOT EXISTS github_verb_dependencies (
       id             INTEGER PRIMARY KEY,
       call_id        INTEGER NOT NULL REFERENCES github_verb_calls(id),

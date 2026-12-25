@@ -2408,8 +2408,8 @@ function couldNotOpenWorkbench(err: unknown, retry: string, { subject = "The boa
 /** 落ちた git の stderr(無ければ空)。 */
 const stderrOf = (cause: unknown) => String((cause as { stderr?: unknown } | null)?.stderr ?? "");
 
-/** 落ちた git の文 —— stderr があればそれ(command line は object を名指さない)、無ければ失敗の文。 */
-const gitFailureText = (cause: unknown) => stderrOf(cause).trim() || (cause instanceof Error ? cause.message : String(cause));
+/** 落ちた git や gh の文 —— stderr があればそれ(command line は object を名指さない)、無ければ失敗の文。 */
+export const gitFailureText = (cause: unknown) => stderrOf(cause).trim() || (cause instanceof Error ? cause.message : String(cause));
 
 /** ADR 0382 決定3・5: 人間担当の work 自身の作業台 (workspace, `task/<H>`) を開く —— 作り直さず、disk に repo が無いときだけ `copy` から作る。
  *  既定は `task/<H>`(取り込んでいない commit は戻らない、ADR 0374 決定2)、最初の `start_work` は固定より前に読む fork 元の commit

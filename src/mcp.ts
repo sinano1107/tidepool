@@ -1632,7 +1632,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           description:
             "blocked_by and blocking take numbers of issues in this repository, like the flags of `gh issue create`: the new issue waits for each issue in blocked_by, " +
             "and each issue in blocking waits for the new issue. A dependency that cannot be added does not undo the issue: " +
-            "dependencies_not_added lists each one with the reason, so do not file the issue again.",
+            "dependencies_not_added lists each one with the reason, so do not file the issue again. " +
+            "A dependency whose reason is a timeout may have been added.",
           inputSchema: { blocked_by: z.array(z.number().int().positive()).optional(), blocking: z.array(z.number().int().positive()).optional() },
         },
       }),

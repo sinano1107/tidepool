@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
@@ -111,6 +111,51 @@ it("edge だけ張れなかった起票は成功として返り、張れなか�
     [1, 7, null],
     [8, 1, timedOut],
   ]);
+});
+
+// ADR 0495 決定6: edge の帰属は記録だけが持つ —— edge を張る途中で盤面が止まっても、GitHub にもう在る issue と edge は記録から引ける
+it("起票の呼び出しは最初の edge を張る前に記録され、張り終えた edge は残りの edge を待たずに相手の issue から引ける", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  const release = new Map<number, () => void>();
+  for (const number of [7, 8]) {
+    github.scriptIssue(number, { title: `issue ${number}`, body: "b", comments: [] });
+    github.scriptBlockedByGateFor(number, new Promise((resolve) => release.set(number, resolve)));
+  }
+  const at = (number: number) => issueDependencyWrites(db, { issueRepo: "acme/widget", number });
+  const filed = [{ outcome: "ok", written: { issue_number: 1 } }];
+
+  const call = runGitHubVerb({
+    db, task, inputsOf: () => DEPENDENCY_INPUTS, github, sessionId: session, now: () => NOW,
+    call: { verb: "gh_issue_create", args: { title: "parser bug", body: "steps", blocked_by: [7], blocking: [8] } },
+  });
+  await vi.waitFor(() => expect(githubVerbCalls(db, task.id)).toMatchObject(filed));
+  expect(at(1)).toEqual([]);
+
+  release.get(7)!();
+  await vi.waitFor(() => expect(at(7)).toMatchObject([{ task_id: task.id, waiting_issue: 1, blocking_issue: 7, failure: null }]));
+  expect(at(8)).toEqual([]);
+
+  release.get(8)!();
+  await call;
+  expect(at(8)).toMatchObject([{ waiting_issue: 8, blocking_issue: 1, failure: null }]);
+  expect(githubVerbCalls(db, task.id)).toMatchObject(filed);
+});
+
+it("edge の記録が書けずに投げても、起票の呼び出しの記録は ok の1行のまま", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  github.scriptIssue(7, { title: "waiting", body: "b", comments: [] });
+  db.exec("CREATE TRIGGER edge_unwritable BEFORE INSERT ON github_verb_dependencies BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+
+  await expect(
+    runGitHubVerb({
+      db, task, inputsOf: () => DEPENDENCY_INPUTS, github, sessionId: session, now: () => NOW,
+      call: { verb: "gh_issue_create", args: { title: "parser bug", body: "steps", blocked_by: [7] } },
+    }),
+  ).rejects.toThrow("disk full");
+
+  expect(githubVerbCalls(db, task.id)).toMatchObject([{ outcome: "ok", written: { issue_number: 1 } }]);
 });
 
 it("起票の番号が読めなければ edge は張られず、張れなかったことが応答と、相手の issue から引ける記録に残る", async () => {
