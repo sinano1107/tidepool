@@ -74,9 +74,10 @@ export function githubVerbSurface(db: Db, task: Task, inputs: GitHubVerbInputs):
   const operations = effectiveGitHubOperations(inputs.requested, effectiveAuthority(inputs.profile, roleOfTask(db, task)).github_operation_ceiling);
   const reason = operations.length === 0 ? undefined : whyHidden(db, task, inputs);
   if (reason) return { operations: [], verbs: [], hidden: { operations, reason } };
-  const reduced = EDIT_OPERATIONS.map((operation) => `${operation}:any` as const).filter((any) => inputs.requested?.includes(any) && !operations.includes(any));
-  // 上限が `read` なら削ったのではなく届かない —— 他の操作と同じく伏せた記録は残さない
-  const hidden = reduced.filter((any) => operations.includes(any.replace(":any", ":agent") as GitHubOperation));
+  // 上限が `read` なら削ったのではなく届かない(`:agent` も開かない)—— 他の操作と同じく伏せた記録は残さない
+  const hidden = EDIT_OPERATIONS
+    .filter((operation) => inputs.requested?.includes(`${operation}:any`) && !operations.includes(`${operation}:any`) && operations.includes(`${operation}:agent`))
+    .map<GitHubOperation>((operation) => `${operation}:any`);
   return { operations, verbs: verbsCarrying(operations), ...(hidden.length > 0 && { hidden: { operations: hidden, reason: "ceiling" as const } }) };
 }
 
@@ -113,7 +114,7 @@ function signedBody(body: string, author: VerbAuthor, taskId: string): string {
 /** 直した文の本文: `gh_issue_view` で読んだ文を直して渡すと前の帰属の段落がついてくるので、外してから直した agent の名で付け直す
  *  (ADR 0495 決定6)。 */
 function resignedBody(body: string, author: VerbAuthor, taskId: string): string {
-  return signedBody(body.replace(/(?:\n\n[^\n]+ · task \S+ · tidepool)+\s*$/, ""), author, taskId);
+  return signedBody(body.replace(/(?:\r?\n\r?\n[^\n]+ · task \S+ · tidepool)+\s*$/, ""), author, taskId);
 }
 
 /** ADR 0495 決定3: 最後の書き手 `writer`(盤面の記録に無ければ undefined)の文を直すのに要る段が、開いた段 `open` を超えれば拒む。 */
@@ -129,7 +130,7 @@ function assertWithinScope(
 
 type GitHubVerbOutcome = "ok" | "refused" | "failed";
 
-/** 書き込みの行の欄: 書いた先の repo(ADR 0378 決定4 の形)、作った issue またはコメントした issue の番号、コメントの id、URL。gh の出力が
+/** 書き込みの行の欄: 書いた先の repo(ADR 0378 決定4 の形)、作った issue・コメントした issue・欄を直した issue の番号、コメントの id、URL。gh の出力が
  *  読めなかった書き込みは、分かっていることだけを持つ(番号・id・URL は null)。 */
 interface Written {
   issue_repo: string;
@@ -177,7 +178,9 @@ function recordDependency(db: Db, callId: number | bigint, edge: DependencyWrite
     .run(callId, edge.waiting_issue, edge.blocking_issue, edge.action, edge.failure);
 }
 
-/** 直した欄1つの子の行(ADR 0495 決定3・7)。タイトルと label には帰属の段落が無く、最後の書き手はこの行だけが言う。 */
+/** 直した欄1つの子の行(ADR 0495 決定3・7)。タイトルと label には帰属の段落が無く、最後の書き手はこの行だけが言う。
+ *  届かなかった欄の行(`recordIssueEditFailure`)とともに外への書き込みの記録で、盤面の状態の変化が commit したかに依らず真なので、状態の変化の
+ *  transaction に入れない(ADR 0405 決定3(a))。一緒に書くのは親の呼び出しの行だけ。 */
 function recordIssueEdit(db: Db, callId: number | bigint, edit: IssueFieldEdit): void {
   const [label, previous, at, hash] = "label" in edit ? [edit.label.toLowerCase(), edit.previousEventId, null, null] : [null, null, edit.editedAt, textHash(edit.text)];
   db.prepare("INSERT INTO github_issue_edits (call_id, field, label, previous_event_id, edited_at, text_hash) VALUES (?, ?, ?, ?, ?, ?)")
@@ -236,6 +239,7 @@ async function editIssue(
 ): Promise<Record<string, unknown>> {
   const title = args.title?.trim();
   if (title !== undefined && whyBlank(title)) throw new DomainError("title must not be blank");
+  if (args.body !== undefined && whyBlank(args.body)) throw new DomainError("body must not be blank");
   const add = labelNames(args.add_label);
   const remove = labelNames(args.remove_label);
   if (title === undefined && args.body === undefined && add.size + remove.size === 0) throw new DomainError("pass at least one of title, body, add_label and remove_label");
@@ -252,6 +256,7 @@ async function editIssue(
   // GitHub は同じ文の保存や付いている label の追加を編集にしない(#4590 の実測)—— 書けば前の書き手の編集を自分のものと記録してしまう
   const text = { ...(title !== undefined && title !== issue.title && { title }), ...(body !== undefined && body !== issue.body && { body }) };
   const steps: Array<{ fields: string[]; write: () => Promise<IssueFieldEdit[]> }> = [];
+  const unchanged: string[] = [];
   if (add.size + remove.size > 0) {
     const labels = await github.readIssueLabels(ref);
     for (const name of [...add.values(), ...remove.values()]) {
@@ -259,7 +264,8 @@ async function editIssue(
     }
     const on = labelNames(labels.names);
     for (const [change, wanted] of [["add", add], ["remove", remove]] as const) {
-      const names = [...wanted].filter(([key]) => on.has(key) !== (change === "add")).map(([, name]) => name);
+      const names: string[] = [];
+      for (const [key, name] of wanted) (on.has(key) === (change === "add") ? unchanged : names).push(name);
       if (names.length === 0) continue;
       const field = `${change}_label` as const;
       steps.push({
@@ -277,7 +283,8 @@ async function editIssue(
       write: async () => {
         // GitHub has no documented conditional issue PATCH. A correction after this read can still be overwritten.
         const current = await view();
-        if (JSON.stringify(issueVersionOf(current)) !== JSON.stringify(issueVersionOf(issue))) {
+        // The version carries no title until a rename event is visible, so the title text is compared as well.
+        if (current.title !== issue.title || JSON.stringify(issueVersionOf(current)) !== JSON.stringify(issueVersionOf(issue))) {
           throw new DomainError("the title or body changed since the scope check; read the issue again before editing");
         }
         const edited = await github.editIssue(ref, text);
@@ -303,7 +310,11 @@ async function editIssue(
     landed = true;
   }
   if (!landed) keep(issue.url, []);
-  return { number: ref.number, url: issue.url, ...(notEdited.length > 0 && { not_edited: notEdited }) };
+  return {
+    number: ref.number, url: issue.url,
+    ...(unchanged.length > 0 && { labels_unchanged: unchanged }),
+    ...(notEdited.length > 0 && { not_edited: notEdited }),
+  };
 }
 
 /** label の名前を、GitHub と同じく大文字小文字を区別しない鍵で引く。 */
@@ -321,7 +332,8 @@ const labelNames = (names: readonly string[] = []) => new Map(names.map((name) =
  *  gh が書き込みを終えて出力だけが読めなかったもの(`UnreadIssueUrlError`・`UnreadCommentIdError`)は失敗でない: 分かっていることで ok の行を
  *  残し、書いたことを worker に告げる(扉の `unrecorded` と同じ扱い)。
  *  起票に添えた edge の失敗も例外: agent に直せないものも投げず、`dependencies_not_added` の理由として返す(ADR 0495 決定6)—— issue は
- *  もうあるので、拒否や回収にすると起票し直して重複を作る。 */
+ *  もうあるので、拒否や回収にすると起票し直して重複を作る。`gh_issue_edit` の、最初の欄が届いた後の欄の失敗も同じで、`not_edited` の理由として
+ *  返す —— 直った欄はもうある。 */
 export async function runGitHubVerb({
   db,
   task,

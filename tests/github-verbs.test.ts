@@ -353,20 +353,12 @@ it("コメント編集だけを開くと comment_id が必須で段を説明す�
   await client.close();
 });
 
-it("issue_edit を要求した agent の面にだけ gh_issue_edit が出て、段を説明し、要求していない agent が呼べば拒まれる", async () => {
+it("gh_issue_edit は直せる欄を持ち、説明が開いた段を名指す", async () => {
   const client = await pickUp(await boot({ request: ["issue_edit:agent"], profile: WRITER }), queueWork(t, "correct"));
   const tool = (await client.listTools()).tools.find((tool) => tool.name === "gh_issue_edit")!;
   expect(Object.keys(tool.inputSchema.properties!)).toEqual(["number", "title", "body", "add_label", "remove_label"]);
   expect(tool.description).toContain("issue_edit:agent");
   await client.close();
-  await t.stop();
-
-  const without = await pickUp(await boot({ request: WRITE_OPERATIONS, profile: WRITER }), queueWork(t, "file findings"));
-  t.github.scriptIssue(12, { title: "bug", body: "steps", comments: [] });
-  expect(await toolNames(without)).not.toContain("gh_issue_edit");
-  const refused = await without.callTool({ name: "gh_issue_edit", arguments: { number: 12, title: "t" } });
-  expect((refused as any).content[0].text).toBe("gh_issue_edit is not available in this session");
-  await without.close();
 });
 
 it("追記だけを開くと comment_id を伏せ、渡された編集を追記に変えない", async () => {

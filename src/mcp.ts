@@ -1677,6 +1677,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           `You can change what was last written by ${EDIT_SCOPE_WRITERS[issueEditScope]} (issue_edit:${issueEditScope}): the title and the body go by their last editor, ` +
           "each label by who last added or removed it, and a label nobody has touched by who filed the issue. If any field is refused, nothing is edited. " +
           "When you replace the body, the board ends it with a line naming you and this task, in place of the line it had. " +
+          "labels_unchanged, when present, names the labels left as they were because they were already in the state you asked for: one in add_label was already on the issue, " +
+          "one in remove_label was not on it, so check its spelling. " +
           "not_edited, when present, lists the fields that failed after the others were edited, with the reason: pass only those again.",
         inputSchema: {
           number: z.number().int().positive(),

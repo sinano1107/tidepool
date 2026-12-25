@@ -50,12 +50,12 @@ export function issueRecords(db: Db, ref: Pick<IssueReadRef, "issueRepo" | "numb
     /** Who last added or removed the label; a label nobody touched was left off by whoever filed the issue. The answer to a write names no
      *  event, so an App event is matched as the one that followed the event the record saw last. An event list that does not explain
      *  whether the label is on —— a renamed label keeps its old name in past events, and a new event can lag (measured on issue #4590) ——
-     *  names nobody. */
+     *  names nobody. Nor does a label the issue was filed with whose event is unseen: a change recorded then would match no later event. */
     labelWriter(name: string, { names, events }: IssueLabels, issue: Pick<Issue, "author">): SessionWriter | undefined {
       const on = names.some((label) => sameLabel(label, name));
       const own = events.filter(({ label }) => sameLabel(label, name));
       const last = own.at(-1);
-      if (!last) return on && !createdWith.has(name.toLowerCase()) ? undefined : creator(issue);
+      if (!last) return on || createdWith.has(name.toLowerCase()) ? undefined : creator(issue);
       if ((last.action === "labeled") !== on || last.actor !== BOARD_APP_LOGIN) return undefined;
       return edits.get(labelKey(on ? "add_label" : "remove_label", name, own.at(-2)?.id ?? null));
     },
