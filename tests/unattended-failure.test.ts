@@ -861,7 +861,7 @@ it.each<[Declared, string, Record<string, string[]>]>([
     ],
     "写し #5078": [UNCLASSIFIED],
   }],
-  ["commitPresence", "commit が手元に在るかの読み", { "決定 0242 決定1": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["commitPresence", "commit が手元に在るかの読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["workbenchRefs", "作業台から消す ref の一覧の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["takenInWorkbench", "取り込んだ後の作業台の判定の読み", {
     "写し #5112": ["名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "読めない checkout"],
@@ -964,7 +964,7 @@ it("読む場所の基準を確かめる段は、場所を止めない失敗と�
     "repo の食い違い": "passOn(決定 0399 決定5)",
     "宣言が覚えた repo と違う失敗": wrapped,
     "最初の撮りの確認に落ちた失敗": "passOn(決定 0373 決定13)",
-    "最初の撮りの確認で名前を引けなかった失敗": "passOn(決定 0373 決定13)",
+    "最初の撮りの確認で名前を引けなかった失敗": "passOn(写し #5099)",
     "宣言と実態のずれ": wrapped,
     [UNCLASSIFIED]: wrapped,
   });
@@ -975,8 +975,14 @@ it("作業台の `board/*` を引き直せなければ、名前の場所の側�
   const leaveToHuman = "leaveToHuman(写し #5129)";
   expectColumn("workbenchRepoint", "goOn", {
     "名前の場所の側の失敗": "sayWhy(決定 0411 決定5)",
-    "host の失敗": "sayWhy(決定 0433 決定5)",
+    "host の失敗": "sayWhy(写し #5129)",
+    "上限を超える写し": "sayWhy(写し #5129)",
     "git の道具の失敗": goOn,
+    "止まりを立て済みの失敗": goOn,
+    "drift": goOn,
+    "repo の食い違い": goOn,
+    "宣言が覚えた repo と違う失敗": goOn,
+    "宣言と実態のずれ": goOn,
     [UNCLASSIFIED]: goOn,
   });
   expectColumn("workbenchRefRemoval", "goOn", { "git の道具の失敗": goOn, "host の失敗": goOn, [UNCLASSIFIED]: goOn });

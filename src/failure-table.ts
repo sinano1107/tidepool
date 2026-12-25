@@ -247,8 +247,10 @@ const SLOT_HELD_PICKUP = {
     ...cells(decided("wrapWithPlace", "0443 決定3"), "gitTool", "refsMoved", "drift", "rememberedRepo", "remoteMismatch", "unclassified"),
     host: decided("passOn", "0433 決定5"),
     stopRaised: decided("passOn", "0444 決定4"),
-    // The confirmation before the capture stopped the workspace that failed it, or found no name to blame. The place read here is neither
-    ...cells(decided("passOn", "0373 決定13"), "firstCaptureRefused", "firstCaptureUnresolved"),
+    // The confirmation before the capture stopped the workspace that failed it, which is not the place read here
+    firstCaptureRefused: decided("passOn", "0373 決定13"),
+    // ADR 0373 決定13 only says that no name is blamed, not where the failure goes
+    firstCaptureUnresolved: copied("passOn", 5099),
     // Not known to reach here; not `unreached`, because the gate's wrapper lets them through
     copyOverLimit: decided("passOn", "0477 決定3"),
     declaredRepo: decided("passOn", "0399 決定5"),
@@ -811,18 +813,22 @@ const TEARDOWN = {
 } satisfies Record<string, Column>;
 
 /** The hands on a workbench, and the text of one that did not open. Most run for a human's answer, through its door or the convergence it asked
- *  for. The stop of a containment pair (the worker's preparation) and the stop for outside commits (landing) open a workbench without an answer. */
+ *  for. The unattended processes also open a workbench without an answer, for a stop or a conflict they leave to a human. */
 const WORKBENCH = {
   /** Fetching `board/*` again, after a take-in and after a refusal. `sayWhy` adds the failure to the board's answer. */
   workbenchRepoint: {
     // Only `NamedPlaceFetchError` gets here
     namedPlaceSide: decided("sayWhy", "0411 決定5"),
-    host: decided("sayWhy", "0433 決定5"),
-    ...cells(copied("goOn", 5129), "gitTool", "unclassified"),
+    // ADR 0433 決定5 sends it to the stage's own host line, and no ADR draws one for this stage
+    host: copied("sayWhy", 5129),
+    // Not known to reach here; not `unreached`, because the catch told it as a host failure and not as it does the rest
+    copyOverLimit: copied("sayWhy", 5129),
+    // git inside the workbench throws `gitTool`; the check of the declaration before the fetch throws the rest
+    ...cells(copied("goOn", 5129), "gitTool", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "unclassified"),
     ...cells(
       unreached("goOn"),
-      "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
-      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+      "remoteSide", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
+      "belongingMark", "checkoutUnreadable",
     ),
   },
   /** Deleting one ref of `board/*`, or of what a fetch received. It does as `quietHand`, but it runs git, whose failures have a type. */
@@ -1480,9 +1486,8 @@ const WORKBENCH_READS = {
   /** Whether a commit is in the named place already. Unreadable is absent, and the commit is fetched. */
   commitPresence: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
-    // The cell holds a commit that is absent, and a git that could not tell
-    ...counted({ kind: "decided", adr: "0242 決定1" }, "gitTool"),
-    ...counted({ kind: "copied", issue: 5112 }, "host"),
+    // `gitTool` holds a commit that is absent, which ADR 0242 決定1 decides, and a git that could not tell, which it does not
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
   },
   /** The refs to delete from a workbench. Unreadable, none is deleted. */
   workbenchRefs: {

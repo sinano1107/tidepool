@@ -2509,8 +2509,8 @@ function deleteRefs(repo: string, prefix: string): void {
   }
 }
 
-/** `board/*` を引き直す。名前の場所の側か host で落ちれば、包む commit も `board/*` の今の値も作業台に届いていないので、その理由を返す。作業台の
- *  中の失敗は言わない —— 次の拒否か開く手が引き直す。 */
+/** `board/*` を引き直す。名前の場所の側か host で落ちれば、その理由を返す。残りは言わない —— 作業台の中の git の失敗と、fetch の前に宣言を
+ *  確かめる手(`isRemoteBacked`)の失敗で、後のほうでは包む commit も作業台に届いていない。どちらも次の拒否か開く手が引き直す。 */
 function repointOrWhyNot(named: WorkspaceConfig, workbench: string, carried?: Carried): string | undefined {
   try {
     repointBoardRefs(named, workbench, carried);
