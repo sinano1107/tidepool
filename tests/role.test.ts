@@ -55,10 +55,10 @@ it.each(table)("役ごとの効く authority: %s(ADR 0450 決定5 の交わり�
   expect(effectiveAuthority(profile, role)).toEqual(expected);
 });
 
-// ADR 0450 決定4: 開く GitHub の操作 = agent 定義の要求 ∩ 分類 ≤ 外向きの上限 ∩ 分類 ≤ 役の上限。一覧・閲覧の分類は read、起票・コメントは external_append(ADR 0495 決定4)。
+// ADR 0450 決定4: 開く GitHub の操作 = agent 定義の要求 ∩ 分類 ≤ 外向きの上限 ∩ 分類 ≤ 役の上限。一覧・閲覧の分類は read、起票・コメント・依存の追加は external_append(ADR 0495 決定4)。
 // 組み込み agent は何も要求しない(定義に github_operations が無い)ので、どの役でも空。
 const BOTH = ["issue_list", "issue_view"];
-const ALL = [...BOTH, "issue_create", "issue_comment"];
+const ALL = [...BOTH, "issue_create", "issue_comment", "dependency_add"];
 const WRITER: AuthorityProfile = { ...WORKER, name: "writer", outward_ceiling: "external_write" };
 const APPENDER: AuthorityProfile = { ...WORKER, name: "appender", outward_ceiling: "external_append" };
 const operationTable: Array<[string, string[] | undefined, AuthorityProfile | undefined, Role, string[]]> = [
@@ -76,18 +76,18 @@ const operationTable: Array<[string, string[] | undefined, AuthorityProfile | un
   ["一覧だけを要求する work", ["issue_list"], WORKER, "work", ["issue_list"]],
   ["何も要求しない work", undefined, WORKER, "work", []],
   ["知らない名前だけを要求する work(門が先に拒む)", ["pr_merge"], WORKER, "work", []],
-  // 起票・コメントの分類は external_append —— review は起票でき、Interview の root と出題の監査は読むだけ、受験者と修理子には何も届かない
-  ["work が4つを要求", ALL, WORKER, "work", ALL],
-  ["review が4つを要求", ALL, WORKER, "review", ALL],
-  ["registry の reviewer の review が4つを要求", ALL, FUGU, "review", ALL],
-  ["外向きの上限 read の review が4つを要求", ALL, READ_ONLY_WORKER, "review", BOTH],
-  ["Interview の root が4つを要求", ALL, WORKER, "interview_root", BOTH],
-  ["出題の監査が4つを要求", ALL, FUGU, "probe_audit", BOTH],
-  ["受験者が4つを要求", ALL, WORKER, "examinee", []],
-  ["記憶の修理子が4つを要求", ALL, WORKER, "memory_repair", []],
-  ["routing の修理子が4つを要求", ALL, WORKER, "routing_repair", []],
-  ["外向きの上限 external_write の work が4つを要求", ALL, WRITER, "work", ALL],
-  ["外向きの上限 external_append の work が4つを要求", ALL, APPENDER, "work", ALL],
+  // 起票・コメント・依存の追加の分類は external_append —— review は起票でき、Interview の root と出題の監査は読むだけ、受験者と修理子には何も届かない
+  ["work がすべてを要求", ALL, WORKER, "work", ALL],
+  ["review がすべてを要求", ALL, WORKER, "review", ALL],
+  ["registry の reviewer の review がすべてを要求", ALL, FUGU, "review", ALL],
+  ["外向きの上限 read の review がすべてを要求", ALL, READ_ONLY_WORKER, "review", BOTH],
+  ["Interview の root がすべてを要求", ALL, WORKER, "interview_root", BOTH],
+  ["出題の監査がすべてを要求", ALL, FUGU, "probe_audit", BOTH],
+  ["受験者がすべてを要求", ALL, WORKER, "examinee", []],
+  ["記憶の修理子がすべてを要求", ALL, WORKER, "memory_repair", []],
+  ["routing の修理子がすべてを要求", ALL, WORKER, "routing_repair", []],
+  ["外向きの上限 external_write の work がすべてを要求", ALL, WRITER, "work", ALL],
+  ["外向きの上限 external_append の work がすべてを要求", ALL, APPENDER, "work", ALL],
   ["profile の無い盤面の work", BOTH, undefined, "work", []],
   ["組み込み agent の review", undefined, REVIEWER_AUTHORITY_PROFILE, "review", []],
   ["組み込み agent の Interview の root", undefined, REVIEWER_AUTHORITY_PROFILE, "interview_root", []],

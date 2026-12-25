@@ -696,6 +696,10 @@ it("issue の答えが届いた後の宣言の確かめは、drift と宣言と�
   expect(declared("issueDeclaration").unreadable).toEqual({ "写し #4091": ["drift", "宣言と実態のずれ"] });
 });
 
+it("承認が通す別の止まりのブランチの読みは、git の道具の失敗だけを「読めない」に数える", () => {
+  expect(declared("approvedStopTip").unreadable).toEqual({ "決定 0427 決定1": ["git の道具の失敗"] });
+});
+
 it("届いた push の記録の読み返しは、git の道具の失敗と host の失敗だけを「読めない」に数える", () => {
   expect(declared("pushedRecord").unreadable).toEqual({ "決定 0427 決定2": ["git の道具の失敗", "host の失敗"] });
 });
@@ -744,6 +748,7 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["issueDeclaration", allBut("drift", "remoteMismatch")],
     ["remoteAgreement", allBut("remoteMismatch")],
     ["refValue", ["gitTool", "host"]],
+    ["approvedStopTip", allBut("gitTool")],
     ["questionCommitFetch", ["stopRaised", "declaredRepo", "rememberedRepo", "ghVersion"]],
     ["openedPrState", ["stopRaised", "declaredRepo", "rememberedRepo", "ghVersion"]],
     ["humanMergePathDeclaration", ["stopRaised"]],

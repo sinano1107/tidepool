@@ -2,7 +2,6 @@ import type { Exception } from "../unattended-catch-guard.js";
 
 export default [
   { fn: "gitAnswers", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "git's exit 1 is the answer no; the rest is rethrown" },
-  { fn: "resolvedCommit", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "git's exit 1 means the commit does not resolve; the rest is rethrown (ADR 0242 決定3)" },
   { fn: "stashEntries>onLog", sites: ["catch rewraps"], kind: "typesAtSource", reason: "puts the unreadable listing's type on a reflog that cannot be read" },
   { fn: "stashEntries", sites: ["catch folds; rewraps; rethrows"], kind: "answerOnly", reason: "git's own count of the entries ends the list; the rest is rethrown, and a count that disagrees with the log is typed as an unreadable listing" },
   { fn: "readConfig", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "git's exit 1 means the key is not set; the rest is rethrown" },

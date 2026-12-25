@@ -299,13 +299,7 @@ export function roomProvisionOf(db: Db, task: Task, rootId: string): RoomProvisi
  *  checkout はこれを fetch する。面接室で走る task の checkout は同じ答え(ブランチか、`roomForkSource` が面接室で解いた切る元)をブランチを
  *  立てる前に fetch し、ブランチは受け取った commit に立てる(ADR 0414 決定7)。 */
 export function providedRev(room: WorkspaceConfig, { branch, source }: RoomProvision): string {
-  return branch !== undefined && roomHoldsBranch(room, branch) ? `refs/heads/${branch}` : source(room);
-}
-
-/** 面接室にそのブランチがあるか。読めなければ「無い」と読んで切る元へ進まずに投げる(ADR 0427 決定1)。 */
-export function roomHoldsBranch(room: WorkspaceConfig, branch: string): boolean {
-  const ref = `refs/heads/${branch}`;
-  return refsOrAbsent(room.path, [ref]).get(ref) !== "";
+  return branch !== undefined && branchExists(room, branch) ? `refs/heads/${branch}` : source(room);
 }
 
 /** 面接室で `rev` が引ける commit。「引けない」は面接室の全 ref が読めるときだけの答え(ADR 0526 決定2)。 */
@@ -344,16 +338,12 @@ export function taskBranchExists(workspace: WorkspaceConfig, taskId: string): bo
   return branchExists(workspace, taskBranch(taskId));
 }
 
-/** 「無い」は `rev-parse --verify --quiet` の exit 1 だけ —— 他の失敗は投げる(ADR 0242 決定3)。ref を剥かない —— tip の commit が
- *  欠けた ref は「ある」と読み、項の `resolvedCommit` が引けないで止める(準備はその ref を fetch する)。 */
+/** 「無い」は、場所のどの ref も読めて、無いと確かめられたときだけ —— 読めなければ投げる(ADR 0242 決定3 / ADR 0526 決定2)。ref を剥かない ——
+ *  tip の commit が欠けた ref は「ある」と読み、項の `resolvedCommit` が引けないで止める(準備はその ref を fetch する)。
+ *  shortcut: 無い branch を問うたびに場所の全 ref を読む —— branch の無い task が並ぶ呼び手が遅くなれば、まとめて `refsOrAbsent` に渡す。 */
 function branchExists(workspace: WorkspaceConfig, branch: string): boolean {
-  try {
-    git(workspace.path, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
-    return true;
-  } catch (err) {
-    if ((err as { status?: number } | null)?.status !== 1) throw err;
-    return false;
-  }
+  const ref = `refs/heads/${branch}`;
+  return refsOrAbsent(workspace.path, [ref]).get(ref) !== "";
 }
 
 /** sha たちから辿れる object のうち、その場所に欠けたもの。欠けは exit 0 の `?<oid>` 行で読み、他の失敗は投げる
