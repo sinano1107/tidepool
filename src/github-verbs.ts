@@ -2,11 +2,11 @@
 
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { BOARD_APP_LOGIN, type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
+import { BOARD_APP_LOGIN, type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, type IssueView, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { GITHUB_BODY_MAX } from "./github-body.js";
-import { commentRecords, textHash } from "./issue-trust.js";
-import type { AuthorityProfile, GitHubOperation } from "./registry.js";
+import { commentRecords, issueRecords, issueVersionOf, lastLabelEvent, type SessionWriter, textHash } from "./issue-trust.js";
+import { type AuthorityProfile, EDIT_OPERATIONS, type EditOperation, type GitHubOperation } from "./registry.js";
 import { parseGitHubRepo } from "./repo-access.js";
 import { whyBlank } from "./required-text.js";
 import { packItems, readPosition } from "./response-budget.js";
@@ -14,10 +14,13 @@ import { effectiveAuthority, effectiveGitHubOperations, roleOfTask } from "./rol
 import { ancestorsFromTop, expandIssue, type Task, taskIssueRef } from "./tasks.js";
 import { gitFailureText, type WorkspaceConfig } from "./workspace.js";
 
-const COMMENT_EDITS = ["comment_edit:session", "comment_edit:task", "comment_edit:agent", "comment_edit:any"] as const;
+/** 編集の段を狭い順に(ADR 0495 決定3)。 */
+const EDIT_SCOPES = ["session", "task", "agent", "any"] as const;
+type EditScope = (typeof EDIT_SCOPES)[number];
 
-export function commentEditScope(operations: readonly GitHubOperation[]) {
-  return [...COMMENT_EDITS].reverse().find(operation => operations.includes(operation));
+/** 開いた操作のうち、直す操作 `operation` が届く最も上の段。 */
+export function editScope(operations: readonly GitHubOperation[], operation: EditOperation): EditScope | undefined {
+  return EDIT_SCOPES.filter((scope) => operations.includes(`${operation}:${scope}`)).at(-1);
 }
 
 /** GitHub の verb と、それぞれが運ぶ操作(ADR 0495 決定2)。どの操作が開けば面に出るかは `verbsCarrying`。 */
@@ -25,7 +28,8 @@ export const GITHUB_VERB_OPERATIONS = {
   gh_issue_list: ["issue_list"],
   gh_issue_view: ["issue_view"],
   gh_issue_create: ["issue_create", "dependency_add"],
-  gh_issue_comment: ["issue_comment", ...COMMENT_EDITS],
+  gh_issue_comment: ["issue_comment", "comment_edit:session", "comment_edit:task", "comment_edit:agent", "comment_edit:any"],
+  gh_issue_edit: ["issue_edit:session", "issue_edit:task", "issue_edit:agent", "issue_edit:any"],
 } as const satisfies Record<string, readonly GitHubOperation[]>;
 export type GitHubVerb = keyof typeof GITHUB_VERB_OPERATIONS;
 export const isGitHubVerb = (name: unknown): name is GitHubVerb => typeof name === "string" && Object.hasOwn(GITHUB_VERB_OPERATIONS, name);
@@ -70,9 +74,11 @@ export function githubVerbSurface(db: Db, task: Task, inputs: GitHubVerbInputs):
   const operations = effectiveGitHubOperations(inputs.requested, effectiveAuthority(inputs.profile, roleOfTask(db, task)).github_operation_ceiling);
   const reason = operations.length === 0 ? undefined : whyHidden(db, task, inputs);
   if (reason) return { operations: [], verbs: [], hidden: { operations, reason } };
-  const reduced = inputs.requested?.includes("comment_edit:any") && operations.includes("comment_edit:agent") && !operations.includes("comment_edit:any");
-  if (reduced) return { operations, verbs: verbsCarrying(operations), hidden: { operations: ["comment_edit:any"], reason: "ceiling" } };
-  return { operations, verbs: verbsCarrying(operations) };
+  // 上限が `read` なら削ったのではなく届かない(`:agent` も開かない)—— 他の操作と同じく伏せた記録は残さない
+  const hidden = EDIT_OPERATIONS
+    .filter((operation) => inputs.requested?.includes(`${operation}:any`) && !operations.includes(`${operation}:any`) && operations.includes(`${operation}:agent`))
+    .map<GitHubOperation>((operation) => `${operation}:any`);
+  return { operations, verbs: verbsCarrying(operations), ...(hidden.length > 0 && { hidden: { operations: hidden, reason: "ceiling" as const } }) };
 }
 
 function whyHidden(db: Db, task: Task, { workspace, identity }: GitHubVerbInputs): GitHubOperationHiding | undefined {
@@ -105,9 +111,26 @@ function signedBody(body: string, author: VerbAuthor, taskId: string): string {
   return signed;
 }
 
+/** 直した文の本文: `gh_issue_view` で読んだ文を直して渡すと前の帰属の段落がついてくるので、外してから直した agent の名で付け直す
+ *  (ADR 0495 決定6)。 */
+function resignedBody(body: string, author: VerbAuthor, taskId: string): string {
+  return signedBody(body.replace(/(?:\r?\n\r?\n[^\n]+ · task \S+ · tidepool)+\s*$/, ""), author, taskId);
+}
+
+/** ADR 0495 決定3: 最後の書き手 `writer`(盤面の記録に無ければ undefined)の文を直すのに要る段が、開いた段 `open` を超えれば拒む。 */
+function assertWithinScope(
+  what: string, operation: EditOperation, open: EditScope, writer: SessionWriter | undefined, editor: { sessionId: number; taskId: string; agent: string }, hint = "",
+): void {
+  const needed: EditScope = !writer ? "any"
+    : writer.session_id === editor.sessionId ? "session"
+    : writer.task_id === editor.taskId ? "task"
+    : writer.agent === editor.agent ? "agent" : "any";
+  if (EDIT_SCOPES.indexOf(open) < EDIT_SCOPES.indexOf(needed)) throw new DomainError(`editing ${what} requires ${operation}:${needed}${hint}`);
+}
+
 type GitHubVerbOutcome = "ok" | "refused" | "failed";
 
-/** 書き込みの行の欄: 書いた先の repo(ADR 0378 決定4 の形)、作った issue またはコメントした issue の番号、コメントの id、URL。gh の出力が
+/** 書き込みの行の欄: 書いた先の repo(ADR 0378 決定4 の形)、作った issue・コメントした issue・欄を直した issue の番号、コメントの id、URL。gh の出力が
  *  読めなかった書き込みは、分かっていることだけを持つ(番号・id・URL は null)。 */
 interface Written {
   issue_repo: string;
@@ -155,6 +178,19 @@ function recordDependency(db: Db, callId: number | bigint, edge: DependencyWrite
     .run(callId, edge.waiting_issue, edge.blocking_issue, edge.action, edge.failure);
 }
 
+/** 直した欄1つの子の行(ADR 0495 決定3・7)。タイトルと label には帰属の段落が無く、最後の書き手はこの行だけが言う。
+ *  届かなかった欄の行(`recordIssueEditFailure`)とともに外への書き込みの記録で、盤面の状態の変化が commit したかに依らず真なので、状態の変化の
+ *  transaction に入れない(ADR 0405 決定3(a))。一緒に書くのは親の呼び出しの行だけ。 */
+function recordIssueEdit(db: Db, callId: number | bigint, edit: IssueFieldEdit): void {
+  const [label, previous, at, hash] = "label" in edit ? [edit.label.toLowerCase(), edit.previousEventId, null, null] : [null, null, edit.editedAt, textHash(edit.text)];
+  db.prepare("INSERT INTO github_issue_edits (call_id, field, label, previous_event_id, edited_at, text_hash) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(callId, edit.field, label, previous, at, hash);
+}
+
+function recordIssueEditFailure(db: Db, callId: number | bigint, field: string, reason: string): void {
+  db.prepare("INSERT INTO github_issue_edits (call_id, field, failure) VALUES (?, ?, ?)").run(callId, field, reason);
+}
+
 /** task の GitHub の verb の呼び出しの記録を呼んだ順に(ADR 0450 決定3)。`session_id` はその session の `task_picked_up` の event id。
  *  書き込みが届いた行だけが `written` を持つ。 */
 export function githubVerbCalls(db: Db, taskId: string) {
@@ -183,7 +219,106 @@ export type GitHubVerbInput =
   | { verb: "gh_issue_list"; args: IssueSearch & { next?: string } }
   | { verb: "gh_issue_view"; args: { number?: number; next?: string } }
   | { verb: "gh_issue_create"; args: { title: string; body: string; label?: string[]; blocked_by?: number[]; blocking?: number[] } }
-  | { verb: "gh_issue_comment"; args: { number: number; body: string; comment_id?: string } };
+  | { verb: "gh_issue_comment"; args: { number: number; body: string; comment_id?: string } }
+  | { verb: "gh_issue_edit"; args: IssueEditArgs };
+type IssueEditArgs = { number: number; title?: string; body?: string; add_label?: string[]; remove_label?: string[] };
+
+/** 直した欄1つの記録。label は GitHub の event の id が応答に無いので、直す前の最後の event を持ち、その次の event として引く(ADR 0495 決定3)。 */
+type IssueFieldEdit =
+  | { field: "title" | "body"; editedAt: string; text: string }
+  | { field: "add_label" | "remove_label"; label: string; previousEventId: number | null };
+
+/** `gh_issue_edit`: 欄をすべて判定してから、label を足す・外す・タイトルと本文の順に書く。知らない label は最初の書き込みで分かるので、何も
+ *  書かずに拒める。最初に届いた書き込みより後の失敗は投げず `not_edited` に理由を返す —— 直った欄はもうある(ADR 0495 決定6 と同じ形)。
+ *  `keep` は届いた書き込みを、待つ前に記録する。 */
+async function editIssue(
+  { db, github, ref, args, open, author, taskId, sessionId, view, keep }: {
+    db: Db; github: GitHubClient; ref: IssueReadRef; args: IssueEditArgs; open: EditScope; author: VerbAuthor; taskId: string; sessionId: number;
+    view: () => Promise<IssueView>; keep: (url: string, edits: IssueFieldEdit[], failure?: { fields: string[]; reason: string }) => void;
+  },
+): Promise<Record<string, unknown>> {
+  const title = args.title?.trim();
+  if (title !== undefined && whyBlank(title)) throw new DomainError("title must not be blank");
+  if (args.body !== undefined && whyBlank(args.body)) throw new DomainError("body must not be blank");
+  const add = labelNames(args.add_label);
+  const remove = labelNames(args.remove_label);
+  if (title === undefined && args.body === undefined && add.size + remove.size === 0) throw new DomainError("pass at least one of title, body, add_label and remove_label");
+  const both = [...add.keys()].find((key) => remove.has(key));
+  if (both !== undefined) throw new DomainError(`label "${both}" is in both add_label and remove_label`);
+
+  const issue = await view();
+  const records = issueRecords(db, ref);
+  const editor = { sessionId, taskId, agent: author.name };
+  if (title !== undefined) assertWithinScope("this title", "issue_edit", open, records.titleWriter(issue), editor);
+  if (args.body !== undefined) assertWithinScope("this body", "issue_edit", open, records.bodyWriter(issue), editor);
+  const body = args.body === undefined ? undefined : resignedBody(args.body, author, taskId);
+
+  // GitHub は同じ文の保存や付いている label の追加を編集にしない(#4590 の実測)—— 書けば前の書き手の編集を自分のものと記録してしまう
+  const text = { ...(title !== undefined && title !== issue.title && { title }), ...(body !== undefined && body !== issue.body && { body }) };
+  const steps: Array<{ fields: string[]; write: () => Promise<IssueFieldEdit[]> }> = [];
+  const unchanged: string[] = [];
+  if (add.size + remove.size > 0) {
+    const labels = await github.readIssueLabels(ref);
+    for (const name of [...add.values(), ...remove.values()]) {
+      assertWithinScope(`label "${name}"`, "issue_edit", open, records.labelWriter(name, labels, issue), editor, "; if this label changed seconds ago, GitHub may not show that yet, so retry once");
+    }
+    const on = labelNames(labels.names);
+    for (const [change, wanted] of [["add", add], ["remove", remove]] as const) {
+      const names: string[] = [];
+      for (const [key, name] of wanted) (on.has(key) === (change === "add") ? unchanged : names).push(name);
+      if (names.length === 0) continue;
+      const field = `${change}_label` as const;
+      steps.push({
+        fields: [field],
+        write: async () => {
+          await github.changeIssueLabels(ref, change, names);
+          return names.map((label) => ({ field, label, previousEventId: lastLabelEvent(labels.events, label)?.id ?? null }));
+        },
+      });
+    }
+  }
+  if (Object.keys(text).length > 0) {
+    steps.push({
+      fields: Object.keys(text),
+      write: async () => {
+        // GitHub has no documented conditional issue PATCH. A correction after this read can still be overwritten.
+        const current = await view();
+        // The version carries no title until a rename event is visible, so the title text is compared as well.
+        if (current.title !== issue.title || JSON.stringify(issueVersionOf(current)) !== JSON.stringify(issueVersionOf(issue))) {
+          throw new DomainError("the title or body changed since the scope check; read the issue again before editing");
+        }
+        const edited = await github.editIssue(ref, text);
+        return (["title", "body"] as const).filter((field) => field in text).map((field) => ({ field, editedAt: edited.editedAt, text: edited[field] }));
+      },
+    });
+  }
+
+  let landed = false;
+  const notEdited: Array<{ fields: string[]; reason: string }> = [];
+  for (const { fields, write } of steps) {
+    let edits: IssueFieldEdit[];
+    try {
+      edits = await write();
+    } catch (err) {
+      if (!landed) throw err instanceof UnknownLabelError ? new DomainError(`${err.message}; nothing was edited`) : err;
+      const failure = { fields, reason: gitFailureText(err) };
+      keep(issue.url, [], failure);
+      notEdited.push(failure);
+      continue;
+    }
+    keep(issue.url, edits);
+    landed = true;
+  }
+  if (!landed) keep(issue.url, []);
+  return {
+    number: ref.number, url: issue.url,
+    ...(unchanged.length > 0 && { labels_unchanged: unchanged }),
+    ...(notEdited.length > 0 && { not_edited: notEdited }),
+  };
+}
+
+/** label の名前を、GitHub と同じく大文字小文字を区別しない鍵で引く。 */
+const labelNames = (names: readonly string[] = []) => new Map(names.map((name) => [name.toLowerCase(), name]));
 
 /** GitHub の verb の1呼び出し(ADR 0450 決定1・2・3): 面の材料を `inputsOf` で読み直して面に無い verb は床で拒み、宣言の repo に盤面の
  *  client で撃つ。読みは予算で切って `next` を付け(ADR 0195)、書き込みは本文の末尾に帰属の段落を足してそのまま出す(ラベルもメンションも
@@ -197,7 +332,8 @@ export type GitHubVerbInput =
  *  gh が書き込みを終えて出力だけが読めなかったもの(`UnreadIssueUrlError`・`UnreadCommentIdError`)は失敗でない: 分かっていることで ok の行を
  *  残し、書いたことを worker に告げる(扉の `unrecorded` と同じ扱い)。
  *  起票に添えた edge の失敗も例外: agent に直せないものも投げず、`dependencies_not_added` の理由として返す(ADR 0495 決定6)—— issue は
- *  もうあるので、拒否や回収にすると起票し直して重複を作る。 */
+ *  もうあるので、拒否や回収にすると起票し直して重複を作る。`gh_issue_edit` の、最初の欄が届いた後の欄の失敗も同じで、`not_edited` の理由として
+ *  返す —— 直った欄はもうある。 */
 export async function runGitHubVerb({
   db,
   task,
@@ -302,11 +438,25 @@ export async function runGitHubVerb({
         }
       }
       if (notAdded.length > 0) result.dependencies_not_added = notAdded;
+    } else if (verb === "gh_issue_edit") {
+      const ref = { workspace, number: args.number, issueRepo };
+      result = await editIssue({
+        db, github, ref, args, open: editScope(surface.operations, "issue_edit")!, author: inputs.author, taskId: task.id, sessionId,
+        view: () => github.viewIssue(ref).catch(notFound(args.number)),
+        keep: (url, edits, failure) => {
+          callId = db.transaction(() => {
+            const id = callId ?? record("ok", null, { issue_repo: issueRepo, issue_number: args.number, comment_id: null, url });
+            for (const edit of edits) recordIssueEdit(db, id, edit);
+            for (const field of failure?.fields ?? []) recordIssueEditFailure(db, id, field, failure!.reason);
+            return id;
+          })();
+        },
+      });
     } else {
       if (whyBlank(args.body)) throw new DomainError("body must not be blank");
       const ref = { workspace, number: args.number, issueRepo };
       if (args.comment_id !== undefined) {
-        const scope = commentEditScope(surface.operations);
+        const scope = editScope(surface.operations, "comment_edit");
         if (!scope) throw new DomainError("comment_edit is not available in this session");
         const issue = await github.viewIssue(ref).catch(notFound(args.number));
         const comment = issue.comments.find(c => c.nodeId === args.comment_id);
@@ -317,14 +467,8 @@ export async function runGitHubVerb({
         if (doorCommentIds.has(comment.id) || (comment.author === BOARD_APP_LOGIN && !originals.has(comment.id))) {
           throw new DomainError("a possible board door comment cannot be edited");
         }
-        const needed = !worker ? "comment_edit:any"
-          : worker.session_id === sessionId ? "comment_edit:session"
-          : worker.task_id === task.id ? "comment_edit:task"
-          : worker.agent === inputs.author.name ? "comment_edit:agent" : "comment_edit:any";
-        if (COMMENT_EDITS.indexOf(scope) < COMMENT_EDITS.indexOf(needed)) {
-          throw new DomainError(`editing this comment requires ${needed}`);
-        }
-        const body = signedBody(args.body, inputs.author, task.id);
+        assertWithinScope("this comment", "comment_edit", scope, worker, { sessionId, taskId: task.id, agent: inputs.author.name });
+        const body = resignedBody(args.body, inputs.author, task.id);
         result = { id: comment.id, url: comment.url };
         if (body !== comment.body) {
           // GitHub has no documented conditional comment PATCH. A correction after this read can still be overwritten.

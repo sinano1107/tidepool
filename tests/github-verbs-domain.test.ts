@@ -3,7 +3,7 @@ import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import type { IssueListItem } from "../src/github.js";
+import { BOARD_APP_LOGIN, type IssueListItem } from "../src/github.js";
 import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, issueDependencyWrites, runGitHubVerb } from "../src/github-verbs.js";
 import { issueVersionOf, recordDoorComment } from "../src/issue-trust.js";
 import { surfacedGitHubOperations } from "../src/mcp.js";
@@ -482,7 +482,204 @@ it("扉は any でも拒み、人間が直したコメントは any でだけ直
 it("外向きの上限で削った any が spawn の記録に残る", () => {
   const { db, task } = pickedUpWork();
   const surface = githubVerbSurface(db, task, {
-    ...WRITE_INPUTS, requested: ["comment_edit:any"], profile: { ...READER, outward_ceiling: "external_append" },
+    ...WRITE_INPUTS, requested: ["comment_edit:any", "issue_edit:any"], profile: { ...READER, outward_ceiling: "external_append" },
   });
-  expect(surface.hidden).toEqual({ operations: ["comment_edit:any"], reason: "ceiling" });
+  expect(surface.verbs).toEqual(["gh_issue_comment", "gh_issue_edit"]);
+  expect(surface.hidden).toEqual({ operations: ["comment_edit:any", "issue_edit:any"], reason: "ceiling" });
+});
+
+// ADR 0495 決定3: タイトル・本文は最後の編集者、label は1つずつ最後に付けた・外した書き手で段を判定する
+const ISSUE = { workspace: DECLARED, number: 1, issueRepo: "acme/widget" };
+
+/** crab の session が label `bug` つきで起票した issue #1 と、`issue_edit:<scope>` だけを開いた session が撃つ `edit`。 */
+async function filedIssue() {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  await runGitHubVerb({
+    db, task, inputsOf: () => WRITE_INPUTS, github, sessionId: session, now: () => NOW,
+    call: { verb: "gh_issue_create", args: { title: "parser bug", body: "steps", label: ["Bug"] } },
+  });
+  type Args = Extract<GitHubVerbInput, { verb: "gh_issue_edit" }>["args"];
+  const edit = (args: Partial<Args>, scope = "session", by = { task, session, agent: "crab" }) =>
+    runGitHubVerb({
+      db, task: by.task, inputsOf: () => ({ ...WRITE_INPUTS, requested: [`issue_edit:${scope}`], author: { name: by.agent } }), github, sessionId: by.session, now: () => NOW,
+      call: { verb: "gh_issue_edit", args: { number: 1, ...args } },
+    });
+  const other = (agent: string) => {
+    const mine = registerTask(db, { type: "work", title: "edit", purpose: "p", completion_criteria: "c", workspace: "widget" }, NOW, ...HUMAN_WEBUI);
+    return { task: mine, session: markPickedUp(db, mine.id, NOW, agent), agent };
+  };
+  const labels = async () => (await github.readIssueLabels(ISSUE)).names;
+  return { db, task, github, edit, other, labels };
+}
+
+it("起票した session がタイトル・本文・label を直せて、信頼の判定の見出しと本文の帰属の段落は最後に直した agent と task だけを名指す", async () => {
+  const { db, task, github, edit, other, labels } = await filedIssue();
+  await edit({ title: "lexer bug", body: "better steps", add_label: ["question"], remove_label: ["bug"] });
+  expect(await github.getIssue(ISSUE)).toMatchObject({ title: "lexer bug", body: `better steps\n\ncrab · task ${task.id} · tidepool` });
+  expect(await labels()).toEqual(["question"]);
+
+  const fish = other("fish");
+  // gh_issue_view で読んだ本文は、前の帰属の段落がついたまま渡ってくる
+  await edit({ body: (await github.getIssue(ISSUE)).body }, "any", fish);
+  const issue = await github.getIssue(ISSUE);
+  expect(issue.body).toBe(`better steps\n\nfish · task ${fish.task.id} · tidepool`);
+  expect(expandIssue(db, issue, ISSUE).texts.map(({ heading, writer, trusted }) => ({ heading, writer, trusted }))).toEqual([
+    { heading: `title (renamed by crab · task ${task.id} · GitHub verb)`, writer: "worker_verb", trusted: false },
+    { heading: `body (edited by fish · task ${fish.task.id} · GitHub verb)`, writer: "worker_verb", trusted: false },
+  ]);
+  expect(githubVerbCalls(db, fish.task.id)).toMatchObject([{ verb: "gh_issue_edit", outcome: "ok", written: { issue_repo: "acme/widget", issue_number: 1 } }]);
+});
+
+// GitHub は CRLF をそのまま残す(#4590 の実測)
+it("改行が CRLF の本文でも、前の帰属の段落は直した agent のものに置き換わる", async () => {
+  const { github, edit, other } = await filedIssue();
+  const fish = other("fish");
+  await edit({ body: (await github.getIssue(ISSUE)).body.replaceAll("\n", "\r\n") }, "any", fish);
+  expect((await github.getIssue(ISSUE)).body).toBe(`steps\n\nfish · task ${fish.task.id} · tidepool`);
+});
+
+it.each([
+  ["session", "crab", true, "issue_edit:task"],
+  ["task", "crab", true, null],
+  ["task", "crab", false, "issue_edit:agent"],
+  ["agent", "crab", false, null],
+  ["agent", "fish", false, "issue_edit:any"],
+  ["any", "fish", false, null],
+] as const)("issue_edit:%s は別の session が起票した issue のどの欄にも同じ段で届く (agent %s, 同じ task %s)", async (scope, agent, sameTask, refusal) => {
+  for (const args of [{ title: "t2" }, { body: "b2" }, { add_label: ["question"] }, { remove_label: ["bug"] }]) {
+    const { db, task, edit, other } = await filedIssue();
+    const by = sameTask ? { task, session: markPickedUp(db, task.id, NOW, agent), agent } : other(agent);
+    if (refusal) await expect(edit(args, scope, by)).rejects.toThrow(refusal);
+    else await expect(edit(args, scope, by)).resolves.toMatchObject({ number: 1 });
+  }
+});
+
+it("人間が直したタイトルと本文、triage が付け替えた label には any だけが届き、1つでも拒まれれば何も書かれない", async () => {
+  const { github, edit, labels } = await filedIssue();
+  const at = "2026-12-04T00:00:00Z";
+  github.scriptIssue(1, { ...(await github.getIssue(ISSUE)), title: "human title", titleRenamed: { by: "owner", at }, body: "human body", editor: "owner", lastEditedAt: at });
+  github.scriptLabelChange(1, "unlabeled", "bug");
+  github.scriptLabelChange(1, "labeled", "wontfix");
+  const fields = [{ title: "t2" }, { body: "b2" }, { add_label: ["question", "bug"] }, { add_label: ["question"], remove_label: ["wontfix"] }];
+
+  for (const args of fields) await expect(edit(args, "agent")).rejects.toThrow("issue_edit:any");
+  expect(await github.getIssue(ISSUE)).toMatchObject({ title: "human title", body: "human body" });
+  expect(await labels()).toEqual(["wontfix"]);
+
+  for (const args of fields) await edit(args, "any");
+  expect(await github.getIssue(ISSUE)).toMatchObject({ title: "t2", body: expect.stringContaining("b2") });
+  expect((await labels()).sort()).toEqual(["bug", "question"]);
+});
+
+it("label の最後の書き手は直した worker に移り、記録に無い App の変更は any だけが届く", async () => {
+  const { github, edit, other } = await filedIssue();
+  const fish = other("fish");
+  await edit({ remove_label: ["bug"], add_label: ["question"] }, "any", fish);
+  await expect(edit({ add_label: ["bug"] }, "agent")).rejects.toThrow("issue_edit:any");
+  await edit({ add_label: ["bug"], remove_label: ["question"] }, "session", fish);
+
+  github.scriptLabelChange(1, "unlabeled", "bug", BOARD_APP_LOGIN);
+  await expect(edit({ add_label: ["bug"] }, "session", fish)).rejects.toThrow("issue_edit:any");
+});
+
+// label を改名しても過去の event は古い名前のまま、起票の label の event は遅れて出る(#4590 の実測)
+it("label の履歴が今の付き外しと食い違えば、その label の書き手は分からないものとして any だけが届く", async () => {
+  const { github, edit } = await filedIssue();
+  const { names, events } = await github.readIssueLabels(ISSUE);
+  vi.spyOn(github, "readIssueLabels").mockResolvedValue({ names: [...names, "question"], events });
+  await expect(edit({ remove_label: ["question"] }, "agent")).rejects.toThrow("issue_edit:any");
+  vi.spyOn(github, "readIssueLabels").mockResolvedValue({ names: [], events });
+  await expect(edit({ add_label: ["bug"] }, "agent")).rejects.toThrow("issue_edit:any");
+});
+
+it("起票に付けた label は event が見えるまで書き手が分からず撃ち直しを促して拒まれ、見えた後は同じ session が外して付け直せる", async () => {
+  const { github, edit, labels } = await filedIssue();
+  vi.spyOn(github, "readIssueLabels").mockResolvedValueOnce({ names: ["bug"], events: [] });
+  await expect(edit({ remove_label: ["bug"] })).rejects.toThrow("retry once");
+  expect(await labels()).toEqual(["bug"]);
+
+  await edit({ remove_label: ["bug"] });
+  await edit({ add_label: ["bug"] });
+  expect(await labels()).toEqual(["bug"]);
+});
+
+// 同じ文の保存は GitHub の編集にならず前の編集者と時刻が残る(#4590 の実測)—— 記録すると他の worker の編集と同じ行になる
+it("今の値と同じ編集は GitHub に書かず、書き手も移さない", async () => {
+  const { db, github, edit, other, labels } = await filedIssue();
+  const patch = vi.spyOn(github, "editIssue");
+  const change = vi.spyOn(github, "changeIssueLabels");
+  await edit({ title: "parser bug ", add_label: ["bug"], remove_label: ["question"] }, "any", other("fish"));
+  expect([patch.mock.calls, change.mock.calls]).toEqual([[], []]);
+  expect(await labels()).toEqual(["bug"]);
+  expect(expandIssue(db, await github.getIssue(ISSUE), ISSUE).texts[0]?.heading).toContain("written by crab");
+  await edit({ title: "t2" });
+});
+
+it("すでに求めた状態にある label は、変えなかったものとして応答が名指し、残りの label は直る", async () => {
+  const { github, edit, labels } = await filedIssue();
+  const change = vi.spyOn(github, "changeIssueLabels");
+  expect(await edit({ add_label: ["bug", "question"], remove_label: ["bgu"] })).toMatchObject({ number: 1, labels_unchanged: ["bug", "bgu"] });
+  expect(change.mock.calls.map(([, ...asked]) => asked)).toEqual([["add", ["question"]]]);
+  expect(await labels()).toEqual(["bug", "question"]);
+
+  expect(await edit({ remove_label: ["question"] })).not.toHaveProperty("labels_unchanged");
+});
+
+it("記録と時刻か文の合わない App の編集は、worker が起票した issue でも app_unrecorded になる", async () => {
+  const { db, github, edit } = await filedIssue();
+  await edit({ title: "t2", body: "b2" });
+  const issue = await github.getIssue(ISSUE);
+  const at = "2026-11-01T00:00:00Z";
+  for (const changed of [{ ...issue, title: "other", body: "other" }, { ...issue, titleRenamed: { by: BOARD_APP_LOGIN, at }, lastEditedAt: at }]) {
+    expect(expandIssue(db, changed, ISSUE).texts.map(({ writer }) => writer)).toEqual(["app_unrecorded", "app_unrecorded"]);
+  }
+});
+
+it("空の題・空の本文・直す欄の無い呼び出し・足すと外すの両方にある label・知らない label・無い番号は拒まれて何も書かれない", async () => {
+  const { task, github, edit, labels } = await filedIssue();
+  await expect(edit({ title: " " })).rejects.toThrow(new DomainError("title must not be blank"));
+  for (const body of ["", " \r\n"]) await expect(edit({ body, remove_label: ["bug"] }, "any")).rejects.toThrow(new DomainError("body must not be blank"));
+  await expect(edit({ add_label: [] })).rejects.toThrow(DomainError);
+  await expect(edit({ add_label: ["bug"], remove_label: ["Bug"] })).rejects.toThrow(DomainError);
+  await expect(edit({ title: "t2", remove_label: ["bug"], add_label: ["nope"] })).rejects.toThrow(new DomainError('the repository has no label "nope"; nothing was edited'));
+  await expect(edit({ number: 99, title: "t2" })).rejects.toThrow(new DomainError("issue #99 does not exist in this repository"));
+  expect(await github.getIssue(ISSUE)).toMatchObject({ title: "parser bug", body: `steps\n\ncrab · task ${task.id} · tidepool` });
+  expect(await labels()).toEqual(["bug"]);
+});
+
+it("label を直した後にタイトルと本文が書けなければ、label の書き手は記録に残り、書けなかった欄と理由が返る", async () => {
+  const { db, task, github, edit } = await filedIssue();
+  github.scriptIssueEditFailure(new Error("API rate limit exceeded"));
+  expect(await edit({ title: "t2", body: "b2", add_label: ["question"] })).toMatchObject({ number: 1, not_edited: [{ fields: ["title", "body"], reason: "API rate limit exceeded" }] });
+  expect(githubVerbCalls(db, task.id).at(-1)).toMatchObject({ outcome: "ok" });
+  await edit({ remove_label: ["question"] });
+
+  await expect(edit({ title: "t2" })).rejects.toThrow("API rate limit exceeded");
+  expect(githubVerbCalls(db, task.id).at(-1)).toMatchObject({ outcome: "failed" });
+});
+
+it.each([
+  ["本文", { body: "human", editor: "owner", lastEditedAt: NOW.toISOString() }, { body: "replace" }],
+  ["タイトル(改名の event はまだ見えない)", { title: "human" }, { title: "replace" }],
+])("段の判定の後に人間が直した%sを上書きしない", async (_, human, replacement) => {
+  const { github, edit } = await filedIssue();
+  const before = await github.viewIssue(ISSUE);
+  github.scriptIssue(1, { ...before, ...human });
+  vi.spyOn(github, "viewIssue").mockResolvedValueOnce(before);
+  await expect(edit(replacement)).rejects.toThrow("changed");
+  expect(await github.getIssue(ISSUE)).toMatchObject(human);
+});
+
+// ADR 0451 決定6: worker が直した版は、人間が承認した版と違えば question で止まる
+it("worker が直した本文は、登録済みの task の承認版と違えば承認待ちになる", async () => {
+  const { db, github, edit } = await filedIssue();
+  const issue = await github.getIssue(ISSUE);
+  const backed = registerTask(db, {
+    type: "work", workspace: "widget", github_issue_number: 1, issue_repo: "acme/widget", issue_approval: { version: issueVersionOf(issue), title: issue.title },
+  }, NOW, ...HUMAN_WEBUI);
+  const awaiting = async () => expandIssue(db, await github.getIssue(ISSUE), ISSUE, backed.id).texts.map((text) => text.awaiting_approval);
+  expect(await awaiting()).toEqual([false, false]);
+  await edit({ body: "b2" });
+  expect(await awaiting()).toEqual([false, true]);
 });

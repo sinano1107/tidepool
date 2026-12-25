@@ -998,11 +998,11 @@ it("readCommitChecks は revision ごとの commit とその check と status �
 // ADR 0451 決定2: 扉が記録する comment id は、gh issue comment が刷る URL の `#issuecomment-<id>`(GraphQL の databaseId と同じ、#4085 の実測)
 /** 書き込みの `gh` の代役: 引数を1つ1行で log に書き(区切りは `--`)、stdin を `<log>.stdin` に写し、`stdout` を返すか、`stderr` を書いて
  *  exit 1 する。 */
-async function fakeGhWrite(answer: { stdout: string } | { stderr: string }): Promise<string> {
+async function fakeGhWrite(answer: { stdout: string } | { stderr: string }, { readsStdin = true } = {}): Promise<string> {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
   const reply = "stdout" in answer ? `echo '${answer.stdout}'` : `echo "${answer.stderr}" >&2; exit 1`;
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" -- >> "${logPath}"\ncat > "${logPath}.stdin"\n${reply}\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" -- >> "${logPath}"\n${readsStdin ? `cat > "${logPath}.stdin"\n` : ""}${reply}\n`, { mode: 0o755 });
   originalPath ??= process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
   return logPath;
@@ -1488,4 +1488,36 @@ it("コメントの置換は宣言した repo のコメントへ本文を stdin 
   expect(await ghClient(await makeAuth()).editIssueComment(ref, 77, body)).toBe(updated_at);
   expect(await loggedArgs(logPath)).toEqual([["api", "repos/acme/widget/issues/comments/77", "--method", "PATCH", "--input", "-"]]);
   expect(JSON.parse(await loggedStdin(logPath))).toEqual({ body });
+});
+
+it("editIssue は渡した欄だけを宣言の repo の issue に stdin で送り、書かれた題と本文と編集時刻を返す", async () => {
+  const logPath = await fakeGhWrite({ stdout: JSON.stringify({ number: 49, title: "直した題", body: null, updated_at: "2026-12-25T10:00:00Z" }) });
+  const ref = { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" };
+  expect(await ghClient(await makeAuth()).editIssue(ref, { title: "直した題" })).toEqual({ title: "直した題", body: "", editedAt: "2026-12-25T10:00:00Z" });
+  expect(await loggedArgs(logPath)).toEqual([["api", "repos/acme/widget/issues/49", "--method", "PATCH", "--input", "-"]]);
+  expect(JSON.parse(await loggedStdin(logPath))).toEqual({ title: "直した題" });
+});
+
+it("readIssueLabels は今の label と、timeline の labeled / unlabeled を頁を辿って読む", async () => {
+  const event = { id: 1, action: "labeled", label: "bug", actor: "tidepool-board[bot]" };
+  const logPath = await fakeGhWrite({ stdout: JSON.stringify(event) }, { readsStdin: false });
+  const ref = { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" };
+  expect((await ghClient(await makeAuth()).readIssueLabels(ref)).events).toEqual([event]);
+  expect((await loggedArgs(logPath)).map((args) => args.slice(0, 3)).sort()).toEqual([
+    ["api", "--paginate", "repos/acme/widget/issues/49/labels?per_page=100"],
+    ["api", "--paginate", "repos/acme/widget/issues/49/timeline?per_page=100"],
+  ]);
+});
+
+// gh v2.105.0 の pkg/cmd/issue/edit/edit.go と pkg/cmd/pr/shared/editable_http.go(読んだ、実測ではない)
+it("changeIssueLabels は label を CSV の引用で1つずつ gh issue edit に渡し、知らない label は型の失敗で投げる", async () => {
+  const logPath = await fakeGhWrite({ stdout: "https://github.com/acme/widget/issues/49" }, { readsStdin: false });
+  const ref = { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" };
+  await ghClient(await makeAuth()).changeIssueLabels(ref, "remove", ["bug", "area,parser"]);
+  expect(await loggedArgs(logPath)).toEqual([["issue", "edit", "49", "--remove-label", '"bug"', "--remove-label", '"area,parser"', "-R", "acme/widget"]]);
+
+  await fakeGhWrite({ stderr: "failed to update https://github.com/acme/widget/issues/49: 'nope' not found\nfailed to update 1 issue" }, { readsStdin: false });
+  const err = await ghClient(await makeAuth()).changeIssueLabels(ref, "add", ["nope"]).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(UnknownLabelError);
+  expect((err as UnknownLabelError).label).toBe("nope");
 });

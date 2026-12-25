@@ -1,5 +1,5 @@
 import type { Db } from "./db.js";
-import { type AuthorityProfile, GITHUB_OPERATION_CLASSES, type GitHubOperation, OUTWARD_CEILING_VALUES, type OutwardCeiling } from "./registry.js";
+import { type AuthorityProfile, EDIT_OPERATIONS, GITHUB_OPERATION_CLASSES, type GitHubOperation, OUTWARD_CEILING_VALUES, type OutwardCeiling } from "./registry.js";
 import { auditedPosedEventId, interviewRole, REPAIR_NOTICES, type Task, type TaskType } from "./tasks.js";
 
 /** 盤面が上限を掛ける単位としての task の区分(GLOSSARY.md「役(Role)」、ADR 0450 決定5)。type から引くが type と同じではない。 */
@@ -64,7 +64,9 @@ export function roleOfTask(db: Db, task: Pick<Task, "id" | "type" | "interview_t
 export function effectiveGitHubOperations(requested: readonly string[] | undefined, ceiling: GitHubOperationCeiling): GitHubOperation[] {
   const limit = GITHUB_OPERATION_CEILING_ORDER.indexOf(ceiling);
   const wanted = new Set(requested);
-  if (wanted.has("comment_edit:any") && ceiling === "external_append") wanted.add("comment_edit:agent");
+  for (const operation of EDIT_OPERATIONS) {
+    if (wanted.has(`${operation}:any`) && ceiling === "external_append") wanted.add(`${operation}:agent`);
+  }
   return (Object.keys(GITHUB_OPERATION_CLASSES) as GitHubOperation[]).filter(
     (operation) => wanted.has(operation) && GITHUB_OPERATION_CEILING_ORDER.indexOf(GITHUB_OPERATION_CLASSES[operation]) <= limit,
   );

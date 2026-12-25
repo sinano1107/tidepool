@@ -654,7 +654,7 @@ function initializeDb(db: Db): void {
     -- events から組むので、ここに書いた呼び出しが history の行と二重に出ない。session_id はその session の
     -- task_picked_up の event id(slot の主、ADR 0353 決定1)で、session の worker_spawned はその後ろの1件。
     -- arguments は verb が受けた引数の JSON、detail は refused / failed の文(ok は NULL)。書き込みが届いた行だけが、書いた先の
-    -- issue_repo(ADR 0378 決定4 の形)、作った issue またはコメントした issue の issue_number、コメントの comment_id、その url を持つ
+    -- issue_repo(ADR 0378 決定4 の形)、作った・コメントした・直した issue の issue_number、コメントの comment_id、その url を持つ
     -- —— 読み手は今の宣言から導き直さずに引く(ADR 0430 決定1 の形: 書いた時点の repo を記録し、引き直さない)。gh の出力が読めなかった
     -- 書き込みは issue_repo(コメントなら issue_number も)だけを持つ。
     CREATE TABLE IF NOT EXISTS github_verb_calls (
@@ -665,18 +665,34 @@ function initializeDb(db: Db): void {
       arguments    TEXT NOT NULL,
       outcome      TEXT NOT NULL CHECK (outcome IN ('ok', 'refused', 'failed')),
       detail       TEXT CHECK ((outcome = 'ok') = (detail IS NULL)),
-      issue_repo   TEXT CHECK ((issue_repo IS NOT NULL) = (outcome = 'ok' AND verb IN ('gh_issue_create', 'gh_issue_comment'))),
+      issue_repo   TEXT CHECK ((issue_repo IS NOT NULL) = (outcome = 'ok' AND verb IN ('gh_issue_create', 'gh_issue_comment', 'gh_issue_edit'))),
       issue_number INTEGER CHECK (issue_number IS NULL OR issue_repo IS NOT NULL),
       comment_id   INTEGER CHECK (comment_id IS NULL OR verb = 'gh_issue_comment'),
       url          TEXT CHECK (url IS NULL OR issue_repo IS NOT NULL),
       created_at   TEXT NOT NULL,
-      CHECK (verb <> 'gh_issue_comment' OR issue_repo IS NULL OR issue_number IS NOT NULL)
+      CHECK (verb = 'gh_issue_create' OR issue_repo IS NULL OR issue_number IS NOT NULL)
     );
     CREATE TABLE IF NOT EXISTS github_comment_edits (
       call_id INTEGER PRIMARY KEY REFERENCES github_verb_calls(id),
       edited_at TEXT NOT NULL,
       body_hash TEXT NOT NULL
     );
+    -- gh_issue_edit が直した欄の1つ1行(ADR 0495 決定3・7)。タイトルと本文は GitHub の編集の時刻と文の hash、label は小文字の名前と、直す前に
+    -- 見えていたその label の最後の event の id(無ければ NULL)で、GitHub の今の版の書き手と合わせる。failure は、同じ呼び出しの別の欄が
+    -- 届いた後にこの欄が書けなかった理由。
+    CREATE TABLE IF NOT EXISTS github_issue_edits (
+      id                INTEGER PRIMARY KEY,
+      call_id           INTEGER NOT NULL REFERENCES github_verb_calls(id),
+      field             TEXT NOT NULL CHECK (field IN ('title', 'body', 'add_label', 'remove_label')),
+      label             TEXT,
+      previous_event_id INTEGER,
+      edited_at         TEXT,
+      text_hash         TEXT,
+      failure           TEXT,
+      CHECK (failure IS NOT NULL OR (field IN ('title', 'body')) = (label IS NULL)),
+      CHECK (failure IS NOT NULL OR (field IN ('title', 'body')) = (edited_at IS NOT NULL AND text_hash IS NOT NULL))
+    );
+    CREATE INDEX IF NOT EXISTS github_issue_edits_call ON github_issue_edits (call_id);
     CREATE INDEX IF NOT EXISTS github_verb_calls_issue_writes ON github_verb_calls (issue_repo, issue_number) WHERE issue_number IS NOT NULL;
 
     -- 呼び出しが触れた依存の edge の1本1行(ADR 0495 決定6)。waiting_issue が blocking_issue を待ち、どちらも呼び出しの行の issue_repo の

@@ -174,8 +174,15 @@ export const GITHUB_OPERATION_CLASSES = {
   "comment_edit:task": "external_append",
   "comment_edit:agent": "external_append",
   "comment_edit:any": "external_write",
+  "issue_edit:session": "external_append",
+  "issue_edit:task": "external_append",
+  "issue_edit:agent": "external_append",
+  "issue_edit:any": "external_write",
 } as const satisfies Record<string, OutwardCeiling>;
 export type GitHubOperation = keyof typeof GITHUB_OPERATION_CLASSES;
+/** 編集の段を伴う、直す操作(ADR 0495 決定3)。 */
+export const EDIT_OPERATIONS = ["comment_edit", "issue_edit"] as const;
+export type EditOperation = (typeof EDIT_OPERATIONS)[number];
 export const isGitHubOperation = (name: unknown): name is GitHubOperation => typeof name === "string" && Object.hasOwn(GITHUB_OPERATION_CLASSES, name);
 
 /** The merge dial's values, one source for both the schema below and every TS
