@@ -1567,7 +1567,7 @@ it("壊れた packed-refs で基準との比較ができなければ、無人 me
   expect(github.merged).toEqual([]);
   expect(mergeQuestions(db)).toEqual([]);
   expect(openQuarantineValues(db, "workspace")).toEqual([workspace.name]);
-  expect(quarantineQuestion(db, "workspace", workspace.name)?.purpose).toMatch(/^could not verify refs .* before landing: .*git for-each-ref/s);
+  expect(quarantineQuestion(db, "workspace", workspace.name)?.purpose).toMatch(/^could not verify refs .* before landing: git could not read a ref in .*not a packed ref/s);
   expect(promotionFailures(db, work.id)).toEqual([]);
   expect(await readOnNextTick(landing, github)).toEqual([1]);
 });
@@ -1595,9 +1595,9 @@ it("基準と ref が比べられない workspace では、PR の内容を比べ
   const error = await answerMergeQuestion(pr).catch((err: unknown) => err);
 
   expect(error).toBeInstanceOf(DomainError);
-  expect((error as Error).message).toMatch(/^could not verify refs .* before landing: .*git for-each-ref/s);
+  expect((error as Error).message).toMatch(/^could not verify refs .* before landing: git could not read a ref in .*not a packed ref/s);
   expect((error as Error).message).not.toContain(STILL_CARRYING);
-  expect(quarantineQuestion(pr.db, "workspace", pr.workspace.name)?.purpose).toMatch(/^could not verify refs .* before landing: .*git for-each-ref/s);
+  expect(quarantineQuestion(pr.db, "workspace", pr.workspace.name)?.purpose).toMatch(/^could not verify refs .* before landing: git could not read a ref in .*not a packed ref/s);
   expect(getTask(pr.db, question.id)?.status).toBe("todo");
   expect(pr.github.merged).toEqual([]);
 });
@@ -1833,6 +1833,8 @@ it.each([
   expect(openQuarantineValues(db, "workspace")).toEqual([workspace.name]);
   expect(quarantineQuestion(db, "workspace", workspace.name)?.purpose).toContain(quarantine ? "repair the checkout" : "could not verify refs");
   expect(promotionFailures(db, work.id)).toEqual([]);
+  // ADR 0427 決定2: 記録を読み返せなくても届いた push は届いたと刻み、場所は後の ref の確認で止まる
+  expect(boardEvents(db, work.id, "pr_branch_pushed")).toHaveLength(1);
 });
 
 // ADR 0403 決定4: 基準の行を持つ名前の `.git` が無ければ、ref 検査が git の失敗で読めず workspace の Quarantine で止まる

@@ -241,6 +241,24 @@ const SLOT_HELD_PICKUP = {
     // (ADR 0493 決定3), SkillNameOverlapError (ADR 0498 決定6), ShallowRepositoryError (ADR 0411 決定5). They must leave it before the cell changes
     unclassified: lagging("guidedPlaceQuarantine", "0433 決定2", 3945),
   },
+  /** Inside the preparation: comparing the refs of a place the task also reads, or capturing them first. `wrapWithPlace` puts the gate's wrapper on,
+   *  so that `pickupPreparation` stops that place and not the one the task runs in. */
+  readPlaceBaseline: {
+    ...cells(decided("wrapWithPlace", "0443 決定3"), "gitTool", "refsMoved", "drift", "rememberedRepo", "remoteMismatch", "unclassified"),
+    host: decided("passOn", "0433 決定5"),
+    stopRaised: decided("passOn", "0444 決定4"),
+    // The confirmation before the capture stopped the workspace that failed it, which is not the place read here
+    firstCaptureRefused: decided("passOn", "0373 決定13"),
+    // ADR 0373 決定13 only says that no name is blamed, not where the failure goes
+    firstCaptureUnresolved: copied("passOn", 5099),
+    // Not known to reach here; not `unreached`, because the gate's wrapper lets them through
+    copyOverLimit: decided("passOn", "0477 決定3"),
+    declaredRepo: decided("passOn", "0399 決定5"),
+    ...cells(
+      unreached("wrapWithPlace"),
+      "namedPlaceSide", "remoteSide", "ghVersion", "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+  },
   /** The outer catch: the slot is held and the worker never ran. */
   pickupNeverRan: {
     namedPlaceSide: copied("spawnFailed", 5099),
@@ -413,7 +431,9 @@ const WORKER_PREPARATION = {
 
 /** The container, the CLI probes and the transcript store. What fails there is a file, a process or a stream, and no such failure has a type. */
 const CONTAINER_AND_TRANSCRIPT = {
-  /** A hand whose failure is not said: removing an empty container, writing `cgroup.kill`, watching the allotment, a CLI's stdin. */
+  /** A hand whose failure is not said: removing an empty container, writing `cgroup.kill`, watching the allotment, a CLI's stdin, ending the
+   *  process group of a git that ran out of time, adding the owner's permissions to a tree that could not be removed, removing what is left of a
+   *  checkout that could not be made. */
   quietHand: allButUnclassified(unreached("goOn"), copied("goOn", 5129)),
   /** The error of a process started in a container. ADR 0118 決定3 tears down a process that never came to be through an empty container,
    *  so it is counted out. Any other error does not say that the process ended, so it counts nothing out: only an observed empty container is
@@ -423,6 +443,22 @@ const CONTAINER_AND_TRANSCRIPT = {
   ledgerCutMark: allButUnclassified(unreached("log"), copied("log", 5129)),
   /** A transcript that stopped being writable after its session started. */
   transcriptLost: allButUnclassified(unreached("reportOnce"), decided("reportOnce", "0149 決定4")),
+} satisfies Record<string, Column>;
+
+/** A Board call, and the hands of more than one module that are only logged. */
+const BOARD_CALL = {
+  /** Making a Board call's disposable directory, and the call that runs in it. The hand answers null when the worker area ran out, and rethrows
+   *  every other failure: that split is by allotment, not by family. `gitTool` and `host` come from the `git init` of the probes that make a repo
+   *  there. */
+  boardCallPlace: {
+    ...allButUnclassified(unreached("nullIfAreaFull"), decided("nullIfAreaFull", "0477 決定6")),
+    ...cells(decided("nullIfAreaFull", "0477 決定6"), "gitTool", "host"),
+  },
+  /** A process that could not be started, or could not be given its input. The caller gets null, as from a call that ran out of time. */
+  boardCallProcess: allButUnclassified(unreached("noAnswer"), copied("noAnswer", 5129)),
+  /** A hand whose failure is only said in the log: removing a Board call's directory, raising or settling the question about gh's version, raising the
+   *  registry's stop again after the caller's transaction. */
+  loggedHand: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
 
 /** The stages around a named place's ref baseline. The human doors go through them too. Of the unattended processes, only the landing goes
@@ -776,6 +812,51 @@ const TEARDOWN = {
   writtenWorkbenchRemoval: allButUnclassified(unreached("sayWhatIsLeft"), decided("sayWhatIsLeft", "0401 決定1")),
 } satisfies Record<string, Column>;
 
+/** The hands on a workbench, and the text of one that did not open. Most run for a human's answer, through its door or the convergence it asked
+ *  for. The unattended processes also open a workbench without an answer, for a stop or a conflict they leave to a human. */
+const WORKBENCH = {
+  /** Fetching `board/*` again, after a take-in and after a refusal. `sayWhy` adds the failure to the board's answer. */
+  workbenchRepoint: {
+    // Only `NamedPlaceFetchError` gets here
+    namedPlaceSide: decided("sayWhy", "0411 決定5"),
+    // ADR 0433 決定5 sends it to the stage's own host line, and no ADR draws one for this stage
+    host: copied("sayWhy", 5129),
+    // Not known to reach here; not `unreached`, because the catch told it as a host failure and not as it does the rest
+    copyOverLimit: copied("sayWhy", 5129),
+    // git inside the workbench throws `gitTool`; the check of the declaration before the fetch throws the rest
+    ...cells(copied("goOn", 5129), "gitTool", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "unclassified"),
+    ...cells(
+      unreached("goOn"),
+      "remoteSide", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
+      "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Deleting one ref of `board/*`, or of what a fetch received. It does as `quietHand`, but it runs git, whose failures have a type. */
+  workbenchRefRemoval: {
+    ...allButUnclassified(unreached("goOn"), copied("goOn", 5129)),
+    ...cells(copied("goOn", 5129), "gitTool", "host"),
+  },
+  /** Moving the workbench's branch to the commit that took its tip in. `leaveToHuman` leaves the branch, and the answer asks for a merge. */
+  workbenchAdvance: {
+    ...allButUnclassified(unreached("leaveToHuman"), copied("leaveToHuman", 5129)),
+    // `checkoutUnreadable`: only the time limit
+    ...cells(copied("leaveToHuman", 5129), "gitTool", "host", "checkoutUnreadable"),
+  },
+  /** What is said of a workbench that did not open. `sayRefusal` gives the failure's own text: opening again does not help, so none is offered.
+   *  `sayRetry` is copied from the reads that count the failure (`workbenchOpening`, `containmentWorkbench`). */
+  workbenchNotOpened: {
+    // Only `NamedPlaceFetchError` gets here
+    namedPlaceSide: decided("sayRefusal", "0411 決定5"),
+    ...cells(copied("sayRetry", 5112), "gitTool", "host", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "checkoutUnreadable"),
+    unclassified: copied("sayRetry", 5078),
+    ...cells(
+      unreached("sayRetry"),
+      "remoteSide", "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "belongingMark",
+    ),
+  },
+} satisfies Record<string, Column>;
+
 /** ADR 0522 決定2〜4: stage → family → destination, today's behaviour as it is. Each process keeps its own part; an empty cell is a type error. */
 export const FAILURE_TABLE = {
   ...GATE_WRAPPER,
@@ -786,11 +867,13 @@ export const FAILURE_TABLE = {
   ...RESOLVER_REREAD,
   ...WORKER_PREPARATION,
   ...CONTAINER_AND_TRANSCRIPT,
+  ...BOARD_CALL,
   ...REF_BASELINE,
   ...WRITE_TARGET_PASS,
   ...LANDING_TICKS,
   ...CONVERGENCE,
   ...TEARDOWN,
+  ...WORKBENCH,
 };
 
 /** Stage → where a bundle (`AggregateError`) goes when one failure in it, at any depth, goes there. A bundle without one, and any bundle at a
@@ -1065,6 +1148,8 @@ const CONVERGENCE_READS = {
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
   },
+  /** The record of a push, read back after the push has landed. Unreadable, the root goes on as pushed, to the ref check that stops the place. */
+  pushedRecord: counted({ kind: "decided", adr: "0427 決定2" }, "gitTool", "host"),
   /** Comparing a workspace's refs before the write-target pass writes there. What stops the place is `landingRefCheck`'s; the row of `unclassified`
    *  also holds the types it answers with, which only the landing looks at (ADR 0522 決定8). */
   writeTargetRefs: {
@@ -1205,10 +1290,9 @@ const REF_BASELINE_READS = {
   /** Whether a checkout's remote agrees with the declaration, before a remembered repo folds. A transaction runs it after its first write,
    *  which `tryRead` must not, so the function keeps its own catch and this only says what it counts. */
   remoteAgreement: counted({ kind: "decided", adr: "0391 決定3" }, "remoteMismatch"),
-  /** One ref, or HEAD, mostly around the board's own write of it. A git that cannot read it answers "absent", as one that finds none does. */
+  /** One ref, or HEAD, mostly around the board's own write of it. "Absent" is the read's own answer, so a git or a host that fails passes (ADR 0427
+   *  決定1). */
   refValue: {
-    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
-    ...counted({ kind: "copied", issue: 3910 }, "host"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted(
       { kind: "unreached" },
@@ -1216,9 +1300,15 @@ const REF_BASELINE_READS = {
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
     ),
   },
-  /** The deletion door's commit for a name that left the registry. Unreadable, the exit says that the board found none. */
+  /** The target of a checkout move that may have stopped part-way, for the note a refusal carries. Unreadable leaves the note out: the refusal
+   *  stands without it. */
+  stalledCheckoutMove: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 3913 }, "gitTool", "host"),
+  },
+  /** The deletion door's commit for a name that left the registry. Unreadable, the exit says so, not that the board found none. */
   deletionCommit: {
-    ...counted({ kind: "copied", issue: 3910 }, "gitTool", "host"),
+    ...counted({ kind: "decided", adr: "0427 決定1" }, "gitTool", "host"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted(
       { kind: "unreached" },
@@ -1272,6 +1362,76 @@ const TEARDOWN_READS = {
    *  (`resolveUnlessDrifted`). A memory write asks it in its transaction, sometimes after its first write, which `tryRead` must not, so the
    *  function keeps its own catch and this only says what it counts. */
   workspaceDeclaration: counted({ kind: "decided", adr: "0363 決定2" }, "drift"),
+} satisfies Record<string, ReadDeclaration>;
+
+/** The reads inside the git module, and of a checkout's own configuration. Every process and the human doors reach them. The first three only look at
+ *  the file system, whose failures have no type. */
+const GIT_READS = {
+  /** Whether a path in a task checkout is a real directory, and whether it holds a `.git`. Unreadable is no. */
+  untrustedPath: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The size of a file about to be copied out of a task checkout. One that cannot be read adds nothing to the estimate. */
+  copiedFileSize: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** What is left where a git failed. Unreadable, the failure is not called a full disk; on one that says so itself, it is the bytes that ran out. Any
+   *  failed git asks it, also in a transaction after its first write, where `tryRead` must not run, so `noFreeSpace` and `exhaustedAt` keep their
+   *  own catches and this only says what they count. */
+  freeSpace: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** A checkout's configured remote. Unreadable is an answer of its own (null), which the comparison with the declaration calls a mismatch (the
+   *  family then is `remoteMismatch`). `remoteAgreement` runs it after a transaction's first write, so `readCheckoutRemote` keeps its own catch. */
+  checkoutRemote: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    // `checkoutUnreadable`: only the time limit
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "checkoutUnreadable"),
+  },
+} satisfies Record<string, ReadDeclaration>;
+
+/** The reads of a broker's response, and of which repo a call or a record belongs to; of the registry, its stop, and what an agent may do by it; and
+ *  of the board's own host: a CLI's version, a path, the human surface, the sandbox. More than one process asks some of them, and so do human doors. */
+const NETWORK_AND_REGISTRY_READS = {
+  /** The body of a broker's response. Unreadable is no code and no token. */
+  brokerBody: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The origin a call from a checkout authenticates against. Unreadable is none, and the call runs anonymously. */
+  checkoutOriginValue: {
+    // The row also holds a checkout that has no origin
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
+  },
+  /** The protected branch's history, which a record without a repo is compared with. Unreadable, no such record is known to match. A git failure gets here
+   *  without its type: `protectedHistory` throws it again with the ref and the place named. A memory write compares records in its transaction after
+   *  its first write, where `tryRead` must not run, so `recordMatcher` keeps its own catch and this only says what it counts. */
+  protectedHistory: untypedOnly({ kind: "copied", issue: 3910 }),
+  /** Refreshing the registry clone from its remote. Unreadable stops the whole board at the pickup, and refuses a write at the human doors. */
+  registryRefresh: {
+    // The row also holds the failures of the network and the broker until they have a type (#3999); ADR 0052 決定5 and ADR 0093 決定7 decide those
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "decided", adr: "0052 決定5" }, "gitTool"),
+    ...counted({ kind: "copied", issue: 5112 }, "host"),
+  },
+  /** Where the registry clone's `origin/HEAD` points. A git that cannot read it answers as one that finds none does, and the check passes. */
+  registryDefaultBranch: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
+    ...counted({ kind: "copied", issue: 3910 }, "host"),
+  },
+  /** Loading the registry, for the pickup gate and the answer to its stop. */
+  registryAvailability: counted({ kind: "decided", adr: "0403 決定5" }, "stopRaised"),
+  /** Whether the registry's stop is open. Unreadable is not open, so the caller's own question or count is not left out (#3711). */
+  registryStopOpen: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** Whether an agent runs on a Harness, for the stops of one. An agent whose definition does not stand runs on none. */
+  agentHarnesses: counted({ kind: "copied", issue: 5112 }, "unresolvableAgent"),
+  /** The GitHub operations open to a task, for the listing of its verbs and for the issue text the pickup writes. Unreadable is none. */
+  githubOperationSurface: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
+    ...counted({ kind: "copied", issue: 5112 }, "drift", "unresolvableAgent"),
+  },
+  /** The version of a Harness's CLI, right before a Board call. Unreadable does not match the pinned one. */
+  harnessCliVersion: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The real spelling of a path compared with the board's own. Only the file system is asked, so no board bug is in the row. */
+  comparedPath: untypedOnly({ kind: "decided", adr: "0040" }),
+  /** Whether the human surface refuses a request without credentials. Only the request is inside. */
+  humanSurfaceProbe: untypedOnly({ kind: "decided", adr: "0036" }),
+  /** Whether a sandbox can be entered on this host. Only starting the process is inside. */
+  sandboxProbe: untypedOnly({ kind: "decided", adr: "0033" }),
 } satisfies Record<string, ReadDeclaration>;
 
 /** What the git that reads or writes the carried objects in the named place counts. The time limit passes: it found no damage, and it is the carried
@@ -1328,6 +1488,42 @@ const SESSION_RECORD_READS = {
   sessionDirNames: untypedOnly({ kind: "copied", issue: 5078 }),
 } satisfies Record<string, ReadDeclaration>;
 
+/** The reads of a workbench, and the one before a fetch by sha. Human doors share all but `containmentWorkbench`. */
+const WORKBENCH_READS = {
+  /** Whether a commit is in the named place already. Unreadable is absent, and the commit is fetched. */
+  commitPresence: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    // `gitTool` holds a commit that is absent, which ADR 0242 決定1 decides, and a git that could not tell, which it does not
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
+  },
+  /** The refs to delete from a workbench. Unreadable, none is deleted. */
+  workbenchRefs: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
+  },
+  /** Whose the workbench is after its tip was taken in. Unreadable, it is kept: the first answer still moves its branch forward, and a repeated one
+   *  leaves it as it is. */
+  takenInWorkbench: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "gitTool", "host", "checkoutUnreadable"),
+  },
+  /** Opening the workbench that the stop of a containment pair points at. Unreadable, the stop says why it did not open. `stopRaised` passes: no
+   *  second stop is added to it (ADR 0444 決定1). */
+  containmentWorkbench: {
+    ...counted(
+      { kind: "copied", issue: 5112 },
+      "namedPlaceSide", "gitTool", "host", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "checkoutUnreadable",
+    ),
+    // The row also holds the workbench that cannot be read, as in `workbenchOpening`
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "remoteSide", "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "belongingMark",
+    ),
+  },
+} satisfies Record<string, ReadDeclaration>;
+
 /** Read → what it counts as unreadable. Each process keeps its own part, as in `FAILURE_TABLE`. */
 export const FAILED_READS = {
   ...LANDING_READS,
@@ -1339,6 +1535,9 @@ export const FAILED_READS = {
   ...WRITE_TARGET_READS,
   ...CONVERGENCE_READS,
   ...TEARDOWN_READS,
+  ...GIT_READS,
+  ...NETWORK_AND_REGISTRY_READS,
   ...CARRY_READS,
   ...SESSION_RECORD_READS,
+  ...WORKBENCH_READS,
 };

@@ -48,8 +48,12 @@ export function settleFailure<S extends Stage, R>(stage: S, error: unknown, hand
   return (hands as Record<string, (failure: Failure) => R>)[to]!(failure);
 }
 
-/** The execution of the `quietHand` stage. A stage declares it once and its catches share it (ADR 0522 決定5); these are in more than one module. */
+/** The execution of the `quietHand` stage, whose catches are in more than one module and share it (ADR 0522 決定5), and of `workbenchRefRemoval`,
+ *  which does the same. */
 export const QUIETLY = { goOn: () => {} };
+
+/** The execution of the `loggedHand` stage, whose catches are in more than one module too: `failure` says which hand failed. */
+export const loggedAs = (failure: string) => ({ logged: ({ error }: Failure) => console.error(`${failure}:`, error) });
 
 type Read = keyof typeof FAILED_READS;
 
@@ -71,7 +75,11 @@ export function tryRead<T>(read: Read, run: () => T): ReadResult<T> {
   }
 }
 
-/** `tryRead` for a read already running. When a synchronous step has to follow the await, run that step through `tryRead` with the same read. */
-export function tryReadAsync<T>(read: Read, running: Promise<T>): Promise<ReadResult<T>> {
-  return running.then((value) => ({ ok: true, value }), (reason) => unreadable(read, reason));
+/** `tryRead` for a read that is awaited. When a synchronous step has to follow the await, run that step through `tryRead` with the same read. */
+export async function tryReadAsync<T>(read: Read, run: () => Promise<T>): Promise<ReadResult<T>> {
+  try {
+    return { ok: true, value: await run() };
+  } catch (reason) {
+    return unreadable(read, reason);
+  }
 }

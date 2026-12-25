@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { CheckoutHostError, GitToolError, git, gitReporting, isAncestor, ListingUnreadableError, overlapsAnyOf, stashEntries, withBoardGit, workerRepoGit } from "../src/git.js";
+import { CheckoutHostError, GitOutOfSpaceError, GitToolError, git, gitReporting, isAncestor, overlapsAnyOf, readCheckoutRemote, stashEntries, UnreadableRefError, withBoardGit, workerRepoGit } from "../src/git.js";
 import { authedFetch, GIT_NETWORK_TIMEOUT_MS } from "../src/github-auth.js";
 import { loadRegistry } from "../src/registry.js";
 import { recordedSettingsDisposition } from "../src/sandbox.js";
@@ -13,11 +13,12 @@ import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
-// 空きが 0 の fs を作る口 —— 既定は素通し
-const fsHook = vi.hoisted(() => ({ bavail: undefined as number | undefined }));
+// 空きが 0 の fs と、空きを読めない fs を作る口 —— 既定は素通し
+const fsHook = vi.hoisted(() => ({ bavail: undefined as number | "unreadable" | undefined }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   const statfsSync = ((path: string, options?: object) => {
+    if (fsHook.bavail === "unreadable") throw new Error("statfs failed");
     const stats = fs.statfsSync(path, options);
     return fsHook.bavail === undefined ? stats : { ...stats, bavail: fsHook.bavail };
   }) as typeof fs.statfsSync;
@@ -121,6 +122,28 @@ it("空きが 0 の fs でも述語の「no」(exit 1)は no と答え、容量�
 
   expect(isAncestor(repo, second, first)).toBe(false);
   expect(thrown(() => isAncestor(repo, "f".repeat(40), first))).toBeInstanceOf(CheckoutHostError);
+});
+
+it("空きを読めない fs では、容量切れと言わない git の失敗は git の道具の失敗のままで、容量切れと言う失敗が尽きさせたのは容量とする", async () => {
+  const repo = await makeWorkspace("git-unreadable-free-space");
+  fsHook.bavail = "unreadable";
+
+  expect(thrown(() => isAncestor(repo, "f".repeat(40), "HEAD"))).toMatchObject({ constructor: GitToolError, status: 128 });
+
+  await shimGit({ fails: ["gc", "fatal: write error: No space left on device"] });
+  expect(thrown(() => git(repo.path, "gc"))).toMatchObject({ constructor: GitOutOfSpaceError, ranOut: { at: repo.path, resource: "disk" } });
+});
+
+it.each([
+  ["git の道具の失敗", "fatal: not a git repository"],
+  ["host の失敗", "fatal: write error: No space left on device"],
+])("checkout の remote の読みが%sで落ちれば、「remote が無い」(undefined)でなく「読めない」(null)と答える", async (_, stderr) => {
+  const repo = (await makeWorkspace("git-unreadable-remote")).path;
+  expect(readCheckoutRemote(repo)).toBeUndefined();
+
+  await shimGit({ fails: ["rev-parse", stderr] });
+
+  expect(readCheckoutRemote(repo)).toBeNull();
 });
 
 it.each(RUNNERS)("%s は disk が満ちて落ちた git を git の道具の失敗でなく host の失敗で投げる(ADR 0433 決定5)", async (runner) => {
@@ -341,7 +364,7 @@ it("`stashEntries` は reflog の file が通常のファイルでない(FIFO)�
   expect(() => stashEntries(ws.path)).toThrow(`the reflog of refs/stash at ${stashLog(ws.path)} is not a regular file`);
 });
 
-// file の読みの失敗も読めない並び(`ListingUnreadableError`)—— 作業台の読みの失敗として答え直しへ回る
+// file の読みの失敗も読めない並び(`UnreadableRefError`)—— 作業台の読みの失敗として答え直しへ回る
 it("`stashEntries` は reflog の在り処が読めない(権限の無いディレクトリ)とき、読めない並びとして投げる", async ({ skip, onTestFinished }) => {
   if (process.getuid?.() === 0) skip("root reads a directory without permission");
   const ws = await makeWorkspace("stash-entries-unreadable-dir");
@@ -351,7 +374,7 @@ it("`stashEntries` は reflog の在り処が読めない(権限の無いディ�
   onTestFinished(() => chmodSync(dir, 0o755));
 
   const err = thrown(() => stashEntries(ws.path));
-  expect(err).toBeInstanceOf(ListingUnreadableError);
+  expect(err).toBeInstanceOf(UnreadableRefError);
   expect(err.message).toContain(`the reflog of refs/stash at ${stashLog(ws.path)} cannot be read`);
 });
 

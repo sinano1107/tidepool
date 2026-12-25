@@ -128,6 +128,7 @@ import {
 } from "./tasks.js";
 import { markTeardown, redecomposeStoppingResolver, runTeardown, type TeardownDeps, teardownStep } from "./teardown.js";
 import { readTiers } from "./tier.js";
+import { tryRead } from "./unattended-failure.js";
 import { reclaimIntoTeardown, registerFailureAndMarkTeardown, type StopSession } from "./watchdog.js";
 import { type WorkProcess, workProcesses } from "./work-processes.js";
 import { WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
@@ -398,13 +399,12 @@ function githubToolConfig<V extends GitHubVerb, P extends Record<(typeof GITHUB_
 /** ADR 0451 決定4: pickup uses the same surface as tools/list, limited to the repo of the issue it is showing. */
 export function surfacedGitHubOperations(deps: GitHubVerbDeps, task: Task | undefined, issueRepo?: string): GitHubOperation[] {
   if (!task || task.type === "question") return [];
-  try {
+  const surface = tryRead("githubOperationSurface", () => {
     const inputs = githubVerbInputs(deps, task, attributedProfile(deps, task));
     if (issueRepo !== undefined && (!inputs.workspace || issueRepoOf(inputs.workspace) !== issueRepo)) return [];
     return githubVerbSurface(deps.db, task, inputs).operations;
-  } catch {
-    return [];
-  }
+  });
+  return surface.ok ? surface.value : [];
 }
 
 /** 読み手へ出す口(ADR 0220): 解決を通っていない行は型で拒む。 */
@@ -503,11 +503,13 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     if (err instanceof DomainError) throw err;
     if (workspace && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, workspace, err);
     // worker の repo が読めないのは worker が直せる —— 拒んで session を続ける(読めない checkout の文は pose_probe と同じ形)。view の
-    // status の失敗も worker の worktree の故障として同じに拒む(門だけが worktree の status を読む)
+    // status の失敗も拒むが、直す先は task branch でなく worktree
     if (err instanceof CheckoutUnreadableError || err instanceof WorktreeStatusError) {
-      const why = err instanceof WorktreeStatusError ? `the board cannot read the worktree of your task checkout: ${err.message}` : err.message;
+      const [why, fix] = err instanceof WorktreeStatusError
+        ? [`the board cannot read the worktree of your task checkout: ${err.message}`, "Fix the worktree"]
+        : [err.message, "Restore your task branch"];
       const exit = resolverMarkOf(deps.db, task.id) ? "." : ", or escalate.";
-      throw new DomainError(`${why} — the board cannot check your task checkout, so the task is not completed. Restore your task branch and call complete_task again${exit}`);
+      throw new DomainError(`${why} — the board cannot check your task checkout, so the task is not completed. ${fix} and call complete_task again${exit}`);
     }
     // ADR 0424 決定2: 名前の場所の側・写しの host・動いた task/<id>・registry から消えた workspace・開いていない走る場所は worker に直せない。
     // 走る場所を解けなければ workspace は無く、解放する場所は後始末が自分で解く(drift の観測者、ADR 0363 決定2)

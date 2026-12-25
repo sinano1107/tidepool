@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { tryRead } from "./unattended-failure.js";
 
 /** 盤面プロセスに固定の保護対象1つ(ADR 0040)。`label` は quarantine / 拒否の
  *  文面にそのまま出るので、人間が「どれを動かせばよいか」を読める綴りにする
@@ -138,12 +139,11 @@ export function resolveForComparison(path: string): { resolved: string } | { cau
   let current = resolve(path);
   const trailing: string[] = [];
   for (;;) {
-    try {
-      return { resolved: join(realpathSync(current), ...trailing) };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-        return { cause: err instanceof Error ? err.message : String(err) };
-      }
+    const real = tryRead("comparedPath", () => realpathSync(current));
+    if (real.ok) return { resolved: join(real.value, ...trailing) };
+    const err = real.reason;
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      return { cause: err instanceof Error ? err.message : String(err) };
     }
     const parent = dirname(current);
     // ルートまで ENOENT で登り切った(現実には起きないが、無限ループは作らない)

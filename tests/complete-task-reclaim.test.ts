@@ -352,15 +352,15 @@ it("完了の門が task の checkout の既知の残骸を読めなければ、
   expect(await servedQuarantineQuestion(board, "workspace", ws.name)).toBeUndefined();
 });
 
-it("完了の門が worktree の status を読めなければ、complete_task は総称の文でなく直し方を言って拒み、session は続く(ADR 0424 決定1)", async () => {
+it("完了の門が worktree の status を読めなければ、complete_task は worktree を原因と名指し、git の文と worktree の直し方を言って拒み、session は続く(ADR 0424 決定1)", async () => {
   const { ws, board, task } = await committedWork("complete-check-worktree-status");
-  hook.view = new WorktreeStatusError("fatal: the worktree cannot be listed");
+  hook.view = new WorktreeStatusError("fatal: bad config line 1 in file lib/.git/config");
 
   const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
-  expect(res.content[0].text).toContain("fatal: the worktree cannot be listed");
-  expect(res.content[0].text).toContain("Restore your task branch and call complete_task again, or escalate.");
+  expect(res.content[0].text).toContain("the board cannot read the worktree of your task checkout: fatal: bad config line 1 in file lib/.git/config");
+  expect(res.content[0].text).toContain("Fix the worktree and call complete_task again, or escalate.");
   expect(board.containers.forceReclaims).toEqual([]);
   expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
   expect(await servedQuarantineQuestion(board, "workspace", ws.name)).toBeUndefined();

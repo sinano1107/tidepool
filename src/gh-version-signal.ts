@@ -4,6 +4,7 @@ import { GhVersionError } from "./gh-cli-version.js";
 import type { GitHubClient } from "./github.js";
 import { openQuarantineQuestion, registerQuarantine } from "./quarantine.js";
 import { settleQuestionAsObserved } from "./tasks.js";
+import { loggedAs, settleFailure } from "./unattended-failure.js";
 
 /** 版の門(ADR 0402 決定2)を通る GitHubClient の呼び出し —— PR の作成(REST)・push の準備・token の問い合わせは通らない。merge は
  *  `prepareMerge` が門を通り、gh は返した関数が撃つ —— prepare が通れば、通った呼び出しとして決着させる(ADR 0402 決定3)。 */
@@ -17,7 +18,7 @@ function logAndSwallow(write: () => void): void {
   try {
     write();
   } catch (err) {
-    console.error("[github] could not record the gh version signal:", err);
+    settleFailure("loggedHand", err, loggedAs("[github] could not record the gh version signal"));
   }
 }
 

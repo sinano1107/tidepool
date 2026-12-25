@@ -366,6 +366,29 @@ export interface TidepoolServer {
   stop: () => Promise<void>;
 }
 
+/** 各面の port を分ける env。 */
+const PORT_ENV = { "human surface": "PORT", "Worker MCP": "MCP_PORT" } as const;
+type Surface = keyof typeof PORT_ENV;
+
+/** ADR 0436 決定6: listen する port が使用中 —— どちらの port かと、分ける env を言って起動を拒む。 */
+export class PortInUseError extends Error {
+  constructor(surface: Surface, port: number) {
+    super(`the ${surface} port ${port} is already in use — stop the process using it, or start this board on a different port (${PORT_ENV[surface]})`);
+    this.name = "PortInUseError";
+  }
+}
+
+/** 127.0.0.1 で listen する。使用中の port は PortInUseError で、それ以外の失敗はそのまま投げる。 */
+function listenOnLoopback(app: express.Express, port: number, surface: Surface): Promise<import("node:http").Server> {
+  return new Promise((resolve, reject) => {
+    // Express 5 は listen の失敗も同じ callback に渡す
+    const l = app.listen(port, "127.0.0.1", (err) => {
+      if (!err) resolve(l);
+      else reject((err as NodeJS.ErrnoException).code === "EADDRINUSE" ? new PortInUseError(surface, port) : err);
+    });
+  });
+}
+
 export async function startServer(given: ServerOptions): Promise<TidepoolServer> {
   const { db } = given;
   const slot = new Slot();
@@ -904,11 +927,10 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   app.get("/styles.css", (_req, res) => res.sendFile("design-system/styles.css", { root }));
   app.get("/_ds_bundle.js", (_req, res) => res.sendFile("_ds_bundle.js", { root }));
 
-  const listener = await new Promise<import("node:http").Server>((resolve) => {
-    const l = app.listen(options.port, "127.0.0.1", () => resolve(l));
-  });
-  const mcpListener = await new Promise<import("node:http").Server>((resolve) => {
-    const l = mcpApp.listen(options.mcpPort, "127.0.0.1", () => resolve(l));
+  const listener = await listenOnLoopback(app, options.port, "human surface");
+  const mcpListener = await listenOnLoopback(mcpApp, options.mcpPort, "Worker MCP").catch((err: unknown) => {
+    listener.close();
+    throw err;
   });
 
   const humanPort = (listener.address() as AddressInfo).port;

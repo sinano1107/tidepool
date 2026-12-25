@@ -27,11 +27,13 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { openWorkspaceWorkbench } from "../src/workspace-create.js";
+import { looseHolding } from "./broken-refs.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
 import { commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, prepareAtPickup, seedTaskBranch, seedZeroPaddedTree, shimGit, WORKER_SPAWNED, withHistoryOnlyBlob, withLooseSub, withPushDuringWrap } from "./harness.js";
 import { completeThroughTaskCheckout, convergeOn } from "./landing-fixture.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
+import { mergeFirst, tookIn } from "./workbench-fixture.js";
 
 // `open_workbench` と `intake` question(ADR 0371 決定6 / ADR 0382 決定4〜6、spec #3273 group A の pin A7・A11・A13〜A15・B12 の intake の分)を
 // domain 層で述べる。回答は人間の回答の verb を通す。人間面の写像は tests/open-workbench-boundary.test.ts。
@@ -115,10 +117,6 @@ const opened = (b: Board, held = "") =>
 
 /** spec #3273 への上書き(ADR 0382 決定4): 作業台が保護ブランチに無い commit をすでに持つときの句。 */
 const HELD = " The workbench already holds commits that main does not have; to start over from the board's value, run `git reset --hard board/main` there.";
-
-/** spec #3273 text C6。 */
-const tookIn = (tip: string, commit: string, merge = "") =>
-  `took ${tip} in as ${commit} on main. In a clone, fetch the workbench and fast-forward to \`board/main\` before you write on.${merge}`;
 
 // pin A13: 1度目は作業台を開いて question を1つ立て、2度目は何も変えない
 it("open_workbench は (workspace, 保護ブランチ) の作業台を開いて intake question を1つ立て、2度目は question を立てず作業台の commit も動かさない", async () => {
@@ -673,6 +671,24 @@ it("名前の場所の値との比較が名前の場所の欠けで落ちれば�
   unchanged();
 });
 
+// ADR 0427 決定1・3: 読めないブランチを数え漏らして tip を通さない。扉は ref を名指して拒むだけで、Quarantine は立てない
+it("作業台が merge した未決着の task のブランチの loose ref が名前の場所で壊れていれば、取り込みは他の task の commit を見落とさずに、ref を名指して拒み、何も書かない", async () => {
+  const b = await board("intake-unreadable-branch");
+  await b.open();
+  git(b.workbench(), "merge", "--no-edit", `board/task/${b.pending.id}`);
+  const unchanged = b.unchanged();
+  const repair = looseHolding("garbage\n")(b.ws, `refs/heads/task/${b.pending.id}`);
+
+  const refused = b.answer("take in");
+  await expect(refused).rejects.toThrow(DomainError);
+  await expect(refused).rejects.toThrow(
+    new RegExp(`^workspace ${b.ws.name}: the board cannot compare the workbench's tip with the named workspace: git could not read a ref in [\\s\\S]*refs/heads/task/${b.pending.id}`),
+  );
+  expect(quarantineStops(b.db).workspaces).toEqual([]);
+  repair();
+  unchanged();
+});
+
 it("作業台が複製で受け取った tree の id に壊れた loose を書けば、自前の object を数える手が落ち、取り込みは名前の場所でなく作業台の故障で拒む(ADR 0388 決定1 / ADR 0364 決定2)", async () => {
   const b = await board("intake-own-tree", (ws) => {
     withLooseSub(ws);
@@ -702,7 +718,7 @@ it("取り込みの間に作業台へ push が着けば、作業台の branch �
   const answered = await withPushDuringWrap(b.workbench(), () => b.answer("take in"));
 
   const commit = git(b.ws.path, "rev-parse", "main");
-  expect(answered.notice).toBe(tookIn(tip, commit, " Merge `board/main` into your branch before the next take-in."));
+  expect(answered.notice).toBe(tookIn(tip, commit) + mergeFirst());
   expect(git(b.workbench(), "rev-parse", "main^")).toBe(tip);
   expect(git(b.workbench(), "log", "-1", "--format=%s", "main")).toBe("pushed");
   expect(git(b.workbench(), "rev-parse", "board/main")).toBe(commit);

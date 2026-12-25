@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { UnreadableRefError } from "../src/git.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { RepoAccessMissingError } from "../src/repo-access.js";
 import { UnknownWorkspaceError } from "../src/workspace.js";
@@ -122,6 +123,7 @@ it.each([
   ["already published", new WorkspaceAlreadyPublishedError("sandbox", "https://example/x.git")],
   ["checkout already has origin", new CheckoutHasOriginError("sandbox", "https://example/y.git", "/tmp/sandbox")],
   ["protected branch missing", new ProtectedBranchMissingError("sandbox", "trunk", "/tmp/sandbox")],
+  ["unreadable ref", new UnreadableRefError("git could not read a ref in /tmp/sandbox")],
   ["repo access missing", new RepoAccessMissingError("grant write access with: gh api ...")],
 ])("%s は 400 でメッセージを返す", async (_label, err) => {
   t = await bootTidepool({

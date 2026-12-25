@@ -1,6 +1,6 @@
 import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
@@ -10,7 +10,7 @@ import { Slot } from "../src/slot.js";
 import { getTask, listBoard, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, teardownStep } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
-import { recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
+import { openHumanContentWorkbench, openIntakeQuestionId, recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, completeAtGate, deliverMergeBacksNow, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, sessionId, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -105,10 +105,37 @@ export const openReceivers = (db: Db, match: { target?: string; carried?: string
 
 export const openReceiver = (db: Db, match: { target?: string; carried?: string } = {}) => openReceivers(db, match)[0];
 
-/** 受け手の question `questionId` に人間が `take in` と答える(取り込みの回答、作業台の基点は `base`)。 */
+/** 作業台の question `questionId`(merge back の受け手か、人間自身の内容の intake)に人間が `take in` と答える(取り込みの回答、作業台の基点は `base`)。 */
 export function takeInReceiver({ db, clock, ws, base }: Omit<Board, "parent">, questionId: string) {
   return submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace: ws, workspacesDir: base }, getTask(db, questionId)!, ["take in"], undefined, () => clock.now(), "webui");
 }
+
+/** 人間自身の内容の作業台を開いた盤面。 */
+export async function openedWorkbench(name: string) {
+  const db = openDb(":memory:");
+  onTestFinished(() => void db.close());
+  const clock = new FakeClock();
+  const ws = await makeWorkspace(name);
+  const base = await tempDir("tidepool-workbenches-");
+  const open = () => openHumanContentWorkbench(db, ws, base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, () => clock.now(), { resolveRegistered: undefined });
+  await open();
+  const workbench = realpathSync(workbenchPath(base, { workspace: ws.name }));
+  /** `place` は回答が読む workspace の宣言。 */
+  const takeIn = (place: WorkspaceConfig = ws) => takeInReceiver({ db, clock, ws: place, base }, openIntakeQuestionId(db, ws.name)!);
+  /** 人間が作業台で commit し、その tip を返す。 */
+  const commit = () => {
+    commitWork(workbench, "notes.txt", "the human's\n");
+    return git(workbench, "rev-parse", "main");
+  };
+  return { ws, base, open, workbench, takeIn, commit };
+}
+
+/** spec #3273 text C6。 */
+export const tookIn = (tip: string, commit: string, target = "main") =>
+  `took ${tip} in as ${commit} on ${target}. In a clone, fetch the workbench and fast-forward to \`board/${target}\` before you write on.`;
+
+/** 作業台の branch を進められなかった取り込みの応答が、text C6 に足す文。 */
+export const mergeFirst = (target = "main") => ` Merge \`board/${target}\` into your branch before the next take-in.`;
 
 /** 書く先の pass を持つ収束(作業台は `base` の下)。 */
 export const receivingLanding = ({ db, clock, ws, base }: Omit<Board, "parent">) =>

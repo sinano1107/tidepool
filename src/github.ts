@@ -452,7 +452,7 @@ const FORK_PR_CREDENTIAL_LABELS: Record<ForkPrCredentialSetting, string> = {
 export async function forkPrCredentialRefusal(github: GitHubClient, workspace: WorkspaceConfig, headRepoLabel: string): Promise<string | null> {
   const repo = repositoryLabel(workspace.repo ?? workspace.name);
   const where = `${repo}'s Settings → Actions → General → "Fork pull request workflows in private repositories"`;
-  const read = await tryReadAsync("forkPrCredentials", github.forkPrCredentialSettings({ workspace }));
+  const read = await tryReadAsync("forkPrCredentials", () => github.forkPrCredentialSettings({ workspace }));
   if (!read.ok) {
     const cause = read.reason instanceof Error ? read.reason.message : String(read.reason);
     // only a refusal of the token says the permission is missing; a timeout, an outage or a malformed answer keeps its own cause
@@ -835,7 +835,7 @@ export class GhCliClient implements GitHubClient {
     // ADR 0402 決定3: 版の門の拒否は読めなかったのではなく止まった —— 読みが通し、呼び手が待つか拒むかを決める
     const read = await tryReadAsync(
       "prStatus",
-      this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]).then((text) => JSON.parse(text) as GhPrState),
+      () => this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]).then((text) => JSON.parse(text) as GhPrState),
     );
     if (!read.ok) return { ci: "pending", state: "unreadable" };
     const pr = prStateRead(read.value);
@@ -1104,7 +1104,7 @@ export class GhCliClient implements GitHubClient {
   async tokenRefusal(ref: RepoSlug): Promise<string | null> {
     // 扉は再検査である: キャッシュに残る token で「書ける」と答えてはならない
     // (install が外された直後でも 1 時間は出せたことになる)。仲介に撃ち直す。
-    const read = await tryReadAsync("installationToken", this.auth.ensureToken(`${ref.owner}/${ref.name}`, { fresh: true }));
+    const read = await tryReadAsync("installationToken", () => this.auth.ensureToken(`${ref.owner}/${ref.name}`, { fresh: true }));
     if (read.ok) return null;
     // 仲介の断り(status + code)も到達失敗も同じ「まだ出せない」であり、
     // どちらも人間の案内にそのまま載る材料である

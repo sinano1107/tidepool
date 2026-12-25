@@ -20,6 +20,7 @@ import {
   tierFieldDescriptions,
   withAgentTiers,
 } from "./execution-setting.js";
+import { UnreadableRefError } from "./git.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
 import { type OmissionSource, type questionAnnotations, readBoard, readDecisionLog, readQueue, readTask } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
@@ -188,6 +189,8 @@ function registryToolError(err: unknown) {
     err instanceof WorkspaceMergePathsChangedError ||
     err instanceof CheckoutHasOriginError ||
     err instanceof ProtectedBranchMissingError ||
+    // ADR 0427 決定3: 直すのは手元の checkout の ref で、上流の失敗ではない
+    err instanceof UnreadableRefError ||
     err instanceof InvalidAgentNameError ||
     err instanceof UnknownAgentError ||
     // ADR 0117 決定2 の「組み込みは編集できない」—— 入口の拒否であって上流の失敗

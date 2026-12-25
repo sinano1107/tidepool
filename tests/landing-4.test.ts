@@ -870,6 +870,20 @@ it("取り込みで着地した後に作業台の tip が新しい commit なし
   expect(git(c.workbench(), "rev-parse", "main")).toBe(git(c.workspace.path, "rev-parse", `${c.landed}^1`));
 });
 
+it("取り込みで着地した後に作業台が読めなくなっていれば、もう一度着地させても作業台を消さず進めず何も言わない", async () => {
+  const c = await landedThroughKeptWorkbench("local-landing-reanswer-workbench-unreadable");
+  const at = c.workbench();
+  git(at, "branch", "--quiet", "-D", "side");
+  git(at, "update-ref", "refs/heads/main", c.tip);
+  const config = join(at, ".git", "config");
+  const readable = readFileSync(config, "utf8");
+  writeFileSync(config, "not a config\n");
+
+  expect(c.again()).toEqual({ landed: c.landed, kept: undefined });
+  writeFileSync(config, readable);
+  expect(git(at, "rev-parse", "main")).toBe(c.tip);
+});
+
 // ADR 0401 決定1 の (3) / 決定4: 答え直しの片付けも、作業台を消せなければ黙らずに在り処と原因を言う
 it("取り込みで着地した task をもう一度着地させるとき作業台を消せなければ、kept が作業台を消せなかったことと在り処を言う", async () => {
   const c = await landedThroughKeptWorkbench("local-landing-reanswer-unremovable");
@@ -2459,7 +2473,7 @@ it("着地の比較: checkout の ref が読めなければ、ローカル着地
   const { workspace, db, question } = local;
   breakPackedRefs(workspace);
 
-  await expect(answerLocalMerge(local)).rejects.toThrow(/^could not verify refs .* before landing: .*git for-each-ref/s);
+  await expect(answerLocalMerge(local)).rejects.toThrow(/^could not verify refs .* before landing: git could not read a ref in .*not a packed ref/s);
 
   expect(quarantineQuestion(db, "workspace", workspace.name)?.purpose).toContain("could not verify refs");
   expect(getTask(db, question.id)!.status).toBe("todo");

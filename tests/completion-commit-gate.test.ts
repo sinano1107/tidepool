@@ -10,7 +10,8 @@ import { git as boardGit } from "../src/git.js";
 import { describeRefusal } from "../src/refused-entries.js";
 import { SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
-import { boardRefWriter, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip, refusedEntries } from "../src/workspace.js";
+import { boardRefWriter, NamedPlaceFetchError, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip, refusedEntries } from "../src/workspace.js";
+import { FORMS } from "./broken-refs.js";
 import {
   AS_AGENT,
   addSubmodule,
@@ -365,6 +366,29 @@ async function workspaceSharingSettings(name: string) {
   return ws;
 }
 
+it("settings を隠した checkout の `.claude` を commit せずに symlink にした complete_task は `.claude` を名指して拒み、symlink を外すと同じ session で完了できる", async () => {
+  const ws = await workspaceSharingSettings("uncommitted-claude-symlink");
+  t = await bootTidepool({ workspace: ws });
+  const task = await registerWork(t, "finish the work");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  commitWork(checkout, "work.txt", "work\n");
+  const claudeDir = join(checkout, ".claude");
+  rmSync(claudeDir, { recursive: true, force: true });
+  symlinkSync("missing", claudeDir);
+
+  const refused = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("the task workspace has uncommitted changes");
+  expect(refused.content[0].text.split("\n").slice(1)).toEqual(["- .claude"]);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
+
+  unlinkSync(claudeDir);
+  expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+});
+
 const writeBlob = (checkout: string, body: string) =>
   execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: checkout, input: body }).toString().trim();
 
@@ -576,6 +600,20 @@ it.each([
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(fork);
   expect(listEvents(db!, task.id)).toEqual(events);
   expect(getTask(db!, task.id)).toEqual(row);
+});
+
+// ADR 0427 決定1〜3: 一覧から落ちたブランチを数え漏らして tip を通さない。拒否でなく名前の場所の側の失敗 —— verb は failure question と回収にする
+it.each(FORMS)("他の task のブランチが名前の場所で%sなら、その commit を merge した tip の完了の門は、ref を名指す名前の場所の失敗を投げ、task/<id> を書かない", async (_, breaks) => {
+  const { named, task, other, place, fork, fetchInto } = await workerBesideOtherTask("gate-other-task-unreadable");
+  fetchInto(`task/${other.id}`);
+  git(place.path, "merge", "--quiet", "--no-ff", "-m", "take in the other task", "FETCH_HEAD");
+  const repair = breaks(named, `refs/heads/task/${other.id}`);
+
+  expect(() => recordTaskCheckoutTip(db!, place, task.id, NOW)).toThrow(
+    expect.objectContaining({ constructor: NamedPlaceFetchError, message: expect.stringContaining(`refs/heads/task/${other.id}`) }),
+  );
+  repair();
+  expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(fork);
 });
 
 it("着地した task の commit を持つ保護ブランチを merge した tip は完了の門を通る(ADR 0417 決定2 / ADR 0064)", async () => {

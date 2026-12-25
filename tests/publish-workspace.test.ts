@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { chmod, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +12,7 @@ import { loadRegistry } from "../src/registry.js";
 import { RegistryPushFailedError } from "../src/registry-write.js";
 import { RepoAccessMissingError, RepoCredentialError } from "../src/repo-access.js";
 import { registerTask } from "../src/tasks.js";
-import { assertRememberedRepo, pickupGate, refreshProtectedBranch, releaseWorkspace, resolveExecutionWorkspace } from "../src/workspace.js";
+import { assertRememberedRepo, compareRefsBeforeLanding, pickupGate, refreshProtectedBranch, releaseWorkspace, resolveExecutionWorkspace } from "../src/workspace.js";
 import {
   CheckoutHasOriginError,
   createWorkspace,
@@ -20,6 +21,7 @@ import {
   publishWorkspace,
   WorkspaceAlreadyPublishedError,
 } from "../src/workspace-create.js";
+import { DANGLING, FORMS } from "./broken-refs.js";
 import { type FakeBroker, issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient, unusedLanding } from "./fakes.js";
 import { startGitHttpRemote } from "./git-http-remote.js";
@@ -249,6 +251,34 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     expect(listEventsOfKinds(deps.db, ["ref_written_without_task"]).map(({ payload }) => payload)).toEqual([
       { kind: "ref_written_without_task", workspace: "sandbox", ref: "refs/remotes/origin/main", old: "", new: git(checkout, "rev-parse", "main"), reason: "publish" },
     ]);
+  });
+
+  // issue #5149: 読み返せないのは push と registry の commit が済んだ後 —— 済んだ publish を「失敗した」と言わない
+  it("registry の commit の後に写しを読み返せなければ、publish は済んだと答え、盤面が ref を確かめられなかったと言い、直した後の比較が書き込みを記録する", async () => {
+    const { registryDir, deps, checkout } = await makeBoard();
+    const workspace = { name: "sandbox", path: checkout };
+    await leaveBaseline(deps.db, workspace);
+    const dest = await makeDestination();
+    const main = git(checkout, "rev-parse", "main");
+    const copy = join(checkout, ".git", "refs", "remotes", "origin", "main");
+    const now = deps.clock.now();
+    vi.spyOn(deps.clock, "now").mockImplementation(() => {
+      if (git(registryDir, "log", "-1", "--format=%s") === "publish workspace sandbox via WebUI") writeFileSync(copy, "garbage\n");
+      return now;
+    });
+
+    const message = await publishWorkspace({ name: "sandbox", repo: dest }, deps);
+
+    expect(message).toContain("Published workspace sandbox: sent its protected branch main to origin");
+    expect(message).toMatch(/But the board could not confirm the ref it wrote for that branch in the checkout: git could not read .+refs\/remotes\/origin\/main/);
+    expect(remoteBranches(dest)).toEqual(["main"]);
+    expect(loadRegistry(registryDir, "purely-local").workspaces.sandbox?.repo).toBe(dest);
+    const written = () => listEventsOfKinds(deps.db, ["ref_written", "ref_written_without_task"]).flatMap(({ payload }) => (payload.ref === "refs/remotes/origin/main" ? [payload] : []));
+    expect(written()).toEqual([]);
+
+    writeFileSync(copy, `${main}\n`);
+    compareRefsBeforeLanding(deps.db, { ...workspace, repo: dest }, { resolveRegistered: undefined, now });
+    expect(written()).toEqual([{ kind: "ref_written_without_task", workspace: "sandbox", ref: "refs/remotes/origin/main", old: "", new: main, reason: "unknown" }]);
   });
 
   // ADR 0243 / ADR 0066 決定4: push する写しは予告され、押した値か予告の前(行が無い)の1値に畳まれる ——
@@ -643,6 +673,45 @@ describe("publishWorkspace: 3つの拒否(ADR 0066 決定5 / issue #285)", () =>
 
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
     expect(() => git(checkout, "remote", "get-url", "origin")).toThrow();
+  });
+
+  // ADR 0427 決定1・3: 読めない ref は「無い」でなく「分からない」—— 扉が名指して拒み、Quarantine は立てない
+  // ADR 0526 決定3: 行き先の無い symref は、publish 自身が読み書きする写しのときだけ拒む
+  it.each([
+    ...FORMS.flatMap(([form, breaks]) => ["refs/heads/main", "refs/remotes/origin/main", "refs/heads/task/abc123"].map((ref) => [form, ref, breaks] as const)),
+    [DANGLING[0], "refs/remotes/origin/main", DANGLING[2]] as const,
+  ])(
+    "%sで %s が読めなければ、origin を足す前にそれを名指して拒み、痕跡を残さない",
+    async (_, ref, breaks) => {
+      const { registryDir, deps, checkout } = await makeBoard();
+      git(checkout, "branch", "task/abc123");
+      git(checkout, "update-ref", "refs/remotes/origin/main", "main");
+      const dest = await makeDestination();
+      const before = git(registryDir, "rev-parse", "HEAD");
+      breaks({ path: checkout }, ref);
+
+      const refused = await publishWorkspace({ name: "sandbox", repo: dest }, { ...deps, boardState: { homeId: "this-board-home" } }).then(() => undefined, (err: Error) => err);
+
+      expect(refused?.message).toMatch(/^git could not read /);
+      expect(refused?.message).toContain(ref);
+      expect(refused?.message).toContain(checkout);
+      expect(() => git(checkout, "remote", "get-url", "origin")).toThrow();
+      expect(remoteBranches(dest)).toEqual([]);
+      expect(readBelongingMark(checkout)).toBeUndefined();
+      expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
+      expect(quarantineQuestion(deps.db, "workspace", "sandbox")).toBeUndefined();
+    },
+  );
+
+  // ADR 0526 決定3
+  it("行き先の無い `origin/HEAD` が残る checkout でも publish は通る", async () => {
+    const { deps, checkout } = await makeBoard();
+    git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/renamed-away");
+    const dest = await makeDestination();
+
+    await publishWorkspace({ name: "sandbox", repo: dest }, deps);
+
+    expect(remoteBranches(dest)).toEqual(["main"]);
   });
 
   // ADR 0406 決定2: 宛先の判定は最初の副作用(到達性の probe・remote add)の手前 —— 後で落ちると checkout の `.git/config` に token が残る

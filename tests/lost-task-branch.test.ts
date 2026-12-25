@@ -1428,21 +1428,14 @@ it("pickup never writes through a dangling symref placed after the fixing check 
   const task = work(b, "child", { parent_id: parent.id });
   const ref = `refs/heads/task/${task.id}`;
   const target = "refs/heads/unrelated";
-  const main = git(b.ws.path, "rev-parse", "main");
   afterAncestorRefWrite(b, parent, () => git(b.ws.path, "symbolic-ref", ref, target));
 
-  const refusal = await pickUp(b, task).then(() => null, (error: unknown) => ({ error }));
+  // ADR 0526 決定3・4: the board reads the ref before it writes, so git's own check, which differs by version, is never reached
+  await expect(pickUp(b, task)).rejects.toThrow(`git could not read ${ref} in ${b.ws.path}`);
 
   expect(git(b.ws.path, "for-each-ref", target)).toBe("");
-  // Git versions differ on whether the absence check permits replacing a dangling symref.
-  if (refusal) {
-    expect(refusal.error).toMatchObject({ message: expect.stringContaining("dangling symref already exists") });
-    expect(git(b.ws.path, "symbolic-ref", ref)).toBe(target);
-    expect(createdShas(b, task)).toEqual([]);
-    return;
-  }
-  expect(git(b.ws.path, "rev-parse", ref)).toBe(main);
-  expect(createdShas(b, task)).toEqual([main]);
+  expect(git(b.ws.path, "symbolic-ref", ref)).toBe(target);
+  expect(createdShas(b, task)).toEqual([]);
 });
 
 it("give-up の回答が checkout を残したと刻んだ後に後の task のやり直しで拒まれても、拒否の文が在り処を言わずに残したことを言い、次に通る回答は告げ直さない(ADR 0393 決定3、ADR 0485 決定3)", async () => {

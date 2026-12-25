@@ -635,7 +635,7 @@ export async function checkPrMergeContent(
   // ADR 0462 決定3: 人間の merge も、着地済みの commit を除くために PR の保護ブランチの履歴を読める必要がある。
   const fetchingBase = fetchProtectedBase ? prepareProtectedPrBaseFetch(db, workspace, pr, auth, now) : undefined;
   if (fetching || fetchingBase) {
-    const [fetch, fetchBase] = await Promise.all([fetching && tryReadAsync("prHeadFetch", fetching).then(headFetched), fetchingBase]);
+    const [fetch, fetchBase] = await Promise.all([fetching && tryReadAsync("prHeadFetch", () => fetching).then(headFetched), fetchingBase]);
     compareRefs();
     fetchBase?.();
     if (fetch) headFetched(tryRead("prHeadFetch", fetch));
@@ -1433,7 +1433,7 @@ function prepareQuestionProtectedBaseFetch(db: Db, workspace: WorkspaceConfig, p
 /** merge question を判じる commit の fetch: token の await の後、呼び手が ref を比べた同期区間で撃つ(ADR 0370 決定1)。取れなくても問う ——
  *  何を「取れない」に数えるかは `FAILED_READS.questionCommitFetch` が言う。 */
 async function prepareQuestionCommitFetch(preparing: Promise<() => void>): Promise<() => void> {
-  const prepared = await tryReadAsync("questionCommitFetch", preparing);
+  const prepared = await tryReadAsync("questionCommitFetch", () => preparing);
   return () => {
     if (prepared.ok) tryRead("questionCommitFetch", prepared.value);
   };
@@ -1904,7 +1904,7 @@ export function createLanding(deps: LandingDeps): Landing {
   });
   /** ADR 0229 決定3: a PR whose state cannot be read is left to the next tick without a word —— no log line for every blip of the network. */
   const orNextTick = async (reading: Promise<PrStateRead>): Promise<PrStateRead | null> => {
-    const read = await tryReadAsync("openPrState", reading);
+    const read = await tryReadAsync("openPrState", () => reading);
     return read.ok ? read.value : null;
   };
   /** 答えている回答だけを拒む止まり —— 昇格失敗 question を立てない。 */
@@ -2033,7 +2033,7 @@ export function createLanding(deps: LandingDeps): Landing {
    *  版の門の拒否は読めなかったのでなく止まったので、呼び手の停止へ投げる。 */
   const readCiFailureLogs = async (github: GitHubClient, workspace: WorkspaceConfig, rootId: string, failed: PrCheck[]): Promise<CiFailureLogs> => {
     const runIds = idsOf(failed, "runId");
-    const reads = await Promise.allSettled(runIds.map((runId) => tryReadAsync("ciFailureLogs", github.readFailedJobLogs({ workspace: checkedRoot(workspace, rootId) }, runId))));
+    const reads = await Promise.allSettled(runIds.map((runId) => tryReadAsync("ciFailureLogs", () => github.readFailedJobLogs({ workspace: checkedRoot(workspace, rootId) }, runId))));
     const logs: string[] = [];
     const unreadRunIds: string[] = [];
     reads.forEach((read, i) => {
@@ -2639,11 +2639,11 @@ export function createLanding(deps: LandingDeps): Landing {
           if (read.ok) return read.value;
           throw new Error(`could not read head repo ${headRepoLabel}'s ${branch} (${read.reason instanceof Error ? read.reason.message : String(read.reason)}), so the board did not push.`);
         };
-        const head = pr?.head ?? readable(await tryReadAsync("headBeforePush", readTaskBranchHead(deps.db, workspace, deps.githubAuth, branch, now)));
+        const head = pr?.head ?? readable(await tryReadAsync("headBeforePush", () => readTaskBranchHead(deps.db, workspace, deps.githubAuth, branch, now)));
         const fetchingHead = head === undefined ? undefined : readable(tryRead("headBeforePush", () => prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now)));
         const fetchingBase = pr && prepareQuestionProtectedBaseFetch(deps.db, workspace, pr, deps.githubAuth, now);
         const [fetch, fetchBase] = fetchingHead || fetchingBase
-          ? await Promise.all([fetchingHead && tryReadAsync("headBeforePush", fetchingHead).then(readable), fetchingBase]) : [];
+          ? await Promise.all([fetchingHead && tryReadAsync("headBeforePush", () => fetchingHead).then(readable), fetchingBase]) : [];
         const closed = closedMergeAnswer();
         if (closed) return closed;
         const settled = recordedPrVerdict();
@@ -2755,12 +2755,17 @@ export function createLanding(deps: LandingDeps): Landing {
           // ADR 0399 決定3 / ADR 0378 決定7: 行き先は比較と同じ同期区間で読み、await を挟まずに push する
           const declaredRepo = workspaceNetworkDestination(workspace);
           const headRepo = landingHeadRepo(workspace);
-          boardRefWriter(deps.db, workspace, { reason: "head_repo_push", taskId: task.id, at: deps.clock.now() })(headRepoRecordRef(headRepoId(workspace, headRepo), taskBranch(task.id)), sha, () => {
-            if (declaredRepo) recordPublishedDeclaredRepo(deps.db, task.id, declaredRepo);
-            pushBranch(sha);
-            // ADR 0399 決定1(Status 追記): 記録は push が届いた後 —— 届かなかった push の出元 repo で根を止めない
-            recordHeadRepo(deps.db, task.id, headRepo);
-          });
+          let pushed = false;
+          const written = tryRead("pushedRecord", () =>
+            boardRefWriter(deps.db, workspace, { reason: "head_repo_push", taskId: task.id, at: deps.clock.now() })(headRepoRecordRef(headRepoId(workspace, headRepo), taskBranch(task.id)), sha, () => {
+              if (declaredRepo) recordPublishedDeclaredRepo(deps.db, task.id, declaredRepo);
+              pushBranch(sha);
+              // ADR 0399 決定1(Status 追記): 記録は push が届いた後 —— 届かなかった push の出元 repo で根を止めない
+              recordHeadRepo(deps.db, task.id, headRepo);
+              pushed = true;
+            }));
+          // ADR 0427 決定2: 届いた push は記録を読み返せなくても先へ進み、後の ref の確認が場所を1つの止まりで止める
+          if (!written.ok && !pushed) throw written.reason;
           return null;
         });
       };
@@ -2848,7 +2853,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // 転送の後に失敗と報告された push(ADR 0243 決定2 の形)も、出元 repo に載っていれば盤面の push —— 印を持ったまま1度だけ読んで刻む。
           // 刻まなければ、次の tick と回答は盤面自身の commit を盤面の push していない head と読む(ADR 0387 決定1)。読めなければ刻まない
           if (sha !== undefined && !(error instanceof RootStopped)) {
-            const landed = await tryReadAsync("failedPushHead", readTaskBranchHead(deps.db, workspace, deps.githubAuth, taskBranch(task.id), now));
+            const landed = await tryReadAsync("failedPushHead", () => readTaskBranchHead(deps.db, workspace, deps.githubAuth, taskBranch(task.id), now));
             if (landed.ok && landed.value === sha) recordBoardFact(task.id, { kind: "pr_branch_pushed", pr_number: task.pr_number, sha });
           }
           throw error;
@@ -2924,7 +2929,7 @@ export function createLanding(deps: LandingDeps): Landing {
         // ADR 0395 決定4: Check the actual PR diff, including when an earlier PR creation was recovered.
         // ADR 0402 決定3 / ADR 0444 決定4: 版の門の拒否と registry の失敗は、読めなかった PR に数えない(`FAILED_READS.openedPrState`)—— 根は待ち、
         // 次の回の探索が作った PR を見つける(ADR 0241 決定4)
-        const reread = inspectPr ? await tryReadAsync("openedPrState", readPrState(github, workspace, prNumber)) : undefined;
+        const reread = inspectPr ? await tryReadAsync("openedPrState", () => readPrState(github, workspace, prNumber)) : undefined;
         const openedPr = reread?.ok ? reread.value : undefined;
         if (inspectPr) {
           // ADR 0370 決定1 / ADR 0395 決定4: the new or recovered PR may already have a head absent from the checkout.
@@ -3366,7 +3371,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // 最後に push した値と違う head は CI の色に依らず出所を読む(ADR 0387 決定1)
           const compared =
             ci === "success" || head !== lastPushed
-              ? await tryReadAsync("queuedPrContent", checkPrMergeContent(deps.db, workspace, task_id, { ...pr, number: pr_number, lastPushed }, {
+              ? await tryReadAsync("queuedPrContent", () => checkPrMergeContent(deps.db, workspace, task_id, { ...pr, number: pr_number, lastPushed }, {
                 auth: deps.githubAuth,
                 now,
                 compareRefs: () => assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now()),

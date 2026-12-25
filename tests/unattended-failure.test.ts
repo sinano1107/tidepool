@@ -4,7 +4,7 @@ import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
 import { FAILURE_FAMILY, type FailureFamily } from "../src/failure-family.js";
 import { BUNDLES, FAILED_READS, FAILURE_TABLE } from "../src/failure-table.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { CheckoutHostError, CheckoutUnreadableError, CopyOverLimitError, GitOutOfSpaceError, GitToolError, WorktreeStatusError } from "../src/git.js";
+import { CheckoutHostError, CheckoutUnreadableError, CopyOverLimitError, GitOutOfSpaceError, GitToolError, UnreadableRefError, WorktreeStatusError } from "../src/git.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { InvalidAgentDefinitionError, UnknownAgentError } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -585,6 +585,7 @@ it("門の包みは中身の族で行き先が決まり、行き先の実行は�
 it.each([
   ["NamedPlaceFetchError", "名前の場所の側の失敗", new NamedPlaceFetchError("fetch")],
   ["GitOutOfSpaceError", "host の失敗", new GitOutOfSpaceError("full")],
+  ["UnreadableRefError", "git の道具の失敗", new UnreadableRefError("a broken ref")],
   ["InvalidAgentDefinitionError", "解決できない agent", new InvalidAgentDefinitionError("tako", "no provider")],
   ["WorkerTreeGitTimeoutError", "読めない checkout", new WorkerTreeGitTimeoutError("status", 1, "")],
   ["WorkerGitCopyTimeoutError", "読めない checkout", new WorkerGitCopyTimeoutError(1)],
@@ -695,6 +696,10 @@ it("issue の答えが届いた後の宣言の確かめは、drift と宣言と�
   expect(declared("issueDeclaration").unreadable).toEqual({ "写し #4091": ["drift", "宣言と実態のずれ"] });
 });
 
+it("届いた push の記録の読み返しは、git の道具の失敗と host の失敗だけを「読めない」に数える", () => {
+  expect(declared("pushedRecord").unreadable).toEqual({ "決定 0427 決定2": ["git の道具の失敗", "host の失敗"] });
+});
+
 it("remote が宣言と揃うかの読みは、宣言と実態のずれだけを「揃っていない」に数える", () => {
   expect(declared("remoteAgreement").unreadable).toEqual({ "決定 0391 決定3": ["宣言と実態のずれ"] });
 });
@@ -704,6 +709,11 @@ it("後始末の解放の読みは、読めない checkout や解けない fork 
   expect(declared("readOnlyResidue").unreadable).toEqual({ "決定 0463 決定2": ["host の失敗"], "届かない": ["上限を超える写し"] });
   expect(declared("releaseForkSource").unreadable).toEqual({ "写し #4567": ["帰り先の無い系譜"] });
   expect(declared("workspaceDeclaration").unreadable).toEqual({ "決定 0363 決定2": ["drift"] });
+});
+
+it("registry を読めるかの読みは止まりを立て済みの失敗だけを、agent が Harness を通るかの読みは解決できない agent だけを「読めない」に数える", () => {
+  expect(declared("registryAvailability").unreadable).toEqual({ "決定 0403 決定5": ["止まりを立て済みの失敗"] });
+  expect(declared("agentHarnesses").unreadable).toEqual({ "写し #5112": ["解決できない agent"] });
 });
 
 it.each<[Declared, string]>([["carriedObjects", "決定 0408 決定1"], ["carriedReinsertion", "決定 0388 決定2"]])("%s: 運んだ object を名前の場所で読み書きする git は、上限超過の族を通し、残りを「読めない」に数える", (read, from) => {
@@ -733,15 +743,20 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["issueRead", ["stopRaised", "declaredRepo", "rememberedRepo"]],
     ["issueDeclaration", allBut("drift", "remoteMismatch")],
     ["remoteAgreement", allBut("remoteMismatch")],
+    ["refValue", ["gitTool", "host"]],
     ["questionCommitFetch", ["stopRaised", "declaredRepo", "rememberedRepo", "ghVersion"]],
     ["openedPrState", ["stopRaised", "declaredRepo", "rememberedRepo", "ghVersion"]],
     ["humanMergePathDeclaration", ["stopRaised"]],
+    ["pushedRecord", allBut("gitTool", "host")],
     ["taskCheckoutWrites", allBut("checkoutUnreadable", "copyOverLimit")],
     ["readOnlyResidue", allBut("host", "copyOverLimit")],
     ["releaseForkSource", allBut("noReturnLineage")],
     ["workspaceDeclaration", allBut("drift")],
+    ["registryAvailability", allBut("stopRaised")],
+    ["agentHarnesses", allBut("unresolvableAgent")],
     ["carriedObjects", ["checkoutUnreadable"]],
     ["carriedReinsertion", ["checkoutUnreadable"]],
+    ["containmentWorkbench", ["stopRaised"]],
   ]);
 });
 
@@ -783,7 +798,14 @@ it.each<[Declared, string, Record<string, string[]>, string[]]>([
     "写し #5112": ["drift", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致"]],
+  ["refValue", "1つの ref", { "写し #5078": [UNCLASSIFIED] }, ["git の道具の失敗", "host の失敗"]],
   ["humanMergePathDeclaration", "人間が merge する path の今の宣言", { "写し #5112": ["drift"], "写し #5078": [UNCLASSIFIED] }, ["止まりを立て済みの失敗"]],
+  ["containmentWorkbench", "組の停止が指す作業台を開く手", {
+    "写し #5112": [
+      "名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ", "読めない checkout",
+    ],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["止まりを立て済みの失敗"]],
 ])("%s: %sの読みは、それ自身の止まりを通し、残りを「読めない」に数える", (read, _, reached, passed) => {
   const unreached = Object.keys(FAMILIES).filter((name) => ![...Object.values(reached).flat(), ...passed].includes(name));
   expect(declared(read)).toEqual({ unreadable: { ...reached, "届かない": unreached }, passed });
@@ -847,6 +869,12 @@ it.each<[Declared, string, Record<string, string[]>]>([
     ],
     "写し #5078": [UNCLASSIFIED],
   }],
+  ["commitPresence", "commit が手元に在るかの読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["workbenchRefs", "作業台から消す ref の一覧の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["takenInWorkbench", "取り込んだ後の作業台の判定の読み", {
+    "写し #5112": ["名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "読めない checkout"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
   ["hiddenGitignores", "隠れた .gitignore の検査", {
     "決定 0499 決定5": ["名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "読めない checkout", UNCLASSIFIED],
   }],
@@ -863,8 +891,17 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["codexCapability", "Codex の封じ込め能力の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["codexUsageRecheck", "Codex の exit の後の使用量の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["usageScreen", "使用量の画面の合成の読み", { "写し #5078": [UNCLASSIFIED] }],
-  ["refValue", "1つの ref の読み", { "遅れ 0427 決定1 #3910": ["git の道具の失敗"], "写し #3910": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
-  ["deletionCommit", "削除の扉の commit の読み", { "写し #3910": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["stalledCheckoutMove", "途中で止まった checkout の移動の目標の読み", { "写し #3913": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["deletionCommit", "削除の扉の commit の読み", { "決定 0427 決定1": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["checkoutRemote", "checkout の remote の設定の読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "読めない checkout"], "写し #5078": [UNCLASSIFIED] }],
+  ["checkoutOriginValue", "網に出る呼び出しの名義を決める origin の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["registryRefresh", "registry の refresh", { "決定 0052 決定5": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["registryDefaultBranch", "registry clone の origin/HEAD の読み", { "遅れ 0427 決定1 #3910": ["git の道具の失敗"], "写し #3910": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["githubOperationSurface", "task に開いた GitHub の操作の読み", {
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5112": ["drift", "解決できない agent"],
+    "写し #5078": [UNCLASSIFIED],
+  }],
 ])("%s: %sは、どの族も「読めない」に数える", (read, _, reached) => {
   const unreached = Object.keys(FAMILIES).filter((name) => !Object.values(reached).flat().includes(name));
   expect(declared(read)).toEqual({ unreadable: { ...reached, "届かない": unreached }, passed: [] });
@@ -889,12 +926,24 @@ it.each<[Declared, string]>([
   ["closedStderrTail", "写し #5078"],
   ["sessionDirNames", "写し #5078"],
   ["installationToken", "写し #5078"],
+  ["untrustedPath", "写し #5078"],
+  ["copiedFileSize", "写し #5078"],
+  ["freeSpace", "写し #5078"],
+  ["brokerBody", "写し #5078"],
+  ["protectedHistory", "写し #3910"],
+  ["registryStopOpen", "写し #5078"],
+  ["harnessCliVersion", "写し #5078"],
+  ["comparedPath", "決定 0040"],
+  ["humanSurfaceProbe", "決定 0036"],
+  ["sandboxProbe", "決定 0033"],
 ])("%s: 型の付かない失敗だけが届く読みも、どの族も「読めない」に数える(%s)", (read, from) => {
   expect(declared(read)).toEqual({ unreadable: { [from]: [UNCLASSIFIED], "届かない": Object.keys(FAMILIES).filter((name) => name !== UNCLASSIFIED) }, passed: [] });
 });
 
 it.each<[Stage, string, string]>([
   ["quietHand", "goOn", "写し #5129"],
+  ["boardCallProcess", "noAnswer", "写し #5129"],
+  ["loggedHand", "logged", "写し #5129"],
   ["containedProcessError", "countNeverSpawned", "決定 0118 決定3"],
   ["ledgerCutMark", "log", "写し #5129"],
   ["transcriptLost", "reportOnce", "決定 0149 決定4"],
@@ -906,13 +955,77 @@ it.each<[Stage, string, string]>([
   expect(column(stage)).toEqual(Object.keys(FAMILIES).map((name) => `${name}: ${to}(${name === UNCLASSIFIED ? from : "届かない"})`));
 });
 
+it("Board call の置き場の段は、型に依らず、区画が尽きたことだけを答えにする手へ行く", () => {
+  const to = "nullIfAreaFull(決定 0477 決定6)";
+  expectColumn("boardCallPlace", "nullIfAreaFull", { "git の道具の失敗": to, "host の失敗": to, [UNCLASSIFIED]: to });
+});
+
+it("読む場所の基準を確かめる段は、場所を止めない失敗と最初の撮りの確認に落ちた失敗を素のまま通し、残りを読む場所の包みに入れる", () => {
+  const wrapped = "wrapWithPlace(決定 0443 決定3)";
+  expectColumn("readPlaceBaseline", "wrapWithPlace", {
+    "git の道具の失敗": wrapped,
+    "host の失敗": "passOn(決定 0433 決定5)",
+    "上限を超える写し": "passOn(決定 0477 決定3)",
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
+    "動いた ref": wrapped,
+    "drift": wrapped,
+    "repo の食い違い": "passOn(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": wrapped,
+    "最初の撮りの確認に落ちた失敗": "passOn(決定 0373 決定13)",
+    "最初の撮りの確認で名前を引けなかった失敗": "passOn(写し #5099)",
+    "宣言と実態のずれ": wrapped,
+    [UNCLASSIFIED]: wrapped,
+  });
+});
+
+it("作業台の `board/*` を引き直せなければ、名前の場所の側と host の失敗だけを人間への答えで言い、ref を消す手と branch を進める手は型に依らず先へ進む", () => {
+  const goOn = "goOn(写し #5129)";
+  const leaveToHuman = "leaveToHuman(写し #5129)";
+  expectColumn("workbenchRepoint", "goOn", {
+    "名前の場所の側の失敗": "sayWhy(決定 0411 決定5)",
+    "host の失敗": "sayWhy(写し #5129)",
+    "上限を超える写し": "sayWhy(写し #5129)",
+    "git の道具の失敗": goOn,
+    "止まりを立て済みの失敗": goOn,
+    "drift": goOn,
+    "repo の食い違い": goOn,
+    "宣言が覚えた repo と違う失敗": goOn,
+    "宣言と実態のずれ": goOn,
+    [UNCLASSIFIED]: goOn,
+  });
+  expectColumn("workbenchRefRemoval", "goOn", { "git の道具の失敗": goOn, "host の失敗": goOn, [UNCLASSIFIED]: goOn });
+  expectColumn("workbenchAdvance", "leaveToHuman", {
+    "git の道具の失敗": leaveToHuman,
+    "host の失敗": leaveToHuman,
+    "読めない checkout": leaveToHuman,
+    [UNCLASSIFIED]: leaveToHuman,
+  });
+});
+
+it("開けなかった作業台の文は、名前の場所の側の失敗だけをその文のまま言い、残りは開き直す手を言う", () => {
+  const typed = ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ", "読めない checkout"];
+  expectColumn("workbenchNotOpened", "sayRetry", {
+    ...Object.fromEntries(typed.map((name) => [name, "sayRetry(写し #5112)"])),
+    "名前の場所の側の失敗": "sayRefusal(決定 0411 決定5)",
+    [UNCLASSIFIED]: "sayRetry(写し #5078)",
+  });
+});
+
 it("読みの入口は、同期の形も非同期の形も、読めた値か読めない理由を返し、数えない失敗を同じ object のまま投げる", async () => {
   const [folded, passed] = [FAMILIES["drift"]!, FAMILIES["止まりを立て済みの失敗"]!];
 
   expect(tryRead("prHeadFetch", () => "sha")).toEqual({ ok: true, value: "sha" });
-  expect(await tryReadAsync("prHeadFetch", Promise.resolve("sha"))).toEqual({ ok: true, value: "sha" });
+  expect(await tryReadAsync("prHeadFetch", async () => "sha")).toEqual({ ok: true, value: "sha" });
 
-  const read = await tryReadAsync("prHeadFetch", Promise.reject(folded));
+  const read = await tryReadAsync("prHeadFetch", async () => { throw folded; });
   expect(read.ok ? undefined : read.reason).toBe(folded);
-  await expect(tryReadAsync("prHeadFetch", Promise.reject(passed))).rejects.toBe(passed);
+  await expect(tryReadAsync("prHeadFetch", async () => { throw passed; })).rejects.toBe(passed);
+});
+
+it("非同期の読みは、promise を返す前に投げられた失敗も同じ宣言で受ける", async () => {
+  const [folded, passed] = [FAMILIES["drift"]!, FAMILIES["止まりを立て済みの失敗"]!];
+
+  const read = await tryReadAsync("prHeadFetch", () => { throw folded; });
+  expect(read.ok ? undefined : read.reason).toBe(folded);
+  await expect(tryReadAsync("prHeadFetch", () => { throw passed; })).rejects.toBe(passed);
 });

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { BuiltInAgentNotEditableError } from "../src/agent-create.js";
+import { UnreadableRefError } from "../src/git.js";
 import { createBehaviorCandidate, proposeMemoryChange } from "../src/memory.js";
 import { ShallowRepositoryError } from "../src/pickup-predicates.js";
 import type { CreateProfileInput, UpdateProfileInput } from "../src/profile-create.js";
@@ -522,6 +523,9 @@ it("管理MCP はWebUIと同じregistry失敗をtool errorへ変換する(issue 
       update: async () => {
         throw new WorkspaceConfirmationRequiredError("production", ["unprotect"]);
       },
+      publish: async () => {
+        throw new UnreadableRefError("git could not read a ref in /work/harbor");
+      },
       list: () => {
         throw new Error("registry read failed");
       },
@@ -600,6 +604,14 @@ it("管理MCP はWebUIと同じregistry失敗をtool errorへ変換する(issue 
     expect(shallow.isError).toBe(true);
     expect(shallow.content[0].text).toContain("git fetch --unshallow");
     expect(shallow.content[0].text).not.toContain("registry upstream error");
+
+    // ADR 0427 決定3: 読めない ref は扉の拒否で、直すのは手元の checkout —— 盤面の故障に畳まない
+    const unreadableRef: any = await client.callTool({
+      name: "publish_workspace",
+      arguments: { name: "harbor", repo: "https://github.com/a/b" },
+    });
+    expect(unreadableRef.isError).toBe(true);
+    expect(unreadableRef.content[0].text).toBe("git could not read a ref in /work/harbor");
 
     const upstream: any = await client.callTool({
       name: "create_workspace",

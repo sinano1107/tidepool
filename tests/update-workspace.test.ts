@@ -25,6 +25,7 @@ import {
   updateWorkspace,
   WorkspaceConfirmationRequiredError,
 } from "../src/workspace-create.js";
+import { FORMS } from "./broken-refs.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, makeWorkspace, quarantineQuestion, shimGit } from "./harness.js";
@@ -560,6 +561,89 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     expect(again?.message).toMatch(/these task branches were not sent to it: task\/aaa \(.+\)\. Set the same head repo again/s);
     expect(pushedRefs(calls, before)).toEqual([`${sha}:refs/heads/task/aaa`]);
     expect(git(fork, "rev-parse", "task/bbb")).toBe(sha);
+  });
+
+  /** 出元 repo へ送った記録の loose な file —— 在り処は、読める記録のどれかから引く。 */
+  const recordFile = (path: string, branch: string) =>
+    join(path, ".git", git(path, "for-each-ref", "--format=%(refname)", "refs/head-repo-pushed/").split("\n")[0]!.replace(/task\/.*$/, branch));
+
+  // ADR 0427 決定1: 壊れた記録を「まだ送っていない」と読んで送り直せば、人間の巻き戻しを上書きする
+  it.each(FORMS)("送った記録が%sで読めなければ、同じ値の宣言し直しは1つも push せず、宣言は保存されたが送らなかったと、壊れた ref を名指して言う", async (_, breaks) => {
+    const { workspace, sha, fork, calls, set } = await headRepoBoard();
+    git(workspace.path, "update-ref", "refs/heads/task/bbb", commitOn(workspace, sha, "sent"));
+    git(fork, "update-ref", "-d", "refs/heads/task/aaa");
+    await set();
+    git(fork, "update-ref", "refs/heads/task/bbb", sha);
+    breaks(workspace, recordFile(workspace.path, "task/bbb").slice(join(workspace.path, ".git/").length));
+    const before = calls().length;
+
+    const again = await set().then(() => undefined, (e: Error) => e);
+
+    expect(again).toBeInstanceOf(HeadRepoTaskBranchesNotSentError);
+    expect(again?.message).toMatch(/^The head repo acme\/fork of workspace lagoon was saved, but no task branch was sent to it: git could not read .+refs\/head-repo-pushed\/.+\/task\/bbb.*\. Repair it by hand first\. Set the same head repo again to send them\.$/s);
+    expect(pushedRefs(calls, before)).toEqual([]);
+    expect(git(fork, "rev-parse", "task/bbb")).toBe(sha);
+  });
+
+  // ADR 0427 決定1: 一覧から落ちたタスクブランチを送らないまま、成功と返さない
+  it.each(FORMS.flatMap(([form, breaks]) => [[form, "まだ送っていない", breaks, false] as const, [form, "送り済みの", breaks, true] as const]))(
+    "%sで読めない%sタスクブランチがあれば、扉は1つも push せずにそれを名指し、直して同じ値をもう一度通すと残りを送る",
+    async (_form, _state, breaks, sent) => {
+      const { entry, workspace, sha, fork, calls, set } = await headRepoBoard();
+      git(fork, "update-ref", "-d", "refs/heads/task/aaa");
+      if (sent) await set();
+      const repair = breaks(workspace, "refs/heads/task/aaa");
+      const before = calls().length;
+
+      const refused = await set().then(() => undefined, (e: Error) => e);
+
+      expect(refused).toBeInstanceOf(HeadRepoTaskBranchesNotSentError);
+      expect(refused?.message).toMatch(/was saved, but no task branch was sent to it: git could not read .+refs\/heads\/task\/aaa.*\. Repair it by hand first\. Set the same head repo again to send them\.$/s);
+      expect(entry().head_repo).toBe("acme/fork");
+      expect(pushedRefs(calls, before)).toEqual([]);
+
+      repair();
+      await set();
+      expect(pushedRefs(calls, before)).toEqual(sent ? [] : [`${sha}:refs/heads/task/aaa`, `${sha}:refs/heads/task/bbb`]);
+    },
+  );
+
+  // ADR 0526 決定3: 行き先の無い symref は、読もうとしている ref 自身のときだけ読めないに数える
+  it("行き先の無い `origin/HEAD` が残る checkout でも、扉はタスクブランチを送る", async () => {
+    const { workspace, sha, fork, set, forkBranches } = await headRepoBoard();
+    git(fork, "update-ref", "-d", "refs/heads/task/aaa");
+    git(workspace.path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/renamed-away");
+
+    await set();
+
+    expect(forkBranches()).toBe(`task/aaa ${sha}\ntask/bbb ${sha}`);
+  });
+
+  // issue #5149: 読み返せないのは送った後 —— 送れたタスクブランチを「送れなかった」と言わない
+  it.each([false, true])("送った後に記録を読み返せなければ、送ったが盤面が ref を確かめられなかったと言い、撃ち直しは送れたものを送り直さない(送れなかったタスクブランチもある = %s)", async (someRejected) => {
+    const { entry, workspace, sha, fork, calls, set } = await headRepoBoard();
+    git(workspace.path, "branch", "task/ccc");
+    if (!someRejected) git(fork, "update-ref", "-d", "refs/heads/task/aaa");
+    // the push of task/ccc is the last: its hook spoils the record that the board wrote for task/bbb
+    const hook = join(fork, "hooks", "post-receive");
+    await writeFile(hook, `#!/bin/sh\ngrep -q task/ccc || exit 0\nfor f in $(find '${workspace.path}/.git/refs' -path '*/task/bbb' ! -path '*/refs/heads/*'); do echo garbage > "$f"; done\n`);
+    await chmod(hook, 0o755);
+
+    const failed = await set().then(() => undefined, (e: Error) => e);
+
+    expect(entry().head_repo).toBe("acme/fork");
+    expect(git(fork, "rev-parse", "task/bbb", "task/ccc")).toBe(`${sha}\n${sha}`);
+    expect(failed?.message).toMatch(
+      someRejected
+        ? /^The head repo acme\/fork of workspace lagoon was saved, but these task branches were not sent to it: task\/aaa \(.+\)\. The board could not confirm the refs it wrote for the rest: git could not read .+\/task\/bbb\)\. Set the same head repo again/s
+        : /^The head repo acme\/fork of workspace lagoon was saved and its task branches were sent to it, but the board could not confirm the refs it wrote for them: git could not read .+\/task\/bbb\)\.$/s,
+    );
+
+    await writeFile(recordFile(workspace.path, "task/bbb"), `${sha}\n`);
+    git(fork, "update-ref", "-d", "refs/heads/task/aaa");
+    const before = calls().length;
+    await set();
+    expect(pushedRefs(calls, before)).toEqual(someRejected ? [`${sha}:refs/heads/task/aaa`] : []);
   });
 
   // ADR 0395 Status 追記(#3605): 送った後に出元 repo で消されたタスクブランチは人間が消したもの —— 扉は作り直さない

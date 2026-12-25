@@ -24,6 +24,7 @@ import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { whyInvalidRegistryName } from "./registry-name.js";
 import { carriesCredential, RepoCredentialError, repositoryLabel } from "./repo-access.js";
 import { findSkillAllowlistError, skillReferenceNames, whyInvalidSkillAllowlist } from "./skill-allowlist.js";
+import { tryRead, tryReadAsync } from "./unattended-failure.js";
 
 /** An agent definition file: `agents/<name>.md` in the registry clone.
  *  Frontmatter carries the machine-stamped version and the authority profile
@@ -726,7 +727,7 @@ export type RegistryAvailabilityCheck = () => Promise<RegistryAvailability>;
  *  helper にも乗らない。private な remote ならそこで失敗し、レジストリ可用性の quarantine が
  *  人間を呼ぶ。
  *
- *  token の取得を try の**内側**に置くのがこの関数の要点である(ADR 0093 決定7):
+ *  token の取得を読みの**内側**に置くのがこの関数の要点である(ADR 0093 決定7):
  *  仲介の不達・user token の失効・5xx はここで「registry が refresh できなかった」
  *  1つの答えに畳まれ、既存の到達性 quarantine がそのまま受ける —— 新しい失敗の
  *  語彙は盤面側に現れない。
@@ -737,30 +738,22 @@ export async function refreshRegistry(
   dir: string,
   auth: GitHubAuth | undefined,
 ): Promise<RegistryAvailability> {
-  try {
+  const refreshed = await tryReadAsync("registryRefresh", async () => {
     await auth?.ensureToken(originRepo(dir));
     // ADR 0377 決定8: registry clone は基準を持たないので予告せずに書く —— 値を先に知る形は残す(spec #3273 group E: the registry fetch keeps its current shape)
     fetchBranchCopy(dir, auth, REGISTRY_BRANCH, (_ref, _sha, write) => write());
-    return { available: true };
-  } catch (err) {
-    return {
-      available: false,
-      reason: `the registry remote main could not be refreshed (${String(err)})`,
-    };
-  }
+  });
+  return refreshed.ok
+    ? { available: true }
+    : { available: false, reason: `the registry remote main could not be refreshed (${String(refreshed.reason)})` };
 }
 
 /** ADR 0377 決定7: 盤面は registry を code 定数の `main` から読むので、registry clone の `origin/HEAD`(git の default branch)が
  *  別の branch を指せば default でない branch を黙って読む —— 到達できないのと同じ盤面全体の停止にする。読むのは clone の local
  *  symref。symref が無ければ通すのは spec #3273 の読み(今日どおり、ユーザー未確認)。 */
 function registryDefaultBranchCheck(dir: string): RegistryAvailability {
-  let target: string;
-  try {
-    target = git(dir, "symbolic-ref", "refs/remotes/origin/HEAD");
-  } catch {
-    return { available: true };
-  }
-  return target === remoteTrackingRef(REGISTRY_BRANCH)
+  const target = tryRead("registryDefaultBranch", () => git(dir, "symbolic-ref", "refs/remotes/origin/HEAD"));
+  return !target.ok || target.value === remoteTrackingRef(REGISTRY_BRANCH)
     ? { available: true }
     : {
         available: false,

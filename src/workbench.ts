@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { boardViewStatus, CheckoutUnreadableError, git, gitAnswers, gitListing, isAncestor, ListingUnreadableError, stashEntries, workerRepoGit } from "./git.js";
+import { boardViewStatus, CheckoutUnreadableError, gitAnswers, gitListing, isAncestor, stashEntries, taskBranchesHolding, UnreadableRefError, workerRepoGit } from "./git.js";
 
 // 作業台(Workbench)の鍵・持ち主・寿命の判定を1か所に置く(ADR 0382、#3352 の追記 1〜3)。入口は判定を自分で書かず、これを呼ぶ。
 
@@ -115,9 +115,7 @@ export function foreignTaskBranches(verified: string, named: string, tip: string
   const onNoTaskBranch = new Set(beyond(...branches.values()));
   const foreign = beyond().filter((commit) => !onNoTaskBranch.has(commit));
   if (foreign.length === 0) return [];
-  // 複数の `--contains` はどれかを含む ref を並べる
-  const containing = git(named, "for-each-ref", "--format=%(refname:strip=2)", ...foreign.map((commit) => `--contains=${commit}`), "refs/heads/task/");
-  return containing.split("\n").filter((branch) => branches.has(branch));
+  return taskBranchesHolding(named, foreign).filter((branch) => branches.has(branch));
 }
 
 /** `sha` が書く先の今の値に含まれる —— 写しに無い object は名前の場所にも無いので含まれない。 */
@@ -137,12 +135,12 @@ export function workbenchAnswer(at: string, ...args: string[]): string | undefin
 
 /** ADR 0382 決定2: 読めない作業台はどの入口でも拒む —— 判定が作業台そのものに撃つ git の失敗を作業台の読みの失敗(`WorkbenchGitError`)にし、
  *  開く扉と削除の扉が同じ手で作業台を名指す。git が終了コードを返さない失敗(上限超過、起こせない git)は型のまま。述語の「no」は内側の
- *  `gitAnswers` が答えにする。git が件を落とした並び(`ListingUnreadableError`、#3826)も作業台の読みの失敗にする。 */
+ *  `gitAnswers` が答えにする。git が件を落とした並び(`UnreadableRefError`、#3826)も作業台の読みの失敗にする。 */
 function onWorkbench<T>(at: string, read: () => T): T {
   try {
     return read();
   } catch (cause) {
-    if (typeof (cause as { status?: unknown } | null)?.status !== "number" && !(cause instanceof ListingUnreadableError)) throw cause;
+    if (typeof (cause as { status?: unknown } | null)?.status !== "number" && !(cause instanceof UnreadableRefError)) throw cause;
     throw new WorkbenchGitError(at, cause instanceof Error ? cause.message : String(cause), { cause });
   }
 }

@@ -21,6 +21,7 @@ import { type ChildDraftContext, draftCompletion, draftTask } from "./draft.js";
 import { advanceLogCursor, hideTaskCheckoutLocations, listEventsForHumans } from "./events.js";
 import { executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
+import { UnreadableRefError } from "./git.js";
 import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
@@ -163,6 +164,7 @@ import {
   CheckoutHasOriginError,
   GitHubIdentityMissingError,
   HeadRepoRejectedError,
+  HeadRepoSendUnconfirmedError,
   HeadRepoTaskBranchesNotSentError,
   LeftoverWorkspaceStateError,
   LiveCheckoutSignalsError,
@@ -864,8 +866,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       } else if (err instanceof WorkspaceRegistryUnprotectError) {
         // ADR 0377 決定6 / ADR 0381 決定1: confirmation cannot override protection computed from the declared repo.
         sendJson(res.status(403), { error: err.message });
-      } else if (err instanceof HeadRepoTaskBranchesNotSentError) {
-        // issue #3563: the push failed after the declaration was saved, so the client reloads instead of reading "not saved"
+      } else if (err instanceof HeadRepoTaskBranchesNotSentError || err instanceof HeadRepoSendUnconfirmedError) {
+        // issue #3563: the push, or reading the refs back after it, failed after the declaration was saved, so the client reloads instead of reading "not saved"
         sendJson(res.status(502), { error: err.message, saved: true } satisfies WireContract["PATCH /api/workspaces/:name 502"]);
       } else {
         sendExternalStepFailure(res, err);
@@ -899,6 +901,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
         err instanceof WorkspaceRepoMismatchError ||
         err instanceof CheckoutHasOriginError ||
         err instanceof ProtectedBranchMissingError ||
+        // ADR 0427 決定3: 直すのは手元の checkout の ref で、外部の一手の失敗ではない
+        err instanceof UnreadableRefError ||
         err instanceof RepoAccessMissingError ||
         err instanceof RepoCredentialError ||
         err instanceof BelongingMarkMismatchError
