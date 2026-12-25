@@ -344,3 +344,11 @@ it("書いたが gh の出力が読めない起票とコメントは、書いた
   expect((await api(t.baseUrl, "GET", "/api/tasks")).json.filter((row: any) => row.type === "question" && row.parent_id === task.id)).toEqual([]);
   await client.close();
 });
+
+it("コメント編集だけを開くと comment_id が必須で段を説明する", async () => {
+  const client = await pickUp(await boot({ request: ["comment_edit:task"], profile: WRITER }), queueWork(t, "correct"));
+  const tool = (await client.listTools()).tools.find(tool => tool.name === "gh_issue_comment")!;
+  expect(tool.inputSchema.required).toContain("comment_id");
+  expect(tool.description).toContain("comment_edit:task");
+  await client.close();
+});

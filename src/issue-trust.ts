@@ -8,12 +8,43 @@ export type { IssueTextVerdict, IssueWriter } from "./issue-text-verdict.js";
 
 type WorkerVerbWriter = { task_id: string; agent: string };
 
+type CommentWriter = WorkerVerbWriter & { session_id: number };
+
+/** Read the thread once. A later App edit must match exactly one recorded version (ADR 0495). */
+export function commentRecords(db: Db, ref: Pick<IssueReadRef, "issueRepo" | "number">) {
+  const doorCommentIds = new Set(db.prepare("SELECT comment_id FROM door_issue_comments WHERE issue_repo = ? AND issue_number = ?")
+    .pluck().all(ref.issueRepo, ref.number) as number[]);
+  const writes = db.prepare(`
+    SELECT c.comment_id, c.task_id, c.session_id, e.actor_id AS agent, edit.edited_at, edit.body_hash
+    FROM github_verb_calls c JOIN events e ON e.id = c.session_id
+    LEFT JOIN github_comment_edits edit ON edit.call_id = c.id
+    WHERE c.issue_repo = ? AND c.issue_number = ? AND c.comment_id IS NOT NULL
+  `).all(ref.issueRepo, ref.number) as Array<CommentWriter & { comment_id: number; edited_at: string | null; body_hash: string | null }>;
+  const originals = new Map<number, CommentWriter>();
+  const edits = new Map<string, CommentWriter | undefined>();
+  for (const write of writes) {
+    if (write.edited_at === null) originals.set(write.comment_id, write);
+    else {
+      const key = `${write.comment_id}:${write.edited_at}:${write.body_hash}`;
+      edits.set(key, edits.has(key) ? undefined : write);
+    }
+  }
+  function lastWriter(comment: Issue["comments"][number]) {
+    if (comment.lastEditedAt === null) return comment.author === BOARD_APP_LOGIN ? originals.get(comment.id) : undefined;
+    if (comment.editor !== BOARD_APP_LOGIN) return undefined;
+    return edits.get(`${comment.id}:${comment.lastEditedAt}:${textHash(comment.body)}`);
+  }
+  return { doorCommentIds, originals, lastWriter };
+}
+
 /** The board's record and the reader's situation the classifier judges an issue against (ADR 0451 決定2・4). */
 export interface IssueTrustFacts {
   /** Comments a board door posted on this issue (ADR 0451 決定2). */
   doorCommentIds: ReadonlySet<number>;
-  /** Comments a worker posted through a GitHub verb (ADR 0451 決定3). */
+  /** Original worker posts (ADR 0451 決定3). */
   workerVerbComments: ReadonlyMap<number, WorkerVerbWriter>;
+  /** Worker edits matching GitHub's current version (ADR 0495 決定7). */
+  workerCommentEdits?: ReadonlyMap<number, WorkerVerbWriter>;
   /** The worker whose verb created the issue (ADR 0450 決定6). */
   workerVerbIssue?: WorkerVerbWriter;
   /** Whether the reading worker can read the issue through a verb (ADR 0451 決定4). */
@@ -31,7 +62,7 @@ export interface IssueVersion {
   body: { by: string | null; at: string | null; hash?: string };
 }
 
-const textHash = (text: string) => createHash("sha256").update(text).digest("hex");
+export const textHash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 export function issueVersionOf(issue: Issue): IssueVersion {
   return {
@@ -80,8 +111,10 @@ export function classifyIssueTrust(issue: Issue, facts: IssueTrustFacts): IssueE
   const title = issuePart("title", issueTitleWriter(issue), approved !== null && sameEdit(approved.title, version.title));
   const body = issuePart("body", version.body.by, approved !== null && sameEdit(approved.body, version.body));
   const comments = issue.comments.map((comment) => {
-    const worker = facts.workerVerbComments.get(comment.id);
-    const judged = judgeComment(comment, issue, facts.doorCommentIds.has(comment.id), worker !== undefined);
+    const original = facts.workerVerbComments.get(comment.id);
+    const edit = facts.workerCommentEdits?.get(comment.id);
+    const worker = edit ?? original;
+    const judged = judgeComment(comment, issue, facts.doorCommentIds.has(comment.id), original !== undefined, edit !== undefined);
     return verdictOf(issue, "comment", comment.url, comment.body, issueTextWriter(comment), judged, judged.trusted, false, worker);
   });
   const delivered = comments.filter((comment) => comment.delivered).map(({ heading, text }) => `### ${heading}\n\n${text}`);
@@ -114,12 +147,10 @@ function sameEdit(a: IssueVersion["body"] | null, b: IssueVersion["body"] | null
 }
 
 /** The board's record decides a comment only while its author is still its writer —— someone else's edit makes it theirs. */
-function judgeComment(comment: Issue["comments"][number], issue: Issue, fromDoor: boolean, fromWorker: boolean): Judged {
+function judgeComment(comment: Issue["comments"][number], issue: Issue, fromDoor: boolean, fromWorker: boolean, editedByWorker: boolean): Judged {
   const writer = issueTextWriter(comment);
-  // an edit by a gone account (null editor) is someone else's, even on a comment whose author is gone too
-  const ownVersion = comment.lastEditedAt === null || (writer !== null && writer === comment.author);
-  if (ownVersion && fromDoor) return { trusted: true, writer: "human_door" };
-  if (ownVersion && fromWorker) return { trusted: false, writer: "worker_verb" };
+  if (comment.lastEditedAt === null && fromDoor) return { trusted: true, writer: "human_door" };
+  if (comment.lastEditedAt === null ? fromWorker : editedByWorker) return { trusted: false, writer: "worker_verb" };
   const judged = judgeLogin(writer, issue);
   return judged.trusted && fromWorker ? { trusted: true, writer: "worker_drafted_human_edited" } : judged;
 }

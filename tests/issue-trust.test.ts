@@ -323,3 +323,8 @@ it("同じ秒に同じ文を書き戻しても、書き手が違えば新しい�
 
   expect(awaiting(classifyIssueTrust(v2, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: true, body: true });
 });
+
+it("App が直した扉の文は人間の指示として届かない", () => {
+  const expansion = classifyIssueTrust(issue([comment(1, "changed", APP, { editor: APP })]), facts({ doorCommentIds: new Set([1]) }));
+  expect(commentVerdict(expansion, 1)).toMatchObject({ trusted: false, delivered: false, writer: "app_unrecorded" });
+});

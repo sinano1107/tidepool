@@ -5,6 +5,7 @@ import { DomainError } from "./domain-error.js";
 import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { GITHUB_BODY_MAX } from "./github-body.js";
+import { commentRecords, textHash } from "./issue-trust.js";
 import type { AuthorityProfile, GitHubOperation } from "./registry.js";
 import { parseGitHubRepo } from "./repo-access.js";
 import { whyBlank } from "./required-text.js";
@@ -13,12 +14,18 @@ import { effectiveAuthority, effectiveGitHubOperations, roleOfTask } from "./rol
 import { ancestorsFromTop, expandIssue, type Task, taskIssueRef } from "./tasks.js";
 import { gitFailureText, type WorkspaceConfig } from "./workspace.js";
 
+const COMMENT_EDITS = ["comment_edit:session", "comment_edit:task", "comment_edit:agent", "comment_edit:any"] as const;
+
+export function commentEditScope(operations: readonly GitHubOperation[]) {
+  return [...COMMENT_EDITS].reverse().find(operation => operations.includes(operation));
+}
+
 /** GitHub の verb と、それぞれが運ぶ操作(ADR 0495 決定2)。どの操作が開けば面に出るかは `verbsCarrying`。 */
 export const GITHUB_VERB_OPERATIONS = {
   gh_issue_list: ["issue_list"],
   gh_issue_view: ["issue_view"],
   gh_issue_create: ["issue_create", "dependency_add"],
-  gh_issue_comment: ["issue_comment"],
+  gh_issue_comment: ["issue_comment", ...COMMENT_EDITS],
 } as const satisfies Record<string, readonly GitHubOperation[]>;
 export type GitHubVerb = keyof typeof GITHUB_VERB_OPERATIONS;
 export const isGitHubVerb = (name: unknown): name is GitHubVerb => typeof name === "string" && Object.hasOwn(GITHUB_VERB_OPERATIONS, name);
@@ -29,9 +36,9 @@ export const verbsCarrying = (operations: readonly GitHubOperation[]): GitHubVer
     verb === "gh_issue_create" ? operations.includes("issue_create") : GITHUB_VERB_OPERATIONS[verb].some((operation) => operations.includes(operation)),
   );
 
-/** 要求 ∩ 上限が開く操作を伏せる3つの場合(ADR 0450 決定2)。`no_declared_repo` は GitHub の repo の宣言が無い —— GitHub でない
+/** 要求した編集の段を上限で削った場合と、開く操作を伏せる3つの場合(ADR 0450 決定2)。`no_declared_repo` は GitHub の repo の宣言が無い —— GitHub でない
  *  repo の宣言も verb には読む先が無いので同じ。 */
-type GitHubOperationHiding = "no_declared_repo" | "no_github_identity" | "issue_repo_mismatch";
+type GitHubOperationHiding = "ceiling" | "no_declared_repo" | "no_github_identity" | "issue_repo_mismatch";
 
 /** spawn の記録に残す、伏せた操作とその理由(ADR 0450 決定2 / ADR 0495 決定2)。 */
 export interface GitHubOperationsHidden {
@@ -62,7 +69,10 @@ export type GitHubVerbCallInputs = GitHubVerbInputs & { author: VerbAuthor };
 export function githubVerbSurface(db: Db, task: Task, inputs: GitHubVerbInputs): { operations: GitHubOperation[]; verbs: GitHubVerb[]; hidden?: GitHubOperationsHidden } {
   const operations = effectiveGitHubOperations(inputs.requested, effectiveAuthority(inputs.profile, roleOfTask(db, task)).github_operation_ceiling);
   const reason = operations.length === 0 ? undefined : whyHidden(db, task, inputs);
-  return reason === undefined ? { operations, verbs: verbsCarrying(operations) } : { operations: [], verbs: [], hidden: { operations, reason } };
+  if (reason) return { operations: [], verbs: [], hidden: { operations, reason } };
+  const reduced = inputs.requested?.includes("comment_edit:any") && operations.includes("comment_edit:agent") && !operations.includes("comment_edit:any");
+  if (reduced) return { operations, verbs: verbsCarrying(operations), hidden: { operations: ["comment_edit:any"], reason: "ceiling" } };
+  return { operations, verbs: verbsCarrying(operations) };
 }
 
 function whyHidden(db: Db, task: Task, { workspace, identity }: GitHubVerbInputs): GitHubOperationHiding | undefined {
@@ -173,7 +183,7 @@ export type GitHubVerbInput =
   | { verb: "gh_issue_list"; args: IssueSearch & { next?: string } }
   | { verb: "gh_issue_view"; args: { number?: number; next?: string } }
   | { verb: "gh_issue_create"; args: { title: string; body: string; label?: string[]; blocked_by?: number[]; blocking?: number[] } }
-  | { verb: "gh_issue_comment"; args: { number: number; body: string } };
+  | { verb: "gh_issue_comment"; args: { number: number; body: string; comment_id?: string } };
 
 /** GitHub の verb の1呼び出し(ADR 0450 決定1・2・3): 面の材料を `inputsOf` で読み直して面に無い verb は床で拒み、宣言の repo に盤面の
  *  client で撃つ。読みは予算で切って `next` を付け(ADR 0195)、書き込みは本文の末尾に帰属の段落を足してそのまま出す(ラベルもメンションも
@@ -295,14 +305,47 @@ export async function runGitHubVerb({
     } else {
       if (whyBlank(args.body)) throw new DomainError("body must not be blank");
       const ref = { workspace, number: args.number, issueRepo };
-      try {
-        const posted = await github.addIssueComment(ref, signedBody(args.body, inputs.author, task.id)).catch(notFound(args.number));
-        result = { ...posted };
-        written = { issue_repo: issueRepo, issue_number: args.number, comment_id: posted.id, url: posted.url };
-      } catch (err) {
-        if (!(err instanceof UnreadCommentIdError)) throw err;
-        result = { unrecorded: `the comment was posted to issue #${args.number}, but the board could not read its id or URL from gh's output; do not post it again` };
-        written = { issue_repo: issueRepo, issue_number: args.number, comment_id: null, url: null };
+      if (args.comment_id !== undefined) {
+        const scope = commentEditScope(surface.operations);
+        if (!scope) throw new DomainError("comment_edit is not available in this session");
+        const issue = await github.viewIssue(ref).catch(notFound(args.number));
+        const comment = issue.comments.find(c => c.nodeId === args.comment_id);
+        if (!comment) throw new DomainError("unknown comment_id on this issue");
+        const { doorCommentIds, lastWriter } = commentRecords(db, ref);
+        const worker = lastWriter(comment);
+        if (doorCommentIds.has(comment.id)) throw new DomainError("a board door comment cannot be edited");
+        const needed = !worker ? "comment_edit:any"
+          : worker.session_id === sessionId ? "comment_edit:session"
+          : worker.task_id === task.id ? "comment_edit:task"
+          : worker.agent === inputs.author.name ? "comment_edit:agent" : "comment_edit:any";
+        if (COMMENT_EDITS.indexOf(scope) < COMMENT_EDITS.indexOf(needed)) {
+          throw new DomainError(`editing this comment requires ${needed}`);
+        }
+        const body = signedBody(args.body, inputs.author, task.id);
+        result = { id: comment.id, url: comment.url };
+        if (body !== comment.body) {
+          const at = await github.editIssueComment(ref, comment.id, body);
+          written = { issue_repo: issueRepo, issue_number: args.number, comment_id: comment.id, url: comment.url };
+          callId = db.transaction(() => {
+            const id = record("ok", null, written);
+            db.prepare("INSERT INTO github_comment_edits (call_id, edited_at, body_hash) VALUES (?, ?, ?)").run(id, at, textHash(body));
+            return id;
+          })();
+        } else {
+          // Saving identical text preserves the previous editor and timestamp on GitHub.
+          written = { issue_repo: issueRepo, issue_number: args.number, comment_id: null, url: comment.url };
+        }
+      } else {
+        if (!surface.operations.includes("issue_comment")) throw new DomainError("issue_comment is not available in this session");
+        try {
+          const posted = await github.addIssueComment(ref, signedBody(args.body, inputs.author, task.id)).catch(notFound(args.number));
+          result = { ...posted };
+          written = { issue_repo: issueRepo, issue_number: args.number, comment_id: posted.id, url: posted.url };
+        } catch (err) {
+          if (!(err instanceof UnreadCommentIdError)) throw err;
+          result = { unrecorded: `the comment was posted to issue #${args.number}, but the board could not read its id or URL from gh's output; do not post it again` };
+          written = { issue_repo: issueRepo, issue_number: args.number, comment_id: null, url: null };
+        }
       }
     }
     callId ??= record("ok", null, written);

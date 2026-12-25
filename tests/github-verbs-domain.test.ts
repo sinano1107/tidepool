@@ -382,3 +382,87 @@ it("書いたが出力の読めない起票とコメントの行は ok で、書
     ["ok", { issue_repo: "acme/widget", issue_number: 12, comment_id: null, url: null }],
   ]);
 });
+
+it("同じ session のコメントを直し、編集した agent に帰属する", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  const run = (call: GitHubVerbInput) => runGitHubVerb({
+    db, task, inputsOf: () => ({ ...WRITE_INPUTS, requested: ["issue_create", "issue_comment", "comment_edit:session"] }),
+    github, sessionId: session, call, now: () => NOW,
+  });
+  await run({ verb: "gh_issue_create", args: { title: "bug", body: "steps" } });
+  await run({ verb: "gh_issue_comment", args: { number: 1, body: "first" } });
+  const ref = { workspace: DECLARED, issueRepo: "acme/widget", number: 1 };
+  const [comment] = (await github.viewIssue(ref)).comments;
+  await run({ verb: "gh_issue_comment", args: { number: 1, comment_id: comment!.nodeId, body: "fixed" } });
+  const issue = await github.getIssue(ref);
+  expect(issue.comments.map(c => c.body)).toEqual([`fixed\n\ncrab · task ${task.id} · tidepool`]);
+  expect(expandIssue(db, issue, ref).texts[2]).toMatchObject({ writer: "worker_verb", trusted: false });
+  const edited = issue.comments[0]!;
+  const patch = vi.spyOn(github, "editIssueComment");
+  await run({ verb: "gh_issue_comment", args: { number: 1, comment_id: comment!.nodeId, body: "fixed" } });
+  expect(patch).not.toHaveBeenCalled();
+  for (const changed of [{ ...edited, body: "other App edit" }, { ...edited, lastEditedAt: "2026-11-01T00:00:00Z" }]) {
+    expect(expandIssue(db, { ...issue, comments: [changed] }, ref).texts[2]?.writer).toBe("app_unrecorded");
+  }
+});
+
+it.each([
+  ["comment_edit:session", "crab", true, "comment_edit:task"],
+  ["comment_edit:task", "crab", true, null],
+  ["comment_edit:task", "crab", false, "comment_edit:agent"],
+  ["comment_edit:agent", "crab", false, null],
+  ["comment_edit:agent", "fish", false, "comment_edit:any"],
+  ["comment_edit:any", "fish", false, null],
+] as const)("%s で別の session のコメントを直す (agent %s, 同じ task %s)", async (scope, agent, sameTask, refusal) => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  const run = (call: GitHubVerbInput) => runGitHubVerb({ db, task, inputsOf: () => WRITE_INPUTS, github, sessionId: session, call, now: () => NOW });
+  await run({ verb: "gh_issue_create", args: { title: "bug", body: "steps" } });
+  await run({ verb: "gh_issue_comment", args: { number: 1, body: "first" } });
+  const editor = sameTask ? task : registerTask(db, { type: "work", title: "edit", purpose: "p", completion_criteria: "c", workspace: "widget" }, NOW, ...HUMAN_WEBUI);
+  const ref = { workspace: DECLARED, issueRepo: "acme/widget", number: 1 };
+  const [comment] = (await github.viewIssue(ref)).comments;
+  const edit = runGitHubVerb({
+    db, task: editor, inputsOf: () => ({ ...WRITE_INPUTS, requested: [scope], author: { name: agent, icon: "🐟" } }),
+    github, sessionId: markPickedUp(db, editor.id, NOW, agent), now: () => NOW,
+    call: { verb: "gh_issue_comment", args: { number: 1, comment_id: comment!.nodeId, body: "corrected" } },
+  });
+  if (refusal) {
+    await expect(edit).rejects.toThrow(refusal);
+  } else {
+    await edit;
+    const issue = await github.getIssue(ref);
+    expect(issue.comments[0]!.body).toContain(`🐟 ${agent} · task ${editor.id}`);
+    expect(expandIssue(db, issue, ref).texts[2]?.heading).toContain(`${agent} · task ${editor.id}`);
+  }
+});
+
+it("扉は any でも拒み、人間が直したコメントは any でだけ直せる", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  const ref = { workspace: DECLARED, number: 1, issueRepo: "acme/widget" };
+  const run = (call: GitHubVerbInput, scope = "comment_edit:any") => runGitHubVerb({
+    db, task, inputsOf: () => ({ ...WRITE_INPUTS, requested: ["issue_create", "issue_comment", scope] }),
+    github, sessionId: session, call, now: () => NOW,
+  });
+  await run({ verb: "gh_issue_create", args: { title: "bug", body: "steps" } });
+  await run({ verb: "gh_issue_comment", args: { number: 1, body: "draft" } });
+  const door = await github.addIssueComment(ref, "door");
+  recordDoorComment(db, ref, door.id, NOW);
+  const [draft, humanDoor] = (await github.viewIssue(ref)).comments;
+  const edit = (comment_id: string, scope?: string) => run({ verb: "gh_issue_comment", args: { number: 1, comment_id, body: "replacement" } }, scope);
+  await expect(edit(humanDoor!.nodeId)).rejects.toThrow("door");
+  github.scriptIssue(1, { title: "bug", body: "steps", comments: [{ ...draft!, editor: "owner", lastEditedAt: NOW.toISOString(), body: "human" }] });
+  await expect(edit(draft!.nodeId, "comment_edit:agent")).rejects.toThrow("comment_edit:any");
+  await edit(draft!.nodeId);
+  expect(expandIssue(db, await github.getIssue(ref), ref).texts[2]?.writer).toBe("worker_verb");
+});
+
+it("外向きの上限で削った any が spawn の記録に残る", () => {
+  const { db, task } = pickedUpWork();
+  const surface = githubVerbSurface(db, task, {
+    ...WRITE_INPUTS, requested: ["comment_edit:any"], profile: { ...READER, outward_ceiling: "external_append" },
+  });
+  expect(surface.hidden).toEqual({ operations: ["comment_edit:any"], reason: "ceiling" });
+});

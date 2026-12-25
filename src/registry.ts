@@ -169,6 +169,10 @@ export const GITHUB_OPERATION_CLASSES = {
   issue_create: "external_append",
   issue_comment: "external_append",
   dependency_add: "external_append",
+  "comment_edit:session": "external_append",
+  "comment_edit:task": "external_append",
+  "comment_edit:agent": "external_append",
+  "comment_edit:any": "external_write",
 } as const satisfies Record<string, OutwardCeiling>;
 export type GitHubOperation = keyof typeof GITHUB_OPERATION_CLASSES;
 export const isGitHubOperation = (name: unknown): name is GitHubOperation => typeof name === "string" && Object.hasOwn(GITHUB_OPERATION_CLASSES, name);

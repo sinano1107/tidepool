@@ -19,7 +19,7 @@ import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
 import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
-import { classifyIssueTrust, type IssueExpansion, type IssueVersion, issueVersionOf } from "./issue-trust.js";
+import { commentRecords, classifyIssueTrust, type IssueExpansion, type IssueVersion, issueVersionOf } from "./issue-trust.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
@@ -1548,20 +1548,24 @@ export function taskIssueRef(db: Db, taskId: string, number: number, workspace: 
 /** An issue read under `ref`, classified against the board's record as it stands now (ADR 0451 決定1・2) —— every reader of an
  *  issue-backed task's content expands through here. */
 export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issueRepo" | "number">, taskId?: string, issueVerbVisible = false): IssueExpansion {
-  const doorCommentIds = db
-    .prepare("SELECT comment_id FROM door_issue_comments WHERE issue_repo = ? AND issue_number = ?")
-    .pluck()
-    .all(ref.issueRepo, ref.number) as number[];
-  // ADR 0450 決定3・6: name the agent from the recorded session, even if the task is now assigned elsewhere.
-  const workerWrites = db.prepare(
-    `SELECT call.verb, call.comment_id, call.task_id, pickup.actor_id AS agent
+  const { doorCommentIds, originals, lastWriter } = commentRecords(db, ref);
+  const workerCommentEdits = new Map<number, { task_id: string; agent: string }>();
+  for (const comment of issue.comments) {
+    if (comment.lastEditedAt === null) continue;
+    const editor = lastWriter(comment);
+    if (editor) workerCommentEdits.set(comment.id, editor);
+  }
+  // ADR 0450 決定3・6: 引き受けた session の agent を名指す。
+  const workerVerbIssue = db.prepare(
+    `SELECT call.task_id, pickup.actor_id AS agent
      FROM github_verb_calls call JOIN events pickup ON pickup.id = call.session_id
-     WHERE call.issue_repo = ? AND call.issue_number = ?`,
-  ).all(ref.issueRepo, ref.number) as Array<{ verb: "gh_issue_create" | "gh_issue_comment"; comment_id: number | null; task_id: string; agent: string }>;
+     WHERE call.issue_repo = ? AND call.issue_number = ? AND call.verb = 'gh_issue_create'`,
+  ).get(ref.issueRepo, ref.number) as { task_id: string; agent: string } | undefined;
   return classifyIssueTrust(issue, {
-    doorCommentIds: new Set(doorCommentIds),
-    workerVerbIssue: workerWrites.find(({ verb }) => verb === "gh_issue_create"),
-    workerVerbComments: new Map(workerWrites.flatMap(({ comment_id, task_id, agent }) => comment_id === null ? [] : [[comment_id, { task_id, agent }]])),
+    doorCommentIds,
+    workerVerbIssue,
+    workerVerbComments: originals,
+    workerCommentEdits,
     issueVerbVisible,
     approvedVersion: taskId === undefined ? null : approvedIssueVersion(db, taskId, ref),
   });

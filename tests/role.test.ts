@@ -62,6 +62,7 @@ const ALL = [...BOTH, "issue_create", "issue_comment", "dependency_add"];
 const WRITER: AuthorityProfile = { ...WORKER, name: "writer", outward_ceiling: "external_write" };
 const APPENDER: AuthorityProfile = { ...WORKER, name: "appender", outward_ceiling: "external_append" };
 const operationTable: Array<[string, string[] | undefined, AuthorityProfile | undefined, Role, string[]]> = [
+  ["review は他の書き手を除く編集まで", ["comment_edit:any"], WRITER, "review", ["comment_edit:agent"]],
   ["work が両方を要求", BOTH, WORKER, "work", BOTH],
   ["review が両方を要求", BOTH, WORKER, "review", BOTH],
   ["Interview の root が両方を要求", BOTH, WORKER, "interview_root", BOTH],
