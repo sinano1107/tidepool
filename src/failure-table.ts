@@ -823,12 +823,13 @@ const WORKBENCH = {
     host: copied("sayWhy", 5129),
     // Not known to reach here; not `unreached`, because the catch told it as a host failure and not as it does the rest
     copyOverLimit: copied("sayWhy", 5129),
-    // git inside the workbench throws `gitTool`; the check of the declaration before the fetch throws the rest
-    ...cells(copied("goOn", 5129), "gitTool", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "unclassified"),
+    // git inside the workbench throws `gitTool`, and its refs that do not read `checkoutUnreadable`, which the next opening refuses by name; the check
+    // of the declaration before the fetch throws the rest
+    ...cells(copied("goOn", 5129), "gitTool", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "checkoutUnreadable", "unclassified"),
     ...cells(
       unreached("goOn"),
       "remoteSide", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
-      "belongingMark", "checkoutUnreadable",
+      "belongingMark",
     ),
   },
   /** Deleting one ref of `board/*`, or of what a fetch received. It does as `quietHand`, but it runs git, whose failures have a type. */
@@ -1496,10 +1497,11 @@ const WORKBENCH_READS = {
     // `gitTool` holds a commit that is absent, which ADR 0242 決定1 decides, and a git that could not tell, which it does not
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
   },
-  /** The refs to delete from a workbench. Unreadable, none is deleted. */
+  /** The refs to delete from a workbench. While any ref there is unreadable, none is deleted. */
   workbenchRefs: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
-    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
+    // `checkoutUnreadable`: only the time limit
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "checkoutUnreadable"),
   },
   /** Whose the workbench is after its tip was taken in. Unreadable, it is kept: the first answer still moves its branch forward, and a repeated one
    *  leaves it as it is. */

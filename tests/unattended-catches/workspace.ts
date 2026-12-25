@@ -34,7 +34,7 @@ export default [
   { fn: "makeWorkbench>unreadable", sites: ["read namedClosureUnreadable"], kind: "typesAtSource", reason: "types a named place no workbench can be made from, through `namedClosureUnreadable`" },
   { fn: "makeWorkbench", sites: ["catch reads unreadable; rewraps"], kind: "typesAtSource", reason: "puts the named place's type on a shallow repo no workbench can be made from (ADR 0411 決定2・5)" },
   { fn: "refuseShallowBeforePreparation", sites: ["catch folds"], kind: "humanDoor", reason: "the doors that open a workbench" },
-  { fn: "repointBoardRefs", sites: ["catch reads hostFailure; rewraps"], kind: "typesAtSource", reason: "deletes the half-written refs and puts the named place's type on the failure; host failures keep theirs" },
+  { fn: "repointBoardRefs", sites: ["catch reads UnreadableRefError, hostFailure; rewraps"], kind: "typesAtSource", reason: "deletes the half-written refs and puts the named place's type on the failure, with a word on the repair for a ref git could not read; host failures keep theirs" },
   { fn: "inspectWorkbenchTip", sites: ["catch reads WorkerTreeGitTimeoutError; rethrows"], kind: "typesAtSource", reason: "puts the intake's refusal on the time limit, to name the workbench's place instead of the worker's tree; the rest is rethrown" },
   { fn: "takeInMergeBack>returnValue", sites: ["catch folds"], kind: "humanDoor", reason: "the answer that takes a merge back in" },
   { fn: "openHumanContentWorkbench", sites: ["catch rewraps"], kind: "humanDoor", reason: "the door that opens a workspace's workbench" },

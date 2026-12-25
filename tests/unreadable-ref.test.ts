@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -14,12 +14,13 @@ import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { getTask, registerTask } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
-import { foreignTaskBranches } from "../src/workbench.js";
-import { boardRefWriter, holdsBaseline, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, restoreBaseline, type WorkspaceConfig } from "../src/workspace.js";
+import { foreignTaskBranches, WorkbenchGitError, workbenchPath } from "../src/workbench.js";
+import { boardRefWriter, holdsBaseline, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, refusedOnceHead, releaseWorkspace, restoreBaseline, type WorkspaceConfig } from "../src/workspace.js";
 import { BROKEN, DANGLING, FORMS, KEEP } from "./broken-refs.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
+import { openedWorkbench } from "./workbench-fixture.js";
 
 // ADR 0427 / ADR 0526: a ref git could not read is "unreadable", never "absent". What git itself answers to each form of damage is in #3913.
 
@@ -404,6 +405,74 @@ it.each([...BROKEN, DANGLING].filter(([, ref]) => ref === KEEP))("書いた後�
   // one value is left: the one before the write is a move again
   git(reef.path, "update-ref", ref, main);
   expect(() => checkBeforeLanding(db, reef)).toThrow(`was: ${next} ${ref}`);
+});
+
+const boardBranches = (workbench: string) => git(workbench, "for-each-ref", "--format=%(refname)", "refs/heads/board/").split("\n").filter(Boolean);
+
+/** The refusal of `open_workbench`: it names `ref` and its place, asks for a repair by hand, and never for the removal of either place. */
+async function openingRefused(open: () => Promise<unknown>, ref: string, at: string): Promise<void> {
+  const refused = (await open().catch((err: unknown) => err)) as Error;
+  expect(refused).toBeInstanceOf(DomainError);
+  expect(refused.message).toContain(ref);
+  expect(refused.message).toContain(at);
+  expect(refused.message).toMatch(/repair it by hand/i);
+  expect(refused.message).not.toMatch(/remove|re-clone/);
+}
+
+// git's own fetch of every branch leaves the broken packed one out with exit 0
+it.each(BROKEN)("名前の場所に%sがあれば、作業台を開く手は、ブランチの欠けた `board/*` を見せずに ref を名指して拒み、直した後は全部のブランチを見せる", async (_, ref, breaks) => {
+  const b = await openedWorkbench("reef");
+  for (const branch of ["aaa", "keep"]) git(b.ws.path, "branch", branch);
+  const repair = breaks(b.ws, ref);
+
+  await openingRefused(b.open, ref, b.ws.path);
+  expect(boardBranches(b.workbench)).toEqual([]);
+  rmSync(b.workbench, { recursive: true });
+  await openingRefused(b.open, ref, b.ws.path);
+  expect(existsSync(b.workbench)).toBe(false);
+
+  repair();
+  await b.open();
+  expect(boardBranches(b.workbench)).toEqual(["aaa", "keep", "main"].map((branch) => `refs/heads/board/${branch}`));
+});
+
+it("名前の場所に行き先の無い `origin/HEAD` が残っていても、作業台は今どおり開く", async () => {
+  const b = await openedWorkbench("reef");
+  git(b.ws.path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/renamed-away");
+  await b.open();
+  expect(boardBranches(b.workbench)).toEqual(["refs/heads/board/main"]);
+});
+
+it.each([...BROKEN, ...FORMS.map(([form, breaks]) => [`書く先のブランチとしての${form}`, "refs/heads/main", breaks] as const)])("取り込んでいない commit を持つ作業台に%sがあれば、開く手は名前の場所のせいにせず、読めない作業台として ref を名指して拒む。直した後は commit ごと開く(ADR 0382 決定2)", async (_, ref, breaks) => {
+  const b = await openedWorkbench("reef");
+  const tip = b.commit();
+  for (const branch of ["aaa", "keep"]) git(b.workbench, "branch", branch);
+  const repair = breaks({ path: b.workbench }, ref);
+
+  await openingRefused(b.open, ref, `the board cannot read the workbench at ${b.workbench} (`);
+
+  repair();
+  await b.open();
+  expect(git(b.workbench, "rev-parse", "main")).toBe(tip);
+  expect(boardBranches(b.workbench)).toEqual(["refs/heads/board/main"]);
+});
+
+it.each(OWN_BRANCH)("一度だけ拒んだ印が%sなら、作業台の印の読みは「印は無い」と答えず、作業台と印を名指して投げる", async (_, breaks) => {
+  const reef = await makeWorkspace("reef");
+  const base = await tempDir("unreadable-ref-workbenches-");
+  const at = workbenchPath(base, { task: "root" }, "origin/task/root");
+  git(reef.path, "clone", "--quiet", reef.path, at);
+  const mark = () => refusedOnceHead(reef, base, "root");
+  expect(mark()).toBeUndefined();
+  git(at, "update-ref", "refs/board/refused-once", "main");
+  expect(mark()).toBe(git(at, "rev-parse", "main"));
+
+  breaks({ path: at }, "refs/board/refused-once");
+
+  const thrown = thrownBy(mark);
+  expect(thrown).toBeInstanceOf(WorkbenchGitError);
+  expect(thrown.message).toContain(at);
+  expect(thrown.message).toContain("refs/board/refused-once");
 });
 
 // ADR 0427 決定1: a broken task branch is not left out of the count, so a tip that holds its commits does not get through

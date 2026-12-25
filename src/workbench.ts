@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { boardViewStatus, CheckoutUnreadableError, gitAnswers, gitListing, isAncestor, stashEntries, taskBranchesHolding, UnreadableRefError, workerRepoGit } from "./git.js";
+import { boardViewStatus, CheckoutUnreadableError, everyRef, gitAnswers, gitListing, isAncestor, stashEntries, taskBranchesHolding, UnreadableRefError, workerRepoGit } from "./git.js";
 
 // 作業台(Workbench)の鍵・持ち主・寿命の判定を1か所に置く(ADR 0382、#3352 の追記 1〜3)。入口は判定を自分で書かず、これを呼ぶ。
 
@@ -127,10 +127,17 @@ function headOn(at: string, target: string): boolean {
   return workbenchAnswer(at, "symbolic-ref", "-q", "HEAD") === `refs/heads/${target}`;
 }
 
-/** 作業台に撃つ述語の git の答え: 出力、「no」(終了コード 1)なら undefined。 */
+/** 作業台に撃つ述語の git の答え: 出力、「no」(終了コード 1)なら undefined。壊れた ref にも git は「no」と言うので、作業台の全 ref が読めるときだけ
+ *  「no」と答える(ADR 0526 決定2)。 */
 export function workbenchAnswer(at: string, ...args: string[]): string | undefined {
   let out: string | undefined;
-  return onWorkbench(at, () => gitAnswers(() => (out = workerRepoGit(at, ...args)))) ? out : undefined;
+  if (!onWorkbench(at, () => gitAnswers(() => (out = gitListing(at, args, true))))) assertWorkbenchRefsRead(at);
+  return out;
+}
+
+/** 作業台の全 ref が読めることを確かめる —— 読めない ref があれば、それを名指す読めない作業台(ADR 0427 決定2)。 */
+export function assertWorkbenchRefsRead(at: string): void {
+  onWorkbench(at, () => everyRef(at, undefined, true));
 }
 
 /** ADR 0382 決定2: 読めない作業台はどの入口でも拒む —— 判定が作業台そのものに撃つ git の失敗を作業台の読みの失敗(`WorkbenchGitError`)にし、

@@ -377,7 +377,7 @@ it.each<[string, (leftover: string, b: Board) => void, "remade" | "kept" | "unre
     "kept",
   ],
   [
-    "読めない作業台は消されず、拒否文は人間が消してから答え直すよう言う",
+    "読めない作業台は消されず、拒否文は人間が直してから答え直すよう言う",
     (leftover) => {
       mkdirSync(leftover);
       writeFileSync(join(leftover, ".git"), "gitdir: elsewhere\n");
@@ -401,7 +401,7 @@ it.each<[string, (leftover: string, b: Board) => void, "remade" | "kept" | "unre
   const purpose = openReceiver(b.db)!.purpose;
   if (outcome === "unreadable") {
     expect(purpose).toContain(`${source} does not merge cleanly into '${target}'. The board cannot read the workbench at ${realpathSync(leftover)} (`);
-    expect(purpose).toContain("); remove it by hand, then answer again.");
+    expect(purpose).toContain("); repair it by hand, then answer again.");
     expect(readFileSync(join(leftover, ".git"), "utf8")).toBe("gitdir: elsewhere\n");
     return;
   }

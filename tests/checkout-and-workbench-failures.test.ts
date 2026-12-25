@@ -189,7 +189,7 @@ it.each(GIT_FAILURES)("引き直せなかった `board/*` の1つを消す git �
 it.each(GIT_FAILURES)("引き直せなかった `board/*` の一覧が%sで読めなければ、何も消さず、名前の場所の側の拒否を変えない", async (_, stderr) => {
   const b = await openedWorkbench("unlisted-board-refs");
   seedZeroPaddedTree(b.ws, "refs/heads/side");
-  const repair = await failGit("--format=%(refname) refs/heads/board/", stderr, b.workbench);
+  const repair = await failGit("--format=%(objectname) %(refname)", stderr, b.workbench);
 
   await expect(b.open()).rejects.toThrow(refusesNamedPlace(b.ws));
 

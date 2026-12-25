@@ -121,7 +121,7 @@ function describeReason(reason: DeletionBlockedReason, resourceName: string): st
     if (unreadable === undefined) {
       return `the workbench at ${workbench} holds work that ${branch} does not have — take it in (\`open_workbench\`, then \`take in\`) or remove the workbench by hand first`;
     }
-    if (unreadable.place === workbench) return `the board cannot read the workbench at ${workbench} (${unreadable.error}); remove it by hand first`;
+    if (unreadable.place === workbench) return `the board cannot read the workbench at ${workbench} (${unreadable.error}); repair it by hand first`;
     return `the board cannot read the workspace's checkout at ${unreadable.place} (${unreadable.error}), so it cannot tell whether the workbench at ${workbench} holds work that ${branch} does not have — repair the checkout first`;
   }
   if (reason.code === "board_auditor") return "it is the board's Auditor";

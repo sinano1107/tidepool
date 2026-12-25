@@ -373,8 +373,8 @@ it("question が開いたまま作業台が disk から消えていれば、open
   expect(git(b.workbench(), "rev-parse", "main")).toBe(git(b.ws.path, "rev-parse", "main"));
 });
 
-// #3587: 判定が作業台に撃つ git が作業台の `.git` を読めなければ、開き直しでは直らない —— question が開いていてもいなくても手で消す文
-it.each(["開いて", "閉じて"])("intake question が%sいるとき、作業台の .git/config が壊れていれば、open_workbench は作業台を名指して手で消してから開き直すよう言う", async (state) => {
+// #3587: 判定が作業台に撃つ git が作業台の `.git` を読めなければ、開き直しでは直らない —— question が開いていてもいなくても手で直す文
+it.each(["開いて", "閉じて"])("intake question が%sいるとき、作業台の .git/config が壊れていれば、open_workbench は作業台を名指して手で直してから開き直すよう言う", async (state) => {
   const b = await board();
   await b.open();
   if (state === "閉じて") await b.answer("close");
@@ -384,14 +384,14 @@ it.each(["開いて", "閉じて"])("intake question が%sいるとき、作業�
 
   await expect(refused).rejects.toThrow(DomainError);
   await expect(refused).rejects.toThrow(`the board cannot read the workbench at ${workbenchPath(b.base, { workspace: b.ws.name })} (`);
-  await expect(refused).rejects.toThrow("); remove it by hand, then open it again.");
+  await expect(refused).rejects.toThrow("); repair it by hand, then open it again.");
   // 括弧の中は git の失敗だけ —— 作業台の名指しを重ねない
   await expect(refused).rejects.not.toThrow("(the workbench at ");
   expect(existsSync(b.workbench())).toBe(true);
 });
 
 // ADR 0486: 削除の手は mode を戻して消し切る —— 見えない作業台を「無い」と読んで消さない
-it("作業台の根が mode 000 で中が見えなければ、open_workbench は作業台を名指して手で消してから開き直すよう言い、作業台を残す", async () => {
+it("作業台の根が mode 000 で中が見えなければ、open_workbench は作業台を名指して手で直してから開き直すよう言い、作業台を残す", async () => {
   const b = await board();
   await b.open();
   await b.answer("close");
@@ -403,7 +403,7 @@ it("作業台の根が mode 000 で中が見えなければ、open_workbench は
   const refused = b.open();
 
   await expect(refused).rejects.toThrow(`the board cannot read the workbench at ${workbenchPath(b.base, { workspace: b.ws.name })} (`);
-  await expect(refused).rejects.toThrow("); remove it by hand, then open it again.");
+  await expect(refused).rejects.toThrow("); repair it by hand, then open it again.");
   chmodSync(at, 0o755);
   expect(git(at, "rev-parse", "main")).toBe(tip);
 });
