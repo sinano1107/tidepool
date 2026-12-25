@@ -12,21 +12,21 @@ export interface UntabledSite {
 
 /** A site that may stay out of the table, and why. `sites` has one entry per site, so a second one in the same function is not covered.
  *  A catch that cleans up and rethrows needs no entry: it conforms as it is. */
-export type Exception = { fn: string; sites: string[]; reason: string } & (
-  | { kind: "notMoved"; ticket: number } // the ticket moves it to the table and deletes the entry
-  | {
-      kind:
-        | "typesAtSource" // puts a type on the failure where it is thrown, so it is not a receiver
-        | "answerOnly" // reads an exit code, an errno or a parse failure as an answer and folds nothing else
-        | "notAFamilyQuestion" // reads a family type for another answer than the family; its callers are not reads
-        | "conformsOutOfSight" // hands over or rethrows all but what ADR 0522 決定8 lets it settle, on a path this check cannot follow
-        | "humanDoor" // reached only by a human door (ADR 0522 決定1)
-        | "agentVerb" // reached only by an agent's verb (ADR 0522 決定1)
-        | "outsideStages" // reached from an entrance with no stage, start-up or the poll's trigger, and from no unattended process (ADR 0522 決定1)
-        | "readAfterWrite" // a read that also runs in a transaction after its first write, where `tryRead` may not; its declaration is in `FAILED_READS`
-        | "ownedByAnotherAdr"; // another ADR put the stop here, or owns the span
-    }
-);
+export type Exception = {
+  fn: string;
+  sites: string[];
+  reason: string;
+  kind:
+    | "typesAtSource" // puts a type on the failure where it is thrown, so it is not a receiver
+    | "answerOnly" // reads an exit code, an errno or a parse failure as an answer and folds nothing else
+    | "notAFamilyQuestion" // reads a family type for another answer than the family; its callers are not reads
+    | "conformsOutOfSight" // hands over or rethrows all but what ADR 0522 決定8 lets it settle, on a path this check cannot follow
+    | "humanDoor" // reached only by a human door (ADR 0522 決定1)
+    | "agentVerb" // reached only by an agent's verb (ADR 0522 決定1)
+    | "outsideStages" // reached from an entrance with no stage, start-up or the poll's trigger, and from no unattended process (ADR 0522 決定1)
+    | "readAfterWrite" // a read that also runs in a transaction after its first write, where `tryRead` may not; its declaration is in `FAILED_READS`
+    | "ownedByAnotherAdr"; // another ADR put the stop here, or owns the span
+};
 
 /** The sites no entry covers, and the entries and the `outside` files (file → why no unattended process receives a failure there) no site answers to. */
 export function compareWithLists(found: UntabledSite[], lists: Record<string, Exception[]>, outside: Record<string, string> = {}): { unlisted: string[]; stale: string[] } {
@@ -219,7 +219,7 @@ export function findUntabledSites(program: ts.Program, root: string, notFamilyQu
     const isFailure = (expression: ts.Expression | undefined): boolean => expression !== undefined && standsFor(expression, same, true);
     const handsOver = (call: ts.CallExpression): boolean => {
       if (isTableEntry(call.expression, "settleFailure")) return isFailure(call.arguments[1]);
-      const run = isTableEntry(call.expression, "tryRead") && call.arguments[1];
+      const run = isTableEntry(call.expression, "tryRead", "tryReadAsync") && call.arguments[1];
       return run && isFunction(run) && ts.isBlock(run.body!) ? run.body.statements.some((statement) => ts.isThrowStatement(statement) && isFailure(statement.expression)) : false;
     };
     const gateWraps = (expression: ts.Expression): boolean => ts.isCallExpression(expression) && isTableEntry(expression.expression, "of") && isFailure(expression.arguments[1]);
