@@ -6,15 +6,15 @@ import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { loadRegistry } from "../src/registry.js";
 import { workbenchPath } from "../src/workbench.js";
-import { openHumanContentWorkbench } from "../src/workspace.js";
+import { openHumanContentWorkbench, stopContainmentPair } from "../src/workspace.js";
 import { deleteWorkspace } from "../src/workspace-create.js";
-import { stallCarriedVerification } from "./carried-verification-fixture.js";
+import { interceptGit, stallCarriedVerification } from "./carried-verification-fixture.js";
 import { FakeClock } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
 import { deletionReaders } from "./landing-fixture.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
-import { answer, boardWithParent, completedChild, conflicted, openReceiver, resolveInWorkbench } from "./workbench-fixture.js";
+import { answer, boardWithParent, completedChild, conflicted, openedWorkbench, openReceiver, resolveInWorkbench } from "./workbench-fixture.js";
 
 // 取り込みが作業台に撃つ git の上限超過(ADR 0357)は、人間には作業台の在り処で届く —— worker の tree とは言わない。
 vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => ({
@@ -82,6 +82,35 @@ it("開く手が既にある作業台を読む git が上限で止まれば、�
   } finally {
     rmSync(fifo, { force: true });
   }
+});
+
+it("組の停止が既にある作業台を読む git が上限で止まれば、作業台を消さず、理由と開き直す手を言って組を止める", async () => {
+  const { ws, base, workbench } = await openedWorkbench("intake");
+  // 読み手の無い FIFO の .gitignore —— 未追跡の列挙がそこで止まる
+  const fifo = join(workbench, ".gitignore");
+  execFileSync("mkfifo", [fifo]);
+  try {
+    const { reason } = stopContainmentPair(openDb(":memory:"), "claude-code", ws, "the pair's reason", base, new Date(0));
+
+    expect(reason).toMatch(/^the pair's reason\. The board could not open the workbench \([\s\S]*did not finish within 1 s[\s\S]*\); open it with `open_workbench`/);
+    expect(existsSync(fifo)).toBe(true);
+  } finally {
+    rmSync(fifo, { force: true });
+  }
+});
+
+it("取り込みの後に作業台の branch を進める git が上限で止まっても、取り込みは拒まれず、応答が merge を言う", async () => {
+  const { workbench, takeIn, commit } = await openedWorkbench("intake");
+  const tip = commit();
+  await interceptGit(`case "$PWD: $* " in "${workbench}: "*"update-ref refs/heads/main "*) sleep 5; exit 0;; esac`);
+  try {
+    const { notice } = await takeIn();
+
+    expect(notice).toMatch(new RegExp(`^took ${tip} in as [\\s\\S]* Merge \`board/main\` into your branch before the next take-in\\.$`));
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(git(workbench, "rev-parse", "main")).toBe(tip);
 });
 
 // #3587: 削除の扉で作業台を読む git の上限超過は参照の拒否ではない —— そのまま投げ、文は作業台の在り処を名指す

@@ -756,6 +756,7 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["agentHarnesses", allBut("unresolvableAgent")],
     ["carriedObjects", ["checkoutUnreadable"]],
     ["carriedReinsertion", ["checkoutUnreadable"]],
+    ["containmentWorkbench", ["stopRaised"]],
   ]);
 });
 
@@ -799,6 +800,12 @@ it.each<[Declared, string, Record<string, string[]>, string[]]>([
   }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致"]],
   ["refValue", "1つの ref", { "写し #5078": [UNCLASSIFIED] }, ["git の道具の失敗", "host の失敗"]],
   ["humanMergePathDeclaration", "人間が merge する path の今の宣言", { "写し #5112": ["drift"], "写し #5078": [UNCLASSIFIED] }, ["止まりを立て済みの失敗"]],
+  ["containmentWorkbench", "組の停止が指す作業台を開く手", {
+    "写し #5112": [
+      "名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ", "読めない checkout",
+    ],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["止まりを立て済みの失敗"]],
 ])("%s: %sの読みは、それ自身の止まりを通し、残りを「読めない」に数える", (read, _, reached, passed) => {
   const unreached = Object.keys(FAMILIES).filter((name) => ![...Object.values(reached).flat(), ...passed].includes(name));
   expect(declared(read)).toEqual({ unreadable: { ...reached, "届かない": unreached }, passed });
@@ -860,6 +867,12 @@ it.each<[Declared, string, Record<string, string[]>]>([
     "写し #5112": [
       "名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ", "読めない checkout",
     ],
+    "写し #5078": [UNCLASSIFIED],
+  }],
+  ["commitPresence", "commit が手元に在るかの読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["workbenchRefs", "作業台から消す ref の一覧の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["takenInWorkbench", "取り込んだ後の作業台の判定の読み", {
+    "写し #5112": ["名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "読めない checkout"],
     "写し #5078": [UNCLASSIFIED],
   }],
   ["hiddenGitignores", "隠れた .gitignore の検査", {
@@ -945,6 +958,57 @@ it.each<[Stage, string, string]>([
 it("Board call の置き場の段は、型に依らず、区画が尽きたことだけを答えにする手へ行く", () => {
   const to = "nullIfAreaFull(決定 0477 決定6)";
   expectColumn("boardCallPlace", "nullIfAreaFull", { "git の道具の失敗": to, "host の失敗": to, [UNCLASSIFIED]: to });
+});
+
+it("読む場所の基準を確かめる段は、場所を止めない失敗と最初の撮りの確認に落ちた失敗を素のまま通し、残りを読む場所の包みに入れる", () => {
+  const wrapped = "wrapWithPlace(決定 0443 決定3)";
+  expectColumn("readPlaceBaseline", "wrapWithPlace", {
+    "git の道具の失敗": wrapped,
+    "host の失敗": "passOn(決定 0433 決定5)",
+    "上限を超える写し": "passOn(決定 0477 決定3)",
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
+    "動いた ref": wrapped,
+    "drift": wrapped,
+    "repo の食い違い": "passOn(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": wrapped,
+    "最初の撮りの確認に落ちた失敗": "passOn(決定 0373 決定13)",
+    "最初の撮りの確認で名前を引けなかった失敗": "passOn(写し #5099)",
+    "宣言と実態のずれ": wrapped,
+    [UNCLASSIFIED]: wrapped,
+  });
+});
+
+it("作業台の `board/*` を引き直せなければ、名前の場所の側と host の失敗だけを人間への答えで言い、ref を消す手と branch を進める手は型に依らず先へ進む", () => {
+  const goOn = "goOn(写し #5129)";
+  const leaveToHuman = "leaveToHuman(写し #5129)";
+  expectColumn("workbenchRepoint", "goOn", {
+    "名前の場所の側の失敗": "sayWhy(決定 0411 決定5)",
+    "host の失敗": "sayWhy(写し #5129)",
+    "上限を超える写し": "sayWhy(写し #5129)",
+    "git の道具の失敗": goOn,
+    "止まりを立て済みの失敗": goOn,
+    "drift": goOn,
+    "repo の食い違い": goOn,
+    "宣言が覚えた repo と違う失敗": goOn,
+    "宣言と実態のずれ": goOn,
+    [UNCLASSIFIED]: goOn,
+  });
+  expectColumn("workbenchRefRemoval", "goOn", { "git の道具の失敗": goOn, "host の失敗": goOn, [UNCLASSIFIED]: goOn });
+  expectColumn("workbenchAdvance", "leaveToHuman", {
+    "git の道具の失敗": leaveToHuman,
+    "host の失敗": leaveToHuman,
+    "読めない checkout": leaveToHuman,
+    [UNCLASSIFIED]: leaveToHuman,
+  });
+});
+
+it("開けなかった作業台の文は、名前の場所の側の失敗だけをその文のまま言い、残りは開き直す手を言う", () => {
+  const typed = ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ", "読めない checkout"];
+  expectColumn("workbenchNotOpened", "sayRetry", {
+    ...Object.fromEntries(typed.map((name) => [name, "sayRetry(写し #5112)"])),
+    "名前の場所の側の失敗": "sayRefusal(決定 0411 決定5)",
+    [UNCLASSIFIED]: "sayRetry(写し #5078)",
+  });
 });
 
 it("読みの入口は、同期の形も非同期の形も、読めた値か読めない理由を返し、数えない失敗を同じ object のまま投げる", async () => {
