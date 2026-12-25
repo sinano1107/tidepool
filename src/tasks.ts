@@ -19,7 +19,7 @@ import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
 import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
-import { commentRecords, classifyIssueTrust, type IssueExpansion, type IssueVersion, issueVersionOf } from "./issue-trust.js";
+import { classifyIssueTrust, commentRecords, type IssueExpansion, type IssueVersion, issueVersionOf } from "./issue-trust.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
