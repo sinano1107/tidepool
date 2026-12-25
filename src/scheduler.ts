@@ -522,7 +522,8 @@ export function startScheduler(deps: {
     }
   };
   /** 成功を挟まず続く issue 展開の一時的失敗(ADR 0328 決定3)。poll の計測(`streak`)とは別の1本 —— 1本にすると片方の回復が
-   *  もう片方を消す(決定4)。`ref` は受理の検査が読み直す、最後に失敗した参照。 */
+   *  もう片方を消す(決定4)。`ref` は受理の検査が読み直す、最後に失敗した参照
+   *  —— 本文の失敗を含む連続では最後に本文が失敗した参照で、依存の読みでは置き換えない(依存が読めても展開は通っていない)。 */
   let issueStreak: { first: IssueExpansionFailure; latest: IssueExpansionFailure; count: number; ref: FailedIssueRef } | undefined;
   /** GitHub が読めなかった(呼び手が GitHub を読む task をこの poll から外す)。最初の失敗から10分以上なら question を1枚。 */
   const issueExpansionFailed = (taskId: string, ref: FailedIssueRef, err: unknown) => {
@@ -531,7 +532,7 @@ export function startScheduler(deps: {
     const latest = { at: now.toISOString(), message: err instanceof Error ? err.message : String(err), taskId };
     const first = issueStreak?.first ?? latest;
     const count = (issueStreak?.count ?? 0) + 1;
-    issueStreak = { first, latest, count, ref };
+    issueStreak = { first, latest, count, ref: ref.dependencies && issueStreak ? issueStreak.ref : ref };
     if (now.getTime() - Date.parse(first.at) < FAILURE_QUESTION_AFTER) return;
     registerQuarantine(
       db,
@@ -877,9 +878,9 @@ export function startScheduler(deps: {
     if (unstartedRoot(head)) {
       const dependencies = await tryReadAsync("issueRead", () => github.waitingOn(ref));
       if (checked.checkDeclaredRepo) tryRead("issueDeclaration", () => workspaceNetworkDestination(checked));
-      // ADR 0328 決定3: when the body follows, only its answer can end a streak of body failures.
+      // ADR 0328 決定3: only an answered body read ends a streak with a body failure in it.
       if (dependencies.ok && dependencies.value.length) {
-        issueExpansionAnswered();
+        if (issueStreak?.ref.dependencies) issueExpansionAnswered();
         waiting.add(head.id);
         return { skip: "head" };
       }
@@ -1206,6 +1207,7 @@ export function startScheduler(deps: {
       const blocked = await pickupBlocked();
       if (blocked) return { outcome: "blocked", reason: blocked };
       succeeded = true;
+      waiting = new Set();
       // the candidate read is keyed on each candidate's own execution workspace (issue
       // #26 / ADR 0009) and assignee (ADR 0012 / issue #36) — a quarantined
       // workspace or agent keeps its own tasks out of the candidates, never the
@@ -1220,7 +1222,6 @@ export function startScheduler(deps: {
       // ADR 0110 決定3: 除外が当たるのは**その task の entry**であって agent では
       // ない —— 要求ティアが task ごとに違う以上、agent を丸ごと外すと別のモデルで
       // 走るはずの兄弟まで止まり、別の Provider を持つ entry まで道連れになる。
-      waiting = new Set();
       const excludedTasks: string[] = [];
       // GitHub が読めなかった poll は、GitHub を読む task をこの poll の残りから外す —— 失敗は task でなく API の性質(ADR 0328 決定2)
       let gitHubUnreadable = false;
@@ -1454,7 +1455,6 @@ export function startScheduler(deps: {
     const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
     if (!resolve) return;
     watching = true;
-    let released = false;
     try {
       const heads = waiting;
       for (const id of heads) {
@@ -1474,11 +1474,14 @@ export function startScheduler(deps: {
             continue;
           }
         }
-        if (heads === waiting && waiting.delete(id)) released = true;
+        if (!stopped && heads === waiting && waiting.delete(id)) {
+          // The poll rereads every head it reaches, so the later reads of this round must not delay it.
+          pollNow();
+          break;
+        }
       }
     } finally {
       watching = false;
-      if (released && !stopped) pollNow();
     }
   }
 
