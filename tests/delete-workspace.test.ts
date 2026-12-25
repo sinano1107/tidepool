@@ -609,7 +609,7 @@ describe("deleteWorkspace: 人間自身の内容の作業台と intake question(
       reasons: [{ code: "human_content_workbench", workbench: o.workbench, branch: "main", unreadable: { place: o.ws.path } }],
     });
     await expect(refused).rejects.toThrow(`so it cannot tell whether the workbench at ${o.workbench} holds work that main does not have — repair the checkout first`);
-    await expect(refused).rejects.not.toThrow("remove it by hand");
+    await expect(refused).rejects.not.toThrow("repair it by hand");
     expect(existsSync(o.workbench)).toBe(true);
   });
 

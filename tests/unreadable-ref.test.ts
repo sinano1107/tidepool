@@ -232,6 +232,20 @@ async function refusedFor(db: Db, workspace: WorkspaceConfig, text: string, ref:
 const RESTORE = "restore the baseline";
 const GIVE_UP = "give up the lost refs and restore the baseline";
 
+it("基準が無くても、読めない ref を直すまで復元も諦める回答も拒む", async () => {
+  const db = board();
+  const reef = await place();
+  const repair = garbage[2](reef, KEEP);
+  expect(() => checkBeforeLanding(db, reef)).toThrow(KEEP);
+  await refusedFor(db, reef, GIVE_UP, KEEP);
+  await refusedFor(db, reef, RESTORE, KEEP);
+
+  repair();
+  await expect(answer(db, reef, GIVE_UP)).rejects.toThrow("no ref of workspace reef is lost");
+  await answer(db, reef, RESTORE);
+  expect(openQuarantineValues(db, "workspace")).toEqual([]);
+});
+
 /** A workspace in Quarantine with a branch the baseline does not have, for the board to remove. For `GIVE_UP`, `refs/heads/lost` and its commit are gone too. */
 async function toRestore(db: Db, text: string): Promise<{ reef: WorkspaceConfig; lost: { ref: string; sha: string }[] }> {
   const reef = await place();
@@ -348,15 +362,16 @@ it.each(OWN_BRANCH)("面接室の root のブランチが%sなら、pickup の�
   expect(roomItem(db, root, base)).not.toThrow();
 });
 
-it.each(FORMS)("面接室の保護ブランチが%sなら、それを切る元にする項と読みは「引けない」でなく、読めない ref を名指す", async (_, breaks) => {
+it.each(OWN_BRANCH)("面接室の保護ブランチが%sなら、それを切る元にする項と読みは「引けない」でなく、読めない ref を名指す", async (_, breaks) => {
   const { db, root, room, base } = await restedInterviewRoom("unreadable-room", false);
   onTestFinished(() => void db.close());
   git(room.path, "branch", "-D", `task/${root.id}`);
   const repair = breaks(room, "refs/heads/main");
 
   for (const { message } of [thrownBy(roomItem(db, root, base)), thrownBy(() => roomForkSource(db, room, root))]) {
-    expect(message).toMatch(/ignoring broken ref refs\/heads\/main|unexpected line in .git\/packed-refs: zzzz refs\/heads\/main/);
+    expect(message).toMatch(/ignoring broken ref|unexpected line in .git\/packed-refs|symbolic ref to/);
     expect(message).not.toContain("cannot be resolved");
+    expect(message).toContain("refs/heads/main");
   }
 
   repair();
@@ -531,7 +546,7 @@ it.each([...BROKEN, ...FORMS.map(([form, breaks]) => [`書く先のブランチ�
   expect(boardBranches(b.workbench)).toEqual(["refs/heads/board/main"]);
 });
 
-it("組の停止は、既にある作業台の ref が読めなければ、ref を名指し、開き直す前に手で直すよう言う", async () => {
+it("組の停止は、既にある作業台の読めない ref を名指す", async () => {
   const b = await openedWorkbench("reef");
   git(b.workbench, "branch", "keep");
   garbage[2]({ path: b.workbench }, KEEP);
@@ -539,7 +554,6 @@ it("組の停止は、既にある作業台の ref が読めなければ、ref �
   const { reason } = stopContainmentPair(board(), "claude-code", b.ws, "the pair's reason", b.base, NOW);
 
   expect(reason).toContain(KEEP);
-  expect(reason).toContain("; repair it by hand, then open it with `open_workbench`");
 });
 
 it.each(OWN_BRANCH)("一度だけ拒んだ印が%sなら、作業台の印の読みは「印は無い」と答えず、作業台と印を名指して手で直すよう言う", async (_, breaks) => {
@@ -590,4 +604,53 @@ it.each(FORMS)("指示の file を書いた者の判定は、書いた task の�
   breaks(reef, `refs/heads/task/${task.id}`);
 
   expect(thrownBy(judge).message).toMatch(new RegExp(`^git could not read .*refs/heads/task/${task.id}`, "s"));
+});
+
+it("取り込み後に作業台の ref が読めなければ古い board/main に誘わず、手で直すよう言う", async () => {
+  const b = await openedWorkbench("reef");
+  const tip = b.commit();
+  git(b.workbench, "branch", "keep");
+  const repair = garbage[2]({ path: b.workbench }, KEEP);
+
+  const { notice } = await b.takeIn();
+  expect(notice).toContain(`took ${tip} in as`);
+  expect(notice).toContain(b.workbench);
+  expect(notice).toContain(KEEP);
+  expect(notice).toContain("repair it by hand");
+  expect(notice).not.toContain("board/main");
+
+  repair();
+  await b.open();
+  expect(git(b.workbench, "rev-parse", "board/main")).toBe(git(b.ws.path, "rev-parse", "main"));
+});
+
+it.each(FORMS)("作業台の書く先が%sなら、手で直して答え直すまで取り込まない", async (_, breaks) => {
+  const b = await openedWorkbench("reef");
+  const before = git(b.ws.path, "rev-parse", "main");
+  const tip = b.commit();
+  const repair = breaks({ path: b.workbench }, "refs/heads/main");
+
+  const refused = await b.takeIn().catch((err: Error) => err);
+  expect(refused).toBeInstanceOf(DomainError);
+  const { message } = refused as Error;
+  expect(message).toContain(b.workbench);
+  expect(message).toContain("refs/heads/main");
+  expect(message.match(/repair it by hand, then answer again/g)).toHaveLength(1);
+  expect(message).not.toMatch(/has no main branch|open it again/i);
+  expect(git(b.ws.path, "rev-parse", "main")).toBe(before);
+
+  repair();
+  expect((await b.takeIn()).notice).toContain(`took ${tip} in as`);
+});
+
+it("取り込みの拒否でも、作業台の別の読めない ref を名指す", async () => {
+  const b = await openedWorkbench("reef");
+  git(b.workbench, "branch", "keep");
+  const repair = garbage[2]({ path: b.workbench }, KEEP);
+
+  await expect(b.takeIn()).rejects.toThrow(/the workbench.*refs\/heads\/keep.*repair it by hand/s);
+
+  repair();
+  b.commit();
+  await b.takeIn();
 });

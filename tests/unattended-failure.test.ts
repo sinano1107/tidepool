@@ -978,7 +978,7 @@ it("読む場所の基準を確かめる段は、場所を止めない失敗と�
   });
 });
 
-it("作業台の `board/*` を引き直せなければ、名前の場所の側と host の失敗だけを人間への答えで言い、ref を消す手と branch を進める手は型に依らず先へ進む", () => {
+it("作業台の `board/*` を引き直せなければ、名前の場所の側と host の失敗、読めない作業台を人間への答えで言い、ref を消す手と branch を進める手は型に依らず先へ進む", () => {
   const goOn = "goOn(写し #5129)";
   const leaveToHuman = "leaveToHuman(写し #5129)";
   expectColumn("workbenchRepoint", "goOn", {
@@ -991,7 +991,7 @@ it("作業台の `board/*` を引き直せなければ、名前の場所の側�
     "repo の食い違い": goOn,
     "宣言が覚えた repo と違う失敗": goOn,
     "宣言と実態のずれ": goOn,
-    "読めない checkout": goOn,
+    "読めない checkout": "sayWhy(決定 0427 決定3)",
     [UNCLASSIFIED]: goOn,
   });
   expectColumn("workbenchRefRemoval", "goOn", { "git の道具の失敗": goOn, "host の失敗": goOn, [UNCLASSIFIED]: goOn });

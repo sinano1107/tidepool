@@ -1298,9 +1298,9 @@ const unreadable = ({ checkout, noun }: UntrustedSubject, why: string, cause?: u
   new CheckoutUnreadableError(`${noun} at ${checkout} cannot be read: ${why}`, cause === undefined ? undefined : { cause });
 
 /** 盤面が信じない `.git` を読む1つの有界の段: 読む checkout とその主語、段全体の上限の時刻(ADR 0364 決定3 / ADR 0357 決定1)。 */
-type UntrustedRead = UntrustedSubject & { deadline: number };
+type UntrustedRead = UntrustedSubject & { deadline: number; ofSession?: true };
 
-const untrustedRead = ({ path, noun }: Pick<UntrustedCheckout, "path" | "noun">): UntrustedRead => ({ checkout: path, noun, deadline: Date.now() + WORKER_TREE_GIT_TIMEOUT_MS });
+const untrustedRead = ({ path, noun, ofSession }: UntrustedCheckout): UntrustedRead => ({ checkout: path, noun, ofSession, deadline: Date.now() + WORKER_TREE_GIT_TIMEOUT_MS });
 
 function assertBeforeDeadline({ deadline }: UntrustedRead): void {
   if (Date.now() > deadline) throw new WorkerGitCopyTimeoutError(WORKER_TREE_GIT_TIMEOUT_MS);
@@ -1362,6 +1362,12 @@ function asUntrustedFailure(subject: UntrustedSubject, cause: unknown): Error {
 /** 読んだ checkout に branch が無い —— 作業台では作りかけ(ADR 0382 決定6)。 */
 class BranchMissingError extends CheckoutUnreadableError {}
 
+class BrokenTipError extends CheckoutUnreadableError {
+  constructor(read: UntrustedRead, ref: string) {
+    super(`${read.noun} at ${read.checkout} cannot be read: ${ref} is not a direct ref`);
+  }
+}
+
 const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 /** ADR 0243 決定1: 書く前に値を知る。ADR 0364 決定1: tip は `refs/heads/task/<id>`(作業台なら書く先と同じ名前の branch、ADR 0371 決定1・4)の
@@ -1380,11 +1386,14 @@ function readUntrustedTip(read: UntrustedRead, branch: string): { sha: string; r
     const parents = ref.split("/").slice(0, -1).map((_, i, parts) => `.git/${parts.slice(0, i + 1).join("/")}`);
     if (parents.every((dir) => untrustedEntry(read, dir, "directory")) && untrustedEntry(read, `.git/${ref}`, "regular file")) {
       sha = findUntrustedLine(read, `.git/${ref}`, (line) => line);
-      if (!OID.test(sha ?? "")) throw unreadable(read, `${ref} is not a direct ref`);
+      if (!OID.test(sha ?? "")) throw new BrokenTipError(read, ref);
     } else if (packed) {
       sha = findUntrustedLine(read, ".git/packed-refs", (line) => {
         const [oid, name] = line.split(" ");
-        return name === ref && OID.test(oid ?? "") ? oid : undefined;
+        if (name !== ref) return undefined;
+        if (OID.test(oid ?? "")) return oid;
+        if (read.ofSession) return undefined;
+        throw new BrokenTipError(read, ref);
       });
     }
   } catch (cause) {
@@ -2525,7 +2534,7 @@ function deleteRefs(workbench: string, prefix: string): void {
   }
 }
 
-/** `board/*` を引き直す。名前の場所の側か host で落ちれば、その理由を返す。残りは言わない —— 作業台の中の git の失敗と、fetch の前に宣言を
+/** `board/*` を引き直す。作業台の ref が読めないか、名前の場所の側か host で落ちれば、その理由を返す。残りは言わない —— 作業台の中の git の失敗と、fetch の前に宣言を
  *  確かめる手(`isRemoteBacked`)の失敗で、後のほうでは包む commit も作業台に届いていない。どちらも次の拒否か開く手が引き直す。 */
 function repointOrWhyNot(named: WorkspaceConfig, workbench: string, carried?: Carried): string | undefined {
   try {
@@ -2543,6 +2552,7 @@ function repointingOnRefusal<T>(named: WorkspaceConfig, workbench: string, intak
   } catch (err) {
     // 引き直せなくても拒否の理由を人間に返す。名前の場所の側で落ちれば `board/*` は消えたので、拒否の文が誘う `board/*` の merge は届かない ——
     // 拒否の型のまま、その理由を足す
+    if (err instanceof Error && err.cause instanceof BrokenTipError) throw err;
     const why = repointOrWhyNot(named, workbench, carried);
     if (why !== undefined && err instanceof Error) err.message = `${endSentence(err.message)} ${why}`;
     throw err;
@@ -2670,6 +2680,7 @@ function inspectWorkbenchTip<T>(
       return use(read, old, instructions?.human ?? []);
     });
   } catch (err) {
+    if (err instanceof BrokenTipError) throw new IntakeRefusedError(`${err.message}; repair it by hand, then ${again}.`, { cause: err });
     // 上限超過の文は worker の tree を名指す —— 人間には作業台の在り処で言う
     if (err instanceof WorkerTreeGitTimeoutError) throw new IntakeRefusedError(err.about(`the workbench at ${at}`), { cause: err });
     throw err;
@@ -5342,6 +5353,7 @@ export function takeWorkspaceInFlightKey(db: Db, name: string): (() => void) | n
  *  読めない ref が1つでもあれば、戻す先も失われた ref も数えずに拒む(ADR 0427 決定4)。 */
 function restoreTargets(db: Db, workspace: WorkspaceConfig): { current: Map<string, string>; targets: Map<string, string> } {
   const stored = storedRefs(db, workspace.name);
+  if (stored === "" && placeHasRepository(workspace.path)) untilRepaired(() => everyRef(workspace.path));
   const baseline = refValues(stored);
   const current = stored === "" ? new Map<string, string>() : untilRepaired(() => refsBesideBaseline(workspace, baseline));
   const targets = new Map<string, string>();

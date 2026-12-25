@@ -281,7 +281,7 @@ it.each<[string, (target: string) => string, string]>([
   expect(openReceiver(c.db)).toBeUndefined();
 });
 
-it("取り込んだ後に作業台が読めなくなれば、取り込みは拒まれず、作業台を残して応答が merge を言う", async () => {
+it("取り込んだ後に作業台が読めなくなれば、取り込みは拒まれず、作業台を残して応答が手での修理を求める", async () => {
   const c = await conflicted();
   const workbench = c.workbench();
   resolveInWorkbench(workbench, c.source);
@@ -290,7 +290,10 @@ it("取り込んだ後に作業台が読めなくなれば、取り込みは拒�
 
   const { notice } = await answer(c);
 
-  expect(notice).toBe(tookIn(tip, git(c.ws.path, "rev-parse", c.target), c.target) + mergeFirst(c.target));
+  expect(notice).toContain(`took ${tip} in as ${git(c.ws.path, "rev-parse", c.target)} on ${c.target}.`);
+  expect(notice).toContain("bad config");
+  expect(notice).toContain("repair it by hand");
+  expect(notice).not.toContain(mergeFirst(c.target));
   expect(existsSync(workbench)).toBe(true);
   expect(openReceiver(c.db)).toBeUndefined();
 });

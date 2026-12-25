@@ -40,6 +40,7 @@ import {
   WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
 import { BoardStateOverlapError } from "../src/workspace-create.js";
+import { FORMS } from "./broken-refs.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, failEventInsert, failRefWrite, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
 import { openLocalMergeQuestions, resolversOf } from "./landing-fixture.js";
@@ -1552,6 +1553,21 @@ it("take_in_work は tip が task/<H> と同じなら取り込むものが無い
   expect(await takeIn(b, unstarted)).toEqual(refused("this task has no workbench — run start_work first."));
   expect([untouched(b, h), untouched(b, childrenOnly), kinds(b.db, unstarted.id)]).toEqual(before);
   expect(takenIn(b.db)).toEqual([]);
+});
+
+it.each(["take in", "complete"])("%s は作業台の読めない task ブランチを消えたとは言わず、直した後に通る", async (verb) => {
+  const b = await board("broken-tip");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  const path = await startedWithCommit(b, h);
+  const before = untouched(b, h);
+  const ref = `refs/heads/task/${h.id}`;
+  const repair = FORMS[1]![1]({ path }, ref);
+  const run = () => verb === "complete" ? complete(b, h) : takeIn(b, h);
+
+  expect(await run()).toEqual(refused(`the workbench at ${path} cannot be read: ${ref} is not a direct ref; repair it by hand, then ${verb} again.`));
+  expect(untouched(b, h)).toEqual(before);
+  repair();
+  expect((await run()).ok).toBe(true);
 });
 
 it("書き始めたのに作業台が disk から消えた H と、書く先の branch の無い作りかけの作業台は、take_in_work が text C2e で拒み何も書かない(ADR 0382 決定6)", async () => {

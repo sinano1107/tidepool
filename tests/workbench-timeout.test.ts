@@ -77,7 +77,7 @@ it("開く手が既にある作業台を読む git が上限で止まれば、�
     const purpose = openReceiver(b.db)!.purpose;
     expect(purpose).toContain("The board could not open the workbench (");
     expect(purpose).toContain("answer again and it opens it again.");
-    expect(purpose).not.toContain("remove it by hand");
+    expect(purpose).not.toContain("repair it by hand");
     expect(existsSync(fifo)).toBe(true);
   } finally {
     rmSync(fifo, { force: true });

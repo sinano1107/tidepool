@@ -823,9 +823,9 @@ const WORKBENCH = {
     host: copied("sayWhy", 5129),
     // Not known to reach here; not `unreached`, because the catch told it as a host failure and not as it does the rest
     copyOverLimit: copied("sayWhy", 5129),
-    // git inside the workbench throws `gitTool`, and its refs that do not read `checkoutUnreadable`, which the next opening refuses by name; the check
-    // of the declaration before the fetch throws the rest
-    ...cells(copied("goOn", 5129), "gitTool", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "checkoutUnreadable", "unclassified"),
+    checkoutUnreadable: decided("sayWhy", "0427 決定3"),
+    // git inside the workbench and the declaration check before the fetch
+    ...cells(copied("goOn", 5129), "gitTool", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "unclassified"),
     ...cells(
       unreached("goOn"),
       "remoteSide", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",

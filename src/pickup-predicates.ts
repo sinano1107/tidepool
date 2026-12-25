@@ -5,7 +5,7 @@ import { claimBelongingMark } from "./belonging-mark.js";
 import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./board-state.js";
 import type { Db } from "./db.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
-import { everyRef, git, readCheckoutRemote, refsOrAbsent, resolvedCommit } from "./git.js";
+import { everyRef, git, readCheckoutRemote, refsOrAbsent, resolvedCommit, throwIfDangling } from "./git.js";
 import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetworkDestination } from "./github-auth.js";
 import { TIDEPOOL_SKILLS_DIR, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
@@ -311,7 +311,10 @@ export function roomHoldsBranch(room: WorkspaceConfig, branch: string): boolean 
 /** 面接室で `rev` が引ける commit。「引けない」は面接室の全 ref が読めるときだけの答え(ADR 0526 決定2)。 */
 function roomCommit(room: WorkspaceConfig, rev: string): string | undefined {
   const sha = resolvedCommit(room, rev);
-  if (sha === undefined) everyRef(room.path);
+  if (sha === undefined) {
+    everyRef(room.path);
+    if (rev.startsWith("refs/")) throwIfDangling(room.path, rev);
+  }
   return sha;
 }
 
