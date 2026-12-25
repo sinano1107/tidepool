@@ -267,7 +267,10 @@ export interface BootOptions {
   /** Use a scripted fake or exercise the real client against a test transport. `null`: a board with no GitHub identity, which
    *  has no client (ADR 0093). */
   github?: GitHubClient | null;
-  workerAdapter?: Parameters<typeof startServer>[0]["worker"];
+  /** 人間面と Worker MCP の port。省略 → 空いている port。 */
+  port?: number;
+  mcpPort?: number;
+  workerAdapter?:Parameters<typeof startServer>[0]["worker"];
   /** The board's workspace: a real git checkout the tree rule acts on. */
   workspace?: WorkspaceConfig;
   /** ADR 0093 決定5: `TIDEPOOL_GITHUB_TOKEN_FILE` のパス。settings の
@@ -440,8 +443,8 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   const transcripts = options.transcripts ?? new SettlingTranscripts(dir);
   const server = await startBoardOnHome(home, () => startServer({
     db,
-    port: 0,
-    mcpPort: 0,
+    port: options.port ?? 0,
+    mcpPort: options.mcpPort ?? 0,
     clock,
     // issue #153: テスト盤面も本番と同じく必ず credential を持つ(「省略 =
     // 認証なし」の口は作らない)。既定で提示するのは TEST_TOKEN。
