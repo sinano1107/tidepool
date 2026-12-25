@@ -4,7 +4,7 @@ import { DomainError } from "./domain-error.js";
 import { getEvent, hideTaskCheckoutLocations, latestEventOfTask, listEvents, NEVER_RAN_KINDS, sessionWindow } from "./events.js";
 
 import { quarantineFailedTeardown, quarantineUnclosedSession, sessionHaltQuestion, spawnOfCurrentPickup } from "./failed-teardown.js";
-import type { GitHubAuth } from "./github-auth.js";
+import { type GitHubAuth, tokenAcquisitionFailure } from "./github-auth.js";
 import { requeueApprovedInstructionStops, sessionCompletionStopTip } from "./instruction-stop.js";
 import { openQuarantineQuestion } from "./quarantine.js";
 import { RegistryUnreadableError, registryStillUnavailable } from "./registry-unreadable-error.js";
@@ -449,7 +449,7 @@ async function teardown(
     try {
       await ensureWorkspaceToken(workspace, deps.githubAuth);
     } catch (err) {
-      tokenFailure = err ?? new Error("GitHub token acquisition failed");
+      tokenFailure = tokenAcquisitionFailure(err);
     }
   }
   // その await を跨ぐ間に枠の主が変わる / 梯子の底へ落ちることがありうるので、門をもう一度読む

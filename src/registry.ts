@@ -17,6 +17,7 @@ import {
   type GitRemote,
   type GitSource,
   originRepo,
+  RemoteSideError,
   remoteTrackingRef,
   sourceCheckout,
 } from "./github-auth.js";
@@ -690,7 +691,7 @@ export function remoteBranchSha(source: GitSource, auth: GitHubAuth | undefined,
  *  token は呼び手が温めておく。 */
 export function fetchBranchCopy(source: GitSource, auth: GitHubAuth | undefined, branch: string, writeRef: RefWriter): void {
   const sha = remoteBranchSha(source, auth, branch);
-  if (!sha) throw new Error(`origin has no branch ${branch}`);
+  if (!sha) throw new RemoteSideError(`origin has no branch ${branch}`);
   const copy = remoteTrackingRef(branch);
   writeRef(copy, sha, () => {
     fetchCommit(source, auth, sha);

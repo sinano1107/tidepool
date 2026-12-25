@@ -10,6 +10,7 @@ export default [
   { fn: "boardViewNestedRepos", sites: ["catch reads WorkerTreeGitTimeoutError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable checkout's type on the listing; the time limit keeps its own (ADR 0356 決定2)" },
   { fn: "CopyBudget.constructor", sites: ["catch rewraps"], kind: "typesAtSource", reason: "puts the host's type on a temporary directory whose free space cannot be read" },
   { fn: "stagingHostStep", sites: ["catch reads WorkerTreeGitTimeoutError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the host's type on a step in the staging repo; the time limit keeps its own" },
+  { fn: "hostDiskStep", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the host's type on a file system step that ran out of space; the rest is rethrown (ADR 0443 決定4)" },
   { fn: "exhaustedAt", sites: ["catch folds"], kind: "readAfterWrite", reason: "any git that fails asks it, a memory write's in its transaction too; `FAILED_READS.freeSpace` says what it counts" },
   { fn: "ranOutOfSpaceUnder", sites: ["read GitOutOfSpaceError"], kind: "notAFamilyQuestion", reason: "asks how much of the session's allotment ran out, not which family the failure is; the split stays with the hand (ADR 0477 決定6)" },
   { fn: "noFreeSpace", sites: ["catch folds"], kind: "readAfterWrite", reason: "as `exhaustedAt`" },

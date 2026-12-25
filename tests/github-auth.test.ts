@@ -13,10 +13,16 @@ import {
   GIT_NETWORK_TIMEOUT_MS,
   GitHubAuth,
   githubLoggedIn,
+  landingHeadRepo,
   loadGitHubAuth,
   originRepo,
   RemoteLacksObjectError,
+  RemoteSideError,
+  tokenAcquisitionFailure,
 } from "../src/github-auth.js";
+import { fetchBranchCopy } from "../src/registry.js";
+import { failureFamilyOf } from "../src/unattended-failure.js";
+import { NamedPlaceSideError } from "../src/workspace.js";
 import { FORMS } from "./broken-refs.js";
 import { type FakeBroker, issuedToken, startFakeBroker } from "./fake-broker.js";
 import { startDenyingHttpRemote, startRecordingHttpRemote, tripwire } from "./git-http-remote.js";
@@ -266,6 +272,32 @@ describe("GitHubAuth: 仲介経由の installation token(ADR 0093 決定2/6)", (
     const broker = await openBroker(() => ({ status, raw: "<html>bad gateway</html>" }));
     const auth = new GitHubAuth(await makeTokenFile("gho_user\n", 0o600), broker.url);
     await expect(auth.ensureToken("acme/one")).rejects.toThrow(message);
+  });
+
+  // ADR 0443 決定1
+  it.each<[string, Parameters<typeof startFakeBroker>[0]]>([
+    ["接続を切る", () => ({ destroy: true })],
+    ["断る", () => ({ status: 403, body: { error: "push_denied" } })],
+    ["壊れた応答を返す", () => ({ raw: "<html>" })],
+  ])("仲介が%sと、remote の側の失敗になる", async (_, reply) => {
+    const auth = new GitHubAuth(await makeTokenFile("gho_user\n", 0o600), (await openBroker(reply)).url);
+
+    await expect(auth.ensureToken("acme/one")).rejects.toBeInstanceOf(RemoteSideError);
+  });
+
+  it("温めた token の期限が切れた後の env は、remote の側の失敗になる(ADR 0443 決定1)", async () => {
+    const auth = new GitHubAuth(await makeTokenFile("gho_user\n", 0o600), (await openBroker(() => issuedToken("inst-token", -1))).url);
+    await auth.ensureToken("acme/one");
+
+    expect(() => auth.env("acme/one")).toThrow(RemoteSideError);
+  });
+
+  it("token の取得が空の値で落ちても remote の側の失敗になり、値のある失敗はそのまま運ばれる", () => {
+    const failure = new Error("x");
+
+    expect(tokenAcquisitionFailure(undefined)).toBeInstanceOf(RemoteSideError);
+    expect(tokenAcquisitionFailure(undefined)).toMatchObject({ message: "GitHub token acquisition failed" });
+    expect(tokenAcquisitionFailure(failure)).toBe(failure);
   });
 });
 
@@ -527,6 +559,65 @@ describe("盤面の網に出る git(ADR 0024 の唯一の注入経路、ADR 0339
     if (answered !== undefined) expect(err!.message).toMatch(new RegExp(`^\`git fetch\` failed \\(in ${repo}\\): .*not our ref ${answered}`, "s"));
   });
 
+  // ADR 0443 決定1
+  it.each<[string, string | undefined, string]>([
+    ["stall した", "error: RPC failed; curl 28 Operation too slow. Less than 1 bytes/sec transferred the last 30 seconds", "/nowhere/remote.git"],
+    ["ssh の remote への", undefined, "git@example.com:o/r"],
+    ["remote に object が無い", `fatal: remote error: upload-pack: not our ref ${LACKING}`, "/nowhere/remote.git"],
+  ])("%s fetch は、remote の側の失敗になる", async (_, stderr, origin) => {
+    const repo = await checkoutWithOrigin(origin);
+    if (stderr !== undefined) await shimGit({ fails: [`${LACKING}:refs/board/fetched`, stderr] });
+
+    expect(() => authedFetch(undefined, repo, GIT_NETWORK_TIMEOUT_MS, LACKING)).toThrow(RemoteSideError);
+  });
+
+  it("原本にブランチが無ければ、写しを進める fetch は remote の側の失敗になる(ADR 0443 決定1)", async () => {
+    const { repo } = await checkoutOfBareRemote();
+
+    const fetching = () => fetchBranchCopy(repo, undefined, "gone", (_ref, _sha, write) => write());
+
+    expect(fetching).toThrow(RemoteSideError);
+    expect(fetching).toThrow("origin has no branch gone");
+  });
+
+  // ADR 0443 決定4: clone は盤面所有の HOME から撃つので起動口は無い親を見ない —— 撃つ前に確かめ、型と文は起動口のもの
+  it("親の無い clone 先への clone は、git の道具の失敗になる", async () => {
+    const missing = join(await tempDir("tidepool-ws-base-"), "gone");
+
+    expect(() => authedClone(undefined, "/nowhere/remote.git", join(missing, "ws"), GIT_NETWORK_TIMEOUT_MS)).toThrow(GitToolError);
+  });
+
+  it("出元 repo の宣言が無い workspace の着地先は、名前の場所の側の失敗になる(ADR 0443 決定5)", () => {
+    expect(() => landingHeadRepo({ name: "reef", path: "/reef" })).toThrow(NamedPlaceSideError);
+  });
+
+  // ADR 0443 決定4: `init` の後に alternates を、書くと ENOSPC になる device か、書けない dir に差し替える
+  it.skipIf(!existsSync("/dev/full")).each([
+    ["disk が満ちたなら host の失敗", "/dev/full", "host"],
+    ["それ以外なら型の無い失敗", "/", "unclassified"],
+  ])("網に出る前に盤面所有の repo を用意する fs の失敗は、%s", async (_, target, family) => {
+    const { repo, sha } = await checkoutOfBareRemote();
+    const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+    const shim = await tempDir("tidepool-git-shim-");
+    writeFileSync(
+      join(shim, "git"),
+      `#!/bin/sh\n'${real}' "$@" || exit\ncase " $* " in *" init "*) ln -s '${target}' objects/info/alternates;; esac\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${shim}:${process.env.PATH}`);
+
+    const thrown = (() => {
+      try {
+        authedFetch(undefined, repo, GIT_NETWORK_TIMEOUT_MS, sha);
+      } catch (error) {
+        return error;
+      }
+    })();
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect(failureFamilyOf(thrown)).toBe(family);
+  });
+
   it("fetch / ls-remote / push は成功でも失敗でも盤面所有の repo を残さない", async () => {
     const { repo, sha } = await checkoutOfBareRemote();
     // 全 0 の oid は push では「消す」と読まれるので、どこにも無い別の oid を使う
@@ -707,7 +798,7 @@ describe("盤面の網に出る git(ADR 0024 の唯一の注入経路、ADR 0339
   });
 
   // ADR 0441 決定4: 容量切れと読むのは手元の失敗だけ —— 相手が stderr に書いた行(`remote: …`)は相手の disk の話
-  it("相手の hook が「No space left on device」と書いて断った push は、host の失敗でなく今の素の Error で上がる", async () => {
+  it("相手の hook が「No space left on device」と書いて断った push は、host の失敗でなく remote の側の失敗で上がる", async () => {
     const { remote, repo } = await checkoutOfBareRemote();
     writeFileSync(join(remote, "hooks", "pre-receive"), "#!/bin/sh\necho 'fatal: write error: No space left on device' >&2\nexit 1\n", { mode: 0o755 });
     git(repo, "commit", "--allow-empty", "-m", "next");
@@ -720,7 +811,7 @@ describe("盤面の網に出る git(ADR 0024 の唯一の注入経路、ADR 0339
       }
     })();
 
-    expect(err?.constructor).toBe(Error);
+    expect(err?.constructor).toBe(RemoteSideError);
     expect(err?.message).toMatch(new RegExp(`^\`git push\` failed \\(in ${repo}\\): .*remote: fatal: write error: No space left on device`, "s"));
   });
 

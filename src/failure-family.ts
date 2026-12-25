@@ -4,7 +4,7 @@
 export type FailureFamily =
   | "namedPlaceSide" // 名前の場所の側の失敗
   | "gitTool" // git の道具の失敗
-  | "remoteSide" // remote の側の失敗 —— no type carries it yet (#3999)
+  | "remoteSide" // remote の側の失敗
   | "host" // host の失敗
   | "copyOverLimit" // 上限を超える写し
   | "stopRaised" // 止まりを立て済みの失敗
