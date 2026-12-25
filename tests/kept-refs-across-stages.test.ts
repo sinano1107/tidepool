@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask } from "../src/events.js";
+import { openQuarantineValues } from "../src/quarantine.js";
 import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig, writeBoardRefs } from "../src/workspace.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup } from "./harness.js";
+import { FORMS } from "./broken-refs.js";
+import { answerQuestionViaWebui, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion } from "./harness.js";
 import { keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo, releaseStoppedBefore, SEPARATE_STAGES } from "./kept-work-fixture.js";
 
 // ADR 0506 決定1〜5: 止まった解放のやり直しが別の段に落ちても、各段は自分の起点を取り置き、その pickup の event と question は prefix の下の ref を
@@ -228,4 +230,20 @@ it("同じ段のやり直しで、起点の値が今の観測と合わない番�
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
   expect(keptEvents(db, task.id)[0]!.refs).toContainEqual({ ref: stale, sha: side });
+});
+
+// ADR 0427 決定1・2: git は並びの先頭の壊れた packed-refs の行を黙って飛ばす —— 短い一覧を取り置きの全部として人間に言わない
+it("ref を書いて止まった解放のやり直しの前に最初の取り置きの ref が packed-refs で壊れれば、短い一覧の event を書かず、読めない ref を言う workspace の Quarantine を1つ立てる", async () => {
+  const { named, task, place, prefix } = await session("stopped-first-stage-then-broken-kept-ref");
+  releaseStoppedBeforeTheKeptEvent(place, task);
+  answerQuestionViaWebui(db, quarantineQuestion(db, "workspace", named.name)!, ["repaired by hand"], NOW);
+  const [, breakPackedLine] = FORMS[1]!;
+  breakPackedLine(named, `${prefix}0`);
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  expect(keptEvents(db, task.id)).toEqual([]);
+  expect(openQuarantineValues(db, "workspace")).toEqual([named.name]);
+  expect(quarantineQuestion(db, "workspace", named.name)!.purpose).toMatch(new RegExp(`git could not read .*${prefix}0`, "s"));
+  expect(existsSync(place.path)).toBe(true);
 });

@@ -16,3 +16,7 @@ Single-context — one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs
 
 **Read `docs/agents/workflow.md` before starting a grilling, spec, or ticket step** — it decides
 which skills run, in what order, and where this repo departs from what those skills assume.
+
+### Tests
+
+CI runs the full test suite on every pull request. It takes about 15 minutes in a worker's sandbox.

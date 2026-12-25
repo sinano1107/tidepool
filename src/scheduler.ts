@@ -262,8 +262,7 @@ async function readClaudeUsage(
   // only if a second probe produces the definitive structured 401 evidence
   // (ADR 0070; the halt is resource-scoped since ADR 0098 決定6).
   if (resultText === null && cliAuth) {
-    // Started inside the read, so a probe that throws before it returns its promise is an unreadable one too
-    const probe = await tryReadAsync("authProbe", Promise.resolve().then(cliAuth));
+    const probe = await tryReadAsync("authProbe", cliAuth);
     if (!probe.ok) console.warn("[cli-auth] usage failure could not be classified", probe.reason);
     else {
       const auth = probe.value;
@@ -549,7 +548,7 @@ export function startScheduler(deps: {
   /** pickup の GitHub の読み1つ: 網の結果を値で返し、答えたかの会計を足す。会計の DB 書き込みはどの try の中にも置かない ——
    *  その失敗は poll の throw であって GitHub の失敗に数えない(ADR 0328 決定6)。 */
   async function readGitHub<T>(running: Promise<T>, checkedWorkspace?: WorkspaceConfig): Promise<ReadResult<T>> {
-    const read = await tryReadAsync("issueRead", running);
+    const read = await tryReadAsync("issueRead", () => running);
     if (read.ok || read.reason instanceof IssueGoneError) issueExpansionAnswered();
     // ADR 0399 決定3・5: a reply can arrive after the task's declaration has changed, including an old repo's Gone result.
     if (checkedWorkspace?.checkDeclaredRepo) tryRead("issueDeclaration", () => workspaceNetworkDestination(checkedWorkspace));
@@ -841,7 +840,7 @@ export function startScheduler(deps: {
   async function injectionQuery(task: Task): Promise<InjectionQuery | undefined> {
     if (!carriesHumanWords(db, task.id) || getDisplayLanguage(db) === "English") return undefined;
     if (!translationClient) return { reason: "throttled" };
-    const read = await tryReadAsync("injectionView", translateSource(db, translationClient, injectionQueryText(task), "English", () => clock.now()));
+    const read = await tryReadAsync("injectionView", () => translateSource(db, translationClient, injectionQueryText(task), "English", () => clock.now()));
     if (!read.ok) return { reason: "failed", message: read.reason instanceof Error ? read.reason.message : String(read.reason) };
     return read.value.status === "translated" ? { view: read.value.text } : { reason: "throttled" };
   }

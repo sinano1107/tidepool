@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { GitOutOfSpaceError, GitToolError, git, gitAnswers, gitWithoutHistoryOverrides, isAncestor, networkGit, readOriginConfig, resolvedCommit } from "./git.js";
+import { GitOutOfSpaceError, GitToolError, git, gitAnswers, gitWithoutHistoryOverrides, isAncestor, networkGit, readOriginConfig, refsUnder, resolvedCommit } from "./git.js";
 import type { RepoSlug } from "./github.js";
 import { removeTree } from "./remove-tree.js";
 import { parseGitHubRepo, repositoryLabel, sameRepository } from "./repo-access.js";
@@ -144,7 +144,7 @@ const TOKEN_REFRESH_MARGIN_MS = 5 * 60_000;
 /** The broker's JSON body, or null when there is none to read — an unreadable
  *  body and a wrong-shaped one are the same answer at both call sites below. */
 async function brokerBody(response: Response): Promise<Record<string, unknown> | null> {
-  const read = await tryReadAsync("brokerBody", response.json());
+  const read = await tryReadAsync("brokerBody", () => response.json());
   return read.ok ? (read.value as Record<string, unknown> | null) : null;
 }
 
@@ -463,7 +463,7 @@ export function authedFetch(auth: GitHubAuth | undefined, source: GitSource, tim
     const checkout = call.where;
     // ADR 0339 帰結: 空の盤面 repo は have を言えないので、checkout の写しの sha を交渉の tip に渡す
     // every fork's record is a commit the checkout has, so the head repo's tips are all of them; forks share shas
-    const tips = [...new Set(git(checkout, "for-each-ref", "--format=%(objectname)", remote === "origin" ? remoteTrackingRef("") : HEAD_REPO_RECORDS).split("\n").filter(Boolean))];
+    const tips = [...new Set(refsUnder(checkout, remote === "origin" ? remoteTrackingRef("") : HEAD_REPO_RECORDS).values())];
     runAuthedGit(call, ["fetch", "--quiet", ...tips.map((tip) => `--negotiation-tip=${tip}`), "--", url, `${want}:refs/board/fetched`]);
     // ADR 0339 決定5: hop2 は網に出ない —— checkout の insteadOf が盤面 repo の path を書き換えても local の転送しか通らず(`git` の床)、submodule も辿らない
     // ADR 0356 決定5: the named checkout disables auto-GC explicitly. The network runner already disables it under ADR 0339 決定1.

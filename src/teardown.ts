@@ -7,7 +7,7 @@ import { quarantineFailedTeardown, quarantineUnclosedSession, sessionHaltQuestio
 import type { GitHubAuth } from "./github-auth.js";
 import { requeueApprovedInstructionStops, sessionCompletionStopTip } from "./instruction-stop.js";
 import { openQuarantineQuestion } from "./quarantine.js";
-import { raisedRegistryStop, registryStillUnavailable } from "./registry-unreadable-error.js";
+import { RegistryUnreadableError, registryStillUnavailable } from "./registry-unreadable-error.js";
 
 import type { Slot } from "./slot.js";
 import { getTask, owedReleases, redecompose, redecomposeCancelRoots, releasePickup, returnToQueue, runningResolverFallingWith, type Task, wasOverCopyLimit } from "./tasks.js";
@@ -315,7 +315,7 @@ async function acceptRerun(deps: TeardownDeps, rerun: Rerun): Promise<() => void
   const releaseAcceptance = deps.slot.takeTeardownAcceptanceMark();
   if (!releaseAcceptance) throw new DomainError(rerun.overlapRefusal);
   const threwAgain = (cause: unknown) =>
-    new DomainError(rerun.threwAgain(raisedRegistryStop(cause) ? cause.reason : cause instanceof Error ? cause.message : String(cause)));
+    new DomainError(rerun.threwAgain(cause instanceof RegistryUnreadableError ? cause.reason : cause instanceof Error ? cause.message : String(cause)));
   try {
     // ADR 0112 決定3 / ADR 0342 の Status 追記: 撃っている間に継がれた手も撃つ —— 残したまま通すと、枠を握ったまま question だけが閉じる
     for (let actions: TeardownAction[] | undefined = rerun.take()?.actions ?? rerun.fallback(); actions; actions = rerun.take()?.actions) await drive(actions);
@@ -385,7 +385,7 @@ export function acceptRegistryWait(deps: TeardownDeps, resumable: () => boolean,
     threwAgain: (thrown) => registryStillUnavailable(hideTaskCheckoutLocations(deps.db, taskId() ?? null, thrown)),
     absorb: (rest) => {
       const owner = taskId();
-      if (raisedRegistryStop(rest.cause) || owner === undefined) return false;
+      if (rest.cause instanceof RegistryUnreadableError || owner === undefined) return false;
       holdThrownRest(deps, owner, rest);
       return true;
     },

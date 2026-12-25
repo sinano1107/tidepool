@@ -1200,6 +1200,35 @@ export class FakeGitHubClient implements GitHubClient {
     return { number, url: `https://github.com/${repo}/issues/${number}` };
   }
 
+  /** The blocked-by edges on the fake GitHub, with the declared repo each was sent to. */
+  readonly blockedBy: Array<{ repo: string | undefined; waiting: number; blocker: number }> = [];
+  private blockedByFailures = new Map<number, Error>();
+
+  /** Makes every edge that names `number` fail from here on. */
+  scriptBlockedByFailureFor(number: number, err: Error): void {
+    this.blockedByFailures.set(number, err);
+  }
+
+  private blockedByGates = new Map<number, Promise<void>>();
+
+  /** Holds every edge that names `number` until `gate` resolves. */
+  scriptBlockedByGateFor(number: number, gate: Promise<void>): void {
+    this.blockedByGates.set(number, gate);
+  }
+
+  /** A blocker the repo does not have fails with gh's own text (measured on issue #4590). */
+  async addBlockedBy(ref: IssueReadRef, blocker: number): Promise<void> {
+    await this.ghGate();
+    await (this.blockedByGates.get(ref.number) ?? this.blockedByGates.get(blocker));
+    const scripted = this.blockedByFailures.get(ref.number) ?? this.blockedByFailures.get(blocker);
+    if (scripted) throw scripted;
+    if (!this.issues.has(blocker)) {
+      const stderr = `resolving --add-blocked-by reference "${blocker}": GraphQL: Could not resolve to an Issue with the number of ${blocker}. (repository.issue)\n`;
+      throw Object.assign(new Error(`Command failed: gh issue edit ${ref.number}\n${stderr}`), { stderr });
+    }
+    this.blockedBy.push({ repo: workspaceNetworkDestination(ref.workspace)?.key, waiting: ref.number, blocker });
+  }
+
   /** Scripts what getIssue(ref) returns for a given issue number (issue #49). The issue and every string comment are written by
    *  `FAKE_ISSUE_WRITER`, who has write on the repo —— a trusted writer; a test about an untrusted text scripts that text's writer. */
   scriptIssue(number: number, { comments, roles, ...issue }: ScriptedIssue): void {
