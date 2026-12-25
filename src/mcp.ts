@@ -503,11 +503,13 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     if (err instanceof DomainError) throw err;
     if (workspace && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, workspace, err);
     // worker の repo が読めないのは worker が直せる —— 拒んで session を続ける(読めない checkout の文は pose_probe と同じ形)。view の
-    // status の失敗も worker の worktree の故障として同じに拒む(門だけが worktree の status を読む)
+    // status の失敗も拒むが、直す先は task branch でなく worktree
     if (err instanceof CheckoutUnreadableError || err instanceof WorktreeStatusError) {
-      const why = err instanceof WorktreeStatusError ? `the board cannot read the worktree of your task checkout: ${err.message}` : err.message;
+      const [why, fix] = err instanceof WorktreeStatusError
+        ? [`the board cannot read the worktree of your task checkout: ${err.message}`, "Fix the worktree"]
+        : [err.message, "Restore your task branch"];
       const exit = resolverMarkOf(deps.db, task.id) ? "." : ", or escalate.";
-      throw new DomainError(`${why} — the board cannot check your task checkout, so the task is not completed. Restore your task branch and call complete_task again${exit}`);
+      throw new DomainError(`${why} — the board cannot check your task checkout, so the task is not completed. ${fix} and call complete_task again${exit}`);
     }
     // ADR 0424 決定2: 名前の場所の側・写しの host・動いた task/<id>・registry から消えた workspace・開いていない走る場所は worker に直せない。
     // 走る場所を解けなければ workspace は無く、解放する場所は後始末が自分で解く(drift の観測者、ADR 0363 決定2)
