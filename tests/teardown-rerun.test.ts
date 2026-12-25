@@ -330,11 +330,12 @@ it.each(["staging", "write"])("中断の退避の間にタスクブランチが�
   expect(readFileSync(join(s.place.path, "wip.txt"), "utf8")).toBe("keep this WIP\n");
 });
 
-it("中断のタスクブランチが main を指す symref に変わったら、main には運ばず checkout を残す (ADR 0369 決定7)", async () => {
+it.each([true, false])("中断のタスクブランチが main を指す symref に変わったら、基準の行=%s でも main には運ばず checkout を残す (ADR 0369 決定7)", async (hasBaseline) => {
   const s = await settledSession("interrupted");
   const ref = `refs/heads/${s.branch}`;
   const main = git(s.ws.path, "rev-parse", "main");
   git(s.ws.path, "symbolic-ref", ref, "refs/heads/main");
+  if (!hasBaseline) s.db.exec("DELETE FROM workspace_state");
 
   await runTeardown(s.deps, s.task.id, teardownStep(s.db, s.task.id));
 
@@ -483,6 +484,21 @@ it.each([
   expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
   expect(git(s.ws.path, "show", `${s.branch}:left.txt`)).toBe("left behind");
   expect(head(s)).toBe("main");
+});
+
+it("基準の行を失った名前の場所で門の無い後始末は、作業を運んで checkout を消した後に基準の比較で Quarantine に落ちる(ADR 0480 決定2 / ADR 0064 決定6)", async () => {
+  const s = await settledSession("interrupted");
+  const tip = git(s.place.path, "rev-parse", "HEAD");
+  writeFileSync(join(s.place.path, "wip.txt"), "uncommitted work\n");
+  s.db.exec("DELETE FROM workspace_state");
+
+  await runTeardown(s.deps, s.task.id, teardownStep(s.db, s.task.id));
+
+  expect(git(s.ws.path, "merge-base", "--is-ancestor", tip, s.branch)).toBe("");
+  expect(git(s.ws.path, "show", `${s.branch}:wip.txt`)).toBe("uncommitted work");
+  expect(listEvents(s.db, s.task.id).some(({ kind }) => kind === "task_checkout_released")).toBe(true);
+  expect(existsSync(s.place.path)).toBe(false);
+  expect(quarantineQuestion(s.db, "workspace", s.ws.name)?.purpose).toContain("changed during the session");
 });
 
 it("基準の行を失った名前の場所でも、完了の解放は記録の tip を完了の記録から読んで運び、後の基準の比較が quarantine に落ちる (ADR 0478 決定6)", async () => {

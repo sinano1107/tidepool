@@ -645,6 +645,16 @@ it("完了の門は人間が進めた名前の場所のタスクブランチを�
   expect(existsSync(place.path)).toBe(true);
 });
 
+it("基準の行が無いと完了の門はタスクブランチを書かずに拒む (ADR 0359 決定4)", async () => {
+  const { named, task, place, branch } = await pickedUp("task-checkout-gate-no-baseline");
+  const before = git(named.path, "rev-parse", branch);
+  commitWork(place.path, "worker.txt", "worker work\n");
+  db.exec("DELETE FROM workspace_state");
+
+  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(RefsMovedError);
+  expect(git(named.path, "rev-parse", branch)).toBe(before);
+});
+
 it("完了の門は同じ SHA を指す symbolic ref を通じて別のブランチを書かない(ADR 0081 / ADR 0359 決定4)", async () => {
   const { named, task, place, branch } = await pickedUp("task-checkout-gate-symref");
   const ref = `refs/heads/${branch}`;
