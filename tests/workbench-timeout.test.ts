@@ -77,7 +77,20 @@ it("開く手が既にある作業台を読む git が上限で止まれば、�
     const purpose = openReceiver(b.db)!.purpose;
     expect(purpose).toContain("The board could not open the workbench (");
     expect(purpose).toContain("answer again and it opens it again.");
-    expect(purpose).not.toContain("remove it by hand");
+    expect(purpose).not.toContain("repair it by hand");
+    expect(existsSync(fifo)).toBe(true);
+  } finally {
+    rmSync(fifo, { force: true });
+  }
+});
+
+it("作業台の ref の一覧を読む git も上限で止まり、開く手は永久に待たずに、作業台を残して拒む", async () => {
+  const { open, workbench } = await openedWorkbench("intake");
+  // 読み手の無い FIFO の packed-refs —— ref を並べる git がそこで止まる
+  const fifo = join(workbench, ".git", "packed-refs");
+  execFileSync("mkfifo", [fifo]);
+  try {
+    await expect(open()).rejects.toThrow("did not finish within 1 s");
     expect(existsSync(fifo)).toBe(true);
   } finally {
     rmSync(fifo, { force: true });

@@ -189,7 +189,7 @@ it.each(GIT_FAILURES)("引き直せなかった `board/*` の1つを消す git �
 it.each(GIT_FAILURES)("引き直せなかった `board/*` の一覧が%sで読めなければ、何も消さず、名前の場所の側の拒否を変えない", async (_, stderr) => {
   const b = await openedWorkbench("unlisted-board-refs");
   seedZeroPaddedTree(b.ws, "refs/heads/side");
-  const repair = await failGit("--format=%(refname) refs/heads/board/", stderr, b.workbench);
+  const repair = await failGit("--format=%(objectname) %(refname)", stderr, b.workbench);
 
   await expect(b.open()).rejects.toThrow(refusesNamedPlace(b.ws));
 
@@ -281,7 +281,7 @@ it.each<[string, (target: string) => string, string]>([
   expect(openReceiver(c.db)).toBeUndefined();
 });
 
-it("取り込んだ後に作業台が読めなくなれば、取り込みは拒まれず、作業台を残して応答が merge を言う", async () => {
+it("取り込んだ後に作業台が読めなくなれば、取り込みは拒まれず、作業台を残して応答が手での修理を求める", async () => {
   const c = await conflicted();
   const workbench = c.workbench();
   resolveInWorkbench(workbench, c.source);
@@ -290,7 +290,10 @@ it("取り込んだ後に作業台が読めなくなれば、取り込みは拒�
 
   const { notice } = await answer(c);
 
-  expect(notice).toBe(tookIn(tip, git(c.ws.path, "rev-parse", c.target), c.target) + mergeFirst(c.target));
+  expect(notice).toContain(`took ${tip} in as ${git(c.ws.path, "rev-parse", c.target)} on ${c.target}.`);
+  expect(notice).toContain("bad config");
+  expect(notice).toContain("repair it by hand");
+  expect(notice).not.toContain(mergeFirst(c.target));
   expect(existsSync(workbench)).toBe(true);
   expect(openReceiver(c.db)).toBeUndefined();
 });
@@ -319,16 +322,16 @@ it("組の停止が作業台を開けなければ、理由と開き直す手を�
   expect(openQuarantineValues(db, "workspaceContainment")).toEqual([]);
 });
 
-it("組の停止が既にある作業台を、中の git の失敗で引き直せなくても、読めなくても、理由と開き直す手を言って組を止める", async () => {
+it("組の停止が既にある作業台を、中の git の失敗で引き直せなくても、読めなくても、理由と開き直す手を言って組を止める。読めない作業台は直してから開かせる", async () => {
   const b = await openedWorkbench("pair-workbench");
   const reason = () => stopContainmentPair(board(), "claude-code", b.ws, "the pair's reason", b.base, NOW).reason;
-  const saying = (why: string) =>
-    new RegExp(`^the pair's reason\\. The board could not open the workbench \\([\\s\\S]*${why}[\\s\\S]*\\); open it with \`open_workbench\`, commit the fix there on main, then answer\\.$`);
+  const saying = (why: string, repair = "") =>
+    new RegExp(`^the pair's reason\\. The board could not open the workbench \\([\\s\\S]*${why}[\\s\\S]*\\); ${repair}open it with \`open_workbench\`, commit the fix there on main, then answer\\.$`);
 
   const repair = await failGit(MOVE_REFSPEC, BROKEN);
   expect(reason()).toMatch(saying(BROKEN));
 
   repair();
   writeFileSync(join(b.workbench, ".git", "config"), "not a config\n");
-  expect(reason()).toMatch(saying("bad config"));
+  expect(reason()).toMatch(saying("bad config", "repair it by hand, then "));
 });

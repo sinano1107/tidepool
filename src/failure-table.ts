@@ -832,12 +832,13 @@ const WORKBENCH = {
     host: copied("sayWhy", 5129),
     // Not known to reach here; not `unreached`, because the catch told it as a host failure and not as it does the rest
     copyOverLimit: copied("sayWhy", 5129),
-    // git inside the workbench throws `gitTool`; the check of the declaration before the fetch throws the rest
+    checkoutUnreadable: decided("sayWhy", "0427 決定3"),
+    // git inside the workbench and the declaration check before the fetch
     ...cells(copied("goOn", 5129), "gitTool", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "unclassified"),
     ...cells(
       unreached("goOn"),
       "remoteSide", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
-      "belongingMark", "checkoutUnreadable",
+      "belongingMark",
     ),
   },
   /** Deleting one ref of `board/*`, or of what a fetch received. It does as `quietHand`, but it runs git, whose failures have a type. */
@@ -1423,11 +1424,11 @@ const NETWORK_AND_REGISTRY_READS = {
     ...counted({ kind: "decided", adr: "0052 決定5" }, "gitTool", "remoteSide"),
     ...counted({ kind: "copied", issue: 5112 }, "host"),
   },
-  /** Where the registry clone's `origin/HEAD` points. A git that cannot read it answers as one that finds none does, and the check passes. */
+  /** Where the registry clone's `origin/HEAD` points. Unreadable stops the whole board, as a refresh that failed does. */
   registryDefaultBranch: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
-    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
-    ...counted({ kind: "copied", issue: 3910 }, "host"),
+    ...counted({ kind: "decided", adr: "0427 決定2" }, "gitTool"),
+    ...counted({ kind: "copied", issue: 5112 }, "host"),
   },
   /** Loading the registry, for the pickup gate and the answer to its stop. */
   registryAvailability: counted({ kind: "decided", adr: "0403 決定5" }, "stopRaised"),
@@ -1513,10 +1514,11 @@ const WORKBENCH_READS = {
     // `gitTool` holds a commit that is absent, which ADR 0242 決定1 decides, and a git that could not tell, which it does not
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
   },
-  /** The refs to delete from a workbench. Unreadable, none is deleted. */
+  /** The refs to delete from a workbench. While any ref there is unreadable, none is deleted. */
   workbenchRefs: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
-    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
+    // `checkoutUnreadable`: only the time limit
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "checkoutUnreadable"),
   },
   /** Whose the workbench is after its tip was taken in. Unreadable, it is kept: the first answer still moves its branch forward, and a repeated one
    *  leaves it as it is. */

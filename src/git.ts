@@ -1292,11 +1292,12 @@ export function readingRefs<T>(cwd: string, what: string, read: () => T): T {
   }
 }
 
-/** ADR 0526 決定2: every ref of a named place in `format`, or a throw that names the one git could not read. No pattern: with one, git passes over
+/** ADR 0526 決定2: every ref of a place in `format`, or a throw that names the one git could not read. No pattern: with one, git passes over
  *  a corrupt packed-refs line without a word. A dangling symref is left out as silently (決定3); `throwIfDangling` asks about one ref.
+ *  `bounded` is for a workbench, whose bytes a human wrote (ADR 0357 決定1).
  *  shortcut: git says nothing about a directory under refs/ it may not open, so those refs count as absent; walk refs/ here if that happens. */
-export function everyRef(cwd: string, format = "--format=%(refname)"): string {
-  return readingRefs(cwd, "a ref", () => gitListing(cwd, ["for-each-ref", format]));
+export function everyRef(cwd: string, format = "--format=%(refname)", bounded = false): string {
+  return readingRefs(cwd, "a ref", () => gitListing(cwd, ["for-each-ref", format], bounded));
 }
 
 /** `"<値> <refname>"` の行の集まりを refname → 値 に。値は objectname、symref の行では `symref=<指し先>`、盤面が
@@ -1310,9 +1311,9 @@ export function refValues(snapshot: string): Map<string, string> {
   );
 }
 
-/** The refs of a named place whose full name starts with `prefix`, name → sha. It narrows `everyRef`, so it throws when any ref there is unreadable. */
-export function refsUnder(cwd: string, prefix: string): Map<string, string> {
-  return new Map([...refValues(everyRef(cwd, "--format=%(objectname) %(refname)"))].filter(([ref]) => ref.startsWith(prefix)));
+/** The refs of a place whose full name starts with `prefix`, name → sha. It narrows `everyRef`, so it throws when any ref there is unreadable. */
+export function refsUnder(cwd: string, prefix: string, bounded = false): Map<string, string> {
+  return new Map([...refValues(everyRef(cwd, "--format=%(objectname) %(refname)", bounded))].filter(([ref]) => ref.startsWith(prefix)));
 }
 
 /** The branches under `task/` in a named place that hold any of `commits`. ADR 0427 決定1: it throws when any ref there is unreadable; the listing
@@ -1341,7 +1342,7 @@ export function refsOrAbsent(cwd: string, refs: readonly string[]): Map<string, 
 export function throwIfDangling(cwd: string, ref: string): void {
   let target = "";
   if (readingRefs(cwd, ref, () => gitAnswers(() => (target = git(cwd, "symbolic-ref", "--quiet", "--no-recurse", ref))))) {
-    throw new UnreadableRefError(`git could not read ${ref} in ${cwd} (it is a symbolic ref to ${target}, which does not resolve)`);
+    throw new UnreadableRefError(`git could not read ${ref} in ${cwd} (it is a symbolic ref to ${target}, which does not resolve: point it at a ref that exists, or delete it)`);
   }
 }
 

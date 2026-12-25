@@ -1559,6 +1559,21 @@ it("take_in_work は tip が task/<H> と同じなら取り込むものが無い
   expect(takenIn(b.db)).toEqual([]);
 });
 
+it.each(["take in", "complete"])("%s は作業台の読めない task ブランチを消えたとは言わず、直した後に通る", async (verb) => {
+  const b = await board("broken-tip");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  const path = await startedWithCommit(b, h);
+  const before = untouched(b, h);
+  const ref = `refs/heads/task/${h.id}`;
+  const repair = packedLine({ path }, ref);
+  const run = () => verb === "complete" ? complete(b, h) : takeIn(b, h);
+
+  expect(await run()).toEqual(refused(`the workbench at ${path} cannot be read: ${ref} is not a direct ref; repair it by hand, then ${verb} again.`));
+  expect(untouched(b, h)).toEqual(before);
+  repair();
+  expect((await run()).ok).toBe(true);
+});
+
 it("書き始めたのに作業台が disk から消えた H と、書く先の branch の無い作りかけの作業台は、take_in_work が text C2e で拒み何も書かない(ADR 0382 決定6)", async () => {
   const b = await board("take-in-gone");
   const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });

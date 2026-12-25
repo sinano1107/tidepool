@@ -8,7 +8,7 @@ import { isNonAgentActorId } from "./actor-id.js";
 import { withDefinitions } from "./board-terms.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
-import { git, gitBytesWithInput, splitCatFileBatch } from "./git.js";
+import { everyRef, git, gitAnswers, gitBytesWithInput, readingRefs, splitCatFileBatch } from "./git.js";
 import {
   authedFetch,
   authedLsRemote,
@@ -762,10 +762,20 @@ export async function refreshRegistry(
 
 /** ADR 0377 決定7: 盤面は registry を code 定数の `main` から読むので、registry clone の `origin/HEAD`(git の default branch)が
  *  別の branch を指せば default でない branch を黙って読む —— 到達できないのと同じ盤面全体の停止にする。読むのは clone の local
- *  symref。symref が無ければ通すのは spec #3273 の読み(今日どおり、ユーザー未確認)。 */
+ *  symref。symref が無ければ通すのは spec #3273 の読み(今日どおり、ユーザー未確認)で、git は sha を持つ素の ref(#3310)にも同じ「no」を返す。
+ *  ADR 0427 決定1・2: 読めなければ「無い」と読まずに止める。 */
 function registryDefaultBranchCheck(dir: string): RegistryAvailability {
-  const target = tryRead("registryDefaultBranch", () => git(dir, "symbolic-ref", "refs/remotes/origin/HEAD"));
-  return !target.ok || target.value === remoteTrackingRef(REGISTRY_BRANCH)
+  const ref = "refs/remotes/origin/HEAD";
+  const read = tryRead("registryDefaultBranch", () => {
+    let target: string | undefined;
+    if (!readingRefs(dir, ref, () => gitAnswers(() => (target = git(dir, "symbolic-ref", "--quiet", ref))))) everyRef(dir);
+    return target;
+  });
+  if (!read.ok) {
+    const why = read.reason instanceof Error ? read.reason.message : String(read.reason);
+    return { available: false, reason: `the board cannot tell where the registry clone's origin/HEAD points: ${why}. Repair it by hand.` };
+  }
+  return read.value === undefined || read.value === remoteTrackingRef(REGISTRY_BRANCH)
     ? { available: true }
     : {
         available: false,

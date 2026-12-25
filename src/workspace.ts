@@ -307,7 +307,7 @@ import {
 } from "./tasks.js";
 import { type Failure, failureFamilyOf, PickupGateError, QUIETLY, type ReadResult, settleFailure, tryRead } from "./unattended-failure.js";
 import { ownWithheldSectionsMismatch, SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
-import { BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
+import { assertWorkbenchRefsRead, BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
 export { PickupGateError } from "./unattended-failure.js";
@@ -1293,9 +1293,9 @@ const unreadable = ({ checkout, noun }: UntrustedSubject, why: string, cause?: u
   new CheckoutUnreadableError(`${noun} at ${checkout} cannot be read: ${why}`, cause === undefined ? undefined : { cause });
 
 /** 盤面が信じない `.git` を読む1つの有界の段: 読む checkout とその主語、段全体の上限の時刻(ADR 0364 決定3 / ADR 0357 決定1)。 */
-type UntrustedRead = UntrustedSubject & { deadline: number };
+type UntrustedRead = UntrustedSubject & { deadline: number; ofSession?: true };
 
-const untrustedRead = ({ path, noun }: Pick<UntrustedCheckout, "path" | "noun">): UntrustedRead => ({ checkout: path, noun, deadline: Date.now() + WORKER_TREE_GIT_TIMEOUT_MS });
+const untrustedRead = ({ path, noun, ofSession }: UntrustedCheckout): UntrustedRead => ({ checkout: path, noun, ofSession, deadline: Date.now() + WORKER_TREE_GIT_TIMEOUT_MS });
 
 function assertBeforeDeadline({ deadline }: UntrustedRead): void {
   if (Date.now() > deadline) throw new WorkerGitCopyTimeoutError(WORKER_TREE_GIT_TIMEOUT_MS);
@@ -1357,6 +1357,12 @@ function asUntrustedFailure(subject: UntrustedSubject, cause: unknown): Error {
 /** 読んだ checkout に branch が無い —— 作業台では作りかけ(ADR 0382 決定6)。 */
 class BranchMissingError extends CheckoutUnreadableError {}
 
+class BrokenTipError extends CheckoutUnreadableError {
+  constructor(read: UntrustedRead, ref: string) {
+    super(`${read.noun} at ${read.checkout} cannot be read: ${ref} is not a direct ref`);
+  }
+}
+
 const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 /** ADR 0243 決定1: 書く前に値を知る。ADR 0364 決定1: tip は `refs/heads/task/<id>`(作業台なら書く先と同じ名前の branch、ADR 0371 決定1・4)の
@@ -1375,11 +1381,14 @@ function readUntrustedTip(read: UntrustedRead, branch: string): { sha: string; r
     const parents = ref.split("/").slice(0, -1).map((_, i, parts) => `.git/${parts.slice(0, i + 1).join("/")}`);
     if (parents.every((dir) => untrustedEntry(read, dir, "directory")) && untrustedEntry(read, `.git/${ref}`, "regular file")) {
       sha = findUntrustedLine(read, `.git/${ref}`, (line) => line);
-      if (!OID.test(sha ?? "")) throw unreadable(read, `${ref} is not a direct ref`);
+      if (!OID.test(sha ?? "")) throw new BrokenTipError(read, ref);
     } else if (packed) {
       sha = findUntrustedLine(read, ".git/packed-refs", (line) => {
         const [oid, name] = line.split(" ");
-        return name === ref && OID.test(oid ?? "") ? oid : undefined;
+        if (name !== ref) return undefined;
+        if (OID.test(oid ?? "")) return oid;
+        if (read.ofSession) return undefined;
+        throw new BrokenTipError(read, ref);
       });
     }
   } catch (cause) {
@@ -2276,15 +2285,19 @@ const HANDOFF_SEED_REF = "refs/board/handoff-seed";
 
 function judgeOnDisk(named: WorkspaceConfig, at: string, target: string, carried?: Carried, inKey = true, seed?: string): WorkbenchOwner {
   const place = workbenchPlace(named, realpathSync(at));
-  return readingWorkbench(at, () => judgeWorkbench(named, place, target, { carried, boardMove: true, inKey }, (owner, _read, judged) => {
-    // ADR 0401: a retry can find a seed from an attempt with no question. Replace only a checkout still at that board seed without human work.
-    if (seed && judged?.tip && judged.tip !== seed && judged.tip === workbenchAnswer(at, "rev-parse", "--verify", "--quiet", HANDOFF_SEED_REF) && humanWorkLeft(judged).length === 0) {
-      const origins = readCheckoutOrigins(untrustedRead(place));
-      const boardOnly = [...origins.refs.keys()].every((ref) => ref === HANDOFF_SEED_REF || ref === `refs/heads/${target}` || ref.startsWith(`refs/heads/${BOARD_BRANCHES}/`));
-      if (boardOnly && origins.worktrees.length === 0 && origins.operations.length === 0) return { kind: "nothing" };
-    }
-    return owner;
-  }));
+  return readingWorkbench(at, () => {
+    // ADR 0427 決定4: tip の持ち主が人間なら `humanWorkLeft` は ref を読まない —— 読めない ref を言わずに作業台の扱いを勧めない
+    assertWorkbenchRefsRead(place.path);
+    return judgeWorkbench(named, place, target, { carried, boardMove: true, inKey }, (owner, _read, judged) => {
+      // ADR 0401: a retry can find a seed from an attempt with no question. Replace only a checkout still at that board seed without human work.
+      if (seed && judged?.tip && judged.tip !== seed && judged.tip === workbenchAnswer(at, "rev-parse", "--verify", "--quiet", HANDOFF_SEED_REF) && humanWorkLeft(judged).length === 0) {
+        const origins = readCheckoutOrigins(untrustedRead(place));
+        const boardOnly = [...origins.refs.keys()].every((ref) => ref === HANDOFF_SEED_REF || ref === `refs/heads/${target}` || ref.startsWith(`refs/heads/${BOARD_BRANCHES}/`));
+        if (boardOnly && origins.worktrees.length === 0 && origins.operations.length === 0) return { kind: "nothing" };
+      }
+      return owner;
+    });
+  });
 }
 
 /** 盤面の手のある入口が disk の作業台を読む手の帰責 —— 作業台そのものの読みの失敗だけを `WorkbenchUnreadableError` にする。上限超過・
@@ -2298,7 +2311,8 @@ function readingWorkbench<T>(at: string, read: () => T): T {
   }
 }
 
-/** 開く手が既にある作業台を読めない —— 盤面は消さないので、人間が消すまで開き直しても同じ(作り直しの失敗とは直し方が違う)。 */
+/** 開く手が既にある作業台を読めない —— 盤面は消さないので、人間が直すまで開き直しても同じ(作り直しの失敗とは直し方が違う)。拒否文は修理を
+ *  勧め、作業台を消せとは言わない: 消せば、読めなかった commit と stash を作業台ごと失う(ADR 0427 決定4)。 */
 class WorkbenchUnreadableError extends Error {
   constructor(readonly at: string, cause: unknown) {
     super(cause instanceof WorkbenchGitError ? cause.gitMessage : cause instanceof Error ? cause.message : String(cause), { cause });
@@ -2389,7 +2403,7 @@ function refuseShallowBeforePreparation(named: WorkspaceConfig, workbench: strin
  *  作業台を残さない(ADR 0382 決定5)。 */
 function repointOpened(named: WorkspaceConfig, path: string, made: boolean, carried?: Carried): void {
   try {
-    repointBoardRefs(named, path, carried);
+    readingWorkbench(path, () => repointBoardRefs(named, path, carried));
   } catch (err) {
     if (made) removeTree(path, { maxRetries: 3 });
     throw err;
@@ -2397,12 +2411,14 @@ function repointOpened(named: WorkspaceConfig, path: string, made: boolean, carr
 }
 
 /** 作業台を開けなかった扉の文を `stop` で閉じる。名前の場所の側の拒否(ADR 0411 決定3・5)は開き直しでは直らないので、その文をそのまま言い、
- *  開き直しも作業台を消すことも誘わない。ほかは開けなかった理由と扉の答え直し `retry`(`subject` が文の頭)。 */
+ *  開き直しも作業台を消すことも誘わない。ほかは開けなかった理由と扉の答え直し `retry`(`subject` が文の頭)で、読めない作業台は直してから答え
+ *  直させる(ADR 0427 決定4)。 */
 function couldNotOpenWorkbench(err: unknown, retry: string, { subject = "The board", stop = "." } = {}): string {
   const why = err instanceof Error ? err.message : String(err);
+  const repair = err instanceof WorkbenchUnreadableError ? "repair it by hand, then " : "";
   return settleFailure("workbenchNotOpened", err, {
     sayRefusal: () => `${why.replace(/\.$/, "")}${stop}`,
-    sayRetry: () => `${subject} could not open the workbench (${why}); ${retry}${stop}`,
+    sayRetry: () => `${subject} could not open the workbench (${why}); ${repair}${retry}${stop}`,
   });
 }
 
@@ -2458,8 +2474,10 @@ function humanWorkReceives(db: Db, target: string): boolean {
  *  消え、人間の branch と作業ツリーは動かさない。盤面が読むのは書く先の branch の tip だけ。 */
 function repointBoardRefs(named: WorkspaceConfig, workbench: string, carried?: Carried): void {
   const boardRefs = `refs/heads/${BOARD_BRANCHES}/`;
+  // ADR 0427 決定2: 作業台の読めない ref は作業台の側で拒む —— 確かめずに受け取れば、段A の fetch がその ref で落ちて名前の場所のせいになる
+  assertWorkbenchRefsRead(workbench);
   // git は checkout 中の branch へ fetch しないので、HEAD が `board/*` に居れば同じ commit で切り離す(tree も index も動かさない)
-  if (headValue({ name: named.name, path: workbench }).startsWith(symrefValue(boardRefs))) {
+  if (workbenchAnswer(workbench, "symbolic-ref", "-q", "HEAD")?.startsWith(boardRefs)) {
     git(workbench, "update-ref", "--no-deref", "HEAD", git(workbench, "rev-parse", "HEAD"));
   }
   // `board/origin/<protected>` は盤面が origin から読んだばかりの保護ブランチ —— 追いつきの conflict が merge させる相手(text A2)。
@@ -2475,14 +2493,17 @@ function repointBoardRefs(named: WorkspaceConfig, workbench: string, carried?: C
   try {
     // ADR 0411 決定3・5 と追記(#3763): 段A —— 名前の場所から盤面だけの名前空間へ、作業台を作る fetch と同じ strict な検査で object ごと受け取る。
     // 落ちれば名前の場所の側で、古い `board/*` は消す(名前の場所の今の値に見えたまま残さない —— 次に開く手が引き直して同じ拒否を言う)。
-    // shallow な名前の場所は境界の ref を黙って落とすので先に名指す
+    // shallow な名前の場所は境界の ref を黙って落とすので先に名指す。壊れた packed-refs の行の branch も、fetch は exit 0 のまま黙って落とす
+    // (ADR 0427 決定1)—— 全 ref が読めることを先に確かめる
     try {
       assertNotShallow(named.path);
+      everyRef(named.path);
       // ADR 0481 決定10: tag を追わない —— 注釈付き tag の object は書く先の tip から辿れず、ブランチ外の作業として当たる
       git(workbench, ...STRICT_FETCH, "fetch", ...FETCH_FLAGS, "--no-tags", named.path, ...refspecs);
     } catch (cause) {
       deleteRefs(workbench, boardRefs);
-      const why = cause instanceof ShallowRepositoryError ? cause.message : `the board cannot give the named workspace's branches to the workbench as \`${boardBranch("*")}\`: ${gitFailureText(cause)}. The board opens no workbench for workspace ${named.name} until every branch of the named workspace at ${named.path} reads whole and passes that check.`;
+      const repair = cause instanceof UnreadableRefError ? " Repair it by hand first." : "";
+      const why = cause instanceof ShallowRepositoryError ? cause.message : `the board cannot give the named workspace's branches to the workbench as \`${boardBranch("*")}\`: ${gitFailureText(cause)}.${repair} The board opens no workbench for workspace ${named.name} until every branch of the named workspace at ${named.path} reads whole and passes that check.`;
       throw hostFailure(cause) ?? new NamedPlaceFetchError(`workspace ${named.name}: ${why}`, { cause });
     }
     // 段B —— 受け取った値を作業台の中で `board/*` へ移す。ここの失敗(人間の linked worktree が `board/*` に居る、残った lock)は作業台の側
@@ -2495,20 +2516,20 @@ function repointBoardRefs(named: WorkspaceConfig, workbench: string, carried?: C
 /** 引き直しが名前の場所から受け取る、盤面だけが使う名前空間 —— 段Bが `board/*` へ移し、どの出口でも消す。 */
 const INCOMING_REFS = "refs/tidepool-incoming/";
 
-/** `repo` の `prefix` の下の ref を1つずつ消す —— 消せない ref があっても残りを消す(読めなければ何もしない)。 */
-function deleteRefs(repo: string, prefix: string): void {
-  const refs = tryRead("workbenchRefs", () => git(repo, "for-each-ref", "--format=%(refname)", prefix).split("\n").filter(Boolean));
+/** 作業台の `prefix` の下の ref を1つずつ消す —— 消せない ref があっても残りを消す(読めない ref が1つでもあれば何もしない)。 */
+function deleteRefs(workbench: string, prefix: string): void {
+  const refs = tryRead("workbenchRefs", () => [...refsUnder(workbench, prefix, true).keys()]);
   if (!refs.ok) return;
   for (const ref of refs.value) {
     try {
-      git(repo, "update-ref", "-d", ref);
+      git(workbench, "update-ref", "-d", ref);
     } catch (err) {
       settleFailure("workbenchRefRemoval", err, QUIETLY);
     }
   }
 }
 
-/** `board/*` を引き直す。名前の場所の側か host で落ちれば、その理由を返す。残りは言わない —— 作業台の中の git の失敗と、fetch の前に宣言を
+/** `board/*` を引き直す。作業台の ref が読めないか、名前の場所の側か host で落ちれば、その理由を返す。残りは言わない —— 作業台の中の git の失敗と、fetch の前に宣言を
  *  確かめる手(`isRemoteBacked`)の失敗で、後のほうでは包む commit も作業台に届いていない。どちらも次の拒否か開く手が引き直す。 */
 function repointOrWhyNot(named: WorkspaceConfig, workbench: string, carried?: Carried): string | undefined {
   try {
@@ -2526,6 +2547,7 @@ function repointingOnRefusal<T>(named: WorkspaceConfig, workbench: string, intak
   } catch (err) {
     // 引き直せなくても拒否の理由を人間に返す。名前の場所の側で落ちれば `board/*` は消えたので、拒否の文が誘う `board/*` の merge は届かない ——
     // 拒否の型のまま、その理由を足す
+    if (err instanceof Error && err.cause instanceof BrokenTipError) throw err;
     const why = repointOrWhyNot(named, workbench, carried);
     if (why !== undefined && err instanceof Error) err.message = `${endSentence(err.message)} ${why}`;
     throw err;
@@ -2653,6 +2675,7 @@ function inspectWorkbenchTip<T>(
       return use(read, old, instructions?.human ?? []);
     });
   } catch (err) {
+    if (err instanceof BrokenTipError) throw new IntakeRefusedError(`${err.message}; repair it by hand, then ${again}.`, { cause: err });
     // 上限超過の文は worker の tree を名指す —— 人間には作業台の在り処で言う
     if (err instanceof WorkerTreeGitTimeoutError) throw new IntakeRefusedError(err.about(`the workbench at ${at}`), { cause: err });
     throw err;
@@ -2939,7 +2962,7 @@ function containmentStopRoute(db: Db, named: WorkspaceConfig, base: string, now:
     let opened: { path: string; owner: WorkbenchOwner };
     if (holdsTargetBranch(at, branch)) {
       opened = { path: realpathSync(at), owner: judgeOnDisk(named, at, branch) };
-      repointBoardRefs(named, opened.path);
+      repointOpened(named, opened.path, false);
     } else opened = openWorkbench(named, base, branch);
     return `${commitFixInWorkbench(opened.path, branch)}${heldCommitsClause(opened.owner, branch)}`;
   });
@@ -2983,10 +3006,10 @@ export async function openHumanContentWorkbench(
     if (question !== undefined && holdsTargetBranch(at, branch)) {
       opened = { path: realpathSync(at), owner: judgeOnDisk(workspace, at, branch) };
       // 開くたびに `board/*` を引き直す —— 前の引き直しが名前の場所の側で落ちて消えた `board/*` を、名前の場所の拒否として言い直す(ADR 0411 決定5)
-      repointBoardRefs(workspace, opened.path);
+      repointOpened(workspace, opened.path, false);
     } else opened = openWorkbench(workspace, base, branch);
   } catch (err) {
-    if (err instanceof WorkbenchUnreadableError) throw new DomainError(`the board cannot read the workbench at ${err.at} (${err.message}); remove it by hand, then open it again.`);
+    if (err instanceof WorkbenchUnreadableError) throw new DomainError(`the board cannot read the workbench at ${err.at} (${err.message}); repair it by hand, then open it again.`);
     throw new DomainError(couldNotOpenWorkbench(err, "open it again", { subject: "the board" }));
   }
   const { path, owner } = opened;
@@ -3597,10 +3620,20 @@ export function compareAcceptanceRefs(db: Db, workspace: WorkspaceConfig, now: D
 function compareOrRefuse(db: Db, workspace: WorkspaceConfig, when: string, now: Date, refuse: (moved: RefsMovedError) => Error): void {
   if (!holdsBaseline(db, workspace.name)) return;
   try {
-    compareAndFoldBaseline(db, workspace, when, now);
+    untilRepaired(() => compareAndFoldBaseline(db, workspace, when, now));
   } catch (err) {
     if (!(err instanceof RefsMovedError)) throw err;
     throw refuse(err);
+  }
+}
+
+/** ADR 0427 決定4: 回答が読めない ref に当たったときの拒否 —— 出口は人間の手での修理だけで、場所の削除は勧めない。 */
+function untilRepaired<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (err) {
+    if (!(err instanceof UnreadableRefError)) throw err;
+    throw new UnreadableRefError(`${err.message}. Repair it by hand, then answer again.`, { cause: err });
   }
 }
 
@@ -5144,6 +5177,14 @@ export class RefsMovedError extends Error {
   static readonly [FAILURE_FAMILY]: FailureFamily = "refsMoved";
 }
 
+/** 基準 `baseline` と比べる今の全 ref。読めない ref があれば投げる —— ADR 0526 決定3: 一覧は行き先の無い symref を黙って落とすので、基準が持つ
+ *  ref がそうなっていれば「削除」でなく「読めない」。 */
+function refsBesideBaseline(workspace: WorkspaceConfig, baseline: ReadonlyMap<string, string>): Map<string, string> {
+  const current = refValues(currentRefs(workspace));
+  for (const ref of baseline.keys()) if (!current.has(ref)) throwIfDangling(workspace.path, ref);
+  return current;
+}
+
 /** ADR 0064 の不変条件の1つの比較器で、通れば2値行を畳む(ADR 0351 決定2・4): ref がすべて基準の値のままであることを要求する ——
  *  移動・削除・新規作成のいずれも違反で、削除が最も静かな破壊であるからこそ「動いたものだけを見る」綴りは選ばない(ADR 0064 決定2)。
  *  どの呼び手も何も除かない —— 解放も自分で書いた ref を書いた値で畳んでから比べる(ADR 0359 決定2・4 / ADR 0373 決定12)。通れば、落ちて残った2値行を ref が持つ側に畳む(ADR 0351 決定4)。
@@ -5152,9 +5193,7 @@ export class RefsMovedError extends Error {
  *  人間の修理手順がそのまま読める形になる。予告中の行は2値のまま載る。 */
 function compareAndFoldBaseline(db: Db, workspace: WorkspaceConfig, when: string, now: Date): ReadonlyMap<string, string> {
   const before = refValues(storedRefs(db, workspace.name));
-  const after = refValues(currentRefs(workspace));
-  // ADR 0526 決定3: 一覧は行き先の無い symref を黙って落とす —— 基準が持つ ref がそうなっていれば「削除」でなく「読めない」
-  for (const ref of before.keys()) if (!after.has(ref)) throwIfDangling(workspace.path, ref);
+  const after = refsBesideBaseline(workspace, before);
   const moved = [...new Set([...before.keys(), ...after.keys()])].filter((ref) => !baselineAllows(before.get(ref), after.get(ref)));
   if (moved.length > 0) {
     throw new RefsMovedError(
@@ -5315,11 +5354,13 @@ export function takeWorkspaceInFlightKey(db: Db, name: string): (() => void) | n
   return () => held.delete(name);
 }
 
-/** 戻す先: 基準と違う ref ごとに基準の値(予告中の行は予告の前の値)、空文字は消す。基準の行が無い名前は比べずに空 —— 戻す先が無い(ADR 0373 決定7)。 */
+/** 戻す先: 基準と違う ref ごとに基準の値(予告中の行は予告の前の値)、空文字は消す。基準の行が無い名前は比べずに空 —— 戻す先が無い(ADR 0373 決定7)。
+ *  読めない ref が1つでもあれば、戻す先も失われた ref も数えずに拒む(ADR 0427 決定4)。 */
 function restoreTargets(db: Db, workspace: WorkspaceConfig): { current: Map<string, string>; targets: Map<string, string> } {
   const stored = storedRefs(db, workspace.name);
+  if (stored === "" && placeHasRepository(workspace.path)) untilRepaired(() => everyRef(workspace.path));
   const baseline = refValues(stored);
-  const current = stored === "" ? new Map<string, string>() : refValues(currentRefs(workspace));
+  const current = stored === "" ? new Map<string, string>() : untilRepaired(() => refsBesideBaseline(workspace, baseline));
   const targets = new Map<string, string>();
   for (const ref of new Set([...baseline.keys(), ...current.keys()])) {
     if (!baselineAllows(baseline.get(ref), current.get(ref))) targets.set(ref, baselineValues(baseline.get(ref))[0]!);
@@ -5331,10 +5372,11 @@ function isSha(value: string): boolean {
   return value !== "" && symrefTarget(value) === undefined;
 }
 
-/** ADR 0373 決定4: 書き戻しが `ref` の今の値 `value` から keep-around に持ちうる sha —— symref の行(HEAD を含む)は名前なので持たず、`refs/stash` は reflog の各件。 */
+/** ADR 0373 決定4: 書き戻しが `ref` の今の値 `value` から keep-around に持ちうる sha —— symref の行(HEAD を含む)は名前なので持たず、`refs/stash` は reflog の各件。
+ *  今の値の無い `refs/stash` も reflog を確かめる —— 残っていれば、ref は消されたのでなく壊れている(ADR 0427 決定4、#3826)。 */
 function keepAroundCandidates(workspace: WorkspaceConfig, ref: string, value: string): string[] {
-  if (!isSha(value)) return [];
-  if (ref !== "refs/stash") return [value];
+  if (symrefTarget(value) !== undefined) return [];
+  if (ref !== "refs/stash") return isSha(value) ? [value] : [];
   try {
     return stashEntries(workspace.path);
   } catch (err) {
@@ -7356,7 +7398,7 @@ function openWorkbenchOrSayWhy(workspace: WorkspaceConfig, base: string, target:
   });
   if (opened.ok) return opened.value;
   const { reason } = opened;
-  if (reason instanceof WorkbenchUnreadableError) return `${lead} The board cannot read the workbench at ${reason.at} (${reason.message}); remove it by hand, then answer again${stop}`;
+  if (reason instanceof WorkbenchUnreadableError) return `${lead} The board cannot read the workbench at ${reason.at} (${reason.message}); repair it by hand, then answer again${stop}`;
   return `${lead} ${couldNotOpenWorkbench(reason, "answer again and it opens it again", { stop })}`;
 }
 
@@ -7387,11 +7429,12 @@ const REFUSED_ONCE = "refs/board/refused-once";
 
 const outsideHeadWorkbench = (workspace: WorkspaceConfig, base: string, taskId: string) => workbenchAt(workspace, base, taskBranch(taskId), outsideHeadRef(taskId));
 
-/** 印の値(無ければ undefined)。作業台を開く前に読む —— 開き直しは人間の作業の無い作業台を作り直し、印ごと消す。 */
+/** 印の値(無ければ undefined)。作業台を開く前に読む —— 開き直しは人間の作業の無い作業台を作り直し、印ごと消す。読めなければ「まだ拒んでいない」と
+ *  答えずに投げる(ADR 0427 決定1)。 */
 export function refusedOnceHead(workspace: WorkspaceConfig, base: string, taskId: string): string | undefined {
   const at = outsideHeadWorkbench(workspace, base, taskId);
   if (!placeHasRepository(at)) return undefined;
-  return workerRepoGit(realpathSync(at), "for-each-ref", "--format=%(objectname)", REFUSED_ONCE) || undefined;
+  return workbenchAnswer(realpathSync(at), "rev-parse", "--verify", "--quiet", REFUSED_ONCE);
 }
 
 /** push が済んだ印を消す —— 同じ head へもう一度動かされれば、もう一度拒む。 */

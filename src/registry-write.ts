@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertRegistryBelongs } from "./belonging-mark.js";
-import { git, gitStatus } from "./git.js";
+import { git, gitAnswers, gitStatus } from "./git.js";
 import { authedPush, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth } from "./github-auth.js";
 import { REGISTRY_BRANCH, type RegistrySource, refreshRegistry, registryRef } from "./registry.js";
 import type { LandingEndingTask } from "./wire-contract.js";
@@ -121,7 +121,7 @@ function describeReason(reason: DeletionBlockedReason, resourceName: string): st
     if (unreadable === undefined) {
       return `the workbench at ${workbench} holds work that ${branch} does not have — take it in (\`open_workbench\`, then \`take in\`) or remove the workbench by hand first`;
     }
-    if (unreadable.place === workbench) return `the board cannot read the workbench at ${workbench} (${unreadable.error}); remove it by hand first`;
+    if (unreadable.place === workbench) return `the board cannot read the workbench at ${workbench} (${unreadable.error}); repair it by hand first`;
     return `the board cannot read the workspace's checkout at ${unreadable.place} (${unreadable.error}), so it cannot tell whether the workbench at ${workbench} holds work that ${branch} does not have — repair the checkout first`;
   }
   if (reason.code === "board_auditor") return "it is the board's Auditor";
@@ -238,14 +238,11 @@ function land(registry: RegistrySource, worktreeDir: string, baseSha: string, au
  *  自身が切る使い捨て worktree は clone とは別ディレクトリなので、clone 側の
  *  HEAD をこの関数が detached にすることはない。 */
 function syncCheckoutIfOnBranch(registryDir: string, branch: string, baseSha: string, newSha: string): void {
-  let head: string;
   try {
-    head = git(registryDir, "symbolic-ref", "--quiet", "HEAD");
-  } catch {
-    return;
-  }
-  if (head !== `refs/heads/${branch}`) return;
-  try {
+    let head: string | undefined;
+    // ADR 0427 決定1: detached の「no」だけを黙って飛ばす —— 読めない HEAD は下の警告に出る
+    gitAnswers(() => (head = git(registryDir, "symbolic-ref", "--quiet", "HEAD")));
+    if (head !== `refs/heads/${branch}`) return;
     git(registryDir, "read-tree", "-m", "-u", baseSha, newSha);
   } catch (err) {
     console.warn(`[registry-write] checkout sync skipped (non-fatal): ${registryDir}`, err);

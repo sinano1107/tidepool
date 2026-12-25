@@ -1,8 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { git } from "../src/git.js";
 import { commitToRegistry, RegistryPushFailedError } from "../src/registry-write.js";
+import { shimGit } from "./harness.js";
 import { makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 describe("commitToRegistry", () => {
@@ -39,6 +40,25 @@ describe("commitToRegistry", () => {
     expect(landed).not.toBe(base);
     expect(git(dir, "rev-parse", "main")).toBe(landed);
     expect(git(dir, "show", `${landed}:new-file.txt`)).toBe("new content");
+  }, 15_000);
+
+  // ADR 0427 決定1: 着地の後なので拒まないが、読めない HEAD を「別の所に居る」と読んで黙らない
+  it("着地の後に clone の HEAD を読めなければ、着地は成り立ち、作業ツリーを揃えなかったことを警告に出す", async () => {
+    const dir = await makeRegistry();
+    git(dir, "branch", "-M", "main");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    await shimGit({ fails: ["symbolic-ref", "fatal: unable to read HEAD"] });
+
+    const landed = commitToRegistry(
+      { dir, mode: "purely-local", homeId: TEST_BOARD_HOME },
+      undefined,
+      (worktree) => writeFileSync(join(worktree, "new-file.txt"), "new content\n"),
+      "add new file",
+    );
+
+    expect(git(dir, "rev-parse", "main")).toBe(landed);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("checkout sync skipped"), expect.objectContaining({ message: expect.stringContaining("unable to read HEAD") }));
   }, 15_000);
 
   // ADR 0436 決定3・4: 扉の読みの後に base が動いても(create / clone の await の間)、別の家の registry には着地しない

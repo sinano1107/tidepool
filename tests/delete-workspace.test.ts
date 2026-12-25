@@ -17,6 +17,7 @@ import { acceptTeardownQuarantine, markTeardown, runTeardown, type TeardownDeps,
 import { workbenchPath } from "../src/workbench.js";
 import { holdsBaseline, openHumanContentWorkbench, openIntakeQuestionId, quarantineWorkspace, releaseWorkspace, resolveExecutionWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { deleteWorkspace } from "../src/workspace-create.js";
+import { FORMS } from "./broken-refs.js";
 import { awaitWindow, FakeClock, FakeGitHubClient, unusedLanding } from "./fakes.js";
 import { commitWork, completionTreePaths, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, sessionId, withHistoryOnlyBlob } from "./harness.js";
 import {
@@ -608,11 +609,11 @@ describe("deleteWorkspace: 人間自身の内容の作業台と intake question(
       reasons: [{ code: "human_content_workbench", workbench: o.workbench, branch: "main", unreadable: { place: o.ws.path } }],
     });
     await expect(refused).rejects.toThrow(`so it cannot tell whether the workbench at ${o.workbench} holds work that main does not have — repair the checkout first`);
-    await expect(refused).rejects.not.toThrow("remove it by hand");
+    await expect(refused).rejects.not.toThrow("repair it by hand");
     expect(existsSync(o.workbench)).toBe(true);
   });
 
-  /** 作業台そのものが読めない削除の拒否: 作業台を名指して手で消すよう言い、作業台を残す。 */
+  /** 作業台そのものが読めない削除の拒否: 作業台を名指して手で直すよう言い、作業台を残す。 */
   async function expectWorkbenchUnreadable(o: Awaited<ReturnType<typeof openedWorkbench>>) {
     const refused = deleteWorkspace({ name: o.ws.name, confirm: true }, o.deps());
 
@@ -621,11 +622,11 @@ describe("deleteWorkspace: 人間自身の内容の作業台と intake question(
       reasons: [{ code: "human_content_workbench", workbench: o.workbench, branch: "main", unreadable: { place: o.workbench } }],
     });
     await expect(refused).rejects.toThrow(`the board cannot read the workbench at ${o.workbench} (`);
-    await expect(refused).rejects.toThrow("); remove it by hand first");
+    await expect(refused).rejects.toThrow("); repair it by hand first");
     expect(existsSync(o.workbench)).toBe(true);
   }
 
-  it("検証の段で作業台が読めなければ、作業台を名指して手で消すよう言い、作業台を残す", async () => {
+  it("検証の段で作業台が読めなければ、作業台を名指して手で直すよう言い、作業台を残す", async () => {
     const o = await openedWorkbench();
     await o.close();
     const ref = join(o.workbench, ".git", "refs", "heads", "main");
@@ -635,7 +636,7 @@ describe("deleteWorkspace: 人間自身の内容の作業台と intake question(
     await expectWorkbenchUnreadable(o);
   });
 
-  it("判定が作業台に撃つ git で作業台が読めなければ、作業台を名指して手で消すよう言い、作業台を残す", async () => {
+  it("判定が作業台に撃つ git で作業台が読めなければ、作業台を名指して手で直すよう言い、作業台を残す", async () => {
     const o = await openedWorkbench();
     await o.close();
     writeFileSync(join(o.workbench, ".git", "config"), "not a config\n");
@@ -645,8 +646,23 @@ describe("deleteWorkspace: 人間自身の内容の作業台と intake question(
     await expect(deleteWorkspace({ name: o.ws.name, confirm: true }, o.deps())).rejects.not.toThrow(`(the workbench at ${o.workbench} cannot be read`);
   });
 
+  // ADR 0427 決定4: 取り込んでいない作業があると言って作業台を消させれば、読めなかった commit も一緒に消える
+  it.each(FORMS)("取り込んでいない commit のほかに%sを持つ作業台は、中身を言わずに、読めない ref を名指して手で直すよう言う", async (_, breaks) => {
+    const o = await openedWorkbench();
+    await o.close();
+    commitWork(o.workbench, "notes.txt", "the human's\n");
+    git(o.workbench, "branch", "aside");
+    const repair = breaks({ path: o.workbench }, "refs/heads/aside");
+
+    await expectWorkbenchUnreadable(o);
+    await expect(deleteWorkspace({ name: o.ws.name, confirm: true }, o.deps())).rejects.toThrow("refs/heads/aside");
+
+    repair();
+    await expect(deleteWorkspace({ name: o.ws.name, confirm: true }, o.deps())).rejects.toThrow("holds work that main does not have");
+  });
+
   // ADR 0486: 削除の手は mode を戻して消し切る —— 見えない作業台を「無い」と読んで消さない
-  it("作業台の根が mode 000 で中が見えなければ、作業台を名指して手で消すよう言い、作業台と中身を残す", async () => {
+  it("作業台の根が mode 000 で中が見えなければ、作業台を名指して手で直すよう言い、作業台と中身を残す", async () => {
     const o = await openedWorkbench();
     await o.close();
     const tip = git(o.workbench, "rev-parse", "main");

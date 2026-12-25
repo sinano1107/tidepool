@@ -1,9 +1,11 @@
 import { rmSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkRegistryAvailability } from "../src/registry.js";
+import { FORMS } from "./broken-refs.js";
 import { git, shimGit } from "./harness.js";
 import { makeRemoteBackedRegistry } from "./registry-fixture.js";
 
+const ORIGIN_HEAD = "refs/remotes/origin/HEAD";
 const check = (registryDir: string) => checkRegistryAvailability(registryDir, undefined);
 
 describe("registry clone の default branch はレジストリ可用性の検査に載る(ADR 0377 決定7)", () => {
@@ -28,13 +30,33 @@ describe("registry clone の default branch はレジストリ可用性の検査
     expect(await check(registryDir)).toEqual({ available: true });
   });
 
+  // ADR 0427 決定1・2: 読めない ref を「無い」と読んで通さない
   it.each([
     ["git の道具の失敗", "fatal: unable to read refs/remotes/origin/HEAD"],
     ["host の失敗", "fatal: write error: No space left on device"],
-  ])("origin/HEAD の読みが%sで落ちても、symref が無いのと同じく使える", async (_, stderr) => {
+  ])("origin/HEAD の読みが%sで落ちれば registry は使えず、理由は失敗の文を持ち、手で直すよう言う", async (_, stderr) => {
     const { registryDir } = await makeRemoteBackedRegistry();
-    git(registryDir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop");
     await shimGit({ fails: ["symbolic-ref", stderr] });
+    const { available, reason } = await check(registryDir);
+    expect(available).toBe(false);
+    expect(reason).toContain("the board cannot tell where the registry clone's origin/HEAD points: ");
+    expect(reason).toContain(stderr);
+    expect(reason).toContain("Repair it by hand");
+  });
+
+  it.each(FORMS)("origin/HEAD が%sなら registry は使えず、理由は origin/HEAD を名指し、直せば通る", async (_, breaks) => {
+    const { registryDir } = await makeRemoteBackedRegistry();
+    git(registryDir, "update-ref", ORIGIN_HEAD, "main");
+    const repair = breaks({ path: registryDir }, ORIGIN_HEAD);
+    expect(await check(registryDir)).toEqual({ available: false, reason: expect.stringContaining(ORIGIN_HEAD) });
+    repair();
+    expect(await check(registryDir)).toEqual({ available: true });
+  });
+
+  // 読めているので ADR 0427 の外 —— 扱いは #3310 が決める
+  it("origin/HEAD が sha を持つ素の ref なら、今どおり使える", async () => {
+    const { registryDir } = await makeRemoteBackedRegistry();
+    git(registryDir, "update-ref", ORIGIN_HEAD, "main");
     expect(await check(registryDir)).toEqual({ available: true });
   });
 
