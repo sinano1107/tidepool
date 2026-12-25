@@ -4,48 +4,94 @@
 
 Delegating to an AI agent today means staying in the room: it asks a question, and nothing moves until you answer. tidepool treats an agent the way you would treat a new colleague. Each delegation says up front what the agent may decide on its own. Decisions inside that scope are logged in one line each; anything outside it becomes a *question* parked on a board — the agent moves on to other work, and you answer when you have time. Every decision stays on record, so you can object to one afterwards and the agent fixes forward.
 
-## Before / After
+## One night, one morning
 
-**Before.** You hand a task to an agent and stay tied to the session. Each time it needs a judgment call you answer on the spot, or it stalls. You keep the state of parallel tasks in your head, and when work moves to another agent you explain the context again.
+**Evening.** You register three tasks — typed in, or pointed at GitHub issues. Each goes to an agent whose *authority profile* says what it may decide alone.
 
-**After.** You register the task with a scope of decisions the agent may take alone. In-scope decisions land in the decision log; out-of-scope ones become questions on the board, and the agent keeps going on something else. In the morning you read the log, answer the questions, and object where needed. Parallel state and handoffs live on the board, not in your head.
+**Overnight.** The board runs each task in a sandboxed worker session. A choice inside the agent's authority is made on the spot and logged in one line. A choice outside it becomes a question on the board: the worker gives up its slot, and the board starts the next task. Finished work is read by a reviewer that cannot write; what it finds becomes a repair task.
 
-## How it works
+**Morning.** One notification: "3 questions, 14 new log lines." You answer the questions, skim the *decision log*, and *object* to the lines you disagree with, saying which way to go. Then you decide the merges. Each objection becomes a repair task — nothing is rolled back.
 
-- **Everything is a task** — work, questions, and reviews share one model, so an escalation is just a small task assigned to you that blocks its parent.
-- **Decision authority comes first.** Each agent carries an authority profile: what it may decide alone, whom it may delegate to. Escalating upward is never restricted — it is the safety valve.
-- **Questions are asynchronous.** An agent that hits the edge of its authority registers a question and releases its slot. You answer later, from a phone if you like.
-- **Decisions are on record.** Every in-scope decision is one line in the decision log. You skim it; an objection becomes a repair task for the same agent. No rollback — fix forward, and the objections feed back into authority tuning.
-- **Review is read-only.** Reviewers never fix. Findings become repair tasks; improvement proposals become concrete diffs you approve.
-- **Two MCP doors, never confused.** A worker session gets a tool surface bounded by its authority profile. Your own interactive agent (Claude Code, say) can work the board through a separate management MCP — as your hand, so every action it takes is attributed to you, not to an agent.
+**Over weeks.** Where an objection shows something an agent should learn, it becomes a memory candidate. A periodic *meta-review* reads the candidates and proposes concrete changes — a behaviour to keep, a change to which model runs which kind of work — and each proposal reaches you as a question to approve or reject.
+
+Not every step here has the same mileage yet: see [Status](#status).
+
+## The rules underneath
+
+- **Everything is a task.** Work, questions and reviews share one model, so an escalation is just a small task assigned to you that blocks its parent.
+- **Authority is declared first.** An authority profile says what the agent may decide alone, whom it may delegate to, how far it may reach outside the repository, and whether its merges need you. Escalating upward is never restricted — it is the safety valve.
+- **Questions are asynchronous.** A worker that reaches the edge of its authority registers a question and releases its slot. You answer later, from a phone if you like.
+- **Decisions are on record.** Every in-scope decision is one line in the decision log. Silence is approval; an objection becomes a repair task for the same agent. No rollback — fix forward.
+- **Review is read-only.** Reviewers never fix. Findings become repair tasks; proposed improvements arrive as concrete changes you approve.
+- **Workers are contained.** Each session runs in a sandbox, with only the tools its authority profile allows. What a worker may not do is refused by the machinery, not left to the model's good sense.
+- **Two MCP doors, never confused.** A worker session gets the bounded surface above. Your own interactive agent (Claude Code, say) can work the board through a separate management MCP — as your hand, so every action it takes is attributed to you, not to an agent.
 
 The vocabulary is defined in [`GLOSSARY.md`](./GLOSSARY.md); the reasoning behind each decision is in [`docs/adr/`](./docs/adr/README.md).
 
 ## How it differs
 
-Dated comparison table: [`docs/landscape-2026-08.md`](./docs/landscape-2026-08.md).
+Boards for agents now share most of their features: parked questions, review gates, memory, a choice of models. A feature list no longer tells them apart. What does is where each one draws the line between **bone and flesh**.
 
-- **Paperclip** lets agents run a company — org chart, budgets, action-level approval policies. tidepool keeps the human at the helm: authority is declared per delegation, and the record is what you steer by.
-- **Vibe Kanban, Plane, Linear, and the kanban-for-agents tools** put a card in a "waiting for you" column when an agent needs an answer — and that agent sits idle until you get to it. In tidepool the question becomes its own task, the agent that asked it is released to pick up other work, and the answer is applied when the parent resumes. Waiting costs you nothing and the agent nothing.
-- **Ruflo** and swarm orchestrators accelerate a session you are sitting in. tidepool is for work you hand over and walk away from.
+*Bone* is everything that can be settled without judgment: the state of each task, who decided what, what an agent is allowed to touch, when work may land. *Flesh* is judgment: how to solve the task, whether a finding matters, which way to go when the task is unclear.
+
+In tidepool the bone is the board — ordinary code and a database. No model decides who runs next, what a worker may touch, or whether a merge needs you. The board keeps the facts, hands each worker the context its task needs from the record, and refuses what the authority profile rules out. Agents and humans are asked only for what the record cannot answer, and each of those judgments goes back on the record, where it can be objected to and repaired.
+
+Drawing the line elsewhere fails in one of two ways, and tidepool is built against both:
+
+- **Flesh doing the work of bone.** A manager agent that re-reads the state, relays context and picks who goes next spends judgment on what could have been looked up — and can get it wrong.
+- **Bone doing the work of flesh.** A fixed workflow that every task must pass through has no place for the exception. In tidepool the shape of the work is itself a judgment: an agent splits its task, delegates within its authority, and escalates when the structure does not fit.
+
+Authority shows the line most plainly. The part that can be checked — which tools, how far outside the repository, whom to delegate to, whether a merge needs you — the board enforces. The part that cannot — *is this decision mine to make?* — stays the agent's judgment, which is why each one is logged and open to objection.
+
+Against particular projects, each line dated and none of them a benchmark (the 2026-08 table is in [`docs/landscape-2026-08.md`](./docs/landscape-2026-08.md)):
+
+- **Paperclip** (read 2026-11) is the closest neighbour and covers more ground: adapters, routines, budgets, whole organisations. It parks questions and learns from past runs too. It keeps a record of approvals and of the human's decisions; tidepool also logs each judgment the agent made on its own, so an objection lands on one decision. And an escalation in tidepool never goes to another agent — it always reaches a human.
+- **Claude Code's auto mode** (read 2026-12) lets a classifier pass most actions inside one session, so there are fewer prompts. The floor under a tidepool worker uses no classifier, only rules and a sandbox, and the board's subject is what happens between sessions: questions, handoffs, the record.
+- **Vibe Kanban and the kanban-for-agents tools** (read 2026-08) put a card in a "waiting for you" column when an agent needed an answer, and that agent sat idle until you got to it. In tidepool the question is its own task, and the agent that asked is released to other work.
+- **Ruflo** and swarm orchestrators (read 2026-08) accelerate a session you are sitting in. tidepool is for work you hand over and walk away from.
 
 ## Status
 
 Pre-release, **0.x** — interfaces change without notice.
 
-What runs today: tasks are executed inside a git repository (the task's repository can be purely local) by CLI agents — Claude Code now, with the board designed to stay agent-agnostic. Decision authority, asynchronous questions, the decision log with objections, read-only review, and the morning triage flow are implemented. Periodic meta-review and long-term memory are not yet.
+Everything below is implemented and covered by automated tests. What differs is how much real use stands behind it. The only sustained use so far is tidepool's own development, which has run on a single board since 2026-12-09.
 
-The goal is any organisation's work, not only software. Today's constraint is "the work lives in a git repository", not "the work is code".
+| | |
+|---|---|
+| **In daily use** | Tasks registered from GitHub issues · authority profiles, questions and the decision log · sandboxed workers on Claude Code and Codex · completion review and the repair tasks it raises · landing through pull requests that a human merges · model selection by tier · pacing against subscription usage limits · the management MCP |
+| **Built and tested, not yet used in earnest** | Objections and the repair tasks they raise · long-term memory · periodic meta-review · Interviews, which try a new model without putting real work at stake · the routing learner · unattended merge on green CI · push notifications and the morning digest · tasks assigned to a human · purely local workspaces · several repositories on one board · work that is not code |
+
+Tasks run inside a git repository, on CLI agents. The goal is any organisation's work, not only software: today's constraint is "the work lives in a git repository", not "the work is code".
 
 ## Getting started
 
-A purely local board on an Apple Silicon Mac, first task completed in about 30 minutes with one command: [`docs/mac-first-boot.md`](./docs/mac-first-boot.md). You need an Apple Silicon Mac with at least 16 GB of memory, Homebrew, a GitHub account and a Claude subscription. The board runs in a Linux VM the installer creates, so Node, the `claude` CLI and `gh` go inside the VM — nothing but Lima is installed on the Mac.
+A purely local board on an Apple Silicon Mac, first task completed in about 30 minutes with one command: [`docs/mac-first-boot.md`](./docs/mac-first-boot.md). You need an Apple Silicon Mac with at least 16 GB of memory, Homebrew, a GitHub account and a Claude subscription; Codex is optional. The board runs in a Linux VM the installer creates, so Node, the `claude` CLI and `gh` go inside the VM — nothing but Lima is installed on the Mac.
 
 ## Roadmap
 
-- **Existing trackers as the entry point** — Plane, Linear, GitHub Issues as where tasks come from, with tidepool supplying authority, questions, and the decision record. The built-in board stays as the reference implementation.
-- **More agent backends** — Codex and other CLI agents as workers alongside Claude Code.
-- **Human-approved memory** — agents remember only what an objection taught and a human approved, not everything they saw.
+Directions, each an open issue — not commitments, and not in order.
+
+- **Beyond code.** Outcome-shaped tasks: the board drafts completion criteria, reviews deliverables that are not diffs, and watches the outcome ([#360]). Office work, where authority over outward actions has to be granted in steps ([#359]). Tasks that wake on a schedule ([#361]).
+- **Longer unattended runs.** Dependencies between tasks, so a batch of related issues is loaded once and worked through in order ([#4735]). A benchmark that runs a set of exercises on throwaway boards, to read how the self-tuning behaves ([#1880]).
+- **Reaching outside the sandbox.** External MCP servers and the tools on your own machine, reached only through the board and granted tool by tool ([#2710]). Plane and Linear as the place tasks come from ([#440]). A policy for pull requests other people open ([#2709]).
+- **More people, more engines.** More than one human on a board, where whoever registers is not whoever approves ([#362]). Cloud sessions as workers ([#4112], [#457]). Other model providers ([#139]). A board that runs on Codex alone ([#1010]).
+- **Talking back.** A suggestion lighter than an objection, answered in a thread ([#4636]). Reopening a finished worker session to discuss what it did ([#2431]).
+
+[#139]: https://github.com/sinano1107/tidepool/issues/139
+[#359]: https://github.com/sinano1107/tidepool/issues/359
+[#360]: https://github.com/sinano1107/tidepool/issues/360
+[#361]: https://github.com/sinano1107/tidepool/issues/361
+[#362]: https://github.com/sinano1107/tidepool/issues/362
+[#440]: https://github.com/sinano1107/tidepool/issues/440
+[#457]: https://github.com/sinano1107/tidepool/issues/457
+[#1010]: https://github.com/sinano1107/tidepool/issues/1010
+[#1880]: https://github.com/sinano1107/tidepool/issues/1880
+[#2431]: https://github.com/sinano1107/tidepool/issues/2431
+[#2709]: https://github.com/sinano1107/tidepool/issues/2709
+[#2710]: https://github.com/sinano1107/tidepool/issues/2710
+[#4112]: https://github.com/sinano1107/tidepool/issues/4112
+[#4636]: https://github.com/sinano1107/tidepool/issues/4636
+[#4735]: https://github.com/sinano1107/tidepool/issues/4735
 
 ## Contributing
 

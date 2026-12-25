@@ -2,6 +2,8 @@
 
 A dated snapshot taken while writing the README (issue #437, ADR 0095). Star counts and feature claims were checked against each project's own README/docs on the date above and will drift; the axis each project sits on is the part meant to last.
 
+**Re-read 2026-11-29.** Paperclip's row and the second reading below no longer hold. At commit [`629281b1e8a4`](https://github.com/paperclipai/paperclip/tree/629281b1e8a4bae014d682a99aa6cd790508414d) it has structured questions that do not block the agent, review gates, memory, and a reflection routine that proposes instruction changes for approval. The other rows have not been re-read.
+
 Columns: (a) decision authority declared per agent or delegation, (b) asynchronous escalation — the agent asks, keeps working, the human answers later, (c) audit of *decisions* (not just events or transcripts), (d) read-only review with fix-forward. ✓ present, ~ partial, ✗ not documented.
 
 | Project | What it is | ★ | Lock-in | a | b | c | d |
