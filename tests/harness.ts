@@ -270,7 +270,7 @@ export interface BootOptions {
   /** 人間面と Worker MCP の port。省略 → 空いている port。 */
   port?: number;
   mcpPort?: number;
-  workerAdapter?:Parameters<typeof startServer>[0]["worker"];
+  workerAdapter?: Parameters<typeof startServer>[0]["worker"];
   /** The board's workspace: a real git checkout the tree rule acts on. */
   workspace?: WorkspaceConfig;
   /** ADR 0093 決定5: `TIDEPOOL_GITHUB_TOKEN_FILE` のパス。settings の
