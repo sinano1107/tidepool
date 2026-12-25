@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertRegistryBelongs } from "./belonging-mark.js";
-import { git, gitStatus } from "./git.js";
+import { git, gitAnswers, gitStatus } from "./git.js";
 import { authedPush, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth } from "./github-auth.js";
 import { REGISTRY_BRANCH, type RegistrySource, refreshRegistry, registryRef } from "./registry.js";
 import type { LandingEndingTask } from "./wire-contract.js";
@@ -238,14 +238,11 @@ function land(registry: RegistrySource, worktreeDir: string, baseSha: string, au
  *  自身が切る使い捨て worktree は clone とは別ディレクトリなので、clone 側の
  *  HEAD をこの関数が detached にすることはない。 */
 function syncCheckoutIfOnBranch(registryDir: string, branch: string, baseSha: string, newSha: string): void {
-  let head: string;
   try {
-    head = git(registryDir, "symbolic-ref", "--quiet", "HEAD");
-  } catch {
-    return;
-  }
-  if (head !== `refs/heads/${branch}`) return;
-  try {
+    let head: string | undefined;
+    // ADR 0427 決定1: detached の「no」だけを黙って飛ばす —— 読めない HEAD は下の警告に出る
+    gitAnswers(() => (head = git(registryDir, "symbolic-ref", "--quiet", "HEAD")));
+    if (head !== `refs/heads/${branch}`) return;
     git(registryDir, "read-tree", "-m", "-u", baseSha, newSha);
   } catch (err) {
     console.warn(`[registry-write] checkout sync skipped (non-fatal): ${registryDir}`, err);

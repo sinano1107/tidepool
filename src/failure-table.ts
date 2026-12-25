@@ -1406,11 +1406,11 @@ const NETWORK_AND_REGISTRY_READS = {
     ...counted({ kind: "decided", adr: "0052 決定5" }, "gitTool"),
     ...counted({ kind: "copied", issue: 5112 }, "host"),
   },
-  /** Where the registry clone's `origin/HEAD` points. A git that cannot read it answers as one that finds none does, and the check passes. */
+  /** Where the registry clone's `origin/HEAD` points. Unreadable stops the whole board, as a refresh that failed does. */
   registryDefaultBranch: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
-    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
-    ...counted({ kind: "copied", issue: 3910 }, "host"),
+    ...counted({ kind: "decided", adr: "0427 決定2" }, "gitTool"),
+    ...counted({ kind: "copied", issue: 5112 }, "host"),
   },
   /** Loading the registry, for the pickup gate and the answer to its stop. */
   registryAvailability: counted({ kind: "decided", adr: "0403 決定5" }, "stopRaised"),
