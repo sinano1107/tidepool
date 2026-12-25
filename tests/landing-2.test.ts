@@ -27,6 +27,7 @@ import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import {
   quarantineWorkspace,
+  rewindStop,
   stampTaskRecord,
   workspaceProtectionReader,
 } from "../src/workspace.js";
@@ -35,6 +36,7 @@ import {
   checkoutTaskBranch,
   commitWork,
   completeOnTaskBranch,
+  fixtureHeadRepoId,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
@@ -740,6 +742,43 @@ it("PR を記録していない根の出元 repo のタスクブランチが最�
   expect(getTask(c.db, failure!.id)?.status).toBe("done");
   expect(getTask(c.db, c.work.id)?.pr_number).toBe(1);
   expect(forkHead(c.workspace, c.work.id)).toBe(c.pushed);
+});
+
+/** 盤面が最後に push した値の記録を壊す。返り値は手で直す関数。 */
+function breakPushedRecord(c: Awaited<ReturnType<typeof pushedRoot>>) {
+  const record = join(c.workspace.path, ".git", headRepoRecord(c.workspace, c.target));
+  writeFileSync(record, "garbage\n");
+  return () => writeFileSync(record, `${c.pushed}\n`);
+}
+
+// ADR 0427 決定5: 壊れた記録を「無い」と読めば、人間の巻き戻しを push で上書きする
+it("最後に push した値の記録を読めなければ、巻き戻しの判定は「記録が無い」と答えず、記録の ref を名指して投げる", async () => {
+  const c = await pushedRoot("outside-rewind-unreadable-record", { commits: 2 });
+  const head = git(c.workspace.path, "rev-parse", `${c.pushed}~1`);
+  const declared = { ...c.workspace, head_repo_id: fixtureHeadRepoId(c.workspace.head_repo!) };
+  const workspace = { ...c.workspace, checkRememberedRepo: () => declared };
+  expect(rewindStop(workspace, c.work.id, head)?.message).toBe(c.d2(head));
+  const repair = breakPushedRecord(c);
+
+  expect(() => rewindStop(workspace, c.work.id, head)).toThrow(`(warning: ignoring broken ref ${headRepoRecord(c.workspace, c.target)})`);
+
+  repair();
+  git(c.workspace.path, "update-ref", "-d", headRepoRecord(c.workspace, c.target));
+  expect(rewindStop(workspace, c.work.id, head)).toBeUndefined();
+});
+
+it("最後に push した値の記録が壊れている根の収束は、巻き戻された出元 repo へ push せず、記録の ref を名指す workspace の Quarantine で止まる", async () => {
+  const c = await pushedRoot("outside-rewind-broken-record", { commits: 2 });
+  const head = git(c.workspace.path, "rev-parse", `${c.pushed}~1`);
+  (await outsideClone(c.workspace)).push(`${head}:refs/heads/${c.target}`);
+  const repair = breakPushedRecord(c);
+
+  await convergeOn(c.landing, c.work.id);
+
+  expect(quarantineQuestion(c.db, "workspace", c.workspace.name)!.purpose).toContain(headRepoRecord(c.workspace, c.target));
+  expect(forkHead(c.workspace, c.work.id)).toBe(head);
+  repair();
+  c.expectNothingCarried();
 });
 
 // ADR 0376 決定6: 巻き戻しは取り込みより前に決まる —— 前の text D1 の作業台に取り込める tip が残っていても、印も event も足さない

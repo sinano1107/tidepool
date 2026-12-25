@@ -1083,6 +1083,8 @@ const CONVERGENCE_READS = {
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
   },
+  /** The record of a push, read back after the push has landed. Unreadable, the root goes on as pushed, to the ref check that stops the place. */
+  pushedRecord: counted({ kind: "decided", adr: "0427 決定2" }, "gitTool", "host"),
   /** Comparing a workspace's refs before the write-target pass writes there. What stops the place is `landingRefCheck`'s; the row of `unclassified`
    *  also holds the types it answers with, which only the landing looks at (ADR 0522 決定8). */
   writeTargetRefs: {
@@ -1223,10 +1225,9 @@ const REF_BASELINE_READS = {
   /** Whether a checkout's remote agrees with the declaration, before a remembered repo folds. A transaction runs it after its first write,
    *  which `tryRead` must not, so the function keeps its own catch and this only says what it counts. */
   remoteAgreement: counted({ kind: "decided", adr: "0391 決定3" }, "remoteMismatch"),
-  /** One ref, or HEAD, mostly around the board's own write of it. A git that cannot read it answers "absent", as one that finds none does. */
+  /** One ref, or HEAD, mostly around the board's own write of it. "Absent" is the read's own answer, so a git or a host that fails passes (ADR 0427
+   *  決定1). */
   refValue: {
-    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
-    ...counted({ kind: "copied", issue: 3910 }, "host"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted(
       { kind: "unreached" },
@@ -1234,9 +1235,15 @@ const REF_BASELINE_READS = {
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
     ),
   },
-  /** The deletion door's commit for a name that left the registry. Unreadable, the exit says that the board found none. */
+  /** The target of a checkout move that may have stopped part-way, for the note a refusal carries. Unreadable leaves the note out: the refusal
+   *  stands without it. */
+  stalledCheckoutMove: {
+    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 3913 }, "gitTool", "host"),
+  },
+  /** The deletion door's commit for a name that left the registry. Unreadable, the exit says so, not that the board found none. */
   deletionCommit: {
-    ...counted({ kind: "copied", issue: 3910 }, "gitTool", "host"),
+    ...counted({ kind: "decided", adr: "0427 決定1" }, "gitTool", "host"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted(
       { kind: "unreached" },

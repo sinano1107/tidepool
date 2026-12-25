@@ -4,7 +4,7 @@ import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
 import { FAILURE_FAMILY, type FailureFamily } from "../src/failure-family.js";
 import { BUNDLES, FAILED_READS, FAILURE_TABLE } from "../src/failure-table.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { CheckoutHostError, CheckoutUnreadableError, CopyOverLimitError, GitOutOfSpaceError, GitToolError, WorktreeStatusError } from "../src/git.js";
+import { CheckoutHostError, CheckoutUnreadableError, CopyOverLimitError, GitOutOfSpaceError, GitToolError, UnreadableRefError, WorktreeStatusError } from "../src/git.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { InvalidAgentDefinitionError, UnknownAgentError } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -585,6 +585,7 @@ it("門の包みは中身の族で行き先が決まり、行き先の実行は�
 it.each([
   ["NamedPlaceFetchError", "名前の場所の側の失敗", new NamedPlaceFetchError("fetch")],
   ["GitOutOfSpaceError", "host の失敗", new GitOutOfSpaceError("full")],
+  ["UnreadableRefError", "git の道具の失敗", new UnreadableRefError("a broken ref")],
   ["InvalidAgentDefinitionError", "解決できない agent", new InvalidAgentDefinitionError("tako", "no provider")],
   ["WorkerTreeGitTimeoutError", "読めない checkout", new WorkerTreeGitTimeoutError("status", 1, "")],
   ["WorkerGitCopyTimeoutError", "読めない checkout", new WorkerGitCopyTimeoutError(1)],
@@ -695,6 +696,10 @@ it("issue の答えが届いた後の宣言の確かめは、drift と宣言と�
   expect(declared("issueDeclaration").unreadable).toEqual({ "写し #4091": ["drift", "宣言と実態のずれ"] });
 });
 
+it("届いた push の記録の読み返しは、git の道具の失敗と host の失敗だけを「読めない」に数える", () => {
+  expect(declared("pushedRecord").unreadable).toEqual({ "決定 0427 決定2": ["git の道具の失敗", "host の失敗"] });
+});
+
 it("remote が宣言と揃うかの読みは、宣言と実態のずれだけを「揃っていない」に数える", () => {
   expect(declared("remoteAgreement").unreadable).toEqual({ "決定 0391 決定3": ["宣言と実態のずれ"] });
 });
@@ -738,9 +743,11 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["issueRead", ["stopRaised", "declaredRepo", "rememberedRepo"]],
     ["issueDeclaration", allBut("drift", "remoteMismatch")],
     ["remoteAgreement", allBut("remoteMismatch")],
+    ["refValue", ["gitTool", "host"]],
     ["questionCommitFetch", ["stopRaised", "declaredRepo", "rememberedRepo", "ghVersion"]],
     ["openedPrState", ["stopRaised", "declaredRepo", "rememberedRepo", "ghVersion"]],
     ["humanMergePathDeclaration", ["stopRaised"]],
+    ["pushedRecord", allBut("gitTool", "host")],
     ["taskCheckoutWrites", allBut("checkoutUnreadable", "copyOverLimit")],
     ["readOnlyResidue", allBut("host", "copyOverLimit")],
     ["releaseForkSource", allBut("noReturnLineage")],
@@ -790,6 +797,7 @@ it.each<[Declared, string, Record<string, string[]>, string[]]>([
     "写し #5112": ["drift", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致"]],
+  ["refValue", "1つの ref", { "写し #5078": [UNCLASSIFIED] }, ["git の道具の失敗", "host の失敗"]],
   ["humanMergePathDeclaration", "人間が merge する path の今の宣言", { "写し #5112": ["drift"], "写し #5078": [UNCLASSIFIED] }, ["止まりを立て済みの失敗"]],
 ])("%s: %sの読みは、それ自身の止まりを通し、残りを「読めない」に数える", (read, _, reached, passed) => {
   const unreached = Object.keys(FAMILIES).filter((name) => ![...Object.values(reached).flat(), ...passed].includes(name));
@@ -870,8 +878,8 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["codexCapability", "Codex の封じ込め能力の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["codexUsageRecheck", "Codex の exit の後の使用量の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["usageScreen", "使用量の画面の合成の読み", { "写し #5078": [UNCLASSIFIED] }],
-  ["refValue", "1つの ref の読み", { "遅れ 0427 決定1 #3910": ["git の道具の失敗"], "写し #3910": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
-  ["deletionCommit", "削除の扉の commit の読み", { "写し #3910": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["stalledCheckoutMove", "途中で止まった checkout の移動の目標の読み", { "写し #3913": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["deletionCommit", "削除の扉の commit の読み", { "決定 0427 決定1": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["checkoutRemote", "checkout の remote の設定の読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "読めない checkout"], "写し #5078": [UNCLASSIFIED] }],
   ["checkoutOriginValue", "網に出る呼び出しの名義を決める origin の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["registryRefresh", "registry の refresh", { "決定 0052 決定5": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],

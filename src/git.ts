@@ -85,20 +85,20 @@ export function stashEntries(cwd: string, bounded = false): string[] {
     try {
       return read();
     } catch (cause) {
-      throw new ListingUnreadableError(`the reflog of refs/stash at ${log} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+      throw new UnreadableRefError(`the reflog of refs/stash at ${log} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     }
   };
   const logStat = onLog(() => lstatSync(log, { throwIfNoEntry: false }));
   // #3826: FIFO などは開けば読みが止まり、git は「reflog が無い」と答える —— git にも盤面にも開かせずに投げる
-  if (logStat && !logStat.isFile()) throw new ListingUnreadableError(`the reflog of refs/stash at ${log} is not a regular file`);
+  if (logStat && !logStat.isFile()) throw new UnreadableRefError(`the reflog of refs/stash at ${log} is not a regular file`);
   const hasLogFile = logStat !== undefined;
   let top = "";
   const hasRef = gitAnswers(() => (top = readGit("rev-parse", "--verify", "--quiet", "refs/stash")));
   const hasLog = gitAnswers(() => readGit("reflog", "exists", "refs/stash"));
   // stash の pop・drop・clear は最後の件で ref と reflog を一緒に消す —— reflog だけ残るのは壊れた ref(#3826)
-  if (!hasRef && (hasLogFile || hasLog)) throw new ListingUnreadableError(`refs/stash is absent but its reflog remains at ${log}`);
+  if (!hasRef && (hasLogFile || hasLog)) throw new UnreadableRefError(`refs/stash is absent but its reflog remains at ${log}`);
   if (!hasRef) return [];
-  if (!hasLog && hasLogFile) throw new ListingUnreadableError(`git reads no reflog of refs/stash, but ${log} is there`);
+  if (!hasLog && hasLogFile) throw new UnreadableRefError(`git reads no reflog of refs/stash, but ${log} is there`);
   if (!hasLog) return [top];
   const entries: string[] = [];
   for (let n = 0; ; n++) {
@@ -112,7 +112,7 @@ export function stashEntries(cwd: string, bounded = false): string[] {
       // reflog が在るのに file が無いのは reftable —— 行の数は取れない
       if (hasLogFile) {
         const lineCount = onLog(() => readFileSync(log, "utf8").split("\n").filter(Boolean).length);
-        if (lineCount !== Number(count)) throw new ListingUnreadableError(`the reflog of refs/stash at ${log} has ${lineCount} lines but git reads ${count} entries`);
+        if (lineCount !== Number(count)) throw new UnreadableRefError(`the reflog of refs/stash at ${log} has ${lineCount} lines but git reads ${count} entries`);
       }
       // 一番古い件の old 値が 0 でなければ(`--rewrite` なしの delete や expire の後)、git は `@{件の数}` にその old 値を返す
       return [...new Set([top, ...entries.slice(0, Number(count))])];
@@ -120,8 +120,11 @@ export function stashEntries(cwd: string, bounded = false): string[] {
   }
 }
 
-/** #3826: git が件を落としたか数えられなかった —— 並びは短いので、答えにしない。 */
-export class ListingUnreadableError extends Error {}
+/** ADR 0427 決定1 / ADR 0526 決定1: git が ref(か reflog の件)を読めなかった —— 答えは「無い」でなく「分からない」(#3826)。どの場所が壊れたかは段の
+ *  帰責が決める。`GitToolError` の子にはしない —— 終了コードを読むためにその型で濾す手は、これを受けない。 */
+export class UnreadableRefError extends Error {
+  static readonly [FAILURE_FAMILY]: FailureFamily = "gitTool";
+}
 
 /** ADR 0378 決定4: read the configured origin before applying insteadOf. A missing `cwd` names `verb`, the call the read is for. */
 export function readOriginConfig(cwd: string, verb: string): string | undefined {
@@ -1262,12 +1265,52 @@ export function gitListing(cwd: string, args: string[], bounded = false): string
   } catch (err) {
     const said = String((err as { stderr?: unknown }).stderr ?? "").trim();
     // 述語の「no」(exit 1)が stderr に何か言えば、それは答えでなく読めなかったもの
-    if ((err as { status?: unknown }).status === 1 && said) throw new ListingUnreadableError(`git could not read a ref (${said})`, { cause: err });
+    if ((err as { status?: unknown }).status === 1 && said) throw new UnreadableRefError(`git could not read a ref in ${cwd} (${said})`, { cause: err });
     throw err;
   }
   const skipped = /^warning: ignoring (?:broken ref|dangling symref) .*$/m.exec(reported.stderr)?.[0];
-  if (skipped) throw new ListingUnreadableError(`git could not read a ref (${skipped})`);
+  if (skipped) throw new UnreadableRefError(`git could not read a ref in ${cwd} (${skipped})`);
   return reported.stdout.trim();
+}
+
+/** ADR 0526 決定1: runs a read of `what` in `cwd` and names both when git fails on it. A host failure and a git that never ran keep their type. */
+export function readingRefs<T>(cwd: string, what: string, read: () => T): T {
+  try {
+    return read();
+  } catch (cause) {
+    if (!(cause instanceof GitToolError) || typeof cause.status !== "number") throw cause;
+    throw new UnreadableRefError(`git could not read ${what} in ${cwd} (${String(cause.stderr ?? "").trim() || cause.message})`, { cause });
+  }
+}
+
+/** ADR 0526 決定2: every ref of a named place in `format`, or a throw that names the one git could not read. No pattern: with one, git passes over
+ *  a corrupt packed-refs line without a word. A dangling symref is left out as silently (決定3); `throwIfDangling` asks about one ref.
+ *  shortcut: git says nothing about a directory under refs/ it may not open, so those refs count as absent; walk refs/ here if that happens. */
+export function everyRef(cwd: string, format = "--format=%(refname)"): string {
+  return readingRefs(cwd, "a ref", () => gitListing(cwd, ["for-each-ref", format]));
+}
+
+/** The value of each of `refs` in a named place, `""` for an absent one. ADR 0526 決定2: "absent" is answered only when every ref of the place
+ *  reads, which is asked once for all of `refs`; a ref that reads is answered as it is. An unborn HEAD is absent (決定3). */
+export function refsOrAbsent(cwd: string, refs: readonly string[]): Map<string, string> {
+  let confirmed = false;
+  return new Map(refs.map((ref) => {
+    let value = "";
+    if (!readingRefs(cwd, ref, () => gitAnswers(() => (value = git(cwd, "rev-parse", "--verify", "--quiet", ref))))) {
+      if (!confirmed) everyRef(cwd);
+      confirmed = true;
+      if (ref !== "HEAD") throwIfDangling(cwd, ref);
+    }
+    return [ref, value];
+  }));
+}
+
+/** ADR 0526 決定3: a symref to nowhere is unreadable, not absent, when it is the ref being read. */
+export function throwIfDangling(cwd: string, ref: string): void {
+  let target = "";
+  if (readingRefs(cwd, ref, () => gitAnswers(() => (target = git(cwd, "symbolic-ref", "--quiet", "--no-recurse", ref))))) {
+    throw new UnreadableRefError(`git could not read ${ref} in ${cwd} (it is a symbolic ref to ${target}, which does not resolve)`);
+  }
 }
 
 /** ADR 0357 決定1: the one runner for the git the board runs on a worker's tree or repo, bounded by one constant. ADR 0364 決定3: a call
