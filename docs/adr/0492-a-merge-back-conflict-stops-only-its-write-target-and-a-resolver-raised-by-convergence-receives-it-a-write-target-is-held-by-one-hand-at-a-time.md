@@ -1,5 +1,7 @@
 # merge back の conflict は書く先だけを止め、収束が立てる解き手が受ける —— 書く先は一度に1つの手が専有する
 
+**Status 追記: 収束が導く「届いていない内容」と決定6 の内容の床に、依存が解けた切り出し元の内容が加わる —— 子の成果と同じに運び、届くまで持ち主を pickup しない([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md) 決定3、2026-12-26、issue #4735)。**
+
 **Status 追記: 決定9 の `abandon` の「運ばれる側の内容がもう届いていれば書かずに閉じる」と、merge back の候補(届いていない内容)は、書く先と運ばれる側がどちらも盤面が書くタスクブランチなので履歴で読む —— tree が書く先と同じ解き手の解決も、書く先が tip を祖先に持つまでは届いていない([ADR 0507](0507-arrival-is-read-by-history-between-board-written-values-and-by-content-against-values-written-outside-the-board.md)、2026-12-16、issue #4762)。**
 
 **Status 追記: 決定8 の受け手の生死(書く先の持ち主の cancel・ブランチの喪失)と決定6 の作業台の question の閉じ方は、一般則の場合になる —— (書く先, 運ばれる側) の受け手と、それを名指す question(決定9 の配達を止めた question を含む)は、収束がその組を届いていない内容として導く間だけ生き、導かれなくなれば盤面が退かせる。書く先の着地の終わりもその場合である([ADR 0504](0504-a-conflict-receiver-lives-only-while-convergence-still-derives-its-write-target-and-carried-side-as-undelivered-content.md)、2026-12-16、issue #4689)。**

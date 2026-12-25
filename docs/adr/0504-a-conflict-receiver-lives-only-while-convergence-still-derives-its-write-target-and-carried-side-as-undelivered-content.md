@@ -1,5 +1,7 @@
 # conflict の受け手は、収束がその (書く先, 運ばれる側) を届いていない内容として導く間だけ生きる
 
+**Status 追記: 決定1 の組に、依存が解けた task のブランチと切り出し元の組が加わる。導く材料は、盤面が記録した「含むべき commit」である([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md) 決定3、2026-12-26、issue #4735)。**
+
 2026-12-16 の triage と grilling(issue #4689、発端は #4586 の ponytail-review)で決定。根が着地を終えた後(GitHub での merge、内容で終えた根、運ぶ内容が無かった根)、
 `task/<root>` へ帰る修理の merge back の解き手が `todo` のまま残り、拾われるたびに workspace の Quarantine を立て、受理しても次の pickup で立て直した。
 修理の内容は落ちない —— ADR 0500 決定3 で修理は自分で根になって運び、解き手の解決は決定8 で運ばれない。ADR 0500 は帰り先の判定を着地を終えた記録で
