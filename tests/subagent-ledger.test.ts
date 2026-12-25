@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { claudeLedgerPath, claudeSubagents, codexLedgerPath, codexSubagents } from "../src/subagent-ledger.js";
 import { tempDir } from "./temp-dir.js";
@@ -23,10 +23,21 @@ const spawned = (name: string) =>
   line({ hook_event_name: "SubagentStart", agent_id: name });
 const stopped = (name: string) => line({ hook_event_name: "SubagentStop", agent_id: name });
 const sent = (target: unknown) => called("collaborationsend_message", { target, message: "m" }, "");
+const withModel = (events: string, model = "sol") => events.replaceAll('{"session_id"', `{"model":"${model}","session_id"`);
+const models = JSON.stringify({
+  models: [
+    { slug: "sol", multi_agent_version: "v2" },
+    { slug: "terra", multi_agent_version: "v2" },
+    { slug: "other", multi_agent_version: "v3" },
+  ],
+});
 
 /** 盤面の台帳の置き場所(Codex は Codex home、Claude は worker-logs)の session の台帳に `text` を置き、盤面の読み口で数える。 */
-async function count(harness: Ledgers, text: string) {
+async function count(harness: Ledgers, text: string, cache?: string | null) {
   const dir = await tempDir(`tidepool-${harness}-ledger-`);
+  const cachePath = join(dir, "models_cache.json");
+  if (cache === null) mkdirSync(cachePath);
+  else if (cache !== undefined) writeFileSync(cachePath, cache);
   const path = harness === "codex" ? codexLedgerPath(dir, "task", 1) : claudeLedgerPath(dir, "task", 1);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
@@ -95,12 +106,54 @@ describe("Codex の台帳から走っている子を数える(ADR 0452 決定3)"
     expect(await count("codex", spawned("a") + spawned("b") + sent("/root") + stopped("a"))).toEqual({ running: 1 });
   });
 
-  it("/root 以外への send_message と、宛先の無い・文字列でない send_message は、Pre だけでも Post だけでも知らない操作として閉じる", async () => {
+  it("model の一覧が無く v2 と確かめられなければ、/root 以外への send_message は Pre だけでも Post だけでも閉じる", async () => {
     for (const input of [{ target: "/root/a" }, { target: "a" }, {}, { target: ["/root"] }, undefined]) {
       for (const hook_event_name of ["PreToolUse", "PostToolUse"]) {
-        const send = line({ hook_event_name, tool_name: "collaborationsend_message", tool_input: input, tool_response: "" });
-        expect(await count("codex", send), send).toEqual({ closed: "an unknown subagent operation collaborationsend_message" });
+        const send = line({ model: "sol", hook_event_name, tool_name: "collaborationsend_message", tool_input: input, tool_response: "" });
+        expect(await count("codex", send), send).toMatchObject({ closed: expect.stringMatching(/send_message.*v2/) });
       }
+    }
+  });
+
+  it("v2 の親が走っている子に send_message を送っても、その子は走っている", async () => {
+    expect(await count("codex", withModel(spawned("a")) + withModel(sent("a"), "terra"), models)).toEqual({ running: 1 });
+  });
+
+  it("台帳のどの行でも model が v2 と確かめられなければ send_message で閉じる", async () => {
+    const send = withModel(sent("a"));
+    const closed = { closed: expect.stringMatching(/send_message.*v2/) };
+    expect(await count("codex", withModel(spawned("a")) + send + withModel(stopped("a"), "other"), models)).toMatchObject(closed);
+    expect(await count("codex", withModel(spawned("a"), "other") + send, models)).toMatchObject(closed);
+    expect(await count("codex", spawned("a") + send, models)).toMatchObject(closed);
+    expect(await count("codex", withModel(sent("a"), "unknown"), models)).toMatchObject(closed);
+    for (const cache of [
+      null, // 読めない file を directory で再現
+      "{",
+      "{}",
+      '{"models":[{"slug":"sol","multi_agent_version":null}]}',
+      '{"models":[{"slug":"sol","multi_agent_version":"v2"},{"slug":"sol","multi_agent_version":"v3"}]}',
+    ]) {
+      expect(await count("codex", send, cache), cache ?? "directory").toMatchObject(closed);
+    }
+  });
+
+  // #4219 の4つの review の操作順を再現。子からの送信先はどれも /root。
+  it("v2 では走っている子・止まった子への送信を挟んでも、全員が止まれば 0 に戻る", async () => {
+    const wait = called("collaborationwait_agent", { targets: ["spec"] }, '{"timed_out":true}');
+    const followup = called("collaborationfollowup_task", { target: "spec" }, "");
+    const review = spawned("standards") + spawned("spec");
+    const traces = {
+      "697e2289.2981": spawned("quality") + spawned("standards") + spawned("spec") +
+        sent("/root") + stopped("standards") + stopped("quality") + sent("/root") + wait + stopped("spec") + sent("spec"),
+      "697e2289.3009": review + spawned("pony") + stopped("standards") + stopped("spec") +
+        sent("/root") + sent("pony") + sent("/root") + stopped("pony"),
+      "9822299b.582": review + spawned("ponytail") + sent("/root") + stopped("standards") +
+        sent("/root") + stopped("spec") + sent("/root") + sent("ponytail") + stopped("ponytail"),
+      "a0475aa9.2929": review + spawned("quality") + stopped("standards") + sent("/root") +
+        stopped("quality") + sent("/root") + wait + stopped("spec") + sent("spec") + followup + stopped("spec"),
+    };
+    for (const [session, events] of Object.entries(traces)) {
+      expect(await count("codex", withModel(events), models), session).toEqual({ running: 0 });
     }
   });
 

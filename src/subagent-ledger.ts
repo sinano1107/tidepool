@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import { readRecordFile } from "./transcript-store.js";
 
 /** 台帳から数えた走っている subagent(ADR 0452 決定3)。`closed` は数えられなかったときで、盤面が見たものを名指す —— 門は閉じたまま。 */
@@ -48,22 +50,42 @@ const CODEX_CHILD_OPERATIONS = new Map<unknown, "start" | "neutral" | "interrupt
   ["collaborationinterrupt_agent", "interrupt"],
 ]);
 
-/** event の子の操作。知らないものは undefined。`/root` 宛ての `send_message` は、子ではない session の root agent への送信なので数に
- *  効かない(#4877 の記録)。ほかの宛先は知らない操作として閉じる(ADR 0452 決定3): 道具名が v2 と同じ v3 では、止まった子を起こす
- *  (rust-v0.174.0 の source)ので、中立と数えると走っている子を漏らす。 */
+/** `/root` は子ではないので版を問わず中立。ほかの宛先は v2 なら queue に積むだけだが、同じ道具名の v3 では止まった子を起こす。 */
 function codexChildOperation(event: Record<string, unknown>) {
-  if (event.tool_name === "collaborationsend_message" && (event.tool_input as { target?: unknown } | null | undefined)?.target === "/root") return "neutral";
+  if (event.tool_name === "collaborationsend_message") {
+    return (event.tool_input as { target?: unknown } | null | undefined)?.target === "/root" ? "neutral" : "send";
+  }
   return CODEX_CHILD_OPERATIONS.get(event.tool_name);
+}
+
+const modelsCache = z.object({ models: z.array(z.object({ slug: z.string(), multi_agent_version: z.string().nullish() })) });
+
+/** 子は親の版を引き継ぐので、送り手だけでなく台帳全体で v2 を確かめる(ADR 0134 決定2、ADR 0452 決定3)。 */
+function usesMultiAgentV2(codexHome: string, events: ReturnType<typeof ledgerEvents>): boolean {
+  try {
+    const { models } = modelsCache.parse(JSON.parse(readFileSync(join(codexHome, "models_cache.json"), "utf8")));
+    const versions = new Map<string, string | null | undefined>();
+    for (const model of models) {
+      if (versions.has(model.slug)) return false;
+      versions.set(model.slug, model.multi_agent_version);
+    }
+    return events.every((event) => typeof event?.model === "string" && versions.get(event.model) === "v2");
+  } catch {
+    // CLI が上書き中でも、例外で session を回収せず門を閉じる。
+    return false;
+  }
 }
 
 /** Codex の走っている子の数 = spawn の Post + followup の Post − SubagentStop − 走っていた子への interrupt の Post(ADR 0452 決定3)。
  *  session の全 event を数える —— 孫の event は `agent_id` 付きで同じ台帳に来る。途中で 0 未満になれば、その時点で閉じる: 測った
  *  入れ替わりは Post が Pre の 40ms 前に並ぶものだけで(Pre は数えない)、spawn の Post は `SubagentStart` の 0.8 秒以上前に出るので
  *  (#4119)、0 未満の途中は数え違いである。知らない子の操作・読めない行も飛ばさず閉じる。 */
-function runningCodexSubagents(ledger: string): SubagentCount {
+function runningCodexSubagents(ledger: string, codexHome: string): SubagentCount {
   let running = 0;
+  let checkVersion = false;
+  const events = ledgerEvents(ledger);
   const belowZero = () => ({ closed: `a subagent count below zero (${running})` });
-  for (const [index, event] of ledgerEvents(ledger).entries()) {
+  for (const [index, event] of events.entries()) {
     const unreadable = unreadableLine(index + 1);
     if (event === undefined) return unreadable;
     if (event.hook_event_name === "SubagentStart") continue;
@@ -73,6 +95,10 @@ function runningCodexSubagents(ledger: string): SubagentCount {
     }
     if (event.hook_event_name !== "PreToolUse" && event.hook_event_name !== "PostToolUse") return unreadable;
     const operation = codexChildOperation(event);
+    if (operation === "send") {
+      checkVersion = true;
+      continue;
+    }
     if (operation === undefined) return { closed: `an unknown subagent operation ${String(event.tool_name).slice(0, 100)}` };
     if (event.hook_event_name === "PreToolUse" || operation === "neutral") continue;
     if (operation === "start") {
@@ -88,12 +114,15 @@ function runningCodexSubagents(ledger: string): SubagentCount {
     }
     if (response?.previous_status === "running" && --running < 0) return belowZero();
   }
+  if (checkVersion && !usesMultiAgentV2(codexHome, events)) {
+    return { closed: "a send_message without confirmation of queue-only multi-agent v2" };
+  }
   return { running };
 }
 
 /** 盤面の Codex home の下の台帳から、session の走っている子を数える口(`McpDeps.subagentLedgers` の Codex の行)。 */
 export const codexSubagents = (codexHome: string) => (taskId: string, sessionId: number): SubagentCount =>
-  runningCodexSubagents(readLedger(codexLedgerPath(codexHome, taskId, sessionId)));
+  runningCodexSubagents(readLedger(codexLedgerPath(codexHome, taskId, sessionId)), codexHome);
 
 /** Claude の session の台帳。盤面の worker-logs の下で、worker の sandbox からは書けない(ADR 0452 決定5 —— allowWrite は workspace と
  *  task temp だけ)。stream と同じく残し、同じ dir の transcript(`<task>.<event id>.stream.jsonl`)と名前を分ける。 */
