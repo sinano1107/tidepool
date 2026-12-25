@@ -1744,7 +1744,7 @@ async function throughHumanWorkPlace<T>(
 
 /** ADR 0374 決定5: 完了を伴わない取り込み(`take_in_work`)—— 人間面だけの、人間担当の work の扉。準備と in-flight の鍵は `start_work` と
  *  同じ(ADR 0373 決定8)で、判定と執行は `takeInHumanWork` が持つ。タスクブランチの無い H は作業台も無いので、名前の場所に触れる前に
- *  text C8 の作業台の無い拒否で返す。返すのは text C6。 */
+ *  text C8 の作業台の無い拒否で返す。返すのは text C6 —— 取り込んだ後に指示の file を記録できなければ、そう言う文を添える。 */
 export async function takeInWorkThroughHumanDoor(deps: HumanWorkDeps, taskId: string, now: () => Date, origin: EventOrigin): Promise<HumanVerbResult<{ message: string }>> {
   const task = getTask(deps.db, taskId);
   if (!task) return { ok: false, failure: { kind: "not_found", error: "task not found" } };
@@ -1754,7 +1754,13 @@ export async function takeInWorkThroughHumanDoor(deps: HumanWorkDeps, taskId: st
     const message = await throughHumanWorkPlace(deps, task, "take in", now, (fresh, named, base) => {
       const taken = takeInHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, now());
       // ADR 0448 決定1: 人間名義の commit は信頼できる書き手
-      orHumanWorkRefusal(named, () => recordHumanTaskInstructions(deps.db, named, fresh.id, now()));
+      try {
+        orHumanWorkRefusal(named, () => recordHumanTaskInstructions(deps.db, named, fresh.id, now()));
+      } catch (err) {
+        if (!(err instanceof DomainError)) throw err;
+        // 取り込みは書き終えている —— 拒めば何も起きなかったと読める。完了が同じ file をブランチの切った sha から記録し直す
+        return `${taken} But the board could not record the instruction files you changed: ${endSentence(err.message)} Nothing needs taking in again; once that is fixed, completing this task records them.`;
+      }
       return taken;
     });
     return { ok: true, value: { message } };
@@ -1805,7 +1811,8 @@ export async function completeThroughHumanDoor(
         const checked = assertCompletable(deps.db, fresh, input);
         const designation = checkReview(fresh);
         return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, (forkSource, recordedTip) => {
-          // ADR 0448 決定1: 人間名義の commit は信頼できる書き手 —— 完了と同じ transaction で。ref を読めずに落ちれば完了も書かず、扉が拒む(ADR 0427 決定3)
+          // ADR 0448 決定1: 人間名義の commit は信頼できる書き手。ADR 0405 決定1・4: 完了と記録は両方残るか両方残らないか —— 呼び手のここで1つの
+          // transaction に包む。ref を読めずに落ちれば完了も書かず、扉が拒む(ADR 0427 決定3)
           deps.db.transaction(() => {
             finishTask(deps.db, fresh, { ...checked, fork_source: forkSource, recorded_tip: recordedTip }, HUMAN_ACTOR_ID, at, origin, designation);
             recordHumanTaskInstructions(deps.db, named, fresh.id, at);
@@ -2454,7 +2461,8 @@ export async function submitAnswer(
         let answeredTip = tip;
         if (answers[0] !== "approve" && !policy.reworkAbandons) {
           const reverted = orHumanWorkRefusal(named, () => lastTrustedVersions(deps.db, named, stop));
-          const commit = commitTrustedVersions(deps.db, named, stop.task_id, reverted, `Revert instruction files to their last trusted versions\n\nA human answered "${answers[0]}" to question ${task.id}.`, now());
+          const message = `Revert instruction files to their last trusted versions\n\nA human answered "${answers[0]}" to question ${task.id}.`;
+          const commit = orHumanWorkRefusal(named, () => commitTrustedVersions(deps.db, named, stop.task_id, reverted, message, now()));
           // ADR 0405 決定3(a): ref を進めた事実は、回答が commit されなくても真。
           if (commit) appendEvent(deps.db, { taskId: stop.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_reverted", commit, paths: reverted.map(({ path }) => path), question_id: task.id }, at: now() });
           answeredTip = commit ?? tip;
@@ -2513,7 +2521,7 @@ export async function submitAnswer(
         refuseWhileHeld(deps.db, named.name, "discard the work");
         await withWorkspaceInFlightKey(deps.db, named.name, () => {
           try {
-            notice = discardMergeBack(deps.db, named, kind, now());
+            notice = orHumanWorkRefusal(named, () => discardMergeBack(deps.db, named, kind, now()));
           } catch (err) {
             if (err instanceof DomainError) throw err;
             // ADR 0370 決定1: 盤面が比べた値から動いた ref は workspace の Quarantine。どの失敗も人間の扉では拒否文で返す(ADR 0433 決定1)

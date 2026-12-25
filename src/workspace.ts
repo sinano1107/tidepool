@@ -3250,7 +3250,8 @@ const workbenchGone = (at: string, target: string, verb: string) =>
  *  検査: 系譜の帰り先の持ち主が解放を負っていない(ADR 0390 決定1〜3)、子孫の後始末が済んでいて、下の done の task の内容が `task/<H>` に届いている(text C2c、ADR 0492 決定4)、書き始めたのに作業台が disk に無くない(C2e)、取り込みの検査(帰り先の値も入力の tip、`task/<H>`
  *  の今の値を含む —— C2a、未 commit —— C2d)、帰り先(系譜で決まる。根は保護ブランチ)へ clean に merge できる(C2b。できなければ帰り先の値を
  *  作業台に引き、作業台が無ければ `task_work_started` を書かずに開く)。ref は await を挟まずに読むので、最後の await の後に動いた ref も見る。
- *  拒否は task に何も書かない。`done` では
+ *  `done` の前の検査と取り込みの拒否は task に何も書かない。取り込みの後に `finish` が拒めば(ADR 0427 決定3)、取り込みは残る —— `task/<H>` は包む commit に
+ *  進み、`workbench_taken_in` も刻まれていて、task は未決着のまま、作業台も在る。完了し直せば、取り込むものは無いと読んで `done` へ進む。`done` では
  *  作業台を消す —— 読んだ後に tip が動いていれば残し、text C7 を返す。消せなければそう言う文を返す。ディレクトリがもう無ければ、消せたときと同じく
  *  文を返さない。 */
 export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date, finish: (forkSource: string, recordedTip: string) => void): string | undefined {
@@ -3354,17 +3355,21 @@ export function orHumanWorkRefusal<T>(named: WorkspaceConfig, step: () => T): T 
   try {
     return step();
   } catch (err) {
-    const cause = err instanceof GitToolError ? unreadableRefIn(named) ?? err : err;
+    const cause = err instanceof GitToolError ? unreadableRefIn(named, err.args) ?? err : err;
     const refusal = [IntakeRefusedError, CheckoutUnreadableError, WorktreeStatusError, WorkerTreeGitTimeoutError, CheckoutHostError, NamedPlaceFetchError, UnreadableRefError].some((kind) => cause instanceof kind);
     if (refusal) throw new DomainError((cause as Error).message);
     throw err;
   }
 }
 
-/** 名前の場所に読めない ref があれば、それを名指す失敗。 */
-function unreadableRefIn(named: WorkspaceConfig): UnreadableRefError | undefined {
+/** 名前の場所に読めない ref があれば、それを名指す失敗。ADR 0526 決定3: 行き先の無い symref は並びに出ないので、落ちた git の引数 `args` が名指す
+ *  ref(完全な名前、`task/<id>`、`a..b` の両側)自身に訊く —— ほかの ref がそうであることは数えない。 */
+function unreadableRefIn(named: WorkspaceConfig, args: readonly string[] = []): UnreadableRefError | undefined {
   try {
     everyRef(named.path);
+    for (const name of args.flatMap((arg) => arg.split("..")).map((rev) => rev.replace(/\^\{.*$/, ""))) {
+      if (/^(refs|task)\//.test(name)) throwIfDangling(named.path, name.startsWith("task/") ? `refs/heads/${name}` : name);
+    }
   } catch (err) {
     if (err instanceof UnreadableRefError) return err;
   }

@@ -1361,6 +1361,8 @@ export class GitToolError extends Error {
   stdout?: Buffer | string;
   code?: string;
   pid?: number;
+  /** 落ちた git に渡した引数 —— 人間の扉が、読めなかった ref 自身に訊く(`unreadableRefIn`)。 */
+  args?: string[];
 }
 
 /** ADR 0433 決定3・5: `throwFailure` の失敗 `err` の出所 —— disk が満ちた失敗は host の失敗、残りは git の道具の失敗。元の失敗は欄に写すので
@@ -1375,7 +1377,7 @@ function gitFailure(cwd: string, args: string[], err: Error & GitToolFields, net
     return Object.assign(new GitOutOfSpaceError(`the host is out of space: ${message}`), { code, stderr, ranOut: { at: cwd, resource: exhaustedAt(cwd) } });
   }
   // ADR 0441 決定4: 網に出る git の一般の失敗の型は #3999 が決める —— git が投げたまま返す
-  return network ? err : Object.assign(new GitToolError(message), { status, stderr, stdout, code, pid });
+  return network ? err : Object.assign(new GitToolError(message), { status, stderr, stdout, code, pid, args });
 }
 
 /** ADR 0441 決定4: 網に出る git の stderr のうち手元の git の行 —— 相手が書いた行(`remote: …`、`fatal: remote error: …`)は相手の disk の話。 */

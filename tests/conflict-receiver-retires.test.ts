@@ -315,18 +315,24 @@ it.each(REFUSED_ANSWERS.flatMap(([answer, kind]) => BROKEN_CARRIED.map(([form, b
   },
 );
 
-// 書く先が壊れていれば、git は「Not a valid object name」とだけ言う —— 扉は場所に訊いて、壊れた ref を名指す
-it("書く先のブランチが壊れている間の `take in` も、壊れた ref を名指して拒まれ、question は開いたまま", async () => {
-  const scene = await openQuestionOnRoot("receiver-retires-broken-target", "workbench");
+// 書く先が壊れていれば、git は「Not a valid object name」とだけ言う —— 扉は場所に訊いて、壊れた ref を名指す。行き先の無い symref は場所の並びに
+// 出ないので、git が読めなかった ref 自身に訊く(ADR 0526 決定3)
+it.each(REFUSED_ANSWERS.flatMap(([answer, kind]) => [
+  [answer, "ゴミの入った loose ref", kind, garbage, /^git could not read a ref in /] as const,
+  [answer, "行き先の無い symref", kind, danglingSymref, /^git could not read refs\/heads\/task\/\S+ in /] as const,
+]))("書く先のブランチが壊れている間の `%s` も(%s)、壊れた ref を名指して拒まれ、question は開いたままで workspace の Quarantine は立たない", async (answer, _, kind, breaks, lead) => {
+  const scene = await openQuestionOnRoot("receiver-retires-broken-target", kind);
   const { workspace, db, root, question } = scene;
-  garbage(workspace, `refs/heads/task/${root.id}`);
+  breaks(workspace, `refs/heads/task/${root.id}`);
 
-  const refused = (await answerQuestion(scene, question, ["take in"]).catch((err: unknown) => err)) as Error;
+  const refused = (await answerQuestion(scene, question, [answer]).catch((err: unknown) => err)) as Error;
 
   expect(refused).toBeInstanceOf(DomainError);
-  expect(refused.message).toMatch(/^git could not read a ref in /);
+  expect(refused.message).toMatch(lead);
   expect(refused.message).toContain(`refs/heads/task/${root.id}`);
+  expect(refused.message).toContain(workspace.path);
   expect(getTask(db, question.id)?.status).toBe("todo");
+  expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
 });
 
 // ADR 0504 決定4: 判じられない組への `retry` は今どおり閉じ、収束に任せる —— ブランチが無いとは言わない

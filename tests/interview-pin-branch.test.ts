@@ -1078,7 +1078,7 @@ it("受験者のブランチが壊れた面接室の (task, 面接室) の項は
   db.close();
 });
 
-// 面接室の Quarantine の出口(issue #3159 / ADR 0385):項の出口の文は項の持ち主を倒せる人間の扉から導き、読む head が欠けた RCA は回答で倒す
+// 面接室の Quarantine の出口(issue #3159 / ADR 0385): 項の出口の文は項の持ち主を倒せる人間の扉から導き、読む head が欠けた RCA は回答で倒す
 
 const CANCEL_THE_RCAS = "cancel the RCAs that need missing objects";
 

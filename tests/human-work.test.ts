@@ -25,10 +25,12 @@ import { WithheldSectionsMismatchError } from "../src/withheld-sections.js";
 import { workbenchCommands, workbenchPath } from "../src/workbench.js";
 import {
   boardRefWriter,
+  branchMergeEffect,
   completeHumanWork,
   holdsBaseline,
   humanWorkbenchDisplay,
   mergeTaskToProtected,
+  orHumanWorkRefusal,
   prepareHumanWork,
   prepareWorkspaceAtPickup,
   quarantineWorkspace,
@@ -1963,7 +1965,10 @@ it("配達を止めた question が開いている間の完了は、その quest
 });
 
 // ADR 0427 決定3: 準備の比較の後に名前の場所の ref が壊れた窓 —— 完了と取り込みの同期区間は、素のエラーでなく ref を名指す拒否で返す
-it.each<[verb: "complete" | "take in", which: string, form: string, broken: (ids: { parent: Task; child: Task }) => Task, breaks: Break]>([
+it.each<[verb: "complete" | "take in", which: string, form: string, broken: (ids: { parent: Task; child: Task; h: Task }) => Task, breaks: Break]>([
+  ["complete", "人間の task 自身のブランチ", "ゴミの入った loose ref", ({ h }) => h, garbage],
+  ["complete", "人間の task 自身のブランチ", "行き先の無い symref", ({ h }) => h, danglingSymref],
+  ["take in", "人間の task 自身のブランチ", "行き先の無い symref", ({ h }) => h, danglingSymref],
   ["complete", "帰り先のブランチ", "ゴミの入った loose ref", ({ parent }) => parent, garbage],
   ["complete", "帰り先のブランチ", "packed-refs の壊れた行", ({ parent }) => parent, packedLine],
   ["complete", "帰り先のブランチ", "行き先の無い symref", ({ parent }) => parent, danglingSymref],
@@ -1976,7 +1981,7 @@ it.each<[verb: "complete" | "take in", which: string, form: string, broken: (ids
   const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID, parent_id: parent.id });
   await startedWithCommit(b, h);
   const child = await completedAgentChild(b, h, "child.txt", "child\n");
-  const ref = `refs/heads/task/${broken({ parent, child }).id}`;
+  const ref = `refs/heads/task/${broken({ parent, child, h }).id}`;
   const before = [getTask(b.db, h.id), listEvents(b.db, h.id), takenIn(b.db), git(b.ws.path, "rev-parse", `task/${h.id}`)];
   const repair = breaks(b.ws, ref);
   const caller = { actorId: HUMAN_ACTOR_ID, origin: "webui" } as const;
@@ -2001,6 +2006,19 @@ it.each<[verb: "complete" | "take in", which: string, form: string, broken: (ids
   expect([getTask(b.db, h.id), listEvents(b.db, h.id), takenIn(b.db), git(b.ws.path, "rev-parse", `task/${h.id}`)]).toEqual(before);
 });
 
+// 系譜の読みは git に短い名前と範囲(`<保護ブランチ>..task/<id>`)を渡す —— それが名指す行き先の無い symref も、場所を添えて名指す
+it("人間の作業の扉の段が短い名前の範囲で読んだタスクブランチも、行き先の無い symref なら ref を名指す拒否になる", async () => {
+  const b = await board("human-door-dangling-range");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  await startedWithCommit(b, h);
+  danglingSymref(b.ws, `refs/heads/task/${h.id}`);
+
+  const step = () => orHumanWorkRefusal(b.ws, () => branchMergeEffect(b.ws, "refs/heads/main", `task/${h.id}`));
+
+  expect(step).toThrow(DomainError);
+  expect(step).toThrow(`git could not read refs/heads/task/${h.id} in ${b.ws.path}`);
+});
+
 // ADR 0405: 人間の書いた指示の file の記録は `done` と同じ transaction —— ref を読めずに落ちれば、完了ごと巻き戻して拒む
 it("人間の書いた指示の file を記録する間に ref が読めなくなれば、完了は ref を名指して拒まれ、task は done にならない", async () => {
   const b = await board("human-door-unreadable-at-record");
@@ -2018,4 +2036,27 @@ it("人間の書いた指示の file を記録する間に ref が読めなく�
   expect(kinds(b.db, h.id)).not.toContain("completion_reported");
   repair();
   expect((await completeThroughHumanDoor(deps(b), h.id, WORK_COMPLETION, () => b.clock.now(), "webui")).ok).toBe(true);
+});
+
+// ADR 0405 決定3(a): 取り込みは書き終えている —— 記録だけが落ちたのに「読めなかった」とだけ返せば、人間は何も起きなかったと読む
+it("take_in_work が取り込んだ後、指示の file を記録する間に ref が読めなくなれば、取り込んだことと、ref を名指して記録できなかったことを返し、直した後の完了が通る", async () => {
+  const b = await board("take-in-unreadable-at-record");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  const path = await startedWithCommit(b, h, "CLAUDE.md", "Follow the house rules.\n");
+  const tip = git(path, "rev-parse", "HEAD");
+  let repair: (() => void) | undefined;
+  const now = () => {
+    if (takenIn(b.db).length > 0) repair ??= garbage(b.ws, `refs/heads/task/${h.id}`);
+    return b.clock.now();
+  };
+
+  const result = await takeInWorkThroughHumanDoor(deps(b), h.id, now, "webui");
+
+  expect(result).toEqual({
+    ok: true,
+    value: { message: expect.stringMatching(new RegExp(`^took ${tip} in as .*could not record .*git could not read .*refs/heads/task/${h.id}`, "s")) },
+  });
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+  repair!();
+  expect((await complete(b, h)).ok).toBe(true);
 });
