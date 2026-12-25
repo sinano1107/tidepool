@@ -75,7 +75,11 @@ export function tryRead<T>(read: Read, run: () => T): ReadResult<T> {
   }
 }
 
-/** `tryRead` for a read already running. When a synchronous step has to follow the await, run that step through `tryRead` with the same read. */
-export function tryReadAsync<T>(read: Read, running: Promise<T>): Promise<ReadResult<T>> {
-  return running.then((value) => ({ ok: true, value }), (reason) => unreadable(read, reason));
+/** `tryRead` for a read that is awaited. When a synchronous step has to follow the await, run that step through `tryRead` with the same read. */
+export async function tryReadAsync<T>(read: Read, run: () => Promise<T>): Promise<ReadResult<T>> {
+  try {
+    return { ok: true, value: await run() };
+  } catch (reason) {
+    return unreadable(read, reason);
+  }
 }

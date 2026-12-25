@@ -1015,9 +1015,17 @@ it("読みの入口は、同期の形も非同期の形も、読めた値か読�
   const [folded, passed] = [FAMILIES["drift"]!, FAMILIES["止まりを立て済みの失敗"]!];
 
   expect(tryRead("prHeadFetch", () => "sha")).toEqual({ ok: true, value: "sha" });
-  expect(await tryReadAsync("prHeadFetch", Promise.resolve("sha"))).toEqual({ ok: true, value: "sha" });
+  expect(await tryReadAsync("prHeadFetch", async () => "sha")).toEqual({ ok: true, value: "sha" });
 
-  const read = await tryReadAsync("prHeadFetch", Promise.reject(folded));
+  const read = await tryReadAsync("prHeadFetch", async () => { throw folded; });
   expect(read.ok ? undefined : read.reason).toBe(folded);
-  await expect(tryReadAsync("prHeadFetch", Promise.reject(passed))).rejects.toBe(passed);
+  await expect(tryReadAsync("prHeadFetch", async () => { throw passed; })).rejects.toBe(passed);
+});
+
+it("非同期の読みは、promise を返す前に投げられた失敗も同じ宣言で受ける", async () => {
+  const [folded, passed] = [FAMILIES["drift"]!, FAMILIES["止まりを立て済みの失敗"]!];
+
+  const read = await tryReadAsync("prHeadFetch", () => { throw folded; });
+  expect(read.ok ? undefined : read.reason).toBe(folded);
+  await expect(tryReadAsync("prHeadFetch", () => { throw passed; })).rejects.toBe(passed);
 });

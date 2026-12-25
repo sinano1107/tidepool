@@ -144,7 +144,7 @@ const TOKEN_REFRESH_MARGIN_MS = 5 * 60_000;
 /** The broker's JSON body, or null when there is none to read — an unreadable
  *  body and a wrong-shaped one are the same answer at both call sites below. */
 async function brokerBody(response: Response): Promise<Record<string, unknown> | null> {
-  const read = await tryReadAsync("brokerBody", response.json());
+  const read = await tryReadAsync("brokerBody", () => response.json());
   return read.ok ? (read.value as Record<string, unknown> | null) : null;
 }
 

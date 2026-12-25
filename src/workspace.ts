@@ -223,7 +223,7 @@ import {
   remoteBranchSha,
   type WorkspaceEntry,
 } from "./registry.js";
-import { raisedRegistryStop } from "./registry-unreadable-error.js";
+import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
@@ -3141,7 +3141,7 @@ async function preparedOrRefused(
     await prepare();
   } catch (err) {
     if (err instanceof FirstCaptureRefusedError) throw stopped(err.stop);
-    if (err instanceof FirstCaptureRegistryReadError || raisedRegistryStop(err)) throw new DomainError(`cannot ${verb}: the board could not read the registry (${err.message}).`);
+    if (err instanceof FirstCaptureRegistryReadError || err instanceof RegistryUnreadableError) throw new DomainError(`cannot ${verb}: the board could not read the registry (${err.message}).`);
     if (err instanceof CheckoutHostError) throw new DomainError(`cannot ${verb}: ${err.message}`);
     const place = err instanceof PickupGateError ? err.place : workspace;
     if (err instanceof RefsMovedError || (err instanceof PickupGateError && err.cause instanceof RefsMovedError) || isLocalRepair(err)) {
