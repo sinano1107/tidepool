@@ -674,6 +674,19 @@ function initializeDb(db: Db): void {
     );
     CREATE INDEX IF NOT EXISTS github_verb_calls_issue_writes ON github_verb_calls (issue_repo, issue_number) WHERE issue_number IS NOT NULL;
 
+    -- 呼び出しが触れた依存の edge の1本1行(ADR 0495 決定6)。waiting_issue が blocking_issue を待ち、どちらも呼び出しの行の issue_repo の
+    -- issue。failure は張れなかった(外せなかった)理由で、届いた edge は NULL。起票の番号が読めなかった呼び出しでは、その側が NULL。
+    CREATE TABLE IF NOT EXISTS github_verb_dependencies (
+      id             INTEGER PRIMARY KEY,
+      call_id        INTEGER NOT NULL REFERENCES github_verb_calls(id),
+      waiting_issue  INTEGER,
+      blocking_issue INTEGER,
+      action         TEXT NOT NULL CHECK (action IN ('add', 'remove')),
+      failure        TEXT,
+      CHECK (waiting_issue IS NOT NULL OR blocking_issue IS NOT NULL),
+      CHECK (failure IS NOT NULL OR (waiting_issue IS NOT NULL AND blocking_issue IS NOT NULL))
+    );
+
     -- Precedent(前例)の派生索引 — 盤面の記録(events + worker transcript)から
     -- 投影した Episode(ADR 0083 決定8 / 追記 2、issue #356)。記録が正本なので
     -- この3表は何度でも作り直せ、削除・修正は投影のやり直しでしかない。

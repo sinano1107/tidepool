@@ -410,6 +410,8 @@ export interface GitHubClient {
   addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment>;
   /** Files an issue on the declared repo (the create verb, ADR 0450 決定1). A label the repo does not have throws `UnknownLabelError`. */
   createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue>;
+  /** Makes issue `ref` wait for issue `blocker` of the same repo (ADR 0495 決定1). */
+  addBlockedBy(ref: IssueReadRef, blocker: number): Promise<void>;
   /** Why the broker refused a token for `ref`, or `null` when it minted one
    *  (ADR 0093 決定8). `null` is GLOSSARY.md's "書ける" verdict: the token
    *  broker issued an installation token for that one
@@ -499,7 +501,7 @@ function parseJson(text: string): unknown {
 }
 
 /** A failed child's stderr, which the not-found classifications read. */
-function stderrOf(err: unknown): string {
+export function stderrOf(err: unknown): string {
   return (err as { stderr?: Buffer | string }).stderr?.toString() ?? "";
 }
 
@@ -1093,6 +1095,10 @@ export class GhCliClient implements GitHubClient {
     const match = /(\S+\/issues\/(\d+))\s*$/.exec(output);
     if (!match) throw new UnreadIssueUrlError(output);
     return { number: Number(match[2]), url: match[1]! };
+  }
+
+  async addBlockedBy(ref: IssueReadRef, blocker: number): Promise<void> {
+    await this.gh(ref.workspace, ["issue", "edit", String(ref.number), "--add-blocked-by", String(blocker)], ref);
   }
 
   async tokenRefusal(ref: RepoSlug): Promise<string | null> {

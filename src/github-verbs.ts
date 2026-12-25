@@ -2,7 +2,7 @@
 
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { type GitHubClient, IssueGoneError, IssueRepoMismatchError, type IssueSearch, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
+import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, stderrOf, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { GITHUB_BODY_MAX } from "./github-body.js";
 import type { AuthorityProfile, GitHubOperation } from "./registry.js";
@@ -13,19 +13,21 @@ import { effectiveAuthority, effectiveGitHubOperations, roleOfTask } from "./rol
 import { ancestorsFromTop, expandIssue, type Task, taskIssueRef } from "./tasks.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
-/** GitHub の verb と、それぞれが運ぶ操作(ADR 0495 決定2)。verb は、開いた操作を1つでも運ぶときだけ面に出る。 */
+/** GitHub の verb と、それぞれが運ぶ操作(ADR 0495 決定2)。どの操作が開けば面に出るかは `verbsCarrying`。 */
 export const GITHUB_VERB_OPERATIONS = {
   gh_issue_list: ["issue_list"],
   gh_issue_view: ["issue_view"],
-  gh_issue_create: ["issue_create"],
+  gh_issue_create: ["issue_create", "dependency_add"],
   gh_issue_comment: ["issue_comment"],
 } as const satisfies Record<string, readonly GitHubOperation[]>;
 export type GitHubVerb = keyof typeof GITHUB_VERB_OPERATIONS;
 export const isGitHubVerb = (name: unknown): name is GitHubVerb => typeof name === "string" && Object.hasOwn(GITHUB_VERB_OPERATIONS, name);
 
-/** `operations` のどれかを運ぶ verb。 */
+/** `operations` が開く verb: どれかを運ぶもの。ただし起票の依存の欄は起票に添えるものなので、`gh_issue_create` は `issue_create` が要る。 */
 export const verbsCarrying = (operations: readonly GitHubOperation[]): GitHubVerb[] =>
-  (Object.keys(GITHUB_VERB_OPERATIONS) as GitHubVerb[]).filter((verb) => GITHUB_VERB_OPERATIONS[verb].some((operation) => operations.includes(operation)));
+  (Object.keys(GITHUB_VERB_OPERATIONS) as GitHubVerb[]).filter((verb) =>
+    verb === "gh_issue_create" ? operations.includes("issue_create") : GITHUB_VERB_OPERATIONS[verb].some((operation) => operations.includes(operation)),
+  );
 
 /** 要求 ∩ 上限が開く操作を伏せる3つの場合(ADR 0450 決定2)。`no_declared_repo` は GitHub の repo の宣言が無い —— GitHub でない
  *  repo の宣言も verb には読む先が無いので同じ。 */
@@ -104,27 +106,40 @@ interface Written {
   url: string | null;
 }
 
-/** 1呼び出しの記録の行(ADR 0450 決定3)。盤面の状態を変えない外の読み・外への書き込みの記録 —— 状態の変化が commit したかに依らず真なので、
- *  他の記録の transaction に入れない(ADR 0405 決定3(a))。 */
+/** 呼び出しが触れた依存の edge 1本: `waiting_issue` が `blocking_issue` を待つ。`failure` は届かなかった理由(届けば null)。起票の番号が
+ *  読めなかったときは、その側が null。 */
+interface DependencyWrite {
+  waiting_issue: number | null;
+  blocking_issue: number | null;
+  action: "add" | "remove";
+  failure: string | null;
+}
+
+/** 1呼び出しの記録の行(ADR 0450 決定3)と、触れた edge の子の行(ADR 0495 決定6)。盤面の状態を変えない外の読み・外への書き込みの記録 ——
+ *  状態の変化が commit したかに依らず真なので、他の記録の transaction に入れない(ADR 0405 決定3(a))。 */
 function recordCall(
   db: Db,
-  call: { taskId: string; sessionId: number; verb: GitHubVerb; args: object; outcome: GitHubVerbOutcome; detail: string | null; written?: Written; at: Date },
+  call: { taskId: string; sessionId: number; verb: GitHubVerb; args: object; outcome: GitHubVerbOutcome; detail: string | null; written?: Written; dependencies: DependencyWrite[]; at: Date },
 ): void {
-  db.prepare(
-    "INSERT INTO github_verb_calls (task_id, session_id, verb, arguments, outcome, detail, issue_repo, issue_number, comment_id, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  ).run(
-    call.taskId,
-    call.sessionId,
-    call.verb,
-    JSON.stringify(call.args),
-    call.outcome,
-    call.detail,
-    call.written?.issue_repo ?? null,
-    call.written?.issue_number ?? null,
-    call.written?.comment_id ?? null,
-    call.written?.url ?? null,
-    call.at.toISOString(),
-  );
+  db.transaction(() => {
+    const { lastInsertRowid } = db.prepare(
+      "INSERT INTO github_verb_calls (task_id, session_id, verb, arguments, outcome, detail, issue_repo, issue_number, comment_id, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      call.taskId,
+      call.sessionId,
+      call.verb,
+      JSON.stringify(call.args),
+      call.outcome,
+      call.detail,
+      call.written?.issue_repo ?? null,
+      call.written?.issue_number ?? null,
+      call.written?.comment_id ?? null,
+      call.written?.url ?? null,
+      call.at.toISOString(),
+    );
+    const insert = db.prepare("INSERT INTO github_verb_dependencies (call_id, waiting_issue, blocking_issue, action, failure) VALUES (?, ?, ?, ?, ?)");
+    for (const edge of call.dependencies) insert.run(lastInsertRowid, edge.waiting_issue, edge.blocking_issue, edge.action, edge.failure);
+  })();
 }
 
 /** task の GitHub の verb の呼び出しの記録を呼んだ順に(ADR 0450 決定3)。`session_id` はその session の `task_picked_up` の event id。
@@ -140,10 +155,21 @@ export function githubVerbCalls(db: Db, taskId: string) {
   }));
 }
 
+/** issue に触れた依存の edge の記録を張った順に(ADR 0495 決定6)。`agent` と `session_id` は、張った session のもの。 */
+export function issueDependencyWrites(db: Db, { issueRepo, number }: Pick<IssueReadRef, "issueRepo" | "number">) {
+  return db
+    .prepare(
+      `SELECT call.task_id, call.session_id, pickup.actor_id AS agent, edge.waiting_issue, edge.blocking_issue, edge.action, edge.failure
+       FROM github_verb_dependencies edge JOIN github_verb_calls call ON call.id = edge.call_id JOIN events pickup ON pickup.id = call.session_id
+       WHERE call.issue_repo = ? AND ? IN (edge.waiting_issue, edge.blocking_issue) ORDER BY edge.id`,
+    )
+    .all(issueRepo, number) as Array<{ task_id: string; session_id: number; agent: string } & DependencyWrite>;
+}
+
 export type GitHubVerbInput =
   | { verb: "gh_issue_list"; args: IssueSearch & { next?: string } }
   | { verb: "gh_issue_view"; args: { number?: number; next?: string } }
-  | { verb: "gh_issue_create"; args: { title: string; body: string; label?: string[] } }
+  | { verb: "gh_issue_create"; args: { title: string; body: string; label?: string[]; blocked_by?: number[]; blocking?: number[] } }
   | { verb: "gh_issue_comment"; args: { number: number; body: string } };
 
 /** GitHub の verb の1呼び出し(ADR 0450 決定1・2・3): 面の材料を `inputsOf` で読み直して面に無い verb は床で拒み、宣言の repo に盤面の
@@ -175,11 +201,13 @@ export async function runGitHubVerb({
   now: () => Date;
 }): Promise<Record<string, unknown>> {
   const record = (outcome: GitHubVerbOutcome, detail: string | null, written?: Written) =>
-    recordCall(db, { taskId: task.id, sessionId, verb, args, outcome, detail, written, at: now() });
+    recordCall(db, { taskId: task.id, sessionId, verb, args, outcome, detail, written, dependencies, at: now() });
+  const dependencies: DependencyWrite[] = [];
   try {
     const inputs = inputsOf();
     const { workspace } = inputs;
-    if (!githubVerbSurface(db, task, inputs).verbs.includes(verb) || !github || !workspace) throw new DomainError(`${verb} is not available in this session`);
+    const surface = githubVerbSurface(db, task, inputs);
+    if (!surface.verbs.includes(verb) || !github || !workspace) throw new DomainError(`${verb} is not available in this session`);
     // 宛先は宣言の repo そのもの —— 記録として渡すので、token を待つ間に宣言が変われば client が撃たずに拒む(ADR 0430 決定2)
     const issueRepo = recordedForm(workspace)!;
     const notFound = (number: number) => (err: unknown) => {
@@ -222,6 +250,10 @@ export async function runGitHubVerb({
         ...(bodyText.awaiting_approval && { body_approval_warning: warning }),
       });
     } else if (verb === "gh_issue_create") {
+      // ADR 0495 決定2: `tools/call` は verb の欄をすべて登録するので、開いていない操作の欄はここで拒む
+      if ((args.blocked_by || args.blocking) && !surface.operations.includes("dependency_add")) {
+        throw new DomainError("blocked_by and blocking need the GitHub operation dependency_add, which is not open in this session; no issue was created");
+      }
       if (whyBlank(args.title)) throw new DomainError("title must not be blank");
       const draft = { title: args.title, body: signedBody(args.body, inputs.author, task.id), label: args.label ?? [] };
       try {
@@ -234,6 +266,26 @@ export async function runGitHubVerb({
         result = { unrecorded: "the issue was created, but the board could not read its number or URL from gh's output; do not file it again" };
         written = { issue_repo: issueRepo, issue_number: null, comment_id: null, url: null };
       }
+      // ADR 0495 決定6: issue はもうあるので、edge の失敗はどれも投げずに理由として返す —— 拒否や回収にすると起票し直して重複を作る
+      const created = written.issue_number;
+      const notAdded: Array<{ blocked_by?: number; blocking?: number; reason: string }> = [];
+      for (const field of ["blocked_by", "blocking"] as const) {
+        for (const other of new Set(args[field])) {
+          const [waiting, blocker] = field === "blocked_by" ? [created, other] : [other, created];
+          let failure: string | null = null;
+          if (waiting === null || blocker === null) failure = "the board could not read the new issue's number";
+          else {
+            try {
+              await github.addBlockedBy({ workspace, number: waiting, issueRepo }, blocker);
+            } catch (err) {
+              failure = stderrOf(err).trim() || (err instanceof Error ? err.message : String(err));
+            }
+          }
+          dependencies.push({ waiting_issue: waiting, blocking_issue: blocker, action: "add", failure });
+          if (failure !== null) notAdded.push({ [field]: other, reason: failure });
+        }
+      }
+      if (notAdded.length > 0) result.dependencies_not_added = notAdded;
     } else {
       if (whyBlank(args.body)) throw new DomainError("body must not be blank");
       const ref = { workspace, number: args.number, issueRepo };

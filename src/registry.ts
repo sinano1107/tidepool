@@ -161,12 +161,13 @@ export const OUTWARD_CEILING_VALUES = ["read", "external_append", "external_writ
 export type OutwardCeiling = (typeof OUTWARD_CEILING_VALUES)[number];
 
 /** GitHub の操作 —— worker に与える権限の単位(ADR 0495 決定2)—— の分類(ADR 0450 決定4 —— 盤面のコードが固定する): 一覧・閲覧は `read`、
- *  起票・コメントは `external_append`(ADR 0495 決定4)。agent 定義の `github_operations` が取れる名前もこの鍵。 */
+ *  起票・コメント・依存の追加は `external_append`(ADR 0495 決定4)。agent 定義の `github_operations` が取れる名前もこの鍵。 */
 export const GITHUB_OPERATION_CLASSES = {
   issue_list: "read",
   issue_view: "read",
   issue_create: "external_append",
   issue_comment: "external_append",
+  dependency_add: "external_append",
 } as const satisfies Record<string, OutwardCeiling>;
 export type GitHubOperation = keyof typeof GITHUB_OPERATION_CLASSES;
 export const isGitHubOperation = (name: unknown): name is GitHubOperation => typeof name === "string" && Object.hasOwn(GITHUB_OPERATION_CLASSES, name);
