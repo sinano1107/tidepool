@@ -2,7 +2,7 @@
 
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
+import { BOARD_APP_LOGIN, type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { GITHUB_BODY_MAX } from "./github-body.js";
 import { commentRecords, textHash } from "./issue-trust.js";
@@ -311,9 +311,12 @@ export async function runGitHubVerb({
         const issue = await github.viewIssue(ref).catch(notFound(args.number));
         const comment = issue.comments.find(c => c.nodeId === args.comment_id);
         if (!comment) throw new DomainError("unknown comment_id on this issue");
-        const { doorCommentIds, lastWriter } = commentRecords(db, ref);
+        const { doorCommentIds, originals, lastWriter } = commentRecords(db, ref);
         const worker = lastWriter(comment);
-        if (doorCommentIds.has(comment.id)) throw new DomainError("a board door comment cannot be edited");
+        // ADR 0495 決定7: a door post can lose its ID, so require evidence of a worker post for the shared App.
+        if (doorCommentIds.has(comment.id) || (comment.author === BOARD_APP_LOGIN && !originals.has(comment.id))) {
+          throw new DomainError("a possible board door comment cannot be edited");
+        }
         const needed = !worker ? "comment_edit:any"
           : worker.session_id === sessionId ? "comment_edit:session"
           : worker.task_id === task.id ? "comment_edit:task"
@@ -324,6 +327,12 @@ export async function runGitHubVerb({
         const body = signedBody(args.body, inputs.author, task.id);
         result = { id: comment.id, url: comment.url };
         if (body !== comment.body) {
+          // GitHub has no documented conditional comment PATCH. A correction after this read can still be overwritten.
+          const current = (await github.viewIssue(ref).catch(notFound(args.number))).comments.find(c => c.nodeId === comment.nodeId);
+          if (!current || current.id !== comment.id || current.body !== comment.body ||
+              current.lastEditedAt !== comment.lastEditedAt || current.editor !== comment.editor || current.author !== comment.author) {
+            throw new DomainError("comment changed since the scope check; read it again before editing");
+          }
           const at = await github.editIssueComment(ref, comment.id, body);
           written = { issue_repo: issueRepo, issue_number: args.number, comment_id: comment.id, url: comment.url };
           callId = db.transaction(() => {

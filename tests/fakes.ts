@@ -1146,6 +1146,7 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   async editIssueComment(ref: IssueReadRef, id: number, body: string): Promise<string> {
+    await this.ghGate();
     const comment = this.issues.get(ref.number)!.comments.find(c => c.id === id)!;
     if (comment.body !== body) {
       comment.body = body;

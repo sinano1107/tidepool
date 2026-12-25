@@ -383,6 +383,24 @@ it("書いたが出力の読めない起票とコメントの行は ok で、書
   ]);
 });
 
+it("段の判定後に人間が直したコメントを session の権限で上書きしない", async () => {
+  const { db, task, session } = pickedUpWork();
+  const ref = { workspace: DECLARED, number: 1, issueRepo: "acme/widget" };
+  const github = new FakeGitHubClient();
+  const run = (call: GitHubVerbInput) => runGitHubVerb({
+    db, task, inputsOf: () => ({ ...WRITE_INPUTS, requested: ["issue_comment", "comment_edit:session"] }),
+    github, sessionId: session, call, now: () => NOW,
+  });
+  github.scriptIssue(1, { title: "bug", body: "steps", comments: [] });
+  await run({ verb: "gh_issue_comment", args: { number: 1, body: "draft" } });
+  const issue = await github.viewIssue(ref);
+  const draft = issue.comments[0]!;
+  github.scriptIssue(1, { ...issue, comments: [{ ...draft, editor: "owner", lastEditedAt: NOW.toISOString(), body: "human" }] });
+  vi.spyOn(github, "viewIssue").mockResolvedValueOnce(issue);
+  await expect(run({ verb: "gh_issue_comment", args: { number: 1, comment_id: draft.nodeId, body: "replace" } })).rejects.toThrow("changed");
+  expect((await github.getIssue(ref)).comments[0]?.body).toBe("human");
+});
+
 it("同じ session のコメントを直し、編集した agent に帰属する", async () => {
   const { db, task, session } = pickedUpWork();
   const github = new FakeGitHubClient();
@@ -448,11 +466,13 @@ it("扉は any でも拒み、人間が直したコメントは any でだけ直
   });
   await run({ verb: "gh_issue_create", args: { title: "bug", body: "steps" } });
   await run({ verb: "gh_issue_comment", args: { number: 1, body: "draft" } });
-  const door = await github.addIssueComment(ref, "door");
-  recordDoorComment(db, ref, door.id, NOW);
-  const [draft, humanDoor] = (await github.viewIssue(ref)).comments;
+  github.scriptUnreadWriteOutput();
+  await expect(github.addIssueComment(ref, "lost door")).rejects.toThrow();
+  const [draft, lost] = (await github.viewIssue(ref)).comments;
   const edit = (comment_id: string, scope?: string) => run({ verb: "gh_issue_comment", args: { number: 1, comment_id, body: "replacement" } }, scope);
-  await expect(edit(humanDoor!.nodeId)).rejects.toThrow("door");
+  await expect(edit(lost!.nodeId)).rejects.toThrow("door");
+  recordDoorComment(db, ref, lost!.id, NOW);
+  await expect(edit(lost!.nodeId)).rejects.toThrow("door");
   github.scriptIssue(1, { title: "bug", body: "steps", comments: [{ ...draft!, editor: "owner", lastEditedAt: NOW.toISOString(), body: "human" }] });
   await expect(edit(draft!.nodeId, "comment_edit:agent")).rejects.toThrow("comment_edit:any");
   await edit(draft!.nodeId);

@@ -146,7 +146,7 @@ function sameEdit(a: IssueVersion["body"] | null, b: IssueVersion["body"] | null
   return a === null || b === null ? a === b : a.by === b.by && a.at === b.at && a.hash === b.hash;
 }
 
-/** The board's record decides a comment only while its author is still its writer —— someone else's edit makes it theirs. */
+/** ADR 0495 決定7: a matching replacement names the editing worker, even on another author's post. Only an unedited door post inherits door trust. */
 function judgeComment(comment: Issue["comments"][number], issue: Issue, fromDoor: boolean, fromWorker: boolean, editedByWorker: boolean): Judged {
   const writer = issueTextWriter(comment);
   if (comment.lastEditedAt === null && fromDoor) return { trusted: true, writer: "human_door" };
