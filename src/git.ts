@@ -1332,7 +1332,7 @@ export function refsOrAbsent(cwd: string, refs: readonly string[]): Map<string, 
 export function throwIfDangling(cwd: string, ref: string): void {
   let target = "";
   if (readingRefs(cwd, ref, () => gitAnswers(() => (target = git(cwd, "symbolic-ref", "--quiet", "--no-recurse", ref))))) {
-    throw new UnreadableRefError(`git could not read ${ref} in ${cwd} (it is a symbolic ref to ${target}, which does not resolve)`);
+    throw new UnreadableRefError(`git could not read ${ref} in ${cwd} (it is a symbolic ref to ${target}, which does not resolve: point it at a ref that exists, or delete it)`);
   }
 }
 

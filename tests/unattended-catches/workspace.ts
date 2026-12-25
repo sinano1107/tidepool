@@ -56,6 +56,7 @@ export default [
   { fn: "headValue", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "git's exit 1 means a detached HEAD; the rest is rethrown" },
   { fn: "compareRefsBeforeLanding", sites: ["catch reads WorkspaceRepoMismatchError; rethrows"], kind: "conformsOutOfSight", reason: "passes every failure on with its family; it only takes a remembered repo mismatch out of the gate's wrapper, because the human answers and the landing look for the bare type" },
   { fn: "remoteAgrees", sites: ["catch reads RemoteRepositoryMismatchError; rethrows"], kind: "readAfterWrite", reason: "every read of a workspace's destination may run it, also in a transaction after its first write (a memory write, giving up lost refs, handing a conflict to a human); `FAILED_READS.remoteAgreement` says what it counts" },
+  { fn: "untilRepaired", sites: ["catch reads UnreadableRefError; rethrows"], kind: "humanDoor", reason: "the answer that accepts a workspace's repair" },
   { fn: "keepAroundCandidates", sites: ["catch rewraps"], kind: "humanDoor", reason: "the answer that accepts a workspace's repair" },
   { fn: "fetchLostTargets>passThrough", sites: ["read WorkspaceRepoMismatchError", "read RemoteRepositoryMismatchError"], kind: "humanDoor", reason: "the answer that accepts a workspace's repair" },
   { fn: "fetchLostTargets>warm", sites: ["catch reads passThrough; rewraps; rethrows"], kind: "humanDoor", reason: "the answer that accepts a workspace's repair" },

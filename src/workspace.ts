@@ -3585,10 +3585,20 @@ export function compareAcceptanceRefs(db: Db, workspace: WorkspaceConfig, now: D
 function compareOrRefuse(db: Db, workspace: WorkspaceConfig, when: string, now: Date, refuse: (moved: RefsMovedError) => Error): void {
   if (!holdsBaseline(db, workspace.name)) return;
   try {
-    compareAndFoldBaseline(db, workspace, when, now);
+    untilRepaired(() => compareAndFoldBaseline(db, workspace, when, now));
   } catch (err) {
     if (!(err instanceof RefsMovedError)) throw err;
     throw refuse(err);
+  }
+}
+
+/** ADR 0427 決定4: 回答が読めない ref に当たったときの拒否 —— 出口は人間の手での修理だけで、場所の削除は勧めない。 */
+function untilRepaired<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (err) {
+    if (!(err instanceof UnreadableRefError)) throw err;
+    throw new UnreadableRefError(`${err.message}. Repair it by hand, then answer again.`, { cause: err });
   }
 }
 
@@ -5138,6 +5148,14 @@ export class RefsMovedError extends Error {
   static readonly [FAILURE_FAMILY]: FailureFamily = "refsMoved";
 }
 
+/** 基準 `baseline` と比べる今の全 ref。読めない ref があれば投げる —— ADR 0526 決定3: 一覧は行き先の無い symref を黙って落とすので、基準が持つ
+ *  ref がそうなっていれば「削除」でなく「読めない」。 */
+function refsBesideBaseline(workspace: WorkspaceConfig, baseline: ReadonlyMap<string, string>): Map<string, string> {
+  const current = refValues(currentRefs(workspace));
+  for (const ref of baseline.keys()) if (!current.has(ref)) throwIfDangling(workspace.path, ref);
+  return current;
+}
+
 /** ADR 0064 の不変条件の1つの比較器で、通れば2値行を畳む(ADR 0351 決定2・4): ref がすべて基準の値のままであることを要求する ——
  *  移動・削除・新規作成のいずれも違反で、削除が最も静かな破壊であるからこそ「動いたものだけを見る」綴りは選ばない(ADR 0064 決定2)。
  *  どの呼び手も何も除かない —— 解放も自分で書いた ref を書いた値で畳んでから比べる(ADR 0359 決定2・4 / ADR 0373 決定12)。通れば、落ちて残った2値行を ref が持つ側に畳む(ADR 0351 決定4)。
@@ -5146,9 +5164,7 @@ export class RefsMovedError extends Error {
  *  人間の修理手順がそのまま読める形になる。予告中の行は2値のまま載る。 */
 function compareAndFoldBaseline(db: Db, workspace: WorkspaceConfig, when: string, now: Date): ReadonlyMap<string, string> {
   const before = refValues(storedRefs(db, workspace.name));
-  const after = refValues(currentRefs(workspace));
-  // ADR 0526 決定3: 一覧は行き先の無い symref を黙って落とす —— 基準が持つ ref がそうなっていれば「削除」でなく「読めない」
-  for (const ref of before.keys()) if (!after.has(ref)) throwIfDangling(workspace.path, ref);
+  const after = refsBesideBaseline(workspace, before);
   const moved = [...new Set([...before.keys(), ...after.keys()])].filter((ref) => !baselineAllows(before.get(ref), after.get(ref)));
   if (moved.length > 0) {
     throw new RefsMovedError(
@@ -5309,11 +5325,12 @@ export function takeWorkspaceInFlightKey(db: Db, name: string): (() => void) | n
   return () => held.delete(name);
 }
 
-/** 戻す先: 基準と違う ref ごとに基準の値(予告中の行は予告の前の値)、空文字は消す。基準の行が無い名前は比べずに空 —— 戻す先が無い(ADR 0373 決定7)。 */
+/** 戻す先: 基準と違う ref ごとに基準の値(予告中の行は予告の前の値)、空文字は消す。基準の行が無い名前は比べずに空 —— 戻す先が無い(ADR 0373 決定7)。
+ *  読めない ref が1つでもあれば、戻す先も失われた ref も数えずに拒む(ADR 0427 決定4)。 */
 function restoreTargets(db: Db, workspace: WorkspaceConfig): { current: Map<string, string>; targets: Map<string, string> } {
   const stored = storedRefs(db, workspace.name);
   const baseline = refValues(stored);
-  const current = stored === "" ? new Map<string, string>() : refValues(currentRefs(workspace));
+  const current = stored === "" ? new Map<string, string>() : untilRepaired(() => refsBesideBaseline(workspace, baseline));
   const targets = new Map<string, string>();
   for (const ref of new Set([...baseline.keys(), ...current.keys()])) {
     if (!baselineAllows(baseline.get(ref), current.get(ref))) targets.set(ref, baselineValues(baseline.get(ref))[0]!);
@@ -5325,10 +5342,11 @@ function isSha(value: string): boolean {
   return value !== "" && symrefTarget(value) === undefined;
 }
 
-/** ADR 0373 決定4: 書き戻しが `ref` の今の値 `value` から keep-around に持ちうる sha —— symref の行(HEAD を含む)は名前なので持たず、`refs/stash` は reflog の各件。 */
+/** ADR 0373 決定4: 書き戻しが `ref` の今の値 `value` から keep-around に持ちうる sha —— symref の行(HEAD を含む)は名前なので持たず、`refs/stash` は reflog の各件。
+ *  今の値の無い `refs/stash` も reflog を確かめる —— 残っていれば、ref は消されたのでなく壊れている(ADR 0427 決定4、#3826)。 */
 function keepAroundCandidates(workspace: WorkspaceConfig, ref: string, value: string): string[] {
-  if (!isSha(value)) return [];
-  if (ref !== "refs/stash") return [value];
+  if (symrefTarget(value) !== undefined) return [];
+  if (ref !== "refs/stash") return isSha(value) ? [value] : [];
   try {
     return stashEntries(workspace.path);
   } catch (err) {

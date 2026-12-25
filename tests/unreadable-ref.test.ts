@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -15,7 +15,7 @@ import { Slot } from "../src/slot.js";
 import { getTask, registerTask } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
 import { foreignTaskBranches } from "../src/workbench.js";
-import { boardRefWriter, holdsBaseline, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, holdsBaseline, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, restoreBaseline, type WorkspaceConfig } from "../src/workspace.js";
 import { BROKEN, DANGLING, FORMS, KEEP } from "./broken-refs.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
@@ -207,6 +207,94 @@ it.each([...BROKEN, DANGLING])("%sを直すまで `repaired by hand` は ref を
   repair();
   await answer(db, reef, "repaired by hand");
   expect(getTask(db, question.id)!.status).toBe("done");
+});
+
+const refsOf = ({ path }: Pick<WorkspaceConfig, "path">) => git(path, "for-each-ref", "--format=%(objectname) %(refname)");
+/** The refusal of an answer. It names `ref`, asks for a repair by hand, and never for the removal of the place (ADR 0427 決定4). */
+async function refusedFor(db: Db, workspace: WorkspaceConfig, text: string, ref: string): Promise<void> {
+  const refused = (await answer(db, workspace, text).catch((err: unknown) => err)) as Error;
+  expect(refused).toBeInstanceOf(DomainError);
+  expect(refused.message).toContain(ref);
+  expect(refused.message).toContain(workspace.path);
+  expect(refused.message).toMatch(/(Repair it by hand|fix what git reports there), then answer again\.$/);
+  expect(refused.message).not.toMatch(/remove|re-clone/);
+  expect(getTask(db, quarantineQuestion(db, "workspace", workspace.name)!.id)!.status).toBe("todo");
+}
+
+const RESTORE = "restore the baseline";
+const GIVE_UP = "give up the lost refs and restore the baseline";
+
+/** A workspace in Quarantine with a branch the baseline does not have, for the board to remove. For `GIVE_UP`, `refs/heads/lost` and its commit are gone too. */
+async function toRestore(db: Db, text: string): Promise<{ reef: WorkspaceConfig; lost: { ref: string; sha: string }[] }> {
+  const reef = await place();
+  const sha = commitAfterMain(reef);
+  if (text === GIVE_UP) git(reef.path, "branch", "lost", sha);
+  await leaveBaseline(db, reef);
+  git(reef.path, "branch", "extra", "main");
+  if (text === GIVE_UP) {
+    git(reef.path, "branch", "-D", "lost");
+    rmSync(join(reef.path, ".git", "objects", sha.slice(0, 2), sha.slice(2)));
+  }
+  quarantineWorkspace(db, "reef", new Error("a human touched the checkout"), NOW);
+  return { reef, lost: text === GIVE_UP ? [{ ref: "refs/heads/lost", sha }] : [] };
+}
+
+it.each([RESTORE, GIVE_UP].flatMap((text) => [...BROKEN, DANGLING].map(([form, ref, breaks]) => [form, text, ref, breaks] as const)))("%sを直すまで `%s` は ref を名指して拒まれ、何も書かない。直した後は通り、読めなかった ref は失われた ref に数えない(ADR 0427 決定4、ADR 0409)", async (_, text, ref, breaks) => {
+  const db = board();
+  const { reef, lost } = await toRestore(db, text);
+  const before = refsOf(reef);
+  const repair = breaks(reef, ref);
+
+  await refusedFor(db, reef, text, ref);
+
+  repair();
+  expect(refsOf(reef)).toBe(before);
+  expect(listEventsOfKinds(db, ["baseline_restored", "lost_refs_accepted"])).toEqual([]);
+  await answer(db, reef, text);
+  expect(refsOf(reef)).not.toContain("refs/heads/extra");
+  expect(listEventsOfKinds(db, ["lost_refs_accepted"]).flatMap(({ payload }) => payload.lost)).toEqual(lost);
+});
+
+it("回答の途中で行き先の無い symref になった ref を、基準へ戻す手は「無い」と読んで書き戻さず、ref を名指して投げる", async () => {
+  const db = board();
+  const { reef } = await toRestore(db, RESTORE);
+  const before = refsOf(reef);
+  const repair = DANGLING[2](reef, KEEP);
+
+  expect(thrownBy(() => restoreBaseline(db, reef, NOW)).message).toMatch(new RegExp(`^git could not read ${KEEP} in .*Repair it by hand, then answer again\\.$`));
+
+  repair();
+  expect(refsOf(reef)).toBe(before);
+});
+
+const stashFile = ({ path }: WorkspaceConfig, under: "refs" | "logs/refs") => join(path, ".git", under, "stash");
+
+it.each<[form: string, inBaseline: boolean, breaks: (reef: WorkspaceConfig) => void]>([
+  ["基準に無い refs/stash にゴミが入り", false, (reef) => writeFileSync(stashFile(reef, "refs"), "garbage\n")],
+  ["基準に在る refs/stash の file だけが消え", true, (reef) => rmSync(stashFile(reef, "refs"))],
+])("%s、reflog が残っていれば、`restore the baseline` は keep-around を1つも書かずに拒まれ、reflog は残り、直した後は通る", async (_, inBaseline, breaks) => {
+  const db = board();
+  const reef = await place();
+  const stash = (body: string) => {
+    writeFileSync(join(reef.path, "README.md"), body);
+    git(reef.path, "stash", "push", "--quiet");
+  };
+  if (inBaseline) stash("first\n");
+  await leaveBaseline(db, reef);
+  if (!inBaseline) stash("first\n");
+  stash("second\n");
+  quarantineWorkspace(db, "reef", new Error("a human touched the checkout"), NOW);
+  const [before, reflog, top] = [refsOf(reef), readFileSync(stashFile(reef, "logs/refs"), "utf8"), git(reef.path, "rev-parse", "refs/stash")];
+  const entries = git(reef.path, "stash", "list", "--format=%H").split("\n");
+  breaks(reef);
+
+  await refusedFor(db, reef, RESTORE, "refs/stash");
+
+  expect(readFileSync(stashFile(reef, "logs/refs"), "utf8")).toBe(reflog);
+  writeFileSync(stashFile(reef, "refs"), `${top}\n`);
+  expect(refsOf(reef)).toBe(before);
+  await answer(db, reef, RESTORE);
+  for (const sha of entries) expect(refsOf(reef)).toContain(`${sha} refs/keep-around/${sha}`);
 });
 
 it("行き先の無い `origin/HEAD` が残る workspace では、最初の撮りも、後の pickup と解放も、着地の比較も今どおり通る", async () => {
