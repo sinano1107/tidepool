@@ -1279,7 +1279,7 @@ class EarlierVersionCompletionError extends NamedPlaceSideError {
 export class NamedPlaceFetchError extends NamedPlaceSideError {}
 
 /** ADR 0411 決定2・3: 作業台の tip の検証を通った写し(名前の場所の objects を借りる、`judgeWorkbench`)で名前の場所の値と比べる手 `compare` を
- *  撃つ —— 終了コードのある git の道具の失敗と読めない ref(ADR 0427 決定3)は名前の場所の側、ほか(上限超過・host の失敗・起動できない git・
+ *  撃つ —— 終了コードのある git の道具の失敗と読めない ref(ADR 0526 決定1)は名前の場所の側、ほか(上限超過・host の失敗・起動できない git・
  *  型のある失敗)はそのまま。 */
 function comparedWithNamedPlace<T>(named: WorkspaceConfig, compare: () => T): T {
   try {

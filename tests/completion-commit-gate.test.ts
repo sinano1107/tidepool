@@ -609,16 +609,9 @@ it.each(FORMS)("他の task のブランチが名前の場所で%sなら、そ�
   git(place.path, "merge", "--quiet", "--no-ff", "-m", "take in the other task", "FETCH_HEAD");
   const repair = breaks(named, `refs/heads/task/${other.id}`);
 
-  const failed = (() => {
-    try {
-      return recordTaskCheckoutTip(db!, place, task.id, NOW);
-    } catch (err) {
-      return err as Error;
-    }
-  })();
-
-  expect(failed).toBeInstanceOf(NamedPlaceFetchError);
-  expect((failed as Error).message).toContain(`refs/heads/task/${other.id}`);
+  expect(() => recordTaskCheckoutTip(db!, place, task.id, NOW)).toThrow(
+    expect.objectContaining({ constructor: NamedPlaceFetchError, message: expect.stringContaining(`refs/heads/task/${other.id}`) }),
+  );
   repair();
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(fork);
 });

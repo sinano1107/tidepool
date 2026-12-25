@@ -21,7 +21,7 @@ import {
   publishWorkspace,
   WorkspaceAlreadyPublishedError,
 } from "../src/workspace-create.js";
-import { FORMS } from "./broken-refs.js";
+import { DANGLING, FORMS } from "./broken-refs.js";
 import { type FakeBroker, issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient, unusedLanding } from "./fakes.js";
 import { startGitHttpRemote } from "./git-http-remote.js";
@@ -676,7 +676,11 @@ describe("publishWorkspace: 3つの拒否(ADR 0066 決定5 / issue #285)", () =>
   });
 
   // ADR 0427 決定1・3: 読めない ref は「無い」でなく「分からない」—— 扉が名指して拒み、Quarantine は立てない
-  it.each(FORMS.flatMap(([form, breaks]) => ["refs/heads/main", "refs/remotes/origin/main", "refs/heads/task/abc123"].map((ref) => [form, ref, breaks] as const)))(
+  // ADR 0526 決定3: 行き先の無い symref は、publish 自身が読み書きする写しのときだけ拒む
+  it.each([
+    ...FORMS.flatMap(([form, breaks]) => ["refs/heads/main", "refs/remotes/origin/main", "refs/heads/task/abc123"].map((ref) => [form, ref, breaks] as const)),
+    [DANGLING[0], "refs/remotes/origin/main", DANGLING[2]] as const,
+  ])(
     "%sで %s が読めなければ、origin を足す前にそれを名指して拒み、痕跡を残さない",
     async (_, ref, breaks) => {
       const { registryDir, deps, checkout } = await makeBoard();
@@ -686,7 +690,7 @@ describe("publishWorkspace: 3つの拒否(ADR 0066 決定5 / issue #285)", () =>
       const before = git(registryDir, "rev-parse", "HEAD");
       breaks({ path: checkout }, ref);
 
-      const refused = await publishWorkspace({ name: "sandbox", repo: dest }, deps).then(() => undefined, (err: Error) => err);
+      const refused = await publishWorkspace({ name: "sandbox", repo: dest }, { ...deps, boardState: { homeId: "this-board-home" } }).then(() => undefined, (err: Error) => err);
 
       expect(refused?.message).toMatch(/^git could not read /);
       expect(refused?.message).toContain(ref);

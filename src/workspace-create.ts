@@ -865,7 +865,8 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
   // 無ければ `remote add` の手前で落ちる —— refspec の無い push を撃たない
   const branch = protectedBranch({ ...declaration, branch: fresh.branch });
   const protectedRef = `refs/heads/${branch}`;
-  const sha = refsOrAbsent(dir, [protectedRef]).get(protectedRef);
+  // ADR 0526 決定3: 写しも名指して読む —— 行き先の無い symref は下の `readCopies` の一覧に出ず、印を残した後の `writeBoardRefs` で初めて落ちる
+  const sha = refsOrAbsent(dir, [protectedRef, remoteTrackingRef(branch)]).get(protectedRef);
   if (!sha) throw new ProtectedBranchMissingError(name, branch, dir);
   // ADR 0066 決定5 の Status 追記(#3197): 巻き戻しの戻す先は、書く前に checkout にあった写しの値。基準の行は使わない —— 落ちて
   // 残った行は次の比較まで残り(ADR 0351 決定4)、次の予告はその上に重なる(ADR 0373 決定3・5)ので、行からは戻す先が1つに決まらない
