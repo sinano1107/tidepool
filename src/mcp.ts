@@ -20,7 +20,7 @@ import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from 
 import { CheckoutUnreadableError, CopyOverLimitError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
-import { commentEditScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
+import { editScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
@@ -395,6 +395,9 @@ function githubToolConfig<V extends GitHubVerb, P extends Record<(typeof GITHUB_
   const opened = (GITHUB_VERB_OPERATIONS[verb] as readonly (typeof GITHUB_VERB_OPERATIONS)[V][number][]).filter((operation) => open.includes(operation)).map((operation) => parts[operation]);
   return { description: opened.map((part) => part.description).join(" "), inputSchema: Object.assign({}, ...opened.map((part) => part.inputSchema)) };
 }
+
+/** Whose text each edit scope reaches, as the verbs' descriptions say it (ADR 0495 決定2・3). */
+const EDIT_SCOPE_WRITERS = { session: "this session", task: "this task", agent: "you, in any task", any: "anyone" };
 
 /** ADR 0451 決定4: pickup uses the same surface as tools/list, limited to the repo of the issue it is showing. */
 export function surfacedGitHubOperations(deps: GitHubVerbDeps, task: Task | undefined, issueRepo?: string): GitHubOperation[] {
@@ -1643,7 +1646,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
   if (githubVerbs.includes("gh_issue_comment")) {
-    const scope = commentEditScope(githubOperations);
+    const scope = editScope(githubOperations, "comment_edit");
     const append = githubOperations.includes("issue_comment");
     const commentId = z.string().min(1);
     server.registerTool(
@@ -1651,12 +1654,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       {
         description: [
           append && "Post a comment on an issue of this repository by number.",
-          scope && `Pass comment_id from gh_issue_view to replace a comment (${scope}, up to ${{
-            "comment_edit:session": "this session",
-            "comment_edit:task": "this task",
-            "comment_edit:agent": "your own comments across tasks",
-            "comment_edit:any": "any writer",
-          }[scope]}). Board door comments are protected.`,
+          scope && `Pass comment_id from gh_issue_view to replace a comment last written by ${EDIT_SCOPE_WRITERS[scope]} (comment_edit:${scope}). Board door comments are protected.`,
           "The board appends a line naming you and this task and returns the comment's id and URL.",
         ].filter(Boolean).join(" "),
         inputSchema: {
@@ -1666,6 +1664,29 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         },
       },
       async (args) => githubVerb({ verb: "gh_issue_comment", args }),
+    );
+  }
+  const issueEditScope = editScope(githubOperations, "issue_edit");
+  if (issueEditScope) {
+    server.registerTool(
+      "gh_issue_edit",
+      {
+        description:
+          "Edit an issue of this repository by number, like `gh issue edit`, and return its number and URL. title and body replace the current text; " +
+          "add_label and remove_label take labels the repository already has. " +
+          `You can change what was last written by ${EDIT_SCOPE_WRITERS[issueEditScope]} (issue_edit:${issueEditScope}): the title and the body go by their last editor, ` +
+          "each label by who last added or removed it, and a label nobody has touched by who filed the issue. If any field is refused, nothing is edited. " +
+          "When you replace the body, the board ends it with a line naming you and this task, in place of the line it had. " +
+          "not_edited, when present, lists the fields that failed after the others were edited, with the reason: pass only those again.",
+        inputSchema: {
+          number: z.number().int().positive(),
+          title: z.string().optional(),
+          body: z.string().optional(),
+          add_label: z.array(z.string()).optional(),
+          remove_label: z.array(z.string()).optional(),
+        },
+      },
+      async (args) => githubVerb({ verb: "gh_issue_edit", args }),
     );
   }
 

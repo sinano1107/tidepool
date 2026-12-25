@@ -36,12 +36,15 @@ import type {
   CommitChecks,
   CreatedIssue,
   CreatePrInput,
+  EditedIssue,
   ForkPrCredentialSetting,
   FoundPr,
   GitHubClient,
   Issue,
   IssueComment,
   IssueDraft,
+  IssueLabelEvent,
+  IssueLabels,
   IssueListItem,
   IssueReadRef,
   IssueRef,
@@ -1156,6 +1159,49 @@ export class FakeGitHubClient implements GitHubClient {
     return comment.lastEditedAt!;
   }
 
+  /** Each issue's label changes, oldest first; a label is on the issue when its last change labeled it. */
+  private labelEvents = new Map<number, IssueLabelEvent[]>();
+  private nextLabelEventId = 5000;
+  private issueEditFailure: Error | null = null;
+
+  /** Someone adds or removes a label on GitHub —— by default the login that writes scripted issues. */
+  scriptLabelChange(number: number, action: IssueLabelEvent["action"], label: string, actor: string | null = FAKE_ISSUE_WRITER): void {
+    this.labelEvents.set(number, [...(this.labelEvents.get(number) ?? []), { id: this.nextLabelEventId++, action, label, actor }]);
+  }
+
+  /** Makes every title and body edit fail from here on. Pass null to clear. */
+  scriptIssueEditFailure(err: Error | null): void {
+    this.issueEditFailure = err;
+  }
+
+  async readIssueLabels(ref: IssueReadRef): Promise<IssueLabels> {
+    await this.ghGate();
+    const events = this.labelEvents.get(ref.number) ?? [];
+    const last = new Map(events.map(({ label, action }) => [label, action]));
+    return { names: [...last].filter(([, action]) => action === "labeled").map(([label]) => label), events };
+  }
+
+  /** Like GitHub, a label already in the asked state makes no event. */
+  async changeIssueLabels(ref: IssueReadRef, change: "add" | "remove", labels: string[]): Promise<void> {
+    await this.ghGate();
+    const unknown = labels.find((name) => !GITHUB_DEFAULT_LABELS.includes(name.toLowerCase()));
+    if (unknown !== undefined) throw new UnknownLabelError(unknown);
+    const { names } = await this.readIssueLabels(ref);
+    for (const label of labels.map((name) => name.toLowerCase())) {
+      if (names.includes(label) !== (change === "add")) this.scriptLabelChange(ref.number, change === "add" ? "labeled" : "unlabeled", label, BOARD_APP_LOGIN);
+    }
+  }
+
+  async editIssue(ref: IssueReadRef, { title, body }: { title?: string; body?: string }): Promise<EditedIssue> {
+    await this.ghGate();
+    if (this.issueEditFailure) throw this.issueEditFailure;
+    const issue = this.issues.get(ref.number)!;
+    const editedAt = new Date().toISOString();
+    if (title !== undefined && title !== issue.title) Object.assign(issue, { title, titleRenamed: { by: BOARD_APP_LOGIN, at: editedAt } });
+    if (body !== undefined && body !== issue.body) Object.assign(issue, { body, editor: BOARD_APP_LOGIN, lastEditedAt: editedAt });
+    return { title: issue.title, body: issue.body, editedAt };
+  }
+
   /** Like GitHub, the posted comment joins the scripted issue's thread under the App's name (ADR 0451 決定2); a number with nothing
    *  scripted is not found, as gh answers it. */
   async addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment> {
@@ -1207,6 +1253,7 @@ export class FakeGitHubClient implements GitHubClient {
     let number = this.nextNumber++;
     while (this.issues.has(number)) number = this.nextNumber++;
     this.scriptIssue(number, { title: draft.title, body: draft.body, author: BOARD_APP_LOGIN, comments: [] });
+    for (const label of draft.label) this.scriptLabelChange(number, "labeled", label.toLowerCase(), BOARD_APP_LOGIN);
     if (this.unreadWriteOutput) throw new UnreadIssueUrlError("done");
     return { number, url: `https://github.com/${repo}/issues/${number}` };
   }

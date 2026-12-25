@@ -146,6 +146,27 @@ export interface PostedComment {
   url: string;
 }
 
+/** An issue's title and body as an edit left them, and the edit's time. */
+export interface EditedIssue {
+  title: string;
+  body: string;
+  editedAt: string;
+}
+
+/** One change of a label in the issue's timeline; `label` is the name at that time, which a rename does not rewrite. */
+export interface IssueLabelEvent {
+  id: number;
+  action: "labeled" | "unlabeled";
+  label: string;
+  actor: string | null;
+}
+
+/** The labels now on an issue, and every label change oldest first. */
+export interface IssueLabels {
+  names: string[];
+  events: IssueLabelEvent[];
+}
+
 /** ADR 0450 決定1 / ADR 0451 決定9: the view verb needs the same texts and roles as pickup, plus its URL and stable node IDs. */
 export interface IssueView extends Issue, IssueListItem {
   comments: Array<IssueComment & { nodeId: string }>;
@@ -409,6 +430,14 @@ export interface GitHubClient {
    *  not have throws `IssueGoneError` `not_found`. */
   addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment>;
   editIssueComment(ref: IssueReadRef, id: number, body: string): Promise<string>;
+  /** Replaces the issue's title, body or both in one request. Text equal to the current one is not an edit to GitHub, and the answer then
+   *  carries the previous edit's time (measured on issue #4590) —— the caller leaves it out. */
+  editIssue(ref: IssueReadRef, text: { title?: string; body?: string }): Promise<EditedIssue>;
+  /** The issue's labels and who changed each (ADR 0495 決定3). */
+  readIssueLabels(ref: IssueReadRef): Promise<IssueLabels>;
+  /** Adds or removes labels, one direction per call: gh runs the two as parallel mutations, so an unknown name in one would not stop the
+   *  other (gh v2.105.0 pkg/cmd/pr/shared/editable_http.go). `UnknownLabelError` means nothing was changed. */
+  changeIssueLabels(ref: IssueReadRef, change: "add" | "remove", labels: string[]): Promise<void>;
   /** Files an issue on the declared repo (the create verb, ADR 0450 決定1). A label the repo does not have throws `UnknownLabelError`. */
   createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue>;
   /** Makes issue `ref` wait for issue `blocker` of the same repo (ADR 0495 決定1). */
@@ -509,6 +538,11 @@ function stderrOf(err: unknown): string {
 /** A failed child's stdout —— `gh api graphql` still prints the data of a response carrying `errors[]`. */
 function stdoutOf(err: unknown): string {
   return (err as { stdout?: Buffer | string }).stdout?.toString() ?? "";
+}
+
+/** gh's label flags are pflag StringSlices, each read as one CSV line (pflag v1.1.0 string_slice.go): a quoted field arrives as one label. */
+function labelFlags(flag: string, labels: string[]): string[] {
+  return labels.flatMap((name) => [flag, `"${name.replaceAll('"', '""')}"`]);
 }
 
 /** `gh api graphql`'s variables for one issue of the declared repo. */
@@ -1076,6 +1110,34 @@ export class GhCliClient implements GitHubClient {
     return edited.updated_at;
   }
 
+  async editIssue(ref: IssueReadRef, text: { title?: string; body?: string }): Promise<EditedIssue> {
+    const repo = await this.warmDeclaredRepo(ref.workspace, "gh api");
+    const send = await this.prepareSpawn(repo, ref.workspace, ref, { stdin: JSON.stringify(text) });
+    const output = await send(["api", `repos/${repo}/issues/${ref.number}`, "--method", "PATCH", "--input", "-"]);
+    const edited: { number: number; title: string; body: string | null; updated_at: string } = JSON.parse(output);
+    if (edited.number !== ref.number || typeof edited.updated_at !== "string") throw new Error("unexpected issue edit response");
+    return { title: edited.title, body: edited.body ?? "", editedAt: edited.updated_at };
+  }
+
+  async readIssueLabels(ref: IssueReadRef): Promise<IssueLabels> {
+    const repo = await this.warmDeclaredRepo(ref.workspace, "gh api");
+    const lines = async (path: string, jq: string) =>
+      (await this.run(["api", "--paginate", `repos/${repo}/issues/${ref.number}/${path}?per_page=100`, "--jq", jq], repo, ref.workspace, ref)).split("\n").filter(Boolean);
+    const events = await lines("timeline", '.[] | select(.event == "labeled" or .event == "unlabeled") | {id, action: .event, label: .label.name, actor: .actor.login}');
+    return { names: await lines("labels", ".[].name"), events: events.map((line) => JSON.parse(line) as IssueLabelEvent) };
+  }
+
+  async changeIssueLabels(ref: IssueReadRef, change: "add" | "remove", labels: string[]): Promise<void> {
+    try {
+      // not the REST API, which silently creates a label the repo does not have
+      await this.gh(ref.workspace, ["issue", "edit", String(ref.number), ...labelFlags(`--${change}-label`, labels)], ref);
+    } catch (err) {
+      const unknown = /failed to update \S+: '(.*)' not found/.exec(stderrOf(err))?.[1];
+      if (unknown !== undefined) throw new UnknownLabelError(unknown);
+      throw err;
+    }
+  }
+
   async addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment> {
     let output: string;
     try {
@@ -1094,9 +1156,7 @@ export class GhCliClient implements GitHubClient {
   async createIssue(ref: RepoRef, { title, body, label }: IssueDraft): Promise<CreatedIssue> {
     let output: string;
     try {
-      // `--label` is a pflag StringSlice read as one CSV line (pflag v1.1.0 string_slice.go): a quoted field arrives as one label
-      const labels = label.flatMap((name) => ["--label", `"${name.replaceAll('"', '""')}"`]);
-      output = await this.gh(ref.workspace, ["issue", "create", "--title", title, "--body-file", "-", ...labels], undefined, { stdin: body });
+      output = await this.gh(ref.workspace, ["issue", "create", "--title", title, "--body-file", "-", ...labelFlags("--label", label)], undefined, { stdin: body });
     } catch (err) {
       const unknown = /could not add label: '(.*)' not found/.exec(stderrOf(err))?.[1];
       if (unknown !== undefined) throw new UnknownLabelError(unknown);

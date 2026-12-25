@@ -19,7 +19,7 @@ import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
 import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
-import { classifyIssueTrust, commentRecords, type IssueExpansion, type IssueVersion, issueVersionOf } from "./issue-trust.js";
+import { classifyIssueTrust, commentRecords, type IssueExpansion, type IssueVersion, issueRecords, issueVersionOf } from "./issue-trust.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
@@ -1555,15 +1555,10 @@ export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issue
     const editor = lastWriter(comment);
     if (editor) workerCommentEdits.set(comment.id, editor);
   }
-  // ADR 0450 決定3・6: 引き受けた session の agent を名指す。
-  const workerVerbIssue = db.prepare(
-    `SELECT call.task_id, pickup.actor_id AS agent
-     FROM github_verb_calls call JOIN events pickup ON pickup.id = call.session_id
-     WHERE call.issue_repo = ? AND call.issue_number = ? AND call.verb = 'gh_issue_create'`,
-  ).get(ref.issueRepo, ref.number) as { task_id: string; agent: string } | undefined;
+  const records = issueRecords(db, ref);
   return classifyIssueTrust(issue, {
     doorCommentIds,
-    workerVerbIssue,
+    workerVerbText: { title: records.titleWriter(issue), body: records.bodyWriter(issue) },
     workerVerbComments: originals,
     workerCommentEdits,
     issueVerbVisible,

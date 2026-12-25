@@ -11,4 +11,5 @@ export default [
   { fn: "GhCliClient.readDuplicateOf", sites: ["catch folds; rethrows"], kind: "agentVerb", reason: "the verb that views an issue" },
   { fn: "GhCliClient.addIssueComment", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the gone issue's type on gh's `could not resolve`; the rest is rethrown" },
   { fn: "GhCliClient.createIssue", sites: ["catch rewraps; rethrows"], kind: "agentVerb", reason: "the verb that creates an issue" },
+  { fn: "GhCliClient.changeIssueLabels", sites: ["catch rewraps; rethrows"], kind: "agentVerb", reason: "the verb that edits an issue" },
 ] satisfies Exception[];
