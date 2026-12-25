@@ -21,6 +21,7 @@ import {
   publishWorkspace,
   WorkspaceAlreadyPublishedError,
 } from "../src/workspace-create.js";
+import { DANGLING, FORMS } from "./broken-refs.js";
 import { type FakeBroker, issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient, unusedLanding } from "./fakes.js";
 import { startGitHttpRemote } from "./git-http-remote.js";
@@ -672,6 +673,45 @@ describe("publishWorkspace: 3つの拒否(ADR 0066 決定5 / issue #285)", () =>
 
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
     expect(() => git(checkout, "remote", "get-url", "origin")).toThrow();
+  });
+
+  // ADR 0427 決定1・3: 読めない ref は「無い」でなく「分からない」—— 扉が名指して拒み、Quarantine は立てない
+  // ADR 0526 決定3: 行き先の無い symref は、publish 自身が読み書きする写しのときだけ拒む
+  it.each([
+    ...FORMS.flatMap(([form, breaks]) => ["refs/heads/main", "refs/remotes/origin/main", "refs/heads/task/abc123"].map((ref) => [form, ref, breaks] as const)),
+    [DANGLING[0], "refs/remotes/origin/main", DANGLING[2]] as const,
+  ])(
+    "%sで %s が読めなければ、origin を足す前にそれを名指して拒み、痕跡を残さない",
+    async (_, ref, breaks) => {
+      const { registryDir, deps, checkout } = await makeBoard();
+      git(checkout, "branch", "task/abc123");
+      git(checkout, "update-ref", "refs/remotes/origin/main", "main");
+      const dest = await makeDestination();
+      const before = git(registryDir, "rev-parse", "HEAD");
+      breaks({ path: checkout }, ref);
+
+      const refused = await publishWorkspace({ name: "sandbox", repo: dest }, { ...deps, boardState: { homeId: "this-board-home" } }).then(() => undefined, (err: Error) => err);
+
+      expect(refused?.message).toMatch(/^git could not read /);
+      expect(refused?.message).toContain(ref);
+      expect(refused?.message).toContain(checkout);
+      expect(() => git(checkout, "remote", "get-url", "origin")).toThrow();
+      expect(remoteBranches(dest)).toEqual([]);
+      expect(readBelongingMark(checkout)).toBeUndefined();
+      expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
+      expect(quarantineQuestion(deps.db, "workspace", "sandbox")).toBeUndefined();
+    },
+  );
+
+  // ADR 0526 決定3
+  it("行き先の無い `origin/HEAD` が残る checkout でも publish は通る", async () => {
+    const { deps, checkout } = await makeBoard();
+    git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/renamed-away");
+    const dest = await makeDestination();
+
+    await publishWorkspace({ name: "sandbox", repo: dest }, deps);
+
+    expect(remoteBranches(dest)).toEqual(["main"]);
   });
 
   // ADR 0406 決定2: 宛先の判定は最初の副作用(到達性の probe・remote add)の手前 —— 後で落ちると checkout の `.git/config` に token が残る

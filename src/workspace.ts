@@ -124,6 +124,8 @@ import {
   readCheckoutRemote,
   readingRefs,
   refsOrAbsent,
+  refsUnder,
+  refValues,
   resolvedCommit,
   restoreRecordedWorktreeEntries,
   type SparsePolicy,
@@ -132,6 +134,7 @@ import {
   stagingHostStep,
   stashEntries,
   throwIfDangling,
+  UnreadableRefError,
   type WorktreeChange,
   WorktreeStatusError,
   withBoardGit,
@@ -988,11 +991,7 @@ function startResolverMerge(checkout: string): void {
 
 /** ADR 0427 決定1・2・6: 読めなかった ref を取り置きが無いと扱わない。fetch の広告で隠れた ref も名前の場所で列挙する。 */
 function listKeptRefs(named: WorkspaceConfig, prefix: string): BoardRef[] {
-  const refs = gitListing(named.path, ["for-each-ref", "--format=%(refname) %(objectname)", prefix]);
-  return refs.split("\n").filter(Boolean).map((line) => {
-    const [ref, value] = line.split(" ") as [string, string];
-    return { ref, value };
-  });
+  return [...refsUnder(named.path, prefix)].map(([ref, value]) => ({ ref, value }));
 }
 
 /** checkout が差分を読む task(`read`)。ADR 0457 決定1: work は自分、親を持つ review は修理子がまだ無ければ親。ADR 0468 決定2: RCA と
@@ -1279,13 +1278,14 @@ class EarlierVersionCompletionError extends NamedPlaceSideError {
 export class NamedPlaceFetchError extends NamedPlaceSideError {}
 
 /** ADR 0411 決定2・3: 作業台の tip の検証を通った写し(名前の場所の objects を借りる、`judgeWorkbench`)で名前の場所の値と比べる手 `compare` を
- *  撃つ —— 終了コードのある git の道具の失敗は名前の場所の側、ほか(上限超過・host の失敗・起動できない git・型のある失敗)はそのまま。 */
+ *  撃つ —— 終了コードのある git の道具の失敗と読めない ref(ADR 0526 決定1)は名前の場所の側、ほか(上限超過・host の失敗・起動できない git・
+ *  型のある失敗)はそのまま。 */
 function comparedWithNamedPlace<T>(named: WorkspaceConfig, compare: () => T): T {
   try {
     return compare();
   } catch (cause) {
     // 起動できなかった・cwd が無い git(終了コードが無い)は包まない
-    if (!(cause instanceof GitToolError) || typeof cause.status !== "number") throw cause;
+    if (!(cause instanceof UnreadableRefError) && !(cause instanceof GitToolError && typeof cause.status === "number")) throw cause;
     throw new NamedPlaceFetchError(`workspace ${named.name}: the board cannot compare the workbench's tip with the named workspace: ${cause.message}`, { cause });
   }
 }
@@ -2717,7 +2717,7 @@ type TaskRange = "every task" | "unsettled or landing-waiting";
  *  今の値にある(保護ブランチへ書く入口では書く先、`task/*` へ書く入口では足す値)ので、範囲に入っても拒まない。worker の tip(ADR 0417)は
  *  名前の場所へ運んだ後に名前の場所で数える —— `verified` に名前の場所を渡す(検証済みの写しに objects を借りさせない、ADR 0412 決定2)。 */
 function otherTaskBranches(db: Db, named: WorkspaceConfig, verified: string, tip: string, excluded: string[], range: TaskRange): string[] {
-  const branches = refValues(git(named.path, "for-each-ref", "--format=%(objectname) %(refname:strip=2)", "refs/heads/task/"));
+  const branches = new Map([...refsUnder(named.path, "refs/heads/task/")].map(([ref, sha]) => [shortRef(ref), sha]));
   if (range === "unsettled or landing-waiting") {
     for (const branch of [...branches.keys()]) if (!unsettledOrLandingWaiting(db, taskIdOfBranch(branch))) branches.delete(branch);
   }
@@ -4582,8 +4582,13 @@ function taskRefsAtFixing(workspace: WorkspaceConfig): Map<string, { value: stri
   }));
 }
 
-function readRefSnapshotValue(workspace: WorkspaceConfig, ref: string): string {
-  return refValues(git(workspace.path, "for-each-ref", "--count=1", REF_SNAPSHOT_FORMAT, ref)).get(ref) ?? "";
+/** 基準の行と同じ綴りの、1つの ref の値、無ければ空文字。読めなければ「無い」と答えずに投げる(ADR 0526 決定2・3)。 */
+function readRefSnapshotValue({ path }: WorkspaceConfig, ref: string): string {
+  const value = readingRefs(path, ref, () => refValues(git(path, "for-each-ref", "--count=1", REF_SNAPSHOT_FORMAT, ref)).get(ref));
+  if (value !== undefined) return value;
+  everyRef(path);
+  throwIfDangling(path, ref);
+  return "";
 }
 
 function currentRefs(workspace: WorkspaceConfig): string {
@@ -5105,17 +5110,6 @@ function storedRefs(db: Db, workspaceName: string): string {
   // 行無しと NULL は空文字: 解放では比較が違反として止まる(ADR 0064 決定6)。pickup・作業台を開く操作・着地で最初に触れるときと
   // Quarantine の受理は「まだ基準を持ったことがない」と読む(ADR 0351 決定2 / ADR 0370 決定1 / ADR 0383 決定2)。
   return row?.ref_snapshot ?? "";
-}
-
-/** `"<値> <refname>"` の行の集まりを refname → 値 に。値は objectname、symref の行では `symref=<指し先>`、盤面が
- *  予告している行では `<old>|<new>`(ADR 0243 決定1)。無い側は空文字で綴る —— 作成の予告は `|<new>` になる。 */
-export function refValues(snapshot: string): Map<string, string> {
-  return new Map(
-    snapshot
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => [line.slice(line.indexOf(" ") + 1), line.slice(0, line.indexOf(" "))]),
-  );
 }
 
 /** 基準の行の値が持つ値の集まり: 1値、予告中なら `<old>|<new>` の2値(ADR 0243 決定1)。 */

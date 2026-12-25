@@ -1,10 +1,11 @@
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEventsOfKinds } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
+import { judgedTip, judgeIntakeInstructions } from "../src/instruction-stop.js";
 import { assertLandingRefs } from "../src/landing.js";
 import { conventionCheckoutPath } from "../src/pickup-predicates.js";
 import { openQuarantineValues } from "../src/quarantine.js";
@@ -13,9 +14,11 @@ import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { getTask, registerTask } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
-import { boardRefWriter, holdsBaseline, openInterviewRoom, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
+import { foreignTaskBranches } from "../src/workbench.js";
+import { boardRefWriter, holdsBaseline, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
+import { BROKEN, DANGLING, FORMS, KEEP } from "./broken-refs.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0427 / ADR 0526: a ref git could not read is "unreadable", never "absent". What git itself answers to each form of damage is in #3913.
@@ -23,7 +26,6 @@ import { tempDir } from "./temp-dir.js";
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 const NOW = new Date("2026-12-25T00:00:00.000Z");
-const KEEP = "refs/heads/keep";
 
 function board(): Db {
   const db = openDb(":memory:");
@@ -47,50 +49,6 @@ async function rested(db: Db, name?: string): Promise<WorkspaceConfig> {
   await leaveBaseline(db, workspace);
   return workspace;
 }
-
-/** Breaks `ref` in a place; the result repairs it by hand. */
-type Break = (workspace: Pick<WorkspaceConfig, "path">, ref: string) => () => void;
-
-const looseHolding = (content: string): Break => ({ path }, ref) => {
-  const sha = git(path, "rev-parse", ref);
-  const file = join(path, ".git", ref);
-  writeFileSync(file, content);
-  return () => writeFileSync(file, `${sha}\n`);
-};
-
-const withoutPermission: Break = ({ path }, ref) => {
-  const file = join(path, ".git", ref);
-  chmodSync(file, 0o000);
-  return () => chmodSync(file, 0o644);
-};
-
-/** Packs every ref and spoils the sha on the line of `ref`. */
-const packedLine: Break = ({ path }, ref) => {
-  git(path, "pack-refs", "--all");
-  const packed = join(path, ".git", "packed-refs");
-  const whole = readFileSync(packed, "utf8");
-  writeFileSync(packed, whole.replace(new RegExp(`^[0-9a-f]+ ${ref}$`, "m"), `zzzz ${ref}`));
-  return () => writeFileSync(packed, whole);
-};
-
-const danglingSymref: Break = ({ path }, ref) => {
-  const sha = git(path, "rev-parse", ref);
-  git(path, "symbolic-ref", ref, "refs/heads/gone");
-  return () => void git(path, "update-ref", "--no-deref", ref, sha);
-};
-
-type Damage = [form: string, ref: string, breaks: Break];
-
-/** The damage that makes the whole place unreadable, whichever of its refs is read. */
-const BROKEN: Damage[] = [
-  ["ゴミの入った loose ref", KEEP, looseHolding("garbage\n")],
-  ["空の loose ref", KEEP, looseHolding("")],
-  // root reads a file without permission, so nothing breaks
-  ...(process.getuid?.() === 0 ? [] : [["権限で読めない loose ref", KEEP, withoutPermission] satisfies Damage]),
-  ["packed-refs の先頭の壊れた行", "refs/heads/aaa", packedLine],
-  ["packed-refs の途中の壊れた行", KEEP, packedLine],
-];
-const DANGLING: Damage = ["行き先の無い symref", KEEP, danglingSymref];
 
 function thrownBy(run: () => unknown): Error {
   try {
@@ -138,7 +96,7 @@ it.each(BROKEN)("最初の撮りは、%sがあれば基準を残さずに止ま�
   expect(holdsBaseline(db, "reef")).toBe(true);
 });
 
-const [garbage] = BROKEN as [Damage, ...Damage[]];
+const garbage = BROKEN[0]!;
 
 it("pickup が読めない ref に当たれば、workspace の Quarantine が1つ立ち、task は todo へ戻る", async () => {
   const db = board();
@@ -191,6 +149,36 @@ it("解放が読めない ref に当たれば、「削除された」と言わ�
   expect(openQuarantineValues(db, "workspace")).toEqual(["reef"]);
   const { purpose } = quarantineQuestion(db, "workspace", "reef")!;
   expect(purpose).toContain(KEEP);
+  expect(purpose).not.toContain("refs changed");
+});
+
+/** The forms, and a task branch that points nowhere: that ref is the one being read (ADR 0526 決定3). */
+const OWN_BRANCH = [...FORMS, [DANGLING[0], DANGLING[2]] as const];
+
+it.each(OWN_BRANCH)("session の間に task 自身のブランチが%sになれば、完了の門は「動いた」「無い」と言わずに ref を名指して投げる", async (_, breaks) => {
+  const db = board();
+  const reef = await place();
+  const task = work(db, "its own branch breaks");
+  const run = await prepareAtPickup(db, reef, task);
+  breaks(reef, `refs/heads/task/${task.id}`);
+
+  const { message } = thrownBy(() => recordTaskCheckoutTip(db, run, task.id, NOW));
+
+  expect(message).toMatch(new RegExp(`^git could not read .*refs/heads/task/${task.id}`, "s"));
+});
+
+it.each(OWN_BRANCH)("session の間に task 自身のブランチが%sになれば、解放は「動いた」「無い」と言わずに、ref を名指す workspace の Quarantine を1つ立てる", async (_, breaks) => {
+  const db = board();
+  const reef = await place();
+  const task = work(db, "its own branch breaks");
+  const run = await prepareAtPickup(db, reef, task);
+  breaks(reef, `refs/heads/task/${task.id}`);
+
+  releaseWorkspace(db, run, task, NOW);
+
+  expect(openQuarantineValues(db, "workspace")).toEqual(["reef"]);
+  const { purpose } = quarantineQuestion(db, "workspace", "reef")!;
+  expect(purpose).toMatch(new RegExp(`git could not read .*refs/heads/task/${task.id}`, "s"));
   expect(purpose).not.toContain("refs changed");
 });
 
@@ -328,4 +316,35 @@ it.each([...BROKEN, DANGLING].filter(([, ref]) => ref === KEEP))("書いた後�
   // one value is left: the one before the write is a move again
   git(reef.path, "update-ref", ref, main);
   expect(() => checkBeforeLanding(db, reef)).toThrow(`was: ${next} ${ref}`);
+});
+
+// ADR 0427 決定1: a broken task branch is not left out of the count, so a tip that holds its commits does not get through
+it("commit を含むブランチの絞り込みは、数えるブランチの loose ref が壊れていれば、「どのブランチにも無い」と答えずに ref を名指して投げる", async () => {
+  const reef = await makeWorkspace("reef");
+  const base = git(reef.path, "rev-parse", "main");
+  const theirs = commitAfterMain(reef);
+  git(reef.path, "branch", "task/other", theirs);
+  const holding = () => foreignTaskBranches(reef.path, reef.path, theirs, [base], new Map([["task/other", theirs]]));
+  expect(holding()).toEqual(["task/other"]);
+
+  garbage[2](reef, "refs/heads/task/other");
+
+  expect(thrownBy(holding).message).toMatch(/^git could not read .*refs\/heads\/task\/other/s);
+});
+
+it.each(FORMS)("指示の file を書いた者の判定は、書いた task のブランチが%sなら、人間が書いたことにせずに ref を名指して投げる", async (_, breaks) => {
+  const db = board();
+  const reef = await makeWorkspace("reef");
+  const base = git(reef.path, "rev-parse", "main");
+  const task = work(db, "writes a guide");
+  git(reef.path, "switch", "--quiet", "-c", `task/${task.id}`);
+  commitWork(reef.path, "AGENTS.md", "Use short notes.\n");
+  const tip = git(reef.path, "rev-parse", "HEAD");
+  git(reef.path, "switch", "--quiet", "main");
+  const judge = () => judgeIntakeInstructions(db, reef, reef.path, tip, [base], judgedTip(reef, base, tip).delta, true);
+  expect(judge()).toEqual({ untrusted: ["AGENTS.md"], human: [] });
+
+  breaks(reef, `refs/heads/task/${task.id}`);
+
+  expect(thrownBy(judge).message).toMatch(new RegExp(`^git could not read .*refs/heads/task/${task.id}`, "s"));
 });
