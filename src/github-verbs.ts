@@ -177,9 +177,27 @@ function recordCall(
 
 /** 呼び出しが触れた edge 1本の子の行(ADR 0495 決定6)。これも外への書き込みの記録(ADR 0405 決定3(a))で、edge の結果が分かるたびに
  *  書く —— edge の帰属はこの行だけが持つので、残りの edge を待つ間に盤面が止まっても失わない。 */
-function recordDependency(db: Db, callId: number | bigint, edge: DependencyWrite): void {
-  db.prepare("INSERT INTO github_verb_dependencies (call_id, waiting_issue, blocking_issue, action, failure) VALUES (?, ?, ?, ?, ?)")
-    .run(callId, edge.waiting_issue, edge.blocking_issue, edge.action, edge.failure);
+function recordDependency(db: Db, callId: number | bigint, edge: DependencyWrite, additionEventId: string | null, removalAttempted = false): void {
+  db.prepare("INSERT INTO github_verb_dependencies (call_id, waiting_issue, blocking_issue, action, failure, addition_event_id, removal_attempted) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(callId, edge.waiting_issue, edge.blocking_issue, edge.action, edge.failure, additionEventId, Number(removalAttempted));
+}
+
+// ADR 0495 決定3: GitHub の書き込みが成功しても、event が読めなければ :any だけが外せる。
+async function addDependency(github: GitHubClient, ref: IssueReadRef, blocker: number) {
+  await github.addBlockedBy(ref, blocker);
+  return github.blockedByEvent(ref, blocker).catch(() => null);
+}
+
+async function dependencyWriter(db: Db, github: GitHubClient, ref: IssueReadRef, blocker: number) {
+  const last = db.prepare(
+    `SELECT call.task_id, call.session_id, pickup.actor_id AS agent, edge.addition_event_id
+     FROM github_verb_dependencies edge JOIN github_verb_calls call ON call.id = edge.call_id JOIN events pickup ON pickup.id = call.session_id
+     WHERE call.issue_repo = ? AND edge.waiting_issue = ? AND edge.blocking_issue = ? AND (edge.failure IS NULL OR edge.removal_attempted = 1)
+     ORDER BY edge.id DESC LIMIT 1`,
+  ).get(ref.issueRepo, ref.number, blocker) as (SessionWriter & { addition_event_id: string | null }) | undefined;
+  if (!last?.addition_event_id) return undefined;
+  const current = await github.blockedByEvent(ref, blocker).catch(() => null);
+  return current === last.addition_event_id ? last : undefined;
 }
 
 /** 直した欄1つの子の行(ADR 0495 決定3・7)。タイトルと label には帰属の段落が無く、最後の書き手はこの行だけが言う。
@@ -326,21 +344,23 @@ async function editIssue(
       const [waiting, blocker] = field.endsWith("_blocked_by") ? [ref.number, other] : [other, ref.number];
       const action = field.startsWith("add_") ? "add" : "remove";
       let failure: string | null = null;
+      let additionEventId: string | null = null;
+      let removalAttempted = false;
       try {
         const waitingRef = { ...ref, number: waiting };
-        if (action === "add") await github.addBlockedBy(waitingRef, blocker);
+        if (action === "add") additionEventId = await addDependency(github, waitingRef, blocker);
         else {
-          // ADR 0495 決定3: 外せた後は張り直しの記録が要る。失敗した試行は書き手を替えない。
-          const last = issueDependencyWrites(db, waitingRef).reverse().find((edge) =>
-            edge.waiting_issue === waiting && edge.blocking_issue === blocker && edge.failure === null);
-          assertWithinScope("this dependency", "dependency_remove", removal, last?.action === "add" ? last : undefined, editor);
+          const writer = removal === "any" ? undefined : await dependencyWriter(db, github, waitingRef, blocker);
+          assertWithinScope("this dependency", "dependency_remove", removal, writer, editor);
+          // A timeout can follow a committed removal. A scope refusal never reached GitHub.
+          removalAttempted = true;
           await github.removeBlockedBy(waitingRef, blocker);
         }
       } catch (err) {
         failure = gitFailureText(err);
       }
       const edge: DependencyWrite = { waiting_issue: waiting, blocking_issue: blocker, action, failure };
-      recordDependency(db, callId, edge);
+      recordDependency(db, callId, edge, additionEventId, removalAttempted);
       results.push(edge);
     }
   }
@@ -460,15 +480,16 @@ export async function runGitHubVerb({
         for (const other of new Set(args[field])) {
           const [waiting, blocker] = field === "blocked_by" ? [created, other] : [other, created];
           let failure: string | null = null;
+          let additionEventId: string | null = null;
           if (waiting === null || blocker === null) failure = "the board could not read the new issue's number";
           else {
             try {
-              await github.addBlockedBy({ workspace, number: waiting, issueRepo }, blocker);
+              additionEventId = await addDependency(github, { workspace, number: waiting, issueRepo }, blocker);
             } catch (err) {
               failure = gitFailureText(err);
             }
           }
-          recordDependency(db, callId, { waiting_issue: waiting, blocking_issue: blocker, action: "add", failure });
+          recordDependency(db, callId, { waiting_issue: waiting, blocking_issue: blocker, action: "add", failure }, additionEventId);
           if (failure !== null) notAdded.push({ [field]: other, reason: failure });
         }
       }

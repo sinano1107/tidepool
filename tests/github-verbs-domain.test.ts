@@ -730,7 +730,7 @@ it.each([
   expect(github.blockedBy).toHaveLength(refusal ? 1 : 0);
 });
 
-it("記録に無い依存は :any だけが外せ、外した後に人間が張り直した依存も同じ扱いになる", async () => {
+function dependencyEdits() {
   const { db, task, session } = pickedUpWork();
   const github = new FakeGitHubClient();
   for (const number of [1, 7, 8]) github.scriptIssue(number, { title: "t", body: "b", comments: [] });
@@ -738,6 +738,46 @@ it("記録に無い依存は :any だけが外せ、外した後に人間が張�
     db, task, github, sessionId: session, now: () => NOW, inputsOf: () => ({ ...WRITE_INPUTS, requested }),
     call: { verb: "gh_issue_edit", args: { number: 1, ...args } },
   });
+  return { db, github, edit };
+}
+
+it("GitHub で外れてから timeout し、人間が張り直すと、古い event が見えても元の session は外せない", async () => {
+  const { db, github, edit } = dependencyEdits();
+  await edit(["dependency_add"], { add_blocking: [7] });
+  const waiting = { ...ISSUE, number: 7 };
+  const original = await github.blockedByEvent(waiting, 1);
+  const remove = github.removeBlockedBy.bind(github);
+  vi.spyOn(github, "removeBlockedBy").mockImplementationOnce(async (ref, blocker) => {
+    await remove(ref, blocker);
+    throw new Error("timeout");
+  });
+  const args = { remove_blocking: [7] };
+  await edit(["dependency_remove:session"], args);
+  await github.addBlockedBy(waiting, 1);
+  vi.spyOn(github, "blockedByEvent").mockResolvedValueOnce(original);
+  const refused = await edit(["dependency_remove:session"], args);
+  expect(refused.dependencies).toMatchObject([{ failure: expect.stringContaining("dependency_remove:any") }]);
+  expect((await edit(["dependency_remove:any"], args)).dependencies).toMatchObject([{ failure: null }]);
+  expect(issueDependencyWrites(db, ISSUE).slice(-3).map((edge) => edge.failure)).toEqual(["timeout", expect.stringContaining("dependency_remove:any"), null]);
+});
+
+it("GitHub で直接張り直した依存だけが :any を要し、同じ呼び出しの別の依存は外せる", async () => {
+  const { db, github, edit } = dependencyEdits();
+  await edit(["dependency_add"], { add_blocked_by: [7, 8] });
+  await github.removeBlockedBy(ISSUE, 7);
+  await github.addBlockedBy(ISSUE, 7);
+  const result = await edit(["dependency_remove:agent"], { remove_blocked_by: [7, 8] });
+  const edges = [
+    { waiting_issue: 1, blocking_issue: 7, action: "remove", failure: expect.stringContaining("dependency_remove:any") },
+    { waiting_issue: 1, blocking_issue: 8, action: "remove", failure: null },
+  ];
+  expect(result.dependencies).toEqual(edges);
+  expect(issueDependencyWrites(db, ISSUE).slice(-2)).toMatchObject(edges);
+  expect((await edit(["dependency_remove:any"], { remove_blocked_by: [7] })).dependencies).toMatchObject([{ failure: null }]);
+});
+
+it("記録に無い依存は :any だけが外せ、外した後に人間が張り直した依存も同じ扱いになる", async () => {
+  const { db, github, edit } = dependencyEdits();
   await edit(["dependency_add"], { add_blocking: [7] });
   await edit(["dependency_remove:session"], { remove_blocking: [7] });
   for (const number of [7, 8]) await github.addBlockedBy({ ...ISSUE, number }, 1);

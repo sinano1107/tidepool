@@ -11,7 +11,7 @@ import { loggedAs, settleFailure } from "./unattended-failure.js";
 const GH_CALLS = new Set<string | symbol>([
   "readPullRequest", "prepareMerge", "getPullRequestState", "findPullRequestByHead", "getIssue", "getIssueWithState",
   "listIssues", "searchIssues", "viewIssue", "addIssueComment", "editIssueComment", "createIssue", "editIssue", "readIssueLabels",
-  "changeIssueLabels", "addBlockedBy", "removeBlockedBy", "repositoryIdAndParent", "forkPrCredentialSettings",
+  "changeIssueLabels", "blockedByEvent", "addBlockedBy", "removeBlockedBy", "repositoryIdAndParent", "forkPrCredentialSettings",
 ] satisfies Array<keyof GitHubClient>);
 
 /** 信号の書き込みが投げても gh の呼び出しの結末(merge 済みなど)は差し替えない —— log に留めて飲み込む。 */
