@@ -1419,6 +1419,7 @@ const NETWORK_AND_REGISTRY_READS = {
   /** Refreshing the registry clone from its remote. Unreadable stops the whole board at the pickup, and refuses a write at the human doors. */
   registryRefresh: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
+    // ADR 0093 決定7: broker failures go to the registry's stop.
     ...counted({ kind: "decided", adr: "0052 決定5" }, "gitTool", "remoteSide"),
     ...counted({ kind: "copied", issue: 5112 }, "host"),
   },
