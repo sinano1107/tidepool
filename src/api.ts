@@ -21,6 +21,7 @@ import { type ChildDraftContext, draftCompletion, draftTask } from "./draft.js";
 import { advanceLogCursor, hideTaskCheckoutLocations, listEventsForHumans } from "./events.js";
 import { executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
+import { UnreadableRefError } from "./git.js";
 import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
@@ -900,6 +901,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
         err instanceof WorkspaceRepoMismatchError ||
         err instanceof CheckoutHasOriginError ||
         err instanceof ProtectedBranchMissingError ||
+        // ADR 0427 決定3: 直すのは手元の checkout の ref で、外部の一手の失敗ではない
+        err instanceof UnreadableRefError ||
         err instanceof RepoAccessMissingError ||
         err instanceof RepoCredentialError ||
         err instanceof BelongingMarkMismatchError

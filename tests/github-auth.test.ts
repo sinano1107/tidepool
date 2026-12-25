@@ -17,6 +17,7 @@ import {
   originRepo,
   RemoteLacksObjectError,
 } from "../src/github-auth.js";
+import { FORMS } from "./broken-refs.js";
 import { type FakeBroker, issuedToken, startFakeBroker } from "./fake-broker.js";
 import { startDenyingHttpRemote, startRecordingHttpRemote, tripwire } from "./git-http-remote.js";
 import { git, shimGit } from "./harness.js";
@@ -449,6 +450,28 @@ describe("盤面の網に出る git(ADR 0024 の唯一の注入経路、ADR 0339
     authedFetch(undefined, repo, GIT_NETWORK_TIMEOUT_MS, merged);
 
     expect({ type: git(repo, "cat-file", "-t", merged), refs: git(repo, "for-each-ref") }).toEqual({ type: "commit", refs });
+  });
+
+  // ADR 0427 決定1: 交渉の tip の一覧も、落とした件を黙って短い一覧にしない
+  it.each(FORMS)("写しが%sなら、fetch は網に出る前に ref を名指して投げる", async (_, breaks) => {
+    const { remote, repo } = await checkoutOfBareRemote();
+    const merged = await commitOnRemote(remote);
+    breaks({ path: repo }, "refs/remotes/origin/main");
+    const calls = await shimGit({});
+
+    expect(() => authedFetch(undefined, repo, GIT_NETWORK_TIMEOUT_MS, merged)).toThrow(/^git could not read a ref in .*refs\/remotes\/origin\/main/s);
+    expect(calls().filter(({ args }) => args.includes("fetch"))).toEqual([]);
+  });
+
+  // ADR 0526 決定3: remote の既定ブランチの名前が変わると、健全な clone にも残る
+  it("行き先の無い `origin/HEAD` が残る checkout でも、fetch は commit を取る", async () => {
+    const { remote, repo } = await checkoutOfBareRemote();
+    const merged = await commitOnRemote(remote);
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/renamed-away");
+
+    authedFetch(undefined, repo, GIT_NETWORK_TIMEOUT_MS, merged);
+
+    expect(git(repo, "cat-file", "-t", merged)).toBe("commit");
   });
 
   // ADR 0339 帰結: 空の盤面 repo は have を言えない —— checkout の写しの sha を交渉の tip に渡さなければ、1 commit の fetch が全履歴を受ける

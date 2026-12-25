@@ -132,21 +132,6 @@ export function quarantineBoardCallRefusal(db: Db, err: unknown, use: Quarantina
   return true;
 }
 
-/** 非ゼロ終了の `execFile` の reject が運ぶ stdout の JSON envelope。読めなければ undefined。 */
-export function execFailureEnvelope(err: unknown): unknown {
-  const stdout =
-    typeof err === "object" && err !== null && "stdout" in err
-      ? (err as { stdout?: unknown }).stdout
-      : undefined;
-  const text = typeof stdout === "string" ? stdout : Buffer.isBuffer(stdout) ? stdout.toString() : null;
-  if (text === null) return undefined;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
 export function quarantineCliAuthFailure(db: Db, err: unknown, now: Date): void {
   if (err instanceof CliAuthError) quarantineCliAuthForProvider(db, "anthropic", now);
 }

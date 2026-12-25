@@ -444,7 +444,7 @@ it.each([
   // 運んだ後の確かめが名前の場所の objects の在り処を読む手(`ensureCarriedWhole` の失敗)
   ["the carried check", "objects"],
   // 他の task のブランチを数える手
-  ["the other-task count", "refs/heads/task/"],
+  ["the other-task count", "--format=%(objectname) %(refname)"],
 ])("tip の記録で %s の git が disk の満杯に落ちれば、名前の場所の側の失敗でなく host の失敗で投げる(ADR 0433 決定5)", async (_, argument) => {
   const { db, task, place } = await pickedUp();
   commitWork(place.path, "work.txt", "work\n");

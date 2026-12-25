@@ -14,7 +14,7 @@ const TABLE = {
     export declare function settleFailure<R>(stage: string, error: unknown, hands: Record<string, (failure: { cause: unknown }) => R>): R;
     export type ReadResult<T> = { ok: true; value: T } | { ok: false; reason: unknown };
     export declare function tryRead<T>(read: string, run: () => T): ReadResult<T>;
-    export declare function tryReadAsync<T>(read: string, running: Promise<T>): Promise<ReadResult<T>>;`,
+    export declare function tryReadAsync<T>(read: string, run: () => Promise<T>): Promise<ReadResult<T>>;`,
   "/fixture/errors.ts": `
     import { FAILURE_FAMILY } from "./failure-family.js";
     export class DomainError extends Error {}
@@ -83,7 +83,7 @@ describe("a catch", () => {
     ["hands the failure to the table", `return settleFailure("stage", error, { stop: () => null });`],
     ["cleans up and rethrows the same failure", "log(error); throw error;"],
     ["hands it to a declared read", `return tryRead("read", () => { throw error; });`],
-    ["hands it to a declared read that is running", `return tryReadAsync("read", Promise.reject(error));`],
+    ["hands it to a declared read that is awaited", `return tryReadAsync("read", async () => { throw error; });`],
     ["wraps it as the gate does", `throw PickupGateError.of("reef", error);`],
     ["rethrows what it caught under another name", "const failure = error; throw failure;"],
     ["looks at a type of its own and rethrows the rest", "if (error instanceof OwnSignal && work()) return null; throw error;"],
@@ -151,7 +151,7 @@ describe("the other shapes that receive a failure", () => {
 it("an allSettled of reads through the table passes when it throws what a read lets through; the reason in a read's answer is no reason of its own", () => {
   const run = (rejected: string) => `
     export async function run() {
-      for (const result of await Promise.allSettled([tryReadAsync("read", start())])) {
+      for (const result of await Promise.allSettled([tryReadAsync("read", start)])) {
         if (result.status === "rejected") ${rejected}
         else if (!result.value.ok) log(result.value.reason);
       }

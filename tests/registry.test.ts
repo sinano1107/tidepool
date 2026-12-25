@@ -186,17 +186,17 @@ describe("loadRegistry", () => {
   it("github_operations は読み込まれて門を通り、改名前の github_verbs と知らない操作の名前(verb の名前を含む)は門が名指して拒む", async () => {
     const agent = (name: string, line: string) => `---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: d\n${line}\n---\n${name}\n`;
     const dir = await makeRegistry({
-      "agents/reader.md": agent("reader", "github_operations:\n  - issue_list\n  - issue_view\n  - issue_create\n  - issue_comment"),
+      "agents/reader.md": agent("reader", "github_operations:\n  - issue_list\n  - issue_view\n  - issue_create\n  - issue_comment\n  - dependency_add"),
       "agents/renamed.md": agent("renamed", "github_verbs:\n  - issue_list"),
       "agents/unknown.md": agent("unknown", "github_operations:\n  - issue_list\n  - issue_delete"),
       "agents/verb.md": agent("verb", "github_operations:\n  - gh_issue_list"),
     });
     const registry = loadRegistry(dir, "purely-local");
-    expect(registry.agents.reader!.githubOperations).toEqual(["issue_list", "issue_view", "issue_create", "issue_comment"]);
+    expect(registry.agents.reader!.githubOperations).toEqual(["issue_list", "issue_view", "issue_create", "issue_comment", "dependency_add"]);
     expect(() => assertValidAgentDefinition("reader", registry.agents.reader!)).not.toThrow();
     expect(() => assertValidAgentDefinition("renamed", registry.agents.renamed!)).toThrow("agent renamed: agent.md has keys it does not accept: github_verbs.");
     expect(() => assertValidAgentDefinition("unknown", registry.agents.unknown!)).toThrow(
-      'agent unknown: unknown GitHub operation "issue_delete" in github_operations (expected any of issue_list / issue_view / issue_create / issue_comment)',
+      'agent unknown: unknown GitHub operation "issue_delete" in github_operations (expected any of issue_list / issue_view / issue_create / issue_comment / dependency_add)',
     );
     expect(() => assertValidAgentDefinition("verb", registry.agents.verb!)).toThrow('agent verb: unknown GitHub operation "gh_issue_list" in github_operations');
   });

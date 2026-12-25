@@ -62,6 +62,39 @@ it("worker の session の面には、開いた操作の verb だけが出る(AD
   await other.close();
 });
 
+// 1つの verb が2つの操作を運ぶ初めての形 —— 欄も説明文も開いた操作の分だけ。面に無い欄を渡した呼び出しも欄を落とさず床まで届く
+it("依存の追加を要求しない agent の gh_issue_create には blocked_by と blocking の欄も説明も出ず、渡せば要る操作を理由に拒まれる", async () => {
+  const createTool = async (client: Awaited<ReturnType<typeof mcpClient>>) => (await client.listTools()).tools.find((tool) => tool.name === "gh_issue_create")!;
+  const without = await pickUp(await boot({ request: WRITE_OPERATIONS, profile: WRITER }), queueWork(t, "file findings"));
+  const closed = await createTool(without);
+  expect(Object.keys(closed.inputSchema.properties!)).toEqual(["title", "body", "label"]);
+  expect(closed.description).not.toMatch(/blocked_by|blocking/);
+  const refused = await without.callTool({ name: "gh_issue_create", arguments: { title: "t", body: "b", blocked_by: [7] } });
+  expect(refused.isError).toBe(true);
+  expect((refused as any).content[0].text).toContain("need the GitHub operation dependency_add");
+  await without.close();
+  await t.stop();
+
+  const client = await pickUp(await boot({ request: [...WRITE_OPERATIONS, "dependency_add"], profile: WRITER }), queueWork(t, "file findings"));
+  const open = await createTool(client);
+  expect(Object.keys(open.inputSchema.properties!)).toEqual(["title", "body", "label", "blocked_by", "blocking"]);
+  expect(open.description).toMatch(/blocked_by.*blocking/);
+  await client.close();
+});
+
+// 宛先は宣言の repo に固定 —— 番号だけを受けるのは tool の欄の型なので、ここより下の seam には現れない
+it.each(["blocked_by", "blocking"])("%s に他の repo の issue の URL を渡した起票は拒まれ、何も起票されずに session は続く", async (field) => {
+  const client = await pickUp(await boot({ request: [...WRITE_OPERATIONS, "dependency_add"], profile: WRITER }), queueWork(t, "file findings"));
+
+  const refused = await client.callTool({ name: "gh_issue_create", arguments: { title: "t", body: "b", [field]: ["https://github.com/other/repo/issues/7"] } });
+
+  expect(refused.isError).toBe(true);
+  expect((refused as any).content[0].text).toContain(field);
+  expect(t.github.issueCreates).toEqual([]);
+  expect((await client.callTool({ name: "get_current_task", arguments: {} })).isError).not.toBe(true);
+  await client.close();
+});
+
 it("一覧と閲覧は宣言の repo を盤面の client で読み、呼び出しは get_current_task の history を増やさない", async () => {
   const declare = await boot({ request: [...READ_OPERATIONS, ...WRITE_OPERATIONS], profile: WRITER });
   const task = queueWork(t, "read issues");

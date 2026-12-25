@@ -1,10 +1,10 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import type { IssueListItem } from "../src/github.js";
-import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, runGitHubVerb } from "../src/github-verbs.js";
+import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, issueDependencyWrites, runGitHubVerb } from "../src/github-verbs.js";
 import { issueVersionOf, recordDoorComment } from "../src/issue-trust.js";
 import { surfacedGitHubOperations } from "../src/mcp.js";
 import { type AuthorityProfile, UnknownAgentError } from "../src/registry.js";
@@ -14,8 +14,8 @@ import { UnknownWorkspaceError } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
-// GitHub の verb の domain 層: 開いた操作を運ぶ verb の面、伏せる理由の分類、1呼び出し1行の記録(書き込みの行の欄)、続きの並び。床の拒否と、面が
-// tools/list に届く配線は盤面境界(github-verbs.test.ts)が言う。
+// GitHub の verb の domain 層: 開いた操作を運ぶ verb の面、伏せる理由の分類、1呼び出し1行の記録(書き込みの行の欄)、起票に添えた依存の
+// edge の応答と記録、開いていない操作の欄の拒否、続きの並び。面に無い verb の床の拒否と、面が tools/list に届く配線は盤面境界(github-verbs.test.ts)が言う。
 const NOW = new Date("2026-12-03T00:00:00.000Z");
 const DECLARED = { name: "widget", path: "/workspaces/widget", repo: "https://github.com/acme/widget.git" };
 const READER: AuthorityProfile = { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
@@ -40,6 +40,143 @@ function pickedUpWork(parentRepo?: string) {
 it("開いた操作を運ぶ verb だけが面に出て、伏せた記録は持たない(ADR 0495 決定2)", () => {
   const { db, task } = pickedUpWork();
   expect(githubVerbSurface(db, task, { ...INPUTS, requested: ["issue_list", "issue_create"] })).toEqual({ operations: ["issue_list"], verbs: ["gh_issue_list"] });
+});
+
+it("gh_issue_create は、依存の追加だけを開いても面に出ない —— 起票そのものの操作が要る", () => {
+  const { db, task } = pickedUpWork();
+  expect(githubVerbSurface(db, task, { ...WRITE_INPUTS, requested: ["dependency_add"] }).verbs).toEqual([]);
+  expect(githubVerbSurface(db, task, { ...WRITE_INPUTS, requested: ["issue_create", "dependency_add"] }).verbs).toEqual(["gh_issue_create"]);
+});
+
+// ADR 0495 決定2: 開いていない操作の欄は、渡されれば要る操作を理由に床で拒む
+it.each([{ blocked_by: [7] }, { blocking: [7] }])("依存の追加が開いていない session の起票に %o を渡すと、要る操作を理由に拒まれて何も起票されない", async (edges) => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  github.scriptIssue(7, { title: "waiting", body: "b", comments: [] });
+  const refusal = "blocked_by and blocking need the GitHub operation dependency_add, which is not open in this session; no issue was created";
+
+  await expect(
+    runGitHubVerb({ db, task, inputsOf: () => WRITE_INPUTS, github, sessionId: session, call: { verb: "gh_issue_create", args: { title: "t", body: "b", ...edges } }, now: () => NOW }),
+  ).rejects.toThrow(new DomainError(refusal));
+
+  expect(github.issueCreates).toEqual([]);
+  expect(githubVerbCalls(db, task.id)).toMatchObject([{ outcome: "refused", detail: refusal }]);
+});
+
+const DEPENDENCY_INPUTS: GitHubVerbCallInputs = { ...WRITE_INPUTS, requested: ["issue_create", "dependency_add"] };
+
+// ADR 0495 決定6: edge には本文が無く帰属の段落が付かない —— 相手の issue から、張った task・session・agent を記録で引く
+it("起票と同時に blocked_by と blocking の edge が張られ、相手の issue から、張った task と session と agent を1本ずつ引ける", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  for (const number of [7, 8, 9]) github.scriptIssue(number, { title: `issue ${number}`, body: "b", comments: [] });
+
+  const created = await runGitHubVerb({
+    db, task, inputsOf: () => DEPENDENCY_INPUTS, github, sessionId: session, now: () => NOW,
+    call: { verb: "gh_issue_create", args: { title: "parser bug", body: "steps", blocked_by: [7, 7], blocking: [8] } },
+  });
+  // 後の session が拾っても、帰属は張った session のまま
+  markPickedUp(db, task.id, NOW, "later-agent");
+
+  expect(created).toEqual({ number: 1, url: "https://github.com/acme/widget/issues/1" });
+  expect(github.blockedBy).toEqual([
+    { repo: "acme/widget", waiting: 1, blocker: 7 },
+    { repo: "acme/widget", waiting: 8, blocker: 1 },
+  ]);
+  const by = { task_id: task.id, session_id: session, agent: "crab", action: "add", failure: null };
+  const at = (number: number, issueRepo = "acme/widget") => issueDependencyWrites(db, { issueRepo, number });
+  expect(at(7)).toEqual([{ ...by, waiting_issue: 1, blocking_issue: 7 }]);
+  expect(at(8)).toEqual([{ ...by, waiting_issue: 8, blocking_issue: 1 }]);
+  expect([at(9), at(7, "acme/other")]).toEqual([[], []]);
+});
+
+// 拒否で返すと worker が起票し直して重複を作る(ADR 0495 決定6)
+it("edge だけ張れなかった起票は成功として返り、張れなかった edge と理由が応答と記録に1本ずつ残り、残りの edge は張られる", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  for (const number of [7, 8]) github.scriptIssue(number, { title: `issue ${number}`, body: "b", comments: [] });
+  const timedOut = "`gh issue edit` timed out after 30000 ms";
+  github.scriptBlockedByFailureFor(8, new Error(timedOut));
+
+  const created = await runGitHubVerb({
+    db, task, inputsOf: () => DEPENDENCY_INPUTS, github, sessionId: session, now: () => NOW,
+    call: { verb: "gh_issue_create", args: { title: "parser bug", body: "steps", blocked_by: [999, 7], blocking: [8] } },
+  });
+
+  const missing = 'resolving --add-blocked-by reference "999": GraphQL: Could not resolve to an Issue with the number of 999. (repository.issue)';
+  expect(created).toEqual({
+    number: 1,
+    url: "https://github.com/acme/widget/issues/1",
+    dependencies_not_added: [{ blocked_by: 999, reason: missing }, { blocking: 8, reason: timedOut }],
+  });
+  expect(githubVerbCalls(db, task.id)).toMatchObject([{ outcome: "ok", written: { issue_number: 1 } }]);
+  expect(issueDependencyWrites(db, { issueRepo: "acme/widget", number: 1 }).map((edge) => [edge.waiting_issue, edge.blocking_issue, edge.failure])).toEqual([
+    [1, 999, missing],
+    [1, 7, null],
+    [8, 1, timedOut],
+  ]);
+});
+
+// ADR 0495 決定6: edge の帰属は記録だけが持つ —— edge を張る途中で盤面が止まっても、GitHub にもう在る issue と edge は記録から引ける
+it("起票の呼び出しは最初の edge を張る前に記録され、張り終えた edge は残りの edge を待たずに相手の issue から引ける", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  const release = new Map<number, () => void>();
+  for (const number of [7, 8]) {
+    github.scriptIssue(number, { title: `issue ${number}`, body: "b", comments: [] });
+    github.scriptBlockedByGateFor(number, new Promise((resolve) => release.set(number, resolve)));
+  }
+  const at = (number: number) => issueDependencyWrites(db, { issueRepo: "acme/widget", number });
+  const filed = [{ outcome: "ok", written: { issue_number: 1 } }];
+
+  const call = runGitHubVerb({
+    db, task, inputsOf: () => DEPENDENCY_INPUTS, github, sessionId: session, now: () => NOW,
+    call: { verb: "gh_issue_create", args: { title: "parser bug", body: "steps", blocked_by: [7], blocking: [8] } },
+  });
+  await vi.waitFor(() => expect(githubVerbCalls(db, task.id)).toMatchObject(filed));
+  expect(at(1)).toEqual([]);
+
+  release.get(7)!();
+  await vi.waitFor(() => expect(at(7)).toMatchObject([{ task_id: task.id, waiting_issue: 1, blocking_issue: 7, failure: null }]));
+  expect(at(8)).toEqual([]);
+
+  release.get(8)!();
+  await call;
+  expect(at(8)).toMatchObject([{ waiting_issue: 8, blocking_issue: 1, failure: null }]);
+  expect(githubVerbCalls(db, task.id)).toMatchObject(filed);
+});
+
+it("edge の記録が書けずに投げても、起票の呼び出しの記録は ok の1行のまま", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  github.scriptIssue(7, { title: "waiting", body: "b", comments: [] });
+  db.exec("CREATE TRIGGER edge_unwritable BEFORE INSERT ON github_verb_dependencies BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+
+  await expect(
+    runGitHubVerb({
+      db, task, inputsOf: () => DEPENDENCY_INPUTS, github, sessionId: session, now: () => NOW,
+      call: { verb: "gh_issue_create", args: { title: "parser bug", body: "steps", blocked_by: [7] } },
+    }),
+  ).rejects.toThrow("disk full");
+
+  expect(githubVerbCalls(db, task.id)).toMatchObject([{ outcome: "ok", written: { issue_number: 1 } }]);
+});
+
+it("起票の番号が読めなければ edge は張られず、張れなかったことが応答と、相手の issue から引ける記録に残る", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  github.scriptIssue(7, { title: "waiting", body: "b", comments: [] });
+  github.scriptUnreadWriteOutput();
+
+  const created = await runGitHubVerb({
+    db, task, inputsOf: () => DEPENDENCY_INPUTS, github, sessionId: session, now: () => NOW,
+    call: { verb: "gh_issue_create", args: { title: "parser bug", body: "steps", blocking: [7] } },
+  });
+
+  const reason = "the board could not read the new issue's number";
+  expect(created).toEqual({ unrecorded: expect.stringContaining("do not file it again"), dependencies_not_added: [{ blocking: 7, reason }] });
+  expect(github.blockedBy).toEqual([]);
+  expect(issueDependencyWrites(db, { issueRepo: "acme/widget", number: 7 })).toMatchObject([{ task_id: task.id, waiting_issue: 7, blocking_issue: null, failure: reason }]);
 });
 
 it.each([
