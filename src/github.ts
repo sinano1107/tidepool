@@ -408,6 +408,7 @@ export interface GitHubClient {
    *  but its id could not be read. Posted only to the repo `ref` records, the key the door records it under. A number the repo does
    *  not have throws `IssueGoneError` `not_found`. */
   addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment>;
+  editIssueComment(ref: IssueReadRef, id: number, body: string): Promise<string>;
   /** Files an issue on the declared repo (the create verb, ADR 0450 決定1). A label the repo does not have throws `UnknownLabelError`. */
   createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue>;
   /** Makes issue `ref` wait for issue `blocker` of the same repo (ADR 0495 決定1). */
@@ -1064,6 +1065,15 @@ export class GhCliClient implements GitHubClient {
       "number,title",
     ]);
     return JSON.parse(output) as OpenIssue[];
+  }
+
+  async editIssueComment(ref: IssueReadRef, id: number, body: string): Promise<string> {
+    const repo = await this.warmDeclaredRepo(ref.workspace, "gh api");
+    const send = await this.prepareSpawn(repo, ref.workspace, ref, { stdin: JSON.stringify({ body }) });
+    const output = await send(["api", `repos/${repo}/issues/comments/${id}`, "--method", "PATCH", "--input", "-"]);
+    const edited: { id: number; body: string; updated_at: string } = JSON.parse(output);
+    if (edited.id !== id || edited.body !== body || typeof edited.updated_at !== "string") throw new Error("unexpected comment edit response");
+    return edited.updated_at;
   }
 
   async addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment> {

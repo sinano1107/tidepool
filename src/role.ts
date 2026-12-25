@@ -63,8 +63,10 @@ export function roleOfTask(db: Db, task: Pick<Task, "id" | "type" | "interview_t
  *  組み込み agent は何も要求しないので空。 */
 export function effectiveGitHubOperations(requested: readonly string[] | undefined, ceiling: GitHubOperationCeiling): GitHubOperation[] {
   const limit = GITHUB_OPERATION_CEILING_ORDER.indexOf(ceiling);
+  const wanted = new Set(requested);
+  if (wanted.has("comment_edit:any") && ceiling === "external_append") wanted.add("comment_edit:agent");
   return (Object.keys(GITHUB_OPERATION_CLASSES) as GitHubOperation[]).filter(
-    (operation) => requested?.includes(operation) && GITHUB_OPERATION_CEILING_ORDER.indexOf(GITHUB_OPERATION_CLASSES[operation]) <= limit,
+    (operation) => wanted.has(operation) && GITHUB_OPERATION_CEILING_ORDER.indexOf(GITHUB_OPERATION_CLASSES[operation]) <= limit,
   );
 }
 

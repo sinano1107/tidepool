@@ -1479,3 +1479,13 @@ describe("gh の版の門(ADR 0402 決定2)", () => {
     await expect(new GhCliClient(await makeAuth(), { ghVersion: "9.9.9" }).readPullRequest({ workspace: await githubCheckout(), number: 1 })).rejects.toThrow(GhVersionError);
   });
 });
+
+it("コメントの置換は宣言した repo のコメントへ本文を stdin で送り、編集時刻を返す", async () => {
+  const body = "直した文";
+  const updated_at = "2026-12-25T10:00:00Z";
+  const logPath = await fakeGhWrite({ stdout: JSON.stringify({ id: 77, body, updated_at }) });
+  const ref = { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" };
+  expect(await ghClient(await makeAuth()).editIssueComment(ref, 77, body)).toBe(updated_at);
+  expect(await loggedArgs(logPath)).toEqual([["api", "repos/acme/widget/issues/comments/77", "--method", "PATCH", "--input", "-"]]);
+  expect(JSON.parse(await loggedStdin(logPath))).toEqual({ body });
+});

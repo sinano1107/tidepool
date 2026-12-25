@@ -672,6 +672,11 @@ function initializeDb(db: Db): void {
       created_at   TEXT NOT NULL,
       CHECK (verb <> 'gh_issue_comment' OR issue_repo IS NULL OR issue_number IS NOT NULL)
     );
+    CREATE TABLE IF NOT EXISTS github_comment_edits (
+      call_id INTEGER PRIMARY KEY REFERENCES github_verb_calls(id),
+      edited_at TEXT NOT NULL,
+      body_hash TEXT NOT NULL
+    );
     CREATE INDEX IF NOT EXISTS github_verb_calls_issue_writes ON github_verb_calls (issue_repo, issue_number) WHERE issue_number IS NOT NULL;
 
     -- 呼び出しが触れた依存の edge の1本1行(ADR 0495 決定6)。waiting_issue が blocking_issue を待ち、どちらも呼び出しの行の issue_repo の

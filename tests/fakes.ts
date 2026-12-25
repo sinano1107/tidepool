@@ -1145,6 +1145,17 @@ export class FakeGitHubClient implements GitHubClient {
     return verdicts.includes("running") || this.checks.some(({ verdict }) => verdict === "STALE") ? "pending" : "success";
   }
 
+  async editIssueComment(ref: IssueReadRef, id: number, body: string): Promise<string> {
+    await this.ghGate();
+    const comment = this.issues.get(ref.number)!.comments.find(c => c.id === id)!;
+    if (comment.body !== body) {
+      comment.body = body;
+      comment.editor = BOARD_APP_LOGIN;
+      comment.lastEditedAt = new Date().toISOString();
+    }
+    return comment.lastEditedAt!;
+  }
+
   /** Like GitHub, the posted comment joins the scripted issue's thread under the App's name (ADR 0451 決定2); a number with nothing
    *  scripted is not found, as gh answers it. */
   async addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment> {
