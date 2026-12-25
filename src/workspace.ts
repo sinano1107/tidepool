@@ -186,6 +186,7 @@ import {
   providedRev,
   RemoteRepositoryMismatchError,
   roomForkSource,
+  roomHoldsBranch,
   roomPickupPredicates,
   roomPlace,
   roomPredicatesInOrder,
@@ -2406,12 +2407,14 @@ function repointOpened(named: WorkspaceConfig, path: string, made: boolean, carr
 }
 
 /** 作業台を開けなかった扉の文を `stop` で閉じる。名前の場所の側の拒否(ADR 0411 決定3・5)は開き直しでは直らないので、その文をそのまま言い、
- *  開き直しも作業台を消すことも誘わない。ほかは開けなかった理由と扉の答え直し `retry`(`subject` が文の頭)。 */
+ *  開き直しも作業台を消すことも誘わない。ほかは開けなかった理由と扉の答え直し `retry`(`subject` が文の頭)で、読めない作業台は直してから答え
+ *  直させる(ADR 0427 決定4)。 */
 function couldNotOpenWorkbench(err: unknown, retry: string, { subject = "The board", stop = "." } = {}): string {
   const why = err instanceof Error ? err.message : String(err);
+  const repair = err instanceof WorkbenchUnreadableError ? "repair it by hand, then " : "";
   return settleFailure("workbenchNotOpened", err, {
     sayRefusal: () => `${why.replace(/\.$/, "")}${stop}`,
-    sayRetry: () => `${subject} could not open the workbench (${why}); ${retry}${stop}`,
+    sayRetry: () => `${subject} could not open the workbench (${why}); ${repair}${retry}${stop}`,
   });
 }
 
@@ -4185,7 +4188,7 @@ type CopySource = { source: string; branch: string; forkSource?: string; inspect
 /** ADR 0414 決定7: 面接室で走る task(受験者・root)の複製の元は面接室が提供するもの(ADR 0386 決定1)—— タスクブランチがあればそれ、
  *  無ければ切る元を面接室で解いた commit で、固定はそれを `task/<id>` に書く。解けなければ `roomForkSource` の文で投げる。 */
 function roomCopySource(db: Db, room: WorkspaceConfig, task: Task): Omit<CopySource, "branch"> {
-  if (taskBranchExists(room, task.id)) return { source: `refs/heads/${taskBranch(task.id)}` };
+  if (roomHoldsBranch(room, taskBranch(task.id))) return { source: `refs/heads/${taskBranch(task.id)}` };
   const sha = roomForkSource(db, room, task);
   return { source: sha, forkSource: sha };
 }

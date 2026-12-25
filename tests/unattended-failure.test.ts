@@ -870,7 +870,7 @@ it.each<[Declared, string, Record<string, string[]>]>([
     "写し #5078": [UNCLASSIFIED],
   }],
   ["commitPresence", "commit が手元に在るかの読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
-  ["workbenchRefs", "作業台から消す ref の一覧の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["workbenchRefs", "作業台から消す ref の一覧の読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "読めない checkout"], "写し #5078": [UNCLASSIFIED] }],
   ["takenInWorkbench", "取り込んだ後の作業台の判定の読み", {
     "写し #5112": ["名前の場所の側の失敗", "git の道具の失敗", "host の失敗", "読めない checkout"],
     "写し #5078": [UNCLASSIFIED],
@@ -896,7 +896,7 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["checkoutRemote", "checkout の remote の設定の読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "読めない checkout"], "写し #5078": [UNCLASSIFIED] }],
   ["checkoutOriginValue", "網に出る呼び出しの名義を決める origin の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["registryRefresh", "registry の refresh", { "決定 0052 決定5": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
-  ["registryDefaultBranch", "registry clone の origin/HEAD の読み", { "遅れ 0427 決定1 #3910": ["git の道具の失敗"], "写し #3910": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["registryDefaultBranch", "registry clone の origin/HEAD の読み", { "決定 0427 決定2": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["githubOperationSurface", "task に開いた GitHub の操作の読み", {
     "写し #5034": ["止まりを立て済みの失敗"],
     "写し #5112": ["drift", "解決できない agent"],
@@ -991,6 +991,7 @@ it("作業台の `board/*` を引き直せなければ、名前の場所の側�
     "repo の食い違い": goOn,
     "宣言が覚えた repo と違う失敗": goOn,
     "宣言と実態のずれ": goOn,
+    "読めない checkout": goOn,
     [UNCLASSIFIED]: goOn,
   });
   expectColumn("workbenchRefRemoval", "goOn", { "git の道具の失敗": goOn, "host の失敗": goOn, [UNCLASSIFIED]: goOn });

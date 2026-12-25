@@ -319,16 +319,16 @@ it("組の停止が作業台を開けなければ、理由と開き直す手を�
   expect(openQuarantineValues(db, "workspaceContainment")).toEqual([]);
 });
 
-it("組の停止が既にある作業台を、中の git の失敗で引き直せなくても、読めなくても、理由と開き直す手を言って組を止める", async () => {
+it("組の停止が既にある作業台を、中の git の失敗で引き直せなくても、読めなくても、理由と開き直す手を言って組を止める。読めない作業台は直してから開かせる", async () => {
   const b = await openedWorkbench("pair-workbench");
   const reason = () => stopContainmentPair(board(), "claude-code", b.ws, "the pair's reason", b.base, NOW).reason;
-  const saying = (why: string) =>
-    new RegExp(`^the pair's reason\\. The board could not open the workbench \\([\\s\\S]*${why}[\\s\\S]*\\); open it with \`open_workbench\`, commit the fix there on main, then answer\\.$`);
+  const saying = (why: string, repair = "") =>
+    new RegExp(`^the pair's reason\\. The board could not open the workbench \\([\\s\\S]*${why}[\\s\\S]*\\); ${repair}open it with \`open_workbench\`, commit the fix there on main, then answer\\.$`);
 
   const repair = await failGit(MOVE_REFSPEC, BROKEN);
   expect(reason()).toMatch(saying(BROKEN));
 
   repair();
   writeFileSync(join(b.workbench, ".git", "config"), "not a config\n");
-  expect(reason()).toMatch(saying("bad config"));
+  expect(reason()).toMatch(saying("bad config", "repair it by hand, then "));
 });

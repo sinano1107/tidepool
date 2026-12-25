@@ -152,9 +152,10 @@ function onWorkbench<T>(at: string, read: () => T): T {
   }
 }
 
-/** 作業台に撃った git の失敗。文は作業台を名指し(素のまま届く入口のため)、`gitMessage` は git の文だけ(作業台を名指す扉が括弧に入れる)。 */
+/** 作業台に撃った git の失敗。文は作業台を名指して修理を勧め(素のまま届く入口のため、ADR 0427 決定4)、`gitMessage` は git の文だけ(作業台を
+ *  名指す扉が括弧に入れる)。 */
 export class WorkbenchGitError extends CheckoutUnreadableError {
   constructor(at: string, readonly gitMessage: string, options: ErrorOptions) {
-    super(`the workbench at ${at} cannot be read: ${gitMessage}`, options);
+    super(`the workbench at ${at} cannot be read: ${gitMessage}; repair it by hand`, options);
   }
 }

@@ -84,6 +84,19 @@ it("開く手が既にある作業台を読む git が上限で止まれば、�
   }
 });
 
+it("作業台の ref の一覧を読む git も上限で止まり、開く手は永久に待たずに、作業台を残して拒む", async () => {
+  const { open, workbench } = await openedWorkbench("intake");
+  // 読み手の無い FIFO の packed-refs —— ref を並べる git がそこで止まる
+  const fifo = join(workbench, ".git", "packed-refs");
+  execFileSync("mkfifo", [fifo]);
+  try {
+    await expect(open()).rejects.toThrow("did not finish within 1 s");
+    expect(existsSync(fifo)).toBe(true);
+  } finally {
+    rmSync(fifo, { force: true });
+  }
+});
+
 it("組の停止が既にある作業台を読む git が上限で止まれば、作業台を消さず、理由と開き直す手を言って組を止める", async () => {
   const { ws, base, workbench } = await openedWorkbench("intake");
   // 読み手の無い FIFO の .gitignore —— 未追跡の列挙がそこで止まる

@@ -1283,7 +1283,7 @@ export function readingRefs<T>(cwd: string, what: string, read: () => T): T {
   }
 }
 
-/** ADR 0526 決定2: every ref of a named place in `format`, or a throw that names the one git could not read. No pattern: with one, git passes over
+/** ADR 0526 決定2: every ref of a place in `format`, or a throw that names the one git could not read. No pattern: with one, git passes over
  *  a corrupt packed-refs line without a word. A dangling symref is left out as silently (決定3); `throwIfDangling` asks about one ref.
  *  `bounded` is for a workbench, whose bytes a human wrote (ADR 0357 決定1).
  *  shortcut: git says nothing about a directory under refs/ it may not open, so those refs count as absent; walk refs/ here if that happens. */

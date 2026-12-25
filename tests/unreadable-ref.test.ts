@@ -4,21 +4,22 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEventsOfKinds } from "../src/events.js";
+import { CheckoutUnreadableError } from "../src/git.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { judgedTip, judgeIntakeInstructions } from "../src/instruction-stop.js";
 import { assertLandingRefs } from "../src/landing.js";
-import { conventionCheckoutPath } from "../src/pickup-predicates.js";
+import { conventionCheckoutPath, roomForkSource, taskRoomPickupPredicates } from "../src/pickup-predicates.js";
 import { openQuarantineValues } from "../src/quarantine.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { getTask, registerTask } from "../src/tasks.js";
+import { getTask, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
 import { foreignTaskBranches, WorkbenchGitError, workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, holdsBaseline, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, refusedOnceHead, releaseWorkspace, restoreBaseline, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, commitRoomCopy, holdsBaseline, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, refusedOnceHead, releaseWorkspace, restoreBaseline, stopContainmentPair, type WorkspaceConfig } from "../src/workspace.js";
 import { BROKEN, DANGLING, FORMS, KEEP } from "./broken-refs.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, pickedInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, SETUP_REF_WRITE } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 import { openedWorkbench } from "./workbench-fixture.js";
 
@@ -99,11 +100,8 @@ it.each(BROKEN)("最初の撮りは、%sがあれば基準を残さずに止ま�
 
 const garbage = BROKEN[0]!;
 
-it("pickup が読めない ref に当たれば、workspace の Quarantine が1つ立ち、task は todo へ戻る", async () => {
-  const db = board();
-  const reef = await rested(db);
-  garbage[2](reef, KEEP);
-  const next = work(db, "would run beside the broken ref");
+/** Two polls on a board whose next task is `task`: the place it opens is stopped once under `stopped`, the task goes back to todo and nothing runs. */
+async function pickupStops(db: Db, reef: WorkspaceConfig, workspacesDir: string, task: Task, stopped: string): Promise<void> {
   const clock = new FakeClock();
   const worker = new ScriptedWorker(clock);
   const slot = new Slot();
@@ -118,24 +116,33 @@ it("pickup が読めない ref に当たれば、workspace の Quarantine が1�
     containers,
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
-    onPickupStopped: queueReturnHandler({ db, clock, slot, resolve: () => reef, pollNow: () => scheduler.pollNow() }, containers, { defaultWorkspaceName: "reef" }),
+    onPickupStopped: queueReturnHandler({ db, clock, slot, resolve: () => reef, pollNow: () => scheduler.pollNow() }, containers, { defaultWorkspaceName: reef.name }),
     onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     workspace: reef,
     resolveWorkspace: () => reef,
-    workspacesDir: await tempDir("unreadable-ref-rooms-"),
+    workspacesDir,
   });
 
   await clock.advance(HOURLY);
-  await vi.waitFor(() => expect(getTask(db, next.id)!.status === "todo" && quarantineQuestion(db, "workspace", "reef")).toBeTruthy());
+  await vi.waitFor(() => expect(getTask(db, task.id)!.status === "todo" && quarantineQuestion(db, "workspace", stopped)).toBeTruthy());
   await clock.advance(HOURLY);
   scheduler.stop();
 
-  expect(openQuarantineValues(db, "workspace")).toEqual(["reef"]);
+  expect(openQuarantineValues(db, "workspace")).toEqual([stopped]);
+  expect(worker.started).toEqual([]);
+}
+
+it("pickup が読めない ref に当たれば、workspace の Quarantine が1つ立ち、task は todo へ戻る", async () => {
+  const db = board();
+  const reef = await rested(db);
+  garbage[2](reef, KEEP);
+
+  await pickupStops(db, reef, await tempDir("unreadable-ref-rooms-"), work(db, "would run beside the broken ref"), "reef");
+
   const { purpose } = quarantineQuestion(db, "workspace", "reef")!;
   expect(purpose).toContain(`git could not read a ref in ${reef.path}`);
   expect(purpose).toContain(KEEP);
-  expect(worker.started).toEqual([]);
 });
 
 it("解放が読めない ref に当たれば、「削除された」と言わずに、ref を名指す workspace の Quarantine を1つ立てる", async () => {
@@ -326,6 +333,73 @@ it("規約の在り処に残った repo の HEAD のブランチが壊れてい�
   expect(readFileSync(join(room, ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/elsewhere\n");
 });
 
+/** What the pickup's gate asks of the room for the Interview's root. */
+const roomItem = (db: Db, root: Task, base: string) => () => void taskRoomPickupPredicates(db, [root], root.id, base)[0]!.check({} as never);
+
+it.each(OWN_BRANCH)("面接室の root のブランチが%sなら、pickup の門の項は、「無い」と読んで保護ブランチへ進まずに ref を名指して投げ、直した後は通る", async (_, breaks) => {
+  const { db, root, room, base } = await restedInterviewRoom("unreadable-room", false);
+  onTestFinished(() => void db.close());
+  const ref = `refs/heads/task/${root.id}`;
+  const repair = breaks(room, ref);
+
+  expect(thrownBy(roomItem(db, root, base)).message).toMatch(new RegExp(`^git could not read .*${ref}`, "s"));
+
+  repair();
+  expect(roomItem(db, root, base)).not.toThrow();
+});
+
+it.each(FORMS)("面接室の保護ブランチが%sなら、それを切る元にする項と読みは「引けない」でなく、読めない ref を名指す", async (_, breaks) => {
+  const { db, root, room, base } = await restedInterviewRoom("unreadable-room", false);
+  onTestFinished(() => void db.close());
+  git(room.path, "branch", "-D", `task/${root.id}`);
+  const repair = breaks(room, "refs/heads/main");
+
+  for (const { message } of [thrownBy(roomItem(db, root, base)), thrownBy(() => roomForkSource(db, room, root))]) {
+    expect(message).toMatch(/ignoring broken ref refs\/heads\/main|unexpected line in .git\/packed-refs: zzzz refs\/heads\/main/);
+    expect(message).not.toContain("cannot be resolved");
+  }
+
+  repair();
+  expect(roomForkSource(db, room, root)).toBe(git(room.path, "rev-parse", "main"));
+});
+
+it.each([...FORMS.map(([form, breaks]) => [`別の ref が${form}`, KEEP, breaks] as const), ...FORMS.map(([form, breaks]) => [`HEAD のブランチが${form}`, "refs/heads/main", breaks] as const)])("面接室の%sなら、pickup は面接室の Quarantine を1つ立てて ref を名指し、回答も直すまで ref を名指して拒まれる", async (_, ref, breaks) => {
+  const { db, ws, root, room, base } = await restedInterviewRoom("unreadable-room", false);
+  onTestFinished(() => void db.close());
+  boardWrites(db, room, KEEP, git(room.path, "rev-parse", "main"));
+  const repair = breaks(room, ref);
+
+  await pickupStops(db, ws, base, root, root.id);
+
+  const question = quarantineQuestion(db, "workspace", root.id)!;
+  expect(question.purpose).toContain(ref);
+  const answerRoom = () => submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, clock: boardClock, workspacesDir: base }) }, question, ["repaired by hand"], undefined, () => NOW, "webui");
+  await expect(answerRoom()).rejects.toThrow(ref);
+
+  repair();
+  await answerRoom();
+  expect(getTask(db, question.id)!.status).toBe("done");
+});
+
+// The verb refuses a checkout the agent can fix, and reclaims the session for anything else (`pose-probe-reclaim` pins that at the server)
+it.each([KEEP, "refs/heads/main"].flatMap((ref) => FORMS.map(([form, breaks]) => [ref, form, breaks] as const)))("面接室の %s が%sなら、出題の写しは root の checkout のせいにせず、面接室の ref を名指して投げ、面接室に何も書かない。直した後は写せる", async (ref, _, breaks) => {
+  const db = board();
+  const { root, room, place } = await pickedInterviewRoot(db, "unreadable-room", NOW);
+  boardWrites(db, room, KEEP, git(room.path, "rev-parse", "main"));
+  const before = refsOf(room);
+  const repair = breaks(room, ref);
+
+  const thrown = thrownBy(() => commitRoomCopy(db, place, root.id, NOW));
+  expect(thrown).not.toBeInstanceOf(CheckoutUnreadableError);
+  expect(thrown).not.toBeInstanceOf(DomainError);
+  expect(thrown.message).toContain(ref);
+
+  repair();
+  expect(refsOf(room)).toBe(before);
+  const head = commitRoomCopy(db, place, root.id, NOW);
+  expect(refsOf(room)).toContain(`${head} refs/keep-around/${head}`);
+});
+
 /** The board's records of its writes, but for the task branch that `leaveBaseline` made. */
 const recorded = (db: Db) =>
   listEventsOfKinds(db, ["ref_written", "ref_written_without_task"])
@@ -457,7 +531,18 @@ it.each([...BROKEN, ...FORMS.map(([form, breaks]) => [`書く先のブランチ�
   expect(boardBranches(b.workbench)).toEqual(["refs/heads/board/main"]);
 });
 
-it.each(OWN_BRANCH)("一度だけ拒んだ印が%sなら、作業台の印の読みは「印は無い」と答えず、作業台と印を名指して投げる", async (_, breaks) => {
+it("組の停止は、既にある作業台の ref が読めなければ、ref を名指し、開き直す前に手で直すよう言う", async () => {
+  const b = await openedWorkbench("reef");
+  git(b.workbench, "branch", "keep");
+  garbage[2]({ path: b.workbench }, KEEP);
+
+  const { reason } = stopContainmentPair(board(), "claude-code", b.ws, "the pair's reason", b.base, NOW);
+
+  expect(reason).toContain(KEEP);
+  expect(reason).toContain("; repair it by hand, then open it with `open_workbench`");
+});
+
+it.each(OWN_BRANCH)("一度だけ拒んだ印が%sなら、作業台の印の読みは「印は無い」と答えず、作業台と印を名指して手で直すよう言う", async (_, breaks) => {
   const reef = await makeWorkspace("reef");
   const base = await tempDir("unreadable-ref-workbenches-");
   const at = workbenchPath(base, { task: "root" }, "origin/task/root");
@@ -473,6 +558,7 @@ it.each(OWN_BRANCH)("一度だけ拒んだ印が%sなら、作業台の印の読
   expect(thrown).toBeInstanceOf(WorkbenchGitError);
   expect(thrown.message).toContain(at);
   expect(thrown.message).toContain("refs/board/refused-once");
+  expect(thrown.message).toMatch(/; repair it by hand$/);
 });
 
 // ADR 0427 決定1: a broken task branch is not left out of the count, so a tip that holds its commits does not get through

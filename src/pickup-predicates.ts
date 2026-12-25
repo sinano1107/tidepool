@@ -5,7 +5,7 @@ import { claimBelongingMark } from "./belonging-mark.js";
 import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./board-state.js";
 import type { Db } from "./db.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
-import { git, readCheckoutRemote, resolvedCommit } from "./git.js";
+import { everyRef, git, readCheckoutRemote, refsOrAbsent, resolvedCommit } from "./git.js";
 import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetworkDestination } from "./github-auth.js";
 import { TIDEPOOL_SKILLS_DIR, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
@@ -151,13 +151,8 @@ function afterOpenPredicates(place: WorkspaceConfig, scope: string, kind: Checko
         (kind !== "workspace" ? "" : ` If the branch is missing:${FIX_BRANCH_IN_REGISTRY} If local commits are ahead of or diverged from origin:${PUSH_LOCAL_COMMITS}`),
       check: (fire) => {
         if (!placeHasRepository(place.path)) return;
-        if (unbornRoom) {
-          try { git(place.path, "rev-parse", "--verify", "--quiet", "HEAD"); }
-          catch (err) {
-            if ((err as { status?: number })?.status === 1) return;
-            throw err;
-          }
-        }
+        // ADR 0427 決定1: HEAD のブランチが読めないことを、最初の commit がまだ無いことと読まない
+        if (unbornRoom && refsOrAbsent(place.path, ["HEAD"]).get("HEAD") === "") return;
         fire.park(place);
       },
     },
@@ -237,7 +232,7 @@ export function taskRoomPickupPredicates(db: Db, tasks: Task[], rootId: string, 
         const shas = new Set<string>();
         for (const need of needs) {
           const rev = providedRev(room, need);
-          const sha = resolvedCommit(room, rev);
+          const sha = roomCommit(room, rev);
           if (sha === undefined) throw new Error(`${need.what} cannot be resolved in the interview room ${rootId} at ${room.path}`);
           shas.add(sha);
         }
@@ -304,7 +299,20 @@ export function roomProvisionOf(db: Db, task: Task, rootId: string): RoomProvisi
  *  checkout はこれを fetch する。面接室で走る task の checkout は同じ答え(ブランチか、`roomForkSource` が面接室で解いた切る元)をブランチを
  *  立てる前に fetch し、ブランチは受け取った commit に立てる(ADR 0414 決定7)。 */
 export function providedRev(room: WorkspaceConfig, { branch, source }: RoomProvision): string {
-  return branch !== undefined && branchExists(room, branch) ? `refs/heads/${branch}` : source(room);
+  return branch !== undefined && roomHoldsBranch(room, branch) ? `refs/heads/${branch}` : source(room);
+}
+
+/** 面接室にそのブランチがあるか。読めなければ「無い」と読んで切る元へ進まずに投げる(ADR 0427 決定1)。 */
+export function roomHoldsBranch(room: WorkspaceConfig, branch: string): boolean {
+  const ref = `refs/heads/${branch}`;
+  return refsOrAbsent(room.path, [ref]).get(ref) !== "";
+}
+
+/** 面接室で `rev` が引ける commit。「引けない」は面接室の全 ref が読めるときだけの答え(ADR 0526 決定2)。 */
+function roomCommit(room: WorkspaceConfig, rev: string): string | undefined {
+  const sha = resolvedCommit(room, rev);
+  if (sha === undefined) everyRef(room.path);
+  return sha;
 }
 
 /** 読む面接室の出題の head(ADR 0361 決定1 の Status 追記): review の鎖が監査を通るなら、その監査が見た出題(却下の後に出し直した root の旧い head
@@ -488,7 +496,7 @@ function posedHeadOf(db: Db, task: Task): string {
 export function roomForkSource(db: Db, room: WorkspaceConfig, task: Task): string {
   const provision = roomProvisionOf(db, task, room.name);
   const source = provision?.source(room);
-  const resolved = source === undefined ? undefined : resolvedCommit(room, source);
+  const resolved = source === undefined ? undefined : roomCommit(room, source);
   if (resolved !== undefined) return resolved;
   const what = provision?.examinee ? `the protected branch head the probe recorded for ${task.id}` : `the fork source of ${task.id}`;
   throw new Error(`workspace ${room.name}: ${what} (${source}) cannot be resolved in this checkout, so its branch is not forked`);
