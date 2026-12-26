@@ -751,11 +751,9 @@ const TEARDOWN = {
   /** Reading the task checkout and carrying its work into the named place. `passOn` goes to `taskCheckoutRelease`, or refuses the answer that accepts
    *  a repair. `unreadable` only observes the checkout when the gate recorded the tip, and sets its worktree aside when it did not. */
   taskCheckoutCarry: {
-    checkoutUnreadable: decided("unreadable", "0485 決定1"),
+    ...cells(decided("unreadable", "0485 決定1"), "checkoutUnreadable", "host"),
     // The hand stops the allotment for an unsettled task, and goes on as `unreadable` does for the others
     copyOverLimit: decided("overCopyLimit", "0477 決定6"),
-    // What lags is a completion: its hand throws the failure on to `taskCheckoutRelease`. Without one it goes on as `unreadable` does
-    host: lagging("hostFailure", "0485 決定1", 4538),
     refsMoved: decided("passOn", "0373 決定12"),
     drift: decided("passOn", "0363 決定2"),
     stopRaised: decided("passOn", "0444 決定1"),

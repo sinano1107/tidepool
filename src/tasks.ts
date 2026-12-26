@@ -719,22 +719,17 @@ export const heldExit = (db: Db, taskId: string, pickup: number) => heldCheckout
 /** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
 export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldExit(db, taskId, pickup) !== undefined;
 
-/** ADR 0276 決定4: 決着した受験者の最後の checkout は記録として残る —— 解放済みとも刻まず、解放を負いもしない。 */
-export function keepsCheckoutAsRecord(db: Db, task: Task): boolean {
-  return interviewRole(db, task) === "examinee" && isSettled(task.status);
-}
-
 /** 後始末の印(`teardown_started_at`)が立っている —— `Task` はこの列を持たない。 */
 function hasTeardownMark(db: Db, taskId: string): boolean {
   return db.prepare("SELECT teardown_started_at FROM tasks WHERE id = ?").pluck().get(taskId) !== null;
 }
 
 /** ADR 0369 決定2・4: task が解放を負う —— 最後の pickup が開いた task の checkout を名指す `task_checkout_released` も
- *  `task_checkout_release_failed` も無く、session が走っておらず後始末の印も無い。決着した受験者の最後の checkout は負わない。
+ *  `task_checkout_release_failed` も無く、session が走っておらず後始末の印も無い。
  *  受理のやり直しと poll の立て直し、人間の扉が読む帰り先の持ち主の解放待ち(`releaseOwedBy`、ADR 0390 決定1)がこの1本を読む。 */
 function owesTaskCheckoutRelease(db: Db, task: Task): boolean {
   const path = taskCheckoutPath(db, task.id);
-  if (path === undefined || task.status === "in_progress" || keepsCheckoutAsRecord(db, task)) return false;
+  if (path === undefined || task.status === "in_progress") return false;
   if (hasTeardownMark(db, task.id)) return false;
   return !taskCheckoutWasReleased(db, task.id, path) && latestEventOfTask(db, task.id, "task_checkout_release_failed")?.payload.path !== path;
 }
