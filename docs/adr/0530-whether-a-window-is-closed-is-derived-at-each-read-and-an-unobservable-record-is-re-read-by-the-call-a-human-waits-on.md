@@ -15,6 +15,8 @@
 3. **観測できなかった記録は、人間が待つ Board call(issue の検査・AI 下書き)が、撃つ前に1回だけ読み直す。** 導く元の事実が無いので、
    決定1 では開かない。読み直しても観測できなければ fail-closed のまま断る。読みは pickup と同じ1つの口で、記録・Spend-down の失効・
    認証の確かめまで同じに行い、同時に来た読みは1本を共有する。認証の Quarantine が開いている間は読み直さない。解くのは人間の回答である。
+   [ADR 0058](0058-board-wide-halt-answers-through-one-read-with-its-observation-freshness.md) が人間の応答を使用量の読みで待たせないとしたのは表示の読み口で、この2つはもともと model の答えを待つ。
+   読み直しで観測できるようになったら、候補が増えたかもしれないので pickup の契機を撃つ([ADR 0119](0119-a-pickup-trigger-is-any-event-that-may-have-grown-the-pickable-set-or-freed-the-slot.md) 決定1)。
 4. **断る文は、使用量が読めない・窓が閉じている(再開の時刻つき)・認証の Quarantine の回答待ちを分けて言う。** 待つ、ログインを確かめる、
    question に答える、と人間の次の手が違う。
 

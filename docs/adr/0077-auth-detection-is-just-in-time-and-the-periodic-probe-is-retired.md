@@ -1,5 +1,7 @@
 # 認証の検出は実害の瞬間に行い、定期プローブは廃止する
 
+**Status 追記: 決定2 の JIT 分類は、pickup 候補があるときに加えて、人間が待つ Board call(issue の検査・AI 下書き)が観測不能の記録を読み直すときにも走る —— 実害の瞬間であることは同じ([ADR 0530](0530-whether-a-window-is-closed-is-derived-at-each-read-and-an-unobservable-record-is-re-read-by-the-call-a-human-waits-on.md) 決定3、2026-12-26、issue #4879)。**
+
 issue #332 のグリリング(2026-08-14)で決定。ADR 0070 決定4 の改訂である。
 
 ADR 0070 決定4 は認証失効の検出に定期プローブ(既定30分、実 haiku 呼び出し)を置いた。要件は「人間が
