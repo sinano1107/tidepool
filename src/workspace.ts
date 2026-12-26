@@ -143,6 +143,7 @@ import {
   withBoardGit,
   workerRepoGit,
   workerRepoGitUntil,
+  workerRepoTextWithoutHistoryOverrides,
   worktreeHoldsBlob,
   worktreePathsOverlap,
   writeTreeWithInstructionVersions,
@@ -312,7 +313,7 @@ import {
   wasOverCopyLimit,
 } from "./tasks.js";
 import { type Failure, failureFamilyOf, PickupGateError, QUIETLY, type ReadResult, settleFailure, tryRead } from "./unattended-failure.js";
-import { ownWithheldSectionsMismatch, SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
+import { ownWithheldSectionsMismatch, SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsMismatchAt, withheldSectionsPlan } from "./withheld-sections.js";
 import { assertWorkbenchRefsRead, BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
@@ -1256,6 +1257,13 @@ export class RoomCopyGitlinkError extends Error {
 export class RoomCopyStrictError extends Error {
   constructor(readonly reason: string, options?: ErrorOptions) {
     super(`the probe's environment fails the board's strict check: ${reason}`, options);
+  }
+}
+
+/** ADR 0498 決定3: 出題の写しの tree で worker に届けない節の宣言が合わない —— 直し方の文は verb の側で書く。 */
+export class RoomCopyDeclarationError extends Error {
+  constructor(reason: string) {
+    super(`the probe's environment does not match its declaration in ${WORKER_INSTRUCTIONS_PATH} of the sections withheld from workers: ${reason}`);
   }
 }
 
@@ -3858,8 +3866,9 @@ export function taskBranchTip(workspace: WorkspaceConfig, taskId: string): strin
 }
 
 /** 出題の写し(ADR 0273 決定3): root の作業ツリーを面接室の保護ブランチの head を親にした盤面名義の commit にし、
- *  受験者が fetch する ref を置く(ADR 0276 決定1)。ADR 0367 決定1: tip の検証と tree の検査は面接室へ運ぶ前に済ませる。 */
-export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Date): string {
+ *  受験者が fetch する ref を置く(ADR 0276 決定1)。ADR 0367 決定1: tip の検証と tree の検査は面接室へ運ぶ前に済ませる。
+ *  `instructionPaths` は実環境の workspace の `instruction_paths` —— 受験者の spawn が宣言を読むときと同じもの。 */
+export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Date, instructionPaths?: string[]): string {
   assertTaskCheckout(place, taskId);
   const room = place.namedPlace;
   const checkout = untrustedTaskCheckout(place);
@@ -3887,6 +3896,9 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
         if (!(cause instanceof CheckoutUnreadableError)) throw cause;
         throw new RoomCopyStrictError(gitFailureText(cause.cause ?? cause), { cause });
       }
+      // ADR 0498 決定3: 出題の後に直す手は無いので、受理する出題の head の宣言は合っていることをここで保証する
+      const mismatch = withheldSectionsMismatchAt({ name: room.name, path: repo, instruction_paths: instructionPaths }, tree, workerRepoTextWithoutHistoryOverrides);
+      if (mismatch) throw new RoomCopyDeclarationError(mismatch.reason);
       // ADR 0273 決定1: 受験者の git の履歴に載るので、盤面の語を持たない件名。
       const head = commitStagedTree(repo, tree, parent, "Add the project files");
       // ADR 0388 決定1: 面接室の借りは tip の写しから外し、staging repo と写しの自前の store で数える。
