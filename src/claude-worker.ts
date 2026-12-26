@@ -19,6 +19,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { appendEvent, type ResourceStop } from "./events.js";
 import { type ExecutionSetting, MOONSHOT_DEFAULT_MODEL } from "./execution-setting.js";
+import { exactRefSha } from "./git.js";
 import { githubVerbSurface } from "./github-verbs.js";
 import { claudeWorkspaceContainment, pairStopReason, rereadsProtectedTip, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { INSTRUCTION_ROOT_PATHS } from "./instruction-files.js";
@@ -66,6 +67,7 @@ import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { boardEnvByName, makeCommandHome, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import {
   excludeWorkspaceProjectSettings,
+  openedCheckoutTree,
   quarantineWorkspace,
   type RunPlace,
   resolveExecutionWorkspace,
@@ -1829,8 +1831,9 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     // own `.claude/settings.json` with the per-task `--settings` floor below, and
     // the board wants no key of it in the worker's process (measured — see
     // recordedSettingsDisposition, ADR 0346 決定1). The judgment reads the record —
-    // the task branch's tree in the named place — not the task checkout (ADR 0360
-    // 決定1): every settings entry in it is hidden for the session, whatever it
+    // the tree the board opened in the task checkout, read in the named place: the task
+    // branch's, or a resolver's merge result (ADR 0531 決定1) — not the task checkout
+    // (ADR 0360 決定1): every settings entry in it is hidden for the session, whatever it
     // holds. An unhideable `.claude` stops the task or pair according to who can
     // write the tree (ADR 0360 決定3).
     // issue #149 / ADR 0040: 盤面自身の状態(DB・worker-logs・token ファイル・
@@ -1852,9 +1855,13 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     }
     const branch = taskBranch(task.id);
     let recorded: RecordedSettings;
+    let judgedTree = `the recorded tree of ${branch}`;
     let protectedContainment: ContainmentCapability | undefined;
     try {
-      recorded = recordedSettingsDisposition(place.namedPlace.path, `refs/heads/${branch}`);
+      const tip = exactRefSha(place.namedPlace.path, `refs/heads/${branch}`);
+      const { tree } = openedCheckoutTree(this.options.db, place.namedPlace, task.id, tip);
+      if (tree !== tip) judgedTree = "the merge result the board opened in the task checkout";
+      recorded = recordedSettingsDisposition(place.namedPlace.path, tree);
       // ADR 0360 決定3: 面接室には人間の書き手がいないので、root と受験者は保護ブランチを読まない。
       if (recorded.unhideable && rereadsProtectedTip(task)) {
         protectedContainment = claudeWorkspaceContainment(withRememberedRepoCheck(this.options.db, place.namedPlace, () => this.options.clock.now()));
@@ -1874,7 +1881,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     }
     if (recorded.unhideable) {
       const { path, type } = recorded.unhideable;
-      throw new UnhideableTaskSettingsError(`the recorded tree of ${branch} has ${path} as a ${type}, so the board cannot hide the Claude settings behind it`);
+      throw new UnhideableTaskSettingsError(`${judgedTree} has ${path} as a ${type}, so the board cannot hide the Claude settings behind it`);
     }
     try {
       const withheld = withheldSettingsDisposition(this.options.db, task.id, place.path);
