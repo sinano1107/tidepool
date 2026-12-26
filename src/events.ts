@@ -222,8 +222,6 @@ export type EventPayload =
   | { kind: "task_checkout_held"; pickup: number; exit: HeldExit; stage: "worktree"; cause: HeldCause; files: number; bytes: number; at_least: boolean }
   // ADR 0485 決定2: 盤面が pickup の checkout を持たなくなった —— 書いた後に checkout を消す(消し損ねは question を閉じる出口と後始末が消し直す)
   | { kind: "task_checkout_unheld"; pickup: number; reason: "discarded" | "set_aside" | "room_rebuilt" }
-  // ADR 0393 決定3: 失われた event を刻んだ task の checkout を、盤面が path に残した(disk に在るものだけ)—— 盤面はもう触らない
-  | { kind: "task_checkout_kept"; path: string }
   // ADR 0478 決定2〜4: 盤面がこの task のために名前の場所の ref を書いて値が変わった(畳みと同じ transaction、基準の行の無い名前では書いた後)
   | ({ kind: "ref_written" } & RefWrite)
   // ADR 0104 決定4: 走行中の session が Provider の使用量上限で断られ、タスクが

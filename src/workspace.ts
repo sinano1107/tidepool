@@ -52,6 +52,7 @@ import {
   appendEvent,
   type ConflictPair,
   type EventOrigin,
+  type EventRowOf,
   type HeldCause,
   type HeldExit,
   type HiddenGitignoreObservation,
@@ -298,7 +299,6 @@ import {
   subtreeSql,
   type Task,
   type TaskType,
-  taskBranchLostAfterRelease,
   taskBranchLostInForce,
   taskCheckoutPath,
   taskCheckoutWasReleased,
@@ -5502,13 +5502,6 @@ export function restoreBaseline(
   // 残った手元に無い ref は、どれも無いと分かっている(ADR 0409 決定1)
   const lost = missing;
   const lostTask = (ref: string) => (ref.startsWith("refs/heads/task/") ? getTask(db, taskIdOfBranch(ref.slice("refs/heads/".length))) : undefined);
-  // ADR 0393 決定3: give-up は解放の後に失われた event を刻むので、disk に在る解放済みの checkout は消されずに残る —— 解放を負う checkout は、
-  // 受理がやり直す解放が取り置く(ADR 0485 決定1)
-  const keptOnGiveUp = (ref: string) => {
-    const task = lostTask(ref);
-    const checkout = task && taskCheckoutPath(db, task.id);
-    return checkout && taskCheckoutWasReleased(db, task.id, checkout) && existsSync(checkout) ? ` ${KEPT_TASK_CHECKOUT.onGiveUp(task.id)}` : "";
-  };
   if (giveUp) {
     if (lost.length === 0) throw new Error(`no ref of workspace ${workspace.name} is lost — answer \`${RESTORE_THE_BASELINE}\`.`);
     // ADR 0392 決定1: 失われた event を書く `task/<id>` は決着を問わず消す —— 今の値は書き戻しが keep-around で持ち続ける
@@ -5525,7 +5518,7 @@ export function restoreBaseline(
     }
   } else if (lost.length > 0) {
     throw new Error(
-      `${lost.map(([ref, sha]) => `cannot restore ${ref} to ${sha}: that commit no longer exists in ${workspace.path}.${keptOnGiveUp(ref)}`).join("\n")} Nothing was written. ` +
+      `${lost.map(([ref, sha]) => `cannot restore ${ref} to ${sha}: that commit no longer exists in ${workspace.path}.`).join("\n")} Nothing was written. ` +
         `If these are lost for good, answer \`${GIVE_UP_THE_LOST_REFS}\`.`,
     );
   }
@@ -5974,29 +5967,58 @@ function releaseTaskCheckout(
   } catch (err) {
     settleFailure("taskCheckoutRelease", err, stop);
   }
-  removeReleasedTaskCheckout(db, task.id, now);
+  removeReleasedTaskCheckout(db, task.id, now, { workspace: namedPlace, stop });
 }
 
-/** ADR 0369 決定7: drift で名前を解けなくても、運び終えた session の checkout は消せる。
- *  ADR 0393 決定1: 解放の後に失われた event が刻まれていれば消さない —— 残したことは1回だけ刻む(ADR 0393 決定3)。解放より先に刻まれていれば、
- *  解放が作業を記録に入れ終えている(ADR 0485 決定1)。 */
-export function removeReleasedTaskCheckout(db: Db, taskId: string, now: Date): void {
-  const checkout = taskCheckoutPath(db, taskId);
-  if (checkout === undefined || !taskCheckoutWasReleased(db, taskId, checkout)) return;
-  if (taskBranchLostAfterRelease(db, taskId)) {
-    recordTaskCheckoutKept(db, taskId, checkout, now);
-    return;
+type ReleasedCheckout = { pickup: number; boardRefs: readonly BoardRef[]; lost: EventRowOf<"task_branch_lost"> };
+type ReleasedCleanup = { workspace: WorkspaceConfig; stop?: { placeQuarantine: (failure: Failure) => void } };
+
+/** ADR 0485 決定1・2: 解放後に失われたブランチの写しも、記録に入ってから消す。名前の場所に届かなければ次の掃除がやり直す。 */
+export function removeReleasedTaskCheckout(db: Db, taskId: string, now: Date, cleanup?: ReleasedCleanup): void {
+  const lost = latestEventOfTask(db, taskId, "task_branch_lost");
+  let released = latestEventOfTask(db, taskId, "task_checkout_released");
+  while (released) {
+    if (existsSync(released.payload.path)) cleanReleasedCheckout(db, taskId, released, lost, now, cleanup);
+    if (!lost) break;
+    released = latestEventOfTask(db, taskId, "task_checkout_released", released.id);
   }
-  // ADR 0485 決定2: 盤面が持つ checkout は消さない —— 消すのは人間の答えと面接室の作り直し
-  const pickup = releasePickup(db, taskId);
-  if (pickup !== undefined && holdsCheckout(db, taskId, pickup)) return;
-  removeBoardCheckout(checkout, CHECKOUT_LAYOUT.task.parents);
 }
 
-/** ADR 0393 決定3: disk に在る checkout だけを、同じ path に未だ刻んでいなければ残したと刻む。 */
-function recordTaskCheckoutKept(db: Db, taskId: string, path: string, now: Date): void {
-  if (!existsSync(path) || latestEventOfTask(db, taskId, "task_checkout_kept")?.payload.path === path) return;
-  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_kept", path }, at: now });
+// ADR 0506 決定7: 後の session が開いても、解放した checkout の起点と鍵は元の pickup のもの。
+function cleanReleasedCheckout(
+  db: Db,
+  taskId: string,
+  released: EventRowOf<"task_checkout_released">,
+  lost: EventRowOf<"task_branch_lost"> | undefined,
+  now: Date,
+  cleanup?: ReleasedCleanup,
+): void {
+  const checkout = released.payload.path;
+  const opened = latestEventOfTask(db, taskId, "task_checkout_opened", released.id);
+  if (!opened || opened.payload.path !== checkout) return;
+  const pickup = latestEventOfTask(db, taskId, "task_picked_up", opened.id)?.id;
+  if (pickup !== undefined && holdsCheckout(db, taskId, pickup)) return;
+  if (lost && lost.id > released.id) {
+    if (!cleanup || pickup === undefined) return;
+    // ADR 0485 決定2: 削除だけ落ちた取り置きと、人間が手放した checkout を運び直さない。
+    const recorded = listEvents(db, taskId).some(({ id, payload }) =>
+      (payload.kind === "task_checkout_beyond_branch_kept" && payload.pickup === pickup && id > lost.id) ||
+      (payload.kind === "task_checkout_unheld" && payload.pickup === pickup));
+    const task = getTask(db, taskId)!;
+    if (!recorded && !carriesReadOnly(task.type)) {
+      const namedPlace = taskNamedPlace(db, task, cleanup.workspace);
+      const place = { ...namedPlace, path: checkout, namedPlace, reads: [] };
+      try {
+        bringTaskCheckout(db, place, task, now, false, "out of band", "stop", { pickup, boardRefs: opened.payload.board_refs ?? [], lost });
+      } catch (err) {
+        if (!cleanup.stop) throw err;
+        settleFailure("taskCheckoutRelease", err, cleanup.stop);
+        return;
+      }
+      if (holdsCheckout(db, taskId, pickup)) return;
+    }
+  }
+  removeBoardCheckout(checkout, CHECKOUT_LAYOUT.task.parents);
 }
 
 /** この session の読み専用の checkout を消す(冪等)。issue #3105 の spec: 記録の価値の無い派生物なので、決着が落ちて task の checkout を
@@ -6050,10 +6072,9 @@ export function redoOwedReleases(
   }
 }
 
-/** ADR 0369 決定7: 着け先が `name` の、解放済みでまだ残る最後の session の checkout を消す —— 消せずに投げても、次の回答が消し直す。
- *  開きの後に失われた event が刻まれた task の checkout は消さずに残す(ADR 0393 決定1)。 */
-export function removeReleasedTaskCheckoutsOn(db: Db, name: string, defaultWorkspaceName: string | undefined, now: Date): void {
-  for (const task of tasksReleasedOn(db, name, defaultWorkspaceName)) removeReleasedTaskCheckout(db, task.id, now);
+/** ADR 0369 決定7: 着け先が `name` の、解放済みで disk に残る各 session の checkout を消す —— 消せずに投げても、次の回答が消し直す。 */
+export function removeReleasedTaskCheckoutsOn(db: Db, place: WorkspaceConfig, defaultWorkspaceName: string | undefined, now: Date): void {
+  for (const task of tasksReleasedOn(db, place.name, defaultWorkspaceName)) removeReleasedTaskCheckout(db, task.id, now, { workspace: place });
 }
 
 /** ADR 0481 決定4: 名前の場所が先なら HEAD の上の変更を書かず、HEAD まで進めればすべての起点を表せるときだけ運ぶ。運べない作業は
@@ -6061,7 +6082,8 @@ export function removeReleasedTaskCheckoutsOn(db: Db, name: string, defaultWorks
  *  名前の場所に入れた後、書く前に1回だけ完了の門と同じ判定に掛け、当たれば同じく取り置く。`keepAll` があれば、運べるかを判じずに取り置く。 */
 function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, now: Date, keepAll?: { because?: KeepCause }): ReleasedTipAndBases {
   // ADR 0485 決定2: 持った後で解放が止まっても、人間の答えまで運び直さない。
-  const pickup = releasePickup(db, task.id);
+  const original = keepAll?.because?.offBranch?.afterRelease;
+  const pickup = original?.pickup ?? releasePickup(db, task.id);
   if (pickup !== undefined && holdsCheckout(db, task.id, pickup)) return { tip: namedTip, bases: worktreeBases(namedTip) };
   const checkout = untrustedTaskCheckout(place);
   const subject = subjectOf(checkout);
@@ -6069,7 +6091,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
   const branch = taskBranch(task.id);
   const ref = `refs/heads/${branch}`;
   // ADR 0485 決定1: 盤面が checkout に書いた ref を起点から外すのは、値を記録が持つから —— 名前の場所から失われた値は外さない
-  const boardRefs = latestPickupBoardRefs(db, task.id).filter(({ value }) => !keepAll?.because?.offBranch || knownPresence(namedPlace, value));
+  const boardRefs = (original?.boardRefs ?? latestPickupBoardRefs(db, task.id)).filter(({ value }) => !keepAll?.because?.offBranch || knownPresence(namedPlace, value));
   return withVerifiedUntrustedTip(checkout, { headForBranch: branch }, (read) => {
     // ADR 0423 決定3: 名前の場所の履歴は名前の場所の object だけで辿る —— 要るときに1度だけ組む
     let namedObjects: Set<string> | undefined;
@@ -6213,7 +6235,7 @@ function keepBeyondBranch(
 ): ReleasedTipAndBases {
   const { namedPlace, path: checkout } = place;
   const origins = read.origins!;
-  const pickup = latestEventOfTask(db, task.id, "task_picked_up", latestEventOfTask(db, task.id, "task_checkout_opened")?.id)!.id;
+  const pickup = because?.offBranch?.afterRelease?.pickup ?? releasePickup(db, task.id)!;
   // ADR 0511 決定2: この段が種にした base —— 取り置き済みのやり直しは checkout を読み直す
   let seededBases: BaseWorktree[] | undefined;
   const bases: RouteBases = { fromCheckout: () => seededBases ?? firstStageBases(origins, withCheckoutPaths(checkout, linkedWorktrees(place, origins).inside)) };
@@ -6450,7 +6472,7 @@ function worktreeBases(namedTip: string): RouteBases {
  *  `offBranch` の出口は理由の前にその事実を言い、failure question は解放の終わりが立てる(`raiseOffBranchFailure`)。
  *  返すのは、この経路で分かる base(ADR 0511 決定3)。 */
 function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, failure: Error, limit: number | undefined, now: Date, because?: string, offBranch?: OffBranchExit): RouteBases {
-  const pickup = releasePickup(db, task.id);
+  const pickup = offBranch?.afterRelease?.pickup ?? releasePickup(db, task.id);
   // 取り置きの ref と question の鍵は pickup —— 盤面の pickup は checkout を開く前に必ず刻む(`openTaskCheckout`)
   if (pickup === undefined) throw new Error(`task ${task.id} opened its task checkout without a pickup to key the set-aside`);
   const bases = worktreeBases(namedTip);
@@ -6802,7 +6824,7 @@ type KeepCause = { onBranch: boolean; refused?: RefusedWork; checkHistory?: bool
 /** ADR 0485 決定1: `task/<id>` へ運べないと記録だけで分かる出口 —— 失われたタスクブランチと、記録の tip を名指せない旧版の完了(ADR 0478 決定6)。
  *  `title` は未決着の task に立てる failure question の題。`lostAt` は失われた event の id(旧版の完了は 0)—— それより前の取り置きは、`task/<id>` に
  *  着いていた起点を持たないので、やり直しが同じ pickup に足す(ADR 0506 決定7)。 */
-type OffBranchExit = { exit: Extract<HeldExit, "branch_lost" | "earlier_version">; title: string; said: string; lostAt: number };
+type OffBranchExit = { afterRelease?: ReleasedCheckout; exit: Extract<HeldExit, "branch_lost" | "earlier_version">; title: string; said: string; lostAt: number };
 
 /** pickup `pickup` の取り置きが event まで済んでいて、`offBranch` の出口でもその後に失われたものが無い(ADR 0506 決定7)。 */
 function keptWhole(db: Db, taskId: string, pickup: number, offBranch: OffBranchExit | undefined): boolean {
@@ -6890,17 +6912,21 @@ function bringTaskCheckout(
   /** タスクブランチの移動を告げる文の時(後始末は「session の間」、受理のやり直しは帯域外)。 */
   when: string,
   overLimit: OverLimitRelease = "stop",
+  afterRelease?: ReleasedCheckout,
 ): boolean {
   const { namedPlace, path: checkout } = place;
   const taskRef = `refs/heads/${taskBranch(task.id)}`;
   // ADR 0393 決定2 / ADR 0392 決定3: 失われた event が効いていれば、門の有無によらず `task/<id>` を書かない —— give-up が ref と基準の行を
   // 消した後は、門の側が投げて回答が拒まれ続ける
-  const lost = taskBranchLostInForce(db, task.id);
+  const lost = afterRelease?.lost ?? taskBranchLostInForce(db, task.id);
   const branchLost: OffBranchExit | undefined = lost && {
     exit: "branch_lost",
     lostAt: lost.id,
+    afterRelease,
     title: "the task branch was lost",
-    said: `${taskRef} was lost (its commit ${lost.payload.sha} no longer existed in ${namedPlace.path} when the lost refs were given up), so the board did not write it from the task checkout.`,
+    said: afterRelease
+      ? `${taskRef} was lost after the board released this task checkout. This work belongs to that original pickup.`
+      : `${taskRef} was lost (its commit ${lost.payload.sha} no longer existed in ${namedPlace.path} when the lost refs were given up), so the board did not write it from the task checkout.`,
   };
   // ADR 0463 決定2 / ADR 0485 決定1: 残り物は作業ではない —— ブランチが失われても観測して解放する
   if (carriesReadOnly(task.type)) return releaseReadOnlyCheckout(db, place, task, now, branchLost);
@@ -6917,7 +6943,7 @@ function bringTaskCheckout(
     said: `The task completed under an earlier board version, whose completion record does not name the tip its completion gate passed, so the board did not write ${taskRef} from the task checkout.`,
   } : undefined);
   // ADR 0393 決定3: disk に無い checkout に、取り置くものは無い
-  if (offBranch && !existsSync(checkout)) {
+  if (!afterRelease && offBranch && !existsSync(checkout)) {
     finishRelease(db, task, checkout, { paths: [] }, now, offBranch);
     return true;
   }
@@ -6983,6 +7009,8 @@ function bringTaskCheckout(
     });
     if (!released) return false;
   }
+  // 解放は既に刻んだ。後の session の観測・failure question・解放の記録に触らない。
+  if (afterRelease) return true;
   if (observation) recordCheckoutObservation(db, task.id, checkout, "task_checkout_written_after_completion", observation, now);
   const hidden = observeHiddenGitignores(db, place, task.id, () => {
     // ADR 0511 決定2: 門のある完了の base は記録された tip
@@ -7033,7 +7061,7 @@ function raiseOffBranchFailure(db: Db, task: Task, { title, said }: OffBranchExi
     `${title}: ${current.title}`,
     does ? `${said}\n\nThe board ${does}; the kept-work question on this task says what it holds.` : said,
     now,
-    KEPT_TASK_CHECKOUT.retry + (does ? "It does not resume until the kept-work question is answered. " : ""),
+    TASK_RETRY + (does ? "It does not resume until the kept-work question is answered. " : ""),
   );
 }
 
@@ -7114,19 +7142,7 @@ function taskRefMoved(workspace: WorkspaceConfig, ref: string, when: string, exp
   return new RefsMovedError(`workspace ${workspace.name}: refs changed ${when} — was: ${expected || "absent"} ${ref}, now: ${current || "absent"} ${ref}`);
 }
 
-// ADR 0393 決定3: タスクブランチが失われた場面でも正しい文
-const BEYOND_BRANCH = "what it holds beyond the task branch (all of it, if the task branch was lost) is not on the task branch.";
-
-/** ADR 0356 決定2: 残った task の checkout を failure question が言う文 —— 中身はタスクブランチに無く、retry は新しい checkout で走る。
- *  ADR 0485 決定3: どの文も在り処を言わず、盤面が checkout を残したことだけを言う。 */
-export const KEPT_TASK_CHECKOUT = {
-  beyondBranch: BEYOND_BRANCH,
-  retry: `"retry" picks this task up again at the queue head in a new task checkout; if its task branch was lost, the board makes it again from the fork source. `,
-  // ADR 0393 決定3: 残したことの告知と、give-up の前の予告 —— 決着した task に retry は無いので言わない
-  notice: (taskId: string, settled: boolean): string =>
-    `The board kept the task checkout of task ${taskId} and no longer touches it.${settled ? "" : ` ${KEPT_TASK_CHECKOUT.retry.trimEnd()}`}`,
-  onGiveUp: (taskId: string): string => `The task checkout of task ${taskId} stays even if you give up the lost refs.`,
-} as const;
+export const TASK_RETRY = `"retry" picks this task up again at the queue head in a new task checkout; if its task branch was lost, the board makes it again from the fork source. `;
 
 export function hasOpenFailureQuestion(db: Db, taskId: string): boolean {
   return db

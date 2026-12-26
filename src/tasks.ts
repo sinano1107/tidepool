@@ -719,12 +719,6 @@ export const heldExit = (db: Db, taskId: string, pickup: number) => heldCheckout
 /** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
 export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldExit(db, taskId, pickup) !== undefined;
 
-/** ADR 0393 決定1 / ADR 0485 決定1: 最後の checkout を解放した後に失われた event が刻まれた —— 作り直されて効かなくなっても読む。先に刻まれて
- *  いれば、解放は失われた後の記録に作業を入れている。 */
-export function taskBranchLostAfterRelease(db: Db, taskId: string): boolean {
-  return (latestEventOfTask(db, taskId, "task_branch_lost")?.id ?? 0) > (latestEventOfTask(db, taskId, "task_checkout_released")?.id ?? 0);
-}
-
 /** ADR 0276 決定4: 決着した受験者の最後の checkout は記録として残る —— 解放済みとも刻まず、解放を負いもしない。 */
 export function keepsCheckoutAsRecord(db: Db, task: Task): boolean {
   return interviewRole(db, task) === "examinee" && isSettled(task.status);
@@ -791,12 +785,9 @@ export function tasksOwingReleaseOn(db: Db, name: string, defaultWorkspaceName: 
   return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => owesTaskCheckoutRelease(db, task));
 }
 
-/** 解放の着け先が `name` で、最後の session の checkout が解放済みの task(ADR 0369 決定7: 削除はその後に撃つ)。 */
+/** 解放の着け先が `name` で、解放済みの checkout を持った task(ADR 0369 決定7: 削除はその後に撃つ)。 */
 export function tasksReleasedOn(db: Db, name: string, defaultWorkspaceName: string | undefined): Task[] {
-  return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => {
-    const path = taskCheckoutPath(db, task.id);
-    return path !== undefined && taskCheckoutWasReleased(db, task.id, path);
-  });
+  return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => latestEventOfTask(db, task.id, "task_checkout_released") !== undefined);
 }
 
 /** この session の読み専用の checkout(ADR 0361 決定1): task の checkout と同じく後の pickup に越されていないもの。 */
