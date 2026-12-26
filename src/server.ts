@@ -295,7 +295,7 @@ export interface ServerOptions {
    *  口は容器と時計が揃う `startServer` の中にしか無いので、口を受け取って組む形で渡す
    *  (`hostSkills` と同じ形)。返った口は同名のフィールドに重なる —— テストはその
    *  フィールドへ fake を直に渡す。 */
-  boardCallers?: (call: BoardCall) => BoardCallers;
+  boardCallers?: (call: BoardCall, rereadUsage: () => Promise<void>) => BoardCallers;
   /** The display-time translation seam (issue #47 / ADR 0015). Absent →
    *  POST /api/translate reports the LLM as unreachable. */
   translationClient?: TranslationClient;
@@ -413,6 +413,12 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // 含む)は捨ててよい: 起動完了の poll が同じ盤面を読む。
   let startedScheduler: Scheduler | undefined;
   const pollNow = () => startedScheduler?.pollNow();
+  // ADR 0530 決定3: 人間が待つ Board call が撃つ前の読み直し。撃つ口は scheduler より先に組まれるので、`scheduler` は撃つ時に解決する。
+  // 観測できたら、観測不能で外れていた候補が戻りうるので pickup の契機である(ADR 0119 決定1)
+  const rereadUsage = async () => {
+    const { status } = await scheduler.readUsage("anthropic");
+    if (status === "observed") pollNow();
+  };
   const boardCalls = createBoardCalls({
     containers,
     clock: given.clock,
@@ -436,7 +442,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     },
   });
   // ADR 0402 決定3: 盤面が撃つ gh の版の門の拒否と通過を、「gh の版」の question の信号にする
-  const options: ServerOptions = { ...given, ...given.boardCallers?.(boardCalls.call), github: given.github && withGhVersionQuarantine(given.github, db, given.clock) };
+  const options: ServerOptions = { ...given, ...given.boardCallers?.(boardCalls.call, rereadUsage), github: given.github && withGhVersionQuarantine(given.github, db, given.clock) };
   // ADR 0099 決定5: boot 時の機構前提検査。不成立の platform を黙って弱い回収へ
   // 落とさない — 毎 boot の live kill canary は行わず、前提の存在だけを見る。
   // 同じ検査は封じ込め能力の合成(下)にも入り、pickup と quarantine 回答時に

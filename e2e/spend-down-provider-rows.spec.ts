@@ -17,8 +17,6 @@ test("provider usage の窓の行で Provider × 窓を arm / cancel でき、id
     usedPercent,
     durationMs,
     resetsAt: sessionResets,
-    throttled: false,
-    resumesAt: null,
   });
   // week は Idle —— 観測に現れない窓
   reportProviderUsage(t.db, {
@@ -92,8 +90,6 @@ test("観測の無い Provider の arm 済み窓にも行と cancel が出て、
         usedPercent: 40,
         durationMs: 5 * H,
         resetsAt: new Date(now.getTime() + 2 * H),
-        throttled: false,
-        resumesAt: null,
       },
     ],
   });

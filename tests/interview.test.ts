@@ -627,7 +627,7 @@ it("既定の実環境を数える受験者は workspace の停止で候補か�
   const { db, root } = registerInterview();
   const [examinee] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD) as [Task];
   const isExcluded = () => entryExclusionPredicate(db, (task) =>
-    executionSettingsFor(db, { provider: ["anthropic"] }, task), "reef")(examinee);
+    executionSettingsFor(db, { provider: ["anthropic"] }, task), "reef", new Date(0))(examinee);
   expect(nextSlotTask(db, "reef")?.id).toBe(examinee.id);
   expect(isExcluded()).toBe(false);
 
