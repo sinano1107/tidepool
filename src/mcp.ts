@@ -137,6 +137,7 @@ import {
   commitRoomCopy,
   completionTreeGateApplies,
   prepareConflictHandoff,
+  RoomCopyDeclarationError,
   RoomCopyGitlinkError,
   RoomCopyStrictError,
   type RunPlace,
@@ -1252,12 +1253,13 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             return { audit_id: audit.id, parent_status: "blocked" };
           },
           (task) => {
-            // ADR 0424 決定1・2: root に直せる失敗(入力・状態の拒否、読めない task branch、gitlink、厳しい検査の落第、届けない節の宣言の不一致)だけを拒み、ほかは failure question を
+            // ADR 0424 決定1・2: root に直せる失敗(入力・状態の拒否、読めない task branch、gitlink、厳しい検査の落第、drift でないときの届けない節の宣言の不一致)だけを拒み、ほかは failure question を
             // 登録して回収する —— 分けるのはこの catch 1つ。走れない対象の拒否は domain に残し(人間の扉が共有する)、ここでだけ回収に替える
             let place: TaskCheckoutPlace | undefined;
             let checkingTargets = false;
+            let drifted = false;
             try {
-              // ADR 0363 決定1〜3 の Status 追記: root の名前の場所は記録にある面接室 —— 実環境を解かないので resolver を渡さない。root では
+              // ADR 0363 決定1〜3 の Status 追記: root の名前の場所は記録にある面接室 —— 場所のために実環境は解かないので resolver を渡さない。root では
               // undefined にならない(開いていなければ PlaceNotOpenError)
               place = taskRunPlaceForBoard(deps.db, task, undefined)!;
               assertPosable(deps.db, task);
@@ -1266,10 +1268,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
                 assertTargetsRunnable(deps.db, task.id, deps.taskExecutionCandidates, deps.defaultAgentName, UNRUNNABLE_TARGET_REMEDY);
                 checkingTargets = false;
               }
-              // ADR 0498 決定3 / ADR 0363 決定2: 受験者の spawn と同じ `instruction_paths` で宣言を読む。drift なら空 —— 宣言の無い出題は drift でも通る
+              // ADR 0498 決定3 / ADR 0363 の Status 追記(#4734): 実環境の名前は、受験者の spawn と同じ `instruction_paths` で宣言を読むためにだけ解く。
+              // drift なら `instruction_paths` 無しで読み、合わなければ下の catch が回収する。Quarantine は登録しない
               const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
-              const instructionPaths = resolve && resolveUnlessDrifted(resolve, task.workspace)?.instruction_paths;
-              head = commitRoomCopy(deps.db, place, task.id, deps.clock.now(), instructionPaths);
+              const realEnvironment = resolve && resolveUnlessDrifted(resolve, task.workspace);
+              drifted = resolve !== undefined && realEnvironment === undefined;
+              head = commitRoomCopy(deps.db, place, task.id, deps.clock.now(), realEnvironment?.instruction_paths);
               return place;
             } catch (err) {
               if (err instanceof DomainError && !checkingTargets) throw err;
@@ -1293,6 +1297,16 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
                 throw new DomainError(
                   `the probe's environment holds an object the board's strict check refuses (${err.reason}), so the probe is not posed. Fix your working tree and call pose_probe again.`,
                 );
+              }
+              if (err instanceof RoomCopyDeclarationError) {
+                if (!drifted) throw new DomainError(`${err.message} — fix the declaration, or put back the file or heading it names, then call pose_probe again`);
+                // ADR 0424 決定1・2: 不一致は読めなかった `instruction_paths` のせいかもしれず、root は registry を直せない
+                const unread = new Error(
+                  `workspace ${task.workspace ?? deps.workspace?.name} is not in the registry, so the board checked the probe without its instruction_paths: ` +
+                    `${err.message} — restore the registry entry and answer "retry", or answer "abandon"`,
+                  { cause: err },
+                );
+                reclaimUnfixable(deps, task, "pose_probe", unread, place);
               }
               // ADR 0424 決定2: 写しの host・面接室の側・盤面の不変条件・記録の食い違い・走れない対象は root に直せない。走る場所が開いて
               // いなければ(PlaceNotOpenError)place は無く、解放する場所は後始末が自分で解く

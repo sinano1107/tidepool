@@ -453,6 +453,25 @@ it.each([
   }
 });
 
+it("出題の写しで worker に届けない節の宣言を読む手も有界(ADR 0364 決定3 / ADR 0498 決定3)", async () => {
+  const { db, root, place } = await pickedRoot("worker-tree-pose-declaration");
+  const declaration = join(place.path, ".tidepool", "worker-instructions.yaml");
+  mkdirSync(join(place.path, ".tidepool"));
+  writeFileSync(declaration, "{}\n");
+  const blob = git(place.path, "hash-object", declaration);
+  const bin = await tempDir("tidepool-git-slow-declaration-");
+  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *"cat-file blob ${blob}") sleep 2 ;; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  try {
+    const expiry = thrown(() => commitRoomCopy(db, place, root.id, NOW));
+    expect(expiry).toBeInstanceOf(WorkerTreeGitTimeoutError);
+    expect(expiry).toMatchObject({ subcommand: "cat-file", timeoutMs: 1000 });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("未決着の受験者の解放が上限で止まれば盤面が checkout を持ち、面接室を quarantine しない(ADR 0357 決定2 / ADR 0356 決定2)", async () => {
   const { db, root, room, place } = await pickedRoot("worker-tree-examinee-release");
   const [examinee] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, place, root.id, NOW));

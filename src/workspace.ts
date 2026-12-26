@@ -1260,6 +1260,13 @@ export class RoomCopyStrictError extends Error {
   }
 }
 
+/** ADR 0498 決定3: 出題の写しの tree で worker に届けない節の宣言が合わない —— 直し方の文は verb の側で書く。 */
+export class RoomCopyDeclarationError extends Error {
+  constructor(reason: string) {
+    super(`the probe's environment does not match its declaration in ${WORKER_INSTRUCTIONS_PATH} of the sections withheld from workers: ${reason}`);
+  }
+}
+
 /** ADR 0492 決定1: merge back の conflict —— 内容の状態で、名前の場所の故障ではない。止めるのは書く先だけで、workspace の Quarantine にしない。
  *  `carried` は運ばれる側の `task/<id>`(ADR 0382 決定1)。 */
 class MergeBackConflictError extends Error {
@@ -3891,12 +3898,7 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
       }
       // ADR 0498 決定3: 出題の後に直す手は無いので、受理する出題の head の宣言は合っていることをここで保証する
       const mismatch = withheldSectionsMismatchAt({ name: room.name, path: repo, instruction_paths: instructionPaths }, tree, workerRepoTextWithoutHistoryOverrides);
-      if (mismatch) {
-        throw new DomainError(
-          `the probe's environment does not match its declaration in ${WORKER_INSTRUCTIONS_PATH} of the sections withheld from workers: ${mismatch.reason} — ` +
-            "fix the declaration, or put back the file or heading it names, then call pose_probe again",
-        );
-      }
+      if (mismatch) throw new RoomCopyDeclarationError(mismatch.reason);
       // ADR 0273 決定1: 受験者の git の履歴に載るので、盤面の語を持たない件名。
       const head = commitStagedTree(repo, tree, parent, "Add the project files");
       // ADR 0388 決定1: 面接室の借りは tip の写しから外し、staging repo と写しの自前の store で数える。

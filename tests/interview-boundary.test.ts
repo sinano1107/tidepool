@@ -30,6 +30,7 @@ import {
   commitWork,
   completeMetaReviews,
   driftable,
+  expectPoseReclaimed,
   failGitCommits,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -1445,6 +1446,26 @@ it("実環境の workspace が instruction_paths で宣言した file を名指�
   const posed: any = await callAsTask(t, root.id, "pose_probe", POSE);
 
   expect(posed.isError, posed.content[0].text).toBeFalsy();
+});
+
+it("registry drift のままの出題で、instruction_paths が無ければ合わない宣言は、root に直させず failure question と回収に落ち、出題も監査も Quarantine も残らない(ADR 0424 決定1・2 / ADR 0363 決定2)", async () => {
+  const workspace = { ...(await makeWorkspace("reef")), instruction_paths: ["guides/**"] };
+  const registry = driftable(workspace);
+  t = await boot({ workspace, resolveWorkspace: registry.resolveWorkspace });
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  const checkout = lastCheckoutOf(root.id);
+  mkdirSync(join(checkout, "guides"));
+  writeFileSync(join(checkout, "guides", "release.md"), "# Guide\n\n## Release\n\nTag it.\n");
+  declareWithheld(checkout, "guides/release.md", "## Release");
+  const session = String(sessionId(t.db, root.id));
+  t.containers.hold(root.id);
+  registry.drifted = true;
+
+  const res: any = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(res.content[0].text).not.toContain("fix the declaration");
+  expect(await servedQuarantineQuestion(t, "workspace", workspace.name)).toBeUndefined();
+  await expectPoseReclaimed(t, root.id, session, res, "workspace reef is not in the registry");
 });
 
 // 旧: 前の session が commit した版を退避で監査ブランチに載せ、再実行の作業ツリーもそれを置き換えないことを言った。ADR 0463 決定1 の後、監査の
