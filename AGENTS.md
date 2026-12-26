@@ -6,7 +6,7 @@ Issues live as GitHub issues; use the `gh` CLI. External PRs are not a triage su
 
 ### Triage labels
 
-Uses the canonical five-role label vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`) as-is. See `docs/agents/triage-labels.md`.
+Before putting a label on an issue, read `docs/agents/triage-labels.md`: it defines the state, priority, environment and verification labels.
 
 ### Domain docs
 

@@ -713,13 +713,11 @@ export function heldCheckoutTotals(db: Db): { count: number; bytes: number; at_l
   return { count: held.length, bytes: held.reduce((sum, { bytes }) => sum + bytes, 0), at_least: held.some(({ at_least }) => at_least) };
 }
 
-/** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
-export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldCheckouts(db, taskId).has(`${taskId} ${pickup}`);
+/** ADR 0485 決定2: 同じ pickup のやり直しにも、盤面が checkout を持った出口を引き継ぐ。 */
+export const heldExit = (db: Db, taskId: string, pickup: number) => heldCheckouts(db, taskId).get(`${taskId} ${pickup}`)?.exit;
 
-/** ADR 0393 決定1: 最後の session の checkout を開いた後に失われた event が刻まれた —— 作り直されて効かなくなっても読む。 */
-export function taskBranchLostAfterCheckoutOpened(db: Db, taskId: string): boolean {
-  return (latestEventOfTask(db, taskId, "task_branch_lost")?.id ?? 0) > (latestEventOfTask(db, taskId, "task_checkout_opened")?.id ?? 0);
-}
+/** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
+export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldExit(db, taskId, pickup) !== undefined;
 
 /** ADR 0276 決定4: 決着した受験者の最後の checkout は記録として残る —— 解放済みとも刻まず、解放を負いもしない。 */
 export function keepsCheckoutAsRecord(db: Db, task: Task): boolean {
@@ -743,6 +741,12 @@ function owesTaskCheckoutRelease(db: Db, task: Task): boolean {
 
 /** 取り置きの鍵の pickup(ADR 0481 決定4): 最後の checkout を開いた session の pickup の event id。pickup を通らずに開いた checkout には無い。 */
 export const releasePickup = (db: Db, taskId: string): number | undefined => latestEventOfTask(db, taskId, "task_picked_up", latestEventOfTask(db, taskId, "task_checkout_opened")?.id)?.id;
+
+/** `path` の task の checkout を開いた pickup の event id —— 後の pickup が別の checkout を開いていても変わらない。最後の checkout では `releasePickup` と同じ。 */
+export const checkoutPickup = (db: Db, taskId: string, path: string): number | undefined => {
+  const opened = listEvents(db, taskId).filter(({ payload }) => payload.kind === "task_checkout_opened" && payload.path === path).at(-1);
+  return opened && latestEventOfTask(db, taskId, "task_picked_up", opened.id)?.id;
+};
 
 /** pickup `pickup` の checkout の作業が写しの上限を超えて運べなかった(ADR 0477 決定6)。 */
 export const wasOverCopyLimit = (db: Db, taskId: string, pickup: number | undefined): boolean =>
@@ -787,12 +791,9 @@ export function tasksOwingReleaseOn(db: Db, name: string, defaultWorkspaceName: 
   return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => owesTaskCheckoutRelease(db, task));
 }
 
-/** 解放の着け先が `name` で、最後の session の checkout が解放済みの task(ADR 0369 決定7: 削除はその後に撃つ)。 */
+/** 解放の着け先が `name` で、解放済みの checkout を持った task(ADR 0369 決定7: 削除はその後に撃つ)。 */
 export function tasksReleasedOn(db: Db, name: string, defaultWorkspaceName: string | undefined): Task[] {
-  return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => {
-    const path = taskCheckoutPath(db, task.id);
-    return path !== undefined && taskCheckoutWasReleased(db, task.id, path);
-  });
+  return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => latestEventOfTask(db, task.id, "task_checkout_released") !== undefined);
 }
 
 /** この session の読み専用の checkout(ADR 0361 決定1): task の checkout と同じく後の pickup に越されていないもの。 */
@@ -2304,8 +2305,14 @@ const keptWorkContext = (context: string) =>
 /** ADR 0481 決定5: a gateless release kept `task`'s work beyond its task branch —— one question in the board's name as `task`'s child,
  *  whatever the release's path. The derived held blocks `task` and the children it delegated; `task`'s status stays as it is (a settled
  *  task takes it too, like a settled task's issue version question). `title` and `context` say what was kept and why (ADR 0491 決定5 —— work
- *  the completion gate refuses is kept too); the item carries no options —— the answer is derived (`keptWorkAnswers`). */
+ *  the completion gate refuses is kept too); the item carries no options —— the answer is derived (`keptWorkAnswers`). A release that keeps more
+ *  under the same pickup rewrites the open question, which then names every ref under it (ADR 0506 決定1・7). */
 export function raiseKeptWorkQuestion(db: Db, task: Task, pickup: number, title: string, context: string, now: Date): void {
+  const open = listChildren(db, task.id).find((child) => child.question_kept_pickup === pickup && !isSettled(child.status));
+  if (open) {
+    rewriteKeptWorkQuestion(db, open.id, title, context);
+    return;
+  }
   registerQuestionChild(db, task, {
     context: keptWorkContext(context),
     questions: [{ title, options: [] }],

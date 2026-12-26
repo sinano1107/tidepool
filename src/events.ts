@@ -224,8 +224,6 @@ export type EventPayload =
   | { kind: "task_checkout_held"; pickup: number; exit: HeldExit; stage: "worktree"; cause: HeldCause; files: number; bytes: number; at_least: boolean }
   // ADR 0485 決定2: 盤面が pickup の checkout を持たなくなった —— 書いた後に checkout を消す(消し損ねは question を閉じる出口と後始末が消し直す)
   | { kind: "task_checkout_unheld"; pickup: number; reason: "discarded" | "set_aside" | "room_rebuilt" }
-  // ADR 0393 決定3: 失われた event を刻んだ task の checkout を、盤面が path に残した(disk に在るものだけ)—— 盤面はもう触らない
-  | { kind: "task_checkout_kept"; path: string }
   // ADR 0478 決定2〜4: 盤面がこの task のために名前の場所の ref を書いて値が変わった(畳みと同じ transaction、基準の行の無い名前では書いた後)
   | ({ kind: "ref_written" } & RefWrite)
   // ADR 0104 決定4: 走行中の session が Provider の使用量上限で断られ、タスクが
@@ -1002,11 +1000,11 @@ export function keptRefKind(taskId: string, pickup: number, ref: string): KeptRe
 /** 種類の ref を書く段。 */
 export const keptRefStage = (kind: KeptRefKind): "first" | "second" => (kind === "worktree" || kind === "worktree_nested" ? "second" : "first");
 
-/** 盤面が checkout を持つことになった出口(ADR 0485 決定1)—— 今は読めない `.git`(時間上限を含む)だけ。 */
-export type HeldExit = "unreadable";
+/** 盤面が checkout を持つことになった出口(ADR 0485 決定1)。 */
+export type HeldExit = "unreadable" | "uncarryable" | "branch_lost" | "earlier_version";
 
 /** worktree だけの取り置きが落ちた原因(ADR 0485 決定2)。 */
-export type HeldCause = "time_limit" | "untreeable" | "strict_check" | "over_limit" | "host";
+export type HeldCause = "time_limit" | "untreeable" | "strict_check" | "over_limit" | "host" | "no_return";
 
 /** 取り置きが読まなかった linked worktree(ADR 0481 決定4): 名前と、`.git/worktrees/<name>/gitdir` を解いた指し先(読めない・空なら null)。 */
 export type UnreadWorktree = { name: string; gitdir: string | null };
@@ -1276,11 +1274,12 @@ export function latestPickupBoardRefs(db: Db, taskId: string): readonly BoardRef
   return latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.board_refs ?? [];
 }
 
-/** 今の pickup の spawn —— 最新の `task_picked_up` の後に書かれた `worker_spawned`。無ければ今の pickup はまだ spawn していない。
- *  実際に選ばれた Harness はここにある(ADR 0098)。 */
-export function pickupSpawn(db: Db, taskId: string): EventRowOf<"worker_spawned"> | undefined {
-  const spawn = latestEventOfTask(db, taskId, "worker_spawned");
-  return spawn && spawn.id > (latestEventOfTask(db, taskId, "task_picked_up")?.id ?? 0) ? spawn : undefined;
+/** pickup `pickup`(既定は今の pickup)の spawn —— その `task_picked_up` の後、次の pickup の前に書かれた `worker_spawned`。無ければその pickup は
+ *  spawn していない。実際に選ばれた Harness はここにある(ADR 0098)。 */
+export function pickupSpawn(db: Db, taskId: string, pickup = latestEventOfTask(db, taskId, "task_picked_up")?.id ?? 0): EventRowOf<"worker_spawned"> | undefined {
+  const next = listEvents(db, taskId).find(({ id, kind }) => id > pickup && kind === "task_picked_up")?.id;
+  const spawn = latestEventOfTask(db, taskId, "worker_spawned", next);
+  return spawn && spawn.id > pickup ? spawn : undefined;
 }
 
 export function listEvents(db: Db, taskId: string): EventRow[] {

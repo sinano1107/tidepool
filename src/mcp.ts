@@ -136,7 +136,6 @@ import {
   buildWorkspaceResolver,
   commitRoomCopy,
   completionTreeGateApplies,
-  KEPT_TASK_CHECKOUT,
   prepareConflictHandoff,
   RoomCopyGitlinkError,
   RoomCopyStrictError,
@@ -148,6 +147,7 @@ import {
   resolverTipRefusal,
   resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
+  TASK_RETRY,
   type TaskCheckoutPlace,
   type TipCheck,
   taskCheckoutCommit,
@@ -567,9 +567,7 @@ function forceReclaimOnWorkerTreeTimeout(deps: McpDeps, task: Task, workspace: R
     deps,
     task,
     `${err.message}: ${task.title}`,
-    `${err.message} ${at}, so the board ended this session.` +
-      // ADR 0485 決定3: failure question は人間に届く —— 在り処を言わない
-      ` If the release cannot read the task checkout either, the board keeps it; ${KEPT_TASK_CHECKOUT.beyondBranch}`,
+    `${err.message} ${at}, so the board ended this session.`,
     workspace,
   );
 }
@@ -661,7 +659,7 @@ function registryReadOrReclaim(deps: McpDeps, task: Task, verb: string): (() => 
 
 /** 回収の経路1本(時間切れと ADR 0424 の回収が共有する)。 */
 function reclaimSession(deps: McpDeps, task: Task, title: string, reason: string, workspace: RunPlace | undefined): never {
-  registerFailureAndMarkTeardown(deps.db, task, title, reason, deps.clock.now(), KEPT_TASK_CHECKOUT.retry);
+  registerFailureAndMarkTeardown(deps.db, task, title, reason, deps.clock.now(), TASK_RETRY + "If the board raises a kept-work question, the task does not resume until that question is answered. ");
   reclaimIntoTeardown(teardownDeps(deps), deps.containers, task.id, deps.slot.currentSessionId!, workspace);
   throw new DomainError(SESSION_OVER_TOOL_ERROR);
 }

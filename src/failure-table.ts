@@ -742,8 +742,6 @@ const TEARDOWN = {
     belongingMark: decided("placeQuarantine", "0436 決定4"),
     // What lags is a board bug. The row also holds a mark the file system cannot read, which no decision names. It must leave it before the cell changes
     unclassified: lagging("placeQuarantine", "0433 決定2", 3944),
-    // `noReturnLineage`: `worktreeSetAside` throws it only when the named place holds neither `task/<id>` nor a baseline row that expects it, and no
-    // way for a release to find that is known (#5154)
     ...cells(
       unreached("placeQuarantine"),
       "copyOverLimit", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
@@ -773,28 +771,28 @@ const TEARDOWN = {
   },
   /** The checks on work before it enters the named place, and keeping work off the task branch. `passOn` goes to `taskCheckoutCarry`. */
   uncarryableWork: {
-    // Fails the task and leaves the checkout, where the decision asks for the worktree to be set aside
-    checkoutUnreadable: lagging("uncarryable", "0485 決定1", 4536),
+    ...cells(decided("uncarryable", "0485 決定1"), "checkoutUnreadable", "host"),
+    // The hand of `taskCheckoutCarry` knows whether the task still runs: it stops the allotment, or sets the worktree aside
     copyOverLimit: decided("passOn", "0477 決定6"),
-    ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "host", "unclassified"),
+    ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "unclassified"),
     ...cells(
       unreached("passOn"),
       "remoteSide", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved",
       "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
     ),
   },
-  /** Setting aside the worktree of a checkout whose repository cannot be read. `passOn` goes to `taskCheckoutRelease`, or refuses the answer that
+  /** Setting aside the worktree when the board cannot carry the work. `passOn` goes to `taskCheckoutRelease`, or refuses the answer that
    *  sets it aside again. */
   worktreeSetAside: {
     // A family sent here needs a word of its own in `heldCauseOf`, which calls every other failure `untreeable`
-    ...cells(decided("holdCheckout", "0485 決定2"), "host", "copyOverLimit", "checkoutUnreadable"),
+    // `noReturnLineage` is a fact of the task (ADR 0421 決定3): repairing the named place does not change it
+    ...cells(decided("holdCheckout", "0485 決定2"), "host", "copyOverLimit", "checkoutUnreadable", "noReturnLineage"),
     ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "unclassified"),
     // Where the named place holds no `task/<id>`, the fork source is read, and the declaration with it, as in `taskCheckoutCarry`
     drift: decided("passOn", "0363 決定2"),
     stopRaised: decided("passOn", "0444 決定1"),
     rememberedRepo: decided("passOn", "0378 決定8"),
     remoteMismatch: decided("passOn", "0378 決定3"),
-    noReturnLineage: copied("passOn", 5154),
     ...cells(
       unreached("passOn"),
       "remoteSide", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",

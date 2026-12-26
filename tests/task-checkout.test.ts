@@ -16,7 +16,6 @@ import { SpawnWithheldSectionsMismatchError } from "../src/withheld-sections.js"
 import {
   CheckoutHostError,
   holdsBaseline,
-  KEPT_TASK_CHECKOUT,
   openInterviewRoom,
   PickupGateError,
   pickupGate,
@@ -25,7 +24,6 @@ import {
   RefsMovedError,
   type RunPlace,
   recordTaskCheckoutTip,
-  redoOwedReleases,
   releaseWorkspace,
   runPlaceReadPaths,
   stampTaskRecord,
@@ -515,7 +513,7 @@ async function mergedOtherTask(name: string, type: "work" | "review" = "work") {
 /** 開いた後の task の checkout の event(解放・失敗・残した)。 */
 const releaseEvents = (taskId: string) => listEvents(db, taskId).filter(({ kind }) => kind.startsWith("task_checkout_") && kind !== "task_checkout_opened").map(({ payload }) => payload);
 
-it.each(["on branch", "detached"])("他の task のブランチの commit を持つ HEAD (%s) の解放は task/<id> を書かずに失敗にし、checkout を残し、retry はその commit を持たずに始まる(ADR 0417 決定4)", async (shape) => {
+it.each(["on branch", "detached"])("他の task のブランチの commit を持つ HEAD (%s) の解放は task/<id> を書かずに worktree だけを取り置く(ADR 0485 決定1)", async (shape) => {
   const { named, task, place, branch, fork, reason } = await mergedOtherTask("task-checkout-other-task");
   if (shape === "detached") {
     git(place.path, "switch", "--detach");
@@ -525,32 +523,31 @@ it.each(["on branch", "detached"])("他の task のブランチの commit を持
   releaseWorkspace(db, place, task, NOW);
 
   expect(git(named.path, "rev-parse", branch)).toBe(fork);
-  expect(existsSync(join(place.path, "wip.txt"))).toBe(true);
+  expect(existsSync(place.path)).toBe(false);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
-  expect(releaseEvents(task.id)).toEqual([{ kind: "task_checkout_release_failed", path: place.path, reason }]);
-  const [question] = listChildren(db, task.id);
-  expect(question).toMatchObject({ type: "question", question_cancel_option: "abandon" });
-  // ADR 0485 決定3: 本文は残したことだけを言い、在り処を言わない
-  expect(question!.purpose).toContain(`${reason}\n\n${KEPT_TASK_CHECKOUT.questionSentence}`);
-  expect(question!.purpose).not.toContain(place.path);
-
-  redoOwedReleases(db, named, undefined, NOW, () => false);
-  expect(releaseEvents(task.id)).toHaveLength(1);
+  const [kept] = worktreeSetAsides(db, task.id);
+  expect(git(named.path, "show", `${kept!.refs[0]!.ref}:wip.txt`)).toBe("in progress");
+  expect(releaseEvents(task.id).map(({ kind }) => kind)).toEqual(["task_checkout_beyond_branch_kept", "task_checkout_released"]);
+  const failure = failureQuestionOf(db, task.id)!;
+  expect(failure.purpose).toContain(reason);
+  expect(failure.purpose).not.toContain(place.path);
+  expect(failure.purpose).toContain("the kept-work question");
 
   const resumed = await prepareAtPickup(db, named, getTask(db, task.id)!);
   expect(git(resumed.path, "rev-parse", "HEAD")).toBe(fork);
 });
 
-it("他の task のブランチの commit を持つ tip の cancelled の解放は task/<id> を書かず、event だけを刻んで question を立てず、checkout を残す(ADR 0417 決定4)", async () => {
+it("他の task のブランチの commit を持つ tip の cancelled の解放は task/<id> を書かず、取り置きの question だけを立てる(ADR 0485 決定1)", async () => {
   const { named, task, place, branch, fork, reason } = await mergedOtherTask("task-checkout-other-task-cancelled");
   cancelTaskDirectly(db, task, null, NOW, {}, "webui");
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
   expect(git(named.path, "rev-parse", branch)).toBe(fork);
-  expect(existsSync(join(place.path, "wip.txt"))).toBe(true);
-  expect(releaseEvents(task.id)).toEqual([{ kind: "task_checkout_release_failed", path: place.path, reason }]);
-  expect(listChildren(db, task.id)).toEqual([]);
+  expect(existsSync(place.path)).toBe(false);
+  expect(keptQuestions(db, task.id)).toHaveLength(1);
+  expect(keptQuestions(db, task.id)[0]!.purpose).toContain(reason);
+  expect(failureQuestionOf(db, task.id)).toBeUndefined();
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 

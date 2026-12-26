@@ -1,5 +1,7 @@
 # Spend-down の対象はウィンドウの集合で、両方を同時に外せる
 
+**Status 追記: 「手でしか戻らない状態は作らない」には、短い窓の取り分を残さない設定(`never`)という例外が加わる —— 長い窓の線が残るからである([ADR 0532](0532-when-the-human-share-of-a-short-window-is-kept-is-a-setting-and-while-the-human-sleeps-the-board-may-spend-up-to-the-line-at-waking.md) 決定5、2026-12-26、issue #5184)。**
+
 issue #302 の triage(2026-08-20)で決着。ADR 0030 は Spend-down を「対象ウィンドウ(session / week)を
 一つ選ぶ」形で定め、原則「使い切ってよいのは、もうすぐ失効する予算だけ」から、他方の線は必ず残るとした。
 実運用では**実験時に両方の線を外したい**場面が多く、片方ずつ切り替える迂回は意思を表現できていない。
