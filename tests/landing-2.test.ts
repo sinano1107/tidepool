@@ -1742,15 +1742,15 @@ it.each<[string, string, (c: PushedRoot) => void, (c: PushedRoot) => string]>([
 });
 
 // ADR 0429 決定3: PR を作った後に止まっていれば記録ごと見送る —— 番号だけ記録すると、飛ばした question は二度と立たない
-it.each<[string, string, "createPullRequest" | "getPullRequestState", MergeDial]>([
-  ["PR の作成", "workspace の Quarantine が開けば", "createPullRequest", "escalate"],
-  ["作った PR の読み", "workspace の Quarantine が開けば", "getPullRequestState", "auto_if_ci_green"],
-  ["PR の作成", "門が閉じれば", "createPullRequest", "auto_if_ci_green"],
-  ["作った PR の読み", "門が閉じれば", "getPullRequestState", "escalate"],
-])("%s を待つ間に%s、PR を記録せずその verdict で止まり、止まりが解けた後の収束が同じ PR を記録して着地の面を1つ立てる(%s、%s)", async (_, stop, call, merge) => {
+it.each<[string, "quarantine" | "gate", "createPullRequest" | "getPullRequestState", MergeDial]>([
+  ["PR の作成", "quarantine", "createPullRequest", "escalate"],
+  ["作った PR の読み", "quarantine", "getPullRequestState", "auto_if_ci_green"],
+  ["PR の作成", "gate", "createPullRequest", "auto_if_ci_green"],
+  ["作った PR の読み", "gate", "getPullRequestState", "escalate"],
+])("%s を待つ間に根の止まり(%s)が立てば、PR を記録せずその verdict で止まり、止まりが解けた後の収束が同じ PR を記録して着地の面を1つ立てる(%s、%s)", async (_, stop, call, merge) => {
   const c = await pushedRoot("opened-pr-record-waits", { merge });
   await leaveBaseline(c.db, c.workspace);
-  const quarantines = stop.startsWith("workspace");
+  const quarantines = stop === "quarantine";
   let child: Task | undefined;
   const original = c.github[call].bind(c.github) as (input: never) => Promise<never>;
   vi.spyOn(c.github, call).mockImplementationOnce(async (input: unknown) => {
