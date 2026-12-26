@@ -261,18 +261,19 @@ export function recordMatches(recorded: string | null, declared: string | null):
 export type WrittenRecord = { repo: string | null; commit: string | null };
 
 /** ADR 0435 決定1・2: "does this record match `declaration`?", built once per declaration per read and independent of what kind of
- *  record it is. Both repos → compared as repos; otherwise the record's commit must be in the history of `protectedRef` in the
- *  declaration's checkout, read once per matcher without history overrides (ADR 0369 決定7). The answer is true, false (differs, or no
- *  record), or undefined when git cannot answer —— the ref does not resolve or its history cannot be read —— so a gate can stay
- *  closed while a reader leaves the record out. It keeps its own catch, because a memory write compares records in its transaction after its
- *  first write; `FAILED_READS.protectedHistory` says what it counts.
+ *  record it is. A record with a repo is compared by repo alone, so it never matches a repo-less declaration, even when it also keeps
+ *  a commit; otherwise the record's commit must be in the history of `protectedRef` in the declaration's checkout, read once per
+ *  matcher without history overrides (ADR 0369 決定7). The answer is true, false (differs, or no record), or undefined when git cannot
+ *  answer —— the ref does not resolve or its history cannot be read —— so a gate can stay closed while a reader leaves the record out.
+ *  It keeps its own catch, because a memory write compares records in its transaction after its first write;
+ *  `FAILED_READS.protectedHistory` says what it counts.
  *  shortcut: the whole history goes into one Set (git's 64 MiB output cap, about a million commits) —— read only the commits on records
  *  if a checkout outgrows it. */
 export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">, protectedRef: string): (record: WrittenRecord) => boolean | undefined {
   const declared = recordedForm(declaration);
   let history: Set<string> | null | undefined;
   return ({ repo, commit }) => {
-    if (repo !== null && declared !== null) return recordMatches(repo, declared);
+    if (repo !== null) return recordMatches(repo, declared);
     if (commit === null) return false;
     if (history === undefined) {
       try {
