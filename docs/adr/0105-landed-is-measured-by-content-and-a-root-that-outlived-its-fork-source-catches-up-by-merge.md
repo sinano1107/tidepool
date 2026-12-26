@@ -1,5 +1,7 @@
 # 着地済みは履歴ではなく内容で測り、fork 元に先立たれた根は merge で追いついてから PR を開く
 
+**Status 追記: 決定2 の「全 PR の base を追いつかせる形にはしない」に、merge の直前の PR という例外が加わる —— CI が試した保護ブランチが古ければ取り込んで走らせ直す([ADR 0529](0529-a-merge-is-pinned-to-the-head-and-protected-branch-its-ci-tested-and-a-stale-pair-is-caught-up-and-retested.md)、2026-12-26、issue #4625)。**
+
 **Status 追記: 決定2 の「追いつきは fork 元に先立たれた根だけ」に、ブランチを切った後に依存が解けた未決着の task が加わる([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md) 決定3、2026-12-26、issue #4735)。**
 
 **Status 追記: 決定1 の内容の述語は、片方が盤面の外で書かれうる値(保護ブランチ・PR の head)と比べるときに限られる —— 比べる2つがどちらも盤面が書く値(名前の場所のタスクブランチ・盤面が最後に push した値)なら、届いたかは履歴で読む。書く先の側だけを残す解き手の解決は書く先と同じ tree になり、内容では届いたと読まれていた([ADR 0507](0507-arrival-is-read-by-history-between-board-written-values-and-by-content-against-values-written-outside-the-board.md) 決定1〜3、2026-12-16、issue #4762)。**

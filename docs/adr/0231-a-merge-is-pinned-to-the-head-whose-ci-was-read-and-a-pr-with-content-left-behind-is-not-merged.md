@@ -1,5 +1,7 @@
 # merge は CI を読んだ head に固定し、積み残しのある PR は merge しない
 
+**Status 追記: 決定1 の固定は head だけでなく、CI が試した head と保護ブランチの組に広がる —— 保護ブランチが進んでいれば、盤面は取り込んで CI を走らせ直し、人間の `merge` 回答は拒んで緑の後に答え直させる([ADR 0529](0529-a-merge-is-pinned-to-the-head-and-protected-branch-its-ci-tested-and-a-stale-pair-is-caught-up-and-retested.md)、2026-12-26、issue #4625)。**
+
 **Status 追記: 決定の「盤面の push した先に無い内容を持つ(ADR 0105 の内容の述語で測る)」は、盤面が push した値と比べるときは履歴で読む —— 比べる2つがどちらも盤面が書く値だからである。GitHub が報告した head と比べるときは今どおり内容で読む([ADR 0507](0507-arrival-is-read-by-history-between-board-written-values-and-by-content-against-values-written-outside-the-board.md)、2026-12-16、issue #4762)。**
 
 **Status 追記: 決定4 の「盤面の外で push された head」は断定でなくなり、「盤面の記録に無い head」と読む —— push の後・記録の前に盤面が落ちると、盤面自身の push が記録に無い head になる。`pr_head_observed` は誰が push したかを言わない([ADR 0401](0401-a-death-between-an-outside-write-and-its-record-needs-only-the-post-crash-minimum-fail-closed-no-wrong-record-and-a-named-exit.md) 決定3、2026-11-22、issue #3515)。**
