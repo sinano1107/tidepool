@@ -1245,7 +1245,7 @@ export function startScheduler(deps: {
   }
 
   const readings = new Map<Provider, Promise<ProviderUsageObservation>>();
-  /** 使用量を読む唯一の口(ADR 0530 決定3): pickup も、人間が待つ Board call の読み直しもここを通る。同時に来た読みは進行中の1本を
+  /** 使用量を読んで記録する唯一の口(ADR 0530 決定3): pickup も、人間が待つ Board call の読み直しもここを通る。同時に来た読みは進行中の1本を
    *  共有し、失敗した読みも残さない —— 次は新しく始まる。 */
   function readUsage(provider: Provider): Promise<ProviderUsageObservation> {
     const running = readings.get(provider);
@@ -1420,7 +1420,7 @@ export function startScheduler(deps: {
             // 照合は除外を当てる側と同じ1つの式を通す(`windowMatchesModel`、main の model だけ —— ADR 0489 決定1)——
             // ここに別の式を書くと、保存された観測を読む skipped 表示と同じ poll
             // で観測し直すゲートが、非 fable の model 名で黙ってズレる。
-            (window) => window.model === null || windowMatchesModel(window.model, current.model),
+            (window) => windowMatchesModel(window.model, current.model),
           );
           if (observation.status === "observed" && !relevant.some((window) => window.throttled)) break;
           for (const window of relevant) {

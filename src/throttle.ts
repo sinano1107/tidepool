@@ -197,10 +197,7 @@ export function anthropicUsageNeedsReread(db: Db): boolean {
 export function isAnthropicBoardCallBlocked(db: Db, now: Date, model?: string): boolean {
   if (anthropicAuthQuarantined(db)) return true;
   return blockedProviderUsageResources(db, now).some(
-    (resource) =>
-      resource.provider === "anthropic" &&
-      (resource.model === null ||
-        (model !== undefined && windowMatchesModel(resource.model, model))),
+    (resource) => resource.provider === "anthropic" && windowMatchesModel(resource.model, model),
   );
 }
 
@@ -217,7 +214,7 @@ export function boardCallRow(db: Db, tier: Tier, now: Date): ExecutionSettingRow
   const opensAt = ({ model }: ExecutionSettingRow) =>
     Math.max(
       ...usage.windows
-        .filter((window) => window.throttled && (window.model === null || windowMatchesModel(window.model, model)))
+        .filter((window) => window.throttled && windowMatchesModel(window.model, model))
         .map((window) => Date.parse(window.resumesAt!)),
     );
   throw new Error(`the Anthropic window is closed until ${new Date(Math.min(...rows.map(opensAt))).toISOString()}`);

@@ -252,9 +252,12 @@ const NO_EXCLUSIONS: ExecutionExclusions = { providers: [], models: [] };
  *
  *  部分一致を持つのは、Throttle の窓が系列単位の枠だから —— `fable` の窓は
  *  `claude-fable-5-2` の行に当たる。学習器の行との照合は完全一致で、この式を
- *  使わない(ADR 0182 決定3)。 */
-export function windowMatchesModel(windowModel: string, model: string): boolean {
-  return windowModel === model || model.toLowerCase().includes(windowModel.toLowerCase());
+ *  使わない(ADR 0182 決定3)。
+ *
+ *  Provider 全体の窓(`null`)は常に当たる。model を渡さない呼び手(翻訳)に当たるのは、その窓だけ。 */
+export function windowMatchesModel(windowModel: string | null, model: string | undefined): boolean {
+  if (windowModel === null) return true;
+  return model !== undefined && (windowModel === model || model.toLowerCase().includes(windowModel.toLowerCase()));
 }
 
 /** 1回の pickup が決める実行設定の入力(GLOSSARY.md「Selector」)。

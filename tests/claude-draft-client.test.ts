@@ -3,7 +3,7 @@ import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { CliAuthError, quarantineCliAuthForProvider, RowRefusalError } from "../src/cli-auth.js";
 import { type Db, openDb } from "../src/db.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
-import { reportProviderUsage } from "../src/throttle.js";
+import { type ProviderUsageWindow, reportProviderUsage } from "../src/throttle.js";
 import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE, noUsageReread } from "./fakes.js";
 
 const db = openDb(":memory:");
@@ -610,17 +610,17 @@ describe("ClaudeDraftClient", () => {
 
 // --- 観測できなかった記録は、撃つ前に1回読み直す(ADR 0530 決定3・4) ---
 
-const usageRecord = (board: Db, status: "observed" | "unobservable") =>
-  void reportProviderUsage(board, { provider: "anthropic", status, plan: null, cliVersion: null, observedAt: NOW, windows: [] });
+const usageRecord = (board: Db, status: "observed" | "unobservable", windows: ProviderUsageWindow[] = []) =>
+  void reportProviderUsage(board, { provider: "anthropic", status, plan: null, cliVersion: null, observedAt: NOW, windows });
 
 /** 使用量が観測できなかった記録を持つ盤面と、読み直しに `reread` を行う client。撃った CLI と読み直しを数える。 */
-function unreadableBoard(reread: (board: Db) => void, answer: unknown = {}) {
+function unreadableBoard(reread: (board: Db) => void, answer: unknown = {}, now = () => NOW) {
   const board = openDb(":memory:");
   usageRecord(board, "unobservable");
   const count = { calls: 0, rereads: 0 };
   const client = new ClaudeDraftClient({
     db: board,
-    now: () => NOW,
+    now,
     rereadUsage: async () => {
       count.rereads += 1;
       reread(board);
@@ -643,6 +643,21 @@ it.each<[string, unknown, (client: ClaudeDraftClient) => Promise<unknown>]>([
   await call(client);
 
   expect(count).toEqual({ calls: 1, rereads: 1 });
+});
+
+it("観測できている記録は、窓が閉じていても読み直さずに断り、時計が再開時刻を過ぎれば、そのまま撃つ", async () => {
+  const HOUR = 60 * 60 * 1000;
+  let now = NOW;
+  const { board, client, count } = unreadableBoard(() => {}, {}, () => now);
+  const resetsAt = new Date(NOW.getTime() + HOUR);
+  usageRecord(board, "observed", [{ window: "session", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt }]);
+
+  await expect(client.draftCompletion("dump", "English")).rejects.toThrow("draft not made: the Anthropic window is closed");
+  expect(count).toEqual({ calls: 0, rereads: 0 });
+
+  now = resetsAt;
+  await client.draftCompletion("dump", "English");
+  expect(count).toEqual({ calls: 1, rereads: 0 });
 });
 
 it("読み直しても観測できなければ、CLI を起こさず、使用量が読めないことを言って断る", async () => {

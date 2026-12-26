@@ -65,15 +65,19 @@ it("同じソース+言語の2回目の呼び出しはキャッシュから返�
   expect(client.calls).toHaveLength(1);
 });
 
-it("Anthropic window が throttled のとき、translateSource は throttled を返しクライアントを呼ばない", async () => {
+it("Anthropic window が throttled のとき、translateSource は throttled を返しクライアントを呼ばず、同じ記録のまま時計が再開時刻を過ぎれば訳す(ADR 0530 決定1)", async () => {
   const db = await freshDb();
   throttleAnthropic(db);
   const client = new FakeTranslationClient();
+  client.scriptTranslation("訳文");
+  let now = NOW;
+  const translate = () => translateSource(db, client, "waits for the window", "Japanese", () => now);
 
-  expect(await translateSource(db, client, "never called", "Japanese", () => NOW)).toEqual({
-    status: "throttled",
-  });
+  expect(await translate()).toEqual({ status: "throttled" });
   expect(client.calls).toHaveLength(0);
+
+  now = new Date(NOW.getTime() + 60 * 60 * 1000);
+  expect(await translate()).toEqual({ status: "translated", text: "訳文", cached: false });
 });
 
 it("呼び出し1回が用途 translation の1行になり、Provider・pin の綴りの model・断片数・使用量を持つ(ADR 0296 決定5)", async () => {

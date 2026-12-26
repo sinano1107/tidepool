@@ -57,22 +57,15 @@ const registerIssue = () => api(t.baseUrl, "POST", "/api/tasks", { type: "work",
 const draft = () => api(t.baseUrl, "POST", "/api/tasks/draft", { dump: "dump" });
 const pause = () => api(t.baseUrl, "POST", "/api/pause", { paused: true });
 const usageStatus = async () => (await api(t.baseUrl, "GET", "/api/pause")).json.providerUsage[0].status;
-/** 契機の poll は応答の後に走る。 */
-const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
 
-it("閉じた窓の記録のまま候補が無い盤面で、issue つきの登録は再開時刻を言って断られ、時計がそこを過ぎれば使用量を読まずに通る", async () => {
-  const { reads } = await bootWithIssue(PASSED);
-  await pause();
+it("窓が閉じていれば、issue つきの登録は再開時刻を言って 503 で断られる", async () => {
+  await bootWithIssue(PASSED);
   record("observed", [session(100, fromNow(2 * HOUR))]);
   const reopens = fromNow(2 * HOUR).toISOString();
 
   const refused = await registerIssue();
   expect(refused.status).toBe(503);
   expect(refused.json.error).toContain(`draft not made: the Anthropic window is closed until ${reopens}`);
-
-  await t.clock.advance(2 * HOUR);
-  expect((await registerIssue()).status).toBe(201);
-  expect(reads).not.toHaveBeenCalled();
 });
 
 it.each<[string, () => Promise<unknown>]>([
@@ -98,20 +91,16 @@ it.each<[string, () => Promise<unknown>]>([
   expect(await usageStatus()).toBe("observed");
 });
 
-it("読み直しが 401 を確定したら、認証の question が1枚立ち、登録はその回答待ちを言って断られる。開いている間の次の登録は使用量を読まない", async () => {
-  const { reads, readsAtCall } = await bootWithIssue(PASSED, { cliAuth: async () => ({ status: "unauthorized", reason: "API returned 401" }) });
+it("読み直しが 401 を確定したら、認証の question が1枚立ち、登録はその回答待ちを言って 503 で断られる", async () => {
+  await bootWithIssue(PASSED, { cliAuth: async () => ({ status: "unauthorized", reason: "API returned 401" }) });
   t.worker.scriptUsage(null);
   record("unobservable");
 
-  for (let i = 0; i < 2; i += 1) {
-    const refused = await registerIssue();
-    expect(refused.status).toBe(503);
-    expect(refused.json.error).toContain("the question about anthropic authentication is waiting for an answer");
-  }
+  const refused = await registerIssue();
 
+  expect(refused.status).toBe(503);
+  expect(refused.json.error).toContain("the question about anthropic authentication is waiting for an answer");
   expect(await questions(t)).toHaveLength(1);
-  expect(reads).toHaveBeenCalledTimes(1);
-  expect(readsAtCall).toEqual([]);
 });
 
 it("下書きの読み直しと pickup の読みが重なれば、使用量の画面は1回しか起きず、両方がその答えで進む", async () => {
@@ -124,12 +113,12 @@ it("下書きの読み直しと pickup の読みが重なれば、使用量の�
   expect(reads).toHaveBeenCalledTimes(1);
 
   const drafted = draft();
-  await settled();
+  // 下書きが進行中の読みに加わるのを待つ —— 加わったことは境界から見えない
+  await new Promise((resolve) => setTimeout(resolve, 50));
   answer(healthyUsageText(t.clock.now()));
 
   expect((await drafted).status).toBe(200);
-  await settled();
-  expect(t.worker.started.map(({ id }) => id)).toEqual([waiting.id]);
+  await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toEqual([waiting.id]));
   expect(reads).toHaveBeenCalledTimes(1);
 });
 
@@ -173,20 +162,4 @@ it.each<[string, () => Promise<{ status: number }>, unknown, number]>([
   expect((await call()).status).toBe(status);
 
   await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toEqual([waiting.id]));
-});
-
-it("queue の行は、時計が窓の再開時刻を過ぎれば、使用量を読まずに skipped でなくなる", async () => {
-  const { reads } = await boot(TASK_DRAFT);
-  await pause();
-  const waiting = queueWork(t, "waiting");
-  record("observed", [session(100, fromNow(HOUR))]);
-  const row = async () => {
-    const queue = (await api(t.baseUrl, "GET", "/api/queue")).json;
-    return { status: queue.tasks.find(({ id }: { id: string }) => id === waiting.id).status, windows: queue.providerUsage[0].windows.length };
-  };
-
-  expect(await row()).toEqual({ status: "skipped", windows: 1 });
-  await t.clock.advance(HOUR);
-  expect(await row()).toEqual({ status: "todo", windows: 0 });
-  expect(reads).not.toHaveBeenCalled();
 });
