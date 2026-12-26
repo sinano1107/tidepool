@@ -1,6 +1,8 @@
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { boardViewStatus, CheckoutUnreadableError, everyRef, gitAnswers, gitListing, isAncestor, stashEntries, taskBranchesHolding, UnreadableRefError, workerRepoGit } from "./git.js";
+import { type BeyondBranchItem, beyondBranch, bringOntoIt, type CheckoutOrigins, describeBeyondBranch } from "./beyond-branch.js";
+import { boardViewStatus, CheckoutUnreadableError, everyRef, gitAnswers, gitListing, isAncestor, stashEntries, taskBranchesHolding, UnreadableRefError, workerRepoGit, workerRepoGitUntil } from "./git.js";
+import { asUntrustedFailure, readCheckoutOrigins, type UntrustedRead, untrustedEntry, untrustedRead } from "./untrusted-checkout.js";
 
 // 作業台(Workbench)の鍵・持ち主・寿命の判定を1か所に置く(ADR 0382、#3352 の追記 1〜3)。入口は判定を自分で書かず、これを呼ぶ。
 
@@ -9,6 +11,17 @@ const WORKBENCH_SEGMENT = "@workbench";
 
 /** 作業台で盤面が名前の場所の branch を引き直す名前空間 `refs/heads/board/*`(ADR 0371 決定7)—— 保護ブランチはここと重ならない。 */
 export const BOARD_BRANCHES = "board";
+
+/** 盤面が作業台を開いたときに書く先へ置いた、解き手の途中の merge の commit の印。 */
+export const HANDOFF_SEED_REF = "refs/board/handoff-seed";
+
+/** 引き直しが名前の場所から受け取る、盤面だけが使う名前空間 —— `board/*` へ移し、どの出口でも消す。 */
+export const INCOMING_REFS = "refs/tidepool-incoming/";
+
+/** spec #3273 の入口の表 "Refused once"(ADR 0382 の上書き): `pr_merge` の拒否が、人間に伝えた GitHub の head を (`task/<root>`, GitHub の head)
+ *  の作業台に残す印。`refs/heads/` の外に置くので、引き直しの `--prune` で消えず、人間が merge する `board/origin/task/<root>` とも、取り込みが
+ *  人間の作業として数える branch とも分かれる。書くのはその拒否だけ。 */
+export const REFUSED_ONCE = "refs/board/refused-once";
 
 /** 運ばれる側の名前の中で番地に置けない文字の綴り —— `/` は段を、`@` は区切りを、`%` は URL の形の remote で git が解く綴りを作る。
  *  `+` は逃がしの頭なので自分も逃がす(1対1)。 */
@@ -42,8 +55,9 @@ export function workbenchCommands(path: string, host = hostname()): string[] {
 }
 
 /** 盤面が読んだ作業台: 在り処、書く先の branch とその名前の場所での今の値、作業台の書く先の branch の tip(無ければ undefined —— 作りかけ)、
- *  tip の閉包と名前の場所の objects を引ける repo(盤面所有の検証済みの写し。tip が無ければ名前の場所)。 */
-export type WorkbenchRead = { at: string; target: string; targetSha: string; tip: string | undefined; verified: string };
+ *  tip の閉包と名前の場所の objects を引ける repo(盤面所有の検証済みの写し。tip が無ければ名前の場所)。`own` は名前の場所の
+ *  objects を借りない作業台の object だけの写しで、作業台の ref の object が在るかを答える(無ければ `verified` が答える)。 */
+export type WorkbenchRead = { at: string; target: string; targetSha: string; tip: string | undefined; verified: string; own?: string };
 
 /** 入口の運ばれる側の今の値と、それが作業台の鍵に入っているか(ADR 0382 決定1・3)。 */
 export type WorkbenchCarried = { sha: string; inKey: boolean };
@@ -74,18 +88,95 @@ export function workbenchOwner(
   return carried.inKey || !lacksCarried ? { kind: "mine", lacksCarried } : { kind: "board" };
 }
 
-/** ADR 0382 決定2・5: 「人間の作業が残っていない」の述語 —— 作業ツリーが tip と同じで merge の途中でない、HEAD が書く先の branch、
- *  `board/*` 以外の branch と stash のどの段にも書く先に無い commit が無い。残っているものを、直し方を添えて並べる(空なら残っていない)。
- *  tip が書く先に含まれることは呼び手が先に確かめる。書く先の branch が無い作りかけ(init の後の HEAD は `main`)は、比べる tip も
- *  居るべき branch も無いので作業ツリーと HEAD を見ない —— 人間の commit は branch と stash が数える。 */
+/** ADR 0382 決定2・5 / ADR 0481 決定1〜3: 「人間の作業が残っていない」の述語 —— 作業台の作業を書く先の今の値で表せて、作業ツリーが tip と
+ *  同じ。残っているものを直し方を添えて並べる(空なら残っていない)。ブランチ外の作業があればそれだけを並べ、未 commit は無いときにだけ見る。
+ *  tip が書く先に含まれることは呼び手が先に確かめる。branch・stash・merge と HEAD の書き出しは作業台の言い方で、ほかは完了の門と同じ言い方で
+ *  名指す。書く先の branch が無い作りかけは一般則で判じない(ADR 0382 決定6)。 */
 export function humanWorkLeft(read: WorkbenchRead): string[] {
   const { at, target, tip } = read;
-  const left: string[] = [];
-  if (workbenchAnswer(at, "rev-parse", "--quiet", "--verify", "MERGE_HEAD") !== undefined) left.push(`a merge is in progress — commit it on ${target} or run \`git merge --abort\``);
-  if (tip !== undefined) {
-    if (boardViewStatus(at, tip, read.verified).length > 0) left.push(`it has uncommitted changes — commit them on ${target} or discard them`);
-    if (!headOn(at, target)) left.push(`its HEAD is not on ${target} — check out ${target} there`);
+  if (tip === undefined) return unfinishedWorkLeft(read);
+  // 読み手は config を読まない —— git が開けない作業台も、残っている作業を言わずに拒む
+  assertWorkbenchRefsRead(at);
+  const operations: string[] = [];
+  const strays: string[] = [];
+  const others: string[] = [];
+  let headLeft: string[] = [];
+  const { items, reached } = workBeyondTarget(read, tip);
+  if (items.length === 0) return boardViewStatus(at, tip, read.verified).length > 0 ? [`it has uncommitted changes — commit them on ${target} or discard them`] : [];
+  for (const item of items) {
+    if (item.kind === "head") {
+      const bring = item.sha === undefined || reached(item.sha) ? "" : ` and ${bringOntoIt(item.sha)}`;
+      headLeft = [`its HEAD is not on ${target} — check out ${target} there${bring}`];
+    } else if (item.kind === "operation") operations.push(item.operation === "merge" ? mergeLeft(target) : describeBeyondBranch(item, target));
+    else if (item.kind === "ref" && item.ref.startsWith("refs/heads/")) strays.push(item.ref.slice("refs/heads/".length));
+    else if (item.kind === "stash" || (item.kind === "ref" && item.ref === "refs/stash")) strays.push("the stash");
+    else others.push(describeBeyondBranch(item, target));
   }
+  // stash の段は1つに言う —— 直し方が同じ
+  return [...operations, ...headLeft, ...straysLeft([...new Set(strays)], target), ...others];
+}
+
+const mergeLeft = (target: string) => `a merge is in progress — commit it on ${target} or run \`git merge --abort\``;
+
+const straysLeft = (strays: string[], target: string) =>
+  strays.length === 0 ? [] : [`${strays.join(", ")} ${strays.length > 1 ? "hold" : "holds"} commits that ${target} does not have — merge them into ${target}, or delete them`];
+
+/** 作業台のブランチ外の作業(ADR 0481 決定1・2)—— task の checkout と同じ読み手と判定の核に、作業台の引数を渡す: 到達は書く先の今の値から数え、
+ *  HEAD は書く先を指す symref。`reached` は、起点の sha が書く先の今の値から辿れるか。 */
+function workBeyondTarget({ at, target, targetSha, verified, own = verified }: WorkbenchRead, tip: string): { items: BeyondBranchItem[]; reached: (sha: string) => boolean } {
+  const read = untrustedRead({ path: at, noun: "the workbench" });
+  const origins = originsOf(read);
+  const refs = [...origins.refs];
+  const held = objectTypes(own, [...origins.refs.values()], read.deadline);
+  // #3826: object の無い sha を指す ref は、どの名前でも読めない作業台
+  const broken = refs.find(([, sha]) => !held.has(sha));
+  if (broken) throw new WorkbenchGitError(at, `${broken[0]} points at ${broken[1]}, which its object store does not have`, {});
+  const types = objectTypes(verified, [...origins.refs.values(), ...origins.stash, ...(origins.head.sha ? [origins.head.sha] : [])], read.deadline);
+  // ADR 0481 決定6: 盤面が書いた ref は名前と値で外す —— 盤面が書く値はどれも名前の場所の object なので、人間が commit を置いた ref は数える。
+  // 書く先の branch は、呼び手が判じた tip のままなら外す
+  const boardRefs = refs.filter(([ref, sha]) => (ref === `refs/heads/${target}` ? sha === tip : copiesNamedPlace(ref) && types.has(sha))).map(([ref, value]) => ({ ref, value }));
+  let inTarget: Set<string> | undefined;
+  const reached = (sha: string): boolean => {
+    const type = types.get(sha);
+    if (type === "commit") return isAncestor({ path: verified }, sha, targetSha, workerRepoGit);
+    // tag の object は commit から辿れない —— `merge-base` は tag を剥いて答えるので問わない
+    if (type === undefined || type === "tag") return false;
+    inTarget ??= new Set(workerRepoGitUntil(read.deadline, verified, ["rev-list", "--objects", "--no-object-names", targetSha]).split("\n"));
+    return inTarget.has(sha);
+  };
+  // linked worktree を当てるかは #4507 が決める
+  const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.symref === `refs/heads/${target}` }).filter(({ kind }) => kind !== "linked_worktree");
+  return { items, reached };
+}
+
+/** 名前の場所にある値を写す ref の名前 —— 値が名前の場所にある間は、失う作業ではない。`refs/remotes/` は人間の clone か fetch が、ほかは盤面が書く。 */
+const copiesNamedPlace = (ref: string) =>
+  ref === REFUSED_ONCE || ref === HANDOFF_SEED_REF || [`refs/heads/${BOARD_BRANCHES}/`, INCOMING_REFS, "refs/remotes/"].some((under) => ref.startsWith(under));
+
+/** 作業台の起点。reflog だけ残って `refs/stash` の無い stash は「無い」のでなく壊れた ref(#3826)。 */
+function originsOf(read: UntrustedRead): CheckoutOrigins {
+  try {
+    const origins = readCheckoutOrigins(read);
+    if (!origins.refs.has("refs/stash") && untrustedEntry(read, ".git/logs/refs/stash", "regular file")) throw new WorkbenchGitError(read.checkout, "refs/stash is absent but its reflog remains", {});
+    return origins;
+  } catch (cause) {
+    const failure = asUntrustedFailure(read, cause);
+    if (!(failure instanceof CheckoutUnreadableError) || failure instanceof WorkbenchGitError) throw failure;
+    throw new WorkbenchGitError(read.checkout, failure.message.replace(`${read.noun} at ${read.checkout} cannot be read: `, ""), { cause });
+  }
+}
+
+/** `repo` にある object の sha → 型。無い object は入らない。 */
+function objectTypes(repo: string, shas: string[], deadline: number): Map<string, string> {
+  const lines = workerRepoGitUntil(deadline, repo, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], shas.map((sha) => `${sha}\n`).join("")).split("\n");
+  return new Map(lines.map((line) => line.split(" ") as [string, string]).filter(([, type]) => type !== "missing"));
+}
+
+/** ADR 0382 決定6: 書く先の branch が無い作りかけに残っているもの —— 比べる tip も居るべき branch も無いので作業ツリーと HEAD を見ず、
+ *  `board/*` 以外の branch と stash のどの段かにある人間の commit を数える。 */
+function unfinishedWorkLeft(read: WorkbenchRead): string[] {
+  const { at, target } = read;
+  const left = workbenchAnswer(at, "rev-parse", "--quiet", "--verify", "MERGE_HEAD") === undefined ? [] : [mergeLeft(target)];
   // #3826: for-each-ref は壊れた packed-refs の行を、探す範囲の頭にあると何も言わずに飛ばす(2.47.0 で測った)。show-ref はどの位置でも
   // 落ちる —— パターンは名前の末尾で照合するので付けずに全部を並べる。壊れた tag や remote の ref、object の無い sha を指す ref でも
   // exit 128 で落ち、読めない作業台として拒む(ADR 0382 決定2)。show-ref の exit 1 は「ref が1つも無い」(作りかけ)なので `gitAnswers` で受ける
@@ -95,13 +186,12 @@ export function humanWorkLeft(read: WorkbenchRead): string[] {
     .split("\n")
     .filter(Boolean)
     .map((line) => line.split(" ") as [string, string])
-    .filter(([, ref]) => ref.startsWith("refs/heads/") && ref !== `refs/heads/${target}` && !ref.startsWith(`refs/heads/${BOARD_BRANCHES}/`))
+    .filter(([, ref]) => ref.startsWith("refs/heads/") && !ref.startsWith(`refs/heads/${BOARD_BRANCHES}/`))
     .filter(([sha]) => !inTarget(read, sha))
     .map(([, ref]) => ref.slice("refs/heads/".length));
   // stash は reflog の段ごとに1つ —— `refs/stash` は一番上の段しか指さず、壊れていれば show-ref に出ない
   if (onWorkbench(at, () => stashEntries(at, true)).some((commit) => !inTarget(read, commit))) strays.push("the stash");
-  if (strays.length > 0) left.push(`${strays.join(", ")} ${strays.length > 1 ? "hold" : "holds"} commits that ${target} does not have — merge them into ${target}, or delete them`);
-  return left;
+  return [...left, ...straysLeft(strays, target)];
 }
 
 /** ADR 0382 決定4 と追記(#3769): 作業台の tip が持つ、`excluded`(入口の入力の tip と、入口が足す帰り先・保護ブランチの今の値)のどれにも無い commit を含む task のブランチ ——
@@ -121,11 +211,6 @@ export function foreignTaskBranches(verified: string, named: string, tip: string
 /** `sha` が書く先の今の値に含まれる —— 写しに無い object は名前の場所にも無いので含まれない。 */
 const inTarget = ({ verified, targetSha }: WorkbenchRead, sha: string): boolean =>
   gitAnswers(() => workerRepoGit(verified, "cat-file", "-e", sha)) && isAncestor({ path: verified }, sha, targetSha, workerRepoGit);
-
-/** HEAD が書く先の branch を指す symref か —— `symbolic-ref -q` の 1 は detached。 */
-function headOn(at: string, target: string): boolean {
-  return workbenchAnswer(at, "symbolic-ref", "-q", "HEAD") === `refs/heads/${target}`;
-}
 
 /** 作業台に撃つ述語の git の答え: 出力、「no」(終了コード 1)なら undefined。壊れた ref にも git は「no」と言うので、作業台の全 ref が読めるときだけ
  *  「no」と答える(ADR 0526 決定2)。 */
