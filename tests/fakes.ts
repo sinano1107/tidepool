@@ -597,6 +597,7 @@ interface FakePr {
   branch?: string;
   headRepo?: string;
   base?: string;
+  baseSha?: string;
   head?: string;
   unreadable?: true;
   merger?: string;
@@ -901,16 +902,27 @@ export class FakeGitHubClient implements GitHubClient {
       checks: this.checks,
       ...(repo && branchName && { headRef: { repo, branch: branchName } }),
     };
-    if (workspace.repo === undefined) return state;
     const branch = this.field(workspace, number, "base") ?? protectedBranch(workspace);
+    const sha = this.field(workspace, number, "baseSha") ?? this.branchTip(workspace, branch);
+    return sha ? { ...state, base: { branch, sha } } : state;
+  }
+
+  /** The tip of the declared repo's `branch`; undefined when it cannot be read. */
+  private branchTip(workspace: WorkspaceConfig, branch: string): string | undefined {
+    const read = (...args: string[]) => execFileSync("git", args, { cwd: workspace.path, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
     try {
-      const url = declaredUrl(workspace);
-      if (!isAbsolute(url) && !url.startsWith("file:")) return state;
-      const sha = execFileSync("git", ["ls-remote", "--", url, `refs/heads/${branch}`], { cwd: workspace.path, stdio: ["ignore", "pipe", "pipe"] }).toString().split("\t")[0];
-      return sha ? { ...state, base: { branch, sha } } : state;
+      const url = workspace.repo === undefined ? workspace.path : declaredUrl(workspace);
+      if (!isAbsolute(url) && !url.startsWith("file:")) return read("rev-parse", "--verify", `refs/remotes/origin/${branch}`);
+      return read("ls-remote", "--", url, `refs/heads/${branch}`).split("\t")[0] || undefined;
     } catch {
-      return state;
+      return undefined;
     }
+  }
+
+  /** Pins the base commit the PR's reads return, as GitHub would if it returned the one stored at the PR's last update. The branch's own tip
+   *  (`readCommitChecks`) stays live. */
+  scriptPullRequestBaseSha(number: number, sha: string): void {
+    this.scripted(number).baseSha = sha;
   }
 
   async readFailedJobLogs({ workspace }: RepoRef, runId: string): Promise<string> {
@@ -974,7 +986,8 @@ export class FakeGitHubClient implements GitHubClient {
   /** The revisions of each commit checks read, in call order. */
   readonly commitChecksReads: string[][] = [];
 
-  /** Like GitHub's rev-parse over the scripted history: `refs/heads/<branch>~N` is the Nth commit, a full sha names its commit. */
+  /** Like GitHub's rev-parse over the scripted history: `refs/heads/<branch>~N` is the Nth commit, a full sha names its commit.
+   *  `refs/heads/<branch>` itself is the declared repo's live tip, without checks. */
   async readCommitChecks({ workspace }: RepoRef, revisions: string[]): Promise<Array<CommitChecks | null>> {
     workspaceNetworkDestination(workspace);
     await this.ghGate();
@@ -982,6 +995,11 @@ export class FakeGitHubClient implements GitHubClient {
     if (this.commitChecksGate) await this.commitChecksGate;
     if (this.commitChecksFailure) throw this.commitChecksFailure;
     return revisions.map((revision) => {
+      const branch = /^refs\/heads\/([^~]+)$/.exec(revision)?.[1];
+      if (branch !== undefined) {
+        const sha = this.branchTip(workspace, branch);
+        return sha === undefined ? null : { sha, checks: [] };
+      }
       const nth = /^refs\/heads\/[^~]+~(\d+)$/.exec(revision);
       return (nth ? this.branchCommits[Number(nth[1])] : this.branchCommits.find(({ sha }) => sha === revision)) ?? null;
     });

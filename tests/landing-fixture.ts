@@ -489,7 +489,7 @@ export const textA4a = (c: Awaited<ReturnType<typeof pushedRoot>>, head: string,
 
 // landingAnnotation は DB の状態だけで決まる — blocked_by の規則はここ(domain 層)で1度だけ述べる(ADR 0107)。
 // サーバ境界のテストは「読み口が注釈を写す」ことだけを述べる。
-export function landingWork(db: Db, clock: FakeClock, workspace?: string) {
+export function landingWork(db: Db, clock: FakeClock, workspace?: string, assignee?: string) {
   return registerTask(
     db,
     {
@@ -498,6 +498,7 @@ export function landingWork(db: Db, clock: FakeClock, workspace?: string) {
       purpose: "ship an agreed change",
       completion_criteria: "the change is ready",
       workspace,
+      assignee,
     },
     clock.now(),
     ...HUMAN_WEBUI,

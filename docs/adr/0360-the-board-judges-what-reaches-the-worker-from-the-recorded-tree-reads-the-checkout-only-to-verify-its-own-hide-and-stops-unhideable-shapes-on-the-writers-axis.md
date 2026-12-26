@@ -1,5 +1,7 @@
 # 盤面は worker に届くものを記録(tip の tree)で判定し、checkout は自分の隠しの検証にだけ読む —— 隠せない形は書き手の軸で止める
 
+**Status 追記: 決定1 の「tip の tree」は、盤面がその checkout に開いた tree に改まる —— 解き手の checkout では HEAD と記録した相手側の merge の結果である。checkout の git の状態を判定の入力にしないことは変わらない([ADR 0531](0531-what-a-spawn-is-judged-on-is-the-tree-the-board-opened-in-the-checkout-and-mid-merge-that-is-the-merge-result.md) 決定1・2、2026-12-26、issue #5196)。**
+
 **Status 追記: 決定3 の書き手の軸は、盤面が tree を検査して立てる止まりの一般則の1例になった —— 理由は「worker の仕業」ではなく「直せば通る所」で揃える([ADR 0498](0498-a-stop-raised-by-checking-a-tree-belongs-to-where-a-fix-makes-the-check-pass-the-named-place-the-writer-or-the-task.md) 決定1、2026-12-14、issue #4622)。**
 
 **Status 追記: 決定4 の隠せない `.claude` の形の検査は、完了の門だけでなく、門の無い解放が `task/<id>` へ書く直前にも同じ1つを呼び、当たれば作業を取り置く([ADR 0491](0491-a-release-without-a-gate-keeps-work-whose-entries-the-completion-gate-refuses-instead-of-carrying-it-onto-the-task-branch.md) 決定1〜3、2026-12-11、issue #4567)。**

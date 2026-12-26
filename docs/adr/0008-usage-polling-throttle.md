@@ -1,5 +1,7 @@
 # Throttle 検知は pickup 時の /usage ポーリングと自前閾値による — 実行中タスクは常に完走する
 
+**Status 追記: 使用量を読むのは pickup の判断のときだけ、に例外が加わる —— 観測できなかった記録は、人間が待つ Board call(issue の検査・AI 下書き)も読み直す。保存するのは観測した事実だけで、窓が閉じているかは読むたびに導く([ADR 0530](0530-whether-a-window-is-closed-is-derived-at-each-read-and-an-unobservable-record-is-re-read-by-the-call-a-human-waits-on.md)、2026-12-26、issue #4879)。**
+
 **Status: 取得機構は ADR-0028 で差し替え済み** — CLI の `/usage` 出力書式変更(issue #79)により `-p /usage` は%もリセット時刻も返さなくなった。取得は対話 TUI のスクレイプへ転換したが、本 ADR が定める設計の骨格(閾値判定・reset 一発タイマー・pickup 時の just-in-time ポーリング・実行中タスクには触れない・観測不能は fail-closed)はそのまま維持される。以下の本文中「`claude -p "/usage" --output-format json` を叩く」の一点のみが古い。
 
 **Status 追記: 閾値判定と再開タイマーは ADR-0030 で置き換え済み** — 一律閾値(80% / `TIDEPOOL_USAGE_THRESHOLD`)は経過ペースとの差(オフセット = 人間の取り分の予約)による判定へ、再開タイマーはリセット時刻から catch-up 時刻へ転換した。just-in-time ポーリング・実行中タスクには触れない・fail-closed は引き続き維持される。

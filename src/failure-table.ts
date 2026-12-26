@@ -595,6 +595,8 @@ const LANDING_TICKS = {
     // #5077 asks again whether these reach a human
     unclassified: decided("logged", "0229 決定1"),
     ...cells(unreached("logged"), ...notMetByGitHubCalls),
+    // Fetching the protected branch's tip and asking whether the PR's head holds it: a read that failed is not a stale pair, and the next tick reads again
+    ...cells(decided("logged", "0529 決定1"), "namedPlaceSide", "gitTool", "host"),
   },
   /** The outside-merge tick's scans, each over one PR: the changes a resolver or a workbench waits on, the open merge questions, the `external` PRs. */
   outsideScan: {
@@ -988,6 +990,13 @@ const GITHUB_READS = {
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted({ kind: "unreached" }, ...notMetByGitHubCalls),
   },
+  /** A green run's job log, for the protected branch commit it tested. Unread, the pair counts as stale and the PR is caught up (ADR 0529 決定1). The six
+   *  that pass are no missing log: they are stops of their own (`stopRaised` ADR 0444 決定4, `declaredRepo` ADR 0399 決定5, `rememberedRepo`
+   *  ADR 0378 決定8, `ghVersion` ADR 0402 決定3) or a declaration that does not lead to the PR's repo (`drift`, `remoteMismatch`), which no catch-up mends. */
+  mergeCheckoutLog: {
+    ...counted({ kind: "decided", adr: "0529 決定1" }, "remoteSide", "unclassified"),
+    ...counted({ kind: "unreached" }, ...notMetByGitHubCalls),
+  },
   /** One run's failed job logs. The CI repair then names the run as unread. The two that pass stop the repair. */
   ciFailureLogs: {
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
@@ -1021,7 +1030,8 @@ const GITHUB_READS = {
       "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
     ),
   },
-  /** Whether a PR's head holds GitHub's protected branch. Unreadable counts as holding it, and the PR takes the path it had before ADR 0482 決定9. */
+  /** Whether a PR's head holds GitHub's protected branch. Unreadable counts as holding it, and the PR takes the path it had before ADR 0482 決定9:
+   *  a green PR's is read again before the merge, and unread there it waits for the next tick (ADR 0529 決定1); after a failed merge the hold question asks. */
   protectedBranchInHead: {
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
