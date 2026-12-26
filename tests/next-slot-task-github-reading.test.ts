@@ -2,11 +2,11 @@ import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
-import { getTask, listChildren, nextSlotTask, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
+import { getTask, listChildren, nextSlotTask, placeInAnotherWorkspace, registerTask, type Task } from "../src/tasks.js";
 import { completeOnTaskBranch, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated } from "./harness.js";
 
 /** pickup で GitHub を読む task の集合(ADR 0328 決定2 / ADR 0458 決定4): issue-backed task と、issue-backed の親か分解元を持つ task と、統合レビューの段をたどった
- *  レビュー対象が issue-backed な task。
+ *  レビュー対象が issue-backed な task と、委譲の側の祖先の issue の依存を読む task(ADR 0528 決定4)。
  *  集合は親の参照の有無で引くので、材料の session を持つ RCA 子(GitHub を読まない)も外れる —— 受け入れた過剰除外。 */
 const NOW = new Date("2026-10-30T00:00:00.000Z");
 
@@ -38,6 +38,22 @@ it("GitHub を読む task を外す引数は、自分の issue・issue-backed �
 
   expect(walk(false).sort()).toEqual([own.id, child!.id, rca.id, ordinary.id].sort());
   expect(walk(true)).toEqual([ordinary.id]);
+});
+
+// ADR 0528 決定4: 祖先の issue の依存を読むので、何段上の issue でも外れる。依存の下らない付帯子の下は読まない
+it("GitHub を読む task を外す引数は、issue つきの祖先を委譲の側に持つ孫と分解元つきの根を外し、付帯子の下の子は残す", () => {
+  db = openDb(":memory:");
+  const work = { purpose: "p", completion_criteria: "c" };
+  const split = (parent: Task, title: string) => humanDecomposeTaskViaWebui(db, parent, { reason: "split", children: [{ title, ...work }] }, NOW)[0]!;
+  const top = registerTask(db, { type: "work", workspace: "tidepool", github_issue_number: 1, issue_repo: "acme/widget" }, NOW, ...HUMAN_WEBUI);
+  const middle = split(top, "middle");
+  const grandchild = split(middle, "grandchild");
+  const placed = placeInAnotherWorkspace(db, middle, { reason: "docs live elsewhere", root: { title: "docs", ...work, workspace: "docs" } }, NOW, "webui");
+  const attached = registerTask(db, { type: "work", title: "repair", ...work, parent_id: middle.id }, NOW, ...HUMAN_WEBUI);
+  const repair = split(attached, "part of the repair");
+
+  expect(walk(false).sort()).toEqual([grandchild.id, placed.id, repair.id].sort());
+  expect(walk(true)).toEqual([repair.id]);
 });
 
 // ADR 0458 決定4: 読み手は自分の pickup でレビュー対象(統合レビューの段だけをたどる)と分解元の issue を読む

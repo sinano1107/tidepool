@@ -304,6 +304,7 @@ import {
   tasksOwingReleaseOn,
   tasksReleasedOn,
   teardownUnfinishedUnder,
+  treeRootId,
   wasOverCopyLimit,
 } from "./tasks.js";
 import { type Failure, failureFamilyOf, PickupGateError, QUIETLY, type ReadResult, settleFailure, tryRead } from "./unattended-failure.js";
@@ -7640,6 +7641,17 @@ export function notCarriedNotice(db: Db, named: WorkspaceConfig, pair: ConflictP
  *  完了の門と内容の床(pickup)が読む。比べられなければ投げる。 */
 export const undeliveredInto = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, taskId: string, now: () => Date) =>
   undeliveredMergeBacks(db, workspace, defaultWorkspaceName, taskId, now).find(({ target }) => target === taskBranch(taskId));
+
+/** ADR 0528 決定2: 完了した `holder` の成果が、まだタスクブランチの無い `owner` の切り出し元に届いているか。同じ木(`parent_id`)の中だけで読む ——
+ *  木の外の成果は、issue が閉じたことで済んだと読む。比べられなければ投げる。 */
+export function arrivedAtForkSource(db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, owner: Task, holder: Task, now: () => Date): boolean {
+  if (holder.status !== "done" || treeRootId(db, holder.id) !== treeRootId(db, owner.id)) return false;
+  const protectedRef = exactProtectedBranchRef(workspace);
+  if (contentGivenUp(db, holder.id, protectedRef) || !taskBranchExists(workspace, holder.id)) return false;
+  const { branch, noReturn, landedTip } = resolveTaskBranchLineage(db, workspace, owner, now, { beforeFixing: { defaultWorkspaceName } });
+  if (noReturn) return false;
+  return historyHolds(workspace, branch ? `refs/heads/${branch}` : (landedTip ?? protectedRef), `refs/heads/${taskBranch(holder.id)}`);
+}
 
 /** ADR 0492 決定5: 書く先を今ほかの手が専有している —— 持ち主の session か後始末が走っているか、生きている受け手がいるか、完了した解き手の後始末が
  *  未了(その解き手がまだ運ばれる側の内容を持つ —— 運ばれる側を直接試せば解き手を重ねる)。運ばれる側の後始末が未了なら、その後始末の終わりの突きを待つ。 */

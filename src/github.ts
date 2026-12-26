@@ -413,7 +413,8 @@ export interface GitHubClient {
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
    *  Throws when it cannot be read. */
   findPullRequestByHead(input: PushBranchInput & { number?: number }): Promise<FoundPr | null>;
-  /** ADR 0528 決定1: open dependency targets, including those visible only in the count. */
+  /** ADR 0528 決定1: open dependency targets, including those visible only in the count. An issue that is itself closed or not found throws
+   *  `IssueGoneError`, as `getIssue` does. */
   waitingOn(ref: IssueReadRef): Promise<WaitingOn[]>;
   getIssue(ref: IssueReadRef): Promise<Issue>;
   /** 親の briefing は closed でも読む(ADR 0321 決定5)。not_found と一時失敗は getIssue と同じ。 */
@@ -1068,6 +1069,7 @@ export class GhCliClient implements GitHubClient {
     const query = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
       repository(owner: $owner, name: $name) {
         issue(number: $number) {
+          state
           issueDependenciesSummary { blockedBy }
           blockedBy(first: 100, after: $endCursor) {
             pageInfo { hasNextPage endCursor }
@@ -1083,9 +1085,10 @@ export class GhCliClient implements GitHubClient {
       if (/could not resolve to an? (Issue|Repository)\b/i.test(stderrOf(err))) throw new IssueGoneError(ref, "not_found");
       throw err;
     }
-    type Page = { issueDependenciesSummary: { blockedBy: number }; blockedBy: { nodes: DependencyTarget[] } };
+    type Page = { state: string; issueDependenciesSummary: { blockedBy: number }; blockedBy: { nodes: DependencyTarget[] } };
     const pages = JSON.parse(output) as Array<{ data: { repository: { issue: Page } } }>;
     const issues = pages.map(page => page.data.repository.issue);
+    if (issueState(issues[0]!.state) === "closed") throw new IssueGoneError(ref, "closed");
     const waiting: WaitingOn[] = [];
     const openTarget = ({ repository, number }: DependencyTarget): WaitingOn => ({ kind: "issue", repo: repository.nameWithOwner, number });
     let unseen = issues[0]!.issueDependenciesSummary.blockedBy;

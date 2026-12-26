@@ -3,21 +3,21 @@ import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { boardHalts } from "./board-halt.js";
 import type { Db } from "./db.js";
 import { getLogCursor, withCheckoutLocationsHidden } from "./events.js";
-import type { WaitingOn } from "./github.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
+import { type DependencyReads, type DependencyWait, dependencyWaits, waitsThrough } from "./issue-dependencies.js";
 import { displayWorkspace } from "./issue-view.js";
 import { blockingRootOf, landingAnnotation, landingState, settledByObservation, yetToLand } from "./landing.js";
 import { movedPins } from "./memory.js";
 import { quarantineStops, roomRcaChoice } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
 import { entryExclusionPredicate } from "./scheduler.js";
-import { approvalAnnotation, type BoardTask, directCancelDiscards, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, listQueue, listYourTasks, needsComment, newestTaskOfIssue, optionDescriptions, passedCompletionId, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, readsDependencies, recipientAnnotation, type Task, type TierRef, taskHistoryRows } from "./tasks.js";
+import { approvalAnnotation, type BoardTask, type DependencyOwner, dependencyOwners, derivedWorkspace, directCancelDiscards, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, listQueue, listYourTasks, needsComment, optionDescriptions, passedCompletionId, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, recipientAnnotation, type Task, type TierRef, taskHistoryRows } from "./tasks.js";
 import { sessionInTeardown } from "./teardown.js";
 import { getProviderUsage } from "./throttle.js";
 import { listLog } from "./triage.js";
 import type { PendingReclaim } from "./watchdog.js";
 import type { AllowlistRefusalSummary, WaitedFor, WireContract } from "./wire-contract.js";
-import { buildWorkspaceResolver, humanWorkbenchDisplay, resolveWorkspacesBaseDir } from "./workspace.js";
+import { arrivedAtForkSource, buildWorkspaceResolver, humanWorkbenchDisplay, resolveWorkspacesBaseDir } from "./workspace.js";
 
 /** 口が欄を返さないこと(ADR 0525 決定1)か、返す欄に説明が無いこと(決定8)の出所: そう決めた ADR の番号か、どうするかを決める issue の番号。 */
 export type OmissionSource = { kind: "decided"; adr: string } | { kind: "undecided"; issue: number };
@@ -40,37 +40,59 @@ const blockingRootFor = ({ db, resolveWorkspace, workspace }: Pick<HumanSurfaceD
 
 type WaitReadDeps = Pick<HumanSurfaceDeps, "db" | "clock" | "github" | "issueContent" | "workspace" | "resolveWorkspace">;
 
-/** 待っている相手の一覧(ADR 0528 決定8)。読めない相手は名前が無いので件数にまとめ、重複をたどって同じ issue に着いた相手は1件にする。 */
-function waitedFor(db: Db, targets: WaitingOn[]): WaitedFor[] {
-  const open = new Map(targets.flatMap((target) => (target.kind === "issue" ? [[`${target.repo}#${target.number}`, target] as const] : [])));
-  const count = targets.filter(({ kind }) => kind === "unreadable").length;
-  return [
-    ...[...open.values()].map(({ repo, number }): WaitedFor => {
-      const task = newestTaskOfIssue(db, repo, number);
-      return { kind: "issue", reason: "open", repo, number, task: task ? { id: task.id, status: presentTask(db, task).status, landing_state: landingState(db, task), yet_to_land: yetToLand(db, task.id) } : null };
-    }),
-    ...(count > 0 ? [{ kind: "issue", reason: "unreadable", count } as const] : []),
-  ];
+/** `taskId` が待っている相手の一覧(ADR 0528 決定8)。読めない相手は名前が無いので、依存を持つ task ごとの件数にまとめる。同じ issue に着いた相手は
+ *  1件にする —— 重複をたどって着いたものも、自分と祖先の両方が待つものも。`waits` は自分の依存が先なので、自分の1件が残る。 */
+function waitedFor(db: Db, taskId: string, waits: DependencyWait[]): WaitedFor[] {
+  const entries = new Map<string, WaitedFor>();
+  for (const { on, owner, holder } of waits) {
+    const inherited = owner.id === taskId ? {} : { inherited_from: { id: owner.id, repo: owner.issue_repo, number: owner.github_issue_number } };
+    if (on.kind === "unreadable") {
+      const counted = entries.get(owner.id);
+      entries.set(owner.id, { kind: "issue", reason: "unreadable", count: (counted?.reason === "unreadable" ? counted.count : 0) + 1, ...inherited });
+      continue;
+    }
+    const key = `${on.repo}#${on.number}`;
+    if (entries.has(key)) continue;
+    const task = holder ? { id: holder.id, status: presentTask(db, holder).status, landing_state: landingState(db, holder), yet_to_land: yetToLand(db, holder.id) } : null;
+    entries.set(key, { kind: "issue", reason: "open", repo: on.repo, number: on.number, task, ...inherited });
+  }
+  return [...entries.values()].sort((a, b) => Number(a.reason === "unreadable") - Number(b.reason === "unreadable"));
 }
 
-/** 待っている相手を見せる行か —— 依存を読む task のうち、決着しておらず走ってもいないもの。 */
-const showsWaits = <T extends BoardTask>(db: Db, row: T): row is T & { github_issue_number: number } => !["in_progress", "done", "cancelled"].includes(row.status) && readsDependencies(db, row);
+/** 待っている相手を見せる行か —— 決着しておらず走ってもいないもの。 */
+const showsWaits = (row: BoardTask): boolean => !["in_progress", "done", "cancelled"].includes(row.status);
 
-/** `showsWaits` の行に、待っている相手の一覧を足す。待たない行には欄を足さない。workspace は最初の await より前に解決する。 */
+/** 依存を持つ task の場所と、相手の成果が届いたかの読み。届いたかを読めなければ、まだ届いていないと見せる —— その workspace を止めるのは pickup である。 */
+function waitPlaces({ db, clock, resolveWorkspace, workspace }: WaitReadDeps) {
+  const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
+  const placeOf = (owner: DependencyOwner) => displayWorkspace(resolve, derivedWorkspace(db, owner));
+  const arrived: DependencyReads["arrived"] = (owner, holder) => {
+    try {
+      const place = placeOf(owner);
+      return place !== undefined && arrivedAtForkSource(db, place, workspace?.name, owner, holder, () => clock.now());
+    } catch {
+      return false;
+    }
+  };
+  return { placeOf, arrived };
+}
+
+/** `showsWaits` の行に、待っている相手の一覧を足す。待たない行には欄を足さない。最初に読む issue の workspace は、最初の await より前に解決する。 */
 async function withWaitedFor<T extends BoardTask>(deps: WaitReadDeps, row: T): Promise<T & { waiting_on?: WaitedFor[] }> {
-  if (!showsWaits(deps.db, row)) return row;
-  const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
-  const targets = await deps.issueContent.waitingOn(row, deps.github, () => displayWorkspace(resolve, row.workspace), () => deps.clock.now());
-  return targets.length > 0 ? { ...row, waiting_on: waitedFor(deps.db, targets) } : row;
+  if (!showsWaits(row)) return row;
+  const { placeOf, arrived } = waitPlaces(deps);
+  const answerOf = (owner: DependencyOwner) => deps.issueContent.waitingOn(owner, deps.github, () => placeOf(owner), () => deps.clock.now());
+  const waits = await dependencyWaits(deps.db, row, { answerOf, arrived });
+  return waits.length > 0 ? { ...row, waiting_on: waitedFor(deps.db, row.id, waits) } : row;
 }
 
 /** 依存を待つ task の id —— Pickable head の判定が、行が最後に見せた答えで候補から外す(ADR 0528 決定8)。同期で、GitHub を読まない。まだ一度も
  *  読んでいない依存は外さない —— poll を撃っても、pickup が自分で読んで飛ばす。 */
 export function waitingTaskIds(deps: WaitReadDeps): string[] {
-  const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
-  return listBoard(deps.db).flatMap((row) =>
-    showsWaits(deps.db, row) && deps.issueContent.lastWaitingOn(row, () => displayWorkspace(resolve, row.workspace)).length > 0 ? [row.id] : [],
-  );
+  const { placeOf, arrived } = waitPlaces(deps);
+  const waits = (row: BoardTask) =>
+    dependencyOwners(deps.db, row.id).some((owner) => waitsThrough(deps.db, row, owner, deps.issueContent.lastWaitingOn(owner, () => placeOf(owner)), arrived).length > 0);
+  return listBoard(deps.db).flatMap((row) => (showsWaits(row) && waits(row) ? [row.id] : []));
 }
 
 /** 人間担当の未決着の task の読み。依存は止めずに見せるだけなので、status は変えない(ADR 0528 決定8)。 */

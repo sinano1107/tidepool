@@ -265,6 +265,8 @@ it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言し�
     expect(Object.fromEntries(http.tasks.map((row: any) => [row.title, [row.status, ...["blocking_root", "awaiting_issue_version", "waiting_on"].filter((field) => row[field])]]))).toEqual({
       "#49": ["skipped"],
       "#51": ["skipped", "waiting_on"],
+      "#52": ["blocked", "waiting_on"],
+      "below a waiting issue": ["skipped", "waiting_on"],
       "names no workspace": ["skipped"],
       "names no agent": ["skipped"],
       "names no reviewer": ["skipped"],

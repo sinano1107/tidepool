@@ -24,10 +24,11 @@ import {
   windowMatchesModel,
 } from "./execution-setting.js";
 import { gitWithoutHistoryOverrides } from "./git.js";
-import { type GitHubClient, type Issue, IssueGoneError, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
+import { type GitHubClient, type Issue, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type WaitingOn } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
+import { type DependencyReads, dependencyLoop, dependencyWaits, loopExplanation, loopOwners } from "./issue-dependencies.js";
 import type { IssueExpansion } from "./issue-trust.js";
 import { blockingRootOf, resolverPickupAwaits } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
@@ -66,6 +67,7 @@ import { expireSpendDown } from "./spend-down.js";
 import {
   abandonConsequence,
   carriesHumanWords,
+  type DependencyOwner,
   derivedWorkspace,
   escalateTask,
   expandIssue,
@@ -80,7 +82,6 @@ import {
   parentOrOrigin,
   pickupTask,
   raiseIssueVersionQuestion,
-  readsDependencies,
   recordPrTitle,
   releasePickup,
   resolverMarkOf,
@@ -112,11 +113,13 @@ import type { IssueExpansionFailure, PollFailure } from "./wire-contract.js";
 import { SpawnWithheldSectionsMismatchError } from "./withheld-sections.js";
 import type { SpawnFailure, WorkerAdapter } from "./worker.js";
 import {
+  arrivedAtForkSource,
   buildWorkspaceResolver,
   type DeclaredRepoMismatchError,
   type EnteredPlace,
   enteredAt,
   type FirstCaptureRefusedError,
+  hasOpenFailureQuestion,
   openInterviewRoom,
   pickupEntrance,
   pickupGate,
@@ -126,6 +129,7 @@ import {
   quarantineWithRepoAccessGuidance,
   quarantineWorkspace,
   resolveOrQuarantine,
+  resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
   settleCleanResolverAtPickup,
   taskNamedPlace,
@@ -851,6 +855,82 @@ export function startScheduler(deps: {
 
   // ADR 0528 決定1・7: remember only the heads skipped for dependencies, never the edges.
   let waiting = new Set<string>();
+  /** What the issues read in this poll wait for, so that no poll reads one issue's dependencies twice. */
+  let dependencyAnswers = new Map<string, WaitingOn[]>();
+
+  /** Answers are shared across the poll, but each head accounts for its own reads and failures. */
+  function dependencyReads(client: GitHubClient, answers: typeof dependencyAnswers, mode: "pickup" | "watch", entered?: EnteredPlace) {
+    const state: { ref?: FailedIssueRef; place?: WorkspaceConfig; drifted?: boolean; answered?: boolean } = {};
+    // ADR 0363 決定2: only pickup registers the stop. The watch keeps the head waiting.
+    const placeOf = (owner: DependencyOwner) => {
+      const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
+      if (!resolve) return undefined;
+      const name = derivedWorkspace(db, owner);
+      const named = mode === "pickup" ? resolveOrQuarantine(db, resolve, name, clock.now()) : resolveUnlessDrifted(resolve, name);
+      const place = named && issueWorkspaceAtPickup(entered, named, resolve);
+      if (!place) state.drifted = true;
+      return place;
+    };
+    const reads: DependencyReads = {
+      async answerOf(owner) {
+        const checked = placeOf(owner);
+        const ref = checked && issueRefOrRefusal(owner, owner.github_issue_number, checked);
+        if (!ref || ref instanceof IssueRepoMismatchError) return [];
+        const key = `${ref.issueRepo}#${ref.number}`;
+        state.answered = true;
+        const known = answers.get(key);
+        if (known) return known;
+        const read = await tryReadAsync("issueRead", () => client.waitingOn(ref));
+        if (checked.checkDeclaredRepo) tryRead("issueDeclaration", () => workspaceNetworkDestination(checked));
+        // A closed, missing or re-registered issue holds nothing back; its own task's text read says so
+        if (!read.ok && !(read.reason instanceof IssueGoneError || read.reason instanceof IssueRepoMismatchError)) {
+          state.ref = { ...ref, dependencies: true };
+          throw read.reason;
+        }
+        const answer = read.ok ? read.value : [];
+        answers.set(key, answer);
+        return answer;
+      },
+      arrived(owner, holder) {
+        state.place = placeOf(owner);
+        const arrived = state.place !== undefined && arrivedAtForkSource(db, state.place, workspace?.name, owner, holder, () => clock.now());
+        state.place = undefined;
+        return arrived;
+      },
+    };
+    return { reads, state };
+  }
+
+  /** ADR 0528 決定5: skips a head that waits for a dependency, before its text is read. A wait that can never end is asked about once, on the first of
+   *  the tasks whose dependencies make it; while any of them has a failure question open, the others only wait. */
+  async function dependencyGate(head: Task, entered: EnteredPlace | undefined): Promise<GateVerdict<undefined>> {
+    if (!github) return { pass: undefined };
+    const { reads, state } = dependencyReads(github, dependencyAnswers, "pickup", entered);
+    try {
+      const waits = await dependencyWaits(db, head, reads);
+      if (state.drifted) return { skip: "head" };
+      const loop = waits.length ? await dependencyLoop(db, head, waits, reads) : undefined;
+      if (state.drifted) return { skip: "head" };
+      // ADR 0328 決定3: only an answered body read ends a streak with a body failure in it. A head that goes on to its own body leaves it to that read.
+      if ((waits.length > 0 || head.github_issue_number === null) && state.answered && issueStreak?.ref.dependencies) issueExpansionAnswered();
+      if (waits.length === 0) return { pass: undefined };
+      const owners = loop && loopOwners(loop);
+      if (owners && !owners.some(({ id }) => hasOpenFailureQuestion(db, id))) {
+        return issueFailureQuestion(
+          owners[0]!,
+          `${loopExplanation(loop)}\n\nRemove one of these blocked-by dependencies on GitHub, then answer "retry": the board reads the dependencies again and starts the tasks in order. `,
+          `dependencies that can never be met: ${owners[0]!.title}`,
+          "retry",
+        );
+      }
+      waiting.add(head.id);
+      return { skip: "head" };
+    } catch (err) {
+      if (state.ref) return { skip: "gitHub", ref: state.ref, error: err };
+      await settleFailure("pickupPlaceRead", err, stopPlace(state.place));
+      return { skip: "head" };
+    }
+  }
 
   /** The issue-backed pickup gate (issue #49 §5 / ADR 0016): an issue-backed
    *  head's content is expanded *before* pickupTask, so a dead or unreachable
@@ -874,21 +954,6 @@ export function startScheduler(deps: {
     if (!checked) return { skip: "head" };
     const ref = issueRefOrRefusal(head, head.github_issue_number, checked);
     if (ref instanceof IssueRepoMismatchError) return unreadOwnIssue(head, ref);
-    if (readsDependencies(db, head)) {
-      const dependencies = await tryReadAsync("issueRead", () => github.waitingOn(ref));
-      if (checked.checkDeclaredRepo) tryRead("issueDeclaration", () => workspaceNetworkDestination(checked));
-      // ADR 0328 決定3: only an answered body read ends a streak with a body failure in it.
-      if (dependencies.ok && dependencies.value.length) {
-        if (issueStreak?.ref.dependencies) issueExpansionAnswered();
-        waiting.add(head.id);
-        return { skip: "head" };
-      }
-      if (!dependencies.ok) {
-        const err = dependencies.reason;
-        if (err instanceof IssueRepoMismatchError) return unreadOwnIssue(head, err);
-        if (!(err instanceof IssueGoneError)) return { skip: "gitHub", ref: { ...ref, dependencies: true }, error: err };
-      }
-    }
     const read = await readGitHub(github.getIssue(ref), checked);
     // 文面の導出は読みの分類の外(ADR 0328 決定6)
     if (read.ok) return issueVersionGate(head, head, read.value, ref, (expansion) => ({ pass: expansion.content }));
@@ -986,7 +1051,7 @@ export function startScheduler(deps: {
     entered !== undefined &&
     skipsAtPickupPlace(head, entered, (named) => undeliveredInto(db, named, workspace?.name, head.id, () => clock.now()) !== undefined);
 
-  /** task の性質の門を順に通す: 入口の読み → issue の展開 → 親の文面。 */
+  /** task の性質の門を順に通す: 入口の読み → 依存 → issue の展開 → 親の文面。 */
   async function taskGates(head: Task): Promise<GateVerdict<TaskGated>> {
     try {
       const entrance = await pickupEntranceOf(head);
@@ -995,6 +1060,8 @@ export function startScheduler(deps: {
       // ADR 0504 決定3 / ADR 0482 決定4: 解き手の (書く先, 運ばれる側) がもう導かれないか、根の PR を読み直して外の push・merge・close なら、盤面が cancel して拾わない
       if (await cancelResolverBeforePickup?.(head)) return { skip: "head" };
       if ((await resolverAwaitsOverlap(head, entered)) || (await resolverSettledCleanly(head, entered)) || (await belowContentFloor(head, entered))) return { skip: "head" };
+      const dependencies = await dependencyGate(head, entered);
+      if (!("pass" in dependencies)) return dependencies;
       const content = await issuePickupGate(head, entered);
       if (!("pass" in content)) return content;
       const parentBriefing = await parentBriefingAtPickup(head, entered);
@@ -1207,6 +1274,7 @@ export function startScheduler(deps: {
       if (blocked) return { outcome: "blocked", reason: blocked };
       succeeded = true;
       waiting = new Set();
+      dependencyAnswers = new Map();
       // the candidate read is keyed on each candidate's own execution workspace (issue
       // #26 / ADR 0009) and assignee (ADR 0012 / issue #36) — a quarantined
       // workspace or agent keeps its own tasks out of the candidates, never the
@@ -1451,27 +1519,23 @@ export function startScheduler(deps: {
   let watching = false;
   async function watchDependencies() {
     if (!github || watching || inFlight || !waiting.size) return;
-    const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
-    if (!resolve) return;
     watching = true;
     try {
       const heads = waiting;
+      const answers = new Map<string, WaitingOn[]>();
       for (const id of heads) {
         if (stopped || inFlight || heads !== waiting) break;
         const task = getTask(db, id);
-        if (!task || task.status !== "todo" || !readsDependencies(db, task)) {
+        if (task?.status !== "todo") {
           waiting.delete(id);
           continue;
         }
         try {
-          const ref = issueRefOrRefusal(task, task.github_issue_number, resolve(derivedWorkspace(db, task)));
-          if (ref instanceof IssueRepoMismatchError) throw ref;
-          if ((await github.waitingOn(ref)).length) continue;
+          const { reads, state } = dependencyReads(github, answers, "watch");
+          if ((await dependencyWaits(db, task, reads)).length || state.drifted) continue;
         } catch (err) {
-          if (!(err instanceof IssueGoneError)) {
-            console.error(`[scheduler] dependency read failed for ${id}:`, err);
-            continue;
-          }
+          console.error(`[scheduler] dependency read failed for ${id}:`, err);
+          continue;
         }
         if (!stopped && heads === waiting && waiting.delete(id)) {
           // The poll rereads every head it reaches, so the later reads of this round must not delay it.

@@ -2,7 +2,7 @@ import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
 import { completeTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
 import { quarantineWorkspace } from "../src/workspace.js";
-import { attachChild, type BootOptions, bootTidepool, HOUR, HUMAN_WEBUI, makeIssueWorkspace, quarantineTestAgent, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { attachChild, type BootOptions, bootTidepool, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, quarantineTestAgent, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 
 /** setup: 既定の workspace と、役割ごとに別の既定の名前を持つ盤面。 */
@@ -29,6 +29,11 @@ export const ROW_STOPPED_BY = {
   "依存を待つ": (t, issue_repo) => {
     t.github.scriptWaitingOn(51, [{ kind: "issue", repo: "acme/widget", number: 1 }, { kind: "unreadable" }]);
     return issueBacked(t, 51, issue_repo);
+  },
+  "祖先の依存を待つ": (t, issue_repo) => {
+    t.github.scriptWaitingOn(52, [{ kind: "issue", repo: "acme/widget", number: 1 }]);
+    const parent = issueBacked(t, 52, issue_repo);
+    return humanDecomposeTaskViaWebui(t.db, parent, { reason: "split", children: [{ title: "below a waiting issue", ...TEXT, assignee: "deckhand" }] }, t.clock.now())[0]!;
   },
   "既定の workspace の停止": (t) => {
     quarantineWorkspace(t.db, "reef", new Error("tree rule failed"), t.clock.now());

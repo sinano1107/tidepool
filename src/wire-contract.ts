@@ -91,10 +91,12 @@ export type SettledByObservation =
 export type LandingState = "auto_merge_queue" | "merge_question" | "merged" | "merge_observed" | "close_observed" | "withdrawn" | "landed" | "branch_lost" | "workspace_deleted" | "pr_left";
 
 /** 待っている相手の1件(ADR 0528 決定8)。`kind` は相手の種類で、今は issue だけが載る。`task` は相手の issue を持つ最も新しい task で、null なら
- *  盤面に無い。`yet_to_land` は完了した成果がまだ着地していないこと(src/landing.ts の yetToLand)—— done で false なら、着地は終わって issue だけが開いている。読めない相手は名前が分からないので件数だけを持つ。 */
-export type WaitedFor =
+ *  盤面に無い。`yet_to_land` は完了した成果がまだ着地していないこと(src/landing.ts の yetToLand)—— done で false なら、着地は終わって issue だけが開いている。読めない相手は名前が分からないので件数だけを持つ。
+ *  `inherited_from` は祖先から下った待ちだけが持つ、その祖先の task の id と issue(決定4)。 */
+export type WaitedFor = { inherited_from?: { id: string; repo: string; number: number } } & (
   | { kind: "issue"; reason: "open"; repo: string; number: number; task: { id: string; status: QueueTask["status"]; landing_state: LandingState | null; yet_to_land: boolean } | null }
-  | { kind: "issue"; reason: "unreadable"; count: number };
+  | { kind: "issue"; reason: "unreadable"; count: number }
+);
 
 /** 取り置きの question の注釈(ADR 0485 決定3): この question の checkout を盤面が持つか(`held`)と、盤面が持つ checkout 全部の数と合計の
  *  大きさ(`board`、at_least なら下限)。 */
@@ -120,7 +122,7 @@ export interface QueueTask {
   blocking_root?: { task_id: string; pr_number: number; kind: "pr_closed" | "landing_ended" };
   /** キューの行だけ: この行を held にしている issue の版の承認 question と、それが付いた issue-backed task(ADR 0458 決定5)。 */
   awaiting_issue_version?: { task_id: string; question_id: string };
-  /** キューの行・your-tasks の行・task 詳細: この task の issue が待っている相手(ADR 0528 決定8)。待たなければ欄が無い。 */
+  /** キューの行・your-tasks の行・task 詳細: この task の issue か、まだ始まっていない祖先の issue が待っている相手(ADR 0528 決定4・8)。待たなければ欄が無い。 */
   waiting_on?: WaitedFor[];
 }
 
