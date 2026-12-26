@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WaitingOn } from "../src/github.js";
 import { getTask, registerTask, type Task } from "../src/tasks.js";
-import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { requireDependencyContent, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
+  checkoutOf,
   commitWork,
   completeOnTaskBranch,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -22,7 +23,7 @@ import {
 } from "./harness.js";
 
 // 依存が分解の木を下る pickup と、待っても解けない依存の question(ADR 0528 決定4・5)。何を待つかの場合分けは waiting-on.test.ts と
-// dependency-loop.test.ts が言う(ADR 0107 決定3)。
+// dependency-loop.test.ts が、済んだ依存の何をどのブランチへ運ぶかの場合分けは dependency-content.test.ts が言う(ADR 0107 決定3)。
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 let t: Tidepool;
@@ -197,7 +198,7 @@ it("子の依存を読めても親の読みが失敗したら、次の通常 tas
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure).toMatchObject({ taskId: child.id, message: "parent unavailable" });
 });
 
-it("人間が親を始めて依存が下りなくなった子を見張りが拾わせる", async () => {
+it("人間が親を始めても子は待ち、依存が解けると見張りが拾わせる", async () => {
   const parent = issueTask(48, undefined, "human");
   const child = split(parent, "part");
   waitsFor(48, 1);
@@ -206,6 +207,9 @@ it("人間が親を始めて依存が下りなくなった子を見張りが拾�
   expect(started()).toEqual([]);
 
   fixed(parent);
+  await t.clock.advance(MINUTE);
+  expect(started()).toEqual([]);
+  waitsFor(48);
   await t.clock.advance(MINUTE);
 
   await vi.waitFor(() => expect(started()).toEqual([child.id]));
@@ -227,4 +231,78 @@ it("分解元の workspace の drift は見張りでは待ち続け、pickup で
 
   await vi.waitFor(async () => expect(await servedQuarantineQuestion(t, "workspace", "gone")).toBeDefined());
   expect(started()).not.toContain(leaf.id);
+});
+
+it("待ちを見ずに閉じた依存も、保護ブランチの原本から始まった親を経て子の checkout に届く", async () => {
+  const parent = fixed(issueTask(48));
+  const child = fixed(issueTask(49, parent));
+  const tip = git(workspace.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "dependency");
+  git(workspace.path, "push", workspace.repo!, `${tip}:main`);
+  t.github.scriptWaitingOn(49, [{ kind: "issue", repo: issue_repo, number: 1, closedAt: "2099-01-01T00:00:00Z" }]);
+
+  await nextPoll(t);
+  await vi.waitFor(() => expect(started()).toEqual([child.id]));
+  expect(git(workspace.path, "merge-base", `task/${parent.id}`, tip)).toBe(tip);
+  const checkout = checkoutOf(t.db, child.id);
+  expect(git(checkout, "merge-base", "HEAD", tip)).toBe(tip);
+});
+
+it.each(["open", "closed"])("始まった兄弟は親に帰った成果を自分の checkout に受けて再開する（%s）", async (state) => {
+  const parent = fixed(issueTask(48));
+  const finished = issueTask(49, parent);
+  const waiting = fixed(issueTask(50, parent));
+  seedTaskBranch(t.db, workspace, finished.id);
+  git(workspace.path, "checkout", `task/${finished.id}`);
+  commitWork(workspace.path, "result.txt", "result\n");
+  git(workspace.path, "checkout", "main");
+  completeOnTaskBranch(t.db, finished, "deckhand", t.clock.now());
+  t.github.scriptWaitingOn(50, [{ kind: "issue", repo: issue_repo, number: 49, closedAt: state === "closed" ? "1970-01-01T00:00:00Z" : undefined }]);
+
+  await nextPoll(t);
+  await vi.waitFor(() => expect(started()).toEqual([waiting.id]));
+  const checkout = checkoutOf(t.db, waiting.id);
+  expect(git(checkout, "show", "HEAD:result.txt")).toBe("result");
+});
+
+it("依存の無い再開では保護ブランチが進んでも自分のブランチを進めない", async () => {
+  const owner = fixed(issueTask(51));
+  const cut = git(workspace.path, "rev-parse", `task/${owner.id}`);
+  const tip = git(workspace.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "unrelated");
+  git(workspace.path, "push", workspace.repo!, `${tip}:main`);
+
+  await nextPoll(t);
+  await vi.waitFor(() => expect(started()).toEqual([owner.id]));
+  const checkout = checkoutOf(t.db, owner.id);
+  expect(git(checkout, "rev-parse", "HEAD")).toBe(cut);
+});
+
+it("まだブランチのない子も、初めての切り出し元へ依存が届くまで待つ", async () => {
+  const parent = fixed(issueTask(48));
+  const child = split(parent, "new work");
+  const dependency = git(workspace.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "needed");
+  git(workspace.path, "push", workspace.repo!, `${dependency}:main`);
+  const on = { kind: "issue" as const, repo: issue_repo, number: 1, closedAt: "2026-12-26T00:00:00Z" };
+  t.github.scriptWaitingOn(48, [on]);
+  await nextPoll(t);
+  await vi.waitFor(() => expect(started()).toEqual([child.id]));
+  const checkout = checkoutOf(t.db, child.id);
+  expect(git(checkout, "rev-parse", "HEAD")).toBe(dependency);
+});
+
+it("親の受け手が書く先を専有する間、まだ切り出していない子を拾わない", async () => {
+  const parent = fixed(issueTask(48));
+  git(workspace.path, "checkout", `task/${parent.id}`);
+  commitWork(workspace.path, "conflict.txt", "local");
+  git(workspace.path, "checkout", "main");
+  const child = split(parent, "part");
+  git(workspace.path, "checkout", "--detach", "HEAD");
+  commitWork(workspace.path, "conflict.txt", "protected");
+  git(workspace.path, "push", workspace.repo!, "HEAD:main");
+  git(workspace.path, "checkout", "main");
+  const on = { kind: "issue" as const, repo: issue_repo, number: 1, closedAt: "2026-12-26T00:00:00Z" };
+  await requireDependencyContent(t.db, workspace, child, [{ on }], undefined, () => t.clock.now());
+  await nextPoll(t);
+  await vi.waitFor(() => expect(started().length).toBe(1));
+  expect(started()).not.toContain(child.id);
+  expect(t.worker.started[0]?.parent_id).toBe(parent.id);
 });

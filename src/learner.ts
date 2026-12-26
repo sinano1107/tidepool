@@ -33,7 +33,7 @@ export interface LearnerEpisode {
   duration_ms: number | null;
 }
 
-export const SHADOW_DERIVATION_VERSION = 1;
+export const SHADOW_DERIVATION_VERSION = 2;
 
 /** 1 session の outcome(純関数)。受理は統合点レビューの完了からの派生(ADR 0111
  *  決定1、`acceptedSql`)で、0 は「保留」も含むので失敗とは読まない。負の信号は

@@ -35,7 +35,7 @@ it("status が observed でない Provider は全体(model: null)が除外され
     windows: [],
   });
 
-  expect(blockedProviderUsageResources(db)).toEqual([{ provider: "anthropic", model: null }]);
+  expect(blockedProviderUsageResources(db, NOW)).toEqual([{ provider: "anthropic", model: null }]);
 });
 
 it("throttled な Provider 全体の窓(model なし)は Provider 全体が除外される", async () => {
@@ -54,13 +54,11 @@ it("throttled な Provider 全体の窓(model なし)は Provider 全体が除�
         usedPercent: 100,
         durationMs: HOUR,
         resetsAt: new Date(NOW.getTime() + HOUR),
-        throttled: true,
-        resumesAt: new Date(NOW.getTime() + HOUR),
       },
     ],
   });
 
-  expect(blockedProviderUsageResources(db)).toEqual([{ provider: "anthropic", model: null }]);
+  expect(blockedProviderUsageResources(db, NOW)).toEqual([{ provider: "anthropic", model: null }]);
 });
 
 it("throttled な model 固有の窓(fable)は、その model だけが除外され Provider 全体は除外されない", async () => {
@@ -79,13 +77,11 @@ it("throttled な model 固有の窓(fable)は、その model だけが除外さ
         usedPercent: 100,
         durationMs: HOUR,
         resetsAt: new Date(NOW.getTime() + HOUR),
-        throttled: true,
-        resumesAt: new Date(NOW.getTime() + HOUR),
       },
     ],
   });
 
-  expect(blockedProviderUsageResources(db)).toEqual([{ provider: "anthropic", model: "fable" }]);
+  expect(blockedProviderUsageResources(db, NOW)).toEqual([{ provider: "anthropic", model: "fable" }]);
 });
 
 it("別 Provider の除外は影響しない(openai の throttle で isAnthropicBoardCallBlocked は false)", async () => {
@@ -103,13 +99,11 @@ it("別 Provider の除外は影響しない(openai の throttle で isAnthropic
         usedPercent: 100,
         durationMs: HOUR,
         resetsAt: new Date(NOW.getTime() + HOUR),
-        throttled: true,
-        resumesAt: new Date(NOW.getTime() + HOUR),
       },
     ],
   });
 
-  expect(isAnthropicBoardCallBlocked(db)).toBe(false);
+  expect(isAnthropicBoardCallBlocked(db, NOW)).toBe(false);
 });
 
 it("isAnthropicBoardCallBlocked: Provider 全体の除外は model 引数の有無に関わらず true", async () => {
@@ -123,8 +117,8 @@ it("isAnthropicBoardCallBlocked: Provider 全体の除外は model 引数の有�
     windows: [],
   });
 
-  expect(isAnthropicBoardCallBlocked(db)).toBe(true);
-  expect(isAnthropicBoardCallBlocked(db, "fable")).toBe(true);
+  expect(isAnthropicBoardCallBlocked(db, NOW)).toBe(true);
+  expect(isAnthropicBoardCallBlocked(db, NOW, "fable")).toBe(true);
 });
 
 it("isAnthropicBoardCallBlocked: model 窓の除外は渡した model が一致するときだけ true、model を渡さなければ false", async () => {
@@ -142,22 +136,20 @@ it("isAnthropicBoardCallBlocked: model 窓の除外は渡した model が一致�
         usedPercent: 100,
         durationMs: HOUR,
         resetsAt: new Date(NOW.getTime() + HOUR),
-        throttled: true,
-        resumesAt: new Date(NOW.getTime() + HOUR),
       },
     ],
   });
 
-  expect(isAnthropicBoardCallBlocked(db, "fable")).toBe(true);
-  expect(isAnthropicBoardCallBlocked(db, "claude-haiku-4-5")).toBe(false);
-  expect(isAnthropicBoardCallBlocked(db)).toBe(false);
+  expect(isAnthropicBoardCallBlocked(db, NOW, "fable")).toBe(true);
+  expect(isAnthropicBoardCallBlocked(db, NOW, "claude-haiku-4-5")).toBe(false);
+  expect(isAnthropicBoardCallBlocked(db, NOW)).toBe(false);
 });
 
 it("Anthropic の使用量観測がまだ無ければ blocked ではない", async () => {
   const db = await freshDb();
 
-  expect(blockedProviderUsageResources(db)).toEqual([]);
-  expect(isAnthropicBoardCallBlocked(db)).toBe(false);
+  expect(blockedProviderUsageResources(db, NOW)).toEqual([]);
+  expect(isAnthropicBoardCallBlocked(db, NOW)).toBe(false);
 });
 
 it("新しい成功した観測が前の除外を置き換える", async () => {
@@ -175,12 +167,10 @@ it("新しい成功した観測が前の除外を置き換える", async () => {
         usedPercent: 100,
         durationMs: HOUR,
         resetsAt: new Date(NOW.getTime() + HOUR),
-        throttled: true,
-        resumesAt: new Date(NOW.getTime() + HOUR),
       },
     ],
   });
-  expect(blockedProviderUsageResources(db)).toEqual([{ provider: "anthropic", model: null }]);
+  expect(blockedProviderUsageResources(db, NOW)).toEqual([{ provider: "anthropic", model: null }]);
 
   reportProviderUsage(db, {
     provider: "anthropic",
@@ -194,14 +184,12 @@ it("新しい成功した観測が前の除外を置き換える", async () => {
         model: null,
         usedPercent: 50,
         durationMs: HOUR,
-        resetsAt: new Date(NOW.getTime() + HOUR),
-        throttled: false,
-        resumesAt: null,
+        resetsAt: new Date(NOW.getTime() + HOUR / 10),
       },
     ],
   });
 
-  expect(blockedProviderUsageResources(db)).toEqual([]);
+  expect(blockedProviderUsageResources(db, NOW)).toEqual([]);
 
   reportProviderUsage(db, {
     provider: "anthropic",
@@ -211,7 +199,7 @@ it("新しい成功した観測が前の除外を置き換える", async () => {
     observedAt: NOW,
     windows: [],
   });
-  expect(blockedProviderUsageResources(db)).toEqual([{ provider: "anthropic", model: null }]);
+  expect(blockedProviderUsageResources(db, NOW)).toEqual([{ provider: "anthropic", model: null }]);
 
   reportProviderUsage(db, {
     provider: "anthropic",
@@ -222,14 +210,14 @@ it("新しい成功した観測が前の除外を置き換える", async () => {
     windows: [],
   });
 
-  expect(blockedProviderUsageResources(db)).toEqual([]);
+  expect(blockedProviderUsageResources(db, NOW)).toEqual([]);
 });
 
 it("isAnthropicBoardCallBlocked: 使用量観測が無くても anthropic の Provider 認証の Quarantine が開いていれば true(#1466)", async () => {
   const db = await freshDb();
   quarantineCliAuthForProvider(db, "anthropic", NOW);
 
-  expect(isAnthropicBoardCallBlocked(db)).toBe(true);
+  expect(isAnthropicBoardCallBlocked(db, NOW)).toBe(true);
 });
 
 it("isAnthropicBoardCallBlocked: observed の観測があっても anthropic の Provider 認証の Quarantine 中は model 引数の有無に関わらず true(#1466)", async () => {
@@ -244,8 +232,8 @@ it("isAnthropicBoardCallBlocked: observed の観測があっても anthropic の
   });
   quarantineCliAuthForProvider(db, "anthropic", NOW);
 
-  expect(isAnthropicBoardCallBlocked(db)).toBe(true);
-  expect(isAnthropicBoardCallBlocked(db, "fable")).toBe(true);
+  expect(isAnthropicBoardCallBlocked(db, NOW)).toBe(true);
+  expect(isAnthropicBoardCallBlocked(db, NOW, "fable")).toBe(true);
 });
 
 it("isAnthropicBoardCallBlocked: 別 Provider(openai / moonshot)の Provider 認証の Quarantine では false(#1466)", async () => {
@@ -253,14 +241,14 @@ it("isAnthropicBoardCallBlocked: 別 Provider(openai / moonshot)の Provider 認
   quarantineCliAuthForProvider(db, "openai", NOW);
   quarantineCliAuthForProvider(db, "moonshot", NOW);
 
-  expect(isAnthropicBoardCallBlocked(db)).toBe(false);
+  expect(isAnthropicBoardCallBlocked(db, NOW)).toBe(false);
 });
 
 it("isAnthropicBoardCallBlocked: claude-code の Harness 封じ込めの Quarantine は anthropic を pickup から外しても Board call は止めない(#1466)", async () => {
   const db = await freshDb();
   registerQuarantine(db, "harnessContainment", "claude-code", "cause", NOW);
 
-  expect(isAnthropicBoardCallBlocked(db)).toBe(false);
+  expect(isAnthropicBoardCallBlocked(db, NOW)).toBe(false);
 });
 
 it("isAnthropicBoardCallBlocked: question が決着して Quarantine が閉じたら false に戻る(#1466)", async () => {
@@ -270,5 +258,5 @@ it("isAnthropicBoardCallBlocked: question が決着して Quarantine が閉じ�
 
   answerQuestionViaWebui(db, question, ["authentication restored"], NOW);
 
-  expect(isAnthropicBoardCallBlocked(db)).toBe(false);
+  expect(isAnthropicBoardCallBlocked(db, NOW)).toBe(false);
 });
