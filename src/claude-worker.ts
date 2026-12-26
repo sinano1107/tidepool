@@ -19,7 +19,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { appendEvent, type ResourceStop } from "./events.js";
 import { type ExecutionSetting, MOONSHOT_DEFAULT_MODEL } from "./execution-setting.js";
-import { git } from "./git.js";
+import { exactRefSha } from "./git.js";
 import { githubVerbSurface } from "./github-verbs.js";
 import { claudeWorkspaceContainment, pairStopReason, rereadsProtectedTip, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { INSTRUCTION_ROOT_PATHS } from "./instruction-files.js";
@@ -1857,8 +1857,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     let judgedTree = `the recorded tree of ${branch}`;
     let protectedContainment: ContainmentCapability | undefined;
     try {
-      // `show-ref --verify`: a missing task branch never falls back to a tag of the same spelling
-      const tip = git(place.namedPlace.path, "show-ref", "--verify", "--hash", "--", `refs/heads/${branch}`);
+      const tip = exactRefSha(place.namedPlace.path, `refs/heads/${branch}`);
       const { tree } = openedCheckoutTree(this.options.db, place.namedPlace, task.id, tip);
       if (tree !== tip) judgedTree = "the merge result the board opened in the task checkout";
       recorded = recordedSettingsDisposition(place.namedPlace.path, tree);

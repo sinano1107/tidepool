@@ -168,7 +168,7 @@ it("HEAD がすでに相手側を含む拾い直しでは、HEAD で判じる", 
   expect(opened).toEqual({ tree: head, conflicted: [] });
 });
 
-// 差分の始点の ref は書く先と相手側の merge なので、解いた後の HEAD から始めた merge とは違う
+// ADR 0531 決定2: 差分の始点の ref は書く先と相手側の merge なので、解いた後の HEAD から始めた merge とは違う
 it("解いた後に保護ブランチが進んだ拾い直しでは、その HEAD と新しく記録した相手側の merge の結果で判じる", async () => {
   const { ws, opened } = await repickedAfterResolving("opened-tree-repicked-moved", ({ db, ws: named }) => {
     git(named.path, "checkout", "--quiet", "--detach", "main");

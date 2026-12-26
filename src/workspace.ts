@@ -1070,7 +1070,7 @@ export function resolverValuesOf(db: Db, taskId: string): ResolverValues | undef
  *  印のラベルは checkout で盤面が打つ `git merge` と同じ名前(`HEAD` と相手側の ref)、時刻は固定。 */
 function resolverDiffStart(repo: string, values: ResolverValues): string {
   const { target, counterpart } = values;
-  const tree = resolverMergeTree(repo, values).split("\n")[0]!.trim();
+  const { tree } = resolverMergeTree(repo, values);
   const fixed = { GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_DATE: "@0 +0000" };
   return withBoardGit(repo, (view) => view(["commit-tree", tree, "-p", target, "-p", counterpart, "-m", `Merge ${RESOLVER_COUNTERPART_REF} (the resolver's diff start)`], fixed).trim());
 }
@@ -1078,11 +1078,12 @@ function resolverDiffStart(repo: string, values: ResolverValues): string {
 /** 解き手の merge の設定 —— 印は共通の祖先つき(`zdiff3`)、祖先のラベルの長さは repo の object の数に依らない。 */
 const RESOLVER_MERGE_CONFIG = ["-c", "merge.conflictStyle=zdiff3", "-c", "core.abbrev=12"];
 
-/** 記録した2つの値の機械的な merge を merge-tree に書かせ、その出力を返す(終了 1 の conflict でも印の付いた tree は書かれている)。印のラベルは
- *  checkout で盤面が打つ `git merge` と同じ名前。`config` は設定の上書き、`output` は出力の形の引数。 */
-function resolverMergeTree(repo: string, { target, counterpart }: ResolverValues, config: string[] = [], output: string[] = []): string {
-  const args = [...RESOLVER_MERGE_CONFIG, ...config, "merge-tree", "--write-tree", ...output, RESOLVER_OURS_LABEL, RESOLVER_COUNTERPART_REF];
-  return runMergeTree(repo, args, { [RESOLVER_OURS_LABEL]: target, [RESOLVER_COUNTERPART_REF]: counterpart }).listed;
+/** 記録した2つの値の機械的な merge を merge-tree に書かせ、書いた tree と conflict した path を返す(終了 1 の conflict でも印の付いた tree は
+ *  書かれている)。出力の形はいつも `--name-only --no-messages -z`。印のラベルは checkout で盤面が打つ `git merge` と同じ名前。`config` は設定の上書き。 */
+function resolverMergeTree(repo: string, { target, counterpart }: ResolverValues, config: string[] = []): { tree: string; conflicted: string[] } {
+  const args = [...RESOLVER_MERGE_CONFIG, ...config, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", RESOLVER_OURS_LABEL, RESOLVER_COUNTERPART_REF];
+  const [tree, ...conflicted] = runMergeTree(repo, args, { [RESOLVER_OURS_LABEL]: target, [RESOLVER_COUNTERPART_REF]: counterpart }).listed.split("\0");
+  return { tree: tree!.trim(), conflicted: conflicted.filter(Boolean) };
 }
 
 /** ADR 0531 決定1・2: 起動前の判定が「worker の前にある内容」として読む、盤面が task の checkout に開いた tree の1つの出所。普段は checkout の HEAD の
@@ -1091,8 +1092,7 @@ function resolverMergeTree(repo: string, { target, counterpart }: ResolverValues
 export function openedCheckoutTree(db: Db, named: WorkspaceConfig, taskId: string, head: string): { tree: string; conflicted: string[] } {
   const values = resolverValuesOf(db, taskId);
   if (!values || isAncestor(named, values.counterpart, head)) return { tree: head, conflicted: [] };
-  const [tree, ...conflicted] = resolverMergeTree(named.path, { target: head, counterpart: values.counterpart }, [], ["--name-only", "--no-messages", "-z"]).split("\0");
-  return { tree: tree!.trim(), conflicted: conflicted.filter(Boolean) };
+  return resolverMergeTree(named.path, { target: head, counterpart: values.counterpart });
 }
 
 /** 完了の門が拒む entry の判定(`refusedEntries`)の答え: 判じた fork 元と判定、門の順の最初の当たり。当たりが無ければ始点が取れていて、
@@ -1148,8 +1148,8 @@ export function resolverTipRefusal(db: Db, named: WorkspaceConfig, taskId: strin
 export function resolutionNeedsReview(db: Db, named: WorkspaceConfig, taskId: string, { base: start, tip, delta }: JudgedTip): boolean {
   const values = resolverValuesOf(db, taskId);
   if (!values) return false;
-  const [untrimmedTree, ...listed] = resolverMergeTree(named.path, values, ["-c", "merge.conflictStyle=diff3"], ["--name-only", "--no-messages", "-z"]).split("\0");
-  const conflicted = new Set(listed.filter(Boolean));
+  const untrimmed = resolverMergeTree(named.path, values, ["-c", "merge.conflictStyle=diff3"]);
+  const conflicted = new Set(untrimmed.conflicted);
   const paths = new Set([...conflicted, ...delta.map(({ path }) => path)]);
   const text = (entry: ReturnType<typeof entryAt>) => {
     if (entry?.type !== "blob" || !["100644", "100755"].includes(entry.mode)) return null;
@@ -1164,7 +1164,7 @@ export function resolutionNeedsReview(db: Db, named: WorkspaceConfig, taskId: st
       conflicted: conflicted.has(path),
       start: modeChanged ? null : text(from),
       tip: modeChanged ? null : text(to),
-      untrimmed: conflicted.has(path) ? text(entryAt(named.path, untrimmedTree!.trim(), path)) : null,
+      untrimmed: conflicted.has(path) ? text(entryAt(named.path, untrimmed.tree, path)) : null,
     };
   })).length > 0;
 }

@@ -84,7 +84,8 @@ it("節の宣言そのものの conflict は、解き手の task の失敗にな
       recordInstructionTrust(db, ws.name, [{ path: DECLARATION, commit: git(ws.path, "log", "-1", "--format=%H", `task/${parent_id}`, "--", DECLARATION) }], "approved", parent_id!, new Date(0)),
   );
 
-  expect(await failedAlone(s)).toContain("it has merge conflicts");
+  // 本文は resolver-opened-tree.test.ts の「節の宣言そのものが conflict していれば」が言う(ADR 0107 決定3)
+  await failedAlone(s);
 });
 
 it("merge で初めて入った隠せない .claude は解き手の task の失敗になり、本文は task ブランチの tree を名指さない", async () => {
