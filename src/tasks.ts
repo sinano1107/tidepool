@@ -719,9 +719,10 @@ export const heldExit = (db: Db, taskId: string, pickup: number) => heldCheckout
 /** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
 export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldExit(db, taskId, pickup) !== undefined;
 
-/** ADR 0393 決定1: 最後の session の checkout を開いた後に失われた event が刻まれた —— 作り直されて効かなくなっても読む。 */
-export function taskBranchLostAfterCheckoutOpened(db: Db, taskId: string): boolean {
-  return (latestEventOfTask(db, taskId, "task_branch_lost")?.id ?? 0) > (latestEventOfTask(db, taskId, "task_checkout_opened")?.id ?? 0);
+/** ADR 0393 決定1 / ADR 0485 決定1: 最後の checkout を解放した後に失われた event が刻まれた —— 作り直されて効かなくなっても読む。先に刻まれて
+ *  いれば、解放は失われた後の記録に作業を入れている。 */
+export function taskBranchLostAfterRelease(db: Db, taskId: string): boolean {
+  return (latestEventOfTask(db, taskId, "task_branch_lost")?.id ?? 0) > (latestEventOfTask(db, taskId, "task_checkout_released")?.id ?? 0);
 }
 
 /** ADR 0276 決定4: 決着した受験者の最後の checkout は記録として残る —— 解放済みとも刻まず、解放を負いもしない。 */
@@ -2307,8 +2308,14 @@ const keptWorkContext = (context: string) =>
 /** ADR 0481 決定5: a gateless release kept `task`'s work beyond its task branch —— one question in the board's name as `task`'s child,
  *  whatever the release's path. The derived held blocks `task` and the children it delegated; `task`'s status stays as it is (a settled
  *  task takes it too, like a settled task's issue version question). `title` and `context` say what was kept and why (ADR 0491 決定5 —— work
- *  the completion gate refuses is kept too); the item carries no options —— the answer is derived (`keptWorkAnswers`). */
+ *  the completion gate refuses is kept too); the item carries no options —— the answer is derived (`keptWorkAnswers`). A release that keeps more
+ *  under the same pickup rewrites the open question, which then names every ref under it (ADR 0506 決定1・7). */
 export function raiseKeptWorkQuestion(db: Db, task: Task, pickup: number, title: string, context: string, now: Date): void {
+  const open = listChildren(db, task.id).find((child) => child.question_kept_pickup === pickup && !isSettled(child.status));
+  if (open) {
+    rewriteKeptWorkQuestion(db, open.id, title, context);
+    return;
+  }
   registerQuestionChild(db, task, {
     context: keptWorkContext(context),
     questions: [{ title, options: [] }],

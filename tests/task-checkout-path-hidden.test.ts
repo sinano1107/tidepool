@@ -189,18 +189,17 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     expect(await kindsOf(board, task.id)).toContain("task_checkout_beyond_branch_kept");
     return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [], hidden: [outside, realpathSync(outside)] };
   },
-  // ADR 0478 決定6 / ADR 0480 決定3: 旧版の完了の解放は workspace の Quarantine、受理のやり直しは解放を失敗にして残したことを告げる
-  "an earlier-version completion is released, then the workspace Quarantine is answered": async () => {
-    const { ws, board, task, place } = await prepared("hidden-earlier-version");
+  // ADR 0478 決定6 / ADR 0485 決定1・2: 旧版の完了の解放は、読めない checkout の worktree を取り置く
+  "an earlier-version completion is released with its .git removed": async () => {
+    const { board, task, place } = await prepared("hidden-earlier-version");
     commitWork(place.path, "task.txt", "task\n");
+    rmSync(join(place.path, ".git"), { recursive: true });
     completeAsEarlierVersion(board.db, task, board.clock.now());
     releaseWorkspace(board.db, place, getTask(board.db, task.id)!, board.clock.now(), true, undefined, undefined, true);
-    const quarantine = await workspaceQuarantine(board, ws);
-    const said = [await answer(board, quarantine.id, "repaired by hand")];
-    expect(await kindsOf(board, task.id)).toContain("task_checkout_kept");
-    return { tasks: [task.id, quarantine.id], said };
+    expect(await kindsOf(board, task.id)).toContain("task_checkout_beyond_branch_kept");
+    return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [] };
   },
-  // ADR 0393 決定3: 失われたタスクブランチの checkout は残る —— restore の拒否が give-up しても残ると言い、give-up の notice が残したと告げる
+  // ADR 0485 決定1: 失われたタスクブランチの checkout は、give-up の回答がやり直す解放が取り置く
   "a human moved a task branch that then got lost, and gave it up": async () => {
     const { ws, board, task, place } = await prepared("hidden-lost-branch");
     commitWork(place.path, "task.txt", "task\n");
@@ -213,7 +212,7 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     git(ws.path, "gc", "--quiet", "--prune=now");
     const quarantine = await workspaceQuarantine(board, ws);
     const said = [await answer(board, quarantine.id, RESTORE_THE_BASELINE), await answer(board, quarantine.id, GIVE_UP_THE_LOST_REFS)];
-    expect(await kindsOf(board, task.id)).toContain("task_checkout_kept");
+    expect(await kindsOf(board, task.id)).toContain("task_checkout_beyond_branch_kept");
     return { tasks: [task.id, quarantine.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said };
   },
   // ADR 0112 決定2・3: 解放した checkout を消せない後始末は failedTeardown の Quarantine になり、消せないままの回答は投げた本文で拒まれる

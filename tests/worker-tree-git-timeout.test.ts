@@ -3,11 +3,11 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { latestEventOfTask, listEvents } from "../src/events.js";
+import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
 import { boardViewStatus, boardWriteTree, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
 import { completeTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
-import { commitRoomCopy, NamedPlaceFetchError, recordTaskCheckoutTip, releaseWorkspace } from "../src/workspace.js";
+import { boardRefWriter, commitRoomCopy, NamedPlaceFetchError, recordTaskCheckoutTip, redoOwedReleases, releaseWorkspace, removeReleasedTaskCheckoutsOn } from "../src/workspace.js";
 import { damageCarriedBlob, interceptGit, packingAt, stallCarriedVerification } from "./carried-verification-fixture.js";
 import {
   api,
@@ -15,6 +15,7 @@ import {
   callAsTask,
   checkoutOf,
   commitWork,
+  completeAsEarlierVersion,
   completeAtGate,
   completedInterviewRoot,
   completionTreePaths,
@@ -30,6 +31,7 @@ import {
   questions,
   REPORT_ONLY_COMPLETION,
   registerWork,
+  SETUP_REF_WRITE,
   servedQuarantineQuestion,
   sessionId,
   type Tidepool,
@@ -150,6 +152,31 @@ it("強制回収した session の解放が上限で止まれば、取り置き�
   expect(existsSync(join(place.path, ".git"))).toBe(true);
   expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "time_limit" })]);
   expect(keptQuestions(db, task.id)[0]!.purpose).toContain("did not finish within 1 s");
+});
+
+it.each([
+  ["失われたタスクブランチ", "branch_lost"],
+  ["旧版の完了", "earlier_version"],
+] as const)("受理のやり直しで、%sの解放の取り置きが2段とも上限で落ちても、投げずに解放を済ませて盤面が checkout を持つ(ADR 0485 決定2)", async (_, exit) => {
+  const { db, named, task, place } = await pickedUp("worker-tree-off-branch-redo");
+  const ref = `refs/heads/task/${task.id}`;
+  const sha = git(named.path, "rev-parse", ref);
+  const completed = exit === "earlier_version";
+  if (completed) completeAsEarlierVersion(db, task, NOW);
+  else {
+    boardRefWriter(db, named, SETUP_REF_WRITE)(ref, "", () => git(named.path, "update-ref", "-d", ref));
+    appendEvent(db, { taskId: task.id, actorId: "board", origin: "board", payload: { kind: "task_branch_lost", sha }, at: NOW });
+    registerFailureQuestion(db, task, "the session ended", "it was stopped", NOW);
+  }
+  mkfifo(join(place.path, ".gitignore"));
+
+  redoOwedReleases(db, named, named.name, NOW, () => completed);
+  removeReleasedTaskCheckoutsOn(db, named.name, named.name, NOW);
+
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ exit, cause: "time_limit" })]);
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.path).toBe(place.path);
+  expect(existsSync(place.path)).toBe(true);
+  expect(git(named.path, "for-each-ref", "--format=%(objectname)", ref)).toBe(completed ? sha : "");
 });
 
 /** `pickedUp` の形の完了した Interview の root(`completedInterviewRoot`)。`named` は面接室。 */

@@ -2347,7 +2347,7 @@ export function boardAdvancesTaskBranch(db: Db, ws: WorkspaceConfig, taskId: str
 }
 
 /** setup: worker の完了の門の形で完了させる —— `tip`(門が `task/<id>` に着けた値、`recordTaskCheckoutTip` の戻り値)を記録の tip として
- *  完了の記録に持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は checkout を残す(ADR 0478 決定6)。`gated` は門が判じて記録に載せる欄。 */
+ *  完了の記録に持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は `task/<id>` へ運ばずに取り置く(ADR 0478 決定6、ADR 0485 決定1)。`gated` は門が判じて記録に載せる欄。 */
 export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker", gated: Pick<CompletionRecords, "resolution_review"> = {}): Task {
   const current = getTask(db, task.id)!;
   return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip, ...gated }, actorId, now, "worker");

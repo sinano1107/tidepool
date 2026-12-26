@@ -1001,10 +1001,10 @@ export function keptRefKind(taskId: string, pickup: number, ref: string): KeptRe
 export const keptRefStage = (kind: KeptRefKind): "first" | "second" => (kind === "worktree" || kind === "worktree_nested" ? "second" : "first");
 
 /** 盤面が checkout を持つことになった出口(ADR 0485 決定1)。 */
-export type HeldExit = "unreadable" | "uncarryable";
+export type HeldExit = "unreadable" | "uncarryable" | "branch_lost" | "earlier_version";
 
 /** worktree だけの取り置きが落ちた原因(ADR 0485 決定2)。 */
-export type HeldCause = "time_limit" | "untreeable" | "strict_check" | "over_limit" | "host";
+export type HeldCause = "time_limit" | "untreeable" | "strict_check" | "over_limit" | "host" | "no_return";
 
 /** 取り置きが読まなかった linked worktree(ADR 0481 決定4): 名前と、`.git/worktrees/<name>/gitdir` を解いた指し先(読めない・空なら null)。 */
 export type UnreadWorktree = { name: string; gitdir: string | null };

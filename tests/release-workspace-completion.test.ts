@@ -48,7 +48,7 @@ import {
   withHistoryOnlyBlob,
   withLooseSub,
 } from "./harness.js";
-import { failureQuestionOf, heldEvents, worktreeSetAsides } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents, keptEvents, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0486 決定2: 削除の手は木の中の mode では止まらない —— 削除の失敗は手の差し替え(`failRemovalOf`)で起こす
@@ -239,24 +239,28 @@ it("完了報告後に worker の .git が無くなっても記録の tip を運
   }
 });
 
-it("完了の記録が記録の tip を持たない旧版の完了の解放は、checkout が tip を持っていても運ばずに残し、人間に満たせない条件も在り処も言わずに workspace の Quarantine で返す(ADR 0478 決定6 / ADR 0480 決定5 / ADR 0485 決定3)", async () => {
-  const { db, task, ws, place, parentBranch } = await completedChild(true);
+it.each([["ブランチに無い作業は取り置く", true], ["ブランチに着いた作業だけなら何も取り置かない", false]] as const)("完了の記録が記録の tip を持たない旧版の完了の解放は、task/<id> を書かずに checkout を消し、%s —— workspace の Quarantine にしない(ADR 0485 決定1 / ADR 0478 決定6)", async (_, later) => {
+  const { db, task, ws, place } = await completedChild(true);
   try {
     const branch = `task/${task.id}`;
     const before = git(ws.path, "rev-parse", branch);
+    if (later) {
+      commitWork(place.path, "later.txt", "later\n");
+      writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+    }
 
     releaseAfterCompletion(db, place, task);
 
     expect(git(ws.path, "rev-parse", branch)).toBe(before);
     expect(writeObservations(db, task)).toEqual([]);
-    const purpose = quarantineQuestion(db, "workspace", ws.name)?.purpose;
-    expect(purpose).toContain("earlier board version");
-    // ADR 0485 決定3: 理由は残したことだけを言い、在り処を言わない
-    expect(purpose).toContain("so the board carried nothing from the task checkout and did not remove it.");
-    expect(purpose).not.toContain(place.path);
-    expect(purpose).not.toContain("restore the intended completion tip");
-    expect(git(ws.path, "ls-tree", "--name-only", parentBranch, "--", "child.txt")).toBe("");
-    expect(readFileSync(join(place.path, "child.txt"), "utf8")).toBe("child work\n");
+    expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
+    expect(existsSync(place.path)).toBe(false);
+    const refs = keptEvents(db, task.id).flatMap((kept) => kept.refs);
+    expect(refs.map(({ holds }) => holds)).toEqual(later ? ["HEAD", "the worktree's uncommitted changes"] : []);
+    if (later) expect(git(ws.path, "show", `${refs[1]!.ref}:wip.txt`)).toBe("in progress");
+    const questions = listChildren(db, task.id);
+    expect(questions).toHaveLength(later ? 1 : 0);
+    if (later) expect(questions[0]!.purpose).toContain("earlier board version");
   } finally {
     db.close();
   }

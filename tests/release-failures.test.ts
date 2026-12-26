@@ -4,13 +4,13 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { markNamedPlace } from "../src/belonging-mark.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventKind, listEvents } from "../src/events.js";
-import { CheckoutHostError, CheckoutUnreadableError, CopyOverLimitError, GitToolError } from "../src/git.js";
+import { CheckoutHostError, CheckoutUnreadableError, CopyBudget, CopyOverLimitError, GitToolError } from "../src/git.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { getTask, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import {
+  boardRefWriter,
   NamedPlaceSideError,
-  NoReturnLineageError,
   RefsMovedError,
   redoSetAside,
   releaseWorkspace,
@@ -19,8 +19,8 @@ import {
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
-import { beforeRead, commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, seedTaskBranch, shimGit } from "./harness.js";
-import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath } from "./kept-work-fixture.js";
+import { beforeRead, commitWork, completeAsEarlierVersion, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedTaskBranch, shimGit } from "./harness.js";
+import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
 
 // Where the teardown's release sends each kind of failure, for the cells of the failure table (ADR 0522) no other test covers. This pins today's
 // behaviour: the issues named in the table (src/failure-table.ts) decide the cells marked "copied" and correct the ones marked "lagging".
@@ -319,14 +319,65 @@ it("取り置きをやり直す答えは、task/<id> が無いとき、宣言の
   }
 });
 
-// #5154 decides whether the board should set it aside instead
-it("取り置きをやり直す答えは、task/<id> も親のブランチも失われた task では、帰り先の無い系譜の失敗を投げ、checkout を持ったままにする", async () => {
-  const { db, named, task, redo } = await heldCheckout("release-redo-no-return", { child: true });
+it("取り置きをやり直す答えは、task/<id> も親のブランチも失われた task では、checkout を持ったまま、帰り先が無いことを question に言い直す(ADR 0485 決定2)", async () => {
+  const { db, named, task, place, redo } = await heldCheckout("release-redo-no-return", { child: true });
   git(named.path, "update-ref", "-d", `refs/heads/task/${task.id}`);
   appendEvent(db, { taskId: task.parent_id!, actorId: "board", origin: "board", payload: { kind: "task_branch_lost", sha: "0".repeat(40) }, at: NOW });
 
-  expect(redo()).toBeInstanceOf(NoReturnLineageError);
+  expect(redo()).toBeUndefined();
+
+  expect(heldEvents(db, task.id).at(-1)).toMatchObject({ cause: "no_return" });
+  expect(keptQuestions(db, task.id)[0]!.purpose).toContain("the branch this task returns to was lost or deleted");
+  expect(existsSync(place.path)).toBe(true);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+});
+
+/** setup only: the task branch was lost while the session ran, as a give-up records it. */
+function loseTaskBranch({ db, named, task }: Scene): void {
+  const ref = `refs/heads/task/${task.id}`;
+  const sha = git(named.path, "rev-parse", ref);
+  boardRefWriter(db, named, SETUP_REF_WRITE)(ref, "", () => git(named.path, "update-ref", "-d", ref));
+  appendEvent(db, { taskId: task.id, actorId: "board", origin: "board", payload: { kind: "task_branch_lost", sha }, at: NOW });
+}
+
+// The first read of the checkout's work fails; the set-aside of the worktree does not read this event kind
+it.each([
+  ["失われたタスクブランチ(未決着)", "branch_lost", false],
+  ["失われたタスクブランチ(完了)", "branch_lost", true],
+  ["旧版の完了", "earlier_version", true],
+] as const)("%sの解放は、起点の全部を取る段が上限を超える写しか host の失敗で落ちれば、停止にも Quarantine にもせず worktree を取り置いて checkout を消す(ADR 0485 決定1)", async (_, exit, completed) => {
+  for (const failure of [OVER_LIMIT, HOST]) {
+    const scene = await pickedUp("release-off-branch-fallback");
+    const { db, named, place } = scene;
+    writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+    const task = completed ? completeAsEarlierVersion(db, scene.task, NOW) : scene.task;
+    if (exit === "branch_lost") loseTaskBranch(scene);
+    vi.spyOn(CopyBudget.prototype, "takeFiles").mockImplementationOnce(() => { throw failure; });
+
+    releaseWorkspace(db, place, task, NOW, false, undefined, undefined, completed);
+    vi.restoreAllMocks();
+
+    expect(quarantineQuestion(db, "workspace", named.name), failure.message).toBeUndefined();
+    const [kept] = worktreeSetAsides(db, task.id);
+    expect(git(named.path, "show", `${kept!.refs[0]!.ref}:wip.txt`), failure.message).toBe("in progress");
+    expect(checkoutEvents(scene).map(({ kind }) => kind), failure.message).toEqual(["task_checkout_beyond_branch_kept", "task_checkout_released"]);
+    expect(existsSync(place.path), failure.message).toBe(false);
+    expect(failureQuestionOf(db, task.id) === undefined, failure.message).toBe(completed);
+  }
+});
+
+it("失われたタスクブランチの解放は、名前の場所の側の失敗では段を下げず、workspace の Quarantine になって解放を負ったままにする(ADR 0485 決定2)", async () => {
+  const scene = await pickedUp("release-lost-named-place");
+  const { db, place, task } = scene;
+  loseTaskBranch(scene);
+
+  for (const failure of [NAMED_PLACE, GIT_TOOL, BUG]) {
+    thenTakenBack(db, () => {
+      failRead(db, "task_checkout_beyond_branch_kept", failure);
+      releaseWorkspace(db, place, task, NOW);
+      expectOwed(scene, failure.message);
+    });
+  }
 });
 
 // ADR 0499 決定5

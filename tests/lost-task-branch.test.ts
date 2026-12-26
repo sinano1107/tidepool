@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { appendEvent, latestEventOfTask, listEvents, listEventsOfKinds, type TaskScopedPayload } from "../src/events.js";
+import { appendEvent, keptWorktreeRef, latestEventOfTask, listEvents, listEventsOfKinds, type TaskScopedPayload } from "../src/events.js";
 import { completeThroughHumanDoor, quarantineChecks, startWorkThroughHumanDoor, submitAnswer, takeInWorkThroughHumanDoor } from "../src/human-verbs.js";
 import { blockingRootOf, contentLeftBehindLocally, createLanding, type Landing, landingInWorkspaceRefusal, landingState, prInFlightRefusal, registerLocalMergeQuestion, registerPrPromotionFailureQuestion, settledByObservation, taskIdsAwaitingLandingInWorkspace } from "../src/landing.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
@@ -13,9 +13,10 @@ import { Slot } from "../src/slot.js";
 import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, liveCatchUpWorkbench, placeInAnotherWorkspace, presentTask, type RegisterTaskInput, recordPrOpened, registerTask, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, dropWorkspaceState, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, dropWorkspaceState, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { failureQuestionOf, heldEvents, keptQuestions, keptEvents as keptWorkEvents, leaveUntreeablePath, releaseStoppedBefore } from "./kept-work-fixture.js";
 import { attachUnsettledChild, catchUpConflictRoot, commitThroughTaskCheckout, completeThroughTaskCheckout, convergeOn, failPrepareOnce, fellMergeBackResolver, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { openReceiver, receivingLanding } from "./workbench-fixture.js";
@@ -1140,8 +1141,8 @@ it("名前の場所で人間が失われた `task/<id>` を checkout したま�
 
 const keptEvents = (db: Db) => listEventsOfKinds(db, ["task_checkout_kept"]).map(({ task_id, payload }) => ({ task_id, payload }));
 
-it("開きの後に失われた event が刻まれた task の解放済みの checkout は、作り直された後に解放されても、解放の直後でも受理でも消えず、残したことを1回だけ刻む(ADR 0393 決定1・3)", async () => {
-  const b = await board("lost-after-open-kept");
+it("開きの後に失われた event が刻まれても、作り直された後の解放が作業を運び終えれば checkout は消える(ADR 0485 決定1)", async () => {
+  const b = await board("lost-after-open-recreated");
   const task = work(b, "task");
   const place = await pickUp(b, task);
   commitWork(place.path, "task.txt", "task\n");
@@ -1151,11 +1152,10 @@ it("開きの後に失われた event が刻まれた task の解放済みの ch
   recordTaskBranchCreated(b.db, task.id, sha, b.ws.name);
 
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now());
-  removeReleasedTaskCheckoutsOn(b.db, b.ws.name, b.ws.name, b.clock.now());
 
-  expect(listEventsOfKinds(b.db, ["task_checkout_released"])).toHaveLength(1);
-  expect(existsSync(place.path)).toBe(true);
-  expect(keptEvents(b.db)).toEqual([{ task_id: task.id, payload: { kind: "task_checkout_kept", path: place.path } }]);
+  expect(git(b.ws.path, "show", `task/${task.id}:task.txt`)).toBe("task");
+  expect(existsSync(place.path)).toBe(false);
+  expect(keptEvents(b.db)).toEqual([]);
 });
 
 /** #3533 の S2・S3: 盤面の経路で拾って commit し、門が tip を記録した後(`completed` なら完了も)、解放の前に人間が `task/<id>` を `main` の子へ
@@ -1176,10 +1176,27 @@ async function movedBeforeRelease(b: Board, task: Task, completed: boolean, earl
   return { place, tip, human };
 }
 
+/** setup のみ: 走っている間に `task/<id>` が失われた —— 盤面の口で ref を消し、give-up と同じ event を刻む。 */
+function recordTaskCheckoutTipLost(b: Board, task: Task): void {
+  const ref = `refs/heads/task/${task.id}`;
+  const sha = git(b.ws.path, "rev-parse", ref);
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, "", () => git(b.ws.path, "update-ref", "-d", ref));
+  appendEvent(b.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_branch_lost", sha }, at: b.clock.now() });
+}
+
 const kindsOf = (b: Board, task: Task) => listEvents(b.db, task.id).map(({ kind }) => kind);
 const openQuestionOf = (b: Board, task: Task) => listChildren(b.db, task.id).find((child) => child.type === "question" && child.status === "todo");
 
-it.each([["門が tip を記録した完了", false], ["旧版の完了", true]] as const)("S2(%s): 解放の前に人間が `task/<id>` を動かし盤面の tip が checkout にだけ残る完了済みの task で、give-up の回答は通り、`task/<id>` を書かず checkout を残したことを在り処を言わずに1回だけ告げる(ADR 0393 決定2・3、ADR 0392 決定3、ADR 0485 決定3)", async (_, earlierVersion) => {
+/** 解放が `task/<id>` を書かず、作業を取り置くか持って済んだ —— 旧い出口の記録も告知も無い。 */
+function expectReleasedOffBranch(b: Board, task: Task, notice: string | undefined) {
+  expect(kindsOf(b, task)).toContain("task_checkout_released");
+  expect(kindsOf(b, task)).not.toContain("task_checkout_release_failed");
+  expect(kindsOf(b, task)).not.toContain("task_checkout_kept");
+  expect(git(b.ws.path, "for-each-ref", `refs/heads/task/${task.id}`)).toBe("");
+  expect(notice ?? "").not.toContain("The board kept the task checkout");
+}
+
+it.each([["門が tip を記録した完了", false], ["旧版の完了", true]] as const)("S2(%s): 解放の前に人間が `task/<id>` を動かし盤面の tip が checkout にだけ残る完了済みの task で、give-up の回答は通り、`task/<id>` を書かずに tip を取り置いて checkout を消す(ADR 0485 決定1、ADR 0393 決定2、ADR 0392 決定3)", async (_, earlierVersion) => {
   const b = await board("s2-completed");
   const task = work(b, "root");
   const { place, tip, human } = await movedBeforeRelease(b, task, true, earlierVersion);
@@ -1187,23 +1204,144 @@ it.each([["門が tip を記録した完了", false], ["旧版の完了", true]]
   const answered = await giveUp(b);
 
   expect(accepted(b)).toBe(true);
-  expect(kindsOf(b, task)).toEqual(expect.arrayContaining(["task_branch_lost", "task_checkout_release_failed", "task_checkout_kept"]));
-  expect(kindsOf(b, task)).not.toContain("task_checkout_written_after_completion");
-  expect(git(b.ws.path, "for-each-ref", `refs/heads/task/${task.id}`)).toBe("");
+  expectReleasedOffBranch(b, task, answered.notice);
   expect(git(b.ws.path, "rev-parse", `refs/keep-around/${human}`)).toBe(human);
-  expect(git(place.path, "rev-parse", "HEAD")).toBe(tip);
-  expect(openQuestionOf(b, task)).toBeUndefined();
-  // ADR 0485 決定3: 告げるのは残したことだけで、在り処は言わない
-  expect(answered.notice).toContain(`The board kept the task checkout of task ${task.id} and no longer touches it.`);
-  expect(answered.notice).not.toContain(place.path);
-  expect(answered.notice).not.toContain('"retry"');
+  const [kept] = keptWorkEvents(b.db, task.id);
+  expect(kept!.refs).toEqual([expect.objectContaining({ sha: tip, holds: "HEAD" })]);
+  expect(git(b.ws.path, "show", `${kept!.refs[0]!.ref}:task.txt`)).toBe("task");
+  expect(existsSync(place.path)).toBe(false);
+  // 決着した task に failure question は立たない
+  expect(failureQuestionOf(b.db, task.id)).toBeUndefined();
+  const [question] = keptQuestions(b.db, task.id);
+  expect(question!.purpose).toContain(`refs/heads/task/${task.id} was lost`);
+  expect(question!.purpose).toContain(`${kept!.refs[0]!.ref} at ${tip}`);
+  expect(question!.purpose).not.toContain(place.path);
+});
 
-  const next = await answerRepairedByHand(b);
+it("失われたタスクブランチの解放は、HEAD だけでなく、ほかのブランチ・stash・linked worktree・未 commit の変更も取り置く(ADR 0485 決定1)", async () => {
+  const b = await board("lost-all-origins");
+  const task = work(b, "root");
+  const place = await pickUp(b, task);
+  commitWork(place.path, "task.txt", "task\n");
+  git(place.path, "branch", "side", git(place.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side"));
+  writeFileSync(join(place.path, "task.txt"), "stashed\n");
+  git(place.path, "stash");
+  git(place.path, "worktree", "add", "--quiet", "-b", "linked", join(place.path, "wt"));
+  writeFileSync(join(place.path, "wt", "linked.txt"), "linked\n");
+  writeFileSync(join(place.path, "wip.txt"), "wip\n");
+  const origins = ["HEAD", "side", "stash@{0}"].map((rev) => git(place.path, "rev-parse", rev));
+  recordTaskCheckoutTipLost(b, task);
+
+  releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now());
+
+  const [kept] = keptWorkEvents(b.db, task.id);
+  expect(kept!.refs.map(({ sha }) => sha)).toEqual(expect.arrayContaining(origins));
+  expect(kept!.refs.map(({ holds }) => holds)).toEqual(expect.arrayContaining(["the worktree's uncommitted changes", "the linked worktree wt's uncommitted changes"]));
+  expect(existsSync(place.path)).toBe(false);
+});
+
+it("失われたタスクブランチの解放は、盤面が checkout に書いた取り置きの ref も、値が名前の場所から失われていれば取り置く(ADR 0485 決定1)", async () => {
+  const b = await board("lost-with-kept-ref");
+  const task = work(b, "root");
+  const first = await pickUp(b, task);
+  git(first.path, "branch", "earlier", git(first.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "earlier"));
+  releaseWorkspace(b.db, first, getTask(b.db, task.id)!, b.clock.now());
+  const earlier = keptWorkEvents(b.db, task.id)[0]!.refs[0]!;
+  const place = await pickUp(b, getTask(b.db, task.id)!);
+  commitWork(place.path, "task.txt", "task\n");
+  git(b.ws.path, "update-ref", "-d", earlier.ref);
+  git(b.ws.path, "reflog", "expire", "--expire=now", "--all");
+  git(b.ws.path, "gc", "--quiet", "--prune=now");
+  recordTaskCheckoutTipLost(b, task);
+
+  releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now());
+
+  expect(keptWorkEvents(b.db, task.id).at(-1)!.refs.map(({ sha }) => sha)).toContain(earlier.sha);
+});
+
+it.each([
+  ["取り置きの event を刻む前", "task_checkout_beyond_branch_kept", false],
+  ["解放済みと刻む前", "task_checkout_released", false],
+  ["解放済みと刻む前で、.git も読めなくなった", "task_checkout_released", true],
+] as const)("取り置いた解放が%sに止まり、その後にタスクブランチが失われれば、やり直した解放はブランチに着いていた作業も同じ pickup に取り置き、question は1つのままにする(ADR 0506 決定1・7、ADR 0485 決定1)", async (_, stoppedBefore, unreadable) => {
+  const b = await board("lost-after-stopped-keep");
+  const task = work(b, "root");
+  const place = await pickUp(b, task);
+  commitWork(place.path, "task.txt", "task\n");
+  // HEAD は `task/<id>` に着いていて、1回目の解放は side だけを取り置く
+  const tip = recordTaskCheckoutTip(b.db, place, task.id, b.clock.now());
+  git(place.path, "branch", "side", git(place.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-m", "side"));
+  const side = git(place.path, "rev-parse", "side");
+  releaseStoppedBefore(b.db, stoppedBefore, () => releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now()));
+  const prefix = `refs/board/kept/${task.id}/`;
+  expect(git(b.ws.path, "for-each-ref", "--format=%(objectname)", prefix)).toBe(side);
+  recordTaskCheckoutTipLost(b, task);
+  if (unreadable) rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now());
+
+  const kept = keptWorkEvents(b.db, task.id).at(-1)!;
+  const inPlace = git(b.ws.path, "for-each-ref", "--format=%(refname) %(objectname)", prefix).split("\n").sort();
+  expect(kept.refs.map(({ ref, sha }) => `${ref} ${sha}`).sort()).toEqual(inPlace);
+  expect(kept.refs.map(({ sha }) => sha)).toContain(side);
+  if (unreadable) expect(git(b.ws.path, "show", `${keptWorktreeRef(task.id, kept.pickup)}:task.txt`)).toBe("task");
+  else expect(kept.refs).toContainEqual(expect.objectContaining({ sha: tip, holds: "HEAD" }));
+  const questions = keptQuestions(b.db, task.id);
+  expect(questions).toHaveLength(1);
+  for (const line of inPlace) expect(questions[0]!.purpose).toContain(line.replace(" ", " at "));
+  expect(existsSync(place.path)).toBe(false);
+});
+
+it("失われたタスクブランチの checkout が読めず、worktree も取り置けなければ、盤面が checkout を持ち、回答は通り、後の回答も消さない(ADR 0485 決定2)", async () => {
+  const b = await board("lost-held");
+  const task = work(b, "root");
+  const { place } = await movedBeforeRelease(b, task, false);
+  rmSync(join(place.path, ".git"), { recursive: true, force: true });
+  leaveUntreeablePath(place.path);
+
+  const answered = await giveUp(b);
+  await answerRepairedByHand(b);
 
   expect(accepted(b)).toBe(true);
-  expect(next.notice).toBeUndefined();
-  expect(existsSync(place.path)).toBe(true);
-  expect(keptEvents(b.db)).toEqual([{ task_id: task.id, payload: { kind: "task_checkout_kept", path: place.path } }]);
+  expectReleasedOffBranch(b, task, answered.notice);
+  expect(heldEvents(b.db, task.id)).toEqual([expect.objectContaining({ exit: "branch_lost", cause: "untreeable" })]);
+  expect(existsSync(join(place.path, "task.txt"))).toBe(true);
+  expect(keptQuestions(b.db, task.id)[0]!.purpose).toContain(`refs/heads/task/${task.id} was lost`);
+  const failure = failureQuestionOf(b.db, task.id)!;
+  expect(failure.purpose).toContain("The board holds the task checkout; the kept-work question on this task says what it holds.");
+  expect(failure.purpose).not.toContain(place.path);
+});
+
+it("親子のブランチがともに失われ、子の checkout が読めなければ、取り置きの親にする commit が無いので盤面が checkout を持ち、回答は通る(ADR 0485 決定2、ADR 0480 決定1)", async () => {
+  const b = await board("lost-with-parent");
+  const parent = await commitThrough(b, work(b, "parent"), "parent.txt");
+  const child = work(b, "child", { parent_id: parent.id });
+  const { place } = await movedBeforeRelease(b, child, false);
+  rmSync(join(place.path, ".git"), { recursive: true, force: true });
+
+  await giveUp(b, parent.id);
+
+  expect(accepted(b)).toBe(true);
+  expect(taskBranchLostInForce(b.db, parent.id)).toBeDefined();
+  expect(heldEvents(b.db, child.id)).toEqual([expect.objectContaining({ exit: "branch_lost", cause: "no_return" })]);
+  expect(keptQuestions(b.db, child.id)[0]!.purpose).toContain("the branch this task returns to was lost or deleted");
+  expect(existsSync(join(place.path, "task.txt"))).toBe(true);
+});
+
+it("失われたタスクブランチの checkout が disk に無ければ、取り置きの question を立てずに解放を済ませ、failure question は取り置きを待つと言わない(ADR 0393 決定3)", async () => {
+  const b = await board("lost-checkout-gone");
+  const task = work(b, "root");
+  const { place } = await movedBeforeRelease(b, task, false);
+  rmSync(place.path, { recursive: true, force: true });
+
+  const answered = await giveUp(b);
+
+  expect(accepted(b)).toBe(true);
+  expectReleasedOffBranch(b, task, answered.notice);
+  expect(keptQuestions(b.db, task.id)).toEqual([]);
+  const failure = failureQuestionOf(b.db, task.id)!;
+  expect(failure.purpose).toContain("the board makes it again from the fork source");
+  expect(failure.purpose).not.toContain("kept-work question");
 });
 
 /** 盤面の経路で拾って commit し、門が tip を記録して完了する —— 後始末はまだ走らず、task は解放を負う。`earlierVersion` は完了の記録が記録の tip を
@@ -1218,21 +1356,25 @@ async function completedOwingRelease(b: Board, task: Task, earlierVersion: boole
   return { place, tip };
 }
 
-it("記録の tip を持たない旧版の完了が解放を負う名前の場所で、workspace の Quarantine の回答は通り、解放を失敗にして checkout を残したことを刻み、notice が在り処を言わずに残したことを告げ、merge back は今どおり親へ運ぶ(ADR 0480 決定3・4、ADR 0478 決定6、ADR 0485 決定3)", async () => {
+it("記録の tip を持たない旧版の完了が解放を負う名前の場所で、workspace の Quarantine の回答は通り、ブランチに無い作業を取り置いて checkout を消し、merge back は今どおり親へ運ぶ(ADR 0485 決定1、ADR 0480 決定4、ADR 0478 決定6)", async () => {
   const b = await board("earlier-version-owing");
   const parent = work(b, "parent");
   const task = work(b, "child", { parent_id: parent.id });
   const { place, tip } = await completedOwingRelease(b, task, true);
+  commitWork(place.path, "later.txt", "later\n");
+  const later = git(place.path, "rev-parse", "HEAD");
   quarantineWorkspace(b.db, b.ws.name, new Error("look again"), b.clock.now());
 
   const answered = await answerQuarantine(b, "repaired by hand");
 
   expect(accepted(b)).toBe(true);
-  expect(kindsOf(b, task)).toEqual(expect.arrayContaining(["task_checkout_release_failed", "task_checkout_kept"]));
-  expect(kindsOf(b, task)).not.toContain("task_checkout_released");
-  expect(git(place.path, "rev-parse", "HEAD")).toBe(tip);
-  expect(answered.notice).toContain(`The board kept the task checkout of task ${task.id} and no longer touches it.`);
-  expect(answered.notice).not.toContain(place.path);
+  expect(kindsOf(b, task)).toContain("task_checkout_released");
+  expect(kindsOf(b, task)).not.toContain("task_checkout_release_failed");
+  expect(answered.notice).toBeUndefined();
+  expect(git(b.ws.path, "rev-parse", `task/${task.id}`)).toBe(tip);
+  expect(keptWorkEvents(b.db, task.id)[0]!.refs).toEqual([expect.objectContaining({ sha: later })]);
+  expect(keptQuestions(b.db, task.id)[0]!.purpose).toContain("earlier board version");
+  expect(existsSync(place.path)).toBe(false);
   expect(git(b.ws.path, "show", `task/${parent.id}:task.txt`)).toBe("task");
 });
 
@@ -1252,7 +1394,7 @@ it("基準の行を失った名前の場所で門のある完了が解放を負�
 });
 
 // S1 は checkout の `.git` を消して読めない形で代える —— 2回目の session の alternates の祖先が gc で消える形そのものではない
-it.each([["S3: checkout が tip を持つ", false], ["S1: checkout が読めない", true]] as const)("%s未決着の task で人間が動かした `task/<id>` は、give-up が keep-around へ移して消し、やり直した解放は書かずに解放の失敗にして checkout を残し、failure question の retry が fork 元から作り直す(ADR 0393 決定2・3、ADR 0392 決定1・3)", async (_, unreadable) => {
+it.each([["S3: checkout が tip を持つ", false], ["S1: checkout が読めない", true]] as const)("%s未決着の task で人間が動かした `task/<id>` は、give-up が keep-around へ移して消し、やり直した解放は `task/<id>` を書かずに作業を取り置いて checkout を消し、failure question の retry は取り置きの question に答えた後で fork 元から作り直す(ADR 0485 決定1、ADR 0393 決定2、ADR 0392 決定1・3)", async (_, unreadable) => {
   const b = await board("s3-unsettled");
   const task = work(b, "root");
   const { place, tip, human } = await movedBeforeRelease(b, task, false);
@@ -1261,24 +1403,27 @@ it.each([["S3: checkout が tip を持つ", false], ["S1: checkout が読めな�
   const answered = await giveUp(b);
 
   expect(accepted(b)).toBe(true);
-  expect(git(b.ws.path, "for-each-ref", `refs/heads/task/${task.id}`)).toBe("");
+  expectReleasedOffBranch(b, task, answered.notice);
   expect(git(b.ws.path, "rev-parse", `refs/keep-around/${human}`)).toBe(human);
-  if (!unreadable) expect(git(place.path, "rev-parse", "HEAD")).toBe(tip);
-  expect(kindsOf(b, task)).toEqual(expect.arrayContaining(["task_checkout_release_failed", "task_checkout_kept"]));
-  expect(answered.notice).toContain(`The board kept the task checkout of task ${task.id} and no longer touches it. "retry" picks this task up again`);
-  expect(answered.notice).not.toContain(place.path);
-  const question = openQuestionOf(b, task)!;
-  expect(question.purpose).toContain("The board kept the task checkout: what it holds beyond the task branch (all of it, if the task branch was lost) is not on the task branch.");
-  expect(question.purpose).not.toContain(place.path);
-  expect(question.purpose).toContain("if its task branch was lost, the board makes it again from the fork source");
+  const [ref] = keptWorkEvents(b.db, task.id)[0]!.refs;
+  if (!unreadable) expect(ref!.sha).toBe(tip);
+  expect(git(b.ws.path, "show", `${ref!.ref}:task.txt`)).toBe("task");
+  expect(existsSync(place.path)).toBe(false);
+  expect(keptQuestions(b.db, task.id)).toHaveLength(1);
+  const failure = failureQuestionOf(b.db, task.id)!;
+  expect(failure.title).toBe("the task branch was lost: root");
+  expect(failure.purpose).toContain("The board kept the work of the task checkout; the kept-work question on this task says what it holds.");
+  expect(failure.purpose).toContain("if its task branch was lost, the board makes it again from the fork source. It does not resume until the kept-work question is answered.");
+  expect(failure.purpose).not.toContain(place.path);
 
-  await answer(b, question.id, "retry");
+  await answer(b, keptQuestions(b.db, task.id)[0]!.id, "continue");
+  await answer(b, failure.id, "retry");
   const again = await pickUp(b, getTask(b.db, task.id)!);
 
   const main = git(b.ws.path, "rev-parse", "main");
   expect(createdShas(b, task).at(-1)).toBe(main);
   expect(git(again.path, "rev-parse", "HEAD")).toBe(main);
-  expect(existsSync(place.path)).toBe(true);
+  expect(git(again.path, "rev-parse", ref!.ref)).toBe(ref!.sha);
 });
 
 /** 盤面の経路で拾って commit し、解放するが checkout の削除だけが落ちた task —— 成果は `task/<id>` に着き、checkout は解放済みのまま disk に残る。 */
@@ -1336,11 +1481,18 @@ it("give-up が失われた event を刻んだ後、同じ回答の後半で拒�
   expect(answered.notice).toContain(`The board kept the task checkout of task ${task.id} and no longer touches it.`);
 });
 
-it.each([["disk に在る", true], ["disk に無い", false]] as const)("give-up の前の `restore the baseline` の拒否は、失われた `task/<id>` の checkout が%sときだけ、その task の checkout が give-up しても残ることを在り処を言わずに言う(ADR 0393 決定3、ADR 0485 決定3)", async (_, onDisk) => {
+it.each([["解放済みで残る", true], ["まだ解放を負う", false]] as const)("give-up の前の `restore the baseline` の拒否は、失われた `task/<id>` の checkout が%sときだけ、その task の checkout が give-up しても残ることを在り処を言わずに言う(ADR 0393 決定3、ADR 0485 決定1・3)", async (left, released) => {
   const b = await board("restore-names-kept-checkout");
-  const task = work(b, "root");
-  const { place } = await movedBeforeRelease(b, task, true);
-  if (!onDisk) rmSync(place.path, { recursive: true, force: true });
+  let task = work(b, left);
+  let path: string;
+  if (released) {
+    const { task: leftTask, place } = await releasedButLeft(b, "root");
+    [task, path] = [leftTask, place.path];
+    git(b.ws.path, "update-ref", "-d", `refs/heads/task/${task.id}`);
+    quarantineWorkspace(b.db, b.ws.name, new Error("a human deleted a task branch"), b.clock.now());
+  } else {
+    path = (await movedBeforeRelease(b, task, true)).place.path;
+  }
   git(b.ws.path, "reflog", "expire", "--expire=now", "--all");
   git(b.ws.path, "gc", "--quiet", "--prune=now");
 
@@ -1348,9 +1500,9 @@ it.each([["disk に在る", true], ["disk に無い", false]] as const)("give-up
 
   await expect(refusal).rejects.toThrow(`cannot restore refs/heads/task/${task.id} to `);
   const says = `The task checkout of task ${task.id} stays even if you give up the lost refs`;
-  if (onDisk) await expect(refusal).rejects.toThrow(says);
+  if (released) await expect(refusal).rejects.toThrow(says);
   else await expect(refusal).rejects.not.toThrow(says);
-  await expect(refusal).rejects.not.toThrow(place.path);
+  await expect(refusal).rejects.not.toThrow(path);
 });
 
 it.each(["first creation", "recreation"])("pickup records the branch left by interrupted %s (ADR 0428 decision 1)", async (operation) => {
@@ -1438,9 +1590,9 @@ it("pickup never writes through a dangling symref placed after the fixing check 
   expect(createdShas(b, task)).toEqual([]);
 });
 
-it("give-up の回答が checkout を残したと刻んだ後に後の task のやり直しで拒まれても、拒否の文が在り処を言わずに残したことを言い、次に通る回答は告げ直さない(ADR 0393 決定3、ADR 0485 決定3)", async () => {
+it("give-up の回答が失われたブランチの作業を取り置いた後に、後の task のやり直しで拒まれても、次に通る回答は2度取り置かずに checkout を消す(ADR 0485 決定1)", async () => {
   const b = await board("kept-then-refused");
-  // 解放のやり直しは task の id 順 —— 完了した task が先に残され、名前の場所の事情(残った ref の lock)で解放を負う後の task が拒む
+  // 解放のやり直しは task の id 順 —— 完了した task が先に取り置かれ、名前の場所の事情(残った ref の lock)で解放を負う後の task が拒む
   const [done, owing] = [work(b, "done"), work(b, "owing")].sort((p, q) => (p.id < q.id ? -1 : 1)) as [Task, Task];
   const owingPlace = await pickUp(b, owing);
   commitWork(owingPlace.path, "owing.txt", "owing\n");
@@ -1450,19 +1602,18 @@ it("give-up の回答が checkout を残したと刻んだ後に後の task の�
   rmSync(lock);
   const { place } = await movedBeforeRelease(b, done, true);
 
-  const refusal = giveUpAfter(b, () => writeFileSync(lock, ""));
+  await expect(giveUpAfter(b, () => writeFileSync(lock, ""))).rejects.toThrow(DomainError);
 
-  await expect(refusal).rejects.toThrow(DomainError);
-  await expect(refusal).rejects.toThrow(`The board kept the task checkout of task ${done.id} and no longer touches it.`);
-  await expect(refusal).rejects.not.toThrow(place.path);
-  expect(keptEvents(b.db)).toEqual([{ task_id: done.id, payload: { kind: "task_checkout_kept", path: place.path } }]);
+  expect(keptWorkEvents(b.db, done.id)).toHaveLength(1);
+  expect(existsSync(place.path)).toBe(true);
   rmSync(lock);
 
-  const answered = await answerRepairedByHand(b);
+  await answerRepairedByHand(b);
 
   expect(accepted(b)).toBe(true);
-  expect(answered.notice ?? "").not.toContain(place.path);
-  expect(keptEvents(b.db)).toHaveLength(1);
+  expect(existsSync(place.path)).toBe(false);
+  expect(keptWorkEvents(b.db, done.id)).toHaveLength(1);
+  expect(keptQuestions(b.db, done.id)).toHaveLength(1);
 });
 
 /** scheduler の盤面(1回の poll で拾い、走らなかった pickup は盤面の spawn の失敗の記録と後始末に落ちる)。 */
