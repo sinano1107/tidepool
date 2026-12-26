@@ -56,6 +56,10 @@
 			"plugins": ["./no-recursive-rm-outside-remove-tree.grit"]
 		},
 		{
+			"includes": ["src/landing.ts"],
+			"plugins": ["./no-unread-stop-root-question.grit"]
+		},
+		{
 			"includes": ["src/mcp.ts", "src/management-mcp.ts"],
 			"plugins": ["./no-raw-tool-content.grit"]
 		},
