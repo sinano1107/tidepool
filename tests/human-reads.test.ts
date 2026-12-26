@@ -202,6 +202,24 @@ it("既定の workspace と Harness の組の停止は、workspace を名指さ�
   expect(await status()).toBe("skipped");
 });
 
+// ADR 0530 決定1: 閉じているかは保存せず、読むたびに今の時刻から導く
+it("閉じた窓の記録で skipped の行は、時計が窓の再開時刻を過ぎれば todo に戻る", async () => {
+  const db = openDb(":memory:");
+  const waiting = refusedWork(db);
+  const clock = new FakeClock();
+  const resetsAt = new Date(clock.now().getTime() + HOUR);
+  reportProviderUsage(db, {
+    provider: "anthropic", status: "observed", plan: null, cliVersion: null, observedAt: clock.now(),
+    windows: [{ window: "session", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt }],
+  });
+  const deps = { ...quiet(db), clock, taskExecutionCandidates: implicitTaskExecutionCandidates(db) };
+  const status = async () => (await readQueue(deps, {})).tasks.find(({ id }) => id === waiting.id)?.status;
+  expect(await status()).toBe("skipped");
+
+  await clock.advance(HOUR);
+  expect(await status()).toBe("todo");
+});
+
 /** setup: 枠の欄の全部と、pickup の入力ごとの飛ばされる行を同時に持つ盤面。 */
 async function stalledQueue(): Promise<Tidepool> {
   const recorder = recordingSpawn();

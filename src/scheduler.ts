@@ -28,7 +28,7 @@ import { type GitHubClient, type Issue, IssueGoneError, type IssueReadRef, Issue
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
-import { type DependencyReads, dependencyLoop, dependencyWaits, loopExplanation, loopOwners } from "./issue-dependencies.js";
+import { type DependencyReads, dependencyLoop, dependencyWaits, loopExplanation, loopOwners, type MetDependency } from "./issue-dependencies.js";
 import type { IssueExpansion } from "./issue-trust.js";
 import { blockingRootOf, resolverPickupAwaits } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
@@ -100,8 +100,9 @@ import {
 import { liveSession, runTeardownSteps, type TeardownAction } from "./teardown.js";
 import {
   blockedProviderUsageResources,
-  evaluateAndReportProviderUsage,
+  evaluateProviderWindows,
   type ProviderUsageObservation,
+  type ProviderUsageResource,
   reportProviderUsage,
 } from "./throttle.js";
 import { type RecordContainerError, TranscriptStore } from "./transcript-store.js";
@@ -119,6 +120,7 @@ import {
   type EnteredPlace,
   enteredAt,
   type FirstCaptureRefusedError,
+  forkSourceOwesDependency,
   hasOpenFailureQuestion,
   openInterviewRoom,
   pickupEntrance,
@@ -128,6 +130,7 @@ import {
   prepareWorkspaceAtPickup,
   quarantineWithRepoAccessGuidance,
   quarantineWorkspace,
+  requireDependencyContent,
   resolveOrQuarantine,
   resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
@@ -208,8 +211,9 @@ export function entryExclusionPredicate(
   db: Db,
   candidates: TaskExecutionCandidates,
   defaultWorkspaceName: string | undefined,
+  now: Date,
 ): (task: ExecutionCandidateTarget) => boolean {
-  const excluded = pickupExclusions(db);
+  const excluded = pickupExclusions(db, blockedProviderUsageResources(db, now));
   const pairFiltered = withoutStopped(db, candidates, defaultWorkspaceName);
   return (task) => allEntriesExcluded(task, excluded, () => pairFiltered(task));
 }
@@ -223,10 +227,9 @@ export function entryExclusionPredicate(
  *  quarantine も Harness の封じ込めも「その Provider では走れない」であって
  *  「この agent は走れない」ではない —— 別の entry を持つ agent はそちらで走る。
  *
- *  `includeStoredUsage` は「保存された観測を読むか」。scheduler は同じ poll の
- *  中で観測し直すので false で始め、観測のたびにこの集合を育てる。 */
-export function pickupExclusions(db: Db, includeStoredUsage = true): ExecutionExclusions {
-  const usageResources = includeStoredUsage ? blockedProviderUsageResources(db) : [];
+ *  `usageResources` は保存された記録から今導いた除外。scheduler は同じ poll の
+ *  中で観測し直すので渡さずに始め、観測のたびにこの集合を育てる。 */
+export function pickupExclusions(db: Db, usageResources: ProviderUsageResource[] = []): ExecutionExclusions {
   return {
     providers: [
       ...new Set([
@@ -254,7 +257,9 @@ function withExclusion(
 }
 
 /** ADR 0008: usage only matters at the moment of a pickup decision — a fresh
- *  read every time there is a candidate, never a background poll. */
+ *  read every time there is a candidate, never a background poll. The one other
+ *  moment is a Board call a human waits on whose record is not `observed`
+ *  (ADR 0530 決定3). */
 async function readClaudeUsage(
   db: Db,
   clock: Clock,
@@ -315,6 +320,9 @@ export interface Scheduler {
    *  Same poll as the hourly tick: a no-op while the slot is occupied. It first pokes the landing
    *  convergence and judges pickup only after that pass (ADR 0241 決定5). */
   pollNow: () => void;
+  /** Reads and records one Provider's usage —— the same read pickup does, shared with one already in flight (ADR 0530 決定3).
+   *  It does not wait for the slot or a halt, and does not poll. */
+  readUsage: (provider: Provider) => Promise<ProviderUsageObservation>;
   /** Settles when no poll is in flight — a convergence pass waits on it so that landing's push never overlaps
    *  pickup's fetch / checkout in the same checkout (GLOSSARY.md「収束」). */
   idle: () => Promise<void>;
@@ -907,13 +915,21 @@ export function startScheduler(deps: {
     if (!github) return { pass: undefined };
     const { reads, state } = dependencyReads(github, dependencyAnswers, "pickup", entered);
     try {
-      const waits = await dependencyWaits(db, head, reads);
+      const met: MetDependency[] = [];
+      const waits = await dependencyWaits(db, head, { ...reads, met: (target) => met.push(target) });
       if (state.drifted) return { skip: "head" };
       const loop = waits.length ? await dependencyLoop(db, head, waits, reads) : undefined;
       if (state.drifted) return { skip: "head" };
       // ADR 0328 決定3: only an answered body read ends a streak with a body failure in it. A head that goes on to its own body leaves it to that read.
       if ((waits.length > 0 || head.github_issue_number === null) && state.answered && issueStreak?.ref.dependencies) issueExpansionAnswered();
-      if (waits.length === 0) return { pass: undefined };
+      if (waits.length === 0) {
+        if (met.length && await skipsAtPickupPlace(head, entered, async (named) => {
+          const delivery = await requireDependencyContent(db, named, head, met, githubAuth, () => clock.now());
+          if (delivery === "recorded") pollNow();
+          return delivery !== "clear";
+        })) return { skip: "head" };
+        return { pass: undefined };
+      }
       const owners = loop && loopOwners(loop);
       if (owners && !owners.some(({ id }) => hasOpenFailureQuestion(db, id))) {
         return issueFailureQuestion(
@@ -1044,12 +1060,13 @@ export function startScheduler(deps: {
   const resolverSettledCleanly = (head: Task, entered: EnteredPlace | undefined) =>
     resolverSkipsAtPickupPlace(head, entered, (named) => settleCleanResolverAtPickup(db, named, head, githubAuth, () => clock.now()));
 
-  /** ADR 0492 決定6: 内容の床 —— 帰り先が head である子孫の done の work の内容が `task/<head>` に届くまで head を外す。収束の pass の間に走る
-   *  pickup でも、受け手が立つ前の head を拾わない。入口が比べた場所でだけ読む(ADR 0419 決定3: 比較を持つ場所は門の戻り値としてだけ得られる)——
-   *  入口が比べない head(Interview の task と、タスクブランチの記録の無い task —— `pickupRepoCheck`)は床を読まない。 */
+  /** ADR 0492 決定6 / ADR 0528 決定3: keep pickup behind convergence even before a conflict receiver is registered.
+   *  A new child has no branch to compare yet, but its first checkout can already owe work through its fork source. */
   const belowContentFloor = (head: Task, entered: EnteredPlace | undefined) =>
-    entered !== undefined &&
-    skipsAtPickupPlace(head, entered, (named) => undeliveredInto(db, named, workspace?.name, head.id, () => clock.now()) !== undefined);
+    (entered !== undefined || head.parent_id !== null) &&
+    skipsAtPickupPlace(head, entered, (named) => entered
+      ? undeliveredInto(db, named, workspace?.name, head.id, () => clock.now()) !== undefined
+      : forkSourceOwesDependency(db, named, head));
 
   /** task の性質の門を順に通す: 入口の読み → 依存 → issue の展開 → 親の文面。 */
   async function taskGates(head: Task): Promise<GateVerdict<TaskGated>> {
@@ -1217,32 +1234,45 @@ export function startScheduler(deps: {
           appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "target_refused", ...refusal }, at: now });
         })();
       }
-      return evaluateAndReportProviderUsage(
-        db,
-        {
-          provider,
-          status: "observed",
-          plan: result.plan,
-          cliVersion: result.cliVersion,
-          // 使用率 0% の窓は未開始(Idle)—— 観測できた不在で、ペース線を持たず絞らない。
-          // 判別は使用率だけで reset 時刻は見ない(ADR 0128 決定1・2)。
-          windows: result.windows.filter((window) => window.usedPercent !== 0).map((window) => ({
-            window: window.name,
-            model: window.model,
-            usedPercent: window.usedPercent,
-            durationMs: window.durationMs,
-            resetsAt: new Date(window.resetsAt),
-          })),
-        },
-        now,
-      );
+      return reportProviderUsage(db, {
+        provider,
+        status: "observed",
+        plan: result.plan,
+        cliVersion: result.cliVersion,
+        observedAt: now,
+        // 使用率 0% の窓は未開始(Idle)—— 観測できた不在で、ペース線を持たず絞らない。
+        // 判別は使用率だけで reset 時刻は見ない(ADR 0128 決定1・2)。
+        windows: result.windows.filter((window) => window.usedPercent !== 0).map((window) => ({
+          window: window.name,
+          model: window.model,
+          usedPercent: window.usedPercent,
+          durationMs: window.durationMs,
+          resetsAt: new Date(window.resetsAt),
+        })),
+      });
     }
     const snapshot = await readClaudeUsage(db, clock, worker, cliAuth);
-    return evaluateAndReportProviderUsage(
-      db,
-      { provider, plan: null, cliVersion: null, ...claudeUsageObservation(snapshot) },
-      clock.now(),
-    );
+    return reportProviderUsage(db, { provider, plan: null, cliVersion: null, observedAt: clock.now(), ...claudeUsageObservation(snapshot) });
+  }
+
+  const readings = new Map<Provider, Promise<ProviderUsageObservation>>();
+  /** 使用量を読んで記録する唯一の口(ADR 0530 決定3): pickup も、人間が待つ Board call の読み直しもここを通る。同時に来た読みは進行中の1本を
+   *  共有し、失敗した読みも残さない —— 次は新しく始まる。 */
+  function readUsage(provider: Provider): Promise<ProviderUsageObservation> {
+    const running = readings.get(provider);
+    if (running) return running;
+    const reading = (async () => {
+      try {
+        const observation = await observeProviderUsage(provider);
+        // Spend-down (ADR 0260) は Provider ごとの観測で、結んだ窓と別の窓の対象を失効させ、未確定の対象を結ぶ
+        expireSpendDown(db, observation);
+        return observation;
+      } finally {
+        readings.delete(provider);
+      }
+    })();
+    readings.set(provider, reading);
+    return reading;
   }
 
   async function poll(): Promise<PollOutcome> {
@@ -1292,7 +1322,7 @@ export function startScheduler(deps: {
       const excludedTasks: string[] = [];
       // GitHub が読めなかった poll は、GitHub を読む task をこの poll の残りから外す —— 失敗は task でなく API の性質(ADR 0328 決定2)
       let gitHubUnreadable = false;
-      let entryExcluded = pickupExclusions(db, false);
+      let entryExcluded = pickupExclusions(db);
       const pairFiltered = withoutStopped(db, taskExecutionCandidates, workspace?.name);
       // 閉じた根に塞がれた子は、走っても閉じた根のブランチへ帰るだけなので飛ばす(ADR 0265 決定6)
       const blockingRoot = blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace));
@@ -1381,9 +1411,7 @@ export function startScheduler(deps: {
           }
           let observation = observedProviders.get(setting.provider);
           if (!observation) {
-            observation = await observeProviderUsage(setting.provider);
-            // Spend-down (ADR 0260) は Provider ごとの観測で、結んだ窓と別の窓の対象を失効させ、未確定の対象を結ぶ
-            expireSpendDown(db, observation);
+            observation = await readUsage(setting.provider);
             observedProviders.set(setting.provider, observation);
             if (setting.provider === "openai" && observation.status === "observed") {
               // 候補はこの観測の前に引いたもの —— 照合で外れた行(ADR 0184 決定3)を落として選び直す
@@ -1398,12 +1426,12 @@ export function startScheduler(deps: {
           }
           // 下の callback に non-null の型で渡すための束縛(`setting` は loop の末尾で選び直す)
           const current = setting;
-          const relevant = observation.windows.filter(
+          const relevant = evaluateProviderWindows(db, observation, clock.now()).filter(
             // provider 全体の窓(model === null)は常に関係する。model 固有の窓の
             // 照合は除外を当てる側と同じ1つの式を通す(`windowMatchesModel`、main の model だけ —— ADR 0489 決定1)——
             // ここに別の式を書くと、保存された観測を読む skipped 表示と同じ poll
             // で観測し直すゲートが、非 fable の model 名で黙ってズレる。
-            (window) => window.model === null || windowMatchesModel(window.model, current.model),
+            (window) => windowMatchesModel(window.model, current.model),
           );
           if (observation.status === "observed" && !relevant.some((window) => window.throttled)) break;
           for (const window of relevant) {
@@ -1560,6 +1588,7 @@ export function startScheduler(deps: {
       resumeTimer.cancel();
     },
     pollNow,
+    readUsage,
     idle: async () => void (await polling),
     lastPollFailure: () => lastPollFailure,
     async rerunPoll() {

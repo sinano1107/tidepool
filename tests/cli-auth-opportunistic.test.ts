@@ -6,7 +6,7 @@ import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import { execThrough } from "../src/claude-worker.js";
 import { openDb } from "../src/db.js";
 import { ProcessContainers } from "../src/process-container.js";
-import { containerHarness, FakeContainerRuntime, FakeWorkerArea, passthroughContainers } from "./fakes.js";
+import { containerHarness, FakeContainerRuntime, FakeWorkerArea, noUsageReread, passthroughContainers } from "./fakes.js";
 import { api, bootTidepool, registerQuestion, type Tidepool } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -41,6 +41,7 @@ it("AI draft が api_error_status: 401 を返したら、その場で provider �
   t = await bootTidepool({
     cliAuth: async () => ({ status: "authenticated" }),
     draftClient: new ClaudeDraftClient({
+      ...noUsageReread,
       db: openDb(":memory:"),
       exec: async () => {
         throw Object.assign(new Error("claude exited with status 1"), {

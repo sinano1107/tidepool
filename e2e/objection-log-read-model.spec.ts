@@ -171,8 +171,6 @@ test("完了エントリの Expand ボタンは木の文脈を開閉する(issue
   await completeViaMcp(t, task.id);
 
   await page.goto(t.baseUrl);
-  // landing 先の無い完了は PR 昇格失敗の question を出すので、ログまで進む
-  await page.getByRole("button", { name: /Log skim/ }).click();
 
   const expand = page.getByRole("button", { name: "Expand tree context" });
   const treeContext = page.getByText(`tree context — ${task.id}`);

@@ -33,7 +33,7 @@ function observeWindow(t: Tidepool, provider: "anthropic" | "openai", window: st
     cliVersion: null,
     observedAt: t.clock.now(),
     windows: [
-      { window, model: null, usedPercent: 10, durationMs: 5 * HOUR, resetsAt, throttled: false, resumesAt: null },
+      { window, model: null, usedPercent: 10, durationMs: 5 * HOUR, resetsAt },
     ],
   });
 }

@@ -1641,9 +1641,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return;
     }
     setProviderPaceOffset(db, parsed.data);
-    // どの組を変えたか・値が実際に変わったかによらず、保存成功後は即時再評価する。
-    // 古い offset で立った Provider 使用量の判定を tick 待ちにすると、緩和後も最大
-    // 1時間 pickup と表示が止まり続ける(issue #296)。
+    // ADR 0119 決定1: どの組を変えたか・値が実際に変わったかによらず、待っている候補が拾えるようになったかもしれない(issue #296)
     pollNow();
     sendJson(res, parsed.data);
   });
@@ -1866,9 +1864,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(400), { error: err.message });
       return;
     }
-    // 有効化(今すぐ残りを燃やせ)も取り消しも即時再評価 — 取り消し側を tick 待ち
-    // にすると、spend-down 時代の Provider 使用量の判定が最大1時間 UI に残る
-    // (ADR 0028「fail-closed は可視化とセット」の可視化の延長)
+    // ADR 0119 決定1: 待っている候補が拾えるようになったかもしれない
     pollNow();
     sendJson(res, { spendDown: spendDownJson() });
   });
