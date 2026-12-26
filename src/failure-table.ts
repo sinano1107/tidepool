@@ -774,7 +774,9 @@ const TEARDOWN = {
   },
   /** The checks on work before it enters the named place, and keeping work off the task branch. `passOn` goes to `taskCheckoutCarry`. */
   uncarryableWork: {
-    ...cells(decided("uncarryable", "0485 決定1"), "checkoutUnreadable", "copyOverLimit", "host"),
+    ...cells(decided("uncarryable", "0485 決定1"), "checkoutUnreadable", "host"),
+    // The hand of `taskCheckoutCarry` knows whether the task still runs: it stops the allotment, or sets the worktree aside
+    copyOverLimit: decided("passOn", "0477 決定6"),
     ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "unclassified"),
     ...cells(
       unreached("passOn"),

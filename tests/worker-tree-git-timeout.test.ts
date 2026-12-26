@@ -3,11 +3,11 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
+import { latestEventOfTask, listEvents } from "../src/events.js";
 import { boardViewStatus, boardWriteTree, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
 import { completeTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
-import { boardRefWriter, commitRoomCopy, NamedPlaceFetchError, recordTaskCheckoutTip, redoOwedReleases, releaseWorkspace, removeReleasedTaskCheckoutsOn } from "../src/workspace.js";
+import { commitRoomCopy, NamedPlaceFetchError, recordTaskCheckoutTip, redoOwedReleases, releaseWorkspace, removeReleasedTaskCheckoutsOn } from "../src/workspace.js";
 import { damageCarriedBlob, interceptGit, packingAt, stallCarriedVerification } from "./carried-verification-fixture.js";
 import {
   api,
@@ -31,14 +31,13 @@ import {
   questions,
   REPORT_ONLY_COMPLETION,
   registerWork,
-  SETUP_REF_WRITE,
   servedQuarantineQuestion,
   sessionId,
   type Tidepool,
   WORK_COMPLETION,
   writeObservations,
 } from "./harness.js";
-import { failureQuestionOf, heldEvents, keptQuestions } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents, keptQuestions, loseTaskBranch, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0357: 盤面が worker の tree に撃つ git は有界で、上限で止まった手は観測の失敗と型で分ける。
@@ -164,8 +163,7 @@ it.each([
   const completed = exit === "earlier_version";
   if (completed) completeAsEarlierVersion(db, task, NOW);
   else {
-    boardRefWriter(db, named, SETUP_REF_WRITE)(ref, "", () => git(named.path, "update-ref", "-d", ref));
-    appendEvent(db, { taskId: task.id, actorId: "board", origin: "board", payload: { kind: "task_branch_lost", sha }, at: NOW });
+    loseTaskBranch(db, named, task.id, NOW);
     registerFailureQuestion(db, task, "the session ended", "it was stopped", NOW);
   }
   mkfifo(join(place.path, ".gitignore"));
@@ -221,7 +219,7 @@ it.each([
       for (let i = 0; i < 10; i++) bareNestedRepo(join(checkout, name, `nested-${i}`));
     }
   }],
-])("入れ子の repo の stage は取り置きの段の1つの上限を分け合う —— %s。超えれば worktree の取り置きへ下げる", async (_, arrange) => {
+])("入れ子の repo の stage は取り置きの段の1つの上限を分け合う —— %s。worktree の取り置きも超えれば盤面が checkout を持つ", async (_, arrange) => {
   const { db, named, task, place } = await pickedUp("worker-tree-nested-shared-limit");
   const before = git(named.path, "rev-parse", `task/${task.id}`);
   arrange(place.path);
@@ -240,7 +238,33 @@ it.each([
   // 1段目と worktree の取り置きは各 1 s。最後の隠れた宣言の観測もある。
   expect(readFileSync(calls, "utf8").length).toBeLessThan(10);
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(before);
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ exit: "uncarryable", cause: "time_limit" })]);
+  expect(existsSync(place.path)).toBe(true);
   expect(keptQuestions(db, task.id)[0]!.purpose).toContain("did not finish within 1 s");
+});
+
+it("運べない作業の起点の全部の取り置きが時間上限で落ちれば、worktree を取り置いて解放を済ませ、checkout を消す(ADR 0485 決定1)", async () => {
+  const { db, named, task, place } = await pickedUp("worker-tree-uncarryable-to-worktree");
+  git(place.path, "branch", "side", git(place.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side"));
+  writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+  const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  const bin = await tempDir("tidepool-git-slow-once-");
+  // 1段目の最初の stage だけが止まる
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" add -A "*) mkdir '${bin}/stalled' 2>/dev/null && exec sleep 30;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  try {
+    releaseWorkspace(db, place, task, NOW);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+
+  const question = keptQuestions(db, task.id)[0]!;
+  expect(question.purpose).toContain("the board could not keep the work beyond");
+  expect(question.purpose).toContain("did not finish within 1 s");
+  expect(git(named.path, "show", `${worktreeSetAsides(db, task.id)[0]!.refs[0]!.ref}:wip.txt`)).toBe("in progress");
+  expect(existsSync(place.path)).toBe(false);
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.path).toBe(place.path);
+  expect(heldEvents(db, task.id)).toEqual([]);
 });
 
 it("完了した Interview root の解放で入れ子の repo の読みが上限を超えれば、「読めない」観測にせず盤面が checkout を持つ(ADR 0494 決定4 / ADR 0481 決定4 の Status 追記)", async () => {

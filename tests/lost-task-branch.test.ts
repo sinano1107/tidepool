@@ -13,10 +13,10 @@ import { Slot } from "../src/slot.js";
 import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, liveCatchUpWorkbench, pickupTask, placeInAnotherWorkspace, presentTask, type RegisterTaskInput, recordPrOpened, registerTask, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, dropWorkspaceState, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, dropWorkspaceState, excludeWorkspaceProjectSettings, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
-import { failureQuestionOf, heldEvents, keptQuestions, keptEvents as keptWorkEvents, leaveUntreeablePath, releaseStoppedBefore } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents, keptQuestions, keptEvents as keptWorkEvents, leaveUntreeablePath, loseTaskBranch, releaseStoppedBefore } from "./kept-work-fixture.js";
 import { attachUnsettledChild, catchUpConflictRoot, commitThroughTaskCheckout, completeThroughTaskCheckout, convergeOn, failPrepareOnce, fellMergeBackResolver, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { openReceiver, receivingLanding } from "./workbench-fixture.js";
@@ -1174,14 +1174,6 @@ async function movedBeforeRelease(b: Board, task: Task, completed: boolean, earl
   return { place, tip, human };
 }
 
-/** setup のみ: 走っている間に `task/<id>` が失われた —— 盤面の口で ref を消し、give-up と同じ event を刻む。 */
-function recordTaskCheckoutTipLost(b: Board, task: Task): void {
-  const ref = `refs/heads/task/${task.id}`;
-  const sha = git(b.ws.path, "rev-parse", ref);
-  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, "", () => git(b.ws.path, "update-ref", "-d", ref));
-  appendEvent(b.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_branch_lost", sha }, at: b.clock.now() });
-}
-
 const kindsOf = (b: Board, task: Task) => listEvents(b.db, task.id).map(({ kind }) => kind);
 const openQuestionOf = (b: Board, task: Task) => listChildren(b.db, task.id).find((child) => child.type === "question" && child.status === "todo");
 
@@ -1227,7 +1219,7 @@ it("失われたタスクブランチの解放は、HEAD だけでなく、ほ�
   writeFileSync(join(place.path, "wt", "linked.txt"), "linked\n");
   writeFileSync(join(place.path, "wip.txt"), "wip\n");
   const origins = ["HEAD", "side", "stash@{0}"].map((rev) => git(place.path, "rev-parse", rev));
-  recordTaskCheckoutTipLost(b, task);
+  loseTaskBranch(b.db, b.ws, task.id, b.clock.now());
 
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now());
 
@@ -1249,7 +1241,7 @@ it("失われたタスクブランチの解放は、盤面が checkout に書い
   git(b.ws.path, "update-ref", "-d", earlier.ref);
   git(b.ws.path, "reflog", "expire", "--expire=now", "--all");
   git(b.ws.path, "gc", "--quiet", "--prune=now");
-  recordTaskCheckoutTipLost(b, task);
+  loseTaskBranch(b.db, b.ws, task.id, b.clock.now());
 
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now());
 
@@ -1272,7 +1264,7 @@ it.each([
   releaseStoppedBefore(b.db, stoppedBefore, () => releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now()));
   const prefix = `refs/board/kept/${task.id}/`;
   expect(git(b.ws.path, "for-each-ref", "--format=%(objectname)", prefix)).toBe(side);
-  recordTaskCheckoutTipLost(b, task);
+  loseTaskBranch(b.db, b.ws, task.id, b.clock.now());
   if (unreadable) rmSync(join(place.path, ".git"), { recursive: true });
 
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now());
@@ -1487,6 +1479,28 @@ async function refuseLostCleanup(b: Board, task: Task, pickup: number) {
   return lock;
 }
 
+it("解放した checkout の取り置きは、後の pickup の Harness でなく、開いた session の Harness で隠した設定を外す(ADR 0360 決定1)", async () => {
+  const b = await board("released-left-harness");
+  mkdirSync(join(b.ws.path, ".claude"));
+  commitWork(b.ws.path, ".claude/settings.json", "{}\n");
+  const task = work(b, "task");
+  const spawn = (harness: "claude-code" | "codex") => appendEvent(b.db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: { ...WORKER_SPAWNED, harness }, at: b.clock.now() });
+  const place = await pickUp(b, task);
+  spawn("claude-code");
+  excludeWorkspaceProjectSettings(place, task.id, [".claude/settings.json"], []);
+  writeFileSync(join(place.path, "wip.txt"), "wip\n");
+  releaseWithRemovalBlocked(b, task, place);
+  await pickUp(b, getTask(b.db, task.id)!);
+  spawn("codex");
+  loseTaskBranch(b.db, b.ws, task.id, b.clock.now());
+
+  removeReleasedTaskCheckoutsOn(b.db, b.ws, b.ws.name, b.clock.now());
+
+  const wip = keptWorkEvents(b.db, task.id)[0]!.refs.find(({ holds }) => holds === "the worktree's uncommitted changes")!;
+  expect(git(b.ws.path, "show", `${wip.ref}:.claude/settings.json`)).toBe("{}");
+  expect(existsSync(place.path)).toBe(false);
+});
+
 it("名前の場所で取り置きが落ちても、次の掃除は元の pickup に取り置き、走っている別の session に触らない", async () => {
   const b = await board("kept-after-refusal");
   const { task, place } = await releasedButLeft(b, "task");
@@ -1511,7 +1525,7 @@ it("名前の場所で取り置きが落ちても、次の掃除は元の pickup
   expect(existsSync(join(active.path, "active"))).toBe(true);
 });
 
-it("解放後の取り置きが済み削除だけ落ちれば、次の掃除は元の checkout を読み直さずに消す", async () => {
+it("解放後の取り置きが済み削除だけ落ちれば、その question に答えた後にブランチがまた失われても、次の掃除は元の checkout を読み直さず、question を足さずに消す", async () => {
   const b = await board("kept-after-release-retry");
   const { task, place } = await releasedButLeft(b, "task");
   const parent = join(place.path, "..");
@@ -1522,16 +1536,40 @@ it("解放後の取り置きが済み削除だけ落ちれば、次の掃除は�
     chmodSync(parent, 0o755);
   }
   expect(keptWorkEvents(b.db, task.id)).toHaveLength(1);
+  await answer(b, keptQuestions(b.db, task.id)[0]!.id, "continue");
   rmSync(join(place.path, ".git"), { recursive: true, force: true });
   leaveUntreeablePath(place.path);
   const next = await pickUp(b, getTask(b.db, task.id)!);
   git(next.path, "branch", "side", git(next.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side"));
-  releaseWorkspace(b.db, next, getTask(b.db, task.id)!, b.clock.now());
+  // releasing the next checkout also cleans the older one, so its deletion fails again
+  releaseWithRemovalBlocked(b, task, next);
+  rmSync(next.path, { recursive: true });
+  loseTaskBranch(b.db, b.ws, task.id, b.clock.now());
 
   await answerRepairedByHand(b);
 
   expect(keptWorkEvents(b.db, task.id)).toHaveLength(2);
   expect(heldEvents(b.db, task.id)).toHaveLength(0);
+  expect(keptQuestions(b.db, task.id)).toHaveLength(2);
+  expect(existsSync(place.path)).toBe(false);
+});
+
+it("ブランチが失われたまま解放して作業を全部取り置き、削除だけ落ちた checkout は、作り直したブランチがまた失われても、読み直さず question を足さずに消す", async () => {
+  const b = await board("released-while-lost");
+  const task = work(b, "task");
+  const place = await pickUp(b, task);
+  commitWork(place.path, "task.txt", "task\n");
+  loseTaskBranch(b.db, b.ws, task.id, b.clock.now());
+  releaseWithRemovalBlocked(b, task, place);
+  expect(keptWorkEvents(b.db, task.id)).toHaveLength(1);
+  await answer(b, keptQuestions(b.db, task.id)[0]!.id, "continue");
+  await pickUp(b, getTask(b.db, task.id)!);
+  loseTaskBranch(b.db, b.ws, task.id, b.clock.now());
+
+  removeReleasedTaskCheckoutsOn(b.db, b.ws, b.ws.name, b.clock.now());
+
+  expect(keptWorkEvents(b.db, task.id)).toHaveLength(1);
+  expect(keptQuestions(b.db, task.id)).toHaveLength(1);
   expect(existsSync(place.path)).toBe(false);
 });
 

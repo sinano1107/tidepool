@@ -539,7 +539,7 @@ it("運べない作業は worktree の取り置きに下がり、取り置けな
   expectColumn("uncarryableWork", "passOn", {
     ...passedOn,
     "host の失敗": "uncarryable(決定 0485 決定1)",
-    "上限を超える写し": "uncarryable(決定 0485 決定1)",
+    "上限を超える写し": "passOn(決定 0477 決定6)",
     "読めない checkout": "uncarryable(決定 0485 決定1)",
   });
   expectColumn("worktreeSetAside", "passOn", {

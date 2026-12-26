@@ -742,6 +742,12 @@ function owesTaskCheckoutRelease(db: Db, task: Task): boolean {
 /** 取り置きの鍵の pickup(ADR 0481 決定4): 最後の checkout を開いた session の pickup の event id。pickup を通らずに開いた checkout には無い。 */
 export const releasePickup = (db: Db, taskId: string): number | undefined => latestEventOfTask(db, taskId, "task_picked_up", latestEventOfTask(db, taskId, "task_checkout_opened")?.id)?.id;
 
+/** `path` の task の checkout を開いた pickup の event id —— 後の pickup が別の checkout を開いていても変わらない。最後の checkout では `releasePickup` と同じ。 */
+export const checkoutPickup = (db: Db, taskId: string, path: string): number | undefined => {
+  const opened = listEvents(db, taskId).filter(({ payload }) => payload.kind === "task_checkout_opened" && payload.path === path).at(-1);
+  return opened && latestEventOfTask(db, taskId, "task_picked_up", opened.id)?.id;
+};
+
 /** pickup `pickup` の checkout の作業が写しの上限を超えて運べなかった(ADR 0477 決定6)。 */
 export const wasOverCopyLimit = (db: Db, taskId: string, pickup: number | undefined): boolean =>
   pickup !== undefined && latestEventOfTask(db, taskId, "task_checkout_over_copy_limit")?.payload.pickup === pickup;

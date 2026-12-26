@@ -70,6 +70,7 @@ import {
   latestEventOfTask,
   latestPickupBoardRefs,
   listEvents,
+  listEventsOfKinds,
   type PairRetired,
   pickupSpawn,
   RESOLVER_COUNTERPART_REF,
@@ -240,6 +241,7 @@ import {
   cancelResolverByBoard,
   carriedChain,
   carriesReadOnly,
+  checkoutPickup,
   contentGivenUp,
   countedAncestors,
   deliveryStopOn,
@@ -4273,8 +4275,8 @@ function describeChanges(changes: WorktreeChange[], separator: string): string {
  *  入れ子の repo は view 自身が外す(ADR 0365 決定3)。 */
 function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip: string, verifiedTipRepo: string, fallback?: { repo: string; deadline: number; readRecorded: typeof git }): string[] {
   const readGit = fallback?.readRecorded ?? workerRepoGit;
-  // ADR 0360 決定1・2: Claude の spawn だけが settings を隠す。今回の pickup で Codex が走ったなら通常どおり変更を読む。
-  const codexPickup = pickupSpawn(db, taskId)?.payload.harness === "codex";
+  // ADR 0360 決定1・2: Claude の spawn だけが settings を隠す。この checkout を開いた pickup で Codex が走ったなら通常どおり変更を読む。
+  const codexPickup = pickupSpawn(db, taskId, checkoutPickup(db, taskId, place.path))?.payload.harness === "codex";
   const hide = codexPickup ? [] : recordedSettingsDisposition(verifiedTipRepo, tip, readGit).hide;
   const revisionOptions = fallback ? ["--no-replace-objects"] : [];
   // ADR 0509 決定3: 2段目は symlink を取る。stub を探すために、その symlink を辿らない。
@@ -5970,16 +5972,16 @@ function releaseTaskCheckout(
   removeReleasedTaskCheckout(db, task.id, now, { workspace: namedPlace, stop });
 }
 
-type ReleasedCheckout = { pickup: number; boardRefs: readonly BoardRef[]; lost: EventRowOf<"task_branch_lost"> };
+type ReleasedCheckout = { boardRefs: readonly BoardRef[]; lost: EventRowOf<"task_branch_lost"> };
 type ReleasedCleanup = { workspace: WorkspaceConfig; stop?: { placeQuarantine: (failure: Failure) => void } };
 
 /** ADR 0485 決定1・2: 解放後に失われたブランチの写しも、記録に入ってから消す。名前の場所に届かなければ次の掃除がやり直す。 */
 export function removeReleasedTaskCheckout(db: Db, taskId: string, now: Date, cleanup?: ReleasedCleanup): void {
-  const lost = latestEventOfTask(db, taskId, "task_branch_lost");
+  const everLost = latestEventOfTask(db, taskId, "task_branch_lost") !== undefined;
   let released = latestEventOfTask(db, taskId, "task_checkout_released");
   while (released) {
-    if (existsSync(released.payload.path)) cleanReleasedCheckout(db, taskId, released, lost, now, cleanup);
-    if (!lost) break;
+    if (existsSync(released.payload.path)) cleanReleasedCheckout(db, taskId, released, now, cleanup);
+    if (!everLost) break;
     released = latestEventOfTask(db, taskId, "task_checkout_released", released.id);
   }
 }
@@ -5989,16 +5991,18 @@ function cleanReleasedCheckout(
   db: Db,
   taskId: string,
   released: EventRowOf<"task_checkout_released">,
-  lost: EventRowOf<"task_branch_lost"> | undefined,
   now: Date,
   cleanup?: ReleasedCleanup,
 ): void {
   const checkout = released.payload.path;
   const opened = latestEventOfTask(db, taskId, "task_checkout_opened", released.id);
   if (!opened || opened.payload.path !== checkout) return;
-  const pickup = latestEventOfTask(db, taskId, "task_picked_up", opened.id)?.id;
+  const pickup = checkoutPickup(db, taskId, checkout);
   if (pickup !== undefined && holdsCheckout(db, taskId, pickup)) return;
-  if (lost && lost.id > released.id) {
+  // ADR 0506 決定7: 記録から欠けうるのは、解放の後に最初に失われたブランチに着いていた作業だけ —— 失われたまま解放した checkout は、解放の中で全部取り置いた
+  const lost = taskBranchLostInForce(db, taskId, released.id) ? undefined
+    : listEventsOfKinds(db, ["task_branch_lost"], { after: released.id }).find(({ task_id }) => task_id === taskId);
+  if (lost) {
     if (!cleanup || pickup === undefined) return;
     // ADR 0485 決定2: 削除だけ落ちた取り置きと、人間が手放した checkout を運び直さない。
     const recorded = listEvents(db, taskId).some(({ id, payload }) =>
@@ -6009,7 +6013,7 @@ function cleanReleasedCheckout(
       const namedPlace = taskNamedPlace(db, task, cleanup.workspace);
       const place = { ...namedPlace, path: checkout, namedPlace, reads: [] };
       try {
-        bringTaskCheckout(db, place, task, now, false, "out of band", "stop", { pickup, boardRefs: opened.payload.board_refs ?? [], lost });
+        bringTaskCheckout(db, place, task, now, false, "out of band", "stop", { boardRefs: opened.payload.board_refs ?? [], lost });
       } catch (err) {
         if (!cleanup.stop) throw err;
         settleFailure("taskCheckoutRelease", err, cleanup.stop);
@@ -6083,7 +6087,7 @@ export function removeReleasedTaskCheckoutsOn(db: Db, place: WorkspaceConfig, de
 function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, now: Date, keepAll?: { because?: KeepCause }): ReleasedTipAndBases {
   // ADR 0485 決定2: 持った後で解放が止まっても、人間の答えまで運び直さない。
   const original = keepAll?.because?.offBranch?.afterRelease;
-  const pickup = original?.pickup ?? releasePickup(db, task.id);
+  const pickup = checkoutPickup(db, task.id, place.path);
   if (pickup !== undefined && holdsCheckout(db, task.id, pickup)) return { tip: namedTip, bases: worktreeBases(namedTip) };
   const checkout = untrustedTaskCheckout(place);
   const subject = subjectOf(checkout);
@@ -6117,7 +6121,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     if (items.length > 0) return keep();
     // ADR 0494 決定1・3: 記録が持てない入れ子の repo —— stage が外したものを取り、下で作業を丸ごと取り置く
     const nestedUnreadable = "the board could not read the nested repositories in the task checkout";
-    // 結果は捨てる: stage の前の読みは、読めない・上限超過を worktree の取り置きへ下げるため(ADR 0485 決定1)
+    // 結果は捨てる: stage の前の読みは、読めない・時間上限を worktree の取り置きへ下げるため(ADR 0485 決定1)
     uncarryable(nestedUnreadable, () => unrecordableNestedRepos(place, read));
     let nested: string[] = [];
     if (canAdvance) {
@@ -6156,7 +6160,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       }
       if (tree === headTree) return head;
       const wip = commitStagedTree(repo, tree, head, wipSubject(task));
-      // ADR 0481 決定4 の Status 追記(#4497): 取り置きと同じ厳しい検査 —— 落第と上限超過は運べない作業(門の無い完了でも「読めない」観測にしない)
+      // ADR 0481 決定4 の Status 追記(#4497): 取り置きと同じ厳しい検査 —— 落第と時間上限は運べない作業(門の無い完了でも「読めない」観測にしない)
       uncarryable(`the board did not carry the worktree's uncommitted changes onto ${branch}`, () =>
         indexStrictly(untrustedRead(checkout), repo, verified, [wip], [head]),
       );
@@ -6220,7 +6224,7 @@ function orphanedTaskBranch(db: Db, named: WorkspaceConfig, task: Task, now: Dat
  *  名前の場所の `refs/board/kept/<task>/<pickup>/<n>` に盤面の ref の口で書き、event と取り置きの question を同じ transaction で書く。
  *  取り置き済みかは event で判じ、この段の ref(番号付きと入れ子の worktree の項目)があって event が無いやり直しは読み直さずに event と question
  *  だけを補う —— タスクブランチがその後に失われていれば、取り置きに無い起点を次の番号に足す(ADR 0506 決定7)。ADR 0506 決定1〜3: 2段目の ref だけがあれば自分の起点を取り置き、event と question は2段目の ref も本文から言えることで名指す。
- *  作業は名前の場所へ入れる前に厳しい index の検査に掛け、上限超過と落第は worktree の取り置きへ下げる(ADR 0485 決定1)。何も取り置くものが
+ *  作業は名前の場所へ入れる前に厳しい index の検査に掛け、時間上限と落第は worktree の取り置きへ下げる(ADR 0485 決定1)。写しの上限超過は型のまま投げる(ADR 0477 決定6)。何も取り置くものが
  *  無ければ何も書かない。返すのは `task/<id>` の値と、この経路で分かる base(ADR 0511 決定3)。 */
 function keepBeyondBranch(
   db: Db,
@@ -6235,7 +6239,7 @@ function keepBeyondBranch(
 ): ReleasedTipAndBases {
   const { namedPlace, path: checkout } = place;
   const origins = read.origins!;
-  const pickup = because?.offBranch?.afterRelease?.pickup ?? releasePickup(db, task.id)!;
+  const pickup = checkoutPickup(db, task.id, checkout)!;
   // ADR 0511 決定2: この段が種にした base —— 取り置き済みのやり直しは checkout を読み直す
   let seededBases: BaseWorktree[] | undefined;
   const bases: RouteBases = { fromCheckout: () => seededBases ?? firstStageBases(origins, withCheckoutPaths(checkout, linkedWorktrees(place, origins).inside)) };
@@ -6472,7 +6476,7 @@ function worktreeBases(namedTip: string): RouteBases {
  *  `offBranch` の出口は理由の前にその事実を言い、failure question は解放の終わりが立てる(`raiseOffBranchFailure`)。
  *  返すのは、この経路で分かる base(ADR 0511 決定3)。 */
 function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, failure: Error, limit: number | undefined, now: Date, because?: string, offBranch?: OffBranchExit): RouteBases {
-  const pickup = offBranch?.afterRelease?.pickup ?? releasePickup(db, task.id);
+  const pickup = checkoutPickup(db, task.id, place.path);
   // 取り置きの ref と question の鍵は pickup —— 盤面の pickup は checkout を開く前に必ず刻む(`openTaskCheckout`)
   if (pickup === undefined) throw new Error(`task ${task.id} opened its task checkout without a pickup to key the set-aside`);
   const bases = worktreeBases(namedTip);

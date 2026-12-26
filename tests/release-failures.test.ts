@@ -6,10 +6,10 @@ import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventKind, listEvents } from "../src/events.js";
 import { CheckoutHostError, CheckoutUnreadableError, CopyBudget, CopyOverLimitError, GitToolError } from "../src/git.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
+import { openAllotmentStop } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
-import { getTask, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, pickupTask, registerTask, returnToQueue, type Task, type TaskType } from "../src/tasks.js";
 import {
-  boardRefWriter,
   NamedPlaceSideError,
   RefsMovedError,
   redoSetAside,
@@ -19,8 +19,8 @@ import {
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
-import { beforeRead, commitWork, completeAsEarlierVersion, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedTaskBranch, shimGit } from "./harness.js";
-import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
+import { beforeRead, commitWork, completeAsEarlierVersion, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, seedTaskBranch, shimGit } from "./harness.js";
+import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, loseTaskBranch, worktreeSetAsides } from "./kept-work-fixture.js";
 
 // Where the teardown's release sends each kind of failure, for the cells of the failure table (ADR 0522) no other test covers. This pins today's
 // behaviour: the issues named in the table (src/failure-table.ts) decide the cells marked "copied" and correct the ones marked "lagging".
@@ -237,7 +237,7 @@ it("ブランチ外の作業の取り置きが名前の場所の側か型の無�
   });
 });
 
-it.each([new CheckoutUnreadableError("bad origin"), HOST, OVER_LIMIT])("a failed set-aside beyond the branch falls back to the worktree (%s)", async (failure) => {
+it.each([new CheckoutUnreadableError("bad origin"), HOST])("a failed set-aside beyond the branch falls back to the worktree (%s)", async (failure) => {
   const scene = await beyondBranch("release-keep-worker");
   const { db, named, task, place } = scene;
   failRead(db, "worker_spawned", failure);
@@ -248,6 +248,49 @@ it.each([new CheckoutUnreadableError("bad origin"), HOST, OVER_LIMIT])("a failed
   expect(heldEvents(db, task.id)).toHaveLength(1);
   expect(checkoutEvents(scene).map(({ kind }) => kind)).toContain("task_checkout_released");
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+});
+
+/** The first stage of the release goes over the copy limit once; the set-aside of the worktree has a budget of its own and fits. */
+function overLimitOnce(db: Db): void {
+  let over = true;
+  beforeRead(db, "worker_spawned", () => {
+    if (!over) return;
+    over = false;
+    throw OVER_LIMIT;
+  });
+}
+
+// ADR 0477 決定6
+it.each([["ブランチ外の作業のある", true], ["ブランチ外の作業の無い", false]] as const)("%s未決着の task の写しが上限を超えれば、worktree の取り置きへ下げずに取り分の停止を立て、checkout を残して解放を負ったままにする", async (_, beyond) => {
+  const scene = beyond ? await beyondBranch("release-over-limit-stop") : await pickedUp("release-over-limit-stop");
+  const { db, named, task, place } = scene;
+  writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+  overLimitOnce(db);
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(openAllotmentStop(db)).toBeDefined();
+  expect(checkoutEvents(scene)).toEqual([expect.objectContaining({ kind: "task_checkout_over_copy_limit", limit: OVER_LIMIT.limit })]);
+  expect(existsSync(join(place.path, ".git"))).toBe(true);
+  expect(keptQuestions(db, task.id)).toEqual([]);
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+});
+
+it.each([["cancel 済みの task ", true], ["「この task を走らせない」の回答", false]] as const)("ブランチ外の作業の写しが上限を超えても、%sの解放は停止を立てずに worktree を取り置いて checkout を消す(ADR 0477 決定6、ADR 0485 決定1)", async (_, cancelled) => {
+  const { db, named, task, place } = await beyondBranch("release-over-limit-set-aside");
+  writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+  if (cancelled) {
+    returnToQueue(db, task, { kind: "cap_interrupted" }, NOW);
+    cancelTaskDirectly(db, getTask(db, task.id)!, null, NOW, {}, "webui");
+  }
+  overLimitOnce(db);
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, false, undefined, cancelled ? undefined : { set_aside: true });
+
+  expect(openAllotmentStop(db)).toBeUndefined();
+  expect(git(named.path, "show", `${worktreeSetAsides(db, task.id)[0]!.refs[0]!.ref}:wip.txt`)).toBe("in progress");
+  expect(keptQuestions(db, task.id)[0]!.purpose).toContain("is over the limit of 1 MiB");
+  expect(existsSync(place.path)).toBe(false);
 });
 
 // ADR 0485 決定1・2
@@ -332,14 +375,6 @@ it("取り置きをやり直す答えは、task/<id> も親のブランチも失
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
-/** setup only: the task branch was lost while the session ran, as a give-up records it. */
-function loseTaskBranch({ db, named, task }: Scene): void {
-  const ref = `refs/heads/task/${task.id}`;
-  const sha = git(named.path, "rev-parse", ref);
-  boardRefWriter(db, named, SETUP_REF_WRITE)(ref, "", () => git(named.path, "update-ref", "-d", ref));
-  appendEvent(db, { taskId: task.id, actorId: "board", origin: "board", payload: { kind: "task_branch_lost", sha }, at: NOW });
-}
-
 // The first read of the checkout's work fails; the set-aside of the worktree does not read this event kind
 it.each([
   ["失われたタスクブランチ(未決着)", "branch_lost", false],
@@ -351,7 +386,7 @@ it.each([
     const { db, named, place } = scene;
     writeFileSync(join(place.path, "wip.txt"), "in progress\n");
     const task = completed ? completeAsEarlierVersion(db, scene.task, NOW) : scene.task;
-    if (exit === "branch_lost") loseTaskBranch(scene);
+    if (exit === "branch_lost") loseTaskBranch(db, named, scene.task.id, NOW);
     vi.spyOn(CopyBudget.prototype, "takeFiles").mockImplementationOnce(() => { throw failure; });
 
     releaseWorkspace(db, place, task, NOW, false, undefined, undefined, completed);
@@ -368,8 +403,8 @@ it.each([
 
 it("失われたタスクブランチの解放は、名前の場所の側の失敗では段を下げず、workspace の Quarantine になって解放を負ったままにする(ADR 0485 決定2)", async () => {
   const scene = await pickedUp("release-lost-named-place");
-  const { db, place, task } = scene;
-  loseTaskBranch(scene);
+  const { db, named, place, task } = scene;
+  loseTaskBranch(db, named, scene.task.id, NOW);
 
   for (const failure of [NAMED_PLACE, GIT_TOOL, BUG]) {
     thenTakenBack(db, () => {

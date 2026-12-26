@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writ
 import { dirname, join, relative } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask, listEvents, listEventsForHumans } from "../src/events.js";
+import { appendEvent, keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask, listEvents, listEventsForHumans } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { cancelTaskDirectly, getTask, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { excludeWorkspaceProjectSettings, prepareWithheldSections, quarantineWorkspace, redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
@@ -21,8 +21,9 @@ import {
   quarantineQuestion,
   shimGit,
   submoduleSource,
+  WORKER_SPAWNED,
 } from "./harness.js";
-import { failureQuestionOf, keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo } from "./kept-work-fixture.js";
+import { failureQuestionOf, keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo, releaseStoppedBefore } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0485 決定1・2: worker の `.git` が読めない解放は、worktree の regular file を盤面所有の repo で取り置き、取り置けなければ checkout を持つ。
@@ -283,6 +284,24 @@ it.each([false, true])("an unreadable .git release keeps the recorded settings a
   expect(git(named.path, "rev-parse", `${ref}:.claude/settings.json`)).toBe(git(named.path, "rev-parse", `${tip}:.claude/settings.json`));
   expect(git(named.path, "diff", "--name-only", tip, ref).split("\n")).toEqual(edited ? ["AGENTS.md", "wip.txt"] : ["wip.txt"]);
   if (edited) expect(git(named.path, "show", `${ref}:AGENTS.md`)).toBe("# Guide\n\nWorker edit.");
+});
+
+it("setting a held checkout aside again reads the settings as the session that opened it did, not as a later pickup does (ADR 0360 決定1)", async () => {
+  const { named, task, place, pickup } = await pickedUp("set-aside-again-harness", { seed: (ws) => {
+    mkdirSync(join(ws.path, ".claude"));
+    commitWork(ws.path, ".claude/settings.json", "{}\n");
+  } });
+  appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: { ...WORKER_SPAWNED, harness: "codex" }, at: NOW });
+  writeFileSync(join(place.path, ".claude", "settings.json"), '{"edited":true}\n');
+  rmSync(join(place.path, ".git"), { recursive: true });
+  leaveUntreeablePath(place.path);
+  releaseWorkspace(db, place, task, NOW);
+  await prepareAtPickup(db, named, getTask(db, task.id)!);
+  rmSync(join(place.path, "git~1"), { recursive: true });
+
+  redoSetAside(db, named, keptQuestions(db, task.id)[0]!, NOW, "webui");
+
+  expect(git(named.path, "show", `${keptWorktreeRef(task.id, pickup)}:.claude/settings.json`)).toBe('{"edited":true}');
 });
 
 it("an unreadable .git release leaves out empty sandbox stubs the recorded parent does not track", async () => {
@@ -588,9 +607,7 @@ it("a release stopped after holding the checkout keeps one question when git bec
   const dotGit = join(place.path, ".git");
   const saved = join(dirname(place.path), "saved.git");
   renameSync(dotGit, saved);
-  db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_released' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
-  releaseWorkspace(db, place, task, NOW);
-  db.exec("DROP TRIGGER stop_release");
+  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, task, NOW));
   expect(latestEventOfTask(db, task.id, "task_checkout_held")).toBeDefined();
   renameSync(saved, dotGit);
   rmSync(join(place.path, "scaffold", "git~1"), { recursive: true });

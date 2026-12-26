@@ -1272,11 +1272,12 @@ export function latestPickupBoardRefs(db: Db, taskId: string): readonly BoardRef
   return latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.board_refs ?? [];
 }
 
-/** 今の pickup の spawn —— 最新の `task_picked_up` の後に書かれた `worker_spawned`。無ければ今の pickup はまだ spawn していない。
- *  実際に選ばれた Harness はここにある(ADR 0098)。 */
-export function pickupSpawn(db: Db, taskId: string): EventRowOf<"worker_spawned"> | undefined {
-  const spawn = latestEventOfTask(db, taskId, "worker_spawned");
-  return spawn && spawn.id > (latestEventOfTask(db, taskId, "task_picked_up")?.id ?? 0) ? spawn : undefined;
+/** pickup `pickup`(既定は今の pickup)の spawn —— その `task_picked_up` の後、次の pickup の前に書かれた `worker_spawned`。無ければその pickup は
+ *  spawn していない。実際に選ばれた Harness はここにある(ADR 0098)。 */
+export function pickupSpawn(db: Db, taskId: string, pickup = latestEventOfTask(db, taskId, "task_picked_up")?.id ?? 0): EventRowOf<"worker_spawned"> | undefined {
+  const next = listEvents(db, taskId).find(({ id, kind }) => id > pickup && kind === "task_picked_up")?.id;
+  const spawn = latestEventOfTask(db, taskId, "worker_spawned", next);
+  return spawn && spawn.id > pickup ? spawn : undefined;
 }
 
 export function listEvents(db: Db, taskId: string): EventRow[] {
