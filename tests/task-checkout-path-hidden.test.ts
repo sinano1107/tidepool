@@ -16,6 +16,7 @@ import {
   checkoutOf,
   commitWork,
   completeAsEarlierVersion,
+  completedInterviewRoot,
   completeMetaReviews,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -33,7 +34,7 @@ import {
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { leaveUntreeablePath } from "./kept-work-fixture.js";
+import { keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0485 決定3: 人間に届く面に、その場面の task の checkout の在り処が一度も出ない —— 今ある出口の場面を横断する1つの検査
@@ -140,6 +141,24 @@ async function prepared(name: string) {
   const task = registerTask(board.db, { type: "work", title: "a task", purpose: "why", completion_criteria: "done", workspace: ws.name }, now, ...HUMAN_WEBUI);
   const place = await prepareAtPickup(board.db, ws, task, { now, workspacesBaseDir: join(board.dir, "workspaces"), defaultWorkspaceName: ws.name });
   return { ws, board, task, place: place as TaskCheckoutPlace };
+}
+
+/** 盤面が出題を受理し、受験者を task の checkout で走らせている Interview。 */
+async function examineeRunning(name: string) {
+  const ws = await makeWorkspace(name);
+  const definition = { provider: ["anthropic"], tier: undefined };
+  const board: Tidepool = (t = await bootTidepool({
+    workspace: ws,
+    agentAdmin: { list: () => [{ name: "fake-worker", provider: "anthropic" } as AgentView] },
+    taskExecutionCandidates: (task) => executionSettingsFor(board.db, definition, task),
+  }));
+  applyExecutionSettingsChange(board.db, { setting: "learner_promoted", value: true }, "webui", board.clock.now());
+  const target = { provider: "anthropic", model: "claude-opus-4-6", effort: "high" };
+  const root = (await api(board.baseUrl, "POST", "/api/tasks", { type: "interview", title: "interview", hypothesis: "h", tier: "frontier", interview_targets: [target] })).json;
+  const [examinee] = await poseThroughAudit(board, root.id, { title: "add a parser", probe: "write a parser", completion_criteria: "it parses", rubric: "tests pass" });
+  await completeMetaReviews(board);
+  expect(await kindsOf(board, examinee!)).toContain("task_checkout_opened");
+  return { board, root, examinee: examinee! };
 }
 
 /** question を題で待ち、その最初の選択肢で答えて notice か拒否の文を返す。 */
@@ -326,20 +345,8 @@ const SCENES: Record<string, () => Promise<Scene>> = {
   },
   // ADR 0361 決定1 / ADR 0426 決定3 / ADR 0276: root は実環境を、監査は面接室を読む checkout を持ち、受験者は自分の checkout で走る
   "an Interview root poses and the examinee runs": async () => {
-    const ws = await makeWorkspace("hidden-interview");
-    const definition = { provider: ["anthropic"], tier: undefined };
-    const board: Tidepool = (t = await bootTidepool({
-      workspace: ws,
-      agentAdmin: { list: () => [{ name: "fake-worker", provider: "anthropic" } as AgentView] },
-      taskExecutionCandidates: (task) => executionSettingsFor(board.db, definition, task),
-    }));
-    applyExecutionSettingsChange(board.db, { setting: "learner_promoted", value: true }, "webui", board.clock.now());
-    const target = { provider: "anthropic", model: "claude-opus-4-6", effort: "high" };
-    const root = (await api(board.baseUrl, "POST", "/api/tasks", { type: "interview", title: "interview", hypothesis: "h", tier: "frontier", interview_targets: [target] })).json;
-    const [examinee] = await poseThroughAudit(board, root.id, { title: "add a parser", probe: "write a parser", completion_criteria: "it parses", rubric: "tests pass" });
+    const { board, root, examinee } = await examineeRunning("hidden-interview");
     const audit = listChildren(board.db, root.id).find((child) => child.type === "review")!;
-    await completeMetaReviews(board);
-    expect(await kindsOf(board, examinee!)).toContain("task_checkout_opened");
     const opened = (await Promise.all([root.id, audit.id].map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/events`)).json)))
       .flat()
       .flatMap(({ payload }: { payload: any }) => (payload.kind === "task_checkout_opened" ? [payload] : []));
@@ -351,10 +358,36 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     expect(roomOpened((await api(board.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json)).toBe(room);
     const [read] = (await readThroughAdminMcp(board, [["get_task", { task_id: root.id }]])) as Array<Array<{ payload: { events: unknown[] } }>>;
     expect(roomOpened(read!.flatMap(({ payload }) => payload.events))).toBe(room);
-    return { tasks: [root.id, audit.id, examinee!], said: [] };
+    return { tasks: [root.id, audit.id, examinee], said: [] };
+  },
+  // ADR 0485 決定1・2: 決着した受験者もほかの task と同じ出口を通る —— cancel された受験者の作業を取り置けなければ、盤面が checkout を持つ
+  "the board holds the task checkout of a cancelled examinee": async () => {
+    const { board, root, examinee } = await examineeRunning("hidden-examinee-held");
+    const checkout = checkoutOf(board.db, examinee);
+    rmSync(join(checkout, ".git"), { recursive: true });
+    leaveUntreeablePath(checkout);
+    await callAsTask(board, examinee, "escalate", ESCALATION);
+    expect((await api(board.baseUrl, "POST", `/api/tasks/${root.id}/cancel`, {})).status).toBe(200);
+    board.worker.exit(examinee);
+    await settle(board);
+    expect(getTask(board.db, examinee)!.status).toBe("cancelled");
+    expect(await kindsOf(board, examinee)).toContain("task_checkout_held");
+    const kept = listChildren(board.db, examinee).find((child) => child.question_kept_pickup !== null)!;
+    const said = [await answer(board, kept.id, "redo_set_aside"), await answer(board, kept.id, "acknowledge")];
+    return { tasks: [root.id, examinee, ...listChildren(board.db, examinee).map(({ id }) => id)], said };
+  },
+  // ADR 0485 決定1: 門の無い完了が運ぶ WIP は作業 —— 読めない checkout は観測で済ませず worktree を取り置き、question が立つ
+  "a completion without a gate is released with its .git removed": async () => {
+    const board = (t = await bootTidepool({ workspace: await makeWorkspace("hidden-gateless") }));
+    const { root, room, place } = await completedInterviewRoot(board.db, "hidden-gateless-interview", board.clock.now());
+    writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+    rmSync(join(place.path, ".git"), { recursive: true });
+    releaseWorkspace(board.db, place, root, board.clock.now(), false, undefined, undefined, true);
+    expect(git(room.path, "show", `${worktreeSetAsides(board.db, root.id)[0]!.refs[0]!.ref}:wip.txt`)).toBe("in progress");
+    expect(keptQuestions(board.db, root.id)).toHaveLength(1);
+    return { tasks: [root.id, ...listChildren(board.db, root.id).map(({ id }) => id)], said: [] };
   },
 };
-
 
 /** 場面の task の checkout の在り処: 区画 + key + pickup、読む checkout、実環境の checkout —— 記録の綴りと、区画の symlink を解かない綴りの両方。 */
 function checkoutPaths(board: Tidepool, scene: Scene): string[] {

@@ -256,7 +256,6 @@ import {
   interviewRootIdOf,
   isHumanAssigned,
   isRootResolver,
-  keepsCheckoutAsRecord,
   landedTipForLineage,
   landingOver,
   lineageCarrier,
@@ -6865,7 +6864,7 @@ function bringTaskCheckout(
 }
 
 /** 解放済みと刻む —— `task/<id>` へ運ばなかった出口は、同じ transaction で failure question を立てる。 */
-function finishRelease(db: Db, task: Task, checkout: string, hidden: HiddenGitignoreObservation | undefined, now: Date, offBranch: OffBranchExit | undefined): void {
+function finishRelease(db: Db, task: Task, checkout: string, hidden: HiddenGitignoreObservation, now: Date, offBranch: OffBranchExit | undefined): void {
   db.transaction(() => {
     if (offBranch) raiseOffBranchFailure(db, task, offBranch, now);
     recordTaskCheckoutReleased(db, task.id, checkout, hidden, now);
@@ -6933,22 +6932,19 @@ function recordCheckoutObservation(
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind, path, ...observation }, at });
 }
 
-/** ADR 0499 決定5: work is already recorded or held, so a diagnostic failure cannot change its release.
- *  ADR 0276 決定4: a settled examinee's checkout has no release event. */
+/** ADR 0499 決定5: work is already recorded or held, so a diagnostic failure cannot change its release. */
 function observeHiddenGitignores(
   db: Db,
   place: TaskCheckoutPlace,
   taskId: string,
   readReleaseRecord: () => HiddenGitignoreRecord,
-): HiddenGitignoreObservation | undefined {
-  if (keepsCheckoutAsRecord(db, getTask(db, taskId)!)) return undefined;
+): HiddenGitignoreObservation {
   const hidden = tryRead("hiddenGitignores", () => boardHiddenGitignores(place.path, place.namedPlace.path, readReleaseRecord()));
   if (hidden.ok) return { paths: hidden.value };
   return { reason: hideTaskCheckoutLocations(db, taskId, hidden.reason instanceof Error ? hidden.reason.message : String(hidden.reason)) };
 }
 
-function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, hiddenGitignores: HiddenGitignoreObservation | undefined, at: Date): void {
-  if (!hiddenGitignores) return;
+function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, hiddenGitignores: HiddenGitignoreObservation, at: Date): void {
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_released", path, hidden_gitignores: hiddenGitignores }, at });
 }
 
