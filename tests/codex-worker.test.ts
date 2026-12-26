@@ -1629,6 +1629,31 @@ describe("CodexWorker (ADR 0098)", () => {
       expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
     });
 
+    it("2段目の checkout を作る前に名前の場所の git が落ちれば、task を責めず名前の場所の Quarantine で止める(ADR 0433 決定3)", async () => {
+      const onPickupStopped = vi.fn();
+      const f = await onBoard({ taskCheckout: await taskCheckoutWithSkill(), appServer: answerSkillsFromDisk, onPickupStopped });
+      writeFileSync(join(f.workspace, ".git", "config"), "[broken");
+
+      await f.start(f.value);
+
+      expect(f.failures).toEqual([]);
+      expect(onPickupStopped).toHaveBeenCalledWith(f.value.id, expect.anything(), expect.objectContaining({ kind: "pickup_stopped", reason: expect.stringContaining("bad config line") }));
+      expect(openQuarantineValues(f.db, "workspace")).toEqual(["work"]);
+      expect(openQuarantineValues(f.db, "workspaceContainment")).toEqual([]);
+      expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
+    });
+
+    it("2段目の使い捨ての checkout に撃つ git が落ちれば、名前の場所を止めず素の spawn_failed になる(ADR 0433 決定3)", async () => {
+      const f = await onBoard({ taskCheckout: await taskCheckoutWithSkill(), appServer: answerSkillsFromDisk });
+      await shimGit({ fails: ["read-tree", "fatal: the index cannot be written"] });
+
+      await f.start(f.value);
+
+      expect(f.failures).toEqual([{ error_code: null, message: expect.stringContaining("the index cannot be written") }]);
+      expect(openQuarantineValues(f.db, "workspace")).toEqual([]);
+      expect(existsSync(join(f.containers.areaPath, "@containment-check"))).toBe(false);
+    });
+
     it("2段目の checkout を作る間に区画が尽きれば、名前の場所の Quarantine でも task の失敗でもなく取り分の停止になり、作りかけを残さない(ADR 0433 決定5 / ADR 0477 決定6)", async () => {
       const f = await onBoard({ taskCheckout: await taskCheckoutWithSkill(), appServer: answerSkillsFromDisk });
       // task の checkout は作り済み —— この後で `--update-head-ok` を持つ fetch は使い捨ての checkout を作るものだけ

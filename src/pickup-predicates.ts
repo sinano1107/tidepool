@@ -5,9 +5,10 @@ import { claimBelongingMark } from "./belonging-mark.js";
 import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./board-state.js";
 import type { Db } from "./db.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
-import { everyRef, git, readCheckoutRemote, refsOrAbsent, resolvedCommit, throwIfDangling } from "./git.js";
+import { CheckoutHostError, everyRef, git, outOfSpace, readCheckoutRemote, refsOrAbsent, resolvedCommit, throwIfDangling } from "./git.js";
 import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetworkDestination } from "./github-auth.js";
 import { TIDEPOOL_SKILLS_DIR, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
+import { NamedPlaceSideError } from "./named-place-side-error.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
 import { repositoryLabel, sameRepository } from "./repo-access.js";
 import { assertNoSkillNameOverlap } from "./skill-injection.js";
@@ -90,6 +91,18 @@ function declaresWorkspaceRepo(workspace: WorkspaceConfig): boolean {
 /** 述語を撃つ checkout の種類: registry の workspace(読む場所を含む)、面接室、開いた event の無い面接室(未生の HEAD を通す)。 */
 export type CheckoutKind = "workspace" | "room" | "unborn room";
 
+/** A file system step on a named place: a full disk is the host's failure (ADR 0433 決定5), any other refusal of the file system is fixed at the
+ *  place (決定4). What the step throws itself goes on as it is. */
+export function namedPlaceDiskStep<T>(path: string, step: () => T): T {
+  try {
+    return step();
+  } catch (cause) {
+    if (!(cause instanceof Error) || (cause as NodeJS.ErrnoException).syscall === undefined) throw cause;
+    if (outOfSpace(path, cause)) throw new CheckoutHostError(`the host is out of space: ${cause.message}`, { cause });
+    throw new NamedPlaceSideError(cause.message, { cause });
+  }
+}
+
 /** 実体のある checkout に撃つ述語 —— 実環境の workspace と読む場所、開いた面接室。`scope` は説明の頭に付く場所の名指し。 */
 export function checkoutPickupPredicates(place: WorkspaceConfig, boardState?: BoardState, kind: CheckoutKind = "workspace", scope = ""): PickupPredicate[] {
   return [
@@ -103,13 +116,14 @@ export function checkoutPickupPredicates(place: WorkspaceConfig, boardState?: Bo
         if (overlap) throw new BoardStateOverlapError(overlap.reason);
       },
     },
-    { phase: "before-open", describe: `${scope}its \`.git\` is a directory — not a linked worktree or submodule.`, check: () => assertOwnGitDirectory(place.path) },
+    { phase: "before-open", describe: `${scope}its \`.git\` is a directory — not a linked worktree or submodule.`, check: () => namedPlaceDiskStep(place.path, () => assertOwnGitDirectory(place.path)) },
     // ADR 0436 決定3・4: 所属の印の照合の1点 —— 名前の場所の git を動かす前。印が無ければ自分の家の印が付く
     {
       phase: "before-open",
       describe: `${scope}its belonging mark names this board's home (a place with no mark gets this board's mark).`,
       check: () => {
-        if (boardState?.homeId !== undefined) claimBelongingMark(place.path, boardState.homeId);
+        const homeId = boardState?.homeId;
+        if (homeId !== undefined) namedPlaceDiskStep(place.path, () => claimBelongingMark(place.path, homeId));
       },
     },
     {
@@ -194,8 +208,8 @@ export function roomPickupPredicates(db: Db, rootId: string, workspacesBaseDir: 
       phase: "before-open",
       describe: `the posed head ${head} resolves in the interview room — ${goneExits}.`,
       check: () => {
-        if (!placeHasRepository(room.path)) throw new Error(gonePlaceReason(rootId, room.path));
-        if (resolvedCommit(room, head) === undefined) throw new Error(`the posed head ${head} cannot be resolved in the interview room ${rootId} at ${room.path}`);
+        if (!placeHasRepository(room.path)) throw new NamedPlaceSideError(gonePlaceReason(rootId, room.path));
+        if (resolvedCommit(room, head) === undefined) throw new NamedPlaceSideError(`the posed head ${head} cannot be resolved in the interview room ${rootId} at ${room.path}`);
       },
     },
   ];
@@ -228,16 +242,16 @@ export function taskRoomPickupPredicates(db: Db, tasks: Task[], rootId: string, 
       describe: `every object reachable from ${what} is present in the interview room — restore it there or ${exit}.`,
       check: () => {
         // 面接室の repo が無ければ git の生のエラー(や外側の repo での解決)ではなく、面接室が消えた理由で止まる
-        if (!placeHasRepository(room.path)) throw new Error(gonePlaceReason(rootId, room.path));
+        if (!placeHasRepository(room.path)) throw new NamedPlaceSideError(gonePlaceReason(rootId, room.path));
         const shas = new Set<string>();
         for (const need of needs) {
           const rev = providedRev(room, need);
           const sha = roomCommit(room, rev);
-          if (sha === undefined) throw new Error(`${need.what} cannot be resolved in the interview room ${rootId} at ${room.path}`);
+          if (sha === undefined) throw new NamedPlaceSideError(`${need.what} cannot be resolved in the interview room ${rootId} at ${room.path}`);
           shas.add(sha);
         }
         const missing = missingObjects(room, [...shas]);
-        if (missing.length > 0) throw new Error(`objects reachable from ${what} (${[...shas].join(", ")}) are missing from the interview room ${rootId} at ${room.path}: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}`);
+        if (missing.length > 0) throw new NamedPlaceSideError(`objects reachable from ${what} (${[...shas].join(", ")}) are missing from the interview room ${rootId} at ${room.path}: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}`);
       },
     };
   });
@@ -379,14 +393,14 @@ function recordedRoomPredicates(
         phase: "before-open",
         describe: text.recorded(place.path),
         check: () => {
-          if (!placeHasRepository(place.path)) throw new Error(gonePlaceReason(rootId, place.path));
+          if (!placeHasRepository(place.path)) throw new NamedPlaceSideError(gonePlaceReason(rootId, place.path));
         },
       },
       ...checkoutPickupPredicates(place, boardState, "room"),
     ];
   }
   return [
-    { phase: "before-open", describe: text.create, check: () => void mkdirSync(place.path, { recursive: true }) },
+    { phase: "before-open", describe: text.create, check: () => namedPlaceDiskStep(place.path, () => void mkdirSync(place.path, { recursive: true })) },
     // 未生の HEAD を通すのは開いた event の無い場所だけ —— 最初の開きが `main` に空コミットを補う。記録された面接室の未生の HEAD は
     // 補わない(手の `git init` の出口は `run with an empty room` に替わった、ADR 0373 決定11)
     ...checkoutPickupPredicates(place, boardState, "unborn room").map((predicate): PickupPredicate => predicate.phase === "after-open" ? predicate : ({
@@ -417,14 +431,14 @@ export function isRemoteBacked(workspace: WorkspaceConfig): boolean {
   return workspaceNetworkDestination(workspace) !== undefined;
 }
 
-export class GitDirNotADirectoryError extends Error {
+export class GitDirNotADirectoryError extends NamedPlaceSideError {
   constructor(path: string) {
     super(`${join(path, ".git")} is not a directory — linked worktrees and submodules cannot be workspaces`);
     this.name = "GitDirNotADirectoryError";
   }
 }
 
-export class NoOwnGitDirError extends Error {
+export class NoOwnGitDirError extends NamedPlaceSideError {
   constructor(path: string, toplevel: string) {
     super(`${path} has no .git of its own — it is a subdirectory of the repository at ${toplevel} and cannot be a workspace`);
     this.name = "NoOwnGitDirError";
@@ -446,7 +460,7 @@ export function assertOwnGitDirectory(path: string): void {
 }
 
 /** ADR 0411 決定2・5: shallow な repo は branch の閉包を持たないので、task の checkout と作業台(どちらも閉包を全部持つ複製)を作れない。 */
-export class ShallowRepositoryError extends Error {
+export class ShallowRepositoryError extends NamedPlaceSideError {
   constructor(path: string) {
     super(`${path} is a shallow clone — the board makes each task checkout and workbench as a copy holding the branch's whole history, and a shallow clone does not hold it. In ${path}, run \`git fetch --unshallow\`.`);
     this.name = "ShallowRepositoryError";
@@ -492,7 +506,7 @@ export function roomForkSource(db: Db, room: WorkspaceConfig, task: Task): strin
   const resolved = source === undefined ? undefined : roomCommit(room, source);
   if (resolved !== undefined) return resolved;
   const what = provision?.examinee ? `the protected branch head the probe recorded for ${task.id}` : `the fork source of ${task.id}`;
-  throw new Error(`workspace ${room.name}: ${what} (${source}) cannot be resolved in this checkout, so its branch is not forked`);
+  throw new NamedPlaceSideError(`workspace ${room.name}: ${what} (${source}) cannot be resolved in this checkout, so its branch is not forked`);
 }
 
 /** The effective URL observed by the registration and publish doors. */

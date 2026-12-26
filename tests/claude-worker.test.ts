@@ -5671,7 +5671,7 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
   });
 });
 
-// Where the preparation sends the failures no other test covers (ADR 0522). This pins today's behaviour: #3945 flips the ones that lag ADR 0433.
+// Where the preparation sends the failures no other test covers (ADR 0522).
 describe("worker の準備が受けた失敗の行き先", () => {
   /** A named place whose recorded `.claude/settings.json` the board hides, or whose `.claude` is a symlink it cannot hide. The task checkout is
    *  open; `start` hands the task to the adapter. */
@@ -5699,16 +5699,28 @@ describe("worker の準備が受けた失敗の行き先", () => {
     expect(calls).toEqual([]);
   }
 
-  it.each([
-    ["git の道具の失敗", "fatal: the object store cannot be read"],
-    ["host の失敗", "fatal: write error: No space left on device"],
-  ])("settings の判定が名前の場所の tree を%sで読めなければ、その workspace の Quarantine で止まる", async (_family, stderr) => {
+  /** The adapter stops nothing and throws, which the scheduler turns into spawn_failed (tests/slot-held-pickup-failures.test.ts). */
+  function expectPassedOn({ db, start, stops, calls }: Awaited<ReturnType<typeof preparedPlace>>, reason: string) {
+    expect(start).toThrow(reason);
+    expect(stops).toEqual([]);
+    expect(openQuarantineValues(db, "workspace")).toEqual([]);
+    expect(calls).toEqual([]);
+  }
+
+  it("settings の判定が名前の場所の tree を git の道具の失敗で読めなければ、その workspace の Quarantine で止まる", async () => {
     const f = await preparedPlace("settings");
-    await shimGit({ fails: ["show-ref", stderr] });
+    await shimGit({ fails: ["show-ref", "fatal: the object store cannot be read"] });
 
     f.start();
 
-    expectPlaceStopped(f, stderr);
+    expectPlaceStopped(f, "fatal: the object store cannot be read");
+  });
+
+  it("settings の判定が host の失敗で落ちれば、workspace を止めずに投げる(ADR 0433 決定5)", async () => {
+    const f = await preparedPlace("settings");
+    await shimGit({ fails: ["show-ref", "fatal: write error: No space left on device"] });
+
+    expectPassedOn(f, "No space left on device");
   });
 
   it("settings の判定が保護ブランチを読む前に、覚えた repo と違う宣言が見つかれば、その workspace の Quarantine で止まる(ADR 0378 決定8)", async () => {
@@ -5720,25 +5732,21 @@ describe("worker の準備が受けた失敗の行き先", () => {
     expectPlaceStopped(f, "its registry entry no longer declares one");
   });
 
-  it("settings の判定が型の無い失敗で落ちても、その workspace の Quarantine で止まる", async () => {
+  it("settings の判定が型の無い失敗で落ちれば、workspace を止めずに投げる(ADR 0433 決定2)", async () => {
     const f = await preparedPlace("unhideable");
     whenPrepared(f.db, "remembered_repo", () => { throw new TypeError("a board bug"); });
 
-    f.start();
-
-    expectPlaceStopped(f, "a board bug");
+    expectPassedOn(f, "a board bug");
   });
 
   it.each([
-    ["git の道具の失敗", "fatal: could not lock the sparse-checkout file"],
+    ["task の checkout に撃つ git の道具の失敗", "fatal: could not lock the sparse-checkout file"],
     ["区画の外の host の失敗", "fatal: write error: No space left on device"],
-  ])("settings の隠しが%sで落ちれば、その workspace の Quarantine で止まる", async (_family, stderr) => {
+  ])("settings の隠しが%sで落ちれば、workspace を止めずに投げる(ADR 0433 決定3・5)", async (_family, stderr) => {
     const f = await preparedPlace("settings");
     await shimGit({ fails: ["sparse-checkout", stderr] });
 
-    f.start();
-
-    expectPlaceStopped(f, stderr);
+    expectPassedOn(f, stderr);
   });
 
   it("spawn までの同期の失敗が区画の尽きたことによるなら、盤面側の一撃が呼ばれる前に取り分の当たりとして観測される(ADR 0477 決定6)", async () => {

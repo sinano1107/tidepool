@@ -72,6 +72,7 @@ import {
   resolveOrQuarantine,
   resolveWorkspacesBaseDir,
   runPlaceReadPaths,
+  SettingsNotHiddenError,
   spawnSkillInjection,
   stopContainmentPair,
   taskBranch,
@@ -1879,13 +1880,13 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const withheld = withheldSettingsDisposition(this.options.db, task.id, place.path);
       excludeWorkspaceProjectSettings(place, task.id, recorded.hide, withheld.paths, { reapplied: withheld.reapplied });
     } catch (err) {
-      settleFailure("claudeSettingsHiding", err, {
-        placeQuarantine: ({ error }) => {
-          // ADR 0477 決定6: 区画が尽きて隠せなかったのは workspace の性質ではない —— scheduler の catch が取り分の停止にする
-          if (this.containers.observeAllotmentHit(String(sessionId), error)) throw error;
-          stopped(quarantineWorkspace(this.options.db, place.name, error, this.options.clock.now()));
-        },
-      });
+      // ADR 0477 決定6: 区画が尽きて隠せなかったのは workspace の性質ではない —— scheduler の catch が取り分の停止にする
+      if (err instanceof SettingsNotHiddenError && !this.containers.observeAllotmentHit(String(sessionId), err)) {
+        // ADR 0360 決定2: 隠したはずの settings が残るのは、今日どおり workspace の quarantine
+        stopped(quarantineWorkspace(this.options.db, place.name, err, this.options.clock.now()));
+        return;
+      }
+      settleFailure("claudeSettingsHiding", err, {});
       return;
     }
     // a review task's unset assignee resolves to the Auditor pointer, not

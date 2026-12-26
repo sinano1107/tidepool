@@ -180,6 +180,7 @@ import {
   exactProtectedBranchRef,
   gonePlaceReason,
   isRemoteBacked,
+  namedPlaceDiskStep,
   type PickupPredicate,
   type PlaceFire,
   protectedBranch,
@@ -440,12 +441,14 @@ export function resolveExecutionWorkspace(
 /** ADR 0329: repo を作ってから開いた event を残す。記録済みの面接室は作り直さない —— 作り直すのは `run with an empty room` だけ(ADR 0373 決定11)。 */
 export function openInterviewRoom(db: Db, root: Task, workspacesBaseDir: string, now: Date): void {
   const recorded = recordedPlace(db, root.id);
-  if (recorded && !recorded.hasRepository) throw new Error(gonePlaceReason(root.id, recorded.path));
+  if (recorded && !recorded.hasRepository) throw new NamedPlaceSideError(gonePlaceReason(root.id, recorded.path));
   let path = recorded?.path;
   if (path === undefined) {
     const at = conventionCheckoutPath(root.id, workspacesBaseDir);
-    mkdirSync(at, { recursive: true });
-    path = realpathSync(at);
+    path = namedPlaceDiskStep(at, () => {
+      mkdirSync(at, { recursive: true });
+      return realpathSync(at);
+    });
     initRoom(path, root.id);
     appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "interview_room_opened", path }, at: now });
   }
@@ -680,8 +683,8 @@ export { NamedPlaceSideError };
  *  ローカルの `branch` へ fetch して checkout する。ADR 0481 決定6 の取り置きは `refspecs` で一緒に引く。
  *  名前の場所の objects は借りない複製で、引いたものの閉包を全部持つ(ADR 0411 決定1・2・7)。`config` は init の直後に置く git config(作業台の `receive.denyCurrentBranch=updateInstead`、
  *  ADR 0371 決定9)。番地を作れないのは host 側の失敗(`description` が文の主語)。fetch の失敗は `fetchFailure` が包み(無ければ素のまま)、
- *  tree の展開の失敗は素のまま。返すのは実体の綴りの在り処。 */
-function makeCheckout({ at, named, from = named.path, source, branch, refspecs = [], description, config = {}, fetchFailure }: {
+ *  tree の展開の失敗は `treeFailure` が包む(無ければ素のまま)。返すのは実体の綴りの在り処。 */
+function makeCheckout({ at, named, from = named.path, source, branch, refspecs = [], description, config = {}, fetchFailure, treeFailure }: {
   at: string;
   named: WorkspaceConfig;
   from?: string;
@@ -691,6 +694,7 @@ function makeCheckout({ at, named, from = named.path, source, branch, refspecs =
   description: string;
   config?: Record<string, string>;
   fetchFailure?: (cause: unknown) => unknown;
+  treeFailure?: (cause: unknown) => unknown;
 }): string {
   let path: string;
   try {
@@ -713,8 +717,12 @@ function makeCheckout({ at, named, from = named.path, source, branch, refspecs =
   } catch (cause) {
     throw fetchFailure ? fetchFailure(cause) : cause;
   }
-  git(path, "symbolic-ref", "HEAD", `refs/heads/${branch}`);
-  boundedOnBoardCopy(path, "read-tree", "-u", "--reset", "HEAD");
+  try {
+    git(path, "symbolic-ref", "HEAD", `refs/heads/${branch}`);
+    boundedOnBoardCopy(path, "read-tree", "-u", "--reset", "HEAD");
+  } catch (cause) {
+    throw treeFailure ? treeFailure(cause) : cause;
+  }
   return path;
 }
 
@@ -735,15 +743,20 @@ export type ThrowawayCheckout = { path: string; remove: () => void };
 
 /** ADR 0379 決定2: 封じ込めの検査が列挙させる使い捨ての checkout —— task の checkout と同じ作り手で、同じ区画の下に、閉包を全部持つ複製で
  *  作る(ADR 0411 決定7)。名前の場所には何も書かない。`from` は `source` を引く repo(既定は名前の場所)。作れなければ作りかけを残さず投げる ——
- *  名前の場所にある `source` の閉包を受け取れない fetch は名前の場所の側(ADR 0411 追記、pickup と同じ)、名前の場所に無い `source` は素のまま。 */
+ *  名前の場所にある `source` の閉包を受け取れない fetch は名前の場所の側(ADR 0411 追記、pickup と同じ)。名前の場所に無い `source` は型を持たない ——
+ *  呼び手の段を今どおり spawn の失敗にする。この checkout に撃つ git の失敗は写しの host の失敗(ADR 0433 決定3)。 */
 function openThrowawayCheckout(named: WorkspaceConfig, area: string, source: string, from?: string): ThrowawayCheckout {
   const at = CHECKOUT_LAYOUT.containmentCheck.at(area);
   const remove = () => removeBoardCheckout(at, CHECKOUT_LAYOUT.containmentCheck.parents);
   const branch = protectedBranch(named);
+  const description = `the throwaway checkout of ${branch}`;
   try {
+    const untyped = (cause: unknown) => (cause instanceof GitToolError ? new Error(cause.message, { cause }) : cause);
     const fetchFailure = (cause: unknown) =>
-      gitAnswers(() => git(named.path, "rev-parse", "--verify", "--quiet", source)) ? namedClosureUnreadable(named, branch, `the throwaway checkout of ${branch}`, cause) : cause;
-    return { path: makeCheckout({ at, named, from, source, branch, description: `the throwaway checkout of ${branch}`, ...(from === undefined && { fetchFailure }) }), remove };
+      gitAnswers(() => git(named.path, "rev-parse", "--verify", "--quiet", source)) ? namedClosureUnreadable(named, branch, description, cause) : untyped(cause);
+    const treeFailure = (cause: unknown) =>
+      cause instanceof GitToolError ? new CheckoutHostError(`${description} cannot be created: ${cause.message}`, { cause }) : cause;
+    return { path: makeCheckout({ at, named, from, source, branch, description, treeFailure, ...(from === undefined && { fetchFailure }) }), remove };
   } catch (err) {
     try {
       remove();
@@ -1177,7 +1190,7 @@ function restingReadSource(db: Db, place: WorkspaceConfig, now: Date): { place: 
       const value = refs.get(ref) ?? "";
       const target = symrefTarget(value);
       revision = target === undefined ? value : (refs.get(target) ?? "");
-      if (!revision) throw new Error(`workspace ${place.name}: ${ref} does not resolve at the resting position`);
+      if (!revision) throw new NamedPlaceSideError(`workspace ${place.name}: ${ref} does not resolve at the resting position`);
     }
     const head = gitWithoutHistoryOverrides(place.path, "rev-parse", "--verify", `${revision}^{commit}`);
     return { place, head, describe };
@@ -3093,10 +3106,9 @@ export function refuseWhileHeld(db: Db, name: string, verb: string): void {
   if (held) throw quarantinedRefusal(verb, held.workspace, held.question);
 }
 
-/** The types of no family whose repair is local: a place that overlaps the board's fixed points (ADR 0377 決定4), a worker-withheld sections
- *  declaration that does not apply (ADR 0493 決定3), and a skill name overlap on the protected branch (ADR 0498 決定6). Of the
- *  unattended receivers only the pickup looks at them, so they are no family (ADR 0522 決定8); `withheld-sections.ts` turning its own type
- *  into a value is no receiver. */
+/** The types whose repair is local, of the named place's side: a place that overlaps the board's fixed points (ADR 0377 決定4), a worker-withheld sections
+ *  declaration that does not apply (ADR 0493 決定3), and a skill name overlap on the protected branch (ADR 0498 決定6). The
+ *  human doors and the entrance before the slot ask it, because they still ask for guidance on the rest of that family. */
 const LOCAL_REPAIRS = [BoardStateOverlapError, WithheldSectionsMismatchError, SkillNameOverlapError] as const;
 const repairedLocally = (err: unknown): boolean => LOCAL_REPAIRS.some((type) => (err instanceof PickupGateError ? err.cause : err) instanceof type);
 
@@ -3105,7 +3117,7 @@ const repairedLocally = (err: unknown): boolean => LOCAL_REPAIRS.some((type) => 
 const LOCAL_REPAIR_FAMILIES: readonly FailureFamily[] = ["remoteMismatch", "rememberedRepo", "belongingMark"];
 
 /** A failure no token probe can repair, so no repo-access guidance is added. The human doors ask this, because they take no destination from
- *  the table for the failure they caught (ADR 0522 決定1); the pickup's cells `placeQuarantine` say the same. */
+ *  the table for the failure they caught (ADR 0522 決定1). The pickup asks for less guidance: its cells send the whole named place's side to `placeQuarantine`. */
 export function isLocalRepair(err: unknown): boolean {
   return LOCAL_REPAIR_FAMILIES.includes(failureFamilyOf(err)) || repairedLocally(err);
 }
@@ -3114,7 +3126,7 @@ export function isLocalRepair(err: unknown): boolean {
  *  仲介が出せるかを訊き、出せなければ install の案内を quarantine の理由に連ねる。表の `guidedPlaceQuarantine` の実行で、人間担当の work の扉の
  *  準備も使う —— どの失敗がここへ来るかは呼び手が決める(pickup は表、扉は `preparedOrRefused`)。
  *
- *  訊かない条件は3つで、どれも今日どおり quarantine に落ちる: 族に入れていない型の、案内の要らない失敗(`LOCAL_REPAIRS`)、`github` 不在(盤面が
+ *  訊かない条件は3つで、どれも今日どおり quarantine に落ちる: 案内の要らない型の失敗(`LOCAL_REPAIRS`)、`github` 不在(盤面が
  *  GitHub 身元を持たない)、`repo` が github.com を指していない(非 GitHub の remote / remote 正本の宣言そのものが無い)。撃ち直しはしない ——
  *  install も push 権限も GitHub 側の人間の操作であり、盤面がこの場で直せる手は無い。`live` は pickup の継続の門(#1973): 失敗が届いた時点か
  *  修復の問い合わせの後に session が終わっていれば、問い合わせも quarantine もせず undefined —— 資源の事実は次の pickup が同じ準備でやり直す。 */
@@ -3146,7 +3158,8 @@ export async function quarantineWithRepoAccessGuidance(
 }
 
 /** text C1a: `prepare`(pickup と同じ準備)の失敗を pickup と同じ workspace の Quarantine にして、止めた Quarantine を名指して拒む。
- *  基準の違反と、その場で直す故障(`isLocalRepair`)は落ちた場所の名前で止め、ほかは repo アクセスの修復案内を添える(scheduler の pickup と同じ枝)。registry が読めない落ち方は
+ *  基準の違反と、その場で直す故障(`isLocalRepair`)は落ちた場所の名前で止め、ほかは repo アクセスの修復案内を添える。pickup と違い、名前の場所の側の残りの失敗と
+ *  型の無い失敗にも案内を添える(pickup は前者を案内なしで止め、後者では止めない)。registry が読めない落ち方は
  *  Quarantine を立てずにその理由を、盤面の側の checkout が作れない落ち方は名前の場所を止めずにその理由を言う。 */
 async function preparedOrRefused(
   db: Db,
@@ -4264,7 +4277,7 @@ const configEnabled = (workspace: WorkspaceConfig, key: string) =>
 function readSparsePolicy(workspace: WorkspaceConfig): SparsePolicy | undefined {
   const patternPath = sparsePatternPath(workspace);
   return existsSync(patternPath) && configEnabled(workspace, "core.sparseCheckout")
-    ? { pattern: readFileSync(patternPath, "utf8"), cone: configEnabled(workspace, "core.sparseCheckoutCone") }
+    ? { pattern: namedPlaceDiskStep(workspace.path, () => readFileSync(patternPath, "utf8")), cone: configEnabled(workspace, "core.sparseCheckoutCone") }
     : undefined;
 }
 
@@ -4294,6 +4307,9 @@ function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip
   return [...hide, ...remnants, ...withheld.map(({ path }) => path)];
 }
 
+/** ADR 0360 決定2: the task checkout still holds a settings file after the hiding. Only Claude's preparation looks at it (ADR 0522 決定8). */
+export class SettingsNotHiddenError extends Error {}
+
 /** Keep the recorded settings entries `hide` (ADR 0360 決定1) in Git but out of the worker's physical checkout by
  *  writing the task checkout's own sparse-checkout before spawn, and keep the files the board withheld sections from (`withheld`,
  *  ADR 0493 決定4) outside the same patterns, with their skip-worktree bit re-marked after the set clears it. `withheld` is required: a
@@ -4311,7 +4327,7 @@ export function excludeWorkspaceProjectSettings(place: RunPlace, taskId: string,
   // ADR 0360 決定2: 隠したか否かに依らず盤面自身の実体化を確かめる —— 残れば CLI が読む(ADR 0346 決定1)ので spawn しない
   for (const path of PROJECT_SETTINGS_PATHS) {
     if (!lstatSync(join(place.path, path), { throwIfNoEntry: false })) continue;
-    throw new Error(
+    throw new SettingsNotHiddenError(
       hide.includes(path)
         ? `workspace ${place.name}: could not exclude ${path}: still in the task checkout after sparse-checkout`
         : `workspace ${place.name}: ${path} is in the task checkout but not in the recorded tree, so the board has nothing to exclude it with`,
@@ -4572,7 +4588,7 @@ async function preparePickupPlace(db: Db, workspace: WorkspaceConfig, task: Task
   // `info/exclude` を永久の quarantine にしない
   const changes = ownWorktreeStatus(workspace.path);
   if (changes.length > 0) {
-    throw PickupGateError.of(workspace, new Error(
+    throw PickupGateError.of(workspace, new NamedPlaceSideError(
       `workspace ${workspace.name} has uncommitted changes while resting: ${describeChanges(changes, "\n")} — a process ${stalledMoveNote ? "may have written" : "wrote"} them after the board moved the checkout.${stalledMoveNote}${discardUncommitted()}`,
     ));
   }
@@ -5722,6 +5738,15 @@ function observeTaskCheckout(db: Db, place: TaskCheckoutPlace, taskId: string, r
   return observed.ok ? observed.value : { observation: "unreadable", reason: (observed.reason as Error).message };
 }
 
+/** What to throw when the protected branch cannot be opened or followed: git's failure and the place's own state get the named place's type and
+ *  `what` before their text (ADR 0433 決定3・4); everything else goes on as it was thrown (決定2・5). One such failure in a bundle is enough: a
+ *  write whose rollback failed too leaves the place's worktree broken. */
+function parkFailure(cause: unknown, what: string): unknown {
+  const failures: unknown[] = cause instanceof AggregateError ? cause.errors : [cause];
+  if (!failures.some((failure) => ["gitTool", "namedPlaceSide"].includes(failureFamilyOf(failure)))) return cause;
+  return new NamedPlaceSideError(`${what}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+}
+
 /** ADR 0052 決定7 / ADR 0356 決定5: the resting checkout shows the protected branch's current tree.
  *  A remote-backed place follows origin only by fast-forward, preserving ahead or diverged commits for repair. */
 function parkOnProtectedBranch(db: Db, workspace: WorkspaceConfig, by: RefWriteBy): void {
@@ -5732,7 +5757,7 @@ function parkOnProtectedBranch(db: Db, workspace: WorkspaceConfig, by: RefWriteB
     // HEAD は受理の比較が拒む(ADR 0373 決定1)
     if (headValue(workspace) !== symrefValue(`refs/heads/${branch}`)) checkoutThroughGate(db, workspace, branch, by);
   } catch (cause) {
-    throw hostFailure(cause) ?? new NamedPlaceSideError(`workspace ${workspace.name}: protected branch '${branch}' cannot be checked out: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    throw parkFailure(cause, `workspace ${workspace.name}: protected branch '${branch}' cannot be checked out`);
   }
   if (!remoteBacked) return;
   const ref = remoteTrackingRef(branch);
@@ -5745,9 +5770,9 @@ function parkOnProtectedBranch(db: Db, workspace: WorkspaceConfig, by: RefWriteB
       advanceBranch(db, workspace, localRef, localSha, remoteSha, { reason: "protected_branch_follow", ...by });
       return;
     }
-    if (!isAncestor(workspace, remoteSha, localSha)) throw new Error("the local and remote histories diverged");
+    if (!isAncestor(workspace, remoteSha, localSha)) throw new NamedPlaceSideError("the local and remote histories diverged");
   } catch (cause) {
-    throw hostFailure(cause) ?? new NamedPlaceSideError(`workspace ${workspace.name}: protected branch '${branch}' cannot fast-forward to ${ref}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    throw parkFailure(cause, `workspace ${workspace.name}: protected branch '${branch}' cannot fast-forward to ${ref}`);
   }
   throw new NamedPlaceSideError(
     `workspace ${workspace.name}: local '${branch}' is ahead of ${ref} — out-of-band local ` +
