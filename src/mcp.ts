@@ -1252,7 +1252,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             return { audit_id: audit.id, parent_status: "blocked" };
           },
           (task) => {
-            // ADR 0424 決定1・2: root に直せる失敗(入力・状態の拒否、読めない task branch、gitlink、厳しい検査の落第)だけを拒み、ほかは failure question を
+            // ADR 0424 決定1・2: root に直せる失敗(入力・状態の拒否、読めない task branch、gitlink、厳しい検査の落第、届けない節の宣言の不一致)だけを拒み、ほかは failure question を
             // 登録して回収する —— 分けるのはこの catch 1つ。走れない対象の拒否は domain に残し(人間の扉が共有する)、ここでだけ回収に替える
             let place: TaskCheckoutPlace | undefined;
             let checkingTargets = false;
@@ -1266,7 +1266,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
                 assertTargetsRunnable(deps.db, task.id, deps.taskExecutionCandidates, deps.defaultAgentName, UNRUNNABLE_TARGET_REMEDY);
                 checkingTargets = false;
               }
-              head = commitRoomCopy(deps.db, place, task.id, deps.clock.now());
+              // ADR 0498 決定3 / ADR 0363 決定2: 受験者の spawn と同じ `instruction_paths` で宣言を読む。drift なら空 —— 宣言の無い出題は drift でも通る
+              const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+              const instructionPaths = resolve && resolveUnlessDrifted(resolve, task.workspace)?.instruction_paths;
+              head = commitRoomCopy(deps.db, place, task.id, deps.clock.now(), instructionPaths);
               return place;
             } catch (err) {
               if (err instanceof DomainError && !checkingTargets) throw err;

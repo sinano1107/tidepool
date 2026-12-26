@@ -1370,7 +1370,12 @@ export function workerRepoGit(cwd: string, ...args: string[]): string {
 
 /** ADR 0357 決定1 / ADR 0462 決定3: read worker commits with the time limit, using the recorded message and parents. */
 export function workerRepoGitWithoutHistoryOverrides(cwd: string, ...args: string[]): string {
-  return runWithoutHistoryOverrides(runOnWorkerTree, cwd, args).toString().trim();
+  return workerRepoTextWithoutHistoryOverrides(cwd, ...args).trim();
+}
+
+/** The same bounded read, preserving the text's whitespace. */
+export function workerRepoTextWithoutHistoryOverrides(cwd: string, ...args: string[]): string {
+  return runWithoutHistoryOverrides(runOnWorkerTree, cwd, args).toString();
 }
 
 /** ADR 0364 決定3: git inside the copy-and-verify stage, all bounded by the stage's one `deadline`. */

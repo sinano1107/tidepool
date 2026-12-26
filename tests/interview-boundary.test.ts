@@ -15,6 +15,7 @@ import { tierIdOf } from "../src/tier.js";
 import type { WatchdogConfig } from "../src/watchdog.js";
 import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import type { WorkspaceDeletionReferences } from "../src/workspace-create.js";
+import { leaks } from "./board-term-check.js";
 import { FakeContainerRuntime, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
 import {
   addSubmodule,
@@ -32,6 +33,7 @@ import {
   failGitCommits,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
+  gitObjectFileCount,
   HOUR,
   leaveBaseline,
   makeRemoteBackedWorkspace,
@@ -1396,6 +1398,53 @@ it("出題の gate は面接室の写しを head に記録し、立った監査�
   expect(envelope.interview_audit).toMatchObject({ head, interview_room: readCheckoutAt(auditId, root.id), hypothesis: INTERVIEW.hypothesis, real_environment: lastCheckoutOf(auditId) });
   // 帰り先の無い系譜の監査に権限の1行は足さない(ADR 0301 決定5)
   expect(envelope.interview_audit).not.toHaveProperty("notice");
+});
+/** `checkout` に、`file` の `heading` を worker に届けないと言う宣言を commit せずに置く。 */
+function declareWithheld(checkout: string, file: string, heading: string) {
+  mkdirSync(join(checkout, ".tidepool"), { recursive: true });
+  writeFileSync(join(checkout, ".tidepool", "worker-instructions.yaml"), `${file}: [${JSON.stringify(heading)}]\n`);
+}
+
+// 宣言の合わない形の種類は withheld-sections.test.ts の domain 層が言う。ここは出題の門に掛かることと、拒んだ後に何も残らないこと
+it("worker に届けない節の宣言が無い見出しを名指していれば、出題は file と見出しと直し方の tool error で拒まれて何も残らず、直した面接室からの出し直しは受理される(ADR 0498 決定3)", async () => {
+  t = await boot();
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  const checkout = lastCheckoutOf(root.id);
+  writeFileSync(join(checkout, "AGENTS.md"), "# Guide\n\n## Testing\n\nRun npm test.\n");
+  declareWithheld(checkout, "AGENTS.md", "## Release");
+  const objects = gitObjectFileCount(roomOf(root.id));
+
+  const refused: any = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(refused.isError).toBe(true);
+  const text: string = refused.content[0].text;
+  expect(text).toContain('AGENTS.md has no heading "## Release"');
+  expect(text).toContain("fix the declaration, or put back the file or heading it names, then call pose_probe again");
+  expect(leaks(new Map([["pose_probe refusal", text]]))).toEqual([]);
+  expect(await posedRecord(root.id)).toEqual({ events: [], examinees: [] });
+  expect((await api(t.baseUrl, "GET", "/api/tasks")).json.filter((task: any) => task.parent_id === root.id)).toEqual([]);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json.status).toBe("in_progress");
+  expect(t.containers.forceReclaims).toEqual([]);
+  expect(gitObjectFileCount(roomOf(root.id))).toBe(objects);
+
+  declareWithheld(checkout, "AGENTS.md", "## Testing");
+  const posed = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(posed.isError).toBeFalsy();
+  expect((await posedRecord(root.id)).events).toHaveLength(1);
+});
+
+it("実環境の workspace が instruction_paths で宣言した file を名指す宣言は、受験者の spawn と同じく指示の file と読まれ、出題は受理される(ADR 0498 決定3 / ADR 0448 決定2)", async () => {
+  t = await boot({ workspace: { ...(await makeWorkspace("reef")), instruction_paths: ["guides/**"] } });
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  const checkout = lastCheckoutOf(root.id);
+  mkdirSync(join(checkout, "guides"));
+  writeFileSync(join(checkout, "guides", "release.md"), "# Guide\n\n## Release\n\nTag it.\n");
+  declareWithheld(checkout, "guides/release.md", "## Release");
+
+  const posed: any = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(posed.isError, posed.content[0].text).toBeFalsy();
 });
 
 // 旧: 前の session が commit した版を退避で監査ブランチに載せ、再実行の作業ツリーもそれを置き換えないことを言った。ADR 0463 決定1 の後、監査の
