@@ -48,7 +48,7 @@ import {
   withHistoryOnlyBlob,
   withLooseSub,
 } from "./harness.js";
-import { failureQuestionOf, worktreeSetAsides } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0486 決定2: 削除の手は木の中の mode では止まらない —— 削除の失敗は手の差し替え(`failRemovalOf`)で起こす
@@ -1016,7 +1016,7 @@ it("完了済み Interview root の pack に入る blob の名前に worker が�
   }
 });
 
-it("完了済み Interview root の未 commit の不正な .gitmodules は、運ぶ枝の WIP の厳しい検査に落ちて task の失敗になり、「読めない」観測にせず checkout を残す(ADR 0481 決定4 の Status 追記)", async () => {
+it("完了済み Interview root の未 commit の不正な .gitmodules は、運ぶ枝の WIP の厳しい検査に落ちて盤面が checkout を持つ(ADR 0485 決定2)", async () => {
   const { db, task, place } = await completedCarryingSession("release-strict-wip");
   try {
     writeFileSync(join(place.path, ".gitmodules"), '[submodule "evil"]\n\tpath = evil\n\turl = --upload-pack=touch /tmp/pwned\n');
@@ -1024,6 +1024,7 @@ it("完了済み Interview root の未 commit の不正な .gitmodules は、運
     releaseAfterCompletion(db, place, getTask(db, task.id)!);
 
     expect(writeObservations(db, task)).toEqual([]);
+    expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "strict_check" })]);
     expect(existsSync(place.path)).toBe(true);
   } finally {
     db.close();

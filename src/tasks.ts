@@ -713,8 +713,11 @@ export function heldCheckoutTotals(db: Db): { count: number; bytes: number; at_l
   return { count: held.length, bytes: held.reduce((sum, { bytes }) => sum + bytes, 0), at_least: held.some(({ at_least }) => at_least) };
 }
 
+/** ADR 0485 決定2: 同じ pickup のやり直しにも、盤面が checkout を持った出口を引き継ぐ。 */
+export const heldExit = (db: Db, taskId: string, pickup: number) => heldCheckouts(db, taskId).get(`${taskId} ${pickup}`)?.exit;
+
 /** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
-export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldCheckouts(db, taskId).has(`${taskId} ${pickup}`);
+export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldExit(db, taskId, pickup) !== undefined;
 
 /** ADR 0393 決定1: 最後の session の checkout を開いた後に失われた event が刻まれた —— 作り直されて効かなくなっても読む。 */
 export function taskBranchLostAfterCheckoutOpened(db: Db, taskId: string): boolean {

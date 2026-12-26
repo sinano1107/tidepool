@@ -36,7 +36,7 @@ import {
   WORK_COMPLETION,
   writeObservations,
 } from "./harness.js";
-import { failureQuestionOf, heldEvents } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents, keptQuestions } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0357: 盤面が worker の tree に撃つ git は有界で、上限で止まった手は観測の失敗と型で分ける。
@@ -138,20 +138,18 @@ it("root の .gitignore が FIFO なら view の status と退避の add -A は�
   await expectNoReader(fifo);
 });
 
-it("強制回収した session の解放が上限で止まれば、question を足さず名前の場所を quarantine せず、checkout を残す(ADR 0357 決定2)", async () => {
+it("強制回収した session の解放が上限で止まれば、取り置きの question だけを足し名前の場所を quarantine せず、checkout を残す(ADR 0357 決定2)", async () => {
   const { db, named, task, place } = await pickedUp("worker-tree-felled-release");
   mkfifo(join(place.path, ".gitignore"));
   registerFailureQuestion(db, task, "board git timed out", "the gate's view status did not finish", NOW);
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
-  expect(listChildren(db, task.id)).toHaveLength(1);
+  expect(listChildren(db, task.id)).toHaveLength(2);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(existsSync(join(place.path, ".git"))).toBe(true);
-  expect(listEvents(db, task.id).find(({ kind }) => kind === "task_checkout_release_failed")?.payload).toMatchObject({
-    path: place.path,
-    reason: expect.stringContaining("`git ls-files` on the worker's tree did not finish within 1 s"),
-  });
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "time_limit" })]);
+  expect(keptQuestions(db, task.id)[0]!.purpose).toContain("did not finish within 1 s");
 });
 
 /** `pickedUp` の形の完了した Interview の root(`completedInterviewRoot`)。`named` は面接室。 */
@@ -163,7 +161,7 @@ async function completedRoot(name: string) {
 
 const questionsOf = (db: Db, taskId: string) => listChildren(db, taskId).filter(({ type }) => type === "question");
 
-it.each(["undecided work", "completed Interview root"] as const)("%s の取り置きが上限を超えれば task の失敗として checkout を残し、「読めない」観測にも Quarantine にもしない(ADR 0481 決定4)", async (form) => {
+it.each(["undecided work", "completed Interview root"] as const)("%s の取り置きが上限を超えれば盤面が checkout を持ち、「読めない」観測にも Quarantine にもしない(ADR 0481 決定4)", async (form) => {
   const { db, named, task, place } = form === "undecided work" ? await pickedUp("worker-tree-keep-limit") : await completedRoot("worker-tree-keep-limit-root");
   git(place.path, "worktree", "add", "-b", "linked", join(place.path, "wt"));
   mkfifo(join(place.path, "wt", ".gitignore"));
@@ -172,9 +170,7 @@ it.each(["undecided work", "completed Interview root"] as const)("%s の取り�
 
   expect(existsSync(join(place.path, ".git"))).toBe(true);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
-  expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
-    { kind: "task_checkout_release_failed", path: place.path, reason: expect.stringMatching(/could not keep the work beyond[\s\S]*did not finish within 1 s/) },
-  ]);
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "time_limit" })]);
   expect(writeObservations(db, task.id)).toEqual([]);
   expect(listEvents(db, task.id).some(({ kind }) => kind === "task_checkout_beyond_branch_kept")).toBe(false);
 });
@@ -198,7 +194,7 @@ it.each([
       for (let i = 0; i < 10; i++) bareNestedRepo(join(checkout, name, `nested-${i}`));
     }
   }],
-])("入れ子の repo の stage は取り置きの段の1つの上限を分け合う —— %s。超えれば task の失敗として checkout を残す", async (_, arrange) => {
+])("入れ子の repo の stage は取り置きの段の1つの上限を分け合う —— %s。超えれば worktree の取り置きへ下げる", async (_, arrange) => {
   const { db, named, task, place } = await pickedUp("worker-tree-nested-shared-limit");
   const before = git(named.path, "rev-parse", `task/${task.id}`);
   arrange(place.path);
@@ -214,17 +210,13 @@ it.each([
     vi.unstubAllEnvs();
   }
 
-  // 1 s の中で撃てた入れ子の stage だけ
-  expect(readFileSync(calls, "utf8").length).toBeLessThan(5);
-  expect(existsSync(join(place.path, ".git"))).toBe(true);
+  // 1段目と worktree の取り置きは各 1 s。最後の隠れた宣言の観測もある。
+  expect(readFileSync(calls, "utf8").length).toBeLessThan(10);
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(before);
-  expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
-    { kind: "task_checkout_release_failed", path: place.path, reason: expect.stringMatching(/could not keep the work beyond[\s\S]*did not finish within 1 s/) },
-  ]);
-  expect(listEvents(db, task.id).some(({ kind }) => kind === "task_checkout_beyond_branch_kept")).toBe(false);
+  expect(keptQuestions(db, task.id)[0]!.purpose).toContain("did not finish within 1 s");
 });
 
-it("完了した Interview root の解放で入れ子の repo の読みが上限を超えれば、「読めない」観測にせず task の失敗として checkout を残す(ADR 0494 決定4 / ADR 0481 決定4 の Status 追記)", async () => {
+it("完了した Interview root の解放で入れ子の repo の読みが上限を超えれば、「読めない」観測にせず盤面が checkout を持つ(ADR 0494 決定4 / ADR 0481 決定4 の Status 追記)", async () => {
   const { db, named, task, place } = await completedRoot("worker-tree-nested-detect-limit");
   mkfifo(join(place.path, ".gitignore"));
 
@@ -233,9 +225,7 @@ it("完了した Interview root の解放で入れ子の repo の読みが上限
   expect(existsSync(join(place.path, ".git"))).toBe(true);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(writeObservations(db, task.id)).toEqual([]);
-  expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
-    { kind: "task_checkout_release_failed", path: place.path, reason: expect.stringContaining("`git ls-files` on the worker's tree did not finish within 1 s") },
-  ]);
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "time_limit" })]);
 });
 
 /** worker の入力の読みを止める FIFO: `.git/packed-refs` は旧い ls-remote の upload-pack を、worker の commit が足した blob の
@@ -412,7 +402,7 @@ it.each([
   }
 });
 
-it("未決着の受験者の解放が上限で止まれば task の失敗として checkout を残し、面接室を quarantine しない(ADR 0357 決定2 / ADR 0356 決定2)", async () => {
+it("未決着の受験者の解放が上限で止まれば盤面が checkout を持ち、面接室を quarantine しない(ADR 0357 決定2 / ADR 0356 決定2)", async () => {
   const { db, root, room, place } = await pickedRoot("worker-tree-examinee-release");
   const [examinee] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, place, root.id, NOW));
   releaseWorkspace(db, place, root, NOW);
@@ -423,10 +413,7 @@ it("未決着の受験者の解放が上限で止まれば task の失敗とし�
 
   expect(quarantineQuestion(db, "workspace", root.id)).toBeUndefined();
   expect(existsSync(join(checkout.path, ".git"))).toBe(true);
-  expect(listEvents(db, examinee!.id).find(({ kind }) => kind === "task_checkout_release_failed")?.payload).toMatchObject({
-    path: checkout.path,
-    reason: expect.stringContaining("`git ls-files` on the worker's tree did not finish within 1 s"),
-  });
+  expect(heldEvents(db, examinee!.id)).toEqual([expect.objectContaining({ cause: "time_limit" })]);
 });
 
 it("FIFO の .gitignore を残した Interview の root の pose_probe は拒まず session を強制回収で決着させ、出題を記録せず、面接室を quarantine しない(ADR 0357 決定2 / #3031)", async () => {

@@ -534,13 +534,13 @@ it("名前の場所への最初の fetch が受けた失敗は、名前の場所
   });
 });
 
-it("運べない作業になるのは読めない checkout だけで、取り置けない worktree を盤面が持つのは host の失敗と上限を超える写しもである", () => {
+it("運べない作業は worktree の取り置きに下がり、取り置けない worktree を盤面が持つのは host の失敗と上限を超える写しもである", () => {
   const passedOn = { "名前の場所の側の失敗": "passOn(決定 0485 決定1)", "git の道具の失敗": "passOn(決定 0485 決定1)", "どの族にも属さない失敗": "passOn(決定 0485 決定1)" };
   expectColumn("uncarryableWork", "passOn", {
     ...passedOn,
-    "host の失敗": "passOn(決定 0485 決定1)",
-    "上限を超える写し": "passOn(決定 0477 決定6)",
-    "読めない checkout": "uncarryable(遅れ 0485 決定1 #4536)",
+    "host の失敗": "uncarryable(決定 0485 決定1)",
+    "上限を超える写し": "uncarryable(決定 0485 決定1)",
+    "読めない checkout": "uncarryable(決定 0485 決定1)",
   });
   expectColumn("worktreeSetAside", "passOn", {
     ...passedOn,

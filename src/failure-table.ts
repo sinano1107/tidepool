@@ -776,17 +776,15 @@ const TEARDOWN = {
   },
   /** The checks on work before it enters the named place, and keeping work off the task branch. `passOn` goes to `taskCheckoutCarry`. */
   uncarryableWork: {
-    // Fails the task and leaves the checkout, where the decision asks for the worktree to be set aside
-    checkoutUnreadable: lagging("uncarryable", "0485 決定1", 4536),
-    copyOverLimit: decided("passOn", "0477 決定6"),
-    ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "host", "unclassified"),
+    ...cells(decided("uncarryable", "0485 決定1"), "checkoutUnreadable", "copyOverLimit", "host"),
+    ...cells(decided("passOn", "0485 決定1"), "namedPlaceSide", "gitTool", "unclassified"),
     ...cells(
       unreached("passOn"),
       "remoteSide", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved",
       "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
     ),
   },
-  /** Setting aside the worktree of a checkout whose repository cannot be read. `passOn` goes to `taskCheckoutRelease`, or refuses the answer that
+  /** Setting aside the worktree when the board cannot carry the work. `passOn` goes to `taskCheckoutRelease`, or refuses the answer that
    *  sets it aside again. */
   worktreeSetAside: {
     // A family sent here needs a word of its own in `heldCauseOf`, which calls every other failure `untreeable`

@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { markNamedPlace } from "../src/belonging-mark.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventKind, listEvents } from "../src/events.js";
-import { CheckoutHostError, CopyOverLimitError, GitToolError } from "../src/git.js";
+import { CheckoutHostError, CheckoutUnreadableError, CopyOverLimitError, GitToolError } from "../src/git.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { getTask, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
@@ -237,24 +237,17 @@ it("ブランチ外の作業の取り置きが名前の場所の側か型の無�
   });
 });
 
-it("ブランチ外の作業の取り置きが host の失敗で落ちれば、運べない作業でなく worktree の取り置きへ段を下げ、上限を超える写しで落ちれば取り分の停止になる", async () => {
-  const scene = await beyondBranch("release-keep-host");
+it.each([new CheckoutUnreadableError("bad origin"), HOST, OVER_LIMIT])("a failed set-aside beyond the branch falls back to the worktree (%s)", async (failure) => {
+  const scene = await beyondBranch("release-keep-worker");
   const { db, named, task, place } = scene;
+  failRead(db, "worker_spawned", failure);
 
-  thenTakenBack(db, () => {
-    failRead(db, "worker_spawned", HOST);
-    releaseWorkspace(db, place, task, NOW);
-    // the set-aside of the worktree meets the same failure, so the board holds the checkout
-    expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "host" })]);
-    expect(checkoutEvents(scene).map(({ kind }) => kind)).not.toContain("task_checkout_release_failed");
-    expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
-  });
-  thenTakenBack(db, () => {
-    failRead(db, "worker_spawned", OVER_LIMIT);
-    releaseWorkspace(db, place, task, NOW);
-    expect(checkoutEvents(scene)).toEqual([expect.objectContaining({ kind: "task_checkout_over_copy_limit", limit: OVER_LIMIT.limit })]);
-    expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
-  });
+  releaseWorkspace(db, place, task, NOW);
+
+  // The same failure also prevents the worktree from being set aside.
+  expect(heldEvents(db, task.id)).toHaveLength(1);
+  expect(checkoutEvents(scene).map(({ kind }) => kind)).toContain("task_checkout_released");
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
 // ADR 0485 決定1・2

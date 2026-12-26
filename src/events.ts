@@ -1000,8 +1000,8 @@ export function keptRefKind(taskId: string, pickup: number, ref: string): KeptRe
 /** 種類の ref を書く段。 */
 export const keptRefStage = (kind: KeptRefKind): "first" | "second" => (kind === "worktree" || kind === "worktree_nested" ? "second" : "first");
 
-/** 盤面が checkout を持つことになった出口(ADR 0485 決定1)—— 今は読めない `.git`(時間上限を含む)だけ。 */
-export type HeldExit = "unreadable";
+/** 盤面が checkout を持つことになった出口(ADR 0485 決定1)。 */
+export type HeldExit = "unreadable" | "uncarryable";
 
 /** worktree だけの取り置きが落ちた原因(ADR 0485 決定2)。 */
 export type HeldCause = "time_limit" | "untreeable" | "strict_check" | "over_limit" | "host";

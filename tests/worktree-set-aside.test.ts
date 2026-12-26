@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -566,6 +566,40 @@ it("worktree の取り置きを名前の場所へ運ぶ段が落ちれば、段�
   expect(git(named.path, "show", `${keptWorktreeRef(task.id, pickup)}:wip.txt`)).toBe("in progress");
   expect(existsSync(place.path)).toBe(false);
   expect(keptQuestions(db, task.id)).toHaveLength(1);
+});
+
+it("accepting a workspace repair finishes an owed release when both stages time out", async () => {
+  const { named, task, place } = await pickedUp("owed-readable-timeout", { running: false });
+  quarantineWorkspace(db, named.name, new Error("release interrupted"), NOW);
+  NOT_KEPT.time_limit.arrange(place, named);
+
+  await answerWorkspaceQuarantine(named, place);
+
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  expect(latestEventOfTask(db, task.id, "task_checkout_held")?.payload).toMatchObject({ cause: "time_limit", exit: "uncarryable" });
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")).toBeDefined();
+  expect(existsSync(place.path)).toBe(true);
+});
+
+it("a release stopped after holding the checkout keeps one question when git becomes readable again", async () => {
+  const { named, task, place } = await pickedUp("held-readable-retry", { running: false });
+  nestedRepo(join(place.path, "scaffold"));
+  leaveUntreeablePath(join(place.path, "scaffold"));
+  const dotGit = join(place.path, ".git");
+  const saved = join(dirname(place.path), "saved.git");
+  renameSync(dotGit, saved);
+  db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_released' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
+  releaseWorkspace(db, place, task, NOW);
+  db.exec("DROP TRIGGER stop_release");
+  expect(latestEventOfTask(db, task.id, "task_checkout_held")).toBeDefined();
+  renameSync(saved, dotGit);
+  rmSync(join(place.path, "scaffold", "git~1"), { recursive: true });
+
+  await answerWorkspaceQuarantine(named, place);
+
+  expect(keptQuestions(db, task.id)).toHaveLength(1);
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")).toBeDefined();
+  expect(existsSync(join(place.path, "scaffold", "untracked.txt"))).toBe(true);
 });
 
 it.each([

@@ -242,7 +242,7 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     await callAsTask(board, task.id, "escalate", ESCALATION);
     board.worker.exit(task.id);
     await settle(board);
-    expect(await kindsOf(board, task.id)).toContain("task_checkout_release_failed");
+    expect(await kindsOf(board, task.id)).toContain("task_checkout_beyond_branch_kept");
     return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [] };
   },
   // ADR 0369 決定6・7: 名前の場所の事情で済まなかった解放を受理がやり直し、運んだ checkout を消せなければ回答は拒まれる
@@ -301,7 +301,7 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     execFileSync("mkfifo", [join(checkout, ".gitignore")]);
     await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
     await settle(board);
-    expect(await kindsOf(board, task.id)).toContain("task_checkout_release_failed");
+    expect(await kindsOf(board, task.id)).toContain("task_checkout_held");
     return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [] };
   },
   // ADR 0359 決定5: 完了の後に checkout が読めなければ観測を残して解放する
