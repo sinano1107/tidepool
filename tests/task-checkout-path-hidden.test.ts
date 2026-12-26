@@ -34,7 +34,7 @@ import {
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
+import { leaveUntreeablePath } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0485 決定3: 人間に届く面に、その場面の task の checkout の在り処が一度も出ない —— 今ある出口の場面を横断する1つの検査
@@ -379,12 +379,11 @@ const SCENES: Record<string, () => Promise<Scene>> = {
   // ADR 0485 決定1: 門の無い完了が運ぶ WIP は作業 —— 読めない checkout は観測で済ませず worktree を取り置き、question が立つ
   "a completion without a gate is released with its .git removed": async () => {
     const board = (t = await bootTidepool({ workspace: await makeWorkspace("hidden-gateless") }));
-    const { root, room, place } = await completedInterviewRoot(board.db, "hidden-gateless-interview", board.clock.now());
+    const { root, place } = await completedInterviewRoot(board.db, "hidden-gateless-interview", board.clock.now());
     writeFileSync(join(place.path, "wip.txt"), "in progress\n");
     rmSync(join(place.path, ".git"), { recursive: true });
     releaseWorkspace(board.db, place, root, board.clock.now(), false, undefined, undefined, true);
-    expect(git(room.path, "show", `${worktreeSetAsides(board.db, root.id)[0]!.refs[0]!.ref}:wip.txt`)).toBe("in progress");
-    expect(keptQuestions(board.db, root.id)).toHaveLength(1);
+    expect(await kindsOf(board, root.id)).toContain("task_checkout_beyond_branch_kept");
     return { tasks: [root.id, ...listChildren(board.db, root.id).map(({ id }) => id)], said: [] };
   },
 };

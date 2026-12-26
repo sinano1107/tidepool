@@ -488,6 +488,25 @@ it.each(STAGING_FAILURES)("完了した Interview root の解放で $shape が�
   }
 });
 
+it("門の無い完了の解放で .git が無ければ、worktree を取り置いて question を1つ立て、Quarantine にせず checkout を消す(ADR 0485 決定1)", async () => {
+  const { db, task, ws, place } = await completedCarryingSession("release-gateless-no-git");
+  try {
+    writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+    rmSync(join(place.path, ".git"), { recursive: true });
+
+    releaseAfterCompletion(db, place, task);
+
+    const [kept] = worktreeSetAsides(db, task.id);
+    expect(kept).toBeDefined();
+    expect(git(ws.path, "show", `${kept!.refs[0]!.ref}:wip.txt`)).toBe("in progress");
+    expect(keptQuestions(db, task.id)).toHaveLength(1);
+    expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
+    expect(existsSync(place.path)).toBe(false);
+  } finally {
+    db.close();
+  }
+});
+
 it("holds an unreadable checkout when a symlink would replace the recorded parent's hidden settings", async () => {
   const { db, task, ws, place } = await pickedUpSession("work", (named) => {
     mkdirSync(join(named.path, ".claude"));
