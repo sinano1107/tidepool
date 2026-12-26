@@ -5,7 +5,7 @@ import { getTask, listBoard } from "../src/tasks.js";
 import { releaseWorkspace, resolveExecutionWorkspace } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace, prepareAtPickup } from "./harness.js";
-import { convergeOn, finish, landingWork, mergeQuestions, openBoard, profile, pushPrHead, recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
+import { answerMergeQuestion, convergeOn, finish, landingWork, mergeQuestions, openBoard, profile, pushPrHead, recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 import { makeRegistry, setWorkspaceEntry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -44,7 +44,7 @@ async function queuedRoot({ opened = true } = {}) {
     const other = landingWork(db, clock, "reef");
     releaseWorkspace(db, await prepareAtPickup(db, resolve("reef"), other), getTask(db, other.id)!, clock.now());
   };
-  return { db, clock, github, landing, workspace, root: getTask(db, root.id)!, declareBranch, pickUpAnother };
+  return { db, clock, github, landing, resolve, workspace, root: getTask(db, root.id)!, declareBranch, pickUpAnother };
 }
 
 it("宣言の branch が変わらなければ、キューの PR は tick で merge される(対照)", async () => {
@@ -68,6 +68,21 @@ it("開いた PR を持つ根を残して宣言の branch を変えると、tick
   ]);
   // 同じ観測に扱いを2つ作らない(ADR 0399 決定4): 開いている question は merge question だけ
   expect(listBoard(db).filter((q) => q.status === "todo").map((q) => q.question_pending_merge_pr)).toEqual([1]);
+});
+
+it("retargeted の merge question への人間の merge は、PR の base でない保護ブランチの新しさを問わずに merge する", async () => {
+  const { db, clock, github, landing, resolve, workspace, declareBranch, pickUpAnother } = await queuedRoot();
+  const clone = await tempDir("tidepool-reef-release-advanced-");
+  git(clone, "clone", "--branch", "release", workspace.repo!, ".");
+  commitWork(clone, "release.txt", "advanced\n");
+  git(clone, "push", "origin", "release");
+  declareBranch("release");
+  await pickUpAnother();
+  await landing.tick("auto_merge");
+
+  await answerMergeQuestion({ db, clock, github, landing, workspace: resolve("reef") });
+
+  expect(github.merged.map(({ number }) => number)).toEqual([1]);
 });
 
 it("GitHub で保護ブランチを改名して PR の base が付け替わり、宣言も新しい名前に直れば、tick は止まらず merge する", async () => {

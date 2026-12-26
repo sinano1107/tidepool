@@ -342,6 +342,9 @@ it.each<[Stage, string, string, Record<string, string>]>([
 
 it.each<[Stage, string, string, Record<string, string>]>([
   ["autoMergeTick", "無人 merge の tick", "logged", {
+    "名前の場所の側の失敗": "logged(決定 0529 決定1)",
+    "git の道具の失敗": "logged(決定 0529 決定1)",
+    "host の失敗": "logged(決定 0529 決定1)",
     "remote の側の失敗": "logged(決定 0229 決定3)",
     "止まりを立て済みの失敗": "logged(写し #3840)",
     "drift": "logged(写し #5112)",
