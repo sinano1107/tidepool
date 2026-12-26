@@ -6,6 +6,7 @@ import type { DraftClient } from "./draft.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import type { RegisterThroughHumanDoorDeps, SubmitAnswerDeps } from "./human-verbs.js";
+import type { IssueContentCache } from "./issue-view.js";
 import type { Landing } from "./landing.js";
 import type { ProfileAdmin } from "./profile-create.js";
 import type { QuarantineChecks, QuarantineResolvers } from "./quarantine.js";
@@ -37,7 +38,9 @@ export interface HumanSurfaceDeps {
   /** The GitHub-facing seam (issue #19), reused here for the merge dial's
    *  CI-check-then-merge (issue #11). Absent → same as no workspace. */
   github?: GitHubClient;
-  /** 登録の扉が issue を読んだことを知らせる口。HTTP の `issueContent` の `invalidate` —— 省けば WebUI が古い本文を出し続けるので必須。 */
+  /** 表示のために issue を読む cache —— HTTP の行の本文と、両方の口の待っている相手の一覧(ADR 0528 決定8)。 */
+  issueContent: IssueContentCache;
+  /** 登録の扉が issue を読んだことを知らせる口。`issueContent` の `invalidate` —— 省けば WebUI が古い本文を出し続けるので必須。 */
   issueReadRecorded: NonNullable<RegisterThroughHumanDoorDeps["issueReadRecorded"]>;
   githubAuth?: GitHubAuth;
   landing: Landing;

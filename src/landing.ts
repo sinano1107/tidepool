@@ -899,6 +899,12 @@ export function landingState(db: Db, task: Pick<Task, "id" | "type" | "workspace
   return latestEventOfTask(db, task.id, "auto_merge_withdrawn") ? "withdrawn" : null;
 }
 
+/** 完了した task の成果がまだ着地していないか —— `landingState` の null は、着地を待つ task と、運ぶものが無いか親と一緒に着地して終わった
+ *  task の両方なので、これで分ける。PR の決着(閉じたものも含む)を記録した根は待たない。 */
+export function yetToLand(db: Db, taskId: string): boolean {
+  return rootPrOutcome(db, taskId) === null && db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${landingUnendedSql("t")}`).get(taskId) !== undefined;
+}
+
 /** 収束の根の候補の id を rowid の順(祖先が子孫より先)に返す —— SQL だけで、git は読まない。候補を SQL で先に絞り、
  *  lineage は候補にだけ解く(`landingRootOf`)ので、1回の git の呼び出しの数は着地の終わっていない木の大きさに比例し、
  *  盤面の歴史の長さには比例しない。候補は着地がまだ終わっていない完了 task(`landingUnendedSql` —— 削除の扉が終える集合と同じ述語)のうち、

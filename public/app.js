@@ -426,7 +426,7 @@ function QueueScreen({ data, paused, onTogglePause, spendDown, onSpendDown, onFr
       const spend = spendDown[provider]?.[window2.window];
       return /* @__PURE__ */ React.createElement("div", { key: `${window2.window}:${window2.model ?? ""}`, style: { display: "flex", alignItems: "center", gap: 8, marginTop: 3, fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: window2.throttled ? "var(--coral-4)" : spend ? "var(--text-body)" : "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1, minWidth: 0 } }, window2.window, window2.model ? ` \xB7 ${window2.model}` : "", " \xB7 ", window2.usedPercent ?? "?", "% \xB7 ", spend ? spendDownText(spend) : `offset ${window2.offset}pt \xB7 ${window2.throttled ? `paced${window2.resumesAt ? ` until ${new Date(window2.resumesAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}` : "on pace"}`), spend !== void 0 && spendDownButton(provider, window2.window, spend, "spend down"));
     }), Object.entries(spendDown[provider] ?? {}).filter(([name, spend]) => (usage?.status === "observed" || spend) && !usage?.windows.some((window2) => window2.window === name)).map(([name, spend]) => /* @__PURE__ */ React.createElement("div", { key: name, style: { display: "flex", alignItems: "center", gap: 8, marginTop: 3, fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: spend ? "var(--text-body)" : "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1, minWidth: 0 } }, name, " \xB7 ", spend ? spendDownText(spend) : "idle"), spendDownButton(provider, name, spend, "spend down next window"))));
-  }))), /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 28 } }, /* @__PURE__ */ React.createElement(TpQueueList, { tasks: data.queue, onReorder, onFront, headId })), /* @__PURE__ */ React.createElement("h2", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, "Your tasks"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 12px" } }, "outside the queue \u2014 you have your own scheduler"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, data.humanTasks.length === 0 && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-muted)", margin: 0 } }, "none."), data.humanTasks.map((t) => /* @__PURE__ */ React.createElement(Card, { key: t.id, style: { display: "flex", alignItems: "center", gap: 10, padding: "12px 14px" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, t.id), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, fontSize: "var(--text-sm)", fontWeight: 500, color: "var(--text-heading)" } }, t.title), t.blocking && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--sun-4)" } }, "blocks ", t.blocking), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onDoneHuman(t.id), "aria-label": `done ${t.id}` }, "Done")))));
+  }))), /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 28 } }, /* @__PURE__ */ React.createElement(TpQueueList, { tasks: data.queue, onReorder, onFront, headId })), /* @__PURE__ */ React.createElement("h2", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, "Your tasks"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 12px" } }, "outside the queue \u2014 you have your own scheduler"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, data.humanTasks.length === 0 && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-muted)", margin: 0 } }, "none."), data.humanTasks.map((t) => /* @__PURE__ */ React.createElement(Card, { key: t.id, style: { display: "flex", alignItems: "center", gap: 10, padding: "12px 14px" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, t.id), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, fontSize: "var(--text-sm)", fontWeight: 500, color: "var(--text-heading)" } }, t.title, t.waiting && /* @__PURE__ */ React.createElement("span", { style: { display: "block", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", fontWeight: 400, color: "var(--text-muted)", overflowWrap: "anywhere" } }, t.waiting)), t.blocking && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--sun-4)" } }, "blocks ", t.blocking), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onDoneHuman(t.id), "aria-label": `done ${t.id}` }, "Done")))));
 }
 
 // webui/triage-screen.tsx
@@ -4313,6 +4313,15 @@ const BLOCKING_ROOT_DETAIL_COPY = {
   pr_closed: (pr, root) => /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: PR #", pr, " of ", root, " was closed outside the board. Reopen the PR on GitHub and merge it \u2014 once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task."),
   landing_ended: (pr, root) => /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: landing of ", root, " was ended with PR #", pr, " left as it was. Cancel this task; register the work again if it is still wanted.")
 };
+const waitedForText = (waited) => {
+  if (waited.reason === "unreadable") return `${waited.count} ${waited.count === 1 ? "issue" : "issues"} the board cannot read`;
+  const { repo, number, task } = waited;
+  if (!task) return `${repo}#${number} (no task on the board)`;
+  if (task.status !== "done") return `${repo}#${number} (${task.status})`;
+  const landing = task.landing_state ? LANDING_STATE_COPY[task.landing_state] : task.yet_to_land ? "waiting to land" : "nothing left to land";
+  return `${repo}#${number} (done \xB7 ${landing}${task.yet_to_land ? "" : ", issue still open"})`;
+};
+const waitingOnText = (waiting) => waiting && `waits for ${waiting.map(waitedForText).join(", ")}`;
 const DELIVERY_STOP_DETAIL_COPY = (question) => /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for work the board stopped delivering to this branch. Answer ", question, " to retry or discard that work.");
 class ApiError extends Error {
   status;
@@ -4519,10 +4528,10 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     risk: !!t.risk_flag,
     blocked: t.status === "blocked",
     // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
-    // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)—— と、issue の版の承認 question による held(理由つき)。
+    // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question による held(理由つき)。
     // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
     skipped: t.status === "skipped",
-    skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : void 0,
+    skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : waitingOnText(t.waiting_on),
     heldReason: t.status === "held" && t.awaiting_issue_version ? "issue version awaits approval" : void 0,
     frontInserted: RECENT_FRONTS.has(t.id),
     flash: RECENT_FRONTS.has(t.id)
@@ -4666,7 +4675,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     // human 宛ての未決着タスクは /api/your-tasks が持つ (issue #301) — 実行キューと
     // 同じく行集合の出所はサーバ1箇所で、blocking(この行が塞いでいる親)も
     // ADR 0049 の述語をサーバが当てた答えをそのまま運ぶ
-    humanTasks: yourTasks.map((t) => ({ id: t.id, title: liveTitle(t), blocking: t.blocking })),
+    humanTasks: yourTasks.map((t) => ({ id: t.id, title: liveTitle(t), blocking: t.blocking, waiting: waitingOnText(t.waiting_on) })),
     slot,
     pollFailureMeta,
     issueExpansionFailureMeta,
@@ -4778,6 +4787,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   const [humanStops, setHumanStops] = React.useState([]);
   const [workbench, setWorkbench] = React.useState(null);
   const [blockingRoot, setBlockingRoot] = React.useState(null);
+  const [waitingOn, setWaitingOn] = React.useState([]);
   const [deliveryStop, setDeliveryStop] = React.useState(null);
   const [origin, setOrigin] = React.useState(null);
   const [placedRoots, setPlacedRoots] = React.useState([]);
@@ -4787,6 +4797,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setHumanStops([]);
     setWorkbench(null);
     setBlockingRoot(null);
+    setWaitingOn([]);
     setDeliveryStop(null);
     setOrigin(null);
     setPlacedRoots([]);
@@ -4797,6 +4808,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
       setOrigin(full.origin_task_id);
       setPlacedRoots(full.placed_roots);
       setBlockingRoot(full.blocking_root ?? null);
+      setWaitingOn(full.waiting_on ?? []);
       setDeliveryStop(full.delivery_stopped_by);
       if (full.workbench) setWorkbench({ path: full.workbench, commands: full.workbench_commands ?? [] });
       if (task.type === "interview") setInterview({ room: full.interview_room ?? "not opened yet", head: full.posed_head ?? "not posed yet" });
@@ -4804,7 +4816,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     });
   }, [task.id]);
   const meta = { fontSize: "var(--text-2xs)", fontFamily: "var(--font-mono)", color: "var(--text-muted)", margin: "0 0 8px", overflowWrap: "anywhere" };
-  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", display: "flex", flexDirection: "column", gap: 10 } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, task.title), /* @__PURE__ */ React.createElement("p", { style: meta }, task.id, " \xB7 ", task.type), review && /* @__PURE__ */ React.createElement("p", { style: meta }, review), humanStops.map((row) => /* @__PURE__ */ React.createElement("p", { key: row.id, style: meta }, "stopped by human \xB7 ", row.reason, row.cause && ` \xB7 ${row.cause}: ${row.evidence}`)), origin && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "origin" }, "placed from ", /* @__PURE__ */ React.createElement(IdChip, { id: origin, style: { display: "inline-block", verticalAlign: "bottom" } })), placedRoots.map((root) => /* @__PURE__ */ React.createElement("p", { key: root.id, style: meta, "data-testid": "placed-root" }, "placed in another workspace \xB7 ", /* @__PURE__ */ React.createElement(IdChip, { id: root.id, style: { display: "inline-block", verticalAlign: "bottom" } }), " ", root.title, " \xB7 ", root.status)), interview && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "interview-room" }, "interview room: ", interview.room, /* @__PURE__ */ React.createElement("br", null), "posed head: ", interview.head), blockingRoot && /* @__PURE__ */ React.createElement("p", { style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "blocking-root" }, BLOCKING_ROOT_DETAIL_COPY[blockingRoot.kind](blockingRoot.pr_number, /* @__PURE__ */ React.createElement(IdChip, { id: blockingRoot.task_id, style: { display: "inline-block", verticalAlign: "bottom" } }))), deliveryStop && /* @__PURE__ */ React.createElement("p", { style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "delivery-stop" }, DELIVERY_STOP_DETAIL_COPY(/* @__PURE__ */ React.createElement(IdChip, { id: deliveryStop, style: { display: "inline-block", verticalAlign: "bottom" } }))), workbench && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { style: meta }, "workbench: ", workbench.path), workbench.commands.map((command) => /* @__PURE__ */ React.createElement("div", { key: command, style: { display: "flex", alignItems: "center", gap: 8 } }, /* @__PURE__ */ React.createElement("code", { style: { ...meta, margin: 0, flex: 1, userSelect: "all" } }, command), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", "aria-label": `copy ${command}`, onClick: () => {
+  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", display: "flex", flexDirection: "column", gap: 10 } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, task.title), /* @__PURE__ */ React.createElement("p", { style: meta }, task.id, " \xB7 ", task.type), review && /* @__PURE__ */ React.createElement("p", { style: meta }, review), humanStops.map((row) => /* @__PURE__ */ React.createElement("p", { key: row.id, style: meta }, "stopped by human \xB7 ", row.reason, row.cause && ` \xB7 ${row.cause}: ${row.evidence}`)), origin && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "origin" }, "placed from ", /* @__PURE__ */ React.createElement(IdChip, { id: origin, style: { display: "inline-block", verticalAlign: "bottom" } })), placedRoots.map((root) => /* @__PURE__ */ React.createElement("p", { key: root.id, style: meta, "data-testid": "placed-root" }, "placed in another workspace \xB7 ", /* @__PURE__ */ React.createElement(IdChip, { id: root.id, style: { display: "inline-block", verticalAlign: "bottom" } }), " ", root.title, " \xB7 ", root.status)), interview && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "interview-room" }, "interview room: ", interview.room, /* @__PURE__ */ React.createElement("br", null), "posed head: ", interview.head), blockingRoot && /* @__PURE__ */ React.createElement("p", { style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "blocking-root" }, BLOCKING_ROOT_DETAIL_COPY[blockingRoot.kind](blockingRoot.pr_number, /* @__PURE__ */ React.createElement(IdChip, { id: blockingRoot.task_id, style: { display: "inline-block", verticalAlign: "bottom" } }))), waitingOn.map((waited) => /* @__PURE__ */ React.createElement("p", { key: waitedForText(waited), style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "waiting-on" }, "waits for ", waitedForText(waited), waited.reason === "open" && waited.task && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", /* @__PURE__ */ React.createElement(IdChip, { id: waited.task.id, style: { display: "inline-block", verticalAlign: "bottom" } })))), deliveryStop && /* @__PURE__ */ React.createElement("p", { style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "delivery-stop" }, DELIVERY_STOP_DETAIL_COPY(/* @__PURE__ */ React.createElement(IdChip, { id: deliveryStop, style: { display: "inline-block", verticalAlign: "bottom" } }))), workbench && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { style: meta }, "workbench: ", workbench.path), workbench.commands.map((command) => /* @__PURE__ */ React.createElement("div", { key: command, style: { display: "flex", alignItems: "center", gap: 8 } }, /* @__PURE__ */ React.createElement("code", { style: { ...meta, margin: 0, flex: 1, userSelect: "all" } }, command), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", "aria-label": `copy ${command}`, onClick: () => {
     navigator.clipboard?.writeText(command).catch(() => {
     });
   } }, "Copy")))), task.status === "in_progress" ? /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onStop }, "Stop session") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onAddChild }, "Add child"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onPlace }, "Place in another workspace"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onEdit }, "Edit")), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onCancel }, "Cancel task"), issueTexts.map((text) => /* @__PURE__ */ React.createElement("div", { key: text.url ?? text.part, "data-testid": "issue-text" }, /* @__PURE__ */ React.createElement("p", { style: { ...meta, margin: "0 0 2px" } }, text.heading, text.awaiting_approval ? " \xB7 awaiting approval" : !text.delivered && " \xB7 not delivered to the worker"), text.url && /* @__PURE__ */ React.createElement("p", { style: { ...meta, margin: "0 0 2px", overflowWrap: "anywhere" } }, text.url), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: text.delivered ? "var(--text-secondary)" : "var(--text-muted)" } }, text.text))), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, onClick: onClose }, "Close"));
@@ -5267,12 +5279,12 @@ function App() {
       say("danger", "failed to close triage session", String(err.message || err));
     }
   };
-  const sayPollFired = (fresh, id) => {
+  const sayPollFired = (fresh, shown) => {
     if (fresh.pickupHalt) {
       const { kind, msg, detail } = fresh.pickupHalt.toast;
       say(kind, msg, detail);
     } else {
-      say("success", "moved to front \u2014 immediate poll fired", id);
+      say("success", "moved to front \u2014 immediate poll fired", shown);
     }
   };
   const moveFront = async (id) => {
@@ -5280,8 +5292,10 @@ function App() {
       const { poll_fired } = await api("POST /api/tasks/:id/move", { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      if (poll_fired) sayPollFired(fresh, id);
-      else say("info", "moved to front", "reordered only \u2014 press \u2191 again to run it now");
+      const row = fresh.queue.find((t) => t.id === id);
+      const skipped = row?.skipped ? row.skipReason ? `skipped \xB7 ${row.skipReason}` : "skipped" : void 0;
+      if (poll_fired) sayPollFired(fresh, skipped ?? id);
+      else say("info", "moved to front", skipped ?? "reordered only \u2014 press \u2191 again to run it now");
     } catch (err) {
       say("danger", "move failed", String(err.message || err));
     }

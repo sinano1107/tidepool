@@ -50,6 +50,17 @@ const BLOCKING_ROOT_DETAIL_COPY = {
   pr_closed: (pr: number, root: React.ReactNode) => <>Will not run: PR #{pr} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.</>,
   landing_ended: (pr: number, root: React.ReactNode) => <>Will not run: landing of {root} was ended with PR #{pr} left as it was. Cancel this task; register the work again if it is still wanted.</>,
 } satisfies Record<NonNullable<import('../src/wire-contract').QueueTask['blocking_root']>['kind'], (pr: number, root: React.ReactNode) => React.ReactNode>;
+type WaitedFor = import('../src/wire-contract').WaitedFor;
+/** 待っている相手の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態までを言い、その id は詳細だけが添える。 */
+const waitedForText = (waited: WaitedFor): string => {
+  if (waited.reason === 'unreadable') return `${waited.count} ${waited.count === 1 ? 'issue' : 'issues'} the board cannot read`;
+  const { repo, number, task } = waited;
+  if (!task) return `${repo}#${number} (no task on the board)`;
+  if (task.status !== 'done') return `${repo}#${number} (${task.status})`;
+  const landing = task.landing_state ? LANDING_STATE_COPY[task.landing_state] : task.yet_to_land ? 'waiting to land' : 'nothing left to land';
+  return `${repo}#${number} (done · ${landing}${task.yet_to_land ? '' : ', issue still open'})`;
+};
+const waitingOnText = (waiting: WaitedFor[] | undefined) => waiting && `waits for ${waiting.map(waitedForText).join(', ')}`;
 /** 盤面のバグが配達を止めた書く先の持ち主の詳細の文(ADR 0492 決定9)。`question` は question の id のチップ。塞ぐ根の種類の表に鍵を持たないので並べて置く。 */
 const DELIVERY_STOP_DETAIL_COPY = (question: React.ReactNode) => <>Waits for work the board stopped delivering to this branch. Answer {question} to retry or discard that work.</>;
 /** assignee 名 → アイコン(GET /api/registry/candidates、issue #52)。 */
@@ -378,10 +389,10 @@ function mapData(
       assigneeIcon: t.assignee ? icons[t.assignee] : undefined, risk: !!t.risk_flag,
       blocked: t.status === 'blocked',
       // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
-      // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)—— と、issue の版の承認 question による held(理由つき)。
+      // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question による held(理由つき)。
       // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
       skipped: t.status === 'skipped',
-      skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : undefined,
+      skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : waitingOnText(t.waiting_on),
       heldReason: t.status === 'held' && t.awaiting_issue_version ? 'issue version awaits approval' : undefined,
       frontInserted: RECENT_FRONTS.has(t.id), flash: RECENT_FRONTS.has(t.id),
     }));
@@ -521,7 +532,7 @@ function mapData(
     // human 宛ての未決着タスクは /api/your-tasks が持つ (issue #301) — 実行キューと
     // 同じく行集合の出所はサーバ1箇所で、blocking(この行が塞いでいる親)も
     // ADR 0049 の述語をサーバが当てた答えをそのまま運ぶ
-    humanTasks: yourTasks.map((t) => ({ id: t.id, title: liveTitle(t), blocking: t.blocking })),
+    humanTasks: yourTasks.map((t) => ({ id: t.id, title: liveTitle(t), blocking: t.blocking, waiting: waitingOnText(t.waiting_on) })),
     slot, pollFailureMeta, issueExpansionFailureMeta, pickupHalt, running: !!running, paused: !!paused,
     triageActive: halts.some((h) => h.kind === 'triage'),
     // Spend-down (ADR 0143 / 0260) — Provider × 窓ごとの盤面状態応答から素通し
@@ -705,6 +716,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   const [workbench, setWorkbench] = React.useState<{ path: string; commands: string[] } | null>(null);
   // ADR 0413 決定3: この task を走らせない根 —— 詳細だけが運ぶ
   const [blockingRoot, setBlockingRoot] = React.useState<WireContract['GET /api/tasks/:id']['blocking_root'] | null>(null);
+  const [waitingOn, setWaitingOn] = React.useState<WaitedFor[]>([]);
   // ADR 0492 決定9: この task のブランチへの配達を止めた question —— 詳細だけが運ぶ
   const [deliveryStop, setDeliveryStop] = React.useState<string | null>(null);
   // ADR 0384 決定3: 分解元つきの根なら分解元、分解元ならそこから置いた根 —— 詳細だけが運ぶ
@@ -717,6 +729,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setHumanStops([]);
     setWorkbench(null);
     setBlockingRoot(null);
+    setWaitingOn([]);
     setDeliveryStop(null);
     setOrigin(null);
     setPlacedRoots([]);
@@ -728,6 +741,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         setOrigin(full.origin_task_id);
         setPlacedRoots(full.placed_roots);
         setBlockingRoot(full.blocking_root ?? null);
+        setWaitingOn(full.waiting_on ?? []);
         setDeliveryStop(full.delivery_stopped_by);
         if (full.workbench) setWorkbench({ path: full.workbench, commands: full.workbench_commands ?? [] });
         if (task.type === 'interview') setInterview({ room: full.interview_room ?? 'not opened yet', head: full.posed_head ?? 'not posed yet' });
@@ -757,6 +771,12 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
           {BLOCKING_ROOT_DETAIL_COPY[blockingRoot.kind](blockingRoot.pr_number, <IdChip id={blockingRoot.task_id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
         </p>
       )}
+      {waitingOn.map((waited) => (
+        <p key={waitedForText(waited)} style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="waiting-on">
+          waits for {waitedForText(waited)}
+          {waited.reason === 'open' && waited.task && <> <IdChip id={waited.task.id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} /></>}
+        </p>
+      ))}
       {deliveryStop && (
         <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="delivery-stop">
           {DELIVERY_STOP_DETAIL_COPY(<IdChip id={deliveryStop} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
@@ -1452,12 +1472,12 @@ function App() {
   };
 
   // 撃ったかは盤面だけが知る(ADR 0524 決定5)—— 撃っても盤面が止まっていれば、toast は止まりを言う(ADR 0058)
-  const sayPollFired = (fresh: Awaited<ReturnType<typeof refresh>>, id: string) => {
+  const sayPollFired = (fresh: Awaited<ReturnType<typeof refresh>>, shown: string) => {
     if (fresh.pickupHalt) {
       const { kind, msg, detail } = fresh.pickupHalt.toast;
       say(kind, msg, detail);
     } else {
-      say('success', 'moved to front — immediate poll fired', id);
+      say('success', 'moved to front — immediate poll fired', shown);
     }
   };
 
@@ -1466,8 +1486,11 @@ function App() {
       const { poll_fired } = await api('POST /api/tasks/:id/move', { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      if (poll_fired) sayPollFired(fresh, id);
-      else say('info', 'moved to front', 'reordered only — press ↑ again to run it now');
+      // skipped の行は、もう一度押しても走らない —— 行と同じ理由を言う
+      const row = fresh.queue.find((t) => t.id === id);
+      const skipped = row?.skipped ? (row.skipReason ? `skipped · ${row.skipReason}` : 'skipped') : undefined;
+      if (poll_fired) sayPollFired(fresh, skipped ?? id);
+      else say('info', 'moved to front', skipped ?? 'reordered only — press ↑ again to run it now');
     } catch (err) {
       say('danger', 'move failed', String((err as Error).message || err));
     }
