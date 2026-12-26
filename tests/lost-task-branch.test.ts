@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
@@ -15,7 +15,7 @@ import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, dropWorkspaceState, excludeWorkspaceProjectSettings, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, restedInterviewRoom, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, keptEvents as keptWorkEvents, leaveUntreeablePath, loseTaskBranch, releaseStoppedBefore } from "./kept-work-fixture.js";
 import { attachUnsettledChild, catchUpConflictRoot, commitThroughTaskCheckout, completeThroughTaskCheckout, convergeOn, failPrepareOnce, fellMergeBackResolver, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -43,6 +43,12 @@ vi.mock("../src/git.js", async (importOriginal) => {
       gitCalls.push(call[1]);
       return actual.gitReporting(...call);
     },
+    // The baseline comparison lists the refs through this runner.
+    everyRef: (...call: Parameters<typeof actual.everyRef>) => {
+      const result = actual.everyRef(...call);
+      afterGit.run?.(call[0], ["for-each-ref", call[1] ?? ""]);
+      return result;
+    },
   };
 });
 /** `run` の間に、`taskIds` のどれかの `task/<id>` を名指した git の呼び出し。 */
@@ -68,6 +74,17 @@ function afterGitOperation(matches: (cwd: string, args: string[]) => boolean, ru
     run();
   };
   onTestFinished(() => { afterGit.run = undefined; });
+}
+
+/** After the baseline comparison has listed the refs of `path`, before anything reads the copy source. */
+function afterBaselineComparison(path: string, run: () => void): void {
+  afterGitOperation((cwd, args) => cwd === path && args[0] === "for-each-ref" && args[1]!.includes("symref="), run);
+}
+
+/** After the copy source is compared with the baseline and the checkout or workbench under `base` is initialised, before it fetches the source. */
+function beforeCopyFetch(base: string, run: () => void): void {
+  const root = realpathSync(base);
+  afterGitOperation((cwd, args) => cwd.startsWith(`${root}/`) && args[0] === "init", run);
 }
 
 /** After the task checkout or workbench is populated, between baseline comparison and fixing. */
@@ -188,6 +205,9 @@ function seedThroughBoard(b: Board, taskId: string, sha: string): void {
   fillEmptyWorkspace(b.db, taskId, b.ws.name);
   recordTaskBranchCreated(b.db, taskId, sha, b.ws.name);
 }
+
+/** The stored baseline rows of the named place, as written. */
+const baselineRows = (db: Db, name: string) => db.prepare("SELECT ref_snapshot FROM workspace_state WHERE name = ?").pluck().get(name) as string;
 
 const lineageOf = (b: Board, task: Task) => resolveTaskBranchLineage(b.db, b.ws, getTask(b.db, task.id)!, () => b.clock.now());
 const accepted = (b: Board) => quarantineQuestion(b.db, "workspace", b.ws.name) === undefined;
@@ -1653,20 +1673,32 @@ it.each(["first creation", "recreation"])("pickup records the branch left by int
   expect(taskBranchLostInForce(b.db, task.id)).toBeUndefined();
 });
 
-it("pickup accepts the new ref value while creation is still announced in the baseline (ADR 0428 decision 1)", async () => {
+it.each([
+  { state: "accepts the new ref value", operation: "creation", written: true },
+  { state: "creates the absent ref", operation: "creation", written: false },
+  { state: "creates the absent ref", operation: "recreation", written: false },
+])("pickup $state while $operation is still announced in the baseline (ADR 0428 decision 1)", async ({ operation, written }) => {
   const b = await seededBoard("announced-task-branch");
   const task = work(b, "root");
+  if (operation === "recreation") {
+    await commitThrough(b, task, "root.txt");
+    await giveUp(b, task.id);
+    expect(taskBranchLostInForce(b.db, task.id)).toBeDefined();
+  }
+  const created = createdShas(b, task);
   const ref = `refs/heads/task/${task.id}`;
   const main = git(b.ws.path, "rev-parse", "main");
   afterTaskCopy(b, () => {
     const allowFold = dropBoardBeforeFold(b.db, { foldOnly: true });
-    expect(() => boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, main, () => git(b.ws.path, "update-ref", ref, main))).toThrow("the board dropped");
+    expect(() => boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, main, () => { if (written) git(b.ws.path, "update-ref", ref, main); })).toThrow("the board dropped");
     allowFold();
+    expect(baselineRows(b.db, b.ws.name).split("\n")).toContain(`|${main} ${ref}`);
   });
 
-  const place = await pickUp(b, task);
+  const place = await pickUp(b, getTask(b.db, task.id)!);
 
-  expect(createdShas(b, task)).toEqual([main]);
+  expect(createdShas(b, task)).toEqual([...created, main]);
+  expect(git(b.ws.path, "rev-parse", ref)).toBe(main);
   expect(git(place.path, "rev-parse", "HEAD")).toBe(main);
 });
 
@@ -1925,6 +1957,192 @@ it.each([
   expect(existsSync(join(b.ws.path, ".git", "refs", "heads", "task", parent.id))).toBe(false);
   expect(git(b.ws.path, "for-each-ref", target)).toBe("");
   expect(createdShas(b, task)).toEqual([]);
+});
+
+it("pickup names the moved ancestor above a dangling lower ref (ADR 0414 decision 9)", async () => {
+  const b = await seededBoard("moved-above-dangling");
+  const parent = work(b, "parent", { workspace: undefined });
+  const task = work(b, "child", { parent_id: parent.id });
+  let moved: string | undefined;
+  afterTaskCopy(b, () => {
+    moved = humanMoves(b, parent.id);
+    git(b.ws.path, "symbolic-ref", `refs/heads/task/${task.id}`, "refs/heads/missing");
+  });
+
+  const refusal: unknown = await pickUp(b, task).catch((err: unknown) => err);
+
+  expect(refusal).toBeInstanceOf(RefsMovedError);
+  expect((refusal as Error).message).toContain(`was: absent refs/heads/task/${parent.id}, now: ${moved} refs/heads/task/${parent.id}`);
+});
+
+/** A human deletes `task/<id>` outside the board. */
+const humanDeletes = (path: string, taskId: string) => { git(path, "update-ref", "-d", `refs/heads/task/${taskId}`); };
+
+/** `task` is picked up while the branch of `gone` is deleted. */
+type Vanishing = { b: Board; gone: Task; task: Task };
+
+/** A review whose repair is done, so its next pickup inspects the repair. */
+async function inspecting(name: string): Promise<Vanishing> {
+  const b = await board(name);
+  const task = work(b, "audit", { type: "review" });
+  releaseWorkspace(b.db, await pickUp(b, task), getTask(b.db, task.id)!, b.clock.now());
+  const [repair] = decomposeTaskViaWorker(b.db, getTask(b.db, task.id)!, { reason: "repair the findings", children: [{ title: "repair", purpose: "why", completion_criteria: "done" }] }, "deckhand", b.clock.now());
+  return { b, gone: await completeThrough(b, repair!, "repair.txt"), task };
+}
+
+const VANISHING = {
+  "its own branch": async () => {
+    const b = await board("vanished-own");
+    const task = await commitThrough(b, work(b, "root"), "root.txt");
+    return { b, gone: task, task };
+  },
+  "the branch of its unsettled parent": async () => {
+    const b = await board("vanished-parent");
+    const gone = await commitThrough(b, work(b, "parent"), "parent.txt");
+    return { b, gone, task: work(b, "child", { parent_id: gone.id }) };
+  },
+  "the branch of its unsettled parent on a repeat pickup": async () => {
+    const b = await board("vanished-parent-repeat");
+    const gone = await commitThrough(b, work(b, "parent"), "parent.txt");
+    return { b, gone, task: await commitThrough(b, work(b, "child", { parent_id: gone.id }), "child.txt") };
+  },
+  "the branch of its done parent that has not landed": async () => {
+    const b = await board("vanished-done-parent");
+    const parent = work(b, "parent");
+    const task = work(b, "child", { parent_id: parent.id });
+    return { b, gone: await completeThrough(b, parent, "parent.txt"), task };
+  },
+  "the branch its review reads": async () => {
+    const b = await board("vanished-reviewed");
+    const gone = await completeThrough(b, work(b, "parent"), "parent.txt", false);
+    return { b, gone, task: listChildren(b.db, gone.id).find(({ type }) => type === "review")! };
+  },
+  "the branch of the repair it inspects": () => inspecting("vanished-repair"),
+  "the branch of the landed repair it inspects": async () => {
+    const vanishing = await inspecting("vanished-landed-repair");
+    const { b, gone } = vanishing;
+    appendEvent(b.db, { taskId: gone.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: git(b.ws.path, "rev-parse", "main") }, at: b.clock.now() });
+    return vanishing;
+  },
+} satisfies Record<string, () => Promise<Vanishing>>;
+
+const BEFORE_COPY = "before the copy was made";
+const BEFORE_FIXING = "before the task branch was fixed";
+
+it.each([
+  { whose: "its own branch", moment: "comparison", stage: BEFORE_COPY },
+  { whose: "its own branch", moment: "check of the copy source", stage: BEFORE_FIXING },
+  { whose: "its own branch", moment: "copy", stage: BEFORE_FIXING },
+  { whose: "the branch of its unsettled parent", moment: "comparison", stage: BEFORE_COPY },
+  { whose: "the branch of its unsettled parent on a repeat pickup", moment: "copy", stage: BEFORE_FIXING },
+  { whose: "the branch of its done parent that has not landed", moment: "comparison", stage: BEFORE_COPY },
+  { whose: "the branch its review reads", moment: "comparison", stage: BEFORE_COPY },
+  { whose: "the branch of the repair it inspects", moment: "comparison", stage: BEFORE_COPY },
+  { whose: "the branch of the landed repair it inspects", moment: "comparison", stage: BEFORE_COPY },
+] as const)("pickup stops when $whose disappears after the $moment, writes nothing, and the baseline can restore it (ADR 0414 decision 9 / ADR 0064 decision 2)", async ({ whose, moment, stage }) => {
+  const { b, gone, task } = await VANISHING[whose]();
+  const ref = `refs/heads/task/${gone.id}`;
+  const value = git(b.ws.path, "rev-parse", ref);
+  const created = listEventsOfKinds(b.db, ["task_branch_created"]);
+  const otherRefs = git(b.ws.path, "for-each-ref").split("\n").filter((line) => !line.endsWith(ref));
+  const baseline = baselineRows(b.db, b.ws.name);
+  const vanish = () => humanDeletes(b.ws.path, gone.id);
+  if (moment === "comparison") afterBaselineComparison(b.ws.path, vanish);
+  else if (moment === "copy") afterTaskCopy(b, vanish);
+  else beforeCopyFetch(b.base, vanish);
+
+  const refusal: unknown = await pickUp(b, getTask(b.db, task.id)!).catch((err: unknown) => err);
+
+  expect(refusal).toBeInstanceOf(RefsMovedError);
+  expect((refusal as Error).message).toContain(`refs changed ${stage} — was: ${value} ${ref}, now: absent ${ref}`);
+  expect(listEventsOfKinds(b.db, ["task_branch_created"])).toEqual(created);
+  expect(git(b.ws.path, "for-each-ref").split("\n")).toEqual(otherRefs);
+  expect(baselineRows(b.db, b.ws.name)).toBe(baseline);
+  expect(existsSync(join(b.base, task.id, String(latestEventOfTask(b.db, task.id, "task_picked_up")!.id)))).toBe(false);
+
+  quarantineWorkspace(b.db, b.ws.name, refusal, b.clock.now());
+  await answerQuarantine(b, "restore the baseline");
+
+  expect(git(b.ws.path, "rev-parse", ref)).toBe(value);
+  const place = await pickUp(b, getTask(b.db, task.id)!);
+  expect(git(place.path, "merge-base", value, "HEAD")).toBe(value);
+});
+
+it("pickup passes over the missing branch of an ancestor whose landing finished (ADR 0421 decision 5)", async () => {
+  const b = await board("vanished-landed-parent");
+  const parent = work(b, "parent");
+  const child = work(b, "child", { parent_id: parent.id });
+  await completeThrough(b, parent);
+  const main = git(b.ws.path, "rev-parse", "main");
+  appendEvent(b.db, { taskId: parent.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: main }, at: b.clock.now() });
+  afterBaselineComparison(b.ws.path, () => humanDeletes(b.ws.path, parent.id));
+
+  const place = await pickUp(b, child);
+
+  expect(git(b.ws.path, "for-each-ref", `refs/heads/task/${parent.id}`)).toBe("");
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(main);
+  expect(createdShas(b, child)).toEqual([main]);
+});
+
+it.each([
+  { moment: "comparison", stage: BEFORE_COPY },
+  { moment: "check of the copy source", stage: BEFORE_FIXING },
+])("pickup in an interview room stops when the root's own branch disappears after the $moment and leaves no checkout (ADR 0414 decision 7 / ADR 0064 decision 2)", async ({ moment, stage }) => {
+  const { db, ws, root, room, base } = await restedInterviewRoom("vanished-room-branch", false);
+  onTestFinished(() => void db.close());
+  const ref = `refs/heads/task/${root.id}`;
+  const value = git(room.path, "rev-parse", ref);
+  const created = listEventsOfKinds(db, ["task_branch_created"]);
+  const baseline = baselineRows(db, room.name);
+  const places = readdirSync(base).sort();
+  const vanish = () => humanDeletes(room.path, root.id);
+  if (moment === "comparison") afterBaselineComparison(room.path, vanish);
+  else beforeCopyFetch(base, vanish);
+
+  const refusal: unknown = await pickUpInterviewRoot(db, root, ws).catch((err: unknown) => err);
+
+  expect(refusal).toBeInstanceOf(RefsMovedError);
+  expect((refusal as Error).message).toBe(`workspace ${root.id}: refs changed ${stage} — was: ${value} ${ref}, now: absent ${ref}`);
+  expect(git(room.path, "for-each-ref", ref)).toBe("");
+  expect(baselineRows(db, room.name)).toBe(baseline);
+  expect(places).toContain(root.id);
+  expect(readdirSync(base).sort()).toEqual(places);
+  expect(listEventsOfKinds(db, ["task_branch_created"])).toEqual(created);
+});
+
+it.each([
+  { moment: "comparison", workbenchOnDisk: false, stage: BEFORE_COPY },
+  { moment: "comparison", workbenchOnDisk: true, stage: BEFORE_COPY },
+  { moment: "check of the copy source", workbenchOnDisk: false, stage: BEFORE_FIXING },
+  { moment: "copy", workbenchOnDisk: false, stage: BEFORE_FIXING },
+])("start_work quarantines when its own branch disappears after the $moment and leaves the workbench as it was (on disk: $workbenchOnDisk) (ADR 0414 decision 2 / ADR 0064 decision 2)", async ({ moment, workbenchOnDisk, stage }) => {
+  const b = await board("vanished-start-work");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  const at = () => b.clock.now();
+  const start = () => startWorkThroughHumanDoor(doorDeps(b), h.id, at, "webui");
+  const workbench = workbenchPath(b.base, { task: h.id });
+  expect(await start()).toMatchObject({ ok: true });
+  commitWork(realpathSync(workbench), "mine.txt", "mine\n");
+  expect((await takeInWorkThroughHumanDoor(doorDeps(b), h.id, at, "webui")).ok).toBe(true);
+  if (!workbenchOnDisk) rmSync(workbench, { recursive: true, force: true });
+  const workbenchRefs = () => (existsSync(workbench) ? git(realpathSync(workbench), "for-each-ref") : undefined);
+  const before = workbenchRefs();
+  const ref = `refs/heads/task/${h.id}`;
+  const value = git(b.ws.path, "rev-parse", ref);
+  const created = createdShas(b, h);
+  const baseline = baselineRows(b.db, b.ws.name);
+  const vanish = () => humanDeletes(b.ws.path, h.id);
+  if (moment === "comparison") afterBaselineComparison(b.ws.path, vanish);
+  else if (moment === "copy") afterTaskCopy(b, vanish);
+  else beforeCopyFetch(b.base, vanish);
+
+  expect(await start()).toMatchObject({ ok: false, failure: { error: expect.stringContaining(`workspace ${b.ws.name} is quarantined`) } });
+
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)!.purpose).toContain(`refs changed ${stage} — was: ${value} ${ref}, now: absent ${ref}`);
+  expect(workbenchRefs()).toBe(before);
+  expect(git(b.ws.path, "for-each-ref", ref)).toBe("");
+  expect(baselineRows(b.db, b.ws.name)).toBe(baseline);
+  expect(createdShas(b, h)).toEqual(created);
 });
 
 // #3878: 固定の書くループは下の祖先の fork 元を読む(`createTaskBranch`)が、そこで帰り先なしにはならない —— 作り直す2人の間に死んだ祖先は
