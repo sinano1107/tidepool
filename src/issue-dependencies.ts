@@ -5,6 +5,7 @@ import type { WaitingOn } from "./github.js";
 import { isSettled } from "./task-status.js";
 import { ancestorsSql, type DependencyOwner, delegationAncestorIds, dependencyOwners, getTask, isHumanAssigned, type Task, taskIdsOfIssue, unsettledPlanWork } from "./tasks.js";
 
+/** A dependency whose issue no longer holds the task back. The issue may have closed while `holder`'s finished work is still on its way. */
 export interface MetDependency {
   on: Extract<WaitingOn, { kind: "issue" }>;
   holder?: Task;
@@ -50,7 +51,7 @@ export function waitsThrough(db: Db, task: Pick<Task, "id">, owner: DependencyOw
       }
     }
     if (on.closedAt) {
-      met?.({ on });
+      met?.({ on, holder });
       return [];
     }
     const ancestor = ids.length > 1 ? ancestorOfIssue(db, delegationAncestorIds(db, task.id), ids) : undefined;
@@ -128,8 +129,8 @@ export function loopExplanation(loop: LoopStep[]): string {
   return `These waits can never end, because they come back to where they start:\n${steps.join("\n")}`;
 }
 
-/** ADR 0528 決定5: why the newly registered `task` is refused —— the issue it was registered for, whose open targets are `targets`, waits for the
- *  issue of an ancestor on the delegation side. undefined when it waits for none. */
+/** ADR 0528 決定5: why the newly registered `task` is refused —— the issue it was registered for, whose targets, open and closed, are `targets`, waits for
+ *  the open issue of an ancestor on the delegation side. undefined when it waits for none. */
 export function ancestorWaitRefusal(db: Db, task: Pick<Task, "id">, issue: { issueRepo: string; number: number }, targets: WaitingOn[]): string | undefined {
   const above = delegationAncestorIds(db, task.id);
   for (const on of targets) {

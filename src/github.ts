@@ -413,7 +413,8 @@ export interface GitHubClient {
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
    *  Throws when it cannot be read. */
   findPullRequestByHead(input: PushBranchInput & { number?: number }): Promise<FoundPr | null>;
-  /** ADR 0528 決定1: dependency targets, including closing times for delivery and open targets visible only in the count. An issue that is itself closed or not found throws
+  /** ADR 0528 決定1: the open dependency targets, including those visible only in the count. ADR 0528 決定3: also the closed ones, with their
+   *  closing time, so that pickup can carry what they delivered. An issue that is itself closed or not found throws
    *  `IssueGoneError`, as `getIssue` does. */
   waitingOn(ref: IssueReadRef): Promise<WaitingOn[]>;
   getIssue(ref: IssueReadRef): Promise<Issue>;

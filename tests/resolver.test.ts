@@ -1006,24 +1006,29 @@ it.each(["main", "parent"])("%s から依存を運ぶ解き手は、必要な co
   expect(judgedPairRetirement(db, workspace, pair, () => NOW)).toEqual({ reason: "carried_in_target" });
 });
 
-it("親から届いた依存を子の差分に数えず、完了の門はその履歴を通す", async () => {
+it.each(["保護ブランチ", "親"])("%sから届いた、別の task が書いた依存を task の差分に数えず、完了の門はその履歴を通す", async (side) => {
   const db = openDb(":memory:");
   onTestFinished(() => { db.close(); });
-  const named = await makeWorkspace("dependency-diff");
-  const parent = registerTask(db, { type: "work", workspace: named.name, title: "plan", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
-  checkoutTaskBranch(db, named, parent.id);
-  const child = registerTask(db, { type: "work", parent_id: parent.id, title: "part", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
-  seedTaskBranch(db, named, child.id);
+  const { workspace: named } = await makeLandingWorkspace("dependency-diff");
+  rememberFixtureHeadRepos(db);
+  const add = (parent_id?: string) =>
+    registerTask(db, { type: "work", workspace: parent_id ? undefined : named.name, parent_id, title: "work", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const giver = add();
+  checkoutTaskBranch(db, named, giver.id);
+  const owner = add(side === "親" ? giver.id : undefined);
+  seedTaskBranch(db, named, owner.id);
   commitWork(named.path, "dependency.txt", "delivered");
   const sha = git(named.path, "rev-parse", "HEAD");
   git(named.path, "checkout", "main");
+  if (side === "保護ブランチ") git(named.path, "push", "--quiet", named.repo!, `${sha}:main`);
   await leaveBaseline(db, named);
-  appendEvent(db, { taskId: child.id, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW,
-    payload: { kind: "dependency_required", source: `refs/heads/task/${parent.id}`, sha, workspace: named.name } });
+  appendEvent(db, { taskId: owner.id, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW,
+    payload: { kind: "dependency_required", source: side === "親" ? `refs/heads/task/${giver.id}` : COUNTERPART, sha, workspace: named.name } });
   deliverMergeBacksNow(db, named, NOW);
 
-  const picked = pickupTask(db, getTask(db, child.id)!, "deckhand", NOW)!;
+  const picked = pickupTask(db, getTask(db, owner.id)!, "deckhand", NOW)!;
   const place = await prepareAtPickup(db, named, picked);
+  expect(git(place.path, "show", "HEAD:dependency.txt")).toBe("delivered");
   commitWork(place.path, "mine.txt", "mine");
   expect(gate(db, named, picked, place).refusal).toBeUndefined();
   expect(git(place.path, "diff", "--name-only", TASK_DIFF_START_REF, "HEAD")).toBe("mine.txt");

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WaitingOn } from "../src/github.js";
 import { getTask, registerTask, type Task } from "../src/tasks.js";
-import { refreshProtectedBranch, requireDependencyContent, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { requireDependencyContent, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
@@ -23,7 +23,7 @@ import {
 } from "./harness.js";
 
 // 依存が分解の木を下る pickup と、待っても解けない依存の question(ADR 0528 決定4・5)。何を待つかの場合分けは waiting-on.test.ts と
-// dependency-loop.test.ts が言う(ADR 0107 決定3)。
+// dependency-loop.test.ts が、済んだ依存の何をどのブランチへ運ぶかの場合分けは dependency-content.test.ts が言う(ADR 0107 決定3)。
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 let t: Tidepool;
@@ -276,39 +276,6 @@ it("依存の無い再開では保護ブランチが進んでも自分のブラ�
   expect(git(checkout, "rev-parse", "HEAD")).toBe(cut);
 });
 
-it("切り出す前に閉じた依存は、その後に進んだ保護ブランチを運ばない", async () => {
-  const owner = fixed(issueTask(51));
-  const cut = git(workspace.path, "rev-parse", `task/${owner.id}`);
-  const tip = git(workspace.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "after the dependency");
-  git(workspace.path, "push", workspace.repo!, `${tip}:main`);
-  t.github.scriptWaitingOn(51, [{ kind: "issue", repo: issue_repo, number: 1, closedAt: "1970-01-01T00:00:00.000Z" }]);
-
-  await nextPoll(t);
-  await vi.waitFor(() => expect(started()).toEqual([owner.id]));
-  const checkout = checkoutOf(t.db, owner.id);
-  expect(git(checkout, "rev-parse", "HEAD")).toBe(cut);
-});
-
-it("同じ依存が済んだ後の再開は、次の無関係な着地を運ばない", async () => {
-  const owner = fixed(issueTask(51));
-  const push = (from: string) => {
-    const tip = git(workspace.path, "commit-tree", "HEAD^{tree}", "-p", from, "-m", "advance");
-    git(workspace.path, "push", workspace.repo!, `${tip}:main`);
-    return tip;
-  };
-  const required = push("HEAD");
-  const on = { kind: "issue" as const, repo: issue_repo, number: 1, closedAt: "2026-12-26T00:00:00Z" };
-  await requireDependencyContent(t.db, workspace, owner, [{ on }], undefined, () => t.clock.now());
-  push(required);
-  await refreshProtectedBranch(t.db, workspace, undefined, () => t.clock.now(), owner.id);
-  t.github.scriptWaitingOn(51, [on]);
-
-  await nextPoll(t);
-  await vi.waitFor(() => expect(started()).toEqual([owner.id]));
-  const checkout = checkoutOf(t.db, owner.id);
-  expect(git(checkout, "rev-parse", "HEAD")).toBe(required);
-});
-
 it("まだブランチのない子も、初めての切り出し元へ依存が届くまで待つ", async () => {
   const parent = fixed(issueTask(48));
   const child = split(parent, "new work");
@@ -322,19 +289,7 @@ it("まだブランチのない子も、初めての切り出し元へ依存が�
   expect(git(checkout, "rev-parse", "HEAD")).toBe(dependency);
 });
 
-it("ブランチを持つ根の次の pickup も、開いた依存が解けるまで待つ", async () => {
-  const owner = fixed(issueTask(50));
-  waitsFor(50, 1);
-  await nextPoll(t);
-  await t.clock.advance(MINUTE);
-  expect(started()).toEqual([]);
-
-  waitsFor(50);
-  await t.clock.advance(MINUTE);
-  await vi.waitFor(() => expect(started()).toEqual([owner.id]));
-});
-
-it("親の受け手が書き先を持つ間、まだ切り出していない子を拾わない", async () => {
+it("親の受け手が書く先を専有する間、まだ切り出していない子を拾わない", async () => {
   const parent = fixed(issueTask(48));
   git(workspace.path, "checkout", `task/${parent.id}`);
   commitWork(workspace.path, "conflict.txt", "local");

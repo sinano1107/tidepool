@@ -236,6 +236,24 @@ it("木の中の相手の成果は、自分の切り出し元に届いて初め�
   expect(await waits()).toEqual(["todo", "todo"]);
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
+it("自分の子の issue を待つ始まった親は、完了した子の成果が自分のブランチに届くまで待ち、届けば issue が開いたままでも待たない", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("reef");
+  deps = { ...deps, workspace };
+  const parent = issueRoot(48, { issue_repo });
+  seedTaskBranch(db, workspace, parent.id);
+  const child = issueRoot(49, { issue_repo, parent_id: parent.id, decompose_reason: "split" });
+  seedTaskBranch(db, workspace, child.id, `task/${parent.id}`);
+  git(workspace.path, "checkout", "--quiet", `task/${child.id}`);
+  commitWork(workspace.path, "result.txt", "result\n");
+  completeOnTaskBranch(db, child, "deckhand", clock.now());
+  github.scriptWaitingOn(48, [blocker(49, issue_repo)]);
+
+  expect(await queued(parent)).toMatchObject({ status: "skipped", waiting_on: [{ number: 49, task: { status: "done" } }] });
+  git(workspace.path, "checkout", "--quiet", `task/${parent.id}`);
+  git(workspace.path, "merge", "--quiet", "--no-ff", "--no-edit", `task/${child.id}`);
+  expect(await queued(parent)).toEqual({ status: "todo", waiting_on: undefined });
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
 it("一覧は行の本文と同じ30秒の鮮度で読み直し、読めない間は前に読めた一覧を、一度も読めていなければ何も見せない", async () => {
   const [seen, never] = [issueRoot(49), issueRoot(50)];
   github.scriptWaitingOn(49, [blocker(1)]);

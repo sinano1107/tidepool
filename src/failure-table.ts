@@ -61,9 +61,9 @@ const BEFORE_SLOT_PICKUP = {
       "noReturnLineage", "checkoutUnreadable",
     ),
   },
-  /** The reads of the head's named place after the entrance: a resolver's overlap and clean merge, and the content floor. `copied` as above. */
+  /** The reads of the head's named place after the entrance: a resolver's overlap and clean merge, the content floor, and what met dependencies require. `copied` as above. */
   pickupPlaceRead: {
-    // Before the clean merge of a root's resolver, the protected branch's copy is fetched
+    // The protected branch's copy is fetched before the clean merge of a root's resolver, and before a closed dependency pins its tip
     remoteSide: decided("guidedPlaceQuarantine", "0443 決定2"),
     ...cells(copied("guidedPlaceQuarantine", 5081), "gitTool", "host", "refsMoved", "drift", "unclassified"),
     stopRaised: decided("passOn", "0444 決定4"),
