@@ -28,7 +28,7 @@ import { type GitHubClient, type Issue, IssueGoneError, type IssueReadRef, Issue
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
-import { type DependencyReads, dependencyLoop, dependencyWaits, loopExplanation, loopOwners } from "./issue-dependencies.js";
+import { type DependencyReads, dependencyLoop, dependencyWaits, loopExplanation, loopOwners, type MetDependency } from "./issue-dependencies.js";
 import type { IssueExpansion } from "./issue-trust.js";
 import { blockingRootOf, resolverPickupAwaits } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
@@ -119,6 +119,7 @@ import {
   type EnteredPlace,
   enteredAt,
   type FirstCaptureRefusedError,
+  forkSourceOwesDependency,
   hasOpenFailureQuestion,
   openInterviewRoom,
   pickupEntrance,
@@ -128,6 +129,7 @@ import {
   prepareWorkspaceAtPickup,
   quarantineWithRepoAccessGuidance,
   quarantineWorkspace,
+  requireDependencyContent,
   resolveOrQuarantine,
   resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
@@ -907,13 +909,21 @@ export function startScheduler(deps: {
     if (!github) return { pass: undefined };
     const { reads, state } = dependencyReads(github, dependencyAnswers, "pickup", entered);
     try {
-      const waits = await dependencyWaits(db, head, reads);
+      const met: MetDependency[] = [];
+      const waits = await dependencyWaits(db, head, { ...reads, met: (target) => met.push(target) });
       if (state.drifted) return { skip: "head" };
       const loop = waits.length ? await dependencyLoop(db, head, waits, reads) : undefined;
       if (state.drifted) return { skip: "head" };
       // ADR 0328 決定3: only an answered body read ends a streak with a body failure in it. A head that goes on to its own body leaves it to that read.
       if ((waits.length > 0 || head.github_issue_number === null) && state.answered && issueStreak?.ref.dependencies) issueExpansionAnswered();
-      if (waits.length === 0) return { pass: undefined };
+      if (waits.length === 0) {
+        if (met.length && await skipsAtPickupPlace(head, entered, async (named) => {
+          const delivery = await requireDependencyContent(db, named, head, met, githubAuth, () => clock.now());
+          if (delivery === "recorded") pollNow();
+          return delivery !== "clear";
+        })) return { skip: "head" };
+        return { pass: undefined };
+      }
       const owners = loop && loopOwners(loop);
       if (owners && !owners.some(({ id }) => hasOpenFailureQuestion(db, id))) {
         return issueFailureQuestion(
@@ -1044,12 +1054,13 @@ export function startScheduler(deps: {
   const resolverSettledCleanly = (head: Task, entered: EnteredPlace | undefined) =>
     resolverSkipsAtPickupPlace(head, entered, (named) => settleCleanResolverAtPickup(db, named, head, githubAuth, () => clock.now()));
 
-  /** ADR 0492 決定6: 内容の床 —— 帰り先が head である子孫の done の work の内容が `task/<head>` に届くまで head を外す。収束の pass の間に走る
-   *  pickup でも、受け手が立つ前の head を拾わない。入口が比べた場所でだけ読む(ADR 0419 決定3: 比較を持つ場所は門の戻り値としてだけ得られる)——
-   *  入口が比べない head(Interview の task と、タスクブランチの記録の無い task —— `pickupRepoCheck`)は床を読まない。 */
+  /** ADR 0492 決定6 / ADR 0528 決定3: keep pickup behind convergence even before a conflict receiver is registered.
+   *  A new child has no branch to compare yet, but its first checkout can already owe work through its fork source. */
   const belowContentFloor = (head: Task, entered: EnteredPlace | undefined) =>
-    entered !== undefined &&
-    skipsAtPickupPlace(head, entered, (named) => undeliveredInto(db, named, workspace?.name, head.id, () => clock.now()) !== undefined);
+    (entered !== undefined || head.parent_id !== null) &&
+    skipsAtPickupPlace(head, entered, (named) => entered
+      ? undeliveredInto(db, named, workspace?.name, head.id, () => clock.now()) !== undefined
+      : forkSourceOwesDependency(db, named, head));
 
   /** task の性質の門を順に通す: 入口の読み → 依存 → issue の展開 → 親の文面。 */
   async function taskGates(head: Task): Promise<GateVerdict<TaskGated>> {

@@ -11,7 +11,7 @@ import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, nextCatchUpReceiver, nextSlotTask, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, catchUpTaskBranch, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, undeliveredInto, type WorkspaceConfig } from "../src/workspace.js";
 import { unusedLanding } from "./fakes.js";
 import {
   addSubmodule,
@@ -33,6 +33,7 @@ import {
   prepareAtPickup,
   rememberFixtureHeadRepos,
   SETUP_REF_WRITE,
+  seedTaskBranch,
   settleReviews,
   submoduleSource,
   WORK_COMPLETION,
@@ -954,4 +955,76 @@ it("根の解き手が記録した値の conflict が人間しか書けない pa
   expect(git(ws.path, "rev-parse", target)).toBe(before);
   const questions = listChildren(db, root.id).filter(({ type, status }) => type === "question" && status === "todo");
   expect(questions.map(({ question_merge_back_target, question_merge_back_carried }) => [question_merge_back_target, question_merge_back_carried])).toEqual([[target, `task/${resolver.id}`]]);
+});
+
+it.each(["main", "parent"])("%s から依存を運ぶ解き手は、必要な commit が届いたときだけ退く", async (side) => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const { workspace } = await makeLandingWorkspace("dependency-conflict");
+  rememberFixtureHeadRepos(db);
+  const add = (parent_id?: string) => registerTask(db, {
+    type: "work", workspace: parent_id ? undefined : workspace.name, parent_id, title: "work", purpose: "p", completion_criteria: "c",
+  }, NOW, ...HUMAN_WEBUI);
+  const parent = add();
+  seedTaskBranch(db, workspace, parent.id);
+  const owner = side === "main" ? parent : add(parent.id);
+  const target = `task/${owner.id}`;
+  const carried = side === "main" ? COUNTERPART : `refs/heads/task/${parent.id}`;
+  const change = (ref: string, value: string) => {
+    const old = git(workspace.path, "rev-parse", ref);
+    git(workspace.path, "checkout", "--detach", old);
+    commitWork(workspace.path, "conflict.txt", value);
+    const tip = git(workspace.path, "rev-parse", "HEAD");
+    boardRefWriter(db, workspace, SETUP_REF_WRITE)(ref, tip, () => git(workspace.path, "update-ref", ref, tip, old));
+    git(workspace.path, "checkout", "main");
+    return tip;
+  };
+  if (owner !== parent) seedTaskBranch(db, workspace, owner.id);
+  await leaveBaseline(db, workspace);
+  change(`refs/heads/${target}`, "mine");
+  const sha = change(carried, "theirs");
+  appendEvent(db, { taskId: owner.id, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW,
+    payload: { kind: "dependency_required", source: carried, sha, workspace: workspace.name } });
+
+  const pass = () => deliverMergeBacksNow(db, workspace, NOW);
+  pass();
+  pass();
+  const pair = { target, carried };
+  expect(listChildren(db, owner.id).map(child => resolverMarkOf(db, child.id))).toEqual([{ target, counterpart: carried }]);
+  expect(undeliveredInto(db, workspace, workspace.name, owner.id, () => NOW)).toBeDefined();
+  expect(judgedPairRetirement(db, workspace, pair, () => NOW)).toBeUndefined();
+  expect(hasUnfinishedChildren(db, owner.id)).toBe(true);
+  const [resolver] = listChildren(db, owner.id);
+  cancelTaskDirectly(db, resolver!, null, NOW, {}, "webui");
+  pass();
+  const receiver = listChildren(db, owner.id).find(child => child.status === "todo");
+  expect(receiver).toMatchObject({ type: "question", question_merge_back_target: target });
+
+  git(workspace.path, "checkout", target);
+  git(workspace.path, "merge", "-s", "ours", carried, "-m", "resolved");
+  expect(undeliveredInto(db, workspace, workspace.name, owner.id, () => NOW)).toBeUndefined();
+  expect(judgedPairRetirement(db, workspace, pair, () => NOW)).toEqual({ reason: "carried_in_target" });
+});
+
+it("親から届いた依存を子の差分に数えず、完了の門はその履歴を通す", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const named = await makeWorkspace("dependency-diff");
+  const parent = registerTask(db, { type: "work", workspace: named.name, title: "plan", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  checkoutTaskBranch(db, named, parent.id);
+  const child = registerTask(db, { type: "work", parent_id: parent.id, title: "part", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  seedTaskBranch(db, named, child.id);
+  commitWork(named.path, "dependency.txt", "delivered");
+  const sha = git(named.path, "rev-parse", "HEAD");
+  git(named.path, "checkout", "main");
+  await leaveBaseline(db, named);
+  appendEvent(db, { taskId: child.id, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW,
+    payload: { kind: "dependency_required", source: `refs/heads/task/${parent.id}`, sha, workspace: named.name } });
+  deliverMergeBacksNow(db, named, NOW);
+
+  const picked = pickupTask(db, getTask(db, child.id)!, "deckhand", NOW)!;
+  const place = await prepareAtPickup(db, named, picked);
+  commitWork(place.path, "mine.txt", "mine");
+  expect(gate(db, named, picked, place).refusal).toBeUndefined();
+  expect(git(place.path, "diff", "--name-only", TASK_DIFF_START_REF, "HEAD")).toBe("mine.txt");
 });

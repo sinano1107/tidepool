@@ -4795,11 +4795,10 @@ function delegationLineSql(idRef: string): string {
 }
 
 /** ADR 0528 決定4: the tasks whose issues' dependencies hold `idRef` back, nearest first —— itself, and for the work of a plan its ancestors on the
- *  delegation side. An issue with no recorded repo is never read (ADR 0430 決定2). A started task does not wait yet, nor does a started ancestor
- *  pass its dependencies down: until the board carries what they waited for into their branches (決定3, #5235) such a wait might never end. */
+ *  delegation side. An issue with no recorded repo is never read (ADR 0430 決定2). */
 function dependencyOwnersSql(idRef: string, columns = "owner.id"): string {
   return `${delegationLineSql(idRef)} SELECT ${columns} FROM line JOIN tasks owner ON owner.id = line.id
-    WHERE owner.issue_repo IS NOT NULL AND NOT ${hasTaskBranchSql("owner.id")} AND NOT ${hasTaskBranchSql(idRef)}
+    WHERE owner.issue_repo IS NOT NULL
       AND (line.depth = 0 OR (${unsettledSql("owner.status")} AND ${planWorkSql(idRef)})) ORDER BY line.depth`;
 }
 

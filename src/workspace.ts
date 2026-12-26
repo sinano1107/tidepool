@@ -168,6 +168,7 @@ import { wrapReferencesInBackticks } from "./github-body.js";
 import { countHeldCheckout } from "./held-checkout.js";
 import { type InstructionVersion, type InstructionWrite, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import { branchCutShaOf, type JudgedTip, judgedTip, judgeIntakeInstructions, pathsWrittenByTask, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
+import type { MetDependency } from "./issue-dependencies.js";
 import { NamedPlaceSideError } from "./named-place-side-error.js";
 import {
   assertHeadRemoteMatchesDeclaration,
@@ -232,7 +233,7 @@ import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-rev
 import { humanOnlyPathChanges, isHumanOnlyPath, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
 import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, ownSkillNameOverlaps, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
-import { isSettled } from "./task-status.js";
+import { isSettled, unsettledSql } from "./task-status.js";
 import {
   ancestorsFromTop,
   ancestorsSql,
@@ -258,6 +259,7 @@ import {
   interviewRootIdOf,
   isHumanAssigned,
   isRootResolver,
+  issueRepoOf,
   keepsCheckoutAsRecord,
   landedTipForLineage,
   landingOver,
@@ -270,6 +272,7 @@ import {
   mergeBackResolversOn,
   type NoReturnAncestor,
   nearestFilledAncestor,
+  nextCatchUpReceiver,
   noReturnAncestors,
   noReturnCause,
   openLocalMergeQuestionIds,
@@ -2807,7 +2810,9 @@ function otherTaskClause(db: Db, branch: string): string {
 }
 
 /** ADR 0492 決定6: merge back の作業台の question の `take in` —— その子を運ぶ鍵の作業台が取り込める tip を持てば取り込む(ADR 0382 決定1)。 */
-function takeInMergeBack(db: Db, named: WorkspaceConfig, { taskId, target }: { taskId: string; target: string }, intake: IntakeContext) {
+function takeInMergeBack(db: Db, named: WorkspaceConfig, { target, carried }: ConflictPair, intake: IntakeContext) {
+  const ref = incomingRef(named, carried);
+  const taskId = ref === exactProtectedBranchRef(named) ? taskIdOfBranch(target) : taskIdOfBranch(carried);
   const humanWork = humanWorkReceives(db, target);
   // ADR 0382 追記(#3769): 人間担当の work 自身の作業台の tip は書きかけも運び、そこには帰り先の merge がありうる。帰り先が読めなければ(帰り先なし、
   // ref が無い)足さない —— 数える側に倒れて取り込みの拒否になり、取り込みの回答を git の失敗で落とさない
@@ -2818,8 +2823,8 @@ function takeInMergeBack(db: Db, named: WorkspaceConfig, { taskId, target }: { t
       return undefined;
     }
   };
-  const otherTasks = taskWriteOtherTasks(db, named, { target, again: "answer again", carried: taskBranch(taskId), dropsOwnWork: humanWork, returnValue: humanWork ? returnValue : undefined });
-  return takeInExistingWorkbench(db, named, target, `refs/heads/${taskBranch(taskId)}`, taskId, intake, { checks: { otherTasks }, humanWork });
+  const otherTasks = taskWriteOtherTasks(db, named, { target, again: "answer again", carried, dropsOwnWork: humanWork, returnValue: humanWork ? returnValue : undefined });
+  return takeInExistingWorkbench(db, named, target, ref, taskId, intake, { checks: { otherTasks }, humanWork });
 }
 
 /** ADR 0376 決定8: 昇格の retry は追いつきの前に、(`task/<root>`, origin の保護ブランチ) の作業台が取り込める tip を持てば先に取り込み、
@@ -3313,7 +3318,9 @@ function takeInForCompletion(
   const undelivered = undeliveredInto(db, named, named.name, task.id, () => now);
   if (undelivered) {
     const { title } = getTask(db, undelivered.taskId)!;
-    const lead = `the work of task ${undelivered.taskId} "${title}" under this task has not reached ${target}`;
+    const lead = undelivered.sha
+      ? `the commit ${undelivered.sha} required by a dependency has not reached ${target}`
+      : `the work of task ${undelivered.taskId} "${title}" under this task has not reached ${target}`;
     // ADR 0492 決定9: 配達を止めた question は持ち主を塞がない —— 床で待つ理由としてその question を名指す
     const stop = deliveryStopOn(db, target);
     if (stop) throw new DomainError(`${lead}: the board stopped delivering to ${target} on a failure of its own — answer question ${stop} (\`retry\` or \`abandon\`), then complete again.`);
@@ -7116,16 +7123,20 @@ function failTaskOnRelease(db: Db, task: Task, path: string, err: unknown, now: 
 /** ADR 0356 決定5: merge back advances the target ref without switching branches. ADR 0359 決定2: it carries the value the baseline
  *  comparison just checked (the base line holds it), never a fresh read — a carried ref that moved since is refused as a moved ref.
  *  ADR 0492 決定1: a conflict throws `MergeBackConflictError` and writes nothing — the caller decides who receives it. */
-function mergeBackInto(db: Db, workspace: WorkspaceConfig, target: string, taskId: string, now: Date): void {
-  const carried = taskBranch(taskId);
+function mergeBackInto(db: Db, workspace: WorkspaceConfig, target: string, taskId: string, now: Date, source = `refs/heads/${taskBranch(taskId)}`, required?: string): void {
+  const carried = shortRef(source);
   const ref = `refs/heads/${target}`;
   const oldTip = git(workspace.path, "rev-parse", ref);
-  const verified = comparedValue(db, workspace, `refs/heads/${carried}`, `carry it into ${target}`);
+  const protectedSide = source === exactProtectedBranchRef(workspace);
+  const verified = protectedSide && required ? required : comparedValue(db, workspace, source, `carry it into ${target}`);
   if (isAncestor(workspace, verified, oldTip)) return;
-  if (resolutionForHuman(db, workspace, target, taskId)) throw new ResolutionForHumanError(carried, target);
+  if (!protectedSide && resolutionForHuman(db, workspace, target, taskId)) throw new ResolutionForHumanError(carried, target);
   const sha = isAncestor(workspace, oldTip, verified) ? verified : mergeCommit(db, workspace, oldTip, verified, `Merge ${carried} into ${target}`);
   if (sha === undefined) throw new MergeBackConflictError(carried, target);
-  advanceBranch(db, workspace, ref, oldTip, sha, { reason: "merge_back", taskId, at: now });
+  const cause = protectedSide
+    ? { reason: "catch_up" as const, taskId: taskIdOfBranch(target) }
+    : { reason: "merge_back" as const, taskId };
+  advanceBranch(db, workspace, ref, oldTip, sha, { ...cause, at: now });
 }
 
 /** ADR 0492 決定7: 解き手 `taskId` の解決を書く先 `target` へ運ぶのは人間 —— 解き手を立てるときの判定(`humanReceivesConflict`)を、解き手が解いた conflict
@@ -7144,14 +7155,20 @@ function comparedValue(db: Db, workspace: WorkspaceConfig, ref: string, refused:
   return verified;
 }
 
+function incomingRef(named: WorkspaceConfig, carried: string): string {
+  return carried === shortRef(exactProtectedBranchRef(named)) ? exactProtectedBranchRef(named) : `refs/heads/${carried}`;
+}
+
 /** ADR 0492 決定9: 配達を止めた question への `abandon` —— 運ばれる側の内容を捨て、書く先に `git merge -s ours` と同じ記録(書く先の tree、親は書く先と
  *  運ばれる側の値)を盤面の書き込みの口で書く。書く先が運ばれる側の tip をもう祖先に持つ(ADR 0507 決定3)・運ばれる側のブランチが無い・持ち主が cancel 済みなら書かずに閉じる
  *  —— 拒めば出口が無く、書いた後に回答が落ちても答え直しで閉じる。ADR 0504 決定3: 収束が (書く先, 運ばれる側) をもう導かなければ書かずに閉じ、そう言う文
  *  (`notCarriedNotice`)を返す。ほかの手が書く先を専有している間は拒む(決定5)。 */
 export function discardMergeBack(db: Db, named: WorkspaceConfig, { target, carried }: ConflictPair, now: Date): string | undefined {
-  const taskId = taskIdOfBranch(carried);
+  const source = incomingRef(named, carried);
+  const protectedSide = source === exactProtectedBranchRef(named);
+  const taskId = protectedSide ? taskIdOfBranch(target) : taskIdOfBranch(carried);
   if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId) || getTask(db, taskIdOfBranch(target))?.status === "cancelled") return undefined;
-  if (historyHolds(named, `refs/heads/${target}`, `refs/heads/${carried}`)) return undefined;
+  if (historyHolds(named, `refs/heads/${target}`, source)) return undefined;
   const notCarried = notCarriedNotice(db, named, { target, carried }, () => now, false);
   if (notCarried) return notCarried;
   if (heldByAnotherHand(db, named, { taskId, target })) {
@@ -7162,10 +7179,10 @@ export function discardMergeBack(db: Db, named: WorkspaceConfig, { target, carri
   }
   const ref = `refs/heads/${target}`;
   const oldTip = comparedValue(db, named, ref, `discard ${carried}'s work there`);
-  const carriedTip = comparedValue(db, named, `refs/heads/${carried}`, `discard its work in ${target}`);
+  const carriedTip = protectedSide ? git(named.path, "rev-parse", source) : comparedValue(db, named, source, `discard its work in ${target}`);
   const tree = git(named.path, "rev-parse", `${oldTip}^{tree}`);
   const sha = writeBoardMerge(db, named, tree, oldTip, carriedTip, `Merge ${carried} into ${target}, discarding its work`);
-  advanceBranch(db, named, ref, oldTip, sha, { reason: "merge_back", taskId, at: now });
+  advanceBranch(db, named, ref, oldTip, sha, { reason: protectedSide ? "catch_up" : "merge_back", taskId, at: now });
   return undefined;
 }
 
@@ -7190,7 +7207,7 @@ export const heldByMergeBackRefusal = (branch: string, did: string, answer: stri
  *  text A1 —— 作業台の question の本文と、取り込むものの無い `take in` の拒否文)。作業台を開けなければその理由を言い、答え直しが開き直す(text A7d)。 */
 function mergeBackWorkbenchText(db: Db, workspace: WorkspaceConfig, base: string, { carried, target }: MergeBackConflictError): string {
   const exit = (merge: string) => `To discard ${carried}'s work instead, record that with \`git merge -s ours ${merge}\`. Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
-  return workbenchConflict(workspace, base, { subject: carried, carried: `refs/heads/${carried}`, target, exit, humanWork: humanWorkReceives(db, target) }, ".");
+  return workbenchConflict(workspace, base, { subject: carried, carried: incomingRef(workspace, carried), target, exit, humanWork: humanWorkReceives(db, target) }, ".");
 }
 
 /** ADR 0492 決定7: 解き手の解決が人間しか書けないものに当たった(`humanReceivesConflict`)—— 解き手のブランチ `carried` を運ぶ作業台を開き、そこで merge して
@@ -7273,11 +7290,13 @@ export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, pair: C
 }
 
 function takeInConflictWorkbench(db: Db, named: WorkspaceConfig, { target, carried }: ConflictPair, intake: IntakeContext): string | undefined {
+  const ref = incomingRef(named, carried);
+  const protectedSide = ref === exactProtectedBranchRef(named);
   const taskId = taskIdOfBranch(carried);
-  if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId)) return undefined;
+  if (!protectedSide && (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId))) return undefined;
   const notCarried = notCarriedNotice(db, named, { target, carried }, intake.now, true);
   if (notCarried) return notCarried;
-  const cancelled = latestEventOfTask(db, taskId, "task_cancelled")?.payload;
+  const cancelled = protectedSide ? undefined : latestEventOfTask(db, taskId, "task_cancelled")?.payload;
   if (cancelled && "resolver_handoff" in cancelled) {
     const { tip } = cancelled.resolver_handoff;
     if (isAncestor(named, tip, `refs/heads/${target}`)) return undefined;
@@ -7301,12 +7320,12 @@ function takeInConflictWorkbench(db: Db, named: WorkspaceConfig, { target, carri
     if (taken) return taken.kept;
     throw new DomainError(handoffWorkbenchText(named, intake.workbenchBase, target, carried, tip));
   }
-  if (historyHolds(named, `refs/heads/${target}`, `refs/heads/${carried}`)) return undefined;
-  const taken = takeInMergeBack(db, named, { taskId, target }, { ...intake, entry: "merge_back_workbench" });
+  if (historyHolds(named, `refs/heads/${target}`, ref)) return undefined;
+  const taken = takeInMergeBack(db, named, { target, carried }, { ...intake, entry: "merge_back_workbench" });
   if (taken === undefined) {
     const conflict = new MergeBackConflictError(carried, target);
     throw new DomainError(
-      resolutionForHuman(db, named, target, taskId) ? resolutionForHumanText(db, named, intake.workbenchBase, conflict) : mergeBackWorkbenchText(db, named, intake.workbenchBase, conflict),
+      !protectedSide && resolutionForHuman(db, named, target, taskId) ? resolutionForHumanText(db, named, intake.workbenchBase, conflict) : mergeBackWorkbenchText(db, named, intake.workbenchBase, conflict),
     );
   }
   return taken.kept;
@@ -7324,10 +7343,13 @@ function receiveMergeBackConflict(db: Db, workspace: WorkspaceConfig, base: stri
   }
   const owner = getTask(db, taskIdOfBranch(target))!;
   const protectedRef = exactProtectedBranchRef(workspace);
-  const conflicted = conflictedPaths(workspace, `refs/heads/${target}`, `refs/heads/${carried}`);
+  const counterpart = incomingRef(workspace, carried);
+  const conflicted = conflictedPaths(workspace, `refs/heads/${target}`, counterpart);
   const toWorkbench =
-    humanReceivesConflict(db, owner, conflicted) || mergeBackResolverFell(db, target, carried, protectedRef) || attemptsAtCarriedContent(db, workspace, target, carried) >= 2;
-  const mark = { target, counterpart: `refs/heads/${carried}` };
+    humanReceivesConflict(db, owner, conflicted) || (counterpart === protectedRef
+      ? nextCatchUpReceiver(db, owner.id, protectedRef) === "workbench"
+      : mergeBackResolverFell(db, target, carried, protectedRef) || attemptsAtCarriedContent(db, workspace, target, carried) >= 2);
+  const mark = { target, counterpart };
   if (toWorkbench || !registerResolver(db, owner, { mark, conflicted: conflicted.map(({ path }) => path), prNumber: null }, now, assigneeDeps)) {
     raiseMergeBackWorkbench(db, workspace, base, conflict, now);
   }
@@ -7519,6 +7541,38 @@ export function rewindStop(workspace: WorkspaceConfig, taskId: string, head: str
   );
 }
 
+/** ADR 0528 決定3 / ADR 0504 決定1: convergence, the floor and receiver retirement all read the pinned commit. */
+function dependencyDelivery(db: Db, named: WorkspaceConfig, id: string) {
+  const event = latestEventOfTask(db, id, "dependency_required");
+  if (!event || event.payload.workspace !== named.name || taskBranchLostInForce(db, id) ||
+    event.id < (latestEventOfTask(db, id, "task_branch_created")?.id ?? 0)) return undefined;
+  const target = taskBranch(id);
+  const { source, sha } = event.payload;
+  const arrived = historyHolds(named, `refs/heads/${target}`, sha);
+  return { target, source, sha, arrived, closedAt: event.payload.closed_at };
+}
+
+/** ADR 0528 決定3: the first checkout cuts from an existing ancestor even when the child has no branch of its own. */
+export function forkSourceOwesDependency(db: Db, named: WorkspaceConfig, head: Task): boolean {
+  if (head.type !== "work" || !head.parent_id || resolverMarkOf(db, head.id)) return false;
+  const source = lineageAncestors(db, named, head).at(-1);
+  return source !== undefined && dependencyDelivery(db, named, source.id)?.arrived === false;
+}
+
+const owesDependency = `(${unsettledSql("status")} AND EXISTS (SELECT 1 FROM events e WHERE e.task_id = tasks.id AND e.kind = 'dependency_required'))`;
+
+function missingDependencies(db: Db, named: WorkspaceConfig, root: string | undefined) {
+  const ids = db.prepare(`${subtreeSql("?")} SELECT id FROM tasks
+    WHERE workspace = ? AND ${owesDependency}
+    AND (? IS NULL OR id IN (SELECT id FROM subtree)) ORDER BY rowid`).pluck().all(root ?? null, named.name, root ?? null) as string[];
+  return ids.flatMap(id => {
+    const delivery = dependencyDelivery(db, named, id);
+    if (!delivery || delivery.arrived) return [];
+    const taskId = delivery.source === exactProtectedBranchRef(named) ? id : taskIdOfBranch(shortRef(delivery.source));
+    return [{ ...delivery, taskId }];
+  });
+}
+
 /** ADR 0240 決定4 / ADR 0507 決定1: 帰り先(lineage が指す祖先のタスクブランチ)が tip を祖先に持たない(届いていない)done の work と、その帰り先。`root` があれば
  *  その分解ツリーの中だけ(着地の根ごとの書く先の pass、ADR 0492 決定4)。新しい行から並べる —— 子孫の内容を先に子へ運んでから、子を親へ運ぶ。読めなければ投げる(fail-closed)。
  *  shortcut: その workspace の done の子をすべて git で読む —— 収束の書く先の pass は突きのたびに読む。収束が遅くなれば着地の終わった木を SQL で外す。 */
@@ -7528,7 +7582,7 @@ function undeliveredMergeBacks(
   defaultWorkspaceName: string | undefined,
   root: string | undefined,
   now: () => Date,
-): Array<{ taskId: string; target: string }> {
+): Array<{ taskId: string; target: string; source?: string; sha?: string }> {
   const rows = db
     .prepare(
       `${subtreeSql("?")} SELECT id FROM tasks
@@ -7537,10 +7591,11 @@ function undeliveredMergeBacks(
         ORDER BY rowid DESC`,
     )
     .all(root ?? null, defaultWorkspaceName ?? null, workspace.name, root ?? null) as Array<{ id: string }>;
-  return rows.flatMap(({ id }) => {
+  const backs = rows.flatMap(({ id }) => {
     const delivery = deliveryOf(db, workspace, id, now);
     return delivery.state === "undelivered" ? [{ taskId: id, target: delivery.target }] : [];
   });
+  return [...backs, ...missingDependencies(db, workspace, root)];
 }
 
 /** `taskId` の内容と帰り先の関係 —— 書く先の pass の候補(`undeliveredMergeBacks`、`undelivered` だけ)と (書く先, 運ばれる側) の生死(`pairRetirement`)が
@@ -7571,6 +7626,13 @@ function deliveryOf(
  *  まだ入っていない間 —— 専有で除く前の導出を読み、受け手自身の専有で自分を退かせない。判じられなければ投げる。呼び手は `judgedPairRetirement` を通す。 */
 function pairRetirement(db: Db, workspace: WorkspaceConfig, { target, carried }: ConflictPair, now: () => Date): PairRetired | undefined {
   const owner = taskIdOfBranch(target);
+  if (taskBranchLostInForce(db, owner)) return { reason: "side_lost" };
+  const requirement = dependencyDelivery(db, workspace, owner);
+  if (requirement?.source === incomingRef(workspace, shortRef(carried))) {
+    const status = getTask(db, owner)?.status;
+    if (status === "cancelled") return { reason: "owner_cancelled" };
+    if (!isSettled(status)) return requirement.arrived ? { reason: "carried_in_target" } : undefined;
+  }
   if (carried === exactProtectedBranchRef(workspace)) return landingOver(db, owner) ? { reason: "landing_ended", task: owner } : undefined;
   const carriedTask = shortRef(carried).startsWith("task/") ? getTask(db, taskIdOfBranch(shortRef(carried))) : undefined;
   // 保護ブランチでもタスクブランチでもない運ばれる側(登録し直して保護ブランチが変わった名前など)は判じない
@@ -7648,9 +7710,69 @@ export function arrivedAtForkSource(db: Db, workspace: WorkspaceConfig, defaultW
   if (holder.status !== "done" || treeRootId(db, holder.id) !== treeRootId(db, owner.id)) return false;
   const protectedRef = exactProtectedBranchRef(workspace);
   if (contentGivenUp(db, holder.id, protectedRef) || !taskBranchExists(workspace, holder.id)) return false;
+  const tip = `refs/heads/${taskBranch(holder.id)}`;
+  if (hasTaskBranchInForce(db, owner.id) && historyHolds(workspace, `refs/heads/${taskBranch(owner.id)}`, tip)) return true;
   const { branch, noReturn, landedTip } = resolveTaskBranchLineage(db, workspace, owner, now, { beforeFixing: { defaultWorkspaceName } });
-  if (noReturn) return false;
-  return historyHolds(workspace, branch ? `refs/heads/${branch}` : (landedTip ?? protectedRef), `refs/heads/${taskBranch(holder.id)}`);
+  return !noReturn && historyHolds(workspace, branch ? `refs/heads/${branch}` : (landedTip ?? protectedRef), tip);
+}
+
+/** ADR 0528 決定3: pin the required history, even if no poll saw the dependency open. */
+export async function requireDependencyContent(
+  db: Db, named: WorkspaceConfig, head: Task,
+  met: MetDependency[], auth: GitHubAuth | undefined, now: () => Date,
+): Promise<"clear" | "pending" | "recorded"> {
+  const line = [...lineageAncestors(db, named, head), head].filter(task => hasTaskBranchInForce(db, task.id) && !isSettled(task.status));
+  if (!line.length) return "clear";
+  const required = new Set<string>();
+  let closedAt: string | undefined;
+  for (const { on, holder } of met) {
+    if (holder && treeRootId(db, head.id) === treeRootId(db, holder.id)) {
+      required.add(git(named.path, "rev-parse", `refs/heads/${taskBranch(holder.id)}`));
+    } else if (on.closedAt && on.repo.toLowerCase() === issueRepoOf(named)?.toLowerCase() &&
+      (!closedAt || Date.parse(closedAt) < Date.parse(on.closedAt))) {
+      closedAt = on.closedAt;
+    }
+  }
+
+  // ADR 0528 決定3: a new closure pins one protected tip, even across later pickups and unrelated landings.
+  const protectedRef = exactProtectedBranchRef(named);
+  const needsRefresh = closedAt && line.some(task => {
+    const cut = latestEventOfTask(db, task.id, "task_branch_created")!;
+    const pinned = latestEventOfTask(db, task.id, "dependency_required");
+    const since = pinned && pinned.id > cut.id ? pinned.payload.closed_at ?? cut.created_at : cut.created_at;
+    return Date.parse(since) < Date.parse(closedAt);
+  });
+  if (needsRefresh) await refreshProtectedBranch(db, named, auth, now, head.id);
+  const protectedTip = needsRefresh ? git(named.path, "rev-parse", protectedRef) : undefined;
+  if (protectedTip) required.add(protectedTip);
+
+  for (const sha of required) {
+    let source = sha === protectedTip ? protectedRef : undefined;
+    const writes: Array<{ id: string; source: string; closed_at?: string }> = [];
+    for (const task of line) {
+      const target = `refs/heads/${taskBranch(task.id)}`;
+      const prior = dependencyDelivery(db, named, task.id);
+      if (prior && !prior.arrived) return "pending";
+      if (!historyHolds(named, target, sha)) {
+        // Inside the tree, start at the first branch that already has the finished work.
+        if (!source) continue;
+        writes.push({ id: task.id, source, closed_at: sha === protectedTip ? closedAt : prior?.closedAt });
+      }
+      source = target;
+    }
+    if (!writes.length) continue;
+    // Publish the whole path at once. The floor prevents replacing any still outstanding requirement.
+    db.transaction(() => {
+      for (const { id, source, closed_at } of writes) {
+        appendEvent(db, {
+          taskId: id, actorId: BOARD_ACTOR_ID, origin: "board", at: now(),
+          payload: { kind: "dependency_required", sha, source, workspace: named.name, closed_at },
+        });
+      }
+    })();
+    return "recorded";
+  }
+  return "clear";
 }
 
 /** ADR 0492 決定5: 書く先を今ほかの手が専有している —— 持ち主の session か後始末が走っているか、生きている受け手がいるか、完了した解き手の後始末が
@@ -7671,8 +7793,8 @@ export const MERGE_BACK_FAILURE_OPTIONS = ["retry", "abandon"] as const;
 
 /** ADR 0492 決定9: 書く先の pass の盤面のバグ —— その書く先への配達だけを止める question を立てる。親を持たない根なので持ち主を塞がない
  *  (書く先の持ち主は done の祖先や人間担当の task でもありうる)。開いている間は `deliverable` がその書く先を飛ばすので、立て直さない。 */
-function stopDeliveryOnBoardBug(db: Db, { taskId, target, error }: { taskId: string; target: string; error: unknown }, now: Date): void {
-  const carried = taskBranch(taskId);
+function stopDeliveryOnBoardBug(db: Db, { taskId, target, source, error }: { taskId: string; target: string; source?: string; error: unknown }, now: Date): void {
+  const carried = source ? shortRef(source) : taskBranch(taskId);
   console.error(`[workspace] the board failed to merge ${carried} into ${target}; delivery to ${target} stops until its question is answered:`, error);
   const title = `the board failed to merge ${carried} into ${target}`;
   registerTask(
@@ -7710,7 +7832,7 @@ function carryMergeBacks(
     beforeFirstWrite = () => true,
   }: {
     onConflict: (conflict: MergeBackConflictError) => void;
-    onBoardBug?: (failure: { taskId: string; target: string; error: unknown }) => void;
+    onBoardBug?: (failure: { taskId: string; target: string; source?: string; error: unknown }) => void;
     /** 運ぶものがあるときだけ、最初の書き込みの前に1回掛ける検査。偽ならこの回は何も書かない。 */
     beforeFirstWrite?: () => boolean;
   },
@@ -7722,11 +7844,15 @@ function carryMergeBacks(
     if (pending.length === 0) return;
     if (!checked && !beforeFirstWrite()) return;
     checked = true;
-    const { taskId, target } = pending[0]!;
+    const { taskId, target, source, sha } = pending[0]!;
+    if (source && sha && source !== exactProtectedBranchRef(workspace) && !historyHolds(workspace, source, sha)) {
+      stopped.add(target);
+      continue;
+    }
     // conflict の受け手を立てる段の失敗も、書く先が分かっているので同じ分け方を通す
     try {
       try {
-        mergeBackInto(db, workspace, target, taskId, now());
+        mergeBackInto(db, workspace, target, taskId, now(), source, sha);
         continue;
       } catch (err) {
         if (!(err instanceof MergeBackConflictError)) throw err;
@@ -7734,7 +7860,7 @@ function carryMergeBacks(
       }
     } catch (err) {
       if (!onBoardBug) throw err;
-      settleFailure("mergeBackCarry", err, { stopDelivery: ({ error }) => onBoardBug({ taskId, target, error }) });
+      settleFailure("mergeBackCarry", err, { stopDelivery: ({ error }) => onBoardBug({ taskId, target, source, error }) });
     }
     stopped.add(target);
   }
@@ -7780,7 +7906,8 @@ export function deliverMergeBacks(
 /** 書く先の pass が見る workspace —— 帰り先を持ちうる done の work の workspace の名前。 */
 export function mergeBackWorkspaceNames(db: Db, defaultWorkspaceName: string | undefined): string[] {
   return db
-    .prepare(`SELECT DISTINCT COALESCE(${derivedWorkspaceSql("tasks")}, ?) FROM tasks WHERE type = 'work' AND status = 'done' AND parent_id IS NOT NULL`)
+    .prepare(`SELECT DISTINCT COALESCE(${derivedWorkspaceSql("tasks")}, ?) FROM tasks
+      WHERE (type = 'work' AND status = 'done' AND parent_id IS NOT NULL) OR ${owesDependency}`)
     .pluck()
     .all(defaultWorkspaceName ?? null)
     .filter((name): name is string => typeof name === "string");

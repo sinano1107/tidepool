@@ -322,8 +322,8 @@ const LEAVE_CI_RED =
 
 /** ADR 0528 決定8: the one description of `waiting_on`, on every read that returns it. */
 const WAITING_ON_DESCRIPTION =
-  "`waiting_on` lists the open issues that the task waits for: those its own issue waits for, and those that come down from the issue of a task above it that has not started " +
-  "(`inherited_from` names that task and its issue). Only a task that has not started carries it; on a started task its absence does not say that the issue waits for nothing. Each entry names the issue's `repo` and `number` and the newest `task` the board holds for it: null means no task on the " +
+  "`waiting_on` lists the open issues that the task waits for: those its own issue waits for, and those that come down from the issue of a task above it " +
+  "(`inherited_from` names that task and its issue). Each entry names the issue's `repo` and `number` and the newest `task` the board holds for it: null means no task on the " +
   "board has that issue, and `cancelled` means that task will not close it. On a `done` task, `yet_to_land` true means the finished work has yet to land (`landing_state` is null, " +
   "`merge_question`, `auto_merge_queue`, or `withdrawn` when the merge moved outside the board). False means its landing is over while the issue is still open, so a human may have to close " +
   "the issue: `landing_state` says how the landing went, and null means the task had nothing to land or landed with its parent's work. An entry whose `reason` is `unreadable` only counts issues the board cannot read.";

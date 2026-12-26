@@ -749,12 +749,12 @@ const waitingOn = async (nodes: unknown[], blockedBy: number, target?: unknown) 
   return ghClient(await makeAuth()).waitingOn({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" });
 };
 
-it("依存は開いた相手と一覧に出ない開いた相手を数え、閉じた相手は数えない", async () => {
+it("依存は開いた相手と一覧に出ない開いた相手を数え、閉じた相手は成果を運ぶために閉じた時刻を返す", async () => {
   expect(await waitingOn([
     { state: "OPEN", number: 1, repository: { nameWithOwner: "acme/other" } },
     { state: "CLOSED", stateReason: "NOT_PLANNED" },
-    { state: "CLOSED", stateReason: "COMPLETED" },
-  ], 3)).toEqual([{ kind: "issue", repo: "acme/other", number: 1 }, { kind: "unreadable" }, { kind: "unreadable" }]);
+    { state: "CLOSED", stateReason: "COMPLETED", number: 3, repository: { nameWithOwner: "acme/widget" }, closedAt: "2026-12-26T01:00:00Z" },
+  ], 3)).toEqual([{ kind: "issue", repo: "acme/other", number: 1 }, { kind: "issue", repo: "acme/widget", number: 3, closedAt: "2026-12-26T01:00:00Z" }, { kind: "unreadable" }, { kind: "unreadable" }]);
 });
 
 it("依存は重複の指す開いた相手を待ち、重複の輪は読めない相手として待つ", async () => {

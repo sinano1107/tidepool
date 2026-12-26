@@ -5,10 +5,17 @@ import type { WaitingOn } from "./github.js";
 import { isSettled } from "./task-status.js";
 import { ancestorsSql, type DependencyOwner, delegationAncestorIds, dependencyOwners, getTask, isHumanAssigned, type Task, taskIdsOfIssue, unsettledPlanWork } from "./tasks.js";
 
+export interface MetDependency {
+  on: Extract<WaitingOn, { kind: "issue" }>;
+  holder?: Task;
+}
+
 export interface DependencyReads {
-  /** The open targets of the owner's issue; nothing when that issue is closed, gone or not read. */
+  /** The targets of the owner's issue; nothing when that issue is closed, gone or not read. */
   answerOf: (owner: DependencyOwner) => Promise<WaitingOn[]>;
-  /** Whether the finished `holder`'s work is where `owner` starts from (`arrivedAtForkSource`). */
+  /** Only pickup records what must reach an existing task branch. */
+  met?: (target: MetDependency) => void;
+  /** Whether the finished holder's work is on the owner's branch or at its fork source. */
   arrived: (owner: DependencyOwner, holder: Task) => boolean;
 }
 
@@ -26,26 +33,35 @@ function ancestorOfIssue(db: Db, above: string[], ids: string[]): Task | undefin
   return id === undefined ? undefined : getTask(db, id);
 }
 
-/** ADR 0528 決定2・4: what is still left to wait for of `owner`'s open targets, as `task` sees it. */
-export function waitsThrough(db: Db, task: Pick<Task, "id">, owner: DependencyOwner, targets: WaitingOn[], arrived: DependencyReads["arrived"]): DependencyWait[] {
-  return targets.flatMap((on) => {
-    const ids = on.kind === "issue" ? taskIdsOfIssue(db, on.repo, on.number) : [];
+/** ADR 0528 決定2・4: what is still left to wait for of `owner`'s targets, as `task` sees it. */
+export function waitsThrough(db: Db, task: Pick<Task, "id">, owner: DependencyOwner, targets: WaitingOn[], arrived: DependencyReads["arrived"], met?: DependencyReads["met"]): DependencyWait[] {
+  return targets.flatMap<DependencyWait>((on) => {
+    if (on.kind === "unreadable") return [{ on, owner }];
+    const ids = taskIdsOfIssue(db, on.repo, on.number);
     const [newest] = ids;
     const holder = newest === undefined ? undefined : getTask(db, newest);
-    if (!holder) return [{ on, owner }];
-    // The owner's own plan: its dependency on it does not come down, and a cancelled piece is the owner's to plan again
-    const planned = ids.some((id) => delegationAncestorIds(db, id).includes(owner.id));
-    if (planned && (owner.id !== task.id || holder.status === "cancelled")) return [];
-    if (arrived(owner, holder)) return [];
+    if (holder) {
+      // The owner's own plan: its dependency on it does not come down, and a cancelled piece is the owner's to plan again
+      const planned = ids.some((id) => delegationAncestorIds(db, id).includes(owner.id));
+      if (planned && (owner.id !== task.id || holder.status === "cancelled")) return [];
+      if (arrived(owner, holder)) {
+        met?.({ on, holder });
+        return [];
+      }
+    }
+    if (on.closedAt) {
+      met?.({ on });
+      return [];
+    }
     const ancestor = ids.length > 1 ? ancestorOfIssue(db, delegationAncestorIds(db, task.id), ids) : undefined;
     return [{ on, owner, holder, ancestor }];
   });
 }
 
 /** Everything `task` waits for, its own dependencies first. The owners are read one after another, so a failed read is the last. */
-export async function dependencyWaits(db: Db, task: Pick<Task, "id">, { answerOf, arrived }: DependencyReads): Promise<DependencyWait[]> {
+export async function dependencyWaits(db: Db, task: Pick<Task, "id">, { answerOf, arrived, met }: DependencyReads): Promise<DependencyWait[]> {
   const waits: DependencyWait[] = [];
-  for (const owner of dependencyOwners(db, task.id)) waits.push(...waitsThrough(db, task, owner, await answerOf(owner), arrived));
+  for (const owner of dependencyOwners(db, task.id)) waits.push(...waitsThrough(db, task, owner, await answerOf(owner), arrived, met));
   return waits;
 }
 
@@ -117,7 +133,7 @@ export function loopExplanation(loop: LoopStep[]): string {
 export function ancestorWaitRefusal(db: Db, task: Pick<Task, "id">, issue: { issueRepo: string; number: number }, targets: WaitingOn[]): string | undefined {
   const above = delegationAncestorIds(db, task.id);
   for (const on of targets) {
-    if (on.kind !== "issue") continue;
+    if (on.kind !== "issue" || on.closedAt) continue;
     const holder = ancestorOfIssue(db, above, taskIdsOfIssue(db, on.repo, on.number));
     if (!holder) continue;
     return (
