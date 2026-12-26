@@ -59,8 +59,8 @@ function waitedFor(db: Db, taskId: string, waits: DependencyWait[]): WaitedFor[]
   return [...entries.values()].sort((a, b) => Number(a.reason === "unreadable") - Number(b.reason === "unreadable"));
 }
 
-/** 待っている相手を見せる行か —— 依存を読む task のうち、決着しておらず走ってもいないもの。 */
-const showsWaits = (db: Db, row: BoardTask): boolean => !["in_progress", "done", "cancelled"].includes(row.status) && dependencyOwners(db, row.id).length > 0;
+/** 待っている相手を見せる行か —— 決着しておらず走ってもいないもの。 */
+const showsWaits = (row: BoardTask): boolean => !["in_progress", "done", "cancelled"].includes(row.status);
 
 /** 依存を持つ task の場所と、相手の成果が届いたかの読み。届いたかを読めなければ、まだ届いていないと見せる —— その workspace を止めるのは pickup である。 */
 function waitPlaces({ db, clock, resolveWorkspace, workspace }: WaitReadDeps) {
@@ -79,7 +79,7 @@ function waitPlaces({ db, clock, resolveWorkspace, workspace }: WaitReadDeps) {
 
 /** `showsWaits` の行に、待っている相手の一覧を足す。待たない行には欄を足さない。最初に読む issue の workspace は、最初の await より前に解決する。 */
 async function withWaitedFor<T extends BoardTask>(deps: WaitReadDeps, row: T): Promise<T & { waiting_on?: WaitedFor[] }> {
-  if (!showsWaits(deps.db, row)) return row;
+  if (!showsWaits(row)) return row;
   const { placeOf, arrived } = waitPlaces(deps);
   const answerOf = (owner: DependencyOwner) => deps.issueContent.waitingOn(owner, deps.github, () => placeOf(owner), () => deps.clock.now());
   const waits = await dependencyWaits(deps.db, row, { answerOf, arrived });
@@ -92,7 +92,7 @@ export function waitingTaskIds(deps: WaitReadDeps): string[] {
   const { placeOf, arrived } = waitPlaces(deps);
   const waits = (row: BoardTask) =>
     dependencyOwners(deps.db, row.id).some((owner) => waitsThrough(deps.db, row, owner, deps.issueContent.lastWaitingOn(owner, () => placeOf(owner)), arrived).length > 0);
-  return listBoard(deps.db).flatMap((row) => (showsWaits(deps.db, row) && waits(row) ? [row.id] : []));
+  return listBoard(deps.db).flatMap((row) => (showsWaits(row) && waits(row) ? [row.id] : []));
 }
 
 /** 人間担当の未決着の task の読み。依存は止めずに見せるだけなので、status は変えない(ADR 0528 決定8)。 */

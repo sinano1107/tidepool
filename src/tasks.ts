@@ -4800,7 +4800,7 @@ function delegationLineSql(idRef: string): string {
 function dependencyOwnersSql(idRef: string, columns = "owner.id"): string {
   return `${delegationLineSql(idRef)} SELECT ${columns} FROM line JOIN tasks owner ON owner.id = line.id
     WHERE owner.issue_repo IS NOT NULL AND NOT ${hasTaskBranchSql("owner.id")} AND NOT ${hasTaskBranchSql(idRef)}
-      AND (line.depth = 0 OR ${planWorkSql(idRef)}) ORDER BY line.depth`;
+      AND (line.depth = 0 OR (${unsettledSql("owner.status")} AND ${planWorkSql(idRef)})) ORDER BY line.depth`;
 }
 
 /** A task whose issue's dependencies the board reads, with the repo recorded for that issue. */
@@ -4829,10 +4829,9 @@ export function unsettledPlanWork(db: Db, taskId: string): Task[] {
   return ids.map((id) => getTask(db, id)!);
 }
 
-/** The newest task the board holds for an issue, whatever its status. The record keeps a GitHub repo in lower case; GitHub names it as typed. */
-export function newestTaskOfIssue(db: Db, repo: string, number: number): Task | undefined {
-  const id = db.prepare("SELECT id FROM tasks WHERE issue_repo = ? COLLATE NOCASE AND github_issue_number = ? ORDER BY rowid DESC LIMIT 1").pluck().get(repo, number) as string | undefined;
-  return id === undefined ? undefined : getTask(db, id);
+/** All tasks for an issue, newest first, across workspaces. The record keeps a GitHub repo in lower case; GitHub names it as typed. */
+export function taskIdsOfIssue(db: Db, repo: string, number: number): string[] {
+  return db.prepare("SELECT id FROM tasks WHERE issue_repo = ? COLLATE NOCASE AND github_issue_number = ? ORDER BY rowid DESC").pluck().all(repo, number) as string[];
 }
 
 /** The fields a human may overwrite on a registered task (issue #130,

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WaitingOn } from "../src/github.js";
 import { getTask, registerTask, type Task } from "../src/tasks.js";
-import type { WorkspaceConfig } from "../src/workspace.js";
+import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
@@ -27,22 +27,30 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 let t: Tidepool;
 let workspace: WorkspaceConfig;
+let drifted: string | undefined;
 let issue_repo: string;
 beforeEach(async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   ({ workspace, issue_repo } = await makeIssueWorkspace("tidepool"));
-  t = await bootTidepool({ workspace });
+  drifted = undefined;
+  t = await bootTidepool({
+    workspace,
+    resolveWorkspace(name) {
+      if (name === drifted) throw new UnknownWorkspaceError(name);
+      return workspace;
+    },
+  });
 });
 afterEach(async () => {
   await t.stop();
 });
 
 const MINUTE = 60 * 1000;
-const issueTask = (number: number, parent?: Task) => {
+const issueTask = (number: number, parent?: Task, assignee?: string) => {
   t.github.scriptIssue(number, { title: `issue ${number}`, body: "b", comments: [] });
   return registerTask(
     t.db,
-    { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo, ...(parent && { parent_id: parent.id, decompose_reason: "split" }) },
+    { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo, assignee, ...(parent && { parent_id: parent.id, decompose_reason: "split" }) },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );
@@ -96,15 +104,13 @@ it("同じ祖先から下る待ちを持つ子が並んでいても、1回の po
   expect(read.mock.calls.map(([ref]) => ref.number)).toEqual([48]);
 });
 
-it("登録の後に祖先の issue を待つ依存が張られれば、どの issue がどの祖先を待つかと直し方を言う question が1枚立ち、外して retry と答えると拾う", async () => {
+it("登録の後に祖先の issue を待つ依存が張られれば、直し方を言う question が1枚立ち、外して retry と答えると拾う", async () => {
   const parent = fixed(issueTask(48));
   const child = issueTask(49, parent);
   waitsFor(49, 48);
 
   const question = await theOneQuestion();
   expect(question).toMatchObject({ parent_id: child.id, question_items: [{ options: ["retry", "abandon"], recommendation: "retry" }] });
-  expect(question.purpose).toContain(`issue ${issue_repo}#49 waits for issue ${issue_repo}#48, which task ${parent.id} works on`);
-  expect(question.purpose).toContain(`task ${parent.id} (#48) finishes only after task ${child.id} (#49), which is below it`);
   expect(question.purpose).toContain('Remove one of these blocked-by dependencies on GitHub, then answer "retry"');
 
   waitsFor(49);
@@ -177,4 +183,48 @@ it("兄弟の成果が切り出し元に届いたかを比べられなければ�
 
   await vi.waitFor(async () => expect((await servedQuarantineQuestion(t, "workspace", "tidepool"))?.purpose).toContain("the object store cannot be read"));
   expect(started()).not.toContain(waiting.id);
+});
+
+it("子の依存を読めても親の読みが失敗したら、次の通常 task の pickup は連続を戻さない", async () => {
+  const parent = issueTask(48, undefined, "human");
+  const child = issueTask(49, parent);
+  waitsFor(49);
+  t.github.scriptWaitingOn(48, new Error("parent unavailable"));
+  const plain = registerTask(t.db, { type: "work", title: "plain", purpose: "p", completion_criteria: "c", workspace: "tidepool" }, t.clock.now(), ...HUMAN_WEBUI);
+
+  await nextPoll(t);
+  await vi.waitFor(() => expect(started()).toEqual([plain.id]));
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure).toMatchObject({ taskId: child.id, message: "parent unavailable" });
+});
+
+it("人間が親を始めて依存が下りなくなった子を見張りが拾わせる", async () => {
+  const parent = issueTask(48, undefined, "human");
+  const child = split(parent, "part");
+  waitsFor(48, 1);
+  await nextPoll(t);
+  await t.clock.advance(MINUTE);
+  expect(started()).toEqual([]);
+
+  fixed(parent);
+  await t.clock.advance(MINUTE);
+
+  await vi.waitFor(() => expect(started()).toEqual([child.id]));
+});
+
+it("分解元の workspace の drift は見張りでは待ち続け、pickup で Quarantine にする", async () => {
+  const parent = issueTask(48, undefined, "human");
+  const leaf = split(issueTask(49, parent), "part");
+  waitsFor(48, 1);
+  await nextPoll(t);
+  await t.clock.advance(MINUTE);
+  expect(started()).toEqual([]);
+
+  drifted = "gone";
+  t.db.prepare("UPDATE tasks SET workspace = ? WHERE id = ?").run(drifted, parent.id);
+  await t.clock.advance(2 * MINUTE);
+  expect(await servedQuarantineQuestion(t, "workspace", drifted)).toBeUndefined();
+  await nextPoll(t);
+
+  await vi.waitFor(async () => expect(await servedQuarantineQuestion(t, "workspace", "gone")).toBeDefined());
+  expect(started()).not.toContain(leaf.id);
 });

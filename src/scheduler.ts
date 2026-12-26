@@ -30,7 +30,6 @@ import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, Unhideab
 import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
 import { type DependencyReads, dependencyLoop, dependencyWaits, loopExplanation, loopOwners } from "./issue-dependencies.js";
 import type { IssueExpansion } from "./issue-trust.js";
-import { displayWorkspace } from "./issue-view.js";
 import { blockingRootOf, resolverPickupAwaits } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
 import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
@@ -69,7 +68,6 @@ import {
   abandonConsequence,
   carriesHumanWords,
   type DependencyOwner,
-  dependencyOwners,
   derivedWorkspace,
   escalateTask,
   expandIssue,
@@ -131,6 +129,7 @@ import {
   quarantineWithRepoAccessGuidance,
   quarantineWorkspace,
   resolveOrQuarantine,
+  resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
   settleCleanResolverAtPickup,
   taskNamedPlace,
@@ -859,15 +858,18 @@ export function startScheduler(deps: {
   /** What the issues read in this poll wait for, so that no poll reads one issue's dependencies twice. */
   let dependencyAnswers = new Map<string, WaitingOn[]>();
 
-  /** The reads the dependency judgment asks for. `failure` says what a throw came from: an issue GitHub did not answer for, or a place whose
-   *  content could not be compared. */
-  function dependencyReads(client: GitHubClient, answers: typeof dependencyAnswers, entered?: EnteredPlace) {
-    const failure: { ref?: FailedIssueRef; place?: WorkspaceConfig } = {};
-    // An owner whose workspace name is gone passes nothing down; the head's own name is quarantined by the gates that read its text
+  /** Answers are shared across the poll, but each head accounts for its own reads and failures. */
+  function dependencyReads(client: GitHubClient, answers: typeof dependencyAnswers, mode: "pickup" | "watch", entered?: EnteredPlace) {
+    const state: { ref?: FailedIssueRef; place?: WorkspaceConfig; drifted?: boolean; answered?: boolean } = {};
+    // ADR 0363 決定2: only pickup registers the stop. The watch keeps the head waiting.
     const placeOf = (owner: DependencyOwner) => {
       const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
-      const named = displayWorkspace(resolve, derivedWorkspace(db, owner));
-      return resolve && named && issueWorkspaceAtPickup(entered, named, resolve);
+      if (!resolve) return undefined;
+      const name = derivedWorkspace(db, owner);
+      const named = mode === "pickup" ? resolveOrQuarantine(db, resolve, name, clock.now()) : resolveUnlessDrifted(resolve, name);
+      const place = named && issueWorkspaceAtPickup(entered, named, resolve);
+      if (!place) state.drifted = true;
+      return place;
     };
     const reads: DependencyReads = {
       async answerOf(owner) {
@@ -875,13 +877,14 @@ export function startScheduler(deps: {
         const ref = checked && issueRefOrRefusal(owner, owner.github_issue_number, checked);
         if (!ref || ref instanceof IssueRepoMismatchError) return [];
         const key = `${ref.issueRepo}#${ref.number}`;
+        state.answered = true;
         const known = answers.get(key);
         if (known) return known;
         const read = await tryReadAsync("issueRead", () => client.waitingOn(ref));
         if (checked.checkDeclaredRepo) tryRead("issueDeclaration", () => workspaceNetworkDestination(checked));
-        // ADR 0528: a closed, missing or re-registered issue holds nothing back; its own task's text read says so
+        // A closed, missing or re-registered issue holds nothing back; its own task's text read says so
         if (!read.ok && !(read.reason instanceof IssueGoneError || read.reason instanceof IssueRepoMismatchError)) {
-          failure.ref = { ...ref, dependencies: true };
+          state.ref = { ...ref, dependencies: true };
           throw read.reason;
         }
         const answer = read.ok ? read.value : [];
@@ -889,26 +892,28 @@ export function startScheduler(deps: {
         return answer;
       },
       arrived(owner, holder) {
-        failure.place = placeOf(owner);
-        const arrived = failure.place !== undefined && arrivedAtForkSource(db, failure.place, workspace?.name, owner, holder, () => clock.now());
-        failure.place = undefined;
+        state.place = placeOf(owner);
+        const arrived = state.place !== undefined && arrivedAtForkSource(db, state.place, workspace?.name, owner, holder, () => clock.now());
+        state.place = undefined;
         return arrived;
       },
     };
-    return { reads, failure };
+    return { reads, state };
   }
 
-  /** ADR 0528: skips a head that waits for a dependency, before its text is read. A wait that can never end is asked about once, on the first of
+  /** ADR 0528 決定5: skips a head that waits for a dependency, before its text is read. A wait that can never end is asked about once, on the first of
    *  the tasks whose dependencies make it; while any of them has a failure question open, the others only wait. */
   async function dependencyGate(head: Task, entered: EnteredPlace | undefined): Promise<GateVerdict<undefined>> {
     if (!github) return { pass: undefined };
-    const { reads, failure } = dependencyReads(github, dependencyAnswers, entered);
+    const { reads, state } = dependencyReads(github, dependencyAnswers, "pickup", entered);
     try {
       const waits = await dependencyWaits(db, head, reads);
+      if (state.drifted) return { skip: "head" };
+      const loop = waits.length ? await dependencyLoop(db, head, waits, reads) : undefined;
+      if (state.drifted) return { skip: "head" };
       // ADR 0328 決定3: only an answered body read ends a streak with a body failure in it. A head that goes on to its own body leaves it to that read.
-      if ((waits.length > 0 || head.github_issue_number === null) && dependencyAnswers.size > 0 && issueStreak?.ref.dependencies) issueExpansionAnswered();
+      if ((waits.length > 0 || head.github_issue_number === null) && state.answered && issueStreak?.ref.dependencies) issueExpansionAnswered();
       if (waits.length === 0) return { pass: undefined };
-      const loop = await dependencyLoop(db, head, waits, reads);
       const owners = loop && loopOwners(loop);
       if (owners && !owners.some(({ id }) => hasOpenFailureQuestion(db, id))) {
         return issueFailureQuestion(
@@ -921,8 +926,8 @@ export function startScheduler(deps: {
       waiting.add(head.id);
       return { skip: "head" };
     } catch (err) {
-      if (failure.ref) return { skip: "gitHub", ref: failure.ref, error: err };
-      await settleFailure("pickupPlaceRead", err, stopPlace(failure.place));
+      if (state.ref) return { skip: "gitHub", ref: state.ref, error: err };
+      await settleFailure("pickupPlaceRead", err, stopPlace(state.place));
       return { skip: "head" };
     }
   }
@@ -1517,16 +1522,17 @@ export function startScheduler(deps: {
     watching = true;
     try {
       const heads = waiting;
-      const { reads } = dependencyReads(github, new Map());
+      const answers = new Map<string, WaitingOn[]>();
       for (const id of heads) {
         if (stopped || inFlight || heads !== waiting) break;
         const task = getTask(db, id);
-        if (task?.status !== "todo" || dependencyOwners(db, id).length === 0) {
+        if (task?.status !== "todo") {
           waiting.delete(id);
           continue;
         }
         try {
-          if ((await dependencyWaits(db, task, reads)).length) continue;
+          const { reads, state } = dependencyReads(github, answers, "watch");
+          if ((await dependencyWaits(db, task, reads)).length || state.drifted) continue;
         } catch (err) {
           console.error(`[scheduler] dependency read failed for ${id}:`, err);
           continue;

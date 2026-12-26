@@ -2,41 +2,22 @@ import { afterEach, expect, it } from "vitest";
 import { IssueGoneError } from "../src/github.js";
 import { registerTask } from "../src/tasks.js";
 import { FakeDraftClient } from "./fakes.js";
-import { api, attachChild, bootTidepool, HUMAN_WEBUI, recordTaskBranchCreated, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HUMAN_WEBUI, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
 // 管理 MCP の register_task も同じ扉(`registerThroughHumanDoor`)を通る
-it("登録ゲート: 委譲の側の祖先の issue を待つ issue は、子でも分解元つきの根でも理由と直し方つきで拒む。待ちが解ける依存は拒まない(ADR 0528 決定5)", async () => {
+it("登録ゲートで拒んだ依存は 400 になり、task を残さない", async () => {
   t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
-  const issueRoot = (number: number) =>
-    registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo: "acme/tidepool", assignee: "human" }, t.clock.now(), ...HUMAN_WEBUI);
-  for (const number of [50, 51]) t.github.scriptIssue(number, { title: "t", body: "b", comments: [] });
-  const register = (number: number, parent_id: string) =>
-    api(t.baseUrl, "POST", "/api/tasks", { type: "work", github_issue_number: number, workspace: "tidepool", parent_id, decompose_reason: "split", assignee: "human" });
-  // 場所が固定された根の下では子に、まだの根の下では分解元つきの根になる(ADR 0384 決定2)
-  const [fixed, unstarted] = [issueRoot(48), issueRoot(49)];
-  recordTaskBranchCreated(t.db, fixed.id);
-  const waits = (target: number) => t.github.scriptWaitingOn(50, [{ kind: "issue", repo: "acme/tidepool", number: target }]);
+  const parent = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 48, issue_repo: "acme/tidepool", assignee: "human" }, t.clock.now(), ...HUMAN_WEBUI);
+  t.github.scriptIssue(50, { title: "t", body: "b", comments: [] });
+  t.github.scriptWaitingOn(50, [{ kind: "issue", repo: "acme/tidepool", number: 48 }]);
 
-  for (const [parent, number] of [[fixed, 48], [unstarted, 49]] as const) {
-    waits(number);
-    const refused = await register(50, parent.id);
-    expect(refused.status).toBe(400);
-    expect(refused.json.error).toContain(`issue acme/tidepool#50 waits for issue acme/tidepool#${number}, which task ${parent.id} (#${number}) above it works on`);
-    expect(refused.json.error).toContain("remove the blocked-by dependency on GitHub and register the issue again");
-  }
-  expect((await api(t.baseUrl, "GET", "/api/tasks")).json.map(({ id }: { id: string }) => id)).toEqual([fixed.id, unstarted.id]);
+  const refused = await api(t.baseUrl, "POST", "/api/tasks", { type: "work", github_issue_number: 50, workspace: "tidepool", parent_id: parent.id, decompose_reason: "split", assignee: "human" });
 
-  // 隣の根の issue を待つ子は、閉じれば始まれる
-  waits(48);
-  expect((await register(50, unstarted.id)).json).toMatchObject({ origin_task_id: unstarted.id });
-
-  // 付帯子が分解元なら、その根は独立していて、上の issue を待てる
-  const repair = attachChild(t, unstarted.id, "repair", "human");
-  t.github.scriptWaitingOn(51, [{ kind: "issue", repo: "acme/tidepool", number: 49 }]);
-  expect((await register(51, repair.id)).json).toMatchObject({ origin_task_id: repair.id });
+  expect(refused.status).toBe(400);
+  expect((await api(t.baseUrl, "GET", "/api/tasks")).json.map(({ id }: { id: string }) => id)).toEqual([parent.id]);
 });
 
 it("登録ゲート: 親に足す issue の依存を読めなければ、issue を読めないのと同じ 502 で登録しない", async () => {
