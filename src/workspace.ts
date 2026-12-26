@@ -1085,6 +1085,16 @@ function resolverMergeTree(repo: string, { target, counterpart }: ResolverValues
   return runMergeTree(repo, args, { [RESOLVER_OURS_LABEL]: target, [RESOLVER_COUNTERPART_REF]: counterpart }).listed;
 }
 
+/** ADR 0531 決定1・2: 起動前の判定が「worker の前にある内容」として読む、盤面が task の checkout に開いた tree の1つの出所。普段は checkout の HEAD の
+ *  commit `head`、`head` が相手側を含まない解き手の checkout では、`head` と pickup が記録した相手側の値の merge の結果と、conflict した path。
+ *  始点の ref(`TASK_DIFF_START_REF`)は書く先と相手側の merge で、HEAD が進んだ拾い直しでは checkout と違うので使わない。 */
+export function openedCheckoutTree(db: Db, named: WorkspaceConfig, taskId: string, head: string): { tree: string; conflicted: string[] } {
+  const values = resolverValuesOf(db, taskId);
+  if (!values || isAncestor(named, values.counterpart, head)) return { tree: head, conflicted: [] };
+  const [tree, ...conflicted] = resolverMergeTree(named.path, { target: head, counterpart: values.counterpart }, [], ["--name-only", "--no-messages", "-z"]).split("\0");
+  return { tree: tree!.trim(), conflicted: conflicted.filter(Boolean) };
+}
+
 /** 完了の門が拒む entry の判定(`refusedEntries`)の答え: 判じた fork 元と判定、門の順の最初の当たり。当たりが無ければ始点が取れていて、
  *  門の①が読む差分 `judged` を持つ。 */
 type EntryJudgement = { forkSource: string; refused: RefusedWork } & ({ refusal: Refusal; judged?: undefined } | { refusal?: undefined; judged: JudgedTip });
@@ -4413,20 +4423,20 @@ export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: 
  *  同じ checkout の2度目の spawn も tree の blob を読み、前回の書き換えを重ねない。 */
 export function prepareWithheldSections(
   db: Db, named: WorkspaceConfig, task: Task,
-  { checkout, source, checkoutTree }: { checkout: string; source: string | undefined; checkoutTree: string },
+  { checkout, source, checkoutTree, conflicted: conflicts }: { checkout: string; source: string | undefined; checkoutTree: string; conflicted?: readonly string[] },
   now: Date,
 ): void {
   const prior = withheldRecord(db, task.id, checkout);
   const previous = prior?.written ?? [];
   let plan: ReturnType<typeof withheldSectionsPlan>;
   try {
-    plan = source === undefined ? undefined : withheldSectionsPlan(named, source);
+    plan = source === undefined ? undefined : withheldSectionsPlan(named, source, undefined, conflicts);
   } catch (err) {
     // ADR 0498 決定4: ここで初めて見える不一致は書き手に返せない —— workspace を止めず task の失敗
     throw err instanceof WithheldSectionsMismatchError ? new SpawnWithheldSectionsMismatchError(err.message, { cause: err }) : err;
   }
   const files = plan?.files ?? [];
-  if (files.length === 0 && previous.length === 0) {
+  if (files.length === 0 && previous.length === 0 && !plan?.conflicted) {
     if (prior?.reapplied) setWithheldExcludes(checkout, []);
     return;
   }
@@ -4463,6 +4473,7 @@ export function prepareWithheldSections(
       kind: "worker_withheld_sections", checkout, declaration: plan?.declaration ?? null,
       sections: files.flatMap(({ path, headings }) => headings.map((heading) => ({ path, heading }))),
       written,
+      ...(plan?.conflicted && { conflicted: plan.conflicted }),
       ...(prior && { reapplied: true }),
     },
   });

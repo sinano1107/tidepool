@@ -37,8 +37,12 @@ function regularFileAt(repo: string, commit: string, path: string, fail: (reason
 
 /** ADR 0493 決定2・3: `commit` の tree の宣言から、節を落とした file の列を作る。宣言が無ければ undefined(今と同じ)、中身が空(null)なら落とす節は無い。
  *  宣言が読めない、指示の file の集合の外や md 以外を名指す、名指した file や見出しが無い・曖昧、名指した path かその途中が symlink —— のどれでも
- *  投げる。`repair` は直し方の文 —— spawn の時点の task の失敗には人間が直す文が無い(ADR 0498 決定4)。 */
-export function withheldSectionsPlan(place: InstructionPlace, commit: string, repair?: string): { declaration: string; files: WithheldFile[] } | undefined {
+ *  投げる。`repair` は直し方の文 —— spawn の時点の task の失敗には人間が直す文が無い(ADR 0498 決定4)。
+ *  `conflicts` は `commit` が進行中の merge の結果のとき conflict した path。ADR 0531 決定3: その指示の file からは節を落とさず本文も見出しも読まず、
+ *  `conflicted` に返す —— 落とせば印が途中で切れて解けない。 */
+export function withheldSectionsPlan(
+  place: InstructionPlace, commit: string, repair?: string, conflicts: readonly string[] = [],
+): { declaration: string; files: WithheldFile[]; conflicted?: string[] } | undefined {
   const fail = (reason: string, path?: string): never => {
     throw new WithheldSectionsMismatchError(
       `workspace ${place.name}: the worker-withheld sections declared in ${WORKER_INSTRUCTIONS_PATH} at ${commit} cannot be applied: ${reason}.${repair === undefined ? "" : ` ${repair}`}`,
@@ -46,6 +50,8 @@ export function withheldSectionsPlan(place: InstructionPlace, commit: string, re
       path,
     );
   };
+  // ADR 0531 決定4: 片側が消した conflict は印を残さず、読める宣言に見える —— 本文でなく conflict した path で拒む
+  if (conflicts.includes(WORKER_INSTRUCTIONS_PATH)) fail("it has merge conflicts");
   const declaration = regularFileAt(place.path, commit, WORKER_INSTRUCTIONS_PATH, fail);
   if (!declaration) return undefined;
   let parsed: unknown;
@@ -64,10 +70,15 @@ export function withheldSectionsPlan(place: InstructionPlace, commit: string, re
     }
   }
   const isInstructionFile = instructionFilePathTest({ declared: place.instruction_paths, trees: [instructionTreeAt(place.path, commit, boardGit)] });
-  const files = declared.map(([path, headings]: [string, string[]]): WithheldFile => {
+  const conflicted: string[] = [];
+  const files = declared.flatMap(([path, headings]: [string, string[]]): WithheldFile[] => {
     const failAt = (reason: string): never => fail(reason, path);
     if (!path.toLowerCase().endsWith(".md")) failAt(`it names ${path}, which is not a Markdown file`);
     if (!isInstructionFile(path)) failAt(`it names ${path}, which is not an instruction file`);
+    if (conflicts.includes(path)) {
+      if (headings.length > 0) conflicted.push(path);
+      return [];
+    }
     const entry = regularFileAt(place.path, commit, path, failAt) ?? failAt(`it names ${path}, which is not in the tree`);
     const { body, results } = withholdSections(gitTextWithoutHistoryOverrides(place.path, "cat-file", "blob", entry.sha), headings);
     for (const result of results) {
@@ -76,9 +87,9 @@ export function withheldSectionsPlan(place: InstructionPlace, commit: string, re
       if (result.matches === 0) failAt(`${path} has no heading ${name}`);
       failAt(`${path} has the heading ${JSON.stringify(result.step)} ${result.matches} times, so ${name} is ambiguous — name its parent heading too`);
     }
-    return { path, mode: entry.mode, body, headings };
+    return [{ path, mode: entry.mode, body, headings }];
   });
-  return { declaration: declaration.sha, files: files.filter(({ headings }) => headings.length > 0) };
+  return { declaration: declaration.sha, files: files.filter(({ headings }) => headings.length > 0), ...(conflicted.length > 0 && { conflicted }) };
 }
 
 /** `commit` の tree で宣言が合わない理由と、理由が言う名指した file。合えば(宣言が無いときも)undefined。 */

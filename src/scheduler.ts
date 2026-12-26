@@ -117,6 +117,7 @@ import {
   type EnteredPlace,
   enteredAt,
   type FirstCaptureRefusedError,
+  openedCheckoutTree,
   openInterviewRoom,
   pickupEntrance,
   pickupGate,
@@ -776,8 +777,10 @@ export function startScheduler(deps: {
         }
         // ADR 0493 決定4・5: 置き換え後の版から節を落とす。受験者は自分の branch が進んでも出題の head を元にする。
         // ADR 0498 決定4: ここで宣言が合わなければ task の失敗(`TASK_FAILURES`)で、workspace は止めない
-        const workerVersion = picked.interview_target_id === null ? instructionTree : roomForkSource(db, place, picked);
-        prepareWithheldSections(db, { ...place, instruction_paths: resolved.instruction_paths }, picked, { checkout, source: maintainers.has(agent) ? undefined : workerVersion, checkoutTree: instructionTree }, clock.now());
+        // ADR 0531 決定1: 解き手の checkout は merge の途中で開くので、HEAD でなく盤面がそこに開いた tree を読む
+        const { tree: checkoutTree, conflicted } = openedCheckoutTree(db, place, picked.id, instructionTree);
+        const workerVersion = picked.interview_target_id === null ? checkoutTree : roomForkSource(db, place, picked);
+        prepareWithheldSections(db, { ...place, instruction_paths: resolved.instruction_paths }, picked, { checkout, source: maintainers.has(agent) ? undefined : workerVersion, checkoutTree, conflicted }, clock.now());
         // ADR 0498 決定6(決定4 の形): 保護ブランチの門と完了の門を抜けてここで初めて見える skill の名前の重なりも書き手に返せない —— task の失敗。
         // 保守役も止める(写しの元は保守役の spawn でも同じ版)
         try {
