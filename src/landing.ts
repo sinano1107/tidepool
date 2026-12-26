@@ -1906,24 +1906,20 @@ export function createLanding(deps: LandingDeps): Landing {
     })();
     return true;
   };
-  /** ADR 0376 決定7(Status 追記): 外の push が落とした内容を問う直前に profile → 根の止まり(`stop`、門 → 待った記録 → workspace の
-   *  Quarantine)の順に読み直し(ADR 0217 決定1・ADR 0232 決定3)、止まればその verdict を返す。着地の面は読まない。 */
-  const askOutsidePush = (
+  /** ADR 0376 決定7(Status 追記)/ ADR 0429 決定2: 外の push が落とした内容の question を立てるか立て直す直前に profile → 根の止まりの順に読み直し
+   *  (ADR 0217 決定1・ADR 0232 決定3)、止まればその verdict を返す。着地の面は読まない。 */
+  const writeOutsideQuestion = <T>(
     workspace: WorkspaceConfig,
     task: Task,
     prNumber: number,
-    outside: OutsidePush,
-    pr: PrDiff | undefined,
-    stop: () => LandingVerdict | undefined,
-  ): { question: string } | LandingVerdict => {
+    write: (now: Date, dial: MergeDial | undefined) => T,
+  ): { written: T } | LandingVerdict => {
     // ADR 0288 決定2 / ADR 0394 決定2: 執行中の回答を閉じず、tick の読みを待つ間は収束が問い直せる。
     if (inFlight.get(task.id) === "write") return failedAnswer(prInFlightRefusal(prNumber));
     const now = deps.clock.now();
     const resolved = readAuthority(task, now);
     if (!("profile" in resolved)) return quarantined("agent", resolved.quarantinedAgent);
-    const stopped = stop();
-    if (stopped) return stopped;
-    return { question: askMerge(deps.db, workspace, task, prNumber, now, { head: outside.head, headRef: pr?.headRef, base: pr?.base }, { kind: "rewritten", outside }, undefined, mergePathReview(workspace, pr, resolved.profile?.merge)) };
+    return writeUnlessStopped(task.id, workspace.name, () => write(now, resolved.profile?.merge));
   };
   /** 回答の取り込みが根の verdict に添えるもの: 作業台を残したときの text C6 か消せなかったと言う文(`kept`)と、取り込んだこと(`takenIn`、text A10)。 */
   type IntakeOutcome = { kept: string[]; takenIn: boolean; reraised?: true };
@@ -1946,7 +1942,7 @@ export function createLanding(deps: LandingDeps): Landing {
     if (error instanceof CatchUpConflictStop) recordBoardFact(task.id, { kind: "conflict_fell_to_workbench" });
     // ADR 0241 決定6 の線: 無人の回は、根にもう開いている昇格の question があれば重ねない —— merge を記録した根は開いた question を越えて毎回書き直す(ADR 0500 決定5)
     const asked = ctx.intake === undefined && openPrPromotionQuestionIds(deps.db, task.id).length > 0;
-    return stopOrAsk(ctx.workspaceName(), ctx.intake !== undefined || asked, () =>
+    return stopOrAsk(task.id, ctx.workspaceName(), ctx.intake !== undefined || asked, () =>
       // ADR 0371 決定11: 作業台を開いた時点で question が立つ場面は、本文がその在り処を言う —— 追いつきの conflict(text A2)と出元 repo の盤面の
       // 知らない commit(text D1)の文そのもの。巻き戻しの文(text D2)も本文になる(ADR 0376 決定6)。食い違いの文は tick が立てる本文と同じにする
       registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now(), error instanceof PromotionStopError || repoMismatch ? message : undefined, readQuestionTip(task), repoMismatch),
@@ -1957,6 +1953,7 @@ export function createLanding(deps: LandingDeps): Landing {
     try {
       const task = getTask(deps.db, root);
       if (!task || openPrPromotionQuestionIds(deps.db, root).some((id) => getTask(deps.db, id)?.question_pr_promotion_repo_mismatch === 1)) return;
+      // biome-ignore lint/plugin: the ticks do not stop on a workspace Quarantine alone (ADR 0429 決定4 / ADR 0399 決定5)
       registerPrPromotionFailureQuestion(deps.db, task, error.message, now, error.message, null, true);
     } catch (questionError) {
       settleFailure("repoMismatchQuestion", questionError, { logged: () => console.error(`[landing] could not ask about the repo mismatch for root ${root}:`, questionError) });
@@ -1989,18 +1986,32 @@ export function createLanding(deps: LandingDeps): Landing {
   /** 根の workspace の Quarantine を読む1つの所。開いていれば根はその Quarantine の verdict で止まる(ADR 0241 決定6)。 */
   const quarantinedRoot = (workspaceName: string | undefined) =>
     workspaceName !== undefined && workspaceNeedsHuman(deps.db, workspaceName) ? quarantined("workspace", workspaceName) : undefined;
-  /** 収束が根の question を立てる道は、次の3つを除きすべてこの判定を通る。外の push の merge question(`askOutsidePush`)は門と
-   *  Quarantine を `rootStop` で読み、registry の止まりを足さず(ADR 0403 決定5)、答えている回にも立てて拒否文で名指す(ADR 0376 決定7)。
-   *  purely-local の merge question は、主経路の `rootStop` と同じ同期区間で立つ(ADR 0376 決定7 の Status 追記)。`refuseUnaskedHead` は
-   *  答えている merge question を取り替えるだけで足さない(ADR 0394 決定3)。tick の側の `stopForRepoMismatch` もこの外 —— tick は workspace の Quarantine
-   *  単独では止まらず(ADR 0370 決定1)、その根を止めているのは食い違いで、信号はその question しか持たない(ADR 0399 決定5 の追記)。止まりがすでに信号を持って
-   *  いれば question を重ねない(ADR 0241 決定6)—— workspace の Quarantine は根の verdict として返り(答えている回答はその verdict で
-   *  拒まれる、ADR 0241 決定5)、registry の止まりは verdict を変えない(ADR 0403 決定5)。回答が答えている回(`attended`)も立てない ——
-   *  回答は拒否文で知る(ADR 0403 決定3)。止まりが無ければ undefined を返し、呼び手は自分の verdict を返す。 */
-  const stopOrAsk = (workspaceName: string | undefined, attended: boolean, ask: () => void) => {
-    const stopped = quarantinedRoot(workspaceName);
-    if (!stopped && !attended && !registryUnreadableOpen(deps.db)) ask();
-    return stopped;
+  /** 門 → workspace の Quarantine の止まりを読む1つの所(ADR 0241 決定3 / GLOSSARY.md「収束」): 門が閉じていれば他の理由より先に待ち、`record` なら待った記録を
+   *  刻む。門が開いていれば、`quarantine` なら `workspaceName` の Quarantine を読む(ADR 0241 決定6)。どちらでもなければ undefined。
+   *  push の直前の同期区間と、根に question を書く直前(`writeUnlessStopped`)でも読むので await を挟まない(ADR 0370 決定1)。 */
+  const rootStop = (
+    taskId: string,
+    workspaceName: string | undefined,
+    { record, quarantine }: { record: boolean; quarantine: boolean },
+  ): LandingVerdict | undefined => {
+    const block = landingBlock(deps.db, taskId);
+    if (block) {
+      if (record) recordLandingDeferred(deps.db, taskId, block, deps.clock.now());
+      return { kind: "deferred", reason: block.kind, count: block.count };
+    }
+    return quarantine ? quarantinedRoot(workspaceName) : undefined;
+  };
+  /** ADR 0429 決定1: 収束が根に question を書く1つの口 —— 書く直前に根の止まりを読み、止まっていれば書かずにその verdict を返す(答えている回答は
+   *  その verdict で拒まれる、ADR 0241 決定5)。 */
+  const writeUnlessStopped = <T>(taskId: string, workspaceName: string | undefined, write: () => T): { written: T } | LandingVerdict =>
+    rootStop(taskId, workspaceName, { record: true, quarantine: true }) ?? { written: write() };
+  /** 昇格の question を立てる。registry の止まりがすでに信号を持っていれば重ねず、verdict は変えない(ADR 0403 決定5)。回答が答えている回(`attended`)も
+   *  立てない —— 回答は拒否文で知る(ADR 0403 決定3)。根の止まりが無ければ undefined を返し、呼び手は自分の verdict を返す。 */
+  const stopOrAsk = (taskId: string, workspaceName: string | undefined, attended: boolean, ask: () => void): LandingVerdict | undefined => {
+    const asked = writeUnlessStopped(taskId, workspaceName, () => {
+      if (!attended && !registryUnreadableOpen(deps.db)) ask();
+    });
+    return "written" in asked ? undefined : asked;
   };
   /** 根の workspace を解決する。解決できなければ undefined —— 解決の失敗は主経路の解決が扱う。 */
   const quietlyResolved = (task: Task) => {
@@ -2285,6 +2296,7 @@ export function createLanding(deps: LandingDeps): Landing {
         ? "had CI red while its root was marked to leave CI red, so the board raised this question instead of rerunning or repairing it."
         : "has CI red that the board's CI repairs did not fix.";
       const prompt = ciRedPrompt(`"${root.title}"'s PR #${fall.pr_number} ${why}`);
+      // biome-ignore lint/plugin: the ticks do not stop on a workspace Quarantine alone (ADR 0429 決定4 / ADR 0370 決定1)
       askMerge(deps.db, workspace, root, fall.pr_number, deps.clock.now(), read, { kind: "pushed" }, prompt, reviewMergePaths(workspace, root, read), undefined, { replaceOpen: true });
       recordBoardFact(root.id, { kind: "ci_red_fell", ...fall });
     })();
@@ -2432,7 +2444,7 @@ export function createLanding(deps: LandingDeps): Landing {
    *  quarantine → ローカルか remote か → PR の有無と状態 → profile。解決より前に、断念の枝は 門 → workspace の quarantine
    *  → 内容の比較、hold の枝は 門 → 内容の比較 と読む(hold の Quarantine は主経路が読む)。lineage は導出(`landingRootOf`)が解いた ——
    *  読めなかった根は解決の後に 門 → workspace の quarantine → 失敗 と読む。門の読みと、それに続く Quarantine の読み(hold の枝は門だけ)は、断念・hold・主経路・push の直前・lineage の読めない根・
-   *  外の push の merge question の直前の読み直し(profile の後、ADR 0376 決定7 の Status 追記)のどれも `rootStop` を通る。
+   *  根に question を書く直前(`writeUnlessStopped`、ADR 0429 決定1)のどれも `rootStop` を通る。
    *  撃たずに外した根は undefined を返す。 */
   const landRoot = async (
     { task, outlivedForkSource, lineageError, landedTip }: LandingRoot,
@@ -2473,17 +2485,6 @@ export function createLanding(deps: LandingDeps): Landing {
       const workspace = quietlyResolved(task);
       if (workspace) stopRootIfRefsMoved(workspace);
     };
-    /** 門 → workspace の Quarantine の止まりを読む1つの所(ADR 0241 決定3 / GLOSSARY.md「収束」): 門が閉じていれば他の理由より先に待ち、`record` なら待った記録を
-     *  刻む。門が開いていれば、`quarantine` なら `workspaceName` の Quarantine を読む(ADR 0241 決定6)。どちらでもなければ undefined。
-     *  push の直前の同期区間と、外の push の merge question を立てる直前(`askOutsidePush`)でも読むので await を挟まない(ADR 0370 決定1)。 */
-    const rootStop = (workspaceName: string | undefined, { record, quarantine }: { record: boolean; quarantine: boolean }): LandingVerdict | undefined => {
-      const block = landingBlock(deps.db, task.id);
-      if (block) {
-        if (record) recordLandingDeferred(deps.db, task.id, block, deps.clock.now());
-        return { kind: "deferred", reason: block.kind, count: block.count };
-      }
-      return quarantine ? quarantinedRoot(workspaceName) : undefined;
-    };
     // ADR 0240 決定2: 人間がまだ答えていない失敗 question を、盤面が先回りして潰さない
     if (open.length > 0 && !ctx.intake && !merged) return undefined;
     // 後始末が未了の木は、その merge back がまだ帰っていない(ADR 0240 決定2)。回の途中で後始末に入ることがあるので、撃つ直前に読む。merge を記録した根は
@@ -2507,11 +2508,11 @@ export function createLanding(deps: LandingDeps): Landing {
         // 待った記録は刻まない —— 立て直しは門が開いてから(ADR 0225 決定2)。内容の比較は Quarantine の後 —— Quarantine が抱える根に
         // 問い直しを重ねない(ADR 0241 決定6、#3695)
         const name = ctx.workspaceName();
-        const stopped = rootStop(name, { record: false, quarantine: true });
+        const stopped = rootStop(task.id, name, { record: false, quarantine: true });
         if (stopped) return stopped;
         compareBeforeChangedSince(abandoned.payload.tip);
         if (!changedSince(task, abandoned.payload)) return undefined;
-        return stopOrAsk(name, ctx.intake !== undefined, () =>
+        return stopOrAsk(task.id, name, ctx.intake !== undefined, () =>
           registerPrPromotionQuestion(
             deps.db,
             task,
@@ -2531,7 +2532,7 @@ export function createLanding(deps: LandingDeps): Landing {
       // 撃たず、変わっていれば通常の経路を進んで local merge question を立て直す。merge を執行した根は候補に入らない
       const held = ctx.intake ? undefined : declineInForce(deps.db, task.id, "local_merge");
       if (held) {
-        const stopped = rootStop(undefined, { record: false, quarantine: false });
+        const stopped = rootStop(task.id, undefined, { record: false, quarantine: false });
         if (stopped) return stopped;
         compareBeforeChangedSince(held.payload.tip);
         if (!changedSince(task, held.payload)) return undefined;
@@ -2558,7 +2559,7 @@ export function createLanding(deps: LandingDeps): Landing {
           return landed;
         }
         const [root, branches] = [taskBranch(task.id), left.map(taskBranch).join(", ")];
-        return stopOrAsk(workspace.name, ctx.intake !== undefined, () =>
+        return stopOrAsk(task.id, workspace.name, ctx.intake !== undefined, () =>
           registerPrPromotionQuestion(
             deps.db,
             task,
@@ -2574,7 +2575,7 @@ export function createLanding(deps: LandingDeps): Landing {
       };
       // lineage が読めなかった候補は、根かどうか分からないまま人間に見せる(根ごとの失敗)—— 門が閉じていれば、見せる前に待つ(ADR 0241 決定3)
       if (lineageError !== undefined) {
-        const stopped = rootStop(workspace.name, { record: true, quarantine: true });
+        const stopped = rootStop(task.id, workspace.name, { record: true, quarantine: true });
         if (stopped) return stopped;
         throw lineageError;
       }
@@ -2608,7 +2609,7 @@ export function createLanding(deps: LandingDeps): Landing {
         })();
         return { kind: "nothing_to_land", base };
       }
-      const stopped = rootStop(workspace.name, { record: true, quarantine: true });
+      const stopped = rootStop(task.id, workspace.name, { record: true, quarantine: true });
       if (stopped) return stopped;
       if (!remoteBacked) {
         const resolved = readAuthority(task, deps.clock.now());
@@ -2629,11 +2630,11 @@ export function createLanding(deps: LandingDeps): Landing {
               `for "${task.title}". Land its task branch on the protected branch now?`;
         // ADR 0405 決定5: 問うことと、それで閉じる失敗 question を1つの transaction で。tip は git を読むので transaction の前に
         const tip = questionTip(task.id, workspace);
-        deps.db.transaction(() => {
+        const asked = writeUnlessStopped(task.id, workspace.name, () => deps.db.transaction(() => {
           registerLocalMergeQuestion(deps.db, task, purpose, deps.clock.now(), tip);
           retireFailures(task.id, ctx);
-        })();
-        return { kind: "landed", form: "local_merge_question" };
+        })());
+        return "written" in asked ? { kind: "landed", form: "local_merge_question" } : asked;
       }
       // ADR 0241: 開いている PR の根は、積み残しがあるときだけ push する —— 無ければ GitHub を呼ばない
       // 外の push が落とした内容の `merge` は、最後に push した値と同じ tip でも head に戻す(ADR 0376 決定7)
@@ -2691,7 +2692,7 @@ export function createLanding(deps: LandingDeps): Landing {
             ),
           );
         }
-        return rootStop(workspace.name, { record: true, quarantine: false });
+        return rootStop(task.id, workspace.name, { record: true, quarantine: false });
       };
       /** ADR 0376 決定1〜6・8: push すると決めた後・追いつきと push の前に GitHub の head(`prHead` は PR の読みが返した head、PR が無ければ
        *  出元 repo のブランチを読む)を確かめる。出元 repo にブランチが無ければ今どおり押す。PR の記録が無い巻き戻しは、作業台を開かずに止まる
@@ -2732,13 +2733,14 @@ export function createLanding(deps: LandingDeps): Landing {
         // 同じ拒否で、拒否を1回にまとめる
         const answered = answeringMerge && outside ? getTask(deps.db, question!) : undefined;
         if (prNumber !== null && outside && answered && (answered.question_pr_merge_outside_kind !== "rewritten" || answered.question_pr_merge_outside_sha !== head)) {
-          if (inFlight.get(task.id) === "write") return failedAnswer(prInFlightRefusal(prNumber));
-          ctx.outcome.reraised = true;
-          return failedAnswer(refuseUnaskedHead(
+          const refused = writeOutsideQuestion(workspace, task, prNumber, (now) => refuseUnaskedHead(
             deps.db, workspace, workbenchBase, task, {
               pr: { ...pr, number: prNumber, head }, origin: { kind: "rewritten", outside }, answeredQuestion: answered.id, pathReview: reviewMergePaths(workspace, task, pr),
-            }, deps.clock.now(),
+            }, now,
           ));
+          if (!("written" in refused)) return refused;
+          ctx.outcome.reraised = true;
+          return failedAnswer(refused.written);
         }
         if (prNumber !== null && outside && !answeringMerge) {
           const current = latestMergeQuestion(deps.db, task.id);
@@ -2775,11 +2777,13 @@ export function createLanding(deps: LandingDeps): Landing {
       /** ADR 0376 決定7 / ADR 0394 決定2: 収束はキューの行を外して外の部分を問い、別の失敗で開いていた昇格失敗
        *  question への retry はその question を id で名指して拒む(text D3b)。 */
       const outsidePushStep = (prNumber: number, outside: OutsidePush, pr: PrDiff | undefined): LandingVerdict => {
-        const asked = askOutsidePush(workspace, task, prNumber, outside, pr, () => rootStop(workspace.name, { record: true, quarantine: true }));
-        if (!("question" in asked)) return asked;
+        const asked = writeOutsideQuestion(workspace, task, prNumber, (now, dial) => askMerge(
+          deps.db, workspace, task, prNumber, now, { head: outside.head, headRef: pr?.headRef, base: pr?.base }, { kind: "rewritten", outside }, undefined, mergePathReview(workspace, pr, dial),
+        ));
+        if (!("written" in asked)) return asked;
         if (ctx.intake) {
           return failedAnswer(
-            `PR #${prNumber}'s head${headLocation(pr?.headRef)} was ${outside.rewound ? "moved back" : "rewritten"} outside the board — answer question ${asked.question} (\`merge\`); ` +
+            `PR #${prNumber}'s head${headLocation(pr?.headRef)} was ${outside.rewound ? "moved back" : "rewritten"} outside the board — answer question ${asked.written} (\`merge\`); ` +
               "its first `merge` opens a workbench.",
           );
         }
@@ -2812,7 +2816,7 @@ export function createLanding(deps: LandingDeps): Landing {
           if (closed) return closed;
           // ADR 0370 決定1: 準備の await の間に動いた ref があれば、確かめた sha も運ばない —— 比較と push を同じ同期区間に置く
           stopRootIfRefsMoved(workspace);
-          const stopped = rootStop(workspace.name, { record: true, quarantine: true });
+          const stopped = rootStop(task.id, workspace.name, { record: true, quarantine: true });
           if (stopped) return stopped;
           if (task.pr_number === null) {
             const resolved = readAuthority(task, deps.clock.now());
@@ -3014,7 +3018,9 @@ export function createLanding(deps: LandingDeps): Landing {
           fetchBase?.();
           protectedWorkspace = deps.isProtectedWorkspace?.(workspace.name);
         }
-        recordPrOpened(
+        // ADR 0429 決定3: 止まっていれば question だけでなく記録ごと見送る —— 番号を記録した根には、飛ばした question が二度と立たない。次の収束が
+        // 作る前の探索で同じ PR を見つけて記録する(ADR 0241 決定4)
+        const recorded = writeUnlessStopped(task.id, workspace.name, () => recordPrOpened(
           deps.db,
           task,
           prNumber,
@@ -3024,7 +3030,8 @@ export function createLanding(deps: LandingDeps): Landing {
           protectedWorkspace,
           inspectPr ? mergePathReview(workspace, openedPr, dial) : undefined,
           () => tryCheckMergeReferences(workspace, openedPr ?? { head: sha })?.warning,
-        );
+        ));
+        if (!("written" in recorded)) return recorded;
         return afterPush({ kind: "landed", form: "pull_request_opened", prNumber }, sha);
       } finally {
         release();
@@ -3158,7 +3165,7 @@ export function createLanding(deps: LandingDeps): Landing {
               const attended = [...answering.keys()].some((question) => answeredRootOf(deps.db, question) === id);
               if (task && openPrPromotionQuestionIds(deps.db, id).length === 0) {
                 verdict =
-                  stopOrAsk(quietlyResolved(task)?.name, attended, () => registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now())) ?? verdict;
+                  stopOrAsk(id, quietlyResolved(task)?.name, attended, () => registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now())) ?? verdict;
               }
             } catch (questionError) {
               settleFailure("convergenceHand", questionError, loggedAs(`could not ask about the failed landing of root ${id}`));
@@ -3523,6 +3530,7 @@ export function createLanding(deps: LandingDeps): Landing {
           const origin: PrHeadOrigin = content?.head ?? (head === lastPushed ? { kind: "pushed" } : { kind: "not_pushed", lastPushed });
           const ask = (prompt?: MergeQuestionPrompt, referenceWarning?: MergeReferenceWarning) =>
             deps.db.transaction(() => {
+              // biome-ignore lint/plugin: the ticks do not stop on a workspace Quarantine alone (ADR 0429 決定4 / ADR 0370 決定1)
               const asked = askMerge(deps.db, workspace, task, pr_number, deps.clock.now(), pr, origin, prompt, pathReview, referenceWarning);
               // ADR 0516 決定6: 倒した記録は、倒した question と同じ transaction で
               if (fall && prompt === ciPrompt) recordBoardFact(task_id, { kind: "ci_red_fell", ...fall });
@@ -3587,7 +3595,7 @@ export function createLanding(deps: LandingDeps): Landing {
                     if (openPrPromotionQuestionIds(deps.db, task_id).length > 0) return;
                     const reason = error instanceof Error ? error.message : String(error);
                     const purpose = `Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in its commits: ${reason}`;
-                    stopOrAsk(workspace.name, false, () => registerPrPromotionFailureQuestion(deps.db, task, reason, deps.clock.now(), purpose));
+                    stopOrAsk(task_id, workspace.name, false, () => registerPrPromotionFailureQuestion(deps.db, task, reason, deps.clock.now(), purpose));
                   },
                 });
                 return stoppedBeforeMerge;

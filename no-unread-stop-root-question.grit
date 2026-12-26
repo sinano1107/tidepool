@@ -1,0 +1,23 @@
+language js
+
+// ADR 0429 決定1・4: 収束が根に question を書く道は、書く直前に根の止まり(門 → workspace の Quarantine)を読む口(`writeUnlessStopped` と、それを
+// 通る `stopOrAsk` / `writeOutsideQuestion`)の引数の中でだけ書き手を呼ぶ。読みを外れる tick の道(決定4)は、その場の biome-ignore が理由を言う。
+// 当てるのは src/landing.ts(biome.json の override)の `createLanding` の中 —— 盤面を `deps.db` と書く呼び出し。module の関数(`db`)は書き手
+// 自身と、収束の外の回答の verb が呼ぶもの。見えない形: 書き手を値として渡した先の呼び出し、`deps.db` を別名に入れた呼び出し、別の module の新しい書き手。
+`$writer(deps.db, $...)` as $write where {
+  $writer <: or {
+    `registerPrPromotionQuestion`,
+    `registerPrPromotionFailureQuestion`,
+    `registerLocalMergeQuestion`,
+    `registerMergeQuestion`,
+    `recordPrOpened`,
+    `refuseUnaskedHead`,
+    `askMerge`
+  },
+  $write <: not within or {
+    `writeUnlessStopped($...)`,
+    `writeOutsideQuestion($...)`,
+    `stopOrAsk($...)`
+  },
+  register_diagnostic(span=$writer, message="Write a landing root's question through writeUnlessStopped (ADR 0429 decision 1): it reads the root's gate and workspace Quarantine right before the write.", severity="error")
+}
