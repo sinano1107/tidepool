@@ -342,6 +342,9 @@ it.each<[Stage, string, string, Record<string, string>]>([
 
 it.each<[Stage, string, string, Record<string, string>]>([
   ["autoMergeTick", "無人 merge の tick", "logged", {
+    "名前の場所の側の失敗": "logged(決定 0529 決定1)",
+    "git の道具の失敗": "logged(決定 0529 決定1)",
+    "host の失敗": "logged(決定 0529 決定1)",
     "remote の側の失敗": "logged(決定 0229 決定3)",
     "止まりを立て済みの失敗": "logged(写し #3840)",
     "drift": "logged(写し #5112)",
@@ -749,6 +752,7 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["prHeadFetch", ["stopRaised", "rememberedRepo"]],
     ["openPrState", ["declaredRepo"]],
     ["prStatus", ["ghVersion"]],
+    ["mergeCheckoutLog", ["stopRaised", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "remoteMismatch"]],
     ["ciFailureLogs", ["declaredRepo", "ghVersion"]],
     ["forkPrCredentials", ["declaredRepo", "rememberedRepo", "ghVersion"]],
     ["queuedPrContent", ["stopRaised", "declaredRepo", "rememberedRepo"]],
@@ -790,6 +794,9 @@ it.each<[Declared, string, Record<string, string[]>, string[]]>([
     "写し #5112": ["drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["gh の版の不一致"]],
+  ["mergeCheckoutLog", "緑の run が試した保護ブランチの読み", {
+    "決定 0529 決定1": ["remote の側の失敗", UNCLASSIFIED],
+  }, ["止まりを立て済みの失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致", "宣言と実態のずれ"]],
   ["ciFailureLogs", "失敗したジョブのログ", {
     "写し #5034": ["止まりを立て済みの失敗"],
     "写し #5112": ["remote の側の失敗", "drift", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],

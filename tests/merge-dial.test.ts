@@ -643,10 +643,12 @@ it.each([
   const task = await registerWork(t, "ship the feature");
   const sha = await completeWithRecordedReferences(task, identity);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.landing_state).toBe("auto_merge_queue");
-  if (advanced) await advanceLiveProtectedBranch(ws.repo!);
-
   const prepareMerge = vi.spyOn(t.github, "prepareMerge");
   t.github.scriptCiStatus("success");
+  if (advanced) {
+    await advanceLiveProtectedBranch(ws.repo!);
+    ciTestedLiveTip(ws, task.id);
+  }
   await t.clock.advance(MINUTE);
 
   expect(prepareMerge).not.toHaveBeenCalled();
@@ -669,6 +671,13 @@ async function advanceLiveProtectedBranch(repo: string) {
   git(clone, "push", "origin", "main");
 }
 
+/** The task's PR has green CI that tested its head with the live protected branch, so a merge does not retest it (ADR 0529 決定1). */
+function ciTestedLiveTip(ws: { repo?: string; head_repo?: string }, taskId: string) {
+  const [head, tip] = [git(ws.head_repo!, "rev-parse", `task/${taskId}`), git(ws.repo!, "rev-parse", "main")];
+  t.github.scriptChecks([{ name: "test", verdict: "SUCCESS", runId: "1", jobId: "11" }]);
+  t.github.scriptJobLogs({ "11": `HEAD is now at abc Merge ${head} into ${tip}` });
+}
+
 it.each([false, true])("the initial escalate question names recorded agent references (protected branch advanced: %s)", async (advanced) => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
@@ -682,7 +691,8 @@ it.each([false, true])("the initial escalate question names recorded agent refer
       return create(input);
     });
   }
-  const sha = await completeWithRecordedReferences(await registerWork(t, "ship the feature"));
+  const task = await registerWork(t, "ship the feature");
+  const sha = await completeWithRecordedReferences(task);
 
   // The pass that opens the PR is not awaited by the completion, and an advanced base makes it fetch before it asks (#4555)
   const question = await vi.waitFor(async () => {
@@ -692,6 +702,7 @@ it.each([false, true])("the initial escalate question names recorded agent refer
   }, { timeout: 10_000 });
   expect(question?.purpose).toContain(`${sha} Ship the feature`);
   expect(question?.purpose).toContain("#12");
+  if (advanced) ciTestedLiveTip(ws, task.id);
   expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["merge"] })).status).toBe(200);
   expect(t.github.merged).toEqual([{ path: ws.path, number: 1 }]);
 });
@@ -702,8 +713,9 @@ it("a human can merge after the live protected branch advances beyond the board'
     workspace: ws,
     resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
-  const { question } = await completeUnderEscalate(t);
+  const { task, question } = await completeUnderEscalate(t);
   await advanceLiveProtectedBranch(ws.repo!);
+  ciTestedLiveTip(ws, task.id);
 
   expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["merge"] })).status).toBe(200);
   expect(t.github.merged).toEqual([{ path: ws.path, number: 1 }]);

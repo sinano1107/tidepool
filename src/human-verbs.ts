@@ -63,7 +63,7 @@ import {
   stoppedSessionEnded,
 } from "./instruction-stop.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -1565,6 +1565,20 @@ function convergenceRefusal(db: Db, taskId: string, verdict: LandingVerdict | un
   }
 }
 
+/** ADR 0529 決定5 / ADR 0482 決定10: 古い組への `merge` 回答の追いつきが push しなかったとき、何が止めたかを言う拒否の文。`ownMerge` は人間が外から進める手 ——
+ *  昇格を断念した根には盤面がもう push しないので、それだけが残る。 */
+function retestStop(db: Db, taskId: string, verdict: LandingVerdict | undefined, ownMerge: string): string {
+  const failure = verdict && convergenceRefusal(db, taskId, verdict);
+  const question = openPrPromotionQuestionIds(db, taskId)[0];
+  if (question) {
+    return `The board did not retest the PR${failure ? `: ${failure.replace(/\.$/, "")}` : ""}. ` +
+      `The open PR promotion failure question (${question}) stops it; answer that question first, then answer \`merge\` again.`;
+  }
+  if (failure) return `The board did not retest the PR: ${failure}`;
+  if (promotionAbandoned(db, taskId)) return `The board does not push to the PR, because promotion of this task was abandoned. ${ownMerge}`;
+  return "The board could not retest the PR right now; answer `merge` again later.";
+}
+
 /** ADR 0492 決定3・4: 着地の門の生きている受け手の待ちを言う句(`merge` と `retry` の拒否が共有)—— 作業台の question は人間が答えるまで閉じないので
  *  名指し、残りの数を解き手として言う。 */
 function liveReceiversWait(db: Db, rootId: string, count: number): string {
@@ -2330,17 +2344,23 @@ export async function submitAnswer(
             throw refuse(`CI is not green yet (status: ${pr.ci}) — cannot merge`);
           }
           // ADR 0236 決定2・3: 印は merge の準備の待ちの前に同期で取り、取れなければ拒む(question は開いたまま)。待ちの間も印を持つので、
-          // 収束はその間に push も question の立て直しもしない(ADR 0394 決定2 の書き手 / ADR 0288 決定2 の印の後)。印はこの関数が
-          // 返るまで持つ —— merge の回答では、決着(回答と pr_merged)を書いた後に await は無い。印は finally が放す
+          // 収束はその間に push も question の立て直しもしない(ADR 0394 決定2 の書き手 / ADR 0288 決定2 の印の後)。merge する回答は
+          // この関数が返るまで印を持つ —— 決着(回答と pr_merged)を書いた後に await は無い。印は finally が放す。組が古ければ走らせ直しの前に放す(下)
           mark.release = deps.landing.takeInFlightMark(kind.task_id);
           if (!mark.release) throw new DomainError(beingMerged);
           // External merge precedes the persisted answer. Failure leaves the question open.
+          // 失敗の理由の文。それ自身が止まりである失敗(repo の食い違い、版の門の拒否 —— ADR 0402 決定3、ref の比較、閉じた question)は投げ直す
+          const failureText = (err: unknown): string => {
+            if (
+              err instanceof WorkspaceRepoMismatchError || err instanceof DeclaredRepoMismatchError || err instanceof GhVersionError ||
+              err instanceof LandingRefCheckError || err instanceof QuestionClosedError
+            ) throw err;
+            assertMergeRepo();
+            return (err instanceof Error ? err.message : String(err)).replace(/\.$/, "");
+          };
           // CI を読んだ head に固定する(ADR 0231 決定1)。失敗は文面で分けず DomainError に包む
           const mergeFailed = (err: unknown): never => {
-            // ADR 0402 決定3: 版の門の拒否は merge の失敗ではない —— 版の不一致だけを名指して拒む
-            if (err instanceof WorkspaceRepoMismatchError || err instanceof DeclaredRepoMismatchError || err instanceof GhVersionError) throw err;
-            assertMergeRepo();
-            const failure = (err instanceof Error ? err.message : String(err)).replace(/\.$/, "");
+            const failure = failureText(err);
             throw refuse(`merging PR #${mergePr} failed: ${failure}.${conflictedPrRoute(mergePr, mergeWorkspace, pr.headRef)}`);
           };
           const assertReferencesShown = (previous?: MergeReferenceCheck) => {
@@ -2362,6 +2382,38 @@ export async function submitAnswer(
             return approval.inspected;
           };
           const inspected = assertReferencesShown();
+          // ADR 0529 決定5: CI の試した組が古ければ回答を拒み、question を開いたまま走らせ直す。ADR 0227 決定3: 猶予を過ぎた `unreported` は確かめない ——
+          // 固定する組が無く、回答の中の人間の判断で通す
+          if (pr.ci === "success") {
+            const compareRefs = () => {
+              assertQuestionOpen();
+              assertLandingRefs(deps.db, mergeWorkspace, deps.resolveWorkspace, deps.boardState, now());
+            };
+            const pair = await staleCiPair(
+              { db: deps.db, github, workspace: mergeWorkspace, auth: deps.githubAuth, now, compareRefs }, pr, { prNumber: mergePr, trigger: "answer" },
+            ).catch((err: unknown): never => {
+              const failure = failureText(err);
+              throw refuse(`cannot merge: could not read whether PR #${mergePr}'s CI tested the current tip of ${protectedBranch(mergeWorkspace)} — ${failure}. Answer \`merge\` again.`);
+            });
+            if (pair) {
+              compareRefs();
+              assertLandingAllowed(deps.db, kind.task_id);
+              const advanced = `The protected branch ${protectedBranch(mergeWorkspace)} advanced, so PR #${mergePr}'s green CI does not cover what would merge.`;
+              const ownMerge = `To move on, ${ownMergeRoute(mergeWorkspace, pr.headRef)}`;
+              // ADR 0482 決定4: 外の head には盤面が push しないので、走らせ直しは始まらない
+              if (head.kind !== "pushed") throw refuse(`${advanced} The board does not push to a head that holds commits it did not push. ${ownMerge}`);
+              // 収束の push が根の印を取る(ADR 0387 決定4)ので、突く前に放す
+              mark.release();
+              mark.release = null;
+              const verdicts = await deps.landing.converge({ staleAnswer: { root: kind.task_id, pair } });
+              // ADR 0119 決定2: 収束が立てた解き手(ADR 0482 決定10)の登録は pickup の契機 —— 拒む回答も poll を撃つ
+              deps.pollNow();
+              if (lastPushedHead(deps.db, kind.task_id) !== pr.head) {
+                throw refuse(`${advanced} The board merged that branch into the PR and is retesting it. Answer \`merge\` again once CI is green.`);
+              }
+              throw refuse(`${advanced} ${retestStop(deps.db, kind.task_id, verdicts.find(({ taskId }) => taskId === kind.task_id)?.verdict, ownMerge)}`);
+            }
+          }
           const merge = await github.prepareMerge({ workspace: mergeWorkspace, number: mergePr }).catch(mergeFailed);
           // ADR 0288 決定2 / ADR 0330 決定1・4: 上の await の間の変化は、gh を撃つ同期区間のこの1箇所で読む —— question・
           // 着地の門・出元 repo・ref(ADR 0370 決定1)・積み残し(ADR 0231 決定3 / ADR 0242 決定3、比べられなければ積み残し)
