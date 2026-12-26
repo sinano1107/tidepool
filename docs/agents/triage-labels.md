@@ -101,8 +101,7 @@ Same colon-namespaced shape as `model:*` (e.g. `model:opus`, which pins the mode
 `env:cloud` absent means completion needs something outside the cloud container: hardware the container cannot reach (ssh to the Pi over Tailscale, #83), human-performed acceptance (browser E2E per ADR 0027, e.g. #55/#78), real external accounts or ops (machine-user setup, #50), or verification that can only be observed in a browser UI (#47). An issue whose agent portion is cloud-workable but whose acceptance is human-performed does **not** qualify — the label promises the whole loop closes in the cloud.
 
 Put `env:browser` on when the issue takes `ready-for-agent`; when a spec has tickets, on the tickets that carry the criterion.
-A screen change whose criterion is an e2e spec it commits goes without it, because CI runs that spec. The board does not read
-the label, so whoever delegates picks from
+The board does not read the label, so whoever delegates picks from
 `gh issue list --label ready-for-agent --search '-label:env:browser' --limit 200` (`gh` stops at 30 without `--limit`).
 
 ## Verification labels
