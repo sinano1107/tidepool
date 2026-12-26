@@ -2106,7 +2106,7 @@ function judgeOnDisk(named: WorkspaceConfig, at: string, target: string, carried
       if (seed && judged?.tip && judged.tip !== seed && judged.tip === workbenchAnswer(at, "rev-parse", "--verify", "--quiet", HANDOFF_SEED_REF) && humanWorkLeft(judged).length === 0) {
         const origins = readCheckoutOrigins(untrustedRead(place));
         const boardOnly = [...origins.refs.keys()].every((ref) => ref === HANDOFF_SEED_REF || ref === `refs/heads/${target}` || ref.startsWith(`refs/heads/${BOARD_BRANCHES}/`));
-        if (boardOnly && origins.worktrees.length === 0) return { kind: "nothing" };
+        if (boardOnly) return { kind: "nothing" };
       }
       return owner;
     });
@@ -3236,7 +3236,7 @@ const notTakenInKept = (path: string) => `Commits reached the workbench at ${pat
 /** spec #3273 group C: `done` の後に人間担当の work 自身の作業台の中身を読み直し(在り処は取り込みの前に読んだ `place` のまま)、取り込んだ
  *  tip のまま人間の作業が残っていなければ消す。ディレクトリがもう無ければ、判定せずに消せたときと同じく文を返さない。
  *  tip が読んだものから動いていれば(取り込まなかったときは `task/<H>` に含まれなくなっていれば)残して text C7、ほかに残っているもの
- *  (stash、書く先に無い commit を持つ branch、HEAD の位置、未 commit の変更)や読めない作業台も残して、それを言う。消せない作業台も
+ *  (ブランチ外の作業(ADR 0481)か未 commit の変更)や読めない作業台も残して、それを言う。消せない作業台も
  *  そう言う(`removeWrittenWorkbench`)。`done` の後なので拒まない。 */
 function removeDoneWorkbench(named: WorkspaceConfig, place: UntrustedCheckout, target: string, takenTip: string | undefined): string | undefined {
   // ADR 0401 決定1 の (3): 消えた作業台は消せたのと同じに終える。`.git` だけ消えてディレクトリが残れば、判定に進んで読めずに残したと言う
