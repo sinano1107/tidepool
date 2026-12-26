@@ -8,7 +8,7 @@ import {
   isSpendDownActive,
   setSpendDown,
 } from "../src/spend-down.js";
-import { evaluateAndReportProviderUsage, reportProviderUsage } from "../src/throttle.js";
+import { evaluateProviderWindows, reportProviderUsage } from "../src/throttle.js";
 
 const HOUR = 60 * 60 * 1000;
 const MIN = 60 * 1000;
@@ -31,9 +31,7 @@ function observe(
       ...w,
       model: null,
       usedPercent: 10,
-      durationMs: 5 * HOUR,
-      throttled: false,
-      resumesAt: null,
+      durationMs: 7 * 24 * HOUR,
     })),
   });
 }
@@ -276,18 +274,15 @@ it("未確定の arm は、reset が arm より後の窓に当たり、reset が
 
 /** session 10% —— 窓の頭ではペース線(経過 − 既定オフセット20)を超えるので、Spend-down が当たらなければ絞られる。 */
 function evaluateSession(db: ReturnType<typeof openDb>, now: Date, resetsAt: Date) {
-  const observed = evaluateAndReportProviderUsage(
-    db,
-    {
-      provider: "anthropic",
-      status: "observed",
-      plan: null,
-      cliVersion: null,
-      windows: [{ window: "session", model: null, usedPercent: 10, durationMs: 5 * HOUR, resetsAt }],
-    },
-    now,
-  );
-  return observed.windows[0]!.throttled;
+  const observed = reportProviderUsage(db, {
+    provider: "anthropic",
+    status: "observed",
+    plan: null,
+    cliVersion: null,
+    observedAt: now,
+    windows: [{ window: "session", model: null, usedPercent: 10, durationMs: 5 * HOUR, resetsAt }],
+  });
+  return evaluateProviderWindows(db, observed, now)[0]!.throttled;
 }
 
 it("idle の間に arm した直後に開いた窓には、表示の reset が実際より早く揺れても Spend-down が当たり、次の窓では当たらず行が消える", () => {

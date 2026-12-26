@@ -454,12 +454,13 @@ function gate({ wrong_memory_entries, ...judgment }: AttributionJudgment, input:
 function boardCallSetting<C>(
   db: Db,
   client: C | undefined,
+  now: Date,
   containers?: RetrospectiveCallDeps["containers"],
 ): { client: C; setting: ExecutionSettingRow } | { unavailable: string } {
   if (!client) return { unavailable: "Board call not made: no client is configured" };
   let setting: ExecutionSettingRow;
   try {
-    setting = boardCallRow(db, readExecutionSettings(db).judgementTier);
+    setting = boardCallRow(db, readExecutionSettings(db).judgementTier, now);
   } catch (err) {
     return { unavailable: `Board call not made: ${message(err)}` };
   }
@@ -565,7 +566,7 @@ export async function attributeObjections(
   const objected = listObjectedEntries(db, sessionId).filter((pair): pair is typeof pair & { entry: WorkerLogEntry } => isWorkerEvent(pair.entry));
   const judgments = new Map<number, InitialJudgment>();
   if (objected.length === 0) return judgments;
-  const call = boardCallSetting(db, deps.attributionClient, deps.containers);
+  const call = boardCallSetting(db, deps.attributionClient, now(), deps.containers);
   if ("unavailable" in call) return judgments;
   await Promise.all(
     objected.map((o) =>
@@ -645,7 +646,7 @@ function attributionStates(db: Db): Array<{ task_id: string } & ({ awaiting: Sec
 async function attributeSecondRound(db: Db, deps: RetrospectiveCallDeps, objectedId: string, source: SecondRoundSource, now: () => Date): Promise<void> {
   await singleFlight(db, `after_rca:${bundleName(source)}`, async () => {
     if (!refireDue(db, { refire: "second_round", target: bundleName(source) }, now())) return;
-    const call = boardCallSetting(db, deps.attributionClient, deps.containers);
+    const call = boardCallSetting(db, deps.attributionClient, now(), deps.containers);
     if ("unavailable" in call) return;
     const append = (payload: Extract<EventPayload, { kind: "objection_attributed" | "objection_attribution_failed" }>) =>
       appendEvent(db, { taskId: objectedId, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: now() });
@@ -686,7 +687,7 @@ const fireAndForget = (fired: Promise<void>, target: string) =>
 async function reviewAllocation(db: Db, deps: RetrospectiveCallDeps, target: AllocationTarget, now: () => Date): Promise<void> {
   await singleFlight(db, `allocation:${target.completed_event_id}`, async () => {
     if (!refireDue(db, { refire: "allocation", target: target.completed_event_id }, now())) return;
-    const call = boardCallSetting(db, deps.allocationClient, deps.containers);
+    const call = boardCallSetting(db, deps.allocationClient, now(), deps.containers);
     if ("unavailable" in call) return;
     const { review_task_id, reviewed_task_id } = target;
     const append = (payload: Extract<EventPayload, { kind: "allocation_reviewed" | "allocation_review_failed" }>) => appendEvent(db, { taskId: reviewed_task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: now() });
@@ -708,7 +709,7 @@ async function attributeStop(db: Db, deps: RetrospectiveCallDeps, target: StopTa
   const round: AttributionRound = target.judged ? "after_rca" : "initial";
   await singleFlight(db, `stop:${stop.id}`, async () => {
     if (!refireDue(db, { refire: "stop_attribution", target: stop.id }, now())) return;
-    const call = boardCallSetting(db, deps.attributionClient, deps.containers);
+    const call = boardCallSetting(db, deps.attributionClient, now(), deps.containers);
     if ("unavailable" in call) return;
     const append = (payload: Extract<EventPayload, { kind: "stop_attributed" | "stop_attribution_failed" }>, at = now()) =>
       appendEvent(db, { taskId: task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload, at });
@@ -1089,7 +1090,7 @@ async function draftCandidate(db: Db, deps: RetrospectiveCallDeps, { attribution
   if (!learnsInScope(db, currentDeclarations(deps), taskId, scope)) return;
   await singleFlight(db, `draft:${attribution.id}`, async () => {
     if (!refireDue(db, { refire: "draft", target: attribution.id }, now())) return;
-    const call = boardCallSetting(db, deps.behaviorDraftClient, deps.containers);
+    const call = boardCallSetting(db, deps.behaviorDraftClient, now(), deps.containers);
     if ("unavailable" in call) return;
     await fireSpan(db, call, "behavior_draft", taskId, now, {
       build: () => {

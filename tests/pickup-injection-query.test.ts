@@ -94,7 +94,7 @@ it("Provider anthropic が使えない間は翻訳を撃たず、理由 throttle
     plan: null,
     cliVersion: null,
     observedAt: now,
-    windows: [{ window: "session", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt: new Date(now.getTime() + 2 * HOUR), throttled: true, resumesAt: new Date(now.getTime() + 2 * HOUR) }],
+    windows: [{ window: "session", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt: new Date(now.getTime() + 2 * HOUR) }],
   });
   const task = queueWork(t, "潮汐グラフのずれを直す");
 

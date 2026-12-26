@@ -464,7 +464,7 @@ const { rows } = await judgeConformance(
       createClaudeModelProbe(cliAuthCommandThrough(call, "conformance model probe"))("claude-conformance-no-such-model"),
     usageScreen: () => checkUsageThrough(call, scratch),
     draft: () =>
-      new ClaudeDraftClient({ db: openDb(":memory:"), exec: execThrough(call, "conformance task draft") }).draftTask(
+      new ClaudeDraftClient({ db: openDb(":memory:"), now: () => new Date(), rereadUsage: async () => {}, exec: execThrough(call, "conformance task draft") }).draftTask(
         "Water the greenhouse tomatoes every morning before 9am.",
         "English",
       ),
