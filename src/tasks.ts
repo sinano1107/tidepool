@@ -4785,14 +4785,48 @@ function parentOrOriginSql(taskRef: string): string {
   return `COALESCE(${taskRef}.parent_id, ${taskRef}.origin_task_id)`;
 }
 
-/** ADR 0528: whether the board reads what the task's issue waits for. Pickup's gate, its watch and the lists the human surface shows ask this
- *  one predicate. Only a root that has not started and has no origin task, which is the current step and not the rule: decision 4 passes a
- *  dependency down to the work of a plan (#5234 widens it), and decision 3 makes a started task wait too (#5235). */
-export function readsDependencies<T extends Parameters<typeof parentOrOrigin>[0] & Pick<Task, "id" | "github_issue_number">>(
-  db: Db,
-  task: T,
-): task is T & { github_issue_number: number } {
-  return task.github_issue_number !== null && parentOrOrigin(task).taskId === null && !hasTaskBranch(db, task.id);
+/** `idRef` at depth 0 and above it, nearest first, the tasks it is reached from on the delegation side —— `delegatedChildSql`, the edge held follows
+ *  down, walked up. */
+function delegationLineSql(idRef: string): string {
+  return `WITH RECURSIVE line(id, depth) AS (
+      SELECT ${idRef}, 0
+      UNION ALL SELECT upper.id, line.depth + 1 FROM line JOIN tasks lower ON lower.id = line.id
+        JOIN tasks upper ON upper.id = ${parentOrOriginSql("lower")} AND ${delegatedChildSql("upper.id", "lower")})`;
+}
+
+/** ADR 0528 決定4: the tasks whose issues' dependencies hold `idRef` back, nearest first —— itself, and for the work of a plan its ancestors on the
+ *  delegation side. An issue with no recorded repo is never read (ADR 0430 決定2). A started task does not wait yet, nor does a started ancestor
+ *  pass its dependencies down: until the board carries what they waited for into their branches (決定3, #5235) such a wait might never end. */
+function dependencyOwnersSql(idRef: string, columns = "owner.id"): string {
+  return `${delegationLineSql(idRef)} SELECT ${columns} FROM line JOIN tasks owner ON owner.id = line.id
+    WHERE owner.issue_repo IS NOT NULL AND NOT ${hasTaskBranchSql("owner.id")} AND NOT ${hasTaskBranchSql(idRef)}
+      AND (line.depth = 0 OR ${planWorkSql(idRef)}) ORDER BY line.depth`;
+}
+
+/** A task whose issue's dependencies the board reads, with the repo recorded for that issue. */
+export type DependencyOwner = Task & { github_issue_number: number; issue_repo: string };
+
+/** `dependencyOwnersSql` for one task —— what pickup's gate, its watch and the lists the human surface shows all start from. */
+export function dependencyOwners(db: Db, taskId: string): DependencyOwner[] {
+  const rows = db.prepare(dependencyOwnersSql("@taskId", "owner.id, owner.issue_repo")).all({ taskId }) as Array<Pick<DependencyOwner, "id" | "issue_repo">>;
+  return rows.map(({ id, issue_repo }) => ({ ...(getTask(db, id) as Task & { github_issue_number: number }), issue_repo }));
+}
+
+/** The tasks `taskId` is reached from on the delegation side (ADR 0384 決定4), nearest first. */
+export function delegationAncestorIds(db: Db, taskId: string): string[] {
+  return db.prepare(`${delegationLineSql("@taskId")} SELECT id FROM line WHERE depth > 0 ORDER BY depth`).pluck().all({ taskId }) as string[];
+}
+
+/** The unsettled work of `taskId`'s plan, which it waits for (ADR 0384 決定4): its decomposition children and the roots it placed. */
+export function unsettledPlanWork(db: Db, taskId: string): Task[] {
+  const ids = db
+    .prepare(
+      `SELECT c.id FROM tasks c WHERE ${delegatedChildSql("@taskId", "c")} AND ${unsettledSql("c.status")} AND c.type <> 'question'
+         AND (c.origin_task_id IS NOT NULL OR ${awaitedChildSql("c")}) ORDER BY c.sort_key`,
+    )
+    .pluck()
+    .all({ taskId }) as string[];
+  return ids.map((id) => getTask(db, id)!);
 }
 
 /** The newest task the board holds for an issue, whatever its status. The record keeps a GitHub repo in lower case; GitHub names it as typed. */
@@ -5787,12 +5821,12 @@ export function taskIsStopped(db: Db, taskId: string, stopped: ResourceStops, de
 }
 
 /** pickup で GitHub を読む task(ADR 0328 決定2): issue-backed task と、issue-backed の親(または分解元)を持つ task と、統合レビューの段を
- *  たどったレビュー対象が issue-backed な task(ADR 0458 決定4)。参照の有無で引くので、GitHub を読まない材料つきの RCA 子も入る ——
- *  streak 中の過剰除外として受け入れ、述語に材料の有無を持ち込まない。
+ *  たどったレビュー対象が issue-backed な task(ADR 0458 決定4)と、委譲の側の祖先の issue の依存を読む task(ADR 0528 決定4)。参照の有無で
+ *  引くので、GitHub を読まない材料つきの RCA 子も入る —— streak 中の過剰除外として受け入れ、述語に材料の有無を持ち込まない。
  *  `@excludeGitHubReading` が立つ間だけ効く。pickup(`nextSlotTask`)と skipped 表示(`listQueue`)はこの1本を通る。 */
 function gitHubReadingSql(taskRef: string): string {
   return `(@excludeGitHubReading AND EXISTS (SELECT 1 FROM tasks p WHERE p.github_issue_number IS NOT NULL
-             AND p.id IN (${taskRef}.id, ${parentOrOriginSql(taskRef)}, ${reviewTargetSql(taskRef)})))`;
+             AND (p.id IN (${taskRef}.id, ${parentOrOriginSql(taskRef)}, ${reviewTargetSql(taskRef)}) OR p.id IN (${dependencyOwnersSql(`${taskRef}.id`)}))))`;
 }
 
 /** task が依存する場所の名前(ADR 0368 決定3・4 / ADR 0273 追記)。

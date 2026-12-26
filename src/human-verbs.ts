@@ -43,7 +43,7 @@ import {
 } from "./execution-setting.js";
 import { assertGhVersion, GhVersionError, ghRefusalText } from "./gh-cli-version.js";
 import type { ConflictedPath } from "./git.js";
-import { type GitHubClient, IssueGoneError, type IssueReadRef, UnreadCommentIdError } from "./github.js";
+import { type GitHubClient, IssueGoneError, type IssueReadRef, UnreadCommentIdError, type WaitingOn } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import {
   type CodexWorkspaceCheck,
@@ -62,6 +62,7 @@ import {
   settledInstructionStops,
   stoppedSessionEnded,
 } from "./instruction-stop.js";
+import { ancestorWaitRefusal } from "./issue-dependencies.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
@@ -524,9 +525,13 @@ function registerAsHuman(
   input: HumanRegisterInput,
   now: Date,
   origin: EventOrigin,
+  /** 登録した行を見てから拒む理由 —— 登録が子になったか分解元つきの根になったかは、行で決まる。 */
+  refusalOf: (registered: Task) => string | undefined = () => undefined,
 ): Task {
   return deps.db.transaction(() => {
     const registered = registerTask(deps.db, input, now, HUMAN_ACTOR_ID, origin, deps);
+    const refusal = refusalOf(registered);
+    if (refusal !== undefined) throw new DomainError(refusal);
     if (deps.taskExecutionCandidates) assertTargetsRunnable(deps.db, registered.id, deps.taskExecutionCandidates, deps.defaultAgentName);
     return registered;
   })();
@@ -630,6 +635,7 @@ export async function registerThroughHumanDoor(
     let issueRef: IssueReadRef | undefined;
     let issueApproval: { version: IssueVersion; title: string } | undefined;
     let notice: string | undefined;
+    let waitsOn: WaitingOn[] = [];
     if (input.github_issue_number !== undefined && input.workspace) {
       assertNoUnsettledIssueRef(deps.db, input.workspace, input.github_issue_number);
       const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
@@ -644,6 +650,8 @@ export async function registerThroughHumanDoor(
         let issue;
         try {
           issue = await deps.github.getIssue(issueRef);
+          // ADR 0528 決定5: only work added under a task can wait for an ancestor
+          if (input.parent_id !== undefined) waitsOn = await deps.github.waitingOn(issueRef);
         } catch (err) {
           if (err instanceof IssueGoneError) throw new DomainError(err.message);
           return {
@@ -691,7 +699,8 @@ export async function registerThroughHumanDoor(
         }
       }
     }
-    const task = registerAsHuman(deps, { ...input, issue_repo: issueRef?.issueRepo, issue_approval: issueApproval }, now(), origin);
+    const task = registerAsHuman(deps, { ...input, issue_repo: issueRef?.issueRepo, issue_approval: issueApproval }, now(), origin, (registered) =>
+      issueRef && ancestorWaitRefusal(deps.db, registered, issueRef, waitsOn));
     if (issueRef) deps.issueReadRecorded?.(issueRef);
     deps.pollNow();
     const parent = issueBacked && task.parent_id ? getTask(deps.db, task.parent_id) : undefined;

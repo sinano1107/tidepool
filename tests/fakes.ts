@@ -1086,9 +1086,10 @@ export class FakeGitHubClient implements GitHubClient {
     this.dependencies.set(number, answer);
   }
 
-  async waitingOn({ number }: IssueReadRef): Promise<WaitingOn[]> {
-    const answer = this.dependencies.get(number) ?? [];
+  async waitingOn(ref: IssueReadRef): Promise<WaitingOn[]> {
+    const answer = this.dependencies.get(ref.number) ?? [];
     if (answer instanceof Error) throw answer;
+    if (this.issues.get(ref.number)?.state === "closed") throw new IssueGoneError(ref, "closed");
     return answer;
   }
 

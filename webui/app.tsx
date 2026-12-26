@@ -51,8 +51,12 @@ const BLOCKING_ROOT_DETAIL_COPY = {
   landing_ended: (pr: number, root: React.ReactNode) => <>Will not run: landing of {root} was ended with PR #{pr} left as it was. Cancel this task; register the work again if it is still wanted.</>,
 } satisfies Record<NonNullable<import('../src/wire-contract').QueueTask['blocking_root']>['kind'], (pr: number, root: React.ReactNode) => React.ReactNode>;
 type WaitedFor = import('../src/wire-contract').WaitedFor;
-/** 待っている相手の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態までを言い、その id は詳細だけが添える。 */
+/** 待っている相手の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態と、祖先から下った待ちならその祖先の issue までを言い、task の id は詳細だけが添える。 */
 const waitedForText = (waited: WaitedFor): string => {
+  const from = waited.inherited_from;
+  return from ? `${waitedIssueText(waited)} via ${from.repo}#${from.number}` : waitedIssueText(waited);
+};
+const waitedIssueText = (waited: WaitedFor): string => {
   if (waited.reason === 'unreadable') return `${waited.count} ${waited.count === 1 ? 'issue' : 'issues'} the board cannot read`;
   const { repo, number, task } = waited;
   if (!task) return `${repo}#${number} (no task on the board)`;
@@ -775,6 +779,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         <p key={waitedForText(waited)} style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="waiting-on">
           waits for {waitedForText(waited)}
           {waited.reason === 'open' && waited.task && <> <IdChip id={waited.task.id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} /></>}
+          {waited.inherited_from && <> above: <IdChip id={waited.inherited_from.id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} /></>}
         </p>
       ))}
       {deliveryStop && (

@@ -7,9 +7,9 @@ import { IssueContentCache } from "../src/issue-view.js";
 import { registerResourceStop } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
-import { cancelTaskDirectly, getTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, pickupTask, placeInAnotherWorkspace, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
 import { FakeClock, FakeGitHubClient } from "./fakes.js";
-import { completeOnTaskBranch, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated } from "./harness.js";
+import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, recordTaskBranchCreated, seedTaskBranch } from "./harness.js";
 import { mergeQuestion } from "./landing-fixture.js";
 
 // 待っている相手の一覧(ADR 0528 決定8)。どの行に何が載るかは人間面の読みの seam で言い、2つの口に同じ一覧が出ることは
@@ -92,7 +92,6 @@ it("走れる行の後ろで待つ行も skipped で、待たない行は一覧�
   expect((await readQueue(deps, {})).tasks.map((row) => [row.id, row.status, "waiting_on" in row])).toEqual([[runnable.id, "todo", false], [waiting.id, "skipped", true]]);
 });
 
-// held になる行(子と分解元つきの根)の依存は、まだ読まない(#5234)
 it("自分の子も待つ行は blocked のままで、待っている相手は読める", async () => {
   const blocked = issueRoot(49);
   humanDecomposeTaskViaWebui(db, blocked, { reason: "split", children: [{ title: "part", purpose: "p", completion_criteria: "c" }] }, clock.now());
@@ -110,17 +109,133 @@ it("人間が担当する task は状態が変わらず、your-tasks と詳細�
   expect(await readTask(deps, byHand, {})).toMatchObject(shown);
 });
 
-// 子と分解元つきの根は #5234 が、始まった後の task は #5235 が足す —— pickup も今は待たせない
-it("始まった根・子は、pickup が待たせないので一覧を持たない", async () => {
+// 始まった後の task は #5235 が足す —— pickup も今は待たせない
+it("始まった根は、pickup が待たせないので一覧を持たない", async () => {
   const started = issueRoot(47);
   recordTaskBranchCreated(db, started.id);
-  const parent = issueRoot(48);
-  const child = issueRoot(49, { parent_id: parent.id, decompose_reason: "split" });
-  for (const number of [47, 49]) github.scriptWaitingOn(number, [blocker(1)]);
+  github.scriptWaitingOn(47, [blocker(1)]);
 
   expect(await queued(started)).toEqual({ status: "todo", waiting_on: undefined });
+});
+
+const TEXT = { purpose: "p", completion_criteria: "c" };
+const split = (parent: Task, title = "part") => humanDecomposeTaskViaWebui(db, parent, { reason: "split", children: [{ title, ...TEXT }] }, clock.now())[0]!;
+const placed = (origin: Task, title = "placed") =>
+  placeInAnotherWorkspace(db, origin, { reason: "elsewhere", root: { title, ...TEXT, workspace: "lagoon" } }, clock.now(), "webui");
+/** 登録の扉が issue つきの仕事を親に足す形 —— 木の根の場所が固定されていれば子、いなければ分解元つきの根になる(ADR 0384 決定2)。 */
+const issueUnder = (parent: Task, number: number) => issueRoot(number, { parent_id: parent.id, decompose_reason: "split" });
+
+it("親の issue の待ちは、issue の無い孫と分解元つきの根へ下り、行はどの祖先の issue から下ったかを言う", async () => {
+  const parent = issueRoot(48);
+  const child = split(parent);
+  const [grandchild, elsewhere] = [split(child, "grandchild"), placed(child)];
+  github.scriptWaitingOn(48, [blocker(1), UNREADABLE]);
+
+  const inherited_from = { id: parent.id, repo: REPO, number: 48 };
+  const own = [{ kind: "issue", reason: "open", repo: REPO, number: 1, task: null }, { kind: "issue", reason: "unreadable", count: 1 }];
+  for (const row of [grandchild, elsewhere]) {
+    expect(await queued(row)).toEqual({ status: "skipped", waiting_on: own.map((entry) => ({ ...entry, inherited_from })) });
+  }
+  expect((await queued(parent)).waiting_on).toEqual(own);
+});
+
+it("自分の待ちと祖先から下った待ちが同じ issue なら、自分の1件だけを見せる", async () => {
+  const child = issueUnder(issueRoot(48), 49);
+  github.scriptWaitingOn(48, [blocker(1), blocker(2)]);
+  github.scriptWaitingOn(49, [blocker(1)]);
+
+  expect((await queued(child)).waiting_on).toEqual([
+    { kind: "issue", reason: "open", repo: REPO, number: 1, task: null },
+    { kind: "issue", reason: "open", repo: REPO, number: 2, task: null, inherited_from: expect.objectContaining({ number: 48 }) },
+  ]);
+});
+
+it("親がその木の中の task の issue を待っていても、子は待たない", async () => {
+  const spec = issueRoot(48);
+  const rows = [issueUnder(spec, 49), issueUnder(spec, 50), split(spec)];
+  github.scriptWaitingOn(48, [blocker(49), blocker(50)]);
+
+  for (const row of rows) expect(await queued(row)).toEqual({ status: "todo", waiting_on: undefined });
+});
+
+it("始まった親の issue の待ちは、成果を運ぶ手が無い間は子へ下らない", async () => {
+  const parent = issueRoot(48);
+  recordTaskBranchCreated(db, parent.id);
+  const child = split(parent);
+  github.scriptWaitingOn(48, [blocker(1)]);
+
   expect(await queued(child)).toEqual({ status: "todo", waiting_on: undefined });
 });
+
+it("付帯子と、付帯子が別の workspace に置いた根は、親の issue の待ちを受けない", async () => {
+  const parent = pickupTask(db, issueRoot(48), "deckhand", clock.now())!;
+  const attach = (type: "work" | "review") => registerTask(db, { type, title: `attached ${type}`, ...TEXT, parent_id: parent.id }, clock.now(), ...HUMAN_WEBUI);
+  const [repair, review] = [attach("work"), attach("review")];
+  const rows = [repair, review, placed(repair)];
+  github.scriptWaitingOn(48, [blocker(1)]);
+
+  for (const row of rows) expect((await queued(row)).waiting_on).toBeUndefined();
+});
+
+it.each([
+  ["閉じている", () => github.scriptWaitingOn(48, new IssueGoneError({ number: 48 }, "closed"))],
+  ["見つからない", () => github.scriptWaitingOn(48, new IssueGoneError({ number: 48 }, "not_found"))],
+  ["記録の repo と宣言が食い違う", () => { deps = { ...deps, workspace: { ...deps.workspace!, repo: "https://github.com/acme/moved.git" } }; }],
+])("祖先の issue が%sときは、その祖先からは何も下らない", async (_, die) => {
+  const child = split(issueRoot(48));
+  github.scriptWaitingOn(48, [blocker(1)]);
+  die();
+
+  expect(await queued(child)).toEqual({ status: "todo", waiting_on: undefined });
+});
+
+it("自分の木の中の相手が cancel されていれば数えず、木の外の相手は cancel されても待つ", async () => {
+  const root = issueRoot(48);
+  cancel(issueUnder(root, 49));
+  cancel(issueRoot(50));
+  github.scriptWaitingOn(48, [blocker(49), blocker(50)]);
+
+  expect((await queued(root)).waiting_on).toMatchObject([{ number: 50 }]);
+});
+
+it("分解元つきの根どうしは、相手が完了しても issue が閉じるまで待つ", async () => {
+  const origin = issueRoot(48);
+  const [first, second] = [issueUnder(origin, 49), issueUnder(origin, 50)];
+  recordTaskBranchCreated(db, first.id);
+  completeOnTaskBranch(db, first, "deckhand", clock.now());
+  github.scriptWaitingOn(50, [blocker(49)]);
+
+  expect(await queued(second)).toMatchObject({ status: "skipped", waiting_on: [{ number: 49, task: { status: "done" } }] });
+});
+
+it("木の中の相手の成果は、自分の切り出し元に届いて初めて済む —— 完了しただけでも、別の枝に届いただけでも待つ。issue は開いたままでよい", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("reef");
+  deps = { ...deps, workspace };
+  const under = (parent: Task, number: number) => issueRoot(number, { issue_repo, parent_id: parent.id, decompose_reason: "split" });
+  const root = registerTask(db, { type: "work", title: "root", ...TEXT, workspace: "reef" }, clock.now(), ...HUMAN_WEBUI);
+  seedTaskBranch(db, workspace, root.id);
+  const branch = split(root, "one branch");
+  seedTaskBranch(db, workspace, branch.id, `task/${root.id}`);
+  const finished = under(branch, 49);
+  const [sibling, elsewhere] = [under(branch, 50), under(split(root, "another branch"), 51)];
+  for (const number of [50, 51]) github.scriptWaitingOn(number, [blocker(49, issue_repo)]);
+  const on = (task: Task, write: () => void) => {
+    git(workspace.path, "checkout", "--quiet", `task/${task.id}`);
+    write();
+    git(workspace.path, "checkout", "--quiet", "main");
+  };
+  const waits = async () => [await queued(sibling), await queued(elsewhere)].map(({ status }) => status);
+
+  seedTaskBranch(db, workspace, finished.id, `task/${branch.id}`);
+  expect(await waits()).toEqual(["skipped", "skipped"]);
+  on(finished, () => commitWork(workspace.path, "result.txt", "result\n"));
+  completeOnTaskBranch(db, finished, "deckhand", clock.now());
+  expect(await waits()).toEqual(["skipped", "skipped"]);
+  on(branch, () => git(workspace.path, "merge", "--quiet", "--no-ff", "--no-edit", `task/${finished.id}`));
+  expect(await waits()).toEqual(["todo", "skipped"]);
+  on(root, () => git(workspace.path, "merge", "--quiet", "--no-ff", "--no-edit", `task/${branch.id}`));
+  expect(await waits()).toEqual(["todo", "todo"]);
+}, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("一覧は行の本文と同じ30秒の鮮度で読み直し、読めない間は前に読めた一覧を、一度も読めていなければ何も見せない", async () => {
   const [seen, never] = [issueRoot(49), issueRoot(50)];
