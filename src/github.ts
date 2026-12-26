@@ -34,8 +34,8 @@ export interface PrResult {
   number: number;
 }
 
-/** One target a task waits for. An unreadable target has no name, so each one is an entry of its own (ADR 0528 決定6). */
-export type WaitingOn = { kind: "issue"; repo: string; number: number } | { kind: "unreadable" };
+/** One dependency target. Closed targets only supply pickup with a delivery time. An unreadable target has no name, so each one is an entry of its own (ADR 0528 決定6). */
+export type WaitingOn = { kind: "issue"; repo: string; number: number; closedAt?: string } | { kind: "unreadable" };
 
 /** Which workspace checkout to run `gh` from, and which PR (issue #11) — the
  *  merge dial's CI-check and merge calls both key off just these two. */
@@ -413,7 +413,8 @@ export interface GitHubClient {
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
    *  Throws when it cannot be read. */
   findPullRequestByHead(input: PushBranchInput & { number?: number }): Promise<FoundPr | null>;
-  /** ADR 0528 決定1: open dependency targets, including those visible only in the count. An issue that is itself closed or not found throws
+  /** ADR 0528 決定1: the open dependency targets, including those visible only in the count. ADR 0528 決定3: also the closed ones, with their
+   *  closing time, so that pickup can carry what they delivered. An issue that is itself closed or not found throws
    *  `IssueGoneError`, as `getIssue` does. */
   waitingOn(ref: IssueReadRef): Promise<WaitingOn[]>;
   getIssue(ref: IssueReadRef): Promise<Issue>;
@@ -578,7 +579,7 @@ const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endC
 const DUPLICATE_OF_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { duplicateOf { url } } }
 }`;
-type DependencyTarget = { id: string; number: number; repository: { nameWithOwner: string }; state: string; stateReason: string | null };
+type DependencyTarget = { closedAt: string | null; id: string; number: number; repository: { nameWithOwner: string }; state: string; stateReason: string | null };
 type GqlDuplicateOf = { duplicateOf: { url: string } | null };
 
 type GqlActor = { __typename: string; login: string } | null;
@@ -1073,7 +1074,7 @@ export class GhCliClient implements GitHubClient {
           issueDependenciesSummary { blockedBy }
           blockedBy(first: 100, after: $endCursor) {
             pageInfo { hasNextPage endCursor }
-            nodes { id number repository { nameWithOwner } state stateReason }
+            nodes { id number repository { nameWithOwner } state stateReason closedAt }
           }
         }
       }
@@ -1090,18 +1091,19 @@ export class GhCliClient implements GitHubClient {
     const issues = pages.map(page => page.data.repository.issue);
     if (issueState(issues[0]!.state) === "closed") throw new IssueGoneError(ref, "closed");
     const waiting: WaitingOn[] = [];
-    const openTarget = ({ repository, number }: DependencyTarget): WaitingOn => ({ kind: "issue", repo: repository.nameWithOwner, number });
+    const issueTarget = ({ repository, number }: DependencyTarget): Extract<WaitingOn, { kind: "issue" }> => ({ kind: "issue", repo: repository.nameWithOwner, number });
     let unseen = issues[0]!.issueDependenciesSummary.blockedBy;
     for (const issue of issues) {
       for (const node of issue.blockedBy.nodes) {
         if (issueState(node.state) === "open") {
-          waiting.push(openTarget(node));
+          waiting.push(issueTarget(node));
           unseen--;
           continue;
         }
         const target = await this.followDuplicate(repo, ref, node);
         if (!target) waiting.push({ kind: "unreadable" });
-        else if (issueState(target.state) === "open") waiting.push(openTarget(target));
+        else if (issueState(target.state) === "open") waiting.push(issueTarget(target));
+        else if (target.closedAt) waiting.push({ ...issueTarget(target), closedAt: target.closedAt });
       }
     }
     // ADR 0528 決定6: GitHub silently omits private issues, but counts them while open.
@@ -1112,7 +1114,7 @@ export class GhCliClient implements GitHubClient {
   private async followDuplicate(repo: string, ref: IssueReadRef, node: DependencyTarget): Promise<DependencyTarget | null> {
     // ADR 0528 決定2・6: a duplicate may point outside the installation or back into its chain.
     const queryTarget = `query($id: ID!) {
-      node(id: $id) { ... on Issue { duplicateOf { ... on Issue { id number repository { nameWithOwner } state stateReason } } } }
+      node(id: $id) { ... on Issue { duplicateOf { ... on Issue { id number repository { nameWithOwner } state stateReason closedAt } } } }
     }`;
     let target: DependencyTarget | null = node;
     const seen = new Set<string>();
