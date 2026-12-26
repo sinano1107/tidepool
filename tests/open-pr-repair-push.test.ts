@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "../src/defaults.js";
 import { appendEvent } from "../src/events.js";
-import { cancelTaskDirectly, getTask, registerResolver } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import {
@@ -217,15 +216,22 @@ it("追いつき merge の conflict は盤面の workspacesDir の下に作業�
   await changeProtectedFile(workspace, "repair.txt", "protected version\n");
   t.github.scriptMergedOutside(work.pr_number);
   commitWork(checkoutOf(t.db, repair.id), "repair.txt", "task version\n");
-  // ADR 0482 決定5: この区切りの解き手を人間が cancel した後 —— 追いつきの conflict は作業台と question が受ける
-  const mark = { target: `task/${repair.id}`, counterpart: "refs/remotes/origin/main" };
-  const resolver = registerResolver(t.db, getTask(t.db, repair.id)!, { mark, conflicted: ["repair.txt"], prNumber: null }, t.clock.now());
-  cancelTaskDirectly(t.db, resolver!, null, t.clock.now(), {}, "webui");
+  // ADR 0482 決定5: 立った解き手を人間が cancel した後 —— 追いつきの conflict は作業台と question が受ける。pickup だけを止めて、拾われる前に cancel する
+  await api(t.baseUrl, "POST", "/api/pause", { paused: true });
   const completed: any = await completeViaMcp(t, repair.id);
   expect(completed.isError ?? false).toBe(false);
-  const failure = (await questions(t)).find(
-    (q: any) => q.status === "todo" && q.question_pending_pr_promotion_task_id === repair.id,
-  );
+  const resolver = await vi.waitFor(async () => {
+    const raised = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.parent_id === repair.id && task.type === "work");
+    expect(raised).toBeDefined();
+    return raised;
+  });
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${resolver.id}/cancel`, {})).status).toBe(200);
+  await api(t.baseUrl, "POST", "/api/pause", { paused: false });
+  const failure = await vi.waitFor(async () => {
+    const raised = (await questions(t)).find((q: any) => q.status === "todo" && q.question_pending_pr_promotion_task_id === repair.id);
+    expect(raised).toBeDefined();
+    return raised;
+  });
 
   const workbench = realpathSync(workbenchPath(join(t.dir, "workspaces"), { task: repair.id }, "origin/main"));
   expect(() => git(workbench, "merge", "board/origin/main")).toThrow();
