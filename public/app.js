@@ -5073,12 +5073,31 @@ function App() {
   const tabRef = React.useRef(tab);
   tabRef.current = tab;
   React.useEffect(() => {
-    registerServiceWorker().then((reg) => {
+    const subscribeIfGranted = () => registerServiceWorker().then((reg) => {
       if (reg && typeof Notification !== "undefined" && Notification.permission === "granted") {
         subscribeToPush(reg).catch(() => {
         });
       }
     });
+    subscribeIfGranted();
+    if (typeof Notification === "undefined" || !navigator.permissions) return;
+    let status;
+    let unmounted = false;
+    const onChange = () => {
+      setNotifPermission(Notification.permission);
+      subscribeIfGranted();
+    };
+    navigator.permissions.query({ name: "notifications" }).then((s) => {
+      if (unmounted) return;
+      status = s;
+      status.addEventListener("change", onChange);
+      setNotifPermission(Notification.permission);
+    }).catch(() => {
+    });
+    return () => {
+      unmounted = true;
+      status?.removeEventListener("change", onChange);
+    };
   }, []);
   React.useEffect(() => {
     api("GET /api/settings/timezone").then(({ tz }) => {
