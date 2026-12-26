@@ -63,7 +63,7 @@ import {
   stoppedSessionEnded,
 } from "./instruction-stop.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -2362,6 +2362,18 @@ export async function submitAnswer(
             return approval.inspected;
           };
           const inspected = assertReferencesShown();
+          if (pr.ci === "success") {
+            const pair = await staleCiPair(github, mergeWorkspace, pr, mergePr, "answer").catch(mergeFailed);
+            if (pair) {
+              assertQuestionOpen();
+              assertLandingAllowed(deps.db, kind.task_id);
+              assertLandingRefs(deps.db, mergeWorkspace, deps.resolveWorkspace, deps.boardState, now());
+              mark.release();
+              mark.release = null;
+              await deps.landing.converge({ staleAnswer: { root: kind.task_id, pair } });
+              throw refuse("The protected branch advanced. The board is catching up and retesting the PR. Answer merge again once CI is green.");
+            }
+          }
           const merge = await github.prepareMerge({ workspace: mergeWorkspace, number: mergePr }).catch(mergeFailed);
           // ADR 0288 決定2 / ADR 0330 決定1・4: 上の await の間の変化は、gh を撃つ同期区間のこの1箇所で読む —— question・
           // 着地の門・出元 repo・ref(ADR 0370 決定1)・積み残し(ADR 0231 決定3 / ADR 0242 決定3、比べられなければ積み残し)

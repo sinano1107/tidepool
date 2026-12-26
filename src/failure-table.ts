@@ -991,6 +991,11 @@ const GITHUB_READS = {
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted({ kind: "unreached" }, ...notMetByGitHubCalls),
   },
+  /** ADR 0529 決定1: missing checkout evidence calls for catch-up. Repo and version stops pass through. */
+  mergeCheckoutLog: {
+    ...counted({ kind: "decided", adr: "0529 決定1" }, "remoteSide", "unclassified"),
+    ...counted({ kind: "unreached" }, ...notMetByGitHubCalls),
+  },
   /** One run's failed job logs. The CI repair then names the run as unread. The two that pass stop the repair. */
   ciFailureLogs: {
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),

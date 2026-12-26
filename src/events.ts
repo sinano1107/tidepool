@@ -297,6 +297,9 @@ export type EventPayload =
   // ADR 0516 決定2・4: 盤面が最後に push した head の失敗した(cancel だけなら cancel された)ジョブだけを run ごとに再実行させた —— GitHub が全部受けた後に
   // 根へ刻む(ADR 0405 決定3 (a))。「同じ head に1回」はこれから導く
   | { kind: "ci_failed_jobs_rerun"; pr_number: number; head: string; run_ids: string[] }
+  | { kind: "ci_pair_wait_ended"; pr_number: number; head: string }
+  // ADR 0529 決定3: CI が試した組が古く追いつきを決めた。base が読めなければ null。
+  | { kind: "ci_pair_stale"; pr_number: number; head: string; base: string | null; tip: string; trigger: "auto_merge" | "answer" }
   // ADR 0516 決定3: 盤面が最後に push した head の赤で、落ちた run が試した merge ref の base(保護ブランチの commit)の CI を確かめた結果 —— head ごとに
   // 結果が出た時に刻み、待つ間は結果が変わった時に刻み直す。`failure`・`cancelled`・`unreported` は保護ブランチ待ちの始まりか続き。`no_ci` は保護ブランチの直近の commit に check も status も
   // 無く、`no_base` はジョブのログから base が読めず、どちらも確かめずに再実行へ進んだ

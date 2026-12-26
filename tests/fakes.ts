@@ -901,11 +901,13 @@ export class FakeGitHubClient implements GitHubClient {
       checks: this.checks,
       ...(repo && branchName && { headRef: { repo, branch: branchName } }),
     };
-    if (workspace.repo === undefined) return state;
     const branch = this.field(workspace, number, "base") ?? protectedBranch(workspace);
     try {
-      const url = declaredUrl(workspace);
-      if (!isAbsolute(url) && !url.startsWith("file:")) return state;
+      const url = workspace.repo === undefined ? workspace.path : declaredUrl(workspace);
+      if (!isAbsolute(url) && !url.startsWith("file:")) {
+        const sha = execFileSync("git", ["rev-parse", "--verify", `refs/remotes/origin/${branch}`], { cwd: workspace.path, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+        return { ...state, base: { branch, sha } };
+      }
       const sha = execFileSync("git", ["ls-remote", "--", url, `refs/heads/${branch}`], { cwd: workspace.path, stdio: ["ignore", "pipe", "pipe"] }).toString().split("\t")[0];
       return sha ? { ...state, base: { branch, sha } } : state;
     } catch {

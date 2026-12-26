@@ -5,13 +5,13 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { blockingRootOf, createLanding, lastPushedHead, registerPrPromotionFailureQuestion, rootPrOutcome, settledByObservation } from "../src/landing.js";
+import { blockingRootOf, createLanding, lastPushedHead, registerPrPromotionFailureQuestion, resolverPickupAwaits, rootPrOutcome, settledByObservation } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { mergedPr } from "../src/precedent.js";
 import { openQuarantineQuestions } from "../src/quarantine.js";
 import type { AuthorityProfile, MergeDial } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
-import { completeTask, getTask, listQueue, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerResolver, resolverMarkOf } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, getTask, listQueue, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerResolver, resolverMarkOf } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { DeclaredRepoMismatchError, refreshProtectedBranch, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
@@ -25,6 +25,7 @@ import {
   CONFLICT,
   commitThroughTaskCheckout,
   completeResolver,
+  completeThroughTaskCheckout,
   convergeOn,
   finish,
   forkHead,
@@ -36,7 +37,6 @@ import {
   profile,
   promotionFailures,
   pushOutsideBoard,
-  queueAutoMerge,
   recordPushedHeadRepo,
   resolversOf,
   settleRepairNotMergedBack,
@@ -91,6 +91,168 @@ async function prOnMovedProtected(
   return { workspace, publish, db, clock, github, landing, work: getTask(db, work.id)!, target, pushed, resolvers, pushes, workbench, converged: () => converged };
 }
 
+async function testedOnTip(c: Conflicting) {
+  await refreshProtectedBranch(c.db, c.workspace, undefined, () => c.clock.now(), c.work.id);
+  const tip = git(c.workspace.path, "rev-parse", "origin/main");
+  c.github.scriptChecks([{ name: "test", verdict: "SUCCESS", runId: "1", jobId: "11" }]);
+  c.github.scriptJobLogs({ "11": `HEAD is now at abc Merge ${c.pushed} into ${tip}` });
+}
+
+it("無人 merge は直接 commit で保護ブランチが進み、ログが読めなければ一度追いつき、次の緑で着地する", async () => {
+  const c = await prOnMovedProtected("stale-green", "auto_if_ci_green", { conflict: false });
+  c.github.scriptChecks([{ name: "test", verdict: "SUCCESS", runId: "1", jobId: "12" }]);
+  c.github.scriptJobLogs({ "12": new Error("expired") });
+
+  await c.landing.tick("auto_merge");
+  expect(c.github.merged).toEqual([]);
+  const head = forkHead(c.workspace, c.work.id);
+  expect(head).not.toBe(c.pushed);
+  expect(boardEvents(c.db, c.work.id, "ci_pair_stale").map(({ payload }) => payload)).toMatchObject([{
+    pr_number: 1, head: c.pushed, base: null, tip: git(c.workspace.path, "rev-parse", "origin/main"), trigger: "auto_merge",
+  }]);
+
+  await c.landing.tick("auto_merge");
+  expect(c.github.mergedHeads).toEqual([head]);
+  expect(c.github.jobLogReads).toEqual(["12"]);
+});
+
+it("無人 merge は checkout のない run を除き、1本でも古い組を試していれば追いつく", async () => {
+  const c = await prOnMovedProtected("stale-run", "auto_if_ci_green", { conflict: false });
+  const old = git(c.workspace.path, "rev-parse", "origin/main");
+  await refreshProtectedBranch(c.db, c.workspace, undefined, () => c.clock.now(), c.work.id);
+  const tip = git(c.workspace.path, "rev-parse", "origin/main");
+  c.github.scriptChecks(["1", "2", "3"].map((runId) => ({ name: "test", verdict: "SUCCESS", runId, jobId: runId })));
+  c.github.scriptJobLogs({
+    "1": `HEAD is now at abc Merge ${c.pushed} into ${tip}`,
+    "3": `HEAD is now at abc Merge ${c.pushed} into ${old}`,
+  });
+
+  await c.landing.tick("auto_merge");
+  expect(c.github.merged).toEqual([]);
+  expect(boardEvents(c.db, c.work.id, "ci_pair_stale")[0]?.payload).toMatchObject({ base: old, tip });
+});
+
+it("人間の merge 回答で初めて古い組を走らせ直し、同じ question へ緑の後に答え直せる", async () => {
+  const c = await prOnMovedProtected("stale-answer", "escalate", { conflict: false });
+  const asked = mergeQuestions(c.db);
+  await c.landing.tick("outside_merge");
+  expect(c.pushes()).toHaveLength(0);
+
+  const answer = () => answerMergeQuestion(c);
+  await expect(answer()).rejects.toThrow(/protected branch.*advanced.*retesting.*green/);
+  expect(mergeQuestions(c.db)).toEqual(asked);
+  const head = forkHead(c.workspace, c.work.id);
+  expect(head).not.toBe(c.pushed);
+  await answer();
+  expect(c.github.mergedHeads).toEqual([head]);
+});
+
+it("同じ workspace の古い3本は再起動をまたいで1本ずつ走らせ直し、cancel で次に譲る", async () => {
+  const c = await prOnMovedProtected("stale-queue", "auto_if_ci_green", { moved: false });
+  const roots = [c.work];
+  for (const file of ["second.txt", "third.txt"]) {
+    const root = landingWork(c.db, c.clock);
+    roots.push(await completeThroughTaskCheckout(c.db, c.clock, c.workspace, root, file, "ready\n"));
+  }
+  await c.landing.converge();
+  c.publish("direct.txt", "advanced\n", "direct commit");
+  const pushed = () => roots.filter((root) => boardEvents(c.db, root.id, "pr_branch_pushed").length > 0);
+  await c.landing.tick("auto_merge");
+  expect(pushed()).toHaveLength(1);
+
+  const restarted = createLanding({ defaultAgentName: "tako", db: c.db, clock: c.clock, workspace: c.workspace, github: c.github, resolveAuthority: () => profile("auto_if_ci_green") });
+  const first = pushed()[0]!.pr_number;
+  const read = c.github.readPullRequest.bind(c.github);
+  c.github.readPullRequest = async (ref) => {
+    c.github.scriptCiStatus(ref.number === first ? "pending" : "success");
+    return read(ref);
+  };
+  await restarted.tick("auto_merge");
+  expect(pushed()).toHaveLength(1);
+  c.github.readPullRequest = async (ref) => {
+    c.github.scriptChecks([{ name: "test", verdict: ref.number === first ? "CANCELLED" : "SUCCESS" }]);
+    return read(ref);
+  };
+  await restarted.tick("auto_merge");
+  expect(pushed()).toHaveLength(2);
+});
+
+it("checkout を読めた run が先端でも、別の run のログが失効していれば追いつく", async () => {
+  const c = await prOnMovedProtected("expired-run", "auto_if_ci_green", { conflict: false });
+  await refreshProtectedBranch(c.db, c.workspace, undefined, () => c.clock.now(), c.work.id);
+  const tip = git(c.workspace.path, "rev-parse", "origin/main");
+  c.github.scriptChecks(["1", "2"].map((runId) => ({ name: "test", verdict: "SUCCESS", runId, jobId: runId })));
+  c.github.scriptJobLogs({ "1": `HEAD is now at abc Merge ${c.pushed} into ${tip}`, "2": new Error("expired") });
+  await c.landing.tick("auto_merge");
+  expect(c.pushes()).toHaveLength(1);
+});
+
+it("先の PR が同じ tick で着地すると、次の PR はその merge を取り込んだ head の CI をやり直す", async () => {
+  const c = await prOnMovedProtected("same-tick-pair", "auto_if_ci_green", { moved: false });
+  const second = landingWork(c.db, c.clock);
+  await completeThroughTaskCheckout(c.db, c.clock, c.workspace, second, "other.txt", "ready\n");
+  await c.landing.converge();
+  const prepare = c.github.prepareMerge.bind(c.github);
+  c.github.prepareMerge = async (ref) => {
+    const merge = await prepare(ref);
+    return async (head) => {
+      await merge(head);
+      await mergeOnGitHub(c.workspace, c.work.id);
+    };
+  };
+
+  await c.landing.tick("auto_merge");
+  expect(c.github.mergedHeads).toEqual([c.pushed]);
+  const retested = forkHead(c.workspace, second.id);
+  expect(git(c.workspace.path, "show", `${retested}:feature.txt`)).toBe("task version");
+
+  c.github.scriptChecks([{ name: "test", verdict: "FAILURE", runId: "23" }]);
+  await c.landing.tick("auto_merge");
+  expect(c.github.failedJobReruns).toEqual(["23"]);
+});
+
+it("着地の門が閉じて譲った順番を、門が開き直しても CI 待ちの PR は取り戻さない", async () => {
+  const c = await prOnMovedProtected("stale-turn-gate", "auto_if_ci_green", { moved: false });
+  for (const file of ["two.txt", "three.txt"]) {
+    await completeThroughTaskCheckout(c.db, c.clock, c.workspace, landingWork(c.db, c.clock), file, "ready\n");
+  }
+  await c.landing.converge();
+  c.publish("direct.txt", "advanced\n", "commit on main");
+  await c.landing.tick("auto_merge");
+  const child = attachUnsettledChild(c.db, c.clock, c.work.id);
+  await c.landing.tick("auto_merge");
+  expect(c.github.pushes).toHaveLength(2);
+  cancelTaskDirectly(c.db, child, null, c.clock.now(), {}, "webui");
+  const read = c.github.readPullRequest.bind(c.github);
+  c.github.readPullRequest = async (ref) => {
+    c.github.scriptCiStatus(ref.number === 1 ? "pending" : "success");
+    return read(ref);
+  };
+
+  await c.landing.tick("auto_merge");
+  expect(c.github.merged.map(({ number }) => number)).toEqual([2]);
+  expect(c.github.pushes).toHaveLength(3);
+});
+
+it("古い組の追いつきが conflict すれば同じ path の次の PR が緑になって着地するまで解き手は待つ", async () => {
+  const c = await prOnMovedProtected("stale-conflict-turn", "auto_if_ci_green", { moved: false });
+  const other = landingWork(c.db, c.clock);
+  await completeThroughTaskCheckout(c.db, c.clock, c.workspace, other, "feature.txt", "protected version\n");
+  await commitThroughTaskCheckout(c.db, c.clock, c.workspace, getTask(c.db, other.id)!, "additional.txt", "change\n");
+  await c.landing.converge();
+  c.publish("feature.txt", "protected version\n", "advance main");
+
+  await c.landing.tick("auto_merge");
+  const [resolver] = c.resolvers();
+  expect(resolver).toBeDefined();
+  expect(resolverPickupAwaits(c.db, c.workspace, resolver!)).toBe(other.id);
+  await c.landing.tick("auto_merge");
+  expect(c.github.pushes).toHaveLength(1);
+  await c.landing.tick("auto_merge");
+  expect(c.github.merged.map(({ number }) => number)).toEqual([2]);
+  expect(resolverPickupAwaits(c.db, c.workspace, resolver!)).toBeUndefined();
+});
+
 type Conflicting = Awaited<ReturnType<typeof prOnMovedProtected>>;
 
 it("無人 merge のキューの PR を GitHub が CONFLICTING と言えば、追いつきが conflict して解き手が立ち、merge も hold の question もしない", async () => {
@@ -130,17 +292,17 @@ it("CONFLICTING の PR の追いつきが clean なら、盤面が保護ブラ�
 it.each([
   ["git の道具の失敗", "fatal: the object store cannot be read"],
   ["host の失敗", "fatal: write error: No space left on device"],
-])("GitHub の保護ブランチが head に入っているかを%sで読めなければ、入っていると読み、追いつきへ渡さず merge の失敗を hold の question にする", async (_family, stderr) => {
+])("保護ブランチの祖先関係を%sで読めなければ次の tick まで merge も追いつきも待つ", async (_family, stderr) => {
   const c = await prOnMovedProtected("conflicting-ancestry-unread", "auto_if_ci_green");
   c.github.scriptMergeable(1, "CONFLICTING");
-  c.github.scriptMergeFailure(1, new Error(CONFLICT));
   await shimGit({ fails: ["--is-ancestor", stderr] });
 
   await c.landing.tick("auto_merge");
 
   expect(c.resolvers()).toEqual([]);
   expect(c.converged()).toBe(0);
-  expect(mergeQuestions(c.db).map(({ recommendation }) => recommendation)).toEqual(["hold"]);
+  expect(mergeQuestions(c.db)).toEqual([]);
+  expect(c.github.merged).toEqual([]);
 });
 
 it("追いつきを撃つ収束が落ちても、tick は落ちずに理由を log に出し、次の tick が読み直して撃つ", async () => {
@@ -160,9 +322,13 @@ it("追いつきを撃つ収束が落ちても、tick は落ちずに理由を l
   expect(c.resolvers()).toHaveLength(1);
 });
 
-it("MERGEABLE の PR には追いつきを撃たず、今どおり merge する", async () => {
+it("MERGEABLE の PR は checkout のない run があっても試した組が新しければ merge する", async () => {
   const c = await prOnMovedProtected("conflicting-queue-mergeable", "auto_if_ci_green");
 
+  await refreshProtectedBranch(c.db, c.workspace, undefined, () => c.clock.now(), c.work.id);
+  const tip = git(c.workspace.path, "rev-parse", "origin/main");
+  c.github.scriptChecks([{ name: "build", verdict: "SUCCESS", runId: "1", jobId: "11" }, { name: "lint", verdict: "SUCCESS", runId: "2", jobId: "22" }]);
+  c.github.scriptJobLogs({ "11": `HEAD is now at abc Merge ${c.pushed} into ${tip}` });
   await c.landing.tick("auto_merge");
 
   expect(c.resolvers()).toEqual([]);
@@ -243,6 +409,7 @@ it("conflict と読んだ external の PR が収束の読みまでに外で merg
 // ADR 0482 決定9: merge の失敗も追いつきを試す。変わるものが無いときの hold の question は landing-2.test.ts が持つ
 it("merge に失敗した PR は、GitHub の保護ブランチが head に無く追いつきが clean なら、question を立てずに盤面が push する", async () => {
   const c = await prOnMovedProtected("merge-fails-clean-catch-up", "auto_if_ci_green", { conflict: false });
+  await testedOnTip(c);
   c.github.scriptMergeFailure(1, new Error("Head branch is out of date"));
 
   await c.landing.tick("auto_merge");
@@ -255,6 +422,7 @@ it("merge に失敗した PR は、GitHub の保護ブランチが head に無�
 
 it("merge に失敗した PR は、追いつきが conflict すれば解き手が立ち、hold の question を立てない", async () => {
   const c = await prOnMovedProtected("merge-fails-conflicting-catch-up", "auto_if_ci_green");
+  await testedOnTip(c);
   c.github.scriptMergeFailure(1, new Error(CONFLICT));
 
   await c.landing.tick("auto_merge");
@@ -267,7 +435,9 @@ it("merge に失敗した PR は、追いつきが conflict すれば解き手�
 it("ある PR が conflict しても、同じ tick で後ろの PR は merge される", async () => {
   const c = await prOnMovedProtected("conflicting-does-not-delay", "auto_if_ci_green");
   c.github.scriptMergeable(1, "CONFLICTING");
-  queueAutoMerge(c.db, c.clock, 2, { workspace: c.workspace, github: c.github });
+  const second = landingWork(c.db, c.clock);
+  await completeThroughTaskCheckout(c.db, c.clock, c.workspace, second, "clean.txt", "ready\n");
+  await c.landing.converge();
 
   await c.landing.tick("auto_merge");
 
