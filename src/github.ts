@@ -34,7 +34,8 @@ export interface PrResult {
   number: number;
 }
 
-export type WaitingOn = { kind: "issue"; url: string } | { kind: "unreadable" };
+/** One target a task waits for. An unreadable target has no name, so each one is an entry of its own (ADR 0528 決定6). */
+export type WaitingOn = { kind: "issue"; repo: string; number: number } | { kind: "unreadable" };
 
 /** Which workspace checkout to run `gh` from, and which PR (issue #11) — the
  *  merge dial's CI-check and merge calls both key off just these two. */
@@ -576,7 +577,7 @@ const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endC
 const DUPLICATE_OF_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { duplicateOf { url } } }
 }`;
-type DependencyTarget = { id: string; url: string; state: string; stateReason: string | null };
+type DependencyTarget = { id: string; number: number; repository: { nameWithOwner: string }; state: string; stateReason: string | null };
 type GqlDuplicateOf = { duplicateOf: { url: string } | null };
 
 type GqlActor = { __typename: string; login: string } | null;
@@ -1070,7 +1071,7 @@ export class GhCliClient implements GitHubClient {
           issueDependenciesSummary { blockedBy }
           blockedBy(first: 100, after: $endCursor) {
             pageInfo { hasNextPage endCursor }
-            nodes { id url state stateReason }
+            nodes { id number repository { nameWithOwner } state stateReason }
           }
         }
       }
@@ -1086,28 +1087,29 @@ export class GhCliClient implements GitHubClient {
     const pages = JSON.parse(output) as Array<{ data: { repository: { issue: Page } } }>;
     const issues = pages.map(page => page.data.repository.issue);
     const waiting: WaitingOn[] = [];
+    const openTarget = ({ repository, number }: DependencyTarget): WaitingOn => ({ kind: "issue", repo: repository.nameWithOwner, number });
     let unseen = issues[0]!.issueDependenciesSummary.blockedBy;
     for (const issue of issues) {
       for (const node of issue.blockedBy.nodes) {
         if (issueState(node.state) === "open") {
-          waiting.push({ kind: "issue", url: node.url });
+          waiting.push(openTarget(node));
           unseen--;
           continue;
         }
         const target = await this.followDuplicate(repo, ref, node);
         if (!target) waiting.push({ kind: "unreadable" });
-        else if (issueState(target.state) === "open") waiting.push({ kind: "issue", url: target.url });
+        else if (issueState(target.state) === "open") waiting.push(openTarget(target));
       }
     }
     // ADR 0528 決定6: GitHub silently omits private issues, but counts them while open.
-    if (unseen > 0) waiting.push({ kind: "unreadable" });
+    for (; unseen > 0; unseen--) waiting.push({ kind: "unreadable" });
     return waiting;
   }
 
   private async followDuplicate(repo: string, ref: IssueReadRef, node: DependencyTarget): Promise<DependencyTarget | null> {
     // ADR 0528 決定2・6: a duplicate may point outside the installation or back into its chain.
     const queryTarget = `query($id: ID!) {
-      node(id: $id) { ... on Issue { duplicateOf { ... on Issue { id url state stateReason } } } }
+      node(id: $id) { ... on Issue { duplicateOf { ... on Issue { id number repository { nameWithOwner } state stateReason } } } }
     }`;
     let target: DependencyTarget | null = node;
     const seen = new Set<string>();

@@ -4785,6 +4785,21 @@ function parentOrOriginSql(taskRef: string): string {
   return `COALESCE(${taskRef}.parent_id, ${taskRef}.origin_task_id)`;
 }
 
+/** ADR 0528: whether the board reads what the task's issue waits for —— only a root that has not started. Pickup's gate, its watch and the
+ *  lists the human surface shows ask this one predicate. */
+export function readsDependencies<T extends Parameters<typeof parentOrOrigin>[0] & Pick<Task, "id" | "github_issue_number">>(
+  db: Db,
+  task: T,
+): task is T & { github_issue_number: number } {
+  return task.github_issue_number !== null && parentOrOrigin(task).taskId === null && !hasTaskBranch(db, task.id);
+}
+
+/** The newest task the board holds for an issue, whatever its status. The record keeps a GitHub repo in lower case; GitHub names it as typed. */
+export function newestTaskOfIssue(db: Db, repo: string, number: number): Task | undefined {
+  const id = db.prepare("SELECT id FROM tasks WHERE issue_repo = ? COLLATE NOCASE AND github_issue_number = ? ORDER BY rowid DESC LIMIT 1").pluck().get(repo, number) as string | undefined;
+  return id === undefined ? undefined : getTask(db, id);
+}
+
 /** The fields a human may overwrite on a registered task (issue #130,
  *  GLOSSARY.md's Edit). Deliberately a subset of RegisterTaskInput: `type`,
  *  `parent_id`, and `github_issue_number` are absent because they are not
@@ -6215,7 +6230,8 @@ export function listBoard(
  *  frozen by **a reason of its own** — its execution workspace or agent under
  *  quarantine (issue #26 / ADR 0012), its agent's provider under authentication
  *  quarantine (ADR 0097 決定2), every one of its entries excluded (ADR 0110
- *  決定3), or the allotment stop its own session raised (ADR 0477 決定6). Board-wide halts are not row properties and never reach here: the queue read's
+ *  決定3), or the allotment stop its own session raised (ADR 0477 決定6). A wait for a dependency is read from
+ *  GitHub, so `readQueue` adds it to these rows (ADR 0528 決定8). Board-wide halts are not row properties and never reach here: the queue read's
  *  envelope answers them once with `boardHalts` (ADR 0068 決定4). `skipped` is
  *  display-only and queue-view-only (GLOSSARY.md's Quarantine) — it never
  *  reaches `listBoard`/`presentTask`, so the board keeps showing plain `todo`

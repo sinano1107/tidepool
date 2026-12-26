@@ -75,7 +75,7 @@ it("依存の見張りは60秒ごとに待つ根だけを読み、失敗の次�
   expect(read).not.toHaveBeenCalled();
   const root = issueBacked(49, issue_repo);
   t.github.scriptIssue(49, { title: "ready", body: "b", comments: [] });
-  read.mockResolvedValueOnce([{ kind: "issue", url: "https://github.com/acme/widget/issues/1" }])
+  read.mockResolvedValueOnce([{ kind: "issue", repo: "acme/widget", number: 1 }])
     .mockRejectedValueOnce(new Error("offline"));
   await nextPoll(t);
   await t.clock.advance(MINUTE - 1);
@@ -86,7 +86,8 @@ it("依存の見張りは60秒ごとに待つ根だけを読み、失敗の次�
   await t.clock.advance(MINUTE);
   await vi.waitFor(() => expect(t.worker.started.map(task => task.id)).toEqual([root.id]));
   await t.clock.advance(MINUTE);
-  expect(read).toHaveBeenCalledTimes(4);
+  // 1回はキューの行の表示の読み
+  expect(read).toHaveBeenCalledTimes(5);
 });
 
 it("依存で待っていた根が候補から外れたら、次の poll の後は見張らない", async () => {

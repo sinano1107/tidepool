@@ -845,6 +845,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   };
   const humanSurface: HumanSurfaceDeps = {
     db,
+    issueContent,
     issueReadRecorded: issueContent.invalidate,
     clock: options.clock,
     pollNow,
@@ -877,7 +878,6 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   app.use(
     "/api",
     createApiRouter(humanSurface, {
-      issueContent,
       vapidPublicKey: options.vapidPublicKey,
       hostSkills: options.hostSkills && (() => options.hostSkills!(boardCalls.call)),
       githubTokenFile: options.githubTokenFile,

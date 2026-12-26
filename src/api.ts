@@ -26,7 +26,7 @@ import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { pickupInputs, readBoard, readDecisionLog, readQueue, readQueueFrame, readTask } from "./human-reads.js";
+import { pickupInputs, readBoard, readDecisionLog, readQueue, readQueueFrame, readTask, readYourTasks, waitingTaskIds } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
@@ -46,7 +46,7 @@ import {
   submitAnswer,
   takeInWorkThroughHumanDoor,
 } from "./human-verbs.js";
-import type { IssueContentCache, Live } from "./issue-view.js";
+import { displayWorkspace, type Live } from "./issue-view.js";
 import { mergedPrRootIdsWithUnfinishedLandingInWorkspace, prRootIdsWithUnpushedContentInWorkspace, taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace, taskIdsBeingLandedInWorkspace } from "./landing.js";
 import {
   changeMemorySettings,
@@ -116,7 +116,6 @@ import {
   getTask,
   holdsCheckout,
   listChildren,
-  listYourTasks,
   moveTask,
   nextSlotTask,
   presentTask,
@@ -567,8 +566,6 @@ const closeSchema = z.object({
 
 /** HTTP の口だけの依存。管理MCP と共有する分は `HumanSurfaceDeps`(ADR 0525 決定7)。 */
 interface HttpOnlyDeps {
-  /** `HumanSurfaceDeps.issueReadRecorded` が無効にする cache。 */
-  issueContent: IssueContentCache;
   /** The public half of the board's VAPID keypair (issue #14) — the WebUI
    *  needs this to call `pushManager.subscribe`. Absent → push is not
    *  configured on this board at all. */
@@ -646,8 +643,9 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     workspaceAdmin,
     agentAdmin,
     profileAdmin,
+    issueContent,
   } = deps;
-  const { issueContent, vapidPublicKey, hostSkills, githubTokenFile, translationClient, retrospectiveCalls } = http;
+  const { vapidPublicKey, hostSkills, githubTokenFile, translationClient, retrospectiveCalls } = http;
   const memoryDoor = humanMemoryDoor(deps, "webui");
   const settingsDoor = humanSettingsDoor(deps, "webui");
   const router = Router();
@@ -1253,10 +1251,10 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   });
 
   /** Pickable head(issue #299 / ADR 0110 決定3): slot が実際に歩く述語と同じ
-   *  歩き方 —— 全 entry が除外された task は候補ではないので、次を見る。 */
-  function pickableHead() {
+   *  歩き方 —— 全 entry が除外された task は候補ではないので、次を見る。`waiting` は依存を待つ task の id。 */
+  function pickableHead(waiting: readonly string[]) {
     const inputs = pickupInputs(deps);
-    const skipped: string[] = [];
+    const skipped = [...waiting];
     for (;;) {
       const head = nextSlotTask(
         db,
@@ -1274,12 +1272,14 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     }
   }
 
-  router.post("/tasks/:id/move", (req, res) => {
+  router.post("/tasks/:id/move", async (req, res) => {
     const parsed = moveTaskSchema.safeParse(req.body);
     if (!parsed.success) {
       sendJson(res.status(400), { error: formatValidationError(parsed.error) });
       return;
     }
+    // Only a move to the front can fire a poll. Awaited before the board is read, so the rest stays one synchronous step
+    const waiting = parsed.data.after === null ? await waitingTaskIds(deps) : [];
     const task = getTask(db, req.params.id);
     if (!task) {
       sendJson(res.status(404), { error: "task not found" });
@@ -1299,11 +1299,11 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     // `GET /queue` passes — a raw head that could never be picked (a blocked
     // parent, a held row, a quarantined workspace/agent, a row whose every
     // entry is excluded) must not swallow the human's first ↑.
-    const headBefore = pickableHead()?.id;
+    const headBefore = pickableHead(waiting)?.id;
     const moved = moveTask(db, task, after, clock.now(), HUMAN_ACTOR_ID, "webui");
     // A move that changes the pickable head waits for the next natural trigger (ADR 0119) — else every drag would double as a pickup request (ADR 0524 決定5)
     const poll_fired =
-      after === null && headBefore !== undefined && pickableHead()?.id === headBefore &&
+      after === null && headBefore !== undefined && pickableHead(waiting)?.id === headBefore &&
       (headBefore === task.id || queueDescendants(db, task.id).some(({ id }) => id === headBefore));
     if (poll_fired) pollNow();
     sendJson(res, { ...presentTask(db, moved, defaultAgentName, auditorName, interviewerName), poll_fired } satisfies WireContract["POST /api/tasks/:id/move"]);
@@ -2011,21 +2011,11 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
 
   // UI display is one of ADR 0016's use-moments: issue-backed rows expand
   // live through the short-TTL cache. A GET must stay side-effect-free, so
-  // workspace resolution here never quarantines (resolveOrQuarantine is for
-  // board-driven async work, not viewing) — an unresolvable name just leaves
-  // the row unexpanded.
+  // workspace resolution here never quarantines (`displayWorkspace`).
   const displayResolver = buildWorkspaceResolver(resolveWorkspace, workspace);
-  const displayWorkspace = (taskWorkspace: string | null) => (): WorkspaceConfig | undefined => {
-    try {
-      return displayResolver?.(taskWorkspace);
-    } catch (err) {
-      if (err instanceof UnknownWorkspaceError) return undefined;
-      throw err;
-    }
-  };
   // BoardTask carries the derived workspace even before a child is picked up.
   const presentLiveIssue = <T extends BoardTask>(task: T): Promise<Live<T>> =>
-    issueContent.present(task, github, displayWorkspace(task.workspace), () => clock.now());
+    issueContent.present(task, github, () => displayWorkspace(displayResolver, task.workspace), () => clock.now());
   const presentLive = <T extends BoardTask>(tasks: T[]): Promise<Array<Live<T>>> => Promise.all(tasks.map(presentLiveIssue));
 
   router.get("/tasks", async (_req, res) => {
@@ -2038,12 +2028,12 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   // every other board read口 (issue #301) — an issue-backed human task must
   // show the issue's own title, not the "#N" placeholder.
   router.get("/your-tasks", async (_req, res) => {
-    sendJson(res, (await presentLive(listYourTasks(db))) satisfies WireContract["GET /api/your-tasks"]);
+    sendJson(res, (await presentLive(await readYourTasks(deps))) satisfies WireContract["GET /api/your-tasks"]);
   });
 
   // the queue view (#10): the live expansion awaits only after the frame and the rows are read (ADR 0068 決定6)
   router.get("/queue", async (_req, res) => {
-    const { tasks, ...frame } = readQueue(deps, {});
+    const { tasks, ...frame } = await readQueue(deps, {});
     sendJson(res, { ...frame, tasks: await presentLive(tasks) } satisfies WireContract["GET /api/queue"]);
   });
 
@@ -2080,8 +2070,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(404), { error: "task not found" });
       return;
     }
-    const row = readTask(deps, task, {});
-    sendJson(res, (await issueContent.present(row, github, displayWorkspace(row.workspace), () => clock.now(), true)) satisfies WireContract["GET /api/tasks/:id"]);
+    const row = await readTask(deps, task, {});
+    sendJson(res, (await issueContent.present(row, github, () => displayWorkspace(displayResolver, row.workspace), () => clock.now(), true)) satisfies WireContract["GET /api/tasks/:id"]);
   });
 
   // ADR 0403 決定5: 人間の要求が読めない registry に当たったら、止まりは読み込みの1点が立て済み —— 要求にはその場で理由を返す

@@ -567,6 +567,7 @@ export function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
   return createApiRouter(
     {
       db,
+      issueContent,
       issueReadRecorded: issueContent.invalidate,
       clock: new FakeClock(),
       pollNow: () => {},
@@ -574,7 +575,7 @@ export function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
       landing: unusedLanding,
       taskExecutionCandidates: () => [],
     },
-    { issueContent, retrospectiveCalls: noRetrospectiveCalls },
+    { retrospectiveCalls: noRetrospectiveCalls },
   );
 }
 

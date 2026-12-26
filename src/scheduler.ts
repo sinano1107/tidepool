@@ -70,7 +70,6 @@ import {
   escalateTask,
   expandIssue,
   getTask,
-  hasTaskBranch,
   inInterviewRoomTree,
   interviewRootIdOf,
   isWorkSide,
@@ -81,6 +80,7 @@ import {
   parentOrOrigin,
   pickupTask,
   raiseIssueVersionQuestion,
+  readsDependencies,
   recordPrTitle,
   releasePickup,
   resolverMarkOf,
@@ -851,7 +851,6 @@ export function startScheduler(deps: {
 
   // ADR 0528 決定1・7: remember only the heads skipped for dependencies, never the edges.
   let waiting = new Set<string>();
-  const unstartedRoot = (task: Task) => parentOrOrigin(task).taskId === null && !hasTaskBranch(db, task.id);
 
   /** The issue-backed pickup gate (issue #49 §5 / ADR 0016): an issue-backed
    *  head's content is expanded *before* pickupTask, so a dead or unreachable
@@ -875,7 +874,7 @@ export function startScheduler(deps: {
     if (!checked) return { skip: "head" };
     const ref = issueRefOrRefusal(head, head.github_issue_number, checked);
     if (ref instanceof IssueRepoMismatchError) return unreadOwnIssue(head, ref);
-    if (unstartedRoot(head)) {
+    if (readsDependencies(db, head)) {
       const dependencies = await tryReadAsync("issueRead", () => github.waitingOn(ref));
       if (checked.checkDeclaredRepo) tryRead("issueDeclaration", () => workspaceNetworkDestination(checked));
       // ADR 0328 決定3: only an answered body read ends a streak with a body failure in it.
@@ -1460,7 +1459,7 @@ export function startScheduler(deps: {
       for (const id of heads) {
         if (stopped || inFlight || heads !== waiting) break;
         const task = getTask(db, id);
-        if (!task || task.status !== "todo" || task.github_issue_number === null || !unstartedRoot(task)) {
+        if (!task || task.status !== "todo" || !readsDependencies(db, task)) {
           waiting.delete(id);
           continue;
         }

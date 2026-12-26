@@ -90,6 +90,12 @@ export type SettledByObservation =
 /** done の work の行の着地の状態(ADR 0265 決定7、src/landing.ts の landingState)。WebUI の札の文言表がこれで欠けを落とす。 */
 export type LandingState = "auto_merge_queue" | "merge_question" | "merged" | "merge_observed" | "close_observed" | "withdrawn" | "landed" | "branch_lost" | "workspace_deleted" | "pr_left";
 
+/** 待っている相手の1件(ADR 0528 決定8)。`kind` は相手の種類で、今は issue だけが載る。`task` は相手の issue を持つ最も新しい task で、null なら
+ *  盤面に無い。読めない相手は名前が分からないので件数だけを持つ。 */
+export type WaitedFor =
+  | { kind: "issue"; reason: "open"; repo: string; number: number; task: { id: string; status: QueueTask["status"]; landing_state: LandingState | null } | null }
+  | { kind: "issue"; reason: "unreadable"; count: number };
+
 /** 取り置きの question の注釈(ADR 0485 決定3): この question の checkout を盤面が持つか(`held`)と、盤面が持つ checkout 全部の数と合計の
  *  大きさ(`board`、at_least なら下限)。 */
 export type HeldCheckoutAnnotation = { held: boolean; board: { count: number; bytes: number; at_least: boolean } };
@@ -114,6 +120,8 @@ export interface QueueTask {
   blocking_root?: { task_id: string; pr_number: number; kind: "pr_closed" | "landing_ended" };
   /** キューの行だけ: この行を held にしている issue の版の承認 question と、それが付いた issue-backed task(ADR 0458 決定5)。 */
   awaiting_issue_version?: { task_id: string; question_id: string };
+  /** キューの行・your-tasks の行・task 詳細: この task の issue が待っている相手(ADR 0528 決定8)。待たなければ欄が無い。 */
+  waiting_on?: WaitedFor[];
 }
 
 /** 盤面の行と task 詳細が共有する欄。 */
@@ -351,7 +359,7 @@ export interface WireContract {
     interview_room?: string | null;
     posed_head?: string | null;
   };
-  "GET /api/your-tasks": Array<Pick<QueueTask, "id" | "title" | "issue_live_state" | "issue_reference"> & { blocking: string | null }>;
+  "GET /api/your-tasks": Array<Pick<QueueTask, "id" | "title" | "issue_live_state" | "issue_reference" | "waiting_on"> & { blocking: string | null }>;
   "GET /api/pause": {
     halts: BoardHalt[];
     /** `GET /api/queue` の同名の欄と同じ(ADR 0347 決定3)。 */

@@ -9,7 +9,7 @@ type QueueScreenTask = NonNullable<import('../design-system/components/board/Que
   /** 子が open なので枠が飛ばす行(行の位置は保たれる)。 */
   blocked?: boolean;
   skipped?: boolean;
-  /** skipped の後に出す理由 —— 塞ぐ根の種類だけ(ADR 0413 決定3・4)。 */
+  /** skipped の後に出す理由 —— 塞ぐ根の種類(ADR 0413 決定3・4)か、待っている相手(ADR 0528 決定8)。 */
   skipReason?: string;
   /** held の行の待っているもの —— 理由のある held(issue の版の承認 question)だけがキューに載る。 */
   heldReason?: string;
@@ -189,7 +189,7 @@ interface QueueScreenProps {
     /** 最後の issue 展開の一時的失敗の meta(本文 · task · いつ)。行の文言は固定。 */
     issueExpansionFailureMeta?: string;
     queue: QueueScreenTask[];
-    humanTasks: Array<{ id: string; title: string; blocking: string | null }>;
+    humanTasks: Array<{ id: string; title: string; blocking: string | null; waiting?: string }>;
     providerUsage?: import('../src/wire-contract').ProviderUsage[];
     running: boolean;
   };
@@ -348,7 +348,10 @@ function QueueScreen({ data, paused, onTogglePause, spendDown, onSpendDown, onFr
         {data.humanTasks.map((t) => (
           <Card key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 14px' }}>
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>{t.id}</span>
-            <span style={{ flex: 1, fontSize: 'var(--text-sm)', fontWeight: 500, color: 'var(--text-heading)' }}>{t.title}</span>
+            <span style={{ flex: 1, fontSize: 'var(--text-sm)', fontWeight: 500, color: 'var(--text-heading)' }}>
+              {t.title}
+              {t.waiting && <span style={{ display: 'block', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', fontWeight: 400, color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>{t.waiting}</span>}
+            </span>
             {t.blocking && <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--sun-4)' }}>blocks {t.blocking}</span>}
             <Button variant="secondary" size="sm" onClick={() => onDoneHuman(t.id)} aria-label={`done ${t.id}`}>Done</Button>
           </Card>

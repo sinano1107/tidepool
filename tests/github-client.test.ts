@@ -751,16 +751,16 @@ const waitingOn = async (nodes: unknown[], blockedBy: number, target?: unknown) 
 
 it("依存は開いた相手と一覧に出ない開いた相手を数え、閉じた相手は数えない", async () => {
   expect(await waitingOn([
-    { state: "OPEN", url: "https://github.com/acme/widget/issues/1" },
+    { state: "OPEN", number: 1, repository: { nameWithOwner: "acme/other" } },
     { state: "CLOSED", stateReason: "NOT_PLANNED" },
     { state: "CLOSED", stateReason: "COMPLETED" },
-  ], 2)).toEqual([{ kind: "issue", url: "https://github.com/acme/widget/issues/1" }, { kind: "unreadable" }]);
+  ], 3)).toEqual([{ kind: "issue", repo: "acme/other", number: 1 }, { kind: "unreadable" }, { kind: "unreadable" }]);
 });
 
 it("依存は重複の指す開いた相手を待ち、重複の輪は読めない相手として待つ", async () => {
   const duplicate = { id: "A", state: "CLOSED", stateReason: "DUPLICATE" };
-  const target = { id: "B", state: "OPEN", url: "https://github.com/acme/widget/issues/2" };
-  expect(await waitingOn([duplicate], 0, target)).toEqual([{ kind: "issue", url: target.url }]);
+  const target = { id: "B", state: "OPEN", number: 2, repository: { nameWithOwner: "acme/widget" } };
+  expect(await waitingOn([duplicate], 0, target)).toEqual([{ kind: "issue", repo: "acme/widget", number: 2 }]);
   expect(await waitingOn([duplicate], 0, duplicate)).toEqual([{ kind: "unreadable" }]);
   expect(await waitingOn([duplicate], 0, { state: "CLOSED", stateReason: "COMPLETED" })).toEqual([]);
 });

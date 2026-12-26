@@ -3,18 +3,20 @@ import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { boardHalts } from "./board-halt.js";
 import type { Db } from "./db.js";
 import { getLogCursor, withCheckoutLocationsHidden } from "./events.js";
+import type { WaitingOn } from "./github.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
+import { displayWorkspace } from "./issue-view.js";
 import { blockingRootOf, landingAnnotation, landingState, settledByObservation } from "./landing.js";
 import { movedPins } from "./memory.js";
 import { quarantineStops, roomRcaChoice } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
 import { entryExclusionPredicate } from "./scheduler.js";
-import { approvalAnnotation, type BoardTask, directCancelDiscards, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, listQueue, needsComment, optionDescriptions, passedCompletionId, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, recipientAnnotation, type Task, type TierRef, taskHistoryRows } from "./tasks.js";
+import { approvalAnnotation, type BoardTask, directCancelDiscards, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, listQueue, listYourTasks, needsComment, newestTaskOfIssue, optionDescriptions, passedCompletionId, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, readsDependencies, recipientAnnotation, type Task, type TierRef, taskHistoryRows } from "./tasks.js";
 import { sessionInTeardown } from "./teardown.js";
 import { getProviderUsage } from "./throttle.js";
 import { listLog } from "./triage.js";
 import type { PendingReclaim } from "./watchdog.js";
-import type { AllowlistRefusalSummary, WireContract } from "./wire-contract.js";
+import type { AllowlistRefusalSummary, WaitedFor, WireContract } from "./wire-contract.js";
 import { buildWorkspaceResolver, humanWorkbenchDisplay, resolveWorkspacesBaseDir } from "./workspace.js";
 
 /** 口が欄を返さないこと(ADR 0525 決定1)か、返す欄に説明が無いこと(決定8)の出所: そう決めた ADR の番号か、どうするかを決める issue の番号。 */
@@ -35,6 +37,38 @@ type BoardReadDeps = Pick<HumanSurfaceDeps, "db" | "workspace" | "resolveWorkspa
 
 /** 閉じた根に塞がれた子(ADR 0265 決定6)の述語。scheduler と同じ1本。registry を読み、読めなければその読み込みが盤面全体の停止を立てる(ADR 0403 決定5)。 */
 const blockingRootFor = ({ db, resolveWorkspace, workspace }: Pick<HumanSurfaceDeps, "db" | "resolveWorkspace" | "workspace">) => blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace));
+
+type WaitReadDeps = Pick<HumanSurfaceDeps, "db" | "clock" | "github" | "issueContent" | "workspace" | "resolveWorkspace">;
+
+/** 待っている相手の一覧(ADR 0528 決定8)。読めない相手は名前が無いので件数にまとめ、重複をたどって同じ issue に着いた相手は1件にする。 */
+function waitedFor(db: Db, targets: WaitingOn[]): WaitedFor[] {
+  const open = new Map(targets.flatMap((target) => (target.kind === "issue" ? [[`${target.repo}#${target.number}`, target] as const] : [])));
+  const count = targets.filter(({ kind }) => kind === "unreadable").length;
+  return [
+    ...[...open.values()].map(({ repo, number }): WaitedFor => {
+      const task = newestTaskOfIssue(db, repo, number);
+      return { kind: "issue", reason: "open", repo, number, task: task ? { id: task.id, status: presentTask(db, task).status, landing_state: landingState(db, task) } : null };
+    }),
+    ...(count > 0 ? [{ kind: "issue", reason: "unreadable", count } as const] : []),
+  ];
+}
+
+/** 決着しておらず走ってもいない行に、待っている相手の一覧を足す。待たない行には欄を足さない。workspace は最初の await より前に解決する。 */
+async function withWaitedFor<T extends BoardTask>(deps: WaitReadDeps, row: T): Promise<T & { waiting_on?: WaitedFor[] }> {
+  if (["in_progress", "done", "cancelled"].includes(row.status) || !readsDependencies(deps.db, row)) return row;
+  const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+  const targets = await deps.issueContent.waitingOn(row, deps.github, () => displayWorkspace(resolve, row.workspace), () => deps.clock.now());
+  return targets.length > 0 ? { ...row, waiting_on: waitedFor(deps.db, targets) } : row;
+}
+
+/** 依存を待つ task の id —— Pickable head の判定が、行の表示と同じ答えで候補から外す(ADR 0528 決定8)。 */
+export async function waitingTaskIds(deps: WaitReadDeps): Promise<string[]> {
+  const rows = await Promise.all(listBoard(deps.db).map((row) => withWaitedFor(deps, row)));
+  return rows.filter(({ waiting_on }) => waiting_on !== undefined).map(({ id }) => id);
+}
+
+/** 人間担当の未決着の task の読み。依存は止めずに見せるだけなので、status は変えない(ADR 0528 決定8)。 */
+export const readYourTasks = (deps: WaitReadDeps) => Promise.all(listYourTasks(deps.db).map((row) => withWaitedFor(deps, row)));
 
 /** 人間面の盤面の一覧の読み。行の全部の欄をここで組む(ADR 0525 決定1)—— task 1件の読みだけの欄は足さない。同期で、`blockingRootFor` の registry の読みのほかは何も書かない。
  *  宣言は行の種類で分ける: `discards` は question の注釈にもあり、question でない行の宣言が question の行の欄を落とさない。 */
@@ -59,11 +93,12 @@ export function readBoard<Omitted extends "landing_state" | "discards" = never>(
 }
 
 /** task 1件の読みが使う依存。 */
-export type TaskReadDeps = BoardReadDeps & Pick<HumanSurfaceDeps, "workspacesDir">;
+export type TaskReadDeps = BoardReadDeps & WaitReadDeps & Pick<HumanSurfaceDeps, "workspacesDir">;
 
 /** 人間面の task 1件の読み。`task` は保存された行で、注釈と条件はこれで判定する —— 応答の行の status と assignee は表示用に導いた値である。
- *  全部の欄をここで組む(ADR 0525 決定1)。同期で、`blockingRootFor` の registry の読みのほかは何も書かない。無い task を断るのは口。 */
-export function readTask<Omitted extends "landing_state" | "human_stops" | "placed_roots" | "blocking_root" | "interview_room" | "posed_head" = never>(
+ *  全部の欄をここで組む(ADR 0525 決定1)。盤面は同期の1区間で読み、待っている相手だけを GitHub から後で足す。`blockingRootFor` の
+ *  registry の読みのほかは何も書かない。無い task を断るのは口。 */
+export async function readTask<Omitted extends "landing_state" | "human_stops" | "placed_roots" | "blocking_root" | "interview_room" | "posed_head" = never>(
   deps: TaskReadDeps,
   task: Task,
   omitted: Omissions<Omitted>,
@@ -71,7 +106,7 @@ export function readTask<Omitted extends "landing_state" | "human_stops" | "plac
   const { db } = deps;
   const blockingRoot = blockingRootFor(deps);
   const row = presentTask(db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName);
-  return {
+  return withWaitedFor(deps, {
     ...row,
     ...(task.type === "question" ? questionAnnotations(db, task, deps) : { discards: directCancelDiscards(db, task, blockingRoot) }),
     ...undeclaredFields(
@@ -93,7 +128,7 @@ export function readTask<Omitted extends "landing_state" | "human_stops" | "plac
     ),
     // ADR 0374 決定2: 人間担当の work 自身の作業台の在り処(完了の dialog が text C4 で言う)と、開いている間のコマンド
     ...(row.has_task_branch && humanWorkbenchDisplay(resolveWorkspacesBaseDir(deps.workspacesDir), task)),
-  };
+  });
 }
 
 /** 人間面の判断ログの読み(古い順)と未読カーソル。行の全部の欄をここで組む(ADR 0525 決定1)。同期で、何も書かない。 */
@@ -192,19 +227,20 @@ export function pickupInputs(deps: PickupInputDeps) {
   };
 }
 
-/** 人間面の queue の読み。枠は盤面がなぜ静かかを言い、行の `skipped` はその行に固有の資源単位の理由だけを言う(ADR 0068 決定3・4)。
+/** 人間面の queue の読み。枠は盤面がなぜ静かかを言い、行の `skipped` はその行に固有の理由だけを言う(ADR 0068 決定3・4)。
  *  同期の1区間で読むので、枠と行は食い違わない(ADR 0068 決定6)。行を先に読む —— 行の塞ぐ根の判定は registry を読み、読めなければ
- *  盤面全体の停止を立てて行には出さない(ADR 0403 決定5)。枠を先に読むと、その停止が同じ応答の `halts` から漏れる。 */
-export function readQueue<Omitted extends keyof QueueFrame = never>(
-  deps: QueueFrameDeps & PickupInputDeps,
+ *  盤面全体の停止を立てて行には出さない(ADR 0403 決定5)。枠を先に読むと、その停止が同じ応答の `halts` から漏れる。依存の答えだけは
+ *  枠の後に届く —— 待つ行は、ほかに理由が無くても skipped になる(ADR 0528 決定8)。blocked と held はそのまま。 */
+export async function readQueue<Omitted extends keyof QueueFrame = never>(
+  deps: QueueFrameDeps & PickupInputDeps & WaitReadDeps,
   omitted: Omissions<Omitted>,
-): Omit<QueueFrame, Omitted> & { tasks: BoardTask[] } {
+): Promise<Omit<QueueFrame, Omitted> & { tasks: (BoardTask & { waiting_on?: WaitedFor[] })[] }> {
   const returned = (Object.keys(QUEUE_FRAME) as (keyof QueueFrame)[]).filter((field) => !(field in omitted));
   const inputs = pickupInputs(deps);
   // 資源単位の skip(開いた quarantine ADR 0137 決定6・全 entry の除外 ADR
   // 0110 決定3)に該当するタスクだけが skipped に見える — 盤面全体の停止は
   // 行に現れず、枠の halts が一度に答える
-  const tasks = listQueue(
+  const rows = listQueue(
     deps.db,
     inputs.defaultWorkspaceName,
     inputs.defaultAgentName,
@@ -214,8 +250,12 @@ export function readQueue<Omitted extends keyof QueueFrame = never>(
     inputs.blockingRoot,
     inputs.interviewerName,
     inputs.gitHubUnreadable,
-  );
-  return { ...(readQueueFrame(deps, returned) as Omit<QueueFrame, Omitted>), tasks };
+  ).map(async (task) => {
+    const row = await withWaitedFor(deps, task);
+    return row.waiting_on && row.status === "todo" ? { ...row, status: "skipped" as const } : row;
+  });
+  const frame = readQueueFrame(deps, returned) as Omit<QueueFrame, Omitted>;
+  return { ...frame, tasks: await Promise.all(rows) };
 }
 
 /** question 行が読むときに運ぶ注釈(issue #1179・ADR 0092 決定4・ADR 0179 決定4・issue #1309・#1304・ADR 0265 決定7・ADR 0271 決定4・ADR 0385 決定5・ADR 0456 決定2・ADR 0490 決定5)。`readBoard` と
