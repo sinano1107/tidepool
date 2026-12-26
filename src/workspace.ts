@@ -6782,8 +6782,6 @@ function bringTaskCheckout(
     finishRelease(db, task, checkout, { paths: [] }, now, offBranch);
     return true;
   }
-  // ADR 0359 決定5 / ADR 0483 決定1: 完了の報告を受け取った解放(完了と①で止めた完了)は、読めない checkout を観測にする
-  const reported = completed !== false;
   let namedTip = "";
   let nextTip: string | undefined;
   let observation: TaskCheckoutWriteObservation | undefined;
@@ -6815,7 +6813,7 @@ function bringTaskCheckout(
       return true;
     };
     const released = settleFailure("taskCheckoutCarry", err, {
-      // ADR 0357 決定2: 上限超過は worker の repo の故障 —— 名前の場所を quarantine しない
+      // ADR 0357 決定2 / ADR 0485 決定1: 時間の上限超過も盤面のホストの故障も名前の場所の側でない —— 名前の場所を quarantine しない
       unreadable: ({ cause }) => unreadable(cause as Error),
       // ADR 0477 決定6: 写しが上限を超えた未決着の task は取り分の停止にし、何も運ばず checkout を残す —— 解放を負ったままなので、停止への回答が
       // やり直す(`redoReleasesOverLimit`)。決着した task には走らせ直すものが無いので、停止にせず取り置く。`offBranch` の出口は
@@ -6834,12 +6832,6 @@ function bringTaskCheckout(
           if (stops) return false;
         }
         return unreadable(failure, failure.limit);
-      },
-      // ADR 0364 決定2: 写しの host の失敗は、完了の報告を受け取った解放では唯一の写しを消さずに名前の場所の失敗として投げる(#3053 —— 門を
-      // 通った完了の行は #4538 が変える)。`offBranch` の出口は、名前の場所の側でない失敗として段を下げる(ADR 0485 決定1)
-      hostFailure: ({ error, cause }) => {
-        if (reported && !offBranch) throw error;
-        return unreadable(cause as Error);
       },
     });
     if (!released) return false;
