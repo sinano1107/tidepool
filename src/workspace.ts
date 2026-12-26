@@ -3117,7 +3117,7 @@ const repairedLocally = (err: unknown): boolean => LOCAL_REPAIRS.some((type) => 
 const LOCAL_REPAIR_FAMILIES: readonly FailureFamily[] = ["remoteMismatch", "rememberedRepo", "belongingMark"];
 
 /** A failure no token probe can repair, so no repo-access guidance is added. The human doors ask this, because they take no destination from
- *  the table for the failure they caught (ADR 0522 決定1); the pickup's cells `placeQuarantine` say the same. */
+ *  the table for the failure they caught (ADR 0522 決定1). The pickup asks for less guidance: its cells send the whole named place's side to `placeQuarantine`. */
 export function isLocalRepair(err: unknown): boolean {
   return LOCAL_REPAIR_FAMILIES.includes(failureFamilyOf(err)) || repairedLocally(err);
 }
@@ -3158,7 +3158,8 @@ export async function quarantineWithRepoAccessGuidance(
 }
 
 /** text C1a: `prepare`(pickup と同じ準備)の失敗を pickup と同じ workspace の Quarantine にして、止めた Quarantine を名指して拒む。
- *  基準の違反と、その場で直す故障(`isLocalRepair`)は落ちた場所の名前で止め、ほかは repo アクセスの修復案内を添える(scheduler の pickup と同じ枝)。registry が読めない落ち方は
+ *  基準の違反と、その場で直す故障(`isLocalRepair`)は落ちた場所の名前で止め、ほかは repo アクセスの修復案内を添える。pickup と違い、名前の場所の側の残りの失敗と
+ *  型の無い失敗にも案内を添える(pickup は前者を案内なしで止め、後者では止めない)。registry が読めない落ち方は
  *  Quarantine を立てずにその理由を、盤面の側の checkout が作れない落ち方は名前の場所を止めずにその理由を言う。 */
 async function preparedOrRefused(
   db: Db,
@@ -5737,6 +5738,15 @@ function observeTaskCheckout(db: Db, place: TaskCheckoutPlace, taskId: string, r
   return observed.ok ? observed.value : { observation: "unreadable", reason: (observed.reason as Error).message };
 }
 
+/** What to throw when the protected branch cannot be opened or followed: git's failure and the place's own state get the named place's type and
+ *  `what` before their text (ADR 0433 決定3・4); everything else goes on as it was thrown (決定2・5). One such failure in a bundle is enough: a
+ *  write whose rollback failed too leaves the place's worktree broken. */
+function parkFailure(cause: unknown, what: string): unknown {
+  const failures: unknown[] = cause instanceof AggregateError ? cause.errors : [cause];
+  if (!failures.some((failure) => ["gitTool", "namedPlaceSide"].includes(failureFamilyOf(failure)))) return cause;
+  return new NamedPlaceSideError(`${what}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+}
+
 /** ADR 0052 決定7 / ADR 0356 決定5: the resting checkout shows the protected branch's current tree.
  *  A remote-backed place follows origin only by fast-forward, preserving ahead or diverged commits for repair. */
 function parkOnProtectedBranch(db: Db, workspace: WorkspaceConfig, by: RefWriteBy): void {
@@ -5747,7 +5757,7 @@ function parkOnProtectedBranch(db: Db, workspace: WorkspaceConfig, by: RefWriteB
     // HEAD は受理の比較が拒む(ADR 0373 決定1)
     if (headValue(workspace) !== symrefValue(`refs/heads/${branch}`)) checkoutThroughGate(db, workspace, branch, by);
   } catch (cause) {
-    throw hostFailure(cause) ?? new NamedPlaceSideError(`workspace ${workspace.name}: protected branch '${branch}' cannot be checked out: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    throw parkFailure(cause, `workspace ${workspace.name}: protected branch '${branch}' cannot be checked out`);
   }
   if (!remoteBacked) return;
   const ref = remoteTrackingRef(branch);
@@ -5760,9 +5770,9 @@ function parkOnProtectedBranch(db: Db, workspace: WorkspaceConfig, by: RefWriteB
       advanceBranch(db, workspace, localRef, localSha, remoteSha, { reason: "protected_branch_follow", ...by });
       return;
     }
-    if (!isAncestor(workspace, remoteSha, localSha)) throw new Error("the local and remote histories diverged");
+    if (!isAncestor(workspace, remoteSha, localSha)) throw new NamedPlaceSideError("the local and remote histories diverged");
   } catch (cause) {
-    throw hostFailure(cause) ?? new NamedPlaceSideError(`workspace ${workspace.name}: protected branch '${branch}' cannot fast-forward to ${ref}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    throw parkFailure(cause, `workspace ${workspace.name}: protected branch '${branch}' cannot fast-forward to ${ref}`);
   }
   throw new NamedPlaceSideError(
     `workspace ${workspace.name}: local '${branch}' is ahead of ${ref} — out-of-band local ` +

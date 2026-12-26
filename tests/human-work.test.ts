@@ -448,7 +448,8 @@ async function doorPreparationFails(failure: Error, { lasting = false } = {}) {
   return { b, refusal, asked: github.repoAccessCalls, question: quarantineQuestion(b.db, "workspace", b.ws.name) };
 }
 
-// ADR 0067 決定2 / ADR 0378 決定3・8 / ADR 0436 決定4: the door asks for repo access where the pickup does, and leaves it where the repair is local
+// ADR 0067 決定2 / ADR 0378 決定3・8 / ADR 0436 決定4: the door asks for repo access unless the repair is local. The pickup asks for less: not for
+// the rest of the named place's side, nor for a failure with no type
 it.each([
   ["git の道具の失敗", new GitToolError("Command failed: git rev-list"), 1],
   ["型の無い失敗", new TypeError("a board bug"), 1],

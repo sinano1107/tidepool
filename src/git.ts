@@ -185,12 +185,12 @@ function runWithoutHistoryOverrides(runner: Runner, cwd: string, args: string[],
 
 /** `cat-file --batch` の出力(`<sha> blob <size>\n<content>\n` の繰り返し)を、渡した blob の順の本文に切る。本文は文字数でなく
  *  byte 数で切る(マルチバイトの本文では両者がずれる)。git は無い object を `<sha> missing` と言って exit 0 で終わるので、出力の形が
- *  合わなければその blob を(`path` があれば path も)名指して投げる。blob が0件なら出力を見ない(空の入力にも git は ` missing` の1行を返す)。 */
+ *  合わなければその blob を(`path` があれば path も)名指し、git の道具の失敗として投げる(ADR 0526 決定1)。blob が0件なら出力を見ない(空の入力にも git は ` missing` の1行を返す)。 */
 export function splitCatFileBatch(out: Buffer, blobs: readonly { sha: string; path?: string }[]): string[] {
   const texts: string[] = [];
   let offset = 0;
   for (const [index, { sha, path }] of blobs.entries()) {
-    const unreadable = (why: string) => new Error(`cannot read ${path === undefined ? `blob ${sha}` : `${path} (blob ${sha})`}: ${why}`);
+    const unreadable = (why: string) => new GitToolError(`cannot read ${path === undefined ? `blob ${sha}` : `${path} (blob ${sha})`}: ${why}`);
     const headerEnd = out.indexOf(0x0a, offset);
     const header = out.toString("utf8", offset, headerEnd).match(/^([0-9a-f]+) blob (\d+)$/);
     if (header?.[1] !== sha) throw unreadable("git did not answer with its header, so the object is missing or broken");
@@ -1390,7 +1390,7 @@ export const missingDirectory = (args: string[], dir: string, options?: ErrorOpt
 /** The fields a failed git call carries — `execFileSync`'s, or `gitReporting`'s `status` and `stderr`. */
 type GitToolFields = Pick<GitToolError, "status" | "stderr" | "stdout" | "code" | "pid">;
 
-/** ADR 0433 決定3: 盤面の git が非零で終わった・起動できなかった・cwd が無い失敗。message と欄は `execFileSync` の失敗のまま —— 述語の答え
+/** ADR 0433 決定3: 盤面の git が非零で終わった・起動できなかった・cwd が無い・exit 0 で件を落とした(ADR 0526 決定1)失敗。message と欄は `execFileSync` の失敗のまま —— 述語の答え
  *  (`status` 1)と stderr を読む手が今までどおり読む。path は持たない —— どの場所かは段の帰責が決める。 */
 export class GitToolError extends Error {
   static readonly [FAILURE_FAMILY]: FailureFamily = "gitTool";

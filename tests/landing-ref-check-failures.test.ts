@@ -115,7 +115,8 @@ it("基準を持つ workspace の印が別の家を指せば、照合が印の�
   expect(reasonOf(db, "reef")).toBe(message);
 });
 
-/** A mark that cannot be read: the failure is a file system's, of no family. */
+/** A mark that cannot be read. The file system's failure has no family on the path with a baseline; on the path without one, the check before the open
+ *  gives it the named place's side. */
 const unreadableMark = (place: WorkspaceConfig) => mkdirSync(join(place.path, ".git", "tidepool-board-home"));
 
 it("基準を持つ workspace の印が型の無い失敗で読めなければ、照合は止めず、ref の確認が確かめられなかったと言って止める", async () => {
@@ -145,7 +146,7 @@ it("印の照合は、別の家の印なら workspace を止めてから、読�
 it.each<[string, (reef: WorkspaceConfig) => { workspace?: WorkspaceConfig; boardState?: typeof HOME } | void, string]>([
   ["宣言と実態のずれ", (reef) => void git(reef.path, "remote", "add", "origin", "https://github.com/acme/other"), "declares no remote source of truth (no repo) but its checkout has an 'origin' remote"],
   ["所属の印の食い違い", (reef) => (claimBelongingMark(reef.path, "another-board-home"), { boardState: HOME }), "carries the belonging mark of board home another-board-home"],
-  ["型の無い失敗(読めない印)", (reef) => (unreadableMark(reef), { boardState: HOME }), "EISDIR: illegal operation on a directory, read"],
+  ["名前の場所の側の失敗(読めない印)", (reef) => (unreadableMark(reef), { boardState: HOME }), "EISDIR: illegal operation on a directory, read"],
 ])("基準を持たない workspace が開く前の項の%sに落ちれば、落ちた項の説明つきで workspace を止め、着地には止まっているとだけ返す", async (_, arrange, why) => {
   const db = board();
   const reef = await makeWorkspace("reef");

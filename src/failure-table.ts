@@ -174,6 +174,8 @@ const SLOT_HELD_PICKUP = {
     // ADR 0443 (rejected options): this family takes no repair guidance
     namedPlaceSide: decided("placeQuarantine", "0433 決定4"),
     gitTool: decided("guidedPlaceQuarantine", "0433 決定3"),
+    // Not known to reach here, as `refsMoved` below: no check before the open fetches or compares refs. Not `unreached`, because ADR 0443 決定3 names
+    // both for the gate, and they do not go where the rest goes
     remoteSide: decided("guidedPlaceQuarantine", "0443 決定2"),
     host: decided("passOn", "0433 決定5"),
     copyOverLimit: decided("passOn", "0477 決定3"),
