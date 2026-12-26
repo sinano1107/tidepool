@@ -30,7 +30,7 @@ import {
 } from "../src/tasks.js";
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { recordHumanStop } from "../src/watchdog.js";
-import { commitRoomCopy, openInterviewRoom, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { commitRoomCopy, discardHeldCheckout, openInterviewRoom, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, unusedLanding } from "./fakes.js";
 import {
   answerQuestionViaWebui,
@@ -51,7 +51,7 @@ import {
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { failureQuestionOf, keptEvents, keptQuestions } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents, keptEvents, keptQuestions, worktreeSetAsides } from "./kept-work-fixture.js";
 import { commitThroughTaskCheckout, completeThroughTaskCheckout, convergeOn, landingWork, openBoard } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -633,7 +633,7 @@ it("空の gitdir の linked worktree は読まずに、指し先の無いもの
   expect(question!.purpose).not.toContain("The board did not read these linked worktrees");
 });
 
-it.each(["a directory", "a symlink"])("gitdir が %s の linked worktree は読めない checkout として取り置かず、task の失敗にして checkout を残す(ADR 0481 決定9)", async (form) => {
+it.each(["a directory", "a symlink"])("gitdir が %s の linked worktree は worktree だけを取り置く(ADR 0485 決定1)", async (form) => {
   const s = await runningSession();
   git(s.place.path, "worktree", "add", "-b", "inside", join(s.place.path, "wt"));
   const gitdir = join(s.place.path, ".git", "worktrees", "wt", "gitdir");
@@ -644,14 +644,10 @@ it.each(["a directory", "a symlink"])("gitdir が %s の linked worktree は読�
 
   await s.teardown();
 
-  expect(existsSync(s.place.path)).toBe(true);
-  expect(s.kept()).toEqual([]);
-  expect(s.keptEvents()).toEqual([]);
-  expect(s.keptQuestions()).toEqual([]);
+  expect(existsSync(s.place.path)).toBe(false);
+  expect(worktreeSetAsides(s.db, s.task.id)).toHaveLength(1);
+  expect(s.keptQuestions()[0]!.purpose).toContain("gitdir is not a regular file");
   expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
-  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
-    { kind: "task_checkout_release_failed", path: s.place.path, reason: expect.stringMatching(/could not keep the work beyond[\s\S]*gitdir is not a regular file/) },
-  ]);
 });
 
 it.each([
@@ -714,7 +710,7 @@ it("blob を指す ref は在ることだけで取り置かれる", async () => 
   expect(existsSync(s.place.path)).toBe(false);
 });
 
-it("不正な .gitmodules を未 commit で置いた解放は、名前の場所に入る前に落ちて task の失敗になり、名前の場所は Quarantine にならず checkout が残る", async () => {
+it("不正な .gitmodules を未 commit で置いた解放は、名前の場所に入る前に落ちて盤面が checkout を持ち、名前の場所は Quarantine にならない", async () => {
   const s = await runningSession();
   record(s);
   git(s.place.path, "switch", "--detach", "HEAD~1");
@@ -728,11 +724,8 @@ it("不正な .gitmodules を未 commit で置いた解放は、名前の場所�
   expect(s.kept()).toEqual([]);
   expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
   expect(existsSync(s.place.path)).toBe(true);
-  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
-    { kind: "task_checkout_release_failed", path: s.place.path, reason: expect.stringMatching(/could not keep the work beyond[\s\S]*gitmodules/) },
-  ]);
-  expect(s.keptEvents()).toEqual([]);
-  expect(s.keptQuestions()).toEqual([]);
+  expect(heldEvents(s.db, s.task.id)).toEqual([expect.objectContaining({ cause: "strict_check" })]);
+  expect(s.keptQuestions()[0]!.purpose).toContain("gitmodules");
 });
 
 // ADR 0481 決定4 の Status 追記(#4497): 運ぶ枝の WIP も、名前の場所へ入れる前に取り置きと同じ厳しい検査に掛ける
@@ -741,7 +734,7 @@ const BAD_GITMODULES = '[submodule "evil"]\n\tpath = evil\n\turl = --upload-pack
 /** watchdog の経路で解放した後の、解放の失敗の event。 */
 const releaseFailures = (s: Session) => listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload);
 
-it("運ぶ枝(HEAD が tip の上)で不正な .gitmodules を未 commit で置いた解放は、名前の場所に入れる前に落ちて task の失敗になり、task/<id> を進めず不正な blob を入れず checkout を残し、次の pickup は名前の場所の故障にならない", async () => {
+it("運ぶ枝(HEAD が tip の上)で不正な .gitmodules を未 commit で置いた解放は、名前の場所に入れる前に落ちて盤面が checkout を持ち、task/<id> を進めず不正な blob を入れず、次の pickup は名前の場所の故障にならない", async () => {
   const s = await runningSession();
   writeFileSync(join(s.place.path, ".gitmodules"), BAD_GITMODULES);
   const blob = gitWithInput(BAD_GITMODULES, s.place.path, "hash-object", "--stdin");
@@ -754,17 +747,19 @@ it("運ぶ枝(HEAD が tip の上)で不正な .gitmodules を未 commit で置�
   expect(() => git(s.ws.path, "cat-file", "-e", blob)).toThrow();
   expect(existsSync(s.place.path)).toBe(true);
   expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
-  expect(releaseFailures(s)).toEqual([{ kind: "task_checkout_release_failed", path: s.place.path, reason: expect.stringMatching(new RegExp(`did not carry[\\s\\S]*${s.branch}[\\s\\S]*gitmodules`)) }]);
+  expect(heldEvents(s.db, s.task.id)).toEqual([expect.objectContaining({ cause: "strict_check" })]);
   expect(s.kept()).toEqual([]);
 
-  const [question] = listChildren(s.db, s.task.id).filter((child) => child.type === "question" && child.status !== "done");
-  answerQuestionViaWebui(s.db, question!, ["retry"], s.clock.now());
+  answerQuestionViaWebui(s.db, failureQuestionOf(s.db, s.task.id)!, ["retry"], s.clock.now());
+  const remove = discardHeldCheckout(s.db, s.keptQuestions()[0]!, s.clock.now(), "webui");
+  remove();
+  answerQuestionViaWebui(s.db, s.keptQuestions()[0]!, ["continue"], s.clock.now());
   const again = pickupTask(s.db, current(s), "deckhand", s.clock.now())!;
   await prepareAtPickup(s.db, s.ws, again, { now: s.clock.now() });
   expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
 });
 
-it("運ぶ枝で親の commit にある blob を .gitmodules へ rename して未 commit で置いた解放も、欠けでなく fsck の落第として task の失敗になる", async () => {
+it("運ぶ枝で親の commit にある blob を .gitmodules へ rename して未 commit で置いた解放も、厳しい検査に落ちて盤面が checkout を持つ", async () => {
   const s = await runningSession();
   commitWork(s.place.path, "notes.txt", BAD_GITMODULES);
   renameSync(join(s.place.path, "notes.txt"), join(s.place.path, ".gitmodules"));
@@ -776,8 +771,8 @@ it("運ぶ枝で親の commit にある blob を .gitmodules へ rename して�
   expect(s.namedTip()).toBe(before);
   expect(existsSync(s.place.path)).toBe(true);
   expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
-  expect(releaseFailures(s)).toEqual([{ kind: "task_checkout_release_failed", path: s.place.path, reason: expect.stringMatching(/did not carry[\s\S]*gitmodules/) }]);
-  expect(releaseFailures(s)[0]).not.toMatchObject({ reason: expect.stringContaining("did not receive expected object") });
+  expect(heldEvents(s.db, s.task.id)).toEqual([expect.objectContaining({ cause: "strict_check" })]);
+  expect(s.keptQuestions()[0]!.purpose).not.toContain("did not receive expected object");
 });
 
 it("運ぶ枝で親の commit にある blob を rename した正しい WIP は今どおり運ばれる", async () => {

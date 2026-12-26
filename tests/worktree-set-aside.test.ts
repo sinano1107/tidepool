@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask, listEvents, listEventsForHumans } from "../src/events.js";
+import { appendEvent, keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask, listEvents, listEventsForHumans } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { cancelTaskDirectly, getTask, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { excludeWorkspaceProjectSettings, prepareWithheldSections, quarantineWorkspace, redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
@@ -21,8 +21,9 @@ import {
   quarantineQuestion,
   shimGit,
   submoduleSource,
+  WORKER_SPAWNED,
 } from "./harness.js";
-import { failureQuestionOf, keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo } from "./kept-work-fixture.js";
+import { failureQuestionOf, keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo, releaseStoppedBefore } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0485 決定1・2: worker の `.git` が読めない解放は、worktree の regular file を盤面所有の repo で取り置き、取り置けなければ checkout を持つ。
@@ -283,6 +284,24 @@ it.each([false, true])("an unreadable .git release keeps the recorded settings a
   expect(git(named.path, "rev-parse", `${ref}:.claude/settings.json`)).toBe(git(named.path, "rev-parse", `${tip}:.claude/settings.json`));
   expect(git(named.path, "diff", "--name-only", tip, ref).split("\n")).toEqual(edited ? ["AGENTS.md", "wip.txt"] : ["wip.txt"]);
   if (edited) expect(git(named.path, "show", `${ref}:AGENTS.md`)).toBe("# Guide\n\nWorker edit.");
+});
+
+it("setting a held checkout aside again reads the settings as the session that opened it did, not as a later pickup does (ADR 0360 決定1)", async () => {
+  const { named, task, place, pickup } = await pickedUp("set-aside-again-harness", { seed: (ws) => {
+    mkdirSync(join(ws.path, ".claude"));
+    commitWork(ws.path, ".claude/settings.json", "{}\n");
+  } });
+  appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: { ...WORKER_SPAWNED, harness: "codex" }, at: NOW });
+  writeFileSync(join(place.path, ".claude", "settings.json"), '{"edited":true}\n');
+  rmSync(join(place.path, ".git"), { recursive: true });
+  leaveUntreeablePath(place.path);
+  releaseWorkspace(db, place, task, NOW);
+  await prepareAtPickup(db, named, getTask(db, task.id)!);
+  rmSync(join(place.path, "git~1"), { recursive: true });
+
+  redoSetAside(db, named, keptQuestions(db, task.id)[0]!, NOW, "webui");
+
+  expect(git(named.path, "show", `${keptWorktreeRef(task.id, pickup)}:.claude/settings.json`)).toBe('{"edited":true}');
 });
 
 it("an unreadable .git release leaves out empty sandbox stubs the recorded parent does not track", async () => {
@@ -566,6 +585,38 @@ it("worktree の取り置きを名前の場所へ運ぶ段が落ちれば、段�
   expect(git(named.path, "show", `${keptWorktreeRef(task.id, pickup)}:wip.txt`)).toBe("in progress");
   expect(existsSync(place.path)).toBe(false);
   expect(keptQuestions(db, task.id)).toHaveLength(1);
+});
+
+it("accepting a workspace repair finishes an owed release when both stages time out", async () => {
+  const { named, task, place } = await pickedUp("owed-readable-timeout", { running: false });
+  quarantineWorkspace(db, named.name, new Error("release interrupted"), NOW);
+  NOT_KEPT.time_limit.arrange(place, named);
+
+  await answerWorkspaceQuarantine(named, place);
+
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  expect(latestEventOfTask(db, task.id, "task_checkout_held")?.payload).toMatchObject({ cause: "time_limit", exit: "uncarryable" });
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")).toBeDefined();
+  expect(existsSync(place.path)).toBe(true);
+});
+
+it("a release stopped after holding the checkout keeps one question when git becomes readable again", async () => {
+  const { named, task, place } = await pickedUp("held-readable-retry", { running: false });
+  nestedRepo(join(place.path, "scaffold"));
+  leaveUntreeablePath(join(place.path, "scaffold"));
+  const dotGit = join(place.path, ".git");
+  const saved = join(dirname(place.path), "saved.git");
+  renameSync(dotGit, saved);
+  releaseStoppedBefore(db, "task_checkout_released", () => releaseWorkspace(db, place, task, NOW));
+  expect(latestEventOfTask(db, task.id, "task_checkout_held")).toBeDefined();
+  renameSync(saved, dotGit);
+  rmSync(join(place.path, "scaffold", "git~1"), { recursive: true });
+
+  await answerWorkspaceQuarantine(named, place);
+
+  expect(keptQuestions(db, task.id)).toHaveLength(1);
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")).toBeDefined();
+  expect(existsSync(join(place.path, "scaffold", "untracked.txt"))).toBe(true);
 });
 
 it.each([

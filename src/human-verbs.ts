@@ -24,7 +24,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import type { DraftClient } from "./draft.js";
-import { appendEvent, type EventOrigin, getEvent, hideTaskCheckoutLocations, latestEventId, latestEventOfTask, listEventsOfKinds, type TaskScopedPayload } from "./events.js";
+import { appendEvent, type EventOrigin, getEvent, hideTaskCheckoutLocations, latestEventOfTask, type TaskScopedPayload } from "./events.js";
 import {
   type AddTierAmendment,
   applyExecutionSettingsChange,
@@ -206,7 +206,6 @@ import {
   hasOpenFailureQuestion,
   INTAKE_OPTIONS,
   isLocalRepair,
-  KEPT_TASK_CHECKOUT,
   keptValueNotice,
   localLandingCommit,
   lostBranchRefusal,
@@ -1013,38 +1012,17 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     };
     const kept = restore ? await refuseOnError(() => restoreBaseline(deps.db, target, clock.now(), lacking, giveUpAnswer || undefined)) : [];
     await fire(all, "after-open");
-    // ADR 0393 決定3: この回答が刻んだ残した checkout だけを、通っても拒まれても1回告げる —— 同期の手の前後で読むので、ほかの場所の後始末が
-    // 刻んだ分は混ざらない
-    const keptCheckouts: string[] = [];
-    const noteKept = (run: () => void) => () => {
-      const after = latestEventId(deps.db);
-      try {
-        run();
-      } finally {
-        keptCheckouts.push(
-          ...listEventsOfKinds(deps.db, ["task_checkout_kept"], { after }).map(({ task_id }) => KEPT_TASK_CHECKOUT.notice(task_id!, isSettled(getTask(deps.db, task_id!)?.status))),
-        );
-      }
-    };
-    const refuseNamingKept = async <T>(check: () => T | Promise<T>): Promise<T> => {
-      try {
-        return await refuseOnError(check);
-      } catch (err) {
-        if (keptCheckouts.length === 0) throw err;
-        throw new DomainError(`${err instanceof Error ? err.message : String(err)}\n\n${keptCheckouts.join("\n")}`);
-      }
-    };
     // 決着は後始末と同じく記録から導く(ADR 0113 決定3)
-    await refuseNamingKept(noteKept(() => redoOwedReleases(deps.db, target, deps.workspace?.name, clock.now(), (task) => teardownStep(deps.db, task.id).completion ?? false)));
+    await refuseOnError(() => redoOwedReleases(deps.db, target, deps.workspace?.name, clock.now(), (task) => teardownStep(deps.db, task.id).completion ?? false));
     // ADR 0373 決定7: 2回目の比較は merge back のやり直しの直前 —— どの選択肢も、後半の await の間に動いた ref を運ばない。やり直しが
     // fetch を待つなら、その await の後にもう一度比べてから `task/<id>` を読む(ADR 0370 決定1)
-    await refuseNamingKept(compare);
+    await refuseOnError(compare);
     // ADR 0492 決定4: 資源の故障で届かなかった merge back を撃ち直す —— conflict した書く先は飛ばして収束に残し、回答を拒まない
-    if (placeHasRepository(target.path)) await refuseNamingKept(() => redoMergeBacks(deps.db, target, deps.workspace?.name, deps.githubAuth, () => clock.now(), compare));
+    if (placeHasRepository(target.path)) await refuseOnError(() => redoMergeBacks(deps.db, target, deps.workspace?.name, deps.githubAuth, () => clock.now(), compare));
     // ADR 0369 決定7: checkout の削除は merge back の後 —— 消せずに拒んでも、次の回答が消し直す
-    await refuseNamingKept(noteKept(() => removeReleasedTaskCheckoutsOn(deps.db, value, deps.workspace?.name, clock.now())));
+    await refuseOnError(() => removeReleasedTaskCheckoutsOn(deps.db, target, deps.workspace?.name, clock.now()));
     // spec #3273 text B11: 外した値ごとに1行
-    const notices = [...kept.map(keptValueNotice), ...keptCheckouts];
+    const notices = kept.map(keptValueNotice);
     const notice = notices.length > 0 ? notices.join("\n") : undefined;
     // ADR 0485 決定2: 面接室の作り直しは root の取り置きの ref も消す(ADR 0481 決定4)—— root の取り置きの question を status の許す答えで
     // 閉じ、持っている checkout を手放す(回答と同じ transaction)。消すのは commit の後 —— 消し損ねは後始末の解放済みの掃除が消し直す

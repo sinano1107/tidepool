@@ -52,7 +52,9 @@ import {
   appendEvent,
   type ConflictPair,
   type EventOrigin,
+  type EventRowOf,
   type HeldCause,
+  type HeldExit,
   type HiddenGitignoreObservation,
   hideTaskCheckoutLocations,
   type IntakeEntry,
@@ -68,6 +70,7 @@ import {
   latestEventOfTask,
   latestPickupBoardRefs,
   listEvents,
+  listEventsOfKinds,
   type PairRetired,
   pickupSpawn,
   RESOLVER_COUNTERPART_REF,
@@ -239,6 +242,7 @@ import {
   cancelResolverByBoard,
   carriedChain,
   carriesReadOnly,
+  checkoutPickup,
   contentGivenUp,
   countedAncestors,
   deliveryStopOn,
@@ -251,6 +255,7 @@ import {
   hasStartedWork,
   hasTaskBranch,
   hasTaskBranchInForce,
+  heldExit,
   holdsCheckout,
   holdsFirstCaptures,
   interviewRole,
@@ -297,7 +302,6 @@ import {
   subtreeSql,
   type Task,
   type TaskType,
-  taskBranchLostAfterCheckoutOpened,
   taskBranchLostInForce,
   taskCheckoutPath,
   taskCheckoutWasReleased,
@@ -1268,18 +1272,6 @@ class ResolutionForHumanError extends MergeBackConflictError {
   constructor(carried: string, target: string) {
     super(carried, target);
     this.message = `${carried} holds a conflict resolver's merge that only a human writes into '${target}'.`;
-  }
-}
-
-/** ADR 0478 決定6: 完了の記録が記録の tip を持たない旧版の完了 —— 運ぶ tip を記録が名指せないので、解放は checkout を残す。後始末は
- *  Quarantine にし、受理のやり直しは解放の失敗にして回答を通す(ADR 0480 決定3)。文は事実だけを言う(ADR 0480 決定5)。 */
-class EarlierVersionCompletionError extends NamedPlaceSideError {
-  constructor() {
-    // ADR 0485 決定3: 文は Quarantine の理由と failure question で人間に届く —— 在り処を言わない
-    super(
-      `The task completed under an earlier board version, whose completion record does not name the tip its completion gate passed, ` +
-        `so the board carried nothing from the task checkout and did not remove it.`,
-    );
   }
 }
 
@@ -4297,8 +4289,8 @@ function describeChanges(changes: WorktreeChange[], separator: string): string {
  *  入れ子の repo は view 自身が外す(ADR 0365 決定3)。 */
 function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip: string, verifiedTipRepo: string, fallback?: { repo: string; deadline: number; readRecorded: typeof git }): string[] {
   const readGit = fallback?.readRecorded ?? workerRepoGit;
-  // ADR 0360 決定1・2: Claude の spawn だけが settings を隠す。今回の pickup で Codex が走ったなら通常どおり変更を読む。
-  const codexPickup = pickupSpawn(db, taskId)?.payload.harness === "codex";
+  // ADR 0360 決定1・2: Claude の spawn だけが settings を隠す。この checkout を開いた pickup で Codex が走ったなら通常どおり変更を読む。
+  const codexPickup = pickupSpawn(db, taskId, checkoutPickup(db, taskId, place.path))?.payload.harness === "codex";
   const hide = codexPickup ? [] : recordedSettingsDisposition(verifiedTipRepo, tip, readGit).hide;
   const revisionOptions = fallback ? ["--no-replace-objects"] : [];
   // ADR 0509 決定3: 2段目は symlink を取る。stub を探すために、その symlink を辿らない。
@@ -5529,12 +5521,6 @@ export function restoreBaseline(
   // 残った手元に無い ref は、どれも無いと分かっている(ADR 0409 決定1)
   const lost = missing;
   const lostTask = (ref: string) => (ref.startsWith("refs/heads/task/") ? getTask(db, taskIdOfBranch(ref.slice("refs/heads/".length))) : undefined);
-  // ADR 0393 決定3: give-up は開きの後に失われた event を刻むので、disk に在る最後の session の checkout は消されずに残る
-  const keptOnGiveUp = (ref: string) => {
-    const task = lostTask(ref);
-    const checkout = task && taskCheckoutPath(db, task.id);
-    return checkout && existsSync(checkout) ? ` ${KEPT_TASK_CHECKOUT.onGiveUp(task.id)}` : "";
-  };
   if (giveUp) {
     if (lost.length === 0) throw new Error(`no ref of workspace ${workspace.name} is lost — answer \`${RESTORE_THE_BASELINE}\`.`);
     // ADR 0392 決定1: 失われた event を書く `task/<id>` は決着を問わず消す —— 今の値は書き戻しが keep-around で持ち続ける
@@ -5551,7 +5537,7 @@ export function restoreBaseline(
     }
   } else if (lost.length > 0) {
     throw new Error(
-      `${lost.map(([ref, sha]) => `cannot restore ${ref} to ${sha}: that commit no longer exists in ${workspace.path}.${keptOnGiveUp(ref)}`).join("\n")} Nothing was written. ` +
+      `${lost.map(([ref, sha]) => `cannot restore ${ref} to ${sha}: that commit no longer exists in ${workspace.path}.`).join("\n")} Nothing was written. ` +
         `If these are lost for good, answer \`${GIVE_UP_THE_LOST_REFS}\`.`,
     );
   }
@@ -6009,28 +5995,60 @@ function releaseTaskCheckout(
   } catch (err) {
     settleFailure("taskCheckoutRelease", err, stop);
   }
-  removeReleasedTaskCheckout(db, task.id, now);
+  removeReleasedTaskCheckout(db, task.id, now, { workspace: namedPlace, stop });
 }
 
-/** ADR 0369 決定7: drift で名前を解けなくても、運び終えた session の checkout は消せる。
- *  ADR 0393 決定1: 開きの後に失われた event が刻まれていれば消さない —— 残したことは1回だけ刻む(ADR 0393 決定3)。 */
-export function removeReleasedTaskCheckout(db: Db, taskId: string, now: Date): void {
-  const checkout = taskCheckoutPath(db, taskId);
-  if (checkout === undefined || !taskCheckoutWasReleased(db, taskId, checkout)) return;
-  if (taskBranchLostAfterCheckoutOpened(db, taskId)) {
-    recordTaskCheckoutKept(db, taskId, checkout, now);
-    return;
+type ReleasedCheckout = { boardRefs: readonly BoardRef[]; lost: EventRowOf<"task_branch_lost"> };
+type ReleasedCleanup = { workspace: WorkspaceConfig; stop?: { placeQuarantine: (failure: Failure) => void } };
+
+/** ADR 0485 決定1・2: 解放後に失われたブランチの写しも、記録に入ってから消す。名前の場所に届かなければ次の掃除がやり直す。 */
+export function removeReleasedTaskCheckout(db: Db, taskId: string, now: Date, cleanup?: ReleasedCleanup): void {
+  const everLost = latestEventOfTask(db, taskId, "task_branch_lost") !== undefined;
+  let released = latestEventOfTask(db, taskId, "task_checkout_released");
+  while (released) {
+    if (existsSync(released.payload.path)) cleanReleasedCheckout(db, taskId, released, now, cleanup);
+    if (!everLost) break;
+    released = latestEventOfTask(db, taskId, "task_checkout_released", released.id);
   }
-  // ADR 0485 決定2: 盤面が持つ checkout は消さない —— 消すのは人間の答えと面接室の作り直し
-  const pickup = releasePickup(db, taskId);
-  if (pickup !== undefined && holdsCheckout(db, taskId, pickup)) return;
-  removeBoardCheckout(checkout, CHECKOUT_LAYOUT.task.parents);
 }
 
-/** ADR 0393 決定3: disk に在る checkout だけを、同じ path に未だ刻んでいなければ残したと刻む。 */
-function recordTaskCheckoutKept(db: Db, taskId: string, path: string, now: Date): void {
-  if (!existsSync(path) || latestEventOfTask(db, taskId, "task_checkout_kept")?.payload.path === path) return;
-  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_kept", path }, at: now });
+// ADR 0506 決定7: 後の session が開いても、解放した checkout の起点と鍵は元の pickup のもの。
+function cleanReleasedCheckout(
+  db: Db,
+  taskId: string,
+  released: EventRowOf<"task_checkout_released">,
+  now: Date,
+  cleanup?: ReleasedCleanup,
+): void {
+  const checkout = released.payload.path;
+  const opened = latestEventOfTask(db, taskId, "task_checkout_opened", released.id);
+  if (!opened || opened.payload.path !== checkout) return;
+  const pickup = checkoutPickup(db, taskId, checkout);
+  if (pickup !== undefined && holdsCheckout(db, taskId, pickup)) return;
+  // ADR 0506 決定7: 記録から欠けうるのは、解放の後に最初に失われたブランチに着いていた作業だけ —— 失われたまま解放した checkout は、解放の中で全部取り置いた
+  const lost = taskBranchLostInForce(db, taskId, released.id) ? undefined
+    : listEventsOfKinds(db, ["task_branch_lost"], { after: released.id }).find(({ task_id }) => task_id === taskId);
+  if (lost) {
+    if (!cleanup || pickup === undefined) return;
+    // ADR 0485 決定2: 削除だけ落ちた取り置きと、人間が手放した checkout を運び直さない。
+    const recorded = listEvents(db, taskId).some(({ id, payload }) =>
+      (payload.kind === "task_checkout_beyond_branch_kept" && payload.pickup === pickup && id > lost.id) ||
+      (payload.kind === "task_checkout_unheld" && payload.pickup === pickup));
+    const task = getTask(db, taskId)!;
+    if (!recorded && !carriesReadOnly(task.type)) {
+      const namedPlace = taskNamedPlace(db, task, cleanup.workspace);
+      const place = { ...namedPlace, path: checkout, namedPlace, reads: [] };
+      try {
+        bringTaskCheckout(db, place, task, now, false, "out of band", "stop", { boardRefs: opened.payload.board_refs ?? [], lost });
+      } catch (err) {
+        if (!cleanup.stop) throw err;
+        settleFailure("taskCheckoutRelease", err, cleanup.stop);
+        return;
+      }
+      if (holdsCheckout(db, taskId, pickup)) return;
+    }
+  }
+  removeBoardCheckout(checkout, CHECKOUT_LAYOUT.task.parents);
 }
 
 /** この session の読み専用の checkout を消す(冪等)。issue #3105 の spec: 記録の価値の無い派生物なので、決着が落ちて task の checkout を
@@ -6069,8 +6087,8 @@ function removeBoardCheckout(path: string, parents: number): void {
 
 /** ADR 0369 決定1〜3: workspace の Quarantine の受理の検査が、着け先が `place` の済まなかった解放の「運ぶ」だけをやり直す。後の段は
  *  撃たない —— session の間の ref の比較はやり直さず、merge back は受理がこの後にやり直し、checkout はその後で消す。名前の場所の
- *  事情の失敗は呼び手へ投げる —— Quarantine は既に開いていて、登録し直すと理由が消える。worker の repo の故障は後始末と同じく
- *  task の失敗にして続ける。記録の tip を持たない旧版の完了も解放の失敗にして続ける(ADR 0480 決定3)。決着(完了か、①で止めた完了か —— ADR 0483 決定1)は `completed` が後始末と同じく記録から導く。
+ *  事情の失敗は呼び手へ投げる —— Quarantine は既に開いていて、登録し直すと理由が消える。運べない作業は後始末と同じく
+ *  worktree を取り置くか盤面が持つ(ADR 0485 決定1・2)。決着(完了か、①で止めた完了か —— ADR 0483 決定1)は `completed` が後始末と同じく記録から導く。
  *  ADR 0481 決定4: merge back 後の `task/<id>` と checkout の HEAD が分かれていれば、後始末と同じく取り置く —— 鍵は解放を負う session の pickup。 */
 export function redoOwedReleases(
   db: Db,
@@ -6080,44 +6098,37 @@ export function redoOwedReleases(
   completed: (task: Task) => ReleaseSettlement,
 ): void {
   for (const task of tasksOwingReleaseOn(db, place.name, defaultWorkspaceName)) {
-    const taskPlace = taskRunPlaceForBoard(db, task, () => place);
-    try {
-      bringTaskCheckout(db, taskPlace, task, now, completed(task), "out of band");
-    } catch (err) {
-      // ADR 0480 決定3: 記録の欠けは人間の手で直らない —— 拒まずに解放を失敗にし、残した checkout を刻んで回答の notice に告げる(ADR 0393 決定3 と同じ形)
-      if (!(err instanceof EarlierVersionCompletionError)) throw err;
-      db.transaction(() => {
-        failTaskOnRelease(db, task, taskPlace.path, err, now, existsSync(taskPlace.path));
-        recordTaskCheckoutKept(db, task.id, taskPlace.path, now);
-      })();
-    }
+    bringTaskCheckout(db, taskRunPlaceForBoard(db, task, () => place), task, now, completed(task), "out of band");
   }
 }
 
-/** ADR 0369 決定7: 着け先が `name` の、解放済みでまだ残る最後の session の checkout を消す —— 消せずに投げても、次の回答が消し直す。
- *  開きの後に失われた event が刻まれた task の checkout は消さずに残す(ADR 0393 決定1)。 */
-export function removeReleasedTaskCheckoutsOn(db: Db, name: string, defaultWorkspaceName: string | undefined, now: Date): void {
-  for (const task of tasksReleasedOn(db, name, defaultWorkspaceName)) removeReleasedTaskCheckout(db, task.id, now);
+/** ADR 0369 決定7: 着け先が `name` の、解放済みで disk に残る各 session の checkout を消す —— 消せずに投げても、次の回答が消し直す。 */
+export function removeReleasedTaskCheckoutsOn(db: Db, place: WorkspaceConfig, defaultWorkspaceName: string | undefined, now: Date): void {
+  for (const task of tasksReleasedOn(db, place.name, defaultWorkspaceName)) removeReleasedTaskCheckout(db, task.id, now, { workspace: place });
 }
 
 /** ADR 0481 決定4: 名前の場所が先なら HEAD の上の変更を書かず、HEAD まで進めればすべての起点を表せるときだけ運ぶ。運べない作業は
  *  取り置き(`keepBeyondBranch`)、`task/<id>` は名前の場所の値のまま返す。ADR 0491 決定1〜4: `task/<id>` を進める枝は、書く値(HEAD か WIP)を
- *  名前の場所に入れた後、書く前に1回だけ完了の門と同じ判定に掛け、当たれば同じく取り置く。 */
-function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, now: Date, handoff: boolean): ReleasedTipAndBases {
+ *  名前の場所に入れた後、書く前に1回だけ完了の門と同じ判定に掛け、当たれば同じく取り置く。`keepAll` があれば、運べるかを判じずに取り置く。 */
+function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, now: Date, keepAll?: { because?: KeepCause }): ReleasedTipAndBases {
+  // ADR 0485 決定2: 持った後で解放が止まっても、人間の答えまで運び直さない。
+  const original = keepAll?.because?.offBranch?.afterRelease;
+  const pickup = checkoutPickup(db, task.id, place.path);
+  if (pickup !== undefined && holdsCheckout(db, task.id, pickup)) return { tip: namedTip, bases: worktreeBases(namedTip) };
   const checkout = untrustedTaskCheckout(place);
   const subject = subjectOf(checkout);
   const { namedPlace } = place;
   const branch = taskBranch(task.id);
   const ref = `refs/heads/${branch}`;
-  const boardRefs = latestPickupBoardRefs(db, task.id);
+  // ADR 0485 決定1: 盤面が checkout に書いた ref を起点から外すのは、値を記録が持つから —— 名前の場所から失われた値は外さない
+  const boardRefs = (original?.boardRefs ?? latestPickupBoardRefs(db, task.id)).filter(({ value }) => !keepAll?.because?.offBranch || knownPresence(namedPlace, value));
   return withVerifiedUntrustedTip(checkout, { headForBranch: branch }, (read) => {
     // ADR 0423 決定3: 名前の場所の履歴は名前の場所の object だけで辿る —— 要るときに1度だけ組む
     let namedObjects: Set<string> | undefined;
     const reached = (sha: string) =>
       sha === namedTip || (namedObjects ??= new Set(namedTip ? gitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--objects", "--no-object-names", namedTip).split("\n") : [])).has(sha);
     const keep = (because?: KeepCause) => keepBeyondBranch(db, place, task, namedTip, read, reached, boardRefs, now, because);
-    // ADR 0482 決定11: the human's workbench takes in the handed-off tip, so later worker writes stay off that branch.
-    if (handoff || read.origins!.head.sha === undefined) return keep();
+    if (keepAll || read.origins!.head.sha === undefined) return keep(keepAll?.because);
     const { tip: head, verified } = read;
     let items = read.beyondBranch!;
     const canAdvance = !namedTip || namedTip === head || missingIn(verified, [namedTip]).size === 0;
@@ -6136,7 +6147,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     if (items.length > 0) return keep();
     // ADR 0494 決定1・3: 記録が持てない入れ子の repo —— stage が外したものを取り、下で作業を丸ごと取り置く
     const nestedUnreadable = "the board could not read the nested repositories in the task checkout";
-    // 結果は捨てる: stage の前の読みは、読めない・上限超過を stage の失敗(2段目)でなく運べない作業にするためだけ(ADR 0481 決定4 の Status 追記)
+    // 結果は捨てる: stage の前の読みは、読めない・時間上限を worktree の取り置きへ下げるため(ADR 0485 決定1)
     uncarryable(nestedUnreadable, () => unrecordableNestedRepos(place, read));
     let nested: string[] = [];
     if (canAdvance) {
@@ -6175,7 +6186,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       }
       if (tree === headTree) return head;
       const wip = commitStagedTree(repo, tree, head, wipSubject(task));
-      // ADR 0481 決定4 の Status 追記(#4497): 取り置きと同じ厳しい検査 —— 落第と上限超過は運べない作業(門の無い完了でも「読めない」観測にしない)
+      // ADR 0481 決定4 の Status 追記(#4497): 取り置きと同じ厳しい検査 —— 落第と時間上限は運べない作業(門の無い完了でも「読めない」観測にしない)
       uncarryable(`the board did not carry the worktree's uncommitted changes onto ${branch}`, () =>
         indexStrictly(untrustedRead(checkout), repo, verified, [wip], [head]),
       );
@@ -6238,8 +6249,8 @@ function orphanedTaskBranch(db: Db, named: WorkspaceConfig, task: Task, now: Dat
  *  辿れない(`reached` が偽の)起点と、本体と checkout の中の linked worktree の worktree の WIP(各自の HEAD が親、orphan は親が無い)を、
  *  名前の場所の `refs/board/kept/<task>/<pickup>/<n>` に盤面の ref の口で書き、event と取り置きの question を同じ transaction で書く。
  *  取り置き済みかは event で判じ、この段の ref(番号付きと入れ子の worktree の項目)があって event が無いやり直しは読み直さずに event と question
- *  だけを補う。ADR 0506 決定1〜3: 2段目の ref だけがあれば自分の起点を取り置き、event と question は2段目の ref も本文から言えることで名指す。
- *  作業は名前の場所へ入れる前に厳しい index の検査に掛け、上限超過と落第は運べない作業(task の失敗、checkout を残す)。何も取り置くものが
+ *  だけを補う —— タスクブランチがその後に失われていれば、取り置きに無い起点を次の番号に足す(ADR 0506 決定7)。ADR 0506 決定1〜3: 2段目の ref だけがあれば自分の起点を取り置き、event と question は2段目の ref も本文から言えることで名指す。
+ *  作業は名前の場所へ入れる前に厳しい index の検査に掛け、時間上限と落第は worktree の取り置きへ下げる(ADR 0485 決定1)。写しの上限超過は型のまま投げる(ADR 0477 決定6)。何も取り置くものが
  *  無ければ何も書かない。返すのは `task/<id>` の値と、この経路で分かる base(ADR 0511 決定3)。 */
 function keepBeyondBranch(
   db: Db,
@@ -6254,11 +6265,11 @@ function keepBeyondBranch(
 ): ReleasedTipAndBases {
   const { namedPlace, path: checkout } = place;
   const origins = read.origins!;
-  const pickup = latestEventOfTask(db, task.id, "task_picked_up", latestEventOfTask(db, task.id, "task_checkout_opened")?.id)!.id;
+  const pickup = checkoutPickup(db, task.id, checkout)!;
   // ADR 0511 決定2: この段が種にした base —— 取り置き済みのやり直しは checkout を読み直す
   let seededBases: BaseWorktree[] | undefined;
   const bases: RouteBases = { fromCheckout: () => seededBases ?? firstStageBases(origins, withCheckoutPaths(checkout, linkedWorktrees(place, origins).inside)) };
-  if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup) return { tip: namedTip, bases };
+  if (keptWhole(db, task.id, pickup, because?.offBranch)) return { tip: namedTip, bases };
   const prefix = `${keptWorkRefPrefix(task.id)}${pickup}/`;
   const nestedRef = keptNestedWorktreeRef(task.id, pickup);
   const branch = taskBranch(task.id);
@@ -6280,7 +6291,15 @@ function keepBeyondBranch(
   // ADR 0506 決定5: 2段目の ref がどの worktree の中身かは、linked worktree があれば分からない
   const secondStage = namedByTheOtherStage(namedPlace, listed.filter(({ kind }) => keptRefStage(kind) === "second"), origins.worktrees.length === 0);
   let refs: KeptRef[];
+  let added: WrittenKeptRef[];
   let nestedRepos: string[] = [];
+  const carryKept = (staged: WrittenKeptRef[]) => {
+    // shortcut: 取り置きの ref ごとに閉包の全部を名前の場所で確かめる —— ref が多く履歴が長い checkout が出れば1回に束ねる
+    for (const { ref, sha, holds } of staged) {
+      carryIntoNamed(namedPlace, subjectOf(untrustedTaskCheckout(place)), { source: read.verified, ref, own: read.verified, tip: sha, description: `the kept ${holds}`, anyObjectType: true });
+    }
+    return staged;
+  };
   if (existing.length > 0) {
     // ADR 0481 決定4: ref を書いた後に止まった解放 —— 名前の場所の ref から補う。番号は起点の順、その後ろは WIP。入れ子の worktree の項目の
     // path は盤面が書いた commit の本文
@@ -6294,17 +6313,24 @@ function keepBeyondBranch(
       // ADR 0506 決定4・5: 起点の値が今の観測と合わない ref は名札を持たず(決定4)、checkout の中に linked worktree があれば位置も分からない(決定5)
       return { ref, sha: value, ...(origins.worktrees.length > 0 && { worktree_paths: inside.length === 0 ? [""] : null }) };
     });
+    // ADR 0506 決定7: ブランチが失われる前の取り置きは、`task/<id>` から辿れた起点を取っていない
+    const missing = because?.offBranch?.lostAt ? scopedRoots.filter(({ sha }) => !existing.some((kept) => kept.sha === sha)) : [];
+    const next = Math.max(-1, ...existing.flatMap(({ ref, kind }) => (kind === "numbered" ? [Number(ref.slice(prefix.length))] : []))) + 1;
+    added = missing.length === 0 ? [] : uncarryable(keptFailurePrefix, () => {
+      const staged = missing.map((root, n) => ({ ...root, ref: `${prefix}${next + n}` }));
+      indexStrictly(untrustedRead(untrustedTaskCheckout(place)), read.own, read.verified, staged.map(({ sha }) => sha), [read.tip]);
+      for (const { ref, sha } of staged) workerRepoGit(read.verified, "update-ref", ref, sha);
+      return carryKept(staged);
+    });
+    refs.push(...added);
   } else {
-    refs = uncarryable(keptFailurePrefix, () => {
+    added = uncarryable(keptFailurePrefix, () => {
       // ADR 0494 決定3: ほかの理由の取り置きにも入れ子の worktree を足す
       const { refs: staged, nestedRepos: repos } = stageKept(db, place, task, read, origins, scopedRoots, worktrees, seededBases, prefix, nestedRef);
       nestedRepos = repos;
-      // shortcut: 取り置きの ref ごとに閉包の全部を名前の場所で確かめる —— ref が多く履歴が長い checkout が出れば1回に束ねる
-      for (const { ref, sha, holds } of staged) {
-        carryIntoNamed(namedPlace, subjectOf(untrustedTaskCheckout(place)), { source: read.verified, ref, own: read.verified, tip: sha, description: `the kept ${holds}`, anyObjectType: true });
-      }
-      return staged;
+      return carryKept(staged);
     });
+    refs = added;
   }
   // ADR 0506 決定1: 2段目の ref が残っていれば、1段目に取り置くものが無くても event と question で名指す
   if (refs.length === 0 && secondStage.refs.length === 0 && outside.length === 0) return { tip: namedTip, bases };
@@ -6315,7 +6341,7 @@ function keepBeyondBranch(
     .filter((item) => !orphan || (item.kind !== "head" && !(item.kind === "ref" && item.ref === `refs/heads/${branch}`)));
   const linkedNames = new Set(items.flatMap((item) => item.kind === "linked_worktree" ? [item.name] : []));
   const recoveredLinks = secondStage.linkedNames.filter((name) => !linkedNames.has(name)).map((name) => ({ kind: "linked_worktree" as const, name }));
-  if (existing.length === 0 && refs.length > 0) writeKeptRefs(db, namedPlace, refs.map(({ ref, sha }) => [ref, sha] as const), task.id, now);
+  if (added.length > 0) writeKeptRefs(db, namedPlace, added.map(({ ref, sha }) => [ref, sha] as const), task.id, now);
   const allRefs = [...refs, ...secondStage.refs];
   // ADR 0494 決定1・3: 指し先の読めない linked worktree の dir の中身は、入れ子の worktree の項目が持つ —— 読まなかったとは言わない
   const held = outside.length === 0 || nestedRepos.length === 0
@@ -6333,13 +6359,16 @@ function keepBeyondBranch(
   const beyondFacts = items.map((item) => `- ${beyondBranchWording(item, branch).fact}`).join("\n");
   const beyondAlso = refused && beyondFacts ? `\n\nThe checkout also had work beyond ${branch}:\n${beyondFacts}` : "";
   // ADR 0491 決定5: 門が拒む作業はブランチ外の作業ではない。ADR 0494 決定3: 入れ子の repo だけが理由なら、どちらとも別の言い方
-  const [title, reason] = refused
+  const keptBeyond = `work kept beyond the task branch of task ${task.id}`;
+  const [title, reason] = because?.offBranch
+    ? [keptBeyond, `${because.offBranch.said}\n\n${said} without carrying its work onto its task branch ${branch}.`]
+    : refused
     ? [`work the completion gate refuses, kept off the task branch of task ${task.id}`,
       `${said} without carrying its work onto its task branch ${branch}, because the completion gate refuses it:\n${refusedWorkFacts(refused).map((fact) => `- ${fact}`).join("\n")}`]
     : items.length === 0 && nestedRepos.length > 0
     ? [`work with nested repositories, kept off the task branch of task ${task.id}`, `${said} without carrying its work onto its task branch ${branch}, because ${NESTED_REPOSITORIES_FACT}.`]
-    : [`work kept beyond the task branch of task ${task.id}`, `${said} with work beyond its task branch ${branch}:\n${beyondFacts}`];
-  const nestedAlso = nestedRepos.length > 0 && (refused || items.length > 0) ? `\n\nAlso, ${NESTED_REPOSITORIES_FACT}.` : "";
+    : [keptBeyond, `${said} with work beyond its task branch ${branch}:\n${beyondFacts}`];
+  const nestedAlso = nestedRepos.length > 0 && (because?.offBranch || refused || items.length > 0) ? `\n\nAlso, ${NESTED_REPOSITORIES_FACT}.` : "";
   db.transaction(() => {
     appendEvent(db, {
       taskId: task.id,
@@ -6384,8 +6413,7 @@ function secondStageBases(named: WorkspaceConfig, worktree: string | undefined, 
   return [{ path: "", head }, ...(nested ? keptNestedWorktreeBody(named, nested).linked : []).map(({ path }) => ({ path, head }))];
 }
 
-/** ADR 0481 決定4: 取り置けない・運ぶ枝の WIP が厳しい検査に落ちたのは worker の repo の故障 —— 門の無い完了でも「読めない」観測に落とさず、
- *  checkout を消さない。文は `what: <原因>`。 */
+/** ADR 0485 決定1: 運べない段で落ちた理由を、worktree の取り置きの question に渡す。 */
 function uncarryable<T>(what: string, step: () => T): T {
   try {
     return step();
@@ -6455,39 +6483,50 @@ class WorktreeStrictCheckError extends CheckoutUnreadableError {}
 const overLimitSentence = (taskId: string, limit: number) =>
   `The work in the task checkout of task ${taskId} is over the limit of ${showAmount.tip(limit)}, so the board did not carry it onto its task branch.`;
 
-/** ADR 0485 決定1・2 / ADR 0509 決定3: 読めない worker の repo の解放 —— worktree の file を取り置き、名前の場所の側以外の原因で
- *  落ちれば checkout を持つ。どちらも取り置きの question を立て、未決着なら worker の repo の故障の failure question も立てる(今どおり ——
- *  retry は取り置きの question に答えるまで再開しない)。`task_checkout_release_failed` は書かない。やり直しの鍵は #4501 の規則: 取り置きか
- *  持つ event のある pickup は何もしない、ref があって event が無ければ event と question だけを足す。名前の場所の側の失敗は投げる(解放を負う)。
- *  写しの上限超過(ADR 0477 決定6)も同じ道を通るが、repo は読めるので題と理由は上限 `limit` を名指す。`because` は failure question が先に言う、走らせない理由。
- *  返すのは、この経路で分かる base(ADR 0511 決定3)。 */
-function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, failure: Error, limit: number | undefined, now: Date, because?: string): RouteBases {
-  const pickup = releasePickup(db, task.id);
-  // 取り置きの ref と question の鍵は pickup —— 盤面の pickup は checkout を開く前に必ず刻む(`openTaskCheckout`)
-  if (pickup === undefined) throw new Error(`task ${task.id} opened its task checkout without a pickup to key the set-aside`);
+function worktreeBases(namedTip: string): RouteBases {
   // ADR 0511 決定2: 持てば記録に足したものは無いので base は `task/<id>` の tip(無ければ base は無い)
-  const bases: RouteBases = {
+  return {
     // ADR 0511 決定1: 1段目が種にした HEAD と linked worktree の head は `.git` からしか読めない —— 別の commit から導き直さない
     fromCheckout: () => {
       throw new Error("the board cannot read the worktrees and bases the first stage of this release kept, because the git repository of the task checkout cannot be read");
     },
     whenNothingKept: [{ path: "", head: namedTip || undefined }],
   };
-  if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup || holdsCheckout(db, task.id, pickup)) return bases;
+}
+
+/** ADR 0485 決定1・2 / ADR 0509 決定3: 運べない作業の解放 —— worktree の file を取り置き、名前の場所の側以外の原因で
+ *  落ちれば checkout を持つ。どちらも取り置きの question を立て、未決着なら worker の repo の故障の failure question も立てる(今どおり ——
+ *  retry は取り置きの question に答えるまで再開しない)。`task_checkout_release_failed` は書かない。やり直しの鍵は #4501 の規則: 取り置きか
+ *  持つ event のある pickup は何もしない、ref があって event が無ければ event と question だけを足す。名前の場所の側の失敗は投げる(解放を負う)。
+ *  写しの上限超過(ADR 0477 決定6)も同じ道を通るが、repo は読めるので題と理由は上限 `limit` を名指す。`because` は failure question が先に言う、走らせない理由。
+ *  `offBranch` の出口は理由の前にその事実を言い、failure question は解放の終わりが立てる(`raiseOffBranchFailure`)。
+ *  返すのは、この経路で分かる base(ADR 0511 決定3)。 */
+function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, failure: Error, limit: number | undefined, now: Date, because?: string, offBranch?: OffBranchExit): RouteBases {
+  const pickup = checkoutPickup(db, task.id, place.path);
+  // 取り置きの ref と question の鍵は pickup —— 盤面の pickup は checkout を開く前に必ず刻む(`openTaskCheckout`)
+  if (pickup === undefined) throw new Error(`task ${task.id} opened its task checkout without a pickup to key the set-aside`);
+  const bases = worktreeBases(namedTip);
+  if (keptWhole(db, task.id, pickup, offBranch) || holdsCheckout(db, task.id, pickup)) return bases;
   const outcome = keepOrCountWorktree(db, place, task, pickup, namedTip, now);
-  const reason = limit !== undefined
-    ? overLimitSentence(task.id, limit)
-    : `The board could not read the git repository of the task checkout of task ${task.id}: ${hideTaskCheckoutLocations(db, task.id, failure.message)}`;
+  const exit = failure instanceof UncarryableCheckoutError ? "uncarryable" : "unreadable";
+  const message = hideTaskCheckoutLocations(db, task.id, failure.message);
+  const reason = limit !== undefined ? overLimitSentence(task.id, limit)
+    : exit === "uncarryable" ? message
+    : `The board could not read the git repository of the task checkout of task ${task.id}: ${message}`;
   db.transaction(() => {
-    recordWorktreeOutcome(db, place, task, pickup, outcome, reason, now, (title, context) => raiseKeptWorkQuestion(db, getTask(db, task.id)!, pickup, title, context, now));
+    recordWorktreeOutcome(db, place, task, pickup, offBranch?.exit ?? exit, outcome, offBranch ? `${offBranch.said}\n\n${reason}` : reason, now, (title, context) =>
+      raiseKeptWorkQuestion(db, getTask(db, task.id)!, pickup, title, context, now));
+    if (offBranch) return;
     // ADR 0356 決定2 の failure question は今どおり —— 在り処でなく取り置きの question を指す
     const current = getTask(db, task.id)!;
     if (current.status === "done" || current.status === "cancelled" || hasOpenFailureQuestion(db, task.id)) return;
     registerFailureQuestion(
       db,
       current,
-      limit !== undefined ? `the work is over the limit of ${showAmount.tip(limit)}: ${current.title}` : `the git repository of the task checkout could not be read: ${current.title}`,
-      `${because ? `${because}\n\n` : ""}${limit !== undefined ? reason : failure.message}\n\n${"kept" in outcome ? "The board kept the last state of the worktree" : "The board holds the task checkout"}; the kept-work question on this task says what it holds.`,
+      limit !== undefined ? `the work is over the limit of ${showAmount.tip(limit)}: ${current.title}`
+        : exit === "uncarryable" ? `the board could not carry the work: ${current.title}`
+        : `the git repository of the task checkout could not be read: ${current.title}`,
+      `${because ? `${because}\n\n` : ""}${limit !== undefined ? reason : message}\n\n${"kept" in outcome ? "The board kept the last state of the worktree" : "The board holds the task checkout"}; the kept-work question on this task says what it holds.`,
       now,
       `"retry" picks this task up again at the queue head in a new task checkout, but it does not resume until the kept-work question is answered. `,
     );
@@ -6518,6 +6557,7 @@ function recordWorktreeOutcome(
   place: TaskCheckoutPlace,
   task: Task,
   pickup: number,
+  exit: HeldExit,
   outcome: WorktreeOutcome,
   reason: string,
   now: Date,
@@ -6532,7 +6572,7 @@ function recordWorktreeOutcome(
     write(`the last state of the worktree of task ${task.id}, kept off its task branch`, keptWorktreeContext(task, place.namedPlace, reason, outcome.kept) + earlierKept(place.namedPlace, outcome.firstStageRefs));
     return;
   }
-  appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_held", pickup, exit: "unreadable", stage: "worktree", cause: outcome.notKept.cause, ...outcome.counted }, at: now });
+  appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_held", pickup, exit, stage: "worktree", cause: outcome.notKept.cause, ...outcome.counted }, at: now });
   write(`the task checkout of task ${task.id}, held by the board`, heldContext(task, place.namedPlace, reason, outcome.notKept, outcome.firstStageRefs));
 }
 
@@ -6542,6 +6582,7 @@ const heldCauseOf = (failure: unknown): HeldCause =>
   : failure instanceof CopyOverLimitError ? "over_limit"
   : failure instanceof CheckoutHostError ? "host"
   : failure instanceof WorktreeStrictCheckError ? "strict_check"
+  : failure instanceof NoReturnLineageError ? "no_return"
   : "untreeable";
 
 /** ADR 0485 決定1: worktree の file を、名前の場所の `task/<id>` の tip(`parent`、無ければ fork 元)を親にした履歴の無い1つの commit に
@@ -6648,6 +6689,8 @@ const notKeptSentence = ({ cause, detail }: WorktreeNotKept): string => {
       return `its content failed the strict check that guards the record (${detail})`;
     case "over_limit":
       return detail;
+    case "no_return":
+      return "the branch this task returns to was lost or deleted, so the board has no commit to record it on";
     case "host":
       return `the board's host failed (${detail})`;
   }
@@ -6696,11 +6739,12 @@ export function heldCheckoutPath(db: Db, taskId: string, pickup: number): string
 }
 
 /** 取り置きの question が名指す、盤面がまだ持つ checkout —— 持っていなければ拒む。 */
-function heldBy(db: Db, question: Task): { owner: Task; pickup: number } {
+function heldBy(db: Db, question: Task): { owner: Task; pickup: number; exit: HeldExit } {
   const owner = getTask(db, question.parent_id!)!;
   const pickup = question.question_kept_pickup!;
-  if (!holdsCheckout(db, owner.id, pickup)) throw new DomainError(`the board no longer holds the task checkout of task ${owner.id}`);
-  return { owner, pickup };
+  const exit = heldExit(db, owner.id, pickup);
+  if (!exit) throw new DomainError(`the board no longer holds the task checkout of task ${owner.id}`);
+  return { owner, pickup, exit };
 }
 
 /** ADR 0485 決定2: 盤面が持たなくなったことを書く(`task_checkout_unheld`)—— 返すのは checkout を消す手で、呼び手が書いた後(transaction の外)に撃つ。
@@ -6721,12 +6765,17 @@ export function discardHeldCheckout(db: Db, question: Task, now: Date, origin: E
  *  本文に書き直す。取り置ければ持たなくなったことを書いて checkout を消す手を返し、落ちれば持ったまま原因を言い直して undefined。名前の場所の
  *  側の失敗は投げる(答えの拒否、持ったまま)。親が決着していても撃てる。 */
 export function redoSetAside(db: Db, named: WorkspaceConfig, question: Task, now: Date, origin: EventOrigin): (() => void) | undefined {
-  const { owner, pickup } = heldBy(db, question);
+  const { owner, pickup, exit } = heldBy(db, question);
   const place: TaskCheckoutPlace = { ...named, path: heldCheckoutPath(db, owner.id, pickup), reads: [], namedPlace: named };
   const outcome = keepOrCountWorktree(db, place, owner, pickup, readRefSnapshotValue(named, `refs/heads/${taskBranch(owner.id)}`), now);
-  const reason = `${wasOverCopyLimit(db, owner.id, pickup) ? `The work in the task checkout of task ${owner.id} was over the limit on what the board copies out of it` : `The board could not read the git repository of the task checkout of task ${owner.id}`}, and a human asked the board to keep its worktree again.`;
+  const previous = exit === "branch_lost" ? `The task branch of task ${owner.id} was lost`
+    : exit === "earlier_version" ? `The completion record of task ${owner.id} does not name the tip its completion gate passed`
+    : exit === "uncarryable" ? `The board could not carry the work of task ${owner.id}`
+    : wasOverCopyLimit(db, owner.id, pickup) ? `The work in the task checkout of task ${owner.id} was over the limit on what the board copies out of it`
+    : `The board could not read the git repository of the task checkout of task ${owner.id}`;
+  const reason = `${previous}, and a human asked the board to keep its worktree again.`;
   return db.transaction(() => {
-    recordWorktreeOutcome(db, place, owner, pickup, outcome, reason, now, (title, context) => rewriteKeptWorkQuestion(db, question.id, title, context));
+    recordWorktreeOutcome(db, place, owner, pickup, exit, outcome, reason, now, (title, context) => rewriteKeptWorkQuestion(db, question.id, title, context));
     return "kept" in outcome ? unholdCheckout(db, question, "set_aside", origin, now) : undefined;
   })();
 }
@@ -6798,8 +6847,20 @@ function stageKept(
 
 /** 取り置く理由(`keepBeyondBranch`): `onBranch` は作業がブランチの上にあること(ブランチ外の項目は数えない —— 判じたときに無かった)。
  *  完了の門が拒む作業(`refused`、ADR 0491 決定2・5)。入れ子の repo は取り置きの各段の stage が外したものを取る(ADR 0494 決定3)。
- *  `checkHistory` は記録を進められないタスクブランチの tip を取り置くときに、差分の始点が取れるかを判じる(ADR 0491 決定3 の Status 追記)。 */
-type KeepCause = { onBranch: boolean; refused?: RefusedWork; checkHistory?: boolean };
+ *  `checkHistory` は記録を進められないタスクブランチの tip を取り置くときに、差分の始点が取れるかを判じる(ADR 0491 決定3 の Status 追記)。
+ *  `offBranch` は運べるかを判じずに取り置く出口で、question は項目の代わりにその事実を言う —— ref の行がどの起点も名指す。 */
+type KeepCause = { onBranch: boolean; refused?: RefusedWork; checkHistory?: boolean; offBranch?: OffBranchExit };
+
+/** ADR 0485 決定1: `task/<id>` へ運べないと記録だけで分かる出口 —— 失われたタスクブランチと、記録の tip を名指せない旧版の完了(ADR 0478 決定6)。
+ *  `title` は未決着の task に立てる failure question の題。`lostAt` は失われた event の id(旧版の完了は 0)—— それより前の取り置きは、`task/<id>` に
+ *  着いていた起点を持たないので、やり直しが同じ pickup に足す(ADR 0506 決定7)。 */
+type OffBranchExit = { afterRelease?: ReleasedCheckout; exit: Extract<HeldExit, "branch_lost" | "earlier_version">; title: string; said: string; lostAt: number };
+
+/** pickup `pickup` の取り置きが event まで済んでいて、`offBranch` の出口でもその後に失われたものが無い(ADR 0506 決定7)。 */
+function keptWhole(db: Db, taskId: string, pickup: number, offBranch: OffBranchExit | undefined): boolean {
+  const kept = latestEventOfTask(db, taskId, "task_checkout_beyond_branch_kept");
+  return kept?.payload.pickup === pickup && kept.id > (offBranch?.lostAt ?? 0);
+}
 
 // ADR 0494 決定3: 取り置きの question が言う、入れ子の repo の事実 —— 人間宛て(拒否の文の worker 宛ての事実とは別)
 const NESTED_REPOSITORIES_FACT = "the task checkout holds git repositories of its own, whose history the record cannot hold";
@@ -6870,7 +6931,7 @@ function isInside(dir: string, checkout: string): boolean {
 }
 
 /** ADR 0369 決定7: tip と WIP が名前の場所のタスクブランチに着けば —— read-only 保証を運ぶ type は残り物を記録すれば(ADR 0463 決定2)——
- *  `task_checkout_released` を刻んで true、worker の repo の故障を task の失敗に記録したら false。名前の場所の事情の失敗は投げる —— 後始末は
+ *  `task_checkout_released` を刻んで true、解放を負ったまま止まれば false。名前の場所の事情の失敗は投げる —— 後始末は
  *  Quarantine に、受理のやり直しは回答の拒否にする。 */
 function bringTaskCheckout(
   db: Db,
@@ -6881,30 +6942,43 @@ function bringTaskCheckout(
   /** タスクブランチの移動を告げる文の時(後始末は「session の間」、受理のやり直しは帯域外)。 */
   when: string,
   overLimit: OverLimitRelease = "stop",
+  afterRelease?: ReleasedCheckout,
 ): boolean {
   const { namedPlace, path: checkout } = place;
   const taskRef = `refs/heads/${taskBranch(task.id)}`;
-  // ADR 0393 決定2 / ADR 0392 決定3: 失われた event が効いていれば門の有無より前に、`task/<id>` を書かず解放の失敗にして checkout を残す ——
-  // give-up が ref と基準の行を消した後は、門の側が投げて回答が拒まれ続ける
-  const lost = taskBranchLostInForce(db, task.id);
-  if (lost) {
-    const reason = `${taskRef} was lost (its commit ${lost.payload.sha} no longer existed in ${namedPlace.path} when the lost refs were given up), so the board did not write it from the task checkout.`;
-    db.transaction(() => {
-      // ADR 0393 決定3: disk に在る checkout だけを名指す
-      failTaskOnRelease(db, task, checkout, new Error(reason), now, existsSync(checkout));
-      recordTaskCheckoutKept(db, task.id, checkout, now);
-    })();
-    return false;
-  }
-  if (carriesReadOnly(task.type)) return releaseReadOnlyCheckout(db, place, task, now);
-  // ADR 0478 決定6: 門のある完了の記録の tip は完了の記録から読む —— 持たないのは旧版の完了で、運ぶ tip を名指せないので checkout を残す
-  // (ADR 0359 決定1)。ADR 0483 決定1: ①で止めた完了は止まりの tip を残す。以下 `recorded` が在ることは門のある完了であることと同じ
-  const recorded = typeof completed === "object"
-    ? completed.stopTip
+  // ADR 0393 決定2 / ADR 0392 決定3: 失われた event が効いていれば、門の有無によらず `task/<id>` を書かない —— give-up が ref と基準の行を
+  // 消した後は、門の側が投げて回答が拒まれ続ける
+  const lost = afterRelease?.lost ?? taskBranchLostInForce(db, task.id);
+  const branchLost: OffBranchExit | undefined = lost && {
+    exit: "branch_lost",
+    lostAt: lost.id,
+    afterRelease,
+    title: "the task branch was lost",
+    said: afterRelease
+      ? `${taskRef} was lost after the board released this task checkout. This work belongs to that original pickup.`
+      : `${taskRef} was lost (its commit ${lost.payload.sha} no longer existed in ${namedPlace.path} when the lost refs were given up), so the board did not write it from the task checkout.`,
+  };
+  // ADR 0463 決定2 / ADR 0485 決定1: 残り物は作業ではない —— ブランチが失われても観測して解放する
+  if (carriesReadOnly(task.type)) return releaseReadOnlyCheckout(db, place, task, now, branchLost);
+  // ADR 0478 決定6: 門のある完了の記録の tip は完了の記録から読む —— 持たないのは旧版の完了で、運ぶ tip を名指せない。ADR 0483 決定1: ①で止めた
+  // 完了は止まりの tip を残す。以下 `recorded` が在ることは、checkout に記録に無い作業を持たない完了であることと同じ —— ブランチが失われた完了の
+  // tip は名前の場所に無いので、数えない
+  const recorded = lost ? undefined
+    : typeof completed === "object" ? completed.stopTip
     : completed === true && completionTreeGateApplies(task) ? latestEventOfTask(db, task.id, "task_completed")?.payload.recorded_tip ?? null : undefined;
+  const offBranch: OffBranchExit | undefined = branchLost ?? (recorded === null ? {
+    exit: "earlier_version",
+    lostAt: 0,
+    title: "the completion record names no tip",
+    said: `The task completed under an earlier board version, whose completion record does not name the tip its completion gate passed, so the board did not write ${taskRef} from the task checkout.`,
+  } : undefined);
+  // ADR 0393 決定3: disk に無い checkout に、取り置くものは無い
+  if (!afterRelease && offBranch && !existsSync(checkout)) {
+    finishRelease(db, task, checkout, { paths: [] }, now, offBranch);
+    return true;
+  }
   // ADR 0359 決定5 / ADR 0483 決定1: 完了の報告を受け取った解放(完了と①で止めた完了)は、読めない checkout を観測にする
   const reported = completed !== false;
-  if (recorded === null) throw new EarlierVersionCompletionError();
   let namedTip = "";
   let nextTip: string | undefined;
   let observation: TaskCheckoutWriteObservation | undefined;
@@ -6912,6 +6986,9 @@ function bringTaskCheckout(
   try {
     if (recorded) {
       observation = observeTaskCheckout(db, place, task.id, [recorded]);
+    } else if (branchLost) {
+      // 失われた `task/<id>` は比べも読みもしない —— 名前の場所に何があっても、どの起点も取り置く
+      ({ bases } = releaseTip(db, place, task, namedTip, now, { because: { onBranch: false, offBranch: branchLost } }));
     } else {
       // ADR 0373 決定12 / ADR 0480 決定2: 書く前に基準と突き合わせるが、行が無ければ比べない
       namedTip = taskRefAsRecorded(db, namedPlace, taskRef, when, "release");
@@ -6919,31 +6996,28 @@ function bringTaskCheckout(
       const cancelled = latestEventOfTask(db, task.id, "task_cancelled")?.payload;
       const handoff = cancelled && "resolver_handoff" in cancelled ? cancelled.resolver_handoff.tip : undefined;
       if (handoff !== undefined && namedTip !== handoff) throw taskRefMoved(namedPlace, taskRef, when, handoff, namedTip);
+      // ADR 0482 決定11: the human's workbench takes in the handed-off tip, so later worker writes stay off that branch.
+      const keepAll = offBranch ? { because: { onBranch: false, offBranch } } : handoff !== undefined ? {} : undefined;
       ({ tip: nextTip, bases } = judgeAndWriteWorkerTip(db, namedPlace, taskRef, namedTip, { reason: "release", taskId: task.id, at: now }, when, () =>
-        releaseTip(db, place, task, namedTip, now, handoff !== undefined)));
+        releaseTip(db, place, task, namedTip, now, keepAll)));
     }
   } catch (err) {
-    // ADR 0417 決定4 / ADR 0481 決定4: 他の task の commit を持つ HEAD と取り置けなかった作業は、決着済みでも唯一の写しを消さない ——
-    // 門の無い完了でも「読めない」観測にしない
-    if (err instanceof UncarryableCheckoutError) {
-      failTaskOnRelease(db, task, checkout, err, now);
-      return false;
-    }
     const unreadable = (failure: Error, limit?: number): boolean => {
       // ADR 0359 決定5: 門の tip がある完了は記録に無い作業を持たない —— 読めない checkout は観測して消す
       if (recorded) observation = { observation: "unreadable", reason: failure.message };
       // ADR 0485 決定1・2: 記録に無い作業(未決着・cancel 済み・門の無い完了の WIP)は worktree だけを取り置き、落ちれば持つ —— どちらも解放は済む
-      else bases = setAsideWorktree(db, place, task, namedTip, failure, limit, now, overLimit === "stop" ? undefined : overLimit.because);
+      else bases = setAsideWorktree(db, place, task, namedTip, failure, limit, now, overLimit === "stop" ? undefined : overLimit.because, offBranch);
       return true;
     };
     const released = settleFailure("taskCheckoutCarry", err, {
       // ADR 0357 決定2: 上限超過は worker の repo の故障 —— 名前の場所を quarantine しない
       unreadable: ({ cause }) => unreadable(cause as Error),
       // ADR 0477 決定6: 写しが上限を超えた未決着の task は取り分の停止にし、何も運ばず checkout を残す —— 解放を負ったままなので、停止への回答が
-      // やり直す(`redoReleasesOverLimit`)。決着した task には走らせ直すものが無いので、停止にせず取り置く
+      // やり直す(`redoReleasesOverLimit`)。決着した task には走らせ直すものが無いので、停止にせず取り置く。`offBranch` の出口は
+      // 上限を上げても運ぶ先が無いので、停止にせず段を下げる(ADR 0485 決定1)
       overCopyLimit: ({ cause }) => {
         const failure = cause as CopyOverLimitError;
-        if (recorded === undefined) {
+        if (recorded === undefined && !offBranch) {
           const stops = !isSettled(task.status) && overLimit === "stop";
           db.transaction(() => {
             const pickup = releasePickup(db, task.id);
@@ -6957,14 +7031,16 @@ function bringTaskCheckout(
         return unreadable(failure, failure.limit);
       },
       // ADR 0364 決定2: 写しの host の失敗は、完了の報告を受け取った解放では唯一の写しを消さずに名前の場所の失敗として投げる(#3053 —— 門を
-      // 通った完了の行は #4538 が変える)
+      // 通った完了の行は #4538 が変える)。`offBranch` の出口は、名前の場所の側でない失敗として段を下げる(ADR 0485 決定1)
       hostFailure: ({ error, cause }) => {
-        if (reported) throw error;
+        if (reported && !offBranch) throw error;
         return unreadable(cause as Error);
       },
     });
     if (!released) return false;
   }
+  // 解放は既に刻んだ。後の session の観測・failure question・解放の記録に触らない。
+  if (afterRelease) return true;
   if (observation) recordCheckoutObservation(db, task.id, checkout, "task_checkout_written_after_completion", observation, now);
   const hidden = observeHiddenGitignores(db, place, task.id, () => {
     // ADR 0511 決定2: 門のある完了の base は記録された tip
@@ -6987,14 +7063,42 @@ function bringTaskCheckout(
       if (latest !== current) throw taskRefMoved(namedPlace, taskRef, when, recorded, latest);
     }
   }
-  recordTaskCheckoutReleased(db, task.id, checkout, hidden, now);
+  finishRelease(db, task, checkout, hidden, now, offBranch);
   return true;
+}
+
+/** 解放済みと刻む —— `task/<id>` へ運ばなかった出口は、同じ transaction で failure question を立てる。 */
+function finishRelease(db: Db, task: Task, checkout: string, hidden: HiddenGitignoreObservation | undefined, now: Date, offBranch: OffBranchExit | undefined): void {
+  db.transaction(() => {
+    if (offBranch) raiseOffBranchFailure(db, task, offBranch, now);
+    recordTaskCheckoutReleased(db, task.id, checkout, hidden, now);
+  })();
+}
+
+/** ADR 0356 決定2 / ADR 0393 決定2: `task/<id>` へ運ばなかった解放は、`todo` に戻る決着なら failure question を立てる —— 既に立っている(倒された
+ *  session)なら足さない。ADR 0485 決定3: 在り処でなく取り置きの question を指す。 */
+function raiseOffBranchFailure(db: Db, task: Task, { title, said }: OffBranchExit, now: Date): void {
+  const current = getTask(db, task.id)!;
+  if (isSettled(current.status) || hasOpenFailureQuestion(db, task.id)) return;
+  const pickup = releasePickup(db, task.id);
+  const does = pickup === undefined ? undefined
+    : holdsCheckout(db, task.id, pickup) ? "holds the task checkout"
+    : latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup ? "kept the work of the task checkout"
+    : undefined;
+  registerFailureQuestion(
+    db,
+    current,
+    `${title}: ${current.title}`,
+    does ? `${said}\n\nThe board ${does}; the kept-work question on this task says what it holds.` : said,
+    now,
+    TASK_RETRY + (does ? "It does not resume until the kept-work question is answered. " : ""),
+  );
 }
 
 /** ADR 0463 決定1・2: read-only 保証を運ぶ type の解放はどの経路でも `task/<id>` を書かず、残り物を観測して記録し、checkout を解放する ——
  *  読めない checkout も写しの host の失敗も、残すべき成果が無いので「読めない」残り物にする。書かないので書く前の突き合わせ(ADR 0373 決定12)も
  *  撃たない —— 動いた `task/<id>` は後の基準比較が名指す。 */
-function releaseReadOnlyCheckout(db: Db, place: TaskCheckoutPlace, task: Task, now: Date): true {
+function releaseReadOnlyCheckout(db: Db, place: TaskCheckoutPlace, task: Task, now: Date, branchLost: OffBranchExit | undefined): true {
   const { namedPlace, path: checkout } = place;
   const taskRef = `refs/heads/${taskBranch(task.id)}`;
   // 比べる tip は盤面が渡した値 —— 見届けの checkout は修理子の tip に立つ(ADR 0457 決定3)。ほかは基準の行で、予告中の2値はどちらも通す
@@ -7015,7 +7119,7 @@ function releaseReadOnlyCheckout(db: Db, place: TaskCheckoutPlace, task: Task, n
     // ADR 0511 決定2: read-only 保証を運ぶ type の base は基準の値 —— 予告中の2値はどちらも
     return { paths, bases: given.map((head) => ({ path: "", head })) };
   });
-  recordTaskCheckoutReleased(db, task.id, checkout, hidden, now);
+  finishRelease(db, task, checkout, hidden, now, branchLost);
   return true;
 }
 
@@ -7051,9 +7155,8 @@ function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, hidden
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_released", path, hidden_gitignores: hiddenGitignores }, at });
 }
 
-/** 読めた作業を名前の場所へ入れられないので checkout を残す —— 他の task の commit を持つ HEAD(ADR 0417 決定4)か、取り置けない作業・運ぶ枝の
- *  WIP(ADR 0481 決定4 と Status 追記: 上限超過か厳しい検査への落第)。 */
-class UncarryableCheckoutError extends Error {}
+/** ADR 0485 決定1: repo は読めたが、運ぶか取り置く段が落ちた。読めない repo と同じく worktree に下げ、理由は区別する。 */
+class UncarryableCheckoutError extends CheckoutUnreadableError {}
 
 /** 盤面が `task/<id>` を書く前に直の ref と基準を確かめ、今の値を返す。行の無い解放は比べず、不一致は `was: … / now: …` で拒む。 */
 function taskRefAsRecorded(db: Db, namedPlace: WorkspaceConfig, ref: string, when: string, operation?: "release"): string {
@@ -7069,20 +7172,7 @@ function taskRefMoved(workspace: WorkspaceConfig, ref: string, when: string, exp
   return new RefsMovedError(`workspace ${workspace.name}: refs changed ${when} — was: ${expected || "absent"} ${ref}, now: ${current || "absent"} ${ref}`);
 }
 
-// ADR 0393 決定3: タスクブランチが失われた場面でも正しい文
-const BEYOND_BRANCH = "what it holds beyond the task branch (all of it, if the task branch was lost) is not on the task branch.";
-
-/** ADR 0356 決定2: 残った task の checkout を failure question が言う文 —— 中身はタスクブランチに無く、retry は新しい checkout で走る。
- *  ADR 0485 決定3: どの文も在り処を言わず、盤面が checkout を残したことだけを言う。 */
-export const KEPT_TASK_CHECKOUT = {
-  beyondBranch: BEYOND_BRANCH,
-  questionSentence: `The board kept the task checkout: ${BEYOND_BRANCH}`,
-  retry: `"retry" picks this task up again at the queue head in a new task checkout; if its task branch was lost, the board makes it again from the fork source. `,
-  // ADR 0393 決定3: 残したことの告知と、give-up の前の予告 —— 決着した task に retry は無いので言わない
-  notice: (taskId: string, settled: boolean): string =>
-    `The board kept the task checkout of task ${taskId} and no longer touches it.${settled ? "" : ` ${KEPT_TASK_CHECKOUT.retry.trimEnd()}`}`,
-  onGiveUp: (taskId: string): string => `The task checkout of task ${taskId} stays even if you give up the lost refs.`,
-} as const;
+export const TASK_RETRY = `"retry" picks this task up again at the queue head in a new task checkout; if its task branch was lost, the board makes it again from the fork source. `;
 
 export function hasOpenFailureQuestion(db: Db, taskId: string): boolean {
   return db
@@ -7091,26 +7181,6 @@ export function hasOpenFailureQuestion(db: Db, taskId: string): boolean {
          AND question_cancel_option IS NOT NULL AND question_breached_decision IS NULL AND question_instruction_stop IS NULL`,
     )
     .get(taskId) !== undefined;
-}
-
-/** ADR 0356 決定2 / ADR 0417 決定4 / ADR 0481 決定4: 解放で worker の repo を読めなかったか、読めた作業をタスクブランチへ運べなかった。
- *  checkout を残して event に在り処と理由を刻み、`todo` に戻る決着なら
- *  failure question を立てる —— 既に立っている(倒された session)なら足さない。`saysKept` が偽(checkout が disk に無い)なら question は残したことを言わない。 */
-function failTaskOnRelease(db: Db, task: Task, path: string, err: unknown, now: Date, saysKept = true): void {
-  const reason = err instanceof Error ? err.message : String(err);
-  db.transaction(() => {
-    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_release_failed", path, reason }, at: now });
-    const current = getTask(db, task.id)!;
-    if (current.status === "done" || current.status === "cancelled" || hasOpenFailureQuestion(db, task.id)) return;
-    registerFailureQuestion(
-      db,
-      current,
-      `task checkout could not be released: ${current.title}`,
-      saysKept ? `${reason}\n\n${KEPT_TASK_CHECKOUT.questionSentence}` : reason,
-      now,
-      KEPT_TASK_CHECKOUT.retry,
-    );
-  })();
 }
 
 /** ADR 0356 決定5: merge back advances the target ref without switching branches. ADR 0359 決定2: it carries the value the baseline

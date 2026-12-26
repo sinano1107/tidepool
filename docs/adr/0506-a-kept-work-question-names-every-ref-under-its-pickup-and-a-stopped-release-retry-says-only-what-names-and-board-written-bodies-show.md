@@ -2,6 +2,8 @@
 
 **Status 追記: 決定5 の「hidden gitignore の観測は理由を残す」は当たらなくなった —— 検査は worktree の base だけで判じ、ref がどの worktree の中身かを使わない([ADR 0511](0511-a-judgment-comparing-the-checkout-with-the-record-is-one-function-called-by-writer-and-reader-with-the-same-worktrees-and-bases.md) 決定2、2026-12-19、issue #4848)。「分からない」と記録することは変わらない。**
 
+**Status 追記: 決定7 が預けた点を定めた —— 1つの pickup に取り置きは2回起きうる(2026-12-26、issue #4536)。** 取り置いた後にタスクブランチが失われると、ブランチに着いていた作業が記録から欠ける。鍵は checkout を開いた元の pickup のままにし、後の pickup が在っても変えない。「取り置き済み」と読むのは、checkout に欠けを作った喪失 —— 解放の前なら効いている喪失、解放の後ならその後の最初の喪失 —— より後の取り置きの event だけで、それより後の喪失は読み直しの理由にしない。取り置きに無い起点だけを、番号付きの ref の次の番号に足し、既にある ref は書き換えない。取り置きの event は新しく書き、question は開いていれば全部の ref を名指す形に書き直し、答え済みなら新しく立てる。盤面が checkout を持つ pickup は、人間が答えるまで取り置きをやり直さない([ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定2)。
+
 2026-12-16 の triage と grilling(issue #4728、発端は #4647 の実装)で決定。解放は取り置きの ref を名前の場所に書いてから event と question を
 書くので、その間で止まると、ref が何を持つかはどこにも記録されていない。やり直しはそれを ref の名前と今の観測(worker の `.git` が読めるか、
 今の起点)から組み直していた。やり直しが別の段に落ちると、1段目は2段目の ref を起点の番号と読んで「uncommitted changes」と当て推量の名札を付け、
