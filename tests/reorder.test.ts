@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
+import { savePushSubscription } from "../src/push.js";
 import { registerTask } from "../src/tasks.js";
 import { quarantineWorkspace } from "../src/workspace.js";
 import {
@@ -12,12 +13,13 @@ import {
   makeWorkspace,
   mcpClient,
   quarantineTestAgent,
+  questions,
   queueChild,
   queueWork,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
-import { bootWithDefaults, elsewhere, ROW_STOPPED_BY } from "./pickup-input-fixture.js";
+import { bootWithDefaults, elsewhere, issueBacked, ROW_STOPPED_BY } from "./pickup-input-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -200,6 +202,33 @@ it.each(Object.entries(ROW_STOPPED_BY))("%sで飛ばされる行が先頭にあ�
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((x: any) => x.id === stopped.id).status).toBe("skipped");
 
   expect((await api(t.baseUrl, "POST", `/api/tasks/${runnable.id}/move`, { after: null })).json.poll_fired).toBe(true);
+});
+
+it("a root that waits for a dependency keeps its reason at the head and ↑ fires nothing and does not read GitHub, however long the wait: no question, no push", async () => {
+  const board = await bootWithDefaults();
+  t = board.t;
+  savePushSubscription(t.db, { endpoint: "https://push.example/abc", p256dh: "k", auth: "a" });
+  const waiting = issueBacked(t, 49, board.issue_repo);
+  t.github.scriptWaitingOn(49, [{ kind: "issue", repo: "acme/widget", number: 1 }]);
+  const row = async () => (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((x: any) => x.id === waiting.id);
+  const shown = { status: "skipped", waiting_on: [{ kind: "issue", reason: "open", repo: "acme/widget", number: 1, task: null }] };
+
+  expect(await row()).toMatchObject(shown);
+
+  // ADR 0528 決定8: the head is judged from the answer the rows last showed —— an expired answer and a GitHub that hangs do not delay the move
+  await t.clock.advance(30_000);
+  const read = vi.spyOn(t.github, "waitingOn").mockReturnValue(new Promise(() => {}));
+  for (const _press of ["promote", "run now"]) {
+    expect((await api(t.baseUrl, "POST", `/api/tasks/${waiting.id}/move`, { after: null })).json.poll_fired).toBe(false);
+  }
+  expect(read).not.toHaveBeenCalled();
+  read.mockRestore();
+  expect(await row()).toMatchObject(shown);
+
+  await t.clock.advance(72 * HOUR);
+  expect(await row()).toMatchObject(shown);
+  expect(await questions(t)).toEqual([]);
+  expect(t.push.sent).toEqual([]);
 });
 
 it("↑ on a waiting root whose lineage is not at the pickable head only reorders; the second ↑ runs its child (ADR 0524 決定5)", async () => {

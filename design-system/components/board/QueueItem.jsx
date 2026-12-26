@@ -20,7 +20,7 @@ export function QueueItem({ position, task = {}, skipped = false, skipReason, he
         ...style,
       }}
     >
-      {/* the first line never wraps: a skipped row is exactly two lines, a row that is not skipped exactly one */}
+      {/* the first line never wraps; the skip label under it does when its reason is long */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
         {draggable && <span aria-hidden="true" data-testid="queue-drag-handle" style={{ color: 'var(--rock-3)', cursor: 'grab', fontSize: 14, lineHeight: 1, letterSpacing: '-2px' }}>⠿</span>}
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--tide-4)', background: frontInserted ? 'var(--surface-card)' : 'var(--tide-1)', borderRadius: 'var(--radius-full)', padding: '2px 8px', flexShrink: 0 }}>{position}</span>
@@ -56,7 +56,7 @@ export function QueueItem({ position, task = {}, skipped = false, skipReason, he
           {skipReason ? `skipped · ${skipReason}` : 'skipped'}
         </span>
       )}
-      {/* a held row waits on an ancestor's open question, not on its own resource: solid edge, its own label on the same second line */}
+      {/* a held row waits on an ancestor's open question, not on a reason of its own: solid edge, its own label on the same second line */}
       {!skipped && heldReason && (
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--status-skipped-fg)' }}>
           {`held · ${heldReason}`}

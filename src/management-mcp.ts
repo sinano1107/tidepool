@@ -22,7 +22,7 @@ import {
 } from "./execution-setting.js";
 import { UnreadableRefError } from "./git.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { type OmissionSource, type questionAnnotations, readBoard, readDecisionLog, readQueue, readTask } from "./human-reads.js";
+import { type OmissionSource, type questionAnnotations, readBoard, readDecisionLog, readQueue, readTask, readYourTasks } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
@@ -104,7 +104,6 @@ import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import {
   type BoardTask,
   getTask,
-  listYourTasks,
   type Unstored,
 } from "./tasks.js";
 import { UnknownWorkspaceError, WorkspaceRepoMismatchError } from "./workspace.js";
@@ -293,9 +292,9 @@ function requireOriginalLanguage<T extends Record<string, unknown>>(input: T): T
 }
 
 /** 結果を返し、DomainError は tool error にする。 */
-export const domainResult = <R>(write: () => Unstored<R>) => {
+export const domainResult = async <R>(write: () => Unstored<R> | Promise<Unstored<R>>) => {
   try {
-    return toolResult<unknown>(write());
+    return toolResult<unknown>(await write());
   } catch (err) {
     if (err instanceof DomainError) return toolError(err.message);
     throw err;
@@ -304,10 +303,10 @@ export const domainResult = <R>(write: () => Unstored<R>) => {
 
 /** 予算と続きで読む口(ADR 0195): 最初の引数か続き(next)のどちらか一方から読みの位置を作り、`read` が詰めた応答を返す。
  *  続きは最初の引数を自分の中から戻すので渡し直しは要らない。 */
-export function readBudgeted<A extends Record<string, unknown>, R>(
+export async function readBudgeted<A extends Record<string, unknown>, R>(
   verb: string,
   { next, ...args }: A & { next?: string },
-  read: (position: ReadPosition<A>) => Unstored<R>,
+  read: (position: ReadPosition<A>) => Unstored<R> | Promise<Unstored<R>>,
 ) {
   const given = Object.keys(args).filter((name) => args[name] !== undefined);
   if (next !== undefined && given.length > 0) return toolError(`pass ${given.join(", ")} or next, not both`);
@@ -320,6 +319,14 @@ const taskAck = ({ id, type, status, assignee, raw_assignee }: BoardTask) => ({ 
 const LEAVE_CI_RED =
   "Roots only: refused on a task with a parent. true tells the board to leave red CI on this root's pull request alone: no rerun, no wait for the protected branch and " +
   "no CI repair; it asks you in the merge question at once (on an external pull request it says so in a comment). false or omitted: the board pursues red CI.";
+
+/** ADR 0528 決定8: the one description of `waiting_on`, on every read that returns it. */
+const WAITING_ON_DESCRIPTION =
+  "`waiting_on` lists the open issues that the task's own issue waits for. Only an issue-backed task that has neither a parent nor an origin task and has not started carries it; on any other " +
+  "task its absence does not say that the issue waits for nothing. Each entry names the issue's `repo` and `number` and the newest `task` the board holds for it: null means no task on the " +
+  "board has that issue, and `cancelled` means that task will not close it. On a `done` task, `yet_to_land` true means the finished work has yet to land (`landing_state` is null, " +
+  "`merge_question`, `auto_merge_queue`, or `withdrawn` when the merge moved outside the board). False means its landing is over while the issue is still open, so a human may have to close " +
+  "the issue: `landing_state` says how the landing went, and null means the task had nothing to land or landed with its parent's work. An entry whose `reason` is `unreadable` only counts issues the board cannot read.";
 
 const TASK_ACK_DESCRIPTION = "Returns the task's id, type, status, assignee and raw_assignee only; read the rest with get_task.";
 
@@ -353,22 +360,24 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "`pendingReclaim` while a force-reclaimed container has not been observed empty, and " +
         "`lastPollFailure` while the last poll that got past the gates threw, and `lastIssueExpansionFailure` while reading " +
         "GitHub issues at pickup keeps failing — tasks that read GitHub then show as skipped) say why pickup is waiting, `tasks` " +
-        `lists the queue in board order. ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`,
+        "lists the queue in board order. A task shows as skipped when a reason of its own keeps it from starting while others run: its workspace, agent, provider or every model it may use is " +
+        "stopped, the branch it returns to belongs to a pull request that was closed or left (`blocking_root`), or it waits for a dependency (`waiting_on`). The board starts a waiting task by itself once " +
+        `the issues close. ${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`,
       inputSchema: { next: z.string().optional() },
     },
     async (input) =>
-      readBudgeted("list_queue", input, (read) => {
-        const { tasks, ...frame } = readQueue(deps, { providerUsage: { kind: "undecided", issue: 3817 } });
+      readBudgeted("list_queue", input, async (read) => {
+        const { tasks, ...frame } = await readQueue(deps, { providerUsage: { kind: "undecided", issue: 3817 } });
         return packItems(read, "tasks", tasks, frame);
       }),
   );
   server.registerTool(
     "list_your_tasks",
     {
-      description: withDefinitions(`List unsettled tasks assigned to the human as \`tasks\`, in board order. ${nextDescription("list_your_tasks", "tasks")}`, "settled"),
+      description: withDefinitions(`List unsettled tasks assigned to the human as \`tasks\`, in board order. ${WAITING_ON_DESCRIPTION} A wait does not stop the human from starting the task. ${nextDescription("list_your_tasks", "tasks")}`, "settled"),
       inputSchema: { next: z.string().optional() },
     },
-    async (input) => readBudgeted("list_your_tasks", input, (read) => packItems(read, "tasks", listYourTasks(deps.db))),
+    async (input) => readBudgeted("list_your_tasks", input, async (read) => packItems(read, "tasks", await readYourTasks(deps))),
   );
   const getTaskResumesByKey = true;
   server.registerTool(
@@ -376,16 +385,18 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
         "A completion_reported event is a completion the actor reported, with its completion report and tree context; task_completed only records " +
-        "that the task became done — the board writes it alone when a human lets through a completion it stopped. " +
+        `that the task became done — the board writes it alone when a human lets through a completion it stopped. ${WAITING_ON_DESCRIPTION} ` +
         QUESTION_ANNOTATIONS_DESCRIPTION, "settled", "objection", "premiseBreach", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },
     async (input) =>
-      readBudgeted("get_task", input, (read) => {
+      readBudgeted("get_task", input, async (read) => {
         if (read.args.task_id === undefined) throw new DomainError("pass task_id, or next from a previous get_task");
         const task = getTask(deps.db, read.args.task_id);
         if (!task) throw new DomainError("task not found");
-        const envelope = readTask(deps, task, {
+        // The history is read with the row, before what the task waits for is read from GitHub
+        const events = listEventsForHumans(deps.db, task.id).reverse();
+        const envelope = await readTask(deps, task, {
           landing_state: { kind: "undecided", issue: 3817 },
           human_stops: { kind: "undecided", issue: 3817 },
           placed_roots: { kind: "undecided", issue: 3817 },
@@ -393,7 +404,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
           interview_room: { kind: "undecided", issue: 3817 },
           posed_head: { kind: "undecided", issue: 3817 },
         });
-        return packItems(read, "events", listEventsForHumans(deps.db, task.id).reverse(), envelope, { resumeByKey: getTaskResumesByKey });
+        return packItems(read, "events", events, envelope, { resumeByKey: getTaskResumesByKey });
       }),
   );
   const decisionLogResumesByKey = true;

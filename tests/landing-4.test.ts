@@ -18,6 +18,7 @@ import {
   registerPrPromotionFailureQuestion,
   taskIdsAwaitingLanding,
   taskIdsAwaitingLandingInWorkspace,
+  yetToLand,
 } from "../src/landing.js";
 import { openQuarantineQuestion, openQuarantineValues, registerResourceStop, workspaceContainmentValue } from "../src/quarantine.js";
 import { type AuthorityProfile, loadRegistry, UnknownAgentError } from "../src/registry.js";
@@ -2197,6 +2198,7 @@ it.each([
   await landing.tick("auto_merge");
 
   expect(stateOf(db, work.id)).toBe(state);
+  expect(yetToLand(db, work.id)).toBe(false);
 });
 
 // ADR 0265 決定3: 内容で終わっても決裁は残る —— 生きているキューの行を landed で隠さない
@@ -2226,6 +2228,19 @@ it("キューから取り下げられた PR の根は withdrawn になる", asyn
   await autoMerging(db, clock, workspace, github, () => profile("external")).tick("auto_merge");
 
   expect(stateOf(db, work.id)).toBe("withdrawn");
+  expect(yetToLand(db, work.id)).toBe(true);
+});
+
+// 記録の着地の状態はどちらも null —— 着地がまだか、運ぶものが無くて終わったかは yetToLand が分ける
+it("PR を開く前の根は着地を待ち、運ぶ内容が無くて着地を終えた根は待たない", () => {
+  db = openDb(":memory:");
+  const now = new Date("2026-10-10T00:00:00.000Z");
+  const work = completedWork(db, now, "tako", undefined, "reef");
+  expect([stateOf(db, work.id), yetToLand(db, work.id)]).toEqual([null, true]);
+
+  landWithoutPr(db, now, work, "nothing_to_land");
+
+  expect([stateOf(db, work.id), yetToLand(db, work.id)]).toEqual([null, false]);
 });
 
 it("escalate の根は merge question が開いている間 merge_question で、人間の merge 回答の後は merged になる", async () => {

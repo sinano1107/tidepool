@@ -1079,8 +1079,17 @@ export class FakeGitHubClient implements GitHubClient {
     return issue;
   }
 
-  async waitingOn(_ref: IssueReadRef): Promise<WaitingOn[]> {
-    return [];
+  private readonly dependencies = new Map<number, WaitingOn[] | Error>();
+
+  /** Scripts what issue `number` waits for from here on, or the failure of reading it; an unscripted issue waits for nothing. */
+  scriptWaitingOn(number: number, answer: WaitingOn[] | Error): void {
+    this.dependencies.set(number, answer);
+  }
+
+  async waitingOn({ number }: IssueReadRef): Promise<WaitingOn[]> {
+    const answer = this.dependencies.get(number) ?? [];
+    if (answer instanceof Error) throw answer;
+    return answer;
   }
 
   async getIssueWithState(ref: IssueRef): Promise<Issue & { state: "open" | "closed" }> {

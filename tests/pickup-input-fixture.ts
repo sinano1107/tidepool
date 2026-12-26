@@ -26,6 +26,10 @@ export const ROW_STOPPED_BY = {
     await t.clock.advance(HOUR);
     return row;
   },
+  "依存を待つ": (t, issue_repo) => {
+    t.github.scriptWaitingOn(51, [{ kind: "issue", repo: "acme/widget", number: 1 }, { kind: "unreadable" }]);
+    return issueBacked(t, 51, issue_repo);
+  },
   "既定の workspace の停止": (t) => {
     quarantineWorkspace(t.db, "reef", new Error("tree rule failed"), t.clock.now());
     return elsewhere(t, "names no workspace", { workspace: undefined });

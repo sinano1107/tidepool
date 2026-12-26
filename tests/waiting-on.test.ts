@@ -1,0 +1,168 @@
+import { beforeEach, expect, it } from "vitest";
+import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { type Db, openDb } from "../src/db.js";
+import { IssueGoneError, type WaitingOn } from "../src/github.js";
+import { readQueue, readTask, readYourTasks } from "../src/human-reads.js";
+import { IssueContentCache } from "../src/issue-view.js";
+import { registerResourceStop } from "../src/quarantine.js";
+import { RegistryUnreadableError } from "../src/registry-unreadable.js";
+import { implicitTaskExecutionCandidates } from "../src/server-options.js";
+import { cancelTaskDirectly, getTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
+import { FakeClock, FakeGitHubClient } from "./fakes.js";
+import { completeOnTaskBranch, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated } from "./harness.js";
+import { mergeQuestion } from "./landing-fixture.js";
+
+// 待っている相手の一覧(ADR 0528 決定8)。どの行に何が載るかは人間面の読みの seam で言い、2つの口に同じ一覧が出ることは
+// human-reads.test.ts の口の比較が言う(ADR 0107 決定3)。
+
+const REPO = "acme/widget";
+const blocker = (number: number, repo = REPO): WaitingOn => ({ kind: "issue", repo, number });
+const UNREADABLE: WaitingOn = { kind: "unreadable" };
+
+let db: Db;
+let clock: FakeClock;
+let github: FakeGitHubClient;
+let deps: Parameters<typeof readQueue>[0];
+beforeEach(() => {
+  db = openDb(":memory:");
+  clock = new FakeClock();
+  github = new FakeGitHubClient();
+  deps = {
+    db,
+    clock,
+    github,
+    workspace: { name: "reef", path: "/reef", repo: `https://github.com/${REPO}.git` },
+    issueContent: new IssueContentCache(db),
+    queueFailuresJson: () => ({}),
+    reclaim: { pendingReclaim: () => undefined },
+    taskExecutionCandidates: implicitTaskExecutionCandidates(db),
+  };
+});
+
+const issueRoot = (number: number, more: Partial<RegisterTaskInput> = {}) =>
+  registerTask(db, { type: "work", workspace: "reef", github_issue_number: number, issue_repo: REPO, ...more }, clock.now(), ...HUMAN_WEBUI);
+const queued = async (task: { id: string }) => {
+  const { status, waiting_on } = (await readQueue(deps, {})).tasks.find(({ id }) => id === task.id)!;
+  return { status, waiting_on };
+};
+const cancel = (task: Task) => cancelTaskDirectly(db, task, null, clock.now(), {}, "webui");
+const detail = async (task: { id: string }) => {
+  const { status, waiting_on } = await readTask(deps, getTask(db, task.id)!, {});
+  return { status, waiting_on };
+};
+
+it("待つ根はキューで skipped に見え、相手の issue と、それを持つ task が盤面に無いことと、読めない相手の件数を持つ。詳細も同じ一覧を持つ", async () => {
+  const root = issueRoot(49);
+  github.scriptWaitingOn(49, [blocker(1), UNREADABLE, blocker(2, "acme/other"), UNREADABLE]);
+
+  const waiting_on = [
+    { kind: "issue", reason: "open", repo: REPO, number: 1, task: null },
+    { kind: "issue", reason: "open", repo: "acme/other", number: 2, task: null },
+    { kind: "issue", reason: "unreadable", count: 2 },
+  ];
+  expect(await queued(root)).toEqual({ status: "skipped", waiting_on });
+  expect(await detail(root)).toEqual({ status: "todo", waiting_on });
+});
+
+it("相手の issue を持つ最も新しい task の状態を、着地を待つ・cancel された・走れるまで区別して見せる", async () => {
+  const root = issueRoot(49);
+  cancel(issueRoot(1));
+  const newest = issueRoot(1);
+  const finished = issueRoot(2);
+  recordTaskBranchCreated(db, finished.id);
+  completeOnTaskBranch(db, finished, "deckhand", clock.now());
+  mergeQuestion(db, clock, { pending_merge_pr: 7, root: finished.id });
+  const dropped = issueRoot(3);
+  cancel(dropped);
+  // GitHub は repo を持ち主が打った大文字小文字で返す
+  github.scriptWaitingOn(49, [blocker(1, "Acme/Widget"), blocker(2), blocker(3)]);
+
+  expect((await queued(root)).waiting_on).toMatchObject([
+    { number: 1, task: { id: newest.id, status: "todo", landing_state: null, yet_to_land: false } },
+    { number: 2, task: { id: finished.id, status: "done", landing_state: "merge_question", yet_to_land: true } },
+    { number: 3, task: { id: dropped.id, status: "cancelled", landing_state: null, yet_to_land: false } },
+  ]);
+});
+
+it("走れる行の後ろで待つ行も skipped で、待たない行は一覧の欄を持たない", async () => {
+  const runnable = issueRoot(48);
+  const waiting = issueRoot(49);
+  github.scriptWaitingOn(49, [blocker(1)]);
+
+  expect((await readQueue(deps, {})).tasks.map((row) => [row.id, row.status, "waiting_on" in row])).toEqual([[runnable.id, "todo", false], [waiting.id, "skipped", true]]);
+});
+
+// held になる行(子と分解元つきの根)の依存は、まだ読まない(#5234)
+it("自分の子も待つ行は blocked のままで、待っている相手は読める", async () => {
+  const blocked = issueRoot(49);
+  humanDecomposeTaskViaWebui(db, blocked, { reason: "split", children: [{ title: "part", purpose: "p", completion_criteria: "c" }] }, clock.now());
+  github.scriptWaitingOn(49, [blocker(1)]);
+
+  expect(await queued(blocked)).toMatchObject({ status: "blocked", waiting_on: [{ number: 1 }] });
+});
+
+it("人間が担当する task は状態が変わらず、your-tasks と詳細に一覧だけが載る", async () => {
+  const byHand = issueRoot(49, { assignee: HUMAN_ACTOR_ID });
+  github.scriptWaitingOn(49, [blocker(1)]);
+
+  const shown = { id: byHand.id, status: "todo", waiting_on: [{ number: 1 }] };
+  expect(await readYourTasks(deps)).toMatchObject([shown]);
+  expect(await readTask(deps, byHand, {})).toMatchObject(shown);
+});
+
+// 子と分解元つきの根は #5234 が、始まった後の task は #5235 が足す —— pickup も今は待たせない
+it("始まった根・子は、pickup が待たせないので一覧を持たない", async () => {
+  const started = issueRoot(47);
+  recordTaskBranchCreated(db, started.id);
+  const parent = issueRoot(48);
+  const child = issueRoot(49, { parent_id: parent.id, decompose_reason: "split" });
+  for (const number of [47, 49]) github.scriptWaitingOn(number, [blocker(1)]);
+
+  expect(await queued(started)).toEqual({ status: "todo", waiting_on: undefined });
+  expect(await queued(child)).toEqual({ status: "todo", waiting_on: undefined });
+});
+
+it("一覧は行の本文と同じ30秒の鮮度で読み直し、読めない間は前に読めた一覧を、一度も読めていなければ何も見せない", async () => {
+  const [seen, never] = [issueRoot(49), issueRoot(50)];
+  github.scriptWaitingOn(49, [blocker(1)]);
+  github.scriptWaitingOn(50, new Error("GitHub is down"));
+  const [first, unread] = [await queued(seen), await queued(never)];
+  expect(first.status).toBe("skipped");
+  expect(unread).toEqual({ status: "todo", waiting_on: undefined });
+
+  github.scriptWaitingOn(49, []);
+  await clock.advance(29_999);
+  expect(await queued(seen)).toEqual(first);
+  await clock.advance(1);
+  expect(await queued(seen)).toEqual({ status: "todo", waiting_on: undefined });
+
+  github.scriptWaitingOn(49, [blocker(1)]);
+  await clock.advance(30_000);
+  expect(await queued(seen)).toEqual(first);
+  github.scriptWaitingOn(49, new Error("GitHub is down"));
+  await clock.advance(30_000);
+  expect(await queued(seen)).toEqual(first);
+});
+
+it("待っていた行の issue が無くなれば、前の一覧を残さず、何も待たない行になる", async () => {
+  const root = issueRoot(49);
+  github.scriptWaitingOn(49, [blocker(1)]);
+  expect((await queued(root)).status).toBe("skipped");
+
+  await clock.advance(30_000);
+  github.scriptWaitingOn(49, new IssueGoneError({ number: 49 }, "not_found"));
+
+  expect(await queued(root)).toEqual({ status: "todo", waiting_on: undefined });
+});
+
+it("registry が読めなければ一覧は載らず、その読みが立てた盤面全体の停止が同じ応答の枠に載る", async () => {
+  const root = issueRoot(49);
+  const resolveWorkspace = () => {
+    throw new RegistryUnreadableError(registerResourceStop(db, "registryUnreadable", null, "the registry is broken", clock.now()), { cause: new Error("broken") });
+  };
+
+  const { halts, tasks } = await readQueue({ ...deps, resolveWorkspace }, {});
+
+  expect(halts).toEqual([{ kind: "registryUnreadable" }]);
+  expect(tasks.map((row) => [row.id, row.status, row.waiting_on])).toEqual([[root.id, "todo", undefined]]);
+});

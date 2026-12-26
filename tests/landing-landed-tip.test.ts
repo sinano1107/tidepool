@@ -6,7 +6,7 @@ import type { Db } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { isAncestor } from "../src/git.js";
 import { startWorkThroughHumanDoor, submitAnswer } from "../src/human-verbs.js";
-import { createLanding, lastPushedHead, mergedPrRootIdsWithUnfinishedLandingInWorkspace, registerPrPromotionFailureQuestion, taskIdsAwaitingLanding } from "../src/landing.js";
+import { createLanding, lastPushedHead, mergedPrRootIdsWithUnfinishedLandingInWorkspace, registerPrPromotionFailureQuestion, taskIdsAwaitingLanding, yetToLand } from "../src/landing.js";
 import { getTask, listBoard, registerTask, type Task, tasksLandingEndsOnDeletion } from "../src/tasks.js";
 import { recordTaskCheckoutTip, refreshProtectedBranch, restoreBaseline, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import { type FakeClock, FakeGitHubClient } from "./fakes.js";
@@ -79,13 +79,15 @@ it.each(["merge commit", "squash"] as const)("盤面が push する前に根へ 
 });
 
 // ADR 0500 決定2・3: merge された head に含まれる子孫は、PR を開かずに着地済み —— squash の後に保護ブランチが根の file を変えても内容で読み直さない
-it("merge された head に含まれる修理は、squash の後に保護ブランチが根の file を変えても、PR を開かずに着地済みと刻まれる", async () => {
+it("merge された head に含まれる修理は、squash の後に保護ブランチが根の file を変えても、PR を開かずに着地済みと刻まれ、着地を待つと読まれなくなる", async () => {
   const { workspace, db, clock, github, landing, root } = await escalatedRoot("landed-tip-descendant-inside");
   const repair = attachUnsettledChild(db, clock, root.id);
   await completeThroughTaskCheckout(db, clock, workspace, repair, "repair.txt", "fixed\n");
   await landing.converge();
   const merged = lastPushedHead(db, root.id)!;
   expect(isAncestor(workspace, `task/${repair.id}`, merged)).toBe(true);
+  const waitingToLand = () => [root, repair].map(({ id }) => yetToLand(db, id));
+  expect(waitingToLand()).toEqual([true, true]);
   await mergeOutside(workspace, github, root.id, "squash");
   await changeOnGitHub(workspace, (clone) => commitWork(clone, "feature.txt", "edited on main\n"));
   await landing.tick("outside_merge");
@@ -99,6 +101,7 @@ it("merge された head に含まれる修理は、squash の後に保護ブラ
   expect(boardEvents(db, repair.id, "nothing_to_land").map(({ payload }) => payload)).toEqual([
     { kind: "nothing_to_land", base: "refs/remotes/origin/main", landed_tip: git(workspace.path, "rev-parse", `task/${repair.id}`) },
   ]);
+  expect(waitingToLand()).toEqual([false, false]);
 });
 
 // ADR 0500 決定3(#4673 run B / #2120 の編集の入口): squash の後に保護ブランチが根の file を変えた場面 —— 修理は根へ帰らず、追いつきの conflict は解き手が受ける

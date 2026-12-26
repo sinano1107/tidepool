@@ -5,6 +5,7 @@ import { type Db, openDb } from "../src/db.js";
 import { advanceLogCursor, appendEvent } from "../src/events.js";
 import type { Issue } from "../src/github.js";
 import { questionAnnotations, readBoard, readDecisionLog, readQueue, readTask, type TaskReadDeps } from "../src/human-reads.js";
+import { IssueContentCache } from "../src/issue-view.js";
 import { registerQuarantine, registerResourceStop, workspaceContainmentValue } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
@@ -12,7 +13,7 @@ import { expandIssue, getTask, listBoard, logDecision, presentTask, type Registe
 import { markTeardown } from "../src/teardown.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
-import { FakeContainerRuntime, recordingSpawn } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, recordingSpawn } from "./fakes.js";
 import { api, attachChild, bootTidepool, completeOnTaskBranch, decomposeTaskViaWorker, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, holdChildren, interviewExaminee, makeWorkspace, managementMcpClient, QUIET_EXIT, queueChild, readFollowingNext, recordTaskBranchCreated, type Tidepool } from "./harness.js";
 import { recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 import { bootWithDefaults, elsewhere, issueBacked, ROW_STOPPED_BY } from "./pickup-input-fixture.js";
@@ -92,9 +93,10 @@ it("一覧の行が盤面の行に足すのは、question なら question の注
   expect(asked).toEqual(Object.keys(questionAnnotations(db, question)).sort());
 });
 
-const single = (deps: TaskReadDeps, task: { id: string }) => readTask(deps, getTask(deps.db, task.id)!, {});
+const reads = (db: Db) => ({ clock: new FakeClock(), issueContent: new IssueContentCache(db) });
+const single = (deps: Omit<TaskReadDeps, "clock" | "issueContent">, task: { id: string }) => readTask({ ...reads(deps.db), ...deps }, getTask(deps.db, task.id)!, {});
 
-it("task 1件の読みは、停止と置いた根をどの行にも、着地の状態と直接の cancel が捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に足す", () => {
+it("task 1件の読みは、停止と置いた根をどの行にも、着地の状態と直接の cancel が捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に足す", async () => {
   const db = openDb(":memory:");
   const work = refusedWork(db);
   const question = failureQuestion(db, work.id, at);
@@ -103,14 +105,14 @@ it("task 1件の読みは、停止と置いた根をどの行にも、着地の�
   recordTaskBranchCreated(db, started.id);
   interviewExaminee(db, at);
   const interview = listBoard(db).find((row) => row.type === "interview")!;
-  const fields = (task: { id: string }) => added(single({ db, workspacesDir: "/dev/null/workspaces" }, task), presentTask(db, task));
+  const fields = async (task: { id: string }) => added(await single({ db, workspacesDir: "/dev/null/workspaces" }, task), presentTask(db, task));
 
   const notQuestion = ["discards", "human_stops", "landing_state", "placed_roots"];
-  expect(fields(work)).toEqual(notQuestion);
-  expect(fields(question)).toEqual([...Object.keys(questionAnnotations(db, question)), "human_stops", "placed_roots"].sort());
-  expect(fields(byHand)).toEqual(notQuestion);
-  expect(fields(started)).toEqual([...notQuestion, "workbench"]);
-  expect(fields(interview)).toEqual([...notQuestion, "interview_room", "posed_head"].sort());
+  expect(await fields(work)).toEqual(notQuestion);
+  expect(await fields(question)).toEqual([...Object.keys(questionAnnotations(db, question)), "human_stops", "placed_roots"].sort());
+  expect(await fields(byHand)).toEqual(notQuestion);
+  expect(await fields(started)).toEqual([...notQuestion, "workbench"]);
+  expect(await fields(interview)).toEqual([...notQuestion, "interview_room", "posed_head"].sort());
 });
 
 it("塞ぐ根は、保存された status が todo で人間担当でない行に載る —— 盤面には blocked と見える、自分の子を待つ行にも載る", async () => {
@@ -125,7 +127,7 @@ it("塞ぐ根は、保存された status が todo で人間担当でない行�
   recordPrOpenedOutsideConvergence(db, completeOnTaskBranch(db, root, "deckhand", at), 1, at);
   appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at });
 
-  const rows = [todo, waiting, byHand, finished].map((task) => single({ db, workspace }, task));
+  const rows = await Promise.all([todo, waiting, byHand, finished].map((task) => single({ db, workspace }, task)));
 
   expect(rows.map((row) => [row.status, row.blocking_root?.task_id])).toEqual([["todo", root.id], ["blocked", root.id], ["todo", undefined], ["done", undefined]]);
 });
@@ -159,7 +161,7 @@ it("read_decision_log の行は GET /api/log の同じ行から宣言した欄�
 });
 
 /** setup: 今 pickup を待たせている事実が1つも無い盤面の、queue の読みの依存。 */
-const quiet = (db: Db): Parameters<typeof readQueue>[0] => ({ db, queueFailuresJson: () => ({}), reclaim: { pendingReclaim: () => undefined }, taskExecutionCandidates: () => [] });
+const quiet = (db: Db): Parameters<typeof readQueue>[0] => ({ db, ...reads(db), queueFailuresJson: () => ({}), reclaim: { pendingReclaim: () => undefined }, taskExecutionCandidates: () => [] });
 
 it.each<[string, (db: Db) => Partial<Parameters<typeof readQueue>[0]> | void]>([
   ["teardown", (db) => markTeardown(db, refusedWork(db).id, at)],
@@ -167,15 +169,15 @@ it.each<[string, (db: Db) => Partial<Parameters<typeof readQueue>[0]> | void]>([
   ["lastPollFailure", () => ({ queueFailuresJson: () => ({ lastPollFailure: { at: at.toISOString(), message: "broken" } }) })],
   ["lastIssueExpansionFailure", () => ({ queueFailuresJson: () => ({ lastIssueExpansionFailure: { at: at.toISOString(), message: "down", taskId: "42" } }) })],
   ["providerUsage", (db) => void reportProviderUsage(db, { provider: "openai", status: "observed", plan: null, cliVersion: null, observedAt: at, windows: [] })],
-])("queue の枠の %s は、その事実があるときだけ載る。停止の列挙は空でも載る", (field, occur) => {
+])("queue の枠の %s は、その事実があるときだけ載る。停止の列挙は空でも載る", async (field, occur) => {
   const db = openDb(":memory:");
-  const frame = (deps = {}) => Object.keys(readQueue({ ...quiet(db), ...deps }, {})).filter((key) => key !== "tasks");
-  expect(frame()).toEqual(["halts"]);
+  const frame = async (deps = {}) => Object.keys(await readQueue({ ...quiet(db), ...deps }, {})).filter((key) => key !== "tasks");
+  expect(await frame()).toEqual(["halts"]);
 
-  expect(frame(occur(db) ?? {})).toEqual(["halts", field]);
+  expect(await frame(occur(db) ?? {})).toEqual(["halts", field]);
 });
 
-it("行の読みが registry を読めずに立てた盤面全体の停止は、その同じ読みの停止の列挙に載る", () => {
+it("行の読みが registry を読めずに立てた盤面全体の停止は、その同じ読みの停止の列挙に載る", async () => {
   const db = openDb(":memory:");
   const root = refusedWork(db);
   registerTask(db, { type: "work", title: "repair", purpose: "p", completion_criteria: "c", parent_id: root.id }, at, ...HUMAN_WEBUI);
@@ -185,19 +187,19 @@ it("行の読みが registry を読めずに立てた盤面全体の停止は、
     throw new RegistryUnreadableError(registerResourceStop(db, "registryUnreadable", null, "the registry is broken", at), { cause: new Error("broken") });
   };
 
-  expect(readQueue({ ...quiet(db), resolveWorkspace }, {}).halts).toEqual([{ kind: "registryUnreadable" }]);
+  expect((await readQueue({ ...quiet(db), resolveWorkspace }, {})).halts).toEqual([{ kind: "registryUnreadable" }]);
 });
 
 // ADR 0259 決定1 / ADR 0368 決定4: 組の停止が数える場所の名前は、workspace を名指さない行では既定の workspace
-it("既定の workspace と Harness の組の停止は、workspace を名指さない行を skipped に見せる", () => {
+it("既定の workspace と Harness の組の停止は、workspace を名指さない行を skipped に見せる", async () => {
   const db = openDb(":memory:");
   const unnamed = refusedWork(db);
   const deps = { ...quiet(db), workspace: { name: "reef", path: "/reef" }, taskExecutionCandidates: implicitTaskExecutionCandidates(db) };
-  const status = () => readQueue(deps, {}).tasks.find(({ id }) => id === unnamed.id)?.status;
-  expect(status()).toBe("todo");
+  const status = async () => (await readQueue(deps, {})).tasks.find(({ id }) => id === unnamed.id)?.status;
+  expect(await status()).toBe("todo");
 
   registerQuarantine(db, "workspaceContainment", workspaceContainmentValue("claude-code", "reef"), "unsafe settings", at);
-  expect(status()).toBe("skipped");
+  expect(await status()).toBe("skipped");
 });
 
 /** setup: 枠の欄の全部と、pickup の入力ごとの飛ばされる行を同時に持つ盤面。 */
@@ -235,7 +237,7 @@ async function stalledQueue(): Promise<Tidepool> {
   await skills;
   await t.clock.advance(RECLAIM_TIMEOUT);
 
-  for (const stop of Object.values(otherStops)) await stop(t);
+  for (const stop of Object.values(otherStops)) await stop(t, board.issue_repo);
   elsewhere(t, "no entry", { assignee: "no-entry" });
   elsewhere(t, "runnable");
   const asked = elsewhere(t, "asks the human");
@@ -260,8 +262,9 @@ it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言し�
     // 比べる盤面が欄と理由を持つこと: 停止の行は、入力の1つだけで飛ばされる
     expect(Object.keys(http).sort()).toEqual(["halts", "lastIssueExpansionFailure", "lastPollFailure", "pendingReclaim", "providerUsage", "tasks", "teardown"]);
     expect(http.halts).toHaveLength(1);
-    expect(Object.fromEntries(http.tasks.map((row: any) => [row.title, [row.status, ...["blocking_root", "awaiting_issue_version"].filter((field) => row[field])]]))).toEqual({
+    expect(Object.fromEntries(http.tasks.map((row: any) => [row.title, [row.status, ...["blocking_root", "awaiting_issue_version", "waiting_on"].filter((field) => row[field])]]))).toEqual({
       "#49": ["skipped"],
+      "#51": ["skipped", "waiting_on"],
       "names no workspace": ["skipped"],
       "names no agent": ["skipped"],
       "names no reviewer": ["skipped"],
