@@ -40,10 +40,17 @@ import { tempDir } from "./temp-dir.js";
 // (spec #4533 の Testing Decisions)。場面(SCENES)は盤面を出口へ運び、面(SURFACES)は人間が読む文字列を集める。後の ticket が足す面は
 // SURFACES に足す。基点の dir そのものは鍵にしない —— 面接室と作業台の在り処が正当に含む。
 
-vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../src/worker-tree-git-timeout.js")>(),
-  WORKER_TREE_GIT_TIMEOUT_MS: 1000,
-}));
+// git の上限は、上限に当たる場面だけが縮める —— 遅い runner では、ほかの場面の取り置きが縮めた上限を超え、盤面が持つ出口へ落ちる
+const gitLimit = vi.hoisted(() => ({ ms: undefined as number | undefined }));
+vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/worker-tree-git-timeout.js")>();
+  return {
+    ...original,
+    get WORKER_TREE_GIT_TIMEOUT_MS() {
+      return gitLimit.ms ?? original.WORKER_TREE_GIT_TIMEOUT_MS;
+    },
+  };
+});
 // 型の無い stage の失敗を起こす口 —— 既定は素通し
 const gitHook = vi.hoisted(() => ({ stageFailure: undefined as ((cwd: string) => Error | undefined) | undefined }));
 vi.mock("../src/git.js", async (importOriginal) => {
@@ -61,6 +68,7 @@ let t: Tidepool | undefined;
 afterEach(async () => {
   await t?.stop();
   t = undefined;
+  gitLimit.ms = undefined;
 });
 
 /** 場面が出口へ運んだ task(と答えた question)、人間の扉が返した文(notice・拒否)、checkout の外の在り処で伏せるもの。 */
@@ -298,6 +306,7 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     const { board, task, checkout } = await running("hidden-gate-timeout");
     rmSync(join(checkout, ".gitignore"), { force: true });
     execFileSync("mkfifo", [join(checkout, ".gitignore")]);
+    gitLimit.ms = 1000;
     await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
     await settle(board);
     expect(await kindsOf(board, task.id)).toContain("task_checkout_held");
