@@ -79,41 +79,41 @@ const column = (stage: Stage) =>
 
 it("slot を握った後の pickup の門が受けた失敗の行き先と出所", () => {
   expect(column("pickupGate")).toEqual([
-    "名前の場所の側の失敗: guidedPlaceQuarantine(届かない)",
+    "名前の場所の側の失敗: placeQuarantine(決定 0433 決定4)",
     "git の道具の失敗: guidedPlaceQuarantine(決定 0433 決定3)",
-    "remote の側の失敗: guidedPlaceQuarantine(届かない)",
+    "remote の側の失敗: guidedPlaceQuarantine(決定 0443 決定2)",
     "host の失敗: passOn(決定 0433 決定5)",
     "上限を超える写し: passOn(決定 0477 決定3)",
     "止まりを立て済みの失敗: passOn(決定 0444 決定3)",
-    "動いた ref: guidedPlaceQuarantine(届かない)",
+    "動いた ref: placeQuarantine(決定 0443 決定3)",
     "drift: guidedPlaceQuarantine(写し #5099)",
-    "repo の食い違い: guidedPlaceQuarantine(届かない)",
+    "repo の食い違い: passOn(届かない)",
     "宣言が覚えた repo と違う失敗: placeQuarantine(決定 0378 決定8)",
-    "gh の版の不一致: guidedPlaceQuarantine(届かない)",
-    "最初の撮りの確認に落ちた失敗: guidedPlaceQuarantine(届かない)",
-    "最初の撮りの確認で名前を引けなかった失敗: guidedPlaceQuarantine(届かない)",
-    "解決できない agent: guidedPlaceQuarantine(届かない)",
-    "記録の器が書けない失敗: guidedPlaceQuarantine(届かない)",
-    "帰り先の無い系譜: guidedPlaceQuarantine(届かない)",
+    "gh の版の不一致: passOn(届かない)",
+    "最初の撮りの確認に落ちた失敗: passOn(届かない)",
+    "最初の撮りの確認で名前を引けなかった失敗: passOn(届かない)",
+    "解決できない agent: passOn(届かない)",
+    "記録の器が書けない失敗: passOn(届かない)",
+    "帰り先の無い系譜: passOn(届かない)",
     "宣言と実態のずれ: placeQuarantine(決定 0378 決定3)",
     "所属の印の食い違い: placeQuarantine(決定 0436 決定4)",
-    "読めない checkout: guidedPlaceQuarantine(届かない)",
-    "どの族にも属さない失敗: guidedPlaceQuarantine(遅れ 0433 決定2 #3945)",
+    "読めない checkout: passOn(届かない)",
+    "どの族にも属さない失敗: passOn(決定 0433 決定2)",
   ]);
 });
 
-it("面接室を開く段は、型に依らず面接室を止める", () => {
-  const reached: Record<string, string> = {
-    "git の道具の失敗": "決定 0433 決定3",
-    "host の失敗": "遅れ 0433 決定5 #3945",
-    "どの族にも属さない失敗": "遅れ 0433 決定2 #3945",
-  };
-  expect(column("pickupRoom")).toEqual(Object.keys(FAMILIES).map((name) => `${name}: placeQuarantine(${reached[name] ?? "届かない"})`));
+it("面接室を開く段は、名前の場所の側の失敗と git の道具の失敗だけで面接室を止める", () => {
+  expectColumn("pickupRoom", "passOn", {
+    "名前の場所の側の失敗": "placeQuarantine(決定 0433 決定4)",
+    "git の道具の失敗": "placeQuarantine(決定 0433 決定3)",
+    "host の失敗": "passOn(決定 0433 決定5)",
+    "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
+  });
 });
 
 it("準備が受けた失敗の行き先と出所", () => {
   expect(column("pickupPreparation")).toEqual([
-    "名前の場所の側の失敗: guidedPlaceQuarantine(遅れ 0443 #3945)",
+    "名前の場所の側の失敗: placeQuarantine(決定 0443)",
     "git の道具の失敗: guidedPlaceQuarantine(決定 0433 決定3)",
     "remote の側の失敗: guidedPlaceQuarantine(決定 0443 決定2)",
     "host の失敗: passOn(決定 0433 決定5)",
@@ -123,16 +123,16 @@ it("準備が受けた失敗の行き先と出所", () => {
     "drift: guidedPlaceQuarantine(写し #5099)",
     "repo の食い違い: passOn(決定 0419 決定2)",
     "宣言が覚えた repo と違う失敗: placeQuarantine(決定 0378 決定8)",
-    "gh の版の不一致: guidedPlaceQuarantine(届かない)",
+    "gh の版の不一致: passOn(届かない)",
     "最初の撮りの確認に落ちた失敗: raisedStop(決定 0373 決定13)",
     "最初の撮りの確認で名前を引けなかった失敗: passOn(写し #5099)",
-    "解決できない agent: guidedPlaceQuarantine(届かない)",
-    "記録の器が書けない失敗: guidedPlaceQuarantine(届かない)",
+    "解決できない agent: passOn(届かない)",
+    "記録の器が書けない失敗: passOn(届かない)",
     "帰り先の無い系譜: passOn(決定 0421 決定3)",
     "宣言と実態のずれ: placeQuarantine(決定 0378 決定3)",
     "所属の印の食い違い: placeQuarantine(決定 0436 決定4)",
-    "読めない checkout: guidedPlaceQuarantine(届かない)",
-    "どの族にも属さない失敗: guidedPlaceQuarantine(遅れ 0433 決定2 #3945)",
+    "読めない checkout: passOn(届かない)",
+    "どの族にも属さない失敗: passOn(決定 0433 決定2)",
   ]);
 });
 
@@ -167,6 +167,7 @@ const expectColumn = (stage: Stage, rest: string, reached: Record<string, string
 
 it.each<[Stage, string, Record<string, string>, string]>([
   ["pickupEntrance", "slot を握る前の pickup の入口の門", {
+    "名前の場所の側の失敗": "guidedPlaceQuarantine(写し #5081)",
     "git の道具の失敗": "guidedPlaceQuarantine(写し #5081)",
     "host の失敗": "passOn(決定 0433 決定5)",
     "上限を超える写し": "passOn(決定 0477 決定3)",
@@ -253,23 +254,24 @@ it("worker の準備の agent の解決は、解決できない agent だけを�
   });
 });
 
-it("Claude の settings の判定と隠しは、型に依らず workspace を止める", () => {
-  const lagging = {
-    "host の失敗": "placeQuarantine(遅れ 0433 決定5 #3945)",
-    "どの族にも属さない失敗": "placeQuarantine(遅れ 0433 決定2 #3945)",
+it("Claude の settings の判定は名前の場所の失敗だけで workspace を止め、task の checkout に撃つ隠しの失敗は投げ直す", () => {
+  const passedOn = {
+    "host の失敗": "passOn(決定 0433 決定5)",
+    "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
   };
-  expectColumn("claudeSettings", "placeQuarantine", {
-    ...lagging,
+  expectColumn("claudeSettings", "passOn", {
+    ...passedOn,
+    "名前の場所の側の失敗": "placeQuarantine(決定 0433 決定4)",
     "git の道具の失敗": "placeQuarantine(決定 0433 決定3)",
     "宣言が覚えた repo と違う失敗": "placeQuarantine(決定 0378 決定8)",
   });
-  expectColumn("claudeSettingsHiding", "placeQuarantine", { ...lagging, "git の道具の失敗": "placeQuarantine(遅れ 0433 決定3 #3945)" });
+  expectColumn("claudeSettingsHiding", "passOn", { ...passedOn, "git の道具の失敗": "passOn(決定 0433 決定3)" });
 });
 
-it("Codex の保護ブランチの tip の checkout を開く段は、名前の場所の側の失敗だけを名前の場所の停止にし、止まりを立て済みの失敗は呼び手へ投げ直す", () => {
+it("Codex の保護ブランチの tip の checkout を開く段は、名前の場所の側の失敗と名前の場所に撃つ git の道具の失敗だけを名前の場所の停止にし、止まりを立て済みの失敗は呼び手へ投げ直す", () => {
   expectColumn("codexTipCheckout", "spawnFailed", {
     "名前の場所の側の失敗": "placeQuarantine(決定 0411 決定3)",
-    "git の道具の失敗": "spawnFailed(遅れ 0433 決定3 #3945)",
+    "git の道具の失敗": "placeQuarantine(決定 0433 決定3)",
     "host の失敗": "spawnFailed(決定 0433 決定5)",
     "止まりを立て済みの失敗": "passOn(決定 0444 決定3)",
     "drift": "spawnFailed(写し #5099)",
@@ -308,6 +310,7 @@ it.each<[Stage, string, string]>([
 
 it.each<[Stage, string, string, Record<string, string>]>([
   ["landingRefCheck", "着地の ref の確認", "unverifiedQuarantine", {
+    "名前の場所の側の失敗": "unverifiedQuarantine(決定 0399 決定7)",
     "git の道具の失敗": "unverifiedQuarantine(決定 0403 決定4)",
     "host の失敗": "unverifiedQuarantine(写し #5073)",
     "止まりを立て済みの失敗": "rootFailure(決定 0444 決定1)",
@@ -979,6 +982,7 @@ it("Board call の置き場の段は、型に依らず、区画が尽きたこ�
 it("読む場所の基準を確かめる段は、場所を止めない失敗と最初の撮りの確認に落ちた失敗を素のまま通し、残りを読む場所の包みに入れる", () => {
   const wrapped = "wrapWithPlace(決定 0443 決定3)";
   expectColumn("readPlaceBaseline", "wrapWithPlace", {
+    "名前の場所の側の失敗": wrapped,
     "git の道具の失敗": wrapped,
     "host の失敗": "passOn(決定 0433 決定5)",
     "上限を超える写し": "passOn(決定 0477 決定3)",

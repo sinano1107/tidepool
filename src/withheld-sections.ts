@@ -1,11 +1,12 @@
 import { parse as parseYaml } from "yaml";
 import { boardGit, entryAt, gitTextWithoutHistoryOverrides, type InstructionPlace, instructionTreeAt } from "./git.js";
 import { instructionFilePathTest, WORKER_INSTRUCTIONS_PATH, withholdSections } from "./instruction-files.js";
+import { NamedPlaceSideError } from "./named-place-side-error.js";
 import { tryRead } from "./unattended-failure.js";
 
 /** ADR 0493 決定3 / ADR 0498 決定1・4: 保護ブランチの宣言が合わない —— pickup の門の項で workspace の Quarantine にする。
  *  spawn の時点の不一致は直す所が保護ブランチでないので、この型の Quarantine にしない。 */
-export class WithheldSectionsMismatchError extends Error {
+export class WithheldSectionsMismatchError extends NamedPlaceSideError {
   /** 合わない理由だけ(名指した file と見出し)—— 完了の門の拒否は workspace と commit を言わずにこれを名指す(ADR 0498 決定2)。
    *  `path` は理由が言う名指した file —— 宣言そのものが読めないときは無い。 */
   constructor(message: string, readonly reason: string, readonly path?: string) {

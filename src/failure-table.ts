@@ -48,7 +48,7 @@ const allButUnclassified = <T>(rest: T, unclassified: T): Record<FailureFamily, 
 const BEFORE_SLOT_PICKUP = {
   /** The entrance's gate, on the places the head opens. `copied` is what its catch does with a failure it does not look at (#5081). */
   pickupEntrance: {
-    ...cells(copied("guidedPlaceQuarantine", 5081), "gitTool", "drift", "unclassified"),
+    ...cells(copied("guidedPlaceQuarantine", 5081), "namedPlaceSide", "gitTool", "drift", "unclassified"),
     host: decided("passOn", "0433 決定5"),
     copyOverLimit: decided("passOn", "0477 決定3"),
     stopRaised: decided("passOn", "0444 決定4"),
@@ -57,7 +57,7 @@ const BEFORE_SLOT_PICKUP = {
     belongingMark: decided("placeQuarantine", "0436 決定4"),
     ...cells(
       unreached("guidedPlaceQuarantine"),
-      "namedPlaceSide", "remoteSide", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "remoteSide", "refsMoved", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
       "noReturnLineage", "checkoutUnreadable",
     ),
   },
@@ -171,57 +171,55 @@ const RESOLVER_REREAD = {
 const SLOT_HELD_PICKUP = {
   /** The gate's list of before-open predicates. */
   pickupGate: {
-    namedPlaceSide: unreached("guidedPlaceQuarantine"),
+    // ADR 0443 (rejected options): this family takes no repair guidance
+    namedPlaceSide: decided("placeQuarantine", "0433 決定4"),
     gitTool: decided("guidedPlaceQuarantine", "0433 決定3"),
-    remoteSide: unreached("guidedPlaceQuarantine"),
+    remoteSide: decided("guidedPlaceQuarantine", "0443 決定2"),
     host: decided("passOn", "0433 決定5"),
     copyOverLimit: decided("passOn", "0477 決定3"),
     stopRaised: decided("passOn", "0444 決定3"),
-    refsMoved: unreached("guidedPlaceQuarantine"),
+    refsMoved: decided("placeQuarantine", "0443 決定3"),
     drift: copied("guidedPlaceQuarantine", 5099),
-    declaredRepo: unreached("guidedPlaceQuarantine"),
+    declaredRepo: unreached("passOn"),
     rememberedRepo: decided("placeQuarantine", "0378 決定8"),
-    ghVersion: unreached("guidedPlaceQuarantine"),
-    firstCaptureRefused: unreached("guidedPlaceQuarantine"),
-    firstCaptureUnresolved: unreached("guidedPlaceQuarantine"),
-    unresolvableAgent: unreached("guidedPlaceQuarantine"),
-    recordContainer: unreached("guidedPlaceQuarantine"),
-    noReturnLineage: unreached("guidedPlaceQuarantine"),
+    ghVersion: unreached("passOn"),
+    firstCaptureRefused: unreached("passOn"),
+    firstCaptureUnresolved: unreached("passOn"),
+    unresolvableAgent: unreached("passOn"),
+    recordContainer: unreached("passOn"),
+    noReturnLineage: unreached("passOn"),
     remoteMismatch: decided("placeQuarantine", "0378 決定3"),
     belongingMark: decided("placeQuarantine", "0436 決定4"),
-    checkoutUnreadable: unreached("guidedPlaceQuarantine"),
-    // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided: BoardStateOverlapError
-    // (ADR 0040, ADR 0377 決定4), GitDirNotADirectoryError (ADR 0146 決定2) and NoOwnGitDirError (ADR 0146 追記). They must leave it before
-    // the cell changes
-    unclassified: lagging("guidedPlaceQuarantine", "0433 決定2", 3945),
+    checkoutUnreadable: unreached("passOn"),
+    unclassified: decided("passOn", "0433 決定2"),
   },
   /** Opening the interview room. */
   pickupRoom: {
-    namedPlaceSide: unreached("placeQuarantine"),
+    namedPlaceSide: decided("placeQuarantine", "0433 決定4"),
     gitTool: decided("placeQuarantine", "0433 決定3"),
-    remoteSide: unreached("placeQuarantine"),
-    host: lagging("placeQuarantine", "0433 決定5", 3945),
-    copyOverLimit: unreached("placeQuarantine"),
-    stopRaised: unreached("placeQuarantine"),
-    refsMoved: unreached("placeQuarantine"),
-    drift: unreached("placeQuarantine"),
-    declaredRepo: unreached("placeQuarantine"),
-    rememberedRepo: unreached("placeQuarantine"),
-    ghVersion: unreached("placeQuarantine"),
-    firstCaptureRefused: unreached("placeQuarantine"),
-    firstCaptureUnresolved: unreached("placeQuarantine"),
-    unresolvableAgent: unreached("placeQuarantine"),
-    recordContainer: unreached("placeQuarantine"),
-    noReturnLineage: unreached("placeQuarantine"),
-    remoteMismatch: unreached("placeQuarantine"),
-    belongingMark: unreached("placeQuarantine"),
-    checkoutUnreadable: unreached("placeQuarantine"),
-    unclassified: lagging("placeQuarantine", "0433 決定2", 3945),
+    remoteSide: unreached("passOn"),
+    host: decided("passOn", "0433 決定5"),
+    copyOverLimit: unreached("passOn"),
+    stopRaised: unreached("passOn"),
+    refsMoved: unreached("passOn"),
+    drift: unreached("passOn"),
+    declaredRepo: unreached("passOn"),
+    rememberedRepo: unreached("passOn"),
+    ghVersion: unreached("passOn"),
+    firstCaptureRefused: unreached("passOn"),
+    firstCaptureUnresolved: unreached("passOn"),
+    unresolvableAgent: unreached("passOn"),
+    recordContainer: unreached("passOn"),
+    noReturnLineage: unreached("passOn"),
+    remoteMismatch: unreached("passOn"),
+    belongingMark: unreached("passOn"),
+    checkoutUnreadable: unreached("passOn"),
+    unclassified: decided("passOn", "0433 決定2"),
   },
   /** Preparing the named place and opening the task checkout. */
   pickupPreparation: {
     // ADR 0443 (rejected options): this family takes no repair guidance
-    namedPlaceSide: lagging("guidedPlaceQuarantine", "0443", 3945),
+    namedPlaceSide: decided("placeQuarantine", "0443"),
     gitTool: decided("guidedPlaceQuarantine", "0433 決定3"),
     remoteSide: decided("guidedPlaceQuarantine", "0443 決定2"),
     host: decided("passOn", "0433 決定5"),
@@ -232,24 +230,22 @@ const SLOT_HELD_PICKUP = {
     drift: copied("guidedPlaceQuarantine", 5099),
     declaredRepo: decided("passOn", "0419 決定2"),
     rememberedRepo: decided("placeQuarantine", "0378 決定8"),
-    ghVersion: unreached("guidedPlaceQuarantine"),
+    ghVersion: unreached("passOn"),
     firstCaptureRefused: decided("raisedStop", "0373 決定13"),
     firstCaptureUnresolved: copied("passOn", 5099),
-    unresolvableAgent: unreached("guidedPlaceQuarantine"),
-    recordContainer: unreached("guidedPlaceQuarantine"),
+    unresolvableAgent: unreached("passOn"),
+    recordContainer: unreached("passOn"),
     noReturnLineage: decided("passOn", "0421 決定3"),
     remoteMismatch: decided("placeQuarantine", "0378 決定3"),
     // Not known to reach here; not `unreached`, because the catch never sent it where it sends the rest
     belongingMark: decided("placeQuarantine", "0436 決定4"),
-    checkoutUnreadable: unreached("guidedPlaceQuarantine"),
-    // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided: WithheldSectionsMismatchError
-    // (ADR 0493 決定3), SkillNameOverlapError (ADR 0498 決定6), ShallowRepositoryError (ADR 0411 決定5). They must leave it before the cell changes
-    unclassified: lagging("guidedPlaceQuarantine", "0433 決定2", 3945),
+    checkoutUnreadable: unreached("passOn"),
+    unclassified: decided("passOn", "0433 決定2"),
   },
   /** Inside the preparation: comparing the refs of a place the task also reads, or capturing them first. `wrapWithPlace` puts the gate's wrapper on,
    *  so that `pickupPreparation` stops that place and not the one the task runs in. */
   readPlaceBaseline: {
-    ...cells(decided("wrapWithPlace", "0443 決定3"), "gitTool", "refsMoved", "drift", "rememberedRepo", "remoteMismatch", "unclassified"),
+    ...cells(decided("wrapWithPlace", "0443 決定3"), "namedPlaceSide", "gitTool", "refsMoved", "drift", "rememberedRepo", "remoteMismatch", "unclassified"),
     host: decided("passOn", "0433 決定5"),
     stopRaised: decided("passOn", "0444 決定4"),
     // The confirmation before the capture stopped the workspace that failed it, which is not the place read here
@@ -261,7 +257,7 @@ const SLOT_HELD_PICKUP = {
     declaredRepo: decided("passOn", "0399 決定5"),
     ...cells(
       unreached("wrapWithPlace"),
-      "namedPlaceSide", "remoteSide", "ghVersion", "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
+      "remoteSide", "ghVersion", "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
     ),
   },
   /** The outer catch: the slot is held and the worker never ran. */
@@ -352,28 +348,28 @@ const WORKER_PREPARATION = {
   /** Claude: judging the settings from the recorded tree in the named place. */
   claudeSettings: {
     ...cells(
-      unreached("placeQuarantine"),
-      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "ghVersion", "firstCaptureRefused",
+      unreached("passOn"),
+      "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "ghVersion", "firstCaptureRefused",
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
     ),
+    namedPlaceSide: decided("placeQuarantine", "0433 決定4"),
     gitTool: decided("placeQuarantine", "0433 決定3"),
     rememberedRepo: decided("placeQuarantine", "0378 決定8"),
-    host: lagging("placeQuarantine", "0433 決定5", 3945),
-    unclassified: lagging("placeQuarantine", "0433 決定2", 3945),
+    host: decided("passOn", "0433 決定5"),
+    unclassified: decided("passOn", "0433 決定2"),
   },
-  /** Claude: hiding the settings in the task checkout. The hand rethrows a failure that hit the allotment (ADR 0477 決定6). */
+  /** Claude: hiding the settings in the task checkout. The check that they are gone has a type of its own, which the catch settles
+   *  (ADR 0360 決定2). */
   claudeSettingsHiding: {
     ...cells(
-      unreached("placeQuarantine"),
+      unreached("passOn"),
       "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
     ),
     // This git runs in the task checkout, not in the named place
-    gitTool: lagging("placeQuarantine", "0433 決定3", 3945),
-    host: lagging("placeQuarantine", "0433 決定5", 3945),
-    // What lags is a board bug. The row also holds the check that the settings are gone, whose workspace Quarantine is decided (ADR 0360 決定2).
-    // It must leave the row before the cell changes
-    unclassified: lagging("placeQuarantine", "0433 決定2", 3945),
+    gitTool: decided("passOn", "0433 決定3"),
+    host: decided("passOn", "0433 決定5"),
+    unclassified: decided("passOn", "0433 決定2"),
   },
   /** Claude: `launch`, from its continuation after the enumeration. */
   claudeNeverRan: {
@@ -401,9 +397,9 @@ const WORKER_PREPARATION = {
     // Only `NamedPlaceFetchError` gets here: parking, merging back and releasing throw the family's other types, and opening the checkout does none
     // of them
     namedPlaceSide: decided("placeQuarantine", "0411 決定3"),
-    // What lags is a git that reads the named place. The row also holds the git that builds the throwaway checkout (`symbolic-ref`, `read-tree`),
-    // which ADR 0433 決定3 does not send to the named place's Quarantine. It must leave the row before the cell changes
-    gitTool: lagging("spawnFailed", "0433 決定3", 3945),
+    // Only a git that reads the named place: `openThrowawayCheckout` types the git that builds the throwaway checkout as a host failure, and leaves
+    // a protected branch the place does not hold in `unclassified`
+    gitTool: decided("placeQuarantine", "0433 決定3"),
     host: decided("spawnFailed", "0433 決定5"),
     stopRaised: decided("passOn", "0444 決定3"),
     ...cells(copied("spawnFailed", 5099), "drift", "rememberedRepo", "remoteMismatch"),
@@ -489,15 +485,14 @@ const REF_BASELINE = {
     firstCaptureUnresolved: decided("rootFailure", "0433 決定2"),
     remoteMismatch: decided("unverifiedQuarantine", "0378 決定3"),
     belongingMark: decided("unverifiedQuarantine", "0436 決定4"),
-    // What lags is a board bug. The row also holds typed failures whose workspace Quarantine is decided, at the landing too (ADR 0399 決定7):
-    // BoardStateOverlapError (ADR 0040, ADR 0377 決定4), GitDirNotADirectoryError (ADR 0146 決定2) and NoOwnGitDirError (ADR 0146 追記). They
-    // must leave it before the cell changes
+    // The checks before the open, whose workspace Quarantine is decided at the landing too
+    namedPlaceSide: decided("unverifiedQuarantine", "0399 決定7"),
     unclassified: lagging("unverifiedQuarantine", "0433 決定2", 3946),
     ...cells(
       unreached("unverifiedQuarantine"),
       // `drift`: as `declaredRepo`
       "drift",
-      "namedPlaceSide", "remoteSide", "copyOverLimit", "ghVersion", "unresolvableAgent", "recordContainer", "noReturnLineage", "checkoutUnreadable",
+      "remoteSide", "copyOverLimit", "ghVersion", "unresolvableAgent", "recordContainer", "noReturnLineage", "checkoutUnreadable",
     ),
   },
   /** Before a first capture: looking up each name the board holds a baseline for. `unresolvedName` counts against no name. */
