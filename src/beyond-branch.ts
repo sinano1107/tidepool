@@ -1,5 +1,5 @@
 // ADR 0481 決定1・2: 「checkout の作業は書く先のブランチの tip で表せなければならない」の判定の核 —— 起点と到達の答えから、当たった項目を返す。
-// 読み手(信頼しない checkout の読み)は src/workspace.ts にある。
+// 読み手(信頼しない checkout の読み)は src/untrusted-checkout.ts にある。
 
 /** HEAD: 書く先を指す symref(`symref`)か detached の sha。symref の先が commit を持たなければ(orphan)`sha` は無い。 */
 export type HeadOrigin = { symref?: string; sha?: string };
@@ -24,7 +24,7 @@ export type BeyondBranchItem =
   | { kind: "operation"; operation: Operation }
   | { kind: "linked_worktree"; name: string };
 
-/** 判定の引数: 外す盤面の ref と HEAD の条件(task の checkout は HEAD の commit が tip と同じ)。 */
+/** 判定の引数: 外す盤面の ref と HEAD の条件(task の checkout は HEAD の commit が tip と同じ、作業台は HEAD が書く先を指す symref)。 */
 type BeyondBranchArgs = { boardRefs: readonly BoardRef[]; headOn: (head: HeadOrigin) => boolean };
 
 /** ADR 0481 決定1: 基準(HEAD の条件・進行中の操作なし・linked worktree なし)と到達(どの起点の object も tip から辿れる)を判じる。
