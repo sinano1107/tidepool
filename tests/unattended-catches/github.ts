@@ -8,6 +8,8 @@ export default [
   { fn: "GhCliClient.readJobLog", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "gh's `log not found` means the job has no log; the rest is rethrown" },
   { fn: "GhCliClient.readIssueTexts", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the gone issue's type on gh's `could not resolve`; the rest is rethrown" },
   { fn: "GhCliClient.readRepositoryRole", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "gh's `is not a user` names the login; the rest is rethrown" },
+  { fn: "GhCliClient.waitingOn", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the gone issue's type on gh's `could not resolve`; the rest is rethrown" },
+  { fn: "GhCliClient.followDuplicate", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "only a missing node or denied duplicateOf field means an unreadable dependency (ADR 0528 決定6). Other GraphQL failures are rethrown" },
   { fn: "GhCliClient.readDuplicateOf", sites: ["catch folds; rethrows"], kind: "agentVerb", reason: "the verb that views an issue" },
   { fn: "GhCliClient.addIssueComment", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the gone issue's type on gh's `could not resolve`; the rest is rethrown" },
   { fn: "GhCliClient.createIssue", sites: ["catch rewraps; rethrows"], kind: "agentVerb", reason: "the verb that creates an issue" },
