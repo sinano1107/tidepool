@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { humanWorkLeft, type WorkbenchCarried, WorkbenchGitError, type WorkbenchOwner, workbenchOwner } from "../src/workbench.js";
@@ -35,6 +35,9 @@ const mergeCarried = ({ at }: Board) => git(at, "merge", "--quiet", "--no-edit",
 
 /** HEAD を動かさずに、書く先に無い commit を1つ作る。 */
 const aside = (at: string) => git(at, "commit-tree", "-p", "HEAD", "-m", "aside", git(at, "rev-parse", "HEAD^{tree}"));
+
+/** 作業台の外に置く linked worktree の在り処。 */
+const linkedAt = (at: string) => join(at, "..", "linked");
 
 /** 書く先と名前の場所の `side` が `parent.txt` を違う中身に書き換え、作業台が書く先に追いついた後、`args` の git を conflict で止める。 */
 function stopsInConflict({ named, at }: Board, ...args: string[]) {
@@ -192,8 +195,39 @@ it.each<[string, (b: Board) => void, "keyed" | "keyless" | "none", ReturnType<ty
   ],
   ["revert の途中", (b) => stopsInConflict(b, "revert", "--no-edit", "HEAD~1"), "keyed", "refuse", ["a `git revert` is in progress"]],
   ["rebase の途中", (b) => stopsInConflict(b, "rebase", "board/side"), "keyed", "refuse", ["a `git rebase` is in progress"]],
-  // linked worktree を当てるかは #4507 が決める
-  ["書く先に無い作業を持たない linked worktree は数えない", ({ at }) => git(at, "worktree", "add", "--quiet", "--detach", join(at, "..", "linked")), "keyed", "nothing", []],
+  [
+    "linked worktree の切り離した HEAD だけが書く先に無い commit を持つ",
+    ({ at }) => {
+      git(at, "worktree", "add", "--quiet", "--detach", linkedAt(at));
+      commitWork(linkedAt(at), "aside.txt", "only in the linked worktree\n");
+    },
+    "keyed",
+    "refuse",
+    ["the linked worktree linked is open — commit what it holds on task/parent, then remove it (`git worktree remove linked`)"],
+  ],
+  [
+    "linked worktree に未 commit の変更がある",
+    ({ at }) => {
+      git(at, "worktree", "add", "--quiet", "--detach", linkedAt(at));
+      writeFileSync(join(linkedAt(at), "draft.txt"), "half done\n");
+    },
+    "keyed",
+    "refuse",
+    ["the linked worktree linked is open"],
+  ],
+  ["作業台の中に linked worktree がある", ({ at }) => git(at, "worktree", "add", "--quiet", "--detach", join(at, "inside")), "keyed", "refuse", ["the linked worktree inside is open"]],
+  [
+    "実体の無い linked worktree の登録だけがある",
+    ({ at }) => {
+      git(at, "worktree", "add", "--quiet", "--detach", linkedAt(at));
+      rmSync(linkedAt(at), { recursive: true });
+    },
+    "keyed",
+    "refuse",
+    ["the linked worktree linked is open"],
+  ],
+  // #4496 の実測: worker の harness は空の `.git/worktrees/` を作る
+  ["空の `.git/worktrees/` は数えない", ({ at }) => mkdirSync(join(at, ".git", "worktrees")), "keyed", "nothing", []],
 ])("%s", async (_case, write, key, kind, says) => {
   const b = await board();
   write(b);

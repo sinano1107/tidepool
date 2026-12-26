@@ -144,8 +144,7 @@ function workBeyondTarget({ at, target, targetSha, verified, own = verified }: W
     inTarget ??= new Set(workerRepoGitUntil(read.deadline, verified, ["rev-list", "--objects", "--no-object-names", targetSha]).split("\n"));
     return inTarget.has(sha);
   };
-  // linked worktree を当てるかは #4507 が決める
-  const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.symref === `refs/heads/${target}` }).filter(({ kind }) => kind !== "linked_worktree");
+  const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.symref === `refs/heads/${target}` });
   return { items, reached };
 }
 
