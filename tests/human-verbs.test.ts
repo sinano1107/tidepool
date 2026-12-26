@@ -42,7 +42,7 @@ import { sessionInTeardown } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import type { StopSession } from "../src/watchdog.js";
 import { quarantineWorkspace, stampTaskRecord, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
-import { afterCiRead, awaitWindow, BOARD_CALL_USAGE, boardCallStream, FakeClock, FakeDraftClient, FakeGitHubClient, fakeHead, heldInPrepareMerge, holdAfterMerge, unusedLanding } from "./fakes.js";
+import { afterCiRead, awaitWindow, BOARD_CALL_USAGE, boardCallStream, FakeClock, FakeDraftClient, FakeGitHubClient, fakeHead, heldInPrepareMerge, holdAfterMerge, noUsageReread, unusedLanding } from "./fakes.js";
 import {
   answerQuestionViaWebui,
   blockingRootTree,
@@ -386,6 +386,7 @@ it("人間の登録 door は envelope の完全な LLM 診断をログに残し�
   github.scriptIssue(189, { title: "issue", body: "body", comments: [] });
   const fullError = `Failed to authenticate: ${"x".repeat(220)}`;
   const draftClient = new ClaudeDraftClient({
+    ...noUsageReread,
     db,
     exec: async () => boardCallStream({ is_error: true, result: fullError }),
   });
@@ -420,7 +421,7 @@ it("人間の登録 door は exec が投げた完全な LLM 診断もログに�
   const github = new FakeGitHubClient();
   github.scriptIssue(189, { title: "issue", body: "body", comments: [] });
   const fullError = "Failed to authenticate: OAuth session expired and could not be refreshed";
-  const draftClient = new ClaudeDraftClient({ db, exec: async () => { throw new Error(fullError); } });
+  const draftClient = new ClaudeDraftClient({ ...noUsageReread, db, exec: async () => { throw new Error(fullError); } });
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
   const result = await registerThroughHumanDoor(

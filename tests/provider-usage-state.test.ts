@@ -3,7 +3,8 @@ import { type Db, openDb } from "../src/db.js";
 import { getProviderPaceOffset, listProviderPaceOffsets, setProviderPaceOffset } from "../src/pace-offsets.js";
 import { setSpendDown } from "../src/spend-down.js";
 import {
-  evaluateAndReportProviderUsage,
+  evaluateProviderWindows,
+  type ProviderUsageObservation,
   reportProviderUsage,
 } from "../src/throttle.js";
 import { usagePanelText } from "./fakes.js";
@@ -27,7 +28,9 @@ afterEach(async () => {
 it("Provider/window の観測値・offset・freshness・CLI version を pause と queue に永続表示する", async () => {
   const dir = await tempDir("tidepool-provider-usage-");
   t = await bootTidepool({ dir });
-  const observedAt = new Date("2026-08-28T08:00:00.000Z");
+  const observedAt = t.clock.now();
+  const HALF_WEEK = 3.5 * 24 * HOUR;
+  const later = (ms: number) => new Date(observedAt.getTime() + ms);
   reportProviderUsage(t.db, {
     provider: "openai",
     status: "observed",
@@ -40,18 +43,14 @@ it("Provider/window の観測値・offset・freshness・CLI version を pause �
         model: null,
         usedPercent: 48,
         durationMs: 5 * 60 * 60 * 1000,
-        resetsAt: new Date("2026-08-28T12:00:00.000Z"),
-        throttled: true,
-        resumesAt: new Date("2026-08-28T09:30:00.000Z"),
+        resetsAt: later(4 * HOUR),
       },
       {
         window: "secondary",
         model: "gpt-5.6-sol",
         usedPercent: 12,
         durationMs: 7 * 24 * 60 * 60 * 1000,
-        resetsAt: new Date("2026-09-04T08:00:00.000Z"),
-        throttled: false,
-        resumesAt: null,
+        resetsAt: later(HALF_WEEK),
       },
     ],
   });
@@ -73,17 +72,18 @@ it("Provider/window の観測値・offset・freshness・CLI version を pause �
           model: null,
           usedPercent: 48,
           durationMs: 5 * 60 * 60 * 1000,
-          resetsAt: "2026-08-28T12:00:00.000Z",
+          resetsAt: later(4 * HOUR).toISOString(),
           offset: 25,
           throttled: true,
-          resumesAt: "2026-08-28T09:30:00.000Z",
+          // 1時間前に開いた窓の経過が 48 + 25 = 73% になる瞬間
+          resumesAt: later(2.65 * HOUR).toISOString(),
         },
         {
           window: "secondary",
           model: "gpt-5.6-sol",
           usedPercent: 12,
           durationMs: 7 * 24 * 60 * 60 * 1000,
-          resetsAt: "2026-09-04T08:00:00.000Z",
+          resetsAt: later(HALF_WEEK).toISOString(),
           offset: 10,
           throttled: false,
           resumesAt: null,
@@ -235,6 +235,12 @@ it("ある組を保存すると一覧ではその組だけが保存値になり�
   db.close();
 });
 
+/** 観測を記録し、その時刻で窓の状態を導く。 */
+function observeAndEvaluate(db: Db, observation: ProviderUsageObservation) {
+  const recorded = reportProviderUsage(db, observation);
+  return { ...recorded, windows: evaluateProviderWindows(db, recorded, recorded.observedAt) };
+}
+
 // --- Spend-down は Provider × ウィンドウで当たり、Provider をまたがない(ADR 0143) ---
 
 const SPEND_NOW = new Date("2026-08-28T08:00:00.000Z");
@@ -246,9 +252,10 @@ function evaluateOpenAi(db: Db, secondaryPercent = 50) {
   for (const window of ["primary", "secondary"]) {
     setProviderPaceOffset(db, { provider: "openai", window, offset: 10 });
   }
-  return evaluateAndReportProviderUsage(
+  return observeAndEvaluate(
     db,
     {
+      observedAt: SPEND_NOW,
       provider: "openai",
       status: "observed",
       plan: "plus",
@@ -264,7 +271,6 @@ function evaluateOpenAi(db: Db, secondaryPercent = 50) {
         },
       ],
     },
-    SPEND_NOW,
   );
 }
 
@@ -314,9 +320,10 @@ function evaluate(
   db: Db,
   windows: Array<{ window: string; model: string | null; usedPercent: number; resetsAt: Date }>,
 ) {
-  return evaluateAndReportProviderUsage(
+  return observeAndEvaluate(
     db,
     {
+      observedAt: PACE_NOW,
       provider: "anthropic",
       status: "observed",
       plan: null,
@@ -326,7 +333,6 @@ function evaluate(
         durationMs: window.window === "session" ? 5 * H : 7 * 24 * H,
       })),
     },
-    PACE_NOW,
   );
 }
 

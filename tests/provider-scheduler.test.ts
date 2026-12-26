@@ -1,10 +1,11 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { InvalidAgentDefinitionError } from "../src/registry.js";
 import { registerTask } from "../src/tasks.js";
+import { reportProviderUsage } from "../src/throttle.js";
 import { healthyOpenai, listedOpenaiModels, usagePanelText } from "./fakes.js";
 import {
   api,
@@ -454,6 +455,29 @@ it("全 entry が除外された行は Pickable head ではない —— 下の�
   const runnable = queueWork(t, "要求なしなので別の行で走る");
   await api(t.baseUrl, "POST", `/api/tasks/${runnable.id}/move`, { after: null });
   expect(t.worker.started.map((task) => task.id)).toEqual([runnable.id]);
+});
+
+it("閉じた窓の記録で Pickable head から外れた行は、時計が再開時刻を過ぎるだけで、使用量を読まずに Pickable head へ戻る(ADR 0530 決定1)", async () => {
+  t = await bootTidepool();
+  const reads = vi.spyOn(t.worker, "checkUsage");
+  // Pause 中の poll は使用量を読む前に返る —— 時計を進めても、↑ が契機を撃っても、記録は変わらない
+  await api(t.baseUrl, "POST", "/api/pause", { paused: true });
+  const waiting = queueWork(t, "窓が開くのを待つ");
+  reportProviderUsage(t.db, {
+    provider: "anthropic",
+    status: "observed",
+    plan: null,
+    cliVersion: null,
+    observedAt: t.clock.now(),
+    windows: [{ window: "session", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt: new Date(t.clock.now().getTime() + HOUR) }],
+  });
+  // 先頭の行の ↑ が契機を撃つのは、その行が Pickable head のときだけ
+  const isPickableHead = async () => (await api(t.baseUrl, "POST", `/api/tasks/${waiting.id}/move`, { after: null })).json.poll_fired;
+
+  expect(await isPickableHead()).toBe(false);
+  await t.clock.advance(HOUR);
+  expect(await isPickableHead()).toBe(true);
+  expect(reads).not.toHaveBeenCalled();
 });
 
 it("候補の解決が定義違反で倒れても queue の読み口は 200 を返す —— 1行のドリフトでキュー全体を落とさない(#544)", async () => {

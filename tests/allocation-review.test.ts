@@ -297,16 +297,14 @@ const failures = (t: Tidepool, taskId: string) => events(t, taskId, "allocation_
 
 /** Board call の model(fable)の窓を閉じる / 開ける。 */
 function reportFableWindow(t: Tidepool, throttled: boolean) {
-  const resumesAt = new Date(t.clock.now().getTime() + HOUR);
+  const resetsAt = new Date(t.clock.now().getTime() + HOUR);
   reportProviderUsage(t.db, {
     provider: "anthropic",
     status: "observed",
     plan: null,
     cliVersion: null,
     observedAt: t.clock.now(),
-    windows: [
-      { window: "fable", model: "fable", usedPercent: throttled ? 100 : 10, durationMs: HOUR, resetsAt: resumesAt, throttled, resumesAt: throttled ? resumesAt : null },
-    ],
+    windows: throttled ? [{ window: "fable", model: "fable", usedPercent: 100, durationMs: HOUR, resetsAt }] : [],
   });
 }
 
