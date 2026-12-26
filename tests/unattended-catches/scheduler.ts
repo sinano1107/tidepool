@@ -5,4 +5,6 @@ export default [
   { fn: "startScheduler>pickup", sites: ["catch folds; hands over"], kind: "conformsOutOfSight", reason: "returns first when the session is already over (#1973) and settles the failures that are the task's own, which only the pickup looks at (`TASK_FAILURES`, ADR 0522 決定8)" },
   { fn: "startScheduler>loggedEnd", sites: [".then folds"], kind: "outsideStages", reason: "the poll's trigger waits for a poll to end, not for its result (#3711)" },
   { fn: "startScheduler>pollNow", sites: [".catch folds"], kind: "outsideStages", reason: "the poll's trigger, called from an interval (#4029)" },
+  { fn: "startScheduler>watchDependencies", sites: ["catch folds"], kind: "outsideStages", reason: "only the 60-second interval checks waiting tasks and retries failed reads on the next tick (ADR 0528 決定7)" },
+  { fn: "startScheduler", sites: [".catch folds"], kind: "outsideStages", reason: "the dependency watch interval logs a failed tick before it can trigger pickup (ADR 0522 決定1)" },
 ] satisfies Exception[];

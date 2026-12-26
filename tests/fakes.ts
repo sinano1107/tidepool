@@ -63,6 +63,7 @@ import type {
   PushBranchInput,
   RepoRef,
   RepoSlug,
+  WaitingOn,
 } from "../src/github.js";
 import { BOARD_APP_LOGIN, ciRepairVerdict, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { comparedRepo, headRepoId, headRepoRecordRef, landingHeadRepo, leaseCheckedPushArgs, networkDestination, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
@@ -1058,6 +1059,10 @@ export class FakeGitHubClient implements GitHubClient {
     const { state, ...issue } = await this.getIssueWithState(ref);
     if (state === "closed") throw new IssueGoneError(ref, "closed");
     return issue;
+  }
+
+  async waitingOn(_ref: IssueReadRef): Promise<WaitingOn[]> {
+    return [];
   }
 
   async getIssueWithState(ref: IssueRef): Promise<Issue & { state: "open" | "closed" }> {
