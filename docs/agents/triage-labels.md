@@ -96,17 +96,14 @@ Same colon-namespaced shape as `model:*` (e.g. `model:opus`, which pins the mode
 | Label       | Meaning                                                                                                                     |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `env:cloud` | The task completes end-to-end — implementation **and** verification — inside a cloud Claude Code session (isolated container, repo clone, `claude` CLI available). |
-| `env:browser` | An acceptance criterion needs a browser check that CI's committed e2e specs do not give (a throwaway check, or how the screen looks). Implement it in a session on the maintainer's machine; do not delegate it to the board. |
+| `env:browser` | An acceptance criterion needs a browser check that CI's committed e2e specs do not give: a throwaway check, or how the screen looks. The board's workers have no browser (#4860), so it is implemented in a local session with `/implement`. |
 
 `env:cloud` absent means completion needs something outside the cloud container: hardware the container cannot reach (ssh to the Pi over Tailscale, #83), human-performed acceptance (browser E2E per ADR 0027, e.g. #55/#78), real external accounts or ops (machine-user setup, #50), or verification that can only be observed in a browser UI (#47). An issue whose agent portion is cloud-workable but whose acceptance is human-performed does **not** qualify — the label promises the whole loop closes in the cloud.
 
-`env:browser` names what is missing, not "cannot be delegated": the board's workers have no browser (#4860), so they finish
-with the screen unseen, and an unattended merge lands it that way. An issue that changes the screen but is covered by an e2e
-spec it commits does **not** qualify — CI runs that spec. `/triage` puts it on with the brief and `/to-tickets` at creation. On
-a spec, label the tickets that carry the criterion, not the spec. It is a mark for whoever picks what to delegate — the board
-does not refuse the issue: `gh issue list --label ready-for-agent --search '-label:env:browser' --limit 200` (without
-`--limit`, `gh` stops at 30). When #4860 gives workers a
-browser check, drop the label and this paragraph.
+Put `env:browser` on when the issue takes `ready-for-agent`; when a spec has tickets, on the tickets that carry the criterion.
+A screen change whose criterion is an e2e spec it commits goes without it, because CI runs that spec. The board does not read
+the label, so whoever delegates picks from
+`gh issue list --label ready-for-agent --search '-label:env:browser' --limit 200` (`gh` stops at 30 without `--limit`).
 
 ## Verification labels
 
