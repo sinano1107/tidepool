@@ -281,3 +281,43 @@ it.each<[string, (at: string) => void]>([
 
   expect(() => humanWorkLeft({ at: b.at, target: TARGET, targetSha, tip: targetSha, verified: b.at })).toThrow(WorkbenchGitError);
 });
+
+const left = ({ at, named }: Board, copies: { verified: string; own?: string } = { verified: at }) => {
+  const targetSha = git(named, "rev-parse", TARGET);
+  return humanWorkLeft({ at, target: TARGET, targetSha, tip: targetSha, ...copies });
+};
+
+// ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じ、未 commit と呼ばない。直し方は、HEAD だけが持つ commit を reflog に置き去りにさせない
+it("切り離した HEAD に書く先に無い commit があれば、その sha と運び方だけを言い、未 commit とは言わない", async () => {
+  const b = await board();
+  git(b.at, "checkout", "--quiet", "--detach");
+  commitWork(b.at, "detached.txt", "on a detached HEAD\n");
+
+  expect(left(b)).toEqual([
+    `its HEAD is not on ${TARGET} — check out ${TARGET} there and bring onto it the commits you need from ${git(b.at, "rev-parse", "HEAD")} (\`git merge\` or \`git cherry-pick\`)`,
+  ]);
+});
+
+it("切り離した HEAD の commit が書く先に含まれれば、tree が tip と違っても、書く先を checkout せよとだけ言う", async () => {
+  const b = await board();
+  git(b.at, "checkout", "--quiet", "--detach", "HEAD~1");
+
+  expect(left(b)).toEqual([`its HEAD is not on ${TARGET} — check out ${TARGET} there`]);
+});
+
+it("ブランチ外の作業と未 commit の変更が両方あれば、ブランチ外の作業だけを言う", async () => {
+  const b = await board();
+  git(b.at, "tag", "v1", aside(b.at));
+  writeFileSync(join(b.at, "draft.txt"), "half done\n");
+
+  expect(left(b)).toEqual([expect.stringMatching(/^refs\/tags\/v1 points at /)]);
+});
+
+// #3826: 在るかは名前の場所の objects を借りない写し(`own`)で確かめる —— 借りた写し(`verified`)は、作業台に無い object も在ると答える
+it("作業台の ref が名前の場所だけにある object を指せば、作業台の読みの失敗として拒む", async () => {
+  const b = await board();
+  const onlyNamed = aside(b.named);
+  writeFileSync(join(b.at, ".git", "refs", "heads", "board", "elsewhere"), `${onlyNamed}\n`);
+
+  expect(() => left(b, { verified: b.named, own: b.at })).toThrow(`refs/heads/board/elsewhere points at ${onlyNamed}, which its object store does not have`);
+});

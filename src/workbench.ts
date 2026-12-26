@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { type BeyondBranchItem, beyondBranch, type CheckoutOrigins, describeBeyondBranch } from "./beyond-branch.js";
+import { type BeyondBranchItem, beyondBranch, bringOntoIt, type CheckoutOrigins, describeBeyondBranch } from "./beyond-branch.js";
 import { boardViewStatus, CheckoutUnreadableError, everyRef, gitAnswers, gitListing, isAncestor, stashEntries, taskBranchesHolding, UnreadableRefError, workerRepoGit, workerRepoGitUntil } from "./git.js";
 import { asUntrustedFailure, readCheckoutOrigins, type UntrustedRead, untrustedEntry, untrustedRead } from "./untrusted-checkout.js";
 
@@ -89,8 +89,9 @@ export function workbenchOwner(
 }
 
 /** ADR 0382 決定2・5 / ADR 0481 決定1〜3: 「人間の作業が残っていない」の述語 —— 作業台の作業を書く先の今の値で表せて、作業ツリーが tip と
- *  同じ。残っているものを直し方を添えて並べる(空なら残っていない)。tip が書く先に含まれることは呼び手が先に確かめる。branch・stash・merge・
- *  HEAD は作業台の言い方で、ほかの項目は完了の門と同じ言い方で名指す。書く先の branch が無い作りかけは一般則で判じない(ADR 0382 決定6)。 */
+ *  同じ。残っているものを直し方を添えて並べる(空なら残っていない)。ブランチ外の作業があればそれだけを並べ、未 commit は無いときにだけ見る。
+ *  tip が書く先に含まれることは呼び手が先に確かめる。branch・stash・merge と HEAD の書き出しは作業台の言い方で、ほかは完了の門と同じ言い方で
+ *  名指す。書く先の branch が無い作りかけは一般則で判じない(ADR 0382 決定6)。 */
 export function humanWorkLeft(read: WorkbenchRead): string[] {
   const { at, target, tip } = read;
   if (tip === undefined) return unfinishedWorkLeft(read);
@@ -100,16 +101,19 @@ export function humanWorkLeft(read: WorkbenchRead): string[] {
   const strays: string[] = [];
   const others: string[] = [];
   let headLeft: string[] = [];
-  for (const item of workBeyondTarget(read, tip)) {
-    if (item.kind === "head") headLeft = [`its HEAD is not on ${target} — check out ${target} there`];
-    else if (item.kind === "operation") operations.push(item.operation === "merge" ? mergeLeft(target) : describeBeyondBranch(item, target));
+  const { items, reached } = workBeyondTarget(read, tip);
+  if (items.length === 0) return boardViewStatus(at, tip, read.verified).length > 0 ? [`it has uncommitted changes — commit them on ${target} or discard them`] : [];
+  for (const item of items) {
+    if (item.kind === "head") {
+      const bring = item.sha === undefined || reached(item.sha) ? "" : ` and ${bringOntoIt(item.sha)}`;
+      headLeft = [`its HEAD is not on ${target} — check out ${target} there${bring}`];
+    } else if (item.kind === "operation") operations.push(item.operation === "merge" ? mergeLeft(target) : describeBeyondBranch(item, target));
     else if (item.kind === "ref" && item.ref.startsWith("refs/heads/")) strays.push(item.ref.slice("refs/heads/".length));
     else if (item.kind === "stash" || (item.kind === "ref" && item.ref === "refs/stash")) strays.push("the stash");
     else others.push(describeBeyondBranch(item, target));
   }
-  const uncommitted = boardViewStatus(at, tip, read.verified).length > 0 ? [`it has uncommitted changes — commit them on ${target} or discard them`] : [];
   // stash の段は1つに言う —— 直し方が同じ
-  return [...operations, ...uncommitted, ...headLeft, ...straysLeft([...new Set(strays)], target), ...others];
+  return [...operations, ...headLeft, ...straysLeft([...new Set(strays)], target), ...others];
 }
 
 const mergeLeft = (target: string) => `a merge is in progress — commit it on ${target} or run \`git merge --abort\``;
@@ -118,8 +122,8 @@ const straysLeft = (strays: string[], target: string) =>
   strays.length === 0 ? [] : [`${strays.join(", ")} ${strays.length > 1 ? "hold" : "holds"} commits that ${target} does not have — merge them into ${target}, or delete them`];
 
 /** 作業台のブランチ外の作業(ADR 0481 決定1・2)—— task の checkout と同じ読み手と判定の核に、作業台の引数を渡す: 到達は書く先の今の値から数え、
- *  HEAD は書く先を指す symref。 */
-function workBeyondTarget({ at, target, targetSha, verified, own = verified }: WorkbenchRead, tip: string): BeyondBranchItem[] {
+ *  HEAD は書く先を指す symref。`reached` は、起点の sha が書く先の今の値から辿れるか。 */
+function workBeyondTarget({ at, target, targetSha, verified, own = verified }: WorkbenchRead, tip: string): { items: BeyondBranchItem[]; reached: (sha: string) => boolean } {
   const read = untrustedRead({ path: at, noun: "the workbench" });
   const origins = originsOf(read);
   const refs = [...origins.refs];
@@ -127,10 +131,10 @@ function workBeyondTarget({ at, target, targetSha, verified, own = verified }: W
   // #3826: object の無い sha を指す ref は、どの名前でも読めない作業台
   const broken = refs.find(([, sha]) => !held.has(sha));
   if (broken) throw new WorkbenchGitError(at, `${broken[0]} points at ${broken[1]}, which its object store does not have`, {});
-  const types = objectTypes(verified, [...origins.refs.values(), ...origins.stash], read.deadline);
+  const types = objectTypes(verified, [...origins.refs.values(), ...origins.stash, ...(origins.head.sha ? [origins.head.sha] : [])], read.deadline);
   // ADR 0481 決定6: 盤面が書いた ref は名前と値で外す —— 盤面が書く値はどれも名前の場所の object なので、人間が commit を置いた ref は数える。
   // 書く先の branch は、呼び手が判じた tip のままなら外す
-  const boardRefs = refs.filter(([ref, sha]) => (ref === `refs/heads/${target}` ? sha === tip : isBoardWritten(ref) && types.has(sha))).map(([ref, value]) => ({ ref, value }));
+  const boardRefs = refs.filter(([ref, sha]) => (ref === `refs/heads/${target}` ? sha === tip : copiesNamedPlace(ref) && types.has(sha))).map(([ref, value]) => ({ ref, value }));
   let inTarget: Set<string> | undefined;
   const reached = (sha: string): boolean => {
     const type = types.get(sha);
@@ -141,11 +145,12 @@ function workBeyondTarget({ at, target, targetSha, verified, own = verified }: W
     return inTarget.has(sha);
   };
   // linked worktree を当てるかは #4507 が決める
-  return beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.symref === `refs/heads/${target}` }).filter(({ kind }) => kind !== "linked_worktree");
+  const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.symref === `refs/heads/${target}` }).filter(({ kind }) => kind !== "linked_worktree");
+  return { items, reached };
 }
 
-/** 盤面が作業台に書く ref の名前。`refs/remotes/` は盤面でなく人間の clone か fetch が書くが、名前の場所にある値の写しなら失う作業ではない。 */
-const isBoardWritten = (ref: string) =>
+/** 名前の場所にある値を写す ref の名前 —— 値が名前の場所にある間は、失う作業ではない。`refs/remotes/` は人間の clone か fetch が、ほかは盤面が書く。 */
+const copiesNamedPlace = (ref: string) =>
   ref === REFUSED_ONCE || ref === HANDOFF_SEED_REF || [`refs/heads/${BOARD_BRANCHES}/`, INCOMING_REFS, "refs/remotes/"].some((under) => ref.startsWith(under));
 
 /** 作業台の起点。reflog だけ残って `refs/stash` の無い stash は「無い」のでなく壊れた ref(#3826)。 */

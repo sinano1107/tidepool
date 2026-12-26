@@ -33,7 +33,7 @@ export function beyondBranch(origins: CheckoutOrigins, reached: (sha: string) =>
   // 進行中の操作が先 —— 止まった rebase の最初の直し方は、HEAD を戻すことでなく rebase を終えるか止めること
   const items: BeyondBranchItem[] = origins.operations.map(({ operation }) => ({ kind: "operation", operation }));
   if (!headOn(origins.head)) items.push({ kind: "head", ...origins.head });
-  for (const [ref, sha] of originRefs(origins, origins.stash, boardRefs)) {
+  for (const [ref, sha] of originRefs(origins, origins.stash, writtenValues(boardRefs))) {
     if (!reached(sha)) items.push({ kind: "ref", ref, sha });
   }
   origins.stash.forEach((sha, entry) => {
@@ -43,12 +43,15 @@ export function beyondBranch(origins: CheckoutOrigins, reached: (sha: string) =>
   return items;
 }
 
+/** 盤面が書いた ref の名前 → 値。 */
+const writtenValues = (boardRefs: readonly BoardRef[]) => new Map(boardRefs.map(({ ref, value }) => [ref, value]));
+
 /** 起点として数える ref(名前の順 —— 拒否文が、worker が書いた順や packed-refs の行の順に依らない): 盤面が書いた ref は名前と値が合う間外し
  *  (ADR 0481 決定6)、`refs/stash` の値が stash の一番上の entry なら entry として1度だけ数える。 */
-function originRefs({ refs }: GitDirOrigins, stash: readonly string[], boardRefs: readonly BoardRef[]): [string, string][] {
+function originRefs({ refs }: GitDirOrigins, stash: readonly string[], written: ReadonlyMap<string, string>): [string, string][] {
   return [...refs]
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .filter(([ref, sha]) => !boardRefs.some((board) => board.ref === ref && board.value === sha) && !(ref === "refs/stash" && stash[0] === sha));
+    .filter(([ref, sha]) => written.get(ref) !== sha && !(ref === "refs/stash" && stash[0] === sha));
 }
 
 /** ADR 0481 決定4: tip から辿れない起点の値(sha ごとに1度、最初に名指した起点の名前つき)—— 取り置きが ref を書くもの。判定(`beyondBranch`)と
@@ -58,9 +61,10 @@ export function unreachedOrigins(origins: CheckoutOrigins, reached: (sha: string
   const keep = (sha: string | undefined, holds: string, worktree?: string) => {
     if (sha !== undefined && !reached(sha) && !kept.some((origin) => origin.sha === sha)) kept.push({ sha, holds, ...(worktree !== undefined && { worktree }) });
   };
+  const written = writtenValues(boardRefs);
   const walk = (dir: GitDirOrigins, where: string, worktree?: string) => {
     keep(dir.head.sha, `${where}HEAD`, worktree);
-    for (const [ref, sha] of originRefs(dir, origins.stash, boardRefs)) keep(sha, `${where}${ref}`, worktree);
+    for (const [ref, sha] of originRefs(dir, origins.stash, written)) keep(sha, `${where}${ref}`, worktree);
     for (const { operation, shas } of dir.operations) for (const sha of shas) keep(sha, `${where}the ${operation} in progress`, worktree);
   };
   walk(origins, "");
@@ -69,8 +73,12 @@ export function unreachedOrigins(origins: CheckoutOrigins, reached: (sha: string
   return kept;
 }
 
+/** HEAD だけが持つ commit の運び方 —— 門と作業台の入口が同じ文を使う(ADR 0481 決定3)。 */
+export const bringOntoIt = (sha: string) => `bring onto it the commits you need from ${sha} (\`git merge\` or \`git cherry-pick\`)`;
+
 /** ADR 0481 決定3: 当たった項目を名指す事実(`fact`)と直し方(`fix`)—— 同じ項目は門でも作業台の入口でも取り置きの question でも同じ言い方をし、
- *  人間に向ける question は直し方を見せない。`branch` は書く先。 */
+ *  人間に向ける question は直し方を見せない。例外は作業台の入口の merge・branch・stash と HEAD の書き出しで、`humanWorkLeft`(src/workbench.ts)が
+ *  作業台の言い方をする。`branch` は書く先。 */
 export function beyondBranchWording(item: BeyondBranchItem, branch: string, linkedPath?: string | null): { fact: string; fix: string } {
   switch (item.kind) {
     case "head":
@@ -78,7 +86,7 @@ export function beyondBranchWording(item: BeyondBranchItem, branch: string, link
         ? { fact: `HEAD is on ${item.symref}, which has no commit`, fix: `check out ${branch} (\`git checkout ${branch}\`) and commit your work there` }
         : {
             fact: `HEAD is ${item.symref ? `on ${item.symref}` : "detached"} at ${item.sha}, not at the tip of ${branch}`,
-            fix: `check out ${branch} (\`git checkout ${branch}\`) and bring onto it the commits you need from ${item.sha} (\`git merge\` or \`git cherry-pick\`)`,
+            fix: `check out ${branch} (\`git checkout ${branch}\`) and ${bringOntoIt(item.sha)}`,
           };
     case "ref":
       return {

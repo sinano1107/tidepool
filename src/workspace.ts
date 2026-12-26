@@ -2113,7 +2113,7 @@ function judgeOnDisk(named: WorkspaceConfig, at: string, target: string, carried
       if (seed && judged?.tip && judged.tip !== seed && judged.tip === workbenchAnswer(at, "rev-parse", "--verify", "--quiet", HANDOFF_SEED_REF) && humanWorkLeft(judged).length === 0) {
         const origins = readCheckoutOrigins(untrustedRead(place));
         const boardOnly = [...origins.refs.keys()].every((ref) => ref === HANDOFF_SEED_REF || ref === `refs/heads/${target}` || ref.startsWith(`refs/heads/${BOARD_BRANCHES}/`));
-        if (boardOnly && origins.worktrees.length === 0 && origins.operations.length === 0) return { kind: "nothing" };
+        if (boardOnly && origins.worktrees.length === 0) return { kind: "nothing" };
       }
       return owner;
     });
