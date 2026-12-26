@@ -297,7 +297,7 @@ it("registry が読めない盤面の起動は組み立てを拒まず、騒い�
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
 
   const options = await buildServerOptions({ ...composition(), registryDir, workspaceName: "tidepool", defaultAgentName: "deckhand" }, db);
-  options.boardCallers?.(asBoardCall(async () => null));
+  options.boardCallers?.(asBoardCall(async () => null), async () => {});
   // boot の一斉検査は列挙の失敗を握ってログに落とす(sweepBoardStateOverlap)
   expect(() => options.boardState!.listWorkspaces()).toThrow(RegistryUnreadableError);
 
@@ -396,7 +396,7 @@ it("ServerOptions の任意フィールドは authority を除いて全て組み
   // Board call を撃つ口は Board call の口を受け取って組まれる(ADR 0136)ので、組んだ
   // 結果のキーも「組み立てられた」に数える —— 数えなければ、そこに落ちた口を見逃す。
   const built = await buildOptions(composition());
-  const emitted = new Set([...Object.keys(built), ...Object.keys(built.boardCallers?.(asBoardCall(async () => null)) ?? {})]);
+  const emitted = new Set([...Object.keys(built), ...Object.keys(built.boardCallers?.(asBoardCall(async () => null), async () => {}) ?? {})]);
   // 意図的な不在は `authority` だけ(ADR 0012 / issue #36 の `resolveAuthority` に
   // 置換済み)。**この期待値は src ではなくここに置く** — 除外を1つ増やすことは
   // 「その口は本番で永久に立たない」という宣言であり、#172 と同じ穴を開け直す
@@ -574,7 +574,7 @@ it("codex の Harness の封じ込め能力の検査は、Codex 自身の prefli
   const options = await buildOptions({ ...composition(), registryDir, workspaceName: "tidepool" });
 
   // composition() は codexOnPath: false —— probe を起こさず PATH の不在を答えるのは Codex の preflight だけ
-  expect(await options.boardCallers?.(asBoardCall(async () => null)).harnessContainment?.("codex")).toEqual({
+  expect(await options.boardCallers?.(asBoardCall(async () => null), async () => {}).harnessContainment?.("codex")).toEqual({
     available: false,
     reason: "Codex containment preflight failed: codex was not found on PATH when the board started",
   });
@@ -625,7 +625,7 @@ it("registry があるとき、各口には対応する解決子が刺さって�
     workspaceName: "derived",
     defaultAgentName: "deckhand",
   });
-  const callers = options.boardCallers?.(asBoardCall(async () => null));
+  const callers = options.boardCallers?.(asBoardCall(async () => null), async () => {});
 
   // workspaceConfig: 盤面自身の workspace 名で解決され、path 省略なら
   // workspacesDir 由来に落ちる(ADR 0018)—— 名前と基底ディレクトリの両方を通す

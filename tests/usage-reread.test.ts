@@ -1,0 +1,192 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { ClaudeDraftClient } from "../src/claude-draft-client.js";
+import { type ProviderUsageWindow, reportProviderUsage } from "../src/throttle.js";
+import { boardCallStream, CLI_ENVELOPE_USAGE, healthyUsageText } from "./fakes.js";
+import { api, type BootOptions, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeIssueWorkspace, questions, queueWork, type Tidepool } from "./harness.js";
+
+/** 人間が待つ Board call(issue の検査・AI 下書き)の使用量の門を、盤面ごと組んで言う(ADR 0530)。門は本物の `ClaudeDraftClient` の中に
+ *  あるので、偽の `DraftClient` では通らない。窓の導き方と断る文は tests/derived-window-state.test.ts、読み直す条件は
+ *  tests/claude-draft-client.test.ts が言う。 */
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+let t: Tidepool;
+afterEach(async () => {
+  await t?.stop();
+  vi.restoreAllMocks();
+});
+
+const TASK_DRAFT = { title: "drafted", purpose: "p", completion_criteria: "c" };
+const PASSED = { ok: true };
+
+/** 本物の `ClaudeDraftClient` を持つ盤面。model は `answer` を返す。`readsAtCall` は、撃った CLI ごとの、その時までに使用量を読んだ回数。 */
+async function boot(answer: unknown, options: BootOptions = {}) {
+  const readsAtCall: number[] = [];
+  t = await bootTidepool({
+    ...options,
+    boardCallers: ({ db, clock }, rereadUsage) => ({
+      draftClient: new ClaudeDraftClient({
+        db,
+        now: () => clock.now(),
+        rereadUsage,
+        exec: async () => {
+          readsAtCall.push(reads.mock.calls.length);
+          return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify(answer) });
+        },
+      }),
+    }),
+  });
+  const reads = vi.spyOn(t.worker, "checkUsage");
+  return { reads, readsAtCall };
+}
+
+/** issue つきの登録ができる盤面。 */
+async function bootWithIssue(answer: unknown, options: BootOptions = {}) {
+  const { workspace } = await makeIssueWorkspace("tidepool");
+  const board = await boot(answer, { ...options, workspace });
+  t.github.scriptIssue(49, { title: "fix the tide chart", body: "steps", comments: [] });
+  return board;
+}
+
+function record(status: "observed" | "unobservable", windows: ProviderUsageWindow[] = []) {
+  reportProviderUsage(t.db, { provider: "anthropic", status, plan: null, cliVersion: null, observedAt: t.clock.now(), windows });
+}
+const session = (usedPercent: number, resetsAt: Date): ProviderUsageWindow => ({ window: "session", model: null, usedPercent, durationMs: 5 * HOUR, resetsAt });
+const fromNow = (ms: number) => new Date(t.clock.now().getTime() + ms);
+
+const registerIssue = () => api(t.baseUrl, "POST", "/api/tasks", { type: "work", github_issue_number: 49, workspace: "tidepool" });
+const draft = () => api(t.baseUrl, "POST", "/api/tasks/draft", { dump: "dump" });
+const pause = () => api(t.baseUrl, "POST", "/api/pause", { paused: true });
+const usageStatus = async () => (await api(t.baseUrl, "GET", "/api/pause")).json.providerUsage[0].status;
+/** 契機の poll は応答の後に走る。 */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+it("閉じた窓の記録のまま候補が無い盤面で、issue つきの登録は再開時刻を言って断られ、時計がそこを過ぎれば使用量を読まずに通る", async () => {
+  const { reads } = await bootWithIssue(PASSED);
+  await pause();
+  record("observed", [session(100, fromNow(2 * HOUR))]);
+  const reopens = fromNow(2 * HOUR).toISOString();
+
+  const refused = await registerIssue();
+  expect(refused.status).toBe(503);
+  expect(refused.json.error).toContain(`draft not made: the Anthropic window is closed until ${reopens}`);
+
+  await t.clock.advance(2 * HOUR);
+  expect((await registerIssue()).status).toBe(201);
+  expect(reads).not.toHaveBeenCalled();
+});
+
+it.each<[string, () => Promise<unknown>]>([
+  ["候補の無い", async () => {}],
+  ["Pause 中の", pause],
+  [
+    "slot が使用中の",
+    async () => {
+      const busy = queueWork(t, "busy");
+      await t.clock.advance(HOUR);
+      expect(t.worker.started.map(({ id }) => id)).toEqual([busy.id]);
+    },
+  ],
+])("使用量が観測できなかった記録を持つ%s盤面で、issue つきの登録は使用量を1回読み直してから検査を撃ち、通る", async (_, arrange) => {
+  const { reads, readsAtCall } = await bootWithIssue(PASSED);
+  await arrange();
+  record("unobservable");
+  reads.mockClear();
+
+  expect((await registerIssue()).status).toBe(201);
+
+  expect(readsAtCall).toEqual([1]);
+  expect(await usageStatus()).toBe("observed");
+});
+
+it("読み直しが 401 を確定したら、認証の question が1枚立ち、登録はその回答待ちを言って断られる。開いている間の次の登録は使用量を読まない", async () => {
+  const { reads, readsAtCall } = await bootWithIssue(PASSED, { cliAuth: async () => ({ status: "unauthorized", reason: "API returned 401" }) });
+  t.worker.scriptUsage(null);
+  record("unobservable");
+
+  for (let i = 0; i < 2; i += 1) {
+    const refused = await registerIssue();
+    expect(refused.status).toBe(503);
+    expect(refused.json.error).toContain("the question about anthropic authentication is waiting for an answer");
+  }
+
+  expect(await questions(t)).toHaveLength(1);
+  expect(reads).toHaveBeenCalledTimes(1);
+  expect(readsAtCall).toEqual([]);
+});
+
+it("下書きの読み直しと pickup の読みが重なれば、使用量の画面は1回しか起きず、両方がその答えで進む", async () => {
+  const { reads } = await boot(TASK_DRAFT);
+  record("unobservable");
+  let answer!: (screen: string) => void;
+  reads.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  const waiting = queueWork(t, "waiting");
+  await t.clock.advance(HOUR);
+  expect(reads).toHaveBeenCalledTimes(1);
+
+  const drafted = draft();
+  await settled();
+  answer(healthyUsageText(t.clock.now()));
+
+  expect((await drafted).status).toBe(200);
+  await settled();
+  expect(t.worker.started.map(({ id }) => id)).toEqual([waiting.id]);
+  expect(reads).toHaveBeenCalledTimes(1);
+});
+
+it("読みが失敗しても残らず、次の下書きは新しく読む", async () => {
+  const { reads } = await boot(TASK_DRAFT);
+  record("unobservable");
+  reads.mockRejectedValueOnce(new Error("the usage screen crashed"));
+
+  expect(await draft()).toMatchObject({ status: 503, json: { error: "draft not made: the usage screen crashed" } });
+  expect((await draft()).status).toBe(200);
+  expect(reads).toHaveBeenCalledTimes(2);
+});
+
+it("読み直しも、別の窓になった Spend-down を失効させ、未確定の Spend-down を観測した窓に結ぶ", async () => {
+  await boot(TASK_DRAFT);
+  record("observed", [session(10, fromNow(HOUR))]);
+  for (const window of ["session", "week"]) await api(t.baseUrl, "POST", "/api/spend-down", { provider: "anthropic", window, active: true });
+  record("unobservable");
+  await t.clock.advance(2 * HOUR);
+
+  expect((await draft()).status).toBe(200);
+
+  // 観測した week のリセットは2日後(`healthyUsageText`)
+  expect((await api(t.baseUrl, "GET", "/api/pause")).json.spendDown.anthropic).toEqual({
+    session: null,
+    week: { activatedAt: expect.any(String), resetsAt: fromNow(48 * HOUR).toISOString() },
+  });
+});
+
+it.each<[string, () => Promise<{ status: number }>, unknown, number]>([
+  ["AI 下書き", draft, TASK_DRAFT, 200],
+  ["検査で断られた登録", registerIssue, { ok: false, missing: "criteria", suggested_comment: "add them" }, 422],
+])("観測不能で候補が待つ盤面で、%s の読み直しが観測できれば、毎時のティックを待たずに候補が拾われる", async (_, call, answer, status) => {
+  await bootWithIssue(answer);
+  const waiting = queueWork(t, "waiting");
+  t.worker.scriptUsage(null);
+  await t.clock.advance(HOUR);
+  expect(t.worker.started).toEqual([]);
+  t.worker.scriptUsage(healthyUsageText(t.clock.now()));
+
+  expect((await call()).status).toBe(status);
+
+  await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toEqual([waiting.id]));
+});
+
+it("queue の行は、時計が窓の再開時刻を過ぎれば、使用量を読まずに skipped でなくなる", async () => {
+  const { reads } = await boot(TASK_DRAFT);
+  await pause();
+  const waiting = queueWork(t, "waiting");
+  record("observed", [session(100, fromNow(HOUR))]);
+  const row = async () => {
+    const queue = (await api(t.baseUrl, "GET", "/api/queue")).json;
+    return { status: queue.tasks.find(({ id }: { id: string }) => id === waiting.id).status, windows: queue.providerUsage[0].windows.length };
+  };
+
+  expect(await row()).toEqual({ status: "skipped", windows: 1 });
+  await t.clock.advance(HOUR);
+  expect(await row()).toEqual({ status: "todo", windows: 0 });
+  expect(reads).not.toHaveBeenCalled();
+});

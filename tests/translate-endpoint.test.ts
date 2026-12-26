@@ -127,11 +127,9 @@ it("throttled 中の応答は throttled と区別できる", async () => {
       {
         window: "session",
         model: null,
-        usedPercent: 50,
+        usedPercent: 100,
         durationMs: 5 * 60 * 60 * 1000,
         resetsAt: new Date(now.getTime() + 60 * 60 * 1000),
-        throttled: true,
-        resumesAt: new Date(now.getTime() + 30 * 60 * 1000),
       },
     ],
   });

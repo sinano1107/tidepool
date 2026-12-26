@@ -31,11 +31,9 @@ function throttleAnthropic(db: Db): void {
       {
         window: "session",
         model: null,
-        usedPercent: 50,
+        usedPercent: 100,
         durationMs: 5 * 60 * 60 * 1000,
         resetsAt: new Date(NOW.getTime() + 60 * 60 * 1000),
-        throttled: true,
-        resumesAt: new Date(NOW.getTime() + 30 * 60 * 1000),
       },
     ],
   });

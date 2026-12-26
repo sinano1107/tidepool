@@ -61,7 +61,7 @@ import { removeTree } from "../src/remove-tree.js";
 import { type AttributionClient, type BehaviorDraftClient, completeRca } from "../src/retrospective.js";
 import { completeRoutingReview, judgmentKey, type RegistryAgent, type RoutingObject } from "../src/routing-review.js";
 import { HOURLY, type TaskExecutionCandidates } from "../src/scheduler.js";
-import { type ServerOptions, startServer } from "../src/server.js";
+import { type BoardCallers, type ServerOptions, startServer } from "../src/server.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import type { Slot } from "../src/slot.js";
 import { claudeSubagents, codexSubagents } from "../src/subagent-ledger.js";
@@ -319,6 +319,8 @@ export interface BootOptions {
   /** The LLM draft seam (issue #12). Absent (the default) — same as no LLM
    *  configured, matching the "LLM outage" fallback path. */
   draftClient?: DraftClient;
+  /** 盤面の db と時計で組む Board call の口 —— 使用量の門を通る本物の client を載せるテスト用。 */
+  boardCallers?: (board: { db: Db; clock: FakeClock }, rereadUsage: () => Promise<void>) => BoardCallers;
   /** The display-time translation seam (issue #47). Absent (the default) —
    *  same "unreachable" posture as no draftClient configured. */
   translationClient?: TranslationClient;
@@ -481,6 +483,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     // directly, otherwise wrap the static snapshot
     registryCandidates: normalizeCandidates(options.registryCandidates),
     draftClient: options.draftClient,
+    boardCallers: options.boardCallers && ((_call, rereadUsage) => options.boardCallers!({ db, clock }, rereadUsage)),
     translationClient: options.translationClient,
     allocationClient: options.allocationClient,
     attributionClient: options.attributionClient,

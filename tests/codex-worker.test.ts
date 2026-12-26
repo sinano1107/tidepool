@@ -3153,7 +3153,7 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     expect(listBoard(f.db).find((candidate) => candidate.question_quarantine_kind === "providerAuth")?.purpose).toContain(reason);
     expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")?.payload).toMatchObject({ usage_recheck: { result: "unreadable", reason } });
     expect(probe).toHaveBeenCalledOnce();
-    expect(getProviderUsage(f.db)).toEqual([]);
+    expect(getProviderUsage(f.db, new Date())).toEqual([]);
   });
 
   it.each([
@@ -3348,7 +3348,7 @@ describe("上限到達による中断は exit の直後に読み直した使用�
   it("満杯と認めた読み直しは Throttle の状態に書かない(ADR 0261 決定4 / ADR 0104 決定3)", async () => {
     const { f } = await exitAfter("codex-capped-no-throttle", observed(windowAt("primary", 100)));
 
-    expect(getProviderUsage(f.db)).toEqual([]);
+    expect(getProviderUsage(f.db, new Date())).toEqual([]);
   });
 });
 

@@ -51,7 +51,7 @@ async function translateFragments(
   }
   const misses = [...new Set(sources)].filter((source) => !translated.has(source));
   for (let at = 0; at < misses.length; at += TRANSLATION_FRAGMENTS_PER_CALL) {
-    if (isAnthropicBoardCallBlocked(db)) return { status: "throttled" };
+    if (isAnthropicBoardCallBlocked(db, now())) return { status: "throttled" };
     const chunk = misses.slice(at, at + TRANSLATION_FRAGMENTS_PER_CALL);
     const answer = await client.translate(chunk, language).catch((err: unknown) => {
       if (err instanceof BoardCallUsageError) recordBoardCall(db, "translation", err.setting, err.usage, now(), chunk.length, err);

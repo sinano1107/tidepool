@@ -5130,19 +5130,17 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
           usedPercent: 50,
           durationMs: 5 * 60 * 60 * 1000,
           resetsAt: new Date(observedAt.getTime() + 60 * 60 * 1000),
-          throttled: false,
-          resumesAt: null,
         },
       ],
     });
-    const before = getProviderUsage(db);
+    const before = getProviderUsage(db, observedAt);
     expect(before[0]?.observedAt).toBe("2026-08-24T13:00:00.000Z");
     processes[0]!.stdout.write(CAP_STREAM);
 
     emitExit(1, null);
     await vi.waitFor(() => expect(slot.currentTaskId).toBeNull());
 
-    expect(getProviderUsage(db)).toEqual(before);
+    expect(getProviderUsage(db, observedAt)).toEqual(before);
   });
 
   it("401 の envelope は従来どおり認証 quarantine に落ち、上限到達とは混ざらない", async () => {

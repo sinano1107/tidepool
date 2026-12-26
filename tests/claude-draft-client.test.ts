@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
-import { CliAuthError, RowRefusalError } from "../src/cli-auth.js";
-import { openDb } from "../src/db.js";
+import { CliAuthError, quarantineCliAuthForProvider, RowRefusalError } from "../src/cli-auth.js";
+import { type Db, openDb } from "../src/db.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { reportProviderUsage } from "../src/throttle.js";
-import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE } from "./fakes.js";
+import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE, noUsageReread } from "./fakes.js";
 
 const db = openDb(":memory:");
 const NOW = new Date("2026-10-02T00:00:00Z");
@@ -20,6 +20,7 @@ describe("ClaudeDraftClient", () => {
       risk_flag: false,
     });
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: draftJson }),
     });
@@ -43,6 +44,7 @@ describe("ClaudeDraftClient", () => {
       completion_criteria: "dashboard shows a live moisture reading",
     });
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () =>
         boardCallStream({
@@ -60,6 +62,7 @@ describe("ClaudeDraftClient", () => {
 
   it("CLI 出力が JSON でない場合、draftTask は reject する(#12 の 503 フォールバック契約を守る)", async () => {
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: "sure, here's your task: not actually JSON" }),
     });
@@ -69,6 +72,7 @@ describe("ClaudeDraftClient", () => {
 
   it("エンベロープに result フィールド(文字列)が無い場合、draftTask は reject する", async () => {
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: 123 }),
     });
@@ -78,6 +82,7 @@ describe("ClaudeDraftClient", () => {
 
   it("CLI が is_error と共に返した result は、全 one-shot 呼び出し元へ診断として運ぶ(issue #306)", async () => {
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () =>
         boardCallStream({
@@ -107,7 +112,7 @@ describe("ClaudeDraftClient", () => {
   for (const [cause, envelope] of Object.entries(refusals)) {
     for (const [how, exec] of Object.entries(delivered)) {
       it(`${cause} が${how}で届くと、cause と撃った行を持つ行の拒否を投げる(ADR 0202 決定1)`, async () => {
-        const client = new ClaudeDraftClient({ db, exec: exec(envelope) });
+        const client = new ClaudeDraftClient({ ...noUsageReread, db, exec: exec(envelope) });
         const err = await client.draftTask("dump", "English").catch((e: unknown) => e);
         expect(err).toBeInstanceOf(RowRefusalError);
         expect(err).toMatchObject({ cause, provider: "anthropic", model: "claude-sonnet-5-6" });
@@ -117,6 +122,7 @@ describe("ClaudeDraftClient", () => {
 
   it("401 は今までどおり CliAuthError、それ以外の失敗は今の error のまま(ADR 0202)", async () => {
     const unauthorized = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () => {
         throw Object.assign(new Error("Command failed"), { stdout: boardCallStream({ is_error: true, api_error_status: 401, result: "expired" }) });
@@ -124,12 +130,13 @@ describe("ClaudeDraftClient", () => {
     });
     await expect(unauthorized.draftTask("dump", "English")).rejects.toBeInstanceOf(CliAuthError);
     const failed = Object.assign(new Error("Command failed"), { stdout: boardCallStream({ is_error: true, api_error_status: 500 }) });
-    const broken = new ClaudeDraftClient({ db, exec: async () => { throw failed; } });
+    const broken = new ClaudeDraftClient({ ...noUsageReread, db, exec: async () => { throw failed; } });
     await expect(broken.draftTask("dump", "English")).rejects.toBe(failed);
   });
 
   it("必須フィールド(title/purpose/completion_criteria)が欠けている場合、draftTask は reject する", async () => {
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () =>
         boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ title: "set up the greenhouse sensor" }) }),
@@ -141,6 +148,7 @@ describe("ClaudeDraftClient", () => {
   it("RegistryCandidates が渡されている場合、プロンプトに assignee/workspace 候補名が埋め込まれる", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       candidates: {
         assignees: ["reef-crab", "deckhand"],
@@ -169,6 +177,7 @@ describe("ClaudeDraftClient", () => {
   it("下書きは work のフォームを埋めるので、Known assignees に組み込み agent に解決される名前を出さない(ADR 0235 決定2)", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       candidates: { assignees: ["deckhand", "fugu", "human"], builtIns: ["fugu"], workspaces: ["tidepool"], icons: {} },
       exec: async (_command, args, _env, input) => {
@@ -188,6 +197,7 @@ describe("ClaudeDraftClient", () => {
   it("advisor を閉じる env を渡す(Board call / ADR 0044)", async () => {
     const envs: NodeJS.ProcessEnv[] = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, _args, env) => {
         envs.push(env);
@@ -207,6 +217,7 @@ describe("ClaudeDraftClient", () => {
   it("draftTask: プロンプトにフラグメント保存 + 指定言語での散文指示が注入される(issue #46)", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -230,6 +241,7 @@ describe("ClaudeDraftClient", () => {
   it("draftTask: 言語設定を変えるとプロンプトに注入される言語名も変わる", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -249,6 +261,7 @@ describe("ClaudeDraftClient", () => {
   it("下書きの3用途は、表の anthropic × economy の最安の行の --model / --effort で spawn する(ADR 0192)", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -273,6 +286,7 @@ describe("ClaudeDraftClient", () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const board = openDb(":memory:");
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db: board,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -299,6 +313,7 @@ describe("ClaudeDraftClient", () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const board = openDb(":memory:");
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db: board,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -330,15 +345,15 @@ describe("ClaudeDraftClient", () => {
       cliVersion: null,
       observedAt: NOW,
       windows: [
-        { window: "sonnet", model: "claude-sonnet-5-6", usedPercent: 100, durationMs: 3_600_000, resetsAt: later, throttled: true, resumesAt: later },
+        { window: "sonnet", model: "claude-sonnet-5-6", usedPercent: 100, durationMs: 3_600_000, resetsAt: later },
       ],
     });
 
-    await expect(new ClaudeDraftClient({ db: noRow, exec }).draftTask("dump", "English")).rejects.toThrow(
+    await expect(new ClaudeDraftClient({ ...noUsageReread, db: noRow, exec }).draftTask("dump", "English")).rejects.toThrow(
       "draft not made: the board's execution-setting table has no row for anthropic / economy",
     );
-    await expect(new ClaudeDraftClient({ db: closed, exec }).draftTask("dump", "English")).rejects.toThrow(
-      "draft not made: the Anthropic window is closed",
+    await expect(new ClaudeDraftClient({ ...noUsageReread, now: () => NOW, db: closed, exec }).draftTask("dump", "English")).rejects.toThrow(
+      "draft not made: the Anthropic window is closed until 2026-10-02T01:00:00.000Z",
     );
     expect(calls).toEqual([]);
   });
@@ -359,9 +374,11 @@ describe("ClaudeDraftClient", () => {
       plan: null,
       cliVersion: null,
       observedAt: NOW,
-      windows: [{ window: "haiku", model: "haiku", usedPercent: 100, durationMs: 3_600_000, resetsAt: later, throttled: true, resumesAt: later }],
+      windows: [{ window: "haiku", model: "haiku", usedPercent: 100, durationMs: 3_600_000, resetsAt: later }],
     });
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
+      now: () => NOW,
       db: board,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -377,6 +394,7 @@ describe("ClaudeDraftClient", () => {
   it("--max-turns 1 を指定する(MCPツールを持たない単発JSON生成のため)", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -400,6 +418,7 @@ describe("ClaudeDraftClient", () => {
   it("--tools \"\" を渡してツール面を空と宣言する(ADR 0062 決定1)", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -419,6 +438,7 @@ describe("ClaudeDraftClient", () => {
   it("draftTask と inspectIssue は、用途に依らない盤面の system prompt を --system-prompt で渡す(ADR 0296 決定6)", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -439,6 +459,7 @@ describe("ClaudeDraftClient", () => {
   it("draftTask / draftCompletion / inspectIssue は --safe-mode と --setting-sources \"\" を指定し、ボードの起動ディレクトリと host の設定の層を拾わない(ADR 0303 決定1)", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: answerExec(async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -463,6 +484,7 @@ describe("ClaudeDraftClient", () => {
   it("draftTask: 子の文脈(親の title/purpose/completion_criteria・兄弟 title・分解理由)がプロンプトに注入される(issue #129)", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -495,6 +517,7 @@ describe("ClaudeDraftClient", () => {
   it("draftTask: context が無いプロンプトには子の文脈セクションが含まれない(ルート登録は今までどおり)", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -519,6 +542,7 @@ describe("ClaudeDraftClient", () => {
     });
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
@@ -546,6 +570,7 @@ describe("ClaudeDraftClient", () => {
 
   it("inspectIssue: 合格応答は ok:true だけで通り、JSON でない応答は reject する", async () => {
     const pass = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ ok: true }) }),
     });
@@ -554,6 +579,7 @@ describe("ClaudeDraftClient", () => {
     });
 
     const garbage = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: "not json at all" }),
     });
@@ -562,6 +588,7 @@ describe("ClaudeDraftClient", () => {
 
   it("inspectIssue: ok:false なのに missing / suggested_comment を欠く応答は reject する(不合格は必ずサジェストを運ぶ — issue #49 設計点4)", async () => {
     const missingFields = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ ok: false }) }),
     });
@@ -570,6 +597,7 @@ describe("ClaudeDraftClient", () => {
     ).rejects.toThrow();
 
     const missingComment = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () =>
         boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ ok: false, missing: "no criteria" }) }),
@@ -578,4 +606,57 @@ describe("ClaudeDraftClient", () => {
       missingComment.inspectIssue({ title: "t", body: "b", comments: [] }),
     ).rejects.toThrow();
   });
+});
+
+// --- 観測できなかった記録は、撃つ前に1回読み直す(ADR 0530 決定3・4) ---
+
+const usageRecord = (board: Db, status: "observed" | "unobservable") =>
+  void reportProviderUsage(board, { provider: "anthropic", status, plan: null, cliVersion: null, observedAt: NOW, windows: [] });
+
+/** 使用量が観測できなかった記録を持つ盤面と、読み直しに `reread` を行う client。撃った CLI と読み直しを数える。 */
+function unreadableBoard(reread: (board: Db) => void, answer: unknown = {}) {
+  const board = openDb(":memory:");
+  usageRecord(board, "unobservable");
+  const count = { calls: 0, rereads: 0 };
+  const client = new ClaudeDraftClient({
+    db: board,
+    now: () => NOW,
+    rereadUsage: async () => {
+      count.rereads += 1;
+      reread(board);
+    },
+    exec: async () => {
+      count.calls += 1;
+      return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify(answer) });
+    },
+  });
+  return { board, client, count };
+}
+
+it.each<[string, unknown, (client: ClaudeDraftClient) => Promise<unknown>]>([
+  ["issue の検査", { ok: true }, (client) => client.inspectIssue({ title: "t", body: "b", comments: [] })],
+  ["task の下書き", { title: "t", purpose: "p", completion_criteria: "c" }, (client) => client.draftTask("dump", "English")],
+  ["完了の下書き", {}, (client) => client.draftCompletion("dump", "English")],
+])("%s は、使用量が観測できなかった記録を1回読み直し、観測できて窓が開いていれば撃つ", async (_, answer, call) => {
+  const { client, count } = unreadableBoard((board) => usageRecord(board, "observed"), answer);
+
+  await call(client);
+
+  expect(count).toEqual({ calls: 1, rereads: 1 });
+});
+
+it("読み直しても観測できなければ、CLI を起こさず、使用量が読めないことを言って断る", async () => {
+  const { client, count } = unreadableBoard(() => {});
+
+  await expect(client.draftTask("dump", "English")).rejects.toThrow("draft not made: Anthropic usage cannot be read");
+  expect(count).toEqual({ calls: 0, rereads: 1 });
+});
+
+it("読み直しが認証の Quarantine を立てたら、その question の回答待ちを言って断り、開いている間は読み直さない", async () => {
+  const { client, count } = unreadableBoard((board) => void quarantineCliAuthForProvider(board, "anthropic", NOW));
+  const refusal = "draft not made: the question about anthropic authentication is waiting for an answer";
+
+  await expect(client.draftTask("dump", "English")).rejects.toThrow(refusal);
+  await expect(client.draftTask("dump", "English")).rejects.toThrow(refusal);
+  expect(count).toEqual({ calls: 0, rereads: 1 });
 });

@@ -424,14 +424,14 @@ it("判定の段の最安の行の model 固有の窓だけが閉じていれば
   await object(t, entries[0].id, "do it properly");
   const row = { provider: "anthropic", tier: "frontier", model: "claude-opus-5-6", effort: "max", price_in: 5, price_out: 25 };
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", row })).status).toBe(200);
-  const resumesAt = new Date(t.clock.now().getTime() + HOUR);
+  const resetsAt = new Date(t.clock.now().getTime() + HOUR);
   reportProviderUsage(t.db, {
     provider: "anthropic",
     status: "observed",
     plan: null,
     cliVersion: null,
     observedAt: t.clock.now(),
-    windows: [{ window: "opus", model: "opus", usedPercent: 100, durationMs: HOUR, resetsAt: resumesAt, throttled: true, resumesAt }],
+    windows: [{ window: "opus", model: "opus", usedPercent: 100, durationMs: HOUR, resetsAt }],
   });
 
   await api(t.baseUrl, "POST", "/api/triage/close");
@@ -1282,26 +1282,19 @@ it("起草が撃って3回失敗すると、以後の tick では撃たない", 
   expect(s.draftsFailed()).toHaveLength(3);
 });
 
-/** Board call の model(fable)の窓を閉じる / 開ける(domain の盤面)。 */
-function reportFableWindowAt(db: Db, now: Date, throttled: boolean) {
-  const resumesAt = new Date(now.getTime() + HOUR);
-  reportProviderUsage(db, {
+it("throttle の間は起草を撃たず、失敗 event も書かず回数にも数えない。窓が開けば、使用量の記録が新しくならなくても撃つ", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+  // Board call の model(fable)の窓が、4つ目の tick でリセットされる
+  reportProviderUsage(s.db, {
     provider: "anthropic",
     status: "observed",
     plan: null,
     cliVersion: null,
-    observedAt: now,
-    windows: [
-      { window: "fable", model: "fable", usedPercent: throttled ? 100 : 10, durationMs: HOUR, resetsAt: resumesAt, throttled, resumesAt: throttled ? resumesAt : null },
-    ],
+    observedAt: s.now(),
+    windows: [{ window: "fable", model: "fable", usedPercent: 100, durationMs: 5 * HOUR, resetsAt: new Date(s.now().getTime() + 4 * HOUR) }],
   });
-}
-
-it("throttle の間は起草を撃たず、失敗 event も書かず回数にも数えない。窓が開けば撃つ", async () => {
-  const s = await draftable({ initial: PREFERENCE });
-  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
-  await s.commit();
-  reportFableWindowAt(s.db, s.now(), true);
 
   await s.tick();
   await s.tick();
@@ -1310,7 +1303,6 @@ it("throttle の間は起草を撃たず、失敗 event も書かず回数にも
   expect(s.behaviorDraftClient.calls).toHaveLength(1);
   expect(s.draftsFailed()).toHaveLength(1);
 
-  reportFableWindowAt(s.db, s.now(), false);
   await s.tick();
   await s.tick();
 
@@ -1480,16 +1472,14 @@ it("第2回の帰責が 401 で終わると Provider 認証の Quarantine が立
 
 /** Board call の model(fable)の窓を閉じる / 開ける。 */
 function reportFableWindow(t: Tidepool, throttled: boolean) {
-  const resumesAt = new Date(t.clock.now().getTime() + HOUR);
+  const resetsAt = new Date(t.clock.now().getTime() + HOUR);
   reportProviderUsage(t.db, {
     provider: "anthropic",
     status: "observed",
     plan: null,
     cliVersion: null,
     observedAt: t.clock.now(),
-    windows: [
-      { window: "fable", model: "fable", usedPercent: throttled ? 100 : 10, durationMs: HOUR, resetsAt: resumesAt, throttled, resumesAt: throttled ? resumesAt : null },
-    ],
+    windows: throttled ? [{ window: "fable", model: "fable", usedPercent: 100, durationMs: HOUR, resetsAt }] : [],
   });
 }
 
