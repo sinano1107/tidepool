@@ -181,6 +181,7 @@ export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {
   "Execution setting": "(d) 平叙の英語: provider / model / effort の組で、使う文が括弧でその組を言う",
   Workbench: "(d) human の読み手(management)の open_workbench が「the board があなたに作る checkout」と言い、他は同じ面で名前として出る",
   Cancel: "(d) 平叙の英語「取り消す」",
+  Dependency: "(d) 平叙の英語「依存」: issue がほかの issue の決着を待つ関係で、GitHub の issue の依存と同じ意味のまま読んで行為が変わらない",
   Seed: "(d) routing の材料と list_routing_shadow の文が、使う場所で seed が何か(受理された採点・人間が足した観測の行)を言う",
   Subagent: "(d) 平叙の英語: harness の subagent 機能。doctrine は adapter の機構の名前で言う(ADR 0157 決定2)",
   retry: "(d) 平叙の英語「やり直す」",

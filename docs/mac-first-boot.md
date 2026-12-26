@@ -82,6 +82,8 @@ credential in your browser — open that URL first. See
 [docs/human-surface-credential.md](human-surface-credential.md) for how to rotate it if you lose
 it.
 
+Push notifications are off until you set them up: see [docs/pwa-push-setup.md](pwa-push-setup.md).
+
 To stop the board, from the Mac:
 
 ```bash
