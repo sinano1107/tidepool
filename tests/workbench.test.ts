@@ -459,6 +459,18 @@ it("作業台の HEAD が `board/*` に居れば、回答は HEAD を名指し�
   expect(git(workbench, "status", "--porcelain")).toBe("");
 });
 
+// ADR 0481 決定6: 盤面が書いた ref は名前と値で外す —— 名前の場所に無い commit を人間が置いた `board/*` は外さない
+it("書く先に取り込むものが無くても、人間が `board/*` に commit を置いた作業台への回答は、その branch を名指して拒まれる", async () => {
+  const c = await conflicted();
+  const workbench = c.workbench();
+  git(workbench, "update-ref", `refs/heads/board/${c.source}`, git(workbench, "commit-tree", "-p", "HEAD", "-m", "on the wrong branch", "HEAD^{tree}"));
+  const refs = refsOf(c.ws);
+
+  await expect(answer(c)).rejects.toThrow(`board/${c.source} holds commits that ${c.target} does not have`);
+
+  expect(refsOf(c.ws)).toBe(refs);
+});
+
 // ADR 0382 決定2・5: 作業ツリーが tip と同じでも merge の途中なら人間の作業が残っている —— 回答は拒まれ、作業台は作り直されない
 it("作業ツリーが tip と同じ途中の merge(`-s ours --no-commit`)が残る作業台への回答は拒まれ、何も書かず、途中の merge は消えない", async () => {
   const c = await conflicted();

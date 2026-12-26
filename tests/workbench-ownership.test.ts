@@ -33,6 +33,20 @@ type Board = Awaited<ReturnType<typeof board>>;
 /** 作業台で書く先へ運ばれる側を merge して commit する(人間の手)。 */
 const mergeCarried = ({ at }: Board) => git(at, "merge", "--quiet", "--no-edit", `board/${CARRIED}`);
 
+/** HEAD を動かさずに、書く先に無い commit を1つ作る。 */
+const aside = (at: string) => git(at, "commit-tree", "-p", "HEAD", "-m", "aside", git(at, "rev-parse", "HEAD^{tree}"));
+
+/** 書く先と名前の場所の `side` が `parent.txt` を違う中身に書き換え、作業台が書く先に追いついた後、`args` の git を conflict で止める。 */
+function stopsInConflict({ named, at }: Board, ...args: string[]) {
+  git(named, "checkout", "--quiet", "-b", "side");
+  commitWork(named, "parent.txt", "from the side\n");
+  git(named, "checkout", "--quiet", TARGET);
+  commitWork(named, "parent.txt", "from the parent again\n");
+  git(at, "pull", "--quiet", "--ff-only");
+  git(at, "fetch", "--quiet", named, "+refs/heads/*:refs/heads/board/*");
+  expect(() => git(at, ...args)).toThrow();
+}
+
 const keyed = { inKey: true } as const;
 const keyless = { inKey: false } as const;
 
@@ -155,6 +169,31 @@ it.each<[string, (b: Board) => void, "keyed" | "keyless" | "none", ReturnType<ty
     "refuse",
     ["renamed holds commits that task/parent does not have"],
   ],
+  // ADR 0481 決定1〜3: branch と stash と merge のほかの起点も数え、完了の門と同じ言い方で名指す
+  [
+    "tag が書く先に無い commit を持つ",
+    ({ at }) => git(at, "tag", "v1", aside(at)),
+    "keyed",
+    "refuse",
+    ["refs/tags/v1 points at ", ", which task/parent does not contain — delete it (`git update-ref --no-deref -d refs/tags/v1`), first bringing onto task/parent what it holds"],
+  ],
+  ["注釈付き tag(書く先の commit を指しても tag の object は書く先から辿れない)がある", ({ at }) => git(at, "tag", "-a", "-m", "annotated", "v1"), "keyed", "refuse", ["refs/tags/v1 points at "]],
+  ["書く先に含まれる commit を指す tag は数えない", ({ at }) => git(at, "tag", "v1", "HEAD~1"), "keyed", "nothing", []],
+  ["書く先の tree にある blob を指す ref は数えない", ({ at }) => git(at, "update-ref", "refs/blobs/x", "HEAD:parent.txt"), "keyed", "nothing", []],
+  ["書く先に無い blob を指す ref がある", ({ at }) => git(at, "update-ref", "refs/blobs/x", git(at, "hash-object", "-w", ".git/config")), "keyed", "refuse", ["refs/blobs/x points at "]],
+  ["notes がある", ({ at }) => git(at, "notes", "add", "-m", "a note"), "keyed", "refuse", ["refs/notes/commits points at "]],
+  ["盤面が書かない `refs/board/*` の ref が書く先に無い commit を持つ", ({ at }) => git(at, "update-ref", "refs/board/mine", aside(at)), "keyed", "refuse", ["refs/board/mine points at "]],
+  [
+    "cherry-pick の途中",
+    (b) => stopsInConflict(b, "cherry-pick", "board/side"),
+    "keyed",
+    "refuse",
+    ["a `git cherry-pick` is in progress — finish it (`git cherry-pick --continue`) or abort it (`git cherry-pick --abort`)"],
+  ],
+  ["revert の途中", (b) => stopsInConflict(b, "revert", "--no-edit", "HEAD~1"), "keyed", "refuse", ["a `git revert` is in progress"]],
+  ["rebase の途中", (b) => stopsInConflict(b, "rebase", "board/side"), "keyed", "refuse", ["a `git rebase` is in progress"]],
+  // linked worktree を当てるかは #4507 が決める
+  ["書く先に無い作業を持たない linked worktree は数えない", ({ at }) => git(at, "worktree", "add", "--quiet", "--detach", join(at, "..", "linked")), "keyed", "nothing", []],
 ])("%s", async (_case, write, key, kind, says) => {
   const b = await board();
   write(b);
@@ -234,10 +273,51 @@ it.each<[string, (at: string) => void]>([
       rmSync(join(at, ".git", "refs", "stash"));
     },
   ],
+  ["object の無い tag がある", (at) => writeFileSync(join(at, ".git", "refs", "tags", "ghost"), `${"1".repeat(40)}\n`)],
 ])("`humanWorkLeft` は%s作業台を、作業台の読みの失敗として拒む", async (_case, breakRefs) => {
   const b = await board();
   breakRefs(b.at);
   const targetSha = git(b.named, "rev-parse", TARGET);
 
   expect(() => humanWorkLeft({ at: b.at, target: TARGET, targetSha, tip: targetSha, verified: b.at })).toThrow(WorkbenchGitError);
+});
+
+const left = ({ at, named }: Board, copies: { verified: string; own?: string } = { verified: at }) => {
+  const targetSha = git(named, "rev-parse", TARGET);
+  return humanWorkLeft({ at, target: TARGET, targetSha, tip: targetSha, ...copies });
+};
+
+// ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じ、未 commit と呼ばない。直し方は、HEAD だけが持つ commit を reflog に置き去りにさせない
+it("切り離した HEAD に書く先に無い commit があれば、その sha と運び方だけを言い、未 commit とは言わない", async () => {
+  const b = await board();
+  git(b.at, "checkout", "--quiet", "--detach");
+  commitWork(b.at, "detached.txt", "on a detached HEAD\n");
+
+  expect(left(b)).toEqual([
+    `its HEAD is not on ${TARGET} — check out ${TARGET} there and bring onto it the commits you need from ${git(b.at, "rev-parse", "HEAD")} (\`git merge\` or \`git cherry-pick\`)`,
+  ]);
+});
+
+it("切り離した HEAD の commit が書く先に含まれれば、tree が tip と違っても、書く先を checkout せよとだけ言う", async () => {
+  const b = await board();
+  git(b.at, "checkout", "--quiet", "--detach", "HEAD~1");
+
+  expect(left(b)).toEqual([`its HEAD is not on ${TARGET} — check out ${TARGET} there`]);
+});
+
+it("ブランチ外の作業と未 commit の変更が両方あれば、ブランチ外の作業だけを言う", async () => {
+  const b = await board();
+  git(b.at, "tag", "v1", aside(b.at));
+  writeFileSync(join(b.at, "draft.txt"), "half done\n");
+
+  expect(left(b)).toEqual([expect.stringMatching(/^refs\/tags\/v1 points at /)]);
+});
+
+// #3826: 在るかは名前の場所の objects を借りない写し(`own`)で確かめる —— 借りた写し(`verified`)は、作業台に無い object も在ると答える
+it("作業台の ref が名前の場所だけにある object を指せば、作業台の読みの失敗として拒む", async () => {
+  const b = await board();
+  const onlyNamed = aside(b.named);
+  writeFileSync(join(b.at, ".git", "refs", "heads", "board", "elsewhere"), `${onlyNamed}\n`);
+
+  expect(() => left(b, { verified: b.named, own: b.at })).toThrow(`refs/heads/board/elsewhere points at ${onlyNamed}, which its object store does not have`);
 });
