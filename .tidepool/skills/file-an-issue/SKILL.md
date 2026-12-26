@@ -15,6 +15,4 @@ The rules this skill follows live in `docs/agents/triage-labels.md` at the root 
    - the state label: the paragraph opening "An issue filed for something found along the way", which also covers a confirmation issue for a symptom observed in the real environment, with the section "Verification labels";
    - one `priority:*` label: the section "Priority labels".
 
-   When the finding depends on another issue, name that issue in the body.
-
 Done when you can name the number of the issue the finding landed on (the commented match or the new issue), or, when nothing was filed, the match that ruled it out.
