@@ -79,6 +79,7 @@ it("依存の追加を要求しない agent の gh_issue_create には blocked_b
   const open = await createTool(client);
   expect(Object.keys(open.inputSchema.properties!)).toEqual(["title", "body", "label", "blocked_by", "blocking"]);
   expect(open.description).toMatch(/blocked_by.*blocking/);
+  expect(open.description).toContain("An issue waits for another when work on it should not start until the other is closed; the board does not start its task until then.");
   await client.close();
 });
 
@@ -361,6 +362,7 @@ it.each([
   const tool = (await client.listTools()).tools.find((tool) => tool.name === "gh_issue_edit")!;
   expect(Object.keys(tool.inputSchema.properties!)).toEqual(fields);
   expect(tool.description).toContain(granted);
+  if (operation === "dependency_add") expect(tool.description).toContain("An issue waits for another when work on it should not start until the other is closed; the board does not start its task until then.");
   expect(tool.description).not.toContain(hidden);
   expect(tool.description).not.toContain("issue_edit:");
   await client.close();

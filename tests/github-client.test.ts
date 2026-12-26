@@ -743,6 +743,42 @@ it("viewIssue は closed の issue とコメントの node id を返し、信頼
   });
 });
 
+const waitingOn = async (nodes: unknown[], blockedBy: number, target?: unknown) => {
+  const issue = { issueDependenciesSummary: { blockedBy }, blockedBy: { nodes } };
+  await fakeGhIssueRead([{ data: { repository: { issue } } }], {}, 0, undefined, { stdout: JSON.stringify({ data: { node: { duplicateOf: target } } }) });
+  return ghClient(await makeAuth()).waitingOn({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" });
+};
+
+it("依存は開いた相手と一覧に出ない開いた相手を数え、閉じた相手は数えない", async () => {
+  expect(await waitingOn([
+    { state: "OPEN", url: "https://github.com/acme/widget/issues/1" },
+    { state: "CLOSED", stateReason: "NOT_PLANNED" },
+    { state: "CLOSED", stateReason: "COMPLETED" },
+  ], 2)).toEqual([{ kind: "issue", url: "https://github.com/acme/widget/issues/1" }, { kind: "unreadable" }]);
+});
+
+it("依存は重複の指す開いた相手を待ち、重複の輪は読めない相手として待つ", async () => {
+  const duplicate = { id: "A", state: "CLOSED", stateReason: "DUPLICATE" };
+  const target = { id: "B", state: "OPEN", url: "https://github.com/acme/widget/issues/2" };
+  expect(await waitingOn([duplicate], 0, target)).toEqual([{ kind: "issue", url: target.url }]);
+  expect(await waitingOn([duplicate], 0, duplicate)).toEqual([{ kind: "unreadable" }]);
+  expect(await waitingOn([duplicate], 0, { state: "CLOSED", stateReason: "COMPLETED" })).toEqual([]);
+});
+
+it("依存の重複の指す先だけが読めないときは待ち、GitHub の障害は投げる", async () => {
+  const issue = {
+    issueDependenciesSummary: { blockedBy: 0 },
+    blockedBy: { nodes: [{ id: "A", state: "CLOSED", stateReason: "DUPLICATE" }] },
+  };
+  const read = async (type: string) => {
+    const stdout = JSON.stringify({ data: { node: { duplicateOf: null } }, errors: [{ type, path: ["node", "duplicateOf"] }] });
+    await fakeGhIssueRead([{ data: { repository: { issue } } }], {}, 0, undefined, { stdout, stderr: "gh: target unavailable" });
+    return ghClient(await makeAuth()).waitingOn({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" });
+  };
+  await expect(read("FORBIDDEN")).resolves.toEqual([{ kind: "unreadable" }]);
+  await expect(read("INTERNAL")).rejects.toThrow("target unavailable");
+});
+
 const viewIssue49 = async () => ghClient(await makeAuth()).viewIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" });
 const duplicateOfAnswer = (duplicateOf: { url: string } | null) => JSON.stringify({ data: { repository: { issue: { duplicateOf } } } });
 const graphqlCalls = async (logPath: string) => (await readFile(logPath, "utf8")).split("\n").filter((call) => call.startsWith("api graphql"));

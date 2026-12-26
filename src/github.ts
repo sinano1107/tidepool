@@ -34,6 +34,8 @@ export interface PrResult {
   number: number;
 }
 
+export type WaitingOn = { kind: "issue"; url: string } | { kind: "unreadable" };
+
 /** Which workspace checkout to run `gh` from, and which PR (issue #11) — the
  *  merge dial's CI-check and merge calls both key off just these two. */
 export interface PrRef extends RepoRef {
@@ -410,6 +412,8 @@ export interface GitHubClient {
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
    *  Throws when it cannot be read. */
   findPullRequestByHead(input: PushBranchInput & { number?: number }): Promise<FoundPr | null>;
+  /** ADR 0528 決定1: open dependency targets, including those visible only in the count. */
+  waitingOn(ref: IssueReadRef): Promise<WaitingOn[]>;
   getIssue(ref: IssueReadRef): Promise<Issue>;
   /** 親の briefing は closed でも読む(ADR 0321 決定5)。not_found と一時失敗は getIssue と同じ。 */
   getIssueWithState(ref: IssueReadRef): Promise<Issue & { state: "open" | "closed" }>;
@@ -572,6 +576,7 @@ const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endC
 const DUPLICATE_OF_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { duplicateOf { url } } }
 }`;
+type DependencyTarget = { id: string; url: string; state: string; stateReason: string | null };
 type GqlDuplicateOf = { duplicateOf: { url: string } | null };
 
 type GqlActor = { __typename: string; login: string } | null;
@@ -1055,6 +1060,73 @@ export class GhCliClient implements GitHubClient {
       url,
       duplicateOf: stateReason === "duplicate" ? await this.readDuplicateOf(repo, ref) : null,
     };
+  }
+
+  async waitingOn(ref: IssueReadRef): Promise<WaitingOn[]> {
+    const repo = await this.warmDeclaredRepo(ref.workspace, "gh api graphql");
+    const query = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+      repository(owner: $owner, name: $name) {
+        issue(number: $number) {
+          issueDependenciesSummary { blockedBy }
+          blockedBy(first: 100, after: $endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { id url state stateReason }
+          }
+        }
+      }
+    }`;
+    let output: string;
+    try {
+      output = await this.run(["api", "graphql", "--paginate", "--slurp", ...issueQueryArgs(query, repo, ref.number)], repo, ref.workspace, ref);
+    } catch (err) {
+      if (/could not resolve to an? (Issue|Repository)\b/i.test(stderrOf(err))) throw new IssueGoneError(ref, "not_found");
+      throw err;
+    }
+    type Page = { issueDependenciesSummary: { blockedBy: number }; blockedBy: { nodes: DependencyTarget[] } };
+    const pages = JSON.parse(output) as Array<{ data: { repository: { issue: Page } } }>;
+    const issues = pages.map(page => page.data.repository.issue);
+    const waiting: WaitingOn[] = [];
+    let unseen = issues[0]!.issueDependenciesSummary.blockedBy;
+    for (const issue of issues) {
+      for (const node of issue.blockedBy.nodes) {
+        if (issueState(node.state) === "open") {
+          waiting.push({ kind: "issue", url: node.url });
+          unseen--;
+          continue;
+        }
+        const target = await this.followDuplicate(repo, ref, node);
+        if (!target) waiting.push({ kind: "unreadable" });
+        else if (issueState(target.state) === "open") waiting.push({ kind: "issue", url: target.url });
+      }
+    }
+    // ADR 0528 決定6: GitHub silently omits private issues, but counts them while open.
+    if (unseen > 0) waiting.push({ kind: "unreadable" });
+    return waiting;
+  }
+
+  private async followDuplicate(repo: string, ref: IssueReadRef, node: DependencyTarget): Promise<DependencyTarget | null> {
+    // ADR 0528 決定2・6: a duplicate may point outside the installation or back into its chain.
+    const queryTarget = `query($id: ID!) {
+      node(id: $id) { ... on Issue { duplicateOf { ... on Issue { id url state stateReason } } } }
+    }`;
+    let target: DependencyTarget | null = node;
+    const seen = new Set<string>();
+    while (target && issueStateReason(target.state, target.stateReason) === "duplicate") {
+      if (seen.has(target.id)) return null;
+      seen.add(target.id);
+      let reply: string;
+      try {
+        reply = await this.run(["api", "graphql", "-f", `query=${queryTarget}`, "-f", `id=${target.id}`], repo, ref.workspace, ref);
+      } catch (err) {
+        const partial = parseJson(stdoutOf(err)) as { errors?: { type: string; path?: string[] }[] } | undefined;
+        if (!partial?.errors?.length || !partial.errors.every(error =>
+          error.type === "NOT_FOUND" || (error.type === "FORBIDDEN" && error.path?.includes("duplicateOf"))
+        )) throw err;
+        return null;
+      }
+      target = (JSON.parse(reply) as { data: { node: { duplicateOf: DependencyTarget | null } | null } }).data.node?.duplicateOf ?? null;
+    }
+    return target;
   }
 
   private async readDuplicateOf(repo: string, ref: IssueReadRef): Promise<string | null> {

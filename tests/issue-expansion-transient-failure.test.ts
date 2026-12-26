@@ -36,6 +36,162 @@ const MINUTE = 60 * 1000;
 const issueBacked = (number: number, issue_repo: string) =>
   registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
 
+it("依存で待つ根の文面を展開せず、後ろの issue の根を拾う", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
+  const ready = issueBacked(50, issue_repo);
+  t.github.scriptIssue(50, { title: "ready", body: "b", comments: [] });
+  vi.spyOn(t.github, "waitingOn").mockResolvedValueOnce([{ kind: "unreadable" }]);
+
+  await t.clock.advance(HOUR);
+  expect(t.github.issueFetches.map(ref => ref.number)).toEqual([50]);
+  expect(t.worker.started.map(task => task.id)).toEqual([ready.id]);
+});
+
+it("依存の読みが10分失敗すれば issueExpansion の question を立て、同じ読みで回復を確かめる", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
+  issueBacked(50, issue_repo);
+  const read = vi.spyOn(t.github, "waitingOn").mockRejectedValue(new Error("dependencies unavailable"));
+  await t.clock.advance(HOUR);
+  await t.clock.advance(10 * MINUTE);
+  await nextPoll(t);
+  expect(read.mock.calls.map(([ref]) => ref.number)).toEqual([49, 49]);
+  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+  const answer = () => api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired"] });
+  expect((await answer()).json.error).toContain("dependencies unavailable");
+  read.mockResolvedValue([]);
+  expect((await answer()).status).toBe(200);
+  expect(await servedQuarantineQuestion(t, "issueExpansion", null)).toBeUndefined();
+});
+
+it("依存の見張りは60秒ごとに待つ根だけを読み、失敗の次に依存が外れたら pickup を撃つ", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const read = vi.spyOn(t.github, "waitingOn").mockResolvedValue([]);
+  await t.clock.advance(MINUTE);
+  expect(read).not.toHaveBeenCalled();
+  const root = issueBacked(49, issue_repo);
+  t.github.scriptIssue(49, { title: "ready", body: "b", comments: [] });
+  read.mockResolvedValueOnce([{ kind: "issue", url: "https://github.com/acme/widget/issues/1" }])
+    .mockRejectedValueOnce(new Error("offline"));
+  await nextPoll(t);
+  await t.clock.advance(MINUTE - 1);
+  expect(read).toHaveBeenCalledTimes(1);
+  await t.clock.advance(1);
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining(root.id), expect.objectContaining({ message: "offline" }));
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure).toBeUndefined();
+  await t.clock.advance(MINUTE);
+  await vi.waitFor(() => expect(t.worker.started.map(task => task.id)).toEqual([root.id]));
+  await t.clock.advance(MINUTE);
+  expect(read).toHaveBeenCalledTimes(4);
+});
+
+it("依存で待っていた根が候補から外れたら、次の poll の後は見張らない", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
+  const read = vi.spyOn(t.github, "waitingOn").mockResolvedValue([{ kind: "unreadable" }]);
+  await nextPoll(t);
+  await t.clock.advance(MINUTE);
+  expect(read).toHaveBeenCalledTimes(2);
+  registerQuarantine(t.db, "workspace", "tidepool", "stopped by hand", t.clock.now());
+  await nextPoll(t);
+  await t.clock.advance(3 * MINUTE);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("slot が塞がっている間の契機は、依存で待つ根を見張りから外さない", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
+  const ordinary = queueWork(t, "ordinary");
+  const read = vi.spyOn(t.github, "waitingOn").mockResolvedValue([{ kind: "unreadable" }]);
+  await nextPoll(t);
+  await vi.waitFor(() => expect(t.worker.started.map(task => task.id)).toEqual([ordinary.id]));
+  await nextPoll(t);
+  await t.clock.advance(MINUTE);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("依存の解けた根は、見張りの残りの読みが返らなくても拾われる", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const released = issueBacked(49, issue_repo);
+  issueBacked(50, issue_repo);
+  t.github.scriptIssue(49, { title: "ready", body: "b", comments: [] });
+  const read = vi.spyOn(t.github, "waitingOn").mockResolvedValue([{ kind: "unreadable" }]);
+  await nextPoll(t);
+  await vi.waitFor(() => expect(read.mock.calls.map(([ref]) => ref.number)).toEqual([49, 50]));
+  read.mockImplementation(({ number }) => number === 49 ? Promise.resolve([]) : new Promise(() => {}));
+  await t.clock.advance(MINUTE);
+  await vi.waitFor(() => expect(t.worker.started.map(task => task.id)).toEqual([released.id]));
+});
+
+it("依存で待つ根の読みが通っても本文の失敗の連続は戻らず、question は本文の展開が通るまで開いている", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
+  const failing = issueBacked(50, issue_repo);
+  let blocked = [49];
+  vi.spyOn(t.github, "waitingOn").mockImplementation(async ({ number }) => blocked.includes(number) ? [{ kind: "unreadable" }] : []);
+  t.github.scriptIssueFailure(new Error("body unavailable"));
+  await nextPoll(t);
+  await t.clock.advance(9 * MINUTE);
+  await nextPoll(t);
+  expect(await servedQuarantineQuestion(t, "issueExpansion", null)).toBeUndefined();
+  await t.clock.advance(MINUTE);
+  await nextPoll(t);
+  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+  expect(question.purpose).toContain("issue expansion has failed 3 times");
+
+  blocked = [49, 50];
+  await nextPoll(t);
+  expect((await servedQuarantineQuestion(t, "issueExpansion", null)).id).toBe(question.id);
+
+  blocked = [49];
+  t.github.scriptIssueFailure(null);
+  t.github.scriptIssue(50, { title: "restored", body: "b", comments: [] });
+  await nextPoll(t);
+  await vi.waitFor(() => expect(t.worker.started.map(task => task.id)).toEqual([failing.id]));
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("done");
+});
+
+it("本文の失敗の後に依存の読みが失敗しても、依存で待つ根の読みだけでは連続は戻らず、回答の検査は本文を読む", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
+  const read = vi.spyOn(t.github, "waitingOn").mockResolvedValueOnce([]);
+  t.github.scriptIssueFailure(new Error("body unavailable"));
+  await nextPoll(t);
+  read.mockRejectedValue(new Error("dependencies unavailable"));
+  await t.clock.advance(10 * MINUTE);
+  await nextPoll(t);
+  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+  read.mockResolvedValue([{ kind: "unreadable" }]);
+  await nextPoll(t);
+  expect((await servedQuarantineQuestion(t, "issueExpansion", null))?.id).toBe(question.id);
+  const answer = await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired"] });
+  expect(answer.json.error).toContain("body unavailable");
+});
+
+it("依存の読みの失敗は、依存で待つ根の読みが通れば連続を戻す", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
+  const read = vi.spyOn(t.github, "waitingOn").mockRejectedValue(new Error("dependencies unavailable"));
+  await nextPoll(t);
+  await t.clock.advance(10 * MINUTE);
+  await nextPoll(t);
+  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+  read.mockResolvedValue([{ kind: "unreadable" }]);
+  await nextPoll(t);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("done");
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure).toBeUndefined();
+});
+
 it("自分の issue の展開が一時的に失敗しても、同じ poll で後ろの通常 task を拾い、2つ目の gh は撃たず、poll は成功に数える", async () => {
   const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
