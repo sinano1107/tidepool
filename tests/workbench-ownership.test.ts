@@ -203,7 +203,7 @@ it.each<[string, (b: Board) => void, "keyed" | "keyless" | "none", ReturnType<ty
     },
     "keyed",
     "refuse",
-    ["the linked worktree linked is open — commit what it holds on task/parent, then remove it (`git worktree remove linked`)"],
+    ["the linked worktree linked is open — bring its commits and uncommitted work onto task/parent, then remove it by path (`git worktree remove <path>`; `git worktree list` shows the path)"],
   ],
   [
     "linked worktree に未 commit の変更がある",

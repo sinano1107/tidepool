@@ -91,7 +91,7 @@ export function workbenchOwner(
 /** ADR 0382 決定2・5 / ADR 0481 決定1〜3: 「人間の作業が残っていない」の述語 —— 作業台の作業を書く先の今の値で表せて、作業ツリーが tip と
  *  同じ。残っているものを直し方を添えて並べる(空なら残っていない)。ブランチ外の作業があればそれだけを並べ、未 commit は無いときにだけ見る。
  *  tip が書く先に含まれることは呼び手が先に確かめる。branch・stash・merge と HEAD の書き出しは作業台の言い方で、ほかは完了の門と同じ言い方で
- *  名指す。書く先の branch が無い作りかけは一般則で判じない(ADR 0382 決定6)。 */
+ *  名指す(linked worktree だけは例外 —— 門は確かめた path を渡し、ここは渡さないので言い方が違う)。書く先の branch が無い作りかけは一般則で判じない(ADR 0382 決定6)。 */
 export function humanWorkLeft(read: WorkbenchRead): string[] {
   const { at, target, tip } = read;
   if (tip === undefined) return unfinishedWorkLeft(read);
