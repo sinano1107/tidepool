@@ -262,8 +262,9 @@ export type WrittenRecord = { repo: string | null; commit: string | null };
 
 /** ADR 0435 決定1・2: "does this record match `declaration`?", built once per declaration per read and independent of what kind of
  *  record it is. A record with a repo is compared by repo alone, so it never matches a repo-less declaration, even when it also keeps
- *  a commit; otherwise the record's commit must be in the history of `protectedRef` in the declaration's checkout, read once per
- *  matcher without history overrides (ADR 0369 決定7). The answer is true, false (differs, or no record), or undefined when git cannot
+ *  a commit, because landing reads the same task row and treats a different kind as a disagreement (ADR 0399 決定3); otherwise the
+ *  record's commit must be in the history of `protectedRef` in the declaration's checkout, read once per matcher without history
+ *  overrides (ADR 0369 決定7). The answer is true, false (differs, or no record), or undefined when git cannot
  *  answer —— the ref does not resolve or its history cannot be read —— so a gate can stay closed while a reader leaves the record out.
  *  It keeps its own catch, because a memory write compares records in its transaction after its first write;
  *  `FAILED_READS.protectedHistory` says what it counts.

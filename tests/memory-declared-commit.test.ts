@@ -91,7 +91,8 @@ function board() {
   const reader = { taskId: task.id, scope: "charts", agent: "deckhand" };
   const found = (declaration: Declaration) => searchMemory(db, registered(declaration), reader, { query: "tide" }, at).results.map((r) => r.id);
   const browsed = (declaration: Declaration) => browseMemory(db, registered(declaration), reader, { prefix: "tide" }, at).entries.map((e) => e.id);
-  return { db, task, write, injected, found, browsed };
+  const read = (declaration: Declaration, id: number) => readMemory(db, registered(declaration), reader, { ids: [id] }, at).entries.map((e) => e.id);
+  return { db, task, write, injected, found, browsed, read };
 }
 
 it("repo の無い宣言で書いた記録は、同じ checkout の読み手の視界にある —— 注入・search・browse に出て、rebuild の後も残る", async () => {
@@ -161,7 +162,7 @@ it("publish の後も記憶が続く —— repo の無い宣言で書いた記�
 
 // ADR 0435 決定2(Status 追記)/ ADR 0399 決定3: 履歴が同じでも、repo を持つ記録は repo の無い宣言と一致しない —— 続けるのは人間の引き継ぎだけ
 it("repo を宣言して書いた記録は、origin を外した同じ checkout を repo の無い宣言で登録し直すと視界に無い —— 注入にも search・browse・read にも出ない", async () => {
-  const { db, task, write, injected, found, browsed } = board();
+  const { write, injected, found, browsed, read } = board();
   const charts = await localCharts();
   const origin = await tempDir("tidepool-charts-origin-");
   git(origin, "init", "--quiet", "--bare", "-b", "main");
@@ -169,13 +170,11 @@ it("repo を宣言して書いた記録は、origin を外した同じ checkout 
   git(charts.path, "push", "--quiet", "-u", "origin", "main");
   const published = { ...charts, repo: origin };
   const id = write(published);
-  const read = (declaration: Declaration) =>
-    readMemory(db, registered(declaration), { taskId: task.id, scope: "charts", agent: "deckhand" }, { ids: [id] }, at).entries.map((e) => e.id);
-  expect([injected(published), found(published), browsed(published), read(published)]).toEqual([[id], [id], [id], [id]]);
+  expect([injected(published), found(published), browsed(published), read(published, id)]).toEqual([[id], [id], [id], [id]]);
 
   git(charts.path, "remote", "remove", "origin");
 
-  expect([injected(charts), found(charts), browsed(charts), read(charts)]).toEqual([[], [], [], []]);
+  expect([injected(charts), found(charts), browsed(charts), read(charts, id)]).toEqual([[], [], [], []]);
 });
 
 it("ローカルのまま path を移した後も記憶が続く —— 削除の扉 → 登録の扉で複製した checkout に登録し直す", async () => {
