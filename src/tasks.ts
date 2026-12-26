@@ -4785,8 +4785,9 @@ function parentOrOriginSql(taskRef: string): string {
   return `COALESCE(${taskRef}.parent_id, ${taskRef}.origin_task_id)`;
 }
 
-/** ADR 0528: whether the board reads what the task's issue waits for —— only a root that has not started. Pickup's gate, its watch and the
- *  lists the human surface shows ask this one predicate. */
+/** ADR 0528: whether the board reads what the task's issue waits for. Pickup's gate, its watch and the lists the human surface shows ask this
+ *  one predicate. Only a root that has not started and has no origin task, which is the current step and not the rule: decision 4 passes a
+ *  dependency down to the work of a plan (#5234 widens it), and decision 3 makes a started task wait too (#5235). */
 export function readsDependencies<T extends Parameters<typeof parentOrOrigin>[0] & Pick<Task, "id" | "github_issue_number">>(
   db: Db,
   task: T,

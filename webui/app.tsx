@@ -50,13 +50,15 @@ const BLOCKING_ROOT_DETAIL_COPY = {
   pr_closed: (pr: number, root: React.ReactNode) => <>Will not run: PR #{pr} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.</>,
   landing_ended: (pr: number, root: React.ReactNode) => <>Will not run: landing of {root} was ended with PR #{pr} left as it was. Cancel this task; register the work again if it is still wanted.</>,
 } satisfies Record<NonNullable<import('../src/wire-contract').QueueTask['blocking_root']>['kind'], (pr: number, root: React.ReactNode) => React.ReactNode>;
-type WaitedFor = NonNullable<import('../src/wire-contract').QueueTask['waiting_on']>[number];
+type WaitedFor = import('../src/wire-contract').WaitedFor;
 /** 待っている相手の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態までを言い、その id は詳細だけが添える。 */
 const waitedForText = (waited: WaitedFor): string => {
   if (waited.reason === 'unreadable') return `${waited.count} ${waited.count === 1 ? 'issue' : 'issues'} the board cannot read`;
   const { repo, number, task } = waited;
-  const done = task?.landing_state ? LANDING_STATE_COPY[task.landing_state] : 'waiting to land';
-  return `${repo}#${number} (${!task ? 'no task on the board' : task.status === 'done' ? `done · ${done}` : task.status})`;
+  if (!task) return `${repo}#${number} (no task on the board)`;
+  if (task.status !== 'done') return `${repo}#${number} (${task.status})`;
+  const landing = task.landing_state ? LANDING_STATE_COPY[task.landing_state] : task.yet_to_land ? 'waiting to land' : 'nothing left to land';
+  return `${repo}#${number} (done · ${landing}${task.yet_to_land ? '' : ', issue still open'})`;
 };
 const waitingOnText = (waiting: WaitedFor[] | undefined) => waiting && `waits for ${waiting.map(waitedForText).join(', ')}`;
 /** 盤面のバグが配達を止めた書く先の持ち主の詳細の文(ADR 0492 決定9)。`question` は question の id のチップ。塞ぐ根の種類の表に鍵を持たないので並べて置く。 */
@@ -1470,12 +1472,12 @@ function App() {
   };
 
   // 撃ったかは盤面だけが知る(ADR 0524 決定5)—— 撃っても盤面が止まっていれば、toast は止まりを言う(ADR 0058)
-  const sayPollFired = (fresh: Awaited<ReturnType<typeof refresh>>, id: string) => {
+  const sayPollFired = (fresh: Awaited<ReturnType<typeof refresh>>, shown: string) => {
     if (fresh.pickupHalt) {
       const { kind, msg, detail } = fresh.pickupHalt.toast;
       say(kind, msg, detail);
     } else {
-      say('success', 'moved to front — immediate poll fired', id);
+      say('success', 'moved to front — immediate poll fired', shown);
     }
   };
 
@@ -1484,8 +1486,11 @@ function App() {
       const { poll_fired } = await api('POST /api/tasks/:id/move', { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      if (poll_fired) sayPollFired(fresh, id);
-      else say('info', 'moved to front', 'reordered only — press ↑ again to run it now');
+      // skipped の行は、もう一度押しても走らない —— 行と同じ理由を言う
+      const row = fresh.queue.find((t) => t.id === id);
+      const skipped = row?.skipped ? (row.skipReason ? `skipped · ${row.skipReason}` : 'skipped') : undefined;
+      if (poll_fired) sayPollFired(fresh, skipped ?? id);
+      else say('info', 'moved to front', skipped ?? 'reordered only — press ↑ again to run it now');
     } catch (err) {
       say('danger', 'move failed', String((err as Error).message || err));
     }

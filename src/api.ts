@@ -1272,14 +1272,14 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     }
   }
 
-  router.post("/tasks/:id/move", async (req, res) => {
+  router.post("/tasks/:id/move", (req, res) => {
     const parsed = moveTaskSchema.safeParse(req.body);
     if (!parsed.success) {
       sendJson(res.status(400), { error: formatValidationError(parsed.error) });
       return;
     }
-    // Only a move to the front can fire a poll. Awaited before the board is read, so the rest stays one synchronous step
-    const waiting = parsed.data.after === null ? await waitingTaskIds(deps) : [];
+    // Only a move to the front can fire a poll
+    const waiting = parsed.data.after === null ? waitingTaskIds(deps) : [];
     const task = getTask(db, req.params.id);
     if (!task) {
       sendJson(res.status(404), { error: "task not found" });

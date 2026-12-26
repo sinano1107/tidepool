@@ -60,7 +60,8 @@ it("依存が残る人間担当の task は、your-tasks と詳細のどちら�
   t = await bootTidepool({ workspace });
   const { id } = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49, assignee: "human", issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
   t.github.scriptWaitingOn(49, [{ kind: "issue", repo: "acme/widget", number: 1 }]);
-  const shown = { id, status: "todo", waiting_on: [{ kind: "issue", reason: "open", repo: "acme/widget", number: 1, task: null }] };
+  // 一覧の中身と、変わらない状態は waiting-on.test.ts が言う(ADR 0107 決定3)
+  const shown = { id, waiting_on: [expect.anything()] };
 
   expect((await api(t.baseUrl, "GET", "/api/your-tasks")).json).toMatchObject([shown]);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json).toMatchObject(shown);

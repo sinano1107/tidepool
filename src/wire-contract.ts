@@ -91,9 +91,9 @@ export type SettledByObservation =
 export type LandingState = "auto_merge_queue" | "merge_question" | "merged" | "merge_observed" | "close_observed" | "withdrawn" | "landed" | "branch_lost" | "workspace_deleted" | "pr_left";
 
 /** 待っている相手の1件(ADR 0528 決定8)。`kind` は相手の種類で、今は issue だけが載る。`task` は相手の issue を持つ最も新しい task で、null なら
- *  盤面に無い。読めない相手は名前が分からないので件数だけを持つ。 */
+ *  盤面に無い。`yet_to_land` は完了した成果がまだ着地していないこと(src/landing.ts の yetToLand)—— done で false なら、着地は終わって issue だけが開いている。読めない相手は名前が分からないので件数だけを持つ。 */
 export type WaitedFor =
-  | { kind: "issue"; reason: "open"; repo: string; number: number; task: { id: string; status: QueueTask["status"]; landing_state: LandingState | null } | null }
+  | { kind: "issue"; reason: "open"; repo: string; number: number; task: { id: string; status: QueueTask["status"]; landing_state: LandingState | null; yet_to_land: boolean } | null }
   | { kind: "issue"; reason: "unreadable"; count: number };
 
 /** 取り置きの question の注釈(ADR 0485 決定3): この question の checkout を盤面が持つか(`held`)と、盤面が持つ checkout 全部の数と合計の

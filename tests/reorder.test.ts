@@ -204,7 +204,7 @@ it.each(Object.entries(ROW_STOPPED_BY))("%sで飛ばされる行が先頭にあ�
   expect((await api(t.baseUrl, "POST", `/api/tasks/${runnable.id}/move`, { after: null })).json.poll_fired).toBe(true);
 });
 
-it("a root that waits for a dependency keeps its reason at the head and ↑ fires nothing, however long the wait: no question, no push", async () => {
+it("a root that waits for a dependency keeps its reason at the head and ↑ fires nothing and does not read GitHub, however long the wait: no question, no push", async () => {
   const board = await bootWithDefaults();
   t = board.t;
   savePushSubscription(t.db, { endpoint: "https://push.example/abc", p256dh: "k", auth: "a" });
@@ -213,10 +213,17 @@ it("a root that waits for a dependency keeps its reason at the head and ↑ fire
   const row = async () => (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((x: any) => x.id === waiting.id);
   const shown = { status: "skipped", waiting_on: [{ kind: "issue", reason: "open", repo: "acme/widget", number: 1, task: null }] };
 
+  expect(await row()).toMatchObject(shown);
+
+  // ADR 0528 決定8: the head is judged from the answer the rows last showed —— an expired answer and a GitHub that hangs do not delay the move
+  await t.clock.advance(30_000);
+  const read = vi.spyOn(t.github, "waitingOn").mockReturnValue(new Promise(() => {}));
   for (const _press of ["promote", "run now"]) {
     expect((await api(t.baseUrl, "POST", `/api/tasks/${waiting.id}/move`, { after: null })).json.poll_fired).toBe(false);
-    expect(await row()).toMatchObject(shown);
   }
+  expect(read).not.toHaveBeenCalled();
+  read.mockRestore();
+  expect(await row()).toMatchObject(shown);
 
   await t.clock.advance(72 * HOUR);
   expect(await row()).toMatchObject(shown);

@@ -1,7 +1,7 @@
 import { beforeEach, expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
-import type { WaitingOn } from "../src/github.js";
+import { IssueGoneError, type WaitingOn } from "../src/github.js";
 import { readQueue, readTask, readYourTasks } from "../src/human-reads.js";
 import { IssueContentCache } from "../src/issue-view.js";
 import { registerResourceStop } from "../src/quarantine.js";
@@ -78,9 +78,9 @@ it("相手の issue を持つ最も新しい task の状態を、着地を待つ
   github.scriptWaitingOn(49, [blocker(1, "Acme/Widget"), blocker(2), blocker(3)]);
 
   expect((await queued(root)).waiting_on).toMatchObject([
-    { number: 1, task: { id: newest.id, status: "todo", landing_state: null } },
-    { number: 2, task: { id: finished.id, status: "done", landing_state: "merge_question" } },
-    { number: 3, task: { id: dropped.id, status: "cancelled", landing_state: null } },
+    { number: 1, task: { id: newest.id, status: "todo", landing_state: null, yet_to_land: false } },
+    { number: 2, task: { id: finished.id, status: "done", landing_state: "merge_question", yet_to_land: true } },
+    { number: 3, task: { id: dropped.id, status: "cancelled", landing_state: null, yet_to_land: false } },
   ]);
 });
 
@@ -142,6 +142,17 @@ it("一覧は行の本文と同じ30秒の鮮度で読み直し、読めない�
   github.scriptWaitingOn(49, new Error("GitHub is down"));
   await clock.advance(30_000);
   expect(await queued(seen)).toEqual(first);
+});
+
+it("待っていた行の issue が無くなれば、前の一覧を残さず、何も待たない行になる", async () => {
+  const root = issueRoot(49);
+  github.scriptWaitingOn(49, [blocker(1)]);
+  expect((await queued(root)).status).toBe("skipped");
+
+  await clock.advance(30_000);
+  github.scriptWaitingOn(49, new IssueGoneError({ number: 49 }, "not_found"));
+
+  expect(await queued(root)).toEqual({ status: "todo", waiting_on: undefined });
 });
 
 it("registry が読めなければ一覧は載らず、その読みが立てた盤面全体の停止が同じ応答の枠に載る", async () => {

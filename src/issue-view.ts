@@ -34,6 +34,8 @@ const TTL_MS = 30_000;
 
 type IssueIdentity = Pick<IssueReadRef, "issueRepo" | "number">;
 const issueKey = ({ issueRepo, number }: IssueIdentity) => JSON.stringify([issueRepo, number]);
+/** One read of an issue: what is read, and the workspace it is read under. */
+const readKey = (kind: keyof IssueValues, { path, repo }: WorkspaceConfig) => JSON.stringify([kind, path, repo]);
 
 /** What the cache reads of an issue: its text, and what it waits for (ADR 0528 決定8). */
 interface IssueValues {
@@ -60,9 +62,12 @@ interface WorkspaceIssueRead<T> {
 }
 
 interface IssueReads {
-  workspaces: Map<string, WorkspaceIssueRead<unknown>>;
+  /** By `readKey`. */
+  byRead: Map<string, WorkspaceIssueRead<unknown>>;
   invalidated: boolean;
 }
+
+type IssueTask = { id: string; github_issue_number: number };
 
 /** What a read shows: a value with its freshness, or why there is none. */
 type Shown<T> = { state: "live" | "stale"; value: T; ref: IssueReadRef } | { state: "unavailable" } | { state: "unreadable"; err: IssueRepoMismatchError };
@@ -101,7 +106,7 @@ export class IssueContentCache {
   /** What the task's issue waits for, as fresh as the row's text. Nothing when it has never been read: a wait the board has not seen is
    *  not shown, and pickup reads it anyway. */
   async waitingOn(
-    task: { id: string; github_issue_number: number },
+    task: IssueTask,
     github: GitHubClient | undefined,
     resolveWorkspace: () => WorkspaceConfig | undefined,
     now: () => Date,
@@ -111,6 +116,22 @@ export class IssueContentCache {
       return "value" in shown ? shown.value : [];
     } catch (err) {
       // ADR 0403 決定5: the load that failed has already raised the board-wide stop, which says why nothing runs
+      if (err instanceof RegistryUnreadableError) return [];
+      throw err;
+    }
+  }
+
+  /** The answer `waitingOn` last got, however old, without reading GitHub. Nothing when there is none. */
+  lastWaitingOn(task: IssueTask, resolveWorkspace: () => WorkspaceConfig | undefined): WaitingOn[] {
+    try {
+      const workspace = resolveWorkspace();
+      if (workspace === undefined) return [];
+      const ref = taskIssueRef(this.db, task.id, task.github_issue_number, workspace);
+      if (ref instanceof IssueRepoMismatchError) return [];
+      const last = this.entries.get(issueKey(ref))?.byRead.get(readKey("dependencies", workspace)) as WorkspaceIssueRead<WaitingOn[]> | undefined;
+      return last?.cached?.value ?? [];
+    } catch (err) {
+      // ADR 0403 決定5: as in `waitingOn`
       if (err instanceof RegistryUnreadableError) return [];
       throw err;
     }
@@ -130,11 +151,11 @@ export class IssueContentCache {
     const ref = taskIssueRef(this.db, taskId, number, workspace);
     if (ref instanceof IssueRepoMismatchError) return { state: "unreadable", err: ref };
     const key = issueKey(ref);
-    const reads = this.entries.get(key) ?? { workspaces: new Map<string, WorkspaceIssueRead<unknown>>(), invalidated: false };
+    const reads = this.entries.get(key) ?? { byRead: new Map<string, WorkspaceIssueRead<unknown>>(), invalidated: false };
     this.entries.set(key, reads);
-    const workspaceKey = JSON.stringify([kind, workspace.path, workspace.repo]);
-    const entry = (reads.workspaces.get(workspaceKey) ?? {}) as WorkspaceIssueRead<IssueValues[K]>;
-    reads.workspaces.set(workspaceKey, entry);
+    const thisRead = readKey(kind, workspace);
+    const entry = (reads.byRead.get(thisRead) ?? {}) as WorkspaceIssueRead<IssueValues[K]>;
+    reads.byRead.set(thisRead, entry);
     const { cached } = entry;
     if (cached && now().getTime() - cached.fetchedAt < TTL_MS) return { state: "live", value: cached.value, ref };
     const again = () => this.read(kind, taskId, number, github, resolveWorkspace, now);
@@ -156,8 +177,8 @@ export class IssueContentCache {
       if (entry.pending === fetch) {
         entry.pending = undefined;
         if (!entry.cached) {
-          reads.workspaces.delete(workspaceKey);
-          if (reads.workspaces.size === 0 && !reads.invalidated) this.entries.delete(key);
+          reads.byRead.delete(thisRead);
+          if (reads.byRead.size === 0 && !reads.invalidated) this.entries.delete(key);
         }
       }
     }

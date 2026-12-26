@@ -6,7 +6,7 @@ import { getLogCursor, withCheckoutLocationsHidden } from "./events.js";
 import type { WaitingOn } from "./github.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import { displayWorkspace } from "./issue-view.js";
-import { blockingRootOf, landingAnnotation, landingState, settledByObservation } from "./landing.js";
+import { blockingRootOf, landingAnnotation, landingState, settledByObservation, yetToLand } from "./landing.js";
 import { movedPins } from "./memory.js";
 import { quarantineStops, roomRcaChoice } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
@@ -47,24 +47,30 @@ function waitedFor(db: Db, targets: WaitingOn[]): WaitedFor[] {
   return [
     ...[...open.values()].map(({ repo, number }): WaitedFor => {
       const task = newestTaskOfIssue(db, repo, number);
-      return { kind: "issue", reason: "open", repo, number, task: task ? { id: task.id, status: presentTask(db, task).status, landing_state: landingState(db, task) } : null };
+      return { kind: "issue", reason: "open", repo, number, task: task ? { id: task.id, status: presentTask(db, task).status, landing_state: landingState(db, task), yet_to_land: yetToLand(db, task.id) } : null };
     }),
     ...(count > 0 ? [{ kind: "issue", reason: "unreadable", count } as const] : []),
   ];
 }
 
-/** 決着しておらず走ってもいない行に、待っている相手の一覧を足す。待たない行には欄を足さない。workspace は最初の await より前に解決する。 */
+/** 待っている相手を見せる行か —— 依存を読む task のうち、決着しておらず走ってもいないもの。 */
+const showsWaits = <T extends BoardTask>(db: Db, row: T): row is T & { github_issue_number: number } => !["in_progress", "done", "cancelled"].includes(row.status) && readsDependencies(db, row);
+
+/** `showsWaits` の行に、待っている相手の一覧を足す。待たない行には欄を足さない。workspace は最初の await より前に解決する。 */
 async function withWaitedFor<T extends BoardTask>(deps: WaitReadDeps, row: T): Promise<T & { waiting_on?: WaitedFor[] }> {
-  if (["in_progress", "done", "cancelled"].includes(row.status) || !readsDependencies(deps.db, row)) return row;
+  if (!showsWaits(deps.db, row)) return row;
   const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
   const targets = await deps.issueContent.waitingOn(row, deps.github, () => displayWorkspace(resolve, row.workspace), () => deps.clock.now());
   return targets.length > 0 ? { ...row, waiting_on: waitedFor(deps.db, targets) } : row;
 }
 
-/** 依存を待つ task の id —— Pickable head の判定が、行の表示と同じ答えで候補から外す(ADR 0528 決定8)。 */
-export async function waitingTaskIds(deps: WaitReadDeps): Promise<string[]> {
-  const rows = await Promise.all(listBoard(deps.db).map((row) => withWaitedFor(deps, row)));
-  return rows.filter(({ waiting_on }) => waiting_on !== undefined).map(({ id }) => id);
+/** 依存を待つ task の id —— Pickable head の判定が、行が最後に見せた答えで候補から外す(ADR 0528 決定8)。同期で、GitHub を読まない。まだ一度も
+ *  読んでいない依存は外さない —— poll を撃っても、pickup が自分で読んで飛ばす。 */
+export function waitingTaskIds(deps: WaitReadDeps): string[] {
+  const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+  return listBoard(deps.db).flatMap((row) =>
+    showsWaits(deps.db, row) && deps.issueContent.lastWaitingOn(row, () => displayWorkspace(resolve, row.workspace)).length > 0 ? [row.id] : [],
+  );
 }
 
 /** 人間担当の未決着の task の読み。依存は止めずに見せるだけなので、status は変えない(ADR 0528 決定8)。 */
@@ -237,9 +243,10 @@ export async function readQueue<Omitted extends keyof QueueFrame = never>(
 ): Promise<Omit<QueueFrame, Omitted> & { tasks: (BoardTask & { waiting_on?: WaitedFor[] })[] }> {
   const returned = (Object.keys(QUEUE_FRAME) as (keyof QueueFrame)[]).filter((field) => !(field in omitted));
   const inputs = pickupInputs(deps);
-  // 資源単位の skip(開いた quarantine ADR 0137 決定6・全 entry の除外 ADR
-  // 0110 決定3)に該当するタスクだけが skipped に見える — 盤面全体の停止は
-  // 行に現れず、枠の halts が一度に答える
+  // skipped に見えるのは、その行に固有の理由を持つタスクだけ — 資源単位の skip(開いた
+  // quarantine ADR 0137 決定6・全 entry の除外 ADR 0110 決定3)・塞ぐ根・読めない GitHub は
+  // listQueue が、依存の待ち(ADR 0528 決定8)はその後に当てる。盤面全体の停止は行に現れず、
+  // 枠の halts が一度に答える
   const rows = listQueue(
     deps.db,
     inputs.defaultWorkspaceName,

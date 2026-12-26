@@ -4316,8 +4316,10 @@ const BLOCKING_ROOT_DETAIL_COPY = {
 const waitedForText = (waited) => {
   if (waited.reason === "unreadable") return `${waited.count} ${waited.count === 1 ? "issue" : "issues"} the board cannot read`;
   const { repo, number, task } = waited;
-  const done = task?.landing_state ? LANDING_STATE_COPY[task.landing_state] : "waiting to land";
-  return `${repo}#${number} (${!task ? "no task on the board" : task.status === "done" ? `done \xB7 ${done}` : task.status})`;
+  if (!task) return `${repo}#${number} (no task on the board)`;
+  if (task.status !== "done") return `${repo}#${number} (${task.status})`;
+  const landing = task.landing_state ? LANDING_STATE_COPY[task.landing_state] : task.yet_to_land ? "waiting to land" : "nothing left to land";
+  return `${repo}#${number} (done \xB7 ${landing}${task.yet_to_land ? "" : ", issue still open"})`;
 };
 const waitingOnText = (waiting) => waiting && `waits for ${waiting.map(waitedForText).join(", ")}`;
 const DELIVERY_STOP_DETAIL_COPY = (question) => /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for work the board stopped delivering to this branch. Answer ", question, " to retry or discard that work.");
@@ -5277,12 +5279,12 @@ function App() {
       say("danger", "failed to close triage session", String(err.message || err));
     }
   };
-  const sayPollFired = (fresh, id) => {
+  const sayPollFired = (fresh, shown) => {
     if (fresh.pickupHalt) {
       const { kind, msg, detail } = fresh.pickupHalt.toast;
       say(kind, msg, detail);
     } else {
-      say("success", "moved to front \u2014 immediate poll fired", id);
+      say("success", "moved to front \u2014 immediate poll fired", shown);
     }
   };
   const moveFront = async (id) => {
@@ -5290,8 +5292,10 @@ function App() {
       const { poll_fired } = await api("POST /api/tasks/:id/move", { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      if (poll_fired) sayPollFired(fresh, id);
-      else say("info", "moved to front", "reordered only \u2014 press \u2191 again to run it now");
+      const row = fresh.queue.find((t) => t.id === id);
+      const skipped = row?.skipped ? row.skipReason ? `skipped \xB7 ${row.skipReason}` : "skipped" : void 0;
+      if (poll_fired) sayPollFired(fresh, skipped ?? id);
+      else say("info", "moved to front", skipped ?? "reordered only \u2014 press \u2191 again to run it now");
     } catch (err) {
       say("danger", "move failed", String(err.message || err));
     }

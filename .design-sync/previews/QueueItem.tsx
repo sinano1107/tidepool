@@ -24,8 +24,8 @@ export const HeadVsReorder = () => (
 );
 
 // Skipped rows render dashed — skipReason names which kind of resource is
-// holding this row, never that resource's name; omit it and the row says just
-// "skipped".
+// holding this row (never that resource's name) or what the row waits for;
+// omit it and the row says just "skipped".
 export const Skipped = () => (
   <div style={column}>
     <QueueItem position={1} task={{ id: 'tp-0147', title: 'Backfill the registry index', assignee: 'reef-crab' }} skipped skipReason="workspace" />

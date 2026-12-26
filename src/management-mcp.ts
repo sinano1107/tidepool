@@ -322,9 +322,11 @@ const LEAVE_CI_RED =
 
 /** ADR 0528 決定8: the one description of `waiting_on`, on every read that returns it. */
 const WAITING_ON_DESCRIPTION =
-  "`waiting_on`, on a task that has not started, lists the open issues its own issue waits for. Each entry names the issue's `repo` and `number` and the newest `task` the board holds " +
-  "for it: null means no task on the board has that issue, `cancelled` means that task will not close it, and `done` with a null `landing_state`, `merge_question` or `auto_merge_queue` " +
-  "means the finished work has yet to land, or landed with its parent's and left the issue open. An entry whose `reason` is `unreadable` only counts issues the board cannot read.";
+  "`waiting_on` lists the open issues that the task's own issue waits for. Only an issue-backed task that has neither a parent nor an origin task and has not started carries it; on any other " +
+  "task its absence does not say that the issue waits for nothing. Each entry names the issue's `repo` and `number` and the newest `task` the board holds for it: null means no task on the " +
+  "board has that issue, and `cancelled` means that task will not close it. On a `done` task, `yet_to_land` true means the finished work has yet to land (`landing_state` is null, " +
+  "`merge_question`, `auto_merge_queue`, or `withdrawn` when the merge moved outside the board). False means its landing is over while the issue is still open, so a human may have to close " +
+  "the issue: `landing_state` says how the landing went, and null means the task had nothing to land or landed with its parent's work. An entry whose `reason` is `unreadable` only counts issues the board cannot read.";
 
 const TASK_ACK_DESCRIPTION = "Returns the task's id, type, status, assignee and raw_assignee only; read the rest with get_task.";
 

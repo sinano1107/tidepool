@@ -23,7 +23,7 @@ interface QueueScreenDrag {
   startY: number;
   /** 引く行の高さ + gap —— 他の行が空けるずれ。 */
   shift: number;
-  /** 押した時点の各行の上端と高さ(tasks の順)。skipped の行は2段で高さが違うので、行き先は行数でなく位置で決める。 */
+  /** 押した時点の各行の上端と高さ(tasks の順)。skipped の行は2段以上で高さが違うので、行き先は行数でなく位置で決める。 */
   rects: { top: number; height: number }[];
 }
 interface TpQueueListProps {
