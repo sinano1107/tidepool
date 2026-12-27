@@ -2045,7 +2045,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   const presentLive = <T extends BoardTask>(tasks: T[]): Promise<Array<Live<T>>> => Promise.all(tasks.map(presentLiveIssue));
 
   router.get("/tasks", async (_req, res) => {
-    const board = readBoard(deps, { nonQuestion: { discards: { kind: "undecided", issue: 3817 } } });
+    const board = readBoard(deps, { nonQuestion: { falling_roots: { kind: "undecided", issue: 3817 }, discards: { kind: "undecided", issue: 3817 } } });
     sendJson(res, (await presentLive(board)) satisfies WireContract["GET /api/tasks"]);
   });
 

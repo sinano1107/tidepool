@@ -247,7 +247,7 @@ it("question でない行は、一覧では HTTP が着地の状態を、管理M
 
   const read = async (task: { id: string }) => {
     const { httpRow, httpSingle, mcpRow, mcpSingle } = await readFourWays(t, task.id);
-    expect(onlyOn({ http: httpRow, mcp: mcpRow })).toEqual({ http: ["landing_state"], mcp: ["discards"] });
+    expect(onlyOn({ http: httpRow, mcp: mcpRow })).toEqual({ http: ["landing_state"], mcp: ["discards", "falling_roots"] });
     const single = onlyOn({ http: httpSingle, mcp: mcpSingle });
     expect(single.mcp).toEqual([]);
     return { httpSingle, onlyHttp: single.http };
