@@ -20,6 +20,7 @@ import {
   commit,
   commitWork,
   completeIntegrationReviewViaMcp,
+  defaultingTo,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -551,6 +552,35 @@ it("③の rework は分解の判断ごと abandon して兄弟の question も�
   await t.clock.advance(HOUR);
   expect(spawnsOf(parent.id)).toBe(1);
   expect((await stopOf(parent.id)).question_instruction_stop.raised_at).toBe("spawn_line_own_branch");
+});
+
+it("計画の work が置いた根の③の rework は、計画に戻る分解元に割り当て直しの文を渡す(ADR 0384 決定4 / ADR 0448 決定4 ③)", async () => {
+  const a = await makeWorkspace("line-origin");
+  const b = await makeWorkspace("line-placed");
+  git(b.path, "branch", "release");
+  commitWork(b.path, "CLAUDE.md", "Follow the house rules.\n");
+  let placed: WorkspaceConfig = b;
+  t = await bootTidepool({ workspace: a, resolveWorkspace: (name) => defaultingTo(a, placed)(name), agentAdmin: KELP });
+  const plan = await registerWork(t, "plan the docs");
+  await t.clock.advance(HOUR);
+  const split = await callAsTask(t, plan.id, "decompose", { reason: "the rules live elsewhere", children: [{ title: "tidy the docs", purpose: "p", completion_criteria: "c", place_in_workspace: b.name }] });
+  expect(split.isError ?? false, JSON.stringify(split)).toBe(false);
+  expect((await answer((await stopOf(plan.id)).id, ["approve"])).status).toBe(200);
+  await t.clock.advance(HOUR);
+  const [root] = (await taskOf(plan.id)).placed_roots;
+  expect(spawnsOf(root.id)).toBe(1);
+  // 保護ブランチの宣言を古い release に替えると、根が分かれた sha に残る指示の変更は祖先のブランチのもの(③)と読まれる
+  placed = { ...b, branch: "release" };
+  await rerun(root.id);
+  const question = await stopOf(root.id);
+  expect(question.question_instruction_stop.raised_at).toBe("spawn_line_ancestor");
+
+  expect((await answer(question.id, ["rework"], "Hand the rules to kelp.")).status).toBe(200);
+
+  expect((await taskOf(root.id)).status).toBe("cancelled");
+  const reworks = async (id: string) => (await eventsOf(id)).filter(({ kind }) => kind === "instruction_rework_requested");
+  expect(await reworks(root.id)).toEqual([]);
+  expect((await reworks(plan.id)).map(({ payload }) => payload.text)).toEqual([expect.stringContaining('Instruction maintainers you can assign: "kelp".')]);
 });
 
 it("保守役の再実行は、自分の前の session の変更では止まらない(ADR 0448 決定1)", async () => {

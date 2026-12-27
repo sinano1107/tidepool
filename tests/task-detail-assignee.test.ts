@@ -67,7 +67,7 @@ it("GET /api/tasks/:id は assignee 未指定のタスクを一覧と同じ解�
     // タスクブランチの有無と着手済みは単体の読みだけが運ぶ(ADR 0374 決定2)—— どの行もタスクブランチを持たない
     // 分解元から置いた根の一覧も単体の読みだけが運ぶ(ADR 0384 決定3)—— どの行も分解元でない
     // 完了の3つの記録も単体の読みだけが運ぶ(ADR 0453 決定1)—— どの行も完了していない
-    expect(single).toEqual({ ...list.find((x: any) => x.id === id), discards: single.discards, human_stops: [], placed_roots: [], has_task_branch: false, started: false, delivery_stopped_by: null, ...NO_RECORDS });
+    expect(single).toEqual({ ...list.find((x: any) => x.id === id), discards: single.discards, falling_roots: [], human_stops: [], placed_roots: [], has_task_branch: false, started: false, delivery_stopped_by: null, ...NO_RECORDS });
   }
 
   // 一覧の絞り込みは単体に持ち込まない —— 取り消したタスクも返り、同じ解決を通る

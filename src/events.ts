@@ -279,9 +279,9 @@ export type EventPayload =
   | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content"; landed_tip: string }
   // ADR 0508 決定4: 着地を終えた記録の着地した tip が名前の場所で引けず、子孫の系譜を内容比較で読んだ —— (この task, tip) ごとに1度だけ
   | { kind: "landed_tip_missing"; landed_tip: string }
-  // ADR 0482 決定5: 根の保護ブランチとの conflict を解き手でなく作業台が受けた(昇格の追いつきか local 着地)—— 作業台を開いた根の印は、これと
-  // 開いている着地の question から導く
-  | { kind: "conflict_fell_to_workbench"; question_id?: string }
+  // ADR 0503 決定3: 追いつきは question と保護 ref、解き手の託しは question だけを刻む。local 着地と旧記録は両方を欠く。
+  // `agreed_head` は、倒れた追いつきを撃った `merge` 回答が上に書くと答えていた、書き換えられた PR の head(ADR 0376 決定7)
+  | { kind: "conflict_fell_to_workbench"; question_id?: string; protected_ref?: string; agreed_head?: string }
   // ADR 0092 / ADR 0106 / ADR 0492 決定3: 着地を1つの門(付帯子 / 書く先の生きている受け手 / 未束ねの異議)で見送った事実。
   | {
       kind: "landing_deferred";
@@ -365,7 +365,7 @@ export type EventPayload =
   // 残っているので、この行は payload を持たない
   | { kind: "pr_promotion_observed" }
   // ADR 0482 決定5: 作業台へ倒れた根の開いている作業台の question を、人間が conflict を外で扱ったという観測(外の merge・close、外で動いて conflict の
-  // 無くなった head)で閉じた —— 「解けなかった」の印が外れる。question 自身に刻む
+  // 無くなった head)で閉じた —— `task/<root>` の専有が解ける(ADR 0503 決定2)。question 自身に刻む
   | { kind: "conflict_settled_outside_observed"; observed: PrOutsideChange }
   // ADR 0407 決定2: 失われた ref を諦める受理が、ブランチを失った task を指すこの着地の question(local 着地・昇格失敗・merge)を回答なしで閉じた ——
   // ブランチが無ければ答えようが無い。task_id は閉じた question で、閉じた理由を question 自身に刻む(#3490)

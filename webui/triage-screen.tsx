@@ -12,8 +12,8 @@ interface TpQuestionItem {
   detail?: string | null;
   /** memory の提案 question で移された pin の今の置き場(ADR 0162 決定6)—— detail の下に出す。 */
   movedNote?: string;
-  /** `discards`: cancel option の脇に出す、捨てられる done の work(ADR 0271 決定4)。`description`: 盤面の `option_descriptions`(ADR 0459 決定8)。 */
-  options: { label: string; recommended: boolean; discards?: TpDiscard[]; description?: string }[];
+  /** `discards` / `fallingRoots`: cancel option の脇に出す、捨てられる done の work(ADR 0271 決定4)と倒れる未決着の根(ADR 0384 決定4)。`description`: 盤面の `option_descriptions`(ADR 0459 決定8)。 */
+  options: { label: string; recommended: boolean; discards?: TpTitledTask[]; fallingRoots?: TpTitledTask[]; description?: string }[];
   /** 宛先の question の候補と説明 —— 盤面の `recipient` 注釈(ADR 0459 決定5)。 */
   recipient?: { candidates: string[]; description: string };
 }
@@ -38,17 +38,18 @@ function optionButtonStyle(picked: boolean, locked: boolean, off: boolean): Reac
     transition: 'background var(--duration-quick) var(--ease-tidal)',
   };
 }
-/** cancel で成果が捨てられる done の work(盤面の `discards`、ADR 0271 決定4)。 */
-type TpDiscard = { id: string; title: string };
+/** cancel の面に並べる task の1件 —— 盤面の `discards`(ADR 0271 決定4)と `falling_roots`(ADR 0384 決定4)の行。 */
+type TpTitledTask = { id: string; title: string };
 
-// ADR 0271 決定4: cancel の面に捨てる done の work の題とタスクへのリンクを出す。材料であって gate ではない —— 空なら何も出さない。
-function TpDiscards({ discards }: { discards: TpDiscard[] }) {
-  if (discards.length === 0) return null;
+// ADR 0271 決定4 / ADR 0384 決定4: cancel の面に、捨てる done の work か、`roots` なら倒れる未決着の根の題とタスクへのリンクを出す。材料であって
+// gate ではない —— 空なら何も出さない。
+function TpCancelledTasks({ tasks, roots }: { tasks: TpTitledTask[]; roots?: boolean }) {
+  if (tasks.length === 0) return null;
   return (
-    <div data-testid="discards" style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', padding: '0 4px' }}>
-      discards the done work of:
+    <div data-testid={roots ? 'falling-roots' : 'discards'} style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', padding: '0 4px' }}>
+      {roots ? 'also cancels these placed roots:' : 'discards the done work of:'}
       <ul style={{ margin: '2px 0 0', paddingLeft: 18 }}>
-        {discards.map((d) => <li key={d.id}><a href={`/api/tasks/${d.id}`} target="_blank" rel="noreferrer" style={{ color: 'var(--tide-4)' }}>{d.title}</a></li>)}
+        {tasks.map((d) => <li key={d.id}><a href={`/api/tasks/${d.id}`} target="_blank" rel="noreferrer" style={{ color: 'var(--tide-4)' }}>{d.title}</a></li>)}
       </ul>
     </div>
   );
@@ -250,7 +251,8 @@ function TpQuestionItemPicker({ item, value, locked, freeText, onChange, transla
               {o.recommended && <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: picked ? 'var(--tide-2)' : 'var(--tide-4)' }}>recommended</span>}
             </button>
             <TpOptionDescription text={o.description} />
-            {o.discards && <TpDiscards discards={o.discards} />}
+            {o.fallingRoots && <TpCancelledTasks tasks={o.fallingRoots} roots />}
+            {o.discards && <TpCancelledTasks tasks={o.discards} />}
             </React.Fragment>
           );
         })}
