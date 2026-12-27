@@ -2520,8 +2520,9 @@ export interface CancelDefaults extends ResourceStopDefaults {
  *  room's Quarantine that cancels RCAs whose reads are missing applies this same gate to each RCA it
  *  cancels (`doing` words the refusal for that door, ADR 0385 決定4).
  *
- *  The subtree follows `parent_id` only, so an Interview root's examinees and their
- *  questions do not gate it: the root's cancel cancels them along (ADR 0267 決定3).
+ *  The subtree follows `parent_id` and, from plan work, the unsettled roots it placed (ADR 0384 決定4),
+ *  but not Interview targets, so an Interview root's examinees and their questions do not gate it:
+ *  the root's cancel cancels them along (ADR 0267 決定3).
  *  It reads the cascade's felled range (`cancelScope`, ADR 0301 決定4): what the cancel leaves standing gates
  *  nothing; what it fells gates, including the work beneath a surviving RCA. The quarantine
  *  half reads only unsettled rows, as the cascade marks only those: a settled review holds no resource. */
@@ -2717,32 +2718,33 @@ function cancelScope(db: Db, rootIds: string[], { throughExaminees }: { throughE
   return felled;
 }
 
-/** 捨てられる done の work の1件(ADR 0271 決定4)。 */
-export interface Discard {
+/** cancel の面に並べる task の1件 —— 捨てられる done の work(ADR 0271 決定4)にも、倒れる未決着の根(ADR 0384 決定4)にも使う。 */
+export interface TitledTask {
   id: string;
   title: string;
 }
 
 /** ADR 0271 決定4: cancel が cancelled にする根たちの配下で、成果が捨てられる done の work —— ブランチに成果を持つもの
- *  (`task_branch_created`、ADR 0374 決定17 —— 実行者が人間かでは分けない)だけを盤面の順で。範囲は cascade と同じ `cancelScope`(ADR 0301 決定4)で、
- *  先の cancel で cancelled になった子の下へも降りない(その成果はもう捨てられている)。受験者は親を持たないので parent_id の
- *  系譜に入らない。表示時に読み、保存しない。 */
-export function cancelDiscards(db: Db, rootIds: string[]): Discard[] {
+ *  (`task_branch_created`、ADR 0374 決定17 —— 実行者が人間かでは分けない)だけを盤面の順で。範囲は cascade と同じ `cancelScope`(ADR 0301 決定4)—— `parent_id` の
+ *  子孫と、計画の work から置いた未決着の根とその下(ADR 0384 決定4)—— で、先の cancel で cancelled になった子の下へも降りない(その成果は
+ *  もう捨てられている)。受験者へは対象を経ないと届かず、ここでは降りない。表示時に読み、保存しない。 */
+export function cancelDiscards(db: Db, rootIds: string[]): TitledTask[] {
   if (!rootIds.length) return [];
   const done = cancelScope(db, rootIds, { throughExaminees: false }).filter((task) => task.type === "work" && task.status === "done" && !task.underCancelled);
-  return cancelTitles(db, done.map((task) => task.id), hasTaskBranchSql("t.id"));
+  return titledTasks(db, done.map((task) => task.id), hasTaskBranchSql("t.id"));
 }
 
 /** ADR 0384 決定4: 直接 cancel と abandon が倒す未決着の根。確認の時点で範囲を読み直す。 */
-export function fallingRoots(db: Db, task: Task | BoardTask, blockingRootOf?: BlockingRootOf): Discard[] {
+export function fallingRoots(db: Db, task: Task | BoardTask, blockingRootOf?: BlockingRootOf): TitledTask[] {
   if (isSettled(task.status)) return [];
   const roots = task.type === "question" ? questionCancelScopeIds(db, task) : directCancelScopeIds(db, getTask(db, task.id)!, blockingRootOf);
   if (!roots.length) return [];
   const ids = unsettledCancelScope(db, roots).filter((id) => id !== task.id);
-  return cancelTitles(db, ids, "t.origin_task_id IS NOT NULL");
+  return titledTasks(db, ids, "t.origin_task_id IS NOT NULL");
 }
 
-function cancelTitles(db: Db, ids: string[], predicate: string): Discard[] {
+/** `ids` のうち `predicate`(行 `t` の条件)に当たる task を、題つきで盤面の順に。 */
+function titledTasks(db: Db, ids: string[], predicate: string): TitledTask[] {
   if (!ids.length) return [];
   const rows = db
     .prepare(
@@ -2756,7 +2758,7 @@ function cancelTitles(db: Db, ids: string[], predicate: string): Discard[] {
 }
 
 /** その task を直接 cancel したときに捨てられる done の work(ADR 0271 決定4・5)。直接 cancel できない task は空。 */
-export function directCancelDiscards(db: Db, task: Task, blockingRootOf: BlockingRootOf | undefined): Discard[] {
+export function directCancelDiscards(db: Db, task: Task, blockingRootOf: BlockingRootOf | undefined): TitledTask[] {
   return cancelDiscards(db, directCancelScopeIds(db, task, blockingRootOf));
 }
 
@@ -2777,7 +2779,7 @@ type CancelQuestion = Pick<Task, "id" | "parent_id" | "question_cancel_option" |
  *  cancel option を持たない question と、答えの済んだ question は空。 */
 export function questionCancelDiscards(
   db: Db, question: CancelQuestion,
-): Discard[] {
+): TitledTask[] {
   return cancelDiscards(db, questionCancelScopeIds(db, question));
 }
 
@@ -3395,7 +3397,7 @@ function abandonScopeSql(failedRef: string, candidateRef: string): string {
     AND (
       ${candidateRef}.id = ${failedRef}.id
       OR (${delegatedChildSql(parentOrOriginSql(failedRef), failedRef)}
-        AND ${delegatedChildSql(parentOrOriginSql(failedRef), candidateRef, `COALESCE(${failedRef}.based_on_decision, ${failedRef}.origin_decision)`)})
+        AND ${delegatedChildSql(parentOrOriginSql(failedRef), candidateRef, decisionOrOriginDecisionSql(failedRef))})
     )
   )`;
 }
@@ -4804,8 +4806,9 @@ export function placeInAnotherWorkspace(
   })();
 }
 
-/** 文脈の読み手(ADR 0321 の凍結する文面・`get_current_task` の parent・文面の書き手)が親として読む task と分解判断: 子なら親と
- *  その分解判断、分解元つきの根なら分解元とその判断(ADR 0384 決定4・5 —— 分解元が計画の work でも付帯子でも同じ)。無い側は null。
+/** 子なら親とその分解判断、分解元つきの根なら分解元とその判断(ADR 0384 決定4・5 —— 分解元が計画の work でも付帯子でも同じ)。無い側は null。
+ *  文脈の読み手(ADR 0321 の凍結する文面・`get_current_task` の parent・文面の書き手)はこれをそのまま親として読む。委譲の読み手(前提の破綻・
+ *  abandon の範囲・blocking)も相手をここか下の SQL 版から取るが、委譲の親かは `delegationParentId` / `delegatedChildSql` で別に確かめる。
  *  分解元は親・分解判断と同居しない(registerTask)ので、両方の欄を順に読めば足りる。 */
 export function parentOrOrigin(
   task: Pick<Task, "parent_id" | "based_on_decision" | "origin_task_id" | "origin_decision">,
@@ -4816,6 +4819,11 @@ export function parentOrOrigin(
 /** `parentOrOrigin`'s task id in SQL. `taskRef` is the task row's alias. */
 function parentOrOriginSql(taskRef: string): string {
   return `COALESCE(${taskRef}.parent_id, ${taskRef}.origin_task_id)`;
+}
+
+/** `parentOrOrigin`'s decision in SQL. `taskRef` is the task row's alias. */
+function decisionOrOriginDecisionSql(taskRef: string): string {
+  return `COALESCE(${taskRef}.based_on_decision, ${taskRef}.origin_decision)`;
 }
 
 /** `idRef` at depth 0 and above it, nearest first, the tasks it is reached from on the delegation side —— `delegatedChildSql`, the edge held follows
@@ -5902,7 +5910,8 @@ export function openedPlaceNames(db: Db, taskId: string, defaultWorkspaceName: s
   return (JSON.parse(names) as (string | null)[]).filter((name): name is string => name !== null);
 }
 
-function delegationParentId(db: Db, task: Task): string | null {
+/** 委譲の側の親(ADR 0384 決定4・5): 子なら親、計画の work が置いた根なら分解元。分解元が文脈だけを運ぶ根と、分解元の無い根は null。 */
+export function delegationParentId(db: Db, task: Task): string | null {
   if (task.origin_task_id === null) return task.parent_id;
   const delegated = db.prepare(`SELECT ${planWorkSql("@id")}`).pluck().get({ id: task.origin_task_id });
   return delegated ? task.origin_task_id : null;
@@ -5911,9 +5920,10 @@ function delegationParentId(db: Db, task: Task): string | null {
 /** 計画の work か(ADR 0384 決定4): type が work で、自身も `parent_id` をたどった祖先も親が待つ子(分解の子)の系譜にある —— 付帯子も解き手
  *  (ADR 0492 決定3、付帯子でない独自の種類)も計画の work ではない。`idRef` は task の id の SQL 式。 */
 function planWorkSql(idRef: string): string {
-  return `(EXISTS (SELECT 1 FROM tasks w WHERE w.id = ${idRef} AND w.type = 'work')
+  // `idRef` と同じ scope に立つ別名は、呼び手の別名(cancelScope の `w` など)を捕まえない名前にする
+  return `(EXISTS (SELECT 1 FROM tasks plan_work_self WHERE plan_work_self.id = ${idRef} AND plan_work_self.type = 'work')
     AND NOT EXISTS (WITH RECURSIVE up(id, parent_id) AS (
-        SELECT seed.id, seed.parent_id FROM tasks seed WHERE seed.id = ${idRef}
+        SELECT plan_work_seed.id, plan_work_seed.parent_id FROM tasks plan_work_seed WHERE plan_work_seed.id = ${idRef}
         UNION ALL SELECT p.id, p.parent_id FROM tasks p JOIN up ON p.id = up.parent_id)
       SELECT 1 FROM up JOIN tasks a ON a.id = up.id WHERE a.parent_id IS NOT NULL AND NOT ${awaitedChildSql("a")}))`;
 }
@@ -5923,7 +5933,7 @@ function delegatedChildSql(parent: string, child: string, decision?: string): st
   const edge = `(${child}.parent_id = ${parent} OR (${child}.origin_task_id = ${parent} AND ${planWorkSql(parent)}))`;
   if (decision === undefined) return edge;
   // ADR 0048 決定2: 判断を持たない task どうしは兄弟ではない。
-  return `(${decision} IS NOT NULL AND ${edge} AND COALESCE(${child}.based_on_decision, ${child}.origin_decision) = ${decision})`;
+  return `(${decision} IS NOT NULL AND ${edge} AND ${decisionOrOriginDecisionSql(child)} = ${decision})`;
 }
 
 /** Held (GLOSSARY.md, ADR 0006 / 0048): while a question is unanswered, keep

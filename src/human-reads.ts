@@ -111,8 +111,9 @@ export function readBoard<Omitted extends "landing_state" | "discards" | "fallin
           ...undeclaredFields(
             {
               landing_state: () => landingState(db, row),
-              // 直接の cancel が捨てる成果(ADR 0271 決定5)。その門は保存された行で判定する —— 応答の行の status と assignee は表示用に導いた値
+              // 直接の cancel が倒す未決着の根(ADR 0384 決定4)
               falling_roots: () => fallingRoots(db, row, blockingRoot),
+              // 直接の cancel が捨てる成果(ADR 0271 決定5)。その門は保存された行で判定する —— 応答の行の status と assignee は表示用に導いた値
               discards: () => directCancelDiscards(db, getTask(db, row.id)!, blockingRoot),
             },
             omitted.nonQuestion,

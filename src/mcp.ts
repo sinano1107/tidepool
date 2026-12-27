@@ -1715,7 +1715,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "human-authored decision, or a repeat breach of the same decision, becomes a " +
           "continue / abandon question for the human. " +
           `This task stays unsettled — commit your work first, ${ON_TASK_BRANCH}. A work root placed by plan work can declare a breach of the origin decision. ` +
-          "Other roots and attached children escalate instead. " +
+          "Other roots and children outside a decomposition decision escalate instead. " +
           BOARD_WRITE_LANGUAGE_RULE,
         terms: ["settled"],
         inputSchema: { reason: requiredTextSchema },

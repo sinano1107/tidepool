@@ -160,6 +160,17 @@ it("付帯子の review の分解元は根を待たず、分解元の cancel は
   expect(getTask(db, root.id)!.status).toBe("todo");
 });
 
+it("親を持たない review の cancel は、そこから置いた根に届かず、倒れる根にも並べない(ADR 0384 決定5)", () => {
+  db = openDb(":memory:");
+  const review = registerTask(db, { type: "review", title: "audit the board", purpose: "p", completion_criteria: "c", workspace: "reef" }, at, ...HUMAN_WEBUI);
+  const root = place(review);
+  expect(fallingRoots(db, review)).toEqual([]);
+
+  pickupTask(db, root, "fake-worker", at);
+  cancelTaskDirectly(db, review, null, at, {}, "webui");
+  expect(getTask(db, root.id)!.status).toBe("in_progress");
+});
+
 it("置いた根の系譜は分解元のタスクブランチを読まず、自分の workspace の保護ブランチ(ADR 0384 決定4)", async () => {
   db = openDb(":memory:");
   const reef = await makeWorkspace("reef");
@@ -310,13 +321,11 @@ it("計画の委譲は根の根まで待ち、未決着の間は完了を拒む"
   }
 });
 
-it("計画の委譲の cancel は文脈だけの辺を越えず、根の根の走行中は拒む", () => {
+it("計画の委譲の cancel は、文脈だけの根が計画の work として置いた根の根の走行中は拒む", () => {
   db = openDb(":memory:");
-  const review = attachedReview("review");
-  const plan = place(review);
+  const plan = place(attachedReview("review"));
   const root = place(plan, { ...ROOT, workspace: "third" });
   const leaf = place(root, { ...ROOT, workspace: "fourth" });
-  cancelTaskDirectly(db, review, null, at, {}, "webui");
   pickupTask(db, leaf, "fake-worker", at);
   expect(() => cancelTaskDirectly(db, plan, null, at, {}, "webui")).toThrow(/running/);
 });
@@ -382,6 +391,36 @@ it("計画の委譲の failure question は同じ判断の根とその根を hel
     expect.objectContaining({ id: root!.id, status: "cancelled" }),
     expect.objectContaining({ id: other!.id, status: "cancelled" }),
   ]) });
+});
+
+/** 付帯子の修理が1つの判断で分けた、手元の子と別の workspace の根。 */
+function splitByAttachedRepair() {
+  const reviewed = pickupTask(db, work("shipped work"), "fake-worker", at)!;
+  const repair = registerTask(db, { type: "work", title: "repair", purpose: "p", completion_criteria: "c", parent_id: reviewed.id }, at, ...HUMAN_WEBUI);
+  const [local] = decomposeTaskViaWorker(db, repair, { reason: "split", children: [{ ...PIECE, title: "local" }, { ...PIECE, place_in_workspace: "registry" }] }, "fake-worker", at);
+  const approval = listChildren(db, repair.id).find((child) => child.type === "question")!;
+  answerQuestionViaWebui(db, approval, ["approve"], at);
+  const [placed] = placedRoots(db, repair.id);
+  return { local: local!, root: getTask(db, placed!.id)! };
+}
+
+it("付帯子の修理が置いた根の失敗の abandon は、同じ判断の手元の子を倒さない(ADR 0384 決定5)", () => {
+  db = openDb(":memory:");
+  const { local, root } = splitByAttachedRepair();
+  expect(root.origin_decision).toBe(local.based_on_decision);
+  registerFailureQuestion(db, root, "failed", "failed", at);
+  const [question] = listChildren(db, root.id);
+
+  answerQuestionViaWebui(db, question!, ["abandon"], at, { comment: "discard" });
+
+  expect(getTask(db, root.id)!.status).toBe("cancelled");
+  expect(presentTask(db, getTask(db, local.id)!).status).toBe("todo");
+});
+
+it("付帯子の修理が置いた根は前提の破綻を宣言できない(ADR 0384 決定5)", () => {
+  db = openDb(":memory:");
+  const running = pickupTask(db, splitByAttachedRepair().root, "fake-worker", at)!;
+  expect(() => declarePremiseBreach(db, running, "broken", "fake-worker", at, "worker")).toThrow(DomainError);
 });
 
 it("計画の委譲の cancel と abandon の表示は倒れる根を題つきで並べる", () => {

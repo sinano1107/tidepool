@@ -243,8 +243,9 @@ interface LandingAnnotation {
   blocked_by: "attached_children" | "live_receivers" | "objections" | null;
 }
 
-/** cancel で成果が捨てられる done の work(ADR 0271 決定4、src/tasks.ts の Discard)。タスクブランチに成果を持つもの(`task_branch_created`、ADR 0374 決定17)だけ、盤面の順。 */
-interface Discard {
+/** cancel の面に盤面の順で並べる task の1件(src/tasks.ts の TitledTask)。`discards` は成果が捨てられる done の work(ADR 0271 決定4)で、タスクブランチに
+ *  成果を持つもの(`task_branch_created`、ADR 0374 決定17)だけ。`falling_roots` は倒れる未決着の根(ADR 0384 決定4)。 */
+interface TitledTask {
   id: string;
   title: string;
 }
@@ -254,7 +255,7 @@ interface Discard {
 export interface RoomRcaChoice {
   option: string;
   description: string;
-  discards: Discard[];
+  discards: TitledTask[];
 }
 
 /** 宛先の question の注釈(ADR 0459 決定5・8, src/tasks.ts の recipientAnnotation): 表示の時点の候補(既定 agent が先頭で初期値)とセレクトボックスの説明。 */
@@ -295,9 +296,9 @@ export interface WireContract {
       free_text?: boolean;
       settled_by_observation?: SettledByObservation | null;
       /** question 行だけ: failure / premise-breach question の cancel option が捨てる done の work(ADR 0271 決定4)。それ以外は空。 */
-      discards?: Discard[];
+      discards?: TitledTask[];
       /** cancel で倒れる未決着の分解元つきの根(ADR 0384 決定4)。 */
-      falling_roots?: Discard[];
+      falling_roots?: TitledTask[];
       room_rca_choice?: RoomRcaChoice | null;
       /** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 選択肢 → 答えると何が起き、次に誰が動くか。 */
       option_descriptions?: Record<string, string>;
@@ -332,9 +333,9 @@ export interface WireContract {
     settled_by_observation?: SettledByObservation | null;
     landing_state?: LandingState | null;
     /** question 行は cancel option の、それ以外はその task の直接 cancel の、捨てられる done の work(ADR 0271 決定4)。 */
-    discards: Discard[];
+    discards: TitledTask[];
     /** ADR 0384 決定4: cancel で倒れる未決着の分解元つきの根。 */
-    falling_roots: Discard[];
+    falling_roots: TitledTask[];
     room_rca_choice?: RoomRcaChoice | null;
     option_descriptions?: Record<string, string>;
     recipient?: RecipientAnnotation | null;
