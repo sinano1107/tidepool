@@ -1318,7 +1318,9 @@ it("書き換えられた記録済みの PR への2回目の「merge」の追い
   expect(`${c.refusal}${c.workbench.purpose}`).not.toContain("`merge` again");
   c.resolve();
   const before = git(c.workspace.path, "rev-parse", c.target);
-  expect(await c.answerMerge()).toContain("this answer is refused");
+  expect(await c.answerMerge()).toBe(
+    `cannot merge yet: the open catch-up workbench question(s) (${c.workbench.id}) hold content this lands; answer them first, then answer again.`,
+  );
   expect(git(c.workspace.path, "rev-parse", c.target)).toBe(before);
 
   await answerPromotion(c.db, c.clock, c.landing, c.workspace, c.workbench, "retry");
