@@ -501,9 +501,9 @@ function optionButtonStyle(picked, locked, off) {
     transition: "background var(--duration-quick) var(--ease-tidal)"
   };
 }
-function TpDiscards({ discards }) {
-  if (discards.length === 0) return null;
-  return /* @__PURE__ */ React.createElement("div", { "data-testid": "discards", style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", padding: "0 4px" } }, "discards the done work of:", /* @__PURE__ */ React.createElement("ul", { style: { margin: "2px 0 0", paddingLeft: 18 } }, discards.map((d) => /* @__PURE__ */ React.createElement("li", { key: d.id }, /* @__PURE__ */ React.createElement("a", { href: `/api/tasks/${d.id}`, target: "_blank", rel: "noreferrer", style: { color: "var(--tide-4)" } }, d.title)))));
+function TpCancelledTasks({ tasks, roots }) {
+  if (tasks.length === 0) return null;
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": roots ? "falling-roots" : "discards", style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", padding: "0 4px" } }, roots ? "also cancels these placed roots:" : "discards the done work of:", /* @__PURE__ */ React.createElement("ul", { style: { margin: "2px 0 0", paddingLeft: 18 } }, tasks.map((d) => /* @__PURE__ */ React.createElement("li", { key: d.id }, /* @__PURE__ */ React.createElement("a", { href: `/api/tasks/${d.id}`, target: "_blank", rel: "noreferrer", style: { color: "var(--tide-4)" } }, d.title)))));
 }
 const ALLOWLIST_FLOOR_LABELS = { command: "\u30B3\u30DE\u30F3\u30C9", domain: "\u901A\u4FE1\u5148" };
 const tpRefusedSubject = (subject) => {
@@ -545,7 +545,7 @@ function TpQuestionItemPicker({ item, value, locked, freeText, onChange, transla
   ), /* @__PURE__ */ React.createElement("button", { onClick: () => onChange(value === recipientName ? null : recipientName), style: optionButtonStyle(value === recipientName, false, false) }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, "register with ", recipientName)), /* @__PURE__ */ React.createElement(TpOptionDescription, { text: item.recipient.description })), item.options.map((o) => {
     const picked = value === o.label;
     const off = disabled.includes(o.label);
-    return /* @__PURE__ */ React.createElement(React.Fragment, { key: o.label }, /* @__PURE__ */ React.createElement("button", { disabled: off, onClick: () => !locked && onChange(picked ? null : o.label), style: optionButtonStyle(picked, locked, off) }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, o.label), o.recommended && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: picked ? "var(--tide-2)" : "var(--tide-4)" } }, "recommended")), /* @__PURE__ */ React.createElement(TpOptionDescription, { text: o.description }), o.discards && /* @__PURE__ */ React.createElement(TpDiscards, { discards: o.discards }));
+    return /* @__PURE__ */ React.createElement(React.Fragment, { key: o.label }, /* @__PURE__ */ React.createElement("button", { disabled: off, onClick: () => !locked && onChange(picked ? null : o.label), style: optionButtonStyle(picked, locked, off) }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, o.label), o.recommended && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: picked ? "var(--tide-2)" : "var(--tide-4)" } }, "recommended")), /* @__PURE__ */ React.createElement(TpOptionDescription, { text: o.description }), o.fallingRoots && /* @__PURE__ */ React.createElement(TpCancelledTasks, { tasks: o.fallingRoots, roots: true }), o.discards && /* @__PURE__ */ React.createElement(TpCancelledTasks, { tasks: o.discards }));
   }), locked && value && !item.options.some((o) => o.label === value) && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "#fff", background: "var(--tide-4)", borderRadius: "var(--radius-full)", padding: "11px 18px", boxShadow: "var(--shadow-primary)" } }, value), locked || !freeText ? null : item.options.length === 0 ? /* @__PURE__ */ React.createElement(
     Input,
     {
@@ -4553,9 +4553,9 @@ ${q.room_rca_choice.description}` : q.purpose,
       title: item.title,
       detail: item.detail,
       ...movedNote && { movedNote },
-      // cancel option の脇に、捨てられる done の work(ADR 0271 決定4)
+      // cancel option の脇に、捨てられる done の work(ADR 0271 決定4)と倒れる未決着の根(ADR 0384 決定4)
       options: [
-        ...item.options.map((o) => ({ label: o, recommended: o === item.recommendation, description: q.option_descriptions?.[o], ...o === q.question_cancel_option && { discards: q.discards ?? [] } })),
+        ...item.options.map((o) => ({ label: o, recommended: o === item.recommendation, description: q.option_descriptions?.[o], ...o === q.question_cancel_option && { discards: q.discards ?? [], fallingRoots: q.falling_roots } })),
         ...i === 0 && q.room_rca_choice ? [{ label: q.room_rca_choice.option, recommended: false, discards: q.room_rca_choice.discards }] : []
       ],
       // 宛先の question のセレクトボックス(ADR 0459 決定5)—— 候補は盤面が表示の時点の registry から読む
@@ -5012,9 +5012,13 @@ function CancelTaskDialog({ task, onCancelled, onClose, say }) {
   const [busy, setBusy] = React.useState(false);
   const [stopApproval, setStopApproval] = React.useState(null);
   const reasonError = reason === "" ? void 0 : TidepoolRules.whyBlank(reason);
+  const [fallingRoots, setFallingRoots] = React.useState([]);
   const [discards, setDiscards] = React.useState([]);
   React.useEffect(() => {
-    api("GET /api/tasks/:id", { params: { id: task.id } }).then((t) => setDiscards(t.discards)).catch(() => {
+    api("GET /api/tasks/:id", { params: { id: task.id } }).then((t) => {
+      setDiscards(t.discards);
+      setFallingRoots(t.falling_roots);
+    }).catch(() => {
     });
   }, [task.id]);
   const submit = async () => {
@@ -5032,7 +5036,7 @@ function CancelTaskDialog({ task, onCancelled, onClose, say }) {
     }
     setBusy(false);
   };
-  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Cancel task"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, 'cancels "', task.title, '" and its unfinished descendants \u2014 the record is kept, never erased'), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(TpDiscards, { discards }), /* @__PURE__ */ React.createElement(Input, { label: "Reason (optional)", error: reasonError, multiline: true, rows: 2, value: reason, onChange: (e) => setReason(e.target.value), placeholder: "left blank, a stopped session's reason will be asked afterwards" }), stopApproval && /* @__PURE__ */ React.createElement("p", null, '"', stopApproval.title, '" (', stopApproval.task_id, ") is running. Stop this session and cancel the plan?"), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || !!reasonError, onClick: submit }, stopApproval ? `Stop "${stopApproval.title}" and cancel` : "Cancel this task"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Keep it")));
+  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Cancel task"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, 'cancels "', task.title, '" and its unfinished descendants \u2014 the record is kept, never erased'), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(TpCancelledTasks, { tasks: fallingRoots, roots: true }), /* @__PURE__ */ React.createElement(TpCancelledTasks, { tasks: discards }), /* @__PURE__ */ React.createElement(Input, { label: "Reason (optional)", error: reasonError, multiline: true, rows: 2, value: reason, onChange: (e) => setReason(e.target.value), placeholder: "left blank, a stopped session's reason will be asked afterwards" }), stopApproval && /* @__PURE__ */ React.createElement("p", null, '"', stopApproval.title, '" (', stopApproval.task_id, ") is running. Stop this session and cancel the plan?"), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || !!reasonError, onClick: submit }, stopApproval ? `Stop "${stopApproval.title}" and cancel` : "Cancel this task"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Keep it")));
 }
 function StopTaskDialog({ task, onStopped, onClose, say }) {
   const { Button, Card, Input } = window.TidepoolDesignSystem_8a0ead;

@@ -125,7 +125,7 @@ import {
   checkHumanCompletionReview,
   completeReportedTask,
   completeTask,
-  type Discard,
+  delegationParentId,
   derivedWorkspace,
   directCancelDiscards,
   dropsRefusedTarget,
@@ -172,6 +172,7 @@ import {
   settleQuestionAsObserved,
   type Task,
   type TaskType,
+  type TitledTask,
   taskBranchLostInForce,
   tasksOwingReleaseOn,
   unsettledCancelScope,
@@ -1911,7 +1912,7 @@ export async function cancelThroughHumanDoor(
   now: () => Date,
   origin: EventOrigin,
   stopApproval?: string,
-): Promise<HumanVerbResult<{ task: BoardTask; discarded: Discard[] }>> {
+): Promise<HumanVerbResult<{ task: BoardTask; discarded: TitledTask[] }>> {
   const task = getTask(deps.db, taskId);
   if (!task) return { ok: false, failure: { kind: "not_found", error: "task not found" } };
   try {
@@ -2521,7 +2522,9 @@ export async function submitAnswer(
         const policy = INSTRUCTION_STOP_POLICY[stop.raised_at];
         // ③の rework は戻さない —— 分解の判断ごとの abandon は回答(failure question と同じ cancel option)が倒し、親に割り当て直せる保守役を渡す。
         // 親の決裁権は transaction の前に読む —— registry が解けない担当は、割り当てに承認が要る側(空の assignable_to)として並べる
-        const parent = policy.reworkAbandons && stopped.parent_id !== null ? getTask(deps.db, stopped.parent_id)! : undefined;
+        // 渡す先は abandon が計画に戻す委譲の親(ADR 0384 決定4)
+        const parentId = policy.reworkAbandons ? delegationParentId(deps.db, stopped) : null;
+        const parent = parentId !== null ? getTask(deps.db, parentId)! : undefined;
         const parentAuthority = parent && answers[0] === "rework" ? answerSideAuthority(deps, parent) : undefined;
         let answeredTip = tip;
         if (answers[0] !== "approve" && !policy.reworkAbandons) {

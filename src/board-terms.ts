@@ -64,7 +64,7 @@ export const BOARD_TERMS = {
   premiseBreach: {
     glossary: "Premise breach",
     definition:
-      "A premise breach is a child task's declaration that the decomposition decision it rests on has turned out to be false; that decision's author judges it — the parent agent, or the human when a human made the decision",
+      "A premise breach is a declaration, by a child task or by a root placed in another workspace as part of a plan, that the decomposition decision it rests on has turned out to be false; that decision's author judges it — the agent that split the work, or the human when a human made the decision",
   },
   riskFlag: {
     glossary: "Risk flag",

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cancelTaskDirectly, getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, listChildren, logDecision, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import {
   answerQuestionViaWebui,
@@ -30,29 +30,34 @@ afterEach(() => t?.stop());
 function rootWithDiscard() {
   const now = t.clock.now();
   const root = registerTask(t.db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
+  const placed = placeInAnotherWorkspace(t.db, root, {
+    reason: "work in a different repo",
+    root: { title: "edit docs", purpose: "p", completion_criteria: "c", workspace: "docs" },
+  }, t.clock.now(), "webui");
+  const falling_roots = [{ id: placed.id, title: placed.title }];
   const [a] = decomposeTaskViaWorker(t.db, root, { reason: "split", children: [{ title: "a", purpose: "p", completion_criteria: "c" }, { title: "b", purpose: "p", completion_criteria: "c" }] }, "deckhand", now);
   recordTaskBranchCreated(t.db, a!.id);
   completeOnTaskBranch(t.db, a!, "deckhand", now);
-  return { root, discards: [{ id: a!.id, title: "a" }] };
+  return { root, falling_roots, discards: [{ id: a!.id, title: "a" }] };
 }
 
-it("GET /api/tasks/:id・question の読み・管理MCP の get_task / list_board に discards、cancel_task の ack に discarded が載る", async () => {
+it("GET /api/tasks/:id・question の読み・管理MCP の get_task / list_board に discards と falling_roots、cancel_task の ack に discarded が載る", async () => {
   t = await bootTidepool();
-  const { root, discards } = rootWithDiscard();
+  const { root, discards, falling_roots } = rootWithDiscard();
   const question = failureQuestion(t.db, root.id, t.clock.now());
 
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json.discards).toEqual(discards);
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.discards).toEqual(discards);
-  expect(((await api(t.baseUrl, "GET", "/api/tasks")).json as any[]).find((x) => x.id === question.id).discards).toEqual(discards);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json).toMatchObject({ discards, falling_roots });
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json).toMatchObject({ discards, falling_roots });
+  expect(((await api(t.baseUrl, "GET", "/api/tasks")).json as any[]).find((x) => x.id === question.id)).toMatchObject({ discards, falling_roots });
 
   const client = await managementMcpClient(t.baseUrl);
   try {
     const board: any = await client.callTool({ name: "list_board", arguments: {} });
     const rows = JSON.parse(board.content[0].text).tasks as any[];
-    expect(rows.find((x) => x.id === root.id).discards).toEqual(discards);
-    expect(rows.find((x) => x.id === question.id).discards).toEqual(discards);
+    expect(rows.find((x) => x.id === root.id)).toMatchObject({ discards, falling_roots });
+    expect(rows.find((x) => x.id === question.id)).toMatchObject({ discards, falling_roots });
     const single: any = await client.callTool({ name: "get_task", arguments: { task_id: root.id } });
-    expect(JSON.parse(single.content[0].text).discards).toEqual(discards);
+    expect(JSON.parse(single.content[0].text)).toMatchObject({ discards, falling_roots });
 
     answerQuestionViaWebui(t.db, getTask(t.db, question.id)!, ["retry"], t.clock.now());
     const cancelled: any = await client.callTool({ name: "cancel_task", arguments: { task_id: root.id } });
