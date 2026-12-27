@@ -1,0 +1,54 @@
+#!/bin/sh
+# Direct pushes to main skip the pull request CI, so the tests that read this repo's real documents run here first,
+# on the pushed commit. A test that starts reading a real document is added to this list (docs/agents/domain.md).
+tests='
+tests/board-term-tools-boundary.test.ts
+tests/board-term-prose.test.ts
+tests/board-terms.test.ts
+tests/withheld-sections.test.ts
+tests/unattended-failure.test.ts
+tests/generated-assets.test.ts
+tests/inject-triage-labels.test.ts
+tests/mac-first-boot.test.ts
+tests/init-registry.test.ts
+tests/benchmark-extract.test.ts
+'
+
+refuse() {
+  echo "pre-push: main was not pushed: $1" >&2
+  exit 1
+}
+
+sha=
+while read -r _ local_sha remote_ref _; do
+  [ "$remote_ref" = refs/heads/main ] || continue
+  # An all-zero id deletes the ref.
+  case $local_sha in *[!0]*) sha=$local_sha ;; esac
+done
+[ -n "$sha" ] || exit 0
+
+# git runs the hook at the top of the pushing checkout, which may not be the checkout that holds this file.
+checkout=$(pwd)
+[ -x node_modules/.bin/vitest ] || refuse "the packages are not installed in $checkout. Run npm ci there, then push again."
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tidepool-pre-push.XXXXXX") || refuse 'could not make a temporary directory.'
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+mkdir "$tmp/tree" &&
+  git archive --format=tar -o "$tmp/tree.tar" "$sha" &&
+  tar -xf "$tmp/tree.tar" -C "$tmp/tree" &&
+  ln -s "$checkout/node_modules" "$tmp/tree/node_modules" &&
+  cd "$tmp/tree" || refuse "could not extract $sha."
+
+# vitest skips a named file that does not exist and still exits 0, so a rename would silently drop its test.
+missing=
+for test in $tests; do
+  [ -f "$test" ] || missing="$missing $test"
+done
+[ -z "$missing" ] || refuse "listed tests are missing from the pushed commit:$missing. Update the list in .githooks/pre-push."
+
+# git exports GIT_DIR for a push from a linked worktree; the tests' own git must not reach that repo.
+# shellcheck disable=SC2046 # one argument per variable name
+unset $(git rev-parse --local-env-vars)
+# shellcheck disable=SC2086# one argument per listed file
+node_modules/.bin/vitest run $tests >&2 || refuse "the tests above failed on $sha."
