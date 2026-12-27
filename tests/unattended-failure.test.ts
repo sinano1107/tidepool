@@ -517,7 +517,7 @@ it("task の checkout の作業を運ぶ段は、読めない checkout・上限�
   expectColumn("taskCheckoutCarry", "passOn", {
     "名前の場所の側の失敗": "passOn(決定 0485 決定1)",
     "git の道具の失敗": "passOn(決定 0485 決定1)",
-    "host の失敗": "hostFailure(遅れ 0485 決定1 #4538)",
+    "host の失敗": "unreadable(決定 0485 決定1)",
     "上限を超える写し": "overCopyLimit(決定 0477 決定6)",
     "止まりを立て済みの失敗": "passOn(決定 0444 決定1)",
     "動いた ref": "passOn(決定 0373 決定12)",

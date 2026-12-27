@@ -359,25 +359,6 @@ it("checkout の root を読めなくした未決着の解放は worker の repo
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
-it("写しの中の git が tmp の容量切れで落ちれば host の失敗で、完了済み Interview root の解放は「読めない」観測にせず quarantine する(ADR 0364 決定2)", async () => {
-  const { db, named, task, place } = await completedRoot();
-  const shim = await tempDir("tidepool-enospc-git-");
-  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
-  writeFileSync(
-    join(shim, "git"),
-    `#!/bin/sh\nif [ "$1" = index-pack ] && [ "$2" = --strict ]; then\n  echo 'fatal: unable to write file: No space left on device' >&2\n  exit 128\nfi\nexec "${realGit}" "$@"\n`,
-    { mode: 0o755 },
-  );
-  vi.stubEnv("PATH", `${shim}:${process.env.PATH}`);
-
-  releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, true);
-  vi.unstubAllEnvs();
-
-  expect(quarantineQuestion(db, "workspace", named.name)).toBeDefined();
-  expect(writeObservations(db, task.id)).toEqual([]);
-  expect(existsSync(join(place.path, ".git"))).toBe(true);
-});
-
 it("写しの検証の git が disk の満杯で落ちれば、写しの host の失敗の文で task の失敗になり、worktree の取り置きの検査も同じく落ちて盤面が持つ(ADR 0433 決定5 / ADR 0364 決定2 / ADR 0485 決定2)", async () => {
   const { db, named, task, place } = await pickedUp();
   commitWork(place.path, "work.txt", "work\n");

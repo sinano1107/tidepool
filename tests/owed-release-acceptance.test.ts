@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -9,9 +9,9 @@ import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { createLanding } from "../src/landing.js";
 import { quarantineStops } from "../src/quarantine.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, completeTask, escalateTask, getTask, listBoard, pickupTask, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, escalateTask, getTask, listBoard, owedReleases, pickupTask, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
-import { commitRoomCopy, dropWorkspaceState, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { commitRoomCopy, dropWorkspaceState, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeHead, unusedLanding } from "./fakes.js";
 import { commitOnRefByHand, commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedTaskBranch, sessionId, WORKER_SPAWNED } from "./harness.js";
 import { worktreeSetAsides } from "./kept-work-fixture.js";
@@ -440,16 +440,22 @@ it("未決着の受験者の済まなかった解放は、面接室の Quarantin
   expect(existsSync(s.checkout)).toBe(false);
 });
 
-it("決着した受験者の最後の checkout は、面接室の Quarantine の受理でも記録として残る(ADR 0276 決定4 / ADR 0369 決定2)", async () => {
+it("決着した受験者の解放も、面接室の故障で済まなければ解放を負い、面接室の Quarantine の受理がやり直して checkout を消す(ADR 0485 決定2 / ADR 0369 決定2)", async () => {
   const s = await examineeInRoom("settled-examinee");
-  completeAtGate(s.db, s.task, recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now()), s.clock.now(), "deckhand");
+  const tip = recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
+  completeAtGate(s.db, s.task, tip, s.clock.now(), "deckhand");
+  const tree = git(s.room.path, "rev-parse", `${tip}^{tree}`);
+  const object = join(s.room.path, ".git", "objects", tree.slice(0, 2), tree.slice(2));
+  renameSync(object, `${object}.lost`);
   await tearDown(s);
   expect(existsSync(s.checkout)).toBe(true);
-  quarantineWorkspace(s.db, s.root.id, new Error("repaired by hand"), s.clock.now());
+  expect(owedReleases(s.db, undefined).map(({ task, place }) => [task.id, place])).toEqual([[s.task.id, s.root.id]]);
+  renameSync(`${object}.lost`, object);
 
   await answerQuarantine(s, s.root.id);
 
   expect(quarantineQuestion(s.db, "workspace", s.root.id)).toBeUndefined();
-  expect(readFileSync(join(s.checkout, "answer.txt"), "utf8")).toBe("answer\n");
-  expect(released(s.db, s.task.id)).toEqual([]);
+  expect(git(s.room.path, "show", `${s.branch}:answer.txt`)).toBe("answer");
+  expect(released(s.db, s.task.id)).toEqual([expect.objectContaining({ kind: "task_checkout_released", path: s.checkout })]);
+  expect(existsSync(s.checkout)).toBe(false);
 });
