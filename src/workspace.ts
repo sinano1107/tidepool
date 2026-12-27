@@ -234,7 +234,6 @@ import {
   ancestorsFromTop,
   ancestorsSql,
   cancelResolverByBoard,
-  carriedChain,
   carriesReadOnly,
   checkoutPickup,
   contentGivenUp,
@@ -265,9 +264,8 @@ import {
   liveCatchUpWorkbench,
   liveMergeBackReceiverOn,
   liveResolverOn,
+  mergeBackNeedsWorkbench,
   mergeBackQuestionsOn,
-  mergeBackResolverFell,
-  mergeBackResolversOn,
   type NoReturnAncestor,
   nearestFilledAncestor,
   nextCatchUpReceiver,
@@ -278,6 +276,7 @@ import {
   raiseKeptWorkQuestion,
   readableInterviewRooms,
   recordResolverHandoff,
+  recordResolverInclusion,
   registerFailureQuestion,
   registerResolver,
   registerTask,
@@ -7055,7 +7054,15 @@ function mergeBackInto(db: Db, workspace: WorkspaceConfig, target: string, taskI
   const oldTip = git(workspace.path, "rev-parse", ref);
   const protectedSide = source === exactProtectedBranchRef(workspace);
   const verified = protectedSide && required ? required : comparedValue(db, workspace, source, `carry it into ${target}`);
-  if (isAncestor(workspace, verified, oldTip)) return;
+  const included = () => {
+    if (required === undefined || verified === git(workspace.path, "rev-parse", source)) {
+      recordResolverInclusion(db, target, source, exactProtectedBranchRef(workspace), now);
+    }
+  };
+  if (isAncestor(workspace, verified, oldTip)) {
+    included();
+    return;
+  }
   if (!protectedSide && resolutionForHuman(db, workspace, target, taskId)) throw new ResolutionForHumanError(carried, target);
   const sha = isAncestor(workspace, oldTip, verified) ? verified : mergeCommit(db, workspace, oldTip, verified, `Merge ${carried} into ${target}`);
   if (sha === undefined) throw new MergeBackConflictError(carried, target);
@@ -7063,6 +7070,7 @@ function mergeBackInto(db: Db, workspace: WorkspaceConfig, target: string, taskI
     ? { reason: "catch_up" as const, taskId: taskIdOfBranch(target) }
     : { reason: "merge_back" as const, taskId };
   advanceBranch(db, workspace, ref, oldTip, sha, { ...cause, at: now });
+  included();
 }
 
 /** ADR 0492 決定7: 解き手 `taskId` の解決を書く先 `target` へ運ぶのは人間 —— 解き手を立てるときの判定(`humanReceivesConflict`)を、解き手が解いた conflict
@@ -7279,7 +7287,7 @@ function receiveMergeBackConflict(db: Db, workspace: WorkspaceConfig, base: stri
   const toWorkbench =
     humanReceivesConflict(db, owner, conflicted) || (counterpart === protectedRef
       ? nextCatchUpReceiver(db, owner.id, protectedRef) === "workbench"
-      : mergeBackResolverFell(db, target, carried, protectedRef) || attemptsAtCarriedContent(db, workspace, target, carried) >= 2);
+      : mergeBackNeedsWorkbench(db, target, carried, protectedRef));
   const mark = { target, counterpart };
   if (toWorkbench || !registerResolver(db, owner, { mark, conflicted: conflicted.map(({ path }) => path), prNumber: null }, now, assigneeDeps)) {
     raiseMergeBackWorkbench(db, workspace, base, conflict, now);
@@ -7296,20 +7304,6 @@ export function humanReceivesConflict(db: Db, owner: Task, conflicted: Conflicte
     (carrier.kind === "executor" && carrier.name === HUMAN_ACTOR_ID) ||
     conflicted.some(({ path, gitlink }) => gitlink || isHumanOnlyPath(path))
   );
-}
-
-/** ADR 0492 決定2: 運ぶ内容に立った merge back の解き手の数。運ばれる側が同じ書く先の解き手なら、その相手側を辿った元の内容 C を数える(R1 の merge back が
- *  conflict して立つ R2 は C の2本目)。運ぶ C の内容は C の tip と運ばれる側の merge-base —— 運ばれる側が C なら C の今の tip、解き手なら解き手が運ぶ古い
- *  C(その後に修理が C を進めても数えは続く)。数えるのは、書く先の解き手のうち pickup で記録した相手側の値がその内容を含むもの —— 修理で進んだ C を
- *  C 自身が運べば、新しい tip はどの記録にも含まれず別の内容として数え直す。 */
-function attemptsAtCarriedContent(db: Db, workspace: WorkspaceConfig, target: string, carried: string): number {
-  const protectedRef = exactProtectedBranchRef(workspace);
-  const origin = carriedChain(db, target, carried, protectedRef).at(-1)!;
-  const content = git(workspace.path, "merge-base", `refs/heads/${origin}`, `refs/heads/${carried}`);
-  return mergeBackResolversOn(db, target, protectedRef).filter((id) => {
-    const value = resolverValuesOf(db, id)?.counterpart;
-    return value !== undefined && isAncestor(workspace, content, value);
-  }).length;
 }
 
 /** ADR 0492 決定4・6・7: conflict した書く先に作業台を受け手として立てる —— 作業台を開き(書き始めた人間担当の work ならその作業台、ADR 0382 決定3)、書く先の
@@ -7520,6 +7514,9 @@ function undeliveredMergeBacks(
     .all(root ?? null, defaultWorkspaceName ?? null, workspace.name, root ?? null) as Array<{ id: string }>;
   const backs = rows.flatMap(({ id }) => {
     const delivery = deliveryOf(db, workspace, id, now);
+    if (delivery.state === "delivered") {
+      recordResolverInclusion(db, delivery.target, `refs/heads/${taskBranch(id)}`, exactProtectedBranchRef(workspace), now());
+    }
     return delivery.state === "undelivered" ? [{ taskId: id, target: delivery.target }] : [];
   });
   return [...backs, ...missingDependencies(db, workspace, root)];
@@ -7961,7 +7958,12 @@ export function catchUpTaskBranch(
   const branch = taskBranch(taskId);
   const ref = `refs/heads/${branch}`;
   const protectedRef = protectedBranchRef(workspace);
-  if (isAncestor(workspace, protectedRef, ref)) return "caught up";
+  const caughtUp = () => {
+    const counterpart = exactProtectedBranchRef(workspace);
+    recordResolverInclusion(db, branch, counterpart, counterpart, now);
+    return "caught up" as const;
+  };
+  if (isAncestor(workspace, protectedRef, ref)) return caughtUp();
   // ADR 0492 決定5: merge back の受け手が task/<root> を専有している間は、clean な追いつきも conflict の受け手も書かずに待つ
   if (liveMergeBackReceiverOn(db, branch, exactProtectedBranchRef(workspace)) !== undefined) return "held";
   const taskSha = git(workspace.path, "rev-parse", ref);
@@ -7978,7 +7980,7 @@ export function catchUpTaskBranch(
     throw new CatchUpConflictStop(message, carried);
   }
   advanceBranch(db, workspace, ref, taskSha, merged, { reason: "catch_up", taskId, at: now });
-  return "caught up";
+  return caughtUp();
 }
 
 
