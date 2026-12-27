@@ -6,9 +6,14 @@ import { listEvents } from "../src/events.js";
 import {
   cancelTaskDirectly,
   completeTask,
+  continueDecomposition,
+  countUnsettledAttachedChildren,
+  declarePremiseBreach,
   escalateTask,
+  fallingRoots,
   getTask,
   getTextAuthor,
+  joinHistory,
   listChildren,
   logDecision,
   nextSlotTask,
@@ -20,14 +25,17 @@ import {
   registerFailureQuestion,
   registerTask,
   type Task,
+  taskHistoryRows,
 } from "../src/tasks.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
 import {
   addTaskChange,
+  answerQuestionViaWebui,
   api,
   bootTidepool,
   checkoutOf,
   completeIntegrationReviews,
+  decomposeTaskViaWorker,
   defaultingTo,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
@@ -67,7 +75,8 @@ function attachedReview(title: string): Task {
   return registerTask(db, { type: "review", title, purpose: `purpose of ${title}`, completion_criteria: `${title} is done`, parent_id: reviewed.id }, at, ...HUMAN_WEBUI);
 }
 
-const ROOT = { title: "edit the registry", purpose: "add the new agent", completion_criteria: "the agent is registered", workspace: "registry" };
+const PIECE = { title: "edit the registry", purpose: "add the new agent", completion_criteria: "the agent is registered" };
+const ROOT = { ...PIECE, workspace: "registry" };
 const place = (originTask: Task, root = ROOT) => placeInAnotherWorkspace(db, originTask, { reason: "the registry lives elsewhere", root }, at, "webui");
 
 it("人間の「別の workspace に置く」は分解元の判断を残し、親も分解の判断も持たない根を指定の workspace に登録する(ADR 0384 決定3)", () => {
@@ -209,21 +218,21 @@ it("issue つきの計画の work から置いた根は、自分の pickup で�
   const { parent } = await context(root.id);
   expect(parent).toMatchObject({
     id: originTask.id, title: "plan at pickup", purpose: "## body (written by maintainer)\n\nthe plan", issue: { number: 49, state: "open" }, tree_context: null,
-    history: [{ decision: "the registry lives elsewhere", children: [] }],
+    history: [{ decision: "the registry lives elsewhere", children: [{ id: root.id, you: true }] }],
   });
 });
 
-it("work の分解元から置いた根は、分解元が完了して書いた木の文脈を保存した欄名で描いて parent に受ける(ADR 0384 決定4 / ADR 0453 決定4)", async () => {
+it("付帯子の work が完了しても、そこから置いた根には保存した欄名で分解元の木の文脈が届く", async () => {
   const t = await twoWorkspaces();
-  const originTask = registerTask(t.db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "origin-a", assignee: HUMAN_ACTOR_ID }, t.clock.now(), ...HUMAN_WEBUI);
-  const root = placeInAnotherWorkspace(t.db, originTask, { reason: "the registry lives elsewhere", root: { ...ROOT, workspace: "root-b" } }, t.clock.now(), "webui");
-  completeTask(t.db, getTask(t.db, originTask.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, t.clock.now(), "webui");
-  rewriteTreeContext(t.db, originTask.id);
+  const plan = registerTask(t.db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "origin-a", assignee: HUMAN_ACTOR_ID }, t.clock.now(), ...HUMAN_WEBUI);
+  const repair = registerTask(t.db, { type: "work", title: "repair", purpose: "p", completion_criteria: "c", parent_id: plan.id, assignee: HUMAN_ACTOR_ID }, t.clock.now(), ...HUMAN_WEBUI);
+  const root = placeInAnotherWorkspace(t.db, repair, { reason: "the registry lives elsewhere", root: { ...ROOT, workspace: "root-b" } }, t.clock.now(), "webui");
+  completeTask(t.db, getTask(t.db, repair.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, t.clock.now(), "webui");
+  rewriteTreeContext(t.db, repair.id);
   await runNow(t, root.id);
-  expect(t.worker.started.map((task) => task.id)).toEqual([root.id]);
 
   const { parent } = await context(root.id);
-  expect(parent).toMatchObject({ id: originTask.id, title: "plan", tree_context: STORED_TREE_CONTEXT_RENDERED });
+  expect(parent).toMatchObject({ id: repair.id, tree_context: STORED_TREE_CONTEXT_RENDERED });
 });
 
 it("付帯子の review から置いた根も、分解元の文面・history を parent に受け、work でない分解元の木の文脈は null(ADR 0384 決定5 / ADR 0453 決定2)", async () => {
@@ -287,4 +296,114 @@ it("管理 MCP の place_task は根の id を返し、拒否は tool error に�
   } finally {
     await client.close();
   }
+});
+
+it("計画の委譲は根の根まで待ち、未決着の間は完了を拒む", () => {
+  db = openDb(":memory:");
+  attachedReview("unrelated review");
+  const plan = work("plan");
+  const root = place(plan);
+  place(root, { ...ROOT, workspace: "third" });
+  for (const task of [plan, root]) {
+    expect(presentTask(db, task).status).toBe("blocked");
+    expect(() => completeTask(db, task, WORK_COMPLETION, "fake-worker", at, "worker")).toThrow(/unfinished children/);
+  }
+});
+
+it("計画の委譲の cancel は文脈だけの辺を越えず、根の根の走行中は拒む", () => {
+  db = openDb(":memory:");
+  const review = attachedReview("review");
+  const plan = place(review);
+  const root = place(plan, { ...ROOT, workspace: "third" });
+  const leaf = place(root, { ...ROOT, workspace: "fourth" });
+  cancelTaskDirectly(db, review, null, at, {}, "webui");
+  pickupTask(db, leaf, "fake-worker", at);
+  expect(() => cancelTaskDirectly(db, plan, null, at, {}, "webui")).toThrow(/running/);
+});
+
+it("計画の委譲の cancel は未決着の根の根を倒し、done の根の完了時レビューを残す", () => {
+  db = openDb(":memory:");
+  const plan = work("plan");
+  const root = place(plan);
+  const leaf = place(root, { ...ROOT, workspace: "third" });
+  const done = pickupTask(db, place(plan), "fake-worker", at)!;
+  completeTask(db, done, WORK_COMPLETION, "fake-worker", at, "worker");
+  const [review] = listChildren(db, done.id);
+  cancelTaskDirectly(db, plan, null, at, {}, "webui");
+  expect(getTask(db, leaf.id)!.status).toBe("cancelled");
+  expect(getTask(db, review!.id)!.status).toBe("todo");
+  expect(getTask(db, done.id)!.status).toBe("done");
+});
+
+it("計画の委譲の根の根の前提の破綻は直近の分解判断の書き手に届く", () => {
+  db = openDb(":memory:");
+  const plan = work("plan");
+  const root = place(plan);
+  decomposeTaskViaWorker(db, root, { reason: "delegate", children: [{ ...PIECE, place_in_workspace: "third" }] }, "fake-worker", at);
+  const [approval] = listChildren(db, root.id);
+  answerQuestionViaWebui(db, approval!, ["approve"], at);
+  const [placed] = placedRoots(db, root.id);
+  const leaf = getTask(db, placed!.id)!;
+  declarePremiseBreach(db, pickupTask(db, leaf, "fake-worker", at)!, "broken", "fake-worker", at, "worker");
+  expect(nextSlotTask(db)?.id).toBe(root.id);
+  expect(joinHistory(taskHistoryRows(db, root.id))).toMatchObject([{ decision: "delegate", children: [expect.anything(), expect.objectContaining({ id: leaf.id, premise_breach: "broken" })] }]);
+  continueDecomposition(db, root, "keep", "fake-worker", at, "worker");
+  expect(nextSlotTask(db)?.id).toBe(leaf.id);
+  completeTask(db, pickupTask(db, leaf, "fake-worker", at)!, WORK_COMPLETION, "fake-worker", at, "worker");
+  const question = declarePremiseBreach(db, pickupTask(db, root, "fake-worker", at)!, "plan broken", "fake-worker", at, "worker");
+  expect(question).toMatchObject({ question_breached_decision: root.origin_decision });
+});
+
+it("計画の委譲の failure question は同じ判断の根とその根を held にし、abandon で倒す", () => {
+  db = openDb(":memory:");
+  const plan = work("plan");
+  const [local] = decomposeTaskViaWorker(db, plan, {
+    reason: "split",
+    children: [
+      { ...PIECE, title: "local" },
+      { ...PIECE, place_in_workspace: "registry" },
+      { ...PIECE, place_in_workspace: "other" },
+    ],
+  }, "fake-worker", at);
+  for (const approval of listChildren(db, plan.id).filter((child) => child.type === "question")) {
+    answerQuestionViaWebui(db, approval, ["approve"], at);
+  }
+  const [root, other] = placedRoots(db, plan.id).map(({ id }) => getTask(db, id)!);
+  const leaf = place(root!, { ...ROOT, workspace: "third" });
+  registerFailureQuestion(db, other!, "failed", "failed", at);
+  const [question] = listChildren(db, other!.id);
+  expect(presentTask(db, leaf).status).toBe("held");
+  answerQuestionViaWebui(db, question!, ["abandon"], at, { comment: "discard" });
+  expect(getTask(db, local!.id)!.status).toBe("cancelled");
+  expect(getTask(db, leaf.id)!.status).toBe("cancelled");
+  expect(nextSlotTask(db)?.id).toBe(plan.id);
+  const [decision] = joinHistory(taskHistoryRows(db, plan.id));
+  expect(decision).toMatchObject({ children: expect.arrayContaining([
+    expect.objectContaining({ id: root!.id, status: "cancelled" }),
+    expect.objectContaining({ id: other!.id, status: "cancelled" }),
+  ]) });
+});
+
+it("計画の委譲の cancel と abandon の表示は倒れる根を題つきで並べる", () => {
+  db = openDb(":memory:");
+  const plan = work("plan");
+  const root = place(plan);
+  const leaf = place(root, { ...ROOT, workspace: "third", title: "leaf" });
+  expect(fallingRoots(db, plan)).toEqual([{ id: root.id, title: ROOT.title }, { id: leaf.id, title: "leaf" }]);
+  registerFailureQuestion(db, root, "failed", "failed", at);
+  const [question] = listChildren(db, root.id);
+  expect(fallingRoots(db, question!)).toEqual([{ id: root.id, title: ROOT.title }, { id: leaf.id, title: "leaf" }]);
+});
+
+it("分解元の完了時レビュアーには別の workspace の根の木の文脈を渡さず、着地もそのレビューを待たない", () => {
+  db = openDb(":memory:");
+  const plan = work("plan");
+  const root = pickupTask(db, place(plan), "fake-worker", at)!;
+  completeTask(db, root, WORK_COMPLETION, "fake-worker", at, "worker");
+  expect(countUnsettledAttachedChildren(db, plan.id)).toBe(0);
+  completeTask(db, pickupTask(db, plan, "fake-worker", at)!, WORK_COMPLETION, "fake-worker", at, "worker");
+  const [review] = listChildren(db, plan.id);
+  const history = joinHistory(taskHistoryRows(db, plan.id, review!.id));
+  expect(history).toContainEqual(expect.objectContaining({ child_outside_the_decomposition: expect.objectContaining({ id: review!.id, you: true }) }));
+  expect(history).not.toContainEqual(expect.objectContaining({ children: expect.arrayContaining([expect.objectContaining({ id: root.id })]) }));
 });

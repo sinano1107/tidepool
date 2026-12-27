@@ -69,6 +69,6 @@ it("GitHub を読む task を外す引数は、issue-backed task の統合レビ
   const origin = registerTask(db, { type: "work", workspace: "tidepool", github_issue_number: 2 }, NOW, ...HUMAN_WEBUI);
   const placed = placeInAnotherWorkspace(db, origin, { reason: "docs live elsewhere", root: docs }, NOW, "webui");
 
-  expect(walk(false).sort()).toEqual([fixer!.id, placedByReview.id, origin.id, placed.id].sort());
+  expect(walk(false).sort()).toEqual([fixer!.id, placedByReview.id, placed.id].sort());
   expect(walk(true)).toEqual([]);
 });

@@ -296,6 +296,8 @@ export interface WireContract {
       settled_by_observation?: SettledByObservation | null;
       /** question 行だけ: failure / premise-breach question の cancel option が捨てる done の work(ADR 0271 決定4)。それ以外は空。 */
       discards?: Discard[];
+      /** cancel で倒れる未決着の分解元つきの根(ADR 0384 決定4)。 */
+      falling_roots?: Discard[];
       room_rca_choice?: RoomRcaChoice | null;
       /** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 選択肢 → 答えると何が起き、次に誰が動くか。 */
       option_descriptions?: Record<string, string>;
@@ -331,6 +333,8 @@ export interface WireContract {
     landing_state?: LandingState | null;
     /** question 行は cancel option の、それ以外はその task の直接 cancel の、捨てられる done の work(ADR 0271 決定4)。 */
     discards: Discard[];
+    /** ADR 0384 決定4: cancel で倒れる未決着の分解元つきの根。 */
+    falling_roots: Discard[];
     room_rca_choice?: RoomRcaChoice | null;
     option_descriptions?: Record<string, string>;
     recipient?: RecipientAnnotation | null;

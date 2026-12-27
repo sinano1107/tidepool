@@ -1714,8 +1714,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "agent-authored decision returns your parent early to continue or redecompose; a " +
           "human-authored decision, or a repeat breach of the same decision, becomes a " +
           "continue / abandon question for the human. " +
-          `This task stays unsettled — commit your work first, ${ON_TASK_BRANCH}. A root task or a child outside a decomposition ` +
-          "decision escalates instead. " +
+          `This task stays unsettled — commit your work first, ${ON_TASK_BRANCH}. A work root placed by plan work can declare a breach of the origin decision. ` +
+          "Other roots and attached children escalate instead. " +
           BOARD_WRITE_LANGUAGE_RULE,
         terms: ["settled"],
         inputSchema: { reason: requiredTextSchema },

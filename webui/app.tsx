@@ -254,7 +254,7 @@ async function stillOpenQuestion(answered: WireContract['POST /api/tasks/:id/ans
 // Maps one raw question task into TpQuestionCard's shape — shared by the board's
 // question list (mapData) and the push deep-link's single-question view.
 function toQuestionCardShape(
-  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview' | 'option_descriptions' | 'recipient' | 'held_checkout' | 'allowlist_refusals'>>,
+  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'falling_roots' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview' | 'option_descriptions' | 'recipient' | 'held_checkout' | 'allowlist_refusals'>>,
   icons: AppIcons,
 ): TpQuestion {
   // who issued the question — the board itself (issue #261) or an agent
@@ -286,7 +286,7 @@ function toQuestionCardShape(
       title: item.title, detail: item.detail, ...(movedNote && { movedNote }),
       // cancel option の脇に、捨てられる done の work(ADR 0271 決定4)
       options: [
-        ...item.options.map((o: string) => ({ label: o, recommended: o === item.recommendation, description: q.option_descriptions?.[o], ...(o === q.question_cancel_option && { discards: q.discards ?? [] }) })),
+        ...item.options.map((o: string) => ({ label: o, recommended: o === item.recommendation, description: q.option_descriptions?.[o], ...(o === q.question_cancel_option && { discards: q.discards ?? [], fallingRoots: q.falling_roots }) })),
         ...(i === 0 && q.room_rca_choice ? [{ label: q.room_rca_choice.option, recommended: false, discards: q.room_rca_choice.discards }] : []),
       ],
       // 宛先の question のセレクトボックス(ADR 0459 決定5)—— 候補は盤面が表示の時点の registry から読む
@@ -971,9 +971,10 @@ function CancelTaskDialog({ task, onCancelled, onClose, say }: {
   const [stopApproval, setStopApproval] = React.useState<{ task_id: string; title: string } | null>(null);
   const reasonError = reason === '' ? undefined : TidepoolRules.whyBlank(reason);
   // ADR 0271 決定4: 捨てられる done の work は開いた時点で読む(盤面の行は持たない)
+  const [fallingRoots, setFallingRoots] = React.useState<TpDiscard[]>([]);
   const [discards, setDiscards] = React.useState<TpDiscard[]>([]);
   React.useEffect(() => {
-    api('GET /api/tasks/:id', { params: { id: task.id } }).then((t) => setDiscards(t.discards)).catch(() => {});
+    api('GET /api/tasks/:id', { params: { id: task.id } }).then((t) => { setDiscards(t.discards); setFallingRoots(t.falling_roots ?? []); }).catch(() => {});
   }, [task.id]);
   const submit = async () => {
     if (reasonError) return;
@@ -997,6 +998,7 @@ function CancelTaskDialog({ task, onCancelled, onClose, say }: {
         cancels "{task.title}" and its unfinished descendants — the record is kept, never erased
       </p>
       <Card style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <TpDiscards discards={fallingRoots} roots />
         <TpDiscards discards={discards} />
         <Input label="Reason (optional)" error={reasonError} multiline rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="left blank, a stopped session's reason will be asked afterwards" />
         {stopApproval && <p>"{stopApproval.title}" ({stopApproval.task_id}) is running. Stop this session and cancel the plan?</p>}

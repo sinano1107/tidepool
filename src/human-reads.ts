@@ -11,7 +11,7 @@ import { movedPins } from "./memory.js";
 import { quarantineStops, roomRcaChoice } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
 import { entryExclusionPredicate } from "./scheduler.js";
-import { approvalAnnotation, type BoardTask, type DependencyOwner, dependencyOwners, derivedWorkspace, directCancelDiscards, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, listQueue, listYourTasks, needsComment, optionDescriptions, passedCompletionId, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, recipientAnnotation, type Task, type TierRef, taskHistoryRows } from "./tasks.js";
+import { approvalAnnotation, type BoardTask, type DependencyOwner, dependencyOwners, derivedWorkspace, directCancelDiscards, fallingRoots, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, listQueue, listYourTasks, needsComment, optionDescriptions, passedCompletionId, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, recipientAnnotation, type Task, type TierRef, taskHistoryRows } from "./tasks.js";
 import { sessionInTeardown } from "./teardown.js";
 import { getProviderUsage } from "./throttle.js";
 import { listLog } from "./triage.js";
@@ -100,7 +100,7 @@ export const readYourTasks = (deps: WaitReadDeps) => Promise.all(listYourTasks(d
 
 /** 人間面の盤面の一覧の読み。行の全部の欄をここで組む(ADR 0525 決定1)—— task 1件の読みだけの欄は足さない。同期で、`blockingRootFor` の registry の読みのほかは何も書かない。
  *  宣言は行の種類で分ける: `discards` は question の注釈にもあり、question でない行の宣言が question の行の欄を落とさない。 */
-export function readBoard<Omitted extends "landing_state" | "discards" = never>(deps: BoardReadDeps, omitted: { nonQuestion: Omissions<Omitted> }) {
+export function readBoard<Omitted extends "landing_state" | "discards" | "falling_roots" = never>(deps: BoardReadDeps, omitted: { nonQuestion: Omissions<Omitted> }) {
   const { db } = deps;
   const blockingRoot = blockingRootFor(deps);
   return listBoard(db, deps.defaultAgentName, deps.auditorName, deps.interviewerName).map((row) =>
@@ -112,6 +112,7 @@ export function readBoard<Omitted extends "landing_state" | "discards" = never>(
             {
               landing_state: () => landingState(db, row),
               // 直接の cancel が捨てる成果(ADR 0271 決定5)。その門は保存された行で判定する —— 応答の行の status と assignee は表示用に導いた値
+              falling_roots: () => fallingRoots(db, row, blockingRoot),
               discards: () => directCancelDiscards(db, getTask(db, row.id)!, blockingRoot),
             },
             omitted.nonQuestion,
@@ -136,7 +137,7 @@ export async function readTask<Omitted extends "landing_state" | "human_stops" |
   const row = presentTask(db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName);
   return withWaitedFor(deps, {
     ...row,
-    ...(task.type === "question" ? questionAnnotations(db, task, deps) : { discards: directCancelDiscards(db, task, blockingRoot) }),
+    ...(task.type === "question" ? questionAnnotations(db, task, deps) : { discards: directCancelDiscards(db, task, blockingRoot), falling_roots: fallingRoots(db, task, blockingRoot) }),
     ...undeclaredFields(
       {
         human_stops: () => taskHistoryRows(db, task.id).flatMap(({ id, entry }) => ("stopped_by_human" in entry ? [{ id, ...entry.stopped_by_human }] : [])),
@@ -310,6 +311,7 @@ export function questionAnnotations(
     free_text: !isFixedChoiceQuestion(task),
     settled_by_observation: settledByObservation(db, task),
     discards: questionCancelDiscards(db, task),
+    falling_roots: fallingRoots(db, task),
     room_rca_choice: roomRcaChoice(db, task),
     option_descriptions: optionDescriptions(db, task),
     recipient: recipientAnnotation(task, registry),
