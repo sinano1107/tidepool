@@ -152,7 +152,7 @@ import {
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
   openedPlaceNames,
-  openMergeBackWorkbenchesUnder,
+  openLandingWorkbenchesUnder,
   openPrPromotionQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
   type ProposalAmendment,
@@ -178,6 +178,7 @@ import {
   unsettledCancelScope,
   unsettledOpenersOf,
   whyNoReturnDestination,
+  workbenchLabel,
 } from "./tasks.js";
 import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, teardownStep, type UnclosedSessionCheck, writeStopping, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
@@ -1548,7 +1549,7 @@ function convergenceRefusal(db: Db, taskId: string, verdict: LandingVerdict | un
     case "deferred":
       return {
         attached_children: `review still running: ${verdict.count} attached child task(s) unsettled`,
-        live_receivers: `cannot land yet: ${liveReceiversWait(db, taskId, verdict.count)}`,
+        live_receivers: `cannot land yet: ${liveReceiversWait(db, taskId, verdict.count, true)}`,
         objections: `cannot land yet: ${verdict.count} objection(s) raised in this triage await commit`,
       }[verdict.reason];
   }
@@ -1570,11 +1571,19 @@ function retestStop(db: Db, taskId: string, verdict: LandingVerdict | undefined,
 
 /** ADR 0492 決定3・4: 着地の門の生きている受け手の待ちを言う句(`merge` と `retry` の拒否が共有)—— 作業台の question は人間が答えるまで閉じないので
  *  名指し、残りの数を解き手として言う。 */
-function liveReceiversWait(db: Db, rootId: string, count: number): string {
-  const workbenches = openMergeBackWorkbenchesUnder(db, rootId);
+function liveReceiversWait(db: Db, rootId: string, count: number, duringPromotion = false): string {
+  const workbenches = openLandingWorkbenchesUnder(db, rootId, duringPromotion);
   const resolvers = `${count - workbenches.length} conflict resolver(s) on the branches this lands are unsettled`;
   if (workbenches.length === 0) return withDefinitions(`${resolvers}; answer again once they have finished.`, "conflictResolver");
-  const questions = `the open merge back workbench question(s) (${workbenches.join(", ")}) hold content this lands`;
+  const groups = new Map<string, string[]>();
+  for (const id of workbenches) {
+    const label = workbenchLabel(db, id);
+    const ids = groups.get(label) ?? [];
+    ids.push(id);
+    groups.set(label, ids);
+  }
+  const names = Array.from(groups, ([label, questions]) => `${label} question(s) (${questions.join(", ")})`);
+  const questions = `the open ${names.join(" and ")} hold content this lands`;
   if (workbenches.length === count) return `${questions}; answer them first, then answer again.`;
   return withDefinitions(`${questions}, and ${resolvers}; answer those questions first, then answer again once the resolvers have finished.`, "conflictResolver");
 }

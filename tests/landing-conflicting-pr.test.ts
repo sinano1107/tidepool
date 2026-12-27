@@ -1108,6 +1108,18 @@ it("conflict と読んだ後、収束の読みまでに head が外で動いた 
   expect(c.github.pushes).toEqual([]);
 });
 
+it("根の解き手が託した question が開いている間は、CONFLICTING と読んでも収束を回さない", async () => {
+  const c = await prOnMovedProtected("held-by-handoff", "external");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  await handOffResolver(c, c.resolvers()[0]!);
+  const before = c.converged();
+
+  await c.landing.tick("outside_merge");
+
+  expect(c.converged()).toBe(before);
+});
+
 // 作業台に倒れた根は人間の retry を待つ —— tick ごとに収束を回さない
 it("昇格の失敗の question が開いている根の PR は、CONFLICTING と読んでも追いつきへ渡さず、収束を回さない", async () => {
   const c = await prOnMovedProtected("conflicting-with-open-failure", "auto_if_ci_green");
