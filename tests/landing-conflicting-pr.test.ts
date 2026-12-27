@@ -1030,7 +1030,27 @@ it.each([
   expect(boardEvents(c.db, c.work.id, recorded)).toHaveLength(1);
 });
 
-// ADR 0482 決定5: 区切りは conflict の無い head を push するまで —— 解き手の解決の push の前にも追いつきを撃ち、conflict し直せば同じ区切りの2本目
+it("PR の追いつきの作業台を断念した後の conflict は新しい解き手が受ける", async () => {
+  const c = await prOnMovedProtected("resolver-after-abandon", "escalate");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  cancelTaskDirectly(c.db, c.resolvers()[0]!, null, c.clock.now(), {}, "webui");
+  await c.landing.tick("outside_merge");
+  const [question] = promotionFailures(c.db, c.work.id);
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, question!, "abandon promotion");
+
+  const repair = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id);
+  tearDownRepair(c.db, c.clock, c.workspace, repair);
+  settleReviews(c.db, c.clock.now());
+  await c.landing.converge();
+  const [reasked] = promotionFailures(c.db, c.work.id);
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, reasked!, "retry");
+  await c.landing.tick("outside_merge");
+
+  expect(c.resolvers()).toHaveLength(2);
+});
+
+// ADR 0503 決定5: 書く先が保護ブランチを含むまで同じ区切り —— 解き手の解決の push の前にも追いつきを撃ち、conflict し直せば同じ区切りの2本目
 it("解き手の作業中に保護ブランチが conflict し直すと、解決の push の前の追いつきが同じ区切りの2本目の解き手を立て、3本目が要れば作業台に倒れる", async () => {
   const c = await prOnMovedProtected("conflicting-second-in-period", "escalate");
   c.github.scriptMergeable(1, "CONFLICTING");
