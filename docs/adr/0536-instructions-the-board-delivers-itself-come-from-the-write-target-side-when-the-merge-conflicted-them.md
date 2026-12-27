@@ -9,7 +9,7 @@
 
 1. **盤面が自分で届ける指示は、conflict していれば書く先の側の版から届ける。** 書く先の側の版とは、merge を始める前の、解き手のブランチの版
    (checkout の HEAD)である。当たるのは、注入の列の本文、解錠の列の写し、Codex の user turn に置く root の指示の file の3つ。skill の有無と
-   名前の判定も同じ版で行う。checkout の file は印のまま残す —— 解き手はそれを解く。
+   名前の判定も同じ版で行う。どちらの列にも無く定義の本文だけが名指す skill は、盤面が届けないので checkout の版のまま判じる。checkout の file は印のまま残す —— 解き手はそれを解く。
 2. **skill は dir ごと1つの版にする。** dir の中の1つの file が conflict していれば、SKILL.md も添付の file も書く先の側から取る。本文と添付の版を
    混ぜない。conflict したかは、名指された path でなく link を解いた先で見る。
 3. **書く先の側にその版が無ければ、checkout に残った版を届ける。** 片側が消し、もう片側が変えた conflict では、残った file に印は無い。
@@ -29,6 +29,7 @@
 
 ## この ADR の外
 
-- Harness の CLI が checkout から直接読む file(Claude の CLAUDE.md、どちらの列にも無い skill)は、盤面が分けられないので、印の付いたまま届く
-  (ADR 0531 決定3)。
+- Harness の CLI が checkout から直接読む file(Claude の CLAUDE.md、checkout の skill の元)は、盤面が分けられないので、印の付いたまま届く
+  (ADR 0531 決定3)。注入の列の skill も、worker が元を自分で呼べば印の付いた本文を読む。Claude では、frontmatter が読めない元は
+  [ADR 0472](0472-a-checkout-skill-reaches-the-worker-only-when-its-frontmatter-carries-keys-the-board-allows.md) 決定4 のとおりその spawn で閉じる。
 - 相手側が skill を消し、conflict なしに merge されたときの組の停止と、その `recheck`(#5342)。
