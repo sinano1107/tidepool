@@ -1532,7 +1532,6 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "registers a question task carrying 1-4 question items (each 2-4 options plus " +
         "a recommendation) sharing one context and blocks the current task on it. " +
         "A human answers every item in one atomic submission. " +
-        `Commit your work first, ${ON_TASK_BRANCH}. ` +
         BOARD_WRITE_LANGUAGE_RULE,
       terms: ["authority"],
       // the schema stays permissive: item-count, option-count, and
@@ -1714,7 +1713,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "agent-authored decision returns your parent early to continue or redecompose; a " +
           "human-authored decision, or a repeat breach of the same decision, becomes a " +
           "continue / abandon question for the human. " +
-          `This task stays unsettled — commit your work first, ${ON_TASK_BRANCH}. A root task or a child outside a decomposition ` +
+          "This task stays unsettled. A root task or a child outside a decomposition " +
           "decision escalates instead. " +
           BOARD_WRITE_LANGUAGE_RULE,
         terms: ["settled"],

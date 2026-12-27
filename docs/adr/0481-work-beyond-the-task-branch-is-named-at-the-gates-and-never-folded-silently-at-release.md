@@ -10,6 +10,8 @@
 
 **Status 追記: 決定4 の「ref があって event が無いやり直しは event と question だけを補う」の補う中身は、ref の名前と盤面が書いた commit の本文から言えることだけで、言えない ref は名札を持たず ref と値だけで名指す。各段は自分の段の ref が無ければ自分の起点を取り置き、その pickup の取り置きの question と event は prefix の下の ref を全部名指す([ADR 0506](0506-a-kept-work-question-names-every-ref-under-its-pickup-and-a-stopped-release-retry-says-only-what-names-and-board-written-bodies-show.md)、2026-12-16、issue #4728)。**
 
+**Status 追記: 決定8 の「escalate・前提の破れの宣言の『先に commit せよ』」は、verb の説明から注入文の commit の指示に移る —— commit が運ばれるかは verb でなく type で決まるので([ADR 0463](0463-a-release-of-a-type-carrying-the-read-only-guarantee-carries-nothing-to-its-task-branch-and-records-what-it-left.md) 決定1)、運ばれる work にだけ、session を終えるすべての呼び出しの前に commit すると1か所で言う。verb ごとに書くと、分解の verb には欠け、read-only の type には誤って届いていた(2026-12-27、issue #5226)。**
+
 2026-12-10 の triage と grilling(issue #3259)で決定。#3252 の実測で、worker が task の checkout の detached HEAD に merge commit を含む
 8 commit を積んだまま escalate し、解放はその HEAD の上の tree だけを、タスクブランチの tip を親にした WIP 1つに畳んだ。commit message と
 merge の親は名前の場所に届かず、checkout は消え、畳んだことを示す記録は残らなかった。完了の門は同じ状態を「未 commit」と名指して拒んだ。

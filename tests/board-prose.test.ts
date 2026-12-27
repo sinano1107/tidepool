@@ -1355,8 +1355,9 @@ it("spawn は門が拒む entry で取り置いた作業の path と軸を、完
   db.close();
 });
 
-/** rules of the road の作業ツリーの1文(#1941 / ADR 0438 決定1): complete_task が見え、作業ツリーの門が掛かる読み手にだけ届く。 */
-const DIRTY_TREE_SENTENCE = "Commit your work before completing: `complete_task` refuses a dirty tree";
+/** rules of the road の commit の指示(#1941 / #5226 / ADR 0438 決定1): complete_task が見え、作業ツリーの門が掛かる読み手にだけ届く。 */
+const COMMIT_SENTENCE = "Commit your work before any call that ends this session: ";
+const DIRTY_TREE_SENTENCE = "`complete_task` refuses a dirty tree";
 const examineeOf = (db: Db, at: Date) => {
   const root = interviewRoot(db, at);
   completeAudit(db, poseProbe(db, root, PROBE, "suzumedai", at, "worker", "0".repeat(40)), { verdict: "accepted", findings: "ok" }, "fugu", at, "worker");
@@ -1372,6 +1373,18 @@ it.each<[string, (db: Db, at: Date) => Task]>([
   const task = make(db, at);
 
   expect(reviewProse(db, await boardDirs(), task, spawn(db, task, at))).toContain(DIRTY_TREE_SENTENCE);
+});
+
+// 子の始点は分解の verb を持つ読み手にだけ言う(#5226 / ADR 0438 決定1)
+it.each<[string, (db: Db, at: Date) => Task, string]>([
+  ["分解できる work", (db, at) => registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "this task's later sessions and its child tasks start from your task branch."],
+  ["分解の verb を伏せた受験者", examineeOf, "this task's later sessions start from your task branch."],
+])("%s の rules of the road は、session を終える呼び出しの前に commit する理由を、持っている verb の範囲で言う(#5226)", async (_, make, reason) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-27T00:00:00.000Z");
+  const task = make(db, at);
+
+  expect(reviewProse(db, await boardDirs(), task, spawn(db, task, at))).toContain(`${COMMIT_SENTENCE}${reason} ${DIRTY_TREE_SENTENCE}`);
 });
 
 // ADR 0462 決定2: hook の取りこぼしを減らすよう、commit の1文で参照と @ を書かないと言う
@@ -1419,6 +1432,7 @@ it.each<[string, (db: Db, at: Date) => Task]>([
   const prose = reviewProse(db, await boardDirs(), task, spawn(db, task, at));
 
   expect(prose).toContain("## Rules of the road");
+  expect(prose).not.toContain(COMMIT_SENTENCE);
   expect(prose).not.toContain(DIRTY_TREE_SENTENCE);
 });
 

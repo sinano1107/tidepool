@@ -2335,7 +2335,7 @@ describe("CodexWorker (ADR 0098)", () => {
     await open.start(task(open.db, "codex-network-open"));
     const opened = boardText(open.process.calls[0]!.args);
     expect(opened).toContain("## Rules of the road");
-    expect(opened).toContain("Commit your work before completing");
+    expect(opened).toContain("Commit your work before any call that ends this session");
     expect(opened).toContain("This session may reach only: api.github.com. Do not retry downloads from any other domain.");
 
     const closed = await fixture(undefined, "");
