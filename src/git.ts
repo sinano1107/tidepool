@@ -60,6 +60,10 @@ export function resolvedCommit(place: { path: string }, rev: string, readGit = g
   return commit;
 }
 
+/** The object at exactly `ref`. `show-ref --verify`, because even a qualified ref can fall back to a tag of the same
+ *  spelling when the exact ref is missing; this throws instead. */
+export const exactRefSha = (repo: string, ref: string, readGit = git): string => readGit(repo, "show-ref", "--verify", "--hash", "--", ref);
+
 /** ADR 0373 決定4: 盤面が sha を持ち続ける ref の名前。 */
 export const keepAroundRef = (sha: string): string => `refs/keep-around/${sha}`;
 

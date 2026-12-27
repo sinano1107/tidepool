@@ -63,10 +63,23 @@ export interface ProviderUsage {
     window: string;
     model: string | null;
     usedPercent: number | null;
-    offset: number;
+    resetsAt: string | null;
+    /** 使ってよい上限(%)。負にもなる。 */
+    limit: number;
+    /** 上限が起きる時刻の線なら、その時刻(ADR 0532 決定2)。 */
+    limitUntil: string | null;
+    /** Spend-down がこの窓の線を外しているか。fable は week の arm でも true。 */
+    spendDown: boolean;
     throttled: boolean;
     resumesAt: string | null;
   }>;
+}
+
+/** 短い窓の取り分の残し方(ADR 0532)。サーバ側の正本は src/human-share.ts。 */
+export interface HumanShare {
+  provider: string;
+  window: string;
+  kept: "always" | "awake" | "never";
 }
 
 /** merge question の印は根に刻まれた PR の決着から導く(ADR 0265 決定2)。`pr_merged` は盤面の名義の merge で、回答の記録が無いもの(決定5)。 */
@@ -243,8 +256,9 @@ interface LandingAnnotation {
   blocked_by: "attached_children" | "live_receivers" | "objections" | null;
 }
 
-/** cancel で成果が捨てられる done の work(ADR 0271 決定4、src/tasks.ts の Discard)。タスクブランチに成果を持つもの(`task_branch_created`、ADR 0374 決定17)だけ、盤面の順。 */
-interface Discard {
+/** cancel の面に盤面の順で並べる task の1件(src/tasks.ts の TitledTask)。`discards` は成果が捨てられる done の work(ADR 0271 決定4)で、タスクブランチに
+ *  成果を持つもの(`task_branch_created`、ADR 0374 決定17)だけ。`falling_roots` は倒れる未決着の根(ADR 0384 決定4)。 */
+interface TitledTask {
   id: string;
   title: string;
 }
@@ -254,7 +268,7 @@ interface Discard {
 export interface RoomRcaChoice {
   option: string;
   description: string;
-  discards: Discard[];
+  discards: TitledTask[];
 }
 
 /** 宛先の question の注釈(ADR 0459 決定5・8, src/tasks.ts の recipientAnnotation): 表示の時点の候補(既定 agent が先頭で初期値)とセレクトボックスの説明。 */
@@ -295,7 +309,9 @@ export interface WireContract {
       free_text?: boolean;
       settled_by_observation?: SettledByObservation | null;
       /** question 行だけ: failure / premise-breach question の cancel option が捨てる done の work(ADR 0271 決定4)。それ以外は空。 */
-      discards?: Discard[];
+      discards?: TitledTask[];
+      /** cancel で倒れる未決着の分解元つきの根(ADR 0384 決定4)。 */
+      falling_roots?: TitledTask[];
       room_rca_choice?: RoomRcaChoice | null;
       /** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 選択肢 → 答えると何が起き、次に誰が動くか。 */
       option_descriptions?: Record<string, string>;
@@ -330,7 +346,9 @@ export interface WireContract {
     settled_by_observation?: SettledByObservation | null;
     landing_state?: LandingState | null;
     /** question 行は cancel option の、それ以外はその task の直接 cancel の、捨てられる done の work(ADR 0271 決定4)。 */
-    discards: Discard[];
+    discards: TitledTask[];
+    /** ADR 0384 決定4: cancel で倒れる未決着の分解元つきの根。 */
+    falling_roots: TitledTask[];
     room_rca_choice?: RoomRcaChoice | null;
     option_descriptions?: Record<string, string>;
     recipient?: RecipientAnnotation | null;
@@ -370,6 +388,8 @@ export interface WireContract {
      *  正本は src/spend-down.ts の SPEND_DOWN_WINDOWS —— WebUI はここに在る窓にだけ入口を出す。
      *  resetsAt は結んだ窓の reset、null は次に開く窓への arm(ADR 0260)。 */
     spendDown: Record<string, Record<string, { activatedAt: string; resetsAt: string | null } | null>>;
+    /** 観測に現れない窓の行も Spend-down の入口を出すか決めるので、窓ごとの使用量でなくここに置く。 */
+    humanShares: HumanShare[];
     providerUsage?: ProviderUsage[];
   };
   "GET /api/log": {
@@ -553,6 +573,8 @@ export interface WireContract {
   "GET /api/skills": { skills: string[]; degraded: boolean };
   "GET /api/settings/quiet-hours": { start: string; end: string; tz: string };
   "POST /api/settings/quiet-hours": { start: string; end: string };
+  "GET /api/settings/human-shares": { shares: HumanShare[] };
+  "POST /api/settings/human-shares": HumanShare;
   "GET /api/settings/provider-pace-offsets": { offsets: Array<{ provider: string; window: string; offset: number }> };
   "GET /api/settings/execution": {
     /** quarantine_question_id: 行の Quarantine(ADR 0184 決定6)の開いている question。null = 走れる行。 */

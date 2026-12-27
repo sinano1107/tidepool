@@ -1,4 +1,4 @@
-// scripts/test-durations.json を、main の直近の成功した CI の実測で書き直す。
+// scripts/test-durations.json を、PR の直近の成功した CI の実測で書き直す(main の run は test を飛ばすことがある)。
 // shard の偏りが目立ってきたら手で回して commit する(scripts/test-sequencer.ts)。
 // 律速は macOS の runner なので、macOS の shard の報告だけを使う。
 //   npx tsx scripts/update-test-durations.ts [run-id]
@@ -18,10 +18,8 @@ const runId =
     "list",
     "--workflow",
     "ci.yml",
-    "--branch",
-    "main",
     "--event",
-    "push",
+    "pull_request",
     "--status",
     "success",
     "--limit",

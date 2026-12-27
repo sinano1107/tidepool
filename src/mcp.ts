@@ -1118,7 +1118,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description:
           "Complete the current task. Write the result against the completion criteria, or your findings or judgment, in completion_report. " +
           (work
-            ? "Work tasks also require tree_context with verification and a committed work tree. Commit your changes before calling this. " +
+            ? "Work tasks also require tree_context with verification and a committed work tree. " +
               "Include only context that cannot be reconstructed from git, the decision log or the completion criteria. "
             : "") +
           "Do not describe landing state (push / PR / merge) in these records. The board lands the branch after you complete. " +
@@ -1532,7 +1532,6 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "registers a question task carrying 1-4 question items (each 2-4 options plus " +
         "a recommendation) sharing one context and blocks the current task on it. " +
         "A human answers every item in one atomic submission. " +
-        `Commit your work first, ${ON_TASK_BRANCH}. ` +
         BOARD_WRITE_LANGUAGE_RULE,
       terms: ["authority"],
       // the schema stays permissive: item-count, option-count, and
@@ -1714,8 +1713,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "agent-authored decision returns your parent early to continue or redecompose; a " +
           "human-authored decision, or a repeat breach of the same decision, becomes a " +
           "continue / abandon question for the human. " +
-          `This task stays unsettled — commit your work first, ${ON_TASK_BRANCH}. A root task or a child outside a decomposition ` +
-          "decision escalates instead. " +
+          "This task stays unsettled. A work root placed by plan work can declare a breach of the origin decision. " +
+          "Other roots and children outside a decomposition decision escalate instead. " +
           BOARD_WRITE_LANGUAGE_RULE,
         terms: ["settled"],
         inputSchema: { reason: requiredTextSchema },

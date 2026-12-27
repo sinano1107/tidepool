@@ -376,17 +376,69 @@ function TpQueueList({ tasks, onReorder, onFront, headId }) {
 function FailureRow({ label, line, meta }) {
   return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 14 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--coral-4)", textTransform: "uppercase", letterSpacing: "0.08em" } }, label), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, minWidth: 0, fontSize: "var(--text-sm)", color: "var(--text-body)" } }, line), /* @__PURE__ */ React.createElement("span", { style: { flexBasis: "100%", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, meta));
 }
-function QueueScreen({ data, paused, onTogglePause, spendDown, onSpendDown, onFront, onDoneHuman, onReorder }) {
-  const { Card, Button, IdChip } = window.TidepoolDesignSystem_8a0ead;
-  const slot = data.slot;
-  const providerUsage = data.providerUsage ?? [];
+function usageTime(iso) {
+  const far = new Date(iso).getTime() - Date.now() > 20 * 60 * 60 * 1e3;
+  return new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", ...far && { weekday: "short" } });
+}
+function usageState(usage, arm) {
+  const stop = (text) => ({ text, color: "var(--coral-4)" });
+  const free = (text) => ({ text, color: "var(--tide-5)" });
+  const mute = (text) => ({ text, color: "var(--text-muted)" });
+  if (!usage) return !arm ? mute("idle") : free(arm.resetsAt ? `spend-down until ${usageTime(arm.resetsAt)}` : "spend-down \xB7 next window");
+  if (usage.throttled) return stop((usage.usedPercent ?? 0) >= 100 ? `full until ${usageTime(usage.resetsAt)}` : `waits until ${usageTime(usage.resumesAt)}`);
+  if (usage.spendDown) return free(`spend-down until ${usageTime(usage.resetsAt)}`);
+  if (usage.limitUntil) return free(`free to ${Math.round(usage.limit)}% until ${usageTime(usage.limitUntil)}`);
+  return usage.limit === 100 ? free("free to 100%") : mute("on pace");
+}
+function UsageRow({ provider, name, usage, arm, neverKept, onSpendDown }) {
+  const { Button } = window.TidepoolDesignSystem_8a0ead;
+  const [open, setOpen] = React.useState(false);
+  const state = usageState(usage, arm);
+  const armLabel = usage ? "spend down" : "spend down next window";
+  const says = arm === void 0 ? "follows week: a spend-down on week frees this window too." : neverKept ? "your share of this window is set to never, so the board may already use all of it. a spend-down would change nothing." : arm ? "new work may use up to 100%. the pace line comes back on its own when that window resets." : `lets new work go past the pace line, up to 100%. ends on its own when ${usage ? "this window" : "the next window"} resets.`;
+  return /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(
+    "button",
+    {
+      type: "button",
+      "aria-expanded": open,
+      onClick: () => setOpen(!open),
+      style: { display: "block", width: "100%", padding: "7px 0", border: "none", background: "none", textAlign: "left", cursor: "pointer", fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--text-body)" }
+    },
+    /* @__PURE__ */ React.createElement("span", { style: { display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "0 12px", marginBottom: 5 } }, /* @__PURE__ */ React.createElement("span", null, name, usage?.model && usage.model !== name && ` \xB7 ${usage.model}`, usage && ` ${usage.usedPercent ?? "?"}%`), /* @__PURE__ */ React.createElement("span", { style: { color: state.color } }, state.text)),
+    /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true", style: { display: "block", position: "relative", height: 6, borderRadius: 3, background: "var(--rock-2)" } }, usage && /* @__PURE__ */ React.createElement("span", { style: { position: "absolute", top: 0, bottom: 0, left: 0, width: `${Math.min(100, usage.usedPercent ?? 0)}%`, borderRadius: 3, background: usage.throttled ? "var(--coral-4)" : "var(--tide-4)" } }), usage && usage.limit < 100 && /* @__PURE__ */ React.createElement("span", { "data-testid": "usage-limit", style: { position: "absolute", top: -3, height: 12, width: 2, left: `${Math.max(0, usage.limit)}%`, background: "var(--text-body)" } }))
+  ), open && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 12, padding: "2px 0 10px" } }, /* @__PURE__ */ React.createElement("p", { style: { flex: 1, minWidth: 0, margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, says), (arm || arm === null && !neverKept) && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", style: { flexShrink: 0 }, "aria-label": `${arm ? "cancel spend-down" : armLabel} ${provider} ${name}`, onClick: () => onSpendDown(provider, name, !arm) }, arm ? "cancel spend-down" : "spend down")));
+}
+function ProviderUsageCard({ providerUsage, spendDown, humanShares, onSpendDown }) {
+  const { Card } = window.TidepoolDesignSystem_8a0ead;
   const shownProviders = [.../* @__PURE__ */ new Set([
     ...providerUsage.map((usage) => usage.provider),
     ...Object.keys(spendDown).filter((provider) => Object.values(spendDown[provider] ?? {}).some(Boolean))
   ])];
+  if (shownProviders.length === 0) return null;
+  return /* @__PURE__ */ React.createElement(Card, { style: { padding: "10px 12px", marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", { "data-testid": "provider-usage" }, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 } }, "provider usage"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 12 } }, shownProviders.map((provider) => {
+    const usage = providerUsage.find((candidate) => candidate.provider === provider);
+    const arms = spendDown[provider] ?? {};
+    const observed = usage?.windows ?? [];
+    const unobserved = Object.keys(arms).filter((name) => (usage?.status === "observed" || arms[name]) && !observed.some((w) => w.window === name));
+    const rows = [...observed.map((w) => ({ name: w.window, window: w })), ...unobserved.map((name) => ({ name, window: void 0 }))];
+    return /* @__PURE__ */ React.createElement("div", { key: provider, "data-testid": `provider-usage-${provider}` }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--text-body)" } }, provider), usage && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-xs)", color: usage.status === "observed" ? "var(--tide-5)" : "var(--coral-4)" } }, usage.status), usage?.plan && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, usage.plan), usage?.observedAt && /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, "observed ", usageTime(usage.observedAt))), usage?.reason && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 3, fontSize: "var(--text-xs)", color: "var(--coral-4)" } }, usage.reason), rows.map(({ name, window: window2 }) => /* @__PURE__ */ React.createElement(
+      UsageRow,
+      {
+        key: `${name}:${window2?.model ?? ""}`,
+        provider,
+        name,
+        usage: window2,
+        arm: arms[name],
+        neverKept: humanShares.some((share) => share.provider === provider && share.window === name && share.kept === "never"),
+        onSpendDown
+      }
+    )));
+  }))));
+}
+function QueueScreen({ data, paused, onTogglePause, spendDown, humanShares, onSpendDown, onFront, onDoneHuman, onReorder }) {
+  const { Card, Button, IdChip } = window.TidepoolDesignSystem_8a0ead;
+  const slot = data.slot;
   const headId = data.queue[0]?.id ?? null;
-  const spendDownText = (spend) => spend.resetsAt ? `spend-down \xB7 until ${new Date(spend.resetsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "spend-down \xB7 armed for next window";
-  const spendDownButton = (provider, window2, spend, armLabel) => /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", "aria-label": `${spend ? "cancel spend-down" : armLabel} ${provider} ${window2}`, onClick: () => onSpendDown(provider, window2, !spend) }, spend ? "cancel" : armLabel);
   React.useEffect(() => {
     lucide.createIcons();
   });
@@ -420,13 +472,7 @@ function QueueScreen({ data, paused, onTogglePause, spendDown, onSpendDown, onFr
     borderRadius: 1,
     marginBottom: 14,
     background: paused ? "repeating-linear-gradient(90deg, var(--rock-3) 0 8px, transparent 8px 14px)" : slot.color
-  } }), data.pollFailureMeta && /* @__PURE__ */ React.createElement(FailureRow, { label: "poll", line: "last poll failed \xB7 the next poll retries", meta: data.pollFailureMeta }), data.issueExpansionFailureMeta && /* @__PURE__ */ React.createElement(FailureRow, { label: "issues", line: "last issue read failed \xB7 tasks that read GitHub sit out until one succeeds", meta: data.issueExpansionFailureMeta }), shownProviders.length > 0 && /* @__PURE__ */ React.createElement(Card, { "data-testid": "provider-usage", style: { padding: "10px 12px", marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 } }, "provider usage"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 10 } }, shownProviders.map((provider) => {
-    const usage = providerUsage.find((candidate) => candidate.provider === provider);
-    return /* @__PURE__ */ React.createElement("div", { key: provider, "data-testid": `provider-usage-${provider}` }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--text-body)" } }, provider), usage && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-xs)", color: usage.status === "observed" ? "var(--tide-5)" : "var(--coral-4)" } }, usage.status), usage?.plan && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, usage.plan), usage?.observedAt && /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, "observed ", new Date(usage.observedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))), usage?.reason && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 3, fontSize: "var(--text-xs)", color: "var(--coral-4)" } }, usage.reason), usage?.windows.map((window2) => {
-      const spend = spendDown[provider]?.[window2.window];
-      return /* @__PURE__ */ React.createElement("div", { key: `${window2.window}:${window2.model ?? ""}`, style: { display: "flex", alignItems: "center", gap: 8, marginTop: 3, fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: window2.throttled ? "var(--coral-4)" : spend ? "var(--text-body)" : "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1, minWidth: 0 } }, window2.window, window2.model ? ` \xB7 ${window2.model}` : "", " \xB7 ", window2.usedPercent ?? "?", "% \xB7 ", spend ? spendDownText(spend) : `offset ${window2.offset}pt \xB7 ${window2.throttled ? `paced${window2.resumesAt ? ` until ${new Date(window2.resumesAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}` : "on pace"}`), spend !== void 0 && spendDownButton(provider, window2.window, spend, "spend down"));
-    }), Object.entries(spendDown[provider] ?? {}).filter(([name, spend]) => (usage?.status === "observed" || spend) && !usage?.windows.some((window2) => window2.window === name)).map(([name, spend]) => /* @__PURE__ */ React.createElement("div", { key: name, style: { display: "flex", alignItems: "center", gap: 8, marginTop: 3, fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: spend ? "var(--text-body)" : "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1, minWidth: 0 } }, name, " \xB7 ", spend ? spendDownText(spend) : "idle"), spendDownButton(provider, name, spend, "spend down next window"))));
-  }))), /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 28 } }, /* @__PURE__ */ React.createElement(TpQueueList, { tasks: data.queue, onReorder, onFront, headId })), /* @__PURE__ */ React.createElement("h2", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, "Your tasks"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 12px" } }, "outside the queue \u2014 you have your own scheduler"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, data.humanTasks.length === 0 && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-muted)", margin: 0 } }, "none."), data.humanTasks.map((t) => /* @__PURE__ */ React.createElement(Card, { key: t.id, style: { display: "flex", alignItems: "center", gap: 10, padding: "12px 14px" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, t.id), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, fontSize: "var(--text-sm)", fontWeight: 500, color: "var(--text-heading)" } }, t.title, t.waiting && /* @__PURE__ */ React.createElement("span", { style: { display: "block", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", fontWeight: 400, color: "var(--text-muted)", overflowWrap: "anywhere" } }, t.waiting)), t.blocking && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--sun-4)" } }, "blocks ", t.blocking), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onDoneHuman(t.id), "aria-label": `done ${t.id}` }, "Done")))));
+  } }), data.pollFailureMeta && /* @__PURE__ */ React.createElement(FailureRow, { label: "poll", line: "last poll failed \xB7 the next poll retries", meta: data.pollFailureMeta }), data.issueExpansionFailureMeta && /* @__PURE__ */ React.createElement(FailureRow, { label: "issues", line: "last issue read failed \xB7 tasks that read GitHub sit out until one succeeds", meta: data.issueExpansionFailureMeta }), /* @__PURE__ */ React.createElement(ProviderUsageCard, { providerUsage: data.providerUsage ?? [], spendDown, humanShares, onSpendDown }), /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 28 } }, /* @__PURE__ */ React.createElement(TpQueueList, { tasks: data.queue, onReorder, onFront, headId })), /* @__PURE__ */ React.createElement("h2", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, "Your tasks"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 12px" } }, "outside the queue \u2014 you have your own scheduler"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, data.humanTasks.length === 0 && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-muted)", margin: 0 } }, "none."), data.humanTasks.map((t) => /* @__PURE__ */ React.createElement(Card, { key: t.id, style: { display: "flex", alignItems: "center", gap: 10, padding: "12px 14px" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, t.id), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, fontSize: "var(--text-sm)", fontWeight: 500, color: "var(--text-heading)" } }, t.title, t.waiting && /* @__PURE__ */ React.createElement("span", { style: { display: "block", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", fontWeight: 400, color: "var(--text-muted)", overflowWrap: "anywhere" } }, t.waiting)), t.blocking && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--sun-4)" } }, "blocks ", t.blocking), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onDoneHuman(t.id), "aria-label": `done ${t.id}` }, "Done")))));
 }
 
 // webui/triage-screen.tsx
@@ -455,9 +501,9 @@ function optionButtonStyle(picked, locked, off) {
     transition: "background var(--duration-quick) var(--ease-tidal)"
   };
 }
-function TpDiscards({ discards }) {
-  if (discards.length === 0) return null;
-  return /* @__PURE__ */ React.createElement("div", { "data-testid": "discards", style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", padding: "0 4px" } }, "discards the done work of:", /* @__PURE__ */ React.createElement("ul", { style: { margin: "2px 0 0", paddingLeft: 18 } }, discards.map((d) => /* @__PURE__ */ React.createElement("li", { key: d.id }, /* @__PURE__ */ React.createElement("a", { href: `/api/tasks/${d.id}`, target: "_blank", rel: "noreferrer", style: { color: "var(--tide-4)" } }, d.title)))));
+function TpCancelledTasks({ tasks, roots }) {
+  if (tasks.length === 0) return null;
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": roots ? "falling-roots" : "discards", style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", padding: "0 4px" } }, roots ? "also cancels these placed roots:" : "discards the done work of:", /* @__PURE__ */ React.createElement("ul", { style: { margin: "2px 0 0", paddingLeft: 18 } }, tasks.map((d) => /* @__PURE__ */ React.createElement("li", { key: d.id }, /* @__PURE__ */ React.createElement("a", { href: `/api/tasks/${d.id}`, target: "_blank", rel: "noreferrer", style: { color: "var(--tide-4)" } }, d.title)))));
 }
 const ALLOWLIST_FLOOR_LABELS = { command: "\u30B3\u30DE\u30F3\u30C9", domain: "\u901A\u4FE1\u5148" };
 const tpRefusedSubject = (subject) => {
@@ -499,7 +545,7 @@ function TpQuestionItemPicker({ item, value, locked, freeText, onChange, transla
   ), /* @__PURE__ */ React.createElement("button", { onClick: () => onChange(value === recipientName ? null : recipientName), style: optionButtonStyle(value === recipientName, false, false) }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, "register with ", recipientName)), /* @__PURE__ */ React.createElement(TpOptionDescription, { text: item.recipient.description })), item.options.map((o) => {
     const picked = value === o.label;
     const off = disabled.includes(o.label);
-    return /* @__PURE__ */ React.createElement(React.Fragment, { key: o.label }, /* @__PURE__ */ React.createElement("button", { disabled: off, onClick: () => !locked && onChange(picked ? null : o.label), style: optionButtonStyle(picked, locked, off) }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, o.label), o.recommended && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: picked ? "var(--tide-2)" : "var(--tide-4)" } }, "recommended")), /* @__PURE__ */ React.createElement(TpOptionDescription, { text: o.description }), o.discards && /* @__PURE__ */ React.createElement(TpDiscards, { discards: o.discards }));
+    return /* @__PURE__ */ React.createElement(React.Fragment, { key: o.label }, /* @__PURE__ */ React.createElement("button", { disabled: off, onClick: () => !locked && onChange(picked ? null : o.label), style: optionButtonStyle(picked, locked, off) }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, o.label), o.recommended && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: picked ? "var(--tide-2)" : "var(--tide-4)" } }, "recommended")), /* @__PURE__ */ React.createElement(TpOptionDescription, { text: o.description }), o.fallingRoots && /* @__PURE__ */ React.createElement(TpCancelledTasks, { tasks: o.fallingRoots, roots: true }), o.discards && /* @__PURE__ */ React.createElement(TpCancelledTasks, { tasks: o.discards }));
   }), locked && value && !item.options.some((o) => o.label === value) && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "#fff", background: "var(--tide-4)", borderRadius: "var(--radius-full)", padding: "11px 18px", boxShadow: "var(--shadow-primary)" } }, value), locked || !freeText ? null : item.options.length === 0 ? /* @__PURE__ */ React.createElement(
     Input,
     {
@@ -2455,7 +2501,7 @@ function QuietHoursCard({ start, end, tz, say, onSaved, edit }) {
   return /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(RecordCardHead, { editing: open, onEdit: () => edit.open(id, () => {
     setDraftStart(start);
     setDraftEnd(end);
-  }) }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "quiet hours")), !open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(FieldRow, { label: "start", kind: "mono", value: start }), /* @__PURE__ */ React.createElement(FieldRow, { label: "end", kind: "mono", value: end })), /* @__PURE__ */ React.createElement(FieldRow, { label: "timezone", kind: tz ? "mono" : "unset", value: tz, unsetLabel: "unset" })), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(Input, { label: "Start", error: startReason, mono: true, value: draftStart, onChange: (e) => setDraftStart(e.target.value), placeholder: "HH:MM" }), /* @__PURE__ */ React.createElement(Input, { label: "End", error: endReason, mono: true, value: draftEnd, onChange: (e) => setDraftEnd(e.target.value), placeholder: "HH:MM" })), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "start after end wraps past midnight (e.g. 23:00\u201307:00) \u2014 that's valid, not an error. timezone: ", tz || "unset", " \u2014 change it from the timezone setting, not here."), /* @__PURE__ */ React.createElement(
+  }) }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "quiet hours")), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "notifications wait until these hours end. a usage window that keeps your share only while you are awake also lets the board work ahead during them."), !open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(FieldRow, { label: "start", kind: "mono", value: start }), /* @__PURE__ */ React.createElement(FieldRow, { label: "end", kind: "mono", value: end })), /* @__PURE__ */ React.createElement(FieldRow, { label: "timezone", kind: tz ? "mono" : "unset", value: tz, unsetLabel: "unset" })), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(Input, { label: "Start", error: startReason, mono: true, value: draftStart, onChange: (e) => setDraftStart(e.target.value), placeholder: "HH:MM" }), /* @__PURE__ */ React.createElement(Input, { label: "End", error: endReason, mono: true, value: draftEnd, onChange: (e) => setDraftEnd(e.target.value), placeholder: "HH:MM" })), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "start after end wraps past midnight (e.g. 23:00\u201307:00) \u2014 that's valid, not an error. timezone: ", tz || "unset", " \u2014 change it from the timezone setting, not here."), /* @__PURE__ */ React.createElement(
     EditActions,
     {
       dirty,
@@ -2467,43 +2513,86 @@ function QuietHoursCard({ start, end, tz, say, onSaved, edit }) {
     }
   )));
 }
-function PaceOffsetsCard({ offsets, say, onSaved, edit }) {
+function PaceCard({ offsets, shares, quietHours, say, onSaved, edit }) {
   const { Card, FieldRow, Input } = window.TidepoolDesignSystem_8a0ead;
   const id = "board:provider-pace-offsets";
   const open = edit.isOpen(id);
-  const asDraft = (values) => Object.fromEntries(
-    values.map((value) => [`${value.provider}:${value.window}`, value.offset])
-  );
-  const [draft, setDraft] = React.useState(() => asDraft(offsets));
+  const keyOf = (value) => `${value.provider}:${value.window}`;
+  const offsetDraft = () => Object.fromEntries(offsets.map((value) => [keyOf(value), value.offset]));
+  const keptDraft = () => Object.fromEntries(shares.map((share) => [keyOf(share), share.kept]));
+  const [draft, setDraft] = React.useState(offsetDraft);
+  const [kept, setKept] = React.useState(keptDraft);
   const [busy, setBusy] = React.useState(false);
-  const keys = offsets.map((value) => `${value.provider}:${value.window}`);
-  const current = asDraft(offsets);
-  const dirty = keys.some((key) => String(draft[key]) !== String(current[key]));
+  const changedOffsets = offsets.filter((value) => String(draft[keyOf(value)]) !== String(value.offset));
+  const changedShares = shares.filter((share) => kept[keyOf(share)] !== share.kept);
+  const dirty = changedOffsets.length + changedShares.length > 0;
   const offsetReason = (key) => TidepoolRules.whyInvalidOffset(readNumericDraft(draft[key]));
-  const ok = keys.every((key) => !offsetReason(key));
+  const ok = offsets.every((value) => !offsetReason(keyOf(value)));
   useDirtySignal(edit, open, dirty);
+  const says = {
+    always: "the board holds this window at its pace line day and night. a task that is already running may still go past it.",
+    awake: quietHours && quietHours.start === quietHours.end ? "quiet hours start and end at the same time, so there are none and this works like always." : `in quiet hours${quietHours ? ` (${quietHours.start}\u2013${quietHours.end})` : ""} the board starts work up to where the pace line will be when they end, or up to 100% if the window resets before that. a task that is still running then may eat into your share.`,
+    never: "the board may use the whole window, so your own sessions can hit the limit until it resets. the longer window still holds its pace line."
+  };
+  const note = (text) => /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, text);
   const save = async () => {
     setBusy(true);
     try {
-      const changed = offsets.filter((value) => {
-        const key = `${value.provider}:${value.window}`;
-        return String(draft[key]) !== String(value.offset);
-      });
-      await Promise.all(changed.map((value) => api("/api/settings/provider-pace-offsets", {
-        provider: value.provider,
-        window: value.window,
-        offset: readNumericDraft(draft[`${value.provider}:${value.window}`])
-      })));
-      say("success", "provider pace offsets saved", `${changed.length} window${changed.length === 1 ? "" : "s"} updated`);
+      const results = await Promise.allSettled([
+        ...changedOffsets.map(({ provider, window: window2 }) => api("/api/settings/provider-pace-offsets", {
+          provider,
+          window: window2,
+          offset: readNumericDraft(draft[keyOf({ provider, window: window2 })])
+        })),
+        ...changedShares.map(({ provider, window: window2 }) => api("POST /api/settings/human-shares", {
+          body: { provider, window: window2, kept: kept[keyOf({ provider, window: window2 })] }
+        }))
+      ]);
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+      const changed = new Set([...changedOffsets, ...changedShares].map(keyOf)).size;
+      say("success", "provider pace saved", `${changed} window${changed === 1 ? "" : "s"} updated`);
       edit.close();
       await onSaved();
     } catch (err) {
-      say("danger", "pace offsets save failed", String(err.message || err));
+      say("danger", "provider pace save failed", String(err.message || err));
+      await onSaved();
     }
     setBusy(false);
   };
-  return /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(RecordCardHead, { editing: open, onEdit: () => edit.open(id, () => setDraft(asDraft(offsets))) }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "provider pace offsets")), !open && /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 12 } }, offsets.map((value) => /* @__PURE__ */ React.createElement(FieldRow, { key: `${value.provider}:${value.window}`, label: `${value.provider} \xB7 ${value.window}`, kind: "mono", value: `${value.offset} pt` }))), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 } }, offsets.map((value) => {
-    const key = `${value.provider}:${value.window}`;
+  return /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(RecordCardHead, { editing: open, onEdit: () => edit.open(id, () => {
+    setDraft(offsetDraft());
+    setKept(keptDraft());
+  }) }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "provider pace")), shares.map((share) => {
+    const key = keyOf(share);
+    const label = `keep my share of ${share.provider} ${share.window}`;
+    if (!open) return /* @__PURE__ */ React.createElement("div", { key }, /* @__PURE__ */ React.createElement(FieldRow, { label, kind: "mono", value: share.kept }), note(says[share.kept]));
+    return /* @__PURE__ */ React.createElement("div", { key, style: { display: "flex", flexDirection: "column", gap: 6 } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-sm)", fontWeight: "var(--weight-medium)", color: "var(--text-body)" } }, label), /* @__PURE__ */ React.createElement("div", { role: "group", "aria-label": label, style: { display: "flex", gap: 4 } }, Object.keys(says).map((value) => {
+      const on = kept[key] === value;
+      return /* @__PURE__ */ React.createElement(
+        "button",
+        {
+          key: value,
+          type: "button",
+          "aria-pressed": on,
+          onClick: () => setKept({ ...kept, [key]: value }),
+          style: {
+            flex: 1,
+            minHeight: 38,
+            cursor: "pointer",
+            borderRadius: "var(--radius-sm)",
+            border: `1px solid ${on ? "var(--tide-5)" : "var(--border-default)"}`,
+            fontFamily: "var(--font-mono)",
+            fontSize: "var(--text-sm)",
+            background: on ? "var(--tide-5)" : "var(--surface-card)",
+            color: on ? "#fff" : "var(--text-body)"
+          }
+        },
+        value
+      );
+    })), note(says[kept[key]]));
+  }), !open && /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 12 } }, offsets.map((value) => /* @__PURE__ */ React.createElement(FieldRow, { key: keyOf(value), label: `${value.provider} \xB7 ${value.window}`, kind: "mono", value: `${value.offset} pt` }))), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 } }, offsets.map((value) => {
+    const key = keyOf(value);
     return /* @__PURE__ */ React.createElement(
       Input,
       {
@@ -2516,13 +2605,13 @@ function PaceOffsetsCard({ offsets, say, onSaved, edit }) {
         placeholder: String(value.offset)
       }
     );
-  })), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "your reserved share of each usage window, in points (0\u2013100). the board stays this far behind the elapsed-time pace, leaving that slice of the budget for your own sessions."), /* @__PURE__ */ React.createElement(
+  })), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "your reserved share of each usage window, in points (0\u2013100). while your share is kept, the board stays this far behind the elapsed-time pace, leaving that slice for your own sessions."), /* @__PURE__ */ React.createElement(
     EditActions,
     {
       dirty,
       ok,
       busy,
-      saveLabel: "Save provider offsets",
+      saveLabel: "Save provider pace",
       onSave: save,
       onCancel: () => edit.close()
     }
@@ -2567,7 +2656,7 @@ const haltedRefiresUnavailable = "halted refires unavailable";
 const cutReadsUnavailable = "cut reads unavailable";
 const displayLanguageUnavailable = "display language unavailable";
 const quietHoursUnavailable = "quiet hours unavailable";
-const paceOffsetsUnavailable = "provider pace offsets unavailable";
+const providerPaceUnavailable = "provider pace unavailable";
 const executionSettingsUnavailable = "execution settings unavailable";
 const memorySettingsUnavailable = "memory unavailable";
 const metaReviewUnavailable = "meta-review unavailable";
@@ -3805,17 +3894,19 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
   React.useEffect(() => {
     loadQuietHours();
   }, []);
-  const [providerPaceOffsets, setProviderPaceOffsets] = React.useState(null);
-  const [paceOffsetsFailed, setPaceOffsetsFailed] = React.useState(false);
-  const loadPaceOffsets = async () => {
+  const [providerPace, setProviderPace] = React.useState(null);
+  const [providerPaceFailed, setProviderPaceFailed] = React.useState(false);
+  const loadProviderPace = async () => {
     try {
-      setProviderPaceOffsets((await api("GET /api/settings/provider-pace-offsets")).offsets);
+      const [offsets, shares] = await Promise.all([api("GET /api/settings/provider-pace-offsets"), api("GET /api/settings/human-shares")]);
+      setProviderPace({ ...offsets, ...shares });
+      setProviderPaceFailed(false);
     } catch {
-      setPaceOffsetsFailed(true);
+      setProviderPaceFailed(true);
     }
   };
   React.useEffect(() => {
-    loadPaceOffsets();
+    loadProviderPace();
   }, []);
   const [executionSettings, setExecutionSettings] = React.useState(null);
   const [executionSettingsFailed, setExecutionSettingsFailed] = React.useState(false);
@@ -3998,7 +4089,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
     setStack(next);
     closeEdit();
   });
-  const boardLoaded = (displayLanguageLoaded || displayLanguageFailed) && (quietHoursLoaded || quietHoursFailed) && (!!providerPaceOffsets || paceOffsetsFailed) && (!!executionSettings || executionSettingsFailed) && (!!memorySettings || memorySettingsFailed) && (!!metaReviewSettings || metaReviewFailed) && (!!haltedRefires || haltedRefiresFailed) && (!!responseFloors || responseFloorsFailed);
+  const boardLoaded = (displayLanguageLoaded || displayLanguageFailed) && (quietHoursLoaded || quietHoursFailed) && (!!providerPace || providerPaceFailed) && (!!executionSettings || executionSettingsFailed) && (!!memorySettings || memorySettingsFailed) && (!!metaReviewSettings || metaReviewFailed) && (!!haltedRefires || haltedRefiresFailed) && (!!responseFloors || responseFloorsFailed);
   React.useEffect(() => {
     registerLeaveGuard((move) => guard(move));
     return () => registerLeaveGuard(null);
@@ -4120,7 +4211,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
     const boardFlags = [
       displayLanguageFailed ? displayLanguageUnavailable : null,
       quietHoursFailed ? quietHoursUnavailable : null,
-      paceOffsetsFailed ? paceOffsetsUnavailable : null,
+      providerPaceFailed ? providerPaceUnavailable : null,
       executionSettingsFailed ? executionSettingsUnavailable : null,
       haltedRefiresFailed ? haltedRefiresUnavailable : halted > 0 ? `${halted} halted refire${halted === 1 ? "" : "s"}` : null,
       responseFloorsFailed ? cutReadsUnavailable : floors > 0 ? `${floors} read${floors === 1 ? "" : "s"} cut` : null,
@@ -4175,7 +4266,17 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
         onSaved: loadQuietHours,
         edit
       }
-    ), paceOffsetsFailed ? /* @__PURE__ */ React.createElement(UnavailableSettingsCard, { title: "provider pace offsets", says: paceOffsetsUnavailable }) : providerPaceOffsets && /* @__PURE__ */ React.createElement(PaceOffsetsCard, { offsets: providerPaceOffsets, say, onSaved: loadPaceOffsets, edit }), executionSettingsFailed ? /* @__PURE__ */ React.createElement(UnavailableSettingsCard, { title: "execution settings", says: executionSettingsUnavailable }) : executionSettings && /* @__PURE__ */ React.createElement(ExecutionDefaultsCard, { settings: executionSettings, say, onSaved: loadExecutionSettings, edit }), (haltedRefires || haltedRefiresFailed) && /* @__PURE__ */ React.createElement(HaltedRefiresCard, { rows: haltedRefires, say, onChanged: loadHaltedRefires }), (responseFloors || responseFloorsFailed) && /* @__PURE__ */ React.createElement(ResponseFloorsCard, { rows: responseFloors }), !executionSettingsFailed && executionSettings && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
+    ), !providerPace ? providerPaceFailed && /* @__PURE__ */ React.createElement(UnavailableSettingsCard, { title: "provider pace", says: providerPaceUnavailable }) : /* @__PURE__ */ React.createElement(
+      PaceCard,
+      {
+        offsets: providerPace.offsets,
+        shares: providerPace.shares,
+        quietHours: quietHoursLoaded ? { start: quietHoursStart, end: quietHoursEnd } : null,
+        say,
+        onSaved: loadProviderPace,
+        edit
+      }
+    ), executionSettingsFailed ? /* @__PURE__ */ React.createElement(UnavailableSettingsCard, { title: "execution settings", says: executionSettingsUnavailable }) : executionSettings && /* @__PURE__ */ React.createElement(ExecutionDefaultsCard, { settings: executionSettings, say, onSaved: loadExecutionSettings, edit }), (haltedRefires || haltedRefiresFailed) && /* @__PURE__ */ React.createElement(HaltedRefiresCard, { rows: haltedRefires, say, onChanged: loadHaltedRefires }), (responseFloors || responseFloorsFailed) && /* @__PURE__ */ React.createElement(ResponseFloorsCard, { rows: responseFloors }), !executionSettingsFailed && executionSettings && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
       TiersCard,
       {
         settings: executionSettings,
@@ -4452,9 +4553,9 @@ ${q.room_rca_choice.description}` : q.purpose,
       title: item.title,
       detail: item.detail,
       ...movedNote && { movedNote },
-      // cancel option の脇に、捨てられる done の work(ADR 0271 決定4)
+      // cancel option の脇に、捨てられる done の work(ADR 0271 決定4)と倒れる未決着の根(ADR 0384 決定4)
       options: [
-        ...item.options.map((o) => ({ label: o, recommended: o === item.recommendation, description: q.option_descriptions?.[o], ...o === q.question_cancel_option && { discards: q.discards ?? [] } })),
+        ...item.options.map((o) => ({ label: o, recommended: o === item.recommendation, description: q.option_descriptions?.[o], ...o === q.question_cancel_option && { discards: q.discards ?? [], fallingRoots: q.falling_roots } })),
         ...i === 0 && q.room_rca_choice ? [{ label: q.room_rca_choice.option, recommended: false, discards: q.room_rca_choice.discards }] : []
       ],
       // 宛先の question のセレクトボックス(ADR 0459 決定5)—— 候補は盤面が表示の時点の registry から読む
@@ -4689,6 +4790,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     triageActive: halts.some((h) => h.kind === "triage"),
     // Spend-down (ADR 0143 / 0260) — Provider × 窓ごとの盤面状態応答から素通し
     spendDown: pause.spendDown,
+    humanShares: pause.humanShares,
     providerUsage,
     lastLogId: log.entries.at(-1)?.id ?? null
   };
@@ -4910,9 +5012,13 @@ function CancelTaskDialog({ task, onCancelled, onClose, say }) {
   const [busy, setBusy] = React.useState(false);
   const [stopApproval, setStopApproval] = React.useState(null);
   const reasonError = reason === "" ? void 0 : TidepoolRules.whyBlank(reason);
+  const [fallingRoots, setFallingRoots] = React.useState([]);
   const [discards, setDiscards] = React.useState([]);
   React.useEffect(() => {
-    api("GET /api/tasks/:id", { params: { id: task.id } }).then((t) => setDiscards(t.discards)).catch(() => {
+    api("GET /api/tasks/:id", { params: { id: task.id } }).then((t) => {
+      setDiscards(t.discards);
+      setFallingRoots(t.falling_roots);
+    }).catch(() => {
     });
   }, [task.id]);
   const submit = async () => {
@@ -4930,7 +5036,7 @@ function CancelTaskDialog({ task, onCancelled, onClose, say }) {
     }
     setBusy(false);
   };
-  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Cancel task"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, 'cancels "', task.title, '" and its unfinished descendants \u2014 the record is kept, never erased'), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(TpDiscards, { discards }), /* @__PURE__ */ React.createElement(Input, { label: "Reason (optional)", error: reasonError, multiline: true, rows: 2, value: reason, onChange: (e) => setReason(e.target.value), placeholder: "left blank, a stopped session's reason will be asked afterwards" }), stopApproval && /* @__PURE__ */ React.createElement("p", null, '"', stopApproval.title, '" (', stopApproval.task_id, ") is running. Stop this session and cancel the plan?"), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || !!reasonError, onClick: submit }, stopApproval ? `Stop "${stopApproval.title}" and cancel` : "Cancel this task"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Keep it")));
+  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Cancel task"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, 'cancels "', task.title, '" and its unfinished descendants \u2014 the record is kept, never erased'), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(TpCancelledTasks, { tasks: fallingRoots, roots: true }), /* @__PURE__ */ React.createElement(TpCancelledTasks, { tasks: discards }), /* @__PURE__ */ React.createElement(Input, { label: "Reason (optional)", error: reasonError, multiline: true, rows: 2, value: reason, onChange: (e) => setReason(e.target.value), placeholder: "left blank, a stopped session's reason will be asked afterwards" }), stopApproval && /* @__PURE__ */ React.createElement("p", null, '"', stopApproval.title, '" (', stopApproval.task_id, ") is running. Stop this session and cancel the plan?"), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || !!reasonError, onClick: submit }, stopApproval ? `Stop "${stopApproval.title}" and cancel` : "Cancel this task"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Keep it")));
 }
 function StopTaskDialog({ task, onStopped, onClose, say }) {
   const { Button, Card, Input } = window.TidepoolDesignSystem_8a0ead;
@@ -5073,12 +5179,31 @@ function App() {
   const tabRef = React.useRef(tab);
   tabRef.current = tab;
   React.useEffect(() => {
-    registerServiceWorker().then((reg) => {
+    const subscribeIfGranted = () => registerServiceWorker().then((reg) => {
       if (reg && typeof Notification !== "undefined" && Notification.permission === "granted") {
         subscribeToPush(reg).catch(() => {
         });
       }
     });
+    subscribeIfGranted();
+    if (typeof Notification === "undefined" || !navigator.permissions) return;
+    let status;
+    let unmounted = false;
+    const onChange = () => {
+      setNotifPermission(Notification.permission);
+      subscribeIfGranted();
+    };
+    navigator.permissions.query({ name: "notifications" }).then((s) => {
+      if (unmounted) return;
+      status = s;
+      status.addEventListener("change", onChange);
+      setNotifPermission(Notification.permission);
+    }).catch(() => {
+    });
+    return () => {
+      unmounted = true;
+      status?.removeEventListener("change", onChange);
+    };
   }, []);
   React.useEffect(() => {
     api("GET /api/settings/timezone").then(({ tz }) => {
@@ -5456,7 +5581,7 @@ function App() {
       },
       onOpenSettings: () => setTab("settings")
     }
-  ) : /* @__PURE__ */ React.createElement("div", { style: { padding: "64px 24px", textAlign: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 28, marginBottom: 6 } }, "\u{1F41A}"), /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-display)", fontStyle: "italic", fontSize: "var(--text-2xl)", color: "var(--tide-5)", marginBottom: 8 } }, "Low tide. Go enjoy your coffee."), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "the pool refills as tasks come in."))), tab === "board" && /* @__PURE__ */ React.createElement(BoardScreen, { data, onOpenTask: openTask }), tab === "queue" && /* @__PURE__ */ React.createElement(QueueScreen, { data, paused: data.paused, onTogglePause: togglePause, spendDown: data.spendDown, onSpendDown: setSpendDown, onFront: moveFront, onDoneHuman: doneHuman, onReorder: reorder }), tab === "register" && /* @__PURE__ */ React.createElement(RegisterScreen, { onRegister: register }), tab === "settings" && /* @__PURE__ */ React.createElement(SettingsScreen, { say, memoryFocus, registerLeaveGuard: (fn) => {
+  ) : /* @__PURE__ */ React.createElement("div", { style: { padding: "64px 24px", textAlign: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 28, marginBottom: 6 } }, "\u{1F41A}"), /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-display)", fontStyle: "italic", fontSize: "var(--text-2xl)", color: "var(--tide-5)", marginBottom: 8 } }, "Low tide. Go enjoy your coffee."), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "the pool refills as tasks come in."))), tab === "board" && /* @__PURE__ */ React.createElement(BoardScreen, { data, onOpenTask: openTask }), tab === "queue" && /* @__PURE__ */ React.createElement(QueueScreen, { data, paused: data.paused, onTogglePause: togglePause, spendDown: data.spendDown, humanShares: data.humanShares, onSpendDown: setSpendDown, onFront: moveFront, onDoneHuman: doneHuman, onReorder: reorder }), tab === "register" && /* @__PURE__ */ React.createElement(RegisterScreen, { onRegister: register }), tab === "settings" && /* @__PURE__ */ React.createElement(SettingsScreen, { say, memoryFocus, registerLeaveGuard: (fn) => {
     leaveGuard.current = fn;
   } }))), toast && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", bottom: 86, left: "50%", transform: "translateX(-50%)", zIndex: 50, width: "calc(100% - 32px)", maxWidth: 408 } }, /* @__PURE__ */ React.createElement("div", { className: toast.leaving ? "tp-toast-out" : "tp-toast-in" }, /* @__PURE__ */ React.createElement(Toast, { kind: toast.kind, detail: toast.detail, onDismiss: dismissToast }, toast.msg))), /* @__PURE__ */ React.createElement(PortalDialog, { open: !!addChildParent, onClose: () => setAddChildParent(null) }, addChildParent && /* @__PURE__ */ React.createElement(RegisterScreen, { parentTask: addChildParent, onRegister: addChild, onClose: () => setAddChildParent(null) })), /* @__PURE__ */ React.createElement(PortalDialog, { open: !!placeFrom, onClose: () => setPlaceFrom(null) }, placeFrom && /* @__PURE__ */ React.createElement(RegisterScreen, { parentTask: placeFrom, mode: "place", onRegister: placeRoot, onClose: () => setPlaceFrom(null) })), /* @__PURE__ */ React.createElement(PortalDialog, { open: !!actionsTask, onClose: () => setActionsTask(null) }, actionsTask && /* @__PURE__ */ React.createElement(
     TaskActionsDialog,

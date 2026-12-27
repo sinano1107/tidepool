@@ -13,6 +13,7 @@ import {
   registerPrPromotionFailureQuestion,
   settledByObservation,
 } from "../src/landing.js";
+import { registerResourceStop } from "../src/quarantine.js";
 import { type AuthorityProfile, type MergeDial, } from "../src/registry.js";
 import {
   editTask,
@@ -73,6 +74,7 @@ import {
   mergeQuestions,
   openBoard,
   openPrMergeQuestion,
+  openPromotionQuestions,
   outsideClone,
   profile,
   promotionFailures,
@@ -450,7 +452,7 @@ it("追いつきの conflict で作業台を開けなくても本文はその理
   c.expectA2((refusal as Error).message);
 });
 
-it("別の失敗で開いていた昇格失敗 question への retry は追いつきの conflict に当たって拒まれ、作業台を開き、作業台で merge した次の retry が通る", async () => {
+it("別の失敗で開いていた昇格失敗 question への retry は追いつきの conflict に当たって拒まれ、追いつきの作業台の question への retry が取り込む", async () => {
   const c = await catchUpConflictRoot("catch-up-conflict-on-retry", { openFailure: true, fallen: true });
   const [failure] = promotionFailures(c.db, c.repair.id);
   const before = git(c.workspace.path, "rev-parse", c.target);
@@ -464,12 +466,32 @@ it("別の失敗で開いていた昇格失敗 question への retry は追い�
   expect(listEventsOfKinds(c.db, ["workbench_taken_in"])).toEqual([]);
   expect(c.github.requests).toEqual([]);
 
+  const workbench = promotionFailures(c.db, c.repair.id).find(q => q.id !== failure!.id)!;
+  expect((refusal as Error).message).toContain(`question ${workbench.id}`);
   c.resolve();
-  await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry");
+  await expect(answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry")).rejects.toThrow("this answer is refused");
+  expect(git(c.workspace.path, "rev-parse", c.target)).toBe(before);
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, workbench, "retry");
 
   expect(getTask(c.db, failure!.id)?.status).toBe("done");
   expect(c.github.requests).toEqual([expect.objectContaining({ branch: c.target, base: "main" })]);
   expect(git(c.workspace.path, "diff", "--name-only", `refs/remotes/origin/main...${c.target}`)).toBe("repair-only.txt");
+});
+
+it.each(["workspace", "registryUnreadable"] as const)("retry で PR を探す間に %s が止まれば追いつきの作業台も question も開かない", async stop => {
+  const c = await catchUpConflictRoot(`retry-stop-${stop}`, { openFailure: true, fallen: true });
+  const [failure] = openPromotionQuestions(c.db, c.repair.id);
+  const find = c.github.findPullRequestByHead.bind(c.github);
+  vi.spyOn(c.github, "findPullRequestByHead").mockImplementationOnce(async ref => {
+    const found = await find(ref);
+    if (stop === "workspace") quarantineWorkspace(c.db, c.workspace.name, new Error("repair the checkout"), c.clock.now());
+    else registerResourceStop(c.db, stop, null, "invalid registry", c.clock.now());
+    return found;
+  });
+
+  await expect(answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry")).rejects.toThrow(/quarantined|registry is unavailable/);
+  expect(openPromotionQuestions(c.db, c.repair.id).map(q => q.id)).toEqual([failure!.id]);
+  expect(() => c.workbench()).toThrow();
 });
 
 it("作業台で merge した後に origin の保護ブランチが進めば、retry は `board/origin/main` を名指して拒まれ、その ref を新しい値へ引き直し、何も書かない", async () => {
@@ -1272,20 +1294,21 @@ it("最後に push した値と同じ内容の子が履歴の上でだけ未 pus
   ]);
 });
 
-// ADR 0371 決定11 / ADR 0382 の上書き(取り込み → 追いつき → push): `merge` の中の追いつきの conflict は、答え直す回答として `merge` を言う
-it("書き換えられた記録済みの PR への2回目の「merge」の追いつきが conflict すれば、text A2 の拒否は retry でなく「merge」を答え直させる", async () => {
-  const c = await catchUpConflictRoot("outside-rewrite-catch-up-conflict");
+/** 書き換えられた記録済みの PR への2回目の「merge」の追いつきが conflict し、追いつきの作業台の question が開いた場面。 */
+async function mergeFellToCatchUpWorkbench(name: string) {
+  const c = await catchUpConflictRoot(name);
   git(c.workspace.path, "push", "head-repo", c.target);
   const pushed = git(c.workspace.path, "rev-parse", c.target);
   c.github.scriptPullRequestOnBranch(c.target, 2);
   recordPushedHeadRepo(c.db, c.repair.id, c.workspace);
   recordPrOpened(c.db, c.repair, 2, pushed, c.clock.now(), { merge: "escalate" }, undefined);
   await pushOutsideBoard(c.workspace, c.repair.id, git(c.workspace.path, "rev-parse", `${pushed}~1`));
-  const answerMerge = () =>
+  const openMergeQuestion = () => getTask(c.db, listBoard(c.db).find((q) => q.question_pending_merge_pr === 2 && q.status === "todo")!.id)!;
+  const answerMerge = (answer: "merge" | "hold" = "merge") =>
     submitAnswer(
       { db: c.db, pollNow: () => {}, landing: c.landing, workspace: c.workspace, github: c.github, workspacesDir: c.workbenchBase },
-      getTask(c.db, listBoard(c.db).find((q) => q.question_pending_merge_pr === 2)!.id)!,
-      ["merge"],
+      openMergeQuestion(),
+      [answer],
       undefined,
       () => c.clock.now(),
       "webui",
@@ -1298,10 +1321,64 @@ it("書き換えられた記録済みの PR への2回目の「merge」の追い
   git(outsideWorkbench, "merge", "--quiet", "--no-edit", `board/origin/${c.target}`);
 
   const refusal = await answerMerge();
+  const [workbench] = openPromotionQuestions(c.db, c.repair.id);
+  return { ...c, openMergeQuestion, answerMerge, refusal, workbench: workbench! };
+}
 
-  expect(refusal).toEqual(expect.stringMatching(/^main does not merge cleanly into /));
-  expect(refusal).toContain("Then answer `merge` again.");
-  expect(refusal).not.toContain("`retry`");
+// ADR 0503 決定3・4: `merge` の中で倒れた追いつきは作業台の question が受け、その question への retry が取り込んで push まで進む ——
+// 書き換えられた head の上に書くことは、倒れた `merge` がもう答えている
+it("書き換えられた記録済みの PR への2回目の「merge」の追いつきが conflict すれば、拒否文は作業台の question への retry を名指し、その retry が解決を取り込んで push し、次の「merge」が着地させる", async () => {
+  const c = await mergeFellToCatchUpWorkbench("outside-rewrite-catch-up-conflict");
+
+  c.expectA2(c.workbench.purpose);
+  c.expectA2(c.refusal);
+  expect(c.refusal).toContain(c.workbench.id);
+  expect(`${c.refusal}${c.workbench.purpose}`).not.toContain("`merge` again");
+  c.resolve();
+  const before = git(c.workspace.path, "rev-parse", c.target);
+  expect(await c.answerMerge()).toBe(
+    `cannot merge yet: the open catch-up workbench question(s) (${c.workbench.id}) hold content this lands; answer them first, then answer again.`,
+  );
+  expect(git(c.workspace.path, "rev-parse", c.target)).toBe(before);
+
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, c.workbench, "retry");
+
+  const pushed = forkHead(c.workspace, c.repair.id);
+  expect(pushed).toBe(git(c.workspace.path, "rev-parse", c.target));
+  expect(git(c.workspace.path, "show", `${pushed}:repair-only.txt`)).toBe("resolved repair");
+  expect(openPromotionQuestions(c.db, c.repair.id)).toEqual([]);
+  expect(await c.answerMerge()).toBeUndefined();
+  expect(c.github.mergedHeads).toEqual([pushed]);
+});
+
+// ADR 0394 決定6: 倒れた `merge` の後の `hold` は、その head の上に書かないという新しい答え —— 作業台への retry は追いつきだけを済ませ、もう一度問う
+it("倒れた「merge」の後に人間が merge question を hold すれば、追いつきの作業台への retry は書き換えられた head に push せず、merge question を新しく立てる", async () => {
+  const c = await mergeFellToCatchUpWorkbench("outside-rewrite-hold-after-fall");
+  c.resolve();
+  const outside = forkHead(c.workspace, c.repair.id);
+  const held = c.openMergeQuestion();
+  await c.answerMerge("hold");
+
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, c.workbench, "retry");
+
+  expect(forkHead(c.workspace, c.repair.id)).toBe(outside);
+  expect(c.openMergeQuestion().id).not.toBe(held.id);
+  expect(git(c.workspace.path, "show", `${c.target}:repair-only.txt`)).toBe("resolved repair");
+});
+
+// ADR 0503 決定3: 閉じた question の作業台がディスクに残っていても、`merge` は取り込まない —— もう一度倒れて、新しい question の retry が取り込む
+it("追いつきの作業台の question を断念した後に残った作業台を、外の push の merge question への「merge」は取り込まない", async () => {
+  const c = await mergeFellToCatchUpWorkbench("outside-rewrite-leftover-workbench");
+  c.resolve();
+  const before = git(c.workspace.path, "rev-parse", c.target);
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, c.workbench, "abandon promotion");
+
+  await c.answerMerge();
+  // 取り込みで消えた (task/<root>, GitHub の head) の作業台を開き直す拒否を挟んでも、追いつきの作業台は取り込まない
+  await c.answerMerge();
+
+  expect(openPromotionQuestions(c.db, c.repair.id)).toHaveLength(1);
+  expect(git(c.workspace.path, "rev-parse", c.target)).toBe(before);
 });
 
 // spec #3273 text C6: 作業台を残した取り込みは、後の拒否(CI 待ちの text A10)にも添える
@@ -1706,6 +1783,95 @@ it("記録済みの PR の head を読む間に門が閉じれば、収束は待
   expect(await convergeOn(c.landing, c.work.id)).toEqual({ kind: "deferred", reason: "attached_children", count: 1 });
 
   expect(boardEvents(c.db, c.work.id, "landing_deferred")).toHaveLength(1);
+});
+
+type PushedRoot = Awaited<ReturnType<typeof pushedRoot>>;
+
+const workspaceQuarantined = ({ workspace }: Pick<PushedRoot, "workspace">) =>
+  `workspace "${workspace.name}" is quarantined and needs human attention before landing; answer its quarantine question`;
+
+// ADR 0429 決定2 / ADR 0241 決定5: `merge` の回答の途中の立て直しも、書く直前に止まりを読む
+it.each<[string, string, (c: PushedRoot) => void, (c: PushedRoot) => string]>([
+  ["workspace の Quarantine が開けば、「merge」はその Quarantine の verdict", "quarantine", openQuarantine, workspaceQuarantined],
+  ["門が閉じれば、「merge」は門の待ち", "gate", (c) => void attachUnsettledChild(c.db, c.clock, c.work.id), () => "review still running: 1 attached child task(s) unsettled"],
+])("寄り道の収束が問うた head と違う書き換えを読む間に %s で拒まれ、答えた question は取り替わらずに開いて残る", async (_, name, stop, refusal) => {
+  const c = await pushedRoot(`outside-rewrite-moved-while-${name}-stops`, { pr: "recorded", commits: 2, merge: "auto_if_ci_green" });
+  await moveRecordedHead(c, "rewritten");
+  await convergeOn(c.landing, c.work.id);
+  const asked = openPrMergeQuestion(c.db)!;
+  await c.answerMerge();
+  c.mergeInWorkbench();
+  await leaveBaseline(c.db, c.workspace);
+  // 回答は問うた head を読み、収束はその後に動いた head を読む
+  const find = c.github.findPullRequestByHead.bind(c.github);
+  c.github.findPullRequestByHead = async (input) => {
+    c.github.findPullRequestByHead = find;
+    await pushOutsideBoard(c.workspace, c.work.id, git(c.workspace.path, "rev-parse", `${c.pushed}~1`), "outside-again.txt");
+    const found = await find(input);
+    stop(c);
+    return found;
+  };
+
+  expect(await c.answerMerge()).toBe(refusal(c));
+
+  expect(listBoard(c.db).filter((q) => q.question_pending_merge_pr === 1).map(({ id, status }) => ({ id, status }))).toEqual([{ id: asked.id, status: "todo" }]);
+  c.expectNothingCarried();
+});
+
+// ADR 0429 決定3: PR を作った後に止まっていれば記録ごと見送る —— 番号だけ記録すると、飛ばした question は二度と立たない
+it.each<[string, "quarantine" | "gate", "createPullRequest" | "getPullRequestState", MergeDial]>([
+  ["PR の作成", "quarantine", "createPullRequest", "escalate"],
+  ["作った PR の読み", "quarantine", "getPullRequestState", "auto_if_ci_green"],
+  ["PR の作成", "gate", "createPullRequest", "auto_if_ci_green"],
+  ["作った PR の読み", "gate", "getPullRequestState", "escalate"],
+])("%s を待つ間に根の止まり(%s)が立てば、PR を記録せずその verdict で止まり、止まりが解けた後の収束が同じ PR を記録して着地の面を1つ立てる(%s、%s)", async (_, stop, call, merge) => {
+  const c = await pushedRoot("opened-pr-record-waits", { merge });
+  await leaveBaseline(c.db, c.workspace);
+  const quarantines = stop === "quarantine";
+  let child: Task | undefined;
+  const original = c.github[call].bind(c.github) as (input: never) => Promise<never>;
+  vi.spyOn(c.github, call).mockImplementationOnce(async (input: unknown) => {
+    const result = await original(input as never);
+    if (quarantines) openQuarantine(c);
+    else child = attachUnsettledChild(c.db, c.clock, c.work.id);
+    return result;
+  });
+
+  expect(await convergeOn(c.landing, c.work.id)).toEqual(
+    quarantines ? { kind: "quarantined", error: workspaceQuarantined(c) } : { kind: "deferred", reason: "attached_children", count: 1 },
+  );
+  expect(getTask(c.db, c.work.id)?.pr_number).toBeNull();
+  expect(boardEvents(c.db, c.work.id, "pr_opened")).toEqual([]);
+  expect(mergeQuestions(c.db)).toEqual([]);
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+  expect(await readOnNextTick(c.landing, c.github)).toEqual([]);
+
+  if (quarantines) await answerWorkspaceQuarantine(c, quarantineQuestion(c.db, "workspace", c.workspace.name)!);
+  else finish(c.db, c.clock, child!);
+  await convergeOn(c.landing, c.work.id);
+
+  expect(getTask(c.db, c.work.id)?.pr_number).toBe(1);
+  expect(mergeQuestions(c.db).map(({ pr }) => pr)).toEqual(merge === "escalate" ? [1] : []);
+  expect(await readOnNextTick(c.landing, c.github)).toEqual(merge === "escalate" ? [] : [1]);
+  expect(c.github.requests).toHaveLength(1);
+});
+
+// ADR 0429 決定1: 失敗 question の道も門を読む —— 門が開いた後の収束が撃ち直し、失敗が続けばそこで立てる
+it("PR の作成が落ちるまでの間に門が閉じれば、失敗 question を立てずに待ち、門が開いた後も落ちればそこで立てる", async () => {
+  const c = await pushedRoot("failure-question-waits-on-gate");
+  let child: Task | undefined;
+  vi.spyOn(c.github, "createPullRequest").mockImplementation(async () => {
+    child ??= attachUnsettledChild(c.db, c.clock, c.work.id);
+    throw new Error("GitHub is down");
+  });
+
+  expect(await convergeOn(c.landing, c.work.id)).toEqual({ kind: "deferred", reason: "attached_children", count: 1 });
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+  expect(boardEvents(c.db, c.work.id, "landing_deferred")).toHaveLength(1);
+
+  finish(c.db, c.clock, child!);
+  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "failed", error: expect.stringContaining("GitHub is down") });
+  expect(promotionFailures(c.db, c.work.id)).toHaveLength(1);
 });
 
 // spec #3273 pin D5 / text A4d: 未 push の修理が重なっても同じで、文は落とされた内容と未 push の内容を分ける

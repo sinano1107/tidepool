@@ -28,6 +28,7 @@ import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
 import { pickupInputs, readBoard, readDecisionLog, readQueue, readQueueFrame, readTask, readYourTasks, waitingTaskIds } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
+import { isKnownHumanShareTarget, listHumanShares, SHARE_KEPT_VALUES, setHumanShare } from "./human-share.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
   addIssueCommentThroughHumanDoor,
@@ -448,6 +449,14 @@ const quietHoursSchema = z.object({
     if (reason) ctx.addIssue({ code: "custom", message: reason });
   }),
 });
+
+// 取り分の残し方(ADR 0532)。長い窓には無い。
+const humanShareSchema = z
+  .object({ provider: z.enum(PROVIDER_VALUES), window: z.string(), kept: z.enum(SHARE_KEPT_VALUES) })
+  .refine((v) => isKnownHumanShareTarget(v.provider, v.window), {
+    message: "this window has no setting for when your share is kept",
+    path: ["window"],
+  });
 
 // ペースオフセットの入口も reader と同じ leaf の規則を使う(ADR 0212)。
 const providerPaceOffsetSchema = z
@@ -1625,7 +1634,25 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return;
     }
     setQuietHours(db, parsed.data);
+    // ADR 0119 決定1: awake の窓の上限は Quiet hours で決まる(ADR 0532)ので、待っている候補が拾えるようになったかもしれない
+    pollNow();
     sendJson(res, getQuietHours(db) satisfies WireContract["POST /api/settings/quiet-hours"]);
+  });
+
+  router.get("/settings/human-shares", (_req, res) => {
+    sendJson(res, { shares: listHumanShares(db) } satisfies WireContract["GET /api/settings/human-shares"]);
+  });
+
+  router.post("/settings/human-shares", (req, res) => {
+    const parsed = humanShareSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendJson(res.status(400), { error: formatValidationError(parsed.error) });
+      return;
+    }
+    setHumanShare(db, parsed.data);
+    // ADR 0119 決定1: 待っている候補が拾えるようになったかもしれない
+    pollNow();
+    sendJson(res, parsed.data satisfies WireContract["POST /api/settings/human-shares"]);
   });
 
   router.get("/settings/provider-pace-offsets", (_req, res) => {
@@ -1641,9 +1668,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return;
     }
     setProviderPaceOffset(db, parsed.data);
-    // どの組を変えたか・値が実際に変わったかによらず、保存成功後は即時再評価する。
-    // 古い offset で立った Provider 使用量の判定を tick 待ちにすると、緩和後も最大
-    // 1時間 pickup と表示が止まり続ける(issue #296)。
+    // ADR 0119 決定1: どの組を変えたか・値が実際に変わったかによらず、待っている候補が拾えるようになったかもしれない(issue #296)
     pollNow();
     sendJson(res, parsed.data);
   });
@@ -1804,6 +1829,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return;
     }
     setBoardTimezone(db, parsed.data.tz);
+    // ADR 0119 決定1: Quiet hours はこの時刻帯で読むので、待っている候補が拾えるようになったかもしれない
+    pollNow();
     sendJson(res, { tz: getQuietHours(db).tz });
   });
 
@@ -1848,6 +1875,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     sendJson(res, {
       ...readQueueFrame(deps, ["halts", "teardown", "pendingReclaim", "providerUsage"]),
       spendDown: spendDownJson(),
+      humanShares: listHumanShares(db),
     } satisfies WireContract["GET /api/pause"]);
   });
 
@@ -1866,9 +1894,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(400), { error: err.message });
       return;
     }
-    // 有効化(今すぐ残りを燃やせ)も取り消しも即時再評価 — 取り消し側を tick 待ち
-    // にすると、spend-down 時代の Provider 使用量の判定が最大1時間 UI に残る
-    // (ADR 0028「fail-closed は可視化とセット」の可視化の延長)
+    // ADR 0119 決定1: 待っている候補が拾えるようになったかもしれない
     pollNow();
     sendJson(res, { spendDown: spendDownJson() });
   });
@@ -2019,7 +2045,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   const presentLive = <T extends BoardTask>(tasks: T[]): Promise<Array<Live<T>>> => Promise.all(tasks.map(presentLiveIssue));
 
   router.get("/tasks", async (_req, res) => {
-    const board = readBoard(deps, { nonQuestion: { discards: { kind: "undecided", issue: 3817 } } });
+    const board = readBoard(deps, { nonQuestion: { falling_roots: { kind: "undecided", issue: 3817 }, discards: { kind: "undecided", issue: 3817 } } });
     sendJson(res, (await presentLive(board)) satisfies WireContract["GET /api/tasks"]);
   });
 

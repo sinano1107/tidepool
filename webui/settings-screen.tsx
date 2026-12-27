@@ -1259,6 +1259,10 @@ function QuietHoursCard({ start, end, tz, say, onSaved, edit }: {
       <RecordCardHead editing={open} onEdit={() => edit.open(id, () => { setDraftStart(start); setDraftEnd(end); })}>
         <span style={settingsCardLabel}>quiet hours</span>
       </RecordCardHead>
+      <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+        notifications wait until these hours end. a usage window that keeps your share only while you
+        are awake also lets the board work ahead during them.
+      </p>
       {!open && (
         <React.Fragment>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
@@ -1286,61 +1290,107 @@ function QuietHoursCard({ start, end, tz, say, onSaved, edit }: {
   );
 }
 
-// Pace offsets (issue #126 / ADR 0030) as a record card: the human's reserved
-// share (pt) per usage window — the board runs this far behind the elapsed-time
-// pace.
-function PaceOffsetsCard({ offsets, say, onSaved, edit }: {
+// Pace (issue #126 / ADR 0030, issue #5184 / ADR 0532) as a record card: when
+// the human's share of each short window is kept, and how large the share of
+// every window is, in points behind the elapsed-time pace.
+function PaceCard({ offsets, shares, quietHours, say, onSaved, edit }: {
   offsets: WireContract['GET /api/settings/provider-pace-offsets']['offsets'];
+  shares: WireContract['GET /api/settings/human-shares']['shares'];
+  /** null なら読めていない。 */
+  quietHours: { start: string; end: string } | null;
   say: AppSay;
   onSaved: () => Promise<void> | void;
   edit: SettingsEditSlot;
 }) {
   const { Card, FieldRow, Input } = window.TidepoolDesignSystem_8a0ead;
+  type Kept = (typeof shares)[number]['kept'];
   const id = 'board:provider-pace-offsets';
   const open = edit.isOpen(id);
+  const keyOf = (value: { provider: string; window: string }) => `${value.provider}:${value.window}`;
   // 下書きは入力欄の文字列だが、初期値はサーバの数値のまま —— 比較も検査も String() を通す
-  const asDraft = (values: typeof offsets): Record<string, string | number> => Object.fromEntries(
-    values.map((value) => [`${value.provider}:${value.window}`, value.offset]),
-  );
-  const [draft, setDraft] = React.useState(() => asDraft(offsets));
+  const offsetDraft = (): Record<string, string | number> => Object.fromEntries(offsets.map((value) => [keyOf(value), value.offset]));
+  const keptDraft = (): Record<string, Kept> => Object.fromEntries(shares.map((share) => [keyOf(share), share.kept]));
+  const [draft, setDraft] = React.useState(offsetDraft);
+  const [kept, setKept] = React.useState(keptDraft);
   const [busy, setBusy] = React.useState(false);
-  const keys = offsets.map((value) => `${value.provider}:${value.window}`);
-  const current = asDraft(offsets);
-  const dirty = keys.some((key) => String(draft[key]) !== String(current[key]));
+  const changedOffsets = offsets.filter((value) => String(draft[keyOf(value)]) !== String(value.offset));
+  const changedShares = shares.filter((share) => kept[keyOf(share)] !== share.kept);
+  const dirty = changedOffsets.length + changedShares.length > 0;
   const offsetReason = (key: string) => TidepoolRules.whyInvalidOffset(readNumericDraft(draft[key]));
-  const ok = keys.every((key) => !offsetReason(key));
+  const ok = offsets.every((value) => !offsetReason(keyOf(value)));
   useDirtySignal(edit, open, dirty);
+
+  const says: Record<Kept, string> = {
+    always: 'the board holds this window at its pace line day and night. a task that is already running may still go past it.',
+    awake: quietHours && quietHours.start === quietHours.end
+      ? 'quiet hours start and end at the same time, so there are none and this works like always.'
+      : `in quiet hours${quietHours ? ` (${quietHours.start}–${quietHours.end})` : ''} the board starts work up to where the pace line will be when they end, or up to 100% if the window resets before that. a task that is still running then may eat into your share.`,
+    never: 'the board may use the whole window, so your own sessions can hit the limit until it resets. the longer window still holds its pace line.',
+  };
+  const note = (text: string) => <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>{text}</p>;
 
   const save = async () => {
     setBusy(true);
     try {
-      const changed = offsets.filter((value) => {
-        const key = `${value.provider}:${value.window}`;
-        return String(draft[key]) !== String(value.offset);
-      });
-      await Promise.all(changed.map((value) => api('/api/settings/provider-pace-offsets', {
-        provider: value.provider,
-        window: value.window,
-        offset: readNumericDraft(draft[`${value.provider}:${value.window}`]),
-      })));
-      say('success', 'provider pace offsets saved', `${changed.length} window${changed.length === 1 ? '' : 's'} updated`);
+      // 全部の答えを待つ —— 失敗した時も、読み直しが残りの保存を追い越さない
+      const results = await Promise.allSettled([
+        ...changedOffsets.map(({ provider, window }) => api('/api/settings/provider-pace-offsets', {
+          provider, window, offset: readNumericDraft(draft[keyOf({ provider, window })]),
+        })),
+        ...changedShares.map(({ provider, window }) => api('POST /api/settings/human-shares', {
+          body: { provider, window, kept: kept[keyOf({ provider, window })] },
+        })),
+      ]);
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
+      const changed = new Set([...changedOffsets, ...changedShares].map(keyOf)).size;
+      say('success', 'provider pace saved', `${changed} window${changed === 1 ? '' : 's'} updated`);
       edit.close();
       await onSaved();
     } catch (err) {
-      say('danger', 'pace offsets save failed', String((err as Error).message || err));
+      say('danger', 'provider pace save failed', String((err as Error).message || err));
+      // 保存された分と比べ直す。編集は開いたままで、下書きも残る
+      await onSaved();
     }
     setBusy(false);
   };
 
   return (
     <Card style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <RecordCardHead editing={open} onEdit={() => edit.open(id, () => setDraft(asDraft(offsets)))}>
-        <span style={settingsCardLabel}>provider pace offsets</span>
+      <RecordCardHead editing={open} onEdit={() => edit.open(id, () => { setDraft(offsetDraft()); setKept(keptDraft()); })}>
+        <span style={settingsCardLabel}>provider pace</span>
       </RecordCardHead>
+      {shares.map((share) => {
+        const key = keyOf(share);
+        const label = `keep my share of ${share.provider} ${share.window}`;
+        if (!open) return <div key={key}><FieldRow label={label} kind="mono" value={share.kept} />{note(says[share.kept])}</div>;
+        return (
+          <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--weight-medium)', color: 'var(--text-body)' }}>{label}</span>
+            <div role="group" aria-label={label} style={{ display: 'flex', gap: 4 }}>
+              {(Object.keys(says) as Kept[]).map((value) => {
+                const on = kept[key] === value;
+                return (
+                  <button key={value} type="button" aria-pressed={on} onClick={() => setKept({ ...kept, [key]: value })}
+                    style={{
+                      flex: 1, minHeight: 38, cursor: 'pointer', borderRadius: 'var(--radius-sm)',
+                      border: `1px solid ${on ? 'var(--tide-5)' : 'var(--border-default)'}`,
+                      fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)',
+                      background: on ? 'var(--tide-5)' : 'var(--surface-card)', color: on ? '#fff' : 'var(--text-body)',
+                    }}>
+                    {value}
+                  </button>
+                );
+              })}
+            </div>
+            {note(says[kept[key]!])}
+          </div>
+        );
+      })}
       {!open && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 12 }}>
           {offsets.map((value) => (
-            <FieldRow key={`${value.provider}:${value.window}`} label={`${value.provider} · ${value.window}`} kind="mono" value={`${value.offset} pt`} />
+            <FieldRow key={keyOf(value)} label={`${value.provider} · ${value.window}`} kind="mono" value={`${value.offset} pt`} />
           ))}
         </div>
       )}
@@ -1348,16 +1398,16 @@ function PaceOffsetsCard({ offsets, say, onSaved, edit }: {
         <React.Fragment>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
             {offsets.map((value) => {
-              const key = `${value.provider}:${value.window}`;
+              const key = keyOf(value);
               return <Input key={key} error={offsetReason(key)} label={`${value.provider} · ${value.window}`} mono value={String(draft[key])}
                 onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} placeholder={String(value.offset)} />;
             })}
           </div>
           <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-            your reserved share of each usage window, in points (0–100). the board stays this far
-            behind the elapsed-time pace, leaving that slice of the budget for your own sessions.
+            your reserved share of each usage window, in points (0–100). while your share is kept, the
+            board stays this far behind the elapsed-time pace, leaving that slice for your own sessions.
           </p>
-          <EditActions dirty={dirty} ok={ok} busy={busy} saveLabel="Save provider offsets"
+          <EditActions dirty={dirty} ok={ok} busy={busy} saveLabel="Save provider pace"
             onSave={save} onCancel={() => edit.close()} />
         </React.Fragment>
       )}
@@ -1423,7 +1473,7 @@ const cutReadsUnavailable = 'cut reads unavailable';
 // issue #1686: the editable settings cards' reads, in card order
 const displayLanguageUnavailable = 'display language unavailable';
 const quietHoursUnavailable = 'quiet hours unavailable';
-const paceOffsetsUnavailable = 'provider pace offsets unavailable';
+const providerPaceUnavailable = 'provider pace unavailable';
 const executionSettingsUnavailable = 'execution settings unavailable';
 const memorySettingsUnavailable = 'memory unavailable';
 const metaReviewUnavailable = 'meta-review unavailable';
@@ -2974,7 +3024,7 @@ function NewProfileForm({ agentNames, say, onCreated, edit }: {
 // Settings — the board's admin surface (issue #57 phase 3), restructured by
 // #204 into a drilldown: an index of four sections, then a section, then one
 // record that opens read-only. Board (display language #46, quiet hours #64,
-// pace offsets #126) is the SQLite-backed half; workspaces, agents (#72) and
+// provider pace #126 / #5184) is the SQLite-backed half; workspaces, agents (#72) and
 // authority profiles (#55) are the registry-backed half.
 // biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
 function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
@@ -2986,7 +3036,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
   const { Button, Card, NavRow, ScreenHeader } = window.TidepoolDesignSystem_8a0ead;
 
   // The three board-wide preferences (display language #46, quiet hours #64,
-  // pace offsets #126 / ADR 0030) are loaded here and saved by their own cards
+  // provider pace #126 / ADR 0030 / ADR 0532) are loaded here and saved by their own cards
   // on the Board screen — this level only holds the values the index summarises.
   const [displayLanguage, setDisplayLanguage] = React.useState('');
   // options come straight from GET (display-language.ts's canonical list) —
@@ -3029,16 +3079,19 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
   };
   React.useEffect(() => { loadQuietHours(); }, []);
 
-  const [providerPaceOffsets, setProviderPaceOffsets] = React.useState<WireContract['GET /api/settings/provider-pace-offsets']['offsets'] | null>(null); // null → still loading
-  const [paceOffsetsFailed, setPaceOffsetsFailed] = React.useState(false);
-  const loadPaceOffsets = async () => {
+  // null → still loading
+  const [providerPace, setProviderPace] = React.useState<(WireContract['GET /api/settings/provider-pace-offsets'] & WireContract['GET /api/settings/human-shares']) | null>(null);
+  const [providerPaceFailed, setProviderPaceFailed] = React.useState(false);
+  const loadProviderPace = async () => {
     try {
-      setProviderPaceOffsets((await api('GET /api/settings/provider-pace-offsets')).offsets);
+      const [offsets, shares] = await Promise.all([api('GET /api/settings/provider-pace-offsets'), api('GET /api/settings/human-shares')]);
+      setProviderPace({ ...offsets, ...shares });
+      setProviderPaceFailed(false);
     } catch {
-      setPaceOffsetsFailed(true);
+      setProviderPaceFailed(true);
     }
   };
-  React.useEffect(() => { loadPaceOffsets(); }, []);
+  React.useEffect(() => { loadProviderPace(); }, []);
 
   // execution settings (issue #545): table + defaults + the option lists, one GET
   const [executionSettings, setExecutionSettings] = React.useState<SettingsExecution | null>(null); // null → still loading
@@ -3244,7 +3297,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
   };
   const go = (next: string[]) => guard(() => { setStack(next); closeEdit(); });
   // a failed read counts as loaded: it shows its unavailable face rather than holding loading… (issues #1663, #1686)
-  const boardLoaded = (displayLanguageLoaded || displayLanguageFailed) && (quietHoursLoaded || quietHoursFailed) && (!!providerPaceOffsets || paceOffsetsFailed)
+  const boardLoaded = (displayLanguageLoaded || displayLanguageFailed) && (quietHoursLoaded || quietHoursFailed) && (!!providerPace || providerPaceFailed)
     && (!!executionSettings || executionSettingsFailed) && (!!memorySettings || memorySettingsFailed) && (!!metaReviewSettings || metaReviewFailed)
     && (!!haltedRefires || haltedRefiresFailed) && (!!responseFloors || responseFloorsFailed);
 
@@ -3373,7 +3426,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
     const boardFlags = [
       displayLanguageFailed ? displayLanguageUnavailable : null,
       quietHoursFailed ? quietHoursUnavailable : null,
-      paceOffsetsFailed ? paceOffsetsUnavailable : null,
+      providerPaceFailed ? providerPaceUnavailable : null,
       executionSettingsFailed ? executionSettingsUnavailable : null,
       haltedRefiresFailed ? haltedRefiresUnavailable : halted > 0 ? `${halted} halted refire${halted === 1 ? '' : 's'}` : null,
       responseFloorsFailed ? cutReadsUnavailable : floors > 0 ? `${floors} read${floors === 1 ? '' : 's'} cut` : null,
@@ -3433,8 +3486,11 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
           <QuietHoursCard start={quietHoursStart} end={quietHoursEnd} tz={quietHoursTz}
             say={say} onSaved={loadQuietHours} edit={edit} />
         )}
-        {paceOffsetsFailed ? <UnavailableSettingsCard title="provider pace offsets" says={paceOffsetsUnavailable} /> : providerPaceOffsets && (
-          <PaceOffsetsCard offsets={providerPaceOffsets} say={say} onSaved={loadPaceOffsets} edit={edit} />
+        {/* a failed re-read keeps the card, and the draft being edited in it */}
+        {!providerPace ? providerPaceFailed && <UnavailableSettingsCard title="provider pace" says={providerPaceUnavailable} /> : (
+          <PaceCard offsets={providerPace.offsets} shares={providerPace.shares}
+            quietHours={quietHoursLoaded ? { start: quietHoursStart, end: quietHoursEnd } : null}
+            say={say} onSaved={loadProviderPace} edit={edit} />
         )}
         {/* one read behind three cards, so one face at the first card's place; tiers and the table wait on it below */}
         {executionSettingsFailed ? <UnavailableSettingsCard title="execution settings" says={executionSettingsUnavailable} /> : executionSettings && (

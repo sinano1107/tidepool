@@ -31,6 +31,13 @@ function minutesSinceMidnight(hhmm: string): number {
   return Number(hours) * 60 + Number(minutes);
 }
 
+/** `now` on tz's wall clock, in minutes since midnight. */
+function wallClockMinutes(tz: string, now: Date): number {
+  // + 2 days before the mod keeps the sum positive for any real-world tz
+  // offset (-12:00..+14:00) without a second modulo pass.
+  return (now.getUTCHours() * 60 + now.getUTCMinutes() + offsetMinutesEastOfUtc(tz, now) + 2 * 1440) % 1440;
+}
+
 /** Start inclusive, end exclusive. A start > end range wraps past midnight
  *  (e.g. the 23:00–07:00 default) — nowMinutes is "inside" if it's past start
  *  OR before end, rather than between them. `now` is converted to tz's wall
@@ -40,12 +47,27 @@ export function isQuietHours(db: Db, now: Date): boolean {
   const { start, end, tz } = getQuietHours(db);
   const startMin = minutesSinceMidnight(start);
   const endMin = minutesSinceMidnight(end);
-  const offsetMinutes = offsetMinutesEastOfUtc(tz, now);
-  // + 2 days before the mod keeps the sum positive for any real-world tz
-  // offset (-12:00..+14:00) without a second modulo pass.
-  const nowMin = (now.getUTCHours() * 60 + now.getUTCMinutes() + offsetMinutes + 2 * 1440) % 1440;
+  const nowMin = wallClockMinutes(tz, now);
   if (startMin <= endMin) return nowMin >= startMin && nowMin < endMin;
   return nowMin >= startMin || nowMin < endMin;
+}
+
+/** `now` より後で `isQuietHours` の答えが変わる最初の瞬間 —— Quiet hours の中なら今の終わり(起きる時刻)、外なら次の始まり
+ *  (ADR 0532 決定2・3)。答えが変わりうるのは壁時計が start / end に届く時と夏時間で壁時計が跳ぶ時だけで、跳びは15分の倍数の
+ *  瞬間に起きるので、その3つのうち近いほうへ進んで確かめる。start と end が同じなら Quiet hours は無く、null。 */
+export function quietHoursTurnAt(db: Db, now: Date): Date | null {
+  const { start, end, tz } = getQuietHours(db);
+  if (start === end) return null;
+  const edges = [start, end].map(minutesSinceMidnight);
+  const quietNow = isQuietHours(db, now);
+  let at = now;
+  do {
+    const minute = Math.floor(at.getTime() / 60_000);
+    const wall = wallClockMinutes(tz, at);
+    const steps = edges.map((edge) => (edge - wall + 1440) % 1440 || 1440);
+    at = new Date((minute + Math.min(...steps, 15 - (minute % 15))) * 60_000);
+  } while (isQuietHours(db, at) === quietNow);
+  return at;
 }
 
 /** Sets the human-configured start/end (issue #14's own quiet-hours API) —

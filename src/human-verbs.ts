@@ -121,10 +121,11 @@ import {
   type ChildSpec,
   cancelRcasByAnswer,
   cancelTaskDirectly,
+  catchUpPairOf,
   checkHumanCompletionReview,
   completeReportedTask,
   completeTask,
-  type Discard,
+  delegationParentId,
   derivedWorkspace,
   directCancelDiscards,
   dropsRefusedTarget,
@@ -151,7 +152,7 @@ import {
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
   openedPlaceNames,
-  openMergeBackWorkbenchesUnder,
+  openLandingWorkbenchesUnder,
   openPrPromotionQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
   type ProposalAmendment,
@@ -171,11 +172,13 @@ import {
   settleQuestionAsObserved,
   type Task,
   type TaskType,
+  type TitledTask,
   taskBranchLostInForce,
   tasksOwingReleaseOn,
   unsettledCancelScope,
   unsettledOpenersOf,
   whyNoReturnDestination,
+  workbenchLabel,
 } from "./tasks.js";
 import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, teardownStep, type UnclosedSessionCheck, writeStopping, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
@@ -1545,7 +1548,7 @@ function convergenceRefusal(db: Db, taskId: string, verdict: LandingVerdict | un
     case "deferred":
       return {
         attached_children: `review still running: ${verdict.count} attached child task(s) unsettled`,
-        live_receivers: `cannot land yet: ${liveReceiversWait(db, taskId, verdict.count)}`,
+        live_receivers: `cannot land yet: ${liveReceiversWait(db, taskId, verdict.count, true)}`,
         objections: `cannot land yet: ${verdict.count} objection(s) raised in this triage await commit`,
       }[verdict.reason];
   }
@@ -1567,11 +1570,19 @@ function retestStop(db: Db, taskId: string, verdict: LandingVerdict | undefined,
 
 /** ADR 0492 決定3・4: 着地の門の生きている受け手の待ちを言う句(`merge` と `retry` の拒否が共有)—— 作業台の question は人間が答えるまで閉じないので
  *  名指し、残りの数を解き手として言う。 */
-function liveReceiversWait(db: Db, rootId: string, count: number): string {
-  const workbenches = openMergeBackWorkbenchesUnder(db, rootId);
+function liveReceiversWait(db: Db, rootId: string, count: number, duringPromotion = false): string {
+  const workbenches = openLandingWorkbenchesUnder(db, rootId, duringPromotion);
   const resolvers = `${count - workbenches.length} conflict resolver(s) on the branches this lands are unsettled`;
   if (workbenches.length === 0) return withDefinitions(`${resolvers}; answer again once they have finished.`, "conflictResolver");
-  const questions = `the open merge back workbench question(s) (${workbenches.join(", ")}) hold content this lands`;
+  const groups = new Map<string, string[]>();
+  for (const id of workbenches) {
+    const label = workbenchLabel(db, id);
+    const ids = groups.get(label) ?? [];
+    ids.push(id);
+    groups.set(label, ids);
+  }
+  const names = Array.from(groups, ([label, questions]) => `${label} question(s) (${questions.join(", ")})`);
+  const questions = `the open ${names.join(" and ")} hold content this lands`;
   if (workbenches.length === count) return `${questions}; answer them first, then answer again.`;
   return withDefinitions(`${questions}, and ${resolvers}; answer those questions first, then answer again once the resolvers have finished.`, "conflictResolver");
 }
@@ -1900,7 +1911,7 @@ export async function cancelThroughHumanDoor(
   now: () => Date,
   origin: EventOrigin,
   stopApproval?: string,
-): Promise<HumanVerbResult<{ task: BoardTask; discarded: Discard[] }>> {
+): Promise<HumanVerbResult<{ task: BoardTask; discarded: TitledTask[] }>> {
   const task = getTask(deps.db, taskId);
   if (!task) return { ok: false, failure: { kind: "not_found", error: "task not found" } };
   try {
@@ -2118,10 +2129,25 @@ export async function submitAnswer(
   // 着地の回答が根に刻む事実 —— 回答と同じトランザクションで刻む(PR の merge は ADR 0265 決定1、ローカル着地の merge と hold は ADR 0289 決定1・3、
   // 断る回答は ADR 0394 決定5)。merge も断りも選択肢が名指す行為なので、どれも回答した人間の名義(ADR 0400 決定1・3)
   let rootRecord: { root: string; payload: TaskScopedPayload } | undefined;
+  /** 運ばれないと言う文(ADR 0504 決定3)のためだけの解決 —— 解けない・registry を読めないときは undefined。 */
+  const resolvedOrUndefined = (workspace: string | null): WorkspaceConfig | undefined => {
+    try {
+      return buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(workspace);
+    } catch {
+      return undefined;
+    }
+  };
   try {
     // 回答を記録する前に済ませる種類ごとの副作用。種類は1つなので順は互いに独立
     switch (kind.kind) {
-      case "pr_promotion_retry":
+      case "pr_promotion_retry": {
+        const pair = catchUpPairOf(deps.db, task.id);
+        if (pair) {
+          // 断念も「end landing」も workspace を要らない —— 解けなければ今どおり進む
+          const named = resolvedOrUndefined(task.workspace);
+          if (named) notice = notCarriedNotice(deps.db, named, pair, now, true);
+          if (notice) break;
+        }
         if (answers[0] === PR_PROMOTION_FAILURE_OPTIONS[0]) {
           // ADR 0119 決定2: 拒まれた retry も poll を撃つ —— 収束が回答の中で立てた解き手(ADR 0482 決定10)の登録は pickup の契機
           const verdict = await answerThroughConvergence(deps.db, deps.landing, task.id, origin, kind.task_id, kind.left_behind).catch((err: unknown) => {
@@ -2142,6 +2168,7 @@ export async function submitAnswer(
           rootRecord = { root: kind.task_id, payload: landingDeclined(task.id, kind) };
         }
         break;
+      }
       case "local_merge":
         if (answers[0] === MERGE_QUESTION_OPTIONS[0]) {
           assertLandingAllowed(deps.db, kind.task_id);
@@ -2168,8 +2195,6 @@ export async function submitAnswer(
           // 回答の transaction の外に置く —— 拒まれた回答の後も生きている受け手
           const raiseResolver = (conflicted: ConflictedPath[]) => {
             const outcome = raiseRootResolver(deps.db, getTask(deps.db, kind.task_id)!, mergeWorkspace, conflicted, now(), deps);
-            // ADR 0482 決定5: 作業台へ倒れる —— 印はこの事実と開いている local 着地の question から導く(拒まれる回答の後も真)
-            if (outcome === "workbench") appendEvent(deps.db, { taskId: kind.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: now() });
             // ADR 0119 決定2: 解き手の登録は pickup の契機 —— 拒む回答も poll を撃つ
             if (outcome === "resolver raised") deps.pollNow();
             return outcome;
@@ -2494,7 +2519,9 @@ export async function submitAnswer(
         const policy = INSTRUCTION_STOP_POLICY[stop.raised_at];
         // ③の rework は戻さない —— 分解の判断ごとの abandon は回答(failure question と同じ cancel option)が倒し、親に割り当て直せる保守役を渡す。
         // 親の決裁権は transaction の前に読む —— registry が解けない担当は、割り当てに承認が要る側(空の assignable_to)として並べる
-        const parent = policy.reworkAbandons && stopped.parent_id !== null ? getTask(deps.db, stopped.parent_id)! : undefined;
+        // 渡す先は abandon が計画に戻す委譲の親(ADR 0384 決定4)
+        const parentId = policy.reworkAbandons ? delegationParentId(deps.db, stopped) : null;
+        const parent = parentId !== null ? getTask(deps.db, parentId)! : undefined;
         const parentAuthority = parent && answers[0] === "rework" ? answerSideAuthority(deps, parent) : undefined;
         let answeredTip = tip;
         if (answers[0] !== "approve" && !policy.reworkAbandons) {
@@ -2545,12 +2572,7 @@ export async function submitAnswer(
         if (answers[0] !== MERGE_BACK_FAILURE_OPTIONS[1]) {
           // ADR 0504 決定3: 運ばれない書く先への `retry` は、そう言って閉じる。workspace を解けない・判じられないときは今どおり閉じて収束に任せる —— 収束は
           // 導かれる組にしか配達しない
-          let named: WorkspaceConfig | undefined;
-          try {
-            named = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(ownerWorkspace);
-          } catch {
-            named = undefined;
-          }
+          const named = resolvedOrUndefined(ownerWorkspace);
           if (named) notice = notCarriedNotice(deps.db, named, kind, now, false);
           break;
         }

@@ -82,21 +82,21 @@ it("許可リストの拒否は、通した完了かどうかによらず、task
 /** 人間面の読みが元の行に足した欄。 */
 const added = (row: object, base: object) => Object.entries(row).filter(([field, value]) => !(field in base) && value !== undefined).map(([field]) => field).sort();
 
-it("一覧の行が盤面の行に足すのは、question なら question の注釈の全部、それ以外なら着地の状態と直接の cancel が捨てる成果だけ", () => {
+it("一覧の行が盤面の行に足すのは、question なら question の注釈の全部、それ以外なら着地の状態と直接の cancel が倒す根と捨てる成果だけ", () => {
   const db = openDb(":memory:");
   const question = failureQuestion(db, refusedWork(db).id, at);
   const base = new Map(listBoard(db).map((row) => [row.id, row]));
 
   const [work, asked] = readBoard({ db }, { nonQuestion: {} }).map((row) => added(row, base.get(row.id)!));
 
-  expect(work).toEqual(["discards", "landing_state"]);
+  expect(work).toEqual(["discards", "falling_roots", "landing_state"]);
   expect(asked).toEqual(Object.keys(questionAnnotations(db, question)).sort());
 });
 
 const reads = (db: Db) => ({ clock: new FakeClock(), issueContent: new IssueContentCache(db) });
 const single = (deps: Omit<TaskReadDeps, "clock" | "issueContent">, task: { id: string }) => readTask({ ...reads(deps.db), ...deps }, getTask(deps.db, task.id)!, {});
 
-it("task 1件の読みは、停止と置いた根をどの行にも、着地の状態と直接の cancel が捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に足す", async () => {
+it("task 1件の読みは、停止と置いた根をどの行にも、着地の状態と直接の cancel が倒す根と捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に足す", async () => {
   const db = openDb(":memory:");
   const work = refusedWork(db);
   const question = failureQuestion(db, work.id, at);
@@ -107,7 +107,7 @@ it("task 1件の読みは、停止と置いた根をどの行にも、着地の�
   const interview = listBoard(db).find((row) => row.type === "interview")!;
   const fields = async (task: { id: string }) => added(await single({ db, workspacesDir: "/dev/null/workspaces" }, task), presentTask(db, task));
 
-  const notQuestion = ["discards", "human_stops", "landing_state", "placed_roots"];
+  const notQuestion = ["discards", "falling_roots", "human_stops", "landing_state", "placed_roots"];
   expect(await fields(work)).toEqual(notQuestion);
   expect(await fields(question)).toEqual([...Object.keys(questionAnnotations(db, question)), "human_stops", "placed_roots"].sort());
   expect(await fields(byHand)).toEqual(notQuestion);
@@ -202,6 +202,24 @@ it("既定の workspace と Harness の組の停止は、workspace を名指さ�
   expect(await status()).toBe("skipped");
 });
 
+// ADR 0530 決定1: 閉じているかは保存せず、読むたびに今の時刻から導く
+it("閉じた窓の記録で skipped の行は、時計が窓の再開時刻を過ぎれば todo に戻る", async () => {
+  const db = openDb(":memory:");
+  const waiting = refusedWork(db);
+  const clock = new FakeClock();
+  const resetsAt = new Date(clock.now().getTime() + HOUR);
+  reportProviderUsage(db, {
+    provider: "anthropic", status: "observed", plan: null, cliVersion: null, observedAt: clock.now(),
+    windows: [{ window: "session", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt }],
+  });
+  const deps = { ...quiet(db), clock, taskExecutionCandidates: implicitTaskExecutionCandidates(db) };
+  const status = async () => (await readQueue(deps, {})).tasks.find(({ id }) => id === waiting.id)?.status;
+  expect(await status()).toBe("skipped");
+
+  await clock.advance(HOUR);
+  expect(await status()).toBe("todo");
+});
+
 /** setup: 枠の欄の全部と、pickup の入力ごとの飛ばされる行を同時に持つ盤面。 */
 async function stalledQueue(): Promise<Tidepool> {
   const recorder = recordingSpawn();
@@ -291,10 +309,10 @@ it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言し�
   }
 });
 
-it("GET /api/pause は、GET /api/queue と同じ枠から2つの失敗の欄を除いたものと spendDown を返す", async () => {
+it("GET /api/pause は、GET /api/queue と同じ枠から2つの失敗の欄を除いたものと spendDown・humanShares を返す", async () => {
   t = await stalledQueue();
   const { tasks: _tasks, lastPollFailure, lastIssueExpansionFailure, ...frame } = (await api(t.baseUrl, "GET", "/api/queue")).json;
   expect([lastPollFailure, lastIssueExpansionFailure]).not.toContain(undefined);
 
-  expect((await api(t.baseUrl, "GET", "/api/pause")).json).toEqual({ ...frame, spendDown: expect.anything() });
+  expect((await api(t.baseUrl, "GET", "/api/pause")).json).toEqual({ ...frame, spendDown: expect.anything(), humanShares: expect.anything() });
 });

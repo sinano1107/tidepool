@@ -78,7 +78,8 @@ export const bringOntoIt = (sha: string) => `bring onto it the commits you need 
 
 /** ADR 0481 決定3: 当たった項目を名指す事実(`fact`)と直し方(`fix`)—— 同じ項目は門でも作業台の入口でも取り置きの question でも同じ言い方をし、
  *  人間に向ける question は直し方を見せない。例外は作業台の入口の merge・branch・stash と HEAD の書き出しで、`humanWorkLeft`(src/workbench.ts)が
- *  作業台の言い方をする。`branch` は書く先。 */
+ *  作業台の言い方をする。linked worktree も例外で、完了の門と出題の門は確かめた path か、確かめられないこと(`null`)を `linkedPath` に渡し、
+ *  直し方(path があれば事実も)がほかの読み手と違う。`branch` は書く先。 */
 export function beyondBranchWording(item: BeyondBranchItem, branch: string, linkedPath?: string | null): { fact: string; fix: string } {
   switch (item.kind) {
     case "head":
@@ -102,9 +103,9 @@ export function beyondBranchWording(item: BeyondBranchItem, branch: string, link
       return { fact: `a \`git ${item.operation}\` is in progress`, fix: `finish it (\`git ${item.operation} --continue\`) or abort it (\`git ${item.operation} --abort\`)` };
     case "linked_worktree": {
       const fact = `the linked worktree ${item.name} is open`;
-      // Only the completion gate and the probe gate supply a path or report that no path could be confirmed.
-      if (linkedPath === undefined) return { fact, fix: `commit what it holds on ${branch}, then remove it (\`git worktree remove ${item.name}\`)` };
       const preserve = `bring its commits and uncommitted work onto ${branch}`;
+      // Only the completion gate and the probe gate supply a path or report that no path could be confirmed.
+      if (linkedPath === undefined) return { fact, fix: `${preserve}, then remove it by path (\`git worktree remove <path>\`; \`git worktree list\` shows the path)` };
       const registration = markdownCommand(`rm -r -- ${shellWord(`./.git/worktrees/${item.name}`)}`);
       if (linkedPath !== null) {
         const path = shellWord(`./${linkedPath}`);

@@ -26,6 +26,7 @@ import {
   getTask,
   listBoard,
   listChildren,
+  pickupTask,
   recordPrOpened,
   registerResolver,
   registerTask,
@@ -38,6 +39,7 @@ import {
   announceHeadRepo,
   assertRememberedHeadRepo,
   dropWorkspaceState,
+  prepareConflictHandoff,
   protectedBranch,
   recordHeadRepo,
   recordTaskCheckoutTip,
@@ -292,6 +294,15 @@ export async function completeResolver(db: Db, clock: FakeClock, workspace: Work
   const done = completeAtGate(db, resolver, judged.judged!.tip, clock.now(), "worker", resolutionNeedsReview(db, workspace, resolver.id, judged.judged!) ? { resolution_review: true } : {});
   releaseWorkspace(db, place, done, clock.now(), true, undefined, undefined, true);
   if (deliver) deliverMergeBacksNow(db, workspace, clock.now());
+}
+
+/** 走り出した解き手が、途中の merge を commit して conflict を人間に託した question(ADR 0482 決定11)。 */
+export async function handOffResolver({ db, clock, workspace, workbenchBase }: { db: Db; clock: FakeClock; workspace: WorkspaceConfig; workbenchBase: string }, raised: Task) {
+  const resolver = pickupTask(db, raised, "worker", clock.now())!;
+  const place = await prepareAtPickup(db, workspace, resolver);
+  git(place.path, "add", "-A");
+  git(place.path, "commit", "--quiet", "--no-edit");
+  return prepareConflictHandoff(db, resolver, place, workbenchBase, "both sides changed the same line", clock.now())("worker", clock.now());
 }
 
 /** 追いつきの conflict(H6): fork 元が squash 着地した後、origin の保護ブランチが修理と同じ行を変えた根。`openFailure` なら収束の前に
