@@ -30,7 +30,9 @@ done
 # git runs the hook at the top of the pushing checkout, which may not be the checkout that holds this file.
 checkout=$(pwd)
 [ -x node_modules/.bin/vitest ] || refuse "the packages are not installed in $checkout. Run npm ci there, then push again."
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/tidepool-pre-push.XXXXXX") || refuse 'could not make a temporary directory.'
+# A relative TMPDIR would point elsewhere, for the cleanup and for the tests, after the cd below.
+TMPDIR=$(CDPATH='' cd "${TMPDIR:-/tmp}" && pwd) &&
+  tmp=$(mktemp -d "$TMPDIR/tidepool-pre-push.XXXXXX") || refuse 'could not make a temporary directory.'
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 

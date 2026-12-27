@@ -12,7 +12,7 @@ const GLOSSARY_TEST = "tests/board-terms.test.ts";
 // Stands in for vitest: records each run, and fails the listed files whose content says "broken".
 const RUNNER = `#!/bin/sh
 echo "GIT_DIR=$GIT_DIR" >> "$RUNNER_LOG"
-[ "$1" = run ] || exit 2
+[ "$1" = run ] && [ -d "$TMPDIR" ] || exit 2
 shift
 status=0
 for file; do
@@ -30,8 +30,8 @@ function installPackages(checkout: string) {
   chmodSync(join(checkout, "node_modules/.bin/vitest"), 0o755);
 }
 
-/** A checkout whose first commit is already on the bare remote's main. */
-async function fixture() {
+/** A checkout whose first commit is already on the bare remote's main. A relative `tmpdir` is read from the checkout. */
+async function fixture(tmpdir?: string) {
   const dir = await tempDir("pre-push-");
   const repo = join(dir, "repo");
   const remote = join(dir, "remote.git");
@@ -42,7 +42,7 @@ async function fixture() {
   const run = (cwd: string, ...args: string[]) =>
     spawnSync("git", args, {
       cwd, encoding: "utf8",
-      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", TMPDIR: tmp, RUNNER_LOG: log },
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", TMPDIR: tmpdir ?? tmp, RUNNER_LOG: log },
     });
   const git = (cwd: string, ...args: string[]) => {
     const result = run(cwd, ...args);
@@ -98,6 +98,17 @@ describe("main への push の前に、文書を読むテストを送る commit 
     commit(repo, GLOSSARY_TEST, "fixed\n");
     expect(push(repo, "main").status).toBe(0);
     expect(remoteMain()).toBe(git(repo, "rev-parse", "HEAD"));
+  }, 30_000);
+
+  it.each([
+    ["通った", "fixed\n", 0, ""],
+    ["落ちた", "broken\n", 1, `FAIL ${GLOSSARY_TEST}`],
+  ])("TMPDIR が相対 path でも、テストが%sあとに一時 dir を残さない", async (_name, contents, status, output) => {
+    const { repo, commit, push } = await fixture("../tmp");
+    commit(repo, GLOSSARY_TEST, contents);
+    const result = push(repo, "main");
+    expect(result.status).toBe(status);
+    expect(result.stderr).toContain(output);
   }, 30_000);
 
   it.each([
