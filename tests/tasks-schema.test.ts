@@ -1,5 +1,5 @@
-import Database from "better-sqlite3";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { expect, it } from "vitest";
 import { BoardSchemaMismatchError, openDb } from "../src/db.js";
 import { tempDir } from "./temp-dir.js";

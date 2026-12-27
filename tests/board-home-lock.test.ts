@@ -1,6 +1,6 @@
+import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { BoardHomeLockedError, resolveBoardPlaces } from "../src/board-home.js";
-import Database from "better-sqlite3";
 import { BoardSchemaMismatchError } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { api, bootTidepool, HOUR, questions, queueWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
