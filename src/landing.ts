@@ -349,11 +349,11 @@ function declineInForce(db: Db, taskId: string, kind: DeclinableQuestion["kind"]
 /** 根の昇格を人間が断念したままか —— その間、収束はこの根を push しない(ADR 0225)。 */
 export const promotionAbandoned = (db: Db, taskId: string): boolean => declineInForce(db, taskId, "pr_promotion_retry") !== undefined;
 
-export function landingBlock(db: Db, taskId: string): LandingBlock | null {
+export function landingBlock(db: Db, taskId: string, duringPromotion = false): LandingBlock | null {
   const attached = countUnsettledAttachedChildren(db, taskId);
   if (attached > 0) return { kind: "attached_children", count: attached };
   // ADR 0492 決定3: 書く先に生きている受け手がいる間は、その内容を運ぶ根の着地を待たせる
-  const receivers = countLiveReceivers(db, taskId);
+  const receivers = countLiveReceivers(db, taskId, duringPromotion);
   if (receivers > 0) return { kind: "live_receivers", count: receivers };
   const objections = countUnbundledObjections(db, taskId);
   return objections > 0 ? { kind: "objections", count: objections } : null;
@@ -2025,7 +2025,7 @@ export function createLanding(deps: LandingDeps): Landing {
     workspaceName: string | undefined,
     { record, quarantine }: { record: boolean; quarantine: boolean },
   ): LandingVerdict | undefined => {
-    const block = landingBlock(deps.db, taskId);
+    const block = landingBlock(deps.db, taskId, true);
     if (block) {
       if (record) recordLandingDeferred(deps.db, taskId, block, deps.clock.now());
       return { kind: "deferred", reason: block.kind, count: block.count };
@@ -2652,7 +2652,7 @@ export function createLanding(deps: LandingDeps): Landing {
       const stopped = rootStop(task.id, workspace.name, { record: true, quarantine: true });
       if (stopped) return stopped;
       if (heldBy && !retryWorkbench && ctx.intake) {
-        return failedAnswer(heldByMergeBackRefusal(taskBranch(task.id), `merge ${protectedBranch(workspace)} into it`, merging ? "merge" : "retry"));
+        return failedAnswer(heldByMergeBackRefusal(deps.db, taskBranch(task.id), `merge ${protectedBranch(workspace)} into it`, merging ? "merge" : "retry", heldBy));
       }
       if (!remoteBacked) {
         const resolved = readAuthority(task, deps.clock.now());
@@ -2729,7 +2729,7 @@ export function createLanding(deps: LandingDeps): Landing {
         // ADR 0503 決定2: 取り込む tip が無くても、clean な追いつきで待っていた子を同じ push に載せる。
         if (caught === "caught up") return (stillHeld ? deliverTree(heldBy) : undefined) ?? (retryWorkbench ? endWithNothingToLand() : undefined);
         // ADR 0492 決定5: merge back の受け手が task/<root> を専有している —— 盤面は書かず、回答はその決着の後に答え直させる
-        if (caught === "held" && ctx.intake) return failedAnswer(heldByMergeBackRefusal(taskBranch(task.id), `merge ${protectedBranch(workspace)} into it`, answer));
+        if (caught === "held" && ctx.intake) return failedAnswer(heldByMergeBackRefusal(deps.db, taskBranch(task.id), `merge ${protectedBranch(workspace)} into it`, answer));
         // ADR 0482 決定10: 回答の中の conflict は回答を拒んで解き手を立て、拒否文がそれと答え直しを言う。ADR 0492 決定3: 昇格の失敗の question は
         // 立てない —— 根の着地は書く先の生きている受け手を待つ
         if (ctx.intake) {
@@ -3252,6 +3252,7 @@ export function createLanding(deps: LandingDeps): Landing {
     let marked = false;
     return {
       mark: (root: string, reason: CatchUpReason) => {
+        if (openWorkbenchQuestionIds(deps.db, root).length > 0) return false;
         if (openPrPromotionQuestionIds(deps.db, root).length > 0) return false;
         // conflict の追いつきは CI の赤を追うのを止めても撃つので、走らせ直しの印で置き換えない
         if (catchUpRequested.get(root) !== "conflict") catchUpRequested.set(root, reason);
