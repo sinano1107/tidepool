@@ -201,10 +201,10 @@ export function readDecisionLog<Omitted extends "unread" | "passed_completion" |
  *  pause の行が宣言する欄はその行にも照らす(`teardown` は宣言に無い)。 */
 type QueueFrame = Omit<WireContract["GET /api/queue"], "tasks"> & Pick<WireContract["GET /api/pause"], "halts" | "pendingReclaim" | "providerUsage">;
 
-type QueueFrameDeps = Pick<HumanSurfaceDeps, "db" | "queueFailuresJson"> & { reclaim?: Pick<PendingReclaim, "pendingReclaim"> };
+type QueueFrameDeps = Pick<HumanSurfaceDeps, "db" | "clock" | "queueFailuresJson"> & { reclaim?: Pick<PendingReclaim, "pendingReclaim"> };
 
 /** 枠の欄の全部(ADR 0525 決定3)。undefined の欄は載らない。 */
-const QUEUE_FRAME: { [Field in keyof QueueFrame]-?: (deps: QueueFrameDeps) => QueueFrame[Field] } = {
+const QUEUE_FRAME: { [Field in keyof QueueFrame]-?: (deps: QueueFrameDeps, now: Date) => QueueFrame[Field] } = {
   // 盤面全体の停止は列挙が1回で答える(ADR 0068 決定3)。throttle は資源単位なので
   // 列挙に居ず、Provider ごとの使用量(providerUsage)が言う(ADR 0140 決定4)
   halts: ({ db }) => boardHalts(db),
@@ -221,25 +221,25 @@ const QUEUE_FRAME: { [Field in keyof QueueFrame]-?: (deps: QueueFrameDeps) => Qu
   pendingReclaim: ({ reclaim }) => reclaim?.pendingReclaim(),
   lastPollFailure: ({ queueFailuresJson }) => queueFailuresJson().lastPollFailure,
   lastIssueExpansionFailure: ({ queueFailuresJson }) => queueFailuresJson().lastIssueExpansionFailure,
-  providerUsage: ({ db }) => {
-    const providerUsage = getProviderUsage(db);
+  providerUsage: ({ db }, now) => {
+    const providerUsage = getProviderUsage(db, now);
     return providerUsage.length === 0 ? undefined : providerUsage;
   },
 };
 
 /** 枠のうち `fields` の欄。同期で、何も書かない(行の読みは書きうる —— `readQueue`)。 */
-export function readQueueFrame<Field extends keyof QueueFrame>(deps: QueueFrameDeps, fields: readonly Field[]): Pick<QueueFrame, Field> {
-  return Object.fromEntries(fields.map((field) => [field, QUEUE_FRAME[field](deps)]).filter(([, value]) => value !== undefined)) as Pick<QueueFrame, Field>;
+export function readQueueFrame<Field extends keyof QueueFrame>(deps: QueueFrameDeps, fields: readonly Field[], now = deps.clock.now()): Pick<QueueFrame, Field> {
+  return Object.fromEntries(fields.map((field) => [field, QUEUE_FRAME[field](deps, now)]).filter(([, value]) => value !== undefined)) as Pick<QueueFrame, Field>;
 }
 
 type PickupInputDeps = Pick<
   HumanSurfaceDeps,
-  "db" | "workspace" | "resolveWorkspace" | "defaultAgentName" | "auditorName" | "interviewerName" | "taskExecutionCandidates" | "queueFailuresJson"
+  "db" | "clock" | "workspace" | "resolveWorkspace" | "defaultAgentName" | "auditorName" | "interviewerName" | "taskExecutionCandidates" | "queueFailuresJson"
 >;
 
 /** 人間面が queue の行と Pickable head の判定に渡す pickup の入力(ADR 0525 決定3)。scheduler のゲートと同じ式から組む(ADR 0110 決定3)。
  *  呼んだ時点の停止と除外を持つので、読むたびに組む。 */
-export function pickupInputs(deps: PickupInputDeps) {
+export function pickupInputs(deps: PickupInputDeps, now = deps.clock.now()) {
   const { db, workspace, defaultAgentName, auditorName, interviewerName } = deps;
   return {
     defaultWorkspaceName: workspace?.name,
@@ -247,7 +247,7 @@ export function pickupInputs(deps: PickupInputDeps) {
     auditorName,
     interviewerName,
     stopped: quarantineStops(db),
-    entriesAllExcluded: entryExclusionPredicate(db, deps.taskExecutionCandidates, workspace?.name),
+    entriesAllExcluded: entryExclusionPredicate(db, deps.taskExecutionCandidates, workspace?.name, now),
     blockingRoot: blockingRootFor(deps),
     // issue 展開の一時的失敗が続く間(ADR 0328 決定7): GitHub を読む task を Pickable head から外し、キューでは skipped に見せる —— poll の除外は
     // poll 内の memory なので近似(次の poll は1度は試す)だが、scheduler と同じ引数を通る
@@ -264,7 +264,9 @@ export async function readQueue<Omitted extends keyof QueueFrame = never>(
   omitted: Omissions<Omitted>,
 ): Promise<Omit<QueueFrame, Omitted> & { tasks: (BoardTask & { waiting_on?: WaitedFor[] })[] }> {
   const returned = (Object.keys(QUEUE_FRAME) as (keyof QueueFrame)[]).filter((field) => !(field in omitted));
-  const inputs = pickupInputs(deps);
+  // 行の skipped と枠の使用量は同じ時刻で導く —— 窓が開く瞬間をまたいでも食い違わない(ADR 0068 決定6)
+  const now = deps.clock.now();
+  const inputs = pickupInputs(deps, now);
   // skipped に見えるのは、その行に固有の理由を持つタスクだけ — 資源単位の skip(開いた
   // quarantine ADR 0137 決定6・全 entry の除外 ADR 0110 決定3)・塞ぐ根・読めない GitHub は
   // listQueue が、依存の待ち(ADR 0528 決定8)はその後に当てる。盤面全体の停止は行に現れず、
@@ -283,7 +285,7 @@ export async function readQueue<Omitted extends keyof QueueFrame = never>(
     const row = await withWaitedFor(deps, task);
     return row.waiting_on && row.status === "todo" ? { ...row, status: "skipped" as const } : row;
   });
-  const frame = readQueueFrame(deps, returned) as Omit<QueueFrame, Omitted>;
+  const frame = readQueueFrame(deps, returned, now) as Omit<QueueFrame, Omitted>;
   return { ...frame, tasks: await Promise.all(rows) };
 }
 

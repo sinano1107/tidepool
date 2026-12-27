@@ -16,7 +16,7 @@ import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { Slot } from "../src/slot.js";
 import { listBoard, listExaminees, registerTask } from "../src/tasks.js";
 import type { WatchdogConfig } from "../src/watchdog.js";
-import { FakeClock, FakeContainerRuntime, fakeContainers, healthyOpenai, noRetrospectiveCalls, noSkillPings, recordingSpawn, ScriptedWorker, withHealthyUsage } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, fakeContainers, healthyOpenai, noRetrospectiveCalls, noSkillPings, noUsageReread, recordingSpawn, ScriptedWorker, withHealthyUsage } from "./fakes.js";
 import { api, bootTidepool, callAsTask, completeMetaReviews, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, initWithMcpServers, makeWorkspace, POSED_HEAD, poseAccepted, poseThroughAudit, questions, queueWork, registerQuestion, registerWork, routingMaterialViaWebui, startFirstMetaReviewViaWebui, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -466,7 +466,7 @@ it("AI 下書きの3用途は、表の行で撃った Board call が断られる
   t = await bootTidepool({
     // client の db は盤面と別にしてある —— 立った Quarantine で行が外れず、3用途がそれぞれ同じ行で断られる配線を通る
     // (盤面と同じ db なら2つ目以降は撃つ前に「すべて Quarantine 中」で撃てなかったになる、ADR 0202 決定4)
-    draftClient: new ClaudeDraftClient({ db: openDb(":memory:"), exec: refusingExec(REFUSED_404) }),
+    draftClient: new ClaudeDraftClient({ ...noUsageReread, db: openDb(":memory:"), exec: refusingExec(REFUSED_404) }),
     workspace: { name: "tidepool", path: "/workspaces/tidepool", repo: "acme/tidepool" },
   });
   t.github.scriptIssue(189, { title: "issue", body: "body", comments: [] });

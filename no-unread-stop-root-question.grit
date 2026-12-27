@@ -1,0 +1,58 @@
+language js
+
+// ADR 0429 決定1・4: 収束が根に question を書く道は、書く直前に根の止まり(門 → workspace の Quarantine)を読む口(`writeUnlessStopped` と、それを
+// 通る `stopOrAsk` / `writeOutsideQuestion`)に渡した同期の arrow の中でだけ書き手を呼ぶ。口の引数の中というだけでは足りない —— 引数として先に
+// 評価される呼び出しは止まりを読む前に、async や後で走る内側の関数は読んだ後の await を越えて書く。だから書き手を囲む最も内側の関数を見る。内側の
+// 関数で許すのは、その場で走らせる同期の `deps.db.transaction(…)()` だけ。読みを外れる tick の道(決定4)は、その場の biome-ignore が理由を言う。
+// 当てるのは src/landing.ts(biome.json の override)の `createLanding` の中 —— 盤面を `deps.db` と書く呼び出し。module の関数(`db`)は書き手
+// 自身と、収束の外の回答の verb が呼ぶもの。見えない形: 書き手を値として渡した先の呼び出し、`deps.db` を別名に入れた呼び出し、別の module の新しい書き手。
+pattern any_function() {
+  or {
+    JsArrowFunctionExpression(),
+    JsFunctionExpression(),
+    JsFunctionDeclaration(),
+    JsMethodObjectMember(),
+    JsMethodClassMember()
+  }
+}
+
+// Biome の Grit は arrow の async の token を引けないので、文で見る
+pattern sync_arrow() {
+  JsArrowFunctionExpression() as $arrow where { $arrow <: not r"async\b[\s\S]*" }
+}
+
+pattern guarded_callback() {
+  sync_arrow() as $callback where {
+    $callback <: within JsCallExpression() as $guard,
+    $guard <: or {
+      `writeUnlessStopped($_, $_, $callback)`,
+      `writeOutsideQuestion($_, $_, $_, $callback)`,
+      `stopOrAsk($_, $_, $_, $callback)`
+    }
+  }
+}
+
+pattern guarded_transaction() {
+  sync_arrow() as $body where {
+    $body <: within `deps.db.transaction($body)()` as $transaction,
+    $transaction <: within any_function() as $outer,
+    $outer <: guarded_callback()
+  }
+}
+
+`$writer(deps.db, $...)` as $write where {
+  $writer <: or {
+    `registerPrPromotionQuestion`,
+    `registerPrPromotionFailureQuestion`,
+    `registerLocalMergeQuestion`,
+    `registerMergeQuestion`,
+    `recordPrOpened`,
+    `refuseUnaskedHead`,
+    `askMerge`
+  },
+  not {
+    $write <: within any_function() as $function,
+    $function <: or { guarded_callback(), guarded_transaction() }
+  },
+  register_diagnostic(span=$writer, message="Write a landing root's question in the synchronous callback passed to writeUnlessStopped (ADR 0429 decision 1): it reads the root's gate and workspace Quarantine right before the write.", severity="error")
+}

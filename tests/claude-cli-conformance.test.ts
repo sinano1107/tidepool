@@ -30,7 +30,7 @@ import { skillEnumerationSpec, TOOL_SURFACE_PROBE_SKILLS } from "../src/claude-w
 import { openDb } from "../src/db.js";
 import { LANGUAGE_AND_OUTPUT_STYLE_PINNED } from "../src/sandbox.js";
 import { composeTerminalScreen } from "../src/usage.js";
-import { boardCallStream, CLI_ENVELOPE_USAGE } from "./fakes.js";
+import { boardCallStream, CLI_ENVELOPE_USAGE, noUsageReread } from "./fakes.js";
 import { PI_USAGE_CAPTURE_2_1_221 } from "./fixtures/usage-pi-2.1.221.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -159,6 +159,7 @@ function passingObservations(): ConformanceObservations {
     usageScreen: () => composeTerminalScreen(PI_USAGE_CAPTURE_2_1_221, 200, 50),
     draft: () =>
       new ClaudeDraftClient({
+        ...noUsageReread,
         db: openDb(":memory:"),
         exec: async () =>
           boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ title: "t", purpose: "p", completion_criteria: "c" }) }),

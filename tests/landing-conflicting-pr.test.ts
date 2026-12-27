@@ -901,6 +901,29 @@ it("workspace の Quarantine の間は conflict の作業台を開かず、解�
   expect(c.workbench()).toBeTruthy();
 });
 
+// ADR 0429 決定1: 門が閉じていれば question は立たない —— 作業台だけを残さない
+it("PR を読み直す間に門が閉じれば conflict の作業台を開かず、門が開いた後の tick が開く", async () => {
+  const c = await prOnMovedProtected("workbench-gate", "external", { assigneeDeps: { agentRegistered: () => false } });
+  c.github.scriptMergeable(1, "CONFLICTING");
+  const read = c.github.getPullRequestState.bind(c.github);
+  let child: Task | undefined;
+  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(read).mockImplementationOnce(async ref => {
+    const state = await read(ref);
+    child = attachUnsettledChild(c.db, c.clock, c.work.id);
+    return state;
+  });
+
+  await c.landing.tick("outside_merge");
+
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+  expect(boardEvents(c.db, c.work.id, "conflict_fell_to_workbench")).toEqual([]);
+  expect(() => c.workbench()).toThrow();
+  finish(c.db, c.clock, child!);
+  await c.landing.tick("outside_merge");
+  expect(promotionFailures(c.db, c.work.id)).toHaveLength(1);
+  expect(c.workbench()).toBeTruthy();
+});
+
 it("取り込みの無い retry で追いつきが clean なら待っていた子を同じ回に push する", async () => {
   const c = await prOnMovedProtected("workbench-clean-retry", "external", { assigneeDeps: { agentRegistered: () => false } });
   c.github.scriptMergeable(1, "CONFLICTING");
