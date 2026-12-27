@@ -149,11 +149,12 @@ function stageInstruction(stage: ReviewStage, verbs: TaskVerbSwap): string {
  *  verb の説明は task によらず同じ(受験者の説明文は本番と同じ、ADR 0263 決定10)。 */
 export const ON_TASK_BRANCH = "on your task branch `task/<id>`, not on a detached HEAD or another branch";
 
-/** 作業ツリーの門の1文(#1941)。ADR 0462 決定2: 参照と @ を書かないとも言う —— 取りこぼしを拾うのは commit-msg hook で、この1文は hook が
- *  包む分を減らす。 */
-const COMMIT_BEFORE_COMPLETING =
-  `Commit your work before completing: \`complete_task\` refuses a dirty tree, and the commit body is where you say what changed and why. ` +
-  `Commit ${ON_TASK_BRANCH}. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`;
+/** 作業ツリーの門の1文(#1941)と、session を終える呼び出しの前に commit する理由(#5226)。commit が運ばれるかは verb でなく type で決まるので
+ *  (ADR 0463)、verb の説明でなくここで言う。子の始点は分解の verb を持つ読み手にだけ言う(ADR 0438 決定1)。
+ *  ADR 0462 決定2: 参照と @ を書かないとも言う —— 取りこぼしを拾うのは commit-msg hook で、この1文は hook が包む分を減らす。 */
+const commitBeforeSessionEnds = (holdsDecompose: boolean) =>
+  `Before any call that ends this session, commit your work ${ON_TASK_BRANCH}: this task's later sessions${holdsDecompose ? " and its child tasks" : ""} start from that branch. ` +
+  `\`complete_task\` refuses a dirty tree, and the commit body is where you say what changed and why. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`;
 
 // ADR 0017: the worker protocol (rules of the road for a board worker) is a
 // board-wide doctrine, so it lives here and is injected into every session —
@@ -167,7 +168,7 @@ const COMMIT_BEFORE_COMPLETING =
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, tellsToCommit: boolean, holdsDecompose: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -175,7 +176,7 @@ The tidepool MCP verbs are your only channel back to the board. Invent no side
 channels: no direct edits to the board, no unrecorded decisions. If it is not
 in an MCP verb, it did not happen.
 
-${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}${authorityRules}
+${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${authorityRules}
 
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${earlierSession && `\n\n${earlierSession}`}`;
 

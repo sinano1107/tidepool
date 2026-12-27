@@ -325,7 +325,7 @@ it.each<[string, (name: string) => ReturnType<typeof conflictedRoot>, "retry" | 
   expect(git(ws.path, "rev-parse", target)).toBe(before);
 });
 
-// ADR 0492 決定5・6: question が開いている merge back の作業台も task/<root> の受け手 —— 根の解き手が託した作業台は根の追いつきの作業台で、待たずに作業台へ倒す
+// ADR 0503 決定2・3: 根の解き手が託した question も書く先を専有する
 it.each<[string, (c: Awaited<ReturnType<typeof mergeBackResolver>>) => Promise<unknown>, string]>([
   [
     "merge back の解き手が託した作業台の question があれば、待つ",
@@ -338,14 +338,14 @@ it.each<[string, (c: Awaited<ReturnType<typeof mergeBackResolver>>) => Promise<u
     "held",
   ],
   [
-    "根の解き手が託した作業台の question だけなら、待たずに作業台へ倒す",
+    "根の解き手が託した作業台の question があれば、待つ",
     async ({ db, ws, root, resolver }) => {
       completeTask(db, resolver, WORK_COMPLETION, EXECUTOR, NOW, "worker");
       const { resolver: rootResolver, place } = await pickedResolver(db, ws, root);
       resolveAndCommit(place);
       prepareConflictHandoff(db, rootResolver, place, await tempDir("tidepool-workbenches-"), "A human chooses.", NOW)(EXECUTOR, NOW);
     },
-    "workbench",
+    "held",
   ],
   [
     "根の解き手自身の merge back が倒れた作業台の question があれば、待つ",
@@ -395,11 +395,22 @@ it("人間の回答は途中の merge だけでは拒まれ、解決を commit �
   await expect(answer()).rejects.toThrow(/conflict markers.*conflict\.txt/s);
   commitWork(workbench, "conflict.txt", "the human's decision\n");
   const human = git(workbench, "rev-parse", "HEAD");
+  const publisher = await tempDir("tidepool-handoff-advance-");
+  git(publisher, "clone", ws.repo!, ".");
+  commitWork(publisher, "later.txt", "later change\n");
+  git(publisher, "push", "origin", "main");
+  git(ws.path, "fetch", "origin", "main");
+  const before = git(ws.path, "rev-parse", target);
+  expect(catchUpTaskBranch(db, ws, root.id, base, NOW)).toBe("held");
+  expect(git(ws.path, "rev-parse", target)).toBe(before);
+  expect(existsSync(workbenchPath(base, { task: root.id }, "origin/main"))).toBe(false);
   await answer();
 
   expect(getTask(db, question.id)?.status).toBe("done");
   expect(git(ws.path, "rev-parse", `${target}^2`)).toBe(human);
   expect(git(ws.path, "merge-base", "--is-ancestor", partial, target)).toBe("");
+  expect(catchUpTaskBranch(db, ws, root.id, base, NOW)).toBe("caught up");
+  expect(git(ws.path, "show", `${target}:later.txt`)).toBe("later change");
   expect(git(ws.path, "show", `${target}:conflict.txt`)).toBe("the human's decision");
   expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBeUndefined();
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");

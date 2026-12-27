@@ -305,6 +305,7 @@ import {
   teardownUnfinishedUnder,
   treeRootId,
   wasOverCopyLimit,
+  workbenchLabel,
 } from "./tasks.js";
 import { type Failure, failureFamilyOf, PickupGateError, QUIETLY, type ReadResult, settleFailure, tryRead } from "./unattended-failure.js";
 import { assertBeforeDeadline, asUntrustedFailure, copyHostError, findUntrustedLine, OID, readCheckoutOrigins, readUntrustedFile, type UntrustedRead, type UntrustedSubject, unreadable, untrustedEntry, untrustedRead, utf8, WORKER_FILE_CHUNK } from "./untrusted-checkout.js";
@@ -7134,12 +7135,16 @@ function liveMergeBackReceiver(db: Db, workspace: WorkspaceConfig, target: strin
 }
 
 /** ADR 0492 決定5: `task/<root>` を merge back の受け手が専有している間の、根の側の回答の拒否(盤面は書かない)—— `did` は盤面がしなかったこと、`answer` は答え直す回答。 */
-export const heldByMergeBackRefusal = (branch: string, did: string, answer: string): string =>
-  withDefinitions(
+export function heldByMergeBackRefusal(db: Db, branch: string, did: string, answer: string, catchUp?: string): string {
+  const question = catchUp ?? openMergeBackWorkbenchesOn(db, branch)[0];
+  const receiver = question && `${workbenchLabel(db, question)} question ${question}`;
+  if (receiver) return `${branch} is held by ${receiver}, so the board did not ${did}; this answer is refused. Answer \`${answer}\` again once that question has closed.`;
+  return withDefinitions(
     `${branch} is held by the receiver of a merge back into it — a conflict resolver or a workbench question — so the board did not ${did}; ` +
       `this answer is refused. Answer \`${answer}\` again once that receiver has finished.`,
     "conflictResolver",
   );
+}
 
 /** merge back の conflict の作業台を開き、その在り処・そこで打つ merge・tip の条件・捨て方を言って `take in` の回答で終える文(spec #3273
  *  text A1 —— 作業台の question の本文と、取り込むものの無い `take in` の拒否文)。依存を運ぶ組(`carriesDown`)では捨て方を言わない。作業台を開けなければその理由を言い、答え直しが開き直す(text A7d)。 */
@@ -8078,7 +8083,7 @@ export function mergeTaskToProtected(
   const landed = mergeCommit(db, workspace, protectedSha, `refs/heads/${task}`, `Merge ${task} into ${branch}`);
   const outcome = landed === undefined ? raiseResolver?.(conflictedPaths(workspace, git(workspace.path, "rev-parse", `refs/heads/${task}`), protectedSha)) : undefined;
   // ADR 0492 決定5: merge back の受け手が task/<root> を専有している —— 盤面は書かず、その決着の後に答え直させる(着地の門が先に拒むので、今は守りとして残す)
-  if (outcome === "held") throw new Error(heldByMergeBackRefusal(task, `land it on '${branch}'`, "merge"));
+  if (outcome === "held") throw new Error(heldByMergeBackRefusal(db, task, `land it on '${branch}'`, "merge"));
   if (outcome === "resolver raised") {
     // ADR 0482 決定10: 人間の回答は見た内容にだけ効く —— 保留の意思として持たず、解決の後に答え直させる
     throw new Error(

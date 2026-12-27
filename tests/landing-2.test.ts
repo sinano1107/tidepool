@@ -13,6 +13,7 @@ import {
   registerPrPromotionFailureQuestion,
   settledByObservation,
 } from "../src/landing.js";
+import { registerResourceStop } from "../src/quarantine.js";
 import { type AuthorityProfile, type MergeDial, } from "../src/registry.js";
 import {
   editTask,
@@ -466,6 +467,7 @@ it("別の失敗で開いていた昇格失敗 question への retry は追い�
   expect(c.github.requests).toEqual([]);
 
   const workbench = promotionFailures(c.db, c.repair.id).find(q => q.id !== failure!.id)!;
+  expect((refusal as Error).message).toContain(`question ${workbench.id}`);
   c.resolve();
   await expect(answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry")).rejects.toThrow("this answer is refused");
   expect(git(c.workspace.path, "rev-parse", c.target)).toBe(before);
@@ -474,6 +476,22 @@ it("別の失敗で開いていた昇格失敗 question への retry は追い�
   expect(getTask(c.db, failure!.id)?.status).toBe("done");
   expect(c.github.requests).toEqual([expect.objectContaining({ branch: c.target, base: "main" })]);
   expect(git(c.workspace.path, "diff", "--name-only", `refs/remotes/origin/main...${c.target}`)).toBe("repair-only.txt");
+});
+
+it.each(["workspace", "registryUnreadable"] as const)("retry で PR を探す間に %s が止まれば追いつきの作業台も question も開かない", async stop => {
+  const c = await catchUpConflictRoot(`retry-stop-${stop}`, { openFailure: true, fallen: true });
+  const [failure] = openPromotionQuestions(c.db, c.repair.id);
+  const find = c.github.findPullRequestByHead.bind(c.github);
+  vi.spyOn(c.github, "findPullRequestByHead").mockImplementationOnce(async ref => {
+    const found = await find(ref);
+    if (stop === "workspace") quarantineWorkspace(c.db, c.workspace.name, new Error("repair the checkout"), c.clock.now());
+    else registerResourceStop(c.db, stop, null, "invalid registry", c.clock.now());
+    return found;
+  });
+
+  await expect(answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry")).rejects.toThrow(/quarantined|registry is unavailable/);
+  expect(openPromotionQuestions(c.db, c.repair.id).map(q => q.id)).toEqual([failure!.id]);
+  expect(() => c.workbench()).toThrow();
 });
 
 it("作業台で merge した後に origin の保護ブランチが進めば、retry は `board/origin/main` を名指して拒まれ、その ref を新しい値へ引き直し、何も書かない", async () => {
@@ -1318,7 +1336,9 @@ it("書き換えられた記録済みの PR への2回目の「merge」の追い
   expect(`${c.refusal}${c.workbench.purpose}`).not.toContain("`merge` again");
   c.resolve();
   const before = git(c.workspace.path, "rev-parse", c.target);
-  expect(await c.answerMerge()).toContain("this answer is refused");
+  expect(await c.answerMerge()).toBe(
+    `cannot merge yet: the open catch-up workbench question(s) (${c.workbench.id}) hold content this lands; answer them first, then answer again.`,
+  );
   expect(git(c.workspace.path, "rev-parse", c.target)).toBe(before);
 
   await answerPromotion(c.db, c.clock, c.landing, c.workspace, c.workbench, "retry");
