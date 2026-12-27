@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { enumerateHostSkills } from "../src/claude-worker.js";
 import { quarantineContainment } from "../src/containment.js";
+import * as boardDb from "../src/db.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, listEventsOfKinds } from "../src/events.js";
 import { quarantineFailedTeardown, quarantineUnclosedSession } from "../src/failed-teardown.js";
@@ -144,13 +145,17 @@ it("後始末の印が書けなかった起動は、再起動中断の failure q
   const task = queueWork(t, "interrupted by restart");
   await t.clock.advance(HOUR);
   await t.stopServer();
-  const seed = openDb(join(t.dir, "board.sqlite"));
-  seed.exec(
-    "CREATE TRIGGER mark_fails BEFORE UPDATE OF teardown_started_at ON tasks BEGIN SELECT RAISE(ABORT, 'mark failed'); END",
-  );
-  seed.close();
-
-  await expect(bootTidepool({ dir: t.dir })).rejects.toThrow("mark failed");
+  const connect = boardDb.openDb;
+  const failure = vi.spyOn(boardDb, "openDb").mockImplementationOnce((path, options) => {
+    const db = connect(path, options);
+    db.exec("CREATE TEMP TRIGGER mark_fails BEFORE UPDATE OF teardown_started_at ON tasks BEGIN SELECT RAISE(ABORT, 'mark failed'); END");
+    return db;
+  });
+  try {
+    await expect(bootTidepool({ dir: t.dir })).rejects.toThrow("mark failed");
+  } finally {
+    failure.mockRestore();
+  }
 
   const db = openDb(join(t.dir, "board.sqlite"));
   expect(getTask(db, task.id)?.status).toBe("in_progress");

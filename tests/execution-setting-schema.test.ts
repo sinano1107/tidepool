@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
-import { applyExecutionSettingsChange, executionSettingsFor, readExecutionSettings, SEED_EXECUTION_SETTINGS } from "../src/execution-setting.js";
+import { executionSettingsFor, SEED_EXECUTION_SETTINGS } from "../src/execution-setting.js";
 import { tempDir } from "./temp-dir.js";
 
 /** 表を読む口は production の呼び手(`executionSettingsFor`)しかない
@@ -99,8 +99,7 @@ it("events.task_id は盤面スコープの操作イベントのために NULL �
   db.close();
 });
 
-// ADR 0514 決定4: migration は書かない —— 列と CHECK の緩い古い表の盤面をそのまま開き、行の記録も読み書きも止まらない
-it("advisor の上限の列を持つ execution_defaults と、advisor のマーカーを持つ episode_markers の古い盤面も開けて、実行設定を読み書きできる", async () => {
+it("advisor の列と緩い CHECK が残る盤面は両方の差を名指して起動を拒む", async () => {
   const path = await boardPath("retired-advisor-columns");
   const old = openDb(path);
   old.pragma("foreign_keys = OFF");
@@ -118,14 +117,7 @@ it("advisor の上限の列を持つ execution_defaults と、advisor のマー�
   `);
   old.close();
 
-  const db = openDb(path);
-  expect(readExecutionSettings(db)).toMatchObject({ priority: "quality", defaultTier: "economy" });
-  applyExecutionSettingsChange(db, { setting: "priority", value: "cost" }, "webui", new Date());
-  applyExecutionSettingsChange(db, { setting: "default_tier", value: "standard" }, "webui", new Date());
-  expect(readExecutionSettings(db)).toMatchObject({ priority: "cost", defaultTier: "standard" });
-  expect(executionSettingsFor(db, deckhand, undefined)[0]).toMatchObject({ model: "claude-opus-5-6" });
-  expect(db.prepare("SELECT kind FROM episode_markers").all()).toEqual([{ kind: "advisor" }]);
-  db.close();
+  expect(() => openDb(path)).toThrow(/execution_defaults: DB only advisor_ceiling TEXT[\s\S]*episode_markers: DB only kind TEXT NOT NULL CHECK .*'advisor'/);
 });
 
 it("新しい盤面の execution_defaults は advisor の上限の列を持たず、episode_markers は advisor のマーカーを拒む(ADR 0514 決定1)", async () => {

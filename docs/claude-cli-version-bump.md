@@ -44,10 +44,12 @@ question appears, its text names the tools or settings the new CLI no longer hon
 mismatch between the pinned version and `claude --version`. Keep the board running through step 6:
 steps 4 to 6 use it.
 
-If the board fails at boot on a database error (e.g. `SqliteError: NOT NULL constraint failed`),
-the database in the board home `~/.tidepool/env` points at was written by an older checkout. Don't
-delete it; with the board stopped, move it aside inside the home and start the board again with the
-line above, on a fresh database. The rest of the home — its identifier, the registry clone, the
+If boot fails with `Board DB schema differs from the code.`, read the listed differences
+(e.g. `tasks: code only leave_ci_red INTEGER`). Keep the board stopped. To preserve records
+and board settings, back up the database and manually convert it to match the checkout
+before restarting. To start fresh, move the database and its sidecars aside as shown below
+and restart with the line above. The new database inherits neither records nor board settings.
+The rest of the home — its identifier, the registry clone, the
 Codex login — stays, so the registry's belonging mark still matches:
 
 ```bash

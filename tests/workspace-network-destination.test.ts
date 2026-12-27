@@ -36,7 +36,7 @@ it.each(["no baseline", "unlearned baseline", "purely-local baseline"] as const)
   onTestFinished(() => { db.close(); });
   if (history !== "no baseline") await leaveBaseline(db, workspace);
   if (history === "unlearned baseline") {
-    db.exec("ALTER TABLE workspace_state DROP COLUMN remembered_repo");
+    db.exec("UPDATE workspace_state SET remembered_repo = NULL");
     db.close();
     db = openDb(database);
   }
