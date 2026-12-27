@@ -2,6 +2,8 @@
 
 **Status 追記: この repo の main の CI は、merge した内容が PR の CI を通った内容と同じなら、残りの job を飛ばす。盤面は飛ばした job を通ったと読むので、決定3 が読む main の緑は「この内容は CI を通った」のまま変わらず、通った場所が main の run か PR の run かだけが違う。同じかは merge の commit の tree・merge 前の main を head が含むこと・PR の run の成功で判じ、1つでも確かめられなければ全部走らせる。直接 push は PR の CI を通っていないので、いつも全部走る。PR の run は飛ばさない —— 直近の PR の run 107 本に、既に通った内容を試したものは無かった。main は 93 本のうち 42 本がそうで、macOS の枠を次の PR の CI と取り合っていた。この条件で飛ぶのはその一部である(同じ期間の merge 66 件のうち 29 件)。head に main を取り込まずに merge した PR は、main と組み合わせた内容で試されていても全部走る(2026-12-27)。**
 
+**Status 追記: 決定3 の「main が `failure` なら再実行しない」は、赤い main の失敗したジョブを1回だけ再実行する形に置き換わる。「誰に知らせるか、main を直す task を立てるか」も決まった —— 盤面は直さず、赤が確定するか、cancel・未報告の待ちに手が尽きたら、確認 question 1枚で人間に知らせる([ADR 0535](0535-a-protected-branch-whose-ci-is-red-is-rerun-once-and-then-told-to-the-human-by-one-question-even-at-night.md)、2026-12-28、issue #4624)。**
+
 2026-12-21 の grilling(issue #4251)で決定。[ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md) 決定8(CI が Red のときは盤面が実装者に修理 task を立てる)の機構を決める。
 門 #4463 で最初に数えた委任の PR #4907 は CI が赤く、盤面には人間の `hold` しか残らなかった。`escalate` の盤面は人間が `merge` と答えるまで CI を読まず、`auto_if_ci_green` は赤を読むと question に倒すだけだった。
 盤面は放置して回すことが前提なので、赤の扱いに人間の操作を挟まない。今の仕組みの調査は issue #4251 にある。
