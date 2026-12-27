@@ -1,6 +1,7 @@
+import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { BoardHomeLockedError, resolveBoardPlaces } from "../src/board-home.js";
-import { openDb } from "../src/db.js";
+import { BoardSchemaMismatchError } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { api, bootTidepool, HOUR, questions, queueWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
@@ -56,12 +57,10 @@ it("起動が途中で失敗したあと、同じ盤面の家で起動し直せ�
   await t.clock.advance(HOUR);
   await t.stopServer();
   const { dbPath } = resolveBoardPlaces({ TIDEPOOL_HOME: t.dir });
-  const seed = openDb(dbPath);
-  seed.exec("CREATE TRIGGER mark_fails BEFORE UPDATE OF teardown_started_at ON tasks BEGIN SELECT RAISE(ABORT, 'mark failed'); END");
-  seed.close();
-  await expect(bootTidepool({ dir: t.dir })).rejects.toThrow("mark failed");
-  const repair = openDb(dbPath);
-  repair.exec("DROP TRIGGER mark_fails");
+  const repair = new Database(dbPath);
+  repair.exec("CREATE INDEX unexpected ON tasks(title)");
+  await expect(bootTidepool({ dir: t.dir })).rejects.toThrow(BoardSchemaMismatchError);
+  repair.exec("DROP INDEX unexpected");
   repair.close();
 
   t = await bootTidepool({ dir: t.dir });
