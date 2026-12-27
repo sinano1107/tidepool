@@ -1,5 +1,7 @@
 # 起動前の判定が読む tree は盤面が checkout に開いた tree で、merge の途中なら merge の結果である
 
+**Status 追記: 決定1・3 に例外を足す —— conflict した指示を盤面が自分で届けるとき(注入の本文・解錠の写し・Codex の root の指示の file)は、印の付いた版でなく書く先の側の版から届ける。checkout の file は決定3 のとおり印のまま残る([ADR 0536](0536-instructions-the-board-delivers-itself-come-from-the-write-target-side-when-the-merge-conflicted-them.md)、2026-12-28、issue #5269)。**
+
 2026-12-26 の triage(issue #5196)で決定。起動前の判定は、どれもタスクブランチの tip(checkout の HEAD)を「worker の前にある内容」として
 読んでいた。解き手の checkout だけは、盤面が相手側との merge を始めて途中で開く([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定6)ので、作業ツリーは HEAD と違う。その差を
 盤面は worker の変更や自分の故障と読み違え、解き手の起動を拒み、保護ブランチが足した settings では workspace を止めた。
