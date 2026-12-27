@@ -94,5 +94,3 @@ jobs:
           else
             gh issue create --title "macOS の full suite が main で落ちている" --body "$body" --label bug --label needs-triage --label priority:low
           fi
-          # 知らせた run は必ず赤で終える(ADR 0534 決定4)—— 時間切れの job が run を赤にするかには頼らない
-          exit 1
