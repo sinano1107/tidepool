@@ -121,6 +121,8 @@ export function openDb(path: string, { terminate = terminateOnBoardDbRefusal }: 
   }) as Db["transaction"];
 
   try {
+    db.pragma("journal_mode = WAL");
+    checkBoardSchema(db);
     initializeDb(db);
     return db;
   } catch (error) {
@@ -130,7 +132,6 @@ export function openDb(path: string, { terminate = terminateOnBoardDbRefusal }: 
 }
 
 function initializeDb(db: Db): void {
-  db.pragma("journal_mode = WAL");
   // 種の段・表・盤面設定で初期化するのは表を作ったときだけ —— 空かどうかで判定すると、運用者が
   // settings から全行を消した表が再オープンで生え直す(#545)
   const seedExecutionSettings = !db
@@ -956,16 +957,6 @@ function initializeDb(db: Db): void {
     CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
       BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
   `);
-  // ADR 0378 決定6: existing baselines learn their declaration the first time it is checked.
-  db.transaction(() => {
-    if (!db.prepare("SELECT 1 FROM pragma_table_info('workspace_state') WHERE name = 'remembered_repo'").get()) {
-      db.exec("ALTER TABLE workspace_state ADD COLUMN remembered_repo TEXT");
-    }
-    if (!db.prepare("SELECT 1 FROM pragma_table_info('github_verb_dependencies') WHERE name = 'addition_event_id'").get()) {
-      db.exec("ALTER TABLE github_verb_dependencies ADD COLUMN addition_event_id TEXT");
-      db.exec("ALTER TABLE github_verb_dependencies ADD COLUMN removal_attempted INTEGER NOT NULL DEFAULT 0");
-    }
-  }).immediate();
   // 種の表からの初期化は**一度だけ**(ADR 0110 決定3: 以後は DB が正本)。
   // 行ごとの INSERT OR IGNORE にしないのは、運用者が消した行が再オープンの
   // たびに生え直すのが「正本は DB」と矛盾するためである。
@@ -984,4 +975,81 @@ function initializeDb(db: Db): void {
       SEED_BOARD_TIERS.judgement_tier,
     );
   }
+}
+
+export class BoardSchemaMismatchError extends Error {
+  constructor(differences: string[]) {
+    super([
+      "Board DB schema differs from the code.",
+      ...differences,
+      "Keep the board stopped and convert the DB manually, or move it aside and start fresh. A fresh DB loses board records and settings.",
+    ].join("\n"));
+    this.name = "BoardSchemaMismatchError";
+  }
+}
+
+type SchemaObject = { type: string; name: string; tbl_name: string; sql: string };
+
+function schemaObjects(db: Db): SchemaObject[] {
+  return db.prepare(`
+    SELECT type, name, tbl_name, sql FROM sqlite_master
+    WHERE type IN ('table', 'trigger', 'index') AND sql IS NOT NULL
+      AND name NOT GLOB 'sqlite_*'
+      AND tbl_name NOT IN ('memory_fts', 'memory_fts_data', 'memory_fts_idx', 'memory_fts_content', 'memory_fts_docsize', 'memory_fts_config')
+  `).all() as SchemaObject[];
+}
+
+// ADR 0533 決定2: split only at table-level commas, keeping literals and nested CHECKs intact.
+function definitions(object: SchemaObject): Set<string> {
+  const tokens = object.sql.match(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\/|\w+|[^\s\w]/g)!
+    .filter(token => !token.startsWith("--") && !token.startsWith("/*"))
+    .map(token => token.replace(/^(?:"(\w+)"|`(\w+)`|\[(\w+)\])$/, "$1$2$3"));
+  if (object.type !== "table") return new Set([tokens.join(" ")]);
+
+  const parts = new Set<string>();
+  const close = tokens.lastIndexOf(")");
+  let start = tokens.indexOf("(") + 1;
+  let depth = 0;
+  for (let i = start; i <= close; i++) {
+    const token = tokens[i];
+    if (i === close || (token === "," && depth === 0)) {
+      parts.add(tokens.slice(start, i).join(" "));
+      start = i + 1;
+    } else if (token === "(") depth++;
+    else if (token === ")") depth--;
+  }
+  if (close + 1 < tokens.length) parts.add(tokens.slice(close + 1).join(" "));
+  return parts;
+}
+
+function currentSchema(): SchemaObject[] {
+  const fresh = new Database(":memory:");
+  try {
+    initializeDb(fresh);
+    return schemaObjects(fresh);
+  } finally {
+    fresh.close();
+  }
+}
+
+function checkBoardSchema(db: Db): void {
+  const kept = schemaObjects(db);
+  if (!kept.length) return;
+  const expected = currentSchema();
+  const tables = new Set(expected.filter(o => o.type === "table").map(o => o.name));
+  const differences: string[] = [];
+  for (const object of kept) {
+    const match = expected.find(o => o.type === object.type && o.name.toLowerCase() === object.name.toLowerCase());
+    // ADR 0533 決定2: IF NOT EXISTS skips a name taken on any table, so a match counts wherever it is attached.
+    if (!match && !tables.has(object.tbl_name.toLowerCase())) continue;
+    const code = match ? definitions(match) : new Set<string>();
+    const actual = definitions(object);
+    for (const part of code) {
+      if (!actual.has(part)) differences.push(`${match!.tbl_name}: code only ${part}`);
+    }
+    for (const part of actual) {
+      if (!code.has(part)) differences.push(`${object.tbl_name}: DB only ${part}`);
+    }
+  }
+  if (differences.length) throw new BoardSchemaMismatchError(differences);
 }
