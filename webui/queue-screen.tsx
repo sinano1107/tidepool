@@ -230,8 +230,7 @@ function usageState(usage: UsageWindow | undefined, arm: { resetsAt: string | nu
   const free = (text: string) => ({ text, color: 'var(--tide-5)' });
   const mute = (text: string) => ({ text, color: 'var(--text-muted)' });
   if (!usage) return !arm ? mute('idle') : free(arm.resetsAt ? `spend-down until ${usageTime(arm.resetsAt)}` : 'spend-down · next window');
-  if ((usage.usedPercent ?? 0) >= 100) return stop(`full until ${usageTime(usage.resetsAt!)}`);
-  if (usage.throttled) return stop(`waits until ${usageTime(usage.resumesAt!)}`);
+  if (usage.throttled) return stop((usage.usedPercent ?? 0) >= 100 ? `full until ${usageTime(usage.resetsAt!)}` : `waits until ${usageTime(usage.resumesAt!)}`);
   if (usage.spendDown) return free(`spend-down until ${usageTime(usage.resetsAt!)}`);
   if (usage.limitUntil) return free(`free to ${Math.round(usage.limit)}% until ${usageTime(usage.limitUntil)}`);
   return usage.limit === 100 ? free('free to 100%') : mute('on pace');

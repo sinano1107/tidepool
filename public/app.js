@@ -385,8 +385,7 @@ function usageState(usage, arm) {
   const free = (text) => ({ text, color: "var(--tide-5)" });
   const mute = (text) => ({ text, color: "var(--text-muted)" });
   if (!usage) return !arm ? mute("idle") : free(arm.resetsAt ? `spend-down until ${usageTime(arm.resetsAt)}` : "spend-down \xB7 next window");
-  if ((usage.usedPercent ?? 0) >= 100) return stop(`full until ${usageTime(usage.resetsAt)}`);
-  if (usage.throttled) return stop(`waits until ${usageTime(usage.resumesAt)}`);
+  if (usage.throttled) return stop((usage.usedPercent ?? 0) >= 100 ? `full until ${usageTime(usage.resetsAt)}` : `waits until ${usageTime(usage.resumesAt)}`);
   if (usage.spendDown) return free(`spend-down until ${usageTime(usage.resetsAt)}`);
   if (usage.limitUntil) return free(`free to ${Math.round(usage.limit)}% until ${usageTime(usage.limitUntil)}`);
   return usage.limit === 100 ? free("free to 100%") : mute("on pace");
@@ -2539,7 +2538,7 @@ function PaceCard({ offsets, shares, quietHours, say, onSaved, edit }) {
   const save = async () => {
     setBusy(true);
     try {
-      await Promise.all([
+      const results = await Promise.allSettled([
         ...changedOffsets.map(({ provider, window: window2 }) => api("/api/settings/provider-pace-offsets", {
           provider,
           window: window2,
@@ -2549,12 +2548,15 @@ function PaceCard({ offsets, shares, quietHours, say, onSaved, edit }) {
           body: { provider, window: window2, kept: kept[keyOf({ provider, window: window2 })] }
         }))
       ]);
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
       const changed = new Set([...changedOffsets, ...changedShares].map(keyOf)).size;
       say("success", "provider pace saved", `${changed} window${changed === 1 ? "" : "s"} updated`);
       edit.close();
       await onSaved();
     } catch (err) {
       say("danger", "provider pace save failed", String(err.message || err));
+      await onSaved();
     }
     setBusy(false);
   };
@@ -3898,6 +3900,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
     try {
       const [offsets, shares] = await Promise.all([api("GET /api/settings/provider-pace-offsets"), api("GET /api/settings/human-shares")]);
       setProviderPace({ ...offsets, ...shares });
+      setProviderPaceFailed(false);
     } catch {
       setProviderPaceFailed(true);
     }
@@ -4263,7 +4266,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
         onSaved: loadQuietHours,
         edit
       }
-    ), providerPaceFailed ? /* @__PURE__ */ React.createElement(UnavailableSettingsCard, { title: "provider pace", says: providerPaceUnavailable }) : providerPace && /* @__PURE__ */ React.createElement(
+    ), !providerPace ? providerPaceFailed && /* @__PURE__ */ React.createElement(UnavailableSettingsCard, { title: "provider pace", says: providerPaceUnavailable }) : /* @__PURE__ */ React.createElement(
       PaceCard,
       {
         offsets: providerPace.offsets,

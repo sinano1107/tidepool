@@ -69,7 +69,7 @@ it("窓が閉じていれば、issue つきの登録は再開時刻を言って 
   expect(refused.json.error).toContain(`draft not made: the Anthropic window is closed until ${reopens}`);
 });
 
-it("queue の skipped と Board call の門は、pickup と同じ上限で答える", async () => {
+it("queue の skipped と Board call の門は、起きる時刻の線の同じ上限で答える", async () => {
   await boot(TASK_DRAFT);
   // 盤面の 09:00(Asia/Tokyo)は Quiet hours の中。session は 08:00〜13:00 で、今の線は 0%、起きる 11:00 の線は 40%(どちらも既定オフセット 20 込み)
   await api(t.baseUrl, "POST", "/api/settings/quiet-hours", { start: "08:00", end: "11:00" });

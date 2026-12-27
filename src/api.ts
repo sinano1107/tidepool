@@ -28,7 +28,7 @@ import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
 import { pickupInputs, readBoard, readDecisionLog, readQueue, readQueueFrame, readTask, readYourTasks, waitingTaskIds } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
-import { hasHumanShare, listHumanShares, SHARE_KEPT_VALUES, setHumanShare } from "./human-share.js";
+import { isKnownHumanShareTarget, listHumanShares, SHARE_KEPT_VALUES, setHumanShare } from "./human-share.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
   addIssueCommentThroughHumanDoor,
@@ -453,7 +453,7 @@ const quietHoursSchema = z.object({
 // 取り分の残し方(ADR 0532)。長い窓には無い。
 const humanShareSchema = z
   .object({ provider: z.enum(PROVIDER_VALUES), window: z.string(), kept: z.enum(SHARE_KEPT_VALUES) })
-  .refine((v) => hasHumanShare(v.provider, v.window), {
+  .refine((v) => isKnownHumanShareTarget(v.provider, v.window), {
     message: "this window has no setting for when your share is kept",
     path: ["window"],
   });
@@ -1828,10 +1828,9 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(400), { error: `unknown timezone: ${parsed.data.tz}` });
       return;
     }
-    // Quiet hours と同じ契機。ただしブラウザが起動のたびに報告しうるので、変わったときだけ撃つ
-    const changed = getQuietHours(db).tz !== parsed.data.tz;
     setBoardTimezone(db, parsed.data.tz);
-    if (changed) pollNow();
+    // ADR 0119 決定1: Quiet hours はこの時刻帯で読むので、待っている候補が拾えるようになったかもしれない
+    pollNow();
     sendJson(res, { tz: getQuietHours(db).tz });
   });
 

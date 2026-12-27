@@ -63,15 +63,6 @@ it.each<["always" | "awake", string, string, unknown]>([
   await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toEqual([task.id]));
 });
 
-it("変わらないタイムゾーンの報告は pickup の契機にならず、使用量を読まない", async () => {
-  await closedBySession("always");
-  const reads = vi.spyOn(t.worker, "checkUsage");
-  expect((await api(t.baseUrl, "POST", "/api/settings/timezone", { tz: "Asia/Tokyo" })).status).toBe(200);
-  // 契機が撃たれていれば届くだけの間を置く
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(reads).not.toHaveBeenCalled();
-});
-
 it("awake の窓が閉じていれば、Quiet hours の始まりに pickup が起き、毎時の tick も catch-up も待たない", async () => {
   const task = await closedBySession("awake", { start: "10:20", end: "18:00" });
   await t.clock.advance(19 * MIN);

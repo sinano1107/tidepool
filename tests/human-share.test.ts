@@ -76,6 +76,7 @@ it.each<[string, Case, { limit: number; limitUntil?: Date; resumesAt?: Date }]>(
   ["awake: 起きる時刻の線もオフセットを引く(境目の外側)", { now: jst(26, "05:30"), used: 21, resets: jst(26, "10:00"), offset: 20 }, { limit: 20, limitUntil: jst(26, "07:00"), resumesAt: jst(26, "07:03") }],
   ["awake: 起きた瞬間に、同じ窓は 40% でも閉じない", { now: jst(26, "07:00"), used: 40, resets: jst(26, "10:00") }, { limit: 40 }],
   ["awake: 起きる時刻の線がまだ負なら、使用率 0% でも閉じる", { now: jst(26, "06:30"), used: 0, resets: jst(26, "11:00"), offset: 30 }, { limit: -10, limitUntil: jst(26, "07:00"), resumesAt: jst(26, "07:30") }],
+  ["awake: 上限ちょうどの使用率は、割り切れない割合でも閉じない", { now: jst(26, "05:40"), used: 29, resets: jst(26, "10:33") }, { limit: 29, limitUntil: jst(26, "07:00") }],
   // Quiet hours の外
   ["awake: 起きている間は今の線", { now: jst(26, "12:00"), used: 30, resets: jst(26, "15:00") }, { limit: 40 }],
   ["awake: 閉じた窓は、次の Quiet hours の始まりに上限の内側へ入るなら、catch-up(23:15)より早いその始まりに再開する", { now: jst(26, "22:00"), used: 45, resets: jst(27, "02:00") }, { limit: 20, resumesAt: jst(26, "23:00") }],
@@ -92,6 +93,19 @@ it.each<[string, Case, { limit: number; limitUntil?: Date; resumesAt?: Date }]>(
   const state = evaluate(c);
   expect(state).toMatchObject({ limitUntil, throttled: resumesAt !== null, resumesAt });
   expect(state.limit).toBeCloseTo(limit, 10);
+});
+
+it("閉じた窓は、自分の再開の時刻にちょうど開く —— 整数のどの使用率とオフセットでも", () => {
+  const closedAtResume: string[] = [];
+  const db = openDb(":memory:");
+  for (const offset of [0, 7, 20]) {
+    for (let used = 1; used + offset < 100; used++) {
+      const window = { kept: "always", used, offset, resets: jst(26, "10:33") } as const;
+      const { resumesAt } = evaluate({ ...window, now: jst(26, "05:33") }, db);
+      if (evaluate({ ...window, now: resumesAt! }, db).throttled) closedAtResume.push(`${used}% offset ${offset}`);
+    }
+  }
+  expect(closedAtResume).toEqual([]);
 });
 
 it("awake: 次の Quiet hours の始まりの上限も超えているなら、catch-up 時刻まで待つ", () => {

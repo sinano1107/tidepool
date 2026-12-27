@@ -111,7 +111,8 @@ export function evaluateProviderWindows(
     const offset = getProviderPaceOffset(db, provider, window.window);
     const spendDown = isSpendDownActive(armed, provider, window.window, window.resetsAt);
     const kept = getHumanShare(db, provider, window.window);
-    const line = (at: Date) => ((at.getTime() - startsAt(window)) / window.durationMs) * 100 - offset;
+    // 100 を先に掛ける —— 割り算を先にすると 29% の線が 28.999… になり、線上の使用率が閉じる
+    const line = (at: Date) => ((at.getTime() - startsAt(window)) * 100) / window.durationMs - offset;
     // ADR 0532 決定2: 寝ている間は、今の代わりに起きる時刻で線を読む
     const limitAt = (at: Date): { limit: number; limitUntil: Date | null } => {
       if (spendDown || kept === "never") return { limit: 100, limitUntil: null };
@@ -123,6 +124,7 @@ export function evaluateProviderWindows(
     const resumesAt = () => {
       const catchesUpAt = startsAt(window) + ((window.usedPercent + offset) / 100) * window.durationMs;
       const caughtUp = new Date(Math.min(window.resetsAt.getTime(), Math.max(now.getTime(), catchesUpAt)));
+      // #5184 / ADR 0532: 次の Quiet hours に入ると上限が起きる時刻の線(か 100%)へ上がるので、catch-up より早く開きうる
       const quietFrom = kept === "awake" && !isQuietHours(db, now) ? quietHoursTurnAt(db, now) : null;
       return quietFrom && quietFrom < caughtUp && !isClosed(limitAt(quietFrom).limit) ? quietFrom : caughtUp;
     };

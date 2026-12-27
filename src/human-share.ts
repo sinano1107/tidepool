@@ -16,7 +16,7 @@ const SHARE_WINDOWS: ReadonlyArray<Pick<HumanShare, "provider" | "window">> = [
   { provider: "openai", window: "primary" },
 ];
 
-export function hasHumanShare(provider: string, window: string): boolean {
+export function isKnownHumanShareTarget(provider: string, window: string): boolean {
   return SHARE_WINDOWS.some((share) => share.provider === provider && share.window === window);
 }
 
@@ -29,7 +29,7 @@ export function setHumanShare(db: Db, value: HumanShare): void {
 
 /** 設定の無い窓と読めない値は always —— 線を残す側に倒す。 */
 export function getHumanShare(db: Db, provider: Provider, window: string): HumanShare["kept"] {
-  if (!hasHumanShare(provider, window)) return "always";
+  if (!isKnownHumanShareTarget(provider, window)) return "always";
   const row = db.prepare("SELECT kept FROM provider_human_shares WHERE provider = ? AND window = ?").get(provider, window) as
     | { kept: string }
     | undefined;

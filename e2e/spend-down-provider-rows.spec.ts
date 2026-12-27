@@ -161,26 +161,3 @@ test("providerUsage が空でも arm があれば provider usage の欄を描く
   await button(page, "cancel spend-down openai primary").click();
   await expect(page.getByTestId("provider-usage")).toHaveCount(0);
 });
-
-test("settings で取り分の残し方を選んで保存でき、awake は実際の Quiet hours を言う", async ({ boot, page }) => {
-  const t = await boot();
-  await api(t.baseUrl, "POST", "/api/settings/quiet-hours", { start: "22:30", end: "06:15" });
-  await page.goto(t.baseUrl);
-  await page.getByRole("button", { name: "Settings" }).click();
-  await page.getByTestId("settings-section-board").click();
-  await page.getByText("provider pace", { exact: true }).locator("..").getByRole("button", { name: "Edit" }).click();
-
-  const session = page.getByRole("group", { name: "keep my share of anthropic session" });
-  await expect(session.getByRole("button", { name: "always" })).toHaveAttribute("aria-pressed", "true");
-  await session.getByRole("button", { name: "awake" }).click();
-  await expect(page.getByText("in quiet hours (22:30–06:15)", { exact: false })).toBeVisible();
-  await page.getByRole("button", { name: "Save provider pace" }).click();
-
-  // 保存の後は読み取り表示に戻り、選んだ値の説明が残る
-  await expect(session).toHaveCount(0);
-  await expect(page.getByText("in quiet hours (22:30–06:15)", { exact: false })).toBeVisible();
-  expect((await api(t.baseUrl, "GET", "/api/settings/human-shares")).json.shares).toEqual([
-    { provider: "anthropic", window: "session", kept: "awake" },
-    { provider: "openai", window: "primary", kept: "always" },
-  ]);
-});

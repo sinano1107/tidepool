@@ -1332,7 +1332,8 @@ function PaceCard({ offsets, shares, quietHours, say, onSaved, edit }: {
   const save = async () => {
     setBusy(true);
     try {
-      await Promise.all([
+      // 全部の答えを待つ —— 失敗した時も、読み直しが残りの保存を追い越さない
+      const results = await Promise.allSettled([
         ...changedOffsets.map(({ provider, window }) => api('/api/settings/provider-pace-offsets', {
           provider, window, offset: readNumericDraft(draft[keyOf({ provider, window })]),
         })),
@@ -1340,12 +1341,16 @@ function PaceCard({ offsets, shares, quietHours, say, onSaved, edit }: {
           body: { provider, window, kept: kept[keyOf({ provider, window })] },
         })),
       ]);
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
       const changed = new Set([...changedOffsets, ...changedShares].map(keyOf)).size;
       say('success', 'provider pace saved', `${changed} window${changed === 1 ? '' : 's'} updated`);
       edit.close();
       await onSaved();
     } catch (err) {
       say('danger', 'provider pace save failed', String((err as Error).message || err));
+      // 保存された分と比べ直す。編集は開いたままで、下書きも残る
+      await onSaved();
     }
     setBusy(false);
   };
@@ -3081,6 +3086,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
     try {
       const [offsets, shares] = await Promise.all([api('GET /api/settings/provider-pace-offsets'), api('GET /api/settings/human-shares')]);
       setProviderPace({ ...offsets, ...shares });
+      setProviderPaceFailed(false);
     } catch {
       setProviderPaceFailed(true);
     }
@@ -3480,7 +3486,8 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
           <QuietHoursCard start={quietHoursStart} end={quietHoursEnd} tz={quietHoursTz}
             say={say} onSaved={loadQuietHours} edit={edit} />
         )}
-        {providerPaceFailed ? <UnavailableSettingsCard title="provider pace" says={providerPaceUnavailable} /> : providerPace && (
+        {/* a failed re-read keeps the card, and the draft being edited in it */}
+        {!providerPace ? providerPaceFailed && <UnavailableSettingsCard title="provider pace" says={providerPaceUnavailable} /> : (
           <PaceCard offsets={providerPace.offsets} shares={providerPace.shares}
             quietHours={quietHoursLoaded ? { start: quietHoursStart, end: quietHoursEnd } : null}
             say={say} onSaved={loadProviderPace} edit={edit} />
