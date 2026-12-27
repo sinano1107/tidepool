@@ -24,7 +24,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import type { DraftClient } from "./draft.js";
-import { appendEvent, type EventOrigin, getEvent, hideTaskCheckoutLocations, latestEventId, latestEventOfTask, listEventsOfKinds, type TaskScopedPayload } from "./events.js";
+import { appendEvent, type EventOrigin, getEvent, hideTaskCheckoutLocations, latestEventOfTask, type TaskScopedPayload } from "./events.js";
 import {
   type AddTierAmendment,
   applyExecutionSettingsChange,
@@ -43,7 +43,7 @@ import {
 } from "./execution-setting.js";
 import { assertGhVersion, GhVersionError, ghRefusalText } from "./gh-cli-version.js";
 import type { ConflictedPath } from "./git.js";
-import { type GitHubClient, IssueGoneError, type IssueReadRef, UnreadCommentIdError } from "./github.js";
+import { type GitHubClient, IssueGoneError, type IssueReadRef, UnreadCommentIdError, type WaitingOn } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import {
   type CodexWorkspaceCheck,
@@ -62,6 +62,7 @@ import {
   settledInstructionStops,
   stoppedSessionEnded,
 } from "./instruction-stop.js";
+import { ancestorWaitRefusal } from "./issue-dependencies.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
@@ -205,7 +206,6 @@ import {
   hasOpenFailureQuestion,
   INTAKE_OPTIONS,
   isLocalRepair,
-  KEPT_TASK_CHECKOUT,
   keptValueNotice,
   localLandingCommit,
   lostBranchRefusal,
@@ -524,9 +524,13 @@ function registerAsHuman(
   input: HumanRegisterInput,
   now: Date,
   origin: EventOrigin,
+  /** 登録した行を見てから拒む理由 —— 登録が子になったか分解元つきの根になったかは、行で決まる。 */
+  refusalOf: (registered: Task) => string | undefined = () => undefined,
 ): Task {
   return deps.db.transaction(() => {
     const registered = registerTask(deps.db, input, now, HUMAN_ACTOR_ID, origin, deps);
+    const refusal = refusalOf(registered);
+    if (refusal !== undefined) throw new DomainError(refusal);
     if (deps.taskExecutionCandidates) assertTargetsRunnable(deps.db, registered.id, deps.taskExecutionCandidates, deps.defaultAgentName);
     return registered;
   })();
@@ -630,6 +634,7 @@ export async function registerThroughHumanDoor(
     let issueRef: IssueReadRef | undefined;
     let issueApproval: { version: IssueVersion; title: string } | undefined;
     let notice: string | undefined;
+    let waitsOn: WaitingOn[] = [];
     if (input.github_issue_number !== undefined && input.workspace) {
       assertNoUnsettledIssueRef(deps.db, input.workspace, input.github_issue_number);
       const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
@@ -644,6 +649,8 @@ export async function registerThroughHumanDoor(
         let issue;
         try {
           issue = await deps.github.getIssue(issueRef);
+          // ADR 0528 決定5: only work added under a task can wait for an ancestor
+          if (input.parent_id !== undefined) waitsOn = await deps.github.waitingOn(issueRef);
         } catch (err) {
           if (err instanceof IssueGoneError) throw new DomainError(err.message);
           return {
@@ -691,7 +698,8 @@ export async function registerThroughHumanDoor(
         }
       }
     }
-    const task = registerAsHuman(deps, { ...input, issue_repo: issueRef?.issueRepo, issue_approval: issueApproval }, now(), origin);
+    const task = registerAsHuman(deps, { ...input, issue_repo: issueRef?.issueRepo, issue_approval: issueApproval }, now(), origin, (registered) =>
+      issueRef && ancestorWaitRefusal(deps.db, registered, issueRef, waitsOn));
     if (issueRef) deps.issueReadRecorded?.(issueRef);
     deps.pollNow();
     const parent = issueBacked && task.parent_id ? getTask(deps.db, task.parent_id) : undefined;
@@ -1004,38 +1012,17 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     };
     const kept = restore ? await refuseOnError(() => restoreBaseline(deps.db, target, clock.now(), lacking, giveUpAnswer || undefined)) : [];
     await fire(all, "after-open");
-    // ADR 0393 決定3: この回答が刻んだ残した checkout だけを、通っても拒まれても1回告げる —— 同期の手の前後で読むので、ほかの場所の後始末が
-    // 刻んだ分は混ざらない
-    const keptCheckouts: string[] = [];
-    const noteKept = (run: () => void) => () => {
-      const after = latestEventId(deps.db);
-      try {
-        run();
-      } finally {
-        keptCheckouts.push(
-          ...listEventsOfKinds(deps.db, ["task_checkout_kept"], { after }).map(({ task_id }) => KEPT_TASK_CHECKOUT.notice(task_id!, isSettled(getTask(deps.db, task_id!)?.status))),
-        );
-      }
-    };
-    const refuseNamingKept = async <T>(check: () => T | Promise<T>): Promise<T> => {
-      try {
-        return await refuseOnError(check);
-      } catch (err) {
-        if (keptCheckouts.length === 0) throw err;
-        throw new DomainError(`${err instanceof Error ? err.message : String(err)}\n\n${keptCheckouts.join("\n")}`);
-      }
-    };
     // 決着は後始末と同じく記録から導く(ADR 0113 決定3)
-    await refuseNamingKept(noteKept(() => redoOwedReleases(deps.db, target, deps.workspace?.name, clock.now(), (task) => teardownStep(deps.db, task.id).completion ?? false)));
+    await refuseOnError(() => redoOwedReleases(deps.db, target, deps.workspace?.name, clock.now(), (task) => teardownStep(deps.db, task.id).completion ?? false));
     // ADR 0373 決定7: 2回目の比較は merge back のやり直しの直前 —— どの選択肢も、後半の await の間に動いた ref を運ばない。やり直しが
     // fetch を待つなら、その await の後にもう一度比べてから `task/<id>` を読む(ADR 0370 決定1)
-    await refuseNamingKept(compare);
+    await refuseOnError(compare);
     // ADR 0492 決定4: 資源の故障で届かなかった merge back を撃ち直す —— conflict した書く先は飛ばして収束に残し、回答を拒まない
-    if (placeHasRepository(target.path)) await refuseNamingKept(() => redoMergeBacks(deps.db, target, deps.workspace?.name, deps.githubAuth, () => clock.now(), compare));
+    if (placeHasRepository(target.path)) await refuseOnError(() => redoMergeBacks(deps.db, target, deps.workspace?.name, deps.githubAuth, () => clock.now(), compare));
     // ADR 0369 決定7: checkout の削除は merge back の後 —— 消せずに拒んでも、次の回答が消し直す
-    await refuseNamingKept(noteKept(() => removeReleasedTaskCheckoutsOn(deps.db, value, deps.workspace?.name, clock.now())));
+    await refuseOnError(() => removeReleasedTaskCheckoutsOn(deps.db, target, deps.workspace?.name, clock.now()));
     // spec #3273 text B11: 外した値ごとに1行
-    const notices = [...kept.map(keptValueNotice), ...keptCheckouts];
+    const notices = kept.map(keptValueNotice);
     const notice = notices.length > 0 ? notices.join("\n") : undefined;
     // ADR 0485 決定2: 面接室の作り直しは root の取り置きの ref も消す(ADR 0481 決定4)—— root の取り置きの question を status の許す答えで
     // 閉じ、持っている checkout を手放す(回答と同じ transaction)。消すのは commit の後 —— 消し損ねは後始末の解放済みの掃除が消し直す

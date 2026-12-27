@@ -2,6 +2,7 @@ import { closeSync, constants, cpSync, fstatSync, lstatSync, mkdirSync, openSync
 import { basename, dirname, isAbsolute, join, posix, relative } from "node:path";
 import { parse as parseYaml, parseDocument as parseYamlDocument, stringify as stringifyYaml } from "yaml";
 import { CHECKOUT_SKILL_DIRS, TIDEPOOL_SKILLS_DIR } from "./instruction-files.js";
+import { NamedPlaceSideError } from "./named-place-side-error.js";
 import { type AgentDefinition, type AgentDefinitionCheck, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
 import { type CheckoutRead, gitTreeReader, parseAllowedSkillFrontmatter } from "./skill-frontmatter.js";
@@ -207,7 +208,7 @@ export function ownSkillNameOverlaps(
 
 /** ADR 0498 決定6: 重なり —— 保護ブランチの tree なら pickup の門の項で workspace の Quarantine にする。spawn の時点の tree では呼び手が
  *  `SpawnSkillNameOverlapError` に包む。 */
-export class SkillNameOverlapError extends Error {}
+export class SkillNameOverlapError extends NamedPlaceSideError {}
 /** ADR 0498 決定6(決定4 の形): spawn の時点で worker の版を作る tree の重なり —— 書き手に返せない、その task の失敗。門の経路の型と分けるのは、
  *  投げた場所で分類し保護ブランチの Quarantine を取り違えないため。 */
 export class SpawnSkillNameOverlapError extends Error {}

@@ -20,7 +20,7 @@ import {
   submoduleSource,
   WORK_COMPLETION,
 } from "./harness.js";
-import { keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo } from "./kept-work-fixture.js";
+import { heldEvents, keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0494 決定3: 門の無い解放は、記録が持てない入れ子の repo があれば task/<id> を動かさず作業を丸ごと取り置き、入れ子の worktree を
@@ -349,7 +349,7 @@ it.each([
   expect(git(s.ws.path, "show", `${nested}:mod/build.log`)).toBe("v2");
 });
 
-it("入れ子の repo の中に git が tree に持てない path があれば、黙って欠いた項目にせず、今の取り置けない作業の経路(task の失敗として checkout を残す)に入る", async () => {
+it("入れ子の repo の中に git が tree に持てない path があれば、黙って欠いた項目にせず、盤面が checkout を持つ", async () => {
   const s = await session();
   const before = s.namedTip();
   nestedRepo(join(s.place.path, "scaffold"));
@@ -360,9 +360,8 @@ it("入れ子の repo の中に git が tree に持てない path があれば�
   expect(s.namedTip()).toBe(before);
   expect(s.keptRefs()).toEqual([]);
   expect(existsSync(join(s.place.path, "scaffold", "git~1", "x"))).toBe(true);
-  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
-    expect.objectContaining({ reason: expect.stringContaining("git cannot hold scaffold/git~1/x in a tree") }),
-  ]);
+  expect(heldEvents(s.db, s.task.id)).toEqual([expect.objectContaining({ cause: "untreeable" })]);
+  expect(keptQuestions(s.db, s.task.id)[0]!.purpose).toContain("git cannot hold scaffold/git~1/x in a tree");
 });
 
 // #4693 / ADR 0494 決定1・3: checkout の中の linked worktree の段で外れた入れ子の repo も、同じ入れ子の worktree の項目に入る

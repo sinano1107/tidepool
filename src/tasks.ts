@@ -713,13 +713,11 @@ export function heldCheckoutTotals(db: Db): { count: number; bytes: number; at_l
   return { count: held.length, bytes: held.reduce((sum, { bytes }) => sum + bytes, 0), at_least: held.some(({ at_least }) => at_least) };
 }
 
-/** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
-export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldCheckouts(db, taskId).has(`${taskId} ${pickup}`);
+/** ADR 0485 決定2: 同じ pickup のやり直しにも、盤面が checkout を持った出口を引き継ぐ。 */
+export const heldExit = (db: Db, taskId: string, pickup: number) => heldCheckouts(db, taskId).get(`${taskId} ${pickup}`)?.exit;
 
-/** ADR 0393 決定1: 最後の session の checkout を開いた後に失われた event が刻まれた —— 作り直されて効かなくなっても読む。 */
-export function taskBranchLostAfterCheckoutOpened(db: Db, taskId: string): boolean {
-  return (latestEventOfTask(db, taskId, "task_branch_lost")?.id ?? 0) > (latestEventOfTask(db, taskId, "task_checkout_opened")?.id ?? 0);
-}
+/** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
+export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldExit(db, taskId, pickup) !== undefined;
 
 /** ADR 0276 決定4: 決着した受験者の最後の checkout は記録として残る —— 解放済みとも刻まず、解放を負いもしない。 */
 export function keepsCheckoutAsRecord(db: Db, task: Task): boolean {
@@ -743,6 +741,12 @@ function owesTaskCheckoutRelease(db: Db, task: Task): boolean {
 
 /** 取り置きの鍵の pickup(ADR 0481 決定4): 最後の checkout を開いた session の pickup の event id。pickup を通らずに開いた checkout には無い。 */
 export const releasePickup = (db: Db, taskId: string): number | undefined => latestEventOfTask(db, taskId, "task_picked_up", latestEventOfTask(db, taskId, "task_checkout_opened")?.id)?.id;
+
+/** `path` の task の checkout を開いた pickup の event id —— 後の pickup が別の checkout を開いていても変わらない。最後の checkout では `releasePickup` と同じ。 */
+export const checkoutPickup = (db: Db, taskId: string, path: string): number | undefined => {
+  const opened = listEvents(db, taskId).filter(({ payload }) => payload.kind === "task_checkout_opened" && payload.path === path).at(-1);
+  return opened && latestEventOfTask(db, taskId, "task_picked_up", opened.id)?.id;
+};
 
 /** pickup `pickup` の checkout の作業が写しの上限を超えて運べなかった(ADR 0477 決定6)。 */
 export const wasOverCopyLimit = (db: Db, taskId: string, pickup: number | undefined): boolean =>
@@ -787,12 +791,9 @@ export function tasksOwingReleaseOn(db: Db, name: string, defaultWorkspaceName: 
   return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => owesTaskCheckoutRelease(db, task));
 }
 
-/** 解放の着け先が `name` で、最後の session の checkout が解放済みの task(ADR 0369 決定7: 削除はその後に撃つ)。 */
+/** 解放の着け先が `name` で、解放済みの checkout を持った task(ADR 0369 決定7: 削除はその後に撃つ)。 */
 export function tasksReleasedOn(db: Db, name: string, defaultWorkspaceName: string | undefined): Task[] {
-  return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => {
-    const path = taskCheckoutPath(db, task.id);
-    return path !== undefined && taskCheckoutWasReleased(db, task.id, path);
-  });
+  return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => latestEventOfTask(db, task.id, "task_checkout_released") !== undefined);
 }
 
 /** この session の読み専用の checkout(ADR 0361 決定1): task の checkout と同じく後の pickup に越されていないもの。 */
@@ -1038,7 +1039,7 @@ function assertQuestionSpec(input: RegisterTaskInput): void {
     throw new DomainError("a question carries 1 to 4 items");
   }
   for (const item of items) {
-    const minOptions = kind?.kind === "quarantine" || kind?.kind === "recipient" || kind?.kind === "merge_back_workbench" || (kind?.kind === "failure" && item.options.length === 1 && item.options[0] === kind.cancel_option) ? 1 : 2;
+    const minOptions = kind?.kind === "quarantine" || kind?.kind === "recipient" || kind?.kind === "merge_back_workbench" || kind?.kind === "merge_back_failure" || (kind?.kind === "failure" && item.options.length === 1 && item.options[0] === kind.cancel_option) ? 1 : 2;
     if (whyBlank(item.title)) throw new DomainError("a question item carries a title");
     if (item.detail !== undefined && whyBlank(item.detail)) throw new DomainError("a supplied question detail cannot be blank");
     // 理由 question は自由記述だけ(ADR 0310 決定7)、取り置きの question の答えは読む時に導く(ADR 0481 決定5)—— quarantine の
@@ -2304,8 +2305,14 @@ const keptWorkContext = (context: string) =>
 /** ADR 0481 決定5: a gateless release kept `task`'s work beyond its task branch —— one question in the board's name as `task`'s child,
  *  whatever the release's path. The derived held blocks `task` and the children it delegated; `task`'s status stays as it is (a settled
  *  task takes it too, like a settled task's issue version question). `title` and `context` say what was kept and why (ADR 0491 決定5 —— work
- *  the completion gate refuses is kept too); the item carries no options —— the answer is derived (`keptWorkAnswers`). */
+ *  the completion gate refuses is kept too); the item carries no options —— the answer is derived (`keptWorkAnswers`). A release that keeps more
+ *  under the same pickup rewrites the open question, which then names every ref under it (ADR 0506 決定1・7). */
 export function raiseKeptWorkQuestion(db: Db, task: Task, pickup: number, title: string, context: string, now: Date): void {
+  const open = listChildren(db, task.id).find((child) => child.question_kept_pickup === pickup && !isSettled(child.status));
+  if (open) {
+    rewriteKeptWorkQuestion(db, open.id, title, context);
+    return;
+  }
   registerQuestionChild(db, task, {
     context: keptWorkContext(context),
     questions: [{ title, options: [] }],
@@ -4785,6 +4792,54 @@ function parentOrOriginSql(taskRef: string): string {
   return `COALESCE(${taskRef}.parent_id, ${taskRef}.origin_task_id)`;
 }
 
+/** `idRef` at depth 0 and above it, nearest first, the tasks it is reached from on the delegation side —— `delegatedChildSql`, the edge held follows
+ *  down, walked up. */
+function delegationLineSql(idRef: string): string {
+  return `WITH RECURSIVE line(id, depth) AS (
+      SELECT ${idRef}, 0
+      UNION ALL SELECT upper.id, line.depth + 1 FROM line JOIN tasks lower ON lower.id = line.id
+        JOIN tasks upper ON upper.id = ${parentOrOriginSql("lower")} AND ${delegatedChildSql("upper.id", "lower")})`;
+}
+
+/** ADR 0528 決定4: the tasks whose issues' dependencies hold `idRef` back, nearest first —— itself, and for the work of a plan its ancestors on the
+ *  delegation side. An issue with no recorded repo is never read (ADR 0430 決定2). */
+function dependencyOwnersSql(idRef: string, columns = "owner.id"): string {
+  return `${delegationLineSql(idRef)} SELECT ${columns} FROM line JOIN tasks owner ON owner.id = line.id
+    WHERE owner.issue_repo IS NOT NULL
+      AND (line.depth = 0 OR (${unsettledSql("owner.status")} AND ${planWorkSql(idRef)})) ORDER BY line.depth`;
+}
+
+/** A task whose issue's dependencies the board reads, with the repo recorded for that issue. */
+export type DependencyOwner = Task & { github_issue_number: number; issue_repo: string };
+
+/** `dependencyOwnersSql` for one task —— what pickup's gate, its watch and the lists the human surface shows all start from. */
+export function dependencyOwners(db: Db, taskId: string): DependencyOwner[] {
+  const rows = db.prepare(dependencyOwnersSql("@taskId", "owner.id, owner.issue_repo")).all({ taskId }) as Array<Pick<DependencyOwner, "id" | "issue_repo">>;
+  return rows.map(({ id, issue_repo }) => ({ ...(getTask(db, id) as Task & { github_issue_number: number }), issue_repo }));
+}
+
+/** The tasks `taskId` is reached from on the delegation side (ADR 0384 決定4), nearest first. */
+export function delegationAncestorIds(db: Db, taskId: string): string[] {
+  return db.prepare(`${delegationLineSql("@taskId")} SELECT id FROM line WHERE depth > 0 ORDER BY depth`).pluck().all({ taskId }) as string[];
+}
+
+/** The unsettled work of `taskId`'s plan, which it waits for (ADR 0384 決定4): its decomposition children and the roots it placed. */
+export function unsettledPlanWork(db: Db, taskId: string): Task[] {
+  const ids = db
+    .prepare(
+      `SELECT c.id FROM tasks c WHERE ${delegatedChildSql("@taskId", "c")} AND ${unsettledSql("c.status")} AND c.type <> 'question'
+         AND (c.origin_task_id IS NOT NULL OR ${awaitedChildSql("c")}) ORDER BY c.sort_key`,
+    )
+    .pluck()
+    .all({ taskId }) as string[];
+  return ids.map((id) => getTask(db, id)!);
+}
+
+/** All tasks for an issue, newest first, across workspaces. The record keeps a GitHub repo in lower case; GitHub names it as typed. */
+export function taskIdsOfIssue(db: Db, repo: string, number: number): string[] {
+  return db.prepare("SELECT id FROM tasks WHERE issue_repo = ? COLLATE NOCASE AND github_issue_number = ? ORDER BY rowid DESC").pluck().all(repo, number) as string[];
+}
+
 /** The fields a human may overwrite on a registered task (issue #130,
  *  GLOSSARY.md's Edit). Deliberately a subset of RegisterTaskInput: `type`,
  *  `parent_id`, and `github_issue_number` are absent because they are not
@@ -5272,6 +5327,8 @@ export function nextCatchUpReceiver(db: Db, rootId: string, protectedRef: string
 
 /** 根の解き手と印を数え始める event id —— 区切りを閉じる push(`pr_opened`・`pr_branch_pushed`)か、根の着地が `task/<root>` へ取り込んだ作業台
  *  (保護ブランチを運ぶ追いつきの作業台か、`merge` 回答の取り込み)か、根の作業台の question を外の観測で閉じたこと(`conflict_settled_outside_observed`)。
+ *  ADR 0503 決定5: 依存を運ぶ conflict の区切りは、求めた commit が届けば閉じる —— 次の `dependency_required` は前の commit が届いてからだけ書かれ、持ち主は
+ *  届くまで完了しないので、この2つの event が届いたことの記録になる。
  *  ADR 0482 決定5・11: 託した question の `take in` も区切りを閉じる。ADR 0401: ref が進んで取り込みの event が無いときも、答え直しが question を閉じる。 */
 function countStart(db: Db, rootId: string, protectedRef: string): number {
   return db
@@ -5281,7 +5338,7 @@ function countStart(db: Db, rootId: string, protectedRef: string): number {
           WHERE task_id = @root AND kind = 'conflict_fell_to_workbench' AND json_type(payload, '$.question_id') = 'text'
        )
        SELECT COALESCE(MAX(id), 0) FROM events
-        WHERE (task_id = @root AND kind IN ('pr_opened', 'pr_branch_pushed'))
+        WHERE (task_id = @root AND kind IN ('pr_opened', 'pr_branch_pushed', 'dependency_required', 'task_completed'))
            OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
                AND (json_extract(payload, '$.carried') = @protectedRef OR json_extract(payload, '$.entry') = 'landing_merge'
                  OR json_extract(payload, '$.carried') IN (
@@ -5771,12 +5828,12 @@ export function taskIsStopped(db: Db, taskId: string, stopped: ResourceStops, de
 }
 
 /** pickup で GitHub を読む task(ADR 0328 決定2): issue-backed task と、issue-backed の親(または分解元)を持つ task と、統合レビューの段を
- *  たどったレビュー対象が issue-backed な task(ADR 0458 決定4)。参照の有無で引くので、GitHub を読まない材料つきの RCA 子も入る ——
- *  streak 中の過剰除外として受け入れ、述語に材料の有無を持ち込まない。
+ *  たどったレビュー対象が issue-backed な task(ADR 0458 決定4)と、委譲の側の祖先の issue の依存を読む task(ADR 0528 決定4)。参照の有無で
+ *  引くので、GitHub を読まない材料つきの RCA 子も入る —— streak 中の過剰除外として受け入れ、述語に材料の有無を持ち込まない。
  *  `@excludeGitHubReading` が立つ間だけ効く。pickup(`nextSlotTask`)と skipped 表示(`listQueue`)はこの1本を通る。 */
 function gitHubReadingSql(taskRef: string): string {
   return `(@excludeGitHubReading AND EXISTS (SELECT 1 FROM tasks p WHERE p.github_issue_number IS NOT NULL
-             AND p.id IN (${taskRef}.id, ${parentOrOriginSql(taskRef)}, ${reviewTargetSql(taskRef)})))`;
+             AND (p.id IN (${taskRef}.id, ${parentOrOriginSql(taskRef)}, ${reviewTargetSql(taskRef)}) OR p.id IN (${dependencyOwnersSql(`${taskRef}.id`)}))))`;
 }
 
 /** task が依存する場所の名前(ADR 0368 決定3・4 / ADR 0273 追記)。
@@ -6215,7 +6272,8 @@ export function listBoard(
  *  frozen by **a reason of its own** — its execution workspace or agent under
  *  quarantine (issue #26 / ADR 0012), its agent's provider under authentication
  *  quarantine (ADR 0097 決定2), every one of its entries excluded (ADR 0110
- *  決定3), or the allotment stop its own session raised (ADR 0477 決定6). Board-wide halts are not row properties and never reach here: the queue read's
+ *  決定3), or the allotment stop its own session raised (ADR 0477 決定6). A wait for a dependency is read from
+ *  GitHub, so `readQueue` adds it to these rows (ADR 0528 決定8). Board-wide halts are not row properties and never reach here: the queue read's
  *  envelope answers them once with `boardHalts` (ADR 0068 決定4). `skipped` is
  *  display-only and queue-view-only (GLOSSARY.md's Quarantine) — it never
  *  reaches `listBoard`/`presentTask`, so the board keeps showing plain `todo`

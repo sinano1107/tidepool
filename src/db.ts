@@ -448,6 +448,8 @@ function initializeDb(db: Db): void {
     -- ADR 0098: a Provider probe is one observation with zero or more
     -- account/model windows.  model is stored as the empty string so the
     -- compound key stays unique for the account-wide window in SQLite.
+    -- ADR 0530 決定1: only observed facts are stored; whether a window is
+    -- closed is derived at each read.
     CREATE TABLE IF NOT EXISTS provider_usage_observations (
       provider     TEXT PRIMARY KEY CHECK (provider IN ('anthropic', 'moonshot', 'openai')),
       status       TEXT NOT NULL CHECK (status IN ('observed', 'unauthorized', 'unobservable', 'absent')),
@@ -463,8 +465,6 @@ function initializeDb(db: Db): void {
       used_percent   INTEGER,
       duration_ms    INTEGER,
       resets_at      TEXT,
-      throttled      INTEGER NOT NULL,
-      resumes_at     TEXT,
       PRIMARY KEY (provider, window, model)
     );
     -- ADR 0110 決定3 / ADR 0114 決定2: 実行設定の表 —— モデル分類の行(この model は

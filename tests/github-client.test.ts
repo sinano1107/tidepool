@@ -744,29 +744,38 @@ it("viewIssue は closed の issue とコメントの node id を返し、信頼
 });
 
 const waitingOn = async (nodes: unknown[], blockedBy: number, target?: unknown) => {
-  const issue = { issueDependenciesSummary: { blockedBy }, blockedBy: { nodes } };
+  const issue = { state: "OPEN", issueDependenciesSummary: { blockedBy }, blockedBy: { nodes } };
   await fakeGhIssueRead([{ data: { repository: { issue } } }], {}, 0, undefined, { stdout: JSON.stringify({ data: { node: { duplicateOf: target } } }) });
   return ghClient(await makeAuth()).waitingOn({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" });
 };
 
-it("依存は開いた相手と一覧に出ない開いた相手を数え、閉じた相手は数えない", async () => {
+it("依存は開いた相手と一覧に出ない開いた相手を数え、閉じた相手は成果を運ぶために閉じた時刻を返す", async () => {
   expect(await waitingOn([
-    { state: "OPEN", url: "https://github.com/acme/widget/issues/1" },
+    { state: "OPEN", number: 1, repository: { nameWithOwner: "acme/other" } },
     { state: "CLOSED", stateReason: "NOT_PLANNED" },
-    { state: "CLOSED", stateReason: "COMPLETED" },
-  ], 2)).toEqual([{ kind: "issue", url: "https://github.com/acme/widget/issues/1" }, { kind: "unreadable" }]);
+    { state: "CLOSED", stateReason: "COMPLETED", number: 3, repository: { nameWithOwner: "acme/widget" }, closedAt: "2026-12-26T01:00:00Z" },
+  ], 3)).toEqual([{ kind: "issue", repo: "acme/other", number: 1 }, { kind: "issue", repo: "acme/widget", number: 3, closedAt: "2026-12-26T01:00:00Z" }, { kind: "unreadable" }, { kind: "unreadable" }]);
 });
 
 it("依存は重複の指す開いた相手を待ち、重複の輪は読めない相手として待つ", async () => {
   const duplicate = { id: "A", state: "CLOSED", stateReason: "DUPLICATE" };
-  const target = { id: "B", state: "OPEN", url: "https://github.com/acme/widget/issues/2" };
-  expect(await waitingOn([duplicate], 0, target)).toEqual([{ kind: "issue", url: target.url }]);
+  const target = { id: "B", state: "OPEN", number: 2, repository: { nameWithOwner: "acme/widget" } };
+  expect(await waitingOn([duplicate], 0, target)).toEqual([{ kind: "issue", repo: "acme/widget", number: 2 }]);
   expect(await waitingOn([duplicate], 0, duplicate)).toEqual([{ kind: "unreadable" }]);
   expect(await waitingOn([duplicate], 0, { state: "CLOSED", stateReason: "COMPLETED" })).toEqual([]);
 });
 
+it("自分が閉じた issue の依存の読みは、本文の読みと同じ閉じた issue の失敗になる", async () => {
+  const issue = { state: "CLOSED", issueDependenciesSummary: { blockedBy: 1 }, blockedBy: { nodes: [] } };
+  await fakeGhIssueRead([{ data: { repository: { issue } } }]);
+  const read = ghClient(await makeAuth()).waitingOn({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" });
+
+  await expect(read).rejects.toMatchObject({ name: "IssueGoneError", reason: "closed" });
+});
+
 it("依存の重複の指す先だけが読めないときは待ち、GitHub の障害は投げる", async () => {
   const issue = {
+    state: "OPEN",
     issueDependenciesSummary: { blockedBy: 0 },
     blockedBy: { nodes: [{ id: "A", state: "CLOSED", stateReason: "DUPLICATE" }] },
   };

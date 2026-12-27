@@ -202,6 +202,12 @@ export function usagePanelText(w: {
   );
 }
 
+/** `ClaudeDraftClient` の使用量の口のうち、読み直しが起きないはずの盤面(記録が無いか `observed`)のもの —— 読み直せば落ちる(ADR 0530 決定3)。 */
+export const noUsageReread = {
+  now: () => new Date(),
+  rereadUsage: (): Promise<void> => Promise.reject(new Error("this board must not re-read usage")),
+};
+
 /** ペース基準 (ADR 0030) の「健全」は now に相対 — 経過割合はリセット時刻から
  *  逆算されるため、固定の panel 文字列は clock の前進でいずれ逆算不整合
  *  (fail-closed)に化ける。checkUsage のたびに now から生成することで、
@@ -1079,8 +1085,18 @@ export class FakeGitHubClient implements GitHubClient {
     return issue;
   }
 
-  async waitingOn(_ref: IssueReadRef): Promise<WaitingOn[]> {
-    return [];
+  private readonly dependencies = new Map<number, WaitingOn[] | Error>();
+
+  /** Scripts what issue `number` waits for from here on, or the failure of reading it; an unscripted issue waits for nothing. */
+  scriptWaitingOn(number: number, answer: WaitingOn[] | Error): void {
+    this.dependencies.set(number, answer);
+  }
+
+  async waitingOn(ref: IssueReadRef): Promise<WaitingOn[]> {
+    const answer = this.dependencies.get(ref.number) ?? [];
+    if (answer instanceof Error) throw answer;
+    if (this.issues.get(ref.number)?.state === "closed") throw new IssueGoneError(ref, "closed");
+    return answer;
   }
 
   async getIssueWithState(ref: IssueRef): Promise<Issue & { state: "open" | "closed" }> {

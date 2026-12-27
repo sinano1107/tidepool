@@ -38,7 +38,7 @@ import { garbage } from "./broken-ref.js";
 import { FakeAttributionClient, FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
 import { commitWork, completeAtGate, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
-import { worktreeSetAsides } from "./kept-work-fixture.js";
+import { failureQuestionOf, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // 出題の写しと面接室の開き方(ADR 0273 決定1・3)、root と受験者の task の checkout(ADR 0356 決定1・2 / ADR 0276)。
@@ -763,18 +763,20 @@ it("解放は読み専用の checkout とその番地の親を消し、解放の
   db.close();
 });
 
-it("決着が task の失敗で task の checkout を残す解放でも、読み専用の checkout は消える(issue #3105 の spec / ADR 0356 決定2)", async () => {
+it("ブランチの失われた read-only の task の解放は、残り物を取り置かずに task の checkout も読み専用の checkout も消し、failure question を立てる(ADR 0463 決定2 / ADR 0485 決定1)", async () => {
   const db = openDb(":memory:");
   const { workspace, audit, place, read } = await auditPickedUp(db);
-  // 旧: 監査の checkout の branch を消して読めなくした。ADR 0463 決定2 の後、read-only の type の解放は読めない checkout を記録して消す ——
-  // checkout を残す失敗は失われた ref の検査(ADR 0393 決定1)
+  writeFileSync(join(place.path, "notes.txt"), "the audit's notes\n");
   appendEvent(db, { taskId: audit.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_branch_lost", sha: git(workspace.path, "rev-parse", `task/${audit.id}`) }, at: NOW });
 
   releaseWorkspace(db, place, audit, NOW);
 
-  expect(listEvents(db, audit.id).map((e) => e.kind)).toContain("task_checkout_release_failed");
-  expect(existsSync(place.path)).toBe(true);
+  const kinds = listEvents(db, audit.id).map((e) => e.kind);
+  expect(kinds).toEqual(expect.arrayContaining(["task_checkout_read_only_residue", "task_checkout_released"]));
+  expect(kinds).not.toContain("task_checkout_beyond_branch_kept");
+  expect(existsSync(place.path)).toBe(false);
   expect(existsSync(read)).toBe(false);
+  expect(failureQuestionOf(db, audit.id)!.purpose).not.toContain("kept-work question");
   db.close();
 });
 

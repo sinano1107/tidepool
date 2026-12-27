@@ -8,10 +8,11 @@ export interface QueueItemProps {
   /** 1-based queue position. */
   position?: number;
   task?: { id?: string; title?: string; assignee?: string; assigneeIcon?: string; risk?: boolean };
-  /** This row's own resource cannot take it right now — dashed, with the skip label on a second line. */
+  /** A reason of this row's own keeps it from being picked up right now — a stopped resource, or something it
+   *  waits for, such as a dependency. Dashed, with the skip label under the first line. */
   skipped?: boolean;
-  /** Optional reason appended after `skipped ·` on the skip label's own second
-   *  line. Omit it when the reason already lives elsewhere on the screen; the
+  /** Optional reason appended after `skipped ·` on the skip label, which wraps
+   *  when the reason is long. Omit it when the reason already lives elsewhere on the screen; the
    *  row then just says `skipped` rather than claiming a cause it doesn't know. */
   skipReason?: string;
   /** This row waits on an ancestor's open question (held), named by this reason —
