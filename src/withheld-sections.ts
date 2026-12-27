@@ -1,5 +1,5 @@
 import { parse as parseYaml } from "yaml";
-import { boardGit, entryAt, gitTextWithoutHistoryOverrides, type InstructionPlace, instructionTreeAt } from "./git.js";
+import { entryAt, gitTextWithoutHistoryOverrides, type InstructionPlace, instructionTreeAt } from "./git.js";
 import { instructionFilePathTest, WORKER_INSTRUCTIONS_PATH, withholdSections } from "./instruction-files.js";
 import { NamedPlaceSideError } from "./named-place-side-error.js";
 import { tryRead } from "./unattended-failure.js";
@@ -20,12 +20,16 @@ export class SpawnWithheldSectionsMismatchError extends Error {}
 /** 節を落とした1つの file: tree の mode、落とした後の本文、落とした見出しの名指し。 */
 type WithheldFile = { path: string; mode: string; body: string; headings: string[] };
 
+/** 宣言と名指した file を tree から空白を落とさずに読む git —— 記録の読みか、まだ運んでいない写しの有界の読み(ADR 0364 決定3)。 */
+type TreeText = (repo: string, ...args: string[]) => string;
+const literally = (read: TreeText): TreeText => (repo, ...args) => read(repo, "--literal-pathspecs", ...args);
+
 /** ADR 0493 決定2: path は tree の regular file で、その途中にも symlink が無い —— 盤面は symlink を辿って書かない。 */
-function regularFileAt(repo: string, commit: string, path: string, fail: (reason: string) => never): { mode: string; sha: string } | undefined {
+function regularFileAt(repo: string, commit: string, path: string, fail: (reason: string) => never, read: TreeText): { mode: string; sha: string } | undefined {
   const parts = path.split("/");
   for (let depth = 1; depth <= parts.length; depth++) {
     const prefix = parts.slice(0, depth).join("/");
-    const entry = entryAt(repo, commit, prefix);
+    const entry = entryAt(repo, commit, prefix, literally(read));
     if (!entry) return undefined;
     if (entry.mode === "120000") fail(`${prefix} is a symlink — the board does not write through symlinks`);
     const last = depth === parts.length;
@@ -42,7 +46,7 @@ function regularFileAt(repo: string, commit: string, path: string, fail: (reason
  *  `conflicts` は `commit` が進行中の merge の結果のとき conflict した path。ADR 0531 決定3: その指示の file からは節を落とさず本文も見出しも読まず、
  *  `conflicted` に返す —— 落とせば印が途中で切れて解けない。 */
 export function withheldSectionsPlan(
-  place: InstructionPlace, commit: string, repair?: string, conflicts: readonly string[] = [],
+  place: InstructionPlace, commit: string, repair?: string, conflicts: readonly string[] = [], read: TreeText = gitTextWithoutHistoryOverrides,
 ): { declaration: string; files: WithheldFile[]; conflicted?: string[] } | undefined {
   const fail = (reason: string, path?: string): never => {
     throw new WithheldSectionsMismatchError(
@@ -53,11 +57,13 @@ export function withheldSectionsPlan(
   };
   // ADR 0531 決定4: 片側が消した conflict は印を残さず、読める宣言に見える —— 本文でなく conflict した path で拒む
   if (conflicts.includes(WORKER_INSTRUCTIONS_PATH)) fail("it has merge conflicts");
-  const declaration = regularFileAt(place.path, commit, WORKER_INSTRUCTIONS_PATH, fail);
+  const declaration = regularFileAt(place.path, commit, WORKER_INSTRUCTIONS_PATH, fail, read);
   if (!declaration) return undefined;
+  // try の外で読む —— git の失敗と上限超過を YAML の誤りと言わない
+  const text = read(place.path, "cat-file", "blob", declaration.sha);
   let parsed: unknown;
   try {
-    parsed = parseYaml(gitTextWithoutHistoryOverrides(place.path, "cat-file", "blob", declaration.sha));
+    parsed = parseYaml(text);
   } catch (error) {
     return fail(`it is not valid YAML (${error instanceof Error ? error.message : String(error)})`);
   }
@@ -70,7 +76,7 @@ export function withheldSectionsPlan(
       fail(`the entry for ${path} is not a list of headings`);
     }
   }
-  const isInstructionFile = instructionFilePathTest({ declared: place.instruction_paths, trees: [instructionTreeAt(place.path, commit, boardGit)] });
+  const isInstructionFile = instructionFilePathTest({ declared: place.instruction_paths, trees: [instructionTreeAt(place.path, commit, literally(read))] });
   const conflicted: string[] = [];
   const files = declared.flatMap(([path, headings]: [string, string[]]): WithheldFile[] => {
     const failAt = (reason: string): never => fail(reason, path);
@@ -80,8 +86,8 @@ export function withheldSectionsPlan(
       if (headings.length > 0) conflicted.push(path);
       return [];
     }
-    const entry = regularFileAt(place.path, commit, path, failAt) ?? failAt(`it names ${path}, which is not in the tree`);
-    const { body, results } = withholdSections(gitTextWithoutHistoryOverrides(place.path, "cat-file", "blob", entry.sha), headings);
+    const entry = regularFileAt(place.path, commit, path, failAt, read) ?? failAt(`it names ${path}, which is not in the tree`);
+    const { body, results } = withholdSections(read(place.path, "cat-file", "blob", entry.sha), headings);
     for (const result of results) {
       if (result.dropped) continue;
       const name = JSON.stringify(result.name);
@@ -94,9 +100,9 @@ export function withheldSectionsPlan(
 }
 
 /** `commit` の tree で宣言が合わない理由と、理由が言う名指した file。合えば(宣言が無いときも)undefined。 */
-function mismatchAt(place: InstructionPlace, commit: string): { reason: string; path?: string } | undefined {
+export function withheldSectionsMismatchAt(place: InstructionPlace, commit: string, read?: TreeText): { reason: string; path?: string } | undefined {
   try {
-    withheldSectionsPlan(place, commit);
+    withheldSectionsPlan(place, commit, undefined, [], read);
     return undefined;
   } catch (error) {
     if (error instanceof WithheldSectionsMismatchError) return { reason: error.reason, path: error.path };
@@ -126,8 +132,8 @@ export function ownWithheldSectionsMismatch(
   const named = new Set([WORKER_INSTRUCTIONS_PATH, ...declaredPaths(place.path, base), ...declaredPaths(place.path, tip)]);
   const touched = new Set(delta.map(({ path }) => path).filter((path) => named.has(path)));
   if (touched.size === 0) return undefined;
-  const mismatch = mismatchAt(place, tip);
-  if (mismatch === undefined || mismatchAt(place, base) !== undefined) return undefined;
+  const mismatch = withheldSectionsMismatchAt(place, tip);
+  if (mismatch === undefined || withheldSectionsMismatchAt(place, base) !== undefined) return undefined;
   const broken = [WORKER_INSTRUCTIONS_PATH, ...(mismatch.path === undefined ? [] : [mismatch.path])].filter((path) => touched.has(path));
   return broken.length > 0 && writtenByTask(broken).length > 0 ? mismatch.reason : undefined;
 }
