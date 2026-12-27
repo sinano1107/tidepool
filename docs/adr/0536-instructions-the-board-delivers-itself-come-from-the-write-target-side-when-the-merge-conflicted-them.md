@@ -16,7 +16,9 @@
    conflict していない指示は、ADR 0531 決定1 のとおり merge の結果から届ける。
 4. **書く先の側から届けた root の指示の file からは、節を落とさない。** 節の宣言は merge の結果のもので、書く先の側の版と見出しが合うとは
    限らない。その解き手に節が見えることは、ADR 0531 決定3 で受け入れている。
-5. **代えたことを spawn の記録に残す。** checkout の版と届いた版が違うので、何に従ったかを後から辿るには記録が要る。
+5. **代えたことを spawn の記録に残し、解き手にも1文で知らせる。** checkout の版と届いた版が違うので、何に従ったかを後から辿るには記録が要る。
+   解き手には、代えた path と、届けた本文が merge を始める前の自分のブランチの版であることを伝え、0件なら文を入れない(review の置き換えを
+   知らせる ADR 0448 決定5 と同じ形)。見出しが名乗る path の file は印の付いた別の中身で、届いた本文は conflict の答えではないからである。
 
 書く先の側を選ぶのは、spawn の線([ADR 0448](0448-a-worker-follows-only-instruction-files-a-trusted-writer-wrote-a-spawn-line-checks-the-checkout-and-only-instruction-maintainers-change-them.md) 決定1)がどの解き手でも確かめた版だからである。相手側は、保護ブランチなら信頼できるが、merge back の子の
 ブランチなら線が見ていない(#5253)。書く先の側は相手側より古いことがあるが、効くのは conflict を解く間だけで、解決の内容は決めない。
