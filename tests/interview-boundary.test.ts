@@ -1180,7 +1180,7 @@ it("root の worktree に厳しい検査が拒む .gitmodules があれば、出
   expect(await posedRecord(root.id)).toEqual({ events: [], examinees: [] });
 });
 
-it("受験者の complete_task は実環境の名前が registry から消えても(drift)面接室へ書いて通る —— 面接室の task/<id> に tip を記録して done にし、drift のままの後始末は checkout を記録として残し、Quarantine を立てない(ADR 0363 決定1〜3 の Status 追記 / ADR 0356 決定1 / ADR 0276 決定4)", async () => {
+it("受験者の complete_task は実環境の名前が registry から消えても(drift)面接室へ書いて通る —— 面接室の task/<id> に tip を記録して done にし、drift のままの後始末は checkout を解放し、Quarantine を立てない(ADR 0363 決定1〜3 の Status 追記 / ADR 0356 決定1 / ADR 0485 決定1)", async () => {
   const workspace = await makeWorkspace("reef");
   const other = await makeWorkspace("other");
   const registry = driftable(workspace, other);
@@ -1199,13 +1199,13 @@ it("受験者の complete_task は実環境の名前が registry から消えて
 
   expect(completed.isError).toBeFalsy();
   expect((await api(t.baseUrl, "GET", `/api/tasks/${childId}`)).json.status).toBe("done");
-  expect(git(roomOf(root.id), "rev-parse", `task/${childId}`)).toBe(git(checkout, "rev-parse", "HEAD"));
+  expect(git(roomOf(root.id), "show", `task/${childId}:probe.txt`)).toBe("probe");
   // 再開した root の pickup は実環境の drift を観測する門(ADR 0363 決定1〜3 の Status 追記)—— 空いた枠は別の workspace の task に拾わせる
   await api(t.baseUrl, "POST", `/api/tasks/${waiting.id}/move`, { after: null });
   t.containers.fireEmpty(String(sessionId(t.db, childId)));
   await vi.waitFor(() => expect(t.worker.started.at(-1)!.id).toBe(waiting.id));
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();
-  expect(existsSync(checkout)).toBe(true);
+  expect(existsSync(checkout)).toBe(false);
   expect((await questions(t)).filter((q: any) => q.question_quarantine_kind === "workspace")).toEqual([]);
 });
 
@@ -1267,7 +1267,7 @@ it("受験者の escalate 後、実環境の drift で次の受験者は一度�
   expect(quarantines.map((q) => q.question_quarantine_value)).toEqual([workspace.name]);
 });
 
-it("実環境が drift したまま再起動しても、決着した受験者の後始末は面接室の記録と checkout を残す(issue #3144 / ADR 0363 決定1〜3 の Status 追記)", async () => {
+it("実環境が drift したまま再起動しても、決着した受験者の後始末は答案を面接室に残して checkout を消す(issue #3144 / ADR 0363 決定1〜3 の Status 追記 / ADR 0485 決定1)", async () => {
   const workspace = await makeWorkspace("reef");
   const other = await makeWorkspace("other");
   const { registry, resolveWorkspace } = boundedInterviewDrift(workspace, other);
@@ -1293,7 +1293,7 @@ it("実環境が drift したまま再起動しても、決着した受験者の
   await vi.waitFor(() => expect(t.worker.started.at(-1)?.id).toBe(waiting.id));
   expect((await api(t.baseUrl, "GET", `/api/tasks/${first}`)).json.status).toBe("done");
   expect(git(room, "show", `task/${first}:probe.txt`)).toBe("probe");
-  expect(existsSync(checkout)).toBe(true);
+  expect(existsSync(checkout)).toBe(false);
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${first}/events`)).json;
   expect(events.map((e: any) => e.kind)).toContain("task_checkout_written_after_completion");
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();

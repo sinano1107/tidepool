@@ -19,7 +19,7 @@ import {
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
-import { beforeRead, commitWork, completeAsEarlierVersion, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, seedTaskBranch, shimGit } from "./harness.js";
+import { beforeRead, commitWork, completeAsEarlierVersion, completedInterviewRoot, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, seedTaskBranch, shimGit } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, loseTaskBranch, worktreeSetAsides } from "./kept-work-fixture.js";
 
 // Where the teardown's release sends each kind of failure, for the cells of the failure table (ADR 0522) no other test covers. This pins today's
@@ -149,13 +149,13 @@ it("運び終えた後の段が落ちれば、型に依らず workspace の Quar
   }
 });
 
-// ADR 0359 決定3・5. What lags for the host failure is ADR 0485 決定1 (#4538)
-it("門を通った完了の解放が、checkout を読む途中で読めない checkout でない失敗に当たれば、観測を残さずに workspace の Quarantine になる", async () => {
+// ADR 0359 決定3・5
+it("門を通った完了の解放が、checkout を読む途中で名前の場所の側の失敗か型の無い失敗に当たれば、観測を残さずに workspace の Quarantine になる", async () => {
   const picked = await pickedUp("release-observation-failure");
   const { db, task, place } = picked;
   const scene = { ...picked, task: completeOnTaskBranch(db, task, "deckhand", NOW) };
 
-  for (const failure of [HOST, NAMED_PLACE, GIT_TOOL, BUG]) {
+  for (const failure of [NAMED_PLACE, GIT_TOOL, BUG]) {
     thenTakenBack(db, () => {
       failRead(db, "review_instruction_replacement", failure);
       releaseWorkspace(db, place, scene.task, NOW, false, undefined, undefined, true);
@@ -164,16 +164,39 @@ it("門を通った完了の解放が、checkout を読む途中で読めない 
   }
 });
 
-it("門を通った完了の解放が写しを作る一時 dir を持てなければ、workspace の Quarantine になり、checkout を残す", async () => {
+it("門を通った完了の解放が写しを作る一時 dir を持てなければ、「読めない」観測を残して checkout を消し、workspace の Quarantine にしない(ADR 0485 決定1)", async () => {
   const picked = await pickedUp("release-observation-host");
   const { db, named, task, place } = picked;
-  const scene = { ...picked, task: completeOnTaskBranch(db, task, "deckhand", NOW) };
+  const completed = completeOnTaskBranch(db, task, "deckhand", NOW);
   vi.stubEnv("TMPDIR", join(named.path, "missing-temp-directory"));
   onTestFinished(() => { vi.unstubAllEnvs(); });
 
-  releaseWorkspace(db, place, scene.task, NOW, false, undefined, undefined, true);
+  releaseWorkspace(db, place, completed, NOW, false, undefined, undefined, true);
 
-  expectOwed(scene, "missing-temp-directory");
+  expect(checkoutEvents(picked)).toEqual([
+    { kind: "task_checkout_written_after_completion", path: place.path, observation: "unreadable", reason: expect.stringContaining("missing-temp-directory") },
+    expect.objectContaining({ kind: "task_checkout_released" }),
+  ]);
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  expect(keptQuestions(db, task.id)).toEqual([]);
+  expect(existsSync(place.path)).toBe(false);
+});
+
+// The first read of the checkout's work fails; the set-aside of the worktree has a budget of its own
+it("門の無い完了の解放は、起点の全部を取る段が host の失敗で落ちれば、Quarantine にせず worktree を取り置いて checkout を消す(ADR 0485 決定1)", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => void db.close());
+  const { root, room, place } = await completedInterviewRoot(db, "release-gateless-host", NOW);
+  writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+  vi.spyOn(CopyBudget.prototype, "takeFiles").mockImplementationOnce(() => { throw HOST; });
+
+  releaseWorkspace(db, place, root, NOW, false, undefined, undefined, true);
+  vi.restoreAllMocks();
+
+  expect(quarantineQuestion(db, "workspace", room.name)).toBeUndefined();
+  expect(git(room.path, "show", `${worktreeSetAsides(db, root.id)[0]!.refs[0]!.ref}:wip.txt`)).toBe("in progress");
+  expect(keptQuestions(db, root.id)).toHaveLength(1);
+  expect(existsSync(place.path)).toBe(false);
 });
 
 // ADR 0463 決定2

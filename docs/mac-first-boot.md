@@ -150,7 +150,8 @@ The installer creates the VM with 8 GiB of memory and does not change a VM that 
 `MEMORY` column of `limactl list` shows what yours has. With less, a worker session is more likely to
 outgrow its share of the VM's memory. The board then ends that session, stops picking up tasks, and asks
 a question titled `a worker session reached its limit — pickup is stopped`. To raise the limit, pick a size
-in GiB that is larger than the `MEMORY` column shows now and smaller than your Mac's own memory. Stop the
+in GiB that is larger than the `MEMORY` column shows now and leaves enough of your Mac's own memory for
+everything else you run: the VM gives back little of the memory it has once used until you stop it. Stop the
 board, then run this on the Mac with your size in place of `12`:
 
 ```bash

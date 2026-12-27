@@ -719,22 +719,17 @@ export const heldExit = (db: Db, taskId: string, pickup: number) => heldCheckout
 /** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
 export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldExit(db, taskId, pickup) !== undefined;
 
-/** ADR 0276 決定4: 決着した受験者の最後の checkout は記録として残る —— 解放済みとも刻まず、解放を負いもしない。 */
-export function keepsCheckoutAsRecord(db: Db, task: Task): boolean {
-  return interviewRole(db, task) === "examinee" && isSettled(task.status);
-}
-
 /** 後始末の印(`teardown_started_at`)が立っている —— `Task` はこの列を持たない。 */
 function hasTeardownMark(db: Db, taskId: string): boolean {
   return db.prepare("SELECT teardown_started_at FROM tasks WHERE id = ?").pluck().get(taskId) !== null;
 }
 
 /** ADR 0369 決定2・4: task が解放を負う —— 最後の pickup が開いた task の checkout を名指す `task_checkout_released` も
- *  `task_checkout_release_failed` も無く、session が走っておらず後始末の印も無い。決着した受験者の最後の checkout は負わない。
+ *  `task_checkout_release_failed` も無く、session が走っておらず後始末の印も無い。
  *  受理のやり直しと poll の立て直し、人間の扉が読む帰り先の持ち主の解放待ち(`releaseOwedBy`、ADR 0390 決定1)がこの1本を読む。 */
 function owesTaskCheckoutRelease(db: Db, task: Task): boolean {
   const path = taskCheckoutPath(db, task.id);
-  if (path === undefined || task.status === "in_progress" || keepsCheckoutAsRecord(db, task)) return false;
+  if (path === undefined || task.status === "in_progress") return false;
   if (hasTeardownMark(db, task.id)) return false;
   return !taskCheckoutWasReleased(db, task.id, path) && latestEventOfTask(db, task.id, "task_checkout_release_failed")?.payload.path !== path;
 }
@@ -1227,16 +1222,16 @@ export function openPrPromotionQuestionIds(db: Db, taskId: string): string[] {
 }
 
 /** ADR 0503 決定2・3: 追いつきの作業台と根の解き手が託した question だけが書く先を専有する。 */
-export function openWorkbenchQuestionIds(db: Db, rootId: string, protectedRef: string): string[] {
+export function openWorkbenchQuestionIds(db: Db, rootId: string, protectedRef?: string): string[] {
   return db.prepare(`
-    SELECT q.id FROM events e JOIN tasks q ON q.id = json_extract(e.payload, '$.question_id')
+    SELECT DISTINCT q.id FROM events e JOIN tasks q ON q.id = json_extract(e.payload, '$.question_id')
      WHERE e.task_id = @root AND e.kind = 'conflict_fell_to_workbench' AND q.status = 'todo'
-       AND (json_extract(e.payload, '$.protected_ref') = @protectedRef OR q.question_merge_back_target = 'task/' || @root)
+       AND (@protectedRef IS NULL OR json_extract(e.payload, '$.protected_ref') = @protectedRef OR q.question_merge_back_target = 'task/' || @root)
        AND NOT EXISTS (
          SELECT 1 FROM events intake WHERE intake.task_id IS NULL AND intake.kind = 'workbench_taken_in' AND intake.id > e.id
            AND json_extract(intake.payload, '$.target') = 'refs/heads/task/' || @root
-           AND json_extract(intake.payload, '$.carried') = @protectedRef)
-     ORDER BY q.rowid`).pluck().all({ root: rootId, protectedRef }) as string[];
+           AND json_extract(intake.payload, '$.carried') = COALESCE(@protectedRef, json_extract(e.payload, '$.protected_ref')))
+     ORDER BY q.rowid`).pluck().all({ root: rootId, protectedRef: protectedRef ?? null }) as string[];
 }
 
 /** 根 `taskId` の開いている local 着地の question を登録順に。 */
@@ -5368,16 +5363,12 @@ export function cancelCiRepairByBoard(db: Db, repairId: string, reason: CiPursui
 /** ADR 0503 決定2・5: 専有中の作業台を先に読み、空いていれば今の区切りの上限と倒れで決める。 */
 export function nextCatchUpReceiver(db: Db, rootId: string, protectedRef: string): "resolver" | "workbench" {
   if (liveCatchUpWorkbench(db, rootId, protectedRef)) return "workbench";
-  // ADR 0503 決定6: local 着地だけは従来の区切りを使う。
-  if (openLocalMergeQuestionIds(db, rootId).length > 0 && fellToWorkbench(db, rootId, protectedRef)) return "workbench";
   return needsWorkbench(resolversInPeriod(db, rootId, protectedRef)) ? "workbench" : "resolver";
 }
 
-/** ADR 0503 決定5: 保護ブランチの作業台を問う時点で閉じる。依存の配達では merge back の question が短い名前で保護ブランチを指す。
- *  決定6: local 着地の印には従来の取り込み・観測の区切りを残す。 */
+/** ADR 0503 決定5: 保護ブランチの作業台を問う時点で閉じる。依存の配達では merge back の question が短い名前で保護ブランチを指す。 */
 function countStart(db: Db, rootId: string, protectedRef: string): number {
-  if (openLocalMergeQuestionIds(db, rootId).length === 0) {
-    return db.prepare(`SELECT COALESCE(MAX(id), 0) FROM events
+  return db.prepare(`SELECT COALESCE(MAX(id), 0) FROM events
       WHERE (task_id = @root AND kind IN ('dependency_required', 'task_completed'))
          OR (kind = 'task_registered' AND task_id IN (
                SELECT id FROM tasks WHERE parent_id = @root AND question_merge_back_target = 'task/' || @root
@@ -5385,30 +5376,7 @@ function countStart(db: Db, rootId: string, protectedRef: string): number {
          OR (task_id = @root AND kind = 'conflict_fell_to_workbench' AND json_extract(payload, '$.protected_ref') = @protectedRef)
          OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
              AND json_extract(payload, '$.carried') = @protectedRef)`).pluck().get({ root: rootId, protectedRef, carried: shortRef(protectedRef) }) as number;
-  }
-  return db
-    .prepare(
-      `WITH handoff_questions AS (
-         SELECT json_extract(payload, '$.question_id') AS id FROM events
-          WHERE task_id = @root AND kind = 'conflict_fell_to_workbench' AND json_type(payload, '$.question_id') = 'text' AND json_type(payload, '$.protected_ref') IS NULL
-       )
-       SELECT COALESCE(MAX(id), 0) FROM events
-        WHERE (task_id = @root AND kind IN ('pr_opened', 'pr_branch_pushed', 'dependency_required', 'task_completed'))
-           OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
-               AND (json_extract(payload, '$.carried') = @protectedRef OR json_extract(payload, '$.entry') = 'landing_merge'
-                 OR json_extract(payload, '$.carried') IN (
-                   SELECT 'refs/heads/' || question_merge_back_carried FROM tasks WHERE id IN (SELECT id FROM handoff_questions))))
-           OR (kind = 'conflict_settled_outside_observed' AND task_id IN (SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = @root))
-           OR (task_id IN (SELECT id FROM handoff_questions) AND (kind = 'conflict_settled_outside_observed'
-                OR (kind = 'question_answered' AND json_extract(payload, '$.answers[0].answer') = 'take in')))`,
-    )
-    .pluck()
-    .get({ root: rootId, protectedRef }) as number;
 }
-
-/** ADR 0482 決定5: 根の conflict が `countStart` の後に作業台へ倒れた(`conflict_fell_to_workbench`)。 */
-const fellToWorkbench = (db: Db, rootId: string, protectedRef: string): boolean =>
-  db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'conflict_fell_to_workbench' AND id > ?").get(rootId, countStart(db, rootId, protectedRef)) !== undefined;
 
 /** ADR 0482 決定5・11 / ADR 0492 決定5・6: 根の追いつきの作業台が `task/<root>` の生きている受け手なら、その question の id。
  *  追いつきの作業台か根の解き手が託した question が開いている間だけ、取り込みまで数える(ADR 0503 決定2・3)—— ほかの昇格の失敗は数えない。 */
@@ -5425,7 +5393,7 @@ export function isRootResolver(db: Db, taskId: string, protectedRef: string): bo
 }
 
 /** ADR 0482 決定2 / ADR 0492 決定2: 解き手の印の相手側が保護ブランチ `protectedRef` なら根の解き手、それ以外(運ばれる側のタスクブランチ)なら merge back の
- *  解き手 —— 分け方はこの1つで、SQL の側(`resolversInPeriod`・`mergeBackResolversOn`・`openMergeBackWorkbenchesOn`)も相手側を同じ `protectedRef` と比べる。 */
+ *  解き手 —— 分け方はこの1つで、SQL の側(`resolversInPeriod`・`mergeBackResolversOn`)も相手側を同じ `protectedRef` と比べる。 */
 export const isRootResolverMark = (mark: ResolverMark, protectedRef: string): boolean => mark.counterpart === protectedRef;
 
 /** ADR 0482 決定4: 根の書く先 `task/<root>` を受けている未決着の、保護ブランチ `protectedRef` との解き手(`isRootResolver`)。無ければ undefined。 */
@@ -5445,20 +5413,15 @@ export function mergeBackResolversOn(db: Db, target: string, protectedRef: strin
     .all(target, protectedRef) as string[];
 }
 
-/** ADR 0492 決定5・6: 書く先 `target` で question が開いている merge back の作業台の id、古い順。`protectedRef` があれば、根の解き手が託した question(託した
- *  記録 `resolver_handoff` が名指す —— 根の追いつきの作業台で、根の側が受ける)を除く。 */
-export function openMergeBackWorkbenchesOn(db: Db, target: string, protectedRef?: string): string[] {
+/** ADR 0503 決定3: 根の解き手が託した question も書く先を専有する。 */
+export function openMergeBackWorkbenchesOn(db: Db, target: string): string[] {
   return db
     .prepare(
       `SELECT q.id FROM tasks q WHERE ${mergeBackWorkbenchSql("q")} AND q.question_merge_back_target = @target
-          AND (@protectedRef IS NULL OR NOT EXISTS (
-            SELECT 1 FROM events h JOIN events reg ON reg.task_id = h.task_id AND reg.kind = 'task_registered'
-             WHERE h.kind = 'task_cancelled' AND json_extract(h.payload, '$.resolver_handoff.question_id') = q.id
-               AND json_extract(reg.payload, '$.resolver.counterpart') = @protectedRef))
         ORDER BY q.rowid`,
     )
     .pluck()
-    .all({ target, protectedRef: protectedRef ?? null }) as string[];
+    .all({ target }) as string[];
 }
 
 /** `task/<id>` の id(pickup-predicates の `taskIdOfBranch` は tasks を読むので、ここでは写す)。 */
@@ -5494,10 +5457,10 @@ export function resolversOnLostBranches(db: Db, protectedRef: string): string[] 
   });
 }
 
-/** ADR 0492 決定5: 書く先 `target` の merge back の生きている受け手 —— question が開いている merge back の作業台(根の解き手が託したものを除く)か、未決着の
+/** ADR 0492 決定5: 書く先 `target` の merge back の生きている受け手 —— question が開いている merge back の作業台か、未決着の
  *  merge back の解き手。その id。根の解き手の側は、これがある間 `task/<root>` に書かずに待つ。 */
 export function liveMergeBackReceiverOn(db: Db, target: string, protectedRef: string): string | undefined {
-  return openMergeBackWorkbenchesOn(db, target, protectedRef)[0] ?? mergeBackResolversOn(db, target, protectedRef).find((id) => !isSettled(getTask(db, id)!.status));
+  return openMergeBackWorkbenchesOn(db, target)[0] ?? mergeBackResolversOn(db, target, protectedRef).find((id) => !isSettled(getTask(db, id)!.status));
 }
 
 /** ADR 0492 決定5: 書く先 `target` を受けた解き手のうち完了の後始末が未了のもの —— まだ運ばれる側の内容を持ち、書く先を専有している。無ければ undefined。 */
@@ -5540,10 +5503,17 @@ export function rootResolversAhead(db: Db, resolverId: string, protectedRef: str
 /** ADR 0503 決定5: 登録順に (書く先, 運ばれる側) の区切りを読む。託した作業台は解き手が受けた組を閉じる。 */
 function resolversInPeriod(db: Db, rootId: string, protectedRef: string, source?: string): string[] {
   const target = `task/${rootId}`;
-  const start = source === undefined ? countStart(db, rootId, protectedRef) : 0;
+  // ADR 0503 決定6: local 着地は問い直すたびに新しい区切りになる。
+  const local = source === undefined ? openLocalMergeQuestionIds(db, rootId)[0] : undefined;
   const counterpart = source === undefined ? protectedRef : `refs/heads/${source}`;
-  const included = db.prepare(`SELECT MAX(id) FROM events WHERE task_id = ? AND kind = 'resolver_counterpart_included'
-    AND json_extract(payload, '$.counterpart') = ?`).pluck().get(rootId, counterpart) as number | null;
+  let start: number;
+  if (local !== undefined) {
+    start = db.prepare("SELECT id FROM events WHERE task_id = ? AND kind = 'task_registered'").pluck().get(local) as number;
+  } else {
+    const included = db.prepare(`SELECT MAX(id) FROM events WHERE task_id = ? AND kind = 'resolver_counterpart_included'
+      AND json_extract(payload, '$.counterpart') = ?`).pluck().get(rootId, counterpart) as number | null;
+    start = Math.max(source === undefined ? countStart(db, rootId, protectedRef) : 0, included ?? 0);
+  }
   const rows = db.prepare(`
     SELECT json_extract(reg.payload, '$.resolver.counterpart') AS counterpart, t.question_merge_back_carried AS carried,
            CASE WHEN ${resolverFellSql("t")} THEN 'fell' ELSE t.status END AS state,
@@ -5553,7 +5523,7 @@ function resolversInPeriod(db: Db, rootId: string, protectedRef: string, source?
       FROM tasks t JOIN events reg ON reg.task_id = t.id AND reg.kind = 'task_registered'
      WHERE t.parent_id = ? AND reg.id > ?
        AND (json_extract(reg.payload, '$.resolver.target') = ? OR t.question_merge_back_target = ?)
-     ORDER BY reg.id`).all(rootId, Math.max(start, included ?? 0), target, target) as {
+     ORDER BY reg.id`).all(rootId, start, target, target) as {
        counterpart: string | null; carried: string | null; state: string; closed: number;
      }[];
   const raised: string[] = [];
@@ -5565,7 +5535,7 @@ function resolversInPeriod(db: Db, rootId: string, protectedRef: string, source?
       const branch = row.carried ?? shortRef(row.counterpart!);
       if (carriedChain(db, target, branch, protectedRef).at(-1) !== source) continue;
     }
-    if (row.closed || row.carried !== null) raised.length = 0;
+    if (local === undefined && (row.closed || row.carried !== null)) raised.length = 0;
     else raised.push(row.state);
   }
   return raised;
@@ -5793,24 +5763,39 @@ export function countUnsettledAttachedChildren(db: Db, taskId: string): number {
 }
 
 /** ADR 0492 決定3・5・6: 着地の門のもう1つの条件 —— 根自身とその子孫の書く先に生きている受け手(未決着の解き手か、question が開いている merge back の
- *  作業台)の数。どちらも親は受ける書く先の持ち主なので、根の分解ツリーの task を親に持つものを数える。根自身の追いつきの作業台(`pr_promotion_retry`)は
- *  数えない —— それに答える `retry` を門が塞ぐ。 */
-export function countLiveReceivers(db: Db, rootId: string): number {
-  return db
+ *  作業台)の数。どちらも親は受ける書く先の持ち主なので、根の分解ツリーの task を親に持つものを数える。昇格の収束では根自身の追いつきの作業台を数えない —— それに答える `retry` を門が塞ぐ。 */
+export function countLiveReceivers(db: Db, rootId: string, duringPromotion: boolean): number {
+  const catchUps = duringPromotion ? [] : openCatchUpQuestions(db, rootId);
+  const receivers = db
     .prepare(
       `${subtreeSql("?")} SELECT COUNT(*) FROM tasks r JOIN subtree s ON r.parent_id = s.id
         WHERE (${unsettledSql("r.status")} AND ${resolverSql("r")}) OR ${mergeBackWorkbenchSql("r")}`,
     )
     .pluck()
     .get(rootId) as number;
+  return receivers + catchUps.length;
 }
 
-/** ADR 0492 決定4: 根自身とその子孫の書く先で開いている merge back の作業台の question、古い順 —— 着地の門の拒否文が名指す受け手。 */
-export function openMergeBackWorkbenchesUnder(db: Db, rootId: string): string[] {
-  return db
+/** ADR 0492 決定4: 根自身とその子孫の書く先で開いている作業台の question —— 着地の門の拒否文が名指す受け手。 */
+export function openLandingWorkbenchesUnder(db: Db, rootId: string, duringPromotion: boolean): string[] {
+  const mergeBacks = db
     .prepare(`${subtreeSql("?")} SELECT q.id FROM tasks q JOIN subtree s ON q.parent_id = s.id WHERE ${mergeBackWorkbenchSql("q")} ORDER BY q.rowid`)
     .pluck()
     .all(rootId) as string[];
+  return duringPromotion ? mergeBacks : [...mergeBacks, ...openCatchUpQuestions(db, rootId)];
+}
+
+// ADR 0503 決定3: 託した question は merge back として既に数えた。
+function openCatchUpQuestions(db: Db, rootId: string): string[] {
+  return openWorkbenchQuestionIds(db, rootId).filter(id => catchUpPairOf(db, id));
+}
+
+/** ADR 0503 決定3: 根の解き手が託した question だけは merge back の器に追いつきの記録もある。 */
+export function workbenchLabel(db: Db, question: string): string {
+  if (catchUpPairOf(db, question)) return "catch-up workbench";
+  const handoff = db.prepare(`SELECT 1 FROM tasks q JOIN events e ON e.task_id = q.parent_id
+    WHERE q.id = ? AND e.kind = 'conflict_fell_to_workbench' AND json_extract(e.payload, '$.question_id') = q.id`).get(question);
+  return handoff ? "resolver handoff" : "merge back workbench";
 }
 
 /** Resolve the execution agent for a task that can enter the slot

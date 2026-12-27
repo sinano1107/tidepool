@@ -26,6 +26,7 @@ import {
   recordedInterviewRoom,
   recordTaskCheckoutTip,
   releaseWorkspace,
+  removeReleasedTaskCheckout,
   runPlaceReadPaths,
   taskDiff,
   taskRunPlace,
@@ -38,7 +39,7 @@ import { garbage } from "./broken-ref.js";
 import { FakeAttributionClient, FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
 import { commitWork, completeAtGate, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
-import { failureQuestionOf, worktreeSetAsides } from "./kept-work-fixture.js";
+import { failureQuestionOf, keptEvents, keptQuestions, loseTaskBranch, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // 出題の写しと面接室の開き方(ADR 0273 決定1・3)、root と受験者の task の checkout(ADR 0356 決定1・2 / ADR 0276)。
@@ -431,9 +432,9 @@ it("受験者の pickup・解放・完了は workspace_state にも sparse の p
   db.close();
 });
 
-// 旧: 決着した受験者の checkout とタスクブランチは、次の受験者・別の Interview の受験者の準備の後も残り、面接室の ref・reflog・object は
-// 減らなかった(ADR 0276 決定4)。ADR 0356 決定2 の後もその線は保つ —— 答案の記録は面接室の `task/<id>` に移り、面接室は増えるだけで減らない
-it("決着した受験者の解放は最後の checkout を残し、その HEAD は最後の tip で、解放済みと刻まない —— 再実行も quarantine を立てず、次の受験者・別の Interview の受験者の準備の後も残り、面接室の ref・HEAD の reflog・到達できる object は減らない(ADR 0276 決定4 / ADR 0356 決定2)", async () => {
+// 旧: 決着した受験者の最後の checkout は記録として残り、解放済みと刻まなかった(ADR 0276 決定4)。ADR 0485 の後はほかの task と同じに解放する ——
+// 答案の記録は面接室の `task/<id>` で、面接室は増えるだけで減らない
+it("決着した受験者の解放は checkout を消して解放済みと刻み、答案は面接室の task/<id> に残る —— 再実行は何もせず quarantine も立てず、次の受験者・別の Interview の受験者の準備の後も面接室の ref・HEAD の reflog・到達できる object は減らない(ADR 0485 決定1 / ADR 0356 決定2)", async () => {
   const db = openDb(":memory:");
   const { root, room, examinees, base } = await posedInRoom(db);
   const [examinee, next] = examinees as [Task, Task];
@@ -453,19 +454,17 @@ it("決着した受験者の解放は最後の checkout を残し、その HEAD 
   await pickUp(db, other.examinees[0]!, other.room, other.base);
 
   expect(workspaceNeedsHuman(db, root.id)).toBe(false);
-  expect(git(place.path, "rev-parse", "HEAD")).toBe(answer);
-  expect(git(place.path, "show", "HEAD:answer.txt")).toBe("an answer");
+  expect(existsSync(place.path)).toBe(false);
+  expect(listEvents(db, examinee.id).filter((e) => e.kind === "task_checkout_released").map(({ payload }) => payload)).toEqual([expect.objectContaining({ path: place.path })]);
   expect(git(room.path, "rev-parse", `task/${examinee.id}`)).toBe(answer);
-  expect(taskCheckoutPath(db, examinee.id)).toBe(place.path);
-  expect(listEvents(db, examinee.id).filter((e) => e.kind === "task_checkout_released")).toEqual([]);
+  expect(git(room.path, "show", `task/${examinee.id}:answer.txt`)).toBe("an answer");
   expect(roomRefs()).toEqual(expect.arrayContaining(refs));
   expect(roomObjects()).toEqual(expect.arrayContaining(objects));
   expect(roomReflog()).toBe(reflog);
   db.close();
 });
 
-// 決着した受験者の checkout の HEAD は動かさない —— 盤面は worker の `.git` に書かない(ADR 0356 決定3)。答案の記録は面接室の `task/<id>`(ADR 0356 決定2)
-it("cancel で決着した受験者の解放は WIP を面接室の task/<id> に着け、最後の checkout は HEAD を動かさずに残し、解放済みと刻まない(ADR 0276 決定4 / ADR 0356 決定2・3)", async () => {
+it("cancel で決着した受験者の解放は WIP を面接室の task/<id> に着けて checkout を消し、解放済みと刻む(ADR 0485 決定1 / ADR 0356 決定2)", async () => {
   const db = openDb(":memory:");
   const { root, room, examinees, base } = await posedInRoom(db);
   const examinee = examinees[0]!;
@@ -483,10 +482,40 @@ it("cancel で決着した受験者の解放は WIP を面接室の task/<id> �
   const wip = git(room.path, "rev-parse", `task/${examinee.id}`);
   expect(git(room.path, "show", `${wip}:wip.txt`)).toBe("half an answer");
   expect(git(room.path, "rev-parse", `${wip}^`)).toBe(head);
-  expect(git(place.path, "rev-parse", "HEAD")).toBe(head);
-  expect(readFileSync(join(place.path, "wip.txt"), "utf8")).toBe("half an answer\n");
-  expect(taskCheckoutPath(db, examinee.id)).toBe(place.path);
-  expect(listEvents(db, examinee.id).filter((e) => e.kind === "task_checkout_released")).toEqual([]);
+  expect(existsSync(place.path)).toBe(false);
+  expect(taskCheckoutWasReleased(db, examinee.id, place.path)).toBe(true);
+  db.close();
+});
+
+it.each([["解放の前", false], ["解放の後、checkout を消し終える前", true]] as const)("決着した受験者のタスクブランチが%sに失われれば、答案を面接室に取り置いてから checkout を消す(ADR 0485 決定1)", async (_, afterRelease) => {
+  const db = openDb(":memory:");
+  const { root, room, examinees, base } = await posedInRoom(db);
+  const examinee = examinees[0]!;
+  const place = await pickUp(db, examinee, room, base);
+  commitWork(place.path, "answer.txt", "an answer\n");
+  const answer = git(place.path, "rev-parse", "HEAD");
+  const done = complete(db, place, examinee);
+  const release = () => releaseWorkspace(db, place, done, NOW, true, undefined, undefined, true);
+
+  if (afterRelease) {
+    chmodSync(dirname(place.path), 0o555);
+    try {
+      expect(release).toThrow();
+    } finally {
+      chmodSync(dirname(place.path), 0o755);
+    }
+    expect(taskCheckoutWasReleased(db, examinee.id, place.path)).toBe(true);
+  }
+  loseTaskBranch(db, room, examinee.id, NOW);
+  if (afterRelease) removeReleasedTaskCheckout(db, examinee.id, NOW, { workspace: room });
+  else release();
+
+  const [kept] = keptEvents(db, examinee.id);
+  expect(kept!.refs).toEqual([expect.objectContaining({ sha: answer })]);
+  expect(git(room.path, "show", `${kept!.refs[0]!.ref}:answer.txt`)).toBe("an answer");
+  expect(keptQuestions(db, examinee.id)).toHaveLength(1);
+  expect(existsSync(place.path)).toBe(false);
+  expect(workspaceNeedsHuman(db, root.id)).toBe(false);
   db.close();
 });
 

@@ -48,7 +48,7 @@ import {
   withHistoryOnlyBlob,
   withLooseSub,
 } from "./harness.js";
-import { failureQuestionOf, heldEvents, keptEvents, worktreeSetAsides } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents, keptEvents, keptQuestions, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0486 決定2: 削除の手は木の中の mode では止まらない —— 削除の失敗は手の差し替え(`failRemovalOf`)で起こす
@@ -488,6 +488,25 @@ it.each(STAGING_FAILURES)("完了した Interview root の解放で $shape が�
   }
 });
 
+it("門の無い完了の解放で .git が無ければ、worktree を取り置いて question を1つ立て、Quarantine にせず checkout を消す(ADR 0485 決定1)", async () => {
+  const { db, task, ws, place } = await completedCarryingSession("release-gateless-no-git");
+  try {
+    writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+    rmSync(join(place.path, ".git"), { recursive: true });
+
+    releaseAfterCompletion(db, place, task);
+
+    const [kept] = worktreeSetAsides(db, task.id);
+    expect(kept).toBeDefined();
+    expect(git(ws.path, "show", `${kept!.refs[0]!.ref}:wip.txt`)).toBe("in progress");
+    expect(keptQuestions(db, task.id)).toHaveLength(1);
+    expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
+    expect(existsSync(place.path)).toBe(false);
+  } finally {
+    db.close();
+  }
+});
+
 it("holds an unreadable checkout when a symlink would replace the recorded parent's hidden settings", async () => {
   const { db, task, ws, place } = await pickedUpSession("work", (named) => {
     mkdirSync(join(named.path, ".claude"));
@@ -824,25 +843,37 @@ it.each(["repository", "task branch"])("review の完了後に %s が無けれ�
   }
 });
 
-it.each(["transfer", "staging"])("Interview root の完了で %s が落ちれば、名前の場所を quarantine して checkout を残す", async (stage) => {
-  const { db, task, ws, place } = await completedCarryingSession(`release-completed-${stage}`);
+it("Interview root の完了で名前の場所への転送が落ちれば、名前の場所を quarantine して checkout を残す", async () => {
+  const { db, task, ws, place } = await completedCarryingSession("release-completed-transfer");
   try {
-    if (stage === "transfer") {
-      commitWork(place.path, "reviewer-leavings.txt", "only worker copy\n");
-      git(ws.path, "config", "fetch.unpackLimit", "1");
-      const packDir = join(ws.path, ".git", "objects", "pack");
-      rmSync(packDir, { recursive: true });
-      writeFileSync(packDir, "");
-    } else {
-      writeFileSync(join(place.path, "reviewer-leavings.txt"), "only worker copy\n");
-      vi.stubEnv("TMPDIR", join(ws.path, "missing-temp-directory"));
-    }
+    commitWork(place.path, "reviewer-leavings.txt", "only worker copy\n");
+    git(ws.path, "config", "fetch.unpackLimit", "1");
+    const packDir = join(ws.path, ".git", "objects", "pack");
+    rmSync(packDir, { recursive: true });
+    writeFileSync(packDir, "");
 
     releaseAfterCompletion(db, place, getTask(db, task.id)!);
 
     expect(workspaceNeedsHuman(db, ws.name)).toBe(true);
     expect(writeObservations(db, task)).toEqual([]);
     expect(listEvents(db, task.id).some(({ kind }) => kind === "task_checkout_released")).toBe(false);
+    expect(readFileSync(join(place.path, "reviewer-leavings.txt"), "utf8")).toBe("only worker copy\n");
+  } finally {
+    db.close();
+  }
+});
+
+it("Interview root の完了で盤面のホストが写しも取り置きも作れなければ、名前の場所を quarantine せず盤面が checkout を持つ(ADR 0485 決定1・2)", async () => {
+  const { db, task, ws, place } = await completedCarryingSession("release-completed-host");
+  try {
+    writeFileSync(join(place.path, "reviewer-leavings.txt"), "only worker copy\n");
+    vi.stubEnv("TMPDIR", join(ws.path, "missing-temp-directory"));
+
+    releaseAfterCompletion(db, place, getTask(db, task.id)!);
+
+    expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
+    expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "host" })]);
+    expect(keptQuestions(db, task.id)).toHaveLength(1);
     expect(readFileSync(join(place.path, "reviewer-leavings.txt"), "utf8")).toBe("only worker copy\n");
   } finally {
     vi.unstubAllEnvs();

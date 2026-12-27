@@ -257,7 +257,6 @@ import {
   isHumanAssigned,
   isRootResolver,
   issueRepoOf,
-  keepsCheckoutAsRecord,
   landedTipForLineage,
   landingOver,
   lineageCarrier,
@@ -305,6 +304,7 @@ import {
   teardownUnfinishedUnder,
   treeRootId,
   wasOverCopyLimit,
+  workbenchLabel,
 } from "./tasks.js";
 import { type Failure, failureFamilyOf, PickupGateError, QUIETLY, type ReadResult, settleFailure, tryRead } from "./unattended-failure.js";
 import { assertBeforeDeadline, asUntrustedFailure, copyHostError, findUntrustedLine, OID, readCheckoutOrigins, readUntrustedFile, type UntrustedRead, type UntrustedSubject, unreadable, untrustedEntry, untrustedRead, utf8, WORKER_FILE_CHUNK } from "./untrusted-checkout.js";
@@ -5765,7 +5765,8 @@ export function resolveUnlessDrifted(
 /** 解放が checkout をどう扱うか(ADR 0359 決定1・2・5 / ADR 0483 決定1)。`false` は完了の報告を受け取っていない解放で、checkout の作業を
  *  タスクブランチへ運び、読めなければ task の失敗にする。`true` は完了で、門のある type は `task_completed` の記録の tip だけを残して報告後の
  *  書き込みを観測し、門の無い type は運ぶ。`{ stopTip }` は完了の門が①で止めた完了で、止まりの tip だけを残して報告後の書き込みを観測する。
- *  `true` と `{ stopTip }` は読めない checkout を観測にする。帰り先へ運ぶのは収束の書く先の pass(ADR 0492 決定4)。 */
+ *  読めない checkout を観測にするのは記録の tip があるときだけで、門の無い完了では worktree を取り置き、
+ *  取り置けなければ checkout を持つ(ADR 0485 決定1・2)。帰り先へ運ぶのは収束の書く先の pass(ADR 0492 決定4)。 */
 export type ReleaseSettlement = boolean | { stopTip: string };
 
 /** 未決着の task の作業が写しの上限を超えたとき、解放がどうするか(ADR 0477 決定6): `stop` は取り分の停止を立てて解放を負ったまま残し、`set_aside` は
@@ -5782,7 +5783,7 @@ export function releaseWorkspace(
   fetchProtected = false,
   githubAuth?: GitHubAuth,
   tokenFailure?: unknown,
-  /** ADR 0359 決定2・5 / ADR 0483 決定1: 完了の解放は門が掛かる範囲で記録を運び、読めない checkout を観測にする。 */
+  /** 完了の門と記録の tip による解放の違いは `ReleaseSettlement` を参照。 */
   completed: ReleaseSettlement = false,
   /** 盤面の家の識別子(ADR 0436 決定3)—— 名前の場所に運ぶ前に所属の印を照らす。Absent → 照らさない。 */
   homeId?: string,
@@ -6838,8 +6839,6 @@ function bringTaskCheckout(
     finishRelease(db, task, checkout, { paths: [] }, now, offBranch);
     return true;
   }
-  // ADR 0359 決定5 / ADR 0483 決定1: 完了の報告を受け取った解放(完了と①で止めた完了)は、読めない checkout を観測にする
-  const reported = completed !== false;
   let namedTip = "";
   let nextTip: string | undefined;
   let observation: TaskCheckoutWriteObservation | undefined;
@@ -6871,7 +6870,7 @@ function bringTaskCheckout(
       return true;
     };
     const released = settleFailure("taskCheckoutCarry", err, {
-      // ADR 0357 決定2: 上限超過は worker の repo の故障 —— 名前の場所を quarantine しない
+      // ADR 0357 決定2 / ADR 0485 決定1: 時間の上限超過も盤面のホストの故障も名前の場所の側でない —— 名前の場所を quarantine しない
       unreadable: ({ cause }) => unreadable(cause as Error),
       // ADR 0477 決定6: 写しが上限を超えた未決着の task は取り分の停止にし、何も運ばず checkout を残す —— 解放を負ったままなので、停止への回答が
       // やり直す(`redoReleasesOverLimit`)。決着した task には走らせ直すものが無いので、停止にせず取り置く。`offBranch` の出口は
@@ -6890,12 +6889,6 @@ function bringTaskCheckout(
           if (stops) return false;
         }
         return unreadable(failure, failure.limit);
-      },
-      // ADR 0364 決定2: 写しの host の失敗は、完了の報告を受け取った解放では唯一の写しを消さずに名前の場所の失敗として投げる(#3053 —— 門を
-      // 通った完了の行は #4538 が変える)。`offBranch` の出口は、名前の場所の側でない失敗として段を下げる(ADR 0485 決定1)
-      hostFailure: ({ error, cause }) => {
-        if (reported && !offBranch) throw error;
-        return unreadable(cause as Error);
       },
     });
     if (!released) return false;
@@ -6929,7 +6922,7 @@ function bringTaskCheckout(
 }
 
 /** 解放済みと刻む —— `task/<id>` へ運ばなかった出口は、同じ transaction で failure question を立てる。 */
-function finishRelease(db: Db, task: Task, checkout: string, hidden: HiddenGitignoreObservation | undefined, now: Date, offBranch: OffBranchExit | undefined): void {
+function finishRelease(db: Db, task: Task, checkout: string, hidden: HiddenGitignoreObservation, now: Date, offBranch: OffBranchExit | undefined): void {
   db.transaction(() => {
     if (offBranch) raiseOffBranchFailure(db, task, offBranch, now);
     recordTaskCheckoutReleased(db, task.id, checkout, hidden, now);
@@ -6997,22 +6990,19 @@ function recordCheckoutObservation(
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind, path, ...observation }, at });
 }
 
-/** ADR 0499 決定5: work is already recorded or held, so a diagnostic failure cannot change its release.
- *  ADR 0276 決定4: a settled examinee's checkout has no release event. */
+/** ADR 0499 決定5: work is already recorded or held, so a diagnostic failure cannot change its release. */
 function observeHiddenGitignores(
   db: Db,
   place: TaskCheckoutPlace,
   taskId: string,
   readReleaseRecord: () => HiddenGitignoreRecord,
-): HiddenGitignoreObservation | undefined {
-  if (keepsCheckoutAsRecord(db, getTask(db, taskId)!)) return undefined;
+): HiddenGitignoreObservation {
   const hidden = tryRead("hiddenGitignores", () => boardHiddenGitignores(place.path, place.namedPlace.path, readReleaseRecord()));
   if (hidden.ok) return { paths: hidden.value };
   return { reason: hideTaskCheckoutLocations(db, taskId, hidden.reason instanceof Error ? hidden.reason.message : String(hidden.reason)) };
 }
 
-function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, hiddenGitignores: HiddenGitignoreObservation | undefined, at: Date): void {
-  if (!hiddenGitignores) return;
+function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, hiddenGitignores: HiddenGitignoreObservation, at: Date): void {
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_released", path, hidden_gitignores: hiddenGitignores }, at });
 }
 
@@ -7134,12 +7124,16 @@ function liveMergeBackReceiver(db: Db, workspace: WorkspaceConfig, target: strin
 }
 
 /** ADR 0492 決定5: `task/<root>` を merge back の受け手が専有している間の、根の側の回答の拒否(盤面は書かない)—— `did` は盤面がしなかったこと、`answer` は答え直す回答。 */
-export const heldByMergeBackRefusal = (branch: string, did: string, answer: string): string =>
-  withDefinitions(
+export function heldByMergeBackRefusal(db: Db, branch: string, did: string, answer: string, catchUp?: string): string {
+  const question = catchUp ?? openMergeBackWorkbenchesOn(db, branch)[0];
+  const receiver = question && `${workbenchLabel(db, question)} question ${question}`;
+  if (receiver) return `${branch} is held by ${receiver}, so the board did not ${did}; this answer is refused. Answer \`${answer}\` again once that question has closed.`;
+  return withDefinitions(
     `${branch} is held by the receiver of a merge back into it — a conflict resolver or a workbench question — so the board did not ${did}; ` +
       `this answer is refused. Answer \`${answer}\` again once that receiver has finished.`,
     "conflictResolver",
   );
+}
 
 /** merge back の conflict の作業台を開き、その在り処・そこで打つ merge・tip の条件・捨て方を言って `take in` の回答で終える文(spec #3273
  *  text A1 —— 作業台の question の本文と、取り込むものの無い `take in` の拒否文)。依存を運ぶ組(`carriesDown`)では捨て方を言わない。作業台を開けなければその理由を言い、答え直しが開き直す(text A7d)。 */
@@ -8078,7 +8072,7 @@ export function mergeTaskToProtected(
   const landed = mergeCommit(db, workspace, protectedSha, `refs/heads/${task}`, `Merge ${task} into ${branch}`);
   const outcome = landed === undefined ? raiseResolver?.(conflictedPaths(workspace, git(workspace.path, "rev-parse", `refs/heads/${task}`), protectedSha)) : undefined;
   // ADR 0492 決定5: merge back の受け手が task/<root> を専有している —— 盤面は書かず、その決着の後に答え直させる(着地の門が先に拒むので、今は守りとして残す)
-  if (outcome === "held") throw new Error(heldByMergeBackRefusal(task, `land it on '${branch}'`, "merge"));
+  if (outcome === "held") throw new Error(heldByMergeBackRefusal(db, task, `land it on '${branch}'`, "merge"));
   if (outcome === "resolver raised") {
     // ADR 0482 決定10: 人間の回答は見た内容にだけ効く —— 保留の意思として持たず、解決の後に答え直させる
     throw new Error(

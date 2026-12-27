@@ -179,6 +179,7 @@ it("追いつきの作業台の question が開いている根は、取り込み
   expect(refusal).toBeInstanceOf(DomainError);
   c.expectA2((refusal as Error).message);
   expect(resolvers(c)).toEqual([]);
+  expect(openPromotionQuestions(c.db, c.repair.id).map(q => q.id)).toEqual([failure!.id]);
 });
 
 it("観測で閉じた追いつきの作業台に残った tip を push 失敗の retry は取り込まない", async () => {
@@ -247,6 +248,28 @@ it("追いつきの作業台を取り込んだ retry が push の後で止まり
 
   expect(openPromotionQuestions(c.db, c.repair.id).map(({ id }) => id)).toEqual([question!.id]);
   expect(liveCatchUpWorkbench(c.db, c.repair.id, "refs/remotes/origin/main")).toBe(question!.id);
+});
+
+it("追いつきの作業台が書く先を専有していれば、別の retry の拒否文がその question を名指す", async () => {
+  const c = await catchUpConflictRoot("catch-up-refusal", { openFailure: true, fallen: true });
+  const [failure] = promotionFailures(c.db, c.repair.id);
+  const retry = () => answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry");
+  await expect(retry()).rejects.toThrow("does not merge cleanly");
+  const question = promotionFailures(c.db, c.repair.id).find(q => q.id !== failure!.id)!;
+
+  await expect(retry()).rejects.toThrow(`is held by catch-up workbench question ${question.id}`);
+});
+
+it("託した question は着地の門で一度だけ数え、retry の拒否文が名指す", async () => {
+  const c = await catchUpConflictRoot("handoff-refusal", { openFailure: true });
+  const [failure] = promotionFailures(c.db, c.repair.id);
+  const retry = () => answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry");
+  await expect(retry()).rejects.toThrow("raised a conflict resolver");
+  const handoff = await handOffResolver(c, resolvers(c)[0]!);
+
+  await expect(retry()).rejects.toThrow(
+    `cannot land yet: the open resolver handoff question(s) (${handoff.id}) hold content this lands; answer them first, then answer again.`,
+  );
 });
 
 // ADR 0492 決定4: 積み残しの retry は収束を突くだけ —— 着地が生きている受け手を待つだけなら回答は通る

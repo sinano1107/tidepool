@@ -152,7 +152,7 @@ import {
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
   openedPlaceNames,
-  openMergeBackWorkbenchesUnder,
+  openLandingWorkbenchesUnder,
   openPrPromotionQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
   type ProposalAmendment,
@@ -178,6 +178,7 @@ import {
   unsettledCancelScope,
   unsettledOpenersOf,
   whyNoReturnDestination,
+  workbenchLabel,
 } from "./tasks.js";
 import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, teardownStep, type UnclosedSessionCheck, writeStopping, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
@@ -943,8 +944,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     const rcasToCancel = cancelRcas ? predicates.flatMap(({ rca, ...predicate }) => (rca !== undefined && fails(predicate) ? [{ id: rca, head: readHeadOf(deps.db, getTask(deps.db, rca)!, value)! }] : [])) : [];
     const cancelledByAnswer = new Set(unsettledCancelScope(deps.db, rcasToCancel.map(({ id }) => id)));
     // ADR 0385 決定6: 回答の後に面接室を開く未決着の task が残らず、済まなかった解放も無ければ、面接室そのものの項を撃たない。済まなかった解放
-    // (最後の session の作業がまだ面接室のタスクブランチに着いていない task —— 決着した受験者の checkout は記録として残り、数えない)が残る間は
-    // 効かない(fail-closed): その解放のやり直しが面接室を要る。回答の transaction の中で、cancel の後にもう一度確かめる
+    // (最後の session の作業がまだ面接室のタスクブランチに着いていない task)が残る間は効かない(fail-closed): その解放のやり直しが面接室を要る。回答の transaction の中で、cancel の後にもう一度確かめる
     const stillOpening = () => unsettledOpenersOf(deps.db, value).filter((task) => !cancelledByAnswer.has(task.id));
     const leftOpen = () => stillOpening().length > 0 || tasksOwingReleaseOn(deps.db, value, deps.workspace?.name).length > 0;
     const unopened = room && !leftOpen();
@@ -1548,7 +1548,7 @@ function convergenceRefusal(db: Db, taskId: string, verdict: LandingVerdict | un
     case "deferred":
       return {
         attached_children: `review still running: ${verdict.count} attached child task(s) unsettled`,
-        live_receivers: `cannot land yet: ${liveReceiversWait(db, taskId, verdict.count)}`,
+        live_receivers: `cannot land yet: ${liveReceiversWait(db, taskId, verdict.count, true)}`,
         objections: `cannot land yet: ${verdict.count} objection(s) raised in this triage await commit`,
       }[verdict.reason];
   }
@@ -1570,11 +1570,19 @@ function retestStop(db: Db, taskId: string, verdict: LandingVerdict | undefined,
 
 /** ADR 0492 決定3・4: 着地の門の生きている受け手の待ちを言う句(`merge` と `retry` の拒否が共有)—— 作業台の question は人間が答えるまで閉じないので
  *  名指し、残りの数を解き手として言う。 */
-function liveReceiversWait(db: Db, rootId: string, count: number): string {
-  const workbenches = openMergeBackWorkbenchesUnder(db, rootId);
+function liveReceiversWait(db: Db, rootId: string, count: number, duringPromotion = false): string {
+  const workbenches = openLandingWorkbenchesUnder(db, rootId, duringPromotion);
   const resolvers = `${count - workbenches.length} conflict resolver(s) on the branches this lands are unsettled`;
   if (workbenches.length === 0) return withDefinitions(`${resolvers}; answer again once they have finished.`, "conflictResolver");
-  const questions = `the open merge back workbench question(s) (${workbenches.join(", ")}) hold content this lands`;
+  const groups = new Map<string, string[]>();
+  for (const id of workbenches) {
+    const label = workbenchLabel(db, id);
+    const ids = groups.get(label) ?? [];
+    ids.push(id);
+    groups.set(label, ids);
+  }
+  const names = Array.from(groups, ([label, questions]) => `${label} question(s) (${questions.join(", ")})`);
+  const questions = `the open ${names.join(" and ")} hold content this lands`;
   if (workbenches.length === count) return `${questions}; answer them first, then answer again.`;
   return withDefinitions(`${questions}, and ${resolvers}; answer those questions first, then answer again once the resolvers have finished.`, "conflictResolver");
 }
@@ -2187,8 +2195,6 @@ export async function submitAnswer(
           // 回答の transaction の外に置く —— 拒まれた回答の後も生きている受け手
           const raiseResolver = (conflicted: ConflictedPath[]) => {
             const outcome = raiseRootResolver(deps.db, getTask(deps.db, kind.task_id)!, mergeWorkspace, conflicted, now(), deps);
-            // ADR 0482 決定5: 作業台へ倒れる —— 印はこの事実と開いている local 着地の question から導く(拒まれる回答の後も真)
-            if (outcome === "workbench") appendEvent(deps.db, { taskId: kind.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: now() });
             // ADR 0119 決定2: 解き手の登録は pickup の契機 —— 拒む回答も poll を撃つ
             if (outcome === "resolver raised") deps.pollNow();
             return outcome;
