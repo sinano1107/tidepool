@@ -1356,7 +1356,8 @@ it("spawn は門が拒む entry で取り置いた作業の path と軸を、完
 });
 
 /** rules of the road の commit の指示(#1941 / #5226 / ADR 0438 決定1): complete_task が見え、作業ツリーの門が掛かる読み手にだけ届く。 */
-const COMMIT_SENTENCE = "Commit your work before any call that ends this session: ";
+// ADR 0481 決定8: commit を置く先はタスクブランチ —— detached HEAD や別のブランチに置いた作業は記録に届かない
+const COMMIT_SENTENCE = "Before any call that ends this session, commit your work on your task branch `task/<id>`, not on a detached HEAD or another branch: ";
 const DIRTY_TREE_SENTENCE = "`complete_task` refuses a dirty tree";
 const examineeOf = (db: Db, at: Date) => {
   const root = interviewRoot(db, at);
@@ -1377,8 +1378,8 @@ it.each<[string, (db: Db, at: Date) => Task]>([
 
 // 子の始点は分解の verb を持つ読み手にだけ言う(#5226 / ADR 0438 決定1)
 it.each<[string, (db: Db, at: Date) => Task, string]>([
-  ["分解できる work", (db, at) => registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "this task's later sessions and its child tasks start from your task branch."],
-  ["分解の verb を伏せた受験者", examineeOf, "this task's later sessions start from your task branch."],
+  ["分解できる work", (db, at) => registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "this task's later sessions and its child tasks start from that branch."],
+  ["分解の verb を伏せた受験者", examineeOf, "this task's later sessions start from that branch."],
 ])("%s の rules of the road は、session を終える呼び出しの前に commit する理由を、持っている verb の範囲で言う(#5226)", async (_, make, reason) => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-27T00:00:00.000Z");
@@ -1395,17 +1396,6 @@ it("complete_task の作業ツリーの1文は、commit message に issue・PR �
 
   expect(reviewProse(db, await boardDirs(), task, spawn(db, task, at))).toMatch(
     new RegExp(`${DIRTY_TREE_SENTENCE}[^\\n]*Leave issue and pull request references and @mentions out of commit messages\\.`),
-  );
-});
-
-// ADR 0481 決定8: commit を置く先はタスクブランチ —— detached HEAD や別のブランチに置いた作業は記録に届かない
-it("complete_task の作業ツリーの1文は、detached HEAD や別のブランチでなく task/<id> の上に commit すると言う", async () => {
-  const db = openDb(":memory:");
-  const at = new Date("2026-12-10T00:00:00.000Z");
-  const task = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
-
-  expect(reviewProse(db, await boardDirs(), task, spawn(db, task, at))).toMatch(
-    new RegExp(`${DIRTY_TREE_SENTENCE}[^\\n]*Commit on your task branch \`task/<id>\`, not on a detached HEAD or another branch\\.`),
   );
 });
 

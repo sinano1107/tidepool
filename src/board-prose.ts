@@ -153,9 +153,8 @@ export const ON_TASK_BRANCH = "on your task branch `task/<id>`, not on a detache
  *  (ADR 0463)、verb の説明でなくここで言う。子の始点は分解の verb を持つ読み手にだけ言う(ADR 0438 決定1)。
  *  ADR 0462 決定2: 参照と @ を書かないとも言う —— 取りこぼしを拾うのは commit-msg hook で、この1文は hook が包む分を減らす。 */
 const commitBeforeSessionEnds = (holdsDecompose: boolean) =>
-  `Commit your work before any call that ends this session: this task's later sessions${holdsDecompose ? " and its child tasks" : ""} start from your task branch. ` +
-  `\`complete_task\` refuses a dirty tree, and the commit body is where you say what changed and why. ` +
-  `Commit ${ON_TASK_BRANCH}. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`;
+  `Before any call that ends this session, commit your work ${ON_TASK_BRANCH}: this task's later sessions${holdsDecompose ? " and its child tasks" : ""} start from that branch. ` +
+  `\`complete_task\` refuses a dirty tree, and the commit body is where you say what changed and why. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`;
 
 // ADR 0017: the worker protocol (rules of the road for a board worker) is a
 // board-wide doctrine, so it lives here and is injected into every session —

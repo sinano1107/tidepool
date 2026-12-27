@@ -1118,7 +1118,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description:
           "Complete the current task. Write the result against the completion criteria, or your findings or judgment, in completion_report. " +
           (work
-            ? "Work tasks also require tree_context with verification and a committed work tree. Commit your changes before calling this. " +
+            ? "Work tasks also require tree_context with verification and a committed work tree. " +
               "Include only context that cannot be reconstructed from git, the decision log or the completion criteria. "
             : "") +
           "Do not describe landing state (push / PR / merge) in these records. The board lands the branch after you complete. " +
