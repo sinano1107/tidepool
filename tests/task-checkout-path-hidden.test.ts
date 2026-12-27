@@ -40,10 +40,17 @@ import { tempDir } from "./temp-dir.js";
 // (spec #4533 の Testing Decisions)。場面(SCENES)は盤面を出口へ運び、面(SURFACES)は人間が読む文字列を集める。後の ticket が足す面は
 // SURFACES に足す。基点の dir そのものは鍵にしない —— 面接室と作業台の在り処が正当に含む。
 
-vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../src/worker-tree-git-timeout.js")>(),
-  WORKER_TREE_GIT_TIMEOUT_MS: 1000,
-}));
+// git の上限は、上限に当たる場面だけが縮める —— 遅い runner では、ほかの場面の取り置きが縮めた上限を超え、盤面が持つ出口へ落ちる
+const gitLimit = vi.hoisted(() => ({ ms: undefined as number | undefined }));
+vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/worker-tree-git-timeout.js")>();
+  return {
+    ...original,
+    get WORKER_TREE_GIT_TIMEOUT_MS() {
+      return gitLimit.ms ?? original.WORKER_TREE_GIT_TIMEOUT_MS;
+    },
+  };
+});
 // 型の無い stage の失敗を起こす口 —— 既定は素通し
 const gitHook = vi.hoisted(() => ({ stageFailure: undefined as ((cwd: string) => Error | undefined) | undefined }));
 vi.mock("../src/git.js", async (importOriginal) => {
@@ -61,6 +68,7 @@ let t: Tidepool | undefined;
 afterEach(async () => {
   await t?.stop();
   t = undefined;
+  gitLimit.ms = undefined;
 });
 
 /** 場面が出口へ運んだ task(と答えた question)、人間の扉が返した文(notice・拒否)、checkout の外の在り処で伏せるもの。 */
@@ -189,18 +197,17 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     expect(await kindsOf(board, task.id)).toContain("task_checkout_beyond_branch_kept");
     return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [], hidden: [outside, realpathSync(outside)] };
   },
-  // ADR 0478 決定6 / ADR 0480 決定3: 旧版の完了の解放は workspace の Quarantine、受理のやり直しは解放を失敗にして残したことを告げる
-  "an earlier-version completion is released, then the workspace Quarantine is answered": async () => {
-    const { ws, board, task, place } = await prepared("hidden-earlier-version");
+  // ADR 0478 決定6 / ADR 0485 決定1・2: 旧版の完了の解放は、読めない checkout の worktree を取り置く
+  "an earlier-version completion is released with its .git removed": async () => {
+    const { board, task, place } = await prepared("hidden-earlier-version");
     commitWork(place.path, "task.txt", "task\n");
+    rmSync(join(place.path, ".git"), { recursive: true });
     completeAsEarlierVersion(board.db, task, board.clock.now());
     releaseWorkspace(board.db, place, getTask(board.db, task.id)!, board.clock.now(), true, undefined, undefined, true);
-    const quarantine = await workspaceQuarantine(board, ws);
-    const said = [await answer(board, quarantine.id, "repaired by hand")];
-    expect(await kindsOf(board, task.id)).toContain("task_checkout_kept");
-    return { tasks: [task.id, quarantine.id], said };
+    expect(await kindsOf(board, task.id)).toContain("task_checkout_beyond_branch_kept");
+    return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [] };
   },
-  // ADR 0393 決定3: 失われたタスクブランチの checkout は残る —— restore の拒否が give-up しても残ると言い、give-up の notice が残したと告げる
+  // ADR 0485 決定1: 失われたタスクブランチの checkout は、give-up の回答がやり直す解放が取り置く
   "a human moved a task branch that then got lost, and gave it up": async () => {
     const { ws, board, task, place } = await prepared("hidden-lost-branch");
     commitWork(place.path, "task.txt", "task\n");
@@ -213,7 +220,7 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     git(ws.path, "gc", "--quiet", "--prune=now");
     const quarantine = await workspaceQuarantine(board, ws);
     const said = [await answer(board, quarantine.id, RESTORE_THE_BASELINE), await answer(board, quarantine.id, GIVE_UP_THE_LOST_REFS)];
-    expect(await kindsOf(board, task.id)).toContain("task_checkout_kept");
+    expect(await kindsOf(board, task.id)).toContain("task_checkout_beyond_branch_kept");
     return { tasks: [task.id, quarantine.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said };
   },
   // ADR 0112 決定2・3: 解放した checkout を消せない後始末は failedTeardown の Quarantine になり、消せないままの回答は投げた本文で拒まれる
@@ -242,7 +249,7 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     await callAsTask(board, task.id, "escalate", ESCALATION);
     board.worker.exit(task.id);
     await settle(board);
-    expect(await kindsOf(board, task.id)).toContain("task_checkout_release_failed");
+    expect(await kindsOf(board, task.id)).toContain("task_checkout_beyond_branch_kept");
     return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [] };
   },
   // ADR 0369 決定6・7: 名前の場所の事情で済まなかった解放を受理がやり直し、運んだ checkout を消せなければ回答は拒まれる
@@ -299,9 +306,10 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     const { board, task, checkout } = await running("hidden-gate-timeout");
     rmSync(join(checkout, ".gitignore"), { force: true });
     execFileSync("mkfifo", [join(checkout, ".gitignore")]);
+    gitLimit.ms = 1000;
     await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
     await settle(board);
-    expect(await kindsOf(board, task.id)).toContain("task_checkout_release_failed");
+    expect(await kindsOf(board, task.id)).toContain("task_checkout_held");
     return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [] };
   },
   // ADR 0359 決定5: 完了の後に checkout が読めなければ観測を残して解放する

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { TREE_CONTEXT_FIELDS } from "../src/completion-records.js";
 import { openDb } from "../src/db.js";
-import { boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE } from "./fakes.js";
+import { boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE, noUsageReread } from "./fakes.js";
 
 const db = openDb(":memory:");
 
@@ -13,6 +13,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
       tree_context: { verification: "read the dashboard after mounting", known_issues: "spare bracket left in the shed" },
     };
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify(draft) }),
     });
@@ -25,6 +26,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
   it("プロンプトは既定の木の文脈の欄を名前と書き方で名指す", async () => {
     const calls: (string | undefined)[] = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, _args, _env, input) => {
         calls.push(input);
@@ -40,6 +42,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
 
   it("CLI 出力が JSON でない場合、draftCompletion は reject する", async () => {
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: "not actually JSON" }),
     });
@@ -50,6 +53,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
   it("プロンプトにフラグメント保存 + 指定言語での散文指示が注入される(issue #46)", async () => {
     const calls: (string | undefined)[] = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, _args, _env, input) => {
         calls.push(input);
@@ -70,6 +74,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
   it("用途に依らない盤面の system prompt を --system-prompt で渡す(ADR 0296 決定6)", async () => {
     const calls: string[][] = [];
     const client = new ClaudeDraftClient({
+      ...noUsageReread,
       db,
       exec: async (_command, args) => {
         calls.push(args);

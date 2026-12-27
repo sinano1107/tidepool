@@ -1,5 +1,7 @@
 # 窓が閉じているかは保存せず読むたびに導き、読めなかった記録は人間が待つ呼び出しが読み直す
 
+**Status 追記: 決定1 の導く材料に、短い窓の取り分の残し方と Quiet hours が加わる([ADR 0532](0532-when-the-human-share-of-a-short-window-is-kept-is-a-setting-and-while-the-human-sleeps-the-board-may-spend-up-to-the-line-at-waking.md)、2026-12-26、issue #5184)。**
+
 2026-12-26 の triage(issue #4879)で決定。盤面は使用量の観測と一緒に、その時点の「絞る / 絞らない」と再開時刻を保存していた。どちらも使用率・
 経過時間・Spend-down・オフセットから決まる判定で、時間がたつだけで変わる。使用量を読むのは pickup の候補があるときだけ([ADR 0008](0008-usage-polling-throttle.md))なので、
 直後に読む pickup には正しい。しかし後から加わった Board call の門は、同じ判定をいつまでも今の答えとして読む。列が空の盤面では、再開時刻を

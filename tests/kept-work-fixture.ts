@@ -1,10 +1,12 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { Db } from "../src/db.js";
-import { type EventKind, type EventPayload, keptWorktreeRef, listEvents } from "../src/events.js";
+import { appendEvent, type EventKind, type EventPayload, keptWorktreeRef, listEvents } from "../src/events.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { listChildren } from "../src/tasks.js";
-import { commitWork, git } from "./harness.js";
+import { boardRefWriter, type WorkspaceConfig } from "../src/workspace.js";
+import { commitWork, git, SETUP_REF_WRITE } from "./harness.js";
 
 export type KeptEvent = Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" }>;
 
@@ -49,4 +51,12 @@ export function releaseStoppedBefore(db: Db, kind: EventKind, release: () => voi
   db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = '${kind}' BEGIN SELECT RAISE(ABORT, 'stop the release'); END`);
   release();
   db.exec("DROP TRIGGER stop_release");
+}
+
+/** setup のみ: `task/<id>` が失われた —— 盤面の口で ref を消し、give-up と同じ event を刻む。 */
+export function loseTaskBranch(db: Db, named: WorkspaceConfig, taskId: string, at: Date): void {
+  const ref = `refs/heads/task/${taskId}`;
+  const sha = git(named.path, "rev-parse", ref);
+  boardRefWriter(db, named, SETUP_REF_WRITE)(ref, "", () => git(named.path, "update-ref", "-d", ref));
+  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_branch_lost", sha }, at });
 }

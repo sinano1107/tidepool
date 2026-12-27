@@ -30,7 +30,7 @@ import {
 import { NO_WORKBENCH } from "../src/workspace.js";
 import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
 import { declared } from "./declared.js";
-import { definitionPart, recordPrompt } from "./fakes.js";
+import { definitionPart, noUsageReread, recordPrompt } from "./fakes.js";
 import { abandonRepair, endLandingByWorkspaceDeletion, fileRepair, HUMAN_WEBUI, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -252,7 +252,7 @@ async function renderBoardCalls() {
   await capture("board call: allocation review (full)", () =>
     allocation.judge({ ...allocationInput, output_observations: { model_swaps: [], refusals: [] }, actions: { compactions: 0, commits: 2 } } as never, setting),
   );
-  const draft = new ClaudeDraftClient({ db: openDb(":memory:"), exec, candidates: { assignees: ["deckhand", "fugu"], builtIns: ["fugu"], workspaces: ["charts"], icons: {} } });
+  const draft = new ClaudeDraftClient({ ...noUsageReread, db: openDb(":memory:"), exec, candidates: { assignees: ["deckhand", "fugu"], builtIns: ["fugu"], workspaces: ["charts"], icons: {} } });
   await capture("board call: task draft", () => draft.draftTask("fix the parser", "English"));
   await capture("board call: child draft", () => draft.draftTask("fix the parser", "Japanese", { parentTitle: "p", parentPurpose: "p", parentCompletionCriteria: "c", siblingTitles: ["s"], decomposeReason: "r" }));
   await capture("board call: completion draft", () => draft.draftCompletion("shipped it", "English"));

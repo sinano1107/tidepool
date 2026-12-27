@@ -7,6 +7,31 @@ import { api, bootTidepool, HUMAN_WEBUI, type Tidepool } from "./harness.js";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
+// 管理 MCP の register_task も同じ扉(`registerThroughHumanDoor`)を通る
+it("登録ゲートで拒んだ依存は 400 になり、task を残さない", async () => {
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
+  const parent = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 48, issue_repo: "acme/tidepool", assignee: "human" }, t.clock.now(), ...HUMAN_WEBUI);
+  t.github.scriptIssue(50, { title: "t", body: "b", comments: [] });
+  t.github.scriptWaitingOn(50, [{ kind: "issue", repo: "acme/tidepool", number: 48 }]);
+
+  const refused = await api(t.baseUrl, "POST", "/api/tasks", { type: "work", github_issue_number: 50, workspace: "tidepool", parent_id: parent.id, decompose_reason: "split", assignee: "human" });
+
+  expect(refused.status).toBe(400);
+  expect((await api(t.baseUrl, "GET", "/api/tasks")).json.map(({ id }: { id: string }) => id)).toEqual([parent.id]);
+});
+
+it("登録ゲート: 親に足す issue の依存を読めなければ、issue を読めないのと同じ 502 で登録しない", async () => {
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
+  const parent = registerTask(t.db, { type: "work", workspace: "tidepool", title: "p", purpose: "p", completion_criteria: "c", assignee: "human" }, t.clock.now(), ...HUMAN_WEBUI);
+  t.github.scriptIssue(50, { title: "t", body: "b", comments: [] });
+  t.github.scriptWaitingOn(50, new Error("network is down"));
+
+  const res = await api(t.baseUrl, "POST", "/api/tasks", { type: "work", github_issue_number: 50, workspace: "tidepool", parent_id: parent.id, decompose_reason: "split" });
+
+  expect(res.status).toBe(502);
+  expect((await api(t.baseUrl, "GET", "/api/tasks")).json).toHaveLength(1);
+});
+
 it("POST /api/tasks は issue参照タスク(work + workspace + issue番号)を受け付ける(issue #49 設計点4)", async () => {
   t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
   t.github.scriptIssue(49, { title: "ログイン画面のバグ", body: "b", comments: [] });

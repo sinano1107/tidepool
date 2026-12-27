@@ -49,7 +49,7 @@ describe("ADR 索引の生成内容", () => {
     [
       "複数の Status 行は / で連結される(0008)",
       "0008",
-      "- [0008](0008-usage-polling-throttle.md) — Throttle 検知は pickup 時の /usage ポーリングと自前閾値による — 実行中タスクは常に完走する **(取得機構は ADR-0028 で差し替え済み / 閾値判定と再開タイマーは ADR-0030 で置き換え済み / 末尾の「別スライスで扱う」は ADR-0104 で回収済み)**",
+      "- [0008](0008-usage-polling-throttle.md) — Throttle 検知は pickup 時の /usage ポーリングと自前閾値による — 実行中タスクは常に完走する **(使用量を読むのは pickup の判断のときだけ、に例外が加わる —— 観測できなかった記録は、人間が待つ Board call(issue の検査・AI 下書き)も読み直す。保存するのは観測した事実だけで、窓が閉じているかは読むたびに導く([ADR 0530](0530-whether-a-window-is-closed-is-derived-at-each-read-and-an-unobservable-record-is-re-read-by-the-call-a-human-waits-on.md)、2026-12-26、issue #4879)。 / 取得機構は ADR-0028 で差し替え済み / 閾値判定と再開タイマーは ADR-0030 で置き換え済み / 末尾の「別スライスで扱う」は ADR-0104 で回収済み)**",
     ],
     [
       "Status 内の Markdown リンクは逐語のまま転記される(0034)",

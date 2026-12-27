@@ -38,6 +38,8 @@ it("every state change is appended as a typed event, readable via the events API
     "task_picked_up",
     "completion_reported",
     "task_completed",
+    // ADR 0429 決定1: 完了レビューが門を閉じている間、落ちた着地は失敗 question を立てずに待つ
+    "landing_deferred",
   ]);
 
   const [registered, pickedUp, reported, completed] = events;
