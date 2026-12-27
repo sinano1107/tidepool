@@ -9,7 +9,7 @@ import type { ConflictedPath } from "../src/git.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
-import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, mergeBackNeedsWorkbench, nextCatchUpReceiver, nextSlotTask, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, resolverRaisedInPeriod, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
+import { answerQuestion, cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, mergeBackNeedsWorkbench, nextCatchUpReceiver, nextSlotTask, openLocalMergeQuestionIds, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, resolverRaisedInPeriod, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, undeliveredInto, type WorkspaceConfig } from "../src/workspace.js";
 import { unusedLanding } from "./fakes.js";
@@ -650,20 +650,59 @@ it("人間が実装した根の追いつきの conflict は、解き手でなく
   expect(raiseRootResolver(db, getTask(db, humanRoot.id)!, ws, conflicted, NOW)).toBe("workbench");
 });
 
-// ADR 0482 決定5: 作業台を開いた根の印は、作業台へ倒れた事実と開いている着地の question(昇格の失敗か local 着地)から導き、他の根の解き手を止めない
-it.each([
-  ["昇格の失敗", (db: ReturnType<typeof openDb>, root: Task) => registerPrPromotionFailureQuestion(db, root, "the catch-up conflicted", NOW, undefined, null, false, COUNTERPART)],
-  ["local 着地", (db: ReturnType<typeof openDb>, root: Task) => registerLocalMergeQuestion(db, root, "land it?", NOW, null)],
-])("作業台へ倒れた後に%sの question が開いている根の次の受け手は作業台で、他の根は解き手のまま", (_, ask) => {
+function localLandingQuestion() {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  const done = getTask(db, root.id)!;
+  registerLocalMergeQuestion(db, done, "land it?", NOW, "a".repeat(40));
+  const mark = { target: `task/${root.id}`, counterpart: "refs/heads/main" };
+  const raise = () => registerResolver(db, done, { mark, conflicted: ["conflict.txt"], prNumber: null }, NOW)!;
+  return { db, root: done, mark, raise };
+}
+
+it("local 着地を問うだけでは task/<root> を専有せず最初の conflict は解き手が受ける", () => {
+  const { db, root, mark } = localLandingQuestion();
+
+  expect(nextCatchUpReceiver(db, root.id, mark.counterpart)).toBe("resolver");
+});
+
+it("local 着地の同じ question では pickup の clean な merge も2本の上限に数える", () => {
+  const { db, root, mark, raise } = localLandingQuestion();
+  cancelResolverByBoard(db, raise().id, { resolver_merged_cleanly: "c".repeat(40) }, NOW);
+  completeTask(db, raise(), WORK_COMPLETION, EXECUTOR, NOW, "worker");
+
+  expect(nextCatchUpReceiver(db, root.id, mark.counterpart)).toBe("workbench");
+});
+
+it("local 着地の同じ question で解き手が倒れたら merge の答え直しは作業台が受ける", () => {
+  const { db, root, mark, raise } = localLandingQuestion();
+  cancelTaskDirectly(db, raise(), null, NOW, {}, "webui");
+
+  expect(nextCatchUpReceiver(db, root.id, mark.counterpart)).toBe("workbench");
+});
+
+it("local 着地で解き手が倒れても hold の後に内容が変わって問い直せば解き手が受ける", () => {
+  const { db, root, mark, raise } = localLandingQuestion();
+  cancelTaskDirectly(db, raise(), null, NOW, {}, "webui");
+  const [question] = openLocalMergeQuestionIds(db, root.id);
+  answerQuestion(db, getTask(db, question!)!, ["hold"], NOW, undefined, undefined, undefined, "webui");
+  registerLocalMergeQuestion(db, root, "land changed content?", NOW, "b".repeat(40));
+
+  expect(nextCatchUpReceiver(db, root.id, mark.counterpart)).toBe("resolver");
+});
+
+it("追いつきの作業台が開いている根の次の受け手は作業台で、他の根は解き手のまま", () => {
   const db = openDb(":memory:");
   onTestFinished(() => {
     db.close();
   });
   const [marked, other] = ["marked root", "other root"].map((title) => registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI));
   for (const root of [marked!, other!]) completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
-  ask(db, getTask(db, marked!.id)!);
-
-  appendEvent(db, { taskId: marked!.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: NOW });
+  registerPrPromotionFailureQuestion(db, getTask(db, marked!.id)!, "the catch-up conflicted", NOW, undefined, null, false, COUNTERPART);
 
   expect(nextCatchUpReceiver(db, marked!.id, COUNTERPART)).toBe("workbench");
   expect(nextCatchUpReceiver(db, other!.id, COUNTERPART)).toBe("resolver");

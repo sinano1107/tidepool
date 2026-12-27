@@ -5368,16 +5368,12 @@ export function cancelCiRepairByBoard(db: Db, repairId: string, reason: CiPursui
 /** ADR 0503 決定2・5: 専有中の作業台を先に読み、空いていれば今の区切りの上限と倒れで決める。 */
 export function nextCatchUpReceiver(db: Db, rootId: string, protectedRef: string): "resolver" | "workbench" {
   if (liveCatchUpWorkbench(db, rootId, protectedRef)) return "workbench";
-  // ADR 0503 決定6: local 着地だけは従来の区切りを使う。
-  if (openLocalMergeQuestionIds(db, rootId).length > 0 && fellToWorkbench(db, rootId, protectedRef)) return "workbench";
   return needsWorkbench(resolversInPeriod(db, rootId, protectedRef)) ? "workbench" : "resolver";
 }
 
-/** ADR 0503 決定5: 保護ブランチの作業台を問う時点で閉じる。依存の配達では merge back の question が短い名前で保護ブランチを指す。
- *  決定6: local 着地の印には従来の取り込み・観測の区切りを残す。 */
+/** ADR 0503 決定5: 保護ブランチの作業台を問う時点で閉じる。依存の配達では merge back の question が短い名前で保護ブランチを指す。 */
 function countStart(db: Db, rootId: string, protectedRef: string): number {
-  if (openLocalMergeQuestionIds(db, rootId).length === 0) {
-    return db.prepare(`SELECT COALESCE(MAX(id), 0) FROM events
+  return db.prepare(`SELECT COALESCE(MAX(id), 0) FROM events
       WHERE (task_id = @root AND kind IN ('dependency_required', 'task_completed'))
          OR (kind = 'task_registered' AND task_id IN (
                SELECT id FROM tasks WHERE parent_id = @root AND question_merge_back_target = 'task/' || @root
@@ -5385,30 +5381,7 @@ function countStart(db: Db, rootId: string, protectedRef: string): number {
          OR (task_id = @root AND kind = 'conflict_fell_to_workbench' AND json_extract(payload, '$.protected_ref') = @protectedRef)
          OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
              AND json_extract(payload, '$.carried') = @protectedRef)`).pluck().get({ root: rootId, protectedRef, carried: shortRef(protectedRef) }) as number;
-  }
-  return db
-    .prepare(
-      `WITH handoff_questions AS (
-         SELECT json_extract(payload, '$.question_id') AS id FROM events
-          WHERE task_id = @root AND kind = 'conflict_fell_to_workbench' AND json_type(payload, '$.question_id') = 'text' AND json_type(payload, '$.protected_ref') IS NULL
-       )
-       SELECT COALESCE(MAX(id), 0) FROM events
-        WHERE (task_id = @root AND kind IN ('pr_opened', 'pr_branch_pushed', 'dependency_required', 'task_completed'))
-           OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
-               AND (json_extract(payload, '$.carried') = @protectedRef OR json_extract(payload, '$.entry') = 'landing_merge'
-                 OR json_extract(payload, '$.carried') IN (
-                   SELECT 'refs/heads/' || question_merge_back_carried FROM tasks WHERE id IN (SELECT id FROM handoff_questions))))
-           OR (kind = 'conflict_settled_outside_observed' AND task_id IN (SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = @root))
-           OR (task_id IN (SELECT id FROM handoff_questions) AND (kind = 'conflict_settled_outside_observed'
-                OR (kind = 'question_answered' AND json_extract(payload, '$.answers[0].answer') = 'take in')))`,
-    )
-    .pluck()
-    .get({ root: rootId, protectedRef }) as number;
 }
-
-/** ADR 0482 決定5: 根の conflict が `countStart` の後に作業台へ倒れた(`conflict_fell_to_workbench`)。 */
-const fellToWorkbench = (db: Db, rootId: string, protectedRef: string): boolean =>
-  db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'conflict_fell_to_workbench' AND id > ?").get(rootId, countStart(db, rootId, protectedRef)) !== undefined;
 
 /** ADR 0482 決定5・11 / ADR 0492 決定5・6: 根の追いつきの作業台が `task/<root>` の生きている受け手なら、その question の id。
  *  追いつきの作業台か根の解き手が託した question が開いている間だけ、取り込みまで数える(ADR 0503 決定2・3)—— ほかの昇格の失敗は数えない。 */
@@ -5535,10 +5508,17 @@ export function rootResolversAhead(db: Db, resolverId: string, protectedRef: str
 /** ADR 0503 決定5: 登録順に (書く先, 運ばれる側) の区切りを読む。託した作業台は解き手が受けた組を閉じる。 */
 function resolversInPeriod(db: Db, rootId: string, protectedRef: string, source?: string): string[] {
   const target = `task/${rootId}`;
-  const start = source === undefined ? countStart(db, rootId, protectedRef) : 0;
+  // ADR 0503 決定6: local 着地は問い直すたびに新しい区切りになる。
+  const local = source === undefined ? openLocalMergeQuestionIds(db, rootId)[0] : undefined;
   const counterpart = source === undefined ? protectedRef : `refs/heads/${source}`;
-  const included = db.prepare(`SELECT MAX(id) FROM events WHERE task_id = ? AND kind = 'resolver_counterpart_included'
-    AND json_extract(payload, '$.counterpart') = ?`).pluck().get(rootId, counterpart) as number | null;
+  let start: number;
+  if (local !== undefined) {
+    start = db.prepare("SELECT id FROM events WHERE task_id = ? AND kind = 'task_registered'").pluck().get(local) as number;
+  } else {
+    const included = db.prepare(`SELECT MAX(id) FROM events WHERE task_id = ? AND kind = 'resolver_counterpart_included'
+      AND json_extract(payload, '$.counterpart') = ?`).pluck().get(rootId, counterpart) as number | null;
+    start = Math.max(source === undefined ? countStart(db, rootId, protectedRef) : 0, included ?? 0);
+  }
   const rows = db.prepare(`
     SELECT json_extract(reg.payload, '$.resolver.counterpart') AS counterpart, t.question_merge_back_carried AS carried,
            CASE WHEN ${resolverFellSql("t")} THEN 'fell' ELSE t.status END AS state,
@@ -5548,7 +5528,7 @@ function resolversInPeriod(db: Db, rootId: string, protectedRef: string, source?
       FROM tasks t JOIN events reg ON reg.task_id = t.id AND reg.kind = 'task_registered'
      WHERE t.parent_id = ? AND reg.id > ?
        AND (json_extract(reg.payload, '$.resolver.target') = ? OR t.question_merge_back_target = ?)
-     ORDER BY reg.id`).all(rootId, Math.max(start, included ?? 0), target, target) as {
+     ORDER BY reg.id`).all(rootId, start, target, target) as {
        counterpart: string | null; carried: string | null; state: string; closed: number;
      }[];
   const raised: string[] = [];
@@ -5560,7 +5540,7 @@ function resolversInPeriod(db: Db, rootId: string, protectedRef: string, source?
       const branch = row.carried ?? shortRef(row.counterpart!);
       if (carriedChain(db, target, branch, protectedRef).at(-1) !== source) continue;
     }
-    if (row.closed || row.carried !== null) raised.length = 0;
+    if (local === undefined && (row.closed || row.carried !== null)) raised.length = 0;
     else raised.push(row.state);
   }
   return raised;
