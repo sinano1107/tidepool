@@ -1,5 +1,7 @@
 # 自分を隠す `.gitignore` は記録に残らない宣言であり、解放の記録がそれを名指す
 
+**Status 追記: 決定4 の決着した受験者の例外は取り下げる。受験者もほかの task と同じく、解放の `task_checkout_released` に隠れた `.gitignore` の path を名指す([ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1、issue #4538)。**
+
 **Status 追記: 入れ子の repo の中を名指すとき(決定6)、検査は取り置きの書き手と1つの関数を、書き手が判じた同じ worktree と base で呼ぶ —— 門の無い解放では `task/<id>` の tip でなく、書き手が種にした tree([ADR 0511](0511-a-judgment-comparing-the-checkout-with-the-record-is-one-function-called-by-writer-and-reader-with-the-same-worktrees-and-bases.md)、2026-12-17、issue #4823)。2段目の取り置きが、1段目の取り置きか運んだ WIP と並ぶ記録では、検査は走らず理由を残す(ADR 0511 決定3、2026-12-18、issue #4846。2026-12-19 に issue #4849 で範囲を狭めた)。決定2 の「記録」は、その解放が判じた worktree の base の tree を指す —— 取り置きの tree と `task/<id>` の tip は数えない。read-only 保証を運ぶ type では、これに残り物の path を足す(ADR 0511 決定2、2026-12-19、issue #4848)。**
 
 2026-12-14 の triage と grilling(issue #4643、#4574 の派生)で決定。ADR 0352 決定1 と ADR 0356 決定3 は、worker が書いた `.gitignore` を

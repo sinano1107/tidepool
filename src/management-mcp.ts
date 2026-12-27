@@ -259,6 +259,7 @@ const QUESTION_ANNOTATION_DESCRIPTIONS: Record<keyof ReturnType<typeof questionA
   held_checkout: "on a question the board raised after setting a task checkout's work aside: `held`, whether the board holds this question's task checkout — while it does, the question takes only `discard` or `redo_set_aside`, and neither closes it — and `board`, how many task checkouts the board holds and their total size in bytes as recorded when it took them, `at_least` when a count stopped at its limit; otherwise null",
   allowlist_refusals: "for an escalation, failure or premise-breach question, those of its parent's worker sessions; for a stop-reason question, those of the stopped task: `command` for shell commands and `domain` for network destinations, each present only when some session could be refused that way, with `refused`, each refused text and how many times it was refused, and `unobserved`, true when the board did not observe some session for it; null when none was observed or for any other question",
   recipient: "for a recipient question: `candidates`, the assignees that can take it now with the default agent first as the initial choice, and `description`, what answering with one of them does; answer_question takes one of `candidates` or the item's option, and refuses any other name; otherwise null",
+  falling_roots: "placed roots the cancel option cancels, by id and title, including nested placements",
   discards: "for a failure or premise-breach question, the done work that holds an artifact on its task branch, as `id` and `title`, which its cancel option discards; otherwise empty",
   only_this_target: "true when the question's parent is an Interview examinee: the answer and comment reach only this target of the Interview — tell the human so; otherwise false",
   cancel_may_end_interview: "true when, in addition, the question has a cancel option: if no other target of this Interview is done or still unsettled, the Interview ends too — tell the human so; otherwise false",
@@ -271,7 +272,7 @@ const describedAnnotations = Object.entries(QUESTION_ANNOTATION_DESCRIPTIONS).fl
 );
 const QUESTION_ANNOTATIONS_DESCRIPTION =
   `A question also carries ${new Intl.ListFormat("en").format(describedAnnotations)}` +
-  ". A non-question task carries none of these; it carries `discards` instead: the done work holding an artifact on its task branch that a direct cancel_task of it would discard, empty when it cannot be directly cancelled or nothing would be discarded. " +
+  ". A non-question task carries `falling_roots` for direct cancellation and `discards`: the done work holding an artifact on its task branch that a direct cancel_task of it would discard, empty when it cannot be directly cancelled or nothing would be discarded. " +
   definitionsOf("recipientQuestion", "conflictResolver", "allowlistRefusal", "ciRepair");
 
 const ORIGINAL_LANGUAGES = SUPPORTED_DISPLAY_LANGUAGES.join(", ");
@@ -322,8 +323,8 @@ const LEAVE_CI_RED =
 
 /** ADR 0528 決定8: the one description of `waiting_on`, on every read that returns it. */
 const WAITING_ON_DESCRIPTION =
-  "`waiting_on` lists the open issues that the task waits for: those its own issue waits for, and those that come down from the issue of a task above it that has not started " +
-  "(`inherited_from` names that task and its issue). Only a task that has not started carries it; on a started task its absence does not say that the issue waits for nothing. Each entry names the issue's `repo` and `number` and the newest `task` the board holds for it: null means no task on the " +
+  "`waiting_on` lists the open issues that the task waits for: those its own issue waits for, and those that come down from the issue of a task above it " +
+  "(`inherited_from` names that task and its issue). Each entry names the issue's `repo` and `number` and the newest `task` the board holds for it: null means no task on the " +
   "board has that issue, and `cancelled` means that task will not close it. On a `done` task, `yet_to_land` true means the finished work has yet to land (`landing_state` is null, " +
   "`merge_question`, `auto_merge_queue`, or `withdrawn` when the merge moved outside the board). False means its landing is over while the issue is still open, so a human may have to close " +
   "the issue: `landing_state` says how the landing went, and null means the task had nothing to land or landed with its parent's work. An entry whose `reason` is `unreadable` only counts issues the board cannot read.";

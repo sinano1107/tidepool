@@ -23,7 +23,7 @@ export function isKnownPaceOffsetTarget(provider: Provider, window: string): boo
 }
 
 /** 表にない組(観測にだけ現れた窓)は名前を見ずに固定の 10。 */
-export function defaultProviderPaceOffset(provider: Provider, window: string): number {
+function defaultProviderPaceOffset(provider: Provider, window: string): number {
   return isKnownPaceOffsetTarget(provider, window) ? PROVIDER_PACE_OFFSET_DEFAULTS[provider]![window]! : 10;
 }
 

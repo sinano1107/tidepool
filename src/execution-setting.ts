@@ -252,9 +252,12 @@ const NO_EXCLUSIONS: ExecutionExclusions = { providers: [], models: [] };
  *
  *  部分一致を持つのは、Throttle の窓が系列単位の枠だから —— `fable` の窓は
  *  `claude-fable-5-2` の行に当たる。学習器の行との照合は完全一致で、この式を
- *  使わない(ADR 0182 決定3)。 */
-export function windowMatchesModel(windowModel: string, model: string): boolean {
-  return windowModel === model || model.toLowerCase().includes(windowModel.toLowerCase());
+ *  使わない(ADR 0182 決定3)。
+ *
+ *  Provider 全体の窓(`null`)は常に当たる。model を渡さない呼び手(翻訳)に当たるのは、その窓だけ。 */
+export function windowMatchesModel(windowModel: string | null, model: string | undefined): boolean {
+  if (windowModel === null) return true;
+  return model !== undefined && (windowModel === model || model.toLowerCase().includes(windowModel.toLowerCase()));
 }
 
 /** 1回の pickup が決める実行設定の入力(GLOSSARY.md「Selector」)。
@@ -306,23 +309,17 @@ function rowsFor(table: ExecutionSettingTable, provider: Provider, tier: Tier): 
   return table.filter((row) => row.provider === provider && row.tier === tier).sort(byPrice);
 }
 
-/** 表の行で走る Board call(振り返り・下書き)の行。selector を通らず(ADR 0111 決定4)、Provider は
- *  anthropic 固定、ティアは呼び手が決め、その走れる行のうち窓の閉じていない行の最安(ADR 0192 / ADR 0184 追記 /
- *  #1445)。窓は走れる行の表に入れず、ここでだけ当てる —— 判定は Throttle の観測を読む側が渡す(throttle.ts が
- *  このモジュールを import するので、直接読むと循環になる)。呼び出しごとに読むので書き換えは次の呼び出しから効く。
- *  撃てる行が無ければ投げ、呼び手が「撃てなかった」に畳む —— 理由は行が無い → すべて Quarantine 中 → 窓の順で分ける。 */
-export function anthropicBoardCallRow(db: Db, tier: Tier, windowClosed: (model: string) => boolean): ExecutionSettingRow {
+/** 表の行で走る Board call(振り返り・下書き)の走れる行を安い順に。selector を通らず(ADR 0111 決定4)、Provider は
+ *  anthropic 固定、ティアは呼び手が決める(ADR 0192 / ADR 0184 追記)。窓はここで当てず、`boardCallRow`(throttle.ts)が
+ *  当てる —— throttle.ts がこのモジュールを import するので、ここで読むと循環になる。呼び出しごとに読むので書き換えは次の
+ *  呼び出しから効く。走れる行が無ければ投げ、呼び手が「撃てなかった」に畳む —— 理由は行が無い → すべて Quarantine 中 の順で分ける。 */
+export function anthropicBoardCallRows(db: Db, tier: Tier): ExecutionSettingRow[] {
   const runnable = rowsFor(runnableTable(db), "anthropic", tier);
-  if (!runnable.length) {
-    if (rowsFor(loadExecutionSettingTable(db), "anthropic", tier).length) {
-      throw new Error(`every row for anthropic / ${tier} in the board's execution-setting table is under a row quarantine`);
-    }
-    throw new Error(`the board's execution-setting table has no row for anthropic / ${tier}`);
+  if (runnable.length) return runnable;
+  if (rowsFor(loadExecutionSettingTable(db), "anthropic", tier).length) {
+    throw new Error(`every row for anthropic / ${tier} in the board's execution-setting table is under a row quarantine`);
   }
-  const row = runnable.find((r) => !windowClosed(r.model));
-  // 窓の閉鎖は throttle だけでなく Provider 認証の除外でも起きるので、原因は名乗らない
-  if (!row) throw new Error("the Anthropic window is closed");
-  return row;
+  throw new Error(`the board's execution-setting table has no row for anthropic / ${tier}`);
 }
 
 /** Interview の対象の綴り(ADR 0199 決定2 / ADR 0273 決定6): 人間の登録の扉の一覧の形。段は対象でなく root の tier。値の検査は

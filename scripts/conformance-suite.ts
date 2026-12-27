@@ -23,8 +23,8 @@ export function plantTidepoolCheckout(area: string): string {
 /** 部分集合を選ぶテストの性質: 子 process・socket・ネットワーク・checkout の外の file system(temp と home)に触る —— source がその module を import するか、
  *  `fetch`・`tmpdir`・`tempDir`(tests/temp-dir.ts)・`homedir` を呼ぶ。 */
 const SUITE_PROPERTY = /node:child_process|node:net\b|node:https?\b|node:dgram|\bfetch\(|tmpdir\(|tempDir\(|homedir\(/;
-/** これより重い file(CI の所要秒の記録 `scripts/test-durations.json`)は外す —— 中の1回が Claude の Bash の1回(10分)に収まるように。 */
-const SUITE_FILE_LIMIT_S = 60;
+/** これより重い file(CI の ubuntu の所要秒の記録 `scripts/test-durations.json`)は外す —— 中の1回が Claude の Bash の1回(10分)に収まるように。 */
+const SUITE_FILE_LIMIT_S = 35;
 /** 行が走らせるテストの部分集合(`workspace` からの path)。名前でなく性質で選ぶ: `SUITE_PROPERTY` を持つ `tests/*.test.ts` のうち、CI の所要秒の記録が
  *  `SUITE_FILE_LIMIT_S` 以下か記録の無いもの。中の1回が10分に近づいたら、部分集合を分けて走らせる。 */
 export function suiteSubset(workspace: string): string[] {

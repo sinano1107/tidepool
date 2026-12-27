@@ -5,12 +5,13 @@ import type { Declaration, Declarations } from "../src/declarations.js";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { appendEvent } from "../src/events.js";
 import { matchesRowKey, readExecutionSettings } from "../src/execution-setting.js";
+import { networkDestination } from "../src/github-auth.js";
 import { loadEpisodes, observedInTier, recordShadow } from "../src/learner.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { listAllocations, listRoutingShadow, proposeRoutingChange } from "../src/routing-review.js";
 import { completeTask, getTask, listBoard, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
-import { stampTaskRecord } from "../src/workspace.js";
+import { recordPublishedDeclaredRepo, stampTaskRecord } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import {
   commitWork,
@@ -115,6 +116,20 @@ it("repo の無い宣言で決着した task の session は publish の後も�
 
   expect(tiers(db, registered({ ...charts, repo: origin }))).toEqual({ board: 1, workspace: 1 });
   expect(tiers(db, registered(other))).toEqual({ board: 1, workspace: 0 });
+});
+
+// ADR 0435 決定2(Status 追記)/ ADR 0399 決定3: 行に残る commit は今の checkout の履歴に在るが、repo を持つ記録は commit で比べない
+it("repo の無い宣言で拾われ、publish の後の最初の push で repo を記録した task の session は、同じ checkout を repo の無い宣言で登録し直すと数えない", async () => {
+  const db = board();
+  const charts = await localCharts();
+  const spawned = acceptedSession(db, charts);
+  expect(tiers(db, registered(charts))).toEqual({ board: 1, workspace: 1 });
+
+  const { task_id } = loadEpisodes(db, registered(charts)).find((e) => e.worker_spawned_event_id === spawned)!;
+  recordPublishedDeclaredRepo(db, task_id, networkDestination(first.repo!, charts.path));
+
+  expect(tiers(db, registered({ ...charts, repo: first.repo }))).toEqual({ board: 1, workspace: 1 });
+  expect(tiers(db, registered(charts))).toEqual({ board: 1, workspace: 0 });
 });
 
 it.each(["work", "memory_repair"] as const)("%s の task の pickup は、repo の無い宣言の下でタスクブランチを切る時に task の記録を書く —— その checkout の視界に入り、複製の後に進んだ別の checkout には入らない", async (type) => {

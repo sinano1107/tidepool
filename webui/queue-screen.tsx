@@ -197,6 +197,7 @@ interface QueueScreenProps {
   onTogglePause: () => void;
   /** Provider → 窓ごとに独立 —— null は未武装、キーが無い窓(fable など)は対象外。 */
   spendDown: import('../src/wire-contract').WireContract['GET /api/pause']['spendDown'];
+  humanShares: import('../src/wire-contract').HumanShare[];
   onSpendDown: (provider: string, window: string, armed: boolean) => void;
   onFront: (id: string) => void;
   onDoneHuman: (id: string) => void;
@@ -214,33 +215,137 @@ function FailureRow({ label, line, meta }: { label: string; line: string; meta: 
   );
 }
 
-// biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
-function QueueScreen({ data, paused, onTogglePause, spendDown, onSpendDown, onFront, onDoneHuman, onReorder }: QueueScreenProps) {
-  const { Card, Button, IdChip } = window.TidepoolDesignSystem_8a0ead;
-  // 行の中身はサーバが導いた slot をそのまま描く。盤面全体の停止は行に降りない ——
-  // 面が1回言う(ADR 0068 決定7)。Pause は行を作り直さない — 停止の並び順はサーバの
-  // 列挙が持ち(ADR 0068 決定1)、この画面はその答えをそのまま描く。`paused` がここに
-  // 残るのは pause ボタン・波線・文字色といった pause の操作面のためである。
-  const slot = data.slot;
-  const providerUsage = data.providerUsage ?? [];
+type UsageWindow = import('../src/wire-contract').ProviderUsage['windows'][number];
+
+/** 24時間表記の時刻。20時間より先なら曜日を付ける。 */
+function usageTime(iso: string) {
+  const far = new Date(iso).getTime() - Date.now() > 20 * 60 * 60 * 1000;
+  return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', ...(far && { weekday: 'short' }) });
+}
+
+/** 行の状態1つと色。上限も当たっている Spend-down も評価器の答えで、ここでは言葉に写すだけ。
+ *  `usage` が無いのは観測に現れない窓で、arm は結んだ窓の reset か、次に開く窓を言う(ADR 0260 決定3)。 */
+function usageState(usage: UsageWindow | undefined, arm: { resetsAt: string | null } | null | undefined): { text: string; color: string } {
+  const stop = (text: string) => ({ text, color: 'var(--coral-4)' });
+  const free = (text: string) => ({ text, color: 'var(--tide-5)' });
+  const mute = (text: string) => ({ text, color: 'var(--text-muted)' });
+  if (!usage) return !arm ? mute('idle') : free(arm.resetsAt ? `spend-down until ${usageTime(arm.resetsAt)}` : 'spend-down · next window');
+  if (usage.throttled) return stop((usage.usedPercent ?? 0) >= 100 ? `full until ${usageTime(usage.resetsAt!)}` : `waits until ${usageTime(usage.resumesAt!)}`);
+  if (usage.spendDown) return free(`spend-down until ${usageTime(usage.resetsAt!)}`);
+  if (usage.limitUntil) return free(`free to ${Math.round(usage.limit)}% until ${usageTime(usage.limitUntil)}`);
+  return usage.limit === 100 ? free('free to 100%') : mute('on pace');
+}
+
+/** 1つの窓の行。押すと下に開き、Spend-down の説明と入口を出す。 */
+function UsageRow({ provider, name, usage, arm, neverKept, onSpendDown }: {
+  provider: string;
+  name: string;
+  usage?: UsageWindow;
+  /** null は未武装、undefined は Spend-down の対象でない窓(fable だけ)。 */
+  arm: { resetsAt: string | null } | null | undefined;
+  neverKept: boolean;
+  onSpendDown: QueueScreenProps['onSpendDown'];
+}) {
+  const { Button } = window.TidepoolDesignSystem_8a0ead;
+  const [open, setOpen] = React.useState(false);
+  const state = usageState(usage, arm);
+  const armLabel = usage ? 'spend down' : 'spend down next window';
+  const says = arm === undefined
+    ? 'follows week: a spend-down on week frees this window too.'
+    : neverKept
+      ? 'your share of this window is set to never, so the board may already use all of it. a spend-down would change nothing.'
+      : arm
+        ? 'new work may use up to 100%. the pace line comes back on its own when that window resets.'
+        : `lets new work go past the pace line, up to 100%. ends on its own when ${usage ? 'this window' : 'the next window'} resets.`;
+  return (
+    <div>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        style={{ display: 'block', width: '100%', padding: '7px 0', border: 'none', background: 'none', textAlign: 'left', cursor: 'pointer', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--text-body)' }}>
+        <span style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '0 12px', marginBottom: 5 }}>
+          <span>{name}{usage?.model && usage.model !== name && ` · ${usage.model}`}{usage && ` ${usage.usedPercent ?? '?'}%`}</span>
+          <span style={{ color: state.color }}>{state.text}</span>
+        </span>
+        <span aria-hidden="true" style={{ display: 'block', position: 'relative', height: 6, borderRadius: 3, background: 'var(--rock-2)' }}>
+          {usage && <span style={{ position: 'absolute', top: 0, bottom: 0, left: 0, width: `${Math.min(100, usage.usedPercent ?? 0)}%`, borderRadius: 3, background: usage.throttled ? 'var(--coral-4)' : 'var(--tide-4)' }}></span>}
+          {/* 今の上限。100% なら線は無い */}
+          {usage && usage.limit < 100 && <span data-testid="usage-limit" style={{ position: 'absolute', top: -3, height: 12, width: 2, left: `${Math.max(0, usage.limit)}%`, background: 'var(--text-body)' }}></span>}
+        </span>
+      </button>
+      {open && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '2px 0 10px' }}>
+          <p style={{ flex: 1, minWidth: 0, margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>{says}</p>
+          {(arm || (arm === null && !neverKept)) && (
+            <Button variant="secondary" size="sm" style={{ flexShrink: 0 }} aria-label={`${arm ? 'cancel spend-down' : armLabel} ${provider} ${name}`} onClick={() => onSpendDown(provider, name, !arm)}>
+              {arm ? 'cancel spend-down' : 'spend down'}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Provider ごとの使用量。 */
+function ProviderUsageCard({ providerUsage, spendDown, humanShares, onSpendDown }: Pick<QueueScreenProps, 'spendDown' | 'humanShares' | 'onSpendDown'> & {
+  providerUsage: import('../src/wire-contract').ProviderUsage[];
+}) {
+  const { Card } = window.TidepoolDesignSystem_8a0ead;
   // 観測の無い Provider でも arm 済みの窓は描く —— 次の窓に結んだ arm は失効しないので、
   // 見えないと人間が取り消せないまま残る(ADR 0260 決定3・5)
   const shownProviders = [...new Set([
     ...providerUsage.map((usage) => usage.provider),
     ...Object.keys(spendDown).filter((provider) => Object.values(spendDown[provider] ?? {}).some(Boolean)),
   ])];
+  if (shownProviders.length === 0) return null;
+  return (
+    <Card style={{ padding: '10px 12px', marginBottom: 14 }}>
+      <div data-testid="provider-usage">
+        <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>
+          provider usage
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {shownProviders.map((provider) => {
+            const usage = providerUsage.find((candidate) => candidate.provider === provider);
+            const arms = spendDown[provider] ?? {};
+            const observed = usage?.windows ?? [];
+            // Idle の窓(観測に現れない既知の組)にも次に開く窓への入口を置く(ADR 0260 決定3)。観測済みでない
+            // Provider には arm 済みの窓の行(取り消し)だけを足し、arm の入口は足さない
+            const unobserved = Object.keys(arms).filter((name) => (usage?.status === 'observed' || arms[name]) && !observed.some((w) => w.window === name));
+            const rows = [...observed.map((w) => ({ name: w.window, window: w })), ...unobserved.map((name) => ({ name, window: undefined }))];
+            return (
+              <div key={provider} data-testid={`provider-usage-${provider}`}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--text-body)' }}>{provider}</span>
+                  {usage && <span style={{ fontSize: 'var(--text-xs)', color: usage.status === 'observed' ? 'var(--tide-5)' : 'var(--coral-4)' }}>{usage.status}</span>}
+                  {usage?.plan && <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>{usage.plan}</span>}
+                  {usage?.observedAt && <span style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>observed {usageTime(usage.observedAt)}</span>}
+                </div>
+                {usage?.reason && <div style={{ marginTop: 3, fontSize: 'var(--text-xs)', color: 'var(--coral-4)' }}>{usage.reason}</div>}
+                {rows.map(({ name, window }) => (
+                  <UsageRow key={`${name}:${window?.model ?? ''}`} provider={provider} name={name} usage={window} arm={arms[name]}
+                    neverKept={humanShares.some((share) => share.provider === provider && share.window === name && share.kept === 'never')}
+                    onSpendDown={onSpendDown} />
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+// biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
+function QueueScreen({ data, paused, onTogglePause, spendDown, humanShares, onSpendDown, onFront, onDoneHuman, onReorder }: QueueScreenProps) {
+  const { Card, Button, IdChip } = window.TidepoolDesignSystem_8a0ead;
+  // 行の中身はサーバが導いた slot をそのまま描く。盤面全体の停止は行に降りない ——
+  // 面が1回言う(ADR 0068 決定7)。Pause は行を作り直さない — 停止の並び順はサーバの
+  // 列挙が持ち(ADR 0068 決定1)、この画面はその答えをそのまま描く。`paused` がここに
+  // 残るのは pause ボタン・波線・文字色といった pause の操作面のためである。
+  const slot = data.slot;
   // the true queue head, by id — not a rendered-position computation, so a
   // sliced view (Triage's previewQueue) never mislabels it (issue #82 follow-up)
   const headId = data.queue[0]?.id ?? null;
-  // arm がどの窓に当たっているか: 結んだ窓の reset か、次に開く窓か(ADR 0260 決定3)
-  const spendDownText = (spend: { resetsAt: string | null }) => spend.resetsAt
-    ? `spend-down · until ${new Date(spend.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-    : 'spend-down · armed for next window';
-  const spendDownButton = (provider: string, window: string, spend: { resetsAt: string | null } | null | undefined, armLabel: string) => (
-    <Button variant="secondary" size="sm" aria-label={`${spend ? 'cancel spend-down' : armLabel} ${provider} ${window}`} onClick={() => onSpendDown(provider, window, !spend)}>
-      {spend ? 'cancel' : armLabel}
-    </Button>
-  );
   React.useEffect(() => { lucide.createIcons(); });
   return (
     <div style={{ padding: '20px 16px' }}>
@@ -289,53 +394,7 @@ function QueueScreen({ data, paused, onTogglePause, spendDown, onSpendDown, onFr
         <FailureRow label="issues" line="last issue read failed · tasks that read GitHub sit out until one succeeds" meta={data.issueExpansionFailureMeta} />
       )}
 
-      {shownProviders.length > 0 && (
-        <Card data-testid="provider-usage" style={{ padding: '10px 12px', marginBottom: 14 }}>
-          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>
-            provider usage
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {shownProviders.map((provider) => {
-              const usage = providerUsage.find((candidate) => candidate.provider === provider);
-              return (
-              <div key={provider} data-testid={`provider-usage-${provider}`}>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--text-body)' }}>{provider}</span>
-                  {usage && <span style={{ fontSize: 'var(--text-xs)', color: usage.status === 'observed' ? 'var(--tide-5)' : 'var(--coral-4)' }}>{usage.status}</span>}
-                  {usage?.plan && <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>{usage.plan}</span>}
-                  {usage?.observedAt && <span style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>observed {new Date(usage.observedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
-                </div>
-                {usage?.reason && <div style={{ marginTop: 3, fontSize: 'var(--text-xs)', color: 'var(--coral-4)' }}>{usage.reason}</div>}
-                {usage?.windows.map((window) => {
-                  // Spend-down (ADR 0143 / 0260): 入口は既知の組の窓の行と、下の idle の行だけ —— キーの集合はサーバが返す
-                  const spend = spendDown[provider]?.[window.window];
-                  return (
-                    <div key={`${window.window}:${window.model ?? ''}`} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 3, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: window.throttled ? 'var(--coral-4)' : spend ? 'var(--text-body)' : 'var(--text-muted)' }}>
-                      <span style={{ flex: 1, minWidth: 0 }}>
-                        {window.window}{window.model ? ` · ${window.model}` : ''} · {window.usedPercent ?? '?'}% · {spend
-                          ? spendDownText(spend)
-                          : `offset ${window.offset}pt · ${window.throttled ? `paced${window.resumesAt ? ` until ${new Date(window.resumesAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}` : 'on pace'}`}
-                      </span>
-                      {spend !== undefined && spendDownButton(provider, window.window, spend, 'spend down')}
-                    </div>
-                  );
-                })}
-                {/* Idle の窓(観測に現れない既知の組)にも次に開く窓への入口を置く(ADR 0260 決定3)。観測済みでない
-                   Provider には arm 済みの窓の行(取り消し)だけを足し、arm の入口は足さない */}
-                {Object.entries(spendDown[provider] ?? {})
-                  .filter(([name, spend]) => (usage?.status === 'observed' || spend) && !usage?.windows.some((window) => window.window === name))
-                  .map(([name, spend]) => (
-                    <div key={name} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 3, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: spend ? 'var(--text-body)' : 'var(--text-muted)' }}>
-                      <span style={{ flex: 1, minWidth: 0 }}>{name} · {spend ? spendDownText(spend) : 'idle'}</span>
-                      {spendDownButton(provider, name, spend, 'spend down next window')}
-                    </div>
-                  ))}
-              </div>
-              );
-            })}
-          </div>
-        </Card>
-      )}
+      <ProviderUsageCard providerUsage={data.providerUsage ?? []} spendDown={spendDown} humanShares={humanShares} onSpendDown={onSpendDown} />
 
       <div style={{ marginBottom: 28 }}>
         <TpQueueList tasks={data.queue} onReorder={onReorder} onFront={onFront} headId={headId} />

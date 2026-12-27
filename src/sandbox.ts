@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 
-import { diffTreeEntries, git, type TreeDeltaEntry } from "./git.js";
+import { diffTreeEntries, exactRefSha, git, type TreeDeltaEntry } from "./git.js";
 import { instructionFileEditDeny } from "./instruction-files.js";
 import { boardNodeCommand } from "./shell-command.js";
 import { carriesReadOnly, type Task } from "./tasks.js";
@@ -645,8 +645,7 @@ const defaultRunOk: RunOkFn = (command, args) => {
  *  it, so the caller stops instead. The board reads the named place, or uses bounded Git for the verified worker tip
  *  when preparing an Interview copy (ADR 0364 決定3 / ADR 0367 決定1). */
 export function recordedSettingsDisposition(repo: string, ref: string, readGit = git): RecordedSettings {
-  // Even a qualified ref can fall back to a tag of the same spelling when the exact ref is missing.
-  const tree = ref.startsWith("refs/") ? readGit(repo, "show-ref", "--verify", "--hash", "--", ref) : ref;
+  const tree = ref.startsWith("refs/") ? exactRefSha(repo, ref, readGit) : ref;
   const hide: string[] = [];
   let unhideable: RecordedSettings["unhideable"];
   // ADR 0360 決定1: replace ref を通さず、記録された object の tree を読む。

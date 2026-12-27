@@ -156,6 +156,8 @@ export type EventPayload =
   // workspace_from_ancestor: an empty workspace filled from the nearest fixed ancestor instead (ADR 0290 決定4 / ADR 0372 決定1)
   // column_filled_from: the source of a workspace fill, `default` or the nearest filled ancestor's id (ADR 0290 決定4 / ADR 0372 決定1)
   | { kind: "task_picked_up"; resolved_from_default?: ResolvedFromDefault; workspace_from_ancestor?: string; column_filled_from?: string }
+  // ADR 0528 決定3: the commit the branch must contain and the fork source that carries it.
+  | { kind: "dependency_required"; sha: string; source: string; workspace: string; closed_at?: string }
   // ADR 0372 決定2 / ADR 0375 決定2: 盤面が task/<id> を作った(ref を書いた後に残す)。sha は作成時の値、workspace は列の名前(面接室でなく実環境)。
   // column_filled_from: 同じ固定が空の列に workspace を書いた —— 名前の出所で、`default` か列を導いた祖先の id
   | { kind: "task_branch_created"; sha: string; workspace: string; column_filled_from?: string }
@@ -253,8 +255,9 @@ export type EventPayload =
   // 比べて盤面の書いたものを read-only の残り物に数えない(ADR 0463 決定2)
   | ({ kind: "review_instruction_replacement"; checkout: string } & ReviewInstructionPlan)
   /** ADR 0493 決定8: この checkout で盤面が落とした worker に届けない節と、使った宣言の版(blob)。`written` は盤面が書いた版(path と blob)
-   *  —— 盤面の view は作業ツリーがこの版のままの path だけを運ばない(決定4)。空なら前回の書き換えは解消済み。 */
-  | { kind: "worker_withheld_sections"; checkout: string; declaration: string | null; sections: { path: string; heading: string }[]; written: { path: string; blob: string; mode?: string }[]; reapplied?: true }
+   *  —— 盤面の view は作業ツリーがこの版のままの path だけを運ばない(決定4)。空なら前回の書き換えは解消済みか、落とした file が無い。
+   *  `conflicted` は、宣言が名指すが merge で conflict していたので節を落とさず印の付いたまま渡した file(ADR 0531 決定3)—— 無ければ欄も無い。 */
+  | { kind: "worker_withheld_sections"; checkout: string; declaration: string | null; sections: { path: string; heading: string }[]; written: { path: string; blob: string; mode?: string }[]; conflicted?: string[]; reapplied?: true }
   // ADR 0331 決定2・9: process は起きたが0ターンで終わった session が資源の署名を持ち、止めた資源を先に登録して位置を変えずに
   // `todo` へ戻された。取り分に当たった session(`quarantine: "workerAllotment"`、ADR 0477 決定6)だけは、ターンが走っていても同じく戻される ——
   // ターンが走ったかは `worker_exited` の turn_ran が言う。pickup_stopped は流用しない —— 後始末が「process を持たなかった」と読み、checkout を休止位置へ戻さなくなる
@@ -276,9 +279,11 @@ export type EventPayload =
   | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content"; landed_tip: string }
   // ADR 0508 決定4: 着地を終えた記録の着地した tip が名前の場所で引けず、子孫の系譜を内容比較で読んだ —— (この task, tip) ごとに1度だけ
   | { kind: "landed_tip_missing"; landed_tip: string }
-  // ADR 0482 決定5: 根の保護ブランチとの conflict を解き手でなく作業台が受けた(昇格の追いつきか local 着地)—— 作業台を開いた根の印は、これと
-  // 開いている着地の question から導く
-  | { kind: "conflict_fell_to_workbench"; question_id?: string }
+  // ADR 0503 決定5: task_id が書く先の持ち主。運ばれる側を含むと確かめた時点を push と独立に残す。
+  | { kind: "resolver_counterpart_included"; counterpart: string }
+  // ADR 0503 決定3: 追いつきは question と保護 ref、解き手の託しは question だけを刻む。両方を欠くのは旧記録だけ。
+  // `agreed_head` は、倒れた追いつきを撃った `merge` 回答が上に書くと答えていた、書き換えられた PR の head(ADR 0376 決定7)
+  | { kind: "conflict_fell_to_workbench"; question_id?: string; protected_ref?: string; agreed_head?: string }
   // ADR 0092 / ADR 0106 / ADR 0492 決定3: 着地を1つの門(付帯子 / 書く先の生きている受け手 / 未束ねの異議)で見送った事実。
   | {
       kind: "landing_deferred";
@@ -362,7 +367,7 @@ export type EventPayload =
   // 残っているので、この行は payload を持たない
   | { kind: "pr_promotion_observed" }
   // ADR 0482 決定5: 作業台へ倒れた根の開いている作業台の question を、人間が conflict を外で扱ったという観測(外の merge・close、外で動いて conflict の
-  // 無くなった head)で閉じた —— 「解けなかった」の印が外れる。question 自身に刻む
+  // 無くなった head)で閉じた —— `task/<root>` の専有が解ける(ADR 0503 決定2)。question 自身に刻む
   | { kind: "conflict_settled_outside_observed"; observed: PrOutsideChange }
   // ADR 0407 決定2: 失われた ref を諦める受理が、ブランチを失った task を指すこの着地の question(local 着地・昇格失敗・merge)を回答なしで閉じた ——
   // ブランチが無ければ答えようが無い。task_id は閉じた question で、閉じた理由を question 自身に刻む(#3490)

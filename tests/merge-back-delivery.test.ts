@@ -8,7 +8,7 @@ import type { GitHubAuth } from "../src/github-auth.js";
 import { editThroughHumanDoor, quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { contentLeftBehindLocally, createLanding, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { GIVE_UP_THE_LOST_REFS, registerQuarantine } from "../src/quarantine.js";
-import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, listBoard, listChildren, logDecision, nextSlotTask, pickupTask, presentTask, registerFailureQuestion, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, listBoard, listChildren, logDecision, mergeBackNeedsWorkbench, nextSlotTask, pickupTask, presentTask, registerFailureQuestion, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { quarantineWorkspace, recordTaskCheckoutTip, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
@@ -70,8 +70,7 @@ it("根に PR が開いていて failure question がある間も、その下の
 it("根の追いつきの作業台の question が開いている間は、その根の書く先へ配達しない", async () => {
   const { workspace, db, clock, work, landing } = await openPushedPr("deliver-held-by-catch-up-workbench", "escalate");
   finish(db, clock, work);
-  registerPrPromotionFailureQuestion(db, getTask(db, work.id)!, "the catch-up conflicted", clock.now());
-  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: clock.now() });
+  registerPrPromotionFailureQuestion(db, getTask(db, work.id)!, "the catch-up conflicted", clock.now(), undefined, null, false, "refs/remotes/origin/main");
   const repair = await settleRepairNotMergedBack(db, clock, workspace, work.id);
   releaseWorkspace(db, taskRunPlaceForBoard(db, repair, () => workspace), getTask(db, repair.id)!, clock.now(), true, undefined, undefined, true);
 
@@ -155,6 +154,21 @@ it("解き手が merge を解いて完了すると、運ばれる側の内容が
   expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(true);
   expect(git(b.ws.path, "show", `task/${b.parent.id}:work.txt`)).toBe("from the parent\nfrom the child");
   expect(nextSlotTask(b.db)?.id).toBe(b.parent.id);
+});
+
+it("配達で書く先がすでに子を含むと分かれば、子の区切りが閉じる", async () => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  await receivingLanding(b).converge();
+  const [resolver] = resolversOf(b.db, b.parent.id);
+  await completeResolver(b.db, b.clock, b.ws, resolver!, (checkout) => writeFileSync(join(checkout, "work.txt"), "from the parent\nfrom the child\n"));
+  await receivingLanding(b).converge();
+
+  const target = `task/${b.parent.id}`;
+  const carried = `task/${child.id}`;
+  const next = registerResolver(b.db, b.parent, { mark: { target, counterpart: `refs/heads/${carried}` }, conflicted: ["work.txt"], prNumber: null }, b.clock.now())!;
+  completeTask(b.db, next, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  expect(mergeBackNeedsWorkbench(b.db, target, carried, "refs/heads/main")).toBe(false);
 });
 
 // ADR 0507 決定1(#4762): 書く先の側だけを残した解決は書く先と同じ tree でも、履歴で読んで運ぶ —— 運ばれる側もその解決で届く
@@ -318,11 +332,8 @@ it("人間担当の子の内容を agent の書く先へ運ぶ conflict は、�
   expect(openReceivers(b.db)).toEqual([]);
 });
 
-// ADR 0492 決定2: 上限は運ぶ内容ごとに2本 —— 記録した相手側の値が C の今の tip を含む解き手を数え、修理で進んだ C の新しい内容は別に数える
-it.each([
-  ["C が前の2本のときのままなら、作業台と question が受ける", false, { resolvers: 2, receivers: 1 }],
-  ["修理の子で C が進んだ後は、新しい内容として解き手が受ける", true, { resolvers: 3, receivers: 0 }],
-])("C の内容を運んだと記録した解き手が2本ある書く先の conflict は、%s", async (_, repaired, expected) => {
+// ADR 0503 決定5: 修理で運ばれる側が進んでも、書く先に届くまで同じ区切り。
+it("修理で C が進んでも、同じ書く先への3本目は作業台が受ける", async () => {
   const b = await boardWithParent();
   const child = await completedChild(b, { release: tornDown(b) });
   const target = `task/${b.parent.id}`;
@@ -332,15 +343,13 @@ it.each([
     appendEvent(b.db, { taskId: resolver.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: "/gone", resolver_values: values }, at: b.clock.now() });
     completeTask(b.db, resolver, WORK_COMPLETION, "worker", b.clock.now(), "worker");
   }
-  if (repaired) {
-    const repair = await settleRepairNotMergedBack(b.db, b.clock, b.ws, child.id);
-    releaseWorkspace(b.db, taskRunPlaceForBoard(b.db, repair, () => b.ws), repair, b.clock.now(), true, undefined, undefined, true);
-  }
+  const repair = await settleRepairNotMergedBack(b.db, b.clock, b.ws, child.id);
+  releaseWorkspace(b.db, taskRunPlaceForBoard(b.db, repair, () => b.ws), repair, b.clock.now(), true, undefined, undefined, true);
 
   await receivingLanding(b).converge();
 
-  expect(resolversOf(b.db, b.parent.id)).toHaveLength(expected.resolvers);
-  expect(openReceivers(b.db, { target })).toHaveLength(expected.receivers);
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(2);
+  expect(openReceivers(b.db, { target })).toHaveLength(1);
 });
 
 /** 書く先の持ち主の子を、子のブランチを盤面が切る形(最初の pickup が書く先から fork する)で登録する —— 基準を撮った後に登録する子。 */

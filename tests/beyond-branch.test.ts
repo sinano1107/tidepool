@@ -315,7 +315,8 @@ it.each<[string, (checkout: string) => void]>([
   expect(() => verdict(s)).toThrow(CheckoutUnreadableError);
 });
 
-// ADR 0481 決定3: 項目ごとの言い方と直し方 —— 完了の門(と #4506 の後は作業台の入口)が同じ文を出す
+// ADR 0481 決定3: 項目ごとの言い方と直し方 —— 完了の門と作業台の入口が同じ文を出す。linked worktree だけは例外で、
+// ここの文は path を渡さない読み手のもの(門は確かめた path を渡して別の文になる)
 it.each<[BeyondBranchItem, string]>([
   [
     { kind: "head", sha: "a".repeat(40) },
@@ -335,7 +336,7 @@ it.each<[BeyondBranchItem, string]>([
     "stash@{1} holds work that task/t does not have — apply it on task/t and commit (`git stash pop stash@{1}`) or drop it (`git stash drop stash@{1}`)",
   ],
   [{ kind: "operation", operation: "rebase" }, "a `git rebase` is in progress — finish it (`git rebase --continue`) or abort it (`git rebase --abort`)"],
-  [{ kind: "linked_worktree", name: "wt" }, "the linked worktree wt is open — commit what it holds on task/t, then remove it (`git worktree remove wt`)"],
+  [{ kind: "linked_worktree", name: "wt" }, "the linked worktree wt is open — bring its commits and uncommitted work onto task/t, then remove it by path (`git worktree remove <path>`; `git worktree list` shows the path)"],
 ])("項目 %o は直し方とともに名指される", (item, sentence) => {
   expect(describeBeyondBranch(item, "task/t")).toBe(sentence);
 });

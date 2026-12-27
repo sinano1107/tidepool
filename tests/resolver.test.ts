@@ -9,9 +9,9 @@ import type { ConflictedPath } from "../src/git.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
-import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, nextCatchUpReceiver, nextSlotTask, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
+import { answerQuestion, cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, mergeBackNeedsWorkbench, nextCatchUpReceiver, nextSlotTask, openLocalMergeQuestionIds, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, resolverRaisedInPeriod, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, catchUpTaskBranch, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, undeliveredInto, type WorkspaceConfig } from "../src/workspace.js";
 import { unusedLanding } from "./fakes.js";
 import {
   addSubmodule,
@@ -33,6 +33,7 @@ import {
   prepareAtPickup,
   rememberFixtureHeadRepos,
   SETUP_REF_WRITE,
+  seedTaskBranch,
   settleReviews,
   submoduleSource,
   WORK_COMPLETION,
@@ -316,7 +317,7 @@ it.each<[string, (name: string) => ReturnType<typeof conflictedRoot>, "retry" | 
   const before = git(ws.path, "rev-parse", target);
   const raise = answer === "retry" ? (conflicted: ConflictedPath[]) => raiseRootResolver(db, root, ws, conflicted, NOW) : undefined;
 
-  const outcome = catchUpTaskBranch(db, ws, root.id, base, NOW, answer, raise);
+  const outcome = catchUpTaskBranch(db, ws, root.id, base, NOW, raise);
 
   expect(outcome).toBe("held");
   expect(listChildren(db, root.id).filter(({ id }) => resolverMarkOf(db, id)?.counterpart === COUNTERPART)).toEqual([]);
@@ -324,7 +325,7 @@ it.each<[string, (name: string) => ReturnType<typeof conflictedRoot>, "retry" | 
   expect(git(ws.path, "rev-parse", target)).toBe(before);
 });
 
-// ADR 0492 決定5・6: question が開いている merge back の作業台も task/<root> の受け手 —— 根の解き手が託した作業台は根の追いつきの作業台で、待たずに作業台へ倒す
+// ADR 0503 決定2・3: 根の解き手が託した question も書く先を専有する
 it.each<[string, (c: Awaited<ReturnType<typeof mergeBackResolver>>) => Promise<unknown>, string]>([
   [
     "merge back の解き手が託した作業台の question があれば、待つ",
@@ -337,14 +338,14 @@ it.each<[string, (c: Awaited<ReturnType<typeof mergeBackResolver>>) => Promise<u
     "held",
   ],
   [
-    "根の解き手が託した作業台の question だけなら、待たずに作業台へ倒す",
+    "根の解き手が託した作業台の question があれば、待つ",
     async ({ db, ws, root, resolver }) => {
       completeTask(db, resolver, WORK_COMPLETION, EXECUTOR, NOW, "worker");
       const { resolver: rootResolver, place } = await pickedResolver(db, ws, root);
       resolveAndCommit(place);
       prepareConflictHandoff(db, rootResolver, place, await tempDir("tidepool-workbenches-"), "A human chooses.", NOW)(EXECUTOR, NOW);
     },
-    "workbench",
+    "held",
   ],
   [
     "根の解き手自身の merge back が倒れた作業台の question があれば、待つ",
@@ -394,11 +395,22 @@ it("人間の回答は途中の merge だけでは拒まれ、解決を commit �
   await expect(answer()).rejects.toThrow(/conflict markers.*conflict\.txt/s);
   commitWork(workbench, "conflict.txt", "the human's decision\n");
   const human = git(workbench, "rev-parse", "HEAD");
+  const publisher = await tempDir("tidepool-handoff-advance-");
+  git(publisher, "clone", ws.repo!, ".");
+  commitWork(publisher, "later.txt", "later change\n");
+  git(publisher, "push", "origin", "main");
+  git(ws.path, "fetch", "origin", "main");
+  const before = git(ws.path, "rev-parse", target);
+  expect(catchUpTaskBranch(db, ws, root.id, base, NOW)).toBe("held");
+  expect(git(ws.path, "rev-parse", target)).toBe(before);
+  expect(existsSync(workbenchPath(base, { task: root.id }, "origin/main"))).toBe(false);
   await answer();
 
   expect(getTask(db, question.id)?.status).toBe("done");
   expect(git(ws.path, "rev-parse", `${target}^2`)).toBe(human);
   expect(git(ws.path, "merge-base", "--is-ancestor", partial, target)).toBe("");
+  expect(catchUpTaskBranch(db, ws, root.id, base, NOW)).toBe("caught up");
+  expect(git(ws.path, "show", `${target}:later.txt`)).toBe("later change");
   expect(git(ws.path, "show", `${target}:conflict.txt`)).toBe("the human's decision");
   expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBeUndefined();
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
@@ -638,20 +650,59 @@ it("人間が実装した根の追いつきの conflict は、解き手でなく
   expect(raiseRootResolver(db, getTask(db, humanRoot.id)!, ws, conflicted, NOW)).toBe("workbench");
 });
 
-// ADR 0482 決定5: 作業台を開いた根の印は、作業台へ倒れた事実と開いている着地の question(昇格の失敗か local 着地)から導き、他の根の解き手を止めない
-it.each([
-  ["昇格の失敗", (db: ReturnType<typeof openDb>, root: Task) => registerPrPromotionFailureQuestion(db, root, "the catch-up conflicted", NOW)],
-  ["local 着地", (db: ReturnType<typeof openDb>, root: Task) => registerLocalMergeQuestion(db, root, "land it?", NOW, null)],
-])("作業台へ倒れた後に%sの question が開いている根の次の受け手は作業台で、他の根は解き手のまま", (_, ask) => {
+function localLandingQuestion() {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  const done = getTask(db, root.id)!;
+  registerLocalMergeQuestion(db, done, "land it?", NOW, "a".repeat(40));
+  const mark = { target: `task/${root.id}`, counterpart: "refs/heads/main" };
+  const raise = () => registerResolver(db, done, { mark, conflicted: ["conflict.txt"], prNumber: null }, NOW)!;
+  return { db, root: done, mark, raise };
+}
+
+it("local 着地を問うだけでは task/<root> を専有せず最初の conflict は解き手が受ける", () => {
+  const { db, root, mark } = localLandingQuestion();
+
+  expect(nextCatchUpReceiver(db, root.id, mark.counterpart)).toBe("resolver");
+});
+
+it("local 着地の同じ question では pickup の clean な merge も2本の上限に数える", () => {
+  const { db, root, mark, raise } = localLandingQuestion();
+  cancelResolverByBoard(db, raise().id, { resolver_merged_cleanly: "c".repeat(40) }, NOW);
+  completeTask(db, raise(), WORK_COMPLETION, EXECUTOR, NOW, "worker");
+
+  expect(nextCatchUpReceiver(db, root.id, mark.counterpart)).toBe("workbench");
+});
+
+it("local 着地の同じ question で解き手が倒れたら merge の答え直しは作業台が受ける", () => {
+  const { db, root, mark, raise } = localLandingQuestion();
+  cancelTaskDirectly(db, raise(), null, NOW, {}, "webui");
+
+  expect(nextCatchUpReceiver(db, root.id, mark.counterpart)).toBe("workbench");
+});
+
+it("local 着地で解き手が倒れても hold の後に内容が変わって問い直せば解き手が受ける", () => {
+  const { db, root, mark, raise } = localLandingQuestion();
+  cancelTaskDirectly(db, raise(), null, NOW, {}, "webui");
+  const [question] = openLocalMergeQuestionIds(db, root.id);
+  answerQuestion(db, getTask(db, question!)!, ["hold"], NOW, undefined, undefined, undefined, "webui");
+  registerLocalMergeQuestion(db, root, "land changed content?", NOW, "b".repeat(40));
+
+  expect(nextCatchUpReceiver(db, root.id, mark.counterpart)).toBe("resolver");
+});
+
+it("追いつきの作業台が開いている根の次の受け手は作業台で、他の根は解き手のまま", () => {
   const db = openDb(":memory:");
   onTestFinished(() => {
     db.close();
   });
   const [marked, other] = ["marked root", "other root"].map((title) => registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI));
   for (const root of [marked!, other!]) completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
-  ask(db, getTask(db, marked!.id)!);
-
-  appendEvent(db, { taskId: marked!.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: NOW });
+  registerPrPromotionFailureQuestion(db, getTask(db, marked!.id)!, "the catch-up conflicted", NOW, undefined, null, false, COUNTERPART);
 
   expect(nextCatchUpReceiver(db, marked!.id, COUNTERPART)).toBe("workbench");
   expect(nextCatchUpReceiver(db, other!.id, COUNTERPART)).toBe("resolver");
@@ -663,6 +714,35 @@ const cleanRoot = (name: string) =>
     git(publisher, "reset", "--quiet", "--hard", "HEAD~1");
     commitWork(publisher, "protected.txt", "protected\n");
   });
+
+it.each([false, true])("追いつきで保護ブランチを含むと確かめれば区切りが閉じる(解決が帰った後: %s)", async (resolved) => {
+  const { db, ws, root } = resolved ? await conflictedRoot("resolver-returned") : await cleanRoot("resolver-caught-up");
+  const base = await tempDir("tidepool-workbenches-");
+  const raise = (conflicted: ConflictedPath[]) => raiseRootResolver(db, root, ws, conflicted, NOW);
+  const catchUp = () => catchUpTaskBranch(db, ws, root.id, base, NOW, raise);
+  if (resolved) {
+    const { resolver, place } = await pickedResolver(db, ws, root);
+    resolveAndCommit(place);
+    const judged = gate(db, ws, resolver, place);
+    const done = completeAtGate(db, resolver, judged.judged!.tip, NOW, "worker");
+    releaseWorkspace(db, place, done, NOW, true, undefined, undefined, true);
+    deliverMergeBacksNow(db, ws, NOW);
+  } else {
+    const resolver = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: 1 }, NOW)!;
+    completeTask(db, resolver, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  }
+
+  expect(catchUp()).toBe("caught up");
+  const publisher = await tempDir("tidepool-protected-next-");
+  git(publisher, "clone", ws.repo!, ".");
+  commitWork(publisher, "conflict.txt", "another protected change\n");
+  git(publisher, "push", "origin", "main");
+  git(ws.path, "fetch", "origin", "main");
+  expect(catchUp()).toBe("resolver raised");
+  const next = listChildren(db, root.id).find(({ id, status }) => status === "todo" && resolverMarkOf(db, id))!;
+  completeTask(db, next, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  expect(catchUp()).toBe("resolver raised");
+});
 
 // ADR 0482 決定4・6: pickup の時点で merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session は始まらない
 it("pickup の入口で書く先と相手側の merge が clean なら、盤面がその merge で task/<root> を進め、解き手を拾わずに盤面の名義で cancel する", async () => {
@@ -678,11 +758,11 @@ it("pickup の入口で書く先と相手側の merge が clean なら、盤面�
   const events = listEvents(db, resolver.id);
   expect(events.filter(({ kind }) => kind === "task_picked_up" || kind === "task_checkout_opened")).toEqual([]);
   expect(events.find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { kind: "task_cancelled", resolver_merged_cleanly: merged } });
-  // 盤面の cancel は作業台へ倒さない —— 立った1本には数え(区切りに2本まで)、2本目が立てば区切りの上限に届く
+  // ADR 0503 決定5: clean な pickup の後は新しい区切りに2本立てられる
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
   const second = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW)!;
   completeTask(db, second, WORK_COMPLETION, EXECUTOR, NOW, "worker");
-  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("workbench");
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
 });
 
 it("pickup の入口で merge が conflict すれば、盤面は何も書かず解き手は今どおり拾われる", async () => {
@@ -749,8 +829,7 @@ it("倒れた解き手で作業台を開いた根は、作業台の question が
   const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
   cancelTaskDirectly(db, registerResolver(db, getTask(db, root.id)!, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: 1 }, NOW)!, null, NOW, {}, "webui");
-  appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: NOW });
-  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "main does not merge cleanly", NOW);
+  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "main does not merge cleanly", NOW, undefined, null, false, COUNTERPART);
   const [workbench] = openPrPromotionQuestionIds(db, root.id);
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("workbench");
 
@@ -759,23 +838,75 @@ it("倒れた解き手で作業台を開いた根は、作業台の question が
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
 });
 
-// ADR 0482 決定5: 印と追いつきの作業台の受け手が読むのは作業台の question だけ —— 食い違いの question(ADR 0399 決定5)は数えない
-it("作業台の question が閉じた後に食い違いの question だけが開いている根は、印が無く、次の受け手は解き手で、追いつきの作業台の受け手も無い", () => {
+// ADR 0503 決定2: `task/<root>` を専有するのは追いつきの作業台の question だけ —— 根に開いているほかの昇格の失敗(push の失敗など)は次の受け手を変えない
+it("追いつきの作業台が閉じた後の push 失敗は書く先を専有しない", () => {
   const db = openDb(":memory:");
   onTestFinished(() => {
     db.close();
   });
   const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
-  appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: NOW });
-  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "main does not merge cleanly", NOW);
+  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "main does not merge cleanly", NOW, undefined, null, false, COUNTERPART);
   const [workbench] = openPrPromotionQuestionIds(db, root.id);
   settleQuestionAsObserved(db, workbench!, { kind: "pr_promotion_observed" }, NOW);
 
-  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "the recorded repo differs", NOW, undefined, null, true);
+  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "push failed", NOW);
 
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
   expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBeUndefined();
+});
+
+it("merge back の作業台の question が立てば、その組の倒れた解き手を次に持ち越さない", () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const owner = registerTask(db, { type: "work", title: "owner", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const target = `task/${owner.id}`;
+  const carried = "task/child";
+  const mark = { target, counterpart: `refs/heads/${carried}` };
+  const resolver = registerResolver(db, owner, { mark, conflicted: ["work.txt"], prNumber: null }, NOW)!;
+  cancelTaskDirectly(db, resolver, null, NOW, {}, "webui");
+  registerTask(db, {
+    type: "question", parent_id: owner.id, title: "merge back", purpose: "p", completion_criteria: "c",
+    question: [{ title: "merge back", options: ["take in"], recommendation: "take in" }],
+    question_kind: { kind: "merge_back_workbench", target, carried },
+  }, NOW, BOARD_ACTOR_ID, "board");
+
+  expect(mergeBackNeedsWorkbench(db, target, carried, COUNTERPART)).toBe(false);
+});
+
+it("依存の配達で保護ブランチの作業台を問うときだけ、その組の解き手の区切りを閉じる", () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const owner = registerTask(db, { type: "work", title: "owner", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const mark = ROOT_MARK(owner);
+  const resolver = registerResolver(db, owner, { mark, conflicted: ["work.txt"], prNumber: null }, NOW)!;
+  cancelTaskDirectly(db, resolver, null, NOW, {}, "webui");
+  const ask = (carried: string) => registerTask(db, {
+    type: "question", parent_id: owner.id, title: "merge back", purpose: "p", completion_criteria: "c",
+    question: [{ title: "merge back", options: ["take in"], recommendation: "take in" }],
+    question_kind: { kind: "merge_back_workbench", target: mark.target, carried },
+  }, NOW, BOARD_ACTOR_ID, "board");
+
+  const other = ask("task/child");
+  settleQuestionAsObserved(db, other.id, null, NOW);
+  expect(nextCatchUpReceiver(db, owner.id, COUNTERPART)).toBe("workbench");
+
+  const question = ask("origin/main");
+  expect(resolverRaisedInPeriod(db, owner.id, COUNTERPART)).toBe(false);
+  settleQuestionAsObserved(db, question.id, null, NOW);
+  expect(nextCatchUpReceiver(db, owner.id, COUNTERPART)).toBe("resolver");
+});
+
+it("保護ブランチを含むと確かめずに PR へ push しても、根の区切りは続く", () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  const resolver = registerResolver(db, getTask(db, root.id)!, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: 1 }, NOW)!;
+  cancelTaskDirectly(db, resolver, null, NOW, {}, "webui");
+  appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_branch_pushed", pr_number: 1, sha: "a".repeat(40) }, at: NOW });
+
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("workbench");
 });
 
 it("人間が cancel した解き手は区切りの最後なら作業台へ倒す(盤面の cancel との違い)", async () => {
@@ -791,7 +922,7 @@ it("conflict した path は引用されずに解き手へ渡る(英数字でな
   const { db, ws, root } = await conflictedRoot("resolver-non-ascii-path", undefined, "解き手.txt");
   let named: ConflictedPath[] = [];
 
-  const outcome = catchUpTaskBranch(db, ws, root.id, await tempDir("tidepool-workbenches-"), NOW, "retry", (conflicted) => {
+  const outcome = catchUpTaskBranch(db, ws, root.id, await tempDir("tidepool-workbenches-"), NOW, (conflicted) => {
     named = conflicted;
     return "resolver raised";
   });
@@ -954,4 +1085,81 @@ it("根の解き手が記録した値の conflict が人間しか書けない pa
   expect(git(ws.path, "rev-parse", target)).toBe(before);
   const questions = listChildren(db, root.id).filter(({ type, status }) => type === "question" && status === "todo");
   expect(questions.map(({ question_merge_back_target, question_merge_back_carried }) => [question_merge_back_target, question_merge_back_carried])).toEqual([[target, `task/${resolver.id}`]]);
+});
+
+it.each(["main", "parent"])("%s から依存を運ぶ解き手は、必要な commit が届いたときだけ退く", async (side) => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const { workspace } = await makeLandingWorkspace("dependency-conflict");
+  rememberFixtureHeadRepos(db);
+  const add = (parent_id?: string) => registerTask(db, {
+    type: "work", workspace: parent_id ? undefined : workspace.name, parent_id, title: "work", purpose: "p", completion_criteria: "c",
+  }, NOW, ...HUMAN_WEBUI);
+  const parent = add();
+  seedTaskBranch(db, workspace, parent.id);
+  const owner = side === "main" ? parent : add(parent.id);
+  const target = `task/${owner.id}`;
+  const carried = side === "main" ? COUNTERPART : `refs/heads/task/${parent.id}`;
+  const change = (ref: string, value: string) => {
+    const old = git(workspace.path, "rev-parse", ref);
+    git(workspace.path, "checkout", "--detach", old);
+    commitWork(workspace.path, "conflict.txt", value);
+    const tip = git(workspace.path, "rev-parse", "HEAD");
+    boardRefWriter(db, workspace, SETUP_REF_WRITE)(ref, tip, () => git(workspace.path, "update-ref", ref, tip, old));
+    git(workspace.path, "checkout", "main");
+    return tip;
+  };
+  if (owner !== parent) seedTaskBranch(db, workspace, owner.id);
+  await leaveBaseline(db, workspace);
+  change(`refs/heads/${target}`, "mine");
+  const sha = change(carried, "theirs");
+  appendEvent(db, { taskId: owner.id, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW,
+    payload: { kind: "dependency_required", source: carried, sha, workspace: workspace.name } });
+
+  const pass = () => deliverMergeBacksNow(db, workspace, NOW);
+  pass();
+  pass();
+  const pair = { target, carried };
+  expect(listChildren(db, owner.id).map(child => resolverMarkOf(db, child.id))).toEqual([{ target, counterpart: carried }]);
+  expect(undeliveredInto(db, workspace, workspace.name, owner.id, () => NOW)).toBeDefined();
+  expect(judgedPairRetirement(db, workspace, pair, () => NOW)).toBeUndefined();
+  expect(hasUnfinishedChildren(db, owner.id)).toBe(true);
+  const [resolver] = listChildren(db, owner.id);
+  cancelTaskDirectly(db, resolver!, null, NOW, {}, "webui");
+  pass();
+  const receiver = listChildren(db, owner.id).find(child => child.status === "todo");
+  expect(receiver).toMatchObject({ type: "question", question_merge_back_target: target });
+
+  git(workspace.path, "checkout", target);
+  git(workspace.path, "merge", "-s", "ours", carried, "-m", "resolved");
+  expect(undeliveredInto(db, workspace, workspace.name, owner.id, () => NOW)).toBeUndefined();
+  expect(judgedPairRetirement(db, workspace, pair, () => NOW)).toEqual({ reason: "carried_in_target" });
+});
+
+it.each(["保護ブランチ", "親"])("%sから届いた、別の task が書いた依存を task の差分に数えず、完了の門はその履歴を通す", async (side) => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const { workspace: named } = await makeLandingWorkspace("dependency-diff");
+  rememberFixtureHeadRepos(db);
+  const add = (parent_id?: string) =>
+    registerTask(db, { type: "work", workspace: parent_id ? undefined : named.name, parent_id, title: "work", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const giver = add();
+  checkoutTaskBranch(db, named, giver.id);
+  const owner = add(side === "親" ? giver.id : undefined);
+  seedTaskBranch(db, named, owner.id);
+  commitWork(named.path, "dependency.txt", "delivered");
+  const sha = git(named.path, "rev-parse", "HEAD");
+  git(named.path, "checkout", "main");
+  if (side === "保護ブランチ") git(named.path, "push", "--quiet", named.repo!, `${sha}:main`);
+  await leaveBaseline(db, named);
+  appendEvent(db, { taskId: owner.id, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW,
+    payload: { kind: "dependency_required", source: side === "親" ? `refs/heads/task/${giver.id}` : COUNTERPART, sha, workspace: named.name } });
+  deliverMergeBacksNow(db, named, NOW);
+
+  const picked = pickupTask(db, getTask(db, owner.id)!, "deckhand", NOW)!;
+  const place = await prepareAtPickup(db, named, picked);
+  expect(git(place.path, "show", "HEAD:dependency.txt")).toBe("delivered");
+  commitWork(place.path, "mine.txt", "mine");
+  expect(gate(db, named, picked, place).refusal).toBeUndefined();
+  expect(git(place.path, "diff", "--name-only", TASK_DIFF_START_REF, "HEAD")).toBe("mine.txt");
 });
