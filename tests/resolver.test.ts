@@ -9,7 +9,7 @@ import type { ConflictedPath } from "../src/git.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
-import { answerQuestion, openLocalMergeQuestionIds, cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, mergeBackNeedsWorkbench, nextCatchUpReceiver, nextSlotTask, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, resolverRaisedInPeriod, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
+import { answerQuestion, cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, mergeBackNeedsWorkbench, nextCatchUpReceiver, nextSlotTask, openLocalMergeQuestionIds, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, resolverRaisedInPeriod, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, undeliveredInto, type WorkspaceConfig } from "../src/workspace.js";
 import { unusedLanding } from "./fakes.js";
@@ -692,8 +692,6 @@ it("追いつきの作業台が開いている根の次の受け手は作業台�
   const [marked, other] = ["marked root", "other root"].map((title) => registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI));
   for (const root of [marked!, other!]) completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
   registerPrPromotionFailureQuestion(db, getTask(db, marked!.id)!, "the catch-up conflicted", NOW, undefined, null, false, COUNTERPART);
-
-  appendEvent(db, { taskId: marked!.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: NOW });
 
   expect(nextCatchUpReceiver(db, marked!.id, COUNTERPART)).toBe("workbench");
   expect(nextCatchUpReceiver(db, other!.id, COUNTERPART)).toBe("resolver");

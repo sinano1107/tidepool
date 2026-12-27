@@ -281,7 +281,7 @@ export type EventPayload =
   | { kind: "landed_tip_missing"; landed_tip: string }
   // ADR 0503 決定5: task_id が書く先の持ち主。運ばれる側を含むと確かめた時点を push と独立に残す。
   | { kind: "resolver_counterpart_included"; counterpart: string }
-  // ADR 0503 決定3: 追いつきは question と保護 ref、解き手の託しは question だけを刻む。local 着地と旧記録は両方を欠く。
+  // ADR 0503 決定3: 追いつきは question と保護 ref、解き手の託しは question だけを刻む。両方を欠くのは旧記録だけ。
   // `agreed_head` は、倒れた追いつきを撃った `merge` 回答が上に書くと答えていた、書き換えられた PR の head(ADR 0376 決定7)
   | { kind: "conflict_fell_to_workbench"; question_id?: string; protected_ref?: string; agreed_head?: string }
   // ADR 0092 / ADR 0106 / ADR 0492 決定3: 着地を1つの門(付帯子 / 書く先の生きている受け手 / 未束ねの異議)で見送った事実。
