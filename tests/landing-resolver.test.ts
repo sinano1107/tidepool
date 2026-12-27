@@ -179,6 +179,7 @@ it("追いつきの作業台の question が開いている根は、取り込み
   expect(refusal).toBeInstanceOf(DomainError);
   c.expectA2((refusal as Error).message);
   expect(resolvers(c)).toEqual([]);
+  expect(openPromotionQuestions(c.db, c.repair.id).map(q => q.id)).toEqual([failure!.id]);
 });
 
 it("観測で閉じた追いつきの作業台に残った tip を push 失敗の retry は取り込まない", async () => {
