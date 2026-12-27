@@ -1,0 +1,99 @@
+name: macOS
+
+# macOS の full suite は PR では走らせず、main の先端で1日1回走らせる(ADR 0534 決定2)。
+on:
+  schedule:
+    - cron: "7 19 * * *" # 04:07 JST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    runs-on: macos-latest
+    # ci.yml の test と同じ上限
+    timeout-minutes: 30
+    outputs: &passed
+      passed_1: ${{ steps.passed.outputs.passed_1 }}
+      passed_2: ${{ steps.passed.outputs.passed_2 }}
+      passed_3: ${{ steps.passed.outputs.passed_3 }}
+      passed_4: ${{ steps.passed.outputs.passed_4 }}
+      passed_5: ${{ steps.passed.outputs.passed_5 }}
+    steps: &steps
+      - uses: actions/checkout@v7
+        with:
+          # main の run では、run の全 job が起動時の main の先端の同じ commit を試す。ほかの ref からの手動起動でも main を試す
+          ref: ${{ github.ref == 'refs/heads/main' && github.sha || 'main' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run test -- --shard=${{ matrix.shard }}/5
+      - id: passed
+        run: echo "passed_${{ matrix.shard }}=true" >> "$GITHUB_OUTPUT"
+
+  # 通ったと書いた shard のほかは全部試し直す —— 時間切れや runner の喪失では、落ちた側は何も書けない。
+  unpassed:
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.list.outputs.shards }}
+    steps:
+      - id: list
+        env:
+          PASSED: ${{ toJSON(needs.test.outputs) }}
+        run: |
+          shards=$(jq -cn 'env.PASSED | fromjson as $passed | [range(1; 6) | select($passed["passed_\(.)"] != "true")]')
+          echo "shards=$shards" | tee -a "$GITHUB_OUTPUT"
+
+  # 別の runner で1回だけ試し直す(ADR 0534 決定3)。
+  retry:
+    needs: unpassed
+    if: ${{ !cancelled() && needs.unpassed.result == 'success' && needs.unpassed.outputs.shards != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.unpassed.outputs.shards) }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    outputs: *passed
+    steps: *steps
+
+  # 試し直しも通らなかったときだけ知らせる(ADR 0534 決定3)。閉じるのは人間。
+  notify:
+    needs: [unpassed, retry]
+    if: ${{ !cancelled() && needs.unpassed.outputs.shards != '[]' && needs.retry.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          failed=$(jq -rn 'env.NEEDS | fromjson
+            | if .unpassed.result != "success" then "unpassed"
+              else .retry.outputs as $passed | .unpassed.outputs.shards | fromjson
+                | map(select($passed["passed_\(.)"] != "true") | "retry (\(.))") | join(", ") end')
+          body=$(printf 'main の先端の macOS の full suite が、別の runner での試し直しでも落ちた(ADR 0534)。\n\n- run: %s\n- 落ちたジョブ: %s\n' "$RUN_URL" "$failed")
+          # shortcut: 起票者だけで自分の issue を見分ける(題や本文と違い、人間は書き換えられない)。issue を書く workflow が増えたら印を足す
+          open=$(gh api -X GET "repos/$GH_REPO/issues" -f state=open -f 'creator=github-actions[bot]' -f per_page=100 --jq 'map(select(.pull_request == null))[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "macOS の full suite が main で落ちている" --body "$body" --label bug --label needs-triage --label priority:low
+          fi
+          # 知らせた run は必ず赤で終える(ADR 0534 決定4)—— 時間切れの job が run を赤にするかには頼らない
+          exit 1

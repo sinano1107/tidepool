@@ -1,6 +1,6 @@
 // scripts/test-durations.json を、PR の直近の成功した CI の実測で書き直す(main の run は test を飛ばすことがある)。
 // shard の偏りが目立ってきたら手で回して commit する(scripts/test-sequencer.ts)。
-// 律速は macOS の runner なので、macOS の shard の報告だけを使う。
+// PR の CI の test は ubuntu だけで走る(ADR 0534 決定1)ので、その shard の報告を使う。
 //   npx tsx scripts/update-test-durations.ts [run-id]
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -32,7 +32,7 @@ const runId =
 
 const dir = mkdtempSync(path.join(tmpdir(), "test-durations-"));
 try {
-  gh("run", "download", runId, "--pattern", "vitest-report-macos-*", "--dir", dir);
+  gh("run", "download", runId, "--pattern", "vitest-report-ubuntu-*", "--dir", dir);
   const durations: Record<string, number> = {};
   for (const artifact of readdirSync(dir)) {
     const report = JSON.parse(readFileSync(path.join(dir, artifact, "vitest-report.json"), "utf8")) as Report;
