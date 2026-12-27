@@ -309,10 +309,10 @@ it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言し�
   }
 });
 
-it("GET /api/pause は、GET /api/queue と同じ枠から2つの失敗の欄を除いたものと spendDown を返す", async () => {
+it("GET /api/pause は、GET /api/queue と同じ枠から2つの失敗の欄を除いたものと spendDown・humanShares を返す", async () => {
   t = await stalledQueue();
   const { tasks: _tasks, lastPollFailure, lastIssueExpansionFailure, ...frame } = (await api(t.baseUrl, "GET", "/api/queue")).json;
   expect([lastPollFailure, lastIssueExpansionFailure]).not.toContain(undefined);
 
-  expect((await api(t.baseUrl, "GET", "/api/pause")).json).toEqual({ ...frame, spendDown: expect.anything() });
+  expect((await api(t.baseUrl, "GET", "/api/pause")).json).toEqual({ ...frame, spendDown: expect.anything(), humanShares: expect.anything() });
 });

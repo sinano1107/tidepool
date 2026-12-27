@@ -521,7 +521,7 @@ UUID=68A9-671B /mnt/ssd exfat defaults,nofail,uid=1000,gid=1000,fmask=0022,dmask
 
 8. **再評価中は古い halt が「失敗」として見える**(#297)。↑ を押した直後の黄色い `moved to front — pickup blocked` は、再評価が終わる前の古い `throttle_state` を読んだものである。数秒待って queue を見直すこと。
 
-9. **スロットルは ADR 0030 の pacing であって上限ではない。** pace offset(`provider_pace_offsets`)と spend-down で開ける。**spend-down は対象ウィンドウのリセットまで自動失効しない**ので、実験を中断するときは手で解除する。**オフセットは 0〜100 の減算のみ**なので「盤面が線形ペースを X pt 先行してよい」というツマミは存在しない —— 0 が最も緩い設定であり、バースト形状の仕事は構造的に自分を止める。一気に流したいときは spend-down が唯一の逃し弁である。
+9. **スロットルは ADR 0030 の pacing であって上限ではない。** pace offset(`provider_pace_offsets`)と spend-down で開ける。**spend-down は対象ウィンドウのリセットまで自動失効しない**ので、実験を中断するときは手で解除する。**オフセットは 0〜100 の減算のみ**で、線より先へは行けない(0 が最も緩い)ので、バースト形状の仕事は自分を止める。線より先へ流す手段は2つある: 窓1つ限りの spend-down と、短い窓(anthropic の session、openai の primary)だけにある取り分の残し方の設定(`awake` は寝ている間、起きる時刻の線まで先に使う。`never` は 100% まで使う)。
 
 10. **お題は15〜30分に収める。** watchdog は work 90分 / review 45分、slot は1本。
 

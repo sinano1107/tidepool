@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
+import { setHumanShare } from "../src/human-share.js";
 import { type ProviderUsageWindow, reportProviderUsage } from "../src/throttle.js";
 import { boardCallStream, CLI_ENVELOPE_USAGE, healthyUsageText } from "./fakes.js";
 import { api, type BootOptions, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeIssueWorkspace, questions, queueWork, type Tidepool } from "./harness.js";
@@ -66,6 +67,22 @@ it("窓が閉じていれば、issue つきの登録は再開時刻を言って 
   const refused = await registerIssue();
   expect(refused.status).toBe(503);
   expect(refused.json.error).toContain(`draft not made: the Anthropic window is closed until ${reopens}`);
+});
+
+it("queue の skipped と Board call の門は、起きる時刻の線の同じ上限で答える", async () => {
+  await boot(TASK_DRAFT);
+  // 盤面の 09:00(Asia/Tokyo)は Quiet hours の中。session は 08:00〜13:00 で、今の線は 0%、起きる 11:00 の線は 40%(どちらも既定オフセット 20 込み)
+  await api(t.baseUrl, "POST", "/api/settings/quiet-hours", { start: "08:00", end: "11:00" });
+  const task = queueWork(t, "waiting");
+  record("observed", [session(40, fromNow(4 * HOUR))]);
+  const answers = async () => {
+    const { tasks, providerUsage } = (await api(t.baseUrl, "GET", "/api/queue")).json;
+    return { row: tasks.find((row: { id: string }) => row.id === task.id).status, draft: (await draft()).status, window: providerUsage[0].windows[0] };
+  };
+
+  expect(await answers()).toMatchObject({ row: "skipped", draft: 503, window: { limit: 0, limitUntil: null } });
+  setHumanShare(t.db, { provider: "anthropic", window: "session", kept: "awake" });
+  expect(await answers()).toMatchObject({ row: "todo", draft: 200, window: { limit: 40, limitUntil: fromNow(2 * HOUR).toISOString() } });
 });
 
 it.each<[string, () => Promise<unknown>]>([

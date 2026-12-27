@@ -109,6 +109,10 @@ it("pause 状態はサーバー再起動を跨いで維持される", async () =
       anthropic: { session: null, week: null },
       openai: { primary: null, secondary: null },
     },
+    humanShares: [
+      { provider: "anthropic", window: "session", kept: "always" },
+      { provider: "openai", window: "primary", kept: "always" },
+    ],
   });
   await t.clock.advance(HOUR);
   expect(t.worker.started).toEqual([]);

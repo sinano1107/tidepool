@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db.js";
-import { getQuietHours, isQuietHours, setBoardTimezone, setQuietHours } from "../src/quiet-hours.js";
+import { getQuietHours, isQuietHours, quietHoursTurnAt, setBoardTimezone, setQuietHours } from "../src/quiet-hours.js";
 
 describe("quiet hours 設定の既定値(issue #14 / #63)", () => {
   it("一度も設定されていなければ既定の 23:00–07:00 Asia/Tokyo を返す", () => {
@@ -104,4 +104,42 @@ describe("isQuietHours: tz が Asia/Tokyo 以外のときも tz の壁時計で�
     // 2026-01-01T17:00Z は NY で 12:00 — 範囲外、not quiet
     expect(isQuietHours(db, new Date(Date.UTC(2026, 0, 1, 17, 0)))).toBe(false);
   });
+});
+
+// --- 今いる Quiet hours の終わりと、次の始まり(ADR 0532 決定2・3) ---
+
+/** `tz` で start–end の Quiet hours を持つ盤面。 */
+function quietBoard(start: string, end: string, tz: string) {
+  const db = openDb(":memory:");
+  setQuietHours(db, { start, end });
+  setBoardTimezone(db, tz);
+  return db;
+}
+
+it.each([
+  // Asia/Tokyo(UTC+9)、23:00–07:00
+  ["中にいれば終わり", "23:00", "07:00", "Asia/Tokyo", "2026-12-26T17:00:30.500Z", "2026-12-26T22:00:00.000Z"],
+  ["始まりちょうどは中なので、終わり", "23:00", "07:00", "Asia/Tokyo", "2026-12-26T14:00:00.000Z", "2026-12-26T22:00:00.000Z"],
+  ["終わりちょうどは外なので、次の始まり", "23:00", "07:00", "Asia/Tokyo", "2026-12-26T22:00:00.000Z", "2026-12-27T14:00:00.000Z"],
+  ["外にいれば次の始まり", "23:00", "07:00", "Asia/Tokyo", "2026-12-26T13:59:59.999Z", "2026-12-26T14:00:00.000Z"],
+  ["日付をまたがない範囲でも、15分より短くても見落とさない", "13:01", "13:06", "Asia/Tokyo", "2026-12-26T05:00:00.000Z", "2026-12-27T04:01:00.000Z"],
+  ["30分単位の時刻帯", "23:00", "07:00", "Asia/Kolkata", "2026-12-26T18:00:00.000Z", "2026-12-27T01:30:00.000Z"],
+  // America/New_York: 2026-03-08 02:00 EST → 03:00 EDT
+  ["夏時間が始まる夜も、終わりは壁時計の 07:00(EDT)", "23:00", "07:00", "America/New_York", "2026-03-08T04:30:00.000Z", "2026-03-08T11:00:00.000Z"],
+  ["夏時間が始まる夜をまたぐ次の始まりも壁時計で決まる", "05:00", "13:00", "America/New_York", "2026-03-08T05:30:00.000Z", "2026-03-08T09:00:00.000Z"],
+  ["夏時間で飛ばされた時刻に終わるなら、時計が跳んだ瞬間に終わる", "23:00", "02:30", "America/New_York", "2026-03-08T06:30:00.000Z", "2026-03-08T07:00:00.000Z"],
+  // America/New_York: 2026-11-01 02:00 EDT → 01:00 EST
+  ["夏時間が終わる夜も、終わりは壁時計の 07:00(EST)", "23:00", "07:00", "America/New_York", "2026-11-01T03:30:00.000Z", "2026-11-01T12:00:00.000Z"],
+])("Quiet hours が次に切り替わる瞬間: %s", (_, start, end, tz, now, turnsAt) => {
+  const db = quietBoard(start, end, tz);
+  const turn = quietHoursTurnAt(db, new Date(now))!;
+  expect(turn.toISOString()).toBe(turnsAt);
+  // 直前までは今と同じ答えで、その瞬間から変わる
+  expect(isQuietHours(db, new Date(turn.getTime() - 1))).toBe(isQuietHours(db, new Date(now)));
+  expect(isQuietHours(db, turn)).toBe(!isQuietHours(db, new Date(now)));
+});
+
+it("開始と終了が同じなら Quiet hours は無く、切り替わる瞬間も無い", () => {
+  const db = quietBoard("07:00", "07:00", "Asia/Tokyo");
+  expect(quietHoursTurnAt(db, new Date("2026-12-26T22:00:00.000Z"))).toBeNull();
 });

@@ -1,134 +1,152 @@
-import { reportProviderUsage } from "../src/throttle.js";
-import { api } from "../tests/harness.js";
+import type { Page } from "@playwright/test";
+import { setHumanShare } from "../src/human-share.js";
+import { type ProviderUsageWindow, reportProviderUsage } from "../src/throttle.js";
+import { api, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
+
+// 盤面の時計は 1970-01-01 00:00 UTC。ブラウザの時刻帯を UTC に固定し、画面の時刻を文字で言う
+test.use({ timezoneId: "UTC" });
 
 const H = 60 * 60 * 1000;
 
-test("provider usage の窓の行で Provider × 窓を arm / cancel でき、idle の窓には次の窓への入口が出る", async ({
-  boot,
-  page,
-}) => {
-  const t = await boot();
+/** anthropic の観測。どの窓も `resetsInHours` 後にリセットされる。 */
+function observeAnthropic(t: Tidepool, windows: Array<{ window: string; usedPercent: number; resetsInHours: number }>) {
   const now = t.clock.now();
-  const sessionResets = new Date(now.getTime() + 2 * H);
-  const w = (window: string, model: string | null, usedPercent: number, durationMs: number) => ({
-    window,
-    model,
-    usedPercent,
-    durationMs,
-    resetsAt: sessionResets,
-  });
-  // week は Idle —— 観測に現れない窓
   reportProviderUsage(t.db, {
     provider: "anthropic",
     status: "observed",
     plan: null,
     cliVersion: null,
     observedAt: now,
-    windows: [w("session", null, 40, 5 * H), w("fable", "fable", 30, 168 * H)],
+    windows: windows.map(({ window, usedPercent, resetsInHours }): ProviderUsageWindow => ({
+      window,
+      model: window === "fable" ? "fable" : null,
+      usedPercent,
+      durationMs: (window === "session" ? 5 : 168) * H,
+      resetsAt: new Date(now.getTime() + resetsInHours * H),
+    })),
   });
-  // 観測不能の Provider には入口を足さない
+}
+
+function reportUnobservable(t: Tidepool, provider: "anthropic" | "openai") {
   reportProviderUsage(t.db, {
-    provider: "openai",
+    provider,
     status: "unobservable",
     plan: null,
     cliVersion: null,
     reason: "probe failed",
-    observedAt: now,
+    observedAt: t.clock.now(),
     windows: [],
   });
+}
 
+async function openQueue(page: Page, t: Tidepool) {
   await page.goto(t.baseUrl);
   await page.getByRole("button", { name: "Queue" }).click();
-  const card = page.locator('[data-testid^="provider-usage-"]');
-  // 入口は anthropic の session と Idle の week の2つ(fable と観測不能の openai には無い)
-  await expect(page.getByTestId("provider-usage-anthropic").getByRole("button")).toHaveCount(2);
+}
+
+const spendDown = async (t: Tidepool) => (await api(t.baseUrl, "GET", "/api/pause")).json.spendDown;
+
+/** 1つの窓の行(押すと下に開く)と、開いた所の Spend-down のボタン。 */
+const row = (page: Page, provider: string, window: string) =>
+  page.getByTestId(`provider-usage-${provider}`).getByRole("button", { name: new RegExp(`^${window}\\b`) });
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+test("窓の行を開いて Provider × 窓を arm / cancel でき、idle の窓には次の窓への入口が出る", async ({ boot, page }) => {
+  const t = await boot();
+  // week は Idle —— 観測に現れない窓
+  observeAnthropic(t, [{ window: "session", usedPercent: 40, resetsInHours: 2 }, { window: "fable", usedPercent: 30, resetsInHours: 2 }]);
+  // 観測不能の Provider には行も入口も足さない
+  reportUnobservable(t, "openai");
+
+  await openQueue(page, t);
+  const anthropic = page.getByTestId("provider-usage-anthropic");
+  await expect(anthropic.getByRole("button")).toHaveText([/^fable 30%on pace$/, /^session 40%on pace$/, /^weekidle$/]);
+  await expect(row(page, "anthropic", "session").getByTestId("usage-limit")).toHaveCount(1);
+  await expect(page.getByTestId("provider-usage-openai").getByText("probe failed")).toBeVisible();
   await expect(page.getByTestId("provider-usage-openai").getByRole("button")).toHaveCount(0);
-  await expect(page.getByText("spend-down", { exact: false })).toHaveCount(0);
-  const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await expect(button("spend down next window anthropic week")).toHaveText("spend down next window");
 
-  await button("spend down anthropic session").click();
-  const until = await page.evaluate(
-    (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-    sessionResets.toISOString(),
-  );
-  await expect(card.getByText(`session · 40% · spend-down · until ${until}`)).toBeVisible();
-  await button("spend down next window anthropic week").click();
-  await expect(card.getByText("week · spend-down · armed for next window")).toBeVisible();
+  // 入口は anthropic の session と Idle の week の2つ(fable には無い)
+  for (const window of ["session", "fable", "week"]) await row(page, "anthropic", window).click();
+  await expect(anthropic.getByRole("button", { name: /spend.down/ })).toHaveCount(2);
 
-  expect((await api(t.baseUrl, "GET", "/api/pause")).json.spendDown).toEqual({
+  await button(page, "spend down anthropic session").click();
+  await expect(row(page, "anthropic", "session")).toContainText("spend-down until 02:00");
+  await button(page, "spend down next window anthropic week").click();
+  await expect(row(page, "anthropic", "week")).toContainText("spend-down · next window");
+  expect(await spendDown(t)).toEqual({
     anthropic: {
-      session: { activatedAt: expect.any(String), resetsAt: sessionResets.toISOString() },
+      session: { activatedAt: expect.any(String), resetsAt: "1970-01-01T02:00:00.000Z" },
       week: { activatedAt: expect.any(String), resetsAt: null },
     },
     openai: { primary: null, secondary: null },
   });
-  await button("cancel spend-down anthropic week").click();
-  await expect(button("spend down next window anthropic week")).toBeVisible();
-  await button("cancel spend-down anthropic session").click();
-  await expect(card.getByText("session · 40% · offset", { exact: false })).toBeVisible();
+
+  await button(page, "cancel spend-down anthropic week").click();
+  await expect(row(page, "anthropic", "week")).toContainText("idle");
+  await button(page, "cancel spend-down anthropic session").click();
+  await expect(row(page, "anthropic", "session")).toContainText("on pace");
+  expect(await spendDown(t)).toMatchObject({ anthropic: { session: null, week: null } });
 });
 
-test("観測の無い Provider の arm 済み窓にも行と cancel が出て、取り消せる(arm の無い窓には出ない)", async ({
-  boot,
-  page,
-}) => {
+test("week の Spend-down は fable の行にも出る。20時間より先の時刻には曜日が付く", async ({ boot, page }) => {
   const t = await boot();
-  const now = t.clock.now();
+  observeAnthropic(t, [{ window: "week", usedPercent: 10, resetsInHours: 72 }, { window: "fable", usedPercent: 90, resetsInHours: 72 }]);
+  await page.clock.setFixedTime(t.clock.now());
+
+  await openQueue(page, t);
+  await expect(row(page, "anthropic", "fable")).toContainText("waits until Sun 00:00");
+  await row(page, "anthropic", "week").click();
+  await button(page, "spend down anthropic week").click();
+  await expect(row(page, "anthropic", "week")).toContainText("spend-down until Sun 00:00");
+  await expect(row(page, "anthropic", "fable")).toContainText("spend-down until Sun 00:00");
+});
+
+test("取り分を残さない窓には arm の入口が無いが、残った arm は取り消せる", async ({ boot, page }) => {
+  const t = await boot();
+  for (const provider of ["anthropic", "openai"] as const) {
+    setHumanShare(t.db, { provider, window: provider === "anthropic" ? "session" : "primary", kept: "never" });
+  }
+  observeAnthropic(t, [{ window: "session", usedPercent: 90, resetsInHours: 2 }]);
+  await api(t.baseUrl, "POST", "/api/spend-down", { provider: "openai", window: "primary", active: true });
+
+  await openQueue(page, t);
+  await expect(row(page, "anthropic", "session")).toContainText("free to 100%");
+  await expect(row(page, "anthropic", "session").getByTestId("usage-limit")).toHaveCount(0);
+  await row(page, "anthropic", "session").click();
+  await expect(page.getByText("a spend-down would change nothing", { exact: false })).toBeVisible();
+  await expect(button(page, "spend down anthropic session")).toHaveCount(0);
+
+  await row(page, "openai", "primary").click();
+  await button(page, "cancel spend-down openai primary").click();
+  await expect(page.getByTestId("provider-usage-openai")).toHaveCount(0);
+});
+
+test("観測の無い Provider の arm 済み窓にも行と cancel が出て、取り消せる(arm の無い窓には出ない)", async ({ boot, page }) => {
+  const t = await boot();
   // 観測済みの間に session を arm してから、観測不能に落ちる(arm は残る —— ADR 0260 決定5)
-  reportProviderUsage(t.db, {
-    provider: "anthropic",
-    status: "observed",
-    plan: null,
-    cliVersion: null,
-    observedAt: now,
-    windows: [
-      {
-        window: "session",
-        model: null,
-        usedPercent: 40,
-        durationMs: 5 * H,
-        resetsAt: new Date(now.getTime() + 2 * H),
-      },
-    ],
-  });
+  observeAnthropic(t, [{ window: "session", usedPercent: 40, resetsInHours: 2 }]);
   await api(t.baseUrl, "POST", "/api/spend-down", { provider: "anthropic", window: "session", active: true });
-  reportProviderUsage(t.db, {
-    provider: "anthropic",
-    status: "unobservable",
-    plan: null,
-    cliVersion: null,
-    reason: "probe failed",
-    observedAt: now,
-    windows: [],
-  });
+  reportUnobservable(t, "anthropic");
   // openai は観測が一度も無いまま次の窓に arm する
   await api(t.baseUrl, "POST", "/api/spend-down", { provider: "openai", window: "primary", active: true });
 
-  await page.goto(t.baseUrl);
-  await page.getByRole("button", { name: "Queue" }).click();
+  await openQueue(page, t);
   const anthropic = page.getByTestId("provider-usage-anthropic");
   const openai = page.getByTestId("provider-usage-openai");
-  const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await expect(anthropic.getByText("session · spend-down · until", { exact: false })).toBeVisible();
-  await expect(openai.getByText("openai", { exact: true })).toBeVisible();
-  await expect(openai.getByText("primary · spend-down · armed for next window")).toBeVisible();
+  // 行は arm の残る窓だけで、arm の無い窓(week / secondary)には行も入口も出ない
+  await expect(anthropic.getByRole("button")).toHaveText([/^sessionspend-down until 02:00$/]);
+  await expect(openai.getByRole("button")).toHaveText([/^primaryspend-down · next window$/]);
   // 観測が無いので状態の色文字は出さない
   await expect(openai.getByText(/observed|unobservable/)).toHaveCount(0);
-  // arm の無い窓(week / secondary)には行も入口も出ない
-  await expect(anthropic.getByRole("button")).toHaveCount(1);
-  await expect(openai.getByRole("button")).toHaveCount(1);
-  await expect(page.getByTestId("provider-usage").getByText(/week|secondary/)).toHaveCount(0);
 
-  await button("cancel spend-down anthropic session").click();
-  await expect(anthropic.getByText("session", { exact: false })).toHaveCount(0);
-  await button("cancel spend-down openai primary").click();
-  await expect(page.getByTestId("provider-usage-openai")).toHaveCount(0);
-  expect((await api(t.baseUrl, "GET", "/api/pause")).json.spendDown).toEqual({
-    anthropic: { session: null, week: null },
-    openai: { primary: null, secondary: null },
-  });
+  await row(page, "anthropic", "session").click();
+  await button(page, "cancel spend-down anthropic session").click();
+  await expect(anthropic.getByRole("button")).toHaveCount(0);
+  await row(page, "openai", "primary").click();
+  await button(page, "cancel spend-down openai primary").click();
+  await expect(openai).toHaveCount(0);
+  expect(await spendDown(t)).toEqual({ anthropic: { session: null, week: null }, openai: { primary: null, secondary: null } });
 });
 
 test("providerUsage が空でも arm があれば provider usage の欄を描く", async ({ boot, page }) => {
@@ -136,11 +154,10 @@ test("providerUsage が空でも arm があれば provider usage の欄を描く
   await api(t.baseUrl, "POST", "/api/spend-down", { provider: "openai", window: "primary", active: true });
   expect((await api(t.baseUrl, "GET", "/api/pause")).json.providerUsage).toBeUndefined();
 
-  await page.goto(t.baseUrl);
-  await page.getByRole("button", { name: "Queue" }).click();
-  const openai = page.getByTestId("provider-usage-openai");
-  await expect(openai.getByText("primary · spend-down · armed for next window")).toBeVisible();
+  await openQueue(page, t);
+  await expect(row(page, "openai", "primary")).toContainText("spend-down · next window");
   await expect(page.getByTestId("provider-usage-anthropic")).toHaveCount(0);
-  await page.getByRole("button", { name: "cancel spend-down openai primary", exact: true }).click();
+  await row(page, "openai", "primary").click();
+  await button(page, "cancel spend-down openai primary").click();
   await expect(page.getByTestId("provider-usage")).toHaveCount(0);
 });

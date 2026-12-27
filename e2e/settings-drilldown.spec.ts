@@ -1,3 +1,4 @@
+import { api } from "../tests/harness.js";
 import { expect, test, workspaceList } from "./fixtures.js";
 
 // Issue #208 で昇格した恒久 smoke。目次 → 各セクション → レコード → Edit → Cancel、
@@ -235,4 +236,56 @@ test("keep editing leaves the slot intact for the next move", async ({ boot, pag
   await page.getByRole("button", { name: "Queue" }).click();
   await expect(page.getByText("Discard unsaved changes?")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Authority Profiles" })).toHaveCount(0);
+});
+
+test("settings で取り分の残し方を選んで保存でき、awake は実際の Quiet hours を言う", async ({ boot, page }) => {
+  const t = await boot();
+  await api(t.baseUrl, "POST", "/api/settings/quiet-hours", { start: "22:30", end: "06:15" });
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByTestId("settings-section-board").click();
+  await page.getByText("provider pace", { exact: true }).locator("..").getByRole("button", { name: "Edit" }).click();
+
+  const session = page.getByRole("group", { name: "keep my share of anthropic session" });
+  await expect(session.getByRole("button", { name: "always" })).toHaveAttribute("aria-pressed", "true");
+  await session.getByRole("button", { name: "awake" }).click();
+  await expect(page.getByText("in quiet hours (22:30–06:15)", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Save provider pace" }).click();
+
+  // 保存の後は読み取り表示に戻り、選んだ値の説明が残る
+  await expect(session).toHaveCount(0);
+  await expect(page.getByText("in quiet hours (22:30–06:15)", { exact: false })).toBeVisible();
+  expect((await api(t.baseUrl, "GET", "/api/settings/human-shares")).json.shares).toEqual([
+    { provider: "anthropic", window: "session", kept: "awake" },
+    { provider: "openai", window: "primary", kept: "always" },
+  ]);
+});
+
+test("ペースの保存が一部だけ失敗したら、編集を開いたまま下書きを残し、次の Save は保存されなかった分だけを送る", async ({ boot, page }) => {
+  const t = await boot();
+  let refuse = true;
+  await page.route("**/api/settings/human-shares", (route) =>
+    route.request().method() === "POST" && refuse ? route.fulfill({ status: 500, json: { error: "disk full" } }) : route.fallback());
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByTestId("settings-section-board").click();
+  await page.getByText("provider pace", { exact: true }).locator("..").getByRole("button", { name: "Edit" }).click();
+  const never = page.getByRole("group", { name: "keep my share of anthropic session" }).getByRole("button", { name: "never" });
+  await never.click();
+  await page.getByLabel("anthropic · week").fill("33");
+  const save = page.getByRole("button", { name: "Save provider pace" });
+  await save.click();
+  await expect(page.getByText("provider pace save failed")).toBeVisible();
+  await expect(save).toBeEnabled();
+  await expect(never).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel("anthropic · week")).toHaveValue("33");
+
+  refuse = false;
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+  });
+  await save.click();
+  await expect(save).toHaveCount(0);
+  expect(posts).toEqual(["/api/settings/human-shares"]);
 });

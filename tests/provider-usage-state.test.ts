@@ -74,6 +74,10 @@ it("Provider/window の観測値・offset・freshness・CLI version を pause �
           durationMs: 5 * 60 * 60 * 1000,
           resetsAt: later(4 * HOUR).toISOString(),
           offset: 25,
+          // 経過 20% − 25
+          limit: -5,
+          limitUntil: null,
+          spendDown: false,
           throttled: true,
           // 1時間前に開いた窓の経過が 48 + 25 = 73% になる瞬間
           resumesAt: later(2.65 * HOUR).toISOString(),
@@ -85,6 +89,9 @@ it("Provider/window の観測値・offset・freshness・CLI version を pause �
           durationMs: 7 * 24 * 60 * 60 * 1000,
           resetsAt: later(HALF_WEEK).toISOString(),
           offset: 10,
+          limit: 40,
+          limitUntil: null,
+          spendDown: false,
           throttled: false,
           resumesAt: null,
         },
