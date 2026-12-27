@@ -1039,12 +1039,13 @@ function checkBoardSchema(db: Db): void {
   const tables = new Set(expected.filter(o => o.type === "table").map(o => o.name));
   const differences: string[] = [];
   for (const object of kept) {
-    if (!tables.has(object.tbl_name.toLowerCase())) continue;
     const match = expected.find(o => o.type === object.type && o.name.toLowerCase() === object.name.toLowerCase());
+    // ADR 0533 決定2: IF NOT EXISTS skips a name taken on any table, so a match counts wherever it is attached.
+    if (!match && !tables.has(object.tbl_name.toLowerCase())) continue;
     const code = match ? definitions(match) : new Set<string>();
     const actual = definitions(object);
     for (const part of code) {
-      if (!actual.has(part)) differences.push(`${object.tbl_name}: code only ${part}`);
+      if (!actual.has(part)) differences.push(`${match!.tbl_name}: code only ${part}`);
     }
     for (const part of actual) {
       if (!code.has(part)) differences.push(`${object.tbl_name}: DB only ${part}`);

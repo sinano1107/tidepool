@@ -48,12 +48,40 @@ it("盤面に残った列の不足と index・trigger の変更と追加を DDL 
   kept.close();
 });
 
+it("コードの trigger・index の名前が盤面外の表に付いている DB を、両方の持ち主と定義を名指して拒む", async () => {
+  const path = join(await tempDir("board-name-taken-"), "board.sqlite");
+  const db = openDb(path);
+  db.exec(`
+    CREATE TABLE retired (id INTEGER);
+    DROP TRIGGER events_no_update;
+    CREATE TRIGGER events_no_update BEFORE UPDATE ON retired BEGIN SELECT 1; END;
+    DROP INDEX events_task_kind_id;
+    CREATE INDEX events_task_kind_id ON retired(id);
+  `);
+  const before = db.prepare("SELECT * FROM sqlite_master").all();
+  db.close();
+  try {
+    openDb(path).close();
+    expect.fail("incompatible board opened");
+  } catch (error) {
+    expect(error).toBeInstanceOf(BoardSchemaMismatchError);
+    const message = (error as Error).message;
+    expect(message).toMatch(/^events: code only CREATE TRIGGER events_no_update BEFORE UPDATE ON events /m);
+    expect(message).toMatch(/^retired: DB only CREATE TRIGGER events_no_update BEFORE UPDATE ON retired /m);
+    expect(message).toMatch(/^events: code only CREATE INDEX events_task_kind_id ON events /m);
+    expect(message).toMatch(/^retired: DB only CREATE INDEX events_task_kind_id ON retired /m);
+  }
+  const kept = new Database(path);
+  expect(kept.prepare("SELECT * FROM sqlite_master").all()).toEqual(before);
+  kept.close();
+});
+
 it("SQLite が同じ表として扱う大文字の名前でも、CHECK だけの差を拒む", async () => {
   const path = join(await tempDir("board-check-"), "board.sqlite");
   const db = new Database(path);
   db.exec("CREATE TABLE META_REVIEW_DEFAULTS(id INTEGER PRIMARY KEY CHECK(id = 1), period_days INTEGER CHECK(period_days >= 0))");
   db.close();
-  expect(() => openDb(path)).toThrow(/META_REVIEW_DEFAULTS: code only period_days INTEGER CHECK .* > 0/);
+  expect(() => openDb(path)).toThrow(/meta_review_defaults: code only period_days INTEGER CHECK .* > 0/);
 });
 
 it("列順・引用符・コメントの差と盤面外の表・Memory の索引を許し、欠けた表・index・trigger を作る", async () => {
