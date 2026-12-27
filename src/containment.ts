@@ -84,7 +84,7 @@ export async function checkHumanSurfaceRefusesAnonymous(
     return res.status;
   });
   if (!probed.ok) {
-    // fetch の失敗は message が常に同じで、何が起きたかは cause だけが持つ
+    // 接続の失敗(TypeError: fetch failed)は、何が起きたかを cause だけが持つ
     const { cause } = probed.reason as { cause?: { code?: string; message?: string } };
     const why = cause ? `; cause: ${[cause.code, cause.message].filter(Boolean).join(": ")}` : "";
     return {

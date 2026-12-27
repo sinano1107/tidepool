@@ -41,7 +41,6 @@ it("接続できなければ不成立 — 「測れなかった」は「無事�
   expect(result.available === false && result.reason).toContain("ECONNREFUSED");
 });
 
-// fetch の失敗は message が常に "fetch failed" で、何が起きたかは cause だけが持つ。
 it("接続できなかった理由には cause の code と message が残る", async () => {
   const cause = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
   const dropped = (async () => {
