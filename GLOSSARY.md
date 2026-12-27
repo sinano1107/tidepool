@@ -940,4 +940,4 @@ quiet hours が明けた瞬間に一度だけ発火し、蓄積分を1通へ畳�
 
 ## Push subscription(プッシュ購読)
 
-ホーム画面にインストールした PWA が Web Push を受け取るための購読情報(endpoint + 鍵)。quiet hours 外の通知対象の登録(Quiet hours 参照)・digest 発火のいずれも、登録済みの全 push subscription 宛てに送られる。購読は端末単位で、購読が1件もない(あるいは push 自体が未設定の)盤面では通知は一切発生しない。
+ホーム画面にインストールした PWA が Web Push を受け取るための購読情報(endpoint + 鍵)。quiet hours 外の通知対象の登録と、quiet hours の中でも送る例外(どちらも Quiet hours 参照)・digest 発火のいずれも、登録済みの全 push subscription 宛てに送られる。購読は端末単位で、購読が1件もない(あるいは push 自体が未設定の)盤面では通知は一切発生しない。
