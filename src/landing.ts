@@ -18,7 +18,7 @@ import {
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, refsOrAbsent, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import {
   cancelledChecks, ciRepairVerdict, codeFailures, commitCiVerdict, forkPrCredentialRefusal, type GitHubClient, isPursuedCiRed, type PrCheck, type PrHeadRef, 
-  type ProtectedBranchWaitReason, type PrStateRead,UnreadCommentIdError,
+  type ProtectedBranchWaitReason, type PrStateRead, RunRerunRefusedError, UnreadCommentIdError,
 } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { composeGitHubBody, GITHUB_BODY_MAX, GITHUB_PR_TITLE_MAX, wrapReferencesInBackticks } from "./github-body.js";
@@ -1675,8 +1675,12 @@ const rerunKey = (head: string, runId: string) => `${head} ${runId}`;
  *  続いても越え、読みは1回に収まる。 */
 export const PROTECTED_BRANCH_CI_HISTORY = 10;
 
+/** 保護ブランチの直近の commit を新しい順に名指す revision(ADR 0516 決定3)。 */
+export const protectedBranchRevisions = (workspace: WorkspaceConfig): string[] =>
+  Array.from({ length: PROTECTED_BRANCH_CI_HISTORY }, (_, i) => `refs/heads/${protectedBranch(workspace)}~${i}`);
+
 /** The Actions runs (`runId`) or jobs (`jobId`) behind `checks`, once each —— a check without a run (a commit status from another CI) has none. */
-const idsOf = (checks: PrCheck[], key: "runId" | "jobId") => [...new Set(checks.flatMap((check) => check[key] ?? []))];
+export const idsOf = (checks: PrCheck[], key: "runId" | "jobId") => [...new Set(checks.flatMap((check) => check[key] ?? []))];
 
 /** ADR 0482 決定9・0516 決定3・0529 決定3: conflict、保護ブランチの緑待ち明け、緑の組の古さで求める追いつき。 */
 type CatchUpReason = "conflict" | "ci_restart" | "stale_pair";
@@ -1734,6 +1738,27 @@ export async function staleCiPair(
     tested ||= base !== undefined;
   }
   return tested ? undefined : stale(null);
+}
+
+/** `runIds` の失敗した・cancel されたジョブを run ごとに再実行させ、GitHub が受けた run を `record` に渡す(ADR 0405 決定3 (a))。受けなかった run は次の
+ *  tick が撃ち直す。宣言の食い違いと版の門の拒否は、受けた run を刻んだ後に呼び手の停止へ投げる。GitHub が断った run を返す(ADR 0535 決定3)——
+ *  届かなかっただけの呼び出しは数えない。`subject` は log が名指す、再実行を求めたもの。 */
+export async function rerunRuns(
+  github: GitHubClient, workspace: WorkspaceConfig, runIds: string[], subject: string, record: (accepted: string[]) => void = () => {},
+): Promise<string[]> {
+  const reruns = await Promise.allSettled(runIds.map((runId) => github.rerunFailedJobs({ workspace }, runId)));
+  record(runIds.filter((_, i) => reruns[i]!.status === "fulfilled"));
+  const refused: string[] = [];
+  reruns.forEach((rerun, i) => {
+    if (rerun.status === "fulfilled") return;
+    settleFailure("ciRerun", rerun.reason, {
+      logged: ({ error }) => {
+        if (error instanceof RunRerunRefusedError) refused.push(runIds[i]!);
+        console.error(`[landing] GitHub did not rerun run ${runIds[i]}'s failed jobs for ${subject}; the next tick retries:`, error);
+      },
+    });
+  });
+  return refused;
 }
 
 type CiRedFall = Omit<Extract<TaskScopedPayload, { kind: "ci_red_fell" }>, "kind">;
@@ -2156,18 +2181,6 @@ export function createLanding(deps: LandingDeps): Landing {
     });
     return { runIds, unreadRunIds, excerpts: ciFailureExcerpts(logs) };
   };
-  /** `runIds` の失敗した・cancel されたジョブを run ごとに再実行させ、GitHub が受けた run を `record` に渡す(ADR 0405 決定3 (a))。受けなかった run は次の
-   *  tick が撃ち直す。宣言の食い違いと版の門の拒否は、受けた run を刻んだ後に呼び手の停止へ投げる。 */
-  const rerunRuns = async (github: GitHubClient, root: Task, workspace: WorkspaceConfig, runIds: string[], record: (accepted: string[]) => void) => {
-    const reruns = await Promise.allSettled(runIds.map((runId) => github.rerunFailedJobs({ workspace: checkedRoot(workspace, root.id) }, runId)));
-    record(runIds.filter((_, i) => reruns[i]!.status === "fulfilled"));
-    reruns.forEach((rerun, i) => {
-      if (rerun.status === "fulfilled") return;
-      settleFailure("ciRerun", rerun.reason, {
-        logged: ({ error }) => console.error(`[landing] GitHub did not rerun run ${runIds[i]}'s failed jobs for root ${root.id}; the next tick retries:`, error),
-      });
-    });
-  };
   // ADR 0516 決定3: GitHub の答えを待っている保護ブランチの run —— 重なった tick が別の PR から同じ run を撃たないため。撃ったことは記録が持つ
   const protectedBranchRerunsInFlight = new Set<string>();
   /** ADR 0516 決定3: cancel された base の run のうち、どの PR もまだ再実行させていないものを再実行させる。run の id は GitHub 全体で一意なので、盤面全体の
@@ -2182,7 +2195,7 @@ export function createLanding(deps: LandingDeps): Landing {
     let accepted: string[] = [];
     for (const runId of unrerun) protectedBranchRerunsInFlight.add(runId);
     try {
-      await rerunRuns(github, root, workspace, unrerun, (runs) => {
+      await rerunRuns(github, checkedRoot(workspace, root.id), unrerun, `root ${root.id}`, (runs) => {
         accepted = runs;
         if (runs.length > 0) recordBoardFact(root.id, { kind: "ci_protected_branch_rerun", pr_number: prNumber, head, base, run_ids: runs });
       });
@@ -2208,7 +2221,7 @@ export function createLanding(deps: LandingDeps): Landing {
       return "wait";
     }
     const ref = { workspace: checkedRoot(workspace, root.id) };
-    const branch = Array.from({ length: PROTECTED_BRANCH_CI_HISTORY }, (_, i) => `refs/heads/${protectedBranch(workspace)}~${i}`);
+    const branch = protectedBranchRevisions(workspace);
     const read = await github.readCommitChecks(ref, was ? [...branch, was.base] : branch);
     const history = read.slice(0, PROTECTED_BRANCH_CI_HISTORY).filter((commit) => commit !== null);
     // 待っていなければ、CI のある repo でだけジョブのログの checkout から base を読む —— どの attempt・どのジョブも同じ merge ref を試す
@@ -2301,7 +2314,7 @@ export function createLanding(deps: LandingDeps): Landing {
     if (unrerun.length > 0) {
       // 待つ間に重なった tick が刻んだ run は刻み直さない。受けた外の書き込みは、待つ間に PR が面を離れても head が進んでも真なので刻む
       // (ADR 0405 決定3 (a))
-      await rerunRuns(github, root, workspace, unrerun, (runs) => {
+      await rerunRuns(github, checkedRoot(workspace, root.id), unrerun, `root ${root.id}`, (runs) => {
         const recorded = ciRedRecordOf(deps.db, root.id, prNumber).rerun;
         const accepted = runs.filter((runId) => !recorded.has(rerunKey(head, runId)));
         if (accepted.length > 0) recordBoardFact(root.id, { kind: "ci_failed_jobs_rerun", pr_number: prNumber, head, run_ids: accepted });

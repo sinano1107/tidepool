@@ -954,6 +954,21 @@ export class FakeGitHubClient implements GitHubClient {
     if (this.rerunGate) await this.rerunGate;
     const failure = this.rerunFailures[runId];
     if (failure) throw failure;
+    this.runAttempts[runId] = (this.runAttempts[runId] ?? 1) + 1;
+  }
+
+  /** Each run's attempt, raised by every accepted rerun; a run nobody reran is on its first. */
+  private runAttempts: Record<string, number> = {};
+
+  async readRunAttempt({ workspace }: RepoRef, runId: string): Promise<number> {
+    workspaceNetworkDestination(workspace);
+    await this.ghGate();
+    return this.runAttempts[runId] ?? 1;
+  }
+
+  /** Puts runs on an attempt nobody asked this fake for, as a rerun on GitHub's own surface. */
+  scriptRunAttempts(attempts: Record<string, number>): void {
+    Object.assign(this.runAttempts, attempts);
   }
 
   /** Makes the reruns of these runs throw from here on, as GitHub refusing them; other runs are accepted. */

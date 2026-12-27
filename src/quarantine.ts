@@ -11,6 +11,7 @@ import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
 import type { Db } from "./db.js";
 import type { EventOrigin, ListedRefusal, ResourceStop, RowRefusalCause } from "./events.js";
 import { GH_CLI_VERSION } from "./gh-cli-version.js";
+import type { ProtectedBranchWaitReason } from "./github.js";
 import type { HaltKind } from "./halt-kind.js";
 import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, isRemoteBacked, namePickupPredicates, protectedBranch, REPAIRED_BY_HAND, taskBranch } from "./pickup-predicates.js";
 import type { AllotmentHit } from "./process-container.js";
@@ -100,6 +101,12 @@ export function skillInjectionRepair(workspace: WorkspaceConfig, branch: string,
   const lists = [missing.inject.length > 0 && "injection list", missing.unlock.length > 0 && "unlock list"].filter(Boolean).join(" and ");
   return `${repair} You can also edit the agent's ${lists} in the registry. Then choose \`recheck\`.`;
 }
+
+/** 保護ブランチの CI の question が言うこと(ADR 0535)。値の列に JSON で持つ: 立てた時の宣言(`repo` は `issueRepoOf` の綴り、`branch` は保護ブランチ)は、
+ *  後で宣言が変わったことに気づくため。`reason` は `commit` の CI の結果で、赤でないもの(PR が待っている)は決定4 の知らせ。 */
+export type ProtectedBranchCiStop = { workspace: string; repo: string; branch: string; commit: string; reason: ProtectedBranchWaitReason };
+
+export const parseProtectedBranchCiValue = (value: string) => JSON.parse(value) as ProtectedBranchCiStop;
 
 /** worker session が立てた取り分の停止の2つの出口(ADR 0477 決定6)。 */
 const LIMIT_RAISED = "the limit was raised";
@@ -430,6 +437,29 @@ export const QUARANTINES = [
     }),
   },
   {
+    // 保護ブランチの CI の赤(ADR 0535 決定1): 機構だけを借り、何も止めない。値は `ProtectedBranchCiStop` の JSON で、鍵は workspace の名前だけ
+    // (`stopIsOpen`)。落ちた check・待つ PR・手が尽きた理由は、読んだ呼び出し側が reason に畳む
+    kind: "protectedBranchCi",
+    scope: "none",
+    prose: (value: string | null, reason: string): QuarantineProse => {
+      const { workspace, branch, commit, reason: result } = parseProtectedBranchCiValue(value!);
+      const red = result === "failure";
+      const until = red
+        ? `the board reads green CI on that commit or a later one`
+        : `the board reads green CI on that commit or a later one, or no PR waits for it any more`;
+      return {
+        title: `CI on ${branch} of workspace ${workspace} ${{ failure: "is red", cancelled: "was cancelled", unreported: "was not reported" }[result]}`,
+        purpose:
+          `Commit ${commit} on ${branch}, the protected branch of workspace ${workspace}: ${reason}\n\n` +
+          `The board does not repair ${branch}: fix it, or get its CI to pass on GitHub. Until then a PR whose CI is red waits, because the ` +
+          `board cannot tell whether its own change broke it. Pickup goes on, and so does the merge of green PRs.\n\n` +
+          `Answering re-reads the CI of ${branch}: while the reason above still holds, the answer is refused and this question stays open. ` +
+          `This question closes without an answer once ${until}.`,
+        completion_criteria: `CI on ${branch} of workspace ${workspace} is green${red ? "" : ", or no PR waits for it"}`,
+      };
+    },
+  },
+  {
     kind: "workspace",
     scope: "workspace",
     // 解除の門が撃つ pickup の述語の一覧をそのまま予告し、解除だけの上乗せを名前の場所に添える(ADR 0329 決定4・5・追記 決定6)
@@ -659,7 +689,7 @@ export const QUARANTINES = [
    *  表の行(selector が表から外す。タスクも entry も止めないので `ResourceStops` に入らない)/
    *  (Harness, workspace) の組(その workspace の task の候補から、その Harness の行だけを外す)/
    *  行でない Interview の対象(鍵に当たる pin の子の候補を外す。資源ではない)/ 何も止めない(続く poll の失敗、ADR 0294 決定2 ・
-   *  続く issue 展開の一時的失敗、ADR 0328 決定3・gh の版、ADR 0402 決定3)。 */
+   *  続く issue 展開の一時的失敗、ADR 0328 決定3・gh の版、ADR 0402 決定3・保護ブランチの CI の赤、ADR 0535 決定1)。 */
   scope: "board" | "workspace" | "assignees" | "row" | "pair" | "target" | "none";
   /** assignee 群単位の行が値を agent 名へ写す写像のうち、行そのものが知っているもの。
    *  無い行は合成 root の `QuarantineResolvers` から受ける(registry は読まない、ADR 0041)。 */
@@ -784,6 +814,14 @@ export function openQuarantineQuestions(db: Db, kind: QuarantineKind): Map<strin
   return new Map(rows.map((row) => [row.value, row.id]));
 }
 
+/** 開いている保護ブランチの CI の question を、値を読んだ形で。 */
+export function openProtectedBranchCiQuestions(db: Db): Array<{ id: string; value: string; stop: ProtectedBranchCiStop }> {
+  return [...openQuarantineQuestions(db, "protectedBranchCi")].map(([value, id]) => ({ id, value: value!, stop: parseProtectedBranchCiValue(value!) }));
+}
+
+/** その workspace の保護ブランチの CI の question —— 開いていれば1枚だけ(ADR 0535 決定1)。 */
+export const openProtectedBranchCiQuestion = (db: Db, workspace: string) => openProtectedBranchCiQuestions(db).find(({ stop }) => stop.workspace === workspace);
+
 /** The agent-name generalization of workspace.ts's quarantineWorkspace (ADR
  *  0012 / issue #36): put the repair in front of the human as a 1-choice
  *  Confirmation question (its tasks stay out of the slot while it is open) —
@@ -837,9 +875,13 @@ export function roomRcaChoice(db: Db, question: Pick<Task, "id" | "question_quar
   };
 }
 
-/** 取り分の停止は、どの session がどの資源に当たっても1つしか開かない(ADR 0477 決定6)ので、値を鍵に入れない。 */
-const stopIsOpen = (db: Db, kind: QuarantineKind, value: string | null): boolean =>
-  kind === "workerAllotment" ? openQuarantineValues(db, kind).length > 0 : openQuarantineQuestion(db, kind, value) !== undefined;
+/** 取り分の停止は、どの session がどの資源に当たっても1つしか開かない(ADR 0477 決定6)ので、値を鍵に入れない。保護ブランチの CI の question の鍵は、
+ *  値のうち workspace の名前だけ(ADR 0535 決定1)。 */
+const stopIsOpen = (db: Db, kind: QuarantineKind, value: string | null): boolean => {
+  if (kind === "workerAllotment") return openQuarantineValues(db, kind).length > 0;
+  if (kind === "protectedBranchCi") return openProtectedBranchCiQuestion(db, parseProtectedBranchCiValue(value!).workspace) !== undefined;
+  return openQuarantineQuestion(db, kind, value) !== undefined;
+};
 
 /** 唯一の登録口で冪等: 鍵が開いていれば何もしない、閉じていれば確認を1枚立てる(ADR 0366 決定1)—— 呼び手は開いているかを
  *  先に読まない。ある session が開いた停止に当たった事実は session 側の記録が持つ(決定2)。`cause` は文面へ渡す行の拒否の証拠の種類。 */

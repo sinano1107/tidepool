@@ -1472,6 +1472,15 @@ export function tasksLandingEndsOnDeletion(db: Db, name: string): Array<Pick<Tas
     .all(name) as Array<Pick<Task, "id" | "title" | "pr_number">>;
 }
 
+/** ADR 0535 決定2: 未決着か、着地がまだ終わっていない(`landingUnendedSql`)task のある workspace の名前(導出したもの、null は既定への参照)。question は
+ *  数えない —— 盤面自身の question は workspace を持たず既定と読まれ、task の question はその task が数えられている。 */
+export function workspacesWithLiveTasks(db: Db): Array<string | null> {
+  return db
+    .prepare(`SELECT DISTINCT ${derivedWorkspaceSql("t")} FROM tasks t WHERE (t.type <> 'question' AND ${unsettledSql("t.status")}) OR ${landingUnendedSql("t")}`)
+    .pluck()
+    .all() as Array<string | null>;
+}
+
 /** ADR 0421 決定1・2: `tasksLandingEndsOnDeletion` の task の着地を終える —— 終わりの記録を1つずつ書き、その task の着地の決裁(開いた着地の
  *  question と無人 merge キューの行)を、失われた ref の give-up と同じ片づけで引退させる(ADR 0407 決定2)。告知は書かない。削除の扉が、基準の
  *  行を消すのと同じ transaction で呼ぶ(ADR 0405)。 */

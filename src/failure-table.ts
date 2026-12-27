@@ -645,6 +645,18 @@ const LANDING_TICKS = {
     unclassified: copied("logged", 5129),
     ...cells(unreached("logged"), ...notMetByGitHubCalls),
   },
+  /** The watch over one workspace's protected branch CI. A failure leaves that workspace's question as it was, and the other workspaces are still read
+   *  (ADR 0535 決定2). A root whose repo differs is asked about by `outsideScan`. */
+  protectedBranchWatch: {
+    remoteSide: decided("logged", "0229 決定3"),
+    declaredRepo: decided("logged", "0399 決定5"),
+    rememberedRepo: decided("logged", "0378 決定8"),
+    ghVersion: decided("logged", "0402 決定3"),
+    stopRaised: copied("logged", 3840),
+    ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
+    unclassified: decided("logged", "0229 決定1"),
+    ...cells(unreached("logged"), ...notMetByGitHubCalls),
+  },
   /** Asking about a root whose recorded repo differs from the declaration. The pickup and a human door share it. */
   repoMismatchQuestion: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
