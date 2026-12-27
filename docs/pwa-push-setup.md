@@ -86,4 +86,4 @@ limactl shell <instance> node -e 'const {DatabaseSync}=require("node:sqlite"); c
 
 ## 5. quiet hours を設定する(任意、既定 23:00–07:00)
 
-WebUI の settings タブで変える。この時間帯の通知は送られず、明けたときに1通にまとまる。
+WebUI の settings タブで変える。この時間帯の通知は送られず、明けたときに1通にまとまる。取り分の残し方を `awake` にしたウィンドウでは、盤面がこの間に使用量を先に使う。

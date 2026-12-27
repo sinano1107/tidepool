@@ -513,6 +513,16 @@ function initializeDb(db: Db): void {
       PRIMARY KEY (provider, window)
     );
 
+    -- When the human's share of a short window is kept (ADR 0532): one row per
+    -- window a human has set. No row means always. Its own table, not a column
+    -- above, so an existing board DB needs no conversion.
+    CREATE TABLE IF NOT EXISTS provider_human_shares (
+      provider TEXT NOT NULL,
+      window   TEXT NOT NULL,
+      kept     TEXT NOT NULL,
+      PRIMARY KEY (provider, window)
+    );
+
     -- Pause (issue #34): a single, board-wide, human-only toggle for new-task
     -- pickup — one row, with no auto-resume (GLOSSARY.md's Pause: clearing it
     -- is purely manual). No row means never paused.
