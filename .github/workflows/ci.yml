@@ -13,7 +13,8 @@ concurrency:
 
 jobs:
   # main への push の内容が PR の CI を通った内容と同じなら、残りの job を飛ばす(ADR 0516 の Status 追記)。merge の commit の tree が PR の head と
-  # 同じで、merge 前の main がその head に入っていれば、PR の run はどの時点の main と組み合わせてもこの tree を試している。
+  # 同じで、merge 前の main がその head に入っていれば、PR の run はどの時点の main と組み合わせてもこの tree を試している
+  # (base が main の PR を前提にする。ほかのブランチを base にした PR の run は見分けない)。
   # 読みが1つでも落ちるか合わなければ pr_run は空のままで、全部走る。PR ではこの job ごと飛び、残りは待たずに走る。
   tested:
     if: github.event_name == 'push'

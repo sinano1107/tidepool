@@ -1,6 +1,6 @@
 # 盤面の PR の CI が赤いときは、main を確かめ、失敗したジョブを1回再実行し、それでも赤なら root の Executor に修理を2回まで立てる
 
-**Status 追記: この repo の main の CI は、merge した内容が PR の CI を通った内容と同じなら、残りの job を飛ばす。盤面は飛ばした job を通ったと読むので、決定3 が読む main の緑は「この内容は CI を通った」のまま変わらず、通った場所が main の run か PR の run かだけが違う。同じかは merge の commit の tree・merge 前の main を head が含むこと・PR の run の成功で判じ、1つでも確かめられなければ全部走らせる。直接 push は PR の CI を通っていないので、いつも全部走る。PR の run は飛ばさない —— 直近の PR の run 107 本に、既に通った内容を試したものは無かった。main は 93 本のうち 42 本がそうで、macOS の枠を次の PR の CI と取り合っていた(2026-12-27)。**
+**Status 追記: この repo の main の CI は、merge した内容が PR の CI を通った内容と同じなら、残りの job を飛ばす。盤面は飛ばした job を通ったと読むので、決定3 が読む main の緑は「この内容は CI を通った」のまま変わらず、通った場所が main の run か PR の run かだけが違う。同じかは merge の commit の tree・merge 前の main を head が含むこと・PR の run の成功で判じ、1つでも確かめられなければ全部走らせる。直接 push は PR の CI を通っていないので、いつも全部走る。PR の run は飛ばさない —— 直近の PR の run 107 本に、既に通った内容を試したものは無かった。main は 93 本のうち 42 本がそうで、macOS の枠を次の PR の CI と取り合っていた。この条件で飛ぶのはその一部である(同じ期間の merge 66 件のうち 29 件)。head に main を取り込まずに merge した PR は、main と組み合わせた内容で試されていても全部走る(2026-12-27)。**
 
 2026-12-21 の grilling(issue #4251)で決定。[ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md) 決定8(CI が Red のときは盤面が実装者に修理 task を立てる)の機構を決める。
 門 #4463 で最初に数えた委任の PR #4907 は CI が赤く、盤面には人間の `hold` しか残らなかった。`escalate` の盤面は人間が `merge` と答えるまで CI を読まず、`auto_if_ci_green` は赤を読むと question に倒すだけだった。
