@@ -541,6 +541,7 @@ function mapData(
     triageActive: halts.some((h) => h.kind === 'triage'),
     // Spend-down (ADR 0143 / 0260) — Provider × 窓ごとの盤面状態応答から素通し
     spendDown: pause.spendDown,
+    humanShares: pause.humanShares,
     providerUsage,
     lastLogId: log.entries.at(-1)?.id ?? null,
   };
@@ -1227,11 +1228,33 @@ function App() {
   // already-granted permission (a returning visit) re-subscribes silently;
   // a fresh grant still needs the button below (iOS requires a user gesture).
   React.useEffect(() => {
-    registerServiceWorker().then((reg) => {
+    const subscribeIfGranted = () => registerServiceWorker().then((reg) => {
       if (reg && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         subscribeToPush(reg).catch(() => {});
       }
     });
+    subscribeIfGranted();
+
+    // the permission can also change outside this tab (another tab, the browser's
+    // site settings), and a tab can stay open for days without a reload
+    if (typeof Notification === 'undefined' || !navigator.permissions) return;
+    let status: PermissionStatus | undefined;
+    let unmounted = false;
+    const onChange = () => {
+      setNotifPermission(Notification.permission);
+      subscribeIfGranted();
+    };
+    navigator.permissions.query({ name: 'notifications' }).then((s) => {
+      if (unmounted) return;
+      status = s;
+      status.addEventListener('change', onChange);
+      // a change between the first render and this listener fires no event
+      setNotifPermission(Notification.permission);
+    }).catch(() => {});
+    return () => {
+      unmounted = true;
+      status?.removeEventListener('change', onChange);
+    };
   }, []);
 
   // board timezone auto-report (issue #63 / ADR 0022): the browser is the
@@ -1728,7 +1751,7 @@ function App() {
               <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>the pool refills as tasks come in.</div>
             </div>)}
         {tab === 'board' && <BoardScreen data={data} onOpenTask={openTask} />}
-        {tab === 'queue' && <QueueScreen data={data} paused={data.paused} onTogglePause={togglePause} spendDown={data.spendDown} onSpendDown={setSpendDown} onFront={moveFront} onDoneHuman={doneHuman} onReorder={reorder} />}
+        {tab === 'queue' && <QueueScreen data={data} paused={data.paused} onTogglePause={togglePause} spendDown={data.spendDown} humanShares={data.humanShares} onSpendDown={setSpendDown} onFront={moveFront} onDoneHuman={doneHuman} onReorder={reorder} />}
         {tab === 'register' && <RegisterScreen onRegister={register} />}
         {tab === 'settings' && <SettingsScreen say={say} memoryFocus={memoryFocus} registerLeaveGuard={(fn: ((move: () => void) => boolean) | null) => { leaveGuard.current = fn; }} />}
         </div>

@@ -3,18 +3,19 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
-import { listEvents } from "../src/events.js";
+import { appendEvent, listEvents } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { judgedTip, judgeOwnInstructionChanges, raiseInstructionStop } from "../src/instruction-stop.js";
 import { createLanding, settledByObservation } from "../src/landing.js";
 import { exactProtectedBranchRef } from "../src/pickup-predicates.js";
 import { getTask, listBoard, pickupTask, resolverMarkOf } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
-import { boardRefWriter, prepareConflictHandoff, recordTaskCheckoutTip, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, recordTaskCheckoutTip, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
 import { BROKEN_LOOSE, type Break, danglingSymref, garbage, packedLine } from "./broken-ref.js";
 import { unusedLanding } from "./fakes.js";
 import { failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, shimGit } from "./harness.js";
 import {
+  answerPromotion,
   attachUnsettledChild,
   catchUpConflictRoot,
   commitOutOfBand,
@@ -25,8 +26,10 @@ import {
   doneRoot,
   endRootLanding,
   escalatedRoot,
+  handOffResolver,
   mergeBackResolverUnderRoot,
   profile,
+  promotionFailures,
   resolversOf,
   settleConflictingRepair,
   settleRepairNotMergedBack,
@@ -189,6 +192,38 @@ it.each([
   expect(git(workspace.path, "rev-parse", `task/${root.id}`)).toBe(rootTip);
 });
 
+/** 追いつきの作業台の question が開いたまま、根の着地が終わった場面。 */
+async function endedRootWithCatchUpQuestion(name: string) {
+  const c = await catchUpConflictRoot(name, { fallen: true });
+  await convergeOn(c.landing, c.repair.id);
+  const [question] = promotionFailures(c.db, c.repair.id);
+  appendEvent(c.db, {
+    taskId: c.repair.id, actorId: BOARD_ACTOR_ID, origin: "board", at: c.clock.now(),
+    payload: { kind: "nothing_to_land", base: "main", landed_tip: git(c.workspace.path, "rev-parse", c.target) },
+  });
+  return { ...c, question: question! };
+}
+
+// ADR 0504 決定1: 追いつきの作業台の question も、根の着地が終わるまでの間だけ生きる
+it("根の着地が終わった後の収束で、追いつきの作業台の question は閉じる", async () => {
+  const c = await endedRootWithCatchUpQuestion("receiver-retires-catch-up-question-converge");
+
+  await c.landing.converge();
+
+  expect(settledByObservation(c.db, getTask(c.db, c.question.id)!)).toBe("pair_retired_observed");
+});
+
+// ADR 0504 決定3: 収束が閉じる前の窓の回答
+it("根の着地が終わった後、収束が閉じる前の追いつきの作業台の question への `abandon promotion` は、断念を刻まず question を閉じ、運ばれないことを返す", async () => {
+  const c = await endedRootWithCatchUpQuestion("receiver-retires-catch-up-question-abandon");
+
+  const answered = await answerPromotion(c.db, c.clock, c.landing, c.workspace, c.question, "abandon promotion");
+
+  expect(answered.notice).toContain(`is no longer carried into ${c.target}`);
+  expect(listEvents(c.db, c.repair.id).map(({ kind }) => kind)).not.toContain("landing_declined");
+  expect(getTask(c.db, c.question.id)?.status).toBe("done");
+});
+
 // ADR 0504 決定1: 根の追いつき (`task/<root>`, 保護ブランチ) は根の着地が終わるまで導かれる —— 内容の出口で終えた根の解き手は退く
 it("保護ブランチとの conflict に立った根の解き手は、根の内容が盤面の外で保護ブランチに届いて根が着地を終えた後の収束で退く", async () => {
   const c = await catchUpConflictRoot("receiver-retires-root-catch-up");
@@ -210,12 +245,7 @@ it("保護ブランチとの conflict に立った根の解き手は、根の内
 it("根の解き手が人間に託した question は、根の内容が盤面の外で保護ブランチに届いて根が着地を終えた後の収束で閉じる", async () => {
   const c = await catchUpConflictRoot("receiver-retires-handoff");
   await convergeOn(c.landing, c.repair.id);
-  const [raised] = resolversOf(c.db, c.repair.id);
-  const resolver = pickupTask(c.db, raised!, "worker", c.clock.now())!;
-  const place = await prepareAtPickup(c.db, c.workspace, resolver);
-  git(place.path, "add", "-A");
-  git(place.path, "commit", "--quiet", "--no-edit");
-  const question = prepareConflictHandoff(c.db, resolver, place, c.workbenchBase, "both sides changed the same line", c.clock.now())("worker", c.clock.now());
+  const question = await handOffResolver(c, resolversOf(c.db, c.repair.id)[0]!);
   await c.advanceOrigin("repair.txt", "task version\n");
 
   await c.landing.converge();

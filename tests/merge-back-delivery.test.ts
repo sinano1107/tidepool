@@ -70,8 +70,7 @@ it("根に PR が開いていて failure question がある間も、その下の
 it("根の追いつきの作業台の question が開いている間は、その根の書く先へ配達しない", async () => {
   const { workspace, db, clock, work, landing } = await openPushedPr("deliver-held-by-catch-up-workbench", "escalate");
   finish(db, clock, work);
-  registerPrPromotionFailureQuestion(db, getTask(db, work.id)!, "the catch-up conflicted", clock.now());
-  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: clock.now() });
+  registerPrPromotionFailureQuestion(db, getTask(db, work.id)!, "the catch-up conflicted", clock.now(), undefined, null, false, "refs/remotes/origin/main");
   const repair = await settleRepairNotMergedBack(db, clock, workspace, work.id);
   releaseWorkspace(db, taskRunPlaceForBoard(db, repair, () => workspace), getTask(db, repair.id)!, clock.now(), true, undefined, undefined, true);
 

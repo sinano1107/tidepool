@@ -1,8 +1,10 @@
 import type { Db } from "./db.js";
 import { anthropicBoardCallRows, type ExecutionSettingRow, windowMatchesModel } from "./execution-setting.js";
+import { getHumanShare } from "./human-share.js";
 import { getProviderPaceOffset } from "./pace-offsets.js";
 import type { Provider } from "./provider.js";
 import { openQuarantineValues } from "./quarantine.js";
+import { isQuietHours, quietHoursTurnAt } from "./quiet-hours.js";
 import { getSpendDown, isSpendDownActive } from "./spend-down.js";
 import type { Tier } from "./tier.js";
 
@@ -18,6 +20,12 @@ export interface ProviderUsageWindow {
 /** 読んだ時刻で評価器が導いた窓の状態。保存しない(ADR 0530 決定1)。 */
 export interface ProviderUsageWindowState extends ProviderUsageWindow {
   offset: number;
+  /** 使ってよい上限(%)。使用率がこれを超えるか 100% に達すると閉じる。オフセットが大きく開いたばかりの窓では負になる。 */
+  limit: number;
+  /** 上限が起きる時刻の線のとき(ADR 0532 決定2)、その時刻。 */
+  limitUntil: Date | null;
+  /** Spend-down がこの窓の線を外しているか。fable は week の arm でも true。 */
+  spendDown: boolean;
   throttled: boolean;
   resumesAt: Date | null;
 }
@@ -98,25 +106,31 @@ export function evaluateProviderWindows(
   { provider, windows }: Pick<ProviderUsageObservation, "provider" | "windows">,
   now: Date,
 ): ProviderUsageWindowState[] {
-  const spendDown = getSpendDown(db);
+  const armed = getSpendDown(db);
   return windows.filter((window) => now < window.resetsAt).map((window) => {
     const offset = getProviderPaceOffset(db, provider, window.window);
-    const elapsed = (now.getTime() - startsAt(window)) / window.durationMs;
-    const spendDownActive = isSpendDownActive(spendDown, provider, window.window, window.resetsAt);
-    const throttled = spendDownActive
-      ? window.usedPercent >= 100
-      : window.usedPercent >= 100 || window.usedPercent > elapsed * 100 - offset;
-    const catchesUpAt = startsAt(window) + ((window.usedPercent + offset) / 100) * window.durationMs;
-    return {
-      ...window,
-      offset,
-      throttled,
-      resumesAt: throttled
-        ? spendDownActive
-          ? window.resetsAt
-          : new Date(Math.min(window.resetsAt.getTime(), Math.max(now.getTime(), catchesUpAt)))
-        : null,
+    const spendDown = isSpendDownActive(armed, provider, window.window, window.resetsAt);
+    const kept = getHumanShare(db, provider, window.window);
+    // 100 を先に掛ける —— 割り算を先にすると 29% の線が 28.999… になり、線上の使用率が閉じる
+    const line = (at: Date) => ((at.getTime() - startsAt(window)) * 100) / window.durationMs - offset;
+    // ADR 0532 決定2: 寝ている間は、今の代わりに起きる時刻で線を読む
+    const limitAt = (at: Date): { limit: number; limitUntil: Date | null } => {
+      if (spendDown || kept === "never") return { limit: 100, limitUntil: null };
+      const wakesAt = kept === "awake" && isQuietHours(db, at) ? quietHoursTurnAt(db, at) : null;
+      if (wakesAt && window.resetsAt <= wakesAt) return { limit: 100, limitUntil: null };
+      return { limit: line(wakesAt ?? at), limitUntil: wakesAt };
     };
+    const isClosed = (limit: number) => window.usedPercent >= 100 || window.usedPercent > limit;
+    const resumesAt = () => {
+      const catchesUpAt = startsAt(window) + ((window.usedPercent + offset) / 100) * window.durationMs;
+      const caughtUp = new Date(Math.min(window.resetsAt.getTime(), Math.max(now.getTime(), catchesUpAt)));
+      // #5184 / ADR 0532: 次の Quiet hours に入ると上限が起きる時刻の線(か 100%)へ上がるので、catch-up より早く開きうる
+      const quietFrom = kept === "awake" && !isQuietHours(db, now) ? quietHoursTurnAt(db, now) : null;
+      return quietFrom && quietFrom < caughtUp && !isClosed(limitAt(quietFrom).limit) ? quietFrom : caughtUp;
+    };
+    const current = limitAt(now);
+    const throttled = isClosed(current.limit);
+    return { ...window, offset, ...current, spendDown, throttled, resumesAt: throttled ? resumesAt() : null };
   });
 }
 
@@ -152,6 +166,9 @@ export interface DisplayProviderUsage {
     durationMs: number | null;
     resetsAt: string | null;
     offset: number;
+    limit: number;
+    limitUntil: string | null;
+    spendDown: boolean;
     throttled: boolean;
     resumesAt: string | null;
   }>;
@@ -257,6 +274,7 @@ export function getProviderUsage(db: Db, now: Date): DisplayProviderUsage[] {
       windows: evaluateProviderWindows(db, { provider, windows }, now).map((window) => ({
         ...window,
         resetsAt: window.resetsAt.toISOString(),
+        limitUntil: window.limitUntil?.toISOString() ?? null,
         resumesAt: window.resumesAt?.toISOString() ?? null,
       })),
     };

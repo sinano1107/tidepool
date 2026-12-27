@@ -317,7 +317,7 @@ it.each<[string, (name: string) => ReturnType<typeof conflictedRoot>, "retry" | 
   const before = git(ws.path, "rev-parse", target);
   const raise = answer === "retry" ? (conflicted: ConflictedPath[]) => raiseRootResolver(db, root, ws, conflicted, NOW) : undefined;
 
-  const outcome = catchUpTaskBranch(db, ws, root.id, base, NOW, answer, raise);
+  const outcome = catchUpTaskBranch(db, ws, root.id, base, NOW, raise);
 
   expect(outcome).toBe("held");
   expect(listChildren(db, root.id).filter(({ id }) => resolverMarkOf(db, id)?.counterpart === COUNTERPART)).toEqual([]);
@@ -641,7 +641,7 @@ it("人間が実装した根の追いつきの conflict は、解き手でなく
 
 // ADR 0482 決定5: 作業台を開いた根の印は、作業台へ倒れた事実と開いている着地の question(昇格の失敗か local 着地)から導き、他の根の解き手を止めない
 it.each([
-  ["昇格の失敗", (db: ReturnType<typeof openDb>, root: Task) => registerPrPromotionFailureQuestion(db, root, "the catch-up conflicted", NOW)],
+  ["昇格の失敗", (db: ReturnType<typeof openDb>, root: Task) => registerPrPromotionFailureQuestion(db, root, "the catch-up conflicted", NOW, undefined, null, false, COUNTERPART)],
   ["local 着地", (db: ReturnType<typeof openDb>, root: Task) => registerLocalMergeQuestion(db, root, "land it?", NOW, null)],
 ])("作業台へ倒れた後に%sの question が開いている根の次の受け手は作業台で、他の根は解き手のまま", (_, ask) => {
   const db = openDb(":memory:");
@@ -750,8 +750,7 @@ it("倒れた解き手で作業台を開いた根は、作業台の question が
   const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
   cancelTaskDirectly(db, registerResolver(db, getTask(db, root.id)!, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: 1 }, NOW)!, null, NOW, {}, "webui");
-  appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: NOW });
-  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "main does not merge cleanly", NOW);
+  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "main does not merge cleanly", NOW, undefined, null, false, COUNTERPART);
   const [workbench] = openPrPromotionQuestionIds(db, root.id);
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("workbench");
 
@@ -760,20 +759,19 @@ it("倒れた解き手で作業台を開いた根は、作業台の question が
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
 });
 
-// ADR 0482 決定5: 印と追いつきの作業台の受け手が読むのは作業台の question だけ —— 食い違いの question(ADR 0399 決定5)は数えない
-it("作業台の question が閉じた後に食い違いの question だけが開いている根は、印が無く、次の受け手は解き手で、追いつきの作業台の受け手も無い", () => {
+// ADR 0503 決定2: `task/<root>` を専有するのは追いつきの作業台の question だけ —— 根に開いているほかの昇格の失敗(push の失敗など)は次の受け手を変えない
+it("追いつきの作業台が閉じた後の push 失敗は書く先を専有しない", () => {
   const db = openDb(":memory:");
   onTestFinished(() => {
     db.close();
   });
   const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
-  appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: NOW });
-  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "main does not merge cleanly", NOW);
+  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "main does not merge cleanly", NOW, undefined, null, false, COUNTERPART);
   const [workbench] = openPrPromotionQuestionIds(db, root.id);
   settleQuestionAsObserved(db, workbench!, { kind: "pr_promotion_observed" }, NOW);
 
-  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "the recorded repo differs", NOW, undefined, null, true);
+  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "push failed", NOW);
 
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
   expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBeUndefined();
@@ -792,7 +790,7 @@ it("conflict した path は引用されずに解き手へ渡る(英数字でな
   const { db, ws, root } = await conflictedRoot("resolver-non-ascii-path", undefined, "解き手.txt");
   let named: ConflictedPath[] = [];
 
-  const outcome = catchUpTaskBranch(db, ws, root.id, await tempDir("tidepool-workbenches-"), NOW, "retry", (conflicted) => {
+  const outcome = catchUpTaskBranch(db, ws, root.id, await tempDir("tidepool-workbenches-"), NOW, (conflicted) => {
     named = conflicted;
     return "resolver raised";
   });

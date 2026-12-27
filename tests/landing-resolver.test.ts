@@ -5,10 +5,11 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents, listEventsOfKinds } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
-import { cancelTaskDirectly, completeTask, getTask, listChildren, registerFailureQuestion, registerResolver, resolverMarkOf, type Task } from "../src/tasks.js";
+import { registerPrPromotionFailureQuestion } from "../src/landing.js";
+import { cancelTaskDirectly, completeTask, getTask, listChildren, liveCatchUpWorkbench, registerFailureQuestion, registerResolver, registerTask, resolverMarkOf, settleQuestionAsObserved, type Task } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, settleReviews, WORK_COMPLETION } from "./harness.js";
-import { answerPromotion, catchUpConflictRoot, completeResolver, convergeOn, promotionFailures, resolversOf, settleRepairNotMergedBack } from "./landing-fixture.js";
+import { answerPromotion, catchUpConflictRoot, completeResolver, convergeOn, handOffResolver, openPromotionQuestions, promotionFailures, resolversOf, settleRepairNotMergedBack } from "./landing-fixture.js";
 
 // ADR 0482 決定2・5 / ADR 0492 決定3: 昇格の追いつきの conflict は、作業台の代わりに盤面が立てる解き手が受ける
 
@@ -180,19 +181,20 @@ it("追いつきの作業台の question が開いている根は、取り込み
   expect(resolvers(c)).toEqual([]);
 });
 
-// ADR 0482 決定5: 回答の中で作業台へ倒れても(question を新しく立てない)、開いている question が根の印を持つ
-it("別の失敗で開いていた question への retry が作業台へ倒れた根は、取り込みの無い次の retry でも解き手を立てない", async () => {
-  let registered = false;
-  const c = await catchUpConflictRoot("resolver-held-after-answer-fall", { openFailure: true, assigneeDeps: { agentRegistered: () => registered } });
-  const [failure] = promotionFailures(c.db, c.repair.id);
-  const first = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
-  c.expectA2((first as Error).message);
-  registered = true;
+it("観測で閉じた追いつきの作業台に残った tip を push 失敗の retry は取り込まない", async () => {
+  const c = await catchUpConflictRoot("stale-workbench", { fallen: true });
+  await convergeOn(c.landing, c.repair.id);
+  const [question] = promotionFailures(c.db, c.repair.id);
+  c.resolve();
+  settleQuestionAsObserved(c.db, question!.id, { kind: "conflict_settled_outside_observed", observed: "pr_head_moved" }, c.clock.now());
+  registerPrPromotionFailureQuestion(c.db, c.repair, "push failed", c.clock.now());
+  const [failure] = promotionFailures(c.db, c.repair.id).filter(q => q.status === "todo");
+  const before = git(c.workspace.path, "rev-parse", c.target);
 
-  const again = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
+  // 追いつきまで進み、残った tip を使わずに同じ conflict に当たった
+  await expect(answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry")).rejects.toThrow(`main does not merge cleanly into ${c.target}`);
 
-  c.expectA2((again as Error).message);
-  expect(resolvers(c)).toEqual([]);
+  expect(git(c.workspace.path, "rev-parse", c.target)).toBe(before);
 });
 
 // ADR 0492 決定5・6: 回答の中で開いた作業台も、question が開いている間は `task/<root>` の生きている受け手 —— 盤面は子を運ばない
@@ -225,6 +227,70 @@ it("追いつきの作業台を取り込んだ retry が push の後で止まり
 
   expect((refusal as Error).message).toContain("so the board raised a conflict resolver to resolve that merge; this answer is refused.");
   expect(resolvers(c).filter(({ status }) => status === "todo")).toHaveLength(1);
+});
+
+// ADR 0503 決定1・2: (task/<root>, 保護ブランチ) を名指す question は1つ —— 取り込みで専有が解けた question が開いたまま次の conflict も作業台が受けるなら、
+// 同じ question がもう一度専有する
+it("追いつきの作業台を取り込んだ retry が push の後で止まり、次の conflict も作業台が受ける根では、同じ question が書く先を専有し直し、2つ目を立てない", async () => {
+  const c = await catchUpConflictRoot("workbench-after-intake", { assigneeDeps: { agentRegistered: () => false } });
+  await convergeOn(c.landing, c.repair.id);
+  const [question] = promotionFailures(c.db, c.repair.id);
+  expect(() => git(c.workbench(), "merge", "board/origin/main")).toThrow();
+  commitWork(c.workbench(), "repair.txt", "resolved by the human\n");
+  c.github.scriptFailure(new Error("GitHub is down"));
+  await expect(answerPromotion(c.db, c.clock, c.landing, c.workspace, question!, "retry")).rejects.toThrow("GitHub is down");
+  expect(liveCatchUpWorkbench(c.db, c.repair.id, "refs/remotes/origin/main")).toBeUndefined();
+  c.github.scriptFailure(null);
+  await c.advanceOrigin("repair.txt", "protected again\n");
+
+  await expect(answerPromotion(c.db, c.clock, c.landing, c.workspace, question!, "retry")).rejects.toThrow("main does not merge cleanly");
+
+  expect(openPromotionQuestions(c.db, c.repair.id).map(({ id }) => id)).toEqual([question!.id]);
+  expect(liveCatchUpWorkbench(c.db, c.repair.id, "refs/remotes/origin/main")).toBe(question!.id);
+});
+
+// ADR 0492 決定4: 積み残しの retry は収束を突くだけ —— 着地が生きている受け手を待つだけなら回答は通る
+it("根の解き手が託した question が開いている間の積み残しの question への retry は受理され、task/<root> に書かない", async () => {
+  const c = await catchUpConflictRoot("left-behind-beside-handoff");
+  await convergeOn(c.landing, c.repair.id);
+  const handoff = await handOffResolver(c, resolvers(c)[0]!);
+  const title = "PR promotion left content behind: repair";
+  const leftBehind = registerTask(
+    c.db,
+    {
+      type: "question",
+      title,
+      purpose: "p",
+      completion_criteria: "c",
+      question: [{ title, options: ["retry", "abandon promotion"], recommendation: "retry" }],
+      question_kind: { kind: "pr_promotion_retry", task_id: c.repair.id, tip: null, left_behind: true },
+    },
+    c.clock.now(),
+    BOARD_ACTOR_ID,
+    "board",
+  );
+  const before = git(c.workspace.path, "rev-parse", c.target);
+
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, leftBehind, "retry");
+
+  expect(getTask(c.db, leftBehind.id)?.status).toBe("done");
+  expect(getTask(c.db, handoff.id)?.status).toBe("todo");
+  expect(git(c.workspace.path, "rev-parse", c.target)).toBe(before);
+});
+
+// ADR 0500 決定2: 運ぶものの無い根は push せずに着地を終える —— 作業台の retry では、人間の tip を取り込んで追いついた後に比べる
+it("根の内容が盤面の外で保護ブランチに届いた後の追いつきの作業台への retry は、PR を開かず運ぶものの無い着地として終える", async () => {
+  const c = await catchUpConflictRoot("workbench-nothing-to-land", { fallen: true });
+  await convergeOn(c.landing, c.repair.id);
+  const [question] = promotionFailures(c.db, c.repair.id);
+  await c.advanceOrigin("repair.txt", "task version\n");
+
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, question!, "retry");
+
+  expect(listEvents(c.db, c.repair.id).map(({ kind }) => kind)).toContain("nothing_to_land");
+  expect(c.github.pushes).toEqual([]);
+  expect(c.github.requests).toEqual([]);
+  expect(getTask(c.db, question!.id)?.status).toBe("done");
 });
 
 // ADR 0492 決定2: 根の解き手の上限は変えない —— 同じ task/<root> を書く先とする merge back の解き手は、保護ブランチとの区切りの数に入らない
