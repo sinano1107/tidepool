@@ -50,5 +50,5 @@ done
 # git exports GIT_DIR for a push from a linked worktree; the tests' own git must not reach that repo.
 # shellcheck disable=SC2046 # one argument per variable name
 unset $(git rev-parse --local-env-vars)
-# shellcheck disable=SC2086# one argument per listed file
+# shellcheck disable=SC2086 # one argument per listed file
 node_modules/.bin/vitest run $tests >&2 || refuse "the tests above failed on $sha."
