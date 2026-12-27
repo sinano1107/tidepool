@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tempDir } from "./temp-dir.js";
@@ -32,36 +32,41 @@ describe("生成済みアセット", () => {
 });
 
 describe("ADR 索引の生成内容", () => {
-  const lines = readFileSync(join(ROOT, "docs/adr/README.md"), "utf8").split("\n");
-  const line = (num: string) => lines.find((l) => l.startsWith(`- [${num}]`));
-
   it("行数は docs/adr/ の ADR ファイル数と一致する", () => {
+    const lines = readFileSync(join(ROOT, "docs/adr/README.md"), "utf8").split("\n");
     const adrCount = readdirSync(join(ROOT, "docs/adr")).filter((f) => /^\d{4}-.*\.md$/.test(f)).length;
     expect(lines.filter((l) => l.startsWith("- ["))).toHaveLength(adrCount);
   });
 
+  // 本物の ADR の行は Status 行が足されるたびに変わるので、行の形は固定の ADR で確かめる
   it.each([
     [
-      "Status 行と追記は / で連結される(0007)",
-      "0007",
-      "- [0007](0007-swell-throttle-bypasses-failure-retry.md) — Swell throttle は watchdog の失敗リトライ経路を経由しない — 使用量リミットのみ自動再開の例外とする **(superseded by ADR-0008 / ADR-0104 で復活 / 「`todo` 先頭へ戻す」の先頭は ADR 0333 で落ちた(2026-10-31、issue #2780))**",
+      "Status 行と追記は / で連結され、太字の後の説明は載らない",
+      "**Status: superseded by ADR-0002** — 前提が消えた。\n\n**Status 追記: ADR-0003 で復活** — 再び起きた。",
+      "- [0001](0001-first.md) — 最初の決定 **(superseded by ADR-0002 / ADR-0003 で復活)**",
     ],
     [
-      "複数の Status 行は / で連結される(0008)",
-      "0008",
-      "- [0008](0008-usage-polling-throttle.md) — Throttle 検知は pickup 時の /usage ポーリングと自前閾値による — 実行中タスクは常に完走する **(使用量を読むのは pickup の判断のときだけ、に例外が加わる —— 観測できなかった記録は、人間が待つ Board call(issue の検査・AI 下書き)も読み直す。保存するのは観測した事実だけで、窓が閉じているかは読むたびに導く([ADR 0530](0530-whether-a-window-is-closed-is-derived-at-each-read-and-an-unobservable-record-is-re-read-by-the-call-a-human-waits-on.md)、2026-12-26、issue #4879)。 / 取得機構は ADR-0028 で差し替え済み / 閾値判定と再開タイマーは ADR-0030 で置き換え済み / 末尾の「別スライスで扱う」は ADR-0104 で回収済み)**",
+      "複数の Status 行は、追記が先でも書かれた順に / で連結される",
+      "**Status 追記: 例外が加わる。**\n\n**Status: 取得は差し替え済み** — 説明。\n\n**Status 追記: 判定は置き換え済み** — 説明。",
+      "- [0001](0001-first.md) — 最初の決定 **(例外が加わる。 / 取得は差し替え済み / 判定は置き換え済み)**",
     ],
     [
-      "Status 内の Markdown リンクは逐語のまま転記される(0034)",
-      "0034",
-      "- [0034](0034-worker-network-containment-two-tier-invariant.md) — worker のネットワーク到達は「操作 = 完全閉鎖 / 読取 = 監査つき受容」の二段で封じる **(superseded by [ADR 0036](0036-human-surface-is-guarded-by-a-credential.md)(2026-07-29)。)**",
+      "Status 内の Markdown リンクは逐語のまま転記される",
+      "**Status: superseded by [ADR 0002](0002-second.md)(2026-07-29)。** 説明。",
+      "- [0001](0001-first.md) — 最初の決定 **(superseded by [ADR 0002](0002-second.md)(2026-07-29)。)**",
     ],
     [
-      "太字でない Status 言及はマーカーにならない(0028)",
-      "0028",
-      "- [0028](0028-usage-throttle-scrapes-interactive-tui.md) — Throttle の使用率取得は対話 TUI の `/usage` パネルをスクレイプする — headless の `-p /usage` も非公式 API 直叩きも採らない",
+      "太字でない Status 言及はマーカーにならない",
+      "本文の段落。(Status 追記: 判定は ADR-0002 で置き換えられた。)",
+      "- [0001](0001-first.md) — 最初の決定",
     ],
-  ])("%s", (_desc, num, expected) => {
-    expect(line(num)).toBe(expected);
+  ])("%s", async (_desc, status, expected) => {
+    const tmp = await tempDir("adr-index-");
+    cpSync(join(ROOT, "scripts/build-adr-index.mjs"), join(tmp, "scripts/build-adr-index.mjs"));
+    mkdirSync(join(tmp, "docs/adr"), { recursive: true });
+    writeFileSync(join(tmp, "docs/adr/0001-first.md"), `# 最初の決定\n\n${status}\n\n本文。\n`);
+    expect(spawnSync(process.execPath, ["scripts/build-adr-index.mjs"], { cwd: tmp }).status).toBe(0);
+    expect(readFileSync(join(tmp, "docs/adr/README.md"), "utf8").split("\n")).toContain(expected);
   });
 });
+
