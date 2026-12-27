@@ -5332,15 +5332,18 @@ export function nextCatchUpReceiver(db: Db, rootId: string, protectedRef: string
   return needsWorkbench(resolversInPeriod(db, rootId, protectedRef)) ? "workbench" : "resolver";
 }
 
-/** ADR 0503 決定5: 根の追いつきは作業台を問う時点で閉じる。依存を運ぶ conflict は、求めた commit が届いた後にだけ次の依存を記録でき、持ち主が完了できる。
+/** ADR 0503 決定5: 保護ブランチの作業台を問う時点で閉じる。依存の配達では merge back の question が短い名前で保護ブランチを指す。
  *  決定6: local 着地の印には従来の取り込み・観測の区切りを残す。 */
 function countStart(db: Db, rootId: string, protectedRef: string): number {
   if (openLocalMergeQuestionIds(db, rootId).length === 0) {
     return db.prepare(`SELECT COALESCE(MAX(id), 0) FROM events
       WHERE (task_id = @root AND kind IN ('dependency_required', 'task_completed'))
+         OR (kind = 'task_registered' AND task_id IN (
+               SELECT id FROM tasks WHERE parent_id = @root AND question_merge_back_target = 'task/' || @root
+                 AND question_merge_back_carried = @carried))
          OR (task_id = @root AND kind = 'conflict_fell_to_workbench' AND json_extract(payload, '$.protected_ref') = @protectedRef)
          OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
-             AND json_extract(payload, '$.carried') = @protectedRef)`).pluck().get({ root: rootId, protectedRef }) as number;
+             AND json_extract(payload, '$.carried') = @protectedRef)`).pluck().get({ root: rootId, protectedRef, carried: shortRef(protectedRef) }) as number;
   }
   return db
     .prepare(

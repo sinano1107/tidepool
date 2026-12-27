@@ -9,7 +9,7 @@ import type { ConflictedPath } from "../src/git.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
-import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, mergeBackNeedsWorkbench, nextCatchUpReceiver, nextSlotTask, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
+import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, mergeBackNeedsWorkbench, nextCatchUpReceiver, nextSlotTask, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, resolverRaisedInPeriod, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, undeliveredInto, type WorkspaceConfig } from "../src/workspace.js";
 import { unusedLanding } from "./fakes.js";
@@ -822,6 +822,29 @@ it("merge back の作業台の question が立てば、その組の倒れた解�
   }, NOW, BOARD_ACTOR_ID, "board");
 
   expect(mergeBackNeedsWorkbench(db, target, carried, COUNTERPART)).toBe(false);
+});
+
+it("依存の配達で保護ブランチの作業台を問うときだけ、その組の解き手の区切りを閉じる", () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const owner = registerTask(db, { type: "work", title: "owner", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const mark = ROOT_MARK(owner);
+  const resolver = registerResolver(db, owner, { mark, conflicted: ["work.txt"], prNumber: null }, NOW)!;
+  cancelTaskDirectly(db, resolver, null, NOW, {}, "webui");
+  const ask = (carried: string) => registerTask(db, {
+    type: "question", parent_id: owner.id, title: "merge back", purpose: "p", completion_criteria: "c",
+    question: [{ title: "merge back", options: ["take in"], recommendation: "take in" }],
+    question_kind: { kind: "merge_back_workbench", target: mark.target, carried },
+  }, NOW, BOARD_ACTOR_ID, "board");
+
+  const other = ask("task/child");
+  settleQuestionAsObserved(db, other.id, null, NOW);
+  expect(nextCatchUpReceiver(db, owner.id, COUNTERPART)).toBe("workbench");
+
+  const question = ask("origin/main");
+  expect(resolverRaisedInPeriod(db, owner.id, COUNTERPART)).toBe(false);
+  settleQuestionAsObserved(db, question.id, null, NOW);
+  expect(nextCatchUpReceiver(db, owner.id, COUNTERPART)).toBe("resolver");
 });
 
 it("保護ブランチを含むと確かめずに PR へ push しても、根の区切りは続く", () => {
