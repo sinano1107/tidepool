@@ -14,6 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # shard の数を変えるときは、下の passed_N の outputs・`--shard` の `/5`・unpassed の `range(1; 6)` も一緒に変える。range に無い shard は落ちても試し直されない
         shard: [1, 2, 3, 4, 5]
     runs-on: macos-latest
     # ci.yml の test と同じ上限
@@ -67,10 +68,10 @@ jobs:
     outputs: *passed
     steps: *steps
 
-  # 試し直しも通らなかったときだけ知らせる(ADR 0534 決定3)。閉じるのは人間。
+  # 試し直しも通らなかったときだけ知らせる(ADR 0534 決定3)。閉じるのは人間(#5327)。unpassed が落ちた run は何も試し直していないので知らせず、赤で終わるだけにする。
   notify:
     needs: [unpassed, retry]
-    if: ${{ !cancelled() && needs.unpassed.outputs.shards != '[]' && needs.retry.result != 'success' }}
+    if: ${{ !cancelled() && needs.unpassed.result == 'success' && needs.unpassed.outputs.shards != '[]' && needs.retry.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -83,10 +84,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          failed=$(jq -rn 'env.NEEDS | fromjson
-            | if .unpassed.result != "success" then "unpassed"
-              else .retry.outputs as $passed | .unpassed.outputs.shards | fromjson
-                | map(select($passed["passed_\(.)"] != "true") | "retry (\(.))") | join(", ") end')
+          failed=$(jq -rn 'env.NEEDS | fromjson | .retry.outputs as $passed | .unpassed.outputs.shards | fromjson
+            | map(select($passed["passed_\(.)"] != "true") | "retry (\(.))") | join(", ")')
           body=$(printf 'main の先端の macOS の full suite が、別の runner での試し直しでも落ちた(ADR 0534)。\n\n- run: %s\n- 落ちたジョブ: %s\n' "$RUN_URL" "$failed")
           # shortcut: 起票者だけで自分の issue を見分ける(題や本文と違い、人間は書き換えられない)。issue を書く workflow が増えたら印を足す
           open=$(gh api -X GET "repos/$GH_REPO/issues" -f state=open -f 'creator=github-actions[bot]' -f per_page=100 --jq 'map(select(.pull_request == null))[0].number // empty')
