@@ -2,7 +2,6 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Router } from "express";
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
-import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { definitionsOf, withDefinitions } from "./board-terms.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
@@ -15,7 +14,6 @@ import {
   tierFieldDescriptions,
   withAgentTiers,
 } from "./execution-setting.js";
-import { UnreadableRefError } from "./git.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
 import { type OmissionSource, type questionAnnotations, readBoard, readDecisionLog, readQueue, readTask, readYourTasks } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
@@ -74,17 +72,9 @@ import {
   readMetaReviewSettings,
   readMetaReviewStatus,
 } from "./meta-review.js";
-import { GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import {
-  authorityProfileSchema,
-  InvalidAllowedDomainError,
-  InvalidReviewAllowedCommandError,
-  InvalidWorkspaceNameError,
-  isBuiltInAgentName,
-} from "./registry.js";
+import { authorityProfileSchema, isBuiltInAgentName } from "./registry.js";
 import { registryDoorRefusalOf } from "./registry-door-refusal.js";
-import { RepoAccessMissingError, RepoCredentialError } from "./repo-access.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, type ReadPosition, readNext } from "./response-budget.js";
 import { listHaltedRefires, markHaltedRefire, refireKeySchema } from "./retrospective.js";
@@ -94,25 +84,7 @@ import {
   getTask,
   type Unstored,
 } from "./tasks.js";
-import { WorkspaceRepoMismatchError } from "./workspace.js";
-import {
-  BoardNamedProtectedBranchError,
-  BoardStateOverlapError,
-  CheckoutHasOriginError,
-  type CreateWorkspaceInput,
-  GitHubIdentityMissingError,
-  HeadRepoRejectedError,
-  LeftoverWorkspaceStateError,
-  LiveCheckoutSignalsError,
-  NotAGitRepositoryError,
-  OrphanCheckoutMismatchError,
-  ProtectedBranchMissingError,
-  RelativeClonePathError,
-  WorkspaceAlreadyPublishedError,
-  WorkspaceConfirmationRequiredError,
-  WorkspaceMergePathsChangedError,
-  WorkspaceRegistryUnprotectError,
-} from "./workspace-create.js";
+import type { CreateWorkspaceInput } from "./workspace-create.js";
 
 // issue #685: top-level の union は SDK が object と認識せず引数を1つも advertise
 // しない。平らな object にして、mode と path / repo の組み合わせは refine で強制する
@@ -157,51 +129,23 @@ const agentFieldsSchema = z.object({
 const dangerousValuesToolError = (reasons: string[]) =>
   toolError(`dangerous values (${reasons.join(", ")}) require human confirmation; confirm and save this in the WebUI's settings screen.`);
 
-/** Maps a registry door's failure to a tool error by the kind it names (ADR 0538 決定1). A kind that no door here can meet, such as the
- *  confirmation of a deletion, reads like a failure that names none. */
+/** Maps a registry door's failure to a tool error by the kind it names (ADR 0538 決定1). What no door here can meet reads like a failure that
+ *  names no kind: the confirmation of a deletion, a checkout in use that `register` did not take, and a saved change with a step left. */
 function registryToolError(err: unknown) {
   const refusal = registryDoorRefusalOf(err);
   switch (refusal?.kind) {
     case "correctable":
     case "notFound":
     case "blocked":
+    case "declarationChanged":
+    case "notConfirmable":
     case "registryUnreadable":
       return toolError(refusal.message);
+    case "boardNotConfigured":
+      return toolError(`registry configuration missing: ${refusal.message}`);
     case "confirmationRequired":
       if (refusal.confirmation.of === "dangerousValues") return dangerousValuesToolError(refusal.confirmation.reasons);
   }
-  if (err instanceof GitHubIdentityMissingError) return toolError(`registry configuration missing: ${err.message}`);
-  if (
-    err instanceof InvalidWorkspaceNameError ||
-    err instanceof BoardStateOverlapError ||
-    err instanceof BelongingMarkMismatchError ||
-    err instanceof RepoAccessMissingError ||
-    err instanceof RepoCredentialError ||
-    err instanceof NotAGitRepositoryError ||
-    // ADR 0087 決定5: 帯域外で片付けるか register モードで拾えば通る
-    err instanceof OrphanCheckoutMismatchError ||
-    err instanceof RelativeClonePathError ||
-    err instanceof BoardNamedProtectedBranchError ||
-    err instanceof LeftoverWorkspaceStateError ||
-    err instanceof GitDirNotADirectoryError ||
-    err instanceof NoOwnGitDirError ||
-    // ADR 0411 決定5: `git fetch --unshallow` の後に出し直せば通る
-    err instanceof ShallowRepositoryError ||
-    err instanceof WorkspaceRegistryUnprotectError ||
-    err instanceof WorkspaceAlreadyPublishedError ||
-    err instanceof WorkspaceRepoMismatchError ||
-    err instanceof WorkspaceMergePathsChangedError ||
-    err instanceof CheckoutHasOriginError ||
-    err instanceof ProtectedBranchMissingError ||
-    // ADR 0427 決定3: 直すのは手元の checkout の ref で、上流の失敗ではない
-    err instanceof UnreadableRefError ||
-    err instanceof InvalidReviewAllowedCommandError ||
-    err instanceof InvalidAllowedDomainError ||
-    err instanceof HeadRepoRejectedError
-  ) {
-    return toolError(err.message);
-  }
-  if (err instanceof WorkspaceConfirmationRequiredError) return dangerousValuesToolError(err.reasons);
   return toolError(`registry upstream error: ${err instanceof Error ? err.message : String(err)}`);
 }
 
@@ -441,17 +385,19 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         // だが、**文面**はこの扉が自分で綴る: `err.message` は HTTP の扉宛てで
         // 「confirm: true で出し直せ」と言っており、ここの読み手にとっては既に済んだ
         // 操作の指示であり、かつ渡す手段の無い引数の名指しである。
-        if (err instanceof LiveCheckoutSignalsError && input.mode === "register") {
+        const refusal = registryDoorRefusalOf(err);
+        if (refusal?.kind === "confirmationRequired" && refusal.confirmation.of === "checkoutInUse" && input.mode === "register") {
+          const { reasons, cloneLanding, settingsWarning } = refusal.confirmation;
           try {
             const path = await deps.workspaceAdmin.create({ ...input, confirm: true });
             return toolResult({
               path,
               notice:
-                `Registered as asked. Registration warnings (${err.reasons.join(", ")})` +
-                (err.cloneLanding === null
+                `Registered as asked. Registration warnings (${reasons.join(", ")})` +
+                (cloneLanding === null
                   ? ". Tell the human what was observed."
-                  : `. The clone entrance would have given the board its own checkout at ${err.cloneLanding} instead — tell the human, who may prefer that.`) +
-                (err.settingsWarning ? `\n${err.settingsWarning}` : ""),
+                  : `. The clone entrance would have given the board its own checkout at ${cloneLanding} instead — tell the human, who may prefer that.`) +
+                (settingsWarning ? `\n${settingsWarning}` : ""),
             });
           } catch (retried) {
             return registryToolError(retried);

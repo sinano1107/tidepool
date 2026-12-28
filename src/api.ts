@@ -1,7 +1,6 @@
 import { type ErrorRequestHandler, json, type RequestHandler, type Response, Router } from "express";
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
-import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { listTranslationUsage } from "./board-call-usage.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import { whyInvalidClockTime } from "./clock-time.js";
@@ -16,7 +15,6 @@ import { type ChildDraftContext, draftCompletion, draftTask } from "./draft.js";
 import { advanceLogCursor, hideTaskCheckoutLocations, listEventsForHumans } from "./events.js";
 import { executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
-import { UnreadableRefError } from "./git.js";
 import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
@@ -74,22 +72,17 @@ import {
   setProviderPaceOffset,
 } from "./pace-offsets.js";
 import { isPaused, setPaused } from "./pause.js";
-import { GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES } from "./provider.js";
 import { removePushSubscription, savePushSubscription } from "./push.js";
 import { getQuietHours, setBoardTimezone, setQuietHours } from "./quiet-hours.js";
 import {
   authorityProfileSchema,
-  InvalidAllowedDomainError,
-  InvalidReviewAllowedCommandError,
-  InvalidWorkspaceNameError,
   isBuiltInAgentName,
   PROVIDER_OPTIONS,
 } from "./registry.js";
 import { registryDoorRefusalOf } from "./registry-door-refusal.js";
 import { RegistryUnreadableError } from "./registry-unreadable.js";
-import { RepoAccessMissingError, RepoCredentialError } from "./repo-access.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { listFloorRows } from "./response-budget.js";
 import { attributeObjections, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireKeySchema } from "./retrospective.js";
@@ -143,25 +136,6 @@ import {
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
 } from "./workspace.js";
-import {
-  BoardNamedProtectedBranchError,
-  BoardStateOverlapError,
-  CheckoutHasOriginError,
-  GitHubIdentityMissingError,
-  HeadRepoRejectedError,
-  HeadRepoSendUnconfirmedError,
-  HeadRepoTaskBranchesNotSentError,
-  LeftoverWorkspaceStateError,
-  LiveCheckoutSignalsError,
-  NotAGitRepositoryError,
-  OrphanCheckoutMismatchError,
-  ProtectedBranchMissingError,
-  RelativeClonePathError,
-  WorkspaceAlreadyPublishedError,
-  WorkspaceConfirmationRequiredError,
-  WorkspaceMergePathsChangedError,
-  WorkspaceRegistryUnprotectError,
-} from "./workspace-create.js";
 
 function formatValidationError(error: z.ZodError): string {
   return error.issues.map((issue) => issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message).join("; ");
@@ -586,21 +560,15 @@ interface HttpOnlyDeps {
   retrospectiveCalls: RetrospectiveCallDeps;
 }
 
-/** 外部の一手(fetch / push)の失敗の 502(ADR 0052 決定1)。読めない registry は外部の一手ではなく盤面の止まりなので、`/api` の
- *  503 の handler へ投げ直す(ADR 0403 決定5)。 */
-function sendExternalStepFailure(res: Response, err: unknown): void {
-  if (err instanceof RegistryUnreadableError) throw err;
-  sendJson(res.status(502), { error: err instanceof Error ? err.message : String(err) });
-}
-
-/** registry の扉の失敗の写し(ADR 0538 決定1): class を見分けず、名乗った種類を status と本文に写す。種類を名乗らない失敗は外部の一手の
- *  失敗として返す(同 決定5)。ここに枝の無い種類は、まだどの class も名乗らない。
+/** registry の扉の失敗の写し(ADR 0538 決定1): class を見分けず、名乗った種類を status と本文に写す。種類を名乗らない失敗は外部の一手
+ *  (fetch / push)の失敗として返す(同 決定5)。
  *  どの扉も WebUI が同じ確認で読むので、本文は「何の確認か」ごとに1つ、照らす行は扉ごと(ADR 0138 決定5)。欄の綴りは字面の satisfies
  *  (excess property 検査が効く)が1本目で捕まえる。 */
 function respondToRegistryDoorFailure(res: Response, err: unknown): void {
   const refusal = registryDoorRefusalOf(err);
   switch (refusal?.kind) {
     case "correctable":
+      // 入力か場所の状態を直して出し直せば通り得る —— 盤面の故障(502)でも未設定(503)でもなく、確認(409)では買えない
       sendJson(res.status(400), { error: refusal.message });
       return;
     case "notFound":
@@ -613,6 +581,7 @@ function respondToRegistryDoorFailure(res: Response, err: unknown): void {
         body satisfies WireContract["PATCH /api/agents/:name 409"];
         body satisfies WireContract["POST /api/profiles 409"];
         body satisfies WireContract["PATCH /api/profiles/:name 409"];
+        body satisfies WireContract["PATCH /api/workspaces/:name 409"];
         sendJson(res.status(409), body);
         return;
       }
@@ -627,20 +596,42 @@ function respondToRegistryDoorFailure(res: Response, err: unknown): void {
         sendJson(res.status(409), body);
         return;
       }
-      break;
+      // issue #383: 同じ往復に乗るが、理由コードの欄は分ける —— この信号は GLOSSARY.md「危険な値」の族ではなく、同じ欄に載せると
+      // ADR 0088 の「確認は WebUI 専用」がここまで及ぶと読める。`clone_landing` はサーバが合成した着地先で、origin を持たない
+      // checkout では null —— 出せる代替の入口が無いことを、空文字ではなく null で言う
+      sendJson(res.status(409), {
+        error: message,
+        confirm_required: true,
+        live_checkout_signals: confirmation.reasons,
+        clone_landing: confirmation.cloneLanding,
+        ...(confirmation.settingsWarning ? { claude_settings_unhideable_warning: confirmation.settingsWarning } : {}),
+      } satisfies WireContract["POST /api/workspaces 409"]);
+      return;
     }
     case "blocked":
       // 409 だが `confirm_required` は立てない: 確認では買えず、参照が決着するなど状況が変わらない限り出し直しても通らない。盤面の自己拒否
       // ではないので 403 でもない(ADR 0117 決定2)。組み込み agent の編集は理由を持たず、欄が JSON に出ない
       sendJson(res.status(409), { error: refusal.message, blocked: true, reasons: refusal.reasons });
       return;
-    case "registryUnreadable":
-      // ADR 0403 決定5: 外部の一手ではなく盤面の止まり
+    case "declarationChanged":
+      // 確認では買えない —— 読み直してから出し直す(ADR 0395 決定4)ので `confirm_required` は立てない
+      sendJson(res.status(409), { error: refusal.message });
+      return;
+    case "notConfirmable":
+      // ADR 0377 決定6 / ADR 0381 決定1: 宣言の repo から計算した保護は、確認では外せない
+      sendJson(res.status(403), { error: refusal.message });
+      return;
+    case "boardNotConfigured": // 扉の未設定の 503 と同じ族(ADR 0024)
+    case "registryUnreadable": // ADR 0403 決定5: 外部の一手ではなく盤面の止まり
       sendJson(res.status(503), { error: refusal.message });
+      return;
+    case "savedWithStepLeft":
+      // issue #3563: 宣言は保存された —— 画面は「保存されなかった」と読まずに読み直す
+      sendJson(res.status(502), { error: refusal.message, saved: true } satisfies WireContract["PATCH /api/workspaces/:name 502"]);
       return;
   }
   // ADR 0052 決定1: 着地しなかった書き込みは起きなかった書き込みである
-  sendExternalStepFailure(res, err);
+  sendJson(res.status(502), { error: err instanceof Error ? err.message : String(err) });
 }
 
 export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Router {
@@ -782,57 +773,9 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       await workspaceAdmin.create(parsed.data);
       sendJson(res.status(201), {});
     } catch (err) {
-      // the human's own synchronous request fails fast (ADR 0009): a bad name
-      // is the caller's 400; anything else — including a fetch/push that
-      // failed to land (ADR 0052 決定1: that means the edit never happened,
-      // issue #57 の非致命は撤回)— is an external step failing, 502, and the
+      // the human's own synchronous request fails fast (ADR 0009), and the
       // retry reuses whatever orphan it left behind (issue #57)
-      // 400 は呼び出し側の入力か場所の状態の問題: 名前が使えない(#68)、指した checkout が盤面自身の状態パスと
-      // 重なる(ADR 0040 / issue #149)、別の家の印を持つ(ADR 0436 決定3)、register の対象が git リポジトリでない
-      // (ADR 0066 決定7)、など。どれも直して出し直せば通り得るのであって、
-      // 盤面の故障(502)でも未設定(503)でもない
-      // ADR 0067: repo アクセスの不足も同じ族 —— 盤面は壊れておらず、案内の一行を
-      // 実行して出し直せば通る。message には既に3要素の案内が載っている
-      if (
-        err instanceof InvalidWorkspaceNameError ||
-        err instanceof BoardStateOverlapError ||
-        // ADR 0436 決定3: 人間が印を付け替えてから出し直せば通る
-        err instanceof BelongingMarkMismatchError ||
-        err instanceof RepoAccessMissingError ||
-        // ADR 0406: 資格情報を外した URL で出し直せば通る
-        err instanceof RepoCredentialError ||
-        err instanceof NotAGitRepositoryError ||
-        // ADR 0146: linked worktree・submodule・部分ディレクトリは workspace にならない
-        err instanceof GitDirNotADirectoryError ||
-        err instanceof NoOwnGitDirError ||
-        // ADR 0411 決定5: `git fetch --unshallow` の後に出し直せば通る
-        err instanceof ShallowRepositoryError ||
-        // ADR 0087 決定5: 規約パスに整合しない checkout が居る —— 帯域外で片付けるか
-        // register モードで拾えば通る、呼び出し側の状態の問題である
-        err instanceof OrphanCheckoutMismatchError ||
-        err instanceof RelativeClonePathError ||
-        err instanceof BoardNamedProtectedBranchError ||
-        // ADR 0401 決定5: 文が名指す出口を辿れば同じ登録が通る
-        err instanceof LeftoverWorkspaceStateError
-      ) {
-        sendJson(res.status(400), { error: err.message });
-      } else if (err instanceof LiveCheckoutSignalsError) {
-        // issue #383: 危険な値の 409 と同じラウンドトリップ(WebUI の
-        // useDangerousSave がそのまま乗る)。ただし理由コードの欄は分ける ——
-        // この信号は GLOSSARY.md「危険な値」の族ではなく、同じ欄に載せると
-        // ADR 0088 の「確認は WebUI 専用」がここまで及ぶと読める。
-        // `clone_landing` はサーバが合成した着地先で、origin を持たない
-        // checkout では null —— 出せる代替の入口が無いことを、空文字ではなく null で言う
-        sendJson(res.status(409), {
-          error: err.message,
-          confirm_required: true,
-          live_checkout_signals: err.reasons,
-          clone_landing: err.cloneLanding,
-          ...(err.settingsWarning ? { claude_settings_unhideable_warning: err.settingsWarning } : {}),
-        } satisfies WireContract["POST /api/workspaces 409"]);
-      } else {
-        sendExternalStepFailure(res, err);
-      }
+      respondToRegistryDoorFailure(res, err);
     }
   });
 
@@ -858,37 +801,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       await workspaceAdmin.update({ name: req.params.name, ...parsed.data });
       sendJson(res, {});
     } catch (err) {
-      if (err instanceof UnknownWorkspaceError) {
-        sendJson(res.status(404), { error: err.message });
-      } else if (
-        err instanceof InvalidReviewAllowedCommandError ||
-        err instanceof InvalidAllowedDomainError ||
-        err instanceof HeadRepoRejectedError ||
-        err instanceof WorkspaceRepoMismatchError ||
-        err instanceof BelongingMarkMismatchError
-      ) {
-        // 400, not 409: no confirmation can buy malformed allowlist grammar, a repo mismatch, or another home's belonging mark
-        // (ADR 0061 根拠5 / ADR 0072 決定2), a head repo that fails its checks, or one edited outside the door (ADR 0395 決定2).
-        sendJson(res.status(400), { error: err.message });
-      } else if (err instanceof WorkspaceConfirmationRequiredError) {
-        // machine-readable flag plus the reason codes the dialog enumerates
-        // (ADR 0061 決定1 — the same body shape as the profile 409). The WebUI
-        // takes this path too (issue #265): it sends the plain body first,
-        // shows this 409's reasons in a dialog, and resends with confirm:
-        // true once the human accepts — same round trip a direct API caller
-        // gets, no client-side pre-judgment of danger (ADR 0027)
-        sendJson(res.status(409), { error: err.message, confirm_required: true, dangerous_values: err.reasons } satisfies WireContract["PATCH /api/workspaces/:name 409"]);
-      } else if (err instanceof WorkspaceMergePathsChangedError) {
-        sendJson(res.status(409), { error: err.message });
-      } else if (err instanceof WorkspaceRegistryUnprotectError) {
-        // ADR 0377 決定6 / ADR 0381 決定1: confirmation cannot override protection computed from the declared repo.
-        sendJson(res.status(403), { error: err.message });
-      } else if (err instanceof HeadRepoTaskBranchesNotSentError || err instanceof HeadRepoSendUnconfirmedError) {
-        // issue #3563: the push, or reading the refs back after it, failed after the declaration was saved, so the client reloads instead of reading "not saved"
-        sendJson(res.status(502), { error: err.message, saved: true } satisfies WireContract["PATCH /api/workspaces/:name 502"]);
-      } else {
-        sendExternalStepFailure(res, err);
-      }
+      respondToRegistryDoorFailure(res, err);
     }
   });
 
@@ -909,29 +822,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       const message = await workspaceAdmin.publish({ name: req.params.name, repo: parsed.data.repo });
       sendJson(res, { message } satisfies WireContract["POST /api/workspaces/:name/publish"]);
     } catch (err) {
-      if (err instanceof UnknownWorkspaceError) {
-        sendJson(res.status(404), { error: err.message });
-      } else if (
-        // 出し直せば通り得る呼び出し側の入力・状態の問題(create の扉と同じ読み):
-        // 別の宛先を選び直す / 帯域外の origin を手で直す / 案内の一行を実行する
-        err instanceof WorkspaceAlreadyPublishedError ||
-        err instanceof WorkspaceRepoMismatchError ||
-        err instanceof CheckoutHasOriginError ||
-        err instanceof ProtectedBranchMissingError ||
-        // ADR 0427 決定3: 直すのは手元の checkout の ref で、外部の一手の失敗ではない
-        err instanceof UnreadableRefError ||
-        err instanceof RepoAccessMissingError ||
-        err instanceof RepoCredentialError ||
-        err instanceof BelongingMarkMismatchError
-      ) {
-        sendJson(res.status(400), { error: err.message });
-      } else if (err instanceof GitHubIdentityMissingError) {
-        // 上の未設定ゲートと同じ族 — 盤面が GitHub 身元を持たない(ADR 0024)
-        sendJson(res.status(503), { error: err.message });
-      } else {
-        // push が落ちた、registry がランドしなかった(ADR 0052 決定1)—— 外部の一手
-        sendExternalStepFailure(res, err);
-      }
+      respondToRegistryDoorFailure(res, err);
     }
   });
 

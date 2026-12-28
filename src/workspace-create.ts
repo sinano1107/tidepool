@@ -42,6 +42,7 @@ import {
   type RegistrySource,
   type WorkspaceEntry,
 } from "./registry.js";
+import { type AsksConfirmation, type Confirmation, REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
 import {
   commitToRegistry,
@@ -218,6 +219,7 @@ export async function openWorkspaceWorkbench(input: { name: string }, origin: Ev
  *
  *  ADR 0066 決定1 以降、create モードはこのエラーを投げない(GitHub に一切出ない)。 */
 export class GitHubIdentityMissingError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "boardNotConfigured";
   constructor() {
     super("publish needs the board's GitHub identity (TIDEPOOL_GITHUB_TOKEN_FILE) to push");
     this.name = "GitHubIdentityMissingError";
@@ -292,6 +294,7 @@ export async function createWorkspace(input: CreateWorkspaceInput, deps: Workspa
 
 /** ADR 0401 決定5: registry に無い名前に盤面の行が残っている —— 削除が途中で止まった。 */
 export class LeftoverWorkspaceStateError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(name: string, exit: string) {
     super(`workspace "${name}" cannot be registered: the board still holds state from an earlier workspace with that name. ${exit}.`);
     this.name = "LeftoverWorkspaceStateError";
@@ -300,6 +303,7 @@ export class LeftoverWorkspaceStateError extends Error {
 
 /** spec #3273(ADR 0371 決定7): 作業台で盤面が引き直す `refs/heads/board/*` と重なる保護ブランチ —— `board` か `board/` の下。 */
 export class BoardNamedProtectedBranchError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(name: string, branch: string) {
     super(`workspace "${name}" would have the protected branch '${branch}', but a protected branch cannot be named board or start with board/: the board keeps its own refs there in a workbench`);
     this.name = "BoardNamedProtectedBranchError";
@@ -372,6 +376,7 @@ function dangerousWorkspaceValues(
 
 /** ADR 0395 決定2: a head repo value the door refuses — no confirmation buys it. */
 export class HeadRepoRejectedError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(message: string) {
     super(message);
     this.name = "HeadRepoRejectedError";
@@ -463,7 +468,8 @@ function writeHeadRepo(db: Db, workspace: WorkspaceConfig, next: HeadRepoIdentit
  *  once: the API maps this to a 409 with `dangerous_values`, the management
  *  MCP to a tool error — and both bodies enumerate the reason codes, so the
  *  message carries them too rather than only the structured field. */
-export class WorkspaceConfirmationRequiredError extends Error {
+export class WorkspaceConfirmationRequiredError extends Error implements AsksConfirmation {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "confirmationRequired";
   constructor(
     name: string,
     public readonly reasons: DangerousWorkspaceValueReason[],
@@ -473,9 +479,14 @@ export class WorkspaceConfirmationRequiredError extends Error {
     );
     this.name = "WorkspaceConfirmationRequiredError";
   }
+
+  get confirmation(): Confirmation {
+    return { of: "dangerousValues", reasons: this.reasons };
+  }
 }
 
 export class WorkspaceMergePathsChangedError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "declarationChanged";
   constructor(name: string, what: "human merge paths" | "instruction paths" = "human merge paths") {
     super(`workspace "${name}" ${what} changed. Reload Settings and review your edit.`);
   }
@@ -490,6 +501,7 @@ function assertMergePathsUnchanged(name: string, expected: readonly string[], de
 
 /** ADR 0381 決定1・4: protection computed from the declaration applies permanently, or waits for a registry clone repair. */
 export class WorkspaceRegistryUnprotectError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "notConfirmable";
   constructor(name: string, protection: WorkspaceRegistryProtection) {
     let message: string;
     switch (protection.reason) {
@@ -601,6 +613,7 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
 
 /** 出元 repo へ送れなかったタスクブランチ。issue #3563: 宣言は残っていて、同じ値をもう一度通せば送り直す —— API は 502 に `saved` を付ける。 */
 export class HeadRepoTaskBranchesNotSentError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "savedWithStepLeft";
   constructor(name: string, headRepo: string, detail: string) {
     super(`The head repo ${headRepo} of workspace ${name} was saved, but ${detail} Set the same head repo again to send them.`);
     this.name = "HeadRepoTaskBranchesNotSentError";
@@ -609,6 +622,7 @@ export class HeadRepoTaskBranchesNotSentError extends Error {
 
 /** ADR 0526 決定4: 宣言もタスクブランチの送りも済んだが、盤面が書いた記録を読み返せなかった。2値の行が残り、次の比較が畳む。 */
 export class HeadRepoSendUnconfirmedError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "savedWithStepLeft";
   constructor(name: string, headRepo: string, reason: string) {
     super(`The head repo ${headRepo} of workspace ${name} was saved and its task branches were sent to it, but the board could not confirm the refs it wrote for them: ${reason}.`);
     this.name = "HeadRepoSendUnconfirmedError";
@@ -794,6 +808,7 @@ export interface PublishWorkspaceInput {
  *  リトライの意味も確定させる —— 成功した publish の再送は「もう remote 正本がある」
  *  であって、宛先の差し替えではない(それは registry の手編集)。 */
 export class WorkspaceAlreadyPublishedError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(name: string, repo: string) {
     super(`workspace "${name}" already declares a remote source of truth (repo: ${repo})`);
     this.name = "WorkspaceAlreadyPublishedError";
@@ -808,6 +823,7 @@ export class WorkspaceAlreadyPublishedError extends Error {
  *  節の中身が `remote add` の書いたキーだけなのもこの拒否による —— 前からあったキーは
  *  `remote get-url` を通してここで拒まれる(#3197)。 */
 export class CheckoutHasOriginError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(name: string, origin: string, path: string) {
     // ADR 0373 決定16 / spec #3273 text A12(H12 → F4): ref を動かさない直し方を言う
     super(
@@ -819,17 +835,38 @@ export class CheckoutHasOriginError extends Error {
 
 /** publish の4つ目の拒否: 送る保護ブランチが checkout に無い。 */
 export class ProtectedBranchMissingError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(name: string, branch: string, path: string) {
     super(`workspace "${name}" cannot be published: its protected branch ${branch} does not exist in its checkout (${path}). Create ${branch} there, then publish again.`);
     this.name = "ProtectedBranchMissingError";
   }
 }
 
-/** ADR 0066 決定2 の扉: purely-local な workspace に remote 正本を与える。
- *  `git remote add origin` → 盤面が組んだ URL へ `git push <sha>:<保護ブランチ>` → 写しの `update-ref` → registry エントリへ `repo`。
- *  `task/*` は送らない —— 出元 repo の宣言が出元 repo へ送る(ADR 0395 決定3 の段2)。返すのは送った範囲と次の手順の文。
- *  checkout は動かさない(ADR 0064 の「走っているセッションの作業ツリーを奪わない」)。 */
+/** publish が checkout の ref を読めない(ADR 0427 決定3: 直すのは手元の checkout の ref)。ADR 0538 決定4: git の型は扉の種類を名乗らない
+ *  ので、publish 自身の拒否に包む。 */
+export class PublishUnreadableRefError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
+  constructor(cause: UnreadableRefError) {
+    super(cause.message, { cause });
+    this.name = "PublishUnreadableRefError";
+  }
+}
+
+/** ADR 0066 決定2 の扉: purely-local な workspace に remote 正本を与える。返すのは送った範囲と次の手順の文。
+ *  包むのはこの一番外側 —— 内側の巻き戻しと、push の後の「確認できなかった」は、元の失敗のまま受ける。 */
 export async function publishWorkspace(input: PublishWorkspaceInput, deps: WorkspaceGitHubDeps): Promise<string> {
+  try {
+    return await pushAndDeclareRepo(input, deps);
+  } catch (err) {
+    if (err instanceof UnreadableRefError) throw new PublishUnreadableRefError(err);
+    throw err;
+  }
+}
+
+/** `git remote add origin` → 盤面が組んだ URL へ `git push <sha>:<保護ブランチ>` → 写しの `update-ref` → registry エントリへ `repo`。
+ *  `task/*` は送らない —— 出元 repo の宣言が出元 repo へ送る(ADR 0395 決定3 の段2)。
+ *  checkout は動かさない(ADR 0064 の「走っているセッションの作業ツリーを奪わない」)。 */
+async function pushAndDeclareRepo(input: PublishWorkspaceInput, deps: WorkspaceGitHubDeps): Promise<string> {
   await refreshRegistryForWrite(deps.registry, deps.githubAuth);
   const registry = loadRegistryOrStop(deps.db, deps.registry, deps.clock);
   const entry = ownEntry(registry.workspaces, input.name);
@@ -971,6 +1008,7 @@ async function buildEntry(
  *  見ない流用は削除済み workspace の残骸を同名の別 repo として静かに採用する。
  *  拒否は場所を名指しする —— 人間は register モードで拾うか、帯域外で片付ける。 */
 export class OrphanCheckoutMismatchError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(path: string, reason: string) {
     super(
       `${path} already holds a checkout that does not match this creation (${reason}) — register it with the register mode, or move it aside by hand`,
@@ -981,6 +1019,7 @@ export class OrphanCheckoutMismatchError extends Error {
 
 /** 非 GitHub の clone 入力が相対 path(ADR 0339 決定5: clone は盤面所有の HOME から撃つので、相対 path は別の場所に解ける)。 */
 export class RelativeClonePathError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(repo: string) {
     super(`clone source ${repo} is a relative path — give the local repository as an absolute path`);
     this.name = "RelativeClonePathError";
@@ -1058,6 +1097,7 @@ async function assertRepoAccess(repo: string, github: GitHubClient | undefined):
  *  registration time** (ADR 0052 決定3), and an object that cannot be observed
  *  must not get a written declaration in its place. */
 export class NotAGitRepositoryError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(path: string) {
     super(`${path} is not a git repository`);
     this.name = "NotAGitRepositoryError";
@@ -1163,7 +1203,8 @@ function unhideableSettingsWarning(workspace: WorkspaceConfig): string | undefin
  *
  *  メッセージは信号コードと clone 入口の提案を1箇所で綴る唯一の場所である —— API の
  *  409 がこれを読み、管理MCP も警告の一行を共有する。clone 入口の提案は作業ツリーの信号に対するもの。 */
-export class LiveCheckoutSignalsError extends Error {
+export class LiveCheckoutSignalsError extends Error implements AsksConfirmation {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "confirmationRequired";
   constructor(
     path: string,
     public readonly reasons: LiveCheckoutSignal[],
@@ -1179,6 +1220,10 @@ export class LiveCheckoutSignalsError extends Error {
         (settingsWarning ? `\n${settingsWarning}` : ""),
     );
     this.name = "LiveCheckoutSignalsError";
+  }
+
+  get confirmation(): Confirmation {
+    return { of: "checkoutInUse", reasons: this.reasons, cloneLanding: this.cloneLanding, settingsWarning: this.settingsWarning };
   }
 }
 
