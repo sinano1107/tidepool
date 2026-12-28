@@ -138,7 +138,7 @@ function needsHuman(waited: WaitedFor): boolean {
 function waitsOf(deps: WaitReadDeps, row: BoardTask, { candidates, stops, gitHub }: PickupWaits, placeOf: (owner: Task) => WorkspaceConfig | undefined) {
   const { db, workspace, defaultAgentName, auditorName, interviewerName } = deps;
   const candidate = candidates.has(row.id);
-  const stopped = candidate ? stopsHolding(db, row.id, stops, { defaultWorkspaceName: workspace?.name, defaultAgentName, auditorName, interviewerName }) : [];
+  const stopped = candidate && stops.length > 0 ? stopsHolding(db, row.id, stops, { defaultWorkspaceName: workspace?.name, defaultAgentName, auditorName, interviewerName }) : [];
   const unreadGitHub = candidate && gitHub.length > 0 && readsGitHubAtPickup(db, row.id) ? gitHub : [];
   const root = row.assignee === HUMAN_ACTOR_ID ? null : blockingRootFor(deps)(row);
   const task = getTask(db, row.id)!;

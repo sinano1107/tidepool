@@ -6787,7 +6787,7 @@ export function nextSlotTask(
   /** 資源単位の skip で候補から外すもの —— 開いた quarantine の停止(`quarantineStops`、
    *  ADR 0137 決定6)。該当タスクだけが候補から外れ、他のタスクは流れ続ける。
    *  Absent → 何も外さない。 */
-  stopped?: readonly TaskStop<object>[],
+  stopped?: readonly TaskStop<{ question_id: string }>[],
   /** モデル固有の窓が超過中のタスクそのもの(ADR 0110 決定3)。要求ティアが
    *  task ごとに違う以上、**agent 単位の除外では広すぎる** —— 同じ agent の
    *  要求なしタスクは別のモデルで走るのに、先頭の1本が窓に当たっただけで

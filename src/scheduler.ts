@@ -1343,7 +1343,6 @@ export function startScheduler(deps: {
       // whole board. The slot is one (ADR 0001), so this holds only because a
       // pickup such a quarantine stopped before its worker ran returns to todo
       // through teardown and frees the slot (ADR 0274).
-      // No resolvers here: provider / Harness names are taken out below.
       if (!nextSlotTask(db, workspace?.name, worker.id, auditorName, quarantineStops(db), undefined, undefined, interviewerName)) return SUCCEEDED;
       // agent 名で外れるのは、定義が成立しない agent(quarantineAgent)だけである
       // (ADR 0110 決定3 / issue #544)。

@@ -4539,7 +4539,7 @@ const waitedForText = (waited) => {
     case "question":
       return `${stoppedResourceText(waited)} ${needsAnswer(waited.question_id)}`;
     case "github":
-      return `GitHub cannot be read${waited.question_id ? ` ${needsAnswer(waited.question_id)}` : ""}`;
+      return `GitHub cannot be read${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ""}`;
     case "root":
       return waitedRootText(waited);
     case "undelivered":

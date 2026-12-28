@@ -131,7 +131,7 @@ const waitedIssueText = (waited: WaitedIssue): string => {
 const waitedForText = (waited: WaitedFor): string => {
   switch (waited.kind) {
     case 'question': return `${stoppedResourceText(waited)} ${needsAnswer(waited.question_id)}`;
-    case 'github': return `GitHub cannot be read${waited.question_id ? ` ${needsAnswer(waited.question_id)}` : ''}`;
+    case 'github': return `GitHub cannot be read${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ''}`;
     case 'root': return waitedRootText(waited);
     case 'undelivered': return waitedWorkText(waited);
     case 'issue': return waitedDependencyText(waited);
