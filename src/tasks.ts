@@ -408,6 +408,10 @@ export type TaskRow = Omit<
   question_issue_version: string | null;
   tier_id: number | null;
   review_tier_id: number | null;
+  /** 記録の列(ADR 0399 決定1 / ADR 0435 決定2)。読み手は行を直接読むので、`Task` / `BoardTask` へは写像で落とす。 */
+  declared_repo: string | null;
+  declared_commit: string | null;
+  head_repo: string | null;
   review_by: string | null;
   question_items: string | null;
   question_answer: string | null;
@@ -460,7 +464,9 @@ export function taskTierNamesSql(t: string): string {
   return `(SELECT name FROM tiers WHERE id = ${t}.tier_id) AS tier, (SELECT name FROM tiers WHERE id = ${t}.review_tier_id) AS review_tier`;
 }
 
-export function rowToTask({ tier_id: _tierId, review_tier_id: _reviewTierId, ...row }: TaskRow): Task {
+export function rowToTask({
+  tier_id: _tierId, review_tier_id: _reviewTierId, declared_repo: _declaredRepo, declared_commit: _declaredCommit, head_repo: _headRepo, ...row
+}: TaskRow): Task {
   return {
     ...fillContentPlaceholder(row),
     tree_context: parseJson<TreeContextField[]>(row.tree_context),
@@ -6355,7 +6361,7 @@ function boardRows(
 
 /** 提案の段は id で持つので、外へ見せる前にいまの名前へ引く(issue #1436)。 */
 function toBoardTask(db: Db, {
-  tier_id: _tierId, review_tier_id: _reviewTierId, interview_waiting,
+  tier_id: _tierId, review_tier_id: _reviewTierId, declared_repo: _declaredRepo, declared_commit: _declaredCommit, head_repo: _headRepo, interview_waiting,
   completion_report: _completionReport, tree_context: _treeContext, instruction_files_reverted_by_board: _reverted, pr_body: _prBody, ...row
 }: BoardRow) {
   const proposal = parseJson<QuestionProposal>(row.question_proposal);

@@ -9,9 +9,9 @@ import { networkDestination } from "../src/github-auth.js";
 import { loadEpisodes, observedInTier, recordShadow } from "../src/learner.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { listAllocations, listRoutingShadow, proposeRoutingChange } from "../src/routing-review.js";
-import { completeTask, getTask, listBoard, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { completeTask, getTask, listBoard, listChildren, pickupTask, presentTask, registerTask, type Task } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
-import { recordPublishedDeclaredRepo, stampTaskRecord } from "../src/workspace.js";
+import { recordHeadRepo, recordPublishedDeclaredRepo, stampTaskRecord } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import {
   commitWork,
@@ -146,6 +146,18 @@ it.each(["work", "memory_repair"] as const)("%s の task の pickup は、repo �
 
   expect(inSight(charts)).toBe(true);
   expect(inSight(copy)).toBe(false);
+});
+
+it("task の行の記録(宣言の repo・commit と出元 repo)は、task の object にも盤面の task の object にも載らない", () => {
+  const db = board();
+  const { id } = queued(db);
+  stampTaskRecord(db, id, first);
+  recordHeadRepo(db, id, networkDestination("sinano/charts-fork", first.path));
+
+  for (const task of [getTask(db, id), listBoard(db).find((row) => row.id === id), presentTask(db, { id })]) {
+    expect(task).toMatchObject({ id });
+    for (const column of ["declared_repo", "declared_commit", "head_repo"]) expect(task).not.toHaveProperty(column);
+  }
 });
 
 /** `charts` で、表の opus の行の今の段で走った本番の session を1つ —— pickup が `declaration` を記録し、学習器と表が分かれた shadow 行と
