@@ -112,7 +112,7 @@ const CLI_VERSION = "codex-cli 0.147.0";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false, definition = "skills: []\n---\nCodex worker.", auditorName?: string) {
+async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false, definition = "skills: []\n---\nCodex worker.", auditorName?: string, boardCall = closedCodexSkillsCall()) {
   const registryDir = await makeRegistry({
     "agents/codex-agent.md": `---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\n${definition}`,
     "workspaces.yaml": `${workspace.name}:\n  path: ${JSON.stringify(workspace.path)}\n`,
@@ -139,7 +139,7 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
       codexHomesDir,
       cliVersion: CLI_VERSION,
       executable: "/opt/tidepool/bin/codex",
-      boardCall: closedCodexSkillsCall(),
+      boardCall,
     }), deps.clock),
   });
   return proc;
@@ -288,6 +288,27 @@ it.each([
   expect(await getFailure()).toMatchObject({ question_cancel_option: "abandon", purpose: expect.stringContaining(message) });
   expect((await questions(t)).some((q) => q.question_quarantine_kind === "skillInjection")).toBe(false);
   expect(proc.calls).toHaveLength(2);
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it("Codex の spawn は許す鍵の外の鍵を持つ skill を skills.config で閉じ、届けなかった列に載せて許可した集合から外し、許す鍵だけの skill は開けたままにする(ADR 0472 決定2・4)", async () => {
+  const workspace = await makeWorkspace("work");
+  for (const [name, text] of [["clean", "---\nname: clean\ndescription: Fine.\n---\nbody\n"], ["forked", "---\nname: forked\ncontext: fork\nagent: prober\n---\nbody\n"]] as const) {
+    await mkdir(join(workspace.path, ".agents/skills", name), { recursive: true });
+    commitWork(workspace.path, `.agents/skills/${name}/SKILL.md`, text);
+  }
+  const proc = await bootCodexOn(workspace, false, "skills: ['@workspace']\n---\nCodex worker.", undefined, fakeAppServerCall(answerSkillsWithHome).call);
+  const work = await registerWork(t, "tidy the docs", workspace.name);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  expect([...closedPaths(proc.calls[0]!.args)]).toEqual([join(realpathSync(checkoutOf(t.db, work.id)), ".agents/skills/forked/SKILL.md")]);
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${work.id}/events`)).json;
+  expect(events.find((event: { kind: string }) => event.kind === "worker_spawned").payload.skills).toEqual({
+    workspace: ["clean", "forked"],
+    host: [],
+    permitted: ["clean"],
+    paths: { clean: "<task checkout>/.agents/skills/clean/SKILL.md" },
+    withheld: [{ name: "forked", path: ".agents/skills/forked/SKILL.md", keys: ["context", "agent"] }],
+  });
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("Codex の user turn と prompt 記録は盤面の文の後に workspace の AGENTS.md を運ぶ(ADR 0448 決定6)", async () => {
@@ -1371,6 +1392,7 @@ describe("CodexWorker (ADR 0098)", () => {
       host: ["skill-creator"],
       permitted: ["ws-skill", "skill-creator"],
       paths: { "ws-skill": join(f.workspace, ".agents/skills/ws-skill/SKILL.md"), "skill-creator": SKILL_CREATOR },
+      withheld: [],
     });
   });
 
@@ -1379,7 +1401,7 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(task(f.db));
 
     expect(closedPaths(f.process.calls[0]!.args).size).toBe(4);
-    expect(spawnedSkills(f)).toEqual({ workspace: ["ws-skill", "other"], host: [], permitted: [], paths: {} });
+    expect(spawnedSkills(f)).toEqual({ workspace: ["ws-skill", "other"], host: [], permitted: [], paths: {}, withheld: [] });
   });
 
   it("観測で無効と答えた許可候補は最終の spawn 設定でも閉じ、許可にも表にも載せない(ADR 0337 決定2)", async () => {
