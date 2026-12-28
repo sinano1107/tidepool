@@ -1109,10 +1109,10 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   });
 
   /** Pickable head(issue #299 / ADR 0110 決定3): slot が実際に歩く述語と同じ
-   *  歩き方 —— 全 entry が除外された task は候補ではないので、次を見る。`waiting` は依存を待つ task の id。 */
-  function pickableHead(waiting: readonly string[]) {
+   *  歩き方 —— 全 entry が除外された task も、待っている相手のある task(ADR 0543 決定6)も候補ではないので、次を見る。 */
+  function pickableHead() {
     const inputs = pickupInputs(deps);
-    const skipped = [...waiting];
+    const skipped = waitingTaskIds(deps);
     for (;;) {
       const head = nextSlotTask(
         db,
@@ -1136,8 +1136,6 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(400), { error: formatValidationError(parsed.error) });
       return;
     }
-    // Only a move to the front can fire a poll
-    const waiting = parsed.data.after === null ? waitingTaskIds(deps) : [];
     const task = getTask(db, req.params.id);
     if (!task) {
       sendJson(res.status(404), { error: "task not found" });
@@ -1156,13 +1154,14 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     // predicate the slot itself walks, with the same inputs
     // `GET /queue` passes — a raw head that could never be picked (a blocked
     // parent, a held row, a quarantined workspace/agent, a row whose every
-    // entry is excluded) must not swallow the human's first ↑.
-    const headBefore = pickableHead(waiting)?.id;
+    // entry is excluded, a row that waits) must not swallow the human's first ↑.
+    // Only a move to the front can fire a poll
+    const headBefore = after === null ? pickableHead()?.id : undefined;
     const moved = moveTask(db, task, after, clock.now(), HUMAN_ACTOR_ID, "webui");
     // A move that changes the pickable head waits for the next natural trigger (ADR 0119) — else every drag would double as a pickup request (ADR 0524 決定5)
     const poll_fired =
-      after === null && headBefore !== undefined && pickableHead(waiting)?.id === headBefore &&
-      (headBefore === task.id || queueDescendants(db, task.id).some(({ id }) => id === headBefore));
+      headBefore !== undefined && (headBefore === task.id || queueDescendants(db, task.id).some(({ id }) => id === headBefore)) &&
+      pickableHead()?.id === headBefore;
     if (poll_fired) pollNow();
     sendJson(res, { ...presentTask(db, moved, defaultAgentName, auditorName, interviewerName), poll_fired } satisfies WireContract["POST /api/tasks/:id/move"]);
   });

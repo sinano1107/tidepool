@@ -44,16 +44,41 @@ const LANDING_STATE_COPY = {
 type WaitedFor = import('../src/wire-contract').WaitedFor;
 type WaitedRoot = Extract<WaitedFor, { kind: 'root' }>;
 type WaitedIssue = Extract<WaitedFor, { kind: 'issue' }>;
-/** 塞ぐ根に塞がれた行の理由(ADR 0413 決定3・4)—— 文言は画面が持つ(ADR 0102 決定5)。種類を足して文言を足さないと typecheck が落ちる。 */
-const BLOCKING_ROOT_REASON_COPY = {
-  pr_closed: 'PR closed',
-  landing_ended: 'landing ended',
-} satisfies Record<WaitedRoot['reason'], string>;
-/** 塞ぐ根に塞がれた task の詳細の文(ADR 0413 決定3)。`root` は根の id のチップ。種類を足して文を足さないと typecheck が落ちる。 */
-const BLOCKING_ROOT_DETAIL_COPY = {
-  pr_closed: (pr: number, root: React.ReactNode) => <>Will not run: PR #{pr} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.</>,
-  landing_ended: (pr: number, root: React.ReactNode) => <>Will not run: landing of {root} was ended with PR #{pr} left as it was. Cancel this task; register the work again if it is still wanted.</>,
-} satisfies Record<WaitedRoot['reason'], (pr: number, root: React.ReactNode) => React.JSX.Element>;
+type WaitedWork = Extract<WaitedFor, { kind: 'undelivered' }>;
+const shortId = (id: string) => id.slice(0, 8);
+/** 根を待つ行の理由(ADR 0413 決定3・4 / ADR 0543 決定2)—— 文言は画面が持つ(ADR 0102 決定5)。事情を足して文言を足さないと typecheck が落ちる。 */
+const waitedRootText = (waited: WaitedRoot): string => {
+  switch (waited.reason) {
+    case 'pr_closed': return 'PR closed';
+    case 'landing_ended': return 'landing ended';
+    case 'overlap_landing': return `overlaps #${waited.pr_number} (landing first)`;
+    case 'overlap_resolver': return `overlaps resolver ${shortId(waited.task_id)} (goes first)`;
+  }
+};
+/** 根を待つ task の詳細の文 —— 塞ぐ根なら出口まで言う(ADR 0413 決定3)。`root` は根か先の解き手の id のチップ。事情を足して文を足さないと typecheck が落ちる。 */
+const waitedRootDetail = (waited: WaitedRoot, root: React.ReactNode): React.JSX.Element => {
+  switch (waited.reason) {
+    case 'pr_closed': return <>Will not run: PR #{waited.pr_number} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.</>;
+    case 'landing_ended': return <>Will not run: landing of {root} was ended with PR #{waited.pr_number} left as it was. Cancel this task; register the work again if it is still wanted.</>;
+    case 'overlap_landing': return <>Waits for PR #{waited.pr_number} of {root}: it changes some of the same files and lands first.</>;
+    case 'overlap_resolver': return <>Waits for {root}: it resolves a conflict over some of the same files and goes first.</>;
+  }
+};
+/** 届いていない成果の名前。`task` は運ばれる側の task —— 保護ブランチから運ぶ依存の成果には無い。種類を足して文言を足さないと typecheck が落ちる。 */
+const WAITED_WORK_COPY = {
+  below: 'work',
+  dependency: 'dependency work',
+} satisfies Record<WaitedWork['reason'], string>;
+const waitedWorkText = ({ reason, task_id, question_id }: WaitedWork): string => {
+  const work = WAITED_WORK_COPY[reason] + (task_id ? ` of ${shortId(task_id)}` : '');
+  return question_id ? `delivery of ${work} stopped (question ${shortId(question_id)} needs an answer)` : `${work} not delivered yet`;
+};
+/** `questionShown` は、同じ question を前の1件がもう描いたか —— 詳細は同じ question を2回描かない。 */
+const waitedWorkDetail = ({ reason, task_id, question_id }: WaitedWork, chip: (id: string) => React.ReactNode, questionShown: boolean): React.JSX.Element => {
+  const work = <>{WAITED_WORK_COPY[reason]}{task_id && <> of {chip(task_id)}</>}</>;
+  if (!question_id) return <>Waits for {work}, which the board has yet to bring to the branch this task starts from.</>;
+  return questionShown ? <>Waits for {work}, whose delivery stopped with it.</> : <>Waits for {work}, which the board failed to deliver. Answer {chip(question_id)} to go on.</>;
+};
 /** 保護ブランチを待つ理由の文(ADR 0516 決定3)。理由を足して文を足さないと typecheck が落ちる。 */
 const PROTECTED_BRANCH_WAIT_COPY = {
   failure: 'whose CI is red',
@@ -80,17 +105,21 @@ const waitedIssueText = (waited: WaitedIssue): string => {
 /** 待っている相手の1件の行の文。相手の種類を足して文を足さないと typecheck が落ちる。 */
 const waitedForText = (waited: WaitedFor): string => {
   switch (waited.kind) {
-    case 'root': return BLOCKING_ROOT_REASON_COPY[waited.reason];
+    case 'root': return waitedRootText(waited);
+    case 'undelivered': return waitedWorkText(waited);
     case 'issue': return waitedDependencyText(waited);
   }
 };
 /** 行の理由 —— 盤面が決めた順のまま全部並べる(ADR 0543 決定3)。`waits for` は続く依存に1回だけ付ける。 */
 const waitingOnText = (waiting: WaitedFor[] | undefined) =>
   waiting?.map((waited, i) => (waited.kind === 'issue' && waiting[i - 1]?.kind !== 'issue' ? 'waits for ' : '') + waitedForText(waited)).join(', ');
-/** 待っている相手の1件の詳細の文 —— id のチップと、塞ぐ根なら出口まで言う(ADR 0413 決定3)。相手の種類を足して文を足さないと typecheck が落ちる。 */
-const waitedForDetail = (waited: WaitedFor, chip: (id: string) => React.ReactNode): React.JSX.Element => {
+const stoppedBy = (waited: WaitedFor, questionId: string | null) => waited.kind === 'undelivered' && questionId !== null && waited.question_id === questionId;
+/** 一覧の `i` 件目の詳細の文 —— id のチップを添える。相手の種類を足して文を足さないと typecheck が落ちる。 */
+const waitedForDetail = (waiting: WaitedFor[], i: number, chip: (id: string) => React.ReactNode): React.JSX.Element => {
+  const waited = waiting[i]!;
   switch (waited.kind) {
-    case 'root': return BLOCKING_ROOT_DETAIL_COPY[waited.reason](waited.pr_number, chip(waited.task_id));
+    case 'root': return waitedRootDetail(waited, chip(waited.task_id));
+    case 'undelivered': return waitedWorkDetail(waited, chip, waiting.slice(0, i).some((earlier) => stoppedBy(earlier, waited.question_id)));
     case 'issue': return <>
       waits for {waitedDependencyText(waited)}
       {waited.reason === 'open' && waited.task && <> {chip(waited.task.id)}</>}
@@ -98,7 +127,7 @@ const waitedForDetail = (waited: WaitedFor, chip: (id: string) => React.ReactNod
     </>;
   }
 };
-/** 盤面のバグが配達を止めた書く先の持ち主の詳細の文(ADR 0492 決定9)。`question` は question の id のチップ。塞ぐ根の種類の表に鍵を持たないので並べて置く。 */
+/** 盤面のバグが配達を止めた書く先の持ち主の詳細の文(ADR 0492 決定9)。`question` は question の id のチップ。一覧の成果が同じ question を言えば描かない。 */
 const DELIVERY_STOP_DETAIL_COPY = (question: React.ReactNode) => <>Waits for work the board stopped delivering to this branch. Answer {question} to retry or discard that work.</>;
 /** assignee 名 → アイコン(GET /api/registry/candidates、issue #52)。 */
 type AppIcons = Record<string, string | undefined>;
@@ -838,12 +867,12 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         </p>
       ))}
       {interview && <p style={meta} data-testid="interview-room">interview room: {interview.room}<br />posed head: {interview.head}</p>}
-      {waitingOn.map((waited) => (
+      {waitingOn.map((waited, i) => (
         <p key={waitedForText(waited)} style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="waiting-on">
-          {waitedForDetail(waited, (id) => <IdChip id={id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
+          {waitedForDetail(waitingOn, i, (id) => <IdChip id={id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
         </p>
       ))}
-      {deliveryStop && (
+      {deliveryStop && !waitingOn.some((waited) => stoppedBy(waited, deliveryStop)) && (
         <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="delivery-stop">
           {DELIVERY_STOP_DETAIL_COPY(<IdChip id={deliveryStop} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
         </p>
@@ -1588,11 +1617,11 @@ function App() {
       const { poll_fired } = await api('POST /api/tasks/:id/move', { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      // skipped の行と理由つきの held の行は、もう一度押しても走らない —— 行と同じ理由を言う
+      // skipped の行と、理由つきの held・blocked の行は、もう一度押しても走らない —— 一覧と同じ理由を言う
       const row = fresh.queue.find((t) => t.id === id);
       const waiting = row?.skipped ? (row.skipReason ? `skipped · ${row.skipReason}` : 'skipped') : row?.heldReason && `held · ${row.heldReason}`;
       if (poll_fired) sayPollFired(fresh, waiting ?? id);
-      else say('info', 'moved to front', waiting ?? 'reordered only — press ↑ again to run it now');
+      else say('info', 'moved to front', waiting ?? (row?.blocked && row.skipReason ? `blocked · ${row.skipReason}` : 'reordered only — press ↑ again to run it now'));
     } catch (err) {
       say('danger', 'move failed', String((err as Error).message || err));
     }

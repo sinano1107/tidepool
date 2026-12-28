@@ -6772,6 +6772,16 @@ export function listExaminees(db: Db, rootId: string): Task[] {
   return rows.map(rowToTask);
 }
 
+/** pickup の候補になりうる行(ADR 0543 決定9): 子を待たず held でもない todo と、早期統合復帰の親(ADR 0121)。question と人間担当の行は候補でない。
+ *  `HELD_IDS_CTE` の下で読む。 */
+const pickupCandidateSql = (t: string) => `(${t}.status = 'todo' AND ${t}.type <> 'question' AND ${t}.assignee IS NOT '${HUMAN_ACTOR_ID}'
+  AND (NOT ${unfinishedChildSql(`${t}.id`)} OR ${earlyIntegrationReturnSql(`${t}.id`)}) AND NOT ${heldSql(`${t}.id`)})`;
+
+/** 飛ばされる理由を一覧に全部載せる行の id —— `nextSlotTask` が候補を選ぶのと同じ述語。 */
+export function pickupCandidateIds(db: Db): Set<string> {
+  return new Set(db.prepare(`WITH RECURSIVE ${HELD_IDS_CTE} SELECT t.id FROM tasks t WHERE ${pickupCandidateSql("t")}`).pluck().all() as string[]);
+}
+
 /** The queue head the slot may take: lowest-sort_key todo that is
  *  agent-executable. Blocked is derived from parent/child alone — a task with
  *  an unfinished child it waits for never enters the slot — and questions never enter it
@@ -6819,11 +6829,7 @@ export function nextSlotTask(
     .prepare(
       `WITH RECURSIVE ${HELD_IDS_CTE}
        SELECT t.*, ${taskTierNamesSql("t")} FROM tasks t
-       WHERE t.status = 'todo'
-         AND t.type <> 'question'
-         AND t.assignee IS NOT @humanWorkerId
-         AND (NOT ${unfinishedChildSql("t.id")} OR ${earlyIntegrationReturnSql("t.id")})
-         AND NOT ${heldSql("t.id")}
+       WHERE ${pickupCandidateSql("t")}
          AND NOT ${stoppedSql("t")}
          AND NOT ${gitHubReadingSql("t")}
          AND (@excludedTaskIds IS NULL
@@ -6835,7 +6841,6 @@ export function nextSlotTask(
   for (;;) {
     const row = statement.get({
       ...stopBindings,
-      humanWorkerId: HUMAN_ACTOR_ID,
       excludedTaskIds: excluded.length ? JSON.stringify(excluded) : null,
       excludeGitHubReading: excludeGitHubReading ? 1 : 0,
     }) as TaskRow | undefined;

@@ -121,7 +121,6 @@ import {
   type EnteredPlace,
   enteredAt,
   type FirstCaptureRefusedError,
-  forkSourceOwesDependency,
   hasOpenFailureQuestion,
   openedCheckoutTree,
   openInterviewRoom,
@@ -138,7 +137,7 @@ import {
   resolveWorkspacesBaseDir,
   settleCleanResolverAtPickup,
   taskNamedPlace,
-  undeliveredInto,
+  undeliveredAtStart,
   type WorkspaceConfig,
   type WorkspaceResolver,
 } from "./workspace.js";
@@ -340,10 +339,28 @@ export interface Scheduler {
 
 type FailedIssueRef = IssueReadRef & { dependencies?: true };
 
-/** task の性質の門の答え(ADR 0328 決定6): 通す / この head を外す / GitHub が読めなかった —— 外す・計測・log は heads ループが行う。
+/** Why a gate passes over a head (ADR 0543 決定1). A gate cannot answer without one, so a new wait has to be named here. The `waits_*` ones are what the
+ *  row lists in `waiting_on`, derived by the same functions; the others leave a trace of their own. */
+type HeadSkip =
+  | "waits_for_overlapping_root"
+  | "waits_for_undelivered_work"
+  | "waits_for_dependency"
+  /** A question on the head, or on the task whose text or dependency it needs. */
+  | "question_raised"
+  /** A stop of the place, or of the task whose repo disagrees. */
+  | "stop_recorded"
+  | "resolver_cancelled"
+  /** The PR of the resolver's root could not be confirmed just before pickup: logged, or the root is stopped. */
+  | "resolver_unconfirmed"
+  /** A human door changed the head while its gate waited. */
+  | "head_changed";
+
+/** task の性質の門の答え(ADR 0328 決定6): 通す / この head を理由つきで外す / GitHub が読めなかった —— 外す・計測・log は heads ループが行う。
  *  drift と Gone は門が記録する。task の repo の食い違いは入口の読みが記録し、`repo` は入口の後の await で読んだ食い違いの中断だけ ——
  *  loop がそれを入口と同じ止まり(`stopForRepoDisagreement`)にする(ADR 0419 決定1・2)。 */
-type GateVerdict<T> = { pass: T } | { skip: "head" } | { skip: "gitHub"; ref: FailedIssueRef; error: unknown } | { skip: "repo"; error: DeclaredRepoMismatchError };
+type GateVerdict<T> = { pass: T } | { skip: "head"; because: HeadSkip } | { skip: "gitHub"; ref: FailedIssueRef; error: unknown } | { skip: "repo"; error: DeclaredRepoMismatchError };
+/** A gate that reads the head's named place. undefined: it lets the head through. */
+type PlaceGate = (named: WorkspaceConfig) => HeadSkip | undefined | Promise<HeadSkip | undefined>;
 /** What stopping a place answers: the stop, or undefined when the session is over. */
 type PlaceStop = ResourceStop | undefined | Promise<ResourceStop | undefined>;
 /** 門を通った head が spawn へ運ぶもの。 */
@@ -616,11 +633,11 @@ export function startScheduler(deps: {
     if (!resolve) return { pass: undefined };
     try {
       const entrance = await pickupEntrance(db, head, resolve, resolveWorkspacesBaseDir(workspacesDir), () => clock.now(), boardState);
-      if (entrance.outcome === "stopped") return { skip: "head" };
+      if (entrance.outcome === "stopped") return { skip: "head", because: "stop_recorded" };
       return { pass: entrance.outcome === "compared" ? entrance.entered : undefined };
     } catch (err) {
       await settleFailure("pickupEntrance", err, stopPlace());
-      return { skip: "head" };
+      return { skip: "head", because: "stop_recorded" };
     }
   }
 
@@ -931,18 +948,18 @@ export function startScheduler(deps: {
     try {
       const met: MetDependency[] = [];
       const waits = await dependencyWaits(db, head, { ...reads, met: (target) => met.push(target) });
-      if (state.drifted) return { skip: "head" };
+      if (state.drifted) return { skip: "head", because: "stop_recorded" };
       const loop = waits.length ? await dependencyLoop(db, head, waits, reads) : undefined;
-      if (state.drifted) return { skip: "head" };
+      if (state.drifted) return { skip: "head", because: "stop_recorded" };
       // ADR 0328 決定3: only an answered body read ends a streak with a body failure in it. A head that goes on to its own body leaves it to that read.
       if ((waits.length > 0 || head.github_issue_number === null) && state.answered && issueStreak?.ref.dependencies) issueExpansionAnswered();
       if (waits.length === 0) {
-        if (met.length && await skipsAtPickupPlace(head, entered, async (named) => {
+        const because = met.length ? await skipAtPickupPlace(head, entered, async (named) => {
           const delivery = await requireDependencyContent(db, named, head, met, githubAuth, () => clock.now());
           if (delivery === "recorded") pollNow();
-          return delivery !== "clear";
-        })) return { skip: "head" };
-        return { pass: undefined };
+          return delivery === "clear" ? undefined : "waits_for_undelivered_work";
+        }) : undefined;
+        return because ? { skip: "head", because } : { pass: undefined };
       }
       const owners = loop && loopOwners(loop);
       if (owners && !owners.some(({ id }) => hasOpenFailureQuestion(db, id))) {
@@ -954,11 +971,11 @@ export function startScheduler(deps: {
         );
       }
       waiting.add(head.id);
-      return { skip: "head" };
+      return { skip: "head", because: "waits_for_dependency" };
     } catch (err) {
       if (state.ref) return { skip: "gitHub", ref: state.ref, error: err };
       await settleFailure("pickupPlaceRead", err, stopPlace(state.place));
-      return { skip: "head" };
+      return { skip: "head", because: "stop_recorded" };
     }
   }
 
@@ -981,7 +998,7 @@ export function startScheduler(deps: {
     // (ADR 0009) and the loop re-reads the stops before the next head
     const resolved = resolveOrQuarantine(db, resolve, derivedWorkspace(db, head), clock.now());
     const checked = resolved && issueWorkspaceAtPickup(entered, resolved, resolve);
-    if (!checked) return { skip: "head" };
+    if (!checked) return { skip: "head", because: "stop_recorded" };
     const ref = issueRefOrRefusal(head, head.github_issue_number, checked);
     if (ref instanceof IssueRepoMismatchError) return unreadOwnIssue(head, ref);
     const read = await readGitHub(github.getIssue(ref), checked);
@@ -1025,9 +1042,9 @@ export function startScheduler(deps: {
    *  取得の await の間に人間の扉が head を書き換えた(cancel・付け替え)なら何も記録せず、次の poll に任せる —— 確かめと記録は同じ
    *  transaction で(issue #973) */
   function issueFailureQuestion(head: Task, context: string, title: string, recommendation: "retry" | "abandon"): GateVerdict<never> {
-    db.transaction(() => {
+    const because = db.transaction((): HeadSkip => {
       const row = getTask(db, head.id);
-      if (row?.status !== "todo" || row.assignee !== head.assignee) return;
+      if (row?.status !== "todo" || row.assignee !== head.assignee) return "head_changed";
       escalateTask(
         db,
         head,
@@ -1040,47 +1057,45 @@ export function startScheduler(deps: {
         clock.now(),
         "board",
       );
+      return "question_raised";
     })();
-    return { skip: "head" };
+    return { skip: "head", because };
   }
 
-  /** 入口を通った head の名前の場所で `read` を読み、head を外すか(true)を返す。名前が registry から消えていればその名前を Quarantine にして外す。
+  /** 入口を通った head の名前の場所で `read` を読み、head を外すならその理由を返す。名前が registry から消えていればその名前を Quarantine にして外す。
    *  読めなければ、入口の他の項と同じく修復案内つきの workspace の Quarantine にして外す —— 内容を比べられないのは名前の場所の資源の故障で
    *  (ADR 0492 決定1)、盤面全体の pickup を止めない。どの失敗がそうなるかは表の `pickupPlaceRead`。 */
-  async function skipsAtPickupPlace(head: Task, entered: EnteredPlace | undefined, read: (named: WorkspaceConfig) => boolean | Promise<boolean>): Promise<boolean> {
+  async function skipAtPickupPlace(head: Task, entered: EnteredPlace | undefined, read: PlaceGate): Promise<HeadSkip | undefined> {
     const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
-    if (!resolve) return false;
+    if (!resolve) return undefined;
     const named = resolveOrQuarantine(db, resolve, derivedWorkspace(db, head), clock.now());
-    if (!named) return true;
+    if (!named) return "stop_recorded";
     try {
       return await read(entered ? enteredAt(entered, named) : named);
     } catch (err) {
       await settleFailure("pickupPlaceRead", err, stopPlace(named));
-      return true;
+      return "stop_recorded";
     }
   }
 
-  /** 解き手の head だけを、入口を通った名前の場所で `read` に読ませる(`skipsAtPickupPlace`)。解き手でなければ外さない。 */
-  const resolverSkipsAtPickupPlace = (head: Task, entered: EnteredPlace | undefined, read: (named: WorkspaceConfig) => boolean | Promise<boolean>) =>
-    resolverMarkOf(db, head.id) !== undefined && skipsAtPickupPlace(head, entered, read);
+  /** 解き手の head だけを、入口を通った名前の場所で `read` に読ませる(`skipAtPickupPlace`)。解き手でなければ外さない。 */
+  const resolverSkipAtPickupPlace = async (head: Task, entered: EnteredPlace | undefined, read: PlaceGate) =>
+    resolverMarkOf(db, head.id) === undefined ? undefined : skipAtPickupPlace(head, entered, read);
 
   /** ADR 0482 決定7: 根の解き手は、path が重なり人間を待たずに着地へ進む根か、path が重なる先の解き手がある間は外す —— 待つ間は相手側を引き直さず、
    *  merge も試さない。 */
   const resolverAwaitsOverlap = (head: Task, entered: EnteredPlace | undefined) =>
-    resolverSkipsAtPickupPlace(head, entered, (named) => resolverPickupAwaits(db, named, head) !== undefined);
+    resolverSkipAtPickupPlace(head, entered, (named) => (resolverPickupAwaits(db, named, head).next().done ? undefined : "waits_for_overlapping_root"));
 
   /** ADR 0482 決定6: 入口を通った解き手の merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session を始めない。
-   *  true は head を外す(settle したか、名前の場所を Quarantine にした)。 */
+   *  外すのは、settle したか、名前の場所を Quarantine にしたとき。 */
   const resolverSettledCleanly = (head: Task, entered: EnteredPlace | undefined) =>
-    resolverSkipsAtPickupPlace(head, entered, (named) => settleCleanResolverAtPickup(db, named, head, githubAuth, () => clock.now()));
+    resolverSkipAtPickupPlace(head, entered, async (named) => ((await settleCleanResolverAtPickup(db, named, head, githubAuth, () => clock.now())) ? "resolver_cancelled" : undefined));
 
-  /** ADR 0492 決定6 / ADR 0528 決定3: keep pickup behind convergence even before a conflict receiver is registered.
-   *  A new child has no branch to compare yet, but its first checkout can already owe work through its fork source. */
-  const belowContentFloor = (head: Task, entered: EnteredPlace | undefined) =>
-    (entered !== undefined || head.parent_id !== null) &&
-    skipsAtPickupPlace(head, entered, (named) => entered
-      ? undeliveredInto(db, named, workspace?.name, head.id, () => clock.now()) !== undefined
-      : forkSourceOwesDependency(db, named, head));
+  /** ADR 0492 決定6 / ADR 0528 決定3: 出発点にまだ届いていない成果がある head は外す。 */
+  const belowContentFloor = async (head: Task, entered: EnteredPlace | undefined) =>
+    // A new root starts from the protected branch: its place is first looked up after the pickup
+    entered === undefined && head.parent_id === null ? undefined : skipAtPickupPlace(head, entered, (named) => (undeliveredAtStart(db, named, workspace?.name, head, () => clock.now()).length > 0 ? "waits_for_undelivered_work" : undefined));
 
   /** task の性質の門を順に通す: 入口の読み → 依存 → issue の展開 → 親の文面。 */
   async function taskGates(head: Task): Promise<GateVerdict<TaskGated>> {
@@ -1089,8 +1104,11 @@ export function startScheduler(deps: {
       if (!("pass" in entrance)) return entrance;
       const entered = entrance.pass;
       // ADR 0504 決定3 / ADR 0482 決定4: 解き手の (書く先, 運ばれる側) がもう導かれないか、根の PR を読み直して外の push・merge・close なら、盤面が cancel して拾わない
-      if (await cancelResolverBeforePickup?.(head)) return { skip: "head" };
-      if ((await resolverAwaitsOverlap(head, entered)) || (await resolverSettledCleanly(head, entered)) || (await belowContentFloor(head, entered))) return { skip: "head" };
+      if (await cancelResolverBeforePickup?.(head)) {
+        return { skip: "head", because: getTask(db, head.id)?.status === "cancelled" ? "resolver_cancelled" : "resolver_unconfirmed" };
+      }
+      const because = (await resolverAwaitsOverlap(head, entered)) ?? (await resolverSettledCleanly(head, entered)) ?? (await belowContentFloor(head, entered));
+      if (because) return { skip: "head", because };
       const dependencies = await dependencyGate(head, entered);
       if (!("pass" in dependencies)) return dependencies;
       const content = await issuePickupGate(head, entered);
@@ -1101,7 +1119,7 @@ export function startScheduler(deps: {
       return settleFailure<"pickupTaskGates", GateVerdict<TaskGated>>("pickupTaskGates", err, {
         // ADR 0419 決定2: a re-registration in an await after the entrance aborts the read; the loop writes the entrance's stop for it
         repoDisagreement: ({ cause }) => ({ skip: "repo", error: cause as DeclaredRepoMismatchError }),
-        skipHead: () => ({ skip: "head" }),
+        skipHead: () => ({ skip: "head", because: "stop_recorded" }),
       });
     }
   }
@@ -1151,7 +1169,7 @@ export function startScheduler(deps: {
     if (!resolve) return { pass: stored };
     const resolved = resolveOrQuarantine(db, resolve, derivedWorkspace(db, owner), clock.now());
     const checked = resolved && issueWorkspaceAtPickup(entered, resolved, resolve);
-    if (!checked) return { skip: "head" };
+    if (!checked) return { skip: "head", because: "stop_recorded" };
     const ref = issueRefOrRefusal(owner, owner.github_issue_number, checked);
     // ADR 0430 決定3: an issue the board does not read reaches the reader in not_found's shape, and the reader is not stopped
     const unread = (err: IssueRepoMismatchError) => ({ pass: { issue: { number: err.number, state: "unreadable" as const, repo: err.recorded } } });
@@ -1175,7 +1193,7 @@ export function startScheduler(deps: {
     const expansion = expandIssue(db, issue, ref, owner.id, issueViewVisible?.({ ...reader, workspace: readerWorkspace }, ref.issueRepo));
     if (!expansion.texts.some(({ awaiting_approval }) => awaiting_approval)) return pass(expansion);
     raiseIssueVersionQuestion(db, owner, issue, expansion, clock.now(), () => issueReadRecorded?.(ref));
-    return { skip: "head" };
+    return { skip: "head", because: "question_raised" };
   }
 
   async function observeProviderUsage(provider: Provider): Promise<ProviderUsageObservation> {

@@ -7,15 +7,21 @@ import { quarantineWorkspace } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
+  commitWork,
+  completeOnTaskBranch,
+  completeViaMcp,
   GIT_FIXTURE_TEST_TIMEOUT,
+  git,
   HOUR,
   holdChildren,
+  makeIssueWorkspace,
   makeWorkspace,
   mcpClient,
   quarantineTestAgent,
   questions,
   queueChild,
   queueWork,
+  seedTaskBranch,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -229,6 +235,36 @@ it("a root that waits for a dependency keeps its reason at the head and ↑ fire
   expect(await row()).toMatchObject(shown);
   expect(await questions(t)).toEqual([]);
   expect(t.push.sent).toEqual([]);
+});
+
+it("届いていない成果を待つ行の ↑ は、行が理由を言うまま poll を撃たない。その下の走れる行は1回の ↑ で走り、待っていた行は成果が届けば拾われる", async () => {
+  const { workspace } = await makeIssueWorkspace("reef");
+  t = await bootTidepool({ workspace });
+  const parent = queueWork(t, "parent", "reef");
+  seedTaskBranch(t.db, workspace, parent.id);
+  const child = queueChild(t, "child", parent.id);
+  seedTaskBranch(t.db, workspace, child.id, `task/${parent.id}`);
+  git(workspace.path, "checkout", "--quiet", `task/${child.id}`);
+  commitWork(workspace.path, "part.txt", "part\n");
+  git(workspace.path, "checkout", "--quiet", "main");
+  completeOnTaskBranch(t.db, child, "deckhand", t.clock.now());
+  const runnable = queueWork(t, "runnable", "reef");
+  const row = async () => (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((x: any) => x.id === parent.id);
+  const up = async (id: string) => (await api(t.baseUrl, "POST", `/api/tasks/${id}/move`, { after: null })).json.poll_fired;
+
+  for (const _press of ["promote", "run now"]) expect(await up(parent.id)).toBe(false);
+  expect(await row()).toMatchObject({ status: "skipped", waiting_on: [{ kind: "undelivered", task_id: child.id }] });
+  expect(t.worker.started).toEqual([]);
+
+  // poll の前の収束が成果を運ぶ
+  expect(await up(runnable.id)).toBe(true);
+  await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toEqual([runnable.id]));
+  expect(await row()).toMatchObject({ status: "todo" });
+  expect(await row()).not.toHaveProperty("waiting_on");
+  await up(parent.id);
+  await completeViaMcp(t, runnable.id);
+  t.worker.exit(runnable.id);
+  await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toEqual([runnable.id, parent.id]));
 });
 
 it("↑ on a waiting root whose lineage is not at the pickable head only reorders; the second ↑ runs its child (ADR 0524 決定5)", async () => {
