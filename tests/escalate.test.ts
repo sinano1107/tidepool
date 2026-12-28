@@ -90,18 +90,20 @@ it("escalate refuses an item with fewer than 2 or more than 4 options, a recomme
     }
     // the item-count cap (issue #30: up to 4, following the existing 2-4
     // options discipline)
-    const tooMany: any = await client.callTool({
-      name: "escalate",
-      arguments: {
-        context: escalation.context,
-        questions: Array.from({ length: 5 }, (_, i) => ({
-          title: `question ${i}`,
-          options: ["a", "b"],
-          recommendation: "a",
-        })),
-      },
-    });
-    expect(tooMany.isError).toBe(true);
+    for (const length of [0, 5]) {
+      const outside: any = await client.callTool({
+        name: "escalate",
+        arguments: {
+          context: escalation.context,
+          questions: Array.from({ length }, (_, i) => ({
+            title: `question ${i}`,
+            options: ["a", "b"],
+            recommendation: "a",
+          })),
+        },
+      });
+      expect(outside.content[0].text).toBe("a question carries 1 to 4 items");
+    }
   } finally {
     await client.close();
   }

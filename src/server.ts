@@ -149,6 +149,12 @@ export interface ServerOptions {
    *  ADR 0009), read fresh every call. Absent → every task runs against the
    *  board's single fixed `workspace` (pre-#26 behavior). */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
+  /** ADR 0442 決定1: what the agents' verbs read the registry through, in place of the options of the same names: an unreadable registry is
+   *  thrown without raising its stop. The teardown a verb starts keeps the board's own `resolveWorkspace`. Absent → the verbs share the board's. */
+  verbRegistryReads?: Pick<
+    McpDeps,
+    "resolveWorkspace" | "resolveAuthority" | "agentRegistered" | "resolvesToBuiltIn" | "isProtectedWorkspace" | "listAgents" | "agentAdmin" | "taskExecutionCandidates"
+  >;
   /** ADR 0018 の規約の基点。盤面が面接室を作る場所(ADR 0273 決定1)。Absent の解決は scheduler が持つ。 */
   workspacesDir?: string;
   /** Per-task-type absolute time limits (#9). Absent → no timed watchdog ticks; exit classification and teardown still run. */
@@ -947,6 +953,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       probeIds,
       pollNow,
       stopSession,
+      ...options.verbRegistryReads,
+      teardownResolveWorkspace: options.resolveWorkspace,
     }),
   );
   const root = join(dirname(fileURLToPath(import.meta.url)), "..");
