@@ -23,6 +23,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pair_retired_observed: 'observed · this branch no longer waits for this content',
   workspace_deleted_observed: 'observed · workspace registration deleted',
   quarantine_released: 'observed · quarantine lifted',
+  quarantine_replaced: 'observed · replaced by a containment breach question',
   routing_proposal_stale: 'observed · routing proposal stale',
   memory_proposal_stale: 'observed · memory proposal stale',
 } satisfies Record<import('../src/wire-contract').SettledByObservation, string>;

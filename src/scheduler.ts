@@ -55,6 +55,7 @@ import {
 } from "./quarantine.js";
 import {
   canonicalHarness,
+  type Harness,
   isUnresolvableAgentError,
   type RegistryAvailabilityCheck,
 } from "./registry.js";
@@ -422,6 +423,8 @@ export function startScheduler(deps: {
   /** ADR 0098: candidate-scoped Harness safety check. A failed Harness is
    *  excluded for this poll while another route remains eligible. */
   harnessContainment?: HarnessContainmentCheck;
+  /** ADR 0537 決定4: 封じ込めの観測不能の停止を立てた —— 盤面が測り直しを待たせる。 */
+  onContainmentUnobservable?: (harness: Harness) => void;
   /** 封じ込め能力の fail-closed ゲート(ADR 0033 / ADR 0036): このホストで
    *  worker の封じ込めが成立しているか。pickup のたびに読み直す(依存の消滅・
    *  AppArmor の変更・認証の脱落を次の poll で拾う)。人間面の自己検査が実 HTTP を
@@ -479,6 +482,7 @@ export function startScheduler(deps: {
     credentialAbsence,
     taskExecutionCandidates,
     harnessContainment,
+    onContainmentUnobservable,
     containment,
     pendingReclaim,
     registryAvailability,
@@ -1406,6 +1410,7 @@ export function startScheduler(deps: {
               canonicalHarness(setting.provider),
               harnessContainment,
               () => clock.now(),
+              onContainmentUnobservable,
             ))
           ) {
             entryExcluded = withExclusion(entryExcluded, setting.provider, null);

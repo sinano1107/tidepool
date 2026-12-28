@@ -37,6 +37,7 @@ import {
   type CodexWorkspaceCheck,
   type HarnessContainmentCheck,
   harnessContainmentPickupBlocked,
+  startContainmentRechecks,
 } from "./harness-containment.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import { quarantineChecks } from "./human-verbs.js";
@@ -427,14 +428,16 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     pollNow,
     onReclaimTimeout: (reason) => quarantineContainment(db, reason, given.clock.now()),
     checkCliVersion: given.checkHarnessCliVersion,
-    // ADR 0186 決定3: 版の不一致で断ったら、pickup の検査と同じ鍵の封じ込めの隔離へ(1資源につき1枚)。
+    // ADR 0186 決定3: 版の不一致で断ったら、pickup の検査と同じ鍵の封じ込めの隔離へ(1資源につき1枚)。版が観測不能なら、観測不能の停止へ
+    // (ADR 0537 決定8)。
     // 封じ込めの検査を持たない盤面(registry 無し)と、検査しない Harness(`harnessUnused`)では立てない ——
     // 起動時の検査(下)と同じ線。立てても回答の再検査が無く解けない question になり、codex を入れていない
     // 盤面では App Server の互換性検査が起動時に立ててしまう
-    onCliVersionMismatch: (harness, reason) => {
-      if (!given.harnessContainment) return;
+    onCliVersionRefused: (harness, reason, unobservable) => {
+      if (!containmentRechecks) return;
       if (harnessUnused(harness)) return;
-      registerQuarantine(db, "harnessContainment", harness, reason, given.clock.now());
+      registerQuarantine(db, unobservable ? "harnessContainmentUnobservable" : "harnessContainment", harness, reason, given.clock.now());
+      if (unobservable) containmentRechecks.arm(harness);
     },
     onAllotmentHit: (hit, who) => {
       // 停止が開いている間の当たりは登録口が何も足さず、Board call には記録を持つ task も無い —— log にだけ残す
@@ -657,6 +660,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
         return common.available ? adapterContainment(harness) : common;
       }
     : undefined;
+  const containmentRechecks = harnessContainment && startContainmentRechecks({ db, clock: options.clock, check: harnessContainment, unused: harnessUnused, pollNow });
   // ADR 0331 決定8: 解放の probe は bind した Worker MCP の扉を、router と同じ id の集合で叩く。URL は listen の後に決まる
   // (テスト盤面は mcpPort: 0)ので、`probeHumanSurface` と同じく後から組む
   const probeIds = options.probeIds ?? new Set<string>();
@@ -733,6 +737,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     credentialAbsence: options.credentialAbsence,
     taskExecutionCandidates: options.taskExecutionCandidates,
     harnessContainment,
+    onContainmentUnobservable: containmentRechecks?.arm,
     pendingReclaim: reclaim.pendingReclaim,
     registryAvailability,
     cliAuth: options.cliAuth,
@@ -959,8 +964,10 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // for (`harnessUnused`) are inspected before boot returns.
   // Without a resolver both are. Pickup and Confirmation answers run the same
   // four-question check again.
-  if (harnessContainment) {
+  if (harnessContainment && containmentRechecks) {
     for (const harness of ["claude-code", "codex"] as const) {
+      // ADR 0537 決定4: 開いている観測不能の question は、下の飛ばしより前に測り直す —— 飛ばされると、再起動の後に誰も測り直さない
+      if (await containmentRechecks.atStartup(harness)) continue;
       try {
         if (harnessUnused(harness)) continue;
       } catch (err) {
@@ -969,7 +976,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
         console.error(`[registry] the startup containment check of ${harness} was skipped because the registry cannot be read: ${err.reason}`);
         continue;
       }
-      await harnessContainmentPickupBlocked(db, harness, harnessContainment, () => options.clock.now());
+      await harnessContainmentPickupBlocked(db, harness, harnessContainment, () => options.clock.now(), containmentRechecks.arm);
     }
   }
   const cliAuthExpiresAt = options.cliAuthExpiresAt;
@@ -1000,6 +1007,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       stopOutsideMergeScan?.();
       stopNotificationPoll();
       stopCliAuthExpiryWarning?.();
+      containmentRechecks?.stop();
       watchdog?.stop();
       scheduler.stop();
       // 走っている収束の回と列に入った回を終えてから DB を閉じる(issue #1851)

@@ -158,8 +158,9 @@ export function createBoardCalls(deps: {
    *  封じ込めの検査が最後に観測した版を使い回すと、pickup の無い間の人間の手による更新を
    *  見逃す。版の読みは口の中で spawn せず、合成側が注入する。 */
   checkCliVersion: (harness: Harness) => Promise<ContainmentCapability>;
-  /** 版の不一致で断ったことを盤面へ返す口。配線先はその Harness の封じ込めの隔離である。 */
-  onCliVersionMismatch: (harness: Harness, reason: string) => void;
+  /** 版が一致しないか読めずに断ったことを盤面へ返す口。`unobservable` は版の読みが2回とも答えを出さなかったこと(ADR 0537 決定8)。配線先は
+   *  その Harness の封じ込めの隔離である。 */
+  onCliVersionRefused: (harness: Harness, reason: string, unobservable: boolean) => void;
   /** 取り分に当たった呼び出しを盤面へ返す口(ADR 0477 決定6)。1回の呼び出しにつき1度だけで、結果が呼び手に届くより先に撃つ。`who` は呼び出しを名乗る句。 */
   onAllotmentHit: (hit: AllotmentHit, who: string) => void;
 }): BoardCalls {
@@ -301,7 +302,7 @@ export function createBoardCalls(deps: {
         if (!version.available) {
           // 報告が投げても口の契約(null = fail-closed)は壊さない —— 失敗は `report` と同じく結果とは別に盤面へ上げる
           try {
-            deps.onCliVersionMismatch(spec.harness, version.reason);
+            deps.onCliVersionRefused(spec.harness, version.reason, version.unobservable === true);
           } catch (error) {
             void Promise.reject(error);
           }
