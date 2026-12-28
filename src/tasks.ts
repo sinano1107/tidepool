@@ -1969,7 +1969,7 @@ export function pickupTask(db: Db, task: Task, actorId: string, now: Date, fill:
 }
 
 /** ADR 0453 決定2: worker とタスクブランチを持つ人間の work は完了報告を書き、work は木の文脈も書く。`fields` は書き手が指示を受け取った時点の
- *  宣言(決定4、`treeContextFieldsOf`)で、省略は宣言の無い workspace の既定。 */
+ *  宣言(決定4、`completionDeclarationOf`)で、省略は宣言の無い workspace の既定。 */
 export function completeTask(
   db: Db,
   task: Task,
@@ -1978,12 +1978,16 @@ export function completeTask(
   now: Date,
   origin: EventOrigin,
   fields: readonly TreeContextDeclaration[] = TREE_CONTEXT_FIELDS,
+  prBody?: PrBodyDemand,
 ): Task {
-  return finishTask(db, task, assertCompletable(db, task, input, fields), actorId, now, origin);
+  return finishTask(db, task, assertCompletable(db, task, input, fields, prBody), actorId, now, origin);
 }
 
+/** 完了が PR 本文をどう扱うか(ADR 0453 決定6): 形を渡された根だけが書き、着地する中身があれば要る。undefined の task は取らない。 */
+export type PrBodyDemand = "required" | "optional";
+
 /** ADR 0374 決定10 / ADR 0453 決定2: 人間の完了は ref を書く前に、門が止める worker は承認を問う前に、書く記録を確定する。 */
-export function assertCompletable(db: Db, task: Task, input: CompletionInput = {}, fields: readonly TreeContextDeclaration[]): CompletionRecords {
+export function assertCompletable(db: Db, task: Task, input: CompletionInput = {}, fields: readonly TreeContextDeclaration[], prBody?: PrBodyDemand): CompletionRecords {
   // ADR 0253 決定5: Interview の root は扉を問わず採点完了でだけ終わる —— 子0のまま完了する経路もここで閉じる
   if (interviewTargets(db, task.id) !== null) {
     throw new DomainError(
@@ -2004,13 +2008,16 @@ export function assertCompletable(db: Db, task: Task, input: CompletionInput = {
   // 人間の扉は宣言を知る前に入力を受けるので、宣言に無い欄はここで拒む —— worker の入力は schema が先に拒む
   const unknown = Object.keys(input.tree_context ?? {}).filter((name) => !fields.some((field) => field.name === name));
   if (unknown.length > 0) throw new DomainError(`tree_context has no field ${unknown.join(", ")}; the fields are ${fields.map(({ name }) => name).join(", ")}`);
-  const { records, missing } = checkCompletionRecords(db, task, input, fields);
+  if (input.pr_body !== undefined && prBody === undefined) {
+    throw new DomainError("this task takes no pr_body: only a root task that lands through a pull request writes one, in a workspace whose registry entry declares pr_body");
+  }
+  const { records, missing } = checkCompletionRecords(db, task, input, fields, prBody);
   if (missing.length > 0) throw new DomainError(`completion requires: ${missing.join(", ")}`);
   return records;
 }
 
 /** ADR 0453 決定2: 書く記録と、完了が拒む欠けた名前。完了の扉と、何も保存しない起草の補助が同じこれを読む。 */
-export function checkCompletionRecords(db: Db, task: Task, input: CompletionInput, declared: readonly TreeContextDeclaration[]): { records: CompletionRecords; missing: string[] } {
+export function checkCompletionRecords(db: Db, task: Task, input: CompletionInput, declared: readonly TreeContextDeclaration[], prBody?: PrBodyDemand): { records: CompletionRecords; missing: string[] } {
   const human = task.assignee === HUMAN_ACTOR_ID;
   const requiresTreeContext = task.type === "work" && (!human || hasTaskBranch(db, task.id));
   const { completion_report } = completionReportRecords(input.completion_report);
@@ -2022,7 +2029,16 @@ export function checkCompletionRecords(db: Db, task: Task, input: CompletionInpu
     if (!whyBlank(text)) fields.push({ name, title, text: normalizeText(text) });
     else if (requiresTreeContext && required) missing.push(name);
   }
-  return { records: { completion_report, tree_context: fields.length > 0 ? fields : null }, missing };
+  const pr_body = normalizeText(input.pr_body ?? "");
+  if (prBody === "required" && !pr_body) missing.push("pr_body");
+  return {
+    records: {
+      completion_report,
+      tree_context: fields.length > 0 ? fields : null,
+      ...(pr_body ? { pr_body } : prBody !== undefined && { pr_body_omitted: true as const }),
+    },
+    missing,
+  };
 }
 
 function assertCompletionState(db: Db, task: Task): void {
@@ -2081,7 +2097,7 @@ export function completeReportedTask(
   db.transaction(() => {
     task = getTask(db, task.id)!;
     assertCompletionState(db, task);
-    const { completion_report, tree_context, fork_source, recorded_tip } = records;
+    const { completion_report, tree_context, pr_body, pr_body_omitted, fork_source, recorded_tip } = records;
     // ADR 0478 決定5: 出口の名前でなく性質で決める —— タスクブランチを持つ work の完了は、どの出口から来ても記録の tip を持つ
     if (task.type === "work" && hasTaskBranch(db, task.id) && recorded_tip === undefined) {
       throw new Error(`task ${task.id} is work with a task branch, so its completion must carry the recorded tip`);
@@ -2089,13 +2105,14 @@ export function completeReportedTask(
     const reported = latestEventOfTask(db, task.id, "completion_reported")?.id ?? 0;
     const reverted = latestEventOfTask(db, task.id, "instruction_reverted");
     const revertedAfterReport = reverted && reverted.id > reported ? { commit: reverted.payload.commit, paths: reverted.payload.paths } : null;
-    db.prepare("UPDATE tasks SET status = 'done', completion_report = ?, tree_context = ?, instruction_files_reverted_by_board = ? WHERE id = ?").run(
+    db.prepare("UPDATE tasks SET status = 'done', completion_report = ?, tree_context = ?, pr_body = ?, instruction_files_reverted_by_board = ? WHERE id = ?").run(
       completion_report,
       tree_context === null ? null : JSON.stringify(tree_context),
+      pr_body ?? null,
       revertedAfterReport && JSON.stringify(revertedAfterReport),
       task.id,
     );
-    appendEvent(db, { taskId: task.id, actorId, origin, payload: { kind: "task_completed", ...(fork_source !== undefined && { fork_source }), ...(recorded_tip !== undefined && { recorded_tip }) }, at: now });
+    appendEvent(db, { taskId: task.id, actorId, origin, payload: { kind: "task_completed", ...(pr_body_omitted && { pr_body_omitted }), ...(fork_source !== undefined && { fork_source }), ...(recorded_tip !== undefined && { recorded_tip }) }, at: now });
     const human = task.assignee === HUMAN_ACTOR_ID;
     const { review_by, review_tier } = human ? humanReview : task;
     // ADR 0482 決定8: 門が判じた解き手の解決の review。review_by は解き手自身のもの —— 子の既定に従い、持ち主のものを継がない(spec #4512「review の条件」)
@@ -4188,7 +4205,7 @@ export function recordPrOpened(
       taskId: task.id,
       actorId: BOARD_ACTOR_ID,
       origin: "board",
-      payload: { kind: "pr_opened", pr_number: prNumber, sha },
+      payload: { kind: "pr_opened", pr_number: prNumber, sha, ...(latestEventOfTask(db, task.id, "task_completed")?.payload.pr_body_omitted && { pr_body_fallback: true as const }) },
       at: now,
     });
     const ask = (purpose: string) => registerMergeQuestion(db, task,

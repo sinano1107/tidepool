@@ -174,7 +174,8 @@ export type EventPayload =
   // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、
   // task の差分の始点を凍らせる(ADR 0457 決定2)。完了後の task の差分の始点は、これとタスクブランチを切った commit(最新の task_branch_created)から取る(ADR 0479 決定3)。
   // recorded_tip は記録の tip —— タスクブランチを持つ work の完了だけが持ち、門のある完了の解放はこれを運ぶ(ADR 0478 決定5・6)
-  | { kind: "task_completed"; fork_source?: string; recorded_tip?: string }
+  // pr_body_omitted: PR 本文の形を渡された根が、着地する中身が無いので書かずに完了した(ADR 0453 決定6)
+  | { kind: "task_completed"; pr_body_omitted?: true; fork_source?: string; recorded_tip?: string }
   | { kind: "task_escalated"; question_id: string }
   // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)
   | { kind: "instruction_reverted"; commit: string; paths: string[]; question_id: string }
@@ -294,8 +295,9 @@ export type EventPayload =
   // issue #11: a completed work task's completion opened this PR — pr_number is
   // the durable link the merge dial (escalate / auto_if_ci_green; `external`
   // leaves the PR to GitHub's own surface — ADR 0079) reads back. sha は PR の作成前に盤面が push した
-  // タスクブランチの commit(ADR 0231 決定4)
-  | { kind: "pr_opened"; pr_number: number; sha: string }
+  // タスクブランチの commit(ADR 0231 決定4)。pr_body_fallback は、PR 本文の形を渡された根が書かずに完了し、その後に入った中身が着地したので、
+  // 本文を完了報告と木の文脈の描画に落としたこと(ADR 0453 決定6)
+  | { kind: "pr_opened"; pr_number: number; sha: string; pr_body_fallback?: true }
   // ADR 0516 決定2: 盤面が最後に push した head の、run が全部終わった後のコードの失敗を読み、追うと決めた —— 根に head ごとに1回刻む。待つ tick は刻まない
   | { kind: "ci_red_read"; pr_number: number; head: string; failed_checks: string[] }
   // ADR 0516 決定2・4: 盤面が最後に push した head の失敗した(cancel だけなら cancel された)ジョブだけを run ごとに再実行させた —— GitHub が全部受けた後に

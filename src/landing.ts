@@ -8,7 +8,7 @@ import { withDefinitions } from "./board-terms.js";
 import { type CiFailureLogs, checkoutMergeBase, ciFailureExcerpts } from "./ci-log.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
-import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-records.js";
+import { type PassedCompletion, renderPassedCompletionDoc, renderPrBodyContent } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import {
@@ -1101,11 +1101,11 @@ const LANDING_NOTICE =
 /** ADR 0396 決定5: 作者が人間になる PR を、人間が手で開いた PR と見分ける手がかり。 */
 const PR_OPENED_BY = "Opened by the tidepool board.";
 
-/** ADR 0453 決定6・7: 根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。末尾の PR_OPENED_BY も上限に数える(#4149)。 */
-function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & PassedCompletion, author: VerbAuthor): string {
+/** ADR 0453 決定6・7: 根が書いた PR 本文か、根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。末尾の PR_OPENED_BY も上限に数える(#4149)。 */
+function composePrBody(task: Pick<Task, "id" | "github_issue_number" | "pr_body"> & PassedCompletion, author: VerbAuthor): string {
   const closes = task.github_issue_number == null ? [] : [`Closes #${task.github_issue_number}`];
   return composeGitHubBody({
-    content: renderPassedCompletionDoc(task, { report: "include" }),
+    content: renderPrBodyContent(task),
     trailer: [LANDING_NOTICE, ...closes, attribution(author, task.id), PR_OPENED_BY],
     taskId: task.id,
   });
@@ -1158,11 +1158,12 @@ function laterWorkToPost(db: Db, rootId: string): Array<{ id: string; author: st
 /** ADR 0073 / ADR 0105: the landing module owns the completed-root decision;
  *  workspace only supplies the generic content comparison shared with pickup. */
 function taskHasContentToLand(workspace: WorkspaceConfig, taskId: string, base = protectedBranchRef(workspace)): boolean {
-  return branchMergeEffect(
-    workspace,
-    base,
-    taskBranch(taskId),
-  ).changesCandidate;
+  return hasContentToLand(workspace, taskBranch(taskId), base);
+}
+
+/** 着地する中身があるか。完了の扉も PR 本文を求める前にこれで判じる(ADR 0453 決定6)—— `source` は記録する前の tip でもよい。 */
+export function hasContentToLand(workspace: WorkspaceConfig, source: string, base: string): boolean {
+  return branchMergeEffect(workspace, base, source).changesCandidate;
 }
 
 /** A PR promotion failure never rolls back completion or the tree rule (issue

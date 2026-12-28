@@ -6,7 +6,7 @@
  *  import してよいのは leaf の語彙だけ(ADR 0133 決定3)。動的セグメントはテンプレート形(`:id`)を
  *  キーにする。 */
 import type { Cause } from "./cause.js";
-import type { CompletionInput, InstructionFilesReverted, TreeContextDeclaration, TreeContextField } from "./completion-records.js";
+import type { CompletionInput, InstructionFilesReverted, PrBodyDeclaration, TreeContextDeclaration, TreeContextField } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
 
@@ -461,6 +461,8 @@ export interface WireContract {
     tree_context: TreeContextField[] | null;
     /** ADR 0453 決定4: 人間担当の未決着の task(question を除く)だけ —— その完了が照らされる木の文脈の欄(宣言の順)。宣言が不正か読めなければ null。 */
     tree_context_fields?: readonly TreeContextDeclaration[] | null;
+    /** ADR 0453 決定6: `tree_context_fields` を持つ task のうち、PR で着地する根で workspace が宣言しているときだけ —— その PR 本文の形。 */
+    pr_body_form?: PrBodyDeclaration;
     /** ADR 0466 決定9: 報告の後に盤面が戻した指示の file。task が完了した側で写す。 */
     instruction_files_reverted_by_board: InstructionFilesReverted | null;
     pr_body: string | null;
@@ -579,7 +581,7 @@ export interface WireContract {
     risk_flag?: boolean;
     review_flag?: boolean;
   };
-  /** 欄名は task の `tree_context_fields`。`missing` は完了が拒む欠けた名前。 */
+  /** 欄名は task の `tree_context_fields`。`missing` は完了が拒む欠けた名前 —— `pr_body` は、タスクブランチを持つ根なら着地する中身があるかを判じずに載せる(判じるのは完了)。 */
   "POST /api/tasks/:id/complete/draft": CompletionInput & { missing: string[] };
   /** ADR 0485 決定3: 盤面が持つ checkout の file の一覧(lstat、`.git` の下は出さない)—— 上限で止まれば complete が偽。 */
   "GET /api/tasks/:id/held-checkout": { entries: Array<{ path: string; size: number; kind: "file" | "symlink" | "other" }>; complete: boolean };
@@ -614,6 +616,7 @@ export interface WireContract {
       instruction_paths?: string[];
       /** workspaces.yaml に書かれたまま(ADR 0453 決定5)—— 手で書いた宣言は形が不正なこともある。 */
       tree_context?: unknown;
+      pr_body?: unknown;
     }>;
     /** 値集合の正本は src/workspace.ts の WorkspacesBaseDirSource(ADR 0082 決定1)。 */
     workspacesBaseDir: { path: string; source: "configured" | "default" };

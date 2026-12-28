@@ -47,6 +47,7 @@ const VOCABULARIES = { claude: { delegate: "the Agent tool", workflow: true }, c
 const PROMPT_PARTS = {
   definition: "the registry's agent definition body: not board-written (ADR 0438 決定4)",
   injected_skill: "an injected skill's body: not board-written (ADR 0438 決定4)",
+  pr_body_form: ["pr_body_form"],
   roster: "registry descriptions: not board-written (ADR 0438 決定4; the human line is rendered as roster: human)",
   authority: ["authority: reviewer", "authority: repair"],
   doctrine: [
@@ -160,6 +161,7 @@ async function renderWorkerProse() {
       // 書く先の側の版から届けた指示を言う文(ADR 0536 決定5)は spawn の記録から出る
       spawnedEventId: appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: AT, payload: { ...WORKER_SPAWNED, ...(reader === "conflict resolver" && { write_target_instructions: [{ path: "AGENTS.md" }] }) } }),
       definition: { systemPrompt: "", version: "0.0.0" },
+      ...(reader === "work" && { prBodyForm: { workspace: "charts", name: "pr", path: ".claude/skills/pr/SKILL.md", body: "" } }),
       profile: REVIEWER_AUTHORITY_PROFILE,
       doctrine: "",
       allowedDomains: reader === "work" ? ["example.com"] : undefined,

@@ -31,6 +31,25 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
     for (const { name, guide } of fields) expect(calls[0]).toContain(`${name}: ${guide}`);
   });
 
+  it("PR 本文の形を渡されると、その形をプロンプトに載せて pr_body も起草し、渡されなければ求めない(ADR 0453 決定6)", async () => {
+    const draft = { completion_report: "charted", pr_body: "Charts the reef." };
+    const calls: (string | undefined)[] = [];
+    const client = new ClaudeDraftClient({
+      ...noUsageReread,
+      db,
+      exec: async (_command, _args, _env, input) => {
+        calls.push(input);
+        return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify(draft) });
+      },
+    });
+
+    await expect(client.draftCompletion("charted it", "English", TREE_CONTEXT_FIELDS, "Summary, then evidence.")).resolves.toHaveProperty("output", draft);
+    await client.draftCompletion("charted it", "English", TREE_CONTEXT_FIELDS);
+
+    expect(calls[0]).toContain("in this form:\nSummary, then evidence.");
+    expect(calls[1]).not.toContain("pr_body");
+  });
+
   it("CLI 出力が JSON でない場合、draftCompletion は reject する", async () => {
     const client = new ClaudeDraftClient({
       ...noUsageReread,

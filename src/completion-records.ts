@@ -8,6 +8,9 @@ export interface TreeContextDeclaration {
   guide: string;
 }
 
+/** PR 本文の形の宣言(ADR 0453 決定5): 着地する根に本文を注入する skill の名指しか、直書きの text の、どちらか1つ。 */
+export type PrBodyDeclaration = { skill: string } | { text: string };
+
 // ADR 0453 決定3: 宣言の無い workspace の既定。検証だけを必須にし、git・判断ログ・完了基準から再構成できないことを渡す。
 export const TREE_CONTEXT_FIELDS: readonly TreeContextDeclaration[] = [
   { name: "verification", title: "Verification", guide: "What you checked, how, against which commit, what you did not check, and your confidence.", required: true },
@@ -28,11 +31,16 @@ export interface TreeContextField {
 export interface CompletionInput {
   completion_report?: string;
   tree_context?: Partial<Record<string, string>>;
+  pr_body?: string;
 }
 
 export interface CompletionRecords {
   completion_report: string | null;
   tree_context: TreeContextField[] | null;
+  /** 着地する根が宣言された形で書いた PR の説明(ADR 0453 決定6)。 */
+  pr_body?: string;
+  /** PR 本文の形を渡された根が、着地する中身が無いので書かずに完了した —— worker が書く欄ではない。 */
+  pr_body_omitted?: true;
   /** work の完了の門が判じた fork 元(ADR 0457 決定2)—— worker が書く欄ではない。 */
   fork_source?: string;
   /** 記録の tip(ADR 0478 決定5)—— 完了の出口が `task/<id>` の値として通したもの。worker が書く欄ではない。 */
@@ -57,7 +65,7 @@ export interface InstructionFilesReverted {
 }
 
 /** task の行が持つ通した完了の記録(ADR 0466 決定6・9): 通した完了報告と木の文脈と、報告の後に盤面が戻した指示の file。 */
-export type PassedCompletion = Omit<CompletionRecords, "fork_source" | "recorded_tip" | "resolution_review"> & { instruction_files_reverted_by_board: InstructionFilesReverted | null };
+export type PassedCompletion = Omit<CompletionRecords, "pr_body" | "pr_body_omitted" | "fork_source" | "recorded_tip" | "resolution_review"> & { instruction_files_reverted_by_board: InstructionFilesReverted | null };
 
 /** 通した完了の agent に届く形: 木の文脈は保存した欄名で描き、戻した指示の file は戻したときだけ載せる。 */
 export interface PassedCompletionView {
@@ -75,10 +83,20 @@ export function passedCompletionView(task: PassedCompletion): PassedCompletionVi
 /** 人間の面(PR 本文とコメント、WebUI の完了の行の展開)の描画: 完了報告(`report: "include"` のとき)・戻した指示の file の節・木の文脈の順。 */
 export function renderPassedCompletionDoc(task: PassedCompletion, { report }: { report: "include" | "omit" }): string | null {
   const view = passedCompletionView(task);
-  const reverted = view.instruction_files_reverted_by_board;
   return [
     report === "include" && view.completion_report && `## Completion report\n\n${view.completion_report}`,
-    reverted && `## Instruction files reverted by the board\n\n${reverted.paths.map((path) => `- ${path}`).join("\n")}\n\nCommit ${reverted.commit}`,
+    revertedSection(view),
     view.tree_context,
   ].filter(Boolean).join("\n\n") || null;
+}
+
+function revertedSection({ instruction_files_reverted_by_board: reverted }: PassedCompletionView): string | undefined {
+  return reverted && `## Instruction files reverted by the board\n\n${reverted.paths.map((path) => `- ${path}`).join("\n")}\n\nCommit ${reverted.commit}`;
+}
+
+/** 着地で開く PR の中身(ADR 0453 決定6): 根が書いた PR 本文と、報告の後に盤面が戻した指示の file の節(ADR 0466 決定9)。根が書いていなければ、
+ *  完了報告と木の文脈の描画。 */
+export function renderPrBodyContent(task: PassedCompletion & { pr_body: string | null }): string | null {
+  if (task.pr_body === null) return renderPassedCompletionDoc(task, { report: "include" });
+  return [task.pr_body, revertedSection(passedCompletionView(task))].filter(Boolean).join("\n\n");
 }

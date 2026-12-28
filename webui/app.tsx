@@ -1228,7 +1228,7 @@ function StopTaskDialog({ task, onStopped, onClose, say }: {
 }
 
 type HumanCompletionTask = Pick<WireContract['GET /api/tasks/:id'],
-  'id' | 'title' | 'type' | 'assignee' | 'parent_id' | 'risk_flag' | 'interview_root_id' | 'has_task_branch' | 'workbench' | 'tree_context_fields'>
+  'id' | 'title' | 'type' | 'assignee' | 'parent_id' | 'risk_flag' | 'interview_root_id' | 'has_task_branch' | 'workbench' | 'tree_context_fields' | 'pr_body_form'>
   & { blocking: string | null };
 
 // ADR 0453 決定2・4: タスクブランチを持つ人間担当の work は完了報告と、workspace が宣言した必須の欄が要る。
@@ -1260,6 +1260,10 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
   const completionFields = [
     { name: 'completion_report', title: 'Completion report', required: true, guide: undefined },
     ...treeContextFields,
+    // ADR 0453 決定6: 要るかは着地する中身で決まり、完了の扉が判じる —— ここでは必須と言い切らない
+    ...(task.pr_body_form ? [{ name: 'pr_body', title: 'PR body — required if the branch has content to land', required: false, guide: 'text' in task.pr_body_form
+      ? task.pr_body_form.text
+      : `the pull request's description, in the form of the repository's ${task.pr_body_form.skill} skill` }] : []),
   ];
   React.useEffect(() => {
     if (!showReviewControls) return;
@@ -1272,7 +1276,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
       const d = await api('POST /api/tasks/:id/complete/draft', { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
       // 下書きが埋めた欄だけを写す —— 人間が打った欄を空の下書きで消さない
       const drafted = Object.fromEntries(completionFields
-        .map(({ name }) => [name, name === 'completion_report' ? d.completion_report : d.tree_context?.[name]])
+        .map(({ name }) => [name, name === 'completion_report' ? d.completion_report : name === 'pr_body' ? d.pr_body : d.tree_context?.[name]])
         .filter(([, value]) => value));
       setFields((current) => ({ ...current, ...drafted }));
       setMissing(d.missing);
@@ -1288,8 +1292,10 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
       const completion_report = TidepoolRules.normalizeText(fields.completion_report ?? '');
       const tree_context = Object.fromEntries(treeContextFields
         .map(({ name }) => [name, TidepoolRules.normalizeText(fields[name] ?? '')]).filter(([, value]) => value));
+      const pr_body = TidepoolRules.normalizeText(fields.pr_body ?? '');
       const body = {
         ...(completion_report && { completion_report }),
+        ...(pr_body && { pr_body }),
         ...(Object.keys(tree_context).length > 0 && { tree_context }),
         ...(review.flag && reviewFlag && { review_flag: true }),
         ...(review.designation && reviewBy.length > 0 && { review_by: reviewBy }),

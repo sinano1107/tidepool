@@ -73,7 +73,7 @@ import {
   readMetaReviewStatus,
 } from "./meta-review.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import { authorityProfileSchema, isBuiltInAgentName, treeContextDeclarationSchema } from "./registry.js";
+import { authorityProfileSchema, isBuiltInAgentName, prBodyDeclarationSchema, treeContextDeclarationSchema } from "./registry.js";
 import { registryDoorRefusalOf } from "./registry-door-refusal.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, type ReadPosition, readNext } from "./response-budget.js";
@@ -343,7 +343,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
         "A completion_reported event is a completion the actor reported, with its completion report and tree context; task_completed only records " +
-        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`tree_context_fields\`, on an unsettled task assigned to the human that is not a question, lists the tree-context fields complete_task takes; it is null while the workspace's declaration in the registry is invalid or cannot be read. ${WAITING_ON_DESCRIPTION} ` +
+        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`tree_context_fields\`, on an unsettled task assigned to the human that is not a question, lists the tree-context fields complete_task takes; it is null while the workspace's declaration in the registry is invalid or cannot be read. \`pr_body_form\`, on such a task when it is a root that lands through a pull request and its workspace declares one, is the form of complete_task's pr_body: \`text\`, or the \`skill\` in the workspace's repository to follow. ${WAITING_ON_DESCRIPTION} ` +
         QUESTION_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },
@@ -477,6 +477,14 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
             "The tree-context fields a work task in this workspace writes when it completes, in the order they are shown: `name` (lower-case letters, digits and " +
               "underscores, unique), `title` (its heading), `required`, and `guide` (what the writer is told to put there). At least one must be required. " +
               "null removes the declaration, so the board's default fields apply.",
+          ),
+        pr_body: prBodyDeclarationSchema
+          .nullable()
+          .optional()
+          .describe(
+            "The form of the PR bodies in this workspace, written by the root task that lands: exactly one of `skill` (the name of a skill in the workspace's " +
+              "repository, whose text the root is given) or `text` (the instructions themselves). null removes the declaration, so the board renders the PR " +
+              "body from the completion report and tree context.",
           ),
       }),
     },
@@ -1110,7 +1118,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "complete_task",
     {
       description: withDefinitions("Complete a task assigned to the human. A task without a task branch can omit the completion report and tree context. A work task with a task branch " +
-        "requires completion_report and every required field of get_task's tree_context_fields, takes its workbench in and deletes the workbench. " +
+        "requires completion_report and every required field of get_task's tree_context_fields, and pr_body when get_task has a pr_body_form and the branch has content to land; it takes its workbench in and deletes the workbench. " +
         "A root or risk-flag child with a task branch raises a completion review. Set review_flag on another child with a task branch to review it individually. " +
         "When a review will be raised, review_by names one reviewer per review (omitted: the board's default reviewer agent) and review_tier requests its tier. " +
         `${TASK_ACK_DESCRIPTION} A completion that kept the workbench also returns its notice.`, "tier", "reviewFlag", "riskFlag"),
