@@ -1,5 +1,7 @@
 # Issue-backed task は内容を live 参照で持つ — 登録時 snapshot ではなく
 
+**Status 追記: 「PR を伴わない完了と cancel は issue に触れない」は「閉じず、コメントもしない」と読む。盤面が付けた状態の label は、完了や cancel で外れる([ADR 0546](0546-the-board-puts-labels-on-a-delegated-issue-that-say-who-is-doing-what-derived-from-its-records-and-never-reads-them-back.md) 決定6、2026-12-28、issue #5037)。**
+
 **Status 追記: PR の `Closes #N` は、根の issue に加えて、完了した子孫の issue も並べる(決定10)([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md)、2026-12-26、issue #4735)。**
 
 **Status 追記: 「issue = スレッド全体」は信頼できる書き手の版に限る —— agent に届くのは盤面の扉から書いた人間と repo に write 以上の権限を持つ login の版だけで、それ以外のコメントは省いたと1行で告げ、登録はタイトルと本文の版への承認になる。live 参照と使用の瞬間は変えない(ADR 0451、2026-11-29、issue #4074)。**
