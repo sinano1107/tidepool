@@ -258,9 +258,11 @@ it("get_current_task describes how to read history in English: its entries, its 
         "failure question the board raised when a session failed. " +
         "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
         "one row; the parent's rows come first, then github_writes, then this task's history. " +
-        "github_writes lists the issues and new comments written with gh_issue_create and gh_issue_comment: those of this task's earlier sessions; " +
+        "github_writes lists the gh_issue_create, gh_issue_comment and gh_issue_edit calls that wrote to an issue or tried a dependency edge: those of this task's earlier sessions; " +
         "for a completion review, also the reviewed task's; for a repair task of a completion review, also that review's and the reviewed task's, and so on up a chain of repairs. " +
-        "This session's own writes and edits are not listed, a number or url the board could not read is null, and a response with no such row has no github_writes. " +
+        "edits lists each field an issue edit wrote, or failed to write after another field landed, and dependencies each edge a call tried to add or remove (waiting_issue waits for blocking_issue); " +
+        "failure is null, or says why the board could not confirm that field or edge: after a timeout it may still have been written. " +
+        "This session's own writes are not listed, a number or url the board could not read is null, and a response with no such row has no github_writes. " +
         "A decision whose children continue into the next response repeats its " +
         "line there, and once the parent's rows are all read a response carries no parent. " +
         "When the rows do not fit in one response, the response carries `next` and `remaining` (how many rows are not returned yet): " +

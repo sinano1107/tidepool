@@ -690,7 +690,7 @@ function initializeDb(db: Db): void {
     );
     -- gh_issue_edit が直した欄の1つ1行(ADR 0495 決定3・7)。タイトルと本文は GitHub の編集の時刻と文の hash、label は小文字の名前と、直す前に
     -- 見えていたその label の最後の event の id(無ければ NULL)で、GitHub の今の版の書き手と合わせる。failure は、同じ呼び出しの別の欄が
-    -- 届いた後にこの欄が書けなかった理由。
+    -- 届いた後にこの欄が書けなかった理由。label の欄は書けなかったものも label 1つ1行。
     CREATE TABLE IF NOT EXISTS github_issue_edits (
       id                INTEGER PRIMARY KEY,
       call_id           INTEGER NOT NULL REFERENCES github_verb_calls(id),
@@ -723,6 +723,7 @@ function initializeDb(db: Db): void {
       CHECK (failure IS NOT NULL OR (waiting_issue IS NOT NULL AND blocking_issue IS NOT NULL))
     );
 
+    CREATE INDEX IF NOT EXISTS github_verb_dependencies_call ON github_verb_dependencies (call_id);
     CREATE INDEX IF NOT EXISTS github_dependency_pair ON github_verb_dependencies(waiting_issue, blocking_issue, id);
 
     -- Precedent(前例)の派生索引 — 盤面の記録(events + worker transcript)から

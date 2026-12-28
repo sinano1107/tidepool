@@ -12,7 +12,7 @@ import { whyBlank } from "./required-text.js";
 import { packItems, readPosition } from "./response-budget.js";
 import { effectiveAuthority, effectiveGitHubOperations, roleOfTask } from "./role.js";
 import { ancestorsFromTop, expandIssue, reviewWalkAbove, type Task, taskIssueRef } from "./tasks.js";
-import type { GitHubWrite } from "./wire-contract.js";
+import type { DependencyWrite, GitHubWrite, IssueEditWrite } from "./wire-contract.js";
 import { gitFailureText, type WorkspaceConfig } from "./workspace.js";
 
 /** 編集の段を狭い順に(ADR 0495 決定3)。 */
@@ -144,15 +144,6 @@ interface Written {
   url: string | null;
 }
 
-/** 呼び出しが触れた依存の edge 1本: `waiting_issue` が `blocking_issue` を待つ。`failure` は盤面が edge を確かめられなかった理由(確かめられれば
- *  null)で、timeout も含む —— timeout の edge は GitHub に届いていることがある。起票の番号が読めなかったときは、その側が null。 */
-interface DependencyWrite {
-  waiting_issue: number | null;
-  blocking_issue: number | null;
-  action: "add" | "remove";
-  failure: string | null;
-}
-
 /** 1呼び出しの記録の行(ADR 0450 決定3)を書いて、その id を返す。盤面の状態を変えない外の読み・外への書き込みの記録 —— 状態の変化が
  *  commit したかに依らず真なので、他の記録の transaction に入れない(ADR 0405 決定3(a))。 */
 function recordCall(
@@ -210,8 +201,8 @@ function recordIssueEdit(db: Db, callId: number | bigint, edit: IssueFieldEdit):
     .run(callId, edit.field, label, previous, at, hash);
 }
 
-function recordIssueEditFailure(db: Db, callId: number | bigint, field: string, reason: string): void {
-  db.prepare("INSERT INTO github_issue_edits (call_id, field, failure) VALUES (?, ?, ?)").run(callId, field, reason);
+function recordIssueEditFailure(db: Db, callId: number | bigint, field: string, label: string | null, reason: string): void {
+  db.prepare("INSERT INTO github_issue_edits (call_id, field, label, failure) VALUES (?, ?, ?, ?)").run(callId, field, label?.toLowerCase() ?? null, reason);
 }
 
 /** task の GitHub の verb の呼び出しの記録を呼んだ順に(ADR 0450 決定3)。`session_id` はその session の `task_picked_up` の event id。
@@ -227,16 +218,29 @@ export function githubVerbCalls(db: Db, taskId: string) {
   }));
 }
 
-/** `taskIds` が verb で書いた issue とコメントを呼んだ順に(ADR 0450 決定7)。`exceptSession` の書いたものは除く。直した呼び出しは載せない。 */
+/** `taskIds` が verb で書いた issue・コメント・編集・依存の edge を、1呼び出し1件で呼んだ順に(ADR 0450 決定7 / ADR 0495 決定6)。
+ *  `exceptSession` の書いたものは除く。何も変えず edge も試さなかった編集は載せない。 */
 function writesOf(db: Db, taskIds: readonly string[], exceptSession?: number): GitHubWrite[] {
+  const edgesOf = db.prepare("SELECT waiting_issue, blocking_issue, action, failure FROM github_verb_dependencies WHERE call_id = ? ORDER BY id");
+  const editsOf = db.prepare("SELECT field, label, failure FROM github_issue_edits WHERE call_id = ? ORDER BY id");
   return taskIds
     .flatMap((taskId) =>
       githubVerbCalls(db, taskId).flatMap(({ id, session_id, verb, arguments: args, written }): GitHubWrite[] => {
         if (!written || session_id === exceptSession) return [];
-        const { issue_repo: repo, issue_number: number, url } = written;
-        if (verb === "gh_issue_create") return [{ id, task_id: taskId, kind: "issue", title: args.title as string, repo, number, url }];
-        // comment_id を渡した呼び出しはコメントの編集
-        return verb === "gh_issue_comment" && args.comment_id === undefined ? [{ id, task_id: taskId, kind: "comment", repo, number, url }] : [];
+        const { issue_repo: repo, issue_number: number, comment_id, url } = written;
+        const on = { id, task_id: taskId, repo, number, url };
+        if (verb === "gh_issue_comment") {
+          if (args.comment_id === undefined) return [{ ...on, kind: "comment" }];
+          // 同じ文を渡した編集の行は comment_id を持たない
+          return comment_id === null ? [] : [{ ...on, kind: "comment_edit" }];
+        }
+        const edges = edgesOf.all(id) as DependencyWrite[];
+        const dependencies = edges.length > 0 && { dependencies: edges };
+        if (verb === "gh_issue_create") return [{ ...on, kind: "issue", title: args.title as string, ...dependencies }];
+        const edits = (editsOf.all(id) as Array<Omit<IssueEditWrite, "value"> & { label: string | null }>).map(({ field, label, failure }) => ({
+          field, value: field === "title" ? (args.title as string).trim() : label, failure,
+        }));
+        return edits.length + edges.length === 0 ? [] : [{ ...on, kind: "issue_edit", ...(edits.length > 0 && { edits }), ...dependencies }];
       }),
     )
     .sort((a, b) => a.id - b.id);
@@ -279,7 +283,7 @@ type IssueFieldEdit =
 async function editIssue(
   { db, github, ref, args, operations, author, taskId, sessionId, view, keep }: {
     db: Db; github: GitHubClient; ref: IssueReadRef; args: IssueEditArgs; operations: readonly GitHubOperation[]; author: VerbAuthor; taskId: string; sessionId: number;
-    view: () => Promise<IssueView>; keep: (url: string, edits: IssueFieldEdit[], failure?: { fields: string[]; reason: string }) => number | bigint;
+    view: () => Promise<IssueView>; keep: (url: string, edits: IssueFieldEdit[], failure?: { fields: string[]; labels?: string[]; reason: string }) => number | bigint;
   },
 ): Promise<Record<string, unknown>> {
   const title = args.title?.trim();
@@ -306,7 +310,7 @@ async function editIssue(
 
   // GitHub は同じ文の保存や付いている label の追加を編集にしない(#4590 の実測)—— 書けば前の書き手の編集を自分のものと記録してしまう
   const text = { ...(title !== undefined && title !== issue.title && { title }), ...(body !== undefined && body !== issue.body && { body }) };
-  const steps: Array<{ fields: string[]; write: () => Promise<IssueFieldEdit[]> }> = [];
+  const steps: Array<{ fields: string[]; labels?: string[]; write: () => Promise<IssueFieldEdit[]> }> = [];
   const unchanged: string[] = [];
   if (add.size + remove.size > 0) {
     const labels = await github.readIssueLabels(ref);
@@ -321,6 +325,7 @@ async function editIssue(
       const field = `${change}_label` as const;
       steps.push({
         fields: [field],
+        labels: names,
         write: async () => {
           await github.changeIssueLabels(ref, change, names);
           return names.map((label) => ({ field, label, previousEventId: lastLabelEvent(labels.events, label)?.id ?? null }));
@@ -346,14 +351,14 @@ async function editIssue(
 
   let callId: number | bigint | undefined;
   const notEdited: Array<{ fields: string[]; reason: string }> = [];
-  for (const { fields, write } of steps) {
+  for (const { fields, labels, write } of steps) {
     let edits: IssueFieldEdit[];
     try {
       edits = await write();
     } catch (err) {
       if (callId === undefined) throw err instanceof UnknownLabelError ? new DomainError(`${err.message}; nothing was edited`) : err;
       const failure = { fields, reason: gitFailureText(err) };
-      keep(issue.url, [], failure);
+      keep(issue.url, [], { ...failure, labels });
       notEdited.push(failure);
       continue;
     }
@@ -528,7 +533,9 @@ export async function runGitHubVerb({
           callId = db.transaction(() => {
             const id = callId ?? record("ok", null, { issue_repo: issueRepo, issue_number: args.number, comment_id: null, url });
             for (const edit of edits) recordIssueEdit(db, id, edit);
-            for (const field of failure?.fields ?? []) recordIssueEditFailure(db, id, field, failure!.reason);
+            for (const field of failure?.fields ?? []) {
+              for (const label of failure!.labels ?? [null]) recordIssueEditFailure(db, id, field, label, failure!.reason);
+            }
             return id;
           })();
           return callId;

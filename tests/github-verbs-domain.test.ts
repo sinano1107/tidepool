@@ -313,7 +313,7 @@ it("gh_issue_list の各行と gh_issue_view の結果は state_reason を持ち
 });
 
 // ADR 0450 決定7: 一覧は、書いた時点の repo・番号・URL を今の宣言から導き直さずに持つ(ADR 0430 決定1 の形)
-it("task が書いた一覧には、起票と新しいコメントだけが呼んだ順に載り、読み・拒否・失敗・issue の編集・コメントの編集(文が同じものも)は載らない", async () => {
+it("task が書いた一覧には、起票・新しいコメント・issue の編集・コメントの編集が呼んだ順に載り、読み・拒否・失敗・何も変えなかった編集は載らない", async () => {
   const { db, task, session } = pickedUpWork();
   const github = new FakeGitHubClient();
   const run = (call: GitHubVerbInput) => runGitHubVerb({
@@ -325,7 +325,7 @@ it("task が書いた一覧には、起票と新しいコメントだけが呼�
   await run({ verb: "gh_issue_comment", args: { number: 1, body: "more" } });
   await run({ verb: "gh_issue_view", args: { number: 1 } });
   await expect(run({ verb: "gh_issue_create", args: { title: " ", body: "b" } })).rejects.toThrow(DomainError);
-  await run({ verb: "gh_issue_edit", args: { number: 1, title: "lexer bug" } });
+  for (const title of ["lexer bug", "lexer bug"]) await run({ verb: "gh_issue_edit", args: { number: 1, title } });
   const comment_id = (await github.viewIssue({ workspace: DECLARED, issueRepo: "acme/widget", number: 1 })).comments[0]!.nodeId;
   for (const body of ["fixed", "fixed"]) await run({ verb: "gh_issue_comment", args: { number: 1, comment_id, body } });
   github.scriptIssueCreateFailure(new Error("GitHub is down"));
@@ -334,6 +334,39 @@ it("task が書いた一覧には、起票と新しいコメントだけが呼�
   expect(githubWrites(db, task.id)).toEqual([
     { id: expect.any(Number), task_id: task.id, kind: "issue", title: "parser bug", repo: "acme/widget", number: 1, url: "https://github.com/acme/widget/issues/1" },
     { id: expect.any(Number), task_id: task.id, kind: "comment", repo: "acme/widget", number: 1, url: expect.stringMatching(/^https:\/\/github\.com\/acme\/widget\/issues\/1#issuecomment-\d+$/) },
+    { id: expect.any(Number), task_id: task.id, kind: "issue_edit", repo: "acme/widget", number: 1, url: "https://github.com/acme/widget/issues/1", edits: [{ field: "title", value: "lexer bug", failure: null }] },
+    { id: expect.any(Number), task_id: task.id, kind: "comment_edit", repo: "acme/widget", number: 1, url: expect.stringMatching(/^https:\/\/github\.com\/acme\/widget\/issues\/1#issuecomment-\d+$/) },
+  ]);
+});
+
+// ADR 0495 決定6: 直した欄と edge は1つずつ、届かなかったものは理由つきで載る
+it("task が書いた一覧の起票と issue の編集は、直した欄と、足した・外した・失敗した edge を1つずつ持つ", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  for (const number of [7, 8]) github.scriptIssue(number, { title: "t", body: "b", comments: [] });
+  const requested = ["issue_create", "issue_edit:session", "dependency_add", "dependency_remove:session"];
+  const run = (call: GitHubVerbInput) => runGitHubVerb({ db, task, inputsOf: () => ({ ...WRITE_INPUTS, requested }), github, sessionId: session, call, now: () => NOW });
+  github.scriptBlockedByFailureFor(8, new Error("cycle"));
+
+  // 偽の GitHub は新しい client で番号を 1 から振る
+  await run({ verb: "gh_issue_create", args: { title: "parser bug", body: "steps", label: ["bug"], blocked_by: [7, 8] } });
+  await run({ verb: "gh_issue_edit", args: { number: 1, body: "new steps", add_label: ["documentation"], remove_label: ["bug"], remove_blocked_by: [7] } });
+  github.scriptIssueEditFailure(new Error("GitHub is down"));
+  await run({ verb: "gh_issue_edit", args: { number: 1, title: "lost", add_label: ["bug"] } });
+  await run({ verb: "gh_issue_edit", args: { number: 1, add_blocked_by: [8] } });
+
+  const added = { waiting_issue: 1, blocking_issue: 7, action: "add", failure: null };
+  const failed = { waiting_issue: 1, blocking_issue: 8, action: "add", failure: "cycle" };
+  const on = { id: expect.any(Number), task_id: task.id, repo: "acme/widget", number: 1, url: "https://github.com/acme/widget/issues/1" };
+  expect(githubWrites(db, task.id)).toEqual([
+    { ...on, kind: "issue", title: "parser bug", dependencies: [added, failed] },
+    {
+      ...on, kind: "issue_edit",
+      edits: [{ field: "add_label", value: "documentation", failure: null }, { field: "remove_label", value: "bug", failure: null }, { field: "body", value: null, failure: null }],
+      dependencies: [{ ...added, action: "remove" }],
+    },
+    { ...on, kind: "issue_edit", edits: [{ field: "add_label", value: "bug", failure: null }, { field: "title", value: "lost", failure: "GitHub is down" }] },
+    { ...on, kind: "issue_edit", dependencies: [failed] },
   ]);
 });
 
@@ -699,6 +732,28 @@ it("label を直した後にタイトルと本文が書けなければ、label �
 
   await expect(edit({ title: "t2" })).rejects.toThrow("API rate limit exceeded");
   expect(githubVerbCalls(db, task.id).at(-1)).toMatchObject({ outcome: "failed" });
+});
+
+it("label を足した後に外せなければ、外そうとした label が1つずつ名前と理由つきで一覧に並び、試さなかった label は並ばない", async () => {
+  const { db, task, github, edit } = await filedIssue();
+  await edit({ add_label: ["question"] });
+  const change = github.changeIssueLabels.bind(github);
+  vi.spyOn(github, "changeIssueLabels").mockImplementation(async (ref, kind, names) => {
+    if (kind === "remove") throw new Error("API rate limit exceeded");
+    await change(ref, kind, names);
+  });
+
+  expect(await edit({ add_label: ["documentation"], remove_label: ["Bug", "question", "wontfix"] })).toMatchObject({
+    not_edited: [{ fields: ["remove_label"], reason: "API rate limit exceeded" }],
+    labels_unchanged: ["wontfix"],
+  });
+  expect(githubWrites(db, task.id).at(-1)).toMatchObject({
+    edits: [
+      { field: "add_label", value: "documentation", failure: null },
+      { field: "remove_label", value: "bug", failure: "API rate limit exceeded" },
+      { field: "remove_label", value: "question", failure: "API rate limit exceeded" },
+    ],
+  });
 });
 
 it.each([
