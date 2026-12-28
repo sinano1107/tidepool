@@ -833,7 +833,7 @@ UI の live 展開には鮮度があり、**issue_live_state**(live / stale / un
 
 ## 状態の label(State label)
 
-盤面が委任された issue に付ける、「いま誰が何をしているか」の写し(2026-12-28 の grilling、issue #5037 / ADR 0546)。正本は盤面の記録で、盤面は label を状態として読まない。動いている組ごとに1枚で、走っている agent の `building` / `reviewing` / `repairing` と、人間の番(`human · merge` / `answer`、人間担当の task は `building` / `reviewing`)を並べ、どちらも無いときだけ CI 待ちか順番待ちを出す。人間の番は、開いた question の有無でなく次に動くのが人間かで決まる。agent の label だけが本人の絵文字を持ち、人間の番の 🐚 は状態の絵文字で、人間の視覚的身元(登場人物 参照)ではない。issue を持たない task の動きは、issue を持つ祖先に出る。子の issue は、子が終わった後は着地するまで根と同じ label を持つ。着地・cancel・merge されずに閉じた PR で外れる。出すかどうかは workspace の宣言が決め、既定は出さない。人間が付けた label と、worker が GitHub verb で付ける label はこれに入らない。
+盤面が委任された issue に付ける、「いま誰が何をしているか」の写し(2026-12-28 の grilling、issue #5037 / ADR 0546)。正本は盤面の記録で、盤面は label を状態として読まない。動いている組ごとに1枚で、走っている agent の `building` / `reviewing` / `repairing` と、人間の番(`human · merge` / `answer`、人間担当の task は `building` / `reviewing`)を並べ、どちらも無いときだけ CI 待ちか順番待ちを出す。人間の番は、開いた question の有無でなく次に動くのが人間かで決まる。agent の label だけが本人の絵文字を持ち、人間の番の 🐚 は状態の絵文字で、人間の視覚的身元(登場人物 参照)ではない。issue を持たない task の動きは、それを任せた側でいちばん近い issue つきの task の issue に出る(別の workspace に根として置いた分解の子を含む)。子の issue は、子が終わった後は着地するまで根と同じ label を持つ。着地・cancel・merge されずに閉じた PR で外れる。出すかどうかは workspace の宣言が決め、既定は出さない。人間が付けた label と、worker が GitHub verb で付ける label はこれに入らない。
 
 _Avoid_: issue の status(GitHub の `Backlog` / `In progress` などの欄。盤面は書かない —— 動かすかは issue #5484)
 
