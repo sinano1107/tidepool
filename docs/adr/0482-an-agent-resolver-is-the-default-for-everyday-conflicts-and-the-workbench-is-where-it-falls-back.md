@@ -1,5 +1,7 @@
 # 日常の conflict は盤面が立てる agent の解き手が解き、作業台はその戻り先になる
 
+**Status 追記: 決定9 の conflict が古い読みかどうかは、PR の読みが返す base でなく、保護ブランチの今の先端で判じる —— GitHub の返す base は、保護ブランチが進んでも PR への push まで動かない(実測は issue #5243)。check が猶予の後も未報告の PR は、`mergeable` に依らず手元の merge で conflict を確かめる([ADR 0227](0227-an-empty-check-rollup-is-not-green-and-waits-a-grace-from-the-boards-own-push.md) の Status 追記、2026-12-29、issue #5523)。**
+
 **Status 追記: 決定2 の追いつきは、着地の前だけでなく、ブランチを切った後に依存が解けた未決着の task にも収束が撃つ —— 切り出し元の内容を運び、conflict は同じ解き手が受ける([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md) 決定3、2026-12-26、issue #4735)。**
 
 **Status 追記: 決定6 の成果(記録した2つの値を祖先に持つ commit)は、盤面が書く値どうしの届きを履歴で読む規則で書く先へ運ばれる —— 書く先の側だけを残して tree が変わらない解決も、書く先が tip を祖先に持つまでは届いていない([ADR 0507](0507-arrival-is-read-by-history-between-board-written-values-and-by-content-against-values-written-outside-the-board.md) 決定1・3、2026-12-16、issue #4762)。**
