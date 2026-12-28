@@ -449,8 +449,9 @@ export async function runVerb<R>(
 }
 
 /** 完了の門(ADR 0350 決定1)の、verb が持つ側: 走る場所を導いて `gateWorkerCompletion` に渡し、失敗を拒否か回収に分ける(ADR 0539 決定2・4)。
- *  何をどの順に判じて記録するかは門の module が持つ。拒否は完了記録の拒否と同じ domain error —— 拒否ではセッション・slot・タスクツリーは
- *  動かず、worker は直して呼び直せる。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
+ *  tip を何でどの順に判じるかは `acceptWorkerTip` が持ち(決定1)、書いた後の判定と記録の順は門の module が持つ(決定2)。
+ *  拒否は完了記録の拒否と同じ domain error —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。
+ *  worker に直せない失敗は session を回収する(ADR 0424 決定2)。
  *  返すのは門が検査した走る場所(後始末が解放する)と、完了を記録する関数。門の掛からない完了は undefined。 */
 function completionGatedPlace(deps: McpDeps, task: Task): { workspace: TaskCheckoutPlace; record: RecordCompletion } | undefined {
   if (!completionTreeGateApplies(task)) return undefined;

@@ -8,13 +8,14 @@ import { judgeOwnInstructionChanges, raiseInstructionStop, recordInstructionTrus
 import { assertCompletable, completeReportedTask, finishTask, getTask, inInterviewRoomTree, reportCompletion, resolverMarkOf, type Task } from "./tasks.js";
 import { acceptWorkerTip, resolutionNeedsReview, resolverRetirement, type TaskCheckoutPlace, type WorkspaceConfig } from "./workspace.js";
 
-/** 門を通った完了を記録し、verb が返す status を答える。呼び手は後始末の印と同じ transaction の中で、門との間に await を挟まずに呼ぶ
- *  (ADR 0539 決定2)。 */
+/** 門を通った完了を記録し、verb が返す status を答える。呼び手は後始末の印と同じ transaction の中で呼ぶ
+ *  (ADR 0539 決定2)。門との間に await を挟まない —— 挟むと、門が判じた後に盤面が動いた状態で記録する。 */
 export type RecordCompletion = (input: CompletionInput, at: Date) => Pick<Task, "id" | "status">;
 
 /** worker の完了の門(ADR 0539 決定2)。`acceptWorkerTip` が判じて `task/<id>` に書いた tip について、完了してよいかを続けて判じる。worker に直せる
  *  当たりは DomainError で拒み、ほかの失敗はそのまま投げる —— 拒否か回収かは呼び手が分ける(ADR 0424)。`maintainers` は指示の file に当たりが
- *  あるときだけ、記録の transaction の外で呼ぶ(ADR 0448 決定3)—— 当たらない完了を registry の読みの失敗で回収しない。 */
+ *  あるときだけ呼ぶ(ADR 0448 決定3)—— 当たらない完了を registry の読みの失敗で回収しない。呼ぶのは記録の transaction の外 —— 読みの失敗は
+ *  session を回収するので、中で呼ぶと回収の書き込みが巻き戻る(ADR 0424 決定2)。 */
 export function gateWorkerCompletion(
   db: Db,
   place: TaskCheckoutPlace,

@@ -48,7 +48,8 @@ vi.mock("../src/sandbox.js", async (importOriginal) => {
   }) as typeof sandbox.treeDeltaEntries;
   return { ...sandbox, treeDeltaEntries };
 });
-// 記録の transaction は finishTask —— complete_task は門の fork 元を記録に足して直に呼ぶ(ADR 0457 決定2)
+// 記録の transaction は finishTask —— 完了の門の module が門の fork 元を記録に足して呼ぶ(ADR 0457 決定2)。門の掛からない完了は
+// completeTask が tasks.ts の中で呼ぶので、この mock は割り込まない
 vi.mock("../src/tasks.js", async (importOriginal) => {
   const tasks = await importOriginal<typeof import("../src/tasks.js")>();
   const finishTask = ((...args: Parameters<typeof tasks.finishTask>) => {
