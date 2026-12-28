@@ -5,7 +5,7 @@ import { openDb } from "../src/db.js";
 import { latestEventOfTask } from "../src/events.js";
 import { getTask, pickupTask } from "../src/tasks.js";
 import { SpawnWithheldSectionsMismatchError } from "../src/withheld-sections.js";
-import { boardRefWriter, openedCheckoutTree, prepareWithheldSections, recordTaskCheckoutTip, refusedEntries, releaseWorkspace } from "../src/workspace.js";
+import { acceptWorkerTip, boardRefWriter, openedCheckoutTree, prepareWithheldSections, releaseWorkspace } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace, prepareAtPickup, SETUP_REF_WRITE } from "./harness.js";
 import { conflictedResolver, type ResolverSides, resolveConflict } from "./resolver-fixture.js";
 
@@ -57,14 +57,9 @@ it.each(["protected branch", "child"] as const)("相手側(%s)が変えた指示
 
   expect(s.read("AGENTS.md")).toBe(withheld("Run npm run check."));
   resolveConflict(s.place);
-  const judged = recordTaskCheckoutTip(s.db, s.place, s.resolver.id, NOW, (tip, changedPaths, beyondBranch) => ({
-    tip,
-    changed: changedPaths(),
-    beyondBranch,
-    refusal: refusedEntries(s.db, s.ws, getTask(s.db, s.resolver.id)!, () => NOW, tip).refusal,
-  }));
-  expect(judged).toMatchObject({ refusal: undefined, changed: [], beyondBranch: [] });
-  expect(git(s.ws.path, "show", `${judged.tip}:AGENTS.md`)).toBe(guide("Run npm run check.").trimEnd());
+  const { tip, uncommitted } = acceptWorkerTip(s.db, s.place, s.resolver.id, NOW, "completion_gate");
+  expect(uncommitted).toEqual([]);
+  expect(git(s.ws.path, "show", `${tip}:AGENTS.md`)).toBe(guide("Run npm run check.").trimEnd());
 });
 
 it("merge で初めて入った宣言が名指す節も落ちる", async () => {

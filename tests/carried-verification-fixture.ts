@@ -19,6 +19,10 @@ export async function interceptGit(intercept: string): Promise<void> {
 /** Shell lines that run `then` for a `pack-objects` whose pack goes where the shell pattern `at` matches. */
 export const packingAt = (at: string, then: string) => `if [ "$1" = pack-objects ]; then case "$3" in ${at}) ${then};; esac; fi`;
 
+/** Shell lines that run `then` for the read that names the objects the named place misses. The mouth asks the same of its own copies of the
+ *  worker's repo to find work off the task branch, and those calls go to the real git. */
+export const namingMissing = (then: string) => `if [ "$1 $2" = "cat-file --batch-check" ]; then case "$PWD" in */carried) ${then};; esac; fi`;
+
 /** 運んだ後に名前の場所で object を照合する手だけを止める。 */
 export const stallCarriedVerification = (repo: "carried" | "loose" = "carried"): Promise<void> => interceptGit(packingAt(`*/${repo}/read`, "sleep 5; exit 0"));
 
