@@ -31,7 +31,7 @@ import type { Clock } from "../src/clock.js";
 import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-server.js";
 import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { gateWorkerCompletion } from "../src/completion-gate.js";
-import type { CompletionInput, CompletionRecords, TreeContextField } from "../src/completion-records.js";
+import type { CompletionInput, TreeContextField } from "../src/completion-records.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
 import { DomainError } from "../src/domain-error.js";
@@ -1258,7 +1258,8 @@ export function placeUngatedTip(db: Db, place: RunPlace, taskId: string): string
 export const completionTreePaths = (db: Db, place: RunPlace, taskId: string): string[] =>
   acceptWorkerTip(db, place, taskId, SETUP_REF_WRITE.at, "completion_gate").uncommitted;
 
-/** 書く口がブランチ外の作業で完了を拒んだ文の、項目の行(ADR 0481 決定3)—— 受理すれば空。ほかの拒否と失敗はそのまま投げる。 */
+/** 書く口がブランチ外の作業で完了を拒んだ文の、`- ` で始まる行すべて(ADR 0481 決定3)—— 項目の行と、linked worktree の中の入れ子の repo の
+ *  path の行。受理すれば空。ほかの拒否と失敗はそのまま投げる。 */
 export function beyondBranchRefusal(db: Db, place: RunPlace, taskId: string, now: Date): string[] {
   try {
     acceptWorkerTip(db, place, taskId, now, "completion_gate");
@@ -2384,10 +2385,10 @@ export function boardAdvancesTaskBranch(db: Db, ws: WorkspaceConfig, taskId: str
 }
 
 /** setup のみ: 完了の門を通らずに、門が通した完了と同じ形の完了の記録だけを作る —— `tip`(`task/<id>` に着いた値。`acceptWorkerTip` か
- *  `placeUngatedTip` の答え)を記録の tip として持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は `task/<id>` へ運ばずに取り置く(ADR 0478 決定6、ADR 0485 決定1)。`gated` は門が判じて記録に載せる欄。 */
-export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker", gated: Pick<CompletionRecords, "resolution_review"> = {}): Task {
+ *  `placeUngatedTip` の答え)を記録の tip として持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は `task/<id>` へ運ばずに取り置く(ADR 0478 決定6、ADR 0485 決定1)。 */
+export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker"): Task {
   const current = getTask(db, task.id)!;
-  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip, ...gated }, actorId, now, "worker");
+  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip }, actorId, now, "worker");
 }
 
 /** setup のみ: 旧版の盤面が書いた完了 —— 完了の記録が記録の tip を持たない(ADR 0478 決定6)。今の完了の出口はタスクブランチを持つ work を

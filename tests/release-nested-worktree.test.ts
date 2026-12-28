@@ -469,6 +469,33 @@ it("checkout の中の linked worktree そのもの(wt と、wt の中の linked
   expect(s.keptQuestions()).toHaveLength(1);
 });
 
+it("tracked な file の path に置いた linked worktree も入れ子の repo に数えず、その WIP を取り置く", async () => {
+  const s = await session();
+  const readme = join(s.place.path, "README.md");
+  rmSync(readme);
+  git(s.place.path, "worktree", "add", "--quiet", "-b", "side", readme);
+  writeFileSync(join(readme, "wip.txt"), "wt\n");
+
+  s.release();
+
+  expect(s.nestedSha()).toBeUndefined();
+  expect(s.kept()[0]!.nested_repos).toBeUndefined();
+  const wips = s.kept()[0]!.refs.filter(({ holds }) => holds?.endsWith("uncommitted changes"));
+  expect(wips.map(({ worktree_paths }) => worktree_paths)).toEqual([["README.md"]]);
+});
+
+it("linked worktree の登録が残る path に作り直した入れ子の repo は、linked worktree とせず入れ子の worktree の項目に取り置く", async () => {
+  const s = await session();
+  const wt = linkedWorktree(s);
+  rmSync(wt, { recursive: true });
+  nestedRepo(wt);
+
+  s.release();
+
+  expect(s.kept()).toEqual([expect.objectContaining({ nested_repos: ["wt"] })]);
+  expect(s.nestedItem()).toEqual(["wt/a.txt", "wt/untracked.txt"]);
+});
+
 it("base の gitlink に当たる populated な submodule は、本体の worktree でも linked worktree の中でも入れ子の repo に数えない", async () => {
   const source = await submoduleSource("nested-worktree-submodule-source");
   const s = await session((ws) => {

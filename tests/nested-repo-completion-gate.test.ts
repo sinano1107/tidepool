@@ -6,9 +6,8 @@ import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { describeRefusal } from "../src/refused-entries.js";
 import { pickupTask, registerTask } from "../src/tasks.js";
-import { acceptWorkerTip, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, type WorkspaceConfig } from "../src/workspace.js";
 import { addSubmodule, beyondBranchRefusal, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, submoduleSource } from "./harness.js";
-import { keptEvents } from "./kept-work-fixture.js";
 
 // ADR 0494 決定1: 記録が持てない入れ子の repo は、完了の門が拒む entry の4つ目の軸
 
@@ -113,26 +112,12 @@ it("ignore された入れ子の repo と、base の gitlink を populate した
   expect(s.refusal()).toBeUndefined();
 });
 
-it.each(["side", "README.md"])("checkout の中の linked worktree %s は入れ子の repo に数えず、ブランチ外の作業が名指す(ADR 0481)", async (path) => {
+it.each(["side", "README.md"])("checkout の中の linked worktree %s は、完了の門がブランチ外の作業として path で名指して拒む(ADR 0481)", async (path) => {
   const s = await session();
   if (path === "README.md") rmSync(join(s.place.path, path));
   git(s.place.path, "worktree", "add", "--quiet", "-b", "side", join(s.place.path, path));
 
-  // 入れ子の repo に数えれば、その path の行が増える
   expect(beyondBranchRefusal(s.db, s.place, s.task.id, NOW)).toEqual([describeBeyondBranch({ kind: "linked_worktree", name: path }, `task/${s.task.id}`, path)]);
-});
-
-it("linked worktree の登録が残る path に作り直した入れ子の repo は、linked worktree とせず名指す", async () => {
-  const s = await session();
-  const side = join(s.place.path, "side");
-  git(s.place.path, "worktree", "add", "--quiet", "-b", "side", side);
-  rmSync(side, { recursive: true });
-  nestedRepo(side);
-
-  // 登録が残る間、口はその登録をブランチ外の作業として先に拒む —— 同じ数え方をする、門の無い解放の取り置きで見る
-  releaseWorkspace(s.db, s.place, s.task, NOW);
-
-  expect(keptEvents(s.db, s.task.id)).toEqual([expect.objectContaining({ nested_repos: ["side"] })]);
 });
 
 it.each(["scaffold", "src", "README.md"])("入れ子の repo %s の .git/config の filter.*.clean と hook は、判定の間に走らない", async (path) => {

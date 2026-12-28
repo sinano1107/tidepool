@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { type BeyondBranchItem, describeBeyondBranch, type Operation } from "../src/beyond-branch.js";
+import { type BeyondBranchItem, beyondBranch, describeBeyondBranch, type Operation } from "../src/beyond-branch.js";
 import { type Db, openDb } from "../src/db.js";
 import { TASK_DIFF_START_REF } from "../src/events.js";
 import { CheckoutUnreadableError } from "../src/git.js";
@@ -127,6 +127,14 @@ it("作業が `stash@{1}` だけにあれば、その entry が当たる", async
   git(s.checkout, "update-ref", "--create-reflog", "-m", "top", "refs/stash", sha(s.checkout));
 
   expect(verdict(s)).toEqual(lines(s, [{ kind: "stash", entry: 1, sha: stashed }]));
+});
+
+// 拒否文の行は stash の sha を書かないので、判定の答えで見る —— 門の無い解放は、名前の場所のタスクブランチが既に含む entry をこの sha で外す(ADR 0481 決定4)
+it("stash の項目は、当たった entry 自身の sha を持つ", () => {
+  const [tip, contained, stashed] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
+  const origins = { head: { sha: tip }, refs: new Map(), operations: [], stash: [contained, stashed], worktrees: [] };
+
+  expect(beyondBranch(origins, (object) => object !== stashed, { boardRefs: [], headOn: () => true })).toEqual([{ kind: "stash", entry: 1, sha: stashed }]);
 });
 
 it("`refs/replace` や grafts で tip から辿れると偽っても、到達は偽装を効かせずに当たる", async () => {

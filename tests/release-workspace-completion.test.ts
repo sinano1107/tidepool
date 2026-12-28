@@ -19,6 +19,7 @@ import {
   type WorkspaceConfig,
   workspaceNeedsHuman,
 } from "../src/workspace.js";
+import { interceptGit } from "./carried-verification-fixture.js";
 import { FakeClock } from "./fakes.js";
 import {
   breakCheckoutStaging,
@@ -720,15 +721,7 @@ it("門の view は tip の写しを読み、受け取った後に壊れた名�
 
     const tree = git(place.path, "rev-parse", "HEAD^{tree}");
     // 口が最後に掛ける判定(入れ子の repo の列挙)の git で壊す —— 名前の場所の記録を読む判定は済み、未 commit の view はまだ始まっていない
-    const bin = await tempDir("tidepool-view-damage-");
-    const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
-    writeFileSync(join(bin, "git"), [
-      "#!/bin/sh",
-      `case " $* " in *" ls-files --others "*) rm -f '${looseObject(ws.path, tree)}';; esac`,
-      `exec "${realGit}" "$@"`,
-      "",
-    ].join("\n"), { mode: 0o755 });
-    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    await interceptGit(`case " $* " in *" ls-files --others "*) rm -f '${looseObject(ws.path, tree)}';; esac`);
 
     expect(completionTreePaths(db, place, task.id)).toEqual([]);
 
