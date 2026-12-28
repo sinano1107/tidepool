@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
-import type { IssueListItem } from "../src/github.js";
+import { type IssueListItem, PullRequestSearchError } from "../src/github.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
@@ -169,7 +169,7 @@ it("予算を超える一覧と閲覧は next で続き、続きを読み切る�
   expect(viewed.items.map(({ body, heading }) => ({ body, heading }))).toEqual(comments.map((body) => ({ body, heading: "comment by maintainer" })));
 });
 
-it("無い番号の閲覧は拒否文で返って session は続き、agent に直せない GitHub の失敗は failure question を立てて session を回収する", async () => {
+it("無い番号の閲覧と PR を探す検索は拒否文で返って session は続き、agent に直せない GitHub の失敗は failure question を立てて session を回収する", async () => {
   const declare = await boot();
   const task = queueWork(t, "read issues");
   const client = await pickUp(declare, task);
@@ -177,6 +177,12 @@ it("無い番号の閲覧は拒否文で返って session は続き、agent に�
   const missing = await client.callTool({ name: "gh_issue_view", arguments: { number: 9999 } });
   expect(missing.isError).toBe(true);
   expect((missing as any).content[0].text).not.toMatch(/^this session is over/);
+  expect((await client.callTool({ name: "get_current_task", arguments: {} })).isError).not.toBe(true);
+
+  t.github.scriptIssueListFailure(new PullRequestSearchError());
+  const pullRequests = await client.callTool({ name: "gh_issue_list", arguments: { search: "is:pr 5058" } });
+  expect(pullRequests.isError).toBe(true);
+  expect((pullRequests as any).content[0].text).toBe("search cannot use is:pr or type:pr: this lists issues only, not pull requests");
   expect((await client.callTool({ name: "get_current_task", arguments: {} })).isError).not.toBe(true);
 
   t.github.scriptIssueListFailure(new Error("GitHub is down"));

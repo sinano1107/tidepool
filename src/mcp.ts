@@ -1605,7 +1605,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           description:
             "List the issues of this task's repository, like `gh issue list`: each issue's number, title, state, state_reason and URL. " +
             STATE_REASON_DESCRIPTION +
-            "search takes GitHub's issue search syntax, state is open (the default), closed or all, and limit is the most issues to list (default 30). " +
+            "search takes GitHub's issue search syntax and finds issues only, so is:pr and type:pr are refused; state is open (the default), closed or all, and limit is the most issues to list (default 30). " +
             nextDescription("gh_issue_list", "issues"),
           inputSchema: {
             search: z.string().optional(),
