@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
+import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import type { PrCheck } from "../src/github.js";
@@ -13,12 +14,12 @@ import { mergedPr } from "../src/precedent.js";
 import { openQuarantineQuestion, openQuarantineQuestions, registerResourceStop } from "../src/quarantine.js";
 import type { AuthorityProfile, MergeDial } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
-import { cancelTaskDirectly, completeTask, getTask, listQueue, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerResolver, resolverMarkOf, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, getTask, listBoard, listQueue, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerResolver, resolverMarkOf, type Task } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { DeclaredRepoMismatchError, quarantineWorkspace, refreshProtectedBranch, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
-import { awaitWindow, FakeGitHubClient } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, settleReviews, shimGit, WORK_COMPLETION } from "./harness.js";
+import { awaitWindow, FakeGitHubClient, heldInPrepareMerge } from "./fakes.js";
+import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, rememberFixtureHeadRepos, settleReviews, shimGit, WORK_COMPLETION } from "./harness.js";
 import {
   answerMergeQuestion,
   answerPromotion,
@@ -406,18 +407,231 @@ const GREEN: PrCheck = { name: "test", verdict: "SUCCESS" };
 const RUNNING: PrCheck = { name: "test", verdict: null };
 const turnRecords = (c: Conflicting, root: Task) => ["ci_pair_stale", "ci_pair_wait_ended"].map((kind) => boardEvents(c.db, root.id, kind).length);
 
-it("PR が走らせ直しの順番を持つ間も、新しい PR は待たずに merge され、順番は動かない", async () => {
-  const c = await staleQueue("fresh-during-turn", [{ file: "two.txt" }]);
-  await c.landing.tick("auto_merge");
-  await completeThroughTaskCheckout(c.db, c.clock, c.workspace, landingWork(c.db, c.clock), "fresh.txt", "ready\n");
+/** 盤面の今の保護ブランチから作った根の PR をキューに足す —— 組は新しい。PR の番号は `c.roots` の並び。 */
+async function queueFresh(c: Awaited<ReturnType<typeof staleQueue>>, file = "fresh.txt") {
+  const root = await completeThroughTaskCheckout(c.db, c.clock, c.workspace, landingWork(c.db, c.clock), file, "ready\n");
+  c.roots.push(root);
   await c.landing.converge();
+  return root;
+}
+const mergedNumbers = ({ github }: Conflicting) => github.merged.map(({ number }) => number);
+
+/** PR #1 が順番を持って CI を待ち、組の新しい緑の PR が最後にキューへ入った盤面。 */
+async function turnAndFresh(name: string, others: Parameters<typeof staleQueue>[1] = []) {
+  const c = await staleQueue(name, others);
+  await c.landing.tick("auto_merge");
+  await queueFresh(c);
   checksPerPr(c, (number) => [number === 1 ? RUNNING : GREEN]);
+  return c;
+}
+
+it("PR が走らせ直しの順番を持つ間、同じ workspace の新しい緑の PR は question も立てずに待つ", async () => {
+  const c = await turnAndFresh("fresh-during-turn", [{ file: "two.txt" }]);
 
   await c.landing.tick("auto_merge");
 
-  expect(c.github.merged.map(({ number }) => number)).toEqual([3]);
+  expect(mergedNumbers(c)).toEqual([]);
+  expect(mergeQuestions(c.db)).toEqual([]);
   expect(c.retested()).toEqual([1]);
   expect(turnRecords(c, c.work)).toEqual([1, 0]);
+});
+
+/** merge した PR の内容で GitHub の保護ブランチを進める。 */
+function mergesAdvanceMain(c: Awaited<ReturnType<typeof staleQueue>>) {
+  const prepare = c.github.prepareMerge.bind(c.github);
+  c.github.prepareMerge = async (ref) => {
+    const merge = await prepare(ref);
+    return async (head) => {
+      await merge(head);
+      await mergeOnGitHub(c.workspace, c.roots[ref.number - 1]!.id);
+    };
+  };
+}
+/** 同じ DB の上に立ち上げ直した盤面。 */
+const restarted = (c: Conflicting, options: Partial<Parameters<typeof createLanding>[0]> = {}) =>
+  createLanding({ defaultAgentName: "tako", db: c.db, clock: c.clock, workspace: c.workspace, github: c.github, resolveAuthority: () => profile("auto_if_ci_green"), ...options });
+
+it("順番を持つ PR が緑になって merge が済むまで、重なった tick は別の PR を merge せず、merge の後に待っていた PR を走らせ直す", async () => {
+  const c = await turnAndFresh("green-overlap");
+  mergesAdvanceMain(c);
+  checksPerPr(c, () => [GREEN]);
+  const window = heldInPrepareMerge(c.github);
+  const merging = c.landing.tick("auto_merge");
+  await window.entered;
+
+  await c.landing.tick("auto_merge");
+  expect(mergedNumbers(c)).toEqual([]);
+
+  window.open();
+  await merging;
+  expect(mergedNumbers(c)).toEqual([1]);
+  expect(c.retested()).toEqual([1, 2]);
+});
+
+it("緑の PR の merge が一時的に失敗しても順番は残り、別の PR は先に merge されない", async () => {
+  const c = await turnAndFresh("green-merge-fails");
+  checksPerPr(c, () => [GREEN]);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { prepareMerge, readPullRequest } = c.github;
+  c.github.prepareMerge = async (ref) => {
+    if (ref.number !== 1) return prepareMerge.call(c.github, ref);
+    c.github.readPullRequest = async () => {
+      c.github.readPullRequest = readPullRequest;
+      return { ci: "pending", state: "unreadable" };
+    };
+    throw new Error("HTTP 502: Bad Gateway");
+  };
+
+  await c.landing.tick("auto_merge");
+  expect(mergedNumbers(c)).toEqual([]);
+  expect(turnRecords(c, c.work)).toEqual([1, 0]);
+
+  c.github.prepareMerge = prepareMerge;
+  await restarted(c).tick("auto_merge");
+  expect(mergedNumbers(c)[0]).toBe(1);
+});
+
+it("緑になった時に保護ブランチが進んでいれば、順番を持ったまま走らせ直し、再起動しても別の PR を待たせる", async () => {
+  const c = await staleQueue("green-stale-again", [{ file: "two.txt" }]);
+  await c.landing.tick("auto_merge");
+  c.publish("direct.txt", "advanced again\n", "another commit on main");
+
+  await c.landing.tick("auto_merge");
+  expect(c.retested()).toEqual([1, 1]);
+  expect(turnRecords(c, c.work)).toEqual([2, 0]);
+
+  await queueFresh(c);
+  checksPerPr(c, (number) => [number === 1 ? RUNNING : GREEN]);
+  await restarted(c).tick("auto_merge");
+  expect(mergedNumbers(c)).toEqual([]);
+  expect(c.retested()).toEqual([1, 1]);
+
+  checksPerPr(c, () => [GREEN]);
+  await restarted(c).tick("auto_merge");
+  expect(mergedNumbers(c)[0]).toBe(1);
+});
+
+it.each<[string, string, (c: Conflicting) => unknown]>([
+  ["CI が赤で終われば", "red", (c) => checksPerPr(c, (number) => [number === 1 ? { name: "test", verdict: "FAILURE" } : GREEN])],
+  ["CI が STALE を残して終われば", "stale", (c) => checksPerPr(c, (number) => (number === 1 ? [GREEN, { name: "lint", verdict: "STALE" }] : [GREEN]))],
+  ["GitHub が conflict と言えば", "conflicting", (c) => c.github.scriptMergeable(1, "CONFLICTING")],
+  ["着地の門が閉じれば", "gate", (c) => attachUnsettledChild(c.db, c.clock, c.work.id)],
+  ["昇格の失敗の question が開けば", "promotion", (c) => failPromotion(c, c.work)],
+  ["昇格を諦めれば", "abandoned", (c) => abandonPromotion(c, c.work)],
+  ["緑になっても内容を積み残していれば", "left-behind", async (c) => {
+    tearDownRepair(c.db, c.clock, c.workspace, await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id));
+    settleReviews(c.db, c.clock.now());
+    checksPerPr(c, () => [GREEN]);
+  }],
+])("順番を持つ PR の%s、待っていた新しい PR は走らせ直さずに merge される", async (_end, name, end) => {
+  const c = await turnAndFresh(`fresh-after-${name}`);
+  await c.landing.tick("auto_merge");
+  expect(mergedNumbers(c)).toEqual([]);
+
+  await end(c);
+  await restarted(c).tick("auto_merge");
+
+  expect(mergedNumbers(c)).toEqual([2]);
+  expect(c.retested()).toEqual([1]);
+});
+
+it("古い組の取り込みが conflict すれば、待っていた新しい PR は次の tick で走らせ直さずに merge される", async () => {
+  const c = await prOnMovedProtected("fresh-after-conflict", "auto_if_ci_green");
+  await completeThroughTaskCheckout(c.db, c.clock, c.workspace, landingWork(c.db, c.clock), "fresh.txt", "ready\n");
+  await c.landing.converge();
+
+  await c.landing.tick("auto_merge");
+  expect(c.resolvers()).toHaveLength(1);
+  expect(c.github.merged).toEqual([]);
+
+  await c.landing.tick("auto_merge");
+  expect(mergedNumbers(c)).toEqual([2]);
+  expect(c.github.pushes).toEqual([]);
+});
+
+it("CI が終わらない PR の順番は追いつきの push から2時間で空き、待っていた新しい PR は merge される", async () => {
+  const c = await staleQueue("turn-expires", []);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await restarted(c, { pickupIdle: () => Promise.reject(new Error("the board stopped")) }).tick("auto_merge");
+  await c.clock.advance(90 * 60_000);
+  await c.landing.tick("auto_merge");
+  expect(c.retested()).toEqual([1]);
+  await queueFresh(c);
+  checksPerPr(c, (number) => [number === 1 ? RUNNING : GREEN]);
+
+  await c.clock.advance(119 * 60_000);
+  await restarted(c).tick("auto_merge");
+  expect(mergedNumbers(c)).toEqual([]);
+
+  await c.clock.advance(60_000);
+  await restarted(c).tick("auto_merge");
+  expect(mergedNumbers(c)).toEqual([2]);
+  expect(c.retested()).toEqual([1]);
+});
+
+it.each<[string, (c: Conflicting) => unknown]>([
+  ["workspace", (c) => quarantineWorkspace(c.db, c.workspace.name, new Error("repair the checkout"), c.clock.now())],
+  ["registry", (c) => registerResourceStop(c.db, "registryUnreadable", null, "invalid registry", c.clock.now())],
+])("%s の Quarantine が追いつきの push を止めている間、順番を持つ PR は新しい PR の merge を待たせない", async (name, quarantine) => {
+  const c = await staleQueue(`quarantined-${name}`, []);
+  await queueFresh(c);
+  quarantine(c);
+
+  await c.landing.tick("auto_merge");
+
+  expect(turnRecords(c, c.work)).toEqual([1, 0]);
+  expect(c.retested()).toEqual([]);
+  expect(mergedNumbers(c)).toEqual([2]);
+});
+
+it("緑の PR の merge が保護ブランチの前進で断られれば、順番を持ったまま追いつき、別の PR を待たせる", async () => {
+  const c = await staleQueue("green-base-moves", []);
+  await c.landing.tick("auto_merge");
+  c.github.scriptMergeFailure(1, new Error("Base branch was modified. Review and try the merge again."));
+  const window = heldInPrepareMerge(c.github);
+  const merging = c.landing.tick("auto_merge");
+  await window.entered;
+  c.publish("direct.txt", "advanced again\n", "another commit on main");
+  window.open();
+  await merging;
+  expect(c.retested()).toEqual([1, 1]);
+
+  await queueFresh(c);
+  checksPerPr(c, (number) => [number === 1 ? RUNNING : GREEN]);
+  await c.landing.tick("auto_merge");
+  expect(mergedNumbers(c)).toEqual([]);
+});
+
+it.each<[string, string, (c: Awaited<ReturnType<typeof staleQueue>>, hold: () => Promise<void>) => void]>([
+  ["merge の準備", "merge", ({ github }, hold) => {
+    const prepare = github.prepareMerge.bind(github);
+    github.prepareMerge = (ref) => hold().then(() => prepare(ref));
+  }],
+  ["保護ブランチの先端", "tip", ({ github }, hold) => {
+    const read = github.readCommitChecks.bind(github);
+    github.readCommitChecks = (ref, revisions) => hold().then(() => read(ref, revisions));
+  }],
+])("新しい PR は、%sを待つ間に別の PR が順番を取れば、merge も question もせずに待つ", async (_await, name, holdAt) => {
+  const c = await staleQueue(`turn-taken-${name}`, []);
+  // agent の commit に、hook の包んでいない参照を残す —— 待たずに進めば question になる
+  const agentCommit = name === "tip" ? { GIT_AUTHOR_EMAIL: `deckhand@${AGENT_EMAIL_DOMAIN}`, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null" } : {};
+  for (const [key, value] of Object.entries(agentCommit)) vi.stubEnv(key, value);
+  await queueFresh(c, "#12.txt");
+  for (const key of Object.keys(agentCommit)) vi.stubEnv(key, undefined);
+  checksPerPr(c, (number) => [number === 1 ? RUNNING : GREEN]);
+  const window = awaitWindow();
+  holdAt(c, window.hold);
+  const fresh = c.landing.tick("auto_merge");
+  await window.entered;
+  checksPerPr(c, () => [GREEN]);
+  await c.landing.tick("auto_merge");
+  expect(c.retested()).toEqual([1]);
+
+  window.open();
+  await fresh;
+
+  expect(mergedNumbers(c)).toEqual([]);
+  expect(mergeQuestions(c.db)).toEqual([]);
 });
 
 it("走らせ直しの決定を刻んだ後、push の前に盤面が落ちても、再起動した盤面が決定を刻み直さずに追いつきを push する", async () => {
@@ -512,20 +726,80 @@ it("追いつきを push できない間、同じ head と先端の決定は1度
   expect(c.retested()).toEqual([1]);
 });
 
-it("順番を待つ PR のログは、head と先端が変わらない間は1度だけ読む", async () => {
+it("古い3本が順に緑になって merge されれば、キューに入った順に走らせ直される", async () => {
+  const c = await staleQueue("queue-order", [{ file: "two.txt" }, { file: "three.txt" }]);
+  mergesAdvanceMain(c);
+
+  for (let tick = 0; tick < 4; tick++) await c.landing.tick("auto_merge");
+
+  expect(c.retested()).toEqual([1, 2, 3]);
+  expect(mergedNumbers(c)).toEqual([1, 2, 3]);
+});
+
+it("別の workspace の新しい PR は、順番を待たずに merge される", async () => {
+  const c = await staleQueue("turn-here", []);
+  const { workspace: elsewhere } = await makeLandingWorkspace("turn-elsewhere");
+  rememberFixtureHeadRepos(c.db);
+  const landing = restarted(c, { workspace: undefined, resolveWorkspace: (name) => (name === elsewhere.name ? elsewhere : c.workspace) });
+  await landing.tick("auto_merge");
+  await completeThroughTaskCheckout(c.db, c.clock, elsewhere, landingWork(c.db, c.clock, elsewhere.name), "fresh.txt", "ready\n");
+  await landing.converge();
+  checksPerPr(c, (number) => [number === 1 ? RUNNING : GREEN]);
+
+  await landing.tick("auto_merge");
+
+  expect(mergedNumbers(c)).toEqual([2]);
+  expect(turnRecords(c, c.work)).toEqual([1, 0]);
+});
+
+it("別の PR が順番を持っていても、人間の merge 回答は通る", async () => {
+  const c = await staleQueue("turn-and-answer", []);
+  const landing = restarted(c, { resolveAuthority: (assignee) => profile(assignee === "kani" ? "escalate" : "auto_if_ci_green") });
+  await landing.tick("auto_merge");
+  await completeThroughTaskCheckout(c.db, c.clock, c.workspace, landingWork(c.db, c.clock, undefined, "kani"), "answered.txt", "ready\n");
+  await landing.converge();
+  checksPerPr(c, (number) => [number === 1 ? RUNNING : GREEN]);
+  await landing.tick("auto_merge");
+  expect(turnRecords(c, c.work)).toEqual([1, 0]);
+
+  const question = listBoard(c.db).find((q) => q.question_pending_merge_pr === 2)!;
+  await submitAnswer({ db: c.db, pollNow: () => {}, landing, workspace: c.workspace, github: c.github }, getTask(c.db, question.id)!, ["merge"], undefined, () => c.clock.now(), "webui");
+
+  expect(mergedNumbers(c)).toEqual([2]);
+});
+
+it("保護ブランチが赤いと、順番を持つ PR は赤になって修理を待ち、赤を直す PR が merge される", async () => {
+  const c = await staleQueue("red-main", []);
+  const red = git(c.workspace.repo!, "rev-parse", "main");
+  await c.landing.tick("auto_merge");
+  await queueFresh(c, "fix.txt");
+  c.github.scriptProtectedBranchCommits([{ sha: red, checks: [{ name: "test", verdict: "FAILURE" }] }]);
+  c.github.scriptJobLogs({ "11": checkoutLog(forkHead(c.workspace, c.work.id), red) });
+  checksPerPr(c, (number) => [number === 1 ? { name: "test", verdict: "FAILURE", runId: "1", jobId: "11" } : GREEN]);
+
+  await c.landing.tick("auto_merge");
+
+  expect(boardEvents(c.db, c.work.id, "ci_protected_branch_checked").map(({ payload }) => payload)).toMatchObject([{ base: red, result: "failure" }]);
+  expect(mergedNumbers(c)).toEqual([2]);
+  expect(c.retested()).toEqual([1]);
+});
+
+it("順番を待つ PR のログは読まず、追いつきを push できない間も、head と先端が変わらなければ1度だけ読む", async () => {
   const c = await staleQueue("waiting-logs", [{ file: "two.txt" }]);
   c.github.scriptJobLogs({ "22": new Error("expired") });
   checksPerPr(c, (number) => [number === 1 ? { ...GREEN, runId: "1", jobId: "11" } : { ...GREEN, runId: "2", jobId: "22" }]);
   await c.landing.tick("auto_merge");
-  checksPerPr(c, (number) => [number === 1 ? RUNNING : { ...GREEN, runId: "2", jobId: "22" }]);
+  expect(c.github.jobLogReads).toEqual(["11"]);
 
-  await c.landing.tick("auto_merge");
-  await c.landing.tick("auto_merge");
-  expect(c.github.jobLogReads).toEqual(["11", "22"]);
-
+  quarantineWorkspace(c.db, c.workspace.name, new Error("repair the checkout"), c.clock.now());
   c.publish("direct.txt", "advanced again\n", "another commit on main");
   await c.landing.tick("auto_merge");
-  expect(c.github.jobLogReads).toEqual(["11", "22", "22"]);
+  await c.landing.tick("auto_merge");
+  expect(c.github.jobLogReads).toEqual(["11", "11", "22"]);
+
+  c.publish("direct.txt", "advanced once more\n", "a third commit on main");
+  await c.landing.tick("auto_merge");
+  expect(c.github.jobLogReads).toEqual(["11", "11", "22", "11", "22"]);
 });
 
 it("古い組の追いつきが conflict すれば同じ path の次の PR が緑になって着地するまで解き手は待つ", async () => {
