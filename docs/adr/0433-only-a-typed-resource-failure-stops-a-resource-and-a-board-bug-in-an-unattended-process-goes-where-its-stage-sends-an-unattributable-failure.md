@@ -1,6 +1,6 @@
 # 資源を止めるのは型で名指された資源の故障だけ —— 無人の過程の盤面のバグは、その段が帰属の分からない失敗を送る先へ行く
 
-**Status 追記: 決定5 の「段ごとの host の線」と決定2・3 は、着地でこう当たる —— 着地の host の失敗と盤面のバグは名前の場所を止めず、git の道具の失敗が名前の場所を止めるのは ref の確認だけである。書く先の pass は変えない。決定8 の区間で `merge_failed` に残るのは、gh の merge そのものの失敗と、その token が取れない失敗である([ADR 0545](0545-a-landing-stops-a-named-place-only-at-its-ref-check-and-any-other-failure-of-a-roots-landing-asks-on-that-root.md) 決定1・2・4・5、2026-12-28、issue #3946)。**
+**Status 追記: 決定5 の「段ごとの host の線」と決定2・3 は、着地でこう当たる —— 着地の host の失敗と盤面のバグは名前の場所を止めず、git の道具の失敗が名前の場所を止めるのは ref の確認だけである。書く先の pass と、どの根の話かが決まる前の ref の確認は変えない。決定8 の区間で `merge_failed` に残るのは、gh の merge そのものの失敗と、その token が取れない失敗である([ADR 0545](0545-a-landing-stops-a-named-place-only-at-its-ref-check-and-any-other-failure-of-a-roots-landing-asks-on-that-root.md) 決定1・2・4・5、2026-12-28、issue #3946)。**
 
 **Status 追記: 決定3 の「git の道具の失敗」には、git が ref を読めなかったこと(exit 0 で件を落とした、exit 1 で「無い」と同じ答えを返した)も入る([ADR 0526](0526-an-unreadable-ref-is-a-git-tool-failure-no-ref-is-absent-while-another-is-unreadable-and-a-write-whose-read-back-failed-keeps-its-announcement.md) 決定1、2026-12-25、issue #3913)。**
 
