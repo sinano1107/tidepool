@@ -72,7 +72,7 @@ Work the **frontier**: any ticket whose blockers are all done. For a purely line
 
 Do NOT close or modify any parent issue.
 
-An issue that one ticket fixes completely, other than the spec's originating issue, is closed as a duplicate of that ticket (tracker doc's operation). Leave closing out of the acceptance criteria: a pull request closes only the ticket it implements, and the daily run closes the spec and its originating issue ([workflow.md](../../../docs/agents/workflow.md#what-closes-an-issue)).
+An issue that one ticket fixes completely, other than the spec's originating issue, is closed as a duplicate of that ticket (tracker doc's operation). Write no `Closes` for the spec or its originating issue into a ticket or its acceptance criteria ([What closes an issue](../../../docs/agents/workflow.md#what-closes-an-issue)).
 
 <local-ticket-template>
 

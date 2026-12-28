@@ -75,9 +75,10 @@ Closing an issue whose work is done is **not** one of them, except where the dai
 
 ## What closes an issue
 
-- **The issue a pull request implements** — merging closes it: the PR carries `Closes #<issue>` for that issue
-  alone (ADR 0126). No single PR can know that it is a spec's last one.
-- **A spec with tickets, and an originating issue whose spec is its sub-issue** — the daily run closes them
+- **What a pull request implements** — merging closes it: the PR carries `Closes #<issue>` for each issue it
+  implements itself, and for nothing else (ADR 0126). A ticket's PR implements only its ticket, since it cannot know that it is the
+  spec's last one; a spec built without tickets is closed by its own PR.
+- **A spec whose tickets had their own PRs, and an originating issue whose spec is its sub-issue** — the daily run closes them
   ([close-finished-parents.yml](../../.github/workflows/close-finished-parents.yml)): once every issue below an open
   issue is closed, it closes that issue, and its parent in the same run. It hands the issue to the human instead, with
   `needs-triage` and a comment naming the reason, when a sub-issue closed as anything but completed, or when the

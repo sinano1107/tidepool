@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decide, type Graphql, type Issue, MARKER, type Parent, planRun, readParents } from "../scripts/close-finished-parents.js";
+import { applyPlan, decide, type Graphql, type Issue, MARKER, type Parent, planRun, readParents } from "../scripts/close-finished-parents.js";
 
 const issue = (number: number, fields: Partial<Issue> = {}): Issue => ({
   id: `I_${number}`,
@@ -137,13 +137,15 @@ describe("reading the issues", () => {
   ];
 
   it("reads every open issue that has sub-issues, over all the pages", () => {
-    expect(planned(github(FAMILY))).toEqual({
-      plan: [
-        ["o/r#2", "close"],
-        ["o/r#1", "close"],
-      ],
-      unreadable: [],
-    });
+    const tickets = [3, 4, 5].map((number) => ({ ref: `o/r#${number}`, closed: true, stateReason: "COMPLETED", firstClosedAt: `2026-12-0${number}T00:00:00Z`, subIssues: [] }));
+    const spec = { ref: "o/r#2", closed: false, labels: ["ready-for-agent"], subIssues: tickets };
+    const { parents, unreadable } = readParents(github(FAMILY));
+    expect(parents).toHaveLength(2);
+    expect(parents).toMatchObject([
+      { ref: "o/r#1", subIssues: [spec], comments: [{ createdAt: "2026-11-01T00:00:00Z" }] },
+      { ...spec, comments: [] },
+    ]);
+    expect(unreadable).toEqual([]);
   });
 
   it.each<[string, (field: string, number: number, page: { totalCount: number; nodes: unknown[] }) => object, string[]]>([
@@ -153,7 +155,7 @@ describe("reading the issues", () => {
     [
       "a page that fails",
       (field, number, page) => {
-        if (field === "comments" && number === 2) throw new Error("502");
+        if (field === "comments" && number === 2) throw new Error("gh api graphql:\nHTTP 502");
         return page;
       },
       ["o/r#2"],
@@ -163,6 +165,14 @@ describe("reading the issues", () => {
     const { plan, unreadable } = planned(github([...FAMILY, ...others], (field, number, page) => ({ ...page, ...answer(field, number, page) })));
     expect(plan.filter(([, action]) => action !== "nothing")).toEqual([["o/r#6", "close"]]);
     expect(unreadable.map((line) => line.split(":")[0]).sort()).toEqual(refs);
+  });
+
+  it("gives the whole reason on the unreadable issue's own line", () => {
+    const failing = github(FAMILY, (field, number, page) => {
+      if (field === "comments" && number === 2) throw new Error("gh api graphql:\nHTTP 502");
+      return page;
+    });
+    expect(planned(failing).unreadable).toEqual(["o/r#2: gh api graphql: HTTP 502"]);
   });
 
   it("does not count the run's own comments as newer ones, and counts every other", () => {
@@ -176,5 +186,56 @@ describe("reading the issues", () => {
     const family: Stored[] = [{ number: 1, comments: [said("2026-12-02T00:00:00Z")] }, { number: 2, under: 1, closed: "2026-12-01T00:00:00Z" }];
     const withoutEvents = github(family, (_field, _number, page) => ({ ...page, nodes: page.nodes.map((node) => ({ ...(node as object), timelineItems: { nodes: [] } })) }));
     expect(planned(withoutEvents).plan).toEqual([["o/r#1", "hand over"]]);
+  });
+});
+
+describe("carrying out the plan", () => {
+  const spec = parent(2, [closed(3, "2026-12-01T00:00:00Z")]);
+  const origin = parent(1, [spec]);
+  /** The `gh` commands run for `parents`, a comment as its command and body. */
+  const calls = (parents: Parent[], fails = "") => {
+    const made: string[] = [];
+    const run = () =>
+      applyPlan(planRun(parents), (args, input) => {
+        made.push(args.join(" ") + (input ? `\n${input}` : ""));
+        if (fails && args.join(" ").startsWith(fails)) throw new Error("HTTP 502");
+        return "";
+      });
+    return { made, run };
+  };
+
+  it("comments with the reason and the marker, then closes as completed", () => {
+    const { made, run } = calls([spec]);
+    run();
+    expect(made).toEqual([expect.stringMatching(/^issue comment 2 --body-file -\n.*#3/s), "issue close 2 --reason completed"]);
+    expect(made[0]).toContain(MARKER);
+  });
+
+  it("comments, then moves the labels it hands over with, removing only those present", () => {
+    const labelled = (number: number, labels: string[]) => parent(number, [closed(9, "2026-12-01T00:00:00Z", { stateReason: "NOT_PLANNED" })], { labels });
+    const { made, run } = calls([labelled(5, ["bug", "ready-for-agent"]), labelled(6, ["auto-triaged", "ready-for-agent"]), labelled(7, ["bug"])]);
+    run();
+    expect(made).toEqual([
+      expect.stringMatching(/^issue comment 5 --body-file -\n.*#9/s),
+      "issue edit 5 --add-label needs-triage --remove-label ready-for-agent",
+      expect.stringMatching(/^issue comment 6 /),
+      "issue edit 6 --add-label needs-triage --remove-label auto-triaged --remove-label ready-for-agent",
+      expect.stringMatching(/^issue comment 7 /),
+      "issue edit 7 --add-label needs-triage",
+    ]);
+    expect(made[0]).toContain(MARKER);
+  });
+
+  it("makes no call for a parent it does nothing to", () => {
+    const { made, run } = calls([parent(1, [issue(2)])]);
+    run();
+    expect(made).toEqual([]);
+  });
+
+  it.each(["issue comment 2", "issue close 2"])("stops before the ancestor when `gh %s` fails", (command) => {
+    const { made, run } = calls([origin, spec], command);
+    expect(run).toThrow("HTTP 502");
+    expect(made.filter((call) => call.includes(" 1 "))).toEqual([]);
+    expect(made.at(-1)).toMatch(new RegExp(`^${command}`));
   });
 });

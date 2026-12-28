@@ -1,7 +1,7 @@
 // #4256: 配下の issue が全部終わった親(spec、続いてその元の issue)を閉じる。.github/workflows/close-finished-parents.yml が1日1回走らせる。
 //   node scripts/close-finished-parents.ts [--write]
 // --write が無ければ、することを表示するだけ。npm ci 無しで node が直に走らせるので、型は消すだけで済む構文に限り、package を import しない。
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 
 export interface Issue {
   id: string;
@@ -23,22 +23,21 @@ export interface Decision {
 }
 const descendants = (issue: Issue): Issue[] => issue.subIssues.flatMap((sub) => [sub, ...descendants(sub)]);
 const SKIP_LABELS = ["needs-triage", "needs-info", "ready-for-human", "wayfinder:map"];
-const list = (refs: string[]) => refs.join(", ");
 
 export function decide(parent: Parent, closing: ReadonlySet<string> = new Set()): Decision {
   const label = parent.labels.find((name) => SKIP_LABELS.includes(name));
   if (label) return { action: "nothing", why: `${label} が付いている` };
   const open = descendants(parent).filter((issue) => !issue.closed && !closing.has(issue.id));
-  if (open.length > 0) return { action: "nothing", why: `配下に開いている issue がある: ${list(open.map((issue) => issue.ref))}` };
+  if (open.length > 0) return { action: "nothing", why: `配下に開いている issue がある: ${open.map((issue) => issue.ref).join(", ")}` };
   const notCompleted = parent.subIssues.filter((issue) => issue.closed && issue.stateReason !== "COMPLETED");
   const firstClose = descendants(parent).flatMap((issue) => issue.firstClosedAt ?? []).sort()[0];
   const newer = parent.comments.filter((comment) => firstClose !== undefined && comment.createdAt > firstClose);
   const reasons = [
-    ...(notCompleted.length > 0 ? [`完了以外で閉じた sub-issue がある: ${list(notCompleted.map((issue) => issue.ref))}`] : []),
-    ...(newer.length > 0 ? [`配下の issue が最初に閉じた時刻(${firstClose})より新しいコメントがある: ${list(newer.map((comment) => comment.url))}`] : []),
+    ...(notCompleted.length > 0 ? [`完了以外で閉じた sub-issue がある: ${notCompleted.map((issue) => issue.ref).join(", ")}`] : []),
+    ...(newer.length > 0 ? [`配下の issue が最初に閉じた時刻(${firstClose})より新しいコメントがある: ${newer.map((comment) => comment.url).join(", ")}`] : []),
   ];
   if (reasons.length > 0) return { action: "hand over", why: reasons.join("。") };
-  return { action: "close", why: `sub-issue が全部、完了で閉じた: ${list(parent.subIssues.map((issue) => issue.ref))}` };
+  return { action: "close", why: `sub-issue が全部、完了で閉じた: ${parent.subIssues.map((issue) => issue.ref).join(", ")}` };
 }
 
 /** 深いものから順に判断する。この run で閉じる issue は、祖先の判断では閉じたものと数える。 */
@@ -97,26 +96,28 @@ function readPages<T>(page: (after: Record<string, string>) => Connection<T>): {
   }
 }
 
+const refOf = (node: IssueNode) => `${node.repository.nameWithOwner}#${node.number}`;
 // 印は人間も引用でき、同じ bot はほかの workflow(macos.yml)のコメントも書くので、両方で見分ける
 const isOwn = ({ author, body }: CommentNode) => author?.__typename === "Bot" && author.login === "github-actions" && body.includes(MARKER);
 
 /** 開いていて sub-issue を持つ issue を、子孫とコメントごと読む。 */
 export function readParents(graphql: Graphql): { parents: Parent[]; unreadable: string[] } {
-  const readOf = <T>(id: string, field: string, fields: string, expected?: number): T[] => {
+  const readCompletely = <T>(id: string, field: string, fields: string, expected?: number): T[] => {
     const query = `query($id: ID!, $after: String) { node(id: $id) { ... on Issue { ${connection(field, "", fields)} } } }`;
     const { nodes, totalCount } = readPages<T>((after) => graphql<{ node: Record<string, Connection<T>> }>(query, { id, ...after }).node[field]!);
-    if (nodes.length !== (expected ?? totalCount) || nodes.length !== totalCount) throw new Error(`${field} の ${expected ?? totalCount} 件のうち ${nodes.length} 件しか読めない`);
+    // totalCount は一覧と一緒に、見えない issue を数え落としうる。sub-issue は、親が持つ数(expected)とも比べる
+    if (nodes.length !== totalCount || nodes.length !== (expected ?? totalCount)) throw new Error(`${field} を読み切れない(読めた数 ${nodes.length}、一覧の数 ${totalCount}、親が持つ数 ${expected ?? "なし"})`);
     return nodes;
   };
   const toIssue = (node: IssueNode): Issue => ({
     id: node.id,
     number: node.number,
-    ref: `${node.repository.nameWithOwner}#${node.number}`,
+    ref: refOf(node),
     closed: node.state === "CLOSED",
     stateReason: node.stateReason,
     firstClosedAt: node.timelineItems.nodes[0]?.createdAt ?? node.closedAt,
     labels: node.labels.nodes.map((label) => label.name),
-    subIssues: node.subIssuesSummary.total === 0 ? [] : readOf<IssueNode>(node.id, "subIssues", ISSUE_FIELDS, node.subIssuesSummary.total).map(toIssue),
+    subIssues: node.subIssuesSummary.total === 0 ? [] : readCompletely<IssueNode>(node.id, "subIssues", ISSUE_FIELDS, node.subIssuesSummary.total).map(toIssue),
   });
   const open = readPages<IssueNode>(
     (after) =>
@@ -129,17 +130,43 @@ export function readParents(graphql: Graphql): { parents: Parent[]; unreadable: 
   const unreadable: string[] = [];
   for (const node of open.filter((node) => node.subIssuesSummary.total > 0)) {
     try {
-      const comments = readOf<CommentNode>(node.id, "comments", "url createdAt body author { __typename login }");
+      const comments = readCompletely<CommentNode>(node.id, "comments", "url createdAt body author { __typename login }");
       parents.push({ ...toIssue(node), comments: comments.filter((comment) => !isOwn(comment)) });
     } catch (error) {
-      unreadable.push(`${node.repository.nameWithOwner}#${node.number}: ${String(error).split("\n")[0]}`);
+      unreadable.push(`${refOf(node)}: ${(error as Error).message.replace(/\s+/g, " ")}`);
     }
   }
   return { parents, unreadable };
 }
 
+type Gh = (args: string[], input?: string) => string;
+
+/**
+ * 計画を GitHub に書く。書き込みが1つでも失敗したら、例外で止まる —— 残した issue の祖先に手を付けない。
+ * コメントを先に書く: 途中で止まっても、次の実行は自分のコメントを数えず同じ判断をやり直す。
+ */
+export function applyPlan(plan: ReturnType<typeof planRun>, gh: Gh): void {
+  for (const { parent, action, why } of plan) {
+    const number = String(parent.number);
+    const comment = (text: string) => gh(["issue", "comment", number, "--body-file", "-"], `${text}\n\n${MARKER}\n`);
+    if (action === "close") {
+      comment(`配下の issue が全部終わったので閉じる。${why}。\n\n開き直すだけだと、次の日の実行がまた閉じる。残っていることは sub-issue にするか、コメントに書く。`);
+      gh(["issue", "close", number, "--reason", "completed"]);
+    } else if (action === "hand over") {
+      comment(`配下の issue は全部閉じたが、自動では閉じず \`needs-triage\` を付ける。${why}。\n\n残っていることが無ければ人間が閉じる。\`needs-triage\` を外すだけだと、次の日の実行がまた付ける。`);
+      const remove = parent.labels.filter((name) => name === "ready-for-agent" || name === "auto-triaged");
+      gh(["issue", "edit", number, "--add-label", "needs-triage", ...remove.flatMap((name) => ["--remove-label", name])]);
+    }
+  }
+}
+
 if (process.argv[1] === import.meta.filename) {
-  const gh = (args: string[], input?: string) => execFileSync("gh", args, { input, encoding: "utf8", maxBuffer: Infinity, stdio: ["pipe", "pipe", "inherit"] });
+  const gh: Gh = (args, input) => {
+    const run = spawnSync("gh", args, { input, encoding: "utf8", maxBuffer: Infinity });
+    if (run.error) throw run.error;
+    if (run.status !== 0) throw new Error(`gh ${args.slice(0, 3).join(" ")}: ${run.stderr.trim()}`);
+    return run.stdout;
+  };
   // {owner} と {repo} は gh が、GH_REPO か checkout の repo に置き換える
   const graphql: Graphql = (query, variables) =>
     JSON.parse(gh(["api", "graphql", "-f", `query=${query}`, ...Object.entries(variables).flatMap(([name, value]) => ["-F", `${name}=${value}`])])).data;
@@ -150,21 +177,5 @@ if (process.argv[1] === import.meta.filename) {
   for (const { parent, action, why } of plan) console.log(`${NAMES[action]} ${parent.ref}: ${why}`);
   for (const line of unreadable) console.log(`読み切れないので触らない ${line}`);
   if (unreadable.length > 0) process.exitCode = 1;
-
-  // 書き込みが1つでも失敗したら、例外で赤く止まる —— 残した issue の祖先に手を付けない。
-  // コメントを先に書く: 途中で止まっても、次の実行は自分のコメントを数えず同じ判断をやり直す。
-  if (process.argv.includes("--write")) {
-    for (const { parent, action, why } of plan) {
-      const number = String(parent.number);
-      const comment = (text: string) => gh(["issue", "comment", number, "--body-file", "-"], `${text}\n\n${MARKER}\n`);
-      if (action === "close") {
-        comment(`配下の issue が全部終わったので閉じる。${why}。\n\n開き直すだけだと、次の日の実行がまた閉じる。残っていることは sub-issue にするか、コメントに書く。`);
-        gh(["issue", "close", number, "--reason", "completed"]);
-      } else if (action === "hand over") {
-        comment(`配下の issue は全部閉じたが、自動では閉じず \`needs-triage\` を付ける。${why}。\n\n残っていることが無ければ人間が閉じる。\`needs-triage\` を外すだけだと、次の日の実行がまた付ける。`);
-        const remove = parent.labels.filter((name) => name === "ready-for-agent" || name === "auto-triaged");
-        gh(["issue", "edit", number, "--add-label", "needs-triage", ...remove.flatMap((name) => ["--remove-label", name])]);
-      }
-    }
-  }
+  if (process.argv.includes("--write")) applyPlan(plan, gh);
 }
