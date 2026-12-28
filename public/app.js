@@ -4534,6 +4534,8 @@ const stoppedResourceText = (waited) => {
       return `its session reached the board's limit on ${ALLOTMENT_COPY[waited.resource]}`;
     case "ghVersion":
       return "the board's gh is not the pinned version";
+    case "proxiedServer":
+      return `MCP server ${waited.server} cannot be used`;
   }
 };
 const UNREAD_USAGE_COPY = {
@@ -4634,12 +4636,30 @@ const waitedIssueText = (waited) => {
   const landing = task.landing_state ? LANDING_STATE_COPY[task.landing_state] : task.yet_to_land ? "waiting to land" : "nothing left to land";
   return `${repo}#${number} (done \xB7 ${landing}${task.yet_to_land ? "" : ", issue still open"})`;
 };
+const waitedServerText = (waited) => {
+  switch (waited.reason) {
+    case "not_configured":
+      return `MCP server ${waited.server} is not set up on this board`;
+    case "in_use":
+      return `MCP server ${waited.server} is in use by ${shortId(waited.task_id)}`;
+  }
+};
+const waitedServerDetail = (waited, chip) => {
+  switch (waited.reason) {
+    case "not_configured":
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for MCP server ", waited.server, ": this board has no URL for it, or not the host relay's secret. Set it up on the machine the board runs on.");
+    case "in_use":
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for ", chip(waited.task_id), ": it is using MCP server ", waited.server, ", which takes one task at a time.");
+  }
+};
 const waitedForText = (waited) => {
   switch (waited.kind) {
     case "question":
       return `${stoppedResourceText(waited)} ${needsAnswer(waited.question_id)}`;
     case "execution":
       return waitedExecutionText(waited);
+    case "mcp_server":
+      return waitedServerText(waited);
     case "github":
       return `GitHub cannot be read${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ""}`;
     case "root":
@@ -4663,6 +4683,8 @@ const waitedForDetail = (waiting, i, chip) => {
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for an answer to ", chip(waited.question_id), ": ", stoppedResourceText(waited), ".");
     case "execution":
       return waitedExecutionDetail(waited, chip);
+    case "mcp_server":
+      return waitedServerDetail(waited, chip);
     case "github":
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for GitHub: the board keeps failing to read it, and tries again by itself.", waited.question_id && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", chip(waited.question_id), " says since when."));
     case "root":

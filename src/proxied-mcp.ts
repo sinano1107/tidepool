@@ -10,9 +10,12 @@ import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { readRelaySecret } from "./host-relay.js";
+import { openQuarantineQuestion, openQuarantineQuestions, registerQuarantine } from "./quarantine.js";
 import { type AuthorityProfile, ownEntry, type ProxiedServerDefinition, UNCLASSIFIED_TOOL } from "./registry.js";
 import { effectiveAuthority, roleOfTask, withinCeiling } from "./role.js";
-import type { Task } from "./tasks.js";
+import { type ResourceStopDefaults, runningTaskIds, settleQuestionAsObserved, stopsHolding, type Task, type TaskStop } from "./tasks.js";
+import { tryReadAsync } from "./unattended-failure.js";
+import type { WaitedProxiedServer, WaitedQuestion } from "./wire-contract.js";
 
 /** 代理 MCP(GLOSSARY.md「代理 MCP」、ADR 0327): 盤面が自分の資格情報で上流の HTTP の MCP に繋ぎ、付与された tool だけを worker に見せる。
  *  worker の側の扉は mcp.ts の `createProxiedMcpRouter`。 */
@@ -48,11 +51,14 @@ export function readProxiedEndpoints(
     const tokens = readNamedValues(proxiedMcpTokensFile);
     const relays = [MAC_RELAY_ORIGIN, `http://127.0.0.1:${relayPort}`];
     return Object.fromEntries(
-      Object.entries(urls).map(([name, url]) => {
+      Object.entries(urls).flatMap(([name, url]) => {
         const parsed = URL.canParse(url) ? new URL(url) : undefined;
         if (!parsed || !/^https?:$/.test(parsed.protocol)) throw new Error(`${proxiedMcpFile}: the value of "${name}" is not an http(s) URL`);
-        const token = ownEntry(tokens, name) ?? (relays.includes(parsed.origin) && existsSync(hostRelaySecretFile) ? readRelaySecret(hostRelaySecretFile) : undefined);
-        return [name, { url, ...(token !== undefined && { token }) }];
+        const behindRelay = relays.includes(parsed.origin);
+        const token = ownEntry(tokens, name) ?? (behindRelay && existsSync(hostRelaySecretFile) ? readRelaySecret(hostRelaySecretFile) : undefined);
+        // ADR 0327 決定7: relay は secret の無い接続を必ず断るので、secret が無ければ故障でなく未設定
+        if (behindRelay && token === undefined) return [];
+        return [[name, { url, ...(token !== undefined && { token }) }]];
       }),
     );
   } catch (err) {
@@ -76,12 +82,12 @@ export interface ProxiedGrant {
 }
 
 /** その task の面に出る代理サーバと tool(ADR 0450 決定4・5): 付与 ∩ 外向きの上限 ∩ 役の上限。代理の扉の床と両 Harness の spawn が同じこれを読む。
- *  上流に無い tool の付与は見ない(#2715)。 */
+ *  上流に無い tool の付与は見ない —— サーバの故障として pickup が止める(`proxiedServerFault`)。 */
 export function proxiedMcpSurface(db: Db, task: Task, { requested, profile, servers, endpoints }: ProxiedMcpInputs): ProxiedGrant[] {
   const ceiling = effectiveAuthority(profile, roleOfTask(db, task)).proxied_mcp_ceiling;
   return Object.entries(requested ?? {}).flatMap(([server, granted]) => {
     const definition = ownEntry(servers, server);
-    // ADR 0327 決定7: URL の無いサーバはこの盤面に「無い」。#2715 が pickup の除外にするまでは、面に出さずに走る
+    // ADR 0327 決定7: URL の無いサーバはこの盤面に「無い」。pickup が行を外すので、ここに届くのは走り出した後に設定が消えたときだけ
     if (!definition || !Object.hasOwn(endpoints, server)) return [];
     // ADR 0327 決定3: 第三者のサーバは workspace の受容も要る。受容の欄は #2713 —— 書ける場所が無い間は、どの workspace も受容していない
     if (definition.operator === "third_party") return [];
@@ -89,6 +95,92 @@ export function proxiedMcpSurface(db: Db, task: Task, { requested, profile, serv
     return tools.length > 0 ? [{ server, tools }] : [];
   });
 }
+
+/** 付与・定義・上流の読み口。呼ぶたびに読み直す。Absent → registry の無い盤面で、代理サーバは無い。 */
+export interface ProxiedServerReads {
+  agentAdmin?: { list?: () => readonly { name: string; mcp?: Readonly<Record<string, readonly string[]>> }[] };
+  proxiedServers?: () => Record<string, ProxiedServerDefinition>;
+  proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
+}
+
+/** agent の付与を (agent, サーバ) ごとに。定義の無いサーバの付与は agent の Quarantine が持つ(ADR 0327 決定7)ので載せない。 */
+function proxiedGrants({ agentAdmin, proxiedServers }: ProxiedServerReads) {
+  const definitions = proxiedServers?.() ?? {};
+  if (Object.keys(definitions).length === 0) return [];
+  return (agentAdmin?.list?.() ?? []).flatMap(({ name: agent, mcp }) =>
+    Object.entries(mcp ?? {}).flatMap(([server, tools]) => {
+      const definition = ownEntry(definitions, server);
+      return definition ? [{ agent, server, tools, definition }] : [];
+    }),
+  );
+}
+
+/** 代理サーバが外す agent の停止(ADR 0327 決定7)を理由つきで。pickup の述語と待っている相手の一覧が、`quarantineStops` と並べて同じこれを読む。
+ *  面(`proxiedMcpSurface`)でなく付与で外す —— 外れるのは「付与された agent の行」。 */
+export function proxiedServerStops(db: Db, reads: ProxiedServerReads, defaults: ResourceStopDefaults): TaskStop<WaitedProxiedServer | WaitedQuestion>[] {
+  const grants = proxiedGrants(reads);
+  if (grants.length === 0) return [];
+  const endpoints = reads.proxiedEndpoints?.() ?? {};
+  const questions = openQuarantineQuestions(db, "proxiedServer");
+  // 走っている task が持つサーバも、行を外すのと同じ照合(`stopsHolding`)で引く
+  const byAgent = grants.map(({ agent, server }) => ({ scope: "agent" as const, name: agent, by: { server } }));
+  const holders = new Map(runningTaskIds(db).flatMap((id) => stopsHolding(db, id, byAgent, defaults).map(({ server }) => [server, id] as const)));
+  return grants.flatMap(({ agent, server, definition }) => {
+    const stop = (by: WaitedProxiedServer | WaitedQuestion) => ({ scope: "agent" as const, name: agent, by });
+    if (!Object.hasOwn(endpoints, server)) return [stop({ kind: "mcp_server", reason: "not_configured", server })];
+    const question_id = questions.get(server);
+    const holder = definition.shared ? undefined : holders.get(server);
+    return [
+      ...(question_id === undefined ? [] : [stop({ kind: "question", question_id, quarantine: "proxiedServer", server })]),
+      ...(holder === undefined ? [] : [stop({ kind: "mcp_server", reason: "in_use", server, task_id: holder })]),
+    ];
+  });
+}
+
+/** 故障の検査1回が上流を待つ上限。pickup と人間の回答がこれを待つ。 */
+const FAULT_CHECK_TIMEOUT_MS = 10_000;
+
+/** 設定済みの代理サーバの故障の理由 —— 届かないか、どれかの agent に付与した tool を上流が並べない(ADR 0327 決定7)。無ければ undefined。故障はサーバの
+ *  軸なので、付与は全 agent の分を見る。URL の無いサーバと誰にも付与していないサーバに故障は無い。 */
+export async function proxiedServerFault(reads: ProxiedServerReads, server: string): Promise<string | undefined> {
+  const endpoint = ownEntry(reads.proxiedEndpoints?.() ?? {}, server);
+  const grants = proxiedGrants(reads).filter((grant) => grant.server === server);
+  if (!endpoint || grants.length === 0) return undefined;
+  const read = await tryReadAsync("proxiedTools", () => listUpstreamTools(endpoint, AbortSignal.timeout(FAULT_CHECK_TIMEOUT_MS)));
+  if (!read.ok) return `the board cannot read the tools of the MCP server ${JSON.stringify(server)}: ${failureText(read.reason)}`;
+  const listed = new Set(read.value.map(({ name }) => name));
+  const missing = grants.flatMap(({ agent, tools }) => tools.filter((tool) => !listed.has(tool)).map((tool) => `${JSON.stringify(tool)} (granted to agent ${agent})`));
+  return missing.length === 0 ? undefined : `the MCP server ${JSON.stringify(server)} does not offer ${missing.join(", ")}`;
+}
+
+/** サーバを検査し、故障なら確認型 question を立てる(サーバごとに1枚)。故障していたかを返す。 */
+export async function stopFaultyProxiedServer(db: Db, reads: ProxiedServerReads, server: string, now: () => Date): Promise<boolean> {
+  const fault = await proxiedServerFault(reads, server);
+  if (fault !== undefined) registerQuarantine(db, "proxiedServer", server, fault, now());
+  return fault !== undefined;
+}
+
+/** `agent` に付与したサーバを全部検査する。1つでも故障していたかを返す。 */
+export async function stopFaultyServersOf(db: Db, reads: ProxiedServerReads, agent: string, now: () => Date): Promise<boolean> {
+  const servers = proxiedGrants(reads).flatMap((grant) => (grant.agent === agent ? [grant.server] : []));
+  return (await Promise.all(servers.map((server) => stopFaultyProxiedServer(db, reads, server, now)))).includes(true);
+}
+
+/** 故障の question が開いているサーバを検査し直し、戻っていれば回答なしで決着させる(ADR 0327 決定7)。 */
+export async function releaseRecoveredProxiedServers(db: Db, reads: ProxiedServerReads, now: () => Date): Promise<void> {
+  await Promise.all(
+    [...openQuarantineQuestions(db, "proxiedServer").keys()].map(async (server) => {
+      if ((await proxiedServerFault(reads, server!)) !== undefined) return;
+      // 検査を待つ間に、人間の回答が閉じていることがある
+      const open = openQuarantineQuestion(db, "proxiedServer", server);
+      if (open) settleQuestionAsObserved(db, open.id, { kind: "quarantine_released", quarantine: "proxiedServer", value: server }, now());
+    }),
+  );
+}
+
+/** 代理サーバの名前 → それを付与された agent の名前(直接 cancel の門が読む)。 */
+export const agentsGrantedServers = (reads: ProxiedServerReads) => (servers: string[]): string[] =>
+  proxiedGrants(reads).flatMap(({ agent, server }) => (servers.includes(server) ? [agent] : []));
 
 /** worker の設定に書く代理の URL —— 扉は Worker MCP と同じ listener の `/mcp/<server>`。帰属は Worker MCP と同じ `?task=`(合札に替わるときは
  *  両方が替わる、ADR 0439 決定7)。 */
@@ -229,7 +321,7 @@ export async function callUpstreamTool(
     signal,
   ).catch(({ message }: Error) => {
     db.prepare("UPDATE proxied_mcp_calls SET failure = ? WHERE id = ?").run(message, id);
-    // 上流の故障は worker に直せないが、session を回収する盤面の故障でもない(ADR 0442 決定3)—— 資源の停止にするのは #2715
+    // 上流の故障は worker に直せないが、session を回収する盤面の故障でもない(ADR 0442 決定3)—— 資源の停止にするのは扉(`stopFaultyProxiedServer`)
     throw new DomainError(`the call to the MCP server ${JSON.stringify(call.server)} failed: ${message}`);
   });
   // ADR 0442 決定3: この書き込みの失敗は盤面の故障なので、上流の失敗に混ぜず runner に回収させる

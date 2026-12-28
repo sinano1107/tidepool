@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { callUpstreamTool, listUpstreamTools, type ProxiedMcpInputs, proxiedMcpCalls, proxiedMcpSurface, readProxiedEndpoints } from "../src/proxied-mcp.js";
+import { agentsGrantedServers, callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedMcpInputs, proxiedMcpCalls, proxiedMcpSurface, proxiedServerFault, readProxiedEndpoints } from "../src/proxied-mcp.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { registerTask } from "../src/tasks.js";
 import { FakeClock } from "./fakes.js";
@@ -83,6 +83,11 @@ it("名前 → URL を家の設定から、資格情報を token の file から
   });
 });
 
+it("secret の無い host relay の URL は、この盤面に未設定のサーバとして読む(ADR 0327 決定7)", async () => {
+  const places = await home({ urls: "blender: http://host.lima.internal:4591/blender\nopen: https://open.example/mcp\n" });
+  expect(readProxiedEndpoints(places, 4600)).toEqual({ open: { url: "https://open.example/mcp" } });
+});
+
 it("設定の無い家は、どのサーバの URL も持たない", async () => {
   expect(readProxiedEndpoints(await home({}), 4592)).toEqual({});
 });
@@ -145,6 +150,39 @@ function calling(url: string, token?: string) {
   return { db, call, row: () => proxiedMcpCalls(db, taskId)[0]! };
 }
 const listing = (url: string, token?: string) => listUpstreamTools({ url, token }, new AbortController().signal);
+/** `agent` に blender の `tools` を付与した盤面の、blender の故障の理由。 */
+const faultOf = (endpoints: Record<string, ProxiedEndpoint>, grants: Record<string, string[]>) =>
+  proxiedServerFault(
+    {
+      agentAdmin: { list: () => Object.entries(grants).map(([name, tools]) => ({ name, mcp: { blender: tools } })) },
+      proxiedServers: () => ({ blender: { operator: "self", shared: true, tools: {} } }),
+      proxiedEndpoints: () => endpoints,
+    },
+    "blender",
+  );
+
+it("故障の理由は、上流が並べない tool を付与した agent ごとに全部名指す。全部並んでいれば故障は無い", async () => {
+  const url = await upstreamThat((res, id) => void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result: { tools: [{ name: "look" }] } })));
+  const fault = await faultOf({ blender: { url } }, { modeler: ["look", "render"], painter: ["paint"], deckhand: ["look"] });
+  for (const named of ["render", "modeler", "paint", "painter"]) expect(fault).toContain(named);
+  expect(fault).not.toContain("deckhand");
+  expect(await faultOf({ blender: { url } }, { deckhand: ["look"] })).toBeUndefined();
+});
+
+it("故障したサーバの停止は、そのサーバを付与された agent の名前へ写る(直接 cancel の門が読む)", () => {
+  const granted: { name: string; mcp?: Record<string, string[]> }[] = [{ name: "modeler", mcp: { blender: ["look"] } }, { name: "reader", mcp: { docs: ["search"] } }, { name: "deckhand" }];
+  const agents = agentsGrantedServers({
+    agentAdmin: { list: () => granted },
+    proxiedServers: () => ({ blender: { operator: "self", shared: true, tools: {} }, docs: { operator: "self", shared: true, tools: {} } }),
+  });
+  expect(agents(["blender"])).toEqual(["modeler"]);
+});
+
+it("URL の無いサーバと、誰にも付与していないサーバには、故障が無い", async () => {
+  expect(await faultOf({}, { modeler: ["render"] })).toBeUndefined();
+  expect(await faultOf({ blender: { url: "http://127.0.0.1:1/blender" } }, {})).toBeUndefined();
+});
+
 const errorOf = (promise: Promise<unknown>) => promise.then(() => undefined, (err: unknown) => err as Error);
 
 /** 失敗した呼び出しの、worker に返る文と記録の文。 */

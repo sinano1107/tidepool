@@ -823,6 +823,8 @@ export interface QuarantineCheckDeps {
   nestedDiscoveryProbe?: () => Promise<NestedDiscoveryProbeResult>;
   /** ADR 0331 決定8: Worker MCP 到達性の受理の実接続 probe(盤面が id を発行して撃つ形)。Absent → その回答は拒まれる。 */
   workerMcpReachability?: WorkerMcpReachabilityCheck;
+  /** ADR 0327 決定7: 代理サーバの故障の受理の検査 —— 故障の理由、戻っていれば undefined。Absent → その回答は拒まれる。 */
+  proxiedServerFault?: (server: string) => Promise<string | undefined>;
   /** ADR 0259 決定5: (codex, workspace) の組の検査。Absent → その組への回答は拒まれる。 */
   codexWorkspaceContainment?: CodexWorkspaceCheck;
   /** ADR 0266 決定3: 盤面の記録の器の dir —— 解放の検査はここへ一時ファイルを書いて消す。Absent → その確認への回答は拒まれる。 */
@@ -865,7 +867,7 @@ function checkoutArea({ containers }: Pick<QuarantineCheckDeps, "containers">): 
 /** 解除の門の map(ADR 0137 決定5)。材料が無い種類は map に載らず、その確認への
  *  回答は拒まれる —— 検証できないまま受理する経路は無い。 */
 export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
-  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, recheckProtectedBranchCi, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, recordDir, containers } = deps;
+  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, recheckProtectedBranchCi, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, proxiedServerFault, recordDir, containers } = deps;
   // modelProbes は下の `modelProbes &&` の内側でだけ呼ぶので、絞った型で受け取る
   const recheckRow = async (
     presentProbes: Partial<Record<Provider, ModelProbe>>,
@@ -1410,6 +1412,12 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       workerMcpReachability: async (value) => {
         const reachable = await workerMcpReachability(value as Harness);
         if (!reachable.available) throw new DomainError(`${value} Worker MCP reachability is still not established: ${reachable.reason}`);
+      },
+    }),
+    ...(proxiedServerFault && {
+      proxiedServer: async (value) => {
+        const fault = await proxiedServerFault(value!);
+        if (fault !== undefined) throw new DomainError(`the MCP server still cannot be used: ${fault}`);
       },
     }),
   };

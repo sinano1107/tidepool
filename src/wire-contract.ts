@@ -114,7 +114,8 @@ export type QuarantineSubject =
   | { quarantine: "skillInjection"; agent: string; workspace: string }
   | { quarantine: "workspaceDeclaration"; agent: string; workspace: string }
   | { quarantine: "workerAllotment"; resource: "memory" | "pids" | "disk" | "inodes" | "transcript" | "stderr" | "hook_ledger" | "subagent_ledger" | "tip" }
-  | { quarantine: "ghVersion" };
+  | { quarantine: "ghVersion" }
+  | { quarantine: "proxiedServer"; server: string };
 
 export type WaitedQuestion = { kind: "question"; question_id: string } & QuarantineSubject;
 
@@ -141,6 +142,10 @@ export type ProviderWait =
  *  まとめて並び、外れた理由の違う候補を持つ Provider は続けて2度現れる。 */
 export type WaitedExecution = { kind: "execution"; any_of: { provider: string; all_of: ProviderWait[] }[] };
 
+/** agent に付与された代理サーバを待っていること(ADR 0327 決定7): この盤面に URL か secret が無い / 単一 tenant のサーバを、走っている task `task_id` が持っている。
+ *  故障したサーバは `question` の側に並ぶ。 */
+export type WaitedProxiedServer = { kind: "mcp_server"; server: string } & ({ reason: "not_configured" } | { reason: "in_use"; task_id: string });
+
 /** 待っている相手の1件(ADR 0528 決定8 / ADR 0543 決定2)。`kind` は相手の種類。`root` は根(`task_id`)とその PR で、`reason` は事情 —— 帰り先の根の PR が盤面の外で
  *  閉じた(ADR 0265 決定6)か、人間がその着地を終えた(ADR 0399 決定6)か、解き手と path が重なり先に着地する(ADR 0482 決定7)。`overlap_resolver` の `task_id` は
  *  path が重なる先の解き手。`undelivered` は、出発点にまだ届いていない成果で、`task_id` は運ばれる側の task(保護ブランチから運ぶなら null)、`reason` は下の task の
@@ -151,6 +156,7 @@ export type WaitedExecution = { kind: "execution"; any_of: { provider: string; a
 export type WaitedFor =
   | WaitedQuestion
   | WaitedExecution
+  | WaitedProxiedServer
   | { kind: "github"; question_id: string | null }
   | { kind: "root"; reason: "pr_closed" | "landing_ended" | "overlap_landing"; task_id: string; pr_number: number }
   | { kind: "root"; reason: "overlap_resolver"; task_id: string }

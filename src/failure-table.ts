@@ -1203,6 +1203,8 @@ const PICKUP_READS = {
   },
   /** Comparing the declaration once more when the issue has answered: with no comparison to make, the answer stands. */
   issueDeclaration: counted({ kind: "copied", issue: 4091 }, "drift", "remoteMismatch"),
+  /** The tools a proxied MCP server lists. Unreadable is that server's fault. */
+  proxiedTools: untypedOnly({ kind: "decided", adr: "0327 決定7" }),
   /** The probe that tells an expired login from a usage panel that did not render. */
   authProbe: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The English view of the text the injection is looked up by. */

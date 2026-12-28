@@ -607,6 +607,25 @@ export const QUARANTINES = [
     }),
   },
   {
+    // 代理サーバの故障(GLOSSARY.md「代理 MCP」/ ADR 0327 決定7)。値はサーバの名前。止めるのは付与された agent の行で、付与を registry から読むので
+    // pickup と待っている相手の一覧は `proxiedServerStops`(proxied-mcp.ts)が導く
+    kind: "proxiedServer",
+    scope: "assignees",
+    prose: (server: string | null, reason: string): QuarantineProse => {
+      const title = `MCP server ${server} cannot be used`;
+      return {
+        title,
+        purpose:
+          `${endSentence(reason)} Tasks of every agent granted this server stay out of the slot until it can be used; other tasks keep running.\n\n` +
+          "Repair the server, or its URL or credential on the board. If a granted tool is gone for good, remove it from `mcp` in the agent's definition.\n\n" +
+          "The board checks the server again at each poll, and this question closes without an answer once the check passes. If you do not want to wait, " +
+          "answer: the board checks right then and accepts the answer only if the check passes.",
+        completion_criteria: `the board reaches MCP server ${server} and it offers every granted tool`,
+        question: [{ title, options: [CHECK_AGAIN_NOW], recommendation: CHECK_AGAIN_NOW }],
+      };
+    },
+  },
+  {
     // 値は `workspaceContainmentValue` の綴り。Harness 名として読む箇所(停止の読み口・Harness の文面と検査・resolver)は
     // `harnessContainment` の kind で引くので、この種類は混ざらない
     kind: "workspaceContainment",

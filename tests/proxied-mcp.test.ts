@@ -7,7 +7,7 @@ import type { AgentView } from "../src/agent-create.js";
 import { appendEvent } from "../src/events.js";
 import type { ProxiedEndpoint } from "../src/proxied-mcp.js";
 import type { AuthorityProfile } from "../src/registry.js";
-import { api, bootTidepool, callAsTask, HOUR, queueWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, callAsTask, HOUR, queueWork, servedQuarantineQuestion, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
 // 代理 MCP の盤面境界(ADR 0327): 代理の扉の面・拒否・転送・記録。どの tool が開くかの交わりは proxied-mcp-domain.test.ts、
 // 両 Harness の宣言は claude-worker.test.ts / codex-worker.test.ts が言う。
@@ -117,7 +117,7 @@ it("100 KB を大きく超える引数も、そのまま上流に届き、全文
   expect((await recorded(task.id)).map((row: { arguments: unknown }) => row.arguments)).toEqual([args]);
 });
 
-it("届かない上流の呼び出しは理由つきの tool の失敗になり、応答の無い行が残り、session は続く", async () => {
+it("届かない上流の呼び出しは理由つきの tool の失敗になり、応答の無い行とサーバの故障の question が残り、session は続く", async () => {
   const task = await runningTask({ url: "http://127.0.0.1:1/blender" });
   const client = await proxiedClient(task.id);
   const failed = await client.callTool({ name: "render", arguments: {} });
@@ -126,6 +126,7 @@ it("届かない上流の呼び出しは理由つきの tool の失敗になり�
   await client.close();
 
   expect(await recorded(task.id)).toEqual([expect.objectContaining({ tool: "render", response: null, failure: expect.any(String) })]);
+  expect(await servedQuarantineQuestion(t, "proxiedServer", "blender")).toBeDefined();
   expect((await callAsTask(t, task.id, "get_current_task", {})).isError).not.toBe(true);
 });
 

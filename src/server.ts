@@ -52,6 +52,7 @@ import { type ContainerRuntime, ProcessContainers } from "./process-container.js
 import type { ProfileAdmin } from "./profile-create.js";
 import { createProtectedBranchCiWatch } from "./protected-branch-ci.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
+import { type ProxiedServerReads, proxiedServerFault } from "./proxied-mcp.js";
 import { createNotificationTick, type PushClient } from "./push.js";
 import { allotmentOf, holdsLongLivedClaudeToken, openAllotmentStop, openQuarantineValues, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import { 
@@ -255,6 +256,8 @@ export interface ServerOptions {
   probeIds?: Set<string>;
   /** この盤面の代理 MCP の上流(ADR 0327 決定4)。Absent → どの代理サーバも未設定。 */
   proxiedEndpoints?: McpDeps["proxiedEndpoints"];
+  /** registry の代理サーバの定義(ADR 0327 決定4)。pickup と人間面が読む —— agent の verb の読みは `verbRegistryReads`。Absent → registry の無い盤面。 */
+  proxiedServers?: McpDeps["proxiedServers"];
   /** ADR 0186 決定3: Board call の口が呼び出しのたびに読む Harness の CLI の版の検査。
    *  **省略できない** —— 渡し忘れで版の門が開かないように。 */
   checkHarnessCliVersion: HarnessContainmentCheck;
@@ -730,6 +733,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     agentAdmin,
   };
   const issueContent = new IssueContentCache(db);
+  const proxied: ProxiedServerReads = { agentAdmin, proxiedServers: options.proxiedServers, proxiedEndpoints: options.proxiedEndpoints };
   const scheduler = startScheduler({
     db,
     clock: options.clock,
@@ -772,6 +776,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     githubAuth: options.githubAuth,
     boardState: placeBoardState,
     listAgents: agentAdmin?.list,
+    proxied,
     retrospectiveCalls,
     translationClient: options.translationClient,
     converge: () => landing.converge(),
@@ -835,6 +840,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     harnessContainment,
     nestedDiscoveryProbe: options.nestedDiscoveryProbe,
     workerMcpReachability,
+    proxiedServerFault: (server) => proxiedServerFault(proxied, server),
     codexWorkspaceContainment: options.codexWorkspaceContainment,
     recordDir: options.transcripts.dir,
     containers,
@@ -918,6 +924,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     boardState: placeBoardState,
     workspaceAdmin,
     agentAdmin,
+    proxiedServers: options.proxiedServers,
+    proxiedEndpoints: options.proxiedEndpoints,
     resolveAuthority: options.resolveAuthority,
     profileAdmin,
   };

@@ -62,7 +62,7 @@ import {
 } from "./memory.js";
 import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITION_RULE } from "./meta-review.js";
 import type { ProcessContainers } from "./process-container.js";
-import { callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface } from "./proxied-mcp.js";
+import { callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, stopFaultyProxiedServer } from "./proxied-mcp.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
@@ -2524,7 +2524,11 @@ export function createProxiedMcpRouter(deps: McpDeps): Router {
           ownEntry(endpoints, name)!,
           deps.clock,
           signal,
-        );
+        ).catch(async (err) => {
+          // ADR 0331 決定1: 走行中に観測した故障も、サーバの停止に登録する。上流が断っただけの呼び出しは検査が通るので立てない
+          await stopFaultyProxiedServer(deps.db, deps, name, () => deps.clock.now());
+          throw err;
+        });
       }),
     );
     return server;

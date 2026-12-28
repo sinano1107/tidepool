@@ -70,7 +70,7 @@ import {
   updateProfile,
 } from "./profile-create.js";
 import type { Provider } from "./provider.js";
-import type { ProxiedEndpoint } from "./proxied-mcp.js";
+import { agentsGrantedServers, type ProxiedEndpoint } from "./proxied-mcp.js";
 import { type VapidConfig, WebPushClient } from "./push.js";
 import {
   type AuthorityProfile,
@@ -457,6 +457,7 @@ function sharedRegistryReads(board: BoardComposition, db: Db, load: LoadRegistry
     isProtectedWorkspace: protectedWorkspaceChecker(board, load),
     listAgents: listAgentsResolver(board, load),
     taskExecutionCandidates: taskExecutionCandidatesResolver(board, db, load),
+    proxiedServers: board.registryDir ? () => load().proxiedServers : undefined,
   };
 }
 
@@ -465,7 +466,7 @@ function verbRegistryReads(board: BoardComposition, db: Db): ServerOptions["verb
   const source = registrySource(board);
   if (!source) return undefined;
   const load = () => loadRegistryForVerb(source);
-  return { ...sharedRegistryReads(board, db, load), agentAdmin: { list: () => agentViews(load()) }, proxiedServers: () => load().proxiedServers };
+  return { ...sharedRegistryReads(board, db, load), agentAdmin: { list: () => agentViews(load()) } };
 }
 
 /** ADR 0052 決定3 の宣言そのもの: registry clone を指す盤面(運用する盤面は常に家の中の clone を指す、ADR 0436 決定1)は
@@ -896,6 +897,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
   const github = board.githubAuth && new GhCliClient(board.githubAuth);
   const reads = sharedRegistryReads(board, db, () => loadBoardRegistry(board, db));
   const workspace = bootWorkspace(reads.resolveWorkspace);
+  const agents = agentAdmin(board, db, registry);
   return {
     db,
     credential: board.credential,
@@ -911,7 +913,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     github,
     // ADR 0402 決定3: 設定の扉の gh も「gh の版」の信号を通す(scheduler・着地・人間の verb の分は startServer が包む)
     workspaceAdmin: workspaceAdmin(board, github && withGhVersionQuarantine(github, db, board.clock), db, registry),
-    agentAdmin: agentAdmin(board, db, registry),
+    agentAdmin: agents,
     profileAdmin: profileAdmin(board, db, registry),
     agentDefinitionFailure: agentDefinitionFailureChecker(board, db),
     // pass the provider itself, not a boot-time snapshot: the register screen's
@@ -940,6 +942,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
       harnessContainment: agentsUsingHarnessesResolver(board, db),
       harnessContainmentUnobservable: agentsUsingHarnessesResolver(board, db),
       workerMcpReachability: agentsUsingHarnessesResolver(board, db),
+      proxiedServer: agentsGrantedServers({ agentAdmin: agents, proxiedServers: reads.proxiedServers }),
     },
     credentialAbsence: {
       moonshot: () => moonshotKeyAbsence(board.moonshotApiKeyFile),

@@ -316,8 +316,16 @@ call. It takes four settings. The first two are files on the registry's `main`, 
 
 The board reads these again at every session, with no restart. A session gets a tool only when the agent's authority profile
 allows it too (`outward_ceiling`), and a review gets only `read` and `external_append` tools. The tools of a `third_party` server
-reach no session yet, and neither does a server with no address on this board. If one of the two board files cannot be used, the
-board runs without any of these servers and says why in its journal.
+reach no session yet.
+
+Every task of an agent waits while one of the agent's servers cannot be used, and its row in the queue says which:
+
+- The server has no address on this board. Add it, and the next pickup sees it. If one of the two board files cannot be used, no
+  server has an address, and the journal says why.
+- The board cannot reach the server, or the server does not offer a tool you named. The board asks one question about the server.
+  It closes by itself once the server works again, or answer it to have the board check right away.
+- Another running task is using the server. A server takes one task at a time unless its definition says `shared: true`; say so only
+  for a server that keeps nothing from one task that another could see.
 
 ## Checklist
 
