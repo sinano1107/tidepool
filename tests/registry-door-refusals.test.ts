@@ -92,6 +92,16 @@ it.each([
   expect(await toolRefusal(tool, args)).toBe(text);
 });
 
+// 削除の扉は管理MCP に無い(ADR 0088)。種類が届いたときの返し方だけを言う
+it.each([
+  ["塞がっている削除", new DeletionBlockedError("agent", "tako", [{ code: "board_default" }]), 'agent "tako" cannot be deleted: it is the board\'s default'],
+  ["削除の確認", new DeletionConfirmationRequiredError("agent", "tako"), 'registry upstream error: deleting agent "tako" requires human confirmation'],
+])("管理MCP: %s の返し方", async (_kind, err, text) => {
+  t = await bootRefusing(err);
+
+  expect(await toolRefusal("create_agent", agentArgs)).toBe(text);
+});
+
 // 本物の扉が投げる型で確かめる
 it.each(["create_agent", "update_agent"])("管理MCP: %s は知らない authority profile の拒否を文のまま返す", async (tool) => {
   const registry = { dir: await makeRegistry(), mode: "purely-local" as const, homeId: TEST_BOARD_HOME };

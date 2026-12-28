@@ -223,6 +223,7 @@ import {
   remoteBranchSha,
   type WorkspaceEntry,
 } from "./registry.js";
+import { REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
@@ -400,6 +401,7 @@ export function workspacesBaseDirSource(configured: string | undefined): Workspa
 /** A task's `workspace` (or the board's default) names a workspace absent
  *  from the registry — registry drift (issue #26). */
 export class UnknownWorkspaceError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "notFound";
   static readonly [FAILURE_FAMILY]: FailureFamily = "drift";
   /** `registry`: 名前を引いた registry —— B9 の文が削除の扉の commit を探す先(ADR 0401 決定5)。 */
   constructor(public readonly workspaceName: string, public readonly registry?: Pick<RegistrySource, "dir" | "mode">) {

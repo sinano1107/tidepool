@@ -5,6 +5,7 @@ import { assertRegistryBelongs } from "./belonging-mark.js";
 import { git, gitAnswers, gitStatus } from "./git.js";
 import { authedPush, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth } from "./github-auth.js";
 import { REGISTRY_BRANCH, type RegistrySource, refreshRegistry, registryRef } from "./registry.js";
+import { type AsksConfirmation, type Confirmation, REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import type { LandingEndingTask } from "./wire-contract.js";
 
 /** ADR 0052 決定4: registry 書き込みの入口の fetch は致命 — fetch できなければ
@@ -47,11 +48,16 @@ export async function refreshRegistryForWrite(
  *  である —— 資源ごとの説明は WebUI 側の文言が持つ。 */
 type DeletionResource = "agent" | "workspace" | "profile";
 
-export class DeletionConfirmationRequiredError extends Error {
+export class DeletionConfirmationRequiredError extends Error implements AsksConfirmation {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "confirmationRequired";
   /** workspace の削除だけ: 通すと着地が終わる task(ADR 0421 決定1)。 */
   constructor(resource: DeletionResource, resourceName: string, readonly landingEnds?: LandingEndingTask[]) {
     super(`deleting ${resource} "${resourceName}" requires human confirmation`);
     this.name = "DeletionConfirmationRequiredError";
+  }
+
+  get confirmation(): Confirmation {
+    return { of: "deletion", landingEnds: this.landingEnds };
   }
 }
 
@@ -74,6 +80,7 @@ export type DeletionBlockedReason =
   | { code: "referenced_by_agents"; agents: string[] };
 
 export class DeletionBlockedError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "blocked";
   constructor(
     resource: DeletionResource,
     resourceName: string,

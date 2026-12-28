@@ -2,11 +2,6 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Router } from "express";
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
-import {
-  AgentConfirmationRequiredError,
-  BuiltInAgentNotEditableError,
-  InvalidAgentIconError,
-} from "./agent-create.js";
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { definitionsOf, withDefinitions } from "./board-terms.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
@@ -81,21 +76,14 @@ import {
 } from "./meta-review.js";
 import { GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import { ProfileConfirmationRequiredError } from "./profile-create.js";
 import {
   authorityProfileSchema,
-  InvalidAgentDefinitionError,
-  InvalidAgentNameError,
   InvalidAllowedDomainError,
-  InvalidAuthorityProfileNameError,
   InvalidReviewAllowedCommandError,
-  InvalidSkillAllowlistError,
   InvalidWorkspaceNameError,
   isBuiltInAgentName,
-  UnknownAgentError,
-  UnknownAuthorityProfileError,
 } from "./registry.js";
-import { RegistryUnreadableError } from "./registry-unreadable.js";
+import { registryDoorRefusalOf } from "./registry-door-refusal.js";
 import { RepoAccessMissingError, RepoCredentialError } from "./repo-access.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, type ReadPosition, readNext } from "./response-budget.js";
@@ -106,7 +94,7 @@ import {
   getTask,
   type Unstored,
 } from "./tasks.js";
-import { UnknownWorkspaceError, WorkspaceRepoMismatchError } from "./workspace.js";
+import { WorkspaceRepoMismatchError } from "./workspace.js";
 import {
   BoardNamedProtectedBranchError,
   BoardStateOverlapError,
@@ -164,8 +152,23 @@ const agentFieldsSchema = z.object({
   instruction_maintainer: z.boolean().optional(),
 });
 
-/** Maps the WebUI's registry failure taxonomy to MCP tool errors. */
+/** ADR 0088: 危険な値の確認は WebUI 専用の扉 — 管理MCP に確認引数は無いので、この門はここでは絶対に開けない。理由コードを畳まず、案内だけ乗せる。 */
+const dangerousValuesToolError = (reasons: string[]) =>
+  toolError(`dangerous values (${reasons.join(", ")}) require human confirmation; confirm and save this in the WebUI's settings screen.`);
+
+/** Maps a registry door's failure to a tool error by the kind it names (ADR 0538 決定1). A kind that no door here can meet, such as the
+ *  confirmation of a deletion, reads like a failure that names none. */
 function registryToolError(err: unknown) {
+  const refusal = registryDoorRefusalOf(err);
+  switch (refusal?.kind) {
+    case "correctable":
+    case "notFound":
+    case "blocked":
+    case "registryUnreadable":
+      return toolError(refusal.message);
+    case "confirmationRequired":
+      if (refusal.confirmation.of === "dangerousValues") return dangerousValuesToolError(refusal.confirmation.reasons);
+  }
   if (err instanceof GitHubIdentityMissingError) return toolError(`registry configuration missing: ${err.message}`);
   if (
     err instanceof InvalidWorkspaceNameError ||
@@ -181,7 +184,6 @@ function registryToolError(err: unknown) {
     err instanceof NoOwnGitDirError ||
     // ADR 0411 決定5: `git fetch --unshallow` の後に出し直せば通る
     err instanceof ShallowRepositoryError ||
-    err instanceof UnknownWorkspaceError ||
     err instanceof WorkspaceRegistryUnprotectError ||
     err instanceof WorkspaceAlreadyPublishedError ||
     err instanceof WorkspaceRepoMismatchError ||
@@ -190,31 +192,13 @@ function registryToolError(err: unknown) {
     err instanceof ProtectedBranchMissingError ||
     // ADR 0427 決定3: 直すのは手元の checkout の ref で、上流の失敗ではない
     err instanceof UnreadableRefError ||
-    err instanceof InvalidAgentNameError ||
-    err instanceof UnknownAgentError ||
-    // ADR 0117 決定2 の「組み込みは編集できない」—— 入口の拒否であって上流の失敗
-    // ではないので、`registry upstream error` の器に落としてはいけない
-    err instanceof BuiltInAgentNotEditableError ||
-    err instanceof UnknownAuthorityProfileError ||
-    err instanceof InvalidAgentIconError ||
-    err instanceof InvalidSkillAllowlistError ||
-    err instanceof InvalidAgentDefinitionError ||
     err instanceof InvalidReviewAllowedCommandError ||
     err instanceof InvalidAllowedDomainError ||
-    err instanceof HeadRepoRejectedError ||
-    err instanceof InvalidAuthorityProfileNameError ||
-    // ADR 0403 決定5: 読めない registry は盤面の止まり(文が名指す)で、上流の失敗ではない
-    err instanceof RegistryUnreadableError
+    err instanceof HeadRepoRejectedError
   ) {
     return toolError(err.message);
   }
-  // ADR 0088: 危険な値の確認は WebUI 専用の扉 — 管理MCP に確認引数は無いので、
-  // この門はここでは絶対に開けない。理由コードを畳まず、案内だけ乗せる。
-  if (err instanceof WorkspaceConfirmationRequiredError || err instanceof ProfileConfirmationRequiredError || err instanceof AgentConfirmationRequiredError) {
-    return toolError(
-      `dangerous values (${err.reasons.join(", ")}) require human confirmation; confirm and save this in the WebUI's settings screen.`,
-    );
-  }
+  if (err instanceof WorkspaceConfirmationRequiredError) return dangerousValuesToolError(err.reasons);
   return toolError(`registry upstream error: ${err instanceof Error ? err.message : String(err)}`);
 }
 
