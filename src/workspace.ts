@@ -1158,10 +1158,9 @@ const noSharedHistoryWork = (forkSource: string, entries: UnhideableEntry[]) =>
 /** ADR 0491 決定3: 完了の門が拒む entry の判定 —— 完了の門と門の無い解放が呼ぶ1つ。名前の場所に着いた `tip` を盤面の git で記録だけ読む
  *  (ADR 0357 決定1 / ADR 0360 決定1)。`.claude` の形は tip の tree だけを読み(ADR 0360 決定4 —— 受け継いだ形でも当たる、#4576)、
  *  人間しか書けない path と gitlink は task の差分の始点からの差分で判じる(ADR 0362 決定2 / ADR 0365 決定2 / ADR 0479 決定4)。始点が取れなければ
- *  差分は読まない。fork 元を解けなければ(帰り先の無い系譜)解く手の失敗をそのまま投げる。ADR 0494 決定1: 4つ目の軸の入れ子の repo は
- *  worktree の読み `unrecordableNested` が答え、記録の軸が当たらなかったときだけ読む —— 門の無い解放は渡さない(入れ子の worktree は門が拒む entry
- *  でなく取り置きの別の項目で、解放はどの枝でも同じ読みで取り置く —— ADR 0494 決定3)。 */
-function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string, unrecordableNested?: () => string[]): EntryJudgement {
+ *  差分は読まない。fork 元を解けなければ(帰り先の無い系譜)解く手の失敗をそのまま投げる。ADR 0494 決定1 の入れ子の repo は worktree の読みなので
+ *  ここでは判じない —— 門が記録の判定の後に読み、解放は取り置きの別の項目として読む(ADR 0494 決定3)。 */
+function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string): EntryJudgement {
   const shapes = unhideableEntries(named, tip);
   const { forkSource, start } = taskDiff(db, named, task, now, tip);
   const values = resolverValuesOf(db, task.id);
@@ -1181,7 +1180,6 @@ function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => D
   // ADR 0498 決定2・3: 節の宣言の壊れは書き手の task に返す —— Interview の root の面接室は出題の時点の検査が受け持つ
   const sections = task.type === "interview" ? undefined : ownWithheldSectionsMismatch(named, judged, writtenByTask);
   if (sections !== undefined) entries.push({ axis: "withheld_sections", path: WORKER_INSTRUCTIONS_PATH, reason: sections });
-  if (entries.length === 0 && unrecordableNested) entries.push(...unrecordableNested().map((path) => ({ axis: "nested_repo" as const, path })));
   const refused: RefusedWork = { kind: "diff", start, entries };
   const [refusal] = refusals(refused);
   return refusal ? { forkSource, refused, refusal } : { forkSource, refused, judged };
@@ -1981,8 +1979,7 @@ export function acceptWorkerTip(db: Db, place: RunPlace, taskId: string, now: Da
       // 消したと読まれ、人間しか書けない path の誤った拒否になる)
       const lacking = resolverTipRefusal(db, namedPlace, taskId, tip);
       if (lacking) throw new DomainError(describeRefusal(lacking, verb));
-      // ADR 0494 決定1: 入れ子の repo は門の status の読みより先に拒む —— 数えた path を status は読まない
-      const { refusal, judged, forkSource } = refusedEntries(db, namedPlace, getTask(db, taskId)!, () => now, tip, () => unrecordableNestedRepos(place, read));
+      const { refusal, judged, forkSource } = refusedEntries(db, namedPlace, getTask(db, taskId)!, () => now, tip);
       if (refusal?.axis === "no_shared_history") {
         // ADR 0424 決定1・2 / ADR 0411 決定1: 今の fork 元は checkout に無いことがある —— 最新の pickup が checkout に書いた始点へ積み直させ、
         // 始点が無ければ worker に直す手が無いので回収へ落とす(DomainError でない throw)。解き手の始点は記録した2つの値から作るので、引き渡しは来ない
@@ -1996,6 +1993,9 @@ export function acceptWorkerTip(db: Db, place: RunPlace, taskId: string, now: Da
         const violations = ownSkillKeyViolations(namedPlace.path, judged, (paths) => pathsWrittenByTask(db, namedPlace, getTask(db, taskId)!, tip, paths));
         if (violations.length > 0) throw new DomainError(describeRefusal({ axis: "skill_keys", violations }, verb));
       }
+      // ADR 0494 決定1: 入れ子の repo は、記録の軸が当たらなかったときだけ読み、門の status の読みより先に拒む —— 数えた path を status は読まない
+      const nested = unrecordableNestedRepos(place, read);
+      if (nested.length > 0) throw new DomainError(describeRefusal({ axis: "nested_repo", paths: nested }, verb));
       if (reason === "conflict_handoff") {
         const { untrusted } = judgeIntakeInstructions(db, namedPlace, namedPlace.path, tip, [judged.base], judged.delta, false);
         if (untrusted.length > 0) {

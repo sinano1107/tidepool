@@ -13,10 +13,10 @@ export type UnhideableEntry = { axis: "unhideable_claude" } & NonNullable<Record
 /** 門が拒む entry —— 軸と path。人間しか書けない path(ADR 0362 決定2)と gitlink(ADR 0365 決定2)は task の差分の始点からの差分で当たる。
  *  skill の名前の重なり(ADR 0498 決定6)は、始点に無く tip にある重なりを task 自身の commit が書いたとき、重なった entry の path で当たる。
  *  worker に届けない節の宣言(ADR 0498 決定2)は、始点で合い tip で合わない宣言を task 自身の commit が壊したとき、宣言の path と合わない理由で当たる。
- *  記録が持てない入れ子の repo(ADR 0494 決定1)は worktree で当たる。 */
+ *  記録が持てない入れ子の repo(ADR 0494 決定1)は worktree で当たるので、ここには載らず `Refusal` だけが持つ。 */
 export type RefusedEntry =
   | UnhideableEntry
-  | { axis: "human_only" | "gitlink" | "skill_name_overlap" | "nested_repo"; path: string }
+  | { axis: "human_only" | "gitlink" | "skill_name_overlap"; path: string }
   | { axis: "withheld_sections"; path: string; reason: string };
 
 /** 判定の3つの形: 始点が取れて差分を読んだ(`diff`)、fork 元と履歴を共有しない(`no_shared_history`)、fork 元を解けない(`unresolved_start` ——
@@ -40,7 +40,7 @@ export type Refusal =
   | { axis: "skill_name_overlap" | "nested_repo"; paths: string[] }
   | { axis: "withheld_sections"; reason: string };
 
-/** 判定の当たりを門の順(`.claude` の形 → 始点 → 人間しか書けない path → gitlink → skill の名前の重なり → 節の宣言 → 入れ子の repo)に。始点の無い形は必ず当たる。 */
+/** 判定の当たりを門の順(`.claude` の形 → 始点 → 人間しか書けない path → gitlink → skill の名前の重なり → 節の宣言)に。始点の無い形は必ず当たる。 */
 export function refusals(work: Exclude<RefusedWork, { kind: "diff" }>): [Refusal, ...Refusal[]];
 export function refusals(work: RefusedWork): Refusal[];
 export function refusals(work: RefusedWork): Refusal[] {
@@ -50,13 +50,13 @@ export function refusals(work: RefusedWork): Refusal[] {
   if (work.kind === "unresolved_start") return [...shapes, { axis: "unresolved_start", reason: work.reason }];
   const { start, entries } = work;
   // 差分の軸(人間しか書けない path・gitlink)は始点を名指し、残りは path の束だけ
-  const pathsOn = (axis: "human_only" | "gitlink" | "skill_name_overlap" | "nested_repo"): Refusal[] => {
+  const pathsOn = (axis: "human_only" | "gitlink" | "skill_name_overlap"): Refusal[] => {
     const paths = entries.filter((entry) => entry.axis === axis).map(({ path }) => path);
     if (paths.length === 0) return [];
     return [axis === "human_only" || axis === "gitlink" ? { axis, start, paths } : { axis, paths }];
   };
   const sections = entries.flatMap((entry): Refusal[] => (entry.axis === "withheld_sections" ? [{ axis: entry.axis, reason: entry.reason }] : []));
-  return [...shapes, ...pathsOn("human_only"), ...pathsOn("gitlink"), ...pathsOn("skill_name_overlap"), ...sections, ...pathsOn("nested_repo")];
+  return [...shapes, ...pathsOn("human_only"), ...pathsOn("gitlink"), ...pathsOn("skill_name_overlap"), ...sections];
 }
 
 /** ADR 0491 決定5: 当たりを名指す事実(`fact`)と直し方(`fix`)—— 事実は完了の門の拒否と取り置きの読み手(question・次の pickup の注入)が
