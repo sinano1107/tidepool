@@ -53,9 +53,11 @@ import {
 import { INSTRUCTION_STOP_POLICY, type InstructionStop, reassignableMaintainersText } from "./instruction-files.js";
 import {
   instructionReassignText,
+  instructionRejectedChildText,
   instructionReworkText,
   lastTrustedVersions,
   maintainerNames,
+  pendingInstructionsTrusted,
   recordHumanTaskInstructions,
   recordInstructionTrust,
   resolverInstructionReworkText,
@@ -162,6 +164,7 @@ import {
   QuestionClosedError,
   type RecipientRegistry,
   type RegisterTaskInput,
+  registerChildrenOfTrustedInstructions,
   registerFailureQuestion,
   registerTask,
   resolverMarkOf,
@@ -1424,6 +1427,15 @@ function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<Effective
   }
 }
 
+/** 回答が読む指示の保守役の名前。registry が読めなければ回答を拒む(question は開いたまま)。 */
+function maintainersForAnswer(deps: SubmitAnswerDeps): ReadonlySet<string> {
+  try {
+    return maintainerNames(deps.agentAdmin?.list?.() ?? []);
+  } catch (err) {
+    throw new DomainError(`the registry could not be read to tell instruction maintainers apart: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** ADR 0454 決定3: approve が同じ workspace の同じ (path, commit) の止まりも通す —— 今の記録でどの entry も信頼できる開いた承認 question を、
  *  人間の回答としてではなく盤面の観測として閉じ(通した approve の question を刻む)、①なら止めた完了を通す。②③は閉じるだけで、task は次の
  *  pickup で spawn する。tip が動いた止まりは閉じて次の検査に戻す。question ごとに1つの transaction。 */
@@ -2172,6 +2184,7 @@ export async function submitAnswer(
       return undefined;
     }
   };
+  const registerTrustedChildren = () => registerChildrenOfTrustedInstructions(deps.db, task.id, (files) => pendingInstructionsTrusted(deps.db, files), deps, now(), origin);
   try {
     // 回答を記録する前に済ませる種類ごとの副作用。種類は1つなので順は互いに独立
     switch (kind.kind) {
@@ -2542,12 +2555,7 @@ export async function submitAnswer(
         // registry の読みより先に —— registry が読めなくても、動いた tip の question を開いたままにしない
         const tip = orHumanWorkRefusal(named, () => taskBranchTip(named, stop.task_id));
         if (tip !== stop.tip) returnMovedInstructionStop(deps, task, tip, now);
-        let maintainers: ReadonlySet<string>;
-        try {
-          maintainers = maintainerNames(deps.agentAdmin?.list?.() ?? []);
-        } catch (err) {
-          throw new DomainError(`the registry could not be read to tell instruction maintainers apart: ${err instanceof Error ? err.message : String(err)}`);
-        }
+        const maintainers = maintainersForAnswer(deps);
         if (answers[0] === "approve" && (stop.entries.length === 0 || stop.entries.some(({ commit }) => !commit))) {
           throw new DomainError("this question lacks a writer commit for the instructions it shows. Answer rework so the board can check the instructions again.");
         }
@@ -2582,19 +2590,43 @@ export async function submitAnswer(
           });
         };
         // ①は approve と revert and continue で完了を通す。②③は何も完了させない —— 回答が task を先頭へ戻し、次の pickup で spawn する
-        if (policy.completes && answers[0] !== "rework") {
-          afterAnswer = () => passStoppedCompletion(deps.db, named, stop, answeredTip, now);
-        }
+        afterAnswer = () => {
+          if (policy.completes && answers[0] !== "rework") passStoppedCompletion(deps.db, named, stop, answeredTip, now);
+          if (answers[0] === "approve") registerTrustedChildren();
+        };
         afterCommit = () => {
           if (answers[0] === "approve") settleApprovedInstructionStops(deps.db, named, task.id, stop.entries, now);
         };
+        break;
+      }
+      case "approval": {
+        const { instruction_files: files } = kind.pending_child;
+        if (!files) break;
+        // ADR 0448 決定4 ④: approve は子を作り、見せた版を書いた commit を承認する
+        if (answers[0] === "approve") {
+          const named = resolveWorkspaceForAnswer(deps, files.workspace, "cannot settle the instruction files");
+          // 同じ commit で止まった他の task の完了も通しうるので、②③の答えと同じ門に掛ける
+          refuseWhileHeld(deps.db, named.name, "settle the instruction files");
+          mark.release = takeWorkspaceInFlightKey(deps.db, named.name);
+          if (!mark.release) throw new DomainError(`another answer or operation for workspace ${named.name} is being checked — try again once it has finished.`);
+          withAnswer = (questionId) => recordInstructionTrust(deps.db, named.name, files.entries, "approved", questionId, now());
+          afterAnswer = registerTrustedChildren;
+          afterCommit = () => settleApprovedInstructionStops(deps.db, named, task.id, files.entries, now);
+        } else if (!pendingInstructionsTrusted(deps.db, files)) {
+          // 別の approve がもうこの版を認めていれば、断ったのは残りの理由 —— 指示の file の文は渡さない
+          const parent = getTask(deps.db, task.parent_id!)!;
+          const parentAuthority = answerSideAuthority(deps, parent);
+          const reassign = reassignableMaintainersText([...maintainersForAnswer(deps)], (name) => assigneeNeedsApproval(deps.db, parent, name, parentAuthority));
+          const text = instructionRejectedChildText(files, kind.pending_child.title!, reassign, comment);
+          withAnswer = (questionId) =>
+            appendEvent(deps.db, { taskId: parent.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_rework_requested", text, question_id: questionId }, at: now() });
+        }
         break;
       }
       case "escalation":
       case "failure":
       case "premise_breach":
       case "broken_probe":
-      case "approval":
       case "recipient":
       case "stop_reason":
       case "cli_auth_expiry_warning":

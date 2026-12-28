@@ -734,6 +734,7 @@ it("remote が宣言と揃うかの読みは、宣言と実態のずれだけを
 
 it("後始末の解放の読みは、読めない checkout や解けない fork 元など、名指した族だけを「読めない」に数える", () => {
   expect(declared("taskCheckoutWrites").unreadable).toEqual({ "決定 0359 決定5": ["読めない checkout"], "決定 0485 決定1": ["上限を超える写し"] });
+  expect(declared("decomposedTip").unreadable).toEqual({ "決定 0448 決定1": ["読めない checkout"], "決定 0485 決定1": ["上限を超える写し"] });
   expect(declared("readOnlyResidue").unreadable).toEqual({ "決定 0463 決定2": ["host の失敗"], "届かない": ["上限を超える写し"] });
   expect(declared("releaseForkSource").unreadable).toEqual({ "写し #4567": ["帰り先の無い系譜"] });
   expect(declared("workspaceDeclaration").unreadable).toEqual({ "決定 0363 決定2": ["drift"] });
@@ -780,6 +781,7 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["pushedRecord", allBut("gitTool", "host")],
     ["taskCheckoutWrites", allBut("checkoutUnreadable", "copyOverLimit")],
     ["readOnlyResidue", allBut("host", "copyOverLimit")],
+    ["decomposedTip", allBut("checkoutUnreadable", "copyOverLimit")],
     ["releaseForkSource", allBut("noReturnLineage")],
     ["workspaceDeclaration", allBut("drift")],
     ["registryAvailability", allBut("stopRaised")],

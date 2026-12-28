@@ -1366,6 +1366,12 @@ const TEARDOWN_READS = {
     ...counted({ kind: "decided", adr: "0463 決定2" }, "host"),
     ...counted({ kind: "unreached" }, "copyOverLimit"), // `taskCheckoutWrites` answers it
   },
+  /** The tip a decomposing worker's children would start from. Unreadable, the release does not carry it either, so the recorded branch is judged;
+   *  the spawn line is the floor. */
+  decomposedTip: {
+    ...counted({ kind: "decided", adr: "0448 決定1" }, "checkoutUnreadable"),
+    ...counted({ kind: "decided", adr: "0485 決定1" }, "copyOverLimit"),
+  },
   /** Where the task's changes start. The judgement of work about to go onto the task branch (`releaseRefusedWork`) then keeps the work off it, as
    *  work whose start is unknown. Work that is kept already (`orphanedTaskBranch`) then gets no word about its history. */
   releaseForkSource: counted({ kind: "copied", issue: 4567 }, "noReturnLineage"),
