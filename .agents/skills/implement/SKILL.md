@@ -80,7 +80,7 @@ A review finding that was filed or commented on says so on its own line above (`
 
 ## Waiting for CI
 
-Once the PR is open, watch with `gh pr checks --watch` until `gh pr checks` lists every check — `check`, `test`, `worker-env`, and `e2e` — as pass; a watch started right after the push can return while they are still pending. When one fails, fix it on the branch, commit, push, and watch again. The PR goes to the human only once all pass.
+Once the PR is open, watch with `gh pr checks --watch` until `gh pr checks` lists every check — `check`, `test`, `worker-env`, and `e2e` — as pass; a watch started right after the push can return while they are still pending. When the last push changed only documents after a green run, `check` and `documents` pass and the other three show `skipping`: that is green too (ADR 0516). When one fails, fix it on the branch, commit, push, and watch again. The PR goes to the human only once all pass.
 
 ## Where this stops
 
