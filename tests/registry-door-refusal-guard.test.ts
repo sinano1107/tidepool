@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { findKindedClassReads, findUnnamedRefusals } from "./registry-door-refusal-guard.js";
+import { findErrorClassesNamingNoKind, findKindedClassReads } from "./registry-door-refusal-guard.js";
 import { programOf, root, srcProgram } from "./ts-program.js";
 import { compareWithLists, type ListedSites } from "./unattended-catch-guard.js";
 
@@ -11,7 +11,8 @@ const ERRORS = {
     import { REGISTRY_DOOR_REFUSAL } from "./registry-door-refusal.js";
     export class DomainError extends Error {}
     export class NameError extends Error { static readonly [REGISTRY_DOOR_REFUSAL]: string = "correctable"; }
-    export class MissingError extends DomainError { static readonly [REGISTRY_DOOR_REFUSAL]: string = "notFound"; }`,
+    export class MissingError extends DomainError { static readonly [REGISTRY_DOOR_REFUSAL]: string = "notFound"; }
+    export const Alias = NameError;`,
 };
 
 function fixture(source: string) {
@@ -24,7 +25,7 @@ describe("an error class that a registry door's module declares", () => {
   const PRELUDE = `
     import { DomainError, NameError } from "./errors.js";
     import { REGISTRY_DOOR_REFUSAL } from "./registry-door-refusal.js";`;
-  const unnamed = (source: string) => findUnnamedRefusals(fixture(PRELUDE + source), "/fixture", ["a.ts"]);
+  const unnamed = (source: string) => findErrorClassesNamingNoKind(fixture(PRELUDE + source), "/fixture", ["a.ts"]);
 
   it.each([
     ["extends Error", "export class FetchError extends Error {}"],
@@ -64,8 +65,15 @@ describe("a face that receives a registry door's failure", () => {
     ["reaches the class through its module", "error instanceof errors.NameError"],
     ["compares the constructor", "(error as Error).constructor === NameError"],
     ["keeps the classes in a list", "[NameError].some((type) => error instanceof type)"],
+    ["keeps the classes in an object", "(() => { const K = { NameError }; return error instanceof K.NameError; })()"],
+    ["takes the class out of its module", "(() => { const { NameError } = errors; return error instanceof NameError; })()"],
+    ["takes the class out of its module under another name", "(() => { const { NameError: Refusal } = errors; return error instanceof Refusal; })()"],
   ])("fails when it %s", (_, test) => {
     expect(reads(`export const status = (error: unknown) => (${test} ? 400 : 502);`).map(({ fn, site }) => `${fn}: ${site}`)).toEqual(["status: reads NameError"]);
+  });
+
+  it("fails when it reads a class that another module exports through a variable", () => {
+    expect(reads("export const status = (error: unknown) => (error instanceof errors.Alias ? 400 : 502);").map(({ fn, site }) => `${fn}: ${site}`)).toEqual(["status: reads Alias"]);
   });
 
   it.each([
@@ -99,10 +107,10 @@ describe("the guard over src", () => {
   let program: ReturnType<typeof srcProgram>;
   beforeAll(() => void (program = srcProgram()), 60_000);
 
-  // Only these modules are read. A module that pickup and others share (pickup-predicates, belonging-mark, workspace, board-state) is not here,
-  // so an error class newly declared there that forgets its kind is not caught
+  // ADR 0538 決定7: only these modules are read. A module that pickup and others share (pickup-predicates, belonging-mark, workspace, board-state,
+  // registry-unreadable-error) is not here, so an error class newly declared there that forgets its kind is not caught
   const doorModules = ["agent-create", "profile-create", "workspace-create", "registry-write", "registry", "repo-access"].map((name) => `src/${name}.ts`);
-  const unnamedRefusals: Record<string, ListedSites[]> = {
+  const errorClassesNamingNoKind: Record<string, ListedSites[]> = {
     "src/registry-write.ts": [
       { fn: "RegistryFetchFailedError", sites: ["names no kind"], reason: "an outside step failed: the fetch before the write" },
       { fn: "RegistryPushFailedError", sites: ["names no kind"], reason: "an outside step failed: the push that lands the write" },
@@ -111,9 +119,9 @@ describe("the guard over src", () => {
 
   // src の型検査は数秒かかり、vitest の既定の 5 s に近い
   it("every error class of the doors' modules names its kind or is a listed exception, and no entry outlives its class", { timeout: 60_000 }, () => {
-    const { unlisted, stale } = compareWithLists(findUnnamedRefusals(program,root, doorModules), unnamedRefusals);
-    expect(unlisted, "name the kind on the class (`[REGISTRY_DOOR_REFUSAL]`, src/registry-door-refusal.ts), or list the class in `unnamedRefusals` with the reason").toEqual([]);
-    expect(stale, "delete these entries from `unnamedRefusals`").toEqual([]);
+    const { unlisted, stale } = compareWithLists(findErrorClassesNamingNoKind(program, root, doorModules), errorClassesNamingNoKind);
+    expect(unlisted, "name the kind on the class (`[REGISTRY_DOOR_REFUSAL]`, src/registry-door-refusal.ts), or list the class in `errorClassesNamingNoKind` with the reason").toEqual([]);
+    expect(stale, "delete these entries from `errorClassesNamingNoKind`").toEqual([]);
   });
 
   const kindedClassReads: Record<string, ListedSites[]> = {
@@ -125,7 +133,7 @@ describe("the guard over src", () => {
   };
 
   it("HTTP and the management MCP read the kind and not the class, but for the listed exceptions, and no entry outlives its read", { timeout: 60_000 }, () => {
-    const { unlisted, stale } = compareWithLists(findKindedClassReads(program,root, ["src/api.ts", "src/management-mcp.ts"]), kindedClassReads);
+    const { unlisted, stale } = compareWithLists(findKindedClassReads(program, root, ["src/api.ts", "src/management-mcp.ts"]), kindedClassReads);
     expect(unlisted, "read the kind, not the class: `registryDoorRefusalOf(error)?.kind` (src/registry-door-refusal.ts). Only a door outside ADR 0538 決定6 goes in `kindedClassReads`, with the reason").toEqual([]);
     expect(stale, "delete these entries from `kindedClassReads`").toEqual([]);
   });

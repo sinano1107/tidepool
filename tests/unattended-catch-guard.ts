@@ -421,6 +421,7 @@ export function mayReadClass(node: ts.Identifier): boolean {
   let at: ts.Node = node;
   while (ts.isPropertyAccessExpression(at.parent) && at.parent.name === at) at = at.parent;
   const { parent } = at;
+  if (ts.isShorthandPropertyAssignment(parent)) return true; // `{ X }` names a property and reads the class
   if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || (parent as Partial<ts.NamedDeclaration>).name === at) return false;
   if (ts.isNewExpression(parent) && parent.expression === at) return false;
   return !(ts.isExpressionWithTypeArguments(parent) || ts.isPropertyAccessExpression(parent) || ts.isTypeQueryNode(parent));
