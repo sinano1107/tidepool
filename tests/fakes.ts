@@ -1986,13 +1986,14 @@ export function recordingSpawn() {
   const processes: RecordedProcess[] = [];
   const killed: NodeJS.Signals[] = [];
   const killedByProcess: NodeJS.Signals[][] = [];
+  const exited = new Set<number>();
   const exitListeners: ExitListener[][] = [];
   const closeListeners: ExitListener[][] = [];
   const errorListeners: Array<(err: Error) => void> = [];
   const spawn: ContainerSpawn = (command, args, opts) => {
     calls.push({ command, args, cwd: opts.cwd, env: opts.env, ...(opts.stdin && { stdin: opts.stdin }) });
     const io: RecordedProcess = { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough() };
-    processes.push(io);
+    const index = processes.push(io) - 1;
     const signals: NodeJS.Signals[] = [];
     killedByProcess.push(signals);
     const onExit: ExitListener[] = [];
@@ -2001,7 +2002,8 @@ export function recordingSpawn() {
     closeListeners.push(onClose);
     return {
       ...io,
-      kill: (signal) => { killed.push(signal); signals.push(signal); },
+      // Node の `ChildProcess.kill` と同じく、exit の後は届かず false を返す
+      kill: (signal) => { killed.push(signal); signals.push(signal); return !exited.has(index); },
       on: (event: "exit" | "close" | "error", listener: ExitListener | ((err: Error) => void)) => {
         if (event === "exit") onExit.push(listener as ExitListener);
         if (event === "close") onClose.push(listener as ExitListener);
@@ -2010,6 +2012,7 @@ export function recordingSpawn() {
     };
   };
   const emitExitOnlyAt = (index: number, code: number | null, signal: NodeJS.Signals | null) => {
+    exited.add(index);
     for (const listener of exitListeners[index] ?? []) listener(code, signal);
   };
   const emitCloseAt = (index: number, code: number | null, signal: NodeJS.Signals | null) => {

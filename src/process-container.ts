@@ -15,8 +15,8 @@ export interface ContainedProcess {
   /** `stdin: "pipe"` opens input for a complete prompt + EOF, or an App Server exchange (#706 / ADR 0326). */
   stdin?: NodeJS.WritableStream | null;
   /** 畳み込み停止の合図の送達先。合図の選択は adapter の実装詳細であり
-   *  (ADR 0099 決定1)、容器はどの signal かを知らない。 */
-  kill(signal: NodeJS.Signals): void;
+   *  (ADR 0099 決定1)、容器はどの signal かを知らない。返り値は合図が届いたか(exit の後は false)。 */
+  kill(signal: NodeJS.Signals): boolean;
   /** issue #32: the adapter's own exit observation point at the process
    *  boundary, not buried in a fake. ADR 0201: exit fires the force; the
    *  usage/cost record settles at "close" below. */

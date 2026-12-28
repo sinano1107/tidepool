@@ -201,7 +201,7 @@ it("skill 列挙の容器が空にならず回収 timeout で null に落ちる�
       if (id.startsWith("board-call-")) this.hold(id);
       return container;
     }
-  })(() => ({ stdout: new PassThrough(), stderr: new PassThrough(), kill() {}, on() {} }));
+  })(() => ({ stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true, on() {} }));
   t = await bootTidepool({
     watchdog: WATCHDOG,
     containerRuntime: runtime,

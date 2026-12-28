@@ -694,6 +694,8 @@ export function startWatchdog(deps: {
     }
     const rec = syncPickup();
     rec.exit = exit;
+    // ADR 0145 決定4: 梯子のものは停止の後の exit だけ —— 分類を待つ間に時間制限を越えて立つ `stopSentAt` は数えない
+    const stoppedBeforeExit = rec.stopSentAt !== undefined;
     let cap = false;
     let failedOpen = false;
     // ADR 0112 決定4 の門は撃ち直される手の外で読む —— 受理の撃ち直しは question が開いたまま走るので、手の中で読むと決定が黙って飛ぶ
@@ -739,7 +741,7 @@ export function startWatchdog(deps: {
           returnToQueue(db, task, returned, now);
         } else {
           // 畳み込み停止の結果は梯子が受ける
-          if (!cap && rec.stopSentAt !== undefined) return false;
+          if (!cap && stoppedBeforeExit) return false;
           if (!cap) {
             const how = exit.signal ? `signal ${exit.signal}` : `exit code ${exit.exit_code}`;
             registerFailureQuestion(
