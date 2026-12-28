@@ -232,12 +232,12 @@ export function recordContainerHaltHandler(
  *  adapter の観測点は書く行為を `record` で渡し、失敗の記録と同じ transaction で書く(ADR 0342 決定6 / ADR 0338 決定4)。
  *
  *  上限到達による中断と違い、記録(failure question)を回収済み観測の**前**に置く ——
- *  escalate verb と同じ順で、後始末中の status は `todo` になり、経路は `spawn_failed` の event から
+ *  escalate verb と同じ順で、後始末中の status は `todo` になり、経路は spawn の記録が無いことか、spawn の後の `spawn_failed` から
  *  process を1つも持たなかった session の step に読まれる(ADR 0113 決定3 / ADR 0274 決定3)。process を1つも持たない session
  *  なので、容器は空のまま強制回収を撃つ。
  *
  *  4つ目の利用者は spawn の失敗ではない: scheduler が `start` の前に捕まえる、入口の後の await での repo の食い違い
- *  (`kind: "repo-disagreement"`、ADR 0419 決定1・2)。`spawn_failed` は書かず、process の無い証拠には
+ *  (`kind: "repo-disagreement"`、ADR 0419 決定1・2)。`spawn_failed` は書かず、
  *  `pickup_stopped_by_repo_disagreement` を書き、question は入口と同じ食い違いの question にする。 */
 export function spawnFailureHandler(
   deps: TeardownDeps,
