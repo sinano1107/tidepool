@@ -6,7 +6,8 @@ import { tempDir } from "./temp-dir.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const HOOK = ".githooks/pre-push";
-const LISTED = readFileSync(join(ROOT, HOOK), "utf8").match(/tests\/[\w-]+\.test\.ts/g) ?? [];
+const RUN_LISTED = "scripts/test-documents.sh";
+const LISTED = readFileSync(join(ROOT, RUN_LISTED), "utf8").match(/tests\/[\w-]+\.test\.ts/g) ?? [];
 const GLOSSARY_TEST = "tests/board-terms.test.ts";
 
 // Stands in for vitest: records each run, and fails the listed files whose content says "broken".
@@ -62,7 +63,7 @@ async function fixture(tmpdir?: string) {
   git(repo, "remote", "add", "origin", remote);
   put(repo, ".gitignore", "node_modules\n");
   for (const file of LISTED) put(repo, file, "fine\n");
-  cpSync(join(ROOT, HOOK), join(repo, HOOK));
+  for (const file of [HOOK, RUN_LISTED]) cpSync(join(ROOT, file), join(repo, file));
   git(repo, "add", ".");
   git(repo, "commit", "-qm", "initial");
   git(repo, "push", "-q", "origin", "main");
@@ -144,7 +145,7 @@ describe("main への push の前に、文書を読むテストを送る commit 
     git(repo, "commit", "-qm", "rename");
     const refused = push(repo, "main");
     expect(refused.status).not.toBe(0);
-    expect(refused.stderr).toContain(`missing from the pushed commit: ${GLOSSARY_TEST}`);
+    expect(refused.stderr).toContain(`missing from this commit: ${GLOSSARY_TEST}`);
     expect(remoteMain()).toBe(before);
     expect(runs()).toEqual([]);
   }, 30_000);

@@ -11,24 +11,17 @@ type Report = { testResults: { name: string; startTime: number; endTime: number 
 
 const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" }).trim();
 
-const runId =
-  process.argv[2] ??
-  gh(
-    "run",
-    "list",
-    "--workflow",
-    "ci.yml",
-    "--event",
-    "pull_request",
-    "--status",
-    "success",
-    "--limit",
-    "1",
-    "--json",
-    "databaseId",
-    "-q",
-    ".[0].databaseId",
-  );
+/** The newest successful PR run that kept shard reports; one that only took in documents skips the test jobs and has none. */
+function newestReportedRun(): string {
+  const ids = gh("run", "list", "--workflow", "ci.yml", "--event", "pull_request", "--status", "success", "--limit", "20", "--json", "databaseId", "-q", ".[].databaseId");
+  const hasReport = (id: string) =>
+    gh("api", `repos/{owner}/{repo}/actions/runs/${id}/artifacts`, "-q", 'any(.artifacts[]; (.name | startswith("vitest-report-ubuntu-")) and (.expired | not))') === "true";
+  const id = ids.split("\n").filter(Boolean).find(hasReport);
+  if (!id) throw new Error("none of the last 20 successful PR runs has a shard report");
+  return id;
+}
+
+const runId = process.argv[2] ?? newestReportedRun();
 
 const dir = mkdtempSync(path.join(tmpdir(), "test-durations-"));
 try {
