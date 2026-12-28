@@ -11,7 +11,7 @@ import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { getTask, listBoard, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { sessionInTeardown } from "../src/teardown.js";
 import type { StopSession } from "../src/watchdog.js";
-import { DeclaredRepoMismatchError, recordTaskCheckoutTip, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
+import { acceptWorkerTip, DeclaredRepoMismatchError, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import {
   checkoutTaskBranch,
@@ -98,7 +98,7 @@ function completeRepairWithoutCommit({ db, clock }: Scene, repair: Task) {
 async function completeRepairWithCommit({ db, clock, workspace }: Scene, repair: Task, file: string) {
   const place = await prepareAtPickup(db, workspace, repair);
   commitWork(place.path, file, "fixed\n");
-  completeAtGate(db, repair, recordTaskCheckoutTip(db, place, repair.id, clock.now()), clock.now());
+  completeAtGate(db, repair, acceptWorkerTip(db, place, repair.id, clock.now(), "completion_gate").tip, clock.now());
   settleReviews(db, clock.now());
   tearDownRepair(db, clock, workspace, getTask(db, repair.id)!);
 }

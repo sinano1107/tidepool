@@ -22,7 +22,7 @@ import {
   type TeardownDeps,
   teardownStep,
 } from "../src/teardown.js";
-import { type RunPlace, recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, type RunPlace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
 import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId } from "./harness.js";
 
@@ -77,7 +77,7 @@ async function session(route: "complete" | "cap" | "watchdog" = "complete"): Pro
   const place = await prepareAtPickup(db, ws, picked);
   commitWork(place.path, "deliverable.txt", "the real work\n");
   // 完了の門は worker の tip を名前の場所へ引いてから done にする(ADR 0356 決定3)
-  if (route === "complete") recordTaskCheckoutTip(db, place, picked.id, clock.now());
+  if (route === "complete") acceptWorkerTip(db, place, picked.id, clock.now(), "completion_gate");
   const task =
     route === "complete"
       ? completeOnTaskBranch(db, picked, "deckhand", clock.now())

@@ -11,7 +11,7 @@ import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
-import { boardRefWriter, catchUpTaskBranch, commitRoomCopy, firePickupPredicates, mergeTaskToProtected, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { acceptWorkerTip, boardRefWriter, catchUpTaskBranch, commitRoomCopy, firePickupPredicates, mergeTaskToProtected, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { packedLine } from "./broken-ref.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { CLEAN_LANDING_INTAKE, checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
@@ -162,7 +162,7 @@ it("merge back and parking ignore repo-local hooks, signing and merge drivers (A
     git(ws.path, "checkout", "main");
     const place = await prepareAtPickup(db, ws, child);
     commitWork(place.path, "shared.txt", shared("base", "child"));
-    completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, NOW), NOW);
+    completeAtGate(db, child, acceptWorkerTip(db, place, child.id, NOW, "completion_gate").tip, NOW);
 
     const hooks = installHookAndSigningProbes(ws);
     writeFileSync(join(hooks, "merge-driver"), '#!/bin/sh\ntouch "$0.ran"\nexit 1\n', { mode: 0o755 });
@@ -191,12 +191,12 @@ it("local landing follows HEAD without executing a repo-local smudge command (AD
     const place = await prepareAtPickup(db, ws, task);
     commitWork(place.path, ".gitattributes", "landed.txt filter=probe\n");
     commitWork(place.path, "landed.txt", "landed content\n");
-    recordTaskCheckoutTip(db, place, task.id, NOW);
+    acceptWorkerTip(db, place, task.id, NOW, "completion_gate");
     releaseWorkspace(db, place, task, NOW, false, undefined, undefined, true);
     const other = work(db, "land a divergent change first");
     const otherPlace = await prepareAtPickup(db, ws, other);
     commitWork(otherPlace.path, "other.txt", "other content\n");
-    recordTaskCheckoutTip(db, otherPlace, other.id, NOW);
+    acceptWorkerTip(db, otherPlace, other.id, NOW, "completion_gate");
     releaseWorkspace(db, otherPlace, other, NOW, false, undefined, undefined, true);
     mergeTaskToProtected(db, ws, other.id, CLEAN_LANDING_INTAKE);
 
@@ -229,7 +229,7 @@ it("local landing restores the old worktree when Git cannot lock the protected r
     const before = git(ws.path, "rev-parse", "HEAD");
     const place = await prepareAtPickup(db, ws, task);
     commitWork(place.path, "landed.txt", "landed content\n");
-    recordTaskCheckoutTip(db, place, task.id, NOW);
+    acceptWorkerTip(db, place, task.id, NOW, "completion_gate");
     releaseWorkspace(db, place, task, NOW, false, undefined, undefined, true);
     const lock = join(ws.path, ".git", "refs", "heads", "main.lock");
     writeFileSync(lock, "");
@@ -253,7 +253,7 @@ it("remote-backed の完了の後始末の merge back の fetch の後、基準�
   const place = await prepareAtPickup(db, workspace, task);
   publish("merged.txt", "landed on the remote\n", "merge on the remote");
   commitWork(place.path, "work.txt", "work\n");
-  completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, NOW), NOW);
+  completeAtGate(db, task, acceptWorkerTip(db, place, task.id, NOW, "completion_gate").tip, NOW);
   const hooks = installHookAndSigningProbes(workspace);
 
   releaseWorkspace(db, place, task, NOW, true, undefined, undefined, true);

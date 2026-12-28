@@ -14,6 +14,7 @@ import { Slot } from "../src/slot.js";
 import { assertCompletable, cancelTaskDirectly, completeTask, fillEmptyWorkspace, finishTask, getTask, listChildren, logDecision, pickupTask, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import { SpawnWithheldSectionsMismatchError } from "../src/withheld-sections.js";
 import {
+  acceptWorkerTip,
   CheckoutHostError,
   holdsBaseline,
   openInterviewRoom,
@@ -31,7 +32,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, placeUngatedTip, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -413,8 +414,8 @@ it("assume-unchanged の変更と info/exclude で隠した untracked は解放�
   writeFileSync(join(place.path, ".git", "info", "exclude"), "excluded.txt\n");
   writeFileSync(join(place.path, "excluded.txt"), "hidden by info/exclude\n");
   writeFileSync(join(place.path, "ignored.txt"), "declared ignored\n");
+  placeUngatedTip(db, place, task.id);
   // 完了の門(tip を引いてから読む)は隠した2つを名指す
-  recordTaskCheckoutTip(db, place, task.id, NOW);
   expect(completionTreePaths(db, place, task.id).sort()).toEqual(["README.md", "excluded.txt"]);
 
   releaseWorkspace(db, place, task, NOW);
@@ -587,7 +588,7 @@ it("名前の場所の ref を書けなければ完了の門は拒み、lock を
   expect(existsSync(join(place.path, ".git"))).toBe(true);
 
   rmSync(lock);
-  completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, NOW), NOW);
+  completeAtGate(db, child, acceptWorkerTip(db, place, child.id, NOW, "completion_gate").tip, NOW);
   releaseWorkspace(db, place, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
   deliverMergeBacksNow(db, named, NOW);
   expect(git(named.path, "show", `task/${parent.id}:child.txt`)).toBe("child");
@@ -894,7 +895,7 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
   expect(git(childPlace.path, "rev-parse", "HEAD")).toBe(parentTip);
   commitWork(childPlace.path, "child.txt", "child\n");
   // 完了の門が tip を名前の場所へ引く(`gateWorkerCompletion` の前半)
-  completeAtGate(db, child, recordTaskCheckoutTip(db, childPlace, child.id, NOW), NOW);
+  completeAtGate(db, child, acceptWorkerTip(db, childPlace, child.id, NOW, "completion_gate").tip, NOW);
   releaseWorkspace(db, childPlace, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
   deliverMergeBacksNow(db, named, NOW);
   const advanced = git(named.path, "rev-parse", `task/${parent.id}`);
@@ -985,7 +986,7 @@ it("完了の後に子孫の merge back が task/<id> を進めても、完了�
 it("fork 元と履歴を共有しない tip の work の checkout は、差分の始点の ref を持たず、無い理由を記録する(ADR 0457 決定3・4)", async () => {
   const { named, task, place } = await pickedUp("task-diff-no-shared-history");
   git(place.path, "reset", "--hard", git(place.path, "commit-tree", git(place.path, "rev-parse", "HEAD^{tree}"), "-m", "orphan"));
-  recordTaskCheckoutTip(db, place, task.id, NOW);
+  placeUngatedTip(db, place, task.id);
   releaseWorkspace(db, place, task, NOW);
 
   const resumed = await prepareAtPickup(db, named, getTask(db, task.id)!);

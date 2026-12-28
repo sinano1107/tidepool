@@ -24,6 +24,7 @@ import { markTeardown, runTeardown, teardownStep } from "../src/teardown.js";
 import { WithheldSectionsMismatchError } from "../src/withheld-sections.js";
 import { workbenchCommands, workbenchPath } from "../src/workbench.js";
 import {
+  acceptWorkerTip,
   boardRefWriter,
   branchMergeEffect,
   completeHumanWork,
@@ -34,7 +35,6 @@ import {
   prepareHumanWork,
   prepareWorkspaceAtPickup,
   quarantineWorkspace,
-  recordTaskCheckoutTip,
   refreshProtectedBranch,
   releaseWorkspace,
   takeInHumanWork,
@@ -126,7 +126,7 @@ async function runMarkedTeardown(b: Board, taskId: string): Promise<void> {
 async function finishAgentChild(b: Board, { task, place }: Awaited<ReturnType<typeof pickedAgentChild>>, file: string, body: string): Promise<Task> {
   const { db, clock } = b;
   commitWork(place.path, file, body);
-  completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, clock.now()), clock.now());
+  completeAtGate(db, task, acceptWorkerTip(db, place, task.id, clock.now(), "completion_gate").tip, clock.now());
   markTeardown(db, task.id, clock.now());
   await runMarkedTeardown(b, task.id);
   return getTask(db, task.id)!;
@@ -816,7 +816,7 @@ it("H が開いたまま拾われた帰り先の持ち主 P の session の間�
   expect(await complete(b, h)).toEqual(refused(ownerOwesRelease(p, "complete")));
   expect(untouchedWithReturn(b, h, p)).toEqual(before);
 
-  recordTaskCheckoutTip(b.db, place, p.id, b.clock.now());
+  acceptWorkerTip(b.db, place, p.id, b.clock.now(), "completion_gate");
   const gateTip = git(b.ws.path, "rev-parse", `task/${p.id}`);
   completeAtGate(b.db, task, gateTip, b.clock.now());
   markTeardown(b.db, p.id, b.clock.now());
@@ -910,7 +910,7 @@ it("書き始めるが帰り先を git で読めなければ、固定の失敗�
   const h = work(b, "write it myself", { parent_id: p.id, assignee: HUMAN_ACTOR_ID });
   const { task, place } = await picked(b, p);
   commitWork(place.path, "plan.txt", "plan\n");
-  completeAtGate(b.db, task, recordTaskCheckoutTip(b.db, place, p.id, b.clock.now()), b.clock.now());
+  completeAtGate(b.db, task, acceptWorkerTip(b.db, place, p.id, b.clock.now(), "completion_gate").tip, b.clock.now());
   markTeardown(b.db, p.id, b.clock.now());
   await runMarkedTeardown(b, p.id);
 
@@ -1321,7 +1321,7 @@ it("人間担当の work の take_in_work は、運ばれる側でない自分�
   const path = await startedWithCommit(b, h);
   const { task: child, place } = await pickedAgentChild(b, h);
   commitWork(place.path, "child.txt", "child\n");
-  recordTaskCheckoutTip(b.db, place, child.id, b.clock.now());
+  acceptWorkerTip(b.db, place, child.id, b.clock.now(), "completion_gate");
   await startWork(b, h);
   git(path, "merge", "--no-edit", `board/task/${child.id}`);
   const before = nothingWritten(b, h);
@@ -1376,7 +1376,7 @@ it("remote-backed では、盤面が読んだ origin の保護ブランチに載
   const path = await startedWithCommit(b, h);
   const { task: landed, place } = await picked(b, work(b, "landed on GitHub"));
   commitWork(place.path, "landed.txt", "landed\n");
-  recordTaskCheckoutTip(b.db, place, landed.id, b.clock.now());
+  acceptWorkerTip(b.db, place, landed.id, b.clock.now(), "completion_gate");
   // GitHub が merge commit で着地させる —— task のブランチの commit がそのまま origin の保護ブランチに載る
   const merger = await tempDir("tidepool-github-merge-");
   git(merger, "clone", "--quiet", workspace.repo!, ".");
@@ -1962,7 +1962,7 @@ it("下の done の子の内容が task/<H> に届く前の完了は拒まれ何
   const path = await startedWithCommit(b, h);
   const { task, place } = await pickedAgentChild(b, h);
   commitWork(place.path, "child.txt", "child\n");
-  completeAtGate(b.db, task, recordTaskCheckoutTip(b.db, place, task.id, b.clock.now()), b.clock.now());
+  completeAtGate(b.db, task, acceptWorkerTip(b.db, place, task.id, b.clock.now(), "completion_gate").tip, b.clock.now());
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now(), true, undefined, undefined, true);
   const before = untouched(b, h);
 
@@ -1985,7 +1985,7 @@ it("配達を止めた question が開いている間の完了は、その quest
   await startedWithCommit(b, h);
   const { task, place } = await pickedAgentChild(b, h);
   commitWork(place.path, "child.txt", "child\n");
-  completeAtGate(b.db, task, recordTaskCheckoutTip(b.db, place, task.id, b.clock.now()), b.clock.now());
+  completeAtGate(b.db, task, acceptWorkerTip(b.db, place, task.id, b.clock.now(), "completion_gate").tip, b.clock.now());
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now(), true, undefined, undefined, true);
   failRefWrite(b.db, `refs/heads/task/${h.id}`);
   vi.spyOn(console, "error").mockImplementation(() => {});

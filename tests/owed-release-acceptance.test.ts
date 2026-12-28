@@ -11,7 +11,7 @@ import { quarantineStops } from "../src/quarantine.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, completeTask, escalateTask, getTask, listBoard, owedReleases, pickupTask, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
-import { commitRoomCopy, dropWorkspaceState, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, commitRoomCopy, dropWorkspaceState, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeHead, unusedLanding } from "./fakes.js";
 import { commitOnRefByHand, commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedTaskBranch, sessionId, WORKER_SPAWNED } from "./harness.js";
 import { worktreeSetAsides } from "./kept-work-fixture.js";
@@ -215,7 +215,7 @@ it("やり直しが worker の repo の故障で落ちれば、task の失敗に
 
 /** 完了の門が worker の tip を名前の場所のタスクブランチへ引いて記録し、task を done にした(ADR 0359)。門の記録した tip を返す。 */
 function completeThroughGate(s: Session): string {
-  completeAtGate(s.db, s.task, recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now()), s.clock.now(), "deckhand");
+  completeAtGate(s.db, s.task, acceptWorkerTip(s.db, s.place, s.task.id, s.clock.now(), "completion_gate").tip, s.clock.now(), "deckhand");
   return git(s.ws.path, "rev-parse", s.branch);
 }
 
@@ -442,7 +442,7 @@ it("未決着の受験者の済まなかった解放は、面接室の Quarantin
 
 it("決着した受験者の解放も、面接室の故障で済まなければ解放を負い、面接室の Quarantine の受理がやり直して checkout を消す(ADR 0485 決定2 / ADR 0369 決定2)", async () => {
   const s = await examineeInRoom("settled-examinee");
-  const tip = recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
+  const tip = acceptWorkerTip(s.db, s.place, s.task.id, s.clock.now(), "completion_gate").tip;
   completeAtGate(s.db, s.task, tip, s.clock.now(), "deckhand");
   const tree = git(s.room.path, "rev-parse", `${tip}^{tree}`);
   const object = join(s.room.path, ".git", "objects", tree.slice(0, 2), tree.slice(2));

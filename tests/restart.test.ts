@@ -12,7 +12,7 @@ import { FAILED_TEARDOWN_QUESTION_TITLE } from "../src/quarantine.js";
 import { getTask, listBoard } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
-import { recordTaskCheckoutTip, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeContainerRuntime, recordingSpawn } from "./fakes.js";
 import { api, bootTidepool, checkoutOf, commitWork, completeAtGate, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, servedQuarantineQuestion, sessionId, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
 
@@ -26,7 +26,7 @@ function gateCompleted(ws: WorkspaceConfig, taskId: string): string {
   const task = getTask(t.db, taskId)!;
   const place = taskRunPlace(t.db, task, ws);
   commitWork(place.path, "deliverable.txt", "the real work\n");
-  completeAtGate(t.db, task, recordTaskCheckoutTip(t.db, place, taskId, t.clock.now()), t.clock.now(), "deckhand");
+  completeAtGate(t.db, task, acceptWorkerTip(t.db, place, taskId, t.clock.now(), "completion_gate").tip, t.clock.now(), "deckhand");
   return place.path;
 }
 

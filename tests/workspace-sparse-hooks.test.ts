@@ -6,11 +6,11 @@ import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import {
+  acceptWorkerTip,
   commitRoomCopy,
   excludeWorkspaceProjectSettings,
   type RunPlace,
   recordedInterviewRoom,
-  recordTaskCheckoutTip,
   releaseWorkspace,
   type WorkspaceConfig,
   workspaceNeedsHuman,
@@ -175,7 +175,7 @@ it("隠した settings の path にディレクトリがあっても、完了の
 
 it("隠した settings の path にディレクトリがあっても、完了後の観測は読めると記録し、その path を名指さない(ADR 0360 Status 追記、#3111)", async () => {
   const { task, place } = await directoryAtHiddenSettings("settings-directory-after-completion");
-  completeAtGate(db!, task, recordTaskCheckoutTip(db!, place, task.id, new Date(0)), new Date(0));
+  completeAtGate(db!, task, acceptWorkerTip(db!, place, task.id, new Date(0), "completion_gate").tip, new Date(0));
   writeFileSync(join(place.path, "late.txt"), "written after completion\n");
 
   releaseWorkspace(db!, place, getTask(db!, task.id)!, new Date(0), true, undefined, undefined, true);

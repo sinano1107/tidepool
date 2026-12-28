@@ -11,7 +11,7 @@ import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, registerTask } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
-import { holdsBaseline, mergeTaskToProtected, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, holdsBaseline, mergeTaskToProtected, openInterviewRoom, quarantineWorkspace, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { CLEAN_LANDING_INTAKE, commitWork, defaultingTo, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion } from "./harness.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -115,7 +115,7 @@ it("止まった最初の撮りは新しい名前の sparse の pin を書かず
   const task = work("passes once old is back", "new");
   const place = await prepareAtPickup(db, renamed, task, { resolveRegistered: defaultingTo(renamed, old) });
   commitWork(place.path, "README.md", "changed on the task branch\n");
-  recordTaskCheckoutTip(db, place, task.id, NOW);
+  acceptWorkerTip(db, place, task.id, NOW, "completion_gate");
 
   // pin は名前の場所の checkout 済みの branch を盤面が進めるときに効く(ADR 0356 決定5)—— 規則の外の path は作業ツリーに出ない
   mergeTaskToProtected(db, renamed, task.id, CLEAN_LANDING_INTAKE);

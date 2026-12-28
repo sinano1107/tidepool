@@ -8,7 +8,7 @@ import { appendEvent, listEvents } from "../src/events.js";
 import { Slot } from "../src/slot.js";
 import { escalateTask, getTask, listBoard, pickupTask, registerTask } from "../src/tasks.js";
 import { acceptTeardownQuarantine, markTeardown, resumeUnfinishedTeardown, runTeardown, sessionInTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
-import { type RunPlace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, type RunPlace, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock } from "./fakes.js";
 import {
   commitWork,
@@ -20,6 +20,7 @@ import {
   HUMAN_WEBUI,
   makeRemoteBackedWorkspace,
   makeWorkspace,
+  placeUngatedTip,
   prepareAtPickup,
   quarantineQuestion,
   seedTaskBranch,
@@ -58,7 +59,7 @@ async function settledSession(
   commitWork(place.path, "work.txt", "work\n");
   work?.(place.path);
   if (settle === "completed") {
-    completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, clock.now()), clock.now());
+    completeAtGate(db, task, acceptWorkerTip(db, place, task.id, clock.now(), "completion_gate").tip, clock.now());
   }
   markTeardown(db, task.id, clock.now());
   const slot = new Slot();
@@ -456,7 +457,7 @@ it("解放を刻んだ後に名前の場所が drift しても、再起動が Qu
 
 it("中断の解放を刻んだ後にタスクブランチが動くと、再起動は変更を基準に入れず Quarantine に落とす (ADR 0369 決定7)", async () => {
   const s = await settledSession("interrupted");
-  recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
+  acceptWorkerTip(s.db, s.place, s.task.id, s.clock.now(), "completion_gate");
   recordReleaseBeforeRestart(s);
   const ref = `refs/heads/${s.branch}`;
   git(s.ws.path, "update-ref", ref, "main");
@@ -598,7 +599,7 @@ it("報告後の書き込みを観測した解放の後で盤面が落ちても�
 it("退避の fetch が落ちて Quarantine に返った tree rule の受理は、同じ question を1枚のまま何も足さない(ADR 0345 決定4 / ADR 0366 決定1)", async () => {
   const s = await settledSession("interrupted");
   writeFileSync(join(s.place.path, "wip.txt"), "wip\n");
-  recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
+  placeUngatedTip(s.db, s.place, s.task.id);
   git(s.ws.path, "config", "fetch.unpackLimit", "1");
   const packDir = join(s.ws.path, ".git", "objects", "pack");
   rmSync(packDir, { recursive: true });
