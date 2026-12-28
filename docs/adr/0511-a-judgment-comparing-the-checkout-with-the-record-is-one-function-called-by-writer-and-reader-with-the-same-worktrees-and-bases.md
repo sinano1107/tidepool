@@ -1,5 +1,7 @@
 # checkout を記録と比べる判定は、書き手と読み手が1つの関数を、書き手が判じた同じ worktree と base で呼ぶ
 
+**Status 追記: 決定1 の「自分で導き直さない」は、比べる関数が worktree・base・除く path を1つの値(比較の入力)で受け取る形で守る([ADR 0540](0540-what-a-checkout-is-compared-with-travels-as-one-value-made-where-the-record-is-read-and-what-the-comparison-finds-is-not-part-of-it.md)、2026-12-28、issue #5044)。**
+
 2026-12-17 の triage と grilling(issue #4823。#4813・#4817 を畳んだ)で決めた。門の無い解放の書き手(1段目・2段目の取り置き、運ぶ WIP)、
 完了の門、隠れた `.gitignore` の検査(ADR 0499)は、どれも checkout を記録と比べ、入れ子の repo の候補、base の gitlink(ADR 0494 の射程の
 境界)とその位置の扱い、親の ignore の規則を判じる。関数は組ごとに揃えてきた —— 門の検出と stage の入れ子の候補(#4693)、取り置きと検査の

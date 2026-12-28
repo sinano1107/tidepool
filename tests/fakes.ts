@@ -1840,7 +1840,7 @@ export function containerHarness(
       pollNow: () => {},
       onReclaimTimeout: () => {},
       checkCliVersion: pinnedCliVersions,
-      onCliVersionMismatch: () => {},
+      onCliVersionRefused: () => {},
       onAllotmentHit: () => {},
     }).call,
   };

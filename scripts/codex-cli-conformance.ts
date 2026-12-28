@@ -115,7 +115,7 @@ const boardCalls = createBoardCalls({
   pollNow: () => {},
   onReclaimTimeout: (reason) => console.warn(reason),
   checkCliVersion: async () => ({ available: true }),
-  onCliVersionMismatch: () => {},
+  onCliVersionRefused: () => {},
   onAllotmentHit: (hit, who) => console.warn(`${who} reached its ${hit.resource} limit (${hit.amount})`),
 });
 const { call } = boardCalls;

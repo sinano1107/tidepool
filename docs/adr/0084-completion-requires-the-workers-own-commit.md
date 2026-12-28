@@ -1,5 +1,7 @@
 # 完了は worker 自身のコミットを門で要求する — 盤面は本文を起草しない
 
+**Status 追記: 決定1 の「門が worker MCP の verb 側に立つ」は置き換わる —— tip を判じる順は `task/<id>` に書く口が、完了だけに要る判定と記録の順は完了の門の module が持つ。verb に残るのは、走る場所を導くことと、拒否か回収かの分岐である。人間の経路と共有する `completeTask` に門を置かないこと(退けた形 (c))は変わらない([ADR 0539](0539-the-mouth-that-writes-a-workers-tip-owns-what-is-judged-and-in-what-order-and-the-completion-gate-module-returns-only-how-to-record-the-completion.md) 決定1・2、2026-12-28、issue #5043)。**
+
 **Status 追記: 決定4 の、WIP コミットの subject に添える task title は、GitHub の参照を包んで添える(ADR 0462 決定1 の包み)。題は外さない([ADR 0471](0471-agent-text-the-board-embeds-in-a-commit-is-wrapped-and-the-merge-check-counts-the-boards-own-commits.md) 決定1、2026-12-08、issue #4379)。**
 
 **Status 追記: 決定2 の review の完了の「生成物が残っていれば従来どおり WIP へ退避される」は置き換わる —— read-only 保証を運ぶ type の解放はタスクブランチに何も運ばず、残っていた変更は read-only の残り物として記録して checkout を消す([ADR 0463](0463-a-release-of-a-type-carrying-the-read-only-guarantee-carries-nothing-to-its-task-branch-and-records-what-it-left.md) 決定1・2、2026-12-06、issue #4286)。**

@@ -766,6 +766,11 @@ _Avoid_: 報告後の書き込み(work の完了の事象)、WIP
 checkout の作業のうち、書く先のブランチの tip で表せないもの —— task の checkout ではタスクブランチ、作業台では書く先。表せるとは2つの条件が立つことで、**到達**: checkout のどの起点(すべての ref と stash のすべての entry、HEAD、進行中の merge・cherry-pick・revert・rebase・am の印、linked worktree)から辿れるものも tip から辿れる、**基準**: worktree が tip の上にある(HEAD の commit が tip そのもので、進行中の操作も linked worktree も無い)。reflog・`ORIG_HEAD`・`FETCH_HEAD` は手放したものとして起点にしない。盤面が書いた ref は、名前と書いた値が合う間だけ書き手のものでないとして起点にしない。未コミットの変更とは別の事象で、書き手は commit 済みだと思っている。task の checkout では作ってよいもので違反ではないが(唯一の可変 ref の規律は名前の場所の ref に掛かる)、盤面が運ぶか取り置くかしない限り名前の場所へ届かない。門は名指して拒み、門の無い解放は黙って畳まない —— HEAD が tip を含み、tip を HEAD まで進めれば表せるなら履歴ごと運び、書き手の作業が何も無ければそのまま解放し、それ以外はタスクブランチを動かさずに取り置いて(取り置き 参照)、必ず人間の判断を通す(自動で続けない)(2026-12-10 の grilling、issue #3259 / ADR 0481)。
 _Avoid_: 未コミット(別の事象)、残骸(shadow 残骸を指す)、detached commit(起点の1つだけを指す)、人間の作業が残っている(作業台の側だけの言い方)
 
+## 比較の入力(Comparison input)
+
+盤面が checkout を記録と比べる前に決まるもの —— どの worktree を、記録のどの tree と比べ、盤面だけの path のどれを除くか。入れ子の repo や変更した path は比べた結果で、入力ではない(2026-12-28 の grilling、issue #5044 / ADR 0540)。
+_Avoid_: 基準(盤面が覚えている ref の値を指す)、差分の始点(タスクブランチの変更を測る起点)
+
 ## 盤面が持つ checkout(Held checkout)
 
 記録に無い作業を記録に入れられず(取り置きの2段がどちらも名前の場所の側以外の原因で落ちた)、盤面が消さずに disk に置いている task の checkout。解放は済んだものとして記録し、持つことは別の event で記録する —— 解放済みの checkout を消す手はこれを消さない。在り処は人間に告げず、人間は盤面が読んだ file の一覧と中身で読む。消すのは取り置きの question への人間の答え(捨てる)と面接室の作り直しへの回答だけで、取り置きをやり直す答えが成功しても消える。持つものがある間、取り置きの question は閉じない(2026-12-10 の grilling、issue #4340 / ADR 0485)。名前の場所の側で運べない checkout は、これではなく解放を負う(Quarantine の受理がやり直す)。
@@ -865,6 +870,10 @@ remote-backed な workspace のタスクブランチが GitHub 上で置かれ�
 ## Team(チーム)
 
 オーケストレーター — decompose を専門性とする普通の agent(ADR 0017 の線: 専門性が定義の差として現れる正当なケース) — を根とする、assignable_to グラフの部分木の**導出ビュー**。独立したエンティティではなく、新しい正本を持たない — 「誰が誰に振れるか」の正本は assignable_to のみであり、下階層のオーケストレーターは配下のうち自身も decompose 専門で自分の assignable_to を持つ agent として自然に表現される(2026-07-22 の grilling、issue #84)。チーム(委譲の木)は場所(workspace)と直交し、複数 workspace を跨いでよい — agent がどこで走れるかを絞っていた別軸の制約 `allowed_workspaces` は削除され、別の workspace への分解は承認を経る(ADR 0384)。ただし `parent_id` の木そのものは同じ workspace に閉じ、workspace を跨ぐ委譲は、計画の work を分解元に持つ根で表す(付帯子の下からの越境は委譲でなく文脈だけ)(Decompose 参照、2026-11-19 の grilling、issue #1796 / ADR 0384)。委譲はすべて盤面経由なので、チームの実際の稼働(呼び出しグラフ)は追加機構なしで監査可能。
+
+## 完了の門(Completion gate)
+
+worker が work の完了を出したときに、盤面が `done` の前に掛ける検査。worker の tip を判じ、通った tip だけをタスクブランチに書く。書いた後も、未 commit の変更があれば拒み、信頼できない指示の file があれば承認 question で止める —— タスクブランチに書かれたことは、完了したことを意味しない。拒むものの内訳は Slot-release tree rule の「完了は例外である」の段にある。conflict を人間に託す引き渡しは tip の判定を共有するが、完了の門ではない。人間の完了の扉は、比べる起点の違う別の検査を持つ(2026-12-28 の grilling、issue #5043)。
 
 ## Completion report(完了報告)
 

@@ -13,13 +13,14 @@
  *  2番目の検査が「token ファイルが読めた」ではないのが要点である。前者は自分の
  *  コードを信じるだけだが、後者は listen したリスナー・ミドルウェアの順序・
  *  credential の解決までを一度に測る。 */
+import { constants } from "node:os";
 import type { Db } from "./db.js";
 import type { ResourceStop } from "./events.js";
 import { quarantineUnlessClear, registerResourceStop } from "./quarantine.js";
 import { CAPABILITY_PROBE_TIMEOUT_MS, type SandboxCapability } from "./sandbox.js";
 import { tryReadAsync } from "./unattended-failure.js";
 
-/** 成立か、不成立ならその理由か。fs 検査(`SandboxCapability`)と同じ形を使う —
+/** 成立か、不成立か観測不能(`unobservable`)ならその理由か。fs 検査(`SandboxCapability`)と同じ形を使う —
  *  「どの問いが成立していないか」は reason の文面が担うのであって、型では
  *  ない。 */
 export type ContainmentCapability = SandboxCapability;
@@ -56,18 +57,26 @@ export function composeCommonContainment(
   };
 }
 
+/** 自己検査の失敗が「応答が無い」(接続の失敗か timeout)か。fetch は接続の失敗を、errno か undici の socket の code を持つ cause で言う ——
+ *  code の無い TypeError や URL の読み損ねは盤面のバグで、観測不能に数えない(ADR 0537 決定2)。 */
+function gotNoResponse(error: unknown): boolean {
+  if (error instanceof DOMException) return error.name === "TimeoutError";
+  const code = error instanceof TypeError && (error.cause as { code?: string } | undefined)?.code;
+  return typeof code === "string" && (code === "UND_ERR_SOCKET" || code in constants.errno);
+}
+
 /** 人間面の自己検査: 自分の人間ポートへ**無認証で1回**撃ち、401 が返ることを
  *  確かめる(ADR 0036)。
  *
  *  401 **だけ**を合格にする。「200 でなければ合格」にすると、404 や 500 —
  *  つまり穴が別のパスに移っただけ・盤面が壊れているだけの状態 — を通してしまう。
- *  接続できなかった場合も不成立とする: 測れなかったことは「無事」ではない。 */
+ *  応答が無ければ観測不能とする(ADR 0537 決定2): 測れなかったことは「無事」ではない。 */
 export async function checkHumanSurfaceRefusesAnonymous(
   url: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ContainmentCapability> {
-  const probed = await tryReadAsync("humanSurfaceProbe", async () => {
-    const res = await fetchImpl(url, {
+  const answered = await tryReadAsync("humanSurfaceProbe", () =>
+    fetchImpl(url, {
       method: "GET",
       // credential を1つも提示しない — 測るのは「無認証で撃ったら断られるか」
       // 毎回新しい接続で撃つ: 使い回すと、event loop が塞がった間に期限の切れた接続に
@@ -77,24 +86,25 @@ export async function checkHumanSurfaceRefusesAnonymous(
       // 詰まったときに poll ごと止めて「止まっている理由が出ないまま盤面が沈黙
       // する」という、fail-closed より悪い状態を作る。
       signal: AbortSignal.timeout(CAPABILITY_PROBE_TIMEOUT_MS),
-    });
-    // 読み切って接続を閉じさせる(`connection: close` でも、大きな応答を読み残すと
-    // 接続は開いたままで、poll のたびに1本ずつ溜まる)
-    await res.arrayBuffer();
-    return res.status;
-  });
-  if (!probed.ok) {
+    }),
+  );
+  // 読み切って接続を閉じさせる(`connection: close` でも、大きな応答を読み残すと
+  // 接続は開いたままで、poll のたびに1本ずつ溜まる)
+  const probed = answered.ok ? await tryReadAsync("humanSurfaceProbe", () => answered.value.arrayBuffer()) : answered;
+  const status = answered.ok ? answered.value.status : undefined;
+  // 401 以外の応答は、本文を読み切れなくても破れの答えである(ADR 0537 決定2)
+  if (!probed.ok && (status === undefined || status === 401)) {
     // 接続の失敗(TypeError: fetch failed)は、何が起きたかを cause だけが持つ
     const { cause } = probed.reason as { cause?: { code?: string; message?: string } };
     const why = cause ? `; cause: ${[cause.code, cause.message].filter(Boolean).join(": ")}` : "";
     return {
       available: false,
+      ...(gotNoResponse(probed.reason) && { unobservable: true as const }),
       reason:
         `the board could not probe its own human surface at ${url} (${String(probed.reason)}${why}) — ` +
         "whether an unauthenticated request is refused is unknown, and unknown is not safe",
     };
   }
-  const status = probed.value;
   if (status === 401) return { available: true };
   // 人間面に worker から届くこと・token が無いときの fail-open は ADR 0036
   return {
@@ -127,5 +137,5 @@ export function containmentPickupBlocked(
   capability: ContainmentCheck,
   now: () => Date,
 ): Promise<boolean> {
-  return quarantineUnlessClear(db, "containment", null, capability, now);
+  return quarantineUnlessClear(db, "containment", capability, now);
 }

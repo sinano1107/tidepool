@@ -905,6 +905,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     quarantineResolvers: {
       providerAuth: agentsSpeakingProvidersResolver(board, db),
       harnessContainment: agentsUsingHarnessesResolver(board, db),
+      harnessContainmentUnobservable: agentsUsingHarnessesResolver(board, db),
       workerMcpReachability: agentsUsingHarnessesResolver(board, db),
     },
     credentialAbsence: {

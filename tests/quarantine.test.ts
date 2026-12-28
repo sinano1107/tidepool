@@ -1,10 +1,11 @@
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { openDb } from "../src/db.js";
+import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { quarantineChecks } from "../src/human-verbs.js";
+import { settledByObservation } from "../src/landing.js";
 import { gonePlaceReason, namePickupPredicates, taskRoomPickupPredicates } from "../src/pickup-predicates.js";
 import {
   openQuarantineQuestion,
@@ -39,6 +40,7 @@ const SAMPLE: Record<QuarantineKind, readonly [string, string?] | readonly [null
   agent: ["deckhand", "bosun"],
   providerAuth: ["anthropic", "openai"],
   harnessContainment: ["claude-code", "codex"],
+  harnessContainmentUnobservable: ["claude-code", "codex"],
   workerMcpReachability: ["claude-code", "codex"],
   workspaceContainment: ["claude-code/sandbox", "codex/sandbox"],
   skillInjection: ['["deckhand","sandbox"]', '["deckhand","other"]'],
@@ -87,20 +89,20 @@ describe.each(QUARANTINES.map((row) => row.kind))("Quarantine の種類 %s", (ki
 
     expect(questions(db).map((q) => q.question_quarantine_value)).toEqual([value, other]);
   });
+});
 
-  it("開いていれば検査を撃たずに止まったと答え、開いていなければ検査が不成立のときだけ立てる", async () => {
-    const db = openDb(":memory:");
-    let fired = 0;
-    const passing = async () => (fired++, { available: true as const });
-    const failing = async () => (fired++, { available: false as const, reason: "broken" });
+it.each(["containment", "registryUnreadable"] as const)("%s は、開いていれば検査を撃たずに止まったと答え、開いていなければ検査が不成立のときだけ立てる", async (kind) => {
+  const db = openDb(":memory:");
+  let fired = 0;
+  const passing = async () => (fired++, { available: true as const });
+  const failing = async () => (fired++, { available: false as const, reason: "broken" });
 
-    expect(await quarantineUnlessClear(db, kind, value, passing, () => NOW)).toBe(false);
-    expect(questions(db)).toEqual([]);
-    expect(await quarantineUnlessClear(db, kind, value, failing, () => NOW)).toBe(true);
-    expect(questions(db)).toHaveLength(1);
-    expect(await quarantineUnlessClear(db, kind, value, passing, () => NOW)).toBe(true);
-    expect(fired).toBe(2);
-  });
+  expect(await quarantineUnlessClear(db, kind, passing, () => NOW)).toBe(false);
+  expect(questions(db)).toEqual([]);
+  expect(await quarantineUnlessClear(db, kind, failing, () => NOW)).toBe(true);
+  expect(questions(db)).toHaveLength(1);
+  expect(await quarantineUnlessClear(db, kind, passing, () => NOW)).toBe(true);
+  expect(fired).toBe(2);
 });
 
 /** 止まるタスクの写像(ADR 0137 決定6): 資源単位の行は、停止範囲の比べ方だけで直接 cancel の
@@ -127,6 +129,7 @@ describe.each(QUARANTINES.filter((row) => row.scope === "workspace" || row.scope
     const stops = quarantineStops(db, {
       providerAuth: () => ["deckhand"],
       harnessContainment: () => ["deckhand"],
+      harnessContainmentUnobservable: () => ["deckhand"],
       workerMcpReachability: () => ["deckhand"],
     });
     return { db, task, stops };
@@ -196,6 +199,55 @@ describe("pickupExclusions の quarantine 由来の Provider", () => {
       expect(pickupExclusions(db)).toEqual({ providers: [], models: [] });
     },
   );
+});
+
+it("封じ込めの観測不能の文面は、答えを得られなかった理由と、合格すれば自動で閉じることを言い、破れたとは言わない(ADR 0537 決定1)", () => {
+  const { title, purpose } = QUARANTINES.find((r) => r.kind === "harnessContainmentUnobservable")!.prose("codex", "`codex --version` was ended before it answered");
+
+  expect(purpose).toContain("`codex --version` was ended before it answered");
+  expect(purpose).toContain("closes without an answer");
+  expect(title + purpose).not.toMatch(/broken|breach|not established|repair/i);
+});
+
+describe("封じ込めの破れと観測不能は、1つの Harness で両方は開かない(ADR 0537 決定5)", () => {
+  const unobservable = (db: Db, harness = "codex") => openQuarantineQuestion(db, "harnessContainmentUnobservable", harness);
+  const breach = (db: Db) => openQuarantineQuestion(db, "harnessContainment", "codex");
+
+  it("破れの question は、同じ Harness の観測不能の question を閉じて立ち、閉じた記録は替わった先を名指して「解けた」と読めない", () => {
+    const db = openDb(":memory:");
+    for (const harness of ["codex", "claude-code"]) registerQuarantine(db, "harnessContainmentUnobservable", harness, "no answer", NOW);
+    const closed = unobservable(db)!;
+
+    registerQuarantine(db, "harnessContainment", "codex", "canary could write outside", NOW);
+
+    expect(unobservable(db)).toBeUndefined();
+    expect(unobservable(db, "claude-code")).toBeDefined();
+    expect(listEvents(db, closed.id).at(-1)!.payload).toEqual({
+      kind: "quarantine_replaced", quarantine: "harnessContainmentUnobservable", value: "codex", replacement_question_id: breach(db)!.id,
+    });
+    expect(settledByObservation(db, getTask(db, closed.id)!)).toBe("quarantine_replaced");
+  });
+
+  it("替わるのは1つの transaction —— 閉じた記録を書けなければ、破れの question も立たない", () => {
+    const db = openDb(":memory:");
+    registerQuarantine(db, "harnessContainmentUnobservable", "codex", "no answer", NOW);
+    db.exec("CREATE TRIGGER fail_replaced BEFORE INSERT ON events WHEN NEW.kind = 'quarantine_replaced' BEGIN SELECT RAISE(ABORT, 'event write failed'); END");
+
+    expect(() => registerQuarantine(db, "harnessContainment", "codex", "canary could write outside", NOW)).toThrow("event write failed");
+
+    expect(breach(db)).toBeUndefined();
+    expect(unobservable(db)).toBeDefined();
+  });
+
+  it("破れの question が開いている間は、観測不能の question は立たない", () => {
+    const db = openDb(":memory:");
+    registerQuarantine(db, "harnessContainment", "codex", "canary could write outside", NOW);
+
+    registerQuarantine(db, "harnessContainmentUnobservable", "codex", "no answer", NOW);
+
+    expect(unobservable(db)).toBeUndefined();
+    expect(breach(db)).toBeDefined();
+  });
 });
 
 it("行の Quarantine の文面は原因を断言しない —— 退役とは言わない(ADR 0184 決定1)", () => {

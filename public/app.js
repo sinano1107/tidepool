@@ -4390,6 +4390,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pair_retired_observed: "observed \xB7 this branch no longer waits for this content",
   workspace_deleted_observed: "observed \xB7 workspace registration deleted",
   quarantine_released: "observed \xB7 quarantine lifted",
+  quarantine_replaced: "observed \xB7 replaced by a containment breach question",
   routing_proposal_stale: "observed \xB7 routing proposal stale",
   memory_proposal_stale: "observed \xB7 memory proposal stale"
 };

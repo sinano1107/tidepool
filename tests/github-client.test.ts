@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { forkPrCredentialRefusal, GhCliClient, IssueGoneError, IssueRepoMismatchError, RunRerunRefusedError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
+import { forkPrCredentialRefusal, GhCliClient, IssueGoneError, IssueRepoMismatchError, PullRequestSearchError, RunRerunRefusedError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -719,6 +719,17 @@ it("searchIssues は search / state / limit を gh issue list の flag で渡し
   ]);
   expect(issues[0]).toEqual({ number: 12, title: "bug 12", state: "open", stateReason: null, url: "https://github.com/acme/widget/issues/12" });
   expect((await readFile(logPath, "utf8")).trim()).toBe("issue list --search parser in:title --state all --limit 5 --json number,title,state,stateReason,url -R acme/widget");
+});
+
+// gh v2.105.0 の pkg/cmd/issue/list/http.go: PR の検索語は要求を送る前に断る
+it("searchIssues は gh が PR の検索語を断った失敗を型で投げ、それ以外の失敗は型を付けない", async () => {
+  await fakeGhWrite({ stderr: "cannot use pull request search qualifiers with \\`gh issue list\\`; use \\`gh pr list\\` instead" }, { readsStdin: false });
+  await expect(ghClient(await makeAuth()).searchIssues({ workspace: await githubCheckout() }, { search: "is:pr 5058" })).rejects.toBeInstanceOf(PullRequestSearchError);
+
+  await fakeGhWrite({ stderr: "error connecting to api.github.com" }, { readsStdin: false });
+  const down = await ghClient(await makeAuth()).searchIssues({ workspace: await githubCheckout() }, { search: "5058" }).catch((e: unknown) => e);
+  expect(down).toBeInstanceOf(Error);
+  expect(down).not.toBeInstanceOf(PullRequestSearchError);
 });
 
 it("viewIssue は closed の issue とコメントの node id を返し、信頼の判定に要る編集者と権限も読む", async () => {

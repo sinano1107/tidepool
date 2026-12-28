@@ -8,6 +8,7 @@
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import { showAmount } from "./allotments.js";
 import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
+import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import type { EventOrigin, ListedRefusal, ResourceStop, RowRefusalCause } from "./events.js";
 import { GH_CLI_VERSION } from "./gh-cli-version.js";
@@ -19,7 +20,8 @@ import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { recordedPlace } from "./recorded-place.js";
 import { canonicalHarness, type Harness } from "./registry.js";
 import { MissingInjectionSkillsError, type MissingSkills } from "./skill-injection.js";
-import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, inInterviewRoomTree, interviewRootIdOf, isRca, type QuestionItem, type ResourceStops, registerTask, type TargetKey, type Task, unsettledOpenersOf } from "./tasks.js";
+import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, inInterviewRoomTree, interviewRootIdOf, isRca, type QuestionItem, type ResourceStops, registerTask, settleQuestionAsObserved, type TargetKey, type Task, unsettledOpenersOf } from "./tasks.js";
+import { retriedOnce } from "./unobserved.js";
 import type { RoomRcaChoice } from "./wire-contract.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
@@ -113,6 +115,7 @@ const LIMIT_RAISED = "the limit was raised";
 export const DO_NOT_RUN_TASK = "do not run this task";
 /** Board call が立てた取り分の停止が出す唯一の選択肢。ほかの回答は取り分の検査に掛かる(ADR 0477 決定6 の Status 追記)。 */
 export const RESUME_PICKUP = "resume pickup";
+const CHECK_AGAIN_NOW = "check again now";
 
 /** 取り分の停止の記録: 当たった事実と、その session の task(Board call には無い)。値の列に JSON で持つ。`by_release` は、session の後の解放の写しが
  *  当たった停止(ADR 0477 決定6)—— 当たりで回収した session は無い。 */
@@ -558,6 +561,25 @@ export const QUARANTINES = [
     }),
   },
   {
+    // 封じ込めの観測不能(GLOSSARY.md「Containment capability」/ ADR 0537 決定1)。値は Harness 名。止める範囲は封じ込め能力と同じで、解き方だけが違う
+    kind: "harnessContainmentUnobservable",
+    scope: "assignees",
+    excludesProviders: providersOnHarnesses,
+    prose: (harness: string | null, reason: string): QuarantineProse => {
+      const title = `the ${harness} containment check got no answer`;
+      return {
+        title,
+        purpose:
+          `${endSentence(reason)} The board checked twice and got no answer, so it does not know whether ${harness} workers are contained. ` +
+          `Agents whose canonical route uses ${harness} stay out of the slot until it knows; other Harnesses keep running.\n\n` +
+          "The board checks again on its own every few minutes and when it starts. This question closes without an answer once the " +
+          "check passes. If you do not want to wait, answer: the board checks right then and accepts the answer only if the check passes.",
+        completion_criteria: `the ${harness} containment check passes`,
+        question: [{ title, options: [CHECK_AGAIN_NOW], recommendation: CHECK_AGAIN_NOW }],
+      };
+    },
+  },
+  {
     // Worker MCP 到達性(GLOSSARY.md「Quarantine」/ ADR 0331 決定7)。値は Harness 名。止める範囲は封じ込め能力と同じ形
     kind: "workerMcpReachability",
     scope: "assignees",
@@ -884,7 +906,9 @@ const stopIsOpen = (db: Db, kind: QuarantineKind, value: string | null): boolean
 };
 
 /** 唯一の登録口で冪等: 鍵が開いていれば何もしない、閉じていれば確認を1枚立てる(ADR 0366 決定1)—— 呼び手は開いているかを
- *  先に読まない。ある session が開いた停止に当たった事実は session 側の記録が持つ(決定2)。`cause` は文面へ渡す行の拒否の証拠の種類。 */
+ *  先に読まない。ある session が開いた停止に当たった事実は session 側の記録が持つ(決定2)。`cause` は文面へ渡す行の拒否の証拠の種類。
+ *  封じ込めの破れと観測不能は1つの Harness で両方は開かない(ADR 0537 決定5): 破れは観測不能の question を同じ transaction で閉じて立ち、
+ *  破れが開いていれば観測不能は立たない。 */
 export function registerQuarantine(
   db: Db,
   kind: QuarantineKind,
@@ -895,23 +919,28 @@ export function registerQuarantine(
   openedOnEventId?: number,
 ): void {
   if (stopIsOpen(db, kind, value)) return;
+  if (kind === "harnessContainmentUnobservable" && stopIsOpen(db, "harnessContainment", value)) return;
   const row = QUARANTINES.find((r) => r.kind === kind)!;
   const { question, ...prose } = row.prose(value, reason, cause, db);
-  registerTask(
-    db,
-    {
-      type: "question",
-      ...prose,
-      question: question ?? [
-        { title: prose.title, options: [REPAIRED_BY_HAND], recommendation: REPAIRED_BY_HAND },
-      ],
-      question_kind: { kind: "quarantine", quarantine: kind, value },
-      ...(openedOnEventId !== undefined && { opened_on_event_ids: [openedOnEventId] }),
-    },
-    now,
-    BOARD_ACTOR_ID,
-    "board",
-  );
+  db.transaction(() => {
+    const { id } = registerTask(
+      db,
+      {
+        type: "question",
+        ...prose,
+        question: question ?? [
+          { title: prose.title, options: [REPAIRED_BY_HAND], recommendation: REPAIRED_BY_HAND },
+        ],
+        question_kind: { kind: "quarantine", quarantine: kind, value },
+        ...(openedOnEventId !== undefined && { opened_on_event_ids: [openedOnEventId] }),
+      },
+      now,
+      BOARD_ACTOR_ID,
+      "board",
+    );
+    const replaced = kind === "harnessContainment" && openQuarantineQuestion(db, "harnessContainmentUnobservable", value);
+    if (replaced) settleQuestionAsObserved(db, replaced.id, { kind: "quarantine_replaced", quarantine: "harnessContainmentUnobservable", value, replacement_question_id: id }, now);
+  })();
 }
 
 /** 開いている保護ブランチの CI の question の本文を、今の `reason` で書き直す —— 値(commit と理由)が同じまま、待つ PR が変わったとき。立て直さないので、
@@ -923,21 +952,21 @@ export function rewriteProtectedBranchCiQuestion(db: Db, { id, value }: { id: st
 
 /** 検査を撃って立てる種類の共有の手続き: 開いていれば検査を撃たずに止まったと答え
  *  (直っただけでは再開せず、人間の確認回答だけが門)、そうでなければ検査が不成立の
- *  ときだけ登録する(検査の間に取り分の停止が開いたら登録しない)。true は「pickup を止める」。 */
+ *  ときだけ登録する(検査の間に取り分の停止が開いたら登録しない)。観測不能は1回だけ撃ち直してから読み、
+ *  1回目の間に取り分の停止かこの question が開いていれば撃ち直さない(ADR 0537 決定3)。true は「pickup を止める」。 */
 export async function quarantineUnlessClear(
   db: Db,
   kind: QuarantineKind,
-  value: string | null,
-  check: () => Promise<{ available: true } | { available: false; reason: string }>,
+  check: () => Promise<ContainmentCapability>,
   now: () => Date,
 ): Promise<boolean> {
-  if (openQuarantineQuestion(db, kind, value)) return true;
-  const result = await check();
+  if (openQuarantineQuestion(db, kind, null)) return true;
+  const result = await retriedOnce(kind, check, () => !openAllotmentStop(db) && !openQuarantineQuestion(db, kind, null));
   if (result.available) return false;
   // ADR 0477 決定6: 検査の Board call が取り分に当たれば、開くのはその停止だけ。検査は停止が解けた後の pickup が撃ち直す
   if (openAllotmentStop(db)) return true;
   // ADR 0404 決定1: Quarantine は検査が答えた後に読んだ時刻を持つ
-  registerQuarantine(db, kind, value, result.reason, now());
+  registerQuarantine(db, kind, null, result.reason, now());
   return true;
 }
 
