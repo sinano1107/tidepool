@@ -26,6 +26,7 @@ import {
   sessionId,
   WORKER_SPAWNED,
 } from "./harness.js";
+import { releaseStoppedBefore } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // 後始末の再実行(ADR 0345): tree rule を通った後にもう1度撃つ経路の振る舞い。ADR 0356 の後、worker は task の checkout で走り、
@@ -119,10 +120,7 @@ it.each(["clean", "dirty", "dirty with damaged WIP", "dirty with misnamed WIP co
   commitWork(s.place.path, "detached.txt", "detached commit\n");
   const detached = git(s.place.path, "rev-parse", "HEAD");
   if (shape !== "clean") writeFileSync(join(s.place.path, "wip.txt"), "worktree only\n");
-  s.db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_released'
-    BEGIN SELECT RAISE(ABORT, 'stop before recording release'); END`);
-
-  release(s);
+  releaseStoppedBefore(s.db, "task_checkout_released", () => release(s));
 
   const namedTip = git(s.ws.path, "rev-parse", s.branch);
   if (shape === "clean") {
@@ -146,7 +144,6 @@ it.each(["clean", "dirty", "dirty with damaged WIP", "dirty with misnamed WIP co
     writeFileSync(loose(namedTip), readFileSync(loose(mismatched)));
   }
   if (shape === "dirty") git(s.ws.path, "config", "i18n.logOutputEncoding", "CP1252");
-  s.db.exec("DROP TRIGGER stop_release");
   release(s);
 
   expect(git(s.ws.path, "rev-parse", s.branch)).toBe(namedTip);

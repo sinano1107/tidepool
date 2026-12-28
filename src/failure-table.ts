@@ -739,23 +739,23 @@ const TEARDOWN = {
     stopRaised: decided("holdForRegistry", "0444 決定2"),
   },
   /** The release's three steps: the belonging mark, carrying the work (what `taskCheckoutCarry` passes on), and comparing the refs and parking the
-   *  named place. */
+   *  named place. Setting aside a released checkout whose branch was lost afterwards shares the second. `passOn` keeps the task checkout and goes to
+   *  `teardownHand`, or refuses the answer that ran the release again. */
   taskCheckoutRelease: {
     namedPlaceSide: decided("placeQuarantine", "0433 決定4"),
     gitTool: decided("placeQuarantine", "0433 決定3"),
     remoteSide: decided("placeQuarantine", "0443 決定2"),
-    host: lagging("placeQuarantine", "0433 決定5", 3944),
-    stopRaised: lagging("placeQuarantine", "0444 決定1", 3944),
+    host: decided("passOn", "0433 決定5"),
+    stopRaised: decided("passOn", "0444 決定1"),
     refsMoved: decided("placeQuarantine", "0351 決定2"),
     drift: decided("placeQuarantine", "0363 決定2"),
     rememberedRepo: decided("placeQuarantine", "0378 決定8"),
     remoteMismatch: decided("placeQuarantine", "0378 決定3"),
     // Only the mark's step throws it, and nobody has stopped the workspace for it yet. On other paths it was stopped already (#5072)
     belongingMark: decided("placeQuarantine", "0436 決定4"),
-    // What lags is a board bug. The row also holds a mark the file system cannot read, which no decision names. It must leave it before the cell changes
-    unclassified: lagging("placeQuarantine", "0433 決定2", 3944),
+    unclassified: decided("passOn", "0433 決定2"),
     ...cells(
-      unreached("placeQuarantine"),
+      unreached("passOn"),
       "copyOverLimit", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
       "checkoutUnreadable",
     ),

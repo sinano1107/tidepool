@@ -51,7 +51,7 @@ import {
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { failureQuestionOf, heldEvents, keptEvents, keptQuestions, worktreeSetAsides } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents, keptEvents, keptQuestions, releaseStoppedBefore, worktreeSetAsides } from "./kept-work-fixture.js";
 import { commitThroughTaskCheckout, completeThroughTaskCheckout, convergeOn, landingWork, openBoard } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -478,16 +478,14 @@ it.each(["gateless completion", "human stop with an approved cancel"])("決着�
   expect(current(s).status).toBe(settled);
 });
 
-it.each(["task_checkout_beyond_branch_kept", "task_checkout_released"])("%s を書く前に落ちた解放のやり直しは、読み直さずに足りない event と question だけを補い、二重に取り置かない(ADR 0481 決定4)", async (stoppedAt) => {
+it.each(["task_checkout_beyond_branch_kept", "task_checkout_released"] as const)("%s を書く前に落ちた解放のやり直しは、読み直さずに足りない event と question だけを補い、二重に取り置かない(ADR 0481 決定4)", async (stoppedAt) => {
   const s = await runningSession();
   leaveSideBranch(s);
   escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
-  s.db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = '${stoppedAt}' BEGIN SELECT RAISE(ABORT, 'stop the release'); END`);
-  releaseWorkspace(s.db, s.place, current(s), s.clock.now());
+  releaseStoppedBefore(s.db, stoppedAt, () => releaseWorkspace(s.db, s.place, current(s), s.clock.now()));
   const kept = s.kept();
   expect(kept).not.toEqual([]);
   expect(existsSync(s.place.path)).toBe(true);
-  s.db.exec("DROP TRIGGER stop_release");
   // 取り置き直せば厳しい検査に落ちる worktree —— やり直しは worktree を読まないので task の失敗にならない
   writeFileSync(join(s.place.path, ".gitmodules"), '[submodule "evil"]\n\tpath = evil\n\turl = --upload-pack=touch /tmp/pwned\n');
 
@@ -654,7 +652,7 @@ it.each([
   ["on the first release", undefined],
   ["when retrying after recording the kept work", "task_checkout_released"],
   ["when retrying after writing only kept refs", "task_checkout_beyond_branch_kept"],
-])("reports the linked worktree ignore scope %s", async (_route, stoppedAt) => {
+] as const)("reports the linked worktree ignore scope %s", async (_route, stoppedAt) => {
   const s = await runningSession();
   const linked = join(s.place.path, "wt");
   git(s.place.path, "worktree", "add", "-b", "inside", linked);
@@ -671,11 +669,9 @@ it.each([
   escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
 
   if (stoppedAt) {
-    s.db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = '${stoppedAt}' BEGIN SELECT RAISE(ABORT, 'stop the release'); END`);
-    releaseWorkspace(s.db, s.place, current(s), s.clock.now());
+    releaseStoppedBefore(s.db, stoppedAt, () => releaseWorkspace(s.db, s.place, current(s), s.clock.now()));
     const refs = s.kept();
     expect(refs).not.toEqual([]);
-    s.db.exec("DROP TRIGGER stop_release");
     releaseWorkspace(s.db, s.place, current(s), s.clock.now());
     expect(s.kept()).toEqual(refs);
   } else {

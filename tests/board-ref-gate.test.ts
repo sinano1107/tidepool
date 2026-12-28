@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { refValues } from "../src/git.js";
+import { tokenAcquisitionFailure } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { checkoutPickupPredicates, namePickupPredicates } from "../src/pickup-predicates.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
@@ -552,7 +553,7 @@ it("ADR 0239 帰結の手の `git merge -s ours` を quarantine 中の名前の�
   const resumedRepair = await prepareAtPickup(db, ws, repair);
   completeOnTaskBranch(db, repair, "worker", NOW);
   // 受け手のいない conflict が別の理由の Quarantine の下に残る(ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)
-  releaseWorkspace(db, resumedRepair, getTask(db, repair.id)!, NOW, true, undefined, new Error("GitHub token acquisition failed"));
+  releaseWorkspace(db, resumedRepair, getTask(db, repair.id)!, NOW, true, undefined, tokenAcquisitionFailure(undefined));
   const question = quarantineQuestion(db, "workspace", ws.name)!;
   const before = baseline(db, ws.name);
   git(ws.path, "checkout", `task/${landing.id}`);
