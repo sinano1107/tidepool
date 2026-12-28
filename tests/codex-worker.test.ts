@@ -485,6 +485,27 @@ it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude
   }
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
+it("保守役でない Codex の worker が違反した skill を書いた完了は、指示の承認 question より前に拒み、許す鍵だけに直せばその question になる(ADR 0472 決定5)", async () => {
+  const workspace = await makeWorkspace("work");
+  const proc = await bootCodexOn(workspace);
+  const work = task(t.db, "write a skill");
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+  const checkout = checkoutOf(t.db, work.id);
+  const stops = async () => (await questions(t)).filter((q: any) => q.parent_id === work.id).map((q: any) => q.question_items[0].title);
+  await mkdir(join(checkout, ".agents/skills/filing"), { recursive: true });
+  commitWork(checkout, ".agents/skills/filing/SKILL.md", "---\nname: filing\nhooks: {}\n---\nFile it.\n");
+
+  const refused = await callAsTask(t, work.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('- .agents/skills/filing/SKILL.md: "hooks"') }] });
+  expect(await stops()).toEqual([]);
+
+  commitWork(checkout, ".agents/skills/filing/SKILL.md", "---\nname: filing\n---\nFile it.\n");
+  expect((await callAsTask(t, work.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  expect(await stops()).toEqual(["instruction files changed: write a skill"]);
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
 function task(db: ReturnType<typeof openDb>, title = "codex-task") {
   return registerTask(db, {
     type: "work",
