@@ -64,6 +64,8 @@ export interface ProviderUsage {
     model: string | null;
     usedPercent: number | null;
     resetsAt: string | null;
+    /** 今の時刻のペース線(%)。負にもなる。 */
+    paceLine: number;
     /** 使ってよい上限(%)。負にもなる。 */
     limit: number;
     /** 上限が起きる時刻の線なら、その時刻(ADR 0532 決定2)。 */
