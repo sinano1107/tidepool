@@ -4,6 +4,7 @@ import { envelopeUsageSchema, readBoardCallStream } from "./claude-board-call-ru
 import { claudeBoardCallSpec } from "./claude-board-call-spec.js";
 import {
   answerBoardCallEnv,
+  boardCallEnv,
   MoonshotApiKeyMissingError,
   moonshotCliAuthEnv,
   pinnedModelFlags,
@@ -19,6 +20,7 @@ import {
 } from "./cli-auth.js";
 import type { RowRefusalCause } from "./events.js";
 import { MOONSHOT_DEFAULT_MODEL } from "./execution-setting.js";
+import { parseStreamLine } from "./stream-json.js";
 
 export interface CliAuthCommandResult {
   exitCode: number | null;
@@ -67,6 +69,18 @@ export function createClaudeCliAuthCheck(command: CliAuthCommand): CliAuthCheck 
       ],
       answerBoardCallEnv(),
     );
+}
+
+/** When the host CLI's own login expires, as the CLI reports it without calling a model (ADR 0542 決定2); undefined when it
+ *  reports none. The report also carries the account's email and organisation, so nothing but the date leaves this function. */
+export function createClaudeLoginExpiryRead(command: CliAuthCommand): () => Promise<Date | undefined> {
+  return async () => {
+    const { stdout } = await command("claude", ["auth", "status"], { cwd: process.cwd(), env: boardCallEnv() });
+    const reported = parseStreamLine(stdout)?.loginExpiresAt;
+    if (typeof reported !== "string") return undefined;
+    const expiresAt = new Date(reported);
+    return Number.isNaN(expiresAt.getTime()) ? undefined : expiresAt;
+  };
 }
 
 /** The moonshot-speaking twin of the probe above (issue #446 / ADR 0097 決定2):

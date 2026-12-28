@@ -398,6 +398,8 @@ export interface BootOptions {
   cliAuth?: CliAuthCheck;
   /** ADR 0075: optional token expiry used only for advance warning. */
   cliAuthExpiresAt?: Date;
+  /** ADR 0542 決定2: when the CLI's `/login` expires. Absent → never asked. */
+  claudeLoginExpiry?: ServerOptions["claudeLoginExpiry"];
   /** 盤面自身の状態パスと、boot 一斉検査の対象(ADR 0040 / issue #149)。
    *  Absent → 守る状態パスを持たない盤面(既定): テスト盤面は実プロセスの env を
    *  持たないので、重なりガードそのものを駆動するテストだけが渡す。 */
@@ -518,6 +520,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     registryAvailability: options.registryAvailability,
     cliAuth: options.cliAuth,
     cliAuthExpiresAt: options.cliAuthExpiresAt,
+    claudeLoginExpiry: options.claudeLoginExpiry,
     githubAuth: options.githubAuth,
     githubTokenFile: options.githubTokenFile,
     boardState: options.boardState,

@@ -14,6 +14,8 @@ import { tempDir } from "./temp-dir.js";
 /** ADR 0098 / issue #454: 401 の Provider 帰属は spawn/call 時の事実で決まり、
  *  失効した Provider を喋る agent の pickup だけが止まる。 */
 describe("quarantineCliAuthForProvider(issue #454 / ADR 0098)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it("moonshot の 401 は、その provider 名を背負った1択の Confirmation question を Tidepool 名義で立て、盤面全体は止まらない", () => {
     const db = openDb(":memory:");
     quarantineCliAuthForProvider(db, "moonshot", new Date(0));
@@ -49,8 +51,25 @@ describe("quarantineCliAuthForProvider(issue #454 / ADR 0098)", () => {
       "anthropic authentication is unavailable — pickup of anthropic-speaking agents is stopped",
     );
     expect(question).toBeDefined();
-    expect(question?.purpose).toContain("claude setup-token");
     expect(boardHalts(db)).toEqual([]);
+  });
+
+  const LOGIN_STEP =
+    "On the machine the board runs on (inside the VM, if it runs in one), run `claude auth login` as the user the board runs as. No restart is needed.";
+  const TOKEN_STEP =
+    "Run `claude setup-token`, update `CLAUDE_CODE_OAUTH_TOKEN` where the board's environment sets it (`/etc/default/tidepool` on a resident host), and restart the board.";
+  it.each([
+    ["無ければ `claude auth login`", undefined, LOGIN_STEP, TOKEN_STEP],
+    ["空文字なら `claude auth login`", "", LOGIN_STEP, TOKEN_STEP],
+    ["あれば `claude setup-token`", "sk-ant-oat01-test", TOKEN_STEP, LOGIN_STEP],
+  ])("anthropic の修理の手順は盤面の env の長期 token の有無で1つに決まる: %s(ADR 0542 決定3)", (_, token, shown, hidden) => {
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", token);
+    const db = openDb(":memory:");
+    quarantineCliAuthForProvider(db, "anthropic", new Date(0));
+
+    const purpose = quarantineQuestion(db, "providerAuth", "anthropic")?.purpose;
+    expect(purpose).toContain(shown);
+    expect(purpose).not.toContain(hidden);
   });
 
   it("providerAuth の開いた値は資源単位の quarantine 中の provider だけを返す", () => {

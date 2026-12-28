@@ -4,7 +4,8 @@ import type { Db } from "./db.js";
 import type { ResourceStop, RowRefusal, RowRefusalCause } from "./events.js";
 import { loadExecutionSettingTable } from "./execution-setting.js";
 import type { Provider } from "./provider.js";
-import { registerQuarantine, registerResourceStop, tableRowValue } from "./quarantine.js";
+import { CLAUDE_LOGIN_REPAIR, registerQuarantine, registerResourceStop, tableRowValue } from "./quarantine.js";
+import { unsettledSql } from "./task-status.js";
 import { registerTask } from "./tasks.js";
 
 export const CLI_AUTH_EXPIRY_WARNING_TITLE = "Claude authentication token expires soon";
@@ -40,6 +41,9 @@ export type ModelProbe = (model: string, effort?: string) => Promise<ModelProbeR
 
 export const CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS = 30 * 60 * 1000;
 const CLI_AUTH_EXPIRY_WARNING_MS = 30 * 24 * 60 * 60 * 1000;
+const CLAUDE_LOGIN_EXPIRY_WARNING_TITLE = "Claude login expires soon";
+const CLAUDE_LOGIN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1000;
+const SAME_LOGIN_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const ISO_EXPIRY = /^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
 export function resolveCliAuthExpiry(value: string | undefined): Date | undefined {
@@ -158,6 +162,47 @@ export function cliAuthStop(
   reason = `A worker session or Board call returned an authentication failure while speaking the ${provider} provider`,
 ): ResourceStop {
   return { quarantine: "providerAuth", value: provider, reason };
+}
+
+/** ADR 0542 決定2: `/login` の期限の7日前に、期限ごとに1度だけ知らせる。過去の期限は検知の側が扱う。CLI は token の更新のたびに
+ *  期限を計算し直してわずかにずらしうるので、記録済みの期限との差が1日以内なら同じ期限とみなす。 */
+export function warnClaudeLoginExpiry(db: Db, expiresAt: Date | undefined, now: Date): void {
+  if (expiresAt === undefined) return;
+  const expiry = expiresAt.getTime();
+  const left = expiry - now.getTime();
+  if (left <= 0 || left > CLAUDE_LOGIN_EXPIRY_WARNING_MS) return;
+  // 題で絞るのは、長期 token の警告も同じ列に期限を記録するから
+  const warned = db
+    .prepare(
+      `SELECT 1 FROM tasks WHERE title = ? AND question_cli_auth_expiry IS NOT NULL
+         AND (${unsettledSql("status")} OR ABS(question_cli_auth_expiry - ?) <= ?) LIMIT 1`,
+    )
+    .get(CLAUDE_LOGIN_EXPIRY_WARNING_TITLE, expiry, SAME_LOGIN_EXPIRY_MS);
+  if (warned !== undefined) return;
+  registerTask(
+    db,
+    {
+      type: "question",
+      title: CLAUDE_LOGIN_EXPIRY_WARNING_TITLE,
+      purpose:
+        `The Claude login this board runs on expires at ${expiresAt.toISOString()}. ` +
+        "Log in again before then to avoid stopping agent pickup:\n\n" +
+        `1. ${CLAUDE_LOGIN_REPAIR}\n` +
+        "2. Return to this question and record whether you logged in again.",
+      completion_criteria: "The upcoming Claude login expiry has been acknowledged",
+      question: [
+        {
+          title: "Have you logged in to Claude again?",
+          options: ["logged in again", "acknowledged — I will log in later"],
+          recommendation: "logged in again",
+        },
+      ],
+      question_kind: { kind: "cli_auth_expiry_warning", expiry },
+    },
+    now,
+    BOARD_ACTOR_ID,
+    "board",
+  );
 }
 
 export function warnCliAuthExpiry(db: Db, expiresAt: Date | undefined, now: Date): void {

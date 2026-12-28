@@ -41,12 +41,23 @@ interface QuarantineProse {
   question?: QuestionItem[];
 }
 
+/** 盤面が自分の env に長期 token を持つか。env の token は `/login` より優先されるので、実際に使われている資格情報と一致する
+ *  (ADR 0542 決定3)。空文字は「無い」。 */
+export const holdsLongLivedClaudeToken = (): boolean => Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN);
+
+export const CLAUDE_LOGIN_REPAIR =
+  "On the machine the board runs on (inside the VM, if it runs in one), run `claude auth login` as the user the board runs as. No restart is needed.";
+
 /** Exhaustive repair guidance: adding a Provider is a compile error until its
  * own credential recovery path is written. */
 const PROVIDER_AUTH_REPAIR_GUIDANCE: Record<Provider, string> = {
-  anthropic:
-    "Run `claude setup-token`, update `CLAUDE_CODE_OAUTH_TOKEN` in " +
-    "`/etc/default/tidepool`, and restart the service.",
+  // a getter: the board's form is read when the question is raised (ADR 0542 決定3)
+  get anthropic() {
+    return holdsLongLivedClaudeToken()
+      ? "Run `claude setup-token`, update `CLAUDE_CODE_OAUTH_TOKEN` where the board's environment sets it " +
+          "(`/etc/default/tidepool` on a resident host), and restart the board."
+      : CLAUDE_LOGIN_REPAIR;
+  },
   moonshot:
     "Place a valid Moonshot Platform API key in the board's key file " +
     "(`~/.tidepool/moonshot-api-key`, or the path `TIDEPOOL_MOONSHOT_API_KEY_FILE` " +
