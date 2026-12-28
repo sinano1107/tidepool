@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { isAlias, isMap, isScalar, parseDocument, visit } from "yaml";
 import { gitWithoutHistoryOverrides, objectTextsWithoutHistoryOverrides } from "./git.js";
 import { CHECKOUT_SKILL_DIRS, type TIDEPOOL_SKILLS_DIR } from "./instruction-files.js";
@@ -274,6 +274,14 @@ export function claudeWithheldSkills(root: string, carried: readonly string[]): 
     if (!judged.has(name)) withheld.push({ name, path, unparseable: "the command is behind a link the board does not follow inside the checkout" });
   }
   return withheld;
+}
+
+/** ADR 0472 決定2・4: the verdict on one skill file Codex listed, `path` being its realpath under the checkout `root` (a realpath).
+ *  Codex closes a skill by the file it listed, so that file is judged rather than the places walked: whatever Codex loads is
+ *  covered, however it is linked there. */
+export function skillFileVerdict(root: string, path: string): FrontmatterVerdict {
+  const entry = checkoutFileReader(root)(relative(root, path));
+  return entry?.kind === "file" ? checkFrontmatter(entry.content) : { unparseable: "the board could not read this file inside the checkout" };
 }
 
 /** Opens a path under `root` following links wherever they go, as the CLI does; only directories and regular files open. */

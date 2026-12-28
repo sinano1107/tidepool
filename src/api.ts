@@ -87,7 +87,6 @@ import { RegistryUnreadableError } from "./registry-unreadable.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { listFloorRows } from "./response-budget.js";
 import { attributeObjections, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireKeySchema } from "./retrospective.js";
-import { entryExclusionPredicate } from "./scheduler.js";
 import { sendJson } from "./send-json.js";
 import { clearSpendDown, getSpendDown, isKnownSpendDownTarget, setSpendDown } from "./spend-down.js";
 import {
@@ -1109,18 +1108,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     }
   });
 
-  /** Pickable head(issue #299 / ADR 0110 決定3): slot が実際に歩く述語と同じ
-   *  歩き方 —— 全 entry が除外された task も、待っている相手のある task(ADR 0543 決定6)も候補ではないので、次を見る。 */
-  function pickableHead() {
-    const allExcluded = entryExclusionPredicate(db, deps.taskExecutionCandidates, deps.workspace?.name, clock.now());
-    const skipped = waitingTaskIds(deps);
-    for (;;) {
-      // 停止・塞ぐ根・読めない GitHub も `waitingTaskIds` が外す
-      const head = nextSlotTask(db, undefined, undefined, undefined, undefined, skipped);
-      if (!head || !allExcluded(head)) return head;
-      skipped.push(head.id);
-    }
-  }
+  /** Pickable head(issue #299): slot が実際に歩く述語と同じ歩き方で、飛ばされる理由のある task を候補から外す(ADR 0543 決定6)。 */
+  const pickableHead = () => nextSlotTask(db, undefined, undefined, undefined, undefined, waitingTaskIds(deps));
 
   router.post("/tasks/:id/move", (req, res) => {
     const parsed = moveTaskSchema.safeParse(req.body);

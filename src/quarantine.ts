@@ -22,7 +22,7 @@ import { canonicalHarness, type Harness } from "./registry.js";
 import { MissingInjectionSkillsError, type MissingSkills } from "./skill-injection.js";
 import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, inInterviewRoomTree, interviewRootIdOf, isRca, type QuestionItem, registerTask, settleQuestionAsObserved, type TargetKey, type Task, type TaskStop, unsettledOpenersOf } from "./tasks.js";
 import { retriedOnce } from "./unobserved.js";
-import type { QuarantineSubject, RoomRcaChoice } from "./wire-contract.js";
+import type { ProviderQuestion, QuarantineSubject, RoomRcaChoice } from "./wire-contract.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 export const FAILED_TEARDOWN_QUESTION_TITLE = "the board's own teardown failed — pickup is stopped";
@@ -802,10 +802,16 @@ export function cancelGateStops(db: Db, resolvers: QuarantineResolvers = {}): Ta
   return [...quarantineStops(db), ...resolved];
 }
 
-/** 開いた quarantine が entry 経路で外す Provider。`excludesProviders` を持つ行を総なめに畳む。 */
-export function quarantineExcludedProviders(db: Db): Provider[] {
+/** 開いた quarantine が entry 経路で外す Provider を、立てた question を理由に(ADR 0543 決定1)。`excludesProviders` を持つ行を総なめに畳む ——
+ *  理由の形に無い種類を足すと typecheck が落ちる。 */
+export function quarantineExcludedProviders(db: Db): { provider: Provider; model: null; by: ProviderQuestion }[] {
   return QUARANTINES.flatMap((row) =>
-    "excludesProviders" in row ? row.excludesProviders(openQuarantineValues(db, row.kind) as string[]) : [],
+    "excludesProviders" in row
+      ? [...openQuarantineQuestions(db, row.kind)].flatMap(([value, question_id]) => {
+          const subject = row.kind === "providerAuth" ? { quarantine: row.kind } : { quarantine: row.kind, harness: value! };
+          return row.excludesProviders([value!]).map((provider) => ({ provider, model: null, by: { kind: "question" as const, question_id, ...subject } }));
+        })
+      : [],
   );
 }
 
@@ -999,10 +1005,12 @@ export function questionRefusedTarget(
   }
 }
 
-/** この対象に当たる開いた question(model の鍵か effort の鍵)。開いているあいだ、その対象を pin した子は pickup されない。 */
-export function refusedTargetQuestion(db: Db, target: TargetKey): { id: string } | undefined {
-  return (
-    openQuarantineQuestion(db, "interviewTarget", tableRowValue(target.provider, target.model)) ??
-    openQuarantineQuestion(db, "interviewTargetEffort", tableRowEffortValue(target.provider, target.model, target.effort))
-  );
+/** この対象に当たる開いた question(model の鍵と effort の鍵)。1つでも開いているあいだ、その対象を pin した子は pickup されない。 */
+export function refusedTargetQuestions(db: Db, { provider, model, effort }: TargetKey): ProviderQuestion[] {
+  const ofModel = openQuarantineQuestion(db, "interviewTarget", tableRowValue(provider, model));
+  const ofEffort = openQuarantineQuestion(db, "interviewTargetEffort", tableRowEffortValue(provider, model, effort));
+  return [
+    ...(ofModel ? [{ kind: "question" as const, question_id: ofModel.id, quarantine: "interviewTarget" as const, model }] : []),
+    ...(ofEffort ? [{ kind: "question" as const, question_id: ofEffort.id, quarantine: "interviewTargetEffort" as const, model, effort }] : []),
+  ];
 }

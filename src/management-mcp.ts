@@ -255,6 +255,14 @@ const LEAVE_CI_RED =
 /** ADR 0528 決定8 / ADR 0543 決定2: the one description of `waiting_on`, on every read that returns it. */
 const WAITING_ON_DESCRIPTION =
   "`waiting_on` lists everything the task waits for, what needs a human first; the board starts the task only after every entry is gone. " +
+  "An `execution` entry alone holds alternatives: no provider and model this task may use can run now, and the entry goes away as soon as any one item of `any_of` is over. " +
+  "An item is over once every reason in its `all_of` is gone; it names its `provider`, and a provider is listed twice when its models are kept out for different reasons. In `all_of`, " +
+  "`usage` means the provider's usage could not be read, so the board does not use it: `unauthorized` its credentials were refused, `absent` the board has none for it, `unobservable` any other failure; it goes away once a later read succeeds. " +
+  "`window` means a usage limit is closed, and `opens_at` is when it opens as of now. `no_tier_row` means the execution-setting table has no row for that provider at `tier`, the tier this task asks for. " +
+  "`undeclared` means the Interview target this task measures is on a provider its agent does not declare. `question` is an open question, as in the entry below, about something that keeps only that provider or model out: " +
+  "`providerAuth` its authentication; `harnessContainment` the containment of the Harness (`harness`) it runs on; `harnessContainmentUnobservable` that check got no answer, and the question also closes by itself once the check passes; " +
+  "`workerMcpReachability` workers on `harness` cannot reach the board; `workspaceContainment` `harness` in `workspace`; `tableRow` the provider refused `model`; `tableRowEffort` `model` does not run at `effort` as written (null means no effort); " +
+  "`interviewTarget` and `interviewTargetEffort` the same two for an Interview target that is not a row of the table. " +
   "A `question` entry is an open question about something the board stopped, and goes away once that question (`question_id`) closes. `quarantine` says what is stopped: " +
   "`workspace` a workspace this task uses, or an interview room it opens, named by the id of its Interview; `agent` the agent that would run it; " +
   "`workspaceContainment` a Harness (`harness`) in `workspace`; `skillInjection` this `agent` in this `workspace`, because required skills are missing there; " +
@@ -307,11 +315,11 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "`pendingReclaim` while a force-reclaimed container has not been observed empty, and " +
         "`lastPollFailure` while the last poll that got past the gates threw, and `lastIssueExpansionFailure` while reading " +
         "GitHub issues at pickup keeps failing — tasks that read GitHub then show as skipped) say why pickup is waiting, `tasks` " +
-        "lists the queue in board order. A task shows as skipped when a reason of its own keeps it from starting while others run: `waiting_on` lists what it " +
-        "waits for, and a skipped task without `waiting_on` has no provider and model it can run on now. " +
+        "lists the queue in board order. A task shows as skipped when a reason of its own keeps it from starting while others run, and `waiting_on` lists every such reason: a question to answer, " +
+        "no provider and model to run on, unreadable GitHub, a task above it or another task that lands first, finished work yet to arrive, or an open issue. " +
         "A task shows as held while an open question on another task, or a premise breach still to be judged, keeps it from starting; when that question asks to approve an issue's text or is about kept work, " +
         "`awaiting_issue_version` or `awaiting_kept_work` names it (`question_id`) and the task it is on (`task_id`), and a held task with neither field waits on something else. " +
-        `${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`, "keptWork", "premiseBreach", "quarantine", "interview"),
+        `${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`, "tier", "keptWork", "premiseBreach", "quarantine", "interview"),
       inputSchema: { next: z.string().optional() },
     },
     async (input) =>
@@ -323,7 +331,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   server.registerTool(
     "list_your_tasks",
     {
-      description: withDefinitions(`List unsettled tasks assigned to the human as \`tasks\`, in board order. ${WAITING_ON_DESCRIPTION} These tasks have only \`issue\` entries, and a wait does not stop the human from starting the task. ${nextDescription("list_your_tasks", "tasks")}`, "settled", "quarantine", "interview"),
+      description: withDefinitions(`List unsettled tasks assigned to the human as \`tasks\`, in board order. ${WAITING_ON_DESCRIPTION} These tasks have only \`issue\` entries, and a wait does not stop the human from starting the task. ${nextDescription("list_your_tasks", "tasks")}`, "tier", "settled", "quarantine", "interview"),
       inputSchema: { next: z.string().optional() },
     },
     async (input) => readBudgeted("list_your_tasks", input, async (read) => packItems(read, "tasks", await readYourTasks(deps))),
@@ -335,7 +343,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
         "A completion_reported event is a completion the actor reported, with its completion report and tree context; task_completed only records " +
         `that the task became done — the board writes it alone when a human lets through a completion it stopped. ${WAITING_ON_DESCRIPTION} ` +
-        QUESTION_ANNOTATIONS_DESCRIPTION, "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
+        QUESTION_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },
     async (input) =>

@@ -31,7 +31,7 @@ it("ペース線を超えた記録は、時計が再開時刻を過ぎるだけ�
   // 30 + 20 = 経過50% の瞬間 = T0 + 0.5h
   const db = observed(30);
 
-  expect(blockedProviderUsageResources(db, at(0.4))).toEqual([ANTHROPIC]);
+  expect(blockedProviderUsageResources(db, at(0.4))).toMatchObject([ANTHROPIC]);
   expect(getProviderUsage(db, at(0.4))[0]!.windows[0]).toMatchObject({ throttled: true, resumesAt: at(0.5).toISOString() });
 
   expect(blockedProviderUsageResources(db, at(0.6))).toEqual([]);
@@ -45,7 +45,7 @@ it("閉じた記録は、後から有効にしたその窓の Spend-down で開�
 
   const full = observed(100);
   setSpendDown(full, "anthropic", "session", at(0.1));
-  expect(blockedProviderUsageResources(full, at(0.1))).toEqual([ANTHROPIC]);
+  expect(blockedProviderUsageResources(full, at(0.1))).toMatchObject([ANTHROPIC]);
 });
 
 it("閉じた記録は、後から線の内側になる値へ変えたオフセットで開く", () => {
@@ -59,7 +59,7 @@ it("閉じた記録は、後から線の内側になる値へ変えたオフセ�
 it("使用率 100% の記録は、リセット時刻の直前まで閉じ、リセット時刻ちょうどに判定からも表示からも消える", () => {
   const db = observed(100);
 
-  expect(blockedProviderUsageResources(db, new Date(at(3).getTime() - 1))).toEqual([ANTHROPIC]);
+  expect(blockedProviderUsageResources(db, new Date(at(3).getTime() - 1))).toMatchObject([ANTHROPIC]);
 
   expect(blockedProviderUsageResources(db, at(3))).toEqual([]);
   expect(getProviderUsage(db, at(3))).toMatchObject([{ provider: "anthropic", status: "observed", windows: [] }]);

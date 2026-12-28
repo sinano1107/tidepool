@@ -3,6 +3,7 @@ import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { enumerateHostSkills } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { advanceLogCursor, appendEvent } from "../src/events.js";
+import { executionSettingsFor } from "../src/execution-setting.js";
 import type { Issue } from "../src/github.js";
 import { questionAnnotations, readBoard, readDecisionLog, readQueue, readTask, type TaskReadDeps } from "../src/human-reads.js";
 import { IssueContentCache } from "../src/issue-view.js";
@@ -93,7 +94,7 @@ it("一覧の行が盤面の行に足すのは、question なら question の注
   expect(asked).toEqual(Object.keys(questionAnnotations(db, question)).sort());
 });
 
-const reads = (db: Db) => ({ clock: new FakeClock(), issueContent: new IssueContentCache(db), queueFailuresJson: () => ({}) });
+const reads = (db: Db) => ({ clock: new FakeClock(), issueContent: new IssueContentCache(db), queueFailuresJson: () => ({}), taskExecutionCandidates: implicitTaskExecutionCandidates(db) });
 const single = (deps: Omit<TaskReadDeps, keyof ReturnType<typeof reads>>, task: { id: string }) => readTask({ ...reads(deps.db), ...deps }, getTask(deps.db, task.id)!, {});
 
 it("task 1件の読みは、停止と置いた根と GitHub の verb で書いたものをどの行にも、着地の状態と PR が動いていない理由とまだ着地していないかと直接の cancel が倒す根と捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に足す", async () => {
@@ -131,7 +132,7 @@ it("塞ぐ根は、保存された status が todo で人間担当でない行�
   failureQuestion(db, asking.id, at);
   const shown = [todo, waiting, held!, byHand, finished];
 
-  const { tasks } = await readQueue({ db, workspace, ...reads(db), taskExecutionCandidates: implicitTaskExecutionCandidates(db) }, {});
+  const { tasks } = await readQueue({ db, workspace, ...reads(db) }, {});
   const inQueue = shown.map((task) => tasks.find(({ id }) => id === task.id));
   const details = await Promise.all(shown.map((task) => single({ db, workspace }, task)));
 
@@ -169,7 +170,7 @@ it("read_decision_log の行は GET /api/log の同じ行から宣言した欄�
 });
 
 /** setup: 今 pickup を待たせている事実が1つも無い盤面の、queue の読みの依存。 */
-const quiet = (db: Db): Parameters<typeof readQueue>[0] => ({ db, ...reads(db), reclaim: { pendingReclaim: () => undefined }, taskExecutionCandidates: () => [] });
+const quiet = (db: Db): Parameters<typeof readQueue>[0] => ({ db, ...reads(db), reclaim: { pendingReclaim: () => undefined } });
 
 it.each<[string, (db: Db) => Partial<Parameters<typeof readQueue>[0]> | void]>([
   ["teardown", (db) => markTeardown(db, refusedWork(db).id, at)],
@@ -202,7 +203,7 @@ it("行の読みが registry を読めずに立てた盤面全体の停止は、
 it("既定の workspace と Harness の組の停止は、workspace を名指さない行を skipped に見せる", async () => {
   const db = openDb(":memory:");
   const unnamed = refusedWork(db);
-  const deps = { ...quiet(db), workspace: { name: "reef", path: "/reef" }, taskExecutionCandidates: implicitTaskExecutionCandidates(db) };
+  const deps = { ...quiet(db), workspace: { name: "reef", path: "/reef" } };
   const status = async () => (await readQueue(deps, {})).tasks.find(({ id }) => id === unnamed.id)?.status;
   expect(await status()).toBe("todo");
 
@@ -220,7 +221,7 @@ it("閉じた窓の記録で skipped の行は、時計が窓の再開時刻を�
     provider: "anthropic", status: "observed", plan: null, cliVersion: null, observedAt: clock.now(),
     windows: [{ window: "session", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt }],
   });
-  const deps = { ...quiet(db), clock, taskExecutionCandidates: implicitTaskExecutionCandidates(db) };
+  const deps = { ...quiet(db), clock };
   const status = async () => (await readQueue(deps, {})).tasks.find(({ id }) => id === waiting.id)?.status;
   expect(await status()).toBe("skipped");
 
@@ -237,9 +238,9 @@ async function stalledQueue(): Promise<Tidepool> {
     containerRuntime: runtime,
     hostSkills: enumerateHostSkills,
     harnessContainment: async () => ({ available: true }),
-    taskExecutionCandidates: (task) => {
+    taskExecutionCandidates: (task, leaveOut) => {
       if (registryBroken) throw new Error("registry is broken");
-      return task.assignee === "no-entry" ? [] : implicitTaskExecutionCandidates(t!.db)(task);
+      return task.assignee === "no-entry" ? executionSettingsFor(t!.db, { provider: ["moonshot"] }, task, leaveOut) : implicitTaskExecutionCandidates(t!.db)(task, leaveOut);
     },
   });
   t = board.t;
@@ -264,7 +265,7 @@ async function stalledQueue(): Promise<Tidepool> {
   await t.clock.advance(RECLAIM_TIMEOUT);
 
   for (const stop of Object.values(otherStops)) await stop(t, board.issue_repo);
-  elsewhere(t, "no entry", { assignee: "no-entry" });
+  elsewhere(t, "no entry", { assignee: "no-entry", tier: "frontier" });
   elsewhere(t, "runnable");
   const asked = elsewhere(t, "asks the human");
   queueChild(t, "held by the question", asked.id);
@@ -300,7 +301,7 @@ it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言し�
       "landing ended": ["done"],
       "repairs under it": ["skipped", "root"],
       "review: landing ended": ["skipped", "question", "root"],
-      "no entry": ["skipped"],
+      "no entry": ["skipped", "execution"],
       runnable: ["todo"],
       "asks the human": ["blocked"],
       "held by the question": ["held"],

@@ -7,7 +7,7 @@ import { whyInvalidEffort } from "./effort.js";
 import { appendEvent, type EventOrigin } from "./events.js";
 import { whyInvalidPrice } from "./price.js";
 import { PROVIDER_VALUES, type Provider, whyInvalidProviderRank } from "./provider.js";
-import { openQuarantineQuestions, registerQuarantine, tableRowEffortTrigger, tableRowEffortValue, tableRowValue } from "./quarantine.js";
+import { openQuarantineQuestions, refusedTargetQuestions, registerQuarantine, tableRowEffortTrigger, tableRowEffortValue, tableRowValue } from "./quarantine.js";
 import type { AgentDefinition } from "./registry.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
@@ -22,6 +22,7 @@ import {
   settleQuestionAsObserved,
   type Task,
   type TierNeighbour,
+  unrowedTarget,
 } from "./tasks.js";
 import {
   assertKnownTier,
@@ -36,7 +37,7 @@ import {
   tierNames,
 } from "./tier.js";
 import { tryRead } from "./unattended-failure.js";
-import type { AgentTierRow } from "./wire-contract.js";
+import type { AgentTierRow, ProviderQuestion, ProviderWait } from "./wire-contract.js";
 
 /** 要求2列を受け取る入口(管理MCP の `register_task` / `decompose_task`、worker MCP の `decompose`)が
  *  エージェントへ見せる説明。**綴りは1つ** —— 入口ごとに書くと、片方だけが古い段や古い意味を喋り続ける。
@@ -230,23 +231,29 @@ export interface ExecutionSetting {
   source: { tier: TierSource; provider: ProviderSource };
 }
 
-/** entry を候補から外す資源(GLOSSARY.md「Selector」/ ADR 0110 決定3)。Throttle の
+/** entry を候補から外す資源の1件(GLOSSARY.md「Selector」/ ADR 0110 決定3)。Throttle の
  *  Provider 窓・model 窓、Provider 認証の quarantine、Harness の封じ込め —— 出所は
- *  違っても、selector から見ればどれも「この Provider は今使えない」「この model は
+ *  違っても、selector から見ればどれも「この Provider は今使えない」(`model` が null)「この model は
  *  今使えない」の2つに畳める。**agent 名の集合ではない**のが #544 の要点で、
- *  provider 全体の窓は agent を丸ごと外すのではなくその entry を外す。 */
-export interface ExecutionExclusions {
-  providers: readonly Provider[];
-  /** `model` は窓の綴り。Throttle の窓は系列単位の枠なので、`"fable"` の窓は
+ *  provider 全体の窓は agent を丸ごと外すのではなくその entry を外す。
+ *  `by` は外した理由で、無しには作れない(ADR 0543 決定1)。 */
+export interface EntryExclusion<By extends object = ProviderWait> {
+  provider: Provider;
+  /** 窓の綴り。Throttle の窓は系列単位の枠なので、`"fable"` の窓は
    *  `claude-fable-5-2` の行に部分一致で当たる(ADR 0182 決定3)。 */
-  models: readonly { provider: Provider; model: string }[];
+  model: string | null;
+  by: By;
 }
 
-/** 何も除外されていない(今日の spawn 経路の既定)。 */
-const NO_EXCLUSIONS: ExecutionExclusions = { providers: [], models: [] };
+/** 除外を当てる前に候補から落ちた entry と、その理由(ADR 0543 決定1)。`model` は、名指す行も対象も無ければ無い。 */
+export interface LeftOutEntry {
+  provider: Provider;
+  model?: string;
+  by: [ProviderWait, ...ProviderWait[]];
+}
 
 /** 観測された1つの窓が、この model に当たるか。**綴りはここ1つ**(issue #544):
- *  除外を当てる `firstSelectable` と、scheduler が「この設定に関係する窓」を絞る
+ *  除外を当てる `exclusionsOf` と、scheduler が「この設定に関係する窓」を絞る
  *  filter が別々の式を持つと、保存された観測を読む表示と同じ poll で観測し直す
  *  ゲートが、全テスト緑のまま非 fable の model 名でズレる。
  *
@@ -331,18 +338,24 @@ type PinnedTarget = { provider: Provider; model: string; effort: string | null; 
 
 /** Interview の子の候補(ADR 0199 決定2): selector の並びを通らず、pin した対象の (provider, model, effort) と対象の段で走る。
  *  表も段も読まない。pin の Provider を持たない agent には候補が無い。 */
-function pinnedCandidates(request: SelectorInput, pin: PinnedTarget): ExecutionSetting[] {
-  if (!request.providers.includes(pin.provider)) return [];
+function pinnedCandidates(request: SelectorInput, pin: PinnedTarget, leaveOut?: (entry: LeftOutEntry) => void): ExecutionSetting[] {
+  if (!request.providers.includes(pin.provider)) {
+    leaveOut?.({ provider: pin.provider, model: pin.model, by: [{ kind: "undeclared" }] });
+    return [];
+  }
   return [{ provider: pin.provider, model: pin.model, effort: pin.effort, tier_id: pin.tier_id, source: { tier: "interview", provider: "interview" } }];
 }
 
 /** agent の Provider から要求ティアの行を全部集め、優先順位の鍵で並べる(ADR 0110 決定3 /
  *  ADR 0114 決定3・4)。**除外は当てない** —— 除外は観測のたびに育つので、盤面境界が
  *  候補を1度作り、除外が増えるたびに `selectable` を引き直す形にしてある。
- *  要求ティアの行を持たない Provider は候補に入らない(Throttle と同じ「除外」)。 */
+ *  要求ティアの行を持たない Provider は候補に入らない(Throttle と同じ「除外」)。`questionsOf` の question が当たる行(行の Quarantine、
+ *  ADR 0184 決定2)も入らない。どちらも `leaveOut` が理由つきで受ける。 */
 function executionSettingCandidates(
   request: SelectorInput,
   table: ExecutionSettingTable,
+  questionsOf: (row: ExecutionSettingRow) => ProviderQuestion[] = () => [],
+  leaveOut?: (entry: LeftOutEntry) => void,
 ): ExecutionSetting[] {
   const tier = request.reviewTier ?? request.taskTier ?? request.agentTier ?? request.boardTier;
   // 解決順のどの段で決まったか。値の一致では畳まない —— agent と同じティアを
@@ -357,33 +370,29 @@ function executionSettingCandidates(
   const byRank = (a: ExecutionSettingRow, b: ExecutionSettingRow) =>
     request.providerRank.indexOf(a.provider) - request.providerRank.indexOf(b.provider);
   return request.providers
-    .flatMap((provider) => rowsFor(table, provider, tier))
+    .flatMap((provider) => {
+      const rows = rowsFor(table, provider, tier);
+      if (rows.length === 0) leaveOut?.({ provider, by: [{ kind: "no_tier_row", tier }] });
+      return rows.filter((row) => {
+        const [question, ...others] = questionsOf(row);
+        if (question) leaveOut?.({ provider, model: row.model, by: [question, ...others] });
+        return !question;
+      });
+    })
     .sort((a, b) => (priority === "cost" ? byPrice(a, b) || byRank(a, b) : byRank(a, b) || byPrice(a, b)))
     .map(({ provider, model, effort }) => ({ provider, model, effort, tier_id: tierId, source: { tier: tierSource, provider: providerSource } }));
 }
 
-/** 除外を当てて残った先頭を採る。scheduler のゲートも queue の skipped 表示も
- *  Pickable head の判定もここを通るので、「走る」と「skipped と表示する」が退化して
- *  ズレることがない。 */
-export function firstSelectable(
-  candidates: readonly ExecutionSetting[],
-  excluded: ExecutionExclusions,
-): ExecutionSetting | null {
-  return selectable(candidates, excluded)[0] ?? null;
+/** **除外を当てる式はこの1つ**(issue #544): entry に当たる除外の理由。pickup は当たるものがあるかを(`selectable`)、待っている相手の一覧は
+ *  どれかを読む(ADR 0543 決定1)。 */
+export function exclusionsOf<By extends object>(entry: { provider: Provider; model?: string }, excluded: readonly EntryExclusion<By>[]): By[] {
+  return excluded.filter(({ provider, model }) => provider === entry.provider && windowMatchesModel(model, entry.model)).map(({ by }) => by);
 }
 
-/** **除外の式はこの1つ**(issue #544)。除外を当てて残った候補を selector の並びの
- *  まま返す(`firstSelectable` の先頭と、学習器が推薦する母集団 ——
+/** 除外を当てて残った候補を selector の並びのまま返す(pickup が採る先頭と、学習器が推薦する母集団 ——
  *  除外された行は誰にも選べないので、推薦もその外では出さない)。 */
-export function selectable(
-  candidates: readonly ExecutionSetting[],
-  excluded: ExecutionExclusions,
-): ExecutionSetting[] {
-  return candidates.filter(
-    (candidate) =>
-      !excluded.providers.includes(candidate.provider) &&
-      !excluded.models.some((window) => window.provider === candidate.provider && windowMatchesModel(window.model, candidate.model)),
-  );
+export function selectable(candidates: readonly ExecutionSetting[], excluded: readonly EntryExclusion<object>[]): ExecutionSetting[] {
+  return candidates.filter((candidate) => exclusionsOf(candidate, excluded).length === 0);
 }
 
 /** pickup 1回ぶんの実行設定を決める決定論の規則(GLOSSARY.md「Selector」/ ADR 0110
@@ -395,9 +404,9 @@ export function selectable(
 export function selectExecutionSetting(
   request: SelectorInput,
   table: ExecutionSettingTable,
-  excluded: ExecutionExclusions = NO_EXCLUSIONS,
+  excluded: readonly EntryExclusion<object>[] = [],
 ): ExecutionSetting | null {
-  return firstSelectable(executionSettingCandidates(request, table), excluded);
+  return selectable(executionSettingCandidates(request, table), excluded)[0] ?? null;
 }
 
 /** 盤面の表を DB から読む(ADR 0110 決定3: 種から初期化された後は DB が正本)。
@@ -469,26 +478,34 @@ export function withAgentTiers<A extends { name: string; builtin?: boolean }>(db
  *  添える(ADR 0184 決定6)。model ごとの Quarantine が先で、無ければ effort ごとの Quarantine(ADR 0218 決定2)。meta-review の材料と worker の読み口は Quarantine を添えない `readExecutionSettings`。 */
 export function readExecutionSettingsWithQuarantine(db: Db) {
   const settings = readExecutionSettings(db);
-  const questionFor = rowQuarantineQuestions(db);
-  return { ...settings, table: settings.table.map((row) => ({ ...row, quarantine_question_id: questionFor(row) ?? null })) };
+  const questionsOf = rowQuarantineQuestions(db);
+  return { ...settings, table: settings.table.map((row) => ({ ...row, quarantine_question_id: questionsOf(row)[0]?.question_id ?? null })) };
 }
 
-/** 行に当たる、開いている行の Quarantine の question id —— model ごとの Quarantine が先で、無ければ effort ごとの
- *  Quarantine(ADR 0218 決定2)。照合は完全一致(ADR 0200 決定5)。 */
-function rowQuarantineQuestions(db: Db): (row: { provider: Provider; model: string; effort: string | null }) => string | undefined {
+/** 行に当たる、開いている行の Quarantine の question —— model ごとの Quarantine、effort ごとの Quarantine(ADR 0218 決定2)の順。
+ *  照合は完全一致(ADR 0200 決定5)。 */
+function rowQuarantineQuestions(db: Db): (row: RowKey) => ProviderQuestion[] {
   const byModel = openQuarantineQuestions(db, "tableRow");
   const byEffort = openQuarantineQuestions(db, "tableRowEffort");
-  return (row) => byModel.get(tableRowValue(row.provider, row.model)) ?? byEffort.get(tableRowEffortValue(row.provider, row.model, row.effort));
+  return ({ provider, model, effort }) => {
+    const ofModel = byModel.get(tableRowValue(provider, model));
+    const ofEffort = byEffort.get(tableRowEffortValue(provider, model, effort));
+    return [
+      ...(ofModel ? [{ kind: "question" as const, question_id: ofModel, quarantine: "tableRow" as const, model }] : []),
+      ...(ofEffort ? [{ kind: "question" as const, question_id: ofEffort, quarantine: "tableRowEffort" as const, model, effort }] : []),
+    ];
+  };
 }
 
-/** pin の子の対象に、開いている行の Quarantine が当たるか(ADR 0184 決定2 を pin の子にも、issue #1994)。照合は表の読み手と
- *  同じ `rowQuarantineQuestions` で、対象が表の行でなくても同じ model の Quarantine は当たる。呼ぶたびに読む —— poll の途中で
+/** pin の子の対象と、それに当たる開いた question の全部: 断られた行でない対象の question(ADR 0199 決定4)と、行の Quarantine(ADR 0184 決定2 を
+ *  pin の子にも、issue #1994)。後者の照合は表の読み手と同じ `rowQuarantineQuestions` で、対象が表の行でなくても同じ model の Quarantine は当たる。呼ぶたびに読む —— poll の途中で
  *  openai の一覧の照合が開いた Quarantine も、同じ poll の pickup に当たる。対象を登録・出題する扉の「走れるか」
  *  (`assertTargetsRunnable`)は読まない —— 開いている間だけの止まりで、対象の綴りの誤りではない。 */
-export function pinnedTargetRowQuarantined(db: Db, task: Pick<Task, "interview_target_id">): boolean {
-  if (task.interview_target_id === null) return false;
+export function pinnedTargetStops(db: Db, task: Pick<Task, "interview_target_id">): { target: RowKey; questions: ProviderQuestion[] } | undefined {
+  if (task.interview_target_id === null) return undefined;
   const target = db.prepare("SELECT provider, model, effort FROM interview_targets WHERE id = ?").get(task.interview_target_id) as RowKey;
-  return rowQuarantineQuestions(db)(target) !== undefined;
+  const unrowed = unrowedTarget(db, task);
+  return { target, questions: [...(unrowed ? refusedTargetQuestions(db, unrowed) : []), ...rowQuarantineQuestions(db)(target)] };
 }
 
 /** 表の行の鍵 = 主キー (provider, model, effort)(ADR 0200 決定5)。行を名指す面はこの3欄で名指す。 */
@@ -993,25 +1010,28 @@ function selectorInputFor(
 }
 
 /** この agent の候補を Provider 順位で並べる(除外は当てない)。pickup の除外判定と
- *  queue の skipped 表示が、観測で育つ除外集合に対して selector を引き直すための口。 */
+ *  queue の skipped 表示が、観測で育つ除外集合に対して selector を引き直すための口。候補に入らなかった entry は `leaveOut` が理由つきで受ける。 */
 export function executionSettingsFor(
   db: Db,
   definition: SelectorAgent,
   task: SelectorTask | undefined,
+  leaveOut?: (entry: LeftOutEntry) => void,
 ): ExecutionSetting[] {
   const input = selectorInputFor(db, definition, task);
-  if (task === undefined || task.interview_target_id === null) return executionSettingCandidates(input, runnableTable(db));
+  if (task === undefined || task.interview_target_id === null) {
+    return executionSettingCandidates(input, loadExecutionSettingTable(db), rowQuarantineQuestions(db), leaveOut);
+  }
   const pin = db
     .prepare("SELECT it.provider, it.model, it.effort, root.tier_id FROM interview_targets it JOIN tasks root ON root.id = it.task_id WHERE it.id = ?")
     .get(task.interview_target_id) as PinnedTarget;
-  return pinnedCandidates(input, pin);
+  return pinnedCandidates(input, pin, leaveOut);
 }
 
 /** 表から、行の Quarantine(行の拒否、ADR 0184 決定2)が開いている行を外したもの。「この行で走れるか」の
- *  読み手(main の候補・Board call の行・下げ先の門)はこの1本を通り、生の表は「表にあるか」の読み手だけが読む
- *  (ADR 0184 追記)。照合は (provider, model) の
+ *  読み手(Board call の行・下げ先の門)はこの1本を通り、生の表は「表にあるか」の読み手だけが読む
+ *  (ADR 0184 追記)。main の候補は外した行の理由も言うので、同じ `rowQuarantineQuestions` を自分で当てる(`executionSettingCandidates`)。照合は (provider, model) の
  *  完全一致で、effort 違いの行もまとめて外れる(ADR 0200 決定5)。effort ごとの Quarantine はその effort の行だけを外す(ADR 0218 決定2)—— Throttle の窓の部分一致(`windowMatchesModel`)は使わない(ADR 0182 決定3 と同じ理由)。 */
 function runnableTable(db: Db): ExecutionSettingTable {
-  const questionFor = rowQuarantineQuestions(db);
-  return loadExecutionSettingTable(db).filter((row) => questionFor(row) === undefined);
+  const questionsOf = rowQuarantineQuestions(db);
+  return loadExecutionSettingTable(db).filter((row) => questionsOf(row).length === 0);
 }
