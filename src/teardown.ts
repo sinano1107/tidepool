@@ -267,8 +267,8 @@ function drive(actions: readonly TeardownAction[], from = 0): Promise<void> | un
   return undefined;
 }
 
-/** 行に残った後始末の未了を、枠を握ってから走らせる —— 起動時の復旧と、再起動を越えた梯子の底の
- *  確認回答の受理(ADR 0254 決定2)、閉じ切らなかった session の受理(`answeredSpawn`)が通る1つの門。未了が無い / 枠がもう握られている /
+/** 行に残った後始末の未了を、枠を握ってから走らせる —— 起動時の復旧と、再起動を越えた後始末の再開
+ *  (`resumeAfterRestart`、ADR 0254 決定2)、閉じ切らなかった session の受理(`answeredSpawn`)が通る1つの門。未了が無い / 枠がもう握られている /
  *  後始末中の session の行が開いている(撃てば同じ所で落ちて無言に戻る。ADR 0112 決定4 / ADR 0344 決定4)なら撃たない。
  *  枠を握っているのは task ではなく session である(ADR 0109 決定2)—— 走り切るまで pickup は進まない。 */
 export function resumeUnfinishedTeardown(deps: TeardownDeps, answeredSpawn?: number): Promise<void> | undefined {
@@ -362,8 +362,8 @@ export function acceptTeardownQuarantine(deps: TeardownDeps, taskId: string): Pr
 }
 
 /** registry の止まりの受理が撃つ、止まりを待っていた後始末(ADR 0444 決定2)。撃ち直しの門(`acceptRerun`)と同じ扱いで、枠に保持した残りを撃ち直す。
- *  残りが無ければ(再起動を越えた)後始末の再開を、`resumable`(前の盤面の process が残っていない証明)が通るときだけ Harness Containment の
- *  受理と同じ形(`resumeAfterRestart`)で走らせる。撃ち直しがまた registry の読みで止まれば、残りを保持したまま回答を拒む。registry と無関係な例外は
+ *  残りが無ければ(再起動を越えた)後始末の再開を、`resumable`(前の盤面の process が残っていない証明)が通るときだけ pickup の門と
+ *  同じ形(`resumeAfterRestart`)で走らせる。撃ち直しがまた registry の読みで止まれば、残りを保持したまま回答を拒む。registry と無関係な例外は
  *  runner と同じ受け口が落ちた後始末を立て、止まりの回答は通す。 */
 export function acceptRegistryWait(deps: TeardownDeps, resumable: () => boolean, closeLeftOpenSessions?: () => void): Promise<() => void> {
   // 待つ後始末の task: 枠の主か、再起動を越えて行に残った後始末の task
@@ -396,7 +396,7 @@ function takeRegistryWaitRest({ db, slot }: Pick<TeardownDeps, "db" | "slot">): 
 }
 
 /** 再起動を越えた後始末の再開(ADR 0254 決定2): 閉じ切らなかった session を閉じる復旧を先に走らせ(ADR 0315 決定1)、起動時の復旧と同じ門を通す。
- *  Harness Containment の受理(watchdog)と registry の止まりの受理が通る1つの形。 */
+ *  pickup の門と Containment の受理(ともに watchdog の `resumeTeardown`)、registry の止まりの受理が通る1つの形。 */
 export function resumeAfterRestart(deps: TeardownDeps, closeLeftOpenSessions?: () => void): Promise<void> | undefined {
   closeLeftOpenSessions?.();
   return resumeUnfinishedTeardown(deps);

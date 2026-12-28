@@ -10,6 +10,8 @@
 
 **Status 追記: 決定3 の対象から、process を1つも持たなかった session(ADR 0118 決定1、`spawn_failed` / `record_container_unwritable` で閉じた spawn)は除く(issue #2633)** —— 復旧が exit も Episode も書かない。判定の形は [ADR 0316](0316-the-stream-derived-fields-of-a-closed-session-come-from-one-reader-fed-live-or-from-the-transcript-and-a-sessions-window-is-closed-on-the-record-by-one-rule.md) 決定4(窓を閉じる位置の1つの規則、位置で対にする)。
 
+**Status 追記: 決定1 の走る点の「Harness Containment の確認回答の受理」は pickup の門に替わる([ADR 0254](0254-a-watchdog-session-that-falls-to-the-reclaim-timeout-enters-teardown-at-its-failure-record-so-the-wait-survives-a-restart.md) 決定2 の Status 追記、2026-12-28、issue #5383)** —— 門は後始末の印が残るときだけ、後始末の再開の手前で走らせる。前提検査の落ちた起動の後、印の無い閉じ残しは Containment か registry の止まりの受理、または前提検査の通る次の起動が閉じる。
+
 **Status 追記2: 決定2 の「盤面が持たない値(消費)は欠測、CLI の報告した失敗と最後の発話は埋めない」は [ADR 0316](0316-the-stream-derived-fields-of-a-closed-session-come-from-one-reader-fed-live-or-from-the-transcript-and-a-sessions-window-is-closed-on-the-record-by-one-rule.md) 決定2 で反転(issue #2632)** —— 復旧は記録済みの transcript を live と同じ読み手で読み、stream 由来の欄を全部埋める。欠測のまま残るのは exit code・signal・読み切り・`usage_recheck`・分類・所要時間。印(`exit_observed`)と「復旧の記録の時刻は起動の時刻」はそのまま。
 
 2026-10-27 の triage → grilling(issue #2600、#2570 の派生)で決定。session を閉じる仕事 —— `worker_exited` を書く、Episode を投影する、

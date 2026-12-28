@@ -433,6 +433,8 @@ export function startScheduler(deps: {
   containment?: ContainmentCheck;
   /** ADR 0347 決定3: まだ空を観測できていない容器を名乗る一句。停止の列挙の外で pickup を待たせる。 */
   pendingReclaim?: () => string | undefined;
+  /** 再起動を越えて残った後始末を見て、撃てるなら再開し、前提検査が落ちるなら盤面全体の Containment question を立てる(Harness Containment question が開いていれば立てない、ADR 0254 決定2)。返すのは pickup を待たせる理由、残りが無ければ undefined。 */
+  resumeOwedTeardown?: () => string | undefined;
   /** ADR 0052: refreshes remote main only when a pickup candidate exists. */
   registryAvailability?: RegistryAvailabilityCheck;
   /** ADR 0070: disambiguates a failed usage observation with a live auth probe. */
@@ -485,6 +487,7 @@ export function startScheduler(deps: {
     onContainmentUnobservable,
     containment,
     pendingReclaim,
+    resumeOwedTeardown,
     registryAvailability,
     cliAuth,
     githubAuth,
@@ -587,6 +590,10 @@ export function startScheduler(deps: {
     // その契機はこの poll の `inFlight` の間に撃たれる(#2230 / #2252 の観測)。それでも契機が失われないのは
     // `pollNow` の判定が収束の後ろにあり、収束が走っている poll の終わり(`idle`)を待つから(ADR 0241 決定5)。
     if (slot.currentTaskId !== null) return `the slot is held by task ${slot.currentTaskId}`;
+    // ADR 0254 決定2: 停止の列挙より前に読む —— 取り分の停止への「走らせない」は名指す task の後始末が済むまで受理されないので、
+    // 後ろに置くと停止は後始末を、後始末は停止への回答を待つ
+    const owed = resumeOwedTeardown?.();
+    if (owed !== undefined) return owed;
     // ADR 0068 決定5: 同期の短絡は列挙から導出する — triage セッション (issue #6)・
     // Pause (issue #34)・封じ込め能力とレジストリ可用性の**開いている確認
     // question**。停止が1つ増えたとき、増えるのは配線ではなく列挙の1行になる。
