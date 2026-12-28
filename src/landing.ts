@@ -1416,8 +1416,8 @@ function isQueuedForAutoMerge(db: Db, taskId: string): boolean {
   return db.prepare("SELECT 1 FROM pending_auto_merges WHERE task_id = ?").get(taskId) !== undefined;
 }
 
-/** ADR 0529 決定4: 走らせ直しの順番の長さの上限。終わらない check や繰り返す失敗を持つ PR が、workspace の無人 merge を止め続けないため。盤面の PR の CI で
- *  観測した最長が105分(issue #5355)なので、それより長くする。 */
+/** issue #5355: 走らせ直しの順番の長さの上限。終わらない check や繰り返す失敗を持つ PR が、workspace の無人 merge を止め続けないため。盤面の PR の CI で
+ *  観測した最長が105分なので、それより長くする。 */
 const RETEST_TURN_LIMIT_MS = 2 * 60 * 60_000;
 
 export const UNREPORTED_CI_GRACE_MS = 5 * 60_000;
@@ -3327,7 +3327,7 @@ export function createLanding(deps: LandingDeps): Landing {
     };
   };
   /** ADR 0529 決定4: 根が無人 merge の走らせ直しの順番を持っていれば、その決定と、追いつきを push したか。順番は決定の記録から始まり、
-   *  `ci_pair_wait_ended` か、走らせ直しの後の別の push か、決定とその push の遅い方から `RETEST_TURN_LIMIT_MS` で終わる —— 記録と時計だけから
+   *  `ci_pair_wait_ended` か、走らせ直しの後の別の push か、決定とその push の遅い方から `RETEST_TURN_LIMIT_MS` で終わる(issue #5355)—— 記録と時計だけから
    *  導くので、再起動をまたいでも同じ答えになる。順番を持ったまま刻み直した決定(緑の後にまた古くなった)は、前の push を数えない。 */
   const retestTurn = (id: string): { pair: StalePair; pushed: boolean } | undefined => {
     const decided = latestEventOfTask(deps.db, id, "ci_pair_stale");
@@ -3340,11 +3340,12 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   /** ADR 0529 決定4: 根 `id` を待たせる順番 —— 同じ workspace の別の PR が持つもの。`id` 自身が持っていれば待たない。workspace を書かない根は既定の
    *  workspace なので、解決した名前で比べる。 */
-  const turnOfAnother = (id: string, workspace: string) => {
+  const turnOfAnother = (id: string) => {
     if (retestTurn(id)) return undefined;
+    const workspaceOf = (root: string) => quietlyResolved(getTask(deps.db, root)!)?.name;
     for (const { task_id } of listPendingAutoMerges(deps.db)) {
       const turn = task_id === id ? undefined : retestTurn(task_id);
-      if (turn && quietlyResolved(getTask(deps.db, task_id)!)?.name === workspace) return turn;
+      if (turn && workspaceOf(task_id) === workspaceOf(id)) return turn;
     }
     return undefined;
   };
@@ -3531,15 +3532,17 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       // ADR 0229 決定1: 失敗は PR ごとに閉じ込める —— 分類できない失敗はログに出し、その行はキューに残る
       const catchUps = tickCatchUps();
-      const queued = listPendingAutoMerges(deps.db);
-      // ADR 0529 決定4: 順番を持つ PR を先に読む —— merge へ進めなくなっていれば自分の回で順番を空け、同じ tick で待っていた PR が進む
+      const queued: Array<PendingAutoMerge & { takesTurn?: true }> = listPendingAutoMerges(deps.db);
+      // ADR 0529 決定4: 順番を持つ PR を先に読む —— merge へ進めなくなっていれば自分の回で順番を空け、同じ tick で待っていた PR が進む。空いた
+      // 順番を取る古い PR は、組の新しい PR が merge された後に読み直す(issue #5355)—— 列の後ろに `takesTurn` で足した分
       const holders = new Set(queued.filter(({ task_id }) => retestTurn(task_id)).map(({ task_id }) => task_id));
       queued.sort((a, b) => Number(holders.has(b.task_id)) - Number(holders.has(a.task_id)));
-      for (const { task_id, pr_number } of queued) {
+      for (const { task_id, pr_number, takesTurn } of queued) {
         let release: (() => void) | null = null;
         try {
           const task = getTask(deps.db, task_id);
           if (!task) continue;
+          if (takesTurn && turnOfAnother(task_id)) continue;
           // 印は await の前に同期で取り、どの抜け方でも finally で放す。重なった tick は印の付いた PR を飛ばす(ADR 0236)。
           // 一覧は tick の始めに読んだものなので、重なった tick が決着させて外した行もここに来る —— 印を取った後にまだ
           // キューにあるかを確かめる
@@ -3690,8 +3693,9 @@ export function createLanding(deps: LandingDeps): Landing {
             }
             // ADR 0529 決定4: 別の PR が順番を持つ間は、組が古くても新しくても待つ —— ログも読まない。読みを待つ間に取られた順番は、追いつきと merge の直前に読む
             const waits = () => {
-              const turn = turnOfAnother(task_id, workspace.name);
-              // 追いつきの push を Quarantine が止めている順番は、人間が答えるまで進まないので merge を待たせない(ADR 0429 決定4)
+              const turn = turnOfAnother(task_id);
+              // issue #5355: 追いつきの push を Quarantine が止めている順番は、人間が答えるまで進まない。tick は Quarantine だけでは止まらない
+              // (ADR 0429 決定4)ので、その順番にも merge を待たせない
               return turn !== undefined && (turn.pushed || !(workspaceNeedsHuman(deps.db, workspace.name) || registryUnreadableOpen(deps.db)));
             };
             if (!merging || waits()) return;
@@ -3704,11 +3708,12 @@ export function createLanding(deps: LandingDeps): Landing {
               assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
               if (stop(askSurface)) return;
               const turn = retestTurn(task_id);
-              if (turnOfAnother(task_id, workspace.name) || catchUpStopped(task_id) || !catchUps.mark(task_id, "stale_pair")) {
-                // 追いつけない PR の順番は残さない
-                endRetestTurn();
+              if (turnOfAnother(task_id) || catchUpStopped(task_id)) return;
+              if (!turn && !takesTurn) {
+                queued.push({ task_id, pr_number, takesTurn: true });
                 return;
               }
+              if (!catchUps.mark(task_id, "stale_pair")) return;
               // 追いつきがまだ push できていない同じ決定は刻み直さない
               if (turn?.pair.head !== stale.head || turn.pair.tip !== stale.tip) recordBoardFact(task_id, stale);
               return;
@@ -3780,9 +3785,9 @@ export function createLanding(deps: LandingDeps): Landing {
               fetch?.();
             }
             if (catchUpIfBehind(after)) {
-              // ADR 0529 決定4: 緑の PR は、merge の間に進んだ保護ブランチへの追いつきも順番を持ったまま走らせ直す。conflict なら空ける
+              // ADR 0529 決定4: 緑の PR は、merge の間に進んだ保護ブランチへの追いつきも順番を持ったまま走らせ直す
               const tip = protectedPrBaseSha(workspace, after);
-              if (tip && retestTurn(task_id) && after.mergeable !== "CONFLICTING") {
+              if (tip && retestTurn(task_id)) {
                 recordBoardFact(task_id, { kind: "ci_pair_stale", pr_number, head, base: null, tip, trigger: "auto_merge" });
               }
               return;
