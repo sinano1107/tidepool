@@ -5,6 +5,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask, listEvents, listEventsForHumans } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
+import { readKeptWork } from "../src/kept-work.js";
 import { cancelTaskDirectly, getTask, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { excludeWorkspaceProjectSettings, prepareWithheldSections, quarantineWorkspace, redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
@@ -150,6 +151,10 @@ it("読めない .git の解放は、記録の tree の gitlink に当たる pop
   expect(keptEvents(db, task.id)).toEqual([expect.objectContaining({ excluded: ["mod"], nested_repos: ["scaffold"] })]);
   expect(treePaths(named, keptWorktreeNestedRef(task.id, pickup))).toEqual(["scaffold/a.txt", "scaffold/untracked.txt"]);
   expect(treePaths(named, keptWorktreeRef(task.id, pickup))).not.toContain("mod/lib.txt");
+  // ADR 0485 決定3: 取り置きの差分には submodule の削除に見えるので、除いた path を差分と一緒に返す
+  const shown = (ref: string) => readKeptWork(db, named, getTask(db, task.id)!, pickup, ref, () => NOW);
+  expect(shown(keptWorktreeRef(task.id, pickup))).toMatchObject({ excluded: ["mod"], diff: expect.stringContaining("deleted file mode 160000") });
+  expect(shown(keptWorktreeNestedRef(task.id, pickup))).toMatchObject({ excluded: [] });
 });
 
 it("an unreadable .git release keeps ignored edits to files tracked by the recorded parent", async () => {

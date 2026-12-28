@@ -41,6 +41,7 @@ import {
   takeInWorkThroughHumanDoor,
 } from "./human-verbs.js";
 import { displayWorkspace, type Live } from "./issue-view.js";
+import { listKeptWork, readKeptWork } from "./kept-work.js";
 import { mergedPrRootIdsWithUnfinishedLandingInWorkspace, prRootIdsWithUnpushedContentInWorkspace, taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace, taskIdsBeingLandedInWorkspace } from "./landing.js";
 import {
   changeMemorySettings,
@@ -92,6 +93,7 @@ import {
   type BoardTask,
   countUnsettledTasksReferencing,
   countUnsettledWorkAssignedTo,
+  derivedWorkspace,
   getTask,
   holdsCheckout,
   lineageCarrier,
@@ -133,6 +135,7 @@ import type { WireContract } from "./wire-contract.js";
 import {
   buildWorkspaceResolver,
   heldCheckoutPath,
+  taskNamedPlace,
   UnknownWorkspaceError,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
@@ -1926,19 +1929,27 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     sendJson(res, listEventsForHumans(db, req.params.id));
   });
 
-  // ADR 0485 決定3: 盤面が持つ checkout を、取り置きの question から盤面が lstat で読んだ一覧と中身として読む —— 在り処は返さず、失敗の文からも伏せる
-  const readHeldCheckout = <T>(questionId: string, res: Response, read: (checkout: string) => T) => {
+  // ADR 0485 決定3: 取り置きの question から、盤面が読んだデータを返す —— task の checkout の在り処は失敗の文からも伏せる
+  const readOfKeptQuestion = <T>(questionId: string, res: Response, read: (owner: Task, pickup: number) => T) => {
     const question = getTask(db, questionId);
     if (!question) return void sendJson(res.status(404), { error: "task not found" });
-    const owner = question.parent_id;
     const pickup = question.question_kept_pickup;
-    if (owner === null || pickup === null || !holdsCheckout(db, owner, pickup)) return void sendJson(res.status(409), { error: "the board holds no task checkout for this question" });
+    if (question.parent_id === null || pickup === null) return void sendJson(res.status(409), { error: "this is not a kept-work question" });
+    const owner = getTask(db, question.parent_id)!;
     try {
-      return read(heldCheckoutPath(db, owner, pickup));
+      return read(owner, pickup);
     } catch (err) {
-      sendJson(res.status(409), { error: hideTaskCheckoutLocations(db, owner, err instanceof Error ? err.message : String(err)) });
+      if (err instanceof RegistryUnreadableError) throw err; // この router の末尾が 503 で答える
+      sendJson(res.status(409), { error: hideTaskCheckoutLocations(db, owner.id, err instanceof Error ? err.message : String(err)) });
     }
   };
+
+  // 盤面が持つ checkout は、盤面が lstat で読んだ一覧と中身として読む
+  const readHeldCheckout = <T>(questionId: string, res: Response, read: (checkout: string) => T) =>
+    readOfKeptQuestion(questionId, res, (owner, pickup) => {
+      if (!holdsCheckout(db, owner.id, pickup)) throw new DomainError("the board holds no task checkout for this question");
+      return read(heldCheckoutPath(db, owner.id, pickup));
+    });
   router.get("/tasks/:id/held-checkout", (req, res) => {
     const listed = readHeldCheckout(req.params.id, res, listHeldCheckout);
     if (listed) sendJson(res, listed satisfies WireContract["GET /api/tasks/:id/held-checkout"]);
@@ -1947,6 +1958,23 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     const path = typeof req.query.path === "string" ? req.query.path : "";
     const file = readHeldCheckout(req.params.id, res, (checkout) => readHeldFile(checkout, path));
     if (file) sendJson(res, file satisfies WireContract["GET /api/tasks/:id/held-checkout/file"]);
+  });
+
+  // 取り置きは、盤面が名前の場所で計算した差分として読む。人間の読みなので、外した workspace も Quarantine を立てない
+  const readKept = <T>(questionId: string, res: Response, read: (named: WorkspaceConfig, owner: Task, pickup: number) => T) =>
+    readOfKeptQuestion(questionId, res, (owner, pickup) => {
+      const workspace = displayWorkspace(displayResolver, derivedWorkspace(db, owner));
+      if (!workspace) throw new DomainError("no workspace is registered under the name this work was kept in, so the board cannot read it");
+      return read(taskNamedPlace(db, owner, workspace), owner, pickup);
+    });
+  router.get("/tasks/:id/kept-work", (req, res) => {
+    const refs = readKept(req.params.id, res, (named, owner, pickup) => listKeptWork(named, owner.id, pickup));
+    if (refs) sendJson(res, { refs } satisfies WireContract["GET /api/tasks/:id/kept-work"]);
+  });
+  router.get("/tasks/:id/kept-work/diff", (req, res) => {
+    const ref = typeof req.query.ref === "string" ? req.query.ref : "";
+    const kept = readKept(req.params.id, res, (named, owner, pickup) => readKeptWork(db, named, owner, pickup, ref, () => clock.now()));
+    if (kept) sendJson(res, kept satisfies WireContract["GET /api/tasks/:id/kept-work/diff"]);
   });
 
   router.get("/tasks/:id", async (req, res) => {
