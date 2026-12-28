@@ -1072,7 +1072,7 @@ function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout
   return { task: read.id, ...repairTip, start };
 }
 
-/** ADR 0479 決定2: task の差分の fork 元 —— 完了していれば完了の記録の凍った値、していなければその場で解く。 */
+/** ADR 0479 決定3: task の差分の fork 元 —— 完了していれば完了の記録の凍った値、していなければその場で解く。 */
 export function diffForkSource(db: Db, named: WorkspaceConfig, task: Task, now: () => Date): string {
   const frozen = task.status === "done" ? latestEventOfTask(db, task.id, "task_completed")?.payload.fork_source : undefined;
   return frozen ?? taskForkSource(db, named, task, now);
@@ -6362,7 +6362,7 @@ export const KEPT_WORKTREE_IGNORE_RULE = "The kept worktree applies its ignore r
 const LEGACY_WORKTREE_HOLDS = "the last state of the task checkout's worktree, regular files only, with no history";
 
 /** ADR 0506 決定3: 止まった解放が書いた除外 path と、盤面の commit の subject から言える版だけを読む。 */
-function keptWorktreeRecord(named: WorkspaceConfig, sha: string): { holds: string; excluded: string[] } {
+export function keptWorktreeRecord(named: WorkspaceConfig, sha: string): { holds: string; excluded: string[] } {
   const message = gitWithoutHistoryOverrides(named.path, "show", "-s", "--format=%s%n%b", sha);
   const newline = message.indexOf("\n");
   const holds = message.slice(0, newline).startsWith(`${RECORDED_PARENT_WORKTREE_HOLDS} — task `) ? RECORDED_PARENT_WORKTREE_HOLDS : LEGACY_WORKTREE_HOLDS;

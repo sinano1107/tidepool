@@ -40,7 +40,22 @@ test("取り置きの question の欄は、取り置きの ref を並べ、選�
   expect(await page.title()).not.toBe("ran");
   await expect(card.getByTestId("kept-work")).not.toContainText("empty tree");
 
-  await card.getByRole("button", { name: await refWith("orphan.txt") }).click();
+  // 次の ref を読む間も、読みが落ちた後も、前の ref の差分は残らない
+  const orphan = card.getByRole("button", { name: await refWith("orphan.txt") });
+  let fail = () => {};
+  const failed = new Promise<void>((resolve) => { fail = resolve; });
+  await page.route("**/kept-work/diff?*", async (route) => {
+    await failed;
+    await route.fulfill({ status: 409, json: { error: "the board could not read it" } });
+  }, { times: 1 });
+  await orphan.click();
+  await expect(card.getByTestId("kept-work")).toContainText("Reading…");
+  await expect(card.getByTestId("kept-work-diff")).toHaveCount(0);
+  fail();
+  await expect(card.getByTestId("kept-work")).toContainText("the board could not read it");
+  await expect(card.getByTestId("kept-work-diff")).toHaveCount(0);
+
+  await orphan.click();
   await expect(card.getByTestId("kept-work-diff")).toContainText("+no shared history");
   await expect(card.getByTestId("kept-work")).toContainText("empty tree");
 });

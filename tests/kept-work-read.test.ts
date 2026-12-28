@@ -1,8 +1,9 @@
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { keptWorkRefPrefix } from "../src/events.js";
+import { gitWithInput } from "../src/git.js";
 import { listKeptWork, readKeptWork } from "../src/kept-work.js";
 import { finishTask, getTask, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
@@ -53,6 +54,7 @@ it("差分はタスクブランチの tip との merge-base から取る —— 
     ref,
     type: "commit",
     base: { from: "task_branch", commit: cut },
+    excluded: [],
     truncated: false,
     diff: expect.stringMatching(/^diff --git a\/メモ\.txt b\/メモ\.txt\nnew file mode 100644\n[\s\S]*\n\+kept\n$/),
   });
@@ -66,14 +68,14 @@ it("タスクブランチが失われていれば fork 元との merge-base か�
   loseTaskBranch(db, named, task.id, NOW);
   commitWork(named.path, "later.txt", "later\n");
   git(named.path, "update-ref", "refs/remotes/origin/main", "main");
-  // 登録と食い違う宣言 —— 盤面の手なら Quarantine を立てる読み(ADR 0378 決定6)
+  // 登録と食い違う宣言 —— 盤面の手なら Quarantine を立てる読み(ADR 0378 決定8)
   const drifted = { ...named, repo: "https://github.com/example/other" };
   db.pragma("query_only = ON");
 
   expect(read(ref, { place: drifted })).toMatchObject({ base: { from: "fork_source", commit: cut }, diff: expect.not.stringContaining("later.txt") });
 });
 
-it("完了した task のブランチが失われていれば、fork 元は完了の記録の凍った値で、今の保護ブランチではない(ADR 0479 決定2)", async () => {
+it("完了した task のブランチが失われていれば、fork 元は完了の記録の凍った値で、今の保護ブランチではない(ADR 0479 決定3)", async () => {
   const { db, named, task, keep, read } = await keptPlace("kept-read-frozen");
   const fork = commitOff(named, "main", "parent.txt", "the parent's\n");
   const ref = keep(commitOff(named, fork, "kept.txt", "kept\n"));
@@ -122,18 +124,86 @@ it("差分は 1 MiB で切って先頭だけを返し、切れ目の文字と UT
   const line = `${"あ".repeat(99)}\n`;
   const latin = commitOff(named, "main", "a.txt", Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
   const small = keep(latin, "1");
-  // 1 MiB を超える差分と、git runner の 64 MiB の上限も超える差分
-  const over = [7_000, 240_000].map((lines, n) => keep(commitOff(named, "main", "big.txt", line.repeat(lines)), `over-${n}`));
+  // 1 MiB を超える差分と、git runner の 64 MiB の上限も超える差分(8 MiB 未満の file を並べる)
+  const many = gitWithInput(line.repeat(24_000), named.path, "hash-object", "-w", "--stdin");
+  const tree = gitWithInput(Array.from({ length: 10 }, (_, n) => `100644 blob ${many}\tbig-${n}.txt\n`).join(""), named.path, "mktree");
+  const over = [commitOff(named, "main", "big-0.txt", line.repeat(7_000)), git(named.path, "commit-tree", tree, "-m", "many")].map((sha, n) => keep(sha, `over-${n}`));
 
   expect(read(small)).toMatchObject({ truncated: false, diff: expect.stringContaining("+caf\uFFFD\n") });
   for (const ref of over) {
     const { diff, truncated } = read(ref) as { diff: string; truncated: boolean };
     expect(truncated).toBe(true);
-    expect(diff.startsWith("diff --git a/big.txt b/big.txt\n")).toBe(true);
+    expect(diff.startsWith("diff --git a/big-0.txt b/big-0.txt\n")).toBe(true);
     const whole = diff.replace(/\uFFFD+$/, "");
     expect(Buffer.byteLength(whole)).toBeLessThanOrEqual(1024 * 1024);
     expect(Buffer.byteLength(whole)).toBeGreaterThan(1024 * 1024 - 3);
   }
+});
+
+it("8 MiB を超える file は中身を読まずに binary と出す —— 1つの file で盤面の memory を食わせない", async () => {
+  const { named, keep, read } = await keptPlace("kept-read-big-file");
+  const ref = keep(commitOff(named, "main", "big.txt", "1234567\n".repeat(1024 * 1024 + 1)));
+
+  expect(read(ref)).toMatchObject({ truncated: false, diff: expect.stringContaining("Binary files /dev/null and b/big.txt differ\n") });
+});
+
+/** 同じ subtree を 10 個ずつ指す tree を `depth` 段重ねた commit —— object は `depth` 個で、file は 10 の `depth` 乗。`leaf` は一番下の tree の中身。 */
+function fanOut(named: WorkspaceConfig, depth: number, leaf: string): string {
+  let tree = gitWithInput(leaf, named.path, "mktree");
+  for (let level = 0; level < depth; level++) tree = gitWithInput(Array.from({ length: 10 }, (_, n) => `040000 tree ${tree}\td${n}\n`).join(""), named.path, "mktree");
+  return git(named.path, "commit-tree", tree, "-p", "main", "-m", "fan out");
+}
+
+it("少ない object で膨大な数の path を作る tree は、どちらの側にあっても file が多すぎると断る", async () => {
+  const { named, branch, keep, read } = await keptPlace("kept-read-fan-out");
+  const blob = gitWithInput("x\n", named.path, "hash-object", "-w", "--stdin");
+  const files = fanOut(named, 10, `100644 blob ${blob}\tf\n`);
+  // file を1つも持たない dir だけの tree も、歩けば同じだけ掛かる
+  const directories = fanOut(named, 10, "");
+  for (const [n, sha] of [files, directories].entries()) expect(() => read(keep(sha, `fan-${n}`))).toThrow("too many files to show");
+
+  git(named.path, "update-ref", `refs/heads/${branch}`, files);
+  expect(() => read(keep(git(named.path, "commit-tree", "main^{tree}", "-p", files, "-m", "removes them all")))).toThrow("too many files to show");
+});
+
+it("`git stash -u` の stash は、stash の3つ目の親だけが持つ untracked な file も差分に出す", async () => {
+  const { named, keep, read } = await keptPlace("kept-read-stash");
+  const stash = (leaf: string) => {
+    git(named.path, "stash", "push", "--quiet", "--include-untracked");
+    return keep(git(named.path, "rev-parse", "stash@{0}"), leaf);
+  };
+  writeFileSync(join(named.path, "untracked.txt"), "only in the stash\n");
+  const untracked = stash("1");
+  writeFileSync(join(named.path, "untracked.txt"), "beside an edit\n");
+  writeFileSync(join(named.path, "README.md"), "edited\n");
+  const mixed = stash("2");
+
+  expect(read(untracked)).toMatchObject({ truncated: false, diff: expect.stringMatching(/^diff --git a\/untracked\.txt [\s\S]*\n\+only in the stash\n$/) });
+  expect(read(mixed)).toMatchObject({ truncated: false, diff: expect.stringMatching(/^diff --git a\/README\.md [\s\S]*\n\+edited\ndiff --git a\/untracked\.txt [\s\S]*\n\+beside an edit\n$/) });
+});
+
+it("object の読みは全部で1つの時間の上限を分け合い、超えれば取り置きの読みの失敗として断る", async () => {
+  const { named, keep, read } = await keptPlace("kept-read-deadline");
+  const ref = keep(commitOff(named, "main", "kept.txt", "kept\n"));
+  // 時計を読むたびに 8 秒進む —— どの手も1つなら 30 秒に収まる
+  let at = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += 8_000));
+  onTestFinished(() => clock.mockRestore());
+
+  expect(() => read(ref)).toThrow(/^`git [a-z-]+` on the kept work did not finish within 30 s$/);
+});
+
+it("差分の上限は stash の2つの差分で分け合う", async () => {
+  const { named, keep, read } = await keptPlace("kept-read-stash-limit");
+  writeFileSync(join(named.path, "README.md"), "a".repeat(700 * 1024));
+  writeFileSync(join(named.path, "untracked.txt"), "b".repeat(700 * 1024));
+  git(named.path, "stash", "push", "--quiet", "--include-untracked");
+
+  const { diff, truncated } = read(keep(git(named.path, "rev-parse", "stash@{0}"))) as { diff: string; truncated: boolean };
+
+  expect(truncated).toBe(true);
+  expect(diff).toContain("+++ b/untracked.txt");
+  expect(Buffer.byteLength(diff)).toBe(1024 * 1024);
 });
 
 it("一覧はその pickup の取り置きの ref だけを出し、一覧に無い ref は読ませない", async () => {
@@ -182,5 +252,12 @@ it("差分は名前の場所の設定に依らない —— ext-diff も textcon
   expect(read(ref)).toEqual(plain);
   expect(ran()).toEqual([]);
   writeFileSync(join(named.path, ".gitattributes"), "* -diff\n");
+  expect(read(ref)).toEqual(plain);
+  // 盤面の HOME の attributes も
+  const home = await tempDir("tidepool-kept-read-home-");
+  mkdirSync(join(home, ".config", "git"), { recursive: true });
+  writeFileSync(join(home, ".config", "git", "attributes"), "* -diff\n");
+  vi.stubEnv("HOME", home);
+  onTestFinished(() => void vi.unstubAllEnvs());
   expect(read(ref)).toEqual(plain);
 });

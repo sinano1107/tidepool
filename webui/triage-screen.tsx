@@ -119,6 +119,8 @@ interface TpQuestion {
   freeText: boolean;
   /** 行の Quarantine の question(ADR 0184 決定6)—— settings タブを開くボタンを持つ。 */
   opensSettings?: boolean;
+  /** 取り置きの question(ADR 0485 決定3)—— 取り置きの ref と差分を出す。 */
+  keptWork?: boolean;
   /** 取り置きの question(ADR 0485 決定3): 盤面が持つ checkout 全部の数と合計の大きさ。 */
   boardHeldTotals?: { count: number; bytes: number; at_least: boolean };
   /** 盤面がこの question の checkout を持つ間 —— 盤面が読んだ一覧と中身を出す。 */
@@ -543,7 +545,7 @@ const TpBoardReadText = ({ testId, text }: { testId: string; text: string }) => 
 const KEPT_BASE_COPY = {
   task_branch: 'changes since it left the task branch',
   fork_source: 'changes since it left the commit the task started from (the task branch is gone)',
-  empty_tree: 'every file is shown as added: it shares no history with the task, so the board compares it with the empty tree',
+  empty_tree: 'every file is shown as added: the board found no shared starting point, so it compares with the empty tree',
 } as const;
 
 // ADR 0485 決定3: 取り置きの ref を並べ、選んだ ref を盤面が名前の場所で計算した差分として読む
@@ -555,9 +557,13 @@ function TpKeptWork({ questionId }: { questionId: string }) {
   React.useEffect(() => {
     api('GET /api/tasks/:id/kept-work', { params: { id: questionId } }).then((listed) => setRefs(listed.refs)).catch(failed);
   }, [questionId]);
+  const [reading, setReading] = React.useState(false);
   const open = (ref: string) => {
+    if (reading) return;
+    setReading(true);
+    setKept(null);
     setError(null);
-    api('GET /api/tasks/:id/kept-work/diff', { params: { id: questionId }, query: { ref } }).then(setKept).catch(failed);
+    api('GET /api/tasks/:id/kept-work/diff', { params: { id: questionId }, query: { ref } }).then(setKept).catch(failed).finally(() => setReading(false));
   };
   if (refs.length === 0 && !error) return null;
   return (
@@ -566,12 +572,14 @@ function TpKeptWork({ questionId }: { questionId: string }) {
       <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
         {refs.map((ref) => <li key={ref}><TpBoardReadLink label={ref} onOpen={() => open(ref)} /></li>)}
       </ul>
+      {reading && <div style={{ ...tpMuted, marginTop: 8 }}>Reading…</div>}
       {kept && (
         <div style={{ marginTop: 8 }}>
           {kept.type === 'commit'
             ? (
               <React.Fragment>
                 <div style={tpMuted}>{kept.ref} · {KEPT_BASE_COPY[kept.base.from]}{kept.base.commit ? ` · ${kept.base.commit.slice(0, 12)}` : ''}{kept.truncated ? ' · only the beginning is shown' : ''}</div>
+                {kept.excluded.length > 0 && <div data-testid="kept-work-excluded" style={tpMuted}>The kept work does not hold these paths, so a deletion shown for them is not the worker's: {kept.excluded.join(', ')}</div>}
                 {kept.diff === '' ? <div style={tpMuted}>No changes.</div> : <TpBoardReadText testId="kept-work-diff" text={kept.diff} />}
               </React.Fragment>
             )
@@ -733,7 +741,7 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
         </div>
       )}
       {q.holdsCheckout && !locked && <TpHeldCheckout questionId={q.id} />}
-      {q.boardHeldTotals && <TpKeptWork questionId={q.id} />}
+      {q.keptWork && <TpKeptWork questionId={q.id} />}
       {q.interviewNotice.map((line) => <div key={line} data-testid="interview-notice" style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', marginBottom: 14 }}>{line}</div>)}
       {q.note && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--sun-4)', marginBottom: 14 }}>⚠ {q.note}</div>}
       {q.opensSettings && onOpenSettings && !locked && (

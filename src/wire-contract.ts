@@ -494,10 +494,11 @@ export interface WireContract {
   "GET /api/tasks/:id/held-checkout/file": { path: string; size: number; binary: boolean; truncated: boolean; content?: string };
   /** ADR 0485 決定3: 取り置きの question の pickup が取り置いた ref の名前。 */
   "GET /api/tasks/:id/kept-work": { refs: string[] };
-  /** ADR 0485 決定3: 一覧が出した ref 1つの差分(上限を超えれば先頭だけ)。`base` は始点 —— タスクブランチの tip か fork 元との merge-base、履歴を
-   *  共有しなければ空の tree。commit でない object は種類と大きさだけ。 */
+  /** ADR 0485 決定3: 一覧が出した ref 1つの差分(上限を超えれば先頭だけ)。`base` は始点 —— タスクブランチの tip か fork 元との merge-base、共有する
+   *  始点が見つからなければ空の tree。`excluded` は worktree の取り置きに入っていない path(差分に削除と出ても worker の削除ではない)。commit でない
+   *  object は種類と大きさだけ。 */
   "GET /api/tasks/:id/kept-work/diff":
-    | { ref: string; type: "commit"; base: { from: "task_branch" | "fork_source" | "empty_tree"; commit?: string }; truncated: boolean; diff: string }
+    | { ref: string; type: "commit"; base: { from: "task_branch" | "fork_source" | "empty_tree"; commit?: string }; excluded: string[]; truncated: boolean; diff: string }
     | { ref: string; type: "tree" | "blob" | "tag"; size: number };
   "GET /api/push/vapid-public-key": { publicKey: string | null };
   "GET /api/settings/timezone": { tz: string };

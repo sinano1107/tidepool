@@ -789,8 +789,9 @@ it("運ぶ枝で親の commit にある blob を rename した正しい WIP は�
   expect(existsSync(s.place.path)).toBe(false);
 });
 
-// ADR 0485 帰結: 取り置きが名指す filter・hook・fsmonitor は、それを定める config が名前の場所に無いので走らない
-it("取り置きが filter・hook・fsmonitor を名指しても、名前の場所の素の git の status・diff・checkout は何も実行しない —— 同じ設定を名前の場所の config に入れれば全部走る", async () => {
+// ADR 0485 帰結: 取り置きが名指す filter・hook・fsmonitor は、それを定める config が名前の場所に無いので走らない。言うのは名前の場所の根で撃つ git
+// だけで、checkout した取り置きの中の dir に入って撃つ git は言わない
+it("取り置きが filter・hook・fsmonitor を名指しても、名前の場所の根で撃つ素の git の status・diff・checkout は何も実行しない —— 同じ設定を名前の場所の config に入れれば全部走る", async () => {
   const s = await runningSession();
   const marks = await tempDir("tidepool-kept-markers-");
   const ran = () => readdirSync(marks).sort();

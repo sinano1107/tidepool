@@ -1094,22 +1094,34 @@ export function diffTreeEntries(repo: string, from: string, to: string, { mergeB
   return entries;
 }
 
+/** 出力が `limit` byte を超えたところで git を止め、先頭だけを返す runner —— 止めたら `onCut` を呼ぶ。 */
+const headRunner = (limit: number, deadline: number, onCut: () => void): Runner => (cwd, args, env, input) => {
+  try {
+    return runOnWorkerTree(cwd, args, env, input, deadline, (at, argv, overrides, stdin, timeout, bound) =>
+      startGit(at, argv, localGitEnv(overrides), { input: stdin, timeout, bound, maxBuffer: limit }));
+  } catch (err) {
+    if (!(err instanceof GitToolError) || err.code !== "ENOBUFS") throw err;
+    onCut();
+    return (err.stdout as Buffer).subarray(0, limit);
+  }
+};
+
+/** `commit` の path(dir を含む)が `limit` byte に収まるか。`ls-tree` は歩きながら書くので、少ない object で膨大な数の path を作る tree も途中で止まる。 */
+export function treePathsFit(repo: string, commit: string, limit: number, deadline: number): boolean {
+  let fits = true;
+  runWithoutHistoryOverrides(headRunner(limit, deadline, () => { fits = false; }), repo, ["ls-tree", "-r", "-t", "--name-only", "-z", commit]);
+  return fits;
+}
+
 /** ADR 0485 決定3: commit `from`(無ければ空の tree)から commit `to` までの差分の、先頭 `limit` byte。使い捨ての view で読むので、場所の config(diff
- *  driver・textconv・color)も attributes も replace ref も graft も当たらない。時間は ADR 0357 の上限で、出力は `limit` を超えたところで git を止める。 */
-export function recordedDiff(repo: string, from: string | undefined, to: string, limit: number): { head: Buffer; truncated: boolean } {
+ *  driver・textconv・color)も attributes も replace ref も graft も当たらない。8 MiB を超える file は中身を memory に載せずに binary と出す。 */
+export function recordedDiff(repo: string, from: string | undefined, to: string, limit: number, deadline: number): { head: Buffer; truncated: boolean } {
   let truncated = false;
-  const readHead: Runner = (cwd, args, env) => {
-    try {
-      return startGit(cwd, args, localGitEnv(env), { timeout: WORKER_TREE_GIT_TIMEOUT_MS, maxBuffer: limit });
-    } catch (err) {
-      if (!(err instanceof GitToolError) || err.code !== "ENOBUFS") throw err;
-      truncated = true;
-      return (err.stdout as Buffer).subarray(0, limit);
-    }
-  };
   // 空の tree は git が object を持たずに知っている —— id だけを求め、名前の場所には書かない
   const start = from ?? gitWithInput("", repo, "hash-object", "-t", "tree", "--stdin");
-  const head = viewWith(readHead, repo, (_view, _dir, raw) => raw(["-c", "core.quotePath=false", "diff-tree", "-p", "--ignore-submodules=none", start, to]), repo);
+  // HOME の attributes も外す
+  const config = ["core.quotePath=false", "core.attributesFile=/dev/null", "core.bigFileThreshold=8m"].flatMap((setting) => ["-c", setting]);
+  const head = viewWith(headRunner(limit, deadline, () => { truncated = true; }), repo, (_view, _dir, raw) => raw([...config, "diff-tree", "-p", "--ignore-submodules=none", start, to]), repo);
   return { head, truncated };
 }
 
@@ -1396,6 +1408,11 @@ export function workerRepoGit(cwd: string, ...args: string[]): string {
 /** ADR 0357 決定1 / ADR 0462 決定3: read worker commits with the time limit, using the recorded message and parents. */
 export function workerRepoGitWithoutHistoryOverrides(cwd: string, ...args: string[]): string {
   return workerRepoTextWithoutHistoryOverrides(cwd, ...args).trim();
+}
+
+/** The same read on what remains before the `deadline` that several reads share. */
+export function workerRepoGitWithoutHistoryOverridesUntil(deadline: number, cwd: string, ...args: string[]): string {
+  return runWithoutHistoryOverrides(boundedRunner(deadline), cwd, args).toString().trim();
 }
 
 /** The same bounded read, preserving the text's whitespace. */

@@ -80,7 +80,7 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
 
   // ADR 0485 決定3: 取り置きの読み口は、同じ question の pickup が名前の場所に取り置いた ref を読む
   const keptRef = keptWorktreeRef(task.id, pickup);
-  git(workspace.path, "update-ref", keptRef, git(workspace.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "kept"));
+  git(workspace.path, "update-ref", keptRef, git(workspace.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "kept", "-m", "[]"));
 
   // harness の db は setup 専用。fixture を置いた後に共有 connection 自体を
   // read-only にし、どの GET からでも書き込みを試みれば 200 でなくす。
@@ -93,26 +93,20 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
   expect(routes).toContain("/tasks/:id");
   expect(routes.length).toBe(35);
 
+  // task の id を差すだけでは読み取り経路に届かないルート(必須クエリ、別の id)の path
+  const pathOf: Record<string, string> = {
+    "/github-issues": "/github-issues?workspace=board-ws",
+    "/settings/memory/cases/:event_id": `/settings/memory/cases/${decision}`,
+    "/tasks/:id/held-checkout": `/tasks/${keptQuestion}/held-checkout`,
+    "/tasks/:id/held-checkout/file": `/tasks/${keptQuestion}/held-checkout/file?path=a.txt`,
+    "/tasks/:id/kept-work": `/tasks/${keptQuestion}/kept-work`,
+    "/tasks/:id/kept-work/diff": `/tasks/${keptQuestion}/kept-work/diff?ref=${keptRef}`,
+  };
   const paths = [
     ...STATIC_GET_PATHS,
     // パラメータには実在するタスク id を差す(未知のパラメータ名が将来増えても、
-    // 読み取り専用であるべき点は変わらない)。/github-issues は必須クエリを足して
-    // 400 の早期 return を避ける
-    ...routes.map((route) =>
-      route === "/github-issues"
-        ? "/api/github-issues?workspace=board-ws"
-        : route === "/settings/memory/cases/:event_id"
-          ? `/api/settings/memory/cases/${decision}`
-          : route === "/tasks/:id/held-checkout"
-            ? `/api/tasks/${keptQuestion}/held-checkout`
-            : route === "/tasks/:id/held-checkout/file"
-              ? `/api/tasks/${keptQuestion}/held-checkout/file?path=a.txt`
-              : route === "/tasks/:id/kept-work"
-                ? `/api/tasks/${keptQuestion}/kept-work`
-                : route === "/tasks/:id/kept-work/diff"
-                  ? `/api/tasks/${keptQuestion}/kept-work/diff?ref=${keptRef}`
-              : `/api${route.replace(/:[^/]+/g, task.id)}`,
-    ),
+    // 読み取り専用であるべき点は変わらない)
+    ...routes.map((route) => `/api${pathOf[route] ?? route.replace(/:[^/]+/g, task.id)}`),
   ];
 
   for (const path of paths) {
