@@ -30,6 +30,8 @@ interface RegisterScreenIssueFields {
   /** 要求ティア(盤面の段の名前)。issue 由来は常に work なので常に `tier` として送る。 */
   tier?: string;
   review_tier?: string;
+  /** 欄が見えていて付けたときだけ送る(ADR 0516 決定8)。 */
+  leave_ci_red?: true;
   /** 未指定は盤面の既定 agent(手入力の経路と同じ)。 */
   assignee?: string;
   risk_flag: boolean;
@@ -45,6 +47,8 @@ interface RegisterScreenManualFields extends Partial<import('../src/tasks').Inte
   risk_flag: boolean;
   /** 欄が見えているときだけ送る —— 欄は子追加で、flag が意味を持つときだけ出る(ADR 0111 追記8)。 */
   review_flag?: boolean;
+  /** 欄が見えていて付けたときだけ送る —— 根の work だけ(ADR 0516 決定8)。 */
+  leave_ci_red?: true;
   /** 欄が見えていて誰かを選んだときだけ送る —— 無ければ盤面の Auditor(issue #1468)。 */
   review_by?: string[];
   assignee?: string;
@@ -86,6 +90,12 @@ function ReviewerPicker({ candidates, value, onChange }: {
       <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>none → board auditor</span>
     </div>
   );
+}
+
+/** 「CI の赤を追わない」の欄(ADR 0516 決定8)—— 登録画面と編集画面が同じ文言で出す。 */
+function LeaveCiRedCheckbox({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  const { Checkbox } = window.TidepoolDesignSystem_8a0ead;
+  return <Checkbox label="leave CI red — the board does not rerun or repair this task's PR when its CI is red" checked={checked} onChange={() => onChange(!checked)} />;
 }
 
 /** Interview の対象1つ(POST /api/tasks の `interview_targets` の要素)。effort の null は「無い」(ADR 0218 決定5)。段は Interview の tier(ADR 0273 決定6)。 */
@@ -154,6 +164,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
   const [reviewTier, setReviewTier] = React.useState('');
   const [risk, setRisk] = React.useState(false);
   const [review, setReview] = React.useState(false);
+  const [leaveCiRed, setLeaveCiRed] = React.useState(false);
   const [reviewBy, setReviewBy] = React.useState<string[]>([]);
   const [targets, setTargets] = React.useState<InterviewTargetDraft[]>([]);
   const [hypothesis, setHypothesis] = React.useState('');
@@ -171,10 +182,13 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
   const [draftBusy, setDraftBusy] = React.useState(false);
   // registry-sourced assignee/workspace candidates (issue #12/#65) — fetched
   // once per screen visit; RegisterScreen remounts fresh each tab entry (the
-  // shell's key={tab}), so this never goes stale within a sitting
+  // shell's key={tab}), so the registry's names never go stale within a sitting.
+  // lineageAssignee can: it comes from the event log, and the parent may be picked
+  // up while the dialog is open. It is only a display — registration re-reads the lineage
   const [candidates, setCandidates] = React.useState<AppCandidates>({ assignees: [], builtIns: [], workspaces: [], icons: {} });
   React.useEffect(() => {
-    api('GET /api/registry/candidates').then(setCandidates).catch(() => {});
+    // only a child copies the lineage's executor (ADR 0459 決定7) — a placed root has no parent
+    api('GET /api/registry/candidates', mode === 'child' && parentTask ? { query: { parent_id: parentTask.id } } : {}).then(setCandidates).catch(() => {});
   }, []);
   // the board's tiers with their descriptions (ADR 0200 決定3) — the registrant reads them to request one
   const [tiers, setTiers] = React.useState<SettingsExecution['tiers']>([]);
@@ -251,9 +265,12 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
   const ruleSubject = { type: issueMode ? 'work' : type, parent_id: mode === 'child' ? parentTask?.id : undefined, assignee, review_flag: review, risk_flag: risk };
   const showReviewFlag = TidepoolRules.reviewFlagCarriesMeaning(ruleSubject);
   const showReviewBy = TidepoolRules.reviewDesignationCarriesMeaning(ruleSubject);
+  // 別の workspace に置く根(place)の扉はこの欄を取らない
+  const showLeaveCiRed = mode === 'root' && TidepoolRules.leaveCiRedCarriesMeaning(ruleSubject);
   // 隠れた欄の値は送らない、誰も選んでいなければキーごと送らない
   const reviewByField = showReviewBy && reviewBy.length ? { review_by: reviewBy } : {};
   const reviewTierField = showReviewBy && reviewTier ? { review_tier: reviewTier } : {};
+  const leaveCiRedField = showLeaveCiRed && leaveCiRed ? { leave_ci_red: true as const } : {};
   const evidenceIds = evidence.split(/[\s,]+/).filter(Boolean);
   const fields = (): RegisterScreenFields =>
     issueMode
@@ -264,6 +281,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
           ...(tier ? { tier } : {}),
           ...reviewTierField,
           ...reviewByField,
+          ...leaveCiRedField,
         }
       : {
           // a decompose child is always type work (decomposeTask's own
@@ -290,6 +308,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
           ...(tier ? (type === 'review' ? { review_tier: tier } : { tier }) : {}),
           ...reviewTierField,
           ...reviewByField,
+          ...leaveCiRedField,
           ...childExtras(),
         };
   // the decompose reason is left alone: it sits outside the dump / plain form
@@ -299,7 +318,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
     setDump(''); setDrafted(false); setPlainFormActive(false);
     setType('work'); setTitle(''); setPurpose(''); setCriteria('');
     setAssignee(''); setWorkspace(''); setTier(''); setReviewTier(''); setIssueNumber('');
-    setRisk(false); setReview(false); setReviewBy([]); setTargets([]);
+    setRisk(false); setReview(false); setLeaveCiRed(false); setReviewBy([]); setTargets([]);
     setHypothesis(''); setMeasuredWork(''); setEvidence('');
     // backing out of a pending dump's content leaves the row itself alone —
     // it is unconsumed and stays listed, pickable again later
@@ -384,12 +403,13 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
   // 組み込みは review の Assignee にだけ出す —— サーバーの門と同じ規則(ADR 0235 決定2・3)
   const canTake = (name: string, forType: string) => !TidepoolRules.whyAssigneeCannotTake(name, forType, candidates.builtIns.includes(name));
   // an issue reference always registers as work, whatever the manual Type select last held
-  const assigneeOptions = withPlaceholder('', '(default agent)', candidates.assignees.filter((n) => canTake(n, issueMode ? 'work' : type)));
+  const assigneeOptions = withPlaceholder('', candidates.lineageAssignee ? `(from lineage: ${candidates.lineageAssignee})` : '(default agent)', candidates.assignees.filter((n) => canTake(n, issueMode ? 'work' : type)));
   // both sources show these two the same way — one element each so the labels can't drift
   const assigneeSelect = <Select label="Assignee" options={assigneeOptions} value={assignee} onChange={(e) => setAssignee(e.target.value)} />;
   const reviewerPicker = showReviewBy && <ReviewerPicker candidates={candidates} value={reviewBy} onChange={setReviewBy} />;
   const reviewTierSelect = showReviewBy && <Select label="Review tier" options={tierOptions(tiers, "(reviewer's tier, then board default)")} value={reviewTier} onChange={(e) => setReviewTier(e.target.value)} />;
   const riskCheckbox = <Checkbox label="risk flag — this task has irreversible external effects" checked={risk} onChange={() => setRisk(!risk)} />;
+  const leaveCiRedCheckbox = showLeaveCiRed && <LeaveCiRedCheckbox checked={leaveCiRed} onChange={setLeaveCiRed} />;
   // manual content's workspace is optional (unset → the board's default at
   // execution time); an issue reference's workspace is required — it fixes
   // *which* issue the reference means (GLOSSARY.md) — and so is a placed
@@ -468,6 +488,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
             {assigneeSelect}
             <Select label="Tier" options={tierOptions(tiers, "(agent's tier, then board default)")} value={tier} onChange={(e) => setTier(e.target.value)} />
             {riskCheckbox}
+            {leaveCiRedCheckbox}
             {reviewTierSelect}
             {reviewerPicker}
             <Input label="Issue number" error={issueNumberReason} value={issueNumber} onChange={(e) => setIssueNumber(e.target.value)} placeholder="content stays on GitHub; the board keeps only this reference" />
@@ -536,6 +557,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
             <Select label={interview ? 'Measured tier' : 'Tier'} options={tierOptions(tiers, interview ? 'choose the tier to measure…' : "(agent's tier, then board default)")} value={tier} onChange={(e) => setTier(e.target.value)} />
             {interview && <Select label="Root tier" options={tierOptions(tiers, '(the higher of the measured tier and the board judgement tier)')} value={reviewTier} onChange={(e) => setReviewTier(e.target.value)} />}
             {riskCheckbox}
+            {leaveCiRedCheckbox}
             {showReviewFlag && (
               <Checkbox label="review flag — request an on-completion review" checked={review} onChange={() => setReview(!review)} />
             )}

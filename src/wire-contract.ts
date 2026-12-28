@@ -138,6 +138,8 @@ export interface QueueTask {
   blocking_root?: { task_id: string; pr_number: number; kind: "pr_closed" | "landing_ended" };
   /** キューの行だけ: この行を held にしている issue の版の承認 question と、それが付いた issue-backed task(ADR 0458 決定5)。 */
   awaiting_issue_version?: { task_id: string; question_id: string };
+  /** キューの行だけ: この行を held にしている取り置きの question と、それが付いた task(ADR 0481 決定5)。 */
+  awaiting_kept_work?: { task_id: string; question_id: string };
   /** キューの行・your-tasks の行・task 詳細: この task の issue か、まだ始まっていない祖先の issue が待っている相手(ADR 0528 決定4・8)。待たなければ欄が無い。 */
   waiting_on?: WaitedFor[];
 }
@@ -253,9 +255,16 @@ interface ApprovalAnnotation {
   raises_parent_risk: boolean;
 }
 
+/** PR が動いていない理由(ADR 0516 決定3・5、src/landing.ts の landingWait): 決着していない CI 修理子かその担当を選ぶ question の id と、待っている
+ *  保護ブランチの commit とその理由。 */
+export interface LandingWait {
+  ci_repair?: string;
+  ci_protected_branch_wait?: { base: string; result: "failure" | "cancelled" | "unreported" };
+}
+
 /** 着地 question の注釈(ADR 0092 決定4, src/landing.ts の landingAnnotation)。question 行にだけ載り、着地 question なら非 null で
  *  `blocked_by` が回答可否、一般 question は null。 */
-interface LandingAnnotation {
+export interface LandingAnnotation extends LandingWait {
   blocked_by: "attached_children" | "live_receivers" | "objections" | null;
 }
 
@@ -329,6 +338,8 @@ export interface WireContract {
       cancel_may_end_interview?: boolean;
       /** question でない行だけ: 着地の状態(question 行の `landing` 注釈とは別物)。 */
       landing_state?: LandingState | null;
+      /** question でない行だけ: PR を開いた根の、PR が動いていない理由(無ければ null)。 */
+      landing_wait?: LandingWait | null;
     }
   >;
   "GET /api/tasks/:id": BoardTask & {
@@ -348,6 +359,8 @@ export interface WireContract {
     free_text?: boolean;
     settled_by_observation?: SettledByObservation | null;
     landing_state?: LandingState | null;
+    /** question でない行だけ: 完了した成果がまだ着地していないか(`WaitedFor` の同名の欄と同じ)。 */
+    yet_to_land?: boolean;
     /** question 行は cancel option の、それ以外はその task の直接 cancel の、捨てられる done の work(ADR 0271 決定4)。 */
     discards: TitledTask[];
     /** ADR 0384 決定4: cancel で倒れる未決着の分解元つきの根。 */
@@ -440,7 +453,14 @@ export interface WireContract {
     outcome: "closed_now" | "already_closed_by_timeout" | "no_open_session";
     closed_at: string | null;
   };
-  "GET /api/registry/candidates": { assignees: string[]; builtIns: string[]; workspaces: string[]; icons: Record<string, string> };
+  "GET /api/registry/candidates": {
+    assignees: string[];
+    builtIns: string[];
+    workspaces: string[];
+    icons: Record<string, string>;
+    /** `parent_id` の下の子を担当なしで登録すると写される担い手(ADR 0459 決定7)。いないか、まだ実行されていなければ無い。 */
+    lineageAssignee?: string;
+  };
   "POST /api/translate":
     | {
         status: "translated";

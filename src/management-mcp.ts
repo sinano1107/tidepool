@@ -249,7 +249,7 @@ export async function readBudgeted<A extends Record<string, unknown>, R>(
 const taskAck = ({ id, type, status, assignee, raw_assignee }: BoardTask) => ({ id, type, status, assignee, raw_assignee });
 /** ADR 0516 決定8: 赤と分かっているのは変更ごとの知識なので、workspace でなく根に付ける。 */
 const LEAVE_CI_RED =
-  "Roots only: refused on a task with a parent. true tells the board to leave red CI on this root's pull request alone: no rerun, no wait for the protected branch and " +
+  "Root work tasks only: refused, whatever its value, on a task with a parent or of any type other than work. true tells the board to leave red CI on this root's pull request alone: no rerun, no wait for the protected branch and " +
   "no CI repair; it asks you in the merge question at once (on an external pull request it says so in a comment). false or omitted: the board pursues red CI.";
 
 /** ADR 0528 決定8: the one description of `waiting_on`, on every read that returns it. */
@@ -278,7 +278,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     },
     async (input) =>
       readBudgeted("list_board", input, (read) =>
-        packItems(read, "tasks", readBoard(deps, { nonQuestion: { landing_state: { kind: "undecided", issue: 3817 } } })),
+        packItems(read, "tasks", readBoard(deps, { nonQuestion: { landing_state: { kind: "undecided", issue: 3817 }, landing_wait: { kind: "undecided", issue: 3817 } } })),
       ),
   );
   // ADR 0068 決定3: the envelope is this ADR's real fix — an agent reading the
@@ -288,13 +288,15 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "list_queue",
     {
       description:
-        "List the execution queue and pickup state: `halts` (plus `teardown` while a session is being torn down, " +
+        withDefinitions("List the execution queue and pickup state: `halts` (plus `teardown` while a session is being torn down, " +
         "`pendingReclaim` while a force-reclaimed container has not been observed empty, and " +
         "`lastPollFailure` while the last poll that got past the gates threw, and `lastIssueExpansionFailure` while reading " +
         "GitHub issues at pickup keeps failing — tasks that read GitHub then show as skipped) say why pickup is waiting, `tasks` " +
         "lists the queue in board order. A task shows as skipped when a reason of its own keeps it from starting while others run: its workspace, agent, provider or every model it may use is " +
         "stopped, the branch it returns to belongs to a pull request that was closed or left (`blocking_root`), or it waits for a dependency (`waiting_on`). The board starts a waiting task by itself once " +
-        `the issues close. ${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`,
+        "the issues close. A task shows as held while an open question on another task, or a premise breach still to be judged, keeps it from starting; when that question asks to approve an issue's text or is about kept work, " +
+        "`awaiting_issue_version` or `awaiting_kept_work` names it (`question_id`) and the task it is on (`task_id`), and a held task with neither field waits on something else. " +
+        `${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`, "keptWork", "premiseBreach"),
       inputSchema: { next: z.string().optional() },
     },
     async (input) =>
@@ -330,6 +332,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         const events = listEventsForHumans(deps.db, task.id).reverse();
         const envelope = await readTask(deps, task, {
           landing_state: { kind: "undecided", issue: 3817 },
+          landing_wait: { kind: "undecided", issue: 3817 },
+          yet_to_land: { kind: "undecided", issue: 3817 },
           human_stops: { kind: "undecided", issue: 3817 },
           placed_roots: { kind: "undecided", issue: 3817 },
           blocking_root: { kind: "undecided", issue: 3817 },

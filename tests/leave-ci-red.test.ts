@@ -1,8 +1,8 @@
 import { afterEach, expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
-import { editTask, logDecision, pickupTask, registerTask } from "../src/tasks.js";
-import { api, bootTidepool, HUMAN_WEBUI, queueWork, type Tidepool } from "./harness.js";
+import { editTask, getTask, listBoard, logDecision, pickupTask, registerTask } from "../src/tasks.js";
+import { api, bootTidepool, HUMAN_WEBUI, interviewExaminee, queueWork, type Tidepool } from "./harness.js";
 
 // ADR 0516 決定8: 根は「CI の赤を追わない」(`leave_ci_red`)を持てる。既定(null)は追う。workspace の欄と同じく子は持たない。
 
@@ -51,6 +51,20 @@ it("印だけの編集は agent が文面を書いた根にも通り、文面の
 
   expect(() => editTask(db, placed, { title: "other" }, now, "webui")).toThrow("only a human-authored task can be edited");
   expect(editTask(db, placed, { leave_ci_red: true }, now, "webui").leave_ci_red).toBe(1);
+});
+
+it.each([true, false])("PR を開かない根 —— review・Interview・受験者 —— は登録でも Edit でも leave_ci_red(%s)を取らない", (leave_ci_red) => {
+  const db = openDb(":memory:");
+  const now = new Date("2026-12-25T00:00:00Z");
+  const refusal = "only a root work task takes leave_ci_red";
+  const review = { type: "review" as const, title: "t", purpose: "p", completion_criteria: "c" };
+
+  expect(() => registerTask(db, { ...review, leave_ci_red }, now, ...HUMAN_WEBUI)).toThrow(refusal);
+  const examinee = interviewExaminee(db, now);
+  const interview = listBoard(db).find((task) => task.type === "interview")!;
+  for (const { id } of [registerTask(db, review, now, ...HUMAN_WEBUI), interview, examinee]) {
+    expect(() => editTask(db, getTask(db, id)!, { leave_ci_red }, now, "webui")).toThrow(refusal);
+  }
 });
 
 it.each([true, false])("子は登録でも Edit でも leave_ci_red(%s)を取らない", async (leave_ci_red) => {

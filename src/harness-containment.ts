@@ -52,6 +52,10 @@ export async function harnessContainmentPickupBlocked(
 
 const RECHECK_AFTER_MS = 5 * 60 * 1000;
 
+/** 測り直しても答えを得られなかった観測不能の question の id。盤面(db)ごとに1つ。開いたままの question は起動時(ADR 0537 決定4)かその後の測り直しで印が付き直すので、再起動で消えてよい。 */
+const rechecksWithoutAnswer = new WeakMap<Db, Set<string>>();
+export const recheckGotNoAnswer = (db: Db, questionId: string): boolean => rechecksWithoutAnswer.get(db)?.has(questionId) ?? false;
+
 export interface ContainmentRechecks {
   /** 開いている観測不能の question の、次の測り直しを待たせる。待っているか測っている間は何もしない。 */
   arm: (harness: Harness) => void;
@@ -71,6 +75,8 @@ export function startContainmentRechecks({ db, clock, check, unused, pollNow }: 
   /** question の id → 待ちを外す手。測っている間も残すので、1枚の question の測り直しは重ならない。 */
   const armed = new Map<string, () => void>();
   let stopped = false;
+  const withoutAnswer = new Set<string>();
+  rechecksWithoutAnswer.set(db, withoutAnswer);
 
   const recheck = async (questionId: string, harness: Harness): Promise<void> => {
     if (openUnobservableStop(db, harness) !== questionId) return;
@@ -84,12 +90,19 @@ export function startContainmentRechecks({ db, clock, check, unused, pollNow }: 
       console.error(`[containment] the re-check of ${harness} was put off because the registry cannot be read: ${err.reason}`);
       return;
     }
-    const result = await check(harness);
+    let result: ContainmentCapability | undefined;
+    try {
+      result = await check(harness);
+    } finally {
+      // 投げた検査も答えを得ていない。数えなければ、投げ続ける間は止まっていることが人間に届かない
+      if (!result && !stopped && !openAllotmentStop(db)) withoutAnswer.add(questionId);
+    }
     // ADR 0477 決定6: 取り分の停止が開いていれば、検査自身の Board call が当たったのかもしれない
     if (stopped || openAllotmentStop(db)) return;
     if (result.available) {
       if (releaseUnobservableStop(db, questionId, harness, clock.now())) pollNow();
     } else if (result.unobservable) {
+      withoutAnswer.add(questionId);
       console.error(`[containment] the re-check of ${harness} got no answer: ${result.reason}`);
     } else {
       registerQuarantine(db, "harnessContainment", harness, result.reason, clock.now());

@@ -94,6 +94,7 @@ import {
   countUnsettledWorkAssignedTo,
   getTask,
   holdsCheckout,
+  lineageCarrier,
   listChildren,
   moveTask,
   nextSlotTask,
@@ -1876,8 +1877,21 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     sendJson(res, { ok: true });
   });
 
-  router.get("/registry/candidates", (_req, res) => {
-    sendJson(res, (registryCandidates?.() ?? { assignees: [], builtIns: [], workspaces: [], icons: {} }) satisfies WireContract["GET /api/registry/candidates"]);
+  router.get("/registry/candidates", (req, res) => {
+    const candidates = registryCandidates?.() ?? { assignees: [], builtIns: [], workspaces: [], icons: {} };
+    const parentId = req.query.parent_id;
+    if (parentId === undefined) {
+      sendJson(res, candidates satisfies WireContract["GET /api/registry/candidates"]);
+      return;
+    }
+    const parent = typeof parentId === "string" ? getTask(db, parentId) : undefined;
+    if (!parent) {
+      sendJson(res.status(404), { error: "parent task not found" });
+      return;
+    }
+    // ADR 0459 決定7: 写される名前を示す。門を通らない名前もそのまま返す —— 拒むのは送信時の人間の扉(決定5)
+    const carrier = lineageCarrier(db, parent);
+    sendJson(res, { ...candidates, ...(carrier.kind === "executor" && { lineageAssignee: carrier.name }) } satisfies WireContract["GET /api/registry/candidates"]);
   });
 
   // UI display is one of ADR 0016's use-moments: issue-backed rows expand
