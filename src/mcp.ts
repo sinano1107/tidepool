@@ -1016,23 +1016,28 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       const { method, params } = (message ?? {}) as { method?: unknown; params?: { name?: unknown } };
       return method === "tools/list" || (method === "tools/call" && params?.name === "complete_task");
     });
-    const fields = work && readsFields ? treeContextFieldsOf(deps, attributed) : TREE_CONTEXT_FIELDS;
-    const requiredFields = fields.filter(({ required }) => required).map(({ name }) => name).join(", ");
+    const read = tryRead("treeContextFields", () => (work && readsFields ? treeContextFieldsOf(deps, attributed) : TREE_CONTEXT_FIELDS));
+    const requiredFields = read.ok ? ` with ${read.value.filter(({ required }) => required).map(({ name }) => name).join(", ")}` : "";
+    // ADR 0442 決定3: 読めなかった失敗は runner の中で投げ、session を回収させる
+    const fields = () => {
+      if (!read.ok) throw read.reason;
+      return read.value;
+    };
     registerFinalVerb(
       "complete_task",
       {
         description:
           "Complete the current task. Write the result against the completion criteria, or your findings or judgment, in completion_report. " +
           (work
-            ? `Work tasks also require tree_context with ${requiredFields} and a committed work tree. ` +
+            ? `Work tasks also require tree_context${requiredFields} and a committed work tree. ` +
               "Include only context that cannot be reconstructed from git, the decision log or the completion criteria. "
             : "") +
           "Do not describe landing state (push / PR / merge) in these records. The board lands the branch after you complete. " +
           BOARD_WRITE_LANGUAGE_RULE,
-        // ADR 0453 決定2: 足りない値は完了の検査で名指しする。
+        // ADR 0453 決定2: 足りない値は完了の検査で名指しする。欄を読めなければどの欄も受け、呼び出しを runner に届ける
         inputSchema: {
           completion_report: z.string().optional(),
-          ...(work && { tree_context: treeContextInputSchema(fields) }),
+          ...(work && { tree_context: read.ok ? treeContextInputSchema(read.value) : z.record(z.string(), z.string()).optional() }),
         },
       },
       (input) => {
@@ -1046,11 +1051,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           (task) => (actorId, now) => {
             if (gated) return gated.record(input, now);
             // 門の掛からない完了 —— work 以外の task と、走る場所の解決の口が無い盤面
-            const { id, status } = completeTask(deps.db, task, input, actorId, now, "worker", fields);
+            const { id, status } = completeTask(deps.db, task, input, actorId, now, "worker", fields());
             return { id, status };
           },
           (task) => {
-            gated = completionGatedPlace(deps, task, fields);
+            gated = completionGatedPlace(deps, task, fields());
             return gated?.workspace;
           },
         ];

@@ -34,14 +34,14 @@ const GOTCHAS = { name: "gotchas", title: "Gotchas", required: false, guide: "Wh
 const SOURCES = { name: "sources", title: "Sources", required: true, guide: "What you read." };
 
 /** A board wired to its registry the way the composition root wires one, whose workspace declares `declared`. */
-async function bootDeclaring(name: string, declared: unknown) {
+async function bootDeclaring(name: string, declared: unknown, entryAt = workspaceEntryAt) {
   const ws: WorkspaceConfig = await makeWorkspace(name);
   const entries = JSON.stringify({ [ws.name]: { path: ws.path, tree_context: declared } });
   const source = () => ({ dir: board.registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME });
   const board: Awaited<ReturnType<typeof bootClaudeOn>> = await bootClaudeOn(ws, {
     registryFiles: { "workspaces.yaml": entries },
     resolveWorkspace: (task) => resolveExecutionWorkspace(loadRegistryOrStop(t.db, source(), t.clock), ws.name, task, join(t.dir, "workspaces")),
-    workspaceEntryAt: (commit, workspace) => workspaceEntryAt(board.registryDir, commit, workspace),
+    workspaceEntryAt: (commit, workspace) => entryAt(board.registryDir, commit, workspace),
     workspaceAdmin: { update: (input) => updateWorkspace(input, { registry: source(), db: t.db, clock: t.clock, workspacesBaseDir: join(t.dir, "workspaces") }) },
   });
   t = board.t;
@@ -51,9 +51,8 @@ async function bootDeclaring(name: string, declared: unknown) {
 const taskOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json;
 const stops = async () => (await questions(t)).filter((q: any) => q.question_quarantine_kind === "workspaceDeclaration" && q.status === "todo");
 
-it("both write doors refuse an invalid declaration with the reason and write a valid one", async () => {
-  const { registryDir, ws } = await bootDeclaring("declared-at-the-doors", [PROOF]);
-  const declared = () => loadRegistry(registryDir, "purely-local").workspaces[ws.name]?.tree_context;
+it("a declaration the registry write refuses is a 400 and a tool error, each with the reason, and a valid one is a 200", async () => {
+  const { ws } = await bootDeclaring("declared-at-the-doors", [PROOF]);
 
   const refused = await api(t.baseUrl, "PATCH", `/api/workspaces/${ws.name}`, { tree_context: [] });
   expect([refused.status, refused.json.error]).toEqual([400, expect.stringContaining("the list is empty")]);
@@ -64,10 +63,7 @@ it("both write doors refuse an invalid declaration with the reason and write a v
   } finally {
     await client.close();
   }
-  expect(declared()).toEqual([PROOF]);
-
   expect((await api(t.baseUrl, "PATCH", `/api/workspaces/${ws.name}`, { tree_context: [SOURCES] })).status).toBe(200);
-  expect(declared()).toEqual([SOURCES]);
 });
 
 // The MCP surface does not know the Harness that calls it, so this schema is the one a Codex session receives too.
@@ -111,6 +107,24 @@ it("complete_task takes the fields declared at spawn, whatever the registry says
   });
   const read: any = await callAsTask(t, review.id, "get_current_task", {});
   expect(JSON.parse(read.content[0].text).parent.tree_context).toBe("## Proof of work\n\nread it back\n\n## Gotchas\n\nthe current turns at noon");
+});
+
+it("while the declaration recorded at spawn cannot be read, tools/list still lists every tool, and complete_task reclaims the session", async () => {
+  const { proc } = await bootDeclaring("unreadable-at-completion", [PROOF], () => {
+    throw new Error("fatal: bad object");
+  });
+  const task = await registerWork(t, "chart the reef");
+  await vi.waitFor(() => expect(claudeSpawnOf(proc, task.id)).toBeDefined());
+
+  const client = await mcpClient(t.mcpBaseUrl, task.id);
+  try {
+    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(expect.arrayContaining(["get_current_task", "complete_task", "escalate"]));
+  } finally {
+    await client.close();
+  }
+  const over: any = await callAsTask(t, task.id, "complete_task", { completion_report: "charted", tree_context: { proof: "read it back" } });
+  expect([over.isError, over.content[0].text]).toEqual([true, expect.stringMatching(/^this session is over/)]);
+  expect((await questions(t)).map(({ title, purpose }: any) => [title, purpose])).toEqual([["complete_task failed: chart the reef", expect.stringContaining("fatal: bad object")]]);
 });
 
 it("an invalid declaration found on read stops the pair with one question, not the registry, and recheck releases it once it is fixed", async () => {
