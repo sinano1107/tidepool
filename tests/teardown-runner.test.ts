@@ -385,7 +385,7 @@ it.each([
   expect(question!.question_items![0]).toMatchObject({ options: ["retry", "abandon"], recommendation: "retry" });
 });
 
-it("原因の型を持つ spawn の失敗の question は、一過性かどうかに触れず abandon だけを出す(ADR 0541 決定3 / ADR 0360 決定3)", () => {
+it("`unhideable-task-settings` の spawn の失敗の question は、一過性かどうかに触れず abandon だけを出す(ADR 0541 決定3 / ADR 0360 決定3)", () => {
   const b = board();
 
   spawnFailureHandler(b.deps, b.containers)(b.task.id, sessionId(b.db, b.task.id), { error_code: null, message: "the tree cannot be hidden", kind: "unhideable-task-settings" });

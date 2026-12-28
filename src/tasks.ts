@@ -2377,7 +2377,7 @@ export function registerFailureQuestion(
   title: string,
   reason: string,
   now: Date,
-  /** What "retry" does, when the failure changes it (a kept task checkout, ADR 0356 決定2). `null`: a retry could only fail the same way, so `abandon` is the one option. */
+  /** What "retry" does, when the failure changes it (a kept task checkout, ADR 0356 決定2). Also carries what the board knows about a retry's chances (ADR 0541 決定1). `null`: a retry could only fail the same way, so `abandon` is the one option. */
   retry: string | null = TASK_BRANCH_RETRY,
   recommendation: "retry" | "abandon" = "retry",
 ): void {
