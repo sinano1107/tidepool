@@ -41,7 +41,7 @@ import {
   whyReviewDesignationIsInert,
   whyReviewFlagIsInert,
 } from "./webui-rules.js";
-import type { WaitedQuestion } from "./wire-contract.js";
+import type { WaitedProxiedServer, WaitedQuestion } from "./wire-contract.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 /** The one roster entry `human` gets (issue #43 / ADR 0014): human carries
@@ -5958,6 +5958,11 @@ function stoppingSqlBindings(defaults: ResourceStopDefaults, stops: readonly Tas
   };
 }
 
+/** 今走っている task の id。 */
+export function runningTaskIds(db: Db): string[] {
+  return db.prepare("SELECT id FROM tasks WHERE status = 'in_progress' ORDER BY rowid").pluck().all() as string[];
+}
+
 /** `stops` のうち、門がその task を外す停止の全部(`stops` の順)。 */
 export function stopsHolding<By extends object>(db: Db, taskId: string, stops: readonly TaskStop<By>[], defaults: ResourceStopDefaults): By[] {
   const indexes = db
@@ -6849,9 +6854,9 @@ export function nextSlotTask(
   defaultAgentName?: string,
   auditorName?: string,
   /** 資源単位の skip で候補から外すもの —— 開いた quarantine の停止(`quarantineStops`、
-   *  ADR 0137 決定6)。該当タスクだけが候補から外れ、他のタスクは流れ続ける。
+   *  ADR 0137 決定6)と、代理サーバの停止(`proxiedServerStops`)。該当タスクだけが候補から外れ、他のタスクは流れ続ける。
    *  Absent → 何も外さない。 */
-  stopped?: readonly TaskStop<{ question_id: string }>[],
+  stopped?: readonly TaskStop<{ question_id: string } | WaitedProxiedServer>[],
   /** モデル固有の窓が超過中のタスクそのもの(ADR 0110 決定3)。要求ティアが
    *  task ごとに違う以上、**agent 単位の除外では広すぎる** —— 同じ agent の
    *  要求なしタスクは別のモデルで走るのに、先頭の1本が窓に当たっただけで

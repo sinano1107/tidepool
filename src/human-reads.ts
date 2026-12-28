@@ -10,6 +10,7 @@ import { displayWorkspace } from "./issue-view.js";
 import { blockingRootOf, landingAnnotation, landingState, landingWait, resolverPickupAwaits, settledByObservation, yetToLand } from "./landing.js";
 import { movedPins } from "./memory.js";
 import { declaredProtectedBranchRef } from "./pickup-predicates.js";
+import { proxiedServerStops } from "./proxied-mcp.js";
 import { openQuarantineQuestion, quarantineStops, roomRcaChoice } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
@@ -46,25 +47,33 @@ const blockingRootFor = ({ db, resolveWorkspace, workspace }: Pick<HumanSurfaceD
 
 type WaitReadDeps = Pick<
   HumanSurfaceDeps,
-  "db" | "clock" | "github" | "issueContent" | "workspace" | "resolveWorkspace" | "defaultAgentName" | "auditorName" | "interviewerName" | "queueFailuresJson" | "taskExecutionCandidates"
+  "db" | "clock" | "github" | "issueContent" | "workspace" | "resolveWorkspace" | "defaultAgentName" | "auditorName" | "interviewerName" | "queueFailuresJson" | "taskExecutionCandidates" | "agentAdmin" | "proxiedServers" | "proxiedEndpoints"
 >;
 
 /** 行ごとでなく盤面で1つの、一覧の入力: pickup の候補になりうる行、開いている停止、実行設定の判定、pickup で GitHub を読む行の全部が待つもの。 */
 interface PickupWaits {
   candidates: ReadonlySet<string>;
   stops: TaskStop[];
+  /** 代理サーバの停止。registry を読むので、要る行が現れるまで読まない。 */
+  proxied: () => ReturnType<typeof proxiedServerStops>;
   execution: ReturnType<typeof executionWaits>;
   gitHub: WaitedFor[];
 }
-const NO_PICKUP_WAITS: PickupWaits = { candidates: new Set(), stops: [], execution: () => null, gitHub: [] };
+const NO_PICKUP_WAITS: PickupWaits = { candidates: new Set(), stops: [], proxied: () => [], execution: () => null, gitHub: [] };
+
+/** 停止を行に当てる式が、空の workspace と assignee を解く既定。 */
+const stopDefaults = ({ workspace, defaultAgentName, auditorName, interviewerName }: WaitReadDeps) => ({ defaultWorkspaceName: workspace?.name, defaultAgentName, auditorName, interviewerName });
 
 /** 展開の失敗が続く間(ADR 0328 決定7)と「gh の版」の question が開いている間、pickup は GitHub を読む task を拾えない。どちらの question も pickup の門ではなく、
  *  次の poll は1度は試す(ADR 0328 決定3・ADR 0402 決定3)—— 読むのは表示と Pickable head だけである。 */
-function pickupWaits({ db, clock, workspace, taskExecutionCandidates, queueFailuresJson }: WaitReadDeps, now = clock.now()): PickupWaits {
+function pickupWaits(deps: WaitReadDeps, now = deps.clock.now()): PickupWaits {
+  const { db, workspace, taskExecutionCandidates, queueFailuresJson } = deps;
+  let proxied: ReturnType<typeof proxiedServerStops> | undefined;
   const ghVersion = openQuarantineQuestion(db, "ghVersion", null);
   return {
     candidates: pickupCandidateIds(db),
     stops: quarantineStops(db),
+    proxied: () => (proxied ??= proxiedServerStops(db, deps, stopDefaults(deps))),
     execution: executionWaits(db, taskExecutionCandidates, workspace?.name, now),
     gitHub: [
       ...(ghVersion ? [{ kind: "question" as const, question_id: ghVersion.id, quarantine: "ghVersion" as const }] : []),
@@ -130,6 +139,8 @@ function rankOf(waited: WaitedFor): number {
       return NEEDS_HUMAN;
     case "root":
       return waited.reason === "pr_closed" || waited.reason === "landing_ended" ? NEEDS_HUMAN : PASSES;
+    case "mcp_server":
+      return waited.reason === "not_configured" ? NEEDS_HUMAN : PASSES;
     case "execution":
       return EXECUTION;
     case "undelivered":
@@ -143,10 +154,11 @@ function rankOf(waited: WaitedFor): number {
 /** `row` が待っている相手の一覧を導く(ADR 0543 決定7)。依存のほかは呼んだ時に読み、返す関数が依存の答えを足して並べる(同 決定3)。
  *  pickup の候補でない行(子を待つ blocked、held)には根と依存だけ、人間担当の行には依存だけを載せる(同 決定9)。
  *  待ちは pickup の門と同じ関数を、何も書かず fetch もしない形で読む。 */
-function waitsOf(deps: WaitReadDeps, row: BoardTask, { candidates, stops, execution, gitHub }: PickupWaits, placeOf: (owner: Task) => WorkspaceConfig | undefined) {
-  const { db, workspace, defaultAgentName, auditorName, interviewerName } = deps;
+function waitsOf(deps: WaitReadDeps, row: BoardTask, { candidates, stops, proxied, execution, gitHub }: PickupWaits, placeOf: (owner: Task) => WorkspaceConfig | undefined) {
+  const { db, workspace } = deps;
   const candidate = candidates.has(row.id);
-  const stopped = candidate && stops.length > 0 ? stopsHolding(db, row.id, stops, { defaultWorkspaceName: workspace?.name, defaultAgentName, auditorName, interviewerName }) : [];
+  const stopped = candidate && stops.length > 0 ? stopsHolding(db, row.id, stops, stopDefaults(deps)) : [];
+  const onServers = derivedReasons(row.id, () => (candidate ? stopsHolding(db, row.id, proxied(), stopDefaults(deps)) : []));
   const unreadGitHub = candidate && gitHub.length > 0 && readsGitHubAtPickup(db, row.id) ? gitHub : [];
   const root = row.assignee === HUMAN_ACTOR_ID ? null : blockingRootFor(deps)(row);
   const task = getTask(db, row.id)!;
@@ -169,6 +181,7 @@ function waitsOf(deps: WaitReadDeps, row: BoardTask, { candidates, stops, execut
     const undelivered = new Map([...atStart, ...onItsWay].map((work) => [`${work.task_id} ${work.question_id}`, work]));
     return [
       ...stopped,
+      ...onServers,
       ...(root ? [{ kind: "root" as const, reason: root.kind, task_id: root.task_id, pr_number: root.pr_number }] : []),
       ...excluded,
       ...unreadGitHub,

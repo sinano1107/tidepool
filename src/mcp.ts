@@ -62,7 +62,7 @@ import {
 } from "./memory.js";
 import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITION_RULE } from "./meta-review.js";
 import type { ProcessContainers } from "./process-container.js";
-import { callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface } from "./proxied-mcp.js";
+import { callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, stopFaultyProxiedServer } from "./proxied-mcp.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
@@ -2498,6 +2498,17 @@ function proxiedGrant(deps: McpDeps, task: Task, server: string, endpoints: Reco
   return proxiedMcpSurface(deps.db, task, { requested, profile, servers: deps.proxiedServers?.() ?? {}, endpoints }).find((grant) => grant.server === server);
 }
 
+/** 上流とのやり取りを待ち、失敗したらサーバを検査してから投げ直す(ADR 0331 決定1: 走行中に観測した故障もサーバの停止に登録する)。上流が断っただけの
+ *  要求は検査が通るので、停止は立たない。worker が切った要求は故障の証拠でなく、盤面の故障(ADR 0442 決定3)は上流に関わらないので、検査しない。 */
+async function stoppingFaultyServer<T>(deps: McpDeps, server: string, signal: AbortSignal, exchange: Promise<T>): Promise<T> {
+  try {
+    return await exchange;
+  } catch (err) {
+    if (err instanceof DomainError && !signal.aborted) await stopFaultyProxiedServer(deps.db, deps, server, () => deps.clock.now());
+    throw err;
+  }
+}
+
 /** 代理 MCP の扉(ADR 0327): `/<server>?task=<id>`。`tools/list` は上流の列を付与で絞り、`tools/call` は照合 → 記録 → 転送。帰属の門は
  *  Worker MCP と同じ。 */
 export function createProxiedMcpRouter(deps: McpDeps): Router {
@@ -2511,20 +2522,16 @@ export function createProxiedMcpRouter(deps: McpDeps): Router {
       const endpoints = deps.proxiedEndpoints?.() ?? {};
       const grant = proxiedGrant(deps, resolved.task, name, endpoints, attributedProfile(deps, resolved.task));
       if (!grant) return { tools: [] };
-      return { tools: (await listUpstreamTools(ownEntry(endpoints, name)!, signal)).filter((tool) => grant.tools.includes(tool.name)) };
+      const tools = await stoppingFaultyServer(deps, name, signal, listUpstreamTools(ownEntry(endpoints, name)!, signal));
+      return { tools: tools.filter((tool) => grant.tools.includes(tool.name)) };
     });
     server.server.setRequestHandler(CallToolRequestSchema, ({ params }, { signal }) =>
       runAttributed(deps, taskId, `mcp__${name}__${params.name}`, async (task) => {
         const endpoints = deps.proxiedEndpoints?.() ?? {};
         const grant = proxiedGrant(deps, task, name, endpoints, attributedProfileOrQuarantine(deps, task));
         if (!grant?.tools.includes(params.name)) throw new DomainError(`the tool ${JSON.stringify(params.name)} of the MCP server ${JSON.stringify(name)} is not granted to this session`);
-        return callUpstreamTool(
-          deps.db,
-          { taskId: task.id, sessionId: deps.slot.currentSessionId!, server: name, tool: params.name, args: params.arguments ?? {} },
-          ownEntry(endpoints, name)!,
-          deps.clock,
-          signal,
-        );
+        const call = { taskId: task.id, sessionId: deps.slot.currentSessionId!, server: name, tool: params.name, args: params.arguments ?? {} };
+        return stoppingFaultyServer(deps, name, signal, callUpstreamTool(deps.db, call, ownEntry(endpoints, name)!, deps.clock, signal));
       }),
     );
     return server;
