@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import type { RegistryCandidates } from "../src/registry.js";
-import { api, bootTidepool, type Tidepool } from "./harness.js";
+import { api, bootTidepool, markPickedUp, queueWork, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -64,4 +64,17 @@ it("re-reads candidates per request, so an agent/workspace created live through 
   // a boot-time snapshot would still report the first values here
   expect(after.json.assignees).toEqual(["deckhand", "human"]);
   expect(after.json.workspaces).toEqual(["tidepool"]);
+});
+
+it("returns the name of the given parent's Executor, which an unassigned child would take, once that parent has run, and no name before (ADR 0459 決定7)", async () => {
+  t = await bootTidepool();
+  const parent = queueWork(t, "implement");
+  const candidates = () => api(t.baseUrl, "GET", `/api/registry/candidates?parent_id=${parent.id}`);
+
+  const unexecuted = await candidates();
+  expect(unexecuted.status).toBe(200);
+  expect(unexecuted.json).not.toHaveProperty("lineageAssignee");
+
+  markPickedUp(t.db, parent.id, new Date(), "kani");
+  expect((await candidates()).json.lineageAssignee).toBe("kani");
 });

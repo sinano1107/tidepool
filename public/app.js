@@ -1360,7 +1360,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
   const [draftBusy, setDraftBusy] = React.useState(false);
   const [candidates, setCandidates] = React.useState({ assignees: [], builtIns: [], workspaces: [], icons: {} });
   React.useEffect(() => {
-    api("GET /api/registry/candidates").then(setCandidates).catch(() => {
+    api("GET /api/registry/candidates", mode === "child" && parentTask ? { query: { parent_id: parentTask.id } } : {}).then(setCandidates).catch(() => {
     });
   }, []);
   const [tiers, setTiers] = React.useState([]);
@@ -1547,7 +1547,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
     ...names.map((n) => ({ value: n, label: n }))
   ];
   const canTake = (name, forType) => !TidepoolRules.whyAssigneeCannotTake(name, forType, candidates.builtIns.includes(name));
-  const assigneeOptions = withPlaceholder("", "(default agent)", candidates.assignees.filter((n) => canTake(n, issueMode ? "work" : type)));
+  const assigneeOptions = withPlaceholder("", candidates.lineageAssignee ? `(from lineage: ${candidates.lineageAssignee})` : "(default agent)", candidates.assignees.filter((n) => canTake(n, issueMode ? "work" : type)));
   const assigneeSelect = /* @__PURE__ */ React.createElement(Select, { label: "Assignee", options: assigneeOptions, value: assignee, onChange: (e) => setAssignee(e.target.value) });
   const reviewerPicker = showReviewBy && /* @__PURE__ */ React.createElement(ReviewerPicker, { candidates, value: reviewBy, onChange: setReviewBy });
   const reviewTierSelect = showReviewBy && /* @__PURE__ */ React.createElement(Select, { label: "Review tier", options: tierOptions(tiers, "(reviewer's tier, then board default)"), value: reviewTier, onChange: (e) => setReviewTier(e.target.value) });
