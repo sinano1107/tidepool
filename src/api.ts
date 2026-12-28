@@ -81,6 +81,7 @@ import {
   authorityProfileSchema,
   isBuiltInAgentName,
   PROVIDER_OPTIONS,
+  prBodyDeclarationSchema,
   treeContextDeclarationSchema,
 } from "./registry.js";
 import { registryDoorRefusalOf } from "./registry-door-refusal.js";
@@ -96,6 +97,7 @@ import {
   countUnsettledWorkAssignedTo,
   derivedWorkspace,
   getTask,
+  hasTaskBranch,
   holdsCheckout,
   lineageCarrier,
   listChildren,
@@ -117,7 +119,7 @@ import {
   translateSource,
   translateTreeContext,
 } from "./translation.js";
-import { treeContextFieldsOf } from "./tree-context-fields.js";
+import { completionDeclarationOf, prBodyInstructions } from "./tree-context-fields.js";
 import {
   activeTriageSession,
   addScratchpadLine,
@@ -323,6 +325,7 @@ const updateWorkspaceSchema = z.object({
   expected_instruction_paths: z.array(z.string()).optional(),
   // ADR 0453 決定5: null removes the declaration
   tree_context: treeContextDeclarationSchema.nullable().optional(),
+  pr_body: prBodyDeclarationSchema.nullable().optional(),
   confirm: z.boolean().optional(),
 });
 
@@ -1348,8 +1351,10 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return;
     }
     try {
-      const fields = treeContextFieldsOf(deps, task);
-      const draft = await draftCompletion(db, draftClient, { dump: parsed.data.dump, language: getDisplayLanguage(db), task, fields }, () => clock.now());
+      const { fields, prBody } = completionDeclarationOf(deps, task);
+      // a task without a task branch opens no PR, so a form that cannot be read must not cost it the rest of the draft
+      const prBodyForm = prBody && hasTaskBranch(db, task.id) ? prBodyInstructions(deps, task, prBody) : undefined;
+      const draft = await draftCompletion(db, draftClient, { dump: parsed.data.dump, language: getDisplayLanguage(db), task, fields, prBodyForm }, () => clock.now());
       sendJson(res, draft satisfies WireContract["POST /api/tasks/:id/complete/draft"]);
     } catch (err) {
       // same "any failure = unreachable" 503 fallback /tasks/draft uses

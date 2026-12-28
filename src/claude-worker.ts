@@ -29,6 +29,7 @@ import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./p
 import { registerQuarantine, registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import {
   normalizeCheckoutFrontmatter,
+  prBodyFormFor,
   type Registry,
   type RegistrySource,
   splitFrontmatter,
@@ -1935,7 +1936,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       if (pluginDir) removeSessionDir(pluginDir);
     };
     try {
-      const injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "claude-code", agent.definition, () =>
+      const injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "claude-code", { ...agent.definition, prBody: prBodyFormFor(task, workspace) }, () =>
         (pluginDir ??= mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}plugin-`))),
       );
       if (injection.missing) {
@@ -2195,6 +2196,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         workspaceSkillNames: injection.carried,
         skillCallNames: injection.skillCallNames,
         injectedSkills: { workspace: place.name, skills: injection.injected },
+        prBodyForm: injection.prBodyForm && { workspace: place.name, ...injection.prBodyForm },
         profile,
         // ADR 0157 決定2: 委譲先は Agent tool、Workflow tool も実在するので禁止の段落が出る。decompose を伏せた task は分けない(ADR 0247 決定3)
         doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs),

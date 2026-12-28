@@ -70,18 +70,20 @@ ${text}`).join("\n\n") || null;
   }
   function renderPassedCompletionDoc(task, { report }) {
     const view = passedCompletionView(task);
-    const reverted = view.instruction_files_reverted_by_board;
     return [
       report === "include" && view.completion_report && `## Completion report
 
 ${view.completion_report}`,
-      reverted && `## Instruction files reverted by the board
+      revertedSection(view),
+      view.tree_context
+    ].filter(Boolean).join("\n\n") || null;
+  }
+  function revertedSection({ instruction_files_reverted_by_board: reverted }) {
+    return reverted && `## Instruction files reverted by the board
 
 ${reverted.paths.map((path) => `- ${path}`).join("\n")}
 
-Commit ${reverted.commit}`,
-      view.tree_context
-    ].filter(Boolean).join("\n\n") || null;
+Commit ${reverted.commit}`;
   }
 
   // src/claude-model-alias.ts
@@ -1700,6 +1702,10 @@ function TreeContextFieldsInput({ rows, onChange }) {
   const change = (at, patch) => onChange(rows.map((row, i) => i === at ? { ...row, ...patch } : row));
   return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em" } }, "Tree context fields"), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "What a work task here writes for the rest of its tree when it completes, in this order. At least one field must be required. With no field listed, the board's seven default fields apply."), rows.map((row, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "flex", flexDirection: "column", gap: 6, paddingBottom: 8, borderBottom: "1px dashed var(--border-hairline)" } }, /* @__PURE__ */ React.createElement(Input, { label: `Field ${i + 1} name`, mono: true, value: row.name, onChange: (e) => change(i, { name: e.target.value }), placeholder: "lower-case letters, digits and underscores" }), /* @__PURE__ */ React.createElement(Input, { label: `Field ${i + 1} title`, value: row.title, onChange: (e) => change(i, { title: e.target.value }), placeholder: "the heading readers see" }), /* @__PURE__ */ React.createElement(Input, { label: `Field ${i + 1} guide`, multiline: true, rows: 2, value: row.guide, onChange: (e) => change(i, { guide: e.target.value }), placeholder: "what the writer is told to put here" }), /* @__PURE__ */ React.createElement(Checkbox, { label: "required", checked: row.required, onChange: () => change(i, { required: !row.required }) }), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => onChange(rows.filter((_, at) => at !== i)) }, "Remove field ", i + 1))), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onChange([...rows, { name: "", title: "", required: false, guide: "" }]) }, "Add a field"));
 }
+function prBodyInputs(declared) {
+  const { skill, text } = declared ?? {};
+  return { skill: typeof skill === "string" ? skill : "", text: typeof text === "string" ? text : "" };
+}
 function PublishWorkspace({ ws, say, onPublished }) {
   const { Button, Input } = window.TidepoolDesignSystem_8a0ead;
   const [repo, setRepo] = React.useState("");
@@ -1744,11 +1750,14 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
   const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   const [originalInstructionPaths, setOriginalInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   const [treeContext, setTreeContext] = React.useState(null);
+  const [prBody, setPrBody] = React.useState(null);
+  const declaredPrBody = prBodyInputs(ws.pr_body);
+  const shownPrBody = prBody ?? declaredPrBody;
   const [headRepo, setHeadRepo] = React.useState(ws.head_repo ?? "");
   const [headRepoTouched, setHeadRepoTouched] = React.useState(false);
   const sendHeadRepo = headRepo.trim() !== (ws.head_repo ?? "") || headRepoTouched && headRepo.trim() !== "";
   const origin = ws.repo ?? ws.path;
-  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || treeContext !== null || sendHeadRepo;
+  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || treeContext !== null || prBody !== null || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => {
     edit.close();
@@ -1764,6 +1773,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
     setInstructionPaths(ws.instruction_paths ?? []);
     setOriginalInstructionPaths(ws.instruction_paths ?? []);
     setTreeContext(null);
+    setPrBody(null);
     setHeadRepo(ws.head_repo ?? "");
     setHeadRepoTouched(false);
   });
@@ -1781,6 +1791,10 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       body.expected_instruction_paths = originalInstructionPaths;
     }
     if (treeContext !== null) body.tree_context = treeContext.length > 0 ? treeContext : null;
+    if (prBody !== null) {
+      const filled = Object.fromEntries(Object.entries(prBody).filter(([, value]) => !TidepoolRules.whyBlank(value)));
+      body.pr_body = Object.keys(filled).length > 0 ? filled : null;
+    }
     if (sendHeadRepo) body.head_repo = headRepo.trim();
     submit(async (confirm) => {
       await api(`/api/workspaces/${encodeURIComponent(ws.name)}`, { ...body, ...confirm }, "PATCH");
@@ -1843,6 +1857,14 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       tags: treeContextRows(ws.tree_context).map(({ name, required }) => required ? `${name} (required)` : name),
       unsetLabel: ws.tree_context === void 0 ? "the board's default fields" : "the declaration in the registry lists no field"
     }
+  ), /* @__PURE__ */ React.createElement(
+    FieldRow,
+    {
+      label: "PR body form",
+      kind: declaredPrBody.skill || declaredPrBody.text ? "text" : "unset",
+      value: [declaredPrBody.skill && `skill ${declaredPrBody.skill}`, declaredPrBody.text].filter(Boolean).join(" \xB7 "),
+      unsetLabel: ws.pr_body === void 0 ? "rendered by the board from the completion report and tree context" : "the declaration in the registry names no form"
+    }
   ), ws.repo && /* @__PURE__ */ React.createElement(
     FieldRow,
     {
@@ -1894,7 +1916,26 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       description: "Repository-relative globs for more files agents read as instructions in this workspace. Name any leading dot explicitly. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save).",
       placeholder: 'path glob \u2014 e.g. "docs/agents/**"'
     }
-  ), /* @__PURE__ */ React.createElement(TreeContextFieldsInput, { rows: treeContext ?? treeContextRows(ws.tree_context), onChange: setTreeContext }), ws.tree_context !== void 0 && /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setTreeContext([]) }, "Use the default tree context fields"), ws.repo && /* @__PURE__ */ React.createElement(
+  ), /* @__PURE__ */ React.createElement(TreeContextFieldsInput, { rows: treeContext ?? treeContextRows(ws.tree_context), onChange: setTreeContext }), ws.tree_context !== void 0 && /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setTreeContext([]) }, "Use the default tree context fields"), /* @__PURE__ */ React.createElement(
+    Input,
+    {
+      label: "PR body skill",
+      mono: true,
+      value: shownPrBody.skill,
+      onChange: (e) => setPrBody({ ...shownPrBody, skill: e.target.value }),
+      placeholder: "name of a skill in the repository that says how to write PR bodies"
+    }
+  ), /* @__PURE__ */ React.createElement(
+    Input,
+    {
+      label: "PR body text",
+      multiline: true,
+      rows: 3,
+      value: shownPrBody.text,
+      onChange: (e) => setPrBody({ ...shownPrBody, text: e.target.value }),
+      placeholder: "or the instructions themselves \u2014 fill in one of the two; with neither, the board renders the PR body"
+    }
+  ), ws.repo && /* @__PURE__ */ React.createElement(
     Input,
     {
       label: "Head repo",
@@ -5304,7 +5345,9 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
   const treeContextFields = task.tree_context_fields ?? [];
   const completionFields = [
     { name: "completion_report", title: "Completion report", required: true, guide: void 0 },
-    ...treeContextFields
+    ...treeContextFields,
+    // ADR 0453 決定6: 要るかは着地する中身で決まり、完了の扉が判じる —— ここでは必須と言い切らない
+    ...task.pr_body_form ? [{ name: "pr_body", title: "PR body \u2014 required if the branch has content to land", required: false, guide: "text" in task.pr_body_form ? task.pr_body_form.text : `the pull request's description, in the form of the repository's ${task.pr_body_form.skill} skill` }] : []
   ];
   React.useEffect(() => {
     if (!showReviewControls) return;
@@ -5317,7 +5360,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
     setDrafting(true);
     try {
       const d = await api("POST /api/tasks/:id/complete/draft", { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
-      const drafted = Object.fromEntries(completionFields.map(({ name }) => [name, name === "completion_report" ? d.completion_report : d.tree_context?.[name]]).filter(([, value]) => value));
+      const drafted = Object.fromEntries(completionFields.map(({ name }) => [name, name === "completion_report" ? d.completion_report : name === "pr_body" ? d.pr_body : d.tree_context?.[name]]).filter(([, value]) => value));
       setFields((current) => ({ ...current, ...drafted }));
       setMissing(d.missing);
     } catch (err) {
@@ -5331,8 +5374,10 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
     try {
       const completion_report = TidepoolRules.normalizeText(fields.completion_report ?? "");
       const tree_context = Object.fromEntries(treeContextFields.map(({ name }) => [name, TidepoolRules.normalizeText(fields[name] ?? "")]).filter(([, value]) => value));
+      const pr_body = TidepoolRules.normalizeText(fields.pr_body ?? "");
       const body = {
         ...completion_report && { completion_report },
+        ...pr_body && { pr_body },
         ...Object.keys(tree_context).length > 0 && { tree_context },
         ...review.flag && reviewFlag && { review_flag: true },
         ...review.designation && reviewBy.length > 0 && { review_by: reviewBy },

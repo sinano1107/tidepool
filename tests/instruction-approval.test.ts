@@ -5,6 +5,7 @@ import type { AgentView } from "../src/agent-create.js";
 import { markNamedPlace, readBelongingMark } from "../src/belonging-mark.js";
 import { resolveBoardPlaces } from "../src/board-home.js";
 import { openDb } from "../src/db.js";
+import { appendEvent } from "../src/events.js";
 import { recordInstructionTrust } from "../src/instruction-stop.js";
 import { getTask } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
@@ -28,6 +29,7 @@ import {
   git,
   HOUR,
   HUMAN_WEBUI,
+  makeLandingWorkspace,
   makeWorkspace,
   questions,
   queueWork,
@@ -38,6 +40,7 @@ import {
   sessionId,
   type Tidepool,
   WORK_COMPLETION,
+  WORKER_SPAWNED,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -167,6 +170,22 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
   } finally {
     db.close();
   }
+});
+
+it("approval finishes a landing root with the pr_body it submitted before the stop (ADR 0453)", async () => {
+  const { workspace: ws } = await makeLandingWorkspace("instruction-pr-body");
+  t = await bootTidepool({ workspace: ws, workspaceEntryAt: () => ({ path: ws.path, repo: ws.repo, pr_body: { text: "Summary, then evidence." } }) });
+  const root = await registerWork(t, "write the house rules");
+  await t.clock.advance(HOUR);
+  // the completion is checked against the declaration recorded at spawn, and the scripted worker records none
+  appendEvent(t.db, { taskId: root.id, actorId: "fake-worker", origin: "board", payload: WORKER_SPAWNED, at: t.clock.now() });
+  commitWork(checkoutOf(t.db, root.id), "CLAUDE.md", "Write short sentences.\n");
+  await callAsTask(t, root.id, "complete_task", { ...WORK_COMPLETION, pr_body: "Adds the house rules." });
+  expect((await taskOf(root.id)).status).toBe("blocked");
+
+  expect((await answer((await stopOf(root.id)).id, ["approve"])).status).toBe(200);
+
+  expect(await taskOf(root.id)).toMatchObject({ status: "done", pr_body: "Adds the house rules." });
 });
 
 it("revert and continue は盤面の名義で直前の信頼できる版(親の版)へ戻す commit を書いて完了を通し、merge back は戻した版を運ぶ(ADR 0448 決定4)", async () => {

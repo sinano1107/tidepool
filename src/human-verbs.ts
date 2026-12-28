@@ -64,7 +64,7 @@ import {
 } from "./instruction-stop.js";
 import { ancestorWaitRefusal } from "./issue-dependencies.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -95,7 +95,7 @@ import {
 } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
 import { placeHasRepository } from "./recorded-place.js";
-import { type AuthorityProfile, canonicalHarness, type Harness, isUnresolvableAgentError, type RegistryAvailabilityCheck, whyInvalidTreeContext } from "./registry.js";
+import { type AuthorityProfile, canonicalHarness, type Harness, invalidDeclarationOf, isUnresolvableAgentError, prBodyFormFor, type RegistryAvailabilityCheck } from "./registry.js";
 import { registryStillUnavailable } from "./registry-unreadable-error.js";
 import { repairRepoAccess } from "./repo-access.js";
 import { normalizeText, whyBlank } from "./required-text.js";
@@ -184,7 +184,7 @@ import {
 import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, teardownStep, type UnclosedSessionCheck, writeStopping, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
-import { assertUsableTreeContext, type TreeContextFieldsDeps, treeContextFieldsOf } from "./tree-context-fields.js";
+import { assertUsableDeclaration, completionDeclarationOf, type TreeContextFieldsDeps } from "./tree-context-fields.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
 import { retriedOnce } from "./unobserved.js";
 import { type PendingReclaim, recordHumanStop, type StopSession } from "./watchdog.js";
@@ -1170,9 +1170,8 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       const { workspace } = parseAgentWorkspacePair(value!);
       const registry = await registryAvailability?.();
       if (registry && !registry.available) throw new DomainError(registry.reason ?? "cannot refresh the registry");
-      const { tree_context } = resolveWorkspaceForAnswer(deps, workspace, "cannot recheck its registry entry");
-      const invalid = whyInvalidTreeContext(tree_context);
-      if (invalid !== undefined) throw new DomainError(`the tree_context of workspace ${workspace} is still invalid: ${invalid}`);
+      const invalid = invalidDeclarationOf(resolveWorkspaceForAnswer(deps, workspace, "cannot recheck its registry entry"));
+      if (invalid !== undefined) throw new DomainError(`the ${invalid.key} of workspace ${workspace} is still invalid: ${invalid.reason}`);
     },
     ...(deps.listAgents && {
       skillInjection: async (value, _answer, _origin, questionId) => {
@@ -1202,7 +1201,9 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
             const stopped = task && !isSettled(task.status) &&
               resolveTaskAgent(task, deps.defaultAgentName ?? "", deps.auditorName ?? DEFAULT_AUDITOR_NAME, deps.interviewerName ?? DEFAULT_INTERVIEWER_NAME) === agent &&
               (derivedWorkspace(deps.db, task) ?? deps.workspace?.name) === workspace ? task : undefined;
-            recheckSkillInjection(deps.db, current, checkoutArea(deps), { definition: definition ?? {}, harnesses }, stopped, () => clock.now());
+            // ADR 0453 決定5: 止まった task が着地する根でなければ、次の pickup も PR 本文の形を読まない。止めた task がもう無ければ、次の根が読む
+            const prBody = prBodyFormFor(stopped ?? { type: "work", parent_id: null, interview_target_id: null }, current);
+            recheckSkillInjection(deps.db, current, checkoutArea(deps), { definition: { ...definition, prBody }, harnesses }, stopped, () => clock.now());
           } catch (error) {
             throw new DomainError(error instanceof Error ? error.message : String(error));
           }
@@ -1744,7 +1745,7 @@ export async function startWorkThroughHumanDoor(deps: HumanWorkDeps, taskId: str
     const at = now();
     const named = humanWorkPlace(deps, task, "start work", at);
     // ADR 0453 決定4・5: 完了はここで記録する commit の宣言に照らすので、不正な宣言では書き始めない。2回目以降は最初の commit のまま
-    if (!hasStartedWork(deps.db, taskId)) assertUsableTreeContext(named.tree_context, "start work");
+    if (!hasStartedWork(deps.db, taskId)) assertUsableDeclaration(named, "start work");
     const derived = { name: derivedWorkspace(deps.db, task), place: named.name };
     const path = await withWorkspaceInFlightKey(deps.db, named.name, () =>
       startHumanWork(deps.db, named, task, { actorId: HUMAN_ACTOR_ID, origin }, humanWorkPreparation(deps, now), () => humanWorkGate(deps.db, taskId, "start work", derived)),
@@ -1806,6 +1807,7 @@ export const humanCompletionInputSchema = z.strictObject({
   completion_report: z.string().optional(),
   // 欄は task ごとの宣言で決まる(ADR 0453 決定4)ので、宣言に無い名前は完了の検査が拒む
   tree_context: z.record(z.string(), z.string()).optional().describe("Tree context by field name; the task's fields, their guides and which are required are in get_task's tree_context_fields."),
+  pr_body: z.string().optional().describe("The description of the pull request the board opens from this root task's branch, in the form of get_task's pr_body_form. Required when get_task has that form and the branch has content to land."),
   review_flag: z.boolean().optional(),
   review_by: z.array(requiredTextSchema).optional(),
   review_tier: z.string().optional(),
@@ -1819,7 +1821,7 @@ export type HumanCompletionInput = z.infer<typeof humanCompletionInputSchema>;
 export async function completeThroughHumanDoor(
   deps: HumanWorkDeps,
   taskId: string,
-  { completion_report, tree_context, ...review }: HumanCompletionInput,
+  { completion_report, tree_context, pr_body, ...review }: HumanCompletionInput,
   now: () => Date,
   origin: EventOrigin,
 ): Promise<HumanVerbResult<BoardTask & { notice?: string }>> {
@@ -1835,14 +1837,16 @@ export async function completeThroughHumanDoor(
     // ADR 0374 決定15: 準備の fetch や Quarantine より先に指名を検査し、準備を待った後にも現在の値で検査する。
     checkReview(task);
     let notice: string | undefined;
-    const input = { completion_report, tree_context };
+    const input = { completion_report, tree_context, pr_body };
     if (!hasTaskBranch(deps.db, task.id)) {
-      // 木の文脈を書かない完了は registry を読まない —— 物理作業は workspace の宣言が壊れていても1タップで閉じる
-      completeTask(deps.db, task, input, HUMAN_ACTOR_ID, now(), origin, tree_context && treeContextFieldsOf(deps, task));
+      // 木の文脈も PR 本文も書かない完了は registry を読まない —— 物理作業は workspace の宣言が壊れていても1タップで閉じる
+      const declared = tree_context || pr_body !== undefined ? completionDeclarationOf(deps, task) : undefined;
+      completeTask(deps.db, task, input, HUMAN_ACTOR_ID, now(), origin, declared?.fields, declared?.prBody && "optional");
     } else {
       notice = await throughHumanWorkPlace(deps, task, "complete", now, (fresh, named, base) => {
         const at = now();
-        const checked = assertCompletable(deps.db, fresh, input, treeContextFieldsOf(deps, fresh));
+        const { fields, prBody } = completionDeclarationOf(deps, fresh);
+        const checked = assertCompletable(deps.db, fresh, input, fields, prBody && "optional");
         const designation = checkReview(fresh);
         return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, (forkSource, recordedTip) => {
           // ADR 0448 決定1: 人間名義の commit は信頼できる書き手。ADR 0405 決定1・4: 完了と記録は両方残るか両方残らないか —— 呼び手のここで1つの
@@ -1851,6 +1855,9 @@ export async function completeThroughHumanDoor(
             finishTask(deps.db, fresh, { ...checked, fork_source: forkSource, recorded_tip: recordedTip }, HUMAN_ACTOR_ID, at, origin, designation);
             recordHumanTaskInstructions(deps.db, named, fresh.id, at);
           })();
+        }, ({ tip, base: protectedTip, repo }) => {
+          // ADR 0453 決定6: 着地する中身は、取り込む tip を読んで初めて判じられる
+          if (checked.pr_body_omitted && hasContentToLand(repo, tip, protectedTip)) throw new DomainError("completion requires: pr_body");
         });
       });
     }

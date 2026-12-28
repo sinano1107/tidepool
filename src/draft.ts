@@ -56,8 +56,9 @@ export interface DraftClient {
    *  never the fragments carried over from the dump. */
   draftTask(dump: string, language: string, context?: ChildDraftContext): Promise<BoardCallAnswer<TaskDraft>>;
   /** The completion records a human's dump covers: the completion report and the task's declared tree-context fields (ADR 0453
-   *  決定4), every one optional — a field the dump does not cover is omitted, never invented. */
-  draftCompletion(dump: string, language: string, fields: readonly TreeContextDeclaration[]): Promise<BoardCallAnswer<CompletionInput>>;
+   *  決定4), every one optional — a field the dump does not cover is omitted, never invented. `prBodyForm`
+   *  is the instructions of the PR body, for a task that takes one (決定6). */
+  draftCompletion(dump: string, language: string, fields: readonly TreeContextDeclaration[], prBodyForm?: string): Promise<BoardCallAnswer<CompletionInput>>;
   inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>>;
 }
 
@@ -84,15 +85,16 @@ export async function draftTask(
 export async function draftCompletion(
   db: Db,
   client: DraftClient,
-  { dump, language, task, fields }: { dump: string; language: string; task: Task; fields: readonly TreeContextDeclaration[] },
+  { dump, language, task, fields, prBodyForm }: { dump: string; language: string; task: Task; fields: readonly TreeContextDeclaration[]; prBodyForm?: string },
   now: () => Date,
 ): Promise<CompletionInput & { missing: string[] }> {
   let draft: CompletionInput;
   try {
-    draft = await recordedAnswer(db, "completion_draft", now, client.draftCompletion(dump, language, fields));
+    draft = await recordedAnswer(db, "completion_draft", now, client.draftCompletion(dump, language, fields, prBodyForm));
   } catch (err) {
     quarantineBoardCallRefusal(db, err, "completion_draft", task.id, now());
     throw err;
   }
-  return { ...draft, missing: checkCompletionRecords(db, task, draft, fields).missing };
+  // 着地する中身があるかは完了が作業台を取り込むときに判じるので、起草は形を渡された根の空の PR 本文をいつも名指す
+  return { ...draft, missing: checkCompletionRecords(db, task, draft, fields, prBodyForm === undefined ? undefined : "required").missing };
 }

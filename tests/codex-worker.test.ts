@@ -269,6 +269,17 @@ it("delivers the Codex skill by its declared name in the user turn and records i
   expect(recorded.board[0]).toMatchObject({ text: "Use harbor-guide." });
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
+it("delivers the skill the workspace's pr_body names to a Codex landing root in its user turn (ADR 0453 決定5)", async () => {
+  const workspace = await makeWorkspace("work");
+  await mkdir(join(workspace.path, ".agents/skills/pr"), { recursive: true });
+  commitWork(workspace.path, ".agents/skills/pr/SKILL.md", "---\nname: pr\n---\nSummary, then evidence.\n");
+  const proc = await bootCodexOn(workspace, false, undefined, undefined, undefined, { repo: "/nonexistent/origin", pr_body: { skill: "pr" } });
+  await registerWork(t, "tidy the docs", workspace.name);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  expect(proc.processes[0]!.stdin.read()?.toString()).toContain("its skill pr (.agents/skills/pr/SKILL.md):\n\nSummary, then evidence.\n");
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
 it.each([
   ["inject_skills", 'Required checkout skills are missing: "harbor-guide"'],
   ["unlock_skills", `Skills on the agent's unlock list are in no skill place of the checkout, or are ambiguous there (two different skills share the name): "harbor-guide"`],

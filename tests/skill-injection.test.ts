@@ -121,6 +121,18 @@ it.each([
   expect(() => assertCheckoutInjectionSkills(checkout, harness, { injectSkills: ["guide"] })).toThrow('Required checkout skills are missing: "guide".');
 });
 
+it("the skill a workspace's pr_body names is delivered as the PR body form, and one the checkout does not have holds the pair by that name (ADR 0453 決定5)", async () => {
+  const checkout = await tempDir("tidepool-pr-body-");
+  writeSkill(checkout, ".claude/skills/pr/SKILL.md", "---\nname: pr\n---\nSummary, then evidence.\n");
+
+  expect(checkoutSkillInjection(checkout, "claude-code", { prBody: { skill: "pr" }, systemPrompt: "" })).toMatchObject({
+    injected: [], missing: undefined, prBodyForm: { name: "pr", path: ".claude/skills/pr/SKILL.md", body: "Summary, then evidence.\n" },
+  });
+  expect(checkoutSkillInjection(checkout, "codex", { prBody: { skill: "pr" }, systemPrompt: "" })).toMatchObject({ missing: { inject: [], unlock: [], prBody: "pr" }, prBodyForm: undefined });
+  expect(() => assertCheckoutInjectionSkills(checkout, "codex", { prBody: { skill: "pr" } })).toThrow('The skill the workspace\'s pr_body names is missing from the checkout: "pr".');
+  expect(checkoutSkillInjection(checkout, "codex", { prBody: { text: "Say what changed." }, systemPrompt: "" })).toMatchObject({ missing: undefined, prBodyForm: { body: "Say what changed." } });
+});
+
 it("Claude の解錠の列は、Codex の置き場にしか無い名前を写さず、届けなかった名前に載せて走らせる(ADR 0497 決定3・4 の (b))", async () => {
   const checkout = await tempDir("tidepool-unlock-");
   writeSkill(checkout, ".agents/skills/guide/SKILL.md", "---\nname: guide\n---\nbody\n");

@@ -1283,7 +1283,7 @@ export function beyondBranchRefusal(db: Db, place: RunPlace, taskId: string, now
 /** 完了の門の module を通して完了する。門が解き手を cancel するか、承認 question で止めれば落ちる。 */
 export function completeThroughGate(db: Db, place: RunPlace, task: Task, now: Date): Task {
   if (place.namedPlace === undefined) throw new Error(`task ${task.id} does not run in a task checkout (${place.path})`);
-  gateWorkerCompletion(db, place, task, "worker", () => now, () => new Set(), TREE_CONTEXT_FIELDS)(WORK_COMPLETION, now);
+  gateWorkerCompletion(db, place, task, "worker", () => now, () => new Set(), { fields: TREE_CONTEXT_FIELDS })(WORK_COMPLETION, now);
   const done = getTask(db, task.id)!;
   if (done.status !== "done") throw new Error(`the completion gate left task ${task.id} ${done.status}`);
   return done;

@@ -1,6 +1,7 @@
 import { closeSync, constants, cpSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative } from "node:path";
 import { parse as parseYaml, parseDocument as parseYamlDocument, stringify as stringifyYaml } from "yaml";
+import type { PrBodyDeclaration } from "./completion-records.js";
 import { CHECKOUT_SKILL_DIRS, TIDEPOOL_SKILLS_DIR } from "./instruction-files.js";
 import { NamedPlaceSideError } from "./named-place-side-error.js";
 import { type AgentDefinition, type AgentDefinitionCheck, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
@@ -9,15 +10,27 @@ import { type CheckoutRead, gitTreeReader, parseAllowedSkillFrontmatter } from "
 
 type SkillFile = { path: string; source: string; fromWriteTarget?: true };
 type SkillBody = { name: string; path: string; body: string };
+/** 着地する根に渡す PR 本文の形(ADR 0453 決定5): skill の本文か、直書きの text。 */
+export type PrBodyForm = SkillBody | { body: string };
 
-/** ADR 0497 決定4: 組を止める名前を列ごとに持つ —— 注入の列はその Harness の置き場に無い名前、解錠の列はどの置き場にも無い名前。 */
-export type MissingSkills = { inject: readonly string[]; unlock: readonly string[] };
+/** ADR 0497 決定4: 組を止める名前を列ごとに持つ —— 注入の列はその Harness の置き場に無い名前、解錠の列はどの置き場にも無い名前。
+ *  `prBody` は workspace の `pr_body` が名指す skill で、注入の列と同じ置き場に無い名前(ADR 0453 決定5)。 */
+export type MissingSkills = { inject: readonly string[]; unlock: readonly string[]; prBody?: string };
 
 /** ADR 0536 決定1: merge の途中で開いた checkout の、書く先の側の版(HEAD)を展開した `checkout`(実体の綴り)と、その merge で conflict した path。 */
 export type WriteTargetSide = { checkout: string; conflicted: readonly string[] };
 
-/** agent 定義の2つの列(ADR 0448 決定7)。 */
-export type SkillColumns = Pick<AgentDefinitionCheck, "injectSkills" | "unlockSkills">;
+/** agent 定義の2つの列(ADR 0448 決定7)と、着地する根なら workspace が宣言した PR 本文の形(`prBodyFormFor`、ADR 0453 決定5)—— 後者は定義の
+ *  `skills` の列に照らさない。 */
+export type SkillColumns = Pick<AgentDefinitionCheck, "injectSkills" | "unlockSkills"> & { prBody?: PrBodyDeclaration };
+
+const prBodySkillOf = ({ prBody }: SkillColumns): string | undefined => (prBody && "skill" in prBody ? prBody.skill : undefined);
+
+/** この定義で盤面が本文か写しを届ける skill の名前(在否は問わない)。 */
+export const deliveredSkillNames = (definition: SkillColumns): string[] => {
+  const prBody = prBodySkillOf(definition);
+  return [...(definition.injectSkills ?? []), ...(definition.unlockSkills ?? []), ...(prBody === undefined ? [] : [prBody])];
+};
 
 export class MissingInjectionSkillsError extends Error {
   constructor(readonly missing: MissingSkills) {
@@ -26,6 +39,7 @@ export class MissingInjectionSkillsError extends Error {
       ...(missing.inject.length > 0 ? [`Required checkout skills are missing: ${quoted(missing.inject)}.`] : []),
       // codexSkillFiles が落とす曖昧な名前(同じ name の別の file)も止める側に数える(fail-closed)
       ...(missing.unlock.length > 0 ? [`Skills on the agent's unlock list are in no skill place of the checkout, or are ambiguous there (two different skills share the name): ${quoted(missing.unlock)}.`] : []),
+      ...(missing.prBody === undefined ? [] : [`The skill the workspace's pr_body names is missing from the checkout: ${quoted([missing.prBody])}.`]),
     ].join(" "));
   }
 }
@@ -187,6 +201,19 @@ function resolveInTree(read: CheckoutRead, path: string, hops = 0): string | und
   return at;
 }
 
+/** `commit` の tree にある skill `name` の本文 —— checkout を開かない読み手(完了の起草)のもの。
+ *  shortcut: dir 名だけで探すので、frontmatter の `name` が dir 名と違う Codex の skill は見つからない。その形の宣言が現れたら `codexSkillNamesUnder` で引く。 */
+export function skillBodyAt(repo: string, commit: string, name: string): string | undefined {
+  const read = gitTreeReader(repo, commit);
+  for (const place of [...CHECKOUT_SKILL_DIRS, TIDEPOOL_SKILLS_DIR]) {
+    const at = resolveInTree(read, `${place}/${name}/SKILL.md`);
+    const entry = at === undefined ? undefined : read(at);
+    if (entry?.kind !== "file") continue;
+    const text = normalizeCheckoutFrontmatter(entry.content);
+    return splitFrontmatter(text)?.body ?? text;
+  }
+}
+
 /** 重なりを読む置き場の最上段の dir(置き場とその親の link も読めるように、置き場ではなくここで tree を狭める)。 */
 const PLACE_ROOTS = [...new Set(SKILL_NAME_PLACES.map((place) => place.split("/")[0]!))];
 
@@ -307,7 +334,7 @@ function tidepoolSkillFiles(checkout: string, names: Iterable<string>, writeTarg
  *  どの置き場にも無ければ組を止める側に数える。 */
 function skillStock(checkout: string, harness: Harness, definition: SkillColumns, writeTarget?: WriteTargetSide) {
   const unlock = definition.unlockSkills ?? [];
-  const wanted = new Set([...(definition.injectSkills ?? []), ...unlock]);
+  const wanted = new Set(deliveredSkillNames(definition));
   const files = resolveSkillFiles(checkout, harness, wanted, writeTarget);
   // checkout の置き場と同じ名前は重なりの止まり(`skillNameOverlaps`)が持つ —— ここでは置き場の側を取る
   const tidepoolFiles = tidepoolSkillFiles(checkout, [...wanted].filter((name) => !files.has(name)), writeTarget);
@@ -315,7 +342,10 @@ function skillStock(checkout: string, harness: Harness, definition: SkillColumns
   const elsewhere = resolveSkillFiles(checkout, harness === "claude-code" ? "codex" : "claude-code", new Set(unlock.filter((name) => !found(name))), writeTarget);
   const inject = [...new Set(definition.injectSkills)].filter((name) => !found(name));
   const unlockNowhere = unlock.filter((name) => !found(name) && !elsewhere.has(name));
-  const missing: MissingSkills | undefined = inject.length > 0 || unlockNowhere.length > 0 ? { inject, unlock: unlockNowhere } : undefined;
+  const prBodySkill = prBodySkillOf(definition);
+  const prBody = prBodySkill === undefined || found(prBodySkill) ? undefined : prBodySkill;
+  const missing: MissingSkills | undefined =
+    inject.length > 0 || unlockNowhere.length > 0 || prBody !== undefined ? { inject, unlock: unlockNowhere, ...(prBody !== undefined && { prBody }) } : undefined;
   return { wanted, files, tidepoolFiles, missing };
 }
 
@@ -395,14 +425,16 @@ export function checkoutSkillInjection(
   const { wanted, files, tidepoolFiles, missing } = skillStock(checkout, harness, definition, writeTarget);
   // ADR 0536 決定1: 定義の本文だけが名指す skill は盤面が届けず CLI が checkout から読むので、いつも checkout の版で在否を判じる
   const referenced = resolveSkillFiles(checkout, harness, new Set(skillReferenceNames(definition.systemPrompt).filter((name) => !wanted.has(name))));
-  const injected: SkillBody[] = [];
-  for (const name of missing ? [] : new Set(definition.injectSkills)) {
+  const bodyOf = (name: string): SkillBody => {
     const file = (files.get(name) ?? tidepoolFiles.get(name))!;
     const text = readRegularSkill(file, (fd) => normalizeCheckoutFrontmatter(readFileSync(fd, "utf8")));
     // locateSkillFile が regular file だと確かめた後に差し替わったときだけ —— 本文の無い注入で走らせない
     if (text === undefined) throw new Error(`checkout skill ${file.path} is no longer a regular file`);
-    injected.push({ name, path: file.path, body: splitFrontmatter(text)?.body ?? text });
-  }
+    return { name, path: file.path, body: splitFrontmatter(text)?.body ?? text };
+  };
+  const injected = missing ? [] : [...new Set(definition.injectSkills)].map(bodyOf);
+  const { prBody } = definition;
+  const prBodyForm: PrBodyForm | undefined = missing || !prBody ? undefined : "text" in prBody ? { body: prBody.text } : bodyOf(prBody.skill);
   const skillCallNames = new Map<string, string>();
   const unlockMissing: string[] = [];
   const unlockDroppedKeys: { name: string; keys: string[] }[] = [];
@@ -426,5 +458,5 @@ export function checkoutSkillInjection(
     if (disallowedKeys.length > 0) unlockDroppedKeys.push({ name, keys: disallowedKeys });
   }
   const fromWriteTarget = [...files, ...tidepoolFiles].flatMap(([skill, file]) => (file.fromWriteTarget ? [{ skill, path: dirname(file.path) }] : []));
-  return { injected, missing, carried: new Set([...files.keys(), ...referenced.keys()]), fromWriteTarget, skillCallNames, unlockMissing, unlockDroppedKeys, copyDir };
+  return { injected, prBodyForm, missing, carried: new Set([...files.keys(), ...referenced.keys()]), fromWriteTarget, skillCallNames, unlockMissing, unlockDroppedKeys, copyDir };
 }

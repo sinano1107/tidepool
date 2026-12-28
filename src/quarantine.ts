@@ -18,7 +18,7 @@ import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, isRemoteBac
 import type { AllotmentHit } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { recordedPlace } from "./recorded-place.js";
-import { canonicalHarness, type Harness, whyInvalidTreeContext } from "./registry.js";
+import { canonicalHarness, type Harness, invalidDeclarationOf } from "./registry.js";
 import { MissingInjectionSkillsError, type MissingSkills } from "./skill-injection.js";
 import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, inInterviewRoomTree, interviewRootIdOf, isRca, type QuestionItem, registerTask, settleQuestionAsObserved, type TargetKey, type Task, type TaskStop, unsettledOpenersOf } from "./tasks.js";
 import { retriedOnce } from "./unobserved.js";
@@ -112,7 +112,8 @@ export function skillInjectionRepair(workspace: WorkspaceConfig, branch: string,
       ? `Merge the missing skills into the repository's ${JSON.stringify(protectedName)} branch.`
       : `Use \`open_workbench\` for ${workspace.name}, commit the missing skills there, and answer \`take in\` on the workbench question.`;
   const lists = [missing.inject.length > 0 && "injection list", missing.unlock.length > 0 && "unlock list"].filter(Boolean).join(" and ");
-  return `${repair} You can also edit the agent's ${lists} in the registry. Then choose \`recheck\`.`;
+  const edits = [lists && `the agent's ${lists} in the registry`, missing.prBody !== undefined && `pr_body of ${workspace.name} in the registry's workspaces.yaml`].filter(Boolean).join(" or ");
+  return `${repair} You can also edit ${edits}. Then choose \`recheck\`.`;
 }
 
 /** 保護ブランチの CI の question が言うこと(ADR 0535)。値の列に JSON で持つ: 立てた時の宣言(`repo` は `issueRepoOf` の綴り、`branch` は保護ブランチ)は、
@@ -912,10 +913,10 @@ export function holdSkillInjection(db: Db, agent: string, workspace: WorkspaceCo
 
 /** ADR 0453 決定5: spawn が読んだ registry の workspace の宣言が不正なら、組を止める。面接室の木も止める —— 直す先は出題の head でなく registry である。 */
 export function stopInvalidDeclaration(db: Db, agent: string, workspace: WorkspaceConfig, now: Date): ResourceStop | undefined {
-  const invalid = whyInvalidTreeContext(workspace.tree_context);
+  const invalid = invalidDeclarationOf(workspace);
   return invalid === undefined
     ? undefined
-    : registerResourceStop(db, "workspaceDeclaration", agentWorkspacePairValue(agent, workspace.name), `Its tree_context is invalid: ${invalid}`, now);
+    : registerResourceStop(db, "workspaceDeclaration", agentWorkspacePairValue(agent, workspace.name), `Its ${invalid.key} is invalid: ${invalid.reason}`, now);
 }
 
 /** ADR 0448 決定7・8: 面接室の欠落は通常の spawn failure、ほかは agent/workspace の組の止まり。 */

@@ -2,7 +2,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { declaredTreeContext, loadRegistry, workspaceEntryAt } from "../src/registry.js";
-import { treeContextFieldsOf } from "../src/tree-context-fields.js";
+import { completionDeclarationOf } from "../src/tree-context-fields.js";
 import { updateWorkspace } from "../src/workspace-create.js";
 import { FakeClock } from "./fakes.js";
 import { restedInterviewRoom, WORKER_SPAWNED } from "./harness.js";
@@ -50,7 +50,7 @@ it.each(REFUSED)("%s is refused with its reason", (_case, declared, reason) => {
 it("an examinee takes the fields its interview's workspace declared in the commit of its own latest spawn", async () => {
   const { db, ws, examinee } = await restedInterviewRoom("examinee-fields", true);
   const dir = await makeRegistry({ "workspaces.yaml": JSON.stringify({ [ws.name]: { path: ws.path, tree_context: [PROOF] } }) });
-  const fields = () => treeContextFieldsOf({ db, workspaceEntryAt: (commit, name) => workspaceEntryAt(dir, commit, name) }, examinee!);
+  const fields = () => completionDeclarationOf({ db, workspaceEntryAt: (commit, name) => workspaceEntryAt(dir, commit, name) }, examinee!).fields;
   const spawn = () =>
     appendEvent(db, { taskId: examinee!.id, actorId: "deckhand", origin: "board", payload: { ...WORKER_SPAWNED, registry_commit: loadRegistry(dir, "purely-local").commit }, at: new Date(0) });
 

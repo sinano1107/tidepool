@@ -170,6 +170,12 @@ function TreeContextFieldsInput({ rows, onChange }: { rows: TreeContextRow[]; on
   );
 }
 
+/** The declared form as the edit form's two inputs, a blank one being absent. The registry holds it as written, so it may not be a mapping. */
+function prBodyInputs(declared: unknown): { skill: string; text: string } {
+  const { skill, text } = (declared ?? {}) as { skill?: unknown; text?: unknown };
+  return { skill: typeof skill === 'string' ? skill : '', text: typeof text === 'string' ? text : '' };
+}
+
 // The purely-local → remote-backed door (ADR 0066 決定2/8, issue #285). No
 // confirmation step: publish is not one of ADR 0061's dangerous values — it
 // widens nothing an agent may do — and the destination being a URL the human
@@ -251,6 +257,9 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   const [originalInstructionPaths, setOriginalInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   // null → untouched: an unreadable hand-edited declaration is never rewritten by an edit of another field
   const [treeContext, setTreeContext] = React.useState<TreeContextRow[] | null>(null);
+  const [prBody, setPrBody] = React.useState<{ skill: string; text: string } | null>(null);
+  const declaredPrBody = prBodyInputs(ws.pr_body);
+  const shownPrBody = prBody ?? declaredPrBody;
   const [headRepo, setHeadRepo] = React.useState(ws.head_repo ?? '');
   // issue #3563: setting the same head repo again re-sends the task branches, so a touched non-empty field travels even when unchanged
   const [headRepoTouched, setHeadRepoTouched] = React.useState(false);
@@ -263,6 +272,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     || !sameStrings(mergePaths, originalMergePaths)
     || !sameStrings(instructionPaths, originalInstructionPaths)
     || treeContext !== null
+    || prBody !== null
     || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => { edit.close(); await onChanged(); });
@@ -275,13 +285,14 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     setInstructionPaths(ws.instruction_paths ?? []);
     setOriginalInstructionPaths(ws.instruction_paths ?? []);
     setTreeContext(null);
+    setPrBody(null);
     setHeadRepo(ws.head_repo ?? '');
     setHeadRepoTouched(false);
   });
   // Notes always travels; dangerous fields join only when actually changed —
   // untouched fields stay absent from the partial patch (ADR 0061 決定2).
   const save = () => {
-    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'tree_context' | 'head_repo'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
+    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'tree_context' | 'pr_body' | 'head_repo'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
     if (prot !== !!ws.protected) body.protected = prot;
     if (!sameStrings(cmds, ws.review_allowed_commands ?? [])) body.review_allowed_commands = cmds;
     if (!sameStrings(domains, ws.allowed_domains ?? [])) body.allowed_domains = domains;
@@ -294,6 +305,10 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
       body.expected_instruction_paths = originalInstructionPaths;
     }
     if (treeContext !== null) body.tree_context = treeContext.length > 0 ? treeContext : null;
+    if (prBody !== null) {
+      const filled = Object.fromEntries(Object.entries(prBody).filter(([, value]) => !TidepoolRules.whyBlank(value)));
+      body.pr_body = Object.keys(filled).length > 0 ? filled : null;
+    }
     // ADR 0395 決定2: sent only when changed or touched — every send asks GitHub and, when non-empty, a confirmation
     if (sendHeadRepo) body.head_repo = headRepo.trim();
     submit(async (confirm) => { await api(`/api/workspaces/${encodeURIComponent(ws.name)}`, { ...body, ...confirm }, 'PATCH'); }, 'updated', ws.name);
@@ -335,6 +350,9 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
           <FieldRow label="tree context fields" kind={treeContextRows(ws.tree_context).length ? 'tags' : 'unset'}
             tags={treeContextRows(ws.tree_context).map(({ name, required }) => (required ? `${name} (required)` : name))}
             unsetLabel={ws.tree_context === undefined ? "the board's default fields" : 'the declaration in the registry lists no field'} />
+          <FieldRow label="PR body form" kind={declaredPrBody.skill || declaredPrBody.text ? 'text' : 'unset'}
+            value={[declaredPrBody.skill && `skill ${declaredPrBody.skill}`, declaredPrBody.text].filter(Boolean).join(' · ')}
+            unsetLabel={ws.pr_body === undefined ? 'rendered by the board from the completion report and tree context' : 'the declaration in the registry names no form'} />
           {ws.repo && (
             <FieldRow label="head repo" kind={ws.head_repo ? 'mono' : 'unset'} value={ws.head_repo ?? ''}
               unsetLabel="no fork declared" />
@@ -365,6 +383,10 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
           {ws.tree_context !== undefined && (
             <Button variant="ghost" size="sm" onClick={() => setTreeContext([])}>Use the default tree context fields</Button>
           )}
+          <Input label="PR body skill" mono value={shownPrBody.skill} onChange={(e) => setPrBody({ ...shownPrBody, skill: e.target.value })}
+            placeholder="name of a skill in the repository that says how to write PR bodies" />
+          <Input label="PR body text" multiline rows={3} value={shownPrBody.text} onChange={(e) => setPrBody({ ...shownPrBody, text: e.target.value })}
+            placeholder="or the instructions themselves — fill in one of the two; with neither, the board renders the PR body" />
           {ws.repo && (
             <Input label="Head repo" value={headRepo} onChange={(e) => { setHeadRepo(e.target.value); setHeadRepoTouched(true); }}
               placeholder="owner/name of the fork task branches go to — empty removes it (confirmed on save if set)" />
