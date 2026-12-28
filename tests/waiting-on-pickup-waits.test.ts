@@ -137,6 +137,35 @@ it("配達を止めた question のある成果は、その question を言い�
   expect(await queued(deps, waiting)).toEqual({ status: "skipped", waiting_on: [fromDependency(sibling, question.id), below(getTask(db, under.id)!)] });
 });
 
+// ADR 0492 決定9 の question は親を持たず、下の行を held にしない
+it.each(["親", "親の親"])("%sのブランチへの配達が止まり、そこから運ぶ依存の成果が来ない行は、その question を言い、待てば届く成果より先に並べる。運び元に届いていれば言わない", async (stoppedAt) => {
+  await reefBoard();
+  const top = cut(issueWork(48));
+  const parent = stoppedAt === "親" ? top : cut(work("parent", top));
+  const waiting = cut(work("waiting", parent));
+  const under = work("under", waiting);
+  await leaveBaseline(db, ws);
+  git(ws.path, "checkout", "--quiet", "--detach", "main");
+  commitWork(ws.path, "landed.txt", "landed\n");
+  git(ws.path, "push", "--quiet", ws.repo!, "HEAD:main");
+  git(ws.path, "checkout", "--quiet", "main");
+  const on = { kind: "issue" as const, repo: issue_repo, number: 1, closedAt: "2026-12-26T00:00:00Z" };
+  expect(await requireDependencyContent(db, ws, waiting, [{ on }], undefined, () => clock.now())).toBe("recorded");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const restore = failRefWrite(db, `refs/heads/task/${top.id}`);
+  deliver();
+  restore();
+  const question = listBoard(db).find((row) => row.question_merge_back_failure_target === `task/${top.id}`)!;
+  const undelivered = below(done(under));
+
+  expect(await queued(deps, waiting)).toEqual({ status: "skipped", waiting_on: [fromDependency(parent, question.id), undelivered] });
+
+  git(ws.path, "checkout", "--quiet", `task/${parent.id}`);
+  git(ws.path, "merge", "--quiet", "--no-ff", "--no-edit", "refs/remotes/origin/main");
+  git(ws.path, "checkout", "--quiet", "main");
+  expect(await queued(deps, waiting)).toEqual({ status: "skipped", waiting_on: [undelivered, fromDependency(parent)] });
+});
+
 it("早期統合復帰の親は blocked のまま届いていない成果を言い、ただ子を待つ親は言わない", async () => {
   await reefBoard();
   const parent = cut(work("parent"));

@@ -1617,11 +1617,11 @@ function App() {
       const { poll_fired } = await api('POST /api/tasks/:id/move', { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      // skipped の行と理由つきの held の行は、もう一度押しても走らない —— 行と同じ理由を言う
+      // skipped の行と、理由つきの held・blocked の行は、もう一度押しても走らない —— 一覧と同じ理由を言う
       const row = fresh.queue.find((t) => t.id === id);
       const waiting = row?.skipped ? (row.skipReason ? `skipped · ${row.skipReason}` : 'skipped') : row?.heldReason && `held · ${row.heldReason}`;
       if (poll_fired) sayPollFired(fresh, waiting ?? id);
-      else say('info', 'moved to front', waiting ?? 'reordered only — press ↑ again to run it now');
+      else say('info', 'moved to front', waiting ?? (row?.blocked && row.skipReason ? `blocked · ${row.skipReason}` : 'reordered only — press ↑ again to run it now'));
     } catch (err) {
       say('danger', 'move failed', String((err as Error).message || err));
     }

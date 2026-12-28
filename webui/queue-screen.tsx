@@ -9,7 +9,7 @@ type QueueScreenTask = NonNullable<import('../design-system/components/board/Que
   /** 子が open なので枠が飛ばす行(行の位置は保たれる)。 */
   blocked?: boolean;
   skipped?: boolean;
-  /** skipped の後に出す理由 —— 待っている相手の全部(ADR 0543 決定3)。 */
+  /** skipped の後に出す理由 —— 待っている相手の全部(ADR 0543 決定3)。blocked の行のものは ↑ の一言だけが言う。 */
   skipReason?: string;
   /** held の行の待っているもの —— 理由のある held(issue の版の承認 question か取り置きの question)だけがキューに載る。 */
   heldReason?: string;

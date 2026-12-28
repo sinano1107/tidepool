@@ -7587,12 +7587,22 @@ function dependencyDelivery(db: Db, named: WorkspaceConfig, id: string) {
 
 type UndeliveredWork = Extract<WaitedFor, { kind: "undelivered" }>;
 
-/** The row's entry for work that `target` still lacks. `source` is the ref a dependency's commit comes from: from the protected branch no task carries it. */
-const undeliveredWork = (db: Db, named: WorkspaceConfig, { taskId, target, source }: { taskId: string; target: string; source?: string }): UndeliveredWork => ({
+/** The open question that stopped the delivery of work to `target`, or to the branch a dependency's commit comes from while that branch lacks it too, and so
+ *  on up the line. That question has no parent, so it holds no row by itself (ADR 0492 決定9 / ADR 0543 決定2). A source branch that is gone names none. */
+function deliveryStopUpTheLine(db: Db, named: WorkspaceConfig, { target, source, sha }: { target: string; source?: string; sha?: string }): string | undefined {
+  const stop = deliveryStopOn(db, target);
+  if (stop !== undefined || !source || !sha || source === exactProtectedBranchRef(named)) return stop;
+  const above = taskIdOfBranch(shortRef(source));
+  if (!taskBranchExists(named, above) || historyHolds(named, source, sha)) return undefined;
+  return deliveryStopUpTheLine(db, named, dependencyDelivery(db, named, above) ?? { target: shortRef(source) });
+}
+
+/** The row's entry for work that `target` still lacks. `source` is the ref a dependency's commit (`sha`) comes from: from the protected branch no task carries it. */
+const undeliveredWork = (db: Db, named: WorkspaceConfig, { taskId, ...work }: { taskId: string; target: string; source?: string; sha?: string }): UndeliveredWork => ({
   kind: "undelivered",
-  reason: source === undefined ? "below" : "dependency",
-  task_id: source === exactProtectedBranchRef(named) ? null : taskId,
-  question_id: deliveryStopOn(db, target) ?? null,
+  reason: work.source === undefined ? "below" : "dependency",
+  task_id: work.source === exactProtectedBranchRef(named) ? null : taskId,
+  question_id: deliveryStopUpTheLine(db, named, work) ?? null,
 });
 
 /** The entry for the commit that a dependency requires of `id`'s branch, while the branch lacks it. */
@@ -7763,7 +7773,7 @@ export function notCarriedNotice(db: Db, named: WorkspaceConfig, pair: ConflictP
 
 /** ADR 0492 決定6 / ADR 0507 決定1: 帰り先が `task/<taskId>` である子孫の done の work のうち、`task/<taskId>` がまだ tip を祖先に持たない最初のもの。
  *  無ければ、依存が `task/<taskId>` に求めた、まだ届いていない commit(ADR 0528 決定3、`sha` を持つ)。完了の門が読む(pickup の内容の床は `undeliveredAtStart`)。比べられなければ投げる。 */
-export const undeliveredInto = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, taskId: string, now: () => Date) =>
+const undeliveredInto = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, taskId: string, now: () => Date) =>
   undeliveredMergeBacks(db, workspace, defaultWorkspaceName, taskId, now).find(({ target }) => target === taskBranch(taskId));
 
 /** ADR 0528 決定2: 完了した `holder` の成果が、`owner` のタスクブランチ(在れば)かその切り出し元に届いているか。同じ木(`parent_id`)の中だけで読む ——

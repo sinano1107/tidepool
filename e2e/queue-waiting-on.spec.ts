@@ -46,6 +46,11 @@ test("親の issue の依存を待つ子の行と詳細に、その親の issue 
   await page.getByRole("button", { name: "Queue" }).click();
   await expect(page.getByText("skipped · waits for acme/widget#1 (no task on the board) via acme/widget#48")).toBeVisible();
 
+  // 理由を持つ blocked の親は、もう一度押しても走らない —— ↑ の一言は、その理由を言う(ADR 0543 決定6)
+  await page.getByRole("button", { name: "↑", exact: true }).first().click();
+  await expect(page.getByText("blocked · waits for acme/widget#1 (no task on the board)", { exact: true })).toBeVisible();
+  await expect(page.getByText("reordered only")).toHaveCount(0);
+
   await page.getByRole("button", { name: "Board" }).click();
   await page.getByTitle(child.id).first().click();
   await expect(page.getByTestId("waiting-on")).toContainText("via acme/widget#48");

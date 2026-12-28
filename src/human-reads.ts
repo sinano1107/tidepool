@@ -81,7 +81,7 @@ function waitPlaces({ db, resolveWorkspace, workspace }: WaitReadDeps) {
 }
 
 /** 1種類の理由を導く。導く読みが途中で落ちれば、そこまでの理由だけを返してログに残す —— 故障は、同じ場所を読む pickup が1回だけ人間に言う(ADR 0543 決定8)。
- *  registry の故障は、その読み込みが盤面全体の停止を立て済みなので黙る。 */
+ *  registry の故障は、その読み込みが盤面全体の停止を立て済みなので黙る(ADR 0403 決定5)。 */
 function derivedReasons<Reason extends WaitedFor>(taskId: string, derive: () => Iterable<Reason>): Reason[] {
   const reasons: Reason[] = [];
   try {

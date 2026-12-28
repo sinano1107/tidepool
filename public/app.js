@@ -5546,7 +5546,7 @@ function App() {
       const row = fresh.queue.find((t) => t.id === id);
       const waiting = row?.skipped ? row.skipReason ? `skipped \xB7 ${row.skipReason}` : "skipped" : row?.heldReason && `held \xB7 ${row.heldReason}`;
       if (poll_fired) sayPollFired(fresh, waiting ?? id);
-      else say("info", "moved to front", waiting ?? "reordered only \u2014 press \u2191 again to run it now");
+      else say("info", "moved to front", waiting ?? (row?.blocked && row.skipReason ? `blocked \xB7 ${row.skipReason}` : "reordered only \u2014 press \u2191 again to run it now"));
     } catch (err) {
       say("danger", "move failed", String(err.message || err));
     }

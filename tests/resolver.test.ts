@@ -11,7 +11,7 @@ import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPr
 import { answerQuestion, cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, mergeBackNeedsWorkbench, nextCatchUpReceiver, nextSlotTask, openLocalMergeQuestionIds, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, resolverRaisedInPeriod, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
 import { sessionInTeardown, stopRunningTaskByBoard } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
-import { acceptWorkerTip, boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, releaseWorkspace, resolutionNeedsReview, settleCleanResolverAtPickup, taskDiff, undeliveredInto, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, releaseWorkspace, resolutionNeedsReview, settleCleanResolverAtPickup, taskDiff, undeliveredAtStart, type WorkspaceConfig } from "../src/workspace.js";
 import { unusedLanding } from "./fakes.js";
 import {
   AS_AGENT,
@@ -1208,7 +1208,7 @@ it.each(["main", "parent"])("%s から依存を運ぶ解き手は、必要な co
   pass();
   const pair = { target, carried };
   expect(listChildren(db, owner.id).map(child => resolverMarkOf(db, child.id))).toEqual([{ target, counterpart: carried }]);
-  expect(undeliveredInto(db, workspace, workspace.name, owner.id, () => NOW)).toBeDefined();
+  expect(undeliveredAtStart(db, workspace, workspace.name, getTask(db, owner.id)!, () => NOW)).toHaveLength(1);
   expect(judgedPairRetirement(db, workspace, pair, () => NOW)).toBeUndefined();
   expect(hasUnfinishedChildren(db, owner.id)).toBe(true);
   const [resolver] = listChildren(db, owner.id);
@@ -1219,7 +1219,7 @@ it.each(["main", "parent"])("%s から依存を運ぶ解き手は、必要な co
 
   git(workspace.path, "checkout", target);
   git(workspace.path, "merge", "-s", "ours", carried, "-m", "resolved");
-  expect(undeliveredInto(db, workspace, workspace.name, owner.id, () => NOW)).toBeUndefined();
+  expect(undeliveredAtStart(db, workspace, workspace.name, getTask(db, owner.id)!, () => NOW)).toEqual([]);
   expect(judgedPairRetirement(db, workspace, pair, () => NOW)).toEqual({ reason: "carried_in_target" });
 });
 
