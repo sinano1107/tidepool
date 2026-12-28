@@ -33,7 +33,7 @@ async function board(...workspaces: WorkspaceConfig[]) {
   const github = new FakeGitHubClient();
   const start = () => {
     const landing = createLanding({ defaultAgentName: "tako", db, clock, github, resolveWorkspace });
-    return { landing, watch: createProtectedBranchCiWatch({ db, clock, github, resolveWorkspace }) };
+    return { landing, watch: createProtectedBranchCiWatch({ db, clock, github, resolveWorkspace, landing }) };
   };
   return { db, clock, github, declared, start, ...start() };
 }

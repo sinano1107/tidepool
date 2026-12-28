@@ -2,6 +2,7 @@ import webpush from "web-push";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { Db } from "./db.js";
 import { HUMAN_FACING_KINDS, SKIM_TASK_SQL } from "./events.js";
+import type { QuarantineKind } from "./quarantine.js";
 import { isQuietHours } from "./quiet-hours.js";
 import { isLandingQuestion, rowToTask, type Task, type TaskRow, taskTierNamesSql } from "./tasks.js";
 
@@ -85,6 +86,21 @@ export function listUnnotifiedQuestions(db: Db): Task[] {
   return rows.map(rowToTask);
 }
 
+/** ADR 0535 決定5: the one question quiet hours do not hold back —— the protected branch's CI needs the human. */
+const goesOutInQuietHours = (question: Task): boolean => question.question_quarantine_kind === ("protectedBranchCi" satisfies QuarantineKind);
+
+/** ADR 0535 決定6: the open questions pushed during quiet hours, which the morning digest counts again. `recordDigestSent` moves their mark to
+ *  the digest's own time, outside quiet hours, so no later digest does. */
+function listQuestionsSentInQuietHours(db: Db): string[] {
+  const rows = db
+    .prepare(
+      `SELECT t.id, n.notified_at FROM tasks t JOIN question_notifications n ON n.task_id = t.id
+       WHERE t.status = 'todo' AND t.question_quarantine_kind = ?`,
+    )
+    .all("protectedBranchCi" satisfies QuarantineKind) as Array<{ id: string; notified_at: string }>;
+  return rows.filter(({ notified_at }) => isQuietHours(db, new Date(notified_at))).map(({ id }) => id);
+}
+
 export function markQuestionNotified(db: Db, taskId: string, now: Date): void {
   db.prepare(
     "INSERT OR IGNORE INTO question_notifications (task_id, notified_at) VALUES (?, ?)",
@@ -128,8 +144,8 @@ export function markHumanTaskNotified(db: Db, taskId: string, now: Date): void {
  *  (issue #14) — a poll rather than a hook at every registerTask call site,
  *  so every question-creating path (API, MCP escalate, watchdog failure,
  *  quarantine confirmation) is covered without threading push through each
- *  of them. Inside quiet hours, does nothing — they stay pending for the
- *  morning digest. Absent `push` (not configured), does nothing at all.
+ *  of them. Inside quiet hours, sends only `goesOutInQuietHours` — the rest
+ *  stays pending for the morning digest. Absent `push` (not configured), does nothing at all.
  *
  *  Agent-registered human tasks ride the same poll (issue #116): they are
  *  notification targets of equal urgency (both block their parent — GLOSSARY.md's
@@ -139,9 +155,9 @@ export function markHumanTaskNotified(db: Db, taskId: string, now: Date): void {
 export async function pollNotifications(deps: { db: Db; push?: PushClient }, now: () => Date): Promise<void> {
   const { db, push } = deps;
   if (!push) return;
-  if (isQuietHours(db, now())) return;
+  const quiet = isQuietHours(db, now());
   const subscriptions = listPushSubscriptions(db);
-  for (const task of listUnnotifiedQuestions(db)) {
+  for (const task of listUnnotifiedQuestions(db).filter((question) => !quiet || goesOutInQuietHours(question))) {
     const payload = buildQuestionPushPayload(task);
     for (const subscription of subscriptions) {
       await sendOrLog(push, subscription, payload);
@@ -149,6 +165,7 @@ export async function pollNotifications(deps: { db: Db; push?: PushClient }, now
     // ADR 0404 決定1: 通知済みの印は push を送った後に読む
     markQuestionNotified(db, task.id, now());
   }
+  if (quiet) return;
   for (const task of listUnnotifiedHumanTasks(db)) {
     const payload = buildHumanTaskPushPayload(task);
     for (const subscription of subscriptions) {
@@ -206,7 +223,7 @@ export interface MorningDigest {
 }
 
 export function buildMorningDigest(db: Db): MorningDigest {
-  const questionCount = listUnnotifiedQuestions(db).length;
+  const questionCount = listUnnotifiedQuestions(db).length + listQuestionsSentInQuietHours(db).length;
   const yourTaskCount = listUnnotifiedHumanTasks(db).length;
   const logCount = countLogEntriesSince(db, getDigestCursor(db));
   return {
@@ -223,6 +240,8 @@ export function buildMorningDigest(db: Db): MorningDigest {
  *  poll or digest. Kept symmetric with the two poll loops: every count the
  *  digest folded in gets its notified-mark, or the next poll would re-push it. */
 export function recordDigestSent(db: Db, now: Date): void {
+  const remark = db.prepare("UPDATE question_notifications SET notified_at = ? WHERE task_id = ?");
+  for (const id of listQuestionsSentInQuietHours(db)) remark.run(now.toISOString(), id);
   for (const task of listUnnotifiedQuestions(db)) markQuestionNotified(db, task.id, now);
   for (const task of listUnnotifiedHumanTasks(db)) markHumanTaskNotified(db, task.id, now);
   const { id: lastEventId } = (db.prepare("SELECT MAX(id) AS id FROM events").get() as {
@@ -249,9 +268,9 @@ export interface NotificationTick {
 /** The quiet-hours-aware notification poll (issue #14): tracks whether the
  *  previous tick was inside quiet hours so the instant they end is
  *  detectable — that one transition gets a single morning digest instead of
- *  an individual push per question. Any other outside-quiet-hours tick just
- *  runs the ordinary per-question poll, which also catches anything the
- *  digest transition itself didn't (a question registered between ticks). */
+ *  an individual push per question. Any other tick just runs the ordinary
+ *  per-question poll, which knows what quiet hours hold back and also catches
+ *  anything the digest transition itself didn't (a question registered between ticks). */
 export function createNotificationTick(db: Db, push: PushClient | undefined, now: () => Date): NotificationTick {
   let wasQuietHours = isQuietHours(db, now());
   // guards against two ticks overlapping (scheduler.ts's own `inFlight` shape)
@@ -266,7 +285,7 @@ export function createNotificationTick(db: Db, push: PushClient | undefined, now
         const nowQuiet = isQuietHours(db, now());
         if (push && wasQuietHours && !nowQuiet) {
           await fireMorningDigest(db, push, now);
-        } else if (!nowQuiet) {
+        } else {
           await pollNotifications({ db, push }, now);
         }
         wasQuietHours = nowQuiet;

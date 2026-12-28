@@ -804,6 +804,8 @@ export interface QuarantineCheckDeps {
   recheckIssueExpansion?: () => Promise<void>;
   /** ADR 0402 決定3: 「gh の版」の受理の検査は `gh --version` の読み直し。Absent → その確認への回答は拒まれる。 */
   readGhVersion?: () => Promise<string>;
+  /** ADR 0535 決定1: 保護ブランチの CI の question の受理の検査は CI の読み直し —— 立てた理由がまだ成り立てば投げる。Absent → その確認への回答は拒まれる。 */
+  recheckProtectedBranchCi?: (value: string) => Promise<void>;
   /** ADR 0097 決定2 / issue #446: provider ごとの probe。その provider の口が無ければ拒む。 */
   providerCliAuth?: Partial<Record<Provider, CliAuthCheck>>;
   /** ADR 0184 決定5: 行の Quarantine の probe。その Provider の口が無い行への回答は拒む。 */
@@ -858,7 +860,7 @@ function checkoutArea({ containers }: Pick<QuarantineCheckDeps, "containers">): 
 /** 解除の門の map(ADR 0137 決定5)。材料が無い種類は map に載らず、その確認への
  *  回答は拒まれる —— 検証できないまま受理する経路は無い。 */
 export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
-  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, recordDir, containers } = deps;
+  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, recheckProtectedBranchCi, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, recordDir, containers } = deps;
   // modelProbes は下の `modelProbes &&` の内側でだけ呼ぶので、絞った型で受け取る
   const recheckRow = async (
     presentProbes: Partial<Record<Provider, ModelProbe>>,
@@ -1235,6 +1237,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     }),
     // ADR 0402 決定3: 版の門と同じ比較で読み直す —— 不一致は版の不一致を名指す拒否。通った gh の呼び出しは開いた question を観測で決着させる
     ...(readGhVersion && { ghVersion: () => assertGhVersion(readGhVersion) }),
+    ...(recheckProtectedBranchCi && { protectedBranchCi: (value) => refuseOnError(() => recheckProtectedBranchCi(value!)) }),
     // ADR 0266 決定3: 解放の門は同じ器への書き込みそのもの
     ...(recordDir !== undefined && {
       recordContainer: async () => {

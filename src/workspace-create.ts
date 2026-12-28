@@ -33,7 +33,7 @@ import {
   originUrl,
   protectedBranch,
 } from "./pickup-predicates.js";
-import { openQuarantineQuestion, openQuarantineQuestions, parseWorkspaceContainmentValue, type QuarantineKind } from "./quarantine.js";
+import { openProtectedBranchCiQuestion, openQuarantineQuestion, openQuarantineQuestions, parseWorkspaceContainmentValue, type QuarantineKind } from "./quarantine.js";
 import {
   assertValidAllowedDomains,
   assertValidReviewAllowedCommands,
@@ -759,11 +759,18 @@ export async function deleteWorkspace(
     const now = deps.clock.now();
     // ADR 0421 決定1: 終える集合も行を消すのと同じ transaction で読む —— registry の refresh を待つ間に完了した task も終わる
     endLandingOnWorkspaceDeletion(deps.db, input.name, now);
-    for (const { id, kind, value } of openQuarantinesNaming(deps.db, input.name)) {
+    for (const { id, kind, value } of openQuestionsNaming(deps.db, input.name)) {
       settleQuestionAsObserved(deps.db, id, { kind: "quarantine_released", quarantine: kind, value }, now);
     }
   })();
   return checkout;
+}
+
+/** 削除が閉じる、その名前を名指す開いた question: 削除を拒みうる Quarantine と、何も止めないので拒む理由にならない保護ブランチの CI の question
+ *  (ADR 0535 決定1)。 */
+function openQuestionsNaming(db: Db, name: string): Array<{ id: string; kind: QuarantineKind; value: string }> {
+  const ci = openProtectedBranchCiQuestion(db, name);
+  return [...openQuarantinesNaming(db, name), ...(ci ? [{ id: ci.id, kind: "protectedBranchCi" as const, value: ci.value }] : [])];
 }
 
 /** その名前を名指す開いた Quarantine(workspace と封じ込めの組)。 */

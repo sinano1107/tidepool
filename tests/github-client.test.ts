@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { forkPrCredentialRefusal, GhCliClient, IssueGoneError, IssueRepoMismatchError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
+import { forkPrCredentialRefusal, GhCliClient, IssueGoneError, IssueRepoMismatchError, RunRerunRefusedError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -955,6 +955,38 @@ it("rerunFailedJobs は gh run rerun <run> --failed を宣言の repo に撃つ"
   await ghClient(await makeAuth()).rerunFailedJobs({ workspace: await githubCheckout() }, "50767360381");
 
   expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["run", "rerun", "50767360381", "--failed", "-R", "acme/widget"]);
+});
+
+// ADR 0535 決定3: 断られた再実行は、頼み直しても緑にならないと数える。届かなかった・回数の制限・ほかの誰かの再実行の最中は、次の回に撃ち直す
+it.each([
+  ["run 5 cannot be rerun; Resource not accessible by integration", true],
+  ["failed to get run: HTTP 404: Not Found (https://api.github.com/repos/acme/widget/actions/runs/5)", true],
+  ["run 5 cannot be rerun; You have exceeded a secondary rate limit", false],
+  ["run 5 cannot be rerun; This workflow is already running", false],
+  ["failed to rerun: HTTP 502: Bad Gateway (https://api.github.com/repos/acme/widget/actions/runs/5/rerun-failed-jobs)", false],
+])("rerunFailedJobs は gh の答え「%s」を断られたと読むか —— %s", async (stderr, refused) => {
+  const dir = await tempDir("tidepool-fakebin-");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "${stderr}" >&2\nexit 1\n`, { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  const failure: unknown = await ghClient(await makeAuth()).rerunFailedJobs({ workspace: await githubCheckout() }, "5").catch((error: unknown) => error);
+
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure instanceof RunRerunRefusedError).toBe(refused);
+});
+
+it("readRunAttempt は宣言の repo の run の run_attempt を gh api で読み、数でない答えは投げる", async () => {
+  const dir = await tempDir("tidepool-fakebin-");
+  const logPath = join(dir, "gh-invocations.log");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${logPath}"\ncase "$2" in */5) echo 2;; *) echo null;; esac\n`, { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+  const client = ghClient(await makeAuth());
+
+  expect(await client.readRunAttempt({ workspace: await githubCheckout() }, "5")).toBe(2);
+  expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["api", "repos/acme/widget/actions/runs/5", "--jq", ".run_attempt"]);
+  await expect(client.readRunAttempt({ workspace: await githubCheckout() }, "6")).rejects.toThrow("returned no attempt: null");
 });
 
 // ADR 0516 決定3: 落ちた run が試した merge ref の base は、ジョブのログの checkout の行にだけある(#4917 の実測)

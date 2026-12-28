@@ -1025,6 +1025,9 @@ export interface Landing {
   /** Annotates a replacement question with the diff of the head it asks about. */
   reviewMergePaths(workspace: WorkspaceConfig, task: Task, pr: PrDiff | undefined): HumanMergePathReview | undefined;
   tick(kind: "auto_merge" | "outside_merge"): Promise<void>;
+  /** ADR 0535 決定4: cancel された保護ブランチの run `runIds` に、盤面の手がもう残っていないか —— どれも、1回の再実行(ADR 0516 決定3)が済んで結果が
+   *  出る猶予を過ぎたか、GitHub が再実行を断った。断られたことは記録に無く、この盤面が起動してからの tick の答えだけを覚える。 */
+  protectedBranchRerunsSpent(runIds: string[]): boolean;
   /** ADR 0482 決定4: pickup の head が保護ブランチとの conflict の解き手(`isRootResolver`)で根が PR を持てば、pickup の直前に根の PR を読み直し、
    *  外の push・merge・close なら解き手を盤面の名義で cancel する。拾わせないとき true —— cancel したとき、読めない・確かめられないとき(fail-closed、
    *  食い違いは根を止める)。解き手でない head・根の印が付いている(盤面自身の push の途中)・外の変化が無いなら false。ADR 0504 決定3: その前に、収束が
@@ -1359,6 +1362,19 @@ function openPrRootsOffTheBoardSurfaces(db: Db): Array<{ id: string; pr_number: 
 const unendedPrRoots = (db: Db) =>
   db.prepare(`SELECT t.id, t.pr_number FROM tasks t WHERE t.pr_number IS NOT NULL AND ${landingUnendedSql("t")} ORDER BY t.rowid`).all() as Array<{ id: string; pr_number: number }>;
 
+/** ADR 0535 決定4: 開いている PR の、盤面が最後に push した head が、赤でない(cancel か未報告の)保護ブランチの commit `base` を待っているもの、登録順。
+ *  `since` は今の理由の待ちの記録の時刻。待ちの記録は PR の決着や hold では消えないので、記録の決着と hold も読む —— GitHub での決着は呼び手が読む。 */
+export function protectedBranchWaits(db: Db): Array<{ root: string; prNumber: number; head: string; base: string; result: "cancelled" | "unreported"; since: Date }> {
+  return unendedPrRoots(db).flatMap(({ id, pr_number }) => {
+    if (rootPrOutcome(db, id) !== null || declineInForce(db, id, "pr_merge")) return [];
+    const head = lastPushedHead(db, id);
+    const stage = head === undefined ? undefined : ciRedRecordOf(db, id, pr_number).protectedBranchStage(head);
+    if (head === undefined || typeof stage !== "object" || stage.result === "failure") return [];
+    const since = new Date(latestEventOfTask(db, id, "ci_protected_branch_checked")!.created_at);
+    return [{ root: id, prNumber: pr_number, head, base: stage.base, result: stage.result, since }];
+  });
+}
+
 function listOpenMergeQuestions(db: Db): OpenMergeQuestion[] {
   return db
     .prepare(
@@ -1397,7 +1413,7 @@ function isQueuedForAutoMerge(db: Db, taskId: string): boolean {
   return db.prepare("SELECT 1 FROM pending_auto_merges WHERE task_id = ?").get(taskId) !== undefined;
 }
 
-const UNREPORTED_CI_GRACE_MS = 5 * 60_000;
+export const UNREPORTED_CI_GRACE_MS = 5 * 60_000;
 
 /** 猶予を問い・拒否の本文に書くときの綴り —— 猶予の長さと本文がずれないように同じ定数から作る。 */
 export const UNREPORTED_CI_GRACE_TEXT = `${UNREPORTED_CI_GRACE_MS / 60_000} minutes`;
@@ -2183,6 +2199,8 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   // ADR 0516 決定3: GitHub の答えを待っている保護ブランチの run —— 重なった tick が別の PR から同じ run を撃たないため。撃ったことは記録が持つ
   const protectedBranchRerunsInFlight = new Set<string>();
+  // ADR 0535 決定4: GitHub が再実行を断った保護ブランチの run
+  const refusedProtectedBranchReruns = new Set<string>();
   /** ADR 0516 決定3: cancel された base の run のうち、どの PR もまだ再実行させていないものを再実行させる。run の id は GitHub 全体で一意なので、盤面全体の
    *  記録から導く。再実行させたか、重なった tick が撃っている間は `wait`。もう済んでいる(また cancel された)か GitHub が1つも受けなければ
    *  `later_commits` —— 呼び手は後の commit の結果を見る。 */
@@ -2195,10 +2213,11 @@ export function createLanding(deps: LandingDeps): Landing {
     let accepted: string[] = [];
     for (const runId of unrerun) protectedBranchRerunsInFlight.add(runId);
     try {
-      await rerunRuns(github, checkedRoot(workspace, root.id), unrerun, `root ${root.id}`, (runs) => {
+      const refused = await rerunRuns(github, checkedRoot(workspace, root.id), unrerun, `root ${root.id}`, (runs) => {
         accepted = runs;
         if (runs.length > 0) recordBoardFact(root.id, { kind: "ci_protected_branch_rerun", pr_number: prNumber, head, base, run_ids: runs });
       });
+      for (const runId of refused) refusedProtectedBranchReruns.add(runId);
     } finally {
       for (const runId of unrerun) protectedBranchRerunsInFlight.delete(runId);
     }
@@ -3736,6 +3755,14 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       // conflict した PR は他の PR の merge を待たせない —— 収束はすべての PR の後に1回。merge された根の突きは決着の口が撃つ(ADR 0482 決定7)
       await catchUps.run();
+    },
+    protectedBranchRerunsSpent(runIds) {
+      const rerunAt = new Map(listEventsOfKinds(deps.db, ["ci_protected_branch_rerun"]).flatMap(({ payload, created_at }) =>
+        payload.run_ids.map((runId) => [runId, Date.parse(created_at)] as const)));
+      return runIds.every((runId) => {
+        const at = rerunAt.get(runId);
+        return at === undefined ? refusedProtectedBranchReruns.has(runId) : deps.clock.now().getTime() - at >= UNREPORTED_CI_GRACE_MS;
+      });
     },
     isMarked,
     takeInFlightMark,

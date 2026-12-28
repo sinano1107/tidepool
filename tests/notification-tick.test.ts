@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { createNotificationTick, type PushClient, type PushPayload, type PushSubscription, savePushSubscription } from "../src/push.js";
+import { openQuarantineQuestion, registerQuarantine } from "../src/quarantine.js";
 import { setBoardTimezone } from "../src/quiet-hours.js";
-import { registerTask } from "../src/tasks.js";
+import { registerTask, settleQuestionAsObserved } from "../src/tasks.js";
 import { FakePushClient } from "./fakes.js";
 import { HUMAN_WEBUI } from "./harness.js";
 
@@ -80,6 +81,59 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
       url: "/",
     });
     void q2;
+  });
+
+  // ADR 0535 決定5・6
+  describe("保護ブランチの CI の question", () => {
+    const value = JSON.stringify({ workspace: "reef", repo: "acme/reef", branch: "main", commit: "c1", reason: "failure" });
+    /** 深夜に、ほかの question と保護ブランチの CI の question が1枚ずつ立っている盤面。 */
+    function redAtNight() {
+      const db = openDb(":memory:");
+      savePushSubscription(db, { endpoint: "https://push.example/abc", p256dh: "k", auth: "a" });
+      const push = new FakePushClient();
+      const clock = { now: MIDNIGHT };
+      const tick = createNotificationTick(db, push, () => clock.now);
+      registerQuestion(db, "深夜の質問", MIDNIGHT);
+      registerQuarantine(db, "protectedBranchCi", value, "its CI failed", MIDNIGHT);
+      return { db, push, clock, tick, question: openQuarantineQuestion(db, "protectedBranchCi", value)! };
+    }
+    const titles = (push: FakePushClient) => push.sent.map(({ payload }) => payload.title);
+
+    it("quiet hours の中でも1回だけ即時に送り、ほかの question は送らない", async () => {
+      const { push, tick, question } = redAtNight();
+
+      await tick.run();
+      await tick.run();
+
+      expect(titles(push)).toEqual(["CI on main of workspace reef is red"]);
+      expect(push.sent[0]?.payload.url).toBe(`/?question=${question.id}`);
+    });
+
+    it("朝もまだ開いていれば Digest の件数に数え、その後は個別にも翌朝の Digest にも出さない", async () => {
+      const { push, clock, tick } = redAtNight();
+      await tick.run();
+
+      clock.now = SEVEN_AM;
+      await tick.run();
+      expect(push.sent.at(-1)?.payload.body).toBe("2 questions · 0 your tasks · 0 new log entries");
+
+      for (const at of [NOON, jst(2026, 0, 2, 0, 0), jst(2026, 0, 2, 7, 0)]) {
+        clock.now = at;
+        await tick.run();
+      }
+      expect(titles(push)).toEqual(["CI on main of workspace reef is red", "Good morning"]);
+    });
+
+    it("朝までに閉じていれば Digest に数えない", async () => {
+      const { db, push, clock, tick, question } = redAtNight();
+      await tick.run();
+      settleQuestionAsObserved(db, question.id, { kind: "quarantine_released", quarantine: "protectedBranchCi", value }, MIDNIGHT);
+
+      clock.now = SEVEN_AM;
+      await tick.run();
+
+      expect(push.sent.at(-1)?.payload.body).toBe("1 questions · 0 your tasks · 0 new log entries");
+    });
   });
 
   it("同じ明け方を2回ティックしても再送しない", async () => {

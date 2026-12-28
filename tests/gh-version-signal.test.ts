@@ -20,6 +20,19 @@ it("信号の書き込みが投げても、版の門を通った merge の準備
   expect(github.merged).toEqual([{ path: "/fake/path", number: 7 }]);
 });
 
+// ADR 0535 決定2: 保護ブランチの見張りは、PR の読みを通らずにこの読みから始まる —— ここで門に当たっても question が立つ
+it("保護ブランチの commit の読みの版の拒否でも gh の版の question を立てる", async () => {
+  const db = openDb(":memory:");
+  const github = new FakeGitHubClient();
+  github.scriptGhVersion("gh version 2.46.0");
+  const workspace = { name: "widget", path: "/fake/path", repo: "https://github.com/acme/widget.git" };
+
+  await expect(withGhVersionQuarantine(github, db, new FakeClock()).readCommitChecks({ workspace }, ["refs/heads/main~0"])).rejects.toThrow(GhVersionError);
+
+  expect(openQuarantineQuestion(db, "ghVersion", null)).toBeDefined();
+  db.close();
+});
+
 it("コメント編集の版の拒否で gh の版の question を立て、編集が通ると決着する", async () => {
   const db = openDb(":memory:");
   const github = new FakeGitHubClient();

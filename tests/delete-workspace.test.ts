@@ -199,6 +199,18 @@ describe("deleteWorkspace: 開いた Quarantine と基準(ADR 0373 決定14)", (
     ]);
   });
 
+  it("保護ブランチの CI の question が開いていても、基準の行を持つ名前を消せ、削除が閉じる —— 別の workspace のものは残る(ADR 0535 決定1)", async () => {
+    const s = await sessionWithState("tidepool");
+    const value = (workspace: string) => JSON.stringify({ workspace, repo: `acme/${workspace}`, branch: "main", commit: "c1", reason: "failure" });
+    for (const name of ["other", "tidepool"]) registerQuarantine(s.db, "protectedBranchCi", value(name), "its CI failed", s.now);
+    const [other, own] = ["other", "tidepool"].map((name) => quarantineQuestion(s.db, "protectedBranchCi", value(name))!);
+
+    await deleteWorkspace({ name: "tidepool", confirm: true }, deletionDeps(s.db, await makeMainRegistry()));
+
+    expect([own, other].map((question) => getTask(s.db, question!.id)!.status)).toEqual(["done", "todo"]);
+    expect(listEvents(s.db, own!.id).map(({ kind }) => kind)).toContain("quarantine_released");
+  });
+
   it("registry の commit の後・行を消す前に止まった盤面は、名前を戻して削除し直せば抜けられる(ADR 0373 決定14)", async () => {
     const s = await sessionWithState("tidepool");
     const registryDir = await makeMainRegistry();
