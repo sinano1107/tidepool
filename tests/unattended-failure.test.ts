@@ -393,6 +393,16 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "宣言と実態のずれ": "logged(写し #5112)",
     "どの族にも属さない失敗": "logged(写し #5129)",
   }],
+  ["protectedBranchWatch", "保護ブランチの CI の見張り", "logged", {
+    "remote の側の失敗": "logged(決定 0229 決定3)",
+    "止まりを立て済みの失敗": "logged(写し #3840)",
+    "drift": "logged(写し #5112)",
+    "repo の食い違い": "logged(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": "logged(決定 0378 決定8)",
+    "gh の版の不一致": "logged(決定 0402 決定3)",
+    "宣言と実態のずれ": "logged(写し #5112)",
+    "どの族にも属さない失敗": "logged(決定 0229 決定1)",
+  }],
   ["repoMismatchQuestion", "食い違いの question を立てる手", "logged", { "どの族にも属さない失敗": "logged(写し #5129)" }],
 ])("%s: 着地の%sが受けた失敗の行き先と出所", (stage, _, rest, reached) => {
   expectColumn(stage, rest, reached);

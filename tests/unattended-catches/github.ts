@@ -5,6 +5,8 @@ export default [
   { fn: "GhCliClient.constructor", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "says that reading the version timed out; `assertGhVersion` puts the gh version's type on every failure of the read (ADR 0402)" },
   { fn: "GhCliClient.spawn", sites: [".then rewraps; rethrows"], kind: "typesAtSource", reason: "names the gh call that timed out, where gh is started; the rest is rethrown with its stderr. Neither has a type yet (#5078)" },
   { fn: "GhCliClient.createPullRequest", sites: ["catch rewraps"], kind: "typesAtSource", reason: "names the request that timed out or did not reach GitHub, where it is sent; it has no type yet (#5078)" },
+  { fn: "GhCliClient.rerunFailedJobs", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the refusal's type on GitHub's answer that it will not rerun the run; the rest is rethrown" },
+  { fn: "GhCliClient.readRunAttempt", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the refusal's type on GitHub's answer that it has no such run; the rest is rethrown" },
   { fn: "GhCliClient.readJobLog", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "gh's `log not found` means the job has no log; the rest is rethrown" },
   { fn: "GhCliClient.readIssueTexts", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the gone issue's type on gh's `could not resolve`; the rest is rethrown" },
   { fn: "GhCliClient.readRepositoryRole", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "gh's `is not a user` names the login; the rest is rethrown" },

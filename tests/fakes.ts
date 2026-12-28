@@ -120,6 +120,7 @@ export const unusedLanding: Landing = {
   async observeAutoMergeOutcomes() {},
   reviewMergePaths() { return undefined; },
   async tick() {},
+  protectedBranchRerunSpent() { return undefined; },
   async cancelResolverBeforePickup() {
     return false;
   },
@@ -954,6 +955,24 @@ export class FakeGitHubClient implements GitHubClient {
     if (this.rerunGate) await this.rerunGate;
     const failure = this.rerunFailures[runId];
     if (failure) throw failure;
+    const attempt = this.runAttempts[runId];
+    this.runAttempts[runId] = (typeof attempt === "number" ? attempt : 1) + 1;
+  }
+
+  /** Each run's attempt or the failure its read throws, raised by every accepted rerun; a run nobody reran is on its first. */
+  private runAttempts: Record<string, number | Error> = {};
+
+  async readRunAttempt({ workspace }: RepoRef, runId: string): Promise<number> {
+    workspaceNetworkDestination(workspace);
+    await this.ghGate();
+    const attempt = this.runAttempts[runId] ?? 1;
+    if (attempt instanceof Error) throw attempt;
+    return attempt;
+  }
+
+  /** Puts runs on an attempt nobody asked this fake for, as a rerun on GitHub's own surface, or makes their attempt reads throw. */
+  scriptRunAttempts(attempts: Record<string, number | Error>): void {
+    Object.assign(this.runAttempts, attempts);
   }
 
   /** Makes the reruns of these runs throw from here on, as GitHub refusing them; other runs are accepted. */

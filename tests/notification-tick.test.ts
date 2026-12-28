@@ -1,9 +1,12 @@
+import { createECDH, randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import webpush from "web-push";
 import { openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { createNotificationTick, type PushClient, type PushPayload, type PushSubscription, savePushSubscription } from "../src/push.js";
+import { openQuarantineQuestion, registerQuarantine } from "../src/quarantine.js";
 import { setBoardTimezone } from "../src/quiet-hours.js";
-import { registerTask } from "../src/tasks.js";
+import { getTask, registerTask, settleQuestionAsObserved } from "../src/tasks.js";
 import { FakePushClient } from "./fakes.js";
 import { HUMAN_WEBUI } from "./harness.js";
 
@@ -80,6 +83,110 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
       url: "/",
     });
     void q2;
+  });
+
+  // ADR 0535 決定5・6
+  describe("保護ブランチの CI の question", () => {
+    const value = JSON.stringify({ workspace: "reef", repo: "acme/reef", branch: "main", commit: "c1", reason: "failure" });
+    /** `at`(既定は深夜)に、ほかの question と保護ブランチの CI の question が1枚ずつ立っている盤面。 */
+    function redBoard(reason = "its CI failed", at = MIDNIGHT) {
+      const db = openDb(":memory:");
+      savePushSubscription(db, { endpoint: "https://push.example/abc", p256dh: "k", auth: "a" });
+      const push = new FakePushClient();
+      const clock = { now: at };
+      const tick = createNotificationTick(db, push, () => clock.now);
+      registerQuestion(db, "深夜の質問", at);
+      registerQuarantine(db, "protectedBranchCi", value, reason, at);
+      return { db, push, clock, tick, question: openQuarantineQuestion(db, "protectedBranchCi", value)! };
+    }
+    const titles = (push: FakePushClient) => push.sent.map(({ payload }) => payload.title);
+
+    it("quiet hours の中でも1回だけ即時に送り、ほかの question は送らない", async () => {
+      const { push, tick, question } = redBoard();
+
+      await tick.run();
+      await tick.run();
+
+      expect(titles(push)).toEqual(["CI on main of workspace reef is red"]);
+      expect(push.sent[0]?.payload.url).toBe(`/?question=${question.id}`);
+    });
+
+    it("落ちた check が多くても、push service の上限(暗号化して 4096 byte)に収めて quiet hours の中で送り、question は全部の check を持つ", async () => {
+      const checks = Array.from({ length: 100 }, (_, i) => `- テスト "matrix" (ubuntu, ${i}): https://github.com/acme/reef/actions/runs/5071312${i}`).join("\n");
+      const { db, push, tick, question } = redBoard(`its CI failed. Failing checks:\n${checks}`);
+
+      await tick.run();
+
+      expect(getTask(db, question.id)!.purpose).toContain(checks);
+      expect(push.sent).toHaveLength(1);
+      const { payload } = push.sent[0]!;
+      expect(payload).toMatchObject({ title: "CI on main of workspace reef is red", url: `/?question=${question.id}` });
+      expect(payload.body).toMatch(/^Commit c1 on main.*\n- テスト "matrix" \(ubuntu, 0\): .*…$/s);
+      const browser = createECDH("prime256v1");
+      browser.generateKeys();
+      const keys = { p256dh: browser.getPublicKey("base64url"), auth: randomBytes(16).toString("base64url") };
+      const vapidDetails = { subject: "mailto:board@example.com", ...webpush.generateVAPIDKeys() };
+      const encrypted = webpush.generateRequestDetails({ endpoint: "https://push.example/abc", keys }, JSON.stringify(payload), { vapidDetails }).body!;
+      expect(encrypted.length).toBeLessThanOrEqual(4096);
+      // 1字が3 byte の字の途中では切らず、入るだけ入れる
+      expect(encrypted.length).toBeGreaterThan(4096 - 4);
+    });
+
+    it("朝もまだ開いていれば Digest の件数に数え、その後は個別にも翌朝の Digest にも出さない", async () => {
+      const { push, clock, tick } = redBoard();
+      await tick.run();
+
+      clock.now = SEVEN_AM;
+      await tick.run();
+      expect(push.sent.at(-1)?.payload.body).toBe("2 questions · 0 your tasks · 0 new log entries");
+
+      for (const at of [NOON, jst(2026, 0, 2, 0, 0), jst(2026, 0, 2, 7, 0)]) {
+        clock.now = at;
+        await tick.run();
+      }
+      expect(titles(push)).toEqual(["CI on main of workspace reef is red", "Good morning"]);
+    });
+
+    // 夜に送ったかは、送った時の quiet hours で決まる
+    it("夜に送った後に tz が変わっても、次の Digest が1回だけ数える", async () => {
+      const { db, push, clock, tick } = redBoard();
+      await tick.run();
+
+      setBoardTimezone(db, "Etc/UTC"); // JST の深夜は UTC の 15:00
+      await tick.run();
+      expect(push.sent.at(-1)?.payload.body).toBe("2 questions · 0 your tasks · 0 new log entries");
+
+      setBoardTimezone(db, "Asia/Tokyo");
+      for (const at of [MIDNIGHT, SEVEN_AM, NOON]) {
+        clock.now = at;
+        await tick.run();
+      }
+      expect(titles(push)).toEqual(["CI on main of workspace reef is red", "Good morning"]);
+    });
+
+    it("昼に送った後に tz が変わって送った時刻が夜になっても、Digest に数えない", async () => {
+      const { db, push, clock, tick } = redBoard(undefined, NOON);
+      await tick.run();
+
+      setBoardTimezone(db, "Etc/UTC"); // JST の正午は UTC の 3:00
+      for (const at of [NOON, new Date(Date.UTC(2026, 0, 1, 7, 0))]) {
+        clock.now = at;
+        await tick.run();
+      }
+
+      expect(titles(push)).toEqual(["深夜の質問", "CI on main of workspace reef is red"]);
+    });
+
+    it("朝までに閉じていれば Digest に数えない", async () => {
+      const { db, push, clock, tick, question } = redBoard();
+      await tick.run();
+      settleQuestionAsObserved(db, question.id, { kind: "quarantine_released", quarantine: "protectedBranchCi", value }, MIDNIGHT);
+
+      clock.now = SEVEN_AM;
+      await tick.run();
+
+      expect(push.sent.at(-1)?.payload.body).toBe("1 questions · 0 your tasks · 0 new log entries");
+    });
   });
 
   it("同じ明け方を2回ティックしても再送しない", async () => {

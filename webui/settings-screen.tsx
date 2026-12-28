@@ -1260,7 +1260,8 @@ function QuietHoursCard({ start, end, tz, say, onSaved, edit }: {
         <span style={settingsCardLabel}>quiet hours</span>
       </RecordCardHead>
       <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-        notifications wait until these hours end. a usage window that keeps your share only while you
+        notifications wait until these hours end, except a question about a protected branch's CI,
+        which is sent right away. a usage window that keeps your share only while you
         are awake also lets the board work ahead during them.
       </p>
       {!open && (

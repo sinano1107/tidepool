@@ -48,6 +48,7 @@ import { createMcpRouter, type McpDeps, surfacedGitHubOperations } from "./mcp.j
 import { ensureMemoryIndex } from "./memory.js";
 import { type ContainerRuntime, ProcessContainers } from "./process-container.js";
 import type { ProfileAdmin } from "./profile-create.js";
+import { createProtectedBranchCiWatch } from "./protected-branch-ci.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { createNotificationTick, type PushClient } from "./push.js";
 import { allotmentOf, openAllotmentStop, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
@@ -616,6 +617,10 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     // ADR 0482 決定4: 外の変化を観測した走っている解き手を止める —— watchdog は後で組まれる(人間の停止と同じ口、梯子を持つ盤面だけ)
     stopSession: (taskId, recordStop) => (options.watchdog && watchdog ? watchdog.stopSession(taskId, recordStop) : "nothing running"),
   });
+  const landingWorkspaces = buildWorkspaceResolver(options.resolveWorkspace, options.workspace);
+  const protectedBranchCi = landingWorkspaces && options.github
+    ? createProtectedBranchCiWatch({ db, clock: options.clock, github: options.github, resolveWorkspace: landingWorkspaces, landing })
+    : undefined;
   // ADR 0109 決定5: 後始末の未了は再起動をまたぐ事実である。in-memory の callback は
   // 盤面の crash を越えないので、行に残った未了をここで拾い、**容器機構の前提検査が
   // 「前の盤面のプロセスは残っていない」を証明してから**残りを完走させる —— 証明の前に
@@ -790,6 +795,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     rerunPoll: () => scheduler.rerunPoll(),
     recheckIssueExpansion: () => scheduler.recheckIssueExpansion(),
     readGhVersion: options.readGhVersion,
+    recheckProtectedBranchCi: protectedBranchCi?.recheck,
     providerCliAuth,
     modelProbes,
     clock: options.clock,
@@ -809,9 +815,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // pickup poll, since it watches external CI state rather than the queue.
   // A no-op tick while pending_auto_merges is empty, same shape as the
   // triage watchdog above.
-  const landingPollingEnabled = Boolean(
-    buildWorkspaceResolver(options.resolveWorkspace, options.workspace) && options.github,
-  );
+  const landingPollingEnabled = Boolean(landingWorkspaces && options.github);
   const stopAutoMergePoll =
     landingPollingEnabled
       ? options.clock.setInterval(() => {
@@ -827,10 +831,12 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // protected branch on an escalate or external PR (ADR 0482 決定9); 10 minutes
   // suits that too, since the PR waits on a human answer or on GitHub's own
   // merge either way. So the 10 minutes is not a thing to "fix" down to 60 seconds.
+  // The protected branch's CI is read right after it (ADR 0535 決定2), so that the PRs the scan settled, restarted or gave a rerun
+  // are no longer counted as waiting. The board may have closed its DB meanwhile.
   const stopOutsideMergeScan =
     landingPollingEnabled
       ? options.clock.setInterval(() => {
-          void landing.tick("outside_merge");
+          void landing.tick("outside_merge").finally(() => (db.open ? protectedBranchCi?.tick() : undefined));
         }, 10 * 60 * 1000)
       : undefined;
   // question push notifications (issue #14): a poll rather than a hook at

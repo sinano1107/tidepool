@@ -291,6 +291,20 @@ function prCheck({ name, context, conclusion, state, detailsUrl }: RollupEntry):
   return { name: name ?? context ?? "", verdict: conclusion || state || null, ...(runId && { runId }), ...(jobId && { jobId }) };
 }
 
+/** GitHub answered that it will not rerun this run, or that it no longer has it —— unlike a call that did not get through (ADR 0535 決定3). */
+export class RunRerunRefusedError extends Error {
+  constructor(runId: string, answer: string, cause?: unknown) {
+    super(`GitHub refused to rerun run ${runId}: ${answer}`, { cause });
+    this.name = "RunRerunRefusedError";
+  }
+}
+
+/** gh prints `run <id> cannot be rerun; <GitHub's message>` for a 403 and `HTTP <status>: …` for the rest (cli/cli v2.105.0, `rerun.go`). A rate
+ *  limit is a 403 too, and so is a run someone else has just rerun: both pass with time. */
+function isRerunRefusal(stderr: string): boolean {
+  return /cannot be rerun|HTTP (?:404|409|410|422)\b/.test(stderr) && !/rate limit|already running/i.test(stderr);
+}
+
 /** ADR 0016's 確定的失敗 (permanent failure) of an issue-backed task's live
  *  reference, as part of getIssue's contract: the referenced issue is gone
  *  for good — deleted/never existed (`not_found`) or already closed
@@ -401,8 +415,11 @@ export interface GitHubClient {
    *  Throws when they cannot be read. */
   readFailedJobLogs(ref: RepoRef, runId: string): Promise<string>;
   /** Reruns only the failed jobs of Actions run `runId` in the declared repo, as `gh run rerun --failed` does (ADR 0516 決定4).
-   *  Throws when GitHub does not accept it. */
+   *  Throws when GitHub does not accept it —— `RunRerunRefusedError` when it answered that it will not rerun this run. */
   rerunFailedJobs(ref: RepoRef, runId: string): Promise<void>;
+  /** Which attempt Actions run `runId` is on: 1 until anyone reruns it (ADR 0535 決定3). Throws when it cannot be read ——
+   *  `RunRerunRefusedError` when GitHub no longer has the run. */
+  readRunAttempt(ref: RepoRef, runId: string): Promise<number>;
   /** One Actions job's whole log in the declared repo, as `gh run view --job <id> --log` prints it —— its checkout names the merge ref
    *  the run tested (ADR 0516 決定3). Empty for a job with no log (cancelled before its first step). Throws when it cannot be read. */
   readJobLog(ref: RepoRef, jobId: string): Promise<string>;
@@ -908,7 +925,28 @@ export class GhCliClient implements GitHubClient {
   }
 
   async rerunFailedJobs({ workspace }: RepoRef, runId: string): Promise<void> {
-    await this.gh(workspace, ["run", "rerun", runId, "--failed"]);
+    try {
+      await this.gh(workspace, ["run", "rerun", runId, "--failed"]);
+    } catch (err) {
+      const answer = stderrOf(err).trim();
+      if (isRerunRefusal(answer)) throw new RunRerunRefusedError(runId, answer, err);
+      throw err;
+    }
+  }
+
+  async readRunAttempt({ workspace }: RepoRef, runId: string): Promise<number> {
+    const repo = await this.warmDeclaredRepo(workspace, "gh api");
+    const path = `repos/${repo}/actions/runs/${runId}`;
+    let text: string;
+    try {
+      text = (await this.run(["api", path, "--jq", ".run_attempt"], repo, workspace)).trim();
+    } catch (err) {
+      const answer = stderrOf(err).trim();
+      if (isRerunRefusal(answer)) throw new RunRerunRefusedError(runId, answer, err);
+      throw err;
+    }
+    if (!/^[1-9][0-9]*$/.test(text)) throw new Error(`\`gh api ${path}\` returned no attempt: ${excerpt(text) || "empty output"}`);
+    return Number(text);
   }
 
   async readJobLog({ workspace }: RepoRef, jobId: string): Promise<string> {
