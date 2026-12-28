@@ -1143,7 +1143,7 @@ it("梯子の底に落ちた後で届いた回収済み観測は解放しない 
   expect(f.triggered).toEqual(["pollNow"]);
 });
 
-it("Harness Containment の受理の経路は、この run で待っている回収を解放しない —— 容器が空になっていても、解放の門は Containment question だけ(issue #1937)", async () => {
+it("再起動を越えた後始末の再開は、この run で待っている回収を解放しない —— 容器が空になっていても、解放の門は Containment question だけ(issue #1937)", async () => {
   const f = await sessionInTeardown();
   await fallToTheBottom(f);
   f.runtime.fireEmpty(String(sessionId(f.db, f.task.id)));
