@@ -1,9 +1,9 @@
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { type CommitChecks, cancelledChecks, ciRepairVerdict, codeFailures, commitCiVerdict, type GitHubClient, type PrCheck } from "./github.js";
-import { idsOf, type Landing, protectedBranchRevisions, protectedBranchWaits, rerunRuns, UNREPORTED_CI_GRACE_MS } from "./landing.js";
+import { idsOf, type Landing, protectedBranchRevisions, protectedBranchWaits, rerunFreshRuns, UNREPORTED_CI_GRACE_MS } from "./landing.js";
 import { protectedBranch } from "./pickup-predicates.js";
-import { openProtectedBranchCiQuestion, openProtectedBranchCiQuestions, type ProtectedBranchCiStop, parseProtectedBranchCiValue, registerQuarantine } from "./quarantine.js";
+import { openProtectedBranchCiQuestion, openProtectedBranchCiQuestions, type ProtectedBranchCiStop, parseProtectedBranchCiValue, registerQuarantine, rewriteProtectedBranchCiQuestion } from "./quarantine.js";
 import { getTask, issueRepoOf, settleQuestionAsObserved, workspacesWithLiveTasks } from "./tasks.js";
 import { settleFailure } from "./unattended-failure.js";
 import { resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver, withDeclaredRepoCheck, withRememberedRepoCheck } from "./workspace.js";
@@ -21,11 +21,14 @@ interface WatchDeps {
   clock: Clock;
   github: GitHubClient;
   resolveWorkspace: WorkspaceResolver;
-  landing: Pick<Landing, "protectedBranchRerunsSpent">;
+  landing: Pick<Landing, "protectedBranchRerunSpent">;
 }
 
-/** 保護ブランチを待っている PR 1つ。`stuck` なら、盤面にできることが尽きている。 */
-type Wait = ReturnType<typeof protectedBranchWaits>[number] & { checks: PrCheck[]; stuck: boolean };
+/** 保護ブランチを待っている PR 1つ。`holds` なら base の CI は今も待つ理由のまま、`stuck` ならさらに、盤面にできることが尽きている。 */
+type Wait = ReturnType<typeof protectedBranchWaits>[number] & { checks: PrCheck[]; holds: boolean; stuck: boolean };
+
+/** その待ちが、赤でない待ちの question の名指す commit と理由のものか。 */
+const namedBy = ({ commit, reason }: Pick<ProtectedBranchCiStop, "commit" | "reason">) => ({ base, result }: Wait) => base === commit && result === reason;
 
 /** check の名前を、その run への URL と並べる。 */
 const checkLines = (workspace: WorkspaceConfig, checks: PrCheck[]) =>
@@ -39,15 +42,17 @@ export function createProtectedBranchCiWatch({ db, clock, github, resolveWorkspa
   const close = ({ id, value }: { id: string; value: string }) =>
     settleQuestionAsObserved(db, id, { kind: "quarantine_released", quarantine: "protectedBranchCi", value }, now());
 
-  /** その workspace の question を立てる(開いていれば何もしない)。赤でない待ちの question が開いていれば、確定した赤が取って代わる —— 待ちの理由は
-   *  もう成り立たない。読みを待つ間に消えたか宣言の変わった workspace には立てない。 */
+  /** その workspace の question を立てる。赤の question が開いていれば何もしない。赤でない待ちの question が開いていれば、同じ commit と理由なら本文を今の
+   *  ものに書き直し、違えば閉じて立て直す —— 待ちの理由はもう成り立たない。読みを待つ間に消えたか宣言の変わった workspace には立てない。 */
   const ask = (workspace: WorkspaceConfig, { commit, reason, body }: Pick<ProtectedBranchCiStop, "commit" | "reason"> & { body: string }) => {
     const declared = declarationOf(workspace);
     const current = resolveUnlessDrifted(resolveWorkspace, workspace.name);
     if (!current || !declared || !sameDeclaration(declared, declarationOf(current))) return;
     db.transaction(() => {
       const open = openProtectedBranchCiQuestion(db, workspace.name);
-      if (open && open.stop.reason !== "failure" && reason === "failure") close(open);
+      if (open?.stop.reason === "failure") return;
+      if (open?.stop.commit === commit && open.stop.reason === reason) return rewriteProtectedBranchCiQuestion(db, open, body);
+      if (open) close(open);
       registerQuarantine(db, "protectedBranchCi", JSON.stringify({ ...declared, commit, reason } satisfies ProtectedBranchCiStop), body, now());
     })();
   };
@@ -55,21 +60,22 @@ export function createProtectedBranchCiWatch({ db, clock, github, resolveWorkspa
   /** ADR 0535 決定3: 赤い commit の失敗した run のうち、まだ誰も再実行していないもの(attempt 1)を再実行させる。もう盤面の再実行では緑にならないなら
    *  true —— 再実行した run がまた赤いか、GitHub が断ったか、再実行できない赤(Actions の外の status、承認待ち)がある。 */
   const redIsFinal = async (place: WorkspaceConfig, { checks }: CommitChecks): Promise<boolean> => {
-    const failed = codeFailures(checks);
-    const runs = idsOf(failed, "runId");
-    const attempts = await Promise.all(runs.map((runId) => github.readRunAttempt({ workspace: place }, runId)));
-    const unrerun = runs.filter((_, i) => attempts[i] === 1);
-    const refused = await rerunRuns(github, place, unrerun, `workspace ${place.name}'s ${protectedBranch(place)}`);
-    return unrerun.length < runs.length || refused.length > 0 || redChecks(checks).some((check) => check.runId === undefined || ciRepairVerdict([check]) === "action_required");
+    const spent = await rerunFreshRuns(github, place, idsOf(codeFailures(checks), "runId"), `workspace ${place.name}'s ${protectedBranch(place)}`);
+    return spent.length > 0 || redChecks(checks).some((check) => check.runId === undefined || ciRepairVerdict([check]) === "action_required");
   };
 
   /** 保護ブランチの直近の commit を新しい順に。 */
   const readCommits = async (place: WorkspaceConfig): Promise<CommitChecks[]> =>
     (await github.readCommitChecks({ workspace: place }, protectedBranchRevisions(place))).filter((commit) => commit !== null);
 
+  /** ADR 0535 決定4: cancel された `runIds` のどれにも、盤面の再実行が残っていないか。着地が知らない run は、attempt が2以上なら誰かがもう再実行した ——
+   *  赤の見張りの再実行も、起動し直した後もここで分かる。 */
+  const rerunsSpent = async (place: WorkspaceConfig, runIds: string[]): Promise<boolean> =>
+    (await Promise.all(runIds.map(async (runId) => landing.protectedBranchRerunSpent(runId) ?? (await github.readRunAttempt({ workspace: place }, runId)) > 1))).every(Boolean);
+
   /** ADR 0535 決定4: この workspace で、赤でない保護ブランチを待っている PR。記録だけで数えず、GitHub で開いていて head が動いていないことを読む。base か
-   *  その後の commit が緑なら、着地の tick が待ちを終えるので数えない。 */
-  const readWaits = async (place: WorkspaceConfig, commits: CommitChecks[]): Promise<Wait[]> => {
+   *  その後の commit が緑なら、着地の tick が待ちを終えるので数えない。`unconfirmedRed` は赤がまだ確定していない commit —— 再実行の結果を待つので、実行中と同じに読む。 */
+  const readWaits = async (place: WorkspaceConfig, commits: CommitChecks[], unconfirmedRed?: string): Promise<Wait[]> => {
     const recorded = protectedBranchWaits(db).filter(({ root }) => resolveUnlessDrifted(resolveWorkspace, getTask(db, root)!.workspace)?.name === place.name);
     const older = [...new Set(recorded.map(({ base }) => base))].filter((base) => commits.every(({ sha }) => sha !== base));
     const known = older.length === 0 ? commits : [...commits, ...(await github.readCommitChecks({ workspace: place }, older)).filter((commit) => commit !== null)];
@@ -77,15 +83,16 @@ export function createProtectedBranchCiWatch({ db, clock, github, resolveWorkspa
     for (const wait of recorded) {
       const checks = known.find(({ sha }) => sha === wait.base)?.checks ?? [];
       const at = commits.findIndex(({ sha }) => sha === wait.base);
-      const later = (at < 0 ? commits : commits.slice(0, at)).map((commit) => commitCiVerdict(commit.checks));
+      const later = (at < 0 ? commits : commits.slice(0, at)).map((commit) => (commit.sha === unconfirmedRed ? "running" : commitCiVerdict(commit.checks)));
       const verdict = commitCiVerdict(checks);
       if (verdict === "success" || later.includes("success")) continue;
       const pr = await github.getPullRequestState({ workspace: withDeclaredRepoCheck(db, place, wait.root), number: wait.prNumber });
       if (pr.state !== "OPEN" || pr.head !== wait.head) continue;
       const handsSpent = wait.result === "cancelled"
-        ? landing.protectedBranchRerunsSpent(idsOf(cancelledChecks(checks), "runId"))
+        ? await rerunsSpent(place, idsOf(cancelledChecks(checks), "runId"))
         : now().getTime() - wait.since.getTime() >= UNREPORTED_CI_GRACE_MS;
-      waits.push({ ...wait, checks, stuck: verdict === wait.result && !later.includes("running") && handsSpent });
+      const holds = verdict === wait.result;
+      waits.push({ ...wait, checks, holds, stuck: holds && !later.includes("running") && handsSpent });
     }
     return waits;
   };
@@ -96,22 +103,25 @@ export function createProtectedBranchCiWatch({ db, clock, github, resolveWorkspa
     const red = openProtectedBranchCiQuestion(db, workspace.name);
     if (red?.stop.reason === "failure" && greenSince(commits, red.stop.commit)) close(red);
     const decided = decidedOf(commits);
-    if (decided?.verdict === "failure" && (await redIsFinal(place, decided))) {
+    const failed = decided?.verdict === "failure" ? decided : undefined;
+    const confirmed = failed !== undefined && (await redIsFinal(place, failed));
+    if (confirmed) {
       ask(workspace, {
-        commit: decided.sha, reason: "failure",
+        commit: failed.sha, reason: "failure",
         body: `its CI failed, and the board has no rerun left that could turn it green: the failed jobs failed again after a rerun, or GitHub does not ` +
-          `rerun them. Failing checks:\n${checkLines(workspace, redChecks(decided.checks))}`,
+          `rerun them. Failing checks:\n${checkLines(workspace, redChecks(failed.checks))}`,
       });
     }
     if (openProtectedBranchCiQuestion(db, workspace.name)?.stop.reason === "failure") return;
-    const waits = await readWaits(place, commits);
+    const waits = await readWaits(place, commits, confirmed ? undefined : failed?.sha);
+    // question が名指す待ちを先に選ぶ —— 待ちが2つあっても、回ごとに立て直さない
     const open = openProtectedBranchCiQuestion(db, workspace.name);
-    if (waits.length === 0 && open) close(open);
-    const stuck = waits.find((wait) => wait.stuck);
-    // 赤がまだ確定していなければ、その再実行の結果を先に待つ
-    if (!stuck || decided?.verdict === "failure") return;
-    const { base, result, checks } = stuck;
-    const waiting = `Waiting for it: ${prNumbers(waits.filter((wait) => wait.base === base && wait.stuck))}.`;
+    const named = open ? waits.filter(namedBy(open.stop)) : [];
+    if (open && named.length === 0) close(open);
+    const wait = named.find(({ stuck }) => stuck) ?? waits.find(({ stuck }) => stuck) ?? named.find(({ holds }) => holds);
+    if (!wait) return;
+    const { base, result, checks } = wait;
+    const waiting = `Waiting for it: ${prNumbers(waits.filter(namedBy({ commit: base, reason: result })))}.`;
     ask(workspace, {
       commit: base, reason: result,
       body: result === "cancelled"
@@ -154,7 +164,7 @@ export function createProtectedBranchCiWatch({ db, clock, github, resolveWorkspa
       const place = withRememberedRepoCheck(db, workspace, now, resolveWorkspace);
       const commits = await readCommits(place);
       if (stop.reason !== "failure") {
-        const stuck = (await readWaits(place, commits)).filter((wait) => wait.stuck);
+        const stuck = (await readWaits(place, commits)).filter((wait) => wait.stuck && namedBy(stop)(wait));
         if (stuck.length === 0) return;
         throw new Error(`the CI of commit ${stuck[0]!.base} on ${branch} still holds back ${prNumbers(stuck)}, and the board has nothing left to do for it`);
       }

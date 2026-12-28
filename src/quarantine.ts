@@ -914,6 +914,13 @@ export function registerQuarantine(
   );
 }
 
+/** 開いている保護ブランチの CI の question の本文を、今の `reason` で書き直す —— 値(commit と理由)が同じまま、待つ PR が変わったとき。立て直さないので、
+ *  通知は送り直されない(ADR 0535 決定5)。 */
+export function rewriteProtectedBranchCiQuestion(db: Db, { id, value }: { id: string; value: string }, reason: string): void {
+  const { purpose } = QUARANTINES.find((r) => r.kind === "protectedBranchCi")!.prose(value, reason);
+  db.prepare("UPDATE tasks SET purpose = ? WHERE id = ?").run(purpose, id);
+}
+
 /** 検査を撃って立てる種類の共有の手続き: 開いていれば検査を撃たずに止まったと答え
  *  (直っただけでは再開せず、人間の確認回答だけが門)、そうでなければ検査が不成立の
  *  ときだけ登録する(検査の間に取り分の停止が開いたら登録しない)。true は「pickup を止める」。 */

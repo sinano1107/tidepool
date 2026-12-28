@@ -164,6 +164,43 @@ it("再実行の呼び出しが届かなかっただけなら断ったと数え�
   expect(ciQuestions(b)).toEqual([]);
 });
 
+// run ごとの attempt の読みは、ほかの run と、再実行できない赤の知らせを止めない
+const BAD_GATEWAY = new Error("HTTP 502: Bad Gateway");
+const failing = (name: string, check: Partial<PrCheck>): PrCheck => ({ name, verdict: "FAILURE", ...check });
+
+it.each<[string, PrCheck, number]>([
+  ["Actions の外の赤い status", failing("external", {}), 1],
+  ["承認待ちの workflow", failing("approval", { runId: "202", verdict: "ACTION_REQUIRED" }), 1],
+  ["もう再実行した run の赤", failing("rerun", { runId: "203" }), 2],
+])("ある run の attempt を読めなくても、%sは question で知らせ、まだ再実行していない run は1回だけ再実行し、読めなかった run は次の回が読み直す", async (_, sibling, attempt) => {
+  const b = await redBoard();
+  b.github.scriptProtectedBranchCommits([{ sha: NEW, checks: [failing("unread", { runId: RUN }), failing("fresh", { runId: "204" }), sibling] }]);
+  b.github.scriptRunAttempts({ [RUN]: BAD_GATEWAY, "203": attempt });
+
+  await b.watch.tick();
+  await b.watch.tick();
+  expect(b.github.failedJobReruns).toEqual(["204"]);
+  expect(ciQuestions(b)).toHaveLength(1);
+
+  b.github.scriptRunAttempts({ [RUN]: 1 });
+  await b.watch.tick();
+  expect(b.github.failedJobReruns).toEqual(["204", RUN]);
+  expect(ciQuestions(b)).toHaveLength(1);
+});
+
+it("attempt を読めなかっただけの run は断られたと数えず、GitHub にもう無い run はその時点で question にする", async () => {
+  const b = await redBoard();
+  b.github.scriptRunAttempts({ [RUN]: BAD_GATEWAY });
+  await b.watch.tick();
+  expect(ciQuestions(b)).toEqual([]);
+
+  b.github.scriptRunAttempts({ [RUN]: new RunRerunRefusedError(RUN, "HTTP 404: Not Found") });
+  await b.watch.tick();
+
+  expect(b.github.failedJobReruns).toEqual([]);
+  expect(ciQuestions(b)).toHaveLength(1);
+});
+
 it("前の回が走っている間の回は何もしない", async () => {
   const b = await redBoard();
   const { held, open } = gate();

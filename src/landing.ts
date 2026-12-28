@@ -1025,9 +1025,10 @@ export interface Landing {
   /** Annotates a replacement question with the diff of the head it asks about. */
   reviewMergePaths(workspace: WorkspaceConfig, task: Task, pr: PrDiff | undefined): HumanMergePathReview | undefined;
   tick(kind: "auto_merge" | "outside_merge"): Promise<void>;
-  /** ADR 0535 決定4: cancel された保護ブランチの run `runIds` に、盤面の手がもう残っていないか —— どれも、1回の再実行(ADR 0516 決定3)が済んで結果が
-   *  出る猶予を過ぎたか、GitHub が再実行を断った。断られたことは記録に無く、この盤面が起動してからの tick の答えだけを覚える。 */
-  protectedBranchRerunsSpent(runIds: string[]): boolean;
+  /** ADR 0535 決定4: cancel された保護ブランチの run `runId` に、盤面の再実行がもう残っていないか —— 着地の1回の再実行(ADR 0516 決定3)が済んで結果が
+   *  出る猶予を過ぎたか、GitHub が断ったか、ほかの誰かが再実行した。後の2つは記録に無く、この盤面が起動してからの tick の答えだけを覚えるので、
+   *  どれも知らなければ undefined —— 呼び手は run の attempt を読む。 */
+  protectedBranchRerunSpent(runId: string): boolean | undefined;
   /** ADR 0482 決定4: pickup の head が保護ブランチとの conflict の解き手(`isRootResolver`)で根が PR を持てば、pickup の直前に根の PR を読み直し、
    *  外の push・merge・close なら解き手を盤面の名義で cancel する。拾わせないとき true —— cancel したとき、読めない・確かめられないとき(fail-closed、
    *  食い違いは根を止める)。解き手でない head・根の印が付いている(盤面自身の push の途中)・外の変化が無いなら false。ADR 0504 決定3: その前に、収束が
@@ -1759,7 +1760,7 @@ export async function staleCiPair(
 /** `runIds` の失敗した・cancel されたジョブを run ごとに再実行させ、GitHub が受けた run を `record` に渡す(ADR 0405 決定3 (a))。受けなかった run は次の
  *  tick が撃ち直す。宣言の食い違いと版の門の拒否は、受けた run を刻んだ後に呼び手の停止へ投げる。GitHub が断った run を返す(ADR 0535 決定3)——
  *  届かなかっただけの呼び出しは数えない。`subject` は log が名指す、再実行を求めたもの。 */
-export async function rerunRuns(
+async function rerunRuns(
   github: GitHubClient, workspace: WorkspaceConfig, runIds: string[], subject: string, record: (accepted: string[]) => void = () => {},
 ): Promise<string[]> {
   const reruns = await Promise.allSettled(runIds.map((runId) => github.rerunFailedJobs({ workspace }, runId)));
@@ -1775,6 +1776,27 @@ export async function rerunRuns(
     });
   });
   return refused;
+}
+
+/** 保護ブランチの run `runIds` のうち、まだ誰も再実行していないもの(attempt 1)だけを `rerunRuns` で再実行させ、もう頼めない run —— 誰かが再実行した
+ *  か、GitHub が断ったか —— を返す(ADR 0535 決定3)。attempt を読めなかっただけの run は撃たずに、次の tick が読み直す。 */
+export async function rerunFreshRuns(
+  github: GitHubClient, workspace: WorkspaceConfig, runIds: string[], subject: string, record?: (accepted: string[]) => void,
+): Promise<string[]> {
+  const attempts = await Promise.allSettled(runIds.map((runId) => github.readRunAttempt({ workspace }, runId)));
+  const fresh: string[] = [];
+  const spent: string[] = [];
+  attempts.forEach((attempt, i) => {
+    const runId = runIds[i]!;
+    if (attempt.status === "fulfilled") return void (attempt.value === 1 ? fresh : spent).push(runId);
+    settleFailure("ciRerun", attempt.reason, {
+      logged: ({ error }) => {
+        if (error instanceof RunRerunRefusedError) spent.push(runId);
+        console.error(`[landing] could not read run ${runId}'s attempt for ${subject}; the next tick reads it again:`, error);
+      },
+    });
+  });
+  return [...spent, ...(await rerunRuns(github, workspace, fresh, subject, record))];
 }
 
 type CiRedFall = Omit<Extract<TaskScopedPayload, { kind: "ci_red_fell" }>, "kind">;
@@ -2199,10 +2221,10 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   // ADR 0516 決定3: GitHub の答えを待っている保護ブランチの run —— 重なった tick が別の PR から同じ run を撃たないため。撃ったことは記録が持つ
   const protectedBranchRerunsInFlight = new Set<string>();
-  // ADR 0535 決定4: GitHub が再実行を断った保護ブランチの run
-  const refusedProtectedBranchReruns = new Set<string>();
-  /** ADR 0516 決定3: cancel された base の run のうち、どの PR もまだ再実行させていないものを再実行させる。run の id は GitHub 全体で一意なので、盤面全体の
-   *  記録から導く。再実行させたか、重なった tick が撃っている間は `wait`。もう済んでいる(また cancel された)か GitHub が1つも受けなければ
+  // ADR 0535 決定4: GitHub が再実行を断ったか、もう誰か(赤の見張り・人間)が再実行した保護ブランチの run
+  const spentProtectedBranchReruns = new Set<string>();
+  /** ADR 0516 決定3: cancel された base の run のうち、まだ誰も再実行していないものを再実行させる。run の id は GitHub 全体で一意なので、盤面全体の
+   *  記録から導き、記録に無い再実行(赤の見張り、ADR 0535 決定3)は run の attempt が言う。再実行させたか、重なった tick が撃っている間は `wait`。もう済んでいる(また cancel された)か GitHub が1つも受けなければ
    *  `later_commits` —— 呼び手は後の commit の結果を見る。 */
   const rerunProtectedBranchRuns = async (
     github: GitHubClient, root: Task, workspace: WorkspaceConfig, { prNumber, head, base, runIds }: { prNumber: number; head: string; base: string; runIds: string[] },
@@ -2213,11 +2235,11 @@ export function createLanding(deps: LandingDeps): Landing {
     let accepted: string[] = [];
     for (const runId of unrerun) protectedBranchRerunsInFlight.add(runId);
     try {
-      const refused = await rerunRuns(github, checkedRoot(workspace, root.id), unrerun, `root ${root.id}`, (runs) => {
+      const spent = await rerunFreshRuns(github, checkedRoot(workspace, root.id), unrerun, `root ${root.id}`, (runs) => {
         accepted = runs;
         if (runs.length > 0) recordBoardFact(root.id, { kind: "ci_protected_branch_rerun", pr_number: prNumber, head, base, run_ids: runs });
       });
-      for (const runId of refused) refusedProtectedBranchReruns.add(runId);
+      for (const runId of spent) spentProtectedBranchReruns.add(runId);
     } finally {
       for (const runId of unrerun) protectedBranchRerunsInFlight.delete(runId);
     }
@@ -3756,13 +3778,10 @@ export function createLanding(deps: LandingDeps): Landing {
       // conflict した PR は他の PR の merge を待たせない —— 収束はすべての PR の後に1回。merge された根の突きは決着の口が撃つ(ADR 0482 決定7)
       await catchUps.run();
     },
-    protectedBranchRerunsSpent(runIds) {
-      const rerunAt = new Map(listEventsOfKinds(deps.db, ["ci_protected_branch_rerun"]).flatMap(({ payload, created_at }) =>
-        payload.run_ids.map((runId) => [runId, Date.parse(created_at)] as const)));
-      return runIds.every((runId) => {
-        const at = rerunAt.get(runId);
-        return at === undefined ? refusedProtectedBranchReruns.has(runId) : deps.clock.now().getTime() - at >= UNREPORTED_CI_GRACE_MS;
-      });
+    protectedBranchRerunSpent(runId) {
+      const rerun = listEventsOfKinds(deps.db, ["ci_protected_branch_rerun"]).find(({ payload }) => payload.run_ids.includes(runId));
+      if (rerun) return deps.clock.now().getTime() - Date.parse(rerun.created_at) >= UNREPORTED_CI_GRACE_MS;
+      return spentProtectedBranchReruns.has(runId) || undefined;
     },
     isMarked,
     takeInFlightMark,

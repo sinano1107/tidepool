@@ -989,6 +989,22 @@ it("readRunAttempt は宣言の repo の run の run_attempt を gh api で読�
   await expect(client.readRunAttempt({ workspace: await githubCheckout() }, "6")).rejects.toThrow("returned no attempt: null");
 });
 
+// ADR 0535 決定3: GitHub にもう無い run は、再実行もできない
+it.each([
+  ["gh: Not Found (HTTP 404)", true],
+  ["gh: Bad Gateway (HTTP 502)", false],
+])("readRunAttempt は gh の答え「%s」を断られたと読むか —— %s", async (stderr, refused) => {
+  const dir = await tempDir("tidepool-fakebin-");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "${stderr}" >&2\nexit 1\n`, { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  const failure: unknown = await ghClient(await makeAuth()).readRunAttempt({ workspace: await githubCheckout() }, "5").catch((error: unknown) => error);
+
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure instanceof RunRerunRefusedError).toBe(refused);
+});
+
 // ADR 0516 決定3: 落ちた run が試した merge ref の base は、ジョブのログの checkout の行にだけある(#4917 の実測)
 it("readJobLog は gh run view --job <job> --log を宣言の repo に撃ち、ログをそのまま返す", async () => {
   const dir = await tempDir("tidepool-fakebin-");
