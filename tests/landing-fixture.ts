@@ -205,7 +205,7 @@ export async function commitThroughTaskCheckout(board: Db, clock: FakeClock, wor
 
 /** 盤面の経路で `task` を完了させる: 拾い(lineage の帰り先から fork)、task の checkout で commit し、完了の門が tip を名前の場所へ
  *  引き(ADR 0356 決定3)、完了の後始末が帰り先へ merge back する(ADR 0053 決定2 —— 帰り先が保護ブランチなら merge back しない)。`ungated` なら完了の門を
- *  通さずに tip を置く —— 門の拒む内容のとき。 */
+ *  通さずに tip を置く —— 門の拒む内容のとき(ADR 0539 決定1)。 */
 export async function completeThroughTaskCheckout(board: Db, clock: FakeClock, workspace: WorkspaceConfig, task: Task, file: string, content: string, { ungated = false } = {}) {
   const place = await prepareAtPickup(board, workspace, task);
   commitWork(place.path, file, content);
@@ -692,7 +692,7 @@ export async function openPushedPr(name: string, merge: MergeDial) {
 
 /** 修理(`parentId` の付帯子)を盤面の経路で done にする: 拾い(lineage の帰り先から fork し、名前の場所は保護ブランチに休む)、
  *  task の checkout で `repair.txt` を commit し、完了の門が tip を名前の場所へ引く(ADR 0356 決定3)。後始末(解放の merge back)は
- *  まだ走っていない —— 走らせるのは `tearDownRepair`。門は開いている。`ungated` なら完了の門を通さずに tip を置く —— `file` が門の拒む path のとき。 */
+ *  まだ走っていない —— 走らせるのは `tearDownRepair`。着地の門は開いている。`ungated` なら完了の門を通さずに tip を置く —— `file` が門の拒む path のとき(ADR 0539 決定1)。 */
 export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, workspace: WorkspaceConfig, parentId: string, file = "repair.txt", { ungated = false } = {}) {
   const repair = attachUnsettledChild(db, clock, parentId);
   const place = await prepareAtPickup(db, workspace, repair);

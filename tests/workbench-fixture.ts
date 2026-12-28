@@ -42,7 +42,7 @@ export function childOf({ db, clock, ws, parent }: Board): Task {
   return registered;
 }
 
-/** 親の子(`child`、既定は新しく `childOf`)を main から切り(親の `work.txt` を持たない)、task の checkout で `file`(既定は `work.txt`)を書いて完了させる。`ungated` なら完了の門を通さずに tip を置く —— 門の拒む内容のとき。`release` が後始末を撃つ ——
+/** 親の子(`child`、既定は新しく `childOf`)を main から切り(親の `work.txt` を持たない)、task の checkout で `file`(既定は `work.txt`)を書いて完了させる。`ungated` なら完了の門を通さずに tip を置く —— 門の拒む内容のとき(ADR 0539 決定1)。`release` が後始末を撃つ ——
  *  既定は完了の後始末の runner と、それが突く収束の書く先の pass で、merge back が conflict すれば受け手を立てる(人間担当の親なら作業台と question、agent の親なら解き手 —— ADR 0492 決定2・4・7)。 */
 export async function completedChild(b: Board, { child, file = "work.txt", body = "from the child\n", work, ungated = false, release }: { child?: Task; file?: string; body?: string; work?: (checkout: string, task: Task) => void; ungated?: boolean; release?: (place: Awaited<ReturnType<typeof prepareAtPickup>>, task: Task) => void } = {}) {
   const { db, clock, ws, base } = b;

@@ -799,7 +799,7 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
       const other = registerTask(b.db, { type: "work", title: "another task", purpose: "p", completion_criteria: "c", workspace: b.ws.name }, b.clock.now(), ...HUMAN_WEBUI);
       const place = await prepareAtPickup(b.db, b.ws, other);
       commitWork(place.path, "other.txt", "the task's\n");
-      placeUngatedTip(b.db, place, other.id); // 盤面の `.claude` は symlink で、完了の門はどの tip も拒む
+      placeUngatedTip(b.db, place, other.id); // 盤面の `.claude` は symlink で、完了の門はどの tip も拒む(ADR 0539 決定1)
       const landing = registerTask(b.db, {
         type: "question", title: "land it", purpose: "a human decides", completion_criteria: "answered",
         question: [{ title: "land it", options: ["merge", "hold"], recommendation: "merge" }],

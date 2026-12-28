@@ -414,8 +414,8 @@ it("assume-unchanged の変更と info/exclude で隠した untracked は解放�
   writeFileSync(join(place.path, ".git", "info", "exclude"), "excluded.txt\n");
   writeFileSync(join(place.path, "excluded.txt"), "hidden by info/exclude\n");
   writeFileSync(join(place.path, "ignored.txt"), "declared ignored\n");
-  // 完了の門(tip を引いてから読む)は隠した2つを名指す
   placeUngatedTip(db, place, task.id);
+  // 完了の門(tip を引いてから読む)は隠した2つを名指す
   expect(completionTreePaths(db, place, task.id).sort()).toEqual(["README.md", "excluded.txt"]);
 
   releaseWorkspace(db, place, task, NOW);

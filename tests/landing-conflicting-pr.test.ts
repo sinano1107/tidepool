@@ -661,7 +661,7 @@ it.each<[string, string, (github: FakeGitHubClient) => ReturnType<typeof awaitWi
   }],
 ])("新しい PR は、%sを待つ間に別の PR が順番を取れば、merge も question もせずに待つ", async (_await, name, holdAt) => {
   const c = await staleQueue(`turn-taken-${name}`, []);
-  // agent の commit に、hook の包んでいない参照を残す —— 待たずに進めば question になる。完了の門が拒む tip なので、門を通さずに置く
+  // agent の commit に、hook の包んでいない参照を残す —— 待たずに進めば question になる。完了の門が拒む tip(ADR 0462 決定3)なので、門を通さずに置く(ADR 0539 決定1)
   const agentCommit = name === "tip" ? { GIT_AUTHOR_EMAIL: `deckhand@${AGENT_EMAIL_DOMAIN}`, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null" } : {};
   for (const [key, value] of Object.entries(agentCommit)) vi.stubEnv(key, value);
   await queueFresh(c, "#12.txt", { ungated: name === "tip" });
