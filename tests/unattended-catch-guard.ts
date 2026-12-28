@@ -10,12 +10,11 @@ export interface UntabledSite {
   site: string;
 }
 
-/** A site that may stay out of the table, and why. `sites` has one entry per site, so a second one in the same function is not covered.
- *  A catch that cleans up and rethrows needs no entry: it conforms as it is. */
-export type Exception = {
-  fn: string;
-  sites: string[];
-  reason: string;
+/** Sites that may stay, and why. `sites` has one entry per site, so a second one in the same function is not covered. */
+export type ListedSites = { fn: string; sites: string[]; reason: string };
+
+/** A site that may stay out of the table. A catch that cleans up and rethrows needs no entry: it conforms as it is. */
+export type Exception = ListedSites & {
   kind:
     | "typesAtSource" // puts a type on the failure where it is thrown, so it is not a receiver
     | "answerOnly" // reads an exit code, an errno or a parse failure as an answer and folds nothing else
@@ -29,7 +28,7 @@ export type Exception = {
 };
 
 /** The sites no entry covers, and the entries and the `outside` files (file → why no unattended process receives a failure there) no site answers to. */
-export function compareWithLists(found: UntabledSite[], lists: Record<string, Exception[]>, outside: Record<string, string> = {}): { unlisted: string[]; stale: string[] } {
+export function compareWithLists(found: UntabledSite[], lists: Record<string, ListedSites[]>, outside: Record<string, string> = {}): { unlisted: string[]; stale: string[] } {
   const entries = Object.entries(lists).flatMap(([file, exceptions]) => exceptions.flatMap(({ fn, sites }) => sites.map((site) => `${file} ${fn}: ${site}`)));
   const unlisted = found.filter(({ file, fn, site }) => {
     if (file in outside) return false;
@@ -72,18 +71,13 @@ export function findUntabledSites(program: ts.Program, root: string, notFamilyQu
   // The class says its family (ADR 0522 決定2), so a type is recognised here without a second list of names
   const marked = new Map<ts.Type, boolean>();
   const isFamilyClass = (type: ts.Type): boolean => {
-    if (!marked.has(type)) marked.set(type, type.getProperties().some((property) => property.escapedName.toString().startsWith("__@FAILURE_FAMILY@")));
+    if (!marked.has(type)) marked.set(type, carriesMark(type, "FAILURE_FAMILY"));
     return marked.get(type)!;
   };
   /** The family type a value position names, or `failureFamilyOf`. Constructing, extending or importing the class is not a read. */
   const familyRead = (node: ts.Identifier): string | undefined => {
     if (!/^[A-Z]|^failureFamilyOf$/.test(node.text)) return undefined; // asking the checker about every identifier takes seconds
-    let at: ts.Node = node;
-    while (ts.isPropertyAccessExpression(at.parent) && at.parent.name === at) at = at.parent;
-    const { parent } = at;
-    if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || (parent as Partial<ts.NamedDeclaration>).name === at) return undefined;
-    if (ts.isNewExpression(parent) && parent.expression === at) return undefined;
-    if (ts.isExpressionWithTypeArguments(parent) || ts.isPropertyAccessExpression(parent) || ts.isTypeQueryNode(parent)) return undefined;
+    if (!mayReadClass(node)) return undefined;
     if (node.text === "failureFamilyOf" && isTableEntry(node, "failureFamilyOf")) return node.text;
     const type = checker.getTypeAtLocation(node);
     return isFamilyClass(type) ? type.symbol.getName() : undefined;
@@ -417,6 +411,21 @@ function inTableModule(node: ts.Node | undefined): boolean {
   return node?.getSourceFile().fileName.endsWith("/unattended-failure.ts") === true;
 }
 
+/** Whether `type`, the type of a class itself, has the static property that the unique symbol `mark` keys, its own or inherited. */
+export function carriesMark(type: ts.Type, mark: string): boolean {
+  return type.getProperties().some((property) => property.escapedName.toString().startsWith(`__@${mark}@`));
+}
+
+/** Whether `node`, if it names a class, stands where the class is looked at. Constructing, extending or importing the class is not a look. */
+export function mayReadClass(node: ts.Identifier): boolean {
+  let at: ts.Node = node;
+  while (ts.isPropertyAccessExpression(at.parent) && at.parent.name === at) at = at.parent;
+  const { parent } = at;
+  if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || (parent as Partial<ts.NamedDeclaration>).name === at) return false;
+  if (ts.isNewExpression(parent) && parent.expression === at) return false;
+  return !(ts.isExpressionWithTypeArguments(parent) || ts.isPropertyAccessExpression(parent) || ts.isTypeQueryNode(parent));
+}
+
 /** `expression` without parentheses, casts and `!`. */
 function bare(expression: ts.Expression): ts.Expression {
   return ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression) || ts.isNonNullExpression(expression)
@@ -424,7 +433,7 @@ function bare(expression: ts.Expression): ts.Expression {
     : expression;
 }
 
-function walk(node: ts.Node, visit: (node: ts.Node) => void): void {
+export function walk(node: ts.Node, visit: (node: ts.Node) => void): void {
   visit(node);
   ts.forEachChild(node, (child) => walk(child, visit));
 }
@@ -433,7 +442,7 @@ function boundNames(name: ts.BindingName): ts.Identifier[] {
   return ts.isIdentifier(name) ? [name] : name.elements.flatMap((element) => (ts.isBindingElement(element) ? boundNames(element.name) : []));
 }
 
-function isFunction(node: ts.Node): node is ts.FunctionLikeDeclaration {
+export function isFunction(node: ts.Node): node is ts.FunctionLikeDeclaration {
   return (
     ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node) || ts.isAccessor(node) ||
     ts.isArrowFunction(node) || ts.isFunctionExpression(node)
@@ -441,7 +450,7 @@ function isFunction(node: ts.Node): node is ts.FunctionLikeDeclaration {
 }
 
 /** The named functions around `node` and `node` itself, outermost first: `createLanding>landRoot`, `CodexWorker.start`. An unnamed one is left out. */
-function pathOf(node: ts.Node): string {
+export function pathOf(node: ts.Node): string {
   const names: string[] = [];
   for (let at = node; at; at = at.parent) {
     if (!isFunction(at)) continue;
