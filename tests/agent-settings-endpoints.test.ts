@@ -1,11 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import {
-  InvalidAgentIconError,
-  UnknownAgentAuthorityError,
   type UpdateAgentInput,
 } from "../src/agent-create.js";
-import { InvalidAgentDefinitionError, UnknownAgentError } from "../src/registry.js";
-import { RegistryPushFailedError } from "../src/registry-write.js";
 import { api, bootTidepool, managementMcpClient, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
@@ -150,66 +146,6 @@ it("systemPrompt が空文字は 200(ADR 0017: 空 specialty は正規形、issu
   ]);
 });
 
-it("編集対象の未知 name(UnknownAgentError)は 404", async () => {
-  t = await bootTidepool({
-    agentAdmin: {
-      update: async () => {
-        throw new UnknownAgentError("ghost");
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/agents/ghost", {
-    authority: "standard",
-    provider: "anthropic",
-    skills: ["*"],
-    description: "d",
-    systemPrompt: "p",
-  });
-
-  expect(res.status).toBe(404);
-});
-
-it("未知 authority(UnknownAuthorityProfileError)は 400", async () => {
-  t = await bootTidepool({
-    agentAdmin: {
-      update: async () => {
-        throw new UnknownAgentAuthorityError("ghost");
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/agents/tako", {
-    authority: "ghost",
-    skills: ["*"],
-    description: "d",
-    systemPrompt: "p",
-  });
-
-  expect(res.status).toBe(400);
-});
-
-it("不正 icon(InvalidAgentIconError)は 400", async () => {
-  t = await bootTidepool({
-    agentAdmin: {
-      update: async () => {
-        throw new InvalidAgentIconError("ab");
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/agents/tako", {
-    authority: "standard",
-    provider: "anthropic",
-    skills: ["*"],
-    description: "d",
-    icon: "ab",
-    systemPrompt: "p",
-  });
-
-  expect(res.status).toBe(400);
-});
-
 it("body に provider が無い PATCH は 400(必須 — ADR 0097 決定1)", async () => {
   const calls: UpdateAgentInput[] = [];
   t = await bootTidepool({
@@ -229,64 +165,4 @@ it("body に provider が無い PATCH は 400(必須 — ADR 0097 決定1)", asy
 
   expect(res.status).toBe(400);
   expect(calls).toEqual([]);
-});
-
-it("不正 provider(InvalidAgentDefinitionError)は 400(ADR 0097 — 列挙外)", async () => {
-  t = await bootTidepool({
-    agentAdmin: {
-      update: async () => {
-        throw new InvalidAgentDefinitionError("tako", 'unknown provider "moonshto"');
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/agents/tako", {
-    authority: "standard",
-    provider: "moonshto",
-    skills: ["*"],
-    description: "d",
-    systemPrompt: "p",
-  });
-
-  expect(res.status).toBe(400);
-});
-
-it("registry の push 失敗(RegistryPushFailedError)は致命 — 502(ADR 0052 決定1)", async () => {
-  t = await bootTidepool({
-    agentAdmin: {
-      update: async () => {
-        throw new RegistryPushFailedError("non-fast-forward");
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/agents/tako", {
-    authority: "standard",
-    provider: "anthropic",
-    skills: ["*"],
-    description: "d",
-    systemPrompt: "p",
-  });
-
-  expect(res.status).toBe(502);
-});
-
-it("その他の外部失敗は 502", async () => {
-  t = await bootTidepool({
-    agentAdmin: {
-      update: async () => {
-        throw new Error("git push exited 128");
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/agents/tako", {
-    authority: "standard",
-    provider: "anthropic",
-    skills: ["*"],
-    description: "d",
-    systemPrompt: "p",
-  });
-
-  expect(res.status).toBe(502);
 });

@@ -1,7 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { createAgent, listAgentViews } from "../src/agent-create.js";
 import { createProfile, listProfileViews } from "../src/profile-create.js";
-import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { createWorkspace, listWorkspaceViews } from "../src/workspace-create.js";
 import { api, bootTidepool, type Tidepool } from "./harness.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -12,31 +11,6 @@ afterEach(() => t?.stop());
 
 const agent = { authority: "standard", provider: "anthropic", description: "General work", skills: [], systemPrompt: "" };
 const profile = { guidance: "", assignable_to: [], merge: "external", outward_ceiling: "read" };
-
-// ADR 0403 決定5: 読めない registry に当たった人間の要求は、外部の一手の失敗(502)ではなく止まりの理由(503)を返す
-it.each([
-  ["POST", "/api/workspaces", { mode: "create", name: "lagoon" }],
-  ["PATCH", "/api/workspaces/lagoon", {}],
-  ["POST", "/api/workspaces/lagoon/publish", { repo: "octo/lagoon" }],
-  ["DELETE", "/api/workspaces/lagoon", {}],
-  ["POST", "/api/agents", { ...agent, name: "tako" }],
-  ["PATCH", "/api/agents/tako", agent],
-  ["DELETE", "/api/agents/tako", {}],
-  ["POST", "/api/profiles", { ...profile, name: "risky" }],
-  ["PATCH", "/api/profiles/risky", {}],
-  ["DELETE", "/api/profiles/risky", {}],
-] as const)("registry が読めないと、%s %s は 503 を返す", async (method, path, body) => {
-  const unreadable = async (): Promise<never> => {
-    throw new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "workspaces.yaml does not parse" });
-  };
-  t = await bootTidepool({
-    workspaceAdmin: { create: unreadable, update: unreadable, publish: unreadable, delete: unreadable },
-    agentAdmin: { create: unreadable, update: unreadable, delete: unreadable },
-    profileAdmin: { create: unreadable, update: unreadable, delete: unreadable },
-  });
-
-  expect((await api(t.baseUrl, method, path, body)).status).toBe(503);
-});
 
 // registry のファイルに既にある不正な名前は、要求の名前の誤り(400)ではない
 it.each([

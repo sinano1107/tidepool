@@ -1,31 +1,15 @@
 import { afterEach, expect, it } from "vitest";
-import { AgentConfirmationRequiredError, BuiltInAgentNotEditableError, InvalidAgentIconError, UnknownAgentAuthorityError } from "../src/agent-create.js";
-import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
-import { GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError } from "../src/pickup-predicates.js";
+import { BuiltInAgentNotEditableError } from "../src/agent-create.js";
 import { ProfileConfirmationRequiredError } from "../src/profile-create.js";
-import {
-  InvalidAgentDefinitionError,
-  InvalidAgentNameError,
-  InvalidAuthorityProfileNameError,
-  InvalidReviewAllowedCommandError,
-  InvalidSkillAllowlistError,
-  UnknownAgentError,
-  UnknownAuthorityProfileError,
-} from "../src/registry.js";
+import { InvalidAgentNameError, InvalidAuthorityProfileNameError, UnknownAgentError, UnknownAuthorityProfileError } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
-import { DeletionBlockedError, DeletionConfirmationRequiredError } from "../src/registry-write.js";
-import { UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
+import { DeletionBlockedError, type DeletionBlockedReason, DeletionConfirmationRequiredError, RegistryPushFailedError } from "../src/registry-write.js";
 import {
-  BoardNamedProtectedBranchError,
-  CheckoutHasOriginError,
-  HeadRepoRejectedError,
-  HeadRepoSendUnconfirmedError,
+  GitHubIdentityMissingError,
   HeadRepoTaskBranchesNotSentError,
   LiveCheckoutSignalsError,
-  NotAGitRepositoryError,
-  ProtectedBranchMissingError,
-  RelativeClonePathError,
   WorkspaceMergePathsChangedError,
+  WorkspaceRegistryUnprotectError,
 } from "../src/workspace-create.js";
 import { api, bootTidepool, managementMcpClient, type Tidepool } from "./harness.js";
 
@@ -44,135 +28,104 @@ const bootRefusing = (err: Error) => {
   });
 };
 
+// どの型がどの種類かは tests/registry-door-refusal-kind.test.ts が言う。ここは種類ごとに1つの型を借りる
+const SETTINGS_WARNING = "The protected branch has .claude as a symlink.";
+const inUse = new LiveCheckoutSignalsError("/srv/reef", ["uncommitted_changes", "claude_subagents"], "/mnt/workspaces/reef");
+const inUseWithWarning = new LiveCheckoutSignalsError("/srv/reef", ["claude_settings_unhideable"], null, SETTINGS_WARNING);
+const dangerous = new ProfileConfirmationRequiredError("risky", ["merge_auto_if_ci_green", "assignable_to_wildcard"]);
+const builtIn = new BuiltInAgentNotEditableError("fugu");
+const pathsChanged = new WorkspaceMergePathsChangedError("reef", "instruction paths");
+const unprotect = new WorkspaceRegistryUnprotectError("reef", { reason: "unreadable_registry_origin" });
+const identityMissing = new GitHubIdentityMissingError();
 const unreadable = new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "workspaces.yaml does not parse" });
-const UNREADABLE_TEXT = "workspaces.yaml does not parse; pickup and landing are stopped until the registry question is answered";
+const notSent = new HeadRepoTaskBranchesNotSentError("reef", "acme/fork", "no task branch was sent to it: a broken ref.");
+const pushFailed = new RegistryPushFailedError("non-fast-forward");
+const landingEnds = [
+  { id: "t1", title: "ship", pr_number: 1, pr_head_lacks_unpushed_content: true },
+  { id: "t2", title: "repair", pr_number: null, pr_head_lacks_unpushed_content: false },
+];
+const blockedBy: DeletionBlockedReason[] = [
+  { code: "unsettled_tasks", count: 3 },
+  { code: "landing_in_progress", task_ids: ["t3"] },
+];
 
 const agent = { authority: "standard", provider: "anthropic", description: "d", skills: ["*"], systemPrompt: "p" };
-
+const profile = { name: "risky", guidance: "g", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
 const register = { mode: "register", name: "reef", path: "/srv/reef" };
-const clone = { mode: "clone", name: "reef", repo: "../reef" };
-const publish = { repo: "octo/reef" };
-const otherHome = new BelongingMarkMismatchError("/srv/reef", "home-b", "home-a");
-const notAGitRepository = new NotAGitRepositoryError("/srv/reef");
-const linkedWorktree = new GitDirNotADirectoryError("/srv/reef");
-const subdirectory = new NoOwnGitDirError("/srv/reef", "/srv");
-const shallow = new ShallowRepositoryError("/srv/reef");
-const relativeClone = new RelativeClonePathError("../reef");
-const boardBranch = new BoardNamedProtectedBranchError("reef", "board/main");
-const pathsChanged = new WorkspaceMergePathsChangedError("reef", "instruction paths");
-const rememberedRepo = new WorkspaceRepoMismatchError("workspace reef remembers another repo.");
-const notSent = new HeadRepoTaskBranchesNotSentError("reef", "acme/fork", "no task branch was sent to it: a broken ref.");
-const sendUnconfirmed = new HeadRepoSendUnconfirmedError("reef", "acme/fork", "a broken ref");
-const SETTINGS_WARNING = "The protected branch has .claude as a symlink.";
-const checkoutInUse = new LiveCheckoutSignalsError("/srv/reef", ["claude_settings_unhideable"], null, SETTINGS_WARNING);
 
-// ほかの型は、扉ごとの endpoint のテストが status と本文を言っている
-it.each([
-  ["POST", "/api/agents", { ...agent, name: "tako" }, new InvalidSkillAllowlistError("a*b", "bad glob"), 400, { error: 'invalid skill allowlist entry "a*b": bad glob' }],
-  ["PATCH", "/api/agents/tako", agent, new InvalidSkillAllowlistError("a*b", "bad glob"), 400, { error: 'invalid skill allowlist entry "a*b": bad glob' }],
+// 書き込みの扉はどれも、「registry が読めない」のほかの行に1度は出る: 写しを通し忘れた扉は 500 を返すが、読めない registry だけは扉の外の
+// handler が同じ 503 を返す(ADR 0403 決定5)
+it.each<[kind: string, method: string, path: string, body: object, err: Error, status: number, carried?: object]>([
+  ["直せば通る", "POST", "/api/agents", { ...agent, name: "tako" }, new InvalidAgentNameError("tako", "taken"), 400],
+  ["対象が無い", "DELETE", "/api/profiles/ghost", {}, new UnknownAuthorityProfileError("ghost"), 404],
   [
-    "PATCH", "/api/agents/fugu", agent, new BuiltInAgentNotEditableError("fugu"),
-    409, { error: 'agent "fugu" is built-in and cannot be edited — create a same-named registry entry to shadow it', blocked: true },
-  ],
-  ["DELETE", "/api/profiles/ghost", {}, new UnknownAuthorityProfileError("ghost"), 404, { error: "unknown authority profile: ghost" }],
-  [
-    "DELETE", "/api/profiles/standard", {}, new DeletionConfirmationRequiredError("profile", "standard"),
-    409, { error: 'deleting profile "standard" requires human confirmation', confirm_required: true },
+    "確認が要る(危険な値)", "PATCH", "/api/profiles/risky", {}, dangerous,
+    409, { confirm_required: true, dangerous_values: ["merge_auto_if_ci_green", "assignable_to_wildcard"] },
   ],
   [
-    "DELETE", "/api/profiles/standard", {}, new DeletionBlockedError("profile", "standard", [{ code: "referenced_by_agents", agents: ["tako"] }]),
-    409, { error: 'profile "standard" cannot be deleted: authority of agent(s): tako', blocked: true, reasons: [{ code: "referenced_by_agents", agents: ["tako"] }] },
+    "確認が要る(使用中の checkout)", "POST", "/api/workspaces", register, inUse,
+    409, { confirm_required: true, live_checkout_signals: ["uncommitted_changes", "claude_subagents"], clone_landing: "/mnt/workspaces/reef" },
   ],
-  ["DELETE", "/api/workspaces/ghost", {}, new UnknownWorkspaceError("ghost"), 404, { error: "unknown workspace: ghost" }],
-  ["POST", "/api/agents", { ...agent, name: "tako" }, unreadable, 503, { error: UNREADABLE_TEXT }],
-  ["POST", "/api/workspaces", register, notAGitRepository, 400, { error: notAGitRepository.message }],
-  ["POST", "/api/workspaces", register, linkedWorktree, 400, { error: linkedWorktree.message }],
-  ["POST", "/api/workspaces", register, subdirectory, 400, { error: subdirectory.message }],
-  ["POST", "/api/workspaces", register, shallow, 400, { error: shallow.message }],
-  ["POST", "/api/workspaces", clone, relativeClone, 400, { error: relativeClone.message }],
-  ["POST", "/api/workspaces", clone, boardBranch, 400, { error: boardBranch.message }],
   [
-    "POST", "/api/workspaces", register, checkoutInUse,
-    409, {
-      error: checkoutInUse.message,
-      confirm_required: true,
-      live_checkout_signals: ["claude_settings_unhideable"],
-      clone_landing: null,
-      claude_settings_unhideable_warning: SETTINGS_WARNING,
-    },
+    "確認が要る(使用中の checkout、着地先が無く設定の警告がある)", "POST", "/api/workspaces", register, inUseWithWarning,
+    409, { confirm_required: true, live_checkout_signals: ["claude_settings_unhideable"], clone_landing: null, claude_settings_unhideable_warning: SETTINGS_WARNING },
   ],
-  ["PATCH", "/api/workspaces/reef", { head_repo: "" }, otherHome, 400, { error: otherHome.message }],
-  ["PATCH", "/api/workspaces/reef", { instruction_paths: [] }, pathsChanged, 409, { error: pathsChanged.message }],
-  ["PATCH", "/api/workspaces/reef", { head_repo: "acme/fork", confirm: true }, sendUnconfirmed, 502, { error: sendUnconfirmed.message, saved: true }],
-  ["POST", "/api/workspaces/reef/publish", publish, otherHome, 400, { error: otherHome.message }],
-  ["POST", "/api/workspaces/reef/publish", publish, rememberedRepo, 400, { error: rememberedRepo.message }],
-] as const)("HTTP: %s %s の拒否 %#", async (method, path, body, err, status, json) => {
+  ["確認が要る(削除)", "DELETE", "/api/agents/tako", {}, new DeletionConfirmationRequiredError("agent", "tako"), 409, { confirm_required: true }],
+  [
+    "確認が要る(着地が終わる削除)", "DELETE", "/api/workspaces/reef", {}, new DeletionConfirmationRequiredError("workspace", "reef", landingEnds),
+    409, { confirm_required: true, landing_ends: landingEnds },
+  ],
+  ["塞がっている(削除)", "DELETE", "/api/workspaces/reef", {}, new DeletionBlockedError("workspace", "reef", blockedBy), 409, { blocked: true, reasons: blockedBy }],
+  ["塞がっている(組み込み agent の編集)", "PATCH", "/api/agents/fugu", agent, builtIn, 409, { blocked: true }],
+  ["宣言が変わった", "PATCH", "/api/workspaces/reef", { instruction_paths: [] }, pathsChanged, 409],
+  ["確認でも通らない", "PATCH", "/api/workspaces/reef", { protected: false, confirm: true }, unprotect, 403],
+  ["盤面の未設定", "POST", "/api/workspaces/reef/publish", { repo: "octo/reef" }, identityMissing, 503],
+  ["registry が読めない", "POST", "/api/workspaces", register, unreadable, 503],
+  ["保存は済み、後の手順が残った", "PATCH", "/api/workspaces/reef", { head_repo: "acme/fork", confirm: true }, notSent, 502, { saved: true }],
+  ["名乗らない", "POST", "/api/profiles", profile, pushFailed, 502],
+])("HTTP: %s", async (_kind, method, path, body, err, status, carried) => {
   t = await bootRefusing(err);
 
   const res = await api(t.baseUrl, method, path, body);
 
   expect(res.status).toBe(status);
-  expect(res.json).toEqual(json);
+  expect(res.json).toEqual({ error: err.message, ...carried });
 });
 
 const agentArgs = { name: "tako", authority: "standard", provider: "anthropic", description: "d", skills: ["*"], system_prompt: "p" };
-const profileArgs = { name: "risky", guidance: "g", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
-const AGENT_NEEDS_WEBUI = "dangerous values (instruction_maintainer_set) require human confirmation; confirm and save this in the WebUI's settings screen.";
-const badCommand = new InvalidReviewAllowedCommandError("a,b", "a comma would inject");
-const badHeadRepo = new HeadRepoRejectedError("head repo nope must be a GitHub repository written as owner/name.");
-const hasOrigin = new CheckoutHasOriginError("reef", "https://example.com/reef.git", "/srv/reef");
-const noProtectedBranch = new ProtectedBranchMissingError("reef", "trunk", "/srv/reef");
 
-// 組み込み agent の編集、profile の作成の確認、workspace の扉のほかの型は tests/management-mcp.test.ts が言う
-it.each([
-  ["create_agent", agentArgs, new InvalidAgentNameError("tako", "taken"), 'invalid agent name "tako": taken'],
-  ...(["create_agent", "update_agent"] as const).flatMap((tool) => [
-    [tool, agentArgs, new InvalidAgentIconError("ab"), 'invalid agent icon "ab": must be a single Twemoji-covered emoji grapheme'] as const,
-    [tool, agentArgs, new InvalidSkillAllowlistError("a*b", "bad glob"), 'invalid skill allowlist entry "a*b": bad glob'] as const,
-    [tool, agentArgs, new InvalidAgentDefinitionError("tako", "unknown provider"), "agent tako: unknown provider"] as const,
-    [tool, agentArgs, new AgentConfirmationRequiredError("tako", ["instruction_maintainer_set"]), AGENT_NEEDS_WEBUI] as const,
-    [tool, agentArgs, new UnknownAgentAuthorityError("ghost"), "unknown authority profile: ghost"] as const,
-  ]),
-  ["update_agent", agentArgs, new UnknownAgentError("tako"), "unknown agent: tako"],
-  ["create_profile", profileArgs, new InvalidAuthorityProfileNameError("risky", "taken"), 'invalid authority profile name "risky": taken'],
-  ["update_profile", profileArgs, new UnknownAuthorityProfileError("risky"), "unknown authority profile: risky"],
+// 書き込みの tool はどれも、前置きか案内のつく行に1度は出る: 写しを通し忘れた tool の失敗は、SDK が文のまま返す。
+// 削除の確認と保存済みは管理MCP からは届かない —— 削除の扉が無く、出元 repo の設定はこの面では返せない確認が要る(ADR 0088)—— ので、
+// 届いたときの返し方だけを言う。使用中の checkout の確認は register が受け取り、確認を立てた出し直しも断られたときだけここに届く
+it.each<[kind: string, tool: string, args: Record<string, unknown>, err: Error, text: string]>([
+  ["直せば通る", "create_profile", profile, new InvalidAuthorityProfileNameError("risky", "taken"), 'invalid authority profile name "risky": taken'],
+  ["対象が無い", "update_agent", agentArgs, new UnknownAgentError("tako"), "unknown agent: tako"],
   [
-    "update_profile", profileArgs, new ProfileConfirmationRequiredError("risky", ["merge_auto_if_ci_green", "assignable_to_wildcard"]),
+    "確認が要る(危険な値)", "update_profile", { name: "risky" }, dangerous,
     "dangerous values (merge_auto_if_ci_green, assignable_to_wildcard) require human confirmation; confirm and save this in the WebUI's settings screen.",
   ],
-  ["update_workspace", { name: "ghost" }, new UnknownWorkspaceError("ghost"), "unknown workspace: ghost"],
-  ["publish_workspace", { name: "ghost", repo: "octo/ghost" }, new UnknownWorkspaceError("ghost"), "unknown workspace: ghost"],
-  ["create_agent", agentArgs, unreadable, UNREADABLE_TEXT],
-  ["create_workspace", register, otherHome, otherHome.message],
-  ["create_workspace", register, notAGitRepository, notAGitRepository.message],
-  ["create_workspace", register, linkedWorktree, linkedWorktree.message],
-  ["create_workspace", register, subdirectory, subdirectory.message],
-  ["create_workspace", clone, relativeClone, relativeClone.message],
-  ["create_workspace", clone, boardBranch, boardBranch.message],
-  ["update_workspace", { name: "reef", review_allowed_commands: ["a,b"] }, badCommand, badCommand.message],
-  ["update_workspace", { name: "reef", head_repo: "nope" }, badHeadRepo, badHeadRepo.message],
-  ["update_workspace", { name: "reef", instruction_paths: [] }, pathsChanged, pathsChanged.message],
-  ["publish_workspace", { name: "reef", ...publish }, hasOrigin, hasOrigin.message],
-  ["publish_workspace", { name: "reef", ...publish }, noProtectedBranch, noProtectedBranch.message],
-  ["publish_workspace", { name: "reef", ...publish }, rememberedRepo, rememberedRepo.message],
-] as const)("管理MCP: %s の拒否 %#", async (tool, args, err, text) => {
+  ["確認が要る(使用中の checkout)", "create_workspace", register, inUse, `registry upstream error: ${inUse.message}`],
+  ["確認が要る(削除)", "update_agent", agentArgs, new DeletionConfirmationRequiredError("agent", "tako"), 'registry upstream error: deleting agent "tako" requires human confirmation'],
+  ["塞がっている", "update_agent", agentArgs, builtIn, builtIn.message],
+  ["宣言が変わった", "update_workspace", { name: "reef", instruction_paths: [] }, pathsChanged, pathsChanged.message],
+  ["確認でも通らない", "update_workspace", { name: "reef", protected: false }, unprotect, unprotect.message],
+  ["盤面の未設定", "publish_workspace", { name: "reef", repo: "octo/reef" }, identityMissing, `registry configuration missing: ${identityMissing.message}`],
+  ["registry が読めない", "create_agent", agentArgs, unreadable, unreadable.message],
+  ["保存は済み、後の手順が残った", "update_workspace", { name: "reef" }, notSent, `registry upstream error: ${notSent.message}`],
+  ["名乗らない", "create_agent", agentArgs, pushFailed, `registry upstream error: ${pushFailed.message}`],
+  ["名乗らない", "create_profile", profile, pushFailed, `registry upstream error: ${pushFailed.message}`],
+  ["名乗らない", "create_workspace", register, pushFailed, `registry upstream error: ${pushFailed.message}`],
+])("管理MCP: %s —— %s", async (_kind, tool, args, err, text) => {
   t = await bootRefusing(err);
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    const result: any = await client.callTool({ name: tool, arguments: args });
 
-  expect(await toolRefusal(tool, args)).toBe(text);
-});
-
-// 管理MCP からは届かない: 削除の扉は無く、出元 repo の設定は確認が要り(ADR 0088)、使用中の checkout の確認は register が受け取る。
-// 種類が届いたときの返し方だけを言う
-it.each([
-  ["塞がっている削除", new DeletionBlockedError("agent", "tako", [{ code: "board_default" }]), 'agent "tako" cannot be deleted: it is the board\'s default'],
-  ["削除の確認", new DeletionConfirmationRequiredError("agent", "tako"), 'registry upstream error: deleting agent "tako" requires human confirmation'],
-  ["保存の後に送れなかったタスクブランチ", notSent, `registry upstream error: ${notSent.message}`],
-  ["保存と送りの後に確認できなかった ref", sendUnconfirmed, `registry upstream error: ${sendUnconfirmed.message}`],
-  ["register の外の使用中の checkout の確認", checkoutInUse, `registry upstream error: ${checkoutInUse.message}`],
-])("管理MCP: %s の返し方", async (_kind, err, text) => {
-  t = await bootRefusing(err);
-
-  expect(await toolRefusal("create_agent", agentArgs)).toBe(text);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe(text);
+  } finally {
+    await client.close();
+  }
 });
 
 // 着地先を提案できるときの文は tests/management-mcp.test.ts が言う
@@ -181,7 +134,7 @@ it("管理MCP: register は使用中の checkout の確認を立てて登録し�
     workspaceAdmin: {
       create: async (input) => {
         if (input.mode === "register" && input.confirm) return "/srv/reef";
-        throw checkoutInUse;
+        throw inUseWithWarning;
       },
     },
   });
@@ -196,14 +149,3 @@ it("管理MCP: register は使用中の checkout の確認を立てて登録し�
     await client.close();
   }
 });
-
-async function toolRefusal(name: string, args: Record<string, unknown>): Promise<string> {
-  const client = await managementMcpClient(t.baseUrl);
-  try {
-    const result: any = await client.callTool({ name, arguments: args });
-    expect(result.isError).toBe(true);
-    return result.content[0].text;
-  } finally {
-    await client.close();
-  }
-}
