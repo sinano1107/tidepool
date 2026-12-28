@@ -102,7 +102,7 @@ export function humanWorkLeft(read: WorkbenchRead): string[] {
   const others: string[] = [];
   let headLeft: string[] = [];
   const { items, reached } = workBeyondTarget(read, tip);
-  if (items.length === 0) return boardViewStatus(at, tip, read.verified).length > 0 ? [`it has uncommitted changes — commit them on ${target} or discard them`] : [];
+  if (items.length === 0) return boardViewStatus(at, { worktrees: [{ path: "", head: tip }], objectsFrom: read.verified, exclude: [] }).length > 0 ? [`it has uncommitted changes — commit them on ${target} or discard them`] : [];
   for (const item of items) {
     if (item.kind === "head") {
       const bring = item.sha === undefined || reached(item.sha) ? "" : ` and ${bringOntoIt(item.sha)}`;

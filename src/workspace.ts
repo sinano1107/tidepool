@@ -93,6 +93,8 @@ import {
   boardWriteWorktree,
   CheckoutHostError,
   CheckoutUnreadableError,
+  type ComparisonBases,
+  type ComparisonInput,
   type ConflictedPath,
   CopyBudget,
   CopyOverLimitError,
@@ -2073,15 +2075,16 @@ function linkedWorktreeRepairDetails(place: TaskCheckoutPlace, { origins, own }:
         }
         throw unreadable(read, "a linked worktree changed while the board was checking it");
       };
-      return [{ cwd, path, head, requireSamePath }];
+      return [{ path, head, requireSamePath }];
     });
     const linkedPaths = new Set(paths.values());
     const nestedRepos = new Set<string>();
-    for (const { cwd, path, head, requireSamePath } of worktrees) {
+    // ADR 0481 決定1: the linked HEAD can be outside the task tip's verified closure.
+    const bases: ComparisonBases = { worktrees, objectsFrom: own };
+    for (const [n, { path, requireSamePath }] of worktrees.entries()) {
       requireSamePath();
       try {
-        // ADR 0481 決定1: the linked HEAD can be outside the task tip's verified closure.
-        for (const repo of boardViewNestedRepos(cwd, head, own, read.deadline)) {
+        for (const repo of boardViewNestedRepos(checkout, bases, read.deadline, n)) {
           const full = `${path}/${repo}`;
           if (!linkedPaths.has(full)) nestedRepos.add(full);
         }
@@ -2109,9 +2112,18 @@ function worktreePathIdentity(checkout: string, path: string): string | undefine
   return entries.join("/");
 }
 
+/** ADR 0540 決定3: worker の `.git` を読む作り手 —— 比較の入力(GLOSSARY.md)のうち、除く path より先に決まる部分を検証済みの写しから作る。本体の
+ *  base は写した tip で、違うもの(差し替えた指示の tree、1段目の取り置きの各 worktree)と比べる経路は `worktrees` を渡す。 */
+const verifiedTipBases = ({ tip, verified }: Pick<VerifiedTip, "tip" | "verified">, worktrees: BaseWorktree[] = [{ path: "", head: tip }]): ComparisonBases => ({ worktrees, objectsFrom: verified });
+
+/** ADR 0540 決定2: 除く path を読んで `bases` を比較の入力にする —— 比べる直前に、値ごとに1回だけ呼ぶ。base が tip と違っても、除く path は写した
+ *  tip から導く。 */
+const withBoardViewExcludes = (db: Db, place: TaskCheckoutPlace, taskId: string, { tip, verified }: VerifiedTip, bases: ComparisonBases, onCopy = asThrown): ComparisonInput =>
+  ({ ...bases, exclude: boardViewExcludes(db, place, taskId, tip, verified, onCopy) });
+
 /** ADR 0494 決定1: 記録が持てない入れ子の repo —— checkout の根の見え方の候補から linked worktree を除いたもの(`withoutLinkedWorktrees`)。 */
-function unrecordableNestedRepos(place: TaskCheckoutPlace, { tip, verified }: VerifiedTip, onCopy = asThrown): string[] {
-  return withoutLinkedWorktrees(place, onCopy(() => boardViewNestedRepos(place.path, tip, verified)));
+function unrecordableNestedRepos(place: TaskCheckoutPlace, read: VerifiedTip, onCopy = asThrown): string[] {
+  return withoutLinkedWorktrees(place, onCopy(() => boardViewNestedRepos(place.path, verifiedTipBases(read))));
 }
 
 /** ADR 0494 決定1: 入れ子の repo の候補 `candidates`(checkout からの相対)のうち、checkout 自身の repo の linked worktree で実体が checkout の中に
@@ -2548,7 +2560,7 @@ function inspectWorkbenchTip<T>(
       }
       const branches = withNamed(() => otherTaskBranches(db, named, verified, tip, [...inputs.map(({ sha }) => sha), ...(otherTasks.alsoExcluded?.() ?? [])], otherTasks.range));
       if (branches.length > 0) throw new IntakeRefusedError(otherTasks.refusalFor(branches, at));
-      if (boardViewStatus(at, tip, verified).length > 0) {
+      if (boardViewStatus(at, { ...verifiedTipBases(read), exclude: [] }).length > 0) {
         throw new IntakeRefusedError(`the workbench at ${at} has uncommitted changes — commit or discard them, then ${again}.`);
       }
       // ADR 0371 決定5 / ADR 0362 決定2 / ADR 0365 決定2: 完了の門と同じ検査を、入力の tip のどれとも違う entry にだけ —— 比べる相手は fork 元
@@ -3769,8 +3781,8 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
     refuseWorkBeyondTaskBranch(place, read, branch, "pose_probe");
     const { tip, verified, budget } = read;
     const parent = git(room.path, "rev-parse", "--verify", exactProtectedBranchRef(room));
-    const exclude = boardViewExcludes(db, place, taskId, tip, verified);
-    return boardWriteTree(place.path, tip, verified, (tree, repo, repos) => {
+    const input = withBoardViewExcludes(db, place, taskId, read, verifiedTipBases(read));
+    return boardWriteTree(place.path, input, (tree, repo, repos) => {
       // ADR 0494 決定2: stage が外した記録が持てない入れ子の repo を、tree を使う前に拒む
       const nested = withoutLinkedWorktrees(place, repos);
       if (nested.length > 0) throw new DomainError(describeRefusal({ axis: "nested_repo", paths: nested }, "pose_probe"));
@@ -3798,7 +3810,7 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
       const ref = keepAroundRef(head);
       boardRefWriter(db, room, { reason: "interview_room_copy", taskId, at: now })(ref, head, () => git(room.path, "update-ref", ref, head));
       return head;
-    }, exclude, budget);
+    }, budget);
   }, latestPickupBoardRefs(db, taskId));
 }
 
@@ -5621,13 +5633,14 @@ function taskCheckoutRemnants(checkout: string, isTracked: (path: string) => boo
 /** task の checkout の worktree を、worker の tip に対して盤面の view だけで読む(ADR 0356 決定3)。view は tip を写して検証した写しを借りる
  *  (ADR 0412 決定1)。運ばない path は除く。ADR 0463 決定2: 盤面が指示の file を置き換えた review の checkout(ADR 0448 決定5)は、置き換えた
  *  tree と比べる —— 盤面の書いたものは残り物に数えず、worker がその path に書いたものは数える。置き換えの版は tip の履歴にあるので写しが持つ。 */
-function taskCheckoutChanges(db: Db, place: TaskCheckoutPlace, taskId: string, { tip, verified }: VerifiedTip, onCopy = asThrown): WorktreeChange[] {
+function taskCheckoutChanges(db: Db, place: TaskCheckoutPlace, taskId: string, read: VerifiedTip, onCopy = asThrown): WorktreeChange[] {
+  const { tip, verified } = read;
   const replacement = latestEventOfTask(db, taskId, "review_instruction_replacement")?.payload;
   const head = replacement?.checkout === place.path && replacement.tip === tip
     ? onCopy(() => withBoardGit(verified, (view) => view(["commit-tree", writeTreeWithInstructionVersions(view, tip, replacement.versions), "-p", tip, "-m", "instruction replacement"]).trim()))
     : tip;
-  const exclude = boardViewExcludes(db, place, taskId, tip, verified, onCopy);
-  return onCopy(() => boardViewStatus(place.path, head, verified, exclude));
+  const input = withBoardViewExcludes(db, place, taskId, read, verifiedTipBases(read, [{ path: "", head }]), onCopy);
+  return onCopy(() => boardViewStatus(place.path, input));
 }
 
 const wipMarker = (task: Task): string => `WIP: task ${task.id}`;
@@ -6118,9 +6131,9 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       // ADR 0398 決定1: ref が進んでいても、checkout を消す前に共通の閉包が名前の場所で読めることを確かめる。
       ensureCarriedWhole(namedPlace, subject, { own: verified, tip: head, description: "the task checkout HEAD" });
     }
-    const exclude = boardViewExcludes(db, place, task.id, head, verified, onCopy);
+    const input = withBoardViewExcludes(db, place, task.id, read, verifiedTipBases(read), onCopy);
     const headTree = onCopy(() => workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`));
-    const candidate = boardWriteTree(place.path, head, verified, (tree, repo, repos): string | undefined => {
+    const candidate = boardWriteTree(place.path, input, (tree, repo, repos): string | undefined => {
       nested = uncarryable(nestedUnreadable, () => withoutLinkedWorktrees(place, repos));
       if (!canAdvance) {
         // ADR 0481 決定4: ref を書いた後に止まった解放は、同じ HEAD と tree の WIP をもう積まない。
@@ -6151,13 +6164,13 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       // ADR 0388 決定1 / ADR 0367 Status 追記: staging repo の自前の store で確かめの対象を数える。
       carryIntoNamed(namedPlace, subject, { source: repo, ref: "HEAD", own: repo, tip: wip, staged: true, description: "the WIP commit" });
       return wip;
-    }, exclude, read.budget.forThrowaway(), onCopy);
+    }, read.budget.forThrowaway(), onCopy);
     const refused = candidate === undefined || candidate === namedTip ? undefined : releaseRefusedWork(db, namedPlace, task, now, candidate);
     // ADR 0494 決定3: 入れ子の repo があれば task/<id> を動かさず作業を丸ごと取り置く —— view は入れ子を外すので、tree が HEAD と同じに見える
     // 枝でも中身は checkout にしか無い。書く候補があれば作業はブランチの上にある
     if (nested.length > 0) return keep({ onBranch: candidate !== undefined, refused });
     // ADR 0511 決定2: 運ぶ WIP の親は HEAD —— 書き手は linked worktree を stage しない
-    if (candidate !== undefined && !refused) return { tip: candidate, bases: { fromCheckout: () => [{ path: "", head }] } };
+    if (candidate !== undefined && !refused) return { tip: candidate, bases: { fromCheckout: () => input.worktrees } };
     return keep(refused && { onBranch: true, refused });
   }, boardRefs);
 }
@@ -6765,44 +6778,44 @@ function stageKept(
   db: Db,
   place: TaskCheckoutPlace,
   task: Task,
-  { tip, verified, own, budget }: VerifiedTip,
+  tipRead: VerifiedTip,
   origins: CheckoutOrigins,
   roots: Omit<WrittenKeptRef, "ref">[],
   inside: (LinkedWorktree & { path: string })[],
-  /** ADR 0511 決定2: 入れ子の worktree の項目を判じる base(`firstStageBases`)。 */
-  bases: BaseWorktree[],
+  /** 本体と、`inside` の順の linked worktree(`firstStageBases`)。 */
+  worktrees: BaseWorktree[],
   prefix: string,
   /** ADR 0494 決定3: 入れ子の worktree の項目の ref。 */
   nestedRef: string,
 ): { refs: WrittenKeptRef[]; nestedRepos: string[] } {
+  const { tip, verified, own, budget } = tipRead;
   const read = untrustedRead(untrustedTaskCheckout(place));
   const heads = [origins.head.sha, ...origins.worktrees.map(({ head }) => head.sha)].filter((sha) => sha !== undefined);
   const wanted = [...new Set([...roots.map(({ sha }) => sha), ...heads])];
   if (wanted.length > 0) indexStrictly(read, own, verified, wanted, [tip]);
   // ADR 0360 決定1 / ADR 0069: 本体の worktree と同じく、盤面が隠した設定と残骸は運ばない
   const onCopy = onTipCopy(place.path);
-  const exclude = boardViewExcludes(db, place, task.id, origins.head.sha ?? tip, verified, onCopy);
+  const input = withBoardViewExcludes(db, place, task.id, tipRead, verifiedTipBases(tipRead, worktrees), onCopy);
   const wips: Omit<WrittenKeptRef, "ref">[] = [];
   const candidates: string[] = [];
-  const stage = (cwd: string, head: string | undefined, holds: string, path: string) => {
-    const wip = boardWriteTree(cwd, head, verified, (tree, repo, repos) => {
+  for (const [n, { path, head }] of input.worktrees.entries()) {
+    const holds = n === 0 ? "the worktree's uncommitted changes" : `the linked worktree ${inside[n - 1]!.name}'s uncommitted changes`;
+    const wip = boardWriteTree(place.path, input, (tree, repo, repos) => {
       // ADR 0494 決定1・3: 各段の stage が外した入れ子の repo を、checkout からの相対で1つの入れ子の worktree の項目に集める
       candidates.push(...repos.map((nested) => (path ? `${path}/${nested}` : nested)));
       if (tree === onCopy(() => (head === undefined ? emptyTree(repo) : workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`)))) return undefined;
       const commit = commitStagedTree(repo, tree, head, wipSubject(task));
       indexStrictly(read, repo, verified, [commit], head === undefined ? [] : [head]);
       return commit;
-    }, exclude, budget, onCopy);
+    }, budget, onCopy, n);
     if (wip !== undefined) wips.push({ sha: wip, holds, ...(origins.worktrees.length > 0 && { worktree_paths: [path] }) });
-  };
-  stage(place.path, origins.head.sha, "the worktree's uncommitted changes", "");
-  for (const { name, dir, head, path } of inside) stage(dir, head, `the linked worktree ${name}'s uncommitted changes`, path);
+  }
   const nested = withoutLinkedWorktrees(place, candidates);
   const refs = [...roots, ...wips].map((kept, n) => ({ ...kept, ref: `${prefix}${n}` }));
   let nestedRepos: string[] = [];
   if (nested.length > 0) {
     // ADR 0494 決定3・4: 入れ子の worktree は履歴の無い1つの commit —— stage も commit も取り置きの段の1つの上限の中。本文は取った path(やり直しが読む)
-    refs.push(boardWriteNestedTrees(place.path, bases, nested, verified, read.deadline, (tree, repo, repos) => {
+    refs.push(boardWriteNestedTrees(place.path, input.worktrees, nested, verified, read.deadline, (tree, repo, repos) => {
       nestedRepos = repos;
       const holds = nestedWorktreeHolds(repos);
       const commit = commitStagedTree(repo, tree, undefined, nestedWorktreeMessage(repos), read.deadline);

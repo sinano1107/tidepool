@@ -9,6 +9,7 @@ import { completeTask, getTask, listChildren, pickupTask, registerFailureQuestio
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
 import { acceptWorkerTip, commitRoomCopy, NamedPlaceFetchError, redoOwedReleases, releaseWorkspace, removeReleasedTaskCheckoutsOn } from "../src/workspace.js";
 import { damageCarriedBlob, interceptGit, namingMissing, packingAt, stallCarriedVerification } from "./carried-verification-fixture.js";
+import { comparisonInput } from "./comparison-input-fixture.js";
 import {
   api,
   bootTidepool,
@@ -128,12 +129,12 @@ it("root の .gitignore が FIFO なら view の status と退避の add -A は�
   const head = git(ws.path, "rev-parse", "HEAD");
   const fifo = mkfifo(join(ws.path, ".gitignore"));
 
-  const status = thrown(() => boardViewStatus(ws.path, head, ws.path));
+  const status = thrown(() => boardViewStatus(ws.path, comparisonInput(ws.path, head)));
   expect(status).toBeInstanceOf(WorkerTreeGitTimeoutError);
   expect(status).toMatchObject({ subcommand: "ls-files", timeoutMs: 1000 });
   await expectNoReader(fifo);
 
-  const stash = thrown(() => boardWriteTree(ws.path, head, ws.path, () => undefined, [], new CopyBudget()));
+  const stash = thrown(() => boardWriteTree(ws.path, comparisonInput(ws.path, head), () => undefined, new CopyBudget()));
   expect(stash).toBeInstanceOf(WorkerTreeGitTimeoutError);
   expect(stash).toMatchObject({ subcommand: "ls-files", timeoutMs: 1000 });
   await expectNoReader(fifo);
@@ -706,7 +707,7 @@ it("特別でない tracked な path の FIFO では git は即座に落ち、wo
   const head = git(ws.path, "rev-parse", "HEAD");
   mkfifo(join(ws.path, "README.md"));
 
-  const failure = thrown(() => boardWriteTree(ws.path, head, ws.path, () => undefined, [], new CopyBudget()));
+  const failure = thrown(() => boardWriteTree(ws.path, comparisonInput(ws.path, head), () => undefined, new CopyBudget()));
   expect(failure).not.toBeInstanceOf(WorkerTreeGitTimeoutError);
   expect(failure).toBeInstanceOf(CheckoutUnreadableError);
   expect(failure).toMatchObject({ cause: { status: expect.any(Number) } });

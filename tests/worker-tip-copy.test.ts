@@ -7,6 +7,7 @@ import { listEvents } from "../src/events.js";
 import { boardWriteTree, CheckoutHostError, CheckoutUnreadableError, CopyBudget, CopyOverLimitError } from "../src/git.js";
 import { completeTask, getTask, interviewRoomPath, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import { acceptWorkerTip, commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, recordedInterviewRoom, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { comparisonInput } from "./comparison-input-fixture.js";
 import {
   api,
   bootTidepool,
@@ -553,7 +554,7 @@ it("UTF-8 でない名前の file も stage の見積もりに数える(ADR 0477
   const head = git(path, "-c", "user.name=w", "-c", "user.email=w@example.com", "commit-tree", tree, "-m", "a name that is not UTF-8");
   fsHook.sizedPath = name;
 
-  expect(() => boardWriteTree(path, head, path, () => undefined, [], new CopyBudget())).toThrow(CopyOverLimitError);
+  expect(() => boardWriteTree(path, comparisonInput(path, head), () => undefined, new CopyBudget())).toThrow(CopyOverLimitError);
 });
 
 // APFS は UTF-8 でない名前を拒む
@@ -561,5 +562,5 @@ it.runIf(process.platform === "linux")("worktree に在る UTF-8 でない名前
   const { path } = await makeWorkspace("non-utf8-file");
   writeFileSync(Buffer.concat([Buffer.from(`${path}/`), Buffer.from([0x62, 0xff, 0x67])]), Buffer.alloc(3 * 1024 ** 2, 1));
 
-  expect(() => boardWriteTree(path, git(path, "rev-parse", "HEAD"), path, () => undefined, [], new CopyBudget(1024 ** 2))).toThrow(CopyOverLimitError);
+  expect(() => boardWriteTree(path, comparisonInput(path, git(path, "rev-parse", "HEAD")), () => undefined, new CopyBudget(1024 ** 2))).toThrow(CopyOverLimitError);
 });
