@@ -4626,7 +4626,8 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     translatable: e.payload.kind !== "completion_reported" || !TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null,
     workspace: e.workspace ?? null
   }));
-  const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped" || t.status === "held" && t.awaiting_issue_version).map((t) => ({
+  const heldReason = (t) => [t.awaiting_issue_version && "issue version awaits approval", t.awaiting_kept_work && "kept work awaits an answer"].filter(Boolean).join(", ") || void 0;
+  const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped" || t.status === "held" && heldReason(t)).map((t) => ({
     id: t.id,
     title: liveTitle(t),
     assignee: t.assignee ?? void 0,
@@ -4634,11 +4635,11 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     risk: !!t.risk_flag,
     blocked: t.status === "blocked",
     // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
-    // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question による held(理由つき)。
+    // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question か取り置きの question による held(理由つき)。
     // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
     skipped: t.status === "skipped",
     skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : waitingOnText(t.waiting_on),
-    heldReason: t.status === "held" && t.awaiting_issue_version ? "issue version awaits approval" : void 0,
+    heldReason: heldReason(t),
     frontInserted: RECENT_FRONTS.has(t.id),
     flash: RECENT_FRONTS.has(t.id)
   }));

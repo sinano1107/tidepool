@@ -385,20 +385,22 @@ function mapData(
   // no longer re-derived from the board here. derived-blocked rows keep their
   // sort_key position (the slot skips them until the children finish), so they
   // stay visible — hiding them would make the displayed order lie about where a
-  // drag actually lands. held rows stay out, except one held by an issue version approval question: it shows as held with that
-  // reason, since no other row says what the slot is waiting on.
+  // drag actually lands. held rows stay out, except one held by an issue version approval question or a kept-work question: it
+  // shows as held with that reason (both when both hold it), since no other row says what the slot is waiting on.
+  const heldReason = (t: WireContract['GET /api/queue']['tasks'][number]) =>
+    [t.awaiting_issue_version && 'issue version awaits approval', t.awaiting_kept_work && 'kept work awaits an answer'].filter(Boolean).join(', ') || undefined;
   const queue: QueueScreenTask[] = queueEnvelope.tasks
-    .filter((t) => t.status === 'todo' || t.status === 'blocked' || t.status === 'skipped' || (t.status === 'held' && t.awaiting_issue_version))
+    .filter((t) => t.status === 'todo' || t.status === 'blocked' || t.status === 'skipped' || (t.status === 'held' && heldReason(t)))
     .map((t) => ({
       id: t.id, title: liveTitle(t), assignee: t.assignee ?? undefined,
       assigneeIcon: t.assignee ? icons[t.assignee] : undefined, risk: !!t.risk_flag,
       blocked: t.status === 'blocked',
       // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
-      // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question による held(理由つき)。
+      // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question か取り置きの question による held(理由つき)。
       // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
       skipped: t.status === 'skipped',
       skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : waitingOnText(t.waiting_on),
-      heldReason: t.status === 'held' && t.awaiting_issue_version ? 'issue version awaits approval' : undefined,
+      heldReason: heldReason(t),
       frontInserted: RECENT_FRONTS.has(t.id), flash: RECENT_FRONTS.has(t.id),
     }));
   const openChildren: Record<string, number> = {};

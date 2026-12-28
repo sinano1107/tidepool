@@ -6076,6 +6076,8 @@ export type BoardTask = Omit<Task, "status" | "question_proposal" | keyof Passed
   blocking_root?: BlockingRoot;
   /** この行を held にしている issue の版の承認 question と、それが付いた issue-backed task(ADR 0458 決定5)。キューの行だけが持つ。 */
   awaiting_issue_version?: { task_id: string; question_id: string };
+  /** この行を held にしている取り置きの question と、それが付いた task(ADR 0481 決定5)。キューの行だけが持つ。 */
+  awaiting_kept_work?: { task_id: string; question_id: string };
 };
 
 /** Who registered `taskId` — its own `task_registered` event's worker id.
@@ -6394,6 +6396,10 @@ export function listQueue(
   /** issue 展開の一時的失敗が続く間(ADR 0328 決定7): GitHub を読む task を skipped に見せる。`nextSlotTask` と同じ引数。 */
   excludeGitHubReading = false,
 ): BoardTask[] {
+  // the held row names the question it waits on —— read off the same held set
+  const heldByQuestionSql = (column: "question_issue_version" | "question_kept_pickup") =>
+    `(SELECT json_object('task_id', q.parent_id, 'question_id', q.id) FROM held_ids h JOIN tasks q ON q.id = h.question_id
+         WHERE h.id = tasks.id AND q.${column} IS NOT NULL ORDER BY q.sort_key LIMIT 1)`;
   const rows = boardRows(
     db,
     `WHEN status = 'todo' AND type <> 'question' AND (${stoppedSql("tasks")} OR ${gitHubReadingSql("tasks")}) THEN 'skipped'`,
@@ -6404,15 +6410,20 @@ export function listQueue(
       },
     ],
     undefined,
-    // ADR 0458 決定5: the held row names the issue version approval question it waits on —— read off the same held set
-    `, (SELECT json_object('task_id', q.parent_id, 'question_id', q.id) FROM held_ids h JOIN tasks q ON q.id = h.question_id
-         WHERE h.id = tasks.id AND q.question_issue_version IS NOT NULL ORDER BY q.sort_key LIMIT 1) AS awaiting_issue_version`,
-  ) as Array<BoardRow & { awaiting_issue_version: string | null }>;
+    // ADR 0458 決定5 / ADR 0481 決定5: a row held by both kinds of question names both
+    `, ${heldByQuestionSql("question_issue_version")} AS awaiting_issue_version, ${heldByQuestionSql("question_kept_pickup")} AS awaiting_kept_work`,
+  ) as Array<BoardRow & { awaiting_issue_version: string | null; awaiting_kept_work: string | null }>;
   return rows
     .filter((row) => row.assignee !== HUMAN_ACTOR_ID)
-    .map(({ awaiting_issue_version, ...row }) => {
+    .map(({ awaiting_issue_version, awaiting_kept_work, ...row }) => {
       const task = toBoardTask(db, row);
-      if (task.status === "held") return awaiting_issue_version === null ? task : { ...task, awaiting_issue_version: JSON.parse(awaiting_issue_version) };
+      if (task.status === "held") {
+        return {
+          ...task,
+          ...(awaiting_issue_version !== null && { awaiting_issue_version: JSON.parse(awaiting_issue_version) }),
+          ...(awaiting_kept_work !== null && { awaiting_kept_work: JSON.parse(awaiting_kept_work) }),
+        };
+      }
       // ADR 0413 決定3: 資源単位で既に skipped の行(保存された status は todo)も、塞ぐ根の理由を持つ
       if (task.status !== "todo" && task.status !== "skipped") return task;
       const blocking_root = blockingRootOf?.(task);

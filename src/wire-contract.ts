@@ -138,6 +138,8 @@ export interface QueueTask {
   blocking_root?: { task_id: string; pr_number: number; kind: "pr_closed" | "landing_ended" };
   /** キューの行だけ: この行を held にしている issue の版の承認 question と、それが付いた issue-backed task(ADR 0458 決定5)。 */
   awaiting_issue_version?: { task_id: string; question_id: string };
+  /** キューの行だけ: この行を held にしている取り置きの question と、それが付いた task(ADR 0481 決定5)。 */
+  awaiting_kept_work?: { task_id: string; question_id: string };
   /** キューの行・your-tasks の行・task 詳細: この task の issue か、まだ始まっていない祖先の issue が待っている相手(ADR 0528 決定4・8)。待たなければ欄が無い。 */
   waiting_on?: WaitedFor[];
 }
