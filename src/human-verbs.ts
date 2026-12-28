@@ -76,6 +76,7 @@ import {
   DO_NOT_RUN_TASK,
   endSentence,
   GIVE_UP_THE_LOST_REFS,
+  openAllotmentStop,
   openQuarantineQuestion,
   parseAllotmentStopValue,
   parseSkillInjectionPairValue,
@@ -184,6 +185,7 @@ import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, tea
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
+import { retriedOnce } from "./unobserved.js";
 import { type PendingReclaim, recordHumanStop, type StopSession } from "./watchdog.js";
 import { hasWorkspaceField } from "./webui-rules.js";
 import type { SettledMark } from "./wire-contract.js";
@@ -876,6 +878,13 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     if (result.status === "unauthorized") quarantineCliAuthForProvider(deps.db, provider, clock.now(), result.reason);
     throw new DomainError(`${row} still cannot run: ${result.reason}`);
   };
+  // ADR 0537 決定3: 受理の検査も観測不能なら1回撃ち直す。1回目の間に取り分の停止が開いたら撃ち直さない —— 回答の前から開いていた停止は、
+  // この検査が当たったものではないので妨げない。`harnessContainment` が開いているかは見ない —— それへの回答では答えている
+  // question がそれで、`containment` への回答の検査(容器の前提検査と人間面の自己検査)は、それを立てる Codex の Board call の口を通らない
+  const recheckContainment = (subject: string, check: ContainmentCheck) => {
+    const alreadyStopped = openAllotmentStop(deps.db) !== undefined;
+    return retriedOnce(subject, check, () => alreadyStopped || openAllotmentStop(deps.db) === undefined);
+  };
   // workspace の検査の失敗は、どれも理由を人間へ返す回答の拒否である。ADR 0485 決定3: 理由(解放した checkout を消せない fs の失敗など)が
   // 名指す task の checkout の在り処は伏せる —— どの task のものかは理由から分からないので、盤面のどの task のものも
   const refuseOnError = async <T>(check: () => T | Promise<T>): Promise<T> => {
@@ -1193,7 +1202,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     }),
     ...(containment && {
       containment: async () => {
-        const capability = await containment();
+        const capability = await recheckContainment("containment", containment);
         if (!capability.available) {
           throw new DomainError(
             `worker containment is still not established: ${capability.reason}`,
@@ -1352,14 +1361,14 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     ...(harnessContainment && {
       harnessContainment: async (value) => {
         const harness = value as Harness;
-        const capability = await harnessContainment(harness);
+        const capability = await recheckContainment(`harnessContainment ${harness}`, () => harnessContainment(harness));
         if (!capability.available) {
           throw new DomainError(
             `${harness} Harness containment is still not established: ${capability.reason}`,
           );
         }
         if (harness !== "claude-code") return;
-        // ADR 0473 決定3: gate が外れたままの再開を通さない。安い検査が通った後にだけ model のターンを払う
+        // ADR 0473 決定3: gate が外れたままの再開を通さない。安い検査が通った後にだけ model のターンを払う(観測不能でも撃ち直さない)
         const { nestedDiscoveryProbe } = deps;
         if (!nestedDiscoveryProbe) throw new DomainError(`${harness} Harness containment cannot be verified: the nested-discovery probe is not wired`);
         const probe = await nestedDiscoveryProbe();

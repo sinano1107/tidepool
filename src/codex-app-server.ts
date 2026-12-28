@@ -6,6 +6,7 @@ import { cliAuthStop } from "./cli-auth.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { ResourceStop } from "./events.js";
 import { QUIETLY, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
+import { NoAnswerError } from "./unobserved.js";
 import { workerBaseEnv } from "./worker.js";
 
 export const CODEX_APP_SERVER_VERSION = "codex-cli 0.174.0";
@@ -276,7 +277,7 @@ function codexVersionMismatch(observed: string | null, pinned = CODEX_APP_SERVER
   return observed === pinned ? null : `expected ${pinned}, observed ${observed ?? "unavailable"}`;
 }
 
-/** Board call の口の門が使う版の照合(読めなければ投げ、口が不一致に倒す)。 */
+/** Board call の口の門が使う版の照合。読めなければ投げ、口が観測不能か不成立に倒す(ADR 0537 決定2・8)。 */
 export async function checkCodexCliVersion(readVersion: () => Promise<string>): Promise<ContainmentCapability> {
   const reason = codexVersionMismatch((await readVersion()).trim());
   return reason === null ? { available: true } : { available: false, reason };
@@ -349,7 +350,7 @@ function parseResponses(stdout: string): Map<number, JsonRpcOutcome> {
 /** 失敗した要求は理由ごと投げる —— どの id が無言だったかが reason から読めるようにする。 */
 function resultOf(responses: Map<number, JsonRpcOutcome>, id: number, method: string): unknown {
   const outcome = responses.get(id);
-  if (!outcome) throw new Error(`${method} returned no response`);
+  if (!outcome) throw new NoAnswerError(`${method} returned no response`);
   if ("error" in outcome) throw new Error(`${method} failed: ${outcome.error}`);
   return outcome.result;
 }
@@ -392,8 +393,11 @@ export async function callAppServer(
     until: respondedTo([1, ...ids]),
   });
   const failed = commandFailure(observed);
-  if (failed) throw new Error(`app-server call failed: ${failed}`);
+  // ADR 0537 決定2: exit code の無い失敗は、口が答えを返さなかったか signal での終了 —— 設定の拒否は exit code を持つ
+  if (failed) throw new (observed.exitCode === null ? NoAnswerError : Error)(`app-server call failed: ${failed}`);
   const responses = parseResponses(observed.stdout);
+  // 要求の無い起動(review の設定の検査)では、この答えだけが App Server の応答である(ADR 0537 決定2)
+  resultOf(responses, 1, "initialize");
   return requests.map((request, index) => resultOf(responses, ids[index]!, request.method));
 }
 

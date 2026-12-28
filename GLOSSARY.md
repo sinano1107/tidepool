@@ -866,6 +866,10 @@ remote-backed な workspace のタスクブランチが GitHub 上で置かれ�
 
 オーケストレーター — decompose を専門性とする普通の agent(ADR 0017 の線: 専門性が定義の差として現れる正当なケース) — を根とする、assignable_to グラフの部分木の**導出ビュー**。独立したエンティティではなく、新しい正本を持たない — 「誰が誰に振れるか」の正本は assignable_to のみであり、下階層のオーケストレーターは配下のうち自身も decompose 専門で自分の assignable_to を持つ agent として自然に表現される(2026-07-22 の grilling、issue #84)。チーム(委譲の木)は場所(workspace)と直交し、複数 workspace を跨いでよい — agent がどこで走れるかを絞っていた別軸の制約 `allowed_workspaces` は削除され、別の workspace への分解は承認を経る(ADR 0384)。ただし `parent_id` の木そのものは同じ workspace に閉じ、workspace を跨ぐ委譲は、計画の work を分解元に持つ根で表す(付帯子の下からの越境は委譲でなく文脈だけ)(Decompose 参照、2026-11-19 の grilling、issue #1796 / ADR 0384)。委譲はすべて盤面経由なので、チームの実際の稼働(呼び出しグラフ)は追加機構なしで監査可能。
 
+## 完了の門(Completion gate)
+
+worker が work の完了を出したときに、盤面が `done` の前に掛ける検査。worker の tip を判じ、通った tip だけをタスクブランチに書く。書いた後も、未 commit の変更があれば拒み、信頼できない指示の file があれば承認 question で止める —— タスクブランチに書かれたことは、完了したことを意味しない。拒むものの内訳は Slot-release tree rule の「完了は例外である」の段にある。conflict を人間に託す引き渡しは tip の判定を共有するが、完了の門ではない。人間の完了の扉は、比べる起点の違う別の検査を持つ(2026-12-28 の grilling、issue #5043)。
+
 ## Completion report(完了報告)
 
 完了を出すときに書く結果 —— 完了基準に対して何ができたか、または到達した所見・判断。盤面が一律に強制しうる唯一の完了の記録で(必須にする扉は `complete_task` と `complete_interview`、任意は RCA・meta-review の verb とタスクブランチを持たない人間の task)、書いた後は変えない。読み手は盤面のコード(判断ログ・history の completion 行・帰責・振り返り・記憶の case)と人間面。統合レビューと監査では盤面が findings から合成する。完了を出すことと task が完了することは別の事実で、完了の門が止めれば完了報告は task の完了より先に、止められた session の中で書かれる —— task の完了を盤面が後から通しても、完了報告を書いたのは出した主体のままである(2026-12-06 の grilling、issue #4342 / ADR 0466)。報告の後に盤面が成果物を変えたら(完了の門の revert and continue)、その事実は完了報告に付いて回る。完了報告が task の成果として届くところへは必ず一緒に届く。報告そのものは変えない(2026-12-06 の grilling、issue #4350 / ADR 0466 決定9)。PR の決着(PR outcome)や Interview の outcome とは別物(2026-12-02 の grilling、issue #4141 / ADR 0453 —— 旧・handoff doc の outcome 欄)。
