@@ -117,6 +117,7 @@ import {
   LeftoverWorkspaceStateError,
   LiveCheckoutSignalsError,
   NotAGitRepositoryError,
+  OrphanCheckoutMismatchError,
   ProtectedBranchMissingError,
   RelativeClonePathError,
   WorkspaceAlreadyPublishedError,
@@ -174,6 +175,8 @@ function registryToolError(err: unknown) {
     err instanceof RepoAccessMissingError ||
     err instanceof RepoCredentialError ||
     err instanceof NotAGitRepositoryError ||
+    // ADR 0087 決定5: 帯域外で片付けるか register モードで拾えば通る
+    err instanceof OrphanCheckoutMismatchError ||
     err instanceof RelativeClonePathError ||
     err instanceof BoardNamedProtectedBranchError ||
     err instanceof LeftoverWorkspaceStateError ||

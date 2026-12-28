@@ -15,6 +15,7 @@ import {
   GitHubIdentityMissingError,
   LeftoverWorkspaceStateError,
   LiveCheckoutSignalsError,
+  OrphanCheckoutMismatchError,
   type PublishWorkspaceInput,
   type UpdateWorkspaceInput,
   updateWorkspace,
@@ -518,6 +519,7 @@ it("管理MCP はWebUIと同じregistry失敗をtool errorへ変換する(issue 
         if (input.name === "leftover") throw new LeftoverWorkspaceStateError(input.name, "Put the entry back");
         if (input.name === "credential") throw new RepoCredentialError("the repository https://github.com/a/b carries a credential in its URL.");
         if (input.name === "shallow") throw new ShallowRepositoryError("/work/shallow");
+        if (input.name === "orphan") throw new OrphanCheckoutMismatchError("/work/orphan", "its 'origin' is absent, expected a/b");
         throw new Error("registry remote unavailable");
       },
       update: async () => {
@@ -604,6 +606,16 @@ it("管理MCP はWebUIと同じregistry失敗をtool errorへ変換する(issue 
     expect(shallow.isError).toBe(true);
     expect(shallow.content[0].text).toContain("git fetch --unshallow");
     expect(shallow.content[0].text).not.toContain("registry upstream error");
+
+    // ADR 0087 決定5: 整合しない孤児 checkout は register で拾うか帯域外で片付ければ通る —— 盤面の故障に畳まない
+    const orphan: any = await client.callTool({
+      name: "create_workspace",
+      arguments: { name: "orphan", mode: "clone", repo: "https://github.com/a/b" },
+    });
+    expect(orphan.isError).toBe(true);
+    expect(orphan.content[0].text).toBe(
+      "/work/orphan already holds a checkout that does not match this creation (its 'origin' is absent, expected a/b) — register it with the register mode, or move it aside by hand",
+    );
 
     // ADR 0427 決定3: 読めない ref は扉の拒否で、直すのは手元の checkout —— 盤面の故障に畳まない
     const unreadableRef: any = await client.callTool({
