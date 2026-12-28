@@ -27,9 +27,9 @@ import {
 } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import {
+  acceptWorkerTip,
   boardRefWriter,
   quarantineWorkspace,
-  recordTaskCheckoutTip,
   refreshProtectedBranch,
   releaseWorkspace,
   stampTaskRecord,
@@ -713,7 +713,7 @@ it("open PR への push をまたぐ session は盤面の push を違反に数�
   git(place.path, "tag", "worker-created-tag");
   git(workspace.path, "tag", "out-of-band-tag");
   // 修理の tip は盤面が口を通して名前の場所へ引く(完了の門の前半と同じ手、ADR 0356 決定3)
-  recordTaskCheckoutTip(db, place, task.id, clock.now());
+  acceptWorkerTip(db, place, task.id, clock.now(), "completion_gate");
 
   // ADR 0370 決定1: 名前の場所の帯域外の tag は、解放を待たず収束の比較が止める
   await expect(convergeOn(landing, task.id)).resolves.toMatchObject({ kind: "quarantined" });

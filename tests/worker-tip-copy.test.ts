@@ -6,7 +6,8 @@ import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { boardWriteTree, CheckoutHostError, CheckoutUnreadableError, CopyBudget, CopyOverLimitError } from "../src/git.js";
 import { completeTask, getTask, interviewRoomPath, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
-import { commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, recordedInterviewRoom, recordTaskCheckoutTip, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, recordedInterviewRoom, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { comparisonInput } from "./comparison-input-fixture.js";
 import {
   api,
   bootTidepool,
@@ -135,7 +136,7 @@ it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の
   commitWork(place.path, "work.txt", "work\n");
   const blob = await pointers[form](place.path, `task/${task.id}`);
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(CheckoutUnreadableError);
+  expect(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate")).toThrow(CheckoutUnreadableError);
   expect(inNamed(named, blob)).toBe(false);
 });
 
@@ -177,7 +178,7 @@ it.each(["commit", "gc"])("正当な worker の tip は今日どおり記録に�
     expect(existsSync(join(place.path, ".git", "refs", "heads", "task", task.id))).toBe(false);
   }
 
-  expect(recordTaskCheckoutTip(db, place, task.id, NOW)).toBe(tip);
+  expect(acceptWorkerTip(db, place, task.id, NOW, "completion_gate").tip).toBe(tip);
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(tip);
   expect(git(named.path, "show", `task/${task.id}:more.txt`)).toBe("more");
 });
@@ -243,7 +244,7 @@ it.each([
   renameSync(dir, moved);
   symlinkSync(moved, dir);
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(CheckoutUnreadableError);
+  expect(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate")).toThrow(CheckoutUnreadableError);
   expect(inNamed(named, tip)).toBe(false);
 });
 
@@ -267,7 +268,7 @@ it.skipIf(process.platform !== "linux")("Linux では途中の dir が lstat の
     symlinkSync(join(outside.path, ".git", "objects", outside.blob.slice(0, 2)), dir);
   };
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(/resolves outside the task checkout/);
+  expect(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate")).toThrow(/resolves outside the task checkout/);
   expect(inNamed(named, outside.blob)).toBe(false);
 });
 
@@ -308,7 +309,7 @@ it("work の tip が名前の場所にあるだけで自分の branch の閉包�
   const before = git(named.path, "rev-parse", `task/${task.id}`);
   git(place.path, "update-ref", `refs/heads/task/${task.id}`, forgedCommit(place.path, elsewhere));
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(CheckoutUnreadableError);
+  expect(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate")).toThrow(CheckoutUnreadableError);
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(before);
 });
 
@@ -384,7 +385,7 @@ it("運んだ後の確かめが tmp の容量切れで落ちれば写しの host
   );
   vi.stubEnv("PATH", `${shim}:${process.env.PATH}`);
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(CheckoutHostError);
+  expect(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate")).toThrow(CheckoutHostError);
 });
 
 it("pack の 0 の連なりは写しで穴にしても byte が保たれ、tip は記録に着く(core.compression=0、ADR 0364 決定3)", async () => {
@@ -395,7 +396,7 @@ it("pack の 0 の連なりは写しで穴にしても byte が保たれ、tip �
   git(place.path, "-c", "pack.compression=0", "repack", "-a", "-d", "-l", "-q");
   const tip = git(place.path, "rev-parse", "HEAD");
 
-  expect(recordTaskCheckoutTip(db, place, task.id, NOW)).toBe(tip);
+  expect(acceptWorkerTip(db, place, task.id, NOW, "completion_gate").tip).toBe(tip);
   expect(git(named.path, "cat-file", "-s", `${tip}:zeros.bin`)).toBe(String(4 << 20));
 });
 
@@ -433,7 +434,7 @@ it.each([
 
   let failure: unknown;
   try {
-    recordTaskCheckoutTip(db, place, task.id, NOW);
+    acceptWorkerTip(db, place, task.id, NOW, "completion_gate");
   } catch (err) {
     failure = err;
   }
@@ -448,7 +449,7 @@ it("名前の場所の objects に書けない tip の記録は fetch の失敗�
   const thaw = freezeObjects(named.path);
   let failure: unknown;
   try {
-    recordTaskCheckoutTip(db, place, task.id, NOW);
+    acceptWorkerTip(db, place, task.id, NOW, "completion_gate");
   } catch (err) {
     failure = err;
   } finally {
@@ -553,7 +554,7 @@ it("UTF-8 でない名前の file も stage の見積もりに数える(ADR 0477
   const head = git(path, "-c", "user.name=w", "-c", "user.email=w@example.com", "commit-tree", tree, "-m", "a name that is not UTF-8");
   fsHook.sizedPath = name;
 
-  expect(() => boardWriteTree(path, head, path, () => undefined, [], new CopyBudget())).toThrow(CopyOverLimitError);
+  expect(() => boardWriteTree(path, comparisonInput(path, head), () => undefined, new CopyBudget())).toThrow(CopyOverLimitError);
 });
 
 // APFS は UTF-8 でない名前を拒む
@@ -561,5 +562,5 @@ it.runIf(process.platform === "linux")("worktree に在る UTF-8 でない名前
   const { path } = await makeWorkspace("non-utf8-file");
   writeFileSync(Buffer.concat([Buffer.from(`${path}/`), Buffer.from([0x62, 0xff, 0x67])]), Buffer.alloc(3 * 1024 ** 2, 1));
 
-  expect(() => boardWriteTree(path, git(path, "rev-parse", "HEAD"), path, () => undefined, [], new CopyBudget(1024 ** 2))).toThrow(CopyOverLimitError);
+  expect(() => boardWriteTree(path, comparisonInput(path, git(path, "rev-parse", "HEAD")), () => undefined, new CopyBudget(1024 ** 2))).toThrow(CopyOverLimitError);
 });

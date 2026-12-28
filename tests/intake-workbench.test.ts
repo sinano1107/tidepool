@@ -14,12 +14,12 @@ import { loadRegistryOrStop } from "../src/registry-unreadable.js";
 import { cancelTaskDirectly, getTask, listBoard, nextSlotTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import {
+  acceptWorkerTip,
   holdsBaseline,
   openHumanContentWorkbench,
   openIntakeQuestionId,
   outsideCommitsStop,
   quarantineWorkspace,
-  recordTaskCheckoutTip,
   releaseWorkspace,
   stopContainmentPair,
   takeWorkspaceInFlightKey,
@@ -90,7 +90,7 @@ async function completedWork(b: Board, file: string, parent?: Task): Promise<Tas
   const place = await prepareAtPickup(b.db, b.ws, task, { now: b.clock.now() });
   appendEvent(b.db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: b.clock.now() });
   commitWork(place.path, file, `${file}\n`);
-  completeAtGate(b.db, task, recordTaskCheckoutTip(b.db, place, task.id, b.clock.now()), b.clock.now());
+  completeAtGate(b.db, task, acceptWorkerTip(b.db, place, task.id, b.clock.now(), "completion_gate").tip, b.clock.now());
   return getTask(b.db, task.id)!;
 }
 

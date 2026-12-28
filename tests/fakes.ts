@@ -2259,6 +2259,17 @@ export const syntheticRefusalLine = (id: string, category?: string | null) => ({
 export const boardCallStream = (result: object) =>
   [JSON.stringify({ type: "system", subtype: "init" }), JSON.stringify({ type: "result", ...result })].join("\n");
 
+/** API の失敗で終わった走行の stream-json: 失敗の種類 `error` を持つ `<synthetic>` の assistant 行と result 行。欄は 2.1.355 の実測(#394)——
+ *  ログインなし・更新の拒否・期限切れ・空の token はどれも `authentication_failed` と null で、行の形に差は無い。 */
+export const cliFailureStream = (error: string, api_error_status: number | null, usage: object = {}) =>
+  `${[
+    { type: "system", subtype: "init" },
+    { type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text: "…" }] }, parent_tool_use_id: null, error },
+    { type: "result", subtype: "success", is_error: true, api_error_status, terminal_reason: "api_error", result: "…", ...usage },
+  ]
+    .map((line) => JSON.stringify(line))
+    .join("\n")}\n`;
+
 /** model turn を立てる probe の4つの envelope(成功・401・行の拒否・envelope 無し)を `[exitCode, envelope]` で(ADR 0299 決定3・4) */
 export const PROBE_ENVELOPES: Array<[number, object | null]> = [
   [0, { ...CLI_ENVELOPE_USAGE, is_error: false, result: "OK" }],
@@ -2269,7 +2280,7 @@ export const PROBE_ENVELOPES: Array<[number, object | null]> = [
 /** PROBE_ENVELOPES の1つを返す probe の command */
 export const probeCommand = (exitCode: number, envelope: object | null) => async () => ({
   exitCode,
-  stdout: envelope === null ? "not json" : JSON.stringify(envelope),
+  stdout: envelope === null ? "not json" : boardCallStream(envelope),
 });
 
 /** CLI_ENVELOPE_USAGE を盤面の usage の形で */

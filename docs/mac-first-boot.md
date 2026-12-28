@@ -349,16 +349,16 @@ holding the board back; the reason it is stuck is printed in the terminal runnin
 
 ## Keeping the VM's login alive
 
-The VM's `claude` login refreshes itself while the board keeps calling out, so a board you leave
-running stays logged in. Its refresh token expires after 30 days unused, so a board stopped for
-that long comes back to a dead login. The board is built to surface that as a question about the
-Claude login rather than to stop silently (ADR 0100): log in again from the Mac with
+The VM's `claude` login has an expiry date, so leaving the board running does not keep it logged in
+for good. Seven days before that date the board asks a question titled `Claude login expires soon`.
+If the login expires anyway, the board stops picking up tasks for agents that run on Claude and asks a question
+titled `anthropic authentication is unavailable`. For either one, log in again from the Mac with
 
 ```bash
 limactl shell tidepool -- bash -lc 'claude auth login'
 ```
 
-and answer that question.
+and answer that question. The board does not need a restart.
 
 ## Logging Codex in
 

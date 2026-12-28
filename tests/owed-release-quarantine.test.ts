@@ -10,7 +10,7 @@ import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, listChildren, pickupTask, registerTask, returnToQueue } from "../src/tasks.js";
 import { registerRcaReview } from "../src/triage.js";
 import { workbenchPath } from "../src/workbench.js";
-import { recordTaskCheckoutTip, redoOwedReleases, releaseWorkspace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
+import { acceptWorkerTip, redoOwedReleases, releaseWorkspace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { answerQuestionViaWebui, checkoutOf, commitWork, completeAtGate, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, tempDirSync } from "./harness.js";
 import { failureQuestionOf, keptQuestions } from "./kept-work-fixture.js";
@@ -168,7 +168,7 @@ async function completedChildOfOwedParent(file: string, mergeBack = false) {
   const source = `task/${child.id}`;
   const checkout = await prepareAtPickup(b.db, b.ws, child, { now: b.now, workspacesBaseDir: b.workspacesDir });
   commitWork(checkout.path, file, "child\n");
-  const childTip = recordTaskCheckoutTip(b.db, checkout, child.id, b.now);
+  const childTip = acceptWorkerTip(b.db, checkout, child.id, b.now, "completion_gate").tip;
   completeAtGate(b.db, child, childTip, b.now, "deckhand");
   releaseWorkspace(b.db, checkout, child, b.now, mergeBack, undefined, undefined, true);
   // 後始末が突く収束の書く先の pass(ADR 0492 決定4)

@@ -13,7 +13,7 @@ import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, completeInterview, completeTask, getTask, listBoard, listChildren, logDecision, pickupTask, registerTask } from "../src/tasks.js";
 import { type Tier, tierIdOf } from "../src/tier.js";
-import { recordTaskCheckoutTip, releaseWorkspace, stampTaskRecord, taskRunPlace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
+import { acceptWorkerTip, releaseWorkspace, stampTaskRecord, taskRunPlace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { FakeClock, fakeContainers, healthyOpenai, listedOpenaiModels, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { bundledObjection, completeAtGate, executionSetting, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, POSED_HEAD, poseAccepted, QUIET_EXIT, REPORT_ONLY_COMPLETION, settleReview, tempDirSync, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
@@ -357,7 +357,7 @@ function finish(b: ScheduledBoard, taskId: string) {
   // workspace 付きの pickup は task の checkout を開く。完了の tip と解放も記録してから slot を空ける(ADR 0359 決定1・2、ADR 0369 決定7)。
   const task = getTask(b.db, taskId)!;
   const place = b.workspace && taskRunPlace(b.db, task, b.workspace);
-  accept(b, taskId, place && recordTaskCheckoutTip(b.db, place, taskId, b.clock.now()));
+  accept(b, taskId, place && acceptWorkerTip(b.db, place, taskId, b.clock.now(), "completion_gate").tip);
   if (place) releaseWorkspace(b.db, place, task, b.clock.now(), true, undefined, undefined, true);
   for (const review of listBoard(b.db).filter((r) => r.meta_review_subject && r.status === "todo")) completeReview(b, review.id);
   b.slot.release();

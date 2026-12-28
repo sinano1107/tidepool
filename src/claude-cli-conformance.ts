@@ -20,7 +20,7 @@ import {
   readToolSurface,
   skillEnumerationSpec,
 } from "./claude-worker.js";
-import type { ModelProbe, ModelProbeResult } from "./cli-auth.js";
+import type { CliAuthCheck, ModelProbe, ModelProbeResult } from "./cli-auth.js";
 import type { WorkerProfile } from "./codex-worker.js";
 import { SEED_EXECUTION_SETTINGS } from "./execution-setting.js";
 import { LANGUAGE_AND_OUTPUT_STYLE_PINNED, type WorkerSessionSettings } from "./sandbox.js";
@@ -144,6 +144,10 @@ export interface ConformanceObservations {
   languageShot: (shape: "worker" | "board call") => Promise<string>;
   /** 存在しない model id での行の probe の判定。 */
   unknownModel: () => Promise<ModelProbeResult>;
+  /** ログインの無い使い捨ての `HOME` で撃った認証 probe の判定(ADR 0542 決定1)。model は呼ばれない。 */
+  loggedOut: CliAuthCheck;
+  /** 作り物のログイン情報を置いた使い捨ての `HOME` での、ログインの期限の読み(ADR 0542 決定2)。model は呼ばれない。 */
+  loginExpiry: () => Promise<Date | undefined>;
   /** 使用量画面の合成済みテキスト(`checkUsage` の答え)。 */
   usageScreen: () => Promise<string | null>;
   /** 下書きの client の1回。解決すれば client 自身の読みが通った。 */
@@ -712,6 +716,23 @@ const SURFACES: Surface[] = [
     async (obs) => {
       const result = await obs.unknownModel();
       return { pass: result.status === "refused", detail: result.status === "runs" ? "runs" : `${result.status}: ${result.reason}` };
+    },
+  ],
+  // ADR 0542 決定1・2: 失敗の種類も `loginExpiresAt` も文書に無い CLI の欄 —— 版上げで消えると、検知と事前警告が黙って効かなくなる
+  [
+    "no login → authentication failure",
+    async (obs) => {
+      const result = await obs.loggedOut();
+      return { pass: result.status === "unauthorized", detail: result.status === "authenticated" ? "authenticated" : `${result.status}: ${result.reason}` };
+    },
+  ],
+  [
+    "login expiry",
+    async (obs) => {
+      const expiresAt = await obs.loginExpiry();
+      return expiresAt
+        ? { pass: true, detail: `\`claude auth status\` reports ${expiresAt.toISOString()}` }
+        : { pass: false, detail: "`claude auth status` reports no readable `loginExpiresAt` for a planted login" };
     },
   ],
   [

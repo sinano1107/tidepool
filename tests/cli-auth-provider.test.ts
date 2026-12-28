@@ -7,13 +7,15 @@ import { quarantineCliAuthForProvider } from "../src/cli-auth.js";
 import { openDb } from "../src/db.js";
 import { openQuarantineValues } from "../src/quarantine.js";
 import { listBoard } from "../src/tasks.js";
-import { BOARD_CALL_USAGE, PROBE_ENVELOPES, probeCommand } from "./fakes.js";
+import { BOARD_CALL_USAGE, boardCallStream, PROBE_ENVELOPES, probeCommand } from "./fakes.js";
 import { quarantineQuestion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 /** ADR 0098 / issue #454: 401 の Provider 帰属は spawn/call 時の事実で決まり、
  *  失効した Provider を喋る agent の pickup だけが止まる。 */
 describe("quarantineCliAuthForProvider(issue #454 / ADR 0098)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it("moonshot の 401 は、その provider 名を背負った1択の Confirmation question を Tidepool 名義で立て、盤面全体は止まらない", () => {
     const db = openDb(":memory:");
     quarantineCliAuthForProvider(db, "moonshot", new Date(0));
@@ -49,8 +51,25 @@ describe("quarantineCliAuthForProvider(issue #454 / ADR 0098)", () => {
       "anthropic authentication is unavailable — pickup of anthropic-speaking agents is stopped",
     );
     expect(question).toBeDefined();
-    expect(question?.purpose).toContain("claude setup-token");
     expect(boardHalts(db)).toEqual([]);
+  });
+
+  const LOGIN_STEP =
+    "On the machine the board runs on (inside the VM, if it runs in one), run `claude auth login` as the user the board runs as. No restart is needed.";
+  const TOKEN_STEP =
+    "Run `claude setup-token`, update `CLAUDE_CODE_OAUTH_TOKEN` where the board's environment sets it (`/etc/default/tidepool` on a resident host), and restart the board.";
+  it.each([
+    ["無ければ `claude auth login`", undefined, LOGIN_STEP, TOKEN_STEP],
+    ["空文字なら `claude auth login`", "", LOGIN_STEP, TOKEN_STEP],
+    ["あれば `claude setup-token`", "sk-ant-oat01-test", TOKEN_STEP, LOGIN_STEP],
+  ])("anthropic の修理の手順は盤面の env の長期 token の有無で1つに決まる: %s(ADR 0542 決定3)", (_, token, shown, hidden) => {
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", token);
+    const db = openDb(":memory:");
+    quarantineCliAuthForProvider(db, "anthropic", new Date(0));
+
+    const purpose = quarantineQuestion(db, "providerAuth", "anthropic")?.purpose;
+    expect(purpose).toContain(shown);
+    expect(purpose).not.toContain(hidden);
   });
 
   it("providerAuth の開いた値は資源単位の quarantine 中の provider だけを返す", () => {
@@ -77,7 +96,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     const keyFile = await keyFileWith("sk-moonshot-test-key");
     const unauthorized = createMoonshotCliAuthCheck(keyFile, async () => ({
       exitCode: 1,
-      stdout: JSON.stringify({
+      stdout: boardCallStream({
         is_error: true,
         api_error_status: 401,
         result: "Failed to authenticate. API Error: 401 Invalid bearer token",
@@ -87,7 +106,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
 
     const authenticated = createMoonshotCliAuthCheck(keyFile, async () => ({
       exitCode: 0,
-      stdout: JSON.stringify({ is_error: false, result: "OK" }),
+      stdout: boardCallStream({ is_error: false, result: "OK" }),
     }));
     await expect(authenticated()).resolves.toEqual({ status: "authenticated" });
   });
@@ -99,7 +118,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     let observed: { args: string[]; env: NodeJS.ProcessEnv } | undefined;
     const check = createMoonshotCliAuthCheck(keyFile, async (_command, args, options) => {
       observed = { args, env: options.env };
-      return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+      return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
     });
 
     await check();
@@ -117,7 +136,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     let observedEnv: NodeJS.ProcessEnv | undefined;
     const check = createMoonshotCliAuthCheck(keyFile, async (_command, _args, options) => {
       observedEnv = options.env;
-      return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+      return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
     });
 
     await check();
@@ -130,7 +149,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     let observedArgs: string[] = [];
     const check = createMoonshotCliAuthCheck(keyFile, async (_command, args) => {
       observedArgs = args;
-      return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+      return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
     });
 
     await check();
@@ -160,7 +179,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     let calls = 0;
     const check = createMoonshotCliAuthCheck(missing, async () => {
       calls += 1;
-      return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+      return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
     });
 
     const result = await check();

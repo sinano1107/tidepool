@@ -30,9 +30,11 @@ import type { CliAuthCheck, ModelProbe } from "../src/cli-auth.js";
 import type { Clock } from "../src/clock.js";
 import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-server.js";
 import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
-import type { CompletionInput, CompletionRecords, TreeContextField } from "../src/completion-records.js";
+import { gateWorkerCompletion } from "../src/completion-gate.js";
+import type { CompletionInput, TreeContextField } from "../src/completion-records.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
+import { DomainError } from "../src/domain-error.js";
 import type { DraftClient } from "../src/draft.js";
 import { appendEvent, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, type Judgment, latestEventOfTask, listEvents, type ReadCheckout } from "../src/events.js";
 import { applyExecutionSettingsChange, type ExecutionSetting, matchesRowKey, readExecutionSettings } from "../src/execution-setting.js";
@@ -106,6 +108,7 @@ import { startWatchdog, type WatchdogConfig } from "../src/watchdog.js";
 import type { WorkerAdapter, WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import type { WorkerMcpReachabilityProbe } from "../src/worker-mcp-reachability.js";
 import {
+  acceptWorkerTip,
   announceHeadRepo,
   assertRememberedHeadRepo,
   boardRefWriter,
@@ -117,7 +120,6 @@ import {
   type RefWriteCause,
   type RunPlace,
   recordedInterviewRoom,
-  recordTaskCheckoutTip,
   releaseWorkspace,
   resolveExecutionWorkspace,
   resolveWorkspacesBaseDir,
@@ -398,6 +400,8 @@ export interface BootOptions {
   cliAuth?: CliAuthCheck;
   /** ADR 0075: optional token expiry used only for advance warning. */
   cliAuthExpiresAt?: Date;
+  /** ADR 0542 決定2: when the CLI's `/login` expires. Absent → never asked. */
+  claudeLoginExpiry?: ServerOptions["claudeLoginExpiry"];
   /** 盤面自身の状態パスと、boot 一斉検査の対象(ADR 0040 / issue #149)。
    *  Absent → 守る状態パスを持たない盤面(既定): テスト盤面は実プロセスの env を
    *  持たないので、重なりガードそのものを駆動するテストだけが渡す。 */
@@ -518,6 +522,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     registryAvailability: options.registryAvailability,
     cliAuth: options.cliAuth,
     cliAuthExpiresAt: options.cliAuthExpiresAt,
+    claudeLoginExpiry: options.claudeLoginExpiry,
     githubAuth: options.githubAuth,
     githubTokenFile: options.githubTokenFile,
     boardState: options.boardState,
@@ -1150,7 +1155,7 @@ function rememberNamedPlace(db: Db, workspace: WorkspaceConfig): void {
   namedPlaces.set(db, places);
 }
 
-/** setup のみ: work を完了させる。タスクブランチを持てば、完了の門が通したのと同じく記録の tip を持たせる(ADR 0478 決定5)—— fixture が置いた
+/** setup のみ: 完了の門を通らずに、work の完了の記録だけを作る。タスクブランチを持てば、門が通したのと同じく記録の tip を持たせる(ADR 0478 決定5)—— fixture が置いた
  *  名前の場所に `task/<id>` が在ればその今の値(名前の場所で直に commit した内容が門を通った内容として運ばれる)、無ければ作ったときの sha
  *  (git を持たない記録だけの fixture)。持たなければ普段の `completeTask`。 */
 export function completeOnTaskBranch(db: Db, task: Task, actorId: string, now: Date, input: CompletionInput = WORK_COMPLETION, origin: EventOrigin = "worker"): Task {
@@ -1240,10 +1245,42 @@ export async function prepareAtPickup(
   return taskCheckoutPath(db, task.id) !== undefined ? taskRunPlace(db, task, board.real ?? workspace) : { ...workspace, reads: [] };
 }
 
-/** 完了の門の記録と view(ADR 0412 決定4): worker の tip を記録し、同じ写しで未コミットの path を読む —— `complete_task` の門が名前の場所の
- *  検査の後に読むもの。 */
+/** setup のみ: 完了の門を通さずに、worker の checkout の `task/<id>` の tip を名前の場所の同じブランチへ直接置き、その sha を返す —— 門が拒むか
+ *  止める状態と、門の掛からない task の準備に使う(ADR 0539 決定1)。ref は盤面の書き手で書く —— 基準の比較が帯域外の書き込みと読まない。 */
+export function placeUngatedTip(db: Db, place: RunPlace, taskId: string): string {
+  const named = place.namedPlace;
+  if (named === undefined) throw new Error(`task ${taskId} does not run in a task checkout (${place.path})`);
+  const ref = `refs/heads/task/${taskId}`;
+  const tip = git(place.path, "rev-parse", ref);
+  git(named.path, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", place.path, ref);
+  boardRefWriter(db, named, SETUP_REF_WRITE)(ref, tip, () => git(named.path, "update-ref", ref, tip));
+  return tip;
+}
+
+/** 書く口が完了の tip と一緒に返す、未 commit の path(ADR 0412 決定4)。 */
 export const completionTreePaths = (db: Db, place: RunPlace, taskId: string): string[] =>
-  recordTaskCheckoutTip(db, place, taskId, SETUP_REF_WRITE.at, (_tip, changedPaths) => changedPaths());
+  acceptWorkerTip(db, place, taskId, SETUP_REF_WRITE.at, "completion_gate").uncommitted;
+
+/** 書く口がブランチ外の作業で完了を拒んだ文の、`- ` で始まる行すべて(ADR 0481 決定3)—— 項目の行と、linked worktree の中の入れ子の repo の
+ *  path の行。受理すれば空。ほかの拒否と失敗はそのまま投げる。 */
+export function beyondBranchRefusal(db: Db, place: RunPlace, taskId: string, now: Date): string[] {
+  try {
+    acceptWorkerTip(db, place, taskId, now, "completion_gate");
+    return [];
+  } catch (err) {
+    if (!(err instanceof DomainError && err.message.startsWith("your work is not all on your task branch "))) throw err;
+    return err.message.split("\n").filter((line) => line.startsWith("- ")).map((line) => line.slice(2));
+  }
+}
+
+/** 完了の門の module を通して完了する。門が解き手を cancel するか、承認 question で止めれば落ちる。 */
+export function completeThroughGate(db: Db, place: RunPlace, task: Task, now: Date): Task {
+  if (place.namedPlace === undefined) throw new Error(`task ${task.id} does not run in a task checkout (${place.path})`);
+  gateWorkerCompletion(db, place, task, "worker", () => now, () => new Set())(WORK_COMPLETION, now);
+  const done = getTask(db, task.id)!;
+  if (done.status !== "done") throw new Error(`the completion gate left task ${task.id} ${done.status}`);
+  return done;
+}
 
 /** setup のみ: `workspace` に盤面の基準の行を残す —— 基準の行を持つ workspace が引けないか違反している間、行の無い名前の最初の撮りは
  *  止まる(ADR 0373 決定13)。拾う task は scheduler が拾わないよう登録と同じ同期区間で取り消してから、準備と解放だけを通す。 */
@@ -2350,11 +2387,11 @@ export function boardAdvancesTaskBranch(db: Db, ws: WorkspaceConfig, taskId: str
   return moved;
 }
 
-/** setup: worker の完了の門の形で完了させる —— `tip`(門が `task/<id>` に着けた値、`recordTaskCheckoutTip` の戻り値)を記録の tip として
- *  完了の記録に持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は `task/<id>` へ運ばずに取り置く(ADR 0478 決定6、ADR 0485 決定1)。`gated` は門が判じて記録に載せる欄。 */
-export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker", gated: Pick<CompletionRecords, "resolution_review"> = {}): Task {
+/** setup のみ: 完了の門を通らずに、門が通した完了と同じ形の完了の記録だけを作る —— `tip`(`task/<id>` に着いた値。`acceptWorkerTip` か
+ *  `placeUngatedTip` の答え)を記録の tip として持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は `task/<id>` へ運ばずに取り置く(ADR 0478 決定6、ADR 0485 決定1)。 */
+export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker"): Task {
   const current = getTask(db, task.id)!;
-  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip, ...gated }, actorId, now, "worker");
+  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip }, actorId, now, "worker");
 }
 
 /** setup のみ: 旧版の盤面が書いた完了 —— 完了の記録が記録の tip を持たない(ADR 0478 決定6)。今の完了の出口はタスクブランチを持つ work を

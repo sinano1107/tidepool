@@ -14,6 +14,7 @@ import { Slot } from "../src/slot.js";
 import { assertCompletable, cancelTaskDirectly, completeTask, fillEmptyWorkspace, finishTask, getTask, listChildren, logDecision, pickupTask, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import { SpawnWithheldSectionsMismatchError } from "../src/withheld-sections.js";
 import {
+  acceptWorkerTip,
   CheckoutHostError,
   holdsBaseline,
   openInterviewRoom,
@@ -23,7 +24,6 @@ import {
   prepareWithheldSections,
   RefsMovedError,
   type RunPlace,
-  recordTaskCheckoutTip,
   releaseWorkspace,
   runPlaceReadPaths,
   stampTaskRecord,
@@ -31,7 +31,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completeThroughGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, placeUngatedTip, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -413,8 +413,7 @@ it("assume-unchanged の変更と info/exclude で隠した untracked は解放�
   writeFileSync(join(place.path, ".git", "info", "exclude"), "excluded.txt\n");
   writeFileSync(join(place.path, "excluded.txt"), "hidden by info/exclude\n");
   writeFileSync(join(place.path, "ignored.txt"), "declared ignored\n");
-  // 完了の門(tip を引いてから読む)は隠した2つを名指す
-  recordTaskCheckoutTip(db, place, task.id, NOW);
+  // 完了の門は隠した2つを名指す
   expect(completionTreePaths(db, place, task.id).sort()).toEqual(["README.md", "excluded.txt"]);
 
   releaseWorkspace(db, place, task, NOW);
@@ -580,14 +579,14 @@ it("名前の場所の ref を書けなければ完了の門は拒み、lock を
   const lock = join(named.path, ".git", "refs", "heads", "task", `${child.id}.lock`);
   writeFileSync(lock, "");
 
-  expect(() => recordTaskCheckoutTip(db, place, child.id, NOW)).toThrow(/cannot lock ref/);
+  expect(() => acceptWorkerTip(db, place, child.id, NOW, "completion_gate")).toThrow(/cannot lock ref/);
   expect(git(named.path, "ls-tree", "--name-only", `task/${child.id}`)).not.toContain("child.txt");
   expect(getTask(db, child.id)?.status).toBe("in_progress");
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(existsSync(join(place.path, ".git"))).toBe(true);
 
   rmSync(lock);
-  completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, NOW), NOW);
+  completeAtGate(db, child, acceptWorkerTip(db, place, child.id, NOW, "completion_gate").tip, NOW);
   releaseWorkspace(db, place, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
   deliverMergeBacksNow(db, named, NOW);
   expect(git(named.path, "show", `task/${parent.id}:child.txt`)).toBe("child");
@@ -618,11 +617,11 @@ it("完了の門をやり直すと、先に引いた commit ではなく現在�
   const { named, task, place, branch } = await pickedUp("task-checkout-gate-rewind");
   const base = git(place.path, "rev-parse", "HEAD");
   commitWork(place.path, "first-attempt.txt", "superseded\n");
-  recordTaskCheckoutTip(db, place, task.id, NOW);
+  acceptWorkerTip(db, place, task.id, NOW, "completion_gate");
   expect(git(named.path, "rev-parse", branch)).toBe(git(place.path, "rev-parse", "HEAD"));
 
   git(place.path, "reset", "--hard", base);
-  recordTaskCheckoutTip(db, place, task.id, NOW);
+  acceptWorkerTip(db, place, task.id, NOW, "completion_gate");
 
   expect(git(named.path, "rev-parse", branch)).toBe(base);
 });
@@ -635,7 +634,7 @@ it("完了の門は人間が進めた名前の場所のタスクブランチを�
   const humanTip = git(named.path, "rev-parse", "HEAD");
   git(named.path, "switch", "main");
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(RefsMovedError);
+  expect(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate")).toThrow(RefsMovedError);
 
   expect(git(named.path, "rev-parse", ref)).toBe(humanTip);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
@@ -648,7 +647,7 @@ it("基準の行が無いと完了の門はタスクブランチを書かずに�
   commitWork(place.path, "worker.txt", "worker work\n");
   db.exec("DELETE FROM workspace_state");
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(RefsMovedError);
+  expect(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate")).toThrow(RefsMovedError);
   expect(git(named.path, "rev-parse", branch)).toBe(before);
 });
 
@@ -659,7 +658,7 @@ it("完了の門は同じ SHA を指す symbolic ref を通じて別のブラン
   commitWork(place.path, "worker.txt", "worker work\n");
   git(named.path, "symbolic-ref", ref, "refs/heads/main");
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(RefsMovedError);
+  expect(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate")).toThrow(RefsMovedError);
 
   expect(git(named.path, "symbolic-ref", ref)).toBe("refs/heads/main");
   expect(git(named.path, "rev-parse", "main")).toBe(before);
@@ -894,7 +893,7 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
   expect(git(childPlace.path, "rev-parse", "HEAD")).toBe(parentTip);
   commitWork(childPlace.path, "child.txt", "child\n");
   // 完了の門が tip を名前の場所へ引く(`gateWorkerCompletion` の前半)
-  completeAtGate(db, child, recordTaskCheckoutTip(db, childPlace, child.id, NOW), NOW);
+  completeAtGate(db, child, acceptWorkerTip(db, childPlace, child.id, NOW, "completion_gate").tip, NOW);
   releaseWorkspace(db, childPlace, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
   deliverMergeBacksNow(db, named, NOW);
   const advanced = git(named.path, "rev-parse", `task/${parent.id}`);
@@ -907,12 +906,9 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
 /** task の checkout の差分の始点(ADR 0457 決定3)—— 無ければ undefined。 */
 const diffStart = (checkout: string): string | undefined => git(checkout, "for-each-ref", "--format=%(objectname)", "refs/board/diff-start") || undefined;
 
-/** 完了の門と同じ順の完了 —— tip を名前の場所へ引き、門が判じた fork 元を完了の記録に凍らせ(`gateWorkerCompletion`)、後始末が突く収束の
- *  書く先の pass で帰り先へ運ぶ。 */
+/** 完了の門(`gateWorkerCompletion`)を通した完了 —— 解放し、後始末が突く収束の書く先の pass で帰り先へ運ぶ。 */
 function completeAndReturn(place: RunPlace, task: Task): void {
-  const { forkSource, tip } = recordTaskCheckoutTip(db, place, task.id, NOW, (tip) => ({ forkSource: taskDiff(db, place.namedPlace!, task, () => NOW, tip).forkSource, tip }));
-  finishTask(db, task, { ...assertCompletable(db, task, WORK_COMPLETION), fork_source: forkSource, recorded_tip: tip }, "worker", NOW, "worker");
-  releaseWorkspace(db, place, getTask(db, task.id)!, NOW, true, undefined, undefined, true);
+  releaseWorkspace(db, place, completeThroughGate(db, place, task, NOW), NOW, true, undefined, undefined, true);
   deliverMergeBacksNow(db, place.namedPlace!, NOW);
 }
 
@@ -985,7 +981,7 @@ it("完了の後に子孫の merge back が task/<id> を進めても、完了�
 it("fork 元と履歴を共有しない tip の work の checkout は、差分の始点の ref を持たず、無い理由を記録する(ADR 0457 決定3・4)", async () => {
   const { named, task, place } = await pickedUp("task-diff-no-shared-history");
   git(place.path, "reset", "--hard", git(place.path, "commit-tree", git(place.path, "rev-parse", "HEAD^{tree}"), "-m", "orphan"));
-  recordTaskCheckoutTip(db, place, task.id, NOW);
+  placeUngatedTip(db, place, task.id);
   releaseWorkspace(db, place, task, NOW);
 
   const resumed = await prepareAtPickup(db, named, getTask(db, task.id)!);

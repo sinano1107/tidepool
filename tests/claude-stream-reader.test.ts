@@ -218,3 +218,20 @@ it("Claude の読み手は全ての結果の行の拒否を、同じ呼び出し
     result([]),
   ])).toEqual([{ subject: "node -e 1" }, { subject: "npm test" }]);
 });
+
+const syntheticLine = (error?: string, parent: string | null = null) => ({ type: "assistant", parent_tool_use_id: parent, message: { model: "<synthetic>", content: [] }, ...(error && { error }) });
+const FAILED_WITHOUT_STATUS = { type: "result", subtype: "success", is_error: true, api_error_status: null };
+
+it.each([
+  ["最後の合成の行が authentication_failed", [syntheticLine("server_error"), syntheticLine("authentication_failed"), FAILED_WITHOUT_STATUS], true],
+  ["後の合成の行が別の種類", [syntheticLine("authentication_failed"), syntheticLine("server_error"), FAILED_WITHOUT_STATUS], false],
+  ["後の合成の行に種類が無い", [syntheticLine("authentication_failed"), syntheticLine(), FAILED_WITHOUT_STATUS], false],
+  ["途中の api_retry の行だけ", [{ type: "system", subtype: "api_retry", error: "authentication_failed" }, FAILED_WITHOUT_STATUS], false],
+  ["subagent の合成の行だけ", [syntheticLine("authentication_failed", "agent-1"), FAILED_WITHOUT_STATUS], false],
+  ["result の行が無い", [syntheticLine("authentication_failed")], false],
+] as const)("Claude の読み手は認証失敗の種類を root の最後の合成の行だけから読む: %s(ADR 0542 決定1)", (_, lines, failed) => {
+  const observed = claudeStreamObservation();
+  for (const line of lines) observeClaudeLine(observed, line);
+
+  expect(observed.cliAuthFailed).toBe(failed);
+});

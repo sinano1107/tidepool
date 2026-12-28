@@ -43,6 +43,7 @@ import {
 } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import {
+  acceptWorkerTip,
   dropWorkspaceState,
   holdsBaseline,
   localLandingCommit,
@@ -51,7 +52,6 @@ import {
   openHumanContentWorkbench,
   openIntakeQuestionId,
   quarantineWorkspace,
-  recordTaskCheckoutTip,
   refreshProtectedBranch,
   releaseWorkspace,
   takeWorkspaceInFlightKey,
@@ -1002,7 +1002,7 @@ it("merge back された子を持つ task の local 着地は、作業台で mer
   const child = attachUnsettledChild(c.db, c.clock, c.work.id);
   const place = await prepareAtPickup(c.db, c.workspace, child);
   commitWork(place.path, "child.txt", "from the child\n");
-  finish(c.db, c.clock, child, recordTaskCheckoutTip(c.db, place, child.id, c.clock.now()));
+  finish(c.db, c.clock, child, acceptWorkerTip(c.db, place, child.id, c.clock.now(), "completion_gate").tip);
   releaseWorkspace(c.db, place, getTask(c.db, child.id)!, c.clock.now(), true);
   deliverMergeBacksNow(c.db, c.workspace, c.clock.now());
   await expect(c.answer()).rejects.toThrow(c.refused());
@@ -1557,7 +1557,7 @@ async function settleAttachedChild(
   if (!repair) return completeOnTaskBranch(board, child, "tako", clock.now());
   const place = await prepareAtPickup(board, workspace, child);
   commitWork(place.path, `${repair}.txt`, "fixed\n");
-  const settled = completeAtGate(board, child, recordTaskCheckoutTip(board, place, child.id, clock.now()), clock.now(), "tako");
+  const settled = completeAtGate(board, child, acceptWorkerTip(board, place, child.id, clock.now(), "completion_gate").tip, clock.now(), "tako");
   releaseWorkspace(board, place, settled, clock.now(), true, undefined, undefined, true);
   return settled;
 }

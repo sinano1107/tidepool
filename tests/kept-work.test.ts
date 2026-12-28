@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { Operation } from "../src/beyond-branch.js";
+import { describeBeyondBranch, type Operation } from "../src/beyond-branch.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, keptNestedWorktreeRef, latestEventOfTask, listEvents } from "../src/events.js";
 import { gitWithInput } from "../src/git.js";
@@ -31,10 +31,11 @@ import {
 } from "../src/tasks.js";
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { recordHumanStop } from "../src/watchdog.js";
-import { commitRoomCopy, discardHeldCheckout, openInterviewRoom, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { acceptWorkerTip, commitRoomCopy, discardHeldCheckout, openInterviewRoom, quarantineWorkspace, type RunPlace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, unusedLanding } from "./fakes.js";
 import {
   answerQuestionViaWebui,
+  beyondBranchRefusal,
   commitWork,
   decomposeTaskViaWorker,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -45,6 +46,7 @@ import {
   makeWorkspace,
   pickedInterviewRoot,
   pickUpInterviewRoot,
+  placeUngatedTip,
   poseAccepted,
   prepareAtPickup,
   quarantineQuestion,
@@ -145,7 +147,7 @@ function leaveSideBranch(s: Session): string {
 type Session = Awaited<ReturnType<typeof runningSession>>;
 
 /** 名前の場所のタスクブランチを worker の今の tip にする(完了の門の記録の手)。 */
-const record = (s: Session) => recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
+const record = (s: Session) => acceptWorkerTip(s.db, s.place, s.task.id, s.clock.now(), "completion_gate");
 
 /** 取り置きの行(#3259 の表): checkout に作業を置き、取り置きの ref から辿れるべき object と、WIP に載るべき file を返す。 */
 const KEEP_ROWS: Record<string, (s: Session) => { reach: string[]; wip?: { file: string; body: string; parent: string | null }; operation?: Operation }> = {
@@ -370,7 +372,8 @@ it("continue の後の checkout は取り置きの ref を持ち、名前と値�
   git(s.place.path, "switch", s.branch);
   const resumed = await continueKeptWork(s);
   const ref = `${s.prefix}0`;
-  const inspect = () => recordTaskCheckoutTip(s.db, resumed.place, s.task.id, s.clock.now(), (_tip, _paths, items) => items);
+  const inspect = () => beyondBranchRefusal(s.db, resumed.place, s.task.id, s.clock.now());
+  const pointsAt = (name: string, value: string) => [describeBeyondBranch({ kind: "ref", ref: name, sha: value }, s.branch)];
 
   expect(git(resumed.place.path, "rev-parse", "--verify", ref)).toBe(side);
   expect(latestEventOfTask(s.db, s.task.id, "task_checkout_opened")!.payload.board_refs).toContainEqual({ ref, value: side });
@@ -380,18 +383,18 @@ it("continue の後の checkout は取り置きの ref を持ち、名前と値�
   git(resumed.place.path, "update-ref", newRef, side);
   const alias = "refs/heads/alias";
   git(resumed.place.path, "symbolic-ref", alias, newRef);
-  expect(inspect()).toEqual([{ kind: "ref", ref: newRef, sha: side }]);
+  expect(inspect()).toEqual(pointsAt(newRef, side));
   git(resumed.place.path, "symbolic-ref", "-d", alias);
   git(resumed.place.path, "update-ref", "-d", newRef);
 
   const retargeted = git(resumed.place.path, "commit-tree", "HEAD^{tree}", "-p", side, "-m", "new work");
   git(resumed.place.path, "update-ref", ref, retargeted);
-  expect(inspect()).toEqual([{ kind: "ref", ref, sha: retargeted }]);
+  expect(inspect()).toEqual(pointsAt(ref, retargeted));
 
   const other = `${s.prefix}1`;
   expect(git(resumed.place.path, "rev-parse", "--verify", other)).toBe(third);
   git(resumed.place.path, "symbolic-ref", ref, other);
-  expect(inspect()).toEqual([{ kind: "ref", ref, sha: third }]);
+  expect(inspect()).toEqual(pointsAt(ref, third));
 });
 
 it("取り置きの ref を持つ面接室の checkout で拾い直した root は出題できる(ADR 0481 決定6)", async () => {
@@ -444,7 +447,7 @@ it("取り置きの question は親を塞ぐ子のうち唯一、親の abandon 
 
 it("面接室を作り直すと、古い取り置きの event が残っても新しい pickup は通る(ADR 0481 決定6)", async () => {
   const s = await interviewSession(false);
-  record(s);
+  placeUngatedTip(s.db, s.place, s.task.id);
   leaveSideBranch(s);
   await s.teardown();
   answerQuestionViaWebui(s.db, s.keptQuestions()[0]!, ["continue"], s.clock.now());
@@ -516,7 +519,7 @@ it("取り置きの ref はリモートへ push されず、他の task の comm
   const place = await prepareAtPickup(s.db, workspace, other, { now: s.clock.now() });
   git(place.path, "fetch", "--quiet", workspace.path, keptRef!);
   git(place.path, "merge", "--quiet", "--no-ff", "-m", "take the kept commit", side);
-  expect(recordTaskCheckoutTip(s.db, place, other.id, s.clock.now())).toBe(git(place.path, "rev-parse", "HEAD"));
+  expect(acceptWorkerTip(s.db, place, other.id, s.clock.now(), "completion_gate").tip).toBe(git(place.path, "rev-parse", "HEAD"));
 });
 
 it("当たっても取り置く作業が何も無ければ(checkout の中の clean な linked worktree が tip の上にある)、何も書かず question も立てずに解放する(ADR 0481 決定4)", async () => {

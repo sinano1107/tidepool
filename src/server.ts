@@ -13,6 +13,7 @@ import {
   CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS,
   type CliAuthCheck,
   type ModelProbe,
+  warnClaudeLoginExpiry,
   warnCliAuthExpiry,
 } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
@@ -52,7 +53,7 @@ import type { ProfileAdmin } from "./profile-create.js";
 import { createProtectedBranchCiWatch } from "./protected-branch-ci.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { createNotificationTick, type PushClient } from "./push.js";
-import { allotmentOf, openAllotmentStop, openQuarantineValues, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
+import { allotmentOf, holdsLongLivedClaudeToken, openAllotmentStop, openQuarantineValues, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import { 
   type AuthorityProfile,canonicalHarness, type Harness, 
   type RegistryAvailabilityCheck,
@@ -68,6 +69,7 @@ import { acceptRegistryWait, acceptTeardownQuarantine, acceptUnclosedSession, re
 import type { RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import type { TranslationClient } from "./translate.js";
 import { closeStaleTriage } from "./triage.js";
+import { loggedAs, settleFailure } from "./unattended-failure.js";
 import {
   instructionStopHandler,
   type PendingReclaim,
@@ -263,6 +265,8 @@ export interface ServerOptions {
   cliAuth?: CliAuthCheck;
   /** ADR 0075: optional configured expiry used only for advance warning. */
   cliAuthExpiresAt?: Date;
+  /** ADR 0542 決定2: when the host CLI's `/login` expires. Not asked while the board's env holds a long-lived token. */
+  claudeLoginExpiry?: () => Promise<Date | undefined>;
   /** ADR 0024 / issues #211 and #236: the board's GitHub identity, for
    *  pickup- and completion-time fetches of a remote-backed workspace. Absent
    *  → the board declares no GitHub identity and those fetches run bare, the
@@ -358,6 +362,7 @@ export type BoardCallers = Pick<
   | "workerMcpReachability"
   | "nestedDiscoveryProbe"
   | "cliAuth"
+  | "claudeLoginExpiry"
   | "providerCliAuth"
   | "modelProbes"
 >;
@@ -992,12 +997,25 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     }
   }
   const cliAuthExpiresAt = options.cliAuthExpiresAt;
+  const { claudeLoginExpiry } = options;
+  // ADR 0542 決定2: `/login` の期限は CLI に尋ねる。答えを待たずに起動を進め、読めなくても知らせないだけにする
+  const warnLoginExpiry = async () => {
+    if (!claudeLoginExpiry || holdsLongLivedClaudeToken()) return;
+    try {
+      const expiresAt = await claudeLoginExpiry();
+      // 答えが来る前に盤面が止まっていれば DB は閉じている
+      if (db.open) warnClaudeLoginExpiry(db, expiresAt, options.clock.now());
+    } catch (error) {
+      settleFailure("loggedHand", error, loggedAs("[cli-auth] could not check when the Claude login expires"));
+    }
+  };
   warnCliAuthExpiry(db, cliAuthExpiresAt, options.clock.now());
-  const stopCliAuthExpiryWarning = cliAuthExpiresAt
-    ? options.clock.setInterval(
-        () => warnCliAuthExpiry(db, cliAuthExpiresAt, options.clock.now()),
-        CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS,
-      )
+  void warnLoginExpiry();
+  const stopCliAuthExpiryWarning = cliAuthExpiresAt || claudeLoginExpiry
+    ? options.clock.setInterval(() => {
+        warnCliAuthExpiry(db, cliAuthExpiresAt, options.clock.now());
+        void warnLoginExpiry();
+      }, CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS)
     : undefined;
   // ADR 0119 決定4: 起動完了は pickup の契機である(毎時のティックは setInterval なので
   // 起動直後には走らない)。scheduler の生成直後ではなくここで撃つのは、pickup の封じ込め

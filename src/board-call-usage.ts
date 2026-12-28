@@ -60,7 +60,7 @@ export class BoardCallUsageError extends Error {
 }
 
 /** The answer of one answer-fetching Board call, its row written whether the answer came back or the call failed
- *  after its CLI reported usage (ADR 0299 決定3). A failure without usage (row refusal, 401) writes nothing and is rethrown as is. */
+ *  after its CLI reported usage (ADR 0299 決定3). A row refusal, an authentication failure or any other failure without usage writes nothing and is rethrown as is. */
 export async function recordedAnswer<T>(db: Db, use: BoardCallUse, now: () => Date, call: Promise<BoardCallAnswer<T>>): Promise<T> {
   try {
     const answer = await call;

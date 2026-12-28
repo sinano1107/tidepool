@@ -9,11 +9,13 @@ import {
   createMoonshotCliAuthCheck,
   createMoonshotModelProbe,
 } from "../src/claude-cli-auth.js";
-import { isCapInterruptionEnvelope, isCliAuthFailureEnvelope, rowRefusalCause } from "../src/cli-auth.js";
+import { cliAuthFailure, isCapInterruptionEnvelope, rowRefusalCause } from "../src/cli-auth.js";
 import { ProcessContainers } from "../src/process-container.js";
 import {
   BOARD_CALL_USAGE,
+  boardCallStream,
   CLI_ENVELOPE_USAGE,
+  cliFailureStream,
   containerHarness,
   FakeClock,
   FakeContainerRuntime,
@@ -25,10 +27,10 @@ import {
 } from "./fakes.js";
 import { tempDir } from "./temp-dir.js";
 
-it("JSON envelope の api_error_status: 401 だけを確定的な認証失敗に分類する(ADR 0070)", async () => {
+it("result 行の api_error_status: 401 を確定的な認証失敗に分類する(ADR 0070)", async () => {
   const check = createClaudeCliAuthCheck(async () => ({
     exitCode: 1,
-    stdout: JSON.stringify({
+    stdout: boardCallStream({
       is_error: true,
       api_error_status: 401,
       result: "Failed to authenticate. API Error: 401 Invalid bearer token",
@@ -41,7 +43,7 @@ it("JSON envelope の api_error_status: 401 だけを確定的な認証失敗に
 it("result 文言に401があっても api_error_status が401でなければ認証失敗に分類しない", async () => {
   const check = createClaudeCliAuthCheck(async () => ({
     exitCode: 1,
-    stdout: JSON.stringify({
+    stdout: boardCallStream({
       is_error: true,
       api_error_status: 500,
       result: "a misleading message contains 401",
@@ -57,7 +59,7 @@ it("result 文言に401があっても api_error_status が401でなければ認
 it("401 は先に unauthorized —— envelope が subtype: error_max_budget_usd も運んでいても変わらない(issue #737)", async () => {
   const check = createClaudeCliAuthCheck(async () => ({
     exitCode: 1,
-    stdout: JSON.stringify({
+    stdout: boardCallStream({
       is_error: true,
       api_error_status: 401,
       subtype: "error_max_budget_usd",
@@ -71,7 +73,7 @@ it("401 は先に unauthorized —— envelope が subtype: error_max_budget_usd
 it("成功したJSON envelope は認証済みと判定する", async () => {
   const check = createClaudeCliAuthCheck(async () => ({
     exitCode: 0,
-    stdout: JSON.stringify({ is_error: false, result: "OK" }),
+    stdout: boardCallStream({ is_error: false, result: "OK" }),
   }));
 
   await expect(check()).resolves.toEqual({ status: "authenticated" });
@@ -81,7 +83,7 @@ it("probe は1ターンに絞り、予算上限は渡さない(ADR 0475 決定1)
   let observedArgs: string[] = [];
   const check = createClaudeCliAuthCheck(async (_command, args) => {
     observedArgs = args;
-    return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+    return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
   });
 
   await check();
@@ -102,6 +104,20 @@ it("認証 probe は Board call の口を通り、口が答えを返さなけれ
   await expect(result).resolves.toEqual({ status: "unknown", reason: "probe did not return a JSON envelope" });
 });
 
+/** 認証失敗の証拠(ADR 0070 決定4 / ADR 0542 決定1): 401 か、状態番号の無い失敗に CLI が付けた種類 `authentication_failed`。 */
+it.each([
+  ["401", { is_error: true, api_error_status: 401 }, null, "API returned 401"],
+  ["番号が null の authentication_failed", { is_error: true, api_error_status: null }, "authentication_failed", "CLI reported authentication_failed with no API status"],
+  ["番号が null の server_error(ネットワーク断)", { is_error: true, api_error_status: null }, "server_error", null],
+  ["403 の authentication_failed", { is_error: true, api_error_status: 403 }, "authentication_failed", null],
+  ["成功した result", { is_error: false, api_error_status: null }, "authentication_failed", null],
+  ["種類を持たず文言だけが401の失敗", { is_error: true, api_error_status: null, result: "API Error: 401" }, null, null],
+  ["429", { is_error: true, api_error_status: 429 }, "rate_limit", null],
+  ["result の無い走行", null, "authentication_failed", null],
+])("認証失敗の証拠: %s", (_, envelope, syntheticError, reason) => {
+  expect(cliAuthFailure(envelope, syntheticError)).toBe(reason);
+});
+
 /** 上限到達による中断(ADR 0104 決定2)の述語。認証の述語と同じ場所・同じ確度で
  *  「envelope の構造化フィールド一点」だけを見る。 */
 it("result envelope の api_error_status: 429 だけを上限到達による中断に分類する(ADR 0104 決定2)", () => {
@@ -120,7 +136,6 @@ it("result envelope の api_error_status: 429 だけを上限到達による中�
 it("401 / 500 の envelope は上限到達による中断ではない — 認証失敗と混ざらない", () => {
   expect(isCapInterruptionEnvelope({ is_error: true, api_error_status: 401 })).toBe(false);
   expect(isCapInterruptionEnvelope({ is_error: true, api_error_status: 500 })).toBe(false);
-  expect(isCliAuthFailureEnvelope({ is_error: true, api_error_status: 429 })).toBe(false);
 });
 
 it("api_error_status を伴わない「session limit」の文言からは推測しない", () => {
@@ -156,7 +171,7 @@ it("result envelope の api_error_status: 404 だけを行の拒否に分類す�
   ).toBe("api_404");
   expect(rowRefusalCause({ is_error: true, api_error_status: 401 })).toBeNull();
   expect(rowRefusalCause({ is_error: true, api_error_status: 429 })).toBeNull();
-  expect(isCliAuthFailureEnvelope({ is_error: true, api_error_status: 404 })).toBe(false);
+  expect(cliAuthFailure({ is_error: true, api_error_status: 404 }, null)).toBeNull();
   expect(isCapInterruptionEnvelope({ is_error: true, api_error_status: 404 })).toBe(false);
 });
 
@@ -185,7 +200,7 @@ const VERSION_TOO_OLD = {
 
 it("result envelope の api_error_code: claude_code_version_too_old を CLI の版の古さに分類する(ADR 0187 決定1)", () => {
   expect(rowRefusalCause(VERSION_TOO_OLD)).toBe("cli_version_too_old");
-  expect(isCliAuthFailureEnvelope(VERSION_TOO_OLD)).toBe(false);
+  expect(cliAuthFailure(VERSION_TOO_OLD, null)).toBeNull();
   expect(isCapInterruptionEnvelope(VERSION_TOO_OLD)).toBe(false);
 });
 
@@ -213,7 +228,7 @@ it("行の probe はその id を --model に載せて1ターン走らせ、404 
   const probe = createClaudeModelProbe(async (_command, observed) => {
     args.push(observed);
     const [exitCode, envelope] = envelopes[args.length - 1]!;
-    return { exitCode, stdout: JSON.stringify(envelope) };
+    return { exitCode, stdout: boardCallStream(envelope) };
   });
 
   const results = [];
@@ -227,7 +242,7 @@ it("行の probe はその id を --model に載せて1ターン走らせ、404 
 });
 
 it("行の probe は CLI の版の古さも refused と読み、理由に原因を名指す(ADR 0187 決定3)", async () => {
-  const probe = createClaudeModelProbe(async () => ({ exitCode: 1, stdout: JSON.stringify(VERSION_TOO_OLD) }));
+  const probe = createClaudeModelProbe(async () => ({ exitCode: 1, stdout: boardCallStream(VERSION_TOO_OLD) }));
 
   const result = await probe("claude-fable-5-1");
 
@@ -240,7 +255,7 @@ it("moonshot の行の probe は --model と ANTHROPIC_MODEL の両方にその 
   let observed: { args: string[]; env: NodeJS.ProcessEnv } | undefined;
   const probe = createMoonshotModelProbe(keyFile, async (_command, args, { env }) => {
     observed = { args, env };
-    return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+    return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
   });
 
   expect(await probe("kimi-k2-5")).toEqual({ status: "runs" });
@@ -309,13 +324,28 @@ for (const [name, probe] of Object.entries(cappedProbes)) {
   });
 }
 
-/** 4本の probe は口へ `ambient` の姿勢で出る —— `--safe-mode` は姿勢が1度だけ運ぶ(ADR 0341 決定1・2)。 */
-for (const [name, probe] of Object.entries({
+const probes = {
   "Claude の認証 probe": async (command: CliAuthCommand) => createClaudeCliAuthCheck(command)(),
   "Claude の model probe": async (command: CliAuthCommand) => createClaudeModelProbe(command)("claude-fable-5-1"),
   "Moonshot の認証 probe": async (command: CliAuthCommand) => createMoonshotCliAuthCheck(await moonshotKeyFile(), command)(),
   "Moonshot の model probe": async (command: CliAuthCommand) => createMoonshotModelProbe(await moonshotKeyFile(), command)("kimi-k2-5"),
-})) {
+};
+for (const [name, probe] of Object.entries(probes)) {
+  it(`${name}は CLI が認証を諦めた失敗を、usage があっても行を返さない unauthorized と読む(ADR 0542 決定1)`, async () => {
+    let args: string[] = [];
+    const result = await probe(async (_command, observed) => {
+      args = observed;
+      return { exitCode: 1, stdout: cliFailureStream("authentication_failed", null, CLI_ENVELOPE_USAGE) };
+    });
+
+    expect(result).toEqual({ status: "unauthorized", reason: "CLI reported authentication_failed with no API status" });
+    // 失敗の種類は json の envelope に無く、stream-json の合成の行だけが持つ(#394 の実測)
+    expect(args.join(" ")).toContain("--output-format stream-json --verbose");
+  });
+}
+
+/** 4本の probe は口へ `ambient` の姿勢で出る —— `--safe-mode` は姿勢が1度だけ運ぶ(ADR 0341 決定1・2)。 */
+for (const [name, probe] of Object.entries(probes)) {
   it(`${name}は ambient の姿勢で撃つ`, async () => {
     const { call, specs } = specRecordingCall();
     await probe(cliAuthCommandThrough(call, name));
@@ -336,7 +366,7 @@ it.each(["authentication", "model"])("Claude %s probe disables prompt caching", 
   let observed: NodeJS.ProcessEnv | undefined;
   const command: CliAuthCommand = async (_command, _args, { env }) => {
     observed = env;
-    return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+    return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
   };
   if (kind === "authentication") await createClaudeCliAuthCheck(command)();
   else await createClaudeModelProbe(command)("claude-sonnet-5-5");

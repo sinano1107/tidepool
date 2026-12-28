@@ -527,7 +527,7 @@ function refireDue(db: Db, key: RefireKey, now: Date): boolean {
 }
 
 /** 撃つ区間(ADR 0336 決定1・3): 撃てると決めた call で入力を組み、判事を撃ち、結果を記録する。区間の中の throw はどの段でも撃って失敗した ——
- *  行の拒否と 401 は Quarantine に回して何も書かず(ADR 0202・0205)、それ以外は壊れた段の接頭辞つきの reason で失敗 event を書く(ADR 0336 決定4)。
+ *  行の拒否と認証失敗は Quarantine に回して何も書かず(ADR 0202・0205)、それ以外は壊れた段の接頭辞つきの reason で失敗 event を書く(ADR 0336 決定4)。
  *  記録できたら記録の戻り値を、失敗なら undefined を返す。 */
 async function fireSpan<C, I, A, R>(
   db: Db,
@@ -554,7 +554,7 @@ async function fireSpan<C, I, A, R>(
  *  1度だけ集め、Board call を並列に問う。transaction の外で待ち、結果の map を持って
  *  従来の transaction に入る。撃てなかった・撃って失敗した entry は map に載らず(判断ではない)、
  *  判定には入力を組んだときに読んだ decision log の切れ目を添える(#1572)。
- *  失敗だけが `objection_attribution_failed`(round = initial)に残る(行の拒否と 401 は Quarantine に回し失敗に数えない、ADR 0202・0205)。初回は撃ち直さない ——
+ *  失敗だけが `objection_attribution_failed`(round = initial)に残る(行の拒否と認証失敗は Quarantine に回し失敗に数えない、ADR 0202・0205)。初回は撃ち直さない ——
  *  その entry は未帰責のまま RCA に倒れ、第2回が拾う(ADR 0168 決定1・2)。ここからは投げない ——
  *  帰責の障害は commit を止めない。 */
 export async function attributeObjections(
@@ -642,7 +642,7 @@ function attributionStates(db: Db): Array<{ task_id: string } & ({ awaiting: Sec
 
 /** 帰責の第2回を1異議群ぶん撃つ: RCA の findings を証拠にした判断(`uncertain` も判断として)を
  *  その異議群を名指す新しい event(round = after_rca)として追記し、起草へ進む(ADR 0120 決定1(b)(c))。
- *  撃てなかったら何も書かず、撃って失敗したら `objection_attribution_failed` だけを残す(ADR 0164 決定3・6。行の拒否と 401 は除く、ADR 0202・0205)。 */
+ *  撃てなかったら何も書かず、撃って失敗したら `objection_attribution_failed` だけを残す(ADR 0164 決定3・6。行の拒否と認証失敗は除く、ADR 0202・0205)。 */
 async function attributeSecondRound(db: Db, deps: RetrospectiveCallDeps, objectedId: string, source: SecondRoundSource, now: () => Date): Promise<void> {
   await singleFlight(db, `after_rca:${bundleName(source)}`, async () => {
     if (!refireDue(db, { refire: "second_round", target: bundleName(source) }, now())) return;
@@ -683,7 +683,7 @@ const fireAndForget = (fired: Promise<void>, target: string) =>
   });
 
 /** 配分評価を1 review ぶん撃つ(ADR 0172): 判断が返れば注釈を被レビュー task に載せ、撃てなかったら何も書かず、
- *  撃って失敗したら `allocation_review_failed` だけを残す(行の拒否と 401 は除く、ADR 0202・0205)。入力の組み立ても撃つ区間の中で、組めなければ撃って失敗した(ADR 0336 決定1)。 */
+ *  撃って失敗したら `allocation_review_failed` だけを残す(行の拒否と認証失敗は除く、ADR 0202・0205)。入力の組み立ても撃つ区間の中で、組めなければ撃って失敗した(ADR 0336 決定1)。 */
 async function reviewAllocation(db: Db, deps: RetrospectiveCallDeps, target: AllocationTarget, now: () => Date): Promise<void> {
   await singleFlight(db, `allocation:${target.completed_event_id}`, async () => {
     if (!refireDue(db, { refire: "allocation", target: target.completed_event_id }, now())) return;
@@ -703,7 +703,7 @@ async function reviewAllocation(db: Db, deps: RetrospectiveCallDeps, target: All
 
 /** 停止の帰責を1停止ぶん撃つ(ADR 0310 決定1〜4): 判断(`uncertain` も判断として)を門に通して `stop_attributed` として止められた
  *  task に追記し、起草へ進む。判定が既にある停止(初回の uncertain)には第2回として RCA の所見つきで撃ち、`round: "after_rca"` で書く(RCA は立てない)。
- *  撃てなかったら何も書かず、撃って失敗したら `stop_attribution_failed` だけを残す(行の拒否と 401 は除く、ADR 0202・0205)。 */
+ *  撃てなかったら何も書かず、撃って失敗したら `stop_attribution_failed` だけを残す(行の拒否と認証失敗は除く、ADR 0202・0205)。 */
 async function attributeStop(db: Db, deps: RetrospectiveCallDeps, target: StopTarget, now: () => Date): Promise<void> {
   const { task_id, stop, session } = target;
   const round: AttributionRound = target.judged ? "after_rca" : "initial";
@@ -1070,7 +1070,7 @@ type DraftSource = {
  *  `task_ambiguity` / `missing_information`、ADR 0164 決定2)・workspace の無い task は何もしない。主題つきの task の行は scope null
  *  (盤面全体)に起草し、INDEX もその視界で組む(ADR 0279 決定1)。宛先は cause から導出し
  *  (ADR 0115 決定4)、Board call の `addressee` は `preference` だけが読む。撃てなかったら何も書かず、
- *  撃って失敗したら —— 入力が組めないときも、書き込みが一木の門(ADR 0178)に当たったときも(ADR 0336 決定1)—— `memory_draft_failed` を残す(ADR 0164 決定3。行の拒否と 401 は除く、ADR 0202・0205)。poll の sweep が fire-and-forget で撃つ
+ *  撃って失敗したら —— 入力が組めないときも、書き込みが一木の門(ADR 0178)に当たったときも(ADR 0336 決定1)—— `memory_draft_failed` を残す(ADR 0164 決定3。行の拒否と認証失敗は除く、ADR 0202・0205)。poll の sweep が fire-and-forget で撃つ
  *  (第2回と停止の帰責は判定の追記の直後、ADR 0169)ので poll を止めない。 */
 async function draftCandidate(db: Db, deps: RetrospectiveCallDeps, { attribution, taskId, worker, material, prepare }: DraftSource, now: () => Date): Promise<void> {
   const { cause, round } = attribution;
