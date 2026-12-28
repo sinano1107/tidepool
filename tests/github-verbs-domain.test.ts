@@ -734,6 +734,28 @@ it("label を直した後にタイトルと本文が書けなければ、label �
   expect(githubVerbCalls(db, task.id).at(-1)).toMatchObject({ outcome: "failed" });
 });
 
+it("label を足した後に外せなければ、外そうとした label が1つずつ名前と理由つきで一覧に並び、試さなかった label は並ばない", async () => {
+  const { db, task, github, edit } = await filedIssue();
+  await edit({ add_label: ["question"] });
+  const change = github.changeIssueLabels.bind(github);
+  vi.spyOn(github, "changeIssueLabels").mockImplementation(async (ref, kind, names) => {
+    if (kind === "remove") throw new Error("API rate limit exceeded");
+    await change(ref, kind, names);
+  });
+
+  expect(await edit({ add_label: ["documentation"], remove_label: ["Bug", "question", "wontfix"] })).toMatchObject({
+    not_edited: [{ fields: ["remove_label"], reason: "API rate limit exceeded" }],
+    labels_unchanged: ["wontfix"],
+  });
+  expect(githubWrites(db, task.id).at(-1)).toMatchObject({
+    edits: [
+      { field: "add_label", value: "documentation", failure: null },
+      { field: "remove_label", value: "bug", failure: "API rate limit exceeded" },
+      { field: "remove_label", value: "question", failure: "API rate limit exceeded" },
+    ],
+  });
+});
+
 it.each([
   ["本文", { body: "human", editor: "owner", lastEditedAt: NOW.toISOString() }, { body: "replace" }],
   ["タイトル(改名の event はまだ見えない)", { title: "human" }, { title: "replace" }],

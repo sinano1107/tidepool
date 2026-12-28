@@ -201,8 +201,8 @@ function recordIssueEdit(db: Db, callId: number | bigint, edit: IssueFieldEdit):
     .run(callId, edit.field, label, previous, at, hash);
 }
 
-function recordIssueEditFailure(db: Db, callId: number | bigint, field: string, reason: string): void {
-  db.prepare("INSERT INTO github_issue_edits (call_id, field, failure) VALUES (?, ?, ?)").run(callId, field, reason);
+function recordIssueEditFailure(db: Db, callId: number | bigint, field: string, label: string | null, reason: string): void {
+  db.prepare("INSERT INTO github_issue_edits (call_id, field, label, failure) VALUES (?, ?, ?, ?)").run(callId, field, label?.toLowerCase() ?? null, reason);
 }
 
 /** task の GitHub の verb の呼び出しの記録を呼んだ順に(ADR 0450 決定3)。`session_id` はその session の `task_picked_up` の event id。
@@ -283,7 +283,7 @@ type IssueFieldEdit =
 async function editIssue(
   { db, github, ref, args, operations, author, taskId, sessionId, view, keep }: {
     db: Db; github: GitHubClient; ref: IssueReadRef; args: IssueEditArgs; operations: readonly GitHubOperation[]; author: VerbAuthor; taskId: string; sessionId: number;
-    view: () => Promise<IssueView>; keep: (url: string, edits: IssueFieldEdit[], failure?: { fields: string[]; reason: string }) => number | bigint;
+    view: () => Promise<IssueView>; keep: (url: string, edits: IssueFieldEdit[], failure?: { fields: string[]; labels?: string[]; reason: string }) => number | bigint;
   },
 ): Promise<Record<string, unknown>> {
   const title = args.title?.trim();
@@ -310,7 +310,7 @@ async function editIssue(
 
   // GitHub は同じ文の保存や付いている label の追加を編集にしない(#4590 の実測)—— 書けば前の書き手の編集を自分のものと記録してしまう
   const text = { ...(title !== undefined && title !== issue.title && { title }), ...(body !== undefined && body !== issue.body && { body }) };
-  const steps: Array<{ fields: string[]; write: () => Promise<IssueFieldEdit[]> }> = [];
+  const steps: Array<{ fields: string[]; labels?: string[]; write: () => Promise<IssueFieldEdit[]> }> = [];
   const unchanged: string[] = [];
   if (add.size + remove.size > 0) {
     const labels = await github.readIssueLabels(ref);
@@ -325,6 +325,7 @@ async function editIssue(
       const field = `${change}_label` as const;
       steps.push({
         fields: [field],
+        labels: names,
         write: async () => {
           await github.changeIssueLabels(ref, change, names);
           return names.map((label) => ({ field, label, previousEventId: lastLabelEvent(labels.events, label)?.id ?? null }));
@@ -350,14 +351,14 @@ async function editIssue(
 
   let callId: number | bigint | undefined;
   const notEdited: Array<{ fields: string[]; reason: string }> = [];
-  for (const { fields, write } of steps) {
+  for (const { fields, labels, write } of steps) {
     let edits: IssueFieldEdit[];
     try {
       edits = await write();
     } catch (err) {
       if (callId === undefined) throw err instanceof UnknownLabelError ? new DomainError(`${err.message}; nothing was edited`) : err;
       const failure = { fields, reason: gitFailureText(err) };
-      keep(issue.url, [], failure);
+      keep(issue.url, [], { ...failure, labels });
       notEdited.push(failure);
       continue;
     }
@@ -532,7 +533,9 @@ export async function runGitHubVerb({
           callId = db.transaction(() => {
             const id = callId ?? record("ok", null, { issue_repo: issueRepo, issue_number: args.number, comment_id: null, url });
             for (const edit of edits) recordIssueEdit(db, id, edit);
-            for (const field of failure?.fields ?? []) recordIssueEditFailure(db, id, field, failure!.reason);
+            for (const field of failure?.fields ?? []) {
+              for (const label of failure!.labels ?? [null]) recordIssueEditFailure(db, id, field, label, failure!.reason);
+            }
             return id;
           })();
           return callId;

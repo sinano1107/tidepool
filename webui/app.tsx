@@ -770,7 +770,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   // ADR 0384 決定3: 分解元つきの根なら分解元、分解元ならそこから置いた根 —— 詳細だけが運ぶ
   const [origin, setOrigin] = React.useState<string | null>(null);
   const [placedRoots, setPlacedRoots] = React.useState<WireContract['GET /api/tasks/:id']['placed_roots']>([]);
-  // ADR 0450 決定7: この task が GitHub の verb で書いたもの —— 詳細だけが運ぶ
+  // ADR 0450 決定7 / ADR 0495 決定6: この task が GitHub の verb で書いたもの —— 詳細だけが運ぶ
   const [githubWrites, setGithubWrites] = React.useState<WireContract['GET /api/tasks/:id']['github_writes']>([]);
   // ADR 0451 決定8: issue のスレッド全体 —— 信頼できない文には worker に届いていない印を付ける(言い直すかの判断材料)
   const [issueTexts, setIssueTexts] = React.useState<NonNullable<WireContract['GET /api/tasks/:id']['issue_texts']>>([]);

@@ -123,8 +123,8 @@ export interface DependencyWrite {
   failure: string | null;
 }
 
-/** `gh_issue_edit` が直した欄1つ。`value` は渡した題か label(本文と、書けなかった label の欄は null)、`failure` は同じ呼び出しの別の欄が
- *  届いた後にこの欄が書けなかった理由。 */
+/** `gh_issue_edit` が直した欄1つ(label の欄は label 1つずつ)。`value` は渡した題か、小文字にした label(本文は null。書けなかった label の欄を
+ *  名前なしで記録した過去の行も null)、`failure` は同じ呼び出しの別の欄が届いた後にこの欄が書けなかった理由。 */
 export interface IssueEditWrite {
   field: "title" | "body" | "add_label" | "remove_label";
   value: string | null;
