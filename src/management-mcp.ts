@@ -343,7 +343,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
         "A completion_reported event is a completion the actor reported, with its completion report and tree context; task_completed only records " +
-        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`tree_context_fields\`, on an unsettled task assigned to the human, lists the tree-context fields complete_task takes; it is null while the workspace's declaration in the registry is invalid. ${WAITING_ON_DESCRIPTION} ` +
+        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`tree_context_fields\`, on an unsettled task assigned to the human that is not a question, lists the tree-context fields complete_task takes; it is null while the workspace's declaration in the registry is invalid or cannot be read. ${WAITING_ON_DESCRIPTION} ` +
         QUESTION_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },

@@ -18,7 +18,7 @@ export interface TreeContextFieldsDeps {
 /** `tree_context` as written in the declaration a completion of `task` is checked against (ADR 0453 決定4): the registry commit its writer
  *  received its instructions from —— an agent's spawn, a human's `start_work`. A human who never started the work receives them now, from the
  *  current declaration. Undefined → the defaults. */
-export function treeContextDeclarationOf(deps: TreeContextFieldsDeps, task: Task): unknown {
+function treeContextDeclarationOf(deps: TreeContextFieldsDeps, task: Task): unknown {
   const human = task.assignee === HUMAN_ACTOR_ID;
   const commit = latestEventOfTask(deps.db, task.id, human ? "task_work_started" : "worker_spawned")?.payload.registry_commit;
   const name = derivedWorkspace(deps.db, task);

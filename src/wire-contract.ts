@@ -459,7 +459,7 @@ export interface WireContract {
     /** ADR 0453 決定1: 完了の3つの記録。木の文脈は保存した欄名のまま、書かれた欄だけを宣言の順に持つ。 */
     completion_report: string | null;
     tree_context: TreeContextField[] | null;
-    /** ADR 0453 決定4: 人間担当の未決着の task(question を除く)だけ —— その完了が照らされる木の文脈の欄(宣言の順)。今の宣言が不正なら null。 */
+    /** ADR 0453 決定4: 人間担当の未決着の task(question を除く)だけ —— その完了が照らされる木の文脈の欄(宣言の順)。宣言が不正か読めなければ null。 */
     tree_context_fields?: readonly TreeContextDeclaration[] | null;
     /** ADR 0466 決定9: 報告の後に盤面が戻した指示の file。task が完了した側で写す。 */
     instruction_files_reverted_by_board: InstructionFilesReverted | null;
