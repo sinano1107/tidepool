@@ -8,6 +8,7 @@ import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { readKeptWork } from "../src/kept-work.js";
 import { cancelTaskDirectly, getTask, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { excludeWorkspaceProjectSettings, prepareWithheldSections, quarantineWorkspace, redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { interceptGit } from "./carried-verification-fixture.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
 import {
   addSubmodule,
@@ -324,6 +325,45 @@ it("an unreadable .git release leaves out empty sandbox stubs the recorded paren
   expect(treePaths(named, ref)).not.toContain(".mcp.json");
 });
 
+// #5379: the stages differ here although ADR 0509 決定1 has the second judge as the first does; ADR 0540 決定5 keeps the difference until #5379 decides it
+it.each([[false, [".claude/note.txt", ".claude/settings.json"]], [true, [".claude/note.txt"]]])("the nested worktree item of an ungated release leaves out an empty sandbox stub only in the second stage (unreadable .git: %s)", async (unreadable, files) => {
+  const { named, task, place, pickup } = await pickedUp("set-aside-nested-sandbox-stub");
+  const nested = join(place.path, ".claude");
+  mkdirSync(nested);
+  git(nested, "init", "--quiet");
+  writeFileSync(join(nested, "settings.json"), "");
+  writeFileSync(join(nested, "note.txt"), "worker work\n");
+  if (unreadable) rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(treePaths(named, unreadable ? keptWorktreeNestedRef(task.id, pickup) : keptNestedWorktreeRef(task.id, pickup))).toEqual(files);
+});
+
+// ADR 0509 決定3: the second stage keeps symlinks, so it does not follow one to look for a stub —— following this one would fail the read
+it("an unreadable .git release looks for sandbox stubs without following a symlinked ancestor", async () => {
+  const { named, task, place, pickup } = await pickedUp("set-aside-stub-under-symlink");
+  symlinkSync(".claude", join(place.path, ".claude"));
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(git(named.path, "show", `${keptWorktreeRef(task.id, pickup)}:.claude`)).toBe(".claude");
+});
+
+it("an unreadable .git release asks the recorded parent itself, not its replacement, whether it tracks a sandbox stub", async () => {
+  const { named, task, place, pickup, branch } = await pickedUp("set-aside-stub-replace-ref");
+  const parent = git(named.path, "rev-parse", branch);
+  commitWork(named.path, ".mcp.json", "{}\n");
+  git(named.path, "replace", parent, "HEAD");
+  writeFileSync(join(place.path, ".mcp.json"), "");
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(treePaths(named, keptWorktreeRef(task.id, pickup))).toEqual(["README.md"]);
+});
+
 it("an unreadable .git release uses a regular gitfile's linked-worktree destination without requiring it to exist", async () => {
   const { named, task, place, pickup } = await pickedUp("set-aside-forged-gitfile");
   const foreign = join(place.path, "foreign");
@@ -455,6 +495,20 @@ it("a recorded-parent read timeout stops the named workspace during an unreadabl
   expect(quarantineQuestion(db, "workspace", named.name)?.purpose).toContain("the recorded parent");
   expect(latestEventOfTask(db, task.id, "task_checkout_held")).toBeUndefined();
   expect(existsSync(join(place.path, "wip.txt"))).toBe(true);
+});
+
+it("the reads that ask the recorded parent about sandbox stubs share the one time limit of an unreadable .git release, and running out of it stops the named workspace", async () => {
+  const { named, task, place } = await pickedUp("set-aside-stub-time-limit");
+  for (const stub of [".bashrc", ".mcp.json", ".profile", ".zshrc"]) writeFileSync(join(place.path, stub), "");
+  rmSync(join(place.path, ".git"), { recursive: true });
+  // each read is within the 3 s limit, and the four together are not
+  await interceptGit(`case "$*" in *"ls-tree --name-only"*) sleep 1;; esac`);
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(quarantineQuestion(db, "workspace", named.name)?.purpose).toContain("the recorded parent");
+  expect(latestEventOfTask(db, task.id, "task_checkout_held")).toBeUndefined();
+  expect(existsSync(place.path)).toBe(true);
 });
 
 it("読めない .git の解放で、入れ子の repo の中に git が tree に持てない path があれば、黙って欠いた項目にせず ref を書かずに盤面が checkout を持つ(untreeable)", async () => {
