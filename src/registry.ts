@@ -645,13 +645,13 @@ export function assertValidAllowedDomains(domains: string[]): void {
   }
 }
 
-/** A workspace's `tree_context` declares no usable fields (ADR 0453 決定5). The write doors refuse it; found on read, it stops the
+/** A workspace's `tree_context` or `pr_body` declares nothing usable (ADR 0453 決定5). The write doors refuse it; found on read, it stops the
  *  workspace's (agent, workspace) pairs (`stopInvalidDeclaration`). */
-export class InvalidTreeContextError extends Error {
+export class InvalidDeclarationError extends Error {
   static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
-  constructor(reason: string) {
-    super(`invalid tree_context: ${reason}`);
-    this.name = "InvalidTreeContextError";
+  constructor(key: "tree_context" | "pr_body", reason: string) {
+    super(`invalid ${key}: ${reason}`);
+    this.name = "InvalidDeclarationError";
   }
 }
 
@@ -690,17 +690,8 @@ function whyInvalidTreeContext(declared: unknown): string | undefined {
 /** The fields a workspace entry's `tree_context` declares; the seven defaults when it declares none (ADR 0453 決定3・5). */
 export function declaredTreeContext(declared: unknown): readonly TreeContextDeclaration[] {
   const invalid = whyInvalidTreeContext(declared);
-  if (invalid !== undefined) throw new InvalidTreeContextError(invalid);
+  if (invalid !== undefined) throw new InvalidDeclarationError("tree_context", invalid);
   return (declared as TreeContextDeclaration[] | undefined) ?? TREE_CONTEXT_FIELDS;
-}
-
-/** A workspace's `pr_body` declares no usable form (ADR 0453 決定5). Refused and held like `InvalidTreeContextError`. */
-export class InvalidPrBodyError extends Error {
-  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
-  constructor(reason: string) {
-    super(`invalid pr_body: ${reason}`);
-    this.name = "InvalidPrBodyError";
-  }
 }
 
 /** The shape alone, shared with the write doors; `whyInvalidPrBody` checks the rest. */
@@ -726,13 +717,15 @@ export function invalidDeclarationOf({ tree_context, pr_body }: Pick<WorkspaceEn
   return prBody === undefined ? undefined : { key: "pr_body", reason: prBody };
 }
 
-/** The PR body form `task` is told to write in (ADR 0453 決定5・6): only a work root in a workspace that lands through a PR —— one that declares
- *  `repo` —— writes one. An invalid declaration is undefined here; what reads it stops or refuses on `invalidDeclarationOf`. */
+/** The PR body form `task` is told to write in: only a landing root writes one (ADR 0453 決定6). An Interview's examinee is a work root too but
+ *  never lands (issue #4144), and only a workspace that declares `repo` lands through a PR (GLOSSARY.md "PR body", issue #4151). An invalid
+ *  declaration is undefined here; what reads it stops or refuses on `invalidDeclarationOf`. */
 export function prBodyFormFor(
-  task: { type: string; parent_id: string | null },
+  task: { type: string; parent_id: string | null; interview_target_id: number | null },
   { repo, pr_body }: Pick<WorkspaceEntry, "repo" | "pr_body">,
 ): PrBodyDeclaration | undefined {
-  if (task.type !== "work" || task.parent_id !== null || repo === undefined || whyInvalidPrBody(pr_body) !== undefined) return undefined;
+  const landingRoot = task.type === "work" && task.parent_id === null && task.interview_target_id === null;
+  if (!landingRoot || repo === undefined || whyInvalidPrBody(pr_body) !== undefined) return undefined;
   return pr_body as PrBodyDeclaration | undefined;
 }
 

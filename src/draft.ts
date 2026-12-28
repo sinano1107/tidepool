@@ -3,7 +3,7 @@ import { quarantineBoardCallRefusal } from "./cli-auth.js";
 import type { CompletionInput, TreeContextDeclaration } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { DeliveredIssue } from "./issue-trust.js";
-import { checkCompletionRecords, hasTaskBranch, type Task } from "./tasks.js";
+import { checkCompletionRecords, type Task } from "./tasks.js";
 
 /** Structured fields an LLM drafts from a free-text brain dump (issue #12).
  *  Every field here is a RegisterTaskInput field of the same name — the
@@ -95,7 +95,6 @@ export async function draftCompletion(
     quarantineBoardCallRefusal(db, err, "completion_draft", task.id, now());
     throw err;
   }
-  // 着地する中身があるかは完了が作業台を取り込むときに判じるので、起草はタスクブランチを持つ根の空の PR 本文をいつも名指す
-  const prBody = prBodyForm === undefined ? undefined : hasTaskBranch(db, task.id) ? "required" : "optional";
-  return { ...draft, missing: checkCompletionRecords(db, task, draft, fields, prBody).missing };
+  // 着地する中身があるかは完了が作業台を取り込むときに判じるので、起草は形を渡された根の空の PR 本文をいつも名指す
+  return { ...draft, missing: checkCompletionRecords(db, task, draft, fields, prBodyForm === undefined ? undefined : "required").missing };
 }

@@ -137,28 +137,6 @@ it("a root with no content completes without pr_body", async () => {
   expect(await complete(root.id)).toMatchObject({ refused: false });
 });
 
-it.each<[string, Partial<WorkspaceEntry>]>([
-  ["whose workspace declares no pr_body", {}],
-  ["of a purely-local workspace", { pr_body: FORM, repo: undefined }],
-])("a root %s takes no pr_body and completes with content", async (_case, declared) => {
-  await boot("not-asked", declared);
-  const root = await runningRoot();
-  commitWork(checkoutOf(t.db, root.id), "chart.txt", "reef\n");
-
-  expect(await completionInputs(root.id)).toEqual(["completion_report", "tree_context"]);
-  expect(await complete(root.id)).toMatchObject({ refused: false });
-});
-
-it("a child takes no pr_body", async () => {
-  await boot("child-not-asked", { pr_body: FORM });
-  const root = await runningRoot();
-  await callAsTask(t, root.id, "decompose", { reason: "split", children: [{ title: "slice", purpose: "p", completion_criteria: "c" }] });
-  const slice = await runningTask((row) => row.title === "slice");
-  recordSpawn(slice.id);
-
-  expect(await completionInputs(slice.id)).toEqual(["completion_report", "tree_context"]);
-});
-
 it("a human landing root's door requires pr_body once its workbench has content, before taking anything in, and accepts it", async () => {
   await boot("by-hand", { pr_body: FORM });
   const root = await registerWork(t, "chart it myself", undefined, "human");
@@ -201,4 +179,17 @@ it("the completion draft of a human landing root covers the PR body, giving the 
   expect(await draft()).toMatchObject({ status: 200, json: { pr_body: BODY, missing: [] } });
   expect(draftClient.prBodyForms).toEqual(["Summary, then evidence.\n", "Summary, then evidence.\n"]);
   expect((await taskOf(root.id)).pr_body).toBeNull();
+});
+
+it("when the declared skill is not on the protected branch, a human root without a task branch still gets its completion draft, and one with a task branch does not", async () => {
+  const { draftClient } = await boot("drafted-without-skill", { pr_body: { skill: "pr" } });
+  const root = await registerWork(t, "look at it myself", undefined, "human");
+  const draft = () => api(t.baseUrl, "POST", `/api/tasks/${root.id}/complete/draft`, { dump: "looked at it" });
+  draftClient.scriptCompletionDraft(RECORDS);
+
+  expect(await draft()).toMatchObject({ status: 200, json: { ...RECORDS, missing: [] } });
+  expect(draftClient.prBodyForms).toEqual([undefined]);
+
+  expect((await startWork(root.id)).status).toBe(200);
+  expect(await draft()).toMatchObject({ status: 503, json: { error: expect.stringContaining('the skill "pr"') } });
 });

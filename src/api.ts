@@ -97,6 +97,7 @@ import {
   countUnsettledWorkAssignedTo,
   derivedWorkspace,
   getTask,
+  hasTaskBranch,
   holdsCheckout,
   lineageCarrier,
   listChildren,
@@ -1351,7 +1352,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     }
     try {
       const { fields, prBody } = completionDeclarationOf(deps, task);
-      const prBodyForm = prBody && prBodyInstructions(deps, task, prBody);
+      // a task without a task branch opens no PR, so a form that cannot be read must not cost it the rest of the draft
+      const prBodyForm = prBody && hasTaskBranch(db, task.id) ? prBodyInstructions(deps, task, prBody) : undefined;
       const draft = await draftCompletion(db, draftClient, { dump: parsed.data.dump, language: getDisplayLanguage(db), task, fields, prBodyForm }, () => clock.now());
       sendJson(res, draft satisfies WireContract["POST /api/tasks/:id/complete/draft"]);
     } catch (err) {

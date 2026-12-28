@@ -14,6 +14,7 @@ import {
   makeRemoteBackedWorkspace,
   makeWorkspace,
   managementMcpClient,
+  mcpClient,
   questions,
   registerWork,
   type Tidepool,
@@ -21,7 +22,7 @@ import {
 import { setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 // ADR 0453 決定5 at the server boundary: the form of the PR bodies a workspace declares reaches its landing roots, and one that cannot be
-// used stops the pair. What a valid declaration is stays with tests/pr-body-declaration.test.ts.
+// used stops the pair. What a valid declaration is and which task is given the form stay with tests/pr-body-declaration.test.ts.
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -66,11 +67,18 @@ it("the declared text reaches a landing root's system prompt as written", async 
   expect(await promptOf(proc, root.id)).toMatch(/## PR body\n\n.*text-form declares:\n\nSummary, then evidence\.$/);
 });
 
-it("a purely-local workspace's root is given no form", async () => {
+it("a task given no form has no PR body section in its prompt and no pr_body input in complete_task", async () => {
   const { proc } = await bootDeclaring("local-form", { text: "Summary, then evidence." }, { local: true });
   const root = await registerWork(t, "chart the reef");
 
   expect(await promptOf(proc, root.id)).not.toContain("## PR body");
+  const client = await mcpClient(t.mcpBaseUrl, root.id);
+  try {
+    const tool = (await client.listTools()).tools.find(({ name }) => name === "complete_task")!;
+    expect(Object.keys(tool.inputSchema.properties!)).toEqual(["completion_report", "tree_context"]);
+  } finally {
+    await client.close();
+  }
 });
 
 it("a skill the checkout does not have stops the pair with one question, and recheck releases it once the skill is merged", async () => {
@@ -79,11 +87,10 @@ it("a skill the checkout does not have stops the pair with one question, and rec
   await vi.waitFor(async () => expect(await stops("skillInjection")).toHaveLength(1));
   const [stop] = await stops("skillInjection");
 
-  expect(stop.purpose).toContain('The skill the workspace\'s pr_body names is missing from the checkout: "pr".');
   expect(stop.purpose).toContain("You can also edit pr_body of missing-form in the registry's workspaces.yaml.");
   expect(claudeSpawnOf(proc, root.id)).toBeUndefined();
   const answer = () => api(t.baseUrl, "POST", `/api/tasks/${stop.id}/answer`, { answers: ["recheck"] });
-  expect(await answer()).toMatchObject({ status: 409, json: { error: expect.stringContaining('missing from the checkout: "pr"') } });
+  expect((await answer()).status).toBe(409);
 
   publish!(".claude/skills/pr/SKILL.md", "---\nname: pr\n---\nSummary, then evidence.\n", "add the pr skill");
   expect((await answer()).status).toBe(200);

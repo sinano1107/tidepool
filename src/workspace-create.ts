@@ -39,7 +39,7 @@ import {
   assertValidReviewAllowedCommands,
   assertValidWorkspaceName,
   declaredTreeContext,
-  InvalidPrBodyError,
+  InvalidDeclarationError,
   ownEntry,
   type RegistrySource,
   type WorkspaceEntry,
@@ -567,7 +567,7 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   }
   if (input.tree_context !== null) declaredTreeContext(input.tree_context);
   const invalidPrBody = input.pr_body === null ? undefined : whyInvalidPrBody(input.pr_body);
-  if (invalidPrBody !== undefined) throw new InvalidPrBodyError(invalidPrBody);
+  if (invalidPrBody !== undefined) throw new InvalidDeclarationError("pr_body", invalidPrBody);
   const path = entryCheckoutPath(entry, input.name, deps.workspacesBaseDir);
   if (head) assertHeadRepoFits(input.name, entry, head, deps.registry.dir, path);
   const dangerous = dangerousWorkspaceValues(input, declared, entry.instruction_paths ?? []);

@@ -1202,7 +1202,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
               resolveTaskAgent(task, deps.defaultAgentName ?? "", deps.auditorName ?? DEFAULT_AUDITOR_NAME, deps.interviewerName ?? DEFAULT_INTERVIEWER_NAME) === agent &&
               (derivedWorkspace(deps.db, task) ?? deps.workspace?.name) === workspace ? task : undefined;
             // ADR 0453 決定5: 止まった task が着地する根でなければ、次の pickup も PR 本文の形を読まない。止めた task がもう無ければ、次の根が読む
-            const prBody = prBodyFormFor(stopped ?? { type: "work", parent_id: null }, current);
+            const prBody = prBodyFormFor(stopped ?? { type: "work", parent_id: null, interview_target_id: null }, current);
             recheckSkillInjection(deps.db, current, checkoutArea(deps), { definition: { ...definition, prBody }, harnesses }, stopped, () => clock.now());
           } catch (error) {
             throw new DomainError(error instanceof Error ? error.message : String(error));
