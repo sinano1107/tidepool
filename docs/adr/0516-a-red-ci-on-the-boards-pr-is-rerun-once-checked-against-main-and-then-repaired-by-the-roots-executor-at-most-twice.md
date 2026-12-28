@@ -4,6 +4,8 @@
 
 **Status 追記: 上の「PR の run は飛ばさない」には例外が加わる。1つ前の head の CI が通っていて、そのときから今試す内容までに変わったのが文書(`docs/` の下と repo の直下の `.md`)だけなら、その PR の run は lint・typecheck と、文書を読むテストだけを走らせる。[ADR 0529](0529-a-merge-is-pinned-to-the-head-and-protected-branch-its-ci-tested-and-a-stale-pair-is-caught-up-and-retested.md) の後は、main に文書の commit が入るだけで盤面が PR を走らせ直し、#5339 は続けて2回、約20分ずつ full suite をやり直した。盤面が文書を「古い」に数えない形にはしない —— 何が文書かは repo ごとに違い、組み合わせを一度も試さずに merge することになる。文書だけの run は、上の main の run を飛ばす根拠には数えない。その内容の full suite は merge の後に main で走り、文書を読むテストの一覧の漏れはそこで赤になる(2026-12-28)。**
 
+**Status 追記: 最初の追記の「直接 push は……いつも全部走る」にも例外が加わる。CI が通った直近の main の commit から文書しか変わっていなければ、main の run は worker の env の下のテスト(ADR 0520 決定6)だけを飛ばす。文書だけの commit が1回で runner の枠を使い切り、PR の CI を待たせていた。PR と同じ軽い run にはしない —— 文書を読むテストの一覧に漏れがあると main が偽の緑になり、決定3 が後の PR の赤をその PR のせいと読んで修理を立てる。full suite は1通り必ず走るので、main の緑は一覧に依らない(2026-12-28)。**
+
 **Status 追記: 決定3 の「main が `failure` なら再実行しない」は、赤い main の失敗したジョブを1回だけ再実行する形に置き換わる。「誰に知らせるか、main を直す task を立てるか」も決まった —— 盤面は直さず、赤が確定するか、cancel・未報告の待ちに手が尽きたら、確認 question 1枚で人間に知らせる([ADR 0535](0535-a-protected-branch-whose-ci-is-red-is-rerun-once-and-then-told-to-the-human-by-one-question-even-at-night.md)、2026-12-28、issue #4624)。**
 
 2026-12-21 の grilling(issue #4251)で決定。[ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md) 決定8(CI が Red のときは盤面が実装者に修理 task を立てる)の機構を決める。
