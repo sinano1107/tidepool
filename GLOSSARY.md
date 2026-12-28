@@ -331,7 +331,7 @@ authority profile の必須フィールド。**人間の merge 判断がどの�
 
 ## 危険な値(Dangerous value)
 
-人間面が**明示の確認を要求する** registry の値。権限を広げる向きの値であり、理由コードとして数え上げられる — profile の無人 merge(`merge_auto_if_ci_green`)、profile のワイルドカード(`assignable_to_wildcard` —— `allowed_workspaces` は欄ごと削除された、ADR 0384)、workspace の保護剥奪(`unprotect`)、レビューコマンド許可リストの非空(`review_allowed_commands_set`)、ドメイン許可リストの非空(`allowed_domains_set`)、人間が merge する path の宣言からの削除(`human_merge_paths_removed`、ADR 0395 決定4)、PR の出元 repo の差し替え(`head_repo_set`、ADR 0395 決定2 —— 外すのは閉じる側なので確認しない、issue #3560)。
+人間面が**明示の確認を要求する** registry の値。権限を広げる向きの値であり、理由コードとして数え上げられる — profile の無人 merge(`merge_auto_if_ci_green`)、profile のワイルドカード(`assignable_to_wildcard` —— `allowed_workspaces` は欄ごと削除された、ADR 0384)、workspace の保護剥奪(`unprotect`)、レビューコマンド許可リストの非空(`review_allowed_commands_set`)、ドメイン許可リストの非空(`allowed_domains_set`)、人間が merge する path の宣言からの削除(`human_merge_paths_removed`、ADR 0395 決定4)、PR の出元 repo の差し替え(`head_repo_set`、ADR 0395 決定2 —— 外すのは閉じる側なので確認しない、issue #3560)、指示の path の宣言からの削除(`instruction_paths_removed`、ADR 0448 決定2)、agent の指示の保守役の宣言(`instruction_maintainer_set`、ADR 0448 決定3)。
 
 **強める向きに確認は要らない**という非対称を持つ — 保護の付与、許可リストの縮小、そもそも保護を持たない workspace の作成は、いずれも同意を求める対象ではない。
 
@@ -340,6 +340,23 @@ authority profile の必須フィールド。**人間の merge 判断がどの�
 同意は**列挙されたものすべてに対して**与えられる。1回の保存が複数の危険な値を含むとき、拒否の本文が理由コードを列挙し、人間が見たものと同意したものが一致する。
 
 **確認で買えないものが1つある** — 宣言 `repo` が registry と同じ repo の workspace の保護剥奪(ADR 0013 / ADR 0377 / ADR 0381 —— その保護は flag でなく計算で掛かっている)。これは同意の有無に関係なく、その扉では永久に拒まれる。
+
+## registry の扉の拒否(Registry door refusal)
+
+registry を変える扉(agent・profile・workspace の作成、編集、publish、削除)が、頼まれた変更をしなかったと人間に返す答え(2026-12-28 の grilling、issue #666 / ADR 0538)。拒否は自分の種類を名乗り、人間面の2つの口(HTTP と管理MCP)は種類だけを読む。種類は、人間が次にすることで分かれる:
+
+- **直せば通る** —— 入力か、場所の状態を直して出し直す。
+- **対象が無い** —— 名指した agent・profile・workspace が registry に無い。
+- **確認が要る** —— 人間が明示に同意すれば通る。何の確認かは3つある: 危険な値、使用中の checkout(人間が今使っていそうな checkout の登録)、削除。
+- **塞がっている** —— 確認では通らず、参照が決着するなど状況が変わるまで通らない。組み込み agent の編集もここに入る。
+- **宣言が変わった** —— 人間が読んだ後に registry の宣言が変わった。読み直してから出し直す。
+- **確認でも通らない** —— 人間が同意しても、その扉では通らない(危険な値 参照)。
+- **盤面の未設定** —— 盤面に要る設定が無い。
+- **registry が読めない** —— 盤面全体の registry の止まり(Registry availability 参照)。
+- **保存は済み、後の手順が残った** —— 拒否ではない唯一の例外。宣言は registry に入ったが、その後の送りか確認が済んでいない。
+
+種類を名乗らない失敗は、外の手順(fetch・push など)の失敗として返す。型の付かない盤面のバグもここに混ざる。
+_Avoid_: 失敗の族(壊れているものの持ち主で分ける、無人の過程の側の種類)、許可リストの拒否、行の拒否、refusal(model 自身が断ったこと)
 
 ## Agent emoji(エージェント絵文字)
 
