@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cliAuthCommandThrough, createClaudeLoginExpiryRead } from "../src/claude-cli-auth.js";
 import { CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS, warnClaudeLoginExpiry } from "../src/cli-auth.js";
 import { openDb } from "../src/db.js";
@@ -10,6 +10,8 @@ const DAY = 24 * 60 * 60 * 1000;
 const TITLE = "Claude login expires soon";
 
 let t: Tidepool | undefined;
+// テストを走らせるホストの長期 token に依らない
+beforeEach(() => void vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", undefined));
 afterEach(async () => {
   await t?.stop();
   t = undefined;

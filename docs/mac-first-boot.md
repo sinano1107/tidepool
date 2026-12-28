@@ -349,9 +349,9 @@ holding the board back; the reason it is stuck is printed in the terminal runnin
 
 ## Keeping the VM's login alive
 
-The VM's `claude` login has an expiry date, and keeping the board running does not extend it. Seven
-days before that date the board asks a question titled `Claude login expires soon`. If the login
-expires anyway, the board stops picking up tasks for agents that run on Claude and asks a question
+The VM's `claude` login has an expiry date, so leaving the board running does not keep it logged in
+for good. Seven days before that date the board asks a question titled `Claude login expires soon`.
+If the login expires anyway, the board stops picking up tasks for agents that run on Claude and asks a question
 titled `anthropic authentication is unavailable`. For either one, log in again from the Mac with
 
 ```bash

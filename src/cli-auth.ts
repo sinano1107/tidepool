@@ -69,7 +69,7 @@ export function resolveCliAuthExpiry(value: string | undefined): Date | undefine
 export class CliAuthError extends Error {}
 
 /** 認証失敗の証拠を名指す理由の句、証拠が無ければ null。証拠は2つ: `result` envelope の `api_error_status: 401`(ADR 0070 決定4)と、
- *  状態番号の無い失敗で CLI が最後の合成の応答に付けた種類(`readSyntheticError`)が `authentication_failed` であること
+ *  状態番号の無い失敗で CLI が最後の合成の応答に付けた種類(`readSyntheticFailure` の行の `error`)が `authentication_failed` であること
  *  (ADR 0542 決定1)。読むのは欄だけで、401 以外の番号が付いた失敗は種類が同じでも断定しない。 */
 export function cliAuthFailure(envelope: unknown, syntheticError: unknown): string | null {
   const { is_error, api_error_status } = (envelope ?? {}) as { is_error?: unknown; api_error_status?: unknown };
