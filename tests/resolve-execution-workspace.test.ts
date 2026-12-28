@@ -36,6 +36,7 @@ function makeRegistry(
     commit: "0".repeat(40),
     agents: {},
     authority: {},
+    proxiedServers: {},
     workspaces,
   };
 }

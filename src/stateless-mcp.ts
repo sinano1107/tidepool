@@ -52,12 +52,12 @@ export function wrapEveryVerb(
   return context.surface === "worker" ? loadEveryToolUpfront(wrapped) : wrapped;
 }
 
-/** The shared per-request Streamable HTTP lifecycle for stateless MCP servers.
+/** The shared per-request Streamable HTTP lifecycle for stateless MCP servers, taking POSTs at `path`.
  *  `buildServer` returning a string refuses the request (initialize included) with that message. */
-export function createStatelessMcpRouter(buildServer: (req: Request) => McpServer | string): Router {
+export function createStatelessMcpRouter(buildServer: (req: Request) => McpServer | string, path = "/"): Router {
   const router = Router();
   router.use(json());
-  router.post("/", async (req, res) => {
+  router.post(path, async (req, res) => {
     const server = buildServer(req);
     if (typeof server === "string") {
       // 403 にしない: Claude CLI は 403 を受けた server 名を `~/.claude/mcp-needs-auth-cache.json` に記録し、以後その名前の

@@ -387,6 +387,8 @@ export interface BootOptions {
   checkHarnessCliVersion?: HarnessContainmentCheck;
   /** ADR 0331 決定8: 開いている Worker MCP の probe の id。テストが id を直に足し引きする。 */
   probeIds?: Set<string>;
+  /** 代理 MCP の上流(ADR 0327)。 */
+  proxiedEndpoints?: ServerOptions["proxiedEndpoints"];
   /** ADR 0331 決定8: Worker MCP 到達性の解放の probe。Absent → その確認への回答は拒まれる。 */
   workerMcpReachability?: WorkerMcpReachabilityProbe;
   /** ADR 0473 決定3: claude-code の封じ込めの回答時の入れ子の探索の probe。Absent → 使用量を報告しない成立(probe を駆動するテストだけが渡す)。 */
@@ -514,6 +516,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     harnessContainment: options.harnessContainment,
     checkHarnessCliVersion: options.checkHarnessCliVersion ?? pinnedCliVersions,
     probeIds: options.probeIds,
+    proxiedEndpoints: options.proxiedEndpoints,
     // ADR 0452 決定3: 読み口は本番と同じく盤面の Codex home と worker-logs(transcript と同じ dir)の下の台帳を読む。台帳を置くテストは
     // この path に書く。書き手は揃っていない —— `bootClaudeOn` の worker の logDir はこの dir と別なので、その worker が宣言する台帳は
     // ここでは読まれない

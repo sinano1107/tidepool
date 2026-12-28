@@ -298,6 +298,7 @@ it.each([
     listAgents: () => verbRegistryReads!.listAgents!(),
     agentAdmin: () => verbRegistryReads!.agentAdmin!.list!(),
     taskExecutionCandidates: () => verbRegistryReads!.taskExecutionCandidates!(task),
+    proxiedServers: () => verbRegistryReads!.proxiedServers!(),
   };
   for (const read of Object.values(readers)) expect(read).not.toThrow();
   spoil(registryDir);

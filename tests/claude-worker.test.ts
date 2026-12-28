@@ -983,6 +983,34 @@ describe("ClaudeCodeWorker", () => {
     expect(args).toContain("--strict-mcp-config");
   });
 
+  // 面の交わりは proxied-mcp-domain.test.ts、代理の扉は proxied-mcp.test.ts、文は board-prose.test.ts —— ここは spawn の宣言だけ
+  const BLENDER_FILES = {
+    "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n  save_file:\n",
+    "agents/navigator.md": NAVIGATOR_MD.replace("description: Navigation specialist\n", "description: Navigation specialist\nmcp:\n  blender:\n    - render\n    - save_file\n"),
+  };
+  const BLENDER_ENDPOINTS = { proxiedEndpoints: () => ({ blender: { url: "http://host.lima.internal:4591/blender", token: "upstream-secret" } }) };
+
+  it("代理サーバを付与された agent の spawn は、mcp-config に tidepool と代理の URL を並べ、strict のまま両方を allow し、上流の URL と資格情報をどこにも渡さない(ADR 0327 決定1)", async () => {
+    const { start, calls, logDir } = await makeWorker(BLENDER_FILES, BLENDER_ENDPOINTS);
+    start("task-proxied", null, "navigator");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const { args, env } = calls[0]!;
+    const config = readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8");
+    expect(JSON.parse(config)).toEqual({
+      mcpServers: {
+        tidepool: { type: "http", url: "http://127.0.0.1:4589/mcp?task=task-proxied" },
+        blender: { type: "http", url: "http://127.0.0.1:4589/mcp/blender?task=task-proxied" },
+      },
+    });
+    expect(args).toContain("--strict-mcp-config");
+    expect(allowedTools(args)).toEqual(["mcp__tidepool", "mcp__blender"]);
+    // authority は read まで —— save_file は面にも文にも出ない
+    expect(systemText(args)).toContain("`blender` (`render`)");
+    const handed = [config, JSON.stringify(args), JSON.stringify(env), systemText(args), readFileSync(join(logDir, "task-proxied.sandbox.json"), "utf8")].join("\n");
+    expect(handed).not.toContain("upstream-secret");
+    expect(handed).not.toContain("host.lima.internal");
+  });
+
   it("エージェント定義の本文と authority guidance をシステムプロンプトへ注入する", async () => {
     const { start, calls } = await makeWorker();
     start();
@@ -2491,6 +2519,37 @@ describe("ClaudeCodeWorker", () => {
       initLine([...WORK_SURFACE, "mcp__tidepool__get_current_task"]),
     );
     await vi.waitFor(() => expect(containmentQuestion(db)).toBeUndefined());
+  });
+
+  it("init 行の MCP サーバは、その spawn が宣言した代理なら不成立に数えず、宣言していなければ名指して止める(ADR 0327 決定1 / ADR 0108)", async () => {
+    const files = {
+      "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n",
+      "agents/navigator.md": '---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills:\n  - "*"\ndescription: d\nmcp:\n  blender:\n    - render\n---\np\n',
+    };
+    const options = { proxiedEndpoints: () => ({ blender: { url: "http://127.0.0.1:1/blender" } }) };
+    const servers = [{ name: "tidepool", status: "connected" }, { name: "blender", status: "failed" }];
+
+    const declared = await makeWorker(files, options);
+    declared.start("task-init-proxied", null, "navigator");
+    await vi.waitFor(() => expect(declared.processes).toHaveLength(1));
+    declared.processes[0]!.stdout.write(initLine([...WORK_SURFACE, "mcp__blender__render"], servers));
+    declared.processes[0]!.stdout.write(`{"type":"result","result":"done"}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(containmentQuestion(declared.db)).toBeUndefined();
+    expect(declared.killed).toEqual([]);
+
+    // 同じ盤面・同じ registry でも、付与の無い agent の spawn では宣言外
+    const undeclared = await makeWorker(files, options);
+    undeclared.start("task-init-undeclared");
+    await vi.waitFor(() => expect(undeclared.processes).toHaveLength(1));
+    undeclared.processes[0]!.stdout.write(initLine(WORK_SURFACE, servers));
+    const question = await vi.waitFor(() => {
+      const q = containmentQuestion(undeclared.db);
+      expect(q).toBeDefined();
+      return q!;
+    });
+    expect(question.purpose).toContain("the MCP server blender, which the board never declared");
+    expect(undeclared.killed).toContain("SIGKILL");
   });
 
   it("skills が空リストの agent の、Skill を含まない init 行では何も起きない — question も kill も無い(ADR 0185)", async () => {

@@ -75,6 +75,7 @@ import {
 import { isPaused, setPaused } from "./pause.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES } from "./provider.js";
+import { proxiedMcpCalls } from "./proxied-mcp.js";
 import { removePushSubscription, savePushSubscription } from "./push.js";
 import { getQuietHours, setBoardTimezone, setQuietHours } from "./quiet-hours.js";
 import {
@@ -1955,6 +1956,15 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     const ref = typeof req.query.ref === "string" ? req.query.ref : "";
     const kept = readKept(req.params.id, res, (named, owner, pickup) => readKeptWork(db, named, owner, pickup, ref, () => clock.now()));
     if (kept) sendJson(res, kept satisfies WireContract["GET /api/tasks/:id/kept-work/diff"]);
+  });
+
+  // 応答は全文(画像も)なので task 詳細には載せない
+  router.get("/tasks/:id/proxied-calls", (req, res) => {
+    if (!getTask(db, req.params.id)) {
+      sendJson(res.status(404), { error: "task not found" });
+      return;
+    }
+    sendJson(res, proxiedMcpCalls(db, req.params.id));
   });
 
   router.get("/tasks/:id", async (req, res) => {

@@ -213,6 +213,22 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
     expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ description: "d2", githubOperations: ["issue_list", "issue_view"] });
   });
 
+  // 人間の扉が mcp: を編集するのは #2714 —— それまで編集は保存側の付与を持ち越し、成立しない付与は書き直しで落とす
+  it("description の編集は mcp の付与を持ち越し、定義の無いサーバの付与だけを落とす", async () => {
+    const registryDir = await makeMainRegistry({
+      "proxied-servers/blender.yaml": "operator: self\ntools: {}\n",
+      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider: anthropic\nskills:\n  - '*'\ndescription: d\nmcp:\n  blender:\n    - render\n  gone:\n    - lookup\n---\np\n",
+    });
+
+    await updateAgent(
+      { name: "crab", authority: "standard", provider: "anthropic", description: "d2", skills: ["*"], systemPrompt: "p" },
+      { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+    );
+
+    expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ description: "d2", mcp: { blender: ["render"] } });
+    expect(git(registryDir, "show", "main:agents/crab.md")).not.toContain("gone");
+  });
+
   it("実効フィールドが不変な再送はコミットなしの成功で、version も上がらない", async () => {
     const registryDir = await makeMainRegistry();
     // fixture の deckhand と同一内容(version は入力に存在しない)

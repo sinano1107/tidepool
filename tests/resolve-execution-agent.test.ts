@@ -34,6 +34,7 @@ function makeRegistry(
       standard: { name: "standard", guidance: "Prefer reversible actions.", outward_ceiling: "read" },
     },
     workspaces: {},
+    proxiedServers: {},
   };
 }
 

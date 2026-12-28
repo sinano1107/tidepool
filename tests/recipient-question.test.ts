@@ -203,6 +203,7 @@ async function proseAtSpawn(db: Db, task: Task): Promise<string> {
     doctrine: "",
     verbs,
     githubVerbs: [],
+    proxied: [],
     allowedDomains: undefined,
     memory: { section: null },
     material: null,
