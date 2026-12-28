@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { ClaudeCodeWorker } from "../src/claude-worker.js";
+import { getTask } from "../src/tasks.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import { FakeContainerRuntime, withHealthyUsage } from "./fakes.js";
 import {
@@ -260,17 +261,19 @@ it("skill 列挙の容器が空にならず回収 timeout で null に落ちる�
 // ADR 0294 決定3(issue #2386): slot を握った後の pickup の中の想定外の throw も ADR 0118 の族
 it("pickup の準備が想定外の例外を投げると spawn_failed と failure question に落ち、枠が空いて次の todo が拾われる —— unhandledRejection は撃たれない", async () => {
   const ws = await makeWorkspace("sandbox");
-  // 投げるのは pickup の1回目の呼び出しだけ —— 後始末の解放も同じ resolver を引き、毎回投げると後始末が落ちて次が拾われない
-  let armed = true;
+  // 投げるのは slot を握った後の1回目の呼び出しだけ —— 保護ブランチの見張り(ADR 0535)は pickup より先に同じ resolver を引き、後始末の解放も引くので、
+  // 毎回投げると後始末が落ちて次が拾われない
+  let failing: string | undefined;
   const resolveWorkspace = (name: string | null) => {
-    if (armed) {
-      armed = false;
+    if (failing && getTask(t.db, failing)?.status === "in_progress") {
+      failing = undefined;
       throw new Error("resolver blew up");
     }
     return defaultingTo(ws)(name);
   };
   t = await bootTidepool({ workspace: ws, resolveWorkspace, watchdog: WATCHDOG });
   const task = queueWork(t, "never runs");
+  failing = task.id;
   const next = queueWork(t, "next in line");
 
   const unhandled = await unhandledRejectionsDuring(() => t.clock.advance(HOUR));
