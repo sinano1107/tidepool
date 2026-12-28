@@ -128,6 +128,7 @@ describe("the guard over src", () => {
     "src/api.ts": [
       { fn: "get /github-issues", sites: ["reads UnknownWorkspaceError", "reads WorkspaceRepoMismatchError"], reason: "the list of open issues changes no registry (ADR 0538 決定6)" },
       { fn: "post /workspaces/:name/workbench", sites: ["reads UnknownWorkspaceError"], reason: "`open_workbench` changes no registry (ADR 0538 決定6)" },
+      { fn: "createApiRouter>readOfKeptQuestion", sites: ["reads RegistryUnreadableError"], reason: "a kept-work read changes no registry (ADR 0538 決定6), and hands this failure to the 503 below" },
       { fn: "createApiRouter", sites: ["reads RegistryUnreadableError"], reason: "the 503 for any request that meets an unreadable registry, not only at these doors (ADR 0403 決定5)" },
     ],
   };
