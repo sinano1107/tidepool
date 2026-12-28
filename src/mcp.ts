@@ -11,7 +11,6 @@ import { gateWorkerCompletion, type RecordCompletion } from "./completion-gate.j
 import { treeContextInputSchema } from "./completion-input-schema.js";
 import { passedCompletionView } from "./completion-records.js";
 import type { Db } from "./db.js";
-import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
@@ -201,6 +200,9 @@ export interface McpDeps {
    *  ADR 0009), read fresh every call. Absent → every task releases against
    *  the board's single fixed `workspace` (pre-#26 behavior). */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
+  /** ADR 0442 決定1: what the teardown a verb starts resolves its place through —— the board's own read, which raises the registry's stop. A
+   *  verb never reads through it. Absent → `resolveWorkspace`. */
+  teardownResolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
   /** The GitHub-facing seam (issue #19): a work task's completion is promoted
    *  to a PR through here. Absent → no PR is ever opened (e.g. a workspaceless
    *  board). */
@@ -363,7 +365,7 @@ function githubVerbInputs(deps: GitHubVerbDeps, task: Task, profile: AuthorityPr
 }
 
 /** 要求に応じて verb に登録する GitHub の操作(verb の欄と説明文はここから作る、ADR 0495 決定2)。`tools/list` は開いた操作だけを並べ、材料が読めなければ何も並べない(並べる要求そのものは落とさない)。
- *  registry の読みは `loadRegistryOrStop` を通るので、読めなければ registry の止まりを立てうる(#4010)。`tools/call` は名指された verb の操作を面に依らず
+ *  `tools/call` は名指された verb の操作を面に依らず
  *  すべて登録し、handler の床が拒否・記録・回収を決める —— 「知らない tool」で落とさない。他の verb の要求では材料を読まない。 */
 function registeredGitHubOperations(deps: McpDeps, taskId: string, body: unknown): GitHubOperation[] {
   const messages = [body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>;
@@ -431,43 +433,44 @@ function resolveAttributedTask(
   return { task };
 }
 
-/** The shape every agent verb shares: resolve attribution, run the domain
- *  verb, hand DomainError back as a tool error rather than a protocol one. */
+/** The shape every agent verb shares: resolve attribution, run the domain verb, hand a DomainError back as a tool error. ADR 0442 決定3・4:
+ *  every other throw is a failure the agent cannot fix, and this is the one place that reclaims the session for it — after any transaction of
+ *  the verb has rolled back, once per session, with a failure question naming the verb `name`. */
 export async function runVerb<R>(
   deps: McpDeps,
   attributedTaskId: string | null,
+  name: string,
   verb: (task: Task) => Unstored<R> | Promise<Unstored<R>>,
 ) {
   const resolved = resolveAttributedTask(deps, attributedTaskId);
   if ("error" in resolved) return toolError(resolved.error);
+  const sessionId = deps.slot.currentSessionId!;
   try {
     return toolResult<unknown>(await verb(resolved.task));
   } catch (err) {
-    if (err instanceof DomainError) return toolError(err.message);
-    throw err;
+    return toolError((err instanceof DomainError ? err : reclaimUnfixable(deps, resolved.task, sessionId, name, err)).message);
   }
 }
 
 /** 完了の門(ADR 0350 決定1)の、verb が持つ側: 走る場所を導いて `gateWorkerCompletion` に渡し、失敗を拒否か回収に分ける(ADR 0539 決定2・4)。
  *  tip を何でどの順に判じるかは `acceptWorkerTip` が持ち(決定1)、書いた後の判定と記録の順は門の module が持つ(決定2)。
  *  拒否は完了記録の拒否と同じ domain error —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。
- *  worker に直せない失敗は session を回収する(ADR 0424 決定2)。
+ *  worker に直せない失敗はそのまま投げ、runner が session を回収する(ADR 0442 決定3)。
  *  返すのは門が検査した走る場所(後始末が解放する)と、完了を記録する関数。門の掛からない完了は undefined。 */
 function completionGatedPlace(deps: McpDeps, task: Task): { workspace: TaskCheckoutPlace; record: RecordCompletion } | undefined {
   if (!completionTreeGateApplies(task)) return undefined;
-  // ADR 0424 決定1・2: worker に直せる失敗(拒否の domain error、読めない task の checkout)だけを拒み、ほかは failure question を登録して
-  // 回収する —— 分けるのはこの catch 1つ。資源の停止は登録しない(ADR 0424 決定3 —— 観測者は後始末)
+  // ADR 0424 決定1・2: worker に直せる失敗(拒否の domain error、読めない task の checkout)だけを拒む —— 名前の場所の側・写しの host・動いた
+  // task/<id>・registry から消えた workspace・開いていない走る場所は直せないので、runner へ投げる
   let workspace: TaskCheckoutPlace | undefined;
   try {
     // 門が記録へ書く走る場所(task の checkout、ADR 0356 決定1)。workspace はタスク自身のもの(issue #26 / ADR 0009 —— 盤面の既定では
     // ない)。受験者の名前の場所は面接室で、実環境の名前を解かない(ADR 0363 決定1〜3 の Status 追記)
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
-    const maintainers = () => maintainerNames(registryReadOrReclaim(deps, task, "complete_task")?.() ?? []);
+    const maintainers = () => maintainerNames(deps.agentAdmin?.list?.() ?? []);
     return { workspace, record: gateWorkerCompletion(deps.db, workspace, task, attributedActorId(deps, task), () => deps.clock.now(), maintainers) };
   } catch (err) {
-    if (err instanceof DomainError) throw err;
-    if (workspace && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, workspace, err);
+    if (workspace && err instanceof WorkerTreeGitTimeoutError) throw forceReclaimOnWorkerTreeTimeout(deps, task, workspace, err);
     // worker の repo が読めないのは worker が直せる —— 拒んで session を続ける(読めない checkout の文は pose_probe と同じ形)。view の
     // status の失敗も拒むが、直す先は task branch でなく worktree
     if (err instanceof CheckoutUnreadableError || err instanceof WorktreeStatusError) {
@@ -477,9 +480,7 @@ function completionGatedPlace(deps: McpDeps, task: Task): { workspace: TaskCheck
       const exit = resolverMarkOf(deps.db, task.id) ? "." : ", or escalate.";
       throw new DomainError(`${why} — the board cannot check your task checkout, so the task is not completed. ${fix} and call complete_task again${exit}`);
     }
-    // ADR 0424 決定2: 名前の場所の側・写しの host・動いた task/<id>・registry から消えた workspace・開いていない走る場所は worker に直せない。
-    // 走る場所を解けなければ workspace は無く、解放する場所は後始末が自分で解く(drift の観測者、ADR 0363 決定2)
-    reclaimUnfixable(deps, task, "complete_task", err, workspace);
+    throw err;
   }
 }
 
@@ -487,32 +488,36 @@ function completionGatedPlace(deps: McpDeps, task: Task): { workspace: TaskCheck
  *  は verb を繰り返して凍結を起こし直せる。failure question と後始末の印を1つの transaction で書き、強制回収の回収済み観測に
  *  後始末を繋ぐ(ADR 0331 決定6 の畳み方)。資源の停止は登録しない。worker への tool error は付随で、session はもう終わっている。
  *  出題の写しが root の worktree を読む手も同じ扱い(#3031 の決定)。ADR 0423 決定6: 文は止まった手を示し、原因は断定しない。 */
-function forceReclaimOnWorkerTreeTimeout(deps: McpDeps, task: Task, workspace: RunPlace, err: WorkerTreeGitTimeoutError, at = "at the completion gate"): never {
-  reclaimSession(
+function forceReclaimOnWorkerTreeTimeout(deps: McpDeps, task: Task, workspace: RunPlace, err: WorkerTreeGitTimeoutError, at = "at the completion gate"): DomainError {
+  return reclaimSession(
     deps,
     task,
+    deps.slot.currentSessionId!,
     `${err.message}: ${task.title}`,
     `${err.message} ${at}, so the board ended this session.`,
     workspace,
   );
 }
 
-/** ADR 0424 決定2・3: agent に直せない失敗は拒まず、盤面が見た失敗の文を載せた failure question を登録して session を回収する。
- *  資源の停止は登録しない —— 観測者は後始末。`workspace` が無ければ後始末が自分で解く。
+/** ADR 0424 決定2・3: agent に直せない失敗は拒まず、盤面が見た失敗の文を載せた failure question を登録して session を回収する。呼ぶのは
+ *  `runVerb` の1か所(ADR 0442 決定3)。資源の停止は登録しない —— 観測者は後始末で、解放する場所も後始末が自分で解く(ADR 0363 決定2)。
  *  ADR 0477 決定3・6: 写しの上限超過だけは task の失敗でなく session の取り分の当たり —— 盤面の帳簿に載せて回収し、停止は exit の決定が立てる。 */
-function reclaimUnfixable(deps: McpDeps, task: Task, verb: string, err: unknown, workspace?: RunPlace): never {
+function reclaimUnfixable(deps: McpDeps, task: Task, sessionId: number, verb: string, err: unknown): DomainError {
   if (err instanceof CopyOverLimitError && deps.containers) {
-    deps.containers.reportAllotmentHit(String(deps.slot.currentSessionId!), { unit: "worker_session", resource: "tip", amount: err.limit });
-    throw new DomainError(SESSION_OVER_TOOL_ERROR);
+    deps.containers.reportAllotmentHit(String(sessionId), { unit: "worker_session", resource: "tip", amount: err.limit });
+    return new DomainError(SESSION_OVER_TOOL_ERROR);
   }
-  reclaimSession(
+  return reclaimSession(
     deps,
     task,
+    sessionId,
     `${verb} failed: ${task.title}`,
     `${verb} hit a failure this task cannot fix, so the board ended this session. The failure: ${err instanceof Error ? err.message : String(err)}`,
-    workspace,
   );
 }
+
+/** 拒否として投げられた失敗のうち、この verb では worker に直せないもの —— `DomainError` でない失敗にして、runner に回収させる(ADR 0424 決定2)。 */
+const unfixable = (err: DomainError) => new Error(err.message, { cause: err });
 
 function runCommitMemoryWrite<R>(
   deps: McpDeps,
@@ -520,7 +525,7 @@ function runCommitMemoryWrite<R>(
   verb: "record_knowledge" | "replace_memory",
   write: (task: Task, memory: MemoryWriteDeps) => Unstored<R>,
 ) {
-  return runVerb(deps, taskId, (task) => {
+  return runVerb(deps, taskId, verb, (task) => {
     let checkout: TaskCheckoutPlace | undefined;
     const memory = memoryWriteDeps(currentDeclarations(deps), (workspace, prefix) => {
       if (workspace.name !== (task.workspace ?? deps.workspace?.name)) return undefined;
@@ -532,61 +537,40 @@ function runCommitMemoryWrite<R>(
     try {
       return write(task, memory);
     } catch (err) {
-      if (err instanceof DomainError) throw err;
-      if (checkout && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, checkout, err, `while verifying a commit source for ${verb}`);
+      if (checkout && err instanceof WorkerTreeGitTimeoutError) throw forceReclaimOnWorkerTreeTimeout(deps, task, checkout, err, `while verifying a commit source for ${verb}`);
       if (err instanceof CheckoutUnreadableError) {
         throw new DomainError(`${err.message} — restore your task branch and call ${verb} again, or cite a board event.`);
       }
-      // ADR 0424 決定2・3: reclaim after the memory write transaction has rolled back. Teardown observes the resource failure.
-      reclaimUnfixable(deps, task, verb, err, checkout);
+      throw err;
     }
   });
 }
 
-/** ADR 0424 決定2: 盤面に材料の注入の記録が無い meta-review は worker に直せない —— 回収する。domain の完了は同じ検査で拒むまま
- *  (ADR 0278 追記4)で、verb でだけ回収に替える。 */
-function injectedMaterialOrReclaim(deps: McpDeps, task: Task, subject: MetaReviewSubject, verb: string): void {
+/** ADR 0424 決定2: 盤面に材料の注入の記録が無い meta-review は worker に直せない。domain の完了は同じ検査で拒むまま(ADR 0278 追記4)で、
+ *  verb でだけ回収に替える。 */
+function assertMaterialInjected(deps: McpDeps, task: Task, subject: MetaReviewSubject): void {
   try {
     injectedMaterial(deps.db, task.id, subject);
   } catch (err) {
-    reclaimUnfixable(deps, task, verb, err);
+    throw err instanceof DomainError ? unfixable(err) : err;
   }
 }
 
-/** ADR 0424 決定1・2: 記録と比べる今の宣言(ADR 0435 決定1)—— 名前を解く読みが registry を読めずに落ちたら worker に直せない失敗で、回収する。
- *  知らない名前は宣言が無いだけで、その名前の記録は一致しない(ADR 0435 決定1)。 */
-function declarationsOrReclaim(deps: McpDeps, task: Task, verb: string): Declarations {
-  const declared = currentDeclarations(deps);
-  return (name) => {
-    try {
-      return declared(name);
-    } catch (err) {
-      reclaimUnfixable(deps, task, verb, err);
-    }
-  };
+/** 回収の経路1本(時間切れと ADR 0424 の回収が共有する)。返すのは verb が投げる・返す「session は終わった」。ADR 0442 決定4: `sessionId` がもう
+ *  後始末に入ったか枠を離れたか、取り分に当たって回収されていれば(記録は exit の決定が立てる停止、ADR 0477 決定6)、何も足さずにそれだけを返す。 */
+function reclaimSession(deps: McpDeps, task: Task, sessionId: number, title: string, reason: string, workspace?: RunPlace): DomainError {
+  if (!deps.slot.inTeardown && deps.slot.currentSessionId === sessionId && !deps.containers?.observeAllotmentHit(String(sessionId))) {
+    registerFailureAndMarkTeardown(deps.db, task, title, reason, deps.clock.now(), TASK_RETRY + withDefinitions("If the board raises a kept-work question, the task does not resume until that question is answered.", "keptWork") + " ");
+    reclaimIntoTeardown(teardownDeps(deps), deps.containers, task.id, sessionId, workspace && placeForTeardown(deps, workspace));
+  }
+  return new DomainError(SESSION_OVER_TOOL_ERROR);
 }
 
-/** ADR 0424 決定2: registry の読みが落ちるのは worker に直せない —— 読みの失敗を回収に替えた registry の一覧の読み口(registry の無い
- *  盤面では無い)。記録の transaction の中で呼ばない: 回収の書き込みが巻き戻る。 */
-function registryReadOrReclaim(deps: McpDeps, task: Task, verb: string): (() => AgentView[]) | undefined {
-  const list = deps.agentAdmin?.list;
-  return (
-    list &&
-    (() => {
-      try {
-        return list();
-      } catch (err) {
-        reclaimUnfixable(deps, task, verb, err);
-      }
-    })
-  );
-}
-
-/** 回収の経路1本(時間切れと ADR 0424 の回収が共有する)。 */
-function reclaimSession(deps: McpDeps, task: Task, title: string, reason: string, workspace: RunPlace | undefined): never {
-  registerFailureAndMarkTeardown(deps.db, task, title, reason, deps.clock.now(), TASK_RETRY + "If the board raises a kept-work question, the task does not resume until that question is answered. ");
-  reclaimIntoTeardown(teardownDeps(deps), deps.containers, task.id, deps.slot.currentSessionId!, workspace);
-  throw new DomainError(SESSION_OVER_TOOL_ERROR);
+/** ADR 0442 決定1: 門が検査した場所を後始末へ渡す形。覚えた repo の確かめは registry を読み直すので、verb の読みを後始末の読みに替える。 */
+function placeForTeardown(deps: McpDeps, place: RunPlace): RunPlace {
+  const resolve = deps.teardownResolveWorkspace;
+  if (!resolve || !place.namedPlace?.checkRememberedRepo) return place;
+  return { ...place, namedPlace: { ...place.namedPlace, checkRememberedRepo: (at) => resolve(at.name).checkRememberedRepo?.(at) ?? at } };
 }
 
 function teardownDeps(deps: McpDeps): TeardownDeps {
@@ -594,7 +578,8 @@ function teardownDeps(deps: McpDeps): TeardownDeps {
     db: deps.db,
     clock: deps.clock,
     slot: deps.slot,
-    resolve: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace),
+    // ADR 0442 決定1: 後始末は registry の観測者 —— verb から始まっても、止まりを立てる読みで解く
+    resolve: buildWorkspaceResolver(deps.teardownResolveWorkspace ?? deps.resolveWorkspace, deps.workspace),
     githubAuth: deps.githubAuth,
     boardHomeId: deps.boardHomeId,
     heldForContainment: deps.heldForContainment,
@@ -611,26 +596,21 @@ const COMMAND_LINES_LIMIT = 20;
 
 /** 盤面が見た、まだ走っている作業(ADR 0452 決定2・3)。拒否文の節ごとに1つで、空なら何も走っていない。材料は容器の作業の process と
  *  走っている subagent。容器が無い・一覧が読めない・session の Harness の記録が無い・台帳が読めないのは worker に直せず、拒んでも
- *  escalate を指すだけなので回収する(ADR 0424 決定2)。 */
-function runningWork(deps: McpDeps, task: Task, verb: string): string[] {
+ *  escalate を指すだけなので、拒まずに投げる(runner が回収する、ADR 0424 決定2)。 */
+function runningWork(deps: McpDeps, task: Task): string[] {
   const sessionId = deps.slot.currentSessionId!;
   // ADR 0477 決定3: 上限に届いた台帳は以後の subagent を数えない —— 当たった session はもう回収されていて、成果を記録しない
   if (deps.containers?.observeAllotmentHit(String(sessionId))) throw new DomainError(SESSION_OVER_TOOL_ERROR);
   const harness = pickupSpawn(deps.db, task.id)?.payload.harness;
-  return [...runningProcesses(deps, task, verb, sessionId, harness), ...runningSubagents(deps, task, verb, sessionId, harness)];
+  return [...runningProcesses(deps, sessionId, harness), ...runningSubagents(deps, task, sessionId, harness)];
 }
 
-function runningProcesses(deps: McpDeps, task: Task, verb: string, sessionId: number, harness: Harness | undefined): string[] {
-  let processes: WorkProcess[];
-  try {
-    const listed = deps.containers?.processes(String(sessionId));
-    if (listed === undefined) throw new Error(`the board has no container for session ${sessionId}, so it cannot check that no command is still running`);
-    if (listed.length === 0) return [];
-    if (!harness) throw new Error(`the board has no worker_spawned record for session ${sessionId}`);
-    processes = workProcesses(harness, listed);
-  } catch (err) {
-    reclaimUnfixable(deps, task, verb, err);
-  }
+function runningProcesses(deps: McpDeps, sessionId: number, harness: Harness | undefined): string[] {
+  const listed = deps.containers?.processes(String(sessionId));
+  if (listed === undefined) throw new Error(`the board has no container for session ${sessionId}, so it cannot check that no command is still running`);
+  if (listed.length === 0) return [];
+  if (!harness) throw new Error(`the board has no worker_spawned record for session ${sessionId}`);
+  const processes = workProcesses(harness, listed);
   if (processes.length === 0) return [];
   const origin = ({ startedByChild }: WorkProcess) =>
     startedByChild === undefined ? "the board cannot tell whether you or a subagent started it" : startedByChild ? "started by a subagent" : "started by you";
@@ -644,16 +624,11 @@ function runningProcesses(deps: McpDeps, task: Task, verb: string, sessionId: nu
 /** 走っている subagent の節(ADR 0452 決定3)。台帳はどの Harness の session も持つ。`worker_spawned` の
  *  記録の無い session は worker を起こしていないので数えない。台帳の読み口の無い盤面は数えられないので回収する(容器の無い盤面と同じ)。
  *  数えられなかった台帳は、待っても開かないので使える場合は escalate を名指す。 */
-function runningSubagents(deps: McpDeps, task: Task, verb: string, sessionId: number, harness: Harness | undefined): string[] {
+function runningSubagents(deps: McpDeps, task: Task, sessionId: number, harness: Harness | undefined): string[] {
   if (!harness) return [];
-  let counted: SubagentCount;
-  try {
-    const count = deps.subagentLedgers?.[harness];
-    if (!count) throw new Error(`the board has no ${harness} subagent ledger reader, so it cannot check that no subagent is still running`);
-    counted = count(task.id, sessionId);
-  } catch (err) {
-    reclaimUnfixable(deps, task, verb, err);
-  }
+  const count = deps.subagentLedgers?.[harness];
+  if (!count) throw new Error(`the board has no ${harness} subagent ledger reader, so it cannot check that no subagent is still running`);
+  const counted = count(task.id, sessionId);
   if ("closed" in counted) {
     const exit = resolverMarkOf(deps.db, task.id) ? "" : " Call escalate.";
     return [`The board cannot count this session's subagents: it saw ${counted.closed}, so this check stays closed for the rest of the session.${exit}`];
@@ -669,12 +644,11 @@ const stillRunningRefusal = (verb: string, running: string[], resolver: boolean)
   );
 
 type ReleasingVerbCall = [
-  /** ADR 0452 決定1: 成果を記録する verb は自分の名前を、成果を主張しない verb は null を渡す。線は性質で引くので、解放系 verb
-   *  ごとに必ず選ばせる(省略できない)。名前のある verb だけが、走っている作業の門を通る。 */
-  deliverableVerb: string | null,
+  /** ADR 0452 決定1: 成果を記録する verb は true を、成果を主張しない verb は false を渡す。線は性質で引くので、解放系 verb
+   *  ごとに必ず選ばせる(省略できない)。true の verb だけが、走っている作業の門を通る。 */
+  recordsDeliverable: boolean,
   verb: (task: Task) => (actorId: string, now: Date) => object,
   gate?: (task: Task) => TaskCheckoutPlace | undefined,
-  reclaimAs?: string,
 ];
 
 /** ADR 0505 決定1・2: この口だけが後始末の経路に接続し、説明の本文末尾で session が終わることを伝える。 */
@@ -685,10 +659,8 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
    *  session's 後始末. Work completion opts into lineage merge-back; every other
    *  release only stashes WIP (a read-only type's release only records its residue,
    *  ADR 0463 決定1・2). A refusal (a domain error the verb or its gate
-   *  throws before reclaiming) keeps the slot — the session continues. With `reclaimAs`, any other throw of the record transaction
-   *  (CONSTRAINT, BUSY) is a failure the agent cannot fix: once it has rolled
-   *  back, the board registers a failure question naming that verb and reclaims
-   *  the session (ADR 0424 決定2).
+   *  throws before reclaiming) keeps the slot — the session continues. Any other throw, of the gate or of the record transaction
+   *  (CONSTRAINT, BUSY) once it has rolled back, goes to `runVerb`, which reclaims the session (ADR 0442 決定3).
    *
    *  ADR 0109 決定1: verb は final MCP call の中で同期に着地し、response はすぐ返る ——
    *  workspace の解放と slot の解放**だけ**が回収済み観測の後ろへ移る。worker exit と
@@ -698,21 +670,21 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
    *  記録へ書く手を持つ verb だけで、門は自分で走る場所を導き(`taskRunPlaceForBoard`)、検査した場所を返す。返した場所は後始末へ
    *  渡り、後始末は門が検査した場所を解放する。返さなければ後始末が自分で解き、drift の観測者になる(ADR 0363 決定2)。
    *  完了の門が掛かる task が門なしに `done` へ決着すれば記録ごと拒む —— `done` ⇔ tip が記録にある(ADR 0359 決定1)。 */
-  function runReleasingVerb(...[deliverableVerb, verb, gate, reclaimAs]: ReleasingVerbCall) {
-    return runVerb(deps, attributedTaskId, async (first) => {
+  function runReleasingVerb(name: string, ...[recordsDeliverable, verb, gate]: ReleasingVerbCall) {
+    return runVerb(deps, attributedTaskId, name, async (first) => {
       let task = first;
       // ADR 0452 決定2: 走っている作業が見えたら短く待って判定し直す(exit の観測が届く前の偽の拒否を避ける)。待ちは event loop を
       // 塞がない。待ちは着地の前だけで、着地は final MCP call の中のまま worker の exit を待たない(ADR 0109 決定1)。何も見えなければ
       // await を挟まず、今までどおり同期に着地する
-      if (deliverableVerb !== null && runningWork(deps, task, deliverableVerb).length > 0) {
+      if (recordsDeliverable && runningWork(deps, task).length > 0) {
         const session = deps.slot.currentSessionId;
         await new Promise<void>((resolve) => deps.clock.setTimeout(resolve, WORK_PROCESS_SETTLE_MS));
         // 待ちの間に人間の停止・並行の解放系 verb の着地・枠の主の交代がありうる —— 帰属・session・task を読み直してから判定する
         const again = resolveAttributedTask(deps, attributedTaskId, session);
         if ("error" in again) throw new DomainError(again.error);
         task = again.task;
-        const still = runningWork(deps, task, deliverableVerb);
-        if (still.length > 0) throw stillRunningRefusal(deliverableVerb, still, resolverMarkOf(deps.db, task.id) !== undefined);
+        const still = runningWork(deps, task);
+        if (still.length > 0) throw stillRunningRefusal(name, still, resolverMarkOf(deps.db, task.id) !== undefined);
       }
       // ここから記録の transaction まで await を挟まない —— 門の検査と記録の間に作業ツリーが動かない
       const workspace = gate?.(task);
@@ -721,25 +693,19 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
       // 後始末に入った(GLOSSARY.md「後始末」)。枠を握っているのは task ではなく
       // session であり、この事実は再起動をまたぐので行にも持つ(ADR 0109 決定5)。
       // 記録と印は同じ transaction(issue #2025)—— 間で落ちると印の無い決着済み session が残る。
-      let result: object;
-      try {
-        result = deps.db.transaction(() => {
-          const now = deps.clock.now();
-          const recorded = record(attributedActorId(deps, task), now);
-          // ADR 0363 決定3: 完了の門が掛かる task を門なしに `done` へ決着させた verb は、tip を記録へ置かずに完了させるので記録ごと巻き戻す
-          if (!gate && completionTreeGateApplies(task) && getTask(deps.db, task.id)?.status === "done") {
-            throw new Error(`task ${task.id}: a verb settled it done without the completion gate`);
-          }
-          markTeardown(deps.db, task.id, now);
-          return recorded;
-        })();
-      } catch (err) {
-        if (reclaimAs === undefined || err instanceof DomainError) throw err;
-        reclaimUnfixable(deps, task, reclaimAs, err, workspace);
-      }
+      const result: object = deps.db.transaction(() => {
+        const now = deps.clock.now();
+        const recorded = record(attributedActorId(deps, task), now);
+        // ADR 0363 決定3: 完了の門が掛かる task を門なしに `done` へ決着させた verb は、tip を記録へ置かずに完了させるので記録ごと巻き戻す
+        if (!gate && completionTreeGateApplies(task) && getTask(deps.db, task.id)?.status === "done") {
+          throw new Error(`task ${task.id}: a verb settled it done without the completion gate`);
+        }
+        markTeardown(deps.db, task.id, now);
+        return recorded;
+      })();
       deps.slot.enterTeardown();
       const reclaimed = deps.containers?.reclaimed(String(deps.slot.currentSessionId)) ?? Promise.resolve();
-      void reclaimed.then(() => runTeardown(teardownDeps(deps), task.id, { ...teardownStep(deps.db, task.id), workspace }));
+      void reclaimed.then(() => runTeardown(teardownDeps(deps), task.id, { ...teardownStep(deps.db, task.id), workspace: workspace && placeForTeardown(deps, workspace) }));
       return { ...result, session_over: SESSION_OVER_NOTICE };
     });
   }
@@ -749,7 +715,7 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
     { description, inputSchema, terms = [] }: { description: string; inputSchema: Input; terms?: BoardTerm[] },
     prepareRelease: (input: Parameters<ToolCallback<NoInfer<Input>>>[0]) => ReleasingVerbCall,
   ) => {
-    const handler = (...[input]: Parameters<ToolCallback<Input>>) => runReleasingVerb(...prepareRelease(input));
+    const handler = (...[input]: Parameters<ToolCallback<Input>>) => runReleasingVerb(name, ...prepareRelease(input));
     server.registerTool(name, { description: withDefinitions(`${description} ${FINAL_VERB_SENTENCE}`, ...terms), inputSchema }, handler as ToolCallback<Input>);
   };
 }
@@ -925,17 +891,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   const hasMemory = hasMemorySection(deps, listed);
   const registerFinalVerb = finalVerbRegistrar(server, deps, attributedTaskId);
   /** `done` へ決着させる種別ごとの完了の verb(門は持たない —— ADR 0363 決定3): 完了した task の id と status を返す。
-   *  `before` は記録の transaction の外で走り(回収の書き込みを巻き戻さない)、その値を `complete` が受ける。`reclaimAs` は
-   *  `runReleasingVerb` のそれ(記録の transaction の型の無い throw を回収する)。どれも成果を記録する verb で、`name` が印(ADR 0452 決定1)。 */
+   *  `before` は記録の transaction の前に走り、その値を `complete` が受ける。どれも成果を記録する verb なので、印は true(ADR 0452 決定1)。 */
   const completing =
     <I, B = undefined>(
-      name: string,
       complete: (db: Db, task: Task, input: I, actorId: string, now: Date, origin: "worker", before: B) => Task,
       before?: (task: Task) => B,
-      reclaimAs?: string,
     ) =>
     (input: I): ReleasingVerbCall => [
-      name,
+      true,
       (task) => {
         const prepared = before?.(task) as B;
         return (actorId, now) => {
@@ -943,8 +906,6 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           return { id: done.id, status: done.status };
         };
       },
-      undefined,
-      reclaimAs,
     ];
 
   server.registerTool(
@@ -968,7 +929,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       inputSchema: { next },
     },
     async (input) =>
-      runVerb(deps, attributedTaskId, async (task) => {
+      runVerb(deps, attributedTaskId, "get_current_task", async (task) => {
         const read = readPosition("get_current_task", input);
         // ADR 0384 決定4・5: 分解元つきの根は分解元の木の文脈と history を親の欄で受ける
         const parentId = parentOrOrigin(task).taskId;
@@ -1030,7 +991,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       ),
     },
     async () =>
-      runVerb(deps, attributedTaskId, (task) => {
+      runVerb(deps, attributedTaskId, "list_agents", (task) => {
         const authority = attributedAuthorityOrQuarantine(deps, task);
         const entries: RosterAgent[] = [...(deps.listAgents?.() ?? []), HUMAN_ROSTER_AGENT];
         return {
@@ -1070,7 +1031,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         // 待たずに PR を開くと tree rule / merge-back より先に昇格が走り、昇格は古い
         // remote-tracking ref を読む。response はここで先に返る。
         return [
-          "complete_task",
+          true,
           (task) => (actorId, now) => {
             if (gated) return gated.record(input, now);
             // 門の掛からない完了 —— work 以外の task と、走る場所の解決の口が無い盤面
@@ -1081,7 +1042,6 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             gated = completionGatedPlace(deps, task);
             return gated?.workspace;
           },
-          "complete_task",
         ];
       },
     );
@@ -1096,7 +1056,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       inputSchema: { line: requiredTextSchema },
     },
     async ({ line }) =>
-      runVerb(deps, attributedTaskId, (task) => {
+      runVerb(deps, attributedTaskId, "log_decision", (task) => {
         // so the worker's transcript carries this decision's board-issued key (ADR 0083)
         const eventId = logDecision(
           deps.db,
@@ -1128,7 +1088,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         }),
       },
       (input) =>
-        [null, (task) => {
+        [false, (task) => {
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {
@@ -1167,14 +1127,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         // verb が読む head は門が書いたもの
         let head: string;
         return [
-          "pose_probe",
+          true,
           (task) => (actorId, now) => {
             const audit = poseProbe(deps.db, task, input, actorId, now, "worker", head);
             return { audit_id: audit.id, parent_status: "blocked" };
           },
           (task) => {
-            // ADR 0424 決定1・2: root に直せる失敗(入力・状態の拒否、読めない task branch、gitlink、厳しい検査の落第、drift でないときの届けない節の宣言の不一致)だけを拒み、ほかは failure question を
-            // 登録して回収する —— 分けるのはこの catch 1つ。走れない対象の拒否は domain に残し(人間の扉が共有する)、ここでだけ回収に替える
+            // ADR 0424 決定1・2: root に直せる失敗(入力・状態の拒否、読めない task branch、gitlink、厳しい検査の落第、drift でないときの届けない節の宣言の不一致)だけを拒み、ほかは
+            // runner へ投げて回収させる。走れない対象の拒否は domain に残し(人間の扉が共有する)、ここでだけ回収に替える
             let place: TaskCheckoutPlace | undefined;
             let checkingTargets = false;
             let drifted = false;
@@ -1196,8 +1156,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
               head = commitRoomCopy(deps.db, place, task.id, deps.clock.now(), realEnvironment?.instruction_paths);
               return place;
             } catch (err) {
-              if (err instanceof DomainError && !checkingTargets) throw err;
-              if (place && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, place, err, "while copying the probe's environment");
+              if (err instanceof DomainError) throw checkingTargets ? unfixable(err) : err;
+              if (place && err instanceof WorkerTreeGitTimeoutError) throw forceReclaimOnWorkerTreeTimeout(deps, task, place, err, "while copying the probe's environment");
               // complete_task と同じ形: worker の repo が読めないのは worker が直せる —— 拒んで session を続ける
               if (err instanceof CheckoutUnreadableError) {
                 throw new DomainError(`${err.message} — the board cannot copy your working tree for the targets, so the probe is not posed. Restore your task branch and call pose_probe again, or escalate.`);
@@ -1219,19 +1179,16 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
               if (err instanceof RoomCopyDeclarationError) {
                 if (!drifted) throw new DomainError(`${err.message} — fix the declaration, or put back the file or heading it names, then call pose_probe again`);
                 // ADR 0424 決定1・2: 不一致は読めなかった `instruction_paths` のせいかもしれず、root は registry を直せない
-                const unread = new Error(
+                throw new Error(
                   `workspace ${task.workspace ?? deps.workspace?.name} is not in the registry, so the board checked the probe without its instruction_paths: ` +
                     `${err.message} — restore the registry entry and answer "retry", or answer "abandon"`,
                   { cause: err },
                 );
-                reclaimUnfixable(deps, task, "pose_probe", unread, place);
               }
-              // ADR 0424 決定2: 写しの host・面接室の側・盤面の不変条件・記録の食い違い・走れない対象は root に直せない。走る場所が開いて
-              // いなければ(PlaceNotOpenError)place は無く、解放する場所は後始末が自分で解く
-              reclaimUnfixable(deps, task, "pose_probe", err, place);
+              // ADR 0424 決定2: 写しの host・面接室の側・盤面の不変条件・記録の食い違い・開いていない走る場所は root に直せない
+              throw err;
             }
           },
-          "pose_probe",
         ];
       },
     );
@@ -1249,7 +1206,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         terms: ["tier", "interview"],
         inputSchema: { verdict: z.enum(INTERVIEW_VERDICTS), findings: requiredTextSchema },
       },
-      completing("complete_audit", completeAudit),
+      completing(completeAudit),
     );
   }
 
@@ -1267,7 +1224,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         terms: ["settled"],
         inputSchema: { findings: requiredTextSchema, nothing_to_repair: z.literal(true).optional() },
       },
-      completing("complete_integration_review", completeIntegrationReview),
+      completing(completeIntegrationReview),
     );
   }
 
@@ -1301,7 +1258,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           completion_report: z.string().optional(),
         },
       },
-      completing("complete_memory_review", completeMemoryReview, (task) => injectedMaterialOrReclaim(deps, task, "memory", "complete_memory_review"), "complete_memory_review"),
+      completing(completeMemoryReview, (task) => assertMaterialInjected(deps, task, "memory")),
     );
   }
 
@@ -1335,15 +1292,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         },
       },
       completing(
-        "complete_routing_review",
-        // 記録の transaction の中で宣言を読む —— registry の読みの失敗は巻き戻した後に reclaimAs が回収する(ADR 0424 決定2)
         (db, task, input: Parameters<typeof completeRoutingReview>[2], actorId, now, origin, agents: AgentView[] | undefined) =>
           completeRoutingReview(db, task, input, actorId, now, origin, routingPrecedents(db, task.id), currentDeclarations(deps), agents),
         (task) => {
-          injectedMaterialOrReclaim(deps, task, "routing", "complete_routing_review");
-          return registryReadOrReclaim(deps, task, "complete_routing_review")?.();
+          assertMaterialInjected(deps, task, "routing");
+          return deps.agentAdmin?.list?.();
         },
-        "complete_routing_review",
       ),
     );
   }
@@ -1377,7 +1331,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           completion_report: z.string().optional(),
         },
       },
-      completing("complete_rca", completeRca),
+      completing(completeRca),
     );
   }
 
@@ -1401,7 +1355,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           completion_report: z.string().optional(),
         },
       },
-      completing("complete_interview", completeInterview),
+      completing(completeInterview),
     );
   }
 
@@ -1419,7 +1373,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: { reason: requiredTextSchema, recommendation: z.enum(["abandon", "retry"]) },
       },
       (input) =>
-        [null, (task) => (actorId, now) => {
+        [false, (task) => (actorId, now) => {
           const question = reportBrokenProbe(deps.db, task, input, actorId, now, "worker");
           return { question_id: question.id, parent_status: "blocked" };
         }],
@@ -1437,7 +1391,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       },
       ({ analysis }) => {
         let record: ReturnType<typeof prepareConflictHandoff>;
-        return ["hand_conflict_to_human", (task) => (actorId, now) => {
+        return [true, (task) => (actorId, now) => {
           const question = record(actorId, now);
           return { id: task.id, status: "cancelled", question_id: question.id };
         }, (task) => {
@@ -1448,14 +1402,13 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             record = prepareConflictHandoff(deps.db, task, place, resolveWorkspacesBaseDir(deps.workspacesDir), analysis, deps.clock.now());
             return place;
           } catch (err) {
-            if (err instanceof DomainError) throw err;
-            if (place && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, place, err, "while preparing the conflict handoff");
+            if (place && err instanceof WorkerTreeGitTimeoutError) throw forceReclaimOnWorkerTreeTimeout(deps, task, place, err, "while preparing the conflict handoff");
             if (err instanceof CheckoutUnreadableError || err instanceof WorktreeStatusError) {
               throw new DomainError(`The board cannot check your task checkout (${err.message}). Restore your task branch and call hand_conflict_to_human again.`);
             }
-            reclaimUnfixable(deps, task, "hand_conflict_to_human", err, place);
+            throw err;
           }
-        }, "hand_conflict_to_human"];
+        }];
       },
     );
   }
@@ -1485,7 +1438,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       },
     },
     (input) =>
-      [null, (task) => (actorId, now) => {
+      [false, (task) => (actorId, now) => {
         const question = escalateTask(deps.db, task, input, actorId, now, "worker");
         return { question_id: question.id, parent_status: "blocked" };
       }],
@@ -1494,27 +1447,19 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   // ADR 0450 決定1・2: 要求 ∩ 外向きの上限 ∩ 役の上限の GitHub の verb。伏せた場面では `tools/list` に並べず、説明も出さない
   const githubOperations = attributedTaskId === null ? [] : registeredGitHubOperations(deps, attributedTaskId, body);
   const githubVerbs = verbsCarrying(githubOperations);
-  /** GitHub の verb の handler: 材料は呼ぶたびに読み直す(床)。agent に直せない失敗(材料の読みの失敗も)は記録の後に回収する(ADR 0424 決定2)。 */
+  /** GitHub の verb の handler: 材料は呼ぶたびに読み直す(床)。agent に直せない失敗(材料の読みの失敗も)は、呼び出しの記録の後に runner が回収する(ADR 0442 決定3)。 */
   const githubVerb = (input: GitHubVerbInput) =>
-    runVerb(deps, attributedTaskId, async (task) => {
-      const sessionId = deps.slot.currentSessionId!;
-      try {
-        return await runGitHubVerb({
-          db: deps.db,
-          task,
-          inputsOf: () => githubVerbInputs(deps, task, attributedProfileOrQuarantine(deps, task)),
-          github: deps.github,
-          sessionId,
-          call: input,
-          now: () => deps.clock.now(),
-        });
-      } catch (err) {
-        if (err instanceof DomainError) throw err;
-        // ADR 0442 決定4: GitHub を待つ間に session が終わっていれば(同じ session の別の呼び出しの回収も)回収し直さない
-        if (deps.slot.inTeardown || deps.slot.currentSessionId !== sessionId) throw new DomainError(SESSION_OVER_TOOL_ERROR);
-        reclaimUnfixable(deps, task, input.verb, err);
-      }
-    });
+    runVerb(deps, attributedTaskId, input.verb, (task) =>
+      runGitHubVerb({
+        db: deps.db,
+        task,
+        inputsOf: () => githubVerbInputs(deps, task, attributedProfileOrQuarantine(deps, task)),
+        github: deps.github,
+        sessionId: deps.slot.currentSessionId!,
+        call: input,
+        now: () => deps.clock.now(),
+      }),
+    );
   if (githubVerbs.includes("gh_issue_list")) {
     server.registerTool(
       "gh_issue_list",
@@ -1655,7 +1600,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: { reason: requiredTextSchema },
       },
       ({ reason }) =>
-        [null, (task) => (actorId, now) => {
+        [false, (task) => (actorId, now) => {
           const question = declarePremiseBreach(deps.db, task, reason, actorId, now, "worker");
           return { question_id: question?.id ?? null, status: "held" };
         }],
@@ -1676,7 +1621,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: { line: requiredTextSchema },
       },
       ({ line }) =>
-        [null, (task) => (actorId, now) => {
+        [false, (task) => (actorId, now) => {
           continueDecomposition(deps.db, task, line, actorId, now, "worker");
           return { parent_status: "blocked" };
         }],
@@ -1696,7 +1641,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: z.strictObject({ reason: requiredTextSchema, children: decomposeChildrenSchema(deps.db, hasRoster) }),
       },
       (input) =>
-        [null, (task) => {
+        [false, (task) => {
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {
@@ -1774,7 +1719,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       },
     },
     async (input) =>
-      runVerb(deps, attributedTaskId, (task) => proposeFromMaterial(deps.db, task.id, input, deps, attributedActorId(deps, task), deps.clock.now(), memoryWriteDeps(currentDeclarations(deps)))),
+      runVerb(deps, attributedTaskId, "propose_from_material", (task) => proposeFromMaterial(deps.db, task.id, input, deps, attributedActorId(deps, task), deps.clock.now(), memoryWriteDeps(currentDeclarations(deps)))),
   );
 
   // ADR 0273 決定2・9: interview の root は routing の読み口と、根拠があれば根拠の history の読み口を持つ
@@ -1795,7 +1740,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: { task_id: requiredTextSchema.optional(), next },
       },
       async (input) =>
-        runVerb(deps, attributedTaskId, (task) => {
+        runVerb(deps, attributedTaskId, "read_evidence_history", (task) => {
           const read = readPosition<{ task_id?: string }>("read_evidence_history", input);
           const evidenceId = read.args.task_id ?? "";
           const rows = evidenceHistoryRows(deps.db, task.id, evidenceId);
@@ -1836,7 +1781,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: { prefix: requiredTextSchema, definition: requiredTextSchema },
       },
       async (input) =>
-        runVerb(deps, attributedTaskId, (task) =>
+        runVerb(deps, attributedTaskId, "define_memory_branch", (task) =>
           defineMemoryBranch(
             deps.db,
             currentDeclarations(deps),
@@ -1870,7 +1815,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         nextDescription("browse_memory", "children and entries"), "definition"),
       inputSchema: { prefix: z.string().optional(), next },
     },
-    async (input) => runVerb(deps, attributedTaskId, (task) => browseMemory(deps.db, currentDeclarations(deps), reader(task), input, deps.clock.now())),
+    async (input) => runVerb(deps, attributedTaskId, "browse_memory", (task) => browseMemory(deps.db, currentDeclarations(deps), reader(task), input, deps.clock.now())),
   );
 
   if (!withheld.includes("search_memory")) server.registerTool(
@@ -1884,7 +1829,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         nextDescription("search_memory", "results"), "definition"),
       inputSchema: { query: requiredTextSchema.optional(), next },
     },
-    async (input) => runVerb(deps, attributedTaskId, (task) => searchMemory(deps.db, currentDeclarations(deps), reader(task), input, deps.clock.now())),
+    async (input) => runVerb(deps, attributedTaskId, "search_memory", (task) => searchMemory(deps.db, currentDeclarations(deps), reader(task), input, deps.clock.now())),
   );
 
   if (!withheld.includes("read_memory")) server.registerTool(
@@ -1902,7 +1847,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         nextDescription("read_memory", "entries", "`dropped` comes"), "objection", "behavior"),
       inputSchema: { ids: z.array(z.number().int()).min(1).optional(), next },
     },
-    async (input) => runVerb(deps, attributedTaskId, (task) => readMemory(deps.db, currentDeclarations(deps), reader(task), input, deps.clock.now())),
+    async (input) => runVerb(deps, attributedTaskId, "read_memory", (task) => readMemory(deps.db, currentDeclarations(deps), reader(task), input, deps.clock.now())),
   );
 
   return server;
@@ -1949,7 +1894,7 @@ function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedT
         `Refused while its successor is live: drop the successor first when the write created it. ${scope}`,
       inputSchema: { entry_id: z.number().int() },
     },
-    async (input) => run((repairer, now) => repairRestore(deps.db, currentDeclarations(deps), repairer, input, now)),
+    async (input) => run("restore_memory", (repairer, now) => repairRestore(deps.db, currentDeclarations(deps), repairer, input, now)),
   );
 
   server.registerTool(
@@ -1961,7 +1906,7 @@ function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedT
         "under path later stay. Returns how many entries were moved back.", "definition"),
       inputSchema: { scope: requiredTextSchema.nullable(), path: requiredTextSchema },
     },
-    async (input) => run((repairer, now) => repairMoveBranchBack(deps.db, currentDeclarations(deps), repairer, input, now)),
+    async (input) => run("restore_memory_branch", (repairer, now) => repairMoveBranchBack(deps.db, currentDeclarations(deps), repairer, input, now)),
   );
 
   server.registerTool(
@@ -1995,18 +1940,18 @@ function registeredScope(deps: McpDeps, scope: string | null): string | null {
   return scope;
 }
 
-type MetaReviewRun = (verb: (reader: { taskId: string; agent: string }, now: Date) => unknown) => ReturnType<typeof runVerb>;
+type MetaReviewRun = (name: string, verb: (reader: { taskId: string; agent: string }, now: Date) => unknown) => ReturnType<typeof runVerb>;
 /** 主題の門を持たない読み手(interview の root・修理子)の run: slot の task と走る agent で verb を呼ぶ。 */
 const slotRun =
   (deps: McpDeps, taskId: string | null): MetaReviewRun =>
-  (verb) =>
-    runVerb(deps, taskId, (task) => verb({ taskId: task.id, agent: attributedActorId(deps, task) }, deps.clock.now()));
+  (name, verb) =>
+    runVerb(deps, taskId, name, (task) => verb({ taskId: task.id, agent: attributedActorId(deps, task) }, deps.clock.now()));
 
 /** meta-review の主題の専用 verb(issue #619・#917 / ADR 0120 決定2・ADR 0122)。tool 一覧は権限の境界ではないので、
  *  呼び出し時の門も持つ。Precedent の読み口は両主題で共有する。 */
 function registerMetaReviewVerbs(server: McpServer, deps: McpDeps, attributedTaskId: string | null, subject: MetaReviewSubject): void {
-  const run: MetaReviewRun = (verb) =>
-    runVerb(deps, attributedTaskId, (task) => {
+  const run: MetaReviewRun = (name, verb) =>
+    runVerb(deps, attributedTaskId, name, (task) => {
       // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
       if (metaReviewSubjectOf(deps.db, task.id) !== subject) throw new DomainError(`${subject} meta-review verbs are only for a ${subject} meta-review task`);
       return verb({ taskId: task.id, agent: attributedActorId(deps, task) }, deps.clock.now());
@@ -2032,7 +1977,7 @@ function registerMemoryEntriesRead(server: McpServer, deps: McpDeps, run: MetaRe
         nextDescription("read_memory_entries", "entries", "`missing` comes"), "objection", "behavior", "exemplar", "metaReview"),
       inputSchema: { ids: z.array(z.number().int()).min(1).optional(), next },
     },
-    async (input) => run((reader, now) => readMemoryEntries(deps.db, reader, input, now)),
+    async (input) => run("read_memory_entries", (reader, now) => readMemoryEntries(deps.db, reader, input, now)),
   );
 }
 
@@ -2051,7 +1996,7 @@ function registerPrecedentRead(server: McpServer, deps: McpDeps, run: MetaReview
         nextDescription("list_precedents", "precedents"), "objection", "premiseBreach", "seen", "metaReview", "interview"),
       inputSchema: { since_watermark: z.number().int().min(0).optional(), next },
     },
-    async (input) => run((reader, now) => listPrecedents(deps.db, reader, input, now)),
+    async (input) => run("list_precedents", (reader, now) => listPrecedents(deps.db, reader, input, now)),
   );
 }
 
@@ -2080,7 +2025,7 @@ function registerRoutingReads(server: McpServer, deps: McpDeps, run: MetaReviewR
         nextDescription("list_routing_shadow", "rows"), "tier", "learner", "metaReview", "interview"),
       inputSchema: { since_watermark, diverged_only: z.boolean().optional(), next },
     },
-    async (input) => run((reader) => listRoutingShadow(deps.db, declarationsOrReclaim(deps, getTask(deps.db, reader.taskId)!, "list_routing_shadow"), reader.taskId, input)),
+    async (input) => run("list_routing_shadow", (reader) => listRoutingShadow(deps.db, currentDeclarations(deps), reader.taskId, input)),
   );
 
   server.registerTool(
@@ -2093,7 +2038,7 @@ function registerRoutingReads(server: McpServer, deps: McpDeps, run: MetaReviewR
         nextDescription("list_allocations", "allocations"), "tier", "metaReview", "interview"),
       inputSchema: { since_watermark, next },
     },
-    async (input) => run((reader) => listAllocations(deps.db, declarationsOrReclaim(deps, getTask(deps.db, reader.taskId)!, "list_allocations"), reader.taskId, input)),
+    async (input) => run("list_allocations", (reader) => listAllocations(deps.db, currentDeclarations(deps), reader.taskId, input)),
   );
 }
 
@@ -2111,7 +2056,7 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
         nextDescription("list_routing_cells", "cells", "The rows come in full"), "tier", "metaReview", "interview"),
       inputSchema: { since_watermark, next },
     },
-    async (input) => run((reader) => listRoutingCells(deps.db, reader.taskId, input)),
+    async (input) => run("list_routing_cells", (reader) => listRoutingCells(deps.db, reader.taskId, input)),
   );
 
   server.registerTool(
@@ -2127,7 +2072,7 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
         nextDescription("read_routing_settings", "proposals", "The table and settings come"), "tier", "settled", "learner", "metaReview", "interview", "boardCall"),
       inputSchema: { next },
     },
-    async (input) => run(() => readRoutingSettings(deps.db, input)),
+    async (input) => run("read_routing_settings", () => readRoutingSettings(deps.db, input)),
   );
 
   server.registerTool(
@@ -2185,26 +2130,16 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
       },
     },
     async (input) =>
-      run((reader, now) => {
-        const task = getTask(deps.db, reader.taskId)!;
+      run("propose_routing_change", (reader, now) => {
         return proposeRoutingChange(
           deps.db,
           reader.taskId,
           input,
           reader.agent,
           now,
-          declarationsOrReclaim(deps, task, "propose_routing_change"),
-          // ADR 0424 決定1: 読みは op agent_tier が一覧を要る所でだけ —— それより前の入力の拒否は回収に変わらない
-          registryReadOrReclaim(deps, task, "propose_routing_change"),
-          (name) => {
-            // ADR 0424 決定1・2: 知らない名前は agent が直せる拒否のまま、名前を解く読みの失敗は直せない —— 回収する
-            try {
-              assertWorkspaceKnown(name, deps.resolveWorkspace, deps.workspace);
-            } catch (err) {
-              if (err instanceof DomainError) throw err;
-              reclaimUnfixable(deps, task, "propose_routing_change", err);
-            }
-          },
+          currentDeclarations(deps),
+          deps.agentAdmin?.list,
+          (name) => assertWorkspaceKnown(name, deps.resolveWorkspace, deps.workspace),
         );
       }),
   );
@@ -2245,7 +2180,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         nextDescription("list_memory_candidates", "candidates"), "metaReview", "attribution"),
       inputSchema: { include_invalidated: z.boolean().optional(), kind: z.enum(["behavior", "exemplar"]).optional(), next },
     },
-    async (input) => run((reader, now) => pullMemoryList(deps.db, reader, "list_memory_candidates", input, now)),
+    async (input) => run("list_memory_candidates", (reader, now) => pullMemoryList(deps.db, reader, "list_memory_candidates", input, now)),
   );
 
   server.registerTool(
@@ -2264,13 +2199,13 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         next,
       },
     },
-    async (input) => run((reader, now) => pullMemoryList(deps.db, reader, "list_memory_entries", input, now)),
+    async (input) => run("list_memory_entries", (reader, now) => pullMemoryList(deps.db, reader, "list_memory_entries", input, now)),
   );
 
   server.registerTool(
     "list_memory_branches",
     { description: withDefinitions(`${MEMORY_BRANCHES_DESCRIPTION} ${nextDescription("list_memory_branches", "branches")}`, "definition"), inputSchema: { next } },
-    async (input) => run((reader, now) => pullMemoryBranches(deps.db, reader, input, now)),
+    async (input) => run("list_memory_branches", (reader, now) => pullMemoryBranches(deps.db, reader, input, now)),
   );
 
   server.registerTool(
@@ -2285,7 +2220,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         nextDescription("list_memory_proposals", "proposals"), "settled"),
       inputSchema: { next },
     },
-    async (input) => run((reader, now) => pullMemoryProposals(deps.db, reader, input, now)),
+    async (input) => run("list_memory_proposals", (reader, now) => pullMemoryProposals(deps.db, reader, input, now)),
   );
 
   server.registerTool(
@@ -2298,7 +2233,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         nextDescription("search_memory_entries", "results"), "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: { query: requiredTextSchema.optional(), like: z.number().int().optional(), next },
     },
-    async (input) => run((reader, now) => searchMemoryEntries(deps.db, reader, input, now)),
+    async (input) => run("search_memory_entries", (reader, now) => searchMemoryEntries(deps.db, reader, input, now)),
   );
 
   server.registerTool(
@@ -2318,7 +2253,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
       inputSchema: { scope, path: requiredTextSchema, definition: requiredTextSchema, supersedes: z.array(z.number().int()).min(1).optional() },
     },
     async (input) =>
-      run((reader, now) =>
+      run("define_memory", (reader, now) =>
         defineMemoryByMetaReview(
           deps.db,
           currentDeclarations(deps),
@@ -2357,7 +2292,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
       },
     },
     async (input) =>
-      run((reader, now) => foldMemory(deps.db, memoryWriteDeps(currentDeclarations(deps)), reader.taskId, { ...input, scope: input.scope && registeredScope(deps, input.scope), author: author(reader) }, "worker", now)),
+      run("fold_memory", (reader, now) => foldMemory(deps.db, memoryWriteDeps(currentDeclarations(deps)), reader.taskId, { ...input, scope: input.scope && registeredScope(deps, input.scope), author: author(reader) }, "worker", now)),
   );
 
   registerMemoryMoves(server, deps, run, side);
@@ -2411,7 +2346,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
       },
     },
     async (input) =>
-      run((reader, now) => {
+      run("propose_memory_change", (reader, now) => {
         // 宛先も scope と同じく registry と照合する(ADR 0173 決定2)—— typo の宛先を人間の approve へ回さない
         assertMemoryReferencesKnown(deps, { addressee: input.text?.addressee });
         return proposeMemoryChange(
@@ -2445,7 +2380,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
       inputSchema: { entry_id: z.number().int(), scope, path: requiredTextSchema },
     },
     async (input) =>
-      run((reader, now) => moveMemoryByMetaReview(deps.db, currentDeclarations(deps), { ...input, scope: registeredScope(deps, input.scope), mover: author(reader) }, "worker", now, reader.taskId)),
+      run("move_memory", (reader, now) => moveMemoryByMetaReview(deps.db, currentDeclarations(deps), { ...input, scope: registeredScope(deps, input.scope), mover: author(reader) }, "worker", now, reader.taskId)),
   );
 
   server.registerTool(
@@ -2464,7 +2399,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
     },
     // 照合は行き先の scope だけ —— 移動元は行を引くだけ(人間の面の枝ごとの移動と同じ、ADR 0173 決定2)
     async (input) =>
-      run((reader, now) => {
+      run("move_memory_branch", (reader, now) => {
         const { moved, folded, event_id } = moveMemoryBranchByMetaReview(deps.db, currentDeclarations(deps), { ...input, to_scope: registeredScope(deps, input.to_scope), mover: author(reader) }, "worker", now, reader.taskId);
         return { moved: moved.length, folded: folded.length, to_scope: input.to_scope, to_path: input.to_path, event_id };
       }),
@@ -2482,7 +2417,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
         side.reach, "behavior", "exemplar", "knowledge", "definition", ...reachTerms, "attribution"),
       inputSchema: metaReviewInvalidationSchema.extend({ entry_id: z.number().int() }),
     },
-    async (input) => run((reader, now) => ({ event_id: invalidateMemoryByMetaReview(deps.db, input, reader.agent, "worker", now, reader.taskId) })),
+    async (input) => run("invalidate_memory", (reader, now) => ({ event_id: invalidateMemoryByMetaReview(deps.db, input, reader.agent, "worker", now, reader.taskId) })),
   );
 }
 

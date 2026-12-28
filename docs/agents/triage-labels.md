@@ -129,6 +129,12 @@ Most implementation issues never carry it. The venue a change's subject demands 
 Lima VM (`docs/agents/machine-setup.md`), and the Pi is production-only — "don't make checkouts there
 to test a change". This label is for the residue: behaviour that only the deployed board can show.
 
+## The board's state labels
+
+Labels of the form `<who> · building`, `· reviewing`, `· repairing`, `· merge` or `· answer`, plus `⏳ waiting for CI` and
+`🌊 in the pool`, are put on and taken off by the tidepool board (ADR 0546). They say the issue is delegated and who acts
+next. Never add or remove one by hand, and do not read one as a state role.
+
 ## Sweep label
 
 | Label          | Meaning                                                                         |

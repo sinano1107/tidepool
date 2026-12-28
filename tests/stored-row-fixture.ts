@@ -42,7 +42,7 @@ declare const x: unknown;
 {
   // 型を消していた包み
   // @ts-expect-error
-  runVerb(deps, null, (task) => task);
+  runVerb(deps, null, "verb", (task) => task);
   // @ts-expect-error
   domainResult(() => getTask(db, "t"));
   // @ts-expect-error
@@ -67,7 +67,7 @@ declare const x: unknown;
   toolResult(listBoard(db));
   sendJson(res, listBoard(db));
   toolResult({ id: task.id, type: task.type });
-  runVerb(deps, null, (task) => presentTask(db, task));
+  runVerb(deps, null, "verb", (task) => presentTask(db, task));
   domainResult(() => presentTask(db, task));
   readBudgeted("get_task", {}, () => presentTask(db, task));
   readBudgeted("list_board", {}, (read) => packItems(read, "tasks", listBoard(db)));

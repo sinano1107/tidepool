@@ -260,7 +260,11 @@ export function agentViewProviders(view: Pick<AgentView, "provider">): string[] 
 }
 
 export function listAgentViews(deps: AgentAdminDeps): AgentView[] {
-  return Object.values(loadRegistryOrStop(deps.db, deps.registry, deps.clock).agents).map(
+  return agentViews(loadRegistryOrStop(deps.db, deps.registry, deps.clock));
+}
+
+export function agentViews(registry: Registry): AgentView[] {
+  return Object.values(registry.agents).map(
     (definition) => ({
       ...definition,
       provider: definition.provider.join(", "),

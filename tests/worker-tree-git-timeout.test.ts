@@ -546,7 +546,7 @@ it("FIFO の .gitignore を残した work の complete_task は拒まず session
   await vi.waitFor(async () => expect((await api(board.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
   const failure = (await questions(board)).find((question) => question.parent_id === task.id);
   expect(failure).toMatchObject({ question_cancel_option: "abandon" });
-  expect(failure.purpose).toContain("If the board raises a kept-work question, the task does not resume until that question is answered.");
+  expect(failure.purpose).toContain("If the board raises a kept-work question, the task does not resume until that question is answered. Kept work is work from an earlier checkout that the board preserved outside the task branch.");
   expect(failure.title).toMatch(/`git \S+` on the worker's tree did not finish within 1 s/);
   expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).not.toBe("done");
   // 資源の停止を登録しないことはこの seam にだけ現れる

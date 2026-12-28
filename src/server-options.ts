@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { resolveExecutionAgent } from "./agent.js";
 import {
   type AgentAdmin,
+  agentViews,
   createAgent,
   deleteAgent,
   listAgentViews,
@@ -78,13 +79,14 @@ import {
   type Harness,
   InvalidAgentDefinitionError,
   ownEntry,
+  type Registry,
   type RegistryAvailability,
   type RegistryCandidates,
   type RegistryMode,
   type RegistrySource,
   type RosterAgent,
 } from "./registry.js";
-import { loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
+import { loadRegistryForVerb, loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
 import { checkSandboxCapability } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import type { BoardCallers, ServerOptions, WorkerFactory } from "./server.js";
@@ -386,10 +388,10 @@ export function buildWorkerFactory(board: BoardComposition): WorkerFactory {
  *  モデル窓の除外は全テスト緑のまま黙って効かなくなる。task の要求を必ず渡すのが
  *  この口の要点である(#543 の申し送り): 渡し忘れれば要求ティアで走る task が
  *  モデル窓をすり抜け、表示と実際の判定がずれる。 */
-function taskExecutionCandidatesResolver(board: BoardComposition, db: Db): TaskExecutionCandidates {
+function taskExecutionCandidatesResolver(board: BoardComposition, db: Db, load: LoadRegistry): TaskExecutionCandidates {
   if (!board.registryDir) return implicitTaskExecutionCandidates(db);
   return (task, leaveOut) => {
-    const registry = loadBoardRegistry(board, db);
+    const registry = load();
     const name = resolveTaskAgent(task, board.defaultAgentName, board.auditorName, board.interviewerName);
     const agent = resolveExecutionAgent(registry, board.defaultAgentName, name, task.type);
     return executionSettingsFor(db, agent.definition, task, leaveOut);
@@ -433,6 +435,29 @@ function loadBoardRegistry(board: BoardComposition, db: Db) {
   const source = registrySource(board);
   if (!source) throw new Error("no registry configured");
   return loadRegistryOrStop(db, source, board.clock);
+}
+
+type LoadRegistry = () => Registry;
+
+/** registry から組む読み口のうち、盤面と人間の要求も agent の verb も使うもの。読めないときに止まりを立てるかは `load` が決める(ADR 0442 決定1)。 */
+function sharedRegistryReads(board: BoardComposition, db: Db, load: LoadRegistry) {
+  return {
+    resolveWorkspace: workspaceResolver(board, db, load),
+    resolveAuthority: authorityResolver(board, load),
+    agentRegistered: agentRegisteredChecker(board, load),
+    resolvesToBuiltIn: builtInResolutionChecker(board, load),
+    isProtectedWorkspace: protectedWorkspaceChecker(board, load),
+    listAgents: listAgentsResolver(board, load),
+    taskExecutionCandidates: taskExecutionCandidatesResolver(board, db, load),
+  };
+}
+
+/** ADR 0442 決定1: agent の verb に渡す読み口 —— どれも止まりを立てない読みを通る。registry の無い盤面には無い。 */
+function verbRegistryReads(board: BoardComposition, db: Db): ServerOptions["verbRegistryReads"] {
+  const source = registrySource(board);
+  if (!source) return undefined;
+  const load = () => loadRegistryForVerb(source);
+  return { ...sharedRegistryReads(board, db, load), agentAdmin: { list: () => agentViews(load()) } };
 }
 
 /** ADR 0052 決定3 の宣言そのもの: registry clone を指す盤面(運用する盤面は常に家の中の clone を指す、ADR 0436 決定1)は
@@ -521,11 +546,12 @@ function registryAvailabilityCheck(board: BoardComposition, db: Db): (() => Prom
 function workspaceResolver(
   board: BoardComposition,
   db: Db,
+  load: LoadRegistry,
 ): ((taskWorkspace: string | null) => WorkspaceConfig) | undefined {
   const { registryDir, workspaceName, workspacesDir } = board;
   if (!registryDir) return undefined;
   const resolve = (taskWorkspace: string | null) =>
-    resolveExecutionWorkspace(loadBoardRegistry(board, db), workspaceName, taskWorkspace, workspacesDir);
+    resolveExecutionWorkspace(load(), workspaceName, taskWorkspace, workspacesDir);
   return (taskWorkspace) => withRememberedRepoCheck(db, resolve(taskWorkspace), () => board.clock.now(), resolve);
 }
 
@@ -608,24 +634,24 @@ function agentsSpeakingProvidersResolver(
  *  Without a registry, no agent's authority is knowable at all — unrestricted. */
 function authorityResolver(
   board: BoardComposition,
-  db: Db,
+  load: LoadRegistry,
 ): ((assignee: string | null, taskType: TaskType) => AuthorityProfile | undefined) | undefined {
   const { registryDir, defaultAgentName } = board;
   if (!registryDir) return undefined;
   return (assignee, taskType) =>
-    resolveExecutionAgent(loadBoardRegistry(board, db), defaultAgentName, assignee, taskType).profile;
+    resolveExecutionAgent(load(), defaultAgentName, assignee, taskType).profile;
 }
 
 /** Whether an agent name is currently registered (ADR 0012 / issue #36), read
  *  fresh against the registry — one half of an agent quarantine Confirmation
  *  question's clearance check (api.ts). Without a registry, no name is ever
  *  "back" — only "no more unsettled tasks depend on it" can clear it. */
-function agentRegisteredChecker(board: BoardComposition, db: Db): ((name: string) => boolean) | undefined {
+function agentRegisteredChecker(board: BoardComposition, load: LoadRegistry): ((name: string) => boolean) | undefined {
   const { registryDir } = board;
   if (!registryDir) return undefined;
   // ownEntry, not `in`: `in` walks the prototype chain, so a name like
   // "toString" would clear an agent quarantine without any repair (issue #69)
-  return (name) => ownEntry(loadBoardRegistry(board, db).agents, name) !== undefined;
+  return (name) => ownEntry(load().agents, name) !== undefined;
 }
 
 /** Why a name fails pickup's resolution right now (the same resolution as
@@ -636,7 +662,7 @@ function agentDefinitionFailureChecker(
   board: BoardComposition,
   db: Db,
 ): ((name: string) => string | undefined) | undefined {
-  const resolve = authorityResolver(board, db);
+  const resolve = authorityResolver(board, () => loadBoardRegistry(board, db));
   if (!resolve) return undefined;
   return (name) => {
     try {
@@ -651,9 +677,9 @@ function agentDefinitionFailureChecker(
 
 /** Whether a name resolves to the built-in agent right now — no registry entry
  *  shadows it (ADR 0228). Without a registry there is no built-in. */
-function builtInResolutionChecker(board: BoardComposition, db: Db): ((name: string) => boolean) | undefined {
+function builtInResolutionChecker(board: BoardComposition, load: LoadRegistry): ((name: string) => boolean) | undefined {
   if (!board.registryDir) return undefined;
-  return (name) => ownEntry(loadBoardRegistry(board, db).agents, name)?.builtin === true;
+  return (name) => ownEntry(load().agents, name)?.builtin === true;
 }
 
 /** Whether a workspace is protected (ADR 0013), read fresh against the registry.
@@ -664,12 +690,12 @@ function builtInResolutionChecker(board: BoardComposition, db: Db): ((name: stri
  *  protected. */
 function protectedWorkspaceChecker(
   board: BoardComposition,
-  db: Db,
+  load: LoadRegistry,
 ): ((name: string) => boolean) | undefined {
   const { registryDir } = board;
   if (!registryDir) return undefined;
   return (name) => {
-    const entry = ownEntry(loadBoardRegistry(board, db).workspaces, name);
+    const entry = ownEntry(load().workspaces, name);
     if (!entry) return false;
     const path = entryCheckoutPath(entry, name, board.workspacesDir);
     return workspaceProtectionReader(registryDir)(entry, path) !== undefined;
@@ -680,11 +706,11 @@ function protectedWorkspaceChecker(
  *  registry — same pattern as agentRegisteredChecker. Names resolving to the
  *  built-in agent are left out, as in the push half (ADR 0235). Without a registry
  *  there's nothing to list beyond list_agents's own fixed `human` line. */
-function listAgentsResolver(board: BoardComposition, db: Db): (() => RosterAgent[]) | undefined {
+function listAgentsResolver(board: BoardComposition, load: LoadRegistry): (() => RosterAgent[]) | undefined {
   const { registryDir } = board;
   if (!registryDir) return undefined;
   return () =>
-    Object.values(loadBoardRegistry(board, db).agents)
+    Object.values(load().agents)
       .filter((agent) => agent.builtin !== true)
       .map((agent) => ({ name: agent.name, description: agent.description }));
 }
@@ -860,8 +886,8 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
   // ADR 0024 / issue #50: token が無ければ識別情報も無く、GitHub 機能は
   // すべて fail-closed で off(以下の `github` が undefined になる)。
   const github = board.githubAuth && new GhCliClient(board.githubAuth);
-  const resolveWorkspace = workspaceResolver(board, db);
-  const workspace = bootWorkspace(resolveWorkspace);
+  const reads = sharedRegistryReads(board, db, () => loadBoardRegistry(board, db));
+  const workspace = bootWorkspace(reads.resolveWorkspace);
   return {
     db,
     credential: board.credential,
@@ -870,19 +896,15 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     clock: board.clock,
     worker: buildWorkerFactory(board),
     workspace,
-    resolveWorkspace,
+    ...reads,
+    verbRegistryReads: verbRegistryReads(board, db),
     workspacesDir: board.workspacesDir,
     github,
     // ADR 0402 決定3: 設定の扉の gh も「gh の版」の信号を通す(scheduler・着地・人間の verb の分は startServer が包む)
     workspaceAdmin: workspaceAdmin(board, github && withGhVersionQuarantine(github, db, board.clock), db, registry),
     agentAdmin: agentAdmin(board, db, registry),
     profileAdmin: profileAdmin(board, db, registry),
-    resolveAuthority: authorityResolver(board, db),
-    agentRegistered: agentRegisteredChecker(board, db),
     agentDefinitionFailure: agentDefinitionFailureChecker(board, db),
-    resolvesToBuiltIn: builtInResolutionChecker(board, db),
-    isProtectedWorkspace: protectedWorkspaceChecker(board, db),
-    listAgents: listAgentsResolver(board, db),
     // pass the provider itself, not a boot-time snapshot: the register screen's
     // candidates must reflect agents/workspaces created live through settings
     registryCandidates: () => registryCandidates(board, db),
@@ -914,7 +936,6 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
       moonshot: () => moonshotKeyAbsence(board.moonshotApiKeyFile),
       openai: () => codexLoginAbsence(board.codexHome),
     },
-    taskExecutionCandidates: taskExecutionCandidatesResolver(board, db),
     // ADR 0331 決定8: Worker MCP の probe の帰属の扉が引く、開いている probe の id
     probeIds: new Set(),
     // ADR 0452 決定3・5: 台帳は hook が盤面の Codex home と worker-logs の下に書く —— spawn が宣言する場所と同じ path から読む
