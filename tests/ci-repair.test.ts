@@ -1381,6 +1381,7 @@ it.each((Object.keys(WAITS) as Array<keyof typeof WAITS>).flatMap((wait) => [[wa
     { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_pursuit_stopped", pr_number: 1, head, reason } },
   ]);
   if (reason === "leave_ci_red") expect(landingAnnotation(scene.db, openMergeQuestion(scene))).toEqual({ blocked_by: null });
+  expect(landingWait(scene.db, scene.root)).toBeNull();
 
   fixProtectedBranch(scene);
   const restarted = createLanding(scene.landingDeps);

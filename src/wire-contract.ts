@@ -357,7 +357,6 @@ export interface WireContract {
     free_text?: boolean;
     settled_by_observation?: SettledByObservation | null;
     landing_state?: LandingState | null;
-    landing_wait?: LandingWait | null;
     /** question でない行だけ: 完了した成果がまだ着地していないか(`WaitedFor` の同名の欄と同じ)。 */
     yet_to_land?: boolean;
     /** question 行は cancel option の、それ以外はその task の直接 cancel の、捨てられる done の work(ADR 0271 決定4)。 */

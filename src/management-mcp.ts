@@ -321,7 +321,7 @@ export async function readBudgeted<A extends Record<string, unknown>, R>(
 const taskAck = ({ id, type, status, assignee, raw_assignee }: BoardTask) => ({ id, type, status, assignee, raw_assignee });
 /** ADR 0516 決定8: 赤と分かっているのは変更ごとの知識なので、workspace でなく根に付ける。 */
 const LEAVE_CI_RED =
-  "Roots only: refused on a task with a parent. true tells the board to leave red CI on this root's pull request alone: no rerun, no wait for the protected branch and " +
+  "Root work tasks only: refused, whatever its value, on a task with a parent or of any type other than work. true tells the board to leave red CI on this root's pull request alone: no rerun, no wait for the protected branch and " +
   "no CI repair; it asks you in the merge question at once (on an external pull request it says so in a comment). false or omitted: the board pursues red CI.";
 
 /** ADR 0528 決定8: the one description of `waiting_on`, on every read that returns it. */

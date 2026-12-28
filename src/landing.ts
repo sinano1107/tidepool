@@ -663,10 +663,10 @@ function landingWaitOf(db: Db, rootId: string, prNumber?: number): LandingWait {
   return { ...(ciRepair && { ci_repair: ciRepair }), ...(typeof stage === "object" && { ci_protected_branch_wait: stage }) };
 }
 
-/** PR を開いた根の行が運ぶ、PR が動いていない理由 —— merge question の無い PR(無人 merge のキュー、`external`)でも読める。待ちの記録は PR の決着や hold では
- *  消えないので、着地が終わったか人間が hold した PR は null。理由が無い PR と、PR を持たない行も null。 */
+/** PR を開いた根の行が運ぶ、PR が動いていない理由 —— merge question の無い PR(無人 merge のキュー、`external`)でも読める。待ちの記録は PR の決着では
+ *  消えないので、着地が終わった根は null。理由が無い PR と、PR を持たない行も null。 */
 export function landingWait(db: Db, task: Pick<Task, "id" | "pr_number">): LandingWait | null {
-  if (task.pr_number === null || !yetToLand(db, task.id) || declineInForce(db, task.id, "pr_merge")) return null;
+  if (task.pr_number === null || !yetToLand(db, task.id)) return null;
   const wait = landingWaitOf(db, task.id, task.pr_number);
   return Object.keys(wait).length > 0 ? wait : null;
 }
