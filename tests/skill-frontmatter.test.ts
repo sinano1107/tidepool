@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { diffTreeEntries } from "../src/git.js";
+import { describeRefusal } from "../src/refused-entries.js";
 import {
   type CheckoutEntry,
   type CheckoutRead,
@@ -11,7 +13,9 @@ import {
   gitTreeReader,
   passes,
 } from "../src/skill-frontmatter.js";
-import { git } from "./harness.js";
+import { ownSkillKeyViolations } from "../src/skill-injection.js";
+import { leaks } from "./board-term-check.js";
+import { commitSkill, git, makeWorkspace } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 /** ADR 0472 決定1: the board checks the frontmatter of the checkout's skills and commands against the keys it allows. The
@@ -286,5 +290,72 @@ describe("checkSkillFrontmatter", () => {
     const checked = checkSkillFrontmatter(checkoutFileReader(root), root);
     expect(checked.filter(({ place }) => place === ".claude/skills").length).toBeGreaterThan(0);
     expect(checked.filter(({ verdict }) => !passes(verdict))).toEqual([]);
+  });
+});
+
+// ADR 0472 決定5: 完了の門が拒む違反 —— task 自身の commit が書いた skill と command だけ。書き手の読み(指示の線と同じ)は呼び手が渡す
+describe("ownSkillKeyViolations", () => {
+  const bad = skill("allowed-tools: Bash\n");
+
+  /** `base` から今の HEAD までを判じ、違反した path を返す。`own` は task 自身が最後に書いたと読む path を選ぶ(既定はすべて)。 */
+  function judged(repo: string, base: string, own: (path: string) => boolean = () => true) {
+    const tip = git(repo, "rev-parse", "HEAD");
+    return ownSkillKeyViolations(repo, { tip, delta: diffTreeEntries(repo, base, tip) }, (paths) => paths.filter(own)).map(({ path }) => path);
+  }
+
+  it.each([
+    ".claude/skills/a/SKILL.md",
+    ".agents/skills/a/SKILL.md",
+    ".codex/skills/a/SKILL.md",
+    ".claude/commands/grp/a.md",
+    ".tidepool/skills/a/SKILL.md",
+  ])("task が書いた %s の違反を返す", async (path) => {
+    const { path: repo } = await makeWorkspace("own-skill-keys");
+    const base = git(repo, "rev-parse", "HEAD");
+    commitSkill(repo, path, bad);
+
+    expect(judged(repo, base)).toEqual([path]);
+  });
+
+  it("受け継いだ違反は、task がその file を書かない限り返さない。子の merge back や人間の commit が書いた違反も返さない", async () => {
+    const { path: repo } = await makeWorkspace("own-skill-keys-inherited");
+    commitSkill(repo, ".claude/skills/old/SKILL.md", bad);
+    const base = git(repo, "rev-parse", "HEAD");
+    commitSkill(repo, ".claude/skills/old/notes.md", "Notes.\n");
+    commitSkill(repo, ".claude/skills/theirs/SKILL.md", bad);
+
+    expect(judged(repo, base, (path) => !path.includes("theirs"))).toEqual([]);
+  });
+
+  it("置き場の外の link の先を書いた違反と、違反した skill を指す link を足した違反を返す", async () => {
+    const { path: repo } = await makeWorkspace("own-skill-keys-links");
+    commitSkill(repo, "vendor/a/SKILL.md", skill("name: a\n"));
+    commitSkill(repo, "vendor/b/SKILL.md", bad);
+    mkdirSync(join(repo, ".claude/skills"), { recursive: true });
+    symlinkSync("../../vendor/a", join(repo, ".claude/skills/a"));
+    git(repo, "add", ".claude/skills/a");
+    git(repo, "commit", "-m", "link a");
+    const base = git(repo, "rev-parse", "HEAD");
+    commitSkill(repo, "vendor/a/SKILL.md", bad);
+    symlinkSync("../../vendor/b", join(repo, ".claude/skills/b"));
+    git(repo, "add", ".claude/skills/b");
+    git(repo, "commit", "-m", "link b");
+
+    expect(judged(repo, base)).toEqual([".claude/skills/a/SKILL.md", ".claude/skills/b/SKILL.md"]);
+  });
+
+  it("拒否の文は path ごとに違反した鍵か読めない理由を名指し、許す鍵と直し方を言い、盤面の語を定義なしに使わない", () => {
+    const text = describeRefusal({ axis: "skill_keys", violations: [
+      { path: ".claude/skills/a/SKILL.md", keys: ["allowed-tools", "context"] },
+      { path: ".claude/commands/b.md", unparseable: "the frontmatter has no closing ---" },
+    ] });
+
+    expect(text).toBe(
+      "the task's own commits on the task branch tip write skills or commands whose frontmatter has keys the board does not allow or cannot be read, so the board gives them to no worker" +
+        " — keep only these frontmatter keys: name, description, when_to_use, argument-hint, arguments, version, user-invocable, disable-model-invocation, license, compatibility, metadata;" +
+        " use no duplicate key and no YAML alias, anchor or merge key, and commit, then call complete_task again" +
+        '\n- .claude/skills/a/SKILL.md: "allowed-tools", "context"\n- .claude/commands/b.md: the frontmatter has no closing ---',
+    );
+    expect(leaks(new Map([["skill keys refusal", text]]))).toEqual([]);
   });
 });

@@ -19,6 +19,7 @@ import {
   callAsTask,
   checkoutOf,
   checkoutTaskBranch,
+  commitSkill,
   commitWork,
   completeIntegrationReviews,
   defaultingTo,
@@ -682,6 +683,28 @@ it("保守役の門が通した entry は、その保守役の祖先でない ta
   await callAsTask(t, unrelated.id, "complete_task", WORK_COMPLETION);
 
   expect((await taskOf(unrelated.id)).status).toBe("blocked");
+});
+
+it("保守役の worker が許す鍵の集合の外の鍵を持つ skill を書いた完了は、question を立てずに拒んで path・鍵・許す鍵を返し、許す鍵だけに直せば通る(ADR 0472 決定5)", async () => {
+  const ws = await makeWorkspace("instruction-skill-keys");
+  t = await bootTidepool({ workspace: ws, agentAdmin: { list: () => [{ name: "kelp", instructionMaintainer: true } as AgentView] } });
+  const task = await registerWork(t, "add a skill", undefined, "kelp");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  commitSkill(checkout, ".claude/skills/filing/SKILL.md", "---\nname: filing\nallowed-tools: Bash\n---\nFile it.\n");
+
+  const refused = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain('- .claude/skills/filing/SKILL.md: "allowed-tools"');
+  expect(refused.content[0].text).toContain("name, description, when_to_use, argument-hint, arguments, version, user-invocable, disable-model-invocation, license, compatibility, metadata");
+  expect(await stopOf(task.id)).toBeUndefined();
+  expect((await taskOf(task.id)).status).toBe("in_progress");
+
+  commitSkill(checkout, ".claude/skills/filing/SKILL.md", "---\nname: filing\ndescription: File an issue.\n---\nFile it.\n");
+  expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  expect((await taskOf(task.id)).status).toBe("done");
+  expect(await stopOf(task.id)).toBeUndefined();
 });
 
 it("人間担当の task の完了が人間の版として記録するのは人間自身の書いた entry だけ —— agent の子が merge back した版は人間の版にならない(ADR 0448 決定1)", async () => {

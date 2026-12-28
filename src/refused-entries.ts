@@ -5,6 +5,7 @@ import { TASK_DIFF_START_REF } from "./events.js";
 import { displayWorktreePath } from "./git.js";
 import { TIDEPOOL_SKILLS_DIR, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import type { RecordedSettings } from "./sandbox.js";
+import { ALLOWED_SKILL_KEYS, type SkillKeyViolation } from "./skill-frontmatter.js";
 
 /** 盤面が settings を隠せない `.claude` の形(ADR 0360 決定4)—— 門の文が名指す object の種類を持つ。 */
 export type UnhideableEntry = { axis: "unhideable_claude" } & NonNullable<RecordedSettings["unhideable"]>;
@@ -32,6 +33,8 @@ export type Refusal =
   | { axis: "unresolved_start"; reason: string }
   // ADR 0482 決定6: 完了の門だけが掛ける —— 解き手の tip が pickup で記録した値(`missing` はそのうち tip に無いもの)を祖先に持たない
   | { axis: "lacks_recorded_values"; missing: string[] }
+  // ADR 0472 決定4・5: 完了の門だけが掛ける —— 門の無い解放は違反をタスクブランチへ運び、次の spawn が閉じる
+  | { axis: "skill_keys"; violations: SkillKeyViolation[] }
   | { axis: "human_only" | "gitlink"; start: string; paths: string[] }
   | { axis: "skill_name_overlap" | "nested_repo"; paths: string[] }
   | { axis: "withheld_sections"; reason: string };
@@ -79,6 +82,11 @@ export function refusalWording(refusal: Refusal, verb = "complete_task", { retry
         fact: `the task branch tip does not contain ${refusal.missing.join(" and ")}, which the board recorded for the merge you resolve`,
         fix: `finish the merge so that your tip contains both values, and commit, then call ${verb} again`,
       };
+    case "skill_keys":
+      return {
+        fact: "the task's own commits on the task branch tip write skills or commands whose frontmatter has keys the board does not allow or cannot be read, so the board gives them to no worker",
+        fix: `keep only these frontmatter keys: ${[...ALLOWED_SKILL_KEYS].join(", ")}; use no duplicate key and no YAML alias, anchor or merge key, and commit, then call ${verb} again`,
+      };
     case "human_only":
       // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない
       return {
@@ -113,11 +121,14 @@ export function refusalWording(refusal: Refusal, verb = "complete_task", { retry
   }
 }
 
+const violationText = (violation: SkillKeyViolation) =>
+  `${displayWorktreePath(violation.path)}: ${"keys" in violation ? violation.keys.map((key) => JSON.stringify(key)).join(", ") : violation.unparseable}`;
+
 /** 拒む口(完了の門と出題の写し)の拒否文: 事実と直し方、path の束は1行ずつ。 */
 export function describeRefusal(refusal: Refusal, verb?: string, options?: { retry?: boolean }): string {
   const { fact, fix } = refusalWording(refusal, verb, options);
-  const lines = "paths" in refusal ? `\n${refusal.paths.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}` : "";
-  return `${fact}${refusal.axis === "human_only" ? ";" : " —"} ${fix}${lines}`;
+  const items = "paths" in refusal ? refusal.paths.map(displayWorktreePath) : refusal.axis === "skill_keys" ? refusal.violations.map(violationText) : [];
+  return `${fact}${refusal.axis === "human_only" ? ";" : " —"} ${fix}${items.map((item) => `\n- ${item}`).join("")}`;
 }
 
 /** ADR 0491 決定5: 取り置きの理由として名指す行 —— 1つの path に1行、事実の後に path。 */

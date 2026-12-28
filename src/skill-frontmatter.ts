@@ -2,13 +2,13 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statS
 import { join } from "node:path";
 import { isAlias, isMap, isScalar, parseDocument, visit } from "yaml";
 import { gitTextWithoutHistoryOverrides, gitWithoutHistoryOverrides, objectTextsWithoutHistoryOverrides } from "./git.js";
-import { CHECKOUT_SKILL_DIRS } from "./instruction-files.js";
+import { CHECKOUT_SKILL_DIRS, type TIDEPOOL_SKILLS_DIR } from "./instruction-files.js";
 import { normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
 import { tryRead } from "./unattended-failure.js";
 
 /** ADR 0472 決定1: the frontmatter keys a checkout skill or command may carry. A board constant, so the floor does not
  *  depend on data (ADR 0013); a key the vendor adds next falls outside it. */
-const ALLOWED_SKILL_KEYS: ReadonlySet<string> = new Set([
+export const ALLOWED_SKILL_KEYS: ReadonlySet<string> = new Set([
   "name",
   "description",
   "when_to_use",
@@ -25,7 +25,8 @@ const ALLOWED_SKILL_KEYS: ReadonlySet<string> = new Set([
 /** ADR 0472 決定1 / ADR 0473 決定4: the four root places, read the same for every Provider. */
 const SKILL_PLACES = CHECKOUT_SKILL_DIRS;
 const COMMAND_PLACE = ".claude/commands";
-export type SkillPlace = (typeof SKILL_PLACES)[number] | typeof COMMAND_PLACE;
+type SkillDir = (typeof SKILL_PLACES)[number] | typeof TIDEPOOL_SKILLS_DIR;
+export type SkillPlace = SkillDir | typeof COMMAND_PLACE;
 
 /** What one path of a checkout version is, without following it: a file's text, a link's target, a directory's entries. */
 export type CheckoutEntry = { kind: "file"; content: string } | { kind: "link"; target: string } | { kind: "dir"; entries: string[] };
@@ -37,6 +38,9 @@ export type FrontmatterVerdict = { keys: string[] } | { unparseable: string };
 
 /** One skill (a directory, named by its path in the place) or command (named as the CLI's Skill tool names it). */
 export type CheckedFrontmatter = { place: SkillPlace; path: string; name: string; verdict: FrontmatterVerdict };
+
+/** ADR 0472 決定5: a violating skill or command the completion gate names. */
+export type SkillKeyViolation = { path: string } & FrontmatterVerdict;
 
 /** ADR 0472 決定4: a skill or command a spawn did not let the worker reach, recorded in `worker_spawned.skills`. */
 export type WithheldSkill = { name: string; path: string } & FrontmatterVerdict;
@@ -150,8 +154,9 @@ function walkCommands(open: (path: string) => Opened): CommandFile[] {
  *  at any depth (Codex scans nested ones), and every directory directly in a place is listed too — one without `SKILL.md`
  *  passes — so the Claude spawn can close a `.claude/skills` entry this check did not reach. Commands are named as
  *  `walkCommands` says. Links inside the checkout are followed; a skill entry leaving it is not listed (ADR 0335 keeps it
- *  outside every allowlist), and a command or `SKILL.md` leaving it is unparseable. */
-export function checkSkillFrontmatter(read: CheckoutRead, root: string): CheckedFrontmatter[] {
+ *  outside every allowlist), and a command or `SKILL.md` leaving it is unparseable. `skillPlaces` widens the skill places:
+ *  the completion gate also reads `.tidepool/skills` (ADR 0497 決定6), which no CLI reads on its own. */
+export function checkSkillFrontmatter(read: CheckoutRead, root: string, skillPlaces: readonly SkillDir[] = SKILL_PLACES): CheckedFrontmatter[] {
   const open = (path: string): Opened => {
     const resolved = resolveInside(read, root, path);
     if (resolved === undefined) return "outside";
@@ -167,7 +172,7 @@ export function checkSkillFrontmatter(read: CheckoutRead, root: string): Checked
   // shortcut: no depth or entry cap, and every entry is resolved from the root. It runs synchronously in the Claude spawn, so
   // a tree fanned out by links (28 diamond links measured ≈ 30 s) freezes the whole board; only a writer the ADR 0448 line
   // trusts can put one there. Cap it if that is ever seen.
-  const walkSkills = (place: (typeof SKILL_PLACES)[number], rel: string[], ancestors: string[]) => {
+  const walkSkills = (place: SkillDir, rel: string[], ancestors: string[]) => {
     const opened = open([place, ...rel].join("/"));
     if (opened === undefined || opened === "outside" || !opened.dir || ancestors.includes(opened.id)) return;
     if (rel.length > 0) {
@@ -177,7 +182,7 @@ export function checkSkillFrontmatter(read: CheckoutRead, root: string): Checked
     }
     for (const child of [...opened.dir].sort()) walkSkills(place, [...rel, child], [...ancestors, opened.id]);
   };
-  for (const place of SKILL_PLACES) walkSkills(place, [], []);
+  for (const place of skillPlaces) walkSkills(place, [], []);
   for (const { name, path, id } of walkCommands(open)) checked.push({ place: COMMAND_PLACE, path, name, verdict: verdictAt(id) });
   return checked;
 }

@@ -234,7 +234,7 @@ import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, isHumanOnlyPath, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, ownSkillNameOverlaps, SKILL_NAME_PLACES, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, ownSkillKeyViolations, ownSkillNameOverlaps, SKILL_NAME_PLACES, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
 import { isSettled, unsettledSql } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -1991,6 +1991,11 @@ export function acceptWorkerTip(db: Db, place: RunPlace, taskId: string, now: Da
         throw new DomainError(describeRefusal({ ...refusal, start }, verb));
       }
       if (refusal) throw new DomainError(describeRefusal(refusal, verb));
+      if (reason === "completion_gate") {
+        // ADR 0472 決定5: 保守役かどうかに依らず、指示の承認 question(ADR 0448 決定4 ①)より前に拒む
+        const violations = ownSkillKeyViolations(namedPlace.path, judged, (paths) => pathsWrittenByTask(db, namedPlace, getTask(db, taskId)!, tip, paths));
+        if (violations.length > 0) throw new DomainError(describeRefusal({ axis: "skill_keys", violations }, verb));
+      }
       if (reason === "conflict_handoff") {
         const { untrusted } = judgeIntakeInstructions(db, namedPlace, namedPlace.path, tip, [judged.base], judged.delta, false);
         if (untrusted.length > 0) {

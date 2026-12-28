@@ -5,7 +5,7 @@ import { CHECKOUT_SKILL_DIRS, TIDEPOOL_SKILLS_DIR } from "./instruction-files.js
 import { NamedPlaceSideError } from "./named-place-side-error.js";
 import { type AgentDefinition, type AgentDefinitionCheck, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { type CheckoutRead, gitTreeReader, parseAllowedSkillFrontmatter } from "./skill-frontmatter.js";
+import { type CheckoutRead, checkSkillFrontmatter, gitTreeReader, parseAllowedSkillFrontmatter, passes, type SkillKeyViolation } from "./skill-frontmatter.js";
 
 type SkillFile = { path: string; source: string; fromWriteTarget?: true };
 type SkillBody = { name: string; path: string; body: string };
@@ -113,7 +113,7 @@ const codexSkillName = (file: SkillFile, directory: string): string | undefined 
 export type SkillNameOverlap = { name: string; paths: string[] };
 
 /** 重なりを作りうる置き場 —— `.tidepool/skills/` と checkout の skill の置き場。 */
-export const SKILL_NAME_PLACES = [TIDEPOOL_SKILLS_DIR, ...CHECKOUT_SKILL_DIRS];
+export const SKILL_NAME_PLACES = [TIDEPOOL_SKILLS_DIR, ...CHECKOUT_SKILL_DIRS] as const;
 const CODEX_SKILL_PLACES: ReadonlySet<string> = new Set(CHECKOUT_SKILL_DIRS.filter((place) => place !== ".claude/skills"));
 
 /** ADR 0497 決定5: `.tidepool/skills/` の entry の名前(dir 名)と同じ名前の、checkout の置き場(どちらの Harness でも)の entry。
@@ -199,10 +199,34 @@ export function skillNameOverlapsAt(repo: string, commit: string): SkillNameOver
     const rest = path.slice(place.length + 1).split("/");
     return rest.length === 1 || (rest.at(-1) === "SKILL.md" && CODEX_SKILL_PLACES.has(place));
   };
+  return skillNameOverlaps(skillPlacesReader(repo, commit, prefetch));
+}
+
+/** 名前の場所の `commit` の tree を読む口。置き場の最上段の dir だけを先に読み、その外(link の先)は要るときに tree 全体の読みで読む。 */
+function skillPlacesReader(repo: string, commit: string, prefetch: (path: string) => boolean): CheckoutRead {
   const places = gitTreeReader(repo, commit, PLACE_ROOTS, prefetch);
   let whole: CheckoutRead | undefined;
   const inPlace = (path: string) => PLACE_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
-  return skillNameOverlaps((path) => (inPlace(path) ? places(path) : (whole ??= gitTreeReader(repo, commit))(path)));
+  return (path) => (inPlace(path) ? places(path) : (whole ??= gitTreeReader(repo, commit))(path));
+}
+
+/** ADR 0472 決定5: その task 自身の commit が書いた skill と command の鍵の違反 —— 違反した file(link なら解いた先も)か、それを置く link を、
+ *  task 自身が最後に書いた(`writtenByTask` は `ownSkillNameOverlaps` と同じ)。子の merge back や人間の commit の違反は返さない(spawn が閉じる)。
+ *  shortcut: link の連なりの途中だけを書き換えた違反は数えず、spawn が閉じる。観測されたら途中の link の path も照らす。 */
+export function ownSkillKeyViolations(
+  repo: string,
+  { tip, delta }: { tip: string; delta: readonly { path: string }[] },
+  writtenByTask: (paths: string[]) => string[],
+): SkillKeyViolation[] {
+  if (delta.length === 0) return [];
+  const read = skillPlacesReader(repo, tip, (path) => path.toLowerCase().endsWith("/skill.md") || path.startsWith(".claude/commands/"));
+  const violations = checkSkillFrontmatter(read, repo, SKILL_NAME_PLACES).filter(({ verdict }) => !passes(verdict)).map(({ path, verdict }) => {
+    const files = [path, resolveInTree(read, path)];
+    const touched = delta.filter((entry) => files.some((file) => file === entry.path || file?.startsWith(`${entry.path}/`)));
+    return { violation: { path, ...verdict }, touched: touched.map((entry) => entry.path) };
+  });
+  const own = new Set(writtenByTask([...new Set(violations.flatMap(({ touched }) => touched))]));
+  return violations.filter(({ touched }) => touched.some((path) => own.has(path))).map(({ violation }) => violation);
 }
 
 /** ADR 0498 決定2・6: その task 自身の commit が作った skill の名前の重なり —— 始点 `base` に無く `tip` にある重なりの entry の下を、task 自身が
