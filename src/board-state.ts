@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { NamedPlaceSideError } from "./named-place-side-error.js";
+import { REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { tryRead } from "./unattended-failure.js";
 
 /** 盤面プロセスに固定の保護対象1つ(ADR 0040)。`label` は quarantine / 拒否の
@@ -101,6 +102,7 @@ export interface BoardStateOverlap {
 
 /** ADR 0040 / ADR 0377 決定4: a fixed-point overlap is a local refusal in registration, pickup and Quarantine acceptance. */
 export class BoardStateOverlapError extends NamedPlaceSideError {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(reason: string) {
     super(reason);
     this.name = "BoardStateOverlapError";

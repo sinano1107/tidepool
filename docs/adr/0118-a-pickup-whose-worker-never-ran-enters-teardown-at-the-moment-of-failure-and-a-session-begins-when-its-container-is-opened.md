@@ -1,5 +1,7 @@
 # worker が1度も走らなかった pickup は失敗の瞬間に後始末へ入り、session は容器を開いた瞬間に始まる
 
+**Status 追記: 決定4 の「question が断言するのは3つだけ」は、原因の型を持たない失敗では2つ広がる —— 一過性かどうかを盤面は知らないことと、原因が残っていれば retry は同じところで落ちること。推奨 retry の根拠も「一過性でありうる」から「捨てるものが無い」に替わる([ADR 0541](0541-a-spawn-failure-whose-cause-the-board-cannot-name-recommends-retry-and-says-it-does-not-know-whether-the-retry-will-pass.md)、2026-12-28、issue #643)。**
+
 **Status 追記: 決定4 の retry / abandon の2択は、retry が同じ読みを繰り返すだけの failure question には当たらない —— task branch の tree に盤面が隠せない形や閉じきれない skill があって止まる task の選択肢は abandon だけである。Codex の Interview の root・受験者だけは host の skill が原因でありうるので retry を残す(issue #3289)。**
 
 **Status 追記: 決定4 の「推奨 retry」は一過性の fs / git の失敗の線 —— task branch の tree に盤面が隠せない形(symlink の `.claude` など)があって pickup が止まる failure question は同じ tree を読み直すだけなので推奨は abandon([ADR 0360](0360-the-board-judges-what-reaches-the-worker-from-the-recorded-tree-reads-the-checkout-only-to-verify-its-own-hide-and-stops-unhideable-shapes-on-the-writers-axis.md) 決定3、2026-11-08、issue #3074)。**

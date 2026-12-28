@@ -10,9 +10,11 @@ import { parseCLI, type TestProject } from "vitest/node";
 // main process で worker を立てる前に1度だけ走る。
 // 待ち手は queue に到着時刻の札を置き、先頭の札の持ち主だけがロックを取りに行く(先着順)。
 
-// 既存のテストファイルをちょうど1つ指定した run だけが軽い(約1コア)。
+// 軽い run は lock を取らない: 既存のテストファイルをちょうど1つ指定した run(約1コア)と、文書のテスト(`scripts/test-documents.sh` が
+// env で名乗る。約2.5コアで12秒)。pre-push hook は git repo の外で走らせるので、文書のテストはそこでは元から lock を取らない。
 // args は `vitest` より後ろの argv。option の値(`-t name` など)の見分けは vitest の parser に任せる。
-export function isLightRun(args: string[]): boolean {
+export function isLightRun(args: string[], env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.TIDEPOOL_DOCUMENT_TESTS !== undefined) return true;
   const { filter } = parseCLI(["vitest", ...args]);
   if (filter.length !== 1) return false;
   try {
