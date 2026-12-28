@@ -87,6 +87,8 @@ it("回収 timeout では failure question は立つが slot は解放されず�
   const failure = (await questions()).find((q: any) => q.title.includes("watchdog killed"));
   expect(failure.question_items[0].options).toContain("retry");
   expect(failure.purpose).toMatch(/could not observe the container going empty/);
+  // spawn の記録が無い pickup(偽の worker は刻まない)は、時間上限で回収されても worker の process を持たない(issue #2789)
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: task.id, settlement: "never_ran" });
   // 解放の門は確認 question ただ1枚(1資源1枚の既存規律)
   const quarantine = await containmentQuestion();
   expect(quarantine.question_items[0].options).toEqual(["repaired by hand"]);

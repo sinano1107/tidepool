@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
+import { appendEvent } from "../src/events.js";
 import { quarantineFailedTeardown } from "../src/failed-teardown.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE } from "../src/quarantine.js";
 import { markTeardown } from "../src/teardown.js";
@@ -25,6 +26,7 @@ import {
   sessionId,
   type Tidepool,
   WORK_COMPLETION,
+  WORKER_SPAWNED,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -123,6 +125,8 @@ it("decompose と escalate も同じ —— 枠を握っているのは task で
     const second = await registerWork(t, "second");
     await t.clock.advance(HOUR);
     t.containers.hold(first.id);
+    // 偽の worker は spawn を刻まないので setup が置く —— verb を呼べた session は走っている
+    appendEvent(t.db, { taskId: first.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: WORKER_SPAWNED });
     const client = await mcpClient(t.mcpBaseUrl, first.id);
     const result: any = await client.callTool({
       name: verb,

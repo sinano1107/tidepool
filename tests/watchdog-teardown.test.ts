@@ -900,6 +900,7 @@ it("1度目の pickup で止まり、2度目の pickup で走ってエスカレ�
   // 走った worker が task の checkout で自分のブランチを離れ、成果を別の位置に残した
   git(place.path, "checkout", "--quiet", "-b", "elsewhere");
   await writeFile(`${place.path}/wip.txt`, "work left elsewhere\n");
+  appendEvent(f.db, { taskId: picked.id, actorId: "deckhand", origin: "board", at: f.clock.now(), payload: WORKER_SPAWNED });
   escalateTask(f.db, picked, { context: "need a decision", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] }, "deckhand", f.clock.now(), "worker");
   markTeardown(f.db, picked.id, f.clock.now());
   f.slot.enterTeardown();
