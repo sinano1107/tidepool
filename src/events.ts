@@ -503,6 +503,10 @@ export type EventPayload =
       unlock_dropped_keys?: { name: string; keys: string[] }[];
       /** ADR 0450 決定2 / ADR 0495 決定2: the GitHub operations request ∩ ceilings gave this session but the board hid from it, and why. Absent when none was. */
       github_operations_hidden?: GitHubOperationsHidden;
+      /** ADR 0536 決定5: the instructions the board delivered from the conflict resolver's own branch before the merge (HEAD) because the merge left
+       *  conflicts in them —— a skill by its name in the agent's columns and the directory of its place, a root instruction file by its path.
+       *  Absent when none was, and on records written before it. */
+      write_target_instructions?: { skill?: string; path: string }[];
     }
   // ADR 0137 決定4: a quarantine Confirmation question's answer passed its
   // kind's check and was accepted — pickup resumes for what that kind stops.

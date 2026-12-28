@@ -65,6 +65,7 @@ const PROMPT_PARTS = {
   instruction_rework: ["instruction_rework: rework", "instruction_rework: reassign"],
   declined_children: ["declined_children"],
   review_instruction_replacement: ["review_instruction_replacement"],
+  write_target_instructions: ["write_target_instructions"],
   historical_definition: ["historical_definition: recorded", "historical_definition: missing"],
   memory: ["memory: index", "memory: meta-review guidance"],
   meta_review_material: ["meta_review_material: memory", "meta_review_material: routing"],
@@ -155,7 +156,8 @@ async function renderWorkerProse() {
       recordDir,
       registry,
       task,
-      spawnedEventId: appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: AT, payload: WORKER_SPAWNED }),
+      // 書く先の側の版から届けた指示を言う文(ADR 0536 決定5)は spawn の記録から出る
+      spawnedEventId: appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: AT, payload: { ...WORKER_SPAWNED, ...(reader === "conflict resolver" && { write_target_instructions: [{ path: "AGENTS.md" }] }) } }),
       definition: { systemPrompt: "", version: "0.0.0" },
       profile: REVIEWER_AUTHORITY_PROFILE,
       doctrine: "",

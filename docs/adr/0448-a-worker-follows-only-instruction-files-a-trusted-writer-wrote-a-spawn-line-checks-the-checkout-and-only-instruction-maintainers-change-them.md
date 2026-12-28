@@ -1,5 +1,7 @@
 # worker が従う指示の file は、信頼できる書き手が書いた版だけである —— spawn の線が checkout の中身を確かめ、指示の file を変えてよいのは指示の保守役だけ
 
+**Status 追記: 決定6・7 に例外を足す —— 解き手の merge で conflict した注入の skill と Codex の root の指示の file は、checkout の版でなく書く先の側の版(線が確かめた HEAD の版)から届ける([ADR 0536](0536-instructions-the-board-delivers-itself-come-from-the-write-target-side-when-the-merge-conflicted-them.md)、2026-12-28、issue #5269)。**
+
 **Status 追記: 決定7 の注入の列の線「必ず読むものは注入する」は、「呼ばれなければ困ると定義の著者が判断したものを注入する」に改める。本文での名指しは呼べることだけを約束する([ADR 0513](0513-naming-a-skill-in-a-definition-body-promises-only-that-it-can-be-called-and-the-author-injects-what-must-not-be-skipped-including-tidepool-skills.md)、2026-12-18、issue #4841)。**
 
 **Status 追記: 決定7 の写しを届けた名前の元と同梱の skill は、Claude では `skillOverrides` の `off` で閉じる(`Skill(名前)` の deny は写しも塞ぐ)** ([ADR 0501](0501-claude-closes-the-skills-its-allowlist-closes-with-a-skill-override-not-a-deny-and-the-init-surface-check-observes-the-skill-surface.md)、2026-12-15、issue #4597)。

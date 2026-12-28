@@ -7,11 +7,14 @@ import { type AgentDefinition, type AgentDefinitionCheck, type Harness, normaliz
 import { skillReferenceNames } from "./skill-allowlist.js";
 import { type CheckoutRead, gitTreeReader, parseAllowedSkillFrontmatter } from "./skill-frontmatter.js";
 
-type SkillFile = { path: string; source: string };
+type SkillFile = { path: string; source: string; fromWriteTarget?: true };
 type SkillBody = { name: string; path: string; body: string };
 
 /** ADR 0497 決定4: 組を止める名前を列ごとに持つ —— 注入の列はその Harness の置き場に無い名前、解錠の列はどの置き場にも無い名前。 */
 export type MissingSkills = { inject: readonly string[]; unlock: readonly string[] };
+
+/** ADR 0536 決定1: merge の途中で開いた checkout の、書く先の側の版(HEAD)を展開した `checkout`(実体の綴り)と、その merge で conflict した path。 */
+export type WriteTargetSide = { checkout: string; conflicted: readonly string[] };
 
 /** agent 定義の2つの列(ADR 0448 決定7)。 */
 export type SkillColumns = Pick<AgentDefinitionCheck, "injectSkills" | "unlockSkills">;
@@ -42,6 +45,22 @@ function locateSkillFile(checkout: string, path: string, dirs: readonly string[]
   } catch (error) {
     if (!missingPath(error)) throw error;
   }
+}
+
+/** 盤面が届ける skill の版を選ぶ。ADR 0536 決定2・3: link を解いた先の dir に conflict した file があれば、dir ごと書く先の側の版 —— その版に
+ *  SKILL.md が無ければ checkout に残った版。書く先の側では、相手側が足したか付け替えた link の先を引けるよう、merge の結果の実体の path を先に探す。
+ *  merge が SKILL.md を別の名前へ動かすと checkout では見つからないので、そのときだけ書く先の側の dir で照らす。 */
+function locateDeliveredSkill(checkout: string, path: string, writeTarget?: WriteTargetSide, dirs?: readonly string[]): SkillFile | undefined {
+  const opened = locateSkillFile(checkout, path, dirs);
+  if (!writeTarget) return opened;
+  const conflictedIn = (root: string, file: SkillFile) => {
+    const dir = `${relative(root, dirname(file.source))}/`;
+    return writeTarget.conflicted.some((conflict) => conflict.startsWith(dir));
+  };
+  if (opened && !conflictedIn(checkout, opened)) return opened;
+  const keptReal = opened && locateSkillFile(writeTarget.checkout, relative(checkout, opened.source), dirs);
+  const kept = keptReal ?? locateSkillFile(writeTarget.checkout, path, dirs);
+  return kept && (opened || conflictedIn(writeTarget.checkout, kept)) ? { ...kept, path, fromWriteTarget: true } : opened;
 }
 
 function readRegularSkill<T>(file: SkillFile, read: (fd: number) => T): T | undefined {
@@ -94,7 +113,7 @@ const codexSkillName = (file: SkillFile, directory: string): string | undefined 
 export type SkillNameOverlap = { name: string; paths: string[] };
 
 /** 重なりを作りうる置き場 —— `.tidepool/skills/` と checkout の skill の置き場。 */
-const SKILL_NAME_PLACES = [TIDEPOOL_SKILLS_DIR, ...CHECKOUT_SKILL_DIRS];
+export const SKILL_NAME_PLACES = [TIDEPOOL_SKILLS_DIR, ...CHECKOUT_SKILL_DIRS];
 const CODEX_SKILL_PLACES: ReadonlySet<string> = new Set(CHECKOUT_SKILL_DIRS.filter((place) => place !== ".claude/skills"));
 
 /** ADR 0497 決定5: `.tidepool/skills/` の entry の名前(dir 名)と同じ名前の、checkout の置き場(どちらの Harness でも)の entry。
@@ -233,22 +252,22 @@ function skillDirectories(checkout: string, root: string): string[] {
   }
 }
 
-function claudeSkillFiles(checkout: string, names: ReadonlySet<string>): Map<string, SkillFile> {
+function claudeSkillFiles(checkout: string, names: ReadonlySet<string>, writeTarget?: WriteTargetSide): Map<string, SkillFile> {
   const files = new Map<string, SkillFile>();
   for (const name of names) {
-    const file = locateSkillFile(checkout, `.claude/skills/${name}/SKILL.md`);
+    const file = locateDeliveredSkill(checkout, `.claude/skills/${name}/SKILL.md`, writeTarget);
     if (file) files.set(name, file);
   }
   return files;
 }
 
-function codexSkillFiles(checkout: string, names: ReadonlySet<string>): Map<string, SkillFile> {
+function codexSkillFiles(checkout: string, names: ReadonlySet<string>, writeTarget?: WriteTargetSide): Map<string, SkillFile> {
   const files = new Map<string, SkillFile>();
   if (names.size === 0) return files;
   const ambiguous = new Set<string>();
   for (const dir of CODEX_SKILL_PLACES) {
     for (const entry of skillDirectories(checkout, dir)) {
-      const file = locateSkillFile(checkout, `${dir}/${entry}/SKILL.md`);
+      const file = locateDeliveredSkill(checkout, `${dir}/${entry}/SKILL.md`, writeTarget);
       if (!file) continue;
       const name = codexSkillName(file, entry);
       if (name === undefined || !names.has(name) || ambiguous.has(name)) continue;
@@ -265,19 +284,19 @@ function codexSkillFiles(checkout: string, names: ReadonlySet<string>): Map<stri
 /** ADR 0448 決定7: 盤面の注入は Harness が直接呼べる skill と違い、線が数える checkout root が在庫。Codex の root は YAML name
  *  (無ければ dir 名)を使う。ADR 0497 決定3: その Harness が自分で読む置き場だけを探し、もう一方の Harness の置き場へは行かない。
  *  実際の Codex の呼び出し許可は CLI が列挙する(ADR 0337 決定2)。 */
-function resolveSkillFiles(checkout: string, harness: Harness, names: ReadonlySet<string>): Map<string, SkillFile> {
+function resolveSkillFiles(checkout: string, harness: Harness, names: ReadonlySet<string>, writeTarget?: WriteTargetSide): Map<string, SkillFile> {
   if (names.size === 0) return new Map();
   const root = realpathSync(checkout);
-  return harness === "claude-code" ? claudeSkillFiles(root, names) : codexSkillFiles(root, names);
+  return harness === "claude-code" ? claudeSkillFiles(root, names, writeTarget) : codexSkillFiles(root, names, writeTarget);
 }
 
 /** ADR 0497 決定3 / ADR 0493 決定6: どちらの Harness でも写しと注入の元になる `.tidepool/skills/<名前>`。名前は dir 名で、実体は
  *  `.tidepool/skills/` の中に限る(checkout の置き場とは別の入口 —— `CHECKOUT_SKILL_DIRS` は指示の file の集合と Edit の deny も作る)。 */
-function tidepoolSkillFiles(checkout: string, names: Iterable<string>): Map<string, SkillFile> {
+function tidepoolSkillFiles(checkout: string, names: Iterable<string>, writeTarget?: WriteTargetSide): Map<string, SkillFile> {
   const files = new Map<string, SkillFile>();
   const root = realpathSync(checkout);
   for (const name of names) {
-    const file = locateSkillFile(root, `${TIDEPOOL_SKILLS_DIR}/${name}/SKILL.md`, [TIDEPOOL_SKILLS_DIR]);
+    const file = locateDeliveredSkill(root, `${TIDEPOOL_SKILLS_DIR}/${name}/SKILL.md`, writeTarget, [TIDEPOOL_SKILLS_DIR]);
     if (file) files.set(name, file);
   }
   return files;
@@ -286,18 +305,18 @@ function tidepoolSkillFiles(checkout: string, names: Iterable<string>): Map<stri
 /** pickup の検査・spawn・回答時の再検査が共有する在庫の判定。本文は読まない。注入の列はその Harness の置き場に無ければ止める。
  *  ADR 0497 決定4: 解錠の列の名前は、もう一方の Harness の置き場にあれば workspace の分け方として走らせ(呼び手が記録する)、
  *  どの置き場にも無ければ組を止める側に数える。 */
-function skillStock(checkout: string, harness: Harness, definition: SkillColumns, references: readonly string[] = []) {
+function skillStock(checkout: string, harness: Harness, definition: SkillColumns, writeTarget?: WriteTargetSide) {
   const unlock = definition.unlockSkills ?? [];
-  const wanted = new Set([...(definition.injectSkills ?? []), ...unlock, ...references]);
-  const files = resolveSkillFiles(checkout, harness, wanted);
+  const wanted = new Set([...(definition.injectSkills ?? []), ...unlock]);
+  const files = resolveSkillFiles(checkout, harness, wanted, writeTarget);
   // checkout の置き場と同じ名前は重なりの止まり(`skillNameOverlaps`)が持つ —— ここでは置き場の側を取る
-  const tidepoolFiles = tidepoolSkillFiles(checkout, [...wanted].filter((name) => !files.has(name)));
+  const tidepoolFiles = tidepoolSkillFiles(checkout, [...wanted].filter((name) => !files.has(name)), writeTarget);
   const found = (name: string) => files.has(name) || tidepoolFiles.has(name);
-  const elsewhere = resolveSkillFiles(checkout, harness === "claude-code" ? "codex" : "claude-code", new Set(unlock.filter((name) => !found(name))));
+  const elsewhere = resolveSkillFiles(checkout, harness === "claude-code" ? "codex" : "claude-code", new Set(unlock.filter((name) => !found(name))), writeTarget);
   const inject = [...new Set(definition.injectSkills)].filter((name) => !found(name));
   const unlockNowhere = unlock.filter((name) => !found(name) && !elsewhere.has(name));
   const missing: MissingSkills | undefined = inject.length > 0 || unlockNowhere.length > 0 ? { inject, unlock: unlockNowhere } : undefined;
-  return { files, tidepoolFiles, missing };
+  return { wanted, files, tidepoolFiles, missing };
 }
 
 export function assertCheckoutInjectionSkills(checkout: string, harness: Harness, definition: SkillColumns): void {
@@ -371,8 +390,11 @@ export function checkoutSkillInjection(
   definition: SkillColumns & Pick<AgentDefinition, "systemPrompt">,
   /** 解錠の列の写しを置く盤面所有の dir を作って返す(最初の写しを置くときに呼ぶ)—— Claude は plugin の dir、Codex は spawn の `HOME`。 */
   makeCopyDir?: () => string,
+  writeTarget?: WriteTargetSide,
 ) {
-  const { files, tidepoolFiles, missing } = skillStock(checkout, harness, definition, skillReferenceNames(definition.systemPrompt));
+  const { wanted, files, tidepoolFiles, missing } = skillStock(checkout, harness, definition, writeTarget);
+  // ADR 0536 決定1: 定義の本文だけが名指す skill は盤面が届けず CLI が checkout から読むので、いつも checkout の版で在否を判じる
+  const referenced = resolveSkillFiles(checkout, harness, new Set(skillReferenceNames(definition.systemPrompt).filter((name) => !wanted.has(name))));
   const injected: SkillBody[] = [];
   for (const name of missing ? [] : new Set(definition.injectSkills)) {
     const file = (files.get(name) ?? tidepoolFiles.get(name))!;
@@ -403,5 +425,6 @@ export function checkoutSkillInjection(
     skillCallNames.set(name, harness === "codex" ? name : `${UNLOCK_PLUGIN}:${name}`);
     if (disallowedKeys.length > 0) unlockDroppedKeys.push({ name, keys: disallowedKeys });
   }
-  return { injected, missing, carried: new Set(files.keys()), skillCallNames, unlockMissing, unlockDroppedKeys, copyDir };
+  const fromWriteTarget = [...files, ...tidepoolFiles].flatMap(([skill, file]) => (file.fromWriteTarget ? [{ skill, path: dirname(file.path) }] : []));
+  return { injected, missing, carried: new Set([...files.keys(), ...referenced.keys()]), fromWriteTarget, skillCallNames, unlockMissing, unlockDroppedKeys, copyDir };
 }
