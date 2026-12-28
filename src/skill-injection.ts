@@ -1,11 +1,12 @@
 import { closeSync, constants, cpSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative } from "node:path";
 import { parse as parseYaml, parseDocument as parseYamlDocument, stringify as stringifyYaml } from "yaml";
+import type { TreeDeltaEntry } from "./git.js";
 import { CHECKOUT_SKILL_DIRS, TIDEPOOL_SKILLS_DIR } from "./instruction-files.js";
 import { NamedPlaceSideError } from "./named-place-side-error.js";
 import { type AgentDefinition, type AgentDefinitionCheck, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { type CheckoutRead, checkSkillFrontmatter, gitTreeReader, parseAllowedSkillFrontmatter, passes, type SkillKeyViolation } from "./skill-frontmatter.js";
+import { type CheckoutRead, checkSkillFrontmatter, childPath, gitTreeReader, parseAllowedSkillFrontmatter, passes, type SkillKeyViolation, under } from "./skill-frontmatter.js";
 
 type SkillFile = { path: string; source: string; fromWriteTarget?: true };
 type SkillBody = { name: string; path: string; body: string };
@@ -140,9 +141,6 @@ function skillNameOverlaps(read: CheckoutRead): SkillNameOverlap[] {
   return tidepoolNames.flatMap((name) => (named.has(name) ? [{ name, paths: [`${TIDEPOOL_SKILLS_DIR}/${name}`, ...named.get(name)!] }] : []));
 }
 
-/** tree の dir の子の path —— root は `""`。 */
-const childPath = (dir: string, name: string) => (dir === "" ? name : `${dir}/${name}`);
-
 /** Codex の skill の探し方の盤面側の写し: root を再帰的に、link も辿って読み、SKILL.md ごとに frontmatter の `name`(無ければその dir 名)で呼ぶ。
  *  ADR 0259 決定2 は、この規則が CLI の版に従うので盤面に写さず Codex 自身に列挙させた —— ここは tree の重なりを spawn の前に読むために写すので、
  *  版上げの前提の表と適合試験の `skill closure` の行(入れ子・link の先が載ること)が写しの正しさを守る。tree の外(絶対 path・root の上)を
@@ -203,30 +201,37 @@ export function skillNameOverlapsAt(repo: string, commit: string): SkillNameOver
 }
 
 /** 名前の場所の `commit` の tree を読む口。置き場の最上段の dir だけを先に読み、その外(link の先)は要るときに tree 全体の読みで読む。 */
-function skillPlacesReader(repo: string, commit: string, prefetch: (path: string) => boolean): CheckoutRead {
+function skillPlacesReader(repo: string, commit: string, prefetch?: (path: string) => boolean): CheckoutRead {
   const places = gitTreeReader(repo, commit, PLACE_ROOTS, prefetch);
-  let whole: CheckoutRead | undefined;
-  const inPlace = (path: string) => PLACE_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
-  return (path) => (inPlace(path) ? places(path) : (whole ??= gitTreeReader(repo, commit))(path));
+  let whole: ReturnType<typeof gitTreeReader> | undefined;
+  const inPlace = (path: string) => PLACE_ROOTS.some((root) => under(path, root));
+  const load = (paths: readonly string[]) => {
+    places.load(paths.filter(inPlace));
+    // 置き場の外の path は tree 全体の読みが見つけたもの —— 1つも無ければ、その読みを始めない
+    whole?.load(paths.filter((path) => !inPlace(path)));
+  };
+  return Object.assign((path: string) => (inPlace(path) ? places(path) : (whole ??= gitTreeReader(repo, commit))(path)), { load });
 }
 
-/** ADR 0472 決定5: その task 自身の commit が書いた skill と command の鍵の違反 —— 違反した file(link なら解いた先も)か、それを置く link を、
- *  task 自身が最後に書いた(`writtenByTask` は `ownSkillNameOverlaps` と同じ)。子の merge back や人間の commit の違反は返さない(spawn が閉じる)。
- *  shortcut: link の連なりの途中だけを書き換えた違反は数えず、spawn が閉じる。観測されたら途中の link の path も照らす。 */
+/** ADR 0472 決定5: その task 自身の commit が書いた skill と command の鍵の違反 —— 違反した file(link なら解いた先)か、そこへ着く道の link を、
+ *  task 自身が最後に書いた(`writtenByTask` は `ownSkillNameOverlaps` と同じ)。子の merge back や人間の commit の違反は返さない(次の spawn が受け持つ)。
+ *  shortcut: link の先がまた link のとき、後の link だけを書き換えた違反は数えず、次の spawn が受け持つ。観測されたら途中の link の path も照らす。 */
 export function ownSkillKeyViolations(
   repo: string,
-  { tip, delta }: { tip: string; delta: readonly { path: string }[] },
+  { tip, delta }: { tip: string; delta: readonly TreeDeltaEntry[] },
   writtenByTask: (paths: string[]) => string[],
 ): SkillKeyViolation[] {
   if (delta.length === 0) return [];
-  const read = skillPlacesReader(repo, tip, (path) => path.toLowerCase().endsWith("/skill.md") || path.startsWith(".claude/commands/"));
-  const violations = checkSkillFrontmatter(read, repo, SKILL_NAME_PLACES).filter(({ verdict }) => !passes(verdict)).map(({ path, verdict }) => {
-    const files = [path, resolveInTree(read, path)];
-    const touched = delta.filter((entry) => files.some((file) => file === entry.path || file?.startsWith(`${entry.path}/`)));
-    return { violation: { path, ...verdict }, touched: touched.map((entry) => entry.path) };
-  });
-  const own = new Set(writtenByTask([...new Set(violations.flatMap(({ touched }) => touched))]));
-  return violations.filter(({ touched }) => touched.some((path) => own.has(path))).map(({ violation }) => violation);
+  const read = skillPlacesReader(repo, tip);
+  const violating = (own: ReadonlySet<string>) => checkSkillFrontmatter(read, repo, { skillPlaces: SKILL_NAME_PLACES, own }).filter(({ verdict }) => !passes(verdict));
+  // 書き手を引くと path ごとに履歴を読むので、違反があるときだけ、違反した file と link に限って引く
+  const violations = violating(new Set());
+  if (violations.length === 0) return [];
+  const files = new Set(violations.map(({ resolved }) => resolved));
+  const own = new Set(writtenByTask(delta.filter(({ path, dstMode }) => dstMode === "120000" || files.has(path)).map(({ path }) => path)));
+  return violating(own)
+    .filter((violation) => violation.own || (violation.resolved !== undefined && own.has(violation.resolved)))
+    .map(({ path, verdict }) => ({ path, ...verdict }));
 }
 
 /** ADR 0498 決定2・6: その task 自身の commit が作った skill の名前の重なり —— 始点 `base` に無く `tip` にある重なりの entry の下を、task 自身が
@@ -237,7 +242,6 @@ export function ownSkillNameOverlaps(
   { base, tip, delta }: { base: string; tip: string; delta: readonly { path: string }[] },
   writtenByTask: (paths: string[]) => string[],
 ): string[] {
-  const under = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
   // shortcut: 置き場の外の link の先(Codex の置き場の entry、置き場そのもの・その親が指す dir)への書き込みは task のものと数えず、その重なりは spawn の時点の task の
   // 失敗に落ちる。link の先を書き換えて重なりを作る task が観測されたら、重なりの path に link の先を足す
   const touched = delta.map(({ path }) => path).filter((path) => SKILL_NAME_PLACES.some((place) => under(path, place)));

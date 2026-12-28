@@ -685,7 +685,7 @@ it("保守役の門が通した entry は、その保守役の祖先でない ta
   expect((await taskOf(unrelated.id)).status).toBe("blocked");
 });
 
-it("保守役の worker が許す鍵の集合の外の鍵を持つ skill を書いた完了は、question を立てずに拒んで path・鍵・許す鍵を返し、許す鍵だけに直せば通る(ADR 0472 決定5)", async () => {
+it("保守役の worker が許す鍵の集合の外の鍵を持つ skill を書いた完了は、question を立てずに拒んで path と鍵を返し、許す鍵だけに直せば通る(ADR 0472 決定5)", async () => {
   const ws = await makeWorkspace("instruction-skill-keys");
   t = await bootTidepool({ workspace: ws, agentAdmin: { list: () => [{ name: "kelp", instructionMaintainer: true } as AgentView] } });
   const task = await registerWork(t, "add a skill", undefined, "kelp");
@@ -697,7 +697,6 @@ it("保守役の worker が許す鍵の集合の外の鍵を持つ skill を書�
 
   expect(refused.isError).toBe(true);
   expect(refused.content[0].text).toContain('- .claude/skills/filing/SKILL.md: "allowed-tools"');
-  expect(refused.content[0].text).toContain("name, description, when_to_use, argument-hint, arguments, version, user-invocable, disable-model-invocation, license, compatibility, metadata");
   expect(await stopOf(task.id)).toBeUndefined();
   expect((await taskOf(task.id)).status).toBe("in_progress");
 

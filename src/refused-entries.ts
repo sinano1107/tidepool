@@ -33,7 +33,8 @@ export type Refusal =
   | { axis: "unresolved_start"; reason: string }
   // ADR 0482 決定6: 完了の門だけが掛ける —— 解き手の tip が pickup で記録した値(`missing` はそのうち tip に無いもの)を祖先に持たない
   | { axis: "lacks_recorded_values"; missing: string[] }
-  // ADR 0472 決定4・5: 完了の門だけが掛ける —— 門の無い解放は違反をタスクブランチへ運び、次の spawn が閉じる
+  // ADR 0472 決定4・5: 完了の門だけが掛ける —— 門の無い解放は違反をタスクブランチへ運び、次の spawn が閉じる(`.tidepool/skills/` は閉じるのでなく、
+  // 写しを許す鍵だけで組み直し、読めない元は写さない —— ADR 0497 決定2)
   | { axis: "skill_keys"; violations: SkillKeyViolation[] }
   | { axis: "human_only" | "gitlink"; start: string; paths: string[] }
   | { axis: "skill_name_overlap" | "nested_repo"; paths: string[] }
@@ -84,8 +85,8 @@ export function refusalWording(refusal: Refusal, verb = "complete_task", { retry
       };
     case "skill_keys":
       return {
-        fact: "the task's own commits on the task branch tip write skills or commands whose frontmatter has keys the board does not allow or cannot be read, so the board gives them to no worker",
-        fix: `keep only these frontmatter keys: ${[...ALLOWED_SKILL_KEYS].join(", ")}; use no duplicate key and no YAML alias, anchor or merge key, and commit, then call ${verb} again`,
+        fact: "the task's own commits on the task branch tip write skills or commands whose frontmatter has keys the board does not allow or cannot be read",
+        fix: `keep only these frontmatter keys: ${[...ALLOWED_SKILL_KEYS].join(", ")}; use no duplicate key and no YAML alias, anchor or merge key; replace a link that leads outside the checkout with a file inside it, and commit, then call ${verb} again`,
       };
     case "human_only":
       // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない
@@ -124,7 +125,7 @@ export function refusalWording(refusal: Refusal, verb = "complete_task", { retry
 const violationText = (violation: SkillKeyViolation) =>
   `${displayWorktreePath(violation.path)}: ${"keys" in violation ? violation.keys.map((key) => JSON.stringify(key)).join(", ") : violation.unparseable}`;
 
-/** 拒む口(完了の門と出題の写し)の拒否文: 事実と直し方、path の束は1行ずつ。 */
+/** 拒む口(完了の門と出題の写し)の拒否文: 事実と直し方、その後に path の束か、鍵の違反(path と、許さない鍵か読めない理由)を1行ずつ。 */
 export function describeRefusal(refusal: Refusal, verb?: string, options?: { retry?: boolean }): string {
   const { fact, fix } = refusalWording(refusal, verb, options);
   const items = "paths" in refusal ? refusal.paths.map(displayWorktreePath) : refusal.axis === "skill_keys" ? refusal.violations.map(violationText) : [];

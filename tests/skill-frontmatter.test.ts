@@ -59,7 +59,7 @@ describe("checkSkillFrontmatter", () => {
       "metadata:\n  author: someone",
     ];
     expect(checkSkillFrontmatter(checkout({ ".claude/skills/x/SKILL.md": skill(`${allowed.join("\n")}\n`) }), ROOT)).toEqual([
-      { place: ".claude/skills", path: ".claude/skills/x/SKILL.md", name: "x", verdict: { keys: [] } },
+      { place: ".claude/skills", path: ".claude/skills/x/SKILL.md", name: "x", resolved: ".claude/skills/x/SKILL.md", verdict: { keys: [] } },
     ]);
   });
 
@@ -154,10 +154,10 @@ describe("checkSkillFrontmatter", () => {
       "shared/commands/run.md": skill("shell: bash\n"),
     });
     expect(checkSkillFrontmatter(read, ROOT).filter(({ place }) => place !== ".agents/skills")).toEqual([
-      { place: ".claude/skills", path: ".claude/skills/absolute/SKILL.md", name: "absolute", verdict: { keys: ["allowed-tools"] } },
-      { place: ".claude/skills", path: ".claude/skills/alias/SKILL.md", name: "alias", verdict: { keys: ["allowed-tools"] } },
+      { place: ".claude/skills", path: ".claude/skills/absolute/SKILL.md", name: "absolute", resolved: ".agents/skills/inner/SKILL.md", verdict: { keys: ["allowed-tools"] } },
+      { place: ".claude/skills", path: ".claude/skills/alias/SKILL.md", name: "alias", resolved: ".agents/skills/inner/SKILL.md", verdict: { keys: ["allowed-tools"] } },
       { place: ".claude/skills", path: ".claude/skills/plain/SKILL.md", name: "plain", verdict: { unparseable: "the file links outside the checkout" } },
-      { place: ".claude/commands", path: ".claude/commands/run.md", name: "run", verdict: { keys: ["shell"] } },
+      { place: ".claude/commands", path: ".claude/commands/run.md", name: "run", resolved: "shared/commands/run.md", verdict: { keys: ["shell"] } },
     ]);
   });
 
@@ -303,6 +303,15 @@ describe("ownSkillKeyViolations", () => {
     return ownSkillKeyViolations(repo, { tip, delta: diffTreeEntries(repo, base, tip) }, (paths) => paths.filter(own)).map(({ path }) => path);
   }
 
+  function commitLinks(repo: string, links: Record<string, string>) {
+    for (const [path, target] of Object.entries(links)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      symlinkSync(target, join(repo, path));
+    }
+    git(repo, "add", "--", ...Object.keys(links));
+    git(repo, "commit", "-m", "links");
+  }
+
   it.each([
     ".claude/skills/a/SKILL.md",
     ".agents/skills/a/SKILL.md",
@@ -344,17 +353,60 @@ describe("ownSkillKeyViolations", () => {
     expect(judged(repo, base)).toEqual([".claude/skills/a/SKILL.md", ".claude/skills/b/SKILL.md"]);
   });
 
+  it("checkout の root の下を絶対 path で指す link の先を書いた違反も返す", async () => {
+    const { path: repo } = await makeWorkspace("own-skill-keys-absolute");
+    commitSkill(repo, "vendor/a/SKILL.md", skill("name: a\n"));
+    commitLinks(repo, { ".claude/skills/a": join(repo, "vendor/a") });
+    const base = git(repo, "rev-parse", "HEAD");
+    commitSkill(repo, "vendor/a/SKILL.md", bad);
+
+    expect(judged(repo, base)).toEqual([".claude/skills/a/SKILL.md"]);
+  });
+
+  // 段ごとに2つの link が次の dir を指す tree —— 道の数は段ごとに倍になる(39段で 2^39)
+  it.each([
+    [".agents/skills", "SKILL.md"],
+    [".claude/commands", "x.md"],
+  ])("%s の下の link が扇状に開く tree も判じ終わり、底の違反は task が書いたときだけ返す", async (place, file) => {
+    const { path: repo } = await makeWorkspace("own-skill-keys-fan");
+    const levels = 39;
+    const fan = Array.from({ length: levels }, (_, i) => ["l", "r"].map((side) => [`fan/d${i}/${side}`, `../d${i + 1}`])).flat();
+    commitSkill(repo, `fan/d${levels}/${file}`, bad);
+    commitLinks(repo, { ...Object.fromEntries(fan), [`${place}/top`]: "../../fan/d0" });
+    const base = git(repo, "rev-parse", "HEAD");
+    commitSkill(repo, `${place}/fine/${file}`, skill("description: Fine.\n"));
+    expect(judged(repo, base)).toEqual([]);
+
+    commitSkill(repo, `fan/d${levels}/${file}`, skill("hooks: x\n"));
+    expect(judged(repo, base)).toEqual([`${place}/top/${"l/".repeat(levels)}${file}`]);
+  });
+
+  it("受け継いだ link で先に着いた dir でも、task が足した link を通る違反は返す", async () => {
+    const { path: repo } = await makeWorkspace("own-skill-keys-second-route");
+    commitSkill(repo, "vendor/a/SKILL.md", bad);
+    commitSkill(repo, "vendor/file.md", bad);
+    commitSkill(repo, ".agents/skills/z/notes.md", "Notes.\n");
+    commitLinks(repo, { ".agents/skills/a": "../../vendor/a", ".agents/skills/g": "z" });
+    const base = git(repo, "rev-parse", "HEAD");
+    commitLinks(repo, { ".agents/skills/b": "../../vendor/a", ".agents/skills/z/SKILL.md": "../../../vendor/file.md" });
+
+    // z の違反は、同じ dir に先に着いた g の path で1度だけ言う
+    expect(judged(repo, base)).toEqual([".agents/skills/b/SKILL.md", ".agents/skills/g/SKILL.md"]);
+    expect(judged(repo, base, () => false)).toEqual([]);
+  });
+
   it("拒否の文は path ごとに違反した鍵か読めない理由を名指し、許す鍵と直し方を言い、盤面の語を定義なしに使わない", () => {
     const text = describeRefusal({ axis: "skill_keys", violations: [
       { path: ".claude/skills/a/SKILL.md", keys: ["allowed-tools", "context"] },
       { path: ".claude/commands/b.md", unparseable: "the frontmatter has no closing ---" },
+      { path: ".claude/commands/c.md", unparseable: "the file links outside the checkout" },
     ] });
 
     expect(text).toBe(
-      "the task's own commits on the task branch tip write skills or commands whose frontmatter has keys the board does not allow or cannot be read, so the board gives them to no worker" +
+      "the task's own commits on the task branch tip write skills or commands whose frontmatter has keys the board does not allow or cannot be read" +
         " — keep only these frontmatter keys: name, description, when_to_use, argument-hint, arguments, version, user-invocable, disable-model-invocation, license, compatibility, metadata;" +
-        " use no duplicate key and no YAML alias, anchor or merge key, and commit, then call complete_task again" +
-        '\n- .claude/skills/a/SKILL.md: "allowed-tools", "context"\n- .claude/commands/b.md: the frontmatter has no closing ---',
+        " use no duplicate key and no YAML alias, anchor or merge key; replace a link that leads outside the checkout with a file inside it, and commit, then call complete_task again" +
+        '\n- .claude/skills/a/SKILL.md: "allowed-tools", "context"\n- .claude/commands/b.md: the frontmatter has no closing ---\n- .claude/commands/c.md: the file links outside the checkout',
     );
     expect(leaks(new Map([["skill keys refusal", text]]))).toEqual([]);
   });
