@@ -52,7 +52,7 @@ import type { ProfileAdmin } from "./profile-create.js";
 import { createProtectedBranchCiWatch } from "./protected-branch-ci.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { createNotificationTick, type PushClient } from "./push.js";
-import { allotmentOf, openAllotmentStop, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
+import { allotmentOf, openAllotmentStop, openQuarantineValues, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import { 
   type AuthorityProfile,canonicalHarness, type Harness, 
   type RegistryAvailabilityCheck,
@@ -64,7 +64,7 @@ import { type Scheduler, startScheduler, type TaskExecutionCandidates } from "./
 import { closeSessionFromRecord, closeUnclosedSessions } from "./session-close.js";
 import { Slot } from "./slot.js";
 import { getTask, type PickupStopped, type TaskType } from "./tasks.js";
-import { acceptRegistryWait, acceptTeardownQuarantine, acceptUnclosedSession, resumeUnfinishedTeardown, runTeardownSteps, sessionCloseSteps, type TeardownDeps } from "./teardown.js";
+import { acceptRegistryWait, acceptTeardownQuarantine, acceptUnclosedSession, resumeUnfinishedTeardown, runTeardownSteps, sessionCloseSteps, sessionHaltOpen, sessionInTeardown, type TeardownDeps } from "./teardown.js";
 import type { RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import type { TranslationClient } from "./translate.js";
 import { closeStaleTriage } from "./triage.js";
@@ -739,6 +739,19 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     harnessContainment,
     onContainmentUnobservable: containmentRechecks?.arm,
     pendingReclaim: reclaim.pendingReclaim,
+    resumeOwedTeardown: () => {
+      const owed = sessionInTeardown(db);
+      if (!owed) return undefined;
+      const preflight = containers.preflight();
+      if (preflight.available) {
+        // 開いている落ちた後始末・閉じ切らなかった session の question は、受理が撃ち直す(ADR 0112 決定4 / ADR 0344 決定4)
+        if (!sessionHaltOpen(db, owed.taskId)) watchdog?.resumeTeardown();
+      } else if (openQuarantineValues(db, "harnessContainment").length === 0) {
+        // Harness Containment の回答は同じ前提検査を読み直すので、開いていれば重ねない
+        quarantineContainment(db, preflight.reason, options.clock.now());
+      }
+      return `task ${owed.taskId} still has a teardown to finish from before the restart`;
+    },
     registryAvailability,
     cliAuth: options.cliAuth,
     githubAuth: options.githubAuth,
