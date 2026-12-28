@@ -59,7 +59,6 @@ const spawnsOf = (id: string) => t.worker.started.filter((s) => s.id === id).len
 const answer = (questionId: string, answers: string[], comment?: string) =>
   api(t.baseUrl, "POST", `/api/tasks/${questionId}/answer`, { answers, ...(comment !== undefined && { comment }) });
 const showAt = (ws: { path: string }, ref: string, path: string) => git(ws.path, "show", `${ref}:${path}`);
-const blobAt = (repo: string, path: string) => `100644 ${git(repo, "rev-parse", `HEAD:${path}`)}`;
 
 const deckhandWithInjection = (skills: string) =>
   `---\nversion: 1\nauthority: standard\ndescription: Docs.\nprovider: anthropic\nskills: ["@workspace"]\n${skills}---\nUse {{skill:optional-guide}}.\n`;
@@ -487,10 +486,11 @@ it("保守役の task の②を戻す先は誰にとっても信頼できる版 
 
 it("祖先のブランチの変更は③として止まり、兄弟は failure question と同じく held。approve で spawn し、線が信頼した版を spawn の記録に残す(ADR 0448 決定1・4 ③)", async () => {
   const { ws, task: parent, checkout } = await boardWithInstructions("line-ancestor-approve");
-  commitWork(checkout, "CLAUDE.md", "The parent's rule.\n");
-  const parentTip = git(checkout, "rev-parse", "HEAD");
-  const version = blobAt(checkout, "CLAUDE.md");
+  // commit 済みの変更は分解の時点で④になる —— 未 commit の変更は解放の WIP commit で系譜に入り、子の線に掛かる
+  writeFileSync(join(checkout, "CLAUDE.md"), "The parent's rule.\n");
   await decompose(parent.id, [{ title: "first slice" }, { title: "second slice" }]);
+  const parentTip = git(ws.path, "rev-parse", `task/${parent.id}`);
+  const version = `100644 ${git(ws.path, "rev-parse", `${parentTip}:CLAUDE.md`)}`;
   const [first, second] = await childrenOf(parent.id);
   const question = await stopOf(first.id);
 
@@ -635,6 +635,7 @@ it("完了時レビューは保守役の版も直前の信頼できる版に置�
     recordInstructionTrust(t.db, ws.name, [{ path, commit: git(checkout, "rev-parse", "HEAD") }], "approved", root.id, t.clock.now());
   }
   commitWork(checkout, "CLAUDE.md", "Use the maintainer's new style guide.\n");
+  const rules = git(checkout, "rev-parse", "HEAD");
   commitWork(checkout, "style-guide.md", "The updated guide.\n");
   commitWork(checkout, "examples.md", "The updated examples.\n");
   const tip = git(checkout, "rev-parse", "HEAD");
@@ -650,13 +651,17 @@ it("完了時レビューは保守役の版も直前の信頼できる版に置�
   expect(git(reviewCheckout, "show", ":CLAUDE.md")).toBe("Use the maintainer's new style guide.");
   expect(git(reviewCheckout, "rev-parse", "HEAD")).toBe(tip);
 
-  // ADR 0459 決定1: 省くと保守役(レビュー対象の Executor)が取る —— 保守役でない修理子は名指して承認する
+  // ADR 0459 決定1: 省くと保守役(レビュー対象の Executor)が取る —— 保守役でない修理子は名指して承認する。review は自分のブランチを持たないので、
+  // ④の系譜はレビュー対象のブランチ
   await decompose(review.id, [{ title: "repair the rules", assignee: "tako" }]);
-  expect((await answer((await stopOf(review.id)).id, ["approve"])).status).toBe(200);
+  const question = await stopOf(review.id);
+  expect(question.purpose).toContain(`- "CLAUDE.md": changed by task ${root.id} in commit ${rules}`);
+  expect((await answer(question.id, ["approve"])).status).toBe(200);
   await t.clock.advance(HOUR);
   const [repair] = await childrenOf(review.id);
-  expect(spawnsOf(repair.id)).toBe(0);
-  expect((await stopOf(repair.id)).question_instruction_stop.raised_at).toBe("spawn_line_ancestor");
+  expect(spawnsOf(repair.id)).toBe(1);
+  const line = (await eventsOf(repair.id)).find(({ kind }) => kind === "instruction_line_passed")!;
+  expect(line.payload.approvals).toContainEqual(expect.objectContaining({ path: "CLAUDE.md", commit: rules, kind: "approved", source_id: question.id }));
 });
 
 it.each([false, true])("review は置き換えた path と diff の読み方を英語の1文で受け取り、解放しても task ref に commit を足さない(再起動=%s、ADR 0448 決定5 / ADR 0053)", async (restart) => {
@@ -869,7 +874,8 @@ it("③の rework の文は、親が自分の②にも rework で答えた後の
   await t.clock.advance(HOUR);
   await vi.waitFor(() => expect(spawns()).toHaveLength(1));
   const checkout = checkoutOf(t.db, parent.id);
-  commitWork(checkout, "CLAUDE.md", "The parent's rule.\n");
+  // commit 済みの変更は④になるので、③には未 commit の変更で入る
+  writeFileSync(join(checkout, "CLAUDE.md"), "The parent's rule.\n");
   expect((await callAsTask(t, parent.id, "decompose", {
     reason: "the guide is independent",
     children: [{ title: "rewrite the guide", purpose: "rewrite it", completion_criteria: "the guide reads well" }],

@@ -2,6 +2,7 @@ import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/m
 import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Router } from "express";
 import { z } from "zod";
+import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
@@ -21,7 +22,8 @@ import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { editScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, githubWritesShownTo, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
-import { maintainerNames } from "./instruction-stop.js";
+import type { UntrustedLineage } from "./instruction-files.js";
+import { judgeDecomposedLineage, maintainerNames } from "./instruction-stop.js";
 import {
   ANCHOR_FIELDS,
   browseMemory,
@@ -97,6 +99,7 @@ import {
   getTask,
   type HistoryRow,
   HUMAN_ROSTER_AGENT,
+  inInterviewRoomTree,
   interviewFields,
   interviewTargets,
   isRca,
@@ -134,6 +137,7 @@ import {
   buildWorkspaceResolver,
   commitRoomCopy,
   completionTreeGateApplies,
+  lineageTipForChildren,
   prepareConflictHandoff,
   RoomCopyDeclarationError,
   RoomCopyGitlinkError,
@@ -808,6 +812,18 @@ function assertChildrenKnown(deps: McpDeps, children: z.infer<ReturnType<typeof 
   }
 }
 
+/** ADR 0448 決定4 ④: 子が受け継ぐ系譜の信頼できない指示の file。decompose と redecompose が共有し、記録の transaction の前に呼ぶ(完了の門と同じ
+ *  理由、ADR 0424 決定2)。registry から消えた workspace は後始末が観測する(ADR 0363 決定2)。 */
+function untrustedLineageOf(deps: McpDeps, task: Task, children: z.infer<ReturnType<typeof decomposeChildrenSchema>>): UntrustedLineage | undefined {
+  if (inInterviewRoomTree(deps.db, task)) return undefined;
+  if (!children.some((child) => child.place_in_workspace === undefined && child.assignee !== HUMAN_ACTOR_ID)) return undefined;
+  const read = tryRead("workspaceDeclaration", () => taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)));
+  if (!read.ok || !read.value) return undefined;
+  const tip = lineageTipForChildren(deps.db, read.value, task);
+  if (tip === undefined) return undefined;
+  return judgeDecomposedLineage(deps.db, read.value.namedPlace, task, tip, () => maintainerNames(deps.agentAdmin?.list?.() ?? []), deps.defaultAgentName);
+}
+
 /** review の欄は、完了時レビューが立つ子にしか受け付けない(ADR 0111 追記8)。 */
 export const ONLY_WHERE_REVIEW_FIRES =
   "Accepted only on a child whose completion raises a review: not assigned to human, and carrying review_flag or risk_flag.";
@@ -1124,8 +1140,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         [false, (task) => {
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
+          const untrusted_lineage = untrustedLineageOf(deps, task, input.children);
           return (actorId, now) => {
-            const children = decomposeTask(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
+            const children = decomposeTask(deps.db, task, { ...input, untrusted_lineage }, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
         }],
@@ -1677,8 +1694,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         [false, (task) => {
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
+          const untrusted_lineage = untrustedLineageOf(deps, task, input.children);
           return (actorId, now) => {
-            const children = redecomposeStoppingResolver(deps.db, deps.stopSession, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
+            const children = redecomposeStoppingResolver(deps.db, deps.stopSession, task, { ...input, untrusted_lineage }, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
         }],
