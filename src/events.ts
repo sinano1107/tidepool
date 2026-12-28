@@ -515,6 +515,8 @@ export type EventPayload =
   // その対象を走らせうる Interview が無くなったとき(ADR 0199 追記、issue #1992 / #1999)= その鍵を走らせうる最後の Interview を消した
   // cancel の event の id —— root が同じ transaction で cancel されたなら root の、root が残るならその鍵の受験者の
   | { kind: "quarantine_released"; quarantine: string; value: string | null; observed_event_id?: number }
+  // ADR 0537 決定5: 封じ込めの観測不能の question を、破れていると分かって閉じた —— 停止は解けておらず、替わった先の question が続ける。
+  | { kind: "quarantine_replaced"; quarantine: string; value: string | null; replacement_question_id: string }
   // ADR 0535 決定6: question を quiet hours の中で push した —— 通知済みの印と同じ transaction で question に刻む。まだ開いていれば次の Digest が数える
   | { kind: "question_pushed_in_quiet_hours" }
   // ADR 0373 決定3・4: `restore the baseline` が書き戻した ref と、外して `refs/keep-around/<sha>` に持ち続ける値。盤面スコープで、

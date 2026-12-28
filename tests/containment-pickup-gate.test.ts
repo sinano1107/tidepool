@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { hashToken } from "../src/auth.js";
 import { enumerateHostSkills } from "../src/claude-worker.js";
+import type { BoardCallers } from "../src/server.js";
 import {
   api,
   bootTidepool,
@@ -164,6 +165,37 @@ it("Claude の CLI の版が合わない盤面で Board call が2回断られる
     ["harnessContainment", "claude-code"],
   ]);
   expect(open[0].purpose).toContain(CLAUDE_VERSION_DRIFT);
+});
+
+it("Claude の CLI の版が2回とも答えを返さない盤面では、Board call は断られて観測不能の question が開き、検査が合格する5分後の測り直しで閉じる(ADR 0537 決定4・8)", async () => {
+  t = await bootTidepool({
+    ...claudeVersionDrift,
+    checkHarnessCliVersion: async () => ({ available: false, unobservable: true, reason: "`claude --version` was ended before it answered" }),
+  });
+  const kinds = async () => (await questions(t)).map((item) => [item.question_quarantine_kind, item.question_quarantine_value]);
+
+  expect((await api(t.baseUrl, "GET", "/api/skills")).json).toEqual({ skills: [], degraded: true });
+  expect(await kinds()).toEqual([["harnessContainmentUnobservable", "claude-code"]]);
+
+  await t.clock.advance(5 * 60 * 1000);
+
+  await vi.waitFor(async () => expect(await kinds()).toEqual([]));
+});
+
+it.each([
+  ["一致しなければ破れの", { available: false, reason: CLAUDE_VERSION_DRIFT }, "harnessContainment"],
+  ["2回とも答えを返さなければ観測不能の", { available: false, unobservable: true, reason: "ended before it answered" }, "harnessContainmentUnobservable"],
+] as const)("封じ込めの検査を本番と同じく Board call の口から組む盤面でも、版が%s question が開く", async (_, version, kind) => {
+  t = await bootTidepool({
+    ...claudeVersionDrift,
+    harnessContainment: undefined,
+    boardCallers: () => HARNESS_OPTIONS as BoardCallers,
+    checkHarnessCliVersion: async () => version,
+  });
+
+  await api(t.baseUrl, "GET", "/api/skills");
+
+  expect((await questions(t)).map((item) => [item.question_quarantine_kind, item.question_quarantine_value])).toEqual([[kind, "claude-code"]]);
 });
 
 it("Claude Harness を通る agent が居ない盤面では、版の不一致で Board call は断られるが question は開かない", async () => {

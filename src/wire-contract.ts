@@ -99,6 +99,7 @@ export type SettledByObservation =
   | "pair_retired_observed"
   | "workspace_deleted_observed"
   | "quarantine_released"
+  | "quarantine_replaced"
   | "routing_proposal_stale"
   | "memory_proposal_stale";
 

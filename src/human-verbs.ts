@@ -91,6 +91,7 @@ import {
   RESTORE_THE_BASELINE,
   RESUME_PICKUP,
   RUN_WITH_AN_EMPTY_ROOM,
+  registerQuarantine,
   tableRowEffortTrigger,
 } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
@@ -879,11 +880,11 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     throw new DomainError(`${row} still cannot run: ${result.reason}`);
   };
   // ADR 0537 決定3: 受理の検査も観測不能なら1回撃ち直す。1回目の間に取り分の停止が開いたら撃ち直さない —— 回答の前から開いていた停止は、
-  // この検査が当たったものではないので妨げない。`harnessContainment` が開いているかは見ない —— それへの回答では答えている
+  // この検査が当たったものではないので妨げない。`harnessContainment` が開いているかは、観測不能の回答だけが見る(`breached`)—— それへの回答では答えている
   // question がそれで、`containment` への回答の検査(容器の前提検査と人間面の自己検査)は、それを立てる Codex の Board call の口を通らない
-  const recheckContainment = (subject: string, check: ContainmentCheck) => {
+  const recheckContainment = (subject: string, check: ContainmentCheck, breached: () => boolean = () => false) => {
     const alreadyStopped = openAllotmentStop(deps.db) !== undefined;
-    return retriedOnce(subject, check, () => alreadyStopped || openAllotmentStop(deps.db) === undefined);
+    return retriedOnce(subject, check, () => !breached() && (alreadyStopped || openAllotmentStop(deps.db) === undefined));
   };
   // workspace の検査の失敗は、どれも理由を人間へ返す回答の拒否である。ADR 0485 決定3: 理由(解放した checkout を消せない fs の失敗など)が
   // 名指す task の checkout の在り処は伏せる —— どの task のものかは理由から分からないので、盤面のどの task のものも
@@ -1375,6 +1376,21 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         // 拒否の前に書く記録(CODING_STANDARDS.md 2つ目): probe のターンが払われたことは回答が拒まれても真(ADR 0299 決定3)
         recordProbeBoardCall(deps.db, "nested_discovery_probe", probe, clock.now());
         if (!probe.available) throw new DomainError(`${harness} Harness containment is still not established: ${probe.reason}`);
+      },
+      // ADR 0537 決定5・6: 破れていれば破れの question に替えてから拒む。入れ子の skill の検査は、破れの側の回答だけが撃つ
+      harnessContainmentUnobservable: async (value, _answer, _origin, questionId) => {
+        const harness = value as Harness;
+        const breach = () => openQuarantineQuestion(deps.db, "harnessContainment", harness);
+        const capability = await recheckContainment(`harnessContainment ${harness}`, () => harnessContainment(harness), () => breach() !== undefined);
+        // ADR 0477 決定6: 取り分の停止が開いていれば、検査自身の Board call が当たったのかもしれない
+        if (!capability.available && !capability.unobservable && !openAllotmentStop(deps.db)) {
+          registerQuarantine(deps.db, "harnessContainment", harness, capability.reason, clock.now());
+        }
+        const replacement = breach();
+        if (replacement) throw new DomainError(quarantineReplacedRefusal(replacement.id));
+        // 検査を待つ間に測り直しが question を閉じていれば、観測の決着として返すのは回答の書き込みの側(`QuestionClosedError`)
+        if (capability.available || (questionId !== undefined && getTask(deps.db, questionId)?.status !== "todo")) return;
+        throw new DomainError(`the ${harness} containment check ${capability.unobservable ? "still got no answer" : "did not pass"}: ${capability.reason}`);
       },
     }),
     ...(workerMcpReachability && {
@@ -2032,6 +2048,15 @@ function assertMergeQuestionNotReplaced(db: Db, question: Task): void {
   if (mergeQuestionWasReplaced(db, question)) throw new DomainError("question closed — read the replacement merge question before answering");
 }
 
+const quarantineReplacedRefusal = (replacementId: string): string =>
+  `question closed — the containment was found broken, so question ${replacementId} replaced it. Read that question and answer it after the repair`;
+
+/** ADR 0537 決定5: 破れの question に替わって閉じた観測不能の question には答えられない。 */
+function assertQuarantineNotReplaced(db: Db, question: Task): void {
+  const replaced = latestEventOfTask(db, question.id, "quarantine_replaced");
+  if (replaced) throw new DomainError(quarantineReplacedRefusal(replaced.payload.replacement_question_id));
+}
+
 /** agent の段の提案の approve の前の照合(ADR 0410 決定4): registry を読んで agent の存在だけを確かめる。消えていれば question を stale
  *  (changed null —— pin が名指したものが無い)で閉じて null、読めなければ回答を断る(question は開いたまま)。在れば下げ先の走れる行を
  *  確かめ(spec #916 B)、回答の transaction の書き込みが読む一覧を返す —— transaction の中で registry を読み直さない。 */
@@ -2089,7 +2114,10 @@ export async function submitAnswer(
   // Every special-case side effect below must come after this validation.
   // Otherwise a malformed answer can retry promotion, inspect/merge a PR, or
   // verify quarantine before answerQuestion eventually rejects the payload.
-  if (task.status !== "todo") assertMergeQuestionNotReplaced(deps.db, task);
+  if (task.status !== "todo") {
+    assertMergeQuestionNotReplaced(deps.db, task);
+    assertQuarantineNotReplaced(deps.db, task);
+  }
   answers = assertAnswerable(task, answers, comment);
   // 提案は段を id で持つ。修正値・書き込みは名前で喋るので、いまの名前に引いた形で読む(issue #1436)
   const kind = questionKindOf(task);
@@ -2721,7 +2749,10 @@ export async function submitAnswer(
     // ADR 0394 決定2: GitHub の読みが失敗しても、立て直しで閉じた question への拒否を返す。
     if (kind.kind === "pr_merge" && err instanceof DomainError && !(err instanceof ReraisedRefusal) && !(err instanceof WorkspaceRepoMismatchError)) assertMergeQuestionNotReplaced(deps.db, task);
     // 待つ間に question が閉じていた(ADR 0288 決定4): PR などの決着を観測していれば 200 + 印、別の回答か cancel なら拒否
-    if (err instanceof QuestionClosedError && settledByObservation(deps.db, task)) return presentAnswered(deps, task);
+    if (err instanceof QuestionClosedError) {
+      assertQuarantineNotReplaced(deps.db, task);
+      if (settledByObservation(deps.db, task)) return presentAnswered(deps, task);
+    }
     throw err;
   } finally {
     mark.release?.();

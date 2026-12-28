@@ -854,6 +854,7 @@ const QUESTION_RECORDED_SQL = Object.keys({
   pair_retired_observed: true,
   workspace_deleted_observed: true,
   quarantine_released: true,
+  quarantine_replaced: true,
   routing_proposal_stale: true,
   memory_proposal_stale: true,
 } satisfies Record<Exclude<SettledByObservation, RootSettledByObservation>, true>)

@@ -65,7 +65,7 @@ function setup(onReclaimTimeout?: (reason: string, clock: FakeClock) => void, on
     pollNow,
     onReclaimTimeout: (reason) => (onReclaimTimeout ? onReclaimTimeout(reason, clock) : quarantined.push(reason)),
     checkCliVersion: async (harness) => versions[harness],
-    onCliVersionMismatch: (harness, reason) => mismatches.push([harness, reason]),
+    onCliVersionRefused: (harness, reason) => mismatches.push([harness, reason]),
     onAllotmentHit,
   });
   const spawned = (n: number) => vi.waitFor(() => expect(spawns.length).toBe(n));
@@ -113,7 +113,7 @@ it("版の検査が投げたら、不一致として断る", async () => {
     checkCliVersion: async () => {
       throw new Error("spawn claude ENOENT");
     },
-    onCliVersionMismatch: (harness, reason) => t.mismatches.push([harness, reason]),
+    onCliVersionRefused: (harness, reason) => t.mismatches.push([harness, reason]),
     onAllotmentHit: () => {},
   });
 
@@ -133,6 +133,7 @@ function versionReads(...answers: Array<ContainmentCapability | (() => never)>) 
     if (answer === undefined) throw new Error("the version was read more often than this test allows");
     return typeof answer === "function" ? answer() : answer;
   });
+  const refusedAsUnobservable: boolean[] = [];
   const calls = createBoardCalls({
     containers: t.containers,
     clock: t.clock,
@@ -140,10 +141,13 @@ function versionReads(...answers: Array<ContainmentCapability | (() => never)>) 
     pollNow: () => {},
     onReclaimTimeout: () => {},
     checkCliVersion,
-    onCliVersionMismatch: (harness, reason) => t.mismatches.push([harness, reason]),
+    onCliVersionRefused: (harness, reason, unobservable) => {
+      t.mismatches.push([harness, reason]);
+      refusedAsUnobservable.push(unobservable);
+    },
     onAllotmentHit: () => {},
   });
-  return { ...t, calls, checkCliVersion, said };
+  return { ...t, calls, checkCliVersion, said, refusedAsUnobservable };
 }
 const NO_ANSWER = { available: false, unobservable: true, reason: "`claude --version` was ended before it answered" } as const;
 /** `execFile` が timeout で返す失敗の形(実物の形は tool-surface-containment.test.ts)。Codex の版の検査は投げて届く。 */
@@ -168,10 +172,10 @@ it.each([
 });
 
 it.each([
-  ["2回とも答えなければ、2回で諦めて", [timedOut, timedOut], 2],
-  ["版が一致しなければ、撃ち直さずに", [DRIFTED], 1],
-  ["名指していない失敗で投げたら、撃ち直さずに", [() => { throw new Error("spawn codex ENOENT"); }], 1],
-] as const)("版の読みが%s断り、盤面へ1度だけ渡す(ADR 0537 決定3・8)", async (_, answers, reads) => {
+  ["2回とも答えなければ、2回で諦めて観測不能として", [timedOut, timedOut], 2, true],
+  ["版が一致しなければ、撃ち直さずに", [DRIFTED], 1, false],
+  ["名指していない失敗で投げたら、撃ち直さずに", [() => { throw new Error("spawn codex ENOENT"); }], 1, false],
+] as const)("版の読みが%s断り、観測不能だったかを添えて盤面へ1度だけ渡す(ADR 0537 決定3・8)", async (_, answers, reads, unobservable) => {
   const t = versionReads(...answers);
 
   expect(await t.calls.call(spec, readAll)).toBeNull();
@@ -179,6 +183,7 @@ it.each([
   expect(t.checkCliVersion).toHaveBeenCalledTimes(reads);
   expect(t.spawns).toEqual([]);
   expect(t.mismatches).toHaveLength(1);
+  expect(t.refusedAsUnobservable).toEqual([unobservable]);
 });
 
 it("門を外した注文(封じ込めの probe)は、版が一致しなくても起動する", async () => {
@@ -653,7 +658,7 @@ it("断ったことの報告が投げても、口は null を返す —— 失�
     pollNow: () => {},
     onReclaimTimeout: () => {},
     checkCliVersion: async () => DRIFTED,
-    onCliVersionMismatch: () => {
+    onCliVersionRefused: () => {
       throw failure;
     },
     onAllotmentHit: () => {},
