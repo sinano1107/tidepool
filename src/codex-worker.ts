@@ -1900,7 +1900,7 @@ export class CodexWorker implements WorkerAdapter {
   readonly id: string;
   private readonly containers: ProcessContainers;
   private readonly workspacesDir: string;
-  private readonly running = new Map<string, { kill(signal: NodeJS.Signals): void }>();
+  private readonly running = new Map<string, { stop(): void }>();
 
   constructor(private readonly options: CodexWorkerOptions) {
     this.id = options.agent;
@@ -2243,7 +2243,14 @@ export class CodexWorker implements WorkerAdapter {
       const streamObserved = codexStreamObservation();
       const flushStdout = readLines(child.stdout, (line) => observeCodexLine(streamObserved, parseJsonl(line)));
       const finishStderrTail = readStderrTail(child.stderr);
-      this.running.set(task.id, child);
+      // ADR 0261 決定2 の Status 追記: 盤面の停止が作り出しうる失敗を上限到達と読まないよう、停止を届けた時点で読んでいたかを控える
+      let turnFailedBeforeStop: boolean | undefined;
+      const root = {
+        stop: () => {
+          if (child.kill("SIGINT")) turnFailedBeforeStop ??= streamObserved.turnFailed;
+        },
+      };
+      this.running.set(task.id, root);
       child.on("error", (error) =>
         settleFailure("codexSpawnError", error, {
           spawnFailed: () => {
@@ -2260,7 +2267,7 @@ export class CodexWorker implements WorkerAdapter {
         }));
       // ADR 0201: 確定点は exit でなく root の出力の読み切り(see settleOnOutputClose)。
       const settle = (code: number | null, signal: NodeJS.Signals | null, outputClosed: boolean) => {
-        if (this.running.get(task.id) === child) this.running.delete(task.id);
+        if (this.running.get(task.id) === root) this.running.delete(task.id);
         flushStdout();
         const fields = codexExitFields(streamObserved);
         const exit: WorkerExit = { exit_code: code, signal, stderr_tail: finishStderrTail(), reported_error: fields.reported_error, last_message: fields.last_message };
@@ -2325,7 +2332,7 @@ export class CodexWorker implements WorkerAdapter {
           // shortcut: MCP と probe の停止が同じ session に重なる形は未実測で、MCP を残す。観測されたら束に2つ載せる(ADR 0348 決定4)
           probeStop = mcpStop ? undefined : stop;
           return {
-            capInterrupted: usage_recheck.result === "full",
+            capInterrupted: usage_recheck.result === "full" && turnFailedBeforeStop !== false,
             ...(probeStop && { stop: { registered: { kind: "session_stopped_by_resource" as const, ...probeStop, worker_spawned_event_id: spawned } } }),
           };
         });
@@ -2366,7 +2373,7 @@ export class CodexWorker implements WorkerAdapter {
 
   /** Codex folds up on SIGINT; force/reclaimed belong to ProcessContainers. */
   gracefulStop(taskId: string): void {
-    this.running.get(taskId)?.kill("SIGINT");
+    this.running.get(taskId)?.stop();
   }
 
   async checkUsage(): Promise<string | null> {

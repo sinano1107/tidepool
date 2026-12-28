@@ -296,12 +296,31 @@ it.each(["before-timeout", "timeout", "empty-before-stop"] as const)("%s: 人間
   expect(markedSession(f.db)).toBeUndefined();
 });
 
-it.each([false, true])("時間制限の停止後の分類 %s は満杯なら cap、そうでなければ梯子だけが受ける(ADR 0309)", async (cap) => {
+it.each([
+  [false, ["worker exited without reporting: one"]],
+  [true, []],
+] as const)("exit の後、分類を待つ間に時間制限を越えた session の分類 %s は、満杯なら todo へ戻り、そうでなければ報告なき exit の failure question を1枚立てる(issue #2005 / ADR 0145 決定4)", async (cap, titles) => {
   const f = await sessionInTeardown("watchdog");
   let classify!: (facts: WorkerExitFacts) => void;
   f.watchdog.onWorkerExited(f.task.id, QUIET_EXIT, { sessionId: sessionId(f.db, f.task.id), workerSpawnedEventId: f.spawned, turnRan: true, writes: [], classification: new Promise<WorkerExitFacts>((resolve) => { classify = resolve; }) });
   await f.clock.advance(CONFIG.timeLimits.work);
   expect(f.worker.gracefulStops).toEqual([f.task.id]);
+  classify({ capInterrupted: cap });
+  await settle();
+  f.runtime.fireEmpty(String(sessionId(f.db, f.task.id)));
+  await f.clock.advance(CONFIG.grace);
+  await vi.waitFor(() => expect(f.slot.currentTaskId).toBeNull());
+
+  expect(questions(f.db).map((q) => q.title)).toEqual(titles);
+  expect(nextSlotTask(f.db)?.id).toBe(cap ? f.task.id : undefined);
+});
+
+it.each([false, true])("時間制限の停止後の分類 %s は満杯なら cap、そうでなければ梯子だけが受ける(ADR 0309)", async (cap) => {
+  const f = await sessionInTeardown("watchdog");
+  await f.clock.advance(CONFIG.timeLimits.work);
+  expect(f.worker.gracefulStops).toEqual([f.task.id]);
+  let classify!: (facts: WorkerExitFacts) => void;
+  f.watchdog.onWorkerExited(f.task.id, QUIET_EXIT, { sessionId: sessionId(f.db, f.task.id), workerSpawnedEventId: f.spawned, turnRan: true, writes: [], classification: new Promise<WorkerExitFacts>((resolve) => { classify = resolve; }) });
   classify({ capInterrupted: cap });
   await settle();
   expect(questions(f.db)).toEqual([]);

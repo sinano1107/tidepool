@@ -3340,6 +3340,39 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     expect(calls).toHaveLength(1);
   });
 
+  /** `turn.failed` の行・畳み込み停止・exit を `order` の順に起こし、probe が満杯を返したときの分類と読み直しの記録を返す。 */
+  async function fullWindowAfter(id: string, ...order: Array<"turn.failed" | "stop" | "exit">) {
+    const calls: Array<WorkerExitClassification["classification"]> = [];
+    const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification), undefined, { usageProbe: observed(windowAt("primary", 100)) });
+    const value = task(f.db, id);
+    await f.start(value);
+    for (const step of order) {
+      if (step === "turn.failed") f.process.processes[0]!.stdout.write(`${JSON.stringify(turnFailed)}\n`);
+      if (step === "stop") f.worker.gracefulStop(value.id);
+      if (step === "exit") f.process.emitExitOnlyAt(0, 1, null);
+    }
+    f.process.emitCloseAt(0, 1, null);
+    const classification = await calls[0];
+    const exited = listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")!.payload;
+    return { classification, exited, signals: f.process.killedByProcess[0] };
+  }
+
+  it("畳み込み停止を届けた後に読んだ turn.failed は、窓が満杯でも上限到達の根拠にせず、満杯の窓は exit の記録に残す(issue #2005)", async () => {
+    const { classification, exited, signals } = await fullWindowAfter("codex-failed-after-stop", "stop", "turn.failed", "exit");
+    expect(signals).toContain("SIGINT");
+    expect(classification).toEqual({ capInterrupted: false });
+    expect(exited).toMatchObject({ usage_recheck: { result: "full", windows: [{ name: "primary", used_percent: 100, resets_at: RESETS_AT }] } });
+  });
+
+  it.each([
+    ["畳み込み停止の前に turn.failed を読んでいた", "codex-failed-before-stop", ["turn.failed", "stop", "exit"]],
+    ["process の exit の後で畳み込み停止が届かなかった", "codex-stop-after-exit", ["exit", "stop", "turn.failed"]],
+  ] as const)("%s session は、窓が満杯なら上限到達と認める(issue #2005)", async (_, id, order) => {
+    const { classification, signals } = await fullWindowAfter(id, ...order);
+    expect(signals).toContain("SIGINT");
+    expect(classification).toEqual({ capInterrupted: true });
+  });
+
   it("probe 未配線の turn.failed は即時に中断でない分類を渡す", async () => {
     const calls: unknown[] = [];
     const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification));
