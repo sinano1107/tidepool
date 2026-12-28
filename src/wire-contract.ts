@@ -492,6 +492,13 @@ export interface WireContract {
   "GET /api/tasks/:id/held-checkout": { entries: Array<{ path: string; size: number; kind: "file" | "symlink" | "other" }>; complete: boolean };
   /** ADR 0485 決定3: 一覧が出した regular file の中身 —— binary は大きさだけ、上限を超えれば先頭だけ(truncated)。 */
   "GET /api/tasks/:id/held-checkout/file": { path: string; size: number; binary: boolean; truncated: boolean; content?: string };
+  /** ADR 0485 決定3: 取り置きの question の pickup が取り置いた ref の名前。 */
+  "GET /api/tasks/:id/kept-work": { refs: string[] };
+  /** ADR 0485 決定3: 一覧が出した ref 1つの差分(上限を超えれば先頭だけ)。`base` は始点 —— タスクブランチの tip か fork 元との merge-base、履歴を
+   *  共有しなければ空の tree。commit でない object は種類と大きさだけ。 */
+  "GET /api/tasks/:id/kept-work/diff":
+    | { ref: string; type: "commit"; base: { from: "task_branch" | "fork_source" | "empty_tree"; commit?: string }; truncated: boolean; diff: string }
+    | { ref: string; type: "tree" | "blob" | "tag"; size: number };
   "GET /api/push/vapid-public-key": { publicKey: string | null };
   "GET /api/settings/timezone": { tz: string };
   "GET /api/settings/display-language": { language: string; options: readonly string[] };

@@ -43,6 +43,7 @@ import {
   takeInWorkThroughHumanDoor,
 } from "./human-verbs.js";
 import { displayWorkspace, type Live } from "./issue-view.js";
+import { listKeptWork, readKeptWork } from "./kept-work.js";
 import { mergedPrRootIdsWithUnfinishedLandingInWorkspace, prRootIdsWithUnpushedContentInWorkspace, taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace, taskIdsBeingLandedInWorkspace } from "./landing.js";
 import {
   changeMemorySettings,
@@ -99,6 +100,7 @@ import {
   type BoardTask,
   countUnsettledTasksReferencing,
   countUnsettledWorkAssignedTo,
+  derivedWorkspace,
   getTask,
   holdsCheckout,
   listChildren,
@@ -139,6 +141,7 @@ import type { WireContract } from "./wire-contract.js";
 import {
   buildWorkspaceResolver,
   heldCheckoutPath,
+  taskNamedPlace,
   UnknownWorkspaceError,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
@@ -2042,6 +2045,31 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     const path = typeof req.query.path === "string" ? req.query.path : "";
     const file = readHeldCheckout(req.params.id, res, (checkout) => readHeldFile(checkout, path));
     if (file) sendJson(res, file satisfies WireContract["GET /api/tasks/:id/held-checkout/file"]);
+  });
+
+  // ADR 0485 決定3: 取り置きを、その question から盤面が名前の場所で計算した差分として読む。人間の読みなので、外した workspace も Quarantine を立てない
+  const readKept = <T>(questionId: string, res: Response, read: (named: WorkspaceConfig, owner: Task, pickup: number) => T) => {
+    const question = getTask(db, questionId);
+    if (!question) return void sendJson(res.status(404), { error: "task not found" });
+    const pickup = question.question_kept_pickup;
+    if (question.parent_id === null || pickup === null) return void sendJson(res.status(409), { error: "this is not a kept-work question" });
+    const owner = getTask(db, question.parent_id)!;
+    const workspace = displayWorkspace(displayResolver, derivedWorkspace(db, owner));
+    if (!workspace) return void sendJson(res.status(409), { error: "no workspace is registered under the name this work was kept in, so the board cannot read it" });
+    try {
+      return read(taskNamedPlace(db, owner, workspace), owner, pickup);
+    } catch (err) {
+      sendJson(res.status(409), { error: hideTaskCheckoutLocations(db, owner.id, err instanceof Error ? err.message : String(err)) });
+    }
+  };
+  router.get("/tasks/:id/kept-work", (req, res) => {
+    const refs = readKept(req.params.id, res, (named, owner, pickup) => listKeptWork(named, owner.id, pickup));
+    if (refs) sendJson(res, { refs } satisfies WireContract["GET /api/tasks/:id/kept-work"]);
+  });
+  router.get("/tasks/:id/kept-work/diff", (req, res) => {
+    const ref = typeof req.query.ref === "string" ? req.query.ref : "";
+    const kept = readKept(req.params.id, res, (named, owner, pickup) => readKeptWork(db, named, owner, pickup, ref, () => clock.now()));
+    if (kept) sendJson(res, kept satisfies WireContract["GET /api/tasks/:id/kept-work/diff"]);
   });
 
   router.get("/tasks/:id", async (req, res) => {

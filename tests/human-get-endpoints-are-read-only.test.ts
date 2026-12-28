@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { Db } from "../src/db.js";
-import { appendEvent } from "../src/events.js";
+import { appendEvent, keptWorktreeRef } from "../src/events.js";
 import { getTask, listChildren, logDecision, raiseKeptWorkQuestion } from "../src/tasks.js";
 import { FakeTranslationClient } from "./fakes.js";
 import {
@@ -11,6 +11,7 @@ import {
   apiRouterForRoutes,
   bootTidepool,
   GIT_FIXTURE_TEST_TIMEOUT,
+  git,
   makeWorkspace,
   registerWork,
   type Tidepool,
@@ -77,6 +78,10 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
   raiseKeptWorkQuestion(t.db, getTask(t.db, task.id)!, pickup, "held", "the board holds it", at);
   const keptQuestion = listChildren(t.db, task.id).find((child) => child.question_kept_pickup === pickup)!.id;
 
+  // ADR 0485 決定3: 取り置きの読み口は、同じ question の pickup が名前の場所に取り置いた ref を読む
+  const keptRef = keptWorktreeRef(task.id, pickup);
+  git(workspace.path, "update-ref", keptRef, git(workspace.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "kept"));
+
   // harness の db は setup 専用。fixture を置いた後に共有 connection 自体を
   // read-only にし、どの GET からでも書き込みを試みれば 200 でなくす。
   t.db.pragma("query_only = ON");
@@ -86,7 +91,7 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
   // 弾く番犬。総数は下限ではなく実数で固定する — 下限だと1本消えても気づけず、
   // ルートが増減したときに人間がこの数字を意図して更新することに意味がある
   expect(routes).toContain("/tasks/:id");
-  expect(routes.length).toBe(33);
+  expect(routes.length).toBe(35);
 
   const paths = [
     ...STATIC_GET_PATHS,
@@ -102,6 +107,10 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
             ? `/api/tasks/${keptQuestion}/held-checkout`
             : route === "/tasks/:id/held-checkout/file"
               ? `/api/tasks/${keptQuestion}/held-checkout/file?path=a.txt`
+              : route === "/tasks/:id/kept-work"
+                ? `/api/tasks/${keptQuestion}/kept-work`
+                : route === "/tasks/:id/kept-work/diff"
+                  ? `/api/tasks/${keptQuestion}/kept-work/diff?ref=${keptRef}`
               : `/api${route.replace(/:[^/]+/g, task.id)}`,
     ),
   ];

@@ -1072,13 +1072,18 @@ function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout
   return { task: read.id, ...repairTip, start };
 }
 
+/** ADR 0479 決定2: task の差分の fork 元 —— 完了していれば完了の記録の凍った値、していなければその場で解く。 */
+export function diffForkSource(db: Db, named: WorkspaceConfig, task: Task, now: () => Date): string {
+  const frozen = task.status === "done" ? latestEventOfTask(db, task.id, "task_completed")?.payload.fork_source : undefined;
+  return frozen ?? taskForkSource(db, named, task, now);
+}
+
 /** ADR 0479 決定2・3: task の差分 —— 始点はタスクブランチを切った commit と fork 元、それぞれと `head` の merge-base のうち `head` に
  *  近い方。履歴を共有しない候補は外し、どれとも共有しなければ undefined。並ばないとき・切った commit の記録が無いときは fork 元との
- *  merge-base。fork 元は完了していなければその場で解き、完了していれば完了の記録の凍った値(返す `forkSource` はこれ —— 凍らせる値)。
+ *  merge-base。返す `forkSource` は `diffForkSource`(完了の記録が凍らせる値)。
  *  完了の門・指示の file の判じ直し・checkout が同じこれを読む(決定4)。 */
 export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, head: string): { forkSource: string; start: string | undefined } {
-  const frozen = task.status === "done" ? latestEventOfTask(db, task.id, "task_completed")?.payload.fork_source : undefined;
-  const forkSource = frozen ?? taskForkSource(db, named, task, now);
+  const forkSource = diffForkSource(db, named, task, now);
   // ADR 0482 決定6: 解き手の差分は記録した2つの値の機械的な merge から —— 相手側から来た内容を解き手の書いたものと数えない
   const values = resolverValuesOf(db, task.id);
   if (values) return { forkSource, start: resolverDiffStart(named.path, values) };
@@ -6328,7 +6333,7 @@ type WrittenKeptRef = KeptRef & { holds: string };
 
 /** 名前の場所の、pickup の prefix の下の ref と、名前から読んだ種類(ADR 0506 決定1)。 */
 type ListedKeptRef = { ref: string; sha: string; kind: KeptRefKind };
-const pickupKeptRefs = (named: WorkspaceConfig, taskId: string, pickup: number): ListedKeptRef[] =>
+export const pickupKeptRefs = (named: WorkspaceConfig, taskId: string, pickup: number): ListedKeptRef[] =>
   listKeptRefs(named, `${keptWorkRefPrefix(taskId)}${pickup}/`).map(({ ref, value }) => ({ ref, sha: value, kind: keptRefKind(taskId, pickup, ref) }));
 
 /** ADR 0506 決定3・5: 自分の段が書いていない ref を、名前と盤面が書いた commit の本文から言えることだけで名指す —— 番号付きの ref は worker の commit

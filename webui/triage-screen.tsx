@@ -527,6 +527,62 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
 /** byte 数を読む単位で(1024 刻み)。 */
 const tpBytes = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`);
 
+const tpMuted = { fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' } as const;
+
+/** 盤面が読む file・ref の名前 —— 押すと中身を開く。 */
+const TpBoardReadLink = ({ label, onOpen }: { label: string; onOpen: () => void }) => (
+  <button type="button" onClick={onOpen} style={{ ...tpMuted, color: 'var(--tide-5)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left', overflowWrap: 'anywhere' }}>{label}</button>
+);
+
+/** 盤面が読んだ中身 —— worker が書いた文字列なので、文字列のまま出し、HTML として解釈させない(ADR 0485 決定3)。 */
+const TpBoardReadText = ({ testId, text }: { testId: string; text: string }) => (
+  <pre data-testid={testId} style={{ margin: 0, padding: 8, maxHeight: 320, overflow: 'auto', background: 'var(--surface-recessed)', borderRadius: 'var(--radius-md)', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--text-body)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text}</pre>
+);
+
+/** 取り置きの差分の始点の文。 */
+const KEPT_BASE_COPY = {
+  task_branch: 'changes since it left the task branch',
+  fork_source: 'changes since it left the commit the task started from (the task branch is gone)',
+  empty_tree: 'every file is shown as added: it shares no history with the task, so the board compares it with the empty tree',
+} as const;
+
+// ADR 0485 決定3: 取り置きの ref を並べ、選んだ ref を盤面が名前の場所で計算した差分として読む
+function TpKeptWork({ questionId }: { questionId: string }) {
+  const [refs, setRefs] = React.useState<string[]>([]);
+  const [kept, setKept] = React.useState<WireContract['GET /api/tasks/:id/kept-work/diff'] | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const failed = (err: unknown) => setError(String((err as Error).message || err));
+  React.useEffect(() => {
+    api('GET /api/tasks/:id/kept-work', { params: { id: questionId } }).then((listed) => setRefs(listed.refs)).catch(failed);
+  }, [questionId]);
+  const open = (ref: string) => {
+    setError(null);
+    api('GET /api/tasks/:id/kept-work/diff', { params: { id: questionId }, query: { ref } }).then(setKept).catch(failed);
+  };
+  if (refs.length === 0 && !error) return null;
+  return (
+    <div data-testid="kept-work" style={{ marginBottom: 14 }}>
+      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', marginBottom: 6 }}>Work the board kept off the task branch</div>
+      <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        {refs.map((ref) => <li key={ref}><TpBoardReadLink label={ref} onOpen={() => open(ref)} /></li>)}
+      </ul>
+      {kept && (
+        <div style={{ marginTop: 8 }}>
+          {kept.type === 'commit'
+            ? (
+              <React.Fragment>
+                <div style={tpMuted}>{kept.ref} · {KEPT_BASE_COPY[kept.base.from]}{kept.base.commit ? ` · ${kept.base.commit.slice(0, 12)}` : ''}{kept.truncated ? ' · only the beginning is shown' : ''}</div>
+                {kept.diff === '' ? <div style={tpMuted}>No changes.</div> : <TpBoardReadText testId="kept-work-diff" text={kept.diff} />}
+              </React.Fragment>
+            )
+            : <div style={tpMuted}>{kept.ref} · {kept.type} · {tpBytes(kept.size)} · not a commit, so the board shows only its size.</div>}
+        </div>
+      )}
+      {error && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--coral-4)', marginTop: 4 }}>{error}</div>}
+    </div>
+  );
+}
+
 // ADR 0485 決定3: 盤面が持つ checkout を、盤面が lstat で読んだ file の一覧と中身として読む —— 中身は文字列のまま出し、HTML として解釈させない
 function TpHeldCheckout({ questionId }: { questionId: string }) {
   const [listing, setListing] = React.useState<WireContract['GET /api/tasks/:id/held-checkout'] | null>(null);
@@ -540,7 +596,6 @@ function TpHeldCheckout({ questionId }: { questionId: string }) {
     setError(null);
     api('GET /api/tasks/:id/held-checkout/file', { params: { id: questionId }, query: { path } }).then(setFile).catch(failed);
   };
-  const muted = { fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' } as const;
   return (
     <div data-testid="held-checkout" style={{ marginBottom: 14 }}>
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', marginBottom: 6 }}>Files in the task checkout the board holds</div>
@@ -549,20 +604,20 @@ function TpHeldCheckout({ questionId }: { questionId: string }) {
           {listing.entries.map((entry) => (
             <li key={entry.path} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
               {entry.kind === 'file'
-                ? <button type="button" onClick={() => open(entry.path)} style={{ ...muted, color: 'var(--tide-5)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}>{entry.path}</button>
-                : <span style={muted}>{entry.path}</span>}
-              <span style={muted}>{tpBytes(entry.size)}{entry.kind === 'file' ? '' : ` · ${entry.kind}`}</span>
+                ? <TpBoardReadLink label={entry.path} onOpen={() => open(entry.path)} />
+                : <span style={tpMuted}>{entry.path}</span>}
+              <span style={tpMuted}>{tpBytes(entry.size)}{entry.kind === 'file' ? '' : ` · ${entry.kind}`}</span>
             </li>
           ))}
         </ul>
       )}
-      {listing && !listing.complete && <div style={{ ...muted, marginTop: 4 }}>The list stops at {listing.entries.length} entries; the rest are not shown.</div>}
+      {listing && !listing.complete && <div style={{ ...tpMuted, marginTop: 4 }}>The list stops at {listing.entries.length} entries; the rest are not shown.</div>}
       {file && (
         <div style={{ marginTop: 8 }}>
-          <div style={muted}>{file.path} · {tpBytes(file.size)}{file.truncated ? ' · only the beginning is shown' : ''}</div>
+          <div style={tpMuted}>{file.path} · {tpBytes(file.size)}{file.truncated ? ' · only the beginning is shown' : ''}</div>
           {file.binary
-            ? <div style={muted}>A binary file: the board shows only its size.</div>
-            : <pre data-testid="held-checkout-file" style={{ margin: 0, padding: 8, maxHeight: 320, overflow: 'auto', background: 'var(--surface-recessed)', borderRadius: 'var(--radius-md)', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--text-body)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{file.content}</pre>}
+            ? <div style={tpMuted}>A binary file: the board shows only its size.</div>
+            : <TpBoardReadText testId="held-checkout-file" text={file.content ?? ''} />}
         </div>
       )}
       {error && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--coral-4)', marginTop: 4 }}>{error}</div>}
@@ -678,6 +733,7 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
         </div>
       )}
       {q.holdsCheckout && !locked && <TpHeldCheckout questionId={q.id} />}
+      {q.boardHeldTotals && <TpKeptWork questionId={q.id} />}
       {q.interviewNotice.map((line) => <div key={line} data-testid="interview-notice" style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', marginBottom: 14 }}>{line}</div>)}
       {q.note && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--sun-4)', marginBottom: 14 }}>⚠ {q.note}</div>}
       {q.opensSettings && onOpenSettings && !locked && (
