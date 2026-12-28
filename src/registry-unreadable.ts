@@ -20,7 +20,6 @@ export function registryUnreadablePickupBlocked(
   return quarantineUnlessClear(
     db,
     "registryUnreadable",
-    null,
     async () => {
       const result = await reachability();
       return result.available

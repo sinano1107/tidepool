@@ -957,17 +957,16 @@ export function rewriteProtectedBranchCiQuestion(db: Db, { id, value }: { id: st
 export async function quarantineUnlessClear(
   db: Db,
   kind: QuarantineKind,
-  value: string | null,
   check: () => Promise<ContainmentCapability>,
   now: () => Date,
 ): Promise<boolean> {
-  if (openQuarantineQuestion(db, kind, value)) return true;
-  const result = await retriedOnce([kind, value].filter(Boolean).join(" "), check, () => !openAllotmentStop(db) && !openQuarantineQuestion(db, kind, value));
+  if (openQuarantineQuestion(db, kind, null)) return true;
+  const result = await retriedOnce(kind, check, () => !openAllotmentStop(db) && !openQuarantineQuestion(db, kind, null));
   if (result.available) return false;
   // ADR 0477 決定6: 検査の Board call が取り分に当たれば、開くのはその停止だけ。検査は停止が解けた後の pickup が撃ち直す
   if (openAllotmentStop(db)) return true;
   // ADR 0404 決定1: Quarantine は検査が答えた後に読んだ時刻を持つ
-  registerQuarantine(db, kind, value, result.reason, now());
+  registerQuarantine(db, kind, null, result.reason, now());
   return true;
 }
 

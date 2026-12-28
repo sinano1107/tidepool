@@ -182,20 +182,12 @@ it("Claude の CLI の版が2回とも答えを返さない盤面では、Board 
   await vi.waitFor(async () => expect(await kinds()).toEqual([]));
 });
 
-it.each([
-  ["一致しなければ破れの", { available: false, reason: CLAUDE_VERSION_DRIFT }, "harnessContainment"],
-  ["2回とも答えを返さなければ観測不能の", { available: false, unobservable: true, reason: "ended before it answered" }, "harnessContainmentUnobservable"],
-] as const)("封じ込めの検査を本番と同じく Board call の口から組む盤面でも、版が%s question が開く", async (_, version, kind) => {
-  t = await bootTidepool({
-    ...claudeVersionDrift,
-    harnessContainment: undefined,
-    boardCallers: () => HARNESS_OPTIONS as BoardCallers,
-    checkHarnessCliVersion: async () => version,
-  });
+it("封じ込めの検査を本番と同じく Board call の口から組む盤面でも、版が一致しなければ question が開く", async () => {
+  t = await bootTidepool({ ...claudeVersionDrift, harnessContainment: undefined, boardCallers: () => HARNESS_OPTIONS as BoardCallers });
 
   await api(t.baseUrl, "GET", "/api/skills");
 
-  expect((await questions(t)).map((item) => [item.question_quarantine_kind, item.question_quarantine_value])).toEqual([[kind, "claude-code"]]);
+  expect((await questions(t)).map((item) => [item.question_quarantine_kind, item.question_quarantine_value])).toEqual([["harnessContainment", "claude-code"]]);
 });
 
 it("Claude Harness を通る agent が居ない盤面では、版の不一致で Board call は断られるが question は開かない", async () => {

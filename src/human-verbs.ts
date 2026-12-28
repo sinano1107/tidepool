@@ -1388,7 +1388,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         }
         const replacement = breach();
         if (replacement) throw new DomainError(quarantineReplacedRefusal(replacement.id));
-        // 検査を待つ間に測り直しが question を閉じていれば、観測の決着として返すのは回答の書き込みの側(`QuestionClosedError`)
+        // 検査を待つ間に測り直しが question を閉じていれば、観測の決着として返すのは回答の書き込みの側(`QuestionClosedError`、ADR 0288 決定4)
         if (capability.available || (questionId !== undefined && getTask(deps.db, questionId)?.status !== "todo")) return;
         throw new DomainError(`the ${harness} containment check ${capability.unobservable ? "still got no answer" : "did not pass"}: ${capability.reason}`);
       },

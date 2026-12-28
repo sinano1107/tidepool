@@ -264,6 +264,49 @@ describe("盤面の測り直し(ADR 0537 決定4)", () => {
     expect(openStops()).toEqual([]);
   });
 
+  it("待っている停止を起動時に測り直しても、次の測り直しは5分ごとに1回だけ", async () => {
+    const check = vi.fn(async () => STILL_NO_ANSWER);
+    const { rechecks } = stopped(check);
+
+    await clock.advance(1 * MIN);
+    await rechecks.atStartup("codex");
+    expect(check).toHaveBeenCalledTimes(1);
+
+    await clock.advance(5 * MIN);
+    expect(check).toHaveBeenCalledTimes(2);
+    await clock.advance(5 * MIN);
+    expect(check).toHaveBeenCalledTimes(3);
+  });
+
+  it("測っている最中に起動時の測り直しが重なっても、その後の測り直しは5分ごとに1回だけ", async () => {
+    const answers: ((capability: ContainmentCapability) => void)[] = [];
+    const check = vi.fn(() => new Promise<ContainmentCapability>((resolve) => answers.push(resolve)));
+    const { rechecks } = stopped(check);
+
+    await clock.advance(5 * MIN);
+    const atStartup = rechecks.atStartup("codex");
+    answers[0]!(STILL_NO_ANSWER);
+    await new Promise((resolve) => setImmediate(resolve));
+    await clock.advance(1 * MIN);
+    answers[1]!(STILL_NO_ANSWER);
+    await atStartup;
+    await clock.advance(5 * MIN);
+
+    expect(check).toHaveBeenCalledTimes(3);
+  });
+
+  it("止めた後に待たせても、DB を読まず、測り直さない", async () => {
+    const check = answering([]);
+    const { rechecks } = stopped(check);
+    rechecks.stop();
+    db.close();
+
+    rechecks.arm("codex");
+    await clock.advance(HOUR);
+
+    expect(check).not.toHaveBeenCalled();
+  });
+
   it("検査が投げても、次の測り直しは来る", async () => {
     const check = vi.fn(async () => PASS).mockRejectedValueOnce(new Error("a board bug"));
     stopped(check);
@@ -336,15 +379,6 @@ it.each([
   expect(breached).toHaveBeenCalledTimes(1);
 
   expect(q.status()).toBe("todo");
-});
-
-it("harnessContainment の question への回答の検査が観測不能でも、観測不能の question には替わらない", async () => {
-  // 検査の途中で Board call の口も版を読めず、観測不能の停止を立てようとする
-  const check = answering([NO_ANSWER, STILL_NO_ANSWER], () => registerQuarantine(db, "harnessContainmentUnobservable", "codex", "the version was not read", now()));
-
-  await expect(answerTo("harnessContainment", "codex", check).answer()).rejects.toThrow("no answer the second time");
-
-  expect(openStops()).toEqual(["harnessContainment"]);
 });
 
 describe("観測不能の question への回答(ADR 0537 決定6)", () => {

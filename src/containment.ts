@@ -137,5 +137,5 @@ export function containmentPickupBlocked(
   capability: ContainmentCheck,
   now: () => Date,
 ): Promise<boolean> {
-  return quarantineUnlessClear(db, "containment", null, capability, now);
+  return quarantineUnlessClear(db, "containment", capability, now);
 }

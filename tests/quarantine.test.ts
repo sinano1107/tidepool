@@ -89,20 +89,20 @@ describe.each(QUARANTINES.map((row) => row.kind))("Quarantine の種類 %s", (ki
 
     expect(questions(db).map((q) => q.question_quarantine_value)).toEqual([value, other]);
   });
+});
 
-  it("開いていれば検査を撃たずに止まったと答え、開いていなければ検査が不成立のときだけ立てる", async () => {
-    const db = openDb(":memory:");
-    let fired = 0;
-    const passing = async () => (fired++, { available: true as const });
-    const failing = async () => (fired++, { available: false as const, reason: "broken" });
+it.each(["containment", "registryUnreadable"] as const)("%s は、開いていれば検査を撃たずに止まったと答え、開いていなければ検査が不成立のときだけ立てる", async (kind) => {
+  const db = openDb(":memory:");
+  let fired = 0;
+  const passing = async () => (fired++, { available: true as const });
+  const failing = async () => (fired++, { available: false as const, reason: "broken" });
 
-    expect(await quarantineUnlessClear(db, kind, value, passing, () => NOW)).toBe(false);
-    expect(questions(db)).toEqual([]);
-    expect(await quarantineUnlessClear(db, kind, value, failing, () => NOW)).toBe(true);
-    expect(questions(db)).toHaveLength(1);
-    expect(await quarantineUnlessClear(db, kind, value, passing, () => NOW)).toBe(true);
-    expect(fired).toBe(2);
-  });
+  expect(await quarantineUnlessClear(db, kind, passing, () => NOW)).toBe(false);
+  expect(questions(db)).toEqual([]);
+  expect(await quarantineUnlessClear(db, kind, failing, () => NOW)).toBe(true);
+  expect(questions(db)).toHaveLength(1);
+  expect(await quarantineUnlessClear(db, kind, passing, () => NOW)).toBe(true);
+  expect(fired).toBe(2);
 });
 
 /** 止まるタスクの写像(ADR 0137 決定6): 資源単位の行は、停止範囲の比べ方だけで直接 cancel の

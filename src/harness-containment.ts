@@ -34,7 +34,7 @@ export async function harnessContainmentPickupBlocked(
   const breached = () => openQuarantineQuestion(db, "harnessContainment", harness) !== undefined;
   if (breached() || openUnobservableStop(db, harness)) return true;
   const result = await retriedOnce(`harnessContainment ${harness}`, () => check(harness), () => !openAllotmentStop(db) && !breached());
-  // 検査の間に、走っている session か Board call の口が破れの停止を立てうる —— 合格でも解けない
+  // 検査の間に、走っている session か Board call の口が破れの停止を立てうる —— 合格でも解けない(ADR 0537 決定1)
   if (breached()) return true;
   if (result.available) {
     // Codex の preflight の途中で Board call の口が立てた停止(ADR 0537 決定8)は、撃ち直しの合格が解く
@@ -96,15 +96,18 @@ export function startContainmentRechecks({ db, clock, check, unused, pollNow }: 
     }
   };
   const run = async (questionId: string, harness: Harness): Promise<void> => {
+    armed.get(questionId)?.();
     armed.set(questionId, () => {});
     try {
       await recheck(questionId, harness);
     } finally {
+      armed.get(questionId)?.(); // 測っている間に重なった測り直しが先に終われば、その待ちが残っている
       armed.delete(questionId);
-      if (!stopped) arm(harness);
+      arm(harness);
     }
   };
   const arm = (harness: Harness): void => {
+    if (stopped) return;
     const questionId = openUnobservableStop(db, harness);
     if (questionId === undefined || armed.has(questionId)) return;
     armed.set(questionId, clock.setTimeout(() => void run(questionId, harness), RECHECK_AFTER_MS));
