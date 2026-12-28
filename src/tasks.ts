@@ -34,6 +34,7 @@ import {
   assigneesThatCanTake,
   hasWorkspaceField,
   humanCompletionReviewFields,
+  leaveCiRedCarriesMeaning,
   type ReviewSubject,
   raisesCompletionReview,
   whyExecutionRequestIsInert,
@@ -3964,11 +3965,14 @@ export const CHILD_TAKES_NO_WORKSPACE =
   "a task with a parent takes no workspace — it runs in its parent's workspace; to put the work in another workspace, " +
   'use "place in another workspace" on the parent, which registers a root with the parent as its origin';
 
-/** ADR 0516 決定8: 子は「CI の赤を追わない」を持たない —— 盤面が PR を開くのは根だけ。workspace と同じく、値に依らず拒む。 */
-export function assertRootTakesLeaveCiRed(task: { parent_id?: string | null }, input: { leave_ci_red?: boolean }): void {
-  if (task.parent_id && input.leave_ci_red !== undefined) {
-    throw new DomainError("a task with a parent takes no leave_ci_red — the board opens a pull request only for a root; set it on the root");
-  }
+/** ADR 0516 決定8: 「CI の赤を追わない」を持つのは根の work だけ —— 盤面が PR を開くのはそれだけ。workspace と同じく、値に依らず拒む。 */
+export function assertRootTakesLeaveCiRed(task: { type: string; parent_id?: string | null; interview_target_id?: number | null }, input: { leave_ci_red?: boolean }): void {
+  if (input.leave_ci_red === undefined || leaveCiRedCarriesMeaning({ ...task, examinee: task.interview_target_id != null })) return;
+  throw new DomainError(
+    task.parent_id
+      ? "a task with a parent takes no leave_ci_red — the board opens a pull request only for a root; set it on the root"
+      : "only a root work task takes leave_ci_red — the board opens no pull request for a review, an Interview or its examinees",
+  );
 }
 
 export interface ChildSpec extends TaskContent {
@@ -4954,7 +4958,7 @@ export function editTask(
   if (input.review_by) input.review_by = input.review_by.map(normalizeText);
   // ADR 0516 決定8: 「CI の赤を追わない」だけの編集は、PR が開いた後(done)も通す —— 文面でも分解判断でもなく、PR の扱いを盤面に言う欄なので、
   // 書き手も問わない
-  if (task.type === "work" && input.leave_ci_red !== undefined && Object.entries(input).every(([field, value]) => field === "leave_ci_red" || value === undefined)) {
+  if (input.leave_ci_red !== undefined && Object.entries(input).every(([field, value]) => field === "leave_ci_red" || value === undefined)) {
     if (task.status === "cancelled") throw new DomainError("a cancelled task cannot be edited");
   } else {
     assertHumanEditableScope(db, task);

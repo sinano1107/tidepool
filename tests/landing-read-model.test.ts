@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
+import { lastPushedHead } from "../src/landing.js";
 import { recordPrNumber } from "../src/tasks.js";
 import {
   api,
@@ -82,6 +83,21 @@ it("done の work の行は、一覧と単体ビューで着地の状態を運�
 
   expect(rows.find((row: any) => row.id === queued.id).landing_state).toBe("auto_merge_queue");
   expect((await api(t.baseUrl, "GET", `/api/tasks/${queued.id}`)).json.landing_state).toBe("auto_merge_queue");
+});
+
+it("PR が動いていない理由を、一覧と単体ビューの根の行が運ぶ(#4924)", async () => {
+  t = await bootTidepool();
+  const queued = queuedForAutoMerge(t.db, t.clock.now(), "tako");
+  appendEvent(t.db, {
+    taskId: queued.id, at: t.clock.now(), actorId: BOARD_ACTOR_ID, origin: "board",
+    payload: { kind: "ci_protected_branch_checked", pr_number: 7, head: lastPushedHead(t.db, queued.id)!, base: "b".repeat(40), result: "cancelled" },
+  });
+  const wait = { ci_protected_branch_wait: { base: "b".repeat(40), result: "cancelled" } };
+
+  const rows = (await api(t.baseUrl, "GET", "/api/tasks")).json;
+
+  expect(rows.find((row: any) => row.id === queued.id).landing_wait).toEqual(wait);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${queued.id}`)).json.landing_wait).toEqual(wait);
 });
 
 it("削除の扉が着地を終えた done の work の行は、着地の状態 workspace_deleted と PR の番号を運ぶ(ADR 0421 決定2)", async () => {

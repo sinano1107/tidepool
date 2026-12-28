@@ -1,9 +1,10 @@
 import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
+import { appendEvent, type EventPayload } from "../src/events.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { editThroughHumanDoor, submitAnswer } from "../src/human-verbs.js";
-import { createLanding, landingAnnotation, lastPushedHead, PROTECTED_BRANCH_CI_HISTORY, rootPrOutcome } from "../src/landing.js";
+import { createLanding, landingAnnotation, landingWait, lastPushedHead, PROTECTED_BRANCH_CI_HISTORY, rootPrOutcome } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import type { MergeDial } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -986,6 +987,47 @@ it("保護ブランチを待つ PR の merge question の注釈は、待って�
   expect(landingAnnotation(scene.db, openMergeQuestion(scene))).toEqual({ blocked_by: null, ci_protected_branch_wait: { base: BASE, result: "failure" } });
 });
 
+// #4924: merge question の無い PR も、動いていない理由を根の行が運ぶ
+it.each(["auto_if_ci_green", "external"] as const)("merge question の無い %s の PR の根は、待っている base とその理由を運ぶ", async (merge) => {
+  const scene = await prRoot(`landing-wait-branch-${merge}`, merge);
+  expect(landingWait(scene.db, scene.root)).toBeNull();
+  failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
+
+  await scene.landing.tick(tickFor(merge));
+
+  expect(landingWait(scene.db, scene.root)).toEqual({ ci_protected_branch_wait: { base: BASE, result: "failure" } });
+});
+
+it.each([
+  ["CI 修理子", undefined, ciRepairs],
+  ["CI 修理子の宛先の question", { agentRegistered: () => false }, recipientQuestions],
+] as const)("PR の根は、決着していない%sを名指し、その子は何も運ばない", async (_, assigneeDeps, raised) => {
+  const scene = await prRoot("landing-wait-repair", "auto_if_ci_green", { assigneeDeps });
+  scene.github.scriptCiStatus("failure");
+
+  await scene.landing.tick("auto_merge");
+
+  const [child] = raised(scene);
+  expect(landingWait(scene.db, scene.root)).toEqual({ ci_repair: child!.id });
+  expect(landingWait(scene.db, child!)).toBeNull();
+});
+
+it.each([
+  ["PR が決着した", { kind: "pr_close_observed", pr_number: 1 }],
+  ["人間が着地を終えた", { kind: "landing_ended_pr_left", question_ids: [] }],
+] satisfies Array<[string, EventPayload]>)("%s根は、待ちの記録が残っていても何も運ばない", async (_, payload) => {
+  const scene = await prRoot("landing-wait-ended", "external");
+  failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits([protectedCommit(BASE, "FAILURE")]);
+  await scene.landing.tick("outside_merge");
+  expect(landingWait(scene.db, scene.root)).not.toBeNull();
+
+  appendEvent(scene.db, { taskId: scene.root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: scene.clock.now() });
+
+  expect(landingWait(scene.db, scene.root)).toBeNull();
+});
+
 it.each([
   ["保護ブランチの commit の読み", "commits", (scene: Scene) => scene.github.scriptCommitChecksFailure(new Error("HTTP 502: Bad Gateway"))],
   ["ジョブのログの読み", "job-log", (scene: Scene) => scene.github.scriptJobLogs({ "9001": new Error("HTTP 502: Bad Gateway") })],
@@ -1339,6 +1381,7 @@ it.each((Object.keys(WAITS) as Array<keyof typeof WAITS>).flatMap((wait) => [[wa
     { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_pursuit_stopped", pr_number: 1, head, reason } },
   ]);
   if (reason === "leave_ci_red") expect(landingAnnotation(scene.db, openMergeQuestion(scene))).toEqual({ blocked_by: null });
+  expect(landingWait(scene.db, scene.root)).toBeNull();
 
   fixProtectedBranch(scene);
   const restarted = createLanding(scene.landingDeps);
