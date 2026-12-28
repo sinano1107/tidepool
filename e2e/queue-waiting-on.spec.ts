@@ -1,5 +1,6 @@
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
+import { openQuarantineQuestion, registerQuarantine } from "../src/quarantine.js";
 import { getTask, recordPrOpened, registerResolver, registerTask, type Task } from "../src/tasks.js";
 import { commitWork, completeOnTaskBranch, git, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated, seedTaskBranch, settleReviews } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
@@ -115,4 +116,29 @@ test("path が重なる根と先の解き手を待つ解き手の行と詳細に
   await expect(page.getByTestId("waiting-on").first()).toContainText("Waits for PR #7 of");
   await expect(page.getByTestId("waiting-on").first().getByTitle(landing.id)).toBeVisible();
   await expect(page.getByTestId("waiting-on").last().getByTitle(first.id)).toBeVisible();
+});
+
+/** ADR 0543 決定2・5: 資源の停止で外れた行は、資源の名前と答えるべき question を言う。 */
+test("止まった workspace と agent の行と詳細に、資源の名前と答える question が見える", async ({ boot, page }) => {
+  const t = await boot({ workspace: { name: "reef", path: "/fake/path" } });
+  const now = t.clock.now();
+  const task = registerTask(t.db, { type: "work", workspace: "reef", assignee: "deckhand", title: "ship", purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
+  registerQuarantine(t.db, "workspace", "reef", "tree rule failed", now);
+  registerQuarantine(t.db, "agent", "deckhand", "no profile", now);
+  const [workspace, agent] = [openQuarantineQuestion(t.db, "workspace", "reef")!.id, openQuarantineQuestion(t.db, "agent", "deckhand")!.id];
+
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Queue" }).click();
+  await expect(
+    page.getByText(
+      `skipped · workspace reef is stopped (question ${workspace.slice(0, 8)} needs an answer), agent deckhand is stopped (question ${agent.slice(0, 8)} needs an answer)`,
+    ),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Board" }).click();
+  await page.getByTitle(task.id).first().click();
+  await expect(page.getByTestId("waiting-on")).toHaveCount(2);
+  await expect(page.getByTestId("waiting-on").first()).toContainText("workspace reef is stopped");
+  await expect(page.getByTestId("waiting-on").first().getByTitle(workspace)).toBeVisible();
+  await expect(page.getByTestId("waiting-on").last().getByTitle(agent)).toBeVisible();
 });

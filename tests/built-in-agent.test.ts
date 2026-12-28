@@ -10,7 +10,7 @@ import {
   loadRegistry,
   REVIEWER_AUTHORITY_PROFILE,
 } from "../src/registry.js";
-import { listQueue, nextSlotTask, registerTask, resolveTaskAgent } from "../src/tasks.js";
+import { listQueue, nextSlotTask, registerTask, resolveTaskAgent, stopsHolding } from "../src/tasks.js";
 import { declared } from "./declared.js";
 import { HUMAN_WEBUI } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
@@ -181,10 +181,10 @@ it("Interview の root の空の assignee は Interviewer ポインタに解決�
 
   // pickup 側: 解決した名前の quarantine がその task だけを止める
   for (const [index, task] of [root, named, review].entries()) {
-    const stopped = { workspaces: [], assignees: [spawned[index]!] };
-    const queue = listQueue(db, undefined, "tako", "fugu", stopped, undefined, "suzumedai");
-    expect(queue.find(({ id }) => id === task.id)).toMatchObject({ assignee: spawned[index], status: "skipped" });
-    expect(queue.filter(({ status }) => status === "skipped")).toHaveLength(1);
+    const stopped = [{ scope: "agent" as const, name: spawned[index]!, by: { question_id: "q" } }];
+    expect(listQueue(db, "tako", "fugu", "suzumedai").find(({ id }) => id === task.id)).toMatchObject({ assignee: spawned[index] });
+    const defaults = { defaultAgentName: "tako", auditorName: "fugu", interviewerName: "suzumedai" };
+    expect([root, named, review].filter(({ id }) => stopsHolding(db, id, stopped, defaults).length > 0)).toEqual([task]);
     expect(nextSlotTask(db, undefined, "tako", "fugu", stopped, undefined, undefined, "suzumedai")?.id).not.toBe(task.id);
   }
 });

@@ -5,7 +5,7 @@ import { appendEvent } from "../src/events.js";
 import { IssueGoneError, type WaitingOn } from "../src/github.js";
 import { readQueue, readTask, readYourTasks } from "../src/human-reads.js";
 import { IssueContentCache } from "../src/issue-view.js";
-import { registerResourceStop } from "../src/quarantine.js";
+import { openQuarantineQuestion, registerResourceStop } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { cancelTaskDirectly, getTask, pickupTask, placeInAnotherWorkspace, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
@@ -322,11 +322,12 @@ it.each([
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 // ADR 0413 決定3: 資源を直してもその子は走らない
-it("workspace の停止で既に skipped の行も、閉じた根に塞がれていれば一覧にその根を持つ", async () => {
+it("workspace の停止で外れた行も、閉じた根に塞がれていれば、停止の question と並べてその根を持つ", async () => {
   const { root, repairs, workspace } = await closedRootBoard("waiting-on-closed-root-stopped");
   registerResourceStop(db, "workspace", workspace.name, "tree rule failed", clock.now());
+  const stop = { kind: "question", question_id: openQuarantineQuestion(db, "workspace", workspace.name)!.id, quarantine: "workspace", workspace: workspace.name };
 
-  for (const repair of repairs) expect(await queued(repair)).toEqual({ status: "skipped", waiting_on: [closedRoot(root)] });
+  for (const repair of repairs) expect(await queued(repair)).toEqual({ status: "skipped", waiting_on: [stop, closedRoot(root)] });
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("閉じた根の内容が保護ブランチに届いた後は、下の子は todo に戻り、一覧の欄を持たない", async () => {

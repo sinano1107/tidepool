@@ -406,10 +406,10 @@ it("ServerOptions の任意フィールドは authority を除いて全て組み
 
 /** 上の網羅はトップレベルの口しか数えない。resolver の map は1つの口に畳まれているので、
  *  その中の1行を落としても上は緑のまま、その kind の quarantine が何も止めなくなる
- *  (ADR 0137 決定6)。自分で写像を持たない資源単位の行は、すべて合成 root が埋める。 */
-it("合成 root の quarantineResolvers は、写像を自分で持たない assignee 群単位の行をすべて埋める", async () => {
+ *  (ADR 0137 決定6)。値が agent 名でない資源単位の行は、すべて合成 root が埋める。 */
+it("合成 root の quarantineResolvers は、値が agent 名でない assignee 群単位の行をすべて埋める", async () => {
   const built = await buildOptions(composition());
-  const needed = QUARANTINES.filter((row) => row.scope === "assignees" && !("resolveAssignees" in row)).map(
+  const needed = QUARANTINES.filter((row) => row.scope === "assignees" && row.kind !== "agent").map(
     (row) => row.kind,
   );
 

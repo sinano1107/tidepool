@@ -363,7 +363,7 @@ it.each(["開いた failure question", "資源の quarantine"] as const)("残る
   const { parent, rcas } = objectedAndCommitted(db);
   const auditorRca = rcas.find((rca) => rca.assignee === null)!;
   const question = gate === "開いた failure question" ? failureQuestion(db, auditorRca.id, NOW) : undefined;
-  const quarantined = gate === "資源の quarantine" ? { workspaces: [], assignees: ["fugu"] } : undefined;
+  const quarantined = gate === "資源の quarantine" ? [{ scope: "agent" as const, name: "fugu", by: { question_id: "q" } }] : undefined;
 
   cancelTaskDirectly(db, parent, null, NOW, { auditorName: "fugu", quarantined }, "webui");
 
@@ -574,7 +574,7 @@ it("倒れる完了時レビューが使う資源の quarantine は祖先の直�
   db = openDb(":memory:");
   const { target } = doneChildrenWithAttachments(db);
 
-  expect(() => cancelTaskDirectly(db, target, null, NOW, { auditorName: "fugu", quarantined: { workspaces: [], assignees: ["fugu"] } }, "webui")).toThrow(DomainError);
+  expect(() => cancelTaskDirectly(db, target, null, NOW, { auditorName: "fugu", quarantined: [{ scope: "agent", name: "fugu", by: { question_id: "q" } }] }, "webui")).toThrow(DomainError);
   expect(getTask(db, target.id)!.status).toBe("todo");
 });
 
@@ -583,7 +583,7 @@ it("決着済みの完了時レビューが使う資源の quarantine は祖先�
   const { parent, done, review } = doneSiblingOfFailed(db);
   settleReview(db, review, "fugu", NOW);
 
-  cancelTaskDirectly(db, parent, null, NOW, { auditorName: "fugu", quarantined: { workspaces: [], assignees: ["fugu"] } }, "webui");
+  cancelTaskDirectly(db, parent, null, NOW, { auditorName: "fugu", quarantined: [{ scope: "agent", name: "fugu", by: { question_id: "q" } }] }, "webui");
 
   expect(getTask(db, parent.id)!.status).toBe("cancelled");
   expect([done, review].map((task) => getTask(db, task.id)!.status)).toEqual(["done", "done"]);

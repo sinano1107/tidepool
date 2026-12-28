@@ -74,6 +74,7 @@ import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import {
   allotmentHitSentence,
   allotmentOf,
+  cancelGateStops,
   DO_NOT_RUN_TASK,
   endSentence,
   GIVE_UP_THE_LOST_REFS,
@@ -87,8 +88,6 @@ import {
   type QuarantineChecks,
   type QuarantineKind,
   type QuarantineResolvers,
-  quarantineStopQuestions,
-  quarantineStops,
   RESTORE_THE_BASELINE,
   RESUME_PICKUP,
   RUN_WITH_AN_EMPTY_ROOM,
@@ -967,7 +966,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       const defaults = humanCancelDefaults(deps);
       // ADR 0385 決定4: いま答えている面接室の Quarantine 自身は門から除く —— 今の門は task の workspace 列しか読まないので当たらないが、
       // #2274 が停止の門の名前に揃えると当たる
-      const quarantined = { ...defaults.quarantined!, workspaces: defaults.quarantined!.workspaces.filter((name) => name !== value) };
+      const quarantined = defaults.quarantined!.filter((stop) => !(stop.scope === "workspace" && stop.name === value));
       for (const { id } of rcasToCancel) assertNoGatingQuestion(deps.db, id, { ...defaults, quarantined }, `cancel the RCA ${id} by this answer`);
     };
     assertRcasUngated();
@@ -1496,8 +1495,7 @@ function humanCancelDefaults(
     defaultAgentName: deps.defaultAgentName,
     auditorName: deps.auditorName,
     interviewerName: deps.interviewerName,
-    quarantined: quarantineStops(deps.db, deps.quarantineResolvers),
-    quarantineQuestions: quarantineStopQuestions(deps.db, deps.quarantineResolvers),
+    quarantined: cancelGateStops(deps.db, deps.quarantineResolvers),
     // 閉じた根に塞がれた子(ADR 0265 決定6)—— pickup が飛ばすのと同じ1本
     blockingRootOf: blockingRootOf(deps.db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)),
   };

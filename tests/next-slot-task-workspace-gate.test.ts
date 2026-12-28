@@ -10,6 +10,11 @@ function quarantine(db: ReturnType<typeof openDb>, name: string): void {
 }
 
 describe("nextSlotTask の per-task workspace ゲート", () => {
+  it("停止を立てた question を持たない停止は型で拒む(ADR 0543 決定1)", () => {
+    // @ts-expect-error —— 理由の無い停止は型が通らない
+    nextSlotTask(openDb(":memory:"), "sandbox", undefined, undefined, [{ scope: "workspace", name: "prod", by: {} }]);
+  });
+
   it("quarantine 済み workspace の todo タスクは飛ばされ、他 workspace の todo タスクが返る", () => {
     const db = openDb(":memory:");
     quarantine(db, "prod");

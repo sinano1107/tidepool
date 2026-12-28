@@ -158,7 +158,7 @@ export type ExecutionCandidateTarget = Pick<Task, "id" | "type" | "assignee" | "
 export type TaskExecutionCandidates = (task: ExecutionCandidateTarget) => ExecutionSetting[];
 
 /** 開いた workspace の封じ込めの組(ADR 0259 決定1)を、task の候補から外す式。外れるのは、停止の門が task に数える場所のどれか
- *  (`openedPlaceNames`)と行の正準 Harness がどちらも止まった組と一致する行だけ —— poll 全体の除外(`pickupExclusions`)にも `ResourceStops` にも
+ *  (`openedPlaceNames`)と行の正準 Harness がどちらも止まった組と一致する行だけ —— poll 全体の除外(`pickupExclusions`)にも task を外す停止(`quarantineStops`)にも
  *  入れないので、同じ head の別の Harness の行も、他の head も残る。scheduler の poll も queue の skipped 表示もこの1本を通る。
  *  断られた行でない Interview の対象(ADR 0199 決定4)の question か、対象に当たる行の Quarantine(ADR 0184 決定2)が
  *  開いていれば、その対象を pin した子の候補は空になる。 */
@@ -172,7 +172,7 @@ function withoutStopped(
     const target = unrowedTarget(db, task);
     if ((target && refusedTargetQuestion(db, target)) || pinnedTargetRowQuarantined(db, task)) return [];
     if (pairs.length === 0) return candidates(task);
-    // ADR 0368 決定4: 組も `stoppedSql` と同じ場所の名前と比べる。
+    // ADR 0368 決定4: 組も `stoppingSql` と同じ場所の名前と比べる。
     const places = openedPlaceNames(db, task.id, defaultWorkspaceName);
     return candidates(task).filter(
       (setting) => !pairs.some((pair) => places.includes(pair.workspace) && pair.harness === canonicalHarness(setting.provider)),
@@ -1343,7 +1343,6 @@ export function startScheduler(deps: {
       // whole board. The slot is one (ADR 0001), so this holds only because a
       // pickup such a quarantine stopped before its worker ran returns to todo
       // through teardown and frees the slot (ADR 0274).
-      // No resolvers here: provider / Harness names are taken out below.
       if (!nextSlotTask(db, workspace?.name, worker.id, auditorName, quarantineStops(db), undefined, undefined, interviewerName)) return SUCCEEDED;
       // agent 名で外れるのは、定義が成立しない agent(quarantineAgent)だけである
       // (ADR 0110 決定3 / issue #544)。
@@ -1411,9 +1410,8 @@ export function startScheduler(deps: {
         } catch (err) {
           settleFailure("pickupCandidates", err, {
             agentQuarantine: ({ error }) => {
-              const assignee = resolveTaskAgent(task, worker.id, auditorName, interviewerName);
-              quarantineAgent(db, assignee, error, clock.now());
-              stopped.assignees.push(assignee);
+              quarantineAgent(db, resolveTaskAgent(task, worker.id, auditorName, interviewerName), error, clock.now());
+              stopped = quarantineStops(db);
             },
           });
           return false;

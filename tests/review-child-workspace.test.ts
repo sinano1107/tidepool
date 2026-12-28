@@ -109,7 +109,7 @@ describe("pickup 前の読み手は導出した workspace で読む(ADR 0290 決
     const child = ran(db, register(db, { type: "work", parent_id: root.id }));
     register(db, { type: "review", parent_id: child.id });
     const cancel = () =>
-      cancelTaskDirectly(db, child, null, at, { defaultWorkspaceName: "sandbox", quarantined: { workspaces: ["reef"], assignees: [] } }, "webui");
+      cancelTaskDirectly(db, child, null, at, { defaultWorkspaceName: "sandbox", quarantined: [{ scope: "workspace", name: "reef", by: { question_id: "q" } }] }, "webui");
 
     expect(cancel).toThrow(/quarantine/);
   });

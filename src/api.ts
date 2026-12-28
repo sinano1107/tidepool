@@ -19,7 +19,7 @@ import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { pickupInputs, readBoard, readDecisionLog, readQueue, readQueueFrame, readTask, readYourTasks, waitingTaskIds } from "./human-reads.js";
+import { readBoard, readDecisionLog, readQueue, readQueueFrame, readTask, readYourTasks, waitingTaskIds } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import { isKnownHumanShareTarget, listHumanShares, SHARE_KEPT_VALUES, setHumanShare } from "./human-share.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
@@ -87,6 +87,7 @@ import { RegistryUnreadableError } from "./registry-unreadable.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { listFloorRows } from "./response-budget.js";
 import { attributeObjections, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireKeySchema } from "./retrospective.js";
+import { entryExclusionPredicate } from "./scheduler.js";
 import { sendJson } from "./send-json.js";
 import { clearSpendDown, getSpendDown, isKnownSpendDownTarget, setSpendDown } from "./spend-down.js";
 import {
@@ -1111,21 +1112,12 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   /** Pickable head(issue #299 / ADR 0110 決定3): slot が実際に歩く述語と同じ
    *  歩き方 —— 全 entry が除外された task も、待っている相手のある task(ADR 0543 決定6)も候補ではないので、次を見る。 */
   function pickableHead() {
-    const inputs = pickupInputs(deps);
+    const allExcluded = entryExclusionPredicate(db, deps.taskExecutionCandidates, deps.workspace?.name, clock.now());
     const skipped = waitingTaskIds(deps);
     for (;;) {
-      const head = nextSlotTask(
-        db,
-        inputs.defaultWorkspaceName,
-        inputs.defaultAgentName,
-        inputs.auditorName,
-        inputs.stopped,
-        skipped,
-        inputs.blockingRoot,
-        inputs.interviewerName,
-        inputs.gitHubUnreadable,
-      );
-      if (!head || !inputs.entriesAllExcluded(head)) return head;
+      // 停止・塞ぐ根・読めない GitHub も `waitingTaskIds` が外す
+      const head = nextSlotTask(db, undefined, undefined, undefined, undefined, skipped);
+      if (!head || !allExcluded(head)) return head;
       skipped.push(head.id);
     }
   }

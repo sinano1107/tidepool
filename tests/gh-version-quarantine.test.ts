@@ -78,6 +78,18 @@ it("版が不一致の間、GitHub を読む task は pickup されず、通常�
   expect(t.worker.started.map((task) => task.id)).toEqual([ordinary.id]);
 });
 
+it("版が不一致の間、先頭の GitHub を読む行の下の行は、1回の ↑ で run now になって走る", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
+  t.github.scriptGhVersion(OLD_GH);
+  await t.clock.advance(HOUR);
+  const runnable = queueWork(t, "ordinary");
+
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${runnable.id}/move`, { after: null })).json.poll_fired).toBe(true);
+  expect(t.worker.started.map((task) => task.id)).toEqual([runnable.id]);
+});
+
 it("question は門を持たない —— 開いている間に版が戻れば、回答なしで次の poll の gh が通り question が決着する", async () => {
   const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });

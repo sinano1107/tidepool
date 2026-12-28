@@ -69,6 +69,6 @@ it("続く poll の失敗の question は停止の列挙に現れず、資源の
   registerQuarantine(db, "pollFailure", null, "the poll keeps throwing", NOW);
 
   expect(boardHalts(db)).toEqual([]);
-  expect(quarantineStops(db)).toEqual({ workspaces: [], assignees: [] });
+  expect(quarantineStops(db)).toEqual([]);
   expect(nextSlotTask(db, undefined, "deckhand", "auditor", quarantineStops(db))?.id).toBe(todo.id);
 });

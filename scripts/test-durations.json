@@ -250,7 +250,6 @@
   "tests/leave-ci-red.test.ts": 0.3,
   "tests/lineage-carrier.test.ts": 0.1,
   "tests/list-agents.test.ts": 0.7,
-  "tests/list-queue-agent-quarantine.test.ts": 0,
   "tests/list-queue-excludes-human.test.ts": 0,
   "tests/list-your-tasks.test.ts": 0,
   "tests/local-landing-resolver.test.ts": 15.6,

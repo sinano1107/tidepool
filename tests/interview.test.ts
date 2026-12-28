@@ -395,7 +395,7 @@ it("出題済みの root の直接 cancel は、受験者の failure question �
 
 it("直接 cancel の門は受験者の資源の quarantine も数えない —— 受験者だけが使う agent が止まっていても root の cancel は通る(ADR 0267 決定3)", () => {
   const { db, root, unsettled } = examineesWithOpenQuestions();
-  const defaults = { defaultAgentName: "tako", auditorName: "auditor", quarantined: { workspaces: [], assignees: ["tako"] } };
+  const defaults = { defaultAgentName: "tako", auditorName: "auditor", quarantined: [{ scope: "agent" as const, name: "tako", by: { question_id: "q" } }] };
   cancelTaskDirectly(db, root, null, new Date(1), defaults, "webui");
   expect([root, ...unsettled].map(({ id }) => getTask(db, id)!.status)).toEqual(["cancelled", "cancelled", "cancelled"]);
 });

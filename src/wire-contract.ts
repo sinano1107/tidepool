@@ -106,13 +106,27 @@ export type SettledByObservation =
 /** done の work の行の着地の状態(ADR 0265 決定7、src/landing.ts の landingState)。WebUI の札の文言表がこれで欠けを落とす。 */
 export type LandingState = "auto_merge_queue" | "merge_question" | "merged" | "merge_observed" | "close_observed" | "withdrawn" | "landed" | "branch_lost" | "workspace_deleted" | "pr_left";
 
+/** 行を外す Quarantine の種類と、それが止める資源の名前(ADR 0543 決定2・5)。`workerAllotment` の `resource` は、この task の session が当たった量。 */
+export type QuarantineSubject =
+  | { quarantine: "workspace"; workspace: string }
+  | { quarantine: "agent"; agent: string }
+  | { quarantine: "workspaceContainment"; harness: string; workspace: string }
+  | { quarantine: "skillInjection"; agent: string; workspace: string }
+  | { quarantine: "workerAllotment"; resource: "memory" | "pids" | "disk" | "inodes" | "transcript" | "stderr" | "hook_ledger" | "subagent_ledger" | "tip" }
+  | { quarantine: "ghVersion" };
+
+export type WaitedQuestion = { kind: "question"; question_id: string } & QuarantineSubject;
+
 /** 待っている相手の1件(ADR 0528 決定8 / ADR 0543 決定2)。`kind` は相手の種類。`root` は根(`task_id`)とその PR で、`reason` は事情 —— 帰り先の根の PR が盤面の外で
  *  閉じた(ADR 0265 決定6)か、人間がその着地を終えた(ADR 0399 決定6)か、解き手と path が重なり先に着地する(ADR 0482 決定7)。`overlap_resolver` の `task_id` は
  *  path が重なる先の解き手。`undelivered` は、出発点にまだ届いていない成果で、`task_id` は運ばれる側の task(保護ブランチから運ぶなら null)、`reason` は下の task の
  *  成果か依存の成果か、`question_id` はその配達を止めた question(ADR 0492 決定9)。`issue` は依存で、`task` は相手の issue を持つ最も新しい task で、null なら
  *  盤面に無い。`yet_to_land` は完了した成果がまだ着地していないこと(src/landing.ts の yetToLand)—— done で false なら、着地は終わって issue だけが開いている。読めない相手は名前が分からないので件数だけを持つ。
- *  `inherited_from` は祖先から下った待ちだけが持つ、その祖先の task の id と issue(決定4)。 */
+ *  `inherited_from` は祖先から下った待ちだけが持つ、その祖先の task の id と issue(決定4)。`question` は答えるべき question と、それが止める資源の名前。`github` は
+ *  pickup での GitHub の読みが失敗し続けていることで、`question_id` は失敗が10分続いて立った question(ADR 0328 決定3)、まだ無ければ null。 */
 export type WaitedFor =
+  | WaitedQuestion
+  | { kind: "github"; question_id: string | null }
   | { kind: "root"; reason: "pr_closed" | "landing_ended" | "overlap_landing"; task_id: string; pr_number: number }
   | { kind: "root"; reason: "overlap_resolver"; task_id: string }
   | { kind: "undelivered"; reason: "below" | "dependency"; task_id: string | null; question_id: string | null }
@@ -169,7 +183,7 @@ export interface QueueTask {
   awaiting_issue_version?: { task_id: string; question_id: string };
   /** キューの行だけ: この行を held にしている取り置きの question と、それが付いた task(ADR 0481 決定5)。 */
   awaiting_kept_work?: { task_id: string; question_id: string };
-  /** キューの行・your-tasks の行・task 詳細: この task が待っている相手 —— 根、届いていない成果、この task か祖先の issue の依存(ADR 0528 決定4・8 / ADR 0543 決定2)。
+  /** キューの行・your-tasks の行・task 詳細: この task が待っている相手 —— 答えるべき question、根、読めない GitHub、届いていない成果、この task か祖先の issue の依存(ADR 0528 決定4・8 / ADR 0543 決定2)。
    *  人間が動かないと消えないものが先(ADR 0543 決定3)。待たなければ欄が無い。 */
   waiting_on?: WaitedFor[];
 }

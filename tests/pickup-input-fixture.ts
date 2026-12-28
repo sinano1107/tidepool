@@ -18,7 +18,7 @@ export const elsewhere = (t: Tidepool, title: string, input: Partial<RegisterTas
 export const issueBacked = (t: Tidepool, github_issue_number: number, issue_repo: string): Task =>
   registerTask(t.db, { type: "work", workspace: "lagoon", assignee: "deckhand", github_issue_number, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
 
-/** pickup の入力の1つだけで pickup が飛ばす行を、入力ごとに1つ足す。全部を1つの盤面に足しても、行の理由は1つのまま。 */
+/** pickup の入力の1つだけで pickup が飛ばす行を、入力ごとに1つ足す。全部を1つの盤面に足すと、既定の名前の停止と GitHub の失敗は、ほかの行にも当たる。 */
 export const ROW_STOPPED_BY = {
   "GitHub が読めない": async (t, issue_repo) => {
     const row = issueBacked(t, 49, issue_repo);

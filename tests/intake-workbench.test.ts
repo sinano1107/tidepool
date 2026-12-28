@@ -684,7 +684,7 @@ it("作業台が merge した未決着の task のブランチの loose ref が�
   await expect(refused).rejects.toThrow(
     new RegExp(`^workspace ${b.ws.name}: the board cannot compare the workbench's tip with the named workspace: git could not read a ref in [\\s\\S]*refs/heads/task/${b.pending.id}`),
   );
-  expect(quarantineStops(b.db).workspaces).toEqual([]);
+  expect(quarantineStops(b.db)).toEqual([]);
   repair();
   unchanged();
 });
