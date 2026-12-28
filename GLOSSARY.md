@@ -868,7 +868,7 @@ remote-backed な workspace のタスクブランチが GitHub 上で置かれ�
 
 ## 完了の門(Completion gate)
 
-worker が work の完了を出したときに、盤面が `done` の前に掛ける検査。worker の tip を判じ、通った tip だけをタスクブランチに書く。書いた後も、未 commit の変更があれば拒み、信頼できない指示の file があれば承認 question で止める —— タスクブランチに書かれたことは、完了したことを意味しない。conflict を人間に託す引き渡しは tip の判定を共有するが、完了の門ではない。人間の完了の扉は、比べる起点の違う別の検査を持つ(2026-12-28 の grilling、issue #5043)。
+worker が work の完了を出したときに、盤面が `done` の前に掛ける検査。worker の tip を判じ、通った tip だけをタスクブランチに書く。書いた後も、未 commit の変更があれば拒み、信頼できない指示の file があれば承認 question で止める —— タスクブランチに書かれたことは、完了したことを意味しない。拒むものの内訳は Slot-release tree rule の「完了は例外である」の段にある。conflict を人間に託す引き渡しは tip の判定を共有するが、完了の門ではない。人間の完了の扉は、比べる起点の違う別の検査を持つ(2026-12-28 の grilling、issue #5043)。
 
 ## Completion report(完了報告)
 
