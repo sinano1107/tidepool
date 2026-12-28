@@ -225,15 +225,19 @@ interface UpstreamRequestOptions {
 }
 
 /** 上流に1回繋いで `use` を走らせる。要求は1本ずつ、渡された options で送る。schema は緩く読む —— SDK の schema は知らない欄を落とす。
- *  失敗は、cause まで読める文にし、上流の資格情報を伏せて投げる。
+ *  失敗は、cause まで読める文にし、上流の資格情報を伏せ、domain error で投げる。
  *  SDK は、応答の無いまま終わった stream の要求を待たせ続ける。ここで失敗させる —— event id のある stream だけは SDK が GET で再開するので待ち、
  *  再開を断られたら失敗させる。初期化の後に SDK が開く任意の GET は、断られても切れても見ない。
+ *  SDK は初期化の応答の後の通知を、呼び手の signal を渡さずに待つので、ここで繋ぐ。止めた後に送る取り消しの通知と DELETE には繋がない。
  *  shortcut: 呼び出しごとに繋ぎ直すので、`Mcp-Session-Id` に状態を持つ上流では呼び出しを跨いだ状態が残らない。要る上流が現れたら接続を task の間持つ。 */
 async function withUpstream<T>({ url, token }: ProxiedEndpoint, use: (client: Client, options: UpstreamRequestOptions) => Promise<T>, signal: AbortSignal): Promise<T> {
   let waitingId: unknown;
   let resumeFrom: string | undefined;
   const upstreamFetch = async (input: string | URL, init?: RequestInit): Promise<Response> => {
     const sent = init?.method === "POST" ? JSON.parse(String(init.body)) : undefined;
+    if (sent?.method === "notifications/initialized") {
+      return fetch(input, { ...init, signal: AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])]) });
+    }
     const requests = sent?.method !== undefined && sent.id !== undefined;
     const resumes = resumeFrom !== undefined && new Headers(init?.headers).get("last-event-id") === resumeFrom;
     if (!requests && !resumes) return fetch(input, init);
@@ -276,7 +280,7 @@ async function withUpstream<T>({ url, token }: ProxiedEndpoint, use: (client: Cl
   } catch (err) {
     // fetch は header に書けない値を、上流は受け取った header を、文に写しうる
     const text = failureText(err);
-    throw new Error(token?.trim() ? text.replaceAll(token.trim(), "[credential]") : text);
+    throw new DomainError(token?.trim() ? text.replaceAll(token.trim(), "[credential]") : text);
   } finally {
     // 応答を待たせない。上流が session を持たなければ何も送らない
     void transport.terminateSession().catch(() => {}).finally(() => client.close());

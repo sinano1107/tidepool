@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { agentsGrantedServers, callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedMcpInputs, proxiedMcpCalls, proxiedMcpSurface, proxiedServerFault, readProxiedEndpoints } from "../src/proxied-mcp.js";
+import { agentsGrantedServers, callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedMcpInputs, proxiedMcpCalls, proxiedMcpSurface, proxiedServerFault, proxiedServerStops, readProxiedEndpoints } from "../src/proxied-mcp.js";
 import type { AuthorityProfile } from "../src/registry.js";
-import { registerTask } from "../src/tasks.js";
+import { pickupTask, registerTask } from "../src/tasks.js";
 import { FakeClock } from "./fakes.js";
 import { HUMAN_WEBUI } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
-// 代理 MCP の計算と上流とのやり取り: 面(付与 ∩ 上限)、盤面の家の設定の読み、上流の失敗の読み分け。役ごとの上限の値は role.test.ts、
+// 代理 MCP の計算と上流とのやり取り: 面(付与 ∩ 上限)、付与から導く停止、盤面の家の設定の読み、上流の失敗の読み分け。役ごとの上限の値は role.test.ts、
 // 付与の文法は registry.test.ts、配線と届いた転送は proxied-mcp.test.ts が言う。
 const WIDE: AuthorityProfile = { name: "wide", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "workspace_or_host_write" };
 const CLASSES = { look: "read", note: "external_append", edit: "external_write", save: "workspace_or_host_write" } as const;
@@ -123,17 +123,18 @@ const drop = (res: ServerResponse) => void setTimeout(() => res.destroy(), 20);
 const event = (id: unknown, reply: object) => `data: ${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n\n`;
 const PRIMING = "id: 7\nretry: 10\ndata:\n\n";
 
-/** 初期化だけ済ませ、その後の要求への応答は `answer` が、GET への応答は `onGet` が決める上流。 */
+/** 初期化だけ済ませ、その後の要求への応答は `answer` が、GET への応答は `onGet` が、通知への応答は `onNotification` が決める上流。 */
 async function upstreamThat(
   answer: (res: ServerResponse, id: unknown, authorization: string | undefined) => void,
   onGet: (res: ServerResponse, lastEventId: string | undefined) => void = (res) => res.writeHead(405).end(),
+  onNotification: (res: ServerResponse) => void = (res) => res.writeHead(202).end(),
 ) {
   upstream = createServer(async (req, res) => {
     if (req.method !== "POST") return onGet(res, req.headers["last-event-id"] as string | undefined);
     let body = "";
     for await (const chunk of req) body += chunk;
     const { id, method, params } = JSON.parse(body);
-    if (id === undefined) return void res.writeHead(202).end();
+    if (id === undefined) return onNotification(res);
     if (method !== "initialize") return answer(res, id, req.headers.authorization);
     const result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } };
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));
@@ -167,6 +168,39 @@ it("故障の理由は、上流が並べない tool を付与した agent ごと
   for (const named of ["render", "modeler", "paint", "painter"]) expect(fault).toContain(named);
   expect(fault).not.toContain("deckhand");
   expect(await faultOf({ blender: { url } }, { deckhand: ["look"] })).toBeUndefined();
+});
+
+/** `modeler` と `painter` に blender を付与した盤面の、代理サーバの停止。`modeler` の task が走っていて、blender を持っている。 */
+function stops({ shared = false, endpoints = { blender: { url: "http://127.0.0.1:1/blender" } } as Record<string, ProxiedEndpoint> } = {}) {
+  const db = openDb(":memory:");
+  const running = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", assignee: "modeler" }, new Date(0), ...HUMAN_WEBUI);
+  pickupTask(db, running, "modeler", new Date(0));
+  const granted = ["modeler", "painter"].map((name) => ({ name, mcp: { blender: ["render"] } }));
+  const found = proxiedServerStops(
+    db,
+    {
+      agentAdmin: { list: () => [...granted, { name: "deckhand" }] },
+      proxiedServers: () => ({ blender: { operator: "self", shared, tools: {} } }),
+      proxiedEndpoints: () => endpoints,
+    },
+    {},
+  );
+  return { found, running: running.id };
+}
+/** blender を付与された agent の全部を、`by` の理由で外す停止。 */
+const stopsGranted = (by: object) => ["modeler", "painter"].map((name) => ({ scope: "agent", name, by: { kind: "mcp_server", server: "blender", ...by } }));
+
+it("この盤面に URL の無いサーバは、付与された agent を未設定の理由で外す", () => {
+  expect(stops({ endpoints: {} }).found).toEqual(stopsGranted({ reason: "not_configured" }));
+});
+
+it("単一 tenant のサーバは、走っている task が持っていれば、付与された agent をその task を理由に外す", () => {
+  const { found, running } = stops();
+  expect(found).toEqual(stopsGranted({ reason: "in_use", task_id: running }));
+});
+
+it("shared のサーバは、走っている task が持っていても、どの agent も外さない", () => {
+  expect(stops({ shared: true }).found).toEqual([]);
 });
 
 it("故障したサーバの停止は、そのサーバを付与された agent の名前へ写る(直接 cancel の門が読む)", () => {
@@ -234,6 +268,12 @@ it.each<[string, (res: ServerResponse) => void]>([
   const { call, row } = calling(url);
   expect(await call()).toEqual(RESULT);
   expect(row()).toMatchObject({ response: RESULT, failure: null });
+});
+
+it("初期化の応答の後で止まる上流も、呼び手の signal が終わらせる", async () => {
+  const caller = new AbortController();
+  const url = await upstreamThat(() => {}, undefined, () => caller.abort(new Error("the caller left")));
+  await expect(listUpstreamTools({ url }, caller.signal)).rejects.toThrow("the caller left");
 });
 
 it("上流が答えた error は、答えが無かったとは言わずに中身を伝える", async () => {

@@ -6,7 +6,7 @@ import type { ProxiedEndpoint } from "../src/proxied-mcp.js";
 import { api, bootTidepool, callAsTask, HOUR, queueWork, servedQuarantineQuestion, type Tidepool } from "./harness.js";
 
 // 代理サーバが pickup を外すこと(ADR 0327 決定7)の盤面境界: 未設定・故障・単一 tenant の行の理由と、question の開閉。
-// 故障の読み分けは proxied-mcp-domain.test.ts、扉の面と転送は proxied-mcp.test.ts が言う。
+// 付与から導く停止と故障の読み分けは proxied-mcp-domain.test.ts、扉の面と転送は proxied-mcp.test.ts が言う。
 
 let t: Tidepool;
 let upstream: Server | undefined;
@@ -130,13 +130,4 @@ it("単一 tenant のサーバを付与された2つの task は同時に走ら�
   expect(await row(second.id)).toEqual({ status: "skipped", waiting_on: [{ kind: "mcp_server", reason: "in_use", server: "blender", task_id: first.id }] });
   await endSession(first.id);
   await vi.waitFor(() => expect(started()).toEqual([first.id, second.id]));
-});
-
-it("shared のサーバは、走っている task が持っていても次の行を外さない", async () => {
-  await boot({ blender: await startUpstream(["render"]) });
-  const [first, second] = [queueWork(t, "render", undefined, "modeler"), queueWork(t, "paint", undefined, "painter")];
-  await t.clock.advance(HOUR);
-  await vi.waitFor(() => expect(started()).toEqual([first.id]));
-
-  expect((await row(second.id)).status).toBe("todo");
 });
