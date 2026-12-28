@@ -11,7 +11,7 @@ import { rereadsProtectedTip } from "./harness-containment.js";
 import type { ProcessContainers } from "./process-container.js";
 import { openAllotmentStop, parseWorkspaceContainmentValue, quarantineStop, questionRefusedTarget, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import type { Slot } from "./slot.js";
-import { getTask, openedPlaceNames, type PickupStopped, type QueueReturnPayload, type ResourceStopDefaults, registerFailureQuestion, registerRepoDisagreementQuestion, registerTask, returnToQueue, stopsHolding, type Task, type TaskType, unrowedTarget } from "./tasks.js";
+import { getTask, openedPlaceNames, type PickupStopped, type QueueReturnPayload, type ResourceStopDefaults, registerFailureQuestion, registerRepoDisagreementQuestion, registerTask, returnToQueue, stopsHolding, TASK_BRANCH_RETRY, type Task, type TaskType, unrowedTarget } from "./tasks.js";
 import {
   deferToSessionRest,
   markTeardown,
@@ -295,7 +295,10 @@ function registerSpawnFailureQuestion(db: Db, task: Task, failure: SpawnFailure,
       `error while starting it${failure.error_code ? ` (${failure.error_code})` : ""}:\n\n` +
       failure.message,
     now,
-    failure.kind === undefined ? undefined : retry,
+    // ADR 0541 決定1: 型の無い失敗には一過性のものも盤面のバグも来て、盤面は見分けられない
+    failure.kind === undefined
+      ? `The board does not know whether this failure is transient. If its cause is still there, a retry fails the same way. ${TASK_BRANCH_RETRY}`
+      : retry,
     failure.kind === undefined ? undefined : "abandon",
   );
 }

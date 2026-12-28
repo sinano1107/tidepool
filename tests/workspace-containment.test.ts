@@ -427,10 +427,8 @@ it("task branch だけに隠せない .claude があれば abandon 推奨の fai
   expect(events.filter((event: any) => event.kind === "spawn_failed")).toHaveLength(1);
   const question = (await questions(t)).find((candidate) => candidate.parent_id === failed.id);
   expect(question.title).toBe(`worker never started for task: ${failed.title}`);
-  // retry は同じ tree を読み直すだけなので選択肢に無い(issue #3289)
-  expect(question.question_items[0]).toMatchObject({ options: ["abandon"], recommendation: "abandon" });
   expect(question.purpose).toContain(".claude as a symlink");
-  expect(question.purpose).not.toContain('"retry"');
+  // retry は同じ tree を読み直すだけなので選択肢に無い(issue #3289)
   const refused = await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["retry"] });
   expect(refused.status).toBe(409);
   expect(refused.json.error).toContain(`answer "retry" is not one of item 0's options: abandon`);

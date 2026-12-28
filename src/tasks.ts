@@ -2370,6 +2370,9 @@ function hasOpenIssueVersionQuestion(db: Db, taskId: string): boolean {
     .get(taskId) !== undefined;
 }
 
+/** What "retry" does on a failure question unless the caller says otherwise. */
+export const TASK_BRANCH_RETRY = `"retry" picks this task up again at the queue head: a new worker session continues on its existing task branch, with the work in progress kept. `;
+
 /** The failure escalation: a question child in tidepool's own name (the agent
  *  could not self-report), with a standing "retry" option — answering it runs
  *  through the ordinary unblock-to-head path, same as any other escalation.
@@ -2380,8 +2383,8 @@ export function registerFailureQuestion(
   title: string,
   reason: string,
   now: Date,
-  /** What "retry" does, when the failure changes it (a kept task checkout, ADR 0356 決定2). `null`: a retry could only fail the same way, so `abandon` is the one option. */
-  retry: string | null = `"retry" picks this task up again at the queue head: a new worker session continues on its existing task branch, with the work in progress kept. `,
+  /** What "retry" does, when the failure changes it (a kept task checkout, ADR 0356 決定2). Also carries what the board knows about a retry's chances (ADR 0541 決定1). `null`: a retry could only fail the same way, so `abandon` is the one option. */
+  retry: string | null = TASK_BRANCH_RETRY,
   recommendation: "retry" | "abandon" = "retry",
 ): void {
   escalateTask(
