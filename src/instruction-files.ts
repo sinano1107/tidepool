@@ -158,7 +158,7 @@ export const INSTRUCTION_STOP_POLICY: Readonly<
   spawn_line_ancestor: { completes: false, revertable: false, reworkAbandons: true, maintainerRowsTrusted: false },
 };
 
-/** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③④も同じ種類と記録を使う。`base` は木が分かれた時点(①は fork 元と tip の、
+/** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③も同じ種類と記録を使う(④は子の登録の承認 question が `PendingInstructionFiles` を運ぶ)。`base` は木が分かれた時点(①は fork 元と tip の、
  *  ②③は保護ブランチと tip の merge-base)、`entries` は信頼できない版とその書き手の commit、`moves` は中身が同じで path だけ
  *  変わったもの。`completion_records` は①で worker が出した記録と門が判じた fork 元(ADR 0457 決定2)—— approve と revert and continue がこのまま書く(ADR 0453 決定4)。 */
 export interface InstructionStop {
@@ -170,6 +170,16 @@ export interface InstructionStop {
   entries: Array<InstructionVersion & InstructionWrite>;
   moves: Array<{ from: string; to: string }>;
   completion_records?: CompletionRecords;
+}
+
+/** ④(ADR 0448 決定4): 承認待ちの子が受け継ぐ系譜にある、信頼できない指示の file。子の登録の承認 question が保留中の子と一緒に運ぶ。 */
+export type PendingInstructionFiles = Pick<InstructionStop, "workspace" | "tip" | "base" | "entries" | "moves">;
+
+/** ④の判定: 記録、question の本文に足す節、担当の名前(省略は既定 agent)への登録を止めるか。 */
+export interface UntrustedLineage {
+  files: PendingInstructionFiles;
+  section: string;
+  stops: (assignee: string | undefined) => boolean;
 }
 
 /** ③の rework が親に渡す、割り当て直せる保守役の文(ADR 0448 決定4)。`maintainers` は registry の順、`outside` は親の `assignable_to` の外か。
