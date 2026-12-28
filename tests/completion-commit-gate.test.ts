@@ -236,7 +236,7 @@ it.each(["clean", "dirty"])("complete_task は hook を通らなかった agent 
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
-// ADR 0462 決定3 / ADR 0539 決定1: 参照の検査はブランチ外の作業と拒否する entry より先で、どの拒否も task/<id> を書く前
+// 参照の検査はブランチ外の作業と拒否する entry より先で、どの拒否も task/<id> を書く前
 it("complete_task は、包まれていない agent の参照、ブランチ外の作業、人間しか書けない path をこの順に拒み、その間 task/<id> を動かさない", async () => {
   const ws = await makeWorkspace("gate-refusal-order");
   t = await bootTidepool({ workspace: ws });

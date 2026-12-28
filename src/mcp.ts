@@ -457,7 +457,7 @@ export async function runVerb<R>(
  *  (/api・管理MCP)と共有しているからで、拒否は 完了記録の拒否と同じ domain error
  *  —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。
  *  tip を何でどの順に判じて記録するかは `acceptWorkerTip` が持ち(ADR 0539 決定1)、未 commit の変更による拒否は通った tip を記録した後に
- *  ここで行う(ADR 0491 決定3 の Status 追記)。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
+ *  ここで行う(ADR 0539 決定2)。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
  *  返すのは門が検査した走る場所(後始末が解放する)。 */
 function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | undefined {
   if (!completionTreeGateApplies(task)) return undefined;

@@ -192,7 +192,7 @@ it("解き手は merge の途中も、merge commit の後に残った未 commit 
 });
 
 // ADR 0539 決定1 / ADR 0482 決定11: 引き渡しが掛ける判定とその順 —— 全部に当たる checkout を、名指された1つずつ直していく
-it("引き渡しは、他の task の commit、ブランチ外の作業、記録した値を欠く tip、人間しか書けない path、入れ子の repo、信頼できない指示の file をこの順に `hand_conflict_to_human` を名指して拒み、その間 task/<id> を動かさない", async () => {
+it("引き渡しは、他の task の commit、ブランチ外の作業、記録した値を欠く tip、人間しか書けない path、入れ子の repo、信頼できない指示の file、未 commit の変更をこの順に `hand_conflict_to_human` を名指して拒み、その間 task/<id> を動かさない", async () => {
   const { db, ws, root } = await conflictedRoot("resolver-handoff-refusals");
   const { resolver, place } = await pickedResolver(db, ws, root);
   const base = await tempDir("tidepool-workbenches-");
@@ -238,8 +238,15 @@ it("引き渡しは、他の task の commit、ブランチ外の作業、記録
         git(place.path, "commit", "--quiet", "-m", "take the settings out");
       },
     ],
-    ["then call hand_conflict_to_human again\n- nested", () => rmSync(nested, { recursive: true })],
-    ["Revert untrusted instruction changes before calling hand_conflict_to_human again: AGENTS.md.", () => {}],
+    ["then call hand_conflict_to_human again\n- nested", () => {
+      rmSync(nested, { recursive: true });
+      writeFileSync(join(place.path, "uncommitted.txt"), "uncommitted work\n");
+    }],
+    ["Revert untrusted instruction changes before calling hand_conflict_to_human again: AGENTS.md.", () => {
+      git(place.path, "rm", "--quiet", "AGENTS.md");
+      git(place.path, "commit", "--quiet", "-m", "take the instruction out");
+    }],
+    [`The task checkout has uncommitted changes. Commit them on ${branch}, even if some conflict markers remain, then call hand_conflict_to_human again.\n- uncommitted.txt`, () => {}],
   ];
 
   for (const [refusal, repair] of steps) {

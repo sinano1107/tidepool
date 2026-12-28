@@ -359,7 +359,7 @@ it("完了の門が worktree の status を読めなければ、complete_task �
 
   const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
 
-  // 未 commit の変更は task/<id> に書く前に読む —— 読めなければ何も書かない(ADR 0539 決定1)
+  // 未 commit の変更は task/<id> に書く前に読む —— 読めなければ何も書かない
   expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(recorded);
 
   expect(res.isError).toBe(true);

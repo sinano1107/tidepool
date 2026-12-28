@@ -1939,10 +1939,10 @@ export function acceptWorkerTip(db: Db, place: RunPlace, taskId: string, now: Da
   const pickupRefs = latestPickupBoardRefs(db, taskId);
   const accepted = receiveAndWriteWorkerTip(db, place, taskId, now, reason, (read, old) => {
     const { tip } = read;
-    if (verb === "complete_task") {
+    if (reason === "completion_gate") {
       // ADR 0462 決定3: 引き渡しには掛けていない(#5369)
       if (old !== tip) refuseUnwrappedReferences(namedPlace, tip, old);
-      refuseWorkBeyondTaskBranch(place, read, branch, verb);
+      refuseWorkBeyondTaskBranch(place, read, branch, WORKER_TIP_VERB[reason]);
     } else if (read.beyondBranch!.length > 0) {
       throw new DomainError(`Put all work on ${branch} and close the merge before calling ${verb} again.\n${read.beyondBranch!.map((item) => `- ${describeBeyondBranch(item, branch)}`).join("\n")}`);
     }
@@ -1960,15 +1960,16 @@ export function acceptWorkerTip(db: Db, place: RunPlace, taskId: string, now: Da
       throw new DomainError(describeRefusal({ ...refusal, start }, verb));
     }
     if (refusal) throw new DomainError(describeRefusal(refusal, verb));
-    if (verb === "hand_conflict_to_human") {
+    if (reason === "conflict_handoff") {
       const { untrusted } = judgeIntakeInstructions(db, namedPlace, namedPlace.path, tip, [judged.base], judged.delta, false);
       if (untrusted.length > 0) {
         throw new DomainError(`Revert untrusted instruction changes before calling ${verb} again: ${untrusted.map(displayWorktreePath).join(", ")}.`);
       }
     }
-    // どちらも書く前に読む。引き渡しはここで拒み、完了は受理した tip を書いた後に呼び手が拒む(ADR 0491 決定3 の Status 追記)
+    // view は tip の記録と同じ写し `read` を読み、検証は1回(ADR 0412 決定4)。どちらも書く前に読む。引き渡しはここで拒み(ADR 0482 決定11)、
+    // 完了は受理した tip を書いた後に呼び手が拒む(ADR 0539 決定2)
     const uncommitted = taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path);
-    if (verb === "hand_conflict_to_human" && uncommitted.length > 0) {
+    if (reason === "conflict_handoff" && uncommitted.length > 0) {
       throw new DomainError(`The task checkout has uncommitted changes. Commit them on ${branch}, even if some conflict markers remain, then call ${verb} again.\n${uncommitted.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`);
     }
     return { tip, forkSource, judged, uncommitted };
