@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:f
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { boardHiddenGitignores, boardWriteNestedTrees, boardWriteWorktree, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
+import { comparisonInput, recordedParentInput } from "./comparison-input-fixture.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -23,25 +24,14 @@ const treeFiles = (gitDir: string, tree: string) => git(gitDir, "ls-tree", "-r",
 const keptContents = (tree: string, gitDir: string, repos: string[]) => ({ files: treeFiles(gitDir, tree), repos });
 
 /** ADR 0499 決定6: 隠れた宣言の検査が名指す path —— 各 fixture は入れ子の repo ごとに自分だけを隠す `.gitignore` を置き、検査が辿った repo を名指させる。 */
-const checked = (checkout: string) => {
-  const head = git(checkout, "rev-parse", "HEAD");
-  return boardHiddenGitignores(checkout, checkout, { bases: [{ path: "", head }] });
-};
+const checked = (checkout: string) => boardHiddenGitignores(checkout, comparisonInput(checkout, git(checkout, "rev-parse", "HEAD")));
 
 const declarations = (repos: string[]) => repos.map((repo) => `${repo}/.gitignore`);
 
-/** `excluded` は2段目が名指して外した path を受け取る。 */
-function keepNested<T>(checkout: string, paths: string[], stage: (typeof stages)[number], read: (tree: string, gitDir: string, repos: string[]) => T, excluded: string[] = []) {
-  const tip = git(checkout, "rev-parse", "HEAD");
-  const deadline = Date.now() + 60_000;
-  if (stage === "head") return boardWriteNestedTrees(checkout, [{ path: "", head: tip }], paths, checkout, deadline, read, new CopyBudget());
-  const recordedEntries = git(checkout, "ls-tree", "-r", "-z", tip).split("\0").filter(Boolean);
-  return boardWriteNestedTrees(checkout, [{ path: "", head: tip }], paths, checkout, deadline, read, new CopyBudget(), {
-    recorded: { parent: tip, entries: recordedEntries },
-    isLinkedWorktree: () => false,
-    reportedExclusions: excluded,
-    boardOnlyPaths: [],
-  });
+/** `read` の `excluded` は2段目が名指して外した path。 */
+function keepNested<T>(checkout: string, paths: string[], stage: (typeof stages)[number], read: (tree: string, gitDir: string, repos: string[], excluded: string[]) => T) {
+  const input = (stage === "head" ? comparisonInput : recordedParentInput)(checkout, git(checkout, "rev-parse", "HEAD"));
+  return boardWriteNestedTrees(checkout, input, paths, Date.now() + 60_000, read, new CopyBudget());
 }
 
 describe.each(stages)("the kept nested worktrees over the %s and the hidden declaration check", (stage) => {
@@ -118,9 +108,8 @@ describe.each(stages)("the kept nested worktrees over the %s and the hidden decl
     write(path, "outer/.gitignore", ".gitignore\n");
     write(path, "outer/sub/.gitignore", ".gitignore\n");
     write(path, "outer/sub/work.txt", "work\n");
-    const excluded: string[] = [];
 
-    const { files, repos } = keepNested(path, ["outer"], stage, keptContents, excluded);
+    const { files, repos, excluded } = keepNested(path, ["outer"], stage, (tree, gitDir, taken, leftOut) => ({ ...keptContents(tree, gitDir, taken), excluded: leftOut }));
     expect({ files, repos }).toEqual({ files: ["outer/tracked.txt"], repos: ["outer"] });
     // ADR 0509 決定1: 2段目は外した記録の gitlink を名指す
     expect(excluded).toEqual(stage === "head" ? [] : ["outer/sub"]);
@@ -165,9 +154,7 @@ it("keeps the top level of the second stage reading an unreadable rule as no rul
   const rules = join(path, "sub/.gitignore");
   chmodSync(rules, 0o000);
   onTestFinished(() => chmodSync(rules, 0o600));
-  const recordedEntries = git(path, "ls-tree", "-r", "-z", "HEAD").split("\0").filter(Boolean);
 
-  const recorded = { parent: git(path, "rev-parse", "HEAD"), entries: recordedEntries };
-  const files = boardWriteWorktree(path, path, Date.now() + 60_000, recorded, (tree, gitDir) => treeFiles(gitDir, tree), { boardOnlyPaths: [], isLinkedWorktree: () => false }, new CopyBudget());
+  const files = boardWriteWorktree(path, recordedParentInput(path, git(path, "rev-parse", "HEAD")), Date.now() + 60_000, (tree, gitDir) => treeFiles(gitDir, tree), new CopyBudget());
   expect(files).toContain("sub/x.log");
 });

@@ -450,7 +450,12 @@ function comparedWorktree(checkout: string, { worktrees }: ComparisonBases, at: 
 const under = (worktree: string, paths: string[]) => paths.map((path) => (worktree ? `${worktree}/${path}` : path));
 
 /** ADR 0509 決定1: 2段目の記録の親 `parent` と、名前の場所で読んだその entry(`ls-tree -r -z` の行)。 */
-export type RecordedParent = { parent: string; entries: string[] };
+type RecordedParent = { parent: string; entries: string[] };
+
+/** ADR 0540 決定3 / ADR 0509 決定1・2: worker の `.git` を使わずに記録の親で代用する比較の入力。`objectsFrom` は stage が終わるまで名前の場所を
+ *  借りない(ADR 0412 決定2)ので、親の entry を値が持つ。linked worktree は始めには分からず、比べる途中で `linkedWorktreeAt` が見つける ——
+ *  その base も同じ親。 */
+export type RecordedParentInput = ComparisonInput & { recorded: RecordedParent; linkedWorktreeAt: (path: string) => BaseWorktree | undefined };
 
 /** base の worktree の head の entry(`ls-tree -r -z` の行)を、head ごとに1度だけ読む。ADR 0412 決定2: 2段目の view は名前の場所を stage の後に
  *  しか借りず記録の親の object を持たないので、`recorded` の entry で代用する。 */
@@ -491,8 +496,8 @@ const blobPaths = (lines: string[]) => lines.filter((line) => line.split(" ")[1]
 const excludesWorktreePath = (exclude: string[], path: string): boolean => exclude.some((excluded) => path === excluded || path.startsWith(`${excluded}/`));
 
 /** ADR 0509 決定1 / ADR 0412 決定2・3: stage を終えて名前の場所を借りた index に、外した記録の entry を戻す。 */
-export function restoreRecordedWorktreeEntries(repo: string, entries: string[], exclude: string[], deadline: number): string | undefined {
-  const restored = entries.filter((line) => excludesWorktreePath(exclude, entryPath(line)));
+export function restoreRecordedWorktreeEntries(repo: string, { recorded, exclude }: RecordedParentInput, deadline: number): string | undefined {
+  const restored = recorded.entries.filter((line) => excludesWorktreePath(exclude, entryPath(line)));
   if (restored.length === 0) return undefined;
   const staged = new Set(workerRepoGitUntil(deadline, repo, ["ls-files", "-z"]).split("\0"));
   for (const line of restored) {
@@ -774,58 +779,58 @@ function stageFailure(cwd: string, gitDir: string, cause: unknown): unknown {
 
 /** ADR 0494 決定3・4: 記録が持てない入れ子の repo `paths`(checkout からの相対)の worktree を、盤面所有の1つの一時 repo で、入れ子の dir を
  *  worktree にして stage し、各自の path の下に並べた1つの tree を `use` に渡す(`repos` は取った入れ子の repo —— 中の入れ子も同じ取り方で取り、
- *  どれも1度だけ)。入れ子の `.git` は開かない。入れ子はそれを含む worktree(`worktrees` のうち `containingWorktree`、`""` は checkout 自身)の
- *  規則で取る(#4693): ignore は入れ子自身の規則(その worktree の `.gitignore`)と、親の規則のうちその path に届くもの(含む worktree を worktree
+ *  どれも1度だけ。`excluded` は2段目が名指す外した path)。入れ子の `.git` は開かない。入れ子はそれを含む worktree(`input` の worktree と途中で見つけた
+ *  linked worktree のうち `containingWorktree`、`""` は checkout 自身)の規則で取る(#4693): ignore は入れ子自身の規則(その worktree の `.gitignore`)と、親の規則のうちその path に届くもの(含む worktree を worktree
  *  にした `check-ignore` —— git は linked worktree の中に checkout の根の規則を効かせない)の両方 —— ただし含む worktree の `head` が追う file には
  *  git と同じく効かせない。中の入れ子の repo は同じ列挙(中へ降りない dir)で見つけ、隠れた宣言の検査と同じ走査(`walkNestedRepos`)で辿る。
  *  git は全部1つの `deadline` の中で、入れ子の数で上限は増えない。 */
 export function boardWriteNestedTrees<T>(
   checkout: string,
-  worktrees: readonly BaseWorktree[],
+  input: ComparisonInput | RecordedParentInput,
   paths: string[],
-  objectsFrom: string,
   deadline: number,
-  use: (tree: string, gitDir: string, repos: string[]) => T,
+  use: (tree: string, gitDir: string, repos: string[], excluded: string[]) => T,
   budget: CopyBudget,
-  fallback?: { recorded: RecordedParent; isLinkedWorktree: (path: string) => boolean; reportedExclusions: string[]; boardOnlyPaths: string[] },
   onCopy?: CopyStep,
 ): T {
+  // 除く path を当てるのは2段目だけ —— 1段目が入れ子の項目に当てない差は #5379 が決めるまで残す(ADR 0540 決定5)
+  const fallback = "recorded" in input ? input : undefined;
   const bounded = boundedRunner(deadline, (args) => subcommandOf(args) === "check-ignore");
   return viewWith(bounded, checkout, (view, gitDir) => {
     let tree: string;
     let repos: string[];
+    const excluded: string[] = [];
     try {
       // 含む worktree ごとに、head(2段目は記録の親)が追う blob の path と、base の gitlink(どちらも checkout からの相対)
       const entriesOf = treeEntries(view, fallback?.recorded);
-      const trackedBy = new Map(worktrees.map(({ path, head }) => [path, head === undefined ? [] : under(path, blobPaths(entriesOf(head)))]));
+      const tracked = ({ path, head }: BaseWorktree) => (head === undefined ? [] : under(path, blobPaths(entriesOf(head))));
+      const trackedBy = new Map(input.worktrees.map((base) => [base.path, tracked(base)]));
       // ADR 0494 決定1 と射程の境界: base の gitlink(populated な submodule)は入れ子の項目に取らない
-      const gitlinks = new Set(baseGitlinks(checkout, worktrees, entriesOf));
+      const gitlinks = new Set(baseGitlinks(checkout, input.worktrees, entriesOf));
       const walked = walkNestedRepos(view, checkout, paths, gitlinks, (repo, n) => {
-        const linked = fallback?.isLinkedWorktree(repo) === true;
+        const linked = fallback?.linkedWorktreeAt(repo);
         if (linked) {
-          // ADR 0509 決定1: gitfile で見分けた linked worktree の base も記録の親
-          const base = { path: repo, head: fallback!.recorded.parent };
-          trackedBy.set(repo, under(repo, blobPaths(entriesOf(base.head))));
-          for (const path of baseGitlinks(checkout, [base], entriesOf)) gitlinks.add(path);
+          trackedBy.set(repo, tracked(linked));
+          for (const path of baseGitlinks(checkout, [linked], entriesOf)) gitlinks.add(path);
         }
         const worktree = linked ? repo : containingWorktree(repo, [...trackedBy.keys()]);
         const dir = join(resolve(checkout), repo);
         const env = { GIT_WORK_TREE: dir, GIT_INDEX_FILE: join(gitDir, `nested-${n}`) };
-        const isNestedBoundary = (path: string) => gitlinks.has(`${repo}/${path}`) || fallback?.isLinkedWorktree(`${repo}/${path}`) === true;
+        const isNestedBoundary = (path: string) => gitlinks.has(`${repo}/${path}`) || fallback?.linkedWorktreeAt(`${repo}/${path}`) !== undefined;
         const listed = fallback
-          ? fallbackListedPaths(view, dir, deadline, fallback.boardOnlyPaths, isNestedBoundary, env, `${repo}/`)
+          ? fallbackListedPaths(view, dir, deadline, fallback.exclude, isNestedBoundary, env, `${repo}/`)
           : view(["ls-files", "--others", "--exclude-standard", "-z"], env).split("\0").filter(Boolean);
         const candidates = listed.filter((entry) => entry.endsWith("/")).map((entry) => `${repo}/${entry.slice(0, -1)}`);
-        if (fallback) fallback.reportedExclusions.push(...candidates.filter((path) => gitlinks.has(path)));
+        if (fallback) excluded.push(...candidates.filter((path) => gitlinks.has(path)));
         // ADR 0509 決定2: linked worktree の中は linked worktree の規則で取る —— 親の規則は問わない
         return { candidates, ...(!linked && { parentRules: { worktree } }), listing: { listed, worktree, linked, dir, env } };
-      }, (path) => fallback?.isLinkedWorktree(path) === true);
+      }, (path) => fallback?.linkedWorktreeAt(path) !== undefined);
       repos = walked.map(({ repo }) => repo);
       for (const { repo, inner, listing: { listed, worktree, linked, dir, env } } of walked) {
         // 1段目は boardWriteTree と同じく黙って外す —— gitlink は WIP に残る。ADR 0509 決定1: 2段目は外した記録の gitlink を名指す
         const { outside, covered } = outsideBaseGitlinks(listed.filter((entry) => !entry.endsWith("/")).map((entry) => `${repo}/${entry}`), gitlinks);
         const files = new Set(outside.map((path) => path.slice(repo.length + 1)));
-        if (fallback) fallback.reportedExclusions.push(...covered);
+        if (fallback) excluded.push(...covered);
         const asked = (entry: string) => inWorktree(worktree, `${repo}/${entry}`);
         const ignored = linked ? new Set<string>() : parentIgnored(view, [...files].map(asked), worktreeEnv(checkout, worktree));
         for (const entry of files) if (ignored.has(asked(entry))) files.delete(entry);
@@ -841,14 +846,14 @@ export function boardWriteNestedTrees<T>(
         if (fallback) {
           for (const rel of files) {
             const path = `${repo}/${rel}`;
-            if (excludesWorktreePath(fallback.boardOnlyPaths, path)) {
+            if (excludesWorktreePath(fallback.exclude, path)) {
               files.delete(rel);
               continue;
             }
             const stat = lstatSync(join(dir, rel));
             if (!stat.isFile() && !stat.isSymbolicLink()) {
               files.delete(rel);
-              fallback.reportedExclusions.push(path);
+              excluded.push(path);
             }
           }
         }
@@ -865,8 +870,8 @@ export function boardWriteNestedTrees<T>(
     } catch (cause) {
       throw stageFailure(checkout, gitDir, cause);
     }
-    return use(tree, gitDir, repos);
-  }, objectsFrom, "stage", onCopy);
+    return use(tree, gitDir, repos, excluded);
+  }, input.objectsFrom, "stage", onCopy);
 }
 
 /** ADR 0485 決定1 / ADR 0509 決定1・3: worktree の file と symlink を空の index から stage する。worker の `.git` は開かず、
@@ -874,11 +879,9 @@ export function boardWriteNestedTrees<T>(
  *  Git が持てない種類の file は `paths.excluded` に渡す。git は全部1つの `deadline` の中(ADR 0357 決定1)。 */
 export function boardWriteWorktree<T>(
   checkout: string,
-  objectsFrom: string,
+  input: RecordedParentInput,
   deadline: number,
-  recorded: RecordedParent,
   use: (tree: string, gitDir: string, paths: { excluded: string[]; nested: string[] }) => T,
-  { boardOnlyPaths, isLinkedWorktree }: { boardOnlyPaths: string[]; isLinkedWorktree: (path: string) => boolean },
   budget: CopyBudget,
   onCopy?: CopyStep,
 ): T {
@@ -888,17 +891,18 @@ export function boardWriteWorktree<T>(
     let tree: string;
     let paths: { excluded: string[]; nested: string[] };
     try {
+      const { exclude, recorded, linkedWorktreeAt } = input;
       const { entries } = recorded;
-      const gitlinks = new Set(baseGitlinks(checkout, [{ path: "", head: recorded.parent }], treeEntries(view, recorded)));
-      const listed = fallbackListedPaths(view, checkout, deadline, boardOnlyPaths, (path) => gitlinks.has(path) || isLinkedWorktree(path));
+      const gitlinks = new Set(baseGitlinks(checkout, input.worktrees, treeEntries(view, recorded)));
+      const listed = fallbackListedPaths(view, checkout, deadline, exclude, (path) => gitlinks.has(path) || linkedWorktreeAt(path) !== undefined);
       // ADR 0509 決定1・2: ignore に隠れた tracked path も、dir に置き換わっていれば入れ子の候補になる。
       const holdingGit = new Set([...listed.filter((entry) => entry.endsWith("/")).map((entry) => entry.slice(0, -1)), ...trackedNestedRepos(checkout, entries)]);
-      const outer = new Set([...holdingGit].filter((dir) => !excludesWorktreePath(boardOnlyPaths, dir) && !hasAncestorAmong(dir, holdingGit)));
+      const outer = new Set([...holdingGit].filter((dir) => !excludesWorktreePath(exclude, dir) && !hasAncestorAmong(dir, holdingGit)));
       const files: string[] = [];
       const others: string[] = [];
       // ADR 0511 決定1: 1段目と同じく base の gitlink の中を外し、入れ子の2段目と同じく外したものがあれば名指す
       const inFiles = outsideBaseGitlinks(
-        [...new Set([...listed, ...blobPaths(entries)])].filter((entry) => !entry.endsWith("/") && !excludesWorktreePath(boardOnlyPaths, entry) && !hasAncestorAmong(entry, outer)),
+        [...new Set([...listed, ...blobPaths(entries)])].filter((entry) => !entry.endsWith("/") && !excludesWorktreePath(exclude, entry) && !hasAncestorAmong(entry, outer)),
         gitlinks,
       );
       for (const entry of inFiles.outside) {
@@ -921,11 +925,11 @@ export function boardWriteWorktree<T>(
       throw stageFailure(checkout, gitDir, cause);
     }
     return use(tree, gitDir, paths);
-  }, objectsFrom, "stage", onCopy);
+  }, input.objectsFrom, "stage", onCopy);
 }
 
 /** ADR 0509 決定2・3: gitfile の指し先を Git に開かせず、Git の列挙から欠ける FIFO なども名指す。入れ子は `dir/` で返す。 */
-function fallbackListedPaths(view: View, cwd: string, deadline: number, boardOnlyPaths: string[], isNestedBoundary: (path: string) => boolean, env?: NodeJS.ProcessEnv, prefix = ""): string[] {
+function fallbackListedPaths(view: View, cwd: string, deadline: number, exclude: string[], isNestedBoundary: (path: string) => boolean, env?: NodeJS.ProcessEnv, prefix = ""): string[] {
   const listed: string[] = [];
   let dirs = [{ path: "", ignored: false }];
   while (dirs.length > 0) {
@@ -938,7 +942,7 @@ function fallbackListedPaths(view: View, cwd: string, deadline: number, boardOnl
       for (const entry of entries) {
         if (entry.name === ".git") continue;
         const path = dir ? `${dir}/${entry.name}` : entry.name;
-        if (excludesWorktreePath(boardOnlyPaths, prefix + path)) continue;
+        if (excludesWorktreePath(exclude, prefix + path)) continue;
         if (entry.isDirectory()) (ignored ? ignoredSubdirs : subdirs).push(path);
         else if (!ignored) candidates.push(path);
       }
@@ -1021,27 +1025,22 @@ function walkNestedRepos<L>(
   return walked;
 }
 
-export type HiddenGitignoreRecord = {
-  /** read-only 保証を運ぶ type が記録した残り物の path。 */
-  paths?: readonly string[];
-  /** ADR 0511 決定1・2: 書き手が種にした worktree と base —— 検査は導き直さず、記録にある宣言もこの tree で判じる。 */
-  bases: readonly BaseWorktree[];
-};
-
-/** ADR 0499 決定2・3・5・6: only name hidden declarations absent from the release record, within a deadline of their own. */
-export function boardHiddenGitignores(cwd: string, objectsFrom: string, { paths = [], bases }: HiddenGitignoreRecord): string[] {
+/** ADR 0499 決定2・3・5・6: only name hidden declarations absent from the release record, within a deadline of their own. ADR 0511 決定1・2 /
+ *  ADR 0540 決定1: `bases` holds the worktrees and bases the writer compared, and a recorded declaration is judged by those trees too; no path is
+ *  excluded. `residue` is what a read-only release found and recorded, a result of comparing and so not part of the value (決定2). */
+export function boardHiddenGitignores(cwd: string, bases: ComparisonBases, residue: readonly string[] = []): string[] {
   const bounded = boundedRunner(Date.now() + WORKER_TREE_GIT_TIMEOUT_MS, () => true);
   try {
     if (!lstatSync(cwd).isDirectory()) throw new Error("the checkout is no longer a directory");
     return viewWith(bounded, cwd, (view) => {
       const entriesOf = treeEntries(view);
-      const recorded = new Set(paths);
-      for (const { path: worktree, head } of bases) {
+      const recorded = new Set(residue);
+      for (const { path: worktree, head } of bases.worktrees) {
         if (head === undefined) continue;
         for (const path of under(worktree, entriesOf(head).map(entryPath))) recorded.add(path);
       }
       // ADR 0494 の射程の境界: base の gitlink は populated な submodule として入れ子の repo の項目に取らない。
-      const gitlinks = new Set(baseGitlinks(cwd, bases, entriesOf));
+      const gitlinks = new Set(baseGitlinks(cwd, bases.worktrees, entriesOf));
       const hidden = new Set<string>();
       walkNestedRepos(view, cwd, [""], gitlinks, (repo) => {
         const prefix = repo ? `${repo}/` : "";
@@ -1058,7 +1057,7 @@ export function boardHiddenGitignores(cwd: string, objectsFrom: string, { paths 
         return { candidates: untrackedNestedRepos(scoped).map((path) => prefix + path), parentRules: { worktree: "" }, listing: undefined };
       });
       return [...hidden].sort();
-    }, objectsFrom);
+    }, bases.objectsFrom);
   } catch (cause) {
     if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
     throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be checked for hidden .gitignore files: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
