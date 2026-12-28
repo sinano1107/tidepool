@@ -2,12 +2,13 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { boardHiddenGitignores, CheckoutUnreadableError } from "../src/git.js";
+import { comparisonInput } from "./comparison-input-fixture.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 /** `tip` を本体の base にした検査。 */
-const hiddenAgainst = (path: string, tip: string) => boardHiddenGitignores(path, path, { bases: [{ path: "", head: tip }] });
+const hiddenAgainst = (path: string, tip: string) => boardHiddenGitignores(path, comparisonInput(path, tip));
 
 const write = (root: string, path: string, contents: string) => {
   const file = join(root, path);

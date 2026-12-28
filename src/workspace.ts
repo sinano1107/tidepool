@@ -116,7 +116,6 @@ import {
   gitTextWithoutHistoryOverrides,
   gitWithInput,
   gitWithoutHistoryOverrides,
-  type HiddenGitignoreRecord,
   isAncestor,
   keepAroundRef,
   markSkipWorktree,
@@ -2120,6 +2119,22 @@ const verifiedTipBases = ({ tip, verified }: Pick<VerifiedTip, "tip" | "verified
  *  tip から導く。 */
 const withBoardViewExcludes = (db: Db, place: TaskCheckoutPlace, taskId: string, { tip, verified }: VerifiedTip, bases: ComparisonBases, onCopy = asThrown): ComparisonInput =>
   ({ ...bases, exclude: boardViewExcludes(db, place, taskId, tip, verified, onCopy) });
+
+/** ADR 0540 決定3 / ADR 0509 決定1・2: worker の `.git` を使わずに記録の親 `parent` で代用する作り手 —— 比較の入力のうち、stage する空の repo と除く
+ *  path より先に決まる部分。親の entry は名前の場所で先に読む。linked worktree は gitfile の文面で見分け、読むのは path ごとに1度だけ。 */
+function recordedParentBases(named: WorkspaceConfig, read: UntrustedRead, parent: string, readRecorded: typeof git) {
+  assertRecordedParentCommit(named, parent, readRecorded);
+  const entries = readRecorded(named.path, "--no-replace-objects", "ls-tree", "-r", "-z", parent).split("\0").filter(Boolean);
+  const found = new Map<string, (BaseWorktree & { name: string }) | undefined>();
+  const linkedWorktreeAt = (path: string) => {
+    if (!found.has(path)) {
+      const name = fallbackLinkedWorktree(read, path);
+      found.set(path, name === undefined ? undefined : { path, head: parent, name });
+    }
+    return found.get(path);
+  };
+  return { worktrees: [{ path: "", head: parent }], recorded: { parent, entries }, linkedWorktreeAt };
+}
 
 /** ADR 0494 決定1: 記録が持てない入れ子の repo —— checkout の根の見え方の候補から linked worktree を除いたもの(`withoutLinkedWorktrees`)。 */
 function unrecordableNestedRepos(place: TaskCheckoutPlace, read: VerifiedTip, onCopy = asThrown): string[] {
@@ -6178,18 +6193,19 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
 /** 門の無い解放の `task/<id>` の値と、その経路で分かる base(ADR 0511 決定2)。 */
 type ReleasedTipAndBases = { tip: string; bases: RouteBases };
 
-/** 経路が分かる base(ADR 0511 決定2・3)。ADR 0499 決定5: 名指しの読みは解放の本体の結果を変えないので、どれも隠れた宣言の検査の中で読む。
+/** 解放の経路で分かる base を、比較の入力の `worktrees` の形で隠れた宣言の検査へ運ぶ(ADR 0540 決定5 / ADR 0511 決定2・3)。
+ *  ADR 0499 決定5: 名指しの読みは解放の本体の結果を変えないので、どれも検査の中で読む。
  *  - `fromCheckout`: 1段目の取り置きか運ぶ経路が、checkout から読んで種にした worktree と base(読めなければ投げる)—— 本体の base はどちらも
  *    HEAD なので、並んでも1つで足りる。
  *  - `whenNothingKept`: 記録に取り置きが無いときの base(無ければ前者)。 */
-type RouteBases = { fromCheckout: () => BaseWorktree[]; whenNothingKept?: BaseWorktree[] };
+type RouteBases = { fromCheckout: () => ComparisonBases["worktrees"]; whenNothingKept?: ComparisonBases["worktrees"] };
 
 const SEPARATE_STAGES_REASON = "the release record may hold work from separate stages of this release, so the board did not check the task checkout for hidden .gitignore files";
 
 /** 隠れた宣言の検査の base。ADR 0511 決定3: 段(1段目・2段目の取り置きと、運んだ WIP)は今ある ref でなく解放の記録から判じる。2段目の取り置きが
  *  1段目の取り置きか運んだ WIP と並べば投げる —— 検査は走らず理由を残す(ADR 0499 決定5)。2段目だけならその段の base、ほかは経路の base ——
  *  1段目の取り置きと運んだ WIP の base はどちらも checkout の HEAD なので、並んでも運んだかを判じない。 */
-function releaseBases(named: WorkspaceConfig, taskId: string, tip: string, kept: { pickup: number; refs: readonly KeptRef[] } | undefined, route: RouteBases): BaseWorktree[] {
+function releaseBases(named: WorkspaceConfig, taskId: string, tip: string, kept: { pickup: number; refs: readonly KeptRef[] } | undefined, route: RouteBases): ComparisonBases["worktrees"] {
   const kinds = new Map((kept?.refs ?? []).map(({ ref, sha }) => [keptRefKind(taskId, kept!.pickup, ref), sha]));
   const stages = new Set([...kinds.keys()].map(keptRefStage));
   if (stages.size > 1) throw new Error(SEPARATE_STAGES_REASON);
@@ -6611,13 +6627,13 @@ function stageWorktree(db: Db, place: TaskCheckoutPlace, task: Task, parent: str
     }
   };
   const format = readRecorded(namedPlace.path, "rev-parse", "--show-object-format");
-  assertRecordedParentCommit(namedPlace, parent, readRecorded);
-  const entries = readRecorded(namedPlace.path, "--no-replace-objects", "ls-tree", "-r", "-z", parent).split("\0").filter(Boolean);
+  const bases = recordedParentBases(namedPlace, read, parent, readRecorded);
   const dir = hostStep(TASK_CHECKOUT, () => mkdtempSync(join(tmpdir(), "tidepool-worktree-aside-")));
   try {
     const empty = join(dir, "empty");
     hostStep(TASK_CHECKOUT, () => initBoardCopy(empty, format));
-    const boardOnlyPaths = boardViewExcludes(db, place, task.id, parent, namedPlace.path, onCopy, { repo: empty, deadline: read.deadline, readRecorded });
+    // ADR 0540 決定2: 除く path は比べる直前に1回だけ読む —— 2つの stage と記録の entry を戻す手が同じ値を使う
+    const input = { ...bases, objectsFrom: empty, exclude: boardViewExcludes(db, place, task.id, parent, namedPlace.path, onCopy, { repo: empty, deadline: read.deadline, readRecorded }) };
     // ADR 0506 決定3: 止まった解放のやり直しは本文を読む。ADR 0388 決定1・2: 検査は commit と tree の閉包だけで、親の履歴の損傷は入れ直しが受ける。
     const keep = (repo: string, tree: string, parentOf: string | undefined, message: string, description: string) => {
       const sha = commitStagedTree(repo, tree, parentOf, message, read.deadline);
@@ -6630,30 +6646,25 @@ function stageWorktree(db: Db, place: TaskCheckoutPlace, task: Task, parent: str
       carryIntoNamed(namedPlace, subjectOf(checkout), { source: repo, ref: "HEAD", own: repo, tip: sha, staged: true, description });
       return sha;
     };
-    const linkedNames = new Map<string, string | undefined>();
-    const isLinkedWorktree = (path: string) => {
-      if (!linkedNames.has(path)) linkedNames.set(path, fallbackLinkedWorktree(read, path));
-      return linkedNames.get(path) !== undefined;
-    };
-    const recorded = { parent, entries };
-    return boardWriteWorktree(place.path, empty, read.deadline, recorded, (tree, repo, { excluded, nested: nestedPaths }) => {
+    return boardWriteWorktree(place.path, input, read.deadline, (tree, repo, { excluded, nested: nestedPaths }) => {
       // ADR 0412 決定2: 名前の場所を借りた repo の上では stage できない —— 入れ子の stage が先
-      const nested = nestedPaths.length === 0 ? undefined : boardWriteNestedTrees(place.path, [{ path: "", head: parent }], nestedPaths, empty, read.deadline, (nestedTree, nestedRepo, paths) => {
+      const nested = nestedPaths.length === 0 ? undefined : boardWriteNestedTrees(place.path, input, nestedPaths, read.deadline, (nestedTree, nestedRepo, paths, excludedInside) => {
+        excluded.push(...excludedInside);
         const linked = paths.flatMap((path) => {
-          const name = linkedNames.get(path);
-          return name === undefined ? [] : [{ path, name }];
+          const at = input.linkedWorktreeAt(path);
+          return at === undefined ? [] : [{ path, name: at.name }];
         });
-        const repos = paths.filter((path) => linkedNames.get(path) === undefined);
+        const repos = paths.filter((path) => input.linkedWorktreeAt(path) === undefined);
         const message = `${nestedWorktreeHolds(repos, linked)}\n\n${JSON.stringify({ repos, linked })}`;
         return { sha: keep(nestedRepo, nestedTree, undefined, message, "the kept nested worktrees"), repos, linked };
-      }, budget, { recorded, isLinkedWorktree, reportedExclusions: excluded, boardOnlyPaths }, onCopy);
+      }, budget, onCopy);
       excluded.sort();
       assertBeforeDeadline(read);
       borrowNamedAfterStage(empty, namedPlace, readRecorded);
-      const restoredTree = restoreRecordedWorktreeEntries(repo, entries, boardOnlyPaths, read.deadline);
+      const restoredTree = restoreRecordedWorktreeEntries(repo, input, read.deadline);
       const sha = keep(repo, restoredTree ?? tree, parent, `${RECORDED_PARENT_WORKTREE_HOLDS} — task ${task.id}\n\n${JSON.stringify(excluded)}`, "the kept worktree");
       return { sha, excluded, ...(nested && { nested }) };
-    }, { boardOnlyPaths, isLinkedWorktree }, budget, onCopy);
+    }, budget, onCopy);
   } finally {
     removeTree(dir);
   }
@@ -6815,13 +6826,13 @@ function stageKept(
   let nestedRepos: string[] = [];
   if (nested.length > 0) {
     // ADR 0494 決定3・4: 入れ子の worktree は履歴の無い1つの commit —— stage も commit も取り置きの段の1つの上限の中。本文は取った path(やり直しが読む)
-    refs.push(boardWriteNestedTrees(place.path, input.worktrees, nested, verified, read.deadline, (tree, repo, repos) => {
+    refs.push(boardWriteNestedTrees(place.path, input, nested, read.deadline, (tree, repo, repos) => {
       nestedRepos = repos;
       const holds = nestedWorktreeHolds(repos);
       const commit = commitStagedTree(repo, tree, undefined, nestedWorktreeMessage(repos), read.deadline);
       indexStrictly(read, repo, verified, [commit], []);
       return { sha: commit, holds, ref: nestedRef, ...(origins.worktrees.length > 0 && { worktree_paths: nestedWorktreePaths(repos, inside) }) };
-    }, budget, undefined, onCopy));
+    }, budget, onCopy));
   }
   onCopy(() => refs.forEach(({ ref, sha }) => workerRepoGit(verified, "update-ref", ref, sha)));
   return { refs, nestedRepos };
@@ -7018,9 +7029,9 @@ function bringTaskCheckout(
   if (observation) recordCheckoutObservation(db, task.id, checkout, "task_checkout_written_after_completion", observation, now);
   const hidden = observeHiddenGitignores(db, place, task.id, () => {
     // ADR 0511 決定2: 門のある完了の base は記録された tip
-    if (recorded) return { bases: [{ path: "", head: recorded }] };
+    if (recorded) return { worktrees: [{ path: "", head: recorded }] };
     const kept = latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload;
-    return { bases: releaseBases(namedPlace, task.id, nextTip ?? namedTip, kept?.path === checkout ? kept : undefined, bases!) };
+    return { worktrees: releaseBases(namedPlace, task.id, nextTip ?? namedTip, kept?.path === checkout ? kept : undefined, bases!) };
   });
   if (nextTip) {
     const current = readRefSnapshotValue(namedPlace, taskRef);
@@ -7088,10 +7099,10 @@ function releaseReadOnlyCheckout(db: Db, place: TaskCheckoutPlace, task: Task, n
   if (residue) recordCheckoutObservation(db, task.id, checkout, "task_checkout_read_only_residue", residue, now);
   const hidden = observeHiddenGitignores(db, place, task.id, () => {
     const recordedResidue = latestEventOfTask(db, task.id, "task_checkout_read_only_residue")?.payload;
-    const paths = recordedResidue?.path === checkout && recordedResidue.observation === "uncommitted" ? recordedResidue.paths : [];
+    const residue = recordedResidue?.path === checkout && recordedResidue.observation === "uncommitted" ? recordedResidue.paths : [];
     if (given.length === 0) throw new Error(missingBaseline);
     // ADR 0511 決定2: read-only 保証を運ぶ type の base は基準の値 —— 予告中の2値はどちらも
-    return { paths, bases: given.map((head) => ({ path: "", head })) };
+    return { residue, worktrees: given.map((head) => ({ path: "", head })) };
   });
   finishRelease(db, task, checkout, hidden, now, branchLost);
   return true;
@@ -7110,14 +7121,19 @@ function recordCheckoutObservation(
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind, path, ...observation }, at });
 }
 
-/** ADR 0499 決定5: work is already recorded or held, so a diagnostic failure cannot change its release. */
+/** ADR 0499 決定5: work is already recorded or held, so a diagnostic failure cannot change its release. ADR 0511 決定2: the bases are what the
+ *  release record holds for each worktree. They are read from the named place, where the board keeps released work; the repos a release compares
+ *  in are temporary and differ by route. */
 function observeHiddenGitignores(
   db: Db,
   place: TaskCheckoutPlace,
   taskId: string,
-  readReleaseRecord: () => HiddenGitignoreRecord,
+  readReleaseRecord: () => { worktrees: ComparisonBases["worktrees"]; residue?: string[] },
 ): HiddenGitignoreObservation {
-  const hidden = tryRead("hiddenGitignores", () => boardHiddenGitignores(place.path, place.namedPlace.path, readReleaseRecord()));
+  const hidden = tryRead("hiddenGitignores", () => {
+    const { worktrees, residue } = readReleaseRecord();
+    return boardHiddenGitignores(place.path, { worktrees, objectsFrom: place.namedPlace.path }, residue);
+  });
   if (hidden.ok) return { paths: hidden.value };
   return { reason: hideTaskCheckoutLocations(db, taskId, hidden.reason instanceof Error ? hidden.reason.message : String(hidden.reason)) };
 }

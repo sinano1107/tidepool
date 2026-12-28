@@ -289,7 +289,7 @@ it("親の ignore の規則が読めなければ、どれにも当たらない�
   git(mod, "init", "--quiet");
   const rules = join(path, ".gitignore");
   writeFileSync(rules, "*.log\n");
-  const take = () => boardWriteNestedTrees(path, [{ path: "", head }], ["mod"], path, Date.now() + 60_000, (_tree, _gitDir, repos) => repos, new CopyBudget());
+  const take = () => boardWriteNestedTrees(path, comparisonInput(path, head), ["mod"], Date.now() + 60_000, (_tree, _gitDir, repos) => repos, new CopyBudget());
   expect(take()).toEqual(["mod"]);
 
   chmodSync(rules, 0o000);
