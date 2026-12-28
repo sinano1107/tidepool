@@ -1,5 +1,7 @@
 # merge は CI が試した head と保護ブランチの組に固定し、保護ブランチが進んでいれば取り込んで CI を走らせ直す
 
+**Status 追記: 決定4 の「走らせ直しの間も、決定1 を満たす別の PR は待たせずに merge する」は置き換わる —— 走らせ直しの順番を持つ PR がある間、盤面は同じ workspace の別の PR を無人では merge しない。先に merge する形は、新しい PR が続く限り、走らせ直した PR を何度でも古くし、1つの PR が merge に届く保証が無かった。決定4 が書くとおり、どちらを先にしても CI の総量は変わらないので、順番を守る側を選ぶ。代償は、新しい PR が走らせ直しの1周を待つこと。順番を空ける条件は変わらず、空けば待っていた PR は組が新しいまま merge される。人間の `merge` 回答と直接 commit は待たせないので、それらによる走らせ直しは残る(2026-12-28)。**
+
 2026-12-26 の triage(issue #4625)で決定。[ADR 0231](0231-a-merge-is-pinned-to-the-head-whose-ci-was-read-and-a-pr-with-content-left-behind-is-not-merged.md) 決定1 は、merge を CI を読んだ head に固定した。しかし PR の CI が試すのは、head と、run を始めた時点の
 保護ブランチの組である。盤面は後者が動いても気づかず、行の上で衝突しない PR の組み合わせが、どれも緑のまま保護ブランチを赤くする(#4621)。
 保護ブランチが赤い間は CI の赤い PR が全部待つ([ADR 0516](0516-a-red-ci-on-the-boards-pr-is-rerun-once-checked-against-main-and-then-repaired-by-the-roots-executor-at-most-twice.md) 決定3)ので、無人で回す盤面はそこで止まる。頻度と費用の測定は #4625 に置く。
