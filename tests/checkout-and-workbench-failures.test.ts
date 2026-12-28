@@ -219,6 +219,18 @@ it("引き直しが作業台の中の git の道具の失敗で落ちれば、�
   expect(git(b.workbench, "rev-parse", "board/main")).not.toBe(commit);
 });
 
+// The reads of the board's copy are shared with the release of a task checkout, which alone gives their failures a type (ADR 0433 決定3)
+it("取り込みが盤面の写しに撃つ git の失敗で落ちれば、作業台を task の checkout と呼ばずに git の失敗を言う", async () => {
+  const b = await openedWorkbench("copy-git");
+  b.commit();
+  await failGit("read-tree", BROKEN);
+
+  const refused = await b.takeIn().catch((error: Error) => error);
+
+  expect((refused as Error).message).toContain(BROKEN);
+  expect((refused as Error).message).not.toContain("task checkout");
+});
+
 it.each(
   [
     registryStop(),

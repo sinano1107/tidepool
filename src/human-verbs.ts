@@ -1276,7 +1276,8 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         const unlessNamed = (taskId: string) => (taskId === task_id ? "stop" : { set_aside: true } as const);
         // 同 Status 追記: 「直した」という確認ではなく「直っていなくても再開する」という判断なので、確かめるものが無い。停止の間に写しの上限を超えた解放だけは
         // 済ませる —— 残したまま停止が閉じると、次の poll が名前の場所の故障に数える(ADR 0369 決定4)。確認として返すので、回答の書き込みと同じ同期区間で
-        // 走り、間に届く解放が無い(ADR 0343 決定1)。やり直しが投げても回答は拒まない —— 残った解放は、その poll が Quarantine に載せる
+        // 走り、間に届く解放が無い(ADR 0343 決定1)。やり直しが投げても回答は拒まない —— 解放を記録する前に
+        // 落ちた分は、その poll が Quarantine に載せる。記録した後なら負った解放は残らず、checkout は `redoReleasesOverLimit` が消している
         if (task_id === undefined && answer === RESUME_PICKUP) {
           return () => {
             try {

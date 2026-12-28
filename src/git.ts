@@ -233,33 +233,20 @@ export function withBoardGit<T>(cwd: string, use: (view: View, gitDir: string) =
   return viewWith(run, cwd, use, objectsFrom);
 }
 
+/** ADR 0433 決定3: how a caller types what a step on the board's copy of the worker's tip threw —— only the release does; the gates and the
+ *  workbench take it as thrown. */
+export type CopyStep = <T>(step: () => T) => T;
+export const asThrown: CopyStep = (step) => step();
+
 /** ADR 0357 決定1: the board's view over a worker's tree runs every call through the bounded runner. */
 function withWorkerTreeGit<T>(cwd: string, use: (view: View, gitDir: string) => T, objectsFrom = cwd, deadline?: number): T {
   return viewWith((dir, args, env, input) => runOnWorkerTree(dir, args, env, input, deadline), cwd, use, objectsFrom);
 }
 
-/** ADR 0433 決定3: the same view over the board's copy of the worker's tip, where a failure belongs to the worker's checkout or the host, never to
- *  the named place. */
-function withTipCopyView<T>(cwd: string, use: (view: View) => T, tipCopy: string, deadline?: number): T {
-  try {
-    return withWorkerTreeGit(cwd, use, tipCopy, deadline);
-  } catch (cause) {
-    throw stageFailure(cwd, tmpdir(), cause);
-  }
-}
-
-function viewWith<T>(runner: Runner, cwd: string, use: (view: View, gitDir: string, raw: RawView) => T, objectsFrom: string, mode: "view" | "stage" = "view"): T {
+function viewWith<T>(runner: Runner, cwd: string, use: (view: View, gitDir: string, raw: RawView) => T, objectsFrom: string, mode: "view" | "stage" = "view", onCopy: CopyStep = asThrown): T {
   const stage = mode === "stage";
-  const inspect = (...args: string[]) => {
-    try {
-      return git(objectsFrom, "rev-parse", ...args);
-    } catch (cause) {
-      // ADR 0433 決定3: the stage reads the board's copy, not the named place
-      throw stage ? stageFailure(cwd, objectsFrom, cause) : cause;
-    }
-  };
-  const format = inspect("--show-object-format");
-  const objects = inspect("--path-format=absolute", "--git-path", "objects");
+  const format = onCopy(() => git(objectsFrom, "rev-parse", "--show-object-format"));
+  const objects = onCopy(() => git(objectsFrom, "rev-parse", "--path-format=absolute", "--git-path", "objects"));
   // ADR 0412 決定2(#3814): stage は worker の worktree と盤面の写しだけを読む —— 写しが名前の場所を借りていれば盤面の不変条件の破れで、型を付けない
   if (stage && existsSync(join(objects, "info", "alternates"))) {
     throw new Error(`the board cannot stage ${cwd}: the repo it stages over (${objectsFrom}) borrows other objects through objects/info/alternates`);
@@ -517,10 +504,16 @@ const nestedRepoCandidates = (view: View, cwd: string, headLines: string[]): str
 
 /** ADR 0494 決定1: 盤面の view で読む `head` の上の、記録が持てない入れ子の repo の候補(`nestedRepoCandidates`)。 */
 export function boardViewNestedRepos(cwd: string, head: string | undefined, objectsFrom: string, deadline?: number): string[] {
-  // ADR 0356 決定2: 落ちれば boardWriteTree の同じ列挙と同じ型になる
-  return withTipCopyView(cwd, (view) => {
+  return withWorkerTreeGit(cwd, (view) => {
     if (head !== undefined) seedViewIndex(view, head);
-    return nestedRepoCandidates(view, cwd, head === undefined ? [] : view(["ls-tree", "-r", "-z", head]).split("\0"));
+    const lines = head === undefined ? [] : view(["ls-tree", "-r", "-z", head]).split("\0");
+    try {
+      return nestedRepoCandidates(view, cwd, lines);
+    } catch (cause) {
+      if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
+      // ADR 0356 決定2: boardWriteTree の同じ列挙の失敗と同じく、盤面が信じない checkout が読めない(worker が直せる)
+      throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    }
   }, objectsFrom, deadline);
 }
 
@@ -696,7 +689,7 @@ function noFreeSpace(dir: string): boolean {
  *  out but not handed over (the boundary of ADR 0494), and linked worktrees among them are the caller's to tell apart. ADR 0491 決定4: the tree may hold
  *  gitlinks a nested repo in the worktree added —— each caller's `use` judges them while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
  *  untyped Error before the worktree is read —— borrow the named place's objects inside `use`, after the stage. */
-export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[], budget: CopyBudget): T {
+export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[], budget: CopyBudget, onCopy?: CopyStep): T {
   return viewWith(runOnWorkerTree, cwd, (view, gitDir, raw) => {
     let tree: string;
     let nested: string[];
@@ -722,7 +715,7 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       throw stageFailure(cwd, gitDir, cause);
     }
     return use(tree, gitDir, nested);
-  }, objectsFrom, "stage");
+  }, objectsFrom, "stage", onCopy);
 }
 
 /** ADR 0357 決定1: 1つの `deadline` の中で worker の tree に撃つ runner。`strict` が当たる git は stderr の警告を失敗にする —— check-ignore は
@@ -757,7 +750,7 @@ const worktreeEnv = (checkout: string, worktree: string) => ({ GIT_WORK_TREE: jo
 /** stage の失敗の型: 上限超過と型の付いた失敗はそのまま、容量切れは host の失敗、それ以外は checkout が読めない(worker が直せる)。 */
 function stageFailure(cwd: string, gitDir: string, cause: unknown): unknown {
   if (cause instanceof GitOutOfSpaceError) return stagingHostError(cause);
-  if ([WorkerTreeGitTimeoutError, CheckoutUnreadableError, WorktreeStatusError, CheckoutHostError].some((type) => cause instanceof type)) return cause;
+  if (cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutUnreadableError || cause instanceof CheckoutHostError) return cause;
   if (outOfSpace(gitDir, cause)) return stagingHostError(cause);
   return new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
 }
@@ -778,6 +771,7 @@ export function boardWriteNestedTrees<T>(
   use: (tree: string, gitDir: string, repos: string[]) => T,
   budget: CopyBudget,
   fallback?: { recorded: RecordedParent; isLinkedWorktree: (path: string) => boolean; reportedExclusions: string[]; boardOnlyPaths: string[] },
+  onCopy?: CopyStep,
 ): T {
   const bounded = boundedRunner(deadline, (args) => subcommandOf(args) === "check-ignore");
   return viewWith(bounded, checkout, (view, gitDir) => {
@@ -855,7 +849,7 @@ export function boardWriteNestedTrees<T>(
       throw stageFailure(checkout, gitDir, cause);
     }
     return use(tree, gitDir, repos);
-  }, objectsFrom, "stage");
+  }, objectsFrom, "stage", onCopy);
 }
 
 /** ADR 0485 決定1 / ADR 0509 決定1・3: worktree の file と symlink を空の index から stage する。worker の `.git` は開かず、
@@ -869,6 +863,7 @@ export function boardWriteWorktree<T>(
   use: (tree: string, gitDir: string, paths: { excluded: string[]; nested: string[] }) => T,
   { boardOnlyPaths, isLinkedWorktree }: { boardOnlyPaths: string[]; isLinkedWorktree: (path: string) => boolean },
   budget: CopyBudget,
+  onCopy?: CopyStep,
 ): T {
   // ADR 0509 決定1: 1段目の stage(`add -A`)は読めない規則を規則なしとして読む —— 2段目の一番上の階層も同じ判定(#4743 は入れ子だけを止める)
   const bounded = boundedRunner(deadline);
@@ -909,7 +904,7 @@ export function boardWriteWorktree<T>(
       throw stageFailure(checkout, gitDir, cause);
     }
     return use(tree, gitDir, paths);
-  }, objectsFrom, "stage");
+  }, objectsFrom, "stage", onCopy);
 }
 
 /** ADR 0509 決定2・3: gitfile の指し先を Git に開かせず、Git の列挙から欠ける FIFO なども名指す。入れ子は `dir/` で返す。 */
@@ -1139,7 +1134,7 @@ export class WorktreeStatusError extends Error {
  *  objects. Nothing runs in the worker's repo, so its real index is not read, and the view excludes nested repos (ADR 0365 決定3): a
  *  submodule counts by its recorded gitlink. */
 export function boardViewStatus(cwd: string, head: string, objectsFrom: string, exclude: string[] = []): WorktreeChange[] {
-  return withTipCopyView(cwd, (view) => {
+  return withWorkerTreeGit(cwd, (view) => {
     seedViewIndex(view, head);
     const gitlinks = baseGitlinks(cwd, [{ path: "", head }], treeEntries(view));
     try {
@@ -1149,7 +1144,7 @@ export function boardViewStatus(cwd: string, head: string, objectsFrom: string, 
       return porcelainChanges(view(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty", "--", ...viewPathspecs([...exclude, ...nested])]));
     } catch (cause) {
       if (cause instanceof WorkerTreeGitTimeoutError) throw cause; // ADR 0357 決定3: 上限超過は観測の失敗ではない
-      // ADR 0359 決定3: 盤面の写しから index を作る段の失敗と、worker の worktree を観測する段の失敗を分ける
+      // ADR 0359 決定3: 盤面の記録から index を作る段の失敗と、worker の worktree を観測する段の失敗を分ける
       throw new WorktreeStatusError(cause instanceof Error ? cause.message : String(cause), { cause });
     }
   }, objectsFrom);

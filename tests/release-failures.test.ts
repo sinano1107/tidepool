@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { markNamedPlace } from "../src/belonging-mark.js";
@@ -6,6 +6,7 @@ import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventKind, keptWorktreeRef, listEvents } from "../src/events.js";
 import { CheckoutHostError, CheckoutUnreadableError, CopyBudget, CopyOverLimitError, GitToolError } from "../src/git.js";
 import { RemoteSideError } from "../src/github-auth.js";
+import type { InstructionVersion } from "../src/instruction-files.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { openAllotmentStop } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -20,18 +21,14 @@ import {
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
+import { interceptGit } from "./carried-verification-fixture.js";
 import { beforeRead, commitWork, completeAsEarlierVersion, completedInterviewRoot, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, seedTaskBranch, shimGit } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, loseTaskBranch, worktreeSetAsides } from "./kept-work-fixture.js";
+import { tempDir } from "./temp-dir.js";
 
 // Where the teardown's release sends each kind of failure, for the cells of the failure table (ADR 0522) no other test covers. The teardown
-// makes a failed teardown of what the release throws (tests/failed-teardown.test.ts).
-
-const stagingGate = vi.hoisted(() => ({ copyBorrows: false }));
-vi.mock("node:fs", async (importOriginal) => {
-  const fs = await importOriginal<typeof import("node:fs")>();
-  const existsSync = ((path: string) => (stagingGate.copyBorrows && String(path).endsWith("/objects/info/alternates")) || fs.existsSync(path)) as typeof fs.existsSync;
-  return { ...fs, default: { ...fs, existsSync }, existsSync };
-});
+// makes a failed teardown of what the release throws, and accepting it runs the release again ("an untyped release error names the checkout" in
+// tests/task-checkout-path-hidden.test.ts).
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -107,6 +104,22 @@ function thrownBy(run: () => void): unknown {
   } catch (error) {
     return error;
   }
+}
+
+/** A failure met while the release reads `kind`: the named place's side stops the workspace, a board bug is thrown, and neither carries anything. */
+function expectOwedOrThrown(scene: Scene, kind: EventKind, release: () => void): void {
+  const { db } = scene;
+  for (const failure of [NAMED_PLACE, GIT_TOOL]) {
+    thenTakenBack(db, () => {
+      failRead(db, kind, failure);
+      release();
+      expectOwed(scene, failure.message);
+    });
+  }
+  thenTakenBack(db, () => {
+    failRead(db, kind, BUG);
+    expectThrown(scene, BUG, release);
+  });
 }
 
 function expectNothingCarried(scene: Scene, reason: string): void {
@@ -194,11 +207,12 @@ function expectRedone({ db, named, task, place }: Scene, release: () => void): v
 
 // ADR 0412 決定2, ADR 0433 決定2・6: a broken invariant and a refused write of the board's own record say nothing about the named place
 it.each([
-  ["盤面の写しが objects を借りていて stage の門に落ちた", "borrows other objects through objects/info/alternates", () => {
-    stagingGate.copyBorrows = true;
-    return () => { stagingGate.copyBorrows = false; };
+  // the board reads the tree of the checkout's HEAD in its copy right before it stages over that copy
+  ["盤面の写しが objects を借りていて stage の門に落ちた", "borrows other objects through objects/info/alternates", async ({ named, place }: Scene) => {
+    await interceptGit(`case "$PWD: $*" in *tidepool-untrusted-tip-*"--verify ${git(place.path, "rev-parse", "HEAD")}^{tree}") mkdir -p objects/info; echo '${join(named.path, ".git", "objects")}' > objects/info/alternates;; esac`);
+    return () => { vi.unstubAllEnvs(); };
   }],
-  ["盤面の DB が解放の記録を拒んだ", "the board refused the record", (db: Db) => {
+  ["盤面の DB が解放の記録を拒んだ", "the board refused the record", async ({ db }: Scene) => {
     db.exec("CREATE TRIGGER refuse_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_released' BEGIN SELECT RAISE(ABORT, 'the board refused the record'); END");
     return () => { db.exec("DROP TRIGGER refuse_release"); };
   }],
@@ -207,8 +221,8 @@ it.each([
   const { db, named, task, place } = scene;
   writeFileSync(join(place.path, "wip.txt"), "in progress\n");
   const release = () => releaseWorkspace(db, place, task, NOW);
-  const repair = arrange(db);
-  onTestFinished(() => { stagingGate.copyBorrows = false; });
+  const repair = await arrange(scene);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
 
   expect(thrownBy(release)).toMatchObject({ message: expect.stringContaining(says) });
 
@@ -262,18 +276,7 @@ it("門を通った完了の解放が、checkout を読む途中で落ちれば�
   const { db, task, place } = picked;
   const scene = { ...picked, task: completeOnTaskBranch(db, task, "deckhand", NOW) };
 
-  const release = () => releaseWorkspace(db, place, scene.task, NOW, false, undefined, undefined, true);
-  for (const failure of [NAMED_PLACE, GIT_TOOL]) {
-    thenTakenBack(db, () => {
-      failRead(db, "review_instruction_replacement", failure);
-      release();
-      expectOwed(scene, failure.message);
-    });
-  }
-  thenTakenBack(db, () => {
-    failRead(db, "review_instruction_replacement", BUG);
-    expectThrown(scene, BUG, release);
-  });
+  expectOwedOrThrown(scene, "review_instruction_replacement", () => releaseWorkspace(db, place, scene.task, NOW, false, undefined, undefined, true));
 });
 
 it("門を通った完了の解放が写しを作る一時 dir を持てなければ、「読めない」観測を残して checkout を消し、workspace の Quarantine にしない(ADR 0485 決定1)", async () => {
@@ -311,7 +314,7 @@ it("門の無い完了の解放は、起点の全部を取る段が host の失�
   expect(existsSync(place.path)).toBe(false);
 });
 
-// ADR 0373 決定12: a value that changed outside the board is a moved ref, a missing one too
+// ADR 0369 決定3・7: the release confirms that the task branch holds the tip the gate recorded, and a branch that is gone does not
 it("門を通った完了の記録の tip を持つはずの task/<id> が無ければ、動いた ref として workspace の Quarantine になる", async () => {
   const picked = await pickedUp("release-task-ref-missing");
   const { db, named, task, place } = picked;
@@ -323,11 +326,22 @@ it("門を通った完了の記録の tip を持つはずの task/<id> が無け
   expectOwed(picked, `now: absent refs/heads/task/${task.id}`);
 });
 
+/** Records that the board replaced the instruction files of the checkout with `versions`, so the release compares it with that tree. */
+function replaceInstructions({ db, task, place }: Scene, versions: InstructionVersion[]): void {
+  const tip = git(place.path, "rev-parse", "HEAD");
+  appendEvent(db, { taskId: task.id, actorId: "board", origin: "board", payload: { kind: "review_instruction_replacement", checkout: place.path, tip, versions }, at: NOW });
+}
+
 // ADR 0433 決定3: the board's copy of the worker's tip is not the named place
-it.each([["盤面が隠す設定の読み", "-- .claude"], ["比べる index の用意", "read-tree"]])("門を通った完了の解放が、盤面の写しに撃つ git(%s)で落ちれば、「読めない」観測を残して checkout を消し、workspace の Quarantine にしない", async (_, argument) => {
+it.each([
+  ["盤面が隠す設定の読み", "-- .claude", false],
+  ["比べる index の用意", "read-tree", false],
+  ["盤面が置き換えた指示の tree の用意", "-m instruction replacement", true],
+])("門を通った完了の解放が、盤面の写しに撃つ git(%s)で落ちれば、「読めない」観測を残して checkout を消し、workspace の Quarantine にしない", async (_, argument, replaced) => {
   const picked = await pickedUp("release-copy-git-completed");
   const { db, named, task, place } = picked;
   const completed = completeOnTaskBranch(db, task, "deckhand", NOW);
+  if (replaced) replaceInstructions(picked, []);
   await shimGit({ fails: [argument, "fatal: the copy is broken"] });
 
   releaseWorkspace(db, place, completed, NOW, false, undefined, undefined, true);
@@ -340,22 +354,49 @@ it.each([["盤面が隠す設定の読み", "-- .claude"], ["比べる index の
   expect(existsSync(place.path)).toBe(false);
 });
 
+// ADR 0433 決定5: only the view over the copy is made after the board read its place in the copy
+it("門を通った完了の解放が、写しを読む一時の dir を作れなければ、「読めない」観測を残して checkout を消し、workspace の Quarantine にしない", async () => {
+  const picked = await pickedUp("release-view-dir");
+  const { db, named, task, place } = picked;
+  const completed = completeOnTaskBranch(db, task, "deckhand", NOW);
+  // the release's first view over the copy asks whether the worktree still holds what the board wrote there
+  writeFileSync(join(place.path, "NOTES.md"), "notes\n");
+  const written = [{ path: "NOTES.md", blob: "0".repeat(40) }];
+  appendEvent(db, { taskId: task.id, actorId: "board", origin: "board", payload: { kind: "worker_withheld_sections", checkout: place.path, declaration: null, sections: [], written }, at: NOW });
+  const tmp = join(await tempDir("tidepool-tmp-"), "tmp");
+  symlinkSync(await tempDir("tidepool-tmp-target-"), tmp);
+  await interceptGit(`case "$PWD: $*" in *tidepool-untrusted-tip-*"--git-path objects") rm -f '${tmp}';; esac`);
+  vi.stubEnv("TMPDIR", tmp);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+
+  releaseWorkspace(db, place, completed, NOW, false, undefined, undefined, true);
+
+  expect(checkoutEvents(picked)).toEqual([
+    { kind: "task_checkout_written_after_completion", path: place.path, observation: "unreadable", reason: expect.stringContaining("tidepool-git-view-") },
+    expect.objectContaining({ kind: "task_checkout_released" }),
+  ]);
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+});
+
+// ADR 0433 決定2: the record does not hold the versions the board wrote
+it("門を通った完了の解放が、写しを読む手の中で盤面のバグに当たれば、「読めない」観測にせずに呼び手へ投げ、checkout を残す", async () => {
+  const picked = await pickedUp("release-copy-bug");
+  const { db, named, task, place } = picked;
+  const completed = completeOnTaskBranch(db, task, "deckhand", NOW);
+  replaceInstructions(picked, null as never);
+
+  expect(thrownBy(() => releaseWorkspace(db, place, completed, NOW, false, undefined, undefined, true))).toBeInstanceOf(TypeError);
+
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  expectNothingCarried(picked, "TypeError");
+});
+
 // ADR 0463 決定2
 it("read-only の解放は、checkout を読む途中の失敗のうち、名前の場所の側の失敗は workspace の Quarantine にし、盤面のバグは呼び手へ投げ、どちらも残り物にしない", async () => {
   const scene = await pickedUp("release-read-only-failure", "review");
   const { db, task, place } = scene;
 
-  for (const failure of [NAMED_PLACE, GIT_TOOL]) {
-    thenTakenBack(db, () => {
-      failRead(db, "review_instruction_replacement", failure);
-      releaseWorkspace(db, place, task, NOW);
-      expectOwed(scene, failure.message);
-    });
-  }
-  thenTakenBack(db, () => {
-    failRead(db, "review_instruction_replacement", BUG);
-    expectThrown(scene, BUG, () => releaseWorkspace(db, place, task, NOW));
-  });
+  expectOwedOrThrown(scene, "review_instruction_replacement", () => releaseWorkspace(db, place, task, NOW));
 });
 
 it.each([["上限を超える写し", OVER_LIMIT], ["host の失敗", HOST]])("read-only の解放は、checkout を読む途中の%sを「読めない」残り物として記録して checkout を消す", async (_, failure) => {
@@ -388,17 +429,7 @@ it("ブランチ外の作業の取り置きが落ちれば、task の失敗に�
   const scene = await beyondBranch("release-keep-failure");
   const { db, named, task, place } = scene;
 
-  for (const failure of [NAMED_PLACE, GIT_TOOL]) {
-    thenTakenBack(db, () => {
-      failRead(db, "worker_spawned", failure);
-      releaseWorkspace(db, place, task, NOW);
-      expectOwed(scene, failure.message);
-    });
-  }
-  thenTakenBack(db, () => {
-    failRead(db, "worker_spawned", BUG);
-    expectThrown(scene, BUG, () => releaseWorkspace(db, place, task, NOW));
-  });
+  expectOwedOrThrown(scene, "worker_spawned", () => releaseWorkspace(db, place, task, NOW));
 
   const objects = join(named.path, ".git", "objects");
   chmodSync(objects, 0o555);
@@ -422,15 +453,25 @@ it.each([new CheckoutUnreadableError("bad origin"), HOST])("a failed set-aside b
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
+const headOf = ({ place }: Scene) => git(place.path, "rev-parse", "HEAD");
+const BREAK = "echo 'fatal: the copy is broken' >&2; exit 128";
+/** Shell lines for `interceptGit`: run `then` for a git call with `argument` in the board's copy of the worker's tip, or in a view over it. */
+const whenGit = (argument: string, then: string) => `case "$PWD: $* " in *tidepool-untrusted-tip-*" ${argument} "*|*tidepool-git-view-*" ${argument} "*) ${then};; esac`;
+
 // ADR 0433 決定3, ADR 0485 決定1
 it.each([
-  ["HEAD の tree の読み", ({ place }: Scene) => `--verify ${git(place.path, "rev-parse", "HEAD")}^{tree}`, false],
-  ["取り置きの ref の書き込み", ({ db, task, place }: Scene) => `update-ref refs/board/kept/${task.id}/${checkoutPickup(db, task.id, place.path)}/0`, true],
-] as const)("未決着の解放が、盤面の写しに撃つ git(%s)で落ちれば、workspace の Quarantine にせずに worktree を取り置いて checkout を消す", async (_, argument, beyond) => {
+  ["名前の場所の tip が在るかの読み", ({ named }: Scene) => whenGit("cat-file --batch-check", `in=$(mktemp); cat > "$in"; [ "$(cat "$in")" = ${git(named.path, "rev-parse", "main")} ] && { ${BREAK}; }; exec < "$in"`), false],
+  ["入れ子の repo の列挙", (scene: Scene) => whenGit(`ls-tree -r -z ${headOf(scene)}`, BREAK), false],
+  ["HEAD の tree の読み", (scene: Scene) => whenGit(`--verify ${headOf(scene)}^{tree}`, BREAK), false],
+  // the stage reads where the copy keeps its objects right after the tree of HEAD
+  ["stage が借りる写しの読み", (scene: Scene) => `${whenGit(`--verify ${headOf(scene)}^{tree}`, "touch stage-next")}\n${whenGit("rev-parse --show-object-format", `[ -e stage-next ] && { ${BREAK}; }`)}`, false],
+  ["取り置きの ref の書き込み", ({ db, task, place }: Scene) => whenGit(`update-ref refs/board/kept/${task.id}/${checkoutPickup(db, task.id, place.path)}/0`, BREAK), true],
+] as const)("未決着の解放が、盤面の写しに撃つ git(%s)で落ちれば、workspace の Quarantine にせずに worktree を取り置いて checkout を消す", async (_, intercept, beyond) => {
   const scene = beyond ? await beyondBranch("release-copy-git") : await pickedUp("release-copy-git");
   const { db, named, task, place } = scene;
   commitWork(place.path, "work.txt", "work\n");
-  await shimGit({ fails: [argument(scene), "fatal: the copy is broken"] });
+  await interceptGit(intercept(scene));
+  onTestFinished(() => { vi.unstubAllEnvs(); });
 
   releaseWorkspace(db, place, task, NOW);
 
@@ -486,26 +527,41 @@ it.each([["cancel 済みの task ", true], ["「この task を走らせない�
 // ADR 0485 決定1・2
 it("worktree の取り置きが落ちれば、checkout を持たずに、名前の場所の側の失敗は workspace の Quarantine になり、型の無い失敗は呼び手へ投げる", async () => {
   const scene = await pickedUp("release-set-aside-failure");
-  const { db, task, place } = scene;
+  const { db, named, task, place } = scene;
   rmSync(join(place.path, ".git"), { recursive: true });
 
-  for (const failure of [NAMED_PLACE, GIT_TOOL]) {
-    thenTakenBack(db, () => {
-      failRead(db, "worker_spawned", failure);
-      releaseWorkspace(db, place, task, NOW);
-      expectOwed(scene, failure.message);
-    });
-  }
+  expectOwedOrThrown(scene, "worker_spawned", () => releaseWorkspace(db, place, task, NOW));
+
+  await interceptGit(`case "$PWD: $*" in "${realpathSync(named.path)}: "*"--git-path objects") echo "$PWD/no-objects"; exit 0;; esac`);
   thenTakenBack(db, () => {
-    failRead(db, "worker_spawned", BUG);
-    expectThrown(scene, BUG, () => releaseWorkspace(db, place, task, NOW));
+    releaseWorkspace(db, place, task, NOW);
+    expectOwed(scene, "no-objects");
   });
+  vi.unstubAllEnvs();
 
   await shimGit({ fails: ["ls-tree -r -z", "fatal: not a tree object"] });
   thenTakenBack(db, () => {
     releaseWorkspace(db, place, task, NOW);
     expectOwed(scene, "fatal: not a tree object");
   });
+});
+
+// ADR 0433 決定3, ADR 0485 決定2: the repo the set-aside stages over is the board's own
+it.each([["worktree", 1], ["入れ子の repo の worktree", 2]])("worktree の取り置きが、%sの stage が借りる盤面の repo を読めずに落ちれば、workspace の Quarantine にせずに checkout を盤面が持つ", async (_, nth) => {
+  const { db, named, task, place } = await pickedUp("release-set-aside-copy-git");
+  const nested = join(place.path, "nested");
+  mkdirSync(nested);
+  git(nested, "init", "--quiet");
+  writeFileSync(join(nested, "inner.txt"), "inner\n");
+  rmSync(join(place.path, ".git"), { recursive: true });
+  await interceptGit(`case "$PWD: $*" in *tidepool-worktree-aside-*"rev-parse --show-object-format") echo >> ../reads; [ $(wc -l < ../reads) -eq ${nth} ] && { ${BREAK}; };; esac`);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  expect(heldEvents(db, task.id)).toHaveLength(1);
+  expect(keptQuestions(db, task.id)[0]!.purpose).toContain("fatal: the copy is broken");
 });
 
 // ADR 0433 決定4: only a repair of the ref at the place lets the release go on
@@ -612,17 +668,7 @@ it("失われたタスクブランチの解放は、名前の場所の側の失�
   const { db, named, place, task } = scene;
   loseTaskBranch(db, named, scene.task.id, NOW);
 
-  for (const failure of [NAMED_PLACE, GIT_TOOL]) {
-    thenTakenBack(db, () => {
-      failRead(db, "task_checkout_beyond_branch_kept", failure);
-      releaseWorkspace(db, place, task, NOW);
-      expectOwed(scene, failure.message);
-    });
-  }
-  thenTakenBack(db, () => {
-    failRead(db, "task_checkout_beyond_branch_kept", BUG);
-    expectThrown(scene, BUG, () => releaseWorkspace(db, place, task, NOW));
-  });
+  expectOwedOrThrown(scene, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
 });
 
 // The release asks whether the named place still has what the board gave the checkout. ADR 0485 決定1: a host failure there is one of the carry's steps

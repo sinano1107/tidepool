@@ -838,6 +838,20 @@ it.each(["restore the baseline", GIVE_UP])("remote-backed: `%s` は origin が�
   db.close();
 });
 
+it("失われた commit を読む git が disk の満杯で落ちても、`restore the baseline` は T3 で拒み、何も書かない(ADR 0409 決定4、text T3)", async () => {
+  const { ws, db, question } = await quarantinedWorkspace("lost-presence-disk-full");
+  const lost = loseRef(db, ws, "refs/heads/gone");
+  const [refsBefore, comparisonBefore] = [refsOf(ws), await nextComparison(db, ws)];
+  const path = process.env.PATH;
+  await shimGit({ fails: ["cat-file --batch-check", "fatal: write error: No space left on device"] });
+
+  await expect(answer(db, ws, "restore the baseline")).rejects.toThrow(cannotTell(lost, ws.path));
+
+  process.env.PATH = path;
+  await expectNothingWritten(db, ws, question, refsBefore, comparisonBefore);
+  db.close();
+});
+
 // #3607 の再現: origin が sha を持ったまま fetch だけが stall すると、2度の probe が通って give-up が受理されていた
 it.each(["restore the baseline", GIVE_UP])("remote-backed: origin が持つ sha の fetch だけが stall した `%s` は T2 で拒み、`ls-remote` を撃たず、何も書かず、失われたと数えない(ADR 0409 決定1・3、text T2)", async (text) => {
   const { ws, db, question } = await quarantinedWorkspace("lost-fetch-stalls", true);

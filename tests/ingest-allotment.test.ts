@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { markNamedPlace } from "../src/belonging-mark.js";
 import { enumerateHostSkills } from "../src/claude-worker.js";
@@ -9,7 +9,7 @@ import { CodexWorker } from "../src/codex-worker.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { codexLedgerPath } from "../src/subagent-ledger.js";
 import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, recordingSpawn, withHealthyUsage } from "./fakes.js";
-import { api, type BootOptions, bootClaudeOn, bootTidepool, callAsTask, checkoutOf, claudeSpawnOf, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, type BootOptions, bootClaudeOn, bootTidepool, callAsTask, checkoutOf, claudeSpawnOf, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, shimGit, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -371,13 +371,11 @@ it("メモリの停止への「この task を走らせない」は、作業も�
   expect(failure.purpose).toContain("2 MiB of work copied out of the task checkout");
 });
 
-it.each([
-  ["まだ収まらない作業は盤面が持つ", false],
-  ["収まるようになった作業は task branch へ運ぶ", true],
-] as const)("Board call の停止が開いている間に終わった session の作業が上限を超えれば、「pickup を再開する」は取り分を検査せずに受理され、%s —— 名前の場所は隔離されない", async (_what, fits) => {
+/** Board call が立てた停止が開いている間に、上限を超える作業を残して session が終わった盤面 —— 停止は task を名指さない。 */
+async function overLimitUnderBoardCallStop() {
   const recorder = recordingSpawn();
   const runtime = new FakeContainerRuntime(recorder.spawn);
-  const { task, checkout, onBranch } = await bigWork({ commit: true }, { containerRuntime: runtime, hostSkills: enumerateHostSkills });
+  const work = await bigWork({ commit: true }, { containerRuntime: runtime, hostSkills: enumerateHostSkills });
   fsHook.free = SMALL_TMP;
   const pending = api(t.baseUrl, "GET", "/api/skills");
   await vi.waitFor(() => expect(recorder.calls).toHaveLength(1));
@@ -386,9 +384,17 @@ it.each([
   await pending;
   await vi.waitFor(async () => expect(await open()).toHaveLength(1));
   const [stop] = await open();
-  t.worker.exitWith(task.id, { ...QUIET_EXIT });
+  t.worker.exitWith(work.task.id, { ...QUIET_EXIT });
   await vi.waitFor(async () => expect(await open()).toHaveLength(2), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
   await released();
+  return { ...work, stop };
+}
+
+it.each([
+  ["まだ収まらない作業は盤面が持つ", false],
+  ["収まるようになった作業は task branch へ運ぶ", true],
+] as const)("Board call の停止が開いている間に終わった session の作業が上限を超えれば、「pickup を再開する」は取り分を検査せずに受理され、%s —— 名前の場所は隔離されない", async (_what, fits) => {
+  const { task, checkout, onBranch, stop } = await overLimitUnderBoardCallStop();
   await t.clock.advance(HOUR); // 停止が名指さない解放も、poll は名前の場所の Quarantine に変えない
   expect((await open()).filter((q) => q.question_quarantine_kind).map((q) => q.id)).toEqual([stop.id]);
 
@@ -406,6 +412,47 @@ it.each([
     expect(existsSync(join(checkout, "big.bin"))).toBe(true);
   }
   expect((await open()).filter((q) => q.question_quarantine_kind)).toEqual([]);
+});
+
+/** 解放を記録した後の ref の比較だけを、disk の満杯で落とす。返り値で戻す。 */
+async function fillDiskAtTheComparison(workspace: { path: string }): Promise<() => void> {
+  const path = process.env.PATH;
+  await shimGit({ fails: ["symbolic-ref -q HEAD", "fatal: write error: No space left on device", realpathSync(workspace.path)] });
+  return () => { process.env.PATH = path; };
+}
+
+// 解放は記録済みで、もう一度答えてもやり直さない —— 撃ち直す後始末も無いので、checkout はこの回答が消す
+it.each([["消せれば残さず", true], ["消せなくても", false]])("「the limit was raised」がやり直す解放が、運び終えた後に disk の満杯で落ちれば、checkout は%s、回答は満杯を言って拒まれる", async (_, removable) => {
+  const { workspace, checkout, onBranch } = await tipOverLimit();
+  const [stop] = await open();
+  fsHook.free = undefined;
+  const repair = await fillDiskAtTheComparison(workspace);
+  if (!removable) chmodSync(dirname(checkout), 0o555);
+
+  const refused = await answer(stop, "the limit was raised");
+  repair();
+  if (!removable) chmodSync(dirname(checkout), 0o755);
+
+  expect(refused.status).toBe(409);
+  expect(refused.json.error).toContain("No space left on device");
+  expect(onBranch()).toBe(String(BIG.length));
+  expect(existsSync(checkout)).toBe(!removable);
+  expect((await answer(stop, "the limit was raised")).status).toBe(200);
+});
+
+it("「pickup を再開する」がやり直す解放が、運び終えた後に disk の満杯で落ちても、回答は通り、checkout は残らない", async () => {
+  const { workspace, checkout, onBranch, stop } = await overLimitUnderBoardCallStop();
+  fsHook.free = undefined;
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const repair = await fillDiskAtTheComparison(workspace);
+
+  const passed = await answer(stop, "resume pickup");
+  repair();
+
+  expect(passed.status).toBe(200);
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining("could not be redone"), expect.objectContaining({ message: expect.stringContaining("No space left on device") }));
+  expect(onBranch()).toBe(String(BIG.length));
+  expect(existsSync(checkout)).toBe(false);
 });
 
 it("解放の前に cancel された task の作業が上限を超えても停止は立たず、作業は盤面が持つ", async () => {
