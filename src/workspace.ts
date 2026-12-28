@@ -1159,7 +1159,7 @@ const noSharedHistoryWork = (forkSource: string, entries: UnhideableEntry[]) =>
  *  差分は読まない。fork 元を解けなければ(帰り先の無い系譜)解く手の失敗をそのまま投げる。ADR 0494 決定1: 4つ目の軸の入れ子の repo は
  *  worktree の読み `unrecordableNested` が答え、記録の軸が当たらなかったときだけ読む —— 門の無い解放は渡さない(入れ子の worktree は門が拒む entry
  *  でなく取り置きの別の項目で、解放はどの枝でも同じ読みで取り置く —— ADR 0494 決定3)。 */
-export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string, unrecordableNested?: () => string[]): EntryJudgement {
+function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string, unrecordableNested?: () => string[]): EntryJudgement {
   const shapes = unhideableEntries(named, tip);
   const { forkSource, start } = taskDiff(db, named, task, now, tip);
   const values = resolverValuesOf(db, task.id);
@@ -1187,7 +1187,7 @@ export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: 
 
 /** ADR 0482 決定6: 完了の門は、解き手の tip が pickup で記録した2つの値を祖先に持つことを要求する —— 片側を捨てた tip を返させない。門の無い
  *  解放は掛けない(進行中の merge の WIP は相手側を親に持たない)。解き手でなければ undefined。 */
-export function resolverTipRefusal(db: Db, named: WorkspaceConfig, taskId: string, tip: string): Refusal | undefined {
+function resolverTipRefusal(db: Db, named: WorkspaceConfig, taskId: string, tip: string): Refusal | undefined {
   const values = resolverValuesOf(db, taskId);
   const missing = values ? [values.target, values.counterpart].filter((value) => !isAncestor(named, value, tip)) : [];
   return missing.length > 0 ? { axis: "lacks_recorded_values", missing } : undefined;
@@ -1948,42 +1948,61 @@ export function acceptWorkerTip(db: Db, place: RunPlace, taskId: string, now: Da
   const branch = taskBranch(taskId);
   const verb = WORKER_TIP_VERB[reason];
   const pickupRefs = latestPickupBoardRefs(db, taskId);
-  const accepted = receiveAndWriteWorkerTip(db, place, taskId, now, reason, (read, old) => {
-    const { tip } = read;
-    if (reason === "completion_gate") {
-      // ADR 0462 決定3: 引き渡しには掛けていない(#5369)
-      if (old !== tip) refuseUnwrappedReferences(namedPlace, tip, old);
-      refuseWorkBeyondTaskBranch(place, read, branch, WORKER_TIP_VERB[reason]);
-    } else if (read.beyondBranch!.length > 0) {
-      throw new DomainError(`Put all work on ${branch} and close the merge before calling ${verb} again.\n${read.beyondBranch!.map((item) => `- ${describeBeyondBranch(item, branch)}`).join("\n")}`);
-    }
-    // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 差分の判定より先に掛ける(相手側を捨てた tip は、始点にある相手側の path を
-    // 消したと読まれ、人間しか書けない path の誤った拒否になる)
-    const lacking = resolverTipRefusal(db, namedPlace, taskId, tip);
-    if (lacking) throw new DomainError(describeRefusal(lacking, verb));
-    // ADR 0494 決定1: 入れ子の repo は門の status の読みより先に拒む —— 数えた path を status は読まない
-    const { refusal, judged, forkSource } = refusedEntries(db, namedPlace, getTask(db, taskId)!, () => now, tip, () => unrecordableNestedRepos(place, read));
-    if (refusal?.axis === "no_shared_history") {
-      // ADR 0424 決定1・2 / ADR 0411 決定1: 今の fork 元は checkout に無いことがある —— 最新の pickup が checkout に書いた始点へ積み直させ、
-      // 始点が無ければ worker に直す手が無いので回収へ落とす(DomainError でない throw)。解き手の始点は記録した2つの値から作るので、引き渡しは来ない
-      const start = pickupRefs.find(({ ref }) => ref === TASK_DIFF_START_REF)?.value;
-      if (start === undefined) throw new Error(`${refusalWording(refusal).fact}, and the latest pickup wrote no start of the task's changes into the task checkout to rebase onto`);
-      throw new DomainError(describeRefusal({ ...refusal, start }, verb));
-    }
-    if (refusal) throw new DomainError(describeRefusal(refusal, verb));
-    if (reason === "conflict_handoff") {
-      const { untrusted } = judgeIntakeInstructions(db, namedPlace, namedPlace.path, tip, [judged.base], judged.delta, false);
-      if (untrusted.length > 0) {
-        throw new DomainError(`Revert untrusted instruction changes before calling ${verb} again: ${untrusted.map(displayWorktreePath).join(", ")}.`);
+  const ref = `refs/heads/${branch}`;
+  // ADR 0243 決定2 / ADR 0359 決定4: この書き込みの旧値だけを確かめ、帯域外の値を基準に取り込まない
+  const old = taskRefAsRecorded(db, namedPlace, ref, "during the session");
+  // ADR 0417 決定3: 他の task の commit を持つ tip は ref を書く前に拒む。`base` は書く先の今の値と tip の merge-base(session の間に
+  // `task/<id>` が進んでいれば、今の値は worker の checkout に無い)
+  const refuse = (branches: string[], tip: string): never => {
+    const base = git(namedPlace.path, "merge-base", old, tip);
+    const resolver = resolverMarkOf(db, taskId);
+    throw new DomainError(
+      branches.map((other) => `the task branch tip contains commits of ${otherTaskClause(db, other)}`).join(" ") +
+        (resolver
+          ? ` Rebuild the merge with its recorded parents and only your own resolution commits, then call ${verb} again.`
+          : ` Rebuild the task branch with only your own commits — note their shas, \`git reset --hard ${base}\`, then \`git cherry-pick\` each of them — and call complete_task again. If your work needs that task's changes, escalate instead of copying them.`),
+    );
+  };
+  // 比べてから worker の repo を読む —— 動いた ref を worker の repo の故障の陰に隠さない
+  const accepted = withVerifiedUntrustedTip(untrustedTaskCheckout(place), branch, (read) => {
+    receiveWorkerTip(db, place, getTask(db, taskId)!, old, { range: "every task", refuse }, read);
+    return judgeAndWriteWorkerTip(db, namedPlace, ref, old, { reason, taskId, at: now }, "during the session", () => {
+      const { tip } = read;
+      if (reason === "completion_gate") {
+        // ADR 0462 決定3: 引き渡しには掛けていない(#5369)
+        if (old !== tip) refuseUnwrappedReferences(namedPlace, tip, old);
+        refuseWorkBeyondTaskBranch(place, read, branch, WORKER_TIP_VERB[reason]);
+      } else if (read.beyondBranch!.length > 0) {
+        throw new DomainError(`Put all work on ${branch} and close the merge before calling ${verb} again.\n${read.beyondBranch!.map((item) => `- ${describeBeyondBranch(item, branch)}`).join("\n")}`);
       }
-    }
-    // view は tip の記録と同じ写し `read` を読み、検証は1回(ADR 0412 決定4)。どちらも書く前に読む。引き渡しはここで拒み(ADR 0482 決定11)、
-    // 完了は受理した tip を書いた後に呼び手が拒む(ADR 0539 決定2)
-    const uncommitted = taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path);
-    if (reason === "conflict_handoff" && uncommitted.length > 0) {
-      throw new DomainError(`The task checkout has uncommitted changes. Commit them on ${branch}, even if some conflict markers remain, then call ${verb} again.\n${uncommitted.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`);
-    }
-    return { tip, forkSource, judged, uncommitted };
+      // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 差分の判定より先に掛ける(相手側を捨てた tip は、始点にある相手側の path を
+      // 消したと読まれ、人間しか書けない path の誤った拒否になる)
+      const lacking = resolverTipRefusal(db, namedPlace, taskId, tip);
+      if (lacking) throw new DomainError(describeRefusal(lacking, verb));
+      // ADR 0494 決定1: 入れ子の repo は門の status の読みより先に拒む —— 数えた path を status は読まない
+      const { refusal, judged, forkSource } = refusedEntries(db, namedPlace, getTask(db, taskId)!, () => now, tip, () => unrecordableNestedRepos(place, read));
+      if (refusal?.axis === "no_shared_history") {
+        // ADR 0424 決定1・2 / ADR 0411 決定1: 今の fork 元は checkout に無いことがある —— 最新の pickup が checkout に書いた始点へ積み直させ、
+        // 始点が無ければ worker に直す手が無いので回収へ落とす(DomainError でない throw)。解き手の始点は記録した2つの値から作るので、引き渡しは来ない
+        const start = pickupRefs.find(({ ref }) => ref === TASK_DIFF_START_REF)?.value;
+        if (start === undefined) throw new Error(`${refusalWording(refusal).fact}, and the latest pickup wrote no start of the task's changes into the task checkout to rebase onto`);
+        throw new DomainError(describeRefusal({ ...refusal, start }, verb));
+      }
+      if (refusal) throw new DomainError(describeRefusal(refusal, verb));
+      if (reason === "conflict_handoff") {
+        const { untrusted } = judgeIntakeInstructions(db, namedPlace, namedPlace.path, tip, [judged.base], judged.delta, false);
+        if (untrusted.length > 0) {
+          throw new DomainError(`Revert untrusted instruction changes before calling ${verb} again: ${untrusted.map(displayWorktreePath).join(", ")}.`);
+        }
+      }
+      // view は tip の記録と同じ写し `read` を読み、検証は1回(ADR 0412 決定4)。どちらも書く前に読む。引き渡しはここで拒み(ADR 0482 決定11)、
+      // 完了は受理した tip を書いた後に呼び手が拒む(ADR 0539 決定2)
+      const uncommitted = taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path);
+      if (reason === "conflict_handoff" && uncommitted.length > 0) {
+        throw new DomainError(`The task checkout has uncommitted changes. Commit them on ${branch}, even if some conflict markers remain, then call ${verb} again.\n${uncommitted.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`);
+      }
+      return { tip, forkSource, judged, uncommitted };
+    });
   }, pickupRefs);
   return reason === "completion_gate" ? accepted : accepted.tip;
 }
@@ -1999,56 +2018,6 @@ function refuseUnwrappedReferences(named: WorkspaceConfig, tip: string, recorded
   }
 }
 
-/** テストのためだけに残る古い口 —— 判定 `check` を渡すか、省いて判じずに書く。本番は `acceptWorkerTip` を呼ぶ(消すのは #5375)。 */
-export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date): string;
-export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, now: Date, check: TipCheck<T>): T;
-export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date, check?: TipCheck<unknown>): unknown {
-  assertTaskCheckout(place, taskId);
-  return receiveAndWriteWorkerTip(db, place, taskId, now, "completion_gate", (read) => ({
-    tip: read.tip,
-    result: check ? check(
-      read.tip,
-      () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path),
-      read.beyondBranch!,
-      () => unrecordableNestedRepos(place, read),
-    ) : read.tip,
-  }), check && latestPickupBoardRefs(db, taskId)).result;
-}
-
-/** `task/<id>` の今の値を記録と照合し、worker の tip を受け取って他の task の commit を検査し、`judge` が返した tip だけを書く。 */
-function receiveAndWriteWorkerTip<T extends { tip: string }>(
-  db: Db,
-  place: TaskCheckoutPlace,
-  taskId: string,
-  now: Date,
-  reason: WorkerTipReason,
-  judge: (read: VerifiedTip, old: string) => T,
-  boardRefs: readonly BoardRef[] | undefined,
-): T {
-  const { namedPlace } = place;
-  const branch = taskBranch(taskId);
-  const ref = `refs/heads/${branch}`;
-  // ADR 0243 決定2 / ADR 0359 決定4: この書き込みの旧値だけを確かめ、帯域外の値を基準に取り込まない
-  const old = taskRefAsRecorded(db, namedPlace, ref, "during the session");
-  // ADR 0417 決定3: 他の task の commit を持つ tip は ref を書く前に拒む。`base` は書く先の今の値と tip の merge-base(session の間に
-  // `task/<id>` が進んでいれば、今の値は worker の checkout に無い)
-  const refuse = (branches: string[], tip: string): never => {
-    const base = git(namedPlace.path, "merge-base", old, tip);
-    const resolver = resolverMarkOf(db, taskId);
-    throw new DomainError(
-      branches.map((other) => `the task branch tip contains commits of ${otherTaskClause(db, other)}`).join(" ") +
-        (resolver
-          ? ` Rebuild the merge with its recorded parents and only your own resolution commits, then call ${WORKER_TIP_VERB[reason]} again.`
-          : ` Rebuild the task branch with only your own commits — note their shas, \`git reset --hard ${base}\`, then \`git cherry-pick\` each of them — and call complete_task again. If your work needs that task's changes, escalate instead of copying them.`),
-    );
-  };
-  // 比べてから worker の repo を読む —— 動いた ref を worker の repo の故障の陰に隠さない
-  return withVerifiedUntrustedTip(untrustedTaskCheckout(place), branch, (read) => {
-    receiveWorkerTip(db, place, getTask(db, taskId)!, old, { range: "every task", refuse }, read);
-    return judgeAndWriteWorkerTip(db, namedPlace, ref, old, { reason, taskId, at: now }, "during the session", () => judge(read, old));
-  }, boardRefs);
-}
-
 /** ADR 0491 決定3 の Status 追記: worker の内容を書く口。門は拒否を投げ、解放は取り置いて旧値を返す。 */
 function judgeAndWriteWorkerTip<T extends { tip: string }>(db: Db, named: WorkspaceConfig, ref: string, old: string, cause: RefWriteCause, when: string, judge: () => T): T {
   const accepted = judge();
@@ -2060,15 +2029,6 @@ function judgeAndWriteWorkerTip<T extends { tip: string }>(db: Db, named: Worksp
   }
   return accepted;
 }
-
-/** `recordTaskCheckoutTip` の判定: 受け取った tip、同じ写しの view(`changedPaths`)、同じ読みで判じたブランチ外の作業(ADR 0481 決定2・3)、同じ写しの
- *  view で数えた記録が持てない入れ子の repo(`unrecordableNested`、ADR 0494 決定1)。 */
-type TipCheck<T> = (
-  tip: string,
-  changedPaths: () => string[],
-  beyondBranch: BeyondBranchItem[],
-  unrecordableNested: () => string[],
-) => T;
 
 function refuseWorkBeyondTaskBranch(place: TaskCheckoutPlace, read: VerifiedTip, branch: string, verb: "complete_task" | "pose_probe"): void {
   // ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じて名指す

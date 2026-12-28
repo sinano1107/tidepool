@@ -7,8 +7,8 @@ import { latestEventOfTask, listEvents } from "../src/events.js";
 import { boardViewStatus, boardWriteTree, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
 import { completeTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
-import { acceptWorkerTip, commitRoomCopy, NamedPlaceFetchError, recordTaskCheckoutTip, redoOwedReleases, releaseWorkspace, removeReleasedTaskCheckoutsOn } from "../src/workspace.js";
-import { damageCarriedBlob, interceptGit, packingAt, stallCarriedVerification } from "./carried-verification-fixture.js";
+import { acceptWorkerTip, commitRoomCopy, NamedPlaceFetchError, redoOwedReleases, releaseWorkspace, removeReleasedTaskCheckoutsOn } from "../src/workspace.js";
+import { damageCarriedBlob, interceptGit, namingMissing, packingAt, stallCarriedVerification } from "./carried-verification-fixture.js";
 import {
   api,
   bootTidepool,
@@ -297,7 +297,7 @@ it.each(["ls-remote", "fetch"] as const)("旧い %s の upload-pack を止めた
   const { db, task, place } = await pickedUp(`worker-tree-fifo-${stage}`);
   const fifo = stall[stage](place.path);
 
-  const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
+  const failure = thrown(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate"));
   expect(failure).toBeInstanceOf(CheckoutUnreadableError);
   expect(failure).toMatchObject({ message: expect.stringContaining("is not a regular file") });
   await expectNoReader(fifo);
@@ -346,7 +346,7 @@ it("objects/ の穴だらけの巨大 file の写しは上限で止まって wor
   };
   vi.stubEnv("TMPDIR", tmp);
   try {
-    const expiry = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
+    const expiry = thrown(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate"));
     expect(expiry).toBeInstanceOf(WorkerTreeGitTimeoutError);
     expect(expiry).toMatchObject({ message: "reading the git files of the worker's tree did not finish within 1 s" });
     expect(readdirSync(tmp)).toEqual([]);
@@ -367,7 +367,7 @@ it("空の loose object の名の file を数で積んでも、写しは段の1�
   const pause = new Int32Array(new SharedArrayBuffer(4));
   fsHook.beforeClose = () => void Atomics.wait(pause, 0, 0, 1);
   try {
-    const expiry = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
+    const expiry = thrown(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate"));
     expect(expiry).toBeInstanceOf(WorkerTreeGitTimeoutError);
     // 止めたのは写しそのもの —— 写しが上限を越えた後の git ではない
     expect(expiry).toMatchObject({ message: "reading the git files of the worker's tree did not finish within 1 s" });
@@ -594,7 +594,7 @@ it.each([
   commitWork(place.path, "work.txt", "work\n");
   await stallCarriedVerification(repo);
   try {
-    const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
+    const failure = thrown(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate"));
     expect(failure).toBeInstanceOf(WorkerTreeGitTimeoutError);
     expect(failure).toMatchObject({ subcommand: "pack-objects", timeoutMs: 1000 });
   } finally {
@@ -630,7 +630,7 @@ exec "${realGit}" "$@"
 `, { mode: 0o755 });
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
   try {
-    const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
+    const failure = thrown(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate"));
     expect(failure).toBeInstanceOf(WorkerTreeGitTimeoutError);
     expect(failure).toMatchObject({ subcommand: "pack-objects", stderrLine: `checking object ${blob}` });
   } finally {
@@ -656,7 +656,7 @@ it.each([
   const before = written();
   await interceptGit(intercept);
   try {
-    const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
+    const failure = thrown(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate"));
     expect(failure).toBeInstanceOf(WorkerTreeGitTimeoutError);
     expect(failure).toMatchObject({ subcommand, timeoutMs: 1000 });
   } finally {
@@ -669,9 +669,9 @@ it("入れ直しが落ちた後、欠けた object を名指す読みが上限�
   const scene = await pickedUp("worker-tree-naming-timeout");
   damageCarriedBlob(scene, NOW);
   const { db, task, place } = scene;
-  await interceptGit(`${packingAt("*/tidepool-reinsert-*", "exit 128")}\nif [ "$1 $2" = "cat-file --batch-check" ]; then ${STALL}; fi`);
+  await interceptGit(`${packingAt("*/tidepool-reinsert-*", "exit 128")}\n${namingMissing(STALL)}`);
   try {
-    expect(thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW))).toMatchObject({
+    expect(thrown(() => acceptWorkerTip(db, place, task.id, NOW, "completion_gate"))).toMatchObject({
       constructor: NamedPlaceFetchError,
       message: expect.stringMatching(/missing or corrupt there, and reinserting it failed: /),
     });

@@ -7,8 +7,8 @@ import { CheckoutHostError } from "../src/git.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { pickupTask, registerTask, type Task } from "../src/tasks.js";
-import { NamedPlaceFetchError, recordTaskCheckoutTip, type TaskCheckoutPlace, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
-import { corruptLoose, damageCarriedBlob, interceptGit, packingAt } from "./carried-verification-fixture.js";
+import { acceptWorkerTip, NamedPlaceFetchError, type TaskCheckoutPlace, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
+import { corruptLoose, damageCarriedBlob, interceptGit, namingMissing, packingAt } from "./carried-verification-fixture.js";
 import { beforeRead, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, seedOtherTaskBranch, withHistoryOnlyBlob } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -39,7 +39,7 @@ async function pickedUp(name: string, seed?: (ws: WorkspaceConfig) => void): Pro
   return { db, named, task, place: (await prepareAtPickup(db, named, task)) as TaskCheckoutPlace };
 }
 
-const carry = ({ db, place, task }: Scene) => recordTaskCheckoutTip(db, place, task.id, NOW);
+const carry = ({ db, place, task }: Scene) => acceptWorkerTip(db, place, task.id, NOW, "completion_gate");
 
 function failureOf(run: () => unknown): Error {
   try {
@@ -162,7 +162,7 @@ it.each([
 it.each([["git の道具の失敗", UNNAMED], ["host の失敗", DISK_FULL]])("欠けた object を名指す読みが%sで落ちても、運べない理由は変わらず名前の場所の側の失敗である", async (_, failing) => {
   const scene = await damagedBlob("carry-naming-fails");
   const asked = join(await tempDir("tidepool-carry-"), "asked");
-  await interceptGit(`${packingAt("*/tidepool-reinsert-*", UNNAMED)}\nif [ "$1 $2" = "cat-file --batch-check" ]; then touch "${asked}"; ${failing}; fi`);
+  await interceptGit(`${packingAt("*/tidepool-reinsert-*", UNNAMED)}\n${namingMissing(`touch "${asked}"; ${failing}`)}`);
 
   const failure = failureOf(() => carry(scene));
 
@@ -202,7 +202,7 @@ it.each([["git の道具の失敗", UNNAMED], ["host の失敗", DISK_FULL]])("�
   expectCounted(failureOf(() => carry(scene)), parent);
 
   vi.unstubAllEnvs();
-  expect(carry(scene)).toBe(git(scene.place.path, "rev-parse", "HEAD"));
+  expect(carry(scene).tip).toBe(git(scene.place.path, "rev-parse", "HEAD"));
 });
 
 it("帰り先を引く途中の宣言の読み直しが落ちても、型に依らず除かずに他の task の commit に数える", async () => {

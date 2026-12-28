@@ -1,10 +1,14 @@
 import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { describeBeyondBranch } from "../src/beyond-branch.js";
 import { openDb } from "../src/db.js";
-import { getTask, pickupTask, registerTask } from "../src/tasks.js";
-import { recordTaskCheckoutTip, refusedEntries, type WorkspaceConfig } from "../src/workspace.js";
-import { addSubmodule, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, submoduleSource } from "./harness.js";
+import { DomainError } from "../src/domain-error.js";
+import { describeRefusal } from "../src/refused-entries.js";
+import { pickupTask, registerTask } from "../src/tasks.js";
+import { acceptWorkerTip, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
+import { addSubmodule, beyondBranchRefusal, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, submoduleSource } from "./harness.js";
+import { keptEvents } from "./kept-work-fixture.js";
 
 // ADR 0494 決定1: 記録が持てない入れ子の repo は、完了の門が拒む entry の4つ目の軸
 
@@ -22,13 +26,21 @@ async function session(seed?: (ws: WorkspaceConfig) => void | Promise<void>) {
   await seed?.(ws);
   const task = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI), "deckhand", NOW)!;
   const place = await prepareAtPickup(db, ws, task);
-  /** 完了の門と同じく受け取った tip とその写しから worktree を読み、最初の当たりを返す。 */
-  const judge = () =>
-    recordTaskCheckoutTip(db, place, task.id, NOW, (tip, _changed, _beyond, nestedRepos) => refusedEntries(db, ws, getTask(db, task.id)!, () => NOW, tip, nestedRepos).refusal);
-  /** 同じ写しで数えた入れ子の repo と、同じ読みで判じたブランチ外の作業。 */
-  const read = () => recordTaskCheckoutTip(db, place, task.id, NOW, (_tip, _changed, beyond, nestedRepos) => ({ nested: nestedRepos(), beyond }));
-  return { db, ws, task, place, judge, read };
+  /** 書く口が完了を拒んだ文 —— 受理すれば undefined。 */
+  const refusal = () => {
+    try {
+      acceptWorkerTip(db, place, task.id, NOW, "completion_gate");
+      return undefined;
+    } catch (err) {
+      if (!(err instanceof DomainError)) throw err;
+      return err.message;
+    }
+  };
+  return { db, task, place, refusal };
 }
+
+/** 入れ子の repo `paths` だけを名指す拒否文 —— 言い方そのものは tests/completion-commit-gate.test.ts が固定する。 */
+const nestedRefusal = (...paths: string[]) => describeRefusal({ axis: "nested_repo", paths }, "complete_task");
 
 /** `dir` を中身を1つ commit した入れ子の repo にする。 */
 function nestedRepo(dir: string) {
@@ -51,7 +63,7 @@ it.each([
   writeFileSync(join(dir, "main.rs"), "fn main() {}\n");
   await arrange(dir);
 
-  expect(s.judge()).toEqual({ axis: "nested_repo", paths: ["scaffold"] });
+  expect(s.refusal()).toBe(nestedRefusal("scaffold"));
 });
 
 it("submodule だけを持つ tracked な dir を入れ子の repo にした形も名指す", async () => {
@@ -62,7 +74,7 @@ it("submodule だけを持つ tracked な dir を入れ子の repo にした形�
   });
   git(join(s.place.path, "vendor"), "init", "--quiet");
 
-  expect(s.judge()).toEqual({ axis: "nested_repo", paths: ["vendor"] });
+  expect(s.refusal()).toBe(nestedRefusal("vendor"));
 });
 
 it.each([
@@ -76,7 +88,7 @@ it.each([
   } else rmSync(join(s.place.path, path));
   nestedRepo(join(s.place.path, path));
 
-  expect(s.judge()).toEqual({ axis: "nested_repo", paths: [path] });
+  expect(s.refusal()).toBe(nestedRefusal(path));
 });
 
 it("複数の入れ子の repo は、1つの当たりで全部名指される", async () => {
@@ -85,7 +97,7 @@ it("複数の入れ子の repo は、1つの当たりで全部名指される", 
   nestedRepo(join(s.place.path, "tools", "vendor"));
   nestedRepo(join(s.place.path, "README.md.d"));
 
-  expect(s.judge()).toEqual({ axis: "nested_repo", paths: ["README.md.d", "scaffold", "tools/vendor"] });
+  expect(s.refusal()).toBe(nestedRefusal("README.md.d", "scaffold", "tools/vendor"));
 });
 
 it("ignore された入れ子の repo と、base の gitlink を populate した submodule は数えない(ADR 0494 決定1・射程の境界)", async () => {
@@ -98,8 +110,7 @@ it("ignore された入れ子の repo と、base の gitlink を populate した
   git(s.place.path, "-c", "protocol.file.allow=always", "clone", "--quiet", source, "mod");
   nestedRepo(join(s.place.path, "ign", "repo"));
 
-  expect(s.read().nested).toEqual([]);
-  expect(s.judge()).toBeUndefined();
+  expect(s.refusal()).toBeUndefined();
 });
 
 it.each(["side", "README.md"])("checkout の中の linked worktree %s は入れ子の repo に数えず、ブランチ外の作業が名指す(ADR 0481)", async (path) => {
@@ -107,10 +118,8 @@ it.each(["side", "README.md"])("checkout の中の linked worktree %s は入れ�
   if (path === "README.md") rmSync(join(s.place.path, path));
   git(s.place.path, "worktree", "add", "--quiet", "-b", "side", join(s.place.path, path));
 
-  const { nested, beyond } = s.read();
-
-  expect(nested).toEqual([]);
-  expect(beyond).toEqual([{ kind: "linked_worktree", name: path }]);
+  // 入れ子の repo に数えれば、その path の行が増える
+  expect(beyondBranchRefusal(s.db, s.place, s.task.id, NOW)).toEqual([describeBeyondBranch({ kind: "linked_worktree", name: path }, `task/${s.task.id}`, path)]);
 });
 
 it("linked worktree の登録が残る path に作り直した入れ子の repo は、linked worktree とせず名指す", async () => {
@@ -120,7 +129,10 @@ it("linked worktree の登録が残る path に作り直した入れ子の repo 
   rmSync(side, { recursive: true });
   nestedRepo(side);
 
-  expect(s.judge()).toEqual({ axis: "nested_repo", paths: ["side"] });
+  // 登録が残る間、口はその登録をブランチ外の作業として先に拒む —— 同じ数え方をする、門の無い解放の取り置きで見る
+  releaseWorkspace(s.db, s.place, s.task, NOW);
+
+  expect(keptEvents(s.db, s.task.id)).toEqual([expect.objectContaining({ nested_repos: ["side"] })]);
 });
 
 it.each(["scaffold", "src", "README.md"])("入れ子の repo %s の .git/config の filter.*.clean と hook は、判定の間に走らない", async (path) => {
@@ -140,6 +152,6 @@ it.each(["scaffold", "src", "README.md"])("入れ子の repo %s の .git/config 
   }
   writeFileSync(join(dir, "main.rs"), "fn main() { edited(); }\n");
 
-  expect(s.judge()).toEqual({ axis: "nested_repo", paths: [path] });
+  expect(s.refusal()).toBe(nestedRefusal(path));
   expect(existsSync(marker)).toBe(false);
 });

@@ -6,10 +6,10 @@ import { type Db, openDb } from "../src/db.js";
 import { TASK_DIFF_START_REF } from "../src/events.js";
 import { CheckoutUnreadableError } from "../src/git.js";
 import { pickupTask, registerTask, type Task } from "../src/tasks.js";
-import { recordTaskCheckoutTip, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup } from "./harness.js";
+import type { TaskCheckoutPlace, WorkspaceConfig } from "../src/workspace.js";
+import { beyondBranchRefusal, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup } from "./harness.js";
 
-// ADR 0481 決定1・2・9・10: task の checkout の作業がタスクブランチの tip で表せるかの判定(#3259 の表)。完了の門が `check` で受ける項目で読む。
+// ADR 0481 決定1・2・9・10: task の checkout の作業がタスクブランチの tip で表せるかの判定(#3259 の表)。書く口が完了を拒む文の、項目の行で読む。
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 const NOW = new Date("2026-12-10T00:00:00.000Z");
@@ -24,9 +24,11 @@ async function pickedUp(named?: WorkspaceConfig): Promise<{ db: Db; task: Task; 
   return { db, task, place, checkout: place.path, branch: `task/${task.id}` };
 }
 
-/** 完了の門が受ける判定の項目。 */
-const verdict = ({ db, task, place }: { db: Db; task: Task; place: TaskCheckoutPlace }): BeyondBranchItem[] =>
-  recordTaskCheckoutTip(db, place, task.id, NOW, (_tip, _changed, beyond) => beyond);
+/** 書く口が名指した項目の行 —— 受理すれば空。 */
+const verdict = ({ db, task, place }: { db: Db; task: Task; place: TaskCheckoutPlace }) => beyondBranchRefusal(db, place, task.id, NOW);
+
+/** `items` を名指す行 —— 言い方そのものは、この file の終わりの表が固定する。 */
+const lines = ({ branch }: { branch: string }, items: BeyondBranchItem[]) => items.map((item) => describeBeyondBranch(item, branch));
 
 const sha = (checkout: string, rev = "HEAD") => git(checkout, "rev-parse", rev);
 
@@ -36,7 +38,7 @@ it("detached HEAD で tip の上に積んだ commit は、HEAD の項目とし�
   git(s.checkout, "checkout", "--quiet", "--detach");
   commitWork(s.checkout, "detached.txt", "detached work\n");
 
-  expect(verdict(s)).toEqual([{ kind: "head", sha: sha(s.checkout) }]);
+  expect(verdict(s)).toEqual(lines(s, [{ kind: "head", sha: sha(s.checkout) }]));
 });
 
 it("ブランチ `foo` に積んで detach したものは、全部 HEAD から辿れても HEAD と `foo` の項目として当たる", async () => {
@@ -45,10 +47,10 @@ it("ブランチ `foo` に積んで detach したものは、全部 HEAD から�
   commitWork(s.checkout, "foo.txt", "on foo\n");
   git(s.checkout, "checkout", "--quiet", "--detach");
 
-  expect(verdict(s)).toEqual([
+  expect(verdict(s)).toEqual(lines(s, [
     { kind: "head", sha: sha(s.checkout) },
     { kind: "ref", ref: "refs/heads/foo", sha: sha(s.checkout) },
-  ]);
+  ]));
 });
 
 it("HEAD が tip の祖先にあれば、到達は満たしても基準の崩れとして HEAD の項目が当たる", async () => {
@@ -57,7 +59,7 @@ it("HEAD が tip の祖先にあれば、到達は満たしても基準の崩れ
   commitWork(s.checkout, "work.txt", "work\n");
   git(s.checkout, "checkout", "--quiet", ancestor);
 
-  expect(verdict(s)).toEqual([{ kind: "head", sha: ancestor }]);
+  expect(verdict(s)).toEqual(lines(s, [{ kind: "head", sha: ancestor }]));
 });
 
 it("HEAD が tip から分岐していれば HEAD の項目が当たる", async () => {
@@ -67,7 +69,7 @@ it("HEAD が tip から分岐していれば HEAD の項目が当たる", async 
   git(s.checkout, "checkout", "--quiet", fork);
   commitWork(s.checkout, "elsewhere.txt", "diverged\n");
 
-  expect(verdict(s)).toEqual([{ kind: "head", sha: sha(s.checkout) }]);
+  expect(verdict(s)).toEqual(lines(s, [{ kind: "head", sha: sha(s.checkout) }]));
 });
 
 it.each<[string, (checkout: string) => void]>([
@@ -86,7 +88,7 @@ it("commit の無い HEAD(orphan)は読めないのでなく、基準の崩れ�
   const s = await pickedUp();
   git(s.checkout, "checkout", "--quiet", "--orphan", "fresh");
 
-  expect(verdict(s)).toEqual([{ kind: "head", symref: "refs/heads/fresh" }]);
+  expect(verdict(s)).toEqual(lines(s, [{ kind: "head", symref: "refs/heads/fresh" }]));
 });
 
 /** HEAD を動かさずに、tip の上の commit を1つ作る。 */
@@ -105,7 +107,7 @@ it.each<[string, (checkout: string) => string]>([
   const s = await pickedUp();
   const ref = place(s.checkout);
 
-  expect(verdict(s)).toEqual([{ kind: "ref", ref, sha: sha(s.checkout, ref) }]);
+  expect(verdict(s)).toEqual(lines(s, [{ kind: "ref", ref, sha: sha(s.checkout, ref) }]));
 });
 
 it("stash に積んだ作業は、`refs/stash` の ref でなく `stash@{0}` の entry として1度だけ当たる", async () => {
@@ -113,7 +115,7 @@ it("stash に積んだ作業は、`refs/stash` の ref でなく `stash@{0}` の
   writeFileSync(join(s.checkout, "stashed.txt"), "stashed\n");
   git(s.checkout, "stash", "push", "--quiet", "--include-untracked");
 
-  expect(verdict(s)).toEqual([{ kind: "stash", entry: 0, sha: sha(s.checkout, "refs/stash") }]);
+  expect(verdict(s)).toEqual(lines(s, [{ kind: "stash", entry: 0, sha: sha(s.checkout, "refs/stash") }]));
 });
 
 it("作業が `stash@{1}` だけにあれば、その entry が当たる", async () => {
@@ -124,7 +126,7 @@ it("作業が `stash@{1}` だけにあれば、その entry が当たる", async
   // 一番上の entry は tip そのもの —— 作業は reflog の2つ目にしか無い
   git(s.checkout, "update-ref", "--create-reflog", "-m", "top", "refs/stash", sha(s.checkout));
 
-  expect(verdict(s)).toEqual([{ kind: "stash", entry: 1, sha: stashed }]);
+  expect(verdict(s)).toEqual(lines(s, [{ kind: "stash", entry: 1, sha: stashed }]));
 });
 
 it("`refs/replace` や grafts で tip から辿れると偽っても、到達は偽装を効かせずに当たる", async () => {
@@ -138,10 +140,10 @@ it("`refs/replace` や grafts で tip から辿れると偽っても、到達は
   writeFileSync(join(s.checkout, ".git", "info", "grafts"), `${tip} ${aside}\n`);
   const replacement = git(s.checkout, "rev-parse", `refs/replace/${tip}`);
 
-  expect(verdict(s)).toEqual([
+  expect(verdict(s)).toEqual(lines(s, [
     { kind: "ref", ref: "refs/heads/aside", sha: aside },
     { kind: "ref", ref: `refs/replace/${tip}`, sha: replacement },
-  ]);
+  ]));
 });
 
 /** 失敗(conflict)で止まる git の手 —— 進行中の操作の印を残す。 */
@@ -172,7 +174,7 @@ it.each<[string, Operation, (checkout: string, base: string) => void]>([
   commitWork(s.checkout, "f.txt", "mine\n");
   stop(s.checkout, base);
 
-  expect(verdict(s).filter((item) => item.kind === "operation")).toEqual([{ kind: "operation", operation }]);
+  expect(verdict(s).filter((line) => line.includes("is in progress"))).toEqual(lines(s, [{ kind: "operation", operation }]));
 });
 
 it.each<[Operation, (checkout: string, mine: string) => void]>([
@@ -195,7 +197,7 @@ it.each<[Operation, (checkout: string, mine: string) => void]>([
   expect(["CHERRY_PICK_HEAD", "REVERT_HEAD"].filter((mark) => existsSync(join(s.checkout, ".git", mark)))).toEqual([]);
   expect(existsSync(join(s.checkout, ".git", "sequencer"))).toBe(true);
 
-  expect(verdict(s).filter((item) => item.kind === "operation")).toEqual([{ kind: "operation", operation }]);
+  expect(verdict(s).filter((line) => line.includes("is in progress"))).toEqual(lines(s, [{ kind: "operation", operation }]));
 });
 
 it("rebase が止まっていれば、HEAD より先に進行中の操作を名指す —— 最初の直し方は rebase を終えるか止めること", async () => {
@@ -207,7 +209,9 @@ it("rebase が止まっていれば、HEAD より先に進行中の操作を名�
   commitWork(s.checkout, "f.txt", "mine\n");
   stopsInConflict(s.checkout, "rebase", "side");
 
-  expect(verdict(s).map((item) => item.kind).slice(0, 2)).toEqual(["operation", "head"]);
+  const [first, second] = verdict(s);
+  expect([first]).toEqual(lines(s, [{ kind: "operation", operation: "rebase" }]));
+  expect(second).toMatch(/^HEAD is /);
 });
 
 it("ref の項目は、書かれた順でなく名前の順に並ぶ", async () => {
@@ -217,7 +221,7 @@ it("ref の項目は、書かれた順でなく名前の順に並ぶ", async () 
   git(s.checkout, "pack-refs", "--all");
   git(s.checkout, "update-ref", "refs/heads/beta", aside);
 
-  expect(verdict(s)).toEqual(["alpha", "beta", "zeta"].map((name) => ({ kind: "ref", ref: `refs/heads/${name}`, sha: aside })));
+  expect(verdict(s)).toEqual(lines(s, ["alpha", "beta", "zeta"].map((name) => ({ kind: "ref", ref: `refs/heads/${name}`, sha: aside }))));
 });
 
 it.each<[string, (checkout: string, branch: string) => void]>([
@@ -264,20 +268,22 @@ it("linked worktree があれば、その項目が当たる", async () => {
   const s = await pickedUp();
   git(s.checkout, "worktree", "add", "--quiet", "--detach", "wt");
 
-  expect(verdict(s)).toEqual([{ kind: "linked_worktree", name: "wt" }]);
+  expect(verdict(s)).toEqual([describeBeyondBranch({ kind: "linked_worktree", name: "wt" }, s.branch, "wt")]);
 });
 
 it("盤面が書いた差分の始点は、tip から辿れなくても書いた値のままなら当たらず、向け直せば当たる(ADR 0481 決定6)", async () => {
-  const s = await pickedUp();
+  const named = await makeWorkspace("beyond-branch-rewritten");
+  commitWork(named.path, "second.txt", "second\n");
+  const s = await pickedUp(named);
   const start = sha(s.checkout, TASK_DIFF_START_REF);
-  // worker が履歴を積み直し、始点が tip から辿れなくなる
-  git(s.checkout, "update-ref", `refs/heads/${s.branch}`, git(s.checkout, "commit-tree", "-m", "rewritten", git(s.checkout, "rev-parse", "HEAD^{tree}")));
+  // worker が始点の1つ手前から履歴を積み直し、始点が tip から辿れなくなる
+  git(s.checkout, "update-ref", `refs/heads/${s.branch}`, git(s.checkout, "commit-tree", "-p", "HEAD~1", "-m", "rewritten", git(s.checkout, "rev-parse", "HEAD^{tree}")));
   expect(verdict(s)).toEqual([]);
 
   const repointed = detachedCommit(s.checkout);
   git(s.checkout, "update-ref", TASK_DIFF_START_REF, repointed);
   expect(start).not.toBe(repointed);
-  expect(verdict(s)).toEqual([{ kind: "ref", ref: TASK_DIFF_START_REF, sha: repointed }]);
+  expect(verdict(s)).toEqual(lines(s, [{ kind: "ref", ref: TASK_DIFF_START_REF, sha: repointed }]));
 });
 
 it("注釈付き tag を持つ名前の場所から開いた task の checkout は、何もしなければ当たらない(ADR 0481 決定10)", async () => {
@@ -296,7 +302,7 @@ it("worker が ref を pack しても、packed-refs の ref を loose と同じ�
   const aside = detachedCommit(s.checkout);
   git(s.checkout, "update-ref", "refs/heads/aside", aside);
   git(s.checkout, "pack-refs", "--all");
-  expect(verdict(s)).toEqual([{ kind: "ref", ref: "refs/heads/aside", sha: aside }]);
+  expect(verdict(s)).toEqual(lines(s, [{ kind: "ref", ref: "refs/heads/aside", sha: aside }]));
 });
 
 it.each<[string, (checkout: string) => void]>([

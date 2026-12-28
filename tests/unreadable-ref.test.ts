@@ -16,7 +16,7 @@ import { Slot } from "../src/slot.js";
 import { getTask, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
 import { foreignTaskBranches, WorkbenchGitError, workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, commitRoomCopy, holdsBaseline, openInterviewRoom, quarantineWorkspace, recordTaskCheckoutTip, refusedOnceHead, releaseWorkspace, restoreBaseline, stopContainmentPair, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, boardRefWriter, commitRoomCopy, holdsBaseline, openInterviewRoom, quarantineWorkspace, refusedOnceHead, releaseWorkspace, restoreBaseline, stopContainmentPair, type WorkspaceConfig } from "../src/workspace.js";
 import { BROKEN, DANGLING, FORMS, KEEP } from "./broken-refs.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, pickedInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, SETUP_REF_WRITE } from "./harness.js";
@@ -170,7 +170,7 @@ it.each(OWN_BRANCH)("session の間に task 自身のブランチが%sになれ�
   const run = await prepareAtPickup(db, reef, task);
   breaks(reef, `refs/heads/task/${task.id}`);
 
-  const { message } = thrownBy(() => recordTaskCheckoutTip(db, run, task.id, NOW));
+  const { message } = thrownBy(() => acceptWorkerTip(db, run, task.id, NOW, "completion_gate"));
 
   expect(message).toMatch(new RegExp(`^git could not read .*refs/heads/task/${task.id}`, "s"));
 });

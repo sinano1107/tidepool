@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
-import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, RESOLVER_COUNTERPART_REF, TASK_DIFF_START_REF } from "../src/events.js";
 import type { ConflictedPath } from "../src/git.js";
 import type { GitHubAuth } from "../src/github-auth.js";
@@ -12,7 +11,7 @@ import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPr
 import { answerQuestion, cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, mergeBackNeedsWorkbench, nextCatchUpReceiver, nextSlotTask, openLocalMergeQuestionIds, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, resolverRaisedInPeriod, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
 import { sessionInTeardown, stopRunningTaskByBoard } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, undeliveredInto, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, releaseWorkspace, resolutionNeedsReview, settleCleanResolverAtPickup, taskDiff, undeliveredInto, type WorkspaceConfig } from "../src/workspace.js";
 import { unusedLanding } from "./fakes.js";
 import {
   AS_AGENT,
@@ -94,16 +93,15 @@ async function childMergingProtected(db: ReturnType<typeof openDb>, ws: Workspac
   return { child, place };
 }
 
-/** 完了の門の形(`complete_task`): tip を記録してから、拒む entry を判じる。他の task の commit は記録の前に DomainError で拒まれる。 */
-const gate = (db: ReturnType<typeof openDb>, ws: WorkspaceConfig, child: Task, place: RunPlace) =>
-  recordTaskCheckoutTip(db, place, child.id, NOW, (tip, _changed, beyondBranch) => ({ ...refusedEntries(db, ws, getTask(db, child.id)!, () => NOW, tip), beyondBranch }));
+/** worker の tip を書く口を完了で呼ぶ。拒否は DomainError。 */
+const gate = (db: ReturnType<typeof openDb>, child: Task, place: RunPlace) => acceptWorkerTip(db, place, child.id, NOW, "completion_gate");
 
 // 解き手でない子は今どおり —— 保護ブランチ側から来た path も子の差分に数える(ADR 0482 決定6 は解き手の始点だけを置き換える)
 it("解き手でない子が保護ブランチを merge すると、門は、保護ブランチ側の人間しか書けない path を子の変更として拒む", async () => {
   const { db, ws, root } = await conflictedRoot("resolver-char-human-only", (publisher) => commitWork(publisher, ".mcp.json", "{}\n"));
   const { child, place } = await childMergingProtected(db, ws, root);
 
-  expect(gate(db, ws, child, place).refusal).toMatchObject({ axis: "human_only", paths: [".mcp.json"] });
+  expect(() => gate(db, child, place)).toThrow(/this path is written only by a human;[^\n]*\n- \.mcp\.json$/);
 });
 
 it("解き手でない子が保護ブランチを merge すると、門は保護ブランチ側の gitlink を子の変更として拒む", async () => {
@@ -114,7 +112,7 @@ it("解き手でない子が保護ブランチを merge すると、門は保護
   });
   const { child, place } = await childMergingProtected(db, ws, root);
 
-  expect(gate(db, ws, child, place).refusal).toMatchObject({ axis: "gitlink", paths: ["mod"] });
+  expect(() => gate(db, child, place)).toThrow(/adds or advances a submodule \(gitlink\)[^\n]*\n- mod$/);
 });
 
 it("保護ブランチの履歴にある別の task の commit は、保護ブランチを merge した子の門で拒まれない", async () => {
@@ -129,7 +127,7 @@ it("保護ブランチの履歴にある別の task の commit は、保護ブ�
   });
   const { child, place } = await childMergingProtected(db, ws, root);
 
-  expect(() => gate(db, ws, child, place)).not.toThrow(DomainError);
+  expect(() => gate(db, child, place)).not.toThrow();
   expect(git(ws.path, "merge-base", "--is-ancestor", `task/${other!.id}`, `task/${child.id}`)).toBe("");
 });
 
@@ -382,13 +380,13 @@ it("merge back の解き手の門は、task/<C> の commit を持つ解決を他
   writeFileSync(join(place.path, "conflict.txt"), "root version\ncarried version\n");
   git(place.path, "commit", "--quiet", "--all", "--no-edit");
 
-  const judged = gate(db, ws, resolver, place);
+  const resolved = gate(db, resolver, place).tip;
 
-  expect(judged.refusal).toBeUndefined();
-  expect(resolverTipRefusal(db, ws, resolver.id, judged.judged!.tip)).toBeUndefined();
+  expect(git(ws.path, "rev-parse", `task/${resolver.id}`)).toBe(resolved);
   git(place.path, "reset", "--quiet", "--hard", "HEAD^1");
   commitWork(place.path, "conflict.txt", "root version only\n");
-  expect(resolverTipRefusal(db, ws, resolver.id, gate(db, ws, resolver, place).judged!.tip)).toEqual({ axis: "lacks_recorded_values", missing: [carried] });
+  expect(() => gate(db, resolver, place)).toThrow(`the task branch tip does not contain ${carried}, which the board recorded`);
+  expect(git(ws.path, "rev-parse", `task/${resolver.id}`)).toBe(resolved);
 });
 
 // ADR 0492 決定5: task/<root> の受け手は1つ —— 同じ書く先への merge back の受け手が生きている間、根の追いつきの conflict は作業台へも倒れず解き手も立てずに待つ
@@ -583,14 +581,12 @@ it("解き手の門は始点を記録した2つの値の機械的な merge に�
   const { resolver, place } = await pickedResolver(db, ws, root);
   resolveAndCommit(place);
 
-  const judged = gate(db, ws, resolver, place);
+  // 盤面が始めた merge と書いた ref(相手側・始点)は、commit した後にブランチ外の作業として当たらない —— 当たれば門が拒む
+  const { tip, judged } = gate(db, resolver, place);
 
-  expect(judged.refusal).toBeUndefined();
-  // 盤面が始めた merge と書いた ref(相手側・始点)は、commit した後にブランチ外の作業として当たらない
-  expect(judged.beyondBranch).toEqual([]);
   const start = git(place.path, "rev-parse", TASK_DIFF_START_REF);
-  expect(taskDiff(db, ws, getTask(db, resolver.id)!, () => NOW, judged.judged!.tip).start).toBe(start);
-  expect(judged.refused).toEqual({ kind: "diff", start, entries: [] });
+  expect(taskDiff(db, ws, getTask(db, resolver.id)!, () => NOW, tip).start).toBe(start);
+  expect(judged.base).toBe(start);
 });
 
 it("解き手の門は、記録した相手側の値を祖先に持たない tip を拒む", async () => {
@@ -600,10 +596,7 @@ it("解き手の門は、記録した相手側の値を祖先に持たない tip
   git(place.path, "merge", "--abort");
   commitWork(place.path, "conflict.txt", "root version only\n");
 
-  const judged = gate(db, ws, resolver, place);
-
-  expect(judged.refusal).toBeUndefined();
-  expect(resolverTipRefusal(db, ws, resolver.id, judged.judged!.tip)).toEqual({ axis: "lacks_recorded_values", missing: [counterpart] });
+  expect(() => gate(db, resolver, place)).toThrow(`the task branch tip does not contain ${counterpart}, which the board recorded`);
 });
 
 it("完了した解き手を読む review の checkout も、同じ始点(記録した2つの値の機械的な merge)を持つ", async () => {
@@ -611,8 +604,7 @@ it("完了した解き手を読む review の checkout も、同じ始点(記録
   const { resolver, place } = await pickedResolver(db, ws, root);
   resolveAndCommit(place);
   const start = git(place.path, "rev-parse", TASK_DIFF_START_REF);
-  const judged = gate(db, ws, resolver, place);
-  completeAtGate(db, resolver, judged.judged!.tip, NOW);
+  completeAtGate(db, resolver, gate(db, resolver, place).tip, NOW);
   const review = registerTask(db, { type: "review", parent_id: resolver.id, title: "review the resolution", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
 
   const reviewPlace = await prepareAtPickup(db, ws, pickupTask(db, review, "deckhand", NOW)!);
@@ -626,12 +618,12 @@ it("門は、両側を並べた解決には review が要らないと判じ、�
   const { db, ws, root } = await conflictedRoot("resolver-review-mode");
   const { resolver, place } = await pickedResolver(db, ws, root);
   resolveAndCommit(place);
-  expect(resolutionNeedsReview(db, ws, resolver.id, gate(db, ws, resolver, place).judged!)).toBe(false);
+  expect(resolutionNeedsReview(db, ws, resolver.id, gate(db, resolver, place).judged)).toBe(false);
 
   git(place.path, "update-index", "--chmod=+x", "conflict.txt");
   git(place.path, "commit", "--quiet", "-m", "make the resolved file executable");
 
-  expect(resolutionNeedsReview(db, ws, resolver.id, gate(db, ws, resolver, place).judged!)).toBe(true);
+  expect(resolutionNeedsReview(db, ws, resolver.id, gate(db, resolver, place).judged)).toBe(true);
 });
 
 it("門は、UTF-8 で読めない byte の行を片側の2つに揃えた解決を判じずに review が要ると判じる", async () => {
@@ -642,7 +634,7 @@ it("門は、UTF-8 で読めない byte の行を片側の2つに揃えた解決
   git(place.path, "add", "-A");
   git(place.path, "commit", "--quiet", "--no-edit");
 
-  expect(resolutionNeedsReview(db, ws, resolver.id, gate(db, ws, resolver, place).judged!)).toBe(true);
+  expect(resolutionNeedsReview(db, ws, resolver.id, gate(db, resolver, place).judged)).toBe(true);
 });
 
 const ROOT_MARK = (root: Task) => ({ target: `task/${root.id}`, counterpart: COUNTERPART });
@@ -666,7 +658,7 @@ it("決着済みの根の着地は、未決着の解き手を付帯子でなく�
   expect(landingBlock(db, root.id)).toEqual({ kind: "live_receivers", count: 1 });
 
   resolveAndCommit(place);
-  completeAtGate(db, resolver, gate(db, ws, resolver, place).judged!.tip, NOW);
+  completeAtGate(db, resolver, gate(db, resolver, place).tip, NOW);
   expect(landingBlock(db, root.id)).toBeNull();
 });
 
@@ -821,8 +813,7 @@ it.each([false, true])("追いつきで保護ブランチを含むと確かめ�
   if (resolved) {
     const { resolver, place } = await pickedResolver(db, ws, root);
     resolveAndCommit(place);
-    const judged = gate(db, ws, resolver, place);
-    const done = completeAtGate(db, resolver, judged.judged!.tip, NOW, "worker");
+    const done = completeAtGate(db, resolver, gate(db, resolver, place).tip, NOW, "worker");
     releaseWorkspace(db, place, done, NOW, true, undefined, undefined, true);
     deliverMergeBacksNow(db, ws, NOW);
   } else {
@@ -1172,9 +1163,7 @@ it("根の解き手が記録した値の conflict が人間しか書けない pa
   // 印を残したまま merge を閉じる —— 解き手の差分は始点(印つきの機械的な merge)から変わらないので門は拒まない
   git(place.path, "add", "-A");
   git(place.path, "commit", "--quiet", "--no-edit");
-  const judged = gate(db, ws, resolver, place);
-  expect(judged.refusal).toBeUndefined();
-  releaseWorkspace(db, place, completeAtGate(db, resolver, judged.judged!.tip, NOW), NOW, true, undefined, undefined, true);
+  releaseWorkspace(db, place, completeAtGate(db, resolver, gate(db, resolver, place).tip, NOW), NOW, true, undefined, undefined, true);
   const target = `task/${root.id}`;
   const before = git(ws.path, "rev-parse", target);
 
@@ -1258,6 +1247,6 @@ it.each(["保護ブランチ", "親"])("%sから届いた、別の task が書�
   const place = await prepareAtPickup(db, named, picked);
   expect(git(place.path, "show", "HEAD:dependency.txt")).toBe("delivered");
   commitWork(place.path, "mine.txt", "mine");
-  expect(gate(db, named, picked, place).refusal).toBeUndefined();
+  expect(() => gate(db, picked, place)).not.toThrow();
   expect(git(place.path, "diff", "--name-only", TASK_DIFF_START_REF, "HEAD")).toBe("mine.txt");
 });
