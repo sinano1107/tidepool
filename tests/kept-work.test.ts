@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { Operation } from "../src/beyond-branch.js";
@@ -786,4 +787,59 @@ it("運ぶ枝で親の commit にある blob を rename した正しい WIP は�
   expect(releaseFailures(s)).toEqual([]);
   expect(git(s.ws.path, "rev-parse", `${s.branch}:moved.txt`)).toBe(blob);
   expect(existsSync(s.place.path)).toBe(false);
+});
+
+// ADR 0485 帰結: 取り置きが名指す filter・hook・fsmonitor は、それを定める config が名前の場所に無いので走らない。言うのは名前の場所の根で撃つ git
+// だけで、checkout した取り置きの中の dir に入って撃つ git は言わない
+it("取り置きが filter・hook・fsmonitor を名指しても、名前の場所の根で撃つ素の git の status・diff・checkout は何も実行しない —— 同じ設定を名前の場所の config に入れれば全部走る", async () => {
+  const s = await runningSession();
+  const marks = await tempDir("tidepool-kept-markers-");
+  const ran = () => readdirSync(marks).sort();
+  // 印を置くだけの script と、それを名指す設定
+  const script = (mark: string, then = "") => `#!/bin/sh\ntouch '${join(marks, mark)}'\n${then}`;
+  const files: Record<string, string> = {
+    ".gitattributes": "*.txt filter=probe\n",
+    "clean.sh": script("clean", "cat\n"),
+    "smudge.sh": script("smudge", "cat\n"),
+    "fsmonitor.sh": script("fsmonitor"),
+    "hooks/post-checkout": script("hook"),
+    "payload.txt": "payload\n",
+  };
+  const settings = [["filter.probe.clean", "./clean.sh"], ["filter.probe.smudge", "./smudge.sh"], ["core.hooksPath", "hooks"], ["core.fsmonitor", "./fsmonitor.sh"]] as const;
+  const configure = (repo: string) => {
+    for (const [key, value] of settings) git(repo, "config", key, value);
+  };
+  git(s.place.path, "switch", "--quiet", "-c", "side");
+  mkdirSync(join(s.place.path, "hooks"));
+  for (const [file, body] of Object.entries(files)) writeFileSync(join(s.place.path, file), body, { mode: 0o755 });
+  git(s.place.path, "add", "-f", "--", ...Object.keys(files));
+  git(s.place.path, "commit", "--quiet", "-m", "name a filter, a hook and an fsmonitor");
+  git(s.place.path, "switch", "--quiet", s.branch);
+  configure(s.place.path);
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+
+  releaseWorkspace(s.db, s.place, current(s), s.clock.now());
+
+  const treeOf = (ref: string) => git(s.ws.path, "ls-tree", "-r", "--name-only", ref).split("\n");
+  const kept = s.kept().map((line) => line.split(" ")[0]!).find((ref) => treeOf(ref).includes("payload.txt"))!;
+  expect(treeOf(kept)).toEqual(expect.arrayContaining(Object.keys(files)));
+  const env = { PATH: process.env.PATH, HOME: await tempDir("tidepool-kept-home-") };
+  const raw = (...args: string[]) => execFileSync("git", args, { cwd: s.ws.path, env, stdio: ["ignore", "pipe", "pipe"] });
+  const readByHand = () => {
+    raw("status");
+    raw("diff", "main", kept);
+    raw("checkout", "--quiet", "--detach", kept);
+    writeFileSync(join(s.ws.path, "payload.txt"), "edited by hand\n");
+    raw("status");
+    raw("diff");
+    raw("checkout", "--quiet", "--", ".");
+    raw("checkout", "--quiet", "main");
+  };
+
+  readByHand();
+  expect(ran()).toEqual([]);
+
+  configure(s.ws.path);
+  readByHand();
+  expect(ran()).toEqual(["clean", "fsmonitor", "hook", "smudge"]);
 });

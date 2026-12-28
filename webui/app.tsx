@@ -323,7 +323,7 @@ function toQuestionCardShape(
     // 自由記述を受けるかも盤面の `free_text` 注釈が答える(issue #1309)
     freeText: q.free_text ?? true,
     // ADR 0485 決定3: 取り置きの question は盤面が持つ checkout 全部の数と大きさを、この question の checkout を持つ間はその一覧と中身を出す
-    ...(q.held_checkout && { boardHeldTotals: q.held_checkout.board, holdsCheckout: q.held_checkout.held }),
+    ...(q.held_checkout && { keptWork: true, boardHeldTotals: q.held_checkout.board, holdsCheckout: q.held_checkout.held }),
     // ADR 0490 決定5: 結ばれた task の許可リストの拒否は盤面の `allowlist_refusals` 注釈が答える
     allowlistRefusals: q.allowlist_refusals,
     // 行の Quarantine の修復は表の修正が先頭(ADR 0184 決定6)

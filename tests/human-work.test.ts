@@ -6,7 +6,7 @@ import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
 import { quarantineContainment } from "../src/containment.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { appendEvent, latestEventOfTask, listEvents, listEventsOfKinds } from "../src/events.js";
+import { appendEvent, keptWorkRefPrefix, latestEventOfTask, listEvents, listEventsOfKinds } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { quarantineFailedTeardown, quarantineUnclosedSession } from "../src/failed-teardown.js";
 import { GitToolError } from "../src/git.js";
@@ -1526,6 +1526,26 @@ it("take_in_work は作業台の tip を包む commit で task/<H> に取り込�
   expect([git(path, "rev-parse", `task/${h.id}`), git(path, "rev-parse", `board/task/${h.id}`), git(path, "status", "--porcelain")]).toEqual([wrapped, wrapped, ""]);
   const { place } = await pickedAgentChild(b, h);
   expect(git(place.path, "show", "HEAD:ground.txt")).toBe("groundwork");
+});
+
+// ADR 0485 決定3: 取り置きは完了の門を通らないので、人間の checkout(作業台を含む)に出さない
+it("名前の場所に取り置きがあっても、作業台を開いた時点にも `take_in_work` で取り込んだ後にも、取り置きの ref も commit も作業台に無い", async () => {
+  const b = await board("kept-stays-out");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  const ref = `${keptWorkRefPrefix(h.id)}1/0`;
+  const kept = git(b.ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "kept off the task branch");
+  git(b.ws.path, "update-ref", ref, kept);
+  const absentFrom = (workbench: string) => {
+    expect(git(b.ws.path, "rev-parse", ref)).toBe(kept);
+    expect(git(workbench, "for-each-ref", "--format=%(refname)").split("\n").filter((name) => name.includes("kept"))).toEqual([]);
+    expect(() => git(workbench, "cat-file", "-e", kept)).toThrow();
+  };
+
+  const path = await startedWithCommit(b, h, "ground.txt", "groundwork\n");
+  absentFrom(path);
+
+  expect((await takeIn(b, h)).ok).toBe(true);
+  absentFrom(path);
 });
 
 // ADR 0411 決定2・4: 作業台は閉包を全部持つ複製 —— 運んだ後の確かめが閉包の全部を数え、名前の場所で欠けた blob を作業台の写しから入れ直す
