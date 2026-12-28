@@ -255,7 +255,7 @@ function UsageRow({ provider, name, usage, arm, neverKept, onSpendDown }: {
     : neverKept
       ? 'your share of this window is set to never, so the board may already use all of it. a spend-down would change nothing.'
       : arm
-        ? 'new work may use up to 100%. the pace line comes back on its own when that window resets.'
+        ? 'new work may go past the pace line, up to 100%. the line holds again when that window resets.'
         : `lets new work go past the pace line, up to 100%. ends on its own when ${usage ? 'this window' : 'the next window'} resets.`;
   return (
     <div>
@@ -267,6 +267,8 @@ function UsageRow({ provider, name, usage, arm, neverKept, onSpendDown }: {
         </span>
         <span aria-hidden="true" style={{ display: 'block', position: 'relative', height: 6, borderRadius: 3, background: 'var(--rock-2)' }}>
           {usage && <span style={{ position: 'absolute', top: 0, bottom: 0, left: 0, width: `${Math.min(100, usage.usedPercent ?? 0)}%`, borderRadius: 3, background: usage.throttled ? 'var(--coral-4)' : 'var(--tide-4)' }}></span>}
+          {/* 今の上限がペース線と違えば、ペース線を薄く残す —— ここでは止まらない */}
+          {usage && usage.limit !== usage.paceLine && <span data-testid="usage-pace-line" style={{ position: 'absolute', top: -3, height: 12, width: 2, left: `${Math.max(0, usage.paceLine)}%`, background: 'var(--text-body)', opacity: 0.4 }}></span>}
           {/* 今の上限。100% なら線は無い */}
           {usage && usage.limit < 100 && <span data-testid="usage-limit" style={{ position: 'absolute', top: -3, height: 12, width: 2, left: `${Math.max(0, usage.limit)}%`, background: 'var(--text-body)' }}></span>}
         </span>

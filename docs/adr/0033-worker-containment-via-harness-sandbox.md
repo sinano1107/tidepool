@@ -1,5 +1,7 @@
 # worker の封じ込めはハーネス内蔵サンドボックスで行う: 拘束されるのは AI の手であってハーネスではない
 
+**Status 追記: 「能力検査で不成立を検出したら、確認型 question を立て、回答時の再検査で解く」は、検査が答えを出した不成立の決まりになった。検査が答えを得られなかった停止は別の種類で、盤面自身の測り直しが合格すれば回答なしで解ける([ADR 0537](0537-a-containment-check-that-got-no-answer-stops-the-harness-as-unobservable-and-the-boards-own-re-check-releases-it-while-an-observed-breach-still-waits-for-the-human.md)、2026-12-28、issue #5336)。**
+
 **Status 追記: allowRead の段落の「`~/.npm` は書かない —— CLI が自前でマスク済み home に bind するため」は、`denyRead: ["/"]` の下の実測(#3211 / #3475)と合わない。npm の cache は、worker の env が task temp に向ける([ADR 0460](0460-a-workers-toolchain-is-a-property-of-the-host-supplied-by-the-human-who-prepares-it-and-its-home-writes-go-to-the-task-temp.md) 決定3、2026-12-05、issue #4304)。**
 
 issue #60 のグリリング(2026-07-28)で決定。ADR 0013 追記が post-v1 に送った「OS サンドボックスによる完全封じ込め」の実装方式。

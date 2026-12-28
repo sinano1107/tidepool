@@ -127,6 +127,19 @@ it("awake の窓に Spend-down が当たっていれば、Quiet hours の中で�
   });
 });
 
+it.each<[string, Case, boolean]>([
+  ["never", { kept: "never", now: jst(26, "05:30"), used: 40, resets: jst(26, "10:00"), offset: 5 }, false],
+  ["awake の Quiet hours の中", { now: jst(26, "05:30"), used: 40, resets: jst(26, "10:00"), offset: 5 }, false],
+  ["Spend-down", { kept: "always", now: jst(26, "05:30"), used: 40, resets: jst(26, "10:00"), offset: 5 }, true],
+])("上限がペース線から外れていても、今の時刻のペース線を返す: %s", (_, c, armed) => {
+  const db = openDb(":memory:");
+  if (armed) setSpendDown(db, "anthropic", "session", c.now);
+  const state = evaluate(c, db);
+  // 経過 10% − 5
+  expect(state.paceLine).toBeCloseTo(5, 10);
+  expect(state.limit).toBeGreaterThan(state.paceLine);
+});
+
 it("Quiet hours の開始と終了が同じなら、awake は always と同じに動く", () => {
   const night = { now: jst(26, "02:00"), used: 72, resets: jst(26, "04:00") };
   const states = (["awake", "always"] as const).map((kept) => {

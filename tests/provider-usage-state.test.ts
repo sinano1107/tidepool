@@ -75,6 +75,7 @@ it("Provider/window の観測値・offset・freshness・CLI version を pause �
           resetsAt: later(4 * HOUR).toISOString(),
           offset: 25,
           // 経過 20% − 25
+          paceLine: -5,
           limit: -5,
           limitUntil: null,
           spendDown: false,
@@ -89,6 +90,7 @@ it("Provider/window の観測値・offset・freshness・CLI version を pause �
           durationMs: 7 * 24 * 60 * 60 * 1000,
           resetsAt: later(HALF_WEEK).toISOString(),
           offset: 10,
+          paceLine: 40,
           limit: 40,
           limitUntil: null,
           spendDown: false,

@@ -63,6 +63,7 @@ test("窓の行を開いて Provider × 窓を arm / cancel でき、idle の窓
   const anthropic = page.getByTestId("provider-usage-anthropic");
   await expect(anthropic.getByRole("button")).toHaveText([/^fable 30%on pace$/, /^session 40%on pace$/, /^weekidle$/]);
   await expect(row(page, "anthropic", "session").getByTestId("usage-limit")).toHaveCount(1);
+  await expect(row(page, "anthropic", "session").getByTestId("usage-pace-line")).toHaveCount(0);
   await expect(page.getByTestId("provider-usage-openai").getByText("probe failed")).toBeVisible();
   await expect(page.getByTestId("provider-usage-openai").getByRole("button")).toHaveCount(0);
 
@@ -72,6 +73,9 @@ test("窓の行を開いて Provider × 窓を arm / cancel でき、idle の窓
 
   await button(page, "spend down anthropic session").click();
   await expect(row(page, "anthropic", "session")).toContainText("spend-down until 02:00");
+  // 上限の線は消え、ペース線(経過 60% − オフセット 20)が薄く残る
+  await expect(row(page, "anthropic", "session").getByTestId("usage-limit")).toHaveCount(0);
+  await expect(row(page, "anthropic", "session").getByTestId("usage-pace-line")).toHaveAttribute("style", /left: 40%/);
   await button(page, "spend down next window anthropic week").click();
   await expect(row(page, "anthropic", "week")).toContainText("spend-down · next window");
   expect(await spendDown(t)).toEqual({
@@ -113,6 +117,7 @@ test("取り分を残さない窓には arm の入口が無いが、残った ar
   await openQueue(page, t);
   await expect(row(page, "anthropic", "session")).toContainText("free to 100%");
   await expect(row(page, "anthropic", "session").getByTestId("usage-limit")).toHaveCount(0);
+  await expect(row(page, "anthropic", "session").getByTestId("usage-pace-line")).toHaveCount(1);
   await row(page, "anthropic", "session").click();
   await expect(page.getByText("a spend-down would change nothing", { exact: false })).toBeVisible();
   await expect(button(page, "spend down anthropic session")).toHaveCount(0);

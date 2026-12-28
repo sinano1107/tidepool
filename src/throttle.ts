@@ -20,6 +20,8 @@ export interface ProviderUsageWindow {
 /** 読んだ時刻で評価器が導いた窓の状態。保存しない(ADR 0530 決定1)。 */
 export interface ProviderUsageWindowState extends ProviderUsageWindow {
   offset: number;
+  /** 今の時刻のペース線(%、オフセット込み)。上限がこれと違うときも、どれだけ先に使っているかを画面が示すために持つ。負にもなる。 */
+  paceLine: number;
   /** 使ってよい上限(%)。使用率がこれを超えるか 100% に達すると閉じる。オフセットが大きく開いたばかりの窓では負になる。 */
   limit: number;
   /** 上限が起きる時刻の線のとき(ADR 0532 決定2)、その時刻。 */
@@ -128,9 +130,10 @@ export function evaluateProviderWindows(
       const quietFrom = kept === "awake" && !isQuietHours(db, now) ? quietHoursTurnAt(db, now) : null;
       return quietFrom && quietFrom < caughtUp && !isClosed(limitAt(quietFrom).limit) ? quietFrom : caughtUp;
     };
+    const paceLine = line(now);
     const current = limitAt(now);
     const throttled = isClosed(current.limit);
-    return { ...window, offset, ...current, spendDown, throttled, resumesAt: throttled ? resumesAt() : null };
+    return { ...window, offset, paceLine, ...current, spendDown, throttled, resumesAt: throttled ? resumesAt() : null };
   });
 }
 
@@ -166,6 +169,7 @@ export interface DisplayProviderUsage {
     durationMs: number | null;
     resetsAt: string | null;
     offset: number;
+    paceLine: number;
     limit: number;
     limitUntil: string | null;
     spendDown: boolean;
