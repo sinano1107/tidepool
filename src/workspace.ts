@@ -37,7 +37,7 @@ import {
 } from "./beyond-branch.js";
 import { type BoardState, BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { withDefinitions } from "./board-terms.js";
-import { commitMsgHook } from "./commit-references.js";
+import { commitMsgHook, commitsWithUnwrappedReferences } from "./commit-references.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { type Declaration, standingCommit } from "./declarations.js";
@@ -210,7 +210,7 @@ import {
   workspaceContainmentValue,
 } from "./quarantine.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
-import { describeRefusal, type Refusal, type RefusedEntry, type RefusedWork, refusals, refusedWorkFacts, type UnhideableEntry } from "./refused-entries.js";
+import { describeRefusal, type Refusal, type RefusedEntry, type RefusedWork, refusals, refusalWording, refusedWorkFacts, type UnhideableEntry } from "./refused-entries.js";
 import {
   fetchBranchCopy,
   fetchCommit,
@@ -1919,13 +1919,100 @@ function commitStagedTree(repo: string, tree: string, parent: string | undefined
   });
 }
 
-/** ADR 0359 決定1: worker の tip が名前の場所のタスクブランチになるまで完了の門を通さない。ADR 0412 決定4: 門の `check` は受け取った tip と、
- *  同じ写しで worktree を読む view(`changedPaths`)を受ける。ADR 0491 決定3 の Status 追記 / ADR 0482 決定11: 完了と引き渡しは判定を通った tip だけを書く。
- *  ADR 0462 決定3: commit message の `checkBeforeRecord` も ref を進める前。 */
-export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date): string;
-export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, now: Date, check: TipCheck<T>, checkBeforeRecord?: (tip: string, recorded: string) => void, reason?: "conflict_handoff"): T;
-export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date, check?: TipCheck<unknown>, checkBeforeRecord?: (tip: string, recorded: string) => void, reason: "completion_gate" | "conflict_handoff" = "completion_gate"): unknown {
+/** worker の tip を `task/<id>` に書く理由 —— 完了か、conflict の引き渡しか。拒否文は、その手の verb の呼び直しを言う。 */
+type WorkerTipReason = "completion_gate" | "conflict_handoff";
+const WORKER_TIP_VERB = { completion_gate: "complete_task", conflict_handoff: "hand_conflict_to_human" } as const satisfies Record<WorkerTipReason, string>;
+
+/** 完了の門が受理した tip: 判じた fork 元と差分、書く前に読んだ未 commit の path(拒むのは、受理した tip を書いた後の呼び手)。 */
+type AcceptedCompletionTip = { tip: string; forkSource: string; judged: JudgedTip; uncommitted: string[] };
+
+/** ADR 0539 決定1: worker の tip を判じ、通った tip だけを `task/<id>` に書く口。何をどの順に判じるかと、完了と引き渡しの差は、全部ここにある。
+ *  worker に直せる当たりは DomainError で拒み、何も書かない。ブランチ外の作業は、最新の pickup が checkout に書いた盤面の ref を外して数える
+ *  (ADR 0481 決定6)。ADR 0359 決定1: tip が名前の場所のタスクブランチになるまで完了の門を通さない。 */
+export function acceptWorkerTip(db: Db, place: RunPlace, taskId: string, now: Date, reason: "completion_gate"): AcceptedCompletionTip;
+export function acceptWorkerTip(db: Db, place: RunPlace, taskId: string, now: Date, reason: "conflict_handoff"): string;
+export function acceptWorkerTip(db: Db, place: RunPlace, taskId: string, now: Date, reason: WorkerTipReason): AcceptedCompletionTip | string {
   assertTaskCheckout(place, taskId);
+  const { namedPlace } = place;
+  const branch = taskBranch(taskId);
+  const verb = WORKER_TIP_VERB[reason];
+  const pickupRefs = latestPickupBoardRefs(db, taskId);
+  const accepted = receiveAndWriteWorkerTip(db, place, taskId, now, reason, (read, old) => {
+    const { tip } = read;
+    if (verb === "complete_task") {
+      // ADR 0462 決定3: 引き渡しには掛けていない(#5369)
+      if (old !== tip) refuseUnwrappedReferences(namedPlace, tip, old);
+      refuseWorkBeyondTaskBranch(place, read, branch, verb);
+    } else if (read.beyondBranch!.length > 0) {
+      throw new DomainError(`Put all work on ${branch} and close the merge before calling ${verb} again.\n${read.beyondBranch!.map((item) => `- ${describeBeyondBranch(item, branch)}`).join("\n")}`);
+    }
+    // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 差分の判定より先に掛ける(相手側を捨てた tip は、始点にある相手側の path を
+    // 消したと読まれ、人間しか書けない path の誤った拒否になる)
+    const lacking = resolverTipRefusal(db, namedPlace, taskId, tip);
+    if (lacking) throw new DomainError(describeRefusal(lacking, verb));
+    // ADR 0494 決定1: 入れ子の repo は門の status の読みより先に拒む —— 数えた path を status は読まない
+    const { refusal, judged, forkSource } = refusedEntries(db, namedPlace, getTask(db, taskId)!, () => now, tip, () => unrecordableNestedRepos(place, read));
+    if (refusal?.axis === "no_shared_history") {
+      // ADR 0424 決定1・2 / ADR 0411 決定1: 今の fork 元は checkout に無いことがある —— 最新の pickup が checkout に書いた始点へ積み直させ、
+      // 始点が無ければ worker に直す手が無いので回収へ落とす(DomainError でない throw)。解き手の始点は記録した2つの値から作るので、引き渡しは来ない
+      const start = pickupRefs.find(({ ref }) => ref === TASK_DIFF_START_REF)?.value;
+      if (start === undefined) throw new Error(`${refusalWording(refusal).fact}, and the latest pickup wrote no start of the task's changes into the task checkout to rebase onto`);
+      throw new DomainError(describeRefusal({ ...refusal, start }, verb));
+    }
+    if (refusal) throw new DomainError(describeRefusal(refusal, verb));
+    if (verb === "hand_conflict_to_human") {
+      const { untrusted } = judgeIntakeInstructions(db, namedPlace, namedPlace.path, tip, [judged.base], judged.delta, false);
+      if (untrusted.length > 0) {
+        throw new DomainError(`Revert untrusted instruction changes before calling ${verb} again: ${untrusted.map(displayWorktreePath).join(", ")}.`);
+      }
+    }
+    // どちらも書く前に読む。引き渡しはここで拒み、完了は受理した tip を書いた後に呼び手が拒む(ADR 0491 決定3 の Status 追記)
+    const uncommitted = taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path);
+    if (verb === "hand_conflict_to_human" && uncommitted.length > 0) {
+      throw new DomainError(`The task checkout has uncommitted changes. Commit them on ${branch}, even if some conflict markers remain, then call ${verb} again.\n${uncommitted.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`);
+    }
+    return { tip, forkSource, judged, uncommitted };
+  }, pickupRefs);
+  return reason === "completion_gate" ? accepted : accepted.tip;
+}
+
+/** ADR 0462 決定3 / ADR 0471 決定2: 盤面の退避コミットは記録済みで worker が書き直せないので、agent の身元だけを数える。 */
+function refuseUnwrappedReferences(named: WorkspaceConfig, tip: string, recorded: string): void {
+  const commits = commitsWithUnwrappedReferences(named.path, tip, [recorded, exactProtectedBranchRef(named)], ["agent"]);
+  if (commits.length > 0) {
+    throw new DomainError(
+      "The following commits contain unwrapped GitHub references. Rewrite the commit messages to wrap the references in backticks or remove them, then call complete_task again.\n" +
+        commits.map(({ sha, subject }) => `- ${sha} ${subject}`).join("\n"),
+    );
+  }
+}
+
+/** テストのためだけに残る古い口 —— 判定 `check` を渡すか、省いて判じずに書く。本番は `acceptWorkerTip` を呼ぶ(消すのは #5375)。 */
+export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date): string;
+export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, now: Date, check: TipCheck<T>): T;
+export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date, check?: TipCheck<unknown>): unknown {
+  assertTaskCheckout(place, taskId);
+  return receiveAndWriteWorkerTip(db, place, taskId, now, "completion_gate", (read) => ({
+    tip: read.tip,
+    result: check ? check(
+      read.tip,
+      () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path),
+      read.beyondBranch!,
+      () => unrecordableNestedRepos(place, read),
+    ) : read.tip,
+  }), check && latestPickupBoardRefs(db, taskId)).result;
+}
+
+/** `task/<id>` の今の値を記録と照合し、worker の tip を受け取って他の task の commit を検査し、`judge` が返した tip だけを書く。 */
+function receiveAndWriteWorkerTip<T extends { tip: string }>(
+  db: Db,
+  place: TaskCheckoutPlace,
+  taskId: string,
+  now: Date,
+  reason: WorkerTipReason,
+  judge: (read: VerifiedTip, old: string) => T,
+  boardRefs: readonly BoardRef[] | undefined,
+): T {
   const { namedPlace } = place;
   const branch = taskBranch(taskId);
   const ref = `refs/heads/${branch}`;
@@ -1936,31 +2023,18 @@ export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, n
   const refuse = (branches: string[], tip: string): never => {
     const base = git(namedPlace.path, "merge-base", old, tip);
     const resolver = resolverMarkOf(db, taskId);
-    const verb = reason === "conflict_handoff" ? "hand_conflict_to_human" : "complete_task";
     throw new DomainError(
       branches.map((other) => `the task branch tip contains commits of ${otherTaskClause(db, other)}`).join(" ") +
         (resolver
-          ? ` Rebuild the merge with its recorded parents and only your own resolution commits, then call ${verb} again.`
+          ? ` Rebuild the merge with its recorded parents and only your own resolution commits, then call ${WORKER_TIP_VERB[reason]} again.`
           : ` Rebuild the task branch with only your own commits — note their shas, \`git reset --hard ${base}\`, then \`git cherry-pick\` each of them — and call complete_task again. If your work needs that task's changes, escalate instead of copying them.`),
     );
   };
   // 比べてから worker の repo を読む —— 動いた ref を worker の repo の故障の陰に隠さない
   return withVerifiedUntrustedTip(untrustedTaskCheckout(place), branch, (read) => {
     receiveWorkerTip(db, place, getTask(db, taskId)!, old, { range: "every task", refuse }, read);
-    const { tip } = read;
-    if (old !== tip) checkBeforeRecord?.(tip, old);
-    return judgeAndWriteWorkerTip(db, namedPlace, ref, old, { reason, taskId, at: now }, "during the session", () => ({
-      tip,
-      // ADR 0494 決定1: 入れ子の repo は門の status の読みより先に拒む —— 数えた path を status は読まない
-      result: check ? check(
-        tip,
-        () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path),
-        read.beyondBranch!,
-        () => unrecordableNestedRepos(place, read),
-        () => refuseWorkBeyondTaskBranch(place, read, branch, "complete_task"),
-      ) : tip,
-    })).result;
-  }, check && latestPickupBoardRefs(db, taskId));
+    return judgeAndWriteWorkerTip(db, namedPlace, ref, old, { reason, taskId, at: now }, "during the session", () => judge(read, old));
+  }, boardRefs);
 }
 
 /** ADR 0491 決定3 の Status 追記: worker の内容を書く口。門は拒否を投げ、解放は取り置いて旧値を返す。 */
@@ -1975,14 +2049,13 @@ function judgeAndWriteWorkerTip<T extends { tip: string }>(db: Db, named: Worksp
   return accepted;
 }
 
-/** 完了の門の検査: 受け取った tip、同じ写しの view(`changedPaths`)、同じ読みで判じたブランチ外の作業(ADR 0481 決定2・3)、同じ写しの view で
- *  数えた記録が持てない入れ子の repo(`unrecordableNested`、ADR 0494 決定1)、出題の門と共有する拒否(`refuseBeyondBranch`)。 */
-export type TipCheck<T> = (
+/** `recordTaskCheckoutTip` の判定: 受け取った tip、同じ写しの view(`changedPaths`)、同じ読みで判じたブランチ外の作業(ADR 0481 決定2・3)、同じ写しの
+ *  view で数えた記録が持てない入れ子の repo(`unrecordableNested`、ADR 0494 決定1)。 */
+type TipCheck<T> = (
   tip: string,
   changedPaths: () => string[],
   beyondBranch: BeyondBranchItem[],
   unrecordableNested: () => string[],
-  refuseBeyondBranch: () => void,
 ) => T;
 
 function refuseWorkBeyondTaskBranch(place: TaskCheckoutPlace, read: VerifiedTip, branch: string, verb: "complete_task" | "pose_probe"): void {
@@ -7199,25 +7272,7 @@ export function prepareConflictHandoff(db: Db, resolver: Task, place: RunPlace, 
   assertTaskCheckout(place, resolver.id);
   const named = place.namedPlace;
   const carried = taskBranch(resolver.id);
-  const tip = recordTaskCheckoutTip(db, place, resolver.id, at, (tip, changedPaths, beyond, nested) => {
-    if (beyond.length > 0) {
-      throw new DomainError(`Put all work on ${carried} and close the merge before calling hand_conflict_to_human again.\n${beyond.map((item) => `- ${describeBeyondBranch(item, carried)}`).join("\n")}`);
-    }
-    const lacking = resolverTipRefusal(db, named, resolver.id, tip);
-    if (lacking) throw new DomainError(describeRefusal(lacking, "hand_conflict_to_human"));
-    const entries = refusedEntries(db, named, resolver, () => at, tip, nested);
-    if (entries.refusal) throw new DomainError(describeRefusal(entries.refusal, "hand_conflict_to_human"));
-    const { base, delta } = entries.judged;
-    const { untrusted } = judgeIntakeInstructions(db, named, named.path, tip, [base], delta, false);
-    if (untrusted.length > 0) {
-      throw new DomainError(`Revert untrusted instruction changes before calling hand_conflict_to_human again: ${untrusted.map(displayWorktreePath).join(", ")}.`);
-    }
-    const changes = changedPaths();
-    if (changes.length > 0) {
-      throw new DomainError(`The task checkout has uncommitted changes. Commit them on ${carried}, even if some conflict markers remain, then call hand_conflict_to_human again.\n${changes.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`);
-    }
-    return tip;
-  }, undefined, "conflict_handoff");
+  const tip = acceptWorkerTip(db, place, resolver.id, at, "conflict_handoff");
   const { target } = mark;
   const instructions = handoffWorkbenchText(named, base, target, carried, tip);
   const title = `Resolve the conflict handed off to ${target}`;
