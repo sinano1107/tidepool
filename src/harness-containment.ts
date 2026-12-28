@@ -52,7 +52,7 @@ export async function harnessContainmentPickupBlocked(
 
 const RECHECK_AFTER_MS = 5 * 60 * 1000;
 
-/** 測り直しても答えを得られなかった観測不能の question の id。盤面(db)ごとに1つ。起動時に必ず測り直すので、再起動で消えてよい(ADR 0537 決定7)。 */
+/** 測り直しても答えを得られなかった観測不能の question の id。盤面(db)ごとに1つ。開いたままの question は起動時(ADR 0537 決定4)かその後の測り直しで印が付き直すので、再起動で消えてよい。 */
 const rechecksWithoutAnswer = new WeakMap<Db, Set<string>>();
 export const recheckGotNoAnswer = (db: Db, questionId: string): boolean => rechecksWithoutAnswer.get(db)?.has(questionId) ?? false;
 

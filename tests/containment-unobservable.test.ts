@@ -344,7 +344,7 @@ describe("観測不能の question の通知(ADR 0537 決定7)", () => {
   let rechecks: ReturnType<typeof startContainmentRechecks>;
   afterEach(() => rechecks.stop());
 
-  /** 観測不能の停止を1枚立てる。`tickAt` は通知の poll をその時刻で1回まわし、それまでに送った push の題名(Digest は本文)を返す。 */
+  /** 観測不能の停止を1枚立てる。`tickAt` は通知の poll をその時刻で1回まわし、それまでに送った push の URL(Digest は本文)を返す。 */
   function notified(check: () => Promise<ContainmentCapability>, { unused = () => false, from = NOON }: { unused?: () => boolean; from?: Date } = {}) {
     savePushSubscription(db, { endpoint: "https://push.example/abc", p256dh: "k", auth: "a" });
     const push = new FakePushClient();
