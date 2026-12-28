@@ -1,6 +1,7 @@
 import type { Exception } from "../unattended-catch-guard.js";
 
 export default [
+  { fn: "withoutStopped", sites: ["catch reads RegistryUnreadableError, isUnresolvableAgentError; folds"], kind: "humanDoor", reason: "runs only with `leaveOut`, which only the task and queue reads of the WebUI and the management MCP pass; they leave out the reason they cannot read and log it (ADR 0543 決定8)" },
   { fn: "allEntriesExcluded", sites: ["catch reads isUnresolvableAgentError; rethrows"], kind: "humanDoor", reason: "the queue reads of the WebUI and the management MCP" },
   { fn: "startScheduler>pickup", sites: ["catch reads SkillNameOverlapError; rethrows", "catch folds; hands over"], kind: "conformsOutOfSight", reason: "returns first when the session is already over (#1973) and settles the failures that are the task's own, which only the pickup looks at (`TASK_FAILURES`, ADR 0522 決定8); the other puts the task's own type on a skill name overlap first seen at the spawn (ADR 0498 決定6)" },
   { fn: "startScheduler>dependencyGate", sites: ["catch folds; hands over"], kind: "conformsOutOfSight", reason: "a dependency GitHub did not answer for goes back as the `gitHub` verdict, which the poll hands to `issueExpansion`; the rest goes to `pickupPlaceRead` here" },

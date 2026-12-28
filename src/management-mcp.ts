@@ -319,7 +319,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "no provider and model to run on, unreadable GitHub, a task above it or another task that lands first, finished work yet to arrive, or an open issue. " +
         "A task shows as held while an open question on another task, or a premise breach still to be judged, keeps it from starting; when that question asks to approve an issue's text or is about kept work, " +
         "`awaiting_issue_version` or `awaiting_kept_work` names it (`question_id`) and the task it is on (`task_id`), and a held task with neither field waits on something else. " +
-        `${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`, "keptWork", "premiseBreach", "quarantine", "interview"),
+        `${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`, "tier", "keptWork", "premiseBreach", "quarantine", "interview"),
       inputSchema: { next: z.string().optional() },
     },
     async (input) =>
@@ -331,7 +331,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   server.registerTool(
     "list_your_tasks",
     {
-      description: withDefinitions(`List unsettled tasks assigned to the human as \`tasks\`, in board order. ${WAITING_ON_DESCRIPTION} These tasks have only \`issue\` entries, and a wait does not stop the human from starting the task. ${nextDescription("list_your_tasks", "tasks")}`, "settled", "quarantine", "interview"),
+      description: withDefinitions(`List unsettled tasks assigned to the human as \`tasks\`, in board order. ${WAITING_ON_DESCRIPTION} These tasks have only \`issue\` entries, and a wait does not stop the human from starting the task. ${nextDescription("list_your_tasks", "tasks")}`, "tier", "settled", "quarantine", "interview"),
       inputSchema: { next: z.string().optional() },
     },
     async (input) => readBudgeted("list_your_tasks", input, async (read) => packItems(read, "tasks", await readYourTasks(deps))),
@@ -343,7 +343,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
         "A completion_reported event is a completion the actor reported, with its completion report and tree context; task_completed only records " +
         `that the task became done — the board writes it alone when a human lets through a completion it stopped. ${WAITING_ON_DESCRIPTION} ` +
-        QUESTION_ANNOTATIONS_DESCRIPTION, "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
+        QUESTION_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },
     async (input) =>
