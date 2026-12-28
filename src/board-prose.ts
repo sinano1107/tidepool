@@ -5,7 +5,7 @@ import { type BoardRef, beyondBranchWording } from "./beyond-branch.js";
 import { authorityScope, BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
-import { type EventRow, keptWorkRefPrefix, keptWorktreeRef, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { type EventRow, getEvent, keptWorkRefPrefix, keptWorktreeRef, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { fenced } from "./fence.js";
 import { displayWorktreePath } from "./git.js";
 import type { GitHubVerb } from "./github-verbs.js";
@@ -512,7 +512,7 @@ export type PromptPart =
   | { part: "authority"; text: string; source: "profile" | "reviewer" | "repair"; profile?: string }
   | { part: "injected_skill"; text: string; workspace: string; name: string; path: string }
   | {
-      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "task_diff" | "kept_work" | "instruction_rework" | "declined_children" | "review_instruction_replacement" | "historical_definition" | "memory" | "meta_review_material";
+      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "task_diff" | "kept_work" | "instruction_rework" | "declined_children" | "review_instruction_replacement" | "write_target_instructions" | "historical_definition" | "memory" | "meta_review_material";
       text: string;
     };
 
@@ -581,6 +581,7 @@ export function boardProse(input: {
     ["instruction_rework", instructionReworkSection(undelivered, input.verbs.added.includes("hand_conflict_to_human"))],
     ["declined_children", declinedChildrenSection(db, undelivered)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
+    ["write_target_instructions", writeTargetInstructionsSection(getEvent(db, input.spawnedEventId))],
     ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" && authority !== "" ? authority : undefined)],
     ["memory", input.memory.section ? `\n\n${input.memory.section}` : ""],
     ["meta_review_material", input.material?.section ? `\n\n${input.material.section}` : ""],
@@ -669,6 +670,14 @@ function reviewInstructionReplacementSection(db: Db, taskId: string, spawnedEven
   if (!opened || !replacement || replacement.payload.checkout !== opened.payload.path) return "";
   const paths = replacement.payload.versions.map(({ path }) => JSON.stringify(path)).join(", ");
   return `\n\nThe board replaced the instruction files ${paths} with their last trusted versions, and you can read the task’s changes by diffing them against those replacements.`;
+}
+
+/** ADR 0536 決定5: 解き手に届けた本文が checkout の file と違うことを、この spawn の記録から事実だけの1文で伝える。 */
+function writeTargetInstructionsSection(spawned: EventRow | undefined): string {
+  const delivered = spawned?.payload.kind === "worker_spawned" ? spawned.payload.write_target_instructions : undefined;
+  if (!delivered) return "";
+  const paths = delivered.map(({ path }) => JSON.stringify(path)).join(", ");
+  return `\n\nThe board gave you the text of ${paths} from your own task branch as it was before the merge in your checkout began, because that merge left conflicts there.`;
 }
 
 /** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は history から引かせず、答えが重なれば古い順に注入する。 */

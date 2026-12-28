@@ -104,6 +104,7 @@ import {
   whenPrepared,
 } from "./harness.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
+import { approveOurInstructions, conflictedResolver, type ResolverSides } from "./resolver-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 const CLI_VERSION = "codex-cli 0.147.0";
@@ -182,6 +183,63 @@ it("Codex receives the resolver handoff in its user turn and enabled verbs", asy
   } finally {
     await client.close();
   }
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+/** 解き手(`conflictedResolver`)を Codex に拾わせ、起動した session の user turn・spawn の記録・checkout の AGENTS.md を返す(ADR 0536)。 */
+async function codexResolver(sides: ResolverSides, definition?: string) {
+  const workspace = await makeWorkspace("work");
+  const proc = await bootCodexOn(workspace, false, definition);
+  const resolver = conflictedResolver(t.db, workspace, t.clock.now(), sides);
+  approveOurInstructions(t.db, workspace, resolver, Object.keys(sides.ours ?? {}));
+  await runNow(t, resolver.id);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${resolver.id}/events`)).json;
+  return {
+    userTurn: proc.processes[0]!.stdin.read()!.toString() as string,
+    spawned: events.find((event: { kind: string }) => event.kind === "worker_spawned").payload,
+    agentsMd: readFileSync(join(checkoutOf(t.db, resolver.id), "AGENTS.md"), "utf8"),
+  };
+}
+
+const harborGuide = (tests: string) => `# Guide\n\n## Local\n\nUse gh.\n\n## Tests\n\n${tests}\n`;
+const SECTIONS_WITHHELD = ".tidepool/worker-instructions.yaml";
+
+it("conflict した AGENTS.md と skill は書く先の側の版が Codex の user turn に入り、節を落とさず、宣言が無い見出しを名指しても走り、代えた path を記録と1文に残す(ADR 0536 決定1・4・5)", async () => {
+  const path = ".agents/skills/harbor-guide/SKILL.md";
+  const skill = (body: string) => `---\nname: harbor-guide\n---\n${body}\n`;
+  const { userTurn, spawned, agentsMd } = await codexResolver({
+    base: { "AGENTS.md": harborGuide("Run base."), [path]: skill("Base rule.") },
+    ours: { "AGENTS.md": harborGuide("Run ours."), [path]: skill("Our rule.") },
+    theirs: { "AGENTS.md": `${harborGuide("Run theirs.")}\n## Added\n\nx\n`, [path]: skill("Their rule."), [SECTIONS_WITHHELD]: 'AGENTS.md: ["## Local", "## Added"]\n' },
+  }, "skills: ['@workspace']\ninject_skills: [harbor-guide]\n---\nCodex worker.");
+
+  expect(userTurn).toContain(`## Workspace instructions (AGENTS.md)\n\n${harborGuide("Run ours.")}\n\n--- Task ---`);
+  expect(userTurn).toContain("Our rule.");
+  expect(userTurn).not.toContain("<<<<<<<");
+  expect(userTurn).toContain('The board gave you the text of ".agents/skills/harbor-guide", "AGENTS.md"');
+  expect(spawned).toMatchObject({ write_target_instructions: [{ skill: "harbor-guide", path: ".agents/skills/harbor-guide" }, { path: "AGENTS.md" }] });
+  expect(agentsMd).toContain("<<<<<<< HEAD");
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it("Codex の user turn に代えて置くのは checkout から選んだ file の書く先の側の版で、相手側が消した AGENTS.override.md は戻さない(ADR 0536 決定1)", async () => {
+  const { userTurn, spawned } = await codexResolver({
+    base: { "AGENTS.override.md": "Override.\n", "AGENTS.md": "Base.\n" },
+    ours: { "AGENTS.md": "Ours.\n" },
+    theirs: { "AGENTS.override.md": undefined, "AGENTS.md": "Theirs.\n" },
+  });
+
+  expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nOurs.\n");
+  expect(spawned).toMatchObject({ write_target_instructions: [{ path: "AGENTS.md" }] });
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it.each([
+  ["書く先の側が消した", { base: { "AGENTS.md": "Base.\n" }, ours: { "AGENTS.md": undefined }, theirs: { "AGENTS.md": "Theirs.\n" } }],
+  ["conflict していない", { base: { "AGENTS.md": "Base.\n" }, theirs: { "AGENTS.md": "Theirs.\n" } }],
+] as const)("%s AGENTS.md は checkout の版が Codex の user turn に入り、記録の欄が無い(ADR 0536 決定3・5)", async (_, sides) => {
+  const { userTurn, spawned } = await codexResolver(sides);
+
+  expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nTheirs.\n");
+  expect(spawned).not.toHaveProperty("write_target_instructions");
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("delivers the Codex skill by its declared name in the user turn and records its owner", async () => {

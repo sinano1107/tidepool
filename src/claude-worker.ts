@@ -2161,6 +2161,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             ...(injection.unlockMissing.length > 0 && { unlock_missing: injection.unlockMissing }),
             ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
             ...(github.hidden && { github_operations_hidden: github.hidden }),
+            ...(injection.fromWriteTarget.length > 0 && { write_target_instructions: injection.fromWriteTarget }),
           },
           at: this.options.clock.now(),
         });

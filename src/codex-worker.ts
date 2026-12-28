@@ -75,6 +75,7 @@ import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { commandHome, makeCommandHome, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import {
+  conflictedWriteTarget,
   protectedBranch,
   quarantineWorkspace,
   resolveExecutionWorkspace,
@@ -1868,14 +1869,14 @@ function checkoutInstructions(checkout: string) {
   }
 }
 
-/** ADR 0493 決定5: 受験者の checkout が再実行で進んでも、出題の head を元にした版を注入する。 */
-function posedInstructions(room: string, head: string, written: ReturnType<typeof withheldWrites>) {
-  const entries = gitWithoutHistoryOverrides(room, "--literal-pathspecs", "ls-tree", "-z", head, "--", ...ROOT_INSTRUCTION_PATHS).split("\0");
-  for (const path of ROOT_INSTRUCTION_PATHS) {
+/** `commit` の tree の root の指示の file を、`paths` の順で最初の regular file から読む。`written` は節を落として盤面が書いた版(あればそちら)。 */
+function committedInstructions(repo: string, commit: string, paths: readonly string[], written: ReturnType<typeof withheldWrites>) {
+  const entries = gitWithoutHistoryOverrides(repo, "--literal-pathspecs", "ls-tree", "-z", commit, "--", ...paths).split("\0");
+  for (const path of paths) {
     const entry = entries.find((line) => line.endsWith(`\t${path}`));
     if (entry?.startsWith("100644 blob ") || entry?.startsWith("100755 blob ")) {
       const blob = written.find((file) => file.path === path)?.blob;
-      return { path, text: gitTextWithoutHistoryOverrides(room, "cat-file", "blob", blob ?? `${head}:${path}`) };
+      return { path, text: gitTextWithoutHistoryOverrides(repo, "cat-file", "blob", blob ?? `${commit}:${path}`) };
     }
   }
 }
@@ -1941,9 +1942,14 @@ export class CodexWorker implements WorkerAdapter {
     const workspacePath = realpathSync(place.path);
     // ADR 0464 決定1: 盤面の checkout への書き込み(ADR 0448 の置き換えと削除)は scheduler が start の前に終えている。観測と spawn は同じこの行(ADR 0259 決定3)
     const rootReads = checkoutRootReads(task.type, workspacePath);
-    const instructions = task.interview_target_id === null
+    // ADR 0493 決定5: 受験者の checkout が再実行で進んでも、出題の head を元にした版を注入する
+    const opened = task.interview_target_id === null
       ? checkoutInstructions(workspacePath)
-      : posedInstructions(place.namedPlace.path, roomForkSource(this.options.db, place.namedPlace, task), withheldWrites(this.options.db, task.id, place.path));
+      : committedInstructions(place.namedPlace.path, roomForkSource(this.options.db, place.namedPlace, task), ROOT_INSTRUCTION_PATHS, withheldWrites(this.options.db, task.id, place.path));
+    // ADR 0536 決定1・3・4: 選んだ file が解き手の merge で conflict していれば、書く先の側にある版を節を落とさずに届ける
+    const side = conflictedWriteTarget(this.options.db, place, task.id);
+    const kept = opened && side?.conflicted.includes(opened.path) ? committedInstructions(place.namedPlace.path, side.head, [opened.path], []) : undefined;
+    const instructions = kept ?? opened;
     const workspaceInstructions = instructions && `\n\n## Workspace instructions (${instructions.path})\n\n${instructions.text}`;
     installBoardHooks(this.options.codexHome);
     const subject = metaReviewSubjectOf(this.options.db, task.id); // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
@@ -2147,6 +2153,7 @@ export class CodexWorker implements WorkerAdapter {
         }, "unhideable-task-skills");
         return;
       }
+      const fromWriteTarget = [...injection.fromWriteTarget, ...(kept ? [{ path: kept.path }] : [])];
       const unlockMissing = [...injection.unlockMissing, ...[...(copies?.names ?? [])].filter((name) => !checked.translation.permitted.includes(name))];
       // ADR 0149 決定2: `worker_spawned` → transcript の同期 open → spawn(Claude adapter と同じ順)
       // ADR 0405 決定2: 注入の記録は `worker_spawned` の id を指すので同じ transaction で書き、id は transaction の戻り値から取る
@@ -2178,6 +2185,7 @@ export class CodexWorker implements WorkerAdapter {
             ...(unlockMissing.length > 0 && { unlock_missing: unlockMissing }),
             ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
             ...(github.hidden && { github_operations_hidden: github.hidden }),
+            ...(fromWriteTarget.length > 0 && { write_target_instructions: fromWriteTarget }),
           },
           at: this.options.clock.now(),
         });
