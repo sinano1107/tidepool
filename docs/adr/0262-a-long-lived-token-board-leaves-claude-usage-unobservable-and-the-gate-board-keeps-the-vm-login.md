@@ -1,5 +1,7 @@
 # 長期 token の盤面では Claude の使用量を観測不能のままにし、門の盤面は VM 内 `/login` を保つ
 
+**Status 追記: 決定1 の「失効は 401 の機械判定で question として届く」は、更新に失敗した失効では成り立たなかった。証拠を広げて届くようにする。長期 token の盤面に使用量を渡す手段は、同じアカウントの `/login` の盤面に尋ねる形を目指す([ADR 0542](0542-a-login-boards-dead-credential-is-recognised-by-the-clis-error-field-warned-of-seven-days-ahead-and-repaired-by-the-steps-of-the-boards-own-form.md) 決定1・4、2026-12-28、issue #394)。**
+
 2026-10-15 の triage / grilling(issue #2003)で決定。長期 token(`claude setup-token` → `CLAUDE_CODE_OAUTH_TOKEN`)の
 盤面では、Claude の使用量が毎回観測不能になり、Claude の task が流れない。長期 token は `user:inference` しか持たない
 (CLI の debug log が明記し、profile 権限を要る呼び出しは 403 で飛ばされる)。`/usage` は保存値(seed)を描いてから
