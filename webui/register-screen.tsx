@@ -171,7 +171,9 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
   const [draftBusy, setDraftBusy] = React.useState(false);
   // registry-sourced assignee/workspace candidates (issue #12/#65) — fetched
   // once per screen visit; RegisterScreen remounts fresh each tab entry (the
-  // shell's key={tab}), so this never goes stale within a sitting
+  // shell's key={tab}), so the registry's names never go stale within a sitting.
+  // lineageAssignee can: it comes from the event log, and the parent may be picked
+  // up while the dialog is open. It is only a display — registration re-reads the lineage
   const [candidates, setCandidates] = React.useState<AppCandidates>({ assignees: [], builtIns: [], workspaces: [], icons: {} });
   React.useEffect(() => {
     // only a child copies the lineage's executor (ADR 0459 決定7) — a placed root has no parent

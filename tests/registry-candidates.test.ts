@@ -66,7 +66,7 @@ it("re-reads candidates per request, so an agent/workspace created live through 
   expect(after.json.workspaces).toEqual(["tidepool"]);
 });
 
-it("names whom a child under the given parent would be copied from once that parent has run, and nobody before (ADR 0459 決定7)", async () => {
+it("returns the name of the given parent's Executor, which an unassigned child would take, once that parent has run, and no name before (ADR 0459 決定7)", async () => {
   t = await bootTidepool();
   const parent = queueWork(t, "implement");
   const candidates = () => api(t.baseUrl, "GET", `/api/registry/candidates?parent_id=${parent.id}`);

@@ -1998,7 +1998,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(404), { error: "parent task not found" });
       return;
     }
-    // ADR 0459 決定7: 門を通らない名前もそのまま返す —— 拒むのは送信時の人間の扉
+    // ADR 0459 決定7: 写される名前を示す。門を通らない名前もそのまま返す —— 拒むのは送信時の人間の扉(決定5)
     const carrier = lineageCarrier(db, parent);
     sendJson(res, { ...candidates, ...(carrier.kind === "executor" && { lineageAssignee: carrier.name }) } satisfies WireContract["GET /api/registry/candidates"]);
   });
