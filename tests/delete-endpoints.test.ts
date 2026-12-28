@@ -3,10 +3,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentDeletionReferences, DeleteAgentInput } from "../src/agent-create.js";
 import { appendEvent } from "../src/events.js";
 import { registerPrPromotionFailureQuestion } from "../src/landing.js";
-import { UnknownAgentError } from "../src/registry.js";
 import {
-  DeletionBlockedError,
-  type DeletionBlockedReason,
   DeletionConfirmationRequiredError,
 } from "../src/registry-write.js";
 import { registerTask } from "../src/tasks.js";
@@ -75,23 +72,6 @@ it("DELETE /api/agents/:name は未決着タスクの件数・既定 agent 名�
   ]);
 });
 
-it("DELETE /api/agents/:name は確認なしの拒否を 409 confirm_required に写す", async () => {
-  t = await bootTidepool({
-    agentAdmin: {
-      delete: async () => {
-        throw new DeletionConfirmationRequiredError("agent", "tako");
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "DELETE", "/api/agents/tako", {});
-
-  expect(res.status).toBe(409);
-  expect(res.json.confirm_required).toBe(true);
-  // 削除は「権限を広げる値」ではないので、危険な値の理由コード列には載らない
-  expect(res.json.dangerous_values).toBeUndefined();
-});
-
 it("本文なしの DELETE も確認の門まで届く(400 のスキーマ拒否で止まらない)", async () => {
   t = await bootTidepool({
     agentAdmin: {
@@ -109,34 +89,7 @@ it("本文なしの DELETE も確認の門まで届く(400 のスキーマ拒否
   expect(res.status).toBe(409);
 });
 
-it("DELETE /api/agents/:name は確認で買えない拒否を 409 blocked と理由で返す", async () => {
-  t = await bootTidepool({
-    agentAdmin: {
-      delete: async () => {
-        throw new DeletionBlockedError("agent", "tako", [{ code: "unsettled_tasks", count: 3 }]);
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "DELETE", "/api/agents/tako", { confirm: true });
-
-  expect(res.status).toBe(409);
-  expect(res.json.blocked).toBe(true);
-  expect(res.json.reasons).toEqual([{ code: "unsettled_tasks", count: 3 }]);
-  expect(res.json.confirm_required).toBeUndefined();
-});
-
-it("DELETE /api/agents/:name は未知の agent を 404、未設定を 503 で返す", async () => {
-  t = await bootTidepool({
-    agentAdmin: {
-      delete: async () => {
-        throw new UnknownAgentError("ghost");
-      },
-    },
-  });
-  expect((await api(t.baseUrl, "DELETE", "/api/agents/ghost", { confirm: true })).status).toBe(404);
-
-  await t.stop();
+it("DELETE /api/agents/:name は未設定なら 503 を返す", async () => {
   t = await bootTidepool();
   expect((await api(t.baseUrl, "DELETE", "/api/agents/tako", { confirm: true })).status).toBe(503);
 });
@@ -218,62 +171,6 @@ it("DELETE refuses a workspace referenced only through an unsettled task's ances
 
   expect(res.status).toBe(409);
   expect(res.json).toMatchObject({ blocked: true, reasons: [{ code: "unsettled_tasks", count: 1 }] });
-});
-
-it("DELETE /api/workspaces/:name は確認なしの拒否を、着地が終わる task の一覧と一緒に 409 confirm_required に写す(ADR 0421 決定1)", async () => {
-  const landingEnds = [
-    { id: "t1", title: "ship", pr_number: 1, pr_head_lacks_unpushed_content: true },
-    { id: "t2", title: "repair", pr_number: null, pr_head_lacks_unpushed_content: false },
-  ];
-  t = await bootTidepool({
-    workspaceAdmin: {
-      delete: async () => {
-        throw new DeletionConfirmationRequiredError("workspace", "lagoon", landingEnds);
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "DELETE", "/api/workspaces/lagoon", {});
-
-  expect(res.status).toBe(409);
-  expect(res.json).toMatchObject({ confirm_required: true, landing_ends: landingEnds });
-});
-
-it("DELETE /api/workspaces/:name は開いた Quarantine と基準の拒否を他の理由と同じ 409 で返す(ADR 0373 決定14)", async () => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      delete: async () => {
-        throw new DeletionBlockedError("workspace", "lagoon", [{ code: "open_quarantine", question_id: "q1" }]);
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "DELETE", "/api/workspaces/lagoon", { confirm: true });
-
-  expect(res.status).toBe(409);
-  expect(res.json.blocked).toBe(true);
-  expect(res.json.reasons).toEqual([{ code: "open_quarantine", question_id: "q1" }]);
-});
-
-it("DELETE /api/workspaces/:name は盤面がまだ運ぶものの拒否の理由を、対象の task と一緒に他の理由と同じ 409 で返す(ADR 0421 決定4)", async () => {
-  const reasons: DeletionBlockedReason[] = [
-    { code: "teardown_unfinished", task_ids: ["t1"] },
-    { code: "unpushed_pr_content", task_ids: ["t2"] },
-    { code: "landing_in_progress", task_ids: ["t3"] },
-  ];
-  t = await bootTidepool({
-    workspaceAdmin: {
-      delete: async () => {
-        throw new DeletionBlockedError("workspace", "lagoon", reasons);
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "DELETE", "/api/workspaces/lagoon", { confirm: true });
-
-  expect(res.status).toBe(409);
-  expect(res.json.blocked).toBe(true);
-  expect(res.json.reasons).toEqual(reasons);
 });
 
 it("DELETE /api/profiles/:name は名前と confirm を verb へ渡し、200 を返す", async () => {

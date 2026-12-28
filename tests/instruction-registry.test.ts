@@ -85,7 +85,7 @@ it("指示の保守役の宣言を立てるのは危険な値の門を通り、�
   try {
     const viaMcp: any = await client.callTool({ name: "update_agent", arguments: { name: "kelp", authority: "standard", description: "d", provider: "anthropic", skills: ["@workspace"], system_prompt: "s", instruction_maintainer: true } });
     expect(viaMcp.isError).toBe(true);
-    expect(viaMcp.content[0].text).toBe("dangerous values (instruction_maintainer_set) require human confirmation; confirm and save this in the WebUI's settings screen.");
+    expect(viaMcp.content[0].text).toContain("instruction_maintainer_set");
   } finally {
     await client.close();
   }

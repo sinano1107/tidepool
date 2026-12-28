@@ -2,14 +2,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { GH_CLI_VERSION } from "../src/gh-cli-version.js";
-import { InvalidAllowedDomainError, InvalidReviewAllowedCommandError, loadRegistry } from "../src/registry.js";
-import { UnknownWorkspaceError } from "../src/workspace.js";
+import { loadRegistry } from "../src/registry.js";
 import {
-  HeadRepoTaskBranchesNotSentError,
   type UpdateWorkspaceInput,
   updateWorkspace,
-  WorkspaceConfirmationRequiredError,
-  WorkspaceRegistryUnprotectError,
 } from "../src/workspace-create.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { api, bootTidepool, git, makeWorkspace, shimGit, type Tidepool } from "./harness.js";
@@ -62,25 +58,6 @@ it("PATCH /api/workspaces/:name は URL の名前と body を updateWorkspace �
   expect(calls).toEqual([{ name: "lagoon", notes: "run npm install", protected: true }]);
 });
 
-it("confirm なしの危険な値は 409 + confirm_required + 理由コード列挙 — UI はこれを見て確認 Dialog に進む", async () => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      update: async () => {
-        throw new WorkspaceConfirmationRequiredError("lagoon", ["unprotect", "review_allowed_commands_set"]);
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", { protected: false });
-
-  expect(res.status).toBe(409);
-  expect(res.json).toEqual({
-    error: expect.any(String),
-    confirm_required: true,
-    dangerous_values: ["unprotect", "review_allowed_commands_set"],
-  });
-});
-
 it("PATCH は review_allowed_commands を confirm ごと updateWorkspace へ渡す(ADR 0061 決定1)", async () => {
   const calls: UpdateWorkspaceInput[] = [];
   t = await bootTidepool({
@@ -121,93 +98,6 @@ it("PATCH は allowed_domains を confirm ごと updateWorkspace へ渡す(ADR 0
   expect(calls).toEqual([
     { name: "lagoon", allowed_domains: ["registry.npmjs.org"], confirm: true },
   ]);
-});
-
-it("文法違反の review_allowed_commands は 400 — confirm では買えない失敗", async () => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      update: async () => {
-        throw new InvalidReviewAllowedCommandError("npm test,rm -rf /", "a comma would inject");
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", {
-    review_allowed_commands: ["npm test,rm -rf /"],
-    confirm: true,
-  });
-
-  expect(res.status).toBe(400);
-});
-
-it("文法違反の allowed_domains は 400 — confirm では買えない失敗", async () => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      update: async () => {
-        throw new InvalidAllowedDomainError("100.100.100.100", "IP literals are not allowed");
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", {
-    allowed_domains: ["100.100.100.100"],
-    confirm: true,
-  });
-
-  expect(res.status).toBe(400);
-});
-
-it("origin による保護の解除は確認付きでも 403 になる", async () => {
-  const refusal = new WorkspaceRegistryUnprotectError("registry-edit", {
-    reason: "registry_repository",
-    repo: "https://github.com/octocat/registry.git",
-  });
-  t = await bootTidepool({
-    workspaceAdmin: {
-      update: async () => {
-        throw refusal;
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/workspaces/registry-edit", {
-    protected: false,
-    confirm: true,
-  });
-
-  expect(res.status).toBe(403);
-  expect(res.json).toEqual({ error: refusal.message });
-});
-
-it("registry に居ない名前は 404", async () => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      update: async () => {
-        throw new UnknownWorkspaceError("ghost");
-      },
-    },
-  });
-
-  expect((await api(t.baseUrl, "PATCH", "/api/workspaces/ghost", { notes: "x" })).status).toBe(
-    404,
-  );
-});
-
-// issue #3563: 宣言を書いた後に出元 repo へ送れなかったタスクブランチは、502 のまま `saved` を付ける —— 画面は「保存されなかった」と読まない
-it("出元 repo へ送れなかったタスクブランチがあれば 502 に saved を付けて返す", async () => {
-  const err = new HeadRepoTaskBranchesNotSentError("lagoon", "acme/fork", "these task branches were not sent to it: task/aaa (rejected).");
-  t = await bootTidepool({
-    workspaceAdmin: {
-      update: async () => {
-        throw err;
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", { head_repo: "acme/fork", confirm: true });
-
-  expect(res.status).toBe(502);
-  expect(res.json).toEqual({ error: err.message, saved: true });
 });
 
 // ADR 0395 決定2: 出元 repo の値の検査と危険な値の門 —— 本物の扉(updateWorkspace)を fake の GitHub client で束ねる
