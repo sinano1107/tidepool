@@ -1,0 +1,34 @@
+name: Close finished parents
+
+# 配下の issue が全部終わった spec と、その元の issue を1日1回閉じる(#4256)。
+# issues・push・pull_request では走らせない: 盤面は main の先端の check を読み、赤を main の赤とみなす。schedule と workflow_dispatch の run はそこに入らない(ADR 0534 決定4)。
+on:
+  schedule:
+    - cron: "37 19 * * *" # 04:37 JST
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: することを表示するだけで、GitHub に何も書かない
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      # schedule の run には inputs が無いので、本番で走る
+      - run: node scripts/close-finished-parents.ts ${{ !inputs.dry_run && '--write' || '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

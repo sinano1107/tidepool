@@ -24,7 +24,7 @@ Ask `/ask-matt` when the question is "which skill fits". This file answers "how 
 2. **`GLOSSARY.md`, updated as each decision lands** — not batched. The main job is correcting lines the decision just made false.
 3. **Findings outside the scope, split into their own issues** — mixing them gives the ADR two subjects. Before filing them, look for a **family**: when this grilling files two or more findings in one area, or its originating issue was itself a finding of an earlier grilling there, list that area's open issues and recent ADRs. When one mechanism explains several of them, propose a root design issue to the user before filing individually; on agreement, file the root and draw blocked-by from each family member to it (#1766 → #1838 / #1837). Every issue filed here carries a priority label at creation — `low` unless one of the tests in [triage-labels.md](./triage-labels.md) puts it higher, in which case the body says which.
 4. **The implementation work, written up** — see below.
-5. **A comment on the originating issue** — the decisions, and links to the implementation issues. When step 4 produced no issue, this comment is also where the measurement tables and implementation walk-throughs go, since [domain.md](./domain.md) keeps them out of the ADR. Take `needs-triage` off the originating issue at the same time — it has been evaluated, and leaving the label puts a decided issue in the triage queue. When the comment carries the specification (the `/implement <originating issue>` branch below), put `ready-for-agent` on in the same step — the user's confirmation that closes the grilling is the maintainer's approval [triage-labels.md](./triage-labels.md) asks for. The issue stays open until the fix lands: the implementation PR carries `Closes #<originating issue>` alongside `Closes #<spec or ticket>`, so the spec's Further Notes say so (without it the originating issue outlives its fix, as #559 and #538 did). When the decisions are carried out by a human operation rather than a pull request (a registry change, for example), file that operation as a `ready-for-human` issue, draw blocked-by from the originating issue to it, put `ready-for-human` on the originating issue too, and close the originating issue together with it (#4034 → #4261).
+5. **A comment on the originating issue** — the decisions, and links to the implementation issues. When step 4 produced no issue, this comment is also where the measurement tables and implementation walk-throughs go, since [domain.md](./domain.md) keeps them out of the ADR. Take `needs-triage` off the originating issue at the same time — it has been evaluated, and leaving the label puts a decided issue in the triage queue. When the comment carries the specification (the `/implement <originating issue>` branch below), put `ready-for-agent` on in the same step — the user's confirmation that closes the grilling is the maintainer's approval [triage-labels.md](./triage-labels.md) asks for. The issue stays open until the fix lands; [What closes an issue](#what-closes-an-issue) says what closes it then. When the decisions are carried out by a human operation rather than a pull request (a registry change, for example), file that operation as a `ready-for-human` issue, draw blocked-by from the originating issue to it, put `ready-for-human` on the originating issue too, and close the originating issue together with it (#4034 → #4261).
 6. **A commit on `main`** — not pushed.
 
 ## Writing the work up
@@ -71,8 +71,23 @@ One issue per session, cleared between them. Two implementation sessions in one 
 
 - **Merging the pull request.** The skill stops at an open PR with CI green and never merges, closes, or ticks acceptance criteria.
 
-Closing the originating issue is **not** one of them: the PR carries `Closes #<issue>` and merging
-closes it (ADR 0126).
+Closing an issue whose work is done is **not** one of them, except where the daily run below hands it over.
+
+## What closes an issue
+
+- **The issue a pull request implements** — merging closes it: the PR carries `Closes #<issue>` for that issue
+  alone (ADR 0126). No single PR can know that it is a spec's last one.
+- **A spec with tickets, and an originating issue whose spec is its sub-issue** — the daily run closes them
+  ([close-finished-parents.yml](../../.github/workflows/close-finished-parents.yml)): once every issue below an open
+  issue is closed, it closes that issue, and its parent in the same run. It hands the issue to the human instead, with
+  `needs-triage` and a comment naming the reason, when a sub-issue closed as anything but completed, or when the
+  issue got a comment after the first issue below it closed. It leaves an issue labelled `needs-triage`,
+  `needs-info`, `ready-for-human` or `wayfinder:map` alone. Only sub-issue links count, never prose.
+
+An acceptance criterion in an existing ticket that asks the pull request to close its spec or originating
+issue is met by the daily run, not by the pull request.
+
+## Confirming a symptom is gone
 
 When the issue's subject is a symptom observed in the real environment, the confirmation that the
 symptom is gone rides a derived issue, filed by `/implement`'s filing step before it opens

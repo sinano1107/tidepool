@@ -18,6 +18,14 @@ Check with the user that these seams match their expectations.
 
 3. Write the spec using the template below, then publish it to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage.
 
+4. As you publish, settle every issue the spec fixes, wholly or in part, with the operations in [issue-tracker.md](../../../docs/agents/issue-tracker.md). Done when each of them is in one of these states:
+
+   - **The originating issue, when this spec finishes it** — the spec is its sub-issue. An issue has one parent only, so fold several originating issues into one first.
+   - **The originating issue, when something else is still needed** — the spec is not linked to it, and Further Notes says what else it waits for.
+   - **Any other issue this spec fixes completely** — closed as a duplicate of the spec.
+
+   Leave closing out of the spec itself: a pull request closes only the issue it implements, and the daily run closes the spec and its originating issue ([workflow.md](../../../docs/agents/workflow.md#what-closes-an-issue)).
+
 <spec-template>
 
 ## Problem Statement
