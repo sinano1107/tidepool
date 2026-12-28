@@ -233,15 +233,20 @@ export function withBoardGit<T>(cwd: string, use: (view: View, gitDir: string) =
   return viewWith(run, cwd, use, objectsFrom);
 }
 
+/** ADR 0433 決定3: how a caller types what a step on the board's copy of the worker's tip threw —— only the release does; the gates and the
+ *  workbench take it as thrown. */
+export type CopyStep = <T>(step: () => T) => T;
+export const asThrown: CopyStep = (step) => step();
+
 /** ADR 0357 決定1: the board's view over a worker's tree runs every call through the bounded runner. */
 function withWorkerTreeGit<T>(cwd: string, use: (view: View, gitDir: string) => T, objectsFrom = cwd, deadline?: number): T {
   return viewWith((dir, args, env, input) => runOnWorkerTree(dir, args, env, input, deadline), cwd, use, objectsFrom);
 }
 
-function viewWith<T>(runner: Runner, cwd: string, use: (view: View, gitDir: string, raw: RawView) => T, objectsFrom: string, mode: "view" | "stage" = "view"): T {
+function viewWith<T>(runner: Runner, cwd: string, use: (view: View, gitDir: string, raw: RawView) => T, objectsFrom: string, mode: "view" | "stage" = "view", onCopy: CopyStep = asThrown): T {
   const stage = mode === "stage";
-  const format = git(objectsFrom, "rev-parse", "--show-object-format");
-  const objects = git(objectsFrom, "rev-parse", "--path-format=absolute", "--git-path", "objects");
+  const format = onCopy(() => git(objectsFrom, "rev-parse", "--show-object-format"));
+  const objects = onCopy(() => git(objectsFrom, "rev-parse", "--path-format=absolute", "--git-path", "objects"));
   // ADR 0412 決定2(#3814): stage は worker の worktree と盤面の写しだけを読む —— 写しが名前の場所を借りていれば盤面の不変条件の破れで、型を付けない
   if (stage && existsSync(join(objects, "info", "alternates"))) {
     throw new Error(`the board cannot stage ${cwd}: the repo it stages over (${objectsFrom}) borrows other objects through objects/info/alternates`);
@@ -684,7 +689,7 @@ function noFreeSpace(dir: string): boolean {
  *  out but not handed over (the boundary of ADR 0494), and linked worktrees among them are the caller's to tell apart. ADR 0491 決定4: the tree may hold
  *  gitlinks a nested repo in the worktree added —— each caller's `use` judges them while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
  *  untyped Error before the worktree is read —— borrow the named place's objects inside `use`, after the stage. */
-export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[], budget: CopyBudget): T {
+export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[], budget: CopyBudget, onCopy?: CopyStep): T {
   return viewWith(runOnWorkerTree, cwd, (view, gitDir, raw) => {
     let tree: string;
     let nested: string[];
@@ -710,7 +715,7 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       throw stageFailure(cwd, gitDir, cause);
     }
     return use(tree, gitDir, nested);
-  }, objectsFrom, "stage");
+  }, objectsFrom, "stage", onCopy);
 }
 
 /** ADR 0357 決定1: 1つの `deadline` の中で worker の tree に撃つ runner。`strict` が当たる git は stderr の警告を失敗にする —— check-ignore は
@@ -766,6 +771,7 @@ export function boardWriteNestedTrees<T>(
   use: (tree: string, gitDir: string, repos: string[]) => T,
   budget: CopyBudget,
   fallback?: { recorded: RecordedParent; isLinkedWorktree: (path: string) => boolean; reportedExclusions: string[]; boardOnlyPaths: string[] },
+  onCopy?: CopyStep,
 ): T {
   const bounded = boundedRunner(deadline, (args) => subcommandOf(args) === "check-ignore");
   return viewWith(bounded, checkout, (view, gitDir) => {
@@ -843,7 +849,7 @@ export function boardWriteNestedTrees<T>(
       throw stageFailure(checkout, gitDir, cause);
     }
     return use(tree, gitDir, repos);
-  }, objectsFrom, "stage");
+  }, objectsFrom, "stage", onCopy);
 }
 
 /** ADR 0485 決定1 / ADR 0509 決定1・3: worktree の file と symlink を空の index から stage する。worker の `.git` は開かず、
@@ -857,6 +863,7 @@ export function boardWriteWorktree<T>(
   use: (tree: string, gitDir: string, paths: { excluded: string[]; nested: string[] }) => T,
   { boardOnlyPaths, isLinkedWorktree }: { boardOnlyPaths: string[]; isLinkedWorktree: (path: string) => boolean },
   budget: CopyBudget,
+  onCopy?: CopyStep,
 ): T {
   // ADR 0509 決定1: 1段目の stage(`add -A`)は読めない規則を規則なしとして読む —— 2段目の一番上の階層も同じ判定(#4743 は入れ子だけを止める)
   const bounded = boundedRunner(deadline);
@@ -897,7 +904,7 @@ export function boardWriteWorktree<T>(
       throw stageFailure(checkout, gitDir, cause);
     }
     return use(tree, gitDir, paths);
-  }, objectsFrom, "stage");
+  }, objectsFrom, "stage", onCopy);
 }
 
 /** ADR 0509 決定2・3: gitfile の指し先を Git に開かせず、Git の列挙から欠ける FIFO なども名指す。入れ子は `dir/` で返す。 */

@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { expect } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { Db } from "../src/db.js";
 import { appendEvent, type EventKind, type EventPayload, keptWorktreeRef, listEvents } from "../src/events.js";
@@ -46,10 +47,11 @@ export function nestedRepo(dir: string): void {
   writeFileSync(join(dir, "untracked.txt"), "untracked\n");
 }
 
-/** `kind` の event を書く前に止まる解放(`release`)を1回撃つ —— ref を書いた後に止まった解放のやり直しを作る。 */
+/** `kind` の event を書く前に止まる解放(`release`)を1回撃つ —— ref を書いた後に止まった解放のやり直しを作る。
+ *  記録を拒んだ DB の失敗は盤面のバグなので、解放は投げる(ADR 0433 決定2)。 */
 export function releaseStoppedBefore(db: Db, kind: EventKind, release: () => void): void {
   db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = '${kind}' BEGIN SELECT RAISE(ABORT, 'stop the release'); END`);
-  release();
+  expect(release).toThrow("stop the release");
   db.exec("DROP TRIGGER stop_release");
 }
 

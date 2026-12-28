@@ -7,6 +7,7 @@ import type { Db } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { latestEventId, listEventsOfKinds } from "../src/events.js";
 import { refValues } from "../src/git.js";
+import { tokenAcquisitionFailure } from "../src/github-auth.js";
 import { whyInvalidRegistryName } from "../src/registry-name.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
 import { getTask, registerTask } from "../src/tasks.js";
@@ -224,7 +225,7 @@ it("別の理由で先に開いていた Quarantine の回答は merge back の 
   const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   // 解放は token の失敗で merge back の前に止まり、Quarantine はその理由で立つ
   const child = await completedChild(b, {
-    release: (place, task) => releaseWorkspace(b.db, place, task, b.clock.now(), true, undefined, new Error("GitHub token acquisition failed"), true),
+    release: (place, task) => releaseWorkspace(b.db, place, task, b.clock.now(), true, undefined, tokenAcquisitionFailure(undefined), true),
   });
   const source = `task/${child.id}`;
   const workbench = workbenchPath(b.base, { task: b.parent.id }, source);
@@ -252,7 +253,7 @@ it("片側の tree を捨てた `-s ours` の merge も取り込まれる(pin A6
 });
 
 it("内容の検査は入力の tip のどれとも違う entry にだけ当たる —— 運ばれる側の branch が持ってきた人間しか書けない path は通る(pin A7)", async () => {
-  const c = await conflicted({ work: (checkout) => commitWork(checkout, ".mcp.json", "{}\n") });
+  const c = await conflicted({ work: (checkout) => commitWork(checkout, ".mcp.json", "{}\n"), ungated: true });
   resolveInWorkbench(c.workbench(), c.source);
 
   await answer(c);

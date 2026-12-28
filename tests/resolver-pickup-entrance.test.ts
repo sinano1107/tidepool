@@ -6,7 +6,7 @@ import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { getTask, recordPrOpened, registerResolver, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
-import { recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit } from "./harness.js";
 import { endRootLanding, mergeBackResolverUnderRoot } from "./landing-fixture.js";
@@ -26,7 +26,7 @@ async function doneRoot(db: Db, ws: WorkspaceConfig, title: string, file: string
   const root = registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: ws.name }, NOW, ...HUMAN_WEBUI);
   const place = await prepareAtPickup(db, ws, root);
   commitWork(place.path, file, `${title}\n`);
-  completeAtGate(db, root, recordTaskCheckoutTip(db, place, root.id, NOW), NOW);
+  completeAtGate(db, root, acceptWorkerTip(db, place, root.id, NOW, "completion_gate").tip, NOW);
   releaseWorkspace(db, place, getTask(db, root.id)!, NOW, false, undefined, undefined, true);
   settleReviews(db, NOW);
   return getTask(db, root.id)!;

@@ -14,6 +14,8 @@
 
 **Status 追記: 決定6 の落ちた後始末の残りは、question が開いている間に届いた手(遅れた exit の書く step・後始末・回収済み観測)も運ぶ —— 投げた手の後ろに届いた順で並び、撃つのは投げた手が先(2026-11-01、issue #2857)。**
 
+**Status 追記: 決定6 の「書く内容の持ち主は adapter」は、exit の事実を値で返すことに狭まる —— exit の記録と停止の登録の step を組み、並べるのは盤面の module で、撃つのは今どおり runner である([ADR 0544](0544-the-board-owns-the-order-of-a-worker-session-once-and-the-harness-adapter-answers-with-values-and-writes-nothing.md) 決定2・3、2026-12-28、issue #664)。**
+
 2026-11-01 の grilling(issue #2837、#2822 / #2804 / #2805 の triage sweep で見えた族の根)で決定。記録を書く処理(`appendEvent`・
 question の登録・quarantine・`closeSession`・`markTeardown`)が投げたとき、行き先が箇所ごとに割れていた —— timer / stream listener の
 同期 throw は `uncaughtException` で落ち、`void` の鎖の throw は床(ADR 0294 決定4)に落ちて log だけで slot を握り続け、2箇所では

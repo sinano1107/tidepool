@@ -19,6 +19,7 @@ import {
   questions,
   servedQuarantineQuestion,
   sessionId,
+  shimGit,
   type Tidepool,
 } from "./harness.js";
 
@@ -106,6 +107,10 @@ it.each([
     hook.alternates = true;
     return "borrows other objects through objects/info/alternates";
   }],
+  ["a git on the board's copy of the root's tip", async () => {
+    await shimGit({ fails: ["-- .claude", "fatal: the copy is broken"] });
+    return "fatal: the copy is broken";
+  }],
   ["a room-side read of the protected head", (room: string) => {
     const head = git(room, "rev-parse", "refs/heads/main");
     const loose = join(room, ".git", "objects", head.slice(0, 2), head.slice(2));
@@ -123,7 +128,7 @@ it.each([
   }],
 ] as const)("pose_probe は %s を拒まず、失敗の文を載せた failure question を登録して回収し、出題・監査・資源の停止を記録しない(ADR 0424 決定2・3)", async (_, cause) => {
   const { board, root, session, room } = await pickedRoot("pose-reclaim-unfixable");
-  const fragment = cause(room);
+  const fragment = await cause(room);
 
   const res = await callAsTask(board, root.id, "pose_probe", POSE);
   Object.assign(hook, UNHOOKED);

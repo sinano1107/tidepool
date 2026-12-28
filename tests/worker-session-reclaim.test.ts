@@ -275,7 +275,7 @@ it("回収 timeout のあと再起動して前提検査が通ると、回答よ�
   await pickedUp(second);
 });
 
-it("Harness 封じ込めの盤面で前提検査が落ちた再起動のあと、Harness Containment question への確認回答が後始末の印の残る session の後始末を走らせる —— 中断のタスクは todo に戻り、完走より前に次の pickup は起きない(issue #1937)", async () => {
+it("Harness 封じ込めの盤面で前提検査が落ちた再起動のあと、Harness Containment question への確認回答を受理した後の poll が後始末の印の残る session の後始末を走らせる —— 中断のタスクは todo に戻り、完走より前に次の pickup は起きない(issue #1937)", async () => {
   const ws = await makeWorkspace("sandbox");
   const harnessContainment = async () => ({ available: true }) as const;
   t = await bootTidepool({ workspace: ws, watchdog, harnessContainment });

@@ -13,7 +13,7 @@ import { Slot } from "../src/slot.js";
 import { getTask, pickupTask, registerTask } from "../src/tasks.js";
 import { runTeardown } from "../src/teardown.js";
 import { queueReturnHandler } from "../src/watchdog.js";
-import { announcePublishedRepo, assertRememberedRepo, boardRefWriter, pickupGate, recordTaskCheckoutTip, refreshProtectedBranch, resolveExecutionWorkspace, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
+import { acceptWorkerTip, announcePublishedRepo, assertRememberedRepo, boardRefWriter, pickupGate, refreshProtectedBranch, resolveExecutionWorkspace, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
 import { createWorkspace } from "../src/workspace-create.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
@@ -546,7 +546,7 @@ it("teardown uses the declared repository and landing uses its fork after origin
   commitWork(place.path, "work.txt", "work\n");
   git(workspace.path, "remote", "set-url", "origin", other.workspace.repo!);
   expect(git(place.path, "remote")).toBe("");
-  completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, NOW), clock.now());
+  completeAtGate(db, task, acceptWorkerTip(db, place, task.id, NOW, "completion_gate").tip, clock.now());
   settleReviews(db, clock.now());
   declared.publish("merged.txt", "declared repository advanced\n", "advance the declared origin");
 

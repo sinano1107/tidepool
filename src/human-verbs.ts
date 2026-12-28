@@ -18,6 +18,7 @@ import {
   recordProbeBoardCall,
 } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
+import { passStoppedCompletion } from "./completion-gate.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
 import type { ContainmentCapability, ContainmentCheck } from "./containment.js";
 import type { Db } from "./db.js";
@@ -125,7 +126,6 @@ import {
   cancelTaskDirectly,
   catchUpPairOf,
   checkHumanCompletionReview,
-  completeReportedTask,
   completeTask,
   delegationParentId,
   derivedWorkspace,
@@ -236,7 +236,6 @@ import {
   removeReleasedTaskCheckoutsOn,
   removeUnheldCheckout,
   resolveOrQuarantine,
-  resolverRetirement,
   resolveWorkspacesBaseDir,
   restoreBaseline,
   startHumanWork,
@@ -744,7 +743,7 @@ export interface SubmitAnswerDeps extends AssigneeDeps, RecipientRegistry {
   /** ADR 0099 決定3: 受理された Containment quarantine の確認回答が slot を解放する
    *  唯一の門。空の再観測は containment の検査の側にある。Absent → watchdog を
    *  持たない盤面(回収を待っている slot が存在しない)。 */
-  reclaim?: Pick<PendingReclaim, "acceptReclaimed" | "resumeTeardown">;
+  reclaim?: Pick<PendingReclaim, "acceptReclaimed">;
   quarantineChecks?: QuarantineChecks;
   /** registry の agent 一覧: agent の段の提案への approve が agent の存在を読む(ADR 0410 決定4)。Absent → registry の無い盤面。 */
   agentAdmin?: Partial<Pick<AgentAdmin, "list">>;
@@ -1276,7 +1275,8 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         const unlessNamed = (taskId: string) => (taskId === task_id ? "stop" : { set_aside: true } as const);
         // 同 Status 追記: 「直した」という確認ではなく「直っていなくても再開する」という判断なので、確かめるものが無い。停止の間に写しの上限を超えた解放だけは
         // 済ませる —— 残したまま停止が閉じると、次の poll が名前の場所の故障に数える(ADR 0369 決定4)。確認として返すので、回答の書き込みと同じ同期区間で
-        // 走り、間に届く解放が無い(ADR 0343 決定1)。やり直しが投げても回答は拒まない —— 残った解放は、その poll が Quarantine に載せる
+        // 走り、間に届く解放が無い(ADR 0343 決定1)。やり直しが投げても回答は拒まない —— 解放を記録する前に
+        // 落ちた分は、その poll が Quarantine に載せる。記録した後なら負った解放は残らず、checkout は `redoReleasesOverLimit` が消している
         if (task_id === undefined && answer === RESUME_PICKUP) {
           return () => {
             try {
@@ -1415,24 +1415,6 @@ function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<Effective
   }
 }
 
-/** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した記録で完了させる —— merge back は撃たず、回答が突く収束が運ぶ
- *  (ADR 0492 決定4)。
- *  ADR 0466 決定2: 完了を出した記録は止めたときに worker の session の中で書いてある —— 盤面は task が完了した記録だけを書く。
- *  ADR 0478 決定5: 記録の tip は答えの時点の `task/<id>`(`tip`)—— 止めた時点の記録からは取らない。
- *  #4516: 解き手の解決に review が要るかは門が判じた tip でだけ分かる —— 盤面が戻した版(revert and continue)で tip が動いた解き手は、判じていない
- *  解決として review に回す(fail-closed)。 */
-function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop, tip: string, now: () => Date): void {
-  if (!stop.completion_records) throw new DomainError("completion records are missing from this instruction stop");
-  // ADR 0504 決定3: 解き手の完了の門と同じ判定 —— (書く先, 運ばれる側) がもう導かれなければ、完了させずに盤面の名義で cancel する
-  const retire = resolverRetirement(db, named, { id: stop.task_id }, now);
-  if (retire) {
-    retire(now());
-    return;
-  }
-  const unjudged = tip !== stop.tip && resolverMarkOf(db, stop.task_id) !== undefined;
-  completeReportedTask(db, getTask(db, stop.task_id)!, { ...stop.completion_records, recorded_tip: tip, ...(unjudged && { resolution_review: true as const }) }, BOARD_ACTOR_ID, now(), "board");
-}
-
 /** ADR 0454 決定3: approve が同じ workspace の同じ (path, commit) の止まりも通す —— 今の記録でどの entry も信頼できる開いた承認 question を、
  *  人間の回答としてではなく盤面の観測として閉じ(通した approve の question を刻む)、①なら止めた完了を通す。②③は閉じるだけで、task は次の
  *  pickup で spawn する。tip が動いた止まりは閉じて次の検査に戻す。question ごとに1つの transaction。 */
@@ -1444,7 +1426,7 @@ function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approvin
       const settled = settleQuestionAsObserved(db, question.id, {
         kind: "instruction_stop_settled", reason: sameTip ? "approved" : "superseded", question_id: sameTip ? approving : null,
       }, at);
-      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) finishStoppedTask(db, named, stop, tip, now);
+      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) passStoppedCompletion(db, named, stop, tip, now);
     })();
   }
 }
@@ -2588,7 +2570,7 @@ export async function submitAnswer(
         };
         // ①は approve と revert and continue で完了を通す。②③は何も完了させない —— 回答が task を先頭へ戻し、次の pickup で spawn する
         if (policy.completes && answers[0] !== "rework") {
-          afterAnswer = () => finishStoppedTask(deps.db, named, stop, answeredTip, now);
+          afterAnswer = () => passStoppedCompletion(deps.db, named, stop, answeredTip, now);
         }
         afterCommit = () => {
           if (answers[0] === "approve") settleApprovedInstructionStops(deps.db, named, task.id, stop.entries, now);
@@ -2735,12 +2717,8 @@ export async function submitAnswer(
     // 上の検証節で済んでいる — ここは効果の側で、slot-release tree rule はこの
     // 解放と対で走る。再起動を越えて後始末の印だけが残っていれば、その後始末を走らせる
     // (ADR 0254 決定2)。待っている回収も残った印も無い Containment quarantine では no-op。
-    // Harness Containment の受理も同じ前提検査を読み直すので、再起動を越えた印の後始末だけは走らせる ——
-    // `harnessContainment` を持つ盤面では前提検査の不成立が Harness ごとの question に畳まれ、
-    // Containment question が立たない(issue #1937)。待っている回収は解放しない(上の唯一の門)。
     afterCommit?.();
     if (kind.kind === "quarantine" && kind.quarantine === "containment") deps.reclaim?.acceptReclaimed();
-    if (kind.kind === "quarantine" && kind.quarantine === "harnessContainment") deps.reclaim?.resumeTeardown();
     // 受理された回答は常に poll を撃つ —— 何が pickable になったかの判定は poll の1点で行い、契機の側は判定しない
     // (ADR 0119 決定1)。triage 中は盤面が止まっていて、session の commit が poll を撃つ(ADR 0065 決定9)
     if (!session) deps.pollNow();

@@ -8,7 +8,7 @@ import { appendEvent, listEvents } from "../src/events.js";
 import { Slot } from "../src/slot.js";
 import { escalateTask, getTask, listBoard, pickupTask, registerTask } from "../src/tasks.js";
 import { acceptTeardownQuarantine, markTeardown, resumeUnfinishedTeardown, runTeardown, sessionInTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
-import { type RunPlace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, type RunPlace, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock } from "./fakes.js";
 import {
   commitWork,
@@ -20,12 +20,14 @@ import {
   HUMAN_WEBUI,
   makeRemoteBackedWorkspace,
   makeWorkspace,
+  placeUngatedTip,
   prepareAtPickup,
   quarantineQuestion,
   seedTaskBranch,
   sessionId,
   WORKER_SPAWNED,
 } from "./harness.js";
+import { releaseStoppedBefore } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // 後始末の再実行(ADR 0345): tree rule を通った後にもう1度撃つ経路の振る舞い。ADR 0356 の後、worker は task の checkout で走り、
@@ -57,7 +59,7 @@ async function settledSession(
   commitWork(place.path, "work.txt", "work\n");
   work?.(place.path);
   if (settle === "completed") {
-    completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, clock.now()), clock.now());
+    completeAtGate(db, task, acceptWorkerTip(db, place, task.id, clock.now(), "completion_gate").tip, clock.now());
   }
   markTeardown(db, task.id, clock.now());
   const slot = new Slot();
@@ -119,10 +121,7 @@ it.each(["clean", "dirty", "dirty with damaged WIP", "dirty with misnamed WIP co
   commitWork(s.place.path, "detached.txt", "detached commit\n");
   const detached = git(s.place.path, "rev-parse", "HEAD");
   if (shape !== "clean") writeFileSync(join(s.place.path, "wip.txt"), "worktree only\n");
-  s.db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_released'
-    BEGIN SELECT RAISE(ABORT, 'stop before recording release'); END`);
-
-  release(s);
+  releaseStoppedBefore(s.db, "task_checkout_released", () => release(s));
 
   const namedTip = git(s.ws.path, "rev-parse", s.branch);
   if (shape === "clean") {
@@ -146,7 +145,6 @@ it.each(["clean", "dirty", "dirty with damaged WIP", "dirty with misnamed WIP co
     writeFileSync(loose(namedTip), readFileSync(loose(mismatched)));
   }
   if (shape === "dirty") git(s.ws.path, "config", "i18n.logOutputEncoding", "CP1252");
-  s.db.exec("DROP TRIGGER stop_release");
   release(s);
 
   expect(git(s.ws.path, "rev-parse", s.branch)).toBe(namedTip);
@@ -459,7 +457,7 @@ it("解放を刻んだ後に名前の場所が drift しても、再起動が Qu
 
 it("中断の解放を刻んだ後にタスクブランチが動くと、再起動は変更を基準に入れず Quarantine に落とす (ADR 0369 決定7)", async () => {
   const s = await settledSession("interrupted");
-  recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
+  acceptWorkerTip(s.db, s.place, s.task.id, s.clock.now(), "completion_gate");
   recordReleaseBeforeRestart(s);
   const ref = `refs/heads/${s.branch}`;
   git(s.ws.path, "update-ref", ref, "main");
@@ -601,7 +599,7 @@ it("報告後の書き込みを観測した解放の後で盤面が落ちても�
 it("退避の fetch が落ちて Quarantine に返った tree rule の受理は、同じ question を1枚のまま何も足さない(ADR 0345 決定4 / ADR 0366 決定1)", async () => {
   const s = await settledSession("interrupted");
   writeFileSync(join(s.place.path, "wip.txt"), "wip\n");
-  recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
+  placeUngatedTip(s.db, s.place, s.task.id);
   git(s.ws.path, "config", "fetch.unpackLimit", "1");
   const packDir = join(s.ws.path, ".git", "objects", "pack");
   rmSync(packDir, { recursive: true });

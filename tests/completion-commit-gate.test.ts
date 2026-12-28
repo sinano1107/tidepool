@@ -7,10 +7,9 @@ import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, latestPickupBoardRefs, listEvents } from "../src/events.js";
 import { git as boardGit } from "../src/git.js";
-import { describeRefusal } from "../src/refused-entries.js";
 import { SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
-import { boardRefWriter, NamedPlaceFetchError, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip, refusedEntries } from "../src/workspace.js";
+import { acceptWorkerTip, boardRefWriter, NamedPlaceFetchError, quarantineWorkspace, type RunPlace } from "../src/workspace.js";
 import { FORMS } from "./broken-refs.js";
 import {
   AS_AGENT,
@@ -234,6 +233,34 @@ it.each(["clean", "dirty"])("complete_task は hook を通らなかった agent 
 
   expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+});
+
+// 参照の検査はブランチ外の作業と拒否する entry より先で、どの拒否も task/<id> を書く前
+it("complete_task は、包まれていない agent の参照、ブランチ外の作業、人間しか書けない path をこの順に拒み、その間 task/<id> を動かさない", async () => {
+  const ws = await makeWorkspace("gate-refusal-order");
+  t = await bootTidepool({ workspace: ws });
+  const task = await registerWork(t, "write the notes");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  const original = git(ws.path, "rev-parse", `task/${task.id}`);
+  writeFileSync(join(checkout, "stashed.txt"), "stashed work\n");
+  git(checkout, "stash", "push", "--quiet", "--include-untracked");
+  writeFileSync(join(checkout, ".mcp.json"), "{}\n");
+  git(checkout, "add", "-f", ".mcp.json");
+  commitAsAgent(checkout, "--no-verify", "-m", "Closes #12");
+  const steps: Array<[refusal: string, repair: () => void]> = [
+    ["The following commits contain unwrapped GitHub references.", () => commitAsAgent(checkout, "--no-verify", "--amend", "-m", "Closes `#12`")],
+    ["stash@{0} holds work", () => git(checkout, "stash", "drop", "--quiet")],
+    ["this path is written only by a human", () => {}],
+  ];
+
+  for (const [refusal, repair] of steps) {
+    const refused = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain(refusal);
+    expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(original);
+    repair();
+  }
 });
 
 // ADR 0471 決定2: 盤面の身元を数えるのは merge の直前だけ —— 盤面の退避コミットは記録済みで worker が書き直せない
@@ -549,11 +576,7 @@ it("人間しか書けない path を判じた完了の門は task/<id> も書�
   const writes = listEvents(board, task.id).filter(({ kind }) => kind === "ref_written");
   commitWork(place.path, ".mcp.json", "{}\n");
 
-  expect(() => recordTaskCheckoutTip(board, place, task.id, NOW, (tip) => {
-    const { refusal } = refusedEntries(board, named, getTask(board, task.id)!, () => NOW, tip);
-    if (refusal) throw new DomainError(describeRefusal(refusal));
-    return tip;
-  })).toThrow(/this path is written only by a human[\s\S]*\.mcp\.json/);
+  expect(() => acceptWorkerTip(board, place, task.id, NOW, "completion_gate")).toThrow(/this path is written only by a human[\s\S]*\.mcp\.json/);
   expect(git(named.path, "rev-parse", ref)).toBe(before);
   expect(listEvents(board, task.id).filter(({ kind }) => kind === "ref_written")).toEqual(writes);
 });
@@ -576,7 +599,7 @@ async function workerBesideOtherTask(name: string) {
 /** 完了の門を撃ち、拒否なら DomainError の文を、通れば記録した tip を返す。 */
 function gate(place: RunPlace, task: Task): { refused: string } | { tip: string } {
   try {
-    return { tip: recordTaskCheckoutTip(db!, place, task.id, NOW) };
+    return { tip: acceptWorkerTip(db!, place, task.id, NOW, "completion_gate").tip };
   } catch (err) {
     expect(err).toBeInstanceOf(DomainError);
     return { refused: (err as Error).message };
@@ -609,7 +632,7 @@ it.each(FORMS)("他の task のブランチが名前の場所で%sなら、そ�
   git(place.path, "merge", "--quiet", "--no-ff", "-m", "take in the other task", "FETCH_HEAD");
   const repair = breaks(named, `refs/heads/task/${other.id}`);
 
-  expect(() => recordTaskCheckoutTip(db!, place, task.id, NOW)).toThrow(
+  expect(() => acceptWorkerTip(db!, place, task.id, NOW, "completion_gate")).toThrow(
     expect.objectContaining({ constructor: NamedPlaceFetchError, message: expect.stringContaining(`refs/heads/task/${other.id}`) }),
   );
   repair();

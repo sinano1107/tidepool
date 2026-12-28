@@ -48,8 +48,8 @@ export interface WatchdogConfig {
 }
 
 /** 回収済み観測の不成立(GLOSSARY.md「容器」)で止まっている slot の門
- *  (ADR 0099 決定3)。Containment / Harness Containment quarantine の確認回答の
- *  受理側(human-verbs)と、pickup の門・読み口(`pendingReclaim` だけ、ADR 0347 決定3)がこれを読む。 */
+ *  (ADR 0099 決定3)。Containment quarantine の確認回答の受理側(human-verbs)と、
+ *  pickup の門・読み口(`pendingReclaim` だけ、ADR 0347 決定3)がこれを読む。 */
 export interface PendingReclaim {
   /** 空をまだ観測できていない容器を名乗る一句(例: "the container for task 42")、
    *  無ければ undefined。id ではなく一句なのは、単位が worker session と Board call の
@@ -59,10 +59,6 @@ export interface PendingReclaim {
    *  slot を解放する。まだ populated なら no-op。この run で待っている回収が無くても、
    *  再起動を越えて後始末の印が残り枠が空いていれば、その後始末を走らせる(ADR 0254 決定2)。 */
   acceptReclaimed: () => void;
-  /** `acceptReclaimed` の再起動を越えた枝だけ: この run で待っている回収には触れない。
-   *  Harness Containment question の確認回答の受理が撃つ —— 解放の門は Containment question
-   *  だけなので(ADR 0099 決定3)、`pending` を解放してはならない。 */
-  resumeTeardown: () => void;
 }
 
 /** Validate the live slot before recording; only after that transaction succeeds does stopping begin. */
@@ -71,6 +67,10 @@ export type StopSession = (taskId: string, recordStop: () => void) => "nothing r
 export interface Watchdog extends PendingReclaim {
   stop: () => void;
   stopSession: StopSession;
+  /** `acceptReclaimed` の再起動を越えた枝だけ: この run で待っている回収には触れない。
+   *  pickup の門が撃つ(ADR 0254 決定2)—— 解放の門は Containment question だけなので
+   *  (ADR 0099 決定3)、`pending` を解放してはならない。 */
+  resumeTeardown: () => void;
   /** **この session が梯子の底で保留されているか**(ADR 0099 決定3)。回収 timeout で
    *  Containment quarantine に落ちた session の後始末は、確認回答だけが進める ——
    *  遅れて届いた回収済み観測はこの述語で弾かれる。`pendingReclaim` では代われない:
@@ -451,7 +451,7 @@ export function startWatchdog(deps: {
   pollNow: () => void;
   /** Absent → receive exits and classify them, without time-based watchdog ticks. */
   config?: WatchdogConfig;
-  /** 前の盤面が閉じ切らなかった session を閉じる復旧(ADR 0315 決定1)。受理の門で後始末の復旧より先に走る。 */
+  /** 前の盤面が閉じ切らなかった session を閉じる復旧(ADR 0315 決定1)。起動の後に走るときは、後始末の再開(pickup の門と受理の門)より先に走る。 */
   closeLeftOpenSessions?: () => void;
 }): Watchdog {
   const { db, clock, slot, worker, containers, workspace, resolveWorkspace } = deps;
@@ -812,9 +812,9 @@ export function startWatchdog(deps: {
     advanceStop(task, rec, limit);
   }
 
-  // 再起動を越えた梯子の底(ADR 0254 決定2): 前提検査が落ちた起動では、起動時の復旧は
-  // 枠を握らず、後始末の印だけが行に残る。受理の検査は前提検査を読み直しているので、
-  // 起動時の復旧と同じ門を通して走らせる。閉じ切らなかった session を閉じる復旧はその直前に(ADR 0315 決定1)
+  // 再起動を越えた後始末(ADR 0254 決定2): 前提検査が落ちた起動では、起動時の復旧は
+  // 枠を握らず、後始末の印だけが行に残る。呼び手(pickup の門と Containment の受理)は前提検査を
+  // 読み直しているので、起動時の復旧と同じ門を通して走らせる。閉じ切らなかった session を閉じる復旧はその直前に(ADR 0315 決定1)
   const resumeTeardown = () => {
     void resumeAfterRestart(teardown, deps.closeLeftOpenSessions);
   };

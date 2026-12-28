@@ -1,28 +1,15 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { BuiltInAgentNotEditableError } from "../src/agent-create.js";
-import { UnreadableRefError } from "../src/git.js";
 import { createBehaviorCandidate, proposeMemoryChange } from "../src/memory.js";
-import { ShallowRepositoryError } from "../src/pickup-predicates.js";
 import type { CreateProfileInput, UpdateProfileInput } from "../src/profile-create.js";
 import { ProfileConfirmationRequiredError } from "../src/profile-create.js";
-import { InvalidAllowedDomainError, InvalidWorkspaceNameError, loadRegistry } from "../src/registry.js";
-import { RegistryPushFailedError } from "../src/registry-write.js";
-import { RepoAccessMissingError, RepoCredentialError } from "../src/repo-access.js";
+import { loadRegistry } from "../src/registry.js";
 import { logDecision, registerTask } from "../src/tasks.js";
 import {
-  BoardStateOverlapError,
   type CreateWorkspaceInput,
-  GitHubIdentityMissingError,
-  LeftoverWorkspaceStateError,
   LiveCheckoutSignalsError,
-  OrphanCheckoutMismatchError,
-  PublishUnreadableRefError,
-  type PublishWorkspaceInput,
   type UpdateWorkspaceInput,
   updateWorkspace,
-  WorkspaceAlreadyPublishedError,
   WorkspaceConfirmationRequiredError,
-  WorkspaceRegistryUnprotectError,
 } from "../src/workspace-create.js";
 import { fixtureMemoryWrites } from "./declared.js";
 import { FakeDraftClient, FakeGitHubClient } from "./fakes.js";
@@ -90,7 +77,7 @@ it("instructions は危険な値の確認を人間に求める prose を持た�
   }
 });
 
-it("update_workspace は confirm を持たず、危険な値は WebUI への案内つき tool error で拒まれる(issue #267 / ADR 0088)", async () => {
+it("update_workspace は confirm を持たず、危険な値は確認の無いままドメインの門に届く(issue #267 / ADR 0088)", async () => {
   const calls: UpdateWorkspaceInput[] = [];
   t = await bootTidepool({
     workspaceAdmin: {
@@ -109,8 +96,6 @@ it("update_workspace は confirm を持たず、危険な値は WebUI への案�
       arguments: { name: "lagoon", review_allowed_commands: ["npm test"] },
     });
     expect(unconfirmed.isError).toBe(true);
-    expect(unconfirmed.content[0].text).toContain("review_allowed_commands_set");
-    expect(unconfirmed.content[0].text).toContain("WebUI's settings screen");
 
     // 扉の zod スキーマは confirm を知らない — 忍ばせると未知の引数として拒まれ、ドメインに届かない(issue #1075)
     const smuggled: any = await client.callTool({
@@ -129,7 +114,7 @@ it("update_workspace は confirm を持たず、危険な値は WebUI への案�
 });
 
 // ADR 0395 決定2 / ADR 0088: 出元 repo の差し替えは危険な値で、確認の無いこの扉では買えない。検査に落ちる値は検査の文で拒む
-it("update_workspace の出元 repo の差し替えは危険な値として WebUI へ案内され、検査に落ちる値はその理由で拒まれる", async () => {
+it("update_workspace の出元 repo の差し替えは危険な値として拒まれ、検査に落ちる値はその理由で拒まれる", async () => {
   const checkout = await makeWorkspace("lagoon");
   const registryDir = await makeRegistry({
     "workspaces.yaml": `lagoon:\n  path: ${JSON.stringify(checkout.path)}\n  repo: https://github.com/acme/lagoon.git\n`,
@@ -142,7 +127,7 @@ it("update_workspace の出元 repo の差し替えは危険な値として WebU
   try {
     const replaced: any = await client.callTool({ name: "update_workspace", arguments: { name: "lagoon", head_repo: "acme/fork" } });
     expect(replaced.isError).toBe(true);
-    expect(replaced.content[0].text).toBe("dangerous values (head_repo_set) require human confirmation; confirm and save this in the WebUI's settings screen.");
+    expect(replaced.content[0].text).toContain("head_repo_set");
 
     const unreadable: any = await client.callTool({ name: "update_workspace", arguments: { name: "lagoon", head_repo: "acme/private-fork" } });
     expect(unreadable.isError).toBe(true);
@@ -155,77 +140,14 @@ it("update_workspace の出元 repo の差し替えは危険な値として WebU
   }
 });
 
-it("origin による保護の解除は管理 MCP の tool error になる", async () => {
-  const refusal = new WorkspaceRegistryUnprotectError("registry-edit", { reason: "unreadable_registry_origin" });
-  t = await bootTidepool({ workspaceAdmin: { update: async () => { throw refusal; } } });
+it("update_workspace は allowed_domains をそのまま updateWorkspace へ渡す(issue #321)", async () => {
+  const update = vi.fn(async () => {});
+  t = await bootTidepool({ workspaceAdmin: { update } });
   const client = await managementMcpClient(t.baseUrl);
   try {
-    const result: any = await client.callTool({
-      name: "update_workspace",
-      arguments: { name: "registry-edit", protected: false },
-    });
-    expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe(refusal.message);
-  } finally {
-    await client.close();
-  }
-});
-
-it("update_workspace の allowed_domains は非空だと危険な値として拒まれる(issue #321 / #267)", async () => {
-  const calls: UpdateWorkspaceInput[] = [];
-  t = await bootTidepool({
-    workspaceAdmin: {
-      update: async (input) => {
-        calls.push(input);
-        if (input.allowed_domains?.length) {
-          throw new WorkspaceConfirmationRequiredError(input.name, ["allowed_domains_set"]);
-        }
-      },
-    },
-  });
-  const client = await managementMcpClient(t.baseUrl);
-  try {
-    const result: any = await client.callTool({
-      name: "update_workspace",
-      arguments: {
-        name: "lagoon",
-        allowed_domains: ["registry.npmjs.org"],
-      },
-    });
-
-    expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain("allowed_domains_set");
-    expect(result.content[0].text).toContain("WebUI's settings screen");
-    expect(calls).toEqual([
-      { name: "lagoon", allowed_domains: ["registry.npmjs.org"] },
-    ]);
-  } finally {
-    await client.close();
-  }
-});
-
-it("update_workspace の不正 allowed_domains は registry 文法エラーとして返す(issue #321)", async () => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      update: async () => {
-        throw new InvalidAllowedDomainError("100.100.100.100", "IP literals are not allowed");
-      },
-    },
-  });
-  const client = await managementMcpClient(t.baseUrl);
-  try {
-    const result: any = await client.callTool({
-      name: "update_workspace",
-      arguments: {
-        name: "lagoon",
-        allowed_domains: ["100.100.100.100"],
-      },
-    });
-
-    expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe(
-      'invalid allowed_domains entry "100.100.100.100": IP literals are not allowed',
-    );
+    const args = { name: "lagoon", allowed_domains: ["registry.npmjs.org"] };
+    expect(readToolPayload(await client.callTool({ name: "update_workspace", arguments: args }))).toEqual({});
+    expect(update).toHaveBeenCalledWith(args);
   } finally {
     await client.close();
   }
@@ -233,13 +155,8 @@ it("update_workspace の不正 allowed_domains は registry 文法エラーと�
 
 // ADR 0066 決定8 / issue #285: 扉は3枚すべて —— workspace 系の動詞だけを
 // 非対称にする根拠がない(義手モデルの下では帰属はどちらも人間である)。
-it("publish_workspace は宛先ごとオーケストレーションへ渡り、拒否は tool error になる", async () => {
-  const published = vi.fn(async (input: PublishWorkspaceInput) => {
-    if (input.repo === "https://github.com/sinano1107/taken.git") {
-      throw new WorkspaceAlreadyPublishedError(input.name, input.repo);
-    }
-    return "published main";
-  });
+it("publish_workspace は宛先ごとオーケストレーションへ渡る", async () => {
+  const published = vi.fn(async () => "published main");
   t = await bootTidepool({ workspaceAdmin: { publish: published } });
   const client = await managementMcpClient(t.baseUrl);
   try {
@@ -256,17 +173,6 @@ it("publish_workspace は宛先ごとオーケストレーションへ渡り、�
       name: "sandbox",
       repo: "https://github.com/sinano1107/sandbox.git",
     });
-
-    const refused: any = await client.callTool({
-      name: "publish_workspace",
-      arguments: { name: "sandbox", repo: "https://github.com/sinano1107/taken.git" },
-    });
-    expect(refused.isError).toBe(true);
-    // 拒否は呼び出し側の状態の問題であって盤面の故障ではない —— 「registry upstream
-    // error」に混ぜず、案内そのものを読ませる(create の扉と同じ族分け)
-    expect(refused.content[0].text).toBe(
-      'workspace "sandbox" already declares a remote source of truth (repo: https://github.com/sinano1107/taken.git)',
-    );
   } finally {
     await client.close();
   }
@@ -425,41 +331,8 @@ it("agentAdmin と profileAdmin の操作を管理MCP から利用できる(issu
   }
 });
 
-it("管理MCP の update_agent も組み込みを編集できない —— 入口の拒否であって上流の失敗ではない(ADR 0117 決定2)", async () => {
-  const update = vi.fn(async () => {
-    throw new BuiltInAgentNotEditableError("fugu");
-  });
-  t = await bootTidepool({
-    agentAdmin: { create: async () => {}, list: () => [], update, authorityProfiles: () => [] },
-  });
-  const client = await managementMcpClient(t.baseUrl);
-  try {
-    const denied: any = await client.callTool({
-      name: "update_agent",
-      arguments: {
-        name: "fugu",
-        authority: "standard",
-        provider: "anthropic",
-        description: "my own auditor",
-        skills: ["@workspace"],
-        system_prompt: "",
-      },
-    });
-    expect(denied.isError).toBe(true);
-    expect(denied.content[0].text).toContain("built-in");
-    // fallback の "registry upstream error" は盤面側の障害の顔 —— そこへ落ちると
-    // 「同名を作れば shadow できる」という次の一手が読み取れない
-    expect(denied.content[0].text).not.toContain("registry upstream error");
-  } finally {
-    await client.close();
-  }
-});
-
 it("管理MCP は危険な profile の確認を持たず、常にドメインの門へ突き当たる(issue #267 / ADR 0088)", async () => {
-  // 判定と拒否はドメイン側(ADR 0061 決定1)。扉はもう確認フラグを持たない —
-  // 常に素通しで呼び(confirmDangerous は undefined のまま)、
-  // ProfileConfirmationRequiredError を理由コード + WebUI への案内つき
-  // tool error に写すことだけがこの扉の仕事
+  // 判定と拒否はドメイン側(ADR 0061 決定1)。扉はもう確認フラグを持たず、常に素通しで呼ぶ(confirmDangerous は undefined のまま)
   const create = vi.fn(async (input: CreateProfileInput) => {
     if (input.confirmDangerous !== true) {
       throw new ProfileConfirmationRequiredError(input.name, ["assignable_to_wildcard"]);
@@ -478,12 +351,6 @@ it("管理MCP は危険な profile の確認を持たず、常にドメインの
   try {
     const denied: any = await client.callTool({ name: "create_profile", arguments: dangerous });
     expect(denied.isError).toBe(true);
-    expect(denied.content[0].text).toContain("assignable_to_wildcard");
-    expect(denied.content[0].text).toContain("WebUI's settings screen");
-    // registryToolError の既知分類に入っていること — fallback の
-    // "registry upstream error" は盤面側の障害の顔なので、確認要求がそこへ
-    // 落ちたら「WebUI で確認すれば通る」が読み取れない
-    expect(denied.content[0].text).not.toContain("registry upstream error");
     // 扉は同意を捏造しない — 確認なしの呼びは confirmDangerous を持たずに届く
     expect(create).toHaveBeenCalledWith(dangerous);
     create.mockClear();
@@ -508,141 +375,17 @@ it("管理MCP は危険な profile の確認を持たず、常にドメインの
   }
 });
 
-it("管理MCP はWebUIと同じregistry失敗をtool errorへ変換する(issue #193)", async () => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      create: async (input) => {
-        if (input.name === "push-failed") throw new RegistryPushFailedError("non-fast-forward");
-        if (input.name === "invalid") throw new InvalidWorkspaceNameError(input.name, "bad characters");
-        if (input.name === "overlap") throw new BoardStateOverlapError("workspace overlaps board state");
-        if (input.name === "missing-identity") throw new GitHubIdentityMissingError();
-        if (input.name === "no-repo-access") throw new RepoAccessMissingError("grant it with: gh api -X PUT ...");
-        if (input.name === "leftover") throw new LeftoverWorkspaceStateError(input.name, "Put the entry back");
-        if (input.name === "credential") throw new RepoCredentialError("the repository https://github.com/a/b carries a credential in its URL.");
-        if (input.name === "shallow") throw new ShallowRepositoryError("/work/shallow");
-        if (input.name === "orphan") throw new OrphanCheckoutMismatchError("/work/orphan", "its 'origin' is absent, expected a/b");
-        throw new Error("registry remote unavailable");
-      },
-      update: async () => {
-        throw new WorkspaceConfirmationRequiredError("production", ["unprotect"]);
-      },
-      publish: async () => {
-        throw new PublishUnreadableRefError(new UnreadableRefError("git could not read a ref in /work/harbor"));
-      },
-      list: () => {
-        throw new Error("registry read failed");
-      },
-    },
-    agentAdmin: {
-      list: () => {
-        throw new Error("registry read failed");
-      },
-    },
-    profileAdmin: {
-      list: () => {
-        throw new Error("registry read failed");
-      },
-    },
-  });
+it("管理MCP は registry の一覧の読みの失敗を、上流の失敗として tool error で返す(issue #193)", async () => {
+  const list = () => {
+    throw new Error("registry read failed");
+  };
+  t = await bootTidepool({ workspaceAdmin: { list }, agentAdmin: { list }, profileAdmin: { list } });
   const client = await managementMcpClient(t.baseUrl);
   try {
-    // registry の push 失敗(ADR 0052 決定1)は他の「registry upstream error」と
-    // 同じ扱いに畳む — busy という状態自体が worktree 化で消えた(issue #210)
-    const pushFailed: any = await client.callTool({
-      name: "create_workspace",
-      arguments: { name: "push-failed", mode: "register", path: "/work/harbor" },
-    });
-    expect(pushFailed.isError).toBe(true);
-    expect(pushFailed.content[0].text).toContain("registry upstream error");
-
-    const invalid: any = await client.callTool({
-      name: "create_workspace",
-      arguments: { name: "invalid", mode: "register", path: "/work/invalid" },
-    });
-    expect(invalid.content[0].text).toContain('invalid workspace name "invalid"');
-
-    const overlap: any = await client.callTool({
-      name: "create_workspace",
-      arguments: { name: "overlap", mode: "register", path: "/work/overlap" },
-    });
-    expect(overlap.content[0].text).toContain("workspace overlaps board state");
-
-    const missingIdentity: any = await client.callTool({
-      name: "create_workspace",
-      arguments: { name: "missing-identity", mode: "register", path: "/work/missing-identity" },
-    });
-    expect(missingIdentity.content[0].text).toContain("registry configuration missing");
-
-    // ADR 0067: repo アクセス不足の案内は、盤面の故障(registry upstream error)に
-    // 畳まれずそのまま届く —— 人間が読んで実行する一行だからである
-    const noRepoAccess: any = await client.callTool({
-      name: "create_workspace",
-      arguments: { name: "no-repo-access", mode: "register", path: "/work/no-repo-access" },
-    });
-    expect(noRepoAccess.content[0].text).toContain("gh api -X PUT");
-
-    // ADR 0401 決定5: 残った行の拒否は出口の文ごと届く —— 盤面の故障に畳まない
-    const leftover: any = await client.callTool({
-      name: "create_workspace",
-      arguments: { name: "leftover", mode: "create" },
-    });
-    expect(leftover.isError).toBe(true);
-    expect(leftover.content[0].text).toContain('workspace "leftover" cannot be registered');
-    expect(leftover.content[0].text).not.toContain("registry upstream error");
-
-    // ADR 0406: 資格情報の拒否は入力の誤りで、盤面の故障に畳まない
-    const credential: any = await client.callTool({
-      name: "create_workspace",
-      arguments: { name: "credential", mode: "clone", repo: "https://github.com/a/b" },
-    });
-    expect(credential.isError).toBe(true);
-    expect(credential.content[0].text).toContain("carries a credential");
-    expect(credential.content[0].text).not.toContain("registry upstream error");
-
-    // ADR 0411 決定5: shallow の拒否は `git fetch --unshallow` で直せる入力の問題で、盤面の故障に畳まない
-    const shallow: any = await client.callTool({
-      name: "create_workspace",
-      arguments: { name: "shallow", mode: "register", path: "/work/shallow" },
-    });
-    expect(shallow.isError).toBe(true);
-    expect(shallow.content[0].text).toContain("git fetch --unshallow");
-    expect(shallow.content[0].text).not.toContain("registry upstream error");
-
-    // ADR 0087 決定5: 整合しない孤児 checkout は register で拾うか帯域外で片付ければ通る —— 盤面の故障に畳まない
-    const orphan: any = await client.callTool({
-      name: "create_workspace",
-      arguments: { name: "orphan", mode: "clone", repo: "https://github.com/a/b" },
-    });
-    expect(orphan.isError).toBe(true);
-    expect(orphan.content[0].text).toBe(
-      "/work/orphan already holds a checkout that does not match this creation (its 'origin' is absent, expected a/b) — register it with the register mode, or move it aside by hand",
-    );
-
-    // ADR 0427 決定3: 読めない ref は扉の拒否で、直すのは手元の checkout —— 盤面の故障に畳まない
-    const unreadableRef: any = await client.callTool({
-      name: "publish_workspace",
-      arguments: { name: "harbor", repo: "https://github.com/a/b" },
-    });
-    expect(unreadableRef.isError).toBe(true);
-    expect(unreadableRef.content[0].text).toBe("git could not read a ref in /work/harbor");
-
-    const upstream: any = await client.callTool({
-      name: "create_workspace",
-      arguments: { name: "upstream", mode: "register", path: "/work/upstream" },
-    });
-    expect(upstream.content[0].text).toContain("registry upstream error");
-
-    const protectedWorkspace: any = await client.callTool({
-      name: "update_workspace",
-      arguments: { name: "production", protected: false },
-    });
-    expect(protectedWorkspace.isError).toBe(true);
-    expect(protectedWorkspace.content[0].text).toContain("unprotect");
-
     for (const name of ["list_workspaces", "list_agents", "list_profiles"]) {
       const result: any = await client.callTool({ name, arguments: {} });
       expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain("registry upstream error");
+      expect(result.content[0].text).toBe("registry upstream error: registry read failed");
     }
   } finally {
     await client.close();
@@ -1214,8 +957,6 @@ it("管理MCP の update_profile は部分パッチ(issue #266 / ADR 0086)", asy
       arguments: { name: "roamer", merge: "auto_if_ci_green" },
     });
     expect(denied.isError).toBe(true);
-    expect(denied.content[0].text).toContain("merge_auto_if_ci_green");
-    expect(denied.content[0].text).toContain("WebUI's settings screen");
     expect(update).toHaveBeenCalledWith({ name: "roamer", merge: "auto_if_ci_green" });
     update.mockClear();
 

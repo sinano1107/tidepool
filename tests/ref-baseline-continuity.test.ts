@@ -10,10 +10,10 @@ import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
 import {
+  acceptWorkerTip,
   boardRefWriter,
   openInterviewRoom,
   quarantineWorkspace,
-  recordTaskCheckoutTip,
   refreshProtectedBranch,
   releaseWorkspace,
   taskBranchExists,
@@ -52,7 +52,7 @@ async function restedAfterCompletion(ws: WorkspaceConfig) {
   const done = work(db, "completes");
   const place = await prepareAtPickup(db, ws, done);
   commitWork(place.path, "done.txt", "done\n");
-  completeAtGate(db, done, recordTaskCheckoutTip(db, place, done.id, NOW), NOW);
+  completeAtGate(db, done, acceptWorkerTip(db, place, done.id, NOW, "completion_gate").tip, NOW);
   releaseWorkspace(db, place, done, NOW, false, undefined, undefined, true);
   expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
   return { ws, db, done };

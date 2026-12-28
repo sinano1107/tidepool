@@ -7,7 +7,7 @@ import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
-import { commitsWithUnwrappedReferences } from "./commit-references.js";
+import { gateWorkerCompletion, type RecordCompletion } from "./completion-gate.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
 import { passedCompletionView } from "./completion-records.js";
 import type { Db } from "./db.js";
@@ -15,14 +15,14 @@ import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
-import { INTERVIEW_VERDICTS, latestPickupBoardRefs, pickupSpawn, TASK_DIFF_START_REF } from "./events.js";
+import { INTERVIEW_VERDICTS, pickupSpawn } from "./events.js";
 import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from "./execution-setting.js";
 import { CheckoutUnreadableError, CopyOverLimitError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { editScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, githubWritesShownTo, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
-import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
+import { maintainerNames } from "./instruction-stop.js";
 import {
   ANCHOR_FIELDS,
   browseMemory,
@@ -60,10 +60,8 @@ import {
   searchMemoryEntries,
 } from "./memory.js";
 import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITION_RULE } from "./meta-review.js";
-import { exactProtectedBranchRef } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import { quarantineAgent } from "./quarantine.js";
-import { describeRefusal, refusalWording } from "./refused-entries.js";
 import {
   type AuthorityProfile,
   type GitHubOperation,
@@ -81,7 +79,6 @@ import type { Slot } from "./slot.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import type { SubagentCount } from "./subagent-ledger.js";
 import {
-  assertCompletable,
   assertPosable,
   assertTargetsRunnable,
   assigneeNeedsApproval,
@@ -89,16 +86,15 @@ import {
   completeAudit,
   completeIntegrationReview,
   completeInterview,
+  completeTask,
   continueDecomposition,
   declarePremiseBreach,
   decomposeTask,
   escalateTask,
   evidenceHistoryRows,
-  finishTask,
   getTask,
   type HistoryRow,
   HUMAN_ROSTER_AGENT,
-  inInterviewRoomTree,
   interviewFields,
   interviewTargets,
   isRca,
@@ -114,7 +110,6 @@ import {
   poseProbe,
   REPAIR_NOTICES,
   reportBrokenProbe,
-  reportCompletion,
   resolverMarkOf,
   resolveTaskAgent,
   sessionReadCheckoutOf,
@@ -141,16 +136,10 @@ import {
   RoomCopyGitlinkError,
   RoomCopyStrictError,
   type RunPlace,
-  recordTaskCheckoutTip,
-  refusedEntries,
-  resolutionNeedsReview,
-  resolverRetirement,
-  resolverTipRefusal,
   resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
   TASK_RETRY,
   type TaskCheckoutPlace,
-  type TipCheck,
   taskCheckoutCommit,
   taskRunPlaceForBoard,
   UnknownWorkspaceError,
@@ -459,13 +448,12 @@ export async function runVerb<R>(
   }
 }
 
-/** 完了の門(ADR 0084 決定1・2 / ADR 0350 決定1 / issue #240)。ここに立つのは完了の処理 `finishTask` を人間経路
- *  (/api・管理MCP)と共有しているからで、拒否は 完了記録の拒否と同じ domain error
- *  —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。
- *  ADR 0491 決定3 の Status 追記: entry とブランチ外の作業は tip を記録する前に判じ、未 commit の変更による拒否は通った tip を記録した後に行う。
- *  ADR 0462 決定3: commit message の検査はタスクブランチを進める前に行う。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
- *  返すのは門が検査した走る場所(後始末が解放する)。 */
-function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | undefined {
+/** 完了の門(ADR 0350 決定1)の、verb が持つ側: 走る場所を導いて `gateWorkerCompletion` に渡し、失敗を拒否か回収に分ける(ADR 0539 決定2・4)。
+ *  tip を何でどの順に判じるかは `acceptWorkerTip` が持ち(決定1)、書いた後の判定と記録の順は門の module が持つ(決定2)。
+ *  拒否は完了記録の拒否と同じ domain error —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。
+ *  worker に直せない失敗は session を回収する(ADR 0424 決定2)。
+ *  返すのは門が検査した走る場所(後始末が解放する)と、完了を記録する関数。門の掛からない完了は undefined。 */
+function completionGatedPlace(deps: McpDeps, task: Task): { workspace: TaskCheckoutPlace; record: RecordCompletion } | undefined {
   if (!completionTreeGateApplies(task)) return undefined;
   // ADR 0424 決定1・2: worker に直せる失敗(拒否の domain error、読めない task の checkout)だけを拒み、ほかは failure question を登録して
   // 回収する —— 分けるのはこの catch 1つ。資源の停止は登録しない(ADR 0424 決定3 —— 観測者は後始末)
@@ -475,34 +463,8 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     // ない)。受験者の名前の場所は面接室で、実環境の名前を解かない(ADR 0363 決定1〜3 の Status 追記)
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
-    const { namedPlace } = workspace;
-    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, deps.clock.now(), incomingTipCheck(deps, task, workspace), (tip, recorded) => {
-      // ADR 0471 決定2: 盤面の退避コミットは記録済みで worker が書き直せないので、ここは agent の身元だけを数える
-      const commits = commitsWithUnwrappedReferences(namedPlace.path, tip, [recorded, exactProtectedBranchRef(namedPlace)], ["agent"]);
-      if (commits.length > 0) {
-        throw new DomainError(
-          "The following commits contain unwrapped GitHub references. Rewrite the commit messages to wrap the references in backticks or remove them, then call complete_task again.\n" +
-            commits.map(({ sha, subject }) => `- ${sha} ${subject}`).join("\n"),
-        );
-      }
-    });
-    if (changed.length > 0) {
-      throw refusalNamingPaths(
-        "the task workspace has uncommitted changes — commit them on the task branch first, " +
-          "with a message whose body says what changed and why in a few lines, readable from " +
-          "the git history alone",
-        changed,
-      );
-    }
-    const retire = resolverRetirement(deps.db, namedPlace, task, () => deps.clock.now());
-    if (retire) return { workspace, forkSource, recordedTip: judged.tip, retire };
-    // ADR 0482 決定8: 解き手の解決に review が要るかは門が通した tip で判じ、完了の記録に載せる —— 承認 question で止めた完了もこの記録で完了する
-    const gated = { workspace, forkSource, recordedTip: judged.tip, ...(resolutionNeedsReview(deps.db, namedPlace, task.id, judged) && { resolutionReview: true as const }) };
-    // ADR 0448 決定4・8: ①は未 commit の検査の後に掛ける(先に掛けると未 commit の作業が解放の退避に入る)。面接室の木には掛けない
-    if (inInterviewRoomTree(deps.db, task)) return gated;
-    // ADR 0448 決定3: 保守役の宣言は当たりがあるときだけ registry から読む —— 当たらない完了を registry の読みの失敗で回収しない
     const maintainers = () => maintainerNames(registryReadOrReclaim(deps, task, "complete_task")?.() ?? []);
-    return { ...gated, instructions: judgeOwnInstructionChanges(deps.db, workspace.namedPlace, task, attributedActorId(deps, task), judged, maintainers) };
+    return { workspace, record: gateWorkerCompletion(deps.db, workspace, task, attributedActorId(deps, task), () => deps.clock.now(), maintainers) };
   } catch (err) {
     if (err instanceof DomainError) throw err;
     if (workspace && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, workspace, err);
@@ -520,44 +482,6 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     reclaimUnfixable(deps, task, "complete_task", err, workspace);
   }
 }
-
-/** 門が検査した走る場所と、①の判定(ADR 0448 決定4)—— 完了の記録がこれで完了させるか承認 question を立てるかを決める。 */
-interface GatedCompletion {
-  workspace: TaskCheckoutPlace;
-  /** 門が判じた fork 元 —— 完了の記録が凍らせる(ADR 0457 決定2)。 */
-  forkSource: string;
-  /** 門が `task/<id>` に着けた値 —— 完了の記録の記録の tip(ADR 0478 決定5)。承認 question の記録には載せない(答えの時点の値を書く)。 */
-  recordedTip: string;
-  /** 解き手の解決に review が要る(ADR 0482 決定8)—— 完了の記録に載る。 */
-  resolutionReview?: true;
-  /** ADR 0504 決定3: 書く先と運ばれる側がもう導かれない解き手 —— 完了させずに盤面の名義で cancel する書き込み。 */
-  retire?: (at: Date) => void;
-  instructions?: ReturnType<typeof judgeOwnInstructionChanges>;
-}
-
-/** 受け取った tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const incomingTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace): TipCheck<{ changed: string[]; judged: JudgedTip; forkSource: string }> => (tip, changedPaths, _beyondBranch, unrecordableNested, refuseBeyondBranch) => {
-  refuseBeyondBranch();
-  // ADR 0491 決定3: 記録に入れない entry の判定は門の無い解放と同じ1つ —— 門は門の順の最初の当たりを、事実の文に直し方を足して拒む。
-  // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 門だけが掛け、差分の判定より先に掛ける(相手側を捨てた tip は、始点にある
-  // 相手側の path を消したと読まれ、人間しか書けない path の誤った拒否になる)
-  const lacking = resolverTipRefusal(deps.db, workspace.namedPlace, task.id, tip);
-  if (lacking) throw new DomainError(describeRefusal(lacking));
-  const judgement = refusedEntries(deps.db, workspace.namedPlace, task, () => deps.clock.now(), tip, unrecordableNested);
-  if (judgement.refusal?.axis === "no_shared_history") {
-    // ADR 0424 決定1・2 / ADR 0411 決定1: 今の fork 元は checkout に無いことがある —— 最新の pickup が checkout に書いた始点へ積み直させ、
-    // 始点が無ければ worker に直す手が無いので回収へ落とす(DomainError でない throw)
-    const start = latestPickupBoardRefs(deps.db, task.id).find(({ ref }) => ref === TASK_DIFF_START_REF)?.value;
-    if (start === undefined) throw new Error(`${refusalWording(judgement.refusal).fact}, and the latest pickup wrote no start of the task's changes into the task checkout to rebase onto`);
-    throw new DomainError(describeRefusal({ ...judgement.refusal, start }));
-  }
-  if (judgement.refusal) throw new DomainError(describeRefusal(judgement.refusal));
-  return { changed: changedPaths(), judged: judgement.judged, forkSource: judgement.forkSource };
-};
-
-/** 「直して呼び直せ」の拒否: 直し方の文の後に path を1行ずつ名指す。既定の verb は完了の門の complete_task。 */
-const refusalNamingPaths = (fix: string, paths: string[], { verb = "complete_task" }: { verb?: string } = {}) =>
-  new DomainError(`${fix}, then call ${verb} again\n${paths.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`);
 
 /** ADR 0357 決定2: 門で盤面の git が上限に達したら、拒まずに session を強制回収で決着させる —— 拒めば worker
  *  は verb を繰り返して凍結を起こし直せる。failure question と後始末の印を1つの transaction で書き、強制回収の回収済み観測に
@@ -770,7 +694,7 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
    *  workspace の解放と slot の解放**だけ**が回収済み観測の後ろへ移る。worker exit と
    *  回収済み観測を待つ循環待ちは作らない(待つのは `void` の先である)。
    *
-   *  `gate` は verb の**前**に走る(ADR 0084 の完了の門、出題の面接室の写し —— ADR 0273 決定3)。ADR 0363 決定3: 門を持つのは
+   *  `gate` は verb の**前**に走る(完了の門 —— ADR 0539 決定2、出題の面接室の写し —— ADR 0273 決定3)。ADR 0363 決定3: 門を持つのは
    *  記録へ書く手を持つ verb だけで、門は自分で走る場所を導き(`taskRunPlaceForBoard`)、検査した場所を返す。返した場所は後始末へ
    *  渡り、後始末は門が検査した場所を解放する。返さなければ後始末が自分で解き、drift の観測者になる(ADR 0363 決定2)。
    *  完了の門が掛かる task が門なしに `done` へ決着すれば記録ごと拒む —— `done` ⇔ tip が記録にある(ADR 0359 決定1)。 */
@@ -1138,31 +1062,18 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         },
       },
       (input) => {
-        // 門の判定を記録へ渡す(pose_probe の head と同じ形)
-        let gated: GatedCompletion | undefined;
+        // 門が返した、完了を記録する関数を記録へ渡す(pose_probe の head と同じ形)
+        let gated: ReturnType<typeof completionGatedPlace>;
         // 着地(PR 昇格)は後始末の中、**merge-back の後**に走る(ADR 0109 決定1):
         // 待たずに PR を開くと tree rule / merge-back より先に昇格が走り、昇格は古い
         // remote-tracking ref を読む。response はここで先に返る。
         return [
           "complete_task",
           (task) => (actorId, now) => {
-            const { workspace, instructions, forkSource, recordedTip, resolutionReview } = gated ?? {};
-            if (gated?.retire) {
-              gated.retire(now);
-              return { id: task.id, status: "cancelled" };
-            }
-            const records = { ...assertCompletable(deps.db, task, input), ...(forkSource !== undefined && { fork_source: forkSource }), ...(resolutionReview && { resolution_review: resolutionReview }) };
-            if (workspace && instructions && instructions.untrusted.length > 0) {
-              // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)。
-              // ADR 0466 決定1・2: 完了を出した記録は受け取ったここで書く
-              reportCompletion(deps.db, task, records, actorId, now, "worker");
-              raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion_gate", records, now);
-              return { id: task.id, status: "done" };
-            }
-            const done = finishTask(deps.db, task, { ...records, ...(recordedTip !== undefined && { recorded_tip: recordedTip }) }, actorId, now, "worker");
-            // ADR 0448 決定3: 保守役の門が通した entry は、書き換えられない限り祖先の門も通す —— 完了と同じ transaction で記録する
-            if (workspace && instructions?.maintainer) recordInstructionTrust(deps.db, workspace.namedPlace.name, instructions.hits, "maintainer", task.id, now);
-            return { id: done.id, status: done.status };
+            if (gated) return gated.record(input, now);
+            // 門の掛からない完了 —— work 以外の task と、走る場所の解決の口が無い盤面
+            const { id, status } = completeTask(deps.db, task, input, actorId, now, "worker");
+            return { id, status };
           },
           (task) => {
             gated = completionGatedPlace(deps, task);
@@ -1291,11 +1202,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
               }
               // ADR 0365 決定2: 受験者は populate できない gitlink を環境として受け取る —— root が直して呼び直す
               if (err instanceof RoomCopyGitlinkError) {
-                throw refusalNamingPaths(
+                throw new DomainError(
                   "the probe's environment adds or advances a submodule (gitlink); the interview room carries only this repository and the targets " +
-                    "cannot populate it — remove the submodule from your working tree",
-                  err.paths,
-                  { verb: "pose_probe" },
+                    `cannot populate it — remove the submodule from your working tree, then call pose_probe again\n${err.paths.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`,
                 );
               }
               // ADR 0424 決定1 / ADR 0365 決定2 と同じ線: 厳しい検査(ADR 0481 決定4 の Status 追記、#4497)が拒む object は root の worktree にある

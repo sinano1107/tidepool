@@ -8,7 +8,7 @@ import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execu
 import { quarantineUnclosedSession } from "../src/failed-teardown.js";
 import { GIVE_UP_THE_LOST_REFS, RESTORE_THE_BASELINE } from "../src/quarantine.js";
 import { getTask, listChildren, registerTask } from "../src/tasks.js";
-import { recordTaskCheckoutTip, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
@@ -237,7 +237,7 @@ const SCENES: Record<string, () => Promise<Scene>> = {
   "a human moved a task branch that then got lost, and gave it up": async () => {
     const { ws, board, task, place } = await prepared("hidden-lost-branch");
     commitWork(place.path, "task.txt", "task\n");
-    recordTaskCheckoutTip(board.db, place, task.id, board.clock.now());
+    acceptWorkerTip(board.db, place, task.id, board.clock.now(), "completion_gate");
     const human = git(ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "a human moved the task branch here");
     git(ws.path, "update-ref", `refs/heads/task/${task.id}`, human);
     releaseWorkspace(board.db, place, getTask(board.db, task.id)!, board.clock.now());
@@ -312,19 +312,20 @@ const SCENES: Record<string, () => Promise<Scene>> = {
       board.db.exec("DROP TRIGGER fail_exited");
     }
   },
-  // 型の無い解放の失敗(stage の不変条件の破れ —— src/git.ts の `the board cannot stage <checkout>`)は workspace の Quarantine の理由になる
+  // 型の無い解放の失敗(stage の不変条件の破れ —— src/git.ts の `the board cannot stage <checkout>`)は failedTeardown の Quarantine の理由になる(ADR 0433 決定2)
   "an untyped release error names the checkout": async () => {
     const { board, task, checkout } = await running("hidden-untyped-release");
     writeFileSync(join(checkout, "wip.txt"), "in progress\n");
     gitHook.stageFailure = (cwd) => (cwd === checkout ? new Error(`the board cannot stage ${cwd}: the repo it stages over borrows other objects`) : undefined);
+    const isFailedTeardown = (q: any) => q.question_quarantine_kind === "failedTeardown";
     try {
       await callAsTask(board, task.id, "escalate", ESCALATION);
       board.worker.exit(task.id);
-      await settle(board);
+      await vi.waitFor(async () => expect((await questions(board)).some(isFailedTeardown)).toBe(true), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
     } finally {
       gitHook.stageFailure = undefined;
     }
-    const { id } = await answerFirstOption(board, (q) => q.question_quarantine_kind === "workspace");
+    const { id } = await answerFirstOption(board, isFailedTeardown);
     return { tasks: [task.id, id], said: [] };
   },
   // ADR 0357 決定2: 門の git が上限に当たれば session を回収し、failure question が続く解放のことを言う

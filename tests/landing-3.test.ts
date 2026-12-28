@@ -7,7 +7,7 @@ import { definitionsOf } from "../src/board-terms.js";
 import { type Db, } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, listEventsOfKinds } from "../src/events.js";
-import { GitHubAuth } from "../src/github-auth.js";
+import { GitHubAuth, tokenAcquisitionFailure } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import {
   contentLeftBehindLocally,
@@ -36,12 +36,12 @@ import { markTeardown } from "../src/teardown.js";
 import { raiseObjection } from "../src/triage.js";
 import { workbenchPath } from "../src/workbench.js";
 import {
+  acceptWorkerTip,
   boardRefWriter,
   holdsBaseline,
   mergeTaskToProtected,
   OutOfBandProtectedBranchError,
   quarantineWorkspace,
-  recordTaskCheckoutTip,
   redoMergeBacks,
   releaseWorkspace,
   UnknownWorkspaceError,
@@ -822,7 +822,7 @@ async function quarantinedByMergeBackConflict(name: string, merge: MergeDial) {
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
   const place = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: workbenchBase });
   completeOnTaskBranch(db, repair, "worker", clock.now());
-  releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true, undefined, new Error("GitHub token acquisition failed"));
+  releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true, undefined, tokenAcquisitionFailure(undefined));
   // ADR 0492 決定8: この conflict に立った解き手を人間が cancel した後 —— 受け手は作業台と question
   fellMergeBackResolver(db, clock, work.id, repair.id, ["repair.txt"]);
   const question = quarantineQuestion(db, "workspace", workspace.name)!;
@@ -1656,7 +1656,7 @@ it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1�
     const child = attachUnsettledChild(db, clock, work.id);
     const place = await prepareAtPickup(db, workspace, child);
     commitWork(place.path, "repair.txt", body);
-    completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, clock.now()), clock.now());
+    completeAtGate(db, child, acceptWorkerTip(db, place, child.id, clock.now(), "completion_gate").tip, clock.now());
     children.push(child);
   }
   await commitThroughTaskCheckout(db, clock, workspace, work, "repair.txt", "from the root\n");
@@ -2171,7 +2171,7 @@ it("修理が done で後始末が merge back する前のローカル着地の 
   const place = await prepareAtPickup(db, workspace, repair);
   commitWork(place.path, "repair.txt", "fixed\n");
   // 完了の門が修理の tip を名前の場所へ引く(ADR 0356 決定3)
-  finish(db, clock, repair, recordTaskCheckoutTip(db, place, repair.id, clock.now()));
+  finish(db, clock, repair, acceptWorkerTip(db, place, repair.id, clock.now(), "completion_gate").tip);
   markTeardown(db, repair.id, clock.now());
   const protectedHead = git(workspace.path, "rev-parse", "main");
 
@@ -2207,7 +2207,7 @@ it("帰り先と conflict する修理の後始末が別の理由で quarantine 
   const resumed = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: base });
   finish(db, clock, repair);
   // 受け手のいない conflict(ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)—— 立った解き手を人間が cancel した後で、受け手は作業台(ADR 0492 決定8)
-  releaseWorkspace(db, resumed, getTask(db, repair.id)!, clock.now(), true, undefined, new Error("GitHub token acquisition failed"));
+  releaseWorkspace(db, resumed, getTask(db, repair.id)!, clock.now(), true, undefined, tokenAcquisitionFailure(undefined));
   fellMergeBackResolver(db, clock, work.id, repair.id, ["repair.txt"]);
   const quarantine = quarantineQuestion(db, "workspace", workspace.name)!;
   const workbench = () => realpathSync(workbenchPath(base, { task: work.id }, `task/${repair.id}`));

@@ -11,7 +11,7 @@ import { RegistryUnreadableError, registryStillUnavailable } from "./registry-un
 
 import type { Slot } from "./slot.js";
 import { getTask, owedReleases, redecompose, redecomposeCancelRoots, releasePickup, returnToQueue, runningResolverFallingWith, type Task, wasOverCopyLimit } from "./tasks.js";
-import { settleFailure } from "./unattended-failure.js";
+import { QUIETLY, settleFailure } from "./unattended-failure.js";
 import type { StopSession } from "./watchdog.js";
 import {
   ensureWorkspaceToken,
@@ -114,8 +114,9 @@ export function teardownStep(db: Db, taskId: string): TeardownStep {
  *  弾く —— そこでの解放の門は確認 question ただ1つである(ADR 0099 決定3)。
  *
  *  呼び口は全部 fire-and-forget の `void` である(回収済み観測の `.then`、adapter の中断ハンドラ、
- *  起動時の復旧)。個々の失敗はすでにそれぞれの位置で quarantine に落ちている(`releaseWorkspace`)ので、
- *  ここへ届くのは想定外だけである。そこで止まった後始末は**盤面全体の停止**である(ADR 0112 決定1):
+ *  起動時の復旧)。名前の場所の側の失敗はすでにその位置で quarantine に落ちている(`releaseWorkspace`)ので、
+ *  ここへ届くのは host の失敗・registry の止まり・想定外だけである(ADR 0433 決定2・5)。registry の止まりは question を立てずに registry の
+ *  Quarantine の受理を待つ(ADR 0444 決定2)。ほかで止まった後始末は**盤面全体の停止**である(ADR 0112 決定1):
  *  枠がまだ空いていないのではなく空かないので、後始末の runner(`runTeardownSteps`)が確認 question を
  *  1枚立てて停止の列挙に載せ、解放の門を後始末の再実行そのものにする(`acceptTeardownQuarantine`)。 */
 export async function runTeardown(
@@ -267,8 +268,8 @@ function drive(actions: readonly TeardownAction[], from = 0): Promise<void> | un
   return undefined;
 }
 
-/** 行に残った後始末の未了を、枠を握ってから走らせる —— 起動時の復旧と、再起動を越えた梯子の底の
- *  確認回答の受理(ADR 0254 決定2)、閉じ切らなかった session の受理(`answeredSpawn`)が通る1つの門。未了が無い / 枠がもう握られている /
+/** 行に残った後始末の未了を、枠を握ってから走らせる —— 起動時の復旧と、再起動を越えた後始末の再開
+ *  (`resumeAfterRestart`、ADR 0254 決定2)、閉じ切らなかった session の受理(`answeredSpawn`)が通る1つの門。未了が無い / 枠がもう握られている /
  *  後始末中の session の行が開いている(撃てば同じ所で落ちて無言に戻る。ADR 0112 決定4 / ADR 0344 決定4)なら撃たない。
  *  枠を握っているのは task ではなく session である(ADR 0109 決定2)—— 走り切るまで pickup は進まない。 */
 export function resumeUnfinishedTeardown(deps: TeardownDeps, answeredSpawn?: number): Promise<void> | undefined {
@@ -362,8 +363,8 @@ export function acceptTeardownQuarantine(deps: TeardownDeps, taskId: string): Pr
 }
 
 /** registry の止まりの受理が撃つ、止まりを待っていた後始末(ADR 0444 決定2)。撃ち直しの門(`acceptRerun`)と同じ扱いで、枠に保持した残りを撃ち直す。
- *  残りが無ければ(再起動を越えた)後始末の再開を、`resumable`(前の盤面の process が残っていない証明)が通るときだけ Harness Containment の
- *  受理と同じ形(`resumeAfterRestart`)で走らせる。撃ち直しがまた registry の読みで止まれば、残りを保持したまま回答を拒む。registry と無関係な例外は
+ *  残りが無ければ(再起動を越えた)後始末の再開を、`resumable`(前の盤面の process が残っていない証明)が通るときだけ pickup の門と
+ *  同じ形(`resumeAfterRestart`)で走らせる。撃ち直しがまた registry の読みで止まれば、残りを保持したまま回答を拒む。registry と無関係な例外は
  *  runner と同じ受け口が落ちた後始末を立て、止まりの回答は通す。 */
 export function acceptRegistryWait(deps: TeardownDeps, resumable: () => boolean, closeLeftOpenSessions?: () => void): Promise<() => void> {
   // 待つ後始末の task: 枠の主か、再起動を越えて行に残った後始末の task
@@ -396,7 +397,7 @@ function takeRegistryWaitRest({ db, slot }: Pick<TeardownDeps, "db" | "slot">): 
 }
 
 /** 再起動を越えた後始末の再開(ADR 0254 決定2): 閉じ切らなかった session を閉じる復旧を先に走らせ(ADR 0315 決定1)、起動時の復旧と同じ門を通す。
- *  Harness Containment の受理(watchdog)と registry の止まりの受理が通る1つの形。 */
+ *  pickup の門と Containment の受理(ともに watchdog の `resumeTeardown`)、registry の止まりの受理が通る1つの形。 */
 export function resumeAfterRestart(deps: TeardownDeps, closeLeftOpenSessions?: () => void): Promise<void> | undefined {
   closeLeftOpenSessions?.();
   return resumeUnfinishedTeardown(deps);
@@ -503,7 +504,7 @@ function runPlaceToRelease({ db, clock, resolve }: Pick<TeardownDeps, "db" | "cl
 
 /** ADR 0477 決定6: 取り分の停止への回答が、写しの上限を超えて済まなかった解放を、後始末と同じ口でやり直す。場所の Quarantine が開いている解放は
  *  その受理のもの(ADR 0369)。`overLimit` は、まだ超える task の扱い。返すのは、まだ上限を超えて残った task。`boardHomeId` は省略できない ——
- *  渡し忘れると、別の家の印を持つ場所へ運ぶ(ADR 0436 決定3・4)。 */
+ *  渡し忘れると、別の家の印を持つ場所へ運ぶ(ADR 0436 決定3・4)。解放が投げれば残りの task は撃たずに投げ、扱いは回答の側が決める。 */
 export function redoReleasesOverLimit(
   deps: Pick<TeardownDeps, "db" | "clock" | "resolve" | "githubAuth"> & { boardHomeId: string | undefined },
   defaultWorkspaceName: string | undefined,
@@ -517,7 +518,17 @@ export function redoReleasesOverLimit(
   for (const task of owed()) {
     const place = runPlaceToRelease(deps, task);
     if (!place) continue;
-    releaseWorkspace(db, place, task, clock.now(), false, deps.githubAuth, undefined, teardownStep(db, task.id).completion, deps.boardHomeId, overLimit(task.id));
+    try {
+      releaseWorkspace(db, place, task, clock.now(), false, deps.githubAuth, undefined, teardownStep(db, task.id).completion, deps.boardHomeId, overLimit(task.id));
+    } catch (err) {
+      // 解放を記録した後に落ちれば、もう負った解放でも後始末の再実行でもない —— checkout を消す者はここだけ(ADR 0369 決定7)
+      try {
+        removeReleasedTaskCheckout(db, task.id, clock.now());
+      } catch (left) {
+        settleFailure("quietHand", left, QUIETLY);
+      }
+      throw err;
+    }
   }
   return owed();
 }

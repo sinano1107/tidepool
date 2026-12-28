@@ -10,15 +10,16 @@ import { createLanding } from "../src/landing.js";
 import { removeTree } from "../src/remove-tree.js";
 import { completeTask, finishTask, getTask, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import {
+  acceptWorkerTip,
   boardRefWriter,
   NamedPlaceFetchError,
   quarantineWorkspace,
   type RunPlace,
-  recordTaskCheckoutTip,
   releaseWorkspace,
   type WorkspaceConfig,
   workspaceNeedsHuman,
 } from "../src/workspace.js";
+import { interceptGit } from "./carried-verification-fixture.js";
 import { FakeClock } from "./fakes.js";
 import {
   breakCheckoutStaging,
@@ -36,6 +37,7 @@ import {
   makeWorkspace,
   newTreePointsAtDamagedNamedBlob,
   pickedInterviewRoot,
+  placeUngatedTip,
   prepareAtPickup,
   quarantineQuestion,
   REPORT_ONLY_COMPLETION,
@@ -82,8 +84,8 @@ async function pickedUpSession(type: TaskType = "work", seed?: (ws: WorkspaceCon
   return { db, task, ws, place };
 }
 
-/** 完了の門の記録の手(`recordTaskCheckoutTip`): worker の tip を名前の場所のタスクブランチにする。 */
-const gateFetch = (db: Db, place: RunPlace, task: Task) => recordTaskCheckoutTip(db, place, task.id, NOW);
+/** worker の tip を書く口を完了で呼び、名前の場所のタスクブランチになった tip を返す。 */
+const gateFetch = (db: Db, place: RunPlace, task: Task) => acceptWorkerTip(db, place, task.id, NOW, "completion_gate").tip;
 
 /** 完了経路の後始末そのもの(`runTeardown` が組み立てる引数と同じ形)と、それが突く収束の書く先の pass —— work タスクの完了だけが帰り先へ
  *  運ばれ、名前の場所の Quarantine が開いていれば運ばれない(ADR 0492 決定4)。 */
@@ -329,7 +331,6 @@ it("完了の門は worker の index や info/exclude で隠した変更を読�
   const { db, task, place } = await pickedUpSession();
   try {
     commitWork(place.path, ".gitignore", "ignored.txt\n");
-    gateFetch(db, place, task);
     writeFileSync(join(place.path, "ignored.txt"), "generated\n");
     expect(completionTreePaths(db, place, task.id)).toEqual([]);
 
@@ -393,14 +394,17 @@ it("完了の門は worker の index を読まず、作業ツリーを tip に�
 
 // 旧: 門は populated な submodule の中の未 commit の内容も読んだ。盤面は worker の入れ子の repo で git を撃たず(ADR 0356 決定3)、submodule は gitlink だけで読む
 it("the gate reads a submodule by its gitlink only, without running Git in the worker's nested repo or its filters (ADR 0356 決定3)", async () => {
-  const { db, task, place } = await pickedUpSession();
+  const source = await makeWorkspace("nested-module-source");
+  commitWork(source.path, ".gitattributes", "README.md filter=probe\n");
+  // 門は task が足した gitlink を拒む(ADR 0365 決定2)—— submodule は base に在る
+  const { db, task, place } = await pickedUpSession("work", (ws) => {
+    git(ws.path, "-c", "protocol.file.allow=always", "submodule", "add", source.path, "module with space");
+    git(ws.path, "commit", "-m", "add a submodule");
+  });
   try {
-    const source = await makeWorkspace("nested-module-source");
-    commitWork(source.path, ".gitattributes", "README.md filter=probe\n");
-    git(place.path, "-c", "protocol.file.allow=always", "submodule", "add", source.path, "module with space");
-    git(place.path, "commit", "-m", "add a submodule");
-    gateFetch(db, place, task);
     const submodule = join(place.path, "module with space");
+    rmSync(submodule, { recursive: true, force: true });
+    git(place.path, "-c", "protocol.file.allow=always", "clone", "--quiet", source.path, submodule);
     const marker = join(place.path, ".git", "submodule-filter-ran");
     const script = join(place.path, ".git", "submodule-filter");
     writeFileSync(script, '#!/bin/sh\ntouch "$(dirname "$0")/submodule-filter-ran"\ncat\n', { mode: 0o755 });
@@ -427,14 +431,17 @@ it("the gate reads a submodule by its gitlink only, without running Git in the w
   }
 });
 
-it("無関係の repo を指す gitfile を持つ untracked の dir を、完了の門は名指さない(ADR 0365 決定3)", async () => {
-  const { db, task, place } = await pickedUpSession();
+// 完了の門はこの dir を入れ子の repo として拒む(ADR 0494 決定1、tests/nested-repo-completion-gate.test.ts)ので、同じ view を読む完了の後の観測で見る
+it("無関係の repo を指す gitfile を持つ untracked の dir を、完了の後の観測は未 commit の変更に数えない(ADR 0365 決定3)", async () => {
+  const { db, task, place } = await completedChild();
   try {
     const other = await makeWorkspace("gate-nested-gitfile-source");
     mkdirSync(join(place.path, "mod"));
     writeFileSync(join(place.path, "mod", ".git"), `gitdir: ${join(other.path, ".git")}\n`);
 
-    expect(completionTreePaths(db, place, task.id)).toEqual([]);
+    releaseAfterCompletion(db, place, task);
+
+    expect(writeObservations(db, task)).toEqual([]);
   } finally {
     db.close();
   }
@@ -555,7 +562,7 @@ it("完了した Interview root の退避の基準にある nested tree が読�
     const workerTip = git(place.path, "rev-parse", "HEAD");
     mkdirSync(join(place.path, "nested"));
     commitWork(place.path, "nested/recorded.txt", "already recorded\n");
-    const recorded = gateFetch(db, place, root);
+    const recorded = placeUngatedTip(db, place, root.id);
     git(place.path, "reset", "--hard", workerTip);
     const completed = finishTask(db, root, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
     writeFileSync(join(place.path, "wip.txt"), "only worker copy\n");
@@ -608,7 +615,6 @@ it("完了の merge back は ignored の生成物と入れ子 repo を名前の�
   writeFileSync(join(place.path, "build", "nested", "out.txt"), "generated\n");
   mkdirSync(join(place.path, "node_modules"));
   writeFileSync(join(place.path, "node_modules", "cache"), "shared ignore rule\n");
-  gateFetch(db, place, task);
   expect(treeIsDirty(db, place, task)).toBe(false);
   completeAtGate(db, task, git(ws.path, "rev-parse", `task/${task.id}`), NOW);
 
@@ -713,12 +719,17 @@ it("門の view は tip の写しを読み、受け取った後に壊れた名�
     mkdirSync(join(place.path, "nested"));
     commitWork(place.path, "nested/deliverable.txt", "the real work\n");
 
-    recordTaskCheckoutTip(db, place, task.id, NOW, (tip, changedPaths) => {
-      rmSync(looseObject(ws.path, git(ws.path, "rev-parse", `${tip}^{tree}`)));
-      expect(changedPaths()).toEqual([]);
-    });
+    const tree = git(place.path, "rev-parse", "HEAD^{tree}");
+    // 口が最後に掛ける判定(入れ子の repo の列挙)の git で壊す —— 名前の場所の記録を読む判定は済み、未 commit の view はまだ始まっていない
+    await interceptGit(`case " $* " in *" ls-files --others "*) rm -f '${looseObject(ws.path, tree)}';; esac`);
+
+    expect(completionTreePaths(db, place, task.id)).toEqual([]);
+
+    vi.unstubAllEnvs();
+    expect(() => git(ws.path, "cat-file", "-e", tree)).toThrow();
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
   } finally {
+    vi.unstubAllEnvs();
     db.close();
   }
 });
@@ -738,9 +749,10 @@ it("未決着の解放は tip の写しを片付けられなければ task/<id> 
   });
   onTestFinished(() => { removal.mockImplementation(original); });
 
-  releaseWorkspace(db, place, task, NOW);
+  // 盤面の一時 dir を消せない型の無い失敗は、名前の場所を止めない(ADR 0433 決定2)
+  expect(() => releaseWorkspace(db, place, task, NOW)).toThrow("could not remove the verified tip copy");
 
-  expect(quarantineQuestion(db, "workspace", ws.name)?.purpose).toContain("could not remove the verified tip copy");
+  expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
   expect(git(ws.path, "rev-parse", ref)).toBe(before);
   expect(listEvents(db, task.id).filter(({ kind }) => kind === "ref_written")).toEqual(writes);
   expect(existsSync(place.path)).toBe(true);

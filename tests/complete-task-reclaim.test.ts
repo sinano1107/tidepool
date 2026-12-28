@@ -20,6 +20,7 @@ import {
   seedOtherTaskBranch,
   servedQuarantineQuestion,
   sessionId,
+  shimGit,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -48,7 +49,8 @@ vi.mock("../src/sandbox.js", async (importOriginal) => {
   }) as typeof sandbox.treeDeltaEntries;
   return { ...sandbox, treeDeltaEntries };
 });
-// 記録の transaction は finishTask —— complete_task は門の fork 元を記録に足して直に呼ぶ(ADR 0457 決定2)
+// 記録の transaction は finishTask —— 完了の門の module が門の fork 元を記録に足して呼ぶ(ADR 0457 決定2)。門の掛からない完了は
+// completeTask が tasks.ts の中で呼ぶので、この mock は割り込まない
 vi.mock("../src/tasks.js", async (importOriginal) => {
   const tasks = await importOriginal<typeof import("../src/tasks.js")>();
   const finishTask = ((...args: Parameters<typeof tasks.finishTask>) => {
@@ -355,8 +357,12 @@ it("完了の門が task の checkout の既知の残骸を読めなければ、
 it("完了の門が worktree の status を読めなければ、complete_task は worktree を原因と名指し、git の文と worktree の直し方を言って拒み、session は続く(ADR 0424 決定1)", async () => {
   const { ws, board, task } = await committedWork("complete-check-worktree-status");
   hook.view = new WorktreeStatusError("fatal: bad config line 1 in file lib/.git/config");
+  const recorded = git(ws.path, "rev-parse", `task/${task.id}`);
 
   const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  // 未 commit の変更は task/<id> に書く前に読む —— 読めなければ何も書かない
+  expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(recorded);
 
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain("the board cannot read the worktree of your task checkout: fatal: bad config line 1 in file lib/.git/config");
@@ -364,6 +370,18 @@ it("完了の門が worktree の status を読めなければ、complete_task �
   expect(board.containers.forceReclaims).toEqual([]);
   expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
   expect(await servedQuarantineQuestion(board, "workspace", ws.name)).toBeUndefined();
+});
+
+// 盤面の写しに撃つ git は worker には直せない。どちらも解放と分け合う読みで、型を付けるのは解放の側だけ
+it.each([["入れ子の repo を数える index の用意", "read-tree"], ["盤面が隠す設定の読み", "-- .claude"]])("完了の門が盤面の写しに撃つ git(%s)で落ちれば、complete_task は task の checkout のせいにせず、failure question を登録して回収する(ADR 0424 決定2)", async (_, argument) => {
+  const { ws, board, task } = await committedWork("complete-copy-git");
+  const session = String(sessionId(board.db, task.id));
+  board.containers.hold(task.id);
+  await shimGit({ fails: [argument, "fatal: the copy is broken"] });
+
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  await expectCompletionReclaimed(board, task.id, session, res, "fatal: the copy is broken", ws.name);
 });
 
 it("完了の門の判定で名前の場所の側が落ちれば、complete_task は失敗の文を載せた failure question を登録して回収する(ADR 0424 決定2・3)", async () => {
