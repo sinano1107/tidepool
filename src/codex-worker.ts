@@ -1869,8 +1869,7 @@ function checkoutInstructions(checkout: string) {
   }
 }
 
-/** `commit` の tree の root の指示の file を、`paths` の順で最初の regular file から読む。`written` は節を落として盤面が書いた版(あればそちら)。
- *  ADR 0493 決定5: 受験者の checkout が再実行で進んでも、出題の head を元にした版を注入する。 */
+/** `commit` の tree の root の指示の file を、`paths` の順で最初の regular file から読む。`written` は節を落として盤面が書いた版(あればそちら)。 */
 function committedInstructions(repo: string, commit: string, paths: readonly string[], written: ReturnType<typeof withheldWrites>) {
   const entries = gitWithoutHistoryOverrides(repo, "--literal-pathspecs", "ls-tree", "-z", commit, "--", ...paths).split("\0");
   for (const path of paths) {
@@ -1943,6 +1942,7 @@ export class CodexWorker implements WorkerAdapter {
     const workspacePath = realpathSync(place.path);
     // ADR 0464 決定1: 盤面の checkout への書き込み(ADR 0448 の置き換えと削除)は scheduler が start の前に終えている。観測と spawn は同じこの行(ADR 0259 決定3)
     const rootReads = checkoutRootReads(task.type, workspacePath);
+    // ADR 0493 決定5: 受験者の checkout が再実行で進んでも、出題の head を元にした版を注入する
     const opened = task.interview_target_id === null
       ? checkoutInstructions(workspacePath)
       : committedInstructions(place.namedPlace.path, roomForkSource(this.options.db, place.namedPlace, task), ROOT_INSTRUCTION_PATHS, withheldWrites(this.options.db, task.id, place.path));

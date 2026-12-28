@@ -1231,6 +1231,20 @@ it("差分を読む task の記録が無い checkout(RCA)の spawn の文面に�
   expect(parts.map((part) => part.part)).not.toContain("task_diff");
 });
 
+it("spawn の記録に書く先の側の版で代えた指示があれば、代えたすべての path と届けた版を1文で知らせ、無ければその部分を持たない(ADR 0536 決定5)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-28T00:00:00.000Z");
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const dirs = await boardDirs();
+  const notice = (payload: Parameters<typeof spawn>[4]) =>
+    boardProse(reviewInput(db, dirs, task, spawn(db, task, at, "deckhand", payload))).find(({ part }) => part === "write_target_instructions");
+
+  expect(notice({ ...WORKER_SPAWNED, write_target_instructions: [{ skill: "guide", path: ".claude/skills/guide" }, { path: "AGENTS.md" }] })?.text).toBe(
+    '\n\nThe board gave you the text of ".claude/skills/guide", "AGENTS.md" from your own task branch as it was before the merge in your checkout began, because that merge left conflicts there.',
+  );
+  expect(notice(WORKER_SPAWNED)).toBeUndefined();
+});
+
 it("spawn は checkout に運んだ取り置きの ref と項目を注入し、古い記録しか無ければ注入しない(ADR 0481 決定6)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-10T00:00:00.000Z");

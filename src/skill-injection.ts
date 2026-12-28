@@ -48,16 +48,19 @@ function locateSkillFile(checkout: string, path: string, dirs: readonly string[]
 }
 
 /** 盤面が届ける skill の版を選ぶ。ADR 0536 決定2・3: link を解いた先の dir に conflict した file があれば、dir ごと書く先の側の版 —— その版に
- *  SKILL.md が無ければ checkout に残った版。merge が SKILL.md を別の名前へ動かすと checkout では見つからないので、書く先の側の dir でも照らす。 */
+ *  SKILL.md が無ければ checkout に残った版。書く先の側では、相手側が足したか付け替えた link の先を引けるよう、merge の結果の実体の path を先に探す。
+ *  merge が SKILL.md を別の名前へ動かすと checkout では見つからないので、そのときだけ書く先の側の dir で照らす。 */
 function locateDeliveredSkill(checkout: string, path: string, writeTarget?: WriteTargetSide, dirs?: readonly string[]): SkillFile | undefined {
   const opened = locateSkillFile(checkout, path, dirs);
-  const kept = writeTarget && locateSkillFile(writeTarget.checkout, path, dirs);
-  if (!kept) return opened;
+  if (!writeTarget) return opened;
   const conflictedIn = (root: string, file: SkillFile) => {
     const dir = `${relative(root, dirname(file.source))}/`;
     return writeTarget.conflicted.some((conflict) => conflict.startsWith(dir));
   };
-  return (opened && conflictedIn(checkout, opened)) || conflictedIn(writeTarget.checkout, kept) ? { ...kept, fromWriteTarget: true } : opened;
+  if (opened && !conflictedIn(checkout, opened)) return opened;
+  const keptReal = opened && locateSkillFile(writeTarget.checkout, relative(checkout, opened.source), dirs);
+  const kept = keptReal ?? locateSkillFile(writeTarget.checkout, path, dirs);
+  return kept && (opened || conflictedIn(writeTarget.checkout, kept)) ? { ...kept, path, fromWriteTarget: true } : opened;
 }
 
 function readRegularSkill<T>(file: SkillFile, read: (fd: number) => T): T | undefined {
@@ -313,7 +316,7 @@ function skillStock(checkout: string, harness: Harness, definition: SkillColumns
   const inject = [...new Set(definition.injectSkills)].filter((name) => !found(name));
   const unlockNowhere = unlock.filter((name) => !found(name) && !elsewhere.has(name));
   const missing: MissingSkills | undefined = inject.length > 0 || unlockNowhere.length > 0 ? { inject, unlock: unlockNowhere } : undefined;
-  return { files, tidepoolFiles, missing };
+  return { wanted, files, tidepoolFiles, missing };
 }
 
 export function assertCheckoutInjectionSkills(checkout: string, harness: Harness, definition: SkillColumns): void {
@@ -389,10 +392,9 @@ export function checkoutSkillInjection(
   makeCopyDir?: () => string,
   writeTarget?: WriteTargetSide,
 ) {
-  const { files, tidepoolFiles, missing } = skillStock(checkout, harness, definition, writeTarget);
+  const { wanted, files, tidepoolFiles, missing } = skillStock(checkout, harness, definition, writeTarget);
   // ADR 0536 決定1: 定義の本文だけが名指す skill は盤面が届けず CLI が checkout から読むので、いつも checkout の版で在否を判じる
-  const columns = new Set([...(definition.injectSkills ?? []), ...(definition.unlockSkills ?? [])]);
-  const referenced = resolveSkillFiles(checkout, harness, new Set(skillReferenceNames(definition.systemPrompt).filter((name) => !columns.has(name))));
+  const referenced = resolveSkillFiles(checkout, harness, new Set(skillReferenceNames(definition.systemPrompt).filter((name) => !wanted.has(name))));
   const injected: SkillBody[] = [];
   for (const name of missing ? [] : new Set(definition.injectSkills)) {
     const file = (files.get(name) ?? tidepoolFiles.get(name))!;

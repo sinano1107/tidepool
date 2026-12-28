@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
@@ -24,25 +24,32 @@ const conflicting = (path: string, text: (side: string) => string) => ({
   theirs: { [path]: text("theirs") },
 });
 
-/** 解き手(`conflictedResolver`)を拾い、その spawn の skill を組む。`links` は両側の祖先に置く link(path → 先)。 */
+/** 解き手(`conflictedResolver`)を拾い、その spawn の skill を組む。`links` は両側の祖先に、`theirLinks` は相手側だけに置く link(path → 先)。 */
 async function delivered(
   harness: Harness,
   definition: { injectSkills?: string[]; unlockSkills?: string[]; systemPrompt?: string },
   sides: ResolverSides,
   links: Record<string, string> = {},
+  theirLinks: Record<string, string> = {},
 ) {
   const db = openDb(":memory:");
   onTestFinished(() => {
     db.close();
   });
   const ws = await makeWorkspace("delivered-skills");
-  for (const [path, target] of Object.entries(links)) {
-    mkdirSync(join(ws.path, dirname(path)), { recursive: true });
-    symlinkSync(target, join(ws.path, path));
-    git(ws.path, "add", path);
-    git(ws.path, "commit", "--quiet", "-m", `link ${path}`);
-  }
-  const resolver = pickupTask(db, conflictedResolver(db, ws, NOW, sides), "deckhand", NOW)!;
+  const link = (entries: Record<string, string>) => {
+    for (const [path, target] of Object.entries(entries)) {
+      mkdirSync(join(ws.path, dirname(path)), { recursive: true });
+      rmSync(join(ws.path, path), { force: true });
+      symlinkSync(target, join(ws.path, path));
+      git(ws.path, "add", path);
+      git(ws.path, "commit", "--quiet", "-m", `link ${path}`);
+    }
+  };
+  link(links);
+  const registered = conflictedResolver(db, ws, NOW, sides);
+  link(theirLinks); // 相手側は保護ブランチで、fixture はそこを開いたまま返す
+  const resolver = pickupTask(db, registered, "deckhand", NOW)!;
   const place = await prepareAtPickup(db, ws, resolver);
   const copies = await tempDir("delivered-skills-copies-");
   const injection = spawnSkillInjection(db, place, resolver, await tempDir("delivered-skills-area-"), harness, { systemPrompt: "", ...definition }, () => copies);
@@ -70,6 +77,48 @@ it.each([".agents/skills/guide", ".agents/skills/harbor/guide"])("名指され�
 
   expect(s.injection.injected).toEqual([{ name: "guide", path: ".claude/skills/guide/SKILL.md", body: "ours rule.\n" }]);
   expect(s.checkout(`${real}/SKILL.md`)).toContain("<<<<<<< HEAD");
+});
+
+it.each([
+  ["claude-code", ".claude/skills/guide"],
+  ["codex", ".codex/skills/guide"],
+] as const)("%s の置き場の link を相手側だけが足していても、link の先の実体が conflict していれば書く先の側の本文を注入する", async (harness, named) => {
+  const real = ".agents/skills/guide";
+  const s = await delivered(harness, { injectSkills: ["guide"] }, conflicting(`${real}/SKILL.md`, (side) => skill(`${side} rule.`)), {}, { [named]: `../../${real}` });
+
+  // Codex は実体の置き場も自分で探し、そちらを先に見つける
+  const path = harness === "codex" ? real : named;
+  expect(s.injection).toMatchObject({ missing: undefined, injected: [{ name: "guide", path: `${path}/SKILL.md`, body: "ours rule.\n" }] });
+  expect(s.injection.fromWriteTarget).toEqual([{ skill: "guide", path }]);
+  expect(s.checkout(`${named}/SKILL.md`)).toContain("<<<<<<< HEAD");
+});
+
+it("相手側が link を付け替えた先の skill が conflict していなければ、元の先が conflict していても merge の結果の版を注入する", async () => {
+  const old = conflicting(".agents/skills/old/SKILL.md", (side) => skill(`${side} rule.`));
+  const s = await delivered(
+    "claude-code",
+    { injectSkills: ["guide"] },
+    { ...old, theirs: { ...old.theirs, ".agents/skills/new/SKILL.md": skill("New rule.") } },
+    { ".claude/skills/guide": "../../.agents/skills/old" },
+    { ".claude/skills/guide": "../../.agents/skills/new" },
+  );
+
+  expect(s.injection.injected).toMatchObject([{ name: "guide", body: "New rule.\n" }]);
+  expect(s.injection.fromWriteTarget).toEqual([]);
+});
+
+it("相手側が link を付け替えた先の skill が conflict していれば、元の先でなく付け替えた先の書く先の側の版を注入する", async () => {
+  const next = conflicting(".agents/skills/new/SKILL.md", (side) => skill(`${side} rule.`));
+  const s = await delivered(
+    "claude-code",
+    { injectSkills: ["guide"] },
+    { ...next, base: { ...next.base, ".agents/skills/old/SKILL.md": skill("Old rule.") } },
+    { ".claude/skills/guide": "../../.agents/skills/old" },
+    { ".claude/skills/guide": "../../.agents/skills/new" },
+  );
+
+  expect(s.injection.injected).toMatchObject([{ name: "guide", body: "ours rule.\n" }]);
+  expect(s.injection.fromWriteTarget).toEqual([{ skill: "guide", path: ".claude/skills/guide" }]);
 });
 
 it.each([

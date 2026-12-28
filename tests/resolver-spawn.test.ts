@@ -1,9 +1,8 @@
 import { existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { latestEventOfTask } from "../src/events.js";
 import { recordInstructionTrust } from "../src/instruction-stop.js";
-import { bootClaudeOn, callAsTask, checkoutOf, claudeSpawnOf, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, questions, servedQuarantineQuestion, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, bootClaudeOn, callAsTask, checkoutOf, claudeSpawnOf, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, questions, servedQuarantineQuestion, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { approveOurInstructions, conflictedResolver, type ResolverSides, resolveConflict } from "./resolver-fixture.js";
 
 // ADR 0531 決定1: scheduler と Claude の起動は、解き手の checkout を盤面がそこに開いた tree(merge の結果)で判じる。tree の出所と、節を落とす処理が
@@ -105,7 +104,7 @@ it("merge で初めて入った隠せない .claude は解き手の task の失�
   expect(purpose).not.toContain(`task/${s.resolver.id}`);
 });
 
-// ADR 0536 決定5: どの版が届くかは tests/resolver-delivered-skills.test.ts が述べる —— ここは prompt と記録
+// ADR 0536 決定5: どの版が届くかは tests/resolver-delivered-skills.test.ts、知らせる文は tests/board-prose.test.ts が述べる —— ここは prompt と記録への配線
 const INJECTED_SKILL = ".tidepool/skills/guide/SKILL.md";
 const rule = (side: string) => skill("guide").replace("Body.", `${side} rule.`);
 
@@ -119,13 +118,14 @@ async function injectedResolver(name: string, sides: ResolverSides) {
   );
   await vi.waitFor(() => expect(s.spawn()).toBeDefined());
   const { args } = s.spawn()!;
+  const events = (await api(s.t.baseUrl, "GET", `/api/tasks/${s.resolver.id}/events`)).json;
   return {
     system: readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8"),
-    spawned: latestEventOfTask(s.t.db, s.resolver.id, "worker_spawned")!.payload,
+    spawned: events.find((event: { kind: string }) => event.kind === "worker_spawned").payload,
   };
 }
 
-it("conflict した skill を書く先の側の版から届けた spawn は、代えた skill を記録に残し、代えた path と版を prompt の1文で知らせる", async () => {
+it("conflict した skill を代えて届けた spawn は、届けた本文と知らせる文を prompt に入れ、代えた skill を記録に残す", async () => {
   const { system, spawned } = await injectedResolver("resolver-spawn-conflicted-skill", {
     base: { [INJECTED_SKILL]: rule("Base") },
     ours: { [INJECTED_SKILL]: rule("Our") },
@@ -133,18 +133,15 @@ it("conflict した skill を書く先の側の版から届けた spawn は、�
   });
 
   expect(system).toContain("Our rule.");
-  expect(system).not.toContain("<<<<<<<");
-  expect(system).toContain('The board gave you the text of ".tidepool/skills/guide" from your own task branch as it was before the merge in your checkout began, because that merge left conflicts there.');
+  expect(system).toContain('The board gave you the text of ".tidepool/skills/guide"');
   expect(spawned.write_target_instructions).toEqual([{ skill: "guide", path: ".tidepool/skills/guide" }]);
 });
 
-it("skill が conflict していない解き手の spawn は、merge の結果の版を届け、記録の欄も prompt の文も持たない", async () => {
-  const { system, spawned } = await injectedResolver("resolver-spawn-merged-skill", {
+it("skill が conflict していない解き手の spawn は、記録の欄を持たない", async () => {
+  const { spawned } = await injectedResolver("resolver-spawn-merged-skill", {
     base: { [INJECTED_SKILL]: rule("Base") },
     theirs: { [INJECTED_SKILL]: rule("Their") },
   });
 
-  expect(system).toContain("Their rule.");
-  expect(system).not.toContain("before the merge in your checkout began");
   expect(spawned).not.toHaveProperty("write_target_instructions");
 });

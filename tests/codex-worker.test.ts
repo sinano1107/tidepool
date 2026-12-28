@@ -193,9 +193,10 @@ async function codexResolver(sides: ResolverSides, definition?: string) {
   approveOurInstructions(t.db, workspace, resolver, Object.keys(sides.ours ?? {}));
   await runNow(t, resolver.id);
   await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${resolver.id}/events`)).json;
   return {
     userTurn: proc.processes[0]!.stdin.read()!.toString() as string,
-    spawned: listEvents(t.db, resolver.id).find(({ kind }) => kind === "worker_spawned")!.payload,
+    spawned: events.find((event: { kind: string }) => event.kind === "worker_spawned").payload,
     agentsMd: readFileSync(join(checkoutOf(t.db, resolver.id), "AGENTS.md"), "utf8"),
   };
 }
@@ -215,7 +216,7 @@ it("conflict した AGENTS.md と skill は書く先の側の版が Codex の us
   expect(userTurn).toContain(`## Workspace instructions (AGENTS.md)\n\n${harborGuide("Run ours.")}\n\n--- Task ---`);
   expect(userTurn).toContain("Our rule.");
   expect(userTurn).not.toContain("<<<<<<<");
-  expect(userTurn).toContain('The board gave you the text of ".agents/skills/harbor-guide", "AGENTS.md" from your own task branch as it was before the merge in your checkout began, because that merge left conflicts there.');
+  expect(userTurn).toContain('The board gave you the text of ".agents/skills/harbor-guide", "AGENTS.md"');
   expect(spawned).toMatchObject({ write_target_instructions: [{ skill: "harbor-guide", path: ".agents/skills/harbor-guide" }, { path: "AGENTS.md" }] });
   expect(agentsMd).toContain("<<<<<<< HEAD");
 }, GIT_FIXTURE_TEST_TIMEOUT);
@@ -234,11 +235,10 @@ it("Codex の user turn に代えて置くのは checkout から選んだ file �
 it.each([
   ["書く先の側が消した", { base: { "AGENTS.md": "Base.\n" }, ours: { "AGENTS.md": undefined }, theirs: { "AGENTS.md": "Theirs.\n" } }],
   ["conflict していない", { base: { "AGENTS.md": "Base.\n" }, theirs: { "AGENTS.md": "Theirs.\n" } }],
-] as const)("%s AGENTS.md は checkout の版が Codex の user turn に入り、記録の欄も prompt の文も無い(ADR 0536 決定3・5)", async (_, sides) => {
+] as const)("%s AGENTS.md は checkout の版が Codex の user turn に入り、記録の欄が無い(ADR 0536 決定3・5)", async (_, sides) => {
   const { userTurn, spawned } = await codexResolver(sides);
 
   expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nTheirs.\n");
-  expect(userTurn).not.toContain("before the merge in your checkout began");
   expect(spawned).not.toHaveProperty("write_target_instructions");
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
