@@ -4,6 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { resolveExecutionAgent } from "../src/agent.js";
 import {
   assertValidAgentDefinition,
   assertValidAgentName,
@@ -27,6 +28,7 @@ function makeMinimalRegistry(workspaceNames: string[]): Registry {
     commit: "0".repeat(40),
     agents: {},
     authority: {},
+    proxiedServers: {},
     workspaces: Object.fromEntries(workspaceNames.map((name) => [name, { path: `/tmp/${name}` }])),
   };
 }
@@ -201,6 +203,59 @@ describe("loadRegistry", () => {
     expect(() => assertValidAgentDefinition("verb", registry.agents.verb!)).toThrow('agent verb: unknown GitHub operation "gh_issue_list" in github_operations');
   });
 
+  // ADR 0327 決定3・4: 定義は registry の資源で、分類の既定は最も強い値(fail-closed)
+  it("代理サーバの定義を読み込む: 分類を省いた tool は workspace_or_host_write、shared の既定は false で、4値の分類を書ける", async () => {
+    const dir = await makeRegistry({
+      "proxied-servers/blender.yaml": "operator: self\ntools:\n  get_scene: read\n  add_note: external_append\n  edit_note: external_write\n  save_file: workspace_or_host_write\n  render:\n",
+      "proxied-servers/context7.yaml": "operator: third_party\nshared: true\ntools: {}\n",
+    });
+    expect(loadRegistry(dir, "purely-local").proxiedServers).toEqual({
+      blender: {
+        operator: "self",
+        shared: false,
+        tools: { get_scene: "read", add_note: "external_append", edit_note: "external_write", save_file: "workspace_or_host_write", render: "workspace_or_host_write" },
+      },
+      context7: { operator: "third_party", shared: true, tools: {} },
+    });
+  });
+
+  it.each([
+    ["予約名 tidepool", "tidepool", "operator: self\ntools: {}\n", "reserved"],
+    ["URL と設定の鍵に使えない名前", "my.server", "operator: self\ntools: {}\n", "may hold only letters"],
+    ["tool 名の *", "blender", 'operator: self\ntools:\n  "*": read\n', "may hold only letters"],
+    ["知らない分類", "blender", "operator: self\ntools:\n  render: write\n", "render"],
+    ["知らない欄", "blender", "operator: self\ntools: {}\nurl: http://127.0.0.1\n", "url"],
+  ])("代理サーバの定義の%sは registry の読み込みで拒む", async (_, name, body, reason) => {
+    const dir = await makeRegistry({ [`proxied-servers/${name}.yaml`]: body });
+    expect(() => loadRegistry(dir, "purely-local")).toThrow(reason);
+  });
+
+  // ADR 0327 決定3・7: 静的な不成立は pickup の門が agent 1体の隔離にする
+  it.each([
+    ["定義のあるサーバと tool 名", "  blender:\n    - render", undefined],
+    ["tool 名の *", '  blender:\n    - "*"', 'mcp lists tool "*" of server "blender"'],
+    ["サーバ名の *", '  "*":\n    - render', 'server "*"'],
+    ["予約名 tidepool", "  tidepool:\n    - complete_task", 'the reserved server name "tidepool"'],
+    ["定義の無いサーバ名", "  blendr:\n    - render", 'server "blendr", which has no definition'],
+    ["列でなく値で書いた tool 名の *", '  blender: "*"', 'mcp lists tool "*" of server "blender"'],
+    ["値だけの *", '  "*"', 'server "*"'],
+    ["サーバ名の列に書いた *", '  - "*"', 'server "*"'],
+    ["tool を言わないサーバ名", "  blender", 'mcp lists tool "*" of server "blender"'],
+  ])("mcp: の%sを、読み込みは倒さず門が見る", async (_, grant, refusal) => {
+    const dir = await makeRegistry({
+      "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n",
+      "agents/artist.md": `---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: d\nmcp:\n${grant}\n---\np\n`,
+    });
+    const registry = loadRegistry(dir, "purely-local");
+    const resolve = () => resolveExecutionAgent(registry, "deckhand", "artist", "work");
+    if (refusal === undefined) expect(resolve().definition.mcp).toEqual({ blender: ["render"] });
+    else {
+      expect(resolve).toThrow(InvalidAgentDefinitionError);
+      expect(resolve).toThrow(refusal);
+      expect(resolveExecutionAgent(registry, "deckhand", null, "work").definition.name).toBe("deckhand");
+    }
+  });
+
   it("frontmatter の description は必須: 欠落は登録時にエラーになる(roster の1行を担う散文 — issue #43 / ADR 0014)", async () => {
     const dir = await makeRegistry({
       "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nprovider: anthropic\nskills:\n  - "*"\n---\nYou are Deckhand.\n`,
@@ -238,7 +293,7 @@ describe("loadRegistry", () => {
     expect(check("deckhand")).toThrow(InvalidAgentDefinitionError);
     expect(check("deckhand")).toThrow(
       "agent deckhand: agent.md has keys it does not accept: providers / mcp_servers. Accepted keys: " +
-        "version / authority / description / provider / icon / skills / inject_skills / unlock_skills / instruction_maintainer / github_operations",
+        "version / authority / description / provider / icon / skills / inject_skills / unlock_skills / instruction_maintainer / github_operations / mcp",
     );
   });
 

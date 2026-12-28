@@ -54,8 +54,9 @@ import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
+import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl } from "./proxied-mcp.js";
 import { registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
-import { prBodyFormFor, type RegistrySource } from "./registry.js";
+import { prBodyFormFor, type RegistrySource, WORKER_MCP_SERVER } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
 import type { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { removeTree } from "./remove-tree.js";
@@ -457,6 +458,8 @@ export interface CodexWorkerOptions {
   clock: Clock;
   /** 盤面に GitHub 身元があるか(ADR 0093)—— 無ければ GitHub の verb を伏せる(ADR 0450 決定2)。不在は無い。 */
   githubIdentity?: boolean;
+  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn が読むのは名前の有無だけ。不在はどのサーバも未設定。 */
+  proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
   /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。watchdog の回収 timeout と同じ値を
    *  盤面が渡す(新しい設定値ではない)。不在は watchdog と同じ既定。 */
   reclaimTimeout?: number;
@@ -946,7 +949,7 @@ export function permissionConfig(
  *  (0.163.0 で実測、#696)。worker の spawn と、それを写す試験(適合試験の到達の行・面接室 canary)が同じここから取る。 */
 export const NETWORK_PROXY_CONFIG = "features.network_proxy=true";
 /** 盤面の worker MCP の、Codex の設定での server 名。 */
-export const BOARD_MCP_SERVER = "tidepool";
+export const BOARD_MCP_SERVER = WORKER_MCP_SERVER;
 /** Codex が MCP server `server` の tool を置く名前空間(下の directOnlyCodeMode の読み)。 */
 export const mcpNamespace = (server: string) => `mcp__${server}`;
 /** ADR 0467 決定3: MCP server `server` の tool を、記述と一緒に渡る直接の function tool に固定し(deferred にも exec の中にも置かない)、
@@ -963,15 +966,20 @@ export const exposedToolsConfig = (server: string, tools: readonly string[]) => 
   `mcp_servers.${server}.enabled_tools=${toml(tools)}`,
   ...tools.map((tool) => `mcp_servers.${server}.tools.${tool}.output_token_limit=${CODEX_OUTPUT_TOKEN_LIMIT}`),
 ];
+/** worker が繋ぐ MCP server 1つと、そこから面に出す tool。代理サーバ(ADR 0327 決定1)はこれだけ —— 上流の故障で盤面へ報告できる worker を
+ *  止めないよう `required` にしない。 */
+const mcpServerConfig = (server: string, url: string, tools: readonly string[]) => [
+  `mcp_servers.${server}.url=${toml(url)}`,
+  ...exposedToolsConfig(server, tools),
+  // ADR 0129 決定1: 答える人の居ない exec では承認の問いは Cancel にしかならない。verb の権限は盤面側が縛る(代理の tool も —— ADR 0327 の帰結)
+  `mcp_servers.${server}.default_tools_approval_mode="approve"`,
+];
 /** worker が繋ぐ盤面の MCP と、そこから面に出す verb。spawn と、版上げの記述の到達の検査(scripts/tool-description-reach.ts)が読む。 */
 export function boardMcpConfig(mcpUrl: string, enabledTools: readonly string[]): string[] {
   return [
-    `mcp_servers.${BOARD_MCP_SERVER}.url=${toml(mcpUrl)}`,
-    ...exposedToolsConfig(BOARD_MCP_SERVER, enabledTools),
+    ...mcpServerConfig(BOARD_MCP_SERVER, mcpUrl, enabledTools),
     // ADR 0331 決定6: 盤面へ報告できない worker は最初のターンの前に止める
     `mcp_servers.${BOARD_MCP_SERVER}.required=true`,
-    // ADR 0129 決定1: 答える人の居ない exec では承認の問いは Cancel にしかならない。verb の権限は盤面側が縛る
-    `mcp_servers.${BOARD_MCP_SERVER}.default_tools_approval_mode="approve"`,
   ];
 }
 /** ADR 0098 決定3: rust-v0.174.0 の exec は root の `--ask-for-approval never` を写さず、既定の on-request で走る(#4036 の実測)。
@@ -1134,6 +1142,8 @@ export function spawnConfig(input: {
   effort: string;
   mcpUrl: string;
   enabledTools: readonly string[];
+  /** この spawn が tidepool と並べて宣言する代理サーバ(ADR 0327 決定1)。 */
+  proxied?: readonly (ProxiedGrant & { url: string })[];
   workspace: string;
   allowedDomains: readonly string[];
   /** ADR 0273 決定2: interview の root が読みだけ開ける checkout。 */
@@ -1153,6 +1163,7 @@ export function spawnConfig(input: {
     ...closedSurfaceConfig(),
     FORCED_LOGIN_METHOD,
     ...boardMcpConfig(input.mcpUrl, input.enabledTools),
+    ...(input.proxied ?? []).flatMap(({ server, url, tools }) => mcpServerConfig(server, url, tools)),
     // ADR 0134 決定3: この key は版に依らず効く —— 絞るのではなく本数の意味を固定する
     "agents.max_concurrent_threads_per_session=3",
     `shell_environment_policy.exclude=${toml(commandEnvPolicy(input.taskTemp).exclude)}`,
@@ -1986,6 +1997,12 @@ export class CodexWorker implements WorkerAdapter {
     const withheld: readonly string[] = verbs.withheld;
     // ADR 0450 決定2: MCP の面と同じ材料で引く —— 面に出る verb は enabled_tools に足し、伏せた事実は spawn の記録に残す
     const github = githubVerbSurface(this.options.db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.options.githubIdentity === true });
+    const proxied = proxiedMcpSurface(this.options.db, task, {
+      requested: agent.definition.mcp,
+      profile: agent.profile,
+      servers: registry.proxiedServers,
+      endpoints: this.options.proxiedEndpoints?.() ?? {},
+    });
     const taskMcpUrl = new URL(this.options.mcpUrl);
     taskMcpUrl.searchParams.set("task", task.id);
     const subagentLedger = codexLedgerPath(this.options.codexHome, task.id, sessionId);
@@ -2014,6 +2031,7 @@ export class CodexWorker implements WorkerAdapter {
         ...verbs.added,
         ...github.verbs,
       ],
+      proxied: proxied.map((grant) => ({ ...grant, url: proxiedMcpUrl(this.options.mcpUrl, grant.server, task.id) })),
       workspace: workspacePath,
       allowedDomains: workspace.allowed_domains ?? [],
       readPaths: runPlaceReadPaths(place),
@@ -2239,6 +2257,7 @@ export class CodexWorker implements WorkerAdapter {
         doctrine: codexDoctrine(verbs),
         verbs,
         githubVerbs: github.verbs,
+        proxied,
         allowedDomains: workspace.allowed_domains,
         memory,
         material,

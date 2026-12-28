@@ -115,6 +115,7 @@ async function repairProse(profile: AuthorityProfile, type: "memory_repair" | "r
     doctrine: boardDoctrine(CLAUDE, verbs),
     verbs,
     githubVerbs: [],
+    proxied: [],
     allowedDomains: undefined,
     memory: NO_MEMORY,
     material: null,
@@ -207,6 +208,7 @@ function recordedSpawn(
     doctrine: boardDoctrine(CLAUDE, verbs),
     verbs,
     githubVerbs: [],
+    proxied: [],
     allowedDomains: undefined,
     memory: NO_MEMORY,
     material: null,
@@ -246,6 +248,7 @@ function reviewInput(db: Db, { registryDir, recordDir }: BoardDirs, task: Task, 
     doctrine: boardDoctrine(CLAUDE, verbs),
     verbs,
     githubVerbs: [],
+    proxied: [],
     allowedDomains: undefined,
     memory: NO_MEMORY,
     material: null,
@@ -314,6 +317,26 @@ it("規則の節は gh CLI が認証を持たないと言い、GitHub の verb �
   const hidden = protocol([]);
   expect(hidden).toContain(GH_UNAUTHENTICATED);
   expect(hidden).not.toContain("gh_*");
+});
+
+// #2695 の指摘: 無い道具を探して撃ち直さず、行き止まりなら escalate する
+it("規則の節は、盤面が繋ぐ MCP サーバとその tool を並べ、それ以外の MCP サーバも資格情報も無く、要るなら行き止まりとして escalate せよと言う(ADR 0327)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-29T00:00:00Z");
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const input = reviewInput(db, await boardDirs(), task, spawn(db, task, at));
+  const protocol = (override: Partial<Parameters<typeof boardProse>[0]>) => boardProse({ ...input, ...override }).find(({ part }) => part === "protocol")!.text;
+
+  expect(protocol({ proxied: [{ server: "blender", tools: ["get_scene", "render"] }, { server: "docs", tools: ["lookup"] }] })).toContain(
+    "Besides `tidepool`, this session has these MCP servers, each with only the tools named: `blender` (`get_scene`, `render`), `docs` (`lookup`). " +
+      "It has no other MCP server and no credentials for outside services. If the work cannot go on without one, that is a dead end: escalate instead of looking for a way around it.",
+  );
+  const none = "Besides `tidepool`, this session has no MCP server, and it has no credentials for outside services.";
+  expect(protocol({ proxied: [] })).toContain(`${none} If the work cannot go on without one, that is a dead end: escalate instead of looking for a way around it.`);
+  // escalate を持たない読み手には escalate と言わない(ADR 0438 決定1)
+  const resolver = protocol({ proxied: [], verbs: { withheld: ["escalate"], added: ["hand_conflict_to_human"] } });
+  expect(resolver).toContain(`${none} Do not look for a way around that.`);
+  expect(resolver).not.toContain("that is a dead end");
 });
 
 /** 前の session の文(ADR 0468 決定8)—— 書き込む型はタスクブランチを、読み取り専用の型は history を指す(ADR 0463 決定1)。 */
@@ -1123,6 +1146,7 @@ it("文面は持ち主つきの部分の列で、組んだ節だけを順に持�
     doctrine: "## Board doctrine\n\nStay on the board.",
     verbs,
     githubVerbs: [],
+    proxied: [],
     allowedDomains: undefined,
     memory: { section: "## Memory\n\nThe tide is high." },
     material: { section: "## Routing meta-review material\n\nThree routes." },

@@ -1071,6 +1071,7 @@ it.each(["default agent", "assigned agent", "human", "settled"] as const)("ç•°è­
     allowedDomains: undefined,
     verbs: taskVerbSwap(db, picked.id),
     githubVerbs: [],
+    proxied: [],
     memory: { section: null },
     material: null,
   }).find((part) => part.part === "declined_children")?.text;
