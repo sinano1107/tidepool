@@ -153,25 +153,27 @@ describe.each(QUARANTINES.filter((row) => row.scope === "workspace" || row.scope
 /** entry 経路の除外(ADR 0110 決定3 / issue #788): 資源単位の行のうち「その Provider では
  *  走れない」を意味する種類は、開いた値から外す Provider の集合を `pickupExclusions` へ出す。 */
 describe("pickupExclusions の quarantine 由来の Provider", () => {
+  const excludedProviders = (db: Db) => pickupExclusions(db).map(({ provider }) => provider);
+
   it("providerAuth の開いた値は、その Provider だけを外す", () => {
     const db = openDb(":memory:");
     registerQuarantine(db, "providerAuth", "moonshot", "cause", NOW);
 
-    expect(pickupExclusions(db)).toEqual({ providers: ["moonshot"], models: [] });
+    expect(excludedProviders(db)).toEqual(["moonshot"]);
   });
 
   it("harnessContainment の開いた値は、その Harness を正準経路に持つ Provider だけを外す", () => {
     const db = openDb(":memory:");
     registerQuarantine(db, "harnessContainment", "claude-code", "cause", NOW);
 
-    expect(pickupExclusions(db)).toEqual({ providers: ["anthropic", "moonshot"], models: [] });
+    expect(excludedProviders(db)).toEqual(["anthropic", "moonshot"]);
   });
 
   it("workerMcpReachability の開いた値も、その Harness を正準経路に持つ Provider だけを外す —— 別の Harness の行は流れる(ADR 0331 決定7)", () => {
     const db = openDb(":memory:");
     registerQuarantine(db, "workerMcpReachability", "claude-code", "cause", NOW);
 
-    expect(pickupExclusions(db)).toEqual({ providers: ["anthropic", "moonshot"], models: [] });
+    expect(excludedProviders(db)).toEqual(["anthropic", "moonshot"]);
   });
 
   it.each(QUARANTINES.filter((row) => "excludesProviders" in row))(
@@ -183,7 +185,7 @@ describe("pickupExclusions の quarantine 由来の Provider", () => {
 
       const excluded = row.excludesProviders([value]);
       expect(excluded).not.toEqual([]);
-      expect(pickupExclusions(db).providers).toEqual(expect.arrayContaining(excluded));
+      expect(excludedProviders(db)).toEqual(expect.arrayContaining([...excluded]));
     },
   );
 
@@ -193,7 +195,7 @@ describe("pickupExclusions の quarantine 由来の Provider", () => {
       const db = openDb(":memory:");
       registerQuarantine(db, kind, SAMPLE[kind][0], "cause", NOW);
 
-      expect(pickupExclusions(db)).toEqual({ providers: [], models: [] });
+      expect(pickupExclusions(db)).toEqual([]);
     },
   );
 });

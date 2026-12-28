@@ -6363,9 +6363,8 @@ export function listBoard(
   return boardRows(db, "", [{ defaultAgentName: defaultAgentName ?? null, auditorName, interviewerName }]).map((row) => toBoardTask(db, row));
 }
 
-/** The queue view (issue #10): the board plus `skipped`, a todo-pickable task whose every entry is excluded (ADR 0110
- *  決定3). What a row waits for (`waiting_on`: a question on a stopped resource, a blocking root, a dependency and so on) makes it `skipped` too;
- *  `readQueue` adds it to these rows (ADR 0543 決定2). Board-wide halts are not row properties and never reach here: the queue read's
+/** The queue view (issue #10): the board's rows that belong to the queue. What a row waits for (`waiting_on`) makes it `skipped`;
+ *  `readQueue` adds both to these rows (ADR 0543 決定2). Board-wide halts are not row properties and never reach here: the queue read's
  *  envelope answers them once with `boardHalts` (ADR 0068 決定4). `skipped` is
  *  display-only and queue-view-only (GLOSSARY.md's Quarantine) — it never
  *  reaches `listBoard`/`presentTask`, so the board keeps showing plain `todo`
@@ -6381,11 +6380,6 @@ export function listQueue(
   defaultAgentName?: string,
   auditorName?: string,
   interviewerName?: string,
-  /** 実行設定の entry がすべて除外されている task(ADR 0110 決定3 / issue #544)。
-   *  SQL の後で当てるのは、判定に task の要求ティアが要るから —— agent 名では
-   *  引けない。`nextSlotTask` の `excludedTaskIds` と同じ1つの式
-   *  (scheduler.ts の `pickupExclusions` + selector)から渡す。 */
-  isSkipped?: (task: BoardTask) => boolean,
 ): BoardTask[] {
   // ADR 0458 決定5 / ADR 0481 決定5: the held row names the question it waits on —— read off the same held set
   const heldByQuestionSql = (column: "question_issue_version" | "question_kept_pickup") =>
@@ -6410,7 +6404,7 @@ export function listQueue(
           ...(awaiting_kept_work !== null && { awaiting_kept_work: JSON.parse(awaiting_kept_work) }),
         };
       }
-      return task.status === "todo" && isSkipped?.(task) ? { ...task, status: "skipped" as const } : task;
+      return task;
     });
 }
 

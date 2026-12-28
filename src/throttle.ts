@@ -1,5 +1,5 @@
 import type { Db } from "./db.js";
-import { anthropicBoardCallRows, type ExecutionSettingRow, windowMatchesModel } from "./execution-setting.js";
+import { anthropicBoardCallRows, type EntryExclusion, type ExecutionSettingRow, windowMatchesModel } from "./execution-setting.js";
 import { getHumanShare } from "./human-share.js";
 import { getProviderPaceOffset } from "./pace-offsets.js";
 import type { Provider } from "./provider.js";
@@ -178,18 +178,21 @@ export interface DisplayProviderUsage {
   }>;
 }
 
-export interface ProviderUsageResource {
-  provider: Provider;
-  /** null means the Provider-wide account window. */
-  model: string | null;
+/** 使用量の読み1つが外す entry(ADR 0110 決定3): 観測できていなければ Provider ごと fail-closed、できていれば閉じている窓ごと。観測できていない
+ *  Provider に古い窓の記録が残っていても、理由は読めないことだけ。pickup の観測も保存された記録もここを通る。 */
+export function usageExclusions(
+  { provider, status }: Pick<ProviderUsageObservation, "provider" | "status">,
+  windows: readonly { model: string | null; throttled: boolean; resumesAt: Date | string | null }[],
+): EntryExclusion[] {
+  if (status !== "observed") return [{ provider, model: null, by: { kind: "usage", status } }];
+  return windows.flatMap(({ model, throttled, resumesAt }) =>
+    throttled ? [{ provider, model, by: { kind: "window" as const, opens_at: new Date(resumesAt!).toISOString() } }] : [],
+  );
 }
 
 /** The fail-closed pickup exclusions the stored records give at `now`. */
-export function blockedProviderUsageResources(db: Db, now: Date): ProviderUsageResource[] {
-  return getProviderUsage(db, now).flatMap(({ provider, status, windows }) => {
-    const models = windows.filter((window) => window.throttled).map((window) => window.model);
-    return [...new Set(status === "observed" ? models : [null, ...models])].map((model) => ({ provider, model }));
-  });
+export function blockedProviderUsageResources(db: Db, now: Date): EntryExclusion[] {
+  return getProviderUsage(db, now).flatMap((usage) => usageExclusions(usage, usage.windows));
 }
 
 const anthropicAuthQuarantined = (db: Db) => openQuarantineValues(db, "providerAuth").includes("anthropic");

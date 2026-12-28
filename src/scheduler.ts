@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import { boardHalts } from "./board-halt.js";
 import type { BoardState } from "./board-state.js";
@@ -13,12 +14,13 @@ import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { getDisplayLanguage } from "./display-language.js";
 import { appendEvent, type EventPayload, latestEventOfTask, type ResourceStop, rcaMaterialAnchors } from "./events.js";
 import {
-  type ExecutionExclusions,
+  type EntryExclusion,
   type ExecutionSetting,
-  firstSelectable,
+  exclusionsOf,
+  type LeftOutEntry,
   type ListAgents,
   loadExecutionSettingTable,
-  pinnedTargetRowQuarantined,
+  pinnedTargetStops,
   readExecutionSettings,
   selectable,
   windowMatchesModel,
@@ -41,13 +43,13 @@ import {
   holdSkillInjection,
   openAllotmentStop,
   openQuarantineQuestion,
-  openQuarantineValues,
+  openQuarantineQuestions,
   parseWorkspaceContainmentValue,
   quarantineAgent,
   quarantineExcludedProviders,
   quarantineStops,
   questionRefusedTarget,
-  refusedTargetQuestion,
+  refusedTargetQuestions,
   registerQuarantine,
   registerResourceStop,
   tableRowEffortValue,
@@ -95,7 +97,6 @@ import {
   taskCheckoutPath,
   taskIssueRef,
   unrowedExaminees,
-  unrowedTarget,
   wasOverCopyLimit,
 } from "./tasks.js";
 import { liveSession, runTeardownSteps, type TeardownAction } from "./teardown.js";
@@ -103,15 +104,15 @@ import {
   blockedProviderUsageResources,
   evaluateProviderWindows,
   type ProviderUsageObservation,
-  type ProviderUsageResource,
   reportProviderUsage,
+  usageExclusions,
 } from "./throttle.js";
 import { type RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import type { TranslationClient } from "./translate.js";
 import { translateSource } from "./translation.js";
 import { type Failure, type ReadResult, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { claudeUsageObservation, parseUsage, type UsageSnapshot } from "./usage.js";
-import type { IssueExpansionFailure, PollFailure } from "./wire-contract.js";
+import type { IssueExpansionFailure, PollFailure, ProviderQuestion, ProviderWait, WaitedExecution } from "./wire-contract.js";
 import { SpawnWithheldSectionsMismatchError } from "./withheld-sections.js";
 import type { SpawnFailure, WorkerAdapter } from "./worker.js";
 import {
@@ -155,107 +156,114 @@ const pollFailureMessage = (err: unknown): string => {
 /** candidates を引くのに要る task の断面。queue の行(`BoardTask`)からも引けるので、
  *  pickup のゲートと skipped 表示が同じ関数を共有できる。 */
 export type ExecutionCandidateTarget = Pick<Task, "id" | "type" | "assignee" | "tier" | "priority" | "review_tier" | "interview_target_id">;
-export type TaskExecutionCandidates = (task: ExecutionCandidateTarget) => ExecutionSetting[];
+/** task が走れる候補。候補に入らなかった entry は `leaveOut` が理由つきで受ける(ADR 0543 決定1)—— 渡すのは理由を言う表示だけ。 */
+export type TaskExecutionCandidates = (task: ExecutionCandidateTarget, leaveOut?: (entry: LeftOutEntry) => void) => ExecutionSetting[];
 
 /** 開いた workspace の封じ込めの組(ADR 0259 決定1)を、task の候補から外す式。外れるのは、停止の門が task に数える場所のどれか
  *  (`openedPlaceNames`)と行の正準 Harness がどちらも止まった組と一致する行だけ —— poll 全体の除外(`pickupExclusions`)にも task を外す停止(`quarantineStops`)にも
  *  入れないので、同じ head の別の Harness の行も、他の head も残る。scheduler の poll も queue の skipped 表示もこの1本を通る。
  *  断られた行でない Interview の対象(ADR 0199 決定4)の question か、対象に当たる行の Quarantine(ADR 0184 決定2)が
- *  開いていれば、その対象を pin した子の候補は空になる。 */
+ *  開いていれば、その対象を pin した子の候補は空になる。外した entry は `leaveOut` が理由つきで受ける。 */
 function withoutStopped(
   db: Db,
   candidates: TaskExecutionCandidates,
   defaultWorkspaceName: string | undefined,
-): (task: ExecutionCandidateTarget) => ExecutionSetting[] {
-  const pairs = (openQuarantineValues(db, "workspaceContainment") as string[]).map(parseWorkspaceContainmentValue);
-  return (task) => {
-    const target = unrowedTarget(db, task);
-    if ((target && refusedTargetQuestion(db, target)) || pinnedTargetRowQuarantined(db, task)) return [];
-    if (pairs.length === 0) return candidates(task);
+): TaskExecutionCandidates {
+  const pairs = [...openQuarantineQuestions(db, "workspaceContainment")].map(([value, question_id]) => ({
+    kind: "question" as const,
+    question_id,
+    quarantine: "workspaceContainment" as const,
+    ...parseWorkspaceContainmentValue(value!),
+  }));
+  return (task, leaveOut) => {
     // ADR 0368 決定4: 組も `stoppingSql` と同じ場所の名前と比べる。
-    const places = openedPlaceNames(db, task.id, defaultWorkspaceName);
-    return candidates(task).filter(
-      (setting) => !pairs.some((pair) => places.includes(pair.workspace) && pair.harness === canonicalHarness(setting.provider)),
-    );
+    const places = pairs.length === 0 ? [] : openedPlaceNames(db, task.id, defaultWorkspaceName);
+    const pairsOf = (provider: Provider): ProviderQuestion[] =>
+      pairs.filter((pair) => places.includes(pair.workspace) && pair.harness === canonicalHarness(provider));
+    const pinned = pinnedTargetStops(db, task);
+    const [refused, ...others] = pinned?.questions ?? [];
+    if (pinned && refused) {
+      const { provider, model } = pinned.target;
+      leaveOut?.({ provider, model, by: [refused, ...others, ...pairsOf(provider)] });
+      return [];
+    }
+    return candidates(task, leaveOut && ((entry) => leaveOut({ ...entry, by: [...entry.by, ...pairsOf(entry.provider)] }))).filter(({ provider, model }) => {
+      const [pair, ...more] = pairsOf(provider);
+      if (pair) leaveOut?.({ provider, model, by: [pair, ...more] });
+      return !pair;
+    });
   };
 }
 
-/** この task の entry が**すべて**除外されているか(ADR 0110 決定3 / issue #544)。
- *  scheduler の pickup ゲートも、queue の skipped 表示も、move route の Pickable
- *  head もこの1つの述語を通る —— 「走る」と「skipped と表示する」が退化して
- *  ズレることがない。要求ティアの行を持たない entry は候補に入らないので、候補が
- *  空なのも全 entry 除外である(ADR 0114 決定3: 表の穴は Throttle と同じ除外)。 */
-export function allEntriesExcluded(
-  task: ExecutionCandidateTarget,
-  excluded: ExecutionExclusions,
-  candidates: TaskExecutionCandidates,
-): boolean {
-  let settings: ExecutionSetting[];
-  try {
-    settings = candidates(task);
-  } catch (error) {
-    // 定義が成立していない / registry が知らない assignee。**読み口では投げない**
-    // —— 偽である(判定できないものを skipped とは言わない)。scheduler は同じ例外を自分で捕まえて agent を quarantine し、
-    // その行は quarantine の枝で skipped として現れる。表示側がここで投げると、
-    // 1行の定義違反でキュー全体が 500 になる。
-    if (isUnresolvableAgentError(error)) return false;
-    throw error;
-  }
-  return firstSelectable(settings, excluded) === null;
+/** 外れた entry の全部から、走れるようになる道を並べる(ADR 0543 決定4): 1つの entry の理由は全部が消えないと走れず、entry はどれか1つでよい。
+ *  1つの entry を閉じる窓が複数あれば、全部が開く時刻だけを言う。同じ Provider の別の entry がより多くを待たずに走れるなら、その道だけを残す ——
+ *  だから枠だけを待つ entry のうち残るのは、最も早く開くもの。並びは Provider ごとにまとめ、読むたびに変わらない。 */
+function waysToRun(
+  entries: readonly { provider: Provider; model?: string; by: readonly ProviderWait[] }[],
+  excluded: readonly EntryExclusion[],
+): WaitedExecution["any_of"] {
+  const ways = entries.map((entry) => {
+    const reasons = [...entry.by, ...exclusionsOf(entry, excluded)];
+    const opens_at = reasons.flatMap((reason) => (reason.kind === "window" ? [reason.opens_at] : [])).sort().at(-1);
+    const all_of: ProviderWait[] = reasons.filter(({ kind }) => kind !== "window");
+    return { provider: entry.provider, all_of: opens_at === undefined ? all_of : [...all_of, { kind: "window" as const, opens_at }] };
+  });
+  type Way = (typeof ways)[number];
+  const endsBy = (reason: ProviderWait, other: ProviderWait) =>
+    reason.kind === "window" ? other.kind === "window" && reason.opens_at <= other.opens_at : isDeepStrictEqual(reason, other);
+  const waitsNoMore = (way: Way, than: Way) =>
+    way.provider === than.provider && way.all_of.every((reason) => than.all_of.some((other) => endsBy(reason, other)));
+  const order = ways.map(({ provider }) => provider);
+  return ways
+    .filter((way, i) => !ways.some((other, j) => j !== i && waitsNoMore(other, way) && (j < i || !waitsNoMore(way, other))))
+    .sort((a, b) => order.indexOf(a.provider) - order.indexOf(b.provider));
 }
 
-/** 「この行は全 entry が除外されているか」を答える述語を、今の除外集合に対して
- *  1つ作る(ADR 0110 決定3)。queue の skipped 表示(`/api/queue` と `list_queue`)
- *  と move route の Pickable head が**同じこの1本**を呼ぶ —— 読み口ごとに同じ
- *  クロージャを書くと、片方だけが古い除外集合を読むようになる。 */
-export function entryExclusionPredicate(
+/** この task の entry が**すべて**除外されているなら、その理由(ADR 0110 決定3 / ADR 0543 決定4)。1つでも走れるなら null。呼ぶのは
+ *  人間面の読み(待っている相手の一覧と、それを読む Pickable head)だけで、pickup は呼ばない —— pickup は使用量を測りながら候補を選び直す。ずれないように
+ *  共有するのは、除外の集合を組む式(`pickupExclusions`・`usageExclusions`)、組の封じ込めの絞り(`withoutStopped`)、除外を当てる式
+ *  (`exclusionsOf`)である。要求ティアの行を持たない entry は候補に入らないので、候補が空なのも全 entry の除外である(ADR 0114 決定3)。 */
+function allEntriesExcluded(
+  task: ExecutionCandidateTarget,
+  excluded: readonly EntryExclusion[],
+  candidates: TaskExecutionCandidates,
+): WaitedExecution | null {
+  const leftOut: LeftOutEntry[] = [];
+  let settings: ExecutionSetting[];
+  try {
+    settings = candidates(task, (entry) => leftOut.push(entry));
+  } catch (error) {
+    // 定義が成立していない / registry が知らない assignee は、外れたとは言わない(判定できない)。scheduler が同じ例外を自分で捕まえて
+    // agent を quarantine し、行はその question を理由に持つ。
+    if (isUnresolvableAgentError(error)) return null;
+    throw error;
+  }
+  if (selectable(settings, excluded).length > 0) return null;
+  return { kind: "execution", any_of: waysToRun([...settings.map(({ provider, model }) => ({ provider, model, by: [] })), ...leftOut], excluded) };
+}
+
+/** 「この行は全 entry が除外されているか、なぜか」を答える関数を、保存された記録から今導いた除外集合に対して1つ作る(ADR 0110 決定3)。 */
+export function executionWaits(
   db: Db,
   candidates: TaskExecutionCandidates,
   defaultWorkspaceName: string | undefined,
   now: Date,
-): (task: ExecutionCandidateTarget) => boolean {
+): (task: ExecutionCandidateTarget) => WaitedExecution | null {
   const excluded = pickupExclusions(db, blockedProviderUsageResources(db, now));
   const pairFiltered = withoutStopped(db, candidates, defaultWorkspaceName);
-  return (task) => allEntriesExcluded(task, excluded, () => pairFiltered(task));
+  return (task) => allEntriesExcluded(task, excluded, pairFiltered);
 }
 
 /** **pickup の除外条件を組む1つの式**(ADR 0110 決定3 / issue #544)。scheduler の
- *  ゲートも queue の skipped 表示も Pickable head の判定も、この集合を selector
- *  (`firstSelectable`)へ渡して同じ答えを得る —— 述語だけでなく、そこへ渡す
- *  引数も1つの式から出す(tasks.ts の「乖離させない」の線)。
+ *  ゲートも待っている相手の一覧も Pickable head の判定も、この集合を `exclusionsOf` で当てる。
  *
  *  agent 名ではなく **entry を外す**のが #544 の要点である: provider 認証の
  *  quarantine も Harness の封じ込めも「その Provider では走れない」であって
  *  「この agent は走れない」ではない —— 別の entry を持つ agent はそちらで走る。
  *
- *  `usageResources` は保存された記録から今導いた除外。scheduler は同じ poll の
+ *  `usage` は保存された記録から今導いた除外。scheduler は同じ poll の
  *  中で観測し直すので渡さずに始め、観測のたびにこの集合を育てる。 */
-export function pickupExclusions(db: Db, usageResources: ProviderUsageResource[] = []): ExecutionExclusions {
-  return {
-    providers: [
-      ...new Set([
-        ...quarantineExcludedProviders(db),
-        ...usageResources
-          .filter((resource) => resource.model === null)
-          .map((resource) => resource.provider),
-      ]),
-    ],
-    models: usageResources.flatMap((resource) =>
-      resource.model === null ? [] : [{ provider: resource.provider, model: resource.model }],
-    ),
-  };
-}
-
-/** 観測された1つの窓を除外集合へ足す(scheduler の poll の中で育つ側)。 */
-function withExclusion(
-  excluded: ExecutionExclusions,
-  provider: Provider,
-  model: string | null,
-): ExecutionExclusions {
-  return model === null
-    ? { ...excluded, providers: [...excluded.providers, provider] }
-    : { ...excluded, models: [...excluded.models, { provider, model }] };
-}
+export const pickupExclusions = (db: Db, usage: readonly EntryExclusion[] = []): EntryExclusion[] => [...quarantineExcludedProviders(db), ...usage];
 
 /** ADR 0008: usage only matters at the moment of a pickup decision — a fresh
  *  read every time there is a candidate, never a background poll. The one other
@@ -1256,7 +1264,7 @@ export function startScheduler(deps: {
       // 行でない Interview の対象も、未決着の受験者が待つものを同じ一覧で照合し、spawn の前に対象の question を立てる
       // (ADR 0199 決定4 / ADR 0218 決定2)。question が開いている対象はもう走らないので照合しない
       for (const { task, target } of unrowedExaminees(db)) {
-        if (task.status !== "todo" || target.provider !== "openai" || refusedTargetQuestion(db, target)) continue;
+        if (task.status !== "todo" || target.provider !== "openai" || refusedTargetQuestions(db, target).length > 0) continue;
         const unlisted = whyRowUnlisted(result, target.model, target.effort ?? undefined);
         if (!unlisted) continue;
         const refusal = { ...target, worker_spawned_event_id: null, cause: unlisted.unit === "model" ? "model_not_listed" : "effort_not_advertised" } as const;
@@ -1353,7 +1361,8 @@ export function startScheduler(deps: {
       const excludedTasks: string[] = [];
       // GitHub が読めなかった poll は、GitHub を読む task をこの poll の残りから外す —— 失敗は task でなく API の性質(ADR 0328 決定2)
       let gitHubUnreadable = false;
-      let entryExcluded = pickupExclusions(db);
+      // Harness の検査を通らなかった entry の理由は検査そのもの —— 表示が読むのは、検査が立てた停止の question
+      let entryExcluded: EntryExclusion<ProviderWait | { kind: "harness_check"; harness: Harness }>[] = pickupExclusions(db);
       const pairFiltered = withoutStopped(db, taskExecutionCandidates, workspace?.name);
       // 閉じた根に塞がれた子は、走っても閉じた根のブランチへ帰るだけなので飛ばす(ADR 0265 決定6)
       const blockingRoot = blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace));
@@ -1436,7 +1445,7 @@ export function startScheduler(deps: {
               onContainmentUnobservable,
             ))
           ) {
-            entryExcluded = withExclusion(entryExcluded, setting.provider, null);
+            entryExcluded = [...entryExcluded, { provider: setting.provider, model: null, by: { kind: "harness_check", harness: canonicalHarness(setting.provider) } }];
             setting = pick(head);
             continue;
           }
@@ -1473,16 +1482,7 @@ export function startScheduler(deps: {
               );
             }
           }
-          // 観測不能は provider 全体の fail-closed、model 窓はその窓の綴りで —— 保存された観測を読む
-          // `pickupExclusions` と同じ綴りなので、main の model の窓(ADR 0489 決定1)が同じ式で外れる
-          const providerWide =
-            observation.status !== "observed" ||
-            relevant.some((window) => window.model === null && window.throttled);
-          entryExcluded = providerWide
-            ? withExclusion(entryExcluded, setting.provider, null)
-            : relevant
-                .filter((window) => window.throttled)
-                .reduce((excluded, window) => withExclusion(excluded, current.provider, window.model), entryExcluded);
+          entryExcluded = [...entryExcluded, ...usageExclusions(observation, relevant)];
           setting = pick(head);
         }
         if (setting === null) {

@@ -70,6 +70,53 @@ const stoppedResourceText = (waited: WaitedQuestion): string => {
     case 'ghVersion': return "the board's gh is not the pinned version";
   }
 };
+type WaitedExecution = Extract<WaitedFor, { kind: 'execution' }>;
+type ProviderWait = import('../src/wire-contract').ProviderWait;
+/** 使用量を観測できていない Provider の文。状態を足して文言を足さないと typecheck が落ちる。 */
+const UNREAD_USAGE_COPY = {
+  unauthorized: "refuses the board's credentials",
+  unobservable: 'usage cannot be read',
+  absent: 'has no credentials on this board',
+} satisfies Record<Extract<ProviderWait, { kind: 'usage' }>['status'], string>;
+/** 実行設定の候補を外す理由の文(ADR 0543 決定4)。question の id は呼び手が添える。種類を足して文言を足さないと typecheck が落ちる。 */
+const providerWaitText = (provider: string, reason: ProviderWait): string => {
+  switch (reason.kind) {
+    case 'usage': return `${provider} ${UNREAD_USAGE_COPY[reason.status]}`;
+    case 'window': return `${provider} opens ${usageTime(reason.opens_at)}`;
+    case 'no_tier_row': return `${provider} has no row for tier ${reason.tier}`;
+    case 'undeclared': return `${provider} is not a provider of its agent`;
+    case 'question': return stoppedProviderText(provider, reason);
+  }
+};
+const stoppedProviderText = (provider: string, reason: Extract<ProviderWait, { kind: 'question' }>): string => {
+  switch (reason.quarantine) {
+    case 'providerAuth': return `${provider} authentication is unavailable`;
+    case 'harnessContainment': return `${provider} is stopped: ${reason.harness} containment is not established`;
+    case 'harnessContainmentUnobservable': return `${provider} is stopped: the ${reason.harness} containment check got no answer`;
+    case 'workerMcpReachability': return `${provider} is stopped: ${reason.harness} workers cannot reach the board`;
+    case 'workspaceContainment': return `${provider} is stopped: ${reason.harness} cannot be contained in workspace ${reason.workspace}`;
+    case 'tableRow':
+    case 'interviewTarget': return `${provider} refused ${reason.model}`;
+    case 'tableRowEffort':
+    case 'interviewTargetEffort': return `${provider} cannot run ${reason.model} at ${reason.effort === null ? 'no effort' : `effort ${reason.effort}`}`;
+  }
+};
+/** 観測不能の question は、盤面の測り直しが通れば答えなしで閉じる(ADR 0537 決定4)ので、答えが要るとは言わない。 */
+const providerQuestionNote = (reason: Extract<ProviderWait, { kind: 'question' }>): string =>
+  reason.quarantine === 'harnessContainmentUnobservable' ? ` (question ${shortId(reason.question_id)})` : ` ${needsAnswer(reason.question_id)}`;
+/** 走れるようになる道はどれか1つでよく、道の中の理由は全部が消えないと走れない。 */
+const waitedExecutionText = ({ any_of }: WaitedExecution): string =>
+  any_of.map(({ provider, all_of }) =>
+    all_of.map((reason) => providerWaitText(provider, reason) + (reason.kind === 'question' ? providerQuestionNote(reason) : '')).join(' and ')).join(', or ');
+const waitedExecutionDetail = ({ any_of }: WaitedExecution, chip: (id: string) => React.ReactNode): React.JSX.Element => <>
+  {any_of.length > 1 ? 'Runs once any one of these is over: ' : 'Runs once this is over: '}
+  {any_of.map(({ provider, all_of }, i) => <React.Fragment key={i}>
+    {i > 0 && ', or '}
+    {all_of.map((reason, j) => <React.Fragment key={j}>
+      {j > 0 && ' and '}{providerWaitText(provider, reason)}{reason.kind === 'question' && <> {chip(reason.question_id)}</>}
+    </React.Fragment>)}
+  </React.Fragment>)}.
+</>;
 const needsAnswer = (questionId: string) => `(question ${shortId(questionId)} needs an answer)`;
 /** 根を待つ行の理由(ADR 0413 決定3・4 / ADR 0543 決定2)—— 文言は画面が持つ(ADR 0102 決定5)。事情を足して文言を足さないと typecheck が落ちる。 */
 const waitedRootText = (waited: WaitedRoot): string => {
@@ -131,21 +178,28 @@ const waitedIssueText = (waited: WaitedIssue): string => {
 const waitedForText = (waited: WaitedFor): string => {
   switch (waited.kind) {
     case 'question': return `${stoppedResourceText(waited)} ${needsAnswer(waited.question_id)}`;
+    case 'execution': return waitedExecutionText(waited);
     case 'github': return `GitHub cannot be read${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ''}`;
     case 'root': return waitedRootText(waited);
     case 'undelivered': return waitedWorkText(waited);
     case 'issue': return waitedDependencyText(waited);
   }
 };
-/** 行の理由 —— 盤面が決めた順のまま全部並べる(ADR 0543 決定3)。`waits for` は続く依存に1回だけ付ける。 */
+/** 行の理由 —— 盤面が決めた順のまま全部並べる(ADR 0543 決定3)。`waits for` は続く依存に1回だけ付ける。
+ *  `or` で繋いだ道は、ほかの理由と並べば括る —— 括らないと、ほかの理由もどれか1つでよいと読める(同 決定4)。 */
 const waitingOnText = (waiting: WaitedFor[] | undefined) =>
-  waiting?.map((waited, i) => (waited.kind === 'issue' && waiting[i - 1]?.kind !== 'issue' ? 'waits for ' : '') + waitedForText(waited)).join(', ');
+  waiting?.map((waited, i) => {
+    const text = waitedForText(waited);
+    if (waited.kind === 'execution' && waited.any_of.length > 1 && waiting.length > 1) return `(${text})`;
+    return waited.kind === 'issue' && waiting[i - 1]?.kind !== 'issue' ? `waits for ${text}` : text;
+  }).join(', ');
 const stoppedBy = (waited: WaitedFor, questionId: string | null) => waited.kind === 'undelivered' && questionId !== null && waited.question_id === questionId;
 /** 一覧の `i` 件目の詳細の文 —— id のチップを添える。相手の種類を足して文を足さないと typecheck が落ちる。 */
 const waitedForDetail = (waiting: WaitedFor[], i: number, chip: (id: string) => React.ReactNode): React.JSX.Element => {
   const waited = waiting[i]!;
   switch (waited.kind) {
     case 'question': return <>Waits for an answer to {chip(waited.question_id)}: {stoppedResourceText(waited)}.</>;
+    case 'execution': return waitedExecutionDetail(waited, chip);
     case 'github': return <>Waits for GitHub: the board keeps failing to read it, and tries again by itself.{waited.question_id && <> {chip(waited.question_id)} says since when.</>}</>;
     case 'root': return waitedRootDetail(waited, chip(waited.task_id));
     case 'undelivered': return waitedWorkDetail(waited, chip, waiting.slice(0, i).some((earlier) => stoppedBy(earlier, waited.question_id)));
@@ -485,8 +539,7 @@ function mapData(
       id: t.id, title: liveTitle(t), assignee: t.assignee ?? undefined,
       assigneeIcon: t.assignee ? icons[t.assignee] : undefined, risk: !!t.risk_flag,
       blocked: t.status === 'blocked',
-      // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
-      // (ADR 0068 決定4 / ADR 0098 決定6)と待っている相手(理由つき、ADR 0543 決定2)—— と、issue の版の承認 question か取り置きの question による held(理由つき、ADR 0481 決定5)。
+      // 行に現れる止まりは、待っている相手のある skipped(理由つき、ADR 0543 決定2)と、issue の版の承認 question か取り置きの question による held(理由つき、ADR 0481 決定5)。
       // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
       skipped: t.status === 'skipped',
       skipReason: waitingOnText(t.waiting_on),

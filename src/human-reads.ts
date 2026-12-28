@@ -13,7 +13,7 @@ import { declaredProtectedBranchRef } from "./pickup-predicates.js";
 import { openQuarantineQuestion, quarantineStops, roomRcaChoice } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
-import { entryExclusionPredicate } from "./scheduler.js";
+import { executionWaits } from "./scheduler.js";
 import { approvalAnnotation, type BoardTask, type DependencyOwner, dependencyOwners, derivedWorkspace, directCancelDiscards, fallingRoots, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, listQueue, listYourTasks, needsComment, optionDescriptions, passedCompletionId, pickupCandidateIds, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, readsGitHubAtPickup, recipientAnnotation, stopsHolding, type Task, type TaskStop, type TierRef, taskHistoryRows } from "./tasks.js";
 import { sessionInTeardown } from "./teardown.js";
 import { getProviderUsage } from "./throttle.js";
@@ -43,24 +43,26 @@ const blockingRootFor = ({ db, resolveWorkspace, workspace }: Pick<HumanSurfaceD
 
 type WaitReadDeps = Pick<
   HumanSurfaceDeps,
-  "db" | "clock" | "github" | "issueContent" | "workspace" | "resolveWorkspace" | "defaultAgentName" | "auditorName" | "interviewerName" | "queueFailuresJson"
+  "db" | "clock" | "github" | "issueContent" | "workspace" | "resolveWorkspace" | "defaultAgentName" | "auditorName" | "interviewerName" | "queueFailuresJson" | "taskExecutionCandidates"
 >;
 
-/** 行ごとでなく盤面で1つの、一覧の入力: pickup の候補になりうる行、開いている停止、pickup で GitHub を読む行の全部が待つもの。 */
+/** 行ごとでなく盤面で1つの、一覧の入力: pickup の候補になりうる行、開いている停止、実行設定の判定、pickup で GitHub を読む行の全部が待つもの。 */
 interface PickupWaits {
   candidates: ReadonlySet<string>;
   stops: TaskStop[];
+  execution: ReturnType<typeof executionWaits>;
   gitHub: WaitedFor[];
 }
-const NO_PICKUP_WAITS: PickupWaits = { candidates: new Set(), stops: [], gitHub: [] };
+const NO_PICKUP_WAITS: PickupWaits = { candidates: new Set(), stops: [], execution: () => null, gitHub: [] };
 
 /** 展開の失敗が続く間(ADR 0328 決定7)と「gh の版」の question が開いている間、pickup は GitHub を読む task を拾えない。どちらの question も pickup の門ではなく、
  *  次の poll は1度は試す(ADR 0328 決定3・ADR 0402 決定3)—— 読むのは表示と Pickable head だけである。 */
-function pickupWaits({ db, queueFailuresJson }: WaitReadDeps): PickupWaits {
+function pickupWaits({ db, clock, workspace, taskExecutionCandidates, queueFailuresJson }: WaitReadDeps, now = clock.now()): PickupWaits {
   const ghVersion = openQuarantineQuestion(db, "ghVersion", null);
   return {
     candidates: pickupCandidateIds(db),
     stops: quarantineStops(db),
+    execution: executionWaits(db, taskExecutionCandidates, workspace?.name, now),
     gitHub: [
       ...(ghVersion ? [{ kind: "question" as const, question_id: ghVersion.id, quarantine: "ghVersion" as const }] : []),
       ...(queueFailuresJson().lastIssueExpansionFailure ? [{ kind: "github" as const, question_id: openQuarantineQuestion(db, "issueExpansion", null)?.id ?? null }] : []),
@@ -117,31 +119,38 @@ function derivedReasons<Reason extends WaitedFor>(taskId: string, derive: () => 
   return reasons;
 }
 
-/** 人間が動かないと消えない理由か(ADR 0543 決定3)。 */
-function needsHuman(waited: WaitedFor): boolean {
+/** 理由が並ぶ組(ADR 0543 決定3): 人間が動かないと消えないもの、実行設定、待てば消えるもの。 */
+const [NEEDS_HUMAN, EXECUTION, PASSES] = [0, 1, 2];
+function rankOf(waited: WaitedFor): number {
   switch (waited.kind) {
     case "question":
-      return true;
+      return NEEDS_HUMAN;
     case "root":
-      return waited.reason === "pr_closed" || waited.reason === "landing_ended";
+      return waited.reason === "pr_closed" || waited.reason === "landing_ended" ? NEEDS_HUMAN : PASSES;
+    case "execution":
+      return EXECUTION;
     case "undelivered":
     case "github":
-      return waited.question_id !== null;
+      return waited.question_id !== null ? NEEDS_HUMAN : PASSES;
     case "issue":
-      return false;
+      return PASSES;
   }
 }
 
-/** `row` が待っている相手の一覧を導く(ADR 0543 決定7)。依存のほかは呼んだ時に読み、返す関数が依存の答えを足して並べる —— 人間が動かないと消えないものが、
- *  待てば消えるものより先(同 決定3)。pickup の候補でない行(子を待つ blocked、held)には根と依存だけ、人間担当の行には依存だけを載せる(同 決定9)。
+/** `row` が待っている相手の一覧を導く(ADR 0543 決定7)。依存のほかは呼んだ時に読み、返す関数が依存の答えを足して並べる(同 決定3)。
+ *  pickup の候補でない行(子を待つ blocked、held)には根と依存だけ、人間担当の行には依存だけを載せる(同 決定9)。
  *  待ちは pickup の門と同じ関数を、何も書かず fetch もしない形で読む。 */
-function waitsOf(deps: WaitReadDeps, row: BoardTask, { candidates, stops, gitHub }: PickupWaits, placeOf: (owner: Task) => WorkspaceConfig | undefined) {
+function waitsOf(deps: WaitReadDeps, row: BoardTask, { candidates, stops, execution, gitHub }: PickupWaits, placeOf: (owner: Task) => WorkspaceConfig | undefined) {
   const { db, workspace, defaultAgentName, auditorName, interviewerName } = deps;
   const candidate = candidates.has(row.id);
   const stopped = candidate && stops.length > 0 ? stopsHolding(db, row.id, stops, { defaultWorkspaceName: workspace?.name, defaultAgentName, auditorName, interviewerName }) : [];
   const unreadGitHub = candidate && gitHub.length > 0 && readsGitHubAtPickup(db, row.id) ? gitHub : [];
   const root = row.assignee === HUMAN_ACTOR_ID ? null : blockingRootFor(deps)(row);
   const task = getTask(db, row.id)!;
+  const excluded = derivedReasons(row.id, () => {
+    const waited = candidate ? execution(task) : null;
+    return waited ? [waited] : [];
+  });
   let place: { named: WorkspaceConfig | undefined } | undefined;
   const derive = <Reason extends WaitedFor>(read: (named: WorkspaceConfig, protectedRef: string) => Iterable<Reason>) =>
     derivedReasons(row.id, function* () {
@@ -158,11 +167,12 @@ function waitsOf(deps: WaitReadDeps, row: BoardTask, { candidates, stops, gitHub
     return [
       ...stopped,
       ...(root ? [{ kind: "root" as const, reason: root.kind, task_id: root.task_id, pr_number: root.pr_number }] : []),
+      ...excluded,
       ...unreadGitHub,
       ...overlaps,
       ...undelivered.values(),
       ...waitedFor(db, row.id, waits),
-    ].sort((a, b) => Number(needsHuman(b)) - Number(needsHuman(a)));
+    ].sort((a, b) => rankOf(a) - rankOf(b));
   };
 }
 
@@ -338,25 +348,18 @@ export function readQueueFrame<Field extends keyof QueueFrame>(deps: QueueFrameD
 /** 人間面の queue の読み。枠は盤面がなぜ静かかを言い、行の `skipped` はその行に固有の理由だけを言う(ADR 0068 決定3・4)。
  *  同期の1区間で読むので、枠と行は食い違わない(ADR 0068 決定6)。行を先に読む —— 行の塞ぐ根の判定は registry を読み、読めなければ
  *  盤面全体の停止を立てて行には出さない(ADR 0403 決定5)。枠を先に読むと、その停止が同じ応答の `halts` から漏れる。依存の答えだけは
- *  枠の後に届く —— 待っている相手のある行は、ほかに理由が無くても skipped になる(ADR 0528 決定8 / ADR 0543 決定2)。blocked と held はそのまま。 */
+ *  枠の後に届く —— 待っている相手のある行は skipped になる(ADR 0528 決定8 / ADR 0543 決定2)。blocked と held はそのまま。 */
 export async function readQueue<Omitted extends keyof QueueFrame = never>(
-  deps: QueueFrameDeps & WaitReadDeps & Pick<HumanSurfaceDeps, "taskExecutionCandidates">,
+  deps: QueueFrameDeps & WaitReadDeps,
   omitted: Omissions<Omitted>,
 ): Promise<Omit<QueueFrame, Omitted> & { tasks: (BoardTask & { waiting_on?: WaitedFor[] })[] }> {
   const returned = (Object.keys(QUEUE_FRAME) as (keyof QueueFrame)[]).filter((field) => !(field in omitted));
   // 行の skipped と枠の使用量は同じ時刻で導く —— 窓が開く瞬間をまたいでも食い違わない(ADR 0068 決定6)
   const now = deps.clock.now();
-  // skipped に見えるのは、その行に固有の理由を持つタスクだけ — 全 entry の除外(ADR 0110 決定3)は
-  // listQueue が、待っている相手の一覧(ADR 0543 決定2)はその後に当てる。盤面全体の停止は行に現れず、
+  // skipped に見えるのは、待っている相手の一覧(ADR 0543 決定2)を持つ行だけ。盤面全体の停止は行に現れず、
   // 枠の halts が一度に答える
-  const board = pickupWaits(deps);
-  const rows = listQueue(
-    deps.db,
-    deps.defaultAgentName,
-    deps.auditorName,
-    deps.interviewerName,
-    entryExclusionPredicate(deps.db, deps.taskExecutionCandidates, deps.workspace?.name, now),
-  ).map(async (task) => {
+  const board = pickupWaits(deps, now);
+  const rows = listQueue(deps.db, deps.defaultAgentName, deps.auditorName, deps.interviewerName).map(async (task) => {
     const row = await withWaitedFor(deps, task, board);
     return row.waiting_on && row.status === "todo" ? { ...row, status: "skipped" as const } : row;
   });

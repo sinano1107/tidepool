@@ -117,6 +117,29 @@ export type QuarantineSubject =
 
 export type WaitedQuestion = { kind: "question"; question_id: string } & QuarantineSubject;
 
+/** 実行設定の候補だけを外す Quarantine の種類と、それが止める資源の名前(ADR 0543 決定2・5)。Provider の名前は、並ぶ先の1件が持つ。 */
+export type ProviderQuarantineSubject =
+  | { quarantine: "providerAuth" }
+  | { quarantine: "harnessContainment" | "harnessContainmentUnobservable" | "workerMcpReachability"; harness: string }
+  | { quarantine: "workspaceContainment"; harness: string; workspace: string }
+  | { quarantine: "tableRow" | "interviewTarget"; model: string }
+  | { quarantine: "tableRowEffort" | "interviewTargetEffort"; model: string; effort: string | null };
+
+export type ProviderQuestion = { kind: "question"; question_id: string } & ProviderQuarantineSubject;
+
+/** 実行設定の候補1つを外す理由(ADR 0543 決定1・4): 答えるべき question / 使用量を観測できていない(失効・観測不能・不在)/ 枠が閉じている(`opens_at` は
+ *  開く時刻、ISO)/ 要求した段の行が表に無い / Interview の対象の Provider を担当の agent が宣言していない。 */
+export type ProviderWait =
+  | ProviderQuestion
+  | { kind: "usage"; status: Exclude<ProviderUsage["status"], "observed"> }
+  | { kind: "window"; opens_at: string }
+  | { kind: "no_tier_row"; tier: string }
+  | { kind: "undeclared" };
+
+/** 使える実行設定が全部外れていること(ADR 0543 決定4)。`any_of` のどれか1つが、その `all_of` の全部を失えば走れる —— Provider ごとに
+ *  まとめて並び、外れた理由の違う候補を持つ Provider は続けて2度現れる。 */
+export type WaitedExecution = { kind: "execution"; any_of: { provider: string; all_of: ProviderWait[] }[] };
+
 /** 待っている相手の1件(ADR 0528 決定8 / ADR 0543 決定2)。`kind` は相手の種類。`root` は根(`task_id`)とその PR で、`reason` は事情 —— 帰り先の根の PR が盤面の外で
  *  閉じた(ADR 0265 決定6)か、人間がその着地を終えた(ADR 0399 決定6)か、解き手と path が重なり先に着地する(ADR 0482 決定7)。`overlap_resolver` の `task_id` は
  *  path が重なる先の解き手。`undelivered` は、出発点にまだ届いていない成果で、`task_id` は運ばれる側の task(保護ブランチから運ぶなら null)、`reason` は下の task の
@@ -126,6 +149,7 @@ export type WaitedQuestion = { kind: "question"; question_id: string } & Quarant
  *  pickup での GitHub の読みが失敗し続けていることで、`question_id` は失敗が10分続いて立った question(ADR 0328 決定3)、まだ無ければ null。 */
 export type WaitedFor =
   | WaitedQuestion
+  | WaitedExecution
   | { kind: "github"; question_id: string | null }
   | { kind: "root"; reason: "pr_closed" | "landing_ended" | "overlap_landing"; task_id: string; pr_number: number }
   | { kind: "root"; reason: "overlap_resolver"; task_id: string }
@@ -183,7 +207,7 @@ export interface QueueTask {
   awaiting_issue_version?: { task_id: string; question_id: string };
   /** キューの行だけ: この行を held にしている取り置きの question と、それが付いた task(ADR 0481 決定5)。 */
   awaiting_kept_work?: { task_id: string; question_id: string };
-  /** キューの行・your-tasks の行・task 詳細: この task が待っている相手 —— 答えるべき question、根、読めない GitHub、届いていない成果、この task か祖先の issue の依存(ADR 0528 決定4・8 / ADR 0543 決定2)。
+  /** キューの行・your-tasks の行・task 詳細: この task が待っている相手 —— 答えるべき question、根、実行設定、読めない GitHub、届いていない成果、この task か祖先の issue の依存(ADR 0528 決定4・8 / ADR 0543 決定2)。
    *  人間が動かないと消えないものが先(ADR 0543 決定3)。待たなければ欄が無い。 */
   waiting_on?: WaitedFor[];
 }

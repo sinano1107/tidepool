@@ -1,8 +1,10 @@
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
+import { executionSettingsFor } from "../src/execution-setting.js";
 import { openQuarantineQuestion, registerQuarantine } from "../src/quarantine.js";
 import { getTask, recordPrOpened, registerResolver, registerTask, type Task } from "../src/tasks.js";
-import { commitWork, completeOnTaskBranch, git, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated, seedTaskBranch, settleReviews } from "../tests/harness.js";
+import { reportProviderUsage } from "../src/throttle.js";
+import { commitWork, completeOnTaskBranch, git, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated, seedTaskBranch, settleReviews, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 /** ADR 0528 決定8: 待っている行は、何を待っているかと、その相手が盤面に task として載っているかを言う。 */
@@ -116,6 +118,36 @@ test("path が重なる根と先の解き手を待つ解き手の行と詳細に
   await expect(page.getByTestId("waiting-on").first()).toContainText("Waits for PR #7 of");
   await expect(page.getByTestId("waiting-on").first().getByTitle(landing.id)).toBeVisible();
   await expect(page.getByTestId("waiting-on").last().getByTitle(first.id)).toBeVisible();
+});
+
+/** ADR 0543 決定4: 使える実行設定が全部外れた行は、Provider ごとの理由を or で繋いで言い、狭い画面でも全部読める。 */
+test("Provider が2つとも外れた行と詳細に、どちらの理由も or で見え、375px の幅でも切れない", async ({ boot, page }) => {
+  let t: Tidepool | undefined;
+  t = await boot({ taskExecutionCandidates: (task, leaveOut) => executionSettingsFor(t!.db, { provider: ["anthropic", "openai"] }, task, leaveOut) });
+  const now = t.clock.now();
+  const task = registerTask(t.db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c", tier: "standard", assignee: "crab" }, now, ...HUMAN_WEBUI);
+  const resetsAt = new Date(now.getTime() + 2 * HOUR);
+  const report = { plan: null, cliVersion: null, observedAt: now };
+  reportProviderUsage(t.db, { ...report, provider: "anthropic", status: "unobservable", windows: [] });
+  reportProviderUsage(t.db, { ...report, provider: "openai", status: "observed", windows: [{ window: "primary", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt }] });
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Queue" }).click();
+  // 時刻は画面の時間帯で出る
+  const opens = await page.evaluate((iso) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }), resetsAt.toISOString());
+  const reasons = `anthropic usage cannot be read, or openai opens ${opens}`;
+  const label = page.getByText(`skipped · ${reasons}`, { exact: true });
+  await expect(label).toBeVisible();
+  expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const row = await page.locator(".tp-queue-item").filter({ has: label }).evaluate((el) => ({ right: el.getBoundingClientRect().right, overflows: el.scrollWidth > el.clientWidth }));
+  expect(row.overflows).toBe(false);
+  expect(row.right).toBeLessThanOrEqual(375);
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole("button", { name: "Board" }).click();
+  await page.getByTitle(task.id).first().click();
+  await expect(page.getByTestId("waiting-on")).toHaveText(`Runs once any one of these is over: ${reasons}.`);
 });
 
 /** ADR 0543 決定2・5: 資源の停止で外れた行は、資源の名前と答えるべき question を言う。 */
