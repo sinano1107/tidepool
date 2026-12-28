@@ -2493,7 +2493,7 @@ export interface BlockingRoot {
 }
 
 /** 「根に塞がれた子」の唯一の述語の形(landing.ts の `blockingRootOf` が作る)。git を読むので呼び手が渡す ——
- *  pickup の候補(`nextSlotTask`)・キューの skipped(`listQueue`)・直接 cancel の範囲が同じ1本を受け取る。 */
+ *  pickup の候補(`nextSlotTask`)・待っている相手の一覧(human-reads.ts の `waiting_on`)・直接 cancel の範囲が同じ1本を受け取る。 */
 export type BlockingRootOf = (task: Pick<Task, "type" | "parent_id" | "workspace">) => BlockingRoot | null;
 
 /** The pointers the direct-cancel question gate's quarantine half resolves an
@@ -6076,8 +6076,6 @@ export type BoardTask = Omit<Task, "status" | "question_proposal" | keyof Passed
   registrant?: string;
   /** 受験者だけ: その Interview の root の id(ADR 0267 決定6)。親の無い受験者の行がどの Interview のものかを人間に言う。 */
   interview_root_id: string | null;
-  /** この行を skipped にしている根 —— 閉じた根(ADR 0265 決定6)か人間が着地を終えた根(ADR 0399 決定6)。キューの行と task 詳細が持つ(ADR 0413 決定3)。 */
-  blocking_root?: BlockingRoot;
   /** この行を held にしている issue の版の承認 question と、それが付いた issue-backed task(ADR 0458 決定5)。キューの行だけが持つ。 */
   awaiting_issue_version?: { task_id: string; question_id: string };
   /** この行を held にしている取り置きの question と、それが付いた task(ADR 0481 決定5)。キューの行だけが持つ。 */
@@ -6375,8 +6373,8 @@ export function listBoard(
  *  frozen by **a reason of its own** — its execution workspace or agent under
  *  quarantine (issue #26 / ADR 0012), its agent's provider under authentication
  *  quarantine (ADR 0097 決定2), every one of its entries excluded (ADR 0110
- *  決定3), or the allotment stop its own session raised (ADR 0477 決定6). A wait for a dependency is read from
- *  GitHub, so `readQueue` adds it to these rows (ADR 0528 決定8). Board-wide halts are not row properties and never reach here: the queue read's
+ *  決定3), or the allotment stop its own session raised (ADR 0477 決定6). What a row waits for (`waiting_on`:
+ *  a blocking root, a dependency) is read from git and GitHub, so `readQueue` adds it to these rows (ADR 0528 決定8 / ADR 0543 決定2). Board-wide halts are not row properties and never reach here: the queue read's
  *  envelope answers them once with `boardHalts` (ADR 0068 決定4). `skipped` is
  *  display-only and queue-view-only (GLOSSARY.md's Quarantine) — it never
  *  reaches `listBoard`/`presentTask`, so the board keeps showing plain `todo`
@@ -6404,8 +6402,6 @@ export function listQueue(
    *  引けない。`nextSlotTask` の `excludedTaskIds` と同じ1つの式
    *  (scheduler.ts の `pickupExclusions` + selector)から渡す。 */
   isSkipped?: (task: BoardTask) => boolean,
-  /** 閉じた根に塞がれた子は skipped で、理由に閉じた根と PR を持つ(ADR 0265 決定6)。`nextSlotTask` と同じ1本を渡す。 */
-  blockingRootOf?: BlockingRootOf,
   interviewerName?: string,
   /** issue 展開の一時的失敗が続く間(ADR 0328 決定7): GitHub を読む task を skipped に見せる。`nextSlotTask` と同じ引数。 */
   excludeGitHubReading = false,
@@ -6438,11 +6434,7 @@ export function listQueue(
           ...(awaiting_kept_work !== null && { awaiting_kept_work: JSON.parse(awaiting_kept_work) }),
         };
       }
-      // ADR 0413 決定3: 資源単位で既に skipped の行(保存された status は todo)も、塞ぐ根の理由を持つ
-      if (task.status !== "todo" && task.status !== "skipped") return task;
-      const blocking_root = blockingRootOf?.(task);
-      if (blocking_root) return { ...task, status: "skipped" as const, blocking_root };
-      return isSkipped?.(task) ? { ...task, status: "skipped" as const } : task;
+      return task.status === "todo" && isSkipped?.(task) ? { ...task, status: "skipped" as const } : task;
     });
 }
 

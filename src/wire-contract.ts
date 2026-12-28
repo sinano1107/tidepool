@@ -106,13 +106,16 @@ export type SettledByObservation =
 /** done の work の行の着地の状態(ADR 0265 決定7、src/landing.ts の landingState)。WebUI の札の文言表がこれで欠けを落とす。 */
 export type LandingState = "auto_merge_queue" | "merge_question" | "merged" | "merge_observed" | "close_observed" | "withdrawn" | "landed" | "branch_lost" | "workspace_deleted" | "pr_left";
 
-/** 待っている相手の1件(ADR 0528 決定8)。`kind` は相手の種類で、今は issue だけが載る。`task` は相手の issue を持つ最も新しい task で、null なら
+/** 待っている相手の1件(ADR 0528 決定8 / ADR 0543 決定2)。`kind` は相手の種類。`root` は帰り先の根(`task_id`)とその PR で、`reason` は事情 —— 盤面の外で
+ *  閉じた PR(ADR 0265 決定6)か、人間が着地を終えた(ADR 0399 決定6)。`issue` は依存で、`task` は相手の issue を持つ最も新しい task で、null なら
  *  盤面に無い。`yet_to_land` は完了した成果がまだ着地していないこと(src/landing.ts の yetToLand)—— done で false なら、着地は終わって issue だけが開いている。読めない相手は名前が分からないので件数だけを持つ。
  *  `inherited_from` は祖先から下った待ちだけが持つ、その祖先の task の id と issue(決定4)。 */
-export type WaitedFor = { inherited_from?: { id: string; repo: string; number: number } } & (
-  | { kind: "issue"; reason: "open"; repo: string; number: number; task: { id: string; status: QueueTask["status"]; landing_state: LandingState | null; yet_to_land: boolean } | null }
-  | { kind: "issue"; reason: "unreadable"; count: number }
-);
+export type WaitedFor =
+  | { kind: "root"; reason: "pr_closed" | "landing_ended"; task_id: string; pr_number: number }
+  | ({ inherited_from?: { id: string; repo: string; number: number } } & (
+      | { kind: "issue"; reason: "open"; repo: string; number: number; task: { id: string; status: QueueTask["status"]; landing_state: LandingState | null; yet_to_land: boolean } | null }
+      | { kind: "issue"; reason: "unreadable"; count: number }
+    ));
 
 /** 呼び出しが触れた依存の edge 1本: `waiting_issue` が `blocking_issue` を待つ。`failure` は盤面が edge を確かめられなかった理由(確かめられれば
  *  null)で、timeout も含む —— timeout の edge は GitHub に届いていることがある。起票の番号が読めなかったときは、その側が null。 */
@@ -158,14 +161,12 @@ export interface QueueTask {
   issue_live_state?: "live" | "stale" | "unavailable" | "unreadable";
   /** `unreadable` の行だけ: 盤面が読まなかった issue の参照 —— 登録で読んだ repo と番号(`owner/name#N`、記録が無ければ `#N`)(ADR 0430 決定4)。 */
   issue_reference?: string;
-  /** この行を skipped にしている根と PR と塞ぎの種類 —— 盤面の外で閉じた PR の根(ADR 0265 決定6)か、人間が着地を終えた根(ADR 0399 決定6)。
-   *  キューの行と task 詳細(保存された status が todo の task)が持つ(ADR 0413 決定3)。 */
-  blocking_root?: { task_id: string; pr_number: number; kind: "pr_closed" | "landing_ended" };
   /** キューの行だけ: この行を held にしている issue の版の承認 question と、それが付いた issue-backed task(ADR 0458 決定5)。 */
   awaiting_issue_version?: { task_id: string; question_id: string };
   /** キューの行だけ: この行を held にしている取り置きの question と、それが付いた task(ADR 0481 決定5)。 */
   awaiting_kept_work?: { task_id: string; question_id: string };
-  /** キューの行・your-tasks の行・task 詳細: この task の issue か、まだ始まっていない祖先の issue が待っている相手(ADR 0528 決定4・8)。待たなければ欄が無い。 */
+  /** キューの行・your-tasks の行・task 詳細: この task が待っている相手 —— 塞ぐ根と、この task か祖先の issue の依存(ADR 0528 決定4・8 / ADR 0543 決定2)。
+   *  人間が動かないと消えないものが先(ADR 0543 決定3)。待たなければ欄が無い。 */
   waiting_on?: WaitedFor[];
 }
 

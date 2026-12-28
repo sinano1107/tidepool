@@ -14,7 +14,7 @@ import { mergedPr } from "../src/precedent.js";
 import { openQuarantineQuestion, openQuarantineQuestions, registerResourceStop } from "../src/quarantine.js";
 import type { AuthorityProfile, MergeDial } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
-import { cancelTaskDirectly, completeTask, getTask, listBoard, listQueue, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerResolver, resolverMarkOf, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, getTask, listBoard, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerResolver, resolverMarkOf, type Task } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { DeclaredRepoMismatchError, quarantineWorkspace, refreshProtectedBranch, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
@@ -1517,8 +1517,7 @@ it.each(["MERGED", "CLOSED"] as const)("遅い走査が %s と読んだ external
   expect(mergeQuestions(c.db)).toEqual([]);
   if (child) {
     const blockingRoot = blockingRootOf(c.db, () => c.workspace);
-    const rows = listQueue(c.db, undefined, undefined, undefined, undefined, undefined, blockingRoot);
-    expect(rows.find(({ id }) => id === child.id)).toMatchObject({ status: "skipped", blocking_root: { task_id: c.work.id, pr_number: 1, kind: "pr_closed" } });
+    expect(blockingRoot(child)).toEqual({ task_id: c.work.id, pr_number: 1, kind: "pr_closed" });
     expect(nextSlotTask(c.db, undefined, undefined, undefined, undefined, undefined, blockingRoot)).toBeUndefined();
     expect(boardEvents(c.db, c.work.id, "decision_logged")).toMatchObject([
       { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { line: expect.stringContaining("PR #1 was closed outside the board") } },

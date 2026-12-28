@@ -41,7 +41,7 @@ const blockingRootFor = ({ db, resolveWorkspace, workspace }: Pick<HumanSurfaceD
 
 type WaitReadDeps = Pick<HumanSurfaceDeps, "db" | "clock" | "github" | "issueContent" | "workspace" | "resolveWorkspace">;
 
-/** `taskId` が待っている相手の一覧(ADR 0528 決定8)。読めない相手は名前が無いので、依存を持つ task ごとの件数にまとめる。同じ issue に着いた相手は
+/** `taskId` が待っている依存の一覧(ADR 0528 決定8)。読めない相手は名前が無いので、依存を持つ task ごとの件数にまとめる。同じ issue に着いた相手は
  *  1件にする —— 重複をたどって着いたものも、自分と祖先の両方が待つものも。`waits` は自分の依存が先なので、自分の1件が残る。 */
 function waitedFor(db: Db, taskId: string, waits: DependencyWait[]): WaitedFor[] {
   const entries = new Map<string, WaitedFor>();
@@ -78,13 +78,19 @@ function waitPlaces({ db, clock, resolveWorkspace, workspace }: WaitReadDeps) {
   return { placeOf, arrived };
 }
 
-/** `showsWaits` の行に、待っている相手の一覧を足す。待たない行には欄を足さない。最初に読む issue の workspace は、最初の await より前に解決する。 */
+/** `showsWaits` の行に、待っている相手の一覧を足す。待たない行には欄を足さない。人間が動かないと消えない塞ぐ根が、待てば消える依存より先(ADR 0543 決定3)。
+ *  人間担当の行には根を載せない(同 決定9)。塞ぐ根と、最初に読む issue の workspace は、最初の await より前に読む。 */
 async function withWaitedFor<T extends BoardTask>(deps: WaitReadDeps, row: T): Promise<T & { waiting_on?: WaitedFor[] }> {
   if (!showsWaits(row)) return row;
+  const root = row.assignee === HUMAN_ACTOR_ID ? null : blockingRootFor(deps)(row);
   const { placeOf, arrived } = waitPlaces(deps);
   const answerOf = (owner: DependencyOwner) => deps.issueContent.waitingOn(owner, deps.github, () => placeOf(owner), () => deps.clock.now());
   const waits = await dependencyWaits(deps.db, row, { answerOf, arrived });
-  return waits.length > 0 ? { ...row, waiting_on: waitedFor(deps.db, row.id, waits) } : row;
+  const waiting_on: WaitedFor[] = [
+    ...(root ? [{ kind: "root" as const, reason: root.kind, task_id: root.task_id, pr_number: root.pr_number }] : []),
+    ...waitedFor(deps.db, row.id, waits),
+  ];
+  return waiting_on.length > 0 ? { ...row, waiting_on } : row;
 }
 
 /** 依存を待つ task の id —— Pickable head の判定が、行が最後に見せた答えで候補から外す(ADR 0528 決定8)。同期で、GitHub を読まない。まだ一度も
@@ -128,9 +134,9 @@ export function readBoard<Omitted extends "landing_state" | "landing_wait" | "di
 export type TaskReadDeps = BoardReadDeps & WaitReadDeps & Pick<HumanSurfaceDeps, "workspacesDir">;
 
 /** 人間面の task 1件の読み。`task` は保存された行で、注釈と条件はこれで判定する —— 応答の行の status と assignee は表示用に導いた値である。
- *  全部の欄をここで組む(ADR 0525 決定1)。盤面は同期の1区間で読み、待っている相手だけを GitHub から後で足す。`blockingRootFor` の
+ *  全部の欄をここで組む(ADR 0525 決定1)。盤面は同期の1区間で読み、待っている依存だけを GitHub から後で足す。`blockingRootFor` の
  *  registry の読みのほかは何も書かない。無い task を断るのは口。 */
-export async function readTask<Omitted extends "landing_state" | "landing_wait" | "yet_to_land" | "human_stops" | "placed_roots" | "github_writes" | "blocking_root" | "interview_room" | "posed_head" = never>(
+export async function readTask<Omitted extends "landing_state" | "landing_wait" | "yet_to_land" | "human_stops" | "placed_roots" | "github_writes" | "interview_room" | "posed_head" = never>(
   deps: TaskReadDeps,
   task: Task,
   omitted: Omissions<Omitted>,
@@ -153,9 +159,6 @@ export async function readTask<Omitted extends "landing_state" | "landing_wait" 
           // ADR 0516 決定8: 完了した根でも、着地が終わるまでは「CI の赤を追わない」を編集できる
           yet_to_land: () => yetToLand(db, task.id),
         }),
-        // ADR 0413 決定3: 塞ぐ根の理由は、保存された status が todo の task に返す(キューは todo / skipped と見える行に当てる)。キューに載らない
-        // 人間担当の task は走らせる側が盤面でないので返さない(`listQueue` と同じ線)。question には述語が当たらない
-        ...(task.status === "todo" && task.assignee !== HUMAN_ACTOR_ID && { blocking_root: () => blockingRoot(task) ?? undefined }),
         // 見えないことだけが穴(ADR 0082 の線): Interview の root の面接室のホスト上の在り処と、受験者が分岐する出題の head(ADR 0273 決定1・3)
         ...(task.type === "interview" && {
           interview_room: () => interviewRoomPath(db, task.id) ?? null,
@@ -268,7 +271,7 @@ export function pickupInputs(deps: PickupInputDeps, now = deps.clock.now()) {
 /** 人間面の queue の読み。枠は盤面がなぜ静かかを言い、行の `skipped` はその行に固有の理由だけを言う(ADR 0068 決定3・4)。
  *  同期の1区間で読むので、枠と行は食い違わない(ADR 0068 決定6)。行を先に読む —— 行の塞ぐ根の判定は registry を読み、読めなければ
  *  盤面全体の停止を立てて行には出さない(ADR 0403 決定5)。枠を先に読むと、その停止が同じ応答の `halts` から漏れる。依存の答えだけは
- *  枠の後に届く —— 待つ行は、ほかに理由が無くても skipped になる(ADR 0528 決定8)。blocked と held はそのまま。 */
+ *  枠の後に届く —— 待っている相手のある行は、ほかに理由が無くても skipped になる(ADR 0528 決定8 / ADR 0543 決定2)。blocked と held はそのまま。 */
 export async function readQueue<Omitted extends keyof QueueFrame = never>(
   deps: QueueFrameDeps & PickupInputDeps & WaitReadDeps,
   omitted: Omissions<Omitted>,
@@ -278,8 +281,8 @@ export async function readQueue<Omitted extends keyof QueueFrame = never>(
   const now = deps.clock.now();
   const inputs = pickupInputs(deps, now);
   // skipped に見えるのは、その行に固有の理由を持つタスクだけ — 資源単位の skip(開いた
-  // quarantine ADR 0137 決定6・全 entry の除外 ADR 0110 決定3)・塞ぐ根・読めない GitHub は
-  // listQueue が、依存の待ち(ADR 0528 決定8)はその後に当てる。盤面全体の停止は行に現れず、
+  // quarantine ADR 0137 決定6・全 entry の除外 ADR 0110 決定3)・読めない GitHub は
+  // listQueue が、待っている相手の一覧(塞ぐ根と依存、ADR 0543 決定2)はその後に当てる。盤面全体の停止は行に現れず、
   // 枠の halts が一度に答える
   const rows = listQueue(
     deps.db,
@@ -288,7 +291,6 @@ export async function readQueue<Omitted extends keyof QueueFrame = never>(
     inputs.auditorName,
     inputs.stopped,
     inputs.entriesAllExcluded,
-    inputs.blockingRoot,
     inputs.interviewerName,
     inputs.gitHubUnreadable,
   ).map(async (task) => {

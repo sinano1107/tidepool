@@ -115,21 +115,29 @@ it("task 1件の読みは、停止と置いた根と GitHub の verb で書い�
   expect(await fields(interview)).toEqual([...notQuestion, "interview_room", "posed_head"].sort());
 });
 
-it("塞ぐ根は、保存された status が todo で人間担当でない行に載る —— 盤面には blocked と見える、自分の子を待つ行にも載る", async () => {
+it("塞ぐ根は、保存された status が todo で人間担当でない行の一覧に、キューでも詳細でも載る —— 自分の子を待つ blocked の行と、祖先の question を待つ held の行にも載り、その status は変わらない", async () => {
   const db = openDb(":memory:");
   const workspace = await makeWorkspace("reef");
   const root = refusedWork(db);
   const child = (title: string, more: Partial<RegisterTaskInput> = {}) =>
     registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", parent_id: root.id, ...more }, at, ...HUMAN_WEBUI);
-  const [todo, waiting, byHand, finished] = [child("todo"), child("waits for its own child"), child("by hand", { assignee: HUMAN_ACTOR_ID }), child("finished")];
+  const [todo, waiting, asking, byHand, finished] = [child("todo"), child("waits for its own child"), child("asks the human"), child("by hand", { assignee: HUMAN_ACTOR_ID }), child("finished")];
   decomposeTaskViaWorker(db, waiting, { reason: "split", children: [{ title: "part", purpose: "p", completion_criteria: "c" }] }, "deckhand", at);
   completeOnTaskBranch(db, finished, "deckhand", at);
   recordPrOpenedOutsideConvergence(db, completeOnTaskBranch(db, root, "deckhand", at), 1, at);
   appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at });
 
-  const rows = await Promise.all([todo, waiting, byHand, finished].map((task) => single({ db, workspace }, task)));
+  const [held] = decomposeTaskViaWorker(db, asking, { reason: "split", children: [{ title: "held", purpose: "p", completion_criteria: "c" }] }, "deckhand", at);
+  failureQuestion(db, asking.id, at);
+  const shown = [todo, waiting, held!, byHand, finished];
 
-  expect(rows.map((row) => [row.status, row.blocking_root?.task_id])).toEqual([["todo", root.id], ["blocked", root.id], ["todo", undefined], ["done", undefined]]);
+  const { tasks } = await readQueue({ db, workspace, ...reads(db), queueFailuresJson: () => ({}), taskExecutionCandidates: implicitTaskExecutionCandidates(db) }, {});
+  const inQueue = shown.map((task) => tasks.find(({ id }) => id === task.id));
+  const details = await Promise.all(shown.map((task) => single({ db, workspace }, task)));
+
+  const waiting_on = [{ kind: "root", reason: "landing_ended", task_id: root.id, pr_number: 1 }];
+  expect(inQueue.map((row) => row && [row.status, row.waiting_on])).toEqual([["skipped", waiting_on], ["blocked", waiting_on], ["held", waiting_on], undefined, ["done", undefined]]);
+  expect(details.map((row) => [row.status, row.waiting_on])).toEqual([["todo", waiting_on], ["blocked", waiting_on], ["held", waiting_on], ["todo", undefined], ["done", undefined]]);
 });
 
 it("read_decision_log の行は GET /api/log の同じ行から宣言した欄だけを除いたもので、どちらの口も盤面に書かない", async () => {
@@ -280,18 +288,18 @@ it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言し�
     // 比べる盤面が欄と理由を持つこと: 停止の行は、入力の1つだけで飛ばされる
     expect(Object.keys(http).sort()).toEqual(["halts", "lastIssueExpansionFailure", "lastPollFailure", "pendingReclaim", "providerUsage", "tasks", "teardown"]);
     expect(http.halts).toHaveLength(1);
-    expect(Object.fromEntries(http.tasks.map((row: any) => [row.title, [row.status, ...["blocking_root", "awaiting_issue_version", "waiting_on"].filter((field) => row[field])]]))).toEqual({
+    expect(Object.fromEntries(http.tasks.map((row: any) => [row.title, [row.status, ...["awaiting_issue_version"].filter((field) => row[field]), ...(row.waiting_on ?? []).map(({ kind }: any) => kind)]]))).toEqual({
       "#49": ["skipped"],
-      "#51": ["skipped", "waiting_on"],
-      "#52": ["blocked", "waiting_on"],
-      "below a waiting issue": ["skipped", "waiting_on"],
+      "#51": ["skipped", "issue", "issue"],
+      "#52": ["blocked", "issue"],
+      "below a waiting issue": ["skipped", "issue"],
       "names no workspace": ["skipped"],
       "names no agent": ["skipped"],
       "names no reviewer": ["skipped"],
       "names no interviewer": ["skipped"],
       "landing ended": ["done"],
-      "repairs under it": ["skipped", "blocking_root"],
-      "review: landing ended": ["skipped", "blocking_root"],
+      "repairs under it": ["skipped", "root"],
+      "review: landing ended": ["skipped", "root"],
       "no entry": ["skipped"],
       runnable: ["todo"],
       "asks the human": ["blocked"],
