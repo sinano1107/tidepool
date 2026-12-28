@@ -4451,6 +4451,34 @@ const LANDING_STATE_COPY = {
   pr_left: "landing \xB7 ended by a human \u2014 the PR was left as it is"
 };
 const shortId = (id) => id.slice(0, 8);
+const ALLOTMENT_COPY = {
+  memory: "memory",
+  pids: "process count",
+  disk: "disk space",
+  inodes: "file count",
+  transcript: "transcript size",
+  stderr: "stderr size",
+  hook_ledger: "hook ledger size",
+  subagent_ledger: "subagent ledger size",
+  tip: "copied work size"
+};
+const stoppedResourceText = (waited) => {
+  switch (waited.quarantine) {
+    case "workspace":
+      return `workspace ${waited.workspace} is stopped`;
+    case "agent":
+      return `agent ${waited.agent} is stopped`;
+    case "workspaceContainment":
+      return `${waited.harness} is stopped in workspace ${waited.workspace}`;
+    case "skillInjection":
+      return `agent ${waited.agent} is stopped in workspace ${waited.workspace} (missing skills)`;
+    case "workerAllotment":
+      return `its session reached the board's limit on ${ALLOTMENT_COPY[waited.resource]}`;
+    case "ghVersion":
+      return "the board's gh is not the pinned version";
+  }
+};
+const needsAnswer = (questionId) => `(question ${shortId(questionId)} needs an answer)`;
 const waitedRootText = (waited) => {
   switch (waited.reason) {
     case "pr_closed":
@@ -4481,7 +4509,7 @@ const WAITED_WORK_COPY = {
 };
 const waitedWorkText = ({ reason, task_id, question_id }) => {
   const work = WAITED_WORK_COPY[reason] + (task_id ? ` of ${shortId(task_id)}` : "");
-  return question_id ? `delivery of ${work} stopped (question ${shortId(question_id)} needs an answer)` : `${work} not delivered yet`;
+  return question_id ? `delivery of ${work} stopped ${needsAnswer(question_id)}` : `${work} not delivered yet`;
 };
 const waitedWorkDetail = ({ reason, task_id, question_id }, chip, questionShown) => {
   const work = /* @__PURE__ */ React.createElement(React.Fragment, null, WAITED_WORK_COPY[reason], task_id && /* @__PURE__ */ React.createElement(React.Fragment, null, " of ", chip(task_id)));
@@ -4508,6 +4536,10 @@ const waitedIssueText = (waited) => {
 };
 const waitedForText = (waited) => {
   switch (waited.kind) {
+    case "question":
+      return `${stoppedResourceText(waited)} ${needsAnswer(waited.question_id)}`;
+    case "github":
+      return `GitHub cannot be read${waited.question_id ? ` ${needsAnswer(waited.question_id)}` : ""}`;
     case "root":
       return waitedRootText(waited);
     case "undelivered":
@@ -4521,6 +4553,10 @@ const stoppedBy = (waited, questionId) => waited.kind === "undelivered" && quest
 const waitedForDetail = (waiting, i, chip) => {
   const waited = waiting[i];
   switch (waited.kind) {
+    case "question":
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for an answer to ", chip(waited.question_id), ": ", stoppedResourceText(waited), ".");
+    case "github":
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for GitHub: the board keeps failing to read it, and tries again by itself.", waited.question_id && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", chip(waited.question_id), " says since when."));
     case "root":
       return waitedRootDetail(waited, chip(waited.task_id));
     case "undelivered":

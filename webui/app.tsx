@@ -45,7 +45,32 @@ type WaitedFor = import('../src/wire-contract').WaitedFor;
 type WaitedRoot = Extract<WaitedFor, { kind: 'root' }>;
 type WaitedIssue = Extract<WaitedFor, { kind: 'issue' }>;
 type WaitedWork = Extract<WaitedFor, { kind: 'undelivered' }>;
+type WaitedQuestion = Extract<WaitedFor, { kind: 'question' }>;
 const shortId = (id: string) => id.slice(0, 8);
+/** 取り分の停止が言う量。Provider の利用枠と読めない名前にする(#5330)。量を足して文言を足さないと typecheck が落ちる。 */
+const ALLOTMENT_COPY = {
+  memory: 'memory',
+  pids: 'process count',
+  disk: 'disk space',
+  inodes: 'file count',
+  transcript: 'transcript size',
+  stderr: 'stderr size',
+  hook_ledger: 'hook ledger size',
+  subagent_ledger: 'subagent ledger size',
+  tip: 'copied work size',
+} satisfies Record<Extract<WaitedQuestion, { quarantine: 'workerAllotment' }>['resource'], string>;
+/** 答えるべき question が止めている資源の文(ADR 0543 決定5)。Quarantine の種類を足して文言を足さないと typecheck が落ちる。 */
+const stoppedResourceText = (waited: WaitedQuestion): string => {
+  switch (waited.quarantine) {
+    case 'workspace': return `workspace ${waited.workspace} is stopped`;
+    case 'agent': return `agent ${waited.agent} is stopped`;
+    case 'workspaceContainment': return `${waited.harness} is stopped in workspace ${waited.workspace}`;
+    case 'skillInjection': return `agent ${waited.agent} is stopped in workspace ${waited.workspace} (missing skills)`;
+    case 'workerAllotment': return `its session reached the board's limit on ${ALLOTMENT_COPY[waited.resource]}`;
+    case 'ghVersion': return "the board's gh is not the pinned version";
+  }
+};
+const needsAnswer = (questionId: string) => `(question ${shortId(questionId)} needs an answer)`;
 /** 根を待つ行の理由(ADR 0413 決定3・4 / ADR 0543 決定2)—— 文言は画面が持つ(ADR 0102 決定5)。事情を足して文言を足さないと typecheck が落ちる。 */
 const waitedRootText = (waited: WaitedRoot): string => {
   switch (waited.reason) {
@@ -71,7 +96,7 @@ const WAITED_WORK_COPY = {
 } satisfies Record<WaitedWork['reason'], string>;
 const waitedWorkText = ({ reason, task_id, question_id }: WaitedWork): string => {
   const work = WAITED_WORK_COPY[reason] + (task_id ? ` of ${shortId(task_id)}` : '');
-  return question_id ? `delivery of ${work} stopped (question ${shortId(question_id)} needs an answer)` : `${work} not delivered yet`;
+  return question_id ? `delivery of ${work} stopped ${needsAnswer(question_id)}` : `${work} not delivered yet`;
 };
 /** `questionShown` は、同じ question を前の1件がもう描いたか —— 詳細は同じ question を2回描かない。 */
 const waitedWorkDetail = ({ reason, task_id, question_id }: WaitedWork, chip: (id: string) => React.ReactNode, questionShown: boolean): React.JSX.Element => {
@@ -105,6 +130,8 @@ const waitedIssueText = (waited: WaitedIssue): string => {
 /** 待っている相手の1件の行の文。相手の種類を足して文を足さないと typecheck が落ちる。 */
 const waitedForText = (waited: WaitedFor): string => {
   switch (waited.kind) {
+    case 'question': return `${stoppedResourceText(waited)} ${needsAnswer(waited.question_id)}`;
+    case 'github': return `GitHub cannot be read${waited.question_id ? ` ${needsAnswer(waited.question_id)}` : ''}`;
     case 'root': return waitedRootText(waited);
     case 'undelivered': return waitedWorkText(waited);
     case 'issue': return waitedDependencyText(waited);
@@ -118,6 +145,8 @@ const stoppedBy = (waited: WaitedFor, questionId: string | null) => waited.kind 
 const waitedForDetail = (waiting: WaitedFor[], i: number, chip: (id: string) => React.ReactNode): React.JSX.Element => {
   const waited = waiting[i]!;
   switch (waited.kind) {
+    case 'question': return <>Waits for an answer to {chip(waited.question_id)}: {stoppedResourceText(waited)}.</>;
+    case 'github': return <>Waits for GitHub: the board keeps failing to read it, and tries again by itself.{waited.question_id && <> {chip(waited.question_id)} says since when.</>}</>;
     case 'root': return waitedRootDetail(waited, chip(waited.task_id));
     case 'undelivered': return waitedWorkDetail(waited, chip, waiting.slice(0, i).some((earlier) => stoppedBy(earlier, waited.question_id)));
     case 'issue': return <>

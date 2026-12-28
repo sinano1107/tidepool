@@ -268,7 +268,7 @@ it("赤と知らせた commit が走り直している間、それより前の c
 it("question が開いている workspace は、task が無くなっても読み続けて、緑で閉じる", async () => {
   const b = await redBoard();
   await confirmRed(b);
-  cancelTaskDirectly(b.db, b.task, null, b.clock.now(), { quarantined: { workspaces: [], assignees: [] } }, "webui");
+  cancelTaskDirectly(b.db, b.task, null, b.clock.now(), { quarantined: [] }, "webui");
 
   b.github.scriptProtectedBranchCommits([commit(NEW, "SUCCESS")]);
   await b.watch.tick();

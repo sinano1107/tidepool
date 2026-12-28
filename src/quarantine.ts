@@ -20,9 +20,9 @@ import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { recordedPlace } from "./recorded-place.js";
 import { canonicalHarness, type Harness } from "./registry.js";
 import { MissingInjectionSkillsError, type MissingSkills } from "./skill-injection.js";
-import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, inInterviewRoomTree, interviewRootIdOf, isRca, type QuestionItem, type ResourceStops, registerTask, settleQuestionAsObserved, type TargetKey, type Task, unsettledOpenersOf } from "./tasks.js";
+import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, inInterviewRoomTree, interviewRootIdOf, isRca, type QuestionItem, registerTask, settleQuestionAsObserved, type TargetKey, type Task, type TaskStop, unsettledOpenersOf } from "./tasks.js";
 import { retriedOnce } from "./unobserved.js";
-import type { RoomRcaChoice } from "./wire-contract.js";
+import type { QuarantineSubject, RoomRcaChoice } from "./wire-contract.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 export const FAILED_TEARDOWN_QUESTION_TITLE = "the board's own teardown failed — pickup is stopped";
@@ -364,7 +364,7 @@ export const QUARANTINES = [
   },
   {
     // 取り分の停止(GLOSSARY.md / ADR 0477 決定6)。値は `AllotmentStop` の JSON だが、鍵は種類だけ(`registerQuarantine`)。停止は盤面全体で、
-    // 値の task だけは行に固有の事情も持つ(`addResourceStops`)。取り分が小さいのか session が暴走したのかは断言しない
+    // 値の task だけは行に固有の事情も持つ(`TASK_STOPS`)。取り分が小さいのか session が暴走したのかは断言しない
     kind: "workerAllotment" satisfies HaltKind,
     scope: "board",
     prose: (value: string | null, reason: string): QuarantineProse => {
@@ -516,7 +516,6 @@ export const QUARANTINES = [
   {
     kind: "agent",
     scope: "assignees",
-    resolveAssignees: (names: string[]) => names,
     prose: (name: string | null, reason: string): QuarantineProse => ({
       title: `agent ${name} needs human attention`,
       purpose:
@@ -719,14 +718,11 @@ export const QUARANTINES = [
 ] as const satisfies ReadonlyArray<{
   kind: string;
   /** 止まる範囲: 盤面全体 / その workspace のタスク / 値が指す assignee 群のタスク /
-   *  表の行(selector が表から外す。タスクも entry も止めないので `ResourceStops` に入らない)/
+   *  表の行(selector が表から外す。タスクも entry も止めないので `quarantineStops` に入らない)/
    *  (Harness, workspace) の組(その workspace の task の候補から、その Harness の行だけを外す)/
    *  行でない Interview の対象(鍵に当たる pin の子の候補を外す。資源ではない)/ 何も止めない(続く poll の失敗、ADR 0294 決定2 ・
    *  続く issue 展開の一時的失敗、ADR 0328 決定3・gh の版、ADR 0402 決定3・保護ブランチの CI の赤、ADR 0535 決定1)。 */
   scope: "board" | "workspace" | "assignees" | "row" | "pair" | "target" | "none";
-  /** assignee 群単位の行が値を agent 名へ写す写像のうち、行そのものが知っているもの。
-   *  無い行は合成 root の `QuarantineResolvers` から受ける(registry は読まない、ADR 0041)。 */
-  resolveAssignees?: (values: string[]) => string[];
   /** entry 経路(ADR 0110 決定3)で値が外す Provider —— 「その Provider では走れない」
    *  種類だけが持つ。agent 名ではなく entry を外すので `QuarantineResolvers` とは別の写像。 */
   excludesProviders?: (values: string[]) => Provider[];
@@ -746,22 +742,31 @@ export type QuarantineChecks = Partial<Record<QuarantineKind, (
   value: string | null, answer: string | undefined, origin: EventOrigin, questionId?: string,
 ) => Promise<void | (() => void) | { notice?: string; withAnswer?: (questionId: string) => void; afterCommit?: () => void }>>>;
 
-/** kind → 値の集合を agent 名の集合へ写す resolver。合成 root が registry から組む。
+/** kind → 値の集合を agent 名の集合へ写す resolver。合成 root が registry から組む(この module は registry を読まない、ADR 0041)。
  *  無い kind の値は誰も止めない。 */
 export type QuarantineResolvers = Partial<Record<QuarantineKind, (values: string[]) => string[]>>;
 
-function addResourceStops(stops: ResourceStops, row: (typeof QUARANTINES)[number], values: string[], resolvers: QuarantineResolvers): void {
-  if (values.length === 0) return;
-  if (row.scope === "workspace") stops.workspaces.push(...values);
-  if (row.kind === "workspaceContainment") (stops.containmentWorkspaces ??= []).push(...values.map((value) => parseWorkspaceContainmentValue(value).workspace));
-  if (row.kind === "skillInjection") (stops.skillInjectionPairs ??= []).push(...values);
+/** task そのものを外す停止を持つ種類(Provider / Harness の種類は entry を外す)。この範囲の行を表に足すと、`TASK_STOPS` に足すまで typecheck が落ちる。 */
+type TaskStopKind = Extract<(typeof QUARANTINES)[number], { scope: "workspace" | "pair" } | { kind: "agent" | "workerAllotment" }>["kind"];
+
+/** 停止の値 → どの範囲を外すかと、理由が名指す資源(ADR 0137 決定6 / ADR 0543 決定1)。 */
+const TASK_STOPS: { [Kind in TaskStopKind]: (value: string) => TaskStop<Extract<QuarantineSubject, { quarantine: Kind }>> | undefined } = {
   // 盤面全体の停止は行の性質ではない(ADR 0068 決定4)が、停止が握る task は自分の session がそれを立てたという行に固有の事情を持つ
-  if (row.kind === "workerAllotment") (stops.tasks ??= []).push(...values.flatMap((value) => parseAllotmentStopValue(value).task_id ?? []));
-  if (row.scope === "assignees") {
-    const resolve = "resolveAssignees" in row ? row.resolveAssignees : resolvers[row.kind];
-    stops.assignees.push(...(resolve?.(values) ?? []));
-  }
-}
+  workerAllotment: (value) => {
+    const { task_id, resource } = parseAllotmentStopValue(value);
+    return task_id === undefined ? undefined : { scope: "task", name: task_id, by: { quarantine: "workerAllotment", resource } };
+  },
+  workspace: (workspace) => ({ scope: "workspace", name: workspace, by: { quarantine: "workspace", workspace } }),
+  agent: (agent) => ({ scope: "agent", name: agent, by: { quarantine: "agent", agent } }),
+  workspaceContainment: (value) => {
+    const { harness, workspace } = parseWorkspaceContainmentValue(value);
+    return { scope: "first_capture", name: workspace, by: { quarantine: "workspaceContainment", harness, workspace } };
+  },
+  skillInjection: (value) => {
+    const pair = parseSkillInjectionPairValue(value);
+    return { scope: "pair", ...pair, by: { quarantine: "skillInjection", ...pair } };
+  },
+};
 
 /** ADR 0373 決定13 追記: 基準の行を持つ面接室でない名前の Quarantine が開いている間、行の無い名前の最初の撮りは理由を問わず待つ ——
  *  本文はそれを毎回言う。 */
@@ -769,39 +774,32 @@ function firstCapturesWait(db: Db, name: string): string {
   return holdsFirstCaptures(db, name) ? "Workspaces that have not captured a baseline yet also wait until this question is closed. " : "";
 }
 
-/** ADR 0137 決定6 / ADR 0368 決定1: 1件の停止の範囲を、開いている停止の集計と同じ行から引く。 */
-export function quarantineStop(kind: "workspace" | "agent" | "workspaceContainment" | "skillInjection", value: string): ResourceStops {
-  const stops: ResourceStops = { workspaces: [], assignees: [] };
-  addResourceStops(stops, QUARANTINES.find((row) => row.kind === kind)!, [value], {});
-  return stops;
+/** ADR 0137 決定6 / ADR 0368 決定1: 1件の停止の範囲を、開いている停止の集計と同じ表から引く。question が開いているかは見ない。 */
+export function quarantineStop(kind: TaskStopKind, value: string): TaskStop<QuarantineSubject>[] {
+  const stop = TASK_STOPS[kind](value);
+  return stop ? [stop] : [];
 }
 
-/** 開いた quarantine が止めるもの(ADR 0137 決定6)。資源単位の行を停止範囲で畳む:
- *  workspace 単位は開いている値そのもの、assignee 群単位は値を写した agent 名。
- *  pickup 述語・キューの skipped・直接 cancel の門はこの1つの答えを受け取る。 */
-export function quarantineStops(db: Db, resolvers: QuarantineResolvers = {}): ResourceStops {
-  const stops: ResourceStops = { workspaces: [], assignees: [] };
-  for (const row of QUARANTINES) {
-    if (row.scope !== "workspace" && row.scope !== "assignees" && row.scope !== "pair" && row.kind !== "workerAllotment") continue;
-    addResourceStops(stops, row, openQuarantineValues(db, row.kind) as string[], resolvers);
-  }
-  return stops;
+/** 開いた quarantine が止める task(ADR 0137 決定6)を、立てた question を理由に持つ停止の並びで。
+ *  pickup の述語と待っている相手の一覧は、この1つの答えを受け取る。 */
+export function quarantineStops(db: Db): TaskStop[] {
+  return (Object.keys(TASK_STOPS) as TaskStopKind[]).flatMap((kind) =>
+    [...openQuarantineQuestions(db, kind)].flatMap(([value, question_id]) =>
+      quarantineStop(kind, value!).map((stop): TaskStop => ({ ...stop, by: { kind: "question", question_id, ...stop.by } })),
+    ),
+  );
 }
 
-/** 開いた quarantine の停止を立てた question —— 資源の名(workspace 名・写した agent 名)→ question の id(`quarantineStops` と同じ行と
- *  resolver から)。直接 cancel の門の拒否文が先に答える question を名指す(ADR 0385 決定4)。 */
-export function quarantineStopQuestions(db: Db, resolvers: QuarantineResolvers = {}): { workspaces: Record<string, string>; assignees: Record<string, string> } {
-  const questions = { workspaces: {} as Record<string, string>, assignees: {} as Record<string, string> };
-  for (const row of QUARANTINES) {
-    if (row.scope !== "workspace" && row.scope !== "assignees") continue;
-    for (const [value, id] of openQuarantineQuestions(db, row.kind)) {
-      const stopped: ResourceStops = { workspaces: [], assignees: [] };
-      addResourceStops(stopped, row, [value as string], resolvers);
-      for (const name of stopped.workspaces) questions.workspaces[name] ??= id;
-      for (const name of stopped.assignees) questions.assignees[name] ??= id;
-    }
-  }
-  return questions;
+/** 直接 cancel の門が読む停止: 上に、Provider / Harness の停止を agent 名へ写したものを足す。門の拒否文は `by` の question を名指す(ADR 0385 決定4)。 */
+export function cancelGateStops(db: Db, resolvers: QuarantineResolvers = {}): TaskStop<{ question_id: string }>[] {
+  const resolved = QUARANTINES.flatMap((row) =>
+    row.scope !== "assignees"
+      ? []
+      : [...openQuarantineQuestions(db, row.kind)].flatMap(([value, question_id]) =>
+          (resolvers[row.kind]?.([value!]) ?? []).map((name) => ({ scope: "agent" as const, name, by: { question_id } })),
+        ),
+  );
+  return [...quarantineStops(db), ...resolved];
 }
 
 /** 開いた quarantine が entry 経路で外す Provider。`excludesProviders` を持つ行を総なめに畳む。 */
@@ -836,12 +834,12 @@ export function openQuarantineValues(db: Db, kind: QuarantineKind): Array<string
     .all(kind) as Array<string | null>;
 }
 
-/** その種類で開いている確認型 question を、値 → question id で。 */
+/** その種類で開いている確認型 question を、値 → question id で登録順に。 */
 export function openQuarantineQuestions(db: Db, kind: QuarantineKind): Map<string | null, string> {
   const rows = db
     .prepare(
       `SELECT question_quarantine_value AS value, id FROM tasks
-       WHERE question_quarantine_kind = ? AND status = 'todo'`,
+       WHERE question_quarantine_kind = ? AND status = 'todo' ORDER BY rowid`,
     )
     .all(kind) as Array<{ value: string | null; id: string }>;
   return new Map(rows.map((row) => [row.value, row.id]));

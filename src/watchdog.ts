@@ -11,7 +11,7 @@ import { rereadsProtectedTip } from "./harness-containment.js";
 import type { ProcessContainers } from "./process-container.js";
 import { openAllotmentStop, parseWorkspaceContainmentValue, quarantineStop, questionRefusedTarget, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import type { Slot } from "./slot.js";
-import { getTask, openedPlaceNames, type PickupStopped, type QueueReturnPayload, type ResourceStopDefaults, registerFailureQuestion, registerRepoDisagreementQuestion, registerTask, returnToQueue, type Task, type TaskType, taskIsStopped, unrowedTarget } from "./tasks.js";
+import { getTask, openedPlaceNames, type PickupStopped, type QueueReturnPayload, type ResourceStopDefaults, registerFailureQuestion, registerRepoDisagreementQuestion, registerTask, returnToQueue, stopsHolding, type Task, type TaskType, unrowedTarget } from "./tasks.js";
 import {
   deferToSessionRest,
   markTeardown,
@@ -202,12 +202,12 @@ function pickupStopApplies(db: Db, task: Task, stop: PickupStopped, defaults: Re
     case "workspace":
     case "agent":
     case "skillInjection":
-      return stop.value !== null && taskIsStopped(db, task.id, quarantineStop(stop.quarantine, stop.value), defaults);
+      return stop.value !== null && stopsHolding(db, task.id, quarantineStop(stop.quarantine, stop.value), defaults).length > 0;
     case "workspaceContainment":
       // ADR 0368 決定1・4: 組が外すのは Harness の行。別の Harness で走れる task も位置を保って戻す。
       // ADR 0373 決定13 追記: 最初の撮りを待つ task は Harness を問わず組で外れる —— 門と同じ述語で確かめる
       return stop.value !== null && (openedPlaceNames(db, task.id, defaults.defaultWorkspaceName).includes(parseWorkspaceContainmentValue(stop.value).workspace) ||
-        taskIsStopped(db, task.id, quarantineStop(stop.quarantine, stop.value), defaults));
+        stopsHolding(db, task.id, quarantineStop(stop.quarantine, stop.value), defaults).length > 0);
     default:
       return true;
   }

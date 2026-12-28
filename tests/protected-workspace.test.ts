@@ -57,7 +57,7 @@ it.each(["purely local", "open PR"])("a completed work and its review's registry
   const registryBase = git(reg.path, "rev-parse", "refs/heads/main");
   const registryPlace = await prepareAtPickup(db, reg, root);
   expect(git(registryPlace.path, "rev-parse", "HEAD")).toBe(registryBase);
-  expect(quarantineStops(db).workspaces).toEqual([]);
+  expect(quarantineStops(db)).toEqual([]);
   releaseWorkspace(db, registryPlace, root, now);
 
   settleReview(db, getTask(db, review.id)!, "shako", now);

@@ -8,17 +8,17 @@ import { quarantineChecks } from "../src/human-verbs.js";
 import { settledByObservation } from "../src/landing.js";
 import { gonePlaceReason, namePickupPredicates, taskRoomPickupPredicates } from "../src/pickup-predicates.js";
 import {
+  cancelGateStops,
   openQuarantineQuestion,
   parseTableRowEffortValue,
   QUARANTINES,
   type QuarantineKind,
-  quarantineStops,
   quarantineUnlessClear,
   registerQuarantine,
   tableRowEffortValue,
 } from "../src/quarantine.js";
 import { pickupExclusions } from "../src/scheduler.js";
-import { cancelTaskDirectly, completeTask, getTask, interviewRoomPath, listBoard, listQueue, nextSlotTask, registerTask } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, getTask, interviewRoomPath, listBoard, nextSlotTask, registerTask } from "../src/tasks.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, openTestInterviewCheckout, openTestInterviewRoom, poseAccepted, shimGit, WORK_COMPLETION } from "./harness.js";
@@ -126,7 +126,7 @@ describe.each(QUARANTINES.filter((row) => row.scope === "workspace" || row.scope
       ...HUMAN_WEBUI,
     );
     registerQuarantine(db, row.kind, value, "cause", NOW);
-    const stops = quarantineStops(db, {
+    const stops = cancelGateStops(db, {
       providerAuth: () => ["deckhand"],
       harnessContainment: () => ["deckhand"],
       harnessContainmentUnobservable: () => ["deckhand"],
@@ -143,13 +143,10 @@ describe.each(QUARANTINES.filter((row) => row.scope === "workspace" || row.scope
     );
   });
 
-  it("開いた確認が立っている間、その資源を使うタスクは pickup されずキューで skipped に見える", () => {
-    const { db, task, stops } = openOverTask();
+  it("開いた確認が立っている間、その資源を使うタスクは pickup されない", () => {
+    const { db, stops } = openOverTask();
 
     expect(nextSlotTask(db, "default-workspace", "deckhand", "auditor", stops)).toBeUndefined();
-    expect(listQueue(db, "default-workspace", "deckhand", "auditor", stops).find((t) => t.id === task.id)?.status).toBe(
-      "skipped",
-    );
   });
 });
 

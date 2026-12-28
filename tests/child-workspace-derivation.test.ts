@@ -70,7 +70,7 @@ describe("review でない子も列が埋まっている最も近い祖先の wo
     const db = openDb(":memory:");
     const { child } = repairUnderReef(db);
 
-    expect(nextSlotTask(db, "sandbox", "deckhand", undefined, { workspaces: ["reef"], assignees: [] })).toBeUndefined();
+    expect(nextSlotTask(db, "sandbox", "deckhand", undefined, [{ scope: "workspace", name: "reef", by: { question_id: "q" } }])).toBeUndefined();
     expect(pickupTask(db, child, "deckhand", at, { workspace: "sandbox" })?.workspace).toBe("reef");
   });
 
@@ -85,7 +85,7 @@ describe("review でない子も列が埋まっている最も近い祖先の wo
     const db = openDb(":memory:");
     const { child } = repairUnderReef(db);
     const cancel = () =>
-      cancelTaskDirectly(db, child, null, at, { defaultWorkspaceName: "sandbox", quarantined: { workspaces: ["reef"], assignees: [] } }, "webui");
+      cancelTaskDirectly(db, child, null, at, { defaultWorkspaceName: "sandbox", quarantined: [{ scope: "workspace", name: "reef", by: { question_id: "q" } }] }, "webui");
 
     expect(cancel).toThrow(/quarantine/);
   });

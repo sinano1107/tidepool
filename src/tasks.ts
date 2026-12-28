@@ -41,6 +41,7 @@ import {
   whyReviewDesignationIsInert,
   whyReviewFlagIsInert,
 } from "./webui-rules.js";
+import type { WaitedQuestion } from "./wire-contract.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 /** The one roster entry `human` gets (issue #43 / ADR 0014): human carries
@@ -2463,19 +2464,14 @@ function cancelTask(
   }, origin, approvedStopTaskId);
 }
 
-/** What open quarantines stop, folded by `quarantine.ts`'s `quarantineStops`
- *  from each table row's scope (ADR 0137 決定6): execution workspaces, and the
- *  agent names an assignee-scoped row resolves to. Passed in because the
- *  dependency runs quarantine.ts → this module, never back (ADR 0137 決定1). */
-export interface ResourceStops {
-  workspaces: string[];
-  assignees: string[];
-  /** 開いた組の封じ込めの workspace(ADR 0373 決定13 追記: 最初の撮りを待つ task だけを止める)。組が無ければ省く。 */
-  containmentWorkspaces?: string[];
-  skillInjectionPairs?: string[];
-  /** 取り分の停止が握る task(ADR 0477 決定6)。 */
-  tasks?: string[];
-}
+/** 資源の停止の1件(ADR 0137 決定6)。`by` はそれを立てた停止 —— 行を外す理由なので、無しには作れない(ADR 0543 決定1)。`scope` は止める範囲:
+ *  その場所を開く task(と、その名前が待たせる最初の撮り)/ 最初の撮りを待つ task だけ(組の封じ込め、ADR 0373 決定13 追記)/ その agent の task /
+ *  agent と workspace の組の task / その task だけ(取り分の停止が握るもの、ADR 0477 決定6)。Passed in because the dependency runs
+ *  quarantine.ts → this module, never back (ADR 0137 決定1). */
+export type TaskStop<By extends object = WaitedQuestion> = { by: By } & (
+  | { scope: "workspace" | "first_capture" | "agent" | "task"; name: string }
+  | { scope: "pair"; agent: string; workspace: string }
+);
 
 export interface ResourceStopDefaults {
   defaultWorkspaceName?: string;
@@ -2501,10 +2497,7 @@ export type BlockingRootOf = (task: Pick<Task, "type" | "parent_id" | "workspace
  *  gate uses (ADR 0009 / issue #36 / issue #42), plus what open quarantines
  *  stop. Absent `quarantined` → no quarantine gates any cancel. */
 export interface CancelDefaults extends ResourceStopDefaults {
-  quarantined?: ResourceStops;
-  /** 停止を立てた開いた Quarantine の question —— 資源の名(workspace 名・写した agent 名)→ question の id。門の拒否文が先に答える
-   *  question を名指す(ADR 0385 決定4)。Absent → 拒否文は資源の名を言う。 */
-  quarantineQuestions?: { workspaces: Record<string, string>; assignees: Record<string, string> };
+  quarantined?: readonly TaskStop<{ question_id: string }>[];
   /** 閉じた根に塞がれた子は範囲に入る(ADR 0265 決定6)。pickup が飛ばすのと同じ1本。Absent → 広げない。 */
   blockingRootOf?: BlockingRootOf;
 }
@@ -2550,7 +2543,8 @@ export function assertNoGatingQuestion(db: Db, taskId: string, defaults: CancelD
     );
   }
   const fallback = typeAwareDefaultAgentSql("x");
-  // ADR 0385 決定4: 当たった資源の停止を立てた question を名指す(写しが無ければ資源の名)
+  const stops = defaults.quarantined ?? [];
+  const stoppedNames = (scope: "workspace" | "agent") => JSON.stringify(stops.flatMap((stop) => (stop.scope === scope ? [stop.name] : [])));
   const quarantine = db
     .prepare(
       `SELECT m.workspace, m.agent, m.workspace IN (SELECT value FROM json_each(@workspaces)) AS byWorkspace
@@ -2565,15 +2559,16 @@ export function assertNoGatingQuestion(db: Db, taskId: string, defaults: CancelD
       defaultAgentName: defaults.defaultAgentName ?? null,
       auditorName: defaults.auditorName ?? null,
       interviewerName: defaults.interviewerName ?? null,
-      workspaces: JSON.stringify(defaults.quarantined?.workspaces ?? []),
-      assignees: JSON.stringify(defaults.quarantined?.assignees ?? []),
+      workspaces: stoppedNames("workspace"),
+      assignees: stoppedNames("agent"),
     }) as { workspace: string; agent: string; byWorkspace: number } | undefined;
   if (quarantine) {
-    const { workspaces = {}, assignees = {} } = defaults.quarantineQuestions ?? {};
-    const named = quarantine.byWorkspace ? (workspaces[quarantine.workspace] ?? `workspace ${quarantine.workspace}`) : (assignees[quarantine.agent] ?? `agent ${quarantine.agent}`);
+    // ADR 0385 決定4: 当たった資源の停止を立てた question を名指す
+    const [scope, name] = quarantine.byWorkspace ? (["workspace", quarantine.workspace] as const) : (["agent", quarantine.agent] as const);
+    const { question_id } = stops.find((stop) => stop.scope === scope && stop.name === name)!.by;
     throw new DomainError(
       `cannot ${doing} while an open quarantine confirmation stands over this subtree's ` +
-        `resource (${named}) — answer it first; that answer is the only gate`,
+        `resource (${question_id}) — answer it first; that answer is the only gate`,
     );
   }
 }
@@ -5842,25 +5837,23 @@ export function typeAwareDefaultAgentSql(table: string): string {
                ELSE @defaultAgentName END`;
 }
 
-/** 「このタスクは資源単位の停止で止まっている」の唯一の SQL(ADR 0137 決定6)。
- *  `nextSlotTask` の pickup 述語、`listQueue` の skipped 表示、停止からの復帰(ADR 0368 決定1)が共有する。
- *  workspace の側は task が依存する場所の名前(`openedPlaceNamesSql`。既定が無い盤面でも記録された名前は比べる、ADR 0369 決定4)、
- *  assignee は `task.assignee ?? 型に応じた既定` を、呼び出し側が束ねた
- *  `@stoppedWorkspaces` / `@stoppedAssignees` と比べる。EXISTS なので NULL は偽に落ちる。 */
-function stoppedSql(taskRef: string): string {
-  return `(EXISTS (SELECT 1 FROM json_each(@stoppedWorkspaces) stopped
-             WHERE stopped.value IN (${openedPlaceNamesSql(taskRef, "stop")})
-               OR (@defaultWorkspaceName IS NOT NULL AND ${firstCaptureWaitSql(taskRef, "stopped.value")}))
+/** 「停止1件 `stop`(`TaskStop` の JSON を持つ SQL 式)がこのタスクを止めているか」の唯一の SQL(ADR 0137 決定6 / ADR 0543 決定1)。
+ *  pickup(`nextSlotTask`)は当たる停止があるかを、待っている相手の一覧と停止からの復帰(ADR 0368 決定1)は `stopsHolding` でどれかを読む。
+ *  workspace の側は task が依存する場所の名前(`openedPlaceNamesSql`。既定が無い盤面でも記録された名前は比べる、ADR 0369 決定4)と、
+ *  agent の側は `task.assignee ?? 型に応じた既定` と比べる。NULL は WHERE で偽に落ちる。 */
+function stoppingSql(taskRef: string, stop: string): string {
+  const field = (name: string) => `json_extract(${stop}, '$.${name}')`;
+  const agent = `COALESCE(${taskRef}.assignee, ${typeAwareDefaultAgentSql(taskRef)})`;
+  return `CASE ${field("scope")}
+           WHEN 'workspace' THEN ${field("name")} IN (${openedPlaceNamesSql(taskRef, "stop")})
+             OR (@defaultWorkspaceName IS NOT NULL AND ${firstCaptureWaitSql(taskRef, field("name"))})
            -- ADR 0373 決定13 追記: 組の封じ込めの停止も、最初の撮りを待つ task は Harness を問わず外す(ADR 0368 決定4 の組の線と違う)
-           OR EXISTS (SELECT 1 FROM json_each(@stoppedContainmentWorkspaces) contained WHERE ${firstCaptureWaitSql(taskRef, "contained.value")})
+           WHEN 'first_capture' THEN ${firstCaptureWaitSql(taskRef, field("name"))}
            -- ADR 0448 決定7・8: 注入は走る組だけを止め、面接室の根・受験者・監査は組に含めない。
-           OR EXISTS (SELECT 1 FROM json_each(@stoppedSkillInjectionPairs) pair
-             WHERE json_extract(pair.value, '$[0]') = COALESCE(${taskRef}.assignee, ${typeAwareDefaultAgentSql(taskRef)})
-               AND json_extract(pair.value, '$[1]') = COALESCE(${derivedWorkspaceSql(taskRef)}, @defaultWorkspaceName)
-               AND ${taskRef}.type <> 'interview' AND ${taskRef}.interview_target_id IS NULL AND NOT ${isAuditSql(`${taskRef}.id`)})
-           OR EXISTS (SELECT 1 FROM json_each(@stoppedAssignees)
-             WHERE value = COALESCE(${taskRef}.assignee, ${typeAwareDefaultAgentSql(taskRef)}))
-           OR ${taskRef}.id IN (SELECT value FROM json_each(@stoppedTasks)))`;
+           WHEN 'pair' THEN ${field("agent")} = ${agent} AND ${field("workspace")} = COALESCE(${derivedWorkspaceSql(taskRef)}, @defaultWorkspaceName)
+             AND ${taskRef}.type <> 'interview' AND ${taskRef}.interview_target_id IS NULL AND NOT ${isAuditSql(`${taskRef}.id`)}
+           WHEN 'agent' THEN ${field("name")} = ${agent}
+           WHEN 'task' THEN ${field("name")} = ${taskRef}.id END`;
 }
 
 /** ADR 0373 決定13 追記: 名前 `name` の停止が最初の撮りを待たせるか —— 基準の行を持つ面接室でない名前。 */
@@ -5885,35 +5878,36 @@ function firstCaptureWaitSql(taskRef: string, name: string): string {
               AND NOT EXISTS (SELECT 1 FROM tasks room WHERE room.id = opened.name AND room.type = 'interview')))`;
 }
 
-function stoppedSqlBindings(defaults: ResourceStopDefaults, stopped?: ResourceStops) {
+function stoppingSqlBindings(defaults: ResourceStopDefaults, stops: readonly TaskStop<object>[] = []) {
   return {
     defaultWorkspaceName: defaults.defaultWorkspaceName ?? null,
     defaultAgentName: defaults.defaultAgentName ?? null,
     auditorName: defaults.auditorName ?? null,
     interviewerName: defaults.interviewerName ?? null,
-    stoppedWorkspaces: JSON.stringify(stopped?.workspaces ?? []),
-    stoppedContainmentWorkspaces: JSON.stringify(stopped?.containmentWorkspaces ?? []),
-    stoppedSkillInjectionPairs: JSON.stringify(stopped?.skillInjectionPairs ?? []),
-    stoppedAssignees: JSON.stringify(stopped?.assignees ?? []),
-    stoppedTasks: JSON.stringify(stopped?.tasks ?? []),
+    stops: JSON.stringify(stops),
   };
 }
 
-/** ADR 0368 決定1: pickup を止めた workspace / agent の停止だけで、門がその task を外すか。 */
-export function taskIsStopped(db: Db, taskId: string, stopped: ResourceStops, defaults: ResourceStopDefaults): boolean {
-  return db.prepare(`SELECT 1 FROM tasks t WHERE t.id = @taskId AND ${stoppedSql("t")}`).get({
-    taskId,
-    ...stoppedSqlBindings(defaults, stopped),
-  }) !== undefined;
+/** `stops` のうち、門がその task を外す停止の全部(`stops` の順)。 */
+export function stopsHolding<By extends object>(db: Db, taskId: string, stops: readonly TaskStop<By>[], defaults: ResourceStopDefaults): By[] {
+  const indexes = db
+    .prepare(`SELECT stop.key FROM tasks t, json_each(@stops) stop WHERE t.id = @taskId AND ${stoppingSql("t", "stop.value")} ORDER BY stop.key`)
+    .pluck()
+    .all({ taskId, ...stoppingSqlBindings(defaults, stops) }) as number[];
+  return indexes.map((index) => stops[index]!.by);
 }
 
 /** pickup で GitHub を読む task(ADR 0328 決定2): issue-backed task と、issue-backed の親(または分解元)を持つ task と、統合レビューの段を
  *  たどったレビュー対象が issue-backed な task(ADR 0458 決定4)と、委譲の側の祖先の issue の依存を読む task(ADR 0528 決定4)。参照の有無で
  *  引くので、GitHub を読まない材料つきの RCA 子も入る —— streak 中の過剰除外として受け入れ、述語に材料の有無を持ち込まない。
- *  `@excludeGitHubReading` が立つ間だけ効く。pickup(`nextSlotTask`)と skipped 表示(`listQueue`)はこの1本を通る。 */
+ *  pickup(`nextSlotTask`)と待っている相手の一覧(`readsGitHubAtPickup`)はこの1本を通る。 */
 function gitHubReadingSql(taskRef: string): string {
-  return `(@excludeGitHubReading AND EXISTS (SELECT 1 FROM tasks p WHERE p.github_issue_number IS NOT NULL
-             AND (p.id IN (${taskRef}.id, ${parentOrOriginSql(taskRef)}, ${reviewTargetSql(taskRef)}) OR p.id IN (${dependencyOwnersSql(`${taskRef}.id`)}))))`;
+  return `EXISTS (SELECT 1 FROM tasks p WHERE p.github_issue_number IS NOT NULL
+             AND (p.id IN (${taskRef}.id, ${parentOrOriginSql(taskRef)}, ${reviewTargetSql(taskRef)}) OR p.id IN (${dependencyOwnersSql(`${taskRef}.id`)})))`;
+}
+
+export function readsGitHubAtPickup(db: Db, taskId: string): boolean {
+  return db.prepare(`SELECT ${gitHubReadingSql("t")} FROM tasks t WHERE t.id = ?`).pluck().get(taskId) === 1;
 }
 
 /** task が依存する場所の名前(ADR 0368 決定3・4 / ADR 0273 追記)。
@@ -6369,42 +6363,29 @@ export function listBoard(
   return boardRows(db, "", [{ defaultAgentName: defaultAgentName ?? null, auditorName, interviewerName }]).map((row) => toBoardTask(db, row));
 }
 
-/** The queue view (issue #10): the board plus `skipped`, a todo-pickable task
- *  frozen by **a reason of its own** — its execution workspace or agent under
- *  quarantine (issue #26 / ADR 0012), its agent's provider under authentication
- *  quarantine (ADR 0097 決定2), every one of its entries excluded (ADR 0110
- *  決定3), or the allotment stop its own session raised (ADR 0477 決定6). What a row waits for (`waiting_on`:
- *  a blocking root, a dependency) is read from git and GitHub, so `readQueue` adds it to these rows (ADR 0528 決定8 / ADR 0543 決定2). Board-wide halts are not row properties and never reach here: the queue read's
+/** The queue view (issue #10): the board plus `skipped`, a todo-pickable task whose every entry is excluded (ADR 0110
+ *  決定3). What a row waits for (`waiting_on`: a question on a stopped resource, a blocking root, a dependency and so on) makes it `skipped` too;
+ *  `readQueue` adds it to these rows (ADR 0543 決定2). Board-wide halts are not row properties and never reach here: the queue read's
  *  envelope answers them once with `boardHalts` (ADR 0068 決定4). `skipped` is
  *  display-only and queue-view-only (GLOSSARY.md's Quarantine) — it never
  *  reaches `listBoard`/`presentTask`, so the board keeps showing plain `todo`
- *  while the condition holds. `defaultWorkspaceName` mirrors `nextSlotTask`'s own pickup
- *  gate (`openedPlaceNamesSql`: the derived workspace or board default, plus
- *  Interview rooms — ADR 0009 / ADR 0290 / ADR 0368 decision 3).
- *  `defaultAgentName`/`auditorName` resolve an unset assignee the same
- *  type-aware way (`typeAwareDefaultAgentSql`, issue #42 / GLOSSARY.md's
- *  Auditor) before it is matched against `stopped.assignees`; an absent
- *  pointer leaves the rows that would have fallen back to it ungated. A `human`-assignee
+ *  while the condition holds.
+ *  `defaultAgentName`/`auditorName`/`interviewerName` resolve an unset assignee the same
+ *  type-aware way the pickup does (`typeAwareDefaultAgentSql`, issue #42 / GLOSSARY.md's
+ *  Auditor). A `human`-assignee
  *  task never appears here at all (issue #13): it lives outside the
  *  execution queue entirely, in the your-tasks list (`listYourTasks`), not
  *  merely marked skipped within it. */
 export function listQueue(
   db: Db,
-  defaultWorkspaceName?: string,
   defaultAgentName?: string,
   auditorName?: string,
-  /** 資源単位の skip で候補から外れる workspace / assignee 名 — 開いた quarantine
-   *  (ADR 0137 決定6)。`nextSlotTask` の `stopped` と同じ1つの式(`quarantineStops`)
-   *  から渡す。該当タスクだけが skipped 表示になる。Absent → 何も skip しない。 */
-  stopped?: ResourceStops,
+  interviewerName?: string,
   /** 実行設定の entry がすべて除外されている task(ADR 0110 決定3 / issue #544)。
    *  SQL の後で当てるのは、判定に task の要求ティアが要るから —— agent 名では
    *  引けない。`nextSlotTask` の `excludedTaskIds` と同じ1つの式
    *  (scheduler.ts の `pickupExclusions` + selector)から渡す。 */
   isSkipped?: (task: BoardTask) => boolean,
-  interviewerName?: string,
-  /** issue 展開の一時的失敗が続く間(ADR 0328 決定7): GitHub を読む task を skipped に見せる。`nextSlotTask` と同じ引数。 */
-  excludeGitHubReading = false,
 ): BoardTask[] {
   // ADR 0458 決定5 / ADR 0481 決定5: the held row names the question it waits on —— read off the same held set
   const heldByQuestionSql = (column: "question_issue_version" | "question_kept_pickup") =>
@@ -6412,13 +6393,8 @@ export function listQueue(
          WHERE h.id = tasks.id AND q.${column} IS NOT NULL ORDER BY q.sort_key LIMIT 1)`;
   const rows = boardRows(
     db,
-    `WHEN status = 'todo' AND type <> 'question' AND (${stoppedSql("tasks")} OR ${gitHubReadingSql("tasks")}) THEN 'skipped'`,
-    [
-      {
-        excludeGitHubReading: excludeGitHubReading ? 1 : 0,
-        ...stoppedSqlBindings({ defaultWorkspaceName, defaultAgentName, auditorName, interviewerName }, stopped),
-      },
-    ],
+    "",
+    [{ defaultAgentName: defaultAgentName ?? null, auditorName: auditorName ?? null, interviewerName: interviewerName ?? null }],
     undefined,
     // a row held by both kinds of question names both
     `, ${heldByQuestionSql("question_issue_version")} AS awaiting_issue_version, ${heldByQuestionSql("question_kept_pickup")} AS awaiting_kept_work`,
@@ -6790,14 +6766,14 @@ export function pickupCandidateIds(db: Db): Set<string> {
  *  takes the same slot — `human` is the one assignee that always sits outside
  *  it (issue #13's your tasks), never resolved against the registry at all.
  *
- *  `stopped.workspaces` is matched against the derived workspace falling back to
+ *  A workspace stop is matched against the derived workspace falling back to
  *  `defaultWorkspaceName` (ADR 0009 / ADR 0290), plus Interview rooms
  *  (`openedPlaceNamesSql`, ADR 0368 decision 3) — a
  *  quarantined todo is skipped in favor of the next runnable one, so
  *  quarantine halts only the workspace it's on, never the whole board.
  *  An absent `defaultWorkspaceName` leaves recorded workspace and room names in the gate.
  *
- *  `stopped.assignees` is matched against `task.assignee ??` the type-aware
+ *  An agent stop is matched against `task.assignee ??` the type-aware
  *  fallback (ADR 0012 / issue #36 / issue #42 / GLOSSARY.md's Auditor): an
  *  unset review resolves to `auditorName`, an unset work task to
  *  `defaultAgentName` — `typeAwareDefaultAgentSql` picks the pointer per row
@@ -6808,10 +6784,10 @@ export function nextSlotTask(
   defaultWorkspaceName?: string,
   defaultAgentName?: string,
   auditorName?: string,
-  /** 資源単位の skip で候補から外れる workspace / assignee 名 —— 開いた quarantine
-   *  (ADR 0137 決定6)。該当タスクだけが候補から外れ、他のタスクは流れ続ける。
+  /** 資源単位の skip で候補から外すもの —— 開いた quarantine の停止(`quarantineStops`、
+   *  ADR 0137 決定6)。該当タスクだけが候補から外れ、他のタスクは流れ続ける。
    *  Absent → 何も外さない。 */
-  stopped?: ResourceStops,
+  stopped?: readonly TaskStop<object>[],
   /** モデル固有の窓が超過中のタスクそのもの(ADR 0110 決定3)。要求ティアが
    *  task ごとに違う以上、**agent 単位の除外では広すぎる** —— 同じ agent の
    *  要求なしタスクは別のモデルで走るのに、先頭の1本が窓に当たっただけで
@@ -6830,14 +6806,14 @@ export function nextSlotTask(
       `WITH RECURSIVE ${HELD_IDS_CTE}
        SELECT t.*, ${taskTierNamesSql("t")} FROM tasks t
        WHERE ${pickupCandidateSql("t")}
-         AND NOT ${stoppedSql("t")}
-         AND NOT ${gitHubReadingSql("t")}
+         AND NOT EXISTS (SELECT 1 FROM json_each(@stops) stop WHERE ${stoppingSql("t", "stop.value")})
+         AND NOT (@excludeGitHubReading AND ${gitHubReadingSql("t")})
          AND (@excludedTaskIds IS NULL
            OR t.id NOT IN (SELECT value FROM json_each(@excludedTaskIds)))
        ORDER BY t.sort_key LIMIT 1`,
     );
   const excluded = [...(excludedTaskIds ?? [])];
-  const stopBindings = stoppedSqlBindings({ defaultWorkspaceName, defaultAgentName, auditorName, interviewerName }, stopped);
+  const stopBindings = stoppingSqlBindings({ defaultWorkspaceName, defaultAgentName, auditorName, interviewerName }, stopped);
   for (;;) {
     const row = statement.get({
       ...stopBindings,

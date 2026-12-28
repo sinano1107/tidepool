@@ -93,8 +93,8 @@ it("一覧の行が盤面の行に足すのは、question なら question の注
   expect(asked).toEqual(Object.keys(questionAnnotations(db, question)).sort());
 });
 
-const reads = (db: Db) => ({ clock: new FakeClock(), issueContent: new IssueContentCache(db) });
-const single = (deps: Omit<TaskReadDeps, "clock" | "issueContent">, task: { id: string }) => readTask({ ...reads(deps.db), ...deps }, getTask(deps.db, task.id)!, {});
+const reads = (db: Db) => ({ clock: new FakeClock(), issueContent: new IssueContentCache(db), queueFailuresJson: () => ({}) });
+const single = (deps: Omit<TaskReadDeps, keyof ReturnType<typeof reads>>, task: { id: string }) => readTask({ ...reads(deps.db), ...deps }, getTask(deps.db, task.id)!, {});
 
 it("task 1件の読みは、停止と置いた根と GitHub の verb で書いたものをどの行にも、着地の状態と PR が動いていない理由とまだ着地していないかと直接の cancel が倒す根と捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に足す", async () => {
   const db = openDb(":memory:");
@@ -131,7 +131,7 @@ it("塞ぐ根は、保存された status が todo で人間担当でない行�
   failureQuestion(db, asking.id, at);
   const shown = [todo, waiting, held!, byHand, finished];
 
-  const { tasks } = await readQueue({ db, workspace, ...reads(db), queueFailuresJson: () => ({}), taskExecutionCandidates: implicitTaskExecutionCandidates(db) }, {});
+  const { tasks } = await readQueue({ db, workspace, ...reads(db), taskExecutionCandidates: implicitTaskExecutionCandidates(db) }, {});
   const inQueue = shown.map((task) => tasks.find(({ id }) => id === task.id));
   const details = await Promise.all(shown.map((task) => single({ db, workspace }, task)));
 
@@ -169,7 +169,7 @@ it("read_decision_log の行は GET /api/log の同じ行から宣言した欄�
 });
 
 /** setup: 今 pickup を待たせている事実が1つも無い盤面の、queue の読みの依存。 */
-const quiet = (db: Db): Parameters<typeof readQueue>[0] => ({ db, ...reads(db), queueFailuresJson: () => ({}), reclaim: { pendingReclaim: () => undefined }, taskExecutionCandidates: () => [] });
+const quiet = (db: Db): Parameters<typeof readQueue>[0] => ({ db, ...reads(db), reclaim: { pendingReclaim: () => undefined }, taskExecutionCandidates: () => [] });
 
 it.each<[string, (db: Db) => Partial<Parameters<typeof readQueue>[0]> | void]>([
   ["teardown", (db) => markTeardown(db, refusedWork(db).id, at)],
@@ -285,21 +285,21 @@ it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言し�
     const responses = (await readFollowingNext(client, "list_queue")).map(({ payload }) => payload);
     const { next: _next, remaining: _remaining, ...mcp } = { ...responses[0], tasks: responses.flatMap(({ tasks }) => tasks) };
 
-    // 比べる盤面が欄と理由を持つこと: 停止の行は、入力の1つだけで飛ばされる
+    // 比べる盤面が欄と理由を持つこと: 行は、当たる入力の全部を並べる
     expect(Object.keys(http).sort()).toEqual(["halts", "lastIssueExpansionFailure", "lastPollFailure", "pendingReclaim", "providerUsage", "tasks", "teardown"]);
     expect(http.halts).toHaveLength(1);
     expect(Object.fromEntries(http.tasks.map((row: any) => [row.title, [row.status, ...["awaiting_issue_version"].filter((field) => row[field]), ...(row.waiting_on ?? []).map(({ kind }: any) => kind)]]))).toEqual({
-      "#49": ["skipped"],
-      "#51": ["skipped", "issue", "issue"],
+      "#49": ["skipped", "github"],
+      "#51": ["skipped", "github", "issue", "issue"],
       "#52": ["blocked", "issue"],
-      "below a waiting issue": ["skipped", "issue"],
-      "names no workspace": ["skipped"],
-      "names no agent": ["skipped"],
-      "names no reviewer": ["skipped"],
-      "names no interviewer": ["skipped"],
+      "below a waiting issue": ["skipped", "github", "issue"],
+      "names no workspace": ["skipped", "question"],
+      "names no agent": ["skipped", "question"],
+      "names no reviewer": ["skipped", "question"],
+      "names no interviewer": ["skipped", "question", "question"],
       "landing ended": ["done"],
       "repairs under it": ["skipped", "root"],
-      "review: landing ended": ["skipped", "root"],
+      "review: landing ended": ["skipped", "question", "root"],
       "no entry": ["skipped"],
       runnable: ["todo"],
       "asks the human": ["blocked"],
