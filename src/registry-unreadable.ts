@@ -40,19 +40,29 @@ export function registryUnreadableOpen(db: Db): boolean {
   return false;
 }
 
-/** 盤面の registry を読む1点(ADR 0403 決定5): 読めなければ `registryUnreadable` を立ててから投げる —— 呼び手は何もしない。
- *  開いていれば重ねない(`registerQuarantine` は冪等)。名前ごとの解決の失敗はここを通らない。止まりは拒否の前に書く記録で、
- *  呼び手の状態の変化が起きても起きなくても真なので、呼び手の transaction の外に置く(ADR 0405 決定3(a))。 */
-export function loadRegistryOrStop(db: Db, source: RegistrySource, clock: Pick<Clock, "now">): Registry {
+/** agent の verb が盤面の registry を読む1点(ADR 0442 決定1): 読めなければ止まりを立てずに投げ、verb の runner が session を回収する。止まりを
+ *  立てるのは観測者(pickup の門と後始末)で、`loadRegistryOrStop` を通る。止まりを持たないので `RegistryUnreadableError` では投げない(ADR 0522 決定7)。 */
+export function loadRegistryForVerb(source: RegistrySource): Registry {
   try {
     // ADR 0436 決定3・4: 印を中身より先に照合し、両方を同じ1つの commit から読む —— 別の家の registry は中身が壊れていても印で止まる
     const commit = git(source.dir, "rev-parse", registryRef(source.mode));
     assertRegistryBelongs(source.dir, commit, source.homeId);
     return loadRegistry(source.dir, source.mode, commit);
   } catch (err) {
-    const reason = `the board could not read the registry: ${err instanceof Error ? err.message : String(err)}`;
+    throw new Error(`the board could not read the registry: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+  }
+}
+
+/** 盤面が自分から動く経路と人間の要求が registry を読む1点(ADR 0403 決定5 / ADR 0442 決定1): 読めなければ `registryUnreadable` を立ててから投げる —— 呼び手は何もしない。
+ *  開いていれば重ねない(`registerQuarantine` は冪等)。名前ごとの解決の失敗はここを通らない。止まりは拒否の前に書く記録で、
+ *  呼び手の状態の変化が起きても起きなくても真なので、呼び手の transaction の外に置く(ADR 0405 決定3(a))。 */
+export function loadRegistryOrStop(db: Db, source: RegistrySource, clock: Pick<Clock, "now">): Registry {
+  try {
+    return loadRegistryForVerb(source);
+  } catch (err) {
+    const { message: reason, cause } = err as Error;
     const stop = () => registerResourceStop(db, "registryUnreadable", null, reason, clock.now());
-    const error = new RegistryUnreadableError(stop(), { cause: err });
+    const error = new RegistryUnreadableError(stop(), { cause });
     // ADR 0403 決定5: 止まりは呼び手の transaction の rollback で消えない —— 同じ接続しか無い(:memory: も、書き込み中の transaction の
     // 下の2本目の接続も使えない)ので、transaction の中なら抜けた後にもう一度立てる。commit されていれば2度目は何もしない
     if (db.inTransaction) {

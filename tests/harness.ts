@@ -262,6 +262,8 @@ export interface Tidepool {
 }
 
 export interface BootOptions {
+  /** Absent → the verbs read through the same fakes as everyone else (`resolveWorkspace` and the like). */
+  verbRegistryReads?: Parameters<typeof startServer>[0]["verbRegistryReads"];
   /** 起動し直す既存の盤面の家 —— 再起動のテスト用。家がまだ無ければ家を作る口で作る。 */
   dir?: string;
   /** Override the scripted WorkerAdapter identity across board restarts. */
@@ -473,6 +475,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     transcripts,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
+    verbRegistryReads: options.verbRegistryReads,
     // 面接室(ADR 0273 決定1)は盤面の家の下に作る —— テストがホームの既定の基点に書かない
     workspacesDir: join(dir, "workspaces"),
     watchdog: options.watchdog,

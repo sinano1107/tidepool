@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { platform } from "node:process";
 import { expect, it, vi } from "vitest";
 import type { CreateAgentInput } from "../src/agent-create.js";
+import { writeRegistryMark } from "../src/belonging-mark.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
 import { CodexWorker } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
@@ -274,6 +275,50 @@ it("registry が読めなくなると、組み立てた読み口のどれから�
   });
 
   expect(raised).toEqual(readers.map(() => [null]));
+});
+
+// ADR 0442 決定1: agent の verb に渡す読みは同じ registry を読むが、止まりを立てない —— 文も止まりを告げない(決定5)
+it.each([
+  ["読めなくなると", (registryDir: string) => void breakRegistry(registryDir), "tidepool: [unclosed"],
+  ["別の家を指すと", (registryDir: string) => {
+    writeRegistryMark(registryDir, "another-board-home");
+    execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qam", "mark another board home"], { cwd: registryDir });
+  }, "another-board-home"],
+])("registry が%s、verb に渡す読み口はどれも registryUnreadable を立てずに投げる", async (_case, spoil, fragment) => {
+  const registryDir = await makeRegistry();
+  const db = openDb(":memory:");
+  const { verbRegistryReads } = await buildServerOptions({ ...composition(), registryDir, workspaceName: "tidepool", defaultAgentName: "deckhand" }, db);
+  const task = { assignee: null, interview_target_id: null, type: "work" } as unknown as Task;
+  const readers: Record<keyof NonNullable<ServerOptions["verbRegistryReads"]>, () => unknown> = {
+    resolveWorkspace: () => verbRegistryReads!.resolveWorkspace!(null),
+    resolveAuthority: () => verbRegistryReads!.resolveAuthority!(null, "work"),
+    agentRegistered: () => verbRegistryReads!.agentRegistered!("deckhand"),
+    resolvesToBuiltIn: () => verbRegistryReads!.resolvesToBuiltIn!("fugu"),
+    isProtectedWorkspace: () => verbRegistryReads!.isProtectedWorkspace!("tidepool"),
+    listAgents: () => verbRegistryReads!.listAgents!(),
+    agentAdmin: () => verbRegistryReads!.agentAdmin!.list!(),
+    taskExecutionCandidates: () => verbRegistryReads!.taskExecutionCandidates!(task),
+  };
+  for (const read of Object.values(readers)) expect(read).not.toThrow();
+  spoil(registryDir);
+
+  const thrown = Object.values(readers).map((read) => {
+    try {
+      return read();
+    } catch (err) {
+      return err;
+    }
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  for (const err of thrown) {
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(RegistryUnreadableError);
+    expect((err as Error).message).toContain("the board could not read the registry");
+    expect((err as Error).message).not.toContain("stopped");
+  }
+  expect((thrown[0] as Error).message).toContain(fragment);
+  expect(openQuarantineValues(db, "registryUnreadable")).toEqual([]);
 });
 
 // 同じ接続しか無いので、止まりは transaction を抜けた後に立て直される —— 観測は1 tick 後

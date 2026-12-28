@@ -2245,7 +2245,8 @@ export function prTitleOf(db: Db, task: Pick<Task, "id" | "title">): string {
  *  question (ADR 0458 決定5) register it the same way. */
 function registerQuestionChild(db: Db, parent: Task, input: EscalateInput, actorId: string, now: Date, origin: EventOrigin): Task {
   return registerTask(db, {
-    type: "question", title: input.questions[0]!.title, purpose: input.context, completion_criteria: "a human answer is recorded",
+    // ADR 0424 決定1: an empty bundle is the agent's to fix, so it reaches the refusal in `assertQuestionSpec` instead of throwing here
+    type: "question", title: input.questions[0]?.title ?? "", purpose: input.context, completion_criteria: "a human answer is recorded",
     parent_id: parent.id, question: input.questions, question_kind: input.question_kind,
   }, now, actorId, origin);
 }
