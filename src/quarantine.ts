@@ -640,7 +640,7 @@ export const QUARANTINES = [
     },
   },
   {
-    // ADR 0453 決定5: workspace のエントリの不正な宣言。registry は読めるまま、skillInjection と同じ組だけを止める
+    // ADR 0453 決定5: workspace のエントリの不正な宣言。registry は読めるまま、その組だけを止める(skillInjection と違い、面接室の木も)
     kind: "workspaceDeclaration",
     scope: "pair",
     prose: (value: string | null, reason: string): QuarantineProse => {
@@ -781,7 +781,7 @@ const TASK_STOPS: { [Kind in TaskStopKind]: (value: string) => TaskStop<Extract<
   },
   skillInjection: (value) => {
     const pair = parseAgentWorkspacePair(value);
-    return { scope: "pair", ...pair, by: { quarantine: "skillInjection", ...pair } };
+    return { scope: "injection_pair", ...pair, by: { quarantine: "skillInjection", ...pair } };
   },
   workspaceDeclaration: (value) => {
     const pair = parseAgentWorkspacePair(value);

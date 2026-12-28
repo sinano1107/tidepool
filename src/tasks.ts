@@ -2472,11 +2472,11 @@ function cancelTask(
 
 /** 資源の停止の1件(ADR 0137 決定6)。`by` はそれを立てた停止 —— 行を外す理由なので、無しには作れない(ADR 0543 決定1)。`scope` は止める範囲:
  *  その場所を開く task(と、その名前が待たせる最初の撮り)/ 最初の撮りを待つ task だけ(組の封じ込め、ADR 0373 決定13 追記)/ その agent の task /
- *  agent と workspace の組の task / その task だけ(取り分の停止が握るもの、ADR 0477 決定6)。Passed in because the dependency runs
+ *  agent と workspace の組の task / 注入が走る組の task(面接室の木を除く、ADR 0448 決定7・8)/ その task だけ(取り分の停止が握るもの、ADR 0477 決定6)。Passed in because the dependency runs
  *  quarantine.ts → this module, never back (ADR 0137 決定1). */
 export type TaskStop<By extends object = WaitedQuestion> = { by: By } & (
   | { scope: "workspace" | "first_capture" | "agent" | "task"; name: string }
-  | { scope: "pair"; agent: string; workspace: string }
+  | { scope: "pair" | "injection_pair"; agent: string; workspace: string }
 );
 
 export interface ResourceStopDefaults {
@@ -5851,14 +5851,16 @@ export function typeAwareDefaultAgentSql(table: string): string {
 function stoppingSql(taskRef: string, stop: string): string {
   const field = (name: string) => `json_extract(${stop}, '$.${name}')`;
   const agent = `COALESCE(${taskRef}.assignee, ${typeAwareDefaultAgentSql(taskRef)})`;
+  const pair = `${field("agent")} = ${agent} AND ${field("workspace")} = COALESCE(${derivedWorkspaceSql(taskRef)}, @defaultWorkspaceName)`;
   return `CASE ${field("scope")}
            WHEN 'workspace' THEN ${field("name")} IN (${openedPlaceNamesSql(taskRef, "stop")})
              OR (@defaultWorkspaceName IS NOT NULL AND ${firstCaptureWaitSql(taskRef, field("name"))})
            -- ADR 0373 決定13 追記: 組の封じ込めの停止も、最初の撮りを待つ task は Harness を問わず外す(ADR 0368 決定4 の組の線と違う)
            WHEN 'first_capture' THEN ${firstCaptureWaitSql(taskRef, field("name"))}
            -- ADR 0448 決定7・8: 注入は走る組だけを止め、面接室の根・受験者・監査は組に含めない。
-           WHEN 'pair' THEN ${field("agent")} = ${agent} AND ${field("workspace")} = COALESCE(${derivedWorkspaceSql(taskRef)}, @defaultWorkspaceName)
+           WHEN 'injection_pair' THEN ${pair}
              AND ${taskRef}.type <> 'interview' AND ${taskRef}.interview_target_id IS NULL AND NOT ${isAuditSql(`${taskRef}.id`)}
+           WHEN 'pair' THEN ${pair}
            WHEN 'agent' THEN ${field("name")} = ${agent}
            WHEN 'task' THEN ${field("name")} = ${taskRef}.id END`;
 }
