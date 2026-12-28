@@ -1,7 +1,8 @@
 import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Router } from "express";
 import { z } from "zod";
+import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
@@ -21,7 +22,8 @@ import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { editScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, githubWritesShownTo, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
-import { maintainerNames } from "./instruction-stop.js";
+import type { UntrustedLineage } from "./instruction-files.js";
+import { judgeDecomposedLineage, maintainerNames } from "./instruction-stop.js";
 import {
   ANCHOR_FIELDS,
   browseMemory,
@@ -60,12 +62,15 @@ import {
 } from "./memory.js";
 import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITION_RULE } from "./meta-review.js";
 import type { ProcessContainers } from "./process-container.js";
+import { callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface } from "./proxied-mcp.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
   type GitHubOperation,
   type Harness,
   isUnresolvableAgentError,
+  ownEntry,
+  type ProxiedServerDefinition,
   type RosterAgent,
 } from "./registry.js";
 import { requiredTextSchema } from "./required-text-schema.js";
@@ -94,6 +99,7 @@ import {
   getTask,
   type HistoryRow,
   HUMAN_ROSTER_AGENT,
+  inInterviewRoomTree,
   interviewFields,
   interviewTargets,
   isRca,
@@ -131,6 +137,7 @@ import {
   buildWorkspaceResolver,
   commitRoomCopy,
   completionTreeGateApplies,
+  lineageTipForChildren,
   prepareConflictHandoff,
   RoomCopyDeclarationError,
   RoomCopyGitlinkError,
@@ -274,6 +281,10 @@ export interface McpDeps {
   taskExecutionCandidates?: TaskExecutionCandidates;
   /** ADR 0331 決定8: 開いている Worker MCP の probe の id(`?probe=`)。Absent → probe の扉は閉じている。 */
   probeIds?: ReadonlySet<string>;
+  /** registry の代理サーバの定義(ADR 0327 決定4)。Absent → registry の無い盤面で、代理の扉は何も出さない。 */
+  proxiedServers?: () => Record<string, ProxiedServerDefinition>;
+  /** この盤面の上流の URL と資格情報(ADR 0327 決定4)。呼ぶたびに読み直す。Absent → どのサーバも未設定。 */
+  proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
 }
 
 type ActorDeps = Pick<McpDeps, "defaultAgentName" | "auditorName" | "interviewerName">;
@@ -436,20 +447,28 @@ function resolveAttributedTask(
   return { task };
 }
 
-/** The shape every agent verb shares: resolve attribution, run the domain verb, hand a DomainError back as a tool error. ADR 0442 決定3・4:
- *  every other throw is a failure the agent cannot fix, and this is the one place that reclaims the session for it — after any transaction of
- *  the verb has rolled back, once per session, with a failure question naming the verb `name`. */
-export async function runVerb<R>(
+/** The shape every Worker MCP verb shares: `runAttributed` around the domain verb, whose return value becomes the tool result. */
+export const runVerb = <R>(
   deps: McpDeps,
   attributedTaskId: string | null,
   name: string,
   verb: (task: Task) => Unstored<R> | Promise<Unstored<R>>,
-) {
+) => runAttributed(deps, attributedTaskId, name, async (task) => toolResult<unknown>(await verb(task)));
+
+/** Resolve attribution, run `respond`, hand a DomainError back as a tool error. ADR 0442 決定3・4: every other throw is a failure the agent
+ *  cannot fix, and this is the one place that reclaims the session for it — after any transaction of the call has rolled back, once per
+ *  session, with a failure question naming the call `name`. `respond` builds the tool result itself: the proxied MCP returns the upstream's. */
+async function runAttributed(
+  deps: McpDeps,
+  attributedTaskId: string | null,
+  name: string,
+  respond: (task: Task) => Promise<CallToolResult>,
+): Promise<CallToolResult> {
   const resolved = resolveAttributedTask(deps, attributedTaskId);
   if ("error" in resolved) return toolError(resolved.error);
   const sessionId = deps.slot.currentSessionId!;
   try {
-    return toolResult<unknown>(await verb(resolved.task));
+    return await respond(resolved.task);
   } catch (err) {
     return toolError((err instanceof DomainError ? err : reclaimUnfixable(deps, resolved.task, sessionId, name, err)).message);
   }
@@ -503,7 +522,7 @@ function forceReclaimOnWorkerTreeTimeout(deps: McpDeps, task: Task, workspace: R
 }
 
 /** ADR 0424 決定2・3: agent に直せない失敗は拒まず、盤面が見た失敗の文を載せた failure question を登録して session を回収する。呼ぶのは
- *  `runVerb` の1か所(ADR 0442 決定3)。資源の停止は登録しない —— 観測者は後始末で、解放する場所も後始末が自分で解く(ADR 0363 決定2)。
+ *  `runAttributed` の1か所(ADR 0442 決定3)。資源の停止は登録しない —— 観測者は後始末で、解放する場所も後始末が自分で解く(ADR 0363 決定2)。
  *  ADR 0477 決定3・6: 写しの上限超過だけは task の失敗でなく session の取り分の当たり —— 盤面の帳簿に載せて回収し、停止は exit の決定が立てる。 */
 function reclaimUnfixable(deps: McpDeps, task: Task, sessionId: number, verb: string, err: unknown): DomainError {
   if (err instanceof CopyOverLimitError && deps.containers) {
@@ -791,6 +810,18 @@ function assertChildrenKnown(deps: McpDeps, children: z.infer<ReturnType<typeof 
     assertAssigneeCanTake(deps, child.assignee, "work");
     assertReviewersKnown(deps.agentRegistered, child.review_by);
   }
+}
+
+/** ADR 0448 決定4 ④: 子が受け継ぐ系譜の信頼できない指示の file。decompose と redecompose が共有し、記録の transaction の前に呼ぶ(完了の門と同じ
+ *  理由、ADR 0424 決定2)。registry から消えた workspace は後始末が観測する(ADR 0363 決定2)。 */
+function untrustedLineageOf(deps: McpDeps, task: Task, children: z.infer<ReturnType<typeof decomposeChildrenSchema>>): UntrustedLineage | undefined {
+  if (inInterviewRoomTree(deps.db, task)) return undefined;
+  if (!children.some((child) => child.place_in_workspace === undefined && child.assignee !== HUMAN_ACTOR_ID)) return undefined;
+  const read = tryRead("workspaceDeclaration", () => taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)));
+  if (!read.ok || !read.value) return undefined;
+  const tip = lineageTipForChildren(deps.db, read.value, task);
+  if (tip === undefined) return undefined;
+  return judgeDecomposedLineage(deps.db, read.value.namedPlace, task, tip, () => maintainerNames(deps.agentAdmin?.list?.() ?? []), deps.defaultAgentName);
 }
 
 /** review の欄は、完了時レビューが立つ子にしか受け付けない(ADR 0111 追記8)。 */
@@ -1109,8 +1140,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         [false, (task) => {
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
+          const untrusted_lineage = untrustedLineageOf(deps, task, input.children);
           return (actorId, now) => {
-            const children = decomposeTask(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
+            const children = decomposeTask(deps.db, task, { ...input, untrusted_lineage }, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
         }],
@@ -1662,8 +1694,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         [false, (task) => {
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
+          const untrusted_lineage = untrustedLineageOf(deps, task, input.children);
           return (actorId, now) => {
-            const children = redecomposeStoppingResolver(deps.db, deps.stopSession, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
+            const children = redecomposeStoppingResolver(deps.db, deps.stopSession, task, { ...input, untrusted_lineage }, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
         }],
@@ -2457,4 +2490,43 @@ function probeServer(): McpServer {
   const server = new McpServer({ name: "tidepool", version: "0.0.0" }, { capabilities: { tools: {} } });
   server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [] }));
   return server;
+}
+
+/** この task の面に出る代理サーバ `server` の付与(無ければ undefined)。材料は呼ぶたびに読み直す(GitHub の verb と同じ床)。 */
+function proxiedGrant(deps: McpDeps, task: Task, server: string, endpoints: Record<string, ProxiedEndpoint>, profile: AuthorityProfile | undefined): ProxiedGrant | undefined {
+  const requested = deps.agentAdmin?.list?.().find((agent) => agent.name === attributedActorId(deps, task))?.mcp;
+  return proxiedMcpSurface(deps.db, task, { requested, profile, servers: deps.proxiedServers?.() ?? {}, endpoints }).find((grant) => grant.server === server);
+}
+
+/** 代理 MCP の扉(ADR 0327): `/<server>?task=<id>`。`tools/list` は上流の列を付与で絞り、`tools/call` は照合 → 記録 → 転送。帰属の門は
+ *  Worker MCP と同じ。 */
+export function createProxiedMcpRouter(deps: McpDeps): Router {
+  return createStatelessMcpRouter((req) => {
+    const name = String(req.params.server);
+    const taskId = typeof req.query.task === "string" ? req.query.task : null;
+    const server = new McpServer({ name, version: "0.0.0" }, { capabilities: { tools: {} } });
+    server.server.setRequestHandler(ListToolsRequestSchema, async (_request, { signal }) => {
+      const resolved = resolveAttributedTask(deps, taskId);
+      if ("error" in resolved) return { tools: [] };
+      const endpoints = deps.proxiedEndpoints?.() ?? {};
+      const grant = proxiedGrant(deps, resolved.task, name, endpoints, attributedProfile(deps, resolved.task));
+      if (!grant) return { tools: [] };
+      return { tools: (await listUpstreamTools(ownEntry(endpoints, name)!, signal)).filter((tool) => grant.tools.includes(tool.name)) };
+    });
+    server.server.setRequestHandler(CallToolRequestSchema, ({ params }, { signal }) =>
+      runAttributed(deps, taskId, `mcp__${name}__${params.name}`, async (task) => {
+        const endpoints = deps.proxiedEndpoints?.() ?? {};
+        const grant = proxiedGrant(deps, task, name, endpoints, attributedProfileOrQuarantine(deps, task));
+        if (!grant?.tools.includes(params.name)) throw new DomainError(`the tool ${JSON.stringify(params.name)} of the MCP server ${JSON.stringify(name)} is not granted to this session`);
+        return callUpstreamTool(
+          deps.db,
+          { taskId: task.id, sessionId: deps.slot.currentSessionId!, server: name, tool: params.name, args: params.arguments ?? {} },
+          ownEntry(endpoints, name)!,
+          deps.clock,
+          signal,
+        );
+      }),
+    );
+    return server;
+  }, "/:server");
 }

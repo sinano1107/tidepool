@@ -55,7 +55,7 @@ export function resolveExecutionAgent(
   const name = taskAssignee ?? defaultAgentName;
   const definition = ownEntry(registry.agents, name);
   if (!definition) throw new UnknownAgentError(name);
-  assertValidAgentDefinition(name, definition);
+  assertValidAgentDefinition(name, definition, registry.proxiedServers);
   // 組み込みが走らせる type は assignee の門と同じ線(ADR 0275 決定1 / ADR 0228 決定4): 名前ではなく
   // 解決の結果を見るので、shadow している間の work はここを通らない。扉の外で work が組み込みに落ちたら
   // 解決の失敗として agent 名の quarantine に乗せる。

@@ -18,7 +18,7 @@ import { shortRef } from "./git.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
-import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
+import { INSTRUCTION_STOP_POLICY, type InstructionStop, type PendingInstructionFiles, type UntrustedLineage } from "./instruction-files.js";
 import { classifyIssueTrust, commentRecords, type IssueExpansion, type IssueVersion, issueRecords, issueVersionOf } from "./issue-trust.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -372,6 +372,8 @@ export type PendingChildSpec = (
   assignee_from_lineage?: LineageCopy;
   /** Why the child needs a human's approval —— a recipient question raised for it, at decomposition or at approval, lists them (#4300). */
   approval_reasons?: string[];
+  /** ADR 0448 決定4 ④: the untrusted instruction files the child would have read —— approve accepts these versions. */
+  instruction_files?: PendingInstructionFiles;
   /** ADR 0459 決定5: 宛先を問う異議の修理。分解判断でなく元の異議の束に乗る付帯子。 */
   objection_repair?: { type: "work" | RepairType; opened_on_event_ids: number[] };
   /** ADR 0516 決定5: 宛先を問う CI 修理子。異議の修理と同じく付帯子として着地を待たせる。 */
@@ -408,6 +410,10 @@ export type TaskRow = Omit<
   question_issue_version: string | null;
   tier_id: number | null;
   review_tier_id: number | null;
+  /** 記録の列(ADR 0399 決定1 / ADR 0435 決定2)。読み手は行を直接読むので、`Task` / `BoardTask` へは写像で落とす。 */
+  declared_repo: string | null;
+  declared_commit: string | null;
+  head_repo: string | null;
   review_by: string | null;
   question_items: string | null;
   question_answer: string | null;
@@ -460,7 +466,9 @@ export function taskTierNamesSql(t: string): string {
   return `(SELECT name FROM tiers WHERE id = ${t}.tier_id) AS tier, (SELECT name FROM tiers WHERE id = ${t}.review_tier_id) AS review_tier`;
 }
 
-export function rowToTask({ tier_id: _tierId, review_tier_id: _reviewTierId, ...row }: TaskRow): Task {
+export function rowToTask({
+  tier_id: _tierId, review_tier_id: _reviewTierId, declared_repo: _declaredRepo, declared_commit: _declaredCommit, head_repo: _headRepo, ...row
+}: TaskRow): Task {
   return {
     ...fillContentPlaceholder(row),
     tree_context: parseJson<TreeContextField[]>(row.tree_context),
@@ -2362,6 +2370,9 @@ function hasOpenIssueVersionQuestion(db: Db, taskId: string): boolean {
     .get(taskId) !== undefined;
 }
 
+/** What "retry" does on a failure question unless the caller says otherwise. */
+export const TASK_BRANCH_RETRY = `"retry" picks this task up again at the queue head: a new worker session continues on its existing task branch, with the work in progress kept. `;
+
 /** The failure escalation: a question child in tidepool's own name (the agent
  *  could not self-report), with a standing "retry" option — answering it runs
  *  through the ordinary unblock-to-head path, same as any other escalation.
@@ -2372,8 +2383,8 @@ export function registerFailureQuestion(
   title: string,
   reason: string,
   now: Date,
-  /** What "retry" does, when the failure changes it (a kept task checkout, ADR 0356 決定2). `null`: a retry could only fail the same way, so `abandon` is the one option. */
-  retry: string | null = `"retry" picks this task up again at the queue head: a new worker session continues on its existing task branch, with the work in progress kept. `,
+  /** What "retry" does, when the failure changes it (a kept task checkout, ADR 0356 決定2). Also carries what the board knows about a retry's chances (ADR 0541 決定1). `null`: a retry could only fail the same way, so `abandon` is the one option. */
+  retry: string | null = TASK_BRANCH_RETRY,
   recommendation: "retry" | "abandon" = "retry",
 ): void {
   escalateTask(
@@ -3128,18 +3139,7 @@ export function answerQuestion(
         // actually carries risk beyond its parent — raises the parent's own
         // risk flag to match (upward propagation). A "reject" answer leaves it
         // unregistered.
-        if (answer === "approve") {
-          // #4300: 承認は承認の時点の registry で担当を照らし直す —— 写した名前にも明示した名前にも。通らなければ実体化せず、名前と門の文言で
-          // 宛先の question に倒す。fail-closed: 承認が消えた agent を名指す子を実体化してはならず、黙った既定への落下は ADR 0459 決定5 が禁じる
-          const { assignee, assignee_from_lineage: _copied, ...pending } = kind.pending_child;
-          const refusal = whyAssigneeRefused(registry, assignee, "work");
-          if (refusal === undefined) materializePendingChild(db, question, kind.pending_child, now, origin);
-          else {
-            const decision = pending.based_on_decision ?? question.based_on_decision!;
-            const reason = { name: assignee!, message: refusal, from_lineage: kind.pending_child.assignee_from_lineage !== undefined };
-            raiseRecipientQuestion(db, getTask(db, question.parent_id!)!, { ...pending, based_on_decision: decision }, reason, getRegistrant(db, question.id), now, origin);
-          }
-        }
+        if (answer === "approve") registerApprovedChild(db, question, kind.pending_child, registry, now, origin);
         unblockTarget = blockedParent();
         break;
       }
@@ -3230,10 +3230,46 @@ export function answerQuestion(
   return getTask(db, question.id)!;
 }
 
+/** #4300: 承認は承認の時点の registry で担当を照らし直す —— 写した名前にも明示した名前にも。通らなければ実体化せず、名前と門の文言で
+ *  宛先の question に倒す。fail-closed: 承認が消えた agent を名指す子を実体化してはならず、黙った既定への落下は ADR 0459 決定5 が禁じる。 */
+function registerApprovedChild(db: Db, question: Task, pendingChild: PendingChildSpec, registry: AssigneeDeps, now: Date, origin: EventOrigin): void {
+  const { assignee, assignee_from_lineage: copied, instruction_files: _files, ...pending } = pendingChild;
+  const refusal = whyAssigneeRefused(registry, assignee, "work");
+  if (refusal === undefined) {
+    materializePendingChild(db, question, pendingChild, now, origin);
+    return;
+  }
+  const decision = pending.based_on_decision ?? question.based_on_decision!;
+  const reason = { name: assignee!, message: refusal, from_lineage: copied !== undefined };
+  raiseRecipientQuestion(db, getTask(db, question.parent_id!)!, { ...pending, based_on_decision: decision }, reason, getRegistrant(db, question.id), now, origin);
+}
+
+/** ADR 0448 決定4 ④ / ADR 0454 決定3: `approving` の approve が信頼した版だけを待っていた承認 question も閉じ、その子を登録する。権限の外の理由も
+ *  持つ question は、その理由を人間がまだ見ていないので残す。版が全部信頼されたかは呼び手の `trusted` が答える。呼び手の回答の transaction の中で。 */
+export function registerChildrenOfTrustedInstructions(
+  db: Db,
+  approving: string,
+  trusted: (files: PendingInstructionFiles) => boolean,
+  registry: AssigneeDeps,
+  now: Date,
+  origin: EventOrigin,
+): void {
+  const ids = db.prepare(
+    "SELECT id FROM tasks WHERE type = 'question' AND status = 'todo' AND json_extract(question_pending_child, '$.instruction_files') IS NOT NULL ORDER BY rowid",
+  ).pluck().all() as string[];
+  for (const id of ids) {
+    const question = getTask(db, id)!;
+    const pending = question.question_pending_child!;
+    if (pending.approval_reasons!.length > 1 || !trusted(pending.instruction_files!)) continue;
+    registerApprovedChild(db, question, pending, registry, now, origin);
+    settleQuestionAsObserved(db, id, { kind: "instruction_stop_settled", reason: "approved", question_id: approving }, now);
+  }
+}
+
 /** 承認 question の approve と宛先の question の名前の答えが、保留中の子を人間名義で実体化する(issue #11)—— 子が親の risk を越えるときだけ
  *  親の risk を上げる(上方伝播)。 */
 function materializePendingChild(db: Db, question: Task, pendingChild: PendingChildSpec, now: Date, origin: EventOrigin): void {
-  const { workspace, based_on_decision, issue_ref, objection_repair, approval_reasons: _reasons, ...pending } = pendingChild;
+  const { workspace, based_on_decision, issue_ref, objection_repair, approval_reasons: _reasons, instruction_files: _files, ...pending } = pendingChild;
   const parent = getTask(db, question.parent_id!)!;
   if (objection_repair) {
     registerTask(db, { ...pending, ...objection_repair, parent_id: parent.id }, now, HUMAN_ACTOR_ID, origin);
@@ -4386,6 +4422,7 @@ export function assigneeNeedsApproval(
 const PENDING_CHILD_OPTIONS = ["approve", "reject"] as const;
 
 const CHILD_RISK_APPROVAL_REASON = "carries risk beyond the parent's declared risk";
+const UNTRUSTED_INSTRUCTIONS_REASON = "would read instruction files that no trusted writer wrote";
 
 /** ADR 0459 決定1: 盤面が写した human で review の欄が効かなくなる拒否は、誰も書いていない assignee を写した由来とともに言う。 */
 function assertReviewFieldsTakeEffectWithCopy(
@@ -4505,6 +4542,7 @@ function registerChildApproval(
   actorId: string,
   now: Date,
   origin: EventOrigin,
+  section?: string,
 ): Task {
   const action = pending.workspace === undefined ? "child registration" : "root placement";
   const { title: childTitle, context } = pendingChildText(pending);
@@ -4512,7 +4550,7 @@ function registerChildApproval(
   return registerTask(db, {
     type: "question",
     title,
-    purpose: `"${childTitle}" ${reasons.join("; ")} — ${actorId} needs approval to register it. ${context}`,
+    purpose: `"${childTitle}" ${reasons.join("; ")} — ${actorId} needs approval to register it. ${context}${section === undefined ? "" : `\n\n${section}`}`,
     completion_criteria: `a human approves or rejects the ${action}`,
     parent_id: parent.id,
     question: [{ title, options: [...PENDING_CHILD_OPTIONS], recommendation: "approve" }],
@@ -4525,6 +4563,8 @@ interface DecomposeInput {
   reason: string;
   /** `assignee_from_lineage` is board-internal: decomposeTask writes it with the copied name (ADR 0459 決定1). */
   children: (ChildSpec & { place_in_workspace?: string; assignee_from_lineage?: LineageCopy })[];
+  /** ADR 0448 決定4 ④: board-internal —— the worker's verbs judge the lineage before the transaction. */
+  untrusted_lineage?: UntrustedLineage;
 }
 
 /** Decomposition: one decision splits the remaining work into child tasks.
@@ -4627,9 +4667,13 @@ export function decomposeTask(
         raiseRecipientQuestion(db, parent, pending, recipientReason, actorId, now, origin);
         continue;
       }
+      // ADR 0448 決定4 ④: 別の workspace への配置は系譜を継がない。上の宛先の question の子は担当が未定なので、答えの後の spawn の線が判じる
+      const lineage = place_in_workspace === undefined && input.untrusted_lineage?.stops(child.assignee) ? input.untrusted_lineage : undefined;
+      if (lineage) reasons.push(UNTRUSTED_INSTRUCTIONS_REASON);
       // ADR 0372 決定1: 省略した workspace は空のままにし、pickup 前の親の Edit や既定の差し替えを反映する
       if (reasons.length > 0) {
-        registerChildApproval(db, parent, { ...child, workspace: place_in_workspace, based_on_decision: decisionId }, reasons, actorId, now, origin);
+        const pending = { ...child, workspace: place_in_workspace, based_on_decision: decisionId, ...(lineage && { instruction_files: lineage.files }) };
+        registerChildApproval(db, parent, pending, reasons, actorId, now, origin, lineage?.section);
         continue;
       }
       children.push(
@@ -6355,7 +6399,7 @@ function boardRows(
 
 /** 提案の段は id で持つので、外へ見せる前にいまの名前へ引く(issue #1436)。 */
 function toBoardTask(db: Db, {
-  tier_id: _tierId, review_tier_id: _reviewTierId, interview_waiting,
+  tier_id: _tierId, review_tier_id: _reviewTierId, declared_repo: _declaredRepo, declared_commit: _declaredCommit, head_repo: _headRepo, interview_waiting,
   completion_report: _completionReport, tree_context: _treeContext, instruction_files_reverted_by_board: _reverted, pr_body: _prBody, ...row
 }: BoardRow) {
   const proposal = parseJson<QuestionProposal>(row.question_proposal);

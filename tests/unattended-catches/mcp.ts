@@ -4,7 +4,7 @@ export default [
   { fn: "attributedProfileOrQuarantine", sites: ["catch reads isUnresolvableAgentError; rethrows"], kind: "agentVerb", reason: "the verbs that delegate and the GitHub verbs, whose agent the registry cannot resolve (ADR 0224); the pickup and the listing read the profile through `attributedProfile`" },
   { fn: "hasRosterSection", sites: ["catch folds"], kind: "agentVerb", reason: "the listing of the tools" },
   { fn: "hasMemorySection", sites: ["catch folds"], kind: "agentVerb", reason: "the listing of the tools" },
-  { fn: "runVerb", sites: ["catch reads reclaimUnfixable; folds"], kind: "agentVerb", reason: "the shared body of the verbs, the one place that reclaims a session for a failure its worker cannot fix (ADR 0442 決定3)" },
+  { fn: "runAttributed", sites: ["catch reads reclaimUnfixable; folds"], kind: "agentVerb", reason: "the shared body of the verbs and of a proxied MCP call, the one place that reclaims a session for a failure its worker cannot fix (ADR 0442 決定3)" },
   { fn: "completionGatedPlace", sites: ["catch reads CheckoutUnreadableError, WorkerTreeGitTimeoutError, WorktreeStatusError; rethrows"], kind: "agentVerb", reason: "the completion gate of the final verbs" },
   { fn: "reclaimUnfixable", sites: ["read CopyOverLimitError"], kind: "agentVerb", reason: "where a verb sends a failure its worker cannot fix (ADR 0424 決定2)" },
   { fn: "runCommitMemoryWrite", sites: ["catch reads CheckoutUnreadableError, WorkerTreeGitTimeoutError; rethrows"], kind: "agentVerb", reason: "the verbs that write memory citing the task's commits" },

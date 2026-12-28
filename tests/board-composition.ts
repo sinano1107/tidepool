@@ -29,6 +29,7 @@ export function composition(): BoardComposition {
     codexOnPath: false,
     githubAuth: undefined,
     githubTokenFile: undefined,
+    proxiedEndpoints: () => ({}),
     vapid: undefined,
     translationClient: () => new FakeTranslationClient(),
     cliAuthExpiresAt: undefined,

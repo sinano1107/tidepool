@@ -14,7 +14,9 @@ import {
   type InstructionWrite,
   instructionFileChanges,
   type PassedApproval,
+  type PendingInstructionFiles,
   type ReviewInstructionPlan,
+  type UntrustedLineage,
   untrustedInstructionEntries,
 } from "./instruction-files.js";
 import { exactProtectedBranchRef, taskIdOfBranch } from "./pickup-predicates.js";
@@ -422,6 +424,45 @@ const dirOf = (path: string) => JSON.stringify(path.includes("/") ? `${path.slic
 const byWriter = ({ writer, commit, author }: InstructionEntry) =>
   `by ${writer.kind === "task" ? `task ${writer.id}` : writer.kind === "human" ? "a human" : "the board"} in commit ${commit} (git author ${JSON.stringify(author)})`;
 
+/** 承認 question が見せる変更(path・書いた task・commit・差分と、移動)と、その記録。 */
+function describeChanges(place: Place, { base, tip, untrusted }: { base: string; tip: string; untrusted: InstructionEntry[] }): { text: string; record: PendingInstructionFiles } {
+  const moves = movesOf(untrusted);
+  const moved = new Set(moves.flatMap(({ from, to }) => [from.path, to.path]));
+  // shortcut: 差分は文字数で切る —— 切れた question で判断できない例が出たら差分の読み口を足す
+  const diff = boardGit(place.path, "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, tip, "--", ...untrusted.map(({ path }) => path));
+  const lines = [
+    ...untrusted.filter(({ path }) => !moved.has(path)).map((e) => `- ${JSON.stringify(e.path)}: ${e.version === null ? "deleted" : "changed"} ${byWriter(e)}`),
+    ...moves.map(({ from, to }) => `- moved (content unchanged): ${JSON.stringify(from.path)} -> ${JSON.stringify(to.path)}, from ${dirOf(from.path)} to ${dirOf(to.path)}, ${byWriter(to)}${from.commit === to.commit ? "" : `. Removal ${byWriter(from)}.`}`),
+  ];
+  return {
+    text: `${lines.join("\n")}\n\n` + "```diff\n" + (diff.length > DIFF_LIMIT ? `${diff.slice(0, DIFF_LIMIT)}\n… (diff truncated)` : diff) + "\n```",
+    record: {
+      workspace: place.name,
+      tip,
+      base,
+      entries: untrusted.map(({ path, version, commit }) => ({ path, version, commit })),
+      moves: moves.map(({ from, to }) => ({ from: from.path, to: to.path })),
+    },
+  };
+}
+
+/** ④の判定(ADR 0448 決定4): 子が受け継ぐ系譜の `tip` に、保守役でない agent にとって信頼できない指示の file があるか。書き手の判定と信頼の記録は
+ *  spawn の線と同じ読み口(ADR 0454 決定2)で、保守役の門の記録は数えない。当たりが無ければ registry を読まない。 */
+export function judgeDecomposedLineage(db: Db, place: Place, task: Task, tip: string, maintainers: () => ReadonlySet<string>, defaultAgentName: string): UntrustedLineage | undefined {
+  let names: ReadonlySet<string> = new Set();
+  const judged = judgeOwnInstructionChanges(db, place, task, "", judgedTip(place, exactProtectedBranchRef(place), tip), () => (names = maintainers()), false);
+  if (judged.untrusted.length === 0) return undefined;
+  const { text, record } = describeChanges(place, judged);
+  return {
+    files: record,
+    section:
+      `Its checkout would start from ${tip}, which carries instruction files that no trusted writer wrote. Agents read these files as instructions, ` +
+      `and only an instruction maintainer may change them.\n\n${text}\n\n` +
+      '"approve" also accepts these versions in this workspace. "reject" returns the parent to planning, told which instruction maintainers it can assign instead.',
+    stops: (assignee) => assignee !== HUMAN_ACTOR_ID && !names.has(assignee ?? defaultAgentName),
+  };
+}
+
 /** 承認 question を止めた task の下に立て、task を承認待ちで止める(ADR 0448 決定4 / ADR 0002 の形)。①は完了の門、②③は spawn の線 ——
  *  ③は failure question と同じ held を持ち、rework は分解の判断ごとの abandon。呼び手の transaction の中で。 */
 export function raiseInstructionStop(
@@ -434,18 +475,11 @@ export function raiseInstructionStop(
   now: Date,
 ): Task {
   const policy = INSTRUCTION_STOP_POLICY[raisedAt];
-  const { base, tip, untrusted } = judged;
-  const moves = movesOf(untrusted);
-  const moved = new Set(moves.flatMap(({ from, to }) => [from.path, to.path]));
-  // shortcut: 差分は文字数で切る —— 切れた question で判断できない例が出たら差分の読み口を足す
-  const diff = boardGit(place.path, "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, tip, "--", ...untrusted.map(({ path }) => path));
+  const { tip } = judged;
+  const { text, record } = describeChanges(place, judged);
   // ADR 0448 決定4: ③と移動を含む止まりには「戻して進める」を出さない(戻す対象が task のブランチに無い / 中途半端な状態を作る)
-  const revertable = moves.length === 0 && policy.revertable;
+  const revertable = record.moves.length === 0 && policy.revertable;
   const options = revertable ? [...INSTRUCTION_APPROVAL_OPTIONS] : INSTRUCTION_APPROVAL_OPTIONS.filter((option) => option !== "revert and continue");
-  const lines = [
-    ...untrusted.filter(({ path }) => !moved.has(path)).map((e) => `- ${JSON.stringify(e.path)}: ${e.version === null ? "deleted" : "changed"} ${byWriter(e)}`),
-    ...moves.map(({ from, to }) => `- moved (content unchanged): ${JSON.stringify(from.path)} -> ${JSON.stringify(to.path)}, from ${dirOf(from.path)} to ${dirOf(to.path)}, ${byWriter(to)}${from.commit === to.commit ? "" : `. Removal ${byWriter(from)}.`}`),
-  ];
   const proceeds = policy.completes ? "completes the task" : "starts the task";
   const situation = raisedAt === "completion_gate"
     ? `Task ${task.id} "${task.title}" changed instruction files on its branch (tip ${tip}). Agents read these files as instructions, and only an ` +
@@ -461,11 +495,7 @@ export function raiseInstructionStop(
   const stop: InstructionStop = {
     raised_at: raisedAt,
     task_id: task.id,
-    workspace: place.name,
-    tip,
-    base,
-    entries: untrusted.map(({ path, version, commit }) => ({ path, version, commit })),
-    moves: moves.map(({ from, to }) => ({ from: from.path, to: to.path })),
+    ...record,
     ...(completionRecords && { completion_records: completionRecords }),
   };
   return escalateTask(
@@ -473,8 +503,7 @@ export function raiseInstructionStop(
     task,
     {
       context:
-        `${situation}\n\n${lines.join("\n")}\n\n` +
-        "```diff\n" + (diff.length > DIFF_LIMIT ? `${diff.slice(0, DIFF_LIMIT)}\n… (diff truncated)` : diff) + "\n```\n\n" +
+        `${situation}\n\n${text}\n\n` +
         `"approve" accepts these versions in this workspace and ${proceeds}. ` +
         (revertable ? `"revert and continue" makes the board commit the last trusted versions back onto the task branch and ${proceeds}. ` : "") +
         rework,
@@ -515,7 +544,7 @@ export function lastTrustedVersions(db: Db, place: Place, stop: Pick<Instruction
 }
 
 /** 「rework」の文の共通の形(ADR 0448 決定4): 盤面の文 → path の列 → 理由と目的の言い直し → 人間の comment の逐語。 */
-function reworkText(stop: InstructionStop, lead: string, tail: string, comment: string | undefined): string {
+function reworkText(stop: Pick<InstructionStop, "entries" | "moves">, lead: string, tail: string, comment: string | undefined): string {
   const paths = [...new Set([...stop.entries.map(({ path }) => path), ...stop.moves.flatMap(({ from, to }) => [from, to])])];
   const text =
     `${lead}:\n${paths.map((path) => `- ${JSON.stringify(path)}`).join("\n")}\n\n` +
@@ -544,6 +573,17 @@ export function instructionReassignText(stop: InstructionStop, stopped: Pick<Tas
     stop,
     `A human answered "rework" to the board's question about instruction files that your child task ${stopped.id} "${stopped.title}" would have read. ` +
       "They were changed on an ancestor's branch and no trusted writer wrote them, so the board abandoned that decomposition decision and returned you to planning",
+    `${REWORK_REASSIGN}\n${maintainers}`,
+    comment,
+  );
+}
+
+/** ④の「reject」で分解した親の次の session に注入する盤面の文(ADR 0448 決定4)。 */
+export function instructionRejectedChildText(files: PendingInstructionFiles, childTitle: string, maintainers: string, comment: string | undefined): string {
+  return reworkText(
+    files,
+    `A human answered "reject", so the board did not register the child "${childTitle}" and returned you to planning. That child would have read these ` +
+      "instruction files from the branch it would start from, and no trusted writer wrote them",
     `${REWORK_REASSIGN}\n${maintainers}`,
     comment,
   );
@@ -584,6 +624,12 @@ export function* settledInstructionStops(db: Db, place: Place, approved: readonl
     if (!tip.ok) console.error(`[instruction-stop] could not read task/${stop.task_id}; its question ${question.id} stays open:`, tip.reason);
     else if (tip.value) yield { question, stop, tip: tip.value };
   }
+}
+
+/** ④の版がどれも信頼の記録にあるか。子の spawn の線と同じく、保守役の門の記録は数えない(ADR 0448 決定3)。 */
+export function pendingInstructionsTrusted(db: Db, { workspace, entries }: PendingInstructionFiles): boolean {
+  const trusted = trustRowAt(db, workspace);
+  return entries.every((entry) => trusted(entry) !== undefined);
 }
 
 /** ADR 0448 決定1・4 / ADR 0454 決定3: 中断した伝播は承認の記録から拾い、今の tip は次の pickup・完了の門で検査する。 */
