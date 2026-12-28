@@ -214,10 +214,11 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
   });
 
   // 人間の扉が mcp: を編集するのは #2714 —— それまで編集は保存側の付与を持ち越し、成立しない付与は書き直しで落とす
-  it("description の編集は mcp の付与を持ち越し、定義の無いサーバの付与だけを落とす", async () => {
+  it("description の編集は mcp の付与を持ち越し、定義の無いサーバと * の付与だけを落とす", async () => {
     const registryDir = await makeMainRegistry({
       "proxied-servers/blender.yaml": "operator: self\ntools: {}\n",
-      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider: anthropic\nskills:\n  - '*'\ndescription: d\nmcp:\n  blender:\n    - render\n  gone:\n    - lookup\n---\np\n",
+      "proxied-servers/docs.yaml": "operator: self\ntools: {}\n",
+      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider: anthropic\nskills:\n  - '*'\ndescription: d\nmcp:\n  blender:\n    - render\n  gone:\n    - lookup\n  docs: '*'\n---\np\n",
     });
 
     await updateAgent(
@@ -225,7 +226,8 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
       { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
-    expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ description: "d2", mcp: { blender: ["render"] } });
+    const { description, mcp } = loadRegistry(registryDir, "purely-local").agents.crab!;
+    expect({ description, mcp }).toEqual({ description: "d2", mcp: { blender: ["render"] } });
     expect(git(registryDir, "show", "main:agents/crab.md")).not.toContain("gone");
   });
 

@@ -231,6 +231,12 @@ export function normalizeProviders(provider: string | readonly string[] | null |
   return typeof provider === "string" ? [provider] : provider;
 }
 
+/** `mcp:` の綴りを server 名 → tool 名の列へ畳む。tool を言わないサーバ名は `*` の付与として読み、門に拒ませる(空の列にすると黙って消える)。 */
+function normalizeMcpGrants(mcp: string | string[] | Record<string, string | string[]>): Record<string, string[]> {
+  if (typeof mcp === "string" || Array.isArray(mcp)) return Object.fromEntries([mcp].flat().map((server) => [server, ["*"]]));
+  return Object.fromEntries(Object.entries(mcp).map(([server, tools]) => [server, [tools].flat()]));
+}
+
 /** The local execution harness selected by a canonical Provider route (ADR
  *  0098). This is board-owned routing state, never registry frontmatter. */
 export type Harness = "claude-code" | "codex";
@@ -696,7 +702,8 @@ const agentFrontmatterSchema = z.looseObject({
   unlock_skills: z.array(z.string()).optional(),
   instruction_maintainer: z.boolean().optional(),
   github_operations: z.array(z.string()).optional(),
-  mcp: z.record(z.string(), z.array(z.string())).optional(),
+  // 列の代わりに書いた値(`mcp: "*"`、`blender: "*"`)も受ける —— ここで倒すと registry 全体が止まる。拒むのは門(ADR 0097 決定3)
+  mcp: z.union([z.string(), z.array(z.string()), z.record(z.string(), z.union([z.string(), z.array(z.string())]))]).optional(),
 });
 
 /** ADR 0020: the branch the board reads the registry from is a code constant,
@@ -911,7 +918,7 @@ function parseAgentFile(name: string, raw: string): AgentDefinition {
     ...(meta.unlock_skills?.length && { unlockSkills: meta.unlock_skills }),
     ...(meta.instruction_maintainer === true && { instructionMaintainer: true as const }),
     ...(meta.github_operations?.length && { githubOperations: meta.github_operations }),
-    ...(meta.mcp && { mcp: meta.mcp }),
+    ...(meta.mcp !== undefined && { mcp: normalizeMcpGrants(meta.mcp) }),
     systemPrompt: body.trim(),
   };
   assertAllowedSkillReferences(name, definition);

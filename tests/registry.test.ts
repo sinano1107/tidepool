@@ -237,6 +237,10 @@ describe("loadRegistry", () => {
     ["サーバ名の *", '  "*":\n    - render', 'server "*"'],
     ["予約名 tidepool", "  tidepool:\n    - complete_task", 'the reserved server name "tidepool"'],
     ["定義の無いサーバ名", "  blendr:\n    - render", 'server "blendr", which has no definition'],
+    ["列でなく値で書いた tool 名の *", '  blender: "*"', 'mcp lists tool "*" of server "blender"'],
+    ["値だけの *", '  "*"', 'server "*"'],
+    ["サーバ名の列に書いた *", '  - "*"', 'server "*"'],
+    ["tool を言わないサーバ名", "  blender", 'mcp lists tool "*" of server "blender"'],
   ])("mcp: の%sを、読み込みは倒さず門が見る", async (_, grant, refusal) => {
     const dir = await makeRegistry({
       "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n",
@@ -248,6 +252,7 @@ describe("loadRegistry", () => {
     else {
       expect(resolve).toThrow(InvalidAgentDefinitionError);
       expect(resolve).toThrow(refusal);
+      expect(resolveExecutionAgent(registry, "deckhand", null, "work").definition.name).toBe("deckhand");
     }
   });
 

@@ -1,15 +1,18 @@
 import { writeFileSync } from "node:fs";
+import { createServer, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
-import { type ProxiedMcpInputs, proxiedMcpSurface, readProxiedEndpoints } from "../src/proxied-mcp.js";
+import { DomainError } from "../src/domain-error.js";
+import { callUpstreamTool, listUpstreamTools, type ProxiedMcpInputs, proxiedMcpCalls, proxiedMcpSurface, readProxiedEndpoints } from "../src/proxied-mcp.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { registerTask } from "../src/tasks.js";
 import { HUMAN_WEBUI } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
-// 代理 MCP の純粋な計算: 面(付与 ∩ 上限)と、盤面の家の設定の読み。役ごとの上限の値は role.test.ts、付与の文法は registry.test.ts、
-// 配線と転送は proxied-mcp.test.ts が言う。
+// 代理 MCP の計算と上流とのやり取り: 面(付与 ∩ 上限)、盤面の家の設定の読み、上流の失敗の読み分け。役ごとの上限の値は role.test.ts、
+// 付与の文法は registry.test.ts、配線と届いた転送は proxied-mcp.test.ts が言う。
 const WIDE: AuthorityProfile = { name: "wide", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "workspace_or_host_write" };
 const CLASSES = { look: "read", note: "external_append", edit: "external_write", save: "workspace_or_host_write" } as const;
 
@@ -95,4 +98,141 @@ it.each([
   expect(logged).toContain(reason);
   expect(logged).not.toContain("SECRET");
   error.mockRestore();
+});
+
+let upstream: Server | undefined;
+afterEach(async () => {
+  upstream?.closeAllConnections();
+  await new Promise((resolve) => (upstream ? upstream.close(resolve) : resolve(undefined)));
+  upstream = undefined;
+});
+
+const RESULT = { content: [{ type: "text", text: "done" }] };
+/** SSE の header を送り、`text` を流したまま開けておく。 */
+function stream(res: ServerResponse, text = ": waiting\n\n") {
+  res.writeHead(200, { "content-type": "text/event-stream" }).write(text);
+  return res;
+}
+const drop = (res: ServerResponse) => void setTimeout(() => res.destroy(), 20);
+const event = (id: unknown, reply: object) => `data: ${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n\n`;
+const PRIMING = "id: 7\nretry: 10\ndata:\n\n";
+
+/** 初期化だけ済ませ、その後の要求への応答は `answer` が、GET への応答は `onGet` が決める上流。 */
+async function upstreamThat(
+  answer: (res: ServerResponse, id: unknown, authorization: string | undefined) => void,
+  onGet: (res: ServerResponse, lastEventId: string | undefined) => void = (res) => res.writeHead(405).end(),
+) {
+  upstream = createServer(async (req, res) => {
+    if (req.method !== "POST") return onGet(res, req.headers["last-event-id"] as string | undefined);
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { id, method, params } = JSON.parse(body);
+    if (id === undefined) return void res.writeHead(202).end();
+    if (method !== "initialize") return answer(res, id, req.headers.authorization);
+    const result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } };
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+  });
+  await new Promise<void>((resolve) => upstream!.listen(0, "127.0.0.1", resolve));
+  return `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/blender`;
+}
+
+/** 呼び出し1回と、その記録の行。 */
+function calling(url: string, token?: string) {
+  const db = openDb(":memory:");
+  const { id: taskId } = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, new Date(0), ...HUMAN_WEBUI);
+  const call = () => callUpstreamTool(db, { taskId, sessionId: 1, server: "blender", tool: "render", args: {} }, { url, token }, new Date(0), new AbortController().signal);
+  return { db, call, row: () => proxiedMcpCalls(db, taskId)[0]! };
+}
+const listing = (url: string, token?: string) => listUpstreamTools({ url, token }, new AbortController().signal);
+const errorOf = (promise: Promise<unknown>) => promise.then(() => undefined, (err: unknown) => err as Error);
+
+/** 失敗した呼び出しの、worker に返る文と記録の文。 */
+async function failedCall(url: string, token?: string) {
+  const { call, row } = calling(url, token);
+  const err = await errorOf(call());
+  expect(err).toBeInstanceOf(DomainError);
+  expect(row().response).toBeNull();
+  return { message: err!.message, failure: row().failure };
+}
+
+it.each<[string, (res: ServerResponse) => void]>([
+  ["切れた", (res) => drop(stream(res))],
+  ["応答の途中で切れた", (res) => drop(stream(res, 'data: {"jsonrpc":"2.0",'))],
+  ["応答の無いまま閉じた", (res) => void setTimeout(() => stream(res).end(), 20)],
+  ["本文の無い 202 で終わった", (res) => void res.writeHead(202).end()],
+  ["event id を渡して切れ、再開を断った", (res) => drop(stream(res, PRIMING))],
+])("応答の stream が%s上流は、呼び出しも tools/list もすぐ失敗し、行に理由が残る", async (_, answer) => {
+  const url = await upstreamThat(answer);
+  const { message, failure } = await failedCall(url);
+  expect(failure).toContain("the response stream ended before a reply");
+  expect(message).toContain(failure);
+  await expect(listing(url)).rejects.toThrow("the response stream ended before a reply");
+});
+
+it("event id のある stream は再開し、応答が届けば成功し、応答の無いまま終われば失敗する", async () => {
+  let id: unknown;
+  let replies = true;
+  const url = await upstreamThat(
+    (res, requestId) => {
+      id = requestId;
+      stream(res, PRIMING).end();
+    },
+    (res, lastEventId) => void (lastEventId === "7" ? stream(res).end(replies ? event(id, { result: RESULT }) : "") : res.writeHead(405).end()),
+  );
+  expect(await calling(url).call()).toEqual(RESULT);
+  replies = false;
+  expect((await failedCall(url)).failure).toContain("the response stream ended before a reply");
+});
+
+it.each<[string, (res: ServerResponse) => void]>([
+  ["断る", (res) => void res.writeHead(500).end()],
+  ["切る", (res) => drop(stream(res))],
+])("初期化の後の任意の GET を%s上流でも、待たせた呼び出しは応答を返す", async (_, onGet) => {
+  const url = await upstreamThat((res, id) => {
+    stream(res);
+    setTimeout(() => res.end(event(id, { result: RESULT })), 200);
+  }, onGet);
+  const { call, row } = calling(url);
+  expect(await call()).toEqual(RESULT);
+  expect(row()).toMatchObject({ response: RESULT, failure: null });
+});
+
+it("上流が答えた error は、答えが無かったとは言わずに中身を伝える", async () => {
+  const url = await upstreamThat((res, id) => void stream(res).end(event(id, { error: { code: -32602, message: "frame must be a number" } })));
+  const { message, failure } = await failedCall(url);
+  expect(failure).toContain("frame must be a number");
+  expect(message).toContain('"blender" failed: ');
+  expect(message).toContain("frame must be a number");
+  expect(message).not.toMatch(/did not answer|before a reply/);
+});
+
+it("届かない上流の失敗は、接続できない理由を言う", async () => {
+  const url = await upstreamThat(() => {});
+  await new Promise((resolve) => upstream!.close(resolve));
+  upstream = undefined;
+  const { message, failure } = await failedCall(url);
+  expect(message).toContain("ECONNREFUSED");
+  expect(failure).toContain("ECONNREFUSED");
+});
+
+it.each([
+  ["上流が写し返した", "upstream-secret"],
+  ["header に書けない", "upstream-secret\nsecond-line"],
+])("%s資格情報は、失敗の文に出ない", async (_, token) => {
+  const url = await upstreamThat((res, _id, authorization) => void res.writeHead(403).end(`bad header: ${authorization}`));
+  const { message, failure } = await failedCall(url, token);
+  for (const text of [message, failure, (await errorOf(listing(url, token)))!.message]) {
+    expect(text).toContain("[credential]");
+    expect(text).not.toContain("upstream-secret");
+  }
+});
+
+// ADR 0442 決定3: DomainError でない throw は runner が session を回収する
+it("上流が答えた後の、応答の記録の失敗は、上流の失敗にしない", async () => {
+  const { db, call, row } = calling(await upstreamThat((res, id) => void stream(res).end(event(id, { result: RESULT }))));
+  db.exec("CREATE TRIGGER response_unwritable BEFORE UPDATE OF response ON proxied_mcp_calls BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  const err = await errorOf(call());
+  expect(err).not.toBeInstanceOf(DomainError);
+  expect(err!.message).toBe("disk full");
+  expect(row()).toMatchObject({ response: null, failure: null });
 });

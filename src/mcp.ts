@@ -440,9 +440,7 @@ function resolveAttributedTask(
   return { task };
 }
 
-/** The shape every agent verb shares: resolve attribution, run the domain verb, hand a DomainError back as a tool error. ADR 0442 決定3・4:
- *  every other throw is a failure the agent cannot fix, and this is the one place that reclaims the session for it — after any transaction of
- *  the verb has rolled back, once per session, with a failure question naming the verb `name`. */
+/** The shape every Worker MCP verb shares: `runAttributed` around the domain verb, whose return value becomes the tool result. */
 export const runVerb = <R>(
   deps: McpDeps,
   attributedTaskId: string | null,
@@ -450,7 +448,9 @@ export const runVerb = <R>(
   verb: (task: Task) => Unstored<R> | Promise<Unstored<R>>,
 ) => runAttributed(deps, attributedTaskId, name, async (task) => toolResult<unknown>(await verb(task)));
 
-/** `runVerb` の、応答を自分で組む形 —— 代理 MCP は上流の応答をそのまま返す。 */
+/** Resolve attribution, run `respond`, hand a DomainError back as a tool error. ADR 0442 決定3・4: every other throw is a failure the agent
+ *  cannot fix, and this is the one place that reclaims the session for it — after any transaction of the call has rolled back, once per
+ *  session, with a failure question naming the call `name`. `respond` builds the tool result itself: the proxied MCP returns the upstream's. */
 async function runAttributed(
   deps: McpDeps,
   attributedTaskId: string | null,
@@ -515,7 +515,7 @@ function forceReclaimOnWorkerTreeTimeout(deps: McpDeps, task: Task, workspace: R
 }
 
 /** ADR 0424 決定2・3: agent に直せない失敗は拒まず、盤面が見た失敗の文を載せた failure question を登録して session を回収する。呼ぶのは
- *  `runVerb` の1か所(ADR 0442 決定3)。資源の停止は登録しない —— 観測者は後始末で、解放する場所も後始末が自分で解く(ADR 0363 決定2)。
+ *  `runAttributed` の1か所(ADR 0442 決定3)。資源の停止は登録しない —— 観測者は後始末で、解放する場所も後始末が自分で解く(ADR 0363 決定2)。
  *  ADR 0477 決定3・6: 写しの上限超過だけは task の失敗でなく session の取り分の当たり —— 盤面の帳簿に載せて回収し、停止は exit の決定が立てる。 */
 function reclaimUnfixable(deps: McpDeps, task: Task, sessionId: number, verb: string, err: unknown): DomainError {
   if (err instanceof CopyOverLimitError && deps.containers) {

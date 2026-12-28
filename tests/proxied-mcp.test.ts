@@ -30,7 +30,7 @@ async function startUpstream() {
   upstream = createServer(async (req, res) => {
     if (req.method !== "POST") return void res.writeHead(405).end();
     let body = "";
-    for await (const chunk of req) body += chunk;
+    for await (const chunk of req.setEncoding("utf8")) body += chunk;
     const { id, method, params } = JSON.parse(body);
     received.push({ method, params, authorization: req.headers.authorization });
     if (id === undefined) return void res.writeHead(202).end();
@@ -103,6 +103,18 @@ it("転送した呼び出しは1回1行で、task・spawn・server・tool・引�
 
   const row = { task_id: task.id, spawn_id: spawn, server: "blender", tool: "render", response: RESULT, failure: null };
   expect(await recorded(task.id)).toEqual([expect.objectContaining({ ...row, arguments: { frame: 3 } }), expect.objectContaining({ ...row, arguments: { frame: 4 } })]);
+});
+
+it("100 KB を大きく超える引数も、そのまま上流に届き、全文が記録される", async () => {
+  const fake = await startUpstream();
+  const task = await runningTask({ url: fake.url });
+  const client = await proxiedClient(task.id);
+  const args = { script: "描画".repeat(500_000) };
+  expect(await client.callTool({ name: "render", arguments: args })).toEqual(RESULT);
+  await client.close();
+
+  expect(fake.calls().map(({ params }) => params.arguments)).toEqual([args]);
+  expect((await recorded(task.id)).map((row: { arguments: unknown }) => row.arguments)).toEqual([args]);
 });
 
 it("届かない上流の呼び出しは理由つきの tool の失敗になり、応答の無い行が残り、session は続く", async () => {

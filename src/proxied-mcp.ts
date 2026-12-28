@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { ReadableStream } from "node:stream/web";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import { type CallToolResult, ErrorCode, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { BoardHomePlaces } from "./board-home.js";
@@ -95,14 +96,94 @@ export const proxiedMcpUrl = (mcpUrl: string, server: string, taskId: string): s
 /** setTimeout が取れる最大。上限は置かない(#2712 の relay と同じ)—— 止めるのは worker の側の切断(`signal`)で、session の時間制限が底になる。 */
 const NO_TIMEOUT_MS = 2 ** 31 - 1;
 
-/** 上流に1回繋いで `use` を走らせる。schema は緩く読む —— SDK の schema は知らない欄を落とす。
+/** 応答の stream の終わりを、SDK に読ませる列の中で告げる通知。列の中に置くので、先に届いた応答と event id は必ず先に処理される。 */
+const STREAM_ENDED = "notifications/tidepool/stream_ended";
+
+/** `body` を流し、どう終わっても(切断でも)`STREAM_ENDED` で締める SSE の応答。`why` は、流す前から分かっている終わりの理由。 */
+function endingWithNotice(id: unknown, body: AsyncIterable<Uint8Array> | null, headers?: Headers, why?: string): Response {
+  async function* chunks() {
+    let reason = why;
+    try {
+      if (body) yield* body;
+    } catch (err) {
+      reason = failureText(err);
+    }
+    const message = `the response stream ended before a reply${reason === undefined ? "" : `: ${reason}`}`;
+    yield new TextEncoder().encode(`\n\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: STREAM_ENDED, params: { id, message } })}\n\n`);
+  }
+  const sse = new Headers(headers);
+  sse.set("content-type", "text/event-stream");
+  // 型だけの cast: DOM の ReadableStream の型は `from` を持たず、node:stream/web の型とは読み取り方の引数が違う
+  return new Response(ReadableStream.from(chunks()) as BodyInit, { headers: sse });
+}
+
+/** 失敗の文に cause の文を繋ぐ —— fetch は接続の失敗を `fetch failed` としか言わず、理由は cause にある(文が空で code だけのこともある)。 */
+function failureText(err: unknown): string {
+  const texts: string[] = [];
+  for (let e = err; e instanceof Error; e = e.cause) texts.push(e.message || String((e as NodeJS.ErrnoException).code ?? e.name));
+  return texts.join(": ") || String(err);
+}
+
+/** `withUpstream` の要求に付ける options。 */
+interface UpstreamRequestOptions {
+  signal: AbortSignal;
+  timeout: number;
+  onresumptiontoken: (eventId: string) => void;
+}
+
+/** 上流に1回繋いで `use` を走らせる。要求は1本ずつ、渡された options で送る。schema は緩く読む —— SDK の schema は知らない欄を落とす。
+ *  失敗は、cause まで読める文にし、上流の資格情報を伏せて投げる。
+ *  SDK は、応答の無いまま終わった stream の要求を待たせ続ける。ここで失敗させる —— event id のある stream だけは SDK が GET で再開するので待ち、
+ *  再開を断られたら失敗させる。初期化の後に SDK が開く任意の GET は、断られても切れても見ない。
  *  shortcut: 呼び出しごとに繋ぎ直すので、`Mcp-Session-Id` に状態を持つ上流では呼び出しを跨いだ状態が残らない。要る上流が現れたら接続を task の間持つ。 */
-async function withUpstream<T>({ url, token }: ProxiedEndpoint, use: (client: Client) => Promise<T>, signal: AbortSignal): Promise<T> {
-  const transport = new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: token === undefined ? {} : { authorization: `Bearer ${token}` } } });
+async function withUpstream<T>({ url, token }: ProxiedEndpoint, use: (client: Client, options: UpstreamRequestOptions) => Promise<T>, signal: AbortSignal): Promise<T> {
+  let waitingId: unknown;
+  let resumeFrom: string | undefined;
+  const upstreamFetch = async (input: string | URL, init?: RequestInit): Promise<Response> => {
+    const sent = init?.method === "POST" ? JSON.parse(String(init.body)) : undefined;
+    const requests = sent?.method !== undefined && sent.id !== undefined;
+    const resumes = resumeFrom !== undefined && new Headers(init?.headers).get("last-event-id") === resumeFrom;
+    if (!requests && !resumes) return fetch(input, init);
+    if (requests) waitingId = sent.id;
+    resumeFrom = undefined;
+    try {
+      const response = await fetch(input, init);
+      if (resumes && !response.ok) {
+        await response.body?.cancel();
+        return endingWithNotice(waitingId, null, undefined, `the server refused to resume it with HTTP ${response.status}`);
+      }
+      // 要求への 202 も応答の無い終わりで、SDK は黙って待ち続ける
+      const streams = response.status === 202 || /^text\/event-stream\b/i.test(response.headers.get("content-type") ?? "");
+      return response.ok && streams ? endingWithNotice(waitingId, response.body, response.headers) : response;
+    } catch (err) {
+      if (resumes) return endingWithNotice(waitingId, null, undefined, failureText(err));
+      throw err;
+    }
+  };
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers: token === undefined ? {} : { authorization: `Bearer ${token}` } },
+    fetch: upstreamFetch,
+  });
   const client = new Client({ name: "tidepool", version: "0.0.0" });
+  client.fallbackNotificationHandler = async ({ method, params }) => {
+    if (method !== STREAM_ENDED || resumeFrom !== undefined) return;
+    // 応答の済んだ id なら SDK は読み捨てる
+    transport.onmessage?.({ jsonrpc: "2.0", id: params!.id as number, error: { code: ErrorCode.ConnectionClosed, message: String(params!.message) } });
+  };
+  const options: UpstreamRequestOptions = {
+    signal,
+    timeout: NO_TIMEOUT_MS,
+    onresumptiontoken: (eventId) => {
+      resumeFrom = eventId;
+    },
+  };
   try {
-    await client.connect(transport, { signal, timeout: NO_TIMEOUT_MS });
-    return await use(client);
+    await client.connect(transport, options);
+    return await use(client, options);
+  } catch (err) {
+    // fetch は header に書けない値を、上流は受け取った header を、文に写しうる
+    const text = failureText(err);
+    throw new Error(token?.trim() ? text.replaceAll(token.trim(), "[credential]") : text);
   } finally {
     // 応答を待たせない。上流が session を持たなければ何も送らない
     void transport.terminateSession().catch(() => {}).finally(() => client.close());
@@ -115,11 +196,11 @@ const toolsPage = z.looseObject({ tools: z.array(z.looseObject({ name: z.string(
 export function listUpstreamTools(endpoint: ProxiedEndpoint, signal: AbortSignal): Promise<Tool[]> {
   return withUpstream(
     endpoint,
-    async (client) => {
+    async (client, options) => {
       const tools: unknown[] = [];
       let cursor: string | undefined;
       do {
-        const page = await client.request({ method: "tools/list", params: { ...(cursor !== undefined && { cursor }) } }, toolsPage, { signal, timeout: NO_TIMEOUT_MS });
+        const page = await client.request({ method: "tools/list", params: { ...(cursor !== undefined && { cursor }) } }, toolsPage, options);
         tools.push(...page.tools);
         cursor = page.nextCursor;
       } while (cursor !== undefined);
@@ -130,7 +211,7 @@ export function listUpstreamTools(endpoint: ProxiedEndpoint, signal: AbortSignal
 }
 
 /** 照合の済んだ呼び出し1回: 記録の行を書いてから上流へ転送し、応答を行に足して返す(ADR 0327 決定5)。外への書き込みの記録なので、盤面の状態の変化の
- *  transaction には入れない(ADR 0405 決定3(a))。応答の無い失敗は domain error で投げる。 */
+ *  transaction には入れない(ADR 0405 決定3(a))。上流とのやり取りの失敗だけを domain error で投げる。 */
 export async function callUpstreamTool(
   db: Db,
   call: { taskId: string; sessionId: number; server: string; tool: string; args: Record<string, unknown> },
@@ -141,20 +222,18 @@ export async function callUpstreamTool(
   const { lastInsertRowid: id } = db
     .prepare("INSERT INTO proxied_mcp_calls (task_id, session_id, server, tool, arguments, created_at) VALUES (?, ?, ?, ?, ?, ?)")
     .run(call.taskId, call.sessionId, call.server, call.tool, JSON.stringify(call.args), at.toISOString());
-  try {
-    const response = await withUpstream(
-      endpoint,
-      (client) => client.request({ method: "tools/call", params: { name: call.tool, arguments: call.args } }, z.looseObject({}), { signal, timeout: NO_TIMEOUT_MS }),
-      signal,
-    );
-    db.prepare("UPDATE proxied_mcp_calls SET response = ? WHERE id = ?").run(JSON.stringify(response), id);
-    return response as CallToolResult;
-  } catch (err) {
-    const { message } = err as Error;
-    db.prepare("UPDATE proxied_mcp_calls SET failure = ? WHERE id = ? AND response IS NULL").run(message, id);
+  const response = await withUpstream(
+    endpoint,
+    (client, options) => client.request({ method: "tools/call", params: { name: call.tool, arguments: call.args } }, z.looseObject({}), options),
+    signal,
+  ).catch(({ message }: Error) => {
+    db.prepare("UPDATE proxied_mcp_calls SET failure = ? WHERE id = ?").run(message, id);
     // 上流の故障は worker に直せないが、session を回収する盤面の故障でもない(ADR 0442 決定3)—— 資源の停止にするのは #2715
-    throw new DomainError(`the MCP server ${JSON.stringify(call.server)} did not answer: ${message}`);
-  }
+    throw new DomainError(`the call to the MCP server ${JSON.stringify(call.server)} failed: ${message}`);
+  });
+  // ADR 0442 決定3: この書き込みの失敗は盤面の故障なので、上流の失敗に混ぜず runner に回収させる
+  db.prepare("UPDATE proxied_mcp_calls SET response = ? WHERE id = ?").run(JSON.stringify(response), id);
+  return response as CallToolResult;
 }
 
 /** task の代理の呼び出しの記録を呼んだ順に。`spawn_id` はその session の `worker_spawned` の event id —— session に spawn は1回なので行には書かず
