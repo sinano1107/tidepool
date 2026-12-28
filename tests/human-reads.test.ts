@@ -6,18 +6,22 @@ import { advanceLogCursor, appendEvent } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import type { Issue } from "../src/github.js";
 import { questionAnnotations, readBoard, readDecisionLog, readQueue, readTask, type TaskReadDeps } from "../src/human-reads.js";
+import { completeThroughHumanDoor } from "../src/human-verbs.js";
 import { IssueContentCache } from "../src/issue-view.js";
 import { registerQuarantine, registerResourceStop, workspaceContainmentValue } from "../src/quarantine.js";
-import { RegistryUnreadableError } from "../src/registry-unreadable.js";
+import { workspaceEntryAt } from "../src/registry.js";
+import { loadRegistryOrStop, RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { expandIssue, getTask, listBoard, logDecision, presentTask, type RegisterTaskInput, raiseIssueVersionQuestion, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { resolveExecutionWorkspace } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, recordingSpawn } from "./fakes.js";
 import { api, attachChild, bootTidepool, completeOnTaskBranch, decomposeTaskViaWorker, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, holdChildren, interviewExaminee, makeWorkspace, managementMcpClient, QUIET_EXIT, queueChild, readFollowingNext, recordTaskBranchCreated, type Tidepool } from "./harness.js";
 import { recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 import { bootWithDefaults, elsewhere, issueBacked, ROW_STOPPED_BY } from "./pickup-input-fixture.js";
+import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -97,7 +101,7 @@ it("一覧の行が盤面の行に足すのは、question なら question の注
 const reads = (db: Db) => ({ clock: new FakeClock(), issueContent: new IssueContentCache(db), queueFailuresJson: () => ({}), taskExecutionCandidates: implicitTaskExecutionCandidates(db) });
 const single = (deps: Omit<TaskReadDeps, keyof ReturnType<typeof reads>>, task: { id: string }) => readTask({ ...reads(deps.db), ...deps }, getTask(deps.db, task.id)!, {});
 
-it("task 1件の読みは、停止と置いた根と GitHub の verb で書いたものをどの行にも、着地の状態と PR が動いていない理由とまだ着地していないかと直接の cancel が倒す根と捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に足す", async () => {
+it("task 1件の読みは、停止と置いた根と GitHub の verb で書いたものをどの行にも、着地の状態と PR が動いていない理由とまだ着地していないかと直接の cancel が倒す根と捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に、完了が照らされる木の文脈の欄を人間担当の task に足す", async () => {
   const db = openDb(":memory:");
   const work = refusedWork(db);
   const question = failureQuestion(db, work.id, at);
@@ -111,9 +115,30 @@ it("task 1件の読みは、停止と置いた根と GitHub の verb で書い�
   const notQuestion = ["discards", "falling_roots", "github_writes", "human_stops", "landing_state", "landing_wait", "placed_roots", "yet_to_land"];
   expect(await fields(work)).toEqual(notQuestion);
   expect(await fields(question)).toEqual([...Object.keys(questionAnnotations(db, question)), "github_writes", "human_stops", "placed_roots"].sort());
-  expect(await fields(byHand)).toEqual(notQuestion);
-  expect(await fields(started)).toEqual([...notQuestion, "workbench"].sort());
+  expect(await fields(byHand)).toEqual([...notQuestion, "tree_context_fields"].sort());
+  expect(await fields(started)).toEqual([...notQuestion, "tree_context_fields", "workbench"].sort());
   expect(await fields(interview)).toEqual([...notQuestion, "interview_room", "posed_head"].sort());
+});
+
+it("人間担当の task の読みは、registry が読めなくても、書き始めに記録した commit が clone に無くても答え、木の文脈の欄は null になる。タスクブランチの無い task は完了できる", async () => {
+  const db = openDb(":memory:");
+  const registryDir = await makeRegistry();
+  const deps = {
+    db,
+    pollNow: () => {},
+    resolveWorkspace: (name: string | null) => resolveExecutionWorkspace(loadRegistryOrStop(db, { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, new FakeClock()), "tidepool", name, "/dev/null/workspaces"),
+    workspaceEntryAt: (commit: string, name: string) => workspaceEntryAt(registryDir, commit, name),
+  };
+  const byHand = () => registerTask(db, { type: "work", title: "by hand", purpose: "p", completion_criteria: "c", workspace: "tidepool", assignee: HUMAN_ACTOR_ID }, at, ...HUMAN_WEBUI);
+  const [fresh, started] = [byHand(), byHand()];
+  appendEvent(db, { taskId: started.id, actorId: HUMAN_ACTOR_ID, origin: "webui", at, payload: { kind: "task_work_started", registry_commit: "0".repeat(40) } });
+  const fields = async (task: Task) => (await single(deps, task)).tree_context_fields;
+
+  expect(await fields(fresh)).toHaveLength(7);
+  expect(await fields(started)).toBeNull();
+  breakRegistry(registryDir);
+  expect(await fields(fresh)).toBeNull();
+  expect(await completeThroughHumanDoor(deps, fresh.id, {}, () => at, "webui")).toMatchObject({ ok: true, value: { status: "done" } });
 });
 
 it("塞ぐ根は、保存された status が todo で人間担当でない行の一覧に、キューでも詳細でも載る —— 自分の子を待つ blocked の行と、祖先の question を待つ held の行にも載り、その status は変わらない", async () => {

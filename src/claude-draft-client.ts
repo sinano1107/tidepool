@@ -3,7 +3,7 @@ import type { BoardCallAnswer } from "./board-call-usage.js";
 import { definitionsOf } from "./board-terms.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
-import { type CompletionInput, TREE_CONTEXT_FIELDS } from "./completion-records.js";
+import type { CompletionInput, TreeContextDeclaration } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { ChildDraftContext, DraftClient, IssueInspection, TaskDraft } from "./draft.js";
 import { boardDefaultTier } from "./execution-setting.js";
@@ -41,10 +41,10 @@ const issueInspectionSchema = z.discriminatedUnion("ok", [
 // mirrors CompletionInput (src/completion-records.ts): every field optional — a dump that covers only some drafts only those, and
 // what completion still needs comes back as `missing` from the caller
 const optionalText = z.string().min(1).optional();
-const completionDraftSchema = z.object({
+const completionDraftSchema = (fields: readonly TreeContextDeclaration[]): z.ZodType<CompletionInput> => z.object({
   completion_report: optionalText,
-  tree_context: z.object(Object.fromEntries(TREE_CONTEXT_FIELDS.map(({ name }) => [name, optionalText]))).optional(),
-}) as z.ZodType<CompletionInput>;
+  tree_context: z.object(Object.fromEntries(fields.map(({ name }) => [name, optionalText]))).optional(),
+});
 
 /** The language-preservation instruction (issue #46 / ADR 0015): fragment-
  *  level preservation rather than "answer in the dump's language" — a dump
@@ -117,14 +117,14 @@ function buildPrompt(
 }
 
 /** Instructs the model to answer with partial completion records from a free-text/voice dump (issue #13 / ADR 0453 決定3): the
- *  completion report and the default tree-context fields, each described by its guide. */
-function buildCompletionPrompt(dump: string, language: string): string {
+ *  completion report and the task's declared tree-context fields, each described by its guide. */
+function buildCompletionPrompt(dump: string, language: string, fields: readonly TreeContextDeclaration[]): string {
   return (
     "You are drafting the completion records of a task from a free-text or voice-transcribed dump for a work-tracking board. " +
     "Respond with ONLY a single JSON object (no markdown fences, no prose) with these OPTIONAL fields, filling in only what the " +
     "dump actually covers: \"completion_report\" (string — what was achieved against the completion criteria, or the findings " +
     "reached) and \"tree_context\" (an object with these optional string fields:\n" +
-    `${TREE_CONTEXT_FIELDS.map(({ name, guide }) => `- ${name}: ${guide}`).join("\n")}\n). ` +
+    `${fields.map(({ name, guide }) => `- ${name}: ${guide}`).join("\n")}\n). ` +
     "Never invent content for a field the dump doesn't cover — omit it instead.\n\n" +
     `${languageInstruction(language)}\n\n` +
     `Dump:\n${dump}`
@@ -193,8 +193,8 @@ export class ClaudeDraftClient implements DraftClient {
     return (await this.run(buildPrompt(dump, language, this.candidates, context), taskDraftSchema)) as BoardCallAnswer<TaskDraft>;
   }
 
-  async draftCompletion(dump: string, language: string): Promise<BoardCallAnswer<CompletionInput>> {
-    return this.run(buildCompletionPrompt(dump, language), completionDraftSchema);
+  async draftCompletion(dump: string, language: string, fields: readonly TreeContextDeclaration[]): Promise<BoardCallAnswer<CompletionInput>> {
+    return this.run(buildCompletionPrompt(dump, language, fields), completionDraftSchema(fields));
   }
 
   async inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>> {

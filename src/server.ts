@@ -149,6 +149,8 @@ export interface ServerOptions {
    *  ADR 0009), read fresh every call. Absent → every task runs against the
    *  board's single fixed `workspace` (pre-#26 behavior). */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
+  /** A workspace's entry in a registry commit the board recorded (ADR 0453 決定4). Absent → no registry configured. */
+  workspaceEntryAt?: HumanSurfaceDeps["workspaceEntryAt"];
   /** ADR 0442 決定1: what the agents' verbs read the registry through, in place of the options of the same names: an unreadable registry is
    *  thrown without raising its stop. The teardown a verb starts keeps the board's own `resolveWorkspace`. Absent → the verbs share the board's. */
   verbRegistryReads?: Pick<
@@ -716,6 +718,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     db,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
+    workspaceEntryAt: options.workspaceEntryAt,
     github: options.github,
     authority: options.authority,
     resolveAuthority: options.resolveAuthority,
@@ -892,6 +895,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     queueFailuresJson,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
+    workspaceEntryAt: options.workspaceEntryAt,
     github: options.github,
     githubAuth: options.githubAuth,
     landing,

@@ -19,7 +19,6 @@ import {
 } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
 import { passStoppedCompletion } from "./completion-gate.js";
-import { treeContextInputSchema } from "./completion-input-schema.js";
 import type { ContainmentCapability, ContainmentCheck } from "./containment.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -80,8 +79,8 @@ import {
   GIVE_UP_THE_LOST_REFS,
   openAllotmentStop,
   openQuarantineQuestion,
+  parseAgentWorkspacePair,
   parseAllotmentStopValue,
-  parseSkillInjectionPairValue,
   parseTableRowEffortValue,
   parseTableRowValue,
   parseWorkspaceContainmentValue,
@@ -96,7 +95,7 @@ import {
 } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
 import { placeHasRepository } from "./recorded-place.js";
-import { type AuthorityProfile, canonicalHarness, type Harness, isUnresolvableAgentError, type RegistryAvailabilityCheck } from "./registry.js";
+import { type AuthorityProfile, canonicalHarness, type Harness, isUnresolvableAgentError, type RegistryAvailabilityCheck, whyInvalidTreeContext } from "./registry.js";
 import { registryStillUnavailable } from "./registry-unreadable-error.js";
 import { repairRepoAccess } from "./repo-access.js";
 import { normalizeText, whyBlank } from "./required-text.js";
@@ -137,6 +136,7 @@ import {
   finishTask,
   getTask,
   HELD_CHECKOUT_ANSWERS,
+  hasStartedWork,
   hasTaskBranch,
   humanDecomposeTask,
   type InterviewProposal,
@@ -184,6 +184,7 @@ import {
 import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, teardownStep, type UnclosedSessionCheck, writeStopping, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
+import { assertUsableTreeContext, type TreeContextFieldsDeps, treeContextFieldsOf } from "./tree-context-fields.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
 import { retriedOnce } from "./unobserved.js";
 import { type PendingReclaim, recordHumanStop, type StopSession } from "./watchdog.js";
@@ -1164,9 +1165,18 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       const target = resolveWorkspaceForAnswer(deps, workspace, "cannot verify repair");
       return withWorkspaceInFlightKey(deps.db, workspace, () => acceptContainmentRepair(harness, workspace, target, origin, questionId));
     },
+    // ADR 0453 決定5: 直すのは registry なので、fetch してから今のエントリを読み直す
+    workspaceDeclaration: async (value) => {
+      const { workspace } = parseAgentWorkspacePair(value!);
+      const registry = await registryAvailability?.();
+      if (registry && !registry.available) throw new DomainError(registry.reason ?? "cannot refresh the registry");
+      const { tree_context } = resolveWorkspaceForAnswer(deps, workspace, "cannot recheck its registry entry");
+      const invalid = whyInvalidTreeContext(tree_context);
+      if (invalid !== undefined) throw new DomainError(`the tree_context of workspace ${workspace} is still invalid: ${invalid}`);
+    },
     ...(deps.listAgents && {
       skillInjection: async (value, _answer, _origin, questionId) => {
-        const { agent, workspace } = parseSkillInjectionPairValue(value!);
+        const { agent, workspace } = parseAgentWorkspacePair(value!);
         const checked = await refuseOnError(async () => {
           const registry = await registryAvailability?.();
           if (registry && !registry.available) throw new Error(registry.reason ?? "cannot refresh the registry");
@@ -1644,6 +1654,7 @@ export interface HumanWorkDeps {
   agentRegistered?: (name: string) => boolean;
   workspace?: WorkspaceConfig;
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
+  workspaceEntryAt?: TreeContextFieldsDeps["workspaceEntryAt"];
   githubAuth?: GitHubAuth;
   /** 準備の失敗の Quarantine に添える repo アクセスの修復案内(ADR 0067 決定2)。Absent → 案内を訊かない。 */
   github?: GitHubClient;
@@ -1732,6 +1743,8 @@ export async function startWorkThroughHumanDoor(deps: HumanWorkDeps, taskId: str
     humanWorkGate(deps.db, taskId, "start work");
     const at = now();
     const named = humanWorkPlace(deps, task, "start work", at);
+    // ADR 0453 決定4・5: 完了はここで記録する commit の宣言に照らすので、不正な宣言では書き始めない。2回目以降は最初の commit のまま
+    if (!hasStartedWork(deps.db, taskId)) assertUsableTreeContext(named.tree_context, "start work");
     const derived = { name: derivedWorkspace(deps.db, task), place: named.name };
     const path = await withWorkspaceInFlightKey(deps.db, named.name, () =>
       startHumanWork(deps.db, named, task, { actorId: HUMAN_ACTOR_ID, origin }, humanWorkPreparation(deps, now), () => humanWorkGate(deps.db, taskId, "start work", derived)),
@@ -1791,7 +1804,8 @@ export async function takeInWorkThroughHumanDoor(deps: HumanWorkDeps, taskId: st
 
 export const humanCompletionInputSchema = z.strictObject({
   completion_report: z.string().optional(),
-  tree_context: treeContextInputSchema,
+  // 欄は task ごとの宣言で決まる(ADR 0453 決定4)ので、宣言に無い名前は完了の検査が拒む
+  tree_context: z.record(z.string(), z.string()).optional().describe("Tree context by field name; the task's fields, their guides and which are required are in get_task's tree_context_fields."),
   review_flag: z.boolean().optional(),
   review_by: z.array(requiredTextSchema).optional(),
   review_tier: z.string().optional(),
@@ -1823,11 +1837,12 @@ export async function completeThroughHumanDoor(
     let notice: string | undefined;
     const input = { completion_report, tree_context };
     if (!hasTaskBranch(deps.db, task.id)) {
-      completeTask(deps.db, task, input, HUMAN_ACTOR_ID, now(), origin);
+      // 木の文脈を書かない完了は registry を読まない —— 物理作業は workspace の宣言が壊れていても1タップで閉じる
+      completeTask(deps.db, task, input, HUMAN_ACTOR_ID, now(), origin, tree_context && treeContextFieldsOf(deps, task));
     } else {
       notice = await throughHumanWorkPlace(deps, task, "complete", now, (fresh, named, base) => {
         const at = now();
-        const checked = assertCompletable(deps.db, fresh, input);
+        const checked = assertCompletable(deps.db, fresh, input, treeContextFieldsOf(deps, fresh));
         const designation = checkReview(fresh);
         return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, (forkSource, recordedTip) => {
           // ADR 0448 決定1: 人間名義の commit は信頼できる書き手。ADR 0405 決定1・4: 完了と記録は両方残るか両方残らないか —— 呼び手のここで1つの

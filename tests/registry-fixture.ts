@@ -39,8 +39,8 @@ export function commitWorkspaceDeletion(registryDir: string, name: string): stri
 }
 
 /** registry の workspaces.yaml で workspace `name` の欄 `key` を `value` に書き換えて commit する —— 設定の扉が受けない欄
- *  (`branch`、GitHub の外の `head_repo`)を宣言する手。 */
-export function setWorkspaceEntry(registryDir: string, name: string, key: string, value: string): void {
+ *  (`branch`、GitHub の外の `head_repo`、不正な `tree_context`)を宣言する手。 */
+export function setWorkspaceEntry(registryDir: string, name: string, key: string, value: unknown): void {
   const file = join(registryDir, "workspaces.yaml");
   const entries = parseDocument(readFileSync(file, "utf8"));
   entries.setIn([name, key], value);

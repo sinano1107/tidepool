@@ -14,10 +14,13 @@ import { openQuarantineQuestion, quarantineStops, roomRcaChoice } from "./quaran
 import { questionKindOf } from "./question-kind.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { executionWaits } from "./scheduler.js";
+import { isSettled } from "./task-status.js";
 import { approvalAnnotation, type BoardTask, type DependencyOwner, dependencyOwners, derivedWorkspace, directCancelDiscards, fallingRoots, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, listQueue, listYourTasks, needsComment, optionDescriptions, passedCompletionId, pickupCandidateIds, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, readsGitHubAtPickup, recipientAnnotation, stopsHolding, type Task, type TaskStop, type TierRef, taskHistoryRows } from "./tasks.js";
 import { sessionInTeardown } from "./teardown.js";
 import { getProviderUsage } from "./throttle.js";
+import { treeContextFieldsOf } from "./tree-context-fields.js";
 import { listLog } from "./triage.js";
+import { tryRead } from "./unattended-failure.js";
 import type { PendingReclaim } from "./watchdog.js";
 import type { AllowlistRefusalSummary, WaitedFor, WireContract } from "./wire-contract.js";
 import { arrivedAtForkSource, buildWorkspaceResolver, dependencyWorkOnItsWay, humanWorkbenchDisplay, resolveWorkspacesBaseDir, undeliveredAtStart, type WorkspaceConfig } from "./workspace.js";
@@ -231,11 +234,16 @@ export function readBoard<Omitted extends "landing_state" | "landing_wait" | "di
 }
 
 /** task 1件の読みが使う依存。 */
-export type TaskReadDeps = BoardReadDeps & WaitReadDeps & Pick<HumanSurfaceDeps, "workspacesDir">;
+export type TaskReadDeps = BoardReadDeps & WaitReadDeps & Pick<HumanSurfaceDeps, "workspacesDir" | "workspaceEntryAt">;
+
+function declaredFieldsOf(deps: TaskReadDeps, task: Task) {
+  const read = tryRead("treeContextFields", () => treeContextFieldsOf(deps, task));
+  return read.ok ? read.value : null;
+}
 
 /** 人間面の task 1件の読み。`task` は保存された行で、注釈と条件はこれで判定する —— 応答の行の status と assignee は表示用に導いた値である。
- *  全部の欄をここで組む(ADR 0525 決定1)。盤面は同期の1区間で読み、待っている依存だけを GitHub から後で足す。`blockingRootFor` の
- *  registry の読みのほかは何も書かない。無い task を断るのは口。 */
+ *  全部の欄をここで組む(ADR 0525 決定1)。盤面は同期の1区間で読み、待っている依存だけを GitHub から後で足す。`blockingRootFor` と
+ *  木の文脈の欄の registry の読みのほかは何も書かない。無い task を断るのは口。 */
 export async function readTask<Omitted extends "landing_state" | "landing_wait" | "yet_to_land" | "human_stops" | "placed_roots" | "github_writes" | "interview_room" | "posed_head" = never>(
   deps: TaskReadDeps,
   task: Task,
@@ -269,6 +277,8 @@ export async function readTask<Omitted extends "landing_state" | "landing_wait" 
     ),
     // ADR 0374 決定2: 人間担当の work 自身の作業台の在り処(完了の dialog が text C4 で言う)と、開いている間のコマンド
     ...(row.has_task_branch && humanWorkbenchDisplay(resolveWorkspacesBaseDir(deps.workspacesDir), task)),
+    // ADR 0453 決定4: 人間担当の未決着の task の完了が照らされる欄。宣言が不正か読めなければ null —— 宣言の要る完了と書き始めが理由を言って拒む
+    ...(task.assignee === HUMAN_ACTOR_ID && task.type !== "question" && !isSettled(task.status) && { tree_context_fields: declaredFieldsOf(deps, task) }),
   });
 }
 

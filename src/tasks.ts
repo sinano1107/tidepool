@@ -6,7 +6,7 @@ import type { Cause } from "./cause.js";
 import type { CiFailureLogs } from "./ci-log.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
 import type { MergeReferenceWarning } from "./commit-references.js";
-import { type CompletionInput, type CompletionRecords, completionReportRecords, type InstructionFilesReverted, type PassedCompletion, type PassedCompletionView, passedCompletionView, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
+import { type CompletionInput, type CompletionRecords, completionReportRecords, type InstructionFilesReverted, type PassedCompletion, type PassedCompletionView, passedCompletionView, TREE_CONTEXT_FIELDS, type TreeContextDeclaration, type TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -1968,7 +1968,8 @@ export function pickupTask(db: Db, task: Task, actorId: string, now: Date, fill:
   })();
 }
 
-/** ADR 0453 決定2: worker とタスクブランチを持つ人間の work は完了報告を書き、work は木の文脈も書く。 */
+/** ADR 0453 決定2: worker とタスクブランチを持つ人間の work は完了報告を書き、work は木の文脈も書く。`fields` は書き手が指示を受け取った時点の
+ *  宣言(決定4、`treeContextFieldsOf`)で、省略は宣言の無い workspace の既定。 */
 export function completeTask(
   db: Db,
   task: Task,
@@ -1976,12 +1977,13 @@ export function completeTask(
   actorId: string,
   now: Date,
   origin: EventOrigin,
+  fields: readonly TreeContextDeclaration[] = TREE_CONTEXT_FIELDS,
 ): Task {
-  return finishTask(db, task, assertCompletable(db, task, input), actorId, now, origin);
+  return finishTask(db, task, assertCompletable(db, task, input, fields), actorId, now, origin);
 }
 
 /** ADR 0374 決定10 / ADR 0453 決定2: 人間の完了は ref を書く前に、門が止める worker は承認を問う前に、書く記録を確定する。 */
-export function assertCompletable(db: Db, task: Task, input: CompletionInput = {}): CompletionRecords {
+export function assertCompletable(db: Db, task: Task, input: CompletionInput = {}, fields: readonly TreeContextDeclaration[]): CompletionRecords {
   // ADR 0253 決定5: Interview の root は扉を問わず採点完了でだけ終わる —— 子0のまま完了する経路もここで閉じる
   if (interviewTargets(db, task.id) !== null) {
     throw new DomainError(
@@ -1999,20 +2001,23 @@ export function assertCompletable(db: Db, task: Task, input: CompletionInput = {
   if (task.assignee !== HUMAN_ACTOR_ID && task.type !== "work" && input.tree_context !== undefined) {
     throw new DomainError("only a work task takes tree_context in complete_task");
   }
-  const { records, missing } = checkCompletionRecords(db, task, input);
+  // 人間の扉は宣言を知る前に入力を受けるので、宣言に無い欄はここで拒む —— worker の入力は schema が先に拒む
+  const unknown = Object.keys(input.tree_context ?? {}).filter((name) => !fields.some((field) => field.name === name));
+  if (unknown.length > 0) throw new DomainError(`tree_context has no field ${unknown.join(", ")}; the fields are ${fields.map(({ name }) => name).join(", ")}`);
+  const { records, missing } = checkCompletionRecords(db, task, input, fields);
   if (missing.length > 0) throw new DomainError(`completion requires: ${missing.join(", ")}`);
   return records;
 }
 
 /** ADR 0453 決定2: 書く記録と、完了が拒む欠けた名前。完了の扉と、何も保存しない起草の補助が同じこれを読む。 */
-export function checkCompletionRecords(db: Db, task: Task, input: CompletionInput = {}): { records: CompletionRecords; missing: string[] } {
+export function checkCompletionRecords(db: Db, task: Task, input: CompletionInput, declared: readonly TreeContextDeclaration[]): { records: CompletionRecords; missing: string[] } {
   const human = task.assignee === HUMAN_ACTOR_ID;
   const requiresTreeContext = task.type === "work" && (!human || hasTaskBranch(db, task.id));
   const { completion_report } = completionReportRecords(input.completion_report);
   const missing: string[] = [];
   const fields: TreeContextField[] = [];
   if ((!human || requiresTreeContext) && !completion_report) missing.push("completion_report");
-  for (const { name, title, required } of TREE_CONTEXT_FIELDS) {
+  for (const { name, title, required } of declared) {
     const text = input.tree_context?.[name] ?? "";
     if (!whyBlank(text)) fields.push({ name, title, text: normalizeText(text) });
     else if (requiresTreeContext && required) missing.push(name);
@@ -2467,11 +2472,11 @@ function cancelTask(
 
 /** 資源の停止の1件(ADR 0137 決定6)。`by` はそれを立てた停止 —— 行を外す理由なので、無しには作れない(ADR 0543 決定1)。`scope` は止める範囲:
  *  その場所を開く task(と、その名前が待たせる最初の撮り)/ 最初の撮りを待つ task だけ(組の封じ込め、ADR 0373 決定13 追記)/ その agent の task /
- *  agent と workspace の組の task / その task だけ(取り分の停止が握るもの、ADR 0477 決定6)。Passed in because the dependency runs
+ *  agent と workspace の組の task / 注入が走る組の task(面接室の木を除く、ADR 0448 決定7・8)/ その task だけ(取り分の停止が握るもの、ADR 0477 決定6)。Passed in because the dependency runs
  *  quarantine.ts → this module, never back (ADR 0137 決定1). */
 export type TaskStop<By extends object = WaitedQuestion> = { by: By } & (
   | { scope: "workspace" | "first_capture" | "agent" | "task"; name: string }
-  | { scope: "pair"; agent: string; workspace: string }
+  | { scope: "pair" | "injection_pair"; agent: string; workspace: string }
 );
 
 export interface ResourceStopDefaults {
@@ -2897,7 +2902,8 @@ export function isLandingQuestion(task: QuestionColumns<TierRef>): boolean {
  *  question used to settle it with no retry and no recorded abandon
  *  either). Escalations accept free-text overrides and most quarantine
  *  confirmations accept free-text repair notes. ADR 0448 決定7 makes the
- *  skill injection hold a fixed `recheck` choice. */
+ *  skill injection hold a fixed `recheck` choice, and the hold on an invalid
+ *  workspace declaration (ADR 0453 決定5) has the same one. */
 export function isFixedChoiceQuestion(question: QuestionColumns<TierRef>): boolean {
   const kind = questionKindOf(question);
   switch (kind.kind) {
@@ -2918,7 +2924,7 @@ export function isFixedChoiceQuestion(question: QuestionColumns<TierRef>): boole
     case "merge_back_failure":
       return true;
     case "quarantine":
-      return kind.quarantine === "skillInjection";
+      return kind.quarantine === "skillInjection" || kind.quarantine === "workspaceDeclaration";
     case "escalation":
     case "stop_reason":
     case "cli_auth_expiry_warning":
@@ -5845,14 +5851,16 @@ export function typeAwareDefaultAgentSql(table: string): string {
 function stoppingSql(taskRef: string, stop: string): string {
   const field = (name: string) => `json_extract(${stop}, '$.${name}')`;
   const agent = `COALESCE(${taskRef}.assignee, ${typeAwareDefaultAgentSql(taskRef)})`;
+  const pair = `${field("agent")} = ${agent} AND ${field("workspace")} = COALESCE(${derivedWorkspaceSql(taskRef)}, @defaultWorkspaceName)`;
   return `CASE ${field("scope")}
            WHEN 'workspace' THEN ${field("name")} IN (${openedPlaceNamesSql(taskRef, "stop")})
              OR (@defaultWorkspaceName IS NOT NULL AND ${firstCaptureWaitSql(taskRef, field("name"))})
            -- ADR 0373 決定13 追記: 組の封じ込めの停止も、最初の撮りを待つ task は Harness を問わず外す(ADR 0368 決定4 の組の線と違う)
            WHEN 'first_capture' THEN ${firstCaptureWaitSql(taskRef, field("name"))}
            -- ADR 0448 決定7・8: 注入は走る組だけを止め、面接室の根・受験者・監査は組に含めない。
-           WHEN 'pair' THEN ${field("agent")} = ${agent} AND ${field("workspace")} = COALESCE(${derivedWorkspaceSql(taskRef)}, @defaultWorkspaceName)
+           WHEN 'injection_pair' THEN ${pair}
              AND ${taskRef}.type <> 'interview' AND ${taskRef}.interview_target_id IS NULL AND NOT ${isAuditSql(`${taskRef}.id`)}
+           WHEN 'pair' THEN ${pair}
            WHEN 'agent' THEN ${field("name")} = ${agent}
            WHEN 'task' THEN ${field("name")} = ${taskRef}.id END`;
 }

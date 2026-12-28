@@ -12,6 +12,7 @@ import type { ProfileAdmin } from "./profile-create.js";
 import type { QuarantineChecks, QuarantineResolvers } from "./quarantine.js";
 import type { RegistryCandidates } from "./registry.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
+import type { TreeContextFieldsDeps } from "./tree-context-fields.js";
 import type { PendingReclaim, StopSession } from "./watchdog.js";
 import type { WireContract } from "./wire-contract.js";
 import type { WorkspaceConfig } from "./workspace.js";
@@ -35,6 +36,8 @@ export interface HumanSurfaceDeps {
    *  Absent → quarantine answers verify only against the board's single
    *  fixed `workspace` (pre-#26 behavior). */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
+  /** 盤面が記録した registry の commit での workspace のエントリ(ADR 0453 決定4)。Absent → registry の無い盤面。 */
+  workspaceEntryAt?: TreeContextFieldsDeps["workspaceEntryAt"];
   /** The GitHub-facing seam (issue #19), reused here for the merge dial's
    *  CI-check-then-merge (issue #11). Absent → same as no workspace. */
   github?: GitHubClient;

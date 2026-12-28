@@ -133,6 +133,43 @@ function FreeEntryAllowlistInput({
   );
 }
 
+type TreeContextRow = import('../src/completion-records').TreeContextDeclaration;
+
+/** The declaration as editable rows. The registry holds it as written, so a hand-edited one may not be a list of fields. */
+function treeContextRows(declared: unknown): TreeContextRow[] {
+  if (!Array.isArray(declared)) return [];
+  return declared.map((field) => ({
+    name: String(field?.name ?? ''), title: String(field?.title ?? ''), required: field?.required === true, guide: String(field?.guide ?? ''),
+  }));
+}
+
+// The workspace's tree-context fields (ADR 0453 決定5). What makes a declaration valid is checked server-side before the write.
+function TreeContextFieldsInput({ rows, onChange }: { rows: TreeContextRow[]; onChange: (rows: TreeContextRow[]) => void }) {
+  const { Button, Checkbox, Input } = window.TidepoolDesignSystem_8a0ead;
+  const change = (at: number, patch: Partial<TreeContextRow>) => onChange(rows.map((row, i) => (i === at ? { ...row, ...patch } : row)));
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+        Tree context fields
+      </span>
+      <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+        What a work task here writes for the rest of its tree when it completes, in this order. At least one field must be required.
+        With no field listed, the board's seven default fields apply.
+      </p>
+      {rows.map((row, i) => (
+        <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingBottom: 8, borderBottom: '1px dashed var(--border-hairline)' }}>
+          <Input label={`Field ${i + 1} name`} mono value={row.name} onChange={(e) => change(i, { name: e.target.value })} placeholder="lower-case letters, digits and underscores" />
+          <Input label={`Field ${i + 1} title`} value={row.title} onChange={(e) => change(i, { title: e.target.value })} placeholder="the heading readers see" />
+          <Input label={`Field ${i + 1} guide`} multiline rows={2} value={row.guide} onChange={(e) => change(i, { guide: e.target.value })} placeholder="what the writer is told to put here" />
+          <Checkbox label="required" checked={row.required} onChange={() => change(i, { required: !row.required })} />
+          <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, at) => at !== i))}>Remove field {i + 1}</Button>
+        </div>
+      ))}
+      <Button variant="secondary" size="sm" onClick={() => onChange([...rows, { name: '', title: '', required: false, guide: '' }])}>Add a field</Button>
+    </div>
+  );
+}
+
 // The purely-local → remote-backed door (ADR 0066 決定2/8, issue #285). No
 // confirmation step: publish is not one of ADR 0061's dangerous values — it
 // widens nothing an agent may do — and the destination being a URL the human
@@ -197,7 +234,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   onChanged: () => Promise<void>;
   edit: SettingsEditSlot;
 }) {
-  const { Card, FieldRow, Input, Switch, Tag } = window.TidepoolDesignSystem_8a0ead;
+  const { Button, Card, FieldRow, Input, Switch, Tag } = window.TidepoolDesignSystem_8a0ead;
   // ADR 0066 決定2: publish は編集ではなく状態遷移なので、Edit の下書きには入らない
   // — purely-local な workspace だけがこの扉を持つ
   const publishable = !ws.repo;
@@ -212,6 +249,8 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   const [originalMergePaths, setOriginalMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   const [originalInstructionPaths, setOriginalInstructionPaths] = React.useState(ws.instruction_paths ?? []);
+  // null → untouched: an unreadable hand-edited declaration is never rewritten by an edit of another field
+  const [treeContext, setTreeContext] = React.useState<TreeContextRow[] | null>(null);
   const [headRepo, setHeadRepo] = React.useState(ws.head_repo ?? '');
   // issue #3563: setting the same head repo again re-sends the task branches, so a touched non-empty field travels even when unchanged
   const [headRepoTouched, setHeadRepoTouched] = React.useState(false);
@@ -223,6 +262,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     || !sameStrings(domains, ws.allowed_domains ?? [])
     || !sameStrings(mergePaths, originalMergePaths)
     || !sameStrings(instructionPaths, originalInstructionPaths)
+    || treeContext !== null
     || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => { edit.close(); await onChanged(); });
@@ -234,13 +274,14 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     setOriginalMergePaths(ws.human_merge_paths ?? []);
     setInstructionPaths(ws.instruction_paths ?? []);
     setOriginalInstructionPaths(ws.instruction_paths ?? []);
+    setTreeContext(null);
     setHeadRepo(ws.head_repo ?? '');
     setHeadRepoTouched(false);
   });
   // Notes always travels; dangerous fields join only when actually changed —
   // untouched fields stay absent from the partial patch (ADR 0061 決定2).
   const save = () => {
-    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'head_repo'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
+    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'tree_context' | 'head_repo'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
     if (prot !== !!ws.protected) body.protected = prot;
     if (!sameStrings(cmds, ws.review_allowed_commands ?? [])) body.review_allowed_commands = cmds;
     if (!sameStrings(domains, ws.allowed_domains ?? [])) body.allowed_domains = domains;
@@ -252,6 +293,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
       body.instruction_paths = instructionPaths;
       body.expected_instruction_paths = originalInstructionPaths;
     }
+    if (treeContext !== null) body.tree_context = treeContext.length > 0 ? treeContext : null;
     // ADR 0395 決定2: sent only when changed or touched — every send asks GitHub and, when non-empty, a confirmation
     if (sendHeadRepo) body.head_repo = headRepo.trim();
     submit(async (confirm) => { await api(`/api/workspaces/${encodeURIComponent(ws.name)}`, { ...body, ...confirm }, 'PATCH'); }, 'updated', ws.name);
@@ -290,6 +332,9 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
             tags={ws.human_merge_paths ?? []} unsetLabel="built-in workflow and CODEOWNERS paths only" />
           <FieldRow label="instruction paths" kind={(ws.instruction_paths ?? []).length ? 'tags' : 'unset'}
             tags={ws.instruction_paths ?? []} unsetLabel="built-in instruction files only" />
+          <FieldRow label="tree context fields" kind={treeContextRows(ws.tree_context).length ? 'tags' : 'unset'}
+            tags={treeContextRows(ws.tree_context).map(({ name, required }) => (required ? `${name} (required)` : name))}
+            unsetLabel={ws.tree_context === undefined ? "the board's default fields" : 'the declaration in the registry lists no field'} />
           {ws.repo && (
             <FieldRow label="head repo" kind={ws.head_repo ? 'mono' : 'unset'} value={ws.head_repo ?? ''}
               unsetLabel="no fork declared" />
@@ -316,6 +361,10 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
             label="Instruction paths"
             description="Repository-relative globs for more files agents read as instructions in this workspace. Name any leading dot explicitly. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save)."
             placeholder='path glob — e.g. "docs/agents/**"' />
+          <TreeContextFieldsInput rows={treeContext ?? treeContextRows(ws.tree_context)} onChange={setTreeContext} />
+          {ws.tree_context !== undefined && (
+            <Button variant="ghost" size="sm" onClick={() => setTreeContext([])}>Use the default tree context fields</Button>
+          )}
           {ws.repo && (
             <Input label="Head repo" value={headRepo} onChange={(e) => { setHeadRepo(e.target.value); setHeadRepoTouched(true); }}
               placeholder="owner/name of the fork task branches go to — empty removes it (confirmed on save if set)" />

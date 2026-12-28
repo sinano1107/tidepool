@@ -1,7 +1,15 @@
 import { normalizeText } from "./required-text.js";
 
-// ADR 0453 決定3: 既定は検証だけを必須にし、git・判断ログ・完了基準から再構成できないことを渡す。
-export const TREE_CONTEXT_FIELDS = [
+/** 木の文脈の欄の宣言1つ(ADR 0453 決定2・5)。`guide` は書き手に見せる書き方。 */
+export interface TreeContextDeclaration {
+  name: string;
+  title: string;
+  required: boolean;
+  guide: string;
+}
+
+// ADR 0453 決定3: 宣言の無い workspace の既定。検証だけを必須にし、git・判断ログ・完了基準から再構成できないことを渡す。
+export const TREE_CONTEXT_FIELDS: readonly TreeContextDeclaration[] = [
   { name: "verification", title: "Verification", guide: "What you checked, how, against which commit, what you did not check, and your confidence.", required: true },
   { name: "dead_ends", title: "Dead ends", guide: "What you tried and discarded, and why.", required: false },
   { name: "assumptions", title: "Assumptions", guide: "Distinguish facts you verified from assumptions and guesses.", required: false },
@@ -9,9 +17,7 @@ export const TREE_CONTEXT_FIELDS = [
   { name: "implicit_decisions", title: "Implicit decisions", guide: "Choices that matter to later work. Reference decisions already in the decision log.", required: false },
   { name: "known_issues", title: "Known issues", guide: "Issues that require no action but could mislead later work. Include the locations of deliverables outside the diff.", required: false },
   { name: "non_goals", title: "Non-goals", guide: "What you intentionally left out.", required: false },
-] as const;
-
-export type TreeContextName = (typeof TREE_CONTEXT_FIELDS)[number]["name"];
+];
 
 export interface TreeContextField {
   name: string;
@@ -21,7 +27,7 @@ export interface TreeContextField {
 
 export interface CompletionInput {
   completion_report?: string;
-  tree_context?: Partial<Record<TreeContextName, string>>;
+  tree_context?: Partial<Record<string, string>>;
 }
 
 export interface CompletionRecords {

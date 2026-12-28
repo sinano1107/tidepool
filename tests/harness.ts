@@ -31,7 +31,7 @@ import type { Clock } from "../src/clock.js";
 import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-server.js";
 import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { gateWorkerCompletion } from "../src/completion-gate.js";
-import type { CompletionInput, TreeContextField } from "../src/completion-records.js";
+import { type CompletionInput, TREE_CONTEXT_FIELDS, type TreeContextField } from "../src/completion-records.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
 import { DomainError } from "../src/domain-error.js";
@@ -287,6 +287,8 @@ export interface BootOptions {
    *  ADR 0009). Absent → every task runs against the single `workspace`
    *  above. */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
+  /** A workspace's entry in a recorded registry commit (ADR 0453 決定4). Absent → every task takes the default tree-context fields. */
+  workspaceEntryAt?: Parameters<typeof startServer>[0]["workspaceEntryAt"];
   /** Per-task-type absolute time limits (#9). */
   watchdog?: WatchdogConfig;
   /** 容器機構(ADR 0099 決定2)。boot 前にスクリプトしたいテストだけが渡す
@@ -475,6 +477,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     transcripts,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
+    workspaceEntryAt: options.workspaceEntryAt,
     verbRegistryReads: options.verbRegistryReads,
     // 面接室(ADR 0273 決定1)は盤面の家の下に作る —— テストがホームの既定の基点に書かない
     workspacesDir: join(dir, "workspaces"),
@@ -594,7 +597,7 @@ export function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
  *  adapter の start の前に撃つ。 */
 export async function bootClaudeOn(
   workspace: WorkspaceConfig,
-  options: Pick<BootOptions, "agentAdmin" | "registryAvailability" | "resolveWorkspace" | "taskExecutionCandidates" | "watchdog" | "workspaceAdmin"> & {
+  options: Pick<BootOptions, "agentAdmin" | "registryAvailability" | "resolveWorkspace" | "taskExecutionCandidates" | "watchdog" | "workspaceAdmin" | "workspaceEntryAt"> & {
     beforeStart?: (db: Db, taskId: string) => void;
     registryFiles?: Record<string, string>;
     /** the skill enumeration and bundled-set pings; by default both answer nothing */
@@ -616,6 +619,7 @@ export async function bootClaudeOn(
     registryAvailability: options.registryAvailability,
     resolveWorkspace: options.resolveWorkspace,
     workspaceAdmin: options.workspaceAdmin,
+    workspaceEntryAt: options.workspaceEntryAt,
     workerAdapter: (deps) => {
       const worker = new ClaudeCodeWorker({
         ...deps,
@@ -1172,7 +1176,7 @@ export function completeOnTaskBranch(db: Db, task: Task, actorId: string, now: D
   } catch {
     // 名前の場所にブランチが無い fixture は作ったときの sha のまま
   }
-  return finishTask(db, current, { ...assertCompletable(db, current, input), recorded_tip: tip }, actorId, now, origin);
+  return finishTask(db, current, { ...assertCompletable(db, current, input, TREE_CONTEXT_FIELDS), recorded_tip: tip }, actorId, now, origin);
 }
 
 /** setup のみ: 盤面がタスクブランチを作った姿(ADR 0372 決定2)—— `task/<id>` を `from`(既定は HEAD)から切り、空の列に workspace の名前を書き、
@@ -1279,7 +1283,7 @@ export function beyondBranchRefusal(db: Db, place: RunPlace, taskId: string, now
 /** 完了の門の module を通して完了する。門が解き手を cancel するか、承認 question で止めれば落ちる。 */
 export function completeThroughGate(db: Db, place: RunPlace, task: Task, now: Date): Task {
   if (place.namedPlace === undefined) throw new Error(`task ${task.id} does not run in a task checkout (${place.path})`);
-  gateWorkerCompletion(db, place, task, "worker", () => now, () => new Set())(WORK_COMPLETION, now);
+  gateWorkerCompletion(db, place, task, "worker", () => now, () => new Set(), TREE_CONTEXT_FIELDS)(WORK_COMPLETION, now);
   const done = getTask(db, task.id)!;
   if (done.status !== "done") throw new Error(`the completion gate left task ${task.id} ${done.status}`);
   return done;
@@ -2394,7 +2398,7 @@ export function boardAdvancesTaskBranch(db: Db, ws: WorkspaceConfig, taskId: str
  *  `placeUngatedTip` の答え)を記録の tip として持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は `task/<id>` へ運ばずに取り置く(ADR 0478 決定6、ADR 0485 決定1)。 */
 export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker"): Task {
   const current = getTask(db, task.id)!;
-  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip }, actorId, now, "worker");
+  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION, TREE_CONTEXT_FIELDS), recorded_tip: tip }, actorId, now, "worker");
 }
 
 /** setup のみ: 旧版の盤面が書いた完了 —— 完了の記録が記録の tip を持たない(ADR 0478 決定6)。今の完了の出口はタスクブランチを持つ work を

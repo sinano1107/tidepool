@@ -18,7 +18,7 @@ import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, isRemoteBac
 import type { AllotmentHit } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { recordedPlace } from "./recorded-place.js";
-import { canonicalHarness, type Harness } from "./registry.js";
+import { canonicalHarness, type Harness, whyInvalidTreeContext } from "./registry.js";
 import { MissingInjectionSkillsError, type MissingSkills } from "./skill-injection.js";
 import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, inInterviewRoomTree, interviewRootIdOf, isRca, type QuestionItem, registerTask, settleQuestionAsObserved, type TargetKey, type Task, type TaskStop, unsettledOpenersOf } from "./tasks.js";
 import { retriedOnce } from "./unobserved.js";
@@ -93,12 +93,12 @@ export function parseWorkspaceContainmentValue(value: string): { harness: Harnes
   return { harness: value.slice(0, at) as Harness, workspace: value.slice(at + 1) };
 }
 
-/** ADR 0448 決定7: `tasks.ts` の pickup SQL も [agent, workspace] の順で読む。 */
-function skillInjectionPairValue(agent: string, workspace: string): string {
+/** 組の Quarantine の値(ADR 0448 決定7): `tasks.ts` の pickup SQL も [agent, workspace] の順で読む。 */
+function agentWorkspacePairValue(agent: string, workspace: string): string {
   return JSON.stringify([agent, workspace]);
 }
 
-export function parseSkillInjectionPairValue(value: string): { agent: string; workspace: string } {
+export function parseAgentWorkspacePair(value: string): { agent: string; workspace: string } {
   const [agent, workspace] = JSON.parse(value) as [string, string];
   return { agent, workspace };
 }
@@ -629,12 +629,29 @@ export const QUARANTINES = [
     kind: "skillInjection",
     scope: "pair",
     prose: (value: string | null, reason: string): QuarantineProse => {
-      const { agent, workspace } = parseSkillInjectionPairValue(value!);
+      const { agent, workspace } = parseAgentWorkspacePair(value!);
       const title = `Required skills for ${agent} are missing in workspace ${workspace}`;
       return {
         title,
         purpose: `${endSentence(reason)} Pickup for this agent in this workspace waits for the check to pass.`,
         completion_criteria: "the board can inject all required skills for this pair",
+        question: [{ title, options: ["recheck"], recommendation: "recheck" }],
+      };
+    },
+  },
+  {
+    // ADR 0453 決定5: workspace のエントリの不正な宣言。registry は読めるまま、その組だけを止める(skillInjection と違い、面接室の木も)
+    kind: "workspaceDeclaration",
+    scope: "pair",
+    prose: (value: string | null, reason: string): QuarantineProse => {
+      const { agent, workspace } = parseAgentWorkspacePair(value!);
+      const title = `The registry entry of workspace ${workspace} is invalid, so ${agent} is stopped there`;
+      return {
+        title,
+        purpose:
+          `${endSentence(reason)} Pickup for this agent in this workspace waits until the entry is fixed. ` +
+          `Fix ${workspace} in the registry's workspaces.yaml, in the settings tab or by hand, then choose \`recheck\`.`,
+        completion_criteria: `the registry entry of workspace ${workspace} is valid`,
         question: [{ title, options: ["recheck"], recommendation: "recheck" }],
       };
     },
@@ -763,8 +780,12 @@ const TASK_STOPS: { [Kind in TaskStopKind]: (value: string) => TaskStop<Extract<
     return { scope: "first_capture", name: workspace, by: { quarantine: "workspaceContainment", harness, workspace } };
   },
   skillInjection: (value) => {
-    const pair = parseSkillInjectionPairValue(value);
-    return { scope: "pair", ...pair, by: { quarantine: "skillInjection", ...pair } };
+    const pair = parseAgentWorkspacePair(value);
+    return { scope: "injection_pair", ...pair, by: { quarantine: "skillInjection", ...pair } };
+  },
+  workspaceDeclaration: (value) => {
+    const pair = parseAgentWorkspacePair(value);
+    return { scope: "pair", ...pair, by: { quarantine: "workspaceDeclaration", ...pair } };
   },
 };
 
@@ -883,10 +904,18 @@ export function registerResourceStop(
 }
 
 export function holdSkillInjection(db: Db, agent: string, workspace: WorkspaceConfig, error: MissingInjectionSkillsError, pickupEventId: number, now: Date, branch = protectedBranch(workspace)): ResourceStop {
-  const value = skillInjectionPairValue(agent, workspace.name);
+  const value = agentWorkspacePairValue(agent, workspace.name);
   const reason = `${error.message} ${skillInjectionRepair(workspace, branch, error.missing)}`;
   registerQuarantine(db, "skillInjection", value, reason, now, undefined, pickupEventId);
   return { quarantine: "skillInjection", value, reason };
+}
+
+/** ADR 0453 決定5: spawn が読んだ registry の workspace の宣言が不正なら、組を止める。面接室の木も止める —— 直す先は出題の head でなく registry である。 */
+export function stopInvalidDeclaration(db: Db, agent: string, workspace: WorkspaceConfig, now: Date): ResourceStop | undefined {
+  const invalid = whyInvalidTreeContext(workspace.tree_context);
+  return invalid === undefined
+    ? undefined
+    : registerResourceStop(db, "workspaceDeclaration", agentWorkspacePairValue(agent, workspace.name), `Its tree_context is invalid: ${invalid}`, now);
 }
 
 /** ADR 0448 決定7・8: 面接室の欠落は通常の spawn failure、ほかは agent/workspace の組の止まり。 */

@@ -29,11 +29,14 @@ describe("resolveWorkspacesBaseDir", () => {
   });
 });
 
+/** 解決した workspace が載せる、エントリを読んだ registry の commit(ADR 0453 決定4)。 */
+const registry_commit = "0".repeat(40);
+
 function makeRegistry(
   workspaces: Record<string, { path?: string; branch?: string; allowed_domains?: string[] }>,
 ): Registry {
   return {
-    commit: "0".repeat(40),
+    commit: registry_commit,
     agents: {},
     authority: {},
     workspaces,
@@ -49,7 +52,7 @@ describe("resolveExecutionWorkspace", () => {
       prod: { path: "/home/pi/work/prod" },
     });
     const resolved = resolveExecutionWorkspace(registry, "sandbox", null, BASE_DIR);
-    expect(resolved).toEqual({ name: "sandbox", path: "/home/pi/work/sandbox" });
+    expect(resolved).toEqual({ name: "sandbox", path: "/home/pi/work/sandbox", registry_commit });
   });
 
   it("task.workspace が指定されているとき、盤面既定と異なっていてもその名前で解決する", () => {
@@ -58,7 +61,7 @@ describe("resolveExecutionWorkspace", () => {
       prod: { path: "/home/pi/work/prod" },
     });
     const resolved = resolveExecutionWorkspace(registry, "sandbox", "prod", BASE_DIR);
-    expect(resolved).toEqual({ name: "prod", path: "/home/pi/work/prod" });
+    expect(resolved).toEqual({ name: "prod", path: "/home/pi/work/prod", registry_commit });
   });
 
   it("workspace entry の branch はそのまま resolved workspace に載る(issue #27)", () => {
@@ -66,7 +69,7 @@ describe("resolveExecutionWorkspace", () => {
       sandbox: { path: "/home/pi/work/sandbox", branch: "master" },
     });
     const resolved = resolveExecutionWorkspace(registry, "sandbox", null, BASE_DIR);
-    expect(resolved).toEqual({ name: "sandbox", path: "/home/pi/work/sandbox", branch: "master" });
+    expect(resolved).toEqual({ name: "sandbox", path: "/home/pi/work/sandbox", branch: "master", registry_commit });
   });
 
   it("workspace entry の allowed_domains は worker session 設定へ渡せる形で解決される(ADR 0072)", () => {
@@ -81,6 +84,7 @@ describe("resolveExecutionWorkspace", () => {
       name: "sandbox",
       path: "/home/pi/work/sandbox",
       allowed_domains: ["registry.npmjs.org"],
+      registry_commit,
     });
   });
 
@@ -108,13 +112,13 @@ describe("resolveExecutionWorkspace", () => {
   it("本当に toString という名前で登録された workspace は従来どおり解決される(issue #69: false positive を起こさない)", () => {
     const registry = makeRegistry({ toString: { path: "/home/pi/work/toString" } });
     const resolved = resolveExecutionWorkspace(registry, "toString", null, BASE_DIR);
-    expect(resolved).toEqual({ name: "toString", path: "/home/pi/work/toString" });
+    expect(resolved).toEqual({ name: "toString", path: "/home/pi/work/toString", registry_commit });
   });
 
   it("path 省略エントリは <TIDEPOOL_WORKSPACES_DIR>/<name> に解決時導出される(ADR 0018)", () => {
     const registry = makeRegistry({ sandbox: {} });
     const resolved = resolveExecutionWorkspace(registry, "sandbox", null, BASE_DIR);
-    expect(resolved).toEqual({ name: "sandbox", path: `${BASE_DIR}/sandbox` });
+    expect(resolved).toEqual({ name: "sandbox", path: `${BASE_DIR}/sandbox`, registry_commit });
   });
 });
 

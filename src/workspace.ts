@@ -351,6 +351,10 @@ export interface WorkspaceConfig {
   human_merge_paths?: string[];
   /** ADR 0448 決定2: this workspace's declared instruction paths (repository-relative globs). */
   instruction_paths?: string[];
+  /** ADR 0453 決定5: the entry's tree-context fields as written —— read them through `declaredTreeContext`. */
+  tree_context?: unknown;
+  /** The registry commit this entry was read from (ADR 0453 決定4). Absent → built outside the registry. */
+  registry_commit?: string;
 }
 
 /** Where a task runs: its task checkout (ADR 0356 決定1) — the spawn view (`taskRunPlace`) or the view the board's gates and
@@ -444,6 +448,8 @@ export function resolveExecutionWorkspace(
     allowed_domains: entry.allowed_domains,
     human_merge_paths: entry.human_merge_paths,
     instruction_paths: entry.instruction_paths,
+    tree_context: entry.tree_context,
+    registry_commit: registry.commit,
   };
 }
 
@@ -3180,7 +3186,10 @@ export async function startHumanWork(
   } catch (err) {
     throw couldNotOpen(err);
   }
-  if (!hasStartedWork(db, task.id)) appendEvent(db, { taskId: task.id, ...caller, at: board.now(), payload: { kind: "task_work_started" } });
+  if (!hasStartedWork(db, task.id)) {
+    const { registry_commit } = workspace;
+    appendEvent(db, { taskId: task.id, ...caller, at: board.now(), payload: { kind: "task_work_started", ...(registry_commit !== undefined && { registry_commit }) } });
+  }
   return path;
 }
 

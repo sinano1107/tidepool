@@ -26,7 +26,7 @@ import { INSTRUCTION_ROOT_PATHS } from "./instruction-files.js";
 import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, recordMemoryInjection, recordMetaReviewMaterial, registryDeclarations } from "./memory.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
-import { registerQuarantine, registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
+import { registerQuarantine, registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import {
   normalizeCheckoutFrontmatter,
   type Registry,
@@ -1922,6 +1922,11 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       stopped,
     );
     if (!agent) return;
+    const invalidDeclaration = stopInvalidDeclaration(this.options.db, agent.name, workspace, this.options.clock.now());
+    if (invalidDeclaration) {
+      stopped(invalidDeclaration);
+      return;
+    }
     // ADR 0448 決定7: 解錠の列の写しの置き場。写しを1つ置くときに作る、task temp の兄弟で sandbox の書き込みの外の dir で、task の
     // prefix で起動時の回収も届く。持ち主は start → ping → launch と移り、launch に渡れば settle で消え、渡る前に終わればその持ち主が消す
     let pluginDir: string | undefined;

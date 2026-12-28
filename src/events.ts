@@ -34,7 +34,7 @@ export interface RowRefusal {
 /** pickup を止めた資源の Quarantine(ADR 0274 決定2)と、0ターンで終わった session が署名で止めた資源(ADR 0331 決定3・4)と、
  *  session が当たった取り分(ADR 0477 決定6): 種類・値(盤面全体の封じ込めと registry の止まりは null)・登録の理由。 */
 export interface ResourceStop {
-  quarantine: "workspaceContainment" | "workspace" | "agent" | "providerAuth" | "containment" | "workerMcpReachability" | "skillInjection" | "workerAllotment" | "registryUnreadable";
+  quarantine: "workspaceContainment" | "workspace" | "agent" | "providerAuth" | "containment" | "workerMcpReachability" | "skillInjection" | "workspaceDeclaration" | "workerAllotment" | "registryUnreadable";
   value: string | null;
   reason: string;
 }
@@ -165,7 +165,8 @@ export type EventPayload =
   // ADR 0375 決定9: 書き戻しと一緒に書き、後の段で回答が拒まれても残る。その後に task_branch_created が無い間だけ効く
   | { kind: "task_branch_lost"; sha: string }
   // ADR 0374 決定2: 人間が自分の work を書き始めた(`start_work`)—— 作業台を開いた後に残す。「着手済み」はこれから導く
-  | { kind: "task_work_started" }
+  // registry_commit: 書き始めた時点の registry —— 完了の木の文脈をこの commit の宣言に照らす(ADR 0453 決定4)。registry の無い盤面では無い
+  | { kind: "task_work_started"; registry_commit?: string }
   | { kind: "task_moved"; after: string | null }
   // ADR 0466 決定1: 完了を出した記録 —— 盤面が完了の呼び出しを受け取った(完了の門が止めた呼び出しも含む、拒んだ呼び出しは含まない)。
   // 完了報告と書いたときの木の文脈を持ち、session の読み手はここから読む。主体は event の actor と origin。盤面は書かない(決定2)

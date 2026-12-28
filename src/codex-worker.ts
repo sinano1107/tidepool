@@ -54,7 +54,7 @@ import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
-import { registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
+import { registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import type { RegistrySource } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
 import type { RegistryUnreadableError } from "./registry-unreadable-error.js";
@@ -1952,6 +1952,11 @@ export class CodexWorker implements WorkerAdapter {
       stopped,
     );
     if (!agent) return;
+    const invalidDeclaration = stopInvalidDeclaration(this.options.db, agent.name, workspace, this.options.clock.now());
+    if (invalidDeclaration) {
+      stopped(invalidDeclaration);
+      return;
+    }
 
     // resolveExecutionAgent already enforces this at pickup; keep the adapter's
     // vendor boundary explicit so a future direct caller cannot silently mask it.
