@@ -16,6 +16,7 @@ import {
   LeftoverWorkspaceStateError,
   LiveCheckoutSignalsError,
   OrphanCheckoutMismatchError,
+  PublishUnreadableRefError,
   type PublishWorkspaceInput,
   type UpdateWorkspaceInput,
   updateWorkspace,
@@ -526,7 +527,7 @@ it("管理MCP はWebUIと同じregistry失敗をtool errorへ変換する(issue 
         throw new WorkspaceConfirmationRequiredError("production", ["unprotect"]);
       },
       publish: async () => {
-        throw new UnreadableRefError("git could not read a ref in /work/harbor");
+        throw new PublishUnreadableRefError(new UnreadableRefError("git could not read a ref in /work/harbor"));
       },
       list: () => {
         throw new Error("registry read failed");

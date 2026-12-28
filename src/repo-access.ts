@@ -5,6 +5,7 @@
 
 import type { GitHubClient, RepoSlug } from "./github.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
+import { REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 
 /** 直せなかったときに人間へ渡す一手(ADR 0093 決定8)。install のリンク1本が主で、
  *  仲介が言った理由(HTTP status + error code)が従である。
@@ -51,6 +52,7 @@ export async function repairRepoAccess(
  *  着地するので push が要る。案内をそのまま message に載せるので、3枚の扉はこの
  *  1つの文字列を出すだけでよい。 */
 export class RepoAccessMissingError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(guidance: string) {
     super(guidance);
     this.name = "RepoAccessMissingError";
@@ -98,6 +100,7 @@ export function carriesCredential(repo: string): boolean {
 
 /** ADR 0406 決定1: 宣言の repo になる値が資格情報を持つので拒んだ。文は扉ごとに組み、値は `repositoryLabel` を通したものだけを出す。 */
 export class RepoCredentialError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(message: string) {
     super(message);
     this.name = "RepoCredentialError";

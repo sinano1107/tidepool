@@ -6,9 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BelongingMarkMismatchError, claimBelongingMark, readBelongingMark } from "../src/belonging-mark.js";
 import { type Db, openDb } from "../src/db.js";
 import { listEventsOfKinds } from "../src/events.js";
+import { UnreadableRefError } from "../src/git.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { loadRegistry } from "../src/registry.js";
+import { registryDoorRefusalOf } from "../src/registry-door-refusal.js";
 import { RegistryPushFailedError } from "../src/registry-write.js";
 import { RepoAccessMissingError, RepoCredentialError } from "../src/repo-access.js";
 import { registerTask } from "../src/tasks.js";
@@ -695,6 +697,9 @@ describe("publishWorkspace: 3つの拒否(ADR 0066 決定5 / issue #285)", () =>
       expect(refused?.message).toMatch(/^git could not read /);
       expect(refused?.message).toContain(ref);
       expect(refused?.message).toContain(checkout);
+      // ADR 0538 決定4: publish 自身の拒否に包む
+      expect(registryDoorRefusalOf(refused)).toMatchObject({ kind: "correctable", message: refused?.message });
+      expect(refused?.cause).toBeInstanceOf(UnreadableRefError);
       expect(() => git(checkout, "remote", "get-url", "origin")).toThrow();
       expect(remoteBranches(dest)).toEqual([]);
       expect(readBelongingMark(checkout)).toBeUndefined();

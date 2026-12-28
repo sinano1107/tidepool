@@ -4712,6 +4712,7 @@ function remoteAgrees(assertMatches: (workspace: WorkspaceConfig) => void, works
 }
 
 export class WorkspaceRepoMismatchError extends DomainError {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   static readonly [FAILURE_FAMILY]: FailureFamily = "rememberedRepo";
 }
 
