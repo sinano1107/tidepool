@@ -18,7 +18,9 @@ jobs:
   # 文書だけの確かめで済ませた PR の run は数えない —— その内容の full suite はここで走る。
   # PR では、1つ前の head の CI が通っていて、そのときから今試す内容までに変わったのが文書だけなら、documents_only を立てて、残りを check と
   # 文書を読むテストだけにする。盤面が main の文書の commit を取り込むたびに full suite をやり直さないため(ADR 0516 の Status 追記、ADR 0529 決定3)。
-  # 読みが1つでも落ちるか合わなければ、どちらの出力も空のままで、全部走る。
+  # main への push では、CI が通った直近の main の commit から文書しか変わっていなければ、main_documents_only を立てて worker-env だけを飛ばす。
+  # test は必ず全部走らせる —— main が偽の緑になると、盤面は後の PR の赤をその PR のせいと読んで修理を立てる(ADR 0516 決定3〜5)。
+  # 読みが1つでも落ちるか合わなければ、どの出力も空のままで、全部走る。
   tested:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -28,6 +30,7 @@ jobs:
     outputs:
       pr_run: ${{ steps.find.outputs.pr_run }}
       documents_only: ${{ steps.documents.outputs.documents_only }}
+      main_documents_only: ${{ steps.main_documents.outputs.main_documents_only }}
     steps:
       - id: find
         if: github.event_name == 'push'
@@ -50,10 +53,25 @@ jobs:
           if [ "$full" != true ]; then echo "run $run ran only the document tests: run everything"; exit 0; fi
           echo "the same content passed in run $run: skip the rest"
           echo "pr_run=$run" >> "$GITHUB_OUTPUT"
-      # before は push の前の head。PR を開いた run には無いので、いつも全部走る
-      - if: github.event.before && github.event_name == 'pull_request'
+      - if: steps.find.outputs.pr_run == ''
         continue-on-error: true
         uses: actions/checkout@v7
+      # 比べる相手は1つ前の commit でなく、CI が通った直近の commit —— 続けて push した文書の commit の、前の run が終わっていなくてもよい
+      - id: main_documents
+        if: github.event_name == 'push' && steps.find.outputs.pr_run == ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          green=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
+          if [ -z "$green" ]; then echo "no successful run on main: run everything"; exit 0; fi
+          git fetch --quiet --depth=1 origin "$green"
+          if ! scripts/documents-only.sh "$green" "$GITHUB_SHA"; then echo "changed since $green: run everything"; exit 0; fi
+          echo "only documents changed since $green passed: skip worker-env"
+          echo "main_documents_only=true" >> "$GITHUB_OUTPUT"
+      # before は push の前の head。PR を開いた run には無いので、いつも全部走る
       - id: documents
         if: github.event.before && github.event_name == 'pull_request'
         continue-on-error: true
@@ -136,7 +154,7 @@ jobs:
   # env は scripts/worker-env-test.ts が spawn の env を組む関数から作る。盤面と同じ Linux で、ubuntu の test と同じ数の shard に割る
   worker-env:
     needs: tested
-    if: ${{ !cancelled() && needs.tested.outputs.pr_run == '' && needs.tested.outputs.documents_only == '' }}
+    if: ${{ !cancelled() && needs.tested.outputs.pr_run == '' && needs.tested.outputs.documents_only == '' && needs.tested.outputs.main_documents_only == '' }}
     strategy:
       fail-fast: false
       matrix:

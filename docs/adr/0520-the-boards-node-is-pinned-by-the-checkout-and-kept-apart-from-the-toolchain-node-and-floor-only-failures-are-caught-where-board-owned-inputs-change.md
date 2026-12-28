@@ -1,5 +1,7 @@
 # 盤面の node は checkout が版を宣言して道具立ての node と分け、床の中でだけ落ちるテストは盤面が持つ入力の変わり目で検知する
 
+**Status 追記: 決定6 の job は、CI が通った内容から文書しか変わっていなければ、PR でも main でも走らない。文書の変更が worker の env でだけテストを落とすことは見ない([ADR 0516](0516-a-red-ci-on-the-boards-pr-is-rerun-once-checked-against-main-and-then-repaired-by-the-roots-executor-at-most-twice.md) の Status 追記、2026-12-28)。**
+
 2026-12-21 の grilling(issue #4970)で決定。床の中でだけ落ちるテストに気づく行(ADR 0519 決定5)は、Harness の CLI の版上げでしか走らない。ところが「正当な作業が床の中で通るか」の答えは、CLI の版のほかに、盤面の spawn の env(#4881 の git の身元)、host の node(#4962 の警告は v22.23.5 で出て v22.17.1 で出ない)、repo 自身のテストと依存(#4910)、床の副作用(#4972)でも変わる。node は固定されておらず、VM を作った時点の 22.x の最新が入っていた。しかも worker のコマンドは盤面自身の node を使っていたので、盤面の node と worker の道具立ての node を別々に変えることができなかった。調査と入力の一覧は issue #4970 にある。
 
 ## 決定

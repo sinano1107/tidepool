@@ -2,6 +2,8 @@
 
 **Status 追記: 決定1 の「macOS もすべての PR で走り、必須とする」と決定3 は [ADR 0534](0534-a-pull-request-must-pass-on-linux-only-and-macos-runs-the-full-suite-once-a-day-on-main.md) が置き換える —— PR と main への push で確かめるのは Linux だけになり、macOS は main の先端で1日1回走る。full suite の合否を CI で確かめ、実装の流れでは流さないことは変わらない(2026-12-27)。**
 
+**Status 追記: 決定1 の「すべての PR で走り」には、文書だけの例外が加わる —— 1つ前の head の CI が通っていて、変わったのが文書だけの PR の run は、full suite を走らせない。main にはこの例外を置かない([ADR 0516](0516-a-red-ci-on-the-boards-pr-is-rerun-once-checked-against-main-and-then-repaired-by-the-roots-executor-at-most-twice.md) の Status 追記、2026-12-28)。**
+
 2026-09-26 の grilling(issue #842)で決定。git を多用するテストファイル群が、ローカルの full suite 中に 5000ms で
 timeout することが続いていた(#842・#883・#967 ほか)。単独実行では通り、落ちるのは負荷が重なったときである。test lock
 (`scripts/test-lock.ts`)は full suite 同士を直列化するが、負荷の出どころはそこではない。重なるのは、worktree を並べて
