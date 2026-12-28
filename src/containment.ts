@@ -70,20 +70,27 @@ export async function checkHumanSurfaceRefusesAnonymous(
     const res = await fetchImpl(url, {
       method: "GET",
       // credential を1つも提示しない — 測るのは「無認証で撃ったら断られるか」
+      // 毎回新しい接続で撃つ: 使い回すと、event loop が塞がった間に期限の切れた接続に
+      // 当たり、壊れていない封じ込めを不成立と読む
+      headers: { connection: "close" },
       // 上限は fs 半分の probe と同じ1つの定数(sandbox.ts)。無制限の fetch は、
       // 詰まったときに poll ごと止めて「止まっている理由が出ないまま盤面が沈黙
       // する」という、fail-closed より悪い状態を作る。
       signal: AbortSignal.timeout(CAPABILITY_PROBE_TIMEOUT_MS),
     });
-    // socket を返す(keep-alive のまま放置すると poll のたびに1本ずつ溜まる)
+    // 読み切って接続を閉じさせる(`connection: close` でも、大きな応答を読み残すと
+    // 接続は開いたままで、poll のたびに1本ずつ溜まる)
     await res.arrayBuffer();
     return res.status;
   });
   if (!probed.ok) {
+    // 接続の失敗(TypeError: fetch failed)は、何が起きたかを cause だけが持つ
+    const { cause } = probed.reason as { cause?: { code?: string; message?: string } };
+    const why = cause ? `; cause: ${[cause.code, cause.message].filter(Boolean).join(": ")}` : "";
     return {
       available: false,
       reason:
-        `the board could not probe its own human surface at ${url} (${String(probed.reason)}) — ` +
+        `the board could not probe its own human surface at ${url} (${String(probed.reason)}${why}) — ` +
         "whether an unauthenticated request is refused is unknown, and unknown is not safe",
     };
   }
