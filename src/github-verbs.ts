@@ -11,7 +11,8 @@ import { parseGitHubRepo } from "./repo-access.js";
 import { whyBlank } from "./required-text.js";
 import { packItems, readPosition } from "./response-budget.js";
 import { effectiveAuthority, effectiveGitHubOperations, roleOfTask } from "./role.js";
-import { ancestorsFromTop, expandIssue, type Task, taskIssueRef } from "./tasks.js";
+import { ancestorsFromTop, expandIssue, reviewWalkAbove, type Task, taskIssueRef } from "./tasks.js";
+import type { GitHubWrite } from "./wire-contract.js";
 import { gitFailureText, type WorkspaceConfig } from "./workspace.js";
 
 /** 編集の段を狭い順に(ADR 0495 決定3)。 */
@@ -217,14 +218,35 @@ function recordIssueEditFailure(db: Db, callId: number | bigint, field: string, 
  *  書き込みが届いた行だけが `written` を持つ。 */
 export function githubVerbCalls(db: Db, taskId: string) {
   const rows = db
-    .prepare("SELECT session_id, verb, arguments, outcome, detail, issue_repo, issue_number, comment_id, url FROM github_verb_calls WHERE task_id = ? ORDER BY id")
-    .all(taskId) as Array<{ session_id: number; verb: GitHubVerb; arguments: string; outcome: GitHubVerbOutcome; detail: string | null; issue_repo: string | null } & Omit<Written, "issue_repo">>;
+    .prepare("SELECT id, session_id, verb, arguments, outcome, detail, issue_repo, issue_number, comment_id, url FROM github_verb_calls WHERE task_id = ? ORDER BY id")
+    .all(taskId) as Array<{ id: number; session_id: number; verb: GitHubVerb; arguments: string; outcome: GitHubVerbOutcome; detail: string | null; issue_repo: string | null } & Omit<Written, "issue_repo">>;
   return rows.map(({ issue_repo, issue_number, comment_id, url, ...row }) => ({
     ...row,
     arguments: JSON.parse(row.arguments) as Record<string, unknown>,
     ...(issue_repo !== null && { written: { issue_repo, issue_number, comment_id, url } }),
   }));
 }
+
+/** `taskIds` が verb で書いた issue とコメントを呼んだ順に(ADR 0450 決定7)。`exceptSession` の書いたものは除く。直した呼び出しは載せない。 */
+function writesOf(db: Db, taskIds: readonly string[], exceptSession?: number): GitHubWrite[] {
+  return taskIds
+    .flatMap((taskId) =>
+      githubVerbCalls(db, taskId).flatMap(({ id, session_id, verb, arguments: args, written }): GitHubWrite[] => {
+        if (!written || session_id === exceptSession) return [];
+        const { issue_repo: repo, issue_number: number, url } = written;
+        if (verb === "gh_issue_create") return [{ id, task_id: taskId, kind: "issue", title: args.title as string, repo, number, url }];
+        // comment_id を渡した呼び出しはコメントの編集
+        return verb === "gh_issue_comment" && args.comment_id === undefined ? [{ id, task_id: taskId, kind: "comment", repo, number, url }] : [];
+      }),
+    )
+    .sort((a, b) => a.id - b.id);
+}
+
+/** task が全 session で書いたもの(人間の task 詳細)。 */
+export const githubWrites = (db: Db, taskId: string): GitHubWrite[] => writesOf(db, [taskId]);
+
+/** `sessionId` の worker に見せる一覧: task の前の session が書いたものと、統合レビューの段の上の task が書いたもの。 */
+export const githubWritesBefore = (db: Db, task: Task, sessionId: number): GitHubWrite[] => writesOf(db, [task.id, ...reviewWalkAbove(db, task)], sessionId);
 
 /** issue に触れた依存の edge の記録を張った順に(ADR 0495 決定6)。`agent` と `session_id` は、張った session のもの。 */
 export function issueDependencyWrites(db: Db, { issueRepo, number }: Pick<IssueReadRef, "issueRepo" | "number">) {

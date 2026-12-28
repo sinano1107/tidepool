@@ -67,10 +67,10 @@ async function readFourWays(t: Tidepool, taskId: string) {
   }
 }
 
-/** question の行は、一覧ではどちらの口も同じ欄を、単体では HTTP だけが停止と置いた根を足して返す。 */
+/** question の行は、一覧ではどちらの口も同じ欄を、単体では HTTP だけが停止と置いた根と GitHub の verb で書いたものを足して返す。 */
 function expectSameQuestionRow({ httpRow, httpSingle, mcpRow, mcpSingle }: Awaited<ReturnType<typeof readFourWays>>) {
   expect(onlyOn({ http: httpRow, mcp: mcpRow })).toEqual({ http: [], mcp: [] });
-  expect(onlyOn({ http: httpSingle, mcp: mcpSingle })).toEqual({ http: ["human_stops", "placed_roots"], mcp: [] });
+  expect(onlyOn({ http: httpSingle, mcp: mcpSingle })).toEqual({ http: ["github_writes", "human_stops", "placed_roots"], mcp: [] });
 }
 
 it("承認 question(risk ありの子 × risk なしの親)は list_board と get_task で HTTP と同じ approval と blocking を持つ", async () => {
@@ -252,13 +252,13 @@ it("question でない行は、一覧では HTTP が着地の状態と PR が動
     expect(single.mcp).toEqual([]);
     return { httpSingle, onlyHttp: single.http };
   };
-  const always = ["human_stops", "landing_state", "landing_wait", "placed_roots", "yet_to_land"];
+  const always = ["github_writes", "human_stops", "landing_state", "landing_wait", "placed_roots", "yet_to_land"];
 
   expect(await read(landed)).toMatchObject({ onlyHttp: always, httpSingle: { landing_state: "pr_left" } });
   expect(await read(waiting)).toMatchObject({ onlyHttp: ["blocking_root", ...always], httpSingle: { status: "blocked", blocking_root: { task_id: landed.id } } });
   expect(await read(byHand)).toMatchObject({ onlyHttp: always, httpSingle: { workbench: null } });
   expect(await read(planned)).toMatchObject({ onlyHttp: always, httpSingle: { human_stops: [{ reason: "wrong direction" }], placed_roots: [{ title: "elsewhere", status: "todo" }] } });
-  expect(await read(interview)).toMatchObject({ onlyHttp: ["human_stops", "interview_room", "landing_state", "landing_wait", "placed_roots", "posed_head", "yet_to_land"], httpSingle: { interview_room: null, posed_head: POSED_HEAD } });
+  expect(await read(interview)).toMatchObject({ onlyHttp: ["github_writes", "human_stops", "interview_room", "landing_state", "landing_wait", "placed_roots", "posed_head", "yet_to_land"], httpSingle: { interview_room: null, posed_head: POSED_HEAD } });
   expect(await read(issueBacked)).toMatchObject({ onlyHttp: always, httpSingle: { issue_live_state: "unreadable" } });
 
   expect(await api(t.baseUrl, "GET", "/api/tasks/no-such-task")).toMatchObject({ status: 404, json: { error: "task not found" } });

@@ -715,6 +715,16 @@ const consumedStatus = (status?: string) => status === 'in_progress' || status =
 const takesLeaveCiRed = (t: Pick<import('../src/wire-contract').BoardTask, 'type' | 'parent_id' | 'interview_root_id'>) =>
   TidepoolRules.leaveCiRedCarriesMeaning({ type: t.type, parent_id: t.parent_id, examinee: t.interview_root_id != null });
 
+/** task が GitHub の verb で書いた issue かコメントの1行。盤面が読めなかった番号は `#?`、URL が無ければリンクにしない。 */
+function GitHubWriteLine({ write }: { write: WireContract['GET /api/tasks/:id']['github_writes'][number] }) {
+  const issue = `${write.repo}#${write.number ?? '?'}`;
+  return <>
+    {write.kind === 'issue' ? 'filed issue' : 'commented on issue'} · {write.url
+      ? <a href={write.url} target="_blank" rel="noreferrer" style={{ color: 'var(--tide-4)' }}>{issue}</a>
+      : issue}{write.kind === 'issue' && ` ${write.title}`}
+  </>;
+}
+
 // issue #130: the chooser a board task-card tap opens for a plausibly-editable
 // task — the three things a human can do to a registered task (add a child,
 // edit its unconsumed fields, cancel it). The eligibility lines (unsettled,
@@ -747,6 +757,8 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   // ADR 0384 決定3: 分解元つきの根なら分解元、分解元ならそこから置いた根 —— 詳細だけが運ぶ
   const [origin, setOrigin] = React.useState<string | null>(null);
   const [placedRoots, setPlacedRoots] = React.useState<WireContract['GET /api/tasks/:id']['placed_roots']>([]);
+  // ADR 0450 決定7: この task が GitHub の verb で書いた issue とコメント —— 詳細だけが運ぶ
+  const [githubWrites, setGithubWrites] = React.useState<WireContract['GET /api/tasks/:id']['github_writes']>([]);
   // ADR 0451 決定8: issue のスレッド全体 —— 信頼できない文には worker に届いていない印を付ける(言い直すかの判断材料)
   const [issueTexts, setIssueTexts] = React.useState<NonNullable<WireContract['GET /api/tasks/:id']['issue_texts']>>([]);
   React.useEffect(() => {
@@ -758,6 +770,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setDeliveryStop(null);
     setOrigin(null);
     setPlacedRoots([]);
+    setGithubWrites([]);
     setIssueTexts([]);
     api('GET /api/tasks/:id', { params: { id: task.id } })
       .then((full) => {
@@ -765,6 +778,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         setIssueTexts(full.issue_texts ?? []);
         setOrigin(full.origin_task_id);
         setPlacedRoots(full.placed_roots);
+        setGithubWrites(full.github_writes);
         setBlockingRoot(full.blocking_root ?? null);
         setWaitingOn(full.waiting_on ?? []);
         setDeliveryStop(full.delivery_stopped_by);
@@ -790,6 +804,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
           placed in another workspace · <IdChip id={root.id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} /> {root.title} · {root.status}
         </p>
       ))}
+      {githubWrites.map((write) => <p key={write.id} style={meta} data-testid="github-write"><GitHubWriteLine write={write} /></p>)}
       {interview && <p style={meta} data-testid="interview-room">interview room: {interview.room}<br />posed head: {interview.head}</p>}
       {blockingRoot && (
         <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="blocking-root">
@@ -1670,6 +1685,12 @@ function App() {
         .then((full) => t.status === 'done' && takesLeaveCiRed(t) && full.yet_to_land ? setActionsTask(t) : show(<>
           {full.origin_task_id && <><br />placed from {full.origin_task_id}</>}
           {full.placed_roots.map((root) => <React.Fragment key={root.id}><br />placed in another workspace · {root.id} {root.title} · {root.status}</React.Fragment>)}
+          {/* 件数に上限が無い —— 下端に固定の toast が画面の上へはみ出さないよう、この一覧だけを巻く */}
+          {full.github_writes.length > 0 && (
+            <div style={{ maxHeight: '40vh', overflowY: 'auto', overflowWrap: 'anywhere' }}>
+              {full.github_writes.map((write) => <div key={write.id} data-testid="github-write"><GitHubWriteLine write={write} /></div>)}
+            </div>
+          )}
         </>))
         .catch(() => show());
       return;

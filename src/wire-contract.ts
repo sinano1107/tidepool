@@ -114,6 +114,10 @@ export type WaitedFor = { inherited_from?: { id: string; repo: string; number: n
   | { kind: "issue"; reason: "unreadable"; count: number }
 );
 
+/** task が GitHub の verb で書いた issue かコメントの1件(ADR 0450 決定7)。`id` は呼び出しの記録の id、`number` は作った、またはコメントした
+ *  issue の番号。gh の出力が読めなかった書き込みは url(起票なら number も)が null。 */
+export type GitHubWrite = { id: number; task_id: string; repo: string; number: number | null; url: string | null } & ({ kind: "issue"; title: string } | { kind: "comment" });
+
 /** 取り置きの question の注釈(ADR 0485 決定3): この question の checkout を盤面が持つか(`held`)と、盤面が持つ checkout 全部の数と合計の
  *  大きさ(`board`、at_least なら下限)。 */
 export type HeldCheckoutAnnotation = { held: boolean; board: { count: number; bytes: number; at_least: boolean } };
@@ -347,6 +351,8 @@ export interface WireContract {
     human_stops: Array<{ id: number; reason: string; cause?: Cause; evidence?: string }>;
     /** この task を分解元に持つ根(ADR 0384 決定3)、status は盤面に見えるもの。根の側の分解元は `origin_task_id`。 */
     placed_roots: Array<Pick<QueueTask, "id" | "title" | "status">>;
+    /** この task の全 session が GitHub の verb で書いた issue とコメントを、呼んだ順に。 */
+    github_writes: GitHubWrite[];
     /** 保存された assignee(編集フォームが読む素の値)。`assignee` は一覧と同じ解決後の値(issue #1208)。 */
     raw_assignee: string | null;
     landing?: LandingAnnotation | null;
