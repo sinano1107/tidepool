@@ -174,7 +174,8 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
   // shell's key={tab}), so this never goes stale within a sitting
   const [candidates, setCandidates] = React.useState<AppCandidates>({ assignees: [], builtIns: [], workspaces: [], icons: {} });
   React.useEffect(() => {
-    api('GET /api/registry/candidates').then(setCandidates).catch(() => {});
+    // only a child copies the lineage's executor (ADR 0459 決定7) — a placed root has no parent
+    api('GET /api/registry/candidates', mode === 'child' && parentTask ? { query: { parent_id: parentTask.id } } : {}).then(setCandidates).catch(() => {});
   }, []);
   // the board's tiers with their descriptions (ADR 0200 決定3) — the registrant reads them to request one
   const [tiers, setTiers] = React.useState<SettingsExecution['tiers']>([]);
@@ -384,7 +385,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
   // 組み込みは review の Assignee にだけ出す —— サーバーの門と同じ規則(ADR 0235 決定2・3)
   const canTake = (name: string, forType: string) => !TidepoolRules.whyAssigneeCannotTake(name, forType, candidates.builtIns.includes(name));
   // an issue reference always registers as work, whatever the manual Type select last held
-  const assigneeOptions = withPlaceholder('', '(default agent)', candidates.assignees.filter((n) => canTake(n, issueMode ? 'work' : type)));
+  const assigneeOptions = withPlaceholder('', candidates.lineageAssignee ? `(from lineage: ${candidates.lineageAssignee})` : '(default agent)', candidates.assignees.filter((n) => canTake(n, issueMode ? 'work' : type)));
   // both sources show these two the same way — one element each so the labels can't drift
   const assigneeSelect = <Select label="Assignee" options={assigneeOptions} value={assignee} onChange={(e) => setAssignee(e.target.value)} />;
   const reviewerPicker = showReviewBy && <ReviewerPicker candidates={candidates} value={reviewBy} onChange={setReviewBy} />;

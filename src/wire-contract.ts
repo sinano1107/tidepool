@@ -440,7 +440,14 @@ export interface WireContract {
     outcome: "closed_now" | "already_closed_by_timeout" | "no_open_session";
     closed_at: string | null;
   };
-  "GET /api/registry/candidates": { assignees: string[]; builtIns: string[]; workspaces: string[]; icons: Record<string, string> };
+  "GET /api/registry/candidates": {
+    assignees: string[];
+    builtIns: string[];
+    workspaces: string[];
+    icons: Record<string, string>;
+    /** `parent_id` の下の子を担当なしで登録すると写される担い手(ADR 0459 決定7)。いないか、まだ実行されていなければ無い。 */
+    lineageAssignee?: string;
+  };
   "POST /api/translate":
     | {
         status: "translated";
