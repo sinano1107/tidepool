@@ -105,13 +105,14 @@ jobs:
   # 吸収している。full suite の合否はここで確かめる(ADR 0155)。Linux だけで走らせる(ADR 0534 決定1)。
   # shard はファイル単位で、CI の実測の所要秒で均して割る(scripts/test-sequencer.ts)。1ファイルの中は
   # 1 worker で直列に走るので、1ファイルが重いと shard を増やしても縮まない。重いファイルは分ける(tests/landing-*.test.ts)。
+  # shard は6つまで —— worker-env と合わせて1回の run が20 job になり、GitHub の Free plan の同時実行の上限にちょうど収まる。
   test:
     needs: tested
     if: ${{ !cancelled() && needs.tested.outputs.pr_run == '' && needs.tested.outputs.documents_only == '' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/4, 2/4, 3/4, 4/4]
+        shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
     runs-on: ubuntu-latest
     # 既定の 360 分で回り続けさせない。vitest 自身の上限(scripts/test-lock.ts、27 分)に npm ci 等を足した壁
     timeout-minutes: 30
@@ -140,7 +141,7 @@ jobs:
       fail-fast: false
       matrix:
         harness: [codex, claude-code]
-        shard: [1/4, 2/4, 3/4, 4/4]
+        shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
