@@ -252,10 +252,13 @@ const LEAVE_CI_RED =
   "Root work tasks only: refused, whatever its value, on a task with a parent or of any type other than work. true tells the board to leave red CI on this root's pull request alone: no rerun, no wait for the protected branch and " +
   "no CI repair; it asks you in the merge question at once (on an external pull request it says so in a comment). false or omitted: the board pursues red CI.";
 
-/** ADR 0528 決定8: the one description of `waiting_on`, on every read that returns it. */
+/** ADR 0528 決定8 / ADR 0543 決定2: the one description of `waiting_on`, on every read that returns it. */
 const WAITING_ON_DESCRIPTION =
-  "`waiting_on` lists the open issues that the task waits for: those its own issue waits for, and those that come down from the issue of a task above it " +
-  "(`inherited_from` names that task and its issue). Each entry names the issue's `repo` and `number` and the newest `task` the board holds for it: null means no task on the " +
+  "`waiting_on` lists the tasks and issues that the task waits for, those that need a human first. " +
+  "A `root` entry names a finished task above this one (`task_id`) whose branch this task returns to, and its pull request (`pr_number`). `reason` `pr_closed` means the pull request was closed outside the board; " +
+  "the entry goes away once that branch's content reaches the protected branch. `landing_ended` means a human ended that landing and left the pull request as it was; merging the pull request may not clear the entry. " +
+  "An `issue` entry is an open issue that this task's own issue waits for, or one that comes down from the issue of a task above it " +
+  "(`inherited_from` names that task and its issue); it goes away by itself once the issue closes. It names the issue's `repo` and `number` and the newest `task` the board holds for it: null means no task on the " +
   "board has that issue, and `cancelled` means that task will not close it. On a `done` task, `yet_to_land` true means the finished work has yet to land (`landing_state` is null, " +
   "`merge_question`, `auto_merge_queue`, or `withdrawn` when the merge moved outside the board). False means its landing is over while the issue is still open, so a human may have to close " +
   "the issue: `landing_state` says how the landing went, and null means the task had nothing to land or landed with its parent's work. An entry whose `reason` is `unreadable` only counts issues the board cannot read.";
@@ -293,8 +296,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "`lastPollFailure` while the last poll that got past the gates threw, and `lastIssueExpansionFailure` while reading " +
         "GitHub issues at pickup keeps failing — tasks that read GitHub then show as skipped) say why pickup is waiting, `tasks` " +
         "lists the queue in board order. A task shows as skipped when a reason of its own keeps it from starting while others run: its workspace, agent, provider or every model it may use is " +
-        "stopped, the branch it returns to belongs to a pull request that was closed or left (`blocking_root`), or it waits for a dependency (`waiting_on`). The board starts a waiting task by itself once " +
-        "the issues close. A task shows as held while an open question on another task, or a premise breach still to be judged, keeps it from starting; when that question asks to approve an issue's text or is about kept work, " +
+        "stopped, or it waits for what `waiting_on` lists. " +
+        "A task shows as held while an open question on another task, or a premise breach still to be judged, keeps it from starting; when that question asks to approve an issue's text or is about kept work, " +
         "`awaiting_issue_version` or `awaiting_kept_work` names it (`question_id`) and the task it is on (`task_id`), and a held task with neither field waits on something else. " +
         `${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`, "keptWork", "premiseBreach"),
       inputSchema: { next: z.string().optional() },
@@ -308,7 +311,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   server.registerTool(
     "list_your_tasks",
     {
-      description: withDefinitions(`List unsettled tasks assigned to the human as \`tasks\`, in board order. ${WAITING_ON_DESCRIPTION} A wait does not stop the human from starting the task. ${nextDescription("list_your_tasks", "tasks")}`, "settled"),
+      description: withDefinitions(`List unsettled tasks assigned to the human as \`tasks\`, in board order. ${WAITING_ON_DESCRIPTION} These tasks have only \`issue\` entries, and a wait does not stop the human from starting the task. ${nextDescription("list_your_tasks", "tasks")}`, "settled"),
       inputSchema: { next: z.string().optional() },
     },
     async (input) => readBudgeted("list_your_tasks", input, async (read) => packItems(read, "tasks", await readYourTasks(deps))),
@@ -337,7 +340,6 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
           human_stops: { kind: "undecided", issue: 3817 },
           placed_roots: { kind: "undecided", issue: 3817 },
           github_writes: { kind: "undecided", issue: 3817 },
-          blocking_root: { kind: "undecided", issue: 3817 },
           interview_room: { kind: "undecided", issue: 3817 },
           posed_head: { kind: "undecided", issue: 3817 },
         });

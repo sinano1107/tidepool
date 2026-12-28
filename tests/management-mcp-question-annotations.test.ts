@@ -225,7 +225,7 @@ it("宛先の question は list_board と get_task で HTTP と同じ候補と�
   expect(board.filter((x) => x.parent_id === parent.id && x.type === "work").map(({ title, assignee }) => [title, assignee])).toEqual([["one", "navigator"]]);
 });
 
-it("question でない行は、一覧では HTTP が着地の状態と PR が動いていない理由を、管理MCP が捨てる成果を返し、単体では HTTP だけが着地・停止・置いた根・塞ぐ根・Interview の欄を返す —— 無い task はどちらの口も断る", async () => {
+it("question でない行は、一覧では HTTP が着地の状態と PR が動いていない理由を、管理MCP が捨てる成果を返し、単体では HTTP だけが着地・停止・置いた根・Interview の欄を、どちらの口も塞ぐ根の理由を返す —— 無い task はどちらの口も断る", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("reef") });
   const now = t.clock.now();
   const work = (title: string, more: Partial<RegisterTaskInput> = {}) =>
@@ -250,12 +250,13 @@ it("question でない行は、一覧では HTTP が着地の状態と PR が動
     expect(onlyOn({ http: httpRow, mcp: mcpRow })).toEqual({ http: ["landing_state", "landing_wait"], mcp: ["discards", "falling_roots"] });
     const single = onlyOn({ http: httpSingle, mcp: mcpSingle });
     expect(single.mcp).toEqual([]);
-    return { httpSingle, onlyHttp: single.http };
+    return { httpSingle, mcpSingle, onlyHttp: single.http };
   };
   const always = ["github_writes", "human_stops", "landing_state", "landing_wait", "placed_roots", "yet_to_land"];
 
   expect(await read(landed)).toMatchObject({ onlyHttp: always, httpSingle: { landing_state: "pr_left" } });
-  expect(await read(waiting)).toMatchObject({ onlyHttp: ["blocking_root", ...always], httpSingle: { status: "blocked", blocking_root: { task_id: landed.id } } });
+  const blocked = { status: "blocked", waiting_on: [{ kind: "root", reason: "landing_ended", task_id: landed.id, pr_number: 1 }] };
+  expect(await read(waiting)).toMatchObject({ onlyHttp: always, httpSingle: blocked, mcpSingle: blocked });
   expect(await read(byHand)).toMatchObject({ onlyHttp: always, httpSingle: { workbench: null } });
   expect(await read(planned)).toMatchObject({ onlyHttp: always, httpSingle: { human_stops: [{ reason: "wrong direction" }], placed_roots: [{ title: "elsewhere", status: "todo" }] } });
   expect(await read(interview)).toMatchObject({ onlyHttp: ["github_writes", "human_stops", "interview_room", "landing_state", "landing_wait", "placed_roots", "posed_head", "yet_to_land"], httpSingle: { interview_room: null, posed_head: POSED_HEAD } });

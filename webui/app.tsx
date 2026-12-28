@@ -41,16 +41,19 @@ const LANDING_STATE_COPY = {
   workspace_deleted: 'landing · ended — the workspace registration was deleted',
   pr_left: 'landing · ended by a human — the PR was left as it is',
 } satisfies Record<import('../src/wire-contract').LandingState, string>;
+type WaitedFor = import('../src/wire-contract').WaitedFor;
+type WaitedRoot = Extract<WaitedFor, { kind: 'root' }>;
+type WaitedIssue = Extract<WaitedFor, { kind: 'issue' }>;
 /** 塞ぐ根に塞がれた行の理由(ADR 0413 決定3・4)—— 文言は画面が持つ(ADR 0102 決定5)。種類を足して文言を足さないと typecheck が落ちる。 */
 const BLOCKING_ROOT_REASON_COPY = {
   pr_closed: 'PR closed',
   landing_ended: 'landing ended',
-} satisfies Record<NonNullable<import('../src/wire-contract').QueueTask['blocking_root']>['kind'], string>;
+} satisfies Record<WaitedRoot['reason'], string>;
 /** 塞ぐ根に塞がれた task の詳細の文(ADR 0413 決定3)。`root` は根の id のチップ。種類を足して文を足さないと typecheck が落ちる。 */
 const BLOCKING_ROOT_DETAIL_COPY = {
   pr_closed: (pr: number, root: React.ReactNode) => <>Will not run: PR #{pr} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.</>,
   landing_ended: (pr: number, root: React.ReactNode) => <>Will not run: landing of {root} was ended with PR #{pr} left as it was. Cancel this task; register the work again if it is still wanted.</>,
-} satisfies Record<NonNullable<import('../src/wire-contract').QueueTask['blocking_root']>['kind'], (pr: number, root: React.ReactNode) => React.ReactNode>;
+} satisfies Record<WaitedRoot['reason'], (pr: number, root: React.ReactNode) => React.JSX.Element>;
 /** 保護ブランチを待つ理由の文(ADR 0516 決定3)。理由を足して文を足さないと typecheck が落ちる。 */
 const PROTECTED_BRANCH_WAIT_COPY = {
   failure: 'whose CI is red',
@@ -61,13 +64,12 @@ const PROTECTED_BRANCH_WAIT_COPY = {
  *  修理が走っているとは言わない。 */
 const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait }: import('../src/wire-contract').LandingWait): string =>
   [ci_repair && 'waits for its CI repair', wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`].filter(Boolean).join(' · ');
-type WaitedFor = import('../src/wire-contract').WaitedFor;
-/** 待っている相手の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態と、祖先から下った待ちならその祖先の issue までを言い、task の id は詳細だけが添える。 */
-const waitedForText = (waited: WaitedFor): string => {
+/** 待っている依存の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態と、祖先から下った待ちならその祖先の issue までを言い、task の id は詳細だけが添える。 */
+const waitedDependencyText = (waited: WaitedIssue): string => {
   const from = waited.inherited_from;
   return from ? `${waitedIssueText(waited)} via ${from.repo}#${from.number}` : waitedIssueText(waited);
 };
-const waitedIssueText = (waited: WaitedFor): string => {
+const waitedIssueText = (waited: WaitedIssue): string => {
   if (waited.reason === 'unreadable') return `${waited.count} ${waited.count === 1 ? 'issue' : 'issues'} the board cannot read`;
   const { repo, number, task } = waited;
   if (!task) return `${repo}#${number} (no task on the board)`;
@@ -75,7 +77,27 @@ const waitedIssueText = (waited: WaitedFor): string => {
   const landing = task.landing_state ? LANDING_STATE_COPY[task.landing_state] : task.yet_to_land ? 'waiting to land' : 'nothing left to land';
   return `${repo}#${number} (done · ${landing}${task.yet_to_land ? '' : ', issue still open'})`;
 };
-const waitingOnText = (waiting: WaitedFor[] | undefined) => waiting && `waits for ${waiting.map(waitedForText).join(', ')}`;
+/** 待っている相手の1件の行の文。相手の種類を足して文を足さないと typecheck が落ちる。 */
+const waitedForText = (waited: WaitedFor): string => {
+  switch (waited.kind) {
+    case 'root': return BLOCKING_ROOT_REASON_COPY[waited.reason];
+    case 'issue': return waitedDependencyText(waited);
+  }
+};
+/** 行の理由 —— 盤面が決めた順のまま全部並べる(ADR 0543 決定3)。`waits for` は続く依存に1回だけ付ける。 */
+const waitingOnText = (waiting: WaitedFor[] | undefined) =>
+  waiting?.map((waited, i) => (waited.kind === 'issue' && waiting[i - 1]?.kind !== 'issue' ? 'waits for ' : '') + waitedForText(waited)).join(', ');
+/** 待っている相手の1件の詳細の文 —— id のチップと、塞ぐ根なら出口まで言う(ADR 0413 決定3)。相手の種類を足して文を足さないと typecheck が落ちる。 */
+const waitedForDetail = (waited: WaitedFor, chip: (id: string) => React.ReactNode): React.JSX.Element => {
+  switch (waited.kind) {
+    case 'root': return BLOCKING_ROOT_DETAIL_COPY[waited.reason](waited.pr_number, chip(waited.task_id));
+    case 'issue': return <>
+      waits for {waitedDependencyText(waited)}
+      {waited.reason === 'open' && waited.task && <> {chip(waited.task.id)}</>}
+      {waited.inherited_from && <> above: {chip(waited.inherited_from.id)}</>}
+    </>;
+  }
+};
 /** 盤面のバグが配達を止めた書く先の持ち主の詳細の文(ADR 0492 決定9)。`question` は question の id のチップ。塞ぐ根の種類の表に鍵を持たないので並べて置く。 */
 const DELIVERY_STOP_DETAIL_COPY = (question: React.ReactNode) => <>Waits for work the board stopped delivering to this branch. Answer {question} to retry or discard that work.</>;
 /** assignee 名 → アイコン(GET /api/registry/candidates、issue #52)。 */
@@ -406,10 +428,10 @@ function mapData(
       assigneeIcon: t.assignee ? icons[t.assignee] : undefined, risk: !!t.risk_flag,
       blocked: t.status === 'blocked',
       // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
-      // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question か取り置きの question による held(理由つき、ADR 0481 決定5)。
+      // (ADR 0068 決定4 / ADR 0098 決定6)と待っている相手(理由つき、ADR 0543 決定2)—— と、issue の版の承認 question か取り置きの question による held(理由つき、ADR 0481 決定5)。
       // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
       skipped: t.status === 'skipped',
-      skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : waitingOnText(t.waiting_on),
+      skipReason: waitingOnText(t.waiting_on),
       heldReason: heldReason(t),
       frontInserted: RECENT_FRONTS.has(t.id), flash: RECENT_FRONTS.has(t.id),
     }));
@@ -762,8 +784,6 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   const [humanStops, setHumanStops] = React.useState<WireContract['GET /api/tasks/:id']['human_stops']>([]);
   // ADR 0374 決定2: 開いている作業台の在り処と、そこへ移るコマンドと clone の remote に足すコマンド
   const [workbench, setWorkbench] = React.useState<{ path: string; commands: string[] } | null>(null);
-  // ADR 0413 決定3: この task を走らせない根 —— 詳細だけが運ぶ
-  const [blockingRoot, setBlockingRoot] = React.useState<WireContract['GET /api/tasks/:id']['blocking_root'] | null>(null);
   const [waitingOn, setWaitingOn] = React.useState<WaitedFor[]>([]);
   // ADR 0492 決定9: この task のブランチへの配達を止めた question —— 詳細だけが運ぶ
   const [deliveryStop, setDeliveryStop] = React.useState<string | null>(null);
@@ -778,7 +798,6 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setInterview(null);
     setHumanStops([]);
     setWorkbench(null);
-    setBlockingRoot(null);
     setWaitingOn([]);
     setDeliveryStop(null);
     setOrigin(null);
@@ -794,7 +813,6 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         setPlacedRoots(full.placed_roots);
         setGithubWrites(full.github_writes);
         setYetToLand(full.yet_to_land ?? false);
-        setBlockingRoot(full.blocking_root ?? null);
         setWaitingOn(full.waiting_on ?? []);
         setDeliveryStop(full.delivery_stopped_by);
         if (full.workbench) setWorkbench({ path: full.workbench, commands: full.workbench_commands ?? [] });
@@ -820,16 +838,9 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         </p>
       ))}
       {interview && <p style={meta} data-testid="interview-room">interview room: {interview.room}<br />posed head: {interview.head}</p>}
-      {blockingRoot && (
-        <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="blocking-root">
-          {BLOCKING_ROOT_DETAIL_COPY[blockingRoot.kind](blockingRoot.pr_number, <IdChip id={blockingRoot.task_id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
-        </p>
-      )}
       {waitingOn.map((waited) => (
         <p key={waitedForText(waited)} style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="waiting-on">
-          waits for {waitedForText(waited)}
-          {waited.reason === 'open' && waited.task && <> <IdChip id={waited.task.id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} /></>}
-          {waited.inherited_from && <> above: <IdChip id={waited.inherited_from.id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} /></>}
+          {waitedForDetail(waited, (id) => <IdChip id={id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
         </p>
       ))}
       {deliveryStop && (

@@ -182,7 +182,7 @@ it("Interview の root の空の assignee は Interviewer ポインタに解決�
   // pickup 側: 解決した名前の quarantine がその task だけを止める
   for (const [index, task] of [root, named, review].entries()) {
     const stopped = { workspaces: [], assignees: [spawned[index]!] };
-    const queue = listQueue(db, undefined, "tako", "fugu", stopped, undefined, undefined, "suzumedai");
+    const queue = listQueue(db, undefined, "tako", "fugu", stopped, undefined, "suzumedai");
     expect(queue.find(({ id }) => id === task.id)).toMatchObject({ assignee: spawned[index], status: "skipped" });
     expect(queue.filter(({ status }) => status === "skipped")).toHaveLength(1);
     expect(nextSlotTask(db, undefined, "tako", "fugu", stopped, undefined, undefined, "suzumedai")?.id).not.toBe(task.id);

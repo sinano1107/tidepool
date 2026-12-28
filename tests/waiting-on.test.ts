@@ -1,6 +1,7 @@
 import { beforeEach, expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
+import { appendEvent } from "../src/events.js";
 import { IssueGoneError, type WaitingOn } from "../src/github.js";
 import { readQueue, readTask, readYourTasks } from "../src/human-reads.js";
 import { IssueContentCache } from "../src/issue-view.js";
@@ -9,10 +10,10 @@ import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { cancelTaskDirectly, getTask, pickupTask, placeInAnotherWorkspace, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
 import { FakeClock, FakeGitHubClient } from "./fakes.js";
-import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, recordTaskBranchCreated, seedTaskBranch } from "./harness.js";
-import { mergeQuestion } from "./landing-fixture.js";
+import { blockingRootTree, commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, recordTaskBranchCreated, seedTaskBranch } from "./harness.js";
+import { mergeQuestion, recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 
-// 待っている相手の一覧(ADR 0528 決定8)。どの行に何が載るかは人間面の読みの seam で言い、2つの口に同じ一覧が出ることは
+// 待っている相手の一覧(ADR 0528 決定8 / ADR 0543 決定2)。どの行に何が載るかは人間面の読みの seam で言い、2つの口に同じ一覧が出ることは
 // human-reads.test.ts の口の比較が言う(ADR 0107 決定3)。
 
 const REPO = "acme/widget";
@@ -297,4 +298,62 @@ it("registry が読めなければ一覧は載らず、その読みが立てた�
 
   expect(halts).toEqual([{ kind: "registryUnreadable" }]);
   expect(tasks.map((row) => [row.id, row.status, row.waiting_on])).toEqual([[root.id, "todo", undefined]]);
+});
+
+type Tree = Awaited<ReturnType<typeof blockingRootTree>>;
+/** setup: 閉じた PR の根の下に修理と review が残る木を、この盤面にする。 */
+async function closedRootBoard(name: string, options: Parameters<typeof blockingRootTree>[1] = {}): Promise<Tree> {
+  const tree = await blockingRootTree(name, options);
+  db = tree.db;
+  deps = { ...deps, db, workspace: tree.workspace, issueContent: new IssueContentCache(db), taskExecutionCandidates: implicitTaskExecutionCandidates(db) };
+  return tree;
+}
+const closedRoot = (root: Task) => ({ kind: "root", reason: "pr_closed", task_id: root.id, pr_number: 1 });
+
+it.each([
+  ["修理と review", {}],
+  ["分解子に出た異議の修理と RCA review", { decomposed: true }],
+])("閉じた PR の根の下の%sは skipped で、一覧にその根と PR を持つ。根の行に一覧は無い(ADR 0265 決定6)", async (_, options) => {
+  const { root, repairs } = await closedRootBoard("waiting-on-closed-root", options);
+
+  for (const repair of repairs) expect(await queued(repair)).toEqual({ status: "skipped", waiting_on: [closedRoot(root)] });
+  expect((await readQueue(deps, {})).tasks.find(({ id }) => id === root.id)).not.toHaveProperty("waiting_on");
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+// ADR 0413 決定3: 資源を直してもその子は走らない
+it("workspace の停止で既に skipped の行も、閉じた根に塞がれていれば一覧にその根を持つ", async () => {
+  const { root, repairs, workspace } = await closedRootBoard("waiting-on-closed-root-stopped");
+  registerResourceStop(db, "workspace", workspace.name, "tree rule failed", clock.now());
+
+  for (const repair of repairs) expect(await queued(repair)).toEqual({ status: "skipped", waiting_on: [closedRoot(root)] });
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it("閉じた根の内容が保護ブランチに届いた後は、下の子は todo に戻り、一覧の欄を持たない", async () => {
+  const { root, repairs, workspace } = await closedRootBoard("waiting-on-closed-root-landed");
+  git(workspace.path, "merge", "--no-edit", `task/${root.id}`);
+
+  const { tasks } = await readQueue(deps, {});
+  for (const repair of repairs) {
+    const row = tasks.find(({ id }) => id === repair.id)!;
+    expect([row.status, "waiting_on" in row]).toEqual(["todo", false]);
+  }
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it("着地を終えた根と依存の両方を待つ行は、キューでも詳細でも、読むたびに、根を先に両方を並べる。人間担当の行には依存だけが載る(ADR 0543 決定3・9)", async () => {
+  const root = issueRoot(48);
+  recordTaskBranchCreated(db, root.id);
+  recordPrOpenedOutsideConvergence(db, completeOnTaskBranch(db, root, "deckhand", clock.now()), 1, clock.now());
+  const repair = registerTask(db, { type: "work", title: "repair", ...TEXT, parent_id: root.id }, clock.now(), ...HUMAN_WEBUI);
+  const child = issueUnder(repair, 49);
+  const byHand = issueRoot(50, { parent_id: repair.id, decompose_reason: "split", assignee: HUMAN_ACTOR_ID });
+  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at: clock.now() });
+  for (const number of [49, 50]) github.scriptWaitingOn(number, [blocker(1)]);
+
+  const dependency = { kind: "issue", reason: "open", repo: REPO, number: 1, task: null };
+  const waiting_on = [{ kind: "root", reason: "landing_ended", task_id: root.id, pr_number: 1 }, dependency];
+  for (let read = 0; read < 2; read++) {
+    expect(await queued(child)).toEqual({ status: "skipped", waiting_on });
+    expect(await detail(child)).toEqual({ status: "todo", waiting_on });
+  }
+  expect((await readYourTasks(deps)).map((row) => [row.id, row.status, row.waiting_on])).toEqual([[byHand.id, "todo", [dependency]]]);
 });
