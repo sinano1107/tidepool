@@ -1,7 +1,7 @@
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { getEvent, hideTaskCheckoutLocations, latestEventOfTask, listEvents, NEVER_RAN_KINDS, sessionWindow } from "./events.js";
+import { getEvent, hideTaskCheckoutLocations, latestEventOfTask, listEvents, sessionWindow } from "./events.js";
 
 import { quarantineFailedTeardown, quarantineUnclosedSession, sessionHaltQuestion, spawnOfCurrentPickup } from "./failed-teardown.js";
 import { type GitHubAuth, tokenAcquisitionFailure } from "./github-auth.js";
@@ -69,30 +69,25 @@ export interface TeardownStep {
   workspace?: WorkspaceConfig;
 }
 
-type Settlement = "completed" | "released" | "interrupted" | "never_ran";
+/** `ended` は残り全部で、session が終わったことだけを言う —— 特定の経路を名乗らせない(issue #651)。 */
+type Settlement = "completed" | "ended" | "interrupted" | "never_ran";
 
-/** 後始末中の status と、最後の pickup の後に盤面が刻んだ決着の event が経路を一意に定める(ADR 0113 決定3 /
- *  ADR 0274 決定3)。`in_progress` / `done` 以外(`todo` / `cancelled`)は status では分けられない —— process を1つも
- *  持たなかった session の `todo` はエスカレーション・分解・人間の停止(failure question)と同じ値で、停止承認付き cancel と
- *  後始末の途中の直接 cancel は `cancelled` になる —— ので、process を持たない pickup の event(資源の停止・記録の器・
- *  spawn の失敗、ADR 0118 決定1)の有無で `never_ran` / `released` を分ける。最後の pickup に spawn があれば session の窓の
- *  never-ran(`sessionWindow`、exit が勝つ —— ADR 0316 決定4)を読み、無ければ pickup の後の決着 kind を見る(`pickup_stopped`・`pickup_stopped_by_instruction_files` と
- *  `pickup_stopped_by_repo_disagreement` は spawn より前にしか書かれない)。spawn の無い人間の停止もここで never-ran になる —— spawn は窓の停止に譲る(#1973)ので、
- *  停止の event が spawn より前にあることが process の無い証拠である。`NEVER_RAN_KINDS` には足さない(`sessionWindow` が spawn の
- *  後の停止まで never-ran に読む)。復旧・確認回答・回収済み観測と、読み口の経路フィールドがこの1点を通る —— 経路を表す
- *  永続事実は持たないので、対応表がここ以外に増えたらそれは写しである。 */
+/** 後始末中の status と、最後の pickup の後の spawn の記録が経路を一意に定める(ADR 0113 決定3 / ADR 0274 決定3)。
+ *  `in_progress` / `done` 以外(`todo` / `cancelled`)は status では分けられない —— process を1つも持たなかった session の
+ *  `todo` はエスカレーション・分解・人間の停止(failure question)と同じ値で、停止承認付き cancel と後始末の途中の直接 cancel は
+ *  `cancelled` になる。`worker_spawned` は worker の process より前に必ず書かれ、後始末の印の後には書かれないので、最後の pickup に
+ *  spawn が無ければ、決着の kind に依らず worker の process は無い(issue #2789)。spawn があれば session の窓の never-ran
+ *  (`sessionWindow`、exit が勝つ —— ADR 0316 決定4)を読む。復旧・確認回答・回収済み観測と、読み口の経路フィールドが
+ *  この1点を通る —— 経路を表す永続事実は持たないので、対応表がここ以外に増えたらそれは写しである。 */
 function settlementOf(db: Db, task: Pick<Task, "id" | "status"> | undefined): Settlement {
   if (task?.status === "in_progress") return "interrupted";
   if (task?.status === "done") return "completed";
-  if (task?.status !== "todo" && task?.status !== "cancelled") return "released";
+  if (task?.status !== "todo" && task?.status !== "cancelled") return "ended";
   const pickup = latestEventOfTask(db, task.id, "task_picked_up");
-  if (!pickup) return "released";
+  if (!pickup) return "ended";
   const events = listEvents(db, task.id).filter((e) => e.id > pickup.id);
   const spawned = events.find((e) => e.kind === "worker_spawned");
-  const neverRan = spawned
-    ? sessionWindow(events, spawned).neverRan
-    : events.some((e) => e.kind === "pickup_stopped" || e.kind === "pickup_stopped_by_repo_disagreement" || e.kind === "pickup_stopped_by_instruction_files" || e.kind === "session_stopped_by_human" || NEVER_RAN_KINDS.includes(e.kind));
-  return neverRan ? "never_ran" : "released";
+  return !spawned || sessionWindow(events, spawned).neverRan ? "never_ran" : "ended";
 }
 
 export function teardownStep(db: Db, taskId: string): TeardownStep {
@@ -104,8 +99,8 @@ export function teardownStep(db: Db, taskId: string): TeardownStep {
     };
   }
   if (settlement === "completed") return { completion: true };
-  // ADR 0483 決定1: ①で止めた完了は done でないので released に読まれるが、解放は完了と同じく門の tip だけを残す
-  const stopTip = settlement === "released" ? sessionCompletionStopTip(db, taskId) : undefined;
+  // ADR 0483 決定1: ①で止めた完了は done でないのでここへ来るが、解放は完了と同じく門の tip だけを残す
+  const stopTip = sessionCompletionStopTip(db, taskId);
   return { completion: stopTip === undefined ? false : { stopTip } };
 }
 
@@ -272,8 +267,8 @@ function drive(actions: readonly TeardownAction[], from = 0): Promise<void> | un
   return undefined;
 }
 
-/** 行に残った後始末の未了を、枠を握ってから走らせる —— 起動時の復旧と、再起動を越えた梯子の底の
- *  確認回答の受理(ADR 0254 決定2)、閉じ切らなかった session の受理(`answeredSpawn`)が通る1つの門。未了が無い / 枠がもう握られている /
+/** 行に残った後始末の未了を、枠を握ってから走らせる —— 起動時の復旧と、再起動を越えた後始末の再開
+ *  (`resumeAfterRestart`、ADR 0254 決定2)、閉じ切らなかった session の受理(`answeredSpawn`)が通る1つの門。未了が無い / 枠がもう握られている /
  *  後始末中の session の行が開いている(撃てば同じ所で落ちて無言に戻る。ADR 0112 決定4 / ADR 0344 決定4)なら撃たない。
  *  枠を握っているのは task ではなく session である(ADR 0109 決定2)—— 走り切るまで pickup は進まない。 */
 export function resumeUnfinishedTeardown(deps: TeardownDeps, answeredSpawn?: number): Promise<void> | undefined {
@@ -367,8 +362,8 @@ export function acceptTeardownQuarantine(deps: TeardownDeps, taskId: string): Pr
 }
 
 /** registry の止まりの受理が撃つ、止まりを待っていた後始末(ADR 0444 決定2)。撃ち直しの門(`acceptRerun`)と同じ扱いで、枠に保持した残りを撃ち直す。
- *  残りが無ければ(再起動を越えた)後始末の再開を、`resumable`(前の盤面の process が残っていない証明)が通るときだけ Harness Containment の
- *  受理と同じ形(`resumeAfterRestart`)で走らせる。撃ち直しがまた registry の読みで止まれば、残りを保持したまま回答を拒む。registry と無関係な例外は
+ *  残りが無ければ(再起動を越えた)後始末の再開を、`resumable`(前の盤面の process が残っていない証明)が通るときだけ pickup の門と
+ *  同じ形(`resumeAfterRestart`)で走らせる。撃ち直しがまた registry の読みで止まれば、残りを保持したまま回答を拒む。registry と無関係な例外は
  *  runner と同じ受け口が落ちた後始末を立て、止まりの回答は通す。 */
 export function acceptRegistryWait(deps: TeardownDeps, resumable: () => boolean, closeLeftOpenSessions?: () => void): Promise<() => void> {
   // 待つ後始末の task: 枠の主か、再起動を越えて行に残った後始末の task
@@ -401,7 +396,7 @@ function takeRegistryWaitRest({ db, slot }: Pick<TeardownDeps, "db" | "slot">): 
 }
 
 /** 再起動を越えた後始末の再開(ADR 0254 決定2): 閉じ切らなかった session を閉じる復旧を先に走らせ(ADR 0315 決定1)、起動時の復旧と同じ門を通す。
- *  Harness Containment の受理(watchdog)と registry の止まりの受理が通る1つの形。 */
+ *  pickup の門と Containment の受理(ともに watchdog の `resumeTeardown`)、registry の止まりの受理が通る1つの形。 */
 export function resumeAfterRestart(deps: TeardownDeps, closeLeftOpenSessions?: () => void): Promise<void> | undefined {
   closeLeftOpenSessions?.();
   return resumeUnfinishedTeardown(deps);

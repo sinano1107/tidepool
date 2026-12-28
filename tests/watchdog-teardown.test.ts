@@ -900,10 +900,11 @@ it("1度目の pickup で止まり、2度目の pickup で走ってエスカレ�
   // 走った worker が task の checkout で自分のブランチを離れ、成果を別の位置に残した
   git(place.path, "checkout", "--quiet", "-b", "elsewhere");
   await writeFile(`${place.path}/wip.txt`, "work left elsewhere\n");
+  appendEvent(f.db, { taskId: picked.id, actorId: "deckhand", origin: "board", at: f.clock.now(), payload: WORKER_SPAWNED });
   escalateTask(f.db, picked, { context: "need a decision", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] }, "deckhand", f.clock.now(), "worker");
   markTeardown(f.db, picked.id, f.clock.now());
   f.slot.enterTeardown();
-  expect(markedSession(f.db)?.settlement).toBe("released");
+  expect(markedSession(f.db)?.settlement).toBe("ended");
 
   await runTeardown({ db: f.db, clock: f.clock, slot: f.slot, resolve: f.resolve, pollNow: () => {} }, picked.id, teardownStep(f.db, picked.id));
 
@@ -1143,7 +1144,7 @@ it("梯子の底に落ちた後で届いた回収済み観測は解放しない 
   expect(f.triggered).toEqual(["pollNow"]);
 });
 
-it("Harness Containment の受理の経路は、この run で待っている回収を解放しない —— 容器が空になっていても、解放の門は Containment question だけ(issue #1937)", async () => {
+it("再起動を越えた後始末の再開は、この run で待っている回収を解放しない —— 容器が空になっていても、解放の門は Containment question だけ(issue #1937)", async () => {
   const f = await sessionInTeardown();
   await fallToTheBottom(f);
   f.runtime.fireEmpty(String(sessionId(f.db, f.task.id)));
@@ -1333,7 +1334,7 @@ it("再起動後の確認回答は、起動時の復旧がすでに枠を握っ�
 
 it.each([
   ["exit が無ければ process を持たなかった session", false, "never_ran"],
-  ["exit があれば走った session —— exit が never-ran の決着に勝つ", true, "released"],
+  ["exit があれば走った session —— exit が never-ran の決着に勝つ", true, "ended"],
 ] as const)("spawn の後に記録の器の失敗で todo へ戻った pickup の後始末は、%s(ADR 0316 決定4)", (_, exited, settlement) => {
   const db = openDb(":memory:");
   onTestFinished(() => { db.close(); });

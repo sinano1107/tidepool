@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import type { CreateAgentInput } from "../src/agent-create.js";
-import { InvalidAgentIconError } from "../src/agent-create.js";
-import { InvalidAgentDefinitionError, InvalidAgentNameError, UnknownAuthorityProfileError } from "../src/registry.js";
+import { InvalidAgentIconError, UnknownAgentAuthorityError } from "../src/agent-create.js";
+import { InvalidAgentDefinitionError, InvalidAgentNameError } from "../src/registry.js";
 import { RegistryPushFailedError } from "../src/registry-write.js";
 import { api, bootTidepool, type Tidepool } from "./harness.js";
 
@@ -138,7 +138,7 @@ it("未知 authority(UnknownAuthorityProfileError)は 400 でメッセージを�
   t = await bootTidepool({
     agentAdmin: {
       create: async () => {
-        throw new UnknownAuthorityProfileError("ghost");
+        throw new UnknownAgentAuthorityError("ghost");
       },
     },
   });

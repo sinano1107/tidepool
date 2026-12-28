@@ -3,10 +3,11 @@ import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { boardHalts } from "./board-halt.js";
 import type { Db } from "./db.js";
 import { getLogCursor, withCheckoutLocationsHidden } from "./events.js";
+import { githubWrites } from "./github-verbs.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import { type DependencyReads, type DependencyWait, dependencyWaits, waitsThrough } from "./issue-dependencies.js";
 import { displayWorkspace } from "./issue-view.js";
-import { blockingRootOf, landingAnnotation, landingState, settledByObservation, yetToLand } from "./landing.js";
+import { blockingRootOf, landingAnnotation, landingState, landingWait, settledByObservation, yetToLand } from "./landing.js";
 import { movedPins } from "./memory.js";
 import { quarantineStops, roomRcaChoice } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
@@ -100,7 +101,7 @@ export const readYourTasks = (deps: WaitReadDeps) => Promise.all(listYourTasks(d
 
 /** 人間面の盤面の一覧の読み。行の全部の欄をここで組む(ADR 0525 決定1)—— task 1件の読みだけの欄は足さない。同期で、`blockingRootFor` の registry の読みのほかは何も書かない。
  *  宣言は行の種類で分ける: `discards` は question の注釈にもあり、question でない行の宣言が question の行の欄を落とさない。 */
-export function readBoard<Omitted extends "landing_state" | "discards" | "falling_roots" = never>(deps: BoardReadDeps, omitted: { nonQuestion: Omissions<Omitted> }) {
+export function readBoard<Omitted extends "landing_state" | "landing_wait" | "discards" | "falling_roots" = never>(deps: BoardReadDeps, omitted: { nonQuestion: Omissions<Omitted> }) {
   const { db } = deps;
   const blockingRoot = blockingRootFor(deps);
   return listBoard(db, deps.defaultAgentName, deps.auditorName, deps.interviewerName).map((row) =>
@@ -111,6 +112,7 @@ export function readBoard<Omitted extends "landing_state" | "discards" | "fallin
           ...undeclaredFields(
             {
               landing_state: () => landingState(db, row),
+              landing_wait: () => landingWait(db, row),
               // 直接の cancel が倒す未決着の根(ADR 0384 決定4)
               falling_roots: () => fallingRoots(db, row, blockingRoot),
               // 直接の cancel が捨てる成果(ADR 0271 決定5)。その門は保存された行で判定する —— 応答の行の status と assignee は表示用に導いた値
@@ -128,7 +130,7 @@ export type TaskReadDeps = BoardReadDeps & WaitReadDeps & Pick<HumanSurfaceDeps,
 /** 人間面の task 1件の読み。`task` は保存された行で、注釈と条件はこれで判定する —— 応答の行の status と assignee は表示用に導いた値である。
  *  全部の欄をここで組む(ADR 0525 決定1)。盤面は同期の1区間で読み、待っている相手だけを GitHub から後で足す。`blockingRootFor` の
  *  registry の読みのほかは何も書かない。無い task を断るのは口。 */
-export async function readTask<Omitted extends "landing_state" | "human_stops" | "placed_roots" | "blocking_root" | "interview_room" | "posed_head" = never>(
+export async function readTask<Omitted extends "landing_state" | "landing_wait" | "yet_to_land" | "human_stops" | "placed_roots" | "github_writes" | "blocking_root" | "interview_room" | "posed_head" = never>(
   deps: TaskReadDeps,
   task: Task,
   omitted: Omissions<Omitted>,
@@ -144,7 +146,13 @@ export async function readTask<Omitted extends "landing_state" | "human_stops" |
         human_stops: () => taskHistoryRows(db, task.id).flatMap(({ id, entry }) => ("stopped_by_human" in entry ? [{ id, ...entry.stopped_by_human }] : [])),
         // ADR 0384 決定3: 分解元の側から、ここから別の workspace に置いた根を辿る(根の側は origin_task_id)
         placed_roots: () => placedRoots(db, task.id),
-        ...(task.type !== "question" && { landing_state: () => landingState(db, task) }),
+        github_writes: () => githubWrites(db, task.id),
+        ...(task.type !== "question" && {
+          landing_state: () => landingState(db, task),
+          landing_wait: () => landingWait(db, task),
+          // ADR 0516 決定8: 完了した根でも、着地が終わるまでは「CI の赤を追わない」を編集できる
+          yet_to_land: () => yetToLand(db, task.id),
+        }),
         // ADR 0413 決定3: 塞ぐ根の理由は、保存された status が todo の task に返す(キューは todo / skipped と見える行に当てる)。キューに載らない
         // 人間担当の task は走らせる側が盤面でないので返さない(`listQueue` と同じ線)。question には述語が当たらない
         ...(task.status === "todo" && task.assignee !== HUMAN_ACTOR_ID && { blocking_root: () => blockingRoot(task) ?? undefined }),

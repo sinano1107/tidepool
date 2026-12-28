@@ -84,3 +84,12 @@ it("workspace の欄を持つのは根だけで、親を持つ task は type を
   for (const parent_id of [undefined, null, ""]) expect(hasWorkspaceField({ parent_id })).toBe(true);
   expect(hasWorkspaceField({ parent_id: "parent" })).toBe(false);
 });
+
+import { leaveCiRedCarriesMeaning } from "../src/webui-rules.js";
+
+it("「CI の赤を追わない」を持てるのは根の work だけで、子・受験者・work でない根は持てない(ADR 0516 決定8)", () => {
+  expect(leaveCiRedCarriesMeaning({ type: "work", parent_id: null })).toBe(true);
+  expect(leaveCiRedCarriesMeaning({ type: "work", parent_id: "parent" })).toBe(false);
+  expect(leaveCiRedCarriesMeaning({ type: "work", parent_id: null, examinee: true })).toBe(false);
+  for (const type of ["review", "interview"]) expect(leaveCiRedCarriesMeaning({ type, parent_id: null })).toBe(false);
+});

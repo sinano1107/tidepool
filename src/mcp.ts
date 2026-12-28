@@ -19,7 +19,7 @@ import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from 
 import { CheckoutUnreadableError, CopyOverLimitError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
-import { editScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
+import { editScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, githubWritesShownTo, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
@@ -996,10 +996,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "decision. A child_outside_the_decomposition is based on no decomposition decision, " +
         `such as a repair task from a human objection, ${withheld.includes("escalate") ? "or a " : "this task's own escalation, or a "}` +
         "failure question the board raised when a session failed. " +
-        "A history is read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
-        "one row; the parent's rows come first, then this task's. A decision whose children continue into the next response repeats its " +
+        "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
+        "one row; the parent's rows come first, then github_writes, then this task's history. " +
+        "github_writes lists the issues and new comments written with gh_issue_create and gh_issue_comment: those of this task's earlier sessions; " +
+        "for a completion review, also the reviewed task's; for a repair task of a completion review, also that review's and the reviewed task's, and so on up a chain of repairs. " +
+        "This session's own writes and edits are not listed, a number or url the board could not read is null, and a response with no such row has no github_writes. " +
+        "A decision whose children continue into the next response repeats its " +
         "line there, and once the parent's rows are all read a response carries no parent. " +
-        nextDescription("get_current_task", "history rows", "The task and the parent's other fields come"), "objection", "slot"),
+        nextDescription("get_current_task", "rows", "The task and the parent's other fields come"), "objection", "slot"),
       inputSchema: { next },
     },
     async (input) =>
@@ -1008,10 +1012,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         // ADR 0384 決定4・5: 分解元つきの根は分解元の木の文脈と history を親の欄で受ける
         const parentId = parentOrOrigin(task).taskId;
         const parent = parentId ? (getTask(deps.db, parentId) ?? null) : null;
-        // 親の history の後に task の history を、decision の子ごとの行で1列に詰める(ADR 0195)。境目の鍵は行の event id
-        const rows = [
-          ...(parent ? taskHistoryRows(deps.db, parent.id, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" })) : []),
-          ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" })),
+        // 親の history の後に task の history を、decision の子ごとの行で1列に詰める(ADR 0195)。境目の鍵は行の event id。verb で書いたものの一覧
+        // (ADR 0450 決定7)は session の間に増えないので、末尾に伸びる task の history の前に置く —— 鍵は event id と衝突しない文字列
+        const rows: Array<{ id: number | string; entry: object; decision?: number; list: "parent.history" | "github_writes" | "history" }> = [
+          ...(parent ? taskHistoryRows(deps.db, parent.id, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" as const })) : []),
+          ...githubWritesShownTo(deps.db, task, deps.slot.currentSessionId!).map(({ id, ...entry }) => ({ id: `github_write:${id}`, entry, list: "github_writes" as const })),
+          ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" as const })),
         ];
         const rowOf = new Map(rows.map((row) => [row.entry, row]));
         // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた完了報告と木の文脈、ADR 0111 決定6)
@@ -1035,14 +1041,15 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             // ADR 0466 決定9: 親の行の成果(通した完了報告・木の文脈・報告の後に盤面が戻した指示の file)は1つの描画で
             parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...passedCompletionView(parent) },
           };
-        const packed = packItems(read, parent ? ["parent.history", "history"] : ["history"], rows.map((row) => row.entry), envelope || {}, {
+        const packed = packItems(read, [...(parent ? ["parent.history"] : []), "github_writes", "history"], rows.map((row) => row.entry), envelope || {}, {
           keyOf: (_, i) => rows[i]!.id,
           listOf: (_, i) => rows[i]!.list,
-        }) as { parent?: { history: HistoryRow["entry"][] }; history: HistoryRow["entry"][] };
+        }) as { parent?: { history: HistoryRow["entry"][] }; github_writes?: object[]; history: HistoryRow["entry"][] };
         // 同じ decision の子の行を1つの decision に戻す —— 応答は縮むだけ。切れた1件(partial)は複製なので戻す相手が無い
         const join = (entries: HistoryRow["entry"][]) => joinHistory(entries.map((entry) => ({ decision: rowOf.get(entry)?.decision, entry })));
         if (packed.parent) packed.parent.history = join(packed.parent.history);
         packed.history = join(packed.history);
+        if (packed.github_writes?.length === 0) delete packed.github_writes;
         // 続きで親の history を読み終えたら親の欄ごと載せない(続きの最初の item は必ず載るので、空なら読み終えている)
         if (read.at !== undefined && packed.parent?.history.length === 0) delete packed.parent;
         return packed;
@@ -1570,7 +1577,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           description:
             "List the issues of this task's repository, like `gh issue list`: each issue's number, title, state, state_reason and URL. " +
             STATE_REASON_DESCRIPTION +
-            "search takes GitHub's issue search syntax, state is open (the default), closed or all, and limit is the most issues to list (default 30). " +
+            "search takes GitHub's issue search syntax and finds issues only, so is:pr and type:pr are refused; state is open (the default), closed or all, and limit is the most issues to list (default 30). " +
             nextDescription("gh_issue_list", "issues"),
           inputSchema: {
             search: z.string().optional(),

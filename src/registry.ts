@@ -22,6 +22,7 @@ import {
   sourceCheckout,
 } from "./github-auth.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
+import { REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { whyInvalidRegistryName } from "./registry-name.js";
 import { carriesCredential, RepoCredentialError, repositoryLabel } from "./repo-access.js";
 import { findSkillAllowlistError, skillReferenceNames, whyInvalidSkillAllowlist } from "./skill-allowlist.js";
@@ -281,6 +282,7 @@ export function isBuiltInAgentName(name: string): boolean {
  *  absent from the registry — the agent-name generalization of
  *  UnknownWorkspaceError (ADR 0012 / issue #36). */
 export class UnknownAgentError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "notFound";
   static readonly [FAILURE_FAMILY]: FailureFamily = "unresolvableAgent";
   constructor(public readonly agentName: string) {
     super(`unknown agent: ${agentName}`);
@@ -293,8 +295,9 @@ export class UnknownAgentError extends Error {
  *  投げ、**読み込みでは投げない**: 手で commit された違反は registry 全体を
  *  煉瓦にせず、その agent 1体を隔離する。registry に無い authority profile を
  *  名指す定義もこの型だが、投げるのは pickup 解決だけである(issue #1648。
- *  登録の門は UnknownAuthorityProfileError で拒む)。 */
+ *  登録の門は UnknownAgentAuthorityError で拒む)。 */
 export class InvalidAgentDefinitionError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   static readonly [FAILURE_FAMILY]: FailureFamily = "unresolvableAgent";
   constructor(
     public readonly agentName: string,
@@ -498,6 +501,7 @@ export function isSingleTwemojiGrapheme(value: string): boolean {
  *  the loader and re-checked before a WebUI write so a malformed allowlist
  *  can't brick the next `loadRegistry`. */
 export class InvalidSkillAllowlistError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(public readonly entry: string, reason: string) {
     super(`invalid skill allowlist entry "${entry}": ${reason}`);
     this.name = "InvalidSkillAllowlistError";
@@ -525,6 +529,7 @@ export function assertValidSkillAllowlist(skills: string[]): void {
  *  loader and re-checked before a human-door write (ADR 0061) so a malformed
  *  value can't brick the next `loadRegistry`. */
 export class InvalidReviewAllowedCommandError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(public readonly entry: string, reason: string) {
     super(`invalid review_allowed_commands entry "${entry}": ${reason}`);
     this.name = "InvalidReviewAllowedCommandError";
@@ -585,6 +590,7 @@ export function assertValidReviewAllowedCommands(commands: string[]): void {
 
 /** A workspace domain allowlist entry is not valid registry grammar. */
 export class InvalidAllowedDomainError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(public readonly entry: string, reason: string) {
     super(`invalid allowed_domains entry "${entry}": ${reason}`);
     this.name = "InvalidAllowedDomainError";
@@ -880,12 +886,13 @@ export const authorityProfileSchema = z.strictObject({
   outward_ceiling: z.enum(OUTWARD_CEILING_VALUES),
 });
 
-/** No authority profile in the registry carries this name — thrown both when
- *  an agent's `authority` field references one that doesn't exist
- *  (agent-create.ts) and when editing a profile by a name the registry
- *  doesn't have (profile-create.ts, issue #76): the same "profile absent"
- *  condition, one class. */
+/** No authority profile in the registry carries this name. Thrown as it is when
+ *  a profile is edited or deleted by a name the registry doesn't have
+ *  (profile-create.ts, issue #76). The agent doors throw a subclass
+ *  (UnknownAgentAuthorityError, agent-create.ts): there the human corrects the
+ *  `authority` they wrote, so the refusal is of another kind (ADR 0538 決定4). */
 export class UnknownAuthorityProfileError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "notFound";
   constructor(public readonly profileName: string) {
     super(`unknown authority profile: ${profileName}`);
     this.name = "UnknownAuthorityProfileError";
@@ -945,6 +952,7 @@ function assertNameRule(
  *  (issue #57 phase 2) will use: reused inside an existing registry, or
  *  outside the charset both a directory name and a GitHub repo name accept. */
 export class InvalidWorkspaceNameError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(
     public readonly workspaceName: string,
     reason: string,
@@ -970,6 +978,7 @@ export function assertValidWorkspaceName(registry: Registry, name: string): void
  *  charset a file name `agents/<name>.md` safely accepts, or one of the
  *  board's own worker ids (issue #1365). */
 export class InvalidAgentNameError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(
     public readonly agentName: string,
     reason: string,
@@ -1008,6 +1017,7 @@ function assertAgentNameRule(name: string): void {
  *  registry, or outside the charset a file name `authority/<name>.yaml`
  *  safely accepts. */
 export class InvalidAuthorityProfileNameError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(
     public readonly profileName: string,
     reason: string,

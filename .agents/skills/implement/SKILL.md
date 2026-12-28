@@ -64,7 +64,7 @@ One more, and it comes from the originating issue rather than from the run: **it
 
 ## The pull request
 
-Push the branch and open a PR. Write a Japanese body in the `/pr` skill's shape (Summary, Evidence, Merge Danger), with the checks this run passed as the Evidence and CI named as what still runs. Below it, `Closes #<issue>` — plus `Closes #<originating issue>` when the spec names one it came from (`docs/agents/workflow.md`, step 5 of the grilling landing).
+Push the branch and open a PR. Write a Japanese body in the `/pr` skill's shape (Summary, Evidence, Merge Danger), with the checks this run passed as the Evidence and CI named as what still runs. Below it, `Closes #<issue>`, for the issue this run implements and no other, even when an acceptance criterion asks for more ([What closes an issue](../../../docs/agents/workflow.md#what-closes-an-issue)).
 
 Record the delegation decision the run actually used — model and effort for the implementation, strength for the review, and whether the review fixes were applied by the continued implementation agent or a new one — so a run dispatched at the wrong tier, or fixed without the implementation's context, is visible afterwards.
 

@@ -37,7 +37,7 @@ export interface Teardown {
   taskId: string;
   startedAt: string;
   /** 値集合の正本は src/teardown.ts の Settlement(移送は issue #352)。 */
-  settlement: "completed" | "released" | "interrupted" | "never_ran";
+  settlement: "completed" | "ended" | "interrupted" | "never_ran";
   humanStop?: { reason: string | null };
 }
 
@@ -99,6 +99,7 @@ export type SettledByObservation =
   | "pair_retired_observed"
   | "workspace_deleted_observed"
   | "quarantine_released"
+  | "quarantine_replaced"
   | "routing_proposal_stale"
   | "memory_proposal_stale";
 
@@ -112,6 +113,10 @@ export type WaitedFor = { inherited_from?: { id: string; repo: string; number: n
   | { kind: "issue"; reason: "open"; repo: string; number: number; task: { id: string; status: QueueTask["status"]; landing_state: LandingState | null; yet_to_land: boolean } | null }
   | { kind: "issue"; reason: "unreadable"; count: number }
 );
+
+/** task が GitHub の verb で書いた issue かコメントの1件(ADR 0450 決定7)。`id` は呼び出しの記録の id、`number` は作った、またはコメントした
+ *  issue の番号。gh の出力が読めなかった書き込みは url(起票なら number も)が null。 */
+export type GitHubWrite = { id: number; task_id: string; repo: string; number: number | null; url: string | null } & ({ kind: "issue"; title: string } | { kind: "comment" });
 
 /** 取り置きの question の注釈(ADR 0485 決定3): この question の checkout を盤面が持つか(`held`)と、盤面が持つ checkout 全部の数と合計の
  *  大きさ(`board`、at_least なら下限)。 */
@@ -137,6 +142,8 @@ export interface QueueTask {
   blocking_root?: { task_id: string; pr_number: number; kind: "pr_closed" | "landing_ended" };
   /** キューの行だけ: この行を held にしている issue の版の承認 question と、それが付いた issue-backed task(ADR 0458 決定5)。 */
   awaiting_issue_version?: { task_id: string; question_id: string };
+  /** キューの行だけ: この行を held にしている取り置きの question と、それが付いた task(ADR 0481 決定5)。 */
+  awaiting_kept_work?: { task_id: string; question_id: string };
   /** キューの行・your-tasks の行・task 詳細: この task の issue か、まだ始まっていない祖先の issue が待っている相手(ADR 0528 決定4・8)。待たなければ欄が無い。 */
   waiting_on?: WaitedFor[];
 }
@@ -252,9 +259,16 @@ interface ApprovalAnnotation {
   raises_parent_risk: boolean;
 }
 
+/** PR が動いていない理由(ADR 0516 決定3・5、src/landing.ts の landingWait): 決着していない CI 修理子かその担当を選ぶ question の id と、待っている
+ *  保護ブランチの commit とその理由。 */
+export interface LandingWait {
+  ci_repair?: string;
+  ci_protected_branch_wait?: { base: string; result: "failure" | "cancelled" | "unreported" };
+}
+
 /** 着地 question の注釈(ADR 0092 決定4, src/landing.ts の landingAnnotation)。question 行にだけ載り、着地 question なら非 null で
  *  `blocked_by` が回答可否、一般 question は null。 */
-interface LandingAnnotation {
+export interface LandingAnnotation extends LandingWait {
   blocked_by: "attached_children" | "live_receivers" | "objections" | null;
 }
 
@@ -328,6 +342,8 @@ export interface WireContract {
       cancel_may_end_interview?: boolean;
       /** question でない行だけ: 着地の状態(question 行の `landing` 注釈とは別物)。 */
       landing_state?: LandingState | null;
+      /** question でない行だけ: PR を開いた根の、PR が動いていない理由(無ければ null)。 */
+      landing_wait?: LandingWait | null;
     }
   >;
   "GET /api/tasks/:id": BoardTask & {
@@ -337,6 +353,8 @@ export interface WireContract {
     human_stops: Array<{ id: number; reason: string; cause?: Cause; evidence?: string }>;
     /** この task を分解元に持つ根(ADR 0384 決定3)、status は盤面に見えるもの。根の側の分解元は `origin_task_id`。 */
     placed_roots: Array<Pick<QueueTask, "id" | "title" | "status">>;
+    /** この task の全 session が GitHub の verb で書いた issue とコメントを、呼んだ順に。 */
+    github_writes: GitHubWrite[];
     /** 保存された assignee(編集フォームが読む素の値)。`assignee` は一覧と同じ解決後の値(issue #1208)。 */
     raw_assignee: string | null;
     landing?: LandingAnnotation | null;
@@ -347,6 +365,8 @@ export interface WireContract {
     free_text?: boolean;
     settled_by_observation?: SettledByObservation | null;
     landing_state?: LandingState | null;
+    /** question でない行だけ: 完了した成果がまだ着地していないか(`WaitedFor` の同名の欄と同じ)。 */
+    yet_to_land?: boolean;
     /** question 行は cancel option の、それ以外はその task の直接 cancel の、捨てられる done の work(ADR 0271 決定4)。 */
     discards: TitledTask[];
     /** ADR 0384 決定4: cancel で倒れる未決着の分解元つきの根。 */
@@ -439,7 +459,14 @@ export interface WireContract {
     outcome: "closed_now" | "already_closed_by_timeout" | "no_open_session";
     closed_at: string | null;
   };
-  "GET /api/registry/candidates": { assignees: string[]; builtIns: string[]; workspaces: string[]; icons: Record<string, string> };
+  "GET /api/registry/candidates": {
+    assignees: string[];
+    builtIns: string[];
+    workspaces: string[];
+    icons: Record<string, string>;
+    /** `parent_id` の下の子を担当なしで登録すると写される担い手(ADR 0459 決定7)。いないか、まだ実行されていなければ無い。 */
+    lineageAssignee?: string;
+  };
   "POST /api/translate":
     | {
         status: "translated";
@@ -491,6 +518,14 @@ export interface WireContract {
   "GET /api/tasks/:id/held-checkout": { entries: Array<{ path: string; size: number; kind: "file" | "symlink" | "other" }>; complete: boolean };
   /** ADR 0485 決定3: 一覧が出した regular file の中身 —— binary は大きさだけ、上限を超えれば先頭だけ(truncated)。 */
   "GET /api/tasks/:id/held-checkout/file": { path: string; size: number; binary: boolean; truncated: boolean; content?: string };
+  /** ADR 0485 決定3: 取り置きの question の pickup が取り置いた ref の名前。 */
+  "GET /api/tasks/:id/kept-work": { refs: string[] };
+  /** ADR 0485 決定3: 一覧が出した ref 1つの差分(上限を超えれば先頭だけ)。`base` は始点 —— タスクブランチの tip か fork 元との merge-base、共有する
+   *  始点が見つからなければ空の tree。`excluded` は worktree の取り置きに入っていない path(差分に削除と出ても worker の削除ではない)。commit でない
+   *  object は種類と大きさだけ。 */
+  "GET /api/tasks/:id/kept-work/diff":
+    | { ref: string; type: "commit"; base: { from: "task_branch" | "fork_source" | "empty_tree"; commit?: string }; excluded: string[]; truncated: boolean; diff: string }
+    | { ref: string; type: "tree" | "blob" | "tag"; size: number };
   "GET /api/push/vapid-public-key": { publicKey: string | null };
   "GET /api/settings/timezone": { tz: string };
   "GET /api/settings/display-language": { language: string; options: readonly string[] };

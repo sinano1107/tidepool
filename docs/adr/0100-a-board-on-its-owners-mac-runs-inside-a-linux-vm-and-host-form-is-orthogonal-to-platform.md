@@ -1,5 +1,7 @@
 # 本人の Mac 上の盤面は Linux VM の中で動き、ホストの形と platform は直交する
 
+**Status 追記: 決定3 の「失効は 401 の機械判定で本人に届く」は、更新に失敗した `/login` では成り立たなかった。判定の証拠を広げ、切れる前にも知らせる([ADR 0542](0542-a-login-boards-dead-credential-is-recognised-by-the-clis-error-field-warned-of-seven-days-ahead-and-repaired-by-the-steps-of-the-boards-own-form.md) 決定1・2、2026-12-28、issue #394)。**
+
 2026-08-25 の grilling(issue #473)で決定。#465 で macOS の worker 容器候補(process group)が contract suite を
 通らず、ADR 0099 決定5 により macOS 上の盤面は worker pickup が止まったままになった。ADR 0090 と
 `docs/mac-first-boot.md` は Mac 上で worker が走ることを前提にしており、友人テスト(#367)は各自の Mac が前提で

@@ -23,6 +23,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pair_retired_observed: 'observed · this branch no longer waits for this content',
   workspace_deleted_observed: 'observed · workspace registration deleted',
   quarantine_released: 'observed · quarantine lifted',
+  quarantine_replaced: 'observed · replaced by a containment breach question',
   routing_proposal_stale: 'observed · routing proposal stale',
   memory_proposal_stale: 'observed · memory proposal stale',
 } satisfies Record<import('../src/wire-contract').SettledByObservation, string>;
@@ -50,6 +51,16 @@ const BLOCKING_ROOT_DETAIL_COPY = {
   pr_closed: (pr: number, root: React.ReactNode) => <>Will not run: PR #{pr} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.</>,
   landing_ended: (pr: number, root: React.ReactNode) => <>Will not run: landing of {root} was ended with PR #{pr} left as it was. Cancel this task; register the work again if it is still wanted.</>,
 } satisfies Record<NonNullable<import('../src/wire-contract').QueueTask['blocking_root']>['kind'], (pr: number, root: React.ReactNode) => React.ReactNode>;
+/** 保護ブランチを待つ理由の文(ADR 0516 決定3)。理由を足して文を足さないと typecheck が落ちる。 */
+const PROTECTED_BRANCH_WAIT_COPY = {
+  failure: 'whose CI is red',
+  cancelled: 'whose CI was cancelled',
+  unreported: 'whose CI has not reported',
+} satisfies Record<NonNullable<import('../src/wire-contract').LandingWait['ci_protected_branch_wait']>['result'], string>;
+/** PR が動いていない理由の文(ADR 0516 決定3・5)—— 盤面の札と triage の merge 判断が同じ文を出す。`ci_repair` は修理の担当を選ぶ question のこともあるので、
+ *  修理が走っているとは言わない。 */
+const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait }: import('../src/wire-contract').LandingWait): string =>
+  [ci_repair && 'waits for its CI repair', wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`].filter(Boolean).join(' · ');
 type WaitedFor = import('../src/wire-contract').WaitedFor;
 /** 待っている相手の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態と、祖先から下った待ちならその祖先の issue までを言い、task の id は詳細だけが添える。 */
 const waitedForText = (waited: WaitedFor): string => {
@@ -312,7 +323,7 @@ function toQuestionCardShape(
     // 自由記述を受けるかも盤面の `free_text` 注釈が答える(issue #1309)
     freeText: q.free_text ?? true,
     // ADR 0485 決定3: 取り置きの question は盤面が持つ checkout 全部の数と大きさを、この question の checkout を持つ間はその一覧と中身を出す
-    ...(q.held_checkout && { boardHeldTotals: q.held_checkout.board, holdsCheckout: q.held_checkout.held }),
+    ...(q.held_checkout && { keptWork: true, boardHeldTotals: q.held_checkout.board, holdsCheckout: q.held_checkout.held }),
     // ADR 0490 決定5: 結ばれた task の許可リストの拒否は盤面の `allowlist_refusals` 注釈が答える
     allowlistRefusals: q.allowlist_refusals,
     // 行の Quarantine の修復は表の修正が先頭(ADR 0184 決定6)
@@ -384,20 +395,22 @@ function mapData(
   // no longer re-derived from the board here. derived-blocked rows keep their
   // sort_key position (the slot skips them until the children finish), so they
   // stay visible — hiding them would make the displayed order lie about where a
-  // drag actually lands. held rows stay out, except one held by an issue version approval question: it shows as held with that
-  // reason, since no other row says what the slot is waiting on.
+  // drag actually lands. held rows stay out, except one held by an issue version approval question or a kept-work question: it
+  // shows as held with that reason (both when both hold it), since no other row says what the slot is waiting on.
+  const heldReason = (t: WireContract['GET /api/queue']['tasks'][number]) =>
+    [t.awaiting_issue_version && 'issue version awaits approval', t.awaiting_kept_work && 'kept work awaits an answer'].filter(Boolean).join(', ') || undefined;
   const queue: QueueScreenTask[] = queueEnvelope.tasks
-    .filter((t) => t.status === 'todo' || t.status === 'blocked' || t.status === 'skipped' || (t.status === 'held' && t.awaiting_issue_version))
+    .filter((t) => t.status === 'todo' || t.status === 'blocked' || t.status === 'skipped' || !!heldReason(t))
     .map((t) => ({
       id: t.id, title: liveTitle(t), assignee: t.assignee ?? undefined,
       assigneeIcon: t.assignee ? icons[t.assignee] : undefined, risk: !!t.risk_flag,
       blocked: t.status === 'blocked',
       // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
-      // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question による held(理由つき)。
+      // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question か取り置きの question による held(理由つき、ADR 0481 決定5)。
       // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
       skipped: t.status === 'skipped',
       skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : waitingOnText(t.waiting_on),
-      heldReason: t.status === 'held' && t.awaiting_issue_version ? 'issue version awaits approval' : undefined,
+      heldReason: heldReason(t),
       frontInserted: RECENT_FRONTS.has(t.id), flash: RECENT_FRONTS.has(t.id),
     }));
   const openChildren: Record<string, number> = {};
@@ -412,6 +425,8 @@ function mapData(
   for (const t of board) {
     const col = t.status as BoardScreenColumn;
     if (!cols[col]) continue; // e.g. held/skipped have no column of their own
+    // PR だけを待つ根は木ごと盤面から退いているので、残っている merge question の行にも同じ札を出す
+    const wait = landingWaitText(t.landing_wait ?? t.landing ?? {});
     cols[col].push({
       id: t.id, title: liveTitle(t), type: t.type,
       assignee: t.assignee === 'human' ? 'you' : t.assignee ?? undefined,
@@ -432,6 +447,7 @@ function mapData(
       landingState: t.landing_state
         ? `${LANDING_STATE_COPY[t.landing_state]}${t.landing_state === 'workspace_deleted' && t.pr_number !== null ? ` — PR #${t.pr_number} stays on GitHub as it is` : ''}`
         : undefined,
+      landingWait: wait ? `landing · ${wait}` : undefined,
       // ADR 0273 決定8: 受験者の workspace 列は実環境の名前で、走る場所は出題の head を fetch した自分の checkout(ADR 0276 決定1)—— 列の値をそのまま見せない
       interviewPlace: t.type === 'interview' ? `real environment: ${t.workspace ?? 'default workspace'}`
         : t.interview_root_id ? 'own checkout of the posed head' : undefined,
@@ -486,7 +502,7 @@ function mapData(
   const TEARDOWN_META: Record<import('../src/wire-contract').Teardown['settlement'], string> = {
     completed: "waiting for this session's processes to exit",
     interrupted: 'usage limit hit · task returns to the queue once processes exit',
-    released: "task released · waiting for this session's processes to exit",
+    ended: "waiting for this session's processes to exit",
     never_ran: 'worker never ran · freeing the slot',
   };
   // taskId (real deployments only) is a full UUID — the Queue screen renders
@@ -696,6 +712,21 @@ function completionReviewLine(task: BoardScreenTask): string | null {
   return `review → ${task.review_by?.length ? task.review_by.join(', ') : 'board auditor'}`;
 }
 
+/** 走っているか完了した task —— 残る編集は「CI の赤を追わない」だけ(ADR 0516 決定8)。 */
+const consumedStatus = (status?: string) => status === 'in_progress' || status === 'done';
+const takesLeaveCiRed = (t: Pick<import('../src/wire-contract').BoardTask, 'type' | 'parent_id' | 'interview_root_id'>) =>
+  TidepoolRules.leaveCiRedCarriesMeaning({ type: t.type, parent_id: t.parent_id, examinee: t.interview_root_id != null });
+
+/** task が GitHub の verb で書いた issue かコメントの1行。盤面が読めなかった番号は `#?`、URL が無ければリンクにしない。 */
+function GitHubWriteLine({ write }: { write: WireContract['GET /api/tasks/:id']['github_writes'][number] }) {
+  const issue = `${write.repo}#${write.number ?? '?'}`;
+  return <>
+    {write.kind === 'issue' ? 'filed issue' : 'commented on issue'} · {write.url
+      ? <a href={write.url} target="_blank" rel="noreferrer" style={{ color: 'var(--tide-4)' }}>{issue}</a>
+      : issue}{write.kind === 'issue' && ` ${write.title}`}
+  </>;
+}
+
 // issue #130: the chooser a board task-card tap opens for a plausibly-editable
 // task — the three things a human can do to a registered task (add a child,
 // edit its unconsumed fields, cancel it). The eligibility lines (unsettled,
@@ -714,6 +745,9 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
 }) {
   const { Button, IdChip } = window.TidepoolDesignSystem_8a0ead;
   const review = completionReviewLine(task);
+  const settled = TidepoolRules.isSettled(task.status);
+  // ADR 0516 決定8: 完了した根の「CI の赤を追わない」は、着地が終わるまで編集できる —— 詳細だけが運ぶ
+  const [yetToLand, setYetToLand] = React.useState(false);
   // Interview の root の面接室の在り処と出題の head は詳細だけが運ぶ(ADR 0273 決定1・3 / ADR 0082)。受験者の checkout の在り処は出さない(ADR 0485 決定3)
   const [interview, setInterview] = React.useState<{ room: string; head: string } | null>(null);
   const [humanStops, setHumanStops] = React.useState<WireContract['GET /api/tasks/:id']['human_stops']>([]);
@@ -727,6 +761,8 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   // ADR 0384 決定3: 分解元つきの根なら分解元、分解元ならそこから置いた根 —— 詳細だけが運ぶ
   const [origin, setOrigin] = React.useState<string | null>(null);
   const [placedRoots, setPlacedRoots] = React.useState<WireContract['GET /api/tasks/:id']['placed_roots']>([]);
+  // ADR 0450 決定7: この task が GitHub の verb で書いた issue とコメント —— 詳細だけが運ぶ
+  const [githubWrites, setGithubWrites] = React.useState<WireContract['GET /api/tasks/:id']['github_writes']>([]);
   // ADR 0451 決定8: issue のスレッド全体 —— 信頼できない文には worker に届いていない印を付ける(言い直すかの判断材料)
   const [issueTexts, setIssueTexts] = React.useState<NonNullable<WireContract['GET /api/tasks/:id']['issue_texts']>>([]);
   React.useEffect(() => {
@@ -738,6 +774,8 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setDeliveryStop(null);
     setOrigin(null);
     setPlacedRoots([]);
+    setGithubWrites([]);
+    setYetToLand(false);
     setIssueTexts([]);
     api('GET /api/tasks/:id', { params: { id: task.id } })
       .then((full) => {
@@ -745,6 +783,8 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         setIssueTexts(full.issue_texts ?? []);
         setOrigin(full.origin_task_id);
         setPlacedRoots(full.placed_roots);
+        setGithubWrites(full.github_writes);
+        setYetToLand(full.yet_to_land ?? false);
         setBlockingRoot(full.blocking_root ?? null);
         setWaitingOn(full.waiting_on ?? []);
         setDeliveryStop(full.delivery_stopped_by);
@@ -798,14 +838,16 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
           </div>
         ))}
       </>}
-      {task.status === 'in_progress'
-        ? <Button variant="primary" size="lg" full onClick={onStop}>Stop session</Button>
+      {task.status === 'in_progress' && <Button variant="primary" size="lg" full onClick={onStop}>Stop session</Button>}
+      {settled || task.status === 'in_progress'
+        ? takesLeaveCiRed(task) && (!settled || (task.status === 'done' && yetToLand)) && <Button variant="secondary" size="lg" full onClick={onEdit}>Edit</Button>
         : <>
           <Button variant="primary" size="lg" full onClick={onAddChild}>Add child</Button>
           <Button variant="secondary" size="lg" full onClick={onPlace}>Place in another workspace</Button>
           <Button variant="secondary" size="lg" full onClick={onEdit}>Edit</Button>
         </>}
-      <Button variant="secondary" size="lg" full onClick={onCancel}>Cancel task</Button>
+      {!settled && <Button variant="secondary" size="lg" full onClick={onCancel}>Cancel task</Button>}
+      {githubWrites.map((write) => <p key={write.id} style={meta} data-testid="github-write"><GitHubWriteLine write={write} /></p>)}
       {issueTexts.map((text) => (
         <div key={text.url ?? text.part} data-testid="issue-text">
           <p style={{ ...meta, margin: '0 0 2px' }}>{text.heading}{text.awaiting_approval ? ' · awaiting approval' : !text.delivered && ' · not delivered to the worker'}</p>
@@ -833,6 +875,7 @@ interface EditTaskFields {
   workspace: string;
   risk_flag: boolean;
   review_flag: boolean;
+  leave_ci_red: boolean;
   review_by: string[];
 }
 function EditTaskDialog({ taskCard, onSaved, onClose, say }: {
@@ -853,7 +896,7 @@ function EditTaskDialog({ taskCard, onSaved, onClose, say }: {
       setFields({
         title: t.title ?? '', purpose: t.purpose ?? '', completion_criteria: t.completion_criteria ?? '',
         assignee: t.raw_assignee ?? '', workspace: t.workspace ?? '',
-        risk_flag: !!t.risk_flag, review_flag: !!t.review_flag, review_by: t.review_by ?? [],
+        risk_flag: !!t.risk_flag, review_flag: !!t.review_flag, leave_ci_red: t.leave_ci_red !== null, review_by: t.review_by ?? [],
       });
     }).catch((err) => say('danger', 'could not load task', String((err as Error).message || err)));
   }, [taskCard.id]);
@@ -872,6 +915,8 @@ function EditTaskDialog({ taskCard, onSaved, onClose, say }: {
   const ruleSubject = { ...fields, type: full.type, parent_id: full.parent_id };
   const showReviewFlag = TidepoolRules.reviewFlagCarriesMeaning(ruleSubject);
   const showReviewBy = TidepoolRules.reviewDesignationCarriesMeaning(ruleSubject);
+  const showLeaveCiRed = takesLeaveCiRed(full);
+  const onlyLeaveCiRed = showLeaveCiRed && consumedStatus(full.status);
   // 新しく選ぶ候補だけを task の type で絞り、保存済みの現在値は外れても(registry から消えても)残す(ADR 0235 決定4)
   const currentAssignee = full.raw_assignee ?? '';
   const assigneeNames = candidates.assignees.filter((n) => n === currentAssignee || !TidepoolRules.whyAssigneeCannotTake(n, full.type, candidates.builtIns.includes(n)));
@@ -881,6 +926,8 @@ function EditTaskDialog({ taskCard, onSaved, onClose, say }: {
   const blankContent = !issueBacked && [fields.title, ...(composedContent ? [] : [fields.purpose, fields.completion_criteria])].some((value) => TidepoolRules.whyBlank(value));
   const changed = () => {
     const out: Partial<EditTaskFields> = {};
+    if (showLeaveCiRed && fields.leave_ci_red !== (full.leave_ci_red !== null)) out.leave_ci_red = fields.leave_ci_red;
+    if (onlyLeaveCiRed) return out;
     if (!issueBacked) {
       if (fields.title !== (full.title ?? '')) out.title = TidepoolRules.normalizeText(fields.title);
       if (!composedContent && fields.purpose !== (full.purpose ?? '')) out.purpose = TidepoolRules.normalizeText(fields.purpose);
@@ -920,35 +967,40 @@ function EditTaskDialog({ taskCard, onSaved, onClose, say }: {
     <div style={{ padding: '20px 16px' }}>
       <h1 style={{ fontSize: 'var(--text-xl)', margin: '0 0 2px' }}>Edit</h1>
       <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 16px' }}>
-        {issueBacked
+        {onlyLeaveCiRed
+          ? 'the other fields are already consumed — only how the board treats red CI is editable'
+          : issueBacked
           ? 'issue-backed — content and workspace stay on GitHub, only board-side fields are editable'
           : child
             ? "unconsumed fields only — type and parent link are not editable; a child runs in its parent's workspace"
             : 'unconsumed fields only — type and parent link are not editable'}
       </p>
       <Card style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {!issueBacked && (
-          <React.Fragment>
-            <Input label="Title" error={TidepoolRules.whyBlank(fields.title)} value={fields.title} onChange={(e) => set('title', e.target.value)} />
-            {!composedContent && (
-              <React.Fragment>
-                <Input label="Purpose" error={TidepoolRules.whyBlank(fields.purpose)} multiline rows={2} value={fields.purpose} onChange={(e) => set('purpose', e.target.value)} />
-                <Input label="Completion criteria" error={TidepoolRules.whyBlank(fields.completion_criteria)} multiline rows={2} value={fields.completion_criteria} onChange={(e) => set('completion_criteria', e.target.value)} />
-              </React.Fragment>
-            )}
-          </React.Fragment>
-        )}
-        <div style={{ display: 'grid', gridTemplateColumns: showWorkspace ? '1fr 1fr' : '1fr', gap: 12 }}>
-          <Select label="Assignee" options={withPlaceholder('(default agent)', assigneeNames)} value={fields.assignee} onChange={(e) => set('assignee', e.target.value)} />
-          {showWorkspace && (
-            <Select label="Workspace" options={withPlaceholder('(default workspace)', candidates.workspaces)} value={fields.workspace} onChange={(e) => set('workspace', e.target.value)} />
+        {!onlyLeaveCiRed && <>
+          {!issueBacked && (
+            <React.Fragment>
+              <Input label="Title" error={TidepoolRules.whyBlank(fields.title)} value={fields.title} onChange={(e) => set('title', e.target.value)} />
+              {!composedContent && (
+                <React.Fragment>
+                  <Input label="Purpose" error={TidepoolRules.whyBlank(fields.purpose)} multiline rows={2} value={fields.purpose} onChange={(e) => set('purpose', e.target.value)} />
+                  <Input label="Completion criteria" error={TidepoolRules.whyBlank(fields.completion_criteria)} multiline rows={2} value={fields.completion_criteria} onChange={(e) => set('completion_criteria', e.target.value)} />
+                </React.Fragment>
+              )}
+            </React.Fragment>
           )}
-        </div>
-        <Checkbox label="risk flag — this task has irreversible external effects" checked={fields.risk_flag} onChange={() => set('risk_flag', !fields.risk_flag)} />
-        {showReviewFlag && (
-          <Checkbox label="review flag — request an on-completion review" checked={fields.review_flag} onChange={() => set('review_flag', !fields.review_flag)} />
-        )}
-        {showReviewBy && <ReviewerPicker candidates={candidates} value={fields.review_by} onChange={(v) => set('review_by', v)} />}
+          <div style={{ display: 'grid', gridTemplateColumns: showWorkspace ? '1fr 1fr' : '1fr', gap: 12 }}>
+            <Select label="Assignee" options={withPlaceholder('(default agent)', assigneeNames)} value={fields.assignee} onChange={(e) => set('assignee', e.target.value)} />
+            {showWorkspace && (
+              <Select label="Workspace" options={withPlaceholder('(default workspace)', candidates.workspaces)} value={fields.workspace} onChange={(e) => set('workspace', e.target.value)} />
+            )}
+          </div>
+          <Checkbox label="risk flag — this task has irreversible external effects" checked={fields.risk_flag} onChange={() => set('risk_flag', !fields.risk_flag)} />
+          {showReviewFlag && (
+            <Checkbox label="review flag — request an on-completion review" checked={fields.review_flag} onChange={() => set('review_flag', !fields.review_flag)} />
+          )}
+          {showReviewBy && <ReviewerPicker candidates={candidates} value={fields.review_by} onChange={(v) => set('review_by', v)} />}
+        </>}
+        {showLeaveCiRed && <LeaveCiRedCheckbox checked={fields.leave_ci_red} onChange={(v) => set('leave_ci_red', v)} />}
         <Button variant="primary" size="lg" full disabled={busy || blankContent} onClick={submit}>Save changes</Button>
         <Button variant="ghost" size="lg" full disabled={busy} onClick={onClose}>Cancel</Button>
       </Card>
@@ -1516,11 +1568,11 @@ function App() {
       const { poll_fired } = await api('POST /api/tasks/:id/move', { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      // skipped の行は、もう一度押しても走らない —— 行と同じ理由を言う
+      // skipped の行と理由つきの held の行は、もう一度押しても走らない —— 行と同じ理由を言う
       const row = fresh.queue.find((t) => t.id === id);
-      const skipped = row?.skipped ? (row.skipReason ? `skipped · ${row.skipReason}` : 'skipped') : undefined;
-      if (poll_fired) sayPollFired(fresh, skipped ?? id);
-      else say('info', 'moved to front', skipped ?? 'reordered only — press ↑ again to run it now');
+      const waiting = row?.skipped ? (row.skipReason ? `skipped · ${row.skipReason}` : 'skipped') : row?.heldReason && `held · ${row.heldReason}`;
+      if (poll_fired) sayPollFired(fresh, waiting ?? id);
+      else say('info', 'moved to front', waiting ?? 'reordered only — press ↑ again to run it now');
     } catch (err) {
       say('danger', 'move failed', String((err as Error).message || err));
     }
@@ -1627,7 +1679,9 @@ function App() {
 
   // Running cards offer human stop; other unsettled cards offer add/edit/cancel.
   // Their remaining domain gates need facts the board payload does not carry,
-  // so the API checks them on submit. Settled cards keep the plain info toast.
+  // so the API checks them on submit. A done root whose landing has not ended still takes the leave CI red edit
+  // (ADR 0516 決定8), and a settled task that wrote issues or comments on GitHub lists them, more than a toast can
+  // hold for the seconds it stays; other settled cards keep the plain info toast.
   const openTask = (t: BoardScreenTask) => {
     const settled = TidepoolRules.isSettled(t.status);
     if (settled) {
@@ -1635,7 +1689,7 @@ function App() {
       const show = (placement?: React.ReactNode) => say('info', t.title, <>{t.id} · {t.type}{review && <><br />{review}</>}{placement}</>);
       // ADR 0384 決定3: 決着した task にも分解元と置いた根の行を —— 詳細だけが運ぶので、読めなければ行なしで出す
       api('GET /api/tasks/:id', { params: { id: t.id } })
-        .then((full) => show(<>
+        .then((full) => full.github_writes.length > 0 || (t.status === 'done' && takesLeaveCiRed(t) && full.yet_to_land) ? setActionsTask(t) : show(<>
           {full.origin_task_id && <><br />placed from {full.origin_task_id}</>}
           {full.placed_roots.map((root) => <React.Fragment key={root.id}><br />placed in another workspace · {root.id} {root.title} · {root.status}</React.Fragment>)}
         </>))

@@ -37,6 +37,7 @@ import {
   type CodexWorkspaceCheck,
   type HarnessContainmentCheck,
   harnessContainmentPickupBlocked,
+  startContainmentRechecks,
 } from "./harness-containment.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import { quarantineChecks } from "./human-verbs.js";
@@ -51,7 +52,7 @@ import type { ProfileAdmin } from "./profile-create.js";
 import { createProtectedBranchCiWatch } from "./protected-branch-ci.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { createNotificationTick, type PushClient } from "./push.js";
-import { allotmentOf, openAllotmentStop, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
+import { allotmentOf, openAllotmentStop, openQuarantineValues, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import { 
   type AuthorityProfile,canonicalHarness, type Harness, 
   type RegistryAvailabilityCheck,
@@ -63,7 +64,7 @@ import { type Scheduler, startScheduler, type TaskExecutionCandidates } from "./
 import { closeSessionFromRecord, closeUnclosedSessions } from "./session-close.js";
 import { Slot } from "./slot.js";
 import { getTask, type PickupStopped, type TaskType } from "./tasks.js";
-import { acceptRegistryWait, acceptTeardownQuarantine, acceptUnclosedSession, resumeUnfinishedTeardown, runTeardownSteps, sessionCloseSteps, type TeardownDeps } from "./teardown.js";
+import { acceptRegistryWait, acceptTeardownQuarantine, acceptUnclosedSession, resumeUnfinishedTeardown, runTeardownSteps, sessionCloseSteps, sessionHaltOpen, sessionInTeardown, type TeardownDeps } from "./teardown.js";
 import type { RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import type { TranslationClient } from "./translate.js";
 import { closeStaleTriage } from "./triage.js";
@@ -427,14 +428,16 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     pollNow,
     onReclaimTimeout: (reason) => quarantineContainment(db, reason, given.clock.now()),
     checkCliVersion: given.checkHarnessCliVersion,
-    // ADR 0186 決定3: 版の不一致で断ったら、pickup の検査と同じ鍵の封じ込めの隔離へ(1資源につき1枚)。
+    // ADR 0186 決定3: 版の不一致で断ったら、pickup の検査と同じ鍵の封じ込めの隔離へ(1資源につき1枚)。版が観測不能なら、観測不能の停止へ
+    // (ADR 0537 決定8)。
     // 封じ込めの検査を持たない盤面(registry 無し)と、検査しない Harness(`harnessUnused`)では立てない ——
     // 起動時の検査(下)と同じ線。立てても回答の再検査が無く解けない question になり、codex を入れていない
     // 盤面では App Server の互換性検査が起動時に立ててしまう
-    onCliVersionMismatch: (harness, reason) => {
-      if (!given.harnessContainment) return;
+    onCliVersionRefused: (harness, reason, unobservable) => {
+      if (!containmentRechecks) return;
       if (harnessUnused(harness)) return;
-      registerQuarantine(db, "harnessContainment", harness, reason, given.clock.now());
+      registerQuarantine(db, unobservable ? "harnessContainmentUnobservable" : "harnessContainment", harness, reason, given.clock.now());
+      if (unobservable) containmentRechecks.arm(harness);
     },
     onAllotmentHit: (hit, who) => {
       // 停止が開いている間の当たりは登録口が何も足さず、Board call には記録を持つ task も無い —— log にだけ残す
@@ -466,9 +469,9 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // failure-escalation path as a watchdog kill, so the slot never wedges past
   // a restart (#9) — no graceful-drain machinery exists or is needed.
   // 失敗の記録の瞬間に後始末へ入る(ADR 0254 決定1)。tree rule はここでは撃たない —— 前提検査が
-  // 通った起動ではこの下の起動時の復旧が、通らなかった起動では確認回答の受理が走らせる(ADR 0109 決定5)
+  // 通った起動ではこの下の起動時の復旧が、通らなかった起動では pickup の門が走らせる(ADR 0109 決定5 / ADR 0254 決定2)
   // ADR 0315 決定1・3: 前の盤面が閉じ切らなかった session を閉じる復旧。対象の線(watermark)はこの起動の時点の最大 event id ——
-  // 受理の門から走るとき、この盤面が後から spawn した session に偽の exit を書かない。もう1つの仕事は一時領域の削除の門(ADR 0344 決定5)——
+  // 起動の後に走るとき、この盤面が後から spawn した session に偽の exit を書かない。もう1つの仕事は一時領域の削除の門(ADR 0344 決定5)——
   // この線より後の spawn がある task の領域は消さない
   const watermark = latestEventId(db);
   const recordCloseOptions = () => ({
@@ -492,7 +495,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       options.clock.now(),
     );
   }
-  // 前提検査が通った起動だけ、後始末の復旧より前に同期で(通らなかった起動では受理の門が走らせる)
+  // 前提検査が通った起動だけ、後始末の復旧より前に同期で(通らなかった起動では、後始末の再開 `resumeAfterRestart` がその手前で走らせる)
   if (runtimePreflight.available) closeLeftOpenSessions();
   // ADR 0040 / issue #149: 登録済み全 workspace への一斉検査。**scheduler より
   // 前**に撃つ — 重なっている workspace のタスクが最初の poll で slot に入る前に
@@ -625,9 +628,9 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // 盤面の crash を越えないので、行に残った未了をここで拾い、**容器機構の前提検査が
   // 「前の盤面のプロセスは残っていない」を証明してから**残りを完走させる —— 証明の前に
   // 進めば、生き残った process の居る workspace を盤面が書く(#382 が sparse-checkout の
-  // 復元で踏んだのと同じ形で、置き場所も同じ)。検査が通らない間は Containment
-  // quarantine が pickup を止めており、未了は行に残ったまま次の起動か、その question の確認回答の
-  // 受理(受理の検査が同じ前提検査を読み直す。ADR 0254 決定2)を待つ。
+  // 復元で踏んだのと同じ形で、置き場所も同じ)。検査が通らない間は pickup の門
+  // (`resumeOwedTeardown`)が行に残った未了を見て pickup を止めており、検査が通った poll が
+  // 残りを走らせる(ADR 0254 決定2)。
   // 撃たない条件(ADR 0112 決定4)は `resumeUnfinishedTeardown` が持つ。
   //
   // 起動時復旧と、落ちた後始末の受理の門(ADR 0112 決定3)が通る後始末は同じものである。
@@ -657,6 +660,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
         return common.available ? adapterContainment(harness) : common;
       }
     : undefined;
+  const containmentRechecks = harnessContainment && startContainmentRechecks({ db, clock: options.clock, check: harnessContainment, unused: harnessUnused, pollNow });
   // ADR 0331 決定8: 解放の probe は bind した Worker MCP の扉を、router と同じ id の集合で叩く。URL は listen の後に決まる
   // (テスト盤面は mcpPort: 0)ので、`probeHumanSurface` と同じく後から組む
   const probeIds = options.probeIds ?? new Set<string>();
@@ -696,7 +700,6 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     // 受理が動かすのは slot だけなので watchdog にしか用は無い —— Board call の
     // 未回収は `pendingReclaim` が容器を読み直した時点で解ける。
     acceptReclaimed: () => watchdog?.acceptReclaimed(),
-    resumeTeardown: () => watchdog?.resumeTeardown(),
   };
   const workerMcpScope = {
     db,
@@ -733,7 +736,21 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     credentialAbsence: options.credentialAbsence,
     taskExecutionCandidates: options.taskExecutionCandidates,
     harnessContainment,
+    onContainmentUnobservable: containmentRechecks?.arm,
     pendingReclaim: reclaim.pendingReclaim,
+    resumeOwedTeardown: () => {
+      const owed = sessionInTeardown(db);
+      if (!owed) return undefined;
+      const preflight = containers.preflight();
+      if (preflight.available) {
+        // 開いている落ちた後始末・閉じ切らなかった session の question は、受理が撃ち直す(ADR 0112 決定4 / ADR 0344 決定4)
+        if (!sessionHaltOpen(db, owed.taskId)) watchdog?.resumeTeardown();
+      } else if (openQuarantineValues(db, "harnessContainment").length === 0) {
+        // Harness Containment の回答は同じ前提検査を読み直すので、開いていれば重ねない(ADR 0254 決定2)
+        quarantineContainment(db, preflight.reason, options.clock.now());
+      }
+      return `task ${owed.taskId} still has a teardown to finish from before the restart`;
+    },
     registryAvailability,
     cliAuth: options.cliAuth,
     githubAuth: options.githubAuth,
@@ -959,8 +976,10 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // for (`harnessUnused`) are inspected before boot returns.
   // Without a resolver both are. Pickup and Confirmation answers run the same
   // four-question check again.
-  if (harnessContainment) {
+  if (harnessContainment && containmentRechecks) {
     for (const harness of ["claude-code", "codex"] as const) {
+      // ADR 0537 決定4: 開いている観測不能の question は、下の飛ばしより前に測り直す —— 飛ばされると、再起動の後に誰も測り直さない
+      if (await containmentRechecks.atStartup(harness)) continue;
       try {
         if (harnessUnused(harness)) continue;
       } catch (err) {
@@ -969,7 +988,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
         console.error(`[registry] the startup containment check of ${harness} was skipped because the registry cannot be read: ${err.reason}`);
         continue;
       }
-      await harnessContainmentPickupBlocked(db, harness, harnessContainment, () => options.clock.now());
+      await harnessContainmentPickupBlocked(db, harness, harnessContainment, () => options.clock.now(), containmentRechecks.arm);
     }
   }
   const cliAuthExpiresAt = options.cliAuthExpiresAt;
@@ -1000,6 +1019,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       stopOutsideMergeScan?.();
       stopNotificationPoll();
       stopCliAuthExpiryWarning?.();
+      containmentRechecks?.stop();
       watchdog?.stop();
       scheduler.stop();
       // 走っている収束の回と列に入った回を終えてから DB を閉じる(issue #1851)

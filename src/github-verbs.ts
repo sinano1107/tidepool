@@ -2,7 +2,7 @@
 
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { BOARD_APP_LOGIN, type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, type IssueView, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
+import { BOARD_APP_LOGIN, type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, type IssueView, PullRequestSearchError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { GITHUB_BODY_MAX } from "./github-body.js";
 import { commentRecords, issueRecords, issueVersionOf, lastLabelEvent, type SessionWriter, textHash } from "./issue-trust.js";
@@ -11,7 +11,8 @@ import { parseGitHubRepo } from "./repo-access.js";
 import { whyBlank } from "./required-text.js";
 import { packItems, readPosition } from "./response-budget.js";
 import { effectiveAuthority, effectiveGitHubOperations, roleOfTask } from "./role.js";
-import { ancestorsFromTop, expandIssue, type Task, taskIssueRef } from "./tasks.js";
+import { ancestorsFromTop, expandIssue, reviewWalkAbove, type Task, taskIssueRef } from "./tasks.js";
+import type { GitHubWrite } from "./wire-contract.js";
 import { gitFailureText, type WorkspaceConfig } from "./workspace.js";
 
 /** 編集の段を狭い順に(ADR 0495 決定3)。 */
@@ -217,14 +218,35 @@ function recordIssueEditFailure(db: Db, callId: number | bigint, field: string, 
  *  書き込みが届いた行だけが `written` を持つ。 */
 export function githubVerbCalls(db: Db, taskId: string) {
   const rows = db
-    .prepare("SELECT session_id, verb, arguments, outcome, detail, issue_repo, issue_number, comment_id, url FROM github_verb_calls WHERE task_id = ? ORDER BY id")
-    .all(taskId) as Array<{ session_id: number; verb: GitHubVerb; arguments: string; outcome: GitHubVerbOutcome; detail: string | null; issue_repo: string | null } & Omit<Written, "issue_repo">>;
+    .prepare("SELECT id, session_id, verb, arguments, outcome, detail, issue_repo, issue_number, comment_id, url FROM github_verb_calls WHERE task_id = ? ORDER BY id")
+    .all(taskId) as Array<{ id: number; session_id: number; verb: GitHubVerb; arguments: string; outcome: GitHubVerbOutcome; detail: string | null; issue_repo: string | null } & Omit<Written, "issue_repo">>;
   return rows.map(({ issue_repo, issue_number, comment_id, url, ...row }) => ({
     ...row,
     arguments: JSON.parse(row.arguments) as Record<string, unknown>,
     ...(issue_repo !== null && { written: { issue_repo, issue_number, comment_id, url } }),
   }));
 }
+
+/** `taskIds` が verb で書いた issue とコメントを呼んだ順に(ADR 0450 決定7)。`exceptSession` の書いたものは除く。直した呼び出しは載せない。 */
+function writesOf(db: Db, taskIds: readonly string[], exceptSession?: number): GitHubWrite[] {
+  return taskIds
+    .flatMap((taskId) =>
+      githubVerbCalls(db, taskId).flatMap(({ id, session_id, verb, arguments: args, written }): GitHubWrite[] => {
+        if (!written || session_id === exceptSession) return [];
+        const { issue_repo: repo, issue_number: number, url } = written;
+        if (verb === "gh_issue_create") return [{ id, task_id: taskId, kind: "issue", title: args.title as string, repo, number, url }];
+        // comment_id を渡した呼び出しはコメントの編集
+        return verb === "gh_issue_comment" && args.comment_id === undefined ? [{ id, task_id: taskId, kind: "comment", repo, number, url }] : [];
+      }),
+    )
+    .sort((a, b) => a.id - b.id);
+}
+
+/** task が全 session で書いたもの(人間の task 詳細)。 */
+export const githubWrites = (db: Db, taskId: string): GitHubWrite[] => writesOf(db, [taskId]);
+
+/** `sessionId` の worker に見せる一覧: task の前の session が書いたものと、統合レビューの段の上の task が書いたもの。 */
+export const githubWritesShownTo = (db: Db, task: Task, sessionId: number): GitHubWrite[] => writesOf(db, [task.id, ...reviewWalkAbove(db, task)], sessionId);
 
 /** issue に触れた依存の edge の記録を張った順に(ADR 0495 決定6)。`agent` と `session_id` は、張った session のもの。 */
 export function issueDependencyWrites(db: Db, { issueRepo, number }: Pick<IssueReadRef, "issueRepo" | "number">) {
@@ -380,7 +402,7 @@ const labelNames = (names: readonly string[] = []) => new Map(names.map((name) =
  *  書かれたまま、件数の上限なし)。どの結末も1行記録する。
  *
  *  失敗の写し方は他の verb と同じ(ADR 0424 / 0442 / 0433)で、GitHub だけの規則は置かない: agent が入力を直せば通る失敗(無い番号・知らない
- *  ラベル・空の題・長すぎる本文・壊れた next)は `DomainError`、それ以外(材料の読みの失敗を含む)はそのまま投げる —— 呼び手が回収する
+ *  ラベル・PR を探す検索語・空の題・長すぎる本文・壊れた next)は `DomainError`、それ以外(材料の読みの失敗を含む)はそのまま投げる —— 呼び手が回収する
  *  (ADR 0424 決定2)。rate limit も回収の側: ADR 0424 決定1 の「直せる」は worktree・commit・入力を直すか別の verb を選べば通るものだけで、
  *  待つことはどれにも当たらず、ADR 0450 は「天候で返す」案を退けた。rate limit で断られた書き込みは GitHub に出ていないので、撃ち直す
  *  session は重ねて書かない。上限で切った gh(timeout)はそうとは限らない —— 書き込みが届いた後に切れていれば、撃ち直しは重ねて書きうる。
@@ -426,7 +448,10 @@ export async function runGitHubVerb({
     if (verb === "gh_issue_list") {
       const read = readPosition<IssueSearch>(verb, args);
       // `next` の digest は先頭の範囲の鍵で照らす —— gh の `--search` の並びは呼ぶたびに入れ替わりうるので番号の降順に揃える
-      const issues = (await github.searchIssues({ workspace }, read.args))
+      const found = await github.searchIssues({ workspace }, read.args).catch((err: unknown) => {
+        throw err instanceof PullRequestSearchError ? new DomainError(err.message) : err;
+      });
+      const issues = found
         .sort((a, b) => b.number - a.number)
         .map(({ number, title, state, stateReason, url }) => ({ number, title, state, state_reason: stateReason, url }));
       result = packItems(read, "issues", issues, {}, { keyOf: (issue) => issue.number });

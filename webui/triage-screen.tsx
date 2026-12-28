@@ -119,6 +119,8 @@ interface TpQuestion {
   freeText: boolean;
   /** 行の Quarantine の question(ADR 0184 決定6)—— settings タブを開くボタンを持つ。 */
   opensSettings?: boolean;
+  /** 取り置きの question(ADR 0485 決定3)—— 取り置きの ref と差分を出す。 */
+  keptWork?: boolean;
   /** 取り置きの question(ADR 0485 決定3): 盤面が持つ checkout 全部の数と合計の大きさ。 */
   boardHeldTotals?: { count: number; bytes: number; at_least: boolean };
   /** 盤面がこの question の checkout を持つ間 —— 盤面が読んだ一覧と中身を出す。 */
@@ -134,10 +136,11 @@ type TpAmendment = {
   hypothesis?: string; measured_work?: string; workspace?: string; targets?: TpProposedInterview['targets'];
 };
 type TpProposedInterview = { hypothesis: string; measured_work: string; workspace: string; targets: Array<{ provider: string; model: string; effort: string | null }> };
+type TpLanding = import('../src/wire-contract').LandingAnnotation;
 /** トリアージが受け取る question —— 着地 question だけが `landing` を持つ
  *  (ADR 0092 決定4)。判定は盤面側で、ここは描画だけ。 */
 interface TpTriageQuestion extends TpQuestion {
-  landing?: { blocked_by: string | null } | null;
+  landing?: TpLanding | null;
 }
 /** POST /api/translate の対象(ADR 0015)と、その答えの4状態。`translated` の
  *  中身は対象ごとに違う欄に載る —— 呼び手が自分の欄だけを読む。 */
@@ -527,6 +530,68 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
 /** byte 数を読む単位で(1024 刻み)。 */
 const tpBytes = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`);
 
+const tpMuted = { fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' } as const;
+
+/** 盤面が読む file・ref の名前 —— 押すと中身を開く。 */
+const TpBoardReadLink = ({ label, onOpen }: { label: string; onOpen: () => void }) => (
+  <button type="button" onClick={onOpen} style={{ ...tpMuted, color: 'var(--tide-5)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left', overflowWrap: 'anywhere' }}>{label}</button>
+);
+
+/** 盤面が読んだ中身 —— worker が書いた文字列なので、文字列のまま出し、HTML として解釈させない(ADR 0485 決定3)。 */
+const TpBoardReadText = ({ testId, text }: { testId: string; text: string }) => (
+  <pre data-testid={testId} style={{ margin: 0, padding: 8, maxHeight: 320, overflow: 'auto', background: 'var(--surface-recessed)', borderRadius: 'var(--radius-md)', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--text-body)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text}</pre>
+);
+
+/** 取り置きの差分の始点の文。 */
+const KEPT_BASE_COPY = {
+  task_branch: 'changes since it left the task branch',
+  fork_source: 'changes since it left the commit the task started from (the task branch is gone)',
+  empty_tree: 'every file is shown as added: the board found no shared starting point, so it compares with the empty tree',
+} as const;
+
+// ADR 0485 決定3: 取り置きの ref を並べ、選んだ ref を盤面が名前の場所で計算した差分として読む
+function TpKeptWork({ questionId }: { questionId: string }) {
+  const [refs, setRefs] = React.useState<string[]>([]);
+  const [kept, setKept] = React.useState<WireContract['GET /api/tasks/:id/kept-work/diff'] | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const failed = (err: unknown) => setError(String((err as Error).message || err));
+  React.useEffect(() => {
+    api('GET /api/tasks/:id/kept-work', { params: { id: questionId } }).then((listed) => setRefs(listed.refs)).catch(failed);
+  }, [questionId]);
+  const [reading, setReading] = React.useState(false);
+  const open = (ref: string) => {
+    if (reading) return;
+    setReading(true);
+    setKept(null);
+    setError(null);
+    api('GET /api/tasks/:id/kept-work/diff', { params: { id: questionId }, query: { ref } }).then(setKept).catch(failed).finally(() => setReading(false));
+  };
+  if (refs.length === 0 && !error) return null;
+  return (
+    <div data-testid="kept-work" style={{ marginBottom: 14 }}>
+      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', marginBottom: 6 }}>Work the board kept off the task branch</div>
+      <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        {refs.map((ref) => <li key={ref}><TpBoardReadLink label={ref} onOpen={() => open(ref)} /></li>)}
+      </ul>
+      {reading && <div style={{ ...tpMuted, marginTop: 8 }}>Reading…</div>}
+      {kept && (
+        <div style={{ marginTop: 8 }}>
+          {kept.type === 'commit'
+            ? (
+              <React.Fragment>
+                <div style={tpMuted}>{kept.ref} · {KEPT_BASE_COPY[kept.base.from]}{kept.base.commit ? ` · ${kept.base.commit.slice(0, 12)}` : ''}{kept.truncated ? ' · only the beginning is shown' : ''}</div>
+                {kept.excluded.length > 0 && <div data-testid="kept-work-excluded" style={tpMuted}>The kept work does not hold these paths, so a deletion shown for them is not the worker's: {kept.excluded.join(', ')}</div>}
+                {kept.diff === '' ? <div style={tpMuted}>No changes.</div> : <TpBoardReadText testId="kept-work-diff" text={kept.diff} />}
+              </React.Fragment>
+            )
+            : <div style={tpMuted}>{kept.ref} · {kept.type} · {tpBytes(kept.size)} · not a commit, so the board shows only its size.</div>}
+        </div>
+      )}
+      {error && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--coral-4)', marginTop: 4 }}>{error}</div>}
+    </div>
+  );
+}
+
 // ADR 0485 決定3: 盤面が持つ checkout を、盤面が lstat で読んだ file の一覧と中身として読む —— 中身は文字列のまま出し、HTML として解釈させない
 function TpHeldCheckout({ questionId }: { questionId: string }) {
   const [listing, setListing] = React.useState<WireContract['GET /api/tasks/:id/held-checkout'] | null>(null);
@@ -540,7 +605,6 @@ function TpHeldCheckout({ questionId }: { questionId: string }) {
     setError(null);
     api('GET /api/tasks/:id/held-checkout/file', { params: { id: questionId }, query: { path } }).then(setFile).catch(failed);
   };
-  const muted = { fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' } as const;
   return (
     <div data-testid="held-checkout" style={{ marginBottom: 14 }}>
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', marginBottom: 6 }}>Files in the task checkout the board holds</div>
@@ -549,20 +613,20 @@ function TpHeldCheckout({ questionId }: { questionId: string }) {
           {listing.entries.map((entry) => (
             <li key={entry.path} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
               {entry.kind === 'file'
-                ? <button type="button" onClick={() => open(entry.path)} style={{ ...muted, color: 'var(--tide-5)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}>{entry.path}</button>
-                : <span style={muted}>{entry.path}</span>}
-              <span style={muted}>{tpBytes(entry.size)}{entry.kind === 'file' ? '' : ` · ${entry.kind}`}</span>
+                ? <TpBoardReadLink label={entry.path} onOpen={() => open(entry.path)} />
+                : <span style={tpMuted}>{entry.path}</span>}
+              <span style={tpMuted}>{tpBytes(entry.size)}{entry.kind === 'file' ? '' : ` · ${entry.kind}`}</span>
             </li>
           ))}
         </ul>
       )}
-      {listing && !listing.complete && <div style={{ ...muted, marginTop: 4 }}>The list stops at {listing.entries.length} entries; the rest are not shown.</div>}
+      {listing && !listing.complete && <div style={{ ...tpMuted, marginTop: 4 }}>The list stops at {listing.entries.length} entries; the rest are not shown.</div>}
       {file && (
         <div style={{ marginTop: 8 }}>
-          <div style={muted}>{file.path} · {tpBytes(file.size)}{file.truncated ? ' · only the beginning is shown' : ''}</div>
+          <div style={tpMuted}>{file.path} · {tpBytes(file.size)}{file.truncated ? ' · only the beginning is shown' : ''}</div>
           {file.binary
-            ? <div style={muted}>A binary file: the board shows only its size.</div>
-            : <pre data-testid="held-checkout-file" style={{ margin: 0, padding: 8, maxHeight: 320, overflow: 'auto', background: 'var(--surface-recessed)', borderRadius: 'var(--radius-md)', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--text-body)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{file.content}</pre>}
+            ? <div style={tpMuted}>A binary file: the board shows only its size.</div>
+            : <TpBoardReadText testId="held-checkout-file" text={file.content ?? ''} />}
         </div>
       )}
       {error && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--coral-4)', marginTop: 4 }}>{error}</div>}
@@ -678,6 +742,7 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
         </div>
       )}
       {q.holdsCheckout && !locked && <TpHeldCheckout questionId={q.id} />}
+      {q.keptWork && <TpKeptWork questionId={q.id} />}
       {q.interviewNotice.map((line) => <div key={line} data-testid="interview-notice" style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', marginBottom: 14 }}>{line}</div>)}
       {q.note && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--sun-4)', marginBottom: 14 }}>⚠ {q.note}</div>}
       {q.opensSettings && onOpenSettings && !locked && (
@@ -922,7 +987,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   onScratchAdd: (text: string) => Promise<TpScratchLine>;
   onDisplayed: (entries: TpLogEntry[]) => void;
   loadPreview: () => Promise<QueueScreenTask[]>;
-  loadLanding: () => Promise<Record<string, { blocked_by: string | null }>>;
+  loadLanding: () => Promise<Record<string, TpLanding>>;
   onTranslate?: TpTranslateFn;
   onOpenMemoryEntry: (id: number) => void;
   onOpenSettings: () => void;
@@ -948,7 +1013,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   // data.questions はフロー1回分の凍結 snapshot(webui/app.tsx の refresh)なので、
   // 流し読みで打った異議はそこに映らない。merge 判断に入る瞬間に盤面へ回答可否を
   // 訊き直す — 判定は盤面側のまま、UI は今の答えを引くだけ(ADR 0092 決定4/決定5)。
-  const [landingNow, setLandingNow] = React.useState<Record<string, { blocked_by: string | null }> | null>(null); // { [questionId]: { blocked_by } }
+  const [landingNow, setLandingNow] = React.useState<Record<string, TpLanding> | null>(null); // { [questionId]: landing }
 
   // live answers are one-way: a persisted answer cannot be untapped or replaced
   const answerQ = async (q: TpTriageQuestion, a: string[] | null, amendment?: TpAmendment, comment?: string) => {
@@ -1180,14 +1245,19 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
   // 回答可否は盤面が言う(`landing.blocked_by`)。merge 判断に入ったときの読み直しが
   // あればそれを、無ければ凍結 snapshot の注釈を使う。回答済みは locked のまま残す。
-  const landingBlockOf = (q: TpTriageQuestion) => (landingNow?.[q.id] ?? q.landing)!.blocked_by;
+  const landingNote = { fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', margin: '0 0 8px', overflowWrap: 'anywhere' } as const;
+  const landingOf = (q: TpTriageQuestion) => (landingNow?.[q.id] ?? q.landing)!;
+  const landingBlockOf = (q: TpTriageQuestion) => landingOf(q).blocked_by;
   const landingReady = landingQuestions.filter((q) => answers[q.id] || landingBlockOf(q) === null);
+  // 保護ブランチを待つ PR は答えられる(hold できる)が、merge は CI が緑になるまで拒まれる(ADR 0516 決定3)
+  const landingWaits = landingReady.filter((q) => !answers[q.id] && landingWaitText(landingOf(q)));
+  const nLandable = landingReady.length - landingWaits.length;
   const landingBlocked = landingQuestions.filter((q) => !answers[q.id] && landingBlockOf(q) !== null);
 
   const steps = [
     { step: 'questions', title: `The tide brought ${nQuestions} question${nQuestions === 1 ? '' : 's'}.`, sub: 'answers persist at once; unblocked parents surface at the front on commit.', next: answered === nQuestions ? 'Log skim' : `Log skim (${nQuestions - answered} unanswered)` },
     { step: nQuestions ? 'decision log' : 'decision log · no questions today', title: `${unread.length} decisions made overnight.`, sub: 'silence is consent — tap an entry to object.', next: 'Merge decisions' },
-    { step: 'merge decisions', title: `${landingReady.length} branch${landingReady.length === 1 ? '' : 'es'} ready to land.`, sub: 'you have read the decisions behind these — merge or hold.', next: 'Queue check' },
+    { step: 'merge decisions', title: `${nLandable} branch${nLandable === 1 ? '' : 'es'} ready to land.`, sub: 'you have read the decisions behind these — merge or hold.', next: 'Queue check' },
     { step: 'queue', title: 'The tide is going out.', sub: 'front-inserted by this session highlighted. read-only — reorder on the Queue screen. applies at commit.', next: 'Wrap up' },
     { step: 'commit', title: 'One last sort.', sub: 'lines you leave unsorted carry over to the next triage.', next: 'Commit' },
   ];
@@ -1344,6 +1414,11 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
           {landingReady.map((q, i) => (
             <div key={q.id} className="tp-rise" style={{ animationDelay: `${180 + i * 90}ms` }}>
               <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} />
+              {landingWaits.includes(q) && (
+                <p data-testid={`landing-wait-${q.id}`} style={landingNote}>
+                  this PR {landingWaitText(landingOf(q))} — merge is refused until the PR's own CI is green
+                </p>
+              )}
             </div>
           ))}
           {/* 回答不能な着地 question は件数と理由の1行だけ — 押せば必ず 409 になる
@@ -1353,9 +1428,14 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
             if (blocked.length === 0) return null;
             return (
               <React.Fragment key={kind}>
-                <p style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', margin: '0 0 8px' }}>
+                <p style={landingNote}>
                   {blocked.length} landing question{blocked.length > 1 ? 's' : ''} not yet answerable — {TP_LANDING_BLOCKED[kind]}
                 </p>
+                {blocked.filter((q) => landingWaitText(landingOf(q))).map((q) => (
+                  <p key={q.id} data-testid={`landing-wait-${q.id}`} style={landingNote}>
+                    {q.items[0]!.title} — {landingWaitText(landingOf(q))}
+                  </p>
+                ))}
                 {/* 盤面の blocked_by で拒否文を捨てない(#3204)—— ADR 0371 決定11: 拒否文は conflict の直し方を運ぶ */}
                 {blocked.filter((q) => refusals[q.id]).map((q) => (
                   <div key={q.id} data-testid={`landing-refusal-${q.id}`}>

@@ -5,6 +5,7 @@ import { linkSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } f
 import { join } from "node:path";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import { gitWithInput } from "./git.js";
+import { REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 
 /** 印を置き・付け替える人間のコマンド。食い違いの文が出口として名指す。 */
 const MARK_COMMAND = "npm run mark-belonging";
@@ -36,6 +37,7 @@ export function readBelongingMark(place: string): string | undefined {
 /** ADR 0436 決定4: 名前の場所の印が別の家を指す。止め方は呼び手(登録の扉は拒み、登録済みの workspace はその Quarantine)。 */
 export class BelongingMarkMismatchError extends Error {
   static readonly [FAILURE_FAMILY]: FailureFamily = "belongingMark";
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(
     public readonly place: string,
     public readonly markHomeId: string,

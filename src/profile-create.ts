@@ -13,6 +13,7 @@ import {
   type RegistrySource,
   UnknownAuthorityProfileError,
 } from "./registry.js";
+import { type AsksConfirmation, type Confirmation, REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
 import {
   commitToRegistry,
@@ -63,7 +64,8 @@ export function dangerousValues(
  *  が workspace で採った形を profile へ:執行はドメイン側に1つだけ置き、API は
  *  409 `confirm_required` に、管理MCP は registryToolError に写す)。理由コードは
  *  構造化フィールドと本文の両方で運ぶ — MCP 側は本文しか読めない。 */
-export class ProfileConfirmationRequiredError extends Error {
+export class ProfileConfirmationRequiredError extends Error implements AsksConfirmation {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "confirmationRequired";
   constructor(
     name: string,
     public readonly reasons: DangerousValueReason[],
@@ -72,6 +74,10 @@ export class ProfileConfirmationRequiredError extends Error {
       `authority profile "${name}" contains dangerous values (${reasons.join(", ")}); human confirmation is required`,
     );
     this.name = "ProfileConfirmationRequiredError";
+  }
+
+  get confirmation(): Confirmation {
+    return { of: "dangerousValues", reasons: this.reasons };
   }
 }
 

@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
-import type { IssueListItem } from "../src/github.js";
+import { type IssueListItem, PullRequestSearchError } from "../src/github.js";
 import type { AuthorityProfile } from "../src/registry.js";
-import { registerTask, type Task } from "../src/tasks.js";
+import { listChildren, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, mcpClient, queueWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, completeViaMcp, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, mcpClient, questions, queueWork, RESPONSE_BUDGET_BYTES, readFollowingNext, type Tidepool } from "./harness.js";
 
 // 盤面の GitHub の verb(ADR 0450 決定1・2・3)の盤面境界。どの操作が開くかの交わりは role.test.ts の表、伏せた事実の spawn の
 // 記録は adapter の seam(codex-worker.test.ts / claude-worker.test.ts)、開いた操作を運ぶ verb の面・伏せる理由の分類・1呼び出し1行の記録
@@ -169,7 +169,7 @@ it("予算を超える一覧と閲覧は next で続き、続きを読み切る�
   expect(viewed.items.map(({ body, heading }) => ({ body, heading }))).toEqual(comments.map((body) => ({ body, heading: "comment by maintainer" })));
 });
 
-it("無い番号の閲覧は拒否文で返って session は続き、agent に直せない GitHub の失敗は failure question を立てて session を回収する", async () => {
+it("無い番号の閲覧と PR を探す検索は拒否文で返って session は続き、agent に直せない GitHub の失敗は failure question を立てて session を回収する", async () => {
   const declare = await boot();
   const task = queueWork(t, "read issues");
   const client = await pickUp(declare, task);
@@ -177,6 +177,12 @@ it("無い番号の閲覧は拒否文で返って session は続き、agent に�
   const missing = await client.callTool({ name: "gh_issue_view", arguments: { number: 9999 } });
   expect(missing.isError).toBe(true);
   expect((missing as any).content[0].text).not.toMatch(/^this session is over/);
+  expect((await client.callTool({ name: "get_current_task", arguments: {} })).isError).not.toBe(true);
+
+  t.github.scriptIssueListFailure(new PullRequestSearchError());
+  const pullRequests = await client.callTool({ name: "gh_issue_list", arguments: { search: "is:pr 5058" } });
+  expect(pullRequests.isError).toBe(true);
+  expect((pullRequests as any).content[0].text).toBe("search cannot use is:pr or type:pr: this lists issues only, not pull requests");
   expect((await client.callTool({ name: "get_current_task", arguments: {} })).isError).not.toBe(true);
 
   t.github.scriptIssueListFailure(new Error("GitHub is down"));
@@ -385,5 +391,94 @@ it("追記だけを開くと comment_id を伏せ、渡された編集を追記�
   const result = await client.callTool({ name: "gh_issue_comment", arguments: { number: 12, body: "edit", comment_id: "IC_12_1" } });
   expect(result.isError).toBe(true);
   expect(t.github.issueComments).toEqual([]);
+  await client.close();
+});
+
+/** verb で起票とコメントを1つずつ書き、呼んだ順に一覧の行として返す。 */
+async function fileAndComment(client: Awaited<ReturnType<typeof mcpClient>>, task: Task, title: string) {
+  const issue = body(await client.callTool({ name: "gh_issue_create", arguments: { title, body: "steps" } }));
+  const comment = body(await client.callTool({ name: "gh_issue_comment", arguments: { number: issue.number, body: "more" } }));
+  const on = { task_id: task.id, repo: "acme/widget", number: issue.number };
+  return [{ ...on, kind: "issue", title, url: issue.url }, { ...on, kind: "comment", url: comment.url }];
+}
+
+// ADR 0450 決定7: どの呼び出しが載り、どの task のものを見るかの表は github-verbs-domain.test.ts が言う。ここは面に届くことを言う
+it("task が書いた issue とコメントは、その session の get_current_task には出ず、後の session の get_current_task と人間の task 詳細に出て、history には出ない", async () => {
+  const declare = await boot({ request: WRITE_OPERATIONS, profile: WRITER });
+  const task = queueWork(t, "file findings");
+  const first = await pickUp(declare, task);
+  const writes = await fileAndComment(first, task, "parser bug");
+  const before = body(await first.callTool({ name: "get_current_task", arguments: {} }));
+  expect(before).not.toHaveProperty("github_writes");
+  // GitHub の失敗で session を終え、retry で次の session に拾わせる(pickup は purely-local の checkout で)
+  t.github.scriptIssueCreateFailure(new Error("GitHub is down"));
+  await first.callTool({ name: "gh_issue_create", arguments: { title: "lost", body: "b" } });
+  t.github.scriptIssueCreateFailure(null);
+  await first.close();
+  const failure = (await questions(t)).find((question) => question.parent_id === task.id);
+  declare(null);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${failure.id}/answer`, { answers: ["retry"] })).status).toBe(200);
+  const second = await pickUp(declare, task);
+  const later = body(await second.callTool({ name: "get_current_task", arguments: {} }));
+  expect(later.github_writes).toEqual(writes);
+  expect(JSON.stringify(later.history)).not.toContain("parser bug");
+  const now = await fileAndComment(second, task, "second session");
+  expect(body(await second.callTool({ name: "get_current_task", arguments: {} })).github_writes).toEqual(writes);
+  await second.close();
+
+  const detail = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json;
+  expect(detail.github_writes).toEqual([...writes, ...now].map((write) => ({ id: expect.any(Number), ...write })));
+});
+
+/** task を宣言の無い checkout で完了させ、立った完了時レビューを拾わせる。 */
+async function completeIntoReview(declare: (repo: string | null) => void, task: Task) {
+  declare(null);
+  expect((await completeViaMcp(t, task.id)).isError).not.toBe(true);
+  const review = listChildren(t.db, task.id).find(({ type }) => type === "review")!;
+  return { review, client: await pickUp(declare, review) };
+}
+
+it("完了時レビューと、その修理タスクの get_current_task は、レビューされた task が書いた issue とコメントを載せる", async () => {
+  const declare = await boot({ request: WRITE_OPERATIONS, profile: WRITER });
+  const task = queueWork(t, "file findings");
+  const worker = await pickUp(declare, task);
+  const writes = await fileAndComment(worker, task, "parser bug");
+  await worker.close();
+
+  const { review, client } = await completeIntoReview(declare, task);
+  expect(body(await client.callTool({ name: "get_current_task", arguments: {} })).github_writes).toEqual(writes);
+  declare(null);
+  const filed = await client.callTool({ name: "decompose", arguments: { reason: "a gap", children: [{ title: "fix", purpose: "p", completion_criteria: "c" }] } });
+  expect(filed.isError).not.toBe(true);
+  await client.close();
+
+  const repair = await pickUp(declare, listChildren(t.db, review.id)[0]!);
+  expect(body(await repair.callTool({ name: "get_current_task", arguments: {} })).github_writes).toEqual(writes);
+  await repair.close();
+});
+
+it("書いたものの一覧が予算を超えると next で続き、親の history・一覧・task の history の順に、欠けも重複もなく揃う(ADR 0195)", async () => {
+  const declare = await boot({ request: WRITE_OPERATIONS, profile: WRITER });
+  const task = queueWork(t, "file many findings");
+  const worker = await pickUp(declare, task);
+  const lines = (who: string) => Array.from({ length: 5 }, (_, i) => `${who} ${i} ${"x".repeat(3_000)}`);
+  for (const line of lines("work")) await worker.callTool({ name: "log_decision", arguments: { line } });
+  const titles = Array.from({ length: 120 }, (_, i) => `finding ${i} ${"潮".repeat(200)}`);
+  for (const title of titles) await worker.callTool({ name: "gh_issue_create", arguments: { title, body: "steps" } });
+  await worker.close();
+  const { client } = await completeIntoReview(declare, task);
+  for (const line of lines("review")) await client.callTool({ name: "log_decision", arguments: { line } });
+
+  const responses = await readFollowingNext(client, "get_current_task");
+
+  for (const response of responses) expect(response.bytes).toBeLessThanOrEqual(RESPONSE_BUDGET_BYTES);
+  const pages = responses.map(({ payload }) => payload);
+  expect(pages.filter((page) => page.github_writes).length).toBeGreaterThan(1);
+  expect(pages.flatMap((page) => page.github_writes ?? []).map((write) => write.title)).toEqual(titles);
+  const decided = (entries: any[]) => entries.flatMap((entry) => (entry.decision?.includes("xxx") ? [entry.decision] : []));
+  expect(decided(pages.flatMap((page) => page.parent?.history ?? []))).toEqual(lines("work"));
+  expect(decided(pages.flatMap((page) => page.history))).toEqual(lines("review"));
+  expect(pages.at(-1)).not.toHaveProperty("parent");
+  expect(pages.at(-1)).not.toHaveProperty("github_writes");
   await client.close();
 });

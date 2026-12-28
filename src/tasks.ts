@@ -34,6 +34,7 @@ import {
   assigneesThatCanTake,
   hasWorkspaceField,
   humanCompletionReviewFields,
+  leaveCiRedCarriesMeaning,
   type ReviewSubject,
   raisesCompletionReview,
   whyExecutionRequestIsInert,
@@ -3964,11 +3965,14 @@ export const CHILD_TAKES_NO_WORKSPACE =
   "a task with a parent takes no workspace — it runs in its parent's workspace; to put the work in another workspace, " +
   'use "place in another workspace" on the parent, which registers a root with the parent as its origin';
 
-/** ADR 0516 決定8: 子は「CI の赤を追わない」を持たない —— 盤面が PR を開くのは根だけ。workspace と同じく、値に依らず拒む。 */
-export function assertRootTakesLeaveCiRed(task: { parent_id?: string | null }, input: { leave_ci_red?: boolean }): void {
-  if (task.parent_id && input.leave_ci_red !== undefined) {
-    throw new DomainError("a task with a parent takes no leave_ci_red — the board opens a pull request only for a root; set it on the root");
-  }
+/** ADR 0516 決定8: 「CI の赤を追わない」を持つのは根の work だけ —— 盤面が PR を開くのはそれだけ。workspace と同じく、値に依らず拒む。 */
+export function assertRootTakesLeaveCiRed(task: { type: string; parent_id?: string | null; interview_target_id?: number | null }, input: { leave_ci_red?: boolean }): void {
+  if (input.leave_ci_red === undefined || leaveCiRedCarriesMeaning({ ...task, examinee: task.interview_target_id != null })) return;
+  throw new DomainError(
+    task.parent_id
+      ? "a task with a parent takes no leave_ci_red — the board opens a pull request only for a root; set it on the root"
+      : "only a root work task takes leave_ci_red — the board opens no pull request for a review, an Interview or its examinees",
+  );
 }
 
 export interface ChildSpec extends TaskContent {
@@ -4954,7 +4958,7 @@ export function editTask(
   if (input.review_by) input.review_by = input.review_by.map(normalizeText);
   // ADR 0516 決定8: 「CI の赤を追わない」だけの編集は、PR が開いた後(done)も通す —— 文面でも分解判断でもなく、PR の扱いを盤面に言う欄なので、
   // 書き手も問わない
-  if (task.type === "work" && input.leave_ci_red !== undefined && Object.entries(input).every(([field, value]) => field === "leave_ci_red" || value === undefined)) {
+  if (input.leave_ci_red !== undefined && Object.entries(input).every(([field, value]) => field === "leave_ci_red" || value === undefined)) {
     if (task.status === "cancelled") throw new DomainError("a cancelled task cannot be edited");
   } else {
     assertHumanEditableScope(db, task);
@@ -6076,6 +6080,8 @@ export type BoardTask = Omit<Task, "status" | "question_proposal" | keyof Passed
   blocking_root?: BlockingRoot;
   /** この行を held にしている issue の版の承認 question と、それが付いた issue-backed task(ADR 0458 決定5)。キューの行だけが持つ。 */
   awaiting_issue_version?: { task_id: string; question_id: string };
+  /** この行を held にしている取り置きの question と、それが付いた task(ADR 0481 決定5)。キューの行だけが持つ。 */
+  awaiting_kept_work?: { task_id: string; question_id: string };
 };
 
 /** Who registered `taskId` — its own `task_registered` event's worker id.
@@ -6255,16 +6261,26 @@ export function isIntegrationReview(db: Db, taskId: string): boolean {
   return db.prepare(`SELECT ${integrationReviewSql("?")}`).pluck().get(taskId) === 1;
 }
 
-/** ADR 0458 決定1・3: the reviewed task `taskRef` reaches by walking up integration review steps only —— from an integration review
- *  to what it reviews, and from a work child of an integration review (its fixer, or a root it placed in another workspace —— an
- *  attached origin passes its text like a parent, ADR 0384 決定5) to that review —— or `taskRef` itself when no step applies. An RCA, a repair-type child, an Interview and a decomposition child take no step; nothing is stored, so a repair of a
- *  repair still reaches the original task. The briefing, the issue version gate and `gitHubReadingSql` read this one walk. */
-function reviewTargetSql(taskRef: string): string {
-  return `(WITH RECURSIVE walk(id, depth) AS (
-      SELECT ${taskRef}.id, 0
+/** ADR 0458 決定1・3: the tasks `taskId` reaches (`walk`, itself at depth 0) by walking up integration review steps only —— from an
+ *  integration review to what it reviews, and from a work child of an integration review (its fixer, or a root it placed in another
+ *  workspace —— an attached origin passes its text like a parent, ADR 0384 決定5) to that review. An RCA, a repair-type child, an
+ *  Interview and a decomposition child take no step; nothing is stored, so a repair of a repair still reaches the original task.
+ *  The briefing, the issue version gate, `gitHubReadingSql` and the list of GitHub writes read this one walk. */
+function reviewWalkSql(taskId: string): string {
+  return `WITH RECURSIVE walk(id, depth) AS (
+      SELECT ${taskId}, 0
       UNION ALL SELECT p.id, walk.depth + 1 FROM walk JOIN tasks n ON n.id = walk.id JOIN tasks p ON p.id = ${parentOrOriginSql("n")}
-        WHERE ${integrationReviewSql("n.id")} OR (n.type = 'work' AND ${integrationReviewSql("p.id")}))
-    SELECT id FROM walk ORDER BY depth DESC LIMIT 1)`;
+        WHERE ${integrationReviewSql("n.id")} OR (n.type = 'work' AND ${integrationReviewSql("p.id")}))`;
+}
+
+/** The end of that walk: the reviewed task, or `taskRef` itself when no step applies. */
+function reviewTargetSql(taskRef: string): string {
+  return `(${reviewWalkSql(`${taskRef}.id`)} SELECT id FROM walk ORDER BY depth DESC LIMIT 1)`;
+}
+
+/** Every task on that walk above `task`. */
+export function reviewWalkAbove(db: Db, task: Task): string[] {
+  return db.prepare(`${reviewWalkSql("?")} SELECT id FROM walk WHERE depth > 0`).pluck().all(task.id) as string[];
 }
 
 /** What the reviewed task was asked is read off this task (ADR 0458 決定2): the end of the integration review walk, when it is
@@ -6394,6 +6410,10 @@ export function listQueue(
   /** issue 展開の一時的失敗が続く間(ADR 0328 決定7): GitHub を読む task を skipped に見せる。`nextSlotTask` と同じ引数。 */
   excludeGitHubReading = false,
 ): BoardTask[] {
+  // ADR 0458 決定5 / ADR 0481 決定5: the held row names the question it waits on —— read off the same held set
+  const heldByQuestionSql = (column: "question_issue_version" | "question_kept_pickup") =>
+    `(SELECT json_object('task_id', q.parent_id, 'question_id', q.id) FROM held_ids h JOIN tasks q ON q.id = h.question_id
+         WHERE h.id = tasks.id AND q.${column} IS NOT NULL ORDER BY q.sort_key LIMIT 1)`;
   const rows = boardRows(
     db,
     `WHEN status = 'todo' AND type <> 'question' AND (${stoppedSql("tasks")} OR ${gitHubReadingSql("tasks")}) THEN 'skipped'`,
@@ -6404,15 +6424,20 @@ export function listQueue(
       },
     ],
     undefined,
-    // ADR 0458 決定5: the held row names the issue version approval question it waits on —— read off the same held set
-    `, (SELECT json_object('task_id', q.parent_id, 'question_id', q.id) FROM held_ids h JOIN tasks q ON q.id = h.question_id
-         WHERE h.id = tasks.id AND q.question_issue_version IS NOT NULL ORDER BY q.sort_key LIMIT 1) AS awaiting_issue_version`,
-  ) as Array<BoardRow & { awaiting_issue_version: string | null }>;
+    // a row held by both kinds of question names both
+    `, ${heldByQuestionSql("question_issue_version")} AS awaiting_issue_version, ${heldByQuestionSql("question_kept_pickup")} AS awaiting_kept_work`,
+  ) as Array<BoardRow & { awaiting_issue_version: string | null; awaiting_kept_work: string | null }>;
   return rows
     .filter((row) => row.assignee !== HUMAN_ACTOR_ID)
-    .map(({ awaiting_issue_version, ...row }) => {
+    .map(({ awaiting_issue_version, awaiting_kept_work, ...row }) => {
       const task = toBoardTask(db, row);
-      if (task.status === "held") return awaiting_issue_version === null ? task : { ...task, awaiting_issue_version: JSON.parse(awaiting_issue_version) };
+      if (task.status === "held") {
+        return {
+          ...task,
+          ...(awaiting_issue_version !== null && { awaiting_issue_version: JSON.parse(awaiting_issue_version) }),
+          ...(awaiting_kept_work !== null && { awaiting_kept_work: JSON.parse(awaiting_kept_work) }),
+        };
+      }
       // ADR 0413 決定3: 資源単位で既に skipped の行(保存された status は todo)も、塞ぐ根の理由を持つ
       if (task.status !== "todo" && task.status !== "skipped") return task;
       const blocking_root = blockingRootOf?.(task);

@@ -260,7 +260,7 @@ export type EventPayload =
   | { kind: "worker_withheld_sections"; checkout: string; declaration: string | null; sections: { path: string; heading: string }[]; written: { path: string; blob: string; mode?: string }[]; conflicted?: string[]; reapplied?: true }
   // ADR 0331 決定2・9: process は起きたが0ターンで終わった session が資源の署名を持ち、止めた資源を先に登録して位置を変えずに
   // `todo` へ戻された。取り分に当たった session(`quarantine: "workerAllotment"`、ADR 0477 決定6)だけは、ターンが走っていても同じく戻される ——
-  // ターンが走ったかは `worker_exited` の turn_ran が言う。pickup_stopped は流用しない —— 後始末が「process を持たなかった」と読み、checkout を休止位置へ戻さなくなる
+  // ターンが走ったかは `worker_exited` の turn_ran が言う。pickup_stopped とは畳まない —— 名前で読み分ける読み手は無く、畳めば溜まった行の読み替えだけが要る(ADR 0331 決定9 の Status 追記、issue #2789)
   | ({ kind: "session_stopped_by_resource"; worker_spawned_event_id: number } & ResourceStop)
   // ADR 0073: a completed root work task had no commits to carry to its
   // protected branch. This is a board-observed fact, not a human decision.
@@ -300,10 +300,12 @@ export type EventPayload =
   // ADR 0516 決定2・4: 盤面が最後に push した head の失敗した(cancel だけなら cancel された)ジョブだけを run ごとに再実行させた —— GitHub が全部受けた後に
   // 根へ刻む(ADR 0405 決定3 (a))。「同じ head に1回」はこれから導く
   | { kind: "ci_failed_jobs_rerun"; pr_number: number; head: string; run_ids: string[] }
-  // ADR 0529 決定4: 無人 merge の走らせ直しの順番を PR が空けた —— CI が終わったか、緑へ進めなくなった。`head` は盤面が最後に push した head
+  // ADR 0529 決定4: 無人 merge の走らせ直しの順番を PR が空けた —— CI が緑以外で終わったか、緑でも merge できない理由が決まった。merge されたか、上限の時間(issue #5355)が過ぎたなら刻まない。
+  // `head` は盤面が最後に push した head
   | { kind: "ci_pair_wait_ended"; pr_number: number; head: string }
   // ADR 0529 決定3・4: CI の試した組が古いと読んで追いつきを決めた。同じ head と先端の決定は、push できるまで1度だけ刻む(順番を空けた後に取り直せば
-  // また刻む)。契機が無人 merge なら、走らせ直しの順番の始まり。base が読めなければ null
+  // また刻む)。契機が無人 merge なら、走らせ直しの順番の始まりで、順番を持つ緑の PR がまた古くなれば刻み直して持ち続ける。base が読めないか、
+  // merge が断られた後に進んだ保護ブランチへ追いつくので読んでいなければ null
   | { kind: "ci_pair_stale"; pr_number: number; head: string; base: string | null; tip: string; trigger: "auto_merge" | "answer" }
   // ADR 0516 決定3: 盤面が最後に push した head の赤で、落ちた run が試した merge ref の base(保護ブランチの commit)の CI を確かめた結果 —— head ごとに
   // 結果が出た時に刻み、待つ間は結果が変わった時に刻み直す。`failure`・`cancelled`・`unreported` は保護ブランチ待ちの始まりか続き。`no_ci` は保護ブランチの直近の commit に check も status も
@@ -515,6 +517,8 @@ export type EventPayload =
   // その対象を走らせうる Interview が無くなったとき(ADR 0199 追記、issue #1992 / #1999)= その鍵を走らせうる最後の Interview を消した
   // cancel の event の id —— root が同じ transaction で cancel されたなら root の、root が残るならその鍵の受験者の
   | { kind: "quarantine_released"; quarantine: string; value: string | null; observed_event_id?: number }
+  // ADR 0537 決定5: 封じ込めの観測不能の question を、破れていると分かって閉じた —— 停止は解けておらず、替わった先の question が続ける。
+  | { kind: "quarantine_replaced"; quarantine: string; value: string | null; replacement_question_id: string }
   // ADR 0535 決定6: question を quiet hours の中で push した —— 通知済みの印と同じ transaction で question に刻む。まだ開いていれば次の Digest が数える
   | { kind: "question_pushed_in_quiet_hours" }
   // ADR 0373 決定3・4: `restore the baseline` が書き戻した ref と、外して `refs/keep-around/<sha>` に持ち続ける値。盤面スコープで、

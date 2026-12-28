@@ -10,6 +10,7 @@ import type { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { answerQuestion, cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, decomposeTask, getTask, hasUnfinishedChildren, humanDecomposeTask, listChildren, liveCatchUpWorkbench, mergeBackNeedsWorkbench, nextCatchUpReceiver, nextSlotTask, openLocalMergeQuestionIds, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, resolverRaisedInPeriod, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
+import { sessionInTeardown, stopRunningTaskByBoard } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, undeliveredInto, type WorkspaceConfig } from "../src/workspace.js";
 import { unusedLanding } from "./fakes.js";
@@ -752,6 +753,19 @@ it("local 着地を問うだけでは task/<root> を専有せず最初の confl
   const { db, root, mark } = localLandingQuestion();
 
   expect(nextCatchUpReceiver(db, root.id, mark.counterpart)).toBe("resolver");
+});
+
+it("spawn の前に盤面が止めて cancel した解き手の後始末は never-ran に読まれる(issue #2789)", () => {
+  const { db, raise } = localLandingQuestion();
+  const resolver = pickupTask(db, raise(), EXECUTOR, NOW)!;
+  const stopSession = (_: string, recordStop: () => void) => {
+    recordStop();
+    return undefined;
+  };
+  stopRunningTaskByBoard(db, stopSession, resolver.id, NOW, () => cancelResolverByBoard(db, resolver.id, { resolver_observed: "pr_head_moved" }, NOW, resolver.id));
+
+  expect(getTask(db, resolver.id)?.status).toBe("cancelled");
+  expect(sessionInTeardown(db)?.settlement).toBe("never_ran");
 });
 
 it("local 着地の同じ question では pickup の clean な merge も2本の上限に数える", () => {

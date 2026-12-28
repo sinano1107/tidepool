@@ -13,6 +13,7 @@ export default [
   { fn: "GhCliClient.waitingOn", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the gone issue's type on gh's `could not resolve`; the rest is rethrown" },
   { fn: "GhCliClient.followDuplicate", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "only a missing node or denied duplicateOf field means an unreadable dependency (ADR 0528 決定6). Other GraphQL failures are rethrown" },
   { fn: "GhCliClient.readDuplicateOf", sites: ["catch folds; rethrows"], kind: "agentVerb", reason: "the verb that views an issue" },
+  { fn: "GhCliClient.searchIssues", sites: [".catch rewraps; rethrows"], kind: "agentVerb", reason: "the verb that lists issues" },
   { fn: "GhCliClient.addIssueComment", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the gone issue's type on gh's `could not resolve`; the rest is rethrown" },
   { fn: "GhCliClient.createIssue", sites: ["catch rewraps; rethrows"], kind: "agentVerb", reason: "the verb that creates an issue" },
   { fn: "GhCliClient.changeIssueLabels", sites: ["catch rewraps; rethrows"], kind: "agentVerb", reason: "the verb that edits an issue" },

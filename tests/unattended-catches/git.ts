@@ -16,6 +16,7 @@ export default [
   { fn: "noFreeSpace", sites: ["catch folds"], kind: "readAfterWrite", reason: "as `exhaustedAt`" },
   { fn: "boardWriteTree", sites: ["catch reads stageFailure; rewraps"], kind: "typesAtSource", reason: "types what staging threw, through `stageFailure`" },
   { fn: "boundedRunner", sites: ["catch rewraps; rethrows"], kind: "answerOnly", reason: "git's exit 1 with a warning is no answer, so it is thrown again without the exit code that callers read as no match; the rest is rethrown" },
+  { fn: "headRunner", sites: ["catch reads GitToolError; rethrows"], kind: "answerOnly", reason: "ENOBUFS means the output passed the limit the call asked for, and the head is the answer; the rest is rethrown" },
   { fn: "stageFailure", sites: ["read GitOutOfSpaceError", "read WorkerTreeGitTimeoutError", "read CheckoutUnreadableError", "read CheckoutHostError"], kind: "typesAtSource", reason: "the shared body of the staging steps' typing: lets a type already put on through and puts one on the rest" },
   { fn: "boardWriteNestedTrees", sites: ["catch reads stageFailure; rewraps"], kind: "typesAtSource", reason: "types what staging threw, through `stageFailure`" },
   { fn: "boardWriteWorktree", sites: ["catch reads stageFailure; rewraps"], kind: "typesAtSource", reason: "types what staging threw, through `stageFailure`" },

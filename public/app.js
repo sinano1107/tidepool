@@ -27,6 +27,7 @@ var TidepoolRules = (() => {
     hasWorkspaceField: () => hasWorkspaceField,
     humanCompletionReviewFields: () => humanCompletionReviewFields,
     isSettled: () => isSettled,
+    leaveCiRedCarriesMeaning: () => leaveCiRedCarriesMeaning,
     normalizeText: () => normalizeText,
     raisesCompletionReview: () => raisesCompletionReview,
     renderPassedCompletionDoc: () => renderPassedCompletionDoc,
@@ -231,6 +232,7 @@ Commit ${reverted.commit}`,
     return candidates.assignees.filter((name) => whyAssigneeCannotTake(name, type, candidates.builtIns.includes(name)) === void 0);
   }
   var hasWorkspaceField = (t) => !t.parent_id;
+  var leaveCiRedCarriesMeaning = (t) => t.type === "work" && !t.parent_id && !t.examinee;
   var reviewDesignationCarriesMeaning = (t) => whyReviewDesignationIsInert(t) === void 0;
   var reviewFlagCarriesMeaning = (t) => whyReviewFlagIsInert(t) === void 0;
   return __toCommonJS(webui_rules_exports);
@@ -759,6 +761,33 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
   return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 } }, onTranslate && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Input, { label: "Amend original title (optional)", value: draft.originalTitle, onChange: set("originalTitle") }), /* @__PURE__ */ React.createElement(Input, { label: "Amend original (optional)", multiline: true, rows: 3, value: draft.originalText, onChange: set("originalText") }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", disabled: !!TidepoolRules.whyBlank(draft.originalTitle) || !!TidepoolRules.whyBlank(draft.originalText), onClick: () => translate(true) }, "Translate")), /* @__PURE__ */ React.createElement(Input, { label: "Title (English)", value: draft.title, onChange: set("title") }), /* @__PURE__ */ React.createElement(Input, { label: "English (approved as the canonical text)", multiline: true, rows: 3, value: draft.text, onChange: set("text") }), addressee, onTranslate && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", disabled: !!TidepoolRules.whyBlank(draft.title) || !!TidepoolRules.whyBlank(draft.text), onClick: () => translate(false) }, "Back-translate"), back && /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" }, "data-testid": "amendment-back-translation" }, "back: ", back), error && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--coral-4)" } }, error));
 }
 const tpBytes = (bytes) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+const tpMuted = { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" };
+const TpBoardReadLink = ({ label, onOpen }) => /* @__PURE__ */ React.createElement("button", { type: "button", onClick: onOpen, style: { ...tpMuted, color: "var(--tide-5)", background: "none", border: "none", padding: 0, cursor: "pointer", textAlign: "left", overflowWrap: "anywhere" } }, label);
+const TpBoardReadText = ({ testId, text }) => /* @__PURE__ */ React.createElement("pre", { "data-testid": testId, style: { margin: 0, padding: 8, maxHeight: 320, overflow: "auto", background: "var(--surface-recessed)", borderRadius: "var(--radius-md)", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--text-body)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, text);
+const KEPT_BASE_COPY = {
+  task_branch: "changes since it left the task branch",
+  fork_source: "changes since it left the commit the task started from (the task branch is gone)",
+  empty_tree: "every file is shown as added: the board found no shared starting point, so it compares with the empty tree"
+};
+function TpKeptWork({ questionId }) {
+  const [refs, setRefs] = React.useState([]);
+  const [kept, setKept] = React.useState(null);
+  const [error, setError] = React.useState(null);
+  const failed = (err) => setError(String(err.message || err));
+  React.useEffect(() => {
+    api("GET /api/tasks/:id/kept-work", { params: { id: questionId } }).then((listed) => setRefs(listed.refs)).catch(failed);
+  }, [questionId]);
+  const [reading, setReading] = React.useState(false);
+  const open = (ref) => {
+    if (reading) return;
+    setReading(true);
+    setKept(null);
+    setError(null);
+    api("GET /api/tasks/:id/kept-work/diff", { params: { id: questionId }, query: { ref } }).then(setKept).catch(failed).finally(() => setReading(false));
+  };
+  if (refs.length === 0 && !error) return null;
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": "kept-work", style: { marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 6 } }, "Work the board kept off the task branch"), /* @__PURE__ */ React.createElement("ul", { style: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2 } }, refs.map((ref) => /* @__PURE__ */ React.createElement("li", { key: ref }, /* @__PURE__ */ React.createElement(TpBoardReadLink, { label: ref, onOpen: () => open(ref) })))), reading && /* @__PURE__ */ React.createElement("div", { style: { ...tpMuted, marginTop: 8 } }, "Reading\u2026"), kept && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, kept.type === "commit" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: tpMuted }, kept.ref, " \xB7 ", KEPT_BASE_COPY[kept.base.from], kept.base.commit ? ` \xB7 ${kept.base.commit.slice(0, 12)}` : "", kept.truncated ? " \xB7 only the beginning is shown" : ""), kept.excluded.length > 0 && /* @__PURE__ */ React.createElement("div", { "data-testid": "kept-work-excluded", style: tpMuted }, "The kept work does not hold these paths, so a deletion shown for them is not the worker's: ", kept.excluded.join(", ")), kept.diff === "" ? /* @__PURE__ */ React.createElement("div", { style: tpMuted }, "No changes.") : /* @__PURE__ */ React.createElement(TpBoardReadText, { testId: "kept-work-diff", text: kept.diff })) : /* @__PURE__ */ React.createElement("div", { style: tpMuted }, kept.ref, " \xB7 ", kept.type, " \xB7 ", tpBytes(kept.size), " \xB7 not a commit, so the board shows only its size.")), error && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--coral-4)", marginTop: 4 } }, error));
+}
 function TpHeldCheckout({ questionId }) {
   const [listing, setListing] = React.useState(null);
   const [file, setFile] = React.useState(null);
@@ -771,8 +800,7 @@ function TpHeldCheckout({ questionId }) {
     setError(null);
     api("GET /api/tasks/:id/held-checkout/file", { params: { id: questionId }, query: { path } }).then(setFile).catch(failed);
   };
-  const muted = { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" };
-  return /* @__PURE__ */ React.createElement("div", { "data-testid": "held-checkout", style: { marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 6 } }, "Files in the task checkout the board holds"), listing && /* @__PURE__ */ React.createElement("ul", { style: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2 } }, listing.entries.map((entry) => /* @__PURE__ */ React.createElement("li", { key: entry.path, style: { display: "flex", gap: 8, alignItems: "baseline" } }, entry.kind === "file" ? /* @__PURE__ */ React.createElement("button", { type: "button", onClick: () => open(entry.path), style: { ...muted, color: "var(--tide-5)", background: "none", border: "none", padding: 0, cursor: "pointer", textAlign: "left" } }, entry.path) : /* @__PURE__ */ React.createElement("span", { style: muted }, entry.path), /* @__PURE__ */ React.createElement("span", { style: muted }, tpBytes(entry.size), entry.kind === "file" ? "" : ` \xB7 ${entry.kind}`)))), listing && !listing.complete && /* @__PURE__ */ React.createElement("div", { style: { ...muted, marginTop: 4 } }, "The list stops at ", listing.entries.length, " entries; the rest are not shown."), file && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: muted }, file.path, " \xB7 ", tpBytes(file.size), file.truncated ? " \xB7 only the beginning is shown" : ""), file.binary ? /* @__PURE__ */ React.createElement("div", { style: muted }, "A binary file: the board shows only its size.") : /* @__PURE__ */ React.createElement("pre", { "data-testid": "held-checkout-file", style: { margin: 0, padding: 8, maxHeight: 320, overflow: "auto", background: "var(--surface-recessed)", borderRadius: "var(--radius-md)", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--text-body)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, file.content)), error && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--coral-4)", marginTop: 4 } }, error));
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": "held-checkout", style: { marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 6 } }, "Files in the task checkout the board holds"), listing && /* @__PURE__ */ React.createElement("ul", { style: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2 } }, listing.entries.map((entry) => /* @__PURE__ */ React.createElement("li", { key: entry.path, style: { display: "flex", gap: 8, alignItems: "baseline" } }, entry.kind === "file" ? /* @__PURE__ */ React.createElement(TpBoardReadLink, { label: entry.path, onOpen: () => open(entry.path) }) : /* @__PURE__ */ React.createElement("span", { style: tpMuted }, entry.path), /* @__PURE__ */ React.createElement("span", { style: tpMuted }, tpBytes(entry.size), entry.kind === "file" ? "" : ` \xB7 ${entry.kind}`)))), listing && !listing.complete && /* @__PURE__ */ React.createElement("div", { style: { ...tpMuted, marginTop: 4 } }, "The list stops at ", listing.entries.length, " entries; the rest are not shown."), file && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: tpMuted }, file.path, " \xB7 ", tpBytes(file.size), file.truncated ? " \xB7 only the beginning is shown" : ""), file.binary ? /* @__PURE__ */ React.createElement("div", { style: tpMuted }, "A binary file: the board shows only its size.") : /* @__PURE__ */ React.createElement(TpBoardReadText, { testId: "held-checkout-file", text: file.content ?? "" })), error && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--coral-4)", marginTop: 4 } }, error));
 }
 function TpRefusal({ text }) {
   return /* @__PURE__ */ React.createElement("div", { role: "alert", style: { fontSize: "var(--text-sm)", color: "var(--coral-4)", background: "var(--coral-1)", border: "1px solid var(--coral-2)", borderRadius: "var(--radius-md)", padding: "8px 10px", marginBottom: 14, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, text);
@@ -810,7 +838,7 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
   const translatedItems = translation && translation.status === "translated" ? translation.items : null;
   return (
     // DS の Card は data-* を渡さないので、e2e が1枚を引く口は外側に持つ
-    /* @__PURE__ */ React.createElement("div", { "data-testid": `question-card-${q.id}` }, /* @__PURE__ */ React.createElement(Card, { style: { marginBottom: 12 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, q.id), /* @__PURE__ */ React.createElement(AgentChip, { name: q.agent, icon: q.agentIcon, board: q.board, size: "sm" }), /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-secondary)" } }, q.agent), q.blocking && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginLeft: "auto" } }, "blocks ", q.blocking)), q.kind === "approval" && /* @__PURE__ */ React.createElement("span", { style: { display: "inline-block", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--sun-4)", background: "var(--sun-1)", borderRadius: "var(--radius-full)", padding: "2px 10px", marginBottom: 6 } }, "out-of-authority \u2192 approval"), onTranslate && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginBottom: 6 } }, /* @__PURE__ */ React.createElement(Switch, { label: "\u8A33\u3092\u6DFB\u3048\u308B", checked: translateOn, onChange: setTranslateOn })), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", marginBottom: q.note ? 6 : 14, whiteSpace: "pre-wrap" } }, q.context), translateOn && translation && (translation.status === "translated" ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--tide-5)", marginBottom: q.note ? 6 : 14, whiteSpace: "pre-wrap" } }, translation.purpose) : /* @__PURE__ */ React.createElement("div", { style: { marginBottom: q.note ? 6 : 14 } }, /* @__PURE__ */ React.createElement(TpTranslationNote, { result: translation }))), q.allowlistRefusals && /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 14 } }, /* @__PURE__ */ React.createElement(TpAllowlistRefusals, { summary: q.allowlistRefusals })), q.boardHeldTotals && /* @__PURE__ */ React.createElement("div", { "data-testid": "held-checkouts", style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginBottom: 14 } }, "task checkouts the board holds: ", q.boardHeldTotals.count, " \xB7 ", q.boardHeldTotals.at_least ? "at least " : "", tpBytes(q.boardHeldTotals.bytes)), q.holdsCheckout && !locked && /* @__PURE__ */ React.createElement(TpHeldCheckout, { questionId: q.id }), q.interviewNotice.map((line) => /* @__PURE__ */ React.createElement("div", { key: line, "data-testid": "interview-notice", style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", marginBottom: 14 } }, line)), q.note && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--sun-4)", marginBottom: 14 } }, "\u26A0 ", q.note), q.opensSettings && onOpenSettings && !locked && /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 14 } }, /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: onOpenSettings }, "Open settings")), q.amendable === "agent_tier" && !locked && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 14 } }, /* @__PURE__ */ React.createElement(
+    /* @__PURE__ */ React.createElement("div", { "data-testid": `question-card-${q.id}` }, /* @__PURE__ */ React.createElement(Card, { style: { marginBottom: 12 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, q.id), /* @__PURE__ */ React.createElement(AgentChip, { name: q.agent, icon: q.agentIcon, board: q.board, size: "sm" }), /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-secondary)" } }, q.agent), q.blocking && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginLeft: "auto" } }, "blocks ", q.blocking)), q.kind === "approval" && /* @__PURE__ */ React.createElement("span", { style: { display: "inline-block", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--sun-4)", background: "var(--sun-1)", borderRadius: "var(--radius-full)", padding: "2px 10px", marginBottom: 6 } }, "out-of-authority \u2192 approval"), onTranslate && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginBottom: 6 } }, /* @__PURE__ */ React.createElement(Switch, { label: "\u8A33\u3092\u6DFB\u3048\u308B", checked: translateOn, onChange: setTranslateOn })), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", marginBottom: q.note ? 6 : 14, whiteSpace: "pre-wrap" } }, q.context), translateOn && translation && (translation.status === "translated" ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--tide-5)", marginBottom: q.note ? 6 : 14, whiteSpace: "pre-wrap" } }, translation.purpose) : /* @__PURE__ */ React.createElement("div", { style: { marginBottom: q.note ? 6 : 14 } }, /* @__PURE__ */ React.createElement(TpTranslationNote, { result: translation }))), q.allowlistRefusals && /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 14 } }, /* @__PURE__ */ React.createElement(TpAllowlistRefusals, { summary: q.allowlistRefusals })), q.boardHeldTotals && /* @__PURE__ */ React.createElement("div", { "data-testid": "held-checkouts", style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginBottom: 14 } }, "task checkouts the board holds: ", q.boardHeldTotals.count, " \xB7 ", q.boardHeldTotals.at_least ? "at least " : "", tpBytes(q.boardHeldTotals.bytes)), q.holdsCheckout && !locked && /* @__PURE__ */ React.createElement(TpHeldCheckout, { questionId: q.id }), q.keptWork && /* @__PURE__ */ React.createElement(TpKeptWork, { questionId: q.id }), q.interviewNotice.map((line) => /* @__PURE__ */ React.createElement("div", { key: line, "data-testid": "interview-notice", style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", marginBottom: 14 } }, line)), q.note && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--sun-4)", marginBottom: 14 } }, "\u26A0 ", q.note), q.opensSettings && onOpenSettings && !locked && /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 14 } }, /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: onOpenSettings }, "Open settings")), q.amendable === "agent_tier" && !locked && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 14 } }, /* @__PURE__ */ React.createElement(
       TpTierAmendment,
       {
         label: "Amend target tier (optional)",
@@ -1164,13 +1192,17 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const nObjections = commitPendingObjectionKeys(data.log, objections).size;
   const unread = data.log.filter((l) => l.unread);
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
-  const landingBlockOf = (q) => (landingNow?.[q.id] ?? q.landing).blocked_by;
+  const landingNote = { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", margin: "0 0 8px", overflowWrap: "anywhere" };
+  const landingOf = (q) => landingNow?.[q.id] ?? q.landing;
+  const landingBlockOf = (q) => landingOf(q).blocked_by;
   const landingReady = landingQuestions.filter((q) => answers[q.id] || landingBlockOf(q) === null);
+  const landingWaits = landingReady.filter((q) => !answers[q.id] && landingWaitText(landingOf(q)));
+  const nLandable = landingReady.length - landingWaits.length;
   const landingBlocked = landingQuestions.filter((q) => !answers[q.id] && landingBlockOf(q) !== null);
   const steps = [
     { step: "questions", title: `The tide brought ${nQuestions} question${nQuestions === 1 ? "" : "s"}.`, sub: "answers persist at once; unblocked parents surface at the front on commit.", next: answered === nQuestions ? "Log skim" : `Log skim (${nQuestions - answered} unanswered)` },
     { step: nQuestions ? "decision log" : "decision log \xB7 no questions today", title: `${unread.length} decisions made overnight.`, sub: "silence is consent \u2014 tap an entry to object.", next: "Merge decisions" },
-    { step: "merge decisions", title: `${landingReady.length} branch${landingReady.length === 1 ? "" : "es"} ready to land.`, sub: "you have read the decisions behind these \u2014 merge or hold.", next: "Queue check" },
+    { step: "merge decisions", title: `${nLandable} branch${nLandable === 1 ? "" : "es"} ready to land.`, sub: "you have read the decisions behind these \u2014 merge or hold.", next: "Queue check" },
     { step: "queue", title: "The tide is going out.", sub: "front-inserted by this session highlighted. read-only \u2014 reorder on the Queue screen. applies at commit.", next: "Wrap up" },
     { step: "commit", title: "One last sort.", sub: "lines you leave unsorted carry over to the next triage.", next: "Commit" }
   ];
@@ -1236,10 +1268,10 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
         " \u2014 show"
       ), visibleReadEntries.map(renderLogRow), unreadEntries.map(renderLogRow));
     })));
-  })(), section === S_MERGE && /* @__PURE__ */ React.createElement("div", null, landingReady.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { key: `${q.id}-${reopened[q.id]?.n ?? 0}`, q: shown(q), answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate }))), Object.keys(TP_LANDING_BLOCKED).map((kind) => {
+  })(), section === S_MERGE && /* @__PURE__ */ React.createElement("div", null, landingReady.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { key: `${q.id}-${reopened[q.id]?.n ?? 0}`, q: shown(q), answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate }), landingWaits.includes(q) && /* @__PURE__ */ React.createElement("p", { "data-testid": `landing-wait-${q.id}`, style: landingNote }, "this PR ", landingWaitText(landingOf(q)), " \u2014 merge is refused until the PR's own CI is green"))), Object.keys(TP_LANDING_BLOCKED).map((kind) => {
     const blocked = landingBlocked.filter((q) => landingBlockOf(q) === kind);
     if (blocked.length === 0) return null;
-    return /* @__PURE__ */ React.createElement(React.Fragment, { key: kind }, /* @__PURE__ */ React.createElement("p", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", margin: "0 0 8px" } }, blocked.length, " landing question", blocked.length > 1 ? "s" : "", " not yet answerable \u2014 ", TP_LANDING_BLOCKED[kind]), blocked.filter((q) => refusals[q.id]).map((q) => /* @__PURE__ */ React.createElement("div", { key: q.id, "data-testid": `landing-refusal-${q.id}` }, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginBottom: 4, overflowWrap: "anywhere" } }, q.id), /* @__PURE__ */ React.createElement(TpRefusal, { text: refusals[q.id] }))));
+    return /* @__PURE__ */ React.createElement(React.Fragment, { key: kind }, /* @__PURE__ */ React.createElement("p", { style: landingNote }, blocked.length, " landing question", blocked.length > 1 ? "s" : "", " not yet answerable \u2014 ", TP_LANDING_BLOCKED[kind]), blocked.filter((q) => landingWaitText(landingOf(q))).map((q) => /* @__PURE__ */ React.createElement("p", { key: q.id, "data-testid": `landing-wait-${q.id}`, style: landingNote }, q.items[0].title, " \u2014 ", landingWaitText(landingOf(q)))), blocked.filter((q) => refusals[q.id]).map((q) => /* @__PURE__ */ React.createElement("div", { key: q.id, "data-testid": `landing-refusal-${q.id}` }, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginBottom: 4, overflowWrap: "anywhere" } }, q.id), /* @__PURE__ */ React.createElement(TpRefusal, { text: refusals[q.id] }))));
   })), section === S_QUEUE && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6 } }, /* @__PURE__ */ React.createElement(TpQueueList, { tasks: preview ?? [] })), section === S_COMMIT && (() => {
     return /* @__PURE__ */ React.createElement("div", null, nObjections > 0 && /* @__PURE__ */ React.createElement("p", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", margin: 0 } }, nObjections, " objection", nObjections > 1 ? "s" : "", " bundle at commit. For each task, the board groups eligible rows into a work, memory, or routing repair for each kind present. If a repair needs an assignee, a question keeps it pending until you choose who takes it or decline it."), scratch.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 20, background: "var(--surface-card)", border: "1px solid var(--border-hairline)", borderRadius: "var(--radius-md)", padding: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--tide-4)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 10 } }, "scratchpad \u2014 triage before commit"), scratch.map((l) => /* @__PURE__ */ React.createElement("div", { key: l.id, style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: "1 1 100%", fontSize: "var(--text-sm)", color: (scratchKinds[l.id] || "task") === "discard" ? "var(--text-muted)" : "var(--text-body)", textDecoration: (scratchKinds[l.id] || "task") === "discard" ? "line-through" : "none" } }, l.text), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 4 } }, TP_SCRATCH_KINDS.map((k) => {
       const picked = (scratchKinds[l.id] || "task") === k.key;
@@ -1275,7 +1307,7 @@ function TpSingleQuestion({ q, onAnswer, refusal, onClose, onTranslate, onOpenSe
 function BoardScreen({ data, onOpenTask }) {
   const { FadeScroll, TaskCard } = window.TidepoolDesignSystem_8a0ead;
   const cols = ["todo", "in_progress", "blocked", "done"];
-  return /* @__PURE__ */ React.createElement("div", { style: { height: "100%", display: "flex", flexDirection: "column", minHeight: 0 } }, /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px 0" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Board"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, "progress overview \xB7 queue order lives in the queue")), /* @__PURE__ */ React.createElement("div", { className: "tp-scroll", style: { flex: 1, minHeight: 0, overflowX: "auto", display: "flex" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "inline-flex", gap: 12, alignItems: "stretch", padding: "0 16px 16px", minHeight: "100%", boxSizing: "border-box" } }, cols.map((key) => /* @__PURE__ */ React.createElement("div", { key, style: { width: 210, flexShrink: 0, display: "flex", flexDirection: "column", minHeight: 0, background: "var(--surface-recessed)", borderRadius: "var(--radius-md)", padding: 10, boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 6, padding: "2px 4px 10px", flexShrink: 0 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", fontWeight: 500, color: "var(--text-secondary)" } }, key), /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, data.board[key].length)), /* @__PURE__ */ React.createElement(FadeScroll, { style: { flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8, paddingRight: 2 } }, data.board[key].map((t) => /* @__PURE__ */ React.createElement("div", { key: t.id, style: { flexShrink: 0, display: "flex", flexDirection: "column", gap: 4 } }, /* @__PURE__ */ React.createElement(TaskCard, { task: { ...t, status: key }, onClick: () => onOpenTask(t) }), [["settled-by-observation", t.settledByObservation], ["landing-state", t.landingState], ["interview-place", t.interviewPlace], ["interview-waiting", t.interviewWaiting]].map(([testId, copy]) => copy && /* @__PURE__ */ React.createElement("span", { key: testId, "data-testid": `${testId}-${t.id}`, style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", padding: "0 4px" } }, copy))))))))));
+  return /* @__PURE__ */ React.createElement("div", { style: { height: "100%", display: "flex", flexDirection: "column", minHeight: 0 } }, /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px 0" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Board"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, "progress overview \xB7 queue order lives in the queue")), /* @__PURE__ */ React.createElement("div", { className: "tp-scroll", style: { flex: 1, minHeight: 0, overflowX: "auto", display: "flex" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "inline-flex", gap: 12, alignItems: "stretch", padding: "0 16px 16px", minHeight: "100%", boxSizing: "border-box" } }, cols.map((key) => /* @__PURE__ */ React.createElement("div", { key, style: { width: 210, flexShrink: 0, display: "flex", flexDirection: "column", minHeight: 0, background: "var(--surface-recessed)", borderRadius: "var(--radius-md)", padding: 10, boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 6, padding: "2px 4px 10px", flexShrink: 0 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", fontWeight: 500, color: "var(--text-secondary)" } }, key), /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, data.board[key].length)), /* @__PURE__ */ React.createElement(FadeScroll, { style: { flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8, paddingRight: 2 } }, data.board[key].map((t) => /* @__PURE__ */ React.createElement("div", { key: t.id, style: { flexShrink: 0, display: "flex", flexDirection: "column", gap: 4 } }, /* @__PURE__ */ React.createElement(TaskCard, { task: { ...t, status: key }, onClick: () => onOpenTask(t) }), [["settled-by-observation", t.settledByObservation], ["landing-state", t.landingState], ["landing-wait", t.landingWait], ["interview-place", t.interviewPlace], ["interview-waiting", t.interviewWaiting]].map(([testId, copy]) => copy && /* @__PURE__ */ React.createElement("span", { key: testId, "data-testid": `${testId}-${t.id}`, style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", padding: "0 4px" } }, copy))))))))));
 }
 
 // webui/register-screen.tsx
@@ -1292,6 +1324,10 @@ function ReviewerPicker({ candidates, value, onChange }) {
   return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6 } }, /* @__PURE__ */ React.createElement(Select, { label: "Reviewers", options, value: "", onChange: (e) => {
     if (e.target.value) onChange([...value, e.target.value]);
   } }), value.map((n) => /* @__PURE__ */ React.createElement("div", { key: n, style: { display: "flex", alignItems: "center", gap: 6 } }, /* @__PURE__ */ React.createElement(AgentChip, { name: n, icon: candidates.icons[n] }), /* @__PURE__ */ React.createElement(IconButton, { label: `remove ${n}`, size: "sm", onClick: () => onChange(value.filter((x) => x !== n)) }, /* @__PURE__ */ React.createElement("i", { "data-lucide": "x", style: { width: 16, height: 16 } })))), /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "none \u2192 board auditor"));
+}
+function LeaveCiRedCheckbox({ checked, onChange }) {
+  const { Checkbox } = window.TidepoolDesignSystem_8a0ead;
+  return /* @__PURE__ */ React.createElement(Checkbox, { label: "leave CI red \u2014 the board does not rerun or repair this task's PR when its CI is red", checked, onChange: () => onChange(!checked) });
 }
 function InterviewTargetsField({ value, onChange, providers }) {
   const { Button, Input, Select } = window.TidepoolDesignSystem_8a0ead;
@@ -1334,6 +1370,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
   const [reviewTier, setReviewTier] = React.useState("");
   const [risk, setRisk] = React.useState(false);
   const [review, setReview] = React.useState(false);
+  const [leaveCiRed, setLeaveCiRed] = React.useState(false);
   const [reviewBy, setReviewBy] = React.useState([]);
   const [targets, setTargets] = React.useState([]);
   const [hypothesis, setHypothesis] = React.useState("");
@@ -1349,7 +1386,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
   const [draftBusy, setDraftBusy] = React.useState(false);
   const [candidates, setCandidates] = React.useState({ assignees: [], builtIns: [], workspaces: [], icons: {} });
   React.useEffect(() => {
-    api("GET /api/registry/candidates").then(setCandidates).catch(() => {
+    api("GET /api/registry/candidates", mode === "child" && parentTask ? { query: { parent_id: parentTask.id } } : {}).then(setCandidates).catch(() => {
     });
   }, []);
   const [tiers, setTiers] = React.useState([]);
@@ -1405,8 +1442,10 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
   const ruleSubject = { type: issueMode ? "work" : type, parent_id: mode === "child" ? parentTask?.id : void 0, assignee, review_flag: review, risk_flag: risk };
   const showReviewFlag = TidepoolRules.reviewFlagCarriesMeaning(ruleSubject);
   const showReviewBy = TidepoolRules.reviewDesignationCarriesMeaning(ruleSubject);
+  const showLeaveCiRed = mode === "root" && TidepoolRules.leaveCiRedCarriesMeaning(ruleSubject);
   const reviewByField = showReviewBy && reviewBy.length ? { review_by: reviewBy } : {};
   const reviewTierField = showReviewBy && reviewTier ? { review_tier: reviewTier } : {};
+  const leaveCiRedField = showLeaveCiRed && leaveCiRed ? { leave_ci_red: true } : {};
   const evidenceIds = evidence.split(/[\s,]+/).filter(Boolean);
   const fields = () => issueMode ? {
     type: "work",
@@ -1416,7 +1455,8 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
     ...assignee ? { assignee } : {},
     ...tier ? { tier } : {},
     ...reviewTierField,
-    ...reviewByField
+    ...reviewByField,
+    ...leaveCiRedField
   } : {
     // a decompose child is always type work (decomposeTask's own
     // ChildSpec has no type field) — the type picker is dropped under a
@@ -1442,6 +1482,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
     ...tier ? type === "review" ? { review_tier: tier } : { tier } : {},
     ...reviewTierField,
     ...reviewByField,
+    ...leaveCiRedField,
     ...childExtras()
   };
   const resetContent = () => {
@@ -1459,6 +1500,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
     setIssueNumber("");
     setRisk(false);
     setReview(false);
+    setLeaveCiRed(false);
     setReviewBy([]);
     setTargets([]);
     setHypothesis("");
@@ -1531,11 +1573,12 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
     ...names.map((n) => ({ value: n, label: n }))
   ];
   const canTake = (name, forType) => !TidepoolRules.whyAssigneeCannotTake(name, forType, candidates.builtIns.includes(name));
-  const assigneeOptions = withPlaceholder("", "(default agent)", candidates.assignees.filter((n) => canTake(n, issueMode ? "work" : type)));
+  const assigneeOptions = withPlaceholder("", candidates.lineageAssignee ? `(from lineage: ${candidates.lineageAssignee})` : "(default agent)", candidates.assignees.filter((n) => canTake(n, issueMode ? "work" : type)));
   const assigneeSelect = /* @__PURE__ */ React.createElement(Select, { label: "Assignee", options: assigneeOptions, value: assignee, onChange: (e) => setAssignee(e.target.value) });
   const reviewerPicker = showReviewBy && /* @__PURE__ */ React.createElement(ReviewerPicker, { candidates, value: reviewBy, onChange: setReviewBy });
   const reviewTierSelect = showReviewBy && /* @__PURE__ */ React.createElement(Select, { label: "Review tier", options: tierOptions(tiers, "(reviewer's tier, then board default)"), value: reviewTier, onChange: (e) => setReviewTier(e.target.value) });
   const riskCheckbox = /* @__PURE__ */ React.createElement(Checkbox, { label: "risk flag \u2014 this task has irreversible external effects", checked: risk, onChange: () => setRisk(!risk) });
+  const leaveCiRedCheckbox = showLeaveCiRed && /* @__PURE__ */ React.createElement(LeaveCiRedCheckbox, { checked: leaveCiRed, onChange: setLeaveCiRed });
   const workspaceOptions = withPlaceholder("", "(default workspace)", candidates.workspaces);
   const requiredWorkspaceOptions = withPlaceholder("", "select workspace\u2026", candidates.workspaces);
   const primaryAction = issueMode || plainFormActive || drafted ? {
@@ -1564,7 +1607,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
     setTier("");
     setReviewTier("");
     setSelectedDumpId(null);
-  } }), issueMode && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Select, { label: "Workspace", options: requiredWorkspaceOptions, value: workspace, onChange: (e) => setWorkspace(e.target.value) }), assigneeSelect, /* @__PURE__ */ React.createElement(Select, { label: "Tier", options: tierOptions(tiers, "(agent's tier, then board default)"), value: tier, onChange: (e) => setTier(e.target.value) }), riskCheckbox, reviewTierSelect, reviewerPicker, /* @__PURE__ */ React.createElement(Input, { label: "Issue number", error: issueNumberReason, value: issueNumber, onChange: (e) => setIssueNumber(e.target.value), placeholder: "content stays on GitHub; the board keeps only this reference" }), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 4, maxHeight: 220, overflowY: "auto" } }, TidepoolRules.whyBlank(workspace) && /* @__PURE__ */ React.createElement("span", { style: issueListHintStyle }, "select a workspace to browse its open issues"), !TidepoolRules.whyBlank(workspace) && issuesFailed && /* @__PURE__ */ React.createElement("span", { style: issueListHintStyle }, "couldn't fetch open issues \u2014 type the number directly"), !TidepoolRules.whyBlank(workspace) && !issuesFailed && filteredIssues.map((i) => /* @__PURE__ */ React.createElement(
+  } }), issueMode && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Select, { label: "Workspace", options: requiredWorkspaceOptions, value: workspace, onChange: (e) => setWorkspace(e.target.value) }), assigneeSelect, /* @__PURE__ */ React.createElement(Select, { label: "Tier", options: tierOptions(tiers, "(agent's tier, then board default)"), value: tier, onChange: (e) => setTier(e.target.value) }), riskCheckbox, leaveCiRedCheckbox, reviewTierSelect, reviewerPicker, /* @__PURE__ */ React.createElement(Input, { label: "Issue number", error: issueNumberReason, value: issueNumber, onChange: (e) => setIssueNumber(e.target.value), placeholder: "content stays on GitHub; the board keeps only this reference" }), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 4, maxHeight: 220, overflowY: "auto" } }, TidepoolRules.whyBlank(workspace) && /* @__PURE__ */ React.createElement("span", { style: issueListHintStyle }, "select a workspace to browse its open issues"), !TidepoolRules.whyBlank(workspace) && issuesFailed && /* @__PURE__ */ React.createElement("span", { style: issueListHintStyle }, "couldn't fetch open issues \u2014 type the number directly"), !TidepoolRules.whyBlank(workspace) && !issuesFailed && filteredIssues.map((i) => /* @__PURE__ */ React.createElement(
     "div",
     {
       key: i.number,
@@ -1586,7 +1629,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
     const next = e.target.value === "review" || e.target.value === "interview" ? e.target.value : "work";
     setType(next);
     if (!canTake(assignee, next)) setAssignee("");
-  } }), mode === "child" ? assigneeSelect : /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, assigneeSelect, /* @__PURE__ */ React.createElement(Select, { label: interview ? "\u5B9F\u74B0\u5883(root \u304C\u8AAD\u3080 workspace)" : "Workspace", options: mode === "place" ? requiredWorkspaceOptions : workspaceOptions, value: workspace, onChange: (e) => setWorkspace(e.target.value) })), interview && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "\u53D7\u9A13\u8005\u306F\u9762\u63A5\u5BA4\u3067\u89E3\u304F"), /* @__PURE__ */ React.createElement(Select, { label: interview ? "Measured tier" : "Tier", options: tierOptions(tiers, interview ? "choose the tier to measure\u2026" : "(agent's tier, then board default)"), value: tier, onChange: (e) => setTier(e.target.value) }), interview && /* @__PURE__ */ React.createElement(Select, { label: "Root tier", options: tierOptions(tiers, "(the higher of the measured tier and the board judgement tier)"), value: reviewTier, onChange: (e) => setReviewTier(e.target.value) }), riskCheckbox, showReviewFlag && /* @__PURE__ */ React.createElement(Checkbox, { label: "review flag \u2014 request an on-completion review", checked: review, onChange: () => setReview(!review) }), reviewTierSelect, reviewerPicker, interview && /* @__PURE__ */ React.createElement(InterviewTargetsField, { value: targets, onChange: setTargets, providers })), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: primaryAction.disabled, onClick: primaryAction.onClick }, primaryAction.label), mode !== "root" && /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Cancel")), !issueMode && /* @__PURE__ */ React.createElement(
+  } }), mode === "child" ? assigneeSelect : /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 } }, assigneeSelect, /* @__PURE__ */ React.createElement(Select, { label: interview ? "\u5B9F\u74B0\u5883(root \u304C\u8AAD\u3080 workspace)" : "Workspace", options: mode === "place" ? requiredWorkspaceOptions : workspaceOptions, value: workspace, onChange: (e) => setWorkspace(e.target.value) })), interview && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "\u53D7\u9A13\u8005\u306F\u9762\u63A5\u5BA4\u3067\u89E3\u304F"), /* @__PURE__ */ React.createElement(Select, { label: interview ? "Measured tier" : "Tier", options: tierOptions(tiers, interview ? "choose the tier to measure\u2026" : "(agent's tier, then board default)"), value: tier, onChange: (e) => setTier(e.target.value) }), interview && /* @__PURE__ */ React.createElement(Select, { label: "Root tier", options: tierOptions(tiers, "(the higher of the measured tier and the board judgement tier)"), value: reviewTier, onChange: (e) => setReviewTier(e.target.value) }), riskCheckbox, leaveCiRedCheckbox, showReviewFlag && /* @__PURE__ */ React.createElement(Checkbox, { label: "review flag \u2014 request an on-completion review", checked: review, onChange: () => setReview(!review) }), reviewTierSelect, reviewerPicker, interview && /* @__PURE__ */ React.createElement(InterviewTargetsField, { value: targets, onChange: setTargets, providers })), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: primaryAction.disabled, onClick: primaryAction.onClick }, primaryAction.label), mode !== "root" && /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Cancel")), !issueMode && /* @__PURE__ */ React.createElement(
     "button",
     {
       onClick: togglePlainForm,
@@ -4390,6 +4433,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pair_retired_observed: "observed \xB7 this branch no longer waits for this content",
   workspace_deleted_observed: "observed \xB7 workspace registration deleted",
   quarantine_released: "observed \xB7 quarantine lifted",
+  quarantine_replaced: "observed \xB7 replaced by a containment breach question",
   routing_proposal_stale: "observed \xB7 routing proposal stale",
   memory_proposal_stale: "observed \xB7 memory proposal stale"
 };
@@ -4414,6 +4458,12 @@ const BLOCKING_ROOT_DETAIL_COPY = {
   pr_closed: (pr, root) => /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: PR #", pr, " of ", root, " was closed outside the board. Reopen the PR on GitHub and merge it \u2014 once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task."),
   landing_ended: (pr, root) => /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: landing of ", root, " was ended with PR #", pr, " left as it was. Cancel this task; register the work again if it is still wanted.")
 };
+const PROTECTED_BRANCH_WAIT_COPY = {
+  failure: "whose CI is red",
+  cancelled: "whose CI was cancelled",
+  unreported: "whose CI has not reported"
+};
+const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait }) => [ci_repair && "waits for its CI repair", wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`].filter(Boolean).join(" \xB7 ");
 const waitedForText = (waited) => {
   const from = waited.inherited_from;
   return from ? `${waitedIssueText(waited)} via ${from.repo}#${from.number}` : waitedIssueText(waited);
@@ -4583,7 +4633,7 @@ ${q.room_rca_choice.description}` : q.purpose,
     // 自由記述を受けるかも盤面の `free_text` 注釈が答える(issue #1309)
     freeText: q.free_text ?? true,
     // ADR 0485 決定3: 取り置きの question は盤面が持つ checkout 全部の数と大きさを、この question の checkout を持つ間はその一覧と中身を出す
-    ...q.held_checkout && { boardHeldTotals: q.held_checkout.board, holdsCheckout: q.held_checkout.held },
+    ...q.held_checkout && { keptWork: true, boardHeldTotals: q.held_checkout.board, holdsCheckout: q.held_checkout.held },
     // ADR 0490 決定5: 結ばれた task の許可リストの拒否は盤面の `allowlist_refusals` 注釈が答える
     allowlistRefusals: q.allowlist_refusals,
     // 行の Quarantine の修復は表の修正が先頭(ADR 0184 決定6)
@@ -4625,7 +4675,8 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     translatable: e.payload.kind !== "completion_reported" || !TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null,
     workspace: e.workspace ?? null
   }));
-  const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped" || t.status === "held" && t.awaiting_issue_version).map((t) => ({
+  const heldReason = (t) => [t.awaiting_issue_version && "issue version awaits approval", t.awaiting_kept_work && "kept work awaits an answer"].filter(Boolean).join(", ") || void 0;
+  const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped" || !!heldReason(t)).map((t) => ({
     id: t.id,
     title: liveTitle(t),
     assignee: t.assignee ?? void 0,
@@ -4633,11 +4684,11 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     risk: !!t.risk_flag,
     blocked: t.status === "blocked",
     // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
-    // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question による held(理由つき)。
+    // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question か取り置きの question による held(理由つき、ADR 0481 決定5)。
     // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
     skipped: t.status === "skipped",
     skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : waitingOnText(t.waiting_on),
-    heldReason: t.status === "held" && t.awaiting_issue_version ? "issue version awaits approval" : void 0,
+    heldReason: heldReason(t),
     frontInserted: RECENT_FRONTS.has(t.id),
     flash: RECENT_FRONTS.has(t.id)
   }));
@@ -4652,6 +4703,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
   for (const t of board) {
     const col = t.status;
     if (!cols[col]) continue;
+    const wait = landingWaitText(t.landing_wait ?? t.landing ?? {});
     cols[col].push({
       id: t.id,
       title: liveTitle(t),
@@ -4678,6 +4730,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
       githubIssueNumber: t.github_issue_number,
       settledByObservation: t.settled_by_observation ? SETTLED_BY_OBSERVATION_COPY[t.settled_by_observation] : void 0,
       landingState: t.landing_state ? `${LANDING_STATE_COPY[t.landing_state]}${t.landing_state === "workspace_deleted" && t.pr_number !== null ? ` \u2014 PR #${t.pr_number} stays on GitHub as it is` : ""}` : void 0,
+      landingWait: wait ? `landing \xB7 ${wait}` : void 0,
       // ADR 0273 決定8: 受験者の workspace 列は実環境の名前で、走る場所は出題の head を fetch した自分の checkout(ADR 0276 決定1)—— 列の値をそのまま見せない
       interviewPlace: t.type === "interview" ? `real environment: ${t.workspace ?? "default workspace"}` : t.interview_root_id ? "own checkout of the posed head" : void 0,
       interviewWaiting: t.interview_waiting && INTERVIEW_WAITING_COPY[t.interview_waiting]
@@ -4746,7 +4799,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
   const TEARDOWN_META = {
     completed: "waiting for this session's processes to exit",
     interrupted: "usage limit hit \xB7 task returns to the queue once processes exit",
-    released: "task released \xB7 waiting for this session's processes to exit",
+    ended: "waiting for this session's processes to exit",
     never_ran: "worker never ran \xB7 freeing the slot"
   };
   const slot = running ? paused ? { color: "var(--rock-4)", line: "pickup paused \xB7 task finishes, nothing new starts", meta: "poll idle", taskId: running.id } : { color: "var(--tide-4)", line: liveTitle(running), meta: running.assignee ?? "", taskId: running.id } : pickupHalt ? pickupHalt.slot : teardown ? {
@@ -4886,9 +4939,17 @@ function completionReviewLine(task) {
   })) return null;
   return `review \u2192 ${task.review_by?.length ? task.review_by.join(", ") : "board auditor"}`;
 }
+const consumedStatus = (status) => status === "in_progress" || status === "done";
+const takesLeaveCiRed = (t) => TidepoolRules.leaveCiRedCarriesMeaning({ type: t.type, parent_id: t.parent_id, examinee: t.interview_root_id != null });
+function GitHubWriteLine({ write }) {
+  const issue = `${write.repo}#${write.number ?? "?"}`;
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, write.kind === "issue" ? "filed issue" : "commented on issue", " \xB7 ", write.url ? /* @__PURE__ */ React.createElement("a", { href: write.url, target: "_blank", rel: "noreferrer", style: { color: "var(--tide-4)" } }, issue) : issue, write.kind === "issue" && ` ${write.title}`);
+}
 function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop, onClose }) {
   const { Button, IdChip } = window.TidepoolDesignSystem_8a0ead;
   const review = completionReviewLine(task);
+  const settled = TidepoolRules.isSettled(task.status);
+  const [yetToLand, setYetToLand] = React.useState(false);
   const [interview, setInterview] = React.useState(null);
   const [humanStops, setHumanStops] = React.useState([]);
   const [workbench, setWorkbench] = React.useState(null);
@@ -4897,6 +4958,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   const [deliveryStop, setDeliveryStop] = React.useState(null);
   const [origin, setOrigin] = React.useState(null);
   const [placedRoots, setPlacedRoots] = React.useState([]);
+  const [githubWrites, setGithubWrites] = React.useState([]);
   const [issueTexts, setIssueTexts] = React.useState([]);
   React.useEffect(() => {
     setInterview(null);
@@ -4907,12 +4969,16 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setDeliveryStop(null);
     setOrigin(null);
     setPlacedRoots([]);
+    setGithubWrites([]);
+    setYetToLand(false);
     setIssueTexts([]);
     api("GET /api/tasks/:id", { params: { id: task.id } }).then((full) => {
       setHumanStops(full.human_stops);
       setIssueTexts(full.issue_texts ?? []);
       setOrigin(full.origin_task_id);
       setPlacedRoots(full.placed_roots);
+      setGithubWrites(full.github_writes);
+      setYetToLand(full.yet_to_land ?? false);
       setBlockingRoot(full.blocking_root ?? null);
       setWaitingOn(full.waiting_on ?? []);
       setDeliveryStop(full.delivery_stopped_by);
@@ -4925,7 +4991,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", display: "flex", flexDirection: "column", gap: 10 } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, task.title), /* @__PURE__ */ React.createElement("p", { style: meta }, task.id, " \xB7 ", task.type), review && /* @__PURE__ */ React.createElement("p", { style: meta }, review), humanStops.map((row) => /* @__PURE__ */ React.createElement("p", { key: row.id, style: meta }, "stopped by human \xB7 ", row.reason, row.cause && ` \xB7 ${row.cause}: ${row.evidence}`)), origin && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "origin" }, "placed from ", /* @__PURE__ */ React.createElement(IdChip, { id: origin, style: { display: "inline-block", verticalAlign: "bottom" } })), placedRoots.map((root) => /* @__PURE__ */ React.createElement("p", { key: root.id, style: meta, "data-testid": "placed-root" }, "placed in another workspace \xB7 ", /* @__PURE__ */ React.createElement(IdChip, { id: root.id, style: { display: "inline-block", verticalAlign: "bottom" } }), " ", root.title, " \xB7 ", root.status)), interview && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "interview-room" }, "interview room: ", interview.room, /* @__PURE__ */ React.createElement("br", null), "posed head: ", interview.head), blockingRoot && /* @__PURE__ */ React.createElement("p", { style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "blocking-root" }, BLOCKING_ROOT_DETAIL_COPY[blockingRoot.kind](blockingRoot.pr_number, /* @__PURE__ */ React.createElement(IdChip, { id: blockingRoot.task_id, style: { display: "inline-block", verticalAlign: "bottom" } }))), waitingOn.map((waited) => /* @__PURE__ */ React.createElement("p", { key: waitedForText(waited), style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "waiting-on" }, "waits for ", waitedForText(waited), waited.reason === "open" && waited.task && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", /* @__PURE__ */ React.createElement(IdChip, { id: waited.task.id, style: { display: "inline-block", verticalAlign: "bottom" } })), waited.inherited_from && /* @__PURE__ */ React.createElement(React.Fragment, null, " above: ", /* @__PURE__ */ React.createElement(IdChip, { id: waited.inherited_from.id, style: { display: "inline-block", verticalAlign: "bottom" } })))), deliveryStop && /* @__PURE__ */ React.createElement("p", { style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "delivery-stop" }, DELIVERY_STOP_DETAIL_COPY(/* @__PURE__ */ React.createElement(IdChip, { id: deliveryStop, style: { display: "inline-block", verticalAlign: "bottom" } }))), workbench && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { style: meta }, "workbench: ", workbench.path), workbench.commands.map((command) => /* @__PURE__ */ React.createElement("div", { key: command, style: { display: "flex", alignItems: "center", gap: 8 } }, /* @__PURE__ */ React.createElement("code", { style: { ...meta, margin: 0, flex: 1, userSelect: "all" } }, command), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", "aria-label": `copy ${command}`, onClick: () => {
     navigator.clipboard?.writeText(command).catch(() => {
     });
-  } }, "Copy")))), task.status === "in_progress" ? /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onStop }, "Stop session") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onAddChild }, "Add child"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onPlace }, "Place in another workspace"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onEdit }, "Edit")), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onCancel }, "Cancel task"), issueTexts.map((text) => /* @__PURE__ */ React.createElement("div", { key: text.url ?? text.part, "data-testid": "issue-text" }, /* @__PURE__ */ React.createElement("p", { style: { ...meta, margin: "0 0 2px" } }, text.heading, text.awaiting_approval ? " \xB7 awaiting approval" : !text.delivered && " \xB7 not delivered to the worker"), text.url && /* @__PURE__ */ React.createElement("p", { style: { ...meta, margin: "0 0 2px", overflowWrap: "anywhere" } }, text.url), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: text.delivered ? "var(--text-secondary)" : "var(--text-muted)" } }, text.text))), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, onClick: onClose }, "Close"));
+  } }, "Copy")))), task.status === "in_progress" && /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onStop }, "Stop session"), settled || task.status === "in_progress" ? takesLeaveCiRed(task) && (!settled || task.status === "done" && yetToLand) && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onEdit }, "Edit") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onAddChild }, "Add child"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onPlace }, "Place in another workspace"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onEdit }, "Edit")), !settled && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onCancel }, "Cancel task"), githubWrites.map((write) => /* @__PURE__ */ React.createElement("p", { key: write.id, style: meta, "data-testid": "github-write" }, /* @__PURE__ */ React.createElement(GitHubWriteLine, { write }))), issueTexts.map((text) => /* @__PURE__ */ React.createElement("div", { key: text.url ?? text.part, "data-testid": "issue-text" }, /* @__PURE__ */ React.createElement("p", { style: { ...meta, margin: "0 0 2px" } }, text.heading, text.awaiting_approval ? " \xB7 awaiting approval" : !text.delivered && " \xB7 not delivered to the worker"), text.url && /* @__PURE__ */ React.createElement("p", { style: { ...meta, margin: "0 0 2px", overflowWrap: "anywhere" } }, text.url), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: text.delivered ? "var(--text-secondary)" : "var(--text-muted)" } }, text.text))), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, onClick: onClose }, "Close"));
 }
 function EditTaskDialog({ taskCard, onSaved, onClose, say }) {
   const { Button, Card, Input, Select, Checkbox } = window.TidepoolDesignSystem_8a0ead;
@@ -4946,6 +5012,7 @@ function EditTaskDialog({ taskCard, onSaved, onClose, say }) {
         workspace: t.workspace ?? "",
         risk_flag: !!t.risk_flag,
         review_flag: !!t.review_flag,
+        leave_ci_red: t.leave_ci_red !== null,
         review_by: t.review_by ?? []
       });
     }).catch((err) => say("danger", "could not load task", String(err.message || err)));
@@ -4962,12 +5029,16 @@ function EditTaskDialog({ taskCard, onSaved, onClose, say }) {
   const ruleSubject = { ...fields, type: full.type, parent_id: full.parent_id };
   const showReviewFlag = TidepoolRules.reviewFlagCarriesMeaning(ruleSubject);
   const showReviewBy = TidepoolRules.reviewDesignationCarriesMeaning(ruleSubject);
+  const showLeaveCiRed = takesLeaveCiRed(full);
+  const onlyLeaveCiRed = showLeaveCiRed && consumedStatus(full.status);
   const currentAssignee = full.raw_assignee ?? "";
   const assigneeNames = candidates.assignees.filter((n) => n === currentAssignee || !TidepoolRules.whyAssigneeCannotTake(n, full.type, candidates.builtIns.includes(n)));
   if (currentAssignee && !assigneeNames.includes(currentAssignee)) assigneeNames.push(currentAssignee);
   const blankContent = !issueBacked && [fields.title, ...composedContent ? [] : [fields.purpose, fields.completion_criteria]].some((value) => TidepoolRules.whyBlank(value));
   const changed = () => {
     const out = {};
+    if (showLeaveCiRed && fields.leave_ci_red !== (full.leave_ci_red !== null)) out.leave_ci_red = fields.leave_ci_red;
+    if (onlyLeaveCiRed) return out;
     if (!issueBacked) {
       if (fields.title !== (full.title ?? "")) out.title = TidepoolRules.normalizeText(fields.title);
       if (!composedContent && fields.purpose !== (full.purpose ?? "")) out.purpose = TidepoolRules.normalizeText(fields.purpose);
@@ -5004,7 +5075,7 @@ function EditTaskDialog({ taskCard, onSaved, onClose, say }) {
     }
     setBusy(false);
   };
-  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Edit"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, issueBacked ? "issue-backed \u2014 content and workspace stay on GitHub, only board-side fields are editable" : child ? "unconsumed fields only \u2014 type and parent link are not editable; a child runs in its parent's workspace" : "unconsumed fields only \u2014 type and parent link are not editable"), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, !issueBacked && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Input, { label: "Title", error: TidepoolRules.whyBlank(fields.title), value: fields.title, onChange: (e) => set("title", e.target.value) }), !composedContent && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Input, { label: "Purpose", error: TidepoolRules.whyBlank(fields.purpose), multiline: true, rows: 2, value: fields.purpose, onChange: (e) => set("purpose", e.target.value) }), /* @__PURE__ */ React.createElement(Input, { label: "Completion criteria", error: TidepoolRules.whyBlank(fields.completion_criteria), multiline: true, rows: 2, value: fields.completion_criteria, onChange: (e) => set("completion_criteria", e.target.value) }))), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: showWorkspace ? "1fr 1fr" : "1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(Select, { label: "Assignee", options: withPlaceholder("(default agent)", assigneeNames), value: fields.assignee, onChange: (e) => set("assignee", e.target.value) }), showWorkspace && /* @__PURE__ */ React.createElement(Select, { label: "Workspace", options: withPlaceholder("(default workspace)", candidates.workspaces), value: fields.workspace, onChange: (e) => set("workspace", e.target.value) })), /* @__PURE__ */ React.createElement(Checkbox, { label: "risk flag \u2014 this task has irreversible external effects", checked: fields.risk_flag, onChange: () => set("risk_flag", !fields.risk_flag) }), showReviewFlag && /* @__PURE__ */ React.createElement(Checkbox, { label: "review flag \u2014 request an on-completion review", checked: fields.review_flag, onChange: () => set("review_flag", !fields.review_flag) }), showReviewBy && /* @__PURE__ */ React.createElement(ReviewerPicker, { candidates, value: fields.review_by, onChange: (v) => set("review_by", v) }), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || blankContent, onClick: submit }, "Save changes"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Cancel")));
+  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Edit"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, onlyLeaveCiRed ? "the other fields are already consumed \u2014 only how the board treats red CI is editable" : issueBacked ? "issue-backed \u2014 content and workspace stay on GitHub, only board-side fields are editable" : child ? "unconsumed fields only \u2014 type and parent link are not editable; a child runs in its parent's workspace" : "unconsumed fields only \u2014 type and parent link are not editable"), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, !onlyLeaveCiRed && /* @__PURE__ */ React.createElement(React.Fragment, null, !issueBacked && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Input, { label: "Title", error: TidepoolRules.whyBlank(fields.title), value: fields.title, onChange: (e) => set("title", e.target.value) }), !composedContent && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Input, { label: "Purpose", error: TidepoolRules.whyBlank(fields.purpose), multiline: true, rows: 2, value: fields.purpose, onChange: (e) => set("purpose", e.target.value) }), /* @__PURE__ */ React.createElement(Input, { label: "Completion criteria", error: TidepoolRules.whyBlank(fields.completion_criteria), multiline: true, rows: 2, value: fields.completion_criteria, onChange: (e) => set("completion_criteria", e.target.value) }))), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: showWorkspace ? "1fr 1fr" : "1fr", gap: 12 } }, /* @__PURE__ */ React.createElement(Select, { label: "Assignee", options: withPlaceholder("(default agent)", assigneeNames), value: fields.assignee, onChange: (e) => set("assignee", e.target.value) }), showWorkspace && /* @__PURE__ */ React.createElement(Select, { label: "Workspace", options: withPlaceholder("(default workspace)", candidates.workspaces), value: fields.workspace, onChange: (e) => set("workspace", e.target.value) })), /* @__PURE__ */ React.createElement(Checkbox, { label: "risk flag \u2014 this task has irreversible external effects", checked: fields.risk_flag, onChange: () => set("risk_flag", !fields.risk_flag) }), showReviewFlag && /* @__PURE__ */ React.createElement(Checkbox, { label: "review flag \u2014 request an on-completion review", checked: fields.review_flag, onChange: () => set("review_flag", !fields.review_flag) }), showReviewBy && /* @__PURE__ */ React.createElement(ReviewerPicker, { candidates, value: fields.review_by, onChange: (v) => set("review_by", v) })), showLeaveCiRed && /* @__PURE__ */ React.createElement(LeaveCiRedCheckbox, { checked: fields.leave_ci_red, onChange: (v) => set("leave_ci_red", v) }), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || blankContent, onClick: submit }, "Save changes"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Cancel")));
 }
 function CancelTaskDialog({ task, onCancelled, onClose, say }) {
   const { Button, Card, Input } = window.TidepoolDesignSystem_8a0ead;
@@ -5422,9 +5493,9 @@ function App() {
       markFront(id);
       const fresh = await refresh();
       const row = fresh.queue.find((t) => t.id === id);
-      const skipped = row?.skipped ? row.skipReason ? `skipped \xB7 ${row.skipReason}` : "skipped" : void 0;
-      if (poll_fired) sayPollFired(fresh, skipped ?? id);
-      else say("info", "moved to front", skipped ?? "reordered only \u2014 press \u2191 again to run it now");
+      const waiting = row?.skipped ? row.skipReason ? `skipped \xB7 ${row.skipReason}` : "skipped" : row?.heldReason && `held \xB7 ${row.heldReason}`;
+      if (poll_fired) sayPollFired(fresh, waiting ?? id);
+      else say("info", "moved to front", waiting ?? "reordered only \u2014 press \u2191 again to run it now");
     } catch (err) {
       say("danger", "move failed", String(err.message || err));
     }
@@ -5507,7 +5578,7 @@ function App() {
     if (settled) {
       const review = completionReviewLine(t);
       const show = (placement) => say("info", t.title, /* @__PURE__ */ React.createElement(React.Fragment, null, t.id, " \xB7 ", t.type, review && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("br", null), review), placement));
-      api("GET /api/tasks/:id", { params: { id: t.id } }).then((full) => show(/* @__PURE__ */ React.createElement(React.Fragment, null, full.origin_task_id && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("br", null), "placed from ", full.origin_task_id), full.placed_roots.map((root) => /* @__PURE__ */ React.createElement(React.Fragment, { key: root.id }, /* @__PURE__ */ React.createElement("br", null), "placed in another workspace \xB7 ", root.id, " ", root.title, " \xB7 ", root.status))))).catch(() => show());
+      api("GET /api/tasks/:id", { params: { id: t.id } }).then((full) => full.github_writes.length > 0 || t.status === "done" && takesLeaveCiRed(t) && full.yet_to_land ? setActionsTask(t) : show(/* @__PURE__ */ React.createElement(React.Fragment, null, full.origin_task_id && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("br", null), "placed from ", full.origin_task_id), full.placed_roots.map((root) => /* @__PURE__ */ React.createElement(React.Fragment, { key: root.id }, /* @__PURE__ */ React.createElement("br", null), "placed in another workspace \xB7 ", root.id, " ", root.title, " \xB7 ", root.status))))).catch(() => show());
       return;
     }
     setActionsTask(t);

@@ -2,6 +2,7 @@ import webpush from "web-push";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { Db } from "./db.js";
 import { appendEvent, HUMAN_FACING_KINDS, listEventsOfKinds, SKIM_TASK_SQL } from "./events.js";
+import { recheckGotNoAnswer } from "./harness-containment.js";
 import type { QuarantineKind } from "./quarantine.js";
 import { isQuietHours } from "./quiet-hours.js";
 import { getTask, isLandingQuestion, rowToTask, type Task, type TaskRow, taskTierNamesSql } from "./tasks.js";
@@ -73,7 +74,8 @@ export function buildHumanTaskPushPayload(task: Task): PushPayload {
  *  question_notifications (issue #14) and still todo. A question answered
  *  directly on the board (bypassing the push deep link) before the next
  *  poll must not still count here — it would both re-push a resolved
- *  question and inflate the morning digest's "N questions" figure. */
+ *  question and inflate the morning digest's "N questions" figure.
+ *  ADR 0537 決定7: an unobservable containment stop closes by itself when the board's re-check passes, so it counts only once a re-check got no answer. */
 export function listUnnotifiedQuestions(db: Db): Task[] {
   const rows = db
     .prepare(
@@ -83,7 +85,9 @@ export function listUnnotifiedQuestions(db: Db): Task[] {
        ORDER BY t.created_at`,
     )
     .all() as TaskRow[];
-  return rows.map(rowToTask);
+  return rows
+    .map(rowToTask)
+    .filter(({ id, question_quarantine_kind }) => question_quarantine_kind !== ("harnessContainmentUnobservable" satisfies QuarantineKind) || recheckGotNoAnswer(db, id));
 }
 
 /** ADR 0535 決定5: the one question quiet hours do not hold back —— the protected branch's CI needs the human. */
