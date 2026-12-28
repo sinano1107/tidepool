@@ -6,6 +6,7 @@ import { ClaudeBehaviorDraftClient } from "../src/claude-behavior-draft-client.j
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import type { ExecFn } from "../src/claude-worker.js";
+import { TREE_CONTEXT_FIELDS } from "../src/completion-records.js";
 import { openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import type { InstructionStop } from "../src/instruction-files.js";
@@ -46,6 +47,7 @@ const VOCABULARIES = { claude: { delegate: "the Agent tool", workflow: true }, c
 const PROMPT_PARTS = {
   definition: "the registry's agent definition body: not board-written (ADR 0438 決定4)",
   injected_skill: "an injected skill's body: not board-written (ADR 0438 決定4)",
+  pr_body_form: ["pr_body_form"],
   roster: "registry descriptions: not board-written (ADR 0438 決定4; the human line is rendered as roster: human)",
   authority: ["authority: reviewer", "authority: repair"],
   doctrine: [
@@ -159,6 +161,7 @@ async function renderWorkerProse() {
       // 書く先の側の版から届けた指示を言う文(ADR 0536 決定5)は spawn の記録から出る
       spawnedEventId: appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: AT, payload: { ...WORKER_SPAWNED, ...(reader === "conflict resolver" && { write_target_instructions: [{ path: "AGENTS.md" }] }) } }),
       definition: { systemPrompt: "", version: "0.0.0" },
+      ...(reader === "work" && { prBodyForm: { workspace: "charts", name: "pr", path: ".claude/skills/pr/SKILL.md", body: "" } }),
       profile: REVIEWER_AUTHORITY_PROFILE,
       doctrine: "",
       allowedDomains: reader === "work" ? ["example.com"] : undefined,
@@ -257,7 +260,7 @@ async function renderBoardCalls() {
   const draft = new ClaudeDraftClient({ ...noUsageReread, db: openDb(":memory:"), exec, candidates: { assignees: ["deckhand", "fugu"], builtIns: ["fugu"], workspaces: ["charts"], icons: {} } });
   await capture("board call: task draft", () => draft.draftTask("fix the parser", "English"));
   await capture("board call: child draft", () => draft.draftTask("fix the parser", "Japanese", { parentTitle: "p", parentPurpose: "p", parentCompletionCriteria: "c", siblingTitles: ["s"], decomposeReason: "r" }));
-  await capture("board call: completion draft", () => draft.draftCompletion("shipped it", "English"));
+  await capture("board call: completion draft", () => draft.draftCompletion("shipped it", "English", TREE_CONTEXT_FIELDS));
   await capture("board call: issue inspection", () => draft.inspectIssue({ number: 1, title: "t", body: "b", url: "u", comments: [] } as never));
   await capture("board call: translation", () => new ClaudeTranslationClient({ exec }).translate(["a line"], "Japanese"));
 }

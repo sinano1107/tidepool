@@ -6,6 +6,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { isNonAgentActorId } from "./actor-id.js";
 import { withDefinitions } from "./board-terms.js";
+import { type PrBodyDeclaration, TREE_CONTEXT_FIELDS, type TreeContextDeclaration } from "./completion-records.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import { everyRef, git, gitAnswers, gitBytesWithInput, readingRefs, splitCatFileBatch } from "./git.js";
@@ -25,6 +26,7 @@ import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { whyInvalidRegistryName } from "./registry-name.js";
 import { carriesCredential, RepoCredentialError, repositoryLabel } from "./repo-access.js";
+import { whyBlank } from "./required-text.js";
 import { findSkillAllowlistError, skillReferenceNames, whyInvalidSkillAllowlist } from "./skill-allowlist.js";
 import { tryRead, tryReadAsync } from "./unattended-failure.js";
 
@@ -327,13 +329,15 @@ export interface AgentDefinitionCheck {
   systemPrompt?: string;
 }
 
+const isSkillName = (name: string): boolean => !(!name.trim() || name === "." || name === ".." || /[/\\*\x00\r\n]/.test(name) || name.startsWith("@"));
+
 /** ADR 0448 決定7: checkout の在庫を参照できない registry 読み書きではスコープ語も名前を覆う。 */
 function assertAllowedSkillReferences(agent: string, { skills = [], injectSkills = [], unlockSkills = [], systemPrompt = "" }: AgentDefinitionCheck): void {
   const scoped = ["*", "@workspace", "@host"].some((scope) => skills.includes(scope));
   const both = injectSkills.find((name) => unlockSkills.includes(name));
   if (both !== undefined) throw new InvalidAgentDefinitionError(agent, `skill ${JSON.stringify(both)} is in both inject_skills and unlock_skills`);
   for (const name of [...injectSkills, ...unlockSkills, ...skillReferenceNames(systemPrompt)]) {
-    if (!name.trim() || name === "." || name === ".." || /[/\\*\x00\r\n]/.test(name) || name.startsWith("@")) {
+    if (!isSkillName(name)) {
       throw new InvalidAgentDefinitionError(agent, `invalid skill name ${JSON.stringify(name)}`);
     }
     if (!scoped && !skills.includes(name)) {
@@ -440,6 +444,12 @@ const workspaceEntrySchema = z.object({
   human_merge_paths: z.array(z.string()).optional(),
   /** ADR 0448 決定2: repository-relative globs adding to the instruction files, for this workspace only. */
   instruction_paths: z.array(z.string()).optional(),
+  /** ADR 0453 決定5: this workspace's tree-context fields, as written. Read them through `declaredTreeContext`: an invalid value stops
+   *  the workspace's pairs, not the registry read. */
+  tree_context: z.unknown().optional(),
+  /** ADR 0453 決定5: the form of this workspace's PR bodies, as written. Read it through `prBodyFormFor`; an invalid value stops the
+   *  workspace's pairs, like `tree_context`. */
+  pr_body: z.unknown().optional(),
 });
 
 /** A workspace entry in `workspaces.yaml`: where tasks run (name → path on
@@ -633,6 +643,90 @@ export function assertValidAllowedDomains(domains: string[]): void {
       throw new InvalidAllowedDomainError(entry, "expected a domain name");
     }
   }
+}
+
+/** A workspace's `tree_context` or `pr_body` declares nothing usable (ADR 0453 決定5). The write doors refuse it; found on read, it stops the
+ *  workspace's (agent, workspace) pairs (`stopInvalidDeclaration`). */
+export class InvalidDeclarationError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
+  constructor(key: "tree_context" | "pr_body", reason: string) {
+    super(`invalid ${key}: ${reason}`);
+    this.name = "InvalidDeclarationError";
+  }
+}
+
+/** The shape alone, shared with the write doors; `declaredTreeContext` checks the rest. */
+export const treeContextDeclarationSchema = z.array(
+  z.strictObject({ name: z.string(), title: z.string(), required: z.boolean(), guide: z.string() }),
+);
+
+const shapeIssues = ({ issues }: z.ZodError): string =>
+  issues.map(({ path, message }) => (path.length > 0 ? `${path.join(".")}: ${message}` : message)).join("; ");
+
+/** Names that would collide: with the other records in the list of missing records, and with what every object inherits. */
+const RESERVED_TREE_CONTEXT_NAMES = ["completion_report", "pr_body", "constructor"];
+
+/** Why a workspace entry's `tree_context` cannot be used, or undefined when it can —— an absent one can (ADR 0453 決定5). */
+function whyInvalidTreeContext(declared: unknown): string | undefined {
+  if (declared === undefined) return undefined;
+  const parsed = treeContextDeclarationSchema.safeParse(declared);
+  if (!parsed.success) return shapeIssues(parsed.error);
+  const fields = parsed.data;
+  if (fields.length === 0) return "the list is empty; remove tree_context to use the default fields";
+  const names = new Set<string>();
+  for (const { name, title, guide } of fields) {
+    const quoted = JSON.stringify(name);
+    if (!/^[a-z][a-z0-9_]*$/.test(name)) return `${quoted} is not a field name; use lower-case letters, digits and underscores, starting with a letter`;
+    if (RESERVED_TREE_CONTEXT_NAMES.includes(name)) return `${quoted} is reserved`;
+    if (names.has(name)) return `the name ${quoted} is used twice`;
+    names.add(name);
+    if (whyBlank(title)) return `the title of ${quoted} is blank`;
+    if (/[\r\n]/.test(title)) return `the title of ${quoted} has more than one line`;
+    if (whyBlank(guide)) return `the guide of ${quoted} is blank`;
+  }
+  return fields.some(({ required }) => required) ? undefined : "no field is required; set required: true on at least one";
+}
+
+/** The fields a workspace entry's `tree_context` declares; the seven defaults when it declares none (ADR 0453 決定3・5). */
+export function declaredTreeContext(declared: unknown): readonly TreeContextDeclaration[] {
+  const invalid = whyInvalidTreeContext(declared);
+  if (invalid !== undefined) throw new InvalidDeclarationError("tree_context", invalid);
+  return (declared as TreeContextDeclaration[] | undefined) ?? TREE_CONTEXT_FIELDS;
+}
+
+/** The shape alone, shared with the write doors; `whyInvalidPrBody` checks the rest. */
+export const prBodyDeclarationSchema = z.strictObject({ skill: z.string().optional(), text: z.string().optional() });
+
+/** Why a workspace entry's `pr_body` cannot be used, or undefined when it can —— an absent one can (ADR 0453 決定5). */
+export function whyInvalidPrBody(declared: unknown): string | undefined {
+  if (declared === undefined) return undefined;
+  const parsed = prBodyDeclarationSchema.safeParse(declared);
+  if (!parsed.success) return shapeIssues(parsed.error);
+  const { skill, text } = parsed.data;
+  if (skill !== undefined && text !== undefined) return "it names both skill and text; keep one";
+  if (skill !== undefined) return isSkillName(skill) ? undefined : `${JSON.stringify(skill)} is not a skill name`;
+  if (text === undefined) return "it names neither skill nor text; name one, or remove pr_body";
+  return whyBlank(text) ? "the text is blank" : undefined;
+}
+
+/** What is wrong with an entry's declarations of the completion records, by key (ADR 0453 決定5). */
+export function invalidDeclarationOf({ tree_context, pr_body }: Pick<WorkspaceEntry, "tree_context" | "pr_body">): { key: "tree_context" | "pr_body"; reason: string } | undefined {
+  const treeContext = whyInvalidTreeContext(tree_context);
+  if (treeContext !== undefined) return { key: "tree_context", reason: treeContext };
+  const prBody = whyInvalidPrBody(pr_body);
+  return prBody === undefined ? undefined : { key: "pr_body", reason: prBody };
+}
+
+/** The PR body form `task` is told to write in: only a landing root writes one (ADR 0453 決定6). An Interview's examinee is a work root too but
+ *  never lands (issue #4144), and only a workspace that declares `repo` lands through a PR (GLOSSARY.md "PR body", issue #4151). An invalid
+ *  declaration is undefined here; what reads it stops or refuses on `invalidDeclarationOf`. */
+export function prBodyFormFor(
+  task: { type: string; parent_id: string | null; interview_target_id: number | null },
+  { repo, pr_body }: Pick<WorkspaceEntry, "repo" | "pr_body">,
+): PrBodyDeclaration | undefined {
+  const landingRoot = task.type === "work" && task.parent_id === null && task.interview_target_id === null;
+  if (!landingRoot || repo === undefined || whyInvalidPrBody(pr_body) !== undefined) return undefined;
+  return pr_body as PrBodyDeclaration | undefined;
 }
 
 const agentFrontmatterSchema = z.looseObject({
@@ -1045,6 +1139,12 @@ export function assertValidAuthorityProfileName(registry: Registry, name: string
  *  here — the guarantee lives in one place. */
 export function ownEntry<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/** One workspace's entry in the registry commit a session or a `start_work` recorded (ADR 0453 決定4). Undefined when that commit names no
+ *  such workspace. */
+export function workspaceEntryAt(dir: string, commit: string, name: string): WorkspaceEntry | undefined {
+  return ownEntry(workspacesSchema.parse(parseYaml(git(dir, "show", `${commit}:workspaces.yaml`))), name);
 }
 
 /** Load the registry from its declared committed source (ADR 0020 / ADR 0052)

@@ -1460,6 +1460,17 @@ const NETWORK_AND_REGISTRY_READS = {
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
     ...counted({ kind: "copied", issue: 5112 }, "drift", "unresolvableAgent"),
   },
+  /** The tree-context fields and the PR body form a completion is checked against, for the read of a human's task and for `complete_task`'s input. Unreadable is null on
+   *  the task; `complete_task` throws it inside the verb (ADR 0442 決定3). The row of no type also holds the refusal of an invalid declaration. */
+  treeContextFields: {
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "stopRaised"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
   /** The version of a Harness's CLI, right before a Board call. Unreadable does not match the pinned one. */
   harnessCliVersion: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The real spelling of a path compared with the board's own. Only the file system is asked, so no board bug is in the row. */

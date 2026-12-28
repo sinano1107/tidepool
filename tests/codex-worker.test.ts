@@ -112,10 +112,10 @@ const CLI_VERSION = "codex-cli 0.147.0";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false, definition = "skills: []\n---\nCodex worker.", auditorName?: string, boardCall = closedCodexSkillsCall()) {
+async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false, definition = "skills: []\n---\nCodex worker.", auditorName?: string, boardCall = closedCodexSkillsCall(), entry: object = {}) {
   const registryDir = await makeRegistry({
     "agents/codex-agent.md": `---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\n${definition}`,
-    "workspaces.yaml": `${workspace.name}:\n  path: ${JSON.stringify(workspace.path)}\n`,
+    "workspaces.yaml": JSON.stringify({ [workspace.name]: { path: workspace.path, ...entry } }),
   });
   const proc = recordingSpawn();
   const codexHome = await tempDir("codex-board-home-");
@@ -144,6 +144,15 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
   });
   return proc;
 }
+
+it("Codex does not start in a workspace whose registry entry declares invalid tree-context fields, and the pair is held (ADR 0453 decision 5)", async () => {
+  const workspace = await makeWorkspace("invalid-codex-declaration");
+  const proc = await bootCodexOn(workspace, false, undefined, undefined, undefined, { tree_context: [] });
+  await registerWork(t, "held by the declaration");
+
+  await vi.waitFor(async () => expect((await questions(t)).filter((q) => q.question_quarantine_kind === "workspaceDeclaration")).toHaveLength(1));
+  expect(proc.calls).toHaveLength(0);
+}, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("Codex receives the resolver handoff in its user turn and enabled verbs", async () => {
   const workspace = await makeWorkspace("resolver-codex-prompt");
@@ -258,6 +267,17 @@ it("delivers the Codex skill by its declared name in the user turn and records i
   expect(userTurn).toContain(`## Workspace skill harbor-guide (work: ${path})\n\nFollow the harbor chart.\n`);
   expect(recorded.board).toContainEqual(expect.objectContaining({ part: "injected_skill", workspace: "work", name: "harbor-guide", path }));
   expect(recorded.board[0]).toMatchObject({ text: "Use harbor-guide." });
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it("delivers the skill the workspace's pr_body names to a Codex landing root in its user turn (ADR 0453 決定5)", async () => {
+  const workspace = await makeWorkspace("work");
+  await mkdir(join(workspace.path, ".agents/skills/pr"), { recursive: true });
+  commitWork(workspace.path, ".agents/skills/pr/SKILL.md", "---\nname: pr\n---\nSummary, then evidence.\n");
+  const proc = await bootCodexOn(workspace, false, undefined, undefined, undefined, { repo: "/nonexistent/origin", pr_body: { skill: "pr" } });
+  await registerWork(t, "tidy the docs", workspace.name);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  expect(proc.processes[0]!.stdin.read()?.toString()).toContain("its skill pr (.agents/skills/pr/SKILL.md):\n\nSummary, then evidence.\n");
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it.each([

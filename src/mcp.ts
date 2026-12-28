@@ -8,8 +8,8 @@ import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { gateWorkerCompletion, type RecordCompletion } from "./completion-gate.js";
-import { treeContextInputSchema } from "./completion-input-schema.js";
-import { passedCompletionView } from "./completion-records.js";
+import { prBodyInputSchema, treeContextInputSchema } from "./completion-input-schema.js";
+import { passedCompletionView, TREE_CONTEXT_FIELDS } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -122,6 +122,7 @@ import {
 } from "./tasks.js";
 import { markTeardown, redecomposeStoppingResolver, runTeardown, type TeardownDeps, teardownStep } from "./teardown.js";
 import { readTiers } from "./tier.js";
+import { type CompletionDeclaration, completionDeclarationOf, type TreeContextFieldsDeps } from "./tree-context-fields.js";
 import { tryRead } from "./unattended-failure.js";
 import { reclaimIntoTeardown, registerFailureAndMarkTeardown, type StopSession } from "./watchdog.js";
 import { type WorkProcess, workProcesses } from "./work-processes.js";
@@ -200,6 +201,8 @@ export interface McpDeps {
    *  ADR 0009), read fresh every call. Absent → every task releases against
    *  the board's single fixed `workspace` (pre-#26 behavior). */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
+  /** A workspace's entry in the registry commit recorded at spawn (ADR 0453 決定4). Absent → no registry configured. */
+  workspaceEntryAt?: TreeContextFieldsDeps["workspaceEntryAt"];
   /** ADR 0442 決定1: what the teardown a verb starts resolves its place through —— the board's own read, which raises the registry's stop. A
    *  verb never reads through it. Absent → `resolveWorkspace`. */
   teardownResolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
@@ -457,7 +460,7 @@ export async function runVerb<R>(
  *  拒否は完了記録の拒否と同じ domain error —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。
  *  worker に直せない失敗はそのまま投げ、runner が session を回収する(ADR 0442 決定3)。
  *  返すのは門が検査した走る場所(後始末が解放する)と、完了を記録する関数。門の掛からない完了は undefined。 */
-function completionGatedPlace(deps: McpDeps, task: Task): { workspace: TaskCheckoutPlace; record: RecordCompletion } | undefined {
+function completionGatedPlace(deps: McpDeps, task: Task, declaration: CompletionDeclaration): { workspace: TaskCheckoutPlace; record: RecordCompletion } | undefined {
   if (!completionTreeGateApplies(task)) return undefined;
   // ADR 0424 決定1・2: worker に直せる失敗(拒否の domain error、読めない task の checkout)だけを拒む —— 名前の場所の側・写しの host・動いた
   // task/<id>・registry から消えた workspace・開いていない走る場所は直せないので、runner へ投げる
@@ -468,7 +471,7 @@ function completionGatedPlace(deps: McpDeps, task: Task): { workspace: TaskCheck
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
     const maintainers = () => maintainerNames(deps.agentAdmin?.list?.() ?? []);
-    return { workspace, record: gateWorkerCompletion(deps.db, workspace, task, attributedActorId(deps, task), () => deps.clock.now(), maintainers) };
+    return { workspace, record: gateWorkerCompletion(deps.db, workspace, task, attributedActorId(deps, task), () => deps.clock.now(), maintainers, declaration) };
   } catch (err) {
     if (workspace && err instanceof WorkerTreeGitTimeoutError) throw forceReclaimOnWorkerTreeTimeout(deps, task, workspace, err);
     // worker の repo が読めないのは worker が直せる —— 拒んで session を続ける(読めない checkout の文は pose_probe と同じ形)。view の
@@ -1006,22 +1009,36 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   );
 
   if (!withheld.includes("complete_task")) {
-    const work = attributedTaskId !== null && getTask(deps.db, attributedTaskId)?.type === "work";
+    const attributed = attributedTaskId === null ? undefined : getTask(deps.db, attributedTaskId);
+    const work = attributed?.type === "work";
+    // ADR 0453 決定4: 欄は spawn で記録した registry の commit の宣言。git を読むので、面を読む要求と complete_task の要求でだけ引く
+    const readsFields = [body].flat().some((message) => {
+      const { method, params } = (message ?? {}) as { method?: unknown; params?: { name?: unknown } };
+      return method === "tools/list" || (method === "tools/call" && params?.name === "complete_task");
+    });
+    const read = tryRead("treeContextFields", (): CompletionDeclaration => (work && readsFields ? completionDeclarationOf(deps, attributed) : { fields: TREE_CONTEXT_FIELDS }));
+    const requiredFields = read.ok ? ` with ${read.value.fields.filter(({ required }) => required).map(({ name }) => name).join(", ")}` : "";
+    // ADR 0442 決定3: 読めなかった失敗は runner の中で投げ、session を回収させる
+    const declaration = () => {
+      if (!read.ok) throw read.reason;
+      return read.value;
+    };
     registerFinalVerb(
       "complete_task",
       {
         description:
           "Complete the current task. Write the result against the completion criteria, or your findings or judgment, in completion_report. " +
           (work
-            ? "Work tasks also require tree_context with verification and a committed work tree. " +
+            ? `Work tasks also require tree_context${requiredFields} and a committed work tree. ` +
               "Include only context that cannot be reconstructed from git, the decision log or the completion criteria. "
             : "") +
           "Do not describe landing state (push / PR / merge) in these records. The board lands the branch after you complete. " +
           BOARD_WRITE_LANGUAGE_RULE,
-        // ADR 0453 決定2: 足りない値は完了の検査で名指しする。
+        // ADR 0453 決定2: 足りない値は完了の検査で名指しする。欄を読めなければどの欄も受け、呼び出しを runner に届ける
         inputSchema: {
           completion_report: z.string().optional(),
-          ...(work && { tree_context: treeContextInputSchema }),
+          ...(work && { tree_context: read.ok ? treeContextInputSchema(read.value.fields) : z.record(z.string(), z.string()).optional() }),
+          ...((!read.ok || read.value.prBody) && { pr_body: prBodyInputSchema }),
         },
       },
       (input) => {
@@ -1035,11 +1052,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           (task) => (actorId, now) => {
             if (gated) return gated.record(input, now);
             // 門の掛からない完了 —— work 以外の task と、走る場所の解決の口が無い盤面
-            const { id, status } = completeTask(deps.db, task, input, actorId, now, "worker");
+            const { fields, prBody } = declaration();
+            const { id, status } = completeTask(deps.db, task, input, actorId, now, "worker", fields, prBody && "optional");
             return { id, status };
           },
           (task) => {
-            gated = completionGatedPlace(deps, task);
+            gated = completionGatedPlace(deps, task, declaration());
             return gated?.workspace;
           },
         ];

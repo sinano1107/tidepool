@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { checkoutRootReads, permissionConfig } from "../src/codex-worker.js";
+import { TREE_CONTEXT_FIELDS } from "../src/completion-records.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
 import { judgedTip, judgeSpawnLine } from "../src/instruction-stop.js";
@@ -1079,7 +1080,7 @@ it("今の fork 元へ積み直した tip の task の差分の始点は今の f
   git(named.path, "switch", "--quiet", "main");
 
   expect(taskDiff(db, named, getTask(db, child.id)!, () => NOW, tip)).toEqual({ forkSource: advanced, start: advanced });
-  finishTask(db, getTask(db, child.id)!, { ...assertCompletable(db, getTask(db, child.id)!, WORK_COMPLETION), fork_source: advanced, recorded_tip: tip }, "worker", NOW, "worker");
+  finishTask(db, getTask(db, child.id)!, { ...assertCompletable(db, getTask(db, child.id)!, WORK_COMPLETION, TREE_CONTEXT_FIELDS), fork_source: advanced, recorded_tip: tip }, "worker", NOW, "worker");
   // 親のブランチへ戻す —— 今の fork 元は子自身を含む
   git(named.path, "update-ref", `refs/heads/task/${parent.id}`, tip);
   expect(taskDiff(db, named, getTask(db, child.id)!, () => NOW, tip)).toEqual({ forkSource: advanced, start: advanced });

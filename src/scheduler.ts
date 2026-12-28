@@ -59,6 +59,7 @@ import {
   canonicalHarness,
   type Harness,
   isUnresolvableAgentError,
+  prBodyFormFor,
   type RegistryAvailabilityCheck,
 } from "./registry.js";
 import { registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
@@ -799,7 +800,7 @@ export function startScheduler(deps: {
             workspacesBaseDir: base, area: containers.areaPath, now: () => clock.now(), resolveRegistered: resolveWorkspace, defaultWorkspaceName: workspace?.name,
             // ADR 0448 決定7 / ADR 0497 決定4: 初回に無いものを見つけたら、修理前の版に新しい task branch を固定しない。本文は線の後で読む。
             checkBeforeFixing: picked.type !== "review" && !inInterviewRoomTree(db, picked) && listAgents
-              ? (checkout) => assertCheckoutInjectionSkills(checkout, canonicalHarness(setting.provider), listAgents().find((candidate) => candidate.name === agent) ?? {})
+              ? (checkout) => assertCheckoutInjectionSkills(checkout, canonicalHarness(setting.provider), { ...listAgents().find((candidate) => candidate.name === agent), prBody: prBodyFormFor(picked, place) })
               : undefined,
           });
         } catch (err) {
