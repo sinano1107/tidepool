@@ -1,9 +1,10 @@
 import { existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { latestEventOfTask } from "../src/events.js";
 import { recordInstructionTrust } from "../src/instruction-stop.js";
 import { bootClaudeOn, callAsTask, checkoutOf, claudeSpawnOf, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, questions, servedQuarantineQuestion, type Tidepool, WORK_COMPLETION } from "./harness.js";
-import { conflictedResolver, type ResolverSides, resolveConflict } from "./resolver-fixture.js";
+import { approveOurInstructions, conflictedResolver, type ResolverSides, resolveConflict } from "./resolver-fixture.js";
 
 // ADR 0531 決定1: scheduler と Claude の起動は、解き手の checkout を盤面がそこに開いた tree(merge の結果)で判じる。tree の出所と、節を落とす処理が
 // それをどう読むかは tests/resolver-opened-tree.test.ts が述べる —— ここは盤面の境界に現れる起動と失敗だけ。
@@ -22,9 +23,9 @@ const SETTINGS = '{"env":{"FOO":"bar"}}\n';
 const skill = (name: string) => `---\nname: ${name}\ndescription: d\n---\nBody.\n`;
 
 /** 実物の Claude adapter の盤面で、conflict した解き手を拾わせる。`before` は拾う前の仕込み。 */
-async function pickedUpResolver(name: string, sides: ResolverSides, before: (board: Tidepool, ws: { name: string; path: string }, resolver: { id: string; parent_id: string | null }) => void = () => {}) {
+async function pickedUpResolver(name: string, sides: ResolverSides, before: (board: Tidepool, ws: { name: string; path: string }, resolver: { id: string; parent_id: string | null }) => void = () => {}, registryFiles?: Record<string, string>) {
   const ws = await makeWorkspace(name);
-  const booted = await bootClaudeOn(ws);
+  const booted = await bootClaudeOn(ws, { registryFiles });
   t = booted.t;
   const resolver = conflictedResolver(t.db, ws, t.clock.now(), sides);
   before(t, ws, resolver);
@@ -102,4 +103,48 @@ it("merge で初めて入った隠せない .claude は解き手の task の失�
 
   expect(purpose).toContain("the merge result the board opened in the task checkout has .claude as a symlink");
   expect(purpose).not.toContain(`task/${s.resolver.id}`);
+});
+
+// ADR 0536 決定5: どの版が届くかは tests/resolver-delivered-skills.test.ts が述べる —— ここは prompt と記録
+const INJECTED_SKILL = ".tidepool/skills/guide/SKILL.md";
+const rule = (side: string) => skill("guide").replace("Body.", `${side} rule.`);
+
+/** guide を注入の列に持つ agent で解き手を拾わせ、起動した session の system prompt と spawn の記録を返す。 */
+async function injectedResolver(name: string, sides: ResolverSides) {
+  const s = await pickedUpResolver(
+    name,
+    sides,
+    ({ db }, ws, resolver) => approveOurInstructions(db, ws, resolver, Object.keys(sides.ours ?? {})),
+    { "agents/deckhand.md": "---\nversion: 1\nauthority: standard\ndescription: d\nprovider: anthropic\nskills: ['@workspace']\ninject_skills: [guide]\n---\nDeckhand body.\n" },
+  );
+  await vi.waitFor(() => expect(s.spawn()).toBeDefined());
+  const { args } = s.spawn()!;
+  return {
+    system: readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8"),
+    spawned: latestEventOfTask(s.t.db, s.resolver.id, "worker_spawned")!.payload,
+  };
+}
+
+it("conflict した skill を書く先の側の版から届けた spawn は、代えた skill を記録に残し、代えた path と版を prompt の1文で知らせる", async () => {
+  const { system, spawned } = await injectedResolver("resolver-spawn-conflicted-skill", {
+    base: { [INJECTED_SKILL]: rule("Base") },
+    ours: { [INJECTED_SKILL]: rule("Our") },
+    theirs: { [INJECTED_SKILL]: rule("Their") },
+  });
+
+  expect(system).toContain("Our rule.");
+  expect(system).not.toContain("<<<<<<<");
+  expect(system).toContain('The board gave you the text of ".tidepool/skills/guide" from your own task branch as it was before the merge in your checkout began, because that merge left conflicts there.');
+  expect(spawned.write_target_instructions).toEqual([{ skill: "guide", path: ".tidepool/skills/guide" }]);
+});
+
+it("skill が conflict していない解き手の spawn は、merge の結果の版を届け、記録の欄も prompt の文も持たない", async () => {
+  const { system, spawned } = await injectedResolver("resolver-spawn-merged-skill", {
+    base: { [INJECTED_SKILL]: rule("Base") },
+    theirs: { [INJECTED_SKILL]: rule("Their") },
+  });
+
+  expect(system).toContain("Their rule.");
+  expect(system).not.toContain("before the merge in your checkout began");
+  expect(spawned).not.toHaveProperty("write_target_instructions");
 });

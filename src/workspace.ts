@@ -229,7 +229,7 @@ import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, isHumanOnlyPath, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, ownSkillNameOverlaps, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, ownSkillNameOverlaps, SKILL_NAME_PLACES, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
 import { isSettled, unsettledSql } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -790,7 +790,8 @@ async function inThrowawayCheckout<T>({ path, remove }: ThrowawayCheckout, use: 
 export const withProtectedTipCheckout = <T>(named: WorkspaceConfig, area: string, use: (path: string) => Promise<T>): Promise<T> =>
   inThrowawayCheckout(openThrowawayCheckout(named, area, exactProtectedBranchRef(named)), use);
 
-/** ADR 0448 決定8: 再実行で受験者自身の branch が進んでも、注入は出題の head から読む。 */
+/** ADR 0448 決定8: 再実行で受験者自身の branch が進んでも、注入は出題の head から読む。
+ *  ADR 0536 決定1: 解き手の merge で conflict した skill は、書く先の側の版から届ける。 */
 export function spawnSkillInjection(
   db: Db,
   place: RunPlace,
@@ -800,6 +801,11 @@ export function spawnSkillInjection(
   definition: Parameters<typeof checkoutSkillInjection>[2],
   makeCopyDir?: () => string,
 ) {
+  const side = definition.injectSkills?.length || definition.unlockSkills?.length ? conflictedWriteTarget(db, place, task.id) : undefined;
+  if (side?.conflicted.some((path) => SKILL_NAME_PLACES.some((dir) => path.startsWith(`${dir}/`)))) {
+    return inspectSkillCheckout(place.namedPlace!, area, side.head, (checkout) =>
+      checkoutSkillInjection(place.path, harness, definition, makeCopyDir, { checkout, conflicted: side.conflicted }));
+  }
   const inject = (checkout: string) => checkoutSkillInjection(checkout, harness, definition, makeCopyDir);
   if (task.interview_target_id === null || (!definition.injectSkills?.length && !definition.unlockSkills?.length && !skillReferenceNames(definition.systemPrompt).length)) {
     return inject(place.path);
@@ -1119,6 +1125,14 @@ export function openedCheckoutTree(db: Db, named: WorkspaceConfig, taskId: strin
   const values = resolverValuesOf(db, taskId);
   if (!values || isAncestor(named, values.counterpart, head)) return { tree: head, conflicted: [] };
   return resolverMergeTree(named.path, { target: head, counterpart: values.counterpart });
+}
+
+/** ADR 0536 決定1: 盤面が始めた merge が conflict している解き手の checkout の、書く先の側の版(HEAD の commit)と conflict した path。ほかは undefined。 */
+export function conflictedWriteTarget(db: Db, place: RunPlace, taskId: string): { head: string; conflicted: string[] } | undefined {
+  if (!resolverValuesOf(db, taskId)) return undefined;
+  const head = gitWithoutHistoryOverrides(place.path, "rev-parse", "--verify", "HEAD^{commit}");
+  const { conflicted } = openedCheckoutTree(db, place.namedPlace!, taskId, head);
+  return conflicted.length > 0 ? { head, conflicted } : undefined;
 }
 
 /** 完了の門が拒む entry の判定(`refusedEntries`)の答え: 判じた fork 元と判定、門の順の最初の当たり。当たりが無ければ始点が取れていて、
