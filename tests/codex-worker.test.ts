@@ -112,10 +112,10 @@ const CLI_VERSION = "codex-cli 0.147.0";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false, definition = "skills: []\n---\nCodex worker.", auditorName?: string) {
+async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false, definition = "skills: []\n---\nCodex worker.", auditorName?: string, entry: object = {}) {
   const registryDir = await makeRegistry({
     "agents/codex-agent.md": `---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\n${definition}`,
-    "workspaces.yaml": `${workspace.name}:\n  path: ${JSON.stringify(workspace.path)}\n`,
+    "workspaces.yaml": JSON.stringify({ [workspace.name]: { path: workspace.path, ...entry } }),
   });
   const proc = recordingSpawn();
   const codexHome = await tempDir("codex-board-home-");
@@ -144,6 +144,15 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
   });
   return proc;
 }
+
+it("Codex does not start in a workspace whose registry entry declares invalid tree-context fields, and the pair is held (ADR 0453 decision 5)", async () => {
+  const workspace = await makeWorkspace("invalid-codex-declaration");
+  const proc = await bootCodexOn(workspace, false, undefined, undefined, { tree_context: [] });
+  await registerWork(t, "held by the declaration");
+
+  await vi.waitFor(async () => expect((await questions(t)).filter((q) => q.question_quarantine_kind === "workspaceDeclaration")).toHaveLength(1));
+  expect(proc.calls).toHaveLength(0);
+}, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("Codex receives the resolver handoff in its user turn and enabled verbs", async () => {
   const workspace = await makeWorkspace("resolver-codex-prompt");

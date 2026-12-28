@@ -1,6 +1,6 @@
 import { type BoardCallAnswer, recordedAnswer } from "./board-call-usage.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
-import type { CompletionInput } from "./completion-records.js";
+import type { CompletionInput, TreeContextDeclaration } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { DeliveredIssue } from "./issue-trust.js";
 import { checkCompletionRecords, type Task } from "./tasks.js";
@@ -55,9 +55,9 @@ export interface DraftClient {
    *  caller at each use — steers only the connective prose the model adds,
    *  never the fragments carried over from the dump. */
   draftTask(dump: string, language: string, context?: ChildDraftContext): Promise<BoardCallAnswer<TaskDraft>>;
-  /** The completion records a human's dump covers: the completion report and the default tree-context fields, every one optional
-   *  — a field the dump does not cover is omitted, never invented. */
-  draftCompletion(dump: string, language: string): Promise<BoardCallAnswer<CompletionInput>>;
+  /** The completion records a human's dump covers: the completion report and the task's declared tree-context fields (ADR 0453
+   *  決定4), every one optional — a field the dump does not cover is omitted, never invented. */
+  draftCompletion(dump: string, language: string, fields: readonly TreeContextDeclaration[]): Promise<BoardCallAnswer<CompletionInput>>;
   inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>>;
 }
 
@@ -84,15 +84,15 @@ export async function draftTask(
 export async function draftCompletion(
   db: Db,
   client: DraftClient,
-  { dump, language, task }: { dump: string; language: string; task: Task },
+  { dump, language, task, fields }: { dump: string; language: string; task: Task; fields: readonly TreeContextDeclaration[] },
   now: () => Date,
 ): Promise<CompletionInput & { missing: string[] }> {
   let draft: CompletionInput;
   try {
-    draft = await recordedAnswer(db, "completion_draft", now, client.draftCompletion(dump, language));
+    draft = await recordedAnswer(db, "completion_draft", now, client.draftCompletion(dump, language, fields));
   } catch (err) {
     quarantineBoardCallRefusal(db, err, "completion_draft", task.id, now());
     throw err;
   }
-  return { ...draft, missing: checkCompletionRecords(db, task, draft).missing };
+  return { ...draft, missing: checkCompletionRecords(db, task, draft, fields).missing };
 }

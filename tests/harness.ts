@@ -287,6 +287,8 @@ export interface BootOptions {
    *  ADR 0009). Absent → every task runs against the single `workspace`
    *  above. */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
+  /** A workspace's entry in a recorded registry commit (ADR 0453 決定4). Absent → every task takes the default tree-context fields. */
+  workspaceEntryAt?: Parameters<typeof startServer>[0]["workspaceEntryAt"];
   /** Per-task-type absolute time limits (#9). */
   watchdog?: WatchdogConfig;
   /** 容器機構(ADR 0099 決定2)。boot 前にスクリプトしたいテストだけが渡す
@@ -475,6 +477,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     transcripts,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
+    workspaceEntryAt: options.workspaceEntryAt,
     verbRegistryReads: options.verbRegistryReads,
     // 面接室(ADR 0273 決定1)は盤面の家の下に作る —— テストがホームの既定の基点に書かない
     workspacesDir: join(dir, "workspaces"),
@@ -594,7 +597,7 @@ export function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
  *  adapter の start の前に撃つ。 */
 export async function bootClaudeOn(
   workspace: WorkspaceConfig,
-  options: Pick<BootOptions, "agentAdmin" | "registryAvailability" | "resolveWorkspace" | "taskExecutionCandidates" | "watchdog" | "workspaceAdmin"> & {
+  options: Pick<BootOptions, "agentAdmin" | "registryAvailability" | "resolveWorkspace" | "taskExecutionCandidates" | "watchdog" | "workspaceAdmin" | "workspaceEntryAt"> & {
     beforeStart?: (db: Db, taskId: string) => void;
     registryFiles?: Record<string, string>;
     /** the skill enumeration and bundled-set pings; by default both answer nothing */
@@ -616,6 +619,7 @@ export async function bootClaudeOn(
     registryAvailability: options.registryAvailability,
     resolveWorkspace: options.resolveWorkspace,
     workspaceAdmin: options.workspaceAdmin,
+    workspaceEntryAt: options.workspaceEntryAt,
     workerAdapter: (deps) => {
       const worker = new ClaudeCodeWorker({
         ...deps,

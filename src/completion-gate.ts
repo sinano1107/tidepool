@@ -1,5 +1,5 @@
 import { BOARD_ACTOR_ID } from "./actor-id.js";
-import type { CompletionInput } from "./completion-records.js";
+import type { CompletionInput, TreeContextDeclaration } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { displayWorktreePath } from "./git.js";
@@ -15,7 +15,7 @@ export type RecordCompletion = (input: CompletionInput, at: Date) => Pick<Task, 
 /** worker の完了の門(ADR 0539 決定2)。`acceptWorkerTip` が判じて `task/<id>` に書いた tip について、完了してよいかを続けて判じる。worker に直せる
  *  当たりは DomainError で拒み、ほかの失敗はそのまま投げる —— 拒否か回収かは呼び手が分ける(ADR 0424)。`maintainers` は指示の file に当たりが
  *  あるときだけ呼ぶ(ADR 0448 決定3)—— 当たらない完了を registry の読みの失敗で回収しない。呼ぶのは記録の transaction の外 —— 読みの失敗は
- *  session を回収するので、中で呼ぶと回収の書き込みが巻き戻る(ADR 0424 決定2)。 */
+ *  session を回収するので、中で呼ぶと回収の書き込みが巻き戻る(ADR 0424 決定2)。`fields` は spawn の時点の宣言(ADR 0453 決定4)、省略は既定。 */
 export function gateWorkerCompletion(
   db: Db,
   place: TaskCheckoutPlace,
@@ -23,6 +23,7 @@ export function gateWorkerCompletion(
   agent: string,
   now: () => Date,
   maintainers: () => ReadonlySet<string>,
+  fields?: readonly TreeContextDeclaration[],
 ): RecordCompletion {
   const { namedPlace } = place;
   const { tip, forkSource, judged, uncommitted } = acceptWorkerTip(db, place, task.id, now(), "completion_gate");
@@ -47,7 +48,7 @@ export function gateWorkerCompletion(
   const instructions = inInterviewRoomTree(db, task) ? undefined : judgeOwnInstructionChanges(db, namedPlace, task, agent, judged, maintainers);
   return (input, at) => {
     // ADR 0457 決定2: 門が判じた fork 元を完了の記録に凍らせる
-    const records = { ...assertCompletable(db, task, input), fork_source: forkSource, ...(needsReview && { resolution_review: true as const }) };
+    const records = { ...assertCompletable(db, task, input, fields), fork_source: forkSource, ...(needsReview && { resolution_review: true as const }) };
     if (instructions && instructions.untrusted.length > 0) {
       // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)。
       // ADR 0466 決定1・2: 完了を出した記録は受け取ったここで書く。ADR 0478 決定5: 記録の tip は載せない(答えの時点の値を書く)

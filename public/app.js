@@ -21,7 +21,6 @@ var TidepoolRules = (() => {
   var webui_rules_exports = {};
   __export(webui_rules_exports, {
     EFFORT_LEVELS: () => EFFORT_LEVELS,
-    TREE_CONTEXT_FIELDS: () => TREE_CONTEXT_FIELDS,
     assigneesThatCanTake: () => assigneesThatCanTake,
     copiedOriginalLanguage: () => copiedOriginalLanguage,
     hasWorkspaceField: () => hasWorkspaceField,
@@ -60,15 +59,6 @@ var TidepoolRules = (() => {
   var whyBlank = (value) => normalizeText(value) === "" ? "must not be blank" : void 0;
 
   // src/completion-records.ts
-  var TREE_CONTEXT_FIELDS = [
-    { name: "verification", title: "Verification", guide: "What you checked, how, against which commit, what you did not check, and your confidence.", required: true },
-    { name: "dead_ends", title: "Dead ends", guide: "What you tried and discarded, and why.", required: false },
-    { name: "assumptions", title: "Assumptions", guide: "Distinguish facts you verified from assumptions and guesses.", required: false },
-    { name: "constraints", title: "Constraints", guide: "Constraints you found that matter to this task tree.", required: false },
-    { name: "implicit_decisions", title: "Implicit decisions", guide: "Choices that matter to later work. Reference decisions already in the decision log.", required: false },
-    { name: "known_issues", title: "Known issues", guide: "Issues that require no action but could mislead later work. Include the locations of deliverables outside the diff.", required: false },
-    { name: "non_goals", title: "Non-goals", guide: "What you intentionally left out.", required: false }
-  ];
   function renderTreeContext(fields) {
     return fields?.map(({ title, text }) => `## ${title}
 
@@ -1696,6 +1686,20 @@ function FreeEntryAllowlistInput({
     }
   )), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", disabled: !!TidepoolRules.whyBlank(free), onClick: addFree }, "Add")));
 }
+function treeContextRows(declared) {
+  if (!Array.isArray(declared)) return [];
+  return declared.map((field) => ({
+    name: String(field?.name ?? ""),
+    title: String(field?.title ?? ""),
+    required: field?.required === true,
+    guide: String(field?.guide ?? "")
+  }));
+}
+function TreeContextFieldsInput({ rows, onChange }) {
+  const { Button, Checkbox, Input } = window.TidepoolDesignSystem_8a0ead;
+  const change = (at, patch) => onChange(rows.map((row, i) => i === at ? { ...row, ...patch } : row));
+  return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em" } }, "Tree context fields"), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "What a work task here writes for the rest of its tree when it completes, in this order. At least one field must be required. With no field listed, the board's seven default fields apply."), rows.map((row, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "flex", flexDirection: "column", gap: 6, paddingBottom: 8, borderBottom: "1px dashed var(--border-hairline)" } }, /* @__PURE__ */ React.createElement(Input, { label: `Field ${i + 1} name`, mono: true, value: row.name, onChange: (e) => change(i, { name: e.target.value }), placeholder: "lower-case letters, digits and underscores" }), /* @__PURE__ */ React.createElement(Input, { label: `Field ${i + 1} title`, value: row.title, onChange: (e) => change(i, { title: e.target.value }), placeholder: "the heading readers see" }), /* @__PURE__ */ React.createElement(Input, { label: `Field ${i + 1} guide`, multiline: true, rows: 2, value: row.guide, onChange: (e) => change(i, { guide: e.target.value }), placeholder: "what the writer is told to put here" }), /* @__PURE__ */ React.createElement(Checkbox, { label: "required", checked: row.required, onChange: () => change(i, { required: !row.required }) }), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => onChange(rows.filter((_, at) => at !== i)) }, "Remove field ", i + 1))), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onChange([...rows, { name: "", title: "", required: false, guide: "" }]) }, "Add a field"));
+}
 function PublishWorkspace({ ws, say, onPublished }) {
   const { Button, Input } = window.TidepoolDesignSystem_8a0ead;
   const [repo, setRepo] = React.useState("");
@@ -1726,7 +1730,7 @@ const workspaceProtectionCaptions = {
   unreadable_registry_origin: "the registry clone's origin could not be read \u2014 protection stays on"
 };
 function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
-  const { Card, FieldRow, Input, Switch, Tag } = window.TidepoolDesignSystem_8a0ead;
+  const { Button, Card, FieldRow, Input, Switch, Tag } = window.TidepoolDesignSystem_8a0ead;
   const publishable = !ws.repo;
   const sharesRegistryRepo = ws.protectionReason === "registry_repository";
   const id = `workspace:${ws.name}`;
@@ -1739,11 +1743,12 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
   const [originalMergePaths, setOriginalMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   const [originalInstructionPaths, setOriginalInstructionPaths] = React.useState(ws.instruction_paths ?? []);
+  const [treeContext, setTreeContext] = React.useState(null);
   const [headRepo, setHeadRepo] = React.useState(ws.head_repo ?? "");
   const [headRepoTouched, setHeadRepoTouched] = React.useState(false);
   const sendHeadRepo = headRepo.trim() !== (ws.head_repo ?? "") || headRepoTouched && headRepo.trim() !== "";
   const origin = ws.repo ?? ws.path;
-  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || sendHeadRepo;
+  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || treeContext !== null || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => {
     edit.close();
@@ -1758,6 +1763,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
     setOriginalMergePaths(ws.human_merge_paths ?? []);
     setInstructionPaths(ws.instruction_paths ?? []);
     setOriginalInstructionPaths(ws.instruction_paths ?? []);
+    setTreeContext(null);
     setHeadRepo(ws.head_repo ?? "");
     setHeadRepoTouched(false);
   });
@@ -1774,6 +1780,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       body.instruction_paths = instructionPaths;
       body.expected_instruction_paths = originalInstructionPaths;
     }
+    if (treeContext !== null) body.tree_context = treeContext.length > 0 ? treeContext : null;
     if (sendHeadRepo) body.head_repo = headRepo.trim();
     submit(async (confirm) => {
       await api(`/api/workspaces/${encodeURIComponent(ws.name)}`, { ...body, ...confirm }, "PATCH");
@@ -1828,6 +1835,14 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       tags: ws.instruction_paths ?? [],
       unsetLabel: "built-in instruction files only"
     }
+  ), /* @__PURE__ */ React.createElement(
+    FieldRow,
+    {
+      label: "tree context fields",
+      kind: treeContextRows(ws.tree_context).length ? "tags" : "unset",
+      tags: treeContextRows(ws.tree_context).map(({ name, required }) => required ? `${name} (required)` : name),
+      unsetLabel: ws.tree_context === void 0 ? "the board's default fields" : "the declaration in the registry lists no field"
+    }
   ), ws.repo && /* @__PURE__ */ React.createElement(
     FieldRow,
     {
@@ -1879,7 +1894,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       description: "Repository-relative globs for more files agents read as instructions in this workspace. Name any leading dot explicitly. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save).",
       placeholder: 'path glob \u2014 e.g. "docs/agents/**"'
     }
-  ), ws.repo && /* @__PURE__ */ React.createElement(
+  ), /* @__PURE__ */ React.createElement(TreeContextFieldsInput, { rows: treeContext ?? treeContextRows(ws.tree_context), onChange: setTreeContext }), ws.tree_context !== void 0 && /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setTreeContext([]) }, "Use the default tree context fields"), ws.repo && /* @__PURE__ */ React.createElement(
     Input,
     {
       label: "Head repo",
@@ -4472,6 +4487,8 @@ const stoppedResourceText = (waited) => {
       return `${waited.harness} is stopped in workspace ${waited.workspace}`;
     case "skillInjection":
       return `agent ${waited.agent} is stopped in workspace ${waited.workspace} (missing skills)`;
+    case "workspaceDeclaration":
+      return `agent ${waited.agent} is stopped in workspace ${waited.workspace} (invalid registry entry)`;
     case "workerAllotment":
       return `its session reached the board's limit on ${ALLOTMENT_COPY[waited.resource]}`;
     case "ghVersion":
@@ -5264,10 +5281,6 @@ function StopTaskDialog({ task, onStopped, onClose, say }) {
   };
   return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)" } }, "Stop session"), /* @__PURE__ */ React.createElement("p", null, 'Stop "', task.title, '" now. Choose retry or abandon in the question that follows.'), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(Input, { label: "Reason (optional)", error: reasonError, multiline: true, rows: 2, value: reason, onChange: (e) => setReason(e.target.value) }), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || !!reasonError, onClick: submit }, "Stop this session"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Keep running")));
 }
-const HUMAN_COMPLETION_FIELDS = [
-  { name: "completion_report", title: "Completion report", required: true },
-  ...TidepoolRules.TREE_CONTEXT_FIELDS
-];
 function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
   const { Button, Card, Checkbox, Input, Select } = window.TidepoolDesignSystem_8a0ead;
   const [dump, setDump] = React.useState("");
@@ -5288,6 +5301,11 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
   });
   const showReviewControls = review.flag || review.designation;
   const requiresRecords = task.type === "work" && task.has_task_branch;
+  const treeContextFields = task.tree_context_fields ?? [];
+  const completionFields = [
+    { name: "completion_report", title: "Completion report", required: true, guide: void 0 },
+    ...treeContextFields
+  ];
   React.useEffect(() => {
     if (!showReviewControls) return;
     api("GET /api/registry/candidates").then(setCandidates).catch(() => {
@@ -5299,7 +5317,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
     setDrafting(true);
     try {
       const d = await api("POST /api/tasks/:id/complete/draft", { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
-      const drafted = Object.fromEntries(HUMAN_COMPLETION_FIELDS.map(({ name }) => [name, name === "completion_report" ? d.completion_report : d.tree_context?.[name]]).filter(([, value]) => value));
+      const drafted = Object.fromEntries(completionFields.map(({ name }) => [name, name === "completion_report" ? d.completion_report : d.tree_context?.[name]]).filter(([, value]) => value));
       setFields((current) => ({ ...current, ...drafted }));
       setMissing(d.missing);
     } catch (err) {
@@ -5312,7 +5330,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
     setRefusal(null);
     try {
       const completion_report = TidepoolRules.normalizeText(fields.completion_report ?? "");
-      const tree_context = Object.fromEntries(TidepoolRules.TREE_CONTEXT_FIELDS.map(({ name }) => [name, TidepoolRules.normalizeText(fields[name] ?? "")]).filter(([, value]) => value));
+      const tree_context = Object.fromEntries(treeContextFields.map(({ name }) => [name, TidepoolRules.normalizeText(fields[name] ?? "")]).filter(([, value]) => value));
       const body = {
         ...completion_report && { completion_report },
         ...Object.keys(tree_context).length > 0 && { tree_context },
@@ -5332,7 +5350,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
   };
   return (
     // DS の Dialog は高さを縛らないので、この面自身が巻き取る。
-    /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", maxHeight: "70vh", overflowY: "auto" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Complete task"), (requiresRecords || task.blocking) && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, requiresRecords ? /* @__PURE__ */ React.createElement(React.Fragment, null, '"', task.title, '" has a task branch \u2014 the completion report and verification are required') : /* @__PURE__ */ React.createElement(React.Fragment, null, '"', task.title, '" blocks ', task.blocking, " \u2014 these records are available to the parent when it resumes")), task.workbench && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, "Completing deletes the workbench at ", task.workbench, ", including ignored files."), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14, marginBottom: 14 } }, /* @__PURE__ */ React.createElement(
+    /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", maxHeight: "70vh", overflowY: "auto" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Complete task"), (requiresRecords || task.blocking) && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, requiresRecords ? /* @__PURE__ */ React.createElement(React.Fragment, null, '"', task.title, '" has a task branch \u2014 these are required: ', completionFields.filter(({ required }) => required).map(({ title }) => title).join(", ")) : /* @__PURE__ */ React.createElement(React.Fragment, null, '"', task.title, '" blocks ', task.blocking, " \u2014 these records are available to the parent when it resumes")), task.workbench && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, "Completing deletes the workbench at ", task.workbench, ", including ignored files."), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14, marginBottom: 14 } }, /* @__PURE__ */ React.createElement(
       Input,
       {
         label: "How did it go?",
@@ -5342,16 +5360,17 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
         onChange: (e) => setDump(e.target.value),
         placeholder: "Paste your notes to draft the completion fields"
       }
-    ), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, disabled: !!TidepoolRules.whyBlank(dump) || drafting, onClick: draft }, drafting ? "Drafting\u2026" : "Draft completion")), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, HUMAN_COMPLETION_FIELDS.map(({ name: field, title }) => /* @__PURE__ */ React.createElement("div", { key: field }, /* @__PURE__ */ React.createElement(
+    ), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, disabled: !!TidepoolRules.whyBlank(dump) || drafting, onClick: draft }, drafting ? "Drafting\u2026" : "Draft completion")), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, completionFields.map(({ name: field, title, guide }) => /* @__PURE__ */ React.createElement("div", { key: field }, /* @__PURE__ */ React.createElement(
       Input,
       {
         label: title,
         multiline: true,
         rows: 2,
+        placeholder: guide,
         value: fields[field] ?? "",
         onChange: (e) => setFields((f) => ({ ...f, [field]: e.target.value }))
       }
-    ), missing.includes(field) && !fields[field] && /* @__PURE__ */ React.createElement("span", { style: { display: "block", marginTop: 5, fontSize: "var(--text-xs)", color: "var(--sun-4)" } }, "\u26A0 the draft found nothing for this, and completing needs it"))), review.flag && /* @__PURE__ */ React.createElement(Checkbox, { label: "Send to review individually", checked: reviewFlag, onChange: () => setReviewFlag(!reviewFlag) }), review.designation && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(ReviewerPicker, { candidates, value: reviewBy, onChange: setReviewBy }), /* @__PURE__ */ React.createElement(Select, { label: "Review tier", options: tierOptions(tiers, "(reviewer's tier, then board default)"), value: reviewTier, onChange: (e) => setReviewTier(e.target.value) })), refusal && /* @__PURE__ */ React.createElement(TpRefusal, { text: refusal }), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || requiresRecords && HUMAN_COMPLETION_FIELDS.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? "")), onClick: submit }, "Done"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Not yet")))
+    ), missing.includes(field) && !fields[field] && /* @__PURE__ */ React.createElement("span", { style: { display: "block", marginTop: 5, fontSize: "var(--text-xs)", color: "var(--sun-4)" } }, "\u26A0 the draft found nothing for this, and completing needs it"))), review.flag && /* @__PURE__ */ React.createElement(Checkbox, { label: "Send to review individually", checked: reviewFlag, onChange: () => setReviewFlag(!reviewFlag) }), review.designation && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(ReviewerPicker, { candidates, value: reviewBy, onChange: setReviewBy }), /* @__PURE__ */ React.createElement(Select, { label: "Review tier", options: tierOptions(tiers, "(reviewer's tier, then board default)"), value: reviewTier, onChange: (e) => setReviewTier(e.target.value) })), refusal && /* @__PURE__ */ React.createElement(TpRefusal, { text: refusal }), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || requiresRecords && completionFields.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? "")), onClick: submit }, "Done"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Not yet")))
   );
 }
 function App() {

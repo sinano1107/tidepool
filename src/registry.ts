@@ -6,6 +6,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { isNonAgentActorId } from "./actor-id.js";
 import { withDefinitions } from "./board-terms.js";
+import { TREE_CONTEXT_FIELDS, type TreeContextDeclaration } from "./completion-records.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import { everyRef, git, gitAnswers, gitBytesWithInput, readingRefs, splitCatFileBatch } from "./git.js";
@@ -25,6 +26,7 @@ import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { whyInvalidRegistryName } from "./registry-name.js";
 import { carriesCredential, RepoCredentialError, repositoryLabel } from "./repo-access.js";
+import { whyBlank } from "./required-text.js";
 import { findSkillAllowlistError, skillReferenceNames, whyInvalidSkillAllowlist } from "./skill-allowlist.js";
 import { tryRead, tryReadAsync } from "./unattended-failure.js";
 
@@ -440,6 +442,9 @@ const workspaceEntrySchema = z.object({
   human_merge_paths: z.array(z.string()).optional(),
   /** ADR 0448 決定2: repository-relative globs adding to the instruction files, for this workspace only. */
   instruction_paths: z.array(z.string()).optional(),
+  /** ADR 0453 決定5: this workspace's tree-context fields, as written. Read them through `declaredTreeContext`: an invalid value stops
+   *  the workspace's pairs, not the registry read. */
+  tree_context: z.unknown().optional(),
 });
 
 /** A workspace entry in `workspaces.yaml`: where tasks run (name → path on
@@ -633,6 +638,52 @@ export function assertValidAllowedDomains(domains: string[]): void {
       throw new InvalidAllowedDomainError(entry, "expected a domain name");
     }
   }
+}
+
+/** A workspace's `tree_context` declares no usable fields (ADR 0453 決定5). The write doors refuse it; found on read, it stops the
+ *  workspace's (agent, workspace) pairs (`stopInvalidDeclaration`). */
+export class InvalidTreeContextError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
+  constructor(reason: string) {
+    super(`invalid tree_context: ${reason}`);
+    this.name = "InvalidTreeContextError";
+  }
+}
+
+/** The shape alone, shared with the write doors; `declaredTreeContext` checks the rest. */
+export const treeContextDeclarationSchema = z.array(
+  z.strictObject({ name: z.string(), title: z.string(), required: z.boolean(), guide: z.string() }),
+);
+
+/** Names that would collide: with the completion report in the list of missing records, and with what every object inherits. */
+const RESERVED_TREE_CONTEXT_NAMES = ["completion_report", "constructor"];
+
+/** Why a workspace entry's `tree_context` cannot be used, or undefined when it can —— an absent one can (ADR 0453 決定5). */
+export function whyInvalidTreeContext(declared: unknown): string | undefined {
+  if (declared === undefined) return undefined;
+  const parsed = treeContextDeclarationSchema.safeParse(declared);
+  if (!parsed.success) return parsed.error.issues.map(({ path, message }) => (path.length > 0 ? `${path.join(".")}: ${message}` : message)).join("; ");
+  const fields = parsed.data;
+  if (fields.length === 0) return "the list is empty; remove tree_context to use the default fields";
+  const names = new Set<string>();
+  for (const { name, title, guide } of fields) {
+    const quoted = JSON.stringify(name);
+    if (!/^[a-z][a-z0-9_]*$/.test(name)) return `${quoted} is not a field name; use lower-case letters, digits and underscores, starting with a letter`;
+    if (RESERVED_TREE_CONTEXT_NAMES.includes(name)) return `${quoted} is reserved`;
+    if (names.has(name)) return `the name ${quoted} is used twice`;
+    names.add(name);
+    if (whyBlank(title)) return `the title of ${quoted} is blank`;
+    if (/[\r\n]/.test(title)) return `the title of ${quoted} has more than one line`;
+    if (whyBlank(guide)) return `the guide of ${quoted} is blank`;
+  }
+  return fields.some(({ required }) => required) ? undefined : "no field is required; set required: true on at least one";
+}
+
+/** The fields a workspace entry's `tree_context` declares; the seven defaults when it declares none (ADR 0453 決定3・5). */
+export function declaredTreeContext(declared: unknown): readonly TreeContextDeclaration[] {
+  const invalid = whyInvalidTreeContext(declared);
+  if (invalid !== undefined) throw new InvalidTreeContextError(invalid);
+  return (declared as TreeContextDeclaration[] | undefined) ?? TREE_CONTEXT_FIELDS;
 }
 
 const agentFrontmatterSchema = z.looseObject({
@@ -1045,6 +1096,12 @@ export function assertValidAuthorityProfileName(registry: Registry, name: string
  *  here — the guarantee lives in one place. */
 export function ownEntry<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/** One workspace's entry in the registry commit a session or a `start_work` recorded (ADR 0453 決定4). Undefined when that commit names no
+ *  such workspace. */
+export function workspaceEntryAt(dir: string, commit: string, name: string): WorkspaceEntry | undefined {
+  return ownEntry(workspacesSchema.parse(parseYaml(git(dir, "show", `${commit}:workspaces.yaml`))), name);
 }
 
 /** Load the registry from its declared committed source (ADR 0020 / ADR 0052)

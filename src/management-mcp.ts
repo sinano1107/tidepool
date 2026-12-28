@@ -73,7 +73,7 @@ import {
   readMetaReviewStatus,
 } from "./meta-review.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import { authorityProfileSchema, isBuiltInAgentName } from "./registry.js";
+import { authorityProfileSchema, isBuiltInAgentName, treeContextDeclarationSchema } from "./registry.js";
 import { registryDoorRefusalOf } from "./registry-door-refusal.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, type ReadPosition, readNext } from "./response-budget.js";
@@ -266,6 +266,7 @@ const WAITING_ON_DESCRIPTION =
   "A `question` entry is an open question about something the board stopped, and goes away once that question (`question_id`) closes. `quarantine` says what is stopped: " +
   "`workspace` a workspace this task uses, or an interview room it opens, named by the id of its Interview; `agent` the agent that would run it; " +
   "`workspaceContainment` a Harness (`harness`) in `workspace`; `skillInjection` this `agent` in this `workspace`, because required skills are missing there; " +
+  "`workspaceDeclaration` this `agent` in this `workspace`, because the workspace's registry entry declares something invalid; " +
   "`workerAllotment` this task, because its own session reached the limit the board sets on `resource` for one session (not a provider's usage limit); " +
   "`ghVersion` every task that reads GitHub at pickup, because the board's gh is not the pinned version, and that question also closes by itself once a gh call succeeds. " +
   "A `workspace` or `workspaceContainment` entry can name a workspace other than the task's own: a workspace the board has not recorded a baseline for yet waits for those questions too. " +
@@ -342,7 +343,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
         "A completion_reported event is a completion the actor reported, with its completion report and tree context; task_completed only records " +
-        `that the task became done — the board writes it alone when a human lets through a completion it stopped. ${WAITING_ON_DESCRIPTION} ` +
+        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`tree_context_fields\`, on an unsettled task assigned to the human, lists the tree-context fields complete_task takes; it is null while the workspace's declaration in the registry is invalid. ${WAITING_ON_DESCRIPTION} ` +
         QUESTION_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },
@@ -469,6 +470,14 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
           .array(z.string())
           .optional()
           .describe("The instruction_paths you read before this edit; the update is refused if they changed since."),
+        tree_context: treeContextDeclarationSchema
+          .nullable()
+          .optional()
+          .describe(
+            "The tree-context fields a work task in this workspace writes when it completes, in the order they are shown: `name` (lower-case letters, digits and " +
+              "underscores, unique), `title` (its heading), `required`, and `guide` (what the writer is told to put there). At least one must be required. " +
+              "null removes the declaration, so the board's default fields apply.",
+          ),
       }),
     },
     async (input) => {
@@ -1101,7 +1110,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "complete_task",
     {
       description: withDefinitions("Complete a task assigned to the human. A task without a task branch can omit the completion report and tree context. A work task with a task branch " +
-        "requires completion_report and tree_context.verification, takes its workbench in and deletes the workbench. " +
+        "requires completion_report and every required field of get_task's tree_context_fields, takes its workbench in and deletes the workbench. " +
         "A root or risk-flag child with a task branch raises a completion review. Set review_flag on another child with a task branch to review it individually. " +
         "When a review will be raised, review_by names one reviewer per review (omitted: the board's default reviewer agent) and review_tier requests its tier. " +
         `${TASK_ACK_DESCRIPTION} A completion that kept the workbench also returns its notice.`, "tier", "reviewFlag", "riskFlag"),

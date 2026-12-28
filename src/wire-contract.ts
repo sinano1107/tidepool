@@ -6,7 +6,7 @@
  *  import してよいのは leaf の語彙だけ(ADR 0133 決定3)。動的セグメントはテンプレート形(`:id`)を
  *  キーにする。 */
 import type { Cause } from "./cause.js";
-import type { CompletionInput, InstructionFilesReverted, TreeContextField } from "./completion-records.js";
+import type { CompletionInput, InstructionFilesReverted, TreeContextDeclaration, TreeContextField } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
 
@@ -112,6 +112,7 @@ export type QuarantineSubject =
   | { quarantine: "agent"; agent: string }
   | { quarantine: "workspaceContainment"; harness: string; workspace: string }
   | { quarantine: "skillInjection"; agent: string; workspace: string }
+  | { quarantine: "workspaceDeclaration"; agent: string; workspace: string }
   | { quarantine: "workerAllotment"; resource: "memory" | "pids" | "disk" | "inodes" | "transcript" | "stderr" | "hook_ledger" | "subagent_ledger" | "tip" }
   | { quarantine: "ghVersion" };
 
@@ -458,6 +459,8 @@ export interface WireContract {
     /** ADR 0453 決定1: 完了の3つの記録。木の文脈は保存した欄名のまま、書かれた欄だけを宣言の順に持つ。 */
     completion_report: string | null;
     tree_context: TreeContextField[] | null;
+    /** ADR 0453 決定4: 人間担当の未決着の task(question を除く)だけ —— その完了が照らされる木の文脈の欄(宣言の順)。今の宣言が不正なら null。 */
+    tree_context_fields?: readonly TreeContextDeclaration[] | null;
     /** ADR 0466 決定9: 報告の後に盤面が戻した指示の file。task が完了した側で写す。 */
     instruction_files_reverted_by_board: InstructionFilesReverted | null;
     pr_body: string | null;
@@ -576,7 +579,7 @@ export interface WireContract {
     risk_flag?: boolean;
     review_flag?: boolean;
   };
-  /** 欄名の正本は src/completion-records.ts の TREE_CONTEXT_FIELDS。`missing` は完了が拒む欠けた名前。 */
+  /** 欄名は task の `tree_context_fields`。`missing` は完了が拒む欠けた名前。 */
   "POST /api/tasks/:id/complete/draft": CompletionInput & { missing: string[] };
   /** ADR 0485 決定3: 盤面が持つ checkout の file の一覧(lstat、`.git` の下は出さない)—— 上限で止まれば complete が偽。 */
   "GET /api/tasks/:id/held-checkout": { entries: Array<{ path: string; size: number; kind: "file" | "symlink" | "other" }>; complete: boolean };
@@ -609,6 +612,8 @@ export interface WireContract {
       head_repo?: string;
       human_merge_paths?: string[];
       instruction_paths?: string[];
+      /** workspaces.yaml に書かれたまま(ADR 0453 決定5)—— 手で書いた宣言は形が不正なこともある。 */
+      tree_context?: unknown;
     }>;
     /** 値集合の正本は src/workspace.ts の WorkspacesBaseDirSource(ADR 0082 決定1)。 */
     workspacesBaseDir: { path: string; source: "configured" | "default" };
