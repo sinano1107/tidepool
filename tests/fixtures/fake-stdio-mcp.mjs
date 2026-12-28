@@ -35,7 +35,10 @@ function receive(line) {
     send({ id, result: { tools: [{ name: "echo", inputSchema: { type: "object", "x-schema": true }, "x-tool": "kept" }] } });
   }
   if (method === "tools/call" && params.name === "slow") setTimeout(() => send({ id, result: { slow: true } }), params.arguments.ms);
-  else if (method === "tools/call" && params.name === "ask") {
+  else if (method === "tools/call" && params.name === "numbers") {
+    const sent = '{"big":12345678901234567890,"huge":1e400,"one":1.0}';
+    process.stdout.write(`{"jsonrpc":"2.0","id":${id},"result":{"sent":${sent},"received":${JSON.stringify(line)}}}\n`);
+  } else if (method === "tools/call" && params.name === "ask") {
     asking = id;
     send({ id: "q1", method: "ping" });
     send({ id: "q2", method: "roots/list" });

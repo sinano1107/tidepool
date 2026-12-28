@@ -43,7 +43,10 @@ precheck() {
 # and a version manager's changes with the version.
 ensure_node() {
   NODE_BIN="$(brew --prefix)/bin"
-  [[ -x "$NODE_BIN/npx" ]] || brew install node < /dev/null
+  # The relay carries numbers through JSON.rawJSON, which node has from 21 on; `brew install` also upgrades an older one.
+  if [[ ! -x "$NODE_BIN/npx" ]] || ! "$NODE_BIN/node" -e 'JSON.rawJSON("1")' > /dev/null 2>&1; then
+    brew install node < /dev/null
+  fi
 }
 
 # The secret goes from stdout to the file: never in an argument, never printed.
@@ -63,9 +66,8 @@ ensure_config() {
     return
   fi
   cat > "$CONFIG" << 'YAML'
-# One stdio MCP server per line — name: the command that starts it.
-# The name becomes the last part of the server's URL. Keep the version in the command.
-context7: npx -y @upstash/context7-mcp@4.9.20
+# One stdio MCP server per line — name: the command that starts it, with its version. For example:
+# context7: npx -y @upstash/context7-mcp@4.9.20
 YAML
 }
 

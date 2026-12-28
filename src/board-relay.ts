@@ -1,26 +1,24 @@
 import { type ChildProcess, fork } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { generateToken } from "./auth.js";
 import type { BoardHomePlaces } from "./board-home.js";
-import { relayEnv } from "./host-relay.js";
+import { readRelaySecret, relayEnv } from "./host-relay.js";
 
 const ROOT = join(import.meta.dirname, "..");
 
-/** VM の中の relay の port。Lima は VM の loopback の port を Mac の同じ番号の loopback へ転送するので、Mac の relay の 4591
+/** VM の中の relay の port の既定(分ける env は HOST_RELAY_PORT、ADR 0436 決定6)。Lima は VM の loopback の port を Mac の同じ番号の loopback へ転送するので、Mac の relay の 4591
  *  (scripts/host-relay-install.sh)とは別の番号にする —— 同じなら、後から bind する方が Mac で取れない。 */
 export const BOARD_RELAY_PORT = 4592;
 
 /** host relay の共有 secret を読む。無ければ作る。 */
 export function ensureRelaySecret(file: string): string {
   try {
-    writeFileSync(file, `${randomBytes(32).toString("base64url")}\n`, { flag: "wx", mode: 0o600 });
+    writeFileSync(file, `${generateToken()}\n`, { flag: "wx", mode: 0o600 });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
   }
-  const secret = readFileSync(file, "utf8").trim();
-  if (!secret) throw new Error(`the host relay's shared secret file is empty — delete ${file} and run this again`);
-  return secret;
+  return readRelaySecret(file);
 }
 
 /** 家に設定があれば、Mac と同じ host relay を盤面の子として起こす(ADR 0327 決定2)—— Mac に縛られない stdio の MCP サーバのため。

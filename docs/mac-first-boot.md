@@ -224,7 +224,7 @@ Tidepool is too old to have the relay, the command says so and prints the update
 ### Add a server
 
 The servers are in `~/.tidepool/host-relay/config.yaml` on the Mac, one line each: a name, then the command that
-starts the server. The first run puts one server there as an example:
+starts the server. The first run writes the file with no server in it, only an example of the form:
 
 ```yaml
 context7: npx -y @upstash/context7-mcp@4.9.20
@@ -235,14 +235,29 @@ digits, `-` and `_`. The command runs in your home directory and finds what Home
 else, write the full path. It gets only a few basics of your shell's environment, so put a variable the server needs in
 front of the command: `NAME=value npx …`.
 
+Do not write a token into the file. Keep it in a file of its own that only you can read: run this, paste the token, then
+press Return and Ctrl-D.
+
+```bash
+(umask 077 && cat > ~/.tidepool/host-relay/example-token)
+```
+
+Then have the command read that file when it starts the server:
+
+```yaml
+example: EXAMPLE_TOKEN="$(cat ~/.tidepool/host-relay/example-token)" npx -y example-mcp@1.2.3
+```
+
 After editing the file, run the same command again. It keeps your file and restarts the relay. The board reaches a
 server at `http://host.lima.internal:4591/<name>`.
 
 A server starts the first time something calls it. If one does not start, the reason is in
-`~/.tidepool/host-relay/relay.log`. Also run the command again after you rebuild the VM: the new board has a new
-secret, and until then the relay refuses it.
+`~/.tidepool/host-relay/relay.log`.
 
-To remove the relay:
+Run the install command again after you [update Tidepool](#update-tidepool), so that the relay on the Mac is updated too,
+and after you rebuild the VM: the new board has a new secret, and until then the relay refuses it.
+
+To remove the relay, with its config and the token files you put beside it:
 
 ```bash
 launchctl bootout gui/$(id -u)/dev.tidepool.host-relay
@@ -258,8 +273,12 @@ have the same form. This adds one, from the Mac:
 limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && echo "context7: npx -y @upstash/context7-mcp@4.9.20" >> "$TIDEPOOL_HOME/host-relay.yaml"'
 ```
 
-Then stop the board and start it again. The board reaches the server at `http://127.0.0.1:4592/<name>`. If the relay does
-not start, the board runs without it and says why in its journal.
+Then stop the board and start it again. The board reaches the server at `http://127.0.0.1:4592/<name>`. To use another
+port, add `export HOST_RELAY_PORT=<port>` to the VM's `~/.tidepool/env`. If the relay does not start, the board runs without
+it and says why in its journal. A token file for such a server goes in the VM.
+
+These servers run in the 1 GiB of the VM's memory that is kept for the board itself, so one that needs a lot of memory can
+leave the board too little. Run a heavy server on the Mac.
 
 ## Checklist
 

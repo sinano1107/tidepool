@@ -68,7 +68,7 @@ async function mac(env: Record<string, string> = {}) {
   return { at, read, install, relayDir: at(".tidepool", "host-relay"), plist: at("Library", "LaunchAgents", `${LABEL}.plist`) };
 }
 
-it("1回で、盤面の家に作った secret を Mac へ運び、版を固定した雛形を置き、relay を launchd に載せる", async () => {
+it("1回で、盤面の家に作った secret を Mac へ運び、版を固定した例の載った設定を置き、relay を launchd に載せる", async () => {
   const { read, install, relayDir, plist, at } = await mac();
 
   const { status, output, commands } = install();
@@ -79,7 +79,7 @@ it("1回で、盤面の家に作った secret を Mac へ運び、版を固定�
   expect(read(".tidepool", "host-relay", "secret").trim()).toBe(secret);
   expect(statSync(join(relayDir, "secret")).mode & 0o777).toBe(0o600);
   expect(output + commands).not.toContain(secret);
-  expect(read(".tidepool", "host-relay", "config.yaml")).toMatch(/^[\w-]+: npx -y \S+@\d+\.\d+\.\d+$/m);
+  expect(read(".tidepool", "host-relay", "config.yaml")).toMatch(/^# [\w-]+: npx -y \S+@\d+\.\d+\.\d+$/m);
   expect(commands).toContain(`launchctl bootstrap gui/${process.getuid!()} ${plist}\n`);
   // Lima は VM の中の relay の port を Mac の同じ番号へ転送する
   expect(BOARD_RELAY_PORT).not.toBe(4591);
@@ -103,7 +103,7 @@ it.runIf(process.platform === "darwin")("書く plist は launchd が読める�
   expect(execFileSync("plutil", ["-lint", plist], { encoding: "utf8" })).toContain("OK");
 });
 
-it("運んだ relay は checkout も node_modules も無い所で動く", async () => {
+it("運んだ relay は、checkout も node_modules も無い所で、置いたままの設定(サーバ無し)で動く", async () => {
   const { install, relayDir } = await mac();
   install();
 
@@ -128,6 +128,14 @@ it("もう1度打つと、書き換えた設定と secret はそのままで、r
   expect(commands).not.toContain("brew install");
   expect(commands.indexOf("launchctl bootout")).toBeLessThan(commands.indexOf("launchctl bootstrap"));
   expect(commands).toContain("launchctl bootout");
+});
+
+it("Homebrew の node が relay を動かせない古さなら入れ直す", async () => {
+  const { at, install } = await mac();
+  mkdirSync(at("brew", "bin"), { recursive: true });
+  for (const name of ["node", "npx"]) writeFileSync(at("brew", "bin", name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+  expect(install().commands).toContain("brew install node\n");
 });
 
 it.each([

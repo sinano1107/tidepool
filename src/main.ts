@@ -189,4 +189,4 @@ const server = await startBoardOnHome(opened, async () => startServer(
 ), { revision: () => captureBoardRevision(repoRoot, revisionKeepRepo), clock });
 console.log(`tidepool listening on http://127.0.0.1:${server.port}`);
 console.log(`  /mcp listening on http://127.0.0.1:${server.mcpPort}/mcp`);
-startBoardRelay(opened.places, BOARD_RELAY_PORT);
+startBoardRelay(opened.places, Number(process.env.HOST_RELAY_PORT ?? BOARD_RELAY_PORT));

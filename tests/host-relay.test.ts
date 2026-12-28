@@ -7,11 +7,12 @@ import { text } from "node:stream/consumers";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, expect, it, onTestFinished } from "vitest";
+import type { runHostRelay } from "../src/host-relay.js";
+import { alive, answerOf, FAKE, send } from "./host-relay-client.js";
 import { tempDir } from "./temp-dir.js";
 
 /** host relay 自身の HTTP の境界(spec #2710): 実物の relay の process に、偽の stdio MCP を起動コマンドとして渡す。 */
 const ROOT = join(import.meta.dirname, "..");
-const FAKE = `${process.execPath} ${join(import.meta.dirname, "fixtures", "fake-stdio-mcp.mjs")}`;
 const SECRET = "relay-secret";
 
 const relays: ChildProcess[] = [];
@@ -26,11 +27,21 @@ async function stop(relay: ChildProcess): Promise<void> {
   await exited;
 }
 
-async function launch(config: string, { secret = SECRET as string | null, env = {} } = {}): Promise<ChildProcess> {
+type Limits = NonNullable<Parameters<typeof runHostRelay>[3]>;
+
+async function launch(
+  config: string,
+  { secret = SECRET, env = {}, port = 0, limits }: { secret?: string | null; env?: Record<string, string>; port?: number; limits?: Limits } = {},
+): Promise<ChildProcess> {
   const dir = await tempDir("tidepool-host-relay-");
   writeFileSync(join(dir, "config.yaml"), config);
   if (secret !== null) writeFileSync(join(dir, "secret"), secret);
-  const relay = spawn(process.execPath, ["--import", "tsx", "scripts/host-relay.ts", join(dir, "config.yaml"), join(dir, "secret"), "0"], {
+  const files = [join(dir, "config.yaml"), join(dir, "secret")];
+  // 待ちの長さを縮められるのは関数の引数だけ —— 入口の script には口が無い
+  const program = limits
+    ? ["--input-type=module", "-e", `import { runHostRelay } from "./src/host-relay.ts"; runHostRelay(...${JSON.stringify([...files, port, limits])});`]
+    : ["scripts/host-relay.ts", ...files, String(port)];
+  const relay = spawn(process.execPath, ["--import", "tsx", ...program], {
     cwd: ROOT,
     env: { ...process.env, HOME: dir, ...env },
     stdio: ["ignore", "pipe", "pipe"],
@@ -53,30 +64,14 @@ async function startRelay(config: string, options?: Parameters<typeof launch>[1]
 }
 
 const post = (url: string, message: unknown, { authorization = `Bearer ${SECRET}`, signal }: { authorization?: string; signal?: AbortSignal } = {}) =>
-  fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization },
-    body: JSON.stringify(message),
-    signal,
-  });
+  send(url, authorization, typeof message === "string" ? message : JSON.stringify(message), signal);
 
-/** 応答の message を、relay が書いたまま読む —— SDK の client は知らない欄を落としうる。 */
-async function rpc(url: string, method: string, params: unknown, id: number | string = 1): Promise<any> {
-  const body = await (await post(url, { jsonrpc: "2.0", id, method, params })).text();
-  return JSON.parse(body.split("\n").find((line) => line.startsWith("data: "))!.slice("data: ".length));
-}
+const rpc = async (url: string, method: string, params: unknown, id: number | string = 1): Promise<any> =>
+  JSON.parse(await answerOf(await post(url, { jsonrpc: "2.0", id, method, params })));
 const call = (url: string, name: string, args: unknown = {}, id?: number | string) => rpc(url, "tools/call", { name, arguments: args }, id);
 
 /** `npx` と同じ形: shell の下の孫が本物のサーバで、stdin の EOF も SIGTERM も聞かない。 */
 const WRAPPED = `sh -c '${FAKE} --ignore-sigterm; true'; true`;
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 it("上流の tools/list と tools/call の結果とエラーを、知らない欄ごとそのまま返す", async () => {
   const { url } = await startRelay(`fake: ${FAKE}\n`);
@@ -159,16 +154,14 @@ it("同じ id の呼び出しが重なっても、それぞれに自分の応答
   expect(await slow).toEqual({ jsonrpc: "2.0", id: 7, result: { slow: true } });
 });
 
-it("待つのをやめた client がいても、読めない body が来ても、次の呼び出しに答える", async () => {
+it("待つのをやめた client がいても、次の呼び出しに答える", async () => {
   const { url } = await startRelay(`fake: ${FAKE}\n`);
   const slow = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slow", arguments: { ms: 100 } } };
 
   const abandoned = await post(`${url}/fake`, slow, { signal: AbortSignal.timeout(50) }).then((res) => res.text()).catch((err: Error) => err.name);
-  const unreadable = await fetch(`${url}/fake`, { method: "POST", headers: { authorization: `Bearer ${SECRET}` }, body: "{" });
   await call(`${url}/fake`, "slow", { ms: 100 });
 
   expect(abandoned).toBe("TimeoutError");
-  expect(unreadable.status).toBe(400);
   expect(await call(`${url}/fake`, "echo", { text: "まだ居る" })).toMatchObject({ result: { content: [{ text: "まだ居る" }] } });
 });
 
@@ -178,12 +171,14 @@ it("上流からの要求を待たせない —— ping には答え、他は断
   expect((await call(`${url}/fake`, "ask")).result).toEqual({ answers: [{}, -32601] });
 });
 
-it("上流に渡す env は、起動コマンドが動くのに要るものだけ", async () => {
-  const { url } = await startRelay(`fake: ${FAKE}\n`, { env: { TIDEPOOL_BOARD_ONLY: "x" } });
+it("上流に渡す env は、起動コマンドが動くのに要るものと、コマンド自身がファイルから読んだものだけ", async () => {
+  const key = join(await tempDir("tidepool-relay-key-"), "key");
+  writeFileSync(key, "the key\n");
+  const { url } = await startRelay(`fake: KEY="$(cat ${key})" ${FAKE}\n`, { env: { TIDEPOOL_BOARD_ONLY: "x" } });
 
   const { env } = (await call(`${url}/fake`, "inspect")).result;
 
-  expect(env).toMatchObject({ HOME: expect.any(String), PATH: expect.any(String) });
+  expect(env).toMatchObject({ HOME: expect.any(String), PATH: expect.any(String), KEY: "the key" });
   expect(env).not.toHaveProperty("TIDEPOOL_BOARD_ONLY");
   expect(JSON.stringify(env)).not.toContain(SECRET);
 });
@@ -220,4 +215,53 @@ it("上流の親の shell だけが死んでも、残った孫を終わらせて
   await expect.poll(() => alive(pid)).toBe(false);
 
   expect((await call(`${url}/wrapped`, "inspect")).result.pid).not.toBe(pid);
+});
+
+it("数は、桁も綴りも変えずに両方の向きへ運ぶ", async () => {
+  const { url } = await startRelay(`fake: ${FAKE}\n`);
+  const numbers = '{"big":12345678901234567890,"huge":1e400,"one":1.0}';
+
+  const answer = await answerOf(await post(`${url}/fake`, `{"jsonrpc":"2.0","id":98765432109876543210,"method":"tools/call","params":{"name":"numbers","arguments":${numbers}}}`));
+
+  expect(answer).toContain('"id":98765432109876543210');
+  expect(answer).toContain(`"sent":${numbers}`);
+  expect(JSON.parse(answer).result.received).toContain(`"arguments":${numbers}`);
+});
+
+it("1つの JSON-RPC の message でない body は 400 で断る", async () => {
+  const { url } = await startRelay(`fake: ${FAKE}\n`);
+
+  for (const body of ["{", "", "null", "5", '"tools/list"', '[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]']) {
+    expect((await post(`${url}/fake`, body)).status, body).toBe(400);
+  }
+});
+
+it("上流が stdout に message でない行を書いても、その行だけを飛ばす", async () => {
+  const { url } = await startRelay(`noisy: echo null; echo 5; echo '[]'; echo hello; ${FAKE}\n`);
+
+  expect(await call(`${url}/noisy`, "echo", { text: "届く" })).toMatchObject({ result: { content: [{ text: "届く" }] } });
+});
+
+it("port が使用中なら、その port を1行で言って起動を拒む", async () => {
+  const { url } = await startRelay("");
+  const port = Number(new URL(url).port);
+
+  const [refused] = await refusal(await launch("", { port }));
+
+  expect(refused).toMatch(new RegExp(`^exit 1: host relay: port ${port} .*in use.*\n$`));
+});
+
+// Node の fetch は、300 秒のあいだ何も届かない応答を切る
+it("答えを待つ間も、応答に何かを流し続ける", async () => {
+  const { url } = await startRelay(`fake: ${FAKE}\n`, { limits: { keepaliveMs: 50 } });
+
+  const body = await (await post(`${url}/fake`, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slow", arguments: { ms: 300 } } })).text();
+
+  expect(body).toMatch(/^(: .*\n\n)+event: message\n/);
+});
+
+it("初期化に答えない上流は、上限で終わらせてエラーを返す", async () => {
+  const { url } = await startRelay("mute: sleep 60; true\n", { limits: { startLimitMs: 200 } });
+
+  expect((await call(`${url}/mute`, "echo")).error.message).toContain("did not initialize");
 });

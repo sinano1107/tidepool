@@ -21,11 +21,16 @@ interface RpcMessage {
   error?: { code: number; message: string; data?: unknown };
 }
 
-/** 既定で無音の HTTP 応答を切る client がある(Node の fetch は 300 秒)ので、待つ間もこの間隔で comment を流す。 */
-const KEEPALIVE_MS = 30_000;
+/** 数は読んだ綴りのまま持って書き戻す —— JS の数に直すと、大きな整数と `1.0` と `1e400` が変わる。TypeScript の lib にはまだ型が無い。 */
+const rawJson = JSON as unknown as {
+  parse(source: string, reviver: (key: string, value: unknown, context: { source: string }) => unknown): RpcMessage;
+  rawJSON(source: string): unknown;
+};
 
-/** 上流の起動の上限 —— 初回の `npx` は package を落としてくる。 */
-const START_LIMIT_MS = 180_000;
+function parseMessage(source: string): RpcMessage {
+  if (!/^\s*\{/.test(source)) throw new Error("not one JSON-RPC message");
+  return rawJson.parse(source, (_key, value, context) => (typeof value === "number" ? rawJson.rawJSON(context.source) : value));
+}
 
 /** 止めるとき、上流が自分で片付ける時間。 */
 const STOP_GRACE_MS = 2_000;
@@ -47,6 +52,7 @@ class Upstream {
   constructor(
     private readonly name: string,
     command: string,
+    startLimitMs: number,
     private readonly onEnd: () => void,
   ) {
     // detached: 自分の process group を持たせ、`npx` → sh → node の孫まで1つの signal で届かせる
@@ -62,11 +68,11 @@ class Upstream {
       rest = lines.pop()!;
       for (const line of lines) this.receive(line);
     });
-    this.initialized = this.initialize();
+    this.initialized = this.initialize(startLimitMs);
   }
 
-  private async initialize(): Promise<unknown> {
-    const limit = setTimeout(() => this.end(`it did not initialize within ${START_LIMIT_MS / 1000} seconds`), START_LIMIT_MS);
+  private async initialize(startLimitMs: number): Promise<unknown> {
+    const limit = setTimeout(() => this.end(`it did not initialize within ${startLimitMs / 1000} seconds`), startLimitMs);
     const { result, error } = await this.request({
       jsonrpc: "2.0",
       method: "initialize",
@@ -95,7 +101,8 @@ class Upstream {
   /** 上流の process group へ送る。group に誰も居なければ false。 */
   signal(signal: NodeJS.Signals | 0): boolean {
     try {
-      // shortcut: 自分で session を分けた孫(setsid)には届かない。残る上流が観測されたら、子孫を辿るか容器に入れる
+      // shortcut: 自分で session を分けた孫(setsid)には届かない。relay が SIGKILL で落ちれば送る者が居らず、stdin の EOF を聞かない上流が
+      // 残る。残る上流が観測されたら、子孫を辿るか容器に入れる
       return this.child.pid !== undefined && process.kill(-this.child.pid, signal);
     } catch {
       return false;
@@ -117,9 +124,9 @@ class Upstream {
   private receive(line: string): void {
     let message: RpcMessage;
     try {
-      message = JSON.parse(line) as RpcMessage;
+      message = parseMessage(line);
     } catch {
-      console.error(`host relay: "${this.name}" wrote a line to stdout that is not JSON; ignored`);
+      console.error(`host relay: "${this.name}" wrote a line to stdout that is not a JSON-RPC message; ignored`);
       return;
     }
     if (message.method !== undefined) {
@@ -128,8 +135,9 @@ class Upstream {
       this.send({ jsonrpc: "2.0", id: message.id, ...(message.method === "ping" ? { result: {} } : { error: { code: -32601, message: "the host relay answers only ping" } }) });
       return;
     }
-    this.pending.get(message.id as number)?.resolve(message);
-    this.pending.delete(message.id as number);
+    const id = Number((message.id as { rawJSON?: string } | null | undefined)?.rawJSON);
+    this.pending.get(id)?.resolve(message);
+    this.pending.delete(id);
   }
 
   /** client どうしの id はぶつかるので、上流には自分の id で送り、応答で戻す。 */
@@ -156,14 +164,9 @@ function readConfig(file: string): Map<string, string> {
 }
 
 /** fail-closed: 照合する secret が無ければ起動しない —— 127.0.0.1 への接続はどれも同じに見え、secret が唯一の門(#2707 の測定 3)。 */
-function readSecret(file: string): string {
-  let secret: string;
-  try {
-    secret = readFileSync(file, "utf8").trim();
-  } catch (err) {
-    throw new Error(`cannot read the shared secret: ${(err as Error).message}`);
-  }
-  if (!secret) throw new Error(`the shared secret file ${file} is empty`);
+export function readRelaySecret(file: string): string {
+  const secret = readFileSync(file, "utf8").trim();
+  if (!secret) throw new Error(`the host relay's shared secret file is empty — delete ${file} and run this again`);
   return secret;
 }
 
@@ -174,13 +177,15 @@ function answer(res: ServerResponse, status: number, message: string): void {
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
-export function runHostRelay(configFile: string, secretFile: string, port: number): void {
+/** `keepaliveMs`: 既定で無音の HTTP 応答を切る client がある(Node の fetch は 300 秒)ので、待つ間もこの間隔で comment を流す。
+ *  `startLimitMs`: 上流の起動の上限 —— 初回の `npx` は package を落としてくる。どちらも縮めるのはテストだけ。 */
+export function runHostRelay(configFile: string, secretFile: string, port: number, { keepaliveMs = 30_000, startLimitMs = 180_000 } = {}): void {
   const commands = readConfig(configFile);
-  const expected = digest(`Bearer ${readSecret(secretFile)}`);
+  const expected = digest(`Bearer ${readRelaySecret(secretFile)}`);
   const running = new Map<string, Upstream>();
 
   async function forward(name: string, message: RpcMessage): Promise<RpcMessage> {
-    const upstream = running.get(name) ?? new Upstream(name, commands.get(name)!, () => running.delete(name));
+    const upstream = running.get(name) ?? new Upstream(name, commands.get(name)!, startLimitMs, () => running.delete(name));
     running.set(name, upstream);
     const result = await upstream.initialized;
     return message.method === "initialize" ? { jsonrpc: "2.0", id: message.id, result } : upstream.request(message);
@@ -193,14 +198,14 @@ export function runHostRelay(configFile: string, secretFile: string, port: numbe
     if (req.method !== "POST") return answer(res.setHeader("allow", "POST"), 405, "the host relay takes only POST");
     let message: RpcMessage;
     try {
-      message = JSON.parse(await text(req)) as RpcMessage;
+      message = parseMessage(await text(req));
     } catch {
       return answer(res, 400, "the body is not one JSON-RPC message");
     }
     // 上流の初期化は relay が済ませ、client の取り消しの id は上流の id ではない —— 通知は受け取って終える
-    if (message?.method === undefined || message.id === undefined) return void res.writeHead(202).end();
+    if (message.method === undefined || message.id === undefined) return void res.writeHead(202).end();
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" }).flushHeaders();
-    const keepalive = setInterval(() => res.write(": waiting\n\n"), KEEPALIVE_MS);
+    const keepalive = setInterval(() => res.write(": waiting\n\n"), keepaliveMs);
     res.on("close", () => clearInterval(keepalive));
     const answered = await forward(name, message).catch((err: Error): RpcMessage => ({ jsonrpc: "2.0", id: message.id, error: { code: -32000, message: err.message } }));
     res.end(`event: message\ndata: ${JSON.stringify(answered)}\n\n`);
@@ -224,6 +229,11 @@ export function runHostRelay(configFile: string, secretFile: string, port: numbe
   });
 
   const server = createServer((req, res) => void handle(req, res));
+  // ADR 0436 決定6: listen の失敗は port を言う停止
+  server.on("error", (err: NodeJS.ErrnoException) => {
+    console.error(`host relay: ${err.code === "EADDRINUSE" ? `port ${port} on 127.0.0.1 is already in use` : err.message}`);
+    process.exit(1);
+  });
   server.listen(port, "127.0.0.1", () => {
     console.log(`host relay listening on http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   });
