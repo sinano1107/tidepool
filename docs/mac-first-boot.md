@@ -14,7 +14,8 @@ container contract, so the board uses the Linux one unchanged (ADR 0100). Budget
 - A Claude subscription.
 
 Node, the `claude` CLI, `gh` and your git identity all live **inside the VM**. Nothing but Lima
-is installed on the Mac, and nothing below asks you to open a shell in the VM until stage two.
+is installed on the Mac unless you add [the host relay](#mcp-servers-on-your-mac), and nothing below
+asks you to open a shell in the VM until stage two.
 
 This document was measured with Lima 2.2.0, Lima's default Ubuntu 26.04 image and `claude` 2.1.273
 — a newer Lima, Ubuntu image or CLI is a reason to walk it again.
@@ -204,6 +205,61 @@ limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/worker-area.sh 40'
 
 Then answer that question with `the limit was raised`. If the VM's disk has no room for that size, the command
 says so and changes nothing. Run it again with a smaller size, or free some of the VM's disk first.
+
+## MCP servers on your Mac
+
+Optional. The host relay is a small program on the Mac that starts stdio MCP servers there — ones that need the
+Mac itself, such as Blender's or your own scripts — and gives the board an HTTP address for each. The board does
+not hand these servers' tools to workers yet; this sets up the Mac's side.
+
+With the VM running, on the Mac:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sinano1107/tidepool/main/scripts/host-relay-install.sh | bash
+```
+
+It installs Homebrew's `node` if you do not have it, and the relay then starts whenever you log in. If the VM's
+Tidepool is too old to have the relay, the command says so and prints the update line.
+
+### Add a server
+
+The servers are in `~/.tidepool/host-relay/config.yaml` on the Mac, one line each: a name, then the command that
+starts the server. The first run puts one server there as an example:
+
+```yaml
+context7: npx -y @upstash/context7-mcp@4.9.20
+```
+
+Write the version into the command, so that the server changes only when you change the line. A name may hold letters,
+digits, `-` and `_`. The command runs in your home directory and finds what Homebrew and macOS install; for anything
+else, write the full path. It gets only a few basics of your shell's environment, so put a variable the server needs in
+front of the command: `NAME=value npx …`.
+
+After editing the file, run the same command again. It keeps your file and restarts the relay. The board reaches a
+server at `http://host.lima.internal:4591/<name>`.
+
+A server starts the first time something calls it. If one does not start, the reason is in
+`~/.tidepool/host-relay/relay.log`. Also run the command again after you rebuild the VM: the new board has a new
+secret, and until then the relay refuses it.
+
+To remove the relay:
+
+```bash
+launchctl bootout gui/$(id -u)/dev.tidepool.host-relay
+rm -r ~/Library/LaunchAgents/dev.tidepool.host-relay.plist ~/.tidepool/host-relay
+```
+
+### A server that does not need the Mac
+
+Run it inside the VM instead. The board starts the same relay there when its home has a `host-relay.yaml`, whose lines
+have the same form. This adds one, from the Mac:
+
+```bash
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && echo "context7: npx -y @upstash/context7-mcp@4.9.20" >> "$TIDEPOOL_HOME/host-relay.yaml"'
+```
+
+Then stop the board and start it again. The board reaches the server at `http://127.0.0.1:4592/<name>`. If the relay does
+not start, the board runs without it and says why in its journal.
 
 ## Checklist
 

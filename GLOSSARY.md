@@ -315,7 +315,7 @@ _Avoid_: 役割(Auditor などの agent の役回りの語)、権限(authority p
 
 ## Host relay(母屋の中継)
 
-本人の Mac(母屋)に置く tidepool 同梱の常駐で、Mac にしか無い stdio の MCP サーバ(Blender、自作スクリプト)を起こし、HTTP の MCP として VM 内の盤面にだけ見せるもの(ADR 0327)。盤面が代理 MCP の上流として繋ぐ相手の1つであって、worker からは届かない。母屋で動くのは人間が登録したサーバの tool だけで、任意コマンドの橋ではない。
+本人の Mac(母屋)に置く tidepool 同梱の常駐で、Mac にしか無い stdio の MCP サーバ(Blender、自作スクリプト)を起こし、HTTP の MCP として VM 内の盤面にだけ見せるもの(ADR 0327)。盤面が代理 MCP の上流として繋ぐ相手の1つであって、worker からは届かない。母屋で動くのは人間が登録したサーバの tool だけで、任意コマンドの橋ではない。Mac に縛られない stdio の MCP サーバ(context7 など)には、盤面が同じ relay を VM の中で自分の子として起こす(issue #2712)。
 
 _Avoid_: host agent(agent は worker 定義の語)
 
