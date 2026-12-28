@@ -18,6 +18,7 @@ import {
   recordProbeBoardCall,
 } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
+import { passStoppedCompletion } from "./completion-gate.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
 import type { ContainmentCapability, ContainmentCheck } from "./containment.js";
 import type { Db } from "./db.js";
@@ -125,7 +126,6 @@ import {
   cancelTaskDirectly,
   catchUpPairOf,
   checkHumanCompletionReview,
-  completeReportedTask,
   completeTask,
   delegationParentId,
   derivedWorkspace,
@@ -236,7 +236,6 @@ import {
   removeReleasedTaskCheckoutsOn,
   removeUnheldCheckout,
   resolveOrQuarantine,
-  resolverRetirement,
   resolveWorkspacesBaseDir,
   restoreBaseline,
   startHumanWork,
@@ -1415,24 +1414,6 @@ function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<Effective
   }
 }
 
-/** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した記録で完了させる —— merge back は撃たず、回答が突く収束が運ぶ
- *  (ADR 0492 決定4)。
- *  ADR 0466 決定2: 完了を出した記録は止めたときに worker の session の中で書いてある —— 盤面は task が完了した記録だけを書く。
- *  ADR 0478 決定5: 記録の tip は答えの時点の `task/<id>`(`tip`)—— 止めた時点の記録からは取らない。
- *  #4516: 解き手の解決に review が要るかは門が判じた tip でだけ分かる —— 盤面が戻した版(revert and continue)で tip が動いた解き手は、判じていない
- *  解決として review に回す(fail-closed)。 */
-function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop, tip: string, now: () => Date): void {
-  if (!stop.completion_records) throw new DomainError("completion records are missing from this instruction stop");
-  // ADR 0504 決定3: 解き手の完了の門と同じ判定 —— (書く先, 運ばれる側) がもう導かれなければ、完了させずに盤面の名義で cancel する
-  const retire = resolverRetirement(db, named, { id: stop.task_id }, now);
-  if (retire) {
-    retire(now());
-    return;
-  }
-  const unjudged = tip !== stop.tip && resolverMarkOf(db, stop.task_id) !== undefined;
-  completeReportedTask(db, getTask(db, stop.task_id)!, { ...stop.completion_records, recorded_tip: tip, ...(unjudged && { resolution_review: true as const }) }, BOARD_ACTOR_ID, now(), "board");
-}
-
 /** ADR 0454 決定3: approve が同じ workspace の同じ (path, commit) の止まりも通す —— 今の記録でどの entry も信頼できる開いた承認 question を、
  *  人間の回答としてではなく盤面の観測として閉じ(通した approve の question を刻む)、①なら止めた完了を通す。②③は閉じるだけで、task は次の
  *  pickup で spawn する。tip が動いた止まりは閉じて次の検査に戻す。question ごとに1つの transaction。 */
@@ -1444,7 +1425,7 @@ function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approvin
       const settled = settleQuestionAsObserved(db, question.id, {
         kind: "instruction_stop_settled", reason: sameTip ? "approved" : "superseded", question_id: sameTip ? approving : null,
       }, at);
-      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) finishStoppedTask(db, named, stop, tip, now);
+      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) passStoppedCompletion(db, named, stop, tip, now);
     })();
   }
 }
@@ -2588,7 +2569,7 @@ export async function submitAnswer(
         };
         // ①は approve と revert and continue で完了を通す。②③は何も完了させない —— 回答が task を先頭へ戻し、次の pickup で spawn する
         if (policy.completes && answers[0] !== "rework") {
-          afterAnswer = () => finishStoppedTask(deps.db, named, stop, answeredTip, now);
+          afterAnswer = () => passStoppedCompletion(deps.db, named, stop, answeredTip, now);
         }
         afterCommit = () => {
           if (answers[0] === "approve") settleApprovedInstructionStops(deps.db, named, task.id, stop.entries, now);

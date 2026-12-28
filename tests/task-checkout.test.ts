@@ -893,7 +893,7 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
   const childPlace = await prepareAtPickup(db, named, child);
   expect(git(childPlace.path, "rev-parse", "HEAD")).toBe(parentTip);
   commitWork(childPlace.path, "child.txt", "child\n");
-  // 完了の門が tip を名前の場所へ引く(`completionGatedPlace` の前半)
+  // 完了の門が tip を名前の場所へ引く(`gateWorkerCompletion` の前半)
   completeAtGate(db, child, recordTaskCheckoutTip(db, childPlace, child.id, NOW), NOW);
   releaseWorkspace(db, childPlace, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
   deliverMergeBacksNow(db, named, NOW);
@@ -907,7 +907,7 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
 /** task の checkout の差分の始点(ADR 0457 決定3)—— 無ければ undefined。 */
 const diffStart = (checkout: string): string | undefined => git(checkout, "for-each-ref", "--format=%(objectname)", "refs/board/diff-start") || undefined;
 
-/** 完了の門と同じ順の完了 —— tip を名前の場所へ引き、門が判じた fork 元を完了の記録に凍らせ(`completionGatedPlace`)、後始末が突く収束の
+/** 完了の門と同じ順の完了 —— tip を名前の場所へ引き、門が判じた fork 元を完了の記録に凍らせ(`gateWorkerCompletion`)、後始末が突く収束の
  *  書く先の pass で帰り先へ運ぶ。 */
 function completeAndReturn(place: RunPlace, task: Task): void {
   const { forkSource, tip } = recordTaskCheckoutTip(db, place, task.id, NOW, (tip) => ({ forkSource: taskDiff(db, place.namedPlace!, task, () => NOW, tip).forkSource, tip }));
