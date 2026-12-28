@@ -1,6 +1,6 @@
 import { type BoardCall, readOutput } from "./board-call.js";
 import type { BoardCallSetting } from "./board-call-usage.js";
-import { envelopeUsageSchema } from "./claude-board-call-runner.js";
+import { envelopeUsageSchema, readBoardCallStream } from "./claude-board-call-runner.js";
 import { claudeBoardCallSpec } from "./claude-board-call-spec.js";
 import {
   answerBoardCallEnv,
@@ -12,7 +12,6 @@ import {
   type CliAuthCheck,
   type CliAuthResult,
   isCapInterruptionEnvelope,
-  isCliAuthFailureEnvelope,
   type ModelProbe,
   type ModelProbeResult,
   type ProbeBoardCall,
@@ -73,7 +72,7 @@ export function createClaudeCliAuthCheck(command: CliAuthCommand): CliAuthCheck 
 /** The moonshot-speaking twin of the probe above (issue #446 / ADR 0097 決定2):
  *  the re-verification a provider-auth Confirmation question's answer fires
  *  before it is accepted. Human-originated, so this is one of ADR 0077's
- *  sanctioned active checks — never on a timer. Same 401 machine judgement;
+ *  sanctioned active checks — never on a timer. Same machine judgement;
  *  the only difference is the provider the probe speaks. A missing key file
  *  is already the definitive answer — no credential can authenticate — so it
  *  classifies as unauthorized without spending a billed probe call. */
@@ -149,41 +148,37 @@ async function runModelProbe(
   extraArgs: string[],
   env: NodeJS.ProcessEnv,
 ): Promise<ModelProbeResult> {
-  const { exitCode, envelope, ...probeCall } = await probeEnvelope(command, setting, extraArgs, env);
+  const { exitCode, envelope, authFailure, ...probeCall } = await probeEnvelope(command, setting, extraArgs, env);
   if (envelope === null) return { status: "unknown", reason: "probe did not return a JSON envelope" };
-  if (isCliAuthFailureEnvelope(envelope)) return { status: "unauthorized", reason: "API returned 401" };
+  if (authFailure !== null) return { status: "unauthorized", reason: authFailure };
   const refusal = rowRefusalCause(envelope);
   if (refusal !== null) return { status: "refused", reason: MODEL_PROBE_REFUSAL_REASON[refusal] };
   if (exitCode === 0 && envelope.is_error !== true && typeof envelope.result === "string") return { status: "runs", ...probeCall };
   return { status: "unknown", reason: "probe did not return a successful result", ...probeCall };
 }
 
-/** The probe's JSON envelope, with its row per `probeBoardCall`. */
+/** The probe's result envelope and authentication-failure evidence, with its row per `probeBoardCall`. stream-json, because the
+ *  kind of failure the CLI reports is on a line the json format drops (ADR 0542 決定1). */
 async function probeEnvelope(
   command: CliAuthCommand,
   setting: BoardCallSetting,
   extraArgs: string[],
   env: NodeJS.ProcessEnv,
-): Promise<{ exitCode: number | null; envelope: Record<string, unknown> | null } & ProbeBoardCall> {
-  const observed = await command(
+): Promise<{ exitCode: number | null; envelope: Record<string, unknown> | null; authFailure: string | null } & ProbeBoardCall> {
+  const { exitCode, stdout } = await command(
     "claude",
-    ["-p", "Reply with the single word OK.", "--output-format", "json", ...extraArgs],
+    ["-p", "Reply with the single word OK.", "--output-format", "stream-json", "--verbose", ...extraArgs],
     { cwd: process.cwd(), env },
   );
-  let envelope: Record<string, unknown>;
-  try {
-    envelope = JSON.parse(observed.stdout) as Record<string, unknown>;
-  } catch {
-    return { exitCode: observed.exitCode, envelope: null };
-  }
-  return { exitCode: observed.exitCode, envelope, ...probeBoardCall(envelope, setting) };
+  const { envelope, authFailure } = readBoardCallStream(stdout);
+  return { exitCode, envelope, authFailure, ...probeBoardCall(envelope, authFailure !== null, setting) };
 }
 
-/** A probe's row from its result envelope: set only when the envelope reported usage and is neither a 401, a row refusal
- *  nor a 429 — those are the observation itself, not a turn's spend (ADR 0299 決定4・追記). */
-export function probeBoardCall(envelope: Record<string, unknown>, setting: BoardCallSetting): ProbeBoardCall {
+/** A probe's row from its result envelope: set only when the envelope reported usage and is neither an authentication failure,
+ *  a row refusal nor a 429 — those are the observation itself, not a turn's spend (ADR 0299 決定4・追記). */
+export function probeBoardCall(envelope: Record<string, unknown> | null, authFailed: boolean, setting: BoardCallSetting): ProbeBoardCall {
   const usage =
-    isCliAuthFailureEnvelope(envelope) || rowRefusalCause(envelope) !== null || isCapInterruptionEnvelope(envelope)
+    authFailed || rowRefusalCause(envelope) !== null || isCapInterruptionEnvelope(envelope)
       ? undefined
       : envelopeUsageSchema.safeParse(envelope).data;
   return usage ? { boardCall: { setting, usage } } : {};
@@ -195,12 +190,12 @@ async function runAuthProbe(
   extraArgs: string[],
   env: NodeJS.ProcessEnv,
 ): Promise<CliAuthResult> {
-  const { exitCode, envelope, ...probeCall } = await probeEnvelope(command, setting, extraArgs, env);
+  const { exitCode, envelope, authFailure, ...probeCall } = await probeEnvelope(command, setting, extraArgs, env);
   if (envelope === null) {
     return { status: "unknown", reason: "probe did not return a JSON envelope" };
   }
-  if (isCliAuthFailureEnvelope(envelope)) {
-    return { status: "unauthorized", reason: "API returned 401" };
+  if (authFailure !== null) {
+    return { status: "unauthorized", reason: authFailure };
   }
   if (exitCode === 0 && envelope.is_error !== true && typeof envelope.result === "string") {
     return { status: "authenticated", ...probeCall };

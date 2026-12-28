@@ -28,7 +28,7 @@ export type CliAuthResult = (
 export type CliAuthCheck = () => Promise<CliAuthResult>;
 
 /** 行の Quarantine の解除の門(ADR 0184 決定5): その model id を検査し直した判定。Claude CLI を喋る
- *  Provider は最小の1ターン(`refused` は行の拒否の証拠、`unauthorized` は 401)、openai は model 一覧の読み直し
+ *  Provider は最小の1ターン(`refused` は行の拒否の証拠、`unauthorized` は認証失敗の証拠)、openai は model 一覧の読み直し
  *  (`refused` は一覧に無い)。 */
 export type ModelProbeResult = (
   | { status: "runs" }
@@ -64,8 +64,16 @@ export function resolveCliAuthExpiry(value: string | undefined): Date | undefine
  * Callers must never infer this from an error-message substring. */
 export class CliAuthError extends Error {}
 
-export function isCliAuthFailureEnvelope(value: unknown): boolean {
-  return typeof value === "object" && value !== null && "api_error_status" in value && value.api_error_status === 401;
+/** 認証失敗の証拠を名指す理由の句、証拠が無ければ null。証拠は2つ: `result` envelope の `api_error_status: 401`(ADR 0070 決定4)と、
+ *  状態番号の無い失敗で CLI が最後の合成の応答に付けた種類(`readSyntheticError`)が `authentication_failed` であること
+ *  (ADR 0542 決定1)。読むのは欄だけで、401 以外の番号が付いた失敗は種類が同じでも断定しない。 */
+export function cliAuthFailure(envelope: unknown, syntheticError: unknown): string | null {
+  const { is_error, api_error_status } = (envelope ?? {}) as { is_error?: unknown; api_error_status?: unknown };
+  if (api_error_status === 401) return "API returned 401";
+  if (is_error === true && api_error_status == null && syntheticError === "authentication_failed") {
+    return "CLI reported authentication_failed with no API status";
+  }
+  return null;
 }
 
 /** 上限到達による中断(GLOSSARY.md / ADR 0104 決定2): Provider の側から返る
@@ -122,7 +130,7 @@ export function quarantineRefusedRow(db: Db, refusal: RefusedRow, subject: strin
 }
 
 /** Board call が断られたら Quarantine を立て、true を返す(ADR 0202 決定2・5 / ADR 0205): 行の拒否は行の Quarantine、
- *  401 は anthropic の Provider 認証の Quarantine(Board call は anthropic 固定)。true のとき呼び手は失敗に数えず
+ *  認証失敗は anthropic の Provider 認証の Quarantine(Board call は anthropic 固定)。true のとき呼び手は失敗に数えず
  *  (ADR 0202 決定3)、対象の側には何も書かない。 */
 export function quarantineBoardCallRefusal(db: Db, err: unknown, use: QuarantinableBoardCallUse, taskId: string | undefined, now: Date): boolean {
   const subject = `The ${use.replaceAll("_", " ")} Board call${taskId === undefined ? "" : ` for task ${taskId}`}`;

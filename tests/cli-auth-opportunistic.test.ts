@@ -6,7 +6,7 @@ import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import { execThrough } from "../src/claude-worker.js";
 import { openDb } from "../src/db.js";
 import { ProcessContainers } from "../src/process-container.js";
-import { containerHarness, FakeContainerRuntime, FakeWorkerArea, noUsageReread, passthroughContainers } from "./fakes.js";
+import { cliFailureStream, containerHarness, FakeContainerRuntime, FakeWorkerArea, noUsageReread, passthroughContainers } from "./fakes.js";
 import { api, bootTidepool, registerQuestion, type Tidepool } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -37,21 +37,17 @@ it("口が答えを返さなかった exec は reject する — 今日の失敗
   await expect(exec("claude", ["-p", "draft"], process.env)).rejects.toThrow(/task draft/);
 });
 
-it("AI draft が api_error_status: 401 を返したら、その場で provider の Confirmation を立てる(ADR 0070)", async () => {
+it.each([
+  ["api_error_status: 401", 401],
+  ["CLI が API を呼ぶ前に認証を諦めた失敗", null],
+])("AI draft が%sを返したら、その場で provider の Confirmation を立てる(ADR 0070 / ADR 0542 決定1)", async (_, apiErrorStatus) => {
   t = await bootTidepool({
     cliAuth: async () => ({ status: "authenticated" }),
     draftClient: new ClaudeDraftClient({
       ...noUsageReread,
       db: openDb(":memory:"),
       exec: async () => {
-        throw Object.assign(new Error("claude exited with status 1"), {
-          stdout: JSON.stringify({
-            type: "result",
-            is_error: true,
-            api_error_status: 401,
-            result: "Failed to authenticate. API Error: 401 Invalid bearer token",
-          }),
-        });
+        throw Object.assign(new Error("claude exited with status 1"), { stdout: cliFailureStream("authentication_failed", apiErrorStatus) });
       },
     }),
   });

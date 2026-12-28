@@ -1,5 +1,7 @@
 import { afterEach, expect, it } from "vitest";
+import { createClaudeCliAuthCheck } from "../src/claude-cli-auth.js";
 import { quarantineCliAuthForProvider } from "../src/cli-auth.js";
+import { boardCallStream, cliFailureStream } from "./fakes.js";
 import { api, bootTidepool, type Tidepool } from "./harness.js";
 
 /** ADR 0098 決定6 の**配線**だけを言う: `bootTidepool` の `cliAuth` を server が
@@ -13,9 +15,14 @@ const ANTHROPIC_QUESTION_TITLE =
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("authentication がまだ失敗するなら確認回答を拒否し、question を開いたまま保つ(盤面全体は止まらない)", async () => {
+it("CLI が認証を諦めた失敗が続く間は確認回答を拒否して question を開いたまま保ち、認証が戻れば受理する(ADR 0542 決定1)", async () => {
+  let loggedIn = false;
   t = await bootTidepool({
-    cliAuth: async () => ({ status: "unauthorized", reason: "API returned 401" }),
+    cliAuth: createClaudeCliAuthCheck(async () =>
+      loggedIn
+        ? { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) }
+        : { exitCode: 1, stdout: cliFailureStream("authentication_failed", null) },
+    ),
   });
   quarantineCliAuthForProvider(t.db, "anthropic", t.clock.now());
   const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json as any[];
@@ -32,7 +39,13 @@ it("authentication がまだ失敗するなら確認回答を拒否し、questio
     questionStatus: after.status,
   }).toEqual({
     status: 409,
-    error: "anthropic authentication is still unavailable: API returned 401",
+    error: "anthropic authentication is still unavailable: CLI reported authentication_failed with no API status",
     questionStatus: "todo",
   });
+
+  loggedIn = true;
+  const accepted = await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, {
+    answers: ["authentication restored"],
+  });
+  expect(accepted.status).toBe(200);
 });

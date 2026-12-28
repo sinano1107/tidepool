@@ -7,7 +7,7 @@ import { quarantineCliAuthForProvider } from "../src/cli-auth.js";
 import { openDb } from "../src/db.js";
 import { openQuarantineValues } from "../src/quarantine.js";
 import { listBoard } from "../src/tasks.js";
-import { BOARD_CALL_USAGE, PROBE_ENVELOPES, probeCommand } from "./fakes.js";
+import { BOARD_CALL_USAGE, boardCallStream, PROBE_ENVELOPES, probeCommand } from "./fakes.js";
 import { quarantineQuestion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -77,7 +77,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     const keyFile = await keyFileWith("sk-moonshot-test-key");
     const unauthorized = createMoonshotCliAuthCheck(keyFile, async () => ({
       exitCode: 1,
-      stdout: JSON.stringify({
+      stdout: boardCallStream({
         is_error: true,
         api_error_status: 401,
         result: "Failed to authenticate. API Error: 401 Invalid bearer token",
@@ -87,7 +87,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
 
     const authenticated = createMoonshotCliAuthCheck(keyFile, async () => ({
       exitCode: 0,
-      stdout: JSON.stringify({ is_error: false, result: "OK" }),
+      stdout: boardCallStream({ is_error: false, result: "OK" }),
     }));
     await expect(authenticated()).resolves.toEqual({ status: "authenticated" });
   });
@@ -99,7 +99,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     let observed: { args: string[]; env: NodeJS.ProcessEnv } | undefined;
     const check = createMoonshotCliAuthCheck(keyFile, async (_command, args, options) => {
       observed = { args, env: options.env };
-      return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+      return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
     });
 
     await check();
@@ -117,7 +117,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     let observedEnv: NodeJS.ProcessEnv | undefined;
     const check = createMoonshotCliAuthCheck(keyFile, async (_command, _args, options) => {
       observedEnv = options.env;
-      return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+      return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
     });
 
     await check();
@@ -130,7 +130,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     let observedArgs: string[] = [];
     const check = createMoonshotCliAuthCheck(keyFile, async (_command, args) => {
       observedArgs = args;
-      return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+      return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
     });
 
     await check();
@@ -160,7 +160,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     let calls = 0;
     const check = createMoonshotCliAuthCheck(missing, async () => {
       calls += 1;
-      return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
+      return { exitCode: 0, stdout: boardCallStream({ is_error: false, result: "OK" }) };
     });
 
     const result = await check();

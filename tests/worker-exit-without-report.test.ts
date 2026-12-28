@@ -10,7 +10,7 @@ import { UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
 import type { WorkerFactory } from "../src/server.js";
 import { moveTask, registerTask } from "../src/tasks.js";
 
-import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
+import { cliFailureStream, closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
 import {
   api,
   bootTidepool,
@@ -663,6 +663,22 @@ it("Claude adapter: 401 で終わった0ターンの session は、Provider 認�
     payload: { quarantine: "providerAuth", value: "anthropic", reason: expect.any(String), worker_spawned_event_id: spawned.id },
   });
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();
+});
+
+it("Claude adapter: CLI が API を呼ぶ前に認証を諦めた0ターンの session も、401 と同じく確認 question 1枚で位置を変えず todo へ戻る(ADR 0542 決定1 / ADR 0331 決定4)", async () => {
+  const proc = await bootClaude();
+  const task = queueWork(t, "login expired");
+  const next = queueWork(t, "next in the queue");
+  await t.clock.advance(HOUR);
+
+  proc.processes[0]!.stdout.write(cliFailureStream("authentication_failed", null));
+  proc.emitExit(1, null);
+  await settle();
+
+  expect((await questions(t)).map((q: any) => q.title)).toEqual([AUTH_TITLE]);
+  expect(await status(task.id)).toBe("todo");
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.tasks.map((row: any) => row.id)).toEqual([task.id, next.id]);
+  expect((await stoppedByResource(task.id))?.payload).toMatchObject({ quarantine: "providerAuth", value: "anthropic" });
 });
 
 it("Claude adapter: ターンが走った後の 401 は、Provider 認証の確認 question とこの failure question の2枚のまま(ADR 0331 決定2 / ADR 0145 決定5)", async () => {

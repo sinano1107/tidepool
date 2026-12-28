@@ -132,6 +132,11 @@ export function isRootAssistant(parsed: Record<string, unknown> | null): parsed 
   return parsed?.type === "assistant" && parsed.parent_tool_use_id == null;
 }
 
+/** CLI が API の失敗に合成した root の assistant 行、そうでない行は null。失敗の種類は行の `error` が持つ(ADR 0542 決定1)。 */
+export function readSyntheticFailure(parsed: Record<string, unknown> | null): Record<string, unknown> | null {
+  return isRootAssistant(parsed) && (parsed.message as { model?: unknown } | undefined)?.model === "<synthetic>" ? parsed : null;
+}
+
 /** 差し替え先が無いまま終わった拒否に CLI が合成する root の assistant 行(`message.model: "<synthetic>"`)の拒否
  *  (ADR 0215 決定3 / ADR 0416 決定2)。固定版 2.1.286 の binary の読みで、実物は未観測(#1614)。
  *  `id` は `message.id`。`category` は `stop_details.category` の逐語で、無ければ null。

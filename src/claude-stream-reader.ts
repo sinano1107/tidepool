@@ -2,7 +2,7 @@
  *  live の adapter は pipe から1行ずつ、起動時の復旧は記録済みの transcript から同じ行を食わせる。
  *  純粋: DB もファイルも触らず、帰結(quarantine・cap・行の拒否)は live の呼び手だけが撃つ(決定3)。 */
 
-import { isCapInterruptionEnvelope, isCliAuthFailureEnvelope, rowRefusalCause } from "./cli-auth.js";
+import { cliAuthFailure, isCapInterruptionEnvelope, rowRefusalCause } from "./cli-auth.js";
 import type { AllowlistRefusals, ModelSwap, RowRefusalCause, WorkerStreamExitFields } from "./events.js";
 import { REVIEW_BASH_WRITE_DENIALS } from "./review-bash-denials.js";
 import {
@@ -11,6 +11,7 @@ import {
   isRootAssistant,
   readInitField,
   readModelSwap,
+  readSyntheticFailure,
 } from "./stream-json.js";
 
 type WorkerExitedUsage = WorkerStreamExitFields["usage"];
@@ -111,8 +112,9 @@ function reportedError(line: Record<string, unknown> | null): string | null {
   return typeof status === "number" ? `API error status ${status}: ${text}` : text;
 }
 
-function isCliAuthFailure(parsed: Record<string, unknown> | null): boolean {
-  return parsed?.type === "result" && isCliAuthFailureEnvelope(parsed);
+/** 認証失敗(ADR 0542 決定1)。種類を持つ合成の行だけでは断定せず、result 行が来たところで判定する。 */
+function isCliAuthFailure(parsed: Record<string, unknown> | null, syntheticError: unknown): boolean {
+  return parsed?.type === "result" && cliAuthFailure(parsed, syntheticError) !== null;
 }
 
 /** 上限到達による中断(ADR 0104 決定2)。`isCliAuthFailure` と同じ形 — 判定は
@@ -215,6 +217,8 @@ interface StreamObservation {
   /** ADR 0097 / ADR 0104 / ADR 0184: observations only — the live caller fires
    *  their consequences (quarantine, cap, row refusal), recovery never does (ADR 0316 決定3). */
   cliAuthFailed: boolean;
+  /** ADR 0542 決定1: the last synthetic line; its `error` is the evidence for a failure without an API status. */
+  syntheticFailure: Record<string, unknown> | null;
   capInterrupted: boolean;
   refusalCause: RowRefusalCause | null;
   sandboxFailure: string | null;
@@ -287,6 +291,7 @@ function toUsage(result: StreamResultEvent): WorkerExitedUsage {
 export const claudeStreamObservation = ({ commandFloor = false }: { commandFloor?: boolean } = {}): StreamObservation => ({
   lastResult: null,
   cliAuthFailed: false,
+  syntheticFailure: null,
   capInterrupted: false,
   refusalCause: null,
   sandboxFailure: null,
@@ -341,7 +346,8 @@ function allowlistRefusals(observed: StreamObservation): AllowlistRefusals {
 /** 1行の観測はここ1か所(issue #1301)。行は呼び手が1度だけ decode して渡す(see parseStreamLine)。 */
 export function observeClaudeLine(observed: StreamObservation, parsed: Record<string, unknown> | null): void {
   observed.lastResult = readResultEvent(parsed) ?? observed.lastResult;
-  observed.cliAuthFailed ||= isCliAuthFailure(parsed);
+  observed.syntheticFailure = readSyntheticFailure(parsed) ?? observed.syntheticFailure;
+  observed.cliAuthFailed ||= isCliAuthFailure(parsed, observed.syntheticFailure?.error);
   observed.capInterrupted ||= isCapInterruption(parsed);
   observed.refusalCause ??= rowRefusalOf(parsed);
   observed.sandboxFailure ??= readSandboxFailure(observed, parsed);

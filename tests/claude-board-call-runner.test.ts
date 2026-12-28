@@ -4,7 +4,7 @@ import { BoardCallUsageError } from "../src/board-call-usage.js";
 import { runClaudeBoardCallJson } from "../src/claude-board-call-runner.js";
 import type { ExecFn } from "../src/claude-worker.js";
 import { CliAuthError, RowRefusalError } from "../src/cli-auth.js";
-import { answerExec, boardCallStream, CLI_ENVELOPE_USAGE, syntheticRefusalLine, BOARD_CALL_USAGE as USAGE } from "./fakes.js";
+import { answerExec, boardCallStream, CLI_ENVELOPE_USAGE, cliFailureStream, syntheticRefusalLine, BOARD_CALL_USAGE as USAGE } from "./fakes.js";
 
 const ROW = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "low" } as const;
 const call = (exec: ExecFn) => ({ exec, label: "test", prompt: "p", setting: ROW, reasoning: true });
@@ -161,6 +161,26 @@ describe("Claude の Board call runner", () => {
       expect(err).toBeInstanceOf(CliAuthError);
       expect(err).not.toBeInstanceOf(BoardCallUsageError);
     }
+  });
+
+  it("CLI が認証を諦めた失敗は usage があっても、どちらの経路でも行を残さない CliAuthError で reject する(ADR 0542 決定1)", async () => {
+    const gaveUp = cliFailureStream("authentication_failed", null, CLI_ENVELOPE_USAGE);
+    const execs: ExecFn[] = [
+      async () => gaveUp,
+      async () => {
+        throw Object.assign(new Error("Command failed"), { stdout: gaveUp });
+      },
+    ];
+    for (const exec of execs) {
+      const err = await runClaudeBoardCallJson(call(exec), schema).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(CliAuthError);
+      expect(err).not.toBeInstanceOf(BoardCallUsageError);
+    }
+  });
+
+  it("ネットワーク断の失敗は CliAuthError にしない(ADR 0542 決定1)", async () => {
+    const err = await runClaudeBoardCallJson(call(async () => cliFailureStream("server_error", null, CLI_ENVELOPE_USAGE)), schema).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BoardCallUsageError);
   });
 
   it("usage つきの 429 は、どちらの経路で届いても usage を運ばない error で reject する(ADR 0299 追記、#2486)", async () => {

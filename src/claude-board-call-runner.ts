@@ -9,13 +9,13 @@ import {
 } from "./claude-worker.js";
 import {
   CliAuthError,
+  cliAuthFailure,
   isCapInterruptionEnvelope,
-  isCliAuthFailureEnvelope,
   RowRefusalError,
   rowRefusalCause,
 } from "./cli-auth.js";
 import type { ModelSwap } from "./events.js";
-import { collectRefusal, parseStreamLine, readModelSwap } from "./stream-json.js";
+import { collectRefusal, parseStreamLine, readModelSwap, readSyntheticFailure } from "./stream-json.js";
 
 /** 答えを取りに行く Board call の system prompt(ADR 0296 決定6)。用途に依らない1つの文面で、用途ごとの指示は
  *  user prompt が持つ。翻訳は ADR 0062 決定3 の自前の文面を `systemPrompt` で渡す。Codex の runner(#2417)も
@@ -92,15 +92,14 @@ function extractJson(text: string): unknown {
   return JSON.parse(start !== -1 && end > start ? trimmed.slice(start, end + 1) : trimmed);
 }
 
-/** envelope が行の拒否(ADR 0202 決定1)・401(ADR 0070)・上限到達による中断の 429(ADR 0104 決定2)の証拠なら
- *  投げる。非ゼロ終了の stdout もゼロ終了の stdout も通る1か所で、順は拒否が先。どれも usage があっても行を残さない
+/** 走行が行の拒否(ADR 0202 決定1)・認証失敗(ADR 0070 決定4 / ADR 0542 決定1)・上限到達による中断の 429(ADR 0104 決定2)の
+ *  証拠なら投げる。非ゼロ終了の stdout もゼロ終了の stdout も通る1か所で、順は拒否が先。どれも usage があっても行を残さない
  *  (ADR 0299 決定3・追記)。 */
-function throwIfTurnDidNotRun(envelope: unknown, { provider, model }: BoardCallSetting): void {
+function throwIfTurnDidNotRun({ envelope, authFailure }: BoardCallStream, { provider, model }: BoardCallSetting): void {
   const cause = rowRefusalCause(envelope);
   if (cause) throw new RowRefusalError(provider, model, cause);
-  if (isCliAuthFailureEnvelope(envelope)) {
-    const { result } = envelope as { result?: unknown };
-    throw new CliAuthError(typeof result === "string" ? result : "Claude API returned 401");
+  if (authFailure !== null) {
+    throw new CliAuthError(typeof envelope?.result === "string" ? envelope.result : `Claude ${authFailure}`);
   }
   if (isCapInterruptionEnvelope(envelope)) {
     const { result } = envelope as { result?: unknown };
@@ -108,20 +107,25 @@ function throwIfTurnDidNotRun(envelope: unknown, { provider, model }: BoardCallS
   }
 }
 
-/** Board calls keep the last result whole, including is_error (ADR 0323 決定2). */
-function readBoardCallStream(stdout: unknown) {
+type BoardCallStream = ReturnType<typeof readBoardCallStream>;
+
+/** Board calls keep the last result whole, including is_error (ADR 0323 決定2); null when the stream has none. The probes in
+ *  claude-cli-auth.ts read their stdout with this too. */
+export function readBoardCallStream(stdout: unknown) {
   const text = typeof stdout === "string" ? stdout : Buffer.isBuffer(stdout) ? stdout.toString() : "";
-  let envelope: Record<string, unknown> = {};
+  let envelope: Record<string, unknown> | null = null;
+  let syntheticFailure: Record<string, unknown> | null = null;
   const model_swaps: ModelSwap[] = [];
   const refusals = new Map<unknown, string | null>();
   for (const line of text.split("\n")) {
     const parsed = parseStreamLine(line);
     if (parsed?.type === "result") envelope = parsed;
+    syntheticFailure = readSyntheticFailure(parsed) ?? syntheticFailure;
     const swap = readModelSwap(parsed);
     if (swap) model_swaps.push(swap);
     collectRefusal(refusals, parsed);
   }
-  return { envelope, model_swaps, refusals: [...refusals.values()] };
+  return { envelope, authFailure: cliAuthFailure(envelope, syntheticFailure?.error), model_swaps, refusals: [...refusals.values()] };
 }
 
 /** The answer as the model wrote it. */
@@ -144,18 +148,18 @@ async function runClaudeBoardCallText(call: ClaudeBoardCall): Promise<BoardCallA
       prompt,
     );
   } catch (err) {
-    const { envelope, model_swaps, refusals } = readBoardCallStream(
-      typeof err === "object" && err !== null && "stdout" in err ? err.stdout : undefined,
-    );
-    throwIfTurnDidNotRun(envelope, setting);
+    const stream = readBoardCallStream(typeof err === "object" && err !== null && "stdout" in err ? err.stdout : undefined);
+    const { envelope, model_swaps, refusals } = stream;
+    throwIfTurnDidNotRun(stream, setting);
     // the CLI exits non-zero on an `is_error` result (#652): one that reported usage still ran a turn and carries it
     const usage = envelopeUsageSchema.safeParse(envelope).data;
     if (usage) throw new BoardCallUsageError((err as Error).message, setting, usage, model_swaps, refusals);
     throw err;
   }
-  const { envelope, model_swaps, refusals } = readBoardCallStream(stdout);
-  throwIfTurnDidNotRun(envelope, setting);
-  const { is_error, result } = envelope as { is_error?: unknown; result?: unknown };
+  const stream = readBoardCallStream(stdout);
+  const { envelope, model_swaps, refusals } = stream;
+  throwIfTurnDidNotRun(stream, setting);
+  const { is_error, result } = (envelope ?? {}) as { is_error?: unknown; result?: unknown };
   const usage = envelopeUsageSchema.safeParse(envelope).data;
   // a failure the CLI reported usage for still ran a turn: the error carries it (ADR 0299 決定3)
   const fail = (message: string) => (usage ? new BoardCallUsageError(message, setting, usage, model_swaps, refusals) : new Error(message));
