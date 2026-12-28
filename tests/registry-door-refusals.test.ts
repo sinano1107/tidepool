@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { AgentConfirmationRequiredError, BuiltInAgentNotEditableError, createAgent, InvalidAgentIconError, updateAgent } from "../src/agent-create.js";
+import { AgentConfirmationRequiredError, BuiltInAgentNotEditableError, InvalidAgentIconError, UnknownAgentAuthorityError } from "../src/agent-create.js";
 import { ProfileConfirmationRequiredError } from "../src/profile-create.js";
 import {
   InvalidAgentDefinitionError,
@@ -13,7 +13,6 @@ import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { DeletionBlockedError, DeletionConfirmationRequiredError } from "../src/registry-write.js";
 import { UnknownWorkspaceError } from "../src/workspace.js";
 import { api, bootTidepool, managementMcpClient, type Tidepool } from "./harness.js";
-import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -75,6 +74,7 @@ it.each([
     [tool, agentArgs, new InvalidSkillAllowlistError("a*b", "bad glob"), 'invalid skill allowlist entry "a*b": bad glob'] as const,
     [tool, agentArgs, new InvalidAgentDefinitionError("tako", "unknown provider"), "agent tako: unknown provider"] as const,
     [tool, agentArgs, new AgentConfirmationRequiredError("tako", ["instruction_maintainer_set"]), AGENT_NEEDS_WEBUI] as const,
+    [tool, agentArgs, new UnknownAgentAuthorityError("ghost"), "unknown authority profile: ghost"] as const,
   ]),
   ["update_agent", agentArgs, new UnknownAgentError("tako"), "unknown agent: tako"],
   ["create_profile", profileArgs, new InvalidAuthorityProfileNameError("risky", "taken"), 'invalid authority profile name "risky": taken'],
@@ -100,19 +100,6 @@ it.each([
   t = await bootRefusing(err);
 
   expect(await toolRefusal("create_agent", agentArgs)).toBe(text);
-});
-
-// 本物の扉が投げる型で確かめる
-it.each(["create_agent", "update_agent"])("管理MCP: %s は知らない authority profile の拒否を文のまま返す", async (tool) => {
-  const registry = { dir: await makeRegistry(), mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
-  t = await bootTidepool({
-    agentAdmin: {
-      create: (input) => createAgent(input, { registry, db: t.db, clock: t.clock }),
-      update: (input) => updateAgent(input, { registry, db: t.db, clock: t.clock }),
-    },
-  });
-
-  expect(await toolRefusal(tool, { ...agentArgs, name: tool === "create_agent" ? "tako" : "deckhand", authority: "ghost" })).toBe("unknown authority profile: ghost");
 });
 
 async function toolRefusal(name: string, args: Record<string, unknown>): Promise<string> {
