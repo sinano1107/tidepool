@@ -3,7 +3,7 @@ import { basename, dirname } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type BoardCallSpec, createBoardCalls, type PtyBoardCallSpec, readOutput } from "../src/board-call.js";
 import { claudeBoardCallSpec } from "../src/claude-board-call-spec.js";
-import { execThrough } from "../src/claude-worker.js";
+import { checkClaudeCliVersion, execThrough } from "../src/claude-worker.js";
 import { type ContainmentCapability, quarantineContainment } from "../src/containment.js";
 import { openDb } from "../src/db.js";
 import { GitToolError, git } from "../src/git.js";
@@ -124,7 +124,7 @@ it("版の検査が投げたら、不一致として断る", async () => {
 });
 
 /** 版の読みが順に `answers` で答える口。関数は投げる読み。 */
-function versionReads(...answers: Array<ContainmentCapability | (() => never)>) {
+function versionReads(...answers: Array<ContainmentCapability | (() => never | Promise<ContainmentCapability>)>) {
   const t = setup();
   const said = vi.spyOn(console, "error").mockImplementation(() => {});
   onTestFinished(() => said.mockRestore());
@@ -154,10 +154,18 @@ const NO_ANSWER = { available: false, unobservable: true, reason: "`claude --ver
 const timedOut = (): never => {
   throw Object.assign(new Error("Command failed: codex --version"), { killed: true, signal: "SIGTERM", code: null });
 };
+/** `execFile` が 0 以外の exit で返す失敗の形。 */
+const exitedNonZero = (): never => {
+  throw Object.assign(new Error("Command failed: codex --version"), { killed: false, signal: null, code: 1 });
+};
+/** `claude --version` が正常に終わって何も出力しなかったときの、本物の照合の答え(#5522)。 */
+const printedNothing = () => checkClaudeCliVersion(async () => "");
 
 it.each([
   ["観測不能と答えた", NO_ANSWER, NO_ANSWER.reason],
   ["timeout で投げた", timedOut, "Command failed: codex --version"],
+  ["0 以外の exit で投げた", exitedNonZero, "Command failed: codex --version"],
+  ["空だった", printedNothing, "printed nothing"],
 ] as const)("版の読みが1回目だけ%sなら、撃ち直して呼び出しを通し、1回目の理由を log に残す(ADR 0537 決定8)", async (_, first, reason) => {
   const t = versionReads(first, { available: true });
   const call = t.calls.call(spec, readAll);
@@ -173,6 +181,7 @@ it.each([
 
 it.each([
   ["2回とも答えなければ、2回で諦めて観測不能として", [timedOut, timedOut], 2, true],
+  ["2回とも空なら、2回で諦めて観測不能として", [printedNothing, printedNothing], 2, true],
   ["版が一致しなければ、撃ち直さずに", [DRIFTED], 1, false],
   ["名指していない失敗で投げたら、撃ち直さずに", [() => { throw new Error("spawn codex ENOENT"); }], 1, false],
 ] as const)("版の読みが%s断り、観測不能だったかを添えて盤面へ1度だけ渡す(ADR 0537 決定3・8)", async (_, answers, reads, unobservable) => {

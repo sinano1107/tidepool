@@ -7,7 +7,7 @@ import type { AllotmentHit, ContainedProcess, ProcessContainer, ProcessContainer
 import type { Harness } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
 import { type Failure, loggedAs, settleFailure, tryReadAsync } from "./unattended-failure.js";
-import { endedWithoutAnswer, retriedOnce } from "./unobserved.js";
+import { retriedOnce, versionUnread } from "./unobserved.js";
 
 /** Claude の Board call の姿勢(ADR 0341 決定1): CLI が設定のどの層を読み、何を起動するか。値ごとのフラグは
  *  Claude の adapter(`claudeBoardCallSpec`)だけが導く(ADR 0341 決定2)。 */
@@ -293,7 +293,7 @@ export function createBoardCalls(deps: {
           if (checked.ok) return checked.value;
           return {
             available: false,
-            ...(endedWithoutAnswer(checked.reason) && { unobservable: true as const }),
+            ...(versionUnread(checked.reason) !== null && { unobservable: true as const }),
             reason: `the board could not read this host's ${spec.harness} CLI version: ${String(checked.reason)}`,
           };
         };

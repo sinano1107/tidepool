@@ -6,7 +6,7 @@ import { cliAuthStop } from "./cli-auth.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { ResourceStop } from "./events.js";
 import { QUIETLY, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
-import { NoAnswerError } from "./unobserved.js";
+import { NoAnswerError, versionAnswer } from "./unobserved.js";
 import { workerBaseEnv } from "./worker.js";
 
 export const CODEX_APP_SERVER_VERSION = "codex-cli 0.174.0";
@@ -277,10 +277,18 @@ function codexVersionMismatch(observed: string | null, pinned = CODEX_APP_SERVER
   return observed === pinned ? null : `expected ${pinned}, observed ${observed ?? "unavailable"}`;
 }
 
-/** Board call の口の門が使う版の照合。読めなければ投げ、口が観測不能か不成立に倒す(ADR 0537 決定2・8)。 */
+/** Board call の口の門が使う版の照合(ADR 0186 決定3)。 */
 export async function checkCodexCliVersion(readVersion: () => Promise<string>): Promise<ContainmentCapability> {
-  const reason = codexVersionMismatch((await readVersion()).trim());
-  return reason === null ? { available: true } : { available: false, reason };
+  const read = versionAnswer("codex --version", await tryReadAsync("harnessCliVersion", readVersion));
+  if (!read.ok) {
+    return {
+      available: false,
+      ...(read.reason instanceof NoAnswerError && { unobservable: true as const }),
+      reason: `the board could not read this host's Codex CLI version: ${String(read.reason)}`,
+    };
+  }
+  const mismatch = codexVersionMismatch(read.value);
+  return mismatch === null ? { available: true } : { available: false, reason: mismatch };
 }
 
 /** 版と生成 schema の互換性検査(ADR 0098 決定4)。`pinnedVersion` は版の照合の差し替え口で、渡すのは版上げの
