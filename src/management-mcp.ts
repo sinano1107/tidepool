@@ -344,13 +344,15 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "list_queue",
     {
       description:
-        "List the execution queue and pickup state: `halts` (plus `teardown` while a session is being torn down, " +
+        withDefinitions("List the execution queue and pickup state: `halts` (plus `teardown` while a session is being torn down, " +
         "`pendingReclaim` while a force-reclaimed container has not been observed empty, and " +
         "`lastPollFailure` while the last poll that got past the gates threw, and `lastIssueExpansionFailure` while reading " +
         "GitHub issues at pickup keeps failing — tasks that read GitHub then show as skipped) say why pickup is waiting, `tasks` " +
         "lists the queue in board order. A task shows as skipped when a reason of its own keeps it from starting while others run: its workspace, agent, provider or every model it may use is " +
         "stopped, the branch it returns to belongs to a pull request that was closed or left (`blocking_root`), or it waits for a dependency (`waiting_on`). The board starts a waiting task by itself once " +
-        `the issues close. ${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`,
+        "the issues close. A task shows as held while an open question on another task, or a premise breach still to be judged, keeps it from starting; when that question asks to approve an issue's text or is about kept work, " +
+        "`awaiting_issue_version` or `awaiting_kept_work` names it (`question_id`) and the task it is on (`task_id`), and a held task with neither field waits on something else. " +
+        `${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`, "keptWork", "premiseBreach"),
       inputSchema: { next: z.string().optional() },
     },
     async (input) =>

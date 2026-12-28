@@ -11,7 +11,7 @@ type QueueScreenTask = NonNullable<import('../design-system/components/board/Que
   skipped?: boolean;
   /** skipped の後に出す理由 —— 塞ぐ根の種類(ADR 0413 決定3・4)か、待っている相手(ADR 0528 決定8)。 */
   skipReason?: string;
-  /** held の行の待っているもの —— 理由のある held(issue の版の承認 question)だけがキューに載る。 */
+  /** held の行の待っているもの —— 理由のある held(issue の版の承認 question か取り置きの question)だけがキューに載る。 */
   heldReason?: string;
   frontInserted?: boolean;
   flash?: boolean;
