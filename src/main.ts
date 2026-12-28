@@ -5,6 +5,7 @@ import { openHumanCredential, resolvePublicOrigins } from "./auth.js";
 import type { BoardCall } from "./board-call.js";
 import { openBoardHome, resolveBoardPlaces, startBoardOnHome } from "./board-home.js";
 import { boardNodeMismatch, declaredBoardNode } from "./board-node.js";
+import { BOARD_RELAY_PORT, startBoardRelay } from "./board-relay.js";
 import { captureBoardRevision } from "./board-revision.js";
 import { boardStatePaths } from "./board-state.js";
 import { ClaudeTranslationClient } from "./claude-translation-client.js";
@@ -188,3 +189,4 @@ const server = await startBoardOnHome(opened, async () => startServer(
 ), { revision: () => captureBoardRevision(repoRoot, revisionKeepRepo), clock });
 console.log(`tidepool listening on http://127.0.0.1:${server.port}`);
 console.log(`  /mcp listening on http://127.0.0.1:${server.mcpPort}/mcp`);
+startBoardRelay(opened.places, Number(process.env.HOST_RELAY_PORT ?? BOARD_RELAY_PORT));

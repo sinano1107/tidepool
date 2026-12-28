@@ -25,9 +25,9 @@ describe("resolveBoardPlaces: env から盤面の家を解決し、家から置�
     expect(places.workspacesDirSource).toBe("default");
   });
 
-  it("TIDEPOOL_HOME が指す家の中に、db・worker logs・Codex home・Codex の spawn ごとの HOME の置き場・人間面の token file・registry clone・盤面の版の keep repo がそれぞれ別の場所として導かれる", () => {
+  it("TIDEPOOL_HOME が指す家の中に、db・worker logs・Codex home・Codex の spawn ごとの HOME の置き場・人間面の token file・registry clone・盤面の版の keep repo・host relay の設定と secret がそれぞれ別の場所として導かれる", () => {
     const places = resolveBoardPlaces({ TIDEPOOL_HOME: "/srv/boards/scratch" });
-    const derived = [places.dbPath, places.logDir, places.codexHome, places.codexHomesDir, places.apiTokenFile, places.registryDir, places.revisionKeepRepo];
+    const derived = [places.dbPath, places.logDir, places.codexHome, places.codexHomesDir, places.apiTokenFile, places.registryDir, places.revisionKeepRepo, places.hostRelayConfig, places.hostRelaySecretFile];
 
     expect(places.home).toBe("/srv/boards/scratch");
     for (const path of derived) expect(inside(places.home, path), path).toBe(true);
