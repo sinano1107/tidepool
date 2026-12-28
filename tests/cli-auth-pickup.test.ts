@@ -1,12 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { listBoardCalls } from "../src/board-call-usage.js";
+import { createClaudeCliAuthCheck } from "../src/claude-cli-auth.js";
 import type { CliAuthCheck } from "../src/cli-auth.js";
 import { openDb } from "../src/db.js";
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { registerTask } from "../src/tasks.js";
-import { BOARD_CALL_USAGE, FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
+import { BOARD_CALL_USAGE, cliFailureStream, FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { api, bootTidepool, HUMAN_WEBUI, queueWork, type Tidepool } from "./harness.js";
 
 const ANTHROPIC_AUTH_QUESTION_TITLE =
@@ -18,13 +19,13 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("checkUsage がnullでも追加probeで401が確定したときだけ provider の Confirmation を立てる(ADR 0070)", async () => {
+it("checkUsage がnullでも追加probeで認証失敗が確定したときだけ provider の Confirmation を立てる(ADR 0070 / ADR 0542 決定1)", async () => {
   let checks = 0;
   t = await bootTidepool({
-    cliAuth: async () => {
+    cliAuth: createClaudeCliAuthCheck(async () => {
       checks += 1;
-      return { status: "unauthorized", reason: "API returned 401" };
-    },
+      return { exitCode: 1, stdout: cliFailureStream("authentication_failed", null) };
+    }),
   });
   t.worker.scriptUsage(null);
   const task = queueWork(t, "waits after usage becomes unobservable");

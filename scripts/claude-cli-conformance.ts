@@ -5,7 +5,7 @@
  *  サブスクリプションの認証が要るので CI では回さない。Lima VM で `Delegate=yes` の scope の
  *  中から走らせる(手順は docs/claude-cli-version-bump.md)。口の版の門(ADR 0186 決定3)には
  *  常に一致を返す検査を渡して外す —— 試すのはまだ固定していない版であり、門を外す印の無い
- *  注文(`.mcp.json` の面の skill 列挙の ping とその対照・result 行・language の1ターン・404 の probe・使用量画面・
+ *  注文(`.mcp.json` の面の skill 列挙の ping とその対照・result 行・language の1ターン・404 の probe・ログイン無しの probe・ログインの期限の読み・使用量画面・
  *  下書き・翻訳・ADR 0465 決定4 の行と床の行の worker の形の走行)も撃つからである。
  *
  *  使い方: systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/claude-cli-conformance.ts */
@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { platform } from "node:process";
 import { type BoardCallSpec, createBoardCalls, NO_PLACE_IN_AREA, readOutput } from "../src/board-call.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
-import { cliAuthCommandThrough, createClaudeModelProbe } from "../src/claude-cli-auth.js";
+import { type CliAuthCommand, cliAuthCommandThrough, createClaudeCliAuthCheck, createClaudeLoginExpiryRead, createClaudeModelProbe } from "../src/claude-cli-auth.js";
 import {
   boardCallShotSpec,
   COMMAND_HOME_PLANTS,
@@ -445,6 +445,18 @@ async function suiteDiff() {
   return { workspace, ran: first.ran, inside: first.run, outside: first.outside, recheck };
 }
 
+/** ADR 0542: 使い捨ての `HOME` で撃つ口 —— `credentials` を渡せばその作り物のログインを置く。host のログインにも長期 token にも触れない。 */
+const atDisposableHome = (kind: string, credentials?: object): CliAuthCommand => {
+  const home = mkdtempSync(join(scratch, "home-"));
+  if (credentials) {
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(join(home, ".claude", ".credentials.json"), JSON.stringify(credentials), { mode: 0o600 });
+  }
+  return (command, args, { cwd, env: { CLAUDE_CODE_OAUTH_TOKEN: _, ...env } }) =>
+    cliAuthCommandThrough(call, kind)(command, args, { cwd, env: { ...env, HOME: home } });
+};
+const IN_20_DAYS = Date.now() + 20 * 24 * 60 * 60 * 1000;
+
 const { rows } = await judgeConformance(
   {
     initLine: () => probeStdout(initLineCwd),
@@ -462,6 +474,10 @@ const { rows } = await judgeConformance(
     languageShot,
     unknownModel: () =>
       createClaudeModelProbe(cliAuthCommandThrough(call, "conformance model probe"))("claude-conformance-no-such-model"),
+    loggedOut: createClaudeCliAuthCheck(atDisposableHome("conformance no login")),
+    loginExpiry: createClaudeLoginExpiryRead(
+      atDisposableHome("conformance login expiry", { claudeAiOauth: { accessToken: "planted", refreshToken: "planted", expiresAt: IN_20_DAYS, refreshTokenExpiresAt: IN_20_DAYS, scopes: ["user:inference", "user:profile"] } }),
+    ),
     usageScreen: () => checkUsageThrough(call, scratch),
     draft: () =>
       new ClaudeDraftClient({ db: openDb(":memory:"), now: () => new Date(), rereadUsage: async () => {}, exec: execThrough(call, "conformance task draft") }).draftTask(

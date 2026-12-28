@@ -51,7 +51,7 @@ function nestedDiscoveryVerdict(output: CallOutput | null, file: string): Nested
       else readError ??= `its Read of ${file} failed: ${text}`;
     }
   }
-  const boardCall = envelope ? probeBoardCall(envelope, CLAUDE_PROBE_SETTING) : {};
+  const boardCall = probeBoardCall(envelope, observed.cliAuthFailed, CLAUDE_PROBE_SETTING);
   if (observed.skillDiscovery) {
     return {
       available: false,

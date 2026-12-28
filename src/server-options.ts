@@ -19,6 +19,7 @@ import { ClaudeBehaviorDraftClient } from "./claude-behavior-draft-client.js";
 import {
   cliAuthCommandThrough,
   createClaudeCliAuthCheck,
+  createClaudeLoginExpiryRead,
   createClaudeModelProbe,
   createMoonshotCliAuthCheck,
   createMoonshotModelProbe,
@@ -827,6 +828,7 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db, rereadUs
     // ADR 0473 決定3: Claude の Harness の封じ込めの回答時にだけ撃つ入れ子の探索の probe
     nestedDiscoveryProbe: claudeNestedDiscoveryProbeThrough(call),
     cliAuth: createClaudeCliAuthCheck(cliAuthCommandThrough(call, "Claude authentication probe")),
+    claudeLoginExpiry: createClaudeLoginExpiryRead(cliAuthCommandThrough(call, "Claude login expiry read")),
     // OpenAI is derived from the same App Server probe in server.ts; this
     // record supplies the Claude-harness Provider probes.
     providerCliAuth: {
