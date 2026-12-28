@@ -19,6 +19,7 @@ import {
   UnknownAgentError,
   UnknownAuthorityProfileError,
 } from "./registry.js";
+import { type AsksConfirmation, type Confirmation, REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
 import {
   commitToRegistry,
@@ -59,13 +60,18 @@ export interface CreateAgentInput {
 
 /** 危険な値を載せた agent の保存が `confirmDangerous` なしで届いた(profile の扉と同じ形 —— API は 409 `confirm_required`、管理MCP は
  *  WebUI への案内)。 */
-export class AgentConfirmationRequiredError extends Error {
+export class AgentConfirmationRequiredError extends Error implements AsksConfirmation {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "confirmationRequired";
   constructor(
     name: string,
     public readonly reasons: "instruction_maintainer_set"[],
   ) {
     super(`agent "${name}" contains dangerous values (${reasons.join(", ")}); human confirmation is required`);
     this.name = "AgentConfirmationRequiredError";
+  }
+
+  get confirmation(): Confirmation {
+    return { of: "dangerousValues", reasons: this.reasons };
   }
 }
 
@@ -81,6 +87,7 @@ function assertMaintainerConfirmed(input: CreateAgentInput, existing?: AgentDefi
  *  同名の shadow エントリを書くことになる —— shadow は作成の扉が告げた上でだけ
  *  生まれる。削除側の `built_in` 理由と同じ拒否で、どちらも「無い」ではない。 */
 export class BuiltInAgentNotEditableError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "blocked";
   constructor(public readonly agentName: string) {
     super(`agent "${agentName}" is built-in and cannot be edited — create a same-named registry entry to shadow it`);
     this.name = "BuiltInAgentNotEditableError";
@@ -92,6 +99,7 @@ export class BuiltInAgentNotEditableError extends Error {
  *  loader: a file written with an invalid icon would make every subsequent
  *  `loadRegistry` throw — one bad create must not brick the whole board. */
 export class InvalidAgentIconError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(public readonly icon: string) {
     super(`invalid agent icon "${icon}": must be a single Twemoji-covered emoji grapheme`);
     this.name = "InvalidAgentIconError";
@@ -367,9 +375,19 @@ export interface AgentAdmin {
   authorityProfiles: () => string[];
 }
 
+/** The authority profile an agent's `authority` names is not in the registry. ADR 0538 決定4: at the agent doors it is a wrong input, not a
+ *  missing target, so it names its own kind. */
+export class UnknownAgentAuthorityError extends UnknownAuthorityProfileError {
+  static override readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
+  constructor(profileName: string) {
+    super(profileName);
+    this.name = "UnknownAgentAuthorityError";
+  }
+}
+
 function assertKnownAuthority(registry: Registry, profileName: string): void {
   if (!Object.hasOwn(registry.authority, profileName)) {
-    throw new UnknownAuthorityProfileError(profileName);
+    throw new UnknownAgentAuthorityError(profileName);
   }
 }
 

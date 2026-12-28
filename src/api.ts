@@ -1,11 +1,6 @@
 import { type ErrorRequestHandler, json, type RequestHandler, type Response, Router } from "express";
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
-import {
-  AgentConfirmationRequiredError,
-  BuiltInAgentNotEditableError,
-  InvalidAgentIconError,
-} from "./agent-create.js";
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { listTranslationUsage } from "./board-call-usage.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
@@ -81,29 +76,19 @@ import {
 import { isPaused, setPaused } from "./pause.js";
 import { GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import { ProfileConfirmationRequiredError } from "./profile-create.js";
 import { PROVIDER_VALUES } from "./provider.js";
 import { removePushSubscription, savePushSubscription } from "./push.js";
 import { getQuietHours, setBoardTimezone, setQuietHours } from "./quiet-hours.js";
 import {
   authorityProfileSchema,
-  InvalidAgentDefinitionError,
-  InvalidAgentNameError,
   InvalidAllowedDomainError,
-  InvalidAuthorityProfileNameError,
   InvalidReviewAllowedCommandError,
-  InvalidSkillAllowlistError,
   InvalidWorkspaceNameError,
   isBuiltInAgentName,
   PROVIDER_OPTIONS,
-  UnknownAgentError,
-  UnknownAuthorityProfileError,
 } from "./registry.js";
+import { registryDoorRefusalOf } from "./registry-door-refusal.js";
 import { RegistryUnreadableError } from "./registry-unreadable.js";
-import {
-  DeletionBlockedError,
-  DeletionConfirmationRequiredError,
-} from "./registry-write.js";
 import { RepoAccessMissingError, RepoCredentialError } from "./repo-access.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { listFloorRows } from "./response-budget.js";
@@ -608,29 +593,54 @@ function sendExternalStepFailure(res: Response, err: unknown): void {
   sendJson(res.status(502), { error: err instanceof Error ? err.message : String(err) });
 }
 
-/** ADR 0087 の3つの削除の扉が共有する失敗の写し。資源固有の 404 は
- *  呼び出し側が先に拾い、ここに来るのは「どの扉でも同じ意味を持つ」4つだけ:
- *  確認不足、確認では買えない拒否、外部の一手(fetch / push)の失敗、読めない registry(503 の handler へ投げ直す)。 */
-function respondToDeletionFailure(res: Response, err: unknown): void {
-  if (err instanceof DeletionConfirmationRequiredError) {
-    // 危険な値の 409 と同じ `confirm_required` の往復に乗る(WebUI 側の
-    // `useDangerousSave` がそのまま使える)が、`dangerous_values` は載せない ——
-    // 削除は「権限を広げる値」ではないので、その列挙に紛れ込ませない
-    // WebUI は3つの削除の扉を同じ確認で読む —— 本文は1つ、照らす行は3つ。欄の綴りは
-    // 字面の satisfies(excess property 検査が効く)が1本目で捕まえる
-    // ADR 0421 決定1: workspace の削除だけが、着地が終わる task の一覧を運ぶ(他の資源では undefined で、JSON に出ない)
-    const body = { error: err.message, confirm_required: true, landing_ends: err.landingEnds } satisfies WireContract["DELETE /api/workspaces/:name 409"];
-    body satisfies WireContract["DELETE /api/agents/:name 409"];
-    body satisfies WireContract["DELETE /api/profiles/:name 409"];
-    sendJson(res.status(409), body);
-  } else if (err instanceof DeletionBlockedError) {
-    // 409 だが `confirm_required` は立てない: 確認では買えず、参照が決着するまで
-    // 状況が変わらない限り出し直しても通らない
-    sendJson(res.status(409), { error: err.message, blocked: true, reasons: err.reasons });
-  } else {
-    // ADR 0052 決定1: 着地しなかった削除は起きなかった削除である(読めない registry は 503、ADR 0403 決定5)
-    sendExternalStepFailure(res, err);
+/** registry の扉の失敗の写し(ADR 0538 決定1): class を見分けず、名乗った種類を status と本文に写す。種類を名乗らない失敗は外部の一手の
+ *  失敗として返す(同 決定5)。ここに枝の無い種類は、まだどの class も名乗らない。
+ *  どの扉も WebUI が同じ確認で読むので、本文は「何の確認か」ごとに1つ、照らす行は扉ごと(ADR 0138 決定5)。欄の綴りは字面の satisfies
+ *  (excess property 検査が効く)が1本目で捕まえる。 */
+function respondToRegistryDoorFailure(res: Response, err: unknown): void {
+  const refusal = registryDoorRefusalOf(err);
+  switch (refusal?.kind) {
+    case "correctable":
+      sendJson(res.status(400), { error: refusal.message });
+      return;
+    case "notFound":
+      sendJson(res.status(404), { error: refusal.message });
+      return;
+    case "confirmationRequired": {
+      const { message, confirmation } = refusal;
+      if (confirmation.of === "dangerousValues") {
+        const body = { error: message, confirm_required: true, dangerous_values: confirmation.reasons } satisfies WireContract["POST /api/agents 409"];
+        body satisfies WireContract["PATCH /api/agents/:name 409"];
+        body satisfies WireContract["POST /api/profiles 409"];
+        body satisfies WireContract["PATCH /api/profiles/:name 409"];
+        sendJson(res.status(409), body);
+        return;
+      }
+      if (confirmation.of === "deletion") {
+        // 危険な値の 409 と同じ `confirm_required` の往復に乗る(WebUI 側の
+        // `useDangerousSave` がそのまま使える)が、`dangerous_values` は載せない ——
+        // 削除は「権限を広げる値」ではないので、その列挙に紛れ込ませない
+        // ADR 0421 決定1: workspace の削除だけが、着地が終わる task の一覧を運ぶ(他の資源では undefined で、JSON に出ない)
+        const body = { error: message, confirm_required: true, landing_ends: confirmation.landingEnds } satisfies WireContract["DELETE /api/workspaces/:name 409"];
+        body satisfies WireContract["DELETE /api/agents/:name 409"];
+        body satisfies WireContract["DELETE /api/profiles/:name 409"];
+        sendJson(res.status(409), body);
+        return;
+      }
+      break;
+    }
+    case "blocked":
+      // 409 だが `confirm_required` は立てない: 確認では買えず、参照が決着するなど状況が変わらない限り出し直しても通らない。盤面の自己拒否
+      // ではないので 403 でもない(ADR 0117 決定2)。組み込み agent の編集は理由を持たず、欄が JSON に出ない
+      sendJson(res.status(409), { error: refusal.message, blocked: true, reasons: refusal.reasons });
+      return;
+    case "registryUnreadable":
+      // ADR 0403 決定5: 外部の一手ではなく盤面の止まり
+      sendJson(res.status(503), { error: refusal.message });
+      return;
   }
+  // ADR 0052 決定1: 着地しなかった書き込みは起きなかった書き込みである
+  sendExternalStepFailure(res, err);
 }
 
 export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Router {
@@ -958,22 +968,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       // 作成の扉が「組み込みを shadow した」ことを告げる。真のときだけ載せる
       sendJson(res.status(201), (isBuiltInAgentName(parsed.data.name) ? { shadows_built_in: true } : {}) satisfies WireContract["POST /api/agents"]);
     } catch (err) {
-      // same posture as /workspaces' create: the human's own synchronous
-      // request fails fast on a bad input (400), anything else — including a
-      // fetch/push that failed to land — is 502 (ADR 0052 決定1)
-      if (err instanceof AgentConfirmationRequiredError) {
-        sendJson(res.status(409), { error: err.message, confirm_required: true, dangerous_values: err.reasons } satisfies WireContract["POST /api/agents 409"]);
-      } else if (
-        err instanceof InvalidAgentNameError ||
-        err instanceof UnknownAuthorityProfileError ||
-        err instanceof InvalidAgentIconError ||
-        err instanceof InvalidSkillAllowlistError ||
-        err instanceof InvalidAgentDefinitionError
-      ) {
-        sendJson(res.status(400), { error: err.message });
-      } else {
-        sendExternalStepFailure(res, err);
-      }
+      respondToRegistryDoorFailure(res, err);
     }
   });
 
@@ -1023,24 +1018,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       await agentAdmin.update({ name: req.params.name, ...parsed.data });
       sendJson(res, {});
     } catch (err) {
-      if (err instanceof UnknownAgentError) {
-        sendJson(res.status(404), { error: err.message });
-      } else if (err instanceof AgentConfirmationRequiredError) {
-        sendJson(res.status(409), { error: err.message, confirm_required: true, dangerous_values: err.reasons } satisfies WireContract["PATCH /api/agents/:name 409"]);
-      } else if (err instanceof BuiltInAgentNotEditableError) {
-        // 削除の `blocked` と同じ器(ADR 0117 決定2): 確認では買えず、出し直しても
-        // 通らない —— が、盤面の自己拒否ではないので 403 ではない
-        sendJson(res.status(409), { error: err.message, blocked: true });
-      } else if (
-        err instanceof UnknownAuthorityProfileError ||
-        err instanceof InvalidAgentIconError ||
-        err instanceof InvalidSkillAllowlistError ||
-        err instanceof InvalidAgentDefinitionError
-      ) {
-        sendJson(res.status(400), { error: err.message });
-      } else {
-        sendExternalStepFailure(res, err);
-      }
+      respondToRegistryDoorFailure(res, err);
     }
   });
 
@@ -1082,11 +1060,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       );
       sendJson(res, {});
     } catch (err) {
-      if (err instanceof UnknownAgentError) {
-        sendJson(res.status(404), { error: err.message });
-      } else {
-        respondToDeletionFailure(res, err);
-      }
+      respondToRegistryDoorFailure(res, err);
     }
   });
 
@@ -1120,11 +1094,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       // 場所を応答が名指しする
       sendJson(res, { checkout } satisfies WireContract["DELETE /api/workspaces/:name"]);
     } catch (err) {
-      if (err instanceof UnknownWorkspaceError) {
-        sendJson(res.status(404), { error: err.message });
-      } else {
-        respondToDeletionFailure(res, err);
-      }
+      respondToRegistryDoorFailure(res, err);
     }
   });
 
@@ -1144,11 +1114,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       await profileAdmin.delete({ name: req.params.name, ...parsed.data });
       sendJson(res, {});
     } catch (err) {
-      if (err instanceof UnknownAuthorityProfileError) {
-        sendJson(res.status(404), { error: err.message });
-      } else {
-        respondToDeletionFailure(res, err);
-      }
+      respondToRegistryDoorFailure(res, err);
     }
   });
 
@@ -1169,13 +1135,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       await profileAdmin.create(parsed.data);
       sendJson(res.status(201), {});
     } catch (err) {
-      if (err instanceof InvalidAuthorityProfileNameError) {
-        sendJson(res.status(400), { error: err.message });
-      } else if (err instanceof ProfileConfirmationRequiredError) {
-        sendJson(res.status(409), { error: err.message, confirm_required: true, dangerous_values: err.reasons } satisfies WireContract["POST /api/profiles 409"]);
-      } else {
-        sendExternalStepFailure(res, err);
-      }
+      respondToRegistryDoorFailure(res, err);
     }
   });
 
@@ -1204,13 +1164,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       await profileAdmin.update({ name: req.params.name, ...parsed.data });
       sendJson(res, {});
     } catch (err) {
-      if (err instanceof UnknownAuthorityProfileError) {
-        sendJson(res.status(404), { error: err.message });
-      } else if (err instanceof ProfileConfirmationRequiredError) {
-        sendJson(res.status(409), { error: err.message, confirm_required: true, dangerous_values: err.reasons } satisfies WireContract["PATCH /api/profiles/:name 409"]);
-      } else {
-        sendExternalStepFailure(res, err);
-      }
+      respondToRegistryDoorFailure(res, err);
     }
   });
 
