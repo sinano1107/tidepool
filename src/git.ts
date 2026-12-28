@@ -436,8 +436,10 @@ export type BaseWorktree = { path: string; head: string | undefined };
 /** 比較の入力(GLOSSARY.md)のうち、除く path を使わない手が受け取る部分: 比べる worktree とそれぞれの base、base を読む repo `objectsFrom`。 */
 export type ComparisonBases = { worktrees: BaseWorktree[]; objectsFrom: string };
 
-/** ADR 0540 決定1・2: 比較の入力 —— `exclude` は盤面だけの path で、どの worktree にも同じ1組を(その worktree からの相対で)当てる。比べる関数は
- *  これを読まない: 読みの失敗が checkout の失敗に包まれるので、読み終えた値だけを受け取る。 */
+/** ADR 0540 決定1・2: 比較の入力 —— `exclude` は盤面だけの path で、値ごとに1組。何からの相対で当てるかは値の種類で違う(ADR 0540 決定5):
+ *  worker の `.git` を読んで作る値では、比べる worktree(linked worktree も)ごとにその worktree からの相対で当て、入れ子の worktree の項目には
+ *  当てない(#5379)。記録の親で代用する値は `RecordedParentInput`。比べる関数は除く path を自分では読みに行かない: 読みの失敗が checkout の失敗に
+ *  包まれるので、読み終えた値だけを受け取る。 */
 export type ComparisonInput = ComparisonBases & { exclude: string[] };
 
 /** ADR 0540 決定1: 比べる worktree は値の中の位置で選ぶ —— dir と base の組を呼び手に組ませない。 */
@@ -454,7 +456,8 @@ type RecordedParent = { parent: string; entries: string[] };
 
 /** ADR 0540 決定3 / ADR 0509 決定1・2: worker の `.git` を使わずに記録の親で代用する比較の入力。`objectsFrom` は stage が終わるまで名前の場所を
  *  借りない(ADR 0412 決定2)ので、親の entry を値が持つ。linked worktree は始めには分からず、比べる途中で `linkedWorktreeAt` が見つける ——
- *  その base も同じ親。 */
+ *  その base も同じ親。`exclude` は checkout からの相対で当てる —— 入れ子の repo と linked worktree の中の file も、checkout からの path で
+ *  照合する(ADR 0540 決定5)。 */
 export type RecordedParentInput = ComparisonInput & { recorded: RecordedParent; linkedWorktreeAt: (path: string) => BaseWorktree | undefined };
 
 /** base の worktree の head の entry(`ls-tree -r -z` の行)を、head ごとに1度だけ読む。ADR 0412 決定2: 2段目の view は名前の場所を stage の後に
@@ -1026,8 +1029,9 @@ function walkNestedRepos<L>(
 }
 
 /** ADR 0499 決定2・3・5・6: only name hidden declarations absent from the release record, within a deadline of their own. ADR 0511 決定1・2 /
- *  ADR 0540 決定1: `bases` holds the worktrees and bases the writer compared, and a recorded declaration is judged by those trees too; no path is
- *  excluded. `residue` is what a read-only release found and recorded, a result of comparing and so not part of the value (決定2). */
+ *  ADR 0540 決定1 / ADR 0511 決定2: `bases` holds, for each worktree, the base the release record holds for it, and a recorded declaration is
+ *  judged by those trees too; no path is excluded. `residue` is what a read-only release found and recorded, a result of comparing and so not
+ *  part of the value (決定2). */
 export function boardHiddenGitignores(cwd: string, bases: ComparisonBases, residue: readonly string[] = []): string[] {
   const bounded = boundedRunner(Date.now() + WORKER_TREE_GIT_TIMEOUT_MS, () => true);
   try {

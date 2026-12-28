@@ -6193,8 +6193,8 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
 /** 門の無い解放の `task/<id>` の値と、その経路で分かる base(ADR 0511 決定2)。 */
 type ReleasedTipAndBases = { tip: string; bases: RouteBases };
 
-/** 書き手が比べた比較の入力のうち `worktrees` を、隠れた宣言の検査へ運ぶ(ADR 0540 決定5 / ADR 0511 決定2・3)。ADR 0499 決定5: 名指しの読みは解放の
- *  本体の結果を変えないので、どれも検査の中で読む。
+/** 解放の経路で分かる base を、比較の入力の `worktrees` の形で隠れた宣言の検査へ運ぶ(ADR 0540 決定5 / ADR 0511 決定2・3)。
+ *  ADR 0499 決定5: 名指しの読みは解放の本体の結果を変えないので、どれも検査の中で読む。
  *  - `fromCheckout`: 1段目の取り置きか運ぶ経路が、checkout から読んで種にした worktree と base(読めなければ投げる)—— 本体の base はどちらも
  *    HEAD なので、並んでも1つで足りる。
  *  - `whenNothingKept`: 記録に取り置きが無いときの base(無ければ前者)。 */
@@ -7121,8 +7121,9 @@ function recordCheckoutObservation(
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind, path, ...observation }, at });
 }
 
-/** ADR 0499 決定5: work is already recorded or held, so a diagnostic failure cannot change its release. The bases are read from the named place ——
- *  the verified copy the writer compared with is gone by now. */
+/** ADR 0499 決定5: work is already recorded or held, so a diagnostic failure cannot change its release. ADR 0511 決定2: the bases are what the
+ *  release record holds for each worktree. They are read from the named place, where the board keeps released work; the repos a release compares
+ *  in are temporary and differ by route. */
 function observeHiddenGitignores(
   db: Db,
   place: TaskCheckoutPlace,

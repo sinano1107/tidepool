@@ -503,6 +503,7 @@ it("the reads that ask the recorded parent about sandbox stubs share the one tim
   rmSync(join(place.path, ".git"), { recursive: true });
   // each read is within the 3 s limit, and the four together are not
   await interceptGit(`case "$*" in *"ls-tree --name-only"*) sleep 1;; esac`);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
 
   releaseWorkspace(db, place, task, NOW);
 
