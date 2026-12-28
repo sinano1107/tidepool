@@ -899,6 +899,11 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       throw new DomainError(hideTaskCheckoutLocations(deps.db, null, err instanceof Error ? err.message : String(err)));
     }
   };
+  /** 直す先が registry の停止の検査は、fetch してから今の定義を読む。fetch できなければ拒む。 */
+  const refreshRegistry = async () => {
+    const registry = await registryAvailability?.();
+    if (registry && !registry.available) throw new DomainError(registry.reason ?? "cannot refresh the registry");
+  };
   // 前半の項1つが落ちるか
   const fails = (predicate: PickupPredicate) => {
     try {
@@ -1173,8 +1178,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     // ADR 0453 決定5: 直すのは registry なので、fetch してから今のエントリを読み直す
     workspaceDeclaration: async (value) => {
       const { workspace } = parseAgentWorkspacePair(value!);
-      const registry = await registryAvailability?.();
-      if (registry && !registry.available) throw new DomainError(registry.reason ?? "cannot refresh the registry");
+      await refreshRegistry();
       const invalid = invalidDeclarationOf(resolveWorkspaceForAnswer(deps, workspace, "cannot recheck its registry entry"));
       if (invalid !== undefined) throw new DomainError(`the ${invalid.key} of workspace ${workspace} is still invalid: ${invalid.reason}`);
     },
@@ -1182,8 +1186,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       skillInjection: async (value, _answer, _origin, questionId) => {
         const { agent, workspace } = parseAgentWorkspacePair(value!);
         const checked = await refuseOnError(async () => {
-          const registry = await registryAvailability?.();
-          if (registry && !registry.available) throw new Error(registry.reason ?? "cannot refresh the registry");
+          await refreshRegistry();
           const target = resolveWorkspaceForAnswer(deps, workspace, "cannot recheck skill injection");
           await withWorkspaceInFlightKey(deps.db, workspace, async () => {
             compareSkillInjectionRefs(deps.db, target, clock.now());
@@ -1415,7 +1418,9 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       },
     }),
     ...(proxiedServerFault && {
+      // 無い tool の付与は registry から外して直す(ADR 0327 決定7)
       proxiedServer: async (value) => {
+        await refreshRegistry();
         const fault = await proxiedServerFault(value!);
         if (fault !== undefined) throw new DomainError(`the MCP server still cannot be used: ${fault}`);
       },

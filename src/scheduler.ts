@@ -1373,9 +1373,10 @@ export function startScheduler(deps: {
       // whole board. The slot is one (ADR 0001), so this holds only because a
       // pickup such a quarantine stopped before its worker ran returns to todo
       // through teardown and frees the slot (ADR 0274).
+      // 代理サーバの停止は見ない: 下の歩きが registry の検査まで連れて行く行で、行が無い盤面では付与(registry)も読まない
       if (!nextSlotTask(db, workspace?.name, worker.id, auditorName, quarantineStops(db), undefined, undefined, interviewerName)) return SUCCEEDED;
-      // agent 名で外れるのは、定義が成立しない agent(quarantineAgent)だけである
-      // (ADR 0110 決定3 / issue #544)。
+      // agent 名で外れるのは、定義が成立しない agent(quarantineAgent、ADR 0110 決定3 / issue #544)と、使えない代理サーバを付与された
+      // agent(proxiedServerStops、ADR 0327 決定7)である。
       let stopped = taskStops();
       // ADR 0110 決定3: 除外が当たるのは**その task の entry**であって agent では
       // ない —— 要求ティアが task ごとに違う以上、agent を丸ごと外すと別のモデルで
@@ -1388,13 +1389,15 @@ export function startScheduler(deps: {
       const pairFiltered = withoutStopped(db, taskExecutionCandidates, workspace?.name);
       // 閉じた根に塞がれた子は、走っても閉じた根のブランチへ帰るだけなので飛ばす(ADR 0265 決定6)
       const blockingRoot = blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace));
-      /** この poll で head を進める1手。SQL の述語へ渡す引数は上の3つだけである。 */
-      const nextHead = () =>
-        nextSlotTask(db, workspace?.name, worker.id, auditorName, stopped, excludedTasks, blockingRoot, interviewerName, gitHubUnreadable);
-      let head = nextHead();
-      const observedProviders = new Map<Provider, ProviderUsageObservation>();
       // Registry availability は盤面全体の資源なので poll で1回だけ検査する(ADR 0328 決定5)
       let registryChecked = false;
+      const headUnder = (stops: ReturnType<typeof taskStops>) =>
+        nextSlotTask(db, workspace?.name, worker.id, auditorName, stops, excludedTasks, blockingRoot, interviewerName, gitHubUnreadable);
+      /** この poll で head を進める1手。走れる行が尽きても registry が未検査なら、代理サーバだけが外す行を歩かせる —— 停止の元の付与は、検査が
+       *  fetch するまで古い。普通の head と同じ順(Throttle の観測 → registry)で着き、検査の後にまだ外れていれば拾わない。 */
+      const nextHead = () => headUnder(stopped) ?? (registryAvailability && !registryChecked ? headUnder(quarantineStops(db)) : undefined);
+      let head = nextHead();
+      const observedProviders = new Map<Provider, ProviderUsageObservation>();
       let gated: TaskGated | undefined;
       let chosen: ExecutionSetting | undefined;
       let candidates: ExecutionSetting[] = [];
@@ -1515,9 +1518,17 @@ export function startScheduler(deps: {
         }
         // 盤面全体の資源の門だけが poll 全体で返り、task の性質の門はこの head だけを外す(ADR 0328 決定5)。
         // 順序は Throttle の観測 → registry → issue のまま(GLOSSARY.md「Registry availability」)
-        if (!registryChecked) {
+        if (registryAvailability && !registryChecked) {
           registryChecked = true;
-          if (registryAvailability && (await registryUnreadablePickupBlocked(db, registryAvailability, () => clock.now()))) return SUCCEEDED;
+          if (await registryUnreadablePickupBlocked(db, registryAvailability, () => clock.now())) return SUCCEEDED;
+          // 検査が fetch した付与で、代理サーバの question と停止を引き直す。この head が外れたか、前の行が戻れば、そちらへ移る
+          await releaseRecoveredProxiedServers(db, proxied, () => clock.now());
+          stopped = taskStops();
+          const current = nextHead();
+          if (current?.id !== head.id) {
+            head = current;
+            continue;
+          }
         }
         const verdict = await taskGates(head);
         if ("pass" in verdict) {

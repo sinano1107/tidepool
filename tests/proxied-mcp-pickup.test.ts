@@ -37,14 +37,23 @@ async function startUpstream(tools: string[], port = 0): Promise<ProxiedEndpoint
   return { url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/blender` };
 }
 
-/** `modeler` と `painter` が blender の `render` を付与され、`deckhand` は何も付与されていない盤面。 */
+/** `modeler` と `painter` が blender の `render` を付与され、`deckhand` は何も付与されていない盤面。返す registry の `merged` は remote にある付与で、
+ *  盤面は registry の検査が fetch するまで読まない。 */
 async function boot(endpoints: Record<string, ProxiedEndpoint>, { shared = true } = {}) {
-  const granted = (name: string) => ({ name, mcp: { blender: ["render"] } }) as unknown as AgentView;
+  const registry = { merged: { modeler: ["render"], painter: ["render"], deckhand: [] } as Record<string, string[]>, reachable: true, checks: 0 };
+  let fetched = registry.merged;
   t = await bootTidepool({
-    agentAdmin: { list: () => [granted("modeler"), granted("painter"), { name: "deckhand" } as AgentView] },
+    agentAdmin: { list: () => Object.entries(fetched).map(([name, tools]) => ({ name, mcp: tools.length > 0 ? { blender: tools } : {} }) as unknown as AgentView) },
+    registryAvailability: async () => {
+      registry.checks++;
+      if (!registry.reachable) return { available: false, reason: "origin is unreachable" };
+      fetched = registry.merged;
+      return { available: true };
+    },
     proxiedServers: () => ({ blender: { operator: "self", shared, tools: { render: "read" } } }),
     proxiedEndpoints: () => endpoints,
   });
+  return registry;
 }
 const row = async (id: string) => {
   const { status, waiting_on } = (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((task: { id: string }) => task.id === id);
@@ -130,4 +139,46 @@ it("単一 tenant のサーバを付与された2つの task は同時に走ら�
   expect(await row(second.id)).toEqual({ status: "skipped", waiting_on: [{ kind: "mcp_server", reason: "in_use", server: "blender", task_id: first.id }] });
   await endSession(first.id);
   await vi.waitFor(() => expect(started()).toEqual([first.id, second.id]));
+});
+
+const WITHOUT_RENDER = { modeler: ["look"], painter: ["look"], deckhand: [] };
+
+it("無い tool の付与を registry から外して答えると、盤面は registry を fetch してから検査し、受理して走る。fetch できなければ拒む", async () => {
+  const registry = await boot({ blender: await startUpstream(["look"]) });
+  const task = queueWork(t, "render", undefined, "modeler");
+  await t.clock.advance(HOUR);
+  const question = await faultQuestion();
+
+  registry.merged = WITHOUT_RENDER;
+  registry.reachable = false;
+  const refused = await answer(question.id);
+  expect({ status: refused.status, error: refused.json.error }).toEqual({ status: 409, error: "origin is unreachable" });
+
+  registry.reachable = true;
+  expect((await answer(question.id)).status).toBe(200);
+  await vi.waitFor(() => expect(started()).toEqual([task.id]));
+});
+
+it("待つ行が代理サーバに外された行だけでも、poll は registry を1回 fetch し、直った付与で question を閉じて走る", async () => {
+  const registry = await boot({ blender: await startUpstream(["look"]) });
+  const task = queueWork(t, "render", undefined, "modeler");
+  await t.clock.advance(HOUR);
+  const question = await faultQuestion();
+
+  registry.merged = WITHOUT_RENDER;
+  registry.checks = 0;
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(started()).toEqual([task.id]));
+  expect(registry.checks).toBe(1);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json).toMatchObject({ status: "done", settled_by_observation: "quarantine_released" });
+});
+
+it("poll の fetch で URL の無いサーバを付与された agent の行は、その poll でも走らない", async () => {
+  const registry = await boot({});
+  registry.merged = { modeler: [], painter: [], deckhand: ["render"] };
+  const [waits, other] = [queueWork(t, "swab", undefined, "deckhand"), queueWork(t, "render", undefined, "modeler")];
+
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(started()).toEqual([other.id]));
+  expect(await row(waits.id)).toEqual({ status: "skipped", waiting_on: [{ kind: "mcp_server", reason: "not_configured", server: "blender" }] });
 });
