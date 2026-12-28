@@ -120,7 +120,7 @@ test("path が重なる根と先の解き手を待つ解き手の行と詳細に
   await expect(page.getByTestId("waiting-on").last().getByTitle(first.id)).toBeVisible();
 });
 
-/** ADR 0543 決定4: 使える実行設定が全部外れた行は、Provider ごとの理由を or で繋いで言い、狭い画面でも全部読める。 */
+/** ADR 0543 決定4: 使える実行設定が全部外れた行は、Provider ごとの理由を or で繋いで言い、狭い画面でも全部読める。ほかの理由も並べば、or の道を括る。 */
 test("Provider が2つとも外れた行と詳細に、どちらの理由も or で見え、375px の幅でも切れない", async ({ boot, page }) => {
   let t: Tidepool | undefined;
   t = await boot({ taskExecutionCandidates: (task, leaveOut) => executionSettingsFor(t!.db, { provider: ["anthropic", "openai"] }, task, leaveOut) });
@@ -148,6 +148,13 @@ test("Provider が2つとも外れた行と詳細に、どちらの理由も or 
   await page.getByRole("button", { name: "Board" }).click();
   await page.getByTitle(task.id).first().click();
   await expect(page.getByTestId("waiting-on")).toHaveText(`Runs once any one of these is over: ${reasons}.`);
+
+  // ほかの理由も並ぶ行は、or の道を括る —— 括らないと、ほかの理由もどれか1つでよいと読める
+  registerQuarantine(t.db, "agent", "crab", "no profile", now);
+  const question = openQuarantineQuestion(t.db, "agent", "crab")!.id;
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Queue" }).click();
+  await expect(page.getByText(`skipped · agent crab is stopped (question ${question.slice(0, 8)} needs an answer), (${reasons})`, { exact: true })).toBeVisible();
 });
 
 /** ADR 0543 決定2・5: 資源の停止で外れた行は、資源の名前と答えるべき question を言う。 */

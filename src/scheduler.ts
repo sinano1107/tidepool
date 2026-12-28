@@ -62,7 +62,7 @@ import {
   type RegistryAvailabilityCheck,
 } from "./registry.js";
 import { registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
-import type { RegistryUnreadableError } from "./registry-unreadable-error.js";
+import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospective.js";
 import { assertCheckoutInjectionSkills, assertNoSkillNameOverlap, MissingInjectionSkillsError, SkillNameOverlapError, SpawnSkillNameOverlapError } from "./skill-injection.js";
 import { type ParentBriefing, REVIEWED_TASK_REQUEST_ABOUT, type Slot, type TaskText } from "./slot.js";
@@ -163,7 +163,7 @@ export type TaskExecutionCandidates = (task: ExecutionCandidateTarget, leaveOut?
  *  (`openedPlaceNames`)と行の正準 Harness がどちらも止まった組と一致する行だけ —— poll 全体の除外(`pickupExclusions`)にも task を外す停止(`quarantineStops`)にも
  *  入れないので、同じ head の別の Harness の行も、他の head も残る。scheduler の poll も queue の skipped 表示もこの1本を通る。
  *  断られた行でない Interview の対象(ADR 0199 決定4)の question か、対象に当たる行の Quarantine(ADR 0184 決定2)が
- *  開いていれば、その対象を pin した子の候補は空になる。外した entry は `leaveOut` が理由つきで受ける。 */
+ *  開いていれば、その対象を pin した子の候補は空になる —— 担当の agent を引くのは `leaveOut` を渡す表示だけで、pickup は引かない。外した entry は `leaveOut` が理由つきで受ける。 */
 function withoutStopped(
   db: Db,
   candidates: TaskExecutionCandidates,
@@ -183,8 +183,16 @@ function withoutStopped(
     const pinned = pinnedTargetStops(db, task);
     const [refused, ...others] = pinned?.questions ?? [];
     if (pinned && refused) {
+      if (!leaveOut) return [];
       const { provider, model } = pinned.target;
-      leaveOut?.({ provider, model, by: [refused, ...others, ...pairsOf(provider)] });
+      const undeclared: ProviderWait[] = [];
+      try {
+        candidates(task, (entry) => undeclared.push(...entry.by));
+      } catch (error) {
+        // ADR 0543 決定8: 落ちた読みの理由だけを載せず、対象の question は言う。agent と registry の故障は、それぞれの停止が言うので黙る
+        if (!isUnresolvableAgentError(error) && !(error instanceof RegistryUnreadableError)) console.error(`[scheduler] whether the agent of task ${task.id} declares its target's provider could not be read:`, error);
+      }
+      leaveOut({ provider, model, by: [refused, ...others, ...undeclared, ...pairsOf(provider)] });
       return [];
     }
     return candidates(task, leaveOut && ((entry) => leaveOut({ ...entry, by: [...entry.by, ...pairsOf(entry.provider)] }))).filter(({ provider, model }) => {

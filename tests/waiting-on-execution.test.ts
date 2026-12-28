@@ -167,6 +167,31 @@ it("Interview の受験者は、対象の拒否の question を model の鍵も 
   ]);
 });
 
+it("Interview の受験者は、対象に開いた question と、対象の Provider を agent が宣言していないことを、1つの道に全部まとめて言う", async () => {
+  const examinee = interviewExaminee(db, clock.now());
+  const [provider, model] = ["anthropic", "claude-opus-5-6"] as const;
+  const refused = { kind: "question", question_id: stop("interviewTarget", tableRowValue(provider, model)), quarantine: "interviewTarget", model };
+  declare("openai");
+  expect((await queued(examinee)).waiting_on).toEqual([execution([provider, refused, { kind: "undeclared" }])]);
+
+  const contained = { kind: "question", question_id: stop("workspaceContainment", workspaceContainmentValue("claude-code", "reef")), quarantine: "workspaceContainment", harness: "claude-code", workspace: "reef" };
+  expect((await queued(examinee)).waiting_on).toEqual([execution([provider, refused, { kind: "undeclared" }, contained])]);
+});
+
+it.each([
+  ["担当の agent の定義が解決できない", new InvalidAgentDefinitionError("urchin", "no provider")],
+  ["agent を引く読みが落ちた", new Error("the read broke")],
+])("%s 受験者の行も、対象に開いた question は言う", async (_, failure) => {
+  const examinee = interviewExaminee(db, clock.now());
+  const [provider, model] = ["anthropic", "claude-opus-5-6"] as const;
+  const question_id = stop("interviewTarget", tableRowValue(provider, model));
+  deps.taskExecutionCandidates = () => {
+    throw failure;
+  };
+
+  expect((await queued(examinee)).waiting_on).toEqual([execution([provider, { kind: "question", question_id, quarantine: "interviewTarget", model }])]);
+});
+
 it("担当の agent の定義が解決できない行は、実行設定で外れたと言わない", async () => {
   deps.taskExecutionCandidates = () => {
     throw new InvalidAgentDefinitionError("kipper", "no provider");

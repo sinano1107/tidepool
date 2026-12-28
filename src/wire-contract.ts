@@ -118,7 +118,7 @@ export type QuarantineSubject =
 export type WaitedQuestion = { kind: "question"; question_id: string } & QuarantineSubject;
 
 /** 実行設定の候補だけを外す Quarantine の種類と、それが止める資源の名前(ADR 0543 決定2・5)。Provider の名前は、並ぶ先の1件が持つ。 */
-export type ProviderQuarantineSubject =
+type ProviderQuarantineSubject =
   | { quarantine: "providerAuth" }
   | { quarantine: "harnessContainment" | "harnessContainmentUnobservable" | "workerMcpReachability"; harness: string }
   | { quarantine: "workspaceContainment"; harness: string; workspace: string }
