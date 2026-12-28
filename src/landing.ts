@@ -96,7 +96,7 @@ import { stopRunningTaskByBoard } from "./teardown.js";
 import { activeTriageSession } from "./triage.js";
 import { type Failure, type ReadResult, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import type { StopSession } from "./watchdog.js";
-import type { LandingState, RootSettledByObservation, SettledByObservation } from "./wire-contract.js";
+import type { LandingState, RootSettledByObservation, SettledByObservation, WaitedFor } from "./wire-contract.js";
 import {
   type Answerer,
   boardRefWriter,
@@ -827,13 +827,14 @@ export function blockingRootOf(db: Db, resolve: WorkspaceResolver | undefined): 
   };
 }
 
-/** ADR 0482 決定7 / ADR 0492 決定2: 根の解き手 `resolver` の pickup が待つ相手の id —— path が重なり、人間を待たずに着地へ進む根(無人 merge の
+/** ADR 0482 決定7 / ADR 0492 決定2: 根の解き手 `resolver` の pickup が待つ相手 —— path が重なり、人間を待たずに着地へ進む根(無人 merge の
  *  キューにいて CI と merge だけを待つ —— 着地の門が開いていて(生きている受け手も、付いた子も、異議も無い)、追いつきの作業台も昇格の question も
  *  無い)か、path が重なる先の根の解き手(`rootResolversAhead`)。重なりは各根の `task/<root>` が保護ブランチに対して変える path で読む(PR の無い根も
- *  同じ)。`named` は解き手の名前の場所で、`task/<root>` がそこに無い根は別の workspace の根なので比べない。merge back の解き手と、待つ相手が無ければ undefined。 */
-export function resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: Task): string | undefined {
+ *  同じ)。`named` は解き手の名前の場所で、`task/<root>` がそこに無い根は別の workspace の根なので比べない。merge back の解き手は何も待たない。
+ *  generator なのは、pickup は最初の1件で外し、表示は全部を並べる(ADR 0543 決定3)から。 */
+export function* resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: Task): Generator<Extract<WaitedFor, { kind: "root" }>, void> {
   const protectedRef = exactProtectedBranchRef(named);
-  if (!isRootResolver(db, resolver.id, protectedRef)) return undefined;
+  if (!isRootResolver(db, resolver.id, protectedRef)) return;
   const rootPaths = new Map<string, string[]>();
   const pathsOfRoot = (rootId: string) => {
     let paths = rootPaths.get(rootId);
@@ -845,15 +846,17 @@ export function resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: T
   };
   const overlapsOwnRoot = overlapsAnyOf(pathsOfRoot(resolver.parent_id!));
   const rootOverlaps = (rootId: string) => pathsOfRoot(rootId).some(overlapsOwnRoot);
-  const landingRoot = listPendingAutoMerges(db).find(
-    ({ task_id }) =>
+  for (const { task_id, pr_number } of listPendingAutoMerges(db)) {
+    if (
       landingBlock(db, task_id) === null &&
       liveCatchUpWorkbench(db, task_id, protectedRef) === undefined &&
       openPrPromotionQuestionIds(db, task_id).length === 0 &&
-      rootOverlaps(task_id),
-  );
-  if (landingRoot) return landingRoot.task_id;
-  return rootResolversAhead(db, resolver.id, protectedRef).find((id) => rootOverlaps(getTask(db, id)!.parent_id!));
+      rootOverlaps(task_id)
+    ) yield { kind: "root", reason: "overlap_landing", task_id, pr_number };
+  }
+  for (const id of rootResolversAhead(db, resolver.id, protectedRef)) {
+    if (rootOverlaps(getTask(db, id)!.parent_id!)) yield { kind: "root", reason: "overlap_resolver", task_id: id };
+  }
 }
 
 /** question 自身の記録に残る観測(ADR 0265 決定1)。根から導く種類を除いた印の全部 —— 種類を足してここを足さないと typecheck が落ちる。 */

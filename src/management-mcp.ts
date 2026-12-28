@@ -255,8 +255,13 @@ const LEAVE_CI_RED =
 /** ADR 0528 決定8 / ADR 0543 決定2: the one description of `waiting_on`, on every read that returns it. */
 const WAITING_ON_DESCRIPTION =
   "`waiting_on` lists the tasks and issues that the task waits for, those that need a human first. " +
-  "A `root` entry names a finished task above this one (`task_id`) whose branch this task returns to, and its pull request (`pr_number`). `reason` `pr_closed` means the pull request was closed outside the board; " +
+  "A `root` entry with `reason` `pr_closed` or `landing_ended` names a finished task above this one (`task_id`) whose branch this task returns to, and its pull request (`pr_number`). `pr_closed` means the pull request was closed outside the board; " +
   "the entry goes away once that branch's content reaches the protected branch. `landing_ended` means a human ended that landing and left the pull request as it was; merging the pull request may not clear the entry. " +
+  "The other two reasons are on a task that resolves a merge conflict with the protected branch. `overlap_landing` names a finished task that changes some of the same files and whose pull request the board merges by itself; " +
+  "the entry goes away once that pull request is merged or leaves the auto-merge queue. `overlap_resolver` names (`task_id`) an earlier task that resolves a conflict over some of the same files; the entry goes away once that task ends. " +
+  "An `undelivered` entry is finished work that has yet to reach the branch this task starts from. `reason` `below` means the work of a task below this one, and `dependency` the work of a dependency that is already met; " +
+  "`task_id` names the task whose branch the board carries it from, and null means the protected branch. The board carries the work by itself and the entry goes away once it arrives, unless `question_id` names an open question: " +
+  "the board then failed to carry it, and carries it again only after that question is answered. " +
   "An `issue` entry is an open issue that this task's own issue waits for, or one that comes down from the issue of a task above it " +
   "(`inherited_from` names that task and its issue); it goes away by itself once the issue closes. It names the issue's `repo` and `number` and the newest `task` the board holds for it: null means no task on the " +
   "board has that issue, and `cancelled` means that task will not close it. On a `done` task, `yet_to_land` true means the finished work has yet to land (`landing_state` is null, " +

@@ -865,12 +865,12 @@ it("古い組の追いつきが conflict すれば同じ path の次の PR が�
   await c.landing.tick("auto_merge");
   const [resolver] = c.resolvers();
   expect(resolver).toBeDefined();
-  expect(resolverPickupAwaits(c.db, c.workspace, resolver!)).toBe(other.id);
+  expect([...resolverPickupAwaits(c.db, c.workspace, resolver!)]).toMatchObject([{ task_id: other.id }]);
   await c.landing.tick("auto_merge");
   expect(c.github.pushes).toHaveLength(1);
   await c.landing.tick("auto_merge");
   expect(c.github.merged.map(({ number }) => number)).toEqual([2]);
-  expect(resolverPickupAwaits(c.db, c.workspace, resolver!)).toBeUndefined();
+  expect([...resolverPickupAwaits(c.db, c.workspace, resolver!)]).toEqual([]);
 });
 
 type Conflicting = Awaited<ReturnType<typeof prOnMovedProtected>>;

@@ -249,7 +249,8 @@ it("自分の子の issue を待つ始まった親は、完了した子の成果
   completeOnTaskBranch(db, child, "deckhand", clock.now());
   github.scriptWaitingOn(48, [blocker(49, issue_repo)]);
 
-  expect(await queued(parent)).toMatchObject({ status: "skipped", waiting_on: [{ number: 49, task: { status: "done" } }] });
+  // 子の成果は、依存を外しても待つ
+  expect(await queued(parent)).toMatchObject({ status: "skipped", waiting_on: [{ kind: "undelivered", task_id: child.id }, { number: 49, task: { status: "done" } }] });
   git(workspace.path, "checkout", "--quiet", `task/${parent.id}`);
   git(workspace.path, "merge", "--quiet", "--no-ff", "--no-edit", `task/${child.id}`);
   expect(await queued(parent)).toEqual({ status: "todo", waiting_on: undefined });

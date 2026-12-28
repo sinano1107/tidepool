@@ -38,7 +38,7 @@ async function overlapBoard(name: string, assigneeDeps?: AssigneeDeps) {
   /** 根の追いつきの解き手(保護ブランチとの conflict)。 */
   const resolverOf = (r: Task, counterpart = "refs/remotes/origin/main"): Task =>
     registerResolver(db, getTask(db, r.id)!, { mark: { target: `task/${r.id}`, counterpart }, conflicted: ["shared.txt"], prNumber: null }, clock.now())!;
-  const awaits = (resolver: Task) => resolverPickupAwaits(db, workspace, getTask(db, resolver.id)!);
+  const awaits = (resolver: Task) => [...resolverPickupAwaits(db, workspace, getTask(db, resolver.id)!)][0]?.task_id;
   return { db, clock, github, publish, landing, root, openPr, resolverOf, awaits, wakes: () => wakes };
 }
 

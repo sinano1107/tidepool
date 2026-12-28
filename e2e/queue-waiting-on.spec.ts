@@ -1,7 +1,7 @@
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
-import { recordPrOpened, registerTask } from "../src/tasks.js";
-import { completeOnTaskBranch, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated } from "../tests/harness.js";
+import { getTask, recordPrOpened, registerResolver, registerTask, type Task } from "../src/tasks.js";
+import { commitWork, completeOnTaskBranch, git, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated, seedTaskBranch, settleReviews } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 /** ADR 0528 決定8: 待っている行は、何を待っているかと、その相手が盤面に task として載っているかを言う。 */
@@ -75,4 +75,39 @@ test("着地を終えた根に塞がれ、依存も待つ行と詳細に、両�
   await expect(page.getByTestId("waiting-on").first()).toContainText("was ended with PR #1 left as it was. Cancel this task");
   await expect(page.getByTestId("waiting-on").first().getByTitle(root.id)).toBeVisible();
   await expect(page.getByTestId("waiting-on").last()).toContainText("waits for acme/widget#1");
+});
+
+/** ADR 0543 決定6: path の重なる相手を待つ解き手は、どの相手が先かを言う。 */
+test("path が重なる根と先の解き手を待つ解き手の行と詳細に、待っている相手が見える", async ({ boot, page, workspace }) => {
+  const reef = await workspace("reef");
+  const t = await boot({ workspace: reef });
+  const now = t.clock.now();
+  /** `file` を変えた task/<root> を持つ、完了した根。 */
+  const root = (title: string) => {
+    const task = registerTask(t.db, { type: "work", workspace: "reef", title, purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
+    seedTaskBranch(t.db, reef, task.id, "main");
+    git(reef.path, "checkout", "--quiet", `task/${task.id}`);
+    commitWork(reef.path, "shared.txt", `${title}\n`);
+    git(reef.path, "checkout", "--quiet", "main");
+    completeOnTaskBranch(t.db, task, "deckhand", now);
+    settleReviews(t.db, now);
+    return getTask(t.db, task.id)!;
+  };
+  const resolverOf = (owner: Task) =>
+    registerResolver(t.db, owner, { mark: { target: `task/${owner.id}`, counterpart: "refs/heads/main" }, conflicted: ["shared.txt"], prNumber: null }, now)!;
+  const [first, second] = [resolverOf(root("first")), resolverOf(root("second"))];
+  const landing = root("landing");
+  recordPrOpened(t.db, landing, 7, git(reef.path, "rev-parse", `task/${landing.id}`), now, { merge: "auto_if_ci_green" }, undefined);
+
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Queue" }).click();
+  await expect(page.getByText("skipped · overlaps #7 (landing first)", { exact: true })).toBeVisible();
+  await expect(page.getByText(`skipped · overlaps #7 (landing first), overlaps resolver ${first.id.slice(0, 8)} (goes first)`)).toBeVisible();
+
+  await page.getByRole("button", { name: "Board" }).click();
+  await page.getByTitle(second.id).first().click();
+  await expect(page.getByTestId("waiting-on")).toHaveCount(2);
+  await expect(page.getByTestId("waiting-on").first()).toContainText("Waits for PR #7 of");
+  await expect(page.getByTestId("waiting-on").first().getByTitle(landing.id)).toBeVisible();
+  await expect(page.getByTestId("waiting-on").last().getByTitle(first.id)).toBeVisible();
 });

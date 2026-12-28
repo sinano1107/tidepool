@@ -314,6 +314,7 @@ import {
 } from "./tasks.js";
 import { type Failure, failureFamilyOf, PickupGateError, QUIETLY, type ReadResult, settleFailure, tryRead } from "./unattended-failure.js";
 import { assertBeforeDeadline, asUntrustedFailure, copyHostError, findUntrustedLine, OID, readCheckoutOrigins, readUntrustedFile, type UntrustedRead, type UntrustedSubject, unreadable, untrustedEntry, untrustedRead, utf8, WORKER_FILE_CHUNK } from "./untrusted-checkout.js";
+import type { WaitedFor } from "./wire-contract.js";
 import { ownWithheldSectionsMismatch, SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsMismatchAt, withheldSectionsPlan } from "./withheld-sections.js";
 import { assertWorkbenchRefsRead, BOARD_BRANCHES, foreignTaskBranches, HANDOFF_SEED_REF, humanWorkLeft, INCOMING_REFS, REFUSED_ONCE, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
@@ -7584,11 +7585,34 @@ function dependencyDelivery(db: Db, named: WorkspaceConfig, id: string) {
   return { target, source, sha, arrived, closedAt: event.payload.closed_at };
 }
 
-/** ADR 0528 決定3: the first checkout cuts from an existing ancestor even when the child has no branch of its own. */
-export function forkSourceOwesDependency(db: Db, named: WorkspaceConfig, head: Task): boolean {
-  if (head.type !== "work" || !head.parent_id || resolverMarkOf(db, head.id)) return false;
+type UndeliveredWork = Extract<WaitedFor, { kind: "undelivered" }>;
+
+/** The row's entry for work that `target` still lacks. `source` is the ref a dependency's commit comes from: from the protected branch no task carries it. */
+const undeliveredWork = (db: Db, named: WorkspaceConfig, { taskId, target, source }: { taskId: string; target: string; source?: string }): UndeliveredWork => ({
+  kind: "undelivered",
+  reason: source === undefined ? "below" : "dependency",
+  task_id: source === exactProtectedBranchRef(named) ? null : taskId,
+  question_id: deliveryStopOn(db, target) ?? null,
+});
+
+/** The entry for the commit that a dependency requires of `id`'s branch, while the branch lacks it. */
+function requiredWork(db: Db, named: WorkspaceConfig, id: string): UndeliveredWork[] {
+  const delivery = dependencyDelivery(db, named, id);
+  return delivery && !delivery.arrived ? [undeliveredWork(db, named, { ...delivery, taskId: taskIdOfBranch(shortRef(delivery.source)) })] : [];
+}
+
+/** ADR 0492 決定6 / ADR 0528 決定3: the finished work that has yet to reach the branch `head` starts from, which keeps pickup behind convergence even before
+ *  a conflict receiver is registered. A new child has no branch to compare yet, but its first checkout can already owe work through its fork source.
+ *  The pickup gate and the rows read this one answer (ADR 0543 決定1); `refOrClock` is as in `undeliveredMergeBacks`. */
+export function undeliveredAtStart(db: Db, named: WorkspaceConfig, defaultWorkspaceName: string | undefined, head: Task, refOrClock: string | (() => Date)): UndeliveredWork[] {
+  if (interviewRootIdOf(db, head) === undefined && hasTaskBranch(db, head.id)) {
+    return undeliveredMergeBacks(db, named, defaultWorkspaceName, head.id, refOrClock)
+      .filter(({ target }) => target === taskBranch(head.id))
+      .map((work) => undeliveredWork(db, named, work));
+  }
+  if (head.type !== "work" || !head.parent_id || resolverMarkOf(db, head.id)) return [];
   const source = lineageAncestors(db, named, head).at(-1);
-  return source !== undefined && dependencyDelivery(db, named, source.id)?.arrived === false;
+  return source === undefined ? [] : requiredWork(db, named, source.id);
 }
 
 const owesDependency = `(${unsettledSql("status")} AND EXISTS (SELECT 1 FROM events e WHERE e.task_id = tasks.id AND e.kind = 'dependency_required'))`;
@@ -7608,13 +7632,15 @@ function missingDependencies(db: Db, named: WorkspaceConfig, root: string | unde
 /** ADR 0240 決定4 / ADR 0507 決定1: 帰り先(lineage が指す祖先のタスクブランチ)が tip を祖先に持たない(届いていない)done の work と、その帰り先。`root` があれば
  *  その分解ツリーの中だけ(着地の根ごとの書く先の pass、ADR 0492 決定4)。新しい行から並べる —— 子孫の内容を先に子へ運んでから、子を親へ運ぶ。その後に、依存が
  *  求めた commit をまだ持たないブランチを上の段から並べる(ADR 0528 決定3、`source` と `sha` を持つ)。読めなければ投げる(fail-closed)。
+ *  `refOrClock` は `resolveTaskBranchLineage` と同じ: clock なら、届いていると分かった解き手の組を記録し(ADR 0503 決定5)、宣言の repo も確かめる。表示の読みは
+ *  保護ブランチの ref を渡し、何も書かない(ADR 0543 決定7)。
  *  shortcut: その workspace の done の子をすべて git で読む —— 収束の書く先の pass は突きのたびに読む。収束が遅くなれば着地の終わった木を SQL で外す。 */
 function undeliveredMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
   defaultWorkspaceName: string | undefined,
   root: string | undefined,
-  now: () => Date,
+  refOrClock: string | (() => Date),
 ): Array<{ taskId: string; target: string; source?: string; sha?: string }> {
   const rows = db
     .prepare(
@@ -7625,9 +7651,9 @@ function undeliveredMergeBacks(
     )
     .all(root ?? null, defaultWorkspaceName ?? null, workspace.name, root ?? null) as Array<{ id: string }>;
   const backs = rows.flatMap(({ id }) => {
-    const delivery = deliveryOf(db, workspace, id, now);
-    if (delivery.state === "delivered") {
-      recordResolverInclusion(db, delivery.target, `refs/heads/${taskBranch(id)}`, exactProtectedBranchRef(workspace), now());
+    const delivery = deliveryOf(db, workspace, id, refOrClock);
+    if (delivery.state === "delivered" && typeof refOrClock === "function") {
+      recordResolverInclusion(db, delivery.target, `refs/heads/${taskBranch(id)}`, exactProtectedBranchRef(workspace), refOrClock());
     }
     return delivery.state === "undelivered" ? [{ taskId: id, target: delivery.target }] : [];
   });
@@ -7641,7 +7667,7 @@ function deliveryOf(
   db: Db,
   workspace: WorkspaceConfig,
   taskId: string,
-  now: () => Date,
+  refOrClock: string | (() => Date),
 ):
   | { state: "lost" }
   | { state: "no_target"; lineage: ReturnType<typeof resolveTaskBranchLineage> }
@@ -7649,7 +7675,7 @@ function deliveryOf(
   // ADR 0380 決定3: 失われた ref は git で読まない —— give-up が消す(ADR 0392 決定1)ので、在っても task の成果ではない。ADR 0492 決定8: 解き手が運ぶ
   // 元の内容のブランチが失われていれば、その内容も諦められた内容で運ばない
   if (contentGivenUp(db, taskId, exactProtectedBranchRef(workspace)) || !taskBranchExists(workspace, taskId)) return { state: "lost" };
-  const lineage = resolveTaskBranchLineage(db, workspace, getTask(db, taskId)!, now);
+  const lineage = resolveTaskBranchLineage(db, workspace, getTask(db, taskId)!, refOrClock);
   const target = lineage.branch;
   if (!target) return { state: "no_target", lineage };
   // ADR 0492 決定6: cancel 済みの持ち主の書く先には受け手も配達も無い —— 持ち主の cancel は受け手を閉じる
@@ -7736,62 +7762,63 @@ export function notCarriedNotice(db: Db, named: WorkspaceConfig, pair: ConflictP
 }
 
 /** ADR 0492 決定6 / ADR 0507 決定1: 帰り先が `task/<taskId>` である子孫の done の work のうち、`task/<taskId>` がまだ tip を祖先に持たない最初のもの。
- *  無ければ、依存が `task/<taskId>` に求めた、まだ届いていない commit(ADR 0528 決定3、`sha` を持つ)。完了の門と内容の床(pickup)が読む。比べられなければ投げる。 */
+ *  無ければ、依存が `task/<taskId>` に求めた、まだ届いていない commit(ADR 0528 決定3、`sha` を持つ)。完了の門が読む(pickup の内容の床は `undeliveredAtStart`)。比べられなければ投げる。 */
 export const undeliveredInto = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, taskId: string, now: () => Date) =>
   undeliveredMergeBacks(db, workspace, defaultWorkspaceName, taskId, now).find(({ target }) => target === taskBranch(taskId));
 
 /** ADR 0528 決定2: 完了した `holder` の成果が、`owner` のタスクブランチ(在れば)かその切り出し元に届いているか。同じ木(`parent_id`)の中だけで読む ——
- *  木の外の成果は、issue が閉じたことで済んだと読む。比べられなければ投げる。 */
-export function arrivedAtForkSource(db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, owner: Task, holder: Task, now: () => Date): boolean {
+ *  木の外の成果は、issue が閉じたことで済んだと読む。比べられなければ投げる。`refOrClock` は `resolveTaskBranchLineage` と同じで、表示の読みは ref を渡して何も書かない。 */
+export function arrivedAtForkSource(db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, owner: Task, holder: Task, refOrClock: string | (() => Date)): boolean {
   if (holder.status !== "done" || treeRootId(db, holder.id) !== treeRootId(db, owner.id)) return false;
   const protectedRef = exactProtectedBranchRef(workspace);
   if (contentGivenUp(db, holder.id, protectedRef) || !taskBranchExists(workspace, holder.id)) return false;
   const tip = `refs/heads/${taskBranch(holder.id)}`;
   if (hasTaskBranchInForce(db, owner.id) && historyHolds(workspace, `refs/heads/${taskBranch(owner.id)}`, tip)) return true;
-  const { branch, noReturn, landedTip } = resolveTaskBranchLineage(db, workspace, owner, now, { beforeFixing: { defaultWorkspaceName } });
+  const { branch, noReturn, landedTip } = resolveTaskBranchLineage(db, workspace, owner, refOrClock, { beforeFixing: { defaultWorkspaceName } });
   return !noReturn && historyHolds(workspace, branch ? `refs/heads/${branch}` : (landedTip ?? protectedRef), tip);
 }
 
-/** ADR 0528 決定3: pin the commits that the branches on `head`'s line must contain, even if no poll saw the dependency open. "pending" holds `head`
- *  until work on its way arrives; "recorded" means that convergence now has something to carry. */
-export async function requireDependencyContent(
+type Requirement = { id: string; source: string; sha: string; closed_at?: string };
+
+/** What `requireDependencyContent` has to do next: nothing, wait for `on`, pin `writes`, or first fetch the protected branch's tip. */
+type DependencyStep = { state: "clear" } | { state: "pending"; on: UndeliveredWork[] } | { state: "pin"; writes: Requirement[] } | { state: "fetch" };
+
+/** ADR 0528 決定3: judges without writing or fetching which commits the branches on `head`'s line must contain. `protectedTip` is the freshly fetched tip, once
+ *  there is one; `refOrClock` is as in `undeliveredMergeBacks`. */
+function dependencyStep(
   db: Db, named: WorkspaceConfig, head: Task,
-  met: MetDependency[], auth: GitHubAuth | undefined, now: () => Date,
-): Promise<"clear" | "pending" | "recorded"> {
+  met: MetDependency[], refOrClock: string | (() => Date), protectedTip?: Pick<Requirement, "source" | "sha">,
+): DependencyStep {
   const line = [...lineageAncestors(db, named, head), head].filter(task => hasTaskBranchInForce(db, task.id) && !isSettled(task.status));
-  if (!line.length) return "clear";
-  type Requirement = { id: string; source: string; sha: string; closed_at?: string };
+  if (!line.length) return { state: "clear" };
   const refOf = ({ id }: { id: string }) => `refs/heads/${taskBranch(id)}`;
   const holds = (task: { id: string }, sha: string) => historyHolds(named, refOf(task), sha);
-  const outstanding = () => line.some(({ id }) => dependencyDelivery(db, named, id)?.arrived === false);
-  // Publish the whole path at once. `outstanding` prevents replacing a requirement that has not arrived.
-  const publish = (writes: Requirement[]) => db.transaction(() => {
-    for (const { id, ...required } of writes) {
-      appendEvent(db, {
-        taskId: id, actorId: BOARD_ACTOR_ID, origin: "board", at: now(),
-        payload: { kind: "dependency_required", workspace: named.name, ...required },
-      });
-    }
-  })();
+  // A requirement that has not arrived is never replaced.
+  const outstanding = () => line.flatMap(({ id }) => requiredWork(db, named, id));
 
   const finished: string[] = [];
+  const onItsWay: UndeliveredWork[] = [];
   let closedAt: string | undefined;
   for (const { on, holder } of met) {
     if (holder?.status === "done" && treeRootId(db, head.id) === treeRootId(db, holder.id)) {
-      const delivery = deliveryOf(db, named, holder.id, now);
+      const delivery = deliveryOf(db, named, holder.id, refOrClock);
       const tip = delivery.state === "lost" ? undefined : git(named.path, "rev-parse", refOf(holder));
       if (tip && line.some(task => holds(task, tip))) {
         finished.push(tip);
         continue;
       }
       // Convergence is bringing it to this line. Lost work and work that returns elsewhere may never come, so the closed issue is enough (ADR 0528 決定2)
-      if (delivery.state === "undelivered" && line.some(({ id }) => taskBranch(id) === delivery.target)) return "pending";
+      if (delivery.state === "undelivered" && line.some(({ id }) => taskBranch(id) === delivery.target)) {
+        onItsWay.push({ ...undeliveredWork(db, named, { taskId: holder.id, target: delivery.target }), reason: "dependency" });
+        continue;
+      }
     }
     if (on.closedAt && on.repo.toLowerCase() === issueRepoOf(named)?.toLowerCase() &&
       (!closedAt || Date.parse(closedAt) < Date.parse(on.closedAt))) {
       closedAt = on.closedAt;
     }
   }
+  if (onItsWay.length) return { state: "pending", on: onItsWay };
 
   for (const sha of finished) {
     // Start at the first branch that already has the finished work.
@@ -7799,11 +7826,10 @@ export async function requireDependencyContent(
     const writes = path.flatMap((task, i): Requirement[] =>
       holds(task, sha) ? [] : [{ id: task.id, source: refOf(path[i - 1]!), sha, closed_at: dependencyDelivery(db, named, task.id)?.closedAt }]);
     if (!writes.length) continue;
-    if (outstanding()) return "pending";
-    publish(writes);
-    return "recorded";
+    const on = outstanding();
+    return on.length ? { state: "pending", on } : { state: "pin", writes };
   }
-  if (!closedAt) return "clear";
+  if (!closedAt) return { state: "clear" };
 
   // One commit answers a closure on the whole line: the one a branch above was given for it, or else the protected tip.
   const closed = Date.parse(closedAt);
@@ -7823,18 +7849,51 @@ export async function requireDependencyContent(
     }
     // A branch cut after the closure lacks the content only if the branch it was cut from did
     if (cutAfter && (!required || holds(task, required.sha))) continue;
-    if (!writes.length && outstanding()) return "pending";
-    if (!required) {
-      await refreshProtectedBranch(db, named, auth, now, head.id);
-      const source = exactProtectedBranchRef(named);
-      required = { source, sha: git(named.path, "rev-parse", source) };
+    if (!writes.length) {
+      const on = outstanding();
+      if (on.length) return { state: "pending", on };
     }
+    required ??= protectedTip;
+    if (!required) return { state: "fetch" };
     writes.push({ id: task.id, ...required, closed_at: closedAt });
     required = { source: refOf(task), sha: required.sha };
   }
   // A branch that already holds the commit is pinned too: the record keeps later pickups from carrying a later landing
-  publish(writes);
-  return writes.some((write) => !holds(write, write.sha)) ? "recorded" : "clear";
+  return writes.length ? { state: "pin", writes } : { state: "clear" };
+}
+
+/** The finished dependencies' work on its way to `head`'s line, as pickup judges it, without writing or fetching (ADR 0543 決定7). Nothing while pickup has yet
+ *  to record which commits the line must contain. */
+export function dependencyWorkOnItsWay(db: Db, named: WorkspaceConfig, head: Task, met: MetDependency[], protectedRef: string): UndeliveredWork[] {
+  const step = dependencyStep(db, named, head, met, protectedRef);
+  return step.state === "pending" ? step.on : [];
+}
+
+/** ADR 0528 決定3: pin the commits that the branches on `head`'s line must contain, even if no poll saw the dependency open. "pending" holds `head`
+ *  until work on its way arrives; "recorded" means that convergence now has something to carry. */
+export async function requireDependencyContent(
+  db: Db, named: WorkspaceConfig, head: Task,
+  met: MetDependency[], auth: GitHubAuth | undefined, now: () => Date,
+): Promise<"clear" | "pending" | "recorded"> {
+  let step = dependencyStep(db, named, head, met, now);
+  if (step.state === "fetch") {
+    await refreshProtectedBranch(db, named, auth, now, head.id);
+    const source = exactProtectedBranchRef(named);
+    step = dependencyStep(db, named, head, met, now, { source, sha: git(named.path, "rev-parse", source) });
+  }
+  if (step.state === "fetch") throw new Error(`the dependency content of task ${head.id} still asks for the protected branch's tip after it was fetched`);
+  if (step.state !== "pin") return step.state;
+  const { writes } = step;
+  // Publish the whole path at once
+  db.transaction(() => {
+    for (const { id, ...required } of writes) {
+      appendEvent(db, {
+        taskId: id, actorId: BOARD_ACTOR_ID, origin: "board", at: now(),
+        payload: { kind: "dependency_required", workspace: named.name, ...required },
+      });
+    }
+  })();
+  return writes.some(({ id, sha }) => !historyHolds(named, `refs/heads/${taskBranch(id)}`, sha)) ? "recorded" : "clear";
 }
 
 /** ADR 0492 決定5: 書く先を今ほかの手が専有している —— 持ち主の session か後始末が走っているか、生きている受け手がいるか、完了した解き手の後始末が
