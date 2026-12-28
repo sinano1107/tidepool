@@ -1,5 +1,7 @@
 # merge question は問うた内容を持ち、回答はその内容にだけ執行し、hold と abandon は1つの記録でその内容を断る
 
+**Status 追記: 決定1 の「理由は……判定にも記録にも使わない」には例外が1つある —— 理由が check の未報告で、外の部分が無い question だけを、盤面が最後に push した head に check が報告されたときに盤面が閉じて無人 merge のキューに戻す。回答を拒むかの判定と、断った内容の記録には、今も使わない([ADR 0227](0227-an-empty-check-rollup-is-not-green-and-waits-a-grace-from-the-boards-own-push.md) の Status 追記、2026-12-29、issue #5523)。**
+
 **Status 追記: 決定3 の立て直しは、収束の中では書く直前に profile → 門 → workspace の Quarantine を読み、止まっていれば立て直さずにその verdict で回答を拒む —— 答えた question は開いて残り、止まりが解けた後の回答が取り替える([ADR 0429](0429-convergence-reads-one-stop-right-before-it-writes-any-question-on-a-root-and-a-stopped-pr-creation-defers-its-record.md) 決定2、2026-11-26、issue #3879)。**
 
 **Status 追記: 決定5 の「hold は一致しなくても拒まない」は、根の記録した repo が今の宣言と食い違うときも同じである —— 食い違いを拒否で返すのは merge の回答で、`pr_merge` の hold は読まずに受ける。拒むと、その question を閉じる回答が無くなる。ローカル着地の hold(ADR 0401 決定4 の例外を含む)は変えない([ADR 0419](0419-a-repo-disagreement-is-read-from-the-records-at-the-entrance-of-a-task-bound-operation-and-a-first-branch-cut-compares-the-record-of-its-fork-source.md) 決定4、2026-11-25、issue #3849)。**
