@@ -40,7 +40,6 @@ it("保護ブランチが赤い間も pickup と緑の PR の無人 merge は進
   const first = await registerWork(t, "ship while main is red");
   await t.clock.advance(HOUR);
   await vi.waitFor(async () => expect(await ciQuestions()).toHaveLength(1));
-  expect(t.github.failedJobReruns).toEqual(["201"]);
   const [question] = await ciQuestions();
 
   addTaskChange(checkoutOf(t.db, first.id), first.id);

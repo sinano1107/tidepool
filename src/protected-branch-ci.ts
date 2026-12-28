@@ -9,7 +9,7 @@ import { settleFailure } from "./unattended-failure.js";
 import { resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver, withDeclaredRepoCheck, withRememberedRepoCheck } from "./workspace.js";
 
 /** 保護ブランチの CI の見張り(ADR 0535)。 */
-export interface ProtectedBranchCiWatch {
+interface ProtectedBranchCiWatch {
   /** 対象の workspace の保護ブランチを1回読む。前の回が走っていれば何もしない。 */
   tick(): Promise<void>;
   /** 値 `value` の question への回答の検査: CI を読み直し、立てた理由がまだ成り立てば投げる。再実行は撃たない。 */

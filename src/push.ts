@@ -1,10 +1,10 @@
 import webpush from "web-push";
-import { HUMAN_ACTOR_ID } from "./actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { Db } from "./db.js";
-import { HUMAN_FACING_KINDS, SKIM_TASK_SQL } from "./events.js";
+import { appendEvent, HUMAN_FACING_KINDS, listEventsOfKinds, SKIM_TASK_SQL } from "./events.js";
 import type { QuarantineKind } from "./quarantine.js";
 import { isQuietHours } from "./quiet-hours.js";
-import { isLandingQuestion, rowToTask, type Task, type TaskRow, taskTierNamesSql } from "./tasks.js";
+import { getTask, isLandingQuestion, rowToTask, type Task, type TaskRow, taskTierNamesSql } from "./tasks.js";
 
 /** A browser's Web Push registration (the standard PushSubscription shape,
  *  flattened) — endpoint is the push service URL, p256dh/auth the keys
@@ -89,16 +89,10 @@ export function listUnnotifiedQuestions(db: Db): Task[] {
 /** ADR 0535 決定5: the one question quiet hours do not hold back —— the protected branch's CI needs the human. */
 const goesOutInQuietHours = (question: Task): boolean => question.question_quarantine_kind === ("protectedBranchCi" satisfies QuarantineKind);
 
-/** ADR 0535 決定6: the open questions pushed during quiet hours, which the morning digest counts again. `recordDigestSent` moves their mark to
- *  the digest's own time, outside quiet hours, so no later digest does. */
-function listQuestionsSentInQuietHours(db: Db): string[] {
-  const rows = db
-    .prepare(
-      `SELECT t.id, n.notified_at FROM tasks t JOIN question_notifications n ON n.task_id = t.id
-       WHERE t.status = 'todo' AND t.question_quarantine_kind = ?`,
-    )
-    .all("protectedBranchCi" satisfies QuarantineKind) as Array<{ id: string; notified_at: string }>;
-  return rows.filter(({ notified_at }) => isQuietHours(db, new Date(notified_at))).map(({ id }) => id);
+/** ADR 0535 決定6: how many open questions were pushed during quiet hours since the last digest, which the next one counts again. The push itself
+ *  records it, so a later change of the timezone or the quiet hours does not reclassify it. */
+function countQuestionsSentInQuietHours(db: Db): number {
+  return listEventsOfKinds(db, ["question_pushed_in_quiet_hours"], { after: getDigestCursor(db) }).filter(({ task_id }) => getTask(db, task_id!)!.status === "todo").length;
 }
 
 export function markQuestionNotified(db: Db, taskId: string, now: Date): void {
@@ -163,7 +157,10 @@ export async function pollNotifications(deps: { db: Db; push?: PushClient }, now
       await sendOrLog(push, subscription, payload);
     }
     // ADR 0404 決定1: 通知済みの印は push を送った後に読む
-    markQuestionNotified(db, task.id, now());
+    db.transaction(() => {
+      markQuestionNotified(db, task.id, now());
+      if (quiet) appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "question_pushed_in_quiet_hours" }, at: now() });
+    })();
   }
   if (quiet) return;
   for (const task of listUnnotifiedHumanTasks(db)) {
@@ -175,6 +172,26 @@ export async function pollNotifications(deps: { db: Db; push?: PushClient }, now
   }
 }
 
+/** What a push service has to take of one encrypted message is 4096 bytes (RFC 8291 §4). Its header, tag and delimiter leave this much for
+ *  the serialized payload. */
+const MAX_PAYLOAD_BYTES = 3993;
+
+const fits = (payload: PushPayload) => Buffer.byteLength(JSON.stringify(payload)) <= MAX_PAYLOAD_BYTES;
+
+/** `payload` with its body cut to what a push service takes. The deep link stays: it opens the task, which keeps the whole text. */
+function fitToPush(payload: PushPayload): PushPayload {
+  if (fits(payload)) return payload;
+  const chars = [...payload.body];
+  const cut = (length: number) => ({ ...payload, body: `${chars.slice(0, length).join("")}…` });
+  let [low, high] = [0, chars.length];
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(cut(middle))) low = middle;
+    else high = middle - 1;
+  }
+  return cut(low);
+}
+
 /** A dead/expired subscription (410/404, or any other push-service failure)
  *  must not abort the whole tick — it would strand every other subscription
  *  and every other still-unnotified question unmarked, retried forever on
@@ -182,7 +199,7 @@ export async function pollNotifications(deps: { db: Db; push?: PushClient }, now
  *  and moves on" shape). */
 async function sendOrLog(push: PushClient, subscription: PushSubscription, payload: PushPayload): Promise<void> {
   try {
-    await push.send(subscription, payload);
+    await push.send(subscription, fitToPush(payload));
   } catch (err) {
     console.error(`[push] failed to send to ${subscription.endpoint}:`, err);
   }
@@ -223,7 +240,7 @@ export interface MorningDigest {
 }
 
 export function buildMorningDigest(db: Db): MorningDigest {
-  const questionCount = listUnnotifiedQuestions(db).length + listQuestionsSentInQuietHours(db).length;
+  const questionCount = listUnnotifiedQuestions(db).length + countQuestionsSentInQuietHours(db);
   const yourTaskCount = listUnnotifiedHumanTasks(db).length;
   const logCount = countLogEntriesSince(db, getDigestCursor(db));
   return {
@@ -240,8 +257,6 @@ export function buildMorningDigest(db: Db): MorningDigest {
  *  poll or digest. Kept symmetric with the two poll loops: every count the
  *  digest folded in gets its notified-mark, or the next poll would re-push it. */
 export function recordDigestSent(db: Db, now: Date): void {
-  const remark = db.prepare("UPDATE question_notifications SET notified_at = ? WHERE task_id = ?");
-  for (const id of listQuestionsSentInQuietHours(db)) remark.run(now.toISOString(), id);
   for (const task of listUnnotifiedQuestions(db)) markQuestionNotified(db, task.id, now);
   for (const task of listUnnotifiedHumanTasks(db)) markHumanTaskNotified(db, task.id, now);
   const { id: lastEventId } = (db.prepare("SELECT MAX(id) AS id FROM events").get() as {
