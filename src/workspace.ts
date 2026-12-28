@@ -1591,12 +1591,12 @@ export function taskCheckoutCommit(place: TaskCheckoutPlace, taskId: string, pre
 
 /** ADR 0448 決定4 ④: `task` の子が受け継ぐ系譜の tip。work は checkout のタスクブランチの tip で、object だけを名前の場所へ運ぶ(ref を書くのは分解の後の
  *  解放)。解放が運ばない tip(読めない checkout・他の task の commit を持つ tip)なら、子が受け継ぐのは記録の `task/<id>`。ブランチを持たない type
- *  (review)の子は、その帰り先から切られる。
+ *  (review)の子は、その子の帰り先から切られる。
  *  shortcut: 未 commit の変更は見ない —— 解放の WIP commit は子の spawn の線が判じる。④で先に見せるなら、解放の後で判じる形に替える。 */
 export function lineageTipForChildren(db: Db, place: TaskCheckoutPlace, task: Task): string | undefined {
   const { namedPlace } = place;
   if (transparentToLineage(task.type)) {
-    const lineage = tryRead("returnBranchValue", () => lineageTaskBranch(db, namedPlace, task, exactProtectedBranchRef(namedPlace)));
+    const lineage = tryRead("returnBranchValue", () => lineageTaskBranch(db, namedPlace, { type: "work", parent_id: task.id }, exactProtectedBranchRef(namedPlace)));
     return lineage.ok && lineage.value ? taskBranchTip(namedPlace, taskIdOfBranch(lineage.value)) : undefined;
   }
   const recorded = taskBranchTip(namedPlace, task.id);

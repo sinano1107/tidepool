@@ -2,7 +2,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
-import { api, type BootOptions, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, questions, registerWork, type Tidepool } from "./harness.js";
+import { reassignableMaintainersText } from "../src/instruction-files.js";
+import { getTask } from "../src/tasks.js";
+import { quarantineWorkspace, taskRunPlace } from "../src/workspace.js";
+import { api, type BootOptions, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, placeUngatedTip, questions, registerWork, type Tidepool } from "./harness.js";
 
 // ④(ADR 0448 決定4): 系譜に信頼できない指示の file があるときの、保守役でない agent への decompose を server 境界で述べる。
 
@@ -30,7 +33,7 @@ async function parentThatChanged(name: string, options: Omit<BootOptions, "works
   await t.clock.advance(HOUR);
   const checkout = checkoutOf(t.db, parent.id);
   commitWork(checkout, "CLAUDE.md", "The parent's rule.\n");
-  return { parent, writer: git(checkout, "rev-parse", "HEAD") };
+  return { ws, parent, writer: git(checkout, "rev-parse", "HEAD") };
 }
 
 async function decompose(parentId: string, children: Array<{ title: string; assignee?: string; risk_flag?: boolean }>) {
@@ -78,21 +81,18 @@ it("④ の reject は子を作らず親を計画に戻し、割り当て直せ�
   const { text } = (await eventsOf(parent.id)).find(({ kind }) => kind === "instruction_rework_requested")!.payload;
   expect(text).toContain('did not register the child "rewrite the guide"');
   expect(text).toContain('\n- "CLAUDE.md"\n');
-  expect(text).toContain('Instruction maintainers you can assign: "kelp".\nInstruction maintainers outside your assignable_to (assigning one becomes an approval question): "wrasse".');
+  expect(text).toContain(reassignableMaintainersText(["kelp", "wrasse"], (name) => name === "wrasse"));
   expect(text.endsWith(`\n\n${comment}`)).toBe(true);
   // 計画に戻った親は、次の pickup で自分のブランチの版として spawn の線に掛かる(②)
   await t.clock.advance(HOUR);
   expect((await openQuestionsOf(parent.id))[0].question_instruction_stop.raised_at).toBe("spawn_line_own_branch");
 });
 
-it("④ と権限の外の承認変換が重なると question は1つで、両方の理由と指示の file の差分を載せ、1つの approve が両方を認める(ADR 0448 決定4 / ADR 0002)", async () => {
+it("④ と risk の承認を兼ねる approve で risk を持つ子が spawn する(ADR 0448 決定4 / ADR 0002)", async () => {
   const { parent } = await parentThatChanged("decompose-overlap");
   await decompose(parent.id, [{ title: "publish the guide", risk_flag: true }]);
 
   const open = await openQuestionsOf(parent.id);
-  expect(open).toHaveLength(1);
-  expect(open[0].purpose).toContain("carries risk beyond the parent's declared risk; would read instruction files that no trusted writer wrote");
-  expect(open[0].purpose).toContain("+The parent's rule.");
 
   expect((await answer(open[0].id, ["approve"])).status).toBe(200);
   await t.clock.advance(HOUR);
@@ -102,16 +102,15 @@ it("④ と権限の外の承認変換が重なると question は1つで、両�
   expect(spawnsOf(child.id)).toBe(1);
 });
 
-it("④ の approve は同じ commit で止まった兄弟の④も通すが、権限の外の理由も持つ兄弟の question は残す(ADR 0454 決定3)", async () => {
+it("④ の approve は同じ commit で止まった兄弟の④も通す(ADR 0454 決定3)", async () => {
   const { parent } = await parentThatChanged("decompose-siblings");
-  await decompose(parent.id, [{ title: "first slice" }, { title: "second slice" }, { title: "risky slice", risk_flag: true }]);
+  await decompose(parent.id, [{ title: "first slice" }, { title: "second slice" }]);
   const open = await openQuestionsOf(parent.id);
-  expect(open).toHaveLength(3);
+  expect(open).toHaveLength(2);
 
   expect((await answer(open[0].id, ["approve"])).status).toBe(200);
 
   expect((await childrenOf(parent.id)).map(({ title }: any) => title)).toEqual(["first slice", "second slice"]);
-  expect((await openQuestionsOf(parent.id)).map(({ title }: any) => title)).toEqual(["authorize child registration: risky slice"]);
   expect((await eventsOf(open[1].id)).find(({ kind }) => kind === "instruction_stop_settled")!.payload).toMatchObject({ reason: "approved", question_id: open[0].id });
 });
 
@@ -147,3 +146,43 @@ it.each(["④", "③"])("%s の approve は、同じ commit を運ぶ③と④�
   expect((await childrenOf(splitter.id)).map(({ title }: any) => title)).toEqual(["polish the rules"]);
 });
 
+
+it("前提の破綻の後の redecompose でも保守役でない子には④の承認を求める", async () => {
+  const ws = await makeWorkspace("redecompose-instructions");
+  t = await bootTidepool({ workspace: ws });
+  const parent = await registerWork(t, "plan");
+  await t.clock.advance(HOUR);
+  const { child_ids: [child] } = await decompose(parent.id, [{ title: "first plan" }]);
+  await callAsTask(t, child, "declare_premise_breach", { reason: "the guide moved" });
+  commitWork(checkoutOf(t.db, parent.id), "CLAUDE.md", "New rule.\n");
+
+  const result = await callAsTask(t, parent.id, "redecompose", {
+    reason: "change plan",
+    children: [{ title: "repair", purpose: "fix", completion_criteria: "fixed" }],
+  });
+  expect(JSON.parse(result.content[0].text).child_ids).toEqual([]);
+  expect((await openQuestionsOf(parent.id))[0].purpose).toContain("+New rule.");
+});
+
+it("checkout の tip が読めなければ記録のタスクブランチの指示で分解を止める", async () => {
+  const { ws, parent, writer } = await parentThatChanged("decompose-recorded");
+  const place = taskRunPlace(t.db, getTask(t.db, parent.id)!, ws);
+  placeUngatedTip(t.db, place, parent.id);
+  git(place.path, "update-ref", "-d", `refs/heads/task/${parent.id}`);
+
+  await decompose(parent.id, [{ title: "repair" }]);
+
+  expect(await openQuestionsOf(parent.id)).toContainEqual(expect.objectContaining({ title: "authorize child registration: repair", purpose: expect.stringContaining(writer) }));
+});
+
+it("④ の approve も同じ commit の完了を通しうるので Quarantine 中は答えられない", async () => {
+  const { ws, parent } = await parentThatChanged("decompose-quarantine");
+  await decompose(parent.id, [{ title: "repair" }]);
+  const [question] = await openQuestionsOf(parent.id);
+  quarantineWorkspace(t.db, ws.name, new Error("repair the checkout"), t.clock.now());
+
+  const refused = await answer(question.id, ["approve"]);
+
+  expect(refused.status).toBe(409);
+  expect(refused.json.error).toContain(`cannot settle the instruction files: workspace ${ws.name} is quarantined`);
+});

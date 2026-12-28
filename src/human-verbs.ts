@@ -2185,6 +2185,14 @@ export async function submitAnswer(
     }
   };
   const registerTrustedChildren = () => registerChildrenOfTrustedInstructions(deps.db, task.id, (files) => pendingInstructionsTrusted(deps.db, files), deps, now(), origin);
+  const lockInstructionWorkspace = (workspace: string) => {
+    const named = resolveWorkspaceForAnswer(deps, workspace, "cannot settle the instruction files");
+    // 名前の場所の ref を書く回答なので、人間担当の work の扉と同じく Quarantine の間は拒む
+    refuseWhileHeld(deps.db, named.name, "settle the instruction files");
+    mark.release = takeWorkspaceInFlightKey(deps.db, named.name);
+    if (!mark.release) throw new DomainError(`another answer or operation for workspace ${named.name} is being checked — try again once it has finished.`);
+    return named;
+  };
   try {
     // 回答を記録する前に済ませる種類ごとの副作用。種類は1つなので順は互いに独立
     switch (kind.kind) {
@@ -2545,11 +2553,7 @@ export async function submitAnswer(
         const { stop } = kind;
         const stopped = getTask(deps.db, stop.task_id);
         if (stopped?.status !== "todo") throw new DomainError(`task ${stop.task_id} is no longer waiting for this question`);
-        const named = resolveWorkspaceForAnswer(deps, stop.workspace, "cannot settle the instruction files");
-        // 名前の場所の ref を書く回答なので、人間担当の work の扉と同じく Quarantine の間は拒む
-        refuseWhileHeld(deps.db, named.name, "settle the instruction files");
-        mark.release = takeWorkspaceInFlightKey(deps.db, named.name);
-        if (!mark.release) throw new DomainError(`another answer or operation for workspace ${named.name} is being checked — try again once it has finished.`);
+        const named = lockInstructionWorkspace(stop.workspace);
         // 答えはその session の後始末が checkout を片付けるまで待たせる —— 答えが当たる tip を、解放が残した tip にする(#4203)
         if (!stoppedSessionEnded(deps.db, stop.task_id)) throw new DomainError(`task ${stop.task_id}'s session has not ended yet — try again once the session has ended.`);
         // registry の読みより先に —— registry が読めなくても、動いた tip の question を開いたままにしない
@@ -2604,11 +2608,7 @@ export async function submitAnswer(
         if (!files) break;
         // ADR 0448 決定4 ④: approve は子を作り、見せた版を書いた commit を承認する
         if (answers[0] === "approve") {
-          const named = resolveWorkspaceForAnswer(deps, files.workspace, "cannot settle the instruction files");
-          // 同じ commit で止まった他の task の完了も通しうるので、②③の答えと同じ門に掛ける
-          refuseWhileHeld(deps.db, named.name, "settle the instruction files");
-          mark.release = takeWorkspaceInFlightKey(deps.db, named.name);
-          if (!mark.release) throw new DomainError(`another answer or operation for workspace ${named.name} is being checked — try again once it has finished.`);
+          const named = lockInstructionWorkspace(files.workspace);
           withAnswer = (questionId) => recordInstructionTrust(deps.db, named.name, files.entries, "approved", questionId, now());
           afterAnswer = registerTrustedChildren;
           afterCommit = () => settleApprovedInstructionStops(deps.db, named, task.id, files.entries, now);

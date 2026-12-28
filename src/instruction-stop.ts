@@ -583,7 +583,7 @@ export function instructionRejectedChildText(files: PendingInstructionFiles, chi
   return reworkText(
     files,
     `A human answered "reject", so the board did not register the child "${childTitle}" and returned you to planning. That child would have read these ` +
-      "instruction files from your branch, and no trusted writer wrote them",
+      "instruction files from the branch it would start from, and no trusted writer wrote them",
     `${REWORK_REASSIGN}\n${maintainers}`,
     comment,
   );
