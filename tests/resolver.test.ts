@@ -1,10 +1,10 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { appendEvent, latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
+import { appendEvent, latestEventOfTask, listEvents, RESOLVER_COUNTERPART_REF, TASK_DIFF_START_REF } from "../src/events.js";
 import type { ConflictedPath } from "../src/git.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
@@ -14,6 +14,7 @@ import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, catchUpTaskBranch, judgedPairRetirement, mergeTaskToProtected, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, undeliveredInto, type WorkspaceConfig } from "../src/workspace.js";
 import { unusedLanding } from "./fakes.js";
 import {
+  AS_AGENT,
   addSubmodule,
   boardAdvancesTaskBranch,
   CLEAN_LANDING_INTAKE,
@@ -33,6 +34,7 @@ import {
   prepareAtPickup,
   rememberFixtureHeadRepos,
   SETUP_REF_WRITE,
+  seedOtherTaskBranch,
   seedTaskBranch,
   settleReviews,
   submoduleSource,
@@ -187,6 +189,81 @@ it("解き手は merge の途中も、merge commit の後に残った未 commit 
   expect(getTask(db, resolver.id)?.status).toBe("in_progress");
   expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBeUndefined();
   expect(git(ws.path, "rev-parse", branch)).toBe(original);
+});
+
+// ADR 0539 決定1 / ADR 0482 決定11: 引き渡しが掛ける判定とその順 —— 全部に当たる checkout を、名指された1つずつ直していく
+it("引き渡しは、他の task の commit、ブランチ外の作業、記録した値を欠く tip、人間しか書けない path、入れ子の repo、信頼できない指示の file をこの順に `hand_conflict_to_human` を名指して拒み、その間 task/<id> を動かさない", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-handoff-refusals");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  const base = await tempDir("tidepool-workbenches-");
+  const branch = `task/${resolver.id}`;
+  const original = git(ws.path, "rev-parse", branch);
+  const written = () => listEvents(db, resolver.id).filter(({ kind }) => kind === "ref_written");
+  const before = written();
+  const other = registerTask(db, { type: "work", title: "the other root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  seedOtherTaskBranch(db, ws, other.id);
+  git(place.path, "merge", "--abort");
+  writeFileSync(join(place.path, "stashed.txt"), "stashed work\n");
+  git(place.path, "stash", "push", "--quiet", "--include-untracked");
+  commitWork(place.path, ".mcp.json", "{}\n");
+  commitWork(place.path, "AGENTS.md", "Instruction written by the resolver.\n");
+  const own = git(place.path, "rev-parse", "HEAD");
+  git(place.path, "fetch", "--quiet", ws.path, `task/${other.id}`);
+  git(place.path, "merge", "--quiet", "--strategy", "ours", "-m", "take in the other task", "FETCH_HEAD");
+  const nested = join(place.path, "nested");
+  mkdirSync(nested);
+  git(nested, "init", "--quiet");
+  const steps: Array<[refusal: string, repair: () => void]> = [
+    [
+      `the task branch tip contains commits of task/${other.id}, and the board carries a task's work itself — a child's by its merge back, a root's by its landing. ` +
+        "Rebuild the merge with its recorded parents and only your own resolution commits, then call hand_conflict_to_human again.",
+      () => git(place.path, "reset", "--quiet", "--hard", own),
+    ],
+    [
+      `Put all work on ${branch} and close the merge before calling hand_conflict_to_human again.\n- stash@{0} holds work that ${branch} does not have`,
+      () => git(place.path, "stash", "drop", "--quiet"),
+    ],
+    [
+      `the task branch tip does not contain ${git(ws.path, "rev-parse", COUNTERPART)}, which the board recorded for the merge you resolve — finish the merge so that your tip contains both values, and commit, then call hand_conflict_to_human again`,
+      () => {
+        expect(() => git(place.path, "merge", "--quiet", RESOLVER_COUNTERPART_REF)).toThrow();
+        writeFileSync(join(place.path, "conflict.txt"), "root version\nprotected version\n");
+        git(place.path, "commit", "--quiet", "--all", "--no-edit");
+      },
+    ],
+    [
+      "take the change out of the task branch and commit, then call hand_conflict_to_human again. That change is put in by a human.\n- .mcp.json",
+      () => {
+        git(place.path, "rm", "--quiet", ".mcp.json");
+        git(place.path, "commit", "--quiet", "-m", "take the settings out");
+      },
+    ],
+    ["then call hand_conflict_to_human again\n- nested", () => rmSync(nested, { recursive: true })],
+    ["Revert untrusted instruction changes before calling hand_conflict_to_human again: AGENTS.md.", () => {}],
+  ];
+
+  for (const [refusal, repair] of steps) {
+    expect(() => prepareConflictHandoff(db, resolver, place, base, "A human chooses the default.", NOW)).toThrow(refusal);
+    expect(git(ws.path, "rev-parse", branch)).toBe(original);
+    repair();
+  }
+
+  expect(written()).toEqual(before);
+  expect(getTask(db, resolver.id)?.status).toBe("in_progress");
+});
+
+// 引き渡しは commit message の参照を検査しない(#5369)
+it("引き渡しは、包まれていない GitHub の参照を持つ agent の commit も task/<id> に書き、書いた理由を conflict_handoff と記録する", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-handoff-reference");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  resolveAndCommit(place);
+  git(place.path, ...AS_AGENT, "commit", "--quiet", "--no-verify", "--allow-empty", "-m", "Closes #12");
+  const tip = git(place.path, "rev-parse", "HEAD");
+
+  prepareConflictHandoff(db, resolver, place, await tempDir("tidepool-workbenches-"), "A human chooses the default.", NOW);
+
+  expect(git(ws.path, "rev-parse", `task/${resolver.id}`)).toBe(tip);
+  expect(latestEventOfTask(db, resolver.id, "ref_written")?.payload).toMatchObject({ ref: `refs/heads/task/${resolver.id}`, new: tip, reason: "conflict_handoff" });
 });
 
 it("託す記録の前に止まった作業台は新しい tip から開き直し、人間の commit があれば残す", async () => {

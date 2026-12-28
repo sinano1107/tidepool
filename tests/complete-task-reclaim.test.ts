@@ -355,8 +355,12 @@ it("完了の門が task の checkout の既知の残骸を読めなければ、
 it("完了の門が worktree の status を読めなければ、complete_task は worktree を原因と名指し、git の文と worktree の直し方を言って拒み、session は続く(ADR 0424 決定1)", async () => {
   const { ws, board, task } = await committedWork("complete-check-worktree-status");
   hook.view = new WorktreeStatusError("fatal: bad config line 1 in file lib/.git/config");
+  const recorded = git(ws.path, "rev-parse", `task/${task.id}`);
 
   const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  // 未 commit の変更は task/<id> に書く前に読む —— 読めなければ何も書かない(ADR 0539 決定1)
+  expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(recorded);
 
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain("the board cannot read the worktree of your task checkout: fatal: bad config line 1 in file lib/.git/config");

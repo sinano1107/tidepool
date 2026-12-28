@@ -236,6 +236,34 @@ it.each(["clean", "dirty"])("complete_task は hook を通らなかった agent 
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
+// ADR 0462 決定3 / ADR 0539 決定1: 参照の検査はブランチ外の作業と拒否する entry より先で、どの拒否も task/<id> を書く前
+it("complete_task は、包まれていない agent の参照、ブランチ外の作業、人間しか書けない path をこの順に拒み、その間 task/<id> を動かさない", async () => {
+  const ws = await makeWorkspace("gate-refusal-order");
+  t = await bootTidepool({ workspace: ws });
+  const task = await registerWork(t, "write the notes");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  const original = git(ws.path, "rev-parse", `task/${task.id}`);
+  writeFileSync(join(checkout, "stashed.txt"), "stashed work\n");
+  git(checkout, "stash", "push", "--quiet", "--include-untracked");
+  writeFileSync(join(checkout, ".mcp.json"), "{}\n");
+  git(checkout, "add", "-f", ".mcp.json");
+  commitAsAgent(checkout, "--no-verify", "-m", "Closes #12");
+  const steps: Array<[refusal: string, repair: () => void]> = [
+    ["The following commits contain unwrapped GitHub references.", () => commitAsAgent(checkout, "--no-verify", "--amend", "-m", "Closes `#12`")],
+    ["stash@{0} holds work", () => git(checkout, "stash", "drop", "--quiet")],
+    ["this path is written only by a human", () => {}],
+  ];
+
+  for (const [refusal, repair] of steps) {
+    const refused = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain(refusal);
+    expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(original);
+    repair();
+  }
+});
+
 // ADR 0471 決定2: 盤面の身元を数えるのは merge の直前だけ —— 盤面の退避コミットは記録済みで worker が書き直せない
 it.each([{ who: "人間", commit: git }, { who: "盤面", commit: boardGit }])("complete_task は$whoの身元で書かれた commit の参照を通す", async ({ commit }) => {
   t = await bootTidepool({ workspace: await makeWorkspace("human-commit-reference") });
