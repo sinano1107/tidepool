@@ -2504,7 +2504,7 @@ export function createProxiedMcpRouter(deps: McpDeps): Router {
           deps.db,
           { taskId: task.id, sessionId: deps.slot.currentSessionId!, server: name, tool: params.name, args: params.arguments ?? {} },
           ownEntry(endpoints, name)!,
-          deps.clock.now(),
+          deps.clock,
           signal,
         );
       }),

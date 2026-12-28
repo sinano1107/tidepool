@@ -8,6 +8,7 @@ import { DomainError } from "../src/domain-error.js";
 import { callUpstreamTool, listUpstreamTools, type ProxiedMcpInputs, proxiedMcpCalls, proxiedMcpSurface, readProxiedEndpoints } from "../src/proxied-mcp.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { registerTask } from "../src/tasks.js";
+import { FakeClock } from "./fakes.js";
 import { HUMAN_WEBUI } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -140,7 +141,7 @@ async function upstreamThat(
 function calling(url: string, token?: string) {
   const db = openDb(":memory:");
   const { id: taskId } = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, new Date(0), ...HUMAN_WEBUI);
-  const call = () => callUpstreamTool(db, { taskId, sessionId: 1, server: "blender", tool: "render", args: {} }, { url, token }, new Date(0), new AbortController().signal);
+  const call = () => callUpstreamTool(db, { taskId, sessionId: 1, server: "blender", tool: "render", args: {} }, { url, token }, new FakeClock(), new AbortController().signal);
   return { db, call, row: () => proxiedMcpCalls(db, taskId)[0]! };
 }
 const listing = (url: string, token?: string) => listUpstreamTools({ url, token }, new AbortController().signal);

@@ -6,6 +6,7 @@ import { type CallToolResult, ErrorCode, type Tool } from "@modelcontextprotocol
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { BoardHomePlaces } from "./board-home.js";
+import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { readRelaySecret } from "./host-relay.js";
@@ -216,12 +217,12 @@ export async function callUpstreamTool(
   db: Db,
   call: { taskId: string; sessionId: number; server: string; tool: string; args: Record<string, unknown> },
   endpoint: ProxiedEndpoint,
-  at: Date,
+  clock: Clock,
   signal: AbortSignal,
 ): Promise<CallToolResult> {
   const { lastInsertRowid: id } = db
     .prepare("INSERT INTO proxied_mcp_calls (task_id, session_id, server, tool, arguments, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .run(call.taskId, call.sessionId, call.server, call.tool, JSON.stringify(call.args), at.toISOString());
+    .run(call.taskId, call.sessionId, call.server, call.tool, JSON.stringify(call.args), clock.now().toISOString());
   const response = await withUpstream(
     endpoint,
     (client, options) => client.request({ method: "tools/call", params: { name: call.tool, arguments: call.args } }, z.looseObject({}), options),
