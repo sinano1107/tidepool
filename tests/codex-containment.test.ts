@@ -878,6 +878,7 @@ it("Codex の翻訳は scope と盤面の realpath で2集合を正に分け、c
     permitted: ["flat", "inner", "linked", "alias", "shared", "skill-creator"],
     // alias は実体(real-alias)でなく worker が見る綴り
     paths: { flat: open[0], inner: open[1], linked: open[2], alias: join(tree.ws, ".agents/skills/alias/SKILL.md"), shared, "skill-creator": skillCreator },
+    withheld: [],
     deny: tree.all.filter((path) => !open.includes(path)),
   });
 });
@@ -926,6 +927,40 @@ it("写しを届けた名前は spawn の HOME の写しの path だけを許し
   });
   expect(translation.deny).toEqual(expect.arrayContaining([tree.path("shared"), bundled("shared"), bundled("skill-creator"), human, stray]));
   expect(translation.deny).not.toEqual(expect.arrayContaining([copy("shared")]));
+});
+
+it("frontmatter が違反した checkout の skill は、link の実体でも名前が重複していても閉じて届けなかった列に載せ、運ぶ集合に残し、同名の同梱も開かない(ADR 0472 決定2・4)", async () => {
+  const tree = await translationTree();
+  const dup = tree.listed.data[0]!.skills.filter((s) => s.name === "dupname")[1]!.path;
+  for (const path of [tree.path("linked"), tree.path("alias"), tree.path("shared"), dup, tree.path("outside-link")]) writeFileSync(path, "---\nallowed-tools: Bash\n---\nbody\n");
+  writeFileSync(tree.path("inner"), "---\nname: inner\n");
+  const { translation, capability } = await contain(tree.ws, tree.listed, ["*"]);
+
+  expect(capability).toEqual({ available: true });
+  expect(translation).toMatchObject({
+    workspace: ["flat", "inner", "linked", "alias", "shared"],
+    host: ["skill-creator"],
+    permitted: ["flat", "skill-creator"],
+    withheld: [
+      { name: "inner", path: ".agents/skills/pack/inner/SKILL.md", unparseable: expect.any(String) },
+      { name: "linked", path: "vendor/linked/SKILL.md", keys: ["allowed-tools"] },
+      { name: "alias", path: ".agents/skills/alias/SKILL.md", keys: ["allowed-tools"] },
+      { name: "shared", path: ".agents/skills/shared/SKILL.md", keys: ["allowed-tools"] },
+      { name: "dupname", path: ".agents/skills/dup-b/SKILL.md", keys: ["allowed-tools"] },
+    ],
+  });
+  expect(translation.deny).toEqual(tree.all.filter((path) => !Object.values(translation.paths).includes(path)));
+});
+
+it("元の skill の frontmatter が違反していても、写しを届けた名前は写しの path で許したままにする(ADR 0472 決定3 / ADR 0497 決定5)", async () => {
+  const tree = await translationTree();
+  const { copies, copy } = await withCopies(tree, ["shared"]);
+  writeFileSync(tree.path("shared"), "---\nallowed-tools: Bash\n---\nbody\n");
+  const { translation } = await contain(tree.ws, tree.listed, ["@workspace"], undefined, copies);
+
+  expect(translation.paths.shared).toBe(copy("shared"));
+  expect(translation.withheld).toEqual([{ name: "shared", path: ".agents/skills/shared/SKILL.md", keys: ["allowed-tools"] }]);
+  expect(translation.deny).toContain(tree.path("shared"));
 });
 
 it("写しを届けた名前の元の enabled=false が効かなければ、元の path は許可の外なので spawn 前の検査が不成立にする(ADR 0501 決定2)", async () => {

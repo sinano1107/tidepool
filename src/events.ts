@@ -492,9 +492,10 @@ export type EventPayload =
        *  `skills/list` scopes and adds `paths` (permitted name → SKILL.md path as Codex listed it) for the Episode projection; Claude records and Codex records
        *  written before it have no `paths`, read as empty. ADR 0472 決定4: `withheld` records the checkout skills and commands whose
        *  frontmatter carries keys the board does not allow (name, path and the keys or why it was unreadable) —— the violation, kept
-       *  whatever closed the name (ADR 0501 決定3: `skillOverrides` `off`, or the `[]` flag); on every Claude spawn, `[]` included; such a
-       *  name is not in `permitted`. ADR 0501 決定3: `permitted` and `host` leave out every name the spawn closed (on Codex since #4710: the
-       *  checkout original and the bundled skill of a name it copied). Codex records and Claude records before it have none. */
+       *  whatever closed the name (ADR 0501 決定3: `skillOverrides` `off`, or the `[]` flag; Codex: `enabled=false` on the path); on every spawn, `[]` included,
+       *  Codex naming only skills its `skills/list` returned. Such a name is not in `permitted`, except where Codex got a delivered copy of the
+       *  same name (`paths` points at the copy). ADR 0501 決定3: `permitted` and `host` leave out every name the spawn closed (on Codex since #4710: the
+       *  checkout original and the bundled skill of a name it copied). Records written before the check reached that Harness have no `withheld`. */
       skills: { workspace: string[]; host: string[]; permitted: string[]; paths?: Record<string, string>; withheld?: WithheldSkill[] };
       /** ADR 0448 決定7: the agent's unlock column names this spawn delivered no copy for —— only in the other harness's skill places
        *  (ADR 0497 決定4; a name in no place stops the pair). Codex records before #4710 also named a skill whose `agents/openai.yaml`

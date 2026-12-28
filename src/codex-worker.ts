@@ -64,6 +64,7 @@ import { routingRepairVerbs } from "./routing-review.js";
 import { closeSessionActions, removeSessionDir, taskTempPrefix } from "./session-close.js";
 import { boardNodeCommand } from "./shell-command.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
+import { passes, skillFileVerdict, type WithheldSkill } from "./skill-frontmatter.js";
 import { codexLedgerDir, codexLedgerPath } from "./subagent-ledger.js";
 
 import { carriesReadOnly, isSubjectReaderRca, metaReviewSubjectOf, type PickupStopped, resolveTaskAgent, type Task, type TaskVerbSwap, taskVerbSwap } from "./tasks.js";
@@ -580,12 +581,14 @@ const unclosedSkills = (result: unknown, cwds: readonly string[], permitted: Rea
   skillsAt(result, cwds).filter((skill) => skill.enabled && !permitted.has(skill.path));
 
 /** Codex の skill allowlist の翻訳(ADR 0337 決定2)。`deny` は閉じる path、`paths` は許した名前 → SKILL.md の path で、どちらも
- *  Codex が列挙した綴り(worker が prompt で見て `cat` する綴り)。3列と `paths` は `worker_spawned.skills` に載る。 */
+ *  Codex が列挙した綴り(worker が prompt で見て `cat` する綴り)。`withheld` は frontmatter の違反で閉じた checkout の skill(ADR 0472 決定4、path は
+ *  checkout の root から)。`deny` の他は `worker_spawned.skills` に載る。 */
 export interface CodexSkillTranslation {
   workspace: string[];
   host: string[];
   permitted: string[];
   paths: Record<string, string>;
+  withheld: WithheldSkill[];
   deny: string[];
 }
 
@@ -598,7 +601,8 @@ export type CodexSkillCopies = { root: string; names: ReadonlySet<string> };
  *  name が重複した skill は名前 → path が1本に決まらないので両方閉じ、同名の同梱は checkout 側が勝つ(`resolveSkillAllowlist` の host の
  *  引き算)。`observed` を渡すと許可は解決 ∩ 観測で有効と答えた集合になり、観測で無効だった許可候補は deny に戻る。
  *  `copies` の名前は、realpath が写しの root の下にある `user` の skill の path だけを許す —— 同じ名前の checkout の元・同梱・ほかの `user` の
- *  skill は許可に入れず deny で閉じる(ADR 0497 決定5・7、ADR 0501 決定2: 元の閉じが落ちれば spawn 前の検査が拒む)。 */
+ *  skill は許可に入れず deny で閉じる(ADR 0497 決定5・7、ADR 0501 決定2: 元の閉じが落ちれば spawn 前の検査が拒む)。
+ *  frontmatter が違反した checkout の skill は、運ぶ集合に残したまま許可から外して閉じる(ADR 0472 決定2)—— 同名の同梱も開かない。 */
 function translateCodexSkills(input: {
   allowlist: readonly string[];
   listed: unknown;
@@ -615,7 +619,12 @@ function translateCodexSkills(input: {
     const real = tryRead("checkoutFiles", () => realpathSync(path));
     return real.ok && real.value.startsWith(root + sep);
   };
-  const carried = listed.filter((skill) => skill.scope === "repo" && unique("repo", skill.name) && under(skill.path, input.workspace));
+  const inCheckout = listed.filter((skill) => skill.scope === "repo" && under(skill.path, input.workspace));
+  const carried = inCheckout.filter((skill) => unique("repo", skill.name));
+  const violating = inCheckout
+    .map(({ name, path }) => ({ name, path, verdict: skillFileVerdict(input.workspace, realpathSync(path)) }))
+    .filter(({ verdict }) => !passes(verdict));
+  const violatingPaths = new Set(violating.map(({ path }) => path));
   const bundled = listed.filter((skill) => skill.scope === "system" && unique("system", skill.name));
   const copies = listed.filter((skill) => skill.scope === "user" && copied.has(skill.name) && copyRoot !== undefined && under(skill.path, copyRoot));
   const copyNames = [...new Set(copies.map((skill) => skill.name))].filter((name) => copies.filter((skill) => skill.name === name).length === 1);
@@ -631,7 +640,7 @@ function translateCodexSkills(input: {
     ? null
     : new Set(skillsAt(input.observed, [input.workspace]).filter((skill) => skill.enabled).map((skill) => skill.path));
   const paths = Object.fromEntries(
-    resolved.permitted.map((name) => [name, chosen.get(name)!] as const).filter(([, path]) => enabled === null || enabled.has(path)),
+    resolved.permitted.map((name) => [name, chosen.get(name)!] as const).filter(([, path]) => !violatingPaths.has(path) && (enabled === null || enabled.has(path))),
   );
   const open = new Set(Object.values(paths));
   return {
@@ -641,6 +650,7 @@ function translateCodexSkills(input: {
     host: resolved.host.filter((name) => !copied.has(name) && name in paths),
     permitted: Object.keys(paths),
     paths,
+    withheld: violating.map(({ name, path, verdict }) => ({ name, path: relative(input.workspace, path), ...verdict })),
     deny: [...new Set(listed.map((skill) => skill.path))].filter((path) => !open.has(path)),
   };
 }
@@ -2193,6 +2203,7 @@ export class CodexWorker implements WorkerAdapter {
               host: checked.translation.host,
               permitted: checked.translation.permitted,
               paths: checked.translation.paths,
+              withheld: checked.translation.withheld,
             },
             // ADR 0497 決定2・4: 写しを届けなかった名前 —— Codex の置き場に無いものと、置いた写しを Codex が開いて列挙しなかったもの
             // (ADR 0501 決定2: 届け損ねで封じ込めの崩れではないので走らせる)—— と、写しで落とした集合の外の鍵
