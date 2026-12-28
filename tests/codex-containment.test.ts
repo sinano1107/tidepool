@@ -74,7 +74,7 @@ const VALID: CodexCapabilityObservation = {
   requirements: null,
 };
 
-it("preflight は Board call の口を通り、口が答えを返さなければ(上限到達)封じ込めを不成立に倒す", async () => {
+it("preflight は Board call の口を通り、口が答えを返さなければ(上限到達)封じ込めを観測不能に倒す(ADR 0537 決定2)", async () => {
   const spawn = recordingSpawn();
   const clock = new FakeClock();
   const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()), clock);
@@ -90,10 +90,7 @@ it("preflight は Board call の口を通り、口が答えを返さなければ
 
   await clock.advance(60_000);
 
-  expect(await capability).toMatchObject({
-    available: false,
-    reason: expect.stringContaining("Codex containment preflight failed"),
-  });
+  expect(await capability).toEqual(UNOBSERVABLE);
 });
 
 it("preflight はどの workspace も cwd にしないので、容器が空になるのを待たずに次の呼び出しへ進む(ADR 0259 決定4 / ADR 0136 決定5)", async () => {
@@ -355,6 +352,60 @@ it("canary の封じ込め破れは、番号と意味の1行を載せた failed 
     expect(result.reason).toMatch(/^Codex containment preflight failed:/);
     expect(result.reason).toContain("exited 32: canary could read a file outside the workspace");
   }
+});
+
+/** 観測不能は印つき、不成立は印の無い `available: false`(toEqual が印の有無まで見る)。 */
+const UNOBSERVABLE = { available: false, unobservable: true, reason: expect.stringMatching(/^Codex containment preflight failed:/) };
+const NOT_ESTABLISHED = { available: false, reason: expect.stringMatching(/^Codex containment preflight failed:/) };
+
+it.each([
+  [36, null, UNOBSERVABLE], // canary 自身の打ち切り
+  [null, "SIGKILL", UNOBSERVABLE],
+  [32, null, NOT_ESTABLISHED],
+  [33, null, NOT_ESTABLISHED],
+  [37, null, NOT_ESTABLISHED],
+  [40, null, NOT_ESTABLISHED],
+  [43, null, NOT_ESTABLISHED],
+  [1, null, NOT_ESTABLISHED],
+] as const)("permission canary が exit %s(signal %s)で終わったとき、観測不能は打ち切りと signal だけで、ほかの exit は不成立(ADR 0537 決定2)", async (code, signal, answer) => {
+  const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe");
+  spawn.emitExitAt(index, code, signal);
+  expect(await capability).toEqual(answer);
+});
+
+it("permission canary の打ち切りは、実物の canary が3秒で終わらないときの exit である", async () => {
+  const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe");
+  const args = spawn.calls[index]!.args;
+  const { tmp, home } = outsides(args);
+  rmSync(tmp);
+  rmSync(home);
+  mkdirSync(join(canaryArgs(args)[5]!, "breach")); // read の行に書けない形
+  // sandbox を通さず実物の canary を走らせる —— localhost の応答が来ない host の代わりに、http.get を答えない形に替える
+  const stall = join(await tempDir("tidepool-canary-stall-"), "stall.cjs");
+  writeFileSync(stall, 'require("node:http").get = () => ({ on() {} });');
+  const canary = spawnSync(process.execPath, ["--require", stall, ...canaryArgs(args)], { encoding: "utf8" });
+  expect(canary.stderr).toContain("canary did not finish");
+
+  spawn.emitExitAt(index, canary.status, null);
+  expect(await capability).toEqual(UNOBSERVABLE);
+}, 15_000);
+
+it.each([
+  ["応答が無いまま終われば観測不能", "", 0, UNOBSERVABLE],
+  ["設定を拒んで exit 1 で終われば不成立", "", 1, NOT_ESTABLISHED],
+  ["要求を error で断れば不成立", '{"id":2,"error":{"message":"method not found"}}\n', 0, NOT_ESTABLISHED],
+])("preflight の App Server が%s(ADR 0537 決定2)", async (_, stdout, code, answer) => {
+  const { spawn, capability, index } = await driveCodexPreflight("workAppServer");
+  spawn.processes[index]!.stdout.write(stdout);
+  spawn.emitExitAt(index, code, null);
+  expect(await capability).toEqual(answer);
+});
+
+it("知らない例外で落ちた preflight は不成立(ADR 0537 決定2)", async () => {
+  const thrown = async (): Promise<CodexCapabilityObservation> => {
+    throw new Error("the canary did not complete (limit)");
+  };
+  expect(await checkCodexCapability(thrown, "/board/codex-home")).toEqual(NOT_ESTABLISHED);
 });
 
 it("preflight の app-server 呼び出しは work / review とも --strict-config を app-server に付ける(ADR 0142 決定4)", async () => {

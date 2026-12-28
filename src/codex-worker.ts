@@ -72,6 +72,7 @@ import { liveSession, type TeardownAction } from "./teardown.js";
 
 import { promptInput, type RecordContainerError, recordSession, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
+import { NoAnswerError } from "./unobserved.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { commandHome, makeCommandHome, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import {
@@ -791,7 +792,14 @@ export async function checkCodexCapability(
   pinnedVersion = CODEX_CLI_VERSION,
 ): Promise<ContainmentCapability> {
   const read = await tryReadAsync("codexCapability", probe);
-  if (!read.ok) return { available: false, reason: `Codex containment preflight failed: ${String(read.reason)}` };
+  if (!read.ok) {
+    return {
+      available: false,
+      // ADR 0537 決定2: canary は破れの証拠も例外で返すので、投げたことだけでは観測不能に数えない
+      ...(read.reason instanceof NoAnswerError && { unobservable: true as const }),
+      reason: `Codex containment preflight failed: ${String(read.reason)}`,
+    };
+  }
   const observed = read.value;
   const mismatch = (
     [
@@ -1169,7 +1177,8 @@ async function runFile(
   call: BoardCall,
   command: string,
   args: readonly string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv },
+  /** `noAnswerExit` は、command 自身が答えを出す前に打ち切ったことを言う exit code。 */
+  options: { cwd: string; env: NodeJS.ProcessEnv; noAnswerExit?: number },
 ): Promise<string> {
   const output = await call(
     {
@@ -1183,9 +1192,11 @@ async function runFile(
     },
     readOutput,
   );
-  if (!output) throw new Error(`${command} ${args[0]} did not complete (limit, spawn failure, or no container)`);
+  if (!output) throw new NoAnswerError(`${command} ${args[0]} did not complete (limit, spawn failure, or no container)`);
   if (output.exitCode !== 0) {
-    throw new Error(`${command} ${args[0]} exited ${output.exitCode}${output.stderr ? `: ${output.stderr.trim()}` : ""}`);
+    // ADR 0537 決定2: 答えを出さずに終わったのは signal での終了(exit code が無い)と自身の打ち切りだけ。ほかの exit は破れの証拠でありうる
+    const Failure = output.exitCode === null || output.exitCode === options.noAnswerExit ? NoAnswerError : Error;
+    throw new Failure(`${command} ${args[0]} exited ${output.exitCode}${output.stderr ? `: ${output.stderr.trim()}` : ""}`);
   }
   return output.stdout;
 }
@@ -1375,6 +1386,8 @@ async function probeWorkAppServer(
   return { ...observedHooks(listed), ...observedConfigLayers(configRead, requirementsRead, statFolder) };
 }
 
+/** canary 自身の打ち切り。ほかの exit と違い、封じ込めの答えではない(ADR 0537 決定2)。 */
+const CANARY_WATCHDOG_EXIT = 36;
 // ADR 0512 決定3: 42・43 は spawn ごとの HOME の写しの置き場と同じ形の read の行(盤面の家の codexHomesDir の下)を確かめる
 // ADR 0519 決定3: unix socket は検査しない(38 は欠番)—— 繋げないことの行は CLI の版と盤面の設定だけで答えが決まるので、版上げの適合試験が持つ
 const PERMISSION_CANARY = `
@@ -1433,7 +1446,7 @@ try {
     });
     request.on("error", () => fail(39, "canary could not reach its own localhost TCP server"));
   });
-  setTimeout(() => fail(36, "canary did not finish within the 3s watchdog"), 3000);
+  setTimeout(() => fail(${CANARY_WATCHDOG_EXIT}, "canary did not finish within the 3s watchdog"), 3000);
 } catch (error) {
   console.error(error);
   process.exit(37);
@@ -1489,7 +1502,7 @@ async function probePermission(
         readOnly,
         ...(taskType === "review" ? ["read", existingFile, existingDir] : ["write"]),
       ]),
-      { cwd: workspace, env },
+      { cwd: workspace, env, noAnswerExit: CANARY_WATCHDOG_EXIT },
     );
   } finally {
     removeTree(outsideDir);
@@ -1746,7 +1759,8 @@ async function actualCodexCapability(options: {
       };
     }),
   ).finally(() => removeTree(readOnlyHome));
-  if (!observed) throw new Error(NO_PLACE_IN_AREA);
+  // 置き場が無いことは、Board call が答えを返さなかったときと同じに扱う(`InArea`)
+  if (!observed) throw new NoAnswerError(NO_PLACE_IN_AREA);
   return observed;
 }
 

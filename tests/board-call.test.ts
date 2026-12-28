@@ -123,6 +123,64 @@ it("版の検査が投げたら、不一致として断る", async () => {
   expect(t.mismatches[0]![1]).toContain("ENOENT");
 });
 
+/** 版の読みが順に `answers` で答える口。関数は投げる読み。 */
+function versionReads(...answers: Array<ContainmentCapability | (() => never)>) {
+  const t = setup();
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => said.mockRestore());
+  const checkCliVersion = vi.fn(async () => {
+    const answer = answers.shift();
+    if (answer === undefined) throw new Error("the version was read more often than this test allows");
+    return typeof answer === "function" ? answer() : answer;
+  });
+  const calls = createBoardCalls({
+    containers: t.containers,
+    clock: t.clock,
+    reclaimTimeout: RECLAIM_TIMEOUT,
+    pollNow: () => {},
+    onReclaimTimeout: () => {},
+    checkCliVersion,
+    onCliVersionMismatch: (harness, reason) => t.mismatches.push([harness, reason]),
+    onAllotmentHit: () => {},
+  });
+  return { ...t, calls, checkCliVersion, said };
+}
+const NO_ANSWER = { available: false, unobservable: true, reason: "`claude --version` was ended before it answered" } as const;
+/** `execFile` が timeout で返す失敗の形(実物の形は tool-surface-containment.test.ts)。Codex の版の検査は投げて届く。 */
+const timedOut = (): never => {
+  throw Object.assign(new Error("Command failed: codex --version"), { killed: true, signal: "SIGTERM", code: null });
+};
+
+it.each([
+  ["観測不能と答えた", NO_ANSWER, NO_ANSWER.reason],
+  ["timeout で投げた", timedOut, "Command failed: codex --version"],
+] as const)("版の読みが1回目だけ%sなら、撃ち直して呼び出しを通し、1回目の理由を log に残す(ADR 0537 決定8)", async (_, first, reason) => {
+  const t = versionReads(first, { available: true });
+  const call = t.calls.call(spec, readAll);
+  await t.spawned(1);
+  await t.say("skills");
+  t.emitExit(0, null);
+
+  expect(await call).toBe("skills");
+  expect(t.checkCliVersion).toHaveBeenCalledTimes(2);
+  expect(t.mismatches).toEqual([]);
+  expect(t.said.mock.calls.flat().join("\n")).toContain(reason);
+});
+
+it.each([
+  ["2回とも答えなければ、2回で諦めて", [timedOut, timedOut], 2],
+  ["版が一致しなければ、撃ち直さずに", [DRIFTED], 1],
+  ["名指していない失敗で投げたら、撃ち直さずに", [() => { throw new Error("spawn codex ENOENT"); }], 1],
+] as const)("版の読みが%s断り、盤面へ1度だけ渡す(ADR 0537 決定3・8)", async (_, answers, reads) => {
+  const t = versionReads(...answers);
+
+  expect(await t.calls.call(spec, readAll)).toBeNull();
+
+  expect(t.checkCliVersion).toHaveBeenCalledTimes(reads);
+  expect(t.spawns).toEqual([]);
+  expect(t.mismatches).toHaveLength(1);
+});
+
 it("門を外した注文(封じ込めの probe)は、版が一致しなくても起動する", async () => {
   const t = setup();
   t.versions["claude-code"] = DRIFTED;

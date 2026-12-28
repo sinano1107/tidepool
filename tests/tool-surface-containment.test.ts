@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BoardCall } from "../src/board-call.js";
 import { CLAUDE_CLI_VERSION } from "../src/claude-cli-version.js";
@@ -114,12 +116,19 @@ it("`mcp__` で始まるエントリは比較対象から外す — MCP の落�
   expect(result).toEqual({ available: true });
 });
 
-it("ping が失敗したら不成立 — 「測れなかった」は「無事」ではない", async () => {
+it("読める init 報告が無ければ観測不能 — 「測れなかった」は「無事」でも「破れ」でもない(ADR 0537 決定2)", async () => {
   // `defaultEnumerateSkills` と同じ形で、CLI の不在・認証の詰まり・timeout はすべて
   // null に落ちる。ここを skip にすると3つ目の問いが黙って飾りになる。
   const result = await probeToolSurfaceCapability(async () => null);
-  expect(result.available).toBe(false);
-  expect(result.available === false && result.reason).toContain("could not");
+  expect(result).toMatchObject({ available: false, unobservable: true, reason: expect.stringContaining("could not") });
+});
+
+it.each([
+  ["引退した版", { retired: true } as const],
+  ["食い違い", { tools: ["Read"], mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS }],
+  ["skill の欄が読めない報告", { tools: WORK_SURFACE, mcpServers: [], autoMemoryPath: null, skills: null, slashCommands: null }],
+])("init 報告があれば、%sは観測不能ではなく不成立(ADR 0537 決定2)", async (_, observed) => {
+  expect(await probeToolSurfaceCapability(async () => observed)).toEqual({ available: false, reason: expect.any(String) });
 });
 
 it("ping は Board call の口を通り、口が答えを返さなければ(上限到達)不成立に倒れる", async () => {
@@ -507,6 +516,25 @@ it("`claude --version` が読めなければ不成立 — 理由は読めなか�
     throw new Error("spawn claude ENOENT");
   });
   expect(result.available === false && result.reason).toContain("ENOENT");
+});
+
+// execFile の失敗の形は、同じ node の execFile に実物の process で作らせる(ADR 0537 決定2 —— 文面でなく構造で見分ける)
+const run = async (command: string, args: string[], options = {}) => (await promisify(execFile)(command, args, options)).stdout;
+
+it.each([
+  ["timeout", () => run("sleep", ["5"], { timeout: 20 })],
+  ["signal での終了", () => run(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"])],
+])("`claude --version` の読みが %s なら観測不能(ADR 0537 決定2)", async (_, read) => {
+  expect(await checkClaudeCliVersion(read)).toMatchObject({ available: false, unobservable: true, reason: expect.stringContaining("claude --version") });
+});
+
+it.each([
+  ["起動の失敗(ENOENT)", () => run("tidepool-no-such-binary", ["--version"])],
+  ["0 以外の exit", () => run(process.execPath, ["-e", "process.exit(3)"])],
+  ["版の不一致", async () => `${PINNED}.1 (Claude Code)`],
+  ["知らない例外", async () => { throw new Error("timed out: SIGTERM"); }],
+])("`claude --version` の読みが %s なら観測不能ではなく不成立(ADR 0537 決定2)", async (_, read) => {
+  expect(await checkClaudeCliVersion(read)).toEqual({ available: false, reason: expect.any(String) });
 });
 
 it("`claude --version` を起こす手が同期で投げても、reject と同じく不成立", async () => {

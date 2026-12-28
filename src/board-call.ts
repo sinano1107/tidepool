@@ -7,6 +7,7 @@ import type { AllotmentHit, ContainedProcess, ProcessContainer, ProcessContainer
 import type { Harness } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
 import { type Failure, loggedAs, settleFailure, tryReadAsync } from "./unattended-failure.js";
+import { endedWithoutAnswer, retriedOnce } from "./unobserved.js";
 
 /** Claude の Board call の姿勢(ADR 0341 決定1): CLI が設定のどの層を読み、何を起動するか。値ごとのフラグは
  *  Claude の adapter(`claudeBoardCallSpec`)だけが導く(ADR 0341 決定2)。 */
@@ -286,10 +287,17 @@ export function createBoardCalls(deps: {
       if (waited && !deps.containers.preflight().available) return null;
       if (!spec.bypassVersionGate) {
         // 読めない版は一致とは読まない(fail-closed、ADR 0186)
-        const checked = await tryReadAsync("harnessCliVersion", () => deps.checkCliVersion(spec.harness));
-        const version: ContainmentCapability = checked.ok
-          ? checked.value
-          : { available: false, reason: `the board could not read this host's ${spec.harness} CLI version: ${String(checked.reason)}` };
+        const readVersion = async (): Promise<ContainmentCapability> => {
+          const checked = await tryReadAsync("harnessCliVersion", () => deps.checkCliVersion(spec.harness));
+          if (checked.ok) return checked.value;
+          return {
+            available: false,
+            ...(endedWithoutAnswer(checked.reason) && { unobservable: true as const }),
+            reason: `the board could not read this host's ${spec.harness} CLI version: ${String(checked.reason)}`,
+          };
+        };
+        // ADR 0537 決定8: 版が観測不能なら1回撃ち直す
+        const version = await retriedOnce(`the ${spec.harness} CLI version before a Board call`, readVersion);
         if (!version.available) {
           // 報告が投げても口の契約(null = fail-closed)は壊さない —— 失敗は `report` と同じく結果とは別に盤面へ上げる
           try {

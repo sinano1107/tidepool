@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -519,12 +519,14 @@ export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerS
   };
 }
 
-/** The one process boundary the capability check runs at: did this command
- *  exit 0? Injected so the check's platform logic is tested without a real
+/** The one process boundary the capability check runs at: how did this command
+ *  end? Injected so the check's platform logic is tested without a real
  *  bwrap (same fake-injection posture as SpawnFn/PtyFn — ADR 0027). */
-export type RunOkFn = (command: string, args: string[]) => boolean;
+export type SandboxRunFn = (command: string, args: string[]) => Pick<SpawnSyncReturns<unknown>, "status" | "signal" | "error">;
 
-export type SandboxCapability = { available: true } | { available: false; reason: string };
+/** `unobservable` は、検査が答えを出さずに終わった印(封じ込めの観測不能、ADR 0537 決定2)。`available: false` に足す印なので、読まない
+ *  読み手も止める側に倒れる。 */
+export type SandboxCapability = { available: true } | { available: false; reason: string; unobservable?: true };
 
 /** macOS: the Seatbelt profile a no-op run needs. `(allow default)` grants
  *  everything — this asks "can a sandbox be entered at all", not "does this
@@ -564,44 +566,54 @@ const SOCAT_PROBE = ["-V"];
  *  is the one state ADR 0033 refuses. */
 export function checkSandboxCapability(
   platform: NodeJS.Platform,
-  runOk: RunOkFn = defaultRunOk,
+  run: SandboxRunFn = defaultRun,
 ): SandboxCapability {
-  if (platform === "darwin") {
-    return runOk("/usr/bin/sandbox-exec", SEATBELT_PROBE)
-      ? { available: true }
-      : {
-          available: false,
-          reason:
-            "the macOS Seatbelt sandbox could not be entered: /usr/bin/sandbox-exec failed to run",
-        };
-  }
-  if (platform === "linux") {
-    if (!runOk("bwrap", BWRAP_PROBE)) {
+  /** 1段を撃つ。0 で終われば undefined。timeout と signal での終了は答えが出ていないので観測不能(ADR 0537 決定2)。 */
+  const failed = (command: string, args: string[], reason: string): SandboxCapability | undefined => {
+    const { status, signal, error } = run(command, args);
+    if (signal !== null || (error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
       return {
         available: false,
+        unobservable: true,
         reason:
-          "bubblewrap (bwrap) could not create a sandbox — install it (apt install bubblewrap), " +
-          "or check that unprivileged user namespaces and AppArmor allow it on this host",
+          `\`${[command, ...args].join(" ")}\` was ended before it answered (${error?.message ?? signal}) — ` +
+          "whether a worker can be sandboxed on this host is unknown, and unknown is not safe",
       };
     }
-    if (!runOk("bwrap", BWRAP_NESTED_USERNS_PROBE)) {
-      return {
-        available: false,
-        reason:
-          "bwrap runs, but a user namespace nested inside it is capability-restricted — AppArmor " +
+    return error === undefined && status === 0 ? undefined : { available: false, reason };
+  };
+  if (platform === "darwin") {
+    return (
+      failed(
+        "/usr/bin/sandbox-exec",
+        SEATBELT_PROBE,
+        "the macOS Seatbelt sandbox could not be entered: /usr/bin/sandbox-exec failed to run",
+      ) ?? { available: true }
+    );
+  }
+  if (platform === "linux") {
+    return (
+      failed(
+        "bwrap",
+        BWRAP_PROBE,
+        "bubblewrap (bwrap) could not create a sandbox — install it (apt install bubblewrap), " +
+          "or check that unprivileged user namespaces and AppArmor allow it on this host",
+      ) ??
+      failed(
+        "bwrap",
+        BWRAP_NESTED_USERNS_PROBE,
+        "bwrap runs, but a user namespace nested inside it is capability-restricted — AppArmor " +
           "confines bwrap's children on this host (the Ubuntu >= 24.04 default), and the CLI's " +
           "sandbox needs that nested namespace. Turn off both the " +
           "kernel.apparmor_restrict_unprivileged_userns sysctl and the bwrap-userns-restrict " +
           "AppArmor profile — the two commands are the system provision in lima/tidepool.yaml",
-      };
-    }
-    if (!runOk("socat", SOCAT_PROBE)) {
-      return {
-        available: false,
-        reason: "socat is missing — the Linux sandbox's network proxy cannot start (apt install socat)",
-      };
-    }
-    return { available: true };
+      ) ??
+      failed(
+        "socat",
+        SOCAT_PROBE,
+        "socat is missing — the Linux sandbox's network proxy cannot start (apt install socat)",
+      ) ?? { available: true }
+    );
   }
   return {
     available: false,
@@ -611,17 +623,17 @@ export function checkSandboxCapability(
 
 /** Bounded like every other probe in this codebase (SKILL_ENUM_TIMEOUT_MS,
  *  USAGE_TIMEOUT_MS): a wedged binary must not stall a pickup poll. A timeout
- *  reads as "not usable", the fail-closed side. Exported because the
+ *  reads as unobservable, which is not usable either. Exported because the
  *  containment capability's other half (containment.ts) is bounded the same
  *  way — two halves of one gate, so one number rather than two that a comment
  *  claims are equal. */
 export const CAPABILITY_PROBE_TIMEOUT_MS = 5_000;
 
-const defaultRunOk: RunOkFn = (command, args) => {
+const defaultRun: SandboxRunFn = (command, args) => {
   // a spawn that throws outright (ENOENT on some platforms) is the same
   // answer as a non-zero exit
   const probed = tryRead("sandboxProbe", () => spawnSync(command, args, { stdio: "ignore", timeout: CAPABILITY_PROBE_TIMEOUT_MS }));
-  return probed.ok && probed.value.error === undefined && probed.value.status === 0;
+  return probed.ok ? probed.value : { status: null, signal: null };
 };
 
 /** What the board does with the workspace's settings is decided from the record — the tree of `ref` in the named place

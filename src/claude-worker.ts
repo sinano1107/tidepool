@@ -62,6 +62,7 @@ import {
 import { liveSession, type TeardownAction } from "./teardown.js";
 import { promptInput, type RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
+import { endedWithoutAnswer } from "./unobserved.js";
 import { composeTerminalScreen } from "./usage.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { boardEnvByName, makeCommandHome, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
@@ -1234,9 +1235,9 @@ export function readToolSurface(
  *  確認 question を受理できない。呼ばれるのは起動時 / pickup ごと / quarantine の
  *  回答受理時。
  *
- *  ping が失敗したら**不成立**に倒す — 「測れなかった」は「無事」ではない
- *  (人間面の半分が接続失敗を不成立に倒すのと同じ線)。ここを skip にすると3つ目の
- *  問いが黙って飾りになる。 */
+ *  読める init 報告が無ければ**観測不能**に倒す — 「測れなかった」は「無事」ではない
+ *  (人間面の半分が接続失敗を観測不能に倒すのと同じ線、ADR 0537 決定2)。ここを skip に
+ *  すると3つ目の問いが黙って飾りになる。 */
 export async function probeToolSurfaceCapability(
   enumerate: EnumerateToolsFn,
 ): Promise<ContainmentCapability> {
@@ -1245,6 +1246,7 @@ export async function probeToolSurfaceCapability(
     // 観測できない = 安全でない、は ADR 0039
     return {
       available: false,
+      unobservable: true,
       reason:
         "the board could not observe the tool surface its own `claude` CLI hands a worker " +
         "session (the /usage ping produced no readable init report — a missing binary, a " +
@@ -1388,6 +1390,9 @@ export async function probeClaudeHarnessCapability(
  *  question を登録するので、文面を分けると入れるためのコマンドが運用者に届かない。 */
 export async function checkClaudeCliVersion(readVersion: () => Promise<string>): Promise<ContainmentCapability> {
   const read = await tryReadAsync("claudeCliVersion", async () => (await readVersion()).split(/\s+/)[0] ?? "");
+  if (!read.ok && endedWithoutAnswer(read.reason)) {
+    return { available: false, unobservable: true, reason: `\`claude --version\` was ended before it answered, so the board could not read this host's Claude CLI version: ${String(read.reason)}` };
+  }
   const observed = read.ok ? read.value : `unreadable (${String(read.reason)})`;
   if (observed === CLAUDE_CLI_VERSION) return { available: true };
   // 固定の版を入れる手順は ADR 0186
