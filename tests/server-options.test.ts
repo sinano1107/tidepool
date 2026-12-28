@@ -30,7 +30,7 @@ import { restoreBaseline } from "../src/workspace.js";
 import { composition } from "./board-composition.js";
 import { asBoardCall, closedCodexSkillsCall, containerHarness, FakeClock, FakeContainerRuntime, fakeContainers, healthyOpenai, recordingSpawn, withHealthyUsage } from "./fakes.js";
 import { api, type BootOptions, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, initWorkspaceCheckout, leaveBaseline, makeWorkspace, questions, queueWork, recordCheckoutAtWorkspace, servedQuarantineQuestion } from "./harness.js";
-import { breakRegistry, commitWorkspaceDeletion, makeRegistry, makeRemoteBackedRegistry } from "./registry-fixture.js";
+import { breakRegistry, commitWorkspaceDeletion, makeRegistry, makeRemoteBackedRegistry, setWorkspaceEntry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -240,6 +240,17 @@ it("remote-backed の registry resolver は origin/main の内容を返す(ADR 0
   });
 
   expect(options.listAgents?.()[0]?.description).toBe("Definition from remote main");
+});
+
+it("workspaceEntryAt は記録した registry の commit のエントリを返す —— その後の宣言は混ざらない(ADR 0453 決定4)", async () => {
+  const registryDir = await makeRegistry();
+  const options = await buildOptions({ ...composition(), registryDir, workspaceName: "tidepool" });
+  const { registry_commit } = options.resolveWorkspace!(null);
+  setWorkspaceEntry(registryDir, "tidepool", "notes", "declared later");
+
+  expect(options.workspaceEntryAt!(registry_commit!, "tidepool")).toMatchObject({ notes: "run npm install before first use" });
+  expect(options.workspaceEntryAt!(options.resolveWorkspace!(null).registry_commit!, "tidepool")).toMatchObject({ notes: "declared later" });
+  expect(options.workspaceEntryAt!(registry_commit!, "toString")).toBeUndefined();
 });
 
 // ADR 0403 決定5: 止まりを立てるのは registry の読み込みの1点で、読み手の数や経路に依らない

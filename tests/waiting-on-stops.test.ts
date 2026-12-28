@@ -5,9 +5,9 @@ import { readQueue, readTask } from "../src/human-reads.js";
 import { IssueContentCache } from "../src/issue-view.js";
 import { openQuarantineQuestion, type QuarantineKind, registerAllotmentStop, registerQuarantine, workspaceContainmentValue } from "../src/quarantine.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
-import { getTask, type RegisterTaskInput, registerTask } from "../src/tasks.js";
+import { getTask, poseProbe, type RegisterTaskInput, registerTask } from "../src/tasks.js";
 import { FakeClock, FakeGitHubClient } from "./fakes.js";
-import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, leaveBaseline, makeWorkspace } from "./harness.js";
+import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, interviewExaminee, leaveBaseline, makeWorkspace, POSED_HEAD } from "./harness.js";
 
 // 資源の停止と読めない GitHub で外れた行が、答える question を言う(ADR 0543 決定1・2)。2つの口に同じ一覧が出ることは human-reads.test.ts が言う(ADR 0107 決定3)。
 
@@ -83,6 +83,20 @@ it("skill の注入の停止は、その agent と workspace の組の行だけ�
 
   expect(await queued(pair)).toEqual({ status: "skipped", waiting_on: [{ kind: "question", question_id, quarantine: "skillInjection", agent: "deckhand", workspace: "lagoon" }] });
   for (const row of others) expect(await queued(row)).toEqual(RUNS);
+});
+
+it("不正な宣言の停止は、Interview の root・監査・受験者の行も外して組を言う。skill の注入の停止は、その3つを外さない(ADR 0453 決定5、ADR 0448 決定7・8)", async () => {
+  const interview = () =>
+    registerTask(db, { type: "interview", title: "i", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-6", effort: "high" }] }, clock.now(), ...HUMAN_WEBUI);
+  const audit = poseProbe(db, interview(), { title: "p", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "urchin", clock.now(), "worker", POSED_HEAD);
+
+  for (const [agent, row] of [["urchin", interview()], ["scallop", audit], ["kipper", interviewExaminee(db, clock.now())]] as const) {
+    const pair = JSON.stringify([agent, "reef"]);
+    stop("skillInjection", pair);
+    expect(await queued(row)).toEqual(RUNS);
+    const question_id = stop("workspaceDeclaration", pair);
+    expect(await queued(row)).toEqual({ status: "skipped", waiting_on: [{ kind: "question", question_id, quarantine: "workspaceDeclaration", agent, workspace: "reef" }] });
+  }
 });
 
 it("取り分の停止は、当たった session の task だけがどの量かを言い、ほかの行は todo のまま。Board call の停止は、どの行にも出ない", async () => {

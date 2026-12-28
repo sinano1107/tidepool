@@ -5,7 +5,10 @@ import { DomainError } from "./domain-error.js";
 import { displayWorktreePath } from "./git.js";
 import type { InstructionStop } from "./instruction-files.js";
 import { judgeOwnInstructionChanges, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
+import { hasContentToLand } from "./landing.js";
+import { protectedBranchRef } from "./pickup-predicates.js";
 import { assertCompletable, completeReportedTask, finishTask, getTask, inInterviewRoomTree, reportCompletion, resolverMarkOf, type Task } from "./tasks.js";
+import type { CompletionDeclaration } from "./tree-context-fields.js";
 import { acceptWorkerTip, resolutionNeedsReview, resolverRetirement, type TaskCheckoutPlace, type WorkspaceConfig } from "./workspace.js";
 
 /** 門を通った完了を記録し、verb が返す status を答える。呼び手は後始末の印と同じ transaction の中で呼ぶ
@@ -15,7 +18,7 @@ export type RecordCompletion = (input: CompletionInput, at: Date) => Pick<Task, 
 /** worker の完了の門(ADR 0539 決定2)。`acceptWorkerTip` が判じて `task/<id>` に書いた tip について、完了してよいかを続けて判じる。worker に直せる
  *  当たりは DomainError で拒み、ほかの失敗はそのまま投げる —— 拒否か回収かは呼び手が分ける(ADR 0424)。`maintainers` は指示の file に当たりが
  *  あるときだけ呼ぶ(ADR 0448 決定3)—— 当たらない完了を registry の読みの失敗で回収しない。呼ぶのは記録の transaction の外 —— 読みの失敗は
- *  session を回収するので、中で呼ぶと回収の書き込みが巻き戻る(ADR 0424 決定2)。 */
+ *  session を回収するので、中で呼ぶと回収の書き込みが巻き戻る(ADR 0424 決定2)。最後の引数は spawn の時点の宣言(ADR 0453 決定4)。 */
 export function gateWorkerCompletion(
   db: Db,
   place: TaskCheckoutPlace,
@@ -23,6 +26,7 @@ export function gateWorkerCompletion(
   agent: string,
   now: () => Date,
   maintainers: () => ReadonlySet<string>,
+  { fields, prBody }: CompletionDeclaration,
 ): RecordCompletion {
   const { namedPlace } = place;
   const { tip, forkSource, judged, uncommitted } = acceptWorkerTip(db, place, task.id, now(), "completion_gate");
@@ -45,9 +49,11 @@ export function gateWorkerCompletion(
   const needsReview = resolutionNeedsReview(db, namedPlace, task.id, judged);
   // ADR 0448 決定4・8: ①は未 commit の検査の後に掛ける(先に掛けると未 commit の作業が解放の退避に入る)。面接室の木には掛けない
   const instructions = inInterviewRoomTree(db, task) ? undefined : judgeOwnInstructionChanges(db, namedPlace, task, agent, judged, maintainers);
+  // ADR 0453 決定6: 門が通した tip に着地する中身があれば、形を渡された根は PR 本文を書く
+  const prBodyDemand = prBody && (hasContentToLand(namedPlace, tip, protectedBranchRef(namedPlace)) ? "required" : "optional");
   return (input, at) => {
     // ADR 0457 決定2: 門が判じた fork 元を完了の記録に凍らせる
-    const records = { ...assertCompletable(db, task, input), fork_source: forkSource, ...(needsReview && { resolution_review: true as const }) };
+    const records = { ...assertCompletable(db, task, input, fields, prBodyDemand), fork_source: forkSource, ...(needsReview && { resolution_review: true as const }) };
     if (instructions && instructions.untrusted.length > 0) {
       // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)。
       // ADR 0466 決定1・2: 完了を出した記録は受け取ったここで書く。ADR 0478 決定5: 記録の tip は載せない(答えの時点の値を書く)

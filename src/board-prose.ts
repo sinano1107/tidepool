@@ -16,6 +16,7 @@ import { refusedWorkFacts } from "./refused-entries.js";
 import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
 import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
+import type { PrBodyForm } from "./skill-injection.js";
 import {
   AUTHORITY_WILDCARD,
   carriesReadOnly,
@@ -522,6 +523,8 @@ export type PromptPart =
   /** `source` は Authority 節の文の出所(ADR 0314 決定5)—— registry の profile(`profile` に名前)・盤面の reviewer 定数・修理子の通知。 */
   | { part: "authority"; text: string; source: "profile" | "reviewer" | "repair"; profile?: string }
   | { part: "injected_skill"; text: string; workspace: string; name: string; path: string }
+  /** `name` と `path` は、workspace の `pr_body` が skill を名指すときだけ(ADR 0453 決定5)。 */
+  | { part: "pr_body_form"; text: string; workspace: string; name?: string; path?: string }
   | {
       part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "task_diff" | "kept_work" | "instruction_rework" | "declined_children" | "review_instruction_replacement" | "write_target_instructions" | "historical_definition" | "memory" | "meta_review_material";
       text: string;
@@ -550,6 +553,8 @@ export function boardProse(input: {
   /** ADR 0448 決定7: 解錠の列で届けた skill の呼び名(`expandSkillReferences`)。 */
   skillCallNames?: ReadonlyMap<string, string>;
   injectedSkills?: { workspace: string; skills: readonly { name: string; path: string; body: string }[] };
+  /** ADR 0453 決定5: 着地する根に渡す、workspace が宣言した PR 本文の形。 */
+  prBodyForm?: { workspace: string } & PrBodyForm;
   profile: AuthorityProfile;
   doctrine: string;
   allowedDomains: string[] | undefined;
@@ -584,7 +589,7 @@ export function boardProse(input: {
   const pastEvents = listEvents(db, task.id).filter((e) => e.id < input.spawnedEventId);
   const turnsBySpawn = sessionTurnObservationsBySpawn(pastEvents);
   const undelivered = eventsAfterLastSpawnWithObservedTurn(pastEvents, turnsBySpawn);
-  const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill">, string]> = [
+  const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill" | "pr_body_form">, string]> = [
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
@@ -620,7 +625,20 @@ export function boardProse(input: {
       path,
       text: `\n\n## Workspace skill ${name} (${input.injectedSkills!.workspace}: ${path})\n\n${body}`,
     })) ?? []),
+    ...(input.prBodyForm ? [prBodyFormPart(input.prBodyForm)] : []),
   ];
+}
+
+/** ADR 0453 決定5・6: 着地する根が `pr_body` を書くことと、その形。形の本文は workspace のもので、盤面は書き足さない。 */
+function prBodyFormPart({ body, workspace, ...skill }: { workspace: string } & PrBodyForm): PromptPart {
+  const named = "name" in skill ? `, its skill ${skill.name} (${skill.path})` : "";
+  return {
+    part: "pr_body_form",
+    workspace,
+    ...skill,
+    text: "\n\n## PR body\n\nThe board opens a pull request from your task branch after you complete. If the branch has content to land, write that " +
+      `pull request's description in complete_task's pr_body, in the form ${workspace} declares${named}:\n\n${body}`,
+  };
 }
 
 /** ADR 0481 決定6: 項目は取り置きの記録で補い、この checkout へ運んだ ref だけを伝える。 */

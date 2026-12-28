@@ -1543,6 +1543,7 @@ export class FakeDraftClient implements DraftClient {
   readonly contexts: (ChildDraftContext | undefined)[] = [];
   readonly completionDumps: string[] = [];
   readonly completionLanguages: string[] = [];
+  readonly prBodyForms: (string | undefined)[] = [];
   readonly inspected: DeliveredIssue[] = [];
   private response: TaskDraft = {
     title: "drafted title",
@@ -1568,9 +1569,10 @@ export class FakeDraftClient implements DraftClient {
     return { output: this.response, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, setting: this.setting };
   }
 
-  async draftCompletion(dump: string, language: string): Promise<BoardCallAnswer<CompletionInput>> {
+  async draftCompletion(dump: string, language: string, _fields: unknown, prBodyForm?: string): Promise<BoardCallAnswer<CompletionInput>> {
     this.completionDumps.push(dump);
     this.completionLanguages.push(language);
+    this.prBodyForms.push(prBodyForm);
     if (this.completionFailure) throw this.completionFailure;
     return { output: this.completionResponse, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, setting: this.setting };
   }

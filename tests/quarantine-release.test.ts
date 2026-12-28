@@ -25,7 +25,7 @@ function quarantined(kind: (typeof QUARANTINES)[number]["kind"], value: string |
     submitAnswer(
       { db, pollNow, landing: unusedLanding, quarantineChecks },
       question,
-      [kind === "skillInjection" ? "recheck" : question.question_items![0]!.options[0]!],
+      [question.question_items![0]!.options[0]!],
       undefined,
       now,
       "webui",
@@ -38,6 +38,7 @@ function quarantined(kind: (typeof QUARANTINES)[number]["kind"], value: string |
 const STRUCTURED_VALUES: Partial<Record<QuarantineKind, string>> = {
   tableRowEffort: "openai/gpt-5.5/max",
   skillInjection: '["deckhand","sandbox"]',
+  workspaceDeclaration: '["deckhand","sandbox"]',
   workerAllotment: '{"unit":"board_call","resource":"memory","amount":536870912}',
   protectedBranchCi: '{"workspace":"sandbox","repo":"acme/sandbox","branch":"main","commit":"c1","reason":"failure"}',
 };

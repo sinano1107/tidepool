@@ -86,6 +86,7 @@ import {
   type RegistryMode,
   type RegistrySource,
   type RosterAgent,
+  workspaceEntryAt,
 } from "./registry.js";
 import { loadRegistryForVerb, loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
 import { checkSandboxCapability } from "./sandbox.js";
@@ -904,6 +905,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     worker: buildWorkerFactory(board),
     workspace,
     ...reads,
+    workspaceEntryAt: registry && ((commit, name) => workspaceEntryAt(registry.dir, commit, name)),
     verbRegistryReads: verbRegistryReads(board, db),
     workspacesDir: board.workspacesDir,
     github,

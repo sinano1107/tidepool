@@ -38,9 +38,12 @@ import {
   assertValidAllowedDomains,
   assertValidReviewAllowedCommands,
   assertValidWorkspaceName,
+  declaredTreeContext,
+  InvalidDeclarationError,
   ownEntry,
   type RegistrySource,
   type WorkspaceEntry,
+  whyInvalidPrBody,
 } from "./registry.js";
 import { type AsksConfirmation, type Confirmation, REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
@@ -333,6 +336,10 @@ export interface UpdateWorkspaceInput {
   instruction_paths?: string[];
   /** Instruction paths the Settings edit was based on. Kept through the confirmation retry. */
   expected_instruction_paths?: string[];
+  /** ADR 0453 決定5: the workspace's tree-context fields. `null` removes the declaration (an empty list is refused, not a removal). */
+  tree_context?: unknown;
+  /** ADR 0453 決定5: the form of the workspace's PR bodies. `null` removes the declaration. */
+  pr_body?: unknown;
   /** Consent to every dangerous value in this payload, not to unprotecting
    *  alone (ADR 0061 決定1) — one boolean, the refusal's reason codes say
    *  what it bought. */
@@ -558,6 +565,9 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   if (input.allowed_domains !== undefined) {
     assertValidAllowedDomains(input.allowed_domains);
   }
+  if (input.tree_context !== null) declaredTreeContext(input.tree_context);
+  const invalidPrBody = input.pr_body === null ? undefined : whyInvalidPrBody(input.pr_body);
+  if (invalidPrBody !== undefined) throw new InvalidDeclarationError("pr_body", invalidPrBody);
   const path = entryCheckoutPath(entry, input.name, deps.workspacesBaseDir);
   if (head) assertHeadRepoFits(input.name, entry, head, deps.registry.dir, path);
   const dangerous = dangerousWorkspaceValues(input, declared, entry.instruction_paths ?? []);
@@ -590,6 +600,14 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   if (input.instruction_paths !== undefined) {
     if (input.instruction_paths.length === 0) delete next.instruction_paths;
     else next.instruction_paths = input.instruction_paths;
+  }
+  if (input.tree_context !== undefined) {
+    if (input.tree_context === null) delete next.tree_context;
+    else next.tree_context = input.tree_context;
+  }
+  if (input.pr_body !== undefined) {
+    if (input.pr_body === null) delete next.pr_body;
+    else next.pr_body = input.pr_body;
   }
   const commit = () => commitWorkspaceEntry(deps, input.name, next, `update workspace ${input.name} via WebUI`, expected, expectedInstructionPaths);
   if (input.head_repo === undefined) {

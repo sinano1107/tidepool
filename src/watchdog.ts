@@ -202,6 +202,7 @@ function pickupStopApplies(db: Db, task: Task, stop: PickupStopped, defaults: Re
     case "workspace":
     case "agent":
     case "skillInjection":
+    case "workspaceDeclaration":
       return stop.value !== null && stopsHolding(db, task.id, quarantineStop(stop.quarantine, stop.value), defaults).length > 0;
     case "workspaceContainment":
       // ADR 0368 決定1・4: 組が外すのは Harness の行。別の Harness で走れる task も位置を保って戻す。

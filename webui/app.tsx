@@ -66,6 +66,7 @@ const stoppedResourceText = (waited: WaitedQuestion): string => {
     case 'agent': return `agent ${waited.agent} is stopped`;
     case 'workspaceContainment': return `${waited.harness} is stopped in workspace ${waited.workspace}`;
     case 'skillInjection': return `agent ${waited.agent} is stopped in workspace ${waited.workspace} (missing skills)`;
+    case 'workspaceDeclaration': return `agent ${waited.agent} is stopped in workspace ${waited.workspace} (invalid registry entry)`;
     case 'workerAllotment': return `its session reached the board's limit on ${ALLOTMENT_COPY[waited.resource]}`;
     case 'ghVersion': return "the board's gh is not the pinned version";
   }
@@ -1226,16 +1227,11 @@ function StopTaskDialog({ task, onStopped, onClose, say }: {
   </div>;
 }
 
-const HUMAN_COMPLETION_FIELDS = [
-  { name: 'completion_report', title: 'Completion report', required: true },
-  ...TidepoolRules.TREE_CONTEXT_FIELDS,
-] as const;
-
 type HumanCompletionTask = Pick<WireContract['GET /api/tasks/:id'],
-  'id' | 'title' | 'type' | 'assignee' | 'parent_id' | 'risk_flag' | 'interview_root_id' | 'has_task_branch' | 'workbench'>
+  'id' | 'title' | 'type' | 'assignee' | 'parent_id' | 'risk_flag' | 'interview_root_id' | 'has_task_branch' | 'workbench' | 'tree_context_fields' | 'pr_body_form'>
   & { blocking: string | null };
 
-// ADR 0453 決定2・3: タスクブランチを持つ人間担当の work は完了報告と検証が要る。
+// ADR 0453 決定2・4: タスクブランチを持つ人間担当の work は完了報告と、workspace が宣言した必須の欄が要る。
 function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
   task: HumanCompletionTask;
   onCompleted: () => Promise<void> | void;
@@ -1260,6 +1256,15 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
   });
   const showReviewControls = review.flag || review.designation;
   const requiresRecords = task.type === 'work' && task.has_task_branch;
+  const treeContextFields = task.tree_context_fields ?? [];
+  const completionFields = [
+    { name: 'completion_report', title: 'Completion report', required: true, guide: undefined },
+    ...treeContextFields,
+    // ADR 0453 決定6: 要るかは着地する中身で決まり、完了の扉が判じる —— ここでは必須と言い切らない
+    ...(task.pr_body_form ? [{ name: 'pr_body', title: 'PR body — required if the branch has content to land', required: false, guide: 'text' in task.pr_body_form
+      ? task.pr_body_form.text
+      : `the pull request's description, in the form of the repository's ${task.pr_body_form.skill} skill` }] : []),
+  ];
   React.useEffect(() => {
     if (!showReviewControls) return;
     api('GET /api/registry/candidates').then(setCandidates).catch(() => {});
@@ -1270,8 +1275,8 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     try {
       const d = await api('POST /api/tasks/:id/complete/draft', { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
       // 下書きが埋めた欄だけを写す —— 人間が打った欄を空の下書きで消さない
-      const drafted = Object.fromEntries(HUMAN_COMPLETION_FIELDS
-        .map(({ name }) => [name, name === 'completion_report' ? d.completion_report : d.tree_context?.[name]])
+      const drafted = Object.fromEntries(completionFields
+        .map(({ name }) => [name, name === 'completion_report' ? d.completion_report : name === 'pr_body' ? d.pr_body : d.tree_context?.[name]])
         .filter(([, value]) => value));
       setFields((current) => ({ ...current, ...drafted }));
       setMissing(d.missing);
@@ -1285,10 +1290,12 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     setRefusal(null);
     try {
       const completion_report = TidepoolRules.normalizeText(fields.completion_report ?? '');
-      const tree_context = Object.fromEntries(TidepoolRules.TREE_CONTEXT_FIELDS
+      const tree_context = Object.fromEntries(treeContextFields
         .map(({ name }) => [name, TidepoolRules.normalizeText(fields[name] ?? '')]).filter(([, value]) => value));
+      const pr_body = TidepoolRules.normalizeText(fields.pr_body ?? '');
       const body = {
         ...(completion_report && { completion_report }),
+        ...(pr_body && { pr_body }),
         ...(Object.keys(tree_context).length > 0 && { tree_context }),
         ...(review.flag && reviewFlag && { review_flag: true }),
         ...(review.designation && reviewBy.length > 0 && { review_by: reviewBy }),
@@ -1312,7 +1319,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
       {(requiresRecords || task.blocking) && (
         <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 16px' }}>
           {requiresRecords
-            ? <>"{task.title}" has a task branch — the completion report and verification are required</>
+            ? <>"{task.title}" has a task branch — these are required: {completionFields.filter(({ required }) => required).map(({ title }) => title).join(', ')}</>
             : <>"{task.title}" blocks {task.blocking} — these records are available to the parent when it resumes</>}
         </p>
       )}
@@ -1331,9 +1338,9 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
       <Card style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {/* 警告は DS の hint(muted)でも error(coral)でもない — 送る前に埋めれば済むので
             危険色は誇張になる。kit のモックと同じ sun-4 で言う */}
-        {HUMAN_COMPLETION_FIELDS.map(({ name: field, title }) => (
+        {completionFields.map(({ name: field, title, guide }) => (
           <div key={field}>
-            <Input label={title} multiline rows={2} value={fields[field] ?? ''}
+            <Input label={title} multiline rows={2} placeholder={guide} value={fields[field] ?? ''}
               onChange={(e) => setFields((f) => ({ ...f, [field]: e.target.value }))} />
             {missing.includes(field) && !fields[field] && (
               <span style={{ display: 'block', marginTop: 5, fontSize: 'var(--text-xs)', color: 'var(--sun-4)' }}>
@@ -1348,7 +1355,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
           <Select label="Review tier" options={tierOptions(tiers, "(reviewer's tier, then board default)")} value={reviewTier} onChange={(e) => setReviewTier(e.target.value)} />
         </>}
         {refusal && <TpRefusal text={refusal} />}
-        <Button variant="primary" size="lg" full disabled={busy || (requiresRecords && HUMAN_COMPLETION_FIELDS.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? '')))} onClick={submit}>Done</Button>
+        <Button variant="primary" size="lg" full disabled={busy || (requiresRecords && completionFields.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? '')))} onClick={submit}>Done</Button>
         <Button variant="ghost" size="lg" full disabled={busy} onClick={onClose}>Not yet</Button>
       </Card>
     </div>

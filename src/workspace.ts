@@ -234,7 +234,7 @@ import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, isHumanOnlyPath, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, ownSkillNameOverlaps, SKILL_NAME_PLACES, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection, deliveredSkillNames, MissingInjectionSkillsError, ownSkillNameOverlaps, SKILL_NAME_PLACES, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
 import { isSettled, unsettledSql } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -351,6 +351,12 @@ export interface WorkspaceConfig {
   human_merge_paths?: string[];
   /** ADR 0448 決定2: this workspace's declared instruction paths (repository-relative globs). */
   instruction_paths?: string[];
+  /** ADR 0453 決定5: the entry's tree-context fields as written —— read them through `declaredTreeContext`. */
+  tree_context?: unknown;
+  /** ADR 0453 決定5: the form of the entry's PR bodies as written —— read it through `prBodyFormFor`. */
+  pr_body?: unknown;
+  /** The registry commit this entry was read from (ADR 0453 決定4). Absent → built outside the registry. */
+  registry_commit?: string;
 }
 
 /** Where a task runs: its task checkout (ADR 0356 決定1) — the spawn view (`taskRunPlace`) or the view the board's gates and
@@ -444,6 +450,9 @@ export function resolveExecutionWorkspace(
     allowed_domains: entry.allowed_domains,
     human_merge_paths: entry.human_merge_paths,
     instruction_paths: entry.instruction_paths,
+    tree_context: entry.tree_context,
+    pr_body: entry.pr_body,
+    registry_commit: registry.commit,
   };
 }
 
@@ -809,13 +818,13 @@ export function spawnSkillInjection(
   definition: Parameters<typeof checkoutSkillInjection>[2],
   makeCopyDir?: () => string,
 ) {
-  const side = definition.injectSkills?.length || definition.unlockSkills?.length ? conflictedWriteTarget(db, place, task.id) : undefined;
+  const side = deliveredSkillNames(definition).length > 0 ? conflictedWriteTarget(db, place, task.id) : undefined;
   if (side?.conflicted.some((path) => SKILL_NAME_PLACES.some((dir) => path.startsWith(`${dir}/`)))) {
     return inspectSkillCheckout(place.namedPlace!, area, side.head, (checkout) =>
       checkoutSkillInjection(place.path, harness, definition, makeCopyDir, { checkout, conflicted: side.conflicted }));
   }
   const inject = (checkout: string) => checkoutSkillInjection(checkout, harness, definition, makeCopyDir);
-  if (task.interview_target_id === null || (!definition.injectSkills?.length && !definition.unlockSkills?.length && !skillReferenceNames(definition.systemPrompt).length)) {
+  if (task.interview_target_id === null || (deliveredSkillNames(definition).length === 0 && !skillReferenceNames(definition.systemPrompt).length)) {
     return inject(place.path);
   }
   const room = place.namedPlace!;
@@ -844,7 +853,7 @@ export function recheckSkillInjection(
   now: () => Date,
 ): void {
   // ADR 0497 決定4: 修理後の検査は解錠の列の名前も読む
-  if (!definition.injectSkills?.length && !definition.unlockSkills?.length) return;
+  if (deliveredSkillNames(definition).length === 0) return;
   const source = stopped && copySourceBeforeFixing(db, workspace, stopped, now, workspace.name);
   for (const harness of harnesses) {
     try {
@@ -3180,7 +3189,10 @@ export async function startHumanWork(
   } catch (err) {
     throw couldNotOpen(err);
   }
-  if (!hasStartedWork(db, task.id)) appendEvent(db, { taskId: task.id, ...caller, at: board.now(), payload: { kind: "task_work_started" } });
+  if (!hasStartedWork(db, task.id)) {
+    const { registry_commit } = workspace;
+    appendEvent(db, { taskId: task.id, ...caller, at: board.now(), payload: { kind: "task_work_started", ...(registry_commit !== undefined && { registry_commit }) } });
+  }
   return path;
 }
 
@@ -3203,8 +3215,8 @@ const workbenchGone = (at: string, target: string, verb: string) =>
  *  進み、`workbench_taken_in` も刻まれていて、task は未決着のまま、作業台も在る。完了し直せば、取り込むものは無いと読んで `done` へ進む。`done` では
  *  作業台を消す —— 読んだ後に tip が動いていれば残し、text C7 を返す。消せなければそう言う文を返す。ディレクトリがもう無ければ、消せたときと同じく
  *  文を返さない。 */
-export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date, finish: (forkSource: string, recordedTip: string) => void): string | undefined {
-  const { place, forkSource, taken, recordedTip } = orHumanWorkRefusal(named, () => takeInForCompletion(db, named, task, base, caller, now));
+export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date, finish: (forkSource: string, recordedTip: string) => void, checkTip?: CompletionTipCheck): string | undefined {
+  const { place, forkSource, taken, recordedTip } = orHumanWorkRefusal(named, () => takeInForCompletion(db, named, task, base, caller, now, checkTip));
   // ADR 0478 決定5: 記録の tip は完了が `task/<H>` に書いた値
   // ADR 0492 決定4: `done` の後の merge back は撃たない —— 呼び手が収束を突き、書く先の pass が運ぶ
   orHumanWorkRefusal(named, () => finish(forkSource, recordedTip));
@@ -3214,9 +3226,13 @@ export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, ba
   return removeDoneWorkbench(named, place, taskBranch(task.id), taken?.tip);
 }
 
+/** `completeHumanWork` が `task/<H>` を書く前に、完了する `tip` を呼び手に見せる —— 投げれば何も書かずに拒む。`repo` は `tip` と、帰り先(根なら
+ *  保護ブランチ)の値 `base` の両方を持つ repo。 */
+type CompletionTipCheck = (read: { tip: string; base: string; repo: WorkspaceConfig }) => void;
+
 /** `completeHumanWork` の `done` の前の半分: 検査し、作業台があれば取り込む。返すのは作業台、完了の記録が凍らせる fork 元、取り込んだもの、`task/<H>` の値。 */
 function takeInForCompletion(
-  db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date,
+  db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date, checkTip?: CompletionTipCheck,
 ): { place: UntrustedCheckout | undefined; forkSource: string; taken: { tip: string; commit: string } | undefined; recordedTip: string } {
   const target = taskBranch(task.id);
   const ref = `refs/heads/${target}`;
@@ -3253,6 +3269,10 @@ function takeInForCompletion(
     const where = opened.opened ? `The board opened the workbench at ${opened.path} for it.` : `In the workbench at ${opened.path}`;
     throw new DomainError(`${conflict} ${where}, on ${target}, run \`git merge ${merge}\` and resolve the conflict ${fromOwnClone(target, merge)}, then complete again.`);
   };
+  const assertTip = (tip: string, repo: WorkspaceConfig) => {
+    assertMerges(tip, repo);
+    checkTip?.({ tip, base: returnSha, repo });
+  };
   // ADR 0457 決定2: 完了の記録が凍らせる fork 元は、`task/<H>` を書く前に解く —— 解けなければ何も書かずに投げ、merge back の後は H 自身を含む
   const forkSource = taskForkSource(db, named, task, () => now);
   const taken = place && repointingOnRefusal(named, place.path, () =>
@@ -3260,12 +3280,12 @@ function takeInForCompletion(
       humanWork: { again: "complete again", gone: workbenchGone(at, target, "complete") },
       otherTasks: taskWriteOtherTasks(db, named, { target, again: "complete again", returnValue: () => returnSha }),
       returnValue: returnSha,
-      beforeWrite: ({ tip, verified }) => assertMerges(tip, { ...named, path: verified }),
+      beforeWrite: ({ tip, verified }) => assertTip(tip, { ...named, path: verified }),
     }),
   );
   // tip が `task/<H>` に含まれる(取り込むものが無い)か作業台が無い —— 書く値は `task/<H>` の今の値
   const recordedTip = taken?.commit ?? git(named.path, "rev-parse", "--verify", ref);
-  if (!taken) assertMerges(recordedTip, named);
+  if (!taken) assertTip(recordedTip, named);
   return { place, forkSource, taken, recordedTip };
 }
 

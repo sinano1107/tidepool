@@ -27,9 +27,10 @@ import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, rec
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
 import { type ProxiedEndpoint, proxiedMcpSurface, proxiedMcpUrl } from "./proxied-mcp.js";
-import { registerQuarantine, registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
+import { registerQuarantine, registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import {
   normalizeCheckoutFrontmatter,
+  prBodyFormFor,
   type Registry,
   type RegistrySource,
   splitFrontmatter,
@@ -1933,6 +1934,11 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       stopped,
     );
     if (!agent) return;
+    const invalidDeclaration = stopInvalidDeclaration(this.options.db, agent.name, workspace, this.options.clock.now());
+    if (invalidDeclaration) {
+      stopped(invalidDeclaration);
+      return;
+    }
     // ADR 0448 決定7: 解錠の列の写しの置き場。写しを1つ置くときに作る、task temp の兄弟で sandbox の書き込みの外の dir で、task の
     // prefix で起動時の回収も届く。持ち主は start → ping → launch と移り、launch に渡れば settle で消え、渡る前に終わればその持ち主が消す
     let pluginDir: string | undefined;
@@ -1941,7 +1947,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       if (pluginDir) removeSessionDir(pluginDir);
     };
     try {
-      const injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "claude-code", agent.definition, () =>
+      const injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "claude-code", { ...agent.definition, prBody: prBodyFormFor(task, workspace) }, () =>
         (pluginDir ??= mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}plugin-`))),
       );
       if (injection.missing) {
@@ -2213,6 +2219,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         workspaceSkillNames: injection.carried,
         skillCallNames: injection.skillCallNames,
         injectedSkills: { workspace: place.name, skills: injection.injected },
+        prBodyForm: injection.prBodyForm && { workspace: place.name, ...injection.prBodyForm },
         profile,
         // ADR 0157 決定2: 委譲先は Agent tool、Workflow tool も実在するので禁止の段落が出る。decompose を伏せた task は分けない(ADR 0247 決定3)
         doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs),
