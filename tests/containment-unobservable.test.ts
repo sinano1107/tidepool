@@ -5,13 +5,14 @@ import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { harnessContainmentPickupBlocked, startContainmentRechecks } from "../src/harness-containment.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
+import { createNotificationTick, savePushSubscription } from "../src/push.js";
 import { openQuarantineQuestion, openQuarantineQuestions, registerAllotmentStop, registerQuarantine } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { getTask, settleQuestionAsObserved } from "../src/tasks.js";
-import { FakeClock, unusedLanding } from "./fakes.js";
+import { FakeClock, FakePushClient, unusedLanding } from "./fakes.js";
 import { api, type BootOptions, bootTidepool, HOUR, registerWork, type Tidepool, unhandledRejectionsDuring } from "./harness.js";
 
-/** 封じ込めの観測不能(ADR 0537)の、その場の1回の撃ち直し・停止・測り直し・回答。どの終わり方が観測不能かは検査ごとのテストが言う(人間面・
+/** 封じ込めの観測不能(ADR 0537)の、その場の1回の撃ち直し・停止・測り直し・通知・回答。どの終わり方が観測不能かは検査ごとのテストが言う(人間面・
  *  sandbox・Claude の版とツール面・Codex の preflight)。Board call の口の版の読みは board-call.test.ts、停止の範囲と破れとの入れ替わりは
  *  quarantine.test.ts。 */
 
@@ -128,12 +129,12 @@ it("1回目の検査の間に harnessContainment が開いたら、撃ち直さ�
   expect(getTask(db, openQuestion()!.id)?.purpose).toContain("expected 1, observed 2");
 });
 
+const registryUnreadable = () => {
+  throw new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "agents.yaml does not parse" });
+};
+
 describe("盤面の測り直し(ADR 0537 決定4)", () => {
   const openId = () => openQuarantineQuestion(db, "harnessContainmentUnobservable", "codex")?.id;
-  const registryUnreadable = () => {
-    throw new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "agents.yaml does not parse" });
-  };
-
   /** 観測不能の停止を1枚立てて測り直しを待たせる。`id` はその question。 */
   function stopped(check: () => Promise<ContainmentCapability>, unused: () => boolean = () => false) {
     const pollNow = vi.fn();
@@ -332,6 +333,121 @@ describe("盤面の測り直し(ADR 0537 決定4)", () => {
     db.close();
     answer(PASS);
     expect(await unhandledRejectionsDuring(() => clock.advance(HOUR))).toEqual([]);
+  });
+});
+
+describe("観測不能の question の通知(ADR 0537 決定7)", () => {
+  // 既定の Quiet hours は 23:00–07:00(Asia/Tokyo)
+  const NOON = new Date("2026-01-01T12:00:00+09:00");
+  const MIDNIGHT = new Date("2026-01-01T00:00:00+09:00");
+  const SEVEN_AM = new Date("2026-01-01T07:00:00+09:00");
+  let rechecks: ReturnType<typeof startContainmentRechecks>;
+  afterEach(() => rechecks.stop());
+
+  /** 観測不能の停止を1枚立てる。`tickAt` は通知の poll をその時刻で1回まわし、それまでに送った push の題名(Digest は本文)を返す。 */
+  function notified(check: () => Promise<ContainmentCapability>, { unused = () => false, from = NOON }: { unused?: () => boolean; from?: Date } = {}) {
+    savePushSubscription(db, { endpoint: "https://push.example/abc", p256dh: "k", auth: "a" });
+    const push = new FakePushClient();
+    let at = from;
+    const tick = createNotificationTick(db, push, () => at);
+    rechecks = startContainmentRechecks({ db, clock, check, unused, pollNow() {} });
+    registerQuarantine(db, "harnessContainmentUnobservable", "codex", "no answer", now());
+    rechecks.arm("codex");
+    const id = openQuarantineQuestion(db, "harnessContainmentUnobservable", "codex")!.id;
+    const tickAt = async (time: Date) => {
+      at = time;
+      await tick.run();
+      return push.sent.map(({ payload }) => (payload.title === "Good morning" ? payload.body : payload.url));
+    };
+    return { tickAt, url: `/?question=${id}` };
+  }
+
+  it.each([
+    ["5分後", () => clock.advance(5 * MIN)],
+    ["起動時", () => rechecks.atStartup("codex")],
+  ] as const)("最初の測り直し(%s)より前は push されず、それが観測不能なら1件送られ、その後の測り直しでは増えない", async (_, first) => {
+    const { tickAt, url } = notified(async () => STILL_NO_ANSWER);
+    expect(await tickAt(NOON)).toEqual([]);
+
+    await first();
+    expect(await tickAt(NOON)).toEqual([url]);
+
+    await clock.advance(HOUR);
+    expect(await tickAt(NOON)).toEqual([url]);
+  });
+
+  it("最初の測り直しの検査が投げても、答えを得ていないので push が送られる", async () => {
+    const { tickAt, url } = notified(async () => {
+      throw new Error("a board bug");
+    });
+
+    await unhandledRejectionsDuring(() => clock.advance(5 * MIN));
+
+    expect(await tickAt(NOON)).toEqual([url]);
+  });
+
+  it("最初の測り直しが合格すれば、通知は1件も送られない", async () => {
+    const { tickAt } = notified(async () => PASS);
+
+    await clock.advance(5 * MIN);
+
+    expect(await tickAt(NOON)).toEqual([]);
+  });
+
+  it("最初の測り直しで替わった harnessContainment の question は、すぐ push される", async () => {
+    const { tickAt } = notified(async () => BREACH);
+
+    await clock.advance(5 * MIN);
+
+    expect(await tickAt(NOON)).toEqual([`/?question=${openQuestion()!.id}`]);
+  });
+
+  it("人間の回答の検査は、2回とも観測不能でも測り直しに数えず、push は送られない", async () => {
+    const { tickAt } = notified(answering([]));
+
+    await expect(answerTo("harnessContainmentUnobservable", "codex", answering([NO_ANSWER, STILL_NO_ANSWER])).answer()).rejects.toThrow("no answer the second time");
+
+    expect(await tickAt(NOON)).toEqual([]);
+  });
+
+  it.each([
+    ["観測不能", async () => STILL_NO_ANSWER],
+    ["例外", async () => Promise.reject(new Error("a board bug"))],
+  ])("取り分の停止で結果を使わなかった測り直しは、%sでも数えず、push は取り分の停止の1件だけ", async (_, check) => {
+    const { tickAt } = notified(check);
+    stopAllotment();
+
+    await unhandledRejectionsDuring(() => clock.advance(5 * MIN));
+
+    expect(await tickAt(NOON)).toEqual([`/?question=${openQuarantineQuestions(db, "workerAllotment").values().next().value}`]);
+  });
+
+  it("registry が読めずに測らなかった回は測り直しに数えず、push は送られない", async () => {
+    const { tickAt } = notified(answering([]), { unused: registryUnreadable });
+
+    await clock.advance(5 * MIN);
+
+    expect(await tickAt(NOON)).toEqual([]);
+  });
+
+  it("Quiet hours の中では送られず、明けたときに開いていて測り直しでも測れていなければ Digest の件数に入る", async () => {
+    const { tickAt } = notified(async () => STILL_NO_ANSWER, { from: MIDNIGHT });
+
+    await clock.advance(5 * MIN);
+
+    expect(await tickAt(MIDNIGHT)).toEqual([]);
+    expect(await tickAt(SEVEN_AM)).toEqual([expect.stringMatching(/^1 questions /)]);
+    expect(await tickAt(NOON)).toHaveLength(1);
+  });
+
+  it("Quiet hours が最初の測り直しより前に明けたら Digest の件数に入らず、その測り直しが観測不能で終わった後に push される", async () => {
+    const { tickAt, url } = notified(async () => STILL_NO_ANSWER, { from: MIDNIGHT });
+
+    const digest = await tickAt(SEVEN_AM);
+    expect(digest.filter((body) => !body.startsWith("0 questions "))).toEqual([]);
+
+    await clock.advance(5 * MIN);
+    expect(await tickAt(NOON)).toEqual([...digest, url]);
   });
 });
 
