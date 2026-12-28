@@ -31,7 +31,7 @@ import {
 } from "../src/tasks.js";
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { recordHumanStop } from "../src/watchdog.js";
-import { commitRoomCopy, discardHeldCheckout, openInterviewRoom, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { acceptWorkerTip, commitRoomCopy, discardHeldCheckout, openInterviewRoom, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, unusedLanding } from "./fakes.js";
 import {
   answerQuestionViaWebui,
@@ -45,6 +45,7 @@ import {
   makeWorkspace,
   pickedInterviewRoot,
   pickUpInterviewRoot,
+  placeUngatedTip,
   poseAccepted,
   prepareAtPickup,
   quarantineQuestion,
@@ -145,7 +146,7 @@ function leaveSideBranch(s: Session): string {
 type Session = Awaited<ReturnType<typeof runningSession>>;
 
 /** 名前の場所のタスクブランチを worker の今の tip にする(完了の門の記録の手)。 */
-const record = (s: Session) => recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
+const record = (s: Session) => acceptWorkerTip(s.db, s.place, s.task.id, s.clock.now(), "completion_gate");
 
 /** 取り置きの行(#3259 の表): checkout に作業を置き、取り置きの ref から辿れるべき object と、WIP に載るべき file を返す。 */
 const KEEP_ROWS: Record<string, (s: Session) => { reach: string[]; wip?: { file: string; body: string; parent: string | null }; operation?: Operation }> = {
@@ -444,7 +445,7 @@ it("取り置きの question は親を塞ぐ子のうち唯一、親の abandon 
 
 it("面接室を作り直すと、古い取り置きの event が残っても新しい pickup は通る(ADR 0481 決定6)", async () => {
   const s = await interviewSession(false);
-  record(s);
+  placeUngatedTip(s.db, s.place, s.task.id);
   leaveSideBranch(s);
   await s.teardown();
   answerQuestionViaWebui(s.db, s.keptQuestions()[0]!, ["continue"], s.clock.now());

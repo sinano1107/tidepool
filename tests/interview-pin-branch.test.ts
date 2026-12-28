@@ -15,6 +15,7 @@ import { cancelTaskDirectly, completeAudit, completeTask, getTask, interviewRoom
 import { acceptTeardownQuarantine, runTeardown, teardownStep } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import {
+  acceptWorkerTip,
   CheckoutHostError,
   commitRoomCopy,
   excludeWorkspaceProjectSettings,
@@ -24,7 +25,6 @@ import {
   pickupGate,
   type RunPlace,
   recordedInterviewRoom,
-  recordTaskCheckoutTip,
   releaseWorkspace,
   removeReleasedTaskCheckout,
   runPlaceReadPaths,
@@ -257,7 +257,7 @@ const pickUp = (db: Db, examinee: Task, room: WorkspaceConfig, base: string): Pr
 
 /** 退避と削除を通らない、受験者の完了の門(ADR 0359 決定1)と verb の記録。 */
 function complete(db: Db, place: RunPlace, examinee: Task): Task {
-  return completeAtGate(db, examinee, recordTaskCheckoutTip(db, place, examinee.id, NOW), NOW, "tako");
+  return completeAtGate(db, examinee, acceptWorkerTip(db, place, examinee.id, NOW, "completion_gate").tip, NOW, "tako");
 }
 
 it("出題の後、head は面接室で引けて keep-around から到達でき、面接室の HEAD は main のまま —— 受験者の初回の pickup は面接室の外(規約の基点の下の受験者の id)に複製の checkout を開き、履歴は出題の head とその祖先だけで、兄弟・root のブランチも keep-around も alternates も持たない(ADR 0273 決定3 / ADR 0276 決定1・3 / ADR 0356 決定2)", async () => {

@@ -10,7 +10,7 @@ import { Slot } from "../src/slot.js";
 import { getTask, listBoard, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { acceptRegistryWait, acceptUnclosedSession, markTeardown, resumeUnfinishedTeardown, runTeardown, runTeardownSteps, sessionCloseSteps, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { startWatchdog } from "../src/watchdog.js";
-import { recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, FakeWorkerArea, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId, WORKER_SPAWNED } from "./harness.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -55,7 +55,7 @@ async function brokenSession(): Promise<Fixture> {
   slot.occupy(picked.id, sessionId(db, picked.id));
   const place = await prepareAtPickup(db, ws, picked);
   commitWork(place.path, "deliverable.txt", "the real work\n");
-  recordTaskCheckoutTip(db, place, picked.id, clock.now());
+  acceptWorkerTip(db, place, picked.id, clock.now(), "completion_gate");
   const task = completeOnTaskBranch(db, picked, "deckhand", clock.now());
   markTeardown(db, task.id, clock.now());
   slot.enterTeardown();

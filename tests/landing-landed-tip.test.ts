@@ -8,7 +8,7 @@ import { isAncestor } from "../src/git.js";
 import { startWorkThroughHumanDoor, submitAnswer } from "../src/human-verbs.js";
 import { createLanding, lastPushedHead, mergedPrRootIdsWithUnfinishedLandingInWorkspace, registerPrPromotionFailureQuestion, taskIdsAwaitingLanding, yetToLand } from "../src/landing.js";
 import { getTask, listBoard, registerTask, type Task, tasksLandingEndsOnDeletion } from "../src/tasks.js";
-import { recordTaskCheckoutTip, refreshProtectedBranch, restoreBaseline, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, refreshProtectedBranch, restoreBaseline, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import { type FakeClock, FakeGitHubClient } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, makeWorkspace, prepareAtPickup, squashTaskIntoOrigin } from "./harness.js";
 import {
@@ -504,7 +504,7 @@ it("根のブランチから切って走っている修理の差分の始点は�
   const place = await prepareAtPickup(db, workspace, repair);
   commitWork(place.path, "repair.txt", "fixed\n");
   // 完了の門の前半と同じく、盤面が tip を名前の場所へ引く(ADR 0356 決定3)
-  const tip = recordTaskCheckoutTip(db, place, repair.id, clock.now());
+  const tip = acceptWorkerTip(db, place, repair.id, clock.now(), "completion_gate").tip;
   const running = (): Task => getTask(db, repair.id)!;
   expect(taskDiff(db, workspace, running(), () => clock.now(), tip)).toEqual({ forkSource: rootTip, start: rootTip });
 

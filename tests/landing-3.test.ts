@@ -36,12 +36,12 @@ import { markTeardown } from "../src/teardown.js";
 import { raiseObjection } from "../src/triage.js";
 import { workbenchPath } from "../src/workbench.js";
 import {
+  acceptWorkerTip,
   boardRefWriter,
   holdsBaseline,
   mergeTaskToProtected,
   OutOfBandProtectedBranchError,
   quarantineWorkspace,
-  recordTaskCheckoutTip,
   redoMergeBacks,
   releaseWorkspace,
   UnknownWorkspaceError,
@@ -1656,7 +1656,7 @@ it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1�
     const child = attachUnsettledChild(db, clock, work.id);
     const place = await prepareAtPickup(db, workspace, child);
     commitWork(place.path, "repair.txt", body);
-    completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, clock.now()), clock.now());
+    completeAtGate(db, child, acceptWorkerTip(db, place, child.id, clock.now(), "completion_gate").tip, clock.now());
     children.push(child);
   }
   await commitThroughTaskCheckout(db, clock, workspace, work, "repair.txt", "from the root\n");
@@ -2171,7 +2171,7 @@ it("修理が done で後始末が merge back する前のローカル着地の 
   const place = await prepareAtPickup(db, workspace, repair);
   commitWork(place.path, "repair.txt", "fixed\n");
   // 完了の門が修理の tip を名前の場所へ引く(ADR 0356 決定3)
-  finish(db, clock, repair, recordTaskCheckoutTip(db, place, repair.id, clock.now()));
+  finish(db, clock, repair, acceptWorkerTip(db, place, repair.id, clock.now(), "completion_gate").tip);
   markTeardown(db, repair.id, clock.now());
   const protectedHead = git(workspace.path, "rev-parse", "main");
 

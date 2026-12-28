@@ -402,8 +402,8 @@ const firstStillRunning = (c: Conflicting) => checksPerPr(c, (number) => [number
 const turnRecords = (c: Conflicting, root: Task) => ["ci_pair_stale", "ci_pair_wait_ended"].map((kind) => boardEvents(c.db, root.id, kind).length);
 
 /** 盤面の今の保護ブランチから作った根の PR をキューに足す —— 組は新しい。PR の番号は `c.roots` の並び。 */
-async function queueFresh(c: Awaited<ReturnType<typeof staleQueue>>, file = "fresh.txt") {
-  const root = await completeThroughTaskCheckout(c.db, c.clock, c.workspace, landingWork(c.db, c.clock), file, "ready\n");
+async function queueFresh(c: Awaited<ReturnType<typeof staleQueue>>, file = "fresh.txt", options: { ungated?: boolean } = {}) {
+  const root = await completeThroughTaskCheckout(c.db, c.clock, c.workspace, landingWork(c.db, c.clock), file, "ready\n", options);
   c.roots.push(root);
   await c.landing.converge();
   return root;
@@ -661,10 +661,10 @@ it.each<[string, string, (github: FakeGitHubClient) => ReturnType<typeof awaitWi
   }],
 ])("新しい PR は、%sを待つ間に別の PR が順番を取れば、merge も question もせずに待つ", async (_await, name, holdAt) => {
   const c = await staleQueue(`turn-taken-${name}`, []);
-  // agent の commit に、hook の包んでいない参照を残す —— 待たずに進めば question になる
+  // agent の commit に、hook の包んでいない参照を残す —— 待たずに進めば question になる。完了の門が拒む tip なので、門を通さずに置く
   const agentCommit = name === "tip" ? { GIT_AUTHOR_EMAIL: `deckhand@${AGENT_EMAIL_DOMAIN}`, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null" } : {};
   for (const [key, value] of Object.entries(agentCommit)) vi.stubEnv(key, value);
-  await queueFresh(c, "#12.txt");
+  await queueFresh(c, "#12.txt", { ungated: name === "tip" });
   for (const key of Object.keys(agentCommit)) vi.stubEnv(key, undefined);
   firstStillRunning(c);
   const window = holdAt(c.github);

@@ -17,7 +17,7 @@ import { completeTask, getTask, listBoard, pickupTask, registerTask, returnToQue
 import { acceptTeardownQuarantine, acceptUnclosedSession, type FailedTeardownCheck, markTeardown, resumeUnfinishedTeardown, runTeardown, runTeardownSteps, sessionCloseSteps, sessionInTeardown, type TeardownAction, type TeardownDeps, teardownStep, type UnclosedSessionCheck } from "../src/teardown.js";
 import { recordHumanStop, spawnFailureHandler, startWatchdog, transcriptFailureHandler, type Watchdog } from "../src/watchdog.js";
 import type { WorkerExitFacts } from "../src/worker.js";
-import { recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, FakeWorkerArea, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, completeAtGate, failTeardownMark, failWorkerExited, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
@@ -576,7 +576,7 @@ async function teardownBehindWriteStep() {
   const b = board({ workspace: ws });
   const place = await prepareAtPickup(b.db, ws, b.task);
   commitWork(place.path, "deliverable.txt", "work\n");
-  completeAtGate(b.db, getTask(b.db, b.task.id)!, recordTaskCheckoutTip(b.db, place, b.task.id, b.clock.now()), b.clock.now(), "deckhand");
+  completeAtGate(b.db, getTask(b.db, b.task.id)!, acceptWorkerTip(b.db, place, b.task.id, b.clock.now(), "completion_gate").tip, b.clock.now(), "deckhand");
   markTeardown(b.db, b.task.id, b.clock.now());
   b.slot.enterTeardown();
   const steps = writeSteps();
@@ -753,7 +753,7 @@ describe("落ちた後始末の受理は撃ち切ってから通し、重なっ�
     const b = board({ workspace: ws });
     const place = await prepareAtPickup(b.db, ws, b.task);
     commitWork(place.path, "deliverable.txt", "work\n");
-    completeAtGate(b.db, getTask(b.db, b.task.id)!, recordTaskCheckoutTip(b.db, place, b.task.id, b.clock.now()), b.clock.now(), "deckhand");
+    completeAtGate(b.db, getTask(b.db, b.task.id)!, acceptWorkerTip(b.db, place, b.task.id, b.clock.now(), "completion_gate").tip, b.clock.now(), "deckhand");
     markTeardown(b.db, b.task.id, b.clock.now());
     b.slot.enterTeardown();
     const repair = failTranscriptRecord(b.db);

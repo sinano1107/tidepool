@@ -10,10 +10,10 @@ import { createLanding, settledByObservation } from "../src/landing.js";
 import { exactProtectedBranchRef } from "../src/pickup-predicates.js";
 import { getTask, listBoard, pickupTask, resolverMarkOf } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
-import { boardRefWriter, recordTaskCheckoutTip, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
 import { BROKEN_LOOSE, type Break, danglingSymref, garbage, packedLine } from "./broken-ref.js";
 import { unusedLanding } from "./fakes.js";
-import { failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, shimGit } from "./harness.js";
+import { failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, placeUngatedTip, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, shimGit } from "./harness.js";
 import {
   answerPromotion,
   attachUnsettledChild,
@@ -389,7 +389,7 @@ it("指示の file を変えて完了が止まった解き手への `approve` �
   git(checkout, "add", "-A");
   git(checkout, "commit", "--quiet", "--no-edit");
   const place = taskRunPlaceForBoard(db, resolver, () => workspace);
-  const tip = recordTaskCheckoutTip(db, place, resolver.id, clock.now());
+  const tip = placeUngatedTip(db, place, resolver.id);
   const base = git(workspace.path, "merge-base", exactProtectedBranchRef(workspace), tip);
   const judged = judgeOwnInstructionChanges(db, workspace, resolver, "worker", judgedTip(workspace, base, tip), () => new Set());
   const question = raiseInstructionStop(db, getTask(db, resolver.id)!, workspace, judged, "completion_gate", { completion_report: "done", tree_context: null }, clock.now());

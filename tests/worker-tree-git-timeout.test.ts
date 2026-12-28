@@ -7,7 +7,7 @@ import { latestEventOfTask, listEvents } from "../src/events.js";
 import { boardViewStatus, boardWriteTree, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
 import { completeTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
-import { commitRoomCopy, NamedPlaceFetchError, recordTaskCheckoutTip, redoOwedReleases, releaseWorkspace, removeReleasedTaskCheckoutsOn } from "../src/workspace.js";
+import { acceptWorkerTip, commitRoomCopy, NamedPlaceFetchError, recordTaskCheckoutTip, redoOwedReleases, releaseWorkspace, removeReleasedTaskCheckoutsOn } from "../src/workspace.js";
 import { damageCarriedBlob, interceptGit, packingAt, stallCarriedVerification } from "./carried-verification-fixture.js";
 import {
   api,
@@ -311,7 +311,7 @@ it.each([
   ["review", "view"],
 ] as const)("完了済み %s の解放で %s の FIFO があれば上限を待たずに観測を残し、quarantine も question も無い(ADR 0359 決定3・5 / ADR 0364 決定1 / ADR 0463 決定2)", async (type, stage) => {
   const { db, named, task, place } = await pickedUp(`worker-tree-completed-${type}-${stage}`, type);
-  if (type === "work") completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, NOW), NOW);
+  if (type === "work") completeAtGate(db, task, acceptWorkerTip(db, place, task.id, NOW, "completion_gate").tip, NOW);
   else completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   stall[stage](place.path);
 

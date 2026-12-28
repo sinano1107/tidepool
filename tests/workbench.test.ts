@@ -252,7 +252,7 @@ it("片側の tree を捨てた `-s ours` の merge も取り込まれる(pin A6
 });
 
 it("内容の検査は入力の tip のどれとも違う entry にだけ当たる —— 運ばれる側の branch が持ってきた人間しか書けない path は通る(pin A7)", async () => {
-  const c = await conflicted({ work: (checkout) => commitWork(checkout, ".mcp.json", "{}\n") });
+  const c = await conflicted({ work: (checkout) => commitWork(checkout, ".mcp.json", "{}\n"), ungated: true });
   resolveInWorkbench(c.workbench(), c.source);
 
   await answer(c);

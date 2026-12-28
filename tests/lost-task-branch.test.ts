@@ -13,7 +13,7 @@ import { Slot } from "../src/slot.js";
 import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, liveCatchUpWorkbench, pickupTask, placeInAnotherWorkspace, presentTask, type RegisterTaskInput, recordPrOpened, registerTask, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, dropWorkspaceState, excludeWorkspaceProjectSettings, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, boardRefWriter, dropWorkspaceState, excludeWorkspaceProjectSettings, quarantineWorkspace, RefsMovedError, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, restedInterviewRoom, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, keptEvents as keptWorkEvents, leaveUntreeablePath, loseTaskBranch, releaseStoppedBefore } from "./kept-work-fixture.js";
@@ -112,7 +112,7 @@ const pickUp = (b: Board, task: Task) => prepareAtPickup(b.db, b.ws, task, { now
 async function completeThrough(b: Board, task: Task, file?: string, settle = true, deliver = true): Promise<Task> {
   const place = await pickUp(b, task);
   if (file !== undefined) commitWork(place.path, file, `${file}\n`);
-  completeAtGate(b.db, getTask(b.db, task.id)!, recordTaskCheckoutTip(b.db, place, task.id, b.clock.now()), b.clock.now());
+  completeAtGate(b.db, getTask(b.db, task.id)!, acceptWorkerTip(b.db, place, task.id, b.clock.now(), "completion_gate").tip, b.clock.now());
   if (settle) settleReviews(b.db, b.clock.now());
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now(), true, undefined, undefined, true);
   if (deliver) deliverMergeBacksNow(b.db, b.ws, b.clock.now(), b.base);
@@ -123,7 +123,7 @@ async function completeThrough(b: Board, task: Task, file?: string, settle = tru
 async function completeUndelivered(b: Board, task: Task, file: string): Promise<Task> {
   const place = await pickUp(b, task);
   commitWork(place.path, file, `${file}\n`);
-  completeAtGate(b.db, getTask(b.db, task.id)!, recordTaskCheckoutTip(b.db, place, task.id, b.clock.now()), b.clock.now());
+  completeAtGate(b.db, getTask(b.db, task.id)!, acceptWorkerTip(b.db, place, task.id, b.clock.now(), "completion_gate").tip, b.clock.now());
   settleReviews(b.db, b.clock.now());
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now());
   return getTask(b.db, task.id)!;
@@ -336,7 +336,7 @@ it("give-up は人間の値で残る done の子の失われたブランチを k
   const child = work(b, "child", { parent_id: parent.id });
   const place = await pickUp(b, child);
   commitWork(place.path, "child.txt", "child\n");
-  completeAtGate(b.db, getTask(b.db, child.id)!, recordTaskCheckoutTip(b.db, place, child.id, b.clock.now()), b.clock.now());
+  completeAtGate(b.db, getTask(b.db, child.id)!, acceptWorkerTip(b.db, place, child.id, b.clock.now(), "completion_gate").tip, b.clock.now());
   // merge back は届いていない
   releaseWorkspace(b.db, place, getTask(b.db, child.id)!, b.clock.now());
   const parentTip = git(b.ws.path, "rev-parse", `task/${parent.id}`);
@@ -1182,7 +1182,7 @@ it("開きの後に失われた event が刻まれても、作り直された後
 async function movedBeforeRelease(b: Board, task: Task, completed: boolean, earlierVersion = false) {
   const place = await pickUp(b, task);
   commitWork(place.path, "task.txt", "task\n");
-  const tip = recordTaskCheckoutTip(b.db, place, task.id, b.clock.now());
+  const tip = acceptWorkerTip(b.db, place, task.id, b.clock.now(), "completion_gate").tip;
   if (completed) {
     if (earlierVersion) completeAsEarlierVersion(b.db, task, b.clock.now());
     else completeAtGate(b.db, task, tip, b.clock.now());
@@ -1278,7 +1278,7 @@ it.each([
   const place = await pickUp(b, task);
   commitWork(place.path, "task.txt", "task\n");
   // HEAD は `task/<id>` に着いていて、1回目の解放は side だけを取り置く
-  const tip = recordTaskCheckoutTip(b.db, place, task.id, b.clock.now());
+  const tip = acceptWorkerTip(b.db, place, task.id, b.clock.now(), "completion_gate").tip;
   git(place.path, "branch", "side", git(place.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-m", "side"));
   const side = git(place.path, "rev-parse", "side");
   releaseStoppedBefore(b.db, stoppedBefore, () => releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now()));
@@ -1358,7 +1358,7 @@ it("失われたタスクブランチの checkout が disk に無ければ、取
 async function completedOwingRelease(b: Board, task: Task, earlierVersion: boolean) {
   const place = await pickUp(b, task);
   commitWork(place.path, "task.txt", "task\n");
-  const tip = recordTaskCheckoutTip(b.db, place, task.id, b.clock.now());
+  const tip = acceptWorkerTip(b.db, place, task.id, b.clock.now(), "completion_gate").tip;
   if (earlierVersion) completeAsEarlierVersion(b.db, task, b.clock.now());
   else completeAtGate(b.db, task, tip, b.clock.now());
   settleReviews(b.db, b.clock.now());
@@ -1613,7 +1613,7 @@ it("決着後に失われた tip と解放で取り置いた別の起点を同�
   const task = work(b, "settled");
   const place = await pickUp(b, task);
   commitWork(place.path, "task.txt", "task\n");
-  const tip = recordTaskCheckoutTip(b.db, place, task.id, b.clock.now());
+  const tip = acceptWorkerTip(b.db, place, task.id, b.clock.now(), "completion_gate").tip;
   completeAtGate(b.db, getTask(b.db, task.id)!, tip, b.clock.now());
   const side = git(place.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-m", "side");
   git(place.path, "branch", "side", side);
@@ -2214,7 +2214,7 @@ type LoseOnRemote = (c: RemoteBoard) => Promise<void>;
 const loseUnedited: LoseOnRemote = async (c) => {
   const task = landingWork(c.db, c.clock);
   const place = await prepareAtPickup(c.db, c.workspace, task);
-  releaseWorkspace(c.db, place, finish(c.db, c.clock, task, recordTaskCheckoutTip(c.db, place, task.id, c.clock.now())), c.clock.now(), true, undefined, undefined, true);
+  releaseWorkspace(c.db, place, finish(c.db, c.clock, task, acceptWorkerTip(c.db, place, task.id, c.clock.now(), "completion_gate").tip), c.clock.now(), true, undefined, undefined, true);
   loseThroughBoard(c, task);
 };
 const loseDead: LoseOnRemote = async (c) =>

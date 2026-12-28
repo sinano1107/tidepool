@@ -8,7 +8,7 @@ import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execu
 import { quarantineUnclosedSession } from "../src/failed-teardown.js";
 import { GIVE_UP_THE_LOST_REFS, RESTORE_THE_BASELINE } from "../src/quarantine.js";
 import { getTask, listChildren, registerTask } from "../src/tasks.js";
-import { recordTaskCheckoutTip, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
@@ -237,7 +237,7 @@ const SCENES: Record<string, () => Promise<Scene>> = {
   "a human moved a task branch that then got lost, and gave it up": async () => {
     const { ws, board, task, place } = await prepared("hidden-lost-branch");
     commitWork(place.path, "task.txt", "task\n");
-    recordTaskCheckoutTip(board.db, place, task.id, board.clock.now());
+    acceptWorkerTip(board.db, place, task.id, board.clock.now(), "completion_gate");
     const human = git(ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "a human moved the task branch here");
     git(ws.path, "update-ref", `refs/heads/task/${task.id}`, human);
     releaseWorkspace(board.db, place, getTask(board.db, task.id)!, board.clock.now());

@@ -20,10 +20,10 @@ import { RecordContainerError } from "../src/transcript-store.js";
 import { queueReturnHandler, recordContainerHaltHandler, recordHumanStop, spawnFailureHandler, startWatchdog, transcriptFailureHandler, type Watchdog } from "../src/watchdog.js";
 import type { WorkerExitFacts } from "../src/worker.js";
 import {
+  acceptWorkerTip,
   openInterviewRoom,
   quarantineWorkspace,
   type RunPlace,
-  recordTaskCheckoutTip,
   resolveOrQuarantine,
   UnknownWorkspaceError,
   type WorkspaceConfig,
@@ -89,7 +89,7 @@ async function sessionInTeardown(
   runtime.hold(String(sessionId(db, picked.id)));
   commitWork(place.path, "deliverable.txt", "the real work\n");
   // 完了の門は worker の tip を名前の場所へ引いてから done にする(ADR 0356 決定3)
-  const task = route === "complete" ? completeAtGate(db, picked, recordTaskCheckoutTip(db, place, picked.id, clock.now()), clock.now(), "deckhand") : picked;
+  const task = route === "complete" ? completeAtGate(db, picked, acceptWorkerTip(db, place, picked.id, clock.now(), "completion_gate").tip, clock.now(), "deckhand") : picked;
   if (route === "escalate") {
     escalateTask(db, picked, {
       context: "need a decision",

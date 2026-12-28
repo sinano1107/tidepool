@@ -1150,7 +1150,7 @@ function rememberNamedPlace(db: Db, workspace: WorkspaceConfig): void {
   namedPlaces.set(db, places);
 }
 
-/** setup のみ: work を完了させる。タスクブランチを持てば、完了の門が通したのと同じく記録の tip を持たせる(ADR 0478 決定5)—— fixture が置いた
+/** setup のみ: 完了の門を通らずに、work の完了の記録だけを作る。タスクブランチを持てば、門が通したのと同じく記録の tip を持たせる(ADR 0478 決定5)—— fixture が置いた
  *  名前の場所に `task/<id>` が在ればその今の値(名前の場所で直に commit した内容が門を通った内容として運ばれる)、無ければ作ったときの sha
  *  (git を持たない記録だけの fixture)。持たなければ普段の `completeTask`。 */
 export function completeOnTaskBranch(db: Db, task: Task, actorId: string, now: Date, input: CompletionInput = WORK_COMPLETION, origin: EventOrigin = "worker"): Task {
@@ -1238,6 +1238,18 @@ export async function prepareAtPickup(
   // 既定は registry の無い盤面(最初の撮りの確認は掛からない、ADR 0373 決定13)
   await prepareWorkspaceAtPickup(db, workspace, task, { ...board, realEnvironment: board.real, workspacesBaseDir, area: board.area ?? workspacesBaseDir, now: () => now, resolveRegistered: board.resolveRegistered, defaultWorkspaceName: board.defaultWorkspaceName });
   return taskCheckoutPath(db, task.id) !== undefined ? taskRunPlace(db, task, board.real ?? workspace) : { ...workspace, reads: [] };
+}
+
+/** setup のみ: 完了の門を通さずに、worker の checkout の `task/<id>` の tip を名前の場所の同じブランチへ直接置き、その sha を返す —— 門が拒むか
+ *  止める状態と、門の掛からない task の準備に使う(ADR 0539 決定1)。ref は盤面の書き手で書く —— 基準の比較が帯域外の書き込みと読まない。 */
+export function placeUngatedTip(db: Db, place: RunPlace, taskId: string): string {
+  const named = place.namedPlace;
+  if (named === undefined) throw new Error(`task ${taskId} does not run in a task checkout (${place.path})`);
+  const ref = `refs/heads/task/${taskId}`;
+  const tip = git(place.path, "rev-parse", ref);
+  git(named.path, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", place.path, ref);
+  boardRefWriter(db, named, SETUP_REF_WRITE)(ref, tip, () => git(named.path, "update-ref", ref, tip));
+  return tip;
 }
 
 /** 完了の門の記録と view(ADR 0412 決定4): worker の tip を記録し、同じ写しで未コミットの path を読む —— `complete_task` の門が名前の場所の
@@ -2350,8 +2362,8 @@ export function boardAdvancesTaskBranch(db: Db, ws: WorkspaceConfig, taskId: str
   return moved;
 }
 
-/** setup: worker の完了の門の形で完了させる —— `tip`(門が `task/<id>` に着けた値、`recordTaskCheckoutTip` の戻り値)を記録の tip として
- *  完了の記録に持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は `task/<id>` へ運ばずに取り置く(ADR 0478 決定6、ADR 0485 決定1)。`gated` は門が判じて記録に載せる欄。 */
+/** setup のみ: 完了の門を通らずに、門が通した完了と同じ形の完了の記録だけを作る —— `tip`(`task/<id>` に着いた値。`acceptWorkerTip` か
+ *  `placeUngatedTip` の答え)を記録の tip として持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は `task/<id>` へ運ばずに取り置く(ADR 0478 決定6、ADR 0485 決定1)。`gated` は門が判じて記録に載せる欄。 */
 export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker", gated: Pick<CompletionRecords, "resolution_review"> = {}): Task {
   const current = getTask(db, task.id)!;
   return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip, ...gated }, actorId, now, "worker");

@@ -11,7 +11,7 @@ import { GIVE_UP_THE_LOST_REFS, registerQuarantine } from "../src/quarantine.js"
 import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, listBoard, listChildren, logDecision, mergeBackNeedsWorkbench, nextSlotTask, pickupTask, presentTask, registerFailureQuestion, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
-import { quarantineWorkspace, recordTaskCheckoutTip, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, quarantineWorkspace, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeGitHubClient, unusedLanding } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, failQuarantineQuestion, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
 import { afterEachPush, attachUnsettledChild, completeResolver, convergeOn, fellMergeBackResolver, finish, landingWork, openBoard, openPushedPr, promotionFailures, resolversOf, settleRepairNotMergedBack, tearDownRepair } from "./landing-fixture.js";
@@ -297,14 +297,14 @@ it.each<[string, (b: Board) => Promise<unknown>]>([
     "conflict が人間しか書けない path に当たる",
     async (b) => {
       commitOnParent(b, (repo) => commitWork(repo, ".mcp.json", '{"side": "parent"}\n'));
-      await completedChild(b, { release: tornDown(b), file: ".mcp.json", body: '{"side": "child"}\n' });
+      await completedChild(b, { release: tornDown(b), file: ".mcp.json", body: '{"side": "child"}\n', ungated: true });
     },
   ],
   [
     "conflict が gitlink に当たる",
     async (b) => {
       commitOnParent(b, (repo) => pointGitlink(repo, "1"));
-      await completedChild(b, { release: tornDown(b), file: "other.txt", work: (checkout) => pointGitlink(checkout, "2") });
+      await completedChild(b, { release: tornDown(b), file: "other.txt", work: (checkout) => pointGitlink(checkout, "2"), ungated: true });
     },
   ],
 ])("%sなら、解き手を立てず作業台と question が受ける", async (_, conflict) => {
@@ -397,7 +397,7 @@ it("完了した解き手の後始末の途中は、その書く先へ運ばれ�
   const place = await prepareAtPickup(b.db, b.ws, resolver!);
   writeFileSync(join(place.path, "work.txt"), "from the parent\nfrom the child\n");
   git(place.path, "commit", "--quiet", "--all", "--no-edit");
-  completeAtGate(b.db, resolver!, recordTaskCheckoutTip(b.db, place, resolver!.id, b.clock.now()), b.clock.now());
+  completeAtGate(b.db, resolver!, acceptWorkerTip(b.db, place, resolver!.id, b.clock.now(), "completion_gate").tip, b.clock.now());
   markTeardown(b.db, resolver!.id, b.clock.now());
 
   await receivingLanding(b).converge();
@@ -584,7 +584,7 @@ it("前の根の push を待つ間に後始末を終えた子の内容は、そ�
   const repair = attachUnsettledChild(db, clock, second.id);
   const place = await prepareAtPickup(db, workspace, repair);
   commitWork(place.path, "repair.txt", "fixed\n");
-  const tip = recordTaskCheckoutTip(db, place, repair.id, clock.now());
+  const tip = acceptWorkerTip(db, place, repair.id, clock.now(), "completion_gate").tip;
   let finished = false;
   afterEachPush(github, () => {
     if (finished) return;
@@ -920,7 +920,7 @@ it("解き手が pickup で記録した値の conflict が人間しか書けな�
   const [resolver] = resolversOf(b.db, b.parent.id);
   expect(resolver!.purpose).toContain("these paths conflicted, with zdiff3 conflict markers: work.txt.");
   // 解き手が立った後に、運ばれる側が同じ人間しか書けない path を変える
-  tearDownRepair(b.db, b.clock, b.ws, await settleRepairNotMergedBack(b.db, b.clock, b.ws, child.id, ".mcp.json"));
+  tearDownRepair(b.db, b.clock, b.ws, await settleRepairNotMergedBack(b.db, b.clock, b.ws, child.id, ".mcp.json", { ungated: true }));
 
   await completeResolver(b.db, b.clock, b.ws, resolver!, (checkout) => writeFileSync(join(checkout, "work.txt"), "from the parent\nfrom the child\n"));
 

@@ -36,6 +36,7 @@ import {
 import { raiseObjection } from "../src/triage.js";
 import { workbenchPath } from "../src/workbench.js";
 import {
+  acceptWorkerTip,
   announceHeadRepo,
   assertRememberedHeadRepo,
   dropWorkspaceState,
@@ -68,6 +69,7 @@ import {
   headRepoRecord,
   makeLandingWorkspace,
   makeWorkspace,
+  placeUngatedTip,
   prepareAtPickup,
   rememberFixtureHeadRepos,
   SETUP_REF_WRITE,
@@ -202,11 +204,13 @@ export async function commitThroughTaskCheckout(board: Db, clock: FakeClock, wor
 }
 
 /** 盤面の経路で `task` を完了させる: 拾い(lineage の帰り先から fork)、task の checkout で commit し、完了の門が tip を名前の場所へ
- *  引き(ADR 0356 決定3)、完了の後始末が帰り先へ merge back する(ADR 0053 決定2 —— 帰り先が保護ブランチなら merge back しない)。 */
-export async function completeThroughTaskCheckout(board: Db, clock: FakeClock, workspace: WorkspaceConfig, task: Task, file: string, content: string) {
+ *  引き(ADR 0356 決定3)、完了の後始末が帰り先へ merge back する(ADR 0053 決定2 —— 帰り先が保護ブランチなら merge back しない)。`ungated` なら完了の門を
+ *  通さずに tip を置く —— 門の拒む内容のとき。 */
+export async function completeThroughTaskCheckout(board: Db, clock: FakeClock, workspace: WorkspaceConfig, task: Task, file: string, content: string, { ungated = false } = {}) {
   const place = await prepareAtPickup(board, workspace, task);
   commitWork(place.path, file, content);
-  const done = finish(board, clock, task, recordTaskCheckoutTip(board, place, task.id, clock.now()));
+  const tip = ungated ? placeUngatedTip(board, place, task.id) : acceptWorkerTip(board, place, task.id, clock.now(), "completion_gate").tip;
+  const done = finish(board, clock, task, tip);
   releaseWorkspace(board, place, done, clock.now(), true, undefined, undefined, true);
   deliverMergeBacksNow(board, workspace, clock.now());
   return getTask(board, task.id)!;
@@ -688,12 +692,13 @@ export async function openPushedPr(name: string, merge: MergeDial) {
 
 /** 修理(`parentId` の付帯子)を盤面の経路で done にする: 拾い(lineage の帰り先から fork し、名前の場所は保護ブランチに休む)、
  *  task の checkout で `repair.txt` を commit し、完了の門が tip を名前の場所へ引く(ADR 0356 決定3)。後始末(解放の merge back)は
- *  まだ走っていない —— 走らせるのは `tearDownRepair`。門は開いている。 */
-export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, workspace: WorkspaceConfig, parentId: string, file = "repair.txt") {
+ *  まだ走っていない —— 走らせるのは `tearDownRepair`。門は開いている。`ungated` なら完了の門を通さずに tip を置く —— `file` が門の拒む path のとき。 */
+export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, workspace: WorkspaceConfig, parentId: string, file = "repair.txt", { ungated = false } = {}) {
   const repair = attachUnsettledChild(db, clock, parentId);
   const place = await prepareAtPickup(db, workspace, repair);
   commitWork(place.path, file, "fixed\n");
-  completeAtGate(db, repair, recordTaskCheckoutTip(db, place, repair.id, clock.now()), clock.now());
+  const tip = ungated ? placeUngatedTip(db, place, repair.id) : acceptWorkerTip(db, place, repair.id, clock.now(), "completion_gate").tip;
+  completeAtGate(db, repair, tip, clock.now());
   return getTask(db, repair.id)!;
 }
 
@@ -865,7 +870,7 @@ export async function landLocally(name: string) {
   const work = landingWork(db, clock, workspace.name);
   const place = await prepareAtPickup(db, workspace, work);
   commitWork(place.path, "feature.txt", "ready\n");
-  const done = finish(db, clock, work, recordTaskCheckoutTip(db, place, work.id, clock.now()));
+  const done = finish(db, clock, work, acceptWorkerTip(db, place, work.id, clock.now(), "completion_gate").tip);
   releaseWorkspace(db, place, done, clock.now(), true, undefined, undefined, true);
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ form: "local_merge_question" });
   const question = openLocalMergeQuestions(db, work.id)[0]!;
