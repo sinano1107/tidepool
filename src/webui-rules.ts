@@ -118,5 +118,9 @@ export function assigneesThatCanTake(candidates: { assignees: string[]; builtIns
  *  人間の登録・分解・Edit の門と、WebUI の Edit 画面の Workspace 欄の出し分けが同じ関数を呼ぶ。 */
 export const hasWorkspaceField = (t: Pick<ReviewSubject, "parent_id">): boolean => !t.parent_id;
 
+/** 「CI の赤を追わない」を持てるのは、盤面が PR を開く根の work だけ(ADR 0516 決定8)—— 受験者は着地しない。WebUI の登録画面と編集画面の欄と、
+ *  走っているか完了した task の編集の入口の出し分けが同じ関数を呼ぶ。 */
+export const leaveCiRedCarriesMeaning = (t: Pick<ReviewSubject, "type" | "parent_id" | "examinee">): boolean => t.type === "work" && !t.parent_id && !t.examinee;
+
 export const reviewDesignationCarriesMeaning = (t: ReviewSubject): boolean => whyReviewDesignationIsInert(t) === undefined;
 export const reviewFlagCarriesMeaning = (t: ReviewSubject): boolean => whyReviewFlagIsInert(t) === undefined;

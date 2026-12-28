@@ -653,10 +653,25 @@ export async function checkPrMergeContent(
   return { left, head: prHeadOrigin(workspace, taskId, pr.head, pr.lastPushed, targets) };
 }
 
-export function landingAnnotation(
-  db: Db,
-  task: QuestionColumns<TierRef>,
-): { blocked_by: LandingBlock["kind"] | null; ci_repair?: string; ci_protected_branch_wait?: ProtectedBranchWait } | null {
+/** ADR 0516 決定3・5: PR が動いていない理由 —— 着地の門を閉じている、決着していない CI 修理子(か宛先の question)と、待っている保護ブランチの base とその理由。 */
+type LandingWait = { ci_repair?: string; ci_protected_branch_wait?: ProtectedBranchWait };
+
+/** `prNumber` が無い着地(ローカルの merge)は、保護ブランチの CI を待たない。 */
+function landingWaitOf(db: Db, rootId: string, prNumber?: number): LandingWait {
+  const ciRepair = unsettledCiRepairOf(db, rootId);
+  const stage = prNumber === undefined ? undefined : ciRedRecordOf(db, rootId, prNumber).protectedBranchStage(lastPushedHead(db, rootId) ?? "");
+  return { ...(ciRepair && { ci_repair: ciRepair }), ...(typeof stage === "object" && { ci_protected_branch_wait: stage }) };
+}
+
+/** PR を開いた根の行が運ぶ、PR が動いていない理由 —— merge question の無い PR(無人 merge のキュー、`external`)でも読める。待ちの記録は PR の決着や hold では
+ *  消えないので、着地が終わったか人間が hold した PR は null。理由が無い PR と、PR を持たない行も null。 */
+export function landingWait(db: Db, task: Pick<Task, "id" | "pr_number">): LandingWait | null {
+  if (task.pr_number === null || !yetToLand(db, task.id) || declineInForce(db, task.id, "pr_merge")) return null;
+  const wait = landingWaitOf(db, task.id, task.pr_number);
+  return Object.keys(wait).length > 0 ? wait : null;
+}
+
+export function landingAnnotation(db: Db, task: QuestionColumns<TierRef>): ({ blocked_by: LandingBlock["kind"] | null } & LandingWait) | null {
   const kind = questionKindOf(task);
   let landingTaskId: string;
   switch (kind.kind) {
@@ -683,14 +698,9 @@ export function landingAnnotation(
     case "merge_back_failure":
       return null;
   }
-  // ADR 0516 決定5: 決着していない CI 修理子(と宛先の question)は着地の門を閉じる —— 閉じているそれを名指す
-  const ciRepair = unsettledCiRepairOf(db, landingTaskId);
-  // ADR 0516 決定3: 保護ブランチを待つ PR は、待っている base とその理由を名指す
-  const stage = kind.kind === "pr_merge" ? ciRedRecordOf(db, landingTaskId, kind.pr).protectedBranchStage(lastPushedHead(db, landingTaskId) ?? "") : undefined;
   return {
     blocked_by: landingBlock(db, landingTaskId)?.kind ?? null,
-    ...(ciRepair && { ci_repair: ciRepair }),
-    ...(typeof stage === "object" && { ci_protected_branch_wait: stage }),
+    ...landingWaitOf(db, landingTaskId, kind.kind === "pr_merge" ? kind.pr : undefined),
   };
 }
 

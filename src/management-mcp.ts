@@ -350,7 +350,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     },
     async (input) =>
       readBudgeted("list_board", input, (read) =>
-        packItems(read, "tasks", readBoard(deps, { nonQuestion: { landing_state: { kind: "undecided", issue: 3817 } } })),
+        packItems(read, "tasks", readBoard(deps, { nonQuestion: { landing_state: { kind: "undecided", issue: 3817 }, landing_wait: { kind: "undecided", issue: 3817 } } })),
       ),
   );
   // ADR 0068 決定3: the envelope is this ADR's real fix — an agent reading the
@@ -402,6 +402,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         const events = listEventsForHumans(deps.db, task.id).reverse();
         const envelope = await readTask(deps, task, {
           landing_state: { kind: "undecided", issue: 3817 },
+          landing_wait: { kind: "undecided", issue: 3817 },
+          yet_to_land: { kind: "undecided", issue: 3817 },
           human_stops: { kind: "undecided", issue: 3817 },
           placed_roots: { kind: "undecided", issue: 3817 },
           blocking_root: { kind: "undecided", issue: 3817 },

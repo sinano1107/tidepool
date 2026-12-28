@@ -134,10 +134,11 @@ type TpAmendment = {
   hypothesis?: string; measured_work?: string; workspace?: string; targets?: TpProposedInterview['targets'];
 };
 type TpProposedInterview = { hypothesis: string; measured_work: string; workspace: string; targets: Array<{ provider: string; model: string; effort: string | null }> };
+type TpLanding = import('../src/wire-contract').LandingAnnotation;
 /** トリアージが受け取る question —— 着地 question だけが `landing` を持つ
  *  (ADR 0092 決定4)。判定は盤面側で、ここは描画だけ。 */
 interface TpTriageQuestion extends TpQuestion {
-  landing?: { blocked_by: string | null } | null;
+  landing?: TpLanding | null;
 }
 /** POST /api/translate の対象(ADR 0015)と、その答えの4状態。`translated` の
  *  中身は対象ごとに違う欄に載る —— 呼び手が自分の欄だけを読む。 */
@@ -922,7 +923,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   onScratchAdd: (text: string) => Promise<TpScratchLine>;
   onDisplayed: (entries: TpLogEntry[]) => void;
   loadPreview: () => Promise<QueueScreenTask[]>;
-  loadLanding: () => Promise<Record<string, { blocked_by: string | null }>>;
+  loadLanding: () => Promise<Record<string, TpLanding>>;
   onTranslate?: TpTranslateFn;
   onOpenMemoryEntry: (id: number) => void;
   onOpenSettings: () => void;
@@ -948,7 +949,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   // data.questions はフロー1回分の凍結 snapshot(webui/app.tsx の refresh)なので、
   // 流し読みで打った異議はそこに映らない。merge 判断に入る瞬間に盤面へ回答可否を
   // 訊き直す — 判定は盤面側のまま、UI は今の答えを引くだけ(ADR 0092 決定4/決定5)。
-  const [landingNow, setLandingNow] = React.useState<Record<string, { blocked_by: string | null }> | null>(null); // { [questionId]: { blocked_by } }
+  const [landingNow, setLandingNow] = React.useState<Record<string, TpLanding> | null>(null); // { [questionId]: landing }
 
   // live answers are one-way: a persisted answer cannot be untapped or replaced
   const answerQ = async (q: TpTriageQuestion, a: string[] | null, amendment?: TpAmendment, comment?: string) => {
@@ -1180,14 +1181,18 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
   // 回答可否は盤面が言う(`landing.blocked_by`)。merge 判断に入ったときの読み直しが
   // あればそれを、無ければ凍結 snapshot の注釈を使う。回答済みは locked のまま残す。
-  const landingBlockOf = (q: TpTriageQuestion) => (landingNow?.[q.id] ?? q.landing)!.blocked_by;
+  const landingOf = (q: TpTriageQuestion) => (landingNow?.[q.id] ?? q.landing)!;
+  const landingBlockOf = (q: TpTriageQuestion) => landingOf(q).blocked_by;
   const landingReady = landingQuestions.filter((q) => answers[q.id] || landingBlockOf(q) === null);
+  // 保護ブランチを待つ PR は答えられる(hold できる)が、merge は CI が緑になるまで拒まれる(ADR 0516 決定3)
+  const landingWaits = landingReady.filter((q) => !answers[q.id] && landingWaitText(landingOf(q)));
+  const nLandable = landingReady.length - landingWaits.length;
   const landingBlocked = landingQuestions.filter((q) => !answers[q.id] && landingBlockOf(q) !== null);
 
   const steps = [
     { step: 'questions', title: `The tide brought ${nQuestions} question${nQuestions === 1 ? '' : 's'}.`, sub: 'answers persist at once; unblocked parents surface at the front on commit.', next: answered === nQuestions ? 'Log skim' : `Log skim (${nQuestions - answered} unanswered)` },
     { step: nQuestions ? 'decision log' : 'decision log · no questions today', title: `${unread.length} decisions made overnight.`, sub: 'silence is consent — tap an entry to object.', next: 'Merge decisions' },
-    { step: 'merge decisions', title: `${landingReady.length} branch${landingReady.length === 1 ? '' : 'es'} ready to land.`, sub: 'you have read the decisions behind these — merge or hold.', next: 'Queue check' },
+    { step: 'merge decisions', title: `${nLandable} branch${nLandable === 1 ? '' : 'es'} ready to land.`, sub: 'you have read the decisions behind these — merge or hold.', next: 'Queue check' },
     { step: 'queue', title: 'The tide is going out.', sub: 'front-inserted by this session highlighted. read-only — reorder on the Queue screen. applies at commit.', next: 'Wrap up' },
     { step: 'commit', title: 'One last sort.', sub: 'lines you leave unsorted carry over to the next triage.', next: 'Commit' },
   ];
@@ -1344,6 +1349,11 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
           {landingReady.map((q, i) => (
             <div key={q.id} className="tp-rise" style={{ animationDelay: `${180 + i * 90}ms` }}>
               <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} />
+              {landingWaits.includes(q) && (
+                <p data-testid={`landing-wait-${q.id}`} style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', margin: '0 0 8px' }}>
+                  this PR {landingWaitText(landingOf(q))} — merge is refused until the PR's own CI is green
+                </p>
+              )}
             </div>
           ))}
           {/* 回答不能な着地 question は件数と理由の1行だけ — 押せば必ず 409 になる
@@ -1356,6 +1366,11 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
                 <p style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', margin: '0 0 8px' }}>
                   {blocked.length} landing question{blocked.length > 1 ? 's' : ''} not yet answerable — {TP_LANDING_BLOCKED[kind]}
                 </p>
+                {blocked.filter((q) => landingWaitText(landingOf(q))).map((q) => (
+                  <p key={q.id} data-testid={`landing-wait-${q.id}`} style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', margin: '0 0 8px', overflowWrap: 'anywhere' }}>
+                    {q.items[0]!.title} — {landingWaitText(landingOf(q))}
+                  </p>
+                ))}
                 {/* 盤面の blocked_by で拒否文を捨てない(#3204)—— ADR 0371 決定11: 拒否文は conflict の直し方を運ぶ */}
                 {blocked.filter((q) => refusals[q.id]).map((q) => (
                   <div key={q.id} data-testid={`landing-refusal-${q.id}`}>
