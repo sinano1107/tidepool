@@ -69,13 +69,14 @@ export interface TeardownStep {
   workspace?: WorkspaceConfig;
 }
 
-type Settlement = "completed" | "released" | "interrupted" | "never_ran";
+/** `ended` は残り全部で、session が終わったことだけを言う —— 特定の経路を名乗らせない(issue #651)。 */
+type Settlement = "completed" | "ended" | "interrupted" | "never_ran";
 
 /** 後始末中の status と、最後の pickup の後に盤面が刻んだ決着の event が経路を一意に定める(ADR 0113 決定3 /
  *  ADR 0274 決定3)。`in_progress` / `done` 以外(`todo` / `cancelled`)は status では分けられない —— process を1つも
  *  持たなかった session の `todo` はエスカレーション・分解・人間の停止(failure question)と同じ値で、停止承認付き cancel と
  *  後始末の途中の直接 cancel は `cancelled` になる —— ので、process を持たない pickup の event(資源の停止・記録の器・
- *  spawn の失敗、ADR 0118 決定1)の有無で `never_ran` / `released` を分ける。最後の pickup に spawn があれば session の窓の
+ *  spawn の失敗、ADR 0118 決定1)の有無で `never_ran` / `ended` を分ける。最後の pickup に spawn があれば session の窓の
  *  never-ran(`sessionWindow`、exit が勝つ —— ADR 0316 決定4)を読み、無ければ pickup の後の決着 kind を見る(`pickup_stopped`・`pickup_stopped_by_instruction_files` と
  *  `pickup_stopped_by_repo_disagreement` は spawn より前にしか書かれない)。spawn の無い人間の停止もここで never-ran になる —— spawn は窓の停止に譲る(#1973)ので、
  *  停止の event が spawn より前にあることが process の無い証拠である。`NEVER_RAN_KINDS` には足さない(`sessionWindow` が spawn の
@@ -84,15 +85,15 @@ type Settlement = "completed" | "released" | "interrupted" | "never_ran";
 function settlementOf(db: Db, task: Pick<Task, "id" | "status"> | undefined): Settlement {
   if (task?.status === "in_progress") return "interrupted";
   if (task?.status === "done") return "completed";
-  if (task?.status !== "todo" && task?.status !== "cancelled") return "released";
+  if (task?.status !== "todo" && task?.status !== "cancelled") return "ended";
   const pickup = latestEventOfTask(db, task.id, "task_picked_up");
-  if (!pickup) return "released";
+  if (!pickup) return "ended";
   const events = listEvents(db, task.id).filter((e) => e.id > pickup.id);
   const spawned = events.find((e) => e.kind === "worker_spawned");
   const neverRan = spawned
     ? sessionWindow(events, spawned).neverRan
     : events.some((e) => e.kind === "pickup_stopped" || e.kind === "pickup_stopped_by_repo_disagreement" || e.kind === "pickup_stopped_by_instruction_files" || e.kind === "session_stopped_by_human" || NEVER_RAN_KINDS.includes(e.kind));
-  return neverRan ? "never_ran" : "released";
+  return neverRan ? "never_ran" : "ended";
 }
 
 export function teardownStep(db: Db, taskId: string): TeardownStep {
@@ -104,8 +105,8 @@ export function teardownStep(db: Db, taskId: string): TeardownStep {
     };
   }
   if (settlement === "completed") return { completion: true };
-  // ADR 0483 決定1: ①で止めた完了は done でないので released に読まれるが、解放は完了と同じく門の tip だけを残す
-  const stopTip = settlement === "released" ? sessionCompletionStopTip(db, taskId) : undefined;
+  // ADR 0483 決定1: ①で止めた完了は done でないので ended に読まれるが、解放は完了と同じく門の tip だけを残す
+  const stopTip = settlement === "ended" ? sessionCompletionStopTip(db, taskId) : undefined;
   return { completion: stopTip === undefined ? false : { stopTip } };
 }
 

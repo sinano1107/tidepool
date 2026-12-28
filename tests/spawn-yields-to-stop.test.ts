@@ -111,11 +111,11 @@ describe("spawn の無い session の停止の決着(ADR 0118 決定1 / ADR 0274
     expect(listChildren(db, task.id).filter((child) => child.type === "review")).toEqual([]);
   });
 
-  it("spawn の後の停止は今までどおり released", () => {
+  it("spawn の後の停止は今までどおり ended", () => {
     const { db, task } = picked();
     appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
     recordHumanStop(db, task.id, "wrong task", at, "webui");
-    expect(sessionInTeardown(db)?.settlement).toBe("released");
+    expect(sessionInTeardown(db)?.settlement).toBe("ended");
   });
 });
 

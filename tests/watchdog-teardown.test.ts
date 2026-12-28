@@ -903,7 +903,7 @@ it("1度目の pickup で止まり、2度目の pickup で走ってエスカレ�
   escalateTask(f.db, picked, { context: "need a decision", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] }, "deckhand", f.clock.now(), "worker");
   markTeardown(f.db, picked.id, f.clock.now());
   f.slot.enterTeardown();
-  expect(markedSession(f.db)?.settlement).toBe("released");
+  expect(markedSession(f.db)?.settlement).toBe("ended");
 
   await runTeardown({ db: f.db, clock: f.clock, slot: f.slot, resolve: f.resolve, pollNow: () => {} }, picked.id, teardownStep(f.db, picked.id));
 
@@ -1333,7 +1333,7 @@ it("再起動後の確認回答は、起動時の復旧がすでに枠を握っ�
 
 it.each([
   ["exit が無ければ process を持たなかった session", false, "never_ran"],
-  ["exit があれば走った session —— exit が never-ran の決着に勝つ", true, "released"],
+  ["exit があれば走った session —— exit が never-ran の決着に勝つ", true, "ended"],
 ] as const)("spawn の後に記録の器の失敗で todo へ戻った pickup の後始末は、%s(ADR 0316 決定4)", (_, exited, settlement) => {
   const db = openDb(":memory:");
   onTestFinished(() => { db.close(); });

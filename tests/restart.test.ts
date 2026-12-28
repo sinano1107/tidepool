@@ -103,7 +103,7 @@ it("前提検査が落ちた起動では、再起動中断の workspace を書�
   expect(git(checkout, "status", "--porcelain")).toContain("wip.txt");
   expect(git(ws.path, "log", "--format=%s", `task/${task.id}`)).not.toContain("WIP");
   expect((await questions(t)).map((q) => q.title)).toContain(`board process ended during task: ${task.title}`);
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: task.id, settlement: "released" });
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: task.id, settlement: "ended" });
 });
 
 it("前提検査が戻ってから Harness Containment question への確認回答を受理すると、再起動中断の tree rule が走って枠が空く(issue #1936)", async () => {

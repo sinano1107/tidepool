@@ -140,7 +140,7 @@ it("decompose と escalate も同じ —— 枠を握っているのは task で
     expect(result.isError ?? false).toBe(false);
     await client.close();
     // エスカレーション・分解の経路: タスクは queue へ戻り、行は `todo` である
-    expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown.settlement).toBe("released");
+    expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown.settlement).toBe("ended");
 
     await t.clock.advance(HOUR);
     expect(started()).toEqual([first.id]);
