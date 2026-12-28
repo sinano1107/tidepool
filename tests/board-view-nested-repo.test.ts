@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { boardViewNestedRepos, boardViewStatus, boardWriteNestedTrees, boardWriteTree, CheckoutHostError, CheckoutUnreadableError, CopyBudget } from "../src/git.js";
+import { comparisonInput } from "./comparison-input-fixture.js";
 import { addSubmodule, breakCheckoutStaging, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, makeWorkspace, STAGING_FAILURES, shimGit, submoduleSource } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -16,7 +17,7 @@ const entries = (repo: string, tree: string) =>
 
 /** 取り込みの上限は新しく取る stage(上限そのものは tests/worker-tip-copy.test.ts と tests/ingest-allotment.test.ts)。 */
 const writeTree = <T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[] = []): T =>
-  boardWriteTree(cwd, head, objectsFrom, use, exclude, new CopyBudget());
+  boardWriteTree(cwd, comparisonInput(cwd, head, { objectsFrom, exclude }), use, new CopyBudget());
 
 async function checkout(name: string) {
   const ws = await makeWorkspace(name);
@@ -56,7 +57,7 @@ it.each([
   writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.endsWith(" work.txt") || entry.includes(" mod"))).toEqual(["100644 work.txt"]);
   });
-  expect(boardViewStatus(path, head, path)).toEqual([{ path: "work.txt", status: "??" }]);
+  expect(boardViewStatus(path, comparisonInput(path, head))).toEqual([{ path: "work.txt", status: "??" }]);
 });
 
 async function withSubmodule(name: string) {
@@ -74,7 +75,7 @@ it("submodule の tip を入れ子の repo で進めて commit していなけ�
   writeTree(path, head, path, (tree, staged) => {
     expect(git(staged, "rev-parse", `${tree}:mod`)).toBe(recorded);
   });
-  expect(boardViewStatus(path, head, path)).toEqual([]);
+  expect(boardViewStatus(path, comparisonInput(path, head))).toEqual([]);
 });
 
 it.each([
@@ -95,7 +96,7 @@ it.each([
   writeTree(path, head, path, (tree, staged) => {
     expect(git(staged, "rev-parse", `${tree}:mod`)).toBe(recorded);
   });
-  expect(boardViewStatus(path, head, path)).toEqual([]);
+  expect(boardViewStatus(path, comparisonInput(path, head))).toEqual([]);
 });
 
 it("submodule の dir を消せば、WIP の gitlink は消え status は D を出す", async () => {
@@ -105,7 +106,7 @@ it("submodule の dir を消せば、WIP の gitlink は消え status は D を�
   writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual([]);
   });
-  expect(boardViewStatus(path, head, path)).toEqual([{ path: "mod", status: " D" }]);
+  expect(boardViewStatus(path, comparisonInput(path, head))).toEqual([{ path: "mod", status: " D" }]);
 });
 
 it("submodule の dir を regular file に置き換えれば、WIP は blob を入れる", async () => {
@@ -116,7 +117,7 @@ it("submodule の dir を regular file に置き換えれば、WIP は blob を�
   writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["100644 mod"]);
   });
-  expect(boardViewStatus(path, head, path)).toEqual([{ path: "mod", status: " T" }]);
+  expect(boardViewStatus(path, comparisonInput(path, head))).toEqual([{ path: "mod", status: " T" }]);
 });
 
 it("submodule の dir を repo への symlink に置き換えれば、WIP は symlink を入れ status は T を出す", async () => {
@@ -128,7 +129,7 @@ it("submodule の dir を repo への symlink に置き換えれば、WIP は sy
   writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["120000 mod"]);
   }, ["aside"]);
-  expect(boardViewStatus(path, head, path, ["aside"])).toEqual([{ path: "mod", status: " T" }]);
+  expect(boardViewStatus(path, comparisonInput(path, head, { exclude: ["aside"] }))).toEqual([{ path: "mod", status: " T" }]);
 });
 
 it("ignore された dir の中の git init だけの repo では WIP が通り、記録に無い", async () => {
@@ -141,7 +142,7 @@ it("ignore された dir の中の git init だけの repo では WIP が通り�
   writeTree(path, head, path, (tree, staged) => {
     expect(entries(staged, tree).filter((entry) => entry.includes(" ign"))).toEqual([]);
   });
-  expect(boardViewStatus(path, head, path)).toEqual([]);
+  expect(boardViewStatus(path, comparisonInput(path, head))).toEqual([]);
 });
 
 it("無効な gitfile を持つ dir の中の file は blob で入り、.git は入らない", async () => {
@@ -272,12 +273,12 @@ it("記録にある dir が読めなければ、中に `.git` があっても入
   commitWork(path, "mod/inside.txt", "tracked\n");
   git(mod, "init", "--quiet");
   const head = git(path, "rev-parse", "HEAD");
-  expect(boardViewNestedRepos(path, head, path)).toEqual(["mod"]);
+  expect(boardViewNestedRepos(path, comparisonInput(path, head))).toEqual(["mod"]);
 
   chmodSync(mod, 0o000);
   onTestFinished(() => chmodSync(mod, 0o755));
 
-  expect(boardViewNestedRepos(path, head, path)).toEqual([]);
+  expect(boardViewNestedRepos(path, comparisonInput(path, head))).toEqual([]);
 });
 
 it("親の ignore の規則が読めなければ、どれにも当たらないという答えを信じず、入れ子の repo を取らずに投げる(#4743)", async () => {

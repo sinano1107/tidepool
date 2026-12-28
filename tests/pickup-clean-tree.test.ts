@@ -8,6 +8,7 @@ import { checkoutPickupPredicates, discardUncommitted } from "../src/pickup-pred
 import { registerTask } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
 import { commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, PickupGateError, RoomCopyGitlinkError, RoomCopyStrictError, recordedInterviewRoom, releaseWorkspace, verifyWorkspaceClean, type WorkspaceConfig } from "../src/workspace.js";
+import { comparisonInput } from "./comparison-input-fixture.js";
 import { addSubmodule, breakCheckoutStaging, commitWork, fixGitDates, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, STAGING_FAILURES, submoduleSource } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -339,7 +340,7 @@ it("objects を借りる repo を渡した stage は、worktree を読む前に�
 
   const failure = (() => {
     try {
-      boardWriteTree(workspace.path, git(workspace.path, "rev-parse", "HEAD"), borrowing, use, exclude, new CopyBudget());
+      boardWriteTree(workspace.path, comparisonInput(workspace.path, git(workspace.path, "rev-parse", "HEAD"), { objectsFrom: borrowing, exclude }), use, new CopyBudget());
     } catch (err) {
       return err;
     }

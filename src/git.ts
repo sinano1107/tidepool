@@ -433,6 +433,19 @@ const gitlinkPaths = (lines: string[]) => lines.filter((line) => line.startsWith
  *  —— 無ければ base を持たない。 */
 export type BaseWorktree = { path: string; head: string | undefined };
 
+/** 比較の入力(GLOSSARY.md)のうち、除く path を使わない手が受け取る部分: 比べる worktree とそれぞれの base、base を読む repo `objectsFrom`。 */
+export type ComparisonBases = { worktrees: BaseWorktree[]; objectsFrom: string };
+
+/** ADR 0540 決定1・2: 比較の入力 —— `exclude` は盤面だけの path で、どの worktree にも同じ1組を(その worktree からの相対で)当てる。比べる関数は
+ *  これを読まない: 読みの失敗が checkout の失敗に包まれるので、読み終えた値だけを受け取る。 */
+export type ComparisonInput = ComparisonBases & { exclude: string[] };
+
+/** ADR 0540 決定1: 比べる worktree は値の中の位置で選ぶ —— dir と base の組を呼び手に組ませない。 */
+function comparedWorktree(checkout: string, { worktrees }: ComparisonBases, at: number): { cwd: string; head: string | undefined } {
+  const { path, head } = worktrees[at]!;
+  return { cwd: path === "" ? checkout : join(checkout, path), head };
+}
+
 /** ADR 0511 決定1: `worktree` からの相対の path を checkout からの相対にする —— 書き手と読み手はこの1つを呼ぶ。 */
 const under = (worktree: string, paths: string[]) => paths.map((path) => (worktree ? `${worktree}/${path}` : path));
 
@@ -502,8 +515,10 @@ const untrackedNestedRepos = (view: View) =>
 const nestedRepoCandidates = (view: View, cwd: string, headLines: string[]): string[] =>
   [...untrackedNestedRepos(view), ...trackedNestedRepos(cwd, headLines)].sort();
 
-/** ADR 0494 決定1: 盤面の view で読む `head` の上の、記録が持てない入れ子の repo の候補(`nestedRepoCandidates`)。 */
-export function boardViewNestedRepos(cwd: string, head: string | undefined, objectsFrom: string, deadline?: number): string[] {
+/** ADR 0494 決定1: 盤面の view で読む、`bases` の `worktree` 番目の worktree の base の上の、記録が持てない入れ子の repo の候補
+ *  (`nestedRepoCandidates`、その worktree からの相対)。 */
+export function boardViewNestedRepos(checkout: string, bases: ComparisonBases, deadline?: number, worktree = 0): string[] {
+  const { cwd, head } = comparedWorktree(checkout, bases, worktree);
   return withWorkerTreeGit(cwd, (view) => {
     if (head !== undefined) seedViewIndex(view, head);
     const lines = head === undefined ? [] : view(["ls-tree", "-r", "-z", head]).split("\0");
@@ -514,7 +529,7 @@ export function boardViewNestedRepos(cwd: string, head: string | undefined, obje
       // ADR 0356 決定2: boardWriteTree の同じ列挙の失敗と同じく、盤面が信じない checkout が読めない(worker が直せる)
       throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     }
-  }, objectsFrom, deadline);
+  }, bases.objectsFrom, deadline);
 }
 
 /** ADR 0494 決定1: `ls-tree -r -z` の行の path とその祖先の dir(gitlink は祖先の dir だけ —— gitlink の path は base の submodule)を入れ子の
@@ -684,12 +699,14 @@ function noFreeSpace(dir: string): boolean {
   }
 }
 
-/** ADR 0367 決定1: stage in a temporary board-owned repo, so the tree is judged before it travels. ADR 0494 決定1・3: nested repos (untracked,
- *  and paths of `head`'s tree turned into one) are left out of the stage and handed to `use`, which refuses or keeps them; base gitlinks are left
- *  out but not handed over (the boundary of ADR 0494), and linked worktrees among them are the caller's to tell apart. ADR 0491 決定4: the tree may hold
- *  gitlinks a nested repo in the worktree added —— each caller's `use` judges them while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
- *  untyped Error before the worktree is read —— borrow the named place's objects inside `use`, after the stage. */
-export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string, nested: string[]) => T, exclude: string[], budget: CopyBudget, onCopy?: CopyStep): T {
+/** ADR 0367 決定1: stage the `worktree`-th worktree of `input` in a temporary board-owned repo, so the tree is judged before it travels.
+ *  ADR 0494 決定1・3: nested repos (untracked, and paths of the base's tree turned into one) are left out of the stage and handed to `use`, which
+ *  refuses or keeps them; base gitlinks are left out but not handed over (the boundary of ADR 0494), and linked worktrees among them are the
+ *  caller's to tell apart. ADR 0491 決定4: the tree may hold gitlinks a nested repo in the worktree added —— each caller's `use` judges them while
+ *  that repo is open. ADR 0412 決定2: an `objectsFrom` with `objects/info/alternates` throws an untyped Error before the worktree is read ——
+ *  borrow the named place's objects inside `use`, after the stage. */
+export function boardWriteTree<T>(checkout: string, input: ComparisonInput, use: (tree: string, gitDir: string, nested: string[]) => T, budget: CopyBudget, onCopy?: CopyStep, worktree = 0): T {
+  const { cwd, head } = comparedWorktree(checkout, input, worktree);
   return viewWith(runOnWorkerTree, cwd, (view, gitDir, raw) => {
     let tree: string;
     let nested: string[];
@@ -699,7 +716,7 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       const entriesOf = treeEntries(view);
       // ADR 0494 決定1・3: 外した入れ子の repo は呼び手が取るか拒む —— base の gitlink は外すが数えない
       nested = nestedRepoCandidates(view, cwd, head === undefined ? [] : entriesOf(head));
-      const excluded = [...exclude, ...baseGitlinks(cwd, [{ path: "", head }], entriesOf), ...nested];
+      const excluded = [...input.exclude, ...baseGitlinks(cwd, [{ path: "", head }], entriesOf), ...nested];
       const paths = viewPathspecs(excluded);
       // 入れ子の repo は worker が幾つでも作れる —— argv でなく file で渡す(E2BIG)
       // ADR 0477 決定3: `add` が object にする file を先に見積もる —— `exclude` の分だけ多く数える。seed した index は stat を持たないので、先に
@@ -715,7 +732,7 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       throw stageFailure(cwd, gitDir, cause);
     }
     return use(tree, gitDir, nested);
-  }, objectsFrom, "stage", onCopy);
+  }, input.objectsFrom, "stage", onCopy);
 }
 
 /** ADR 0357 決定1: 1つの `deadline` の中で worker の tree に撃つ runner。`strict` が当たる git は stderr の警告を失敗にする —— check-ignore は
@@ -1161,24 +1178,25 @@ export class WorktreeStatusError extends Error {
   static readonly [FAILURE_FAMILY]: FailureFamily = "checkoutUnreadable";
 }
 
-/** ADR 0356 決定3: a task checkout read only through the board's view — a fresh index from `head`'s tree and `objectsFrom`'s
- *  objects. Nothing runs in the worker's repo, so its real index is not read, and the view excludes nested repos (ADR 0365 決定3): a
- *  submodule counts by its recorded gitlink. */
-export function boardViewStatus(cwd: string, head: string, objectsFrom: string, exclude: string[] = []): WorktreeChange[] {
+/** ADR 0356 決定3: the checkout itself (the first worktree of `input`) read only through the board's view — a fresh index from its base and
+ *  `objectsFrom`'s objects. Nothing runs in the worker's repo, so its real index is not read, and the view excludes nested repos
+ *  (ADR 0365 決定3): a submodule counts by its recorded gitlink. */
+export function boardViewStatus(checkout: string, input: ComparisonInput): WorktreeChange[] {
+  const { cwd, head } = comparedWorktree(checkout, input, 0);
   return withWorkerTreeGit(cwd, (view) => {
-    seedViewIndex(view, head);
+    if (head !== undefined) seedViewIndex(view, head);
     const gitlinks = baseGitlinks(cwd, [{ path: "", head }], treeEntries(view));
     try {
       // ADR 0365 決定3: worktree は gitlink の値を供給しない —— view は base の gitlink と、untracked の列挙が中へ降りない dir(入れ子の repo)を外す。
       // dirty: 外さない gitlink の path が symlink だと、git は中の worktree を調べに行き status ごと落ちる(#3117 の実測、git 2.47)
       const nested = [...gitlinks, ...untrackedNestedRepos(view)];
-      return porcelainChanges(view(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty", "--", ...viewPathspecs([...exclude, ...nested])]));
+      return porcelainChanges(view(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty", "--", ...viewPathspecs([...input.exclude, ...nested])]));
     } catch (cause) {
       if (cause instanceof WorkerTreeGitTimeoutError) throw cause; // ADR 0357 決定3: 上限超過は観測の失敗ではない
       // ADR 0359 決定3: 盤面の記録から index を作る段の失敗と、worker の worktree を観測する段の失敗を分ける
       throw new WorktreeStatusError(cause instanceof Error ? cause.message : String(cause), { cause });
     }
-  }, objectsFrom);
+  }, input.objectsFrom);
 }
 
 /** `git` に stdin を渡したもの(`--stdin` を取る subcommand 用)。 */

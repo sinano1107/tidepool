@@ -12,6 +12,7 @@ import { openAllotmentStop } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { cancelTaskDirectly, checkoutPickup, getTask, pickupTask, registerTask, returnToQueue, type Task, type TaskType } from "../src/tasks.js";
 import {
+  boardRefWriter,
   NamedPlaceSideError,
   RefsMovedError,
   redoSetAside,
@@ -22,7 +23,7 @@ import {
   WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
 import { interceptGit } from "./carried-verification-fixture.js";
-import { beforeRead, commitWork, completeAsEarlierVersion, completedInterviewRoot, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, seedTaskBranch, shimGit } from "./harness.js";
+import { beforeRead, commitWork, completeAsEarlierVersion, completedInterviewRoot, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedTaskBranch, shimGit } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, loseTaskBranch, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -81,6 +82,16 @@ function thenTakenBack(db: Db, release: () => void): void {
 /** Each event kind is read in one step of the release. */
 const failRead = (db: Db, kind: EventKind, failure: Error) => beforeRead(db, kind, () => { throw failure; });
 
+/** Only the first read fails, so a release that took a lower stage instead is not met by the same failure there and does not end the same way. */
+function failFirstRead(db: Db, kind: EventKind, failure: Error): void {
+  let failed = false;
+  beforeRead(db, kind, () => {
+    if (failed) return;
+    failed = true;
+    throw failure;
+  });
+}
+
 /** What the release recorded about the checkout, after the pickup opened it. */
 const checkoutEvents = ({ db, task }: Scene) =>
   listEvents(db, task.id).map(({ payload }) => payload).filter(({ kind }) => kind.startsWith("task_checkout_") && kind !== "task_checkout_opened");
@@ -111,13 +122,13 @@ function expectOwedOrThrown(scene: Scene, kind: EventKind, release: () => void):
   const { db } = scene;
   for (const failure of [NAMED_PLACE, GIT_TOOL]) {
     thenTakenBack(db, () => {
-      failRead(db, kind, failure);
+      failFirstRead(db, kind, failure);
       release();
       expectOwed(scene, failure.message);
     });
   }
   thenTakenBack(db, () => {
-    failRead(db, kind, BUG);
+    failFirstRead(db, kind, BUG);
     expectThrown(scene, BUG, release);
   });
 }
@@ -453,6 +464,15 @@ it.each([new CheckoutUnreadableError("bad origin"), HOST])("a failed set-aside b
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
+// ADR 0540 決定2: the board reads what only it wrote right before it stages, not inside the stage, which would call the checkout unreadable
+it("未 commit の変更だけがある checkout の解放は、運ぶ経路で除く path を読めなければ、取り置きに進まず、名前の場所の側の失敗は workspace の Quarantine になり、型の無い失敗は呼び手へ投げ、どちらも checkout を残す", async () => {
+  const scene = await pickedUp("release-carry-exclusions");
+  const { db, task, place } = scene;
+  writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+
+  expectOwedOrThrown(scene, "worker_spawned", () => releaseWorkspace(db, place, task, NOW));
+});
+
 const headOf = ({ place }: Scene) => git(place.path, "rev-parse", "HEAD");
 const BREAK = "echo 'fatal: the copy is broken' >&2; exit 128";
 /** Shell lines for `interceptGit`: run `then` for a git call with `argument` in the board's copy of the worker's tip, or in a view over it. */
@@ -482,14 +502,7 @@ it.each([
 });
 
 /** The first stage of the release goes over the copy limit once; the set-aside of the worktree has a budget of its own and fits. */
-function overLimitOnce(db: Db): void {
-  let over = true;
-  beforeRead(db, "worker_spawned", () => {
-    if (!over) return;
-    over = false;
-    throw OVER_LIMIT;
-  });
-}
+const overLimitOnce = (db: Db) => failFirstRead(db, "worker_spawned", OVER_LIMIT);
 
 // ADR 0477 決定6
 it.each([["ブランチ外の作業のある", true], ["ブランチ外の作業の無い", false]] as const)("%s未決着の task の写しが上限を超えれば、worktree の取り置きへ下げずに取り分の停止を立て、checkout を残して解放を負ったままにする", async (_, beyond) => {
@@ -504,6 +517,25 @@ it.each([["ブランチ外の作業のある", true], ["ブランチ外の作業
   expect(checkoutEvents(scene)).toEqual([expect.objectContaining({ kind: "task_checkout_over_copy_limit", limit: OVER_LIMIT.limit })]);
   expect(existsSync(join(place.path, ".git"))).toBe(true);
   expect(keptQuestions(db, task.id)).toEqual([]);
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+});
+
+// ADR 0417 決定4, ADR 0540 決定2: the set-aside of the worktree is then the first to read what only the board wrote
+it("他の task の commit を持つ checkout の解放は、除く path を読む前に tip の受け取りで落ち、worktree の取り置きの写しが上限を超えれば、取り分の停止を立てずに盤面が checkout を持つ", async () => {
+  const scene = await pickedUp("release-other-task-over-limit");
+  const { db, named, task, place } = scene;
+  const other = registerTask(db, { type: "work", title: "other", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
+  commitWork(place.path, "other.txt", "the other task's work\n");
+  git(named.path, "fetch", "--quiet", place.path, "HEAD");
+  const ref = `refs/heads/task/${other.id}`;
+  boardRefWriter(db, named, SETUP_REF_WRITE)(ref, headOf(scene), () => git(named.path, "update-ref", ref, "FETCH_HEAD"));
+  overLimitOnce(db);
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(openAllotmentStop(db)).toBeUndefined();
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ exit: "uncarryable", cause: "over_limit" })]);
+  expect(existsSync(place.path)).toBe(true);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
