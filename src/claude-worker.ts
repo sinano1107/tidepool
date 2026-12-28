@@ -1599,7 +1599,7 @@ export const ANSWER_CALL_LIMIT_MS = 300_000;
  *  不成立を人間が読むときの呼び出しの名前。
  *
  *  非ゼロ終了は `stdout` を付けて reject する —— `runClaudeBoardCallJson` がその
- *  stdout の 401 envelope を読んで provider quarantine を撃つ(ADR 0070)。口が答えを
+ *  stdout から認証失敗の証拠を読み(ADR 0542 決定1)、provider quarantine に至る(ADR 0070)。口が答えを
  *  返さなかった(上限・spawn 失敗・容器の前提不成立)ときは stdout 無しで reject する。
  *  `cwd` は盤面自身の cwd が既定で、渡すのは適合試験が用意した neutral cwd で撃つときだけ(ADR 0303 決定4)。 */
 export const execThrough =
@@ -2367,7 +2367,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       // promoted here alongside the worker_exited write so an operator
       // tailing logs still sees a crash, not just the audit record (issue #32)
       if (code !== 0) console.error(`[worker] claude exited with ${signal ?? code}`);
-      // issue #446 / ADR 0097 決定2: the 401 is attributed to the provider this
+      // issue #446 / ADR 0097 決定2: the authentication failure is attributed to the provider this
       // session was spawned to speak (a spawn-time fact), never inferred from
       // the envelope — every provider, the board's own included (ADR 0098 決定6),
       // quarantines only its own agents' pickup.

@@ -132,8 +132,9 @@ export function isRootAssistant(parsed: Record<string, unknown> | null): parsed 
   return parsed?.type === "assistant" && parsed.parent_tool_use_id == null;
 }
 
-/** CLI が API の失敗に合成した root の assistant 行、そうでない行は null。失敗の種類は行の `error` が持つ(ADR 0542 決定1)。 */
-export function readSyntheticFailure(parsed: Record<string, unknown> | null): Record<string, unknown> | null {
+/** CLI が合成した root の assistant 行(`message.model: "<synthetic>"`)、そうでない行は null。行の `error` は、あれば失敗の種類(ADR 0542 決定1)。
+ *  `error` の無い行も返す —— 前の合成の行の種類を後の行が置き換える。 */
+export function readRootSyntheticLine(parsed: Record<string, unknown> | null): Record<string, unknown> | null {
   return isRootAssistant(parsed) && (parsed.message as { model?: unknown } | undefined)?.model === "<synthetic>" ? parsed : null;
 }
 

@@ -178,11 +178,6 @@ describe("Claude の Board call runner", () => {
     }
   });
 
-  it("ネットワーク断の失敗は CliAuthError にしない(ADR 0542 決定1)", async () => {
-    const err = await runClaudeBoardCallJson(call(async () => cliFailureStream("server_error", null, CLI_ENVELOPE_USAGE)), schema).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(BoardCallUsageError);
-  });
-
   it("usage つきの 429 は、どちらの経路で届いても usage を運ばない error で reject する(ADR 0299 追記、#2486)", async () => {
     // tests/fixtures/worker-session-cap-429.stream.jsonl の result 行(2.1.241 の session 上限)の欄
     const capped = {

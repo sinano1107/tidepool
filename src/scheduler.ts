@@ -271,8 +271,8 @@ async function readClaudeUsage(
   const resultText = await worker.checkUsage();
   // `null` is deliberately ambiguous (modal, renderer, marker, auth, …).
   // Preserve fail-closed throttle, and quarantine the provider's authentication
-  // only if a second probe produces the definitive structured 401 evidence
-  // (ADR 0070; the halt is resource-scoped since ADR 0098 決定6).
+  // only if a second probe produces the definitive structured evidence of an
+  // authentication failure (ADR 0070 / ADR 0542 決定1; the halt is resource-scoped since ADR 0098 決定6).
   if (resultText === null && cliAuth) {
     const probe = await tryReadAsync("authProbe", cliAuth);
     if (!probe.ok) console.warn("[cli-auth] usage failure could not be classified", probe.reason);

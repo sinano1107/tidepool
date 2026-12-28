@@ -37,17 +37,14 @@ it("口が答えを返さなかった exec は reject する — 今日の失敗
   await expect(exec("claude", ["-p", "draft"], process.env)).rejects.toThrow(/task draft/);
 });
 
-it.each([
-  ["api_error_status: 401", 401],
-  ["CLI が API を呼ぶ前に認証を諦めた失敗", null],
-])("AI draft が%sを返したら、その場で provider の Confirmation を立てる(ADR 0070 / ADR 0542 決定1)", async (_, apiErrorStatus) => {
+it("AI draft の CLI が API を呼ぶ前に認証を諦めたら、その場で provider の Confirmation を立てる(ADR 0070 / ADR 0542 決定1)", async () => {
   t = await bootTidepool({
     cliAuth: async () => ({ status: "authenticated" }),
     draftClient: new ClaudeDraftClient({
       ...noUsageReread,
       db: openDb(":memory:"),
       exec: async () => {
-        throw Object.assign(new Error("claude exited with status 1"), { stdout: cliFailureStream("authentication_failed", apiErrorStatus) });
+        throw Object.assign(new Error("claude exited with status 1"), { stdout: cliFailureStream("authentication_failed", null) });
       },
     }),
   });

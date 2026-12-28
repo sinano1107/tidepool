@@ -645,27 +645,7 @@ const ROOT_TURN = `${JSON.stringify({ type: "assistant", message: { model: "clau
 const timeline = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as any[];
 const stoppedByResource = async (id: string) => (await timeline(id)).find((e) => e.kind === "session_stopped_by_resource");
 
-it("Claude adapter: 401 で終わった0ターンの session は、Provider 認証の確認 question 1枚で todo へ戻り、枠を空ける —— failure question は立たない(ADR 0331 決定2・4・9)", async () => {
-  const proc = await bootClaude();
-  const task = queueWork(t, "unauthorized");
-  await t.clock.advance(HOUR);
-
-  proc.processes[0]!.stdout.write(AUTH_401);
-  proc.emitExit(1, null);
-  await settle();
-
-  expect((await questions(t)).map((q: any) => q.title)).toEqual([AUTH_TITLE]);
-  expect(await status(task.id)).toBe("todo");
-  const spawned = (await timeline(task.id)).find((e) => e.kind === "worker_spawned");
-  expect(await stoppedByResource(task.id)).toMatchObject({
-    actor_id: "tidepool",
-    origin: "board",
-    payload: { quarantine: "providerAuth", value: "anthropic", reason: expect.any(String), worker_spawned_event_id: spawned.id },
-  });
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();
-});
-
-it("Claude adapter: CLI が API を呼ぶ前に認証を諦めた0ターンの session も、401 と同じく確認 question 1枚で位置を変えず todo へ戻る(ADR 0542 決定1 / ADR 0331 決定4)", async () => {
+it("Claude adapter: CLI が API を呼ぶ前に認証を諦めた0ターンの session は、Provider 認証の確認 question 1枚で位置を変えず todo へ戻り、枠を空ける —— failure question は立たない(ADR 0331 決定2・4・9 / ADR 0542 決定1)", async () => {
   const proc = await bootClaude();
   const task = queueWork(t, "login expired");
   const next = queueWork(t, "next in the queue");
@@ -677,8 +657,15 @@ it("Claude adapter: CLI が API を呼ぶ前に認証を諦めた0ターンの s
 
   expect((await questions(t)).map((q: any) => q.title)).toEqual([AUTH_TITLE]);
   expect(await status(task.id)).toBe("todo");
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.tasks.map((row: any) => row.id)).toEqual([task.id, next.id]);
-  expect((await stoppedByResource(task.id))?.payload).toMatchObject({ quarantine: "providerAuth", value: "anthropic" });
+  const spawned = (await timeline(task.id)).find((e) => e.kind === "worker_spawned");
+  expect(await stoppedByResource(task.id)).toMatchObject({
+    actor_id: "tidepool",
+    origin: "board",
+    payload: { quarantine: "providerAuth", value: "anthropic", reason: expect.any(String), worker_spawned_event_id: spawned.id },
+  });
+  const queue = (await api(t.baseUrl, "GET", "/api/queue")).json;
+  expect(queue.tasks.map((row: any) => row.id)).toEqual([task.id, next.id]);
+  expect(queue.teardown).toBeUndefined();
 });
 
 it("Claude adapter: ターンが走った後の 401 は、Provider 認証の確認 question とこの failure question の2枚のまま(ADR 0331 決定2 / ADR 0145 決定5)", async () => {

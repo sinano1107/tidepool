@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cliAuthCommandThrough, createClaudeLoginExpiryRead } from "../src/claude-cli-auth.js";
 import { CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS, warnClaudeLoginExpiry } from "../src/cli-auth.js";
 import { openDb } from "../src/db.js";
-import { listBoard } from "../src/tasks.js";
+import { getTask, listBoard } from "../src/tasks.js";
 import { specRecordingCall } from "./fakes.js";
-import { api, bootTidepool, type Tidepool } from "./harness.js";
+import { answerQuestionViaWebui, api, bootTidepool, type Tidepool } from "./harness.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const TITLE = "Claude login expires soon";
@@ -88,37 +88,43 @@ it("未回答の警告がある間は、別の期限にも重ねない", () => {
   expect(warnings(db)).toHaveLength(1);
 });
 
+it.each([
+  ["数秒ずれた期限には重ねない", 5_000, 0],
+  ["ちょうど1日後ろの期限には重ねない", DAY, 0],
+  ["ちょうど1日手前の期限には重ねない", -DAY, 0],
+  ["1日を超えて後ろの期限には新しく立つ", DAY + 1, 1],
+  ["1日を超えて手前の期限には新しく立つ", -DAY - 1, 1],
+])("回答済みの警告は、%s(ADR 0542 決定2)", (_, drift, count) => {
+  const db = openDb(":memory:");
+  warnClaudeLoginExpiry(db, inDays(3), NOW);
+  answerQuestionViaWebui(db, getTask(db, warnings(db)[0]!.id)!, ["logged in again"], NOW);
+
+  warnClaudeLoginExpiry(db, new Date(inDays(3).getTime() + drift), NOW);
+
+  expect(warnings(db)).toHaveLength(count);
+});
+
 // ── 盤面の契機(起動時と30分タイマー)─────────────────────────────────────────
 
 const openWarnings = async () => ((await api(t!.baseUrl, "GET", "/api/tasks")).json as any[]).filter((task) => task.title === TITLE);
 
-it("起動時とタイマーで期限を読み、期限ごとに1度だけ警告する —— 回答の後も、数秒ずれた読みにも再起動にも重ねず、新しい期限には立てる", async () => {
-  let expiresAt = new Date(7 * DAY + CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS / 2);
-  const claudeLoginExpiry = async () => expiresAt;
+it("期限が7日を切っていれば起動の時点で警告し、再起動では重ねない", async () => {
+  const claudeLoginExpiry = async () => new Date(DAY);
   t = await bootTidepool({ claudeLoginExpiry });
-  expect(await openWarnings()).toEqual([]);
-
-  await t.clock.advance(CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS);
-  const [first] = await openWarnings();
-  expect((await api(t.baseUrl, "POST", `/api/tasks/${first.id}/answer`, { answers: ["logged in again"] })).status).toBe(200);
-
-  expiresAt = new Date(expiresAt.getTime() + 5_000);
-  await t.clock.advance(CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS);
-  expect(await openWarnings()).toEqual([]);
+  const warned = await openWarnings();
+  expect(warned).toHaveLength(1);
 
   const { dir } = t;
   await t.stopServer();
   t = await bootTidepool({ dir, claudeLoginExpiry });
-  expect(await openWarnings()).toEqual([]);
-
-  expiresAt = new Date(expiresAt.getTime() - 2 * DAY);
-  await t.clock.advance(CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS);
-  expect(await openWarnings()).toHaveLength(1);
+  expect((await openWarnings()).map((task) => task.id)).toEqual([warned[0].id]);
 });
 
-it("期限が7日を切っていれば、起動の時点で警告する", async () => {
-  t = await bootTidepool({ claudeLoginExpiry: async () => new Date(DAY) });
+it("起動の後に7日を切った期限は、30分タイマーの読みで警告する", async () => {
+  t = await bootTidepool({ claudeLoginExpiry: async () => new Date(7 * DAY + CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS / 2) });
+  expect(await openWarnings()).toEqual([]);
 
+  await t.clock.advance(CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS);
   expect(await openWarnings()).toHaveLength(1);
 });
 

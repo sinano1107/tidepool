@@ -11,7 +11,7 @@ import {
   isRootAssistant,
   readInitField,
   readModelSwap,
-  readSyntheticFailure,
+  readRootSyntheticLine,
 } from "./stream-json.js";
 
 type WorkerExitedUsage = WorkerStreamExitFields["usage"];
@@ -217,8 +217,8 @@ interface StreamObservation {
   /** ADR 0097 / ADR 0104 / ADR 0184: observations only — the live caller fires
    *  their consequences (quarantine, cap, row refusal), recovery never does (ADR 0316 決定3). */
   cliAuthFailed: boolean;
-  /** ADR 0542 決定1: the last synthetic line; its `error` is the evidence for a failure without an API status. */
-  syntheticFailure: Record<string, unknown> | null;
+  /** ADR 0542 決定1: the last root synthetic line; its `error`, when present, is the kind of failure. */
+  rootSyntheticLine: Record<string, unknown> | null;
   capInterrupted: boolean;
   refusalCause: RowRefusalCause | null;
   sandboxFailure: string | null;
@@ -291,7 +291,7 @@ function toUsage(result: StreamResultEvent): WorkerExitedUsage {
 export const claudeStreamObservation = ({ commandFloor = false }: { commandFloor?: boolean } = {}): StreamObservation => ({
   lastResult: null,
   cliAuthFailed: false,
-  syntheticFailure: null,
+  rootSyntheticLine: null,
   capInterrupted: false,
   refusalCause: null,
   sandboxFailure: null,
@@ -346,8 +346,8 @@ function allowlistRefusals(observed: StreamObservation): AllowlistRefusals {
 /** 1行の観測はここ1か所(issue #1301)。行は呼び手が1度だけ decode して渡す(see parseStreamLine)。 */
 export function observeClaudeLine(observed: StreamObservation, parsed: Record<string, unknown> | null): void {
   observed.lastResult = readResultEvent(parsed) ?? observed.lastResult;
-  observed.syntheticFailure = readSyntheticFailure(parsed) ?? observed.syntheticFailure;
-  observed.cliAuthFailed ||= isCliAuthFailure(parsed, observed.syntheticFailure?.error);
+  observed.rootSyntheticLine = readRootSyntheticLine(parsed) ?? observed.rootSyntheticLine;
+  observed.cliAuthFailed ||= isCliAuthFailure(parsed, observed.rootSyntheticLine?.error);
   observed.capInterrupted ||= isCapInterruption(parsed);
   observed.refusalCause ??= rowRefusalOf(parsed);
   observed.sandboxFailure ??= readSandboxFailure(observed, parsed);

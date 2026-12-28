@@ -15,7 +15,7 @@ import {
   rowRefusalCause,
 } from "./cli-auth.js";
 import type { ModelSwap } from "./events.js";
-import { collectRefusal, parseStreamLine, readModelSwap, readSyntheticFailure } from "./stream-json.js";
+import { collectRefusal, parseStreamLine, readModelSwap, readRootSyntheticLine } from "./stream-json.js";
 
 /** 答えを取りに行く Board call の system prompt(ADR 0296 決定6)。用途に依らない1つの文面で、用途ごとの指示は
  *  user prompt が持つ。翻訳は ADR 0062 決定3 の自前の文面を `systemPrompt` で渡す。Codex の runner(#2417)も
@@ -114,18 +114,18 @@ type BoardCallStream = ReturnType<typeof readBoardCallStream>;
 export function readBoardCallStream(stdout: unknown) {
   const text = typeof stdout === "string" ? stdout : Buffer.isBuffer(stdout) ? stdout.toString() : "";
   let envelope: Record<string, unknown> | null = null;
-  let syntheticFailure: Record<string, unknown> | null = null;
+  let rootSyntheticLine: Record<string, unknown> | null = null;
   const model_swaps: ModelSwap[] = [];
   const refusals = new Map<unknown, string | null>();
   for (const line of text.split("\n")) {
     const parsed = parseStreamLine(line);
     if (parsed?.type === "result") envelope = parsed;
-    syntheticFailure = readSyntheticFailure(parsed) ?? syntheticFailure;
+    rootSyntheticLine = readRootSyntheticLine(parsed) ?? rootSyntheticLine;
     const swap = readModelSwap(parsed);
     if (swap) model_swaps.push(swap);
     collectRefusal(refusals, parsed);
   }
-  return { envelope, authFailure: cliAuthFailure(envelope, syntheticFailure?.error), model_swaps, refusals: [...refusals.values()] };
+  return { envelope, authFailure: cliAuthFailure(envelope, rootSyntheticLine?.error), model_swaps, refusals: [...refusals.values()] };
 }
 
 /** The answer as the model wrote it. */
