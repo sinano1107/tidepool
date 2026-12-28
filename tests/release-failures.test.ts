@@ -607,18 +607,22 @@ it.each([
   }
 });
 
-it("失われたタスクブランチの解放は、名前の場所の側の失敗では段を下げず、workspace の Quarantine になって解放を負ったままにする(ADR 0485 決定2)", async () => {
+it("失われたタスクブランチの解放は、名前の場所の側の失敗では workspace の Quarantine になり、型の無い失敗は呼び手へ投げ、どちらも段を下げずに解放を負ったままにする(ADR 0485 決定2、ADR 0433 決定2)", async () => {
   const scene = await pickedUp("release-lost-named-place");
   const { db, named, place, task } = scene;
   loseTaskBranch(db, named, scene.task.id, NOW);
 
-  for (const failure of [NAMED_PLACE, GIT_TOOL, BUG]) {
+  for (const failure of [NAMED_PLACE, GIT_TOOL]) {
     thenTakenBack(db, () => {
       failRead(db, "task_checkout_beyond_branch_kept", failure);
       releaseWorkspace(db, place, task, NOW);
       expectOwed(scene, failure.message);
     });
   }
+  thenTakenBack(db, () => {
+    failRead(db, "task_checkout_beyond_branch_kept", BUG);
+    expectThrown(scene, BUG, () => releaseWorkspace(db, place, task, NOW));
+  });
 });
 
 // The release asks whether the named place still has what the board gave the checkout. ADR 0485 決定1: a host failure there is one of the carry's steps

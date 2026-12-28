@@ -738,9 +738,10 @@ it("未決着の解放は tip の写しを片付けられなければ task/<id> 
   });
   onTestFinished(() => { removal.mockImplementation(original); });
 
-  releaseWorkspace(db, place, task, NOW);
+  // 盤面の一時 dir を消せない型の無い失敗は、名前の場所を止めない(ADR 0433 決定2)
+  expect(() => releaseWorkspace(db, place, task, NOW)).toThrow("could not remove the verified tip copy");
 
-  expect(quarantineQuestion(db, "workspace", ws.name)?.purpose).toContain("could not remove the verified tip copy");
+  expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
   expect(git(ws.path, "rev-parse", ref)).toBe(before);
   expect(listEvents(db, task.id).filter(({ kind }) => kind === "ref_written")).toEqual(writes);
   expect(existsSync(place.path)).toBe(true);
