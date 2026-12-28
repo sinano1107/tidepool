@@ -723,6 +723,7 @@ function initializeDb(db: Db): void {
       CHECK (failure IS NOT NULL OR (waiting_issue IS NOT NULL AND blocking_issue IS NOT NULL))
     );
 
+    CREATE INDEX IF NOT EXISTS github_verb_dependencies_call ON github_verb_dependencies (call_id);
     CREATE INDEX IF NOT EXISTS github_dependency_pair ON github_verb_dependencies(waiting_issue, blocking_issue, id);
 
     -- Precedent(前例)の派生索引 — 盤面の記録(events + worker transcript)から

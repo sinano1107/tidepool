@@ -114,9 +114,30 @@ export type WaitedFor = { inherited_from?: { id: string; repo: string; number: n
   | { kind: "issue"; reason: "unreadable"; count: number }
 );
 
-/** task が GitHub の verb で書いた issue かコメントの1件(ADR 0450 決定7)。`id` は呼び出しの記録の id、`number` は作った、またはコメントした
- *  issue の番号。gh の出力が読めなかった書き込みは url(起票なら number も)が null。 */
-export type GitHubWrite = { id: number; task_id: string; repo: string; number: number | null; url: string | null } & ({ kind: "issue"; title: string } | { kind: "comment" });
+/** 呼び出しが触れた依存の edge 1本: `waiting_issue` が `blocking_issue` を待つ。`failure` は盤面が edge を確かめられなかった理由(確かめられれば
+ *  null)で、timeout も含む —— timeout の edge は GitHub に届いていることがある。起票の番号が読めなかったときは、その側が null。 */
+export interface DependencyWrite {
+  waiting_issue: number | null;
+  blocking_issue: number | null;
+  action: "add" | "remove";
+  failure: string | null;
+}
+
+/** `gh_issue_edit` が直した欄1つ。`value` は渡した題か label(本文と、書けなかった label の欄は null)、`failure` は同じ呼び出しの別の欄が
+ *  届いた後にこの欄が書けなかった理由。 */
+export interface IssueEditWrite {
+  field: "title" | "body" | "add_label" | "remove_label";
+  value: string | null;
+  failure: string | null;
+}
+
+/** task の GitHub の verb の書き込みの1呼び出し(ADR 0450 決定7 / ADR 0495 決定6)。`id` は呼び出しの記録の id、`number` は作った・コメントした・
+ *  直した issue の番号。gh の出力が読めなかった書き込みは url(起票なら number も)が null。`edits` と `dependencies` は、空なら無い。 */
+export type GitHubWrite = { id: number; task_id: string; repo: string; number: number | null; url: string | null } & (
+  | { kind: "issue"; title: string; dependencies?: DependencyWrite[] }
+  | { kind: "comment" | "comment_edit" }
+  | { kind: "issue_edit"; edits?: IssueEditWrite[]; dependencies?: DependencyWrite[] }
+);
 
 /** 取り置きの question の注釈(ADR 0485 決定3): この question の checkout を盤面が持つか(`held`)と、盤面が持つ checkout 全部の数と合計の
  *  大きさ(`board`、at_least なら下限)。 */
@@ -353,7 +374,7 @@ export interface WireContract {
     human_stops: Array<{ id: number; reason: string; cause?: Cause; evidence?: string }>;
     /** この task を分解元に持つ根(ADR 0384 決定3)、status は盤面に見えるもの。根の側の分解元は `origin_task_id`。 */
     placed_roots: Array<Pick<QueueTask, "id" | "title" | "status">>;
-    /** この task の全 session が GitHub の verb で書いた issue とコメントを、呼んだ順に。 */
+    /** この task の全 session が GitHub の verb で書いた issue・コメント・編集・依存の edge を、呼んだ順に。 */
     github_writes: GitHubWrite[];
     /** 保存された assignee(編集フォームが読む素の値)。`assignee` は一覧と同じ解決後の値(issue #1208)。 */
     raw_assignee: string | null;

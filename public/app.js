@@ -4941,9 +4941,11 @@ function completionReviewLine(task) {
 }
 const consumedStatus = (status) => status === "in_progress" || status === "done";
 const takesLeaveCiRed = (t) => TidepoolRules.leaveCiRedCarriesMeaning({ type: t.type, parent_id: t.parent_id, examinee: t.interview_root_id != null });
+const GITHUB_WRITE_KIND = { issue: "filed issue", comment: "commented on issue", issue_edit: "edited issue", comment_edit: "edited a comment on issue" };
+const ISSUE_EDIT_FIELD = { title: "title", body: "body", add_label: "add label", remove_label: "remove label" };
 function GitHubWriteLine({ write }) {
   const issue = `${write.repo}#${write.number ?? "?"}`;
-  return /* @__PURE__ */ React.createElement(React.Fragment, null, write.kind === "issue" ? "filed issue" : "commented on issue", " \xB7 ", write.url ? /* @__PURE__ */ React.createElement("a", { href: write.url, target: "_blank", rel: "noreferrer", style: { color: "var(--tide-4)" } }, issue) : issue, write.kind === "issue" && ` ${write.title}`);
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, GITHUB_WRITE_KIND[write.kind], " \xB7 ", write.url ? /* @__PURE__ */ React.createElement("a", { href: write.url, target: "_blank", rel: "noreferrer", style: { color: "var(--tide-4)" } }, issue) : issue, write.kind === "issue" && ` ${write.title}`, "edits" in write && write.edits?.map(({ field, value, failure }, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: i }, /* @__PURE__ */ React.createElement("br", null), ISSUE_EDIT_FIELD[field], value !== null && ` ${value}`, failure !== null && ` \xB7 not confirmed: ${failure}`)), "dependencies" in write && write.dependencies?.map(({ waiting_issue, blocking_issue, action, failure }, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: i }, /* @__PURE__ */ React.createElement("br", null), action, " dependency: #", waiting_issue ?? "?", " waits for #", blocking_issue ?? "?", failure !== null && ` \xB7 not confirmed: ${failure}`)));
 }
 function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop, onClose }) {
   const { Button, IdChip } = window.TidepoolDesignSystem_8a0ead;

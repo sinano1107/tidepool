@@ -285,7 +285,7 @@ _Avoid_: バイパス、ブリッジ(worker が直接届く形を連想させる
 
 ## GitHub verb(GitHub の verb)
 
-worker が GitHub の issue を一覧・閲覧・起票・コメントし、自分の書いたものを直し、issue の依存の edge を足し外す、盤面の verb の組。形は `gh issue` の subcommand を写し、盤面が自分の GitHub 身元で執行する(2026-11-29 の grilling、issue #4045 / ADR 0450)。宛先は task の workspace の宣言 `repo` に固定され、それが無い workspace では面に出ない。書き込みは呼ばれた時点で出て、本文に帰属の段落が付き、task の記録に残る —— task 詳細と後の session に、その task が書いた issue とコメントの一覧が出る。何が面に出るかは GitHub の操作ごとに、agent 定義の要求・外向きの上限・役の上限の交わりで決まり、verb の欄と説明文は開いた操作と編集の段から作られる(issue #4590 / ADR 0495)。盤面に GitHub 身元が無いときと、issue に連動した木の記録の repo が今の宣言と食い違うときは面に出ず、伏せた事実は spawn の記録に残る。worker の subagent が呼べば拒まれる(起票は親の session がする)。伏せた場面で GitHub が要るときの行き先は escalate。失敗の扱いは他の verb と同じ。読みも書き込みも1呼び出しずつ記録に残る。
+worker が GitHub の issue を一覧・閲覧・起票・コメントし、自分の書いたものを直し、issue の依存の edge を足し外す、盤面の verb の組。形は `gh issue` の subcommand を写し、盤面が自分の GitHub 身元で執行する(2026-11-29 の grilling、issue #4045 / ADR 0450)。宛先は task の workspace の宣言 `repo` に固定され、それが無い workspace では面に出ない。書き込みは呼ばれた時点で出て、本文に帰属の段落が付き、task の記録に残る —— task 詳細と後の session に、その task が書いた issue とコメント、直したもの、足した・外した・失敗した edge の一覧が出る。何が面に出るかは GitHub の操作ごとに、agent 定義の要求・外向きの上限・役の上限の交わりで決まり、verb の欄と説明文は開いた操作と編集の段から作られる(issue #4590 / ADR 0495)。盤面に GitHub 身元が無いときと、issue に連動した木の記録の repo が今の宣言と食い違うときは面に出ず、伏せた事実は spawn の記録に残る。worker の subagent が呼べば拒まれる(起票は親の session がする)。伏せた場面で GitHub が要るときの行き先は escalate。失敗の扱いは他の verb と同じ。読みも書き込みも1呼び出しずつ記録に残る。
 
 _Avoid_: GitHub wrapper(上流の MCP を代理する、退けた形の語)
 
