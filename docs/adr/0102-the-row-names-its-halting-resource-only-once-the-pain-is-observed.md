@@ -1,6 +1,6 @@
 # 資源単位の停止を行が名指す形は決め、足すのは痛みが観測されてから
 
-**Status 追記: 決定1 の条件は満たされ(#484 の実測)、決定3・6・7・8・9 は置き換えた —— 理由は1つに絞らず、資源名つきで「待っている相手の一覧」に全部並ぶ。決定4・5・10 は引き継ぐ([ADR 0543](0543-a-row-the-pickup-passes-over-always-says-why-in-one-list-of-what-it-waits-for.md)、2026-12-28、issue #398)。**
+**Status 追記: 決定1 の条件は満たされ(#484 の実測)、決定3・6・7・8・9 は置き換えた —— 理由は1つに絞らず、資源名つきで「待っている相手の一覧」に全部並ぶ。決定2・4・5・10 は引き継ぐ([ADR 0543](0543-a-row-the-pickup-passes-over-always-says-why-in-one-list-of-what-it-waits-for.md)、2026-12-28、issue #398)。**
 
 **Status 追記: 決定1 の「今は足さない」は資源単位の原因のまま。閉じた根に塞がれた行の理由だけは先に足す —— 修理 question が無く、行が唯一の説明の面になる。決定6 の「同じ SQL の式」には揃えない(git を読む原因)([ADR 0413](0413-the-notice-of-a-blocked-root-does-not-count-its-children-and-the-row-and-the-task-say-why-a-child-does-not-run.md) 決定4、2026-11-24、issue #3703)。**
 
