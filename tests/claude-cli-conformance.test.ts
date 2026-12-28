@@ -3,7 +3,7 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_CALL_ONE_TURN_FLAGS } from "../src/claude-board-call-runner.js";
-import { createClaudeModelProbe } from "../src/claude-cli-auth.js";
+import { createClaudeCliAuthCheck, createClaudeLoginExpiryRead, createClaudeModelProbe } from "../src/claude-cli-auth.js";
 import {
   boardCallShotSpec,
   type ClaudeCommandHomeObservation,
@@ -30,7 +30,7 @@ import { skillEnumerationSpec, TOOL_SURFACE_PROBE_SKILLS } from "../src/claude-w
 import { openDb } from "../src/db.js";
 import { LANGUAGE_AND_OUTPUT_STYLE_PINNED } from "../src/sandbox.js";
 import { composeTerminalScreen } from "../src/usage.js";
-import { boardCallStream, CLI_ENVELOPE_USAGE, noUsageReread } from "./fakes.js";
+import { boardCallStream, CLI_ENVELOPE_USAGE, cliFailureStream, noUsageReread } from "./fakes.js";
 import { PI_USAGE_CAPTURE_2_1_221 } from "./fixtures/usage-pi-2.1.221.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -156,6 +156,8 @@ function passingObservations(): ConformanceObservations {
       createClaudeModelProbe(async () => ({ exitCode: 1, stdout: ROW_REFUSAL_ENVELOPE }))(
         "claude-conformance-no-such-model",
       ),
+    loggedOut: createClaudeCliAuthCheck(async () => ({ exitCode: 1, stdout: cliFailureStream("authentication_failed", null) })),
+    loginExpiry: createClaudeLoginExpiryRead(async () => ({ exitCode: 0, stdout: '{"loggedIn":true,"loginExpiresAt":"2027-01-05T01:16:50.000Z"}' })),
     usageScreen: () => composeTerminalScreen(PI_USAGE_CAPTURE_2_1_221, 200, 50),
     draft: () =>
       new ClaudeDraftClient({
@@ -186,6 +188,8 @@ it("面がどれも盤面の読み取り関数で読めれば、全行が合格�
     ["output style", true],
     ["language", true],
     ["unknown model id → row refusal", true],
+    ["no login → authentication failure", true],
+    ["login expiry", true],
     ["usage screen", true],
     ["draft client", true],
     ["translation client", true],
@@ -209,6 +213,16 @@ it("1つの面が崩れたら、その面の行だけが不合格になり試験
 
   expect(rows.filter((row) => !row.pass).map((row) => row.surface)).toEqual(["result line usage"]);
   expect(ok).toBe(false);
+});
+
+/** 認証切れの検知と事前警告が読む、文書に無い欄(ADR 0542 決定1・2)。版上げで消えれば盤面は黙って読めなくなる。 */
+it.each([
+  ["合成の行から種類が消えた", { loggedOut: createClaudeCliAuthCheck(async () => ({ exitCode: 1, stdout: boardCallStream({ is_error: true, api_error_status: null }) })) }, "no login → authentication failure"],
+  ["auth status から期限が消えた", { loginExpiry: createClaudeLoginExpiryRead(async () => ({ exitCode: 0, stdout: '{"loggedIn":true}' })) }, "login expiry"],
+] as const)("%sら、その行だけが不合格になる", async (_, changed, surface) => {
+  const { rows } = await judgeConformance({ ...passingObservations(), ...changed }, () => PI_CAPTURED_AT);
+
+  expect(rows.filter((row) => !row.pass && !row.unmeasured).map((row) => row.surface)).toEqual([surface]);
 });
 
 it("init 行が slash_commands を持たなければ、init line の行が不合格になる(ADR 0501 決定2 の前提)", async () => {
@@ -359,7 +373,7 @@ it("観測が投げても(spawn の失敗)、その面を不合格にして残�
     () => PI_CAPTURED_AT,
   );
 
-  expect(rows).toHaveLength(12 + [...FLOOR_SURFACES, COMMAND_HOME_SURFACE].length * 2 + REVIEW_SURFACES.length + [SUITE_SURFACE].length);
+  expect(rows).toHaveLength(14 + [...FLOOR_SURFACES, COMMAND_HOME_SURFACE].length * 2 + REVIEW_SURFACES.length + [SUITE_SURFACE].length);
   const failed = rows.filter((row) => !row.pass);
   expect(failed.map((row) => row.surface)).toEqual(["usage screen"]);
   expect(failed[0]!.detail).toContain("spawn claude ENOENT");

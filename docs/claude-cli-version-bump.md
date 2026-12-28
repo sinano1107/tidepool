@@ -98,6 +98,13 @@ functions. It prints one row per surface as a Markdown table:
   turns each in the worker's shape and the Board call's shape ask the model to quote any
   response-language instruction. Any answer containing `japanese` fails the row
 - a nonexistent model id read as a row refusal (404)
+- no login (ADR 0542 決定1): the board's authentication probe, run with a disposable `HOME` that holds no
+  login, answers `unauthorized`. The board reads the kind of failure from the `error` field of the CLI's
+  synthetic line, which the CLI does not document. No model is called
+- the login expiry (ADR 0542 決定2): with a made-up login in a disposable `HOME`, `claude auth status` reports
+  `loginExpiresAt`, also undocumented, as a date. No model is called. If either row is 不合格, find where the
+  new version reports the field and change the reader in the same PR as the pin: without it, a dead login
+  stops Claude pickup with no question, or expires with no warning
 - the usage screen read as numbers
 - one draft-client call and one translation-client call
 - the next three rows and the `[work]` floor rows share one haiku turn in the worker's shape: the
