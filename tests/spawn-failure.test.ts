@@ -62,12 +62,8 @@ it("start が同期で投げた瞬間に failure question が立ち、後始末�
   const [question, ...more] = await neverStarted();
   expect(more).toEqual([]);
   expect(question.title).toBe("worker never started for task: never runs");
-  expect(question.question_items[0].options).toEqual(["retry", "abandon"]);
-  expect(question.question_items[0].recommendation).toBe("retry");
-  expect(question.purpose).toContain(task.id);
-  expect(question.purpose).toContain("never ran");
+  // 本文の残り・選択肢・推奨は teardown-runner.test.ts が言う(ADR 0107 決定3)。ここは throw の文が届くことだけ
   expect(question.purpose).toContain("registry went bad after boot");
-  expect(question.purpose).not.toMatch(/time limit|reclaim|bug|environment/i);
   const questionEvents = (await api(t.baseUrl, "GET", `/api/tasks/${question.id}/events`)).json;
   expect(questionEvents.find((e: any) => e.kind === "task_registered").actor_id).toBe("tidepool");
 
@@ -278,7 +274,7 @@ it("pickup の準備が想定外の例外を投げると spawn_failed と failur
 
   const unhandled = await unhandledRejectionsDuring(() => t.clock.advance(HOUR));
 
-  // question の本文は同じ一撃が作るので、1本目のテストが釘付けしている(ADR 0107 決定3)
+  // question の本文は同じ一撃が作るので、teardown-runner.test.ts が釘付けしている(ADR 0107 決定3)
   expect(await neverStarted()).toHaveLength(1);
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
   expect(events.find((e: any) => e.kind === "spawn_failed").payload).toEqual({

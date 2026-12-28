@@ -13,7 +13,7 @@ import { ProcessContainers } from "../src/process-container.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineQuestion, openQuarantineValues, UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
 import { closeSessionFromRecord } from "../src/session-close.js";
 import { Slot } from "../src/slot.js";
-import { completeTask, getTask, listBoard, pickupTask, registerTask, returnToQueue, type Task } from "../src/tasks.js";
+import { completeTask, getTask, listBoard, listChildren, pickupTask, registerTask, returnToQueue, type Task } from "../src/tasks.js";
 import { acceptTeardownQuarantine, acceptUnclosedSession, type FailedTeardownCheck, markTeardown, resumeUnfinishedTeardown, runTeardown, runTeardownSteps, sessionCloseSteps, sessionInTeardown, type TeardownAction, type TeardownDeps, teardownStep, type UnclosedSessionCheck } from "../src/teardown.js";
 import { recordHumanStop, spawnFailureHandler, startWatchdog, transcriptFailureHandler, type Watchdog } from "../src/watchdog.js";
 import type { WorkerExitFacts } from "../src/worker.js";
@@ -365,6 +365,37 @@ it("記録の tx の後の step が投げても落ちた後始末になり、受
   await settle();
   expect(questions(b.db)).toEqual(["worker never started for task: one"]);
   expect(b.slot.currentTaskId).toBeNull();
+});
+
+it.each([
+  ["scheduler が捕まえた start の throw", undefined],
+  ["adapter が観測した失敗", () => {}],
+])("原因の型を持たない spawn の失敗の question は、retry の説明の前に、一過性かどうかを盤面は知らず、原因が残っていれば retry は同じところで落ちると言い、retry を勧める —— %s(ADR 0541 決定1・2)", (_, record) => {
+  const b = board();
+
+  spawnFailureHandler(b.deps, b.containers)(b.task.id, sessionId(b.db, b.task.id), { error_code: "ENOENT", message: "spawn claude ENOENT" }, record);
+
+  const [question] = listChildren(b.db, b.task.id);
+  expect(question!.purpose).toBe(
+    `the worker for task "one" (${b.task.id}) never ran: the board observed this error while starting it (ENOENT):\n\nspawn claude ENOENT\n\n` +
+      "The board does not know whether this failure is transient. If its cause is still there, a retry fails the same way. " +
+      '"retry" picks this task up again at the queue head: a new worker session continues on its existing task branch, with the work in progress kept. ' +
+      '"abandon" cancels this task and its remaining work.',
+  );
+  expect(question!.question_items![0]).toMatchObject({ options: ["retry", "abandon"], recommendation: "retry" });
+});
+
+it("原因の型を持つ spawn の失敗の question は、一過性かどうかに触れず abandon だけを出す(ADR 0541 決定3 / ADR 0360 決定3)", () => {
+  const b = board();
+
+  spawnFailureHandler(b.deps, b.containers)(b.task.id, sessionId(b.db, b.task.id), { error_code: null, message: "the tree cannot be hidden", kind: "unhideable-task-settings" });
+
+  const [question] = listChildren(b.db, b.task.id);
+  expect(question!.purpose).toBe(
+    `the worker for task "one" (${b.task.id}) never ran: the board observed this error while starting it:\n\nthe tree cannot be hidden\n\n` +
+      '"abandon" cancels this task and its remaining work.',
+  );
+  expect(question!.question_items![0]).toMatchObject({ options: ["abandon"], recommendation: "abandon" });
 });
 
 it("直さずに受理すると拒まれ(DomainError)、question は開いたまま枠も握ったまま —— 直してからの受理は通る(ADR 0112 決定3)", async () => {
