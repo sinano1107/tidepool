@@ -6396,7 +6396,7 @@ export function listQueue(
   /** issue 展開の一時的失敗が続く間(ADR 0328 決定7): GitHub を読む task を skipped に見せる。`nextSlotTask` と同じ引数。 */
   excludeGitHubReading = false,
 ): BoardTask[] {
-  // the held row names the question it waits on —— read off the same held set
+  // ADR 0458 決定5 / ADR 0481 決定5: the held row names the question it waits on —— read off the same held set
   const heldByQuestionSql = (column: "question_issue_version" | "question_kept_pickup") =>
     `(SELECT json_object('task_id', q.parent_id, 'question_id', q.id) FROM held_ids h JOIN tasks q ON q.id = h.question_id
          WHERE h.id = tasks.id AND q.${column} IS NOT NULL ORDER BY q.sort_key LIMIT 1)`;
@@ -6410,7 +6410,7 @@ export function listQueue(
       },
     ],
     undefined,
-    // ADR 0458 決定5 / ADR 0481 決定5: a row held by both kinds of question names both
+    // a row held by both kinds of question names both
     `, ${heldByQuestionSql("question_issue_version")} AS awaiting_issue_version, ${heldByQuestionSql("question_kept_pickup")} AS awaiting_kept_work`,
   ) as Array<BoardRow & { awaiting_issue_version: string | null; awaiting_kept_work: string | null }>;
   return rows

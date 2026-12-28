@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
-import { escalateTask, getTask, listChildren, listQueue, raiseKeptWorkQuestion, registerTask, type Task } from "../src/tasks.js";
+import { declarePremiseBreach, escalateTask, getTask, listChildren, listQueue, presentTask, raiseKeptWorkQuestion, redecompose, registerTask, type Task } from "../src/tasks.js";
 import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI } from "./harness.js";
 
 /** 取り置きの question(ADR 0481 決定5)を held で待つ task の、キューの行の理由を domain 層で述べる。 */
@@ -64,4 +64,21 @@ it("ほかの question だけで held の行は、取り置きの question を�
 
   expect(row(child).status).toBe("held");
   expect(row(child)).not.toHaveProperty("awaiting_kept_work");
+});
+
+// ADR 0481 決定5
+it("取り置きの question は、親の再分解で task が cancel されても開いたまま残り、acknowledge だけを受ける", () => {
+  db = openDb(":memory:");
+  const spec = (title: string) => ({ title, purpose: "p", completion_criteria: "c" });
+  const parent = registerTask(db, { type: "work", ...spec("plan") }, NOW, ...HUMAN_WEBUI);
+  const [declarer, keeper] = decomposeTaskViaWorker(db, parent, { reason: "split", children: [spec("breaks"), spec("keeps")] }, "deckhand", NOW);
+  raiseKeptWorkQuestion(db, keeper!, 1, "kept", "the board kept the work", NOW);
+  const question = listChildren(db, keeper!.id).find(({ type }) => type === "question")!;
+  declarePremiseBreach(db, declarer!, "the split is wrong", "deckhand", NOW, "worker");
+
+  redecompose(db, getTask(db, parent.id)!, { reason: "split again", children: [spec("anew")] }, "deckhand", NOW, undefined, undefined, "worker", {});
+
+  expect(getTask(db, keeper!.id)!.status).toBe("cancelled");
+  expect(getTask(db, question.id)!.status).toBe("todo");
+  expect(presentTask(db, getTask(db, question.id)!).question_items).toEqual([expect.objectContaining({ options: ["acknowledge"] })]);
 });

@@ -390,13 +390,13 @@ function mapData(
   const heldReason = (t: WireContract['GET /api/queue']['tasks'][number]) =>
     [t.awaiting_issue_version && 'issue version awaits approval', t.awaiting_kept_work && 'kept work awaits an answer'].filter(Boolean).join(', ') || undefined;
   const queue: QueueScreenTask[] = queueEnvelope.tasks
-    .filter((t) => t.status === 'todo' || t.status === 'blocked' || t.status === 'skipped' || (t.status === 'held' && heldReason(t)))
+    .filter((t) => t.status === 'todo' || t.status === 'blocked' || t.status === 'skipped' || !!heldReason(t))
     .map((t) => ({
       id: t.id, title: liveTitle(t), assignee: t.assignee ?? undefined,
       assigneeIcon: t.assignee ? icons[t.assignee] : undefined, risk: !!t.risk_flag,
       blocked: t.status === 'blocked',
       // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
-      // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question か取り置きの question による held(理由つき)。
+      // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)と依存の待ち(理由つき、ADR 0528 決定8)—— と、issue の版の承認 question か取り置きの question による held(理由つき、ADR 0481 決定5)。
       // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
       skipped: t.status === 'skipped',
       skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : waitingOnText(t.waiting_on),
@@ -1519,11 +1519,11 @@ function App() {
       const { poll_fired } = await api('POST /api/tasks/:id/move', { params: { id }, body: { after: null } });
       markFront(id);
       const fresh = await refresh();
-      // skipped の行は、もう一度押しても走らない —— 行と同じ理由を言う
+      // skipped の行と理由つきの held の行は、もう一度押しても走らない —— 行と同じ理由を言う
       const row = fresh.queue.find((t) => t.id === id);
-      const skipped = row?.skipped ? (row.skipReason ? `skipped · ${row.skipReason}` : 'skipped') : undefined;
-      if (poll_fired) sayPollFired(fresh, skipped ?? id);
-      else say('info', 'moved to front', skipped ?? 'reordered only — press ↑ again to run it now');
+      const waiting = row?.skipped ? (row.skipReason ? `skipped · ${row.skipReason}` : 'skipped') : row?.heldReason && `held · ${row.heldReason}`;
+      if (poll_fired) sayPollFired(fresh, waiting ?? id);
+      else say('info', 'moved to front', waiting ?? 'reordered only — press ↑ again to run it now');
     } catch (err) {
       say('danger', 'move failed', String((err as Error).message || err));
     }
