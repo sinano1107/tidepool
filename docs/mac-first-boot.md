@@ -209,8 +209,8 @@ says so and changes nothing. Run it again with a smaller size, or free some of t
 ## MCP servers on your Mac
 
 Optional. The host relay is a small program on the Mac that starts stdio MCP servers there — ones that need the
-Mac itself, such as Blender's or your own scripts — and gives the board an HTTP address for each. The board does
-not hand these servers' tools to workers yet; this sets up the Mac's side.
+Mac itself, such as Blender's or your own scripts — and gives the board an HTTP address for each. Once a
+server runs, [give its tools to an agent](#give-a-servers-tools-to-an-agent).
 
 With the VM running, on the Mac:
 
@@ -279,6 +279,45 @@ it and says why in its journal. A token file for such a server goes in the VM.
 
 These servers run in the 1 GiB of the VM's memory that is kept for the board itself, so one that needs a lot of memory can
 leave the board too little. Run a heavy server on the Mac.
+
+### Give a server's tools to an agent
+
+Workers never reach a server themselves: the board calls it for them, hands over only the tools you name, and records every
+call. It takes four settings. The first two are files on the registry's `main`, the other two are in the board home.
+
+1. Define the server in `proxied-servers/<name>.yaml`. `operator` is `self` for a server you run and `third_party` for someone
+   else's service. Give each tool the furthest thing it can do — `read`, `external_append`, `external_write` or
+   `workspace_or_host_write`. A tool with nothing after the colon counts as `workspace_or_host_write`.
+
+   ```yaml
+   operator: self
+   tools:
+     get_scene: read
+     save_file: workspace_or_host_write
+   ```
+
+2. Name the tools the agent may use in its `agents/<agent>.md`. There is no wildcard.
+
+   ```yaml
+   mcp:
+     blender:
+       - get_scene
+   ```
+
+3. Put the server's address in `$TIDEPOOL_HOME/proxied-mcp.yaml`, one `name: URL` line per server. From the Mac:
+
+   ```bash
+   limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && echo "blender: http://host.lima.internal:4591/blender" >> "$TIDEPOOL_HOME/proxied-mcp.yaml"'
+   ```
+
+4. Only for a server that is not behind the host relay and asks for a bearer token: put it in
+   `$TIDEPOOL_HOME/proxied-mcp-tokens.yaml`, one `name: token` line per server, and keep that file at mode 600. The board
+   sends the relay its secret by itself.
+
+The board reads these again at every session, with no restart. A session gets a tool only when the agent's authority profile
+allows it too (`outward_ceiling`), and a review gets only `read` and `external_append` tools. The tools of a `third_party` server
+reach no session yet, and neither does a server with no address on this board. If one of the two board files cannot be used, the
+board runs without any of these servers and says why in its journal.
 
 ## Checklist
 

@@ -21,6 +21,7 @@ import {
 } from "./defaults.js";
 import { loadGitHubAuth } from "./github-auth.js";
 import { parseGlossary } from "./glossary.js";
+import { readProxiedEndpoints } from "./proxied-mcp.js";
 import type { VapidConfig } from "./push.js";
 import { startServer } from "./server.js";
 import { buildServerOptions, declaredRegistryMode } from "./server-options.js";
@@ -150,6 +151,7 @@ for (const message of messages) {
 // 時点で盤面の行(実行設定の表、ADR 0110)を読むため、`startServer` の中で開いて
 // いては間に合わない。閉じるのは server の `stop()`。
 const clock = new SystemClock();
+const relayPort = Number(process.env.HOST_RELAY_PORT ?? BOARD_RELAY_PORT);
 const server = await startBoardOnHome(opened, async () => startServer(
   await buildServerOptions({
     port,
@@ -181,6 +183,7 @@ const server = await startBoardOnHome(opened, async () => startServer(
     // the settings surface re-reads this path per request, so a login that
     // happens while the board runs shows up without a restart (ADR 0093 決定5)
     githubTokenFile,
+    proxiedEndpoints: () => readProxiedEndpoints(opened.places, relayPort),
     vapid: vapidConfig(),
     translationClient: translationClientFactory,
     cliAuthExpiresAt: resolveCliAuthExpiry(process.env.TIDEPOOL_CLAUDE_TOKEN_EXPIRES_AT),
@@ -189,4 +192,4 @@ const server = await startBoardOnHome(opened, async () => startServer(
 ), { revision: () => captureBoardRevision(repoRoot, revisionKeepRepo), clock });
 console.log(`tidepool listening on http://127.0.0.1:${server.port}`);
 console.log(`  /mcp listening on http://127.0.0.1:${server.mcpPort}/mcp`);
-startBoardRelay(opened.places, Number(process.env.HOST_RELAY_PORT ?? BOARD_RELAY_PORT));
+startBoardRelay(opened.places, relayPort);

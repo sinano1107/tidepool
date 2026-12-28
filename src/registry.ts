@@ -85,6 +85,9 @@ export interface AgentDefinition {
   /** 使いたい GitHub の操作(ADR 0450 決定4 の要求、単位は ADR 0495 決定2 —— 効くのは外向きの上限・役の上限との交わりだけ)。名前は自由文字列のまま持ち、
    *  `GITHUB_OPERATION_CLASSES` に無い名前は門が拒む(provider と同じ、ADR 0097 決定3)。省略は何も要求しない。 */
   githubOperations?: string[];
+  /** 使いたい代理 MCP の tool(ADR 0327 決定3 の付与): server 名 → tool 名の列。効くのは外向きの上限・役の上限との交わりだけ(ADR 0450 決定4)。
+   *  名前は自由文字列のまま持ち、`*`・予約名・定義の無い server は門が拒む(ADR 0097 決定3)。 */
+  mcp?: Record<string, string[]>;
   systemPrompt: string;
   /** 組み込み agent の印(ADR 0117 決定2)。`parseAgentFile` は決して立てない ——
    *  立てるのは `loadRegistry` が名前の不在を見て synthesize する1箇所だけで、
@@ -165,6 +168,26 @@ export const REVIEWER_AUTHORITY_PROFILE: AuthorityProfile = {
 export const OUTWARD_CEILING_VALUES = ["read", "external_append", "external_write", "workspace_or_host_write"] as const;
 export type OutwardCeiling = (typeof OUTWARD_CEILING_VALUES)[number];
 
+/** 代理サーバの定義(GLOSSARY.md「代理 MCP」、ADR 0327 決定4): registry の `proxied-servers/<name>.yaml`。URL と資格情報は盤面の家にだけ在る。 */
+export interface ProxiedServerDefinition {
+  operator: "self" | "third_party";
+  /** false は単一 tenant(同時に1 task にしか渡さない)。 */
+  shared: boolean;
+  /** 人間が書いた tool の分類。 */
+  tools: Record<string, OutwardCeiling>;
+}
+
+/** 分類を省いた tool の分類(ADR 0327 決定3、fail-closed)。 */
+export const UNCLASSIFIED_TOOL: OutwardCeiling = "workspace_or_host_write";
+
+/** 盤面の Worker MCP の server 名。代理サーバの名前には使えない(ADR 0327 決定4)。 */
+export const WORKER_MCP_SERVER = "tidepool";
+
+/** 代理サーバと tool の名前の字: URL の path・Codex の `-c` の鍵(`.` で切れる)・`mcp__<server>__<tool>` にそのまま入る。
+ *  shortcut: 名前に `.` や `/` を持つ上流の tool は付与できない —— 使いたい上流が現れたら、Codex に渡す名前を写す。 */
+const PROXIED_NAME = /^[A-Za-z0-9_-]+$/;
+const PROXIED_NAME_RULE = 'may hold only letters, digits, "-" and "_"';
+
 /** GitHub の操作 —— worker に与える権限の単位(ADR 0495 決定2)—— の分類(ADR 0450 決定4 —— 盤面のコードが固定する): 一覧・閲覧は `read`、
  *  起票・コメント・依存の追加は `external_append`(ADR 0495 決定4)。agent 定義の `github_operations` が取れる名前もこの鍵。 */
 export const GITHUB_OPERATION_CLASSES = {
@@ -208,6 +231,12 @@ export type MergeDial = (typeof MERGE_DIAL_VALUES)[number];
 export function normalizeProviders(provider: string | readonly string[] | null | undefined): readonly string[] {
   if (!provider) return PROVIDER_VALUES;
   return typeof provider === "string" ? [provider] : provider;
+}
+
+/** `mcp:` の綴りを server 名 → tool 名の列へ畳む。tool を言わないサーバ名は `*` の付与として読み、門に拒ませる(空の列にすると黙って消える)。 */
+function normalizeMcpGrants(mcp: string | string[] | Record<string, string | string[]>): Record<string, string[]> {
+  if (typeof mcp === "string" || Array.isArray(mcp)) return Object.fromEntries([mcp].flat().map((server) => [server, ["*"]]));
+  return Object.fromEntries(Object.entries(mcp).map(([server, tools]) => [server, [tools].flat()]));
 }
 
 /** The local execution harness selected by a canonical Provider route (ADR
@@ -326,7 +355,16 @@ export interface AgentDefinitionCheck {
   injectSkills?: readonly string[];
   unlockSkills?: readonly string[];
   githubOperations?: readonly string[];
+  mcp?: Readonly<Record<string, readonly string[]>>;
   systemPrompt?: string;
+}
+
+/** 代理 MCP の付与1つが成立しない理由(ADR 0327 決定3・7)。上流に在るかは見ない —— 静的な不成立だけ。 */
+export function whyInvalidMcpGrant(server: string, tools: readonly string[], proxiedServers: Readonly<Record<string, unknown>>): string | undefined {
+  if (server === WORKER_MCP_SERVER) return `mcp cannot grant the reserved server name "${server}"`;
+  if (!Object.hasOwn(proxiedServers, server)) return `mcp names the server "${server}", which has no definition in the registry's proxied-servers/`;
+  const tool = tools.find((name) => !PROXIED_NAME.test(name));
+  return tool === undefined ? undefined : `mcp lists tool "${tool}" of server "${server}", but a tool name ${PROXIED_NAME_RULE} — there is no wildcard, so name each tool`;
 }
 
 const isSkillName = (name: string): boolean => !(!name.trim() || name === "." || name === ".." || /[/\\*\x00\r\n]/.test(name) || name.startsWith("@"));
@@ -349,9 +387,14 @@ function assertAllowedSkillReferences(agent: string, { skills = [], injectSkills
 /** 定義が成立しているかの検査(ADR 0097 決定1/3 / ADR 0110 決定1)—— 登録の verb
  *  と pickup 解決が**同じ1つの assertion** を通ることで、2つの門が別々の判定に
  *  ずれることがない。 */
-export function assertValidAgentDefinition(agentName: string, definition: AgentDefinitionCheck): void {
+export function assertValidAgentDefinition(
+  agentName: string,
+  definition: AgentDefinitionCheck,
+  /** registry の代理サーバの定義。渡さなければ、どの付与も定義が無いとして拒む(fail-closed)。 */
+  proxiedServers: Readonly<Record<string, unknown>> = {},
+): void {
   assertAllowedSkillReferences(agentName, definition);
-  const { provider: providers, unknownFields = [], githubOperations = [] } = definition;
+  const { provider: providers, unknownFields = [], githubOperations = [], mcp = {} } = definition;
   // 拒否文は盤面のコードが発する文なので、ADR の引用は文でなくここに置く(ADR 0207)
   // issue #2694 / ADR 0410 決定1: 段も、専用の文を持たずここで拒む
   if (unknownFields.length > 0) {
@@ -367,6 +410,10 @@ export function assertValidAgentDefinition(agentName: string, definition: AgentD
       agentName,
       `unknown GitHub operation "${unknownOperation}" in github_operations (expected any of ${Object.keys(GITHUB_OPERATION_CLASSES).join(" / ")})`,
     );
+  }
+  for (const [server, tools] of Object.entries(mcp)) {
+    const reason = whyInvalidMcpGrant(server, tools, proxiedServers);
+    if (reason !== undefined) throw new InvalidAgentDefinitionError(agentName, reason);
   }
   // ADR 0116 決定1(省略は Provider 全部に展開されるので、空になるのは書かれた空の列だけ —— ADR 0337 決定1)
   if (providers.length === 0) {
@@ -462,6 +509,7 @@ export interface Registry {
   agents: Record<string, AgentDefinition>;
   authority: Record<string, AuthorityProfile>;
   workspaces: Record<string, WorkspaceEntry>;
+  proxiedServers: Record<string, ProxiedServerDefinition>;
   /** 読んだ clone と mode。名前が引けないときに削除の扉の commit を探す先(ADR 0401 決定5)。手で組んだ registry には無い。 */
   source?: Pick<RegistrySource, "dir" | "mode">;
 }
@@ -748,6 +796,8 @@ const agentFrontmatterSchema = z.looseObject({
   unlock_skills: z.array(z.string()).optional(),
   instruction_maintainer: z.boolean().optional(),
   github_operations: z.array(z.string()).optional(),
+  // 列の代わりに書いた値(`mcp: "*"`、`blender: "*"`)も受ける —— ここで倒すと registry 全体が止まる。拒むのは門(ADR 0097 決定3)
+  mcp: z.union([z.string(), z.array(z.string()), z.record(z.string(), z.union([z.string(), z.array(z.string())]))]).optional(),
 });
 
 /** ADR 0020: the branch the board reads the registry from is a code constant,
@@ -901,16 +951,16 @@ export async function checkRegistryAvailability(
 /** The committed registry files at `commit`, path → content, read in a fixed
  *  number of git spawns whatever the file count (issue #983): one `ls-tree`
  *  lists the blobs, one `cat-file --batch` streams them all. Only direct
- *  children of `agents/` (`.md`) and `authority/` (`.yaml`) plus
+ *  children of `agents/` (`.md`), `authority/` and `proxied-servers/` (`.yaml`) plus
  *  `workspaces.yaml` are kept; a missing directory contributes nothing — the
  *  "absent is empty, not an error" shape `readdirSync` had. */
 function readRegistryFiles(dir: string, commit: string): Map<string, string> {
-  const listing = git(dir, "ls-tree", "-r", "-z", commit, "--", "agents", "authority", "workspaces.yaml");
+  const listing = git(dir, "ls-tree", "-r", "-z", commit, "--", "agents", "authority", "proxied-servers", "workspaces.yaml");
   const blobs: { path: string; sha: string }[] = [];
   for (const entry of listing.split("\0")) {
     // `<mode> <type> <sha>\t<path>`
     const match = entry.match(
-      /^\d+ blob ([0-9a-f]+)\t(agents\/[^/]+\.md|authority\/[^/]+\.yaml|workspaces\.yaml)$/,
+      /^\d+ blob ([0-9a-f]+)\t(agents\/[^/]+\.md|(?:authority|proxied-servers)\/[^/]+\.yaml|workspaces\.yaml)$/,
     );
     if (match) blobs.push({ sha: match[1]!, path: match[2]! });
   }
@@ -962,6 +1012,7 @@ function parseAgentFile(name: string, raw: string): AgentDefinition {
     ...(meta.unlock_skills?.length && { unlockSkills: meta.unlock_skills }),
     ...(meta.instruction_maintainer === true && { instructionMaintainer: true as const }),
     ...(meta.github_operations?.length && { githubOperations: meta.github_operations }),
+    ...(meta.mcp !== undefined && { mcp: normalizeMcpGrants(meta.mcp) }),
     systemPrompt: body.trim(),
   };
   assertAllowedSkillReferences(name, definition);
@@ -1026,6 +1077,21 @@ function parseAuthorityFile(name: string, raw: string): AuthorityProfile {
     merge: profile.merge,
     outward_ceiling: profile.outward_ceiling,
   };
+}
+
+const proxiedServerSchema = z.strictObject({
+  operator: z.enum(["self", "third_party"]),
+  shared: z.boolean().default(false),
+  tools: z.record(
+    z.string().regex(PROXIED_NAME, `a tool name ${PROXIED_NAME_RULE}`),
+    z.enum(OUTWARD_CEILING_VALUES).nullable().transform((written) => written ?? UNCLASSIFIED_TOOL),
+  ),
+});
+
+function parseProxiedServerFile(name: string, raw: string): ProxiedServerDefinition {
+  if (!PROXIED_NAME.test(name)) throw new Error(`proxied server "${name}": the name ${PROXIED_NAME_RULE}`);
+  if (name === WORKER_MCP_SERVER) throw new Error(`proxied server "${name}": this name is reserved for the board's own MCP server`);
+  return proxiedServerSchema.parse(parseYaml(raw));
 }
 
 /** The name rule shared by the creation gates and `loadRegistry` (issue
@@ -1164,6 +1230,7 @@ export function loadRegistry(dir: string, mode: RegistryMode, at?: string): Regi
   const files = readRegistryFiles(dir, commit);
   const agents: Record<string, AgentDefinition> = {};
   const authority: Record<string, AuthorityProfile> = {};
+  const proxiedServers: Record<string, ProxiedServerDefinition> = {};
   for (const [path, raw] of files) {
     if (path.startsWith("agents/")) {
       const agent = parseAgentFile(basename(path, ".md"), raw);
@@ -1171,6 +1238,9 @@ export function loadRegistry(dir: string, mode: RegistryMode, at?: string): Regi
     } else if (path.startsWith("authority/")) {
       const profile = parseAuthorityFile(basename(path, ".yaml"), raw);
       authority[profile.name] = profile;
+    } else if (path.startsWith("proxied-servers/")) {
+      const name = basename(path, ".yaml");
+      proxiedServers[name] = parseProxiedServerFile(name, raw);
     }
   }
   // 名前の解決は registry が先、無ければ組み込み(ADR 0117 決定2 の shadowing)。
@@ -1183,5 +1253,5 @@ export function loadRegistry(dir: string, mode: RegistryMode, at?: string): Regi
   if (workspacesYaml === undefined) throw new Error(`workspaces.yaml is missing at ${commit}`);
   const workspaces = workspacesSchema.parse(parseYaml(workspacesYaml));
   assertValidWorkspaces(workspaces);
-  return { commit, agents, authority, workspaces, source: { dir, mode } };
+  return { commit, agents, authority, workspaces, proxiedServers, source: { dir, mode } };
 }

@@ -52,12 +52,17 @@ export function wrapEveryVerb(
   return context.surface === "worker" ? loadEveryToolUpfront(wrapped) : wrapped;
 }
 
-/** The shared per-request Streamable HTTP lifecycle for stateless MCP servers.
+/** 要求の本文の上限。express の既定の 100 KB は、worker が script を引数に書くだけで超える。引数は model が1回の出力で書くので数 MB には届かず、
+ *  8 MB はその全部を通しながら、壊れた client の本文が盤面の memory を食うのを止める。`/mcp` に並ぶ router は先のものが後のものの本文も
+ *  読むので、値を router ごとに変えても効かない。 */
+const BODY_LIMIT = "8mb";
+
+/** The shared per-request Streamable HTTP lifecycle for stateless MCP servers, taking POSTs at `path`.
  *  `buildServer` returning a string refuses the request (initialize included) with that message. */
-export function createStatelessMcpRouter(buildServer: (req: Request) => McpServer | string): Router {
+export function createStatelessMcpRouter(buildServer: (req: Request) => McpServer | string, path = "/"): Router {
   const router = Router();
-  router.use(json());
-  router.post("/", async (req, res) => {
+  router.use(json({ limit: BODY_LIMIT }));
+  router.post(path, async (req, res) => {
     const server = buildServer(req);
     if (typeof server === "string") {
       // 403 にしない: Claude CLI は 403 を受けた server 名を `~/.claude/mcp-needs-auth-cache.json` に記録し、以後その名前の

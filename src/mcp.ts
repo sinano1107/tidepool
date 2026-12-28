@@ -1,5 +1,5 @@
 import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Router } from "express";
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
@@ -62,12 +62,15 @@ import {
 } from "./memory.js";
 import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITION_RULE } from "./meta-review.js";
 import type { ProcessContainers } from "./process-container.js";
+import { callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface } from "./proxied-mcp.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
   type GitHubOperation,
   type Harness,
   isUnresolvableAgentError,
+  ownEntry,
+  type ProxiedServerDefinition,
   type RosterAgent,
 } from "./registry.js";
 import { requiredTextSchema } from "./required-text-schema.js";
@@ -278,6 +281,10 @@ export interface McpDeps {
   taskExecutionCandidates?: TaskExecutionCandidates;
   /** ADR 0331 決定8: 開いている Worker MCP の probe の id(`?probe=`)。Absent → probe の扉は閉じている。 */
   probeIds?: ReadonlySet<string>;
+  /** registry の代理サーバの定義(ADR 0327 決定4)。Absent → registry の無い盤面で、代理の扉は何も出さない。 */
+  proxiedServers?: () => Record<string, ProxiedServerDefinition>;
+  /** この盤面の上流の URL と資格情報(ADR 0327 決定4)。呼ぶたびに読み直す。Absent → どのサーバも未設定。 */
+  proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
 }
 
 type ActorDeps = Pick<McpDeps, "defaultAgentName" | "auditorName" | "interviewerName">;
@@ -440,20 +447,28 @@ function resolveAttributedTask(
   return { task };
 }
 
-/** The shape every agent verb shares: resolve attribution, run the domain verb, hand a DomainError back as a tool error. ADR 0442 決定3・4:
- *  every other throw is a failure the agent cannot fix, and this is the one place that reclaims the session for it — after any transaction of
- *  the verb has rolled back, once per session, with a failure question naming the verb `name`. */
-export async function runVerb<R>(
+/** The shape every Worker MCP verb shares: `runAttributed` around the domain verb, whose return value becomes the tool result. */
+export const runVerb = <R>(
   deps: McpDeps,
   attributedTaskId: string | null,
   name: string,
   verb: (task: Task) => Unstored<R> | Promise<Unstored<R>>,
-) {
+) => runAttributed(deps, attributedTaskId, name, async (task) => toolResult<unknown>(await verb(task)));
+
+/** Resolve attribution, run `respond`, hand a DomainError back as a tool error. ADR 0442 決定3・4: every other throw is a failure the agent
+ *  cannot fix, and this is the one place that reclaims the session for it — after any transaction of the call has rolled back, once per
+ *  session, with a failure question naming the call `name`. `respond` builds the tool result itself: the proxied MCP returns the upstream's. */
+async function runAttributed(
+  deps: McpDeps,
+  attributedTaskId: string | null,
+  name: string,
+  respond: (task: Task) => Promise<CallToolResult>,
+): Promise<CallToolResult> {
   const resolved = resolveAttributedTask(deps, attributedTaskId);
   if ("error" in resolved) return toolError(resolved.error);
   const sessionId = deps.slot.currentSessionId!;
   try {
-    return toolResult<unknown>(await verb(resolved.task));
+    return await respond(resolved.task);
   } catch (err) {
     return toolError((err instanceof DomainError ? err : reclaimUnfixable(deps, resolved.task, sessionId, name, err)).message);
   }
@@ -507,7 +522,7 @@ function forceReclaimOnWorkerTreeTimeout(deps: McpDeps, task: Task, workspace: R
 }
 
 /** ADR 0424 決定2・3: agent に直せない失敗は拒まず、盤面が見た失敗の文を載せた failure question を登録して session を回収する。呼ぶのは
- *  `runVerb` の1か所(ADR 0442 決定3)。資源の停止は登録しない —— 観測者は後始末で、解放する場所も後始末が自分で解く(ADR 0363 決定2)。
+ *  `runAttributed` の1か所(ADR 0442 決定3)。資源の停止は登録しない —— 観測者は後始末で、解放する場所も後始末が自分で解く(ADR 0363 決定2)。
  *  ADR 0477 決定3・6: 写しの上限超過だけは task の失敗でなく session の取り分の当たり —— 盤面の帳簿に載せて回収し、停止は exit の決定が立てる。 */
 function reclaimUnfixable(deps: McpDeps, task: Task, sessionId: number, verb: string, err: unknown): DomainError {
   if (err instanceof CopyOverLimitError && deps.containers) {
@@ -2475,4 +2490,43 @@ function probeServer(): McpServer {
   const server = new McpServer({ name: "tidepool", version: "0.0.0" }, { capabilities: { tools: {} } });
   server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [] }));
   return server;
+}
+
+/** この task の面に出る代理サーバ `server` の付与(無ければ undefined)。材料は呼ぶたびに読み直す(GitHub の verb と同じ床)。 */
+function proxiedGrant(deps: McpDeps, task: Task, server: string, endpoints: Record<string, ProxiedEndpoint>, profile: AuthorityProfile | undefined): ProxiedGrant | undefined {
+  const requested = deps.agentAdmin?.list?.().find((agent) => agent.name === attributedActorId(deps, task))?.mcp;
+  return proxiedMcpSurface(deps.db, task, { requested, profile, servers: deps.proxiedServers?.() ?? {}, endpoints }).find((grant) => grant.server === server);
+}
+
+/** 代理 MCP の扉(ADR 0327): `/<server>?task=<id>`。`tools/list` は上流の列を付与で絞り、`tools/call` は照合 → 記録 → 転送。帰属の門は
+ *  Worker MCP と同じ。 */
+export function createProxiedMcpRouter(deps: McpDeps): Router {
+  return createStatelessMcpRouter((req) => {
+    const name = String(req.params.server);
+    const taskId = typeof req.query.task === "string" ? req.query.task : null;
+    const server = new McpServer({ name, version: "0.0.0" }, { capabilities: { tools: {} } });
+    server.server.setRequestHandler(ListToolsRequestSchema, async (_request, { signal }) => {
+      const resolved = resolveAttributedTask(deps, taskId);
+      if ("error" in resolved) return { tools: [] };
+      const endpoints = deps.proxiedEndpoints?.() ?? {};
+      const grant = proxiedGrant(deps, resolved.task, name, endpoints, attributedProfile(deps, resolved.task));
+      if (!grant) return { tools: [] };
+      return { tools: (await listUpstreamTools(ownEntry(endpoints, name)!, signal)).filter((tool) => grant.tools.includes(tool.name)) };
+    });
+    server.server.setRequestHandler(CallToolRequestSchema, ({ params }, { signal }) =>
+      runAttributed(deps, taskId, `mcp__${name}__${params.name}`, async (task) => {
+        const endpoints = deps.proxiedEndpoints?.() ?? {};
+        const grant = proxiedGrant(deps, task, name, endpoints, attributedProfileOrQuarantine(deps, task));
+        if (!grant?.tools.includes(params.name)) throw new DomainError(`the tool ${JSON.stringify(params.name)} of the MCP server ${JSON.stringify(name)} is not granted to this session`);
+        return callUpstreamTool(
+          deps.db,
+          { taskId: task.id, sessionId: deps.slot.currentSessionId!, server: name, tool: params.name, args: params.arguments ?? {} },
+          ownEntry(endpoints, name)!,
+          deps.clock,
+          signal,
+        );
+      }),
+    );
+    return server;
+  }, "/:server");
 }
