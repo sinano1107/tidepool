@@ -1983,7 +1983,7 @@ export function completeTask(
 }
 
 /** ADR 0374 決定10 / ADR 0453 決定2: 人間の完了は ref を書く前に、門が止める worker は承認を問う前に、書く記録を確定する。 */
-export function assertCompletable(db: Db, task: Task, input: CompletionInput = {}, fields: readonly TreeContextDeclaration[] = TREE_CONTEXT_FIELDS): CompletionRecords {
+export function assertCompletable(db: Db, task: Task, input: CompletionInput = {}, fields: readonly TreeContextDeclaration[]): CompletionRecords {
   // ADR 0253 決定5: Interview の root は扉を問わず採点完了でだけ終わる —— 子0のまま完了する経路もここで閉じる
   if (interviewTargets(db, task.id) !== null) {
     throw new DomainError(

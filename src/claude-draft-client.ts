@@ -3,7 +3,7 @@ import type { BoardCallAnswer } from "./board-call-usage.js";
 import { definitionsOf } from "./board-terms.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
-import { type CompletionInput, TREE_CONTEXT_FIELDS, type TreeContextDeclaration } from "./completion-records.js";
+import type { CompletionInput, TreeContextDeclaration } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { ChildDraftContext, DraftClient, IssueInspection, TaskDraft } from "./draft.js";
 import { boardDefaultTier } from "./execution-setting.js";
@@ -193,7 +193,7 @@ export class ClaudeDraftClient implements DraftClient {
     return (await this.run(buildPrompt(dump, language, this.candidates, context), taskDraftSchema)) as BoardCallAnswer<TaskDraft>;
   }
 
-  async draftCompletion(dump: string, language: string, fields: readonly TreeContextDeclaration[] = TREE_CONTEXT_FIELDS): Promise<BoardCallAnswer<CompletionInput>> {
+  async draftCompletion(dump: string, language: string, fields: readonly TreeContextDeclaration[]): Promise<BoardCallAnswer<CompletionInput>> {
     return this.run(buildCompletionPrompt(dump, language, fields), completionDraftSchema(fields));
   }
 

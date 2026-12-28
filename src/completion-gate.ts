@@ -15,7 +15,7 @@ export type RecordCompletion = (input: CompletionInput, at: Date) => Pick<Task, 
 /** worker の完了の門(ADR 0539 決定2)。`acceptWorkerTip` が判じて `task/<id>` に書いた tip について、完了してよいかを続けて判じる。worker に直せる
  *  当たりは DomainError で拒み、ほかの失敗はそのまま投げる —— 拒否か回収かは呼び手が分ける(ADR 0424)。`maintainers` は指示の file に当たりが
  *  あるときだけ呼ぶ(ADR 0448 決定3)—— 当たらない完了を registry の読みの失敗で回収しない。呼ぶのは記録の transaction の外 —— 読みの失敗は
- *  session を回収するので、中で呼ぶと回収の書き込みが巻き戻る(ADR 0424 決定2)。`fields` は spawn の時点の宣言(ADR 0453 決定4)、省略は既定。 */
+ *  session を回収するので、中で呼ぶと回収の書き込みが巻き戻る(ADR 0424 決定2)。`fields` は spawn の時点の宣言(ADR 0453 決定4)。 */
 export function gateWorkerCompletion(
   db: Db,
   place: TaskCheckoutPlace,
@@ -23,7 +23,7 @@ export function gateWorkerCompletion(
   agent: string,
   now: () => Date,
   maintainers: () => ReadonlySet<string>,
-  fields?: readonly TreeContextDeclaration[],
+  fields: readonly TreeContextDeclaration[],
 ): RecordCompletion {
   const { namedPlace } = place;
   const { tip, forkSource, judged, uncommitted } = acceptWorkerTip(db, place, task.id, now(), "completion_gate");
