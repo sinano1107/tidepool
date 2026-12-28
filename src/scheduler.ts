@@ -433,7 +433,7 @@ export function startScheduler(deps: {
   containment?: ContainmentCheck;
   /** ADR 0347 決定3: まだ空を観測できていない容器を名乗る一句。停止の列挙の外で pickup を待たせる。 */
   pendingReclaim?: () => string | undefined;
-  /** 再起動を越えて残った後始末を見て、撃てるなら再開する(ADR 0254 決定2)。返すのは pickup を待たせる理由、残りが無ければ undefined。 */
+  /** 再起動を越えて残った後始末を見て、撃てるなら再開し、前提検査が落ちるなら盤面全体の Containment question を立てる(Harness Containment question が開いていれば立てない、ADR 0254 決定2)。返すのは pickup を待たせる理由、残りが無ければ undefined。 */
   resumeOwedTeardown?: () => string | undefined;
   /** ADR 0052: refreshes remote main only when a pickup candidate exists. */
   registryAvailability?: RegistryAvailabilityCheck;

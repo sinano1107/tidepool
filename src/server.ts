@@ -746,7 +746,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
         // 開いている落ちた後始末・閉じ切らなかった session の question は、受理が撃ち直す(ADR 0112 決定4 / ADR 0344 決定4)
         if (!sessionHaltOpen(db, owed.taskId)) watchdog?.resumeTeardown();
       } else if (openQuarantineValues(db, "harnessContainment").length === 0) {
-        // Harness Containment の回答は同じ前提検査を読み直すので、開いていれば重ねない
+        // Harness Containment の回答は同じ前提検査を読み直すので、開いていれば重ねない(ADR 0254 決定2)
         quarantineContainment(db, preflight.reason, options.clock.now());
       }
       return `task ${owed.taskId} still has a teardown to finish from before the restart`;

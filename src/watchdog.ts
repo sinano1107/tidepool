@@ -451,7 +451,7 @@ export function startWatchdog(deps: {
   pollNow: () => void;
   /** Absent → receive exits and classify them, without time-based watchdog ticks. */
   config?: WatchdogConfig;
-  /** 前の盤面が閉じ切らなかった session を閉じる復旧(ADR 0315 決定1)。受理の門で後始末の復旧より先に走る。 */
+  /** 前の盤面が閉じ切らなかった session を閉じる復旧(ADR 0315 決定1)。起動の後に走るときは、後始末の再開(pickup の門と受理の門)より先に走る。 */
   closeLeftOpenSessions?: () => void;
 }): Watchdog {
   const { db, clock, slot, worker, containers, workspace, resolveWorkspace } = deps;

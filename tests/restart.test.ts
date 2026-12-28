@@ -126,6 +126,20 @@ it("前提検査が戻ってから Harness Containment question への確認回�
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();
 });
 
+it("Harness 封じ込めを持たない盤面では、前提検査が戻った後の poll が、Containment question を開いたまま再起動中断の tree rule を走らせる(ADR 0254 決定2)", async () => {
+  const { ws, task, runtime } = await interruptedThenBootWithFailedPreflight();
+  queueWork(t, "waits for the confirmation");
+  await vi.waitFor(async () => expect(await servedQuarantineQuestion(t, "containment", null)).toBeDefined());
+
+  runtime.scriptPreflight(); // 修理済み
+  await t.clock.advance(HOUR);
+  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined());
+
+  expect(git(ws.path, "show", `task/${task.id}:wip.txt`)).toBe("unfinished work");
+  expect(await servedQuarantineQuestion(t, "containment", null)).toBeDefined();
+  expect(t.worker.started).toEqual([]);
+});
+
 // `harnessContainment` を持たない盤面は Containment question の修理を検査できず、回答を拒む ——
 // そこで tree rule を走らせるのは、前提検査の通った poll か次の起動の復旧である。ここは後者
 it("Harness 封じ込めを持たない盤面では、前提検査の通る次の起動が再起動中断の tree rule を走らせ、failure question は2枚目を立てない(issue #1936)", async () => {
