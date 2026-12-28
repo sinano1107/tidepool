@@ -277,15 +277,14 @@ function codexVersionMismatch(observed: string | null, pinned = CODEX_APP_SERVER
   return observed === pinned ? null : `expected ${pinned}, observed ${observed ?? "unavailable"}`;
 }
 
-/** Board call の口の門が使う版の照合(ADR 0186 決定3)。 */
+/** Board call の口の門が使う版の照合(ADR 0186 決定3)。版を読めなければ、観測不能か不成立かもここが答える(ADR 0537 決定8 と追記 #5522)。 */
 export async function checkCodexCliVersion(readVersion: () => Promise<string>): Promise<ContainmentCapability> {
   const read = versionAnswer("codex --version", await tryReadAsync("harnessCliVersion", readVersion));
   if (!read.ok) {
-    return {
-      available: false,
-      ...(read.reason instanceof NoAnswerError && { unobservable: true as const }),
-      reason: `the board could not read this host's Codex CLI version: ${String(read.reason)}`,
-    };
+    const unread = "the board could not read this host's Codex CLI version";
+    return read.reason instanceof NoAnswerError
+      ? { available: false, unobservable: true, reason: `${unread}: ${read.reason.message}` }
+      : { available: false, reason: `${unread}: ${String(read.reason)}` };
   }
   const mismatch = codexVersionMismatch(read.value);
   return mismatch === null ? { available: true } : { available: false, reason: mismatch };

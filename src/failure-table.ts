@@ -1276,8 +1276,9 @@ const WORKER_PREPARATION_READS = {
   checkoutFiles: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The Moonshot API key. The read throws nothing but the missing key's type, so no board bug is in the row. */
   moonshotKey: untypedOnly({ kind: "decided", adr: "0331 決定5" }),
-  /** The version of the host's Claude CLI. Which unreadable ones are unobservable, not a breach, the caller tells by structure (ADR 0537 決定2); so do
-   *  the callers of `codexCapability`, `harnessCliVersion` and `humanSurfaceProbe`. */
+  /** The version of the host's Claude CLI. Which unreadable ones are unobservable, not a breach, `versionAnswer` tells by structure (ADR 0537's 追記 of
+   *  #5522), for the Codex CLI's version too; a version check that itself throws before a Board call (`harnessCliVersion`) is always a breach. The
+   *  callers of `codexCapability` and `humanSurfaceProbe` tell the rest of theirs by ADR 0537 決定2. */
   claudeCliVersion: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The Codex containment preflight. `NoAnswerError` has no family, so it is counted here and not rethrown. */
   codexCapability: untypedOnly({ kind: "copied", issue: 5078 }),

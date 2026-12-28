@@ -8,14 +8,14 @@ import type { ReadResult } from "./unattended-failure.js";
 export class NoAnswerError extends Error {}
 
 /** `execFile` の失敗が timeout か signal での終了か。exit code での終了と ENOENT は、`killed` も `signal` も立てない。 */
-export function endedWithoutAnswer(error: unknown): boolean {
+function endedWithoutAnswer(error: unknown): boolean {
   const { killed, signal } = (error ?? {}) as { killed?: boolean; signal?: string | null };
   return killed === true || typeof signal === "string";
 }
 
 /** CLI の版の読みの失敗が観測不能なら、何が起きたか。不成立なら null。版の読みだけは不成立の側を名指す(ADR 0537 追記 #5522): ENOENT(入っていない)と、
  *  盤面のバグ(`code` の無い例外と node 自身の `ERR_*`)。数の `code` は exit code、文字列の `code` は errno の名前とは限らない。 */
-export function versionUnread(error: unknown): string | null {
+function versionUnread(error: unknown): string | null {
   if (endedWithoutAnswer(error)) return "was ended before it answered";
   const { code } = (error ?? {}) as { code?: unknown };
   if (typeof code === "number") return `exited ${code}`;

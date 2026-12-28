@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { type BoardCallSpec, createBoardCalls, type PtyBoardCallSpec, readOutput } from "../src/board-call.js";
 import { claudeBoardCallSpec } from "../src/claude-board-call-spec.js";
 import { checkClaudeCliVersion, execThrough } from "../src/claude-worker.js";
+import { checkCodexCliVersion } from "../src/codex-app-server.js";
 import { type ContainmentCapability, quarantineContainment } from "../src/containment.js";
 import { openDb } from "../src/db.js";
 import { GitToolError, git } from "../src/git.js";
@@ -123,7 +124,7 @@ it("版の検査が投げたら、不一致として断る", async () => {
   expect(t.mismatches[0]![1]).toContain("ENOENT");
 });
 
-/** 版の読みが順に `answers` で答える口。関数は投げる読み。 */
+/** 版の照合が順に `answers` で答える口。関数は撃たれたときに答えるか投げる。 */
 function versionReads(...answers: Array<ContainmentCapability | (() => never | Promise<ContainmentCapability>)>) {
   const t = setup();
   const said = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -149,22 +150,18 @@ function versionReads(...answers: Array<ContainmentCapability | (() => never | P
   });
   return { ...t, calls, checkCliVersion, said, refusedAsUnobservable };
 }
-const NO_ANSWER = { available: false, unobservable: true, reason: "`claude --version` was ended before it answered" } as const;
-/** `execFile` が timeout で返す失敗の形(実物の形は tool-surface-containment.test.ts)。Codex の版の検査は投げて届く。 */
-const timedOut = (): never => {
-  throw Object.assign(new Error("Command failed: codex --version"), { killed: true, signal: "SIGTERM", code: null });
-};
-/** `execFile` が 0 以外の exit で返す失敗の形。 */
-const exitedNonZero = (): never => {
-  throw Object.assign(new Error("Command failed: codex --version"), { killed: false, signal: null, code: 1 });
-};
+/** `execFile` の失敗の形(実物の形は unobserved.test.ts)を読んだ、本物の照合の答え。 */
+const codexFailing = (shape: object) => () => checkCodexCliVersion(() => Promise.reject(Object.assign(new Error("Command failed: codex --version"), shape)));
 /** `claude --version` が正常に終わって何も出力しなかったときの、本物の照合の答え(#5522)。 */
 const printedNothing = () => checkClaudeCliVersion(async () => "");
+/** 照合が答えずに投げた。口は形を読み直さない —— timeout の形でも不成立のまま。 */
+const checkThrew = (): never => {
+  throw Object.assign(new Error("the version check is broken"), { killed: true, signal: "SIGTERM", code: null });
+};
 
 it.each([
-  ["観測不能と答えた", NO_ANSWER, NO_ANSWER.reason],
-  ["timeout で投げた", timedOut, "Command failed: codex --version"],
-  ["0 以外の exit で投げた", exitedNonZero, "Command failed: codex --version"],
+  ["timeout だった", codexFailing({ killed: true, signal: "SIGTERM", code: null }), "was ended before it answered"],
+  ["0 以外の exit だった", codexFailing({ killed: false, signal: null, code: 1 }), "exited 1"],
   ["空だった", printedNothing, "printed nothing"],
 ] as const)("版の読みが1回目だけ%sなら、撃ち直して呼び出しを通し、1回目の理由を log に残す(ADR 0537 決定8)", async (_, first, reason) => {
   const t = versionReads(first, { available: true });
@@ -180,10 +177,9 @@ it.each([
 });
 
 it.each([
-  ["2回とも答えなければ、2回で諦めて観測不能として", [timedOut, timedOut], 2, true],
   ["2回とも空なら、2回で諦めて観測不能として", [printedNothing, printedNothing], 2, true],
   ["版が一致しなければ、撃ち直さずに", [DRIFTED], 1, false],
-  ["名指していない失敗で投げたら、撃ち直さずに", [() => { throw new Error("spawn codex ENOENT"); }], 1, false],
+  ["照合ごと投げたら、撃ち直さずに", [checkThrew], 1, false],
 ] as const)("版の読みが%s断り、観測不能だったかを添えて盤面へ1度だけ渡す(ADR 0537 決定3・8)", async (_, answers, reads, unobservable) => {
   const t = versionReads(...answers);
 

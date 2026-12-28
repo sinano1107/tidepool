@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
@@ -770,30 +769,22 @@ it("Codex の版の照合は trim した `codex --version` と CODEX_APP_SERVER_
   expect((await checkCodexCliVersion(async () => `${CODEX_APP_SERVER_VERSION}-beta`)).available).toBe(false);
 });
 
-// 失敗の形は実物の execFile に作らせる(Claude の照合は tool-surface-containment.test.ts)
-const run = async (command: string, args: string[], options = {}) => (await promisify(execFile)(command, args, options)).stdout;
+// どの終わり方がどちらに数えられるかの表は unobserved.test.ts
+const run = async (command: string, args: string[]) => (await promisify(execFile)(command, args)).stdout;
 
 it.each([
-  ["timeout", () => run("sleep", ["5"], { timeout: 20 }), /was ended before it answered/],
-  ["signal での終了", () => run(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"]), /was ended before it answered/],
-  ["正常に終わって出力が空", () => run(process.execPath, ["-e", ""]), /exited normally and printed nothing/],
-  ["正常に終わって空白だけの出力", () => run(process.execPath, ["-e", "console.log(' ')"]), /exited normally and printed nothing/],
-  ["0 以外の exit", () => run(process.execPath, ["-e", "console.error('boom'); process.exit(3)"]), /exited 3: .*boom/s],
-  ["実行できない file の起動(EACCES)", () => run(fileURLToPath(import.meta.url), ["--version"]), /could not be started \(EACCES\)/],
-  ["起動の失敗(EMFILE)", () => Promise.reject(Object.assign(new Error("spawn codex EMFILE"), { code: "EMFILE" })), /could not be started \(EMFILE\)/],
+  ["空", async () => "", "exited normally and printed nothing"],
+  ["0 以外の exit", () => run(process.execPath, ["-e", "process.exit(3)"]), "exited 3"],
 ])("`codex --version` の読みが %s なら観測不能 — 理由は何が起きたかを言う(ADR 0537 追記 #5522)", async (_, read, happened) => {
-  const result = await checkCodexCliVersion(read);
-  expect(result).toEqual({ available: false, unobservable: true, reason: expect.stringMatching(happened) });
-  expect(result.available === false && result.reason).toContain("`codex --version`");
+  expect(await checkCodexCliVersion(read)).toEqual({
+    available: false,
+    unobservable: true,
+    reason: expect.stringContaining(`could not read this host's Codex CLI version: \`codex --version\` ${happened}`),
+  });
 });
 
-it.each([
-  ["版でない出力", async () => "Welcome to Codex!\n", "Welcome to Codex!"],
-  ["起動の失敗(ENOENT)", () => run("tidepool-no-such-binary", ["--version"]), "ENOENT"],
-  ["`code` の無い例外", () => Promise.reject(new Error("timed out: SIGTERM")), "timed out: SIGTERM"],
-  ["node 自身の例外(ERR_OUT_OF_RANGE)", () => run("sleep", ["0"], { timeout: -1 }), "out of range"],
-])("`codex --version` の読みが %s なら観測不能ではなく不成立(ADR 0537 追記 #5522)", async (_, read, cause) => {
-  expect(await checkCodexCliVersion(read)).toEqual({ available: false, reason: expect.stringContaining(cause) });
+it("`codex --version` の CLI が入っていなければ(ENOENT)観測不能ではなく不成立(ADR 0537 追記 #5522)", async () => {
+  expect(await checkCodexCliVersion(() => run("tidepool-no-such-binary", ["--version"]))).toEqual({ available: false, reason: expect.stringContaining("ENOENT") });
 });
 
 /** 呼び出しごとに版と schema 生成のふるまいを切り替え、互換性検査の再実行を数える fake。 */
