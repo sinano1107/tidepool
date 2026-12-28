@@ -88,8 +88,9 @@ jobs:
           set -euo pipefail
           run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$BEFORE&event=pull_request&status=success" --jq '.workflow_runs[0].id // empty')
           if [ -z "$run" ]; then echo "no successful pull request run for $BEFORE: run everything"; exit 0; fi
+          # job のログは色の escape を含み、gh は印を付けないと出力を断る
           job=$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.name == "tested") | .id')
-          content=$(gh api "repos/$REPO/actions/jobs/$job/logs" | grep -oE 'tested content: [0-9a-f]{40}' | tail -n 1 | cut -d ' ' -f 3) || true
+          content=$(gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$job/logs" | grep -oE 'tested content: [0-9a-f]{40}' | tail -n 1 | cut -d ' ' -f 3) || true
           if [ -z "$content" ]; then echo "run $run does not say what it tested: run everything"; exit 0; fi
           git fetch --quiet --depth=1 origin "$content"
           if ! scripts/documents-only.sh "$content" "$GITHUB_SHA"; then echo "run everything"; exit 0; fi
