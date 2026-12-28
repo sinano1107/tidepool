@@ -10,6 +10,7 @@ import {
   assertTierRunnableFor,
   BOARD_DEFAULT_PRIORITY,
   composeRoutingRow,
+  type EntryExclusion,
   type ExecutionSetting,
   type ExecutionSettingsChange,
   type ExecutionSettingTable,
@@ -265,6 +266,8 @@ it("Provider 順位は入力であって定数の並びではない —— 盤�
   ).toBe("openai");
 });
 
+const exclude = (provider: Provider, model: string | null = null): EntryExclusion => ({ provider, model, by: { kind: "window", opens_at: "2026-09-10T00:00:00.000Z" } });
+
 it("温存中の Provider の entry は飛ばされ、除外されていない entry で走る(ADR 0110 決定5 の demo)", () => {
   expect(
     selectExecutionSetting(
@@ -272,13 +275,13 @@ it("温存中の Provider の entry は飛ばされ、除外されていない e
         providers: ["anthropic", "openai"],
       }),
       table,
-      { providers: ["anthropic"], models: [] },
+      [exclude("anthropic")],
     ),
   ).toMatchObject({ provider: "openai", source: { provider: "rank" } });
 });
 
 it("モデル窓の除外は entry の解決した model に当たる —— 窓 fable は部分一致で claude-fable-5-2 の行に当たり(Throttle の窓は系列単位の枠、ADR 0182 決定3)、同じ Provider でもティアが違えば当たらない", () => {
-  const excluded = { providers: [], models: [{ provider: "anthropic" as const, model: "fable" }] };
+  const excluded = [exclude("anthropic", "fable")];
   expect(
     selectExecutionSetting(input({ agentTier: "frontier" }), table, excluded),
   ).toBeNull();
@@ -294,7 +297,7 @@ it("全 entry が除外されたら null —— 例外ではない(全除外は�
         providers: ["anthropic", "openai"],
       }),
       table,
-      { providers: ["anthropic", "openai"], models: [] },
+      [exclude("anthropic"), exclude("openai")],
     ),
   ).toBeNull();
 });

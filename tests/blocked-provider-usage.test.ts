@@ -35,7 +35,7 @@ it("status が observed でない Provider は全体(model: null)が除外され
     windows: [],
   });
 
-  expect(blockedProviderUsageResources(db, NOW)).toEqual([{ provider: "anthropic", model: null }]);
+  expect(blockedProviderUsageResources(db, NOW)).toMatchObject([{ provider: "anthropic", model: null }]);
 });
 
 it("throttled な Provider 全体の窓(model なし)は Provider 全体が除外される", async () => {
@@ -58,7 +58,7 @@ it("throttled な Provider 全体の窓(model なし)は Provider 全体が除�
     ],
   });
 
-  expect(blockedProviderUsageResources(db, NOW)).toEqual([{ provider: "anthropic", model: null }]);
+  expect(blockedProviderUsageResources(db, NOW)).toMatchObject([{ provider: "anthropic", model: null }]);
 });
 
 it("throttled な model 固有の窓(fable)は、その model だけが除外され Provider 全体は除外されない", async () => {
@@ -81,7 +81,7 @@ it("throttled な model 固有の窓(fable)は、その model だけが除外さ
     ],
   });
 
-  expect(blockedProviderUsageResources(db, NOW)).toEqual([{ provider: "anthropic", model: "fable" }]);
+  expect(blockedProviderUsageResources(db, NOW)).toMatchObject([{ provider: "anthropic", model: "fable" }]);
 });
 
 it("別 Provider の除外は影響しない(openai の throttle で isAnthropicBoardCallBlocked は false)", async () => {
@@ -170,7 +170,7 @@ it("新しい成功した観測が前の除外を置き換える", async () => {
       },
     ],
   });
-  expect(blockedProviderUsageResources(db, NOW)).toEqual([{ provider: "anthropic", model: null }]);
+  expect(blockedProviderUsageResources(db, NOW)).toMatchObject([{ provider: "anthropic", model: null }]);
 
   reportProviderUsage(db, {
     provider: "anthropic",
@@ -199,7 +199,7 @@ it("新しい成功した観測が前の除外を置き換える", async () => {
     observedAt: NOW,
     windows: [],
   });
-  expect(blockedProviderUsageResources(db, NOW)).toEqual([{ provider: "anthropic", model: null }]);
+  expect(blockedProviderUsageResources(db, NOW)).toMatchObject([{ provider: "anthropic", model: null }]);
 
   reportProviderUsage(db, {
     provider: "anthropic",

@@ -10,7 +10,7 @@ import { taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace } from "../sr
 import type { Provider } from "../src/provider.js";
 import { buildMorningDigest } from "../src/push.js";
 import { quarantineStops, registerQuarantine, tableRowEffortValue, tableRowValue, workspaceContainmentValue } from "../src/quarantine.js";
-import { entryExclusionPredicate } from "../src/scheduler.js";
+import { executionWaits } from "../src/scheduler.js";
 import { abandonConsequence, cancelTaskDirectly, completeAudit, completeInterview, completeTask, countUnsettledTasksReferencing, declarePremiseBreach, escalateTask, getRegistrant, getTask, type InterviewFields, interviewFields, interviewTargets, listBoard, listChildren, listExaminees, logDecision, nextSlotTask, openedPlaceNames, pickupTask, poseProbe, presentTask, redecompose, registerFailureQuestion, registerTask, reportBrokenProbe, resolveTaskAgent, retryInterviewRoot, type Task, taskHistoryRows, taskVerbSwap, unrowedTarget, whyNoReturnDestination } from "../src/tasks.js";
 import { tierIdOf, tierNameOf, tierNames } from "../src/tier.js";
 import { commitTriage, entryObjections, listLog, raiseObjection, startTriage } from "../src/triage.js";
@@ -626,8 +626,8 @@ it("停止の門は受験者も実環境と面接室で止め、root と配下�
 it("既定の実環境を数える受験者は workspace の停止で候補から外れ、封じ込めの組で唯一の Harness の行を外される(ADR 0368 決定3・4)", () => {
   const { db, root } = registerInterview();
   const [examinee] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD) as [Task];
-  const isExcluded = () => entryExclusionPredicate(db, (task) =>
-    executionSettingsFor(db, { provider: ["anthropic"] }, task), "reef", new Date(0))(examinee);
+  const isExcluded = () => executionWaits(db, (task) =>
+    executionSettingsFor(db, { provider: ["anthropic"] }, task), "reef", new Date(0))(examinee) !== null;
   expect(nextSlotTask(db, "reef")?.id).toBe(examinee.id);
   expect(isExcluded()).toBe(false);
 

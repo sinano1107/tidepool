@@ -179,7 +179,7 @@ it("session が never でも、week の線が閉じていれば Provider は閉�
   observe(40);
   expect(blockedProviderUsageResources(db, now)).toEqual([]);
   observe(41);
-  expect(blockedProviderUsageResources(db, now)).toEqual([{ provider: "anthropic", model: null }]);
+  expect(blockedProviderUsageResources(db, now)).toMatchObject([{ provider: "anthropic", model: null }]);
 });
 
 it("week の Spend-down は、その線が一緒に外れる fable の窓にも出て、session には出ない(issue #1984)", () => {

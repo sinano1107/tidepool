@@ -4478,6 +4478,48 @@ const stoppedResourceText = (waited) => {
       return "the board's gh is not the pinned version";
   }
 };
+const UNREAD_USAGE_COPY = {
+  unauthorized: "refuses the board's credentials",
+  unobservable: "usage cannot be read",
+  absent: "has no credentials on this board"
+};
+const providerWaitText = (provider, reason) => {
+  switch (reason.kind) {
+    case "usage":
+      return `${provider} ${UNREAD_USAGE_COPY[reason.status]}`;
+    case "window":
+      return `${provider} opens ${usageTime(reason.opens_at)}`;
+    case "no_tier_row":
+      return `${provider} has no row for tier ${reason.tier}`;
+    case "undeclared":
+      return `${provider} is not a provider of its agent`;
+    case "question":
+      return stoppedProviderText(provider, reason);
+  }
+};
+const stoppedProviderText = (provider, reason) => {
+  switch (reason.quarantine) {
+    case "providerAuth":
+      return `${provider} authentication is unavailable`;
+    case "harnessContainment":
+      return `${provider} is stopped: ${reason.harness} containment is not established`;
+    case "harnessContainmentUnobservable":
+      return `${provider} is stopped: the ${reason.harness} containment check got no answer`;
+    case "workerMcpReachability":
+      return `${provider} is stopped: ${reason.harness} workers cannot reach the board`;
+    case "workspaceContainment":
+      return `${provider} is stopped: ${reason.harness} cannot be contained in workspace ${reason.workspace}`;
+    case "tableRow":
+    case "interviewTarget":
+      return `${provider} refused ${reason.model}`;
+    case "tableRowEffort":
+    case "interviewTargetEffort":
+      return `${provider} cannot run ${reason.model} at ${reason.effort === null ? "no effort" : `effort ${reason.effort}`}`;
+  }
+};
+const providerQuestionNote = (reason) => reason.quarantine === "harnessContainmentUnobservable" ? ` (question ${shortId(reason.question_id)})` : ` ${needsAnswer(reason.question_id)}`;
+const waitedExecutionText = ({ any_of }) => any_of.map(({ provider, all_of }) => all_of.map((reason) => providerWaitText(provider, reason) + (reason.kind === "question" ? providerQuestionNote(reason) : "")).join(" and ")).join(", or ");
+const waitedExecutionDetail = ({ any_of }, chip) => /* @__PURE__ */ React.createElement(React.Fragment, null, any_of.length > 1 ? "Runs once any one of these is over: " : "Runs once this is over: ", any_of.map(({ provider, all_of }, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: i }, i > 0 && ", or ", all_of.map((reason, j) => /* @__PURE__ */ React.createElement(React.Fragment, { key: j }, j > 0 && " and ", providerWaitText(provider, reason), reason.kind === "question" && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", chip(reason.question_id)))))), ".");
 const needsAnswer = (questionId) => `(question ${shortId(questionId)} needs an answer)`;
 const waitedRootText = (waited) => {
   switch (waited.reason) {
@@ -4538,6 +4580,8 @@ const waitedForText = (waited) => {
   switch (waited.kind) {
     case "question":
       return `${stoppedResourceText(waited)} ${needsAnswer(waited.question_id)}`;
+    case "execution":
+      return waitedExecutionText(waited);
     case "github":
       return `GitHub cannot be read${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ""}`;
     case "root":
@@ -4548,13 +4592,19 @@ const waitedForText = (waited) => {
       return waitedDependencyText(waited);
   }
 };
-const waitingOnText = (waiting) => waiting?.map((waited, i) => (waited.kind === "issue" && waiting[i - 1]?.kind !== "issue" ? "waits for " : "") + waitedForText(waited)).join(", ");
+const waitingOnText = (waiting) => waiting?.map((waited, i) => {
+  const text = waitedForText(waited);
+  if (waited.kind === "execution" && waited.any_of.length > 1 && waiting.length > 1) return `(${text})`;
+  return waited.kind === "issue" && waiting[i - 1]?.kind !== "issue" ? `waits for ${text}` : text;
+}).join(", ");
 const stoppedBy = (waited, questionId) => waited.kind === "undelivered" && questionId !== null && waited.question_id === questionId;
 const waitedForDetail = (waiting, i, chip) => {
   const waited = waiting[i];
   switch (waited.kind) {
     case "question":
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for an answer to ", chip(waited.question_id), ": ", stoppedResourceText(waited), ".");
+    case "execution":
+      return waitedExecutionDetail(waited, chip);
     case "github":
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for GitHub: the board keeps failing to read it, and tries again by itself.", waited.question_id && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", chip(waited.question_id), " says since when."));
     case "root":
@@ -4771,8 +4821,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     assigneeIcon: t.assignee ? icons[t.assignee] : void 0,
     risk: !!t.risk_flag,
     blocked: t.status === "blocked",
-    // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
-    // (ADR 0068 決定4 / ADR 0098 決定6)と待っている相手(理由つき、ADR 0543 決定2)—— と、issue の版の承認 question か取り置きの question による held(理由つき、ADR 0481 決定5)。
+    // 行に現れる止まりは、待っている相手のある skipped(理由つき、ADR 0543 決定2)と、issue の版の承認 question か取り置きの question による held(理由つき、ADR 0481 決定5)。
     // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
     skipped: t.status === "skipped",
     skipReason: waitingOnText(t.waiting_on),

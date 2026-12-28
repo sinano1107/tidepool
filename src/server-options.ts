@@ -390,11 +390,11 @@ export function buildWorkerFactory(board: BoardComposition): WorkerFactory {
  *  モデル窓をすり抜け、表示と実際の判定がずれる。 */
 function taskExecutionCandidatesResolver(board: BoardComposition, db: Db, load: LoadRegistry): TaskExecutionCandidates {
   if (!board.registryDir) return implicitTaskExecutionCandidates(db);
-  return (task) => {
+  return (task, leaveOut) => {
     const registry = load();
     const name = resolveTaskAgent(task, board.defaultAgentName, board.auditorName, board.interviewerName);
     const agent = resolveExecutionAgent(registry, board.defaultAgentName, name, task.type);
-    return executionSettingsFor(db, agent.definition, task);
+    return executionSettingsFor(db, agent.definition, task, leaveOut);
   };
 }
 
@@ -402,8 +402,8 @@ function taskExecutionCandidatesResolver(board: BoardComposition, db: Db, load: 
  *  (Provider は anthropic だけ、tier は書かない)を、registry ありと同じ
  *  `executionSettingsFor` に通す —— ティアは盤面既定、モデルは Selector の表から決まる。 */
 export function implicitTaskExecutionCandidates(db: Db): TaskExecutionCandidates {
-  return (task) =>
-    executionSettingsFor(db, { provider: ["anthropic"] }, task);
+  return (task, leaveOut) =>
+    executionSettingsFor(db, { provider: ["anthropic"] }, task, leaveOut);
 }
 
 function agentsUsingHarnessesResolver(
