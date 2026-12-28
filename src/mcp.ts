@@ -20,7 +20,7 @@ import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from 
 import { CheckoutUnreadableError, CopyOverLimitError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
-import { editScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, githubWritesBefore, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
+import { editScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, githubWritesShownTo, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
@@ -1049,10 +1049,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         const parent = parentId ? (getTask(deps.db, parentId) ?? null) : null;
         // 親の history の後に task の history を、decision の子ごとの行で1列に詰める(ADR 0195)。境目の鍵は行の event id。verb で書いたものの一覧
         // (ADR 0450 決定7)は session の間に増えないので、末尾に伸びる task の history の前に置く —— 鍵は event id と衝突しない文字列
-        const rows: Array<{ id: number | string; entry: object; decision?: number; list: string }> = [
-          ...(parent ? taskHistoryRows(deps.db, parent.id, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" })) : []),
-          ...githubWritesBefore(deps.db, task, deps.slot.currentSessionId!).map(({ id, ...entry }) => ({ id: `github_write:${id}`, entry, list: "github_writes" })),
-          ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" })),
+        const rows: Array<{ id: number | string; entry: object; decision?: number; list: "parent.history" | "github_writes" | "history" }> = [
+          ...(parent ? taskHistoryRows(deps.db, parent.id, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" as const })) : []),
+          ...githubWritesShownTo(deps.db, task, deps.slot.currentSessionId!).map(({ id, ...entry }) => ({ id: `github_write:${id}`, entry, list: "github_writes" as const })),
+          ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" as const })),
         ];
         const rowOf = new Map(rows.map((row) => [row.entry, row]));
         // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた完了報告と木の文脈、ADR 0111 決定6)

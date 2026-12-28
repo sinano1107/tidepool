@@ -4,7 +4,7 @@ import type { AgentView } from "../src/agent-create.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { BOARD_APP_LOGIN, type IssueListItem } from "../src/github.js";
-import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, githubWrites, githubWritesBefore, issueDependencyWrites, runGitHubVerb } from "../src/github-verbs.js";
+import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, githubWrites, githubWritesShownTo, issueDependencyWrites, runGitHubVerb } from "../src/github-verbs.js";
 import { issueVersionOf, recordDoorComment } from "../src/issue-trust.js";
 import { surfacedGitHubOperations } from "../src/mcp.js";
 import { type AuthorityProfile, UnknownAgentError } from "../src/registry.js";
@@ -350,7 +350,7 @@ it("worker に見せる一覧は、その session より前に自分が書いた
     return listChildren(db, task.id).find(({ type }) => type === "review")!;
   };
   const child = (parent: Task) => humanDecomposeTaskViaWebui(db, parent, { reason: "split", children: [{ title: "fix", purpose: "p", completion_criteria: "c", review_flag: true }] }, NOW)[0]!;
-  const seen = (task: Task) => githubWritesBefore(db, task, markPickedUp(db, task.id, NOW, "crab")).map((write) => write.kind === "issue" && write.title);
+  const seen = (task: Task) => githubWritesShownTo(db, task, markPickedUp(db, task.id, NOW, "crab")).map((write) => write.kind === "issue" && write.title);
 
   await file(work, "by the work");
   const review = reviewed(work);
@@ -369,7 +369,7 @@ it("worker に見せる一覧は、その session より前に自分が書いた
   expect(seen(part)).toEqual([]);
   const session = markPickedUp(db, part.id, NOW, "crab");
   await runGitHubVerb({ db, task: part, inputsOf: () => WRITE_INPUTS, github, sessionId: session, now: () => NOW, call: { verb: "gh_issue_create", args: { title: "now", body: "b" } } });
-  expect(githubWritesBefore(db, part, session)).toEqual([]);
+  expect(githubWritesShownTo(db, part, session)).toEqual([]);
   expect(seen(part)).toEqual(["now"]);
 });
 

@@ -743,7 +743,9 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
 }) {
   const { Button, IdChip } = window.TidepoolDesignSystem_8a0ead;
   const review = completionReviewLine(task);
-  const consumed = consumedStatus(task.status);
+  const settled = TidepoolRules.isSettled(task.status);
+  // ADR 0516 決定8: 完了した根の「CI の赤を追わない」は、着地が終わるまで編集できる —— 詳細だけが運ぶ
+  const [yetToLand, setYetToLand] = React.useState(false);
   // Interview の root の面接室の在り処と出題の head は詳細だけが運ぶ(ADR 0273 決定1・3 / ADR 0082)。受験者の checkout の在り処は出さない(ADR 0485 決定3)
   const [interview, setInterview] = React.useState<{ room: string; head: string } | null>(null);
   const [humanStops, setHumanStops] = React.useState<WireContract['GET /api/tasks/:id']['human_stops']>([]);
@@ -771,6 +773,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setOrigin(null);
     setPlacedRoots([]);
     setGithubWrites([]);
+    setYetToLand(false);
     setIssueTexts([]);
     api('GET /api/tasks/:id', { params: { id: task.id } })
       .then((full) => {
@@ -779,6 +782,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         setOrigin(full.origin_task_id);
         setPlacedRoots(full.placed_roots);
         setGithubWrites(full.github_writes);
+        setYetToLand(full.yet_to_land ?? false);
         setBlockingRoot(full.blocking_root ?? null);
         setWaitingOn(full.waiting_on ?? []);
         setDeliveryStop(full.delivery_stopped_by);
@@ -804,7 +808,6 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
           placed in another workspace · <IdChip id={root.id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} /> {root.title} · {root.status}
         </p>
       ))}
-      {githubWrites.map((write) => <p key={write.id} style={meta} data-testid="github-write"><GitHubWriteLine write={write} /></p>)}
       {interview && <p style={meta} data-testid="interview-room">interview room: {interview.room}<br />posed head: {interview.head}</p>}
       {blockingRoot && (
         <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="blocking-root">
@@ -834,14 +837,15 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         ))}
       </>}
       {task.status === 'in_progress' && <Button variant="primary" size="lg" full onClick={onStop}>Stop session</Button>}
-      {consumed
-        ? takesLeaveCiRed(task) && <Button variant="secondary" size="lg" full onClick={onEdit}>Edit</Button>
+      {settled || task.status === 'in_progress'
+        ? takesLeaveCiRed(task) && (!settled || (task.status === 'done' && yetToLand)) && <Button variant="secondary" size="lg" full onClick={onEdit}>Edit</Button>
         : <>
           <Button variant="primary" size="lg" full onClick={onAddChild}>Add child</Button>
           <Button variant="secondary" size="lg" full onClick={onPlace}>Place in another workspace</Button>
           <Button variant="secondary" size="lg" full onClick={onEdit}>Edit</Button>
         </>}
-      {task.status !== 'done' && <Button variant="secondary" size="lg" full onClick={onCancel}>Cancel task</Button>}
+      {!settled && <Button variant="secondary" size="lg" full onClick={onCancel}>Cancel task</Button>}
+      {githubWrites.map((write) => <p key={write.id} style={meta} data-testid="github-write"><GitHubWriteLine write={write} /></p>)}
       {issueTexts.map((text) => (
         <div key={text.url ?? text.part} data-testid="issue-text">
           <p style={{ ...meta, margin: '0 0 2px' }}>{text.heading}{text.awaiting_approval ? ' · awaiting approval' : !text.delivered && ' · not delivered to the worker'}</p>
@@ -1674,7 +1678,8 @@ function App() {
   // Running cards offer human stop; other unsettled cards offer add/edit/cancel.
   // Their remaining domain gates need facts the board payload does not carry,
   // so the API checks them on submit. A done root whose landing has not ended still takes the leave CI red edit
-  // (ADR 0516 決定8); other settled cards keep the plain info toast.
+  // (ADR 0516 決定8), and a settled task that wrote issues or comments on GitHub lists them, more than a toast can
+  // hold for the seconds it stays; other settled cards keep the plain info toast.
   const openTask = (t: BoardScreenTask) => {
     const settled = TidepoolRules.isSettled(t.status);
     if (settled) {
@@ -1682,15 +1687,9 @@ function App() {
       const show = (placement?: React.ReactNode) => say('info', t.title, <>{t.id} · {t.type}{review && <><br />{review}</>}{placement}</>);
       // ADR 0384 決定3: 決着した task にも分解元と置いた根の行を —— 詳細だけが運ぶので、読めなければ行なしで出す
       api('GET /api/tasks/:id', { params: { id: t.id } })
-        .then((full) => t.status === 'done' && takesLeaveCiRed(t) && full.yet_to_land ? setActionsTask(t) : show(<>
+        .then((full) => full.github_writes.length > 0 || (t.status === 'done' && takesLeaveCiRed(t) && full.yet_to_land) ? setActionsTask(t) : show(<>
           {full.origin_task_id && <><br />placed from {full.origin_task_id}</>}
           {full.placed_roots.map((root) => <React.Fragment key={root.id}><br />placed in another workspace · {root.id} {root.title} · {root.status}</React.Fragment>)}
-          {/* 件数に上限が無い —— 下端に固定の toast が画面の上へはみ出さないよう、この一覧だけを巻く */}
-          {full.github_writes.length > 0 && (
-            <div style={{ maxHeight: '40vh', overflowY: 'auto', overflowWrap: 'anywhere' }}>
-              {full.github_writes.map((write) => <div key={write.id} data-testid="github-write"><GitHubWriteLine write={write} /></div>)}
-            </div>
-          )}
         </>))
         .catch(() => show());
       return;

@@ -246,7 +246,7 @@ function writesOf(db: Db, taskIds: readonly string[], exceptSession?: number): G
 export const githubWrites = (db: Db, taskId: string): GitHubWrite[] => writesOf(db, [taskId]);
 
 /** `sessionId` の worker に見せる一覧: task の前の session が書いたものと、統合レビューの段の上の task が書いたもの。 */
-export const githubWritesBefore = (db: Db, task: Task, sessionId: number): GitHubWrite[] => writesOf(db, [task.id, ...reviewWalkAbove(db, task)], sessionId);
+export const githubWritesShownTo = (db: Db, task: Task, sessionId: number): GitHubWrite[] => writesOf(db, [task.id, ...reviewWalkAbove(db, task)], sessionId);
 
 /** issue に触れた依存の edge の記録を張った順に(ADR 0495 決定6)。`agent` と `session_id` は、張った session のもの。 */
 export function issueDependencyWrites(db: Db, { issueRepo, number }: Pick<IssueReadRef, "issueRepo" | "number">) {
