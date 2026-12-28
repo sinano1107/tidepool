@@ -7,7 +7,7 @@ import { definitionsOf } from "../src/board-terms.js";
 import { type Db, } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, listEventsOfKinds } from "../src/events.js";
-import { GitHubAuth } from "../src/github-auth.js";
+import { GitHubAuth, tokenAcquisitionFailure } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import {
   contentLeftBehindLocally,
@@ -822,7 +822,7 @@ async function quarantinedByMergeBackConflict(name: string, merge: MergeDial) {
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
   const place = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: workbenchBase });
   completeOnTaskBranch(db, repair, "worker", clock.now());
-  releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true, undefined, new Error("GitHub token acquisition failed"));
+  releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true, undefined, tokenAcquisitionFailure(undefined));
   // ADR 0492 決定8: この conflict に立った解き手を人間が cancel した後 —— 受け手は作業台と question
   fellMergeBackResolver(db, clock, work.id, repair.id, ["repair.txt"]);
   const question = quarantineQuestion(db, "workspace", workspace.name)!;
@@ -2207,7 +2207,7 @@ it("帰り先と conflict する修理の後始末が別の理由で quarantine 
   const resumed = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: base });
   finish(db, clock, repair);
   // 受け手のいない conflict(ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)—— 立った解き手を人間が cancel した後で、受け手は作業台(ADR 0492 決定8)
-  releaseWorkspace(db, resumed, getTask(db, repair.id)!, clock.now(), true, undefined, new Error("GitHub token acquisition failed"));
+  releaseWorkspace(db, resumed, getTask(db, repair.id)!, clock.now(), true, undefined, tokenAcquisitionFailure(undefined));
   fellMergeBackResolver(db, clock, work.id, repair.id, ["repair.txt"]);
   const quarantine = quarantineQuestion(db, "workspace", workspace.name)!;
   const workbench = () => realpathSync(workbenchPath(base, { task: work.id }, `task/${repair.id}`));

@@ -368,11 +368,9 @@ it.each([false, true])("an unreadable .git release names linked worktrees separa
   rmSync(join(place.path, ".git"), { recursive: true });
   const nestedRef = keptWorktreeNestedRef(task.id, pickup);
   if (retry) {
-    db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_beyond_branch_kept' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
-    releaseWorkspace(db, place, task, NOW);
+    releaseStoppedBefore(db, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
     expect(keptEvents(db, task.id)).toHaveLength(0);
     expect(treePaths(named, nestedRef)).toContain("side/wip.txt");
-    db.exec("DROP TRIGGER stop_release");
     rmSync(join(place.path, "side", ".git"));
   }
 
@@ -475,10 +473,8 @@ it("読めない .git の解放で、入れ子の repo の中に git が tree �
 it("1段目が取り置きの ref を書いて event の前に止まった後で .git が読めなくなっても、2段目は1段目の名前と被らずに worktree と入れ子の worktree の項目を取り置く", async () => {
   const { named, task, place, pickup } = await pickedUp("set-aside-after-stopped-first-stage");
   nestedRepo(join(place.path, "scaffold"));
-  db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_beyond_branch_kept' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
-  releaseWorkspace(db, place, task, NOW);
+  releaseStoppedBefore(db, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
   expect(git(named.path, "for-each-ref", "--format=%(refname)", `refs/board/kept/${task.id}/`)).toBe(keptNestedWorktreeRef(task.id, pickup));
-  db.exec("DROP TRIGGER stop_release");
   rmSync(join(place.path, ".git"), { recursive: true });
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
@@ -616,6 +612,7 @@ it("a release stopped after holding the checkout keeps one question when git bec
   expect(latestEventOfTask(db, task.id, "task_checkout_held")).toBeDefined();
   renameSync(saved, dotGit);
   rmSync(join(place.path, "scaffold", "git~1"), { recursive: true });
+  quarantineWorkspace(db, named.name, new Error("release interrupted"), NOW);
 
   await answerWorkspaceQuarantine(named, place);
 
@@ -634,10 +631,8 @@ it.each([
   writeFileSync(join(place.path, "wip.txt"), "in progress\n");
   rmSync(join(place.path, ".git"), { recursive: true });
   if (held) NOT_KEPT.untreeable.arrange(place, named);
-  db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = '${stoppedAt}' BEGIN SELECT RAISE(ABORT, 'stop the release'); END`);
-  releaseWorkspace(db, place, task, NOW);
+  releaseStoppedBefore(db, stoppedAt, () => releaseWorkspace(db, place, task, NOW));
   const refs = git(named.path, "for-each-ref", `refs/board/kept/${task.id}/`);
-  db.exec("DROP TRIGGER stop_release");
   // やり直しは worktree を読み直さない —— 取り置いた後なら新しい file は入らない
   writeFileSync(join(place.path, "later.txt"), "after the first release\n");
 
@@ -656,10 +651,8 @@ it("取り置きの event を書く前に落ちた解放のやり直しは、読
   const { named, task, place, pickup } = await pickedUp("set-aside-resumed-nested");
   nestedRepo(join(place.path, "scaffold"));
   rmSync(join(place.path, ".git"), { recursive: true });
-  db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_beyond_branch_kept' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
-  releaseWorkspace(db, place, task, NOW);
+  releaseStoppedBefore(db, "task_checkout_beyond_branch_kept", () => releaseWorkspace(db, place, task, NOW));
   const refs = git(named.path, "for-each-ref", `refs/board/kept/${task.id}/`);
-  db.exec("DROP TRIGGER stop_release");
   // 取り置き直せば項目の文が変わる worktree —— やり直しは worktree を読まない
   nestedRepo(join(place.path, "another"));
 

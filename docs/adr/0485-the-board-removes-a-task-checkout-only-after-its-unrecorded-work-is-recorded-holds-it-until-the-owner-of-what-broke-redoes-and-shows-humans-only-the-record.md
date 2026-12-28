@@ -1,5 +1,7 @@
 # 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主がやり直すまで持ち、人間には記録と盤面が読んだデータだけを見せる
 
+**Status 追記: 決定1 の「型の無いエラーは名前の場所の側」が決めるのは、段を下げずに checkout を持つことだけで、止まる先ではない —— 後始末の解放で型の無い失敗は落ちた後始末になり、その受理が解放をやり直す([ADR 0433](0433-only-a-typed-resource-failure-stops-a-resource-and-a-board-bug-in-an-unattended-process-goes-where-its-stage-sends-an-unattributable-failure.md) 決定2)。task の checkout を読む・写す段の外で落ちた host の失敗(所属の印の照合、運んだ後の名前の場所の確かめ直し、ref の比較と休止位置への復帰)も落ちた後始末になる —— 門を通った完了の checkout も受理のやり直しまで残り、「観測して消す」はそこで済む(2026-12-28、issue #3944)。**
+
 **Status 追記: 決定1 の2段目(worktree の regular file だけ)は、入れ子の `.git` を持つ dir を除かず、入れ子の worktree の regular file を同じ取り方で取る —— 上限は解放の取り置きと分け合い、入れられなければ決定2 どおり持つ([ADR 0494](0494-a-nested-repo-the-record-cannot-hold-is-an-entry-the-completion-gate-refuses-and-a-release-without-a-gate-keeps-its-worktree.md) 決定3・4、2026-12-12、issue #4574)。**
 
 **Status 追記: 決定1 の1段目(起点の全部を運ぶか取り置く)は、完了の門が拒む entry を持つ作業も取り置く —— worktree が足した gitlink は2段目へ落ちず1段目で取り置く([ADR 0491](0491-a-release-without-a-gate-keeps-work-whose-entries-the-completion-gate-refuses-instead-of-carrying-it-onto-the-task-branch.md) 決定2・4、2026-12-11、issue #4567)。**

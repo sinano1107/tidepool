@@ -507,19 +507,19 @@ it("後始末の手は、registry の止まりを立て済みの失敗だけを 
   });
 });
 
-it("後始末の解放の段は、型に依らず名前の場所を止める", () => {
-  expectColumn("taskCheckoutRelease", "placeQuarantine", {
+it("後始末の解放の段は、名前の場所の側の失敗だけ名前の場所を止め、残りを呼び手へ投げ直す", () => {
+  expectColumn("taskCheckoutRelease", "passOn", {
     "remote の側の失敗": "placeQuarantine(決定 0443 決定2)",
     "名前の場所の側の失敗": "placeQuarantine(決定 0433 決定4)",
     "git の道具の失敗": "placeQuarantine(決定 0433 決定3)",
-    "host の失敗": "placeQuarantine(遅れ 0433 決定5 #3944)",
-    "止まりを立て済みの失敗": "placeQuarantine(遅れ 0444 決定1 #3944)",
+    "host の失敗": "passOn(決定 0433 決定5)",
+    "止まりを立て済みの失敗": "passOn(決定 0444 決定1)",
     "動いた ref": "placeQuarantine(決定 0351 決定2)",
     "drift": "placeQuarantine(決定 0363 決定2)",
     "宣言が覚えた repo と違う失敗": "placeQuarantine(決定 0378 決定8)",
     "宣言と実態のずれ": "placeQuarantine(決定 0378 決定3)",
     "所属の印の食い違い": "placeQuarantine(決定 0436 決定4)",
-    "どの族にも属さない失敗": "placeQuarantine(遅れ 0433 決定2 #3944)",
+    "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
   });
 });
 

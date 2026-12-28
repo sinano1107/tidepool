@@ -20,7 +20,7 @@ import {
   submoduleSource,
   WORK_COMPLETION,
 } from "./harness.js";
-import { heldEvents, keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo } from "./kept-work-fixture.js";
+import { heldEvents, keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo, releaseStoppedBefore } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0494 決定3: 門の無い解放は、記録が持てない入れ子の repo があれば task/<id> を動かさず作業を丸ごと取り置き、入れ子の worktree を
@@ -272,11 +272,9 @@ it("旧: base の file の path に置いた commit のある入れ子の repo �
 it("取り置きの event を書く前に落ちた解放のやり直しは、読み直さずに入れ子の worktree の項目の path を取り置きの commit から補う(ADR 0481 決定4)", async () => {
   const s = await session();
   nestedRepo(join(s.place.path, "scaffold"));
-  s.db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_beyond_branch_kept' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
-  s.release();
+  releaseStoppedBefore(s.db, "task_checkout_beyond_branch_kept", () => s.release());
   const refs = s.keptRefs();
   expect(refs.map(([name]) => name)).toContain(s.nestedRef);
-  s.db.exec("DROP TRIGGER stop_release");
   // 取り置き直せば項目の文が変わる worktree —— やり直しは worktree を読まない
   nestedRepo(join(s.place.path, "another"));
 
@@ -436,9 +434,7 @@ it("本体の worktree の入れ子と wt の中の入れ子は1つの入れ子�
   const wt = linkedWorktree(s);
   nestedRepo(join(s.place.path, "scaffold"));
   nestedRepo(join(wt, "lib"));
-  s.db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_beyond_branch_kept' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
-  s.release();
-  s.db.exec("DROP TRIGGER stop_release");
+  releaseStoppedBefore(s.db, "task_checkout_beyond_branch_kept", () => s.release());
 
   s.release();
 

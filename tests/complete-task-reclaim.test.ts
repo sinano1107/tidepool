@@ -20,6 +20,7 @@ import {
   seedOtherTaskBranch,
   servedQuarantineQuestion,
   sessionId,
+  shimGit,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -369,6 +370,18 @@ it("完了の門が worktree の status を読めなければ、complete_task �
   expect(board.containers.forceReclaims).toEqual([]);
   expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
   expect(await servedQuarantineQuestion(board, "workspace", ws.name)).toBeUndefined();
+});
+
+// 盤面の写しに撃つ git は worker には直せない。どちらも解放と分け合う読みで、型を付けるのは解放の側だけ
+it.each([["入れ子の repo を数える index の用意", "read-tree"], ["盤面が隠す設定の読み", "-- .claude"]])("完了の門が盤面の写しに撃つ git(%s)で落ちれば、complete_task は task の checkout のせいにせず、failure question を登録して回収する(ADR 0424 決定2)", async (_, argument) => {
+  const { ws, board, task } = await committedWork("complete-copy-git");
+  const session = String(sessionId(board.db, task.id));
+  board.containers.hold(task.id);
+  await shimGit({ fails: [argument, "fatal: the copy is broken"] });
+
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  await expectCompletionReclaimed(board, task.id, session, res, "fatal: the copy is broken", ws.name);
 });
 
 it("完了の門の判定で名前の場所の側が落ちれば、complete_task は失敗の文を載せた failure question を登録して回収する(ADR 0424 決定2・3)", async () => {

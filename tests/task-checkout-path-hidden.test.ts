@@ -312,19 +312,20 @@ const SCENES: Record<string, () => Promise<Scene>> = {
       board.db.exec("DROP TRIGGER fail_exited");
     }
   },
-  // 型の無い解放の失敗(stage の不変条件の破れ —— src/git.ts の `the board cannot stage <checkout>`)は workspace の Quarantine の理由になる
+  // 型の無い解放の失敗(stage の不変条件の破れ —— src/git.ts の `the board cannot stage <checkout>`)は failedTeardown の Quarantine の理由になる(ADR 0433 決定2)
   "an untyped release error names the checkout": async () => {
     const { board, task, checkout } = await running("hidden-untyped-release");
     writeFileSync(join(checkout, "wip.txt"), "in progress\n");
     gitHook.stageFailure = (cwd) => (cwd === checkout ? new Error(`the board cannot stage ${cwd}: the repo it stages over borrows other objects`) : undefined);
+    const isFailedTeardown = (q: any) => q.question_quarantine_kind === "failedTeardown";
     try {
       await callAsTask(board, task.id, "escalate", ESCALATION);
       board.worker.exit(task.id);
-      await settle(board);
+      await vi.waitFor(async () => expect((await questions(board)).some(isFailedTeardown)).toBe(true), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
     } finally {
       gitHook.stageFailure = undefined;
     }
-    const { id } = await answerFirstOption(board, (q) => q.question_quarantine_kind === "workspace");
+    const { id } = await answerFirstOption(board, isFailedTeardown);
     return { tasks: [task.id, id], said: [] };
   },
   // ADR 0357 決定2: 門の git が上限に当たれば session を回収し、failure question が続く解放のことを言う

@@ -11,7 +11,7 @@ import { RegistryUnreadableError, registryStillUnavailable } from "./registry-un
 
 import type { Slot } from "./slot.js";
 import { getTask, owedReleases, redecompose, redecomposeCancelRoots, releasePickup, returnToQueue, runningResolverFallingWith, type Task, wasOverCopyLimit } from "./tasks.js";
-import { settleFailure } from "./unattended-failure.js";
+import { QUIETLY, settleFailure } from "./unattended-failure.js";
 import type { StopSession } from "./watchdog.js";
 import {
   ensureWorkspaceToken,
@@ -114,8 +114,9 @@ export function teardownStep(db: Db, taskId: string): TeardownStep {
  *  弾く —— そこでの解放の門は確認 question ただ1つである(ADR 0099 決定3)。
  *
  *  呼び口は全部 fire-and-forget の `void` である(回収済み観測の `.then`、adapter の中断ハンドラ、
- *  起動時の復旧)。個々の失敗はすでにそれぞれの位置で quarantine に落ちている(`releaseWorkspace`)ので、
- *  ここへ届くのは想定外だけである。そこで止まった後始末は**盤面全体の停止**である(ADR 0112 決定1):
+ *  起動時の復旧)。名前の場所の側の失敗はすでにその位置で quarantine に落ちている(`releaseWorkspace`)ので、
+ *  ここへ届くのは host の失敗・registry の止まり・想定外だけである(ADR 0433 決定2・5)。registry の止まりは question を立てずに registry の
+ *  Quarantine の受理を待つ(ADR 0444 決定2)。ほかで止まった後始末は**盤面全体の停止**である(ADR 0112 決定1):
  *  枠がまだ空いていないのではなく空かないので、後始末の runner(`runTeardownSteps`)が確認 question を
  *  1枚立てて停止の列挙に載せ、解放の門を後始末の再実行そのものにする(`acceptTeardownQuarantine`)。 */
 export async function runTeardown(
@@ -503,7 +504,7 @@ function runPlaceToRelease({ db, clock, resolve }: Pick<TeardownDeps, "db" | "cl
 
 /** ADR 0477 決定6: 取り分の停止への回答が、写しの上限を超えて済まなかった解放を、後始末と同じ口でやり直す。場所の Quarantine が開いている解放は
  *  その受理のもの(ADR 0369)。`overLimit` は、まだ超える task の扱い。返すのは、まだ上限を超えて残った task。`boardHomeId` は省略できない ——
- *  渡し忘れると、別の家の印を持つ場所へ運ぶ(ADR 0436 決定3・4)。 */
+ *  渡し忘れると、別の家の印を持つ場所へ運ぶ(ADR 0436 決定3・4)。解放が投げれば残りの task は撃たずに投げ、扱いは回答の側が決める。 */
 export function redoReleasesOverLimit(
   deps: Pick<TeardownDeps, "db" | "clock" | "resolve" | "githubAuth"> & { boardHomeId: string | undefined },
   defaultWorkspaceName: string | undefined,
@@ -517,7 +518,17 @@ export function redoReleasesOverLimit(
   for (const task of owed()) {
     const place = runPlaceToRelease(deps, task);
     if (!place) continue;
-    releaseWorkspace(db, place, task, clock.now(), false, deps.githubAuth, undefined, teardownStep(db, task.id).completion, deps.boardHomeId, overLimit(task.id));
+    try {
+      releaseWorkspace(db, place, task, clock.now(), false, deps.githubAuth, undefined, teardownStep(db, task.id).completion, deps.boardHomeId, overLimit(task.id));
+    } catch (err) {
+      // 解放を記録した後に落ちれば、もう負った解放でも後始末の再実行でもない —— checkout を消す者はここだけ(ADR 0369 決定7)
+      try {
+        removeReleasedTaskCheckout(db, task.id, clock.now());
+      } catch (left) {
+        settleFailure("quietHand", left, QUIETLY);
+      }
+      throw err;
+    }
   }
   return owed();
 }
