@@ -560,7 +560,7 @@ function assertMaterialInjected(deps: McpDeps, task: Task, subject: MetaReviewSu
  *  後始末に入ったか枠を離れたか、取り分に当たって回収されていれば(記録は exit の決定が立てる停止、ADR 0477 決定6)、何も足さずにそれだけを返す。 */
 function reclaimSession(deps: McpDeps, task: Task, sessionId: number, title: string, reason: string, workspace?: RunPlace): DomainError {
   if (!deps.slot.inTeardown && deps.slot.currentSessionId === sessionId && !deps.containers?.observeAllotmentHit(String(sessionId))) {
-    registerFailureAndMarkTeardown(deps.db, task, title, reason, deps.clock.now(), TASK_RETRY + "If the board raises a kept-work question, the task does not resume until that question is answered. ");
+    registerFailureAndMarkTeardown(deps.db, task, title, reason, deps.clock.now(), TASK_RETRY + withDefinitions("If the board raises a kept-work question, the task does not resume until that question is answered.", "keptWork") + " ");
     reclaimIntoTeardown(teardownDeps(deps), deps.containers, task.id, sessionId, workspace && placeForTeardown(deps, workspace));
   }
   return new DomainError(SESSION_OVER_TOOL_ERROR);
@@ -644,9 +644,9 @@ const stillRunningRefusal = (verb: string, running: string[], resolver: boolean)
   );
 
 type ReleasingVerbCall = [
-  /** ADR 0452 決定1: 成果を記録する verb は自分の名前を、成果を主張しない verb は null を渡す。線は性質で引くので、解放系 verb
-   *  ごとに必ず選ばせる(省略できない)。名前のある verb だけが、走っている作業の門を通る。 */
-  deliverableVerb: string | null,
+  /** ADR 0452 決定1: 成果を記録する verb は true を、成果を主張しない verb は false を渡す。線は性質で引くので、解放系 verb
+   *  ごとに必ず選ばせる(省略できない)。true の verb だけが、走っている作業の門を通る。 */
+  recordsDeliverable: boolean,
   verb: (task: Task) => (actorId: string, now: Date) => object,
   gate?: (task: Task) => TaskCheckoutPlace | undefined,
 ];
@@ -660,7 +660,7 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
    *  release only stashes WIP (a read-only type's release only records its residue,
    *  ADR 0463 決定1・2). A refusal (a domain error the verb or its gate
    *  throws before reclaiming) keeps the slot — the session continues. Any other throw, of the gate or of the record transaction
-   *  (CONSTRAINT, BUSY) once it has rolled back, goes to `runVerb`, which reclaims the session.
+   *  (CONSTRAINT, BUSY) once it has rolled back, goes to `runVerb`, which reclaims the session (ADR 0442 決定3).
    *
    *  ADR 0109 決定1: verb は final MCP call の中で同期に着地し、response はすぐ返る ——
    *  workspace の解放と slot の解放**だけ**が回収済み観測の後ろへ移る。worker exit と
@@ -670,13 +670,13 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
    *  記録へ書く手を持つ verb だけで、門は自分で走る場所を導き(`taskRunPlaceForBoard`)、検査した場所を返す。返した場所は後始末へ
    *  渡り、後始末は門が検査した場所を解放する。返さなければ後始末が自分で解き、drift の観測者になる(ADR 0363 決定2)。
    *  完了の門が掛かる task が門なしに `done` へ決着すれば記録ごと拒む —— `done` ⇔ tip が記録にある(ADR 0359 決定1)。 */
-  function runReleasingVerb(name: string, ...[deliverableVerb, verb, gate]: ReleasingVerbCall) {
+  function runReleasingVerb(name: string, ...[recordsDeliverable, verb, gate]: ReleasingVerbCall) {
     return runVerb(deps, attributedTaskId, name, async (first) => {
       let task = first;
       // ADR 0452 決定2: 走っている作業が見えたら短く待って判定し直す(exit の観測が届く前の偽の拒否を避ける)。待ちは event loop を
       // 塞がない。待ちは着地の前だけで、着地は final MCP call の中のまま worker の exit を待たない(ADR 0109 決定1)。何も見えなければ
       // await を挟まず、今までどおり同期に着地する
-      if (deliverableVerb !== null && runningWork(deps, task).length > 0) {
+      if (recordsDeliverable && runningWork(deps, task).length > 0) {
         const session = deps.slot.currentSessionId;
         await new Promise<void>((resolve) => deps.clock.setTimeout(resolve, WORK_PROCESS_SETTLE_MS));
         // 待ちの間に人間の停止・並行の解放系 verb の着地・枠の主の交代がありうる —— 帰属・session・task を読み直してから判定する
@@ -684,7 +684,7 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
         if ("error" in again) throw new DomainError(again.error);
         task = again.task;
         const still = runningWork(deps, task);
-        if (still.length > 0) throw stillRunningRefusal(deliverableVerb, still, resolverMarkOf(deps.db, task.id) !== undefined);
+        if (still.length > 0) throw stillRunningRefusal(name, still, resolverMarkOf(deps.db, task.id) !== undefined);
       }
       // ここから記録の transaction まで await を挟まない —— 門の検査と記録の間に作業ツリーが動かない
       const workspace = gate?.(task);
@@ -891,15 +891,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   const hasMemory = hasMemorySection(deps, listed);
   const registerFinalVerb = finalVerbRegistrar(server, deps, attributedTaskId);
   /** `done` へ決着させる種別ごとの完了の verb(門は持たない —— ADR 0363 決定3): 完了した task の id と status を返す。
-   *  `before` は記録の transaction の前に走り、その値を `complete` が受ける。どれも成果を記録する verb で、`name` が印(ADR 0452 決定1)。 */
+   *  `before` は記録の transaction の前に走り、その値を `complete` が受ける。どれも成果を記録する verb なので、印は true(ADR 0452 決定1)。 */
   const completing =
     <I, B = undefined>(
-      name: string,
       complete: (db: Db, task: Task, input: I, actorId: string, now: Date, origin: "worker", before: B) => Task,
       before?: (task: Task) => B,
     ) =>
     (input: I): ReleasingVerbCall => [
-      name,
+      true,
       (task) => {
         const prepared = before?.(task) as B;
         return (actorId, now) => {
@@ -1032,7 +1031,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         // 待たずに PR を開くと tree rule / merge-back より先に昇格が走り、昇格は古い
         // remote-tracking ref を読む。response はここで先に返る。
         return [
-          "complete_task",
+          true,
           (task) => (actorId, now) => {
             if (gated) return gated.record(input, now);
             // 門の掛からない完了 —— work 以外の task と、走る場所の解決の口が無い盤面
@@ -1089,7 +1088,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         }),
       },
       (input) =>
-        [null, (task) => {
+        [false, (task) => {
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {
@@ -1128,7 +1127,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         // verb が読む head は門が書いたもの
         let head: string;
         return [
-          "pose_probe",
+          true,
           (task) => (actorId, now) => {
             const audit = poseProbe(deps.db, task, input, actorId, now, "worker", head);
             return { audit_id: audit.id, parent_status: "blocked" };
@@ -1207,7 +1206,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         terms: ["tier", "interview"],
         inputSchema: { verdict: z.enum(INTERVIEW_VERDICTS), findings: requiredTextSchema },
       },
-      completing("complete_audit", completeAudit),
+      completing(completeAudit),
     );
   }
 
@@ -1225,7 +1224,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         terms: ["settled"],
         inputSchema: { findings: requiredTextSchema, nothing_to_repair: z.literal(true).optional() },
       },
-      completing("complete_integration_review", completeIntegrationReview),
+      completing(completeIntegrationReview),
     );
   }
 
@@ -1259,7 +1258,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           completion_report: z.string().optional(),
         },
       },
-      completing("complete_memory_review", completeMemoryReview, (task) => assertMaterialInjected(deps, task, "memory")),
+      completing(completeMemoryReview, (task) => assertMaterialInjected(deps, task, "memory")),
     );
   }
 
@@ -1293,7 +1292,6 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         },
       },
       completing(
-        "complete_routing_review",
         (db, task, input: Parameters<typeof completeRoutingReview>[2], actorId, now, origin, agents: AgentView[] | undefined) =>
           completeRoutingReview(db, task, input, actorId, now, origin, routingPrecedents(db, task.id), currentDeclarations(deps), agents),
         (task) => {
@@ -1333,7 +1331,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           completion_report: z.string().optional(),
         },
       },
-      completing("complete_rca", completeRca),
+      completing(completeRca),
     );
   }
 
@@ -1357,7 +1355,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           completion_report: z.string().optional(),
         },
       },
-      completing("complete_interview", completeInterview),
+      completing(completeInterview),
     );
   }
 
@@ -1375,7 +1373,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: { reason: requiredTextSchema, recommendation: z.enum(["abandon", "retry"]) },
       },
       (input) =>
-        [null, (task) => (actorId, now) => {
+        [false, (task) => (actorId, now) => {
           const question = reportBrokenProbe(deps.db, task, input, actorId, now, "worker");
           return { question_id: question.id, parent_status: "blocked" };
         }],
@@ -1393,7 +1391,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       },
       ({ analysis }) => {
         let record: ReturnType<typeof prepareConflictHandoff>;
-        return ["hand_conflict_to_human", (task) => (actorId, now) => {
+        return [true, (task) => (actorId, now) => {
           const question = record(actorId, now);
           return { id: task.id, status: "cancelled", question_id: question.id };
         }, (task) => {
@@ -1440,7 +1438,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       },
     },
     (input) =>
-      [null, (task) => (actorId, now) => {
+      [false, (task) => (actorId, now) => {
         const question = escalateTask(deps.db, task, input, actorId, now, "worker");
         return { question_id: question.id, parent_status: "blocked" };
       }],
@@ -1449,7 +1447,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   // ADR 0450 決定1・2: 要求 ∩ 外向きの上限 ∩ 役の上限の GitHub の verb。伏せた場面では `tools/list` に並べず、説明も出さない
   const githubOperations = attributedTaskId === null ? [] : registeredGitHubOperations(deps, attributedTaskId, body);
   const githubVerbs = verbsCarrying(githubOperations);
-  /** GitHub の verb の handler: 材料は呼ぶたびに読み直す(床)。agent に直せない失敗(材料の読みの失敗も)は、呼び出しの記録の後に runner が回収する。 */
+  /** GitHub の verb の handler: 材料は呼ぶたびに読み直す(床)。agent に直せない失敗(材料の読みの失敗も)は、呼び出しの記録の後に runner が回収する(ADR 0442 決定3)。 */
   const githubVerb = (input: GitHubVerbInput) =>
     runVerb(deps, attributedTaskId, input.verb, (task) =>
       runGitHubVerb({
@@ -1602,7 +1600,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: { reason: requiredTextSchema },
       },
       ({ reason }) =>
-        [null, (task) => (actorId, now) => {
+        [false, (task) => (actorId, now) => {
           const question = declarePremiseBreach(deps.db, task, reason, actorId, now, "worker");
           return { question_id: question?.id ?? null, status: "held" };
         }],
@@ -1623,7 +1621,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: { line: requiredTextSchema },
       },
       ({ line }) =>
-        [null, (task) => (actorId, now) => {
+        [false, (task) => (actorId, now) => {
           continueDecomposition(deps.db, task, line, actorId, now, "worker");
           return { parent_status: "blocked" };
         }],
@@ -1643,7 +1641,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: z.strictObject({ reason: requiredTextSchema, children: decomposeChildrenSchema(deps.db, hasRoster) }),
       },
       (input) =>
-        [null, (task) => {
+        [false, (task) => {
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {

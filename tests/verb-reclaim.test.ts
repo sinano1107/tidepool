@@ -1,4 +1,3 @@
-import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { recordKnowledge } from "../src/memory.js";
 import type { ServerOptions } from "../src/server.js";
@@ -31,26 +30,23 @@ import { breakRegistry, makeRegistry } from "./registry-fixture.js";
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 /** agent の verb の型の無い throw の回収(ADR 0442)のサーバ境界。registry の読みは合成 root が組んだ本物で、止まりを誰が立てるかを言う。
+ *  型の無い throw が何であっても回収になること・その failure question の中身・
  *  1つの session の回収が1回であることは tests/run-verb.test.ts が言う。 */
 let t: Tidepool;
 afterEach(async () => {
-  hook.record = undefined;
+  hook.escalate = undefined;
   await t?.stop();
 });
 
 // 実の stack では狙って起こせない記録の transaction の失敗だけを投げる口 —— 既定は素通し
-const hook = vi.hoisted(() => ({ record: undefined as Error | undefined }));
+const hook = vi.hoisted(() => ({ escalate: undefined as Error | undefined }));
 vi.mock("../src/tasks.js", async (importOriginal) => {
   const tasks = await importOriginal<typeof import("../src/tasks.js")>();
-  const logDecision = ((...args: Parameters<typeof tasks.logDecision>) => {
-    if (hook.record) throw hook.record;
-    return tasks.logDecision(...args);
-  }) as typeof tasks.logDecision;
-  const escalateTask = ((...args: Parameters<typeof tasks.escalateTask>) => {
-    if (hook.record) throw hook.record;
+  const escalateTask: typeof tasks.escalateTask = (...args) => {
+    if (hook.escalate) throw hook.escalate;
     return tasks.escalateTask(...args);
-  }) as typeof tasks.escalateTask;
-  return { ...tasks, logDecision, escalateTask };
+  };
+  return { ...tasks, escalateTask };
 });
 
 /** 合成 root の読み口で registry を読む盤面。`spoil` は registry を壊し、直す手を返す。 */
@@ -191,27 +187,15 @@ it("registry を読めない tools/list は止まりを立てない", async () =
   expect(await registryStop()).toBeUndefined();
 });
 
-const constraint = new Database.SqliteError("UNIQUE constraint failed: events.id", "SQLITE_CONSTRAINT_UNIQUE");
-const busy = new Database.SqliteError("database is locked", "SQLITE_BUSY");
-const decision = { line: "kept it simple" };
-const escalation = { context: "c", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] };
-it.each([
-  ["log_decision", "CONSTRAINT", decision, constraint],
-  ["log_decision", "BUSY", decision, busy],
-  ["escalate", "CONSTRAINT", escalation, constraint],
-  ["escalate", "BUSY", escalation, busy],
-] as const)("%s の記録の %s は protocol error でなく、その失敗の文を載せた failure question と回収になる(ADR 0442 決定3)", async (verb, _code, args, cause) => {
+it("escalate の記録の transaction の失敗は、protocol error でなく session の回収になる(ADR 0442 決定3)", async () => {
   await registryBoard();
   const { id, session } = await workInSlot();
-  hook.record = cause;
+  hook.escalate = new Error("database is locked");
 
-  const res = await callAsTask(t, id, verb, args);
+  const res = await callAsTask(t, id, "escalate", { context: "c", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] });
 
   expect(res.content[0].text).toMatch(/^this session is over/);
-  const [failure, ...more] = await failureQuestions(id);
-  expect(more).toEqual([]);
-  expect(failure.title).toBe(`${verb} failed: split the work`);
-  expect(failure.purpose).toContain(cause.message);
+  expect((await failureQuestions(id)).map((question) => question.title)).toEqual(["escalate failed: split the work"]);
   expect(t.containers.forceReclaims).toEqual([session]);
 });
 

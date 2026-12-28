@@ -1,8 +1,11 @@
 import { afterEach, expect, it } from "vitest";
+import { openDb } from "../src/db.js";
+import { escalateTask, listChildren, pickupTask, registerTask } from "../src/tasks.js";
 import {
   api,
   bootTidepool,
   HOUR,
+  HUMAN_WEBUI,
   mcpClient,
   queueWork,
   registerQuestion,
@@ -66,7 +69,7 @@ it("escalate registers one question task carrying every question item, blocks th
   expect(t.worker.started.map((x) => x.id)).toEqual([parent.id, next.id]);
 });
 
-it("escalate refuses an item with fewer than 2 or more than 4 options, a recommendation outside them, or a bundle outside 1-4 items", async () => {
+it("escalate refuses an item with fewer than 2 or more than 4 options, a recommendation outside them, or a bundle of more than 4 items", async () => {
   t = await bootTidepool();
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR);
@@ -90,20 +93,18 @@ it("escalate refuses an item with fewer than 2 or more than 4 options, a recomme
     }
     // the item-count cap (issue #30: up to 4, following the existing 2-4
     // options discipline)
-    for (const length of [0, 5]) {
-      const outside: any = await client.callTool({
-        name: "escalate",
-        arguments: {
-          context: escalation.context,
-          questions: Array.from({ length }, (_, i) => ({
-            title: `question ${i}`,
-            options: ["a", "b"],
-            recommendation: "a",
-          })),
-        },
-      });
-      expect(outside.content[0].text).toBe("a question carries 1 to 4 items");
-    }
+    const tooMany: any = await client.callTool({
+      name: "escalate",
+      arguments: {
+        context: escalation.context,
+        questions: Array.from({ length: 5 }, (_, i) => ({
+          title: `question ${i}`,
+          options: ["a", "b"],
+          recommendation: "a",
+        })),
+      },
+    });
+    expect(tooMany.isError).toBe(true);
   } finally {
     await client.close();
   }
@@ -112,6 +113,16 @@ it("escalate refuses an item with fewer than 2 or more than 4 options, a recomme
   const list = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(list.filter((x: any) => x.type === "question")).toEqual([]);
   expect(list.find((x: any) => x.id === parent.id).status).toBe("in_progress");
+});
+
+it("escalateTask refuses a bundle without items and registers nothing", () => {
+  const db = openDb(":memory:");
+  const now = new Date("2026-12-28T00:00:00Z");
+  const parent = registerTask(db, { type: "work", title: "parent", purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
+  pickupTask(db, parent, "deckhand", now);
+
+  expect(() => escalateTask(db, parent, { context: escalation.context, questions: [] }, "deckhand", now, "worker")).toThrow("a question carries 1 to 4 items");
+  expect(listChildren(db, parent.id)).toEqual([]);
 });
 
 /** Drive a task into the slot and escalate from it; returns the question. */

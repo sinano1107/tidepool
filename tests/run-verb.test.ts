@@ -1,9 +1,10 @@
+import Database from "better-sqlite3";
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { type McpDeps, runVerb } from "../src/mcp.js";
 import { Slot } from "../src/slot.js";
 import { listBoard, pickupTask, registerTask } from "../src/tasks.js";
-import { FakeClock, fakeContainers } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, fakeContainers } from "./fakes.js";
 import { HUMAN_WEBUI, sessionId } from "./harness.js";
 
 /** `pickUp` した task が枠を握る盤面。 */
@@ -11,7 +12,8 @@ function board() {
   const db = openDb(":memory:");
   const clock = new FakeClock();
   const slot = new Slot();
-  const containers = fakeContainers();
+  const runtime = new FakeContainerRuntime();
+  const containers = fakeContainers(runtime);
   const deps: McpDeps = { db, clock, slot, containers, defaultAgentName: "deckhand", pollNow: () => {} };
   const pickUp = (title: string) => {
     const task = registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c" }, clock.now(), ...HUMAN_WEBUI);
@@ -20,8 +22,9 @@ function board() {
     containers.open(String(sessionId(db, task.id)), "worker_session");
     return task.id;
   };
-  const failures = () => listBoard(db).filter((task) => task.type === "question").map((task) => task.title);
-  return { deps, containers, slot, pickUp, failures };
+  const questions = () => listBoard(db).filter((task) => task.type === "question");
+  const failures = () => questions().map((task) => task.title);
+  return { deps, runtime, containers, slot, pickUp, questions, failures };
 }
 
 /** GitHub を待つ verb のように、`fail` を呼ぶまで投げない verb を走らせる。 */
@@ -36,6 +39,23 @@ function lateVerb(deps: McpDeps, id: string) {
 }
 
 const over = { isError: true, content: [{ type: "text", text: expect.stringMatching(/^this session is over/) }] };
+
+it.each([
+  ["CONSTRAINT", new Database.SqliteError("UNIQUE constraint failed: events.id", "SQLITE_CONSTRAINT_UNIQUE")],
+  ["BUSY", new Database.SqliteError("database is locked", "SQLITE_BUSY")],
+])("記録の %s は、その失敗の文を載せた failure question と session の強制回収になる(ADR 0442 決定3)", async (_code, cause) => {
+  const { deps, runtime, slot, pickUp, questions } = board();
+  const id = pickUp("one");
+  const session = String(slot.currentSessionId);
+
+  const response = await runVerb(deps, id, "log_decision", () => {
+    throw cause;
+  });
+
+  expect(response).toEqual(over);
+  expect(questions()).toEqual([expect.objectContaining({ parent_id: id, title: "log_decision failed: one", purpose: expect.stringContaining(cause.message) })]);
+  expect(runtime.forceReclaims).toEqual([session]);
+});
 
 it("回収の後に別の verb の throw が届いても、応答は session の終わりだけで、failure question は1枚のまま(ADR 0442 決定4)", async () => {
   const { deps, pickUp, failures } = board();
