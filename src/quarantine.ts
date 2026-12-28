@@ -8,6 +8,7 @@
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import { showAmount } from "./allotments.js";
 import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
+import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import type { EventOrigin, ListedRefusal, ResourceStop, RowRefusalCause } from "./events.js";
 import { GH_CLI_VERSION } from "./gh-cli-version.js";
@@ -20,6 +21,7 @@ import { recordedPlace } from "./recorded-place.js";
 import { canonicalHarness, type Harness } from "./registry.js";
 import { MissingInjectionSkillsError, type MissingSkills } from "./skill-injection.js";
 import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, inInterviewRoomTree, interviewRootIdOf, isRca, type QuestionItem, type ResourceStops, registerTask, type TargetKey, type Task, unsettledOpenersOf } from "./tasks.js";
+import { retriedOnce } from "./unobserved.js";
 import type { RoomRcaChoice } from "./wire-contract.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
@@ -923,16 +925,17 @@ export function rewriteProtectedBranchCiQuestion(db: Db, { id, value }: { id: st
 
 /** 検査を撃って立てる種類の共有の手続き: 開いていれば検査を撃たずに止まったと答え
  *  (直っただけでは再開せず、人間の確認回答だけが門)、そうでなければ検査が不成立の
- *  ときだけ登録する(検査の間に取り分の停止が開いたら登録しない)。true は「pickup を止める」。 */
+ *  ときだけ登録する(検査の間に取り分の停止が開いたら登録しない)。観測不能は1回だけ撃ち直してから読み、
+ *  1回目の間に取り分の停止かこの question が開いていれば撃ち直さない(ADR 0537 決定3)。true は「pickup を止める」。 */
 export async function quarantineUnlessClear(
   db: Db,
   kind: QuarantineKind,
   value: string | null,
-  check: () => Promise<{ available: true } | { available: false; reason: string }>,
+  check: () => Promise<ContainmentCapability>,
   now: () => Date,
 ): Promise<boolean> {
   if (openQuarantineQuestion(db, kind, value)) return true;
-  const result = await check();
+  const result = await retriedOnce([kind, value].filter(Boolean).join(" "), check, () => !openAllotmentStop(db) && !openQuarantineQuestion(db, kind, value));
   if (result.available) return false;
   // ADR 0477 決定6: 検査の Board call が取り分に当たれば、開くのはその停止だけ。検査は停止が解けた後の pickup が撃ち直す
   if (openAllotmentStop(db)) return true;
