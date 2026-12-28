@@ -61,6 +61,7 @@ Run each call from the VM with the new gh, against a disposable repo you own on 
   `gh pr view <n> --json state,statusCheckRollup,headRefOid,mergedBy,baseRefName,baseRefOid,headRefName,headRepository`,
   `gh issue view <n> --json title,body,comments,state` and `gh issue list --json number,title`. An
   `Unknown JSON field` error means the board cannot read PRs or issues at this version.
+- `gh issue list --search 'is:pr x'` fails with `cannot use pull request search qualifiers` on stderr.
 - `echo body | gh issue create --title <t> --body-file - --label '"bug"' --label '"a,b"'` prints one
   line, the issue's URL ending in `/issues/<n>`, and the issue has the body from stdin and the two
   labels `bug` and `a,b` (create `a,b` first). With a label the repo does not have, it fails with

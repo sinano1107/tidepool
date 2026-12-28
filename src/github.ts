@@ -346,6 +346,14 @@ export class UnknownLabelError extends Error {
   }
 }
 
+/** `gh issue list --search` was given `is:pr` or `type:pr` —— gh refuses it before any request (gh v2.105.0 `pkg/cmd/issue/list/http.go`). */
+export class PullRequestSearchError extends Error {
+  constructor() {
+    super("search cannot use is:pr or type:pr: this lists issues only, not pull requests");
+    this.name = "PullRequestSearchError";
+  }
+}
+
 /** The board App's login as an issue read gives it (ADR 0451 決定2: its texts are judged by the board's record). */
 export const BOARD_APP_LOGIN = `${GITHUB_APP_SLUG}[bot]`;
 
@@ -1198,7 +1206,10 @@ export class GhCliClient implements GitHubClient {
       ...(limit === undefined ? [] : ["--limit", String(limit)]),
       "--json",
       "number,title,state,stateReason,url",
-    ]);
+    ]).catch((err: unknown) => {
+      if (stderrOf(err).includes("cannot use pull request search qualifiers")) throw new PullRequestSearchError();
+      throw err;
+    });
     return (JSON.parse(output) as Array<{ number: number; title: string; state: string; stateReason: string; url: string }>).map((issue) => ({
       ...issue,
       state: issueState(issue.state),

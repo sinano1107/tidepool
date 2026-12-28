@@ -2,7 +2,7 @@
 
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { BOARD_APP_LOGIN, type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, type IssueView, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
+import { BOARD_APP_LOGIN, type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type IssueSearch, type IssueView, PullRequestSearchError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { GITHUB_BODY_MAX } from "./github-body.js";
 import { commentRecords, issueRecords, issueVersionOf, lastLabelEvent, type SessionWriter, textHash } from "./issue-trust.js";
@@ -380,7 +380,7 @@ const labelNames = (names: readonly string[] = []) => new Map(names.map((name) =
  *  書かれたまま、件数の上限なし)。どの結末も1行記録する。
  *
  *  失敗の写し方は他の verb と同じ(ADR 0424 / 0442 / 0433)で、GitHub だけの規則は置かない: agent が入力を直せば通る失敗(無い番号・知らない
- *  ラベル・空の題・長すぎる本文・壊れた next)は `DomainError`、それ以外(材料の読みの失敗を含む)はそのまま投げる —— 呼び手が回収する
+ *  ラベル・PR を探す検索語・空の題・長すぎる本文・壊れた next)は `DomainError`、それ以外(材料の読みの失敗を含む)はそのまま投げる —— 呼び手が回収する
  *  (ADR 0424 決定2)。rate limit も回収の側: ADR 0424 決定1 の「直せる」は worktree・commit・入力を直すか別の verb を選べば通るものだけで、
  *  待つことはどれにも当たらず、ADR 0450 は「天候で返す」案を退けた。rate limit で断られた書き込みは GitHub に出ていないので、撃ち直す
  *  session は重ねて書かない。上限で切った gh(timeout)はそうとは限らない —— 書き込みが届いた後に切れていれば、撃ち直しは重ねて書きうる。
@@ -426,7 +426,10 @@ export async function runGitHubVerb({
     if (verb === "gh_issue_list") {
       const read = readPosition<IssueSearch>(verb, args);
       // `next` の digest は先頭の範囲の鍵で照らす —— gh の `--search` の並びは呼ぶたびに入れ替わりうるので番号の降順に揃える
-      const issues = (await github.searchIssues({ workspace }, read.args))
+      const found = await github.searchIssues({ workspace }, read.args).catch((err: unknown) => {
+        throw err instanceof PullRequestSearchError ? new DomainError(err.message) : err;
+      });
+      const issues = found
         .sort((a, b) => b.number - a.number)
         .map(({ number, title, state, stateReason, url }) => ({ number, title, state, state_reason: stateReason, url }));
       result = packItems(read, "issues", issues, {}, { keyOf: (issue) => issue.number });
