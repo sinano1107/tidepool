@@ -336,6 +336,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
           yet_to_land: { kind: "undecided", issue: 3817 },
           human_stops: { kind: "undecided", issue: 3817 },
           placed_roots: { kind: "undecided", issue: 3817 },
+          github_writes: { kind: "undecided", issue: 3817 },
           blocking_root: { kind: "undecided", issue: 3817 },
           interview_room: { kind: "undecided", issue: 3817 },
           posed_head: { kind: "undecided", issue: 3817 },
