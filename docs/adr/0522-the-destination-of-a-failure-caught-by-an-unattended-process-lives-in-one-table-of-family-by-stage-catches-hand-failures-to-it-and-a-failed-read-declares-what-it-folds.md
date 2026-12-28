@@ -1,5 +1,7 @@
 # 無人の過程が受けた失敗の行き先は族 × 段の1つの表が持ち、catch は表に渡し、失敗した読みは畳む族を宣言する
 
+**Status 追記: 決定5「行き先を決める catch は今の場所に残る」の worker の準備のうち、起動の失敗を受ける catch は盤面の module の1つにまとまり、Harness ごとの段も1つになる —— 挙動が揃うためで、決定4 の段の切り方は変わらない([ADR 0544](0544-the-board-owns-the-order-of-a-worker-session-once-and-the-harness-adapter-answers-with-values-and-writes-nothing.md) 決定3、2026-12-28、issue #664)。**
+
 2026-12-23 の architecture review → grilling(issue #5042、#3938 の族)で決定。ADR 0433・0443・0444 は、無人の過程が受けた失敗の
 行き先を族と段で決めた。受ける側には置き場が無く、catch がそれぞれ「この型は投げ直す、残りは自分の行き先へ」を型の並びで書いていた。
 並びは catch ごとに違い、どの違いが決定でどれが漏れかをコードから読めず、族を足すたびに catch を1つずつ直していた —— ADR 0444 が

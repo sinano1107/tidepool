@@ -53,7 +53,7 @@ export function closeSessionActions(
 type RecordCloseOptions = { logDir: string; sessionDirParents: readonly string[]; watermark: number; now: Date };
 
 /** 前の盤面が閉じ切らなかった session を閉じる起動時の復旧(ADR 0315 決定1〜5)。対象は `watermark`(起動時点の最大 event id)
- *  以下の spawn だけ —— 受理の門から走るとき、走行中の別の盤面の session に偽の exit を書かない。
+ *  以下の spawn だけ —— 起動の後に走るとき、走行中の別の盤面の session に偽の exit を書かない。
  *  session を閉じる手が投げたら、閉じ切らなかった session の行を立てて走査を打ち切る(ADR 0344 決定2)。 */
 export function closeUnclosedSessions(db: Db, opts: RecordCloseOptions): void {
   const events = listEventsOfKinds(db, SESSION_WINDOW_KINDS);

@@ -529,6 +529,7 @@ export function assertValidSkillAllowlist(skills: string[]): void {
  *  loader and re-checked before a human-door write (ADR 0061) so a malformed
  *  value can't brick the next `loadRegistry`. */
 export class InvalidReviewAllowedCommandError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(public readonly entry: string, reason: string) {
     super(`invalid review_allowed_commands entry "${entry}": ${reason}`);
     this.name = "InvalidReviewAllowedCommandError";
@@ -589,6 +590,7 @@ export function assertValidReviewAllowedCommands(commands: string[]): void {
 
 /** A workspace domain allowlist entry is not valid registry grammar. */
 export class InvalidAllowedDomainError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(public readonly entry: string, reason: string) {
     super(`invalid allowed_domains entry "${entry}": ${reason}`);
     this.name = "InvalidAllowedDomainError";
@@ -950,6 +952,7 @@ function assertNameRule(
  *  (issue #57 phase 2) will use: reused inside an existing registry, or
  *  outside the charset both a directory name and a GitHub repo name accept. */
 export class InvalidWorkspaceNameError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(
     public readonly workspaceName: string,
     reason: string,

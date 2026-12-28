@@ -4,15 +4,15 @@ import type { AgentView } from "../src/agent-create.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { BOARD_APP_LOGIN, type IssueListItem } from "../src/github.js";
-import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, issueDependencyWrites, runGitHubVerb } from "../src/github-verbs.js";
+import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, githubWrites, githubWritesShownTo, issueDependencyWrites, runGitHubVerb } from "../src/github-verbs.js";
 import { issueVersionOf, recordDoorComment } from "../src/issue-trust.js";
 import { surfacedGitHubOperations } from "../src/mcp.js";
 import { type AuthorityProfile, UnknownAgentError } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
-import { expandIssue, registerTask } from "../src/tasks.js";
+import { expandIssue, getTask, listChildren, registerTask, type Task } from "../src/tasks.js";
 import { UnknownWorkspaceError } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
-import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
+import { completeOnTaskBranch, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, recordTaskBranchCreated } from "./harness.js";
 
 // GitHub の verb の domain 層: 開いた操作を運ぶ verb の面、伏せる理由の分類、1呼び出し1行の記録(書き込みの行の欄)、起票に添えた依存の
 // edge の応答と記録、開いていない操作の欄の拒否、続きの並び。面に無い verb の床の拒否と、面が tools/list に届く配線は盤面境界(github-verbs.test.ts)が言う。
@@ -109,7 +109,7 @@ it("edge だけ張れなかった起票は成功として返り、張れなか�
     url: "https://github.com/acme/widget/issues/1",
     dependencies_not_added: [{ blocked_by: 999, reason: missing }, { blocking: 8, reason: timedOut }],
   });
-  expect(githubVerbCalls(db, task.id)).toMatchObject([{ outcome: "ok", written: { issue_number: 1 } }]);
+  expect(githubWrites(db, task.id)).toMatchObject([{ kind: "issue", number: 1 }]);
   expect(issueDependencyWrites(db, { issueRepo: "acme/widget", number: 1 }).map((edge) => [edge.waiting_issue, edge.blocking_issue, edge.failure])).toEqual([
     [1, 999, missing],
     [1, 7, null],
@@ -127,13 +127,13 @@ it("起票の呼び出しは最初の edge を張る前に記録され、張り�
     github.scriptBlockedByGateFor(number, new Promise((resolve) => release.set(number, resolve)));
   }
   const at = (number: number) => issueDependencyWrites(db, { issueRepo: "acme/widget", number });
-  const filed = [{ outcome: "ok", written: { issue_number: 1 } }];
+  const filed = [{ kind: "issue", number: 1 }];
 
   const call = runGitHubVerb({
     db, task, inputsOf: () => DEPENDENCY_INPUTS, github, sessionId: session, now: () => NOW,
     call: { verb: "gh_issue_create", args: { title: "parser bug", body: "steps", blocked_by: [7], blocking: [8] } },
   });
-  await vi.waitFor(() => expect(githubVerbCalls(db, task.id)).toMatchObject(filed));
+  await vi.waitFor(() => expect(githubWrites(db, task.id)).toMatchObject(filed));
   expect(at(1)).toEqual([]);
 
   release.get(7)!();
@@ -143,7 +143,7 @@ it("起票の呼び出しは最初の edge を張る前に記録され、張り�
   release.get(8)!();
   await call;
   expect(at(8)).toMatchObject([{ waiting_issue: 8, blocking_issue: 1, failure: null }]);
-  expect(githubVerbCalls(db, task.id)).toMatchObject(filed);
+  expect(githubWrites(db, task.id)).toMatchObject(filed);
 });
 
 it("edge の記録が書けずに投げても、起票の呼び出しの記録は ok の1行のまま", async () => {
@@ -235,7 +235,7 @@ it("読みの verb の呼び出しは、成功・拒否・直せない失敗の�
   expect(down).toBeInstanceOf(Error);
   expect(down).not.toBeInstanceOf(DomainError);
 
-  expect(githubVerbCalls(db, task.id)).toEqual([
+  expect(githubVerbCalls(db, task.id).map(({ id: _, ...row }) => row)).toEqual([
     { session_id: session, verb: "gh_issue_list", arguments: { search: "parser", state: "all" }, outcome: "ok", detail: null },
     { session_id: session, verb: "gh_issue_view", arguments: { number: 12 }, outcome: "ok", detail: null },
     { session_id: session, verb: "gh_issue_view", arguments: { number: 9999 }, outcome: "refused", detail: "issue #9999 does not exist in this repository" },
@@ -312,23 +312,65 @@ it("gh_issue_list の各行と gh_issue_view の結果は state_reason を持ち
   });
 });
 
-// ADR 0450 決定3: 書き込みの行は、書いた先の repo と、作った issue の番号またはコメントの id と URL を欄で持つ —— 読み手(#4081 / #4082)は
-// 今の宣言から導き直さずに引ける(ADR 0430 決定1 の形: 書いた時点の repo を記録し、引き直さない)
-it("起票とコメントの行は、書いた repo・issue の番号・コメントの id・URL を持ち、読みの行は持たない", async () => {
+// ADR 0450 決定7: 一覧は、書いた時点の repo・番号・URL を今の宣言から導き直さずに持つ(ADR 0430 決定1 の形)
+it("task が書いた一覧には、起票と新しいコメントだけが呼んだ順に載り、読み・拒否・失敗・issue の編集・コメントの編集(文が同じものも)は載らない", async () => {
   const { db, task, session } = pickedUpWork();
   const github = new FakeGitHubClient();
-  const run = (call: GitHubVerbInput) => runGitHubVerb({ db, task, inputsOf: () => WRITE_INPUTS, github, sessionId: session, call, now: () => NOW });
+  const run = (call: GitHubVerbInput) => runGitHubVerb({
+    db, task, inputsOf: () => ({ ...WRITE_INPUTS, requested: [...WRITE_INPUTS.requested!, "issue_edit:session", "comment_edit:session"] }), github, sessionId: session, call, now: () => NOW,
+  });
 
   // 偽の GitHub は新しい client で番号を 1 から振る
   await run({ verb: "gh_issue_create", args: { title: "parser bug", body: "steps" } });
   await run({ verb: "gh_issue_comment", args: { number: 1, body: "more" } });
   await run({ verb: "gh_issue_view", args: { number: 1 } });
+  await expect(run({ verb: "gh_issue_create", args: { title: " ", body: "b" } })).rejects.toThrow(DomainError);
+  await run({ verb: "gh_issue_edit", args: { number: 1, title: "lexer bug" } });
+  const comment_id = (await github.viewIssue({ workspace: DECLARED, issueRepo: "acme/widget", number: 1 })).comments[0]!.nodeId;
+  for (const body of ["fixed", "fixed"]) await run({ verb: "gh_issue_comment", args: { number: 1, comment_id, body } });
+  github.scriptIssueCreateFailure(new Error("GitHub is down"));
+  await expect(run({ verb: "gh_issue_create", args: { title: "lost", body: "b" } })).rejects.toThrow("GitHub is down");
 
-  expect(githubVerbCalls(db, task.id).map((row) => [row.outcome, row.written])).toEqual([
-    ["ok", { issue_repo: "acme/widget", issue_number: 1, comment_id: null, url: "https://github.com/acme/widget/issues/1" }],
-    ["ok", { issue_repo: "acme/widget", issue_number: 1, comment_id: expect.any(Number), url: expect.stringMatching(/^https:\/\/github\.com\/acme\/widget\/issues\/1#issuecomment-\d+$/) }],
-    ["ok", undefined],
+  expect(githubWrites(db, task.id)).toEqual([
+    { id: expect.any(Number), task_id: task.id, kind: "issue", title: "parser bug", repo: "acme/widget", number: 1, url: "https://github.com/acme/widget/issues/1" },
+    { id: expect.any(Number), task_id: task.id, kind: "comment", repo: "acme/widget", number: 1, url: expect.stringMatching(/^https:\/\/github\.com\/acme\/widget\/issues\/1#issuecomment-\d+$/) },
   ]);
+});
+
+// ADR 0450 決定7 / ADR 0458 決定1・3: 統合レビューの段だけを上へたどり、途中の task の書いたものも載せる
+it("worker に見せる一覧は、その session より前に自分が書いたものと、統合レビューの段の上の task 全部が書いたもの —— 分解の子は自分のものだけ", async () => {
+  const { db, task: work } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  const file = (task: Task, title: string) => runGitHubVerb({
+    db, task, inputsOf: () => WRITE_INPUTS, github, sessionId: markPickedUp(db, task.id, NOW, "crab"), now: () => NOW, call: { verb: "gh_issue_create", args: { title, body: "b" } },
+  });
+  const reviewed = (task: Task) => {
+    recordTaskBranchCreated(db, task.id);
+    completeOnTaskBranch(db, getTask(db, task.id)!, "crab", NOW);
+    return listChildren(db, task.id).find(({ type }) => type === "review")!;
+  };
+  const child = (parent: Task) => humanDecomposeTaskViaWebui(db, parent, { reason: "split", children: [{ title: "fix", purpose: "p", completion_criteria: "c", review_flag: true }] }, NOW)[0]!;
+  const seen = (task: Task) => githubWritesShownTo(db, task, markPickedUp(db, task.id, NOW, "crab")).map((write) => write.kind === "issue" && write.title);
+
+  await file(work, "by the work");
+  const review = reviewed(work);
+  expect(seen(review)).toEqual(["by the work"]);
+  await file(review, "by the review");
+  const repair = child(review);
+  expect(seen(repair)).toEqual(["by the work", "by the review"]);
+  await file(repair, "by the repair");
+  const second = reviewed(repair);
+  await file(second, "by the second review");
+  const repairOfRepair = child(second);
+  await file(repairOfRepair, "by an earlier session");
+  expect(seen(repairOfRepair)).toEqual(["by the work", "by the review", "by the repair", "by the second review", "by an earlier session"]);
+
+  const part = child(repairOfRepair);
+  expect(seen(part)).toEqual([]);
+  const session = markPickedUp(db, part.id, NOW, "crab");
+  await runGitHubVerb({ db, task: part, inputsOf: () => WRITE_INPUTS, github, sessionId: session, now: () => NOW, call: { verb: "gh_issue_create", args: { title: "now", body: "b" } } });
+  expect(githubWritesShownTo(db, part, session)).toEqual([]);
+  expect(seen(part)).toEqual(["now"]);
 });
 
 it("issue の展開は書き込み時の repo と issue 番号で起票・コメントの記録を引き、worker は書いた session に帰属させる", async () => {
@@ -366,8 +408,8 @@ it("issue の展開は書き込み時の repo と issue 番号で起票・コメ
   ]);
 });
 
-// 書いたが gh の出力が読めなかった書き込みは失敗ではない —— 行は ok で、分かっていること(repo、コメントなら issue の番号)だけを持つ
-it("書いたが出力の読めない起票とコメントの行は ok で、書いた repo とコメントした issue の番号だけを持つ", async () => {
+// 書いたが gh の出力が読めなかった書き込みは失敗ではない —— 一覧に載せ、分かっていること(repo、コメントなら issue の番号)だけを持つ
+it("書いたが出力の読めない起票とコメントも一覧に載り、書いた repo とコメントした issue の番号だけを持つ", async () => {
   const { db, task, session } = pickedUpWork();
   const github = new FakeGitHubClient();
   github.scriptIssue(12, { title: "parser bug", body: "steps", comments: [] });
@@ -377,9 +419,9 @@ it("書いたが出力の読めない起票とコメントの行は ok で、書
   await run({ verb: "gh_issue_create", args: { title: "parser bug", body: "steps" } });
   await run({ verb: "gh_issue_comment", args: { number: 12, body: "more" } });
 
-  expect(githubVerbCalls(db, task.id).map((row) => [row.outcome, row.written])).toEqual([
-    ["ok", { issue_repo: "acme/widget", issue_number: null, comment_id: null, url: null }],
-    ["ok", { issue_repo: "acme/widget", issue_number: 12, comment_id: null, url: null }],
+  expect(githubWrites(db, task.id)).toMatchObject([
+    { kind: "issue", title: "parser bug", repo: "acme/widget", number: null, url: null },
+    { kind: "comment", repo: "acme/widget", number: 12, url: null },
   ]);
 });
 

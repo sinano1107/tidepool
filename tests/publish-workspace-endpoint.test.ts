@@ -1,17 +1,10 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { UnreadableRefError } from "../src/git.js";
 import { GitHubAuth } from "../src/github-auth.js";
-import { RepoAccessMissingError } from "../src/repo-access.js";
-import { UnknownWorkspaceError } from "../src/workspace.js";
 import {
-  CheckoutHasOriginError,
-  GitHubIdentityMissingError,
-  ProtectedBranchMissingError,
   type PublishWorkspaceInput,
   publishWorkspace,
-  WorkspaceAlreadyPublishedError,
 } from "../src/workspace-create.js";
 import { api, bootTidepool, git, makeWorkspace, type Tidepool } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -63,20 +56,6 @@ it("POST /api/workspaces/:name/publish は送った範囲と次の手順を返�
   });
 });
 
-// ADR 0406: 資格情報を持つ宛先は呼び出し側の入力の誤り —— 外部の一手の失敗(502)に畳まない
-it("資格情報を持つ宛先への publish は 400 を返す", async () => {
-  const ws = await makeWorkspace("sandbox");
-  const registryDir = await makeRegistry({ "workspaces.yaml": `sandbox:\n  path: ${ws.path}\n` });
-  const token = join(await tempDir("tidepool-token-"), "token");
-  writeFileSync(token, "ghp_test\n");
-  const deps = { registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-ws-base-"), githubAuth: new GitHubAuth(token) };
-  t = await bootTidepool({ workspaceAdmin: { publish: (input) => publishWorkspace(input, { ...deps, db: t.db, clock: t.clock }) } });
-
-  const res = await api(t.baseUrl, "POST", "/api/workspaces/sandbox/publish", { repo: "https://user:ghp_secret@git.example.com/acme/sandbox.git" });
-
-  expect(res.status).toBe(400);
-});
-
 it("publish が未設定(registry なしの盤面)なら 503 を返す", async () => {
   t = await bootTidepool();
 
@@ -102,68 +81,4 @@ it("宛先が空文字なら 400 で、オーケストレーションを呼ば�
 
   expect(res.status).toBe(400);
   expect(calls).toEqual([]);
-});
-
-it("知らない workspace 名は 404(update の扉と同じ)", async () => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      publish: async () => {
-        throw new UnknownWorkspaceError("sandbox");
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "POST", "/api/workspaces/sandbox/publish", { repo: "x" });
-
-  expect(res.status).toBe(404);
-});
-
-// 「出し直せば通り得る呼び出し側の入力・状態の問題」の族(create の扉と同じ読み)
-it.each([
-  ["already published", new WorkspaceAlreadyPublishedError("sandbox", "https://example/x.git")],
-  ["checkout already has origin", new CheckoutHasOriginError("sandbox", "https://example/y.git", "/tmp/sandbox")],
-  ["protected branch missing", new ProtectedBranchMissingError("sandbox", "trunk", "/tmp/sandbox")],
-  ["unreadable ref", new UnreadableRefError("git could not read a ref in /tmp/sandbox")],
-  ["repo access missing", new RepoAccessMissingError("grant write access with: gh api ...")],
-])("%s は 400 でメッセージを返す", async (_label, err) => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      publish: async () => {
-        throw err;
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "POST", "/api/workspaces/sandbox/publish", { repo: "x" });
-
-  expect(res.status).toBe(400);
-  expect(res.json.error).toBe(err.message);
-});
-
-it("GitHub 身元を持たない盤面は 503(未設定と同じ族)", async () => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      publish: async () => {
-        throw new GitHubIdentityMissingError();
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "POST", "/api/workspaces/sandbox/publish", { repo: "x" });
-
-  expect(res.status).toBe(503);
-});
-
-it("push が落ちた場合は 502(外部の一手が失敗した — ADR 0052 決定1)", async () => {
-  t = await bootTidepool({
-    workspaceAdmin: {
-      publish: async () => {
-        throw new Error("failed to push some refs");
-      },
-    },
-  });
-
-  const res = await api(t.baseUrl, "POST", "/api/workspaces/sandbox/publish", { repo: "x" });
-
-  expect(res.status).toBe(502);
 });

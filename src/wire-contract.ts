@@ -37,7 +37,7 @@ export interface Teardown {
   taskId: string;
   startedAt: string;
   /** 値集合の正本は src/teardown.ts の Settlement(移送は issue #352)。 */
-  settlement: "completed" | "released" | "interrupted" | "never_ran";
+  settlement: "completed" | "ended" | "interrupted" | "never_ran";
   humanStop?: { reason: string | null };
 }
 
@@ -113,6 +113,10 @@ export type WaitedFor = { inherited_from?: { id: string; repo: string; number: n
   | { kind: "issue"; reason: "open"; repo: string; number: number; task: { id: string; status: QueueTask["status"]; landing_state: LandingState | null; yet_to_land: boolean } | null }
   | { kind: "issue"; reason: "unreadable"; count: number }
 );
+
+/** task が GitHub の verb で書いた issue かコメントの1件(ADR 0450 決定7)。`id` は呼び出しの記録の id、`number` は作った、またはコメントした
+ *  issue の番号。gh の出力が読めなかった書き込みは url(起票なら number も)が null。 */
+export type GitHubWrite = { id: number; task_id: string; repo: string; number: number | null; url: string | null } & ({ kind: "issue"; title: string } | { kind: "comment" });
 
 /** 取り置きの question の注釈(ADR 0485 決定3): この question の checkout を盤面が持つか(`held`)と、盤面が持つ checkout 全部の数と合計の
  *  大きさ(`board`、at_least なら下限)。 */
@@ -349,6 +353,8 @@ export interface WireContract {
     human_stops: Array<{ id: number; reason: string; cause?: Cause; evidence?: string }>;
     /** この task を分解元に持つ根(ADR 0384 決定3)、status は盤面に見えるもの。根の側の分解元は `origin_task_id`。 */
     placed_roots: Array<Pick<QueueTask, "id" | "title" | "status">>;
+    /** この task の全 session が GitHub の verb で書いた issue とコメントを、呼んだ順に。 */
+    github_writes: GitHubWrite[];
     /** 保存された assignee(編集フォームが読む素の値)。`assignee` は一覧と同じ解決後の値(issue #1208)。 */
     raw_assignee: string | null;
     landing?: LandingAnnotation | null;
@@ -512,6 +518,14 @@ export interface WireContract {
   "GET /api/tasks/:id/held-checkout": { entries: Array<{ path: string; size: number; kind: "file" | "symlink" | "other" }>; complete: boolean };
   /** ADR 0485 決定3: 一覧が出した regular file の中身 —— binary は大きさだけ、上限を超えれば先頭だけ(truncated)。 */
   "GET /api/tasks/:id/held-checkout/file": { path: string; size: number; binary: boolean; truncated: boolean; content?: string };
+  /** ADR 0485 決定3: 取り置きの question の pickup が取り置いた ref の名前。 */
+  "GET /api/tasks/:id/kept-work": { refs: string[] };
+  /** ADR 0485 決定3: 一覧が出した ref 1つの差分(上限を超えれば先頭だけ)。`base` は始点 —— タスクブランチの tip か fork 元との merge-base、共有する
+   *  始点が見つからなければ空の tree。`excluded` は worktree の取り置きに入っていない path(差分に削除と出ても worker の削除ではない)。commit でない
+   *  object は種類と大きさだけ。 */
+  "GET /api/tasks/:id/kept-work/diff":
+    | { ref: string; type: "commit"; base: { from: "task_branch" | "fork_source" | "empty_tree"; commit?: string }; excluded: string[]; truncated: boolean; diff: string }
+    | { ref: string; type: "tree" | "blob" | "tag"; size: number };
   "GET /api/push/vapid-public-key": { publicKey: string | null };
   "GET /api/settings/timezone": { tz: string };
   "GET /api/settings/display-language": { language: string; options: readonly string[] };

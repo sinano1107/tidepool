@@ -104,6 +104,13 @@ const SURFACES: Record<string, (board: Tidepool, scene: Scene) => Promise<unknow
       const paths = [...listed.map(({ path }: { path: string }) => path), "../outside", "missing"];
       return Promise.all(paths.map(async (path: string) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/held-checkout/file?path=${encodeURIComponent(path)}`)).json));
     })),
+  // ADR 0485 決定3: 取り置きの ref の一覧と差分(一覧の ref 全部と、一覧に無い ref の拒否)
+  "GET /api/tasks/:id/kept-work": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/kept-work`)).json)),
+  "GET /api/tasks/:id/kept-work/diff": async (board, scene) =>
+    Promise.all(scene.tasks.map(async (id) => {
+      const refs: string[] = (await api(board.baseUrl, "GET", `/api/tasks/${id}/kept-work`)).json.refs ?? [];
+      return Promise.all([...refs, "missing"].map(async (ref) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/kept-work/diff?ref=${encodeURIComponent(ref)}`)).json));
+    })),
   // question の行か event を返す管理 MCP の読み口
   "admin MCP": async (board, scene) =>
     readThroughAdminMcp(board, [

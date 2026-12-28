@@ -24,5 +24,6 @@ done
   echo "listed tests are missing from this commit:$missing. Update the list in scripts/test-documents.sh." >&2
   exit 1
 }
+# The variable tells scripts/test-lock.ts not to wait for another worktree's test run: these take seconds.
 # shellcheck disable=SC2086 # one argument per listed file
-exec node_modules/.bin/vitest run $tests
+TIDEPOOL_DOCUMENT_TESTS=1 exec node_modules/.bin/vitest run $tests

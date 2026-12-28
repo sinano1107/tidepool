@@ -27,6 +27,10 @@ export interface BoardHomePlaces {
   registryDir: string;
   /** 盤面の版の keep repo(ADR 0476 決定3)—— origin の main から辿れない版を `refs/keep-around/<sha>` で留める。 */
   revisionKeepRepo: string;
+  /** VM の中の host relay の設定(ADR 0327 決定2)。在れば盤面が relay を子として起こす。 */
+  hostRelayConfig: string;
+  /** host relay の共有 secret(平文、mode 600)—— Mac の relay と VM の中の relay が同じものを照合する。 */
+  hostRelaySecretFile: string;
 }
 
 export interface BoardPlaces extends BoardHomePlaces {
@@ -46,6 +50,8 @@ function boardHomePlaces(home: string): BoardHomePlaces {
     apiTokenFile: join(at, "api-token"),
     registryDir: join(at, "registry"),
     revisionKeepRepo: join(at, "revision-keep.git"),
+    hostRelayConfig: join(at, "host-relay.yaml"),
+    hostRelaySecretFile: join(at, "host-relay-secret"),
   };
 }
 

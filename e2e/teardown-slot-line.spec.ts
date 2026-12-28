@@ -1,6 +1,9 @@
 import type { Locator, Page } from "@playwright/test";
+import { appendEvent } from "../src/events.js";
+import { getTask } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
-import { completeViaMcp, HOUR, registerWork } from "../tests/harness.js";
+import { registerFailureAndMarkTeardown } from "../src/watchdog.js";
+import { completeViaMcp, HOUR, registerWork, WORKER_SPAWNED } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 /** issue #561 / ADR 0113。後始末中の session の行は「走っている」ではない ——
@@ -55,6 +58,24 @@ test("完了経路の後始末は現行どおり後始末行を出す", async ({
   await page.getByRole("button", { name: "Queue" }).click();
   await expect(page.getByText("session teardown · nothing new starts")).toBeVisible();
   await expect(page.getByText("waiting for this session's processes to exit")).toBeVisible();
+});
+
+test("failure question が開いている後始末は、task が解放されたとは言わず process の終了待ちだけを告げる(issue #651)", async ({
+  boot,
+  page,
+}) => {
+  const t = await boot();
+  const task = await registerWork(t, "exited without reporting");
+  await t.clock.advance(HOUR);
+  const now = t.clock.now();
+  appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", payload: WORKER_SPAWNED, at: now });
+  registerFailureAndMarkTeardown(t.db, getTask(t.db, task.id)!, "worker exited without reporting", "no self-report", now);
+
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Queue" }).click();
+  await expect(page.getByText("session teardown · nothing new starts")).toBeVisible();
+  await expect(page.getByText("waiting for this session's processes to exit")).toBeVisible();
+  await expect(page.getByText("task released")).toHaveCount(0);
 });
 
 test("後始末が無ければ実行中の行は従来どおりタイトルを走っている色で出す", async ({

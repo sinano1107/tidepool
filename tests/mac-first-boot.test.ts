@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { resolveBoardPlaces } from "../src/board-home.js";
 import { BOARD_NODE_DIR } from "../src/board-node.js";
+import { BOARD_RELAY_PORT } from "../src/board-relay.js";
 import { workerArea } from "../src/worker-area.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -157,6 +159,12 @@ describe("Mac の初回起動手順書", () => {
       `limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && mkdir -p "$TIDEPOOL_HOME/codex" && CODEX_HOME="$TIDEPOOL_HOME/codex" codex login --device-auth'`,
     ],
     ["worker の区画を作る一行", "limactl shell tidepool -- bash -lc 'sudo ~/tidepool/scripts/worker-area.sh 20'"],
+    [
+      "host relay を入れる 1 コマンド",
+      "curl -fsSL https://raw.githubusercontent.com/sinano1107/tidepool/main/scripts/host-relay-install.sh | bash",
+    ],
+    ["VM の中の relay に1行足す先", `>> "$TIDEPOOL_HOME/${basename(resolveBoardPlaces({}).hostRelayConfig)}"'`],
+    ["VM の中の relay の URL", `http://127.0.0.1:${BOARD_RELAY_PORT}/<name>`],
   ])("%s を書いている", (_name, line) => {
     expect(guide).toContain(line);
   });

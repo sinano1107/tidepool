@@ -4,6 +4,8 @@
 
 **Status 追記: 決定5 の「段ごとの host の線」は、後始末の解放では2つに分かれる —— task の checkout を読む・写す段は [ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1、それ以外の段(所属の印の照合、運んだ後の名前の場所の確かめ直し、ref の比較と休止位置への復帰)は落ちた後始末(2026-12-28、issue #3944)。**
 
+**Status 追記: 決定5 の「段ごとの host の線」と決定2・3 は、着地でこう当たる —— 着地の host の失敗と盤面のバグは名前の場所を止めず、git の道具の失敗が名前の場所を止めるのは ref の確認だけである。書く先の pass は変えない。決定8 の区間で `merge_failed` に残るのは、gh の merge そのものの失敗と、その token が取れない失敗である([ADR 0545](0545-a-landing-stops-a-named-place-only-at-its-ref-check-and-any-other-failure-of-a-roots-landing-asks-on-that-root.md) 決定1・2・4・5、2026-12-28、issue #3946)。**
+
 **Status 追記: 決定3 の「git の道具の失敗」には、git が ref を読めなかったこと(exit 0 で件を落とした、exit 1 で「無い」と同じ答えを返した)も入る([ADR 0526](0526-an-unreadable-ref-is-a-git-tool-failure-no-ref-is-absent-while-another-is-unreadable-and-a-write-whose-read-back-failed-keeps-its-announcement.md) 決定1、2026-12-25、issue #3913)。**
 
 **Status 追記: 決定2・3 の受ける側の置き場は1つの表になる —— 族 × 段 → 行き先を表が持ち、catch は受けた失敗を表に渡して型を自分で並べない。族の名前は GLOSSARY.md「失敗の族」に置く。挙動は変わらない([ADR 0522](0522-the-destination-of-a-failure-caught-by-an-unattended-process-lives-in-one-table-of-family-by-stage-catches-hand-failures-to-it-and-a-failed-read-declares-what-it-folds.md) 決定2・3・5、2026-12-23、issue #5042)。**

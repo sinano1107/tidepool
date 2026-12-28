@@ -69,7 +69,6 @@ export interface HumanSurfaceDeps {
   /** その名前がいま組み込み agent に解決されるか(ADR 0228)。Absent → registry の無い盤面。 */
   resolvesToBuiltIn?: (name: string) => boolean;
   /** ADR 0099 決定3: 受理された Containment quarantine の確認回答が slot を解放する門。
-   *  受理された Harness Containment の確認回答は、再起動を越えた後始末(`resumeTeardown`)だけを走らせる。
    *  `pendingReclaim` は `GET /api/queue`・`GET /api/pause`・`list_queue` の欄も読む(ADR 0347 決定3)。 */
   reclaim?: PendingReclaim;
   stopSession?: StopSession;

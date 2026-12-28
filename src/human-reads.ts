@@ -3,6 +3,7 @@ import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { boardHalts } from "./board-halt.js";
 import type { Db } from "./db.js";
 import { getLogCursor, withCheckoutLocationsHidden } from "./events.js";
+import { githubWrites } from "./github-verbs.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import { type DependencyReads, type DependencyWait, dependencyWaits, waitsThrough } from "./issue-dependencies.js";
 import { displayWorkspace } from "./issue-view.js";
@@ -129,7 +130,7 @@ export type TaskReadDeps = BoardReadDeps & WaitReadDeps & Pick<HumanSurfaceDeps,
 /** 人間面の task 1件の読み。`task` は保存された行で、注釈と条件はこれで判定する —— 応答の行の status と assignee は表示用に導いた値である。
  *  全部の欄をここで組む(ADR 0525 決定1)。盤面は同期の1区間で読み、待っている相手だけを GitHub から後で足す。`blockingRootFor` の
  *  registry の読みのほかは何も書かない。無い task を断るのは口。 */
-export async function readTask<Omitted extends "landing_state" | "landing_wait" | "yet_to_land" | "human_stops" | "placed_roots" | "blocking_root" | "interview_room" | "posed_head" = never>(
+export async function readTask<Omitted extends "landing_state" | "landing_wait" | "yet_to_land" | "human_stops" | "placed_roots" | "github_writes" | "blocking_root" | "interview_room" | "posed_head" = never>(
   deps: TaskReadDeps,
   task: Task,
   omitted: Omissions<Omitted>,
@@ -145,6 +146,7 @@ export async function readTask<Omitted extends "landing_state" | "landing_wait" 
         human_stops: () => taskHistoryRows(db, task.id).flatMap(({ id, entry }) => ("stopped_by_human" in entry ? [{ id, ...entry.stopped_by_human }] : [])),
         // ADR 0384 決定3: 分解元の側から、ここから別の workspace に置いた根を辿る(根の側は origin_task_id)
         placed_roots: () => placedRoots(db, task.id),
+        github_writes: () => githubWrites(db, task.id),
         ...(task.type !== "question" && {
           landing_state: () => landingState(db, task),
           landing_wait: () => landingWait(db, task),

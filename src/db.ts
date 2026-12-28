@@ -704,6 +704,7 @@ function initializeDb(db: Db): void {
       CHECK (failure IS NOT NULL OR (field IN ('title', 'body')) = (edited_at IS NOT NULL AND text_hash IS NOT NULL))
     );
     CREATE INDEX IF NOT EXISTS github_issue_edits_call ON github_issue_edits (call_id);
+    CREATE INDEX IF NOT EXISTS github_verb_calls_task ON github_verb_calls (task_id);
     CREATE INDEX IF NOT EXISTS github_verb_calls_issue_writes ON github_verb_calls (issue_repo, issue_number) WHERE issue_number IS NOT NULL;
 
     -- 呼び出しが触れた依存の edge の1本1行(ADR 0495 決定6)。waiting_issue が blocking_issue を待ち、どちらも呼び出しの行の issue_repo の

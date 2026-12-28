@@ -6261,16 +6261,26 @@ export function isIntegrationReview(db: Db, taskId: string): boolean {
   return db.prepare(`SELECT ${integrationReviewSql("?")}`).pluck().get(taskId) === 1;
 }
 
-/** ADR 0458 決定1・3: the reviewed task `taskRef` reaches by walking up integration review steps only —— from an integration review
- *  to what it reviews, and from a work child of an integration review (its fixer, or a root it placed in another workspace —— an
- *  attached origin passes its text like a parent, ADR 0384 決定5) to that review —— or `taskRef` itself when no step applies. An RCA, a repair-type child, an Interview and a decomposition child take no step; nothing is stored, so a repair of a
- *  repair still reaches the original task. The briefing, the issue version gate and `gitHubReadingSql` read this one walk. */
-function reviewTargetSql(taskRef: string): string {
-  return `(WITH RECURSIVE walk(id, depth) AS (
-      SELECT ${taskRef}.id, 0
+/** ADR 0458 決定1・3: the tasks `taskId` reaches (`walk`, itself at depth 0) by walking up integration review steps only —— from an
+ *  integration review to what it reviews, and from a work child of an integration review (its fixer, or a root it placed in another
+ *  workspace —— an attached origin passes its text like a parent, ADR 0384 決定5) to that review. An RCA, a repair-type child, an
+ *  Interview and a decomposition child take no step; nothing is stored, so a repair of a repair still reaches the original task.
+ *  The briefing, the issue version gate, `gitHubReadingSql` and the list of GitHub writes read this one walk. */
+function reviewWalkSql(taskId: string): string {
+  return `WITH RECURSIVE walk(id, depth) AS (
+      SELECT ${taskId}, 0
       UNION ALL SELECT p.id, walk.depth + 1 FROM walk JOIN tasks n ON n.id = walk.id JOIN tasks p ON p.id = ${parentOrOriginSql("n")}
-        WHERE ${integrationReviewSql("n.id")} OR (n.type = 'work' AND ${integrationReviewSql("p.id")}))
-    SELECT id FROM walk ORDER BY depth DESC LIMIT 1)`;
+        WHERE ${integrationReviewSql("n.id")} OR (n.type = 'work' AND ${integrationReviewSql("p.id")}))`;
+}
+
+/** The end of that walk: the reviewed task, or `taskRef` itself when no step applies. */
+function reviewTargetSql(taskRef: string): string {
+  return `(${reviewWalkSql(`${taskRef}.id`)} SELECT id FROM walk ORDER BY depth DESC LIMIT 1)`;
+}
+
+/** Every task on that walk above `task`. */
+export function reviewWalkAbove(db: Db, task: Task): string[] {
+  return db.prepare(`${reviewWalkSql("?")} SELECT id FROM walk WHERE depth > 0`).pluck().all(task.id) as string[];
 }
 
 /** What the reviewed task was asked is read off this task (ADR 0458 決定2): the end of the integration review walk, when it is

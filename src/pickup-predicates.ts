@@ -10,6 +10,7 @@ import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetwo
 import { TIDEPOOL_SKILLS_DIR, WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import { NamedPlaceSideError } from "./named-place-side-error.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
+import { REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { repositoryLabel, sameRepository } from "./repo-access.js";
 import { assertNoSkillNameOverlap } from "./skill-injection.js";
 import { auditedPosedEventId, getTask, interviewRole, interviewRoomPath, interviewRootIdOf, isRca, latestPosedProbe, posedProbe, type Task, unsettledOpenersOf } from "./tasks.js";
@@ -432,6 +433,7 @@ export function isRemoteBacked(workspace: WorkspaceConfig): boolean {
 }
 
 export class GitDirNotADirectoryError extends NamedPlaceSideError {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(path: string) {
     super(`${join(path, ".git")} is not a directory — linked worktrees and submodules cannot be workspaces`);
     this.name = "GitDirNotADirectoryError";
@@ -439,6 +441,7 @@ export class GitDirNotADirectoryError extends NamedPlaceSideError {
 }
 
 export class NoOwnGitDirError extends NamedPlaceSideError {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(path: string, toplevel: string) {
     super(`${path} has no .git of its own — it is a subdirectory of the repository at ${toplevel} and cannot be a workspace`);
     this.name = "NoOwnGitDirError";
@@ -461,6 +464,7 @@ export function assertOwnGitDirectory(path: string): void {
 
 /** ADR 0411 決定2・5: shallow な repo は branch の閉包を持たないので、task の checkout と作業台(どちらも閉包を全部持つ複製)を作れない。 */
 export class ShallowRepositoryError extends NamedPlaceSideError {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
   constructor(path: string) {
     super(`${path} is a shallow clone — the board makes each task checkout and workbench as a copy holding the branch's whole history, and a shallow clone does not hold it. In ${path}, run \`git fetch --unshallow\`.`);
     this.name = "ShallowRepositoryError";

@@ -7,7 +7,6 @@ import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
-import { commitsWithUnwrappedReferences } from "./commit-references.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
 import { passedCompletionView } from "./completion-records.js";
 import type { Db } from "./db.js";
@@ -15,14 +14,14 @@ import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
-import { INTERVIEW_VERDICTS, latestPickupBoardRefs, pickupSpawn, TASK_DIFF_START_REF } from "./events.js";
+import { INTERVIEW_VERDICTS, pickupSpawn } from "./events.js";
 import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from "./execution-setting.js";
 import { CheckoutUnreadableError, CopyOverLimitError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
-import { editScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
+import { editScope, GITHUB_VERB_OPERATIONS, type GitHubVerb, type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, githubWritesShownTo, isGitHubVerb, runGitHubVerb, verbsCarrying } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
-import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
+import { judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
   ANCHOR_FIELDS,
   browseMemory,
@@ -60,10 +59,8 @@ import {
   searchMemoryEntries,
 } from "./memory.js";
 import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITION_RULE } from "./meta-review.js";
-import { exactProtectedBranchRef } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import { quarantineAgent } from "./quarantine.js";
-import { describeRefusal, refusalWording } from "./refused-entries.js";
 import {
   type AuthorityProfile,
   type GitHubOperation,
@@ -133,6 +130,7 @@ import { reclaimIntoTeardown, registerFailureAndMarkTeardown, type StopSession }
 import { type WorkProcess, workProcesses } from "./work-processes.js";
 import { WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 import {
+  acceptWorkerTip,
   buildWorkspaceResolver,
   commitRoomCopy,
   completionTreeGateApplies,
@@ -141,16 +139,12 @@ import {
   RoomCopyGitlinkError,
   RoomCopyStrictError,
   type RunPlace,
-  recordTaskCheckoutTip,
-  refusedEntries,
   resolutionNeedsReview,
   resolverRetirement,
-  resolverTipRefusal,
   resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
   TASK_RETRY,
   type TaskCheckoutPlace,
-  type TipCheck,
   taskCheckoutCommit,
   taskRunPlaceForBoard,
   UnknownWorkspaceError,
@@ -462,8 +456,8 @@ export async function runVerb<R>(
 /** 完了の門(ADR 0084 決定1・2 / ADR 0350 決定1 / issue #240)。ここに立つのは完了の処理 `finishTask` を人間経路
  *  (/api・管理MCP)と共有しているからで、拒否は 完了記録の拒否と同じ domain error
  *  —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。
- *  ADR 0491 決定3 の Status 追記: entry とブランチ外の作業は tip を記録する前に判じ、未 commit の変更による拒否は通った tip を記録した後に行う。
- *  ADR 0462 決定3: commit message の検査はタスクブランチを進める前に行う。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
+ *  tip を何でどの順に判じて記録するかは `acceptWorkerTip` が持ち(ADR 0539 決定1)、未 commit の変更による拒否は通った tip を記録した後に
+ *  ここで行う(ADR 0539 決定2)。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
  *  返すのは門が検査した走る場所(後始末が解放する)。 */
 function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | undefined {
   if (!completionTreeGateApplies(task)) return undefined;
@@ -476,28 +470,19 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
     const { namedPlace } = workspace;
-    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, deps.clock.now(), incomingTipCheck(deps, task, workspace), (tip, recorded) => {
-      // ADR 0471 決定2: 盤面の退避コミットは記録済みで worker が書き直せないので、ここは agent の身元だけを数える
-      const commits = commitsWithUnwrappedReferences(namedPlace.path, tip, [recorded, exactProtectedBranchRef(namedPlace)], ["agent"]);
-      if (commits.length > 0) {
-        throw new DomainError(
-          "The following commits contain unwrapped GitHub references. Rewrite the commit messages to wrap the references in backticks or remove them, then call complete_task again.\n" +
-            commits.map(({ sha, subject }) => `- ${sha} ${subject}`).join("\n"),
-        );
-      }
-    });
-    if (changed.length > 0) {
+    const { tip, forkSource, judged, uncommitted } = acceptWorkerTip(deps.db, workspace, task.id, deps.clock.now(), "completion_gate");
+    if (uncommitted.length > 0) {
       throw refusalNamingPaths(
         "the task workspace has uncommitted changes — commit them on the task branch first, " +
           "with a message whose body says what changed and why in a few lines, readable from " +
           "the git history alone",
-        changed,
+        uncommitted,
       );
     }
     const retire = resolverRetirement(deps.db, namedPlace, task, () => deps.clock.now());
-    if (retire) return { workspace, forkSource, recordedTip: judged.tip, retire };
+    if (retire) return { workspace, forkSource, recordedTip: tip, retire };
     // ADR 0482 決定8: 解き手の解決に review が要るかは門が通した tip で判じ、完了の記録に載せる —— 承認 question で止めた完了もこの記録で完了する
-    const gated = { workspace, forkSource, recordedTip: judged.tip, ...(resolutionNeedsReview(deps.db, namedPlace, task.id, judged) && { resolutionReview: true as const }) };
+    const gated = { workspace, forkSource, recordedTip: tip, ...(resolutionNeedsReview(deps.db, namedPlace, task.id, judged) && { resolutionReview: true as const }) };
     // ADR 0448 決定4・8: ①は未 commit の検査の後に掛ける(先に掛けると未 commit の作業が解放の退避に入る)。面接室の木には掛けない
     if (inInterviewRoomTree(deps.db, task)) return gated;
     // ADR 0448 決定3: 保守役の宣言は当たりがあるときだけ registry から読む —— 当たらない完了を registry の読みの失敗で回収しない
@@ -534,26 +519,6 @@ interface GatedCompletion {
   retire?: (at: Date) => void;
   instructions?: ReturnType<typeof judgeOwnInstructionChanges>;
 }
-
-/** 受け取った tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const incomingTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace): TipCheck<{ changed: string[]; judged: JudgedTip; forkSource: string }> => (tip, changedPaths, _beyondBranch, unrecordableNested, refuseBeyondBranch) => {
-  refuseBeyondBranch();
-  // ADR 0491 決定3: 記録に入れない entry の判定は門の無い解放と同じ1つ —— 門は門の順の最初の当たりを、事実の文に直し方を足して拒む。
-  // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 門だけが掛け、差分の判定より先に掛ける(相手側を捨てた tip は、始点にある
-  // 相手側の path を消したと読まれ、人間しか書けない path の誤った拒否になる)
-  const lacking = resolverTipRefusal(deps.db, workspace.namedPlace, task.id, tip);
-  if (lacking) throw new DomainError(describeRefusal(lacking));
-  const judgement = refusedEntries(deps.db, workspace.namedPlace, task, () => deps.clock.now(), tip, unrecordableNested);
-  if (judgement.refusal?.axis === "no_shared_history") {
-    // ADR 0424 決定1・2 / ADR 0411 決定1: 今の fork 元は checkout に無いことがある —— 最新の pickup が checkout に書いた始点へ積み直させ、
-    // 始点が無ければ worker に直す手が無いので回収へ落とす(DomainError でない throw)
-    const start = latestPickupBoardRefs(deps.db, task.id).find(({ ref }) => ref === TASK_DIFF_START_REF)?.value;
-    if (start === undefined) throw new Error(`${refusalWording(judgement.refusal).fact}, and the latest pickup wrote no start of the task's changes into the task checkout to rebase onto`);
-    throw new DomainError(describeRefusal({ ...judgement.refusal, start }));
-  }
-  if (judgement.refusal) throw new DomainError(describeRefusal(judgement.refusal));
-  return { changed: changedPaths(), judged: judgement.judged, forkSource: judgement.forkSource };
-};
 
 /** 「直して呼び直せ」の拒否: 直し方の文の後に path を1行ずつ名指す。既定の verb は完了の門の complete_task。 */
 const refusalNamingPaths = (fix: string, paths: string[], { verb = "complete_task" }: { verb?: string } = {}) =>
@@ -1031,10 +996,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "decision. A child_outside_the_decomposition is based on no decomposition decision, " +
         `such as a repair task from a human objection, ${withheld.includes("escalate") ? "or a " : "this task's own escalation, or a "}` +
         "failure question the board raised when a session failed. " +
-        "A history is read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
-        "one row; the parent's rows come first, then this task's. A decision whose children continue into the next response repeats its " +
+        "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
+        "one row; the parent's rows come first, then github_writes, then this task's history. " +
+        "github_writes lists the issues and new comments written with gh_issue_create and gh_issue_comment: those of this task's earlier sessions; " +
+        "for a completion review, also the reviewed task's; for a repair task of a completion review, also that review's and the reviewed task's, and so on up a chain of repairs. " +
+        "This session's own writes and edits are not listed, a number or url the board could not read is null, and a response with no such row has no github_writes. " +
+        "A decision whose children continue into the next response repeats its " +
         "line there, and once the parent's rows are all read a response carries no parent. " +
-        nextDescription("get_current_task", "history rows", "The task and the parent's other fields come"), "objection", "slot"),
+        nextDescription("get_current_task", "rows", "The task and the parent's other fields come"), "objection", "slot"),
       inputSchema: { next },
     },
     async (input) =>
@@ -1043,10 +1012,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         // ADR 0384 決定4・5: 分解元つきの根は分解元の木の文脈と history を親の欄で受ける
         const parentId = parentOrOrigin(task).taskId;
         const parent = parentId ? (getTask(deps.db, parentId) ?? null) : null;
-        // 親の history の後に task の history を、decision の子ごとの行で1列に詰める(ADR 0195)。境目の鍵は行の event id
-        const rows = [
-          ...(parent ? taskHistoryRows(deps.db, parent.id, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" })) : []),
-          ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" })),
+        // 親の history の後に task の history を、decision の子ごとの行で1列に詰める(ADR 0195)。境目の鍵は行の event id。verb で書いたものの一覧
+        // (ADR 0450 決定7)は session の間に増えないので、末尾に伸びる task の history の前に置く —— 鍵は event id と衝突しない文字列
+        const rows: Array<{ id: number | string; entry: object; decision?: number; list: "parent.history" | "github_writes" | "history" }> = [
+          ...(parent ? taskHistoryRows(deps.db, parent.id, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" as const })) : []),
+          ...githubWritesShownTo(deps.db, task, deps.slot.currentSessionId!).map(({ id, ...entry }) => ({ id: `github_write:${id}`, entry, list: "github_writes" as const })),
+          ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" as const })),
         ];
         const rowOf = new Map(rows.map((row) => [row.entry, row]));
         // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた完了報告と木の文脈、ADR 0111 決定6)
@@ -1070,14 +1041,15 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             // ADR 0466 決定9: 親の行の成果(通した完了報告・木の文脈・報告の後に盤面が戻した指示の file)は1つの描画で
             parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...passedCompletionView(parent) },
           };
-        const packed = packItems(read, parent ? ["parent.history", "history"] : ["history"], rows.map((row) => row.entry), envelope || {}, {
+        const packed = packItems(read, [...(parent ? ["parent.history"] : []), "github_writes", "history"], rows.map((row) => row.entry), envelope || {}, {
           keyOf: (_, i) => rows[i]!.id,
           listOf: (_, i) => rows[i]!.list,
-        }) as { parent?: { history: HistoryRow["entry"][] }; history: HistoryRow["entry"][] };
+        }) as { parent?: { history: HistoryRow["entry"][] }; github_writes?: object[]; history: HistoryRow["entry"][] };
         // 同じ decision の子の行を1つの decision に戻す —— 応答は縮むだけ。切れた1件(partial)は複製なので戻す相手が無い
         const join = (entries: HistoryRow["entry"][]) => joinHistory(entries.map((entry) => ({ decision: rowOf.get(entry)?.decision, entry })));
         if (packed.parent) packed.parent.history = join(packed.parent.history);
         packed.history = join(packed.history);
+        if (packed.github_writes?.length === 0) delete packed.github_writes;
         // 続きで親の history を読み終えたら親の欄ごと載せない(続きの最初の item は必ず載るので、空なら読み終えている)
         if (read.at !== undefined && packed.parent?.history.length === 0) delete packed.parent;
         return packed;
