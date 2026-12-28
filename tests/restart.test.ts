@@ -103,7 +103,7 @@ it("前提検査が落ちた起動では、再起動中断の workspace を書�
   expect(git(checkout, "status", "--porcelain")).toContain("wip.txt");
   expect(git(ws.path, "log", "--format=%s", `task/${task.id}`)).not.toContain("WIP");
   expect((await questions(t)).map((q) => q.title)).toContain(`board process ended during task: ${task.title}`);
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: task.id, settlement: "released" });
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: task.id, settlement: "never_ran" });
 });
 
 it("前提検査が戻ってから Harness Containment question への確認回答を受理すると、再起動中断の tree rule が走って枠が空く(issue #1936)", async () => {
@@ -126,8 +126,22 @@ it("前提検査が戻ってから Harness Containment question への確認回�
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();
 });
 
+it("Harness 封じ込めを持たない盤面では、前提検査が戻った後の poll が、Containment question を開いたまま再起動中断の tree rule を走らせる(ADR 0254 決定2)", async () => {
+  const { ws, task, runtime } = await interruptedThenBootWithFailedPreflight();
+  queueWork(t, "waits for the confirmation");
+  await vi.waitFor(async () => expect(await servedQuarantineQuestion(t, "containment", null)).toBeDefined());
+
+  runtime.scriptPreflight(); // 修理済み
+  await t.clock.advance(HOUR);
+  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined());
+
+  expect(git(ws.path, "show", `task/${task.id}:wip.txt`)).toBe("unfinished work");
+  expect(await servedQuarantineQuestion(t, "containment", null)).toBeDefined();
+  expect(t.worker.started).toEqual([]);
+});
+
 // `harnessContainment` を持たない盤面は Containment question の修理を検査できず、回答を拒む ——
-// そこで tree rule を持つ門は、前提検査の通る次の起動の復旧である
+// そこで tree rule を走らせるのは、前提検査の通った poll か次の起動の復旧である。ここは後者
 it("Harness 封じ込めを持たない盤面では、前提検査の通る次の起動が再起動中断の tree rule を走らせ、failure question は2枚目を立てない(issue #1936)", async () => {
   const { ws, task } = await interruptedThenBootWithFailedPreflight();
   await t.stopServer();
@@ -268,13 +282,15 @@ it("前提検査が通った起動は、前の盤面が閉じ切らなかった 
   expect(episodeOf(left.spawned)?.workerExitedEventId).toBe(exited!.id);
 });
 
-it("前提検査が落ちた起動では session を閉じず、Harness Containment の確認回答の受理で閉じる(ADR 0315 決定1)", async () => {
+it("前提検査が落ちた起動では session を閉じず、修理の後の poll が後始末を再開する手前で閉じる(ADR 0315 決定1)", async () => {
   let left!: ReturnType<typeof leaveOpenSession>;
   const { runtime } = await interruptedThenBootWithFailedPreflight(async () => ({ available: true }) as const, (taskId) => {
     left = leaveOpenSession(t.dir, taskId);
   });
   expect(exitsOf(left.spawned)).toEqual([]);
   expect(existsSync(left.temp)).toBe(true);
+  // failure question が開いていても、走った session の後始末は残りの値(issue #651)
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown.settlement).toBe("ended");
   const confirmations = await vi.waitFor(async () => {
     const found = (await questions(t)).filter((q) => q.question_quarantine_kind === "harnessContainment");
     expect(found).toHaveLength(2);
@@ -286,7 +302,7 @@ it("前提検査が落ちた起動では session を閉じず、Harness Containm
     expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired by hand"] })).status).toBe(200);
   }
 
-  expect(exitsOf(left.spawned)).toHaveLength(1);
+  await vi.waitFor(() => expect(exitsOf(left.spawned)).toHaveLength(1));
   expect(episodeOf(left.spawned)).toBeDefined();
   expect(existsSync(left.temp)).toBe(false);
 });

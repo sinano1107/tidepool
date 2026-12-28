@@ -1,5 +1,7 @@
 # Claude token の期限 metadata は任意であり、事前警告は設定された期限ごとに1度だけ出す
 
+**Status 追記: `/login` の盤面にも事前警告が出る —— 日付は env でなく CLI の報告から読み、期限の7日前に知らせる([ADR 0542](0542-a-login-boards-dead-credential-is-recognised-by-the-clis-error-field-warned-of-seven-days-ahead-and-repaired-by-the-steps-of-the-boards-own-form.md) 決定2、2026-12-28、issue #394)。**
+
 issue #320 の実装時に決定。ADR 0070 決定5 は setup-token と期限日を並置する形を選んだが、認証の生死を答える
 cliAuth probe は実際の認証呼び出しから独立に判定でき、期限日を必要としない。移行 issue #319 の完了後も、期限が
 不明または記録されていない資格情報で検査・停止・復旧を働かせる必要がある。したがって

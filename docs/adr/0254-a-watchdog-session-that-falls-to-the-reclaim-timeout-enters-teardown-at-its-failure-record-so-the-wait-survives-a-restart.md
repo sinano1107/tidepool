@@ -4,6 +4,13 @@
 
 **Status 追記: 決定2 の受理の門から走る復旧に、前の盤面が閉じ切らなかった session の記録を閉じる段が1つ増える(ADR 0315 決定1・3)** —— 対象は起動時点の event id 以下の spawn に限り、走行中の別 Harness の session には書かない。
 
+**Status 追記: 決定2 の「観測できなければ、確認回答の受理が走らせる」は、後始末の印が残る間は pickup の門が pickup を止め、前提検査の通った poll が後始末を再開する、に替わる(2026-12-28、issue #5383)** —— 枠は process の memory なので再起動で空き、印だけが行に残る。再開を停止の抜け方ごとに足す形(#648、#1937、ADR 0444 決定2)では、列挙に無い抜け方が印の上で pickup を通した。門は枠の次、停止の列挙より前に読む: 取り分の停止への「走らせない」は名指す task の後始末が済むまで受理されないので、列挙の後ろでは互いを待つ。
+- 前提検査が落ちる間は、Harness Containment question が開いていなければ盤面全体の Containment question を立てる —— 前の盤面の process が生きているかもしれず、範囲は盤面全体である。
+- その session の落ちた後始末か閉じ切らなかった session の question が開いていれば再開しない。受理が撃ち直す(ADR 0112 決定4 / ADR 0344 決定4)。
+- Harness Containment の受理に付けた再開(#1937)は外す。Containment の受理の再開は残り、この run で待っている回収を解放する門は今もそれだけである。registry の止まり・落ちた後始末・閉じ切らなかった session の受理の撃ち直しも残る —— 撃ち直しが投げれば回答を拒む。
+- 停止か Harness の question が開いたまま後始末が完走しうる。pickup はその回答まで止まる(起動時の復旧と同じ)。`harnessContainment` を持たない盤面でも同じで、追記(#1936)の「次の起動の復旧だけ」はもう成り立たない。
+- 退けた案の「印が残る間は pickup を止め、次の起動を待つ」とは違う —— 待つのは次の起動ではなく、前提検査の通る次の poll である。
+
 2026-10-14 の triage / grilling(issue #648)で決定。watchdog の時間制限の梯子が回収 timeout に落ちると、failure question と
 Containment question は立つが、延期した tree rule を「どの session のために待っているか」は watchdog の in-memory にしか無かった。
 盤面を再起動すると起動時の復旧はその session を拾わず、確認回答は何も走らせずに受理され、tree rule の走っていない workspace へ

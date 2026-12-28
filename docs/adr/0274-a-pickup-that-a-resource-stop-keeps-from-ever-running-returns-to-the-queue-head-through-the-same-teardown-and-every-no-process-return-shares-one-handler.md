@@ -1,5 +1,7 @@
 # 資源の停止で worker が1度も走らなかった pickup は、同じ後始末を通って todo の先頭へ戻り、process を持たない復帰は一撃を1本で共有する
 
+**Status 追記: 決定3 の「process を1つも持たなかった」は、決着の event の種類からではなく spawn の記録から導く —— 最後の pickup の後に `worker_spawned` が無ければ、決着の種類に依らず never-ran である(2026-12-28、issue #2789)。** `worker_spawned` は worker の process より前に必ず書かれる。この導出が効くのは表示(後始末の `settlement`)だけで、触っていない checkout に触れない保証は開いた event が持つ([ADR 0356](0356-the-workers-bench-and-the-boards-record-are-different-git-directories.md) 決定2)。
+
 **Status 追記: 決定3 の引退を記した Status 追記の「verb は drift に資源の停止を登録せず拒むだけ」のうち「拒むだけ」は、failure question を登録して session を回収する形に変わる([ADR 0424](0424-an-agent-verb-refuses-only-what-the-agent-can-fix-otherwise-the-board-registers-a-failure-question-and-reclaims-the-session.md) 決定2・3、2026-11-26、issue #3861)。**
 
 **Status 追記: 決定1 の「workspace / agent の停止なら修復まで候補から外れる —— 同じ枝をくり返さない」は、前提ではなく戻す口が確かめる性質になる —— 門がその task を外さない停止では `todo` へ戻さず、`spawn_failed` と failure question に落とす([ADR 0368](0368-a-resource-stop-returns-a-pickup-to-todo-only-when-the-stop-gate-holds-that-task-and-an-examinee-is-also-stopped-by-its-workspace-column.md) 決定1・2、2026-11-10、issue #3144)。**
@@ -14,7 +16,7 @@
 
 **Status 追記: 決定2 の kind の並びに `target_refused` を加える(issue #2580)** —— 表の行でない Interview の対象の拒否は `row_refused` から分ける。戻した後の扱いが行の Quarantine でなく対象の question だからで、表の行の拒否は `row_refused` のままである。
 
-**Status 追記: 決定1 の線は ADR 0331 で spawn の後まで延びた(2026-10-30、issue #2700)** —— process は起きたが0ターンで終わった資源の故障も、資源の停止を先に登録して先頭へ戻る。刻む kind は `pickup_stopped` の流用ではなく新しい1つ(決定3 の「process を持たなかった」の導出を守る、ADR 0331 決定9)。
+**Status 追記: 決定1 の線は ADR 0331 で spawn の後まで延びた(2026-10-30、issue #2700)** —— process は起きたが0ターンで終わった資源の故障も、資源の停止を先に登録して先頭へ戻る。刻む kind は `pickup_stopped` の流用ではなく新しい1つ(決定3 の「process を持たなかった」の導出を守る、ADR 0331 決定9 —— この理由は成り立たなくなった、上の issue #2789 の Status 追記)。
 
 2026-10-18 の grilling(issue #2002)で決定。pickup のあと worker を起動する前に Quarantine を登録して返る枝が、adapter と
 scheduler に散っていた —— (Harness, workspace) の組の不成立(Codex の非同期の観測、Claude の同期の検査)、盤面の状態パスとの

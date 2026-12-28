@@ -1,10 +1,13 @@
+import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { WorktreeStatusError } from "../src/git.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
+  callAsTask,
   checkoutOf,
   commitWork,
   completeIntegrationReviews,
@@ -24,6 +27,17 @@ import { tempDir } from "./temp-dir.js";
 // ADR 0482 決定10: purely-local のローカル着地の `merge` 回答が conflict すれば、回答を拒んで解き手を立て、人間は解決の後に答え直す
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+// 実の stack では狙って起こせない worktree の status の失敗だけを投げる口 —— 既定は素通し
+const hook = vi.hoisted(() => ({ view: undefined as Error | undefined }));
+vi.mock("../src/git.js", async (importOriginal) => {
+  const git = await importOriginal<typeof import("../src/git.js")>();
+  const boardViewStatus = ((...args: Parameters<typeof git.boardViewStatus>) => {
+    if (hook.view) throw hook.view;
+    return git.boardViewStatus(...args);
+  }) as typeof git.boardViewStatus;
+  return { ...git, boardViewStatus };
+});
 
 let t: Tidepool;
 
@@ -109,6 +123,51 @@ it("ローカル着地の解き手の worker 面は託す動詞を持ち、他�
     await client.close();
     await ordinary.close();
   }
+});
+
+// ADR 0424 決定1: 読めない checkout は worker が直せる —— 拒んで session を続ける。worktree の status の失敗も今は同じ直し方を言う(#5175)
+it.each<[string, (checkout: string) => () => void, string]>([
+  [
+    "checkout の既知の残骸",
+    (checkout) => {
+      // 既知の残骸の path(`.claude/agents` ほか)の祖先を辿れない checkout —— lstat が EACCES で落ちる
+      const claude = join(checkout, ".claude");
+      mkdirSync(claude);
+      chmodSync(claude, 0o000);
+      return () => chmodSync(claude, 0o755);
+    },
+    "cannot be read",
+  ],
+  [
+    "worktree の status",
+    () => {
+      hook.view = new WorktreeStatusError("fatal: bad config line 1 in file lib/.git/config");
+      return () => {
+        hook.view = undefined;
+      };
+    },
+    "fatal: bad config line 1 in file lib/.git/config",
+  ],
+])("引き渡しが %s を読めなければ、hand_conflict_to_human は task branch を戻して呼び直せと拒み、task/<id> を動かさず session を続ける", async (_, breaks, why) => {
+  const workspace = await makeWorkspace("local-landing-resolver-unreadable");
+  t = await bootTidepool({ workspace });
+  const { second, question } = await conflictingSecondLanding(t);
+  expect((await answer(t, question.id)).status).toBe(409);
+  const id = (await resolversOf(t, second.id))[0]!.id;
+  await vi.waitFor(async () => expect(await statusOf(t, id)).toBe("in_progress"));
+  const checkout = checkoutOf(t.db, id);
+  git(checkout, "add", "feature.txt");
+  git(checkout, "commit", "--quiet", "--no-edit");
+  const recorded = git(workspace.path, "rev-parse", `task/${id}`);
+  const repair = breaks(checkout);
+
+  const refused = await callAsTask(t, id, "hand_conflict_to_human", { analysis: "Choose the default value for feature.txt." }).finally(repair);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toMatch(/^The board cannot check your task checkout \(.*\)\. Restore your task branch and call hand_conflict_to_human again\.$/s);
+  expect(refused.content[0].text).toContain(why);
+  expect(git(workspace.path, "rev-parse", `task/${id}`)).toBe(recorded);
+  expect(await statusOf(t, id)).toBe("in_progress");
 });
 
 it("拒まれた merge が立てた解き手はすぐ拾われ、MCP で解いて完了すると解決が task/<root> に帰り、盤面は自分で着地せず、答え直しの merge が着地する", async () => {

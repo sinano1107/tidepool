@@ -71,7 +71,12 @@ jobs:
           if ! scripts/documents-only.sh "$green" "$GITHUB_SHA"; then echo "changed since $green: run everything"; exit 0; fi
           echo "only documents changed since $green passed: skip worker-env"
           echo "main_documents_only=true" >> "$GITHUB_OUTPUT"
-      # before は push の前の head。PR を開いた run には無いので、いつも全部走る
+      # 次の push の run が比べる相手として、この run が試す内容(PR の head と main の組み合わせ)をログに残す
+      - if: github.event_name == 'pull_request'
+        run: |
+          echo "tested content: $GITHUB_SHA"
+      # before は push の前の head。PR を開いた run には無いので、いつも全部走る。比べる相手は before そのものでなく、その run が試した内容 ——
+      # before と比べると、ブランチを切った後に main へ入ったコードまで、この push の変更に数える
       - id: documents
         if: github.event.before && github.event_name == 'pull_request'
         continue-on-error: true
@@ -83,8 +88,12 @@ jobs:
           set -euo pipefail
           run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$BEFORE&event=pull_request&status=success" --jq '.workflow_runs[0].id // empty')
           if [ -z "$run" ]; then echo "no successful pull request run for $BEFORE: run everything"; exit 0; fi
-          git fetch --quiet --depth=1 origin "$BEFORE"
-          if ! scripts/documents-only.sh "$BEFORE" "$GITHUB_SHA"; then echo "run everything"; exit 0; fi
+          # job のログは色の escape を含み、gh は印を付けないと出力を断る
+          job=$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.name == "tested") | .id')
+          content=$(gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$job/logs" | grep -oE 'tested content: [0-9a-f]{40}' | tail -n 1 | cut -d ' ' -f 3) || true
+          if [ -z "$content" ]; then echo "run $run does not say what it tested: run everything"; exit 0; fi
+          git fetch --quiet --depth=1 origin "$content"
+          if ! scripts/documents-only.sh "$content" "$GITHUB_SHA"; then echo "run everything"; exit 0; fi
           echo "run $run passed and only documents changed since: run only the checks and the tests that read documents"
           echo "documents_only=true" >> "$GITHUB_OUTPUT"
 
