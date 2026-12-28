@@ -131,7 +131,7 @@ it.each([
   expect(await probeToolSurfaceCapability(async () => observed)).toEqual({ available: false, reason: expect.any(String) });
 });
 
-it("ping は Board call の口を通り、口が答えを返さなければ(上限到達)不成立に倒れる", async () => {
+it("ping は Board call の口を通り、口が答えを返さなければ(上限到達)封じ込めを観測不能に倒す(ADR 0537 決定2)", async () => {
   const spawn = recordingSpawn();
   const clock = new FakeClock();
   const { boardCall } = containerHarness(new ProcessContainers(new FakeContainerRuntime(spawn.spawn), new FakeWorkerArea()), clock);
@@ -144,7 +144,7 @@ it("ping は Board call の口を通り、口が答えを返さなければ(上�
 
   await clock.advance(60_000);
 
-  expect((await result).available).toBe(false);
+  expect(await result).toMatchObject({ available: false, unobservable: true });
 });
 
 // ADR 0354 決定1: worker の形の ping / probe の process は worker と同じ CLI 状態の下で走る —— spawn の無い呼び出しは
@@ -502,20 +502,20 @@ it("Claude の版の照合は `claude --version` の先頭の語と固定の版�
   expect(await checkClaudeCliVersion(async () => `${PINNED} (Claude Code)\n`)).toEqual({ available: true });
 });
 
-it("Claude の版が一致しなければ不成立 — 理由は期待した版・観測した版・入れるコマンドを言う", async () => {
+it("Claude の版が一致しなければ観測不能ではなく不成立 — 理由は期待した版・観測した版・入れるコマンドを言う(ADR 0537 決定2)", async () => {
   const result = await checkClaudeCliVersion(async () => `${PINNED}.1 (Claude Code)`);
-  expect(result.available).toBe(false);
+  expect(result).toEqual({ available: false, reason: expect.any(String) });
   const reason = result.available === false ? result.reason : "";
   expect(reason).toContain(`${PINNED}.1`);
   expect(reason).toContain(`claude install ${PINNED}`);
   expect(reason).toContain(`npm install -g @anthropic-ai/claude-code@${PINNED}`);
 });
 
-it("`claude --version` が読めなければ不成立 — 理由は読めなかった原因を言う", async () => {
+it("`claude --version` の読みが知らない例外で落ちれば、文面が timeout に見えても観測不能ではなく不成立 — 理由は読めなかった原因を言う(ADR 0537 決定2)", async () => {
   const result = await checkClaudeCliVersion(async () => {
-    throw new Error("spawn claude ENOENT");
+    throw new Error("timed out: SIGTERM");
   });
-  expect(result.available === false && result.reason).toContain("ENOENT");
+  expect(result).toEqual({ available: false, reason: expect.stringContaining("timed out: SIGTERM") });
 });
 
 // execFile の失敗の形は、同じ node の execFile に実物の process で作らせる(ADR 0537 決定2 —— 文面でなく構造で見分ける)
@@ -531,8 +531,6 @@ it.each([
 it.each([
   ["起動の失敗(ENOENT)", () => run("tidepool-no-such-binary", ["--version"])],
   ["0 以外の exit", () => run(process.execPath, ["-e", "process.exit(3)"])],
-  ["版の不一致", async () => `${PINNED}.1 (Claude Code)`],
-  ["知らない例外", async () => { throw new Error("timed out: SIGTERM"); }],
 ])("`claude --version` の読みが %s なら観測不能ではなく不成立(ADR 0537 決定2)", async (_, read) => {
   expect(await checkClaudeCliVersion(read)).toEqual({ available: false, reason: expect.any(String) });
 });

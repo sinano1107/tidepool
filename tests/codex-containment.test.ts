@@ -393,7 +393,7 @@ it("permission canary の打ち切りは、実物の canary が3秒で終わら�
 it.each([
   ["応答が無いまま終われば観測不能", "", 0, UNOBSERVABLE],
   ["設定を拒んで exit 1 で終われば不成立", "", 1, NOT_ESTABLISHED],
-  ["要求を error で断れば不成立", '{"id":2,"error":{"message":"method not found"}}\n', 0, NOT_ESTABLISHED],
+  ["要求を error で断れば不成立", '{"id":1,"result":{}}\n{"id":2,"error":{"message":"method not found"}}\n', 0, NOT_ESTABLISHED],
 ])("preflight の App Server が%s(ADR 0537 決定2)", async (_, stdout, code, answer) => {
   const { spawn, capability, index } = await driveCodexPreflight("workAppServer");
   spawn.processes[index]!.stdout.write(stdout);
@@ -401,11 +401,14 @@ it.each([
   expect(await capability).toEqual(answer);
 });
 
-it("知らない例外で落ちた preflight は不成立(ADR 0537 決定2)", async () => {
-  const thrown = async (): Promise<CodexCapabilityObservation> => {
-    throw new Error("the canary did not complete (limit)");
-  };
-  expect(await checkCodexCapability(thrown, "/board/codex-home")).toEqual(NOT_ESTABLISHED);
+it.each([
+  ["応答が無いまま exit 0 で終われば観測不能", "", { ...UNOBSERVABLE, reason: expect.stringContaining("initialize returned no response") }],
+  ["error で断られれば不成立", '{"id":1,"error":{"message":"not ready"}}\n', { ...NOT_ESTABLISHED, reason: expect.stringContaining("initialize failed: not ready") }],
+])("review の設定の起動は initialize だけを撃つので、その答えを読む: %s(ADR 0537 決定2)", async (_, stdout, answer) => {
+  const { spawn, capability, index } = await driveCodexPreflight("reviewAppServer");
+  spawn.processes[index]!.stdout.write(stdout);
+  spawn.emitExitAt(index, 0, null);
+  expect(await capability).toEqual(answer);
 });
 
 it("preflight の app-server 呼び出しは work / review とも --strict-config を app-server に付ける(ADR 0142 決定4)", async () => {
@@ -990,10 +993,10 @@ it.each([
 });
 
 it.each<[string, () => Promise<never>]>([
-  ["reject", () => Promise.reject(new Error("no app-server"))],
-  ["同期の throw", () => { throw new Error("no app-server"); }],
-])("probe の%sは不成立で、理由は失敗を言う", async (_shape, probe) => {
-  expect(await checkCodexCapability(probe, BOARD_CODEX_HOME)).toEqual({ available: false, reason: "Codex containment preflight failed: Error: no app-server" });
+  ["reject", () => Promise.reject(new Error("the canary did not complete (limit)"))],
+  ["同期の throw", () => { throw new Error("the canary did not complete (limit)"); }],
+])("知らない例外での probe の%sは、文面が打ち切りに見えても観測不能ではなく不成立で、理由は失敗を言う(ADR 0537 決定2)", async (_shape, probe) => {
+  expect(await checkCodexCapability(probe, BOARD_CODEX_HOME)).toEqual({ available: false, reason: "Codex containment preflight failed: Error: the canary did not complete (limit)" });
 });
 
 it("診断が空なら hook 不一致の reason は変更前と同じ文字列(#734)", async () => {

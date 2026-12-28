@@ -1265,7 +1265,7 @@ const WORKER_PREPARATION_READS = {
   /** The Moonshot API key. The read throws nothing but the missing key's type, so no board bug is in the row. */
   moonshotKey: untypedOnly({ kind: "decided", adr: "0331 決定5" }),
   /** The version of the host's Claude CLI. Which unreadable ones are unobservable, not a breach, the caller tells by structure (ADR 0537 決定2); so do
-   *  `codexCapability`, `harnessCliVersion`, `humanSurfaceProbe` and `sandboxProbe`. */
+   *  the callers of `codexCapability`, `harnessCliVersion` and `humanSurfaceProbe`. */
   claudeCliVersion: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The Codex containment preflight. `NoAnswerError` has no family, so it is counted here and not rethrown. */
   codexCapability: untypedOnly({ kind: "copied", issue: 5078 }),
@@ -1454,7 +1454,8 @@ const NETWORK_AND_REGISTRY_READS = {
   comparedPath: untypedOnly({ kind: "decided", adr: "0040" }),
   /** Whether the human surface refuses a request without credentials. Only the request and the reading of its body are inside. */
   humanSurfaceProbe: untypedOnly({ kind: "decided", adr: "0036" }),
-  /** Whether a sandbox can be entered on this host. Only starting the process is inside. */
+  /** Whether a sandbox can be entered on this host. Only starting the process is inside. Unreadable is always a breach: `spawnSync` returns a timeout
+   *  and a signal as its value, so those are no failed read, and the caller tells them unobservable from that value (ADR 0537 決定2). */
   sandboxProbe: untypedOnly({ kind: "decided", adr: "0033" }),
 } satisfies Record<string, ReadDeclaration>;
 

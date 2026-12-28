@@ -877,7 +877,8 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     throw new DomainError(`${row} still cannot run: ${result.reason}`);
   };
   // ADR 0537 決定3: 受理の検査も観測不能なら1回撃ち直す。1回目の間に取り分の停止が開いたら撃ち直さない —— 回答の前から開いていた停止は、
-  // この検査が当たったものではないので妨げない。`harnessContainment` が開いているかは見ない —— 答えている question がそれである
+  // この検査が当たったものではないので妨げない。`harnessContainment` が開いているかは見ない —— それへの回答では答えている
+  // question がそれで、`containment` への回答の検査(容器の前提検査と人間面の自己検査)は、それを立てる Codex の Board call の口を通らない
   const recheckContainment = (subject: string, check: ContainmentCheck) => {
     const alreadyStopped = openAllotmentStop(deps.db) !== undefined;
     return retriedOnce(subject, check, () => alreadyStopped || openAllotmentStop(deps.db) === undefined);

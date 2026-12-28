@@ -1166,8 +1166,8 @@ export function workerExecArgs(workspace: string, config: readonly string[], mod
   ];
 }
 
-// 封じ込め能力 preflight の上限。失敗側が tool-surface probe と同じ封じ込め能力の不成立
-// なので値も同じにする。
+// 封じ込め能力 preflight の上限。超えたときの答えが tool-surface probe と同じ封じ込めの観測不能
+// (ADR 0537 決定2)なので値も同じにする。
 const CODEX_PREFLIGHT_LIMIT_MS = 60_000;
 const PREFLIGHT_KIND = "Codex containment preflight";
 
@@ -1195,8 +1195,8 @@ async function runFile(
   if (!output) throw new NoAnswerError(`${command} ${args[0]} did not complete (limit, spawn failure, or no container)`);
   if (output.exitCode !== 0) {
     // ADR 0537 決定2: 答えを出さずに終わったのは signal での終了(exit code が無い)と自身の打ち切りだけ。ほかの exit は破れの証拠でありうる
-    const Failure = output.exitCode === null || output.exitCode === options.noAnswerExit ? NoAnswerError : Error;
-    throw new Failure(`${command} ${args[0]} exited ${output.exitCode}${output.stderr ? `: ${output.stderr.trim()}` : ""}`);
+    const ErrorClass = output.exitCode === null || output.exitCode === options.noAnswerExit ? NoAnswerError : Error;
+    throw new ErrorClass(`${command} ${args[0]} exited ${output.exitCode}${output.stderr ? `: ${output.stderr.trim()}` : ""}`);
   }
   return output.stdout;
 }

@@ -1165,15 +1165,15 @@ const TOOL_SURFACE_PROBE_ARGS = [
 
 // この ping の timeout は skill 列挙と**分ける**。失敗の重さが違う:
 // skill 列挙の timeout は spawn 1回を諦めるだけ(タスクは watchdog が回収する)だが、
-// こちらの timeout は「観測できなかった = 不成立」→ **盤面全体の pickup 停止 +
-// 確認 question** になる。つまり遅いホストが誤って盤面を止める側に倒れる。冷えた CLI の
+// こちらの timeout は封じ込めの観測不能で、撃ち直しても答えが無ければ(ADR 0537 決定3)**この
+// Harness の pickup 停止 + 確認 question** になる。つまり遅いホストが誤って止める側に倒れる。冷えた CLI の
 // 起動がどこまで伸びうるかはホスト依存(ADR 0028 が Pi を macOS より遅い側として実測
 // している)なので、上限は「詰まりを検知する」役だけを残して広く取る。ping 自体が
 // 遅いぶんは poll が待つだけで、誤停止よりはるかに安い。
 const TOOL_SURFACE_PROBE_TIMEOUT_MS = 60_000;
 
 /** `EnumerateToolsFn` の本番の実装: `/usage` ping を Board call の口に1回通す
- *  (ADR 0136 決定2)。口が答えを返さなければ null —— 呼び出し側はそれを不成立に倒す。 */
+ *  (ADR 0136 決定2)。口が答えを返さなければ null —— 呼び出し側はそれを観測不能に倒す。 */
 export const enumerateToolsThrough =
   (call: BoardCall): EnumerateToolsFn =>
   () =>
@@ -1206,8 +1206,8 @@ export const toolSurfaceProbeSpec = (cwd: string, configDir: string): BoardCallS
 /** tool-surface probe の init 行の読み手。適合試験(ADR 0186 決定7)も同じこれで読む。
  *
  *  1本の init 行から読む。tools / mcp_servers の片方でも読めなければ観測そのものが
- *  無かったとして null に倒す — 呼び出し側の「観測できなかった = 不成立」がそのまま
- *  受ける(ADR 0108 決定2)。auto-memory は null が「閉じている」なので、この門には
+ *  無かったとして null に倒す — 呼び出し側の「読める init 報告が無い = 観測不能」がそのまま
+ *  受ける(ADR 0108 決定2 / ADR 0537 決定2)。auto-memory は null が「閉じている」なので、この門には
  *  加えない(ADR 0156)。 */
 export function readToolSurface(
   parsed: Record<string, unknown> | null,

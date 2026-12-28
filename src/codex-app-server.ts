@@ -396,6 +396,8 @@ export async function callAppServer(
   // ADR 0537 決定2: exit code の無い失敗は、口が答えを返さなかったか signal での終了 —— 設定の拒否は exit code を持つ
   if (failed) throw new (observed.exitCode === null ? NoAnswerError : Error)(`app-server call failed: ${failed}`);
   const responses = parseResponses(observed.stdout);
+  // 要求の無い起動(review の設定の検査)では、この答えだけが App Server の応答である(ADR 0537 決定2)
+  resultOf(responses, 1, "initialize");
   return requests.map((request, index) => resultOf(responses, ids[index]!, request.method));
 }
 
