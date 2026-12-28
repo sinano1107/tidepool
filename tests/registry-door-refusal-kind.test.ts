@@ -62,7 +62,7 @@ import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 const landingEnds = [{ id: "t1", title: "ship", pr_number: 1, pr_head_lacks_unpushed_content: true }];
 const blockedBy: DeletionBlockedReason[] = [{ code: "unsettled_tasks", count: 3 }];
 
-type Row = [kind: RegistryDoorRefusalKind, err: Error, carried?: { confirmation?: Confirmation; reasons?: DeletionBlockedReason[] }];
+type Row = [kind: RegistryDoorRefusalKind, err: Error, carried?: { message?: string; confirmation?: Confirmation; reasons?: DeletionBlockedReason[] }];
 const rows: Row[] = [
   ["correctable", new InvalidWorkspaceNameError("reef", "taken")],
   ["correctable", new BoardStateOverlapError("reef overlaps the board home")],
@@ -73,7 +73,10 @@ const rows: Row[] = [
   ["correctable", new GitDirNotADirectoryError("/srv/reef")],
   ["correctable", new NoOwnGitDirError("/srv/reef", "/srv")],
   ["correctable", new ShallowRepositoryError("/srv/reef")],
-  ["correctable", new OrphanCheckoutMismatchError("/srv/reef", "its 'origin' is absent")],
+  [
+    "correctable", new OrphanCheckoutMismatchError("/srv/reef", "its 'origin' is absent"),
+    { message: "/srv/reef already holds a checkout that does not match this creation (its 'origin' is absent) — register it with the register mode, or move it aside by hand" },
+  ],
   ["correctable", new RelativeClonePathError("../reef")],
   ["correctable", new BoardNamedProtectedBranchError("reef", "board/main")],
   ["correctable", new LeftoverWorkspaceStateError("reef", "Put the entry back")],
@@ -81,12 +84,18 @@ const rows: Row[] = [
   ["correctable", new InvalidAllowedDomainError("100.100.100.100", "IP literals are not allowed")],
   ["correctable", new HeadRepoRejectedError("head repo nope must be a GitHub repository")],
   ["correctable", new WorkspaceRepoMismatchError("workspace reef remembers another repo.")],
-  ["correctable", new WorkspaceAlreadyPublishedError("reef", "https://example/x.git")],
+  [
+    "correctable", new WorkspaceAlreadyPublishedError("reef", "https://example/x.git"),
+    { message: 'workspace "reef" already declares a remote source of truth (repo: https://example/x.git)' },
+  ],
   ["correctable", new CheckoutHasOriginError("reef", "https://example/y.git", "/srv/reef")],
   ["correctable", new ProtectedBranchMissingError("reef", "trunk", "/srv/reef")],
   ["correctable", new PublishUnreadableRefError(new UnreadableRefError("git could not read a ref in /srv/reef"))],
   ["correctable", new InvalidAgentNameError("tako", "taken")],
-  ["correctable", new InvalidAgentIconError("ab")],
+  [
+    "correctable", new InvalidAgentIconError("ab"),
+    { message: 'invalid agent icon "ab": must be a single Twemoji-covered emoji grapheme' },
+  ],
   ["correctable", new InvalidSkillAllowlistError("a*b", "bad glob")],
   ["correctable", new InvalidAgentDefinitionError("tako", "unknown provider")],
   ["correctable", new UnknownAgentAuthorityError("ghost")],
@@ -109,7 +118,15 @@ const rows: Row[] = [
   ],
   ["confirmationRequired", new DeletionConfirmationRequiredError("workspace", "reef", landingEnds), { confirmation: { of: "deletion", landingEnds } }],
   ["blocked", new DeletionBlockedError("agent", "tako", blockedBy), { reasons: blockedBy }],
-  ["blocked", new BuiltInAgentNotEditableError("fugu")],
+  [
+    "blocked", new BuiltInAgentNotEditableError("fugu"),
+    { message: 'agent "fugu" is built-in and cannot be edited — create a same-named registry entry to shadow it' },
+  ],
+  [
+    "blocked", new DeletionBlockedError("profile", "standard", [{ code: "referenced_by_agents", agents: ["tako"] }]),
+    { message: 'profile "standard" cannot be deleted: authority of agent(s): tako' },
+  ],
+  ["blocked", new DeletionBlockedError("agent", "tako", [{ code: "board_default" }]), { message: `agent "tako" cannot be deleted: it is the board's default` }],
   ["declarationChanged", new WorkspaceMergePathsChangedError("reef")],
   ["notConfirmable", new WorkspaceRegistryUnprotectError("reef", { reason: "unreadable_registry_origin" })],
   ["boardNotConfigured", new GitHubIdentityMissingError()],

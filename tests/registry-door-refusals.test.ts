@@ -34,7 +34,7 @@ const inUse = new LiveCheckoutSignalsError("/srv/reef", ["uncommitted_changes", 
 const inUseWithWarning = new LiveCheckoutSignalsError("/srv/reef", ["claude_settings_unhideable"], null, SETTINGS_WARNING);
 const dangerous = new ProfileConfirmationRequiredError("risky", ["merge_auto_if_ci_green", "assignable_to_wildcard"]);
 const builtIn = new BuiltInAgentNotEditableError("fugu");
-const pathsChanged = new WorkspaceMergePathsChangedError("reef");
+const pathsChanged = new WorkspaceMergePathsChangedError("reef", "instruction paths");
 const unprotect = new WorkspaceRegistryUnprotectError("reef", { reason: "unreadable_registry_origin" });
 const identityMissing = new GitHubIdentityMissingError();
 const unreadable = new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "workspaces.yaml does not parse" });
@@ -53,7 +53,7 @@ const agent = { authority: "standard", provider: "anthropic", description: "d", 
 const profile = { name: "risky", guidance: "g", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
 const register = { mode: "register", name: "reef", path: "/srv/reef" };
 
-// 10個の扉がどれも、「registry が読めない」のほかの行に1度は出る: 写しを通し忘れた扉は 500 を返すが、読めない registry だけは扉の外の
+// 書き込みの扉はどれも、「registry が読めない」のほかの行に1度は出る: 写しを通し忘れた扉は 500 を返すが、読めない registry だけは扉の外の
 // handler が同じ 503 を返す(ADR 0403 決定5)
 it.each<[kind: string, method: string, path: string, body: object, err: Error, status: number, carried?: object]>([
   ["直せば通る", "POST", "/api/agents", { ...agent, name: "tako" }, new InvalidAgentNameError("tako", "taken"), 400],
@@ -94,9 +94,9 @@ it.each<[kind: string, method: string, path: string, body: object, err: Error, s
 
 const agentArgs = { name: "tako", authority: "standard", provider: "anthropic", description: "d", skills: ["*"], system_prompt: "p" };
 
-// 7つの書き込みの tool がどれも、前置きか案内のつく行に1度は出る: 写しを通し忘れた tool の失敗は、SDK が文のまま返す。
-// 削除の確認と保存済みは管理MCP からは届かない(ADR 0088)ので、届いたときの返し方だけを言う。使用中の checkout の確認は register が受け取り、
-// 確認を立てた出し直しも断られたときだけここに届く
+// 書き込みの tool はどれも、前置きか案内のつく行に1度は出る: 写しを通し忘れた tool の失敗は、SDK が文のまま返す。
+// 削除の確認と保存済みは管理MCP からは届かない —— 削除の扉が無く、出元 repo の設定はこの面では返せない確認が要る(ADR 0088)—— ので、
+// 届いたときの返し方だけを言う。使用中の checkout の確認は register が受け取り、確認を立てた出し直しも断られたときだけここに届く
 it.each<[kind: string, tool: string, args: Record<string, unknown>, err: Error, text: string]>([
   ["直せば通る", "create_profile", profile, new InvalidAuthorityProfileNameError("risky", "taken"), 'invalid authority profile name "risky": taken'],
   ["対象が無い", "update_agent", agentArgs, new UnknownAgentError("tako"), "unknown agent: tako"],

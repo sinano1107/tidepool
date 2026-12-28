@@ -114,7 +114,7 @@ it("update_workspace は confirm を持たず、危険な値は確認の無い�
 });
 
 // ADR 0395 決定2 / ADR 0088: 出元 repo の差し替えは危険な値で、確認の無いこの扉では買えない。検査に落ちる値は検査の文で拒む
-it("update_workspace の出元 repo の差し替えは危険な値として WebUI へ案内され、検査に落ちる値はその理由で拒まれる", async () => {
+it("update_workspace の出元 repo の差し替えは危険な値として拒まれ、検査に落ちる値はその理由で拒まれる", async () => {
   const checkout = await makeWorkspace("lagoon");
   const registryDir = await makeRegistry({
     "workspaces.yaml": `lagoon:\n  path: ${JSON.stringify(checkout.path)}\n  repo: https://github.com/acme/lagoon.git\n`,
@@ -127,7 +127,7 @@ it("update_workspace の出元 repo の差し替えは危険な値として WebU
   try {
     const replaced: any = await client.callTool({ name: "update_workspace", arguments: { name: "lagoon", head_repo: "acme/fork" } });
     expect(replaced.isError).toBe(true);
-    expect(replaced.content[0].text).toBe("dangerous values (head_repo_set) require human confirmation; confirm and save this in the WebUI's settings screen.");
+    expect(replaced.content[0].text).toContain("head_repo_set");
 
     const unreadable: any = await client.callTool({ name: "update_workspace", arguments: { name: "lagoon", head_repo: "acme/private-fork" } });
     expect(unreadable.isError).toBe(true);
