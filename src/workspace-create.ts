@@ -25,6 +25,7 @@ import {
   remoteTrackingRef,
   repoKey,
 } from "./github-auth.js";
+import { forgetStateLabelsOf } from "./issue-state-labels.js";
 import {
   assertNotShallow,
   assertOwnGitDirectory,
@@ -67,7 +68,7 @@ import {
 } from "./repo-access.js";
 import { recordedSettingsDisposition } from "./sandbox.js";
 import { doneTaskIdsInWorkspace, endLandingOnWorkspaceDeletion, settleQuestionAsObserved, tasksLandingEndsOnDeletion, type UnsettledCountOptions } from "./tasks.js";
-import type { LiveCheckoutSignal } from "./wire-contract.js";
+import type { LiveCheckoutSignal, WireContract } from "./wire-contract.js";
 import { BOARD_BRANCHES } from "./workbench.js";
 import {
   announceHeadRepo,
@@ -180,12 +181,13 @@ export type UpdateWorkspaceFn = (input: UpdateWorkspaceInput) => Promise<void>;
 /** 返すのは送った範囲と次の手順の文(issue #3563)。 */
 export type PublishWorkspaceFn = (input: PublishWorkspaceInput) => Promise<string>;
 /** 返すのは**残る** checkout の場所(ADR 0087 決定4): 消えるのは registry エントリ
- *  だけなので、応答はホスト上に残った checkout を名指しする。参照検査の材料を
+ *  だけなので、応答はホスト上に残った checkout を名指しする。盤面の状態の label が
+ *  残る issue があれば、それも名指しする(ADR 0546)。参照検査の材料を
  *  第2引数で受ける形は `DeleteAgentFn` と同じ。 */
 export type DeleteWorkspaceFn = (
   input: DeleteWorkspaceInput,
   refs: WorkspaceDeletionReferences,
-) => Promise<string>;
+) => Promise<WireContract["DELETE /api/workspaces/:name"]>;
 
 /** The settings surface's workspace verbs as one bundle (issue #57): they
  *  exist together or not at all (a registry is configured, or none is), so
@@ -733,7 +735,7 @@ export interface WorkspaceDeletionReferences {
 export async function deleteWorkspace(
   input: DeleteWorkspaceInput,
   deps: WorkspaceAdminDeps & WorkspaceDeletionReferences,
-): Promise<string> {
+): Promise<WireContract["DELETE /api/workspaces/:name"]> {
   // HTTP の層から読み口を移しても、registry の refresh を待つ前に読む点は同じ(#3892)。
   const unsettledAtEntry = deps.countUnsettledTasks(input.name);
   const awaiting = deps.listAwaitingLandingTaskIds(input.name);
@@ -799,7 +801,7 @@ export async function deleteWorkspace(
   );
   // 行の無い名前の削除は、開いていた Quarantine を観測で閉じて event に残す(ADR 0373 決定14)。閉じるものは行を消すのと同じ transaction で
   // 読み直す —— 拒否の検査の後に立ったもの(この名前の B9 など)も残さない
-  deps.db.transaction(() => {
+  const labelled = deps.db.transaction(() => {
     dropWorkspaceState(deps.db, input.name);
     const now = deps.clock.now();
     // ADR 0421 決定1: 終える集合も行を消すのと同じ transaction で読む —— registry の refresh を待つ間に完了した task も終わる
@@ -807,8 +809,9 @@ export async function deleteWorkspace(
     for (const { id, kind, value } of openQuestionsNaming(deps.db, input.name)) {
       settleQuestionAsObserved(deps.db, id, { kind: "quarantine_released", quarantine: kind, value }, now);
     }
+    return forgetStateLabelsOf(deps.db, input.name);
   })();
-  return checkout;
+  return { checkout, ...(labelled.length > 0 && { labelled_issues: labelled }) };
 }
 
 /** 削除が閉じる、その名前を名指す開いた question: 削除を拒みうる Quarantine と、何も止めないので拒む理由にならない保護ブランチの CI の question

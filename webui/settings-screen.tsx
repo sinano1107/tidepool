@@ -264,6 +264,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   // issue #3563: setting the same head repo again re-sends the task branches, so a touched non-empty field travels even when unchanged
   const [headRepoTouched, setHeadRepoTouched] = React.useState(false);
   const sendHeadRepo = headRepo.trim() !== (ws.head_repo ?? '') || (headRepoTouched && headRepo.trim() !== '');
+  const [stateLabels, setStateLabels] = React.useState(!!ws.issue_state_labels);
   const origin = ws.repo ?? ws.path;
   const dirty = notes.trim() !== (ws.notes ?? '')
     || prot !== !!ws.protected
@@ -273,6 +274,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     || !sameStrings(instructionPaths, originalInstructionPaths)
     || treeContext !== null
     || prBody !== null
+    || stateLabels !== !!ws.issue_state_labels
     || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => { edit.close(); await onChanged(); });
@@ -288,11 +290,12 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     setPrBody(null);
     setHeadRepo(ws.head_repo ?? '');
     setHeadRepoTouched(false);
+    setStateLabels(!!ws.issue_state_labels);
   });
   // Notes always travels; dangerous fields join only when actually changed —
   // untouched fields stay absent from the partial patch (ADR 0061 決定2).
   const save = () => {
-    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'tree_context' | 'pr_body' | 'head_repo'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
+    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'tree_context' | 'pr_body' | 'head_repo' | 'issue_state_labels'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
     if (prot !== !!ws.protected) body.protected = prot;
     if (!sameStrings(cmds, ws.review_allowed_commands ?? [])) body.review_allowed_commands = cmds;
     if (!sameStrings(domains, ws.allowed_domains ?? [])) body.allowed_domains = domains;
@@ -309,6 +312,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
       const filled = Object.fromEntries(Object.entries(prBody).filter(([, value]) => !TidepoolRules.whyBlank(value)));
       body.pr_body = Object.keys(filled).length > 0 ? filled : null;
     }
+    if (stateLabels !== !!ws.issue_state_labels) body.issue_state_labels = stateLabels;
     // ADR 0395 決定2: sent only when changed or touched — every send asks GitHub and, when non-empty, a confirmation
     if (sendHeadRepo) body.head_repo = headRepo.trim();
     submit(async (confirm) => { await api(`/api/workspaces/${encodeURIComponent(ws.name)}`, { ...body, ...confirm }, 'PATCH'); }, 'updated', ws.name);
@@ -357,6 +361,10 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
             <FieldRow label="head repo" kind={ws.head_repo ? 'mono' : 'unset'} value={ws.head_repo ?? ''}
               unsetLabel="no fork declared" />
           )}
+          {ws.repo && (
+            <FieldRow label="issue labels" kind="bool" checked={!!ws.issue_state_labels}
+              onLabel="the board puts state labels on delegated issues" offLabel="the board puts no state labels on issues" />
+          )}
           {publishable && <PublishWorkspace ws={ws} say={say} onPublished={onChanged} />}
         </React.Fragment>
       )}
@@ -390,6 +398,16 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
           {ws.repo && (
             <Input label="Head repo" value={headRepo} onChange={(e) => { setHeadRepo(e.target.value); setHeadRepoTouched(true); }}
               placeholder="owner/name of the fork task branches go to — empty removes it (confirmed on save if set)" />
+          )}
+          {ws.repo && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <Switch label="state labels — delegated GitHub issues say who is working on them and when a human must act"
+                checked={stateLabels} disabled={busy} onChange={setStateLabels} />
+              <p data-testid="state-labels-note" style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+                In a public repository anyone can see the agents' names, when they are running, and how long the work has waited for a human.
+                GitHub Actions workflows in the repository that run on label events will be started. Turning this off takes the board's labels off again.
+              </p>
+            </div>
           )}
           <EditActions dirty={dirty} busy={busy} saveLabel="Save — commits to the registry"
             onSave={save} onCancel={() => edit.close()} />
@@ -3278,6 +3296,8 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
     }
   };
   React.useEffect(() => { load(); }, []);
+  // the issues a deleted workspace left the board's state labels on
+  const [labelledIssues, setLabelledIssues] = React.useState<NonNullable<WireContract['DELETE /api/workspaces/:name']['labelled_issues']>>([]);
 
   const [agents, setAgents] = React.useState<SettingsAgent[] | null>(null); // null → still loading
   const [authorityProfiles, setAuthorityProfiles] = React.useState<string[]>([]);
@@ -3415,7 +3435,8 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
         'This workspace is being removed from the registry. The checkout on the host is left untouched — the board just stops knowing about it.',
       // ADR 0087 決定4: 残る checkout の場所は応答が運ぶ(WebUI が組み立てない)
       remove: async (confirm, name) => {
-        const { checkout } = await api('DELETE /api/workspaces/:name', { params: { name }, body: confirm });
+        const { checkout, labelled_issues = [] } = await api('DELETE /api/workspaces/:name', { params: { name }, body: confirm });
+        setLabelledIssues(labelled_issues);
         return `checkout remains at ${checkout}`;
       },
       // ADR 0421 決定1: 削除は名前に残る完了 task の着地を終える —— 何を手放すかを、PR が GitHub に残ることと一緒に名指す
@@ -3697,6 +3718,16 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
   return (
     <div style={{ padding: '20px 16px', display: 'flex', flexDirection: 'column', gap: 14 }}>
       {body}
+      {/* a dialog only its button closes, not the toast: the board has forgotten these labels, so nothing can show the list again */}
+      <PortalDialog open={labelledIssues.length > 0} title="The board's labels are still on these issues"
+        footer={<Button variant="secondary" onClick={() => setLabelledIssues([])}>Close</Button>}>
+        <p style={{ margin: '0 0 8px', fontSize: 'var(--text-sm)' }}>
+          The workspace is deleted, so the board no longer takes its state labels off. Remove them by hand on GitHub:
+        </p>
+        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 'var(--text-sm)' }}>
+          {labelledIssues.map((issue) => `${issue.issue_repo}#${issue.number}`).map((name) => <li key={name}>{name}</li>)}
+        </ul>
+      </PortalDialog>
       <PortalDialog open={!!pending} title="Discard unsaved changes?" onClose={() => setPending(null)}
         footer={
           <React.Fragment>

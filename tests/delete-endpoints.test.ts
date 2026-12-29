@@ -100,7 +100,7 @@ it("DELETE /api/workspaces/:name は未決着タスクの件数の読み口を�
     workspaceAdmin: {
       delete: async (input, references) => {
         calls.push([input, references]);
-        return "/home/pi/work/lagoon";
+        return { checkout: "/home/pi/work/lagoon" };
       },
     },
   });
@@ -120,7 +120,7 @@ it("DELETE /api/workspaces/:name はその workspace で着地を待つ完了タ
     workspaceAdmin: {
       delete: async (_input, references) => {
         refs.push(references);
-        return "/home/pi/work/lagoon";
+        return { checkout: "/home/pi/work/lagoon" };
       },
     },
   });
@@ -139,7 +139,7 @@ it("DELETE /api/workspaces/:name は PR の merge を記録したが着地がま
     workspaceAdmin: {
       delete: async (_input, references) => {
         refs.push(references);
-        return "/home/pi/work/lagoon";
+        return { checkout: "/home/pi/work/lagoon" };
       },
     },
   });

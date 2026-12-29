@@ -992,7 +992,7 @@ it("管理MCP に registry リソースの削除 verb は無い(ADR 0088 / issue
   t = await bootTidepool({
     agentAdmin: { delete: async () => {} },
     profileAdmin: { delete: async () => {} },
-    workspaceAdmin: { delete: async () => "/work/lagoon" },
+    workspaceAdmin: { delete: async () => ({ checkout: "/work/lagoon" }) },
   });
   const client = await managementMcpClient(t.baseUrl);
   try {

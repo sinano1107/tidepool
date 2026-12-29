@@ -151,6 +151,15 @@ export function issueStateLabels(
 /** A label the board put on an issue, or was about to: `applied` is 0 until GitHub accepted it. */
 type LabelRow = { issue_repo: string; issue_number: number; label: string; workspace: string; applied: number };
 
+/** ADR 0546: the deletion door forgets the labels it leaves on GitHub. Returns the issues they are on, in order. */
+export function forgetStateLabelsOf(db: Db, workspace: string): Array<{ issue_repo: string; number: number }> {
+  const issues = db
+    .prepare("SELECT DISTINCT issue_repo, issue_number AS number FROM issue_state_labels WHERE workspace = ? ORDER BY issue_repo, issue_number")
+    .all(workspace) as Array<{ issue_repo: string; number: number }>;
+  db.prepare("DELETE FROM issue_state_labels WHERE workspace = ?").run(workspace);
+  return issues;
+}
+
 interface IssueStateLabelSync {
   /** Brings GitHub in line with the records once. Does nothing while the last run goes on. Never rejects. */
   tick(): Promise<void>;
@@ -208,6 +217,8 @@ export function createIssueStateLabelSync({ db, clock, github, resolveWorkspace,
     if (missing.length + stale.length === 0) return db.transaction(recordRecovered)();
     try {
       if (missing.length > 0) {
+        // The run read the declaration once. A deletion since then has already named the issues whose labels it leaves, so no label joins them
+        if (!tryRead("stateLabelWorkspace", () => resolveWorkspace(ref.workspace.name)).ok) return;
         const upsert = db.prepare(
           "INSERT INTO issue_state_labels (issue_repo, issue_number, label, workspace) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET workspace = excluded.workspace",
         );
