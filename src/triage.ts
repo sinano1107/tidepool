@@ -302,9 +302,9 @@ export function recordInitialAttributionFailure(
 export const RCA_CAUSES: readonly Cause[] = ["capability", "task_ambiguity", "missing_information", "uncertain"];
 
 /** One RCA review, always a child of the objected or stopped task `taskId`, following its nearest fixed
- *  ancestor's workspace (ADR 0290), with the shared RCA discipline
- *  baked into `completion_criteria` (issue #15 layer 2 grilling notes: output
- *  is a diff, prose reflection is forbidden). `purpose` quotes the material — the
+ *  ancestor's workspace (ADR 0290). `completion_criteria` names no act and no verb:
+ *  `complete_rca` owns which acts count, and a copy here would drift from it (#2308);
+ *  "open to you" because the board refuses to draft from some causes. `purpose` quotes the material — the
  *  entry/comment pairs, or the human stop and its reason (ADR 0310 決定4) — the RCA's
  *  only supplied context beyond what get_current_task (issue #29) already carries;
  *  `opened_on_event_ids` is the ids of the events it was opened on (ADR 0171 決定1). */
@@ -320,7 +320,7 @@ export function registerRcaReview(
       type: "review",
       ...spec,
       completion_criteria:
-        withDefinitions("root cause lands as a concrete diff (instruction/authority/template change) — no prose reflection.", "authority"),
+        "Every item of material this review was opened on has its root cause found, and if an act open to you would keep that cause from recurring, it has been taken.",
       parent_id: taskId,
     },
     now,
