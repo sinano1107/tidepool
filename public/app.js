@@ -2394,7 +2394,7 @@ function useDangerousSave(say, onDone, { noun, confirmKey, dialogTitle, dialogLe
     {
       open: !!confirm,
       title: dialogTitle,
-      onClose: () => setConfirm(null),
+      onClose: busy ? void 0 : () => setConfirm(null),
       footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Button, { variant: "secondary", disabled: busy, onClick: () => setConfirm(null) }, "Cancel"), /* @__PURE__ */ React.createElement(Button, { variant: "danger", disabled: busy, onClick: () => confirm && confirm.resend() }, confirmLabel ?? "Save anyway"))
     },
     /* @__PURE__ */ React.createElement("p", { style: { margin: "0 0 8px", fontSize: "var(--text-sm)" } }, dialogLead),
@@ -4490,10 +4490,10 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
     PortalDialog,
     {
       open: labelledIssues.length > 0,
-      title: "The board's labels are still on these issues",
+      title: "The board's labels may still be on these issues",
       footer: /* @__PURE__ */ React.createElement(Button, { variant: "secondary", onClick: () => setLabelledIssues([]) }, "Close")
     },
-    /* @__PURE__ */ React.createElement("p", { style: { margin: "0 0 8px", fontSize: "var(--text-sm)" } }, "The workspace is deleted, so the board no longer takes its state labels off. Remove them by hand on GitHub:"),
+    /* @__PURE__ */ React.createElement("p", { style: { margin: "0 0 8px", fontSize: "var(--text-sm)" } }, "The workspace is deleted, so the board no longer takes its state labels off. Remove them by hand on GitHub where they are still on:"),
     /* @__PURE__ */ React.createElement("ul", { style: { margin: 0, paddingLeft: 18, fontSize: "var(--text-sm)" } }, labelledIssues.map((issue) => `${issue.issue_repo}#${issue.number}`).map((name) => /* @__PURE__ */ React.createElement("li", { key: name }, name)))
   ), /* @__PURE__ */ React.createElement(
     PortalDialog,

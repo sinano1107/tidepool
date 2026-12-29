@@ -325,6 +325,32 @@ it("workspace の削除は label の残る issue を番号で返して記録を�
   expect((await remove()).json).toEqual({ checkout: declared.path });
 });
 
+it("同じ repo を指す2つの workspace が同じ issue を持ち、label を付けた側の task が取り消されたら、その workspace の削除は issue を返さず、残る側が label を持ち続ける", async () => {
+  const entry = { path: declared.path, repo: declared.repo! };
+  const registryDir = await makeRegistry({ "workspaces.yaml": `reef: ${JSON.stringify(entry)}\nlagoon: ${JSON.stringify(entry)}\n` });
+  const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
+  await boot({
+    resolveWorkspace: (name) => ({ ...declared, name: name ?? "reef" }),
+    workspaceAdmin: { delete: (input, refs) => deleteWorkspace(input, { ...refs, db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir }) },
+  });
+  const first = delegate();
+  await expectLabels([POOL]);
+  const written = [...t.github.labelCalls];
+  registerTask(t.db, { type: "work", workspace: "lagoon", github_issue_number: 7, issue_repo: issueRepo }, t.clock.now(), ...HUMAN_WEBUI);
+  await api(t.baseUrl, "POST", `/api/tasks/${first.id}/cancel`, {});
+  await expectLabels([POOL]);
+
+  const deleted = await api(t.baseUrl, "DELETE", "/api/workspaces/reef", { confirm: true });
+  expect(deleted).toMatchObject({ status: 200 });
+  expect(deleted.json).toEqual({ checkout: declared.path });
+  await expectLabels([POOL]);
+  expect(t.github.labelCalls).toEqual(written);
+
+  // 残る側が管理しているので、「出さない」に戻せば盤面が外す
+  declared = { ...declared, issue_state_labels: undefined };
+  await expectLabels([]);
+});
+
 it("回の途中で workspace が読めなくなったら、残りの issue には label を付けない", async () => {
   await boot();
   delegate(7);

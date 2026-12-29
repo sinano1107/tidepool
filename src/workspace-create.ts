@@ -182,7 +182,7 @@ export type UpdateWorkspaceFn = (input: UpdateWorkspaceInput) => Promise<void>;
 export type PublishWorkspaceFn = (input: PublishWorkspaceInput) => Promise<string>;
 /** 返すのは**残る** checkout の場所(ADR 0087 決定4): 消えるのは registry エントリ
  *  だけなので、応答はホスト上に残った checkout を名指しする。盤面の状態の label が
- *  残る issue があれば、それも名指しする(ADR 0546)。参照検査の材料を
+ *  残る issue があれば、それも名指しする(spec #5487)。参照検査の材料を
  *  第2引数で受ける形は `DeleteAgentFn` と同じ。 */
 export type DeleteWorkspaceFn = (
   input: DeleteWorkspaceInput,

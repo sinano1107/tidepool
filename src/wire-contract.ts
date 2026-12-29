@@ -640,8 +640,8 @@ export interface WireContract {
   "PATCH /api/workspaces/:name 409": DangerousValuesConflict | { error: string; confirm_required?: never };
   /** `saved` は宣言が書けた後の失敗 —— 出元 repo へ送れなかったタスクブランチ(issue #3563)。 */
   "PATCH /api/workspaces/:name 502": { error: string; saved?: true };
-  /** 残る checkout の場所(ADR 0087 決定4)。`labelled_issues` は盤面の状態の label が残る issue —— 盤面は記録を消したので、外すのは人間
-   *  (ADR 0546)。無ければ欄ごと無い。 */
+  /** 残る checkout の場所(ADR 0087 決定4)。`labelled_issues` は盤面の状態の label が残る(かもしれない)issue —— 盤面は記録を消したので、
+   *  外すのは人間(spec #5487)。無ければ欄ごと無い。 */
   "DELETE /api/workspaces/:name": { checkout: string; labelled_issues?: Array<{ issue_repo: string; number: number }> };
   /** `open_workbench` の応答(spec #3273 text A14)。 */
   "POST /api/workspaces/:name/workbench": { message: string };

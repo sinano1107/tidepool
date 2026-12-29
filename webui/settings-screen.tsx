@@ -1044,7 +1044,7 @@ function useDangerousSave(
     await attempt(false);
   };
   const dialog = (
-    <PortalDialog open={!!confirm} title={dialogTitle} onClose={() => setConfirm(null)}
+    <PortalDialog open={!!confirm} title={dialogTitle} onClose={busy ? undefined : () => setConfirm(null)}
       footer={
         <React.Fragment>
           <Button variant="secondary" disabled={busy} onClick={() => setConfirm(null)}>Cancel</Button>
@@ -3296,7 +3296,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
     }
   };
   React.useEffect(() => { load(); }, []);
-  // the issues a deleted workspace left the board's state labels on
+  // the issues a deleted workspace may have left the board's state labels on
   const [labelledIssues, setLabelledIssues] = React.useState<NonNullable<WireContract['DELETE /api/workspaces/:name']['labelled_issues']>>([]);
 
   const [agents, setAgents] = React.useState<SettingsAgent[] | null>(null); // null → still loading
@@ -3719,10 +3719,10 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
     <div style={{ padding: '20px 16px', display: 'flex', flexDirection: 'column', gap: 14 }}>
       {body}
       {/* a dialog only its button closes, not the toast: the board has forgotten these labels, so nothing can show the list again */}
-      <PortalDialog open={labelledIssues.length > 0} title="The board's labels are still on these issues"
+      <PortalDialog open={labelledIssues.length > 0} title="The board's labels may still be on these issues"
         footer={<Button variant="secondary" onClick={() => setLabelledIssues([])}>Close</Button>}>
         <p style={{ margin: '0 0 8px', fontSize: 'var(--text-sm)' }}>
-          The workspace is deleted, so the board no longer takes its state labels off. Remove them by hand on GitHub:
+          The workspace is deleted, so the board no longer takes its state labels off. Remove them by hand on GitHub where they are still on:
         </p>
         <ul style={{ margin: 0, paddingLeft: 18, fontSize: 'var(--text-sm)' }}>
           {labelledIssues.map((issue) => `${issue.issue_repo}#${issue.number}`).map((name) => <li key={name}>{name}</li>)}
