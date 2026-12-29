@@ -1256,7 +1256,7 @@ export class FakeGitHubClient implements GitHubClient {
     this.checks = checks;
   }
 
-  /** The real client's colour rule over the scripted checks (`ciStatusOf`, private to it): any red verdict is a failure, anything not
+  /** The real client's colour rule (`ciStatusOf`), restated over the scripted checks: any red verdict is a failure, anything not
    *  finished —— a running check or GitHub's final STALE —— is pending. */
   private ciStatus(): CiStatus {
     if (this.checks.length === 0) return "unreported";

@@ -5341,7 +5341,8 @@ function assertNotResolverExit(db: Db, task: Task): void {
   if (resolverMarkOf(db, task.id)) throw new DomainError("a conflict resolver finishes with complete_task or hand_conflict_to_human");
 }
 
-/** ADR 0482 決定2・3 / ADR 0492 決定3: 盤面が人間の回答なしに、書く先の持ち主 `owner` へ解き手を登録する。名義は盤面(解き手を立てると決めたのは
+/** ADR 0482 決定2・3 / ADR 0492 決定3: 盤面が人間の回答なしに、書く先の持ち主 `owner` へ解き手を登録する。例外は merge question の開いている、CI が緑の
+ *  PR で、人間の `merge` の回答が契機になる(ADR 0482 の Status 追記)。名義は盤面(解き手を立てると決めたのは
  *  盤面の規則)。assignee は持ち主の担い手(ADR 0459 決定1)—— 担い手がいなければ既定。解き手に届く文は英語で、根と PR・conflict した path・
  *  進行中の merge の完了と人間への託し方を言う(ADR 0482 決定11)。 */
 export function registerResolver(

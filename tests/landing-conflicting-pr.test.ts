@@ -8,7 +8,7 @@ import { appendEvent, listEvents } from "../src/events.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { GhProcessError, type PrCheck } from "../src/github.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
-import { blockingRootOf, createLanding, landingState, lastPushedHead, registerPrPromotionFailureQuestion, resolverPickupAwaits, rootPrOutcome, settledByObservation } from "../src/landing.js";
+import { blockingRootOf, createLanding, landingAnnotation, landingState, lastPushedHead, registerPrPromotionFailureQuestion, resolverPickupAwaits, rootPrOutcome, settledByObservation } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { mergedPr } from "../src/precedent.js";
 import { openQuarantineQuestion, openQuarantineQuestions, registerResourceStop } from "../src/quarantine.js";
@@ -99,6 +99,12 @@ async function prOnMovedProtected(
   const pushes = () => listEvents(db, work.id).filter(({ kind }) => kind === "pr_branch_pushed");
   const workbench = () => realpathSync(workbenchPath(workbenchBase, { task: work.id }, "origin/main"));
   return { workspace, publish, db, clock, github, landing, work: getTask(db, work.id)!, target, pushed, resolvers, pushes, workbenchBase, workbench, converged: () => converged };
+}
+
+/** GitHub が PR #1 を保護ブランチと conflict していると言い、head の CI はまだ緑でない —— `escalate` の PR でも、盤面が `merge` の回答を待たずに解く形。 */
+function conflictBeforeGreen({ github }: Conflicting) {
+  github.scriptCiStatus("pending");
+  github.scriptMergeable(1, "CONFLICTING");
 }
 
 /** `pull_request` の run の checkout がログに残す、試した merge ref の行。 */
@@ -960,21 +966,196 @@ it("MERGEABLE の PR は checkout のない run があっても試した組が�
   expect(c.github.mergedHeads).toEqual([c.pushed]);
 });
 
-// `escalate` の PR は開いている merge question の読みで conflict を知る —— 人間が答える前に解き手が解いておく
-it("merge question の開いている escalate の PR は、UNKNOWN の回は何もせず、次の回に CONFLICTING と読めば解き手が立ち、question を足さない", async () => {
-  const c = await prOnMovedProtected("conflicting-escalate", "escalate");
-  const asked = mergeQuestions(c.db);
+// `escalate` の PR は開いている merge question の読みで conflict を知る。conflict 中は GitHub が CI を始めないので、緑でない PR は人間が答える前に解く
+it("merge question の開いている escalate の PR は、UNKNOWN の回は解き手を立てない", async () => {
+  const c = await prOnMovedProtected("unknown-escalate", "escalate");
+  c.github.scriptCiStatus("pending");
   c.github.scriptMergeable(1, "UNKNOWN");
 
   await c.landing.tick("outside_merge");
-  expect(c.resolvers()).toEqual([]);
 
+  expect(c.resolvers()).toEqual([]);
+});
+
+it.each(["unreported", "pending", "failure"] as const)("CI が %s の、merge question の開いている escalate の PR は、CONFLICTING と読めば解き手が立ち、question を足さない", async (ci) => {
+  const c = await prOnMovedProtected("conflicting-escalate", "escalate");
+  const asked = mergeQuestions(c.db);
+  c.github.scriptCiStatus(ci);
   c.github.scriptMergeable(1, "CONFLICTING");
   await c.landing.tick("outside_merge");
 
   expect(c.resolvers()).toHaveLength(1);
   expect(mergeQuestions(c.db)).toEqual(asked);
   expect(c.github.merged).toEqual([]);
+  expect(conflictNote(c)).toBeUndefined();
+});
+
+/** PR #1 の merge question の、`merge` の回答を待つ conflict の注釈。 */
+const conflictNote = (c: Conflicting, question = openPrMergeQuestion(c.db)!.id) => landingAnnotation(c.db, getTask(c.db, question)!)?.conflict_awaits_merge;
+
+/** CI が緑の `escalate` の PR を遅い走査が CONFLICTING と読み、解かずに置いた所。 */
+async function leftConflicting(name: string) {
+  const c = await prOnMovedProtected(name, "escalate");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  return c;
+}
+
+// ADR 0482 の Status 追記(決定3・9、#5007): 緑の PR の conflict は人間の `merge` の回答を契機に解く
+it("CI が緑の escalate の PR は CONFLICTING と読んでも解かずに置き、置いたことを head ごとに1回だけ記録し、merge question の注釈が言う", async () => {
+  const c = await leftConflicting("left-green");
+  const asked = mergeQuestions(c.db);
+
+  await c.landing.tick("outside_merge");
+
+  expect(c.resolvers()).toEqual([]);
+  expect(c.pushes()).toEqual([]);
+  expect(c.converged()).toBe(0);
+  expect(mergeQuestions(c.db)).toEqual(asked);
+  expect(boardEvents(c.db, c.work.id, "pr_conflict_left").map(({ payload }) => payload)).toEqual([{ kind: "pr_conflict_left", pr_number: 1, head: c.pushed }]);
+  expect(conflictNote(c)).toBe(true);
+});
+
+it("解かずに置いた PR への merge 回答は拒まれて解き手が1本立ち、解決の push の後に緑になった head への merge で着地する", async () => {
+  const c = await leftConflicting("left-answered");
+
+  expect(await mergeRefusal(c)).toContain("conflict resolver(s) on the branches this lands are unsettled");
+  expect(conflictNote(c)).toBeUndefined();
+  await c.landing.tick("outside_merge");
+  expect(c.resolvers()).toHaveLength(1);
+
+  await completeResolver(c.db, c.clock, c.workspace, c.resolvers()[0]!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "protected version\ntask version\n"));
+  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "landed", form: "open_pull_request_updated" });
+  c.github.scriptMergeable(1, "MERGEABLE");
+  await answerMergeQuestion(c);
+
+  expect(c.github.mergedHeads).toEqual([forkHead(c.workspace, c.work.id)]);
+  expect(c.resolvers()).toHaveLength(1);
+});
+
+it("merge 回答の後、追いつきの前に workspace の Quarantine が開いても、解除後に作り直した盤面の走査が、答え直し無しに解き手を立てる", async () => {
+  const c = await leftConflicting("left-answered-stopped");
+  const read = c.github.getPullRequestState.bind(c.github);
+  // 1回目は回答が PR の決着を読み、2回目は収束が追いつきの前に読む
+  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(read).mockImplementationOnce(async (ref) => {
+    const state = await read(ref);
+    quarantineWorkspace(c.db, c.workspace.name, new Error("repair the checkout"), c.clock.now());
+    return state;
+  });
+  await mergeRefusal(c);
+  expect(c.resolvers()).toEqual([]);
+
+  await answerWorkspaceQuarantine(c, getTask(c.db, openQuarantineQuestion(c.db, "workspace", c.workspace.name)!.id)!);
+  expect(c.resolvers()).toEqual([]);
+  await restarted(c).tick("outside_merge");
+
+  expect(c.resolvers()).toHaveLength(1);
+});
+
+it.each<[string, (c: Conflicting) => unknown]>([
+  ["MERGEABLE と読めば", (c) => c.github.scriptMergeable(1, "MERGEABLE")],
+  ["head が外で動けば", (c) => pushOutsideBoard(c.workspace, c.work.id)],
+])("解かずに置いた conflict の注釈は、UNKNOWN の読みでは残り、%s消える", async (_end, change) => {
+  const c = await leftConflicting("left-ends");
+  c.github.scriptMergeable(1, "UNKNOWN");
+  await c.landing.tick("outside_merge");
+  expect(conflictNote(c)).toBe(true);
+
+  await change(c);
+  await c.landing.tick("outside_merge");
+
+  expect(conflictNote(c)).toBeUndefined();
+  expect(c.resolvers()).toEqual([]);
+});
+
+it("解かずに置いた conflict の注釈は、MERGEABLE に戻った同じ head がまた conflict すれば、また出る", async () => {
+  const c = await leftConflicting("left-again");
+  for (const mergeable of ["MERGEABLE", "CONFLICTING"] as const) {
+    c.github.scriptMergeable(1, mergeable);
+    await c.landing.tick("outside_merge");
+  }
+
+  expect(conflictNote(c)).toBe(true);
+});
+
+it("解かずに置いた conflict の注釈は、hold で question が閉じれば消える", async () => {
+  const c = await leftConflicting("left-held");
+
+  const { id } = await answerHoldOnPr(c);
+
+  expect(conflictNote(c, id)).toBeUndefined();
+});
+
+it("解かずに置いた PR の CI が緑でなくなれば、次の走査が解き手を立て、注釈は消える", async () => {
+  const c = await leftConflicting("left-turns-red");
+  c.github.scriptCiStatus("failure");
+
+  await c.landing.tick("outside_merge");
+
+  expect(c.resolvers()).toHaveLength(1);
+  expect(conflictNote(c)).toBeUndefined();
+});
+
+it("緑になる前に解き手が立った conflict は、CI が緑になっても置いたと言わず、倒れた解き手の後の走査が作業台を開く", async () => {
+  const c = await prOnMovedProtected("green-after-resolver", "escalate");
+  c.github.scriptCiStatus("pending");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  c.github.scriptCiStatus("success");
+  await c.landing.tick("outside_merge");
+  expect(conflictNote(c)).toBeUndefined();
+
+  cancelTaskDirectly(c.db, c.resolvers()[0]!, null, c.clock.now(), {}, "webui");
+  await c.landing.tick("outside_merge");
+
+  expect(promotionFailures(c.db, c.work.id)).toHaveLength(1);
+  expect(c.resolvers()).toHaveLength(1);
+});
+
+it("昇格の失敗の question が開いて盤面が追いつけない間は、走査が同じ conflict をまた読んでも、merge の回答で解くとは言わず、置いた conflict が終わったとも記録しない", async () => {
+  const c = await leftConflicting("left-promotion-failure");
+
+  failPromotion(c, c.work);
+  expect(conflictNote(c)).toBeUndefined();
+  await c.landing.tick("outside_merge");
+
+  expect(boardEvents(c.db, c.work.id, "pr_conflict_left_ended")).toEqual([]);
+  expect(conflictNote(c)).toBeUndefined();
+  expect(c.resolvers()).toEqual([]);
+  expect(c.pushes()).toEqual([]);
+});
+
+it("解かずに置いた conflict の注釈は、着地の門が閉じて merge の回答が拒まれる間は消え、門が開けば走査を待たずにまた出る", async () => {
+  const c = await leftConflicting("left-gated");
+
+  const child = attachUnsettledChild(c.db, c.clock, c.work.id);
+  expect(conflictNote(c)).toBeUndefined();
+
+  cancelTaskDirectly(c.db, child, null, c.clock.now(), {}, "webui");
+  expect(conflictNote(c)).toBe(true);
+});
+
+it("解かずに置いた conflict の注釈は、積み残しがあって merge の回答が拒まれる間は出ない", async () => {
+  const c = await leftConflicting("left-lacking-content");
+  const shown = () => landingAnnotation(c.db, openPrMergeQuestion(c.db)!, () => c.workspace);
+  expect(shown()).toEqual({ blocked_by: null, conflict_awaits_merge: true });
+
+  git(c.workspace.path, "checkout", c.target);
+  commitWork(c.workspace.path, "repair.txt", "fixed\n");
+
+  expect(shown()).toEqual({ blocked_by: null, content_left_behind: true });
+});
+
+it("未報告の question の PR は、報告された check が緑なら CONFLICTING でも置かれず、キューに戻って解き手が立つ", async () => {
+  const c = await askedUnreported("left-not-requeued");
+  c.publish("feature.txt", "protected version\n", "move main on GitHub");
+  c.github.scriptCiStatus("success");
+  c.github.scriptMergeable(1, "CONFLICTING");
+
+  await c.landing.tick("outside_merge");
+
+  expect(boardEvents(c.db, c.work.id, "pr_conflict_left")).toEqual([]);
+  expect(c.resolvers()).toHaveLength(1);
 });
 
 // ADR 0482 決定9: `external` の PR の head に何を載せるかは盤面の仕事
@@ -1071,7 +1252,7 @@ it("ある PR が conflict しても、同じ tick で後ろの PR は merge さ
 
 it("CONFLICTING の読みが続いても、追いつきが何も変えなければ盤面は push し直さない", async () => {
   const c = await prOnMovedProtected("conflicting-nothing-changes", "escalate", { conflict: false });
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const pushed = listEvents(c.db, c.work.id).filter(({ kind }) => kind === "pr_branch_pushed");
   expect(pushed).toHaveLength(1);
@@ -1098,7 +1279,7 @@ it("キューの PR を CONFLICTING と読んでも、GitHub の保護ブラン�
 // ADR 0482 決定10: 解き手の解決は merge back で task/<root> に帰って収束が push し、`escalate` は新しい head の CI の後に答え直す(今と同じ)
 it("escalate の PR の解き手が解いて完了すると、収束が解決を PR へ push し、開いたままの merge question への merge は新しい head の CI が緑になってからその head を merge する", async () => {
   const c = await prOnMovedProtected("conflicting-escalate-resolved", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "protected version\ntask version\n"));
@@ -1120,7 +1301,7 @@ it("escalate の PR の解き手が解いて完了すると、収束が解決を
 // ADR 0507 決定1(#4762): 根の側だけを残した解決も履歴で task/<root> へ運ばれる —— 区切りの追いつき(ADR 0482 決定5)が clean になり、push する
 it("PR の解き手が根の側だけを残して完了すると、解決が task/<root> に運ばれて push され、2本目の解き手は立たない", async () => {
   const c = await prOnMovedProtected("conflicting-resolver-keeps-root-side", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "task version\n"));
@@ -1139,7 +1320,7 @@ it("PR の解き手が根の側だけを残して完了すると、解決が tas
 // 子を同じ内容のまま保護ブランチの上へ squash した head は、何も落としていない
 it("両側を残した解き手の解決と子を同じ内容のまま外で squash した PR の head に対して、外の push は解き手も子も落としたと言わない", async () => {
   const c = await prOnMovedProtected("conflicting-resolution-squashed-outside", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "protected version\ntask version\n"));
@@ -1362,7 +1543,7 @@ it.each([
 
 it("PR の追いつきの作業台を断念した後の conflict は新しい解き手が受ける", async () => {
   const c = await prOnMovedProtected("resolver-after-abandon", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   cancelTaskDirectly(c.db, c.resolvers()[0]!, null, c.clock.now(), {}, "webui");
   await c.landing.tick("outside_merge");
@@ -1383,7 +1564,7 @@ it("PR の追いつきの作業台を断念した後の conflict は新しい解
 // ADR 0503 決定5: 書く先が保護ブランチを含むまで同じ区切り —— 解き手の解決の push の前にも追いつきを撃ち、conflict し直せば同じ区切りの2本目
 it("解き手の作業中に保護ブランチが conflict し直すと、解決の push の前の追いつきが同じ区切りの2本目の解き手を立て、3本目が要れば作業台に倒れる", async () => {
   const c = await prOnMovedProtected("conflicting-second-in-period", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [first] = c.resolvers();
   await completeResolver(c.db, c.clock, c.workspace, first!, (checkout) => {
@@ -1481,7 +1662,7 @@ it("merge question の開いている PR が CONFLICTING でも、head が盤面
   const c = await prOnMovedProtected("conflicting-escalate-outside-head", "escalate");
   const asked = mergeQuestions(c.db);
   await pushOutsideBoard(c.workspace, c.work.id);
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
 
   await c.landing.tick("outside_merge");
 
@@ -1493,7 +1674,7 @@ it("merge question の開いている PR が CONFLICTING でも、head が盤面
 it("base が保護ブランチでない PR は、CONFLICTING と読んでも走査が追いつきへ渡さない", async () => {
   const c = await prOnMovedProtected("conflicting-retargeted", "escalate");
   c.github.scriptPullRequestBase(1, "release");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
 
   await c.landing.tick("outside_merge");
 
@@ -1594,7 +1775,7 @@ it.each<Unattended>([
 it.each(["escalate", "external"] as const)("昇格を断念した根の %s の PR は、遅い走査が CONFLICTING と読んでも追いつきへ渡さず、収束を回さない", async (dial) => {
   const c = await prOnMovedProtected("abandoned-scan", dial);
   await abandonPromotion(c, c.work);
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   const converged = c.converged();
 
   await c.landing.tick("outside_merge");
@@ -1933,7 +2114,7 @@ it.each([
   ["auto_if_ci_green", "head が外で動いた", "pr_head_moved", (c: Conflicting) => pushOutsideBoard(c.workspace, c.work.id)],
 ] as const)("%s の PR が%sと tick が読めば、pickup 待ちの解き手を盤面の名義で cancel して観測の種類を記録し、作業台へ倒さない", async (dial, _, observed, change) => {
   const c = await prOnMovedProtected(`resolver-observed-${observed}`, dial);
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick(dial === "auto_if_ci_green" ? "auto_merge" : "outside_merge");
   const [resolver] = c.resolvers();
   await change(c);
@@ -1953,7 +2134,7 @@ it("走っている解き手は、外の merge を読んだ tick が watchdog �
     return undefined;
   };
   const c = await prOnMovedProtected("resolver-observed-running", "escalate", { stopSession });
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const resolver = pickupTask(c.db, c.resolvers()[0]!, "worker", c.clock.now())!;
   c.github.scriptMergedOutside(1);
@@ -2030,7 +2211,7 @@ it("閉じた PR の根の解き手は、pickup の前に決着の記録で canc
 // ADR 0387 決定4 と Status 追記(2): 盤面自身の push を外の head と読まない —— 印がある間は判じず、読む間に最後に push した値が変われば判じない
 it("pickup の直前の読み直しは、盤面の push の印がある間の新しい head を外の head と読まず、解き手を拾わせる", async () => {
   const c = await prOnMovedProtected("resolver-pickup-own-push-marked", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   const release = c.landing.takeInFlightMark(c.work.id)!;
@@ -2044,7 +2225,7 @@ it("pickup の直前の読み直しは、盤面の push の印がある間の新
 
 it("pickup の直前の読み直しは、読む間に盤面が push して記録した head の前の head を外の head と読まない", async () => {
   const c = await prOnMovedProtected("resolver-pickup-own-push-recorded", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   const read = c.github.getPullRequestState.bind(c.github);
@@ -2116,7 +2297,7 @@ it.each([
   ["escalate", "tick が先に決着を刻む"],
 ] as const)("%s の PR を人間が外で解いて merge した後(%s)、task/<root> に帰った解き手の解決は積み残しとして運ばれず、着地が終わる", async (dial, order) => {
   const c = await prOnMovedProtected(`resolution-left-after-outside-merge-${dial}-${order === "収束が PR を読む" ? "converge" : "tick"}`, dial);
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "protected version\ntask version\n"));
@@ -2134,7 +2315,7 @@ it.each([
 // ADR 0482 決定4: 外の head の PR には解き手を立てない —— 区切りに立った解き手が追いつきを撃たせる回も、外の head の PR では退く
 it("外の push で解き手が cancel された PR は、次の収束が解き手を立て直さず、作業台も question も開かず push もしない", async () => {
   const c = await prOnMovedProtected("resolver-not-reraised-on-outside-head", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   await pushOutsideBoard(c.workspace, c.work.id);
   await c.landing.tick("outside_merge");
@@ -2151,7 +2332,7 @@ it("外の push で解き手が cancel された PR は、次の収束が解き�
 // ADR 0482 決定4: pickup の直前の読み直しは fail-closed —— 確かめられなければ拾わず、解き手は次の pickup か tick を待つ
 it("pickup の直前の読み直しで PR の状態が読めなければ、解き手を拾わせず cancel もしない", async () => {
   const c = await prOnMovedProtected("resolver-pickup-unreadable", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   c.github.scriptStateReadFailure(1, new Error("GitHub is unreachable"));
@@ -2164,7 +2345,7 @@ it("pickup の直前の読み直しで PR の状態が読めなければ、解�
 
 it("pickup の直前の読み直しが根の記録と宣言の食い違いに当たれば、tick と同じく根を question で止め、解き手を拾わせない", async () => {
   const c = await prOnMovedProtected("resolver-pickup-repo-mismatch", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   c.github.scriptStateReadFailure(1, new DeclaredRepoMismatchError("the root's recorded repo differs from the declaration"));
@@ -2177,7 +2358,7 @@ it("pickup の直前の読み直しが根の記録と宣言の食い違いに当
 
 it("根に盤面の印が付いている間に食い違いへ当たった読み直しは、question を立てずに解き手を拾わせない", async () => {
   const c = await prOnMovedProtected("resolver-pickup-repo-mismatch-marked", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   c.github.scriptStateReadFailure(1, new DeclaredRepoMismatchError("the root's recorded repo differs from the declaration"));
@@ -2207,7 +2388,7 @@ const STATE_READ_FAILURES = [
 
 it.each(STATE_READ_FAILURES)("pickup の直前の読み直しが%sで落ちれば、理由に依らず解き手を拾わせず、question も Quarantine も立てない", async (_family, failure) => {
   const c = await prOnMovedProtected("resolver-pickup-reread-fails", "escalate");
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   c.github.scriptStateReadFailure(1, failure());
@@ -2233,7 +2414,7 @@ it.each(RESOLVE_FAILURES)("組が導かれるかを判じる所だけで workspa
       return workspace;
     },
   });
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   const reads = c.github.stateChecks.length;
@@ -2250,7 +2431,7 @@ const SCANNED = ["escalate", "external"] as const;
 // ADR 0229 決定3. The outside-change scan and the scan of the PR's own surface each read the state
 it.each(SCANNED.flatMap((merge) => STATE_READ_FAILURES.map(([family, failure]) => [merge, family, failure] as const)))("%s の PR の状態の読みが%sで落ちた回は、log にも question にも出さずに次の tick を待つ", async (merge, _family, failure) => {
   const c = await prOnMovedProtected("scan-state-unread", merge);
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   const reads = c.github.stateChecks.length;
@@ -2275,7 +2456,7 @@ it.each(SCANNED.flatMap((merge) => RESOLVE_FAILURES.slice(1).map(([family, failu
       return workspace;
     },
   });
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const reads = c.github.stateChecks.length;
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -2330,7 +2511,7 @@ it("最後に push した head の後に修理と解き手の解決が根へ帰�
   const c = await prOnMovedProtected("repair-and-resolution-after-outside-merge", "escalate");
   const repair = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id);
   tearDownRepair(c.db, c.clock, c.workspace, repair);
-  c.github.scriptMergeable(1, "CONFLICTING");
+  conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "protected version\ntask version\n"));
