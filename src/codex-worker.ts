@@ -2075,7 +2075,7 @@ export class CodexWorker implements WorkerAdapter {
     // 写しを置いた `<HOME>/.agents/skills` —— 翻訳の写しの root で、worker には読みだけを開ける(実体の綴り、issue #864)
     const copies = injection.skillCallNames.size > 0 ? { root: join(home, ".agents/skills"), names: new Set(injection.skillCallNames.keys()) } : undefined;
     const session = { taskId: task.id, sessionId, agent: agent.name, removeDirs: removeSessionDirs };
-    const spawnFailed = this.sessions.spawnFailure(session);
+    const spawnFailed = this.sessions.spawnFailureRecorder(session);
     const env = workerEnv(this.options.executable, { codexHome: this.options.codexHome, home }, taskTemp, gitConfig);
     // ADR 0259 決定2・3・6: spawn の前に Codex 自身の列挙で skill を閉じ、閉じた設定の下で観測する。ここから先は
     // scheduler の catch の外なので、失敗は自分で spawn_failed に落とす(Claude adapter の skill 列挙と同じ形)。

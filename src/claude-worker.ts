@@ -67,8 +67,8 @@ import { promptInput, type RecordContainerError, type TranscriptStore, workerPro
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { NoAnswerError, versionAnswer } from "./unobserved.js";
 import { composeTerminalScreen } from "./usage.js";
-import { boardEnvByName, makeCommandHome, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
-import { type PickedUpSession, WorkerSessions } from "./worker-session.js";
+import { boardEnvByName, makeCommandHome, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
+import { type LaunchingSession, WorkerSessions } from "./worker-session.js";
 import {
   excludeWorkspaceProjectSettings,
   openedCheckoutTree,
@@ -1947,7 +1947,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       for (const dir of sessionDirs) removeSessionDir(dir);
     };
     const session = { taskId: task.id, sessionId, agent: agent.name, removeDirs: removeSessionDirs };
-    const spawnFailed = this.sessions.spawnFailure(session);
+    const spawnFailed = this.sessions.spawnFailureRecorder(session);
     // ADR 0448 決定7: 解錠の列の写しの置き場。写しを1つ置くときに作る、task temp の兄弟で sandbox の書き込みの外の dir で、task の
     // prefix で起動時の回収も届く
     const makePluginDir = () => {
@@ -2013,7 +2013,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             // family (a pickup whose worker never ran): record spawn_failed now
             // and hand the pickup to the board's one-shot, which raises the
             // failure question and tears the session down — same shape as the
-            // Node spawn() "error" point below. Deliberately NOT degraded into a
+            // Node spawn() "error" point in `WorkerSessions`. Deliberately NOT degraded into a
             // --disable-slash-commands spawn: that would silently drop the
             // equipment the agent was promised and make the failure unobservable.
             // ADR 0335 決定2: a failed bundled ping is this spawn's failure only, not the harness's containment.
@@ -2092,7 +2092,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     proxiedTools: Record<string, UpstreamToolList> | null,
     /** The dirs go into the caller's list, and a throw from here reaches the caller's catch, which removes them. */
     sessionDirs: string[],
-    session: PickedUpSession & { spawnFailed: (failure: SpawnFailure) => void },
+    session: LaunchingSession,
   ): void {
     const { definition, profile } = agent;
     // ADR 0448 決定7: 解錠の列の写しを置いた plugin の dir
@@ -2216,7 +2216,9 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     markProjectionPending(this.options.db, spawnedEventId);
     // spawn の入力(MCP 設定・sandbox 設定)も同じ dir に置かれるので、transcript の open が器への最初の書き込みになるよう
     // その後ろで書く —— 器が書けなければ open が先に落ちて盤面全体の停止になる(ADR 0266 決定4)。open の後で落ちた書き込みは
-    // spawn_failed のまま `worker_spawned` と対になる
+    // spawn_failed のまま `worker_spawned` と対になる。
+    // shortcut: open からここより下の書き込みが同期で投げると、開いた Transcript の2本の fd は閉じない(ADR 0118 の question が1枚ずつ立つ稀な経路、
+    // #4557)。積み上がりが観測されたら destroy する
     const mcpConfigPath = join(this.logDir, `${task.id}.mcp.json`);
     writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }));
     // Written per task next to the MCP config, in the same shape and lifetime (ADR 0519 決定1: the shape is claudeWorkerLaunch's)

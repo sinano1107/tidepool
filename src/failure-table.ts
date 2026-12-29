@@ -422,9 +422,9 @@ const WORKER_PREPARATION = {
     recordContainer: decided("recordContainerHalt", "0266 決定4"),
     unclassified: decided("spawnFailed", "0433 決定2"),
   },
-  /** Both adapters: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
+  /** `WorkerSessions`, for both Harnesses: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
   workerSpawnError: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0118 決定2")),
-  /** Both adapters: the prompt could not be written to the child. */
+  /** `WorkerSessions`, for both Harnesses: the prompt could not be written to the child. */
   workerPrompt: allButUnclassified(unreached("forceReclaim"), copied("forceReclaim", 5137)),
   /** The Ctrl-C that ends the usage TUI. A session that does not end by it is reclaimed after the grace period. */
   usageExitKeys: allButUnclassified(unreached("ignored"), decided("ignored", "0136 決定8")),

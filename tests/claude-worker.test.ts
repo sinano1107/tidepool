@@ -2759,7 +2759,7 @@ describe("ClaudeCodeWorker", () => {
     expect(killed).toEqual(["SIGKILL"]);
   });
 
-  /** 行を流してから exit させ、束と回収の記録を返す。`fire` が書く step を撃つ。 */
+  /** 走っている途中の停止と、その後の exit の束と回収の回数を見る。`feed` が行を流し、`exit` が root を exit させて束を返す。 */
   async function stoppedMidRun(id: string, lines: string[], beforeLines: (db: Db) => void = () => {}) {
     const recorder = recordingSpawn();
     const runtime = new FakeContainerRuntime(recorder.spawn);
@@ -2802,7 +2802,7 @@ describe("ClaudeCodeWorker", () => {
     expect(f.exit().stop).toBeUndefined();
   });
 
-  it("init 行の後に見つけた停止は exit の停止に載らない —— 報告なき exit の failure question を残す(ADR 0331 決定4)", async () => {
+  it("init 行の後に見つけた停止は exit の停止に載らない —— 報告なき exit の failure question を残す(ADR 0473 決定2)", async () => {
     const f = await stoppedMidRun("task-mid-stop-not-carried", [initLine(WORK_SURFACE), DISCOVERY, DISCOVERY]);
     f.feed();
 
@@ -5348,7 +5348,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
     // pickup が checkout に対してすること(ブランチ規律 + ref のスナップショット + task の checkout)を
     // 実物で通してから spawn する —— tree rule はその基準に対して退避する
     const { task, place } = await startInCheckout("task-capped-ordering", ws.path);
-    // ADR 0109 決定4: root の exit を観測した adapter はその場で強制回収を撃つ。ここで
+    // ADR 0109 決定4: root の exit を観測した盤面はその場で強制回収を撃つ。ここで
     // 測りたいのは「送達も exit も観測ではない」なので、force では空にならないホスト —
     // 行儀よく exit しない子孫が残っている session — を明示的にスクリプトする。
     const session = String(sessionId(db, task.id));
@@ -5871,7 +5871,7 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     expect(f.recorded()).toEqual([]);
   });
 
-  /** adapter が `exit` を聞く配線だけが投げる子 —— 1つ目の `exit` は容器の器が聞く。 */
+  /** `WorkerSessions` が `exit` を聞く配線だけが投げる子 —— 1つ目の `exit` は容器の器が聞く。 */
   function brokenWiring() {
     const recorder = recordingSpawn();
     const containers = passthroughContainers((command, args, opts) => {

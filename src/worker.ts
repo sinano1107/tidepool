@@ -110,8 +110,8 @@ export interface WorkerExitClassification {
 }
 
 /** Boundary between the board and whatever executes tasks (design principle 7:
- *  the board speaks tasks; adapters speak vendors). The real adapter spawns a
- *  Claude Code child process; tests substitute a scripted fake here.
+ *  the board speaks tasks; adapters speak vendors). The real adapters run
+ *  their CLI through `WorkerSessions`; tests substitute a scripted fake here.
  *
  *  終了の語彙のうち adapter が持つのは**畳み込み停止だけ**である(ADR 0099
  *  決定1/2): 強制回収と回収済み観測は worker 容器への操作であり、盤面側の
@@ -153,7 +153,7 @@ export interface WorkerAdapter {
 }
 
 /** The board-facing adapter that selects the one canonical Harness for a
- *  picked task. Each vendor adapter keeps its own live root child; broadcasting
+ *  picked task. Each vendor adapter has its own `WorkerSessions`, which keeps the live root children; broadcasting
  *  graceful stop is safe because unknown task ids are no-ops and avoids a
  *  second routing table that could drift from process reality. */
 export class CanonicalWorkerRouter implements WorkerAdapter {

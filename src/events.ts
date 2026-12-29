@@ -577,9 +577,8 @@ export type EventPayload =
       // issue #125: the tail (last ~20 lines) of the worker session's stderr,
       // where process-level failures leave their evidence. null means the
       // session wrote nothing there, keeping "quiet exit" distinguishable
-      // from a broken capture. The verbatim full text is saved by the worker
-      // adapter alongside its transcript (adapter-specific layout — ADR
-      // 0005); this field is the event-side pointer into it.
+      // from a broken capture. The verbatim full text is saved alongside
+      // the session's transcript (ADR 0149); this field is the event-side pointer into it.
       stderr_tail: string | null;
       // ADR 0188: the failure the CLI itself reported on stdout (Claude's
       // `is_error` result line, Codex's `turn.failed`), verbatim, last one
@@ -614,7 +613,7 @@ export type EventPayload =
       output_closed: boolean;
       // ADR 0315 決定2: the board did not observe this exit — the next boot's
       // recovery closed a session the previous board left open. Written only
-      // by that recovery; absent means the adapter observed the exit. exit_code
+      // by that recovery; absent means the board observed the exit. exit_code
       // and signal are then unknown (null) and so is the duration: this
       // record's time is the recovering boot's, not the session's end. The
       // stream-derived fields (usage, model_swaps, refusals, reported_error, last_message) are filled

@@ -4,7 +4,7 @@ import { ranOutOfSpaceUnder, saysOutOfSpace } from "./git.js";
 import type { SandboxCapability } from "./sandbox.js";
 import type { AreaAmounts, WorkerArea } from "./worker-area.js";
 
-/** 容器の中で走る1つの process の口。`ContainerSpawn` が返すもので、adapter が
+/** 容器の中で走る1つの process の口。`ContainerSpawn` が返すもので、呼び手が
  *  stream と exit を読むために要る全部である(それ以外は容器の側の話)。 */
 export interface ContainedProcess {
   stdout: NodeJS.ReadableStream;
@@ -17,14 +17,14 @@ export interface ContainedProcess {
   /** 畳み込み停止の合図の送達先。合図の選択は adapter の実装詳細であり
    *  (ADR 0099 決定1)、容器はどの signal かを知らない。返り値は合図が届いたか(exit の後は false)。 */
   kill(signal: NodeJS.Signals): boolean;
-  /** issue #32: the adapter's own exit observation point at the process
+  /** issue #32: the caller's own exit observation point at the process
    *  boundary, not buried in a fake. ADR 0201: exit fires the force; the
    *  usage/cost record settles at "close" below. */
   on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
   /** ADR 0201: root の出力の読み切り —— stdout / stderr が閉じ切った瞬間で、exit より後に来る。
    *  記録の確定点はここであって exit ではない。spawn の失敗でも "error" のあとに撃たれる。 */
   on(event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
-  /** issue #127: the adapter's own spawn-failure observation point — a spawn()
+  /** issue #127: the caller's own spawn-failure observation point — a spawn()
    *  that never produces a process (ENOENT/EACCES/PATH misconfig) fires this
    *  instead of "exit". Node's ChildProcess satisfies this structurally. */
   on(event: "error", listener: (err: Error) => void): void;
@@ -174,7 +174,7 @@ export class ProcessContainers {
   }
 
   /** 盤面が単位ごとに**先に**作る —— worker session なら pickup 時、Board call
-   *  なら呼び出しの口が1回ごとに。adapter も口もここで作られた容器の中へ spawn
+   *  なら呼び出しの口が1回ごとに。`WorkerSessions` も口もここで作られた容器の中へ spawn
    *  するだけである。2度目の open は同じ容器を返す — scheduler を通らずに直接
    *  adapter を動かす経路でも器が1つに保たれる。**id は単位をまたいで衝突させない**:
    *  衝突すれば Board call が worker session の容器の中に入る(ADR 0136 決定3 が

@@ -64,6 +64,11 @@ export interface PickedUpSession {
   removeDirs(): void;
 }
 
+/** 起動の失敗を記録する手(`spawnFailureRecorder`)を持った session。 */
+export interface LaunchingSession extends PickedUpSession {
+  spawnFailed(failure: SpawnFailure): void;
+}
+
 export interface WorkerSessionBoard {
   db: Db;
   clock: Clock;
@@ -84,7 +89,7 @@ export class WorkerSessions {
 
   /** ADR 0118: worker が1度も走らなかった pickup を盤面の一撃へ渡す手。観測点(起動前の検査・`start` が返った後の throw・spawn の error)が
    *  1つの起動で共有し、記録は1度だけ(ADR 0544 決定3)。 */
-  spawnFailure({ taskId, sessionId, agent, removeDirs }: PickedUpSession): (failure: SpawnFailure) => void {
+  spawnFailureRecorder({ taskId, sessionId, agent, removeDirs }: PickedUpSession): (failure: SpawnFailure) => void {
     let recorded = false;
     return (failure) => {
       if (recorded) return;
@@ -100,7 +105,7 @@ export class WorkerSessions {
 
   /** 開いた Transcript の下で session を走らせる。同期で投げた失敗は、呼び手の `start` が返った後の catch が受ける。 */
   run(
-    session: PickedUpSession & { spawnedEventId: number; transcript: Transcript; spawnFailed: (failure: SpawnFailure) => void },
+    session: LaunchingSession & { spawnedEventId: number; transcript: Transcript },
     form: LaunchForm,
     harness: HarnessSession,
   ): void {
@@ -171,7 +176,7 @@ export class WorkerSessions {
       const registered = (stop: ResourceStop) =>
         ({ registered: { kind: "session_stopped_by_resource", ...stop, worker_spawned_event_id: spawnedEventId } }) as const;
       // 上限到達と停止の値が決まった時に決まる残り。時刻もここで1度だけ読む —— 所要時間はこれから導くので、受理の撃ち直しが受理の時刻を
-      // 書かない(ADR 0315 決定2)
+      // 書かない(ADR 0315 決定2)。`!` で読めるのは、runner が分類を待ってから `writes` を撃つから(ADR 0342 決定6)
       let decided!: { at: Date; stop?: ResourceStop };
       const decide = (late: { capInterrupted: boolean } & Partial<LateExit>): WorkerExitFacts => {
         // ADR 0338 決定1: 停止は1 session に1つ。
@@ -181,7 +186,7 @@ export class WorkerSessions {
         if (late.usage_recheck) exit.usage_recheck = late.usage_recheck;
         return { capInterrupted: late.capInterrupted, ...(lateStop && { stop: registered(lateStop) }) };
       };
-      // 決まっている値を Promise にしない —— 盤面が決める時点がずれる(ADR 0309)
+      // 決まっている値を Promise にしない —— 盤面が決める時点がずれる
       const classification = cap instanceof Promise ? cap.then(decide) : decide(cap);
       // ADR 0342 決定6: step を組んで並べるのはここで、撃つのは盤面の runner —— 投げたら受理がその step から撃ち直す。
       // ADR 0544 決定3: 資源の停止は worker_exited より先 —— 間で盤面が落ちても停止は残り、exit は起動時の復旧が書く
