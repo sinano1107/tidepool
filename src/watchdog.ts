@@ -101,7 +101,8 @@ interface WatchRecord {
 
 /** exit が持っていた逐語 —— worker の最後の発話、CLI が報告した失敗の文、stderr 末尾 ——
  *  を見出し付きでこの順に連結する。空の欄は節ごと出さない(ADR 0188 / 0189 / 0191)。
- *  使用量を読み直せなかった exit だけ、CLI の失敗の文の後ろに1行添える(ADR 0261 決定6)。
+ *  使用量の読み直しが判定できなかった exit だけ(読み直せなかったか、読めたが満杯の窓の reset がすべて過ぎていた)、
+ *  CLI の失敗の文の後ろに1行添える(ADR 0261 決定6)。
  *  差し替えと拒否の節は末尾に並ぶ(ADR 0215 決定5 / ADR 0416 決定3)。 */
 function exitSections(exit: WorkerExit | undefined): string {
   return (

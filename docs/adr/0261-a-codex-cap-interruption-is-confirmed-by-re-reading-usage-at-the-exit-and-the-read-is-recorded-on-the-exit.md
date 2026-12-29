@@ -1,5 +1,9 @@
 # Codex の上限到達による中断は exit の直後に読み直した使用量で認め、読み直しの結果は exit の記録に残す
 
+**Status 追記: 決定2 の満杯の窓は、読んだ時点で reset を過ぎていないものに限る(2026-12-29、issue #722)** —— pickup は過ぎた窓を落とす
+([ADR 0530](0530-whether-a-window-is-closed-is-derived-at-each-read-and-an-unobservable-record-is-re-read-by-the-call-a-human-waits-on.md) 決定2)ので、過ぎた満杯の窓を証拠にすると、vendor がそれを返し続ける間、question なしで `todo` へ戻した task の spawn と拒否が
+繰り返される。決定2 が避けた、分類と再開の門の食い違いである。決定5・6 の「読めなかった」には、使用量は読めたが満杯の窓の reset がすべて過ぎていて判定できない場合も入る。
+
 **Status 追記: 決定2 の「`turn.failed` の行がある」は、盤面の停止を届けた後に読んだ行を数えない(2026-12-28、issue #2005)** —— 決定2 は原因を見ず
 重なりで認めるので、停止が作り出した失敗も窓が満杯なだけで上限到達になり、時間制限で止めた task が question なしで `todo` へ戻ってしまう。
 codex-cli 0.174.0 は SIGINT の中断で `turn.failed` を書かないが、上流の版には頼らない。停止の前に書かれてまだ読んでいなかった行も数えず、

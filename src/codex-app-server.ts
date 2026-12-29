@@ -59,7 +59,7 @@ export function codexProbeStop(result: CodexAppServerProbeResult): ResourceStop 
   return result.status === "unauthorized" ? cliAuthStop("openai", result.reason) : undefined;
 }
 
-export type CodexAppServerProbe = (now: () => Date) => Promise<CodexAppServerProbeResult>;
+export type CodexAppServerProbe = () => Promise<CodexAppServerProbeResult>;
 
 /** 一覧に無い行の理由(ADR 0184 決定3・5)。登録と回答の拒否が同じ観測を同じ文で言う。原因は断言しない(決定1)。 */
 const unlistedModelReason = (cliVersion: string) =>
@@ -412,20 +412,17 @@ function normalizeWindow(
   name: string,
   model: string | null,
   value: z.infer<typeof rateWindow> | null | undefined,
-  now: Date,
 ): ProviderUsageWindow {
   if (!value || value.windowDurationMins === null || value.resetsAt === null) {
     throw new Error(`${name} window is missing duration or reset`);
   }
-  const resetsAt = new Date(value.resetsAt * 1000);
-  if (resetsAt.getTime() <= now.getTime()) throw new Error(`${name} window reset is not in the future`);
   const durationMs = value.windowDurationMins * 60_000;
   return {
     name,
     model,
     usedPercent: value.usedPercent,
     durationMs,
-    resetsAt: resetsAt.toISOString(),
+    resetsAt: new Date(value.resetsAt * 1000).toISOString(),
   };
 }
 
@@ -447,7 +444,7 @@ export function createCodexAppServerProbe(options: {
   const { command, inArea } = options;
   // shortcut: concurrent calls before the first pass each run their own check; share the in-flight promise if that cost shows up
   let passed: { ok: true; cliVersion: string } | undefined;
-  return async (now) => {
+  return async () => {
     const compatible = passed ?? await compatibilityCheck(options);
     if (!compatible.ok) {
       return {
@@ -553,8 +550,8 @@ export function createCodexAppServerProbe(options: {
         cliVersion: compatible.cliVersion,
         plan: account.account.planType,
         windows: [
-          normalizeWindow("primary", null, limits.rateLimits.primary, now()),
-          normalizeWindow("secondary", null, limits.rateLimits.secondary, now()),
+          normalizeWindow("primary", null, limits.rateLimits.primary),
+          normalizeWindow("secondary", null, limits.rateLimits.secondary),
         ],
         // 一覧は最後に読む —— 失敗・ずれ・続きのページは observed を観測不能に倒すだけで、手前の分類を奪わない
         models: new Map(

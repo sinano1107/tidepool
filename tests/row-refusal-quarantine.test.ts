@@ -255,7 +255,7 @@ const MEASURED_OPENAI_MODELS = new Map([
 ]);
 
 /** openai だけを喋る agent の盤面。`probe` は観測のたびに呼ばれ、回答時の読み直しも同じ口を通る。 */
-async function bootOpenai(probe: (now: () => Date) => Promise<CodexAppServerProbeResult>) {
+async function bootOpenai(probe: () => Promise<CodexAppServerProbeResult>) {
   t = await bootTidepool({
     workspace: await makeWorkspace("tidepool"),
     taskExecutionCandidates: (task) =>
@@ -266,7 +266,7 @@ async function bootOpenai(probe: (now: () => Date) => Promise<CodexAppServerProb
   applyExecutionSettingsChange(t.db, { setting: "judgement_tier", value: "economy" }, "webui", t.clock.now());
 }
 
-const listingProbe = (models: Map<string, string[]>) => async (now: () => Date) => ({ ...(await healthyOpenai(now)), models });
+const listingProbe = (models: Map<string, string[]>) => async () => ({ ...(await healthyOpenai()), models });
 
 it("一覧に無い openai の行は選ばれていてもいなくても Quarantine され、1行に1枚の question が立ち、同じ poll の task は一覧にある行で走る", async () => {
   await bootOpenai(listingProbe(MEASURED_OPENAI_MODELS));
@@ -315,7 +315,7 @@ it("一覧が読めない観測は、表に一覧外の行があっても行の 
 
 it("openai の行の question への回答は一覧を読み直し、id が載っていなければ拒まれて question は開いたまま、載れば受理される", async () => {
   let models = MEASURED_OPENAI_MODELS;
-  await bootOpenai(async (now) => listingProbe(models)(now));
+  await bootOpenai(async () => listingProbe(models)());
   queueWork(t, "observes the list");
   await t.clock.advance(HOUR);
   const [question] = await questions(t);
@@ -391,9 +391,9 @@ it("effort の Quarantine の question は行を (provider, model, effort) で�
 
 it("一覧が読めない観測は、一覧が広告しない effort の行があっても effort の Quarantine を立てない", async () => {
   let observed = false;
-  await bootOpenai(async (now) => {
+  await bootOpenai(async () => {
     if (!observed) return { status: "unobservable", provider: "openai", cliVersion: "codex-cli 0.147.0", reason: "model/list failed" };
-    return listingProbe(MEASURED_OPENAI_MODELS)(now);
+    return listingProbe(MEASURED_OPENAI_MODELS)();
   });
   addGpt55Rows();
   queueWork(t, "unreadable list");
@@ -430,7 +430,7 @@ it("effort の Quarantine 中の行の effort を直すと、question は回答�
 
 it("effort の Quarantine の question への回答は一覧を読み直し、effort が広告されていなければ拒まれて question は開いたまま、広告されれば受理される", async () => {
   let models = MEASURED_OPENAI_MODELS;
-  await bootOpenai(async (now) => listingProbe(models)(now));
+  await bootOpenai(async () => listingProbe(models)());
   addGpt55Rows();
   queueWork(t, "observes the list");
   await t.clock.advance(HOUR);
@@ -722,10 +722,10 @@ it("一覧に無い openai の対象の target_refused が書けなければ対�
 
 it("一覧が読めない観測は、一覧に無い対象があっても対象の question を立てない", async () => {
   let readable = true;
-  await bootOpenai(async (now) =>
+  await bootOpenai(async () =>
     // 読める間の一覧には種の gpt-6.2-astra を載せる —— 行の Quarantine が立たず、question が1枚も無いことで言える
     readable
-      ? listingProbe(new Map([...MEASURED_OPENAI_MODELS, ["gpt-6.2-astra", UP_TO_MAX]]))(now)
+      ? listingProbe(new Map([...MEASURED_OPENAI_MODELS, ["gpt-6.2-astra", UP_TO_MAX]]))()
       : { status: "unobservable", provider: "openai", cliVersion: "codex-cli 0.147.0", reason: "model/list failed" },
   );
   // root は一覧が読める間に拾われ、読めなくなってから出題する
@@ -779,7 +779,7 @@ it("「走らせ直す」は、その id の検査がまだ断られれば拒ま
 
 it("effort の鍵の question の「走らせ直す」は一覧を読み直し、その effort が広告されていなければ拒まれ、広告されれば受理される", async () => {
   let models = MEASURED_OPENAI_MODELS;
-  await bootOpenai(async (now) => listingProbe(models)(now));
+  await bootOpenai(async () => listingProbe(models)());
   await poseInterview(undefined, [GPT55_MAX]);
   await t.clock.advance(HOUR);
   const question = (await questions(t)).find((q) => q.question_quarantine_kind === "interviewTargetEffort")!;

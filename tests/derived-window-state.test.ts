@@ -65,6 +65,16 @@ it("使用率 100% の記録は、リセット時刻の直前まで閉じ、リ�
   expect(getProviderUsage(db, at(3))).toMatchObject([{ provider: "anthropic", status: "observed", windows: [] }]);
 });
 
+it.each([
+  ["もう一方の窓が開いていれば閉じない", at(24), 1, []],
+  ["もう一方の窓が閉じていれば閉じる", at(24), 100, [ANTHROPIC]],
+  ["もう一方の窓も過ぎていれば閉じない", at(2), 100, []],
+])("満杯の窓の reset が過ぎた記録は残りの窓で判定する: %s", (_, resetsAt, usedPercent, blocked) => {
+  const db = observed(100, [{ window: "weekly", model: null, usedPercent, durationMs: 7 * 24 * HOUR, resetsAt }]);
+
+  expect(blockedProviderUsageResources(db, at(3))).toMatchObject(blocked);
+});
+
 // --- Board call を断る文(ADR 0530 決定4) ---
 
 it("窓が閉じているための拒否は、最も早く開く行の再開時刻を言う", () => {
