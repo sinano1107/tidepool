@@ -241,27 +241,27 @@ export const READ_NEXT_TOOL = {
   name: "tidepool_read_next",
   description:
     "Read the rest of a response of this server that was too large for one piece. Pass only the `next` string the previous piece carried, and repeat until a piece " +
-    "carries no `next`. `text` holds the response's text blocks; `json` holds its other blocks and fields, each as JSON text. `remaining` counts the items not " +
-    "fully returned yet. An item too large for one piece comes alone, marked `partial`: join its pieces in order to get it verbatim.",
+    "carries no `next`. `blocks` holds the response's content blocks in their order: `text` is a plain text block, `json` any other block as JSON text. After " +
+    "them, `fields` is the JSON text of the response's other fields, if it has any. `remaining` counts the items not fully returned yet. An item too large for " +
+    "one piece comes alone, marked `partial`: join its `text`, `json` or `fields` across the pieces in order to get it verbatim.",
   inputSchema: { type: "object", properties: { next: { type: "string", description: "The next string from the previous piece." } }, required: ["next"], additionalProperties: false },
 } satisfies Tool;
 
-/** 予算を超えた応答 `response` の、`read` の位置の1切れ(ADR 0195 決定3・4)。列に置く item はすべて文字列にする —— object のままでは、短い欄
- *  ばかりの `structuredContent` が切れない(ADR 0195 追記 #1393 の5)。 */
+/** 予算を超えた応答 `response` の、`read` の位置の1切れ(ADR 0195 決定3・4)。item は上流の順の1列に、文字列の欄1つで置く —— object のままでは、
+ *  短い欄ばかりの `structuredContent` が切れない(ADR 0195 追記 #1393 の5)。 */
 function responsePiece(read: ReadPosition<{ call: number }>, response: Record<string, unknown>): CallToolResult {
   const { content, isError, ...fields } = response;
-  const items = [content ?? []].flat().map((block) => {
-    const { type, text, ...rest } = block as Record<string, unknown>;
+  const items = [content ?? []].flat().map((block): Record<string, string> => {
+    const { type, text, ...rest } = (block ?? {}) as Record<string, unknown>; // 緩く読んだ応答なので、block は null でもありうる
     const plain = type === "text" && typeof text === "string" && Object.keys(rest).length === 0;
-    return plain ? { list: "text", item: text } : { list: "json", item: JSON.stringify(block) };
+    return plain ? { text } : { json: JSON.stringify(block) };
   });
-  if (Object.keys(fields).length > 0) items.push({ list: "json", item: JSON.stringify(fields) });
+  if (Object.keys(fields).length > 0) items.push({ fields: JSON.stringify(fields) });
   const notice =
     `This response is over the ${RESPONSE_BUDGET_BYTES}-byte response budget, so the board returns it in pieces. ` +
     `If this piece carries \`next\`, call ${READ_NEXT_TOOL.name} of this MCP server with only that \`next\` to read the rest.`;
-  const piece = packItems(read, ["text", "json"], items.map(({ item }) => item), {}, {
+  const piece = packItems(read, "blocks", items, {}, {
     keyOf: (_, index) => index, // 保存した応答は変わらないので、位置が鍵になる
-    listOf: (_, index) => items[index]!.list,
     // 失敗の印は本文で運ぶ —— CallToolResult の isError を立てると、読み手が失敗の文として予算より短く切りうる
     every: { notice, ...(isError === true && { isError }) },
   });

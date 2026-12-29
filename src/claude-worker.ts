@@ -866,7 +866,8 @@ export interface ClaudeWorkerOptions {
   clock: Clock;
   /** 盤面に GitHub 身元があるか(ADR 0093)—— 無ければ GitHub の verb を伏せる(ADR 0450 決定2)。不在は無い。 */
   githubIdentity?: boolean;
-  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn が読むのは名前の有無だけ。不在はどのサーバも未設定。 */
+  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn は名前の有無で面を決め、面に出るサーバには URL と資格情報で
+   *  繋いで、上流の `tools/list` を spawn の記録に読む(決定5)。不在はどのサーバも未設定。 */
   proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
   /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。watchdog の回収 timeout と同じ値を
    *  盤面が渡す(新しい設定値ではない)。不在は watchdog と同じ既定。 */

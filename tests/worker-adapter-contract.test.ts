@@ -152,7 +152,7 @@ it.each([
   expect(readdirSync(hostTemp).filter((entry) => !entry.startsWith("tidepool-git-view-"))).toEqual([]);
 });
 
-/** 代理サーバの上流の tools/list(ADR 0327 決定5)は、どの Harness でも spawn の記録に残る。読み方と読めない上流は proxied-mcp-domain.test.ts が言う。 */
+/** 代理サーバの上流の tools/list(ADR 0327 決定5)は、どの Harness でも spawn の記録に残る。列の中身と読めない上流は proxied-mcp-domain.test.ts が言う。 */
 it.each([
   ["ClaudeCodeWorker", "anthropic"],
   ["CodexWorker", "openai"],
@@ -161,7 +161,7 @@ it.each([
     express().use(
       createStatelessMcpRouter(() => {
         const server = new McpServer({ name: "blender", version: "1" });
-        for (const tool of ["render", "ungranted"]) server.registerTool(tool, {}, () => ({ content: [] }));
+        server.registerTool("render", {}, () => ({ content: [] }));
         return server;
       }),
     ),
@@ -176,8 +176,6 @@ it.each([
     await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
     return pickupSpawn(db, task.id)!.payload.proxied_tools;
   };
-  const lists = await spawnedWith("mcp:\n  blender:\n    - render\n");
-  expect(Object.keys(lists!)).toEqual(["blender"]);
-  expect(JSON.parse((lists!.blender as { tools: string }).tools).map((tool: { name: string }) => tool.name)).toEqual(["render", "ungranted"]);
+  expect(await spawnedWith("mcp:\n  blender:\n    - render\n")).toEqual({ blender: { tools: expect.stringContaining('"render"') } });
   expect(await spawnedWith("")).toBeNull();
 });

@@ -238,27 +238,32 @@ it("上流が答えた後の、応答の記録の失敗は、上流の失敗に�
   expect(row()).toMatchObject({ response: null, failure: null });
 });
 
-/** `result` を返す上流を1回呼び、続きを最後まで読んだ、worker に届く応答の列。 */
+/** `result` を返す上流を1回呼び、続きを最後まで読んだ、worker に届く応答の列。`blocks` は、切れた item を繋いだ全部の item。 */
 async function readThrough(result: object) {
   const called = calling(await upstreamThat((res, id) => void stream(res).end(event(id, { result }))));
   const grant = { server: "blender", tools: ["render"] };
   const responses = [await called.call()];
   const payloads = [];
+  const blocks: Array<Record<string, string>> = [];
   for (;;) {
     const payload = JSON.parse((responses.at(-1)!.content[0] as { text: string }).text);
+    const continued = payload.partial !== undefined && payload.partial.id === payloads.at(-1)?.partial?.id;
     payloads.push(payload);
-    if (payload.next === undefined) return { ...called, grant, responses, payloads };
+    if (continued) blocks.at(-1)![payload.partial.field] += payload.blocks[0][payload.partial.field];
+    else blocks.push(...payload.blocks);
+    if (payload.next === undefined) return { ...called, grant, responses, payloads, blocks };
     responses.push(readRestOfResponse(called.db, called.taskId, grant, payload.next));
   }
 }
 
-it("予算を超える応答は、予算以内の切れに目印と next を付けて届き、続きを読むと text も他の block も欄も逐語で揃い、記録には全文がある(ADR 0327 決定5 / ADR 0195)", async () => {
+it("予算を超える応答は、予算以内の切れに目印と next を付けて届き、続きを読むと text も他の block も欄も上流の順に逐語で揃い、記録には全文がある(ADR 0327 決定5 / ADR 0195)", async () => {
   const text = '描画 "ok"\n'.repeat(8_000);
-  const image = { type: "image", data: "A".repeat(50_000), mimeType: "image/png" };
+  const image = (data: string) => ({ type: "image", data: data.repeat(50_000), mimeType: "image/png" });
   // 短い欄ばかりで、欄ごとには切れない object
   const structuredContent = { samples: Array.from({ length: 20_000 }, (_, i) => i) };
-  const result = { content: [{ type: "text", text }, image, { type: "text", text: "end" }], structuredContent, isError: true };
-  const { responses, payloads, row } = await readThrough(result);
+  const content = [{ type: "text", text: "Front view:" }, image("F"), { type: "text", text: "Side view:" }, image("S"), { type: "text", text }];
+  const result = { content, structuredContent, isError: true };
+  const { responses, payloads, blocks, row } = await readThrough(result);
 
   expect(responses.length).toBeGreaterThan(3);
   for (const response of responses) {
@@ -269,9 +274,22 @@ it("予算を超える応答は、予算以内の切れに目印と next を付�
     expect(payload.notice).toContain("tidepool_read_next");
     expect(payload.isError).toBe(true);
   }
-  expect(payloads.flatMap((payload) => payload.text).join("")).toBe(`${text}end`);
-  expect(payloads.flatMap((payload) => payload.json).join("")).toBe(JSON.stringify(image) + JSON.stringify({ structuredContent }));
+  expect(blocks).toEqual([
+    { text: "Front view:" },
+    { json: JSON.stringify(image("F")) },
+    { text: "Side view:" },
+    { json: JSON.stringify(image("S")) },
+    { text },
+    { fields: JSON.stringify({ structuredContent }) },
+  ]);
   expect(row().response).toEqual(result);
+});
+
+// ADR 0442 決定3: DomainError でない throw は session を回収するので、上流の壊れた応答で投げない
+it("予算を超える応答の object でない block は、その位置に JSON の文で届く", async () => {
+  const text = "x".repeat(50_000);
+  const { blocks } = await readThrough({ content: [null, "loose", 7, { type: "text", text }] });
+  expect(blocks).toEqual([{ json: "null" }, { json: '"loose"' }, { json: "7" }, { text }]);
 });
 
 it("予算ちょうどの応答は上流のまま届き、1バイト超えると切られる", async () => {
@@ -304,7 +322,7 @@ it("続きは、呼んだ task・サーバの、いまも付与されている t
 });
 
 it("spawn の記録に残す上流の tools/list は、サーバごとに、付与に無い tool も含む全文か、読めなかった理由で、付与が無ければ null", async () => {
-  const tools = [{ name: "render", inputSchema: { type: "object" }, vendor_note: "kept" }, { name: "ungranted", inputSchema: { type: "object" } }];
+  const tools = [{ name: "render", inputSchema: { type: "object" }, outputSchema: { type: "object" }, vendor_note: "kept" }, { name: "ungranted", inputSchema: { type: "object" } }];
   const url = await upstreamThat((res, id) => void stream(res).end(event(id, { result: { tools } })));
   const grants = [{ server: "blender", tools: ["render"] }, { server: "docs", tools: ["lookup"] }];
   const lists = await upstreamToolLists(grants, { blender: { url }, docs: { url: "http://127.0.0.1:1/docs" } });

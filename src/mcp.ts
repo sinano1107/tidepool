@@ -457,7 +457,8 @@ export const runVerb = <R>(
 
 /** Resolve attribution, run `respond`, hand a DomainError back as a tool error. ADR 0442 決定3・4: every other throw is a failure the agent
  *  cannot fix, and this is the one place that reclaims the session for it — after any transaction of the call has rolled back, once per
- *  session, with a failure question naming the call `name`. `respond` builds the tool result itself: the proxied MCP returns the upstream's. */
+ *  session, with a failure question naming the call `name`. `respond` builds the tool result itself: the proxied MCP returns the
+ *  upstream's, cut into pieces when it is over the response budget. */
 async function runAttributed(
   deps: McpDeps,
   attributedTaskId: string | null,
@@ -2498,7 +2499,7 @@ function proxiedGrant(deps: McpDeps, task: Task, server: string, endpoints: Reco
   return proxiedMcpSurface(deps.db, task, { requested, profile, servers: deps.proxiedServers?.() ?? {}, endpoints }).find((grant) => grant.server === server);
 }
 
-/** 代理 MCP の扉(ADR 0327): `/<server>?task=<id>`。`tools/list` は上流の列を付与で絞って続きを読む盤面の tool を足し、`tools/call` は
+/** 代理 MCP の扉(ADR 0327): `/<server>?task=<id>`。`tools/list` は上流の列を付与で絞り、outputSchema を除き、続きを読む盤面の tool を足し、`tools/call` は
  *  照合 → 記録 → 転送 → 予算まで切る。帰属の門は Worker MCP と同じ。 */
 export function createProxiedMcpRouter(deps: McpDeps): Router {
   return createStatelessMcpRouter((req) => {
@@ -2511,7 +2512,9 @@ export function createProxiedMcpRouter(deps: McpDeps): Router {
       const endpoints = deps.proxiedEndpoints?.() ?? {};
       const grant = proxiedGrant(deps, resolved.task, name, endpoints, attributedProfile(deps, resolved.task));
       if (!grant) return { tools: [] };
-      return { tools: [...(await listUpstreamTools(ownEntry(endpoints, name)!, signal)).filter((tool) => grant.tools.includes(tool.name)), READ_NEXT_TOOL] };
+      const granted = (await listUpstreamTools(ownEntry(endpoints, name)!, signal)).filter((tool) => grant.tools.includes(tool.name));
+      // 切った応答は structuredContent を持たない —— outputSchema を見せると、照合する client がその応答を next ごと捨てる
+      return { tools: [...granted.map(({ outputSchema: _, ...tool }) => tool), READ_NEXT_TOOL] };
     });
     server.server.setRequestHandler(CallToolRequestSchema, ({ params }, { signal }) =>
       runAttributed(deps, taskId, `mcp__${name}__${params.name}`, async (task) => {
