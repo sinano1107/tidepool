@@ -15,9 +15,9 @@ import { appendEvent, type EventPayload, listEvents, listEventsOfKinds, type Tas
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { fenced } from "../src/fence.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
-import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, recordBehavior, recordKnowledge } from "../src/memory.js";
+import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, recordBehavior, recordKnowledge } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
-import { listEpisodes, projectionPending } from "../src/precedent.js";
+import { listEpisodes } from "../src/precedent.js";
 import { openQuarantineValues } from "../src/quarantine.js";
 import { loadRegistry } from "../src/registry.js";
 import { Slot } from "../src/slot.js";
@@ -831,12 +831,12 @@ You are the Codex worker.`,
   });
   // scheduler が pickup の瞬間に選ぶ実行設定(除外なし)を渡す
   const agent = loadRegistry(registry, "purely-local").agents["codex-agent"]!;
-  const start = (value: Task, query?: InjectionQuery) => {
+  const start = (value: Task) => {
     if (taskCheckout) {
       appendEvent(db, { taskId: value.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: taskCheckout, ...(taskDiff && { task_diff: taskDiff }) }, at: new Date(0) });
     }
     else recordCheckoutAtWorkspace(db, value, { dir: registry, mode: "purely-local" }, "work", tmpdir());
-    const started = worker.start(value, sessionId(db, value.id), executionSettingsFor(db, agent, value)[0]!, query);
+    const started = worker.start(value, sessionId(db, value.id), executionSettingsFor(db, agent, value)[0]!);
     return started?.then(() => {
       const spawned = listEvents(db, value.id).filter((e) => e.kind === "worker_spawned").at(-1);
       const call = process.calls.at(-1);
@@ -1964,6 +1964,17 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(calls).toEqual([[value.id, { error_code: null, message }]]);
   });
 
+  it("task の checkout が無ければ、検査の同期の部分が ENOENT を投げる —— 走らせず、組も workspace も止めない", async () => {
+    const gone = join(await realpath(await tempDir("tidepool-codex-gone-")), "gone");
+    const f = await fixture(undefined, undefined, undefined, { taskCheckout: gone });
+
+    expect(() => f.start(task(f.db))).toThrow(expect.objectContaining({ code: "ENOENT", path: gone }));
+
+    expect(f.appServer).toEqual([]);
+    expect(f.process.calls).toEqual([]);
+    expect(listBoard(f.db).filter((row) => row.type === "question")).toEqual([]);
+  });
+
   it("主題 memory の meta-review の spawn では enabled_tools が worker の memory verb を専用 verb で置き換え、complete_task を complete_memory_review に替え、分解の verb を伏せ、普通の task は変わらない(ADR 0122 決定2 / ADR 0278 決定1 / ADR 0301 決定3)", async () => {
     const f = await fixture();
     await f.start(task(f.db));
@@ -2623,25 +2634,6 @@ describe("CodexWorker (ADR 0098)", () => {
       return found!;
     });
     expect(episode.actions.map((a) => [a.tool, a.args, a.failed, a.transcriptRef])).toEqual([["command_execution", "mkdir sub/x", true, "hooks:1"]]);
-  });
-
-  // ADR 0344 決定1: 投影は transcript の close の後に走る —— fixture の後片付けは記録の dir を消す前にその決着を待つ(#3414)
-  it("fixture の後片付けは子の exit を撃ってから投影の決着を待ち、その後で記録の dir を消す", async () => {
-    // 先に積んだ hook は後に走る —— fixture の後片付けが全部済んでから、待ちが撃たれたことを確かめる
-    let waited = false;
-    onTestFinished(() => expect(waited).toBe(true));
-    const f = await fixture();
-    const value = task(f.db, "codex-settle-order");
-    await f.start(value);
-    const spawnedId = listEvents(f.db, value.id).find((e) => e.kind === "worker_spawned")!.id;
-    const untilSettled = f.transcripts.untilSettled.bind(f.transcripts);
-    vi.spyOn(f.transcripts, "untilSettled").mockImplementation(async (db) => {
-      expect(f.process.processes[0]!.stdout.writableEnded).toBe(true);
-      await untilSettled(db);
-      expect(projectionPending(f.db, spawnedId)).toBe(false);
-      expect(existsSync(f.logDir)).toBe(true);
-      waited = true;
-    });
   });
 
   it("does not infer OpenAI auth quarantine from Codex JSONL prose", async () => {

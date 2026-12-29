@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { type PromptRecord, RecordContainerError, type Transcript, TranscriptStore } from "../src/transcript-store.js";
 
 import { SettlingTranscripts } from "./fakes.js";
-import { api, bootScriptedHarnesses, GIT_FIXTURE_TEST_TIMEOUT, HOUR, mcpClient, questions, queueWork, servedQuarantineQuestion, sessionId, until, WORK_COMPLETION } from "./harness.js";
+import { api, bootScriptedHarnesses, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, HOUR, mcpClient, questions, queueWork, servedQuarantineQuestion, until, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 /** ADR 0149(issue #911)。transcript を取れない session は走らせず、走ってから書けなく
@@ -88,7 +88,7 @@ it("prompt の記録を書けない器では open が prompt のファイルの�
 });
 
 it.each(["stream", "stderr"] as const)("走ってから %s が書けなくなった session は、その場で強制回収されて理由つきの failure question を残し、盤面全体も記録の器の停止で止まる", async (file) => {
-  const { t, proc, transcripts, running, events, status, teardown } = await boot();
+  const { t, proc, transcripts, running, events, session, status, teardown } = await boot();
   const task = await running("loses its transcript");
 
   const spawned = (await events(task.id)).find((e: any) => e.kind === "worker_spawned");
@@ -96,7 +96,7 @@ it.each(["stream", "stderr"] as const)("走ってから %s が書けなくなっ
     .get(task.id)!
     [file].destroy(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }));
   // fd の stream は close の後に 'error' を撃つので、観測は数 tick 先にある
-  await until(() => expect(t.containers.forceReclaims).toContain(String(sessionId(t.db, task.id))));
+  await until(async () => expect(t.containers.forceReclaims).toContain(await session(task.id)));
   // 強制回収で root が exit する —— ADR 0145 の question は重ならない
   proc.emitExit(null, "SIGKILL");
   await settle();
@@ -129,10 +129,7 @@ it.each(["stream", "stderr"] as const)("走ってから %s が書けなくなっ
 it("transcript_failed の書き込みが rollback したら落ちた後始末が立ち、次の失敗の観測は2行目を書かず、受理の撃ち直しが書く(ADR 0342 決定5・6)", async () => {
   const { t, proc, transcripts, running, events } = await boot();
   const task = await running("loses its transcript twice");
-  t.db.exec(
-    "CREATE TRIGGER fail_transcript_failed BEFORE INSERT ON events WHEN NEW.kind = 'transcript_failed' " +
-      "BEGIN SELECT RAISE(ABORT, 'transcript_failed write failed'); END",
-  );
+  const repair = failEventInsert(t.db, "transcript_failed");
   const enospc = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
   const opened = transcripts.opened.get(task.id)!;
   // 同期に撃つ 'error' は stream を壊さず子の出力の pipe だけを外す(本物の fd の stream は error で destroy されて閉じる)——
@@ -143,7 +140,7 @@ it("transcript_failed の書き込みが rollback したら落ちた後始末が
   expect(() => opened.stream.emit("error", enospc())).not.toThrow();
   const failed = await servedQuarantineQuestion(t, "failedTeardown", task.id);
   expect(failed.purpose).toContain("transcript_failed write failed");
-  t.db.exec("DROP TRIGGER fail_transcript_failed");
+  repair();
   opened.stderr.emit("error", enospc());
   proc.emitExit(null, "SIGKILL");
   await settle();
@@ -210,15 +207,15 @@ it("an old session's transcript error after retry only records that session's fa
 
 it("an old transcript write throw halts only the old spawn and acceptance records it", async () => {
   const { t, events, status, task, oldTranscript, oldSpawn, forcesBefore } = await retryAfterExit("retry transcript write");
-  t.db.exec("CREATE TRIGGER fail_old_transcript BEFORE INSERT ON events WHEN NEW.kind = 'transcript_failed' BEGIN SELECT RAISE(ABORT, 'old transcript write failed'); END");
+  const repair = failEventInsert(t.db, "transcript_failed");
 
   expect(() => oldTranscript.stream.emit("error", new Error("old transcript failed"))).not.toThrow();
   expect(await status(task.id)).toBe("in_progress");
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.halts).toEqual([{ kind: "unclosedSession" }]);
   const halt = await servedQuarantineQuestion(t, "unclosedSession", String(oldSpawn.id));
-  expect(halt.purpose).toContain("old transcript write failed");
+  expect(halt.purpose).toContain("transcript_failed write failed");
   expect((await events(task.id)).filter((e: any) => e.kind === "transcript_failed")).toEqual([]);
-  t.db.exec("DROP TRIGGER fail_old_transcript");
+  repair();
   oldTranscript.stderr.emit("error", new Error("second error"));
   expect((await api(t.baseUrl, "POST", `/api/tasks/${halt.id}/answer`, { answers: ["fixed"] })).status).toBe(200);
   await settle();

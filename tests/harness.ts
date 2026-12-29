@@ -155,7 +155,7 @@ import {
   unusedLanding,
   withHealthyUsage,
 } from "./fakes.js";
-import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 export { HOURLY as HOUR } from "../src/scheduler.js";
@@ -637,18 +637,18 @@ const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
 
 /** worker session の module に `harnesses` を差す。テストが module を作る場所はここだけ(#5446)で、例外は合成の option を検査する
  *  `server-options.test.ts`。 */
-export const workerSessions = (options: WithoutBoard<SessionOptions<unknown>>, harnesses: ReturnType<ConstructorParameters<typeof WorkerSessions>[1]>) =>
-  new WorkerSessions({ ...options, ...boardCallbacks(options), workspacesDir: resolveWorkspacesBaseDir(options.workspacesDir) }, () => harnesses);
+export const workerSessions = (options: WithoutBoard<SessionOptions<unknown>>, harnesses: ConstructorParameters<typeof WorkerSessions>[1]) =>
+  new WorkerSessions({ ...options, ...boardCallbacks(options), workspacesDir: resolveWorkspacesBaseDir(options.workspacesDir) }, harnesses);
 
 /** 実物の adapter を1つだけ差した module。どの Provider の実行設定もその adapter に届く —— 正準でない Provider を断るのは adapter 自身である。
  *  盤面に載せないものは `claudeWorker` / `codexWorker`、盤面に載せるものは盤面の `deps` を丸ごと受ける `…OnBoard` で作る。 */
 export const claudeWorker = (options: WithoutBoard<ClaudeSessionOptions>) => {
   const claude = new ClaudeCodeWorker(options);
-  return workerSessions(options, { "claude-code": claude, codex: claude });
+  return workerSessions(options, () => ({ "claude-code": claude, codex: claude }));
 };
 export const codexWorker = (options: WithoutBoard<CodexSessionOptions>) => {
   const codex = new CodexWorker(options);
-  return workerSessions(options, { "claude-code": Object.assign(codex, { checkUsage: async () => null }), codex });
+  return workerSessions(options, () => ({ "claude-code": Object.assign(codex, { checkUsage: async () => null }), codex }));
 };
 export const claudeWorkerOnBoard = (deps: BoardDeps, options: OnBoard<ClaudeSessionOptions>) => claudeWorker({ ...deps, ...options });
 // 使用量の口は盤面と adapter で名前が違う —— `buildCodexWorkerOptions` と同じ対応で渡す
@@ -702,8 +702,16 @@ export async function bootClaudeOn(
   return { t, proc, registryDir };
 }
 
-/** 盤面に現れるまで待つ。並んで走るテストの負荷で git の手が延びても落ちないよう、既定の1秒でなく git の fixture と同じ上限まで待つ。 */
-export const until = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+/** 盤面に現れるまで待つ。並んで走るテストの負荷で git の手が延びても落ちないよう、既定の1秒より長く待つ。テストの上限より短いのは、来なかったときに
+ *  「test timed out」でなく待っていた assert の差分で落ちるため。 */
+export const until = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, { timeout: GIT_FIXTURE_TEST_TIMEOUT / 3 });
+
+/** テストの間だけ `console.error` を黙らせ、呼び出しを記録する。 */
+export function silenceErrors() {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => said.mockRestore());
+  return said;
+}
 
 /** `bootScriptedHarnesses` の盤面の時間制限。 */
 export const SCRIPTED_WATCHDOG = { timeLimits: { work: 90 * 60 * 1000 }, grace: 30 * 60 * 1000, reclaimTimeout: 5 * 60 * 1000 };
@@ -716,7 +724,8 @@ export async function bootScriptedHarnesses(
       registryFiles?: Record<string, string>;
       /** module が読む registry を、盤面の workspace を宣言する `workspaces.yaml` から作る。既定は `registryFiles` を持つ純ローカルの clone。 */
       registry?: (workspacesYaml: string) => Promise<RegistrySource>;
-      registryBroken?: boolean;
+      /** module が adapter を作らせるたびに呼ばれる。 */
+      onHarnessesBuilt?: () => void;
       defaultWorkspace?: string;
       /** `sandbox` のほかに登録しておく workspace。 */
       others?: WorkspaceConfig[];
@@ -726,7 +735,7 @@ export async function bootScriptedHarnesses(
       statePath?: (areaPath: string) => string;
     } = {},
 ) {
-  const { registryFiles, registry, registryBroken, defaultWorkspace, others = [], blender, statePath, githubIdentity, ...board } = options;
+  const { registryFiles, registry, onHarnessesBuilt, defaultWorkspace, others = [], blender, statePath, githubIdentity, ...board } = options;
   const workspace = options.workspace ?? (await makeWorkspace("sandbox"));
   const workspacesYaml = [workspace, ...others].map(({ name, path }) => `${name}:\n  path: ${JSON.stringify(path)}\n`).join("");
   const source: RegistrySource = (await registry?.(workspacesYaml)) ?? { dir: await makeRegistry({
@@ -737,7 +746,6 @@ export async function bootScriptedHarnesses(
     }),
     ...registryFiles,
   }), mode: "purely-local", homeId: TEST_BOARD_HOME };
-  if (registryBroken) breakRegistry(source.dir);
   const proc = recordingSpawn();
   const harnesses = {} as Record<"claude" | "codex", ScriptedHarness>;
   let sessions!: WorkerSessions;
@@ -749,8 +757,6 @@ export async function bootScriptedHarnesses(
     ...board,
     workspace,
     workerAdapter: (deps) => {
-      harnesses.claude = new ScriptedHarness("claude-code", deps.clock);
-      harnesses.codex = new ScriptedHarness("codex", deps.clock);
       sessions = workerSessions(
         {
           ...deps,
@@ -763,13 +769,20 @@ export async function bootScriptedHarnesses(
           workspacesDir: join(workspace.path, "..", "workspaces"),
           proxiedEndpoints: (): Record<string, ProxiedEndpoint> => (blender ? { blender } : {}),
         },
-        { "claude-code": harnesses.claude, codex: harnesses.codex },
+        () => {
+          onHarnessesBuilt?.();
+          harnesses.claude = new ScriptedHarness("claude-code", deps.clock);
+          harnesses.codex = new ScriptedHarness("codex", deps.clock);
+          return { "claude-code": harnesses.claude, codex: harnesses.codex };
+        },
       );
       return sessions;
     },
   });
   onTestFinished(t.stop);
   const events = async (id: string): Promise<any[]> => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json;
+  /** pickup から、枠が空くまで。 */
+  const released = () => until(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined());
   return {
     t,
     proc,
@@ -782,8 +795,15 @@ export async function bootScriptedHarnesses(
     kinds: async (id: string) => (await events(id)).map((event) => event.kind),
     event: async (id: string, kind: string) => (await events(id)).filter((event) => event.kind === kind),
     status: async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json.status,
-    /** pickup から、枠が空くまで。 */
-    released: () => until(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined()),
+    /** その task の今の session の id(容器の名前)。 */
+    session: async (id: string) => String((await events(id)).filter((event) => event.kind === "task_picked_up").at(-1).id),
+    released,
+    /** 人間が止め、猶予の後の強制回収で枠が空くまで。 */
+    stopByHuman: async (id: string) => {
+      expect((await api(t.baseUrl, "POST", `/api/tasks/${id}/stop`, { reason: "wrong direction" })).status).toBe(200);
+      await t.clock.advance(SCRIPTED_WATCHDOG.grace);
+      await released();
+    },
     /** 積んだ task(題名だけなら work を積む)を拾わせ、その process が立つまで待つ。 */
     running: async (queued: string | Task) => {
       const before = proc.calls.length;
@@ -995,12 +1015,6 @@ export function dropBoardBeforeFold(db: Db, { foldOnly = false }: { foldOnly?: b
   return () => db.exec("DROP TRIGGER board_drops_before_fold");
 }
 
-/** exit の記録(`worker_exited` の INSERT)を `RAISE(ABORT)` で落とす。返り値は trigger を外す関数。 */
-export function failWorkerExited(db: Db): () => void {
-  db.exec("CREATE TRIGGER fail_exited BEFORE INSERT ON events WHEN NEW.kind = 'worker_exited' BEGIN SELECT RAISE(ABORT, 'worker_exited write failed'); END");
-  return () => db.exec("DROP TRIGGER fail_exited");
-}
-
 /** 後始末が突く収束の書く先の pass(ADR 0492 決定4)を、根の pass を撃たずに通す —— 届いていない内容を帰り先へ運び、conflict すれば
  *  `workbenchBase`(既定は使い捨ての dir)の下に作業台を開いて受け手を立てる。Quarantine の開いた workspace には書かない。基準の比較は
  *  掛けない(収束が掛ける —— 解放の比較を通った後の名前の場所が前提)。 */
@@ -1014,10 +1028,10 @@ export function failEventInsert(db: Db, kind: string): () => void {
   return () => db.exec(`DROP TRIGGER fail_${kind}`);
 }
 
-/** quarantine の question の登録(`registerTask` の INSERT)を `RAISE(ABORT)` で落とす。返り値は trigger を外す関数。 */
-export function failQuarantineQuestion(db: Db): () => void {
+/** quarantine の question の登録(`registerTask` の INSERT)を `RAISE(ABORT)` で落とす。`kind` を渡せばその Quarantine だけ。返り値は trigger を外す関数。 */
+export function failQuarantineQuestion(db: Db, kind?: string): () => void {
   db.exec(
-    "CREATE TRIGGER fail_quarantine_question BEFORE INSERT ON tasks WHEN NEW.type = 'question' " +
+    `CREATE TRIGGER fail_quarantine_question BEFORE INSERT ON tasks WHEN NEW.type = 'question' ${kind === undefined ? "" : `AND NEW.question_quarantine_kind = '${kind}' `}` +
       "BEGIN SELECT RAISE(ABORT, 'quarantine write failed'); END",
   );
   return () => db.exec("DROP TRIGGER fail_quarantine_question");

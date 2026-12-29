@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ResourceStop } from "../src/events.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
 import type { HarnessSession } from "../src/worker-session.js";
@@ -12,7 +12,6 @@ import {
   failEventInsert,
   failQuarantineQuestion,
   failTeardownMark,
-  failWorkerExited,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -20,13 +19,14 @@ import {
   questions,
   queueWork,
   SCRIPTED_WATCHDOG,
-  sessionId,
+  silenceErrors,
   type Tidepool,
   unhandledRejectionsDuring,
   until,
 } from "./harness.js";
 
-/** worker session の、process を起こしてから片付けるまで(ADR 0544 決定1)を、偽の Harness と偽の容器で、盤面の上で言う。起こす前は worker-session.test.ts。 */
+/** worker session の終わり方 —— 起動の失敗の記録(process が起きなかったものも含む)と、process を起こしてから片付けるまで(ADR 0544 決定1・3)—— を、
+ *  偽の Harness と偽の容器で、盤面の上で言う。解決・検査・起動の記録は worker-session.test.ts。 */
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 const MIN = 60 * 1000;
@@ -40,12 +40,6 @@ const accept = async (t: Tidepool, title: string, answer = "repaired by hand") =
   return (await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: [answer] })).status;
 };
 const queue = async (t: Tidepool) => (await api(t.baseUrl, "GET", "/api/queue")).json;
-
-/** `kind` の Quarantine の question の登録だけを落とす(setup)。返り値で直す。 */
-function failStop(t: Tidepool, kind: string): () => void {
-  t.db.exec(`CREATE TRIGGER fail_stop BEFORE INSERT ON tasks WHEN NEW.question_quarantine_kind = '${kind}' BEGIN SELECT RAISE(ABORT, 'stop write failed'); END`);
-  return () => t.db.exec("DROP TRIGGER fail_stop");
-}
 
 const DRIFT = { quarantine: "containment", value: null, reason: "the tool surface drifted" } as const satisfies ResourceStop;
 /** 封じ込めの停止への回答が検査を通る盤面。 */
@@ -80,7 +74,7 @@ describe("起きなかった process(ADR 0118 / ADR 0544 決定3)", () => {
     emitError(enoent());
     await settle();
 
-    expect((await event(task.id, "spawn_failed")).map((failed) => failed.payload)).toEqual([{ kind: "spawn_failed", error_code: null, message }]);
+    expect((await event(task.id, "spawn_failed")).map((failed) => [failed.origin, failed.payload])).toEqual([["board", { kind: "spawn_failed", error_code: null, message }]]);
     expect(await event(task.id, "worker_spawned")).toHaveLength(1);
     expect(await titles(t)).toEqual(["worker never started for task: never runs"]);
     expect(killed).toEqual([]);
@@ -88,7 +82,7 @@ describe("起きなかった process(ADR 0118 / ADR 0544 決定3)", () => {
   });
 
   it("process の error は、spawn の失敗なら code つきの spawn_failed になって後始末は「走らなかった session」として進み、ほかの error なら session は走り続ける", async () => {
-    const { t, proc, claude, sessions, running, event, status, released } = await bootScriptedHarnesses();
+    const { t, proc, claude, sessions, running, event, status, released, session } = await bootScriptedHarnesses();
     const task = await running("fails to spawn");
     t.containers.hold(task.id);
 
@@ -100,12 +94,12 @@ describe("起きなかった process(ADR 0118 / ADR 0544 決定3)", () => {
 
     proc.emitError(enoent());
     sessions.gracefulStop(task.id);
-    expect((await event(task.id, "spawn_failed")).map((failed) => [failed.actor_id, failed.payload])).toEqual([["deckhand", { kind: "spawn_failed", error_code: "ENOENT", message: "spawn scripted ENOENT" }]]);
+    expect((await event(task.id, "spawn_failed")).map((failed) => [failed.actor_id, failed.origin, failed.payload])).toEqual([["deckhand", "board", { kind: "spawn_failed", error_code: "ENOENT", message: "spawn scripted ENOENT" }]]);
     expect((await queue(t)).teardown).toMatchObject({ taskId: task.id, settlement: "never_ran" });
     expect(proc.killed).toEqual(["SIGINT"]);
     expect(claude.leftDirs(task.id)).toEqual([]);
 
-    t.containers.fireEmpty(String(sessionId(t.db, task.id)));
+    t.containers.fireEmpty(await session(task.id));
     await released();
     expect(await status(task.id)).toBe("blocked");
   });
@@ -115,9 +109,8 @@ describe("起きなかった process(ADR 0118 / ADR 0544 決定3)", () => {
     ["spawn の error の spawn_failed", (t) => failEventInsert(t.db, "spawn_failed"), () => {}, (proc) => proc.emitError(enoent()), "spawn scripted ENOENT"],
     ["spawn の error の後始末の印", (t) => failTeardownMark(t.db), () => {}, (proc) => proc.emitError(enoent()), "spawn scripted ENOENT"],
   ])("%sの書き込みが投げれば、外へ抜けず落ちた後始末になり、受理が失敗を1度だけ書く(ADR 0342 決定5・6 / #2036)", async (_name, breakWrite, script, fail, message) => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    onTestFinished(() => void vi.restoreAllMocks());
-    const { t, proc, claude, event, released } = await bootScriptedHarnesses();
+    silenceErrors();
+    const { t, proc, claude, event, status, released } = await bootScriptedHarnesses();
     script(claude);
     const repair = breakWrite(t);
     const task = queueWork(t, "never runs");
@@ -130,6 +123,7 @@ describe("起きなかった process(ADR 0118 / ADR 0544 決定3)", () => {
       await until(async () => expect(await titles(t)).toEqual([FAILED_TEARDOWN_QUESTION_TITLE]));
     })).toEqual([]);
     expect(await event(task.id, "spawn_failed")).toEqual([]);
+    expect(await status(task.id)).toBe("in_progress");
     expect(claude.leftDirs(task.id)).toEqual([]);
 
     repair();
@@ -140,8 +134,7 @@ describe("起きなかった process(ADR 0118 / ADR 0544 決定3)", () => {
   });
 
   it("失敗を落ちた後始末としてさえ書けなければ記録済みと読まず、次の spawn の error が書く(ADR 0342 決定5)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    onTestFinished(() => void vi.restoreAllMocks());
+    silenceErrors();
     const { t, proc, running, event } = await bootScriptedHarnesses();
     const task = await running("never runs");
     const repairs = [failEventInsert(t.db, "spawn_failed"), failQuarantineQuestion(t.db)];
@@ -182,9 +175,8 @@ describe("出力の読み切り(ADR 0201)", () => {
   };
 
   it("root の exit で強制回収し、記録は読み切りまで待つ —— その間に届いた行も、改行の無い最後の行も Harness が読み、exit の事実が worker_exited と failure question に載る", async () => {
-    const said = vi.spyOn(console, "error").mockImplementation(() => {});
-    onTestFinished(() => said.mockRestore());
-    const { t, proc, claude, running, event, status, released } = await bootScriptedHarnesses();
+    const said = silenceErrors();
+    const { t, proc, claude, running, event, status, released, session } = await bootScriptedHarnesses();
     claude.runsWith(echoing());
     const task = await running("exits with late output");
     const [spawned] = await event(task.id, "worker_spawned");
@@ -194,7 +186,7 @@ describe("出力の読み切り(ADR 0201)", () => {
 
     proc.emitExitOnlyAt(0, 1, null);
     await settle();
-    expect(t.containers.forceReclaims).toEqual([String(sessionId(t.db, task.id))]);
+    expect(t.containers.forceReclaims).toEqual([await session(task.id)]);
     expect(await event(task.id, "worker_exited")).toEqual([]);
     expect(await status(task.id)).toBe("in_progress");
     expect(claude.leftDirs(task.id)).toHaveLength(1);
@@ -272,13 +264,12 @@ describe("出力の読み切り(ADR 0201)", () => {
   });
 
   it("prompt を渡しきれなければ root の exit を待たずに強制回収し、exit 0 でも報告なき exit として残る", async () => {
-    const said = vi.spyOn(console, "error").mockImplementation(() => {});
-    onTestFinished(() => said.mockRestore());
-    const { t, proc, running, event, status, released } = await bootScriptedHarnesses();
+    silenceErrors();
+    const { t, proc, running, event, status, released, session } = await bootScriptedHarnesses();
     const task = await running("loses its stdin");
 
     proc.processes[0]!.stdin.emit("error", new Error("broken pipe"));
-    expect(t.containers.forceReclaims).toEqual([String(sessionId(t.db, task.id))]);
+    expect(t.containers.forceReclaims).toEqual([await session(task.id)]);
     proc.emitExit(0, null);
     await released();
 
@@ -312,8 +303,7 @@ describe("出力の読み切り(ADR 0201)", () => {
 });
 
 it("Episode の投影が落ちた session は閉じ切らなかった session で止まり、受理は直るまで 409、直れば 200 になる(ADR 0344 の追記 #2918)", async () => {
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  onTestFinished(() => void vi.restoreAllMocks());
+  silenceErrors();
   const { t, proc, running, released } = await bootScriptedHarnesses();
   await running("projection fails");
   t.db.exec("CREATE TEMP TRIGGER projection_fails BEFORE INSERT ON episodes BEGIN SELECT RAISE(ABORT, 'projection bug'); END");
@@ -359,20 +349,20 @@ describe("exit で見つけた停止と、記録の撃ち直し(ADR 0544 決定3
     expect(await event(task.id, "session_stopped_by_resource")).toHaveLength(1);
   });
 
-  it.each<[string, (t: Tidepool) => () => void, Partial<ReturnType<HarnessSession["exit"]>>, string, string[]]>([
-    ["exit の時点の停止の登録", (t) => failStop(t, "containment"), { stop: DRIFT }, "todo", ["containment"]],
-    ["後から決まる停止の登録", (t) => failStop(t, "containment"), { cap: later({ capInterrupted: false, stop: DRIFT }) }, "todo", ["containment"]],
-    ["worker_exited", (t) => failWorkerExited(t.db), {}, "blocked", []],
-  ])("%sの書き込みが投げれば、worker_exited を書かずに閉じ切らなかった session で止まり、受理が停止と exit を1度ずつ、exit を観測した時刻で書く(ADR 0342 決定6 / ADR 0315 決定2)", async (_name, breakWrite, answer, ends, stops) => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    onTestFinished(() => void vi.restoreAllMocks());
+  it.each<[string, (t: Tidepool) => () => void, Partial<ReturnType<HarnessSession["exit"]>>, string[], string, string[]]>([
+    ["exit の時点の停止の登録", (t) => failQuarantineQuestion(t.db, "containment"), { stop: DRIFT }, [], "todo", ["containment"]],
+    ["後から決まる停止の登録", (t) => failQuarantineQuestion(t.db, "containment"), { cap: later({ capInterrupted: false, stop: DRIFT }) }, [], "todo", ["containment"]],
+    ["停止の無い exit の worker_exited", (t) => failEventInsert(t.db, "worker_exited"), {}, [], "blocked", []],
+    ["登録を終えた停止の後の worker_exited", (t) => failEventInsert(t.db, "worker_exited"), { stop: DRIFT }, ["containment"], "todo", ["containment"]],
+  ])("%sの書き込みが投げれば、worker_exited を書かずに、書けた停止を残して閉じ切らなかった session で止まり、受理が停止と exit を1度ずつ、exit を観測した時刻で書く(ADR 0342 決定6 / ADR 0315 決定2)", async (_name, breakWrite, answer, registered, ends, stops) => {
+    silenceErrors();
     const { t, proc, claude, running, event, status, released } = await bootScriptedHarnesses();
     claude.runsWith({ exit: () => scriptedExit({ ...answer, fields: { turn_ran: false } }) });
     const task = await running("fails to close");
     const repair = breakWrite(t);
     const observedAt = t.clock.now().toISOString();
     proc.emitExit(1, null);
-    await until(async () => expect(await titles(t)).toEqual([UNCLOSED_SESSION_QUESTION_TITLE]));
+    await until(async () => expect(await openKinds(t)).toEqual([...registered, "unclosedSession"]));
     expect(await event(task.id, "worker_exited")).toEqual([]);
     expect(await status(task.id)).toBe("in_progress");
     expect(claude.leftDirs(task.id)).toHaveLength(1);
@@ -382,7 +372,8 @@ describe("exit で見つけた停止と、記録の撃ち直し(ADR 0544 決定3
     expect(await accept(t, UNCLOSED_SESSION_QUESTION_TITLE)).toBe(200);
     await released();
 
-    expect((await event(task.id, "worker_exited")).map((exited) => exited.created_at)).toEqual([observedAt]);
+    expect((await event(task.id, "worker_exited")).map((exited) => [exited.created_at, exited.payload.usage_recheck])).toEqual([[observedAt, answer.cap && { result: "not_full" }]]);
+    expect((await event(task.id, "session_stopped_by_resource")).map((stopped) => stopped.payload.quarantine)).toEqual(stops);
     expect(await openKinds(t)).toEqual(stops);
     expect(await status(task.id)).toBe(ends);
     expect(claude.leftDirs(task.id)).toEqual([]);
@@ -390,7 +381,7 @@ describe("exit で見つけた停止と、記録の撃ち直し(ADR 0544 決定3
 
   it("後から決まる値を待つ間は exit を記録も決定もせず、値が決まった時刻で読み直しの結果と一緒に記録し、上限到達なら question 無しで task を拾い直させる(ADR 0309 / ADR 0261)", async () => {
     let decide!: (late: { capInterrupted: boolean; usage_recheck: { result: "full"; windows: [] } }) => void;
-    const { t, proc, claude, running, event, status, released } = await bootScriptedHarnesses();
+    const { t, proc, claude, running, event, status, released, session } = await bootScriptedHarnesses();
     claude.runsWith({ exit: () => scriptedExit({ cap: new Promise((resolve) => { decide = resolve; }) }) });
     const task = await running("capped later");
     t.containers.hold(task.id);
@@ -403,7 +394,7 @@ describe("exit で見つけた停止と、記録の撃ち直し(ADR 0544 決定3
     const decidedAt = t.clock.now().toISOString();
     decide({ capInterrupted: true, usage_recheck: { result: "full", windows: [] } });
     await until(async () => expect(await event(task.id, "worker_exited")).toHaveLength(1));
-    t.containers.fireEmpty(String(sessionId(t.db, task.id)));
+    t.containers.fireEmpty(await session(task.id));
     await released();
 
     expect((await event(task.id, "worker_exited"))[0]).toMatchObject({ created_at: decidedAt, payload: { usage_recheck: { result: "full", windows: [] } } });
@@ -414,17 +405,17 @@ describe("exit で見つけた停止と、記録の撃ち直し(ADR 0544 決定3
 
   it.each(["回収済み", "回収 timeout"])("値が決まる前に時間制限の梯子が%sに着いても、決まるまで question を立てず、worker_exited より後に exit の事実を持つ1枚を立てる(ADR 0309)", async (bottom) => {
     let decide!: (late: { capInterrupted: boolean; usage_recheck: { result: "not_full" } }) => void;
-    const { t, proc, claude, running, events, event } = await bootScriptedHarnesses();
+    const { t, proc, claude, running, events, event, session } = await bootScriptedHarnesses();
     claude.runsWith({ exit: () => scriptedExit({ fields: { last_message: "LAST", reported_error: "ERROR" }, cap: new Promise((resolve) => { decide = resolve; }) }) });
     const task = await running("runs too long");
-    const session = String(sessionId(t.db, task.id));
+    const container = await session(task.id);
     t.containers.hold(task.id);
     await t.clock.advance(SCRIPTED_WATCHDOG.timeLimits.work);
     proc.processes[0]!.stderr.write("STDERR\n");
     await settle();
     proc.emitExit(1, null);
     await t.clock.advance(SCRIPTED_WATCHDOG.grace);
-    if (bottom === "回収済み") t.containers.fireEmpty(session);
+    if (bottom === "回収済み") t.containers.fireEmpty(container);
     else await t.clock.advance(2 * SCRIPTED_WATCHDOG.reclaimTimeout);
     await settle();
     expect(await questions(t)).toEqual([]);
@@ -452,7 +443,7 @@ describe("exit で見つけた停止と、記録の撃ち直し(ADR 0544 決定3
   });
 
   it("上限到達の exit は中断を1度だけ刻み、容器が空になるまで枠を空けず、途中の成果を task のブランチに残して todo へ戻る(ADR 0104 / ADR 0099 決定3)", async () => {
-    const { t, workspace, proc, claude, running, event, status, released } = await bootScriptedHarnesses();
+    const { t, workspace, proc, claude, running, event, status, released, session } = await bootScriptedHarnesses();
     claude.runsWith({ exit: () => scriptedExit({ cap: { capInterrupted: true } }) });
     const task = await running("capped");
     t.containers.hold(task.id);
@@ -463,7 +454,7 @@ describe("exit で見つけた停止と、記録の撃ち直し(ADR 0544 決定3
     expect((await queue(t)).teardown).toMatchObject({ taskId: task.id, settlement: "interrupted" });
     expect(await status(task.id)).toBe("in_progress");
 
-    t.containers.fireEmpty(String(sessionId(t.db, task.id)));
+    t.containers.fireEmpty(await session(task.id));
     await released();
 
     expect((await event(task.id, "cap_interrupted")).map((interrupted) => [interrupted.actor_id, interrupted.origin])).toEqual([["tidepool", "board"]]);
@@ -506,7 +497,7 @@ describe("exit で見つけた停止と、記録の撃ち直し(ADR 0544 決定3
   });
 
   it("一時 dir は、畳み込み停止を届けても root の exit まで残り、0555 の親の下に中身があっても exit の後には残らない(ADR 0257 / ADR 0486 決定2)", async () => {
-    const { proc, claude, sessions, running, released } = await bootScriptedHarnesses();
+    const { proc, claude, sessions, running, event, released } = await bootScriptedHarnesses();
     const task = await running("leaves a read-only fixture");
     leaveReadOnlyFixture(claude.leftDirs(task.id)[0]!);
     sessions.gracefulStop(task.id);
@@ -516,6 +507,7 @@ describe("exit で見つけた停止と、記録の撃ち直し(ADR 0544 決定3
     proc.emitExit(null, "SIGINT");
     await released();
 
+    expect((await event(task.id, "worker_exited"))[0].payload).toMatchObject({ exit_code: null, signal: "SIGINT", stderr_tail: null });
     expect(claude.leftDirs(task.id)).toEqual([]);
   });
 });
@@ -531,12 +523,12 @@ describe("走っている途中の停止(ADR 0544 決定3)", () => {
   const zeroTurnExit = () => scriptedExit({ fields: { turn_ran: false } });
 
   it("exit に載る停止は、その場で1度だけ登録と強制回収をし、後から見つけた停止を登録せず、exit では登録し直さずに task を todo へ戻す", async () => {
-    const { t, proc, claude, running, event, status, released } = await bootScriptedHarnesses(CONTAINED);
+    const { t, proc, claude, running, event, status, released, session } = await bootScriptedHarnesses(CONTAINED);
     claude.runsWith({ readLine, exit: zeroTurnExit });
     const task = await running("drifts mid-run");
     proc.processes[0]!.stdout.write("fine\ndrift\nnested\ndrift\n");
     await settle();
-    expect(t.containers.forceReclaims).toEqual([String(sessionId(t.db, task.id))]);
+    expect(t.containers.forceReclaims).toEqual([await session(task.id)]);
     expect(await openKinds(t)).toEqual(["containment"]);
 
     // exit の前に人間が答えても、exit は同じ停止を立て直さない
@@ -552,12 +544,12 @@ describe("走っている途中の停止(ADR 0544 決定3)", () => {
   });
 
   it("exit に載らない停止は、0ターンの exit でも failure question を残す(ADR 0473 決定2)", async () => {
-    const { t, proc, claude, running, event, status, released } = await bootScriptedHarnesses();
+    const { t, proc, claude, running, event, status, released, session } = await bootScriptedHarnesses();
     claude.runsWith({ readLine, exit: zeroTurnExit });
     const task = await running("discovers a skill");
     proc.processes[0]!.stdout.write("nested\nnested\n");
     await settle();
-    expect(t.containers.forceReclaims).toEqual([String(sessionId(t.db, task.id))]);
+    expect(t.containers.forceReclaims).toEqual([await session(task.id)]);
     proc.emitExit(null, "SIGKILL");
     await released();
 
@@ -568,14 +560,14 @@ describe("走っている途中の停止(ADR 0544 決定3)", () => {
   });
 
   it("登録が投げても worker は先に強制回収されていて、登録できなかった停止は exit に載らず failure question が残る", async () => {
-    const { t, proc, claude, running, event, released } = await bootScriptedHarnesses();
+    const { t, proc, claude, running, event, released, session } = await bootScriptedHarnesses();
     claude.runsWith({ readLine, exit: zeroTurnExit });
     const task = await running("cannot record its drift");
-    const repair = failStop(t, "containment");
+    const repair = failQuarantineQuestion(t.db, "containment");
 
-    expect(() => proc.processes[0]!.stdout.emit("data", Buffer.from("drift\n"))).toThrow("stop write failed");
+    expect(() => proc.processes[0]!.stdout.emit("data", Buffer.from("drift\n"))).toThrow("quarantine write failed");
 
-    expect(t.containers.forceReclaims).toEqual([String(sessionId(t.db, task.id))]);
+    expect(t.containers.forceReclaims).toEqual([await session(task.id)]);
     repair();
     proc.emitExit(null, "SIGKILL");
     await released();
@@ -598,19 +590,16 @@ describe("走っている途中の停止(ADR 0544 決定3)", () => {
 });
 
 it("止めて retry した後に届いた前の session の行・prompt の失敗・exit は、自分の spawn の記録にだけ残り、今の session を回収せず、畳み込み停止は今の root に届く", async () => {
-  const { t, proc, claude, sessions, running, event, status, released } = await bootScriptedHarnesses();
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  onTestFinished(() => void vi.restoreAllMocks());
+  const { t, proc, claude, sessions, running, event, status, session, stopByHuman } = await bootScriptedHarnesses();
+  silenceErrors();
   claude.runsWith({ readLine: (line) => (line === "nested" ? { stop: { quarantine: "harnessContainment", value: "claude-code", reason: "late" }, toExit: false } : undefined) });
   const task = await running("retried while its old session lingers");
-  expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/stop`, { reason: "retry" })).status).toBe(200);
-  await t.clock.advance(SCRIPTED_WATCHDOG.grace);
-  await released();
+  await stopByHuman(task.id);
   expect(await accept(t, "stopped by human: retried while its old session lingers", "retry")).toBe(200);
   await until(() => expect(proc.calls).toHaveLength(2));
   const [original] = await event(task.id, "worker_spawned");
   const forced = [...t.containers.forceReclaims];
-  expect(forced).not.toContain(String(sessionId(t.db, task.id)));
+  expect(forced).not.toContain(await session(task.id));
 
   proc.processes[0]!.stdin.emit("error", new Error("old broken pipe"));
   proc.processes[0]!.stdout.write("nested\n");

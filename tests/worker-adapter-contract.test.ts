@@ -32,17 +32,19 @@ function workerAdapterContract(name: string, build: () => Promise<WorkerAdapter>
     const worker = await build();
     expect(() => worker.gracefulStop("no-such-task")).not.toThrow();
   });
-
-  it(`${name}: 使用量の観測は text か、観測できなければ null を返す(fail-closed)`, async () => {
-    const worker = await build();
-    const usage = await worker.checkUsage();
-    expect(usage === null || typeof usage === "string").toBe(true);
-  });
 }
 
 workerAdapterContract("ScriptedWorker", async () => new ScriptedWorker(new FakeClock()));
 
 workerAdapterContract("LoggingWorker", async () => new LoggingWorker());
+
+it.each<[string, () => WorkerAdapter]>([
+  ["ScriptedWorker", () => new ScriptedWorker(new FakeClock())],
+  ["LoggingWorker", () => new LoggingWorker()],
+])("%s: 使用量の観測は text か、観測できなければ null を返す(fail-closed)", async (_name, build) => {
+  const usage = await build().checkUsage();
+  expect(usage === null || typeof usage === "string").toBe(true);
+});
 
 // 実 adapter 2つの worker の口は、どちらもこの module である(ADR 0544 決定1)
 workerAdapterContract("WorkerSessions", async () => {
@@ -57,7 +59,7 @@ workerAdapterContract("WorkerSessions", async () => {
       transcripts: new TranscriptStore(await tempDir("tidepool-contract-logs-")),
       containers: passthroughContainers(),
     },
-    { "claude-code": new ScriptedHarness("claude-code", clock), codex: new ScriptedHarness("codex", clock) },
+    () => ({ "claude-code": new ScriptedHarness("claude-code", clock), codex: new ScriptedHarness("codex", clock) }),
   );
 });
 

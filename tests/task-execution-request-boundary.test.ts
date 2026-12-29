@@ -1,27 +1,17 @@
-import { join } from "node:path";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { openDb } from "../src/db.js";
-import { startServer, type TidepoolServer } from "../src/server.js";
-import { implicitTaskExecutionCandidates } from "../src/server-options.js";
-import { TranscriptStore } from "../src/transcript-store.js";
-import type { WorkerAdapter } from "../src/worker.js";
-import { FakeClock, FakeContainerRuntime, FakeWorkerArea, noSkillPings, pinnedCliVersions, recordingSpawn, withHealthyUsage } from "./fakes.js";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   api,
+  bootScriptedHarnesses,
   bootTidepool,
-  claudeWorkerOnBoard,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
-  makeWorkspace,
   managementMcpClient,
   mcpClient,
   queueWork,
   registerWork,
-  TEST_CREDENTIAL,
   type Tidepool,
+  until,
 } from "./harness.js";
-import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
-import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -178,85 +168,13 @@ it("管理MCP の decompose_task は要求2列を受け取り、不正値は too
   });
 });
 
-/* ------------------------------------------------------------------ *
- * 要求のある task が実際にその設定で spawn され、出所が刻まれること。
- * ScriptedWorker は spawn しないので、この1本だけ実 adapter を挿した盤面を建てる。
- * ------------------------------------------------------------------ */
-
-let server: TidepoolServer | undefined;
-
-afterEach(async () => {
-  await server?.stop();
-  server = undefined;
-});
-
 it("要求のある task はその要求のモデルで spawn され、worker_spawned の出所は task(ADR 0110 決定3)", async () => {
-  const workspace = await makeWorkspace("task-execution-request");
-  const registryDir = await makeRegistry({
-    "agents/tako.md": `---
-description: Default agent
-version: 1.0.0
-authority: standard
-provider: anthropic
-skills:
-  - "*"
----
-You are Tako.
-`,
-    "workspaces.yaml": `tidepool:\n  path: ${workspace.path}\n`,
-  });
-  const boardDir = await tempDir("tidepool-task-request-");
-  const logDir = await tempDir("tidepool-worker-logs-");
-  const clock = new FakeClock();
+  const { t, event } = await bootScriptedHarnesses();
+  const register = { type: "work", title: "the hard one", purpose: "p", completion_criteria: "c", tier: "frontier" };
+  const task = (await api(t.baseUrl, "POST", "/api/tasks", register)).json;
+  await t.clock.advance(HOUR);
+  await until(async () => expect(await event(task.id, "worker_spawned")).toHaveLength(1));
 
-  const boardDb = openDb(join(boardDir, "board.sqlite"));
-  const proc = recordingSpawn();
-  onTestFinished(proc.removeClaudeTaskTempsAndConfigDirs); // task temp と config dir の後始末(ADR 0257 / ADR 0354 決定1)
-  server = await startServer({
-    db: boardDb,
-    taskExecutionCandidates: implicitTaskExecutionCandidates(boardDb),
-    port: 0,
-    mcpPort: 0,
-    credential: TEST_CREDENTIAL,
-    clock,
-    // ADR 0356 決定2: adapter は盤面が pickup で開いた task の checkout で走る —— 盤面がその名前の場所を準備する
-    workspace: { name: "tidepool", path: workspace.path },
-    workspacesDir: join(boardDir, "workspaces"),
-    containerRuntime: new FakeContainerRuntime(proc.spawn),
-    workerArea: new FakeWorkerArea(),
-    transcripts: new TranscriptStore(logDir),
-    // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
-    codexHomesDir: "/nonexistent/codex-homes",
-    checkHarnessCliVersion: pinnedCliVersions,
-    worker: (deps): WorkerAdapter => {
-      const worker = claudeWorkerOnBoard(deps, {
-        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
-        agent: "tako",
-        workspace: "tidepool",
-        mcpUrl: "http://127.0.0.1:1/mcp",
-        logDir,
-        ...noSkillPings,
-      });
-      return withHealthyUsage(worker, clock);
-    },
-  });
-  const baseUrl = `http://127.0.0.1:${server.port}`;
-
-  const task = (
-    await api(baseUrl, "POST", "/api/tasks", {
-      type: "work",
-      title: "the hard one",
-      purpose: "p",
-      completion_criteria: "c",
-      tier: "frontier",
-    })
-  ).json;
-  await clock.advance(HOUR);
-
-  const events = (await api(baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
-  // agent は economy を宣言しているが、task の要求が勝つ
-  expect(events.find((e: any) => e.kind === "worker_spawned").payload).toMatchObject({
-    model: "claude-fable-5-2",
-    source: { tier: "task", provider: "only" },
-  });
+  // 要求の無い task は盤面既定の行で走る —— task の要求が勝つ
+  expect((await event(task.id, "worker_spawned"))[0].payload).toMatchObject({ model: "claude-fable-5-2", source: { tier: "task", provider: "only" } });
 });

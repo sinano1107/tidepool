@@ -1,7 +1,6 @@
 
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { moveTask, registerTask } from "../src/tasks.js";
-
 import { cliFailureStream, FakeContainerRuntime, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
 import {
   api,
@@ -15,6 +14,7 @@ import {
   QUIET_EXIT,
   questions,
   queueWork,
+  servedQuarantineQuestion,
   sessionId,
   type Tidepool,
   WORK_COMPLETION,
@@ -470,17 +470,16 @@ it("retry の回答で task は queue 先頭へ戻り、abandon の回答で can
 });
 
 // ── 実 adapter: Claude の読みが見つけたものの帰結 ──────────────────────────────
-// adapter の exit handler を fake の容器機構の上で走らせる。process の exit はテストが撃つ。どの Harness でも同じ並びは worker-session-exit.test.ts が言う。
+// Claude の読みが行と exit から何の停止を見つけ、それが exit に載るかだけを言う。見つけた後の回収・question・task の戻り先は worker-session-exit.test.ts が言う。
 
 async function bootClaude() {
   const registryDir = await makeRegistry();
   const logDir = await tempDir("exit-without-report-logs-");
   const proc = recordingSpawn();
   onTestFinished(proc.removeClaudeTaskTempsAndConfigDirs); // task temp と config dir の後始末(ADR 0257 / ADR 0354 決定1)
-  const runtime = new FakeContainerRuntime(proc.spawn);
   t = await bootTidepool({
     watchdog: WATCHDOG,
-    containerRuntime: runtime,
+    containerRuntime: new FakeContainerRuntime(proc.spawn),
     // checkUsage だけは健全な固定値にする(pty を起こさない)
     workerAdapter: (deps) =>
       withHealthyUsage(
@@ -499,10 +498,15 @@ async function bootClaude() {
         deps.clock,
       ),
   });
-  return Object.assign(proc, { forceReclaims: runtime.forceReclaims });
+  return proc;
 }
 
-it("Claude adapter: tool surface drift で回収された0ターンの session は、Containment quarantine の確認 question 1枚で todo へ戻り、この failure question は立たない(ADR 0331 決定4)", async () => {
+const timeline = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as any[];
+/** exit に載った停止(0ターンの exit だけが event に残す、ADR 0331 決定2)。 */
+const stoppedByResource = async (id: string) => (await timeline(id)).find((e) => e.kind === "session_stopped_by_resource");
+const ROOT_TURN = `${JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "reading the repo" }] } })}\n`;
+
+it("Claude adapter: init 行の tool surface drift は、見つけた道具を名指す封じ込めの停止として exit に載る(ADR 0331 決定4)", async () => {
   const proc = await bootClaude();
   const drifted = queueWork(t, "drifted");
   await t.clock.advance(HOUR);
@@ -511,25 +515,12 @@ it("Claude adapter: tool surface drift で回収された0ターンの session �
   proc.emitExit(null, "SIGKILL");
   await settle();
 
-  expect((await questions(t)).map((q: any) => q.title).sort()).toEqual([
-    "worker containment is not established — pickup is stopped",
-  ]);
   expect((await stoppedByResource(drifted.id))?.payload).toMatchObject({ quarantine: "containment", value: null, reason: expect.stringContaining("CronCreate") });
 });
 
 // ── 0ターンの資源の署名(ADR 0331 決定2〜4)──────────────────────────────────
 
-const AUTH_TITLE = "anthropic authentication is unavailable — pickup of anthropic-speaking agents is stopped";
-/** CLI が API の失敗に合成する `<synthetic>` の assistant 行(ターンではない)と 401 の result 行。 */
-const AUTH_401 =
-  `${JSON.stringify({ type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text: "Invalid API key" }] } })}\n` +
-  `${JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error_status: 401, result: "Invalid API key" })}\n`;
-const ROOT_TURN = `${JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "reading the repo" }] } })}\n`;
-
-const timeline = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as any[];
-const stoppedByResource = async (id: string) => (await timeline(id)).find((e) => e.kind === "session_stopped_by_resource");
-
-it("Claude adapter: CLI が API を呼ぶ前に認証を諦めた0ターンの session は、Provider 認証の確認 question 1枚で todo へ戻る —— failure question は立たない(ADR 0331 決定2 / ADR 0542 決定1)", async () => {
+it("Claude adapter: CLI が API を呼ぶ前に認証を諦めた exit は、ターンを数えず Provider 認証の停止を答える(ADR 0331 決定2 / ADR 0542 決定1)", async () => {
   const proc = await bootClaude();
   const task = queueWork(t, "login expired");
   await t.clock.advance(HOUR);
@@ -538,24 +529,15 @@ it("Claude adapter: CLI が API を呼ぶ前に認証を諦めた0ターンの s
   proc.emitExit(1, null);
   await settle();
 
-  expect((await questions(t)).map((q: any) => q.title)).toEqual([AUTH_TITLE]);
-  expect(await status(task.id)).toBe("todo");
   expect((await stoppedByResource(task.id))?.payload).toMatchObject({ quarantine: "providerAuth", value: "anthropic" });
 });
 
-it("Claude adapter: ターンが走った後の 401 は、Provider 認証の確認 question とこの failure question の2枚のまま(ADR 0331 決定2 / ADR 0145 決定5)", async () => {
-  const proc = await bootClaude();
-  const task = queueWork(t, "expired mid-session");
-  await t.clock.advance(HOUR);
-
-  proc.processes[0]!.stdout.write(ROOT_TURN + AUTH_401);
-  proc.emitExit(1, null);
-  await settle();
-
-  expect((await questions(t)).map((q: any) => q.title).sort()).toEqual([AUTH_TITLE, "worker exited without reporting: expired mid-session"]);
-  expect(await status(task.id)).toBe("blocked");
-  expect(await stoppedByResource(task.id)).toBeUndefined();
-});
+/** 開いた (claude-code) の封じ込めの停止。 */
+async function servedHarnessStop() {
+  const stop = await servedQuarantineQuestion(t, "harnessContainment", "claude-code");
+  expect(stop).toBeDefined();
+  return stop;
+}
 
 it.each([
   ["work", "acceptEdits", "Sandbox is required but failed to initialize: Failed to create bridge sockets after 5 attempts. Restart to retry."],
@@ -564,9 +546,9 @@ it.each([
   ["review", "manual", "Sandbox is required but failed to initialize: Failed to create bridge sockets after 5 attempts. Restart to retry."],
   ["review", "manual", "Linux sandbox HTTP bridge socket is missing (socat may have died): /tmp/claude-http.sock"],
   ["review", "manual", "Linux sandbox SOCKS bridge socket is missing (socat may have died): /tmp/claude-socks.sock"],
-] as const)("Claude adapter: %s(%s) の Bash の sandbox 故障でその場で Harness を隔離して強制回収し、failure question も残す: %s (#2746)", async (type, mode, failure) => {
+] as const)("Claude adapter: %s(%s) の Bash の sandbox 故障を、その行で故障の文を持つ Harness の封じ込めの停止にする: %s (#2746)", async (type, mode, failure) => {
   const proc = await bootClaude();
-  const task = registerTask(t.db, { type, assignee: "deckhand", title: "sandbox bridge failed", purpose: "inspect the repo", completion_criteria: "checked" }, t.clock.now(), ...HUMAN_WEBUI);
+  registerTask(t.db, { type, assignee: "deckhand", title: "sandbox bridge failed", purpose: "inspect the repo", completion_criteria: "checked" }, t.clock.now(), ...HUMAN_WEBUI);
   await t.clock.advance(HOUR);
   const args = proc.calls[0]!.args;
   expect(args[args.indexOf("--permission-mode") + 1]).toBe(mode);
@@ -577,20 +559,8 @@ it.each([
   stdout.write(`${JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: "bash-1", name: "Bash", input: { command: "echo ready" } }] } })}\n`);
   stdout.write(`${JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "bash-1", is_error: true, content: failure }] } })}\n`);
 
-  await vi.waitFor(() => expect(proc.forceReclaims).toEqual([String(sessionId(t.db, task.id))]));
-  const [quarantine] = await questions(t);
-  expect(quarantine).toMatchObject({ registrant: "tidepool", question_quarantine_kind: "harnessContainment", question_quarantine_value: "claude-code" });
+  const quarantine = await vi.waitFor(() => servedHarnessStop());
   expect(quarantine.purpose).toContain(failure);
-  expect(proc.killed).toEqual([]);
-  proc.emitExit(null, "SIGKILL");
-  await settle();
-
-  expect((await questions(t)).map((q: any) => q.title).sort()).toEqual([
-    "claude-code Harness containment is not established",
-    "worker exited without reporting: sandbox bridge failed",
-  ]);
-  expect(await status(task.id)).toBe("blocked");
-  expect(await stoppedByResource(task.id)).toBeUndefined();
 });
 
 // ── session の途中の skill の発見(ADR 0473 決定1・2)──────────────────────────────
@@ -600,53 +570,36 @@ const commandsChanged = (...added: { name: string; description: string }[]) =>
   `${JSON.stringify({ type: "system", subtype: "commands_changed", commands: [...SPAWN_TIME_COMMANDS.map((name) => ({ name, description: name })), ...added] })}\n`;
 const NESTED = { name: "nestprobe", description: "probe (from subdir/.claude/skills — applies when working on files under subdir/) (project)" };
 
-it.each([["work"], ["review"]] as const)("Claude adapter: %s の session の途中で skill の名前が増えたら、その場で Harness を隔離して強制回収し、failure question も残す(ADR 0473 決定2)", async (type) => {
+it.each([["work"], ["review"]] as const)("Claude adapter: %s の session の途中で増えた skill の名前を、その行で名前と description を持つ Harness の封じ込めの停止にする(ADR 0473 決定2)", async (type) => {
   const proc = await bootClaude();
-  const task = registerTask(t.db, { type, assignee: "deckhand", title: "nested skill", purpose: "inspect the repo", completion_criteria: "checked" }, t.clock.now(), ...HUMAN_WEBUI);
+  registerTask(t.db, { type, assignee: "deckhand", title: "nested skill", purpose: "inspect the repo", completion_criteria: "checked" }, t.clock.now(), ...HUMAN_WEBUI);
   await t.clock.advance(HOUR);
   const stdout = proc.processes[0]!.stdout;
   const init = JSON.parse(initWithMcpServers([{ name: "tidepool", status: "connected" }]));
   if (type === "review") init.tools = init.tools.filter((tool: string) => !["Write", "Edit", "NotebookEdit"].includes(tool));
   stdout.write(`${JSON.stringify(init)}\n${ROOT_TURN}`);
   stdout.write(commandsChanged(NESTED));
-  stdout.write(commandsChanged(NESTED, { name: "subdir:dup", description: "second discovery" }));
 
-  await vi.waitFor(() => expect(proc.forceReclaims).toEqual([String(sessionId(t.db, task.id))]));
-  const quarantines = await questions(t);
-  expect(quarantines).toHaveLength(1);
-  expect(quarantines[0]).toMatchObject({ registrant: "tidepool", question_quarantine_kind: "harnessContainment", question_quarantine_value: "claude-code" });
-  expect(quarantines[0].purpose).toContain(`${NESTED.name}: ${NESTED.description}`);
-  expect(proc.forceReclaims).toHaveLength(1);
-  proc.emitExit(null, "SIGKILL");
-  await settle();
-
-  const [quarantine, failure, ...more] = await questions(t);
-  expect(more).toEqual([]);
-  expect([quarantine.title, failure.title].sort()).toEqual(["claude-code Harness containment is not established", "worker exited without reporting: nested skill"]);
-  expect((quarantine.title.startsWith("worker") ? quarantine : failure).question_items[0].options).toEqual(["retry", "abandon"]);
-  expect(await status(task.id)).toBe("blocked");
-  expect(await stoppedByResource(task.id)).toBeUndefined();
+  const quarantine = await vi.waitFor(() => servedHarnessStop());
+  expect(quarantine.purpose).toContain(`${NESTED.name}: ${NESTED.description}`);
 });
 
-it("Claude adapter: 名前の増えない commands_changed も発見で、Harness を隔離して強制回収する(ADR 0473 決定1・2)", async () => {
+it("Claude adapter: 名前の増えない commands_changed も発見で、Harness の封じ込めの停止になる —— init 行の停止と違い、0ターンでも exit には載らない(ADR 0473 決定1・2)", async () => {
   const proc = await bootClaude();
   const task = queueWork(t, "same commands");
   await t.clock.advance(HOUR);
   const stdout = proc.processes[0]!.stdout;
-  stdout.write(`${initWithMcpServers([{ name: "tidepool", status: "connected" }])}${ROOT_TURN}`);
+  stdout.write(initWithMcpServers([{ name: "tidepool", status: "connected" }]));
   stdout.write(commandsChanged());
-
-  await vi.waitFor(() => expect(proc.forceReclaims).toEqual([String(sessionId(t.db, task.id))]));
-  const [quarantine, ...others] = await questions(t);
-  expect(others).toEqual([]);
-  expect(quarantine).toMatchObject({ registrant: "tidepool", question_quarantine_kind: "harnessContainment", question_quarantine_value: "claude-code" });
+  await vi.waitFor(() => servedHarnessStop());
   proc.emitExit(null, "SIGKILL");
   await settle();
 
-  expect(await status(task.id)).toBe("blocked");
+  expect((await timeline(task.id)).find((e) => e.kind === "worker_exited").payload.turn_ran).toBe(false);
+  expect(await stoppedByResource(task.id)).toBeUndefined();
 });
 
-it("Claude adapter: 資源の署名を持たない0ターンの exit(exit 1、stderr だけ)は、この failure question のまま(ADR 0331 決定3)", async () => {
+it("Claude adapter: 資源の署名を持たない0ターンの exit(exit 1、stderr だけ)は、停止を答えない(ADR 0331 決定3)", async () => {
   const proc = await bootClaude();
   const task = queueWork(t, "died silently");
   await t.clock.advance(HOUR);
@@ -655,7 +608,7 @@ it("Claude adapter: 資源の署名を持たない0ターンの exit(exit 1、st
   proc.emitExit(1, null);
   await settle();
 
-  expect((await questions(t)).map((q: any) => q.title)).toEqual(["worker exited without reporting: died silently"]);
+  expect((await timeline(task.id)).find((e) => e.kind === "worker_exited").payload.turn_ran).toBe(false);
   expect(await stoppedByResource(task.id)).toBeUndefined();
 });
 
@@ -665,21 +618,15 @@ it.each([
   ["failed", [{ name: "tidepool", status: "failed" }], "as failed"],
   ["接続済みでない未知の値", [{ name: "tidepool", status: "needs-auth" }], "as needs-auth"],
   ["無い(mcp_servers が空)", [], "lists no `tidepool`"],
-])("Claude adapter: init 行の tidepool が %s の session は最初のターンの前に強制回収され、Worker MCP 到達性の確認 question 1枚で todo へ戻る —— failure question は立たない(ADR 0331 決定6・7)", async (_, servers, observed) => {
+])("Claude adapter: init 行の tidepool が %s なら、観測した状態を名指す Worker MCP 到達性の停止として exit に載る(ADR 0331 決定6・7)", async (_, servers, observed) => {
   const proc = await bootClaude();
   const task = queueWork(t, "unreachable");
   await t.clock.advance(HOUR);
 
   proc.processes[0]!.stdout.write(initWithMcpServers(servers));
-  await vi.waitFor(() => expect(proc.forceReclaims).toEqual([String(sessionId(t.db, task.id))]));
   proc.emitExit(null, "SIGKILL");
   await settle();
 
-  const [question, ...more] = await questions(t);
-  expect(more).toEqual([]);
-  expect([question.question_quarantine_kind, question.question_quarantine_value]).toEqual(["workerMcpReachability", "claude-code"]);
-  expect(question.purpose).toContain(observed);
-  expect(await status(task.id)).toBe("todo");
   expect((await stoppedByResource(task.id))?.payload).toMatchObject({
     quarantine: "workerMcpReachability",
     value: "claude-code",
@@ -687,7 +634,7 @@ it.each([
   });
 });
 
-it("Claude adapter: 封じ込めの照合と Worker MCP 到達性が同じ init 行で崩れたら、封じ込めの確認 question 1枚だけ —— 安全の側(1 session に資源の停止は1つ)", async () => {
+it("Claude adapter: 封じ込めの照合と Worker MCP 到達性が同じ init 行で崩れたら、答えるのは封じ込めの停止 —— 安全の側(1 session に資源の停止は1つ)", async () => {
   const proc = await bootClaude();
   const task = queueWork(t, "drifted and unreachable");
   await t.clock.advance(HOUR);
@@ -696,6 +643,5 @@ it("Claude adapter: 封じ込めの照合と Worker MCP 到達性が同じ init 
   proc.emitExit(null, "SIGKILL");
   await settle();
 
-  expect((await questions(t)).map((q: any) => q.question_quarantine_kind)).toEqual(["containment"]);
   expect((await stoppedByResource(task.id))?.payload.quarantine).toBe("containment");
 });

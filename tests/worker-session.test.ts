@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type RequestListener, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import express from "express";
@@ -32,29 +32,35 @@ import {
   queueWork,
   rememberedNote,
   SCRIPTED_WATCHDOG,
+  silenceErrors,
   startFirstMetaReviewViaWebui,
   type Tidepool,
   unhandledRejectionsDuring,
   until,
   WORK_COMPLETION,
 } from "./harness.js";
-import { breakRegistry, commitWorkspaceDeletion, makeRemoteBackedRegistry, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
+import { breakRegistry, commitWorkspaceDeletion, makeRegistry, makeRemoteBackedRegistry, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 /** worker session の手順の並び(ADR 0544 決定1)を、台本どおりに答える偽の Harness と偽の容器で、盤面の上で言う。記録と片付けは本物である。 */
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-/** 繋がるが答えない代理 MCP の上流。`waiting` は来た要求で、盤面が待つのをやめると `closed` になる。 */
-async function silentUpstream() {
-  const waiting: ServerResponse[] = [];
-  const server = createServer((_req, res) => void waiting.push(res));
+/** `answer` が答える代理 MCP の上流の URL。 */
+async function upstreamUrl(answer: RequestListener): Promise<string> {
+  const server = createServer(answer);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   onTestFinished(() => {
     server.close();
     server.closeAllConnections();
   });
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, waiting };
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+}
+
+/** 繋がるが答えない代理 MCP の上流。`waiting` は来た要求で、盤面が待つのをやめると `closed` になる。 */
+async function silentUpstream() {
+  const waiting: ServerResponse[] = [];
+  return { url: await upstreamUrl((_req, res) => void waiting.push(res)), waiting };
 }
 
 it("pickup から片付けまでが通り、Harness の答えを載せた worker_spawned と worker_exited が残って、枠と一時 dir が空く", async () => {
@@ -101,7 +107,7 @@ const agentMd = (name: string, version = "1.0.0", fields = "") =>
   `---\nversion: ${version}\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: ${name} agent\n${fields}---\nYou are ${name}.\n`;
 
 describe("資源の解決(ADR 0544 決定1)", () => {
-  it("task が名指す workspace と agent で走り、名指しの無い review は盤面の Auditor で走る —— pickup と起動の記録の名義は走る agent(ADR 0009 / ADR 0012 / #42 / #223)", async () => {
+  it("task が名指す workspace と agent で走り、名指しの無い review は盤面の Auditor で走る —— pickup から exit までの記録の名義は走る agent(ADR 0009 / ADR 0012 / #42 / #223)", async () => {
     const prod = await makeWorkspace("prod");
     const { t, proc, claude, event } = await bootScriptedHarnesses({
       others: [prod],
@@ -117,8 +123,9 @@ describe("資源の解決(ADR 0544 決定1)", () => {
 
     expect(claude.checked.map(({ task, workspace, agent }) => [task.id, workspace.name, agent.name])).toEqual([[named.id, "prod", "navigator"], [review.id, "sandbox", "keeper"]]);
     for (const [id, name] of [[named.id, "navigator"], [review.id, "keeper"]] as const) {
-      for (const kind of ["task_picked_up", "worker_spawned"]) expect((await event(id, kind)).map((recorded) => recorded.actor_id)).toEqual([name]);
+      for (const kind of ["task_picked_up", "worker_spawned", "memory_injected"]) expect((await event(id, kind)).map((recorded) => recorded.actor_id)).toEqual([name]);
     }
+    expect((await event(named.id, "worker_exited")).map((exited) => exited.actor_id)).toEqual(["navigator"]);
   });
 
   type Boot = Parameters<typeof bootScriptedHarnesses>[0];
@@ -171,14 +178,18 @@ describe("資源の解決(ADR 0544 決定1)", () => {
 });
 
 describe("起動の記録(ADR 0544 決定3)", () => {
-  it("worker_spawned は、今の registry と選ばれた実行設定と Harness の事実のうち、この spawn に当てはまる欄だけを盤面の時刻で持つ —— 注入の記録がすぐ後に続く", async () => {
+  it("worker_spawned は、pickup の準備の間に変わった registry と選ばれた実行設定と Harness の事実のうち、この spawn に当てはまる欄だけを盤面の時刻で持つ —— 注入の記録がすぐ後に続く", async () => {
     // 重ならない状態の在り処を持つ盤面でも走る(ADR 0040)
-    const { t, workspace, registryDir, running, events } = await bootScriptedHarnesses({
+    const { t, workspace, registryDir, sessions, running, events } = await bootScriptedHarnesses({
       statePath: (area) => `${area}-elsewhere`,
       taskExecutionCandidates: () => [executionSetting("anthropic", "claude-haiku-4-5", { effort: null, tier_id: 3, source: { tier: "task", provider: "rank" } })],
     });
-    // 起動の後に入った登録の変更は、次の pickup から効く
-    commitWork(registryDir, "agents/deckhand.md", agentMd("deckhand", "9.0.0"));
+    // 盤面が pickup の準備を終えてから session を起こすまでに入った登録の変更も、この spawn から効く(#2261)
+    const start = sessions.start.bind(sessions);
+    vi.spyOn(sessions, "start").mockImplementation((...given) => {
+      commitWork(registryDir, "agents/deckhand.md", agentMd("deckhand", "9.0.0"));
+      return start(...given);
+    });
     const task = await running("records its spawn");
 
     const recorded = await events(task.id);
@@ -343,7 +354,7 @@ describe("起動しない失敗(ADR 0544 決定3)", () => {
     ["検査の答えが言う、task の失敗", (harness) => { harness.answer = async () => ({ cannotRun: { error_code: null, message: "the skills cannot be hidden", kind: "unhideable-task-skills" } }); }, abandonOnly, "the skills cannot be hidden"],
     ["検査の同期の部分が投げた、型の無い失敗", (harness) => { harness.answer = () => { throw new Error("check blew up"); }; }, eitherAnswer, "check blew up"],
     ["待った後に落ちた検査", (harness) => { harness.answer = async () => { throw new Error("check blew up later"); }; }, eitherAnswer, "check blew up later"],
-    ["起動の形を組む手の失敗", (harness) => { harness.answer = async (pickup) => ({ run: { ...harness.session(pickup), launchForm: () => { throw new Error("no launch form"); } } }); }, eitherAnswer, "no launch form"],
+    ["起動の形を組む手の失敗", (harness) => harness.runsWith({ launchForm: () => { throw new Error("no launch form"); } }), eitherAnswer, "no launch form"],
   ])("%s は、spawn_failed 1つと failure question 1枚になり、process も一時 dir も残さない", async (_name, script, item, message) => {
     const { t, proc, claude, event, status, released } = await bootScriptedHarnesses();
     script(claude);
@@ -418,7 +429,7 @@ describe("起動前の検査が見つけた、壊れている資源", () => {
     expect((await event(task.id, "pickup_stopped"))[0].payload.reason).toContain('The board holds a baseline for "sandbox"');
   });
 
-  it("検査の同期の部分が答えた停止も同じ", async () => {
+  it("検査の同期の部分が答えた停止も、pickup_stopped に理由が残り、process を起こさずに task が todo へ戻る", async () => {
     const { t, proc, claude, event, status, released } = await bootScriptedHarnesses();
     claude.answer = () => ({ stop: { workspace: "sandbox", error: new Error("it is broken") } });
     const task = queueWork(t, "meets a broken resource");
@@ -457,7 +468,7 @@ it.each<[string, (pickup: SessionPickup, harness: ScriptedHarness) => CheckAnswe
   ["走らせられないと答えても", () => ({ cannotRun: { error_code: null, message: "it cannot run" } })],
   ["投げても", () => { throw new Error("the check failed after the stop"); }],
 ])("検査を待つ間に人間が止めた task は、検査がその後%s、記録も process も一時 dir も増やさない(#1973)", async (_name, answer) => {
-  const { t, proc, claude, kinds, released } = await bootScriptedHarnesses();
+  const { t, proc, claude, kinds, stopByHuman } = await bootScriptedHarnesses();
   let finish!: () => void;
   claude.answer = async (pickup) => {
     await new Promise<void>((resolve) => (finish = resolve));
@@ -466,9 +477,7 @@ it.each<[string, (pickup: SessionPickup, harness: ScriptedHarness) => CheckAnswe
   const task = queueWork(t, "stopped while checked");
   await t.clock.advance(HOUR);
   expect(claude.leftDirs(task.id)).toHaveLength(1);
-  expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/stop`, { reason: "wrong direction" })).status).toBe(200);
-  await t.clock.advance(SCRIPTED_WATCHDOG.grace);
-  await released();
+  await stopByHuman(task.id);
   const before = await kinds(task.id);
 
   finish();
@@ -482,7 +491,7 @@ it.each<[string, (pickup: SessionPickup, harness: ScriptedHarness) => CheckAnswe
 });
 
 it("検査を待つ間に止めて retry した task は、retry の session が自分の容器で1本だけ走り、後から決着した前の検査は2本目を起こさない(#1973)", async () => {
-  const { t, proc, claude, event, released } = await bootScriptedHarnesses();
+  const { t, proc, claude, event, stopByHuman } = await bootScriptedHarnesses();
   let finish!: () => void;
   claude.answer = async (pickup) => {
     if (claude.checked.length === 1) await new Promise<void>((resolve) => (finish = resolve));
@@ -490,9 +499,7 @@ it("検査を待つ間に止めて retry した task は、retry の session が
   };
   const task = queueWork(t, "stopped while checked");
   await t.clock.advance(HOUR);
-  expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/stop`, { reason: "wrong direction" })).status).toBe(200);
-  await t.clock.advance(SCRIPTED_WATCHDOG.grace);
-  await released();
+  await stopByHuman(task.id);
   const [stopped] = await questions(t);
   expect((await api(t.baseUrl, "POST", `/api/tasks/${stopped.id}/answer`, { answers: ["retry"] })).status).toBe(200);
   await until(() => expect(proc.calls).toHaveLength(1));
@@ -540,7 +547,7 @@ it("検査の間に止めた session の後始末が再起動で途切れても�
 });
 
 it("worker_spawned は、付与した代理サーバごとの上流の tools/list を持つ(ADR 0327 決定5)", async () => {
-  const server = createServer(
+  const url = await upstreamUrl(
     express().use(
       createStatelessMcpRouter(() => {
         const upstream = new McpServer({ name: "blender", version: "1" });
@@ -549,9 +556,7 @@ it("worker_spawned は、付与した代理サーバごとの上流の tools/lis
       }),
     ),
   );
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  onTestFinished(() => void (server.closeAllConnections(), server.close()));
-  const { running, event } = await bootScriptedHarnesses({ blender: { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` } });
+  const { running, event } = await bootScriptedHarnesses({ blender: { url } });
   const task = await running("reaches a proxied server");
 
   expect((await event(task.id, "worker_spawned"))[0].payload.proxied_tools).toEqual({ blender: { tools: expect.stringContaining('"render"') } });
@@ -595,14 +600,12 @@ describe("答えない代理 MCP の上流", () => {
 
   it("上流の tools/list だけを待つ間に人間が止めた task は、記録も process も一時 dir も増やさない(#1973)", async () => {
     const upstream = await silentUpstream();
-    const { t, proc, claude, kinds, released } = await bootScriptedHarnesses({ blender: { url: upstream.url } });
+    const { t, proc, claude, kinds, stopByHuman } = await bootScriptedHarnesses({ blender: { url: upstream.url } });
     const task = queueWork(t, "stopped while listed");
     await t.clock.advance(HOUR);
     await until(() => expect(upstream.waiting).toHaveLength(1));
     expect(claude.leftDirs(task.id)).toHaveLength(1);
-    expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/stop`, { reason: "wrong direction" })).status).toBe(200);
-    await t.clock.advance(SCRIPTED_WATCHDOG.grace);
-    await released();
+    await stopByHuman(task.id);
     const before = await kinds(task.id);
 
     upstream.waiting[0]!.writeHead(500).end();
@@ -619,16 +622,26 @@ describe("起動時の既定の検査", () => {
     ["workspace", { defaultWorkspace: "no-such-workspace" }, /unknown workspace.*no-such-workspace/],
     // ADR 0410 帰結(配備): 既定 agent に `tier:` 行が残れば、pickup の Quarantine でなく盤面の起動が止まる
     ["agent", { registryFiles: { "agents/deckhand.md": agentMd("deckhand", "1.0.0", "tier: frontier\n") } }, /does not accept: tier/],
-  ])("既定の %s が解決できない盤面は、解決できない理由を言って起動を断る", async (_name, options, reason) => {
-    await expect(bootScriptedHarnesses(options)).rejects.toThrow(reason);
+  ])("既定の %s が解決できない盤面は、adapter を作らないまま、解決できない理由を言って起動を断る", async (_name, options, reason) => {
+    const onHarnessesBuilt = vi.fn();
+    await expect(bootScriptedHarnesses({ ...options, onHarnessesBuilt })).rejects.toThrow(reason);
+    expect(onHarnessesBuilt).not.toHaveBeenCalled();
   });
 
   it("registry が読めないだけなら騒いで起動し、registry の止まりが1枚立つ(ADR 0052 決定4)", async () => {
-    const said = vi.spyOn(console, "error").mockImplementation(() => {});
-    onTestFinished(() => said.mockRestore());
+    const said = silenceErrors();
+    const onHarnessesBuilt = vi.fn();
 
-    const { t } = await bootScriptedHarnesses({ registryBroken: true });
+    const { t } = await bootScriptedHarnesses({
+      onHarnessesBuilt,
+      registry: async (workspacesYaml) => {
+        const dir = await makeRegistry({ "workspaces.yaml": workspacesYaml });
+        breakRegistry(dir);
+        return { dir, mode: "purely-local", homeId: TEST_BOARD_HOME };
+      },
+    });
 
+    expect(onHarnessesBuilt).toHaveBeenCalledOnce();
     expect((await questions(t)).map((question) => question.question_quarantine_kind)).toEqual(["registryUnreadable"]);
     expect(said.mock.calls.flat().join("\n")).toContain("the worker's defaults could not be checked at startup; the board is starting anyway");
   });

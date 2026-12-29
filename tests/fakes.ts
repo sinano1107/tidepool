@@ -399,6 +399,9 @@ export class ScriptedHarness implements HarnessAdapter {
   /** `launchForm` に渡されたものを、呼ばれた順に。 */
   readonly launched: Parameters<HarnessSession["launchForm"]>[0][] = [];
 
+  /** 起動の形が名指す台帳の置き場。 */
+  ledgers: ReturnType<HarnessSession["launchForm"]>["ledgers"] = {};
+
   constructor(private readonly harness: Harness, private readonly clock: Clock) {}
 
   /** 検査は「走らせてよい」と答え、session の答えのうち渡したものだけを差し替える。 */
@@ -432,7 +435,7 @@ export class ScriptedHarness implements HarnessAdapter {
           env: { TMPDIR: pickup.sessionDirs[0] },
           cwd: pickup.place.path,
           prompt: opened.prompt.user,
-          ledgers: {},
+          ledgers: this.ledgers,
         };
       },
       readLine: () => undefined,

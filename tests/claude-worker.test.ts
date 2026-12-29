@@ -314,7 +314,7 @@ async function makeWorker(
   onTestFinished(() => recorder.emitExit(0, null));
   // 資源の停止で spawn まで届かなかった pickup の盤面側の一撃(ADR 0274)の呼び出し
   const stops: Array<[string, unknown]> = [];
-  const watchdog = startWatchdog({ db, clock, slot, containers, worker: new ScriptedWorker(clock), resolveWorkspace: undefined, pollNow: () => {}, config: { timeLimits: {}, grace: 0 } });
+  const watchdog = startWatchdog({ db, clock, slot, containers, worker: new ScriptedWorker(clock), pollNow: () => {}, config: { timeLimits: {}, grace: 0 } });
   onTestFinished(watchdog.stop);
   // 既定 agent の `*` は列挙 ping と同梱 ping を撃つ(ADR 0335 決定1)。既定はどちらも空集合を返す偽物で、deny は空のまま
   const enumeration = recordingEnumerator([]);
