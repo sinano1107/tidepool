@@ -129,7 +129,7 @@ it("取り分を立てられないホストでは、worker の pickup も Board 
   // 合成 root が組むのと同じ実の機構を、memory の controller が委譲されていない偽の cgroupfs の上に
   const paths = await fakeCgroupfs("/system.slice/tidepool.service");
   writeFileSync(join(paths.own, "cgroup.controllers"), "cpu pids\n");
-  t = await bootTidepool({ containerRuntime: boardContainerRuntimeFor("linux", paths), hostSkills: enumerateHostSkills });
+  t = await bootTidepool({ containerRuntime: boardContainerRuntimeFor("linux", "home-1", paths), hostSkills: enumerateHostSkills });
 
   expect((await containmentQuestion()).purpose).toContain("memory cgroup controller");
   expect((await api(t.baseUrl, "GET", "/api/skills")).json).toMatchObject({ degraded: true });

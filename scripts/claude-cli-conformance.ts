@@ -76,7 +76,7 @@ import {
 } from "./conformance-plants.js";
 import { plantTidepoolCheckout, readSuiteRun, runSuiteOutside, SUITE_RUN_LIMIT_MS, suiteScript, suiteSubset, workerSessionCall } from "./conformance-suite.js";
 
-const containers = new ProcessContainers(containerRuntimeFor(platform), workerArea([]));
+const containers = new ProcessContainers(containerRuntimeFor(platform, "conformance"), workerArea([]));
 const preflight = containers.preflight();
 if (!preflight.available) {
   console.error(preflight.reason);

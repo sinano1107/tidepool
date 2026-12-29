@@ -102,7 +102,7 @@ if (!onPath) {
   console.error("codex is not on PATH");
   process.exit(1);
 }
-const containers = new ProcessContainers(containerRuntimeFor(platform), workerArea([]));
+const containers = new ProcessContainers(containerRuntimeFor(platform, "conformance"), workerArea([]));
 const preflight = containers.preflight();
 if (!preflight.available) {
   console.error(preflight.reason);

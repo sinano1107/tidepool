@@ -55,7 +55,7 @@ const openStops = () => (["harnessContainment", "harnessContainmentUnobservable"
 const stopAllotment = () => registerAllotmentStop(db, { unit: "board_call", resource: "memory", amount: 1 }, "The probe Board call", now());
 
 it("容器の機構前提の不成立は観測不能と名乗らない(ADR 0537 決定2)", async () => {
-  expect(await composeCommonContainment(() => containerRuntimeFor("darwin").preflight(), async () => NO_ANSWER)()).toEqual({
+  expect(await composeCommonContainment(() => containerRuntimeFor("darwin", "home-1").preflight(), async () => NO_ANSWER)()).toEqual({
     available: false,
     reason: expect.any(String),
   });
