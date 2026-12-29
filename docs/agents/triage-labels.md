@@ -42,10 +42,10 @@ the board's 「優先順位」 (a task's `quality` / `cost` key, ADR 0114) is a 
 The exception is a `/wayfinder` map and its tickets: they carry only `wayfinder:` labels, because they
 hold decisions, not work queued against the gate.
 
-**Current gate: not named yet.** The last one, #5098 (a set of dependent issues run through the board with no human or
-session beside it, then the code consolidation landed and run on the real board, ADR 0527), was passed on 2026-12-29.
-The candidate for the next is #5097. Until the next gate is written on this line, an issue goes on `high` only by the five
-tests below. Write it here first, then relabel the open issues whose label the new meaning changes (ADR 0523).
+**Current gate: #5566** (ADR 0548) — the decision log rebuilt so that a human can read it, and what two objections taught shown to
+work on a later worker, on an isolated board, with the memory and without it. The last gate, #5098, was passed on 2026-12-29.
+The candidate for the next is #5097. When the gate changes, write it on this line first, then relabel the open issues whose
+label the new meaning changes (ADR 0523).
 
 | Label             | Meaning                                                                                                   |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
@@ -54,8 +54,8 @@ tests below. Write it here first, then relabel the open issues whose label the n
 | `priority:low`    | Looked at after the gate. Not in any human queue until then.                                              |
 | (none)            | Forgotten. The sweep picks these first and labels them.                                                   |
 
-An issue goes on `high` in either of two ways (ADR 0523). The first is by name: it is one of the issues
-#5098 lists (the unattended run or the consolidation), or a spec or ticket written for one of them. The second is one of the five
+An issue goes on `high` in either of two ways (ADR 0523, ADR 0548). The first is by name: it is one of the issues
+#5566 lists, or a spec or ticket written for one of them, within the scope #5566 gives it. The second is one of the five
 remaining tests of ADR 0474. Each asks what is lost, or what stops, while implementation is delegated to the board:
 
 1. **Fixing it needs a backfill or a reinterpretation of rows or registrations the board has already accumulated.**
@@ -76,7 +76,7 @@ A suspicion goes on `high` when it would meet a test if true. Its first step is 
 comes down (or closes) when the measurement says otherwise. A defect that only fires through an operation the
 human running the gate has chosen not to perform does not go on `high`. The list of those operations is the
 human's and is not kept here. A ticket split from a spec that is `high` by a test does not inherit its priority: test each
-ticket. That spec stays on `high` only while one of its tickets does. Tickets of an issue #5098 lists are all `high`, because
+ticket. That spec stays on `high` only while one of its tickets does. Tickets of an issue #5566 lists are all `high`, because
 the gate needs every one of them. No sub-ranking inside `high`: take the
 oldest `high` with no open blocker.
 

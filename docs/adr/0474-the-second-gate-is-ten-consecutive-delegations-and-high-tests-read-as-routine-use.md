@@ -1,5 +1,7 @@
 # 2つ目の門は委任の連続10件で、high のテストは常用で読む
 
+**Status 追記: 決定5 で後に置いたベンチマークのうち、異議から記憶への1周に要る短い列だけが、4つ目の門 #5566 に入る([ADR 0548](0548-the-fourth-gate-is-the-rebuilt-decision-log-and-one-objection-to-memory-loop-shown-on-an-isolated-board-with-and-without-the-memory.md) 決定2、2026-12-29)。**
+
 **Status 追記: この門(#4463)は 2026-12-23 に通過した。次の門は #5098 で、決定2 のテストは4番を除く5つが残り、候補の issue・spec・ticket も `high` になる([ADR 0523](0523-the-third-gate-is-the-code-consolidation-landed-and-run-on-the-real-board-and-only-labels-whose-meaning-changed-are-reread.md) 決定1・3、2026-12-24)。**
 
 **Status 追記: 門 #4463 への blocked-by の edge はやめ、`priority:high` の label だけが門の blocker の一覧になる([ADR 0496](0496-the-gate-issue-carries-no-blocked-by-edges-and-the-priority-high-label-alone-is-its-blocker-list.md)、#4590)。**

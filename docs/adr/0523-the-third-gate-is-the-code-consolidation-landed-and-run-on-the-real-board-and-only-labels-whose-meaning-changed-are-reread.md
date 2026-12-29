@@ -1,5 +1,7 @@
 # 3つ目の門はコードの整理の着地と実機の確認で、付け直すのは意味が変わった priority だけ
 
+**Status 追記: この門(#5098)は 2026-12-29 に通過した。次の門は #5566 で、決定5 が次の候補とした ADR の整理(#5097)は、その次の候補に下がる。決定3 の5つのテストと決定4 はそのまま残る([ADR 0548](0548-the-fourth-gate-is-the-rebuilt-decision-log-and-one-objection-to-memory-loop-shown-on-an-isolated-board-with-and-without-the-memory.md) 決定1・5・6、2026-12-29)。**
+
 **Status 追記: 決定1 の条件に、依存のある issue をまとめて積み、人間も session も触らずに全部が無人で merge まで届くことが加わり、最初に満たす。決定3 の名指しに、その条件に要る issue が加わる([ADR 0527](0527-the-third-gate-first-runs-dependent-issues-overnight-with-no-session-beside-the-board.md) 決定1・2、2026-12-25)。**
 
 2026-12-24 の grilling で決定(門の issue は #5098)。門 #4463(委任の連続10件、ADR 0474)は 2026-12-23 に通過した。この時点で
