@@ -650,8 +650,8 @@ const UNCONFIRMED_SUBAGENTS = `The board cannot confirm that this session's suba
 
 /** 走っている subagent の節(ADR 0452 決定3)。台帳はどの Harness の session も持つ。`worker_spawned` の
  *  記録の無い session は worker を起こしていないので数えない。台帳の読み口の無い盤面は数えられないので回収する(容器の無い盤面と同じ)。
- *  数えられなかった Claude の台帳は、待っても開かないので門を通らない出口(escalate、解き手は hand_conflict_to_human)を名指す。Codex の子は、`list_agents` を呼び直せば確かめられる
- *  (ADR 0547 決定4)。 */
+ *  数えられなかった Claude の台帳は、待っても開かないので門を通らない出口(escalate、解き手は hand_conflict_to_human)を名指す(ADR 0452 決定4
+ *  とその Status 追記、#5541)。Codex の子は、`list_agents` を呼び直せば確かめられる(ADR 0547 決定4)。 */
 function runningSubagents(deps: McpDeps, task: Task, sessionId: number, harness: Harness | undefined): string[] {
   if (!harness) return [];
   const count = deps.subagentLedgers?.[harness];

@@ -40,6 +40,7 @@ import {
   submoduleSource,
   WORK_COMPLETION,
 } from "./harness.js";
+import { conflictedResolver, resolveConflict } from "./resolver-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0482 決定6 / ADR 0492 決定3: 解き手(根の書く先 `task/<root>` に保護ブランチを merge する子)の完了の門と差分
@@ -499,6 +500,36 @@ it("託された途中の merge のままの回答は、印の残る path を名
   expect(git(ws.path, "show", `${target}:conflict.txt`)).toBe("the human's decision");
   expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBeUndefined();
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
+});
+
+it.each<[string, (checkout: string) => void, string]>([
+  ["片側が改名した file の `<ラベル>:<path>` の印", () => {}, "<<<<<<< HEAD:renamed.txt"],
+  ["`git checkout --conflict` で打ち直した ours / theirs の印", (checkout) => git(checkout, "checkout", "--quiet", "--conflict=diff3", "renamed.txt"), "<<<<<<< ours"],
+])("託された merge に%sが残っていれば、そのままの回答は作業台にある path を名指して拒まれる", async (_, remake, marker) => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace("resolver-handoff-marker-labels");
+  const body = (line: string) => `${line}\n1\n2\n3\n4\n5\n6\n7\n8\n9\n`;
+  const raised = conflictedResolver(db, ws, NOW, {
+    base: { "original.txt": body("base") },
+    ours: { "original.txt": undefined, "renamed.txt": body("ours") },
+    theirs: { "original.txt": body("theirs") },
+  });
+  const resolver = pickupTask(db, raised, "deckhand", NOW)!;
+  const place = await prepareAtPickup(db, ws, resolver);
+  remake(place.path);
+  resolveConflict(place);
+  const base = await tempDir("tidepool-workbenches-");
+  const question = prepareConflictHandoff(db, resolver, place, base, "A human chooses the line.", NOW)(EXECUTOR, NOW);
+  const workbench = workbenchPath(base, { task: raised.parent_id! }, `task/${resolver.id}`);
+  expect(readFileSync(join(workbench, "renamed.txt"), "utf8")).toContain(marker);
+
+  await expect(submitAnswer({ db, landing: unusedLanding, workspace: ws, workspacesDir: base, pollNow: () => {} }, question, ["take in"], undefined, () => NOW, "webui")).rejects.toThrow(
+    /conflict markers.*\n- renamed\.txt$/s,
+  );
+  expect(getTask(db, question.id)?.status).toBe("todo");
 });
 
 // ADR 0482 の Status 追記(#5541)
