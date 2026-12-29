@@ -351,7 +351,8 @@ function createEntry(
     throw new DomainError(`only a human can write an approved ${fields.kind}; others write a candidate`);
   }
   // 人間の Behavior は任意で、Exemplar は必ず出所の Episode を持つ(ADR 0153 決定1・3)
-  const mayCiteSource = (fields.kind === "behavior" && fields.author.activity === "human") || fields.kind === "exemplar";
+  // 修正値つき承認の Knowledge は candidate の出所も種別と揃えて継ぐ(ADR 0449 決定2)
+  const mayCiteSource = (fields.kind === "behavior" && fields.author.activity === "human") || fields.kind === "exemplar" || (fields.kind === "knowledge" && amends !== undefined);
   const ownSource = fields.kind === "definition" || fields.author.activity === "human";
   const { source, writerTask, resolveCommitCitation, ...body } = fields;
   if (ownSource && !mayCiteSource && source !== undefined) throw new DomainError("a definition or a human-written knowledge entry has no source: it is the writer's own declaration");
@@ -626,6 +627,10 @@ export function recordKnowledge(
   );
 }
 
+function requireOneLine(definition: string): void {
+  if (/[\r\n]/.test(definition)) throw new DomainError("a definition must be one line");
+}
+
 /** 枝の定義(spec #600 A): その枝の下に何を保存するかの1行。出所は持たない(自身の作成 event)。ADR 0449 決定1: 人間の書き込みは
  *  書いた瞬間に approved、AI の書き込みは candidate で始まり、承認前は書き手の親の部分木の視界にだけ入る。一意性は状態ごと —— 同じ枝・
  *  同じスコープに生きた approved は1つ(人間の改訂は `supersedes` に旧定義を含める)、生きた candidate も1つ。candidate は approved と
@@ -642,7 +647,7 @@ export function defineMemoryBranch(
   writer?: string,
   invalidates: Invalidates = writeTerms(input.author).invalidates,
 ): { entry_id: number; event_id: number } {
-  if (/[\r\n]/.test(input.text)) throw new DomainError("a definition must be one line");
+  requireOneLine(input.text);
   const { supersedes, ...rest } = input;
   const fields = { ...rest, path: checkedPath(rest.path) };
   const { state } = writeTerms(fields.author);
@@ -690,7 +695,7 @@ export function defineMemoryBranch(
 
 /** meta-review の `define_memory`(ADR 0161 追記7): defineMemoryBranch に覆いの門を掛ける。Definition は宛先を持たないので
  *  門は scope だけを見る —— 別 path の定義を置き換えない線は foldMemoryEntries が両方の面に持つ(ADR 0177 決定6)。人間の面は
- *  defineMemoryBranch を直接呼ぶ。 */
+ *  defineMemoryBranch を直接呼ぶ。新しい本文なので、書くのと同じ transaction で承認の提案 question を立てる(ADR 0449 決定6)。 */
 export function defineMemoryByMetaReview(
   db: Db,
   declarations: Declarations,
@@ -698,10 +703,14 @@ export function defineMemoryByMetaReview(
   origin: EventOrigin,
   at: Date,
   writer: string,
-): { entry_id: number; event_id: number } {
+): { entry_id: number; event_id: number; question_id: string } {
   requireNamed(db, writer, [{ branch: checkedPath(input.path), scope: input.scope }]);
   requireCovers(db, writer, { scope: input.scope, addressee: null }, (input.supersedes ?? []).map((id) => requireLive(db, id, undefined, "approved")));
-  return defineMemoryBranch(db, declarations, input, origin, at, writer);
+  return db.transaction(() => {
+    const written = defineMemoryBranch(db, declarations, input, origin, at, writer);
+    const rationale = "Drafted with define_memory: the definition takes effect only when you approve it.";
+    return { ...written, ...raiseProposal(db, writer, approvalOf(db, declarations, requireEntry(db, written.entry_id)), rationale, input.author.name, at) };
+  })();
 }
 
 /** 既にある後継への畳み(ADR 0162 決定1・2): replaces(1つ以上、approved も candidate も)を successor_id の superseded にする。
@@ -788,7 +797,7 @@ export function foldMemory(
   },
   origin: EventOrigin,
   at: Date,
-): { entry_id: number; event_ids: number[]; event_id: number } {
+): { entry_id: number; event_ids: number[]; event_id: number; question_id?: string } {
   const { declarations } = deps;
   const { replaces, successor_id, author, ...draft } = input;
   if ((successor_id === undefined) === Object.values(draft).every((value) => value === undefined)) {
@@ -802,11 +811,12 @@ export function foldMemory(
       if (scope === undefined || path === undefined || title === undefined || text === undefined || based_on_decision === undefined) {
         throw new DomainError("a new knowledge entry needs scope, path, title, text and based_on_decision");
       }
-      // ADR 0449 決定6・7: 新しい後継は candidate で、replaces は承認まで生きたまま(後継の作成 event が置き換えを持つ)
+      // ADR 0449 決定6・7: 新しい後継は candidate で、replaces は承認まで生きたまま(後継の作成 event が置き換えを持つ)—— その承認の提案 question を立てる
       const source = { event_id: requireDecision(db, based_on_decision, metaReviewId) };
-      const successor = recordKnowledge(db, deps, { scope, path, title, text, author, source, supersedes: replaces }, origin, at).entry_id;
-      requireCovers(db, metaReviewId, requireEntry(db, successor), replaced);
-      return { entry_id: successor, event_ids: [] };
+      const successor = requireEntry(db, recordKnowledge(db, deps, { scope, path, title, text, author, source, supersedes: replaces }, origin, at).entry_id);
+      requireCovers(db, metaReviewId, successor, replaced);
+      const { line } = getEvent(db, based_on_decision)!.payload as Extract<EventPayload, { kind: "decision_logged" }>;
+      return { entry_id: successor.id, event_ids: [], ...raiseProposal(db, metaReviewId, approvalOf(db, declarations, successor), line, author.name, at) };
     }
     requireCovers(db, metaReviewId, requireEntry(db, successor_id), replaced);
     return foldMemoryEntries(db, declarations, { replaces, successor_id, author }, origin, at);
@@ -821,7 +831,8 @@ type Actor = MemoryEntryFields["author"];
  *  自身の宣言なら複製も自身の宣言(ADR 0162 追記)。移した者は両方の event の activity に載る。移される Definition の置き場に、
  *  一緒に移されない生きた Definition があれば衝突 —— エントリ1件の移動(merge が undefined)は畳むよう促して拒む。枝ごとの移動は
  *  merge なら衝突する各 Definition を置き場の定義の `superseded` にし(複製は作らない)、merge が無ければ衝突の組をすべて名指して
- *  拒み、merge で衝突が無くても拒む(ADR 0177 決定1〜3)。1 transaction。 */
+ *  拒み、merge で衝突が無くても拒む(ADR 0177 決定1〜3)。questionId は提案の承認が適用する移動の印(meta-review の産物、ADR 0151 決定3)。
+ *  1 transaction。 */
 function moveEntries(
   db: Db,
   declarations: Declarations,
@@ -830,7 +841,10 @@ function moveEntries(
   origin: EventOrigin,
   at: Date,
   merge?: boolean,
+  questionId?: string,
 ) {
+  const question = questionId === undefined ? {} : { question_id: questionId };
+  const by = questionId === undefined ? { activity: mover.activity } : { question_id: questionId };
   const moving = new Set(moves.map(({ old }) => old.id));
   return db.transaction(() => {
     const since = memoryWatermark(db);
@@ -843,6 +857,8 @@ function moveEntries(
       const defined = liveDefinitions(db, sight, { scope, ...stampedRecord(db, declarations, scope, kept ?? old) }, path, old.state).find((id) => !moving.has(id));
       if (defined === undefined) continue;
       if (merge === undefined) throw new DomainError(`branch ${path} is already defined in that scope by entry ${defined}: fold the two definitions into one instead of moving`);
+      // 衝突は同じ状態どうし(liveDefinitions)—— candidate は candidate の後継になれない
+      if (merge && old.state === "candidate") throw new DomainError(`definitions ${old.id} and ${defined} at ${path} are both unapproved, so neither can replace the other: invalidate one of them first`);
       into.set(old.id, defined);
       collisions.push(`definition ${old.id} onto definition ${defined} at ${path} in scope ${scope ?? "whole board"}`);
     }
@@ -851,15 +867,15 @@ function moveEntries(
     }
     if (merge && collisions.length === 0) throw new DomainError("merge: true, but no moved definition lands on a path already defined in its scope: move without merge");
     const folded = [...into].map(([entry_id, successor_id]) => {
-      invalidateMemoryEntry(db, { entry_id, reason: "superseded", successor_id }, mover.name, origin, at, { activity: mover.activity });
+      invalidateMemoryEntry(db, { entry_id, reason: "superseded", successor_id }, mover.name, origin, at, by);
       return { entry_id, successor_id };
     });
     const moved = moves
       .filter(({ old }) => !into.has(old.id))
       .map(({ old: row, scope, path, kept }) => {
         const old = rowToEntry(row);
-        const copy = copyBody(db, declarations, old, { scope, path }, kept ?? row, mover, origin, at, old.version === null ? {} : { version: old.version });
-        invalidateMemoryEntry(db, { entry_id: old.id, reason: "path_moved", successor_id: copy }, mover.name, origin, at, { activity: mover.activity });
+        const copy = copyBody(db, declarations, old, { scope, path }, kept ?? row, mover, origin, at, { ...question, ...(old.version === null ? {} : { version: old.version }) });
+        invalidateMemoryEntry(db, { entry_id: old.id, reason: "path_moved", successor_id: copy }, mover.name, origin, at, by);
         return { entry_id: old.id, successor_id: copy };
       });
     requireOneTree(db, declarations, since);
@@ -894,7 +910,7 @@ function copyBody(
   actor: Actor,
   origin: EventOrigin,
   at: Date,
-  mark: { version?: number; restored_from?: number },
+  mark: { version?: number; restored_from?: number; question_id?: string },
 ): number {
   const { id: _id, version: _version, source: _source, declared_repo: _repo, declared_commit: _commit, ...body } = old;
   const entry = { ...body, ...place, ...stampedRecord(db, declarations, place.scope, kept), source: inheritableSource(old) ?? null };
@@ -1020,8 +1036,8 @@ function branchRows(db: Db, { scope, path, to_scope }: { scope: string | null; p
   return scope === null && to_scope === null && own.length > 0 ? under : own;
 }
 
-/** meta-review の `move_memory`(ADR 0176 決定1〜4): 4種別の approved / candidate を同じ scope の中で直接移せ、scope を跨ぐのは
- *  盤面全体へ広げる向きだけ(requireWidening)。書き手は継ぎ、移した meta-review は activity に載るので自身の移動は次の周期の
+/** meta-review の `move_memory`(ADR 0176 決定1〜4): 4種別の approved / candidate を同じ scope の中で直接移せる。盤面全体へ広げる移動は
+ *  提案の op move が持つ(requireSameScope、ADR 0449 決定6)。書き手は継ぎ、移した meta-review は activity に載るので自身の移動は次の周期の
  *  材料にならない(ADR 0151)。人間の面は moveMemory を直接呼ぶ。記憶の修理子も同じ関数で、門は対象で切り替わる(entryReach、ADR 0281)が、
  *  修理子は逆操作を除き scope を変えない(requireRepairKeepsScope、ADR 0285 決定2)。 */
 export function moveMemoryByMetaReview(
@@ -1042,20 +1058,17 @@ export function moveMemoryByMetaReview(
           .flatMap((w) => w.moved.map((id) => requireEntry(db, id)))
           .some((prev) => prev.scope === input.scope && prev.path === checkedPath(input.path) && movedTail(db, prev.id).id === old.id);
       if (!back) {
-        // ADR 0435 決定1: 別の登録の記録は meta-review が動かさない —— 盤面全体へ広げればどの workspace にも届く(移すのは人間の扉、#3958)
-        if (!declaredSight(declarations).counted(old)) {
-          throw new DomainError(`memory entry ${old.id} was written under an earlier registration of workspace ${old.scope} (its record does not match the current declaration): a meta-review does not move it`);
-        }
-        requireWidening(db, writer, [old], old.scope, input.scope);
+        requireCurrentRegistration(declarations, old);
+        requireSameScope(db, writer, old.scope, input.scope);
       }
       return moveMemory(db, declarations, input, origin, at);
     })(),
   );
 }
 
-/** meta-review の `move_memory_branch`(ADR 0176 決定1・5 / ADR 0177 決定5): 移す行すべて(盤面全体 → 盤面全体で運ぶ workspace の行も)
- *  に scope の門を掛けてから、人間の面と同じ本体で移す。1件でも門に掛かれば何も書かない —— 枝を自分で割らない。記憶の修理子も同じ関数で、
- *  枝は射程(requireBranchReach)に入っていなければ拒む(ADR 0281)。 */
+/** meta-review の `move_memory_branch`(ADR 0176 決定1 / ADR 0177 決定5): scope の門(requireSameScope)を掛けてから、人間の面と同じ本体で
+ *  移す。盤面全体へ広げる枝ごとの移動は提案の op move が持つ(ADR 0449 決定6)。記憶の修理子も同じ関数で、枝は射程(requireBranchReach)に
+ *  入っていなければ拒む(ADR 0281)。 */
 export function moveMemoryBranchByMetaReview(
   db: Db,
   declarations: Declarations,
@@ -1067,15 +1080,22 @@ export function moveMemoryBranchByMetaReview(
   return withWriteRecord(db, { taskId: writer, agent: input.mover.name }, at, () =>
     db.transaction(() => {
       requireBranchReach(db, writer, input.scope, checkedPath(input.path));
-      requireWidening(db, writer, movedBranchRows(db, declarations, { ...input, path: checkedPath(input.path) }), input.scope, input.to_scope);
+      requireSameScope(db, writer, input.scope, input.to_scope);
       return moveMemoryBranch(db, declarations, input, origin, at);
     })(),
   );
 }
 
-/** meta-review の scope の門(ADR 0176 決定2〜5): 行き先の scope は移動元と同じか盤面全体だけ。scope が変わるなら、approved の
- *  Behavior / Exemplar と open な提案 question が名指すエントリ(既存の後継も数える)を1件でも含めば全体を拒み、すべて名指す。 */
-function requireWidening(db: Db, writer: string, rows: EntryRow[], from: string | null, to: string | null): void {
+/** 別の登録の記録は meta-review が動かさない(ADR 0435 決定1)—— 盤面全体へ広げればどの workspace にも届く(移すのは人間の扉、#3958)。 */
+function requireCurrentRegistration(declarations: Declarations, row: EntryRow): void {
+  if (!declaredSight(declarations).counted(row)) {
+    throw new DomainError(`memory entry ${row.id} was written under an earlier registration of workspace ${row.scope} (its record does not match the current declaration): a meta-review does not move it`);
+  }
+}
+
+/** meta-review の直接の移動の scope の門: 同じ scope の中だけ。盤面全体へ広げる移動は人間が承認した範囲の外へ同じ文を届けるので提案へ
+ *  (ADR 0449 決定6)、狭める・workspace を跨ぐ移動は人間の操作(ADR 0176 決定2)。 */
+function requireSameScope(db: Db, writer: string, from: string | null, to: string | null): void {
   requireRepairKeepsScope(db, writer, from, to, `moving from ${scopeText(from)} to ${scopeText(to)}`);
   if (to === from) return;
   if (to !== null) {
@@ -1083,6 +1103,12 @@ function requireWidening(db: Db, writer: string, rows: EntryRow[], from: string 
       `a meta-review moves entries in scope ${from ?? "whole board"} only within it or to the whole board: narrowing to a workspace or moving between workspaces is the human's`,
     );
   }
+  throw new DomainError(`widening from ${scopeText(from)} to the whole board takes the human's approval: propose it with propose_memory_change op move`);
+}
+
+/** 広げる移動を提案できる行の門(ADR 0176 決定3〜5): approved の Behavior / Exemplar と open な提案 question が名指すエントリ(既存の後継も
+ *  数える)を1件でも含めば全体を拒み、すべて名指す。 */
+function requireWidenable(db: Db, rows: EntryRow[]): void {
   const blocked = rows.flatMap((row) => {
     const questions = openProposalsPinning(db, row.id, true);
     if (questions.length > 0) return [`memory entry ${row.id} (named by open proposal question ${questions.join(", ")})`];
@@ -1095,7 +1121,7 @@ function requireWidening(db: Db, writer: string, rows: EntryRow[], from: string 
 }
 
 /** 記憶の修理子の書き込みは対象の scope に留まる(ADR 0285 決定2): memory_repair の書き手なら、scope を変える移動・畳み・supersedes
- *  を、盤面全体へ広げる向きも含めて拒む。requireWidening / requireCovers が meta-review の規則より先に見るので、修理子はそちらの拒否文に届かない。
+ *  を、盤面全体へ広げる向きも含めて拒む。requireSameScope / requireCovers が meta-review の規則より先に見るので、修理子はそちらの拒否文に届かない。
  *  修理子でない書き手(meta-review)は門を持たない。 */
 function requireRepairKeepsScope(db: Db, writer: string, from: string | null, to: string | null, act: string): void {
   if (from !== to && getTask(db, writer)?.type === "memory_repair") {
@@ -1639,11 +1665,16 @@ function openProposalsPinning(db: Db, entryId: number, successors: boolean): str
     .map(({ id }) => id);
 }
 
-/** 提案が pin した entry の id: 名指す entry(candidate・invalidate の target・既存の後継 —— 後継は successors のときだけ)と replaces。 */
-function pinnedIds(proposal: MemoryProposal, successors: boolean): number[] {
-  const named = "candidate_id" in proposal ? proposal.candidate_id : proposal.op === "invalidate" ? proposal.target.id : successors ? proposal.successor.id : undefined;
-  return [...(named === undefined ? [] : [named]), ...proposal.replaces.map(({ id }) => id)];
+/** 提案が名指す entry の id(candidate・invalidate の target・移すエントリ・既存の後継 —— 後継は successors のときだけ)。 */
+function namedIds(proposal: MemoryProposal, successors: boolean): number[] {
+  if ("candidate_id" in proposal) return [proposal.candidate_id];
+  if (proposal.op === "invalidate") return [proposal.target.id];
+  if (proposal.op === "move") return proposal.moves.map(({ id }) => id);
+  return successors ? [proposal.successor.id] : [];
 }
+
+/** 提案が pin した entry の id: 名指す entry(namedIds)と replaces。 */
+const pinnedIds = (proposal: MemoryProposal, successors: boolean): number[] => [...namedIds(proposal, successors), ...proposal.replaces.map(({ id }) => id)];
 
 /** 提案 question の移動の注釈(ADR 0162 決定6): 移された pin ごとに旧 id と末尾の id・path・scope。pin と detail は見せた時点の
  *  まま焼いてあるので、今の置き場は読むときにここで引く(承認 question の `approval` 注釈と同じ位置、issue #757)。 */
@@ -1655,35 +1686,54 @@ export function movedPins(db: Db, proposal: QuestionProposal<TierRef> | null): A
   });
 }
 
-/** pin 検査(ADR 0120 決定4): candidate が未無効化の Behavior / Exemplar candidate(invalidate op は target、既存の後継の
+/** pin 検査(ADR 0120 決定4): candidate が未無効化の candidate(4種別のどれでも —— ADR 0449 決定4。invalidate op は target、既存の後継の
  *  consolidate は後継の版が一致し未無効化)で、replaces の版が現在と一致し未無効化。各 pin は `path_moved` の鎖の末尾で
  *  照合し(ADR 0162 決定6)、返した末尾(名指す entry と replaces の id)へ適用する。
- *  approve も reject も、見せた状態に対してだけ適用する。 */
-function assertProposalFresh(db: Db, proposal: MemoryProposal): { named: EntryRow; replaced: number[] } {
-  const unchanged = (row: EntryRow, version: number | null) => row.version === version && row.invalidation_reason === null;
-  const pinned = "candidate_id" in proposal ? undefined : proposal.op === "invalidate" ? proposal.target : proposal.successor;
-  const named = movedTail(db, "candidate_id" in proposal ? proposal.candidate_id : pinned!.id);
-  const replaced = proposal.replaces.map(({ id, version }) => ({ row: movedTail(db, id), version }));
-  const fresh =
-    (pinned
-      ? unchanged(named, pinned.version)
-      : (named.kind === "behavior" || named.kind === "exemplar") && named.state === "candidate" && named.invalidation_reason === null) &&
-    replaced.every(({ row, version }) => unchanged(row, version));
-  if (!fresh) throw new DomainError("this proposal is stale: a memory entry it names changed since it was proposed");
-  return { named, replaced: replaced.map(({ row }) => row.id) };
+ *  approve も reject も、見せた状態に対してだけ適用する。op move の named は moves と同じ順、それ以外は1件。 */
+function assertProposalFresh(db: Db, proposal: MemoryProposal): { named: [EntryRow, ...EntryRow[]]; replaced: number[] } {
+  const pin = ({ id, version }: { id: number; version: number | null }) => ({ row: movedTail(db, id), version });
+  // candidate は版を持たない —— version null の一致が「まだ candidate」を言う
+  const named = (
+    "candidate_id" in proposal ? [{ id: proposal.candidate_id, version: null }] : proposal.op === "invalidate" ? [proposal.target] : proposal.op === "move" ? proposal.moves : [proposal.successor]
+  ).map(pin);
+  const replaced = proposal.replaces.map(pin);
+  if ([...named, ...replaced].some(({ row, version }) => row.version !== version || row.invalidation_reason !== null)) {
+    throw new DomainError("this proposal is stale: a memory entry it names changed since it was proposed");
+  }
+  return { named: named.map(({ row }) => row) as [EntryRow, ...EntryRow[]], replaced: replaced.map(({ row }) => row.id) };
+}
+
+/** candidate の承認が無効化する旧エントリ(ADR 0449 決定7)。Behavior / Exemplar の置き換えは提案の replaces が持つので空。AI の Knowledge /
+ *  Definition は、作成 event が持つ置き換えの今の生きた行と、Definition なら今その枝に並ぶ approved の定義 —— candidate より後に来たもの
+ *  (人間の定義・復元・移動)も数えるので、承認の後も枝の approved の定義は1つ。書き込みの時に掛からなかった置き換えの門をここで掛ける。
+ *  一木の門は掛けない —— candidate も置いた時に見ていて、その時に外した組(承認で置き換える定義)はこの承認が消す。 */
+function approvalReplaces(db: Db, declarations: Declarations, candidate: EntryRow): EntryRow[] {
+  if (candidate.kind === "behavior" || candidate.kind === "exemplar") return [];
+  const sight = declaredSight(declarations);
+  const beside = candidate.kind === "definition" ? liveDefinitions(db, sight, candidate, candidate.path, "approved") : [];
+  const rows = [...new Set([...pendingTails(db, bodyOrigins(db), restoredAs(db), candidate.id), ...beside])]
+    .map((id) => requireEntry(db, id))
+    .filter((row) => row.invalidation_reason === null);
+  for (const row of rows) {
+    requireSupersedable(sight, row);
+    requireReplaceable(row, candidate);
+  }
+  return rows;
 }
 
 function markApproved(db: Db, id: number, version: number): void {
   db.prepare("UPDATE memory_entries SET state = 'approved', version = ? WHERE id = ?").run(version, id);
 }
 
-/** Behavior / Exemplar 承認の export(spec #615 A / issue #620): pin 検査(assertProposalFresh)→ memory_entry_approved(版 = この event の id)→ replaces を candidate を後継とする superseded で
+/** 記憶の承認の export(spec #615 A / issue #620 / ADR 0449 決定4): pin 検査(assertProposalFresh)→ memory_entry_approved(版 = この event の id)→ replaces を candidate を後継とする superseded で
  *  無効化、を1 transaction。承認は人間の回答なので人間名義。返り値は memory_entry_approved の event id。
  *  invalidate op(issue #621)は target を理由コードで後継なしに無効化し、その memory_entry_invalidated の event id を返す。
  *  既存の後継の consolidate(ADR 0160 決定2)は replaces をその後継の superseded にし、後継の id を返す。
  *  修正値つき(ADR 0152 決定2・4)は candidate を approved にせず、人間名義の approved エントリ(欠けた欄は candidate の値)を作って
  *  candidate と replaces をそれの superseded にし、新エントリの id を返す。pin の照合は元の前提のまま。出所は recordBehavior の
- *  編集と同じ規則で candidate から継ぐ(`amends`)。 */
+ *  編集と同じ規則で candidate から継ぐ(`amends`)。AI の Knowledge / Definition は、今の承認が無効化するもの(approvalReplaces)に question が
+ *  見せていないものがあれば拒む —— 人間が承認したのは見せた置き換えだけ。
+ *  move op(ADR 0449 決定6)は見せたエントリを盤面全体へ移し、最初の複製の id を返す。 */
 export function approveMemoryProposal(
   db: Db,
   declarations: Declarations,
@@ -1695,21 +1745,36 @@ export function approveMemoryProposal(
 ): number {
   const mark = { question_id: questionId };
   return db.transaction(() => {
-    const { named, replaced } = assertProposalFresh(db, proposal);
+    const { named: rows, replaced } = assertProposalFresh(db, proposal);
+    const [named] = rows;
     const supersede = (ids: number[], successor_id: number) => {
       for (const id of ids) invalidateMemoryEntry(db, { entry_id: id, reason: "superseded", successor_id }, HUMAN_ACTOR_ID, origin, at, mark);
     };
     if (!("candidate_id" in proposal)) {
       // 文言を承認しないので修正値を持たない(ADR 0152 決定2 / ADR 0160)—— 扉の外から呼ばれても黙って捨てず断る
       if (amendment) throw new DomainError("a proposal without a candidate takes no amendment: approve or reject it as proposed");
+      if (proposal.op === "move") {
+        // 移すのは question が見せたエントリだけ —— 提案の後に枝に入ったエントリは workspace に残る
+        const moves = proposal.moves.map(({ path }, i) => ({ old: rows[i]!, scope: null, path }));
+        const { moved, folded } = moveEntries(db, declarations, moves, HUMAN_AUTHOR, origin, at, proposal.merge, questionId);
+        return [...moved, ...folded][0]!.successor_id;
+      }
       if (proposal.op === "invalidate") return invalidateMemoryEntry(db, { entry_id: named.id, reason: proposal.reason }, HUMAN_ACTOR_ID, origin, at, mark);
       supersede(replaced, named.id);
       return named.id;
     }
+    const unseen = approvalReplaces(db, declarations, named).filter((row) => !replaced.includes(row.id));
+    if (unseen.length > 0) {
+      throw new DomainError(
+        `approving entry ${named.id} would replace ${unseen.map((row) => `#${row.id}`).join(", ")}, which this question does not show: reject it, or defer it so it can be proposed again with what it replaces now`,
+      );
+    }
     if (amendment) {
       const { addressee = named.addressee, title = named.title, text, annotations, ...original } = amendment;
       let entry_id: number;
-      if (named.kind === "exemplar") {
+      if (named.kind === "knowledge" || named.kind === "definition") {
+        entry_id = amendKnowledgeOrDefinition(db, declarations, named, amendment, origin, at, mark);
+      } else if (named.kind === "exemplar") {
         // text は注釈の英語 text の連結で、英語の title の原文は持たない(ADR 0153 決定1)—— 黙って捨てず断る
         if (text !== undefined || Object.keys(original).length > 0) throw new DomainError("an exemplar amendment takes title, addressee and annotations: its text is derived from the annotations");
         const fields = { scope: named.scope, path: named.path, title, addressee, author: HUMAN_AUTHOR, annotations: annotations ?? rowToEntry(named).annotations };
@@ -1735,10 +1800,26 @@ export function approveMemoryProposal(
   })();
 }
 
+/** 修正値つき承認の人間名義の Knowledge / Definition: candidate と同じ置き場に、出所と種別を継いで書く。同じ path・scope の書き込みなので
+ *  一木の門は candidate を置いた時の答えのまま。返り値は新エントリの id で、無効化は呼び手が持つ。 */
+function amendKnowledgeOrDefinition(db: Db, declarations: Declarations, named: EntryRow, amendment: MemoryAmendment, origin: EventOrigin, at: Date, mark: { question_id: string }): number {
+  const { addressee, annotations, title, text = named.text, ...original } = amendment;
+  if (annotations !== undefined || addressee != null) throw new DomainError(`a ${named.kind} amendment takes no annotations and no addressee: the entry reaches every agent`);
+  const place = { workspace: named.scope, path: named.path, text };
+  const definition = named.kind === "definition";
+  if (definition) {
+    if (title !== undefined || original.original_title !== undefined) throw new DomainError("a definition amendment takes text and its original, not a title: it is one line");
+    requireOneLine(text);
+  }
+  const input = humanEntryInput(db, definition ? { ...place, ...original } : { ...place, ...original, title: title ?? named.title });
+  const fields = { ...input, original: inheritedOriginal(input.original, []), title: definition ? text : (title ?? named.title), kind: named.kind, state: "approved" as const, addressee: null };
+  return createEntry(db, declarations, { ...fields, source: definition ? undefined : inheritableSource(rowToEntry(named)) }, origin, at, mark, named);
+}
+
 /** 提案の reject(spec #615 F): 同じ pin 検査の後、candidate を持つ approve / consolidate は candidate だけを `rejected` で無効化し
- *  (consolidate の replaces は残る)、invalidate と既存の後継の consolidate は何もしない。必須の comment の門は回答の側(`needsComment`、ADR 0179 決定4)。 */
+ *  (承認で置き換えるはずだった replaces は残る)、invalidate・move と既存の後継の consolidate は何もしない。必須の comment の門は回答の側(`needsComment`、ADR 0179 決定4)。 */
 export function rejectMemoryProposal(db: Db, proposal: MemoryProposal, questionId: string, origin: EventOrigin, at: Date): void {
-  const { named } = assertProposalFresh(db, proposal);
+  const { named: [named] } = assertProposalFresh(db, proposal);
   if ("candidate_id" in proposal) invalidateMemoryEntry(db, { entry_id: named.id, reason: "rejected" }, HUMAN_ACTOR_ID, origin, at, { question_id: questionId });
 }
 
@@ -1760,6 +1841,7 @@ const PROPOSAL_FIELDS = {
   approve: ["candidate_id"],
   consolidate: ["text", "successor_id", "candidate_id", "replaces", "based_on_decision"],
   invalidate: ["target_id", "reason"],
+  move: ["move"],
 } as const;
 
 /** 提案 question の detail の Exemplar の本文(issue #954): 注釈と、worker の read_memory と同じ case 描画。 */
@@ -1778,6 +1860,122 @@ function exemplarDetail(db: Db, row: EntryRow): string[] {
   ];
 }
 
+/** 置き換えるエントリの行 —— どの workspace・宛先から広がるかを人間が見られるように対象ごとに載せる。 */
+const replacingLines = (rows: Array<Pick<EntryRow, "id" | "scope" | "addressee" | "text">>) =>
+  rows.map((row) => `#${row.id} (scope: ${row.scope ?? "whole board"}, addressee: ${row.addressee ?? "every agent"}): ${row.text}`);
+
+/** 立てる提案: question に焼く提案と、detail の見出しと、本文を見せるエントリ。枝ごとの移動は見出しが全エントリを見せ、shown は無く枝の path を subject に持つ。 */
+type ProposalDraft = { proposal: MemoryProposal; heading: string[] } & ({ shown: EntryRow } | { shown: null; subject: string });
+
+/** 盤面全体へ広げる移動の提案(ADR 0449 決定6)。移動は1度適用して巻き戻し、承認できない移動(定義の衝突・一木の門など)を人間に見せる前に
+ *  拒む。範囲の規則は直接の移動が持っていたもののまま(ADR 0176 決定3〜5・7)。 */
+function wideningOf(db: Db, declarations: Declarations, writer: string, input: WideningInput, at: Date): ProposalDraft {
+  const { entry_id, branch, merge } = input;
+  if ((entry_id === undefined) === (branch === undefined)) throw new DomainError("op move takes exactly one of move.entry_id and move.branch");
+  if (merge !== undefined && !branch) throw new DomainError("move.merge is for a branch: one entry has nothing to merge");
+  const to_path = checkedPath(input.to_path);
+  const entry = entry_id === undefined ? null : requireLive(db, entry_id, undefined);
+  const from = entry ? entry.scope : branch!.scope;
+  const path = entry ? entry.path : checkedPath(branch!.path);
+  if (from === null) throw new DomainError("op move widens workspace entries to the whole board: move a whole-board entry or branch directly");
+  requireRepairKeepsScope(db, writer, from, null, `moving from ${scopeText(from)} to ${scopeText(null)}`);
+  const rows = entry ? [entry] : movedBranchRows(db, declarations, { scope: from, path, to_scope: null });
+  if (rows.length === 0) throw new DomainError(`no live memory entry at ${path} or under it in this scope`);
+  for (const row of rows) requireCurrentRegistration(declarations, row);
+  if (entry?.kind === "definition" && path !== to_path) {
+    throw new DomainError(`memory entry ${entry.id} is the definition of branch ${path}: widen the whole branch (move.branch) to change its path`);
+  }
+  requireWidenable(db, rows);
+  const moves = rows.map((old) => ({ old, scope: null, path: to_path + old.path.slice(path.length) }));
+  const flag = entry ? undefined : (merge ?? false);
+  const { folded } = rolledBack(db, () => moveEntries(db, declarations, moves, HUMAN_AUTHOR, "worker", at, flag));
+  const proposal: MemoryProposal = { kind: "memory", op: "move", moves: moves.map(({ old, path }) => ({ id: old.id, version: old.version, path })), ...(flag !== undefined && { merge: flag }), replaces: [] };
+  if (entry) return { proposal, heading: [`Widen ${entry.state} ${entry.kind} #${entry.id} from ${scopeText(from)} to the whole board, at ${to_path}. Its text and state stay the same.`], shown: entry };
+  const into = new Map(folded.map(({ entry_id, successor_id }) => [entry_id, requireEntry(db, successor_id)]));
+  const lines = moves.map(({ old, path }) => {
+    const kept = into.get(old.id);
+    const wording = old.kind === "definition" ? old.text : `${old.title}: ${old.text}`;
+    return `#${old.id} (${old.state} ${old.kind}, addressee: ${old.addressee ?? "every agent"}) ${kept ? `at ${old.path} is replaced by whole-board definition #${kept.id} (${kept.text})` : `${old.path} → ${path}`}: ${wording}`;
+  });
+  return { proposal, heading: [`Widen branch ${path} from ${scopeText(from)} to the whole board, at ${to_path}. Texts and states stay the same:`, ...lines], shown: null, subject: path };
+}
+
+/** 書き込みを1度適用した結果を読み、何も残さず巻き戻す。 */
+function rolledBack<T>(db: Db, write: () => T): T {
+  const undo = new Error("rolled back");
+  let result: T;
+  try {
+    db.transaction(() => {
+      result = write();
+      throw undo;
+    })();
+  } catch (err) {
+    if (err !== undo) throw err;
+  }
+  return result!;
+}
+
+/** op move の入力: 1件(entry_id)か枝ごと(branch)を盤面全体の to_path へ。merge は枝ごとの移動の統合の申告(ADR 0177 決定2)。 */
+type WideningInput = { entry_id?: number; branch?: { scope: string | null; path: string }; to_path: string; merge?: boolean };
+
+/** candidate 単体の承認の提案。AI の Knowledge / Definition なら、承認が無効化する旧エントリ(approvalReplaces)を pin して見せる。 */
+function approvalOf(db: Db, declarations: Declarations, candidate: EntryRow): ProposalDraft {
+  const replaced = approvalReplaces(db, declarations, candidate);
+  const approve = `Approve ${candidate.kind} candidate #${candidate.id} as worded`;
+  return {
+    proposal: { kind: "memory", op: "approve", candidate_id: candidate.id, replaces: replaced.map(({ id, version }) => ({ id, version })) },
+    heading: replaced.length === 0 ? [`${approve}.`] : [`${approve}, replacing:`, ...replacingLines(replaced)],
+    shown: candidate,
+  };
+}
+
+/** 提案 question を1件立てる。 */
+function raiseProposal(db: Db, metaReviewId: string, draft: ProposalDraft, rationale: string, actorId: string, now: Date): { question_id: string } {
+  const { proposal, heading, shown } = draft;
+  // 承認は無効化ではないので陳腐化の hook に掛からない —— pin する entry が別の提案にも pin されていると、片方の承認後に
+  // もう片方が人間の reject 待ちで周期を止める(ADR 0120 退けた案)。提案の時点で断る。既存の後継は置き換えられないので数えない
+  // —— A→R と B→R は両立する(ADR 0160 決定3)
+  for (const id of pinnedIds(proposal, false)) {
+    if (openProposalsPinning(db, id, false).length > 0) throw new DomainError(`memory entry ${id} is already in an open proposal question`);
+  }
+  const source = shown?.source_type === "commit" ? [
+    `Source: commit ${shown.source_ref} (${shown.source_kind})`,
+    ...(shown.source_declared_repo === null ? [] : [`Source repository: ${shown.source_declared_repo}`]),
+    ...(shown.source_declared_commit === null ? [] : [`Source workspace record: ${shown.source_declared_commit}`]),
+  ] : [];
+  const body = shown === null ? [] : [
+    `Scope: ${shown.scope ?? "whole board"}`,
+    `Path: ${shown.path}`,
+    `Addressee: ${shown.addressee ?? "every agent"}`,
+    `Title: ${shown.title}`,
+    ...source,
+    ...(shown.kind === "exemplar" ? exemplarDetail(db, shown) : ["candidate_id" in proposal ? "New text:" : "Text:", shown.text]),
+  ];
+  const detail = [
+    ...heading,
+    ...body,
+    "",
+    "While this question is open, the next memory meta-review is not registered; if you cannot decide yet, answer defer with a comment.",
+  ].join("\n");
+  const title = `${{ approve: "Approve", consolidate: "Consolidate", invalidate: "Invalidate", move: "Widen" }[proposal.op]} memory: ${draft.shown === null ? draft.subject : draft.shown.title}`;
+  const question = registerTask(
+    db,
+    {
+      type: "question",
+      title,
+      purpose: rationale,
+      completion_criteria: "a human answer is recorded",
+      parent_id: metaReviewId,
+      question: [{ title, detail, options: ["approve", "reject", "defer"], recommendation: "approve" }],
+      question_kind: { kind: "proposal", proposal },
+    },
+    now,
+    actorId,
+    "worker",
+  );
+  return { question_id: question.id };
+}
+
 /** 提案 verb(spec #615 E / issue #620・#621): meta-review の子に提案 question を1件立て、pin を焼いて question の id を返す。
  *  consolidate の新 candidate と question は1 transaction。 */
 export function proposeMemoryChange(
@@ -1785,8 +1983,9 @@ export function proposeMemoryChange(
   declarations: Declarations,
   metaReviewId: string,
   input: {
-    op: "approve" | "consolidate" | "invalidate";
+    op: "approve" | "consolidate" | "invalidate" | "move";
     rationale: string;
+    move?: WideningInput;
     /** approve の candidate、または consolidate の後継に名指す既存の candidate(text の代わり、ADR 0174 決定1)。 */
     candidate_id?: number;
     /** kind 省略 = behavior。exemplar は text を持たず注釈を持つ(text は注釈から導く)。 */
@@ -1809,10 +2008,11 @@ export function proposeMemoryChange(
   const own: readonly string[] = PROPOSAL_FIELDS[input.op];
   const stray = [...new Set(Object.values(PROPOSAL_FIELDS).flat())].filter((f) => !own.includes(f) && input[f] !== undefined);
   if (stray.length > 0) throw new DomainError(`op ${input.op} does not take ${stray.join(", ")}`);
-  // 提案が変えるエントリ(承認の candidate・失効の target・統合の replaces)—— 後継は行き先なので数えない
+  // 提案が変えるエントリ(承認の candidate・失効の target・統合の replaces)—— 後継は行き先なので数えない。広げる移動は修理子には開かない(wideningOf)
   const changed = input.op === "approve" ? [input.candidate_id] : input.op === "invalidate" ? [input.target_id] : (input.replaces ?? []);
   requireNamed(db, metaReviewId, changed.flatMap((memory_entry) => (memory_entry === undefined ? [] : [{ memory_entry }])));
   return db.transaction(() => {
+    if (input.op === "move") return raiseProposal(db, metaReviewId, wideningOf(db, declarations, metaReviewId, need(input.move, "move"), now), input.rationale, actorId, now);
     const since = memoryWatermark(db);
     let proposal: MemoryProposal;
     let heading: string[];
@@ -1831,8 +2031,7 @@ export function proposeMemoryChange(
         );
       }
       const pins = replaced.map(({ id, version }) => ({ id, version }));
-      // scope null への統合で、どの workspace・宛先から広がるかを人間が見られるように置換対象ごとに載せる
-      const replacing = replaced.map((row) => `#${row.id} (scope: ${row.scope ?? "whole board"}, addressee: ${row.addressee ?? "every agent"}): ${row.text}`);
+      const replacing = replacingLines(replaced);
       // 新しい entry を書かないので、出所にする推論は要らない
       if (input.text === undefined && input.based_on_decision !== undefined) {
         throw new DomainError("a consolidation into an existing entry writes no entry, so it takes no based_on_decision");
@@ -1887,50 +2086,11 @@ export function proposeMemoryChange(
       heading = [`Invalidate approved ${shown.kind} #${shown.id} (reason: ${reason}).`];
     } else {
       // 前に置き換えようとした entry が生きていても断らない —— 残すかは meta-review の選択(ADR 0174 決定3)
-      shown = requireLive(db, need(input.candidate_id, "candidate_id"), ["behavior", "exemplar"], "candidate");
-      proposal = { kind: "memory", op: "approve", candidate_id: shown.id, replaces: [] };
-      heading = [`Approve ${shown.kind} candidate #${shown.id} as worded.`];
-    }
-    // 承認は無効化ではないので陳腐化の hook に掛からない —— pin する entry が別の提案にも pin されていると、片方の承認後に
-    // もう片方が人間の reject 待ちで周期を止める(ADR 0120 退けた案)。提案の時点で断る。既存の後継は置き換えられないので数えない
-    // —— A→R と B→R は両立する(ADR 0160 決定3)
-    for (const id of [...("successor" in proposal ? [] : [shown.id]), ...proposal.replaces.map(({ id }) => id)]) {
-      if (openProposalsPinning(db, id, false).length > 0) throw new DomainError(`memory entry ${id} is already in an open proposal question`);
+      shown = requireLive(db, need(input.candidate_id, "candidate_id"), undefined, "candidate");
+      ({ proposal, heading } = approvalOf(db, declarations, shown));
     }
     requireOneTree(db, declarations, since);
-    const source = shown.source_type === "commit" ? [
-      `Source: commit ${shown.source_ref} (${shown.source_kind})`,
-      ...(shown.source_declared_repo === null ? [] : [`Source repository: ${shown.source_declared_repo}`]),
-      ...(shown.source_declared_commit === null ? [] : [`Source workspace record: ${shown.source_declared_commit}`]),
-    ] : [];
-    const detail = [
-      ...heading,
-      `Scope: ${shown.scope ?? "whole board"}`,
-      `Path: ${shown.path}`,
-      `Addressee: ${shown.addressee ?? "every agent"}`,
-      `Title: ${shown.title}`,
-      ...source,
-      ...(shown.kind === "exemplar" ? exemplarDetail(db, shown) : ["candidate_id" in proposal ? "New text:" : "Text:", shown.text]),
-      "",
-      "While this question is open, the next memory meta-review is not registered; if you cannot decide yet, answer defer with a comment.",
-    ].join("\n");
-    const title = `${{ approve: "Approve", consolidate: "Consolidate", invalidate: "Invalidate" }[input.op]} memory: ${shown.title}`;
-    const question = registerTask(
-      db,
-      {
-        type: "question",
-        title,
-        purpose: input.rationale,
-        completion_criteria: "a human answer is recorded",
-        parent_id: metaReviewId,
-        question: [{ title, detail, options: ["approve", "reject", "defer"], recommendation: "approve" }],
-        question_kind: { kind: "proposal", proposal },
-      },
-      now,
-      actorId,
-      "worker",
-    );
-    return { question_id: question.id };
+    return raiseProposal(db, metaReviewId, { proposal, heading, shown }, input.rationale, actorId, now);
   })();
 }
 
@@ -2616,10 +2776,7 @@ export function pullMemoryProposals(db: Db, reader: Pick<MemoryReader, "taskId" 
  *  pull と材料の節の記録が同じ id を数える。 */
 const proposalEntryIds = (rows: ReturnType<typeof memoryProposalRows>) => [
   ...new Set(
-    rows.map(({ proposal, relocated }) => {
-      const named = pinnedIds(proposal, true)[0]!;
-      return relocated.find(({ id }) => id === named)?.tail_id ?? named;
-    }),
+    rows.flatMap(({ proposal, relocated }) => namedIds(proposal, true).map((named) => relocated.find(({ id }) => id === named)?.tail_id ?? named)),
   ),
 ];
 
@@ -3327,19 +3484,22 @@ function memoryJudgmentItems(db: Db, reviewId: string): MemoryJudgmentItem[] {
 function actedOn(db: Db, reviewId: string) {
   const restored = restoredAs(db);
   const writes = listEvents(db, reviewId).flatMap(({ payload }) => (payload.kind === "memory_written" ? [payload] : []));
-  const proposed = listChildren(db, reviewId).flatMap(({ question_proposal }) => (question_proposal?.kind === "memory" ? pinnedIds(question_proposal, false) : []));
+  const proposals = listChildren(db, reviewId).flatMap(({ question_proposal }) => (question_proposal?.kind === "memory" ? [question_proposal] : []));
+  const proposed = proposals.flatMap((proposal) => pinnedIds(proposal, false));
   // 新しい後継への畳みは replaces を無効化せず後継の作成 event に残す(ADR 0449 決定7)—— 畳んだ判断は行為済み
   const replacing = writes.flatMap((w) => w.created.flatMap((id) => pendingSupersedes(db, id)));
   const entries = new Set([...writes.flatMap((w) => [...w.created, ...w.invalidated]), ...replacing, ...proposed].flatMap((id) => [id, bodyTail(db, restored, id)]));
   const branch = (row: EntryRow) => itemName({ branch: row.path, scope: row.scope });
   const defined = new Set(writes.flatMap((w) => w.created).map((id) => requireEntry(db, id)).filter((row) => row.kind === "definition").map(branch));
-  const moved = new Set(
-    writes
+  const moved = new Set([
+    ...writes
       .flatMap((w) => w.invalidated)
       .map((id) => requireEntry(db, id))
       .filter((row) => row.invalidation_reason === "path_moved")
       .flatMap((row) => [branch(row), branch(requireEntry(db, row.successor_id!))]),
-  );
+    // 広げる移動は提案なので、行が動く前でも行為済み(ADR 0449 決定6)
+    ...proposals.flatMap((p) => ("moves" in p ? p.moves.flatMap(({ id, path }) => [branch(requireEntry(db, id)), itemName({ branch: path, scope: null })]) : [])),
+  ]);
   return (item: MemoryJudgmentItem) =>
     "memory_entry" in item ? entries.has(item.memory_entry) : [itemName(item), itemName({ ...item, scope: null })].some((name) => defined.has(name)) || moved.has(itemName(item));
 }

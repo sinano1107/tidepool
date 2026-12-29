@@ -474,16 +474,18 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
     onDeadAddressee(draft.addressee === base.dead);
   }, [base, draft]);
   if (!base) return error ? <div style={{ fontSize: 'var(--text-xs)', color: 'var(--coral-4)', marginBottom: 14 }}>{error}</div> : null;
-  const set = (key: keyof typeof draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+  // a definition is one line with no title: its original and English are the text alone (ADR 0015)
+  const titled = base.kind !== 'definition';
+  const set =(key: keyof typeof draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     setDraft({ ...draft, [key]: e.target.value });
     if (key === 'title' || key === 'text') setBack(null);
   };
   const translate = async (toEnglish: boolean) => {
     setError(null);
     try {
-      const out = await translateMemoryWording(onTranslate!, { title: draft.title, text: draft.text }, toEnglish ? { title: draft.originalTitle, text: draft.originalText } : null);
+      const out = await translateMemoryWording(onTranslate!, { ...(titled && { title: draft.title }), text: draft.text }, toEnglish ? { ...(titled && { title: draft.originalTitle }), text: draft.originalText } : null);
       setDraft({ ...draft, ...out.english });
-      setBack(`${out.back.title} — ${out.back.text}`);
+      setBack(titled ? `${out.back.title} — ${out.back.text}` : out.back.text!);
     } catch (err) {
       setError(String((err as Error).message || err));
     }
@@ -512,15 +514,15 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
       {onTranslate && (
         <React.Fragment>
-          <Input label="Amend original title (optional)" value={draft.originalTitle} onChange={set('originalTitle')} />
+          {titled && <Input label="Amend original title (optional)" value={draft.originalTitle} onChange={set('originalTitle')} />}
           <Input label="Amend original (optional)" multiline rows={3} value={draft.originalText} onChange={set('originalText')} />
-          <Button variant="secondary" size="sm" disabled={!!TidepoolRules.whyBlank(draft.originalTitle) || !!TidepoolRules.whyBlank(draft.originalText)} onClick={() => translate(true)}>Translate</Button>
+          <Button variant="secondary" size="sm" disabled={(titled && !!TidepoolRules.whyBlank(draft.originalTitle)) || !!TidepoolRules.whyBlank(draft.originalText)} onClick={() => translate(true)}>Translate</Button>
         </React.Fragment>
       )}
-      <Input label="Title (English)" value={draft.title} onChange={set('title')} />
+      {titled && <Input label="Title (English)" value={draft.title} onChange={set('title')} />}
       <Input label="English (approved as the canonical text)" multiline rows={3} value={draft.text} onChange={set('text')} />
-      {addressee}
-      {onTranslate && <Button variant="secondary" size="sm" disabled={!!TidepoolRules.whyBlank(draft.title) || !!TidepoolRules.whyBlank(draft.text)} onClick={() => translate(false)}>Back-translate</Button>}
+      {base.kind === 'behavior' && addressee}
+      {onTranslate && <Button variant="secondary" size="sm" disabled={(titled && !!TidepoolRules.whyBlank(draft.title)) ||!!TidepoolRules.whyBlank(draft.text)} onClick={() => translate(false)}>Back-translate</Button>}
       {back && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }} data-testid="amendment-back-translation">back: {back}</p>}
       {error && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--coral-4)' }}>{error}</div>}
     </div>

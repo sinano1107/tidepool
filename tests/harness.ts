@@ -44,7 +44,7 @@ import { type GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/git
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import { IssueContentCache } from "../src/issue-view.js";
 import { recordShadow, type TrackRecord } from "../src/learner.js";
-import { buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, invalidateMemoryEntry, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
+import { approveMemoryProposal, buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, listMemoryEntries, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
 import { EXTRACTOR_VERSION, type FollowedSkill } from "../src/precedent.js";
 import type { ContainerRuntime, ProcessContainers } from "../src/process-container.js";
@@ -1858,13 +1858,10 @@ export function markPickedUp(db: Db, taskId: string, at: Date, actorId = "deckha
   return appendEvent(db, { taskId, actorId, origin: "board", at, payload: { kind: "task_picked_up" } });
 }
 
-/** setup のみ: AI の Knowledge / Definition の candidate の承認を模す —— approved にして版を付け、承認を待っていた置き換え(replaces)を
- *  後継つき superseded にする(ADR 0449 決定7)。
- *  shortcut: 本番の承認と違い、版は作成 event の id で memory_entry_approved を書かない(watermark の再生には approved で出ない)。
- *  #4067 が AI の candidate の承認を配線したら、その承認の扉に置き換える */
+/** setup のみ: AI の Knowledge / Definition の candidate を提案の承認の扉で承認する。replaces は承認が置き換えるエントリ(ADR 0449 決定7)。 */
 export function approveCandidateForTest(db: Db, id: number, replaces: number[], at: Date): void {
-  db.prepare("UPDATE memory_entries SET state = 'approved', version = id WHERE id = ?").run(id);
-  for (const entry_id of replaces) invalidateMemoryEntry(db, { entry_id, reason: "superseded", successor_id: id }, "human", "webui", at);
+  const pins = listMemoryEntries(db, {}).flatMap((e) => (replaces.includes(e.id) ? [{ id: e.id, version: e.version }] : []));
+  approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: id, replaces: pins }, "question-approve", "webui", at);
 }
 
 /** setup のみ: 対象1つの Interview を登録して probe を出し、その受験者を返す。 */

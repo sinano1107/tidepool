@@ -121,17 +121,17 @@ it("修理 verb は異議された書き込みが触ったエントリ(path_move
   expect(invalidateAsRepairer(db, { taskId: repair.id, agent: "deckhand" }, { entry_id: later, reason: "capability" }, at)).toMatchObject({ event_id: expect.any(Number) });
 });
 
-it("移動: 異議された書き込みが移す前の置き場への移し戻しは門を掛けず、それ以外は scope を変えない(ADR 0285 決定2)", () => {
+it("移動: 異議された書き込みが移す前の置き場へ移し戻せて、scope は変えない(ADR 0285 決定2)", () => {
   const { db, reviewed, knowledge, repairOf, entry } = board();
-  const widened = moveMemoryByMetaReview(db, declared, { entry_id: knowledge("Node 22"), scope: null, path: "toolchain", mover: metaReview }, "worker", at, reviewed.id);
-  const repair = repairOf(widened.event_id, reviewed.id);
+  const misplaced = moveMemoryByMetaReview(db, declared, { entry_id: knowledge("Node 22"), scope: "charts", path: "toolchain", mover: metaReview }, "worker", at, reviewed.id);
+  const repair = repairOf(misplaced.event_id, reviewed.id);
   const repairer = { taskId: repair.id, agent: "deckhand" };
 
-  expect(() => moveAsRepairer(db, repairer, { entry_id: widened.entry_id, scope: "charts", path: "elsewhere" }, at)).toThrow("a memory repair keeps entries in their scope: moving from the whole board to scope charts");
-  const back = moveAsRepairer(db, repairer, { entry_id: widened.entry_id, scope: "charts", path: "build" }, at);
+  expect(() => moveAsRepairer(db, repairer, { entry_id: misplaced.entry_id, scope: null, path: "elsewhere" }, at)).toThrow("a memory repair keeps entries in their scope: moving from scope charts to the whole board");
+  const back = moveAsRepairer(db, repairer, { entry_id: misplaced.entry_id, scope: "charts", path: "build" }, at);
 
   expect(entry(back.entry_id)).toMatchObject({ scope: "charts", path: "build", title: "Node 22", invalidation_reason: null });
-  expect(entry(widened.entry_id)).toMatchObject({ invalidation_reason: "path_moved", successor_id: back.entry_id, invalidated_by: { activity: "worker_verb" } });
+  expect(entry(misplaced.entry_id)).toMatchObject({ invalidation_reason: "path_moved", successor_id: back.entry_id, invalidated_by: { activity: "worker_verb" } });
 });
 
 it("置き換え: Knowledge は同じ scope / path の新しい本文に record_knowledge と同じ出所の規則で、Definition は同じ枝の新しい定義に置き換え、Behavior / Exemplar は DomainError", () => {
@@ -186,17 +186,17 @@ it("枝ごとの移し戻し(restore_memory_branch): 異議された move_memory
   const { db, reviewed, knowledge, repairOf, entry } = board();
   const definition = defineMemoryBranch(db, declared, { scope: "charts", path: "build", text: "How the charts build.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const leaf = knowledge("Tests need Node 22", "charts", "build/tests");
-  const branch = moveMemoryBranchByMetaReview(db, declared, { scope: "charts", path: "build", to_scope: null, to_path: "toolchain", mover: metaReview }, "worker", at, reviewed.id);
-  const later = knowledge("Arrived later", null, "toolchain/later");
+  const branch = moveMemoryBranchByMetaReview(db, declared, { scope: "charts", path: "build", to_scope: "charts", to_path: "toolchain", mover: metaReview }, "worker", at, reviewed.id);
+  const later = knowledge("Arrived later", "charts", "toolchain/later");
   const repairer = { taskId: repairOf(branch.event_id, reviewed.id).id, agent: "deckhand" };
 
-  expect(() => repairMoveBranchBack(db, declared, repairer, { scope: null, path: "elsewhere" }, at)).toThrow(DomainError);
-  const back = repairMoveBranchBack(db, declared, repairer, { scope: null, path: "toolchain" }, at);
+  expect(() => repairMoveBranchBack(db, declared, repairer, { scope: "charts", path: "elsewhere" }, at)).toThrow(DomainError);
+  const back = repairMoveBranchBack(db, declared, repairer, { scope: "charts", path: "toolchain" }, at);
 
   expect(back).toEqual({ moved: 2, event_id: expect.any(Number) });
   const live = listMemoryEntries(db, { state: "approved" }).map((e) => [e.kind, e.scope, e.path, e.title]);
   expect(live).toEqual([
-    ["knowledge", null, "toolchain/later", "Arrived later"],
+    ["knowledge", "charts", "toolchain/later", "Arrived later"],
     ["definition", "charts", "build", "How the charts build."],
     ["knowledge", "charts", "build/tests", "Tests need Node 22"],
   ]);
@@ -262,7 +262,7 @@ function unionRepair() {
   let c = 0;
   let k = 0;
   let behavior = 0;
-  let widened = { entry_id: 0, event_id: 0 };
+  let misplaced = { entry_id: 0, event_id: 0 };
   let defined = { entry_id: 0, event_id: 0 };
   const { review, row } = judged(
     () => {
@@ -271,23 +271,23 @@ function unionRepair() {
       behavior = recordBehavior(db, declared, { scope: "charts", path: "habits", title: "Rebase", text: "Rebase first.", addressee: null, author: HUMAN_AUTHOR }, "webui", at).entry_id;
     },
     (review) => {
-      widened = moveMemoryByMetaReview(db, declared, { entry_id: p, scope: null, path: "misc", mover: metaReview }, "worker", at, review.id);
+      misplaced = moveMemoryByMetaReview(db, declared, { entry_id: p, scope: "charts", path: "elsewhere", mover: metaReview }, "worker", at, review.id);
       defined = defineMemoryByMetaReview(db, declared, { scope: "charts", path: "defs", text: "Definitions.", author: metaReview }, "worker", at, review.id);
     },
   );
-  for (const id of [widened.event_id, defined.event_id, row(c), row(k), row(behavior)]) raiseObjection(db, id, "redo it", at);
+  for (const id of [misplaced.event_id, defined.event_id, row(c), row(k), row(behavior)]) raiseObjection(db, id, "redo it", at);
   commitTriage(db, at);
   const repair = repairChild(review.id);
-  return { ...b, repair, o, c, k, behavior, widened, defined, mover: { activity: "worker_verb" as const, name: "deckhand" } };
+  return { ...b, repair, o, c, k, behavior, misplaced, defined, mover: { activity: "worker_verb" as const, name: "deckhand" } };
 }
 
-it("両方の行の修理子の invalidate_memory / move_memory / move_memory_branch は対象で門が切り替わる —— (i) 書き込みの射程には修理の規則(移し戻しは scope の門なし)、(ii) 判断の行が名指す対象には meta-review の規則を対象の scope の中で(ADR 0285 決定2)、(iii) どちらにも無い対象は名指して拒む(ADR 0281 決定1)", () => {
-  const { db, repair, o, c, k, behavior, widened, defined, mover, entry } = unionRepair();
+it("両方の行の修理子の invalidate_memory / move_memory / move_memory_branch は対象で門が切り替わる —— (i) 書き込みの射程には修理の規則(移し戻しと落とす)、(ii) 判断の行が名指す対象には meta-review の規則を対象の scope の中で(ADR 0285 決定2)、(iii) どちらにも無い対象は名指して拒む(ADR 0281 決定1)", () => {
+  const { db, repair, o, c, k, behavior, misplaced, defined, mover, entry } = unionRepair();
   const invalidate = (entry_id: number, reason: "capability" | "rejected" = "capability") => invalidateMemoryByMetaReview(db, { entry_id, reason }, "deckhand", "worker", at, repair.id);
   const move = (entry_id: number, scope: string | null, path: string) => moveMemoryByMetaReview(db, declared, { entry_id, scope, path, mover }, "worker", at, repair.id);
 
-  // (i) 盤面全体へ広げた移動の移し戻しは狭める向きでも通り、書き込みが作った定義は落とせる
-  const back = move(widened.entry_id, "charts", "misc");
+  // (i) 書き込みが移したエントリは移し戻せ、書き込みが作った定義は落とせる
+  const back = move(misplaced.entry_id, "charts", "misc");
   invalidate(defined.entry_id);
   // (ii) 判断の行が名指す candidate は rejected で引退でき、Knowledge は同じ scope の中で移せて盤面全体へは広げられず、approved の Behavior は拒む
   invalidate(c, "rejected");
@@ -370,6 +370,10 @@ it("片側の verb の射程は広げない —— define_memory / fold_memory /
   expect(() => fold([named.k, other])).toThrow(`memory entry #${other} is not named by the objected judgment`);
   fold([named.k, named.k2]);
   expect(approve(named.c)).toMatchObject({ question_id: expect.any(String) });
+  // 広げる移動は提案でも修理子には開かない(ADR 0285 決定2)
+  expect(() => proposeMemoryChange(db, declared, repair.id, { op: "move", move: { entry_id: named.b, to_path: "habits" }, rationale: "r" }, "deckhand", at)).toThrow(
+    "a memory repair keeps entries in their scope: moving from scope charts to the whole board",
+  );
   expect(() => approve(otherCandidate)).toThrow(`memory entry #${otherCandidate} is not named by the objected judgment`);
   // invalidate は target、consolidate は replaces が変える対象 —— consolidate の後継(candidate_id)は行き先なので名指されていなくてよい
   const propose = (input: Omit<Parameters<typeof proposeMemoryChange>[3], "rationale">) => proposeMemoryChange(db, declared, repair.id, { ...input, rationale: "it holds" }, "deckhand", at);

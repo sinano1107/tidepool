@@ -535,6 +535,8 @@ it("harness の helper で組んだ盤面(task・判断ログ・meta-review の�
       settled_by_observation: null,
     },
     expect.objectContaining({ question_id: stale, answer: null, settled_by_observation: "memory_proposal_stale" }),
+    // 定義の書き込みが立てた承認の提案(ADR 0449 決定6)
+    expect.objectContaining({ review_id: memory.review.id, detail: expect.stringContaining("Build notes."), answer: null, settled_by_observation: null }),
   ]);
   // learner の shadow 行
   expect(record.shadow).toEqual([
