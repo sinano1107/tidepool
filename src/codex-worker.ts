@@ -1873,15 +1873,22 @@ export function workerEnv(
 /** ADR 0261 決定2 / ADR 0348 決定1・4: 1度の読みから満杯の窓と資源の停止を導き、Throttle には書かない。 */
 async function recheckUsage(probe: CodexAppServerProbe, now: () => Date): Promise<{ usage_recheck: NonNullable<WorkerExit["usage_recheck"]>; stop?: ResourceStop }> {
   const read = await tryReadAsync("codexUsageRecheck", async (): ReturnType<typeof recheckUsage> => {
-    const observed = await probe(now);
+    const observed = await probe();
     const stop = codexProbeStop(observed);
     if (observed.status !== "observed") return { usage_recheck: { result: "unreadable", reason: observed.reason }, ...(stop && { stop }) };
     const full = observed.windows.filter((window) => window.usedPercent >= 100);
-    return { usage_recheck: full.length === 0
-      ? { result: "not_full" }
+    if (full.length === 0) return { usage_recheck: { result: "not_full" } };
+    // ADR 0261 決定2 の追記: pickup は過ぎた窓を落とすので、証拠にすると spawn と拒否が空回りする
+    const readAt = now();
+    const current = full.filter((window) => readAt < new Date(window.resetsAt));
+    return { usage_recheck: current.length === 0
+      ? {
+          result: "unreadable",
+          reason: `every full usage window was already past its reset when read: ${full.map((window) => `${window.name} (reset at ${window.resetsAt})`).join(", ")}`,
+        }
       : {
           result: "full",
-          windows: full.map((window) => ({ name: window.name, used_percent: window.usedPercent, resets_at: window.resetsAt })),
+          windows: current.map((window) => ({ name: window.name, used_percent: window.usedPercent, resets_at: window.resetsAt })),
         } };
   });
   return read.ok ? read.value : { usage_recheck: { result: "unreadable", reason: String(read.reason) } };

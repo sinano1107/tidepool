@@ -194,7 +194,7 @@ it("fixed Codex app-server stdio returns authenticated, normalized primary and s
     executable: "/opt/tidepool/bin/codex",
     codexHome: root,
     command,
-  })(() => new Date(1_000));
+  })();
 
   expect(result).toEqual({
     status: "observed",
@@ -273,9 +273,7 @@ it("a rate-limits request whose params no longer admits null reads as schema dri
     },
   });
 
-  const result = await createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command, inArea: inTempArea })(
-    () => new Date(1_000),
-  );
+  const result = await createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command, inArea: inTempArea })();
 
   expect(result).toMatchObject({ status: "unobservable", reason: "required App Server method or response schema drifted" });
 });
@@ -306,7 +304,7 @@ it("version or generated response-schema drift fails closed before App Server us
       executable: "/opt/tidepool/bin/codex",
       codexHome: root,
       command,
-    })(() => new Date(1_000));
+    })();
     const appServerCalls = callsTo(calls, "appServer");
 
     expect(result).toMatchObject({ status: "unobservable", provider: "openai" });
@@ -348,9 +346,7 @@ it.each([
 ])("model/list の生成 schema のずれは App Server を読む前に観測不能に倒れる: %s", async (_case, drift) => {
   const { command, calls } = fakeCodex({ drift, rows: [] });
 
-  const result = await createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command, inArea: inTempArea })(
-    () => new Date(1_000),
-  );
+  const result = await createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command, inArea: inTempArea })();
   const appServerCalls = callsTo(calls, "appServer");
 
   expect(result).toMatchObject({ status: "unobservable", reason: "required App Server method or response schema drifted" });
@@ -402,7 +398,7 @@ const probe = (rows: unknown[]) =>
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/tmp/codex",
     command: fakeCodex({ rows }).command,
-  })(() => new Date(1_000));
+  })();
 
 it.each([
   [
@@ -607,6 +603,34 @@ it("reset が pickup 時刻 + 窓幅を往復ぶん超えていても観測と�
   });
 });
 
+// 過ぎた窓を落とすのは評価器と読み直しで、probe は時刻を判定しない(ADR 0128 の追記)。
+it("reset が応答の時点で過ぎている窓も、値を保って observed に残る", async () => {
+  const result = await probe([
+    INITIALIZED,
+    SIGNED_IN,
+    {
+      id: 3,
+      result: {
+        rateLimits: {
+          limitId: "codex",
+          planType: "plus",
+          primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1 },
+          secondary: { usedPercent: 20, windowDurationMins: 10_080, resetsAt: 604_801 },
+        },
+      },
+    },
+    MODEL_LIST,
+  ]);
+
+  expect(result).toMatchObject({
+    status: "observed",
+    windows: [
+      { name: "primary", usedPercent: 100, durationMs: 18_000_000, resetsAt: "1970-01-01T00:00:01.000Z" },
+      { name: "secondary", usedPercent: 20, durationMs: 604_800_000, resetsAt: "1970-01-08T00:00:01.000Z" },
+    ],
+  });
+});
+
 it("accepts the validated codex indexed view but does not guess that unknown limit ids are models", async () => {
   const root = await tempDir("tidepool-codex-probe-");
   const { command } = fakeCodex({
@@ -641,7 +665,7 @@ it("accepts the validated codex indexed view but does not guess that unknown lim
     executable: "/opt/tidepool/bin/codex",
     codexHome: root,
     command,
-  })(() => new Date(1_000));
+  })();
 
   expect(result.status === "observed" && result.windows.map(({ name, model, usedPercent }) => ({
     name,
@@ -670,7 +694,7 @@ it("accepts the validated codex indexed view but does not guess that unknown lim
       executable: "/opt/tidepool/bin/codex",
       codexHome: root,
       command: unknownLimit,
-    })(() => new Date(1_000)),
+    })(),
   ).resolves.toMatchObject({ status: "unobservable", provider: "openai" });
 });
 
@@ -738,7 +762,7 @@ it("app-server の stdin は応答が揃うまで開いたままで、上限を�
       "Codex App Server probe",
       CODEX_APP_SERVER_LIMIT_MS,
     ),
-  })(() => new Date(1_000));
+  })();
 
   expect(result).toMatchObject({ status: "observed", provider: "openai", plan: "plus" });
   expect(Date.now() - startedAt).toBeLessThan(10_000);
@@ -754,7 +778,7 @@ it("口が答えを返さなかった App Server probe は観測不能に倒れ�
     executable: "/opt/tidepool/bin/codex",
     codexHome: "/nonexistent/codex-home",
     command: codexCommandThrough(boardCall, "Codex App Server probe", CODEX_APP_SERVER_LIMIT_MS),
-  })(() => new Date(1_000));
+  })();
 
   expect(result).toMatchObject({ status: "unobservable", provider: "openai", cliVersion: null });
 });
@@ -800,7 +824,7 @@ function switchableCodex(initial: FakeCodexOptions = {}) {
   };
   const { command, calls } = fakeCodex(state);
   const probe = createCodexAppServerProbe({ executable: "/opt/tidepool/bin/codex", codexHome: "/tmp/codex", command, inArea: inTempArea });
-  return { state, probe: () => probe(() => new Date(1_000)) };
+  return { state, probe };
 }
 
 it("版の不一致で観測不能になった互換性検査は保持されず、版が直れば次の呼び出しで observed に戻る", async () => {
@@ -837,7 +861,7 @@ it("版上げの適合試験が渡す固定の版は版の照合だけを差し�
     codexHome: "/tmp/codex",
     command,
     pinnedVersion: "codex-cli 0.151.0",
-  })(() => new Date(1_000));
+  })();
 
   expect(result).toMatchObject({ status: "observed", cliVersion: "codex-cli 0.151.0" });
 });
@@ -853,7 +877,7 @@ it("差し替えた固定の版の下でも、生成 schema のずれは App Ser
     codexHome: "/tmp/codex",
     command,
     pinnedVersion: "codex-cli 0.151.0",
-  })(() => new Date(1_000));
+  })();
 
   // 版の不一致の理由(`expected …, observed …`)でなく schema の理由で倒れる —— 版の照合は差し替え済み
   expect(result).toMatchObject({
@@ -885,7 +909,7 @@ it.each<[string, CodexBranch, string | null, string]>([
     breaking(() => {
       throw thrown;
     }),
-  ].map((failing) => createCodexAppServerProbe({ inArea: inTempArea, executable: "codex", codexHome: "/tmp/codex", command: failing })(() => new Date(1_000)));
+  ].map((failing) => createCodexAppServerProbe({ inArea: inTempArea, executable: "codex", codexHome: "/tmp/codex", command: failing })());
 
   const unobservable = { status: "unobservable", provider: "openai", cliVersion, reason };
   expect(await Promise.all(answers)).toEqual([unobservable, unobservable]);
@@ -898,11 +922,11 @@ it("App Server の置き場を作る口が同期に投げても、probe は投�
     return inTempArea(prefix, use);
   }) as typeof inTempArea;
   const probe = createCodexAppServerProbe({ inArea, executable: "codex", codexHome: "/tmp/codex", command: fakeCodex().command });
-  expect(await probe(() => new Date(1_000))).toMatchObject({ status: "observed" });
+  expect(await probe()).toMatchObject({ status: "observed" });
 
   ready = false;
 
-  expect(await probe(() => new Date(1_000))).toEqual({
+  expect(await probe()).toEqual({
     status: "unobservable",
     provider: "openai",
     cliVersion: CODEX_APP_SERVER_VERSION,

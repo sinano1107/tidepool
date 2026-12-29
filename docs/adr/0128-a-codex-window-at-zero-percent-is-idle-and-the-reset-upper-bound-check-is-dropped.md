@@ -1,5 +1,9 @@
 # Codex の使用率 0% の窓は未開始(Idle)であり、reset が窓幅を超えないという上限検査は撤去する
 
+**Status 追記: 決定3 の「下限(reset が過去)だけ残す」は撤去した(2026-12-29、issue #722)** —— [ADR 0530](0530-whether-a-window-is-closed-is-derived-at-each-read-and-an-unobservable-record-is-re-read-by-the-call-a-human-waits-on.md) 決定2 で評価器が
+reset を過ぎた窓を落とすので、probe も見ると窓の有効性を2箇所で判定し、読み取り中に reset をまたいだ正常な応答が Provider ごと観測不能に倒れる。
+probe は過ぎた窓も `observed` のまま返す。同じ決定の「probe に渡す `now` は変えない」も、probe が時計を受け取らなくなったので効かない。
+
 2026-09-17 の grilling(issue #720)で決定。Codex の使用量 probe(`codex app-server`、ADR 0098 / 0116)は
 窓を正規化するとき「reset 時刻 − pickup 時刻 ≤ 窓幅」を検査し、外れれば観測不能に倒していた。Lima VM の
 実測で、idle の窓(`usedPercent: 0`)は backend が **自分の時計で「今 + 窓幅」の絶対時刻**を `reset_at` として

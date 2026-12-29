@@ -3400,8 +3400,10 @@ describe("root の出力の読み切り(issue #1336 / ADR 0201)", () => {
 
 describe("上限到達による中断は exit の直後に読み直した使用量で認める(issue #1979 / ADR 0261)", () => {
   const RESETS_AT = "2026-10-15T12:00:00.000Z";
-  const windowAt = (name: string, usedPercent: number) =>
-    ({ name, model: null, usedPercent, durationMs: 5 * 3_600_000, resetsAt: RESETS_AT });
+  /** `FakeClock` の始まり —— reset ちょうどの窓は、もう過ぎた窓である(ADR 0530 決定2)。 */
+  const PASSED = "1970-01-01T00:00:00.000Z";
+  const windowAt = (name: string, usedPercent: number, resetsAt = RESETS_AT) =>
+    ({ name, model: null, usedPercent, durationMs: 5 * 3_600_000, resetsAt });
   const observed = (...windows: ReturnType<typeof windowAt>[]): CodexAppServerProbe => async () =>
     ({ status: "observed", provider: "openai", cliVersion: CLI_VERSION, plan: "plus", models: new Map(), windows });
   // 文を持たない `turn.failed` —— 読み直しの条件が行の有無であって文ではないことを、ここで釘付けにする(ADR 0188 決定1)
@@ -3554,7 +3556,7 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     const pending = new Promise<void>((resolve) => { release = resolve; });
     const calls: Array<WorkerExitClassification["classification"]> = [];
     const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification), undefined, {
-      usageProbe: async (now) => { await pending; return observed(windowAt("primary", 100))(now); },
+      usageProbe: async () => { await pending; return observed(windowAt("primary", 100))(); },
     });
     const value = task(f.db, "codex-pending-classification");
     await f.start(value);
@@ -3619,7 +3621,7 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     const notified: Array<[WorkerExit, WorkerExitClassification]> = [];
     const f = await fixture(undefined, undefined, undefined, undefined, {
       exitBoard: (_taskId, exit, facts) => notified.push([exit, facts]),
-      usageProbe: async (now) => { await pending; return observed(windowAt("primary", 40))(now); },
+      usageProbe: async () => { await pending; return observed(windowAt("primary", 40))(); },
     });
     const value = task(f.db, "codex-exit-time-of-classification");
     await f.start(value);
@@ -3662,6 +3664,40 @@ describe("上限到達による中断は exit の直後に読み直した使用�
 
     expect(cap).toBe(false);
     expect(exited.usage_recheck).toEqual({ result: "not_full" });
+  });
+
+  it("満杯の窓の reset がすべて過ぎていれば、中断でも not_full でもなく、usage_recheck は unreadable で理由を持つ", async () => {
+    const { cap, exited } = await exitAfter("codex-full-but-reset", observed(windowAt("primary", 100, PASSED), windowAt("secondary", 40)));
+
+    expect(cap).toBe(false);
+    expect(exited.usage_recheck).toEqual({
+      result: "unreadable",
+      reason: "every full usage window was already past its reset when read: primary (reset at 1970-01-01T00:00:00.000Z)",
+    });
+  });
+
+  it("満杯の窓の片方だけ reset が過ぎていれば中断と認め、まだ来ていない窓だけを残す", async () => {
+    const { cap, exited } = await exitAfter("codex-full-one-reset", observed(windowAt("primary", 100, PASSED), windowAt("secondary", 100)));
+
+    expect(cap).toBe(true);
+    expect(exited.usage_recheck).toEqual({ result: "full", windows: [{ name: "secondary", used_percent: 100, resets_at: RESETS_AT }] });
+  });
+
+  it("満杯の窓の reset が過ぎたかは、probe が答えた後の時刻で決まる", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const calls: Array<WorkerExitClassification["classification"]> = [];
+    const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification), undefined, {
+      usageProbe: async () => { await pending; return observed(windowAt("primary", 100, "1970-01-01T00:00:10.000Z"))(); },
+    });
+    const value = task(f.db, "codex-reset-during-read");
+    await f.start(value);
+    f.process.processes[0]!.stdout.write(`${JSON.stringify(turnFailed)}\n`);
+    f.process.emitExit(1, null);
+    await f.clock.advance(10_000);
+    release();
+
+    expect(await calls[0]).toEqual({ capInterrupted: false });
   });
 
   it("turn.failed で終わって使用量が読めなければ(unobservable / unauthorized / probe が投げる)、中断ではなく、usage_recheck は unreadable で理由を持つ", async () => {

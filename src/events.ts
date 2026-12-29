@@ -592,9 +592,11 @@ export type EventPayload =
       last_message: string | null;
       // ADR 0261 決定5: the Codex adapter's re-read of the App Server usage
       // right after an exit that saw a `turn.failed` line — the windows that
-      // were full (usedPercent >= 100), that none was, or why it could not be
-      // read. Absent when the session saw no `turn.failed` and nothing was
-      // re-read. Classification evidence only; never written to the Throttle.
+      // were full (usedPercent >= 100) and not yet past their reset, that none
+      // was full, or why it could not be judged: the usage could not be read,
+      // or every full window was already past its reset. Absent when the
+      // session saw no `turn.failed` and nothing was re-read. Classification
+      // evidence only; never written to the Throttle.
       usage_recheck?:
         | { result: "full"; windows: { name: string; used_percent: number; resets_at: string }[] }
         | { result: "not_full" }

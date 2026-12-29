@@ -582,7 +582,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     ...options.providerCliAuth,
     ...(options.openaiUsage && {
       openai: async () => {
-        const result = await options.openaiUsage!(() => options.clock.now());
+        const result = await options.openaiUsage!();
         if (result.status === "observed") return { status: "authenticated" as const };
         return {
           status: codexProbeStop(result) ? ("unauthorized" as const) : ("unknown" as const),
@@ -596,7 +596,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   const modelProbes: Partial<Record<Provider, ModelProbe>> | undefined = openaiUsage
     ? {
         openai: async (model, effort) => {
-          const result = await openaiUsage(() => options.clock.now());
+          const result = await openaiUsage();
           if (result.status !== "observed") {
             return { status: codexProbeStop(result) ? "unauthorized" : "unknown", reason: result.reason };
           }

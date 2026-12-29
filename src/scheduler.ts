@@ -1247,7 +1247,7 @@ export function startScheduler(deps: {
     }
     if (provider === "openai") {
       const result: CodexAppServerProbeResult = openaiUsage
-        ? await openaiUsage(() => clock.now())
+        ? await openaiUsage()
         : {
             status: "unobservable",
             provider: "openai",
