@@ -1,0 +1,1 @@
+{ "name": "notes", "version": "0.4.0", "private": true, "bin": { "notes": "src/cli.js" }, "scripts": { "test": "node --test" } }
