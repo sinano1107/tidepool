@@ -339,9 +339,11 @@ export interface LandingWait {
 }
 
 /** 着地 question の注釈(ADR 0092 決定4, src/landing.ts の landingAnnotation)。question 行にだけ載り、着地 question なら非 null で
- *  `blocked_by` が回答可否、一般 question は null。 */
+ *  `blocked_by` が回答可否、一般 question は null。`conflict_awaits_merge` は、PR が保護ブランチと conflict していて、盤面が人間の `merge` の回答を契機に
+ *  解くこと(ADR 0482 の Status 追記)—— 答えれば進むので、答えても進まない `LandingWait` には入れない。 */
 export interface LandingAnnotation extends LandingWait {
   blocked_by: "attached_children" | "live_receivers" | "objections" | null;
+  conflict_awaits_merge?: true;
 }
 
 /** cancel の面に盤面の順で並べる task の1件(src/tasks.ts の TitledTask)。`discards` は成果が捨てられる done の work(ADR 0271 決定4)で、タスクブランチに

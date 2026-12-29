@@ -164,6 +164,8 @@ const PROTECTED_BRANCH_WAIT_COPY = {
  *  修理が走っているとは言わない。 */
 const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait }: import('../src/wire-contract').LandingWait): string =>
   [ci_repair && 'waits for its CI repair', wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`].filter(Boolean).join(' · ');
+/** `landing.conflict_awaits_merge` の文(ADR 0482 の Status 追記)—— 人間の回答で進むので、`landingWaitText` には混ぜない。 */
+const LANDING_CONFLICT_COPY = 'conflicts with the protected branch — answer merge and the board resolves it, then answer merge again once CI is green';
 /** 待っている依存の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態と、祖先から下った待ちならその祖先の issue までを言い、task の id は詳細だけが添える。 */
 const waitedDependencyText = (waited: WaitedIssue): string => {
   const from = waited.inherited_from;
@@ -578,7 +580,7 @@ function mapData(
     const col = t.status as BoardScreenColumn;
     if (!cols[col]) continue; // e.g. held/skipped have no column of their own
     // PR だけを待つ根は木ごと盤面から退いているので、残っている merge question の行にも同じ札を出す
-    const wait = landingWaitText(t.landing_wait ?? t.landing ?? {});
+    const wait = [landingWaitText(t.landing_wait ?? t.landing ?? {}), t.landing?.conflict_awaits_merge && LANDING_CONFLICT_COPY].filter(Boolean).join(' · ');
     cols[col].push({
       id: t.id, title: liveTitle(t), type: t.type,
       assignee: t.assignee === 'human' ? 'you' : t.assignee ?? undefined,
