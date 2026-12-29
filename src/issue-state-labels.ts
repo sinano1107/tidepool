@@ -173,6 +173,15 @@ export function issueStateLabels(
 /** A label the board put on an issue, or was about to: `applied` is 0 until GitHub accepted it. */
 type LabelRow = { issue_repo: string; issue_number: number; label: string; workspace: string; applied: number };
 
+/** Spec #5487: the deletion door forgets the labels it leaves on GitHub. Returns the issues they are, or may be (`applied` 0), on, in order. */
+export function forgetStateLabelsOf(db: Db, workspace: string): Array<{ issue_repo: string; number: number }> {
+  const issues = db
+    .prepare("SELECT DISTINCT issue_repo, issue_number AS number FROM issue_state_labels WHERE workspace = ? ORDER BY issue_repo, issue_number")
+    .all(workspace) as Array<{ issue_repo: string; number: number }>;
+  db.prepare("DELETE FROM issue_state_labels WHERE workspace = ?").run(workspace);
+  return issues;
+}
+
 interface IssueStateLabelSync {
   /** Brings GitHub in line with the records once. Does nothing while the last run goes on. Never rejects. */
   tick(): Promise<void>;
@@ -227,13 +236,16 @@ export function createIssueStateLabelSync({ db, clock, github, resolveWorkspace,
     const missing = labels.filter(({ name }) => !rows.some((row) => row.label === name && row.applied));
     const stale = rows.filter(({ label }) => !labels.some(({ name }) => name === label));
     const recordRecovered = () => failing(ref).forEach((id) => void record(id, { kind: "issue_labels_recovered", issue_number: ref.number }));
+    const elsewhere = rows.some(({ workspace }) => workspace !== ref.workspace.name);
+    // The run read the declaration once. A deletion since then has already named the issues whose labels it leaves, so no label joins them
+    if ((missing.length > 0 || elsewhere) && !tryRead("stateLabelWorkspace", () => resolveWorkspace(ref.workspace.name)).ok) return;
+    // Spec #5487: deleting a workspace names the issues of its rows, so they follow the workspace that shows the issue now
+    if (elsewhere) db.prepare("UPDATE issue_state_labels SET workspace = ? WHERE issue_repo = ? AND issue_number = ?").run(ref.workspace.name, ...key);
     if (missing.length + stale.length === 0) return db.transaction(recordRecovered)();
     try {
       if (missing.length > 0) {
-        const upsert = db.prepare(
-          "INSERT INTO issue_state_labels (issue_repo, issue_number, label, workspace) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET workspace = excluded.workspace",
-        );
-        db.transaction(() => missing.forEach(({ name }) => void upsert.run(...key, name, ref.workspace.name)))();
+        const insert = db.prepare("INSERT INTO issue_state_labels (issue_repo, issue_number, label, workspace) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING");
+        db.transaction(() => missing.forEach(({ name }) => void insert.run(...key, name, ref.workspace.name)))();
         await add(ref, missing);
         const applied = db.prepare("UPDATE issue_state_labels SET applied = 1 WHERE issue_repo = ? AND issue_number = ? AND label = ?");
         db.transaction(() => {

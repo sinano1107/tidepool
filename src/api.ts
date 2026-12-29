@@ -982,7 +982,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     }
     try {
       const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
-      const checkout = await workspaceAdmin.delete(
+      const deleted = await workspaceAdmin.delete(
         { name: req.params.name, ...parsed.data },
         {
           countUnsettledTasks: (name, options) => countUnsettledTasksReferencing(db, "workspace", name, options),
@@ -996,7 +996,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       );
       // ADR 0087 決定4: 消えるのは registry エントリだけ —— 残る checkout の
       // 場所を応答が名指しする
-      sendJson(res, { checkout } satisfies WireContract["DELETE /api/workspaces/:name"]);
+      sendJson(res, deleted satisfies WireContract["DELETE /api/workspaces/:name"]);
     } catch (err) {
       respondToRegistryDoorFailure(res, err);
     }

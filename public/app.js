@@ -1757,8 +1757,9 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
   const [headRepo, setHeadRepo] = React.useState(ws.head_repo ?? "");
   const [headRepoTouched, setHeadRepoTouched] = React.useState(false);
   const sendHeadRepo = headRepo.trim() !== (ws.head_repo ?? "") || headRepoTouched && headRepo.trim() !== "";
+  const [stateLabels, setStateLabels] = React.useState(!!ws.issue_state_labels);
   const origin = ws.repo ?? ws.path;
-  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || treeContext !== null || prBody !== null || sendHeadRepo;
+  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || treeContext !== null || prBody !== null || stateLabels !== !!ws.issue_state_labels || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => {
     edit.close();
@@ -1777,6 +1778,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
     setPrBody(null);
     setHeadRepo(ws.head_repo ?? "");
     setHeadRepoTouched(false);
+    setStateLabels(!!ws.issue_state_labels);
   });
   const save = () => {
     const body = { notes: notes.trim() };
@@ -1796,6 +1798,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       const filled = Object.fromEntries(Object.entries(prBody).filter(([, value]) => !TidepoolRules.whyBlank(value)));
       body.pr_body = Object.keys(filled).length > 0 ? filled : null;
     }
+    if (stateLabels !== !!ws.issue_state_labels) body.issue_state_labels = stateLabels;
     if (sendHeadRepo) body.head_repo = headRepo.trim();
     submit(async (confirm) => {
       await api(`/api/workspaces/${encodeURIComponent(ws.name)}`, { ...body, ...confirm }, "PATCH");
@@ -1874,6 +1877,15 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       value: ws.head_repo ?? "",
       unsetLabel: "no fork declared"
     }
+  ), ws.repo && /* @__PURE__ */ React.createElement(
+    FieldRow,
+    {
+      label: "issue labels",
+      kind: "bool",
+      checked: !!ws.issue_state_labels,
+      onLabel: "the board puts state labels on delegated issues",
+      offLabel: "the board puts no state labels on issues"
+    }
   ), publishable && /* @__PURE__ */ React.createElement(PublishWorkspace, { ws, say, onPublished: onChanged })), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
     Input,
     {
@@ -1947,7 +1959,15 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       },
       placeholder: "owner/name of the fork task branches go to \u2014 empty removes it (confirmed on save if set)"
     }
-  ), /* @__PURE__ */ React.createElement(
+  ), ws.repo && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement(
+    Switch,
+    {
+      label: "state labels \u2014 delegated GitHub issues say who is working on them and when a human must act",
+      checked: stateLabels,
+      disabled: busy,
+      onChange: setStateLabels
+    }
+  ), /* @__PURE__ */ React.createElement("p", { "data-testid": "state-labels-note", style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "In a public repository anyone can see the agents' names, when they are running, and how long the work has waited for a human. GitHub Actions workflows in the repository that run on label events will be started. Turning this off takes the board's labels off again.")), /* @__PURE__ */ React.createElement(
     EditActions,
     {
       dirty,
@@ -2374,7 +2394,7 @@ function useDangerousSave(say, onDone, { noun, confirmKey, dialogTitle, dialogLe
     {
       open: !!confirm,
       title: dialogTitle,
-      onClose: () => setConfirm(null),
+      onClose: busy ? void 0 : () => setConfirm(null),
       footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Button, { variant: "secondary", disabled: busy, onClick: () => setConfirm(null) }, "Cancel"), /* @__PURE__ */ React.createElement(Button, { variant: "danger", disabled: busy, onClick: () => confirm && confirm.resend() }, confirmLabel ?? "Save anyway"))
     },
     /* @__PURE__ */ React.createElement("p", { style: { margin: "0 0 8px", fontSize: "var(--text-sm)" } }, dialogLead),
@@ -4101,6 +4121,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
   React.useEffect(() => {
     load();
   }, []);
+  const [labelledIssues, setLabelledIssues] = React.useState([]);
   const [agents, setAgents] = React.useState(null);
   const [authorityProfiles, setAuthorityProfiles] = React.useState([]);
   const [providerOptions, setProviderOptions] = React.useState([]);
@@ -4222,7 +4243,8 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
       deleteLead: "This workspace is being removed from the registry. The checkout on the host is left untouched \u2014 the board just stops knowing about it.",
       // ADR 0087 決定4: 残る checkout の場所は応答が運ぶ(WebUI が組み立てない)
       remove: async (confirm, name) => {
-        const { checkout } = await api("DELETE /api/workspaces/:name", { params: { name }, body: confirm });
+        const { checkout, labelled_issues = [] } = await api("DELETE /api/workspaces/:name", { params: { name }, body: confirm });
+        setLabelledIssues(labelled_issues);
         return `checkout remains at ${checkout}`;
       },
       // ADR 0421 決定1: 削除は名前に残る完了 task の着地を終える —— 何を手放すかを、PR が GitHub に残ることと一緒に名指す
@@ -4465,6 +4487,15 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
     ), /* @__PURE__ */ React.createElement("p", { style: settingsFootnote }, sec.footnote));
   }
   return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", display: "flex", flexDirection: "column", gap: 14 } }, body, /* @__PURE__ */ React.createElement(
+    PortalDialog,
+    {
+      open: labelledIssues.length > 0,
+      title: "The board's labels may still be on these issues",
+      footer: /* @__PURE__ */ React.createElement(Button, { variant: "secondary", onClick: () => setLabelledIssues([]) }, "Close")
+    },
+    /* @__PURE__ */ React.createElement("p", { style: { margin: "0 0 8px", fontSize: "var(--text-sm)" } }, "The workspace is deleted, so the board no longer takes its state labels off. Remove them by hand on GitHub where they are still on:"),
+    /* @__PURE__ */ React.createElement("ul", { style: { margin: 0, paddingLeft: 18, fontSize: "var(--text-sm)" } }, labelledIssues.map((issue) => `${issue.issue_repo}#${issue.number}`).map((name) => /* @__PURE__ */ React.createElement("li", { key: name }, name)))
+  ), /* @__PURE__ */ React.createElement(
     PortalDialog,
     {
       open: !!pending,

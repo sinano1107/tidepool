@@ -1,3 +1,4 @@
+import { DeletionConfirmationRequiredError } from "../src/registry-write.js";
 import { api } from "../tests/harness.js";
 import { expect, test, workspaceList } from "./fixtures.js";
 
@@ -142,6 +143,112 @@ test("workspace record shows origin, protection and the add form behind Add", as
   await expect(page.getByText("github.com/masaki/tidepool · main")).toBeVisible();
   await expect(page.getByText("protected", { exact: true }).first()).toBeVisible();
   expect(await page.locator("input, select, textarea").count()).toBe(0);
+});
+
+test("状態の label の切り替えは repo を宣言した workspace にだけ出て、説明を添え、確認なしに保存され、読み直しても残る", async ({ boot, page }) => {
+  let declared: Array<{ name: string }> = WORKSPACES;
+  const updates: unknown[] = [];
+  const t = await boot({
+    ...seams,
+    workspaceAdmin: {
+      list: () => workspaceList(declared) as any,
+      update: async (input: any) => {
+        updates.push(input);
+        declared = declared.map((ws) => (ws.name === input.name ? { ...ws, ...input } : ws));
+      },
+    },
+  });
+  const open = async (name: string) => {
+    await page.goto(t.baseUrl);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByTestId("settings-section-workspaces").click();
+    await page.getByTestId(`settings-record-workspaces-${name}`).click();
+  };
+
+  await open("sandbox");
+  await page.getByRole("button", { name: "Edit" }).click();
+  await expect(page.getByLabel("Notes")).toBeVisible();
+  await expect(page.getByText("state labels")).toHaveCount(0);
+
+  await open("tidepool");
+  await expect(page.getByText("the board puts no state labels on issues")).toBeVisible();
+  await page.getByRole("button", { name: "Edit" }).click();
+  const toggle = page.locator("label", { hasText: "state labels" }).getByRole("switch");
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  for (const said of ["public repository", "agents' names", "when they are running", "waited for a human", "GitHub Actions"]) {
+    await expect(page.getByTestId("state-labels-note")).toContainText(said);
+  }
+  await toggle.click();
+  await page.getByRole("button", { name: "Save — commits to the registry" }).click();
+  const on = page.getByText("the board puts state labels on delegated issues");
+  await expect(on).toBeVisible();
+  // 危険な値の確認の旗(`confirm`)は付かない
+  expect(updates).toEqual([{ name: "tidepool", notes: "a clone of the registry's repository", issue_state_labels: true }]);
+
+  await open("tidepool");
+  await expect(on).toBeVisible();
+});
+
+test("workspace を消した後、状態の label が残る issue と手で外す必要を、閉じるまで見せる", async ({ boot, page }) => {
+  let labelled = {};
+  const t = await boot({
+    ...seams,
+    workspaceAdmin: {
+      list: () => workspaceList(WORKSPACES) as any,
+      delete: async () => ({ checkout: "/mnt/workspaces/sandbox", ...labelled }),
+    },
+  });
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByTestId("settings-section-workspaces").click();
+  const remove = async () => {
+    await page.getByTestId("settings-record-workspaces-sandbox").click();
+    await page.getByRole("button", { name: "Delete workspace" }).click();
+    await expect(page.getByRole("heading", { name: "Workspaces" })).toBeVisible();
+  };
+  const notice = page.getByRole("dialog");
+
+  await remove();
+  await expect(page.getByText("checkout remains at /mnt/workspaces/sandbox")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  labelled = { labelled_issues: [{ issue_repo: "masaki/tidepool", number: 7 }, { issue_repo: "masaki/tidepool", number: 12 }] };
+  await remove();
+  await expect(notice).toContainText("may still be on these issues");
+  await expect(notice).toContainText("Remove them by hand");
+  await expect(notice.getByRole("listitem")).toHaveText(["masaki/tidepool#7", "masaki/tidepool#12"]);
+  await notice.getByRole("button", { name: "Close" }).click();
+  await expect(notice).toHaveCount(0);
+});
+
+test("workspace の削除が走っている間は背景を押しても確認が閉じず、終われば label の残る issue を見せる", async ({ boot, page }) => {
+  let finish!: () => void;
+  const running = new Promise<void>((resolve) => { finish = resolve; });
+  const t = await boot({
+    ...seams,
+    workspaceAdmin: {
+      list: () => workspaceList(WORKSPACES) as any,
+      delete: async ({ name, confirm }: any) => {
+        if (!confirm) throw new DeletionConfirmationRequiredError("workspace", name, []);
+        await running;
+        return { checkout: "/mnt/workspaces/sandbox", labelled_issues: [{ issue_repo: "masaki/tidepool", number: 7 }] };
+      },
+    },
+  });
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByTestId("settings-section-workspaces").click();
+  await page.getByTestId("settings-record-workspaces-sandbox").click();
+  await page.getByRole("button", { name: "Delete workspace" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await page.mouse.click(5, 5);
+  await expect(dialog).toContainText("Delete this workspace?");
+
+  finish();
+  const notice = dialog.filter({ hasText: "may still be on these issues" });
+  await expect(notice.getByRole("listitem")).toHaveText(["masaki/tidepool#7"]);
 });
 
 test("profile record renders tags and the wildcard", async ({ boot, page }) => {

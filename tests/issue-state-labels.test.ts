@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { issueRepoOf, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { listWorkspaceViews, updateWorkspace } from "../src/workspace-create.js";
+import { deleteWorkspace, listWorkspaceViews, updateWorkspace } from "../src/workspace-create.js";
 import {
   api,
   bootTidepool,
@@ -20,7 +20,7 @@ import {
   markPickedUp,
   type Tidepool,
 } from "./harness.js";
-import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
+import { makeRegistry, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0546: 盤面が委任された issue に状態の label を付け、記録に揃える。サーバー境界の釘(ADR 0107): 時計を進め、偽の GitHub の issue に残る label を見る。
@@ -314,4 +314,69 @@ it("issue_state_labels は HTTP でも管理MCP でも確認なしに宣言へ�
   const { tools } = await client.listTools();
   const { description } = (tools.find((tool) => tool.name === "update_workspace") as any).inputSchema.properties.issue_state_labels;
   for (const said of ["public", "agents' names", "when they are running", "waited for a human", "GitHub Actions"]) expect(description).toContain(said);
+});
+
+it("workspace の削除は label の残る issue を番号で返して記録を消し、GitHub の label は外さず、残る issue が無ければ応答に何も足さない", async () => {
+  const entry = { path: declared.path, repo: declared.repo! };
+  const registryDir = await makeRegistry({ "workspaces.yaml": `reef: ${JSON.stringify(entry)}\n` });
+  const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
+  await boot({ workspaceAdmin: { delete: (input, refs) => deleteWorkspace(input, { ...refs, db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir }) } });
+  const root = delegate(8);
+  delegate(7, { parent_id: root.id, decompose_reason: "split" });
+  await expectLabels([POOL], 7);
+  await expectLabels([POOL], 8);
+  await api(t.baseUrl, "POST", `/api/tasks/${root.id}/cancel`, {});
+
+  const remove = () => api(t.baseUrl, "DELETE", "/api/workspaces/reef", { confirm: true });
+  expect(await remove()).toMatchObject({
+    status: 200,
+    json: { checkout: declared.path, labelled_issues: [{ issue_repo: issueRepo, number: 7 }, { issue_repo: issueRepo, number: 8 }] },
+  });
+  // 記録が残っていれば、宣言の読める次の回が外す
+  await expectLabels([POOL], 7);
+  await expectLabels([POOL], 8);
+
+  setWorkspaceEntry(registryDir, "reef", "path", entry.path);
+  expect((await remove()).json).toEqual({ checkout: declared.path });
+});
+
+it("同じ repo を指す2つの workspace が同じ issue を持ち、label を付けた側の task が取り消されたら、その workspace の削除は issue を返さず、残る側が label を持ち続ける", async () => {
+  const entry = { path: declared.path, repo: declared.repo! };
+  const registryDir = await makeRegistry({ "workspaces.yaml": `reef: ${JSON.stringify(entry)}\nlagoon: ${JSON.stringify(entry)}\n` });
+  const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
+  await boot({
+    resolveWorkspace: (name) => ({ ...declared, name: name ?? "reef" }),
+    workspaceAdmin: { delete: (input, refs) => deleteWorkspace(input, { ...refs, db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir }) },
+  });
+  const first = delegate();
+  await expectLabels([POOL]);
+  const written = [...t.github.labelCalls];
+  registerTask(t.db, { type: "work", workspace: "lagoon", github_issue_number: 7, issue_repo: issueRepo }, t.clock.now(), ...HUMAN_WEBUI);
+  await api(t.baseUrl, "POST", `/api/tasks/${first.id}/cancel`, {});
+  await expectLabels([POOL]);
+
+  const deleted = await api(t.baseUrl, "DELETE", "/api/workspaces/reef", { confirm: true });
+  expect(deleted).toMatchObject({ status: 200 });
+  expect(deleted.json).toEqual({ checkout: declared.path });
+  await expectLabels([POOL]);
+  expect(t.github.labelCalls).toEqual(written);
+
+  // 残る側が管理しているので、「出さない」に戻せば盤面が外す
+  declared = { ...declared, issue_state_labels: undefined };
+  await expectLabels([]);
+});
+
+it("回の途中で workspace が読めなくなったら、残りの issue には label を付けない", async () => {
+  await boot();
+  delegate(7);
+  delegate(8);
+  const change = t.github.changeIssueLabels.bind(t.github);
+  vi.spyOn(t.github, "changeIssueLabels").mockImplementation((...args) => {
+    unreadable = true;
+    return change(...args);
+  });
+  await t.clock.advance(MINUTE);
+  await vi.waitFor(() => expect([...t.github.labelsOn(7), ...t.github.labelsOn(8)].filter((name) => name === POOL)).toHaveLength(1));
+  await expectLabels([POOL]);
+  await expectLabels([], 8);
 });

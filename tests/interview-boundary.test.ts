@@ -365,7 +365,7 @@ const readCheckoutAt = (taskId: string, rootId: string) => {
 // 旧: root は面接室で走り、面接室の HEAD が root のブランチに乗った(ADR 0273 決定1)。ADR 0356 決定1 の後は root も受験者も面接室から開いた task の checkout で走り、面接室の HEAD は main のまま
 it("root の pickup は面接室を盤面の規約の基点の下に root の id で作り、root は面接室の外の task の checkout で走り、受験者は worker の区画の自分の id の checkout で走る —— 面接室の HEAD は main、実環境に受験者のブランチは立たず、受験者の workspace 列は実環境の名前で、受験者の詳細は checkout の在り処を運ばず、決着した後の実環境の削除の門は残った面接室を数えない(ADR 0273 決定1・8 / ADR 0276 決定1 / ADR 0356 決定1 / ADR 0485 決定3)", async () => {
   const deletions: WorkspaceDeletionReferences[] = [];
-  t = await boot({ workspaceAdmin: { delete: async (_input, references) => (deletions.push(references), "/checkout") } });
+  t = await boot({ workspaceAdmin: { delete: async (_input, references) => (deletions.push(references), { checkout: "/checkout" }) } });
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   const room = roomOf(root.id);
 

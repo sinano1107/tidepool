@@ -229,7 +229,7 @@ describe("deleteWorkspace: 正常系(issue #205 / ADR 0087 決定1・決定4)", 
   it("workspaces.yaml からエントリを除去するコミットが着地し、残る checkout の場所を返す", async () => {
     const registryDir = await makeMainRegistry();
 
-    const checkout = await deleteWorkspace(
+    const { checkout } = await deleteWorkspace(
       { name: "tidepool", confirm: true },
       deletionDeps(openDb(":memory:"), registryDir),
     );
@@ -328,7 +328,7 @@ describe("deleteWorkspace: 確認で買えない拒否(ADR 0087 決定2/3)", () 
         { name: "registry", confirm: true },
         deletionDeps(openDb(":memory:"), registryDir),
       ),
-    ).resolves.toBe(registryDir);
+    ).resolves.toEqual({ checkout: registryDir });
     expect(loadRegistry(registryDir, "purely-local").workspaces.registry).toBeUndefined();
   });
 });
@@ -392,7 +392,7 @@ describe("deleteWorkspace: 盤面がその名前でまだ運ぶものを持つ�
     await r.landing.converge();
     expect(r.github.pushes.map(({ branch }) => branch)).toEqual([`task/${r.root.id}`]);
 
-    await expect(r.door()).resolves.toBe(r.workspace.path);
+    await expect(r.door()).resolves.toEqual({ checkout: r.workspace.path });
   });
 
   it("後始末が落ちた task で拒まれた削除は、その Quarantine に答えた後に通る", async () => {
@@ -418,7 +418,7 @@ describe("deleteWorkspace: 盤面がその名前でまだ運ぶものを持つ�
       "webui",
     );
 
-    await expect(r.door()).resolves.toBe(r.workspace.path);
+    await expect(r.door()).resolves.toEqual({ checkout: r.workspace.path });
   });
 
   it("push の失敗に断念と答えた PR の根は、push していない内容を持っていても拒まない", async () => {
@@ -431,7 +431,7 @@ describe("deleteWorkspace: 盤面がその名前でまだ運ぶものを持つ�
     await answerPromotion(r.db, r.clock, r.landing, r.workspace, promotionFailures(r.db, r.root.id)[0]!, "abandon promotion");
     expect(contentLeftBehindLocally(r.db, r.workspace, r.root.id, lastPushedHead(r.db, r.root.id), "board")).not.toEqual([]);
 
-    await expect(r.door()).resolves.toBe(r.workspace.path);
+    await expect(r.door()).resolves.toEqual({ checkout: r.workspace.path });
   });
 
   // ADR 0394 決定6・7: 書き換えの head を hold した根に収束は push しない —— 待っても通らない拒否にしない
@@ -443,7 +443,7 @@ describe("deleteWorkspace: 盤面がその名前でまだ運ぶものを持つ�
     await answerHoldOnPr(r);
     expect(await convergeOn(r.landing, r.root.id)).toMatchObject({ kind: "awaiting_held_question" });
 
-    await expect(r.door()).resolves.toBe(r.workspace.path);
+    await expect(r.door()).resolves.toEqual({ checkout: r.workspace.path });
   });
 
   it("名前の場所に根のブランチが無いとき、push する内容を数えずに通す", async () => {
@@ -451,7 +451,7 @@ describe("deleteWorkspace: 盤面がその名前でまだ運ぶものを持つ�
     await r.mergedBackRepair();
     git(r.workspace.path, "branch", "-D", `task/${r.root.id}`);
 
-    await expect(r.door()).resolves.toBe(r.workspace.path);
+    await expect(r.door()).resolves.toEqual({ checkout: r.workspace.path });
   });
 
   it("根に処理中の印だけが付いている間は根を名指して拒み、印が放されれば通る", async () => {
@@ -464,7 +464,7 @@ describe("deleteWorkspace: 盤面がその名前でまだ運ぶものを持つ�
     });
     release();
 
-    await expect(r.door()).resolves.toBe(r.workspace.path);
+    await expect(r.door()).resolves.toEqual({ checkout: r.workspace.path });
   });
 
   it("収束がその名前の根を着地させている間は根を名指して拒み、執行が終われば通る", async () => {
@@ -486,7 +486,7 @@ describe("deleteWorkspace: 盤面がその名前でまだ運ぶものを持つ�
     window.open();
     await converging;
 
-    await expect(r.door()).resolves.toBe(r.workspace.path);
+    await expect(r.door()).resolves.toEqual({ checkout: r.workspace.path });
   });
 });
 

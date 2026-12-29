@@ -132,7 +132,8 @@ to test a change". This label is for the residue: behaviour that only the deploy
 
 Labels of the form `<who> · building`, `· reviewing`, `· repairing`, `· merge` or `· answer`, plus `⏳ waiting for CI` and
 `🌊 in the pool`, are put on and taken off by the tidepool board (ADR 0546). They say the issue is delegated and who acts
-next. Never add or remove one by hand, and do not read one as a state role.
+next. Never add or remove one by hand, except to remove those on the issues the board names when a workspace is deleted: it
+no longer takes these off. Do not read one as a state role.
 
 ## Sweep label
 
