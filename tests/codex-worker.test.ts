@@ -9,7 +9,7 @@ import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine } from "../src/board-prose.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
-import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, checkoutRootReads, closedSurfaceConfig, configArgs, createCodexWorkspaceCheck, exposedToolsConfig, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
+import { CODEX_FEATURE_SNAPSHOT, type CodexWorkerOptions, checkoutRootReads, closedSurfaceConfig, configArgs, createCodexWorkspaceCheck, exposedToolsConfig, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEvents, listEventsOfKinds, type TaskDiffRecord } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
@@ -62,6 +62,8 @@ import {
   callAsTask,
   checkoutOf,
   checkoutTaskBranch,
+  codexWorker,
+  codexWorkerOnBoard,
   commitWork,
   completeOnTaskBranch,
   decomposeTaskViaWorker,
@@ -127,8 +129,7 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
     openaiUsage: healthyOpenai,
     containerRuntime: new FakeContainerRuntime(proc.spawn),
     taskExecutionCandidates: (value) => executionSettingsFor(t.db, { provider: ["openai"] }, value),
-    workerAdapter: (deps) => withHealthyUsage(new CodexWorker({
-      ...deps,
+    workerAdapter: (deps) => withHealthyUsage(codexWorkerOnBoard(deps, {
       registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
       agent: "codex-agent",
       auditorName,
@@ -808,7 +809,7 @@ You are the Codex worker.`,
   // 組の停止は作業台をこの基点に開く(ADR 0373 決定9)—— 共有の tmpdir に残さない
   const workspacesDir = await tempDir("tidepool-codex-workbenches-");
   const workerContainers = containers ?? passthroughContainers(spawn ?? process.spawn);
-  const worker = new CodexWorker({
+  const worker = codexWorker({
     db,
     clock,
     githubIdentity,
@@ -1596,8 +1597,8 @@ describe("CodexWorker (ADR 0098)", () => {
     async function onBoard(options: NonNullable<Parameters<typeof fixture>[4]>, pick: (db: ReturnType<typeof openDb>) => Task = task) {
       const slot = new Slot();
       const failures: unknown[] = [];
-      let handler: NonNullable<CodexWorkerOptions["onSpawnFailed"]> = () => {};
-      let returned: NonNullable<CodexWorkerOptions["onPickupStopped"]> = () => {};
+      let handler: CodexWorkerOptions["onSpawnFailed"] = () => {};
+      let returned: CodexWorkerOptions["onPickupStopped"] = () => {};
       const f = await fixture(undefined, undefined, undefined, undefined, {
         onPickupStopped: (...args) => returned(...args),
         ...options,
@@ -2070,7 +2071,7 @@ describe("CodexWorker (ADR 0098)", () => {
   async function skillCheckFailsOnBoard(wrap: (db: ReturnType<typeof openDb>) => void = () => {}) {
     const slot = new Slot();
     const calls: string[] = [];
-    let handler: NonNullable<CodexWorkerOptions["onSpawnFailed"]> = () => {};
+    let handler: CodexWorkerOptions["onSpawnFailed"] = () => {};
     const f = await fixture(undefined, undefined, undefined, undefined, {
       appServer: () => null,
       board: (taskId, _sessionId, failure, record) => {
@@ -3560,7 +3561,7 @@ describe("Codex の分類待ちを停止の梯子が追い越さない(ADR 0309)
     const containers = new ProcessContainers(runtime, new FakeWorkerArea());
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
-    let notify!: NonNullable<CodexWorkerOptions["onWorkerExited"]>;
+    let notify!: CodexWorkerOptions["onWorkerExited"];
     const f = await fixture(undefined, undefined, undefined, process.spawn, {
       exitBoard: (...args) => notify(...args),
       containers,
@@ -3607,7 +3608,7 @@ describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 03
     const process = recordingSpawn();
     const containers = new ProcessContainers(new FakeContainerRuntime(process.spawn), new FakeWorkerArea());
     const after: Array<{ exited: number; temp: boolean; episodes: number }> = [];
-    let notify!: NonNullable<CodexWorkerOptions["onWorkerExited"]>;
+    let notify!: CodexWorkerOptions["onWorkerExited"];
     const f = await fixture(undefined, undefined, undefined, process.spawn, {
       containers,
       exitBoard: (taskId, exit, facts) =>

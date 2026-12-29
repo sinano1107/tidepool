@@ -5,11 +5,10 @@ import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { markNamedPlace } from "../src/belonging-mark.js";
 import { enumerateHostSkills } from "../src/claude-worker.js";
-import { CodexWorker } from "../src/codex-worker.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { codexLedgerPath } from "../src/subagent-ledger.js";
 import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, recordingSpawn, withHealthyUsage } from "./fakes.js";
-import { api, type BootOptions, bootClaudeOn, bootTidepool, callAsTask, checkoutOf, claudeSpawnOf, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, shimGit, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, type BootOptions, bootClaudeOn, bootTidepool, callAsTask, checkoutOf, claudeSpawnOf, codexWorkerOnBoard, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, shimGit, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -89,8 +88,7 @@ async function runCodex(): Promise<Running> {
     taskExecutionCandidates: (task) => executionSettingsFor(t.db, { provider: ["openai"] }, task),
     workerAdapter: (deps) =>
       withHealthyUsage(
-        new CodexWorker({
-          ...deps,
+        codexWorkerOnBoard(deps, {
           registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           agent: "codex-agent",
           workspace: workspace.name,

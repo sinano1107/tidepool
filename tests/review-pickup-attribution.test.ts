@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { ClaudeCodeWorker } from "../src/claude-worker.js";
 import { openDb } from "../src/db.js";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { listEvents } from "../src/events.js";
@@ -23,7 +22,7 @@ import {
   ScriptedWorker,
   withHealthyUsage,
 } from "./fakes.js";
-import { api, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, TEST_CREDENTIAL } from "./harness.js";
+import { api, claudeWorkerOnBoard, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, TEST_CREDENTIAL } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -85,19 +84,14 @@ You are Fugu.
     // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
     codexHomesDir: "/nonexistent/codex-homes",
     checkHarnessCliVersion: pinnedCliVersions,
-    worker: ({ db, containers, boardCall }): WorkerAdapter => {
-      const worker = new ClaudeCodeWorker({
-        db,
-        clock,
+    worker: (deps): WorkerAdapter => {
+      const worker = claudeWorkerOnBoard(deps, {
         registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "tako",
         auditorName: "fugu",
         workspace: "tidepool",
         mcpUrl: "http://127.0.0.1:1/mcp",
         logDir,
-        transcripts: new TranscriptStore(logDir),
-        containers,
-        boardCall,
         ...noSkillPings,
       });
       return withHealthyUsage(worker, clock);

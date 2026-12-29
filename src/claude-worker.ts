@@ -931,21 +931,19 @@ export interface ClaudeWorkerOptions {
    *  over `boardCall`; injected for the same reason as `enumerateSkills`. */
   enumerateHostSkills?: () => Promise<InitEnumeration | null>;
   /** worker が1度も走らなかった pickup(ADR 0118)の盤面側の一撃 —— `spawnFailureHandler` 製。
-   *  `onWorkerExited` と同じ機能フィールド。`record` は観測点の spawn_failed の書き込みで、一撃が同じ tx で撃つ(ADR 0342 決定6)。
-   *  不在 → spawn 失敗を観測しても盤面は動かず、観測点が自分で書く。 */
-  onSpawnFailed?: (taskId: string, sessionId: number, failure: { error_code: string | null; message: string }, record: () => void) => void;
+   *  `onWorkerExited` と同じ機能フィールド。`record` は観測点の spawn_failed の書き込みで、一撃が同じ tx で撃つ(ADR 0342 決定6)。 */
+  onSpawnFailed: (taskId: string, sessionId: number, failure: { error_code: string | null; message: string }, record: () => void) => void;
   /** transcript の open が記録の器に書けなかった pickup(ADR 0266 決定4)の盤面側の一撃 —— `recordContainerHaltHandler` 製。
    *  観測するのは scheduler の catch の外(skill 列挙の continuation)だけで、同期の経路は scheduler が受ける。 */
-  onRecordContainerFailed?: (taskId: string, sessionId: number, err: RecordContainerError) => void;
+  onRecordContainerFailed: (taskId: string, sessionId: number, err: RecordContainerError) => void;
   /** 資源の Quarantine が spawn の前に pickup を止めた(ADR 0274)盤面側の一撃 —— `queueReturnHandler` 製。
-   *  `onWorkerExited` と同じ機能フィールド。不在 → 止めた pickup が in_progress のまま枠を握る。 */
-  onPickupStopped?: (taskId: string, sessionId: number, payload: PickupStopped) => void;
+   *  `onWorkerExited` と同じ機能フィールド。 */
+  onPickupStopped: (taskId: string, sessionId: number, payload: PickupStopped) => void;
   /** root process の exit を受ける盤面側の一撃(ADR 0145)—— watchdog の `onWorkerExited`。
-   *  帰結に要る事実の束も同じ通知で渡す(ADR 0309 / ADR 0338 決定1)。報告なき exit かどうかの判定は盤面側が持つ。
-   *  不在なら束の `writes` は adapter が自分で撃つ。 */
-  onWorkerExited?: (taskId: string, exit: WorkerExit, facts: WorkerExitClassification) => void;
+   *  帰結に要る事実の束も同じ通知で渡す(ADR 0309 / ADR 0338 決定1)。報告なき exit かどうかの判定は盤面側が持つ。 */
+  onWorkerExited: (taskId: string, exit: WorkerExit, facts: WorkerExitClassification) => void;
   /** ADR 0344 決定1: transcript の close から投影の同期の手を session の runner で撃つ。 */
-  onSessionCloseStep?: (taskId: string, spawnId: number, step: () => void) => unknown;
+  onSessionCloseStep: (taskId: string, spawnId: number, step: () => void) => unknown;
   /** ADR 0149: session ごとの transcript を開く盤面側の器。`containers` と同じく**省略できない**。 */
   transcripts: TranscriptStore;
   /** ADR 0097 決定4 / issue #445: where the Moonshot Platform key lives —
@@ -1837,7 +1835,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     // alongside the scheduler's own pre-pickup gate, which is what
     // ordinarily catches this before start() is ever called.
     // ADR 0274: 資源の Quarantine で spawn まで届かなかった pickup は盤面が `todo` へ戻す
-    const stopped = (stop: ResourceStop) => this.options.onPickupStopped?.(task.id, sessionId, { kind: "pickup_stopped", ...stop });
+    const stopped = (stop: ResourceStop) => this.options.onPickupStopped(task.id, sessionId, { kind: "pickup_stopped", ...stop });
     const workspace = resolveOrQuarantine(
       this.options.db,
       (taskWorkspace) =>
@@ -2045,7 +2043,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             pluginDirOwner = "launch";
           } catch (err) {
             settleFailure("claudeNeverRan", err, {
-              recordContainerHalt: ({ cause }) => this.options.onRecordContainerFailed?.(task.id, sessionId, cause as RecordContainerError),
+              recordContainerHalt: ({ cause }) => this.options.onRecordContainerFailed(task.id, sessionId, cause as RecordContainerError),
               spawnFailed: () => {
                 this.containers.observeAllotmentHit(String(sessionId), err); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
                 this.recordSpawnFailed(task, sessionId, agent, {
@@ -2084,8 +2082,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         payload: { kind: "spawn_failed", ...failure },
         at: this.options.clock.now(),
       });
-    if (this.options.onSpawnFailed) this.options.onSpawnFailed(task.id, sessionId, failure, record);
-    else record();
+    this.options.onSpawnFailed(task.id, sessionId, failure, record);
   }
 
   /** The vendor spawn recipe, run once the skills to close and the agent deny list are resolved (ADR
@@ -2424,7 +2421,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           }),
           removeSessionDirs,
           () => projectWhenTranscriptCloses(this.options.db, transcript.stream, { workerSpawnedEventId: spawnedEventId, transcriptPath, taskId: task.id },
-            (step) => this.options.onSessionCloseStep ? this.options.onSessionCloseStep(task.id, spawnedEventId, step) : step()),
+            (step) => this.options.onSessionCloseStep(task.id, spawnedEventId, step)),
         ),
       ];
       // ADR 0338 決定1: 停止は1 session に1つ。ADR 0184 決定3: 行の拒否の帰属は spawn 時の行で、Provider では分岐しない(moonshot の 404 もこの1本を通る)。
@@ -2436,18 +2433,15 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           ? { registered: { kind: "session_stopped_by_resource" as const, ...resourceStop, worker_spawned_event_id: spawnedEventId } }
           : undefined;
       // ADR 0309: Claude の分類は解決済み。束は読み手の出力の転送で、帰結は exit を受けた盤面が決める(ADR 0338 決定2)
-      // 本番は常に `onWorkerExited` を配線する(ADR 0043 の釘)。else は盤面の一撃を持たない構成のため
-      if (this.options.onWorkerExited) {
-        const { model_swaps, refusals } = fields;
-        this.options.onWorkerExited(task.id, { ...exit, ...(model_swaps.length > 0 && { model_swaps }), ...(refusals.length > 0 && { refusals }) }, {
-          sessionId,
-          workerSpawnedEventId: spawnedEventId,
-          turnRan: streamObserved.turnRan,
-          ...(stop && { stop }),
-          classification: { capInterrupted: streamObserved.capInterrupted },
-          writes,
-        });
-      } else for (const write of writes) write();
+      const { model_swaps, refusals } = fields;
+      this.options.onWorkerExited(task.id, { ...exit, ...(model_swaps.length > 0 && { model_swaps }), ...(refusals.length > 0 && { refusals }) }, {
+        sessionId,
+        workerSpawnedEventId: spawnedEventId,
+        turnRan: streamObserved.turnRan,
+        ...(stop && { stop }),
+        classification: { capInterrupted: streamObserved.capInterrupted },
+        writes,
+      });
     };
     // ADR 0109 決定4: root process の exit は、容器に残るものが**孤児である証拠**で
     // ある —— 行儀よく exit するのを待たずに強制回収を撃つ。読み切りより先に撃っても

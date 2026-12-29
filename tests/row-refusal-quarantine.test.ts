@@ -4,7 +4,6 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { CLAUDE_CLI_VERSION } from "../src/claude-cli-version.js";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
-import { ClaudeCodeWorker } from "../src/claude-worker.js";
 import type { ModelProbe, ModelProbeResult } from "../src/cli-auth.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import { openDb } from "../src/db.js";
@@ -17,7 +16,7 @@ import { Slot } from "../src/slot.js";
 import { listBoard, listExaminees, registerTask } from "../src/tasks.js";
 import type { WatchdogConfig } from "../src/watchdog.js";
 import { FakeClock, FakeContainerRuntime, fakeContainers, healthyOpenai, noRetrospectiveCalls, noSkillPings, noUsageReread, recordingSpawn, ScriptedWorker, withHealthyUsage } from "./fakes.js";
-import { api, bootTidepool, callAsTask, completeMetaReviews, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, initWithMcpServers, makeWorkspace, POSED_HEAD, poseAccepted, poseThroughAudit, questions, queueWork, registerQuestion, registerWork, routingMaterialViaWebui, startFirstMetaReviewViaWebui, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, bootTidepool, callAsTask, claudeWorkerOnBoard, completeMetaReviews, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, initWithMcpServers, makeWorkspace, POSED_HEAD, poseAccepted, poseThroughAudit, questions, queueWork, registerQuestion, registerWork, routingMaterialViaWebui, startFirstMetaReviewViaWebui, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -77,8 +76,7 @@ async function bootClaude(options: { provider?: Provider; modelProbes?: Partial<
     watchdog: options.watchdog,
     containerRuntime: new FakeContainerRuntime(proc.spawn),
     workerAdapter: (deps) => {
-      const worker = new ClaudeCodeWorker({
-        ...deps,
+      const worker = claudeWorkerOnBoard(deps, {
         registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: "tidepool",

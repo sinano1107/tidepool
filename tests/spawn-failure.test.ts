@@ -1,14 +1,13 @@
 import { existsSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
-import { ClaudeCodeWorker } from "../src/claude-worker.js";
 import { getTask } from "../src/tasks.js";
-import { TranscriptStore } from "../src/transcript-store.js";
 import { FakeContainerRuntime, withHealthyUsage } from "./fakes.js";
 import {
   api,
   bootTidepool,
   checkoutOf,
+  claudeWorkerOnBoard,
   defaultingTo,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -201,28 +200,22 @@ it("skill 列挙の容器が空にならず回収 timeout で null に落ちる�
   t = await bootTidepool({
     watchdog: WATCHDOG,
     containerRuntime: runtime,
-    workerAdapter: ({ db, clock, containers, boardCall, onSpawnFailed }) => {
-      const worker = new ClaudeCodeWorker({
-        db,
-        clock,
-        containers,
-        boardCall,
-        onSpawnFailed,
+    workerAdapter: (deps) => {
+      const worker = claudeWorkerOnBoard(deps, {
         registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: "tidepool",
         mcpUrl: "http://127.0.0.1:1/mcp",
         logDir,
-        transcripts: new TranscriptStore(logDir),
       });
       // scheduler の準備は task の checkout を開いてから spawn する(ADR 0356 決定2)。この盤面は workspace を追跡しないので、
       // 開いた event だけを registry の workspace の在り処で先に置く
       const start = worker.start.bind(worker);
       worker.start = (task, ...rest) => {
-        recordCheckoutAtWorkspace(db, task, { dir: registryDir, mode: "purely-local" }, "tidepool");
+        recordCheckoutAtWorkspace(deps.db, task, { dir: registryDir, mode: "purely-local" }, "tidepool");
         start(task, ...rest);
       };
-      return withHealthyUsage(worker, clock);
+      return withHealthyUsage(worker, deps.clock);
     },
   });
   const task = queueWork(t, "never runs");

@@ -6,8 +6,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import express from "express";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
-import { ClaudeCodeWorker } from "../src/claude-worker.js";
-import { CODEX_CLI_VERSION, CodexWorker } from "../src/codex-worker.js";
+import { CODEX_CLI_VERSION } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { pickupSpawn } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
@@ -21,7 +20,7 @@ import { TranscriptStore } from "../src/transcript-store.js";
 import type { WorkerAdapter } from "../src/worker.js";
 import { workerArea } from "../src/worker-area.js";
 import { closedCodexSkillsCall, containerHarness, FakeClock, noSkillPings, passthroughContainers, recordingSpawn, ScriptedWorker } from "./fakes.js";
-import { recordCheckoutAtWorkspace, sessionId } from "./harness.js";
+import { claudeWorker, codexWorker, recordCheckoutAtWorkspace, sessionId } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -62,7 +61,7 @@ workerAdapterContract("LoggingWorker", async () => new LoggingWorker());
 workerAdapterContract("ClaudeCodeWorker", async () => {
   const registryDir = await makeRegistry();
   const logDir = await tempDir("tidepool-contract-logs-");
-  return new ClaudeCodeWorker({
+  return claudeWorker({
     db: openDb(":memory:"),
     clock: new FakeClock(),
     registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
@@ -81,7 +80,7 @@ workerAdapterContract("CodexWorker", async () => {
   const codexHome = await tempDir("tidepool-contract-codex-home-");
   const codexHomesDir = await tempDir("tidepool-contract-codex-homes-");
   const logDir = await tempDir("tidepool-contract-codex-logs-");
-  return new CodexWorker({
+  return codexWorker({
     db: openDb(":memory:"),
     clock: new FakeClock(),
     registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
@@ -121,8 +120,8 @@ async function spawnable(name: "ClaudeCodeWorker" | "CodexWorker", provider: "an
   const common = { db, clock: new FakeClock(), registry, agent: "deckhand", workspace: "tidepool", mcpUrl: "http://127.0.0.1:4589/mcp", transcripts: new TranscriptStore(logDir), containers, proxiedEndpoints };
   const worker =
     name === "ClaudeCodeWorker"
-      ? new ClaudeCodeWorker({ ...common, logDir, boardCall, ...noSkillPings })
-      : new CodexWorker({ ...common, codexHome: boardHome, codexHomesDir: boardHome, cliVersion: CODEX_CLI_VERSION, executable: "/opt/tidepool/bin/codex", boardCall: closedCodexSkillsCall() });
+      ? claudeWorker({ ...common, logDir, boardCall, ...noSkillPings })
+      : codexWorker({ ...common, codexHome: boardHome, codexHomesDir: boardHome, cliVersion: CODEX_CLI_VERSION, executable: "/opt/tidepool/bin/codex", boardCall: closedCodexSkillsCall() });
   const setting = executionSettingsFor(db, loadRegistry(registry.dir, registry.mode).agents.deckhand!, task)[0]!;
   return { worker, task, db, setting, proc, containers };
 }

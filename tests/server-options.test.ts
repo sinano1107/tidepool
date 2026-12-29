@@ -493,14 +493,14 @@ it("main.ts は buildServerOptions が組み立てたオプションで盤面を
  *  ADR 0041 は `ClaudeWorkerOptions` を「#172 の類ではない」と除外していたが、
  *  その根拠は当時の任意フィールドが `spawn` / `pty` / `enumerateSkills` ——
  *  **不在 = 実物を使う**というテスト用の注入 seam —— だけだったことにある。
- *  `onWorkerExited` などは機能そのもので、渡し忘れれば静かに壊れる:
- *  全部が健康に見えたまま、上限で落ちた task が watchdog 待ちになる。
+ *  `boardState` などは機能そのもので、渡し忘れれば静かに壊れる:
+ *  全部が健康に見えたまま、盤面の state に重なる workspace の task を adapter が拒まなくなる。
  *  除外一覧をテスト側に置くのは ADR 0041 §3 と同じ理由 —— 除外を1つ増やすことは
  *  「その口は本番で永久に立たない」という宣言だからである。 */
 it("ClaudeWorkerOptions の任意フィールドは、テスト用の注入 seam を除いて全て組み立てられる(ADR 0043)", async () => {
   const optional = optionalFields("claude-worker.ts", "ClaudeWorkerOptions");
   // 走査が壊れていないことの control(server 側の網羅テストと同じ形)
-  expect(optional).toEqual(expect.arrayContaining(["onWorkerExited", "pty", "boardState"]));
+  expect(optional).toEqual(expect.arrayContaining(["moonshotApiKeyFile", "pty", "boardState"]));
 
   const registryDir = await makeRegistry();
   const emitted = new Set(
@@ -518,7 +518,7 @@ it("ClaudeWorkerOptions の任意フィールドは、テスト用の注入 seam
 it("CodexWorkerOptions の任意フィールドは全て組み立てられ、使用量の読み口は盤面の openaiUsage と同じ probe である(ADR 0043 / ADR 0261)", async () => {
   const optional = optionalFields("codex-worker.ts", "CodexWorkerOptions");
   // 走査が壊れていないことの control
-  expect(optional).toEqual(expect.arrayContaining(["usageProbe", "onWorkerExited"]));
+  expect(optional).toEqual(expect.arrayContaining(["usageProbe", "reclaimTimeout"]));
 
   const registryDir = await makeRegistry();
   const harness = containerHarness(fakeContainers());

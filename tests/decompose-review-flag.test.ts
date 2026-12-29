@@ -1,16 +1,15 @@
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { ClaudeCodeWorker } from "../src/claude-worker.js";
 import { openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execution-setting.js";
 import { loadRegistry } from "../src/registry.js";
 import { registerTask } from "../src/tasks.js";
-import { TranscriptStore } from "../src/transcript-store.js";
-import { FakeClock, FakeContainerRuntime, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
+import { FakeContainerRuntime, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
 import {
   api,
   bootTidepool,
+  claudeWorkerOnBoard,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -408,21 +407,16 @@ it.each([
       taskExecutionCandidates: (task) =>
         executionSettingsFor(t.db, loadRegistry(registryDir, "purely-local").agents.tako!, task),
       containerRuntime: new FakeContainerRuntime(proc.spawn),
-      workerAdapter: ({ db, clock, containers, boardCall }) => {
-        const worker = new ClaudeCodeWorker({
-          db,
-          containers,
-          boardCall,
-          clock: new FakeClock(),
+      workerAdapter: (deps) => {
+        const worker = claudeWorkerOnBoard(deps, {
           registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           agent: "tako",
           workspace: "tidepool",
           mcpUrl: "http://127.0.0.1:1/mcp",
           logDir,
-          transcripts: new TranscriptStore(logDir),
           ...noSkillPings,
         });
-        return withHealthyUsage(worker, clock);
+        return withHealthyUsage(worker, deps.clock);
       },
     });
     if (agentTier) applyExecutionSettingsChange(t.db, { setting: "agent_tier", agent: "tako", tier: agentTier }, "webui", t.clock.now(), { listAgents: () => [{ name: "tako" }] });
