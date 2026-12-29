@@ -3038,8 +3038,8 @@ function firstCaptureHold(db: Db, name: string): FirstCaptureHold | undefined {
 
 /** ADR 0383 決定1・2: 基準の行の無い名前の `open_workbench` は、pickup の最初の撮りと同じ準備を通ってから撮る —— 基準の行を持つ名前の
  *  Quarantine が開いている間の待ち(ADR 0373 決定13 追記。この名前自身の Quarantine の間も pickup と同じく進まない)、pickup が開く前に
- *  掛ける項、決定13 の確認と全撮り(`prepareRefBaseline`)。判定は pickup と同じ関数が持つ。落ちれば止めた Quarantine を名指して拒み
- *  (text C1a の形)、作業台も question も開かない。registry が読めない落ち方は Quarantine を立てず、その理由を言う。Quarantine の待ちの後、撮る前に
+ *  掛ける項、決定13 の確認と全撮り(`prepareRefBaseline`)。判定は pickup と同じ関数が持つ。落ちれば作業台を開かずに拒む
+ *  (どの失敗が場所を Quarantine で止めるかは `preparedOrRefused`)。Quarantine の待ちの後、撮る前に
  *  shallow な名前の場所を拒む(ADR 0414 決定4、`workbench` は開く作業台の番地)。 */
 async function captureFirstBaseline(
   db: Db,
@@ -3158,7 +3158,8 @@ async function preparedOrRefused(
 export type HumanWorkPreparation = Omit<PickupPreparation, "reads" | "live"> & { boardState?: BoardState; github?: GitHubClient };
 
 /** ADR 0374 決定2・6: `start_work` と、タスクブランチを持つ人間担当の work の完了の準備 —— その workspace の Quarantine の間は拒み、
- *  pickup と同じ門・fetch・基準の比較か最初の撮りを通す。落ちれば pickup と同じ Quarantine を立てて text C1a で拒む。
+ *  pickup と同じ門・fetch・基準の比較か最初の撮りを通す。落ちれば拒む(どの失敗が場所を
+ *  Quarantine で止めるかは `preparedOrRefused`)。
  *  ADR 0419 決定1・4: タスクブランチを持つ task は、pickup の入口と同じ順(門の開く前の項の後、網と基準の行より前)で記録を今の宣言と比べる。 */
 export async function prepareHumanWork(db: Db, workspace: WorkspaceConfig, task: Task, verb: string, board: HumanWorkPreparation): Promise<void> {
   refuseWhileHeld(db, workspace.name, verb);
@@ -3174,7 +3175,7 @@ export async function prepareHumanWork(db: Db, workspace: WorkspaceConfig, task:
  *  瞬間(自分の空の列、タスクブランチを持たない未決着の work の祖先を上から、その時点の系譜から `task/<H>`。各 task の列・ref・event は
  *  一緒に書く)、`board/*` を引き直して `task_work_started` を残す(順は ADR 0414 決定1〜4)。2回目以降は同じ在り処を返して `board/*` を
  *  引き直し、disk から消えた作業台は `task/<H>` から開き直す。名前の場所の作業ツリーも HEAD も動かさない。固定の失敗は準備の失敗と同じに
- *  扱い(pickup はタスクブランチの作成の失敗も同じ Quarantine にする)、この呼び出しが作った作業台を消す。作業台を開けない失敗は名前の場所を
+ *  `preparedOrRefused` が受け、この呼び出しが作った作業台を消す。作業台を開けない失敗は名前の場所を
  *  止めずに拒む。返すのは作業台の在り処。ADR 0390 決定1・2: 準備の後の同じ同期区間で、系譜の帰り先の持ち主が解放を負えば
  *  何も書かずに拒む(系譜を読む git の失敗は固定の失敗と同じに扱う)。 */
 export async function startHumanWork(
@@ -4754,7 +4755,8 @@ function prepareRefBaseline(db: Db, workspace: WorkspaceConfig, board: { resolve
  *  自分で Quarantine を立てる `WorkspaceRepoMismatchError` のまま、根の記録と宣言の食い違いは素の `DeclaredRepoMismatchError`)。
  *  撮れない間は、止めている Quarantine を持つ `FirstCaptureRefusedError` を投げる(決定13 追記の待ち)。最初の撮りの確認が名前を引く口が、
  *  registry に名前が無い以外の理由で落ちれば `FirstCaptureRegistryReadError`。registry の止まりを立て済みの失敗は、項でも確認でも包まず素の
- *  `RegistryUnreadableError` で投げる(ADR 0444 決定4)。 */
+ *  `RegistryUnreadableError` で投げる(ADR 0444 決定4)。最初の撮りの確認の比較で起きた host の失敗と型の無い失敗も、どの名前も
+ *  止めずに素で投げる(ADR 0433 決定2・5)。 */
 export function compareRefsBeforeLanding(
   db: Db,
   workspace: WorkspaceConfig,

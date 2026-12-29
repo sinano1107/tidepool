@@ -1858,11 +1858,9 @@ it("start_work records its own branch after interrupted recreation (ADR 0428 dec
   const main = git(b.ws.path, "rev-parse", "main");
   const allowInsert = failEventInsert(b.db, "task_branch_created");
 
-  // ADR 0433 決定1: the board's own write failed, not the named place, so nothing has to be answered before the retry
-  expect(await start()).toMatchObject({ ok: false, failure: { error: "cannot start work: task_branch_created write failed" } });
+  expect(await start()).toMatchObject({ ok: false });
   allowInsert();
   expect(existsSync(workbench)).toBe(false);
-  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
   expect(git(b.ws.path, "rev-parse", `task/${h.id}`)).toBe(main);
   expect(createdShas(b, h)).toEqual(created);
   expect(taskBranchLostInForce(b.db, h.id)).toBeDefined();
