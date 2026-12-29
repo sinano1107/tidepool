@@ -9,7 +9,7 @@ import { registerTask } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
 import { commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, PickupGateError, RoomCopyGitlinkError, RoomCopyStrictError, recordedInterviewRoom, releaseWorkspace, verifyWorkspaceClean, type WorkspaceConfig } from "../src/workspace.js";
 import { comparisonInput } from "./comparison-input-fixture.js";
-import { addSubmodule, breakCheckoutStaging, commitWork, fixGitDates, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, STAGING_FAILURES, submoduleSource } from "./harness.js";
+import { addSubmodule, breakCheckoutStaging, commitWork, fixGitDates, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, nextSecond, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, STAGING_FAILURES, submoduleSource } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -296,7 +296,7 @@ it.each([
   writeFileSync(join(place.path, "notes.txt"), "not committed\n");
   const first = commitRoomCopy(db, place, root.id, NOW);
   // commit の日付は秒の粒度 —— 次の秒の出題し直しは別の commit を運ぶ
-  if (when === "a later second") await new Promise((resolve) => setTimeout(resolve, 1050 - (Date.now() % 1000)));
+  if (when === "a later second") await nextSecond();
   const tree = git(room.path, "rev-parse", `${first}^{tree}`);
   damageLoose(room.path, tree, damage);
 

@@ -880,6 +880,11 @@ export async function callAsTask(t: Tidepool, taskId: string, name: string, args
   }
 }
 
+/** 走っている後始末が終わるまで待つ。 */
+export async function teardownFinished(t: Tidepool): Promise<void> {
+  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+}
+
 /** ADR 0424 決定2・3: `verb` の応答が session の終わりで、`verb` を名指し `fragment` を載せた failure question(retry / abandon)が立ち、
  *  `nothingRecorded` が verb の記録の無さを確かめ、`quarantined`(workspace の Quarantine の値)の資源の停止が無い。verb の前に
  *  `t.containers.hold(taskId)` して後始末を回収済み観測の後ろに止めておけば、ここまでの停止の無さは verb が登録しないことを言う。
@@ -899,7 +904,7 @@ export async function expectReclaimed(
   await nothingRecorded();
   expect(await servedQuarantineQuestion(t, "workspace", quarantined)).toBeUndefined();
   t.containers.fireEmpty(session);
-  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await teardownFinished(t);
 }
 
 /** complete_task の回収(`expectReclaimed`): task は done でない。 */
@@ -1678,6 +1683,9 @@ export async function fixGitDates(): Promise<void> {
   const date = "@1767225600 +0000";
   await shimGit({ env: { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
 }
+
+/** 次の秒まで待つ —— commit の日付は秒の粒度なので、この後の commit は前のものと別の日付を持つ。 */
+export const nextSecond = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 1050 - (Date.now() % 1000)));
 
 /** issue を読む盤面の checkout(ADR 0430 決定2: issue は記録の repo を今も宣言する workspace でだけ読む)—— remote 正本つきの
  *  checkout と、そこで issue を読んだ登録の扉が書く記録(`issue_repo`)。 */
