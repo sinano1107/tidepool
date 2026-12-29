@@ -228,7 +228,7 @@ it("shadow 行は session の task の workspace を運び、approve で登録�
   await boardWithRoutingReview();
   const work = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", ...CHILD, workspace: "lagoon" })).json;
   await runNow(t, work.id);
-  // 実 adapter が spawn に刻む記録(scripted worker は刻まない)
+  // `WorkerSessions` が spawn に刻む記録(scripted worker は刻まない)
   const eventId = appendEvent(t.db, { taskId: work.id, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...OPUS, tier_id: tierIdOf(t.db, "standard") } });
   await callAsTask(t, work.id, "log_decision", { line: "split the migration in two" });
   // 読み手は work の pickup の後の routing meta-review(前のものは runNow が完了させた)

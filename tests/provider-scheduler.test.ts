@@ -413,7 +413,7 @@ it("anthropic を温存中でも openai entry を持つ agent の task は走り
   await t.clock.advance(HOUR);
 
   // 温存中の anthropic を飛ばして openai の entry で走る。選ばれた設定は
-  // adapter へそのまま運ばれ、実 adapter はこれを worker_spawned に刻む
+  // adapter へそのまま運ばれ、`WorkerSessions` がこれを worker_spawned に刻む
   expect(t.worker.started.map((task) => task.id)).toEqual([multi.id]);
   expect(t.worker.startedSettings[0]).toMatchObject({
     provider: "openai",

@@ -296,7 +296,7 @@ export class FakeClock implements Clock {
 export class ScriptedWorker implements WorkerAdapter {
   readonly started: Task[] = [];
   /** 盤面が pickup の瞬間に選んだ実行設定(ADR 0110 決定3 / issue #544)。実 adapter は
-   *  これを spawn にピン留めして `worker_spawned` に刻む —— 盤面境界で観測できるのは
+   *  これを spawn にピン留めし、`WorkerSessions` が `worker_spawned` に刻む —— 盤面境界で観測できるのは
    *  「何を渡したか」までで、刻まれることは adapter の seam が1度だけ言う。 */
   readonly startedSettings: ExecutionSetting[] = [];
   /** 関連 leaf を何で引くか(ADR 0175)。記録に刻むのは adapter の seam が言う。 */

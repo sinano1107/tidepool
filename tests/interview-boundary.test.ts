@@ -83,7 +83,7 @@ const pose = async (rootId: string) => (await poseThroughAudit(t, rootId, POSE))
 
 /** 既定 agent(scripted worker の id)を anthropic だけで持つ盤面。学習器は既定で昇格済み。 */
 let workspacePath: string;
-/** boot の既定の workspace —— adapter が注入に渡す宣言(ADR 0435 決定1)。 */
+/** boot の既定の workspace —— `WorkerSessions` が注入に渡す宣言(ADR 0435 決定1)。 */
 let bootedWorkspace: WorkspaceConfig;
 /** 既定 agent の定義。テストが Provider を差し替えて、登録の後に走れなくなった盤面を作れる。 */
 let definition: { provider: string[]; tier: undefined };
@@ -1584,7 +1584,7 @@ it("採点した対象の段に行を足すと、その行の本番の pickup �
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   const [childId] = await pose(root.id);
   await completeMetaReviews(t);
-  // 実 adapter が spawn に刻む記録(scripted worker は刻まない —— 刻むことは adapter の seam が言う)
+  // `WorkerSessions` が spawn に刻む記録(scripted worker は刻まない —— 刻むことは adapter の seam が言う)
   const setting = t.worker.startedSettings.at(-1)!;
   appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...setting } });
   await callAsTask(t, childId, "complete_task", WORK_COMPLETION);
@@ -1722,8 +1722,8 @@ async function answerReaderQuestion(reader: string, answers: string[], comment?:
  *  (ADR 0195)を持つ。`pulls` はその受験者が記憶の pull verb(browse・search・read)で root が書いた目印つきの Knowledge・
  *  人間が出題の event を出所に書いた目印つきの Exemplar(ADR 0264 決定3)を探した応答。`refusals` はその受験者が記憶を書く verb を
  *  呼んだ拒否で、`unregistered` は本番の親なし work が登録されていない verb(pose_probe)を呼んだ拒否(ADR 0268 決定2)。
- *  `injection` はその受験者の直近の spawn で adapter が組むはずの記憶の
- *  注入の節で、adapter が渡すのと同じ引数(盤面が渡した task と query、task の workspace 名、worker の agent 名)で組む。
+ *  `injection` はその受験者の直近の spawn で `WorkerSessions` が組むはずの記憶の
+ *  注入の節で、同じ引数(盤面が渡した task と query、task の workspace 名、worker の agent 名)で組む。
  *  `production` は同じ盤面に Register API で登録した本番の親なし work の tools/list。 */
 async function lastExaminee() {
   // 時限は見ない watchdog: 報告なき exit を failure question にする口だけを使う(ADR 0145)

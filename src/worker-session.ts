@@ -1,18 +1,26 @@
 import { basename } from "node:path";
+import type { ResolvedAgent } from "./agent.js";
+import { boardProse, taskPrompt } from "./board-prose.js";
 import { readLines, readStderrTail, sendWorkerPrompt, settleOnOutputClose } from "./child-stream.js";
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
-import { appendEvent, type ResourceStop, type RowRefusal, type WorkerStreamExitFields } from "./events.js";
-import { projectWhenTranscriptCloses } from "./precedent.js";
+import { appendEvent, type EventPayload, type ResourceStop, type RowRefusal, type WorkerStreamExitFields } from "./events.js";
+import type { ExecutionSetting } from "./execution-setting.js";
+import type { githubVerbSurface } from "./github-verbs.js";
+import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, recordMemoryInjection, recordMetaReviewMaterial, registryDeclarations } from "./memory.js";
+import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import { isSpawnFailure, type ProcessContainers } from "./process-container.js";
+import type { ProxiedGrant, UpstreamToolList } from "./proxied-mcp.js";
 import { registerQuarantine } from "./quarantine.js";
-import type { Harness } from "./registry.js";
+import type { Harness, Registry } from "./registry.js";
 import { closeSessionActions } from "./session-close.js";
+import type { Task, TaskVerbSwap } from "./tasks.js";
 import type { TeardownAction } from "./teardown.js";
-import { recordSession, type Transcript } from "./transcript-store.js";
+import { promptInput, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure } from "./unattended-failure.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import type { SpawnFailure, WorkerExit, WorkerExitClassification, WorkerExitFacts } from "./worker.js";
+import type { RunPlace, spawnSkillInjection, WorkspaceConfig } from "./workspace.js";
 
 /** 起動の形: 容器の中で走らせるコマンドと、stdin で渡す文と、Harness の hook が書く台帳の置き場(Transcript と同じ上限で見張る)。 */
 export interface LaunchForm {
@@ -47,8 +55,22 @@ export interface LateExit {
   usage_recheck: NonNullable<WorkerExit["usage_recheck"]>;
 }
 
+type WorkerSpawned = Extract<EventPayload, { kind: "worker_spawned" }>;
+
 /** 1つの session について Harness の adapter が値で答えること(ADR 0544 決定2)。 */
 export interface HarnessSession {
+  /** `worker_spawned` に載せる Harness ごとの事実。空の列は、欄ごと載せない。 */
+  facts: Pick<WorkerSpawned, "harness" | "cli_version" | "skills"> &
+    Required<Pick<WorkerSpawned, "unlock_missing" | "unlock_dropped_keys" | "write_target_instructions">>;
+  /** この Harness の機構の名前で書いた Board doctrine(ADR 0157 決定2)。 */
+  doctrine: string;
+  /** この session が走る Review command allowlist の前置(`boardProse`)。その床を持たない session には無い。 */
+  reviewAllowedCommands?: readonly string[];
+  /** 盤面の文と task の文の間に置く、workspace の指示の節(ADR 0448 決定6)。自分で読む Harness には無い。 */
+  workspaceInstructions?: string;
+  /** 起動の形と、それに要る file の用意。Transcript を開いた後に1度だけ聞く —— 台帳の置き場と上限は `worker_spawned` の id と Transcript の
+   *  上限で決まり、記録の器への最初の書き込みは Transcript を開くことである(ADR 0266 決定4)。`prompt` は記録したとおりの文。 */
+  launchForm(opened: { spawnedEventId: number; limit: number; prompt: ReturnType<typeof promptInput> }): LaunchForm;
   readLine(line: string): LineStop | undefined;
   /** 出力を読み切った(か、待つのをやめた)後に1度だけ聞く。 */
   exit(root: Pick<WorkerExit, "exit_code" | "stderr_tail">): SessionExit;
@@ -64,6 +86,23 @@ export interface PickedUpSession {
   removeDirs(): void;
 }
 
+/** 検査を通った session の、どの Harness でも同じ材料。 */
+export interface CheckedPickup {
+  task: Task;
+  registry: Registry;
+  /** 層・許可ドメイン・記憶の実環境。走る場所は `place`。 */
+  workspace: WorkspaceConfig;
+  place: RunPlace;
+  agent: ResolvedAgent;
+  injection: ReturnType<typeof spawnSkillInjection>;
+  setting: ExecutionSetting;
+  query: InjectionQuery | undefined;
+  verbs: TaskVerbSwap;
+  github: ReturnType<typeof githubVerbSurface>;
+  proxied: readonly ProxiedGrant[];
+  proxiedTools: Record<string, UpstreamToolList> | null;
+}
+
 /** 起動の失敗を記録する手(`spawnFailureRecorder`)を持った session。 */
 export interface LaunchingSession extends PickedUpSession {
   spawnFailed(failure: SpawnFailure): void;
@@ -73,6 +112,9 @@ export interface WorkerSessionBoard {
   db: Db;
   clock: Clock;
   containers: ProcessContainers;
+  transcripts: TranscriptStore;
+  /** 解決済みの基点。既定で補わない —— 別の dir で引くと、meta-review の材料が宣言を引けず session を落とす。 */
+  workspacesDir: string;
   /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。不在は watchdog と同じ既定。 */
   reclaimTimeout?: number;
   onSpawnFailed(taskId: string, sessionId: number, failure: SpawnFailure, record: () => void): void;
@@ -80,7 +122,7 @@ export interface WorkerSessionBoard {
   onSessionCloseStep(taskId: string, spawnId: number, step: () => void): unknown;
 }
 
-/** worker session の、容器の中への spawn から片付けまでの手順の並び(ADR 0544 決定1)。Harness ごとの違いは `HarnessSession` の答えだけ。 */
+/** worker session の、起動前の検査の後から片付けまでの手順の並び(ADR 0544 決定1)。Harness ごとの違いは `HarnessSession` の答えだけ。 */
 export class WorkerSessions {
   /** 走っている root を task id で引く —— 畳み込み停止の送達先(#9)。強制回収は容器の側なので root 1本でよい。 */
   private readonly running = new Map<string, { foldUp(): void }>();
@@ -103,8 +145,85 @@ export class WorkerSessions {
     };
   }
 
-  /** 開いた Transcript の下で session を走らせる。同期で投げた失敗は、呼び手の `start` が返った後の catch が受ける。 */
-  run(
+  /** 検査を通った session を記録し、文面を組み、Transcript を開いて走らせる。同期で投げた失敗は、呼び手の `start` が返った後の catch が受ける
+   *  —— 開けない Transcript の `RecordContainerError` も(process は1つも起きない、ADR 0266 決定4)。 */
+  launch(session: LaunchingSession, pickup: CheckedPickup, harness: HarnessSession): void {
+    const { db, clock, transcripts, workspacesDir } = this.board;
+    const { task, registry, workspace, place, agent, injection, setting, verbs, github, proxied } = pickup;
+    const { definition, profile } = agent;
+    const { unlock_missing, unlock_dropped_keys, write_target_instructions, ...facts } = harness.facts;
+    // ADR 0544 決定3: 検査の後に読む —— 検査の間に人間が無効にした記憶を届けない
+    const memory = buildMemoryInjection(db, task, workspace, agent.name, pickup.query);
+    // ADR 0180 決定2・追記 #1239 / ADR 0279 決定2: meta-review は INDEX の代わりに指針の節を受け、主題の材料の節がその後ろに続く
+    const material = buildMetaReviewMaterial(db, task.id, registryDeclarations(registry, workspacesDir), Object.values(registry.agents));
+    // ADR 0149 決定2: `worker_spawned` → transcript の同期 open → spawn。transcript の file 名はこの event の id で session ごとに一意になる
+    // (issue #379)。書くのは起動の**試み**で、process が起きなくてもどの欄も真である —— 続く spawn_failed が対を閉じる(issue #127)。
+    // ADR 0405 決定2: 注入の記録は `worker_spawned` の id を指すので同じ transaction で書く。id は transaction の戻り値から取る ——
+    // callback の中で外の変数に入れると、巻き戻った後に存在しない id が残る
+    const spawnedEventId = db.transaction(() => {
+      const id = appendEvent(db, {
+        taskId: task.id,
+        // 実際に走る agent の名義(ADR 0012 / issue #36)—— 盤面の既定 agent ではない
+        actorId: agent.name,
+        origin: "board",
+        payload: {
+          kind: "worker_spawned",
+          registry_commit: registry.commit,
+          definition_version: definition.version,
+          // ADR 0110 決定3: 選んだ実行設定とその出所
+          provider: setting.provider,
+          model: setting.model,
+          effort: setting.effort,
+          tier_id: setting.tier_id,
+          source: setting.source,
+          ...facts,
+          ...(unlock_missing.length > 0 && { unlock_missing }),
+          ...(unlock_dropped_keys.length > 0 && { unlock_dropped_keys }),
+          ...(github.hidden && { github_operations_hidden: github.hidden }),
+          ...(write_target_instructions.length > 0 && { write_target_instructions }),
+          proxied_tools: pickup.proxiedTools,
+        },
+        at: clock.now(),
+      });
+      recordMemoryInjection(db, task.id, agent.name, id, memory, clock.now());
+      if (material) recordMetaReviewMaterial(db, task.id, agent.name, id, material, clock.now());
+      return id;
+    })();
+    // ADR 0157 決定1・3: 盤面が書いた文面はどの Harness でも同じ正本から、この spawn の id で組む(ADR 0295 決定4)。
+    // 組むのは open の前 —— 渡す部分の列そのものが transcript の3本目(ADR 0313 決定1)
+    const parts = boardProse({
+      db,
+      recordDir: transcripts.dir,
+      registry,
+      task,
+      spawnedEventId,
+      definition,
+      workspaceSkillNames: injection.carried,
+      skillCallNames: injection.skillCallNames,
+      injectedSkills: { workspace: place.name, skills: injection.injected },
+      prBodyForm: injection.prBodyForm && { workspace: place.name, ...injection.prBodyForm },
+      profile,
+      doctrine: harness.doctrine,
+      verbs,
+      githubVerbs: github.verbs,
+      proxied,
+      allowedDomains: workspace.allowed_domains,
+      reviewAllowedCommands: harness.reviewAllowedCommands,
+      memory,
+      material,
+    });
+    const record = workerPromptRecord(facts.harness, parts, taskPrompt(task), harness.workspaceInstructions);
+    // shortcut: open からここより下が同期で投げると(起動の形の file の書き込み・spawn)、開いた Transcript の2本の fd は閉じず、投影待ちの印も
+    // 残る(ADR 0118 の question が1枚ずつ立つ稀な経路、#4557)。積み上がりが観測されたら destroy する。
+    const transcript = transcripts.open(task.id, session.sessionId, spawnedEventId, record);
+    // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
+    markProjectionPending(db, spawnedEventId);
+    const form = harness.launchForm({ spawnedEventId, limit: transcript.limit, prompt: promptInput(record) });
+    this.run({ ...session, spawnedEventId, transcript }, form, harness);
+  }
+
+  /** 開いた Transcript の下で session を走らせる。 */
+  private run(
     session: LaunchingSession & { spawnedEventId: number; transcript: Transcript },
     form: LaunchForm,
     harness: HarnessSession,
@@ -118,8 +237,6 @@ export class WorkerSessions {
 
     // ADR 0099 決定2: 盤面が先に作った容器の中へ spawn するだけ。scheduler を通らずに直接動かされた adapter でも `open` が器を作るので、
     // force / reclaimed の相手が居ない session は生まれない。
-    // shortcut: spawn が同期で投げると、開いた Transcript の2本の fd は閉じない(ADR 0118 の question が1枚ずつ立つ稀な経路、#4557)。
-    // 積み上がりが観測されたら destroy する。
     const child = containers.open(container, "worker_session").spawn(form.command, form.args, { cwd: form.cwd, env: form.env, stdin: "pipe" });
     // ADR 0477 決定3: どの記録も session の上限までで、届けば回収する
     containers.watchIngest(container, transcript.limit, (onLimit) => recordSession(child, transcript, form.ledgers, onLimit));

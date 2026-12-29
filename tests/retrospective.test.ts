@@ -2484,7 +2484,7 @@ it("打ち切りの一覧も同じ照合で読む —— B の RCA が未決着�
 
 // 従った agent 定義と workspace の文書への帰責(ADR 0291 / #2364)—— ドメイン層
 
-/** deckhand の spawn で記録した prompt の部分(adapter が `TranscriptStore.open` に渡す形、ADR 0313 決定2)。 */
+/** deckhand の spawn で記録した prompt の部分(`WorkerSessions` が `TranscriptStore.open` に渡す形、ADR 0313 決定2)。 */
 const DECKHAND_RECORD: PromptPart[] = [
   definitionPart("You are Deckhand."),
   { part: "authority", text: "\n\n## Authority\n\nPrefer reversible actions.", source: "profile", profile: "standard" },

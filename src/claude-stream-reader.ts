@@ -1,5 +1,5 @@
 /** Claude の stream-json から `worker_exited` の stream 由来の欄を作る1つの読み手(ADR 0316 決定1)。
- *  live の adapter は pipe から1行ずつ、起動時の復旧は記録済みの transcript から同じ行を食わせる。
+ *  live では `WorkerSessions` が pipe から読んで adapter に渡した1行ずつを、起動時の復旧は記録済みの transcript から同じ行を食わせる。
  *  純粋: DB もファイルも触らず、帰結(quarantine・cap・行の拒否)は live の呼び手だけが撃つ(決定3)。 */
 
 import { cliAuthFailure, isCapInterruptionEnvelope, rowRefusalCause } from "./cli-auth.js";

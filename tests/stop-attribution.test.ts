@@ -219,7 +219,7 @@ it.each([
   });
 });
 
-/** setup: 理由つきで止め、adapter と同じ順で transcript の投影待ちを立てて session を閉じ、投影を閉じていない stream の close に予約する。 */
+/** setup: 理由つきで止め、`WorkerSessions` と同じ順で transcript の投影待ちを立てて session を閉じ、投影を閉じていない stream の close に予約する。 */
 function stoppedPendingProjection(b: ReturnType<typeof fixture>, transcriptPath: string) {
   recordHumanStop(b.db, b.task.id, "deleting unrelated files", at, "webui");
   markProjectionPending(b.db, b.spawned);

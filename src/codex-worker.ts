@@ -19,7 +19,7 @@ import { z } from "zod";
 import { resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { type BoardCall, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { TOOLCHAIN_NODE, TOOLCHAIN_NODE_DIR } from "./board-node.js";
-import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
+import { boardDoctrine } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap, resolveForComparison } from "./board-state.js";
 import { readLines, readStderrTail } from "./child-stream.js";
 import type { Clock } from "./clock.js";
@@ -36,23 +36,14 @@ import { codexExitFields, codexStreamObservation, HOOK_LEDGER_TOOLS, observeCode
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
-import { appendEvent, type ResourceStop } from "./events.js";
+import type { ResourceStop } from "./events.js";
 import type { ExecutionSetting } from "./execution-setting.js";
 import { git, gitTextWithoutHistoryOverrides, gitWithoutHistoryOverrides } from "./git.js";
 import { githubVerbSurface } from "./github-verbs.js";
 import { type CodexWorkspaceCheck, pairStopReason, rereadsProtectedTip } from "./harness-containment.js";
-import {
-  buildMemoryInjection,
-  buildMetaReviewMaterial,
-  type InjectionQuery,
-  memoryRepairVerbs,
-  recordMemoryInjection,
-  recordMetaReviewMaterial,
-  registryDeclarations,
-} from "./memory.js";
+import { type InjectionQuery, memoryRepairVerbs } from "./memory.js";
 import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
-import { markProjectionPending } from "./precedent.js";
 import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
 import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl, READ_NEXT_TOOL, upstreamToolLists } from "./proxied-mcp.js";
 import { stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
@@ -1934,8 +1925,8 @@ export class CodexWorker implements WorkerAdapter {
   constructor(private readonly options: CodexWorkerOptions) {
     this.id = options.agent;
     this.containers = options.containers;
-    this.sessions = new WorkerSessions(options);
     this.workspacesDir = resolveWorkspacesBaseDir(options.workspacesDir);
+    this.sessions = new WorkerSessions({ ...options, workspacesDir: this.workspacesDir });
     mkdirSync(options.codexHome, { recursive: true });
   }
 
@@ -2185,91 +2176,41 @@ export class CodexWorker implements WorkerAdapter {
         });
         return;
       }
-      const fromWriteTarget = [...injection.fromWriteTarget, ...(kept ? [{ path: kept.path }] : [])];
-      const unlockMissing = [...injection.unlockMissing, ...[...(copies?.names ?? [])].filter((name) => !checked.translation.permitted.includes(name))];
-      // ADR 0544 決定3: 検査の後に読む —— 検査の間に人間が無効にした記憶を届けない
-      const memory = buildMemoryInjection(this.options.db, task, workspace, agent.name, query);
-      // ADR 0180 決定2・追記 #1239 / ADR 0279 決定2: meta-review は INDEX の代わりに指針の節を受け、主題の材料の節がその後ろに続く
-      const material = buildMetaReviewMaterial(this.options.db, task.id, registryDeclarations(registry, this.workspacesDir), Object.values(registry.agents));
-      // ADR 0149 決定2: `worker_spawned` → transcript の同期 open → spawn(Claude adapter と同じ順)
-      // ADR 0405 決定2: 注入の記録は `worker_spawned` の id を指すので同じ transaction で書き、id は transaction の戻り値から取る
-      const spawned = this.options.db.transaction(() => {
-        const id = appendEvent(this.options.db, {
-          taskId: task.id,
-          actorId: agent.name,
-          origin: "board",
-          payload: {
-            kind: "worker_spawned",
-            registry_commit: registry.commit,
-            definition_version: agent.definition.version,
-            provider: setting.provider,
-            model: setting.model,
-            effort: setting.effort,
-            tier_id: setting.tier_id,
-            source: setting.source,
-            harness: "codex",
-            cli_version: this.options.cliVersion,
-            // ADR 0337 決定2: 3列は観測後の翻訳から。Codex だけ許した名前 → path の表を足す(Episode の投影が path で結ぶ)
-            skills: {
-              workspace: checked.translation.workspace,
-              host: checked.translation.host,
-              permitted: checked.translation.permitted,
-              paths: checked.translation.paths,
-              withheld: checked.translation.withheld,
-            },
-            // ADR 0497 決定2・4: 写しを届けなかった名前 —— Codex の置き場に無いものと、置いた写しを Codex が開いて列挙しなかったもの
-            // (ADR 0501 決定2: 届け損ねで封じ込めの崩れではないので走らせる)—— と、写しで落とした集合の外の鍵
-            ...(unlockMissing.length > 0 && { unlock_missing: unlockMissing }),
-            ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
-            ...(github.hidden && { github_operations_hidden: github.hidden }),
-            ...(fromWriteTarget.length > 0 && { write_target_instructions: fromWriteTarget }),
-            proxied_tools: proxiedTools,
-          },
-          at: this.options.clock.now(),
-        });
-        recordMemoryInjection(this.options.db, task.id, agent.name, id, memory, this.options.clock.now());
-        if (material) recordMetaReviewMaterial(this.options.db, task.id, agent.name, id, material, this.options.clock.now());
-        return id;
-      })();
-      // ADR 0124 決定1・2 / ADR 0157 決定1: 盤面が書いた文面は Claude と同じ正本から、この spawn の id で組む(ADR 0295 決定4)。
-      const parts = boardProse({
-        db: this.options.db,
-        recordDir: this.options.transcripts.dir,
-        registry,
-        task,
-        spawnedEventId: spawned,
-        definition: agent.definition,
-        workspaceSkillNames: injection.carried,
-        skillCallNames: injection.skillCallNames,
-        injectedSkills: { workspace: place.name, skills: injection.injected },
-        prBodyForm: injection.prBodyForm && { workspace: place.name, ...injection.prBodyForm },
-        profile: agent.profile,
-        doctrine: codexDoctrine(verbs),
-        verbs,
-        githubVerbs: github.verbs,
-        proxied,
-        allowedDomains: workspace.allowed_domains,
-        memory,
-        material,
-      });
-      const prompt = workerPromptRecord("codex", parts, taskPrompt(task), workspaceInstructions);
-      const transcript = this.options.transcripts.open(task.id, sessionId, spawned, prompt);
-      const submitted = promptInput(prompt);
-      // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
-      markProjectionPending(this.options.db, spawned);
-      const hookLedger = this.options.transcripts.hookLedgerPath(task.id, spawned);
       // ADR 0316 決定1: 1つの読み手に1行ずつ食わせる(起動時の復旧は transcript から同じ読み手へ)
       const streamObserved = codexStreamObservation();
       // ADR 0261 決定2 の Status 追記: 盤面の停止が作り出しうる失敗を上限到達と読まないよう、停止を届けた時点で読んでいたかを控える
       let turnFailedBeforeStop: boolean | undefined;
-      this.sessions.run({ ...session, spawnFailed, spawnedEventId: spawned, transcript }, {
-        command: this.options.executable,
-        args: workerExecArgs(workspacePath, workerConfig(checked.translation, sessionHooks(hookLedger, transcript.limit)), setting.model),
-        env,
-        cwd: workspacePath,
-        prompt: submitted.user,
-        ledgers: { subagent_ledger: subagentLedger, hook_ledger: hookLedger },
-      }, {
+      this.sessions.launch({ ...session, spawnFailed }, { task, registry, workspace, place, agent, injection, setting, query, verbs, github, proxied, proxiedTools }, {
+        facts: {
+          harness: "codex",
+          cli_version: this.options.cliVersion,
+          // ADR 0337 決定2: 3列は観測後の翻訳から。Codex だけ許した名前 → path の表を足す(Episode の投影が path で結ぶ)
+          skills: {
+            workspace: checked.translation.workspace,
+            host: checked.translation.host,
+            permitted: checked.translation.permitted,
+            paths: checked.translation.paths,
+            withheld: checked.translation.withheld,
+          },
+          // ADR 0497 決定2・4: 写しを届けなかった名前 —— Codex の置き場に無いものと、置いた写しを Codex が開いて列挙しなかったもの
+          // (ADR 0501 決定2: 届け損ねで封じ込めの崩れではないので走らせる)—— と、写しで落とした集合の外の鍵
+          unlock_missing: [...injection.unlockMissing, ...[...(copies?.names ?? [])].filter((name) => !checked.translation.permitted.includes(name))],
+          unlock_dropped_keys: injection.unlockDroppedKeys,
+          write_target_instructions: [...injection.fromWriteTarget, ...(kept ? [{ path: kept.path }] : [])],
+        },
+        doctrine: codexDoctrine(verbs),
+        workspaceInstructions,
+        launchForm: ({ spawnedEventId, limit, prompt }) => {
+          const hookLedger = this.options.transcripts.hookLedgerPath(task.id, spawnedEventId);
+          return {
+            command: this.options.executable,
+            args: workerExecArgs(workspacePath, workerConfig(checked.translation, sessionHooks(hookLedger, limit)), setting.model),
+            env,
+            cwd: workspacePath,
+            prompt: prompt.user,
+            ledgers: { subagent_ledger: subagentLedger, hook_ledger: hookLedger },
+          };
+        },
         readLine: (line) => {
           observeCodexLine(streamObserved, parseJsonl(line));
           return undefined;
