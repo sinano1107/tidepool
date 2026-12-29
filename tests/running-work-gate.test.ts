@@ -4,11 +4,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { appendEvent } from "../src/events.js";
 import type { Harness } from "../src/registry.js";
 import { claudeLedgerPath, codexLedgerPath } from "../src/subagent-ledger.js";
+import type { WorkspaceConfig } from "../src/workspace.js";
 import { CHILD_THREAD, CODEX_BASELINE, claudeCommand, codexCommand, SESSION } from "./container-listings.js";
 import {
   api,
   bootTidepool,
   callAsTask,
+  checkoutOf,
   expectCompletionReclaimed,
   GIT_FIXTURE_TEST_TIMEOUT,
   makeWorkspace,
@@ -22,7 +24,7 @@ import {
   WORKER_SPAWNED,
 } from "./harness.js";
 import { type Arrange, answered, audit, breached, decomposedChild, integrationReview, interview, metaReview, POSE, rca, spec, working } from "./releasing-verb-arrangements.js";
-import { conflictedResolver } from "./resolver-fixture.js";
+import { conflictedResolver, resolveConflict } from "./resolver-fixture.js";
 
 // ADR 0452 決定1・2・3: 成果を記録する verb は、容器の中で作業の process(Harness の sandbox の下)か走っている subagent が残る間は拒まれる。
 
@@ -76,6 +78,14 @@ function claudeLedgerHas(taskId: string, event: Record<string, unknown>): void {
   appendFileSync(claudeLedgerPath(t.dir, taskId, sessionId(t.db, taskId)), `${JSON.stringify({ session_id: "s", agent_type: "general-purpose", ...event })}\n`);
 }
 
+/** merge を解いて commit した、走っている解き手。 */
+async function resolved(t: Tidepool, ws: WorkspaceConfig): Promise<{ id: string }> {
+  const { id } = conflictedResolver(t.db, ws, t.clock.now(), {});
+  await runNow(t, id);
+  resolveConflict({ path: checkoutOf(t.db, id) });
+  return { id };
+}
+
 const eventsOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/tasks/${taskId}/events`)).json;
 const statusOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/tasks/${taskId}`)).json.status;
 
@@ -104,16 +114,18 @@ it.each<[string, Arrange, Record<string, unknown>]>([
   expect(await statusOf(arranged.id)).toBe("in_progress");
 });
 
-it.each<[string, Arrange, Record<string, unknown>]>([
+it.each<[string, (t: Tidepool, ws: WorkspaceConfig) => ReturnType<Arrange>, Record<string, unknown>]>([
   ["escalate", working, ESCALATE],
   ["decompose", working, { reason: "split T", children: [spec("X")] }],
   ["declare_premise_breach", decomposedChild, { reason: "module M is broken" }],
   ["continue_decomposition", breached, { line: "M is fine" }],
   ["redecompose", breached, { reason: "replan", children: [spec("X")] }],
   ["report_broken_probe", async (t) => ({ id: (await answered(t)).id }), { reason: "the probe was broken", recommendation: "retry" }],
+  ["hand_conflict_to_human", resolved, { analysis: "The merge is resolved." }],
 ])("成果を主張しない %s は、コマンドが容器で走っていても通る", async (verb, arrange, args) => {
-  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
-  const arranged = await arrange(t);
+  const ws = await makeWorkspace("running-work");
+  t = await bootTidepool({ workspace: ws });
+  const arranged = await arrange(t, ws);
   spawnedAs(arranged.id, "codex");
   t.containers.scriptProcesses(CHILD_SLEEP);
 
@@ -329,19 +341,43 @@ it("Codex の最後の list_agents の応答で子が止まっていれば compl
   expect(await statusOf(id)).toBe("done");
 });
 
-it("escalate を持たない解き手には、Codex の子が止まっていると確かめられない拒否文が escalate を案内しない", async () => {
+it("Codex の子が止まっていると確かめられない解き手の complete_task の拒否文は、list_agents の次に hand_conflict_to_human と分析に書くことを案内し、escalate を名指さない", async () => {
   const ws = await makeWorkspace("running-work");
   t = await bootTidepool({ workspace: ws });
-  const { id } = conflictedResolver(t.db, ws, t.clock.now(), {});
-  await runNow(t, id);
+  const { id } = await resolved(t, ws);
   spawnedAs(id, "codex");
   ledgerHas(id, spawnedChild);
 
   const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
-  expect(res.content[0].text).toContain("Call `list_agents`");
-  expect(res.content[0].text).not.toContain("escalate");
+  const [{ text }] = res.content;
+  expect(text).toContain("Do what the next line says, then call complete_task again. If you cannot, or the board still cannot confirm that the work has stopped, commit the merge on your task branch and call hand_conflict_to_human.");
+  expect(text).toContain("In the analysis, say that the board could not confirm that the work had stopped, and if you finished resolving the merge, say that too.");
+  expect(text).toContain("Call `list_agents`");
+  expect(text).not.toContain("escalate");
+});
+
+it("台帳を数えられない解き手は complete_task を拒まれて hand_conflict_to_human を案内され、それを呼べば cancelled になって作業台の question が立つ", async () => {
+  const ws = await makeWorkspace("running-work");
+  t = await bootTidepool({ workspace: ws });
+  const { id } = await resolved(t, ws);
+  spawnedAs(id, "claude-code");
+  claudeLedgerHas(id, { hook_event_name: "SubagentResume", agent_id: "a1" });
+
+  const refused = await callThroughWait(id, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("this check stays closed for the rest of the session. Call hand_conflict_to_human.");
+  expect(refused.content[0].text).not.toContain("escalate");
+  expect(await statusOf(id)).toBe("in_progress");
+
+  const handed = await callAsTask(t, id, "hand_conflict_to_human", { analysis: "The merge is resolved." });
+
+  expect(handed.isError ?? false).toBe(false);
+  expect(await statusOf(id)).toBe("cancelled");
+  const { question_id } = JSON.parse(handed.content[0].text);
+  expect(await questions(t)).toContainEqual(expect.objectContaining({ id: question_id, status: "todo", purpose: expect.stringContaining("The merge is resolved.") }));
 });
 
 it("Codex の台帳が読めなければ worker に直せないので、failure question を登録して session を回収する(ADR 0424 決定2)", async () => {

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertRegistryBelongs, BelongingMarkMismatchError, claimBelongingMark, markNamedPlace, readBelongingMark, writeRegistryMark } from "../src/belonging-mark.js";
 import { permissionConfig } from "../src/codex-worker.js";
@@ -12,7 +12,7 @@ import { buildSandboxSettings } from "../src/sandbox.js";
 import { registerTask } from "../src/tasks.js";
 import { holdsBaseline, runPlaceReadPaths } from "../src/workspace.js";
 import { FakeClock } from "./fakes.js";
-import { HUMAN_WEBUI, initWorkspaceCheckout, makeWorkspace, prepareAtPickup } from "./harness.js";
+import { codexWritableRoots, HUMAN_WEBUI, initWorkspaceCheckout, makeWorkspace, prepareAtPickup, within } from "./harness.js";
 import { breakRegistry, makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -173,7 +173,7 @@ it("Claude と Codex の work worker の sandbox の書ける範囲に、名前�
 
   const claude = buildSandboxSettings({ taskType: "work", workspacePath: place.path, taskTemp, configDir, subagentLedger: "/dev/null", lib64: false, readPaths: runPlaceReadPaths(place) });
   const codexFilesystem = permissionConfig("work", place.path, taskTemp, "/usr/local/bin/codex", [], runPlaceReadPaths(place), []).find((line) => line.includes(".filesystem="))!;
-  const codexWritable = [...codexFilesystem.matchAll(/"(\/[^"]*)"="write"/g)].map(([, path]) => path!);
+  const codexWritable = codexWritableRoots(codexFilesystem);
   expect(claude.sandbox.filesystem.allowWrite).toContain(place.path);
   // Codex の work は task の checkout 自身の `.git` に書ける —— 名前の場所の `.git` ではない
   expect(codexWritable).toEqual(expect.arrayContaining([place.path, join(place.path, ".git")]));
@@ -181,7 +181,6 @@ it("Claude と Codex の work worker の sandbox の書ける範囲に、名前�
 
   // 印は名前の場所の git dir にある —— その dir の祖先か中にある根なら、worker はそこに書ける
   const gitDir = join(named.path, ".git");
-  const within = (ancestor: string, path: string) => !relative(ancestor, path).startsWith("..") && !isAbsolute(relative(ancestor, path));
   expect(writable.filter((root) => within(root, gitDir) || within(gitDir, root))).toEqual([]);
 });
 
