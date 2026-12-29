@@ -595,9 +595,9 @@ const LANDING_TICKS = {
     // #5077 asks again whether these reach a human
     unclassified: decided("logged", "0229 決定1"),
     ...cells(unreached("logged"), ...notMetByGitHubCalls),
-    // Fetching the protected branch's tip, asking whether the PR's head holds it and trying their merge: a read that failed is neither a stale pair nor a
-    // conflict, and the next tick reads again
-    ...cells(decided("logged", "0529 決定1"), "namedPlaceSide", "gitTool", "host"),
+    // Fetching the protected branch's tip, asking whether the PR's head holds it, and trying their merge: ADR 0229 決定1 keeps a failure it does not sort
+    // inside its PR, logged and still queued
+    ...cells(decided("logged", "0229 決定1"), "namedPlaceSide", "gitTool", "host"),
   },
   /** The outside-merge tick's scans, each over one PR: the changes a resolver or a workbench waits on, the open merge questions, the `external` PRs. */
   outsideScan: {

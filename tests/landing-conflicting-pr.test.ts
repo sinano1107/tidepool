@@ -1451,15 +1451,17 @@ it("根の解き手が託した question が開いている間は、CONFLICTING 
 });
 
 // 作業台に倒れた根は人間の retry を待つ —— tick ごとに収束を回さない
-it("昇格の失敗の question が開いている根の PR は、CONFLICTING と読んでも追いつきへ渡さず、収束を回さない", async () => {
+it.each(["success", "failure"] as const)("昇格の失敗の question が開いている根の PR は、CONFLICTING と読んでも追いつきへ渡さず、収束を回さず、CI が %s でも merge question を重ねない", async (ci) => {
   const c = await prOnMovedProtected("conflicting-with-open-failure", "auto_if_ci_green");
   registerPrPromotionFailureQuestion(c.db, c.work, "push failed", c.clock.now());
   c.github.scriptMergeable(1, "CONFLICTING");
+  c.github.scriptCiStatus(ci);
 
   await c.landing.tick("auto_merge");
 
   expect(c.converged()).toBe(0);
   expect(c.resolvers()).toEqual([]);
+  expect(mergeQuestions(c.db)).toEqual([]);
 });
 
 // ADR 0482 決定4: 外の head の PR には解き手を立てない —— 今の外の head の道が受ける
@@ -1617,6 +1619,40 @@ it("merge に失敗した PR の追いつきと走らせ直しの決定の先端
   expect(mergeQuestions(c.db)).toEqual([]);
 });
 
+/** 緑の PR の merge が断られ、その間に保護ブランチの先端が読めなくなる tick を1回まわす。 */
+async function mergeFailsWithTipUnread(c: Conflicting) {
+  c.github.scriptMergeFailure(1, new Error("Base branch was modified. Review and try the merge again."));
+  const window = heldInPrepareMerge(c.github);
+  const merging = c.landing.tick("auto_merge");
+  await window.entered;
+  c.github.scriptCommitChecksFailure(new Error("HTTP 502: Bad Gateway"));
+  window.open();
+  await merging;
+}
+
+it("merge に失敗した後に保護ブランチの先端が読めなければ、追いつきにも question にも渡さず、PR はキューに残る", async () => {
+  const c = await prOnMovedProtected("merge-fails-tip-unread", "auto_if_ci_green");
+  await testedOnTip(c);
+
+  await mergeFailsWithTipUnread(c);
+
+  expect(mergeQuestions(c.db)).toEqual([]);
+  expect(c.converged()).toBe(0);
+  expect(await readOnNextTick(c.landing, c.github)).toEqual([1]);
+});
+
+it("昇格を断念した根の PR の merge が失敗すれば、保護ブランチと conflict していても先端を読まず、追いつきへ渡さずに merge の失敗の question に倒れる", async () => {
+  const c = await prOnMovedProtected("merge-fails-abandoned", "auto_if_ci_green");
+  await testedOnTip(c);
+  await abandonPromotion(c, c.work);
+  const converged = c.converged();
+
+  await mergeFailsWithTipUnread(c);
+
+  expect(askedReasons(c)).toEqual(["merge_failed"]);
+  expect(c.converged()).toBe(converged);
+});
+
 // ADR 0227 / ADR 0217 の Status 追記(#5523): 立った未報告の question は、盤面が最後に push した head に check が報告されれば、盤面が閉じて無人 merge のキューに戻す
 /** 猶予を過ぎて未報告の question が開いている PR。まだ check は報告されていない。 */
 async function askedUnreported(name: string, options: Parameters<typeof prOnMovedProtected>[2] = {}) {
@@ -1720,6 +1756,47 @@ it.each<[string, (c: Conflicting) => unknown]>([
 
   expect(openPrMergeQuestion(c.db)?.id).toBe(c.question);
   expect(landingOf(c)).toBe("merge_question");
+});
+
+/** 人間の回答が PR の状態の読みで止まっている間に、遅い走査を1回終える。回答の結果を返す。 */
+async function answerAcrossScan(c: Awaited<ReturnType<typeof askedUnreported>>, answer: () => Promise<unknown>) {
+  const window = awaitWindow();
+  const read = c.github.getPullRequestState.bind(c.github);
+  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    const state = await read(ref);
+    await window.hold();
+    return state;
+  });
+  const answered = answer();
+  answered.catch(() => {});
+  await window.entered;
+  await c.landing.tick("outside_merge");
+  expect(openPrMergeQuestion(c.db)?.id).toBe(c.question);
+  window.open();
+  return answered;
+}
+
+it("hold の回答が PR を読む間に走査が check の報告を読んでも、question を閉じずに hold が記録され、PR はキューに戻らず merge されない", async () => {
+  const c = await askedUnreported("requeue-hold-in-progress");
+  c.github.scriptCiStatus("success");
+
+  await answerAcrossScan(c, () => answerHoldOnPr(c));
+
+  expect(boardEvents(c.db, c.question, "question_answered")).toHaveLength(1);
+  expect(boardEvents(c.db, c.work.id, "landing_declined")).toHaveLength(1);
+  expect(await readOnNextTick(c.landing, c.github)).toEqual([]);
+  expect(c.github.merged).toEqual([]);
+});
+
+it("処理中の merge の回答が拒まれれば question は開いたまま残り、後の走査が PR をキューに戻す", async () => {
+  const c = await askedUnreported("requeue-after-refused-answer");
+  c.github.scriptCiStatus("pending");
+
+  await expect(answerAcrossScan(c, () => answerMergeQuestion(c))).rejects.toThrow(/CI/);
+  expect(landingOf(c)).toBe("merge_question");
+
+  await c.landing.tick("outside_merge");
+  expect(landingOf(c)).toBe("auto_merge_queue");
 });
 
 it("走査が PR を読む間に人間が hold と答えれば、PR はキューに戻らない", async () => {

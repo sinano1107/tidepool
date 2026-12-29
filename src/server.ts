@@ -862,8 +862,12 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // For settling, the scan buys comfort only (correctness is the answer-time
   // backstop's job). It is also the only reader that finds a conflict with the
   // protected branch on an escalate or external PR (ADR 0482 決定9); 10 minutes
-  // suits that too, since the PR waits on a human answer or on GitHub's own
-  // merge either way. So the 10 minutes is not a thing to "fix" down to 60 seconds.
+  // suits that too, since that PR waits on a human answer or on GitHub's own
+  // merge either way. And it is the only thing that returns a PR whose question
+  // asked about unreported CI to the auto-merge queue (ADR 0227 の Status 追記,
+  // #5523): without a human answer nothing else moves that PR, and the up to 10
+  // minutes it waits after its checks report is accepted. So the 10 minutes is
+  // not a thing to "fix" down to 60 seconds.
   // The protected branch's CI is read right after it (ADR 0535 決定2), so that the PRs the scan settled, restarted or gave a rerun
   // are no longer counted as waiting. The board may have closed its DB meanwhile.
   const stopOutsideMergeScan =

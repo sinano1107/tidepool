@@ -2172,6 +2172,7 @@ export async function submitAnswer(
   }
 
   const mark: { release: (() => void) | null } = { release: null };
+  let endMergeAnswer: (() => void) | undefined;
   let notice: string | undefined;
   // 回答の書き込みと同じ transaction で撃つ Quarantine の受理の段(ADR 0385 決定3・6)
   let withAnswer: ((questionId: string) => void) | undefined;
@@ -2297,6 +2298,8 @@ export async function submitAnswer(
         }
         break;
       case "pr_merge": {
+        // 下の PR の読みを待つ間に、走査が question を閉じて PR をキューに戻さないように、最初の await より前に
+        endMergeAnswer = deps.landing.beginMergeAnswer(task.id);
         const mergePr = kind.pr;
         const merging = answers[0] === MERGE_QUESTION_OPTIONS[0];
         // ADR 0079 決定3 / ADR 0229 決定4 のバックストップ。回答の値に依らず、かつ CI ゲートより**先**に
@@ -2786,5 +2789,6 @@ export async function submitAnswer(
     throw err;
   } finally {
     mark.release?.();
+    endMergeAnswer?.();
   }
 }
