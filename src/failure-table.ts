@@ -385,8 +385,6 @@ const WORKER_PREPARATION = {
     recordContainer: decided("recordContainerHalt", "0266 決定4"),
     unclassified: decided("spawnFailed", "0149 決定6"),
   },
-  /** Claude: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
-  claudeSpawnError: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0118 決定2")),
   /** Codex: the skill check of the task checkout. */
   codexSkillCheck: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0259 決定6")),
   /** Codex: opening the throwaway checkout of the protected branch's tip, for the second skill check. */
@@ -424,8 +422,8 @@ const WORKER_PREPARATION = {
     recordContainer: decided("recordContainerHalt", "0266 決定4"),
     unclassified: decided("spawnFailed", "0433 決定2"),
   },
-  /** Codex: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
-  codexSpawnError: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0118 決定2")),
+  /** Both adapters: the child's `error` event. The hand only logs an error whose syscall is not `spawn …` (ADR 0118). */
+  workerSpawnError: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0118 決定2")),
   /** Both adapters: the prompt could not be written to the child. */
   workerPrompt: allButUnclassified(unreached("forceReclaim"), copied("forceReclaim", 5137)),
   /** The Ctrl-C that ends the usage TUI. A session that does not end by it is reclaimed after the grace period. */

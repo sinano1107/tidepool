@@ -729,7 +729,7 @@ export function startWatchdog(deps: {
       const hit = containers.observeAllotmentHit(String(sessionId));
       // 登録・status の決着・後始末の印は1 transaction —— 間で落ちると後始末の印の無い todo が残る(issue #1935)
       return db.transaction(() => {
-        // ADR 0338 決定3・4: 行の拒否はターンに関わらず盤面が登録する。資源の停止は adapter が登録済み
+        // ADR 0338 決定3・4: 行の拒否はターンに関わらず盤面が登録する。資源の停止は worker session の module が登録済み
         const queueReturn = stop && ("refusal" in stop ? registerRowRefusal(db, task, stop.refusal, now) : stop.registered);
         // ADR 0338 決定2 / ADR 0477 決定6: 人間の停止 > 取り分の当たり(ターンに関わらず)> 停止(ターンが走っていない)> 上限到達 >
         // 時間制限の停止の梯子 > 報告なき exit の failure question

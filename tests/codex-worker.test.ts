@@ -3160,6 +3160,17 @@ describe("CodexWorker (ADR 0098)", () => {
     ]);
   });
 
+  it("非ゼロ終了は Codex でもコマンドの名前を入れた1行を log に残す", async () => {
+    const f = await fixture();
+    await f.start(task(f.db));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => errorSpy.mockRestore());
+
+    f.process.emitExit(1, null);
+
+    expect(errorSpy).toHaveBeenCalledWith("[worker] codex exited with 1");
+  });
+
   it("delivers graceful stop to the retained Codex root and records the signaled exit", async () => {
     const f = await fixture();
     const value = task(f.db, "codex-killed");
@@ -3533,6 +3544,35 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     const { classification, signals } = await fullWindowAfter(id, ...order);
     expect(signals).toContain("SIGINT");
     expect(classification).toEqual({ capInterrupted: true });
+  });
+
+  it("畳み込み停止が2度届いても、上限到達の根拠にするのは1度目より前に読んだ turn.failed だけ", async () => {
+    const { classification } = await fullWindowAfter("codex-failed-between-stops", "stop", "turn.failed", "stop", "exit");
+    expect(classification).toEqual({ capInterrupted: false });
+  });
+
+  it("probe を待つ exit の worker_exited の時刻は分類が決まった時刻で、読み直しの結果は渡した exit にも載る", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const notified: Array<[WorkerExit, WorkerExitClassification]> = [];
+    const f = await fixture(undefined, undefined, undefined, undefined, {
+      exitBoard: (_taskId, exit, facts) => notified.push([exit, facts]),
+      usageProbe: async (now) => { await pending; return observed(windowAt("primary", 40))(now); },
+    });
+    const value = task(f.db, "codex-exit-time-of-classification");
+    await f.start(value);
+    f.process.processes[0]!.stdout.write(`${JSON.stringify(turnFailed)}\n`);
+    f.process.emitExit(1, null);
+    await f.clock.advance(60_000);
+    const [exit, facts] = notified[0]!;
+    release();
+    await facts.classification;
+    const decidedAt = f.clock.now().toISOString();
+    await f.clock.advance(60_000);
+    fireWrites({ ...facts, classification: { capInterrupted: false } });
+
+    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")).toMatchObject({ created_at: decidedAt, payload: { usage_recheck: { result: "not_full" } } });
+    expect(exit.usage_recheck).toEqual({ result: "not_full" });
   });
 
   it("probe 未配線の turn.failed は即時に中断でない分類を渡す", async () => {

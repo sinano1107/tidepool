@@ -299,8 +299,7 @@ it("worker が走らなかった adapter の非同期の段は、記録の器を
 });
 
 it.each<[Stage, string, string]>([
-  ["claudeSpawnError", "spawnFailed", "決定 0118 決定2"],
-  ["codexSpawnError", "spawnFailed", "決定 0118 決定2"],
+  ["workerSpawnError", "spawnFailed", "決定 0118 決定2"],
   ["codexSkillCheck", "spawnFailed", "決定 0259 決定6"],
   ["workerPrompt", "forceReclaim", "写し #5137"],
   ["usageExitKeys", "ignored", "決定 0136 決定8"],

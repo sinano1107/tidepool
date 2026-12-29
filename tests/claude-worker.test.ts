@@ -2759,6 +2759,85 @@ describe("ClaudeCodeWorker", () => {
     expect(killed).toEqual(["SIGKILL"]);
   });
 
+  /** 行を流してから exit させ、束と回収の記録を返す。`fire` が書く step を撃つ。 */
+  async function stoppedMidRun(id: string, lines: string[], beforeLines: (db: Db) => void = () => {}) {
+    const recorder = recordingSpawn();
+    const runtime = new FakeContainerRuntime(recorder.spawn);
+    const bundles: WorkerExitClassification[] = [];
+    const f = await makeWorker({}, { containers: new ProcessContainers(runtime, new FakeWorkerArea()), onWorkerExited: (_taskId, _exit, facts) => bundles.push(facts) });
+    onTestFinished(() => fireWrites(bundles[0]!)); // task temp の後始末(ADR 0257)
+    const task = f.start(id, null, "deckhand", "work");
+    await vi.waitFor(() => expect(recorder.processes).toHaveLength(1));
+    beforeLines(f.db);
+    const feed = () => { for (const line of lines) recorder.processes[0]!.stdout.emit("data", Buffer.from(line)); };
+    return { ...f, feed, reclaimed: () => runtime.forceReclaims.filter((id) => id === String(sessionId(f.db, task.id))).length, exit: () => { recorder.emitExit(null, "SIGKILL"); return bundles[0]!; } };
+  }
+  const DRIFTED = initLine(["Bash", "Read", "CronCreate"]);
+  const DISCOVERY = `${JSON.stringify({ type: "system", subtype: "commands_changed", commands: [] })}\n`;
+  const failedResult = (status: number) => `${JSON.stringify({ type: "result", is_error: true, api_error_status: status })}\n`;
+
+  it("init 行で止めた session では後から見つけた停止を回収も登録もせず、exit には init 行の停止が載り、exit では登録し直さない", async () => {
+    const f = await stoppedMidRun("task-init-stop-once", [DRIFTED, DISCOVERY]);
+    f.feed();
+
+    expect(f.reclaimed()).toBe(1);
+    expect(openQuarantineValues(f.db, "containment")).toEqual([null]);
+    expect(openQuarantineValues(f.db, "harnessContainment")).toEqual([]);
+    f.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(containmentQuestion(f.db)!.id); // exit の前に人間が答えた
+
+    const facts = f.exit();
+    expect(facts.stop).toMatchObject({ registered: { kind: "session_stopped_by_resource", quarantine: "containment", value: null, reason: expect.stringContaining("CronCreate") } });
+    fireWrites(facts);
+    expect(openQuarantineValues(f.db, "containment")).toEqual([]);
+  });
+
+  it("init 行の停止の登録が投げても worker は回収済みで、登録できなかった停止は exit に載らない", async () => {
+    let repair!: () => void;
+    const f = await stoppedMidRun("task-init-stop-throws", [DRIFTED], (db) => { repair = failQuarantineQuestion(db); });
+
+    expect(f.feed).toThrow("quarantine write failed");
+
+    expect(f.reclaimed()).toBe(1);
+    repair();
+    expect(f.exit().stop).toBeUndefined();
+  });
+
+  it("init 行の後に見つけた停止は exit の停止に載らない —— 報告なき exit の failure question を残す(ADR 0331 決定4)", async () => {
+    const f = await stoppedMidRun("task-mid-stop-not-carried", [initLine(WORK_SURFACE), DISCOVERY, DISCOVERY]);
+    f.feed();
+
+    expect(f.reclaimed()).toBe(1);
+    expect(openQuarantineValues(f.db, "harnessContainment")).toEqual(["claude-code"]);
+    expect(f.exit().stop).toBeUndefined();
+  });
+
+  it.each([
+    ["行の拒否・認証・init 行", [404, 401], { refusal: { provider: "anthropic", cause: "api_404" } }],
+    ["認証・init 行", [401], { registered: { quarantine: "providerAuth", value: "anthropic" } }],
+  ] as const)("同じ session に重なった停止(%s)は先に当たる1つだけを渡し、認証の停止は渡さないときも登録する", async (_, statuses, handed) => {
+    const f = await stoppedMidRun(`task-stops-overlap-${statuses.length}`, [DRIFTED, ...statuses.map(failedResult)]);
+    f.feed();
+
+    const facts = f.exit();
+    expect(facts.stop).toMatchObject(handed);
+    fireWrites(facts);
+    expect(openQuarantineValues(f.db, "providerAuth")).toEqual(["anthropic"]);
+    expect(openQuarantineValues(f.db, "tableRow")).toEqual([]); // 行の拒否を登録するのは盤面
+  });
+
+  it("同じ task の後の session が走っているとき、前の session の exit は走行中の印を外さない —— 畳み込み停止は後の session に届く", async () => {
+    const f = await makeWorker();
+    const task = f.start("task-restarted");
+    await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+    f.worker.start(task, sessionId(f.db, "task-restarted-again"), f.setting(task));
+    await vi.waitFor(() => expect(f.calls).toHaveLength(2));
+
+    f.emitExitAt(0, 0, null);
+    f.worker.gracefulStop(task.id);
+
+    expect(f.killedByProcess[1]).toEqual(["SIGTERM"]);
+  });
+
   it("セッションの stream-json を全量ファイルに記録する(監査性)", async () => {
     const { start, processes, logDir, db } = await makeWorker();
     start("task-7");

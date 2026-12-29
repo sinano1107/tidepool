@@ -100,12 +100,12 @@ export interface WorkerExitClassification {
   workerSpawnedEventId: number;
   /** 読み手がモデルのターンを観測したか。同じ観測を `worker_exited.turn_ran` にも残す(ADR 0487 決定4)。 */
   turnRan: boolean;
-  /** 1 session に1つ: adapter が登録する資源の停止(ADR 0331 決定1、登録は `writes` の中 —— 盤面は撃った後に読む)か、盤面が登録する未登録の行の拒否(ADR 0338 決定4)。非同期の出所からも classification に届く(ADR 0348 決定4)。 */
+  /** 1 session に1つ: worker session の module が登録する資源の停止(ADR 0331 決定1 / ADR 0544 決定2、登録は `writes` の中 —— 盤面は撃った後に読む)か、盤面が登録する未登録の行の拒否(ADR 0338 決定4)。非同期の出所からも classification に届く(ADR 0348 決定4)。 */
   stop?: { registered: SessionStoppedByResource } | { refusal: RowRefusal };
   /** 上限到達と停止の事実は1度に解決する(ADR 0348 決定4)。値だけを運び reject しない(ADR 0309 決定4)—— 記録の書き込みは `writes`。 */
   classification: WorkerExitFacts | Promise<WorkerExitFacts>;
-  /** exit の記録を書く step。内容と順序は adapter が持ち(ADR 0338 決定4)、盤面の runner が分類の後に1度ずつ撃つ —— 投げたら受理がその step から撃ち直す(ADR 0342 決定6)。
-   *  必須の欄: 決定しない exit(後始末中・枠の主が替わった)でも撃つので、adapter の書き忘れは記録の欠落になる。 */
+  /** exit の記録を書く step。worker session の module が組み(ADR 0544 決定2)、盤面の runner が分類の後に1度ずつ撃つ —— 投げたら受理がその step から撃ち直す(ADR 0342 決定6)。
+   *  必須の欄: 決定しない exit(後始末中・枠の主が替わった)でも撃つので、書き忘れは記録の欠落になる。 */
   writes: TeardownAction[];
 }
 
