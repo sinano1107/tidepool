@@ -19,8 +19,8 @@ import { completeOnTaskBranch, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssu
 import { breakRegistry, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 // ここが測るのは**ゲートが spawn の手前で実際に fetch を撃つこと**である。worker は
-// fake なので、実 worker がどの ref を読むかはここでは測れない —— それは
-// tests/claude-worker.test.ts の「remote-backed 盤面の spawn は…」が測る。2つ揃って
+// fake なので、session がどの ref を読むかはここでは測れない —— それは
+// tests/worker-session.test.ts の「remote 正本の盤面は…」が測る。2つ揃って
 // 初めて ADR 0052 決定2 の「観測点と refresh 点は同じ」が閉じる。
 it("次の pickup は spawn の手前で registry を refresh する(ADR 0052)", async () => {
   // リモートにだけ merge が載り、clone の origin/main はまだ古い —— ゲートが

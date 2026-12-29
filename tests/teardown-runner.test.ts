@@ -19,7 +19,7 @@ import { recordHumanStop, spawnFailureHandler, startWatchdog, transcriptFailureH
 import type { WorkerExitFacts } from "../src/worker.js";
 import { acceptWorkerTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, FakeWorkerArea, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, completeAtGate, failTeardownMark, failWorkerExited, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, completeAtGate, failEventInsert, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 /** 後始末の runner(ADR 0342 決定6 / ADR 0112): 後始末のどの step で盤面のバグが投げても落ちた後始末の question が1枚立ち、
  *  梯子は進まず、受理は投げた step を撃ち直す。既定は workspace を持たない盤面(tree rule は no-op)で step と枠だけを見て、
@@ -1255,7 +1255,7 @@ describe("閉じ切らなかった session(ADR 0344)", () => {
   describe("再起動を跨いだ受理は記録から閉じ直す", () => {
     function restartFixture() {
       const b = board();
-      const repair = failWorkerExited(b.db);
+      const repair = failEventInsert(b.db, "worker_exited");
       const write = () =>
         appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at: b.clock.now(), payload: { kind: "worker_exited", ...FAILED_EXIT, worker_spawned_event_id: b.spawned, output_closed: false, usage: null, model_swaps: [], refusals: [] } });
       b.watchdog.onWorkerExited(b.task.id, FAILED_EXIT, { sessionId: b.originalSessionId, workerSpawnedEventId: b.spawned, turnRan: true, classification: { capInterrupted: false }, writes: [write] });

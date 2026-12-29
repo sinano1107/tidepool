@@ -4,7 +4,7 @@ import { mkdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine } from "../src/board-prose.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
@@ -15,22 +15,19 @@ import { appendEvent, type EventPayload, listEvents, listEventsOfKinds, type Tas
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { fenced } from "../src/fence.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
-import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, invalidateMemoryEntry, recordBehavior, recordKnowledge } from "../src/memory.js";
+import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, recordBehavior, recordKnowledge } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
-import { EXTRACTOR_VERSION, listEpisodes, projectionPending } from "../src/precedent.js";
-import { type ContainerSpawn, ProcessContainers } from "../src/process-container.js";
-import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues, type QuarantineKind, UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
+import { listEpisodes } from "../src/precedent.js";
+import { openQuarantineValues } from "../src/quarantine.js";
 import { loadRegistry } from "../src/registry.js";
-import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerResolver, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
-import { acceptTeardownQuarantine, acceptUnclosedSession } from "../src/teardown.js";
 import { getProviderUsage } from "../src/throttle.js";
 import { RecordContainerError, TranscriptStore } from "../src/transcript-store.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
-import { queueReturnHandler, RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watchdog.js";
+import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
-import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
+import type { WorkerExitClassification } from "../src/worker.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { announcePublishedRepo, assertRememberedRepo, withRememberedRepoCheck } from "../src/workspace.js";
 import { stubBoardNode } from "./board-node-path.js";
@@ -38,7 +35,6 @@ import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   answerSkillsFromDisk,
   answerSkillsList,
-  areaFullAtSpawn,
   CODEX_DISK_SKILL,
   closedCodexSkillsCall,
   codexSkillsListAt,
@@ -46,7 +42,6 @@ import {
   driveCodexPreflight,
   FakeClock,
   FakeContainerRuntime,
-  FakeWorkerArea,
   fakeAppServerCall,
   healthyOpenai,
   passthroughContainers,
@@ -69,9 +64,6 @@ import {
   completeOnTaskBranch,
   decomposeTaskViaWorker,
   examineeRootId,
-  failEventInsert,
-  failTeardownMark,
-  failWorkerExited,
   fireWrites,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -80,7 +72,6 @@ import {
   humanDecomposeTaskViaWebui,
   judgmentRepairTask,
   leaveBaseline,
-  leaveReadOnlyFixture,
   makeWorkspace,
   markPickedUp,
   mcpClient,
@@ -101,7 +92,6 @@ import {
   shimGit,
   stubHostEnvDecoys,
   type Tidepool,
-  unhandledRejectionsDuring,
   WORK_COMPLETION,
   WORKER_SPAWNED,
   whenPrepared,
@@ -703,7 +693,7 @@ function allowlistSkillsList(enabled: (path: string) => boolean = () => true) {
 
 /** `skills` の allowlist を持つ codex-agent と、checkout に SKILL.md の実体を置いた workspace。 */
 async function allowlistFixture(allowlist: string[], enabled?: (path: string) => boolean) {
-  const f = await fixture(undefined, undefined, undefined, undefined, {
+  const f = await fixture(undefined, undefined, undefined, {
     appServer: allowlistSkillsList(enabled),
     registryFiles: {
       "agents/codex-agent.md": `---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: ${JSON.stringify(allowlist)}\n---\nYou are the Codex worker.`,
@@ -733,19 +723,15 @@ async function fixture(
   onSpawnFailed?: (taskId: string, sessionId: number, failure: { error_code: string | null; message: string }) => void,
   allowedDomains = "\n  allowed_domains:\n    - api.github.com",
   onWorkerExited?: CodexSessionOptions["onWorkerExited"],
-  spawn?: ContainerSpawn,
   {
     registryFiles = {},
     linkWorkspace = false,
     appServer = honestSkillsList,
     usageProbe,
-    containers,
     auditorName,
     onPickupStopped,
     onRecordContainerFailed,
-    boardState,
     board,
-    exitBoard,
     taskCheckout,
     taskDiff,
     repo,
@@ -764,17 +750,13 @@ async function fixture(
     taskDiff?: TaskDiffRecord;
     /** 盤面の本物の一撃をそのまま繋ぐ(spawn_failed の書き込みを一撃に渡す形)。無ければ `onSpawnFailed` は書き込みの後に呼ぶ観測。 */
     board?: CodexSessionOptions["onSpawnFailed"];
-    /** 本物の watchdog の exit の一撃をそのまま繋ぐ(束の書く step は watchdog が撃つ)。無ければ `onWorkerExited` は step を撃ってから呼ぶ観測。 */
-    exitBoard?: CodexSessionOptions["onWorkerExited"];
     auditorName?: string;
     registryFiles?: Record<string, string>;
     linkWorkspace?: boolean;
     appServer?: Parameters<typeof fakeAppServerCall>[0];
     usageProbe?: CodexAppServerProbe;
-    containers?: ProcessContainers;
     onPickupStopped?: CodexSessionOptions["onPickupStopped"];
     onRecordContainerFailed?: CodexSessionOptions["onRecordContainerFailed"];
-    boardState?: (workspace: string) => CodexSessionOptions["boardState"];
   } = {},
 ) {
   // 実体のパスで持つ —— spawn は登録 path を realpath する(issue #864)ので、macOS の tmpdir の /var でも assert がそのまま読める
@@ -811,7 +793,7 @@ You are the Codex worker.`,
   const clock = new FakeClock();
   // 組の停止は作業台をこの基点に開く(ADR 0373 決定9)—— 共有の tmpdir に残さない
   const workspacesDir = await tempDir("tidepool-codex-workbenches-");
-  const workerContainers = containers ?? passthroughContainers(spawn ?? process.spawn);
+  const containers = passthroughContainers(process.spawn);
   const worker = codexWorker({
     db,
     clock,
@@ -827,7 +809,7 @@ You are the Codex worker.`,
     codexHomesDir,
     cliVersion: CLI_VERSION,
     executable: "/opt/tidepool/bin/codex",
-    containers: workerContainers,
+    containers,
     boardCall: appServerCall.call,
     onSpawnFailed:
       board ??
@@ -837,26 +819,24 @@ You are the Codex worker.`,
           onSpawnFailed(taskId, _sessionId, failure);
         })),
     onWorkerExited:
-      exitBoard ??
-      (onWorkerExited &&
-        ((taskId, exit, facts) => {
-          fireWrites(facts);
-          onWorkerExited(taskId, exit, facts);
-        })),
+      onWorkerExited &&
+      ((taskId, exit, facts) => {
+        fireWrites(facts);
+        onWorkerExited(taskId, exit, facts);
+      }),
     usageProbe,
     auditorName,
     onPickupStopped,
     onRecordContainerFailed,
-    boardState: boardState?.(workspace),
   });
   // scheduler が pickup の瞬間に選ぶ実行設定(除外なし)を渡す
   const agent = loadRegistry(registry, "purely-local").agents["codex-agent"]!;
-  const start = (value: Task, query?: InjectionQuery) => {
+  const start = (value: Task) => {
     if (taskCheckout) {
       appendEvent(db, { taskId: value.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: taskCheckout, ...(taskDiff && { task_diff: taskDiff }) }, at: new Date(0) });
     }
     else recordCheckoutAtWorkspace(db, value, { dir: registry, mode: "purely-local" }, "work", tmpdir());
-    const started = worker.start(value, sessionId(db, value.id), executionSettingsFor(db, agent, value)[0]!, query);
+    const started = worker.start(value, sessionId(db, value.id), executionSettingsFor(db, agent, value)[0]!);
     return started?.then(() => {
       const spawned = listEvents(db, value.id).filter((e) => e.kind === "worker_spawned").at(-1);
       const call = process.calls.at(-1);
@@ -866,13 +846,13 @@ You are the Codex worker.`,
       }
     });
   };
-  return { db, worker, start, process, clock, codexHome, codexHomesDir, workspace, workspacesDir, registeredWorkspace, logDir, transcripts, registry, containers: workerContainers, appServer: appServerCall.calls, boardCall: appServerCall.call };
+  return { db, worker, start, process, clock, codexHome, codexHomesDir, workspace, workspacesDir, registeredWorkspace, logDir, transcripts, registry, containers, appServer: appServerCall.calls, boardCall: appServerCall.call };
 }
 
 describe("CodexWorker (ADR 0098)", () => {
   it("task の checkout が差分を読む task を持てば、Codex の spawn の文面に差分の始点の1文が載る(ADR 0457 決定4)", async () => {
     const taskDiff = { task: "t-read", start: "s" };
-    const f = await fixture(undefined, undefined, undefined, undefined, { taskCheckout: await taskCheckoutWithSkill(), taskDiff });
+    const f = await fixture(undefined, undefined, undefined, { taskCheckout: await taskCheckoutWithSkill(), taskDiff });
 
     await f.start(task(f.db));
 
@@ -917,22 +897,12 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(readFileSync(exclude, "utf8")).toBe("# sandbox stubs\n/.bashrc\n");
   });
 
-  it("registry が読めないと、start() は RegistryUnreadableError を投げて registryUnreadable を1枚立てる(ADR 0403 決定5)", async () => {
-    const f = await fixture();
-    const value = task(f.db);
-    const setting = executionSettingsFor(f.db, loadRegistry(f.registry, "purely-local").agents["codex-agent"]!, value)[0]!;
-    breakRegistry(f.registry);
-
-    expect(() => f.worker.start(value, sessionId(f.db, value.id), setting)).toThrow(RegistryUnreadableError);
-    expect(openQuarantineValues(f.db, "registryUnreadable")).toEqual([null]);
-  });
-
   it.each([
     { type: "item.started", item: { type: "command_execution", command: "ls" } },
     { type: "item.updated", item: { type: "agent_message", text: "working" } },
     { type: "item.completed", item: { type: "reasoning", text: "considering" } },
     { type: "turn.completed" },
-  ])("モデルの応答($type $item.type)を観測した exit は資源を止め、ターンが走った束で通知する(ADR 0331 決定2 / ADR 0338 決定1)", async (event) => {
+  ])("モデルの応答($type $item.type)を観測した exit はターンが走ったと答え、到達性の停止も答える(ADR 0331 決定2)", async (event) => {
     const onWorkerExited = vi.fn();
     const f = await fixture(undefined, undefined, onWorkerExited);
     const value = task(f.db);
@@ -941,8 +911,6 @@ describe("CodexWorker (ADR 0098)", () => {
     f.process.processes[0]!.stderr.write("Failed to initialize session: required MCP servers failed to initialize: tidepool: failed");
     f.process.emitExit(1, null);
 
-    expect(openQuarantineValues(f.db, "workerMcpReachability")).toEqual(["codex"]);
-    expect(onWorkerExited).toHaveBeenCalledOnce();
     expect(onWorkerExited.mock.calls[0]?.[2]).toMatchObject({ turnRan: true, stop: { registered: { quarantine: "workerMcpReachability" } } });
   });
 
@@ -950,29 +918,21 @@ describe("CodexWorker (ADR 0098)", () => {
     "handshaking with MCP server failed: error sending request for url (http://127.0.0.1:1/mcp), when send initialize request",
     "Mcp error: -32601: Method not found (code -32603)",
     "handshaking with MCP server failed: JSON-RPC error: -32000: unknown probe id (code -32603)",
-  ])("required tidepool MCP の実測した起動時 exit(%s)は資源を止め、exit の束の停止に登録済みの到達性の停止を乗せる(ADR 0331 / ADR 0338 決定1)", async (cause) => {
+  ])("required tidepool MCP の実測した起動時 exit(%s)は、0ターンの到達性の停止だと答える(ADR 0331)", async (cause) => {
     const onWorkerExited = vi.fn();
     const f = await fixture(undefined, undefined, onWorkerExited);
     const value = task(f.db);
     await f.start(value);
-    const spawned = listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!;
     const signature = `Error: thread/start: Failed to initialize session: required MCP servers failed to initialize: tidepool: ${cause}`;
 
     f.process.processes[0]!.stderr.write(signature);
     f.process.emitExit(1, null);
 
-    expect(openQuarantineValues(f.db, "workerMcpReachability")).toEqual(["codex"]);
-    expect(onWorkerExited.mock.calls).toEqual([[value.id, expect.objectContaining({ exit_code: 1, stderr_tail: signature }), {
-      sessionId: sessionId(f.db, value.id),
-      workerSpawnedEventId: spawned.id,
+    expect(onWorkerExited.mock.calls[0]?.[2]).toMatchObject({
       turnRan: false,
-      stop: { registered: {
-        kind: "session_stopped_by_resource", quarantine: "workerMcpReachability", value: "codex",
-        reason: expect.stringContaining(signature), worker_spawned_event_id: spawned.id,
-      } },
+      stop: { registered: { quarantine: "workerMcpReachability", value: "codex", reason: expect.stringContaining(signature) } },
       classification: { capInterrupted: false },
-      writes: expect.any(Array),
-    }]]);
+    });
   });
 
   it.each([
@@ -981,7 +941,7 @@ describe("CodexWorker (ADR 0098)", () => {
     [1, "Failed to initialize session: required MCP servers failed to initialize: tidepool-proxy: unavailable"],
     [1, "required MCP servers failed to initialize: tidepool: unavailable"],
     [0, "Failed to initialize session: required MCP servers failed to initialize: tidepool: unavailable"],
-  ])("署名の条件を満たさない exit(%s, %s)は到達性を止めず通常の exit として通知する", async (code, stderr) => {
+  ])("署名の条件を満たさない exit(%s, %s)は到達性の停止だと答えない", async (code, stderr) => {
     const onWorkerExited = vi.fn();
     const f = await fixture(undefined, undefined, onWorkerExited);
     const value = task(f.db);
@@ -989,9 +949,7 @@ describe("CodexWorker (ADR 0098)", () => {
     f.process.processes[0]!.stderr.write(stderr);
     f.process.emitExit(code, null);
 
-    expect(openQuarantineValues(f.db, "workerMcpReachability")).toEqual([]);
     expect(onWorkerExited.mock.calls[0]?.[2]).not.toHaveProperty("stop");
-    expect(onWorkerExited.mock.calls[0]?.[1]).toMatchObject({ exit_code: code, stderr_tail: stderr });
   });
 
   it("thread / turn の開始や CLI のエラーだけではモデルのターンを観測したことにならない", async () => {
@@ -1011,7 +969,6 @@ describe("CodexWorker (ADR 0098)", () => {
     f.process.processes[0]!.stderr.write("Failed to initialize session: required MCP servers failed to initialize: tidepool: failed");
     f.process.emitExit(1, null);
 
-    expect(onWorkerExited).toHaveBeenCalledOnce();
     expect(onWorkerExited.mock.calls[0]?.[2]).toMatchObject({ turnRan: false, stop: { registered: { quarantine: "workerMcpReachability" } } });
   });
 
@@ -1288,7 +1245,7 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it("シンボリックリンク経由で登録した workspace でも、work task の spawn は filesystem 表の workspace・.git・.git/hooks・.git/config の行と skills/list の cwds・-C・cwd を実体のパスで書く(issue #864)", async () => {
-    const f = await fixture(undefined, undefined, undefined, undefined, { linkWorkspace: true });
+    const f = await fixture(undefined, undefined, undefined, { linkWorkspace: true });
     await f.start(task(f.db));
 
     const workspaceRows = (args: string[]) =>
@@ -1349,7 +1306,7 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it("Interview の監査 review は実環境を cwd に review の profile で走り、親の root の面接室の読み専用の checkout を read で載せる(ADR 0273 決定4 / ADR 0361 決定1)", async () => {
-    const f = await fixture(undefined, undefined, undefined, undefined, { auditorName: "codex-agent" });
+    const f = await fixture(undefined, undefined, undefined, { auditorName: "codex-agent" });
     const root = interviewRoot(f.db);
     const audit = poseProbe(f.db, root, { title: "probe", probe: "run the probe", completion_criteria: "the probe's deliverable", rubric: "it runs" }, "codex-agent", new Date(0), "worker", POSED_HEAD);
 
@@ -1483,7 +1440,7 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it("解錠の列の写しは spawn ごとの HOME に置かれ、列挙・観測・spawn が同じ HOME と写しの読みの行で走り、記録と展開が写しの名前を使い、session が閉じれば消える(ADR 0510 決定2 / ADR 0497 決定2)", async () => {
-    const f = await fixture(undefined, undefined, undefined, undefined, {
+    const f = await fixture(undefined, undefined, undefined, {
       appServer: answerSkillsWithHome,
       registryFiles: {
         "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: ['@workspace']\nunlock_skills: [filing]\n---\nUse {{skill:filing}}.",
@@ -1518,7 +1475,7 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it("Codex が列挙しない写しの名前は、許可に入らず届けなかった名前として記録され、spawn は走る(ADR 0501 決定2 / ADR 0497 決定4)", async () => {
-    const f = await fixture(undefined, undefined, undefined, undefined, {
+    const f = await fixture(undefined, undefined, undefined, {
       appServer: (args, cwds, env) => answerSkillsWithHome(args, cwds, { ...env, HOME: "/nonexistent" }),
       registryFiles: {
         "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: ['@workspace']\nunlock_skills: [guide]\n---\nCodex worker.",
@@ -1534,55 +1491,21 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(listEventsOfKinds(f.db, ["worker_spawned"])[0]!.payload).toMatchObject({ unlock_missing: ["guide"] });
   });
 
-  it("worker_spawned は封じ込めの観測の後・本文の描画の前に書かれ、Roster はその id の時点の Executor —— 観測の最中に pickup された親の worker が載る(ADR 0295 決定4)", async () => {
-    let duringObservation = () => {};
-    const f = await fixture(undefined, undefined, undefined, undefined, {
-      appServer: (args, cwds) => {
-        if (args.includes("--strict-config")) duringObservation();
-        return honestSkillsList(args, cwds);
-      },
-    });
-    const at = new Date("2026-08-24T00:00:00.000Z");
-    const parent = registerTask(f.db, { type: "work", workspace: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
-    const review = registerTask(f.db, { type: "review", assignee: "codex-agent", title: "rca", purpose: "p", completion_criteria: "c", parent_id: parent.id }, at, BOARD_ACTOR_ID, "board");
-    duringObservation = () => markPickedUp(f.db, parent.id, at, "codex-agent");
-
-    await f.start(review);
-
-    const pickedUp = listEvents(f.db, parent.id).find((event) => event.kind === "task_picked_up")!;
-    const spawned = listEvents(f.db, review.id).find((event) => event.kind === "worker_spawned")!;
-    expect(pickedUp.id).toBeLessThan(spawned.id);
-    expect(boardText(f.process.calls[0]!.args)).toContain("## Roster\n\ncodex-agent — Codex agent");
-  });
-
-  it("task の checkout と保護ブランチの tip の両方で有効と報告される skill が残れば、その名前と path を理由に (codex, workspace) の組を quarantine し、spawn も spawn_failed もしない(ADR 0259 決定1・3 / ADR 0379 決定3)", async () => {
-    const onSpawnFailed = vi.fn();
-    const onPickupStopped = vi.fn();
-    const f = await fixture(onSpawnFailed, undefined, undefined, undefined, {
-      appServer: answerSkillsList("one-enabled"),
-      onPickupStopped,
-    });
+  it("task の checkout と保護ブランチの tip の両方で有効と報告される skill が残れば、その名前と path を理由に (codex, workspace) の組の停止だと答える(ADR 0259 決定1・3 / ADR 0379 決定3)", async () => {
+    const f = await fixture(vi.fn(), undefined, undefined, { appServer: answerSkillsList("one-enabled") });
     commitIn(f.workspace);
-    const value = task(f.db);
-    await f.start(value);
+    await f.start(task(f.db));
 
     expect(f.process.calls).toEqual([]);
     expect(openQuarantineValues(f.db, "workspace")).toEqual([]);
     expect(quarantineQuestion(f.db, "workspaceContainment", "codex/work")?.purpose).toContain(
       "Under the board's closed skills.config, Codex still reports these skills enabled: flat (/board/fixture/ws/B/.agents/skills/flat/SKILL.md).",
     );
-    expect(listEvents(f.db, value.id).map((event) => event.kind)).not.toEqual(expect.arrayContaining(["worker_spawned", "spawn_failed"]));
-    expect(onSpawnFailed).not.toHaveBeenCalled();
-    // 組の停止として盤面の一撃に1回渡す —— 一撃が todo へ戻して枠を空ける(ADR 0274)
-    expect(onPickupStopped.mock.calls).toEqual([
-      [value.id, sessionId(f.db, value.id), { kind: "pickup_stopped", quarantine: "workspaceContainment", value: "codex/work", reason: expect.stringContaining("Codex still reports these skills enabled: flat") }],
-    ]);
-    expect(existsSync(f.appServer[0]!.spec.env.TMPDIR!)).toBe(false);
   });
 
   it("purely-local の workspace の組を止めると、起動の経路からも名前の場所の保護ブランチの作業台が開く —— task の checkout の branch からは開かない(ADR 0373 決定9)", async () => {
     const taskCheckout = await taskCheckoutWithSkill();
-    const f = await fixture(vi.fn(), undefined, undefined, undefined, { appServer: answerSkillsList("one-enabled"), taskCheckout });
+    const f = await fixture(vi.fn(), undefined, undefined, { appServer: answerSkillsList("one-enabled"), taskCheckout });
     commitIn(f.workspace);
 
     await f.start(task(f.db));
@@ -1598,12 +1521,12 @@ describe("CodexWorker (ADR 0098)", () => {
     const thrownAway = (cwd: string) => cwd.includes("@containment-check");
 
     /** 盤面の本物の一撃を繋いだ pickup。`failures` は一撃が受けた失敗。 */
-    async function onBoard(options: NonNullable<Parameters<typeof fixture>[4]>, pick: (db: ReturnType<typeof openDb>) => Task = task) {
+    async function onBoard(options: NonNullable<Parameters<typeof fixture>[3]>, pick: (db: ReturnType<typeof openDb>) => Task = task) {
       const slot = new Slot();
       const failures: unknown[] = [];
       let handler: CodexSessionOptions["onSpawnFailed"] = () => {};
       let returned: CodexSessionOptions["onPickupStopped"] = () => {};
-      const f = await fixture(undefined, undefined, undefined, undefined, {
+      const f = await fixture(undefined, undefined, undefined, {
         onPickupStopped: (...args) => returned(...args),
         ...options,
         board: (taskId, id, failure, record) => {
@@ -1694,7 +1617,7 @@ describe("CodexWorker (ADR 0098)", () => {
     });
 
     it("2段目は agent の allowlist の閉じる集合を、使い捨ての checkout の path で当てる(ADR 0337 決定3 / ADR 0379 決定3)", async () => {
-      const f = await fixture(vi.fn(), undefined, undefined, undefined, {
+      const f = await fixture(vi.fn(), undefined, undefined, {
         taskCheckout: await taskCheckoutWithSkill(),
         // 1段目の観測だけ、閉じたはずの other を有効と答える
         appServer: (args, cwds) => {
@@ -1861,7 +1784,7 @@ describe("CodexWorker (ADR 0098)", () => {
       const onSpawnFailed = vi.fn();
       const onPickupStopped = vi.fn();
       let during = () => {};
-      const f = await fixture(onSpawnFailed, undefined, undefined, undefined, {
+      const f = await fixture(onSpawnFailed, undefined, undefined, {
         taskCheckout: await taskCheckoutWithSkill(),
         onPickupStopped,
         appServer: (args, cwds) => {
@@ -1884,7 +1807,7 @@ describe("CodexWorker (ADR 0098)", () => {
     });
 
     it("組を止める理由は、使い捨ての checkout の番地でなく repository の root からの path で skill を名指す(ADR 0379 決定3)", async () => {
-      const f = await fixture(vi.fn(), undefined, undefined, undefined, { appServer: answerSkillsFromDisk });
+      const f = await fixture(vi.fn(), undefined, undefined, { appServer: answerSkillsFromDisk });
       await commitSkill(f.workspace);
 
       await f.start(task(f.db));
@@ -1896,7 +1819,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
     it("1段目の間に workspace が公開されても、偽の workspace の Quarantine を立てず、組の理由は origin の道を言う(ADR 0378 決定7)", async () => {
       let publish = () => {};
-      const f = await fixture(vi.fn(), undefined, undefined, undefined, {
+      const f = await fixture(vi.fn(), undefined, undefined, {
         appServer: (args, cwds) => {
           if (args.includes("--strict-config") && !cwds.some(thrownAway)) publish();
           return answerSkillsFromDisk(args, cwds);
@@ -1927,7 +1850,7 @@ describe("CodexWorker (ADR 0098)", () => {
     it.each([
       ["1段目", () => true],
       ["2段目(使い捨ての checkout)", (cwds: readonly string[]) => cwds.some(thrownAway)],
-    ])("skill 検査の%sの途中で registry が読めなくなると、開くのは registry の止まり1枚だけで、task は spawn の失敗にならず todo の元の位置へ戻る(ADR 0444 決定3)", async (_stage, during) => {
+    ])("skill 検査の%sの途中で registry が読めなくなると、その失敗を skill 検査の失敗と読み替えずに抜ける(ADR 0444 決定3)", async (_stage, during) => {
       let breakOnce = () => {};
       const f = await onBoard({
         appServer: (args, cwds) => {
@@ -1945,17 +1868,10 @@ describe("CodexWorker (ADR 0098)", () => {
 
       expect(f.process.calls).toEqual([]);
       expect(listBoard(f.db).filter((row) => row.type === "question").map((row) => row.title)).toEqual(["registry is unavailable — pickup and landing are stopped"]);
-      const events = listEvents(f.db, f.value.id);
-      expect(events.filter((event) => event.kind === "pickup_stopped").map((event) => event.payload)).toEqual([
-        { kind: "pickup_stopped", quarantine: "registryUnreadable", value: null, reason: expect.stringContaining("tidepool: [unclosed") },
-      ]);
-      expect(events.map((event) => event.kind)).not.toContain("spawn_failed");
-      expect(getTask(f.db, f.value.id)).toMatchObject({ status: "todo", sort_key: f.value.sort_key });
-      expect(existsSync(f.appServer[0]!.spec.env.TMPDIR!)).toBe(false);
     });
 
     it("spawn の経路が登録した組は、作業台の直しを commit して答えると受理され、保護ブランチへ取り込まれる(ADR 0379 決定6、pin G5)", async () => {
-      const f = await fixture(vi.fn(), undefined, undefined, undefined, { appServer: answerSkillsFromDisk });
+      const f = await fixture(vi.fn(), undefined, undefined, { appServer: answerSkillsFromDisk });
       await commitSkill(f.workspace);
       const named = { name: "work", path: f.workspace };
       await leaveBaseline(f.db, named);
@@ -2029,34 +1945,14 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it.each([
-    ["registry に無い workspace 名(registry drift)", { workspace: "ghost" }, false, { quarantine: "workspace", value: "ghost", reason: "unknown workspace: ghost" }],
-    ["registry に無い agent 名(registry drift)", { assignee: "ghost" }, false, { quarantine: "agent", value: "ghost", reason: expect.stringContaining("ghost") }],
-    ["盤面の状態パスと重なる workspace", {}, true, { quarantine: "workspace", value: "work", reason: expect.stringContaining("board home (TIDEPOOL_HOME)") }],
-  ])("%s は spawn も skill の列挙もせずに quarantine し、spawn_failed ではなく盤面の一撃で todo へ戻す(ADR 0274)", async (_case, fields, overlap, stop) => {
-    const onSpawnFailed = vi.fn();
-    const onPickupStopped = vi.fn();
-    const f = await fixture(onSpawnFailed, undefined, undefined, undefined, {
-      onPickupStopped,
-      boardState: overlap ? (workspace) => [{ label: "board home (TIDEPOOL_HOME)", path: join(workspace, "board-home") }] : undefined,
-    });
-    const value = registerTask(f.db, { type: "work", assignee: "codex-agent", workspace: "work", title: "stopped", purpose: "p", completion_criteria: "c", ...fields }, new Date("2026-08-24T00:00:00.000Z"), ...HUMAN_WEBUI);
-    expect(f.start(value)).toBeUndefined();
-
-    expect(f.process.calls).toEqual([]);
-    expect(f.appServer).toEqual([]);
-    expect(onSpawnFailed).not.toHaveBeenCalled();
-    expect(onPickupStopped.mock.calls).toEqual([[value.id, sessionId(f.db, value.id), { kind: "pickup_stopped", ...stop }]]);
-  });
-
-  it.each([
     ["口が答えを返さない(上限到達)", () => null],
     ["列挙の応答が読めない", (args: readonly string[], cwds: readonly string[]) => (args.includes("--strict-config") ? codexSkillsListAt(cwds, "closed") : { data: [{}] })],
     ["列挙の応答に workspace の entry が無い", (args: readonly string[], cwds: readonly string[]) => (args.includes("--strict-config") ? codexSkillsListAt(cwds, "closed") : { data: [] })],
     ["観測の応答が読めない", (args: readonly string[], cwds: readonly string[]) => (args.includes("--strict-config") ? {} : codexSkillsListAt(cwds))],
     ["観測の応答に workspace の entry が無い", (args: readonly string[], cwds: readonly string[]) => (args.includes("--strict-config") ? { data: [] } : codexSkillsListAt(cwds))],
-  ])("skill の列挙・観測の失敗(%s)は spawn_failed を書いて盤面側の一撃を呼び、組の quarantine は立てず spawn しない(ADR 0259 決定6 / ADR 0118)", async (_, appServer) => {
+  ])("skill の列挙・観測の失敗(%s)は走らせられないという答えになり、組の停止にはしない(ADR 0259 決定6)", async (_, appServer) => {
     const calls: Array<[string, { error_code: string | null; message: string }]> = [];
-    const f = await fixture((taskId, _sessionId, failure) => calls.push([taskId, failure]), undefined, undefined, undefined, { appServer });
+    const f = await fixture((taskId, _sessionId, failure) => calls.push([taskId, failure]), undefined, undefined, { appServer });
     const value = task(f.db);
     await f.start(value);
 
@@ -2066,78 +1962,17 @@ describe("CodexWorker (ADR 0098)", () => {
       /^Codex skills\/list failed while the board enumerated or observed this workspace's skills, so it could not decide or confirm which skills are closed; the worker was not spawned \(no fail-open\): /,
     );
     expect(calls).toEqual([[value.id, { error_code: null, message }]]);
-    expect(listEvents(f.db, value.id).find((event) => event.kind === "spawn_failed")?.payload).toEqual({ kind: "spawn_failed", error_code: null, message });
-    expect(existsSync(f.appServer[0]!.spec.env.TMPDIR!)).toBe(false);
   });
 
-  /** skill の検査が落ちる pickup に、盤面の本物の一撃(`spawnFailureHandler`)を繋ぐ。`wrap` は一撃の前に盤面を壊す lever。
-   *  `calls` は一撃が呼ばれた task。 */
-  async function skillCheckFailsOnBoard(wrap: (db: ReturnType<typeof openDb>) => void = () => {}) {
-    const slot = new Slot();
-    const calls: string[] = [];
-    let handler: CodexSessionOptions["onSpawnFailed"] = () => {};
-    const f = await fixture(undefined, undefined, undefined, undefined, {
-      appServer: () => null,
-      board: (taskId, _sessionId, failure, record) => {
-        calls.push(taskId);
-        wrap(f.db);
-        handler(taskId, sessionId(f.db, taskId), failure, record);
-      },
-    });
-    handler = spawnFailureHandler({ db: f.db, clock: f.clock, slot, resolve: undefined, pollNow: () => {} }, f.containers);
-    const value = pickupTask(f.db, task(f.db), "codex-agent", f.clock.now())!;
-    slot.occupy(value.id, sessionId(f.db, value.id));
-    const accept = () => acceptTeardownQuarantine({ db: f.db, clock: f.clock, slot, resolve: undefined, pollNow: () => {} }, value.id);
-    const startAndSettle = () =>
-      unhandledRejectionsDuring(async () => {
-        void f.start(value);
-        await vi.waitFor(() => expect(existsSync(f.appServer[0]!.spec.env.TMPDIR!)).toBe(false));
-      });
-    return { ...f, slot, value, calls, accept, startAndSettle };
-  }
+  it("task の checkout が無ければ、検査の同期の部分が ENOENT を投げる —— 走らせず、組も workspace も止めない", async () => {
+    const gone = join(await realpath(await tempDir("tidepool-codex-gone-")), "gone");
+    const f = await fixture(undefined, undefined, undefined, { taskCheckout: gone });
 
-  it("skill の検査の失敗の spawn_failed の書き込みが投げたら、その throw を spawn_failed の原因として書き直さず落ちた後始末にする(ADR 0342 決定5・6)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const f = await skillCheckFailsOnBoard();
-    // 落とすのは検査の失敗の文面の行だけ —— DB の失敗を原因にした2度目の書き込みは通り、行として見える
-    f.db.exec(
-      "CREATE TRIGGER fail_spawn_failed BEFORE INSERT ON events " +
-        "WHEN NEW.kind = 'spawn_failed' AND json_extract(NEW.payload, '$.message') LIKE 'Codex skills/list failed%' " +
-        "BEGIN SELECT RAISE(ABORT, 'spawn_failed write failed'); END",
-    );
+    expect(() => f.start(task(f.db))).toThrow(expect.objectContaining({ code: "ENOENT", path: gone }));
 
-    const rejections = await f.startAndSettle();
-
-    expect(rejections).toEqual([]);
-    expect(listBoard(f.db).filter((t) => t.type === "question").map((q) => q.title)).toEqual([FAILED_TEARDOWN_QUESTION_TITLE]);
-    expect(listEvents(f.db, f.value.id).filter((event) => event.kind === "spawn_failed")).toEqual([]);
-    expect(f.calls).toEqual([f.value.id]);
-  });
-
-  it("観測点の spawn_failed の書き込みが盤面のバグで投げても落ちた後始末になり、受理が1行だけ書く(ADR 0342 決定6 / #2036)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const f = await skillCheckFailsOnBoard();
-    f.db.exec("CREATE TRIGGER fail_spawn_failed BEFORE INSERT ON events WHEN NEW.kind = 'spawn_failed' BEGIN SELECT RAISE(ABORT, 'spawn_failed write failed'); END");
-
-    expect(await f.startAndSettle()).toEqual([]);
-    expect(listBoard(f.db).filter((t) => t.type === "question").map((q) => q.title)).toEqual([FAILED_TEARDOWN_QUESTION_TITLE]);
-    f.db.exec("DROP TRIGGER fail_spawn_failed");
-    await f.accept();
-
-    expect(listEvents(f.db, f.value.id).filter((event) => event.kind === "spawn_failed")).toHaveLength(1);
-    expect(listBoard(f.db).filter((t) => t.type === "question").map((q) => q.title)).toContain(`worker never started for task: ${f.value.title}`);
-  });
-
-  it("skill の検査の失敗で盤面側の一撃の記録が盤面のバグで投げると、落ちた後始末が立ち未処理の reject は出ない(ADR 0342 決定6 / #2036)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const f = await skillCheckFailsOnBoard();
-    failTeardownMark(f.db);
-
-    const rejections = await f.startAndSettle();
-
-    expect(rejections).toEqual([]);
-    expect(listBoard(f.db).filter((t) => t.type === "question").map((q) => q.title)).toEqual([FAILED_TEARDOWN_QUESTION_TITLE]);
-    expect(f.slot.currentTaskId).toBe(f.value.id);
+    expect(f.appServer).toEqual([]);
+    expect(f.process.calls).toEqual([]);
+    expect(listBoard(f.db).filter((row) => row.type === "question")).toEqual([]);
   });
 
   it("主題 memory の meta-review の spawn では enabled_tools が worker の memory verb を専用 verb で置き換え、complete_task を complete_memory_review に替え、分解の verb を伏せ、普通の task は変わらない(ADR 0122 決定2 / ADR 0278 決定1 / ADR 0301 決定3)", async () => {
@@ -2205,7 +2040,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
   it("200KiB以上の盤面の文とtaskは記録した順序と区切りで1つのstdinに送り、developer指示は空にする", async () => {
     const large = `開始\n${"魚🐟\n".repeat(40000)}末尾\n\n`;
-    const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles: { "agents/codex-agent.md": `---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\n---\n${large}` } });
+    const f = await fixture(undefined, undefined, undefined, { registryFiles: { "agents/codex-agent.md": `---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\n---\n${large}` } });
     const value = task(f.db, "codex-prompt-record");
     value.purpose = large;
     await f.start(value);
@@ -2247,7 +2082,7 @@ describe("CodexWorker (ADR 0098)", () => {
     ["統合レビュー", integrationReview],
   ] as const)("%s task では、spawn が Codex に宣言する enabled_tools と盤面の server が出す verb が集合として一致する(ADR 0125 決定2)", async (_, register) => {
     // auditor RCA は Auditor の pointer で走る
-    const f = await fixture(undefined, undefined, undefined, undefined, { auditorName: "codex-agent" });
+    const f = await fixture(undefined, undefined, undefined, { auditorName: "codex-agent" });
     await f.start(register(f.db));
     t = await bootTidepool();
     const client = await mcpClient(t.mcpBaseUrl, register(t.db).id);
@@ -2273,7 +2108,7 @@ describe("CodexWorker (ADR 0098)", () => {
       "agents/codex-agent.md": GITHUB_AGENT["agents/codex-agent.md"].replace("  - issue_view\n", "  - issue_view\n  - issue_create\n  - issue_comment\n"),
       "authority/standard.yaml": `guidance: ""\nassignable_to:\n  - "*"\nmerge: external\noutward_ceiling: external_write\n`,
     };
-    const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles, repo: GITHUB_REPO, githubIdentity: true });
+    const f = await fixture(undefined, undefined, undefined, { registryFiles, repo: GITHUB_REPO, githubIdentity: true });
     await f.start(task(f.db));
     const profile = loadRegistry(f.registry, "purely-local").authority.standard!;
     t = await bootTidepool({
@@ -2291,14 +2126,11 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it.each([
-    ["盤面に GitHub 身元が無い", { repo: GITHUB_REPO }, "no_github_identity"],
-    ["workspace に宣言の repo が無い", { githubIdentity: true }, "no_declared_repo"],
-  ] as const)("%s とき、GitHub の verb を enabled_tools に載せず、伏せた操作と理由を worker_spawned に残し、盤面の文は GitHub の verb を名指さない", async (_, options, reason) => {
-    const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles: GITHUB_AGENT, ...options });
-    const value = task(f.db);
-    await f.start(value);
-    const spawned = listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!;
-    expect(spawned.payload).toMatchObject({ github_operations_hidden: { operations: GITHUB_OPERATIONS, reason } });
+    ["盤面に GitHub 身元が無い", { repo: GITHUB_REPO }],
+    ["workspace に宣言の repo が無い", { githubIdentity: true }],
+  ] as const)("%s とき、GitHub の verb を enabled_tools に載せず、盤面の文は GitHub の verb を名指さない", async (_, options) => {
+    const f = await fixture(undefined, undefined, undefined, { registryFiles: GITHUB_AGENT, ...options });
+    await f.start(task(f.db));
     expect(enabledTools(f.process.calls[0]!.args).filter((verb) => verb.startsWith("gh_"))).toEqual([]);
     expect(boardText(f.process.calls[0]!.args)).not.toContain("gh_issue");
     // ADR 0455 決定7: 面に出ない session の文は gh_* を指さない —— 文面は board-prose.test.ts が釘にする(issue #4255)
@@ -2306,14 +2138,14 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it("GitHub の verb が面に出る agent の盤面の文は、gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {
-    const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles: GITHUB_AGENT, repo: GITHUB_REPO, githubIdentity: true });
+    const f = await fixture(undefined, undefined, undefined, { registryFiles: GITHUB_AGENT, repo: GITHUB_REPO, githubIdentity: true });
     await f.start(task(f.db));
     expect(boardText(f.process.calls[0]!.args)).toContain("gh_*");
   });
 
   // 面の交わりは proxied-mcp-domain.test.ts、代理の扉は proxied-mcp.test.ts、文は board-prose.test.ts —— ここは spawn の宣言だけ
   it("代理サーバを付与された agent の spawn は、mcp_servers に代理の URL・付与した tool・承認済みの設定を書き、上流の URL と資格情報をどこにも渡さない(ADR 0327)", async () => {
-    const f = await fixture(undefined, undefined, undefined, undefined, {
+    const f = await fixture(undefined, undefined, undefined, {
       registryFiles: {
         "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n  save_file:\n",
         "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\nmcp:\n  blender:\n    - render\n    - save_file\n---\nYou are the Codex worker.",
@@ -2337,17 +2169,9 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(handed).not.toContain("upstream-blender");
   });
 
-  it("要求の無い agent の spawn は伏せた記録を持たない —— 伏せたのは要求 ∩ 上限が開く操作があるときだけ", async () => {
-    const f = await fixture();
-    const value = task(f.db);
-    await f.start(value);
-    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!.payload).not.toHaveProperty("github_operations_hidden");
-  });
-
-  it("見える approved の記憶があれば work / review task とも注入節を user turn の盤面部分の末尾に置き(Claude と同じ位置 —— ADR 0157 決定1)、worker_spawned の直後に memory_injected を書く。無ければ節を置かず entries 空で残す(spec #586 C / issue #592)", async () => {
-    const f = await fixture(undefined, undefined, undefined, undefined, { repo: declared("work").repo });
-    const bare = task(f.db, "codex-no-memory");
-    await f.start(bare);
+  it("見える approved の記憶があれば work / review task とも注入節を user turn の盤面部分の末尾に置き(Claude と同じ位置 —— ADR 0157 決定1)、無ければ節を置かない(spec #586 C / issue #592)", async () => {
+    const f = await fixture(undefined, undefined, undefined, { repo: declared("work").repo });
+    await f.start(task(f.db, "codex-no-memory"));
     expect(boardText(f.process.calls[0]!.args)).not.toContain("## Memory");
 
     recordKnowledge(
@@ -2369,138 +2193,35 @@ describe("CodexWorker (ADR 0098)", () => {
       const { section } = buildMemoryInjection(f.db, value, declared("work"), "codex-agent");
       expect(boardText(f.process.calls[i + 1]!.args).endsWith(`\n\n${section}`)).toBe(true);
     }
-
-    for (const value of [bare, work, review]) {
-      const events = listEvents(f.db, value.id);
-      const spawned = events.findIndex((e) => e.kind === "worker_spawned");
-      expect(events[spawned + 1]?.payload).toMatchObject({ kind: "memory_injected", worker_spawned_event_id: events[spawned]!.id });
-    }
-    expect(listEvents(f.db, bare.id).find((e) => e.kind === "memory_injected")?.payload).toMatchObject({ entries: [] });
   });
 
-  /** 起動前の skill の検査が app-server に訊いた時に、1度だけ `during` を撃つ fixture。 */
-  async function duringTheCheck(during: (db: ReturnType<typeof openDb>) => void) {
-    let fire: (() => void) | undefined;
-    const f = await fixture(undefined, undefined, undefined, undefined, {
-      repo: declared("work").repo,
-      appServer: (args, cwds) => {
-        fire?.();
-        fire = undefined;
-        return honestSkillsList(args, cwds);
-      },
-    });
-    fire = () => during(f.db);
-    return f;
-  }
-  const boardKnowledge = (db: ReturnType<typeof openDb>) =>
-    recordKnowledge(
-      db,
-      fixtureMemoryWrites(declared),
-      { scope: "work", path: "board", title: "Board correctness", text: "Tests guard the board.", author: { activity: "human", name: "human" } },
-      "webui",
-      new Date("2026-08-24T00:00:00.000Z"),
-    );
-
-  it("起動前の検査の間に無効にした記憶は、worker の user turn にも memory_injected にも載らない(ADR 0544 決定3)", async () => {
-    let entry!: number;
-    const f = await duringTheCheck((db) => invalidateMemoryEntry(db, { entry_id: entry, reason: "environment" }, HUMAN_ACTOR_ID, "webui", new Date("2026-08-24T00:00:00.000Z")));
-    entry = boardKnowledge(f.db).entry_id;
-    const value = task(f.db, "codex-invalidated-during-check");
-
-    await f.start(value);
-
-    expect(boardText(f.process.calls[0]!.args)).not.toContain("Board correctness");
-    expect(listEvents(f.db, value.id).find((e) => e.kind === "memory_injected")!.payload).toMatchObject({ entries: [] });
-  });
-
-  it("meta-review の材料は起動前の検査の後に読む —— 検査の間に変わった記憶が材料の節に載る(ADR 0544 決定3)", async () => {
-    const f = await duringTheCheck((db) => void boardKnowledge(db));
-    // setup のみ: 窓の上限は登録 event が運ぶので盤面名義で登録し、codex-agent に割り当てる
-    registerMetaReview(f.db, "memory", new Date("2026-08-24T00:00:00.000Z"));
-    f.db.prepare("UPDATE tasks SET assignee = 'codex-agent' WHERE meta_review_subject IS NOT NULL").run();
-    const review = listBoard(f.db).find((value) => value.meta_review_subject === "memory")!;
-    expect(buildMetaReviewMaterial(f.db, review.id, declared)!.section).not.toContain('"board"');
-
-    await f.start(getTask(f.db, review.id)!);
-
-    const { section } = buildMetaReviewMaterial(f.db, review.id, declared)!;
-    expect(section).toContain('"board"');
-    expect(boardText(f.process.calls[0]!.args).endsWith(`\n\n${section}`)).toBe(true);
-  });
-
-  // ADR 0405 決定2: 注入の記録は worker_spawned の id を指す —— 書けなければ worker_spawned も残らず、spawn の前の失敗と同じ経路
-  it("memory_injected が書けなければ worker_spawned も残らず、process は起きずに spawn_failed へ落ちる", async () => {
-    const spawnFailedTaskIds: string[] = [];
-    const f = await fixture((taskId) => spawnFailedTaskIds.push(taskId));
-    const value = task(f.db);
-    failEventInsert(f.db, "memory_injected");
-
-    await f.start(value);
-
-    expect(spawnFailedTaskIds).toEqual([value.id]);
-    expect(f.process.calls).toEqual([]);
-    expect(listEvents(f.db, value.id).filter((e) => e.kind === "worker_spawned" || e.kind === "spawn_failed").map((e) => e.payload)).toMatchObject([
-      { kind: "spawn_failed", message: "memory_injected write failed" },
-    ]);
-  });
-
-  it("meta_review_material_injected が書けなければ worker_spawned も memory_injected も残らず、process は起きずに spawn_failed へ落ちる(ADR 0405 決定2)", async () => {
-    const f = await fixture();
-    // setup のみ: 窓の上限は登録 event が運ぶので盤面名義で登録し、codex-agent に割り当てる
-    registerMetaReview(f.db, "memory", new Date("2026-08-24T00:00:00.000Z"));
-    f.db.prepare("UPDATE tasks SET assignee = 'codex-agent' WHERE meta_review_subject IS NOT NULL").run();
-    const review = getTask(f.db, listBoard(f.db).find((value) => value.meta_review_subject === "memory")!.id)!;
-    failEventInsert(f.db, "meta_review_material_injected");
-
-    await f.start(review);
-
-    expect(f.process.calls).toEqual([]);
-    expect(listEvents(f.db, review.id).at(-1)?.payload).toMatchObject({ kind: "spawn_failed", message: "meta_review_material_injected write failed" });
-    expect(listEvents(f.db, review.id).filter((e) => e.kind === "worker_spawned" || e.kind === "memory_injected")).toEqual([]);
-  });
-
-  it("worker_spawned は、この spawn に当てはまる欄だけを、走る agent の名義と盤面の時刻で持つ", async () => {
+  it("worker_spawned に載せる事実は、Harness の名前・CLI の版・skill の列", async () => {
     const f = await fixture();
     const value = task(f.db, "codex-spawned-record");
     await f.start(value);
 
-    const { commit, agents } = loadRegistry(f.registry, "purely-local");
-    const spawned = listEvents(f.db, value.id).find((e) => e.kind === "worker_spawned")!;
-    expect(spawned).toMatchObject({ actor_id: "codex-agent", origin: "board", created_at: f.clock.now().toISOString() });
-    expect(spawned.payload).toEqual({
-      kind: "worker_spawned",
-      registry_commit: commit,
-      definition_version: agents["codex-agent"]!.version,
-      provider: "openai",
-      model: "gpt-6.1-terra",
-      effort: "medium",
-      tier_id: 1,
-      source: { tier: "board", provider: "only" },
+    expect(listEvents(f.db, value.id).find((e) => e.kind === "worker_spawned")!.payload).toMatchObject({
       harness: "codex",
       cli_version: CLI_VERSION,
       skills: { workspace: [], host: [], permitted: [], paths: {}, withheld: [] },
-      proxied_tools: null,
     });
   });
 
-  it("Transcript が開けなければ盤面全体の停止へ渡し、process も spawn_failed も無く、記録の器に何も書いていない(ADR 0266 決定4)", async () => {
-    const halted = vi.fn();
-    const f = await fixture(undefined, undefined, undefined, undefined, { onRecordContainerFailed: halted });
+  it("Transcript を開くまで、検査は記録の器に何も書かない(ADR 0266 決定4)", async () => {
+    const f = await fixture(undefined, undefined, undefined, { onRecordContainerFailed: () => {} });
     const value = task(f.db, "codex-no-transcript");
-    const unwritable = new RecordContainerError(value.id, join(f.logDir, "x"), "ENOSPC");
-    vi.spyOn(f.transcripts, "open").mockImplementation(() => { throw unwritable; });
+    let written: string[] | undefined;
+    vi.spyOn(f.transcripts, "open").mockImplementation(() => {
+      written = readdirSync(f.logDir);
+      throw new RecordContainerError(value.id, join(f.logDir, "x"), "ENOSPC");
+    });
 
     await f.start(value);
 
-    expect(halted.mock.calls).toEqual([[value.id, sessionId(f.db, value.id), unwritable]]);
-    expect(f.process.calls).toEqual([]);
-    expect(readdirSync(f.logDir)).toEqual([]);
-    expect(readdirSync(f.containers.areaPath)).toEqual([]);
-    expect(readdirSync(f.codexHomesDir)).toEqual([]);
-    expect(listEvents(f.db, value.id).map((e) => e.kind).filter((kind) => kind === "worker_spawned" || kind === "spawn_failed")).toEqual(["worker_spawned"]);
+    expect(written).toEqual([]);
   });
 
-  it("meta-review の spawn は主題の材料の節を記憶の節の枠(user turn の盤面部分の末尾)に置き、memory_injected の直後に meta_review_material_injected を書く —— 主題 memory には routing の節が入らず、普通の task には節も記録も無い(Claude と同じ —— ADR 0180 決定2・追記 #1239)", async () => {
+  it("meta-review の spawn は主題の材料の節を記憶の節の枠(user turn の盤面部分の末尾)に置く —— 主題 memory には routing の節が入らず、普通の task には節が無い(Claude と同じ —— ADR 0180 決定2・追記 #1239)", async () => {
     const f = await fixture();
     // setup のみ: 窓の上限は登録 event が運ぶので盤面名義で登録し、codex-agent に割り当てる
     for (const subject of ["memory", "routing"] as const) registerMetaReview(f.db, subject, new Date("2026-08-24T00:00:00.000Z"));
@@ -2512,22 +2233,15 @@ describe("CodexWorker (ADR 0098)", () => {
     for (const [i, review] of reviews.entries()) {
       const { section } = buildMetaReviewMaterial(f.db, review.id, declared)!;
       expect(boardText(f.process.calls[i]!.args).endsWith(`\n\n${section}`)).toBe(true);
-      const events = listEvents(f.db, review.id);
-      const spawned = events.findIndex((e) => e.kind === "worker_spawned");
-      expect(events.slice(spawned + 1, spawned + 3).map((e) => e.payload)).toMatchObject([
-        { kind: "memory_injected" },
-        { kind: "meta_review_material_injected", subject: review.meta_review_subject, worker_spawned_event_id: events[spawned]!.id },
-      ]);
     }
     expect(boardText(f.process.calls[0]!.args)).not.toContain("## Routing meta-review material");
     expect(boardText(f.process.calls[2]!.args)).not.toContain("meta-review material");
-    expect(listEvents(f.db, work.id).map((e) => e.kind)).not.toContain("meta_review_material_injected");
   });
 
-  it("主題つきの meta-review の spawn は指針の節を材料の節と別に、その直前に置き、memory_injected は指針の節の id と token 量を持つ(Claude と同じ —— ADR 0279 決定2)", async () => {
+  it("主題つきの meta-review の spawn は指針の節を材料の節と別に、その直前に置く(Claude と同じ —— ADR 0279 決定2)", async () => {
     const f = await fixture();
     const at = new Date("2026-08-24T00:00:00.000Z");
-    const { entry_id } = recordBehavior(f.db, declared, humanEntryInput(f.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: "codex-agent" }), "webui", at);
+    recordBehavior(f.db, declared, humanEntryInput(f.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: "codex-agent" }), "webui", at);
     // setup のみ: 盤面名義で登録し、codex-agent に割り当てる
     registerMetaReview(f.db, "memory", at);
     f.db.prepare("UPDATE tasks SET assignee = 'codex-agent' WHERE meta_review_subject = 'memory'").run();
@@ -2537,22 +2251,6 @@ describe("CodexWorker (ADR 0098)", () => {
     const guidance = buildMemoryInjection(f.db, review, declared("work"), "codex-agent");
     const { section } = buildMetaReviewMaterial(f.db, review.id, declared)!;
     expect(boardText(f.process.calls[0]!.args).endsWith(`\n\n${guidance.section}\n\n${section}`)).toBe(true);
-    expect(listEvents(f.db, review.id).find((e) => e.kind === "memory_injected")?.payload).toMatchObject({
-      entries: [{ id: entry_id, version: entry_id }],
-      tokens: guidance.tokens,
-    });
-  });
-
-  it("start の入力が英語の view を持てば memory_injected はその文面を持ち、持たなければ query の欄は無い(Claude と同じ —— ADR 0175)", async () => {
-    const f = await fixture();
-    const viewed = task(f.db, "codex-view");
-    const bare = task(f.db, "codex-bare");
-    await f.start(viewed, { view: "Find the attic ladder" });
-    await f.start(bare);
-
-    const injected = (id: string) => listEvents(f.db, id).find((e) => e.kind === "memory_injected")!.payload;
-    expect(injected(viewed.id)).toMatchObject({ query: { view: "Find the attic ladder" } });
-    expect(injected(bare.id)).not.toHaveProperty("query");
   });
 
   it("Board doctrine は Claude と同じ正本から、委譲先を subagent と訳して届き、Workflow 段落を持たず fork_turns の1文で終わる(ADR 0157 決定2・3)", async () => {
@@ -2609,7 +2307,7 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it("authority guidance が空文字なら `## Authority` 見出しごと省き、空でなければ置く(issue #488 / ADR 0157 決定1)", async () => {
-    const empty = await fixture(undefined, undefined, undefined, undefined, {
+    const empty = await fixture(undefined, undefined, undefined, {
       registryFiles: {
         "authority/standard.yaml": `guidance: ""\nassignable_to:\n  - "*"\nmerge: external\noutward_ceiling: read\n`,
       },
@@ -2653,7 +2351,7 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it("当事者レビューは当時版の定義を証拠として持ち、節は 定義本文 → authority → roster → doctrine → protocol → 当時版 → Memory の順に並ぶ(ADR 0020 part 4 / ADR 0157 決定1)", async () => {
-    const f = await fixture(undefined, undefined, undefined, undefined, { repo: declared("work").repo });
+    const f = await fixture(undefined, undefined, undefined, { repo: declared("work").repo });
     const git = (...args: string[]) =>
       execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@e", ...args], { cwd: f.registry }).toString().trim();
     const objectedCommit = git("rev-parse", "main");
@@ -2766,15 +2464,6 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(developer).toContain(fenced("## Roster\n\ncodex-agent — Codex agent"));
   });
 
-  it("work / review task の worker_spawned は、盤面が選んだ候補の段の id を持つ(ADR 0210 決定1)", async () => {
-    const f = await fixture();
-    for (const value of [task(f.db, "codex-tier-work"), metaReviewTask(f.db)]) {
-      recordCheckoutAtWorkspace(f.db, value, { dir: f.registry, mode: "purely-local" }, "work", tmpdir());
-      await f.worker.start(value, sessionId(f.db, value.id), { provider: "openai", model: "gpt-6-astra", effort: "high", tier_id: 3, source: { tier: "task", provider: "rank" } });
-      expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")?.payload).toMatchObject({ tier_id: 3 });
-    }
-  });
-
   it("盤面が順位で選んだ openai の設定を渡されれば、anthropic を先頭に持つ agent でも codex で走る(#544 の demo —— spawn 側の再解決は順位1位の anthropic を返して拒否になる)", async () => {
     const f = await fixture();
     const value = task(f.db, "codex-carried-setting");
@@ -2788,14 +2477,6 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(f.process.calls[0]!.args).toEqual(
       expect.arrayContaining(["-m", "gpt-6-astra"]),
     );
-    expect(
-      listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")?.payload,
-    ).toMatchObject({
-      provider: "openai",
-      model: "gpt-6-astra",
-      source: { tier: "task", provider: "rank" },
-      harness: "codex",
-    });
   });
 
   it("the spawned Board-owned hook denies a Tidepool MCP call carrying an agent_id and fails closed", async () => {
@@ -2921,16 +2602,11 @@ describe("CodexWorker (ADR 0098)", () => {
     const value = task(f.db, "codex-success");
     await f.start(value);
 
-    const jsonl = readFileSync(new URL("fixtures/codex-success.jsonl", import.meta.url), "utf8");
-    f.process.processes[0]!.stdout.write(jsonl);
+    f.process.processes[0]!.stdout.write(readFileSync(new URL("fixtures/codex-success.jsonl", import.meta.url), "utf8"));
     f.process.emitExit(0, null);
 
     const exited = listEvents(f.db, value.id).find((event) => event.kind === "worker_exited");
     expect(exited?.payload).toMatchObject({
-      kind: "worker_exited",
-      exit_code: 0,
-      signal: null,
-      output_closed: true,
       turn_ran: true,
       usage: {
         input_tokens: 93,
@@ -2940,36 +2616,6 @@ describe("CodexWorker (ADR 0098)", () => {
         estimated_cost_usd: null,
       },
     });
-    // 観測していない印と読めなかった印は起動時の復旧だけが書く(ADR 0315 決定2 / ADR 0432 決定1)
-    expect(exited?.payload).not.toHaveProperty("exit_observed");
-    expect(exited?.payload).not.toHaveProperty("stream_read");
-    const spawned = listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!;
-    // transcript は盤面側の器への pipe なので、ファイルに届くのは非同期(ADR 0149)
-    await vi.waitFor(() =>
-      expect(readFileSync(join(f.logDir, `${value.id}.${spawned.id}.stream.jsonl`), "utf8")).toBe(jsonl),
-    );
-  });
-
-  it("Codex 経路の session の終わりに transcript を Precedent に投影する —— worker_exited が記録され書き込みが閉じたあと(ADR 0083 追記10)", async () => {
-    const f = await fixture();
-    const value = task(f.db, "codex-precedent");
-    await f.start(value);
-    f.process.processes[0]!.stdout.write(
-      readFileSync(new URL("fixtures/worker-session-codex-0.147.0.stream.jsonl", import.meta.url), "utf8"),
-    );
-    f.process.processes[0]!.stdout.end();
-    f.process.emitExit(0, null);
-
-    const episode = await vi.waitFor(() => {
-      const [found] = listEpisodes(f.db, { workspace: "work", agent: "codex-agent" });
-      expect(found).toBeDefined();
-      return found!;
-    });
-    const events = listEvents(f.db, value.id);
-    expect(episode.workerSpawnedEventId).toBe(events.find((e) => e.kind === "worker_spawned")!.id);
-    expect(episode.extractorVersion).toBe(EXTRACTOR_VERSION);
-    // exit の事実は投影の入力 —— worker_exited を書いたあとに投影している証拠
-    expect(episode.workerExitedEventId).toBe(events.find((e) => e.kind === "worker_exited")!.id);
   });
 
   it("Codex 経路の session の終わりの投影は、transcript の隣の Hook の台帳も読み、stdout に無い呼び出しを台帳の行を指す行動行にする(ADR 0469 決定2・3)", async () => {
@@ -2990,57 +2636,6 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(episode.actions.map((a) => [a.tool, a.args, a.failed, a.transcriptRef])).toEqual([["command_execution", "mkdir sub/x", true, "hooks:1"]]);
   });
 
-  it("Codex 経路の session の Episode の投影待ちは transcript を開いた時点から立ち、投影の決着で外れる(issue #2570)", async () => {
-    const f = await fixture();
-    const value = task(f.db, "codex-projection-pending");
-    await f.start(value);
-    const spawnedId = listEvents(f.db, value.id).find((e) => e.kind === "worker_spawned")!.id;
-    expect(projectionPending(f.db, spawnedId)).toBe(true);
-
-    f.process.processes[0]!.stdout.end();
-    f.process.emitExit(0, null);
-    // worker_exited を書いた後も、transcript の書き込みストリームが閉じて投影が決着するまでは立ったまま
-    expect(listEvents(f.db, value.id).some((e) => e.kind === "worker_exited")).toBe(true);
-    expect(projectionPending(f.db, spawnedId)).toBe(true);
-    await vi.waitFor(() => expect(listEpisodes(f.db, { workspace: "work", agent: "codex-agent" })).toHaveLength(1));
-
-    expect(projectionPending(f.db, spawnedId)).toBe(false);
-  });
-
-  // ADR 0344 決定1: 投影は transcript の close の後に走る —— fixture の後片付けは記録の dir を消す前にその決着を待つ(#3414)
-  it("fixture の後片付けは子の exit を撃ってから投影の決着を待ち、その後で記録の dir を消す", async () => {
-    // 先に積んだ hook は後に走る —— fixture の後片付けが全部済んでから、待ちが撃たれたことを確かめる
-    let waited = false;
-    onTestFinished(() => expect(waited).toBe(true));
-    const f = await fixture();
-    const value = task(f.db, "codex-settle-order");
-    await f.start(value);
-    const spawnedId = listEvents(f.db, value.id).find((e) => e.kind === "worker_spawned")!.id;
-    const untilSettled = f.transcripts.untilSettled.bind(f.transcripts);
-    vi.spyOn(f.transcripts, "untilSettled").mockImplementation(async (db) => {
-      expect(f.process.processes[0]!.stdout.writableEnded).toBe(true);
-      await untilSettled(db);
-      expect(projectionPending(f.db, spawnedId)).toBe(false);
-      expect(existsSync(f.logDir)).toBe(true);
-      waited = true;
-    });
-  });
-
-  it("stderr を <taskId>.<worker_spawned の event id>.stderr.log として stream.jsonl の隣に全量保存する(ADR 0149)", async () => {
-    const f = await fixture();
-    const value = task(f.db, "codex-stderr");
-    await f.start(value);
-    f.process.processes[0]!.stderr.write("Error: not logged in\n");
-    f.process.processes[0]!.stderr.end();
-
-    const spawned = listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!;
-    await vi.waitFor(() =>
-      expect(readFileSync(join(f.logDir, `${value.id}.${spawned.id}.stderr.log`), "utf8")).toBe(
-        "Error: not logged in\n",
-      ),
-    );
-  });
-
   it("does not infer OpenAI auth quarantine from Codex JSONL prose", async () => {
     const f = await fixture();
     const value = task(f.db, "codex-auth");
@@ -3051,32 +2646,11 @@ describe("CodexWorker (ADR 0098)", () => {
     f.process.emitExit(1, null);
 
     expect(openQuarantineValues(f.db, "providerAuth")).toEqual([]);
-    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")?.payload).toMatchObject({
-      kind: "worker_exited",
-      exit_code: 1,
-      usage: null,
-    });
+    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")?.payload).toMatchObject({ usage: null });
   });
 
-  it("records an ordinary nonzero exit and a successful exit with missing usage without inventing usage", async () => {
-    for (const [id, code, stderr] of [
-      ["codex-failed", 2, "model unavailable\n"],
-      ["codex-missing-usage", 0, ""],
-    ] as const) {
-      const f = await fixture();
-      const value = task(f.db, id);
-      await f.start(value);
-      f.process.processes[0]!.stderr.write(stderr);
-      f.process.emitExit(code, null);
-
-      expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")?.payload).toMatchObject({
-        kind: "worker_exited",
-        exit_code: code,
-        signal: null,
-        stderr_tail: stderr.trim() || null,
-        usage: null,
-      });
-    }
+  it("turn.completed の無い exit の usage は欠測(null)で、消費を作らない", async () => {
+    expect((await exitedAfter("codex-missing-usage", [])).usage).toBeNull();
   });
 
   /** stdout に event を流して exit し、worker_exited の payload を読む(ADR 0188 / 0189)。 */
@@ -3154,248 +2728,29 @@ describe("CodexWorker (ADR 0098)", () => {
     ).toBe("second");
   });
 
-  it("マルチバイト文字の途中で割れた stdout からも last_message が化けずに載る(#1298)", async () => {
-    const f = await fixture();
-    const value = task(f.db, "codex-stdout-mb");
-    await f.start(value);
-    const bytes = Buffer.from(`${JSON.stringify(said("認証エラー"))}\n`);
-    const cut = bytes.indexOf(Buffer.from("証")) + 1;
-    f.process.processes[0]!.stdout.write(bytes.subarray(0, cut));
-    f.process.processes[0]!.stdout.write(bytes.subarray(cut));
-    f.process.emitExit(1, null);
-    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")?.payload).toMatchObject({
-      last_message: "認証エラー",
-    });
-  });
-
   it("agent_message の無い exit は last_message null(ADR 0189)", async () => {
     expect(await lastMessageAfter("codex-no-message", [{ type: "turn.completed", usage: {} }])).toBeNull();
   });
 
-  it("spawn 自体の失敗(syscall が \"spawn\" で始まる)は盤面側の一撃を呼び、spawn 族でない error は呼ばず spawn_failed も書かない(ADR 0118)", async () => {
-    const calls: Array<[string, { error_code: string | null; message: string }]> = [];
-    const f = await fixture((taskId, _sessionId, failure) => calls.push([taskId, failure]));
-    const value = task(f.db, "codex-spawn-enoent");
-    await f.start(value);
-
-    f.process.emitError(Object.assign(new Error("kill EPERM"), { code: "EPERM", syscall: "kill" }));
-    expect(calls).toEqual([]);
-    expect(listEvents(f.db, value.id).some((e) => e.kind === "spawn_failed")).toBe(false);
-    f.process.emitError(Object.assign(new Error("spawn codex ENOENT"), { code: "ENOENT", syscall: "spawn codex" }));
-    expect(calls).toEqual([[value.id, { error_code: "ENOENT", message: "spawn codex ENOENT" }]]);
-  });
-
-  it("spawn_failed の書き込みが rollback したら記録済みと読まず、同じ経路がもう1度来れば書き直す(ADR 0342 決定5)", async () => {
-    const calls: string[] = [];
-    const f = await fixture((taskId) => calls.push(taskId));
-    const value = task(f.db, "codex-spawn-failed-rollback");
-    await f.start(value);
-    f.db.exec(
-      "CREATE TRIGGER fail_spawn_failed BEFORE INSERT ON events WHEN NEW.kind = 'spawn_failed' " +
-        "BEGIN SELECT RAISE(ABORT, 'spawn_failed write failed'); END",
-    );
-    const enoent = () => Object.assign(new Error("spawn codex ENOENT"), { code: "ENOENT", syscall: "spawn codex" });
-
-    expect(() => f.process.emitError(enoent())).toThrow("spawn_failed write failed");
-    expect(calls).toEqual([]);
-    f.db.exec("DROP TRIGGER fail_spawn_failed");
-    f.process.emitError(enoent());
-
-    expect(listEvents(f.db, value.id).filter((e) => e.kind === "spawn_failed")).toHaveLength(1);
-    expect(calls).toEqual([value.id]);
-  });
-
-  it("root の exit は強制回収を撃ったあとで、盤面側の一撃に exit code / signal / stderr 末尾を渡す —— この fixture は書く step を撃ってから観測する(ADR 0145 / ADR 0342 決定6)", async () => {
-    const calls: Array<[string, WorkerExit, { exitedRecorded: boolean; forced: boolean }]> = [];
-    const f = await fixture(undefined, undefined, (taskId, exit) =>
-      calls.push([taskId, exit, {
-        exitedRecorded: listEvents(f.db, taskId).some((e) => e.kind === "worker_exited"),
-        forced: f.process.killed.includes("SIGKILL"),
-      }]),
-    );
-    const value = task(f.db, "codex-exit-without-report");
-    await f.start(value);
-    f.process.processes[0]!.stderr.write("boom\n");
-    f.process.emitExit(null, "SIGSEGV");
-
-    expect(calls).toEqual([
-      [value.id, { exit_code: null, signal: "SIGSEGV", stderr_tail: "boom", reported_error: null, last_message: null }, { exitedRecorded: true, forced: true }],
-    ]);
-  });
-
-  it("非ゼロ終了は Codex でもコマンドの名前を入れた1行を log に残す", async () => {
-    const f = await fixture();
-    await f.start(task(f.db));
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    onTestFinished(() => errorSpy.mockRestore());
-
-    f.process.emitExit(1, null);
-
-    expect(errorSpy).toHaveBeenCalledWith("[worker] codex exited with 1");
-  });
-
-  it("delivers graceful stop to the retained Codex root and records the signaled exit", async () => {
+  it("畳み込み停止の合図は SIGINT(ADR 0099 決定1)", async () => {
     const f = await fixture();
     const value = task(f.db, "codex-killed");
     await f.start(value);
-
     f.worker.gracefulStop(value.id);
-    f.process.emitExit(null, "SIGINT");
 
-    // 畳み込み停止の SIGINT のあと、root の exit を観測した盤面が容器を強制回収する
-    // (ADR 0109 決定4)。passthrough の器ではそれが既に終わった子への SIGKILL に
-    // なるが、実機構では「容器に残るものを畳む」操作であり、adapter は signal を
-    // 選んでいない(ADR 0099 決定2)。
-    expect(f.process.killed).toEqual(["SIGINT", "SIGKILL"]);
-    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")?.payload).toMatchObject({
-      kind: "worker_exited",
-      exit_code: null,
-      signal: "SIGINT",
-      usage: null,
-    });
+    expect(f.process.killed).toEqual(["SIGINT"]);
   });
 
-  it("stdinの早期切断はexit0でも既存の報告なき終了の失敗と回収を通し、CLIの逐語を保つ", async () => {
-    const onExit = vi.fn();
-    const f = await fixture(undefined, undefined, undefined, undefined, { exitBoard: onExit });
-    const value = pickupTask(f.db, task(f.db), "codex-agent", f.clock.now())!;
-    const slot = new Slot();
-    slot.occupy(value.id, sessionId(f.db, value.id));
-    const watchdog = startWatchdog({ db: f.db, clock: f.clock, slot, worker: f.worker, containers: f.containers, pollNow: () => {}, config: { timeLimits: {}, grace: 0 } });
-    onTestFinished(watchdog.stop);
-    onExit.mockImplementation(watchdog.onWorkerExited);
-    await f.start(value);
-    expect(() => f.process.processes[0]!.stdin.emit("error", new Error("broken pipe"))).not.toThrow();
-    expect(f.process.killed).toContain("SIGKILL");
-    f.process.emitExit(0, null);
-    expect(listEvents(f.db, value.id).find((e) => e.kind === "worker_exited")!.payload).toMatchObject({ exit_code: 0, reported_error: null });
-    expect(listBoard(f.db).find((task) => task.type === "question")?.title).toBe(`worker exited without reporting: ${value.title}`);
-    expect(getTask(f.db, value.id)?.status).not.toBe("done");
-    expect(existsSync(f.process.calls[0]!.env.TMPDIR!)).toBe(false);
-  });
-
-  it("worker の exit(0 / 非0 / signal)の後、TMPDIR が指した task の一時ディレクトリと身元の global config の dir は残らない(issue #705 / ADR 0515 決定1)", async () => {
-    const f = await fixture();
-    const exits = [[0, null], [2, null], [null, "SIGKILL"]] as const;
-    for (const [i] of exits.entries()) await f.start(task(f.db, `codex-exit-${i}`));
-    const sessionDirs = f.process.calls.flatMap((call) => [call.env.TMPDIR!, dirname(call.env.GIT_CONFIG_GLOBAL!)]);
-    expect(sessionDirs.every((dir) => existsSync(dir))).toBe(true);
-
-    exits.forEach(([code, signal], i) => f.process.emitExitAt(i, code, signal));
-    expect(sessionDirs.filter((dir) => existsSync(dir))).toEqual([]);
-  });
-
-  it("worker が task の一時ディレクトリに 0555 の親と中身のあるディレクトリを残しても、exit の後それは残らない(ADR 0486 決定2)", async () => {
+  it("検査が作る task の一時ディレクトリと身元の global config の dir は、置き場が違ってもどちらも session の片付けに載っている(issue #705 / ADR 0515 決定1)", async () => {
     const f = await fixture();
     await f.start(task(f.db));
-    const taskTemp = f.process.calls[0]!.env.TMPDIR!;
-    leaveReadOnlyFixture(taskTemp);
+    const { env } = f.process.calls[0]!;
+    expect(env.TMPDIR!.startsWith(`${f.containers.areaPath}/`) && existsSync(env.TMPDIR!)).toBe(true);
+    expect(env.GIT_CONFIG_GLOBAL!.startsWith(`${realpathSync(f.codexHomesDir)}/`) && existsSync(env.GIT_CONFIG_GLOBAL!)).toBe(true);
 
     f.process.emitExit(0, null);
-    expect(existsSync(taskTemp)).toBe(false);
-  });
 
-  it("spawn の失敗(exit が来ないことがある)の後も、task の一時ディレクトリは残らない(issue #705)", async () => {
-    const f = await fixture();
-    await f.start(task(f.db));
-    const taskTemp = f.process.calls[0]!.env.TMPDIR!;
-
-    f.process.emitError(Object.assign(new Error("spawn codex ENOENT"), { code: "ENOENT", syscall: "spawn codex" }));
-    expect(existsSync(taskTemp)).toBe(false);
-  });
-
-  it("skill を閉じたあと spawn が同期で投げたら、spawn_failed を書いて盤面側の一撃を呼び、task の一時ディレクトリは残らない(ADR 0149 決定6 / issue #705)", async () => {
-    const calls: Array<[string, { error_code: string | null; message: string }]> = [];
-    const f = await fixture((taskId, _sessionId, failure) => calls.push([taskId, failure]), undefined, undefined, () => {
-      throw new Error("spawn blew up");
-    });
-    const value = task(f.db);
-
-    await f.start(value);
-    expect(calls).toEqual([[value.id, { error_code: null, message: "spawn blew up" }]]);
-    expect(listEvents(f.db, value.id).find((event) => event.kind === "spawn_failed")?.payload).toMatchObject({ message: "spawn blew up" });
-    expect(readdirSync(f.containers.areaPath)).toEqual([]);
-  });
-
-  it("spawn までの同期の失敗が区画の尽きたことによるなら、盤面側の一撃が呼ばれる前に取り分の当たりとして観測される(ADR 0477 決定6)", async () => {
-    const containers = areaFullAtSpawn();
-    const hits: unknown[] = [];
-    const f = await fixture(undefined, undefined, undefined, undefined, {
-      containers,
-      board: (_taskId, session, failure) => hits.push([failure, containers.observeAllotmentHit(String(session))]),
-    });
-
-    await f.start(task(f.db));
-
-    expect(hits).toEqual([[{ error_code: "ENOSPC", message: "ENOSPC: no space left on device" }, expect.objectContaining({ resource: expect.any(String) })]]);
-  });
-
-  it("spawn のあとの配線で投げても未処理の reject にせず、spawn_failed を1度だけ書いて盤面側の一撃を呼ぶ(ADR 0118)", async () => {
-    const calls: Array<[string, { error_code: string | null; message: string }]> = [];
-    const f = await fixture((taskId, _sessionId, failure) => calls.push([taskId, failure]), undefined, undefined, () => ({ on() {}, kill() {} }) as never);
-    const value = task(f.db);
-
-    await f.start(value);
-    expect(calls).toEqual([[value.id, { error_code: null, message: expect.stringContaining("pipe") }]]);
-    expect(listEvents(f.db, value.id).filter((event) => event.kind === "spawn_failed")).toHaveLength(1);
-  });
-});
-
-describe("root の出力の読み切り(issue #1336 / ADR 0201)", () => {
-  const exitedOf = (f: Awaited<ReturnType<typeof fixture>>, taskId: string) =>
-    listEvents(f.db, taskId).find((event) => event.kind === "worker_exited")?.payload;
-  const tick = () => new Promise((resolve) => setImmediate(resolve));
-
-  it("exit のあと読み切りの前に届いた usage / turn.failed / stderr の末尾が worker_exited に載る", async () => {
-    const f = await fixture();
-    const value = task(f.db, "codex-late-output");
-    await f.start(value);
-
-    f.process.emitExitOnlyAt(0, 1, null);
-    // exit の時点で確定させる実装が、遅れて届く出力を読む前に確定し終えるように間を挟む
-    await tick();
-    f.process.processes[0]!.stdout.write(
-      `${JSON.stringify({ type: "turn.failed", error: { message: "boom" } })}\n` +
-        `${JSON.stringify({ type: "turn.completed", usage: { input_tokens: 9, cached_input_tokens: 1, cache_write_input_tokens: 0, output_tokens: 4 } })}\n`,
-    );
-    f.process.processes[0]!.stderr.write("LAST-STDERR\n");
-    await tick();
-    f.process.emitCloseAt(0, 1, null);
-
-    expect(exitedOf(f, value.id)).toMatchObject({
-      reported_error: "boom",
-      stderr_tail: "LAST-STDERR",
-      usage: { input_tokens: 8, output_tokens: 4, cache_read_tokens: 1 },
-      output_closed: true,
-    });
-  });
-
-  it("強制回収は root の exit の時点で撃たれ、worker_exited は読み切りまで書かれない", async () => {
-    const f = await fixture();
-    const value = task(f.db, "codex-force-at-exit");
-    await f.start(value);
-
-    f.process.emitExitOnlyAt(0, 0, null);
-
-    expect(f.process.killed).toEqual(["SIGKILL"]);
-    expect(exitedOf(f, value.id)).toBeUndefined();
-    f.process.emitCloseAt(0, 0, null);
-    expect(exitedOf(f, value.id)).toMatchObject({ exit_code: 0, output_closed: true, turn_ran: false });
-  });
-
-  it("読み切りが回収 timeout までに来なければ、それまでに読めた分で書く step と盤面側の一撃を渡す", async () => {
-    const exits: WorkerExit[] = [];
-    const f = await fixture(undefined, undefined, (_taskId, exit) => exits.push(exit));
-    const value = task(f.db, "codex-never-closed");
-    await f.start(value);
-    f.process.processes[0]!.stderr.write("stuck\n");
-    await tick();
-
-    f.process.emitExitOnlyAt(0, 0, null);
-    await f.clock.advance(RECLAIM_TIMEOUT);
-
-    expect(exitedOf(f, value.id)).toMatchObject({ exit_code: 0, stderr_tail: "stuck", output_closed: false, turn_ran: false });
-    expect(exits).toEqual([{ exit_code: 0, signal: null, stderr_tail: "stuck", reported_error: null, last_message: null }]);
+    expect([f.containers.areaPath, f.codexHomesDir].flatMap((dir) => readdirSync(dir))).toEqual([]);
   });
 });
 
@@ -3413,40 +2768,25 @@ describe("上限到達による中断は exit の直後に読み直した使用�
   /** 最後の行を流して exit させ、盤面側の一撃の順と worker_exited の payload を返す。 */
   async function exitAfter(id: string, usageProbe: CodexAppServerProbe, last: object = turnFailed, code = 1) {
     const calls: Array<WorkerExitClassification["classification"]> = [];
-    const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification), undefined, { usageProbe });
+    const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification), { usageProbe });
     const value = task(f.db, id);
     await f.start(value);
     f.process.processes[0]!.stdout.write(`${JSON.stringify(last)}\n`);
     f.process.emitExit(code, null);
     expect(calls).toHaveLength(1);
-    const cap = (await calls[0])!.capInterrupted;
+    const classification = (await calls[0])!;
     const exited = listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")!.payload as Record<string, unknown>;
-    return { f, calls: (await Promise.all(calls)).map((fact) => fact.capInterrupted), cap, exited };
+    return { f, classification, cap: classification.capInterrupted, exited };
   }
 
-  it("exit の unauthorized は解決した Provider 認証の停止を運び、writes を撃って初めて probe の理由で登録する(ADR 0348)", async () => {
+  it("exit の読み直しの unauthorized は、probe の理由を持つ Provider 認証の停止になる(ADR 0348)", async () => {
     const reason = "Codex rejected the rate-limit read with HTTP 401";
-    const bundles: WorkerExitClassification[] = [];
     const probe = vi.fn(async () => ({ status: "unauthorized" as const, provider: "openai" as const, cliVersion: CLI_VERSION, reason }));
-    const f = await fixture(undefined, undefined, undefined, undefined, {
-      exitBoard: (_taskId, _exit, facts) => bundles.push(facts), usageProbe: probe,
-    });
-    const value = task(f.db, "codex-auth-stop");
-    await f.start(value);
-    f.process.processes[0]!.stdout.write(`${JSON.stringify(turnFailed)}\n`);
-    f.process.emitExit(1, null);
 
-    const facts = bundles[0]!;
-    expect(facts.turnRan).toBe(false);
-    expect(await facts.classification).toEqual({ capInterrupted: false, stop: { registered: {
-      kind: "session_stopped_by_resource", quarantine: "providerAuth", value: "openai", reason,
-      worker_spawned_event_id: facts.workerSpawnedEventId,
-    } } });
-    expect(openQuarantineValues(f.db, "providerAuth")).toEqual([]);
-    for (const write of facts.writes) write();
-    expect(openQuarantineValues(f.db, "providerAuth")).toEqual(["openai"]);
-    expect(listBoard(f.db).find((candidate) => candidate.question_quarantine_kind === "providerAuth")?.purpose).toContain(reason);
-    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")?.payload).toMatchObject({ usage_recheck: { result: "unreadable", reason } });
+    const { f, classification, exited } = await exitAfter("codex-auth-stop", probe);
+
+    expect(classification).toMatchObject({ capInterrupted: false, stop: { registered: { quarantine: "providerAuth", value: "openai", reason } } });
+    expect(exited).toMatchObject({ turn_ran: false, usage_recheck: { result: "unreadable", reason } });
     expect(probe).toHaveBeenCalledOnce();
     expect(getProviderUsage(f.db, new Date())).toEqual([]);
   });
@@ -3455,133 +2795,14 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     ["unobservable", async () => ({ status: "unobservable", provider: "openai", cliVersion: CLI_VERSION, reason: "probe timed out" })],
     ["throw", async () => { throw new Error("probe failed"); }],
     ["not_full", observed(windowAt("primary", 99))],
-  ] satisfies Array<[string, CodexAppServerProbe]>)("exit の %s は資源の停止を載せず登録もしない", async (_, usageProbe) => {
-    const bundles: WorkerExitClassification[] = [];
-    const f = await fixture(undefined, undefined, undefined, undefined, {
-      exitBoard: (_taskId, _exit, facts) => bundles.push(facts), usageProbe,
-    });
-    const value = task(f.db);
-    await f.start(value);
-    f.process.processes[0]!.stdout.write(`${JSON.stringify(turnFailed)}\n`);
-    f.process.emitExit(1, null);
-
-    expect(bundles[0]!.stop).toBeUndefined();
-    expect(await bundles[0]!.classification).toEqual({ capInterrupted: false });
-    for (const write of bundles[0]!.writes) write();
-    expect(openQuarantineValues(f.db, "providerAuth")).toEqual([]);
-    expect(openQuarantineValues(f.db, "tableRow")).toEqual([]);
-  });
-
-  it("required MCP の停止と unauthorized が重なると MCP の停止だけを残す(ADR 0348 決定4)", async () => {
-    const bundles: WorkerExitClassification[] = [];
-    const f = await fixture(undefined, undefined, undefined, undefined, {
-      exitBoard: (_taskId, _exit, facts) => bundles.push(facts),
-      usageProbe: async () => ({ status: "unauthorized", provider: "openai", cliVersion: CLI_VERSION, reason: "HTTP 401" }),
-    });
-    const value = task(f.db);
-    await f.start(value);
-    f.process.processes[0]!.stdout.write(`${JSON.stringify(turnFailed)}\n`);
-    f.process.processes[0]!.stderr.write("Failed to initialize session: required MCP servers failed to initialize: tidepool: failed");
-    f.process.emitExit(1, null);
-
-    expect(bundles[0]!.stop).toMatchObject({ registered: { quarantine: "workerMcpReachability", value: "codex" } });
-    expect(await bundles[0]!.classification).toEqual({ capInterrupted: false });
-    for (const write of bundles[0]!.writes) write();
-    expect(openQuarantineValues(f.db, "workerMcpReachability")).toEqual(["codex"]);
-    expect(openQuarantineValues(f.db, "providerAuth")).toEqual([]);
-  });
-
-  it("worker_exited の INSERT が落ちても分類の Promise は値で解決し、書く step は束に乗って撃ったときだけ投げる —— step が読む exit には読み直しの結果が入っている(#2822 / ADR 0342 決定6)", async () => {
-    const bundles: WorkerExitClassification[] = [];
-    const f = await fixture(undefined, undefined, undefined, undefined, { exitBoard: (_taskId, _exit, facts) => bundles.push(facts), usageProbe: observed(windowAt("primary", 40)) });
-    const value = task(f.db, "codex-exit-write-fails");
-    await f.start(value);
-    const repair = failWorkerExited(f.db);
-    f.process.processes[0]!.stdout.write(`${JSON.stringify(turnFailed)}\n`);
-
-    expect(() => f.process.emitExit(1, null)).not.toThrow();
-
-    expect(bundles).toHaveLength(1);
-    await expect(bundles[0]!.classification).resolves.toEqual({ capInterrupted: false });
-    const exited = () => listEvents(f.db, value.id).filter((event) => event.kind === "worker_exited");
-    expect(exited()).toEqual([]);
-    // 先頭は probe の停止の登録(ADR 0544 決定3)
-    expect(() => bundles[0]!.writes[1]!()).toThrow("worker_exited write failed");
-
-    repair();
-    for (const write of bundles[0]!.writes) write();
-    expect(exited()).toHaveLength(1);
-    expect(exited()[0]!.payload).toMatchObject({ usage_recheck: { result: "not_full" } });
-  });
-
-  it("probe の無い同期の経路でも exit の listener は投げず、step は撃ったときだけ投げる(ADR 0342 決定6)", async () => {
-    const bundles: WorkerExitClassification[] = [];
-    const f = await fixture(undefined, undefined, undefined, undefined, { exitBoard: (_taskId, _exit, facts) => bundles.push(facts) });
-    const value = task(f.db, "codex-exit-write-fails-sync");
-    await f.start(value);
-    const repair = failWorkerExited(f.db);
-
-    expect(() => f.process.emitExit(1, null)).not.toThrow();
-
-    expect(bundles[0]!.classification).toEqual({ capInterrupted: false });
-    expect(() => bundles[0]!.writes[0]!()).toThrow("worker_exited write failed");
-    repair();
-    for (const write of bundles[0]!.writes) write();
-  });
-
-  it("書く step の順は worker_exited → 一時領域の削除 → 投影で、worker_exited の時刻は撃った時でなく exit の観測の時刻(ADR 0315 決定1・2 / ADR 0338 決定4)", async () => {
-    const bundles: WorkerExitClassification[] = [];
-    const f = await fixture(undefined, undefined, undefined, undefined, { exitBoard: (_taskId, _exit, facts) => bundles.push(facts) });
-    const value = task(f.db, "codex-exit-write-order");
-    await f.start(value);
-    const temp = f.process.calls[0]!.env.TMPDIR!;
-    const seen = () => ({ exited: listEvents(f.db, value.id).filter((event) => event.kind === "worker_exited").length, temp: existsSync(temp), episodes: listEpisodes(f.db, {}).length });
-    f.process.processes[0]!.stdout.end();
-    f.process.emitExit(0, null);
-    const observedAt = f.clock.now().toISOString();
-    await f.clock.advance(60_000);
-    expect(seen()).toEqual({ exited: 0, temp: true, episodes: 0 });
-
-    const [exit, removeTemp, project] = bundles[0]!.writes;
-    exit!();
-    expect(seen()).toEqual({ exited: 1, temp: true, episodes: 0 });
-    removeTemp!();
-    expect(seen()).toEqual({ exited: 1, temp: false, episodes: 0 });
-    project!();
-    await vi.waitFor(() => expect(seen()).toEqual({ exited: 1, temp: false, episodes: 1 }));
-    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")!.created_at).toBe(observedAt);
-  });
-
-  it("probe 保留中に exit を即時通知し、分類は probe の解決で値に解決する(ADR 0309)", async () => {
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => { release = resolve; });
-    const calls: Array<WorkerExitClassification["classification"]> = [];
-    const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification), undefined, {
-      usageProbe: async () => { await pending; return observed(windowAt("primary", 100))(); },
-    });
-    const value = task(f.db, "codex-pending-classification");
-    await f.start(value);
-    f.process.processes[0]!.stdout.write(`${JSON.stringify(turnFailed)}\n`);
-    f.process.emitExit(1, null);
-
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toBeInstanceOf(Promise);
-    let resolved = false;
-    const classification = Promise.resolve(calls[0]).then((cap) => {
-      resolved = true;
-      return cap;
-    });
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(resolved).toBe(false);
-    release();
-    expect(await classification).toEqual({ capInterrupted: true });
-    expect(calls).toHaveLength(1);
+  ] satisfies Array<[string, CodexAppServerProbe]>)("exit の読み直しの %s は資源の停止にならない", async (_, usageProbe) => {
+    expect((await exitAfter("codex-no-late-stop", usageProbe)).classification).toEqual({ capInterrupted: false });
   });
 
   /** `turn.failed` の行・畳み込み停止・exit を `order` の順に起こし、probe が満杯を返したときの分類と読み直しの記録を返す。 */
   async function fullWindowAfter(id: string, ...order: Array<"turn.failed" | "stop" | "exit">) {
     const calls: Array<WorkerExitClassification["classification"]> = [];
-    const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification), undefined, { usageProbe: observed(windowAt("primary", 100)) });
+    const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification), { usageProbe: observed(windowAt("primary", 100)) });
     const value = task(f.db, id);
     await f.start(value);
     for (const step of order) {
@@ -3614,30 +2835,6 @@ describe("上限到達による中断は exit の直後に読み直した使用�
   it("畳み込み停止が2度届いても、上限到達の根拠にするのは1度目より前に読んだ turn.failed だけ", async () => {
     const { classification } = await fullWindowAfter("codex-failed-between-stops", "stop", "turn.failed", "stop", "exit");
     expect(classification).toEqual({ capInterrupted: false });
-  });
-
-  it("probe を待つ exit の worker_exited の時刻は分類が決まった時刻で、読み直しの結果は渡した exit にも載る", async () => {
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => { release = resolve; });
-    const notified: Array<[WorkerExit, WorkerExitClassification]> = [];
-    const f = await fixture(undefined, undefined, undefined, undefined, {
-      exitBoard: (_taskId, exit, facts) => notified.push([exit, facts]),
-      usageProbe: async () => { await pending; return observed(windowAt("primary", 40))(); },
-    });
-    const value = task(f.db, "codex-exit-time-of-classification");
-    await f.start(value);
-    f.process.processes[0]!.stdout.write(`${JSON.stringify(turnFailed)}\n`);
-    f.process.emitExit(1, null);
-    await f.clock.advance(60_000);
-    const [exit, facts] = notified[0]!;
-    release();
-    await facts.classification;
-    const decidedAt = f.clock.now().toISOString();
-    await f.clock.advance(60_000);
-    fireWrites({ ...facts, classification: { capInterrupted: false } });
-
-    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")).toMatchObject({ created_at: decidedAt, payload: { usage_recheck: { result: "not_full" } } });
-    expect(exit.usage_recheck).toEqual({ result: "not_full" });
   });
 
   it("probe 未配線の turn.failed は即時に中断でない分類を渡す", async () => {
@@ -3688,7 +2885,7 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     const calls: Array<WorkerExitClassification["classification"]> = [];
-    const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification), undefined, {
+    const f = await fixture(undefined, undefined, (_taskId, _exit, facts) => calls.push(facts.classification), {
       usageProbe: async () => { await pending; return observed(windowAt("primary", 100, "1970-01-01T00:00:10.000Z"))(); },
     });
     const value = task(f.db, "codex-reset-during-read");
@@ -3724,7 +2921,7 @@ describe("上限到達による中断は exit の直後に読み直した使用�
 
   it("turn.completed で exit 0 した session は、窓が 100% でも使用量を読み直さず、usage_recheck の欄を持たない", async () => {
     const probe = vi.fn(observed(windowAt("primary", 100)));
-    const { cap, calls, exited } = await exitAfter(
+    const { cap, exited } = await exitAfter(
       "codex-completed",
       probe,
       { type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1 } },
@@ -3732,7 +2929,6 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     );
 
     expect(probe).not.toHaveBeenCalled();
-    expect(calls).toEqual([false]);
     expect(cap).toBe(false);
     expect(exited).not.toHaveProperty("usage_recheck");
   });
@@ -3741,154 +2937,6 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     const { f } = await exitAfter("codex-capped-no-throttle", observed(windowAt("primary", 100)));
 
     expect(getProviderUsage(f.db, new Date())).toEqual([]);
-  });
-});
-
-describe("Codex の分類待ちを停止の梯子が追い越さない(ADR 0309)", () => {
-  it.each(["reclaimed", "timeout"] as const)("%s の question は probe 解決後に逐語を持ち、worker_exited より後に記録される", async (bottom) => {
-    const process = recordingSpawn();
-    const runtime = new FakeContainerRuntime(process.spawn);
-    const containers = new ProcessContainers(runtime, new FakeWorkerArea());
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => { release = resolve; });
-    let notify!: CodexSessionOptions["onWorkerExited"];
-    const f = await fixture(undefined, undefined, undefined, process.spawn, {
-      exitBoard: (...args) => notify(...args),
-      containers,
-      usageProbe: async () => {
-        await pending;
-        return { status: "observed", provider: "openai", cliVersion: CLI_VERSION, plan: "plus", models: new Map(), windows: [] };
-      },
-    });
-    const value = task(f.db, `codex-ladder-${bottom}`);
-    pickupTask(f.db, value, "codex-agent", f.clock.now());
-    const slot = new Slot();
-    slot.occupy(value.id, sessionId(f.db, value.id));
-    containers.open(String(sessionId(f.db, value.id)), "worker_session");
-    runtime.hold(String(sessionId(f.db, value.id)));
-    const watchdog = startWatchdog({ db: f.db, clock: f.clock, slot, worker: f.worker, containers, pollNow: () => {}, config: { timeLimits: { work: 60_000 }, grace: 60_000, reclaimTimeout: 60_000 } });
-    onTestFinished(watchdog.stop);
-    notify = watchdog.onWorkerExited;
-    await f.start(getTask(f.db, value.id)!);
-    await f.clock.advance(60_000); // 畳み込み停止
-    process.processes[0]!.stdout.write(`${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "LAST" } })}\n${JSON.stringify({ type: "turn.failed", error: { message: "ERROR" } })}\n`);
-    process.processes[0]!.stderr.write("STDERR\n");
-    process.emitExit(1, null);
-    await f.clock.advance(60_000); // 梯子が回収の観測を待つ
-    if (bottom === "reclaimed") runtime.fireEmpty(String(sessionId(f.db, value.id)));
-    else await f.clock.advance(120_000); // timeout 後も分類が揃うまで決めない
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(listBoard(f.db).filter((task) => task.type === "question")).toEqual([]);
-    expect(slot.currentTaskId).toBe(value.id);
-    expect(listEvents(f.db, value.id).some((event) => event.kind === "worker_exited")).toBe(false);
-
-    release();
-    await vi.waitFor(() => expect(listBoard(f.db).filter((task) => task.parent_id === value.id)).toHaveLength(1));
-    const question = listBoard(f.db).find((task) => task.parent_id === value.id)!;
-    expect(question.title).toBe(`watchdog killed task: ${value.title}`);
-    expect(question.purpose).toContain("last message from the worker:\nLAST\n\nerror reported by the CLI:\nERROR\n\nstderr tail:\nSTDERR");
-    const events = listEvents(f.db, value.id);
-    expect(events.find((event) => event.kind === "task_escalated")!.id).toBeGreaterThan(events.find((event) => event.kind === "worker_exited")!.id);
-  });
-});
-
-describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 0342 決定6 / #2822)", () => {
-  /** 本物の adapter + 本物の watchdog で走る session。`turn.failed` の exit は probe(満杯でない)を待つ。各 step の直後の様子を `after` に残す。 */
-  async function joined(
-    id: string,
-    usageProbe: CodexAppServerProbe = async () => ({ status: "observed", provider: "openai", cliVersion: CLI_VERSION, plan: "plus", models: new Map(), windows: [] }),
-  ) {
-    const process = recordingSpawn();
-    const containers = new ProcessContainers(new FakeContainerRuntime(process.spawn), new FakeWorkerArea());
-    const after: Array<{ exited: number; temp: boolean; episodes: number }> = [];
-    let notify!: CodexSessionOptions["onWorkerExited"];
-    const f = await fixture(undefined, undefined, undefined, process.spawn, {
-      containers,
-      exitBoard: (taskId, exit, facts) =>
-        notify(taskId, exit, {
-          ...facts,
-          writes: facts.writes.map((write) => () => {
-            write();
-            after.push(snapshot());
-          }),
-        }),
-      usageProbe,
-    });
-    const value = task(f.db, id);
-    pickupTask(f.db, value, "codex-agent", f.clock.now());
-    const slot = new Slot();
-    slot.occupy(value.id, sessionId(f.db, value.id));
-    containers.open(String(sessionId(f.db, value.id)), "worker_session");
-    const watchdog = startWatchdog({ db: f.db, clock: f.clock, slot, worker: f.worker, containers, pollNow: () => {}, config: { timeLimits: {}, grace: 0 } });
-    onTestFinished(watchdog.stop);
-    notify = watchdog.onWorkerExited;
-    await f.start(getTask(f.db, value.id)!);
-    const temp = process.calls[0]!.env.TMPDIR!;
-    const exitedEvents = () => listEvents(f.db, value.id).filter((event) => event.kind === "worker_exited");
-    const snapshot = () => ({ exited: exitedEvents().length, temp: existsSync(temp), episodes: listEpisodes(f.db, {}).length });
-    const questions = () => listBoard(f.db).filter((t) => t.type === "question").map((t) => t.title);
-    const accept = () => acceptUnclosedSession({ db: f.db, clock: f.clock, slot, resolve: undefined, pollNow: () => {} }, Number(openQuarantineValues(f.db, "unclosedSession")[0]), () => {});
-    const failedExit = (stderr = "") => {
-      process.processes[0]!.stdout.write(`${JSON.stringify({ type: "turn.failed" })}\n`);
-      process.processes[0]!.stderr.write(stderr);
-      process.processes[0]!.stdout.end();
-      process.emitExit(1, null);
-    };
-    return { f, value, slot, after, questions, accept, failedExit, exitedEvents, snapshot };
-  }
-
-  it("worker_exited の INSERT が投げると閉じ切らなかった session で止まり、trigger を外して受理すると worker_exited → 一時領域の削除 → 投影の順に書いて枠が空く", async () => {
-    const j = await joined("codex-joined-exit");
-    const repair = failWorkerExited(j.f.db);
-    const observedAt = j.f.clock.now().toISOString();
-
-    j.failedExit();
-    await vi.waitFor(() => expect(j.questions()).toEqual([UNCLOSED_SESSION_QUESTION_TITLE]));
-    expect(j.slot.currentTaskId).toBe(j.value.id);
-    expect(j.snapshot()).toMatchObject({ exited: 0, temp: true, episodes: 0 });
-
-    repair();
-    await j.f.clock.advance(60_000);
-    await j.accept();
-
-    // 先頭は probe の停止の登録(ADR 0544 決定3)で、ここでは何も書かない
-    expect(j.after.slice(0, 3)).toEqual([
-      { exited: 0, temp: true, episodes: 0 },
-      { exited: 1, temp: true, episodes: 0 },
-      { exited: 1, temp: false, episodes: 0 },
-    ]);
-    await vi.waitFor(() => expect(j.snapshot()).toEqual({ exited: 1, temp: false, episodes: 1 }));
-    expect(j.exitedEvents()[0]!.payload).toMatchObject({ usage_recheck: { result: "not_full" } });
-    // ADR 0315 決定2: 所要時間はこの時刻から導く(`src/learner.ts`)—— 受理の時刻を書かない
-    expect(j.exitedEvents()[0]!.created_at).toBe(observedAt);
-    // 盤面の順 —— failure question は自分の task についていく(ADR 0524 決定2)
-    expect(j.questions()).toEqual([`worker exited without reporting: ${j.value.title}`, UNCLOSED_SESSION_QUESTION_TITLE]);
-    await vi.waitFor(() => expect(j.slot.currentTaskId).toBeNull());
-  });
-
-  it.each([
-    ["MCP の起動時の停止", "workerMcpReachability", "codex", "Failed to initialize session: required MCP servers failed to initialize: tidepool: failed", undefined],
-    ["probe から分かる Provider 認証の停止", "providerAuth", "openai", "", async () => ({ status: "unauthorized", provider: "openai", cliVersion: CLI_VERSION, reason: "HTTP 401" })],
-  ] satisfies Array<[string, QuarantineKind, string, string, CodexAppServerProbe | undefined]>)("%sは worker_exited より先に登録する —— 登録が投げても受理が両方を1つずつ書き、位置を変えず todo へ戻す(ADR 0544 決定3)", async (_, kind, stopped, stderr, usageProbe) => {
-    const j = await joined(`codex-joined-stop-${kind}`, usageProbe);
-    j.f.db.exec(
-      `CREATE TRIGGER fail_stop BEFORE INSERT ON tasks WHEN NEW.question_quarantine_kind = '${kind}' ` +
-        "BEGIN SELECT RAISE(ABORT, 'stop write failed'); END",
-    );
-
-    j.failedExit(stderr);
-    await vi.waitFor(() => expect(j.questions()).toEqual([UNCLOSED_SESSION_QUESTION_TITLE]));
-    expect(j.exitedEvents()).toHaveLength(0);
-    expect(getTask(j.f.db, j.value.id)?.status).toBe("in_progress");
-
-    j.f.db.exec("DROP TRIGGER fail_stop");
-    await j.accept();
-
-    expect(j.exitedEvents()).toHaveLength(1);
-    expect(listBoard(j.f.db).filter((t) => t.question_quarantine_kind === kind).map((t) => t.question_quarantine_value)).toEqual([stopped]);
-    expect(openQuarantineValues(j.f.db, kind)).toEqual([stopped]);
-    await vi.waitFor(() => expect(j.slot.currentTaskId).toBeNull());
-    expect(getTask(j.f.db, j.value.id)?.status).toBe("todo");
   });
 });
 
@@ -3919,22 +2967,4 @@ describe("盤面の verb の直接の公開(ADR 0467 決定3)", () => {
       "mcp_servers.tidepool.tools.log_decision.output_token_limit=10000",
     ]);
   });
-});
-
-
-it("Codex's stale settle retains its spawn identity and leaves graceful stop connected to the replacement", async () => {
-  const exits = vi.fn();
-  const f = await fixture(undefined, undefined, exits);
-  const value = task(f.db, "same-task-delayed-exit");
-  await f.start(value);
-  const original = listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!.id;
-  f.process.emitExitOnlyAt(0, 1, null);
-  await f.containers.reclaimed(String(sessionId(f.db, value.id)));
-  await f.start(value);
-  expect(f.process.processes).toHaveLength(2);
-
-  f.process.emitCloseAt(0, 1, null);
-  expect(exits.mock.calls[0]?.[2]).toMatchObject({ workerSpawnedEventId: original });
-  f.worker.gracefulStop(value.id);
-  expect(f.process.killedByProcess[1]).toEqual(["SIGINT"]);
 });

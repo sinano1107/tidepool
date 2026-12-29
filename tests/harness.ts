@@ -51,6 +51,7 @@ import { EXTRACTOR_VERSION, type FollowedSkill } from "../src/precedent.js";
 import type { ContainerRuntime, ProcessContainers } from "../src/process-container.js";
 import type { ProfileAdmin } from "../src/profile-create.js";
 import type { Provider } from "../src/provider.js";
+import type { ProxiedEndpoint } from "../src/proxied-mcp.js";
 import { openQuarantineQuestion, type QuarantineKind, type QuarantineResolvers, quarantineAgent } from "../src/quarantine.js";
 import {
   type AuthorityProfile,
@@ -58,6 +59,7 @@ import {
   type RegistryAvailabilityCheck,
   type RegistryCandidates,
   type RegistryMode,
+  type RegistrySource,
   type RosterAgent,
 } from "../src/registry.js";
 import { removeTree } from "../src/remove-tree.js";
@@ -142,10 +144,12 @@ import {
   FakePushClient,
   FakeWorkerArea,
   fakeHead,
+  healthyOpenai,
   noRetrospectiveCalls,
   noSkillPings,
   pinnedCliVersions,
   recordingSpawn,
+  ScriptedHarness,
   ScriptedWorker,
   SettlingTranscripts,
   unusedLanding,
@@ -633,18 +637,18 @@ const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
 
 /** worker session の module に `harnesses` を差す。テストが module を作る場所はここだけ(#5446)で、例外は合成の option を検査する
  *  `server-options.test.ts`。 */
-export const workerSessions = (options: WithoutBoard<SessionOptions<unknown>>, harnesses: ReturnType<ConstructorParameters<typeof WorkerSessions>[1]>) =>
-  new WorkerSessions({ ...options, ...boardCallbacks(options), workspacesDir: resolveWorkspacesBaseDir(options.workspacesDir) }, () => harnesses);
+export const workerSessions = (options: WithoutBoard<SessionOptions<unknown>>, harnesses: ConstructorParameters<typeof WorkerSessions>[1]) =>
+  new WorkerSessions({ ...options, ...boardCallbacks(options), workspacesDir: resolveWorkspacesBaseDir(options.workspacesDir) }, harnesses);
 
 /** 実物の adapter を1つだけ差した module。どの Provider の実行設定もその adapter に届く —— 正準でない Provider を断るのは adapter 自身である。
  *  盤面に載せないものは `claudeWorker` / `codexWorker`、盤面に載せるものは盤面の `deps` を丸ごと受ける `…OnBoard` で作る。 */
 export const claudeWorker = (options: WithoutBoard<ClaudeSessionOptions>) => {
   const claude = new ClaudeCodeWorker(options);
-  return workerSessions(options, { "claude-code": claude, codex: claude });
+  return workerSessions(options, () => ({ "claude-code": claude, codex: claude }));
 };
 export const codexWorker = (options: WithoutBoard<CodexSessionOptions>) => {
   const codex = new CodexWorker(options);
-  return workerSessions(options, { "claude-code": Object.assign(codex, { checkUsage: async () => null }), codex });
+  return workerSessions(options, () => ({ "claude-code": Object.assign(codex, { checkUsage: async () => null }), codex }));
 };
 export const claudeWorkerOnBoard = (deps: BoardDeps, options: OnBoard<ClaudeSessionOptions>) => claudeWorker({ ...deps, ...options });
 // 使用量の口は盤面と adapter で名前が違う —— `buildCodexWorkerOptions` と同じ対応で渡す
@@ -696,6 +700,119 @@ export async function bootClaudeOn(
     },
   });
   return { t, proc, registryDir };
+}
+
+/** 盤面に現れるまで待つ。並んで走るテストの負荷で git の手が延びても落ちないよう、既定の1秒より長く待つ。テストの上限より短いのは、来なかったときに
+ *  「test timed out」でなく待っていた assert の差分で落ちるため。 */
+export const until = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, { timeout: GIT_FIXTURE_TEST_TIMEOUT / 3 });
+
+/** テストの間だけ `console.error` を黙らせ、呼び出しを記録する。 */
+export function silenceErrors() {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => said.mockRestore());
+  return said;
+}
+
+/** `bootScriptedHarnesses` の盤面の時間制限。 */
+export const SCRIPTED_WATCHDOG = { timeLimits: { work: 90 * 60 * 1000 }, grace: 30 * 60 * 1000, reclaimTimeout: 5 * 60 * 1000 };
+
+/** 偽の Harness 2つ(ADR 0544)を差した worker session の module で、workspace `sandbox` を追跡する盤面を起こす。既定の agent は `deckhand`、時間制限は
+ *  `SCRIPTED_WATCHDOG`。process は `proc` が記録するだけ。盤面はテストの終わりに止まる。 */
+export async function bootScriptedHarnesses(
+  options: Omit<BootOptions, "workerAdapter" | "proxiedEndpoints"> &
+    Partial<Pick<WorkerSessionOptions, "githubIdentity">> & {
+      registryFiles?: Record<string, string>;
+      /** module が読む registry を、盤面の workspace を宣言する `workspaces.yaml` から作る。既定は `registryFiles` を持つ純ローカルの clone。 */
+      registry?: (workspacesYaml: string) => Promise<RegistrySource>;
+      /** module が adapter を作らせるたびに呼ばれる。 */
+      onHarnessesBuilt?: () => void;
+      defaultWorkspace?: string;
+      /** `sandbox` のほかに登録しておく workspace。 */
+      others?: WorkspaceConfig[];
+      /** 代理 MCP の上流 `blender`。渡すと既定の agent がその道具 `render` を頼む。 */
+      blender?: ProxiedEndpoint;
+      /** 盤面自身の状態の在り処を、worker の区画の path から決める。既定は守る状態を持たない。 */
+      statePath?: (areaPath: string) => string;
+    } = {},
+) {
+  const { registryFiles, registry, onHarnessesBuilt, defaultWorkspace, others = [], blender, statePath, githubIdentity, ...board } = options;
+  const workspace = options.workspace ?? (await makeWorkspace("sandbox"));
+  const workspacesYaml = [workspace, ...others].map(({ name, path }) => `${name}:\n  path: ${JSON.stringify(path)}\n`).join("");
+  const source: RegistrySource = (await registry?.(workspacesYaml)) ?? { dir: await makeRegistry({
+    "workspaces.yaml": workspacesYaml,
+    ...(blender && {
+      "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n",
+      "agents/deckhand.md": "---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: d\nmcp:\n  blender:\n    - render\n---\np\n",
+    }),
+    ...registryFiles,
+  }), mode: "purely-local", homeId: TEST_BOARD_HOME };
+  const proc = recordingSpawn();
+  const harnesses = {} as Record<"claude" | "codex", ScriptedHarness>;
+  let sessions!: WorkerSessions;
+  const t = await bootTidepool({
+    watchdog: SCRIPTED_WATCHDOG,
+    openaiUsage: healthyOpenai,
+    containerRuntime: new FakeContainerRuntime(proc.spawn),
+    ...(others.length > 0 && { resolveWorkspace: defaultingTo(workspace, ...others) }),
+    ...board,
+    workspace,
+    workerAdapter: (deps) => {
+      sessions = workerSessions(
+        {
+          ...deps,
+          registry: source,
+          agent: "deckhand",
+          workspace: defaultWorkspace ?? "sandbox",
+          auditorName: board.auditorName,
+          githubIdentity,
+          boardState: statePath && [{ label: "state file", path: statePath(deps.containers.areaPath) }],
+          workspacesDir: join(workspace.path, "..", "workspaces"),
+          proxiedEndpoints: (): Record<string, ProxiedEndpoint> => (blender ? { blender } : {}),
+        },
+        () => {
+          onHarnessesBuilt?.();
+          harnesses.claude = new ScriptedHarness("claude-code", deps.clock);
+          harnesses.codex = new ScriptedHarness("codex", deps.clock);
+          return { "claude-code": harnesses.claude, codex: harnesses.codex };
+        },
+      );
+      return sessions;
+    },
+  });
+  onTestFinished(t.stop);
+  const events = async (id: string): Promise<any[]> => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json;
+  /** pickup から、枠が空くまで。 */
+  const released = () => until(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined());
+  return {
+    t,
+    proc,
+    workspace,
+    registryDir: source.dir,
+    ...harnesses,
+    /** 盤面に差した worker の口。畳み込み停止を、watchdog を待たずに撃つテストが使う。 */
+    sessions,
+    events,
+    kinds: async (id: string) => (await events(id)).map((event) => event.kind),
+    event: async (id: string, kind: string) => (await events(id)).filter((event) => event.kind === kind),
+    status: async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json.status,
+    /** その task の今の session の id(容器の名前)。 */
+    session: async (id: string) => String((await events(id)).filter((event) => event.kind === "task_picked_up").at(-1).id),
+    released,
+    /** 人間が止め、猶予の後の強制回収で枠が空くまで。 */
+    stopByHuman: async (id: string) => {
+      expect((await api(t.baseUrl, "POST", `/api/tasks/${id}/stop`, { reason: "wrong direction" })).status).toBe(200);
+      await t.clock.advance(SCRIPTED_WATCHDOG.grace);
+      await released();
+    },
+    /** 積んだ task(題名だけなら work を積む)を拾わせ、その process が立つまで待つ。 */
+    running: async (queued: string | Task) => {
+      const before = proc.calls.length;
+      const task = typeof queued === "string" ? queueWork(t, queued) : queued;
+      await t.clock.advance(HOURLY);
+      await until(() => expect(proc.calls).toHaveLength(before + 1));
+      return task;
+    },
+  };
 }
 
 /** `bootClaudeOn` の `proc` が記録した、その task の worker session の spawn(無ければ undefined)。 */
@@ -898,12 +1015,6 @@ export function dropBoardBeforeFold(db: Db, { foldOnly = false }: { foldOnly?: b
   return () => db.exec("DROP TRIGGER board_drops_before_fold");
 }
 
-/** exit の記録(`worker_exited` の INSERT)を `RAISE(ABORT)` で落とす。返り値は trigger を外す関数。 */
-export function failWorkerExited(db: Db): () => void {
-  db.exec("CREATE TRIGGER fail_exited BEFORE INSERT ON events WHEN NEW.kind = 'worker_exited' BEGIN SELECT RAISE(ABORT, 'worker_exited write failed'); END");
-  return () => db.exec("DROP TRIGGER fail_exited");
-}
-
 /** 後始末が突く収束の書く先の pass(ADR 0492 決定4)を、根の pass を撃たずに通す —— 届いていない内容を帰り先へ運び、conflict すれば
  *  `workbenchBase`(既定は使い捨ての dir)の下に作業台を開いて受け手を立てる。Quarantine の開いた workspace には書かない。基準の比較は
  *  掛けない(収束が掛ける —— 解放の比較を通った後の名前の場所が前提)。 */
@@ -917,10 +1028,10 @@ export function failEventInsert(db: Db, kind: string): () => void {
   return () => db.exec(`DROP TRIGGER fail_${kind}`);
 }
 
-/** quarantine の question の登録(`registerTask` の INSERT)を `RAISE(ABORT)` で落とす。返り値は trigger を外す関数。 */
-export function failQuarantineQuestion(db: Db): () => void {
+/** quarantine の question の登録(`registerTask` の INSERT)を `RAISE(ABORT)` で落とす。`kind` を渡せばその Quarantine だけ。返り値は trigger を外す関数。 */
+export function failQuarantineQuestion(db: Db, kind?: string): () => void {
   db.exec(
-    "CREATE TRIGGER fail_quarantine_question BEFORE INSERT ON tasks WHEN NEW.type = 'question' " +
+    `CREATE TRIGGER fail_quarantine_question BEFORE INSERT ON tasks WHEN NEW.type = 'question' ${kind === undefined ? "" : `AND NEW.question_quarantine_kind = '${kind}' `}` +
       "BEGIN SELECT RAISE(ABORT, 'quarantine write failed'); END",
   );
   return () => db.exec("DROP TRIGGER fail_quarantine_question");
