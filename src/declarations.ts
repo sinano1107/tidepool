@@ -2,6 +2,8 @@ import type { Db } from "./db.js";
 import { gitWithoutHistoryOverrides, resolvedCommit } from "./git.js";
 import { recordMatcher } from "./github-auth.js";
 import { exactProtectedBranchRef } from "./pickup-predicates.js";
+import { isSettled } from "./task-status.js";
+import { interviewRootIdOf, type Task } from "./tasks.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 /** ADR 0435 決定1: a workspace's declaration as a record is compared with it. */
@@ -45,6 +47,20 @@ export function declaredSight(declarations: Declarations) {
 }
 
 export type DeclaredSight = ReturnType<typeof declaredSight>;
+
+/** ADR 0435 決定1: whether carrying the task's work may move the checkout `scope` now names. A record that disagrees stops it; one that cannot
+ *  be compared does not (`counted`). While the work is `unsettled`, the delete door has not let the name go, so a purely-local record agrees with
+ *  any declaration, as at the pickup entrance (ADR 0399 決定3): a rewritten protected branch must not drop work the task still needs. */
+export function mayCarry(db: Db, { counted }: DeclaredSight, taskId: string, scope: string, unsettled: boolean): boolean {
+  const record = taskRecordOf(db, taskId, scope);
+  return (unsettled && record.declared_repo === null) || counted(record);
+}
+
+/** `mayCarry` for a task's release, onto the place it is released on. An interview room is not a declared name, so it is not compared. */
+export function releaseMayCarry(db: Db, declarations: Declarations): (task: Task, place: string) => boolean {
+  const sight = declaredSight(declarations);
+  return (task, place) => interviewRootIdOf(db, task) !== undefined || mayCarry(db, sight, task.id, place, !isSettled(task.status));
+}
 
 /** ADR 0435 決定2: the protected-branch commit a record written under a repo-less `declaration` stands on —— for a writer whose task branch
  *  was cut in this workspace from `fork` (its fork 元), where its lineage left the protected branch: the fork 元 may be an ancestor task's

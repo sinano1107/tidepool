@@ -1,5 +1,6 @@
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
+import { type Declarations, releaseMayCarry } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
 import { getEvent, hideTaskCheckoutLocations, latestEventOfTask, listEvents, sessionWindow } from "./events.js";
 
@@ -506,13 +507,14 @@ function runPlaceToRelease({ db, clock, resolve }: Pick<TeardownDeps, "db" | "cl
  *  その受理のもの(ADR 0369)。`overLimit` は、まだ超える task の扱い。返すのは、まだ上限を超えて残った task。`boardHomeId` は省略できない ——
  *  渡し忘れると、別の家の印を持つ場所へ運ぶ(ADR 0436 決定3・4)。解放が投げれば残りの task は撃たずに投げ、扱いは回答の側が決める。 */
 export function redoReleasesOverLimit(
-  deps: Pick<TeardownDeps, "db" | "clock" | "resolve" | "githubAuth"> & { boardHomeId: string | undefined },
+  deps: Pick<TeardownDeps, "db" | "clock" | "resolve" | "githubAuth"> & { boardHomeId: string | undefined; declarations: Declarations },
   defaultWorkspaceName: string | undefined,
   overLimit: (taskId: string) => Parameters<typeof releaseWorkspace>[9],
 ): Task[] {
   const { db, clock } = deps;
+  const mayCarry = releaseMayCarry(db, deps.declarations);
   const owed = () =>
-    owedReleases(db, defaultWorkspaceName)
+    owedReleases(db, defaultWorkspaceName, mayCarry)
       .filter(({ task, place }) => wasOverCopyLimit(db, task.id, releasePickup(db, task.id)) && !workspaceNeedsHuman(db, place))
       .map(({ task }) => task);
   for (const task of owed()) {

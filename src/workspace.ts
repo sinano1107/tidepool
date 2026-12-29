@@ -40,7 +40,7 @@ import { withDefinitions } from "./board-terms.js";
 import { commitMsgHook, commitsWithUnwrappedReferences } from "./commit-references.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
-import { type Declaration, standingCommit } from "./declarations.js";
+import { type Declaration, declaredSight, mayCarry, releaseMayCarry, standingCommit } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
 import {
   appendEvent,
@@ -3323,6 +3323,8 @@ function returnOwnerRefusal(db: Db, named: WorkspaceConfig, lineage: string | un
   const owner = lineage === undefined ? undefined : getTask(db, taskIdOfBranch(lineage))!;
   const owed = owner && releaseOwedBy(db, owner);
   if (!owner || !owed) return undefined;
+  // ADR 0435 決定1: 記録の食い違う持ち主の解放は誰もやり直さない —— 待たせない
+  if (owed === "pending" && !releaseMayCarry(db, () => named)(owner, named.name)) return undefined;
   // ADR 0390 決定3: 人間の回答待ちならその question を名指す。解放待ちは解放をやり直す workspace の Quarantine(子は帰り先と同じ workspace)を、
   // session と後始末は枠の主の session の行(落ちた後始末・閉じ切らなかった session)を待つ。後始末の印がある間は梯子の底の封じ込めの確認も
   // 待ちうるが、その question は盤面全体の鍵で能力検査も立てる(ADR 0033)—— 持ち主の保留は watchdog の記憶にしか無く、ここでは確かめられない
@@ -6124,14 +6126,18 @@ export function redoOwedReleases(
   now: Date,
   completed: (task: Task) => ReleaseSettlement,
 ): void {
-  for (const task of tasksOwingReleaseOn(db, place.name, defaultWorkspaceName)) {
+  for (const task of tasksOwingReleaseOn(db, place.name, defaultWorkspaceName, releaseMayCarry(db, () => place))) {
     bringTaskCheckout(db, taskRunPlaceForBoard(db, task, () => place), task, now, completed(task), "out of band");
   }
 }
 
-/** ADR 0369 決定7: 着け先が `name` の、解放済みで disk に残る各 session の checkout を消す —— 消せずに投げても、次の回答が消し直す。 */
+/** ADR 0369 決定7: 着け先が `name` の、解放済みで disk に残る各 session の checkout を消す —— 消せずに投げても、次の回答が消し直す。記録が今の宣言と
+ *  食い違う task の、記録に入っていない作業は `place` へ運び直さず、その checkout を残す(ADR 0435 決定1)。 */
 export function removeReleasedTaskCheckoutsOn(db: Db, place: WorkspaceConfig, defaultWorkspaceName: string | undefined, now: Date): void {
-  for (const task of tasksReleasedOn(db, place.name, defaultWorkspaceName)) removeReleasedTaskCheckout(db, task.id, now, { workspace: place });
+  const mayCarry = releaseMayCarry(db, () => place);
+  for (const task of tasksReleasedOn(db, place.name, defaultWorkspaceName)) {
+    removeReleasedTaskCheckout(db, task.id, now, mayCarry(task, place.name) ? { workspace: place } : undefined);
+  }
 }
 
 /** ADR 0481 決定4: 名前の場所が先なら HEAD の上の変更を書かず、HEAD まで進めればすべての起点を表せるときだけ運ぶ。運べない作業は
@@ -7965,11 +7971,17 @@ const heldByAnotherHand = (db: Db, workspace: WorkspaceConfig, { taskId, target 
     resolverInTeardownOn(db, target) !== undefined;
 };
 
-/** 今運べる届いていない内容 —— ほかの手が専有する書く先(ADR 0492 決定5)と、盤面のバグが配達を止めた書く先(決定9)を除く。 */
-const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, root: string | undefined, now: () => Date, answeredReceiver?: string) =>
-  undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter(
-    (candidate) => !heldByAnotherHand(db, workspace, candidate, answeredReceiver) && deliveryStopOn(db, candidate.target) === undefined,
+/** 今運べる届いていない内容 —— ほかの手が専有する書く先(ADR 0492 決定5)、盤面のバグが配達を止めた書く先(決定9)と、運ばれる側の記録が今の宣言と
+ *  食い違うもの(ADR 0435 決定1)を除く。最後の1つは配達だけが外す —— 書く先の pickup と完了の門は、届いていない内容として読み続ける。 */
+const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, root: string | undefined, now: () => Date, answeredReceiver?: string) => {
+  const sight = declaredSight(() => workspace);
+  return undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter(
+    (candidate) =>
+      !heldByAnotherHand(db, workspace, candidate, answeredReceiver) &&
+      deliveryStopOn(db, candidate.target) === undefined &&
+      mayCarry(db, sight, candidate.taskId, workspace.name, !isSettled(getTask(db, taskIdOfBranch(candidate.target))?.status)),
   );
+};
 
 /** 盤面のバグが止めた配達の question の選択肢。依存を運ぶ組(`carriesDown`)は `retry` だけを受ける。 */
 export const MERGE_BACK_FAILURE_OPTIONS = ["retry", "abandon"] as const;

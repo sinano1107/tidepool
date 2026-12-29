@@ -21,6 +21,7 @@ import type { Clock } from "./clock.js";
 import { passStoppedCompletion } from "./completion-gate.js";
 import type { ContainmentCapability, ContainmentCheck } from "./containment.js";
 import type { Db } from "./db.js";
+import { releaseMayCarry } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import type { DraftClient } from "./draft.js";
@@ -967,7 +968,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     // ADR 0385 決定6: 回答の後に面接室を開く未決着の task が残らず、済まなかった解放も無ければ、面接室そのものの項を撃たない。済まなかった解放
     // (最後の session の作業がまだ面接室のタスクブランチに着いていない task)が残る間は効かない(fail-closed): その解放のやり直しが面接室を要る。回答の transaction の中で、cancel の後にもう一度確かめる
     const stillOpening = () => unsettledOpenersOf(deps.db, value).filter((task) => !cancelledByAnswer.has(task.id));
-    const leftOpen = () => stillOpening().length > 0 || tasksOwingReleaseOn(deps.db, value, deps.workspace?.name).length > 0;
+    const leftOpen = () => stillOpening().length > 0 || tasksOwingReleaseOn(deps.db, value, deps.workspace?.name, releaseMayCarry(deps.db, () => target)).length > 0;
     const unopened = room && !leftOpen();
     const all = predicates.filter(({ own, rca }) => (own ? !unopened : rca === undefined || !cancelledByAnswer.has(rca)));
     const repoPresent = !room || placeHasRepository(target.path);
@@ -1283,7 +1284,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
         const release = (overLimit: Parameters<typeof redoReleasesOverLimit>[2]) => {
           try {
-            return redoReleasesOverLimit({ db: deps.db, clock, resolve, githubAuth: deps.githubAuth, boardHomeId: deps.boardState?.homeId }, deps.workspace?.name, overLimit);
+            return redoReleasesOverLimit({ db: deps.db, clock, resolve, githubAuth: deps.githubAuth, boardHomeId: deps.boardState?.homeId, declarations: currentDeclarations(deps) }, deps.workspace?.name, overLimit);
           } catch (err) {
             // ADR 0485 決定3: 拒否の文は人間に届く
             throw new DomainError(hideTaskCheckoutLocations(deps.db, null, err instanceof Error ? err.message : String(err)));

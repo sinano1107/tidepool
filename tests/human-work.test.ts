@@ -10,7 +10,7 @@ import { appendEvent, keptWorkRefPrefix, latestEventOfTask, listEvents, listEven
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { quarantineFailedTeardown, quarantineUnclosedSession } from "../src/failed-teardown.js";
 import { GitToolError } from "../src/git.js";
-import type { GitHubAuth } from "../src/github-auth.js";
+import { type GitHubAuth, networkDestination } from "../src/github-auth.js";
 import { completeThroughHumanDoor, decomposeThroughHumanDoor, type HumanCompletionInput, startWorkThroughHumanDoor, submitAnswer, takeInWorkThroughHumanDoor } from "../src/human-verbs.js";
 import { createLanding, landingBlock } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
@@ -35,6 +35,7 @@ import {
   prepareHumanWork,
   prepareWorkspaceAtPickup,
   quarantineWorkspace,
+  recordPublishedDeclaredRepo,
   refreshProtectedBranch,
   releaseWorkspace,
   takeInHumanWork,
@@ -853,6 +854,16 @@ it("解放待ち(印は消え、解放が済んでいない)の帰り先の持�
   expect((await answer(b)).status).toBe("done");
   expect((await complete(b, h)).ok).toBe(true);
   expect([git(b.ws.path, "show", `task/${p.id}:plan.txt`), git(b.ws.path, "show", `task/${p.id}:mine.txt`)]).toEqual(["plan", "mine"]);
+});
+
+it("解放待ちの帰り先の持ち主 P の記録が今の宣言と食い違えば、誰もその解放をやり直さないので、H の完了は待たずに通る(ADR 0435 決定1)", async () => {
+  const b = await board("return-owner-stale-record");
+  const { p, h, task, place } = await ownerSessionOverStartedChild(b);
+  completeAtGate(b.db, task, acceptWorkerTip(b.db, place, p.id, b.clock.now(), "completion_gate").tip, b.clock.now());
+  expect(await complete(b, h)).toEqual(refused(ownerOwesRelease(p, "complete")));
+  recordPublishedDeclaredRepo(b.db, p.id, networkDestination("https://github.com/sinano/former.git", b.ws.path));
+
+  expect((await complete(b, h)).ok).toBe(true);
 });
 
 it("帰り先の持ち主 P の後始末を止めている開いた question(封じ込めの確認・落ちた後始末)があれば、拒否文がその id を名指す(ADR 0390 決定3)", async () => {

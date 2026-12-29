@@ -4,14 +4,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents } from "../src/events.js";
-import type { GitHubAuth } from "../src/github-auth.js";
+import { type GitHubAuth, networkDestination } from "../src/github-auth.js";
 import { editThroughHumanDoor, quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { contentLeftBehindLocally, createLanding, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { GIVE_UP_THE_LOST_REFS, registerQuarantine } from "../src/quarantine.js";
 import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, listBoard, listChildren, logDecision, mergeBackNeedsWorkbench, nextSlotTask, pickupTask, presentTask, registerFailureQuestion, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
-import { acceptWorkerTip, quarantineWorkspace, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, quarantineWorkspace, recordPublishedDeclaredRepo, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeGitHubClient, unusedLanding } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, failQuarantineQuestion, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
 import { afterEachPush, attachUnsettledChild, completeResolver, convergeOn, fellMergeBackResolver, finish, landingWork, openBoard, openPushedPr, promotionFailures, resolversOf, settleRepairNotMergedBack, tearDownRepair } from "./landing-fixture.js";
@@ -668,6 +668,39 @@ it("受け手が持つ内容しか届いていないとき、merge back の撃�
   const auth = { ensureToken: async () => { throw new Error("the board fetched"); }, env: () => process.env } as unknown as GitHubAuth;
 
   await expect(redoMergeBacks(b.db, b.ws, b.ws.name, auth, () => b.clock.now())).resolves.toBeUndefined();
+});
+
+// ADR 0435 決定1: repo を記録した旧い task の内容で、repo の食い違う今の checkout を動かさない
+it.each([
+  ["Quarantine の受理の撃ち直し", (b: Board) => redoMergeBacks(b.db, b.ws, b.ws.name, undefined, () => b.clock.now())],
+  ["収束の書く先の pass", (b: Board) => receivingLanding(b).converge()],
+])("%sは、宣言の repo の記録が今の宣言と食い違う done の子の内容を運ばず、一致する子の内容は運ぶ", async (_, deliver) => {
+  const b = await boardWithParent();
+  const [old, current] = [childOf(b), childOf(b)];
+  await completedChild(b, { release: tornDown(b), child: old, file: "old.txt" });
+  await completedChild(b, { release: tornDown(b), child: current, file: "current.txt" });
+  recordPublishedDeclaredRepo(b.db, old.id, networkDestination("https://github.com/sinano/former.git", b.ws.path));
+
+  await deliver(b);
+
+  expect(holds(b, `task/${b.parent.id}`, old.id)).toBe(false);
+  expect(holds(b, `task/${b.parent.id}`, current.id)).toBe(true);
+});
+
+// ADR 0435 決定2 / ADR 0399 決定3: 書く先の持ち主が未決着の間は、まだ要る内容を履歴の書き換えで落とさない
+it.each([
+  ["未決着の親へは撃ち直しがまだ運ぶ", () => {}, true],
+  ["done の親へは撃ち直しが運ばない", (b: Board) => void completeOnTaskBranch(b.db, b.parent, HUMAN_ACTOR_ID, b.clock.now()), false],
+])("repo の無い記録の commit が保護ブランチの履歴から外れた子の内容を、%s", async (_, settle, carried) => {
+  const b = await boardWithParent();
+  commitWork(b.ws.path, "base.txt", "base\n");
+  const child = await completedChild(b, { release: tornDown(b), file: "child.txt" });
+  settle(b);
+  git(b.ws.path, "commit", "--quiet", "--amend", "-m", "rewritten");
+
+  await redoMergeBacks(b.db, b.ws, b.ws.name, undefined, () => b.clock.now());
+
+  expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(carried);
 });
 
 // ADR 0492 決定5: 書く先の受け手は1つ —— 根の解き手(ADR 0482)が生きている間は、同じ `task/<root>` への merge back も待つ
