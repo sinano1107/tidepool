@@ -2208,7 +2208,7 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
   // moves (ADR 0162 決定4): the board copies the body to the new place — one entry, or a whole branch of one scope.
   // '' is board-wide in both workspace fields
   const [moving, setMoving] = React.useState<{ id: number; workspace: string; path: string } | null>(null);
-  const [branchMove, setBranchMove] = React.useState<{ workspace: string; path: string; to_workspace: string; to_path: string; merge: boolean } | null>(null);
+  const [branchMove, setBranchMove] = React.useState<{ workspace: string; path: string; record: string; to_workspace: string; to_path: string; merge: boolean } | null>(null);
   const workspaceOptions = [{ value: '', label: 'board-wide' }, ...workspaceNames];
   // a branch left in a workspace that has since left the registry is still a valid move source (ADR 0173 決定2 gates
   // only the destination): offer each such scope that still holds a live entry, enabled
@@ -2216,6 +2216,13 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
     .filter((name): name is string => name !== null && !workspaceNames.includes(name))
     .map((name) => ({ value: name, label: `${name} (not registered)` }));
   const orphanedFrom = orphanedOptions((entries ?? []).filter((e) => e.invalidation_reason === null));
+  // the records a scope's live entries carry (ADR 0435 決定3): naming one carries that earlier registration's entries over.
+  // The server compares them with the current declaration and refuses the current registration's own
+  const recordOptions = (scope: string) => [...new Set((entries ?? [])
+    .filter((e) => e.scope === scope && e.invalidation_reason === null)
+    .map(({ declared_repo, declared_commit }) => (declared_repo !== null ? JSON.stringify({ repo: declared_repo }) : declared_commit !== null ? JSON.stringify({ commit: declared_commit }) : '')))]
+    .filter((value) => value !== '')
+    .map((value) => ({ value, label: Object.entries(JSON.parse(value)).flat().join(' ') }));
   const move = (path: `/${string}`, body: Record<string, unknown>, detail: string, close: () => void, gate?: { key: TpOneTreeKey; at: string }) =>
     submit(path, body, ['moved', detail], 'move failed', close, gate);
 
@@ -2263,7 +2270,7 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
       setParkedMove({ draft: branchMove, blocked });
       setBlocked(null);
     }
-    setBranchMove({ workspace: scope, path, to_workspace: scope, to_path: '', merge: false });
+    setBranchMove({ workspace: scope, path, record: '', to_workspace: scope, to_path: '', merge: false });
   };
   const blockingPanel = (at: string) => blocked?.at === at && entries && (
     <OneTreePanel pairs={blocked.pairs} entries={entries} translations={translations} busy={busy}
@@ -2277,7 +2284,7 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
         {!writing && (
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
             {!branchMove && (
-              <Button variant="ghost" size="sm" onClick={() => setBranchMove({ workspace: '', path: '', to_workspace: '', to_path: '', merge: false })}>Move branch</Button>
+              <Button variant="ghost" size="sm" onClick={() => setBranchMove({ workspace: '', path: '', record: '', to_workspace: '', to_path: '', merge: false })}>Move branch</Button>
             )}
             <Button variant="ghost" size="sm" onClick={() => edit.open(writeId, () => setDraft(blank))}>Write</Button>
           </div>
@@ -2287,7 +2294,12 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
         <React.Fragment>
           <p style={muted}>moves the branch and every live entry under it in the workspace (moving a whole-board branch to another whole-board path also carries every workspace's entries under it); invalidated entries stay where they are</p>
           <Select label="From workspace" value={branchMove.workspace} options={[...workspaceOptions, ...orphanedFrom]}
-            onChange={(e) => setBranchMove({ ...branchMove, workspace: e.target.value })} />
+            onChange={(e) => setBranchMove({ ...branchMove, workspace: e.target.value, record: '' })} />
+          {recordOptions(branchMove.workspace).length > 0 && (
+            <Select label="From record" value={branchMove.record}
+              options={[{ value: '', label: workspaceNames.includes(branchMove.workspace) ? 'current registration' : 'every record' }, ...recordOptions(branchMove.workspace)]}
+              onChange={(e) => setBranchMove({ ...branchMove, record: e.target.value })} />
+          )}
           <Input label="From branch path" mono value={branchMove.path} onChange={(e) => setBranchMove({ ...branchMove, path: e.target.value })} placeholder="build" />
           <Select label="To workspace" value={branchMove.to_workspace} options={workspaceOptions}
             onChange={(e) => setBranchMove({ ...branchMove, to_workspace: e.target.value })} />
@@ -2297,6 +2309,7 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
             <Button variant="secondary" size="sm" disabled={busy || !!TidepoolRules.whyBlank(branchMove.path) || !!TidepoolRules.whyBlank(branchMove.to_path)}
               onClick={() => move('/api/settings/memory/branches/move', {
                 workspace: branchMove.workspace || null, path: TidepoolRules.normalizeText(branchMove.path),
+                ...(branchMove.record && { record: JSON.parse(branchMove.record) }),
                 to_workspace: branchMove.to_workspace || null, to_path: TidepoolRules.normalizeText(branchMove.to_path), merge: branchMove.merge,
               }, `${TidepoolRules.normalizeText(branchMove.path)} → ${TidepoolRules.normalizeText(branchMove.to_path)}`, closeBranchMove,
               { key: 'POST /api/settings/memory/branches/move 409', at: 'branch' })}>

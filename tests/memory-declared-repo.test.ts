@@ -200,6 +200,63 @@ it("枝ごとの移動は、登録のある名前で記録が食い違う行を�
   expect(listMemoryEntries(db, {}).find((e) => e.id === old)).toMatchObject({ path: "tide", invalidation_reason: null });
 });
 
+/** 人間の移動の扉で、`charts` の `record` の登録の枝 tide を今の登録へ移す。 */
+const carryTide = (db: ReturnType<typeof openDb>, now: Declarations, repo: string, merge?: boolean) =>
+  moveMemoryBranch(db, now, { scope: "charts", path: "tide", record: { repo }, to_scope: "charts", to_path: "tide", merge, mover: HUMAN_AUTHOR }, "webui", at);
+
+it("別の repo で登録し直した後、同じ名前の孤立の枝を記録の repo で名指して同じ path へ移すと、今の宣言の記録を伴って注入に出る(ADR 0435 決定3)", () => {
+  const { db, note, injected } = board();
+  const old = note(registered(first));
+  const current = note(registered(reRepoed));
+
+  // 記録は repo のどの綴りでも同じ(ADR 0378 決定4)
+  const { moved } = carryTide(db, registered(reRepoed), "https://github.com/sinano/charts");
+
+  expect(moved).toEqual([{ entry_id: old, successor_id: expect.any(Number) }]);
+  expect(injected(reRepoed).sort()).toEqual([current, moved[0]!.successor_id].sort());
+});
+
+it("過去の登録が2つある名前では、名指した記録の枝だけを移し、もう一方の孤立は旧い記録のまま残る —— 名前が登録中でも、登録から消えた後の改名でも(ADR 0435 決定3)", () => {
+  const { db, note } = board();
+  const latest: Declaration = { ...first, repo: "sinano/charts-latest" };
+  const reef: Declaration = { name: "reef", path: "/workspaces/reef", repo: "sinano/reef" };
+  const [fromFirst, fromNext] = [note(registered(first)), note(registered(reRepoed))];
+  const live = () => listMemoryEntries(db, { state: "approved" }).map((e) => [e.scope, e.declared_repo]);
+
+  expect(carryTide(db, registered(latest), "sinano/charts-next").moved.map((m) => m.entry_id)).toEqual([fromNext]);
+  expect(live()).toEqual([["charts", "sinano/charts"], ["charts", "sinano/charts-latest"]]);
+
+  const { moved } = moveMemoryBranch(db, registered(reef), { scope: "charts", path: "tide", record: { repo: "sinano/charts" }, to_scope: "reef", to_path: "tide", mover: HUMAN_AUTHOR }, "webui", at);
+  expect(moved.map((m) => m.entry_id)).toEqual([fromFirst]);
+  expect(live()).toEqual([["charts", "sinano/charts-latest"], ["reef", "sinano/reef"]]);
+});
+
+it("名指した孤立の Definition が今の登録の Definition と衝突すれば merge 無しでは拒み、merge なら今の登録の定義へ畳んで残りを移す(ADR 0435 決定3)", () => {
+  const { db, note, injected } = board();
+  const define = (declarations: Declarations, text: string) => defineMemoryBranch(db, declarations, { scope: "charts", path: "tide", text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const [old, leaf] = [define(registered(first), "Tide charts of the first repo."), note(registered(first))];
+  const current = define(registered(reRepoed), "Tide charts of the next repo.");
+
+  expect(() => carryTide(db, registered(reRepoed), "sinano/charts")).toThrow(`definition ${old} onto definition ${current} at tide in scope charts: pass merge: true`);
+  expect(injected(reRepoed)).toEqual([current]);
+
+  const { moved, folded } = carryTide(db, registered(reRepoed), "sinano/charts", true);
+  expect(folded).toEqual([{ entry_id: old, successor_id: current }]);
+  expect(moved.map((m) => m.entry_id)).toEqual([leaf]);
+  expect(injected(reRepoed).sort()).toEqual([current, moved[0]!.successor_id].sort());
+});
+
+it("記録の名指しは、今の登録の記録・枝に無い記録・盤面全体を理由つきで拒む(ADR 0435 決定3)", () => {
+  const { db, note } = board();
+  note(registered(first));
+
+  expect(() => carryTide(db, registered(first), "sinano/charts")).toThrow('the record {"repo":"sinano/charts"} is not known to differ from the current declaration of workspace charts');
+  expect(() => carryTide(db, registered(reRepoed), "sinano/other")).toThrow('no live memory entry at tide or under it in this scope with the record {"repo":"sinano/other"}');
+  expect(() =>
+    moveMemoryBranch(db, registered(reRepoed), { scope: null, path: "tide", record: { repo: "sinano/charts" }, to_scope: null, to_path: "tides", mover: HUMAN_AUTHOR }, "webui", at),
+  ).toThrow("whole-board entries carry no record");
+});
+
 it("今の宣言の無い名前(削除した workspace)の Definition は、書き込みの門が今までどおり数える —— その枝の下に盤面全体のエントリは置けない", () => {
   const { db } = board();
   defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts.", author: HUMAN_AUTHOR }, "webui", at);

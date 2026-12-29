@@ -3162,6 +3162,7 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
   const workspaceOptions = [{ value: "", label: "board-wide" }, ...workspaceNames];
   const orphanedOptions = (rows) => [...new Set(rows.map((e) => deadRefs(e).workspace))].filter((name) => name !== null && !workspaceNames.includes(name)).map((name) => ({ value: name, label: `${name} (not registered)` }));
   const orphanedFrom = orphanedOptions((entries ?? []).filter((e) => e.invalidation_reason === null));
+  const recordOptions = (scope) => [...new Set((entries ?? []).filter((e) => e.scope === scope && e.invalidation_reason === null).map(({ declared_repo, declared_commit }) => declared_repo !== null ? JSON.stringify({ repo: declared_repo }) : declared_commit !== null ? JSON.stringify({ commit: declared_commit }) : ""))].filter((value) => value !== "").map((value) => ({ value, label: Object.entries(JSON.parse(value)).flat().join(" ") }));
   const move = (path, body, detail, close, gate) => submit(path, body, ["moved", detail], "move failed", close, gate);
   const openForms = [writing && "write", branchMove && "branch", moving && `move:${moving.id}`];
   React.useEffect(() => {
@@ -3215,7 +3216,7 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
       setParkedMove({ draft: branchMove, blocked });
       setBlocked(null);
     }
-    setBranchMove({ workspace: scope, path, to_workspace: scope, to_path: "", merge: false });
+    setBranchMove({ workspace: scope, path, record: "", to_workspace: scope, to_path: "", merge: false });
   };
   const blockingPanel = (at) => blocked?.at === at && entries && /* @__PURE__ */ React.createElement(
     OneTreePanel,
@@ -3230,13 +3231,21 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
       onClose: () => setBlocked(null)
     }
   );
-  return /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, minHeight: 26 } }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "memory entries"), !writing && /* @__PURE__ */ React.createElement("div", { style: { marginLeft: "auto", display: "flex", gap: 8 } }, !branchMove && /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setBranchMove({ workspace: "", path: "", to_workspace: "", to_path: "", merge: false }) }, "Move branch"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => edit.open(writeId, () => setDraft(blank)) }, "Write"))), branchMove && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { style: muted }, "moves the branch and every live entry under it in the workspace (moving a whole-board branch to another whole-board path also carries every workspace's entries under it); invalidated entries stay where they are"), /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, minHeight: 26 } }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "memory entries"), !writing && /* @__PURE__ */ React.createElement("div", { style: { marginLeft: "auto", display: "flex", gap: 8 } }, !branchMove && /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setBranchMove({ workspace: "", path: "", record: "", to_workspace: "", to_path: "", merge: false }) }, "Move branch"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => edit.open(writeId, () => setDraft(blank)) }, "Write"))), branchMove && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { style: muted }, "moves the branch and every live entry under it in the workspace (moving a whole-board branch to another whole-board path also carries every workspace's entries under it); invalidated entries stay where they are"), /* @__PURE__ */ React.createElement(
     Select,
     {
       label: "From workspace",
       value: branchMove.workspace,
       options: [...workspaceOptions, ...orphanedFrom],
-      onChange: (e) => setBranchMove({ ...branchMove, workspace: e.target.value })
+      onChange: (e) => setBranchMove({ ...branchMove, workspace: e.target.value, record: "" })
+    }
+  ), recordOptions(branchMove.workspace).length > 0 && /* @__PURE__ */ React.createElement(
+    Select,
+    {
+      label: "From record",
+      value: branchMove.record,
+      options: [{ value: "", label: workspaceNames.includes(branchMove.workspace) ? "current registration" : "every record" }, ...recordOptions(branchMove.workspace)],
+      onChange: (e) => setBranchMove({ ...branchMove, record: e.target.value })
     }
   ), /* @__PURE__ */ React.createElement(Input, { label: "From branch path", mono: true, value: branchMove.path, onChange: (e) => setBranchMove({ ...branchMove, path: e.target.value }), placeholder: "build" }), /* @__PURE__ */ React.createElement(
     Select,
@@ -3257,6 +3266,7 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
         {
           workspace: branchMove.workspace || null,
           path: TidepoolRules.normalizeText(branchMove.path),
+          ...branchMove.record && { record: JSON.parse(branchMove.record) },
           to_workspace: branchMove.to_workspace || null,
           to_path: TidepoolRules.normalizeText(branchMove.to_path),
           merge: branchMove.merge

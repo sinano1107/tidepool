@@ -391,6 +391,16 @@ it("枝ごとの移動の merge は POST /api/settings/memory/branches/move と�
   }
 });
 
+it("枝ごとの移動の record(移動元の記録)は POST /api/settings/memory/branches/move から domain に届き、repo と commit の両方や他の形は 400(ADR 0435 決定3)", async () => {
+  t = await bootTidepool(registryOf(new Set(), new Set(["reef"]), undefined, { declareRepos: true }));
+  const earlier = { name: "reef", path: "/workspaces/known", repo: "sinano/reef-old" };
+  const old = recordKnowledge(t.db, fixtureMemoryWrites(() => earlier), { scope: "reef", path: "build", title: "t", text: "x", author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
+  const move = (record?: unknown) => api(t.baseUrl, "POST", "/api/settings/memory/branches/move", { workspace: "reef", path: "build", record, to_workspace: "reef", to_path: "build" });
+
+  for (const bad of ["sinano/reef-old", {}, { repo: "sinano/reef-old", commit: "0a46a46" }]) expect((await move(bad)).status).toBe(400);
+  expect(await move({ repo: "sinano/reef-old" })).toMatchObject({ status: 200, json: { moved: [{ entry_id: old, successor_id: expect.any(Number) }], folded: [] } });
+});
+
 it("POST /api/settings/memory/entries/:id/restore は無効化済みのエントリを domain に渡して複製の id を返し、domain error(生きたエントリ)は 400(ADR 0163)", async () => {
   t = await bootTidepool();
   const old = approvedKnowledge(t, "Old");
