@@ -13,7 +13,7 @@ import {
   gitTreeReader,
   passes,
 } from "../src/skill-frontmatter.js";
-import { ownSkillKeyViolations } from "../src/skill-injection.js";
+import { ownSkillKeyViolations, permittedSkillKeyViolations } from "../src/skill-injection.js";
 import { leaks } from "./board-term-check.js";
 import { commitSkill, git, makeWorkspace } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -409,5 +409,45 @@ describe("ownSkillKeyViolations", () => {
         '\n- .claude/skills/a/SKILL.md: "allowed-tools", "context"\n- .claude/commands/b.md: the frontmatter has no closing ---\n- .claude/commands/c.md: the file links outside the checkout',
     );
     expect(leaks(new Map([["skill keys refusal", text]]))).toEqual([]);
+  });
+});
+
+describe("permittedSkillKeyViolations", () => {
+  const CLAUDE = ".claude/skills/forked/SKILL.md";
+  const CODEX = ".agents/skills/dir/SKILL.md";
+  const NESTED = ".codex/skills/group/inner/SKILL.md";
+
+  /** 違反した skill(Claude の `forked`、Codex の `named` と入れ子の `inner`)と command、許す鍵だけの `clean` を持つ commit を判じる口。 */
+  async function violatingHead() {
+    const { path: repo } = await makeWorkspace("permitted-skill-keys");
+    commitSkill(repo, CLAUDE, skill("context: fork\n"));
+    commitSkill(repo, CODEX, skill("name: named\nhooks: {}\n"));
+    commitSkill(repo, NESTED, "---\ndescription: never closed\n");
+    commitSkill(repo, ".claude/commands/run.md", skill("allowed-tools: Bash\n"));
+    commitSkill(repo, ".claude/skills/clean/SKILL.md", skill("name: clean\n"));
+    const head = git(repo, "rev-parse", "HEAD");
+    return (harness: "claude-code" | "codex", skills: string[], columns: { injectSkills?: string[]; unlockSkills?: string[] } = {}) =>
+      permittedSkillKeyViolations(repo, head, harness, { skills, ...columns }).map(({ path }) => path);
+  }
+
+  it("skills が許す違反だけを、その Harness の置き場と呼び名で返す。command は返さない", async () => {
+    const judged = await violatingHead();
+
+    for (const scope of ["*", "@workspace"]) {
+      expect(judged("claude-code", [scope])).toEqual([CLAUDE]);
+      expect(judged("codex", [scope])).toEqual([CODEX, NESTED]);
+    }
+    expect(judged("claude-code", ["forked"])).toEqual([CLAUDE]);
+    expect(judged("codex", ["named"])).toEqual([CODEX]);
+    expect(judged("codex", ["inner"])).toEqual([NESTED]);
+    for (const skills of [["clean", "run", "named"], ["@host"], []]) expect(judged("claude-code", skills)).toEqual([]);
+    expect(judged("codex", ["dir", "forked"])).toEqual([]);
+  });
+
+  it("注入の列と解錠の列が名指す skill は、鍵が効かないので返さない(ADR 0472 決定3)", async () => {
+    const judged = await violatingHead();
+
+    expect(judged("claude-code", ["@workspace"], { unlockSkills: ["forked"] })).toEqual([]);
+    expect(judged("codex", ["@workspace"], { injectSkills: ["named"] })).toEqual([NESTED]);
   });
 });

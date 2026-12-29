@@ -6,8 +6,8 @@ import type { TreeDeltaEntry } from "./git.js";
 import { CHECKOUT_SKILL_DIRS, TIDEPOOL_SKILLS_DIR } from "./instruction-files.js";
 import { NamedPlaceSideError } from "./named-place-side-error.js";
 import { type AgentDefinition, type AgentDefinitionCheck, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
-import { skillReferenceNames } from "./skill-allowlist.js";
-import { type CheckoutRead, checkSkillFrontmatter, childPath, gitTreeReader, parseAllowedSkillFrontmatter, passes, type SkillKeyViolation, under } from "./skill-frontmatter.js";
+import { resolveSkillAllowlist, skillReferenceNames } from "./skill-allowlist.js";
+import { type CheckedFrontmatter, type CheckoutRead, checkSkillFrontmatter, childPath, gitTreeReader, parseAllowedSkillFrontmatter, passes, type SkillKeyViolation, under } from "./skill-frontmatter.js";
 
 type SkillFile = { path: string; source: string; fromWriteTarget?: true };
 type SkillBody = { name: string; path: string; body: string };
@@ -259,6 +259,25 @@ export function ownSkillKeyViolations(
   return violating(own)
     .filter((violation) => violation.own || (violation.resolved !== undefined && own.has(violation.resolved)))
     .map(({ path, verdict }) => ({ path, ...verdict }));
+}
+
+/** ADR 0472 決定3・6: `commit` の tree の skill のうち、鍵が違反していて、定義の `skills` がその Harness の呼び名で許すもの。盤面が本文か写しを届ける名前は
+ *  鍵が効かないので数えない。command は許可リストの外(#2988)。Codex の `name` が読めない skill は dir 名で数える —— 許した人間が知る名前はそれだけ。 */
+export function permittedSkillKeyViolations(repo: string, commit: string, harness: Harness, definition: SkillColumns & Pick<AgentDefinition, "skills">): SkillKeyViolation[] {
+  const read = skillPlacesReader(repo, commit);
+  const nameOf = ({ place, name, resolved }: CheckedFrontmatter): string | undefined => {
+    if (harness === "claude-code") return place === ".claude/skills" && !name.includes("/") ? name : undefined;
+    const entry = CODEX_SKILL_PLACES.has(place) && resolved !== undefined ? read(resolved) : undefined;
+    if (entry?.kind !== "file") return undefined;
+    const directory = posix.basename(name);
+    return codexSkillNameOf(splitFrontmatter(normalizeCheckoutFrontmatter(entry.content))?.frontmatter, directory) ?? directory;
+  };
+  const delivered = new Set(deliveredSkillNames(definition));
+  const permits = (name: string) => resolveSkillAllowlist([...definition.skills], [name], { carried: [name], entries: [name] }, []).permitted.length > 0;
+  return checkSkillFrontmatter(read, repo).flatMap((checked) => {
+    const name = passes(checked.verdict) ? undefined : nameOf(checked);
+    return name === undefined || delivered.has(name) || !permits(name) ? [] : [{ path: checked.path, ...checked.verdict }];
+  });
 }
 
 /** ADR 0498 決定2・6: その task 自身の commit が作った skill の名前の重なり —— 始点 `base` に無く `tip` にある重なりの entry の下を、task 自身が

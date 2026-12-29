@@ -1056,7 +1056,7 @@ describe("ClaudeCodeWorker", () => {
     const target = { provider: "anthropic", model: "claude-opus-5-6", effort: "high" };
     const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [target] }, new Date(0), ...HUMAN_WEBUI);
     openTestInterviewRoom(db, root);
-    const [child] = poseAccepted(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "auditor", new Date(0), "worker", POSED_HEAD);
+    const [child] = poseAccepted(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "auditor", new Date(0), "worker", git(interviewRoomPath(db, root.id)!, "rev-parse", "HEAD"));
     openTestInterviewCheckout(db, child!);
     slot.occupy(child!.id, sessionId(db, child!.id));
     worker.start(child!, sessionId(db, child!.id), setting(child!));
@@ -2114,7 +2114,7 @@ describe("ClaudeCodeWorker", () => {
     slot.occupy(root.id, sessionId(db, root.id));
     worker.start(root, sessionId(db, root.id), setting(root));
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const [child] = poseAccepted(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "deckhand", new Date(0), "worker", POSED_HEAD);
+    const [child] = poseAccepted(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "deckhand", new Date(0), "worker", git(interviewRoomPath(db, root.id)!, "rev-parse", "HEAD"));
     const checkout = openTestInterviewCheckout(db, child!);
     slot.release();
     slot.occupy(child!.id, sessionId(db, child!.id));

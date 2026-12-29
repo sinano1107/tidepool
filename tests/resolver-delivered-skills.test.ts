@@ -52,7 +52,7 @@ async function delivered(
   const resolver = pickupTask(db, registered, "deckhand", NOW)!;
   const place = await prepareAtPickup(db, ws, resolver);
   const copies = await tempDir("delivered-skills-copies-");
-  const injection = spawnSkillInjection(db, place, resolver, await tempDir("delivered-skills-area-"), harness, { systemPrompt: "", ...definition }, () => copies);
+  const injection = spawnSkillInjection(db, place, resolver, await tempDir("delivered-skills-area-"), harness, { skills: [], systemPrompt: "", ...definition }, () => copies);
   const copied = (file: string) => join(copies, harness === "codex" ? ".agents/skills" : "skills", "guide", file);
   return {
     injection,
