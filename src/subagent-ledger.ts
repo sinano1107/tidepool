@@ -22,8 +22,6 @@ export function codexLedgerPath(codexHome: string, taskId: string, sessionId: nu
 /** 台帳の中身。無い台帳は子の操作が無かったので空。ほかの読みの失敗はそのまま投げる。 */
 const readLedger = (path: string): string => readRecordFile(path) ?? "";
 
-const unreadableLine = (line: number): SubagentCount => ({ closed: `an unreadable line ${line} in the ledger` });
-
 /** 台帳の行(hook の入力を1行1つ)を JSON の object として読む。読めない行(JSON でない・object でない)は undefined —— 読み手は
  *  飛ばさず閉じる側に読む。 */
 function ledgerEvents(ledger: string): Array<Record<string, unknown> | undefined> {
@@ -39,22 +37,20 @@ function ledgerEvents(ledger: string): Array<Record<string, unknown> | undefined
   });
 }
 
-/** 証拠になる `list_agents` の Post(ADR 0547 決定1)。`path_prefix` を渡した応答は、一部の子しか並べない。
- *  子が呼んだ応答は、自分の行が無効にする(`mayMoveSubagent`)。 */
-const listAgentsAnswer = z.object({
-  hook_event_name: z.literal("PostToolUse"),
-  tool_name: z.literal("collaborationlist_agents"),
-  tool_use_id: z.string(),
-  tool_input: z.object({ path_prefix: z.null().optional() }),
-  tool_response: z.string(),
-});
+/** 引数なしの `list_agents` の Post。`path_prefix` を渡した応答は一部の子しか並べないので、読み飛ばす(`null` は渡していないのと同じ)。 */
+function isListAgentsAnswer(event: Record<string, unknown> | undefined): boolean {
+  if (event?.hook_event_name !== "PostToolUse" || event.tool_name !== "collaborationlist_agents") return false;
+  return ((event.tool_input as { path_prefix?: unknown } | null | undefined)?.path_prefix ?? null) === null;
+}
+
+const listAgentsAnswer = z.object({ tool_use_id: z.string(), tool_input: z.object({}), tool_response: z.string() });
 const listAgentsResponse = z.object({ agents: z.array(z.object({ agent_name: z.string(), agent_status: z.unknown() })) });
 
-function listedAgents(event: unknown) {
-  const answer = listAgentsAnswer.safeParse(event).data;
-  if (!answer) return undefined;
+/** `list_agents` の Post の応答が並べた agent。形の読めない Post は undefined。 */
+function listedAgents(event: Record<string, unknown> | undefined) {
   try {
-    return { toolUseId: answer.tool_use_id, agents: listAgentsResponse.parse(JSON.parse(answer.tool_response)).agents };
+    const { tool_use_id, tool_response } = listAgentsAnswer.parse(event);
+    return { toolUseId: tool_use_id, agents: listAgentsResponse.parse(JSON.parse(tool_response)).agents };
   } catch {
     return undefined;
   }
@@ -74,21 +70,18 @@ function mayMoveSubagent(event: Record<string, unknown> | undefined): boolean {
   return event.tool_name !== "collaborationwait_agent" && event.tool_name !== "collaborationlist_agents";
 }
 
-/** Codex の走っている子は、親の最後の `list_agents` の応答から読む(ADR 0547 決定1)。無効にする行は応答の Post でなく Pre の後ろから探す ——
- *  間に起きた子は、応答に載っていないことがある。 */
+/** Codex の走っている子は、最後の引数なしの `list_agents` の応答だけから読む(ADR 0547 決定1)—— それが読めなくても前の応答には戻らない。
+ *  無効にする行は応答の Post でなく Pre の後ろから探す: 間に起きた子は、応答に載っていないことがある。子が呼んだ応答は、自分の行が無効にする。 */
 function runningCodexSubagents(ledger: string): SubagentCount {
   const events = ledgerEvents(ledger);
   if (events.length === 0) return { running: 0 };
-  for (let post = events.length - 1; post >= 0; post--) {
-    const listed = listedAgents(events[post]);
-    if (!listed) continue;
-    const pre = events.slice(0, post).findIndex((event) => event?.hook_event_name === "PreToolUse" && event.tool_use_id === listed.toolUseId);
-    if (pre === -1) continue;
-    if (events.slice(pre + 1).some(mayMoveSubagent)) break;
-    const running = listed.agents.filter((agent) => agent.agent_name !== "/root" && !hasStopped(agent.agent_status));
-    return running.length > 0 ? { listedRunning: running.map((agent) => agent.agent_name) } : { running: 0 };
-  }
-  return { unconfirmed: true };
+  const post = events.map(isListAgentsAnswer).lastIndexOf(true);
+  const listed = listedAgents(events[post]);
+  if (!listed) return { unconfirmed: true };
+  const pre = events.slice(0, post).findIndex((event) => event?.hook_event_name === "PreToolUse" && event.tool_use_id === listed.toolUseId);
+  if (pre === -1 || events.slice(pre + 1).some(mayMoveSubagent)) return { unconfirmed: true };
+  const running = listed.agents.filter((agent) => agent.agent_name !== "/root" && !hasStopped(agent.agent_status));
+  return running.length > 0 ? { listedRunning: running.map((agent) => agent.agent_name) } : { running: 0 };
 }
 
 /** 盤面の Codex home の下の台帳から、session の走っている子を読む口(`McpDeps.subagentLedgers` の Codex の行)。 */
@@ -108,7 +101,7 @@ export function claudeLedgerPath(logDir: string, taskId: string, sessionId: numb
 function runningClaudeSubagents(ledger: string): SubagentCount {
   const last = new Map<string, unknown>();
   for (const [index, event] of ledgerEvents(ledger).entries()) {
-    if (event === undefined) return unreadableLine(index + 1);
+    if (event === undefined) return { closed: `an unreadable line ${index + 1} in the ledger` };
     if (event.hook_event_name !== "SubagentStart" && event.hook_event_name !== "SubagentStop") {
       return { closed: `an unknown hook event ${String(event.hook_event_name).slice(0, 100)} in the ledger` };
     }

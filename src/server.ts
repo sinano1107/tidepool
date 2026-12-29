@@ -249,7 +249,7 @@ export interface ServerOptions {
    *  Absent → claude-code の封じ込めの回答は拒まれる。 */
   nestedDiscoveryProbe?: () => Promise<NestedDiscoveryProbeResult>;
   /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を読む口。Absent → 台帳を持つ Harness の session の成果を
-   *  記録する verb は、数えられないので回収される。 */
+   *  記録する verb は、確かめられないので回収される。 */
   subagentLedgers?: McpDeps["subagentLedgers"];
   /** ADR 0331 決定8: 開いている Worker MCP の probe の id。Worker MCP の router が `?probe=` をここで引く。
    *  合成 root が空の集合を渡し、テストは id を直に足し引きするために自分のものを渡す。Absent → probe の扉は閉じている。 */

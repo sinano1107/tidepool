@@ -373,3 +373,19 @@ it("容器が空でも、Claude の台帳に走っている子が居れば compl
   expect(await eventsOf(id)).toEqual(before);
   expect(await statusOf(id)).toBe("in_progress");
 });
+
+it("Claude の台帳を数えられなければ complete_task は拒まれ、拒否文は盤面が見たものと escalate を名指し、何も書かない", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
+  const { id } = await working(t);
+  spawnedAs(id, "claude-code");
+  claudeLedgerHas(id, { hook_event_name: "SubagentResume", agent_id: "a1" });
+  const before = await eventsOf(id);
+
+  const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError).toBe(true);
+  expect(res.content[0].text).toContain("it saw an unknown hook event SubagentResume");
+  expect(res.content[0].text).toContain("Call escalate");
+  expect(await eventsOf(id)).toEqual(before);
+  expect(await statusOf(id)).toBe("in_progress");
+});

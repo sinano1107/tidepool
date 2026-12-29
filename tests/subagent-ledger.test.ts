@@ -20,8 +20,8 @@ async function count(harness: Ledgers, text: string) {
   return (harness === "codex" ? codexSubagents : claudeSubagents)(dir)("task", 1);
 }
 
-/** Codex の道具の呼び出しの、台帳に出る Pre と Post。`by` は子が呼んだときの `agent_id`。 */
 let calls = 0;
+/** Codex の道具の呼び出しの、台帳に出る Pre と Post。`by` は子が呼んだときの `agent_id`。 */
 function called(tool: string, input: Record<string, unknown>, response: string, by: { agent_id?: string } = {}) {
   const call = { tool_name: tool, tool_input: input, tool_use_id: `call_${++calls}`, ...by };
   return {
@@ -81,8 +81,8 @@ describe("Codex の子が止まっていることを、親の最後の list_agen
     expect(await count("codex", stale + listed({ "/root/a": DONE }))).toEqual(OPEN);
   });
 
-  it("応答の後の親の wait_agent と、証拠にならない list_agents は応答を無効にしない", async () => {
-    const after = both(called("collaborationwait_agent", {}, '{"timed_out":true}')) + listed({}, { path_prefix: "/root/a" });
+  it("応答の後の親の wait_agent と、path_prefix つきか Pre だけの list_agents は応答を無効にしない", async () => {
+    const after = both(called("collaborationwait_agent", {}, '{"timed_out":true}')) + listed({}, { path_prefix: "/root/a" }) + listing({}).pre;
     expect(await count("codex", listed({ "/root/a": DONE }) + after)).toEqual(OPEN);
   });
 
@@ -97,9 +97,17 @@ describe("Codex の子が止まっていることを、親の最後の list_agen
     ["path_prefix つきの応答", listed({}, { path_prefix: "/root/b" })],
     ["JSON でない応答", both(called("collaborationlist_agents", {}, "not json"))],
     ["形の違う応答", both(called("collaborationlist_agents", {}, '{"agents":[{"name":"/root/a","status":"running"}]}'))],
+    ["引数の読めない応答", listed({ "/root/a": DONE }).replaceAll('"tool_input":{}', '"tool_input":"{\\"path_prefix\\":\\"/root/b\\"}"')],
     ["対になる Pre の無い応答", listing({ "/root/a": DONE }).post],
   ])("%sは証拠にならない", async (_, rows) => {
     expect(await count("codex", rows)).toEqual(UNCONFIRMED);
+  });
+
+  it.each<[string, string]>([
+    ["応答が読めなければ", both(called("collaborationlist_agents", {}, "not json"))],
+    ["対になる Pre が無ければ", listing({ "/root/a": "running" }).post],
+  ])("最後の引数なしの list_agents の%s、前の有効な応答に戻らず確かめられない", async (_, last) => {
+    expect(await count("codex", listed({ "/root/a": DONE }) + last)).toEqual(UNCONFIRMED);
   });
 
   it("path_prefix が null の応答は証拠になる", async () => {

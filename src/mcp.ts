@@ -617,8 +617,8 @@ const WORK_PROCESS_SETTLE_MS = 3_000;
 const COMMAND_LINE_LIMIT = 300;
 const COMMAND_LINES_LIMIT = 20;
 
-/** 盤面が見た、まだ走っている作業(ADR 0452 決定2・3)。拒否文の節ごとに1つで、空なら何も走っていない。材料は容器の作業の process と
- *  走っている subagent。容器が無い・一覧が読めない・session の Harness の記録が無い・台帳が読めないのは worker に直せず、拒んでも
+/** 盤面が見た、まだ走っている作業と、止まっていると確かめられない subagent(ADR 0452 決定2・3 / ADR 0547 決定1)。拒否文の節ごとに1つで、
+ *  空なら何も走っていない。材料は容器の作業の process と session の subagent の台帳。容器が無い・一覧が読めない・session の Harness の記録が無い・台帳が読めないのは worker に直せず、拒んでも
  *  escalate を指すだけなので、拒まずに投げる(runner が回収する、ADR 0424 決定2)。 */
 function runningWork(deps: McpDeps, task: Task): string[] {
   const sessionId = deps.slot.currentSessionId!;
