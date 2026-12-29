@@ -657,25 +657,52 @@ export async function checkPrMergeContent(
   return { left, head: prHeadOrigin(workspace, taskId, pr.head, pr.lastPushed, targets) };
 }
 
-/** ADR 0516 決定3・5: PR が動いていない理由 —— 着地の門を閉じている、決着していない CI 修理子(か宛先の question)と、待っている保護ブランチの base とその理由。 */
-type LandingWait = { ci_repair?: string; ci_protected_branch_wait?: ProtectedBranchWait };
+/** 着地が動いていない理由 —— 着地の門を閉じている、決着していない CI 修理子(か宛先の question)と、待っている保護ブランチの base とその理由
+ *  (ADR 0516 決定3・5)と、積み残し。積み残しは門ではないので `blocked_by` に混ぜない(ADR 0231 決定3)。 */
+type LandingWait = { ci_repair?: string; ci_protected_branch_wait?: ProtectedBranchWait; content_left_behind?: true };
 
-/** `prNumber` が無い着地(ローカルの merge)は、保護ブランチの CI を待たない。 */
-function landingWaitOf(db: Db, rootId: string, prNumber?: number): LandingWait {
+/** 人間の読みに見せる積み残し。盤面が書く値と履歴で比べ(ADR 0507)、GitHub は読まず fetch もしない。比べられなければ積み残し(ADR 0242 決定3)。
+ *  出さないのは、比べる値が無い PR(盤面が push した記録が無い)、解決できない workspace、盤面の push していない head を問う merge question が
+ *  開いている根 —— その head が内容をもう運んでいるか、`merge` がそれを運ぶ手順である。
+ *  表示なので止まりは立てない: 覚えた repo は照らさず(食い違えば Quarantine を立てる、ADR 0378 決定8)、ref は基準と比べない —— 回答時の比較
+ *  (ADR 0370)が `merge` を守る。registry が読めないときの盤面全体の停止だけは、解決そのものが立てる。 */
+function showsContentLeftBehind(db: Db, resolve: WorkspaceResolver | undefined, rootId: string, prNumber: number | undefined): boolean {
+  const candidate = prNumber === undefined ? taskBranch(rootId) : lastPushedHead(db, rootId);
+  if (!resolve || candidate === undefined || asksOutsideHead(db, rootId)) return false;
+  const place = tryRead("landingRootWorkspace", () => resolve(derivedWorkspace(db, getTask(db, rootId)!)));
+  return place.ok && hasContentLeftBehind(db, { ...place.value, checkRememberedRepo: (at) => at }, rootId, candidate, "board");
+}
+
+/** 根の開いている merge question が、盤面の push していない head(書き換え・巻き戻しを含む)を問うているか(ADR 0394 決定1)。 */
+const asksOutsideHead = (db: Db, rootId: string): boolean =>
+  db
+    .prepare("SELECT 1 FROM tasks WHERE type = 'question' AND status = 'todo' AND question_pending_merge_task_id = ? AND question_pr_merge_outside_sha IS NOT NULL")
+    .get(rootId) !== undefined;
+
+/** `prNumber` が無い着地(ローカルの merge)は、保護ブランチの CI を待たない。`resolve` が無ければ積み残しを読まない。 */
+function landingWaitOf(db: Db, resolve: WorkspaceResolver | undefined, rootId: string, prNumber?: number): LandingWait {
   const ciRepair = unsettledCiRepairOf(db, rootId);
   const stage = prNumber === undefined ? undefined : ciRedRecordOf(db, rootId, prNumber).protectedBranchStage(lastPushedHead(db, rootId) ?? "");
-  return { ...(ciRepair && { ci_repair: ciRepair }), ...(typeof stage === "object" && { ci_protected_branch_wait: stage }) };
+  return {
+    ...(ciRepair && { ci_repair: ciRepair }),
+    ...(typeof stage === "object" && { ci_protected_branch_wait: stage }),
+    ...(showsContentLeftBehind(db, resolve, rootId, prNumber) && { content_left_behind: true }),
+  };
 }
 
 /** PR を開いた根の行が運ぶ、PR が動いていない理由 —— merge question の無い PR(無人 merge のキュー、`external`)でも読める。待ちの記録は PR の決着では
  *  消えないので、着地が終わった根は null。理由が無い PR と、PR を持たない行も null。 */
-export function landingWait(db: Db, task: Pick<Task, "id" | "pr_number">): LandingWait | null {
+export function landingWait(db: Db, task: Pick<Task, "id" | "pr_number">, resolve?: WorkspaceResolver): LandingWait | null {
   if (task.pr_number === null || !yetToLand(db, task.id)) return null;
-  const wait = landingWaitOf(db, task.id, task.pr_number);
+  const wait = landingWaitOf(db, resolve, task.id, task.pr_number);
   return Object.keys(wait).length > 0 ? wait : null;
 }
 
-export function landingAnnotation(db: Db, task: QuestionColumns<TierRef>): ({ blocked_by: LandingBlock["kind"] | null } & LandingWait) | null {
+export function landingAnnotation(
+  db: Db,
+  task: QuestionColumns<TierRef> & Pick<Task, "id">,
+  resolve?: WorkspaceResolver,
+): ({ blocked_by: LandingBlock["kind"] | null } & LandingWait) | null {
   const kind = questionKindOf(task);
   let landingTaskId: string;
   switch (kind.kind) {
@@ -704,7 +731,8 @@ export function landingAnnotation(db: Db, task: QuestionColumns<TierRef>): ({ bl
   }
   return {
     blocked_by: landingBlock(db, landingTaskId)?.kind ?? null,
-    ...landingWaitOf(db, landingTaskId, kind.kind === "pr_merge" ? kind.pr : undefined),
+    // 盤面の一覧は決着済みの question も全部返すので、そこで git を走らせると費用が盤面の履歴の長さに比例する。渡る行の status は表示用なので保存された値で見る
+    ...landingWaitOf(db, isSettled(getTask(db, task.id)!.status) ? undefined : resolve, landingTaskId, kind.kind === "pr_merge" ? kind.pr : undefined),
   };
 }
 

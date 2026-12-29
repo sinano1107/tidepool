@@ -1245,14 +1245,22 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const nObjections = commitPendingObjectionKeys(data.log, objections).size;
   const unread = data.log.filter((l) => l.unread);
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
-  // 回答可否は盤面が言う(`landing.blocked_by`)。merge 判断に入ったときの読み直しが
+  // カードを出すかは盤面が言う(`landing.blocked_by`)。merge 判断に入ったときの読み直しが
   // あればそれを、無ければ凍結 snapshot の注釈を使う。回答済みは locked のまま残す。
   const landingNote = { fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', margin: '0 0 8px', overflowWrap: 'anywhere' } as const;
   const landingOf = (q: TpTriageQuestion) => (landingNow?.[q.id] ?? q.landing)!;
   const landingBlockOf = (q: TpTriageQuestion) => landingOf(q).blocked_by;
   const landingReady = landingQuestions.filter((q) => answers[q.id] || landingBlockOf(q) === null);
-  // 保護ブランチを待つ PR は答えられる(hold できる)が、merge は CI が緑になるまで拒まれる(ADR 0516 決定3)
+  // 保護ブランチを待つ PR と積み残しのある着地は答えられる(hold できる)が、merge は CI が緑になるまで(ADR 0516 決定3)・内容が届くまで拒まれる
   const landingWaits = landingReady.filter((q) => !answers[q.id] && landingWaitText(landingOf(q)));
+  const landingWaitNote = (q: TpTriageQuestion) => {
+    const { content_left_behind, ...ciWait } = landingOf(q);
+    const ci = landingWaitText(ciWait);
+    return [
+      ci && `this PR ${ci} — merge is refused until the PR's own CI is green`,
+      content_left_behind && `${landingWaitText({ content_left_behind })} — merge is refused until it is there`,
+    ].filter(Boolean).join(' · ');
+  };
   const nLandable = landingReady.length - landingWaits.length;
   const landingBlocked = landingQuestions.filter((q) => !answers[q.id] && landingBlockOf(q) !== null);
 
@@ -1418,7 +1426,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
               <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} />
               {landingWaits.includes(q) && (
                 <p data-testid={`landing-wait-${q.id}`} style={landingNote}>
-                  this PR {landingWaitText(landingOf(q))} — merge is refused until the PR's own CI is green
+                  {landingWaitNote(q)}
                 </p>
               )}
             </div>
