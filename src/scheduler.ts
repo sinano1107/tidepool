@@ -898,7 +898,7 @@ export function startScheduler(deps: {
       return settleFailure("pickupNeverRan", err, {
         // ADR 0266 決定4: transcript の open が器に書けなかった —— spawn_failed ではなく盤面全体の停止
         recordContainerHalt: ({ cause }) => oneShot(() => onRecordContainerFailed(picked.id, sessionId, cause as RecordContainerError)),
-        // ADR 0419 決定1・2: a re-registration in an await after the entrance —— the entrance's stop, returned to todo, no spawn_failed event
+        // ADR 0419 決定1・2・5: the first cut's fork-source comparison (the ordinary route), or a re-registration in an await after the entrance —— the entrance's stop, returned to todo, no spawn_failed event
         repoDisagreement: () => oneShot(() => onSpawnFailed(picked.id, sessionId, { ...failure, kind: "repo-disagreement" })),
         // ADR 0444 決定3: 止まりは読み込みの1点が立て済み —— spawn の失敗にせず `todo` へ戻す
         raisedStop: ({ cause }) => stopped((cause as RegistryUnreadableError).stop),
