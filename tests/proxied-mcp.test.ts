@@ -2,12 +2,12 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
 import { appendEvent } from "../src/events.js";
 import { type ProxiedEndpoint, READ_NEXT_TOOL } from "../src/proxied-mcp.js";
 import type { AuthorityProfile } from "../src/registry.js";
-import { api, bootTidepool, callAsTask, HOUR, queueWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, callAsTask, HOUR, queueWork, servedQuarantineQuestion, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
 // 代理 MCP の盤面境界(ADR 0327): 代理の扉の面・拒否・転送・記録。どの tool が開くかの交わりは proxied-mcp-domain.test.ts、
 // 両 Harness の宣言は claude-worker.test.ts / codex-worker.test.ts が言う。
@@ -29,6 +29,7 @@ const RESULT = { content: [{ type: "text", text: "frame 3 — 描画した" }], 
  *  `outputSchema` を宣言して返す。 */
 async function startUpstream(response: object = RESULT) {
   const received: Array<{ method: string; params: any; authorization: string | undefined }> = [];
+  let [hanging, hidden] = [false, false];
   upstream = createServer(async (req, res) => {
     if (req.method !== "POST") return void res.writeHead(405).end();
     let body = "";
@@ -36,15 +37,17 @@ async function startUpstream(response: object = RESULT) {
     const { id, method, params } = JSON.parse(body);
     received.push({ method, params, authorization: req.headers.authorization });
     if (id === undefined) return void res.writeHead(202).end();
+    if (hanging && method === "tools/call") return;
     const page = Number(params?.cursor ?? 0);
     const result =
       method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake-blender", version: "1" } }
+      : method === "tools/list" && hidden ? { tools: [] }
       : method === "tools/list" ? { tools: [{ ...TOOLS[page], outputSchema: OUTPUT_SCHEMA }], ...(page + 1 < TOOLS.length && { nextCursor: String(page + 1) }) }
       : response;
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));
   });
   await new Promise<void>((resolve) => upstream!.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/blender`, received, calls: () => received.filter(({ method }) => method === "tools/call") };
+  return { url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/blender`, received, calls: () => received.filter(({ method }) => method === "tools/call"), hangCalls: () => void (hanging = true), hideTools: () => void (hidden = true) };
 }
 
 const WIDE: AuthorityProfile = { name: "wide", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "workspace_or_host_write" };
@@ -139,7 +142,7 @@ it("100 KB を大きく超える引数も、そのまま上流に届き、全文
   expect((await recorded(task.id)).map((row: { arguments: unknown }) => row.arguments)).toEqual([args]);
 });
 
-it("届かない上流の呼び出しは理由つきの tool の失敗になり、応答の無い行が残り、session は続く", async () => {
+it("届かない上流の呼び出しは理由つきの tool の失敗になり、応答の無い行とサーバの故障の question が残り、session は続く", async () => {
   const task = await runningTask({ url: "http://127.0.0.1:1/blender" });
   const client = await proxiedClient(task.id);
   const failed = await client.callTool({ name: "render", arguments: {} });
@@ -148,7 +151,35 @@ it("届かない上流の呼び出しは理由つきの tool の失敗になり�
   await client.close();
 
   expect(await recorded(task.id)).toEqual([expect.objectContaining({ tool: "render", response: null, failure: expect.any(String) })]);
+  expect(await servedQuarantineQuestion(t, "proxiedServer", "blender")).toBeDefined();
   expect((await callAsTask(t, task.id, "get_current_task", {})).isError).not.toBe(true);
+});
+
+it("届かない上流は、worker の tools/list が失敗したときもサーバの故障の question になる", async () => {
+  const task = await runningTask({ url: "http://127.0.0.1:1/blender" });
+  const client = await proxiedClient(task.id);
+  await expect(client.listTools()).rejects.toThrow("fetch failed");
+  await client.close();
+  expect(await servedQuarantineQuestion(t, "proxiedServer", "blender")).toBeDefined();
+});
+
+it("worker が切った呼び出しの失敗では、上流を検査しない", async () => {
+  const fake = await startUpstream();
+  const task = await runningTask({ url: fake.url });
+  fake.hangCalls();
+  const client = await proxiedClient(task.id);
+  void client.callTool({ name: "render", arguments: {} }).catch(() => {});
+  await vi.waitFor(() => expect(fake.calls()).toHaveLength(1));
+  // 検査すれば故障になる上流にしてから切る
+  fake.hideTools();
+  await client.close();
+  await vi.waitFor(async () => expect(await recorded(task.id)).toEqual([expect.objectContaining({ response: null, failure: expect.any(String) })]));
+
+  // 検査が走っていれば、後から始めたこの往復より先に終わっている
+  const next = await proxiedClient(task.id);
+  expect((await next.listTools()).tools).toEqual([READ_NEXT_TOOL]);
+  await next.close();
+  expect(await servedQuarantineQuestion(t, "proxiedServer", "blender")).toBeUndefined();
 });
 
 it("今の session のものでない呼び出し・付与の無いサーバ・終わった session の呼び出しは、面が空で、上流に届かない", async () => {

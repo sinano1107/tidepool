@@ -74,7 +74,7 @@ import { liveSession, type TeardownAction } from "./teardown.js";
 
 import { promptInput, type RecordContainerError, recordSession, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
-import { NoAnswerError } from "./unobserved.js";
+import { NoAnswerError, versionAnswer } from "./unobserved.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { commandHome, makeCommandHome, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import {
@@ -1219,7 +1219,8 @@ async function runFile(
   if (output.exitCode !== 0) {
     // ADR 0537 決定2: 答えを出さずに終わったのは signal での終了(exit code が無い)と自身の打ち切りだけ。ほかの exit は破れの証拠でありうる
     const ErrorClass = output.exitCode === null || output.exitCode === options.noAnswerExit ? NoAnswerError : Error;
-    throw new ErrorClass(`${command} ${args[0]} exited ${output.exitCode}${output.stderr ? `: ${output.stderr.trim()}` : ""}`);
+    // `code` は `execFile` の失敗と同じ欄 —— 版の読みの分類(`versionAnswer`)が読む
+    throw Object.assign(new ErrorClass(`${command} ${args[0]} exited ${output.exitCode}${output.stderr ? `: ${output.stderr.trim()}` : ""}`), { code: output.exitCode });
   }
   return output.stdout;
 }
@@ -1721,7 +1722,11 @@ async function actualCodexCapability(options: {
       const emptyCwd = join(dir, "cwd");
       mkdirSync(emptyCwd);
       const env = workerEnv(options.executable, { codexHome: options.codexHome, home }, taskTemp);
-      const cliVersion = (await runFile(call, options.executable, ["--version"], { cwd: emptyCwd, env })).trim();
+      const version = versionAnswer(
+        "codex --version",
+        await tryReadAsync("codexCapability", () => runFile(call, options.executable, ["--version"], { cwd: emptyCwd, env })),
+      );
+      if (!version.ok) throw version.reason;
       // ADR 0259 決定2: 閉じる skill は worker と同じく Codex 自身の列挙から
       const skills = await enumerateSkills(
         codexCommandThrough(call, PREFLIGHT_KIND, CODEX_PREFLIGHT_LIMIT_MS),
@@ -1773,7 +1778,7 @@ async function actualCodexCapability(options: {
       await probePermission(call, options.executable, "review", env, placeholder);
       installBoardHooks(options.codexHome);
       return {
-        cliVersion,
+        cliVersion: version.value,
         skills: observedSkills(promptInput),
         workerPrompts: observedWorkerPrompts(promptInput),
         agentsMdLayer: observedAgentsMdLayer(promptInput),

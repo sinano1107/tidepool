@@ -42,6 +42,7 @@ const SAMPLE: Record<QuarantineKind, readonly [string, string?] | readonly [null
   harnessContainment: ["claude-code", "codex"],
   harnessContainmentUnobservable: ["claude-code", "codex"],
   workerMcpReachability: ["claude-code", "codex"],
+  proxiedServer: ["blender", "docs"],
   workspaceContainment: ["claude-code/sandbox", "codex/sandbox"],
   skillInjection: ['["deckhand","sandbox"]', '["deckhand","other"]'],
   workspaceDeclaration: ['["deckhand","sandbox"]', '["bosun","sandbox"]'],
@@ -132,6 +133,7 @@ describe.each(QUARANTINES.filter((row) => row.scope === "workspace" || row.scope
       harnessContainment: () => ["deckhand"],
       harnessContainmentUnobservable: () => ["deckhand"],
       workerMcpReachability: () => ["deckhand"],
+      proxiedServer: () => ["deckhand"],
     });
     return { db, task, stops };
   }

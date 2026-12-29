@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
 import {
@@ -765,6 +767,24 @@ it("Codex の版の照合は trim した `codex --version` と CODEX_APP_SERVER_
   });
   // 前方一致は一致ではない
   expect((await checkCodexCliVersion(async () => `${CODEX_APP_SERVER_VERSION}-beta`)).available).toBe(false);
+});
+
+// どの終わり方がどちらに数えられるかの表は unobserved.test.ts
+const run = async (command: string, args: string[]) => (await promisify(execFile)(command, args)).stdout;
+
+it.each([
+  ["空", async () => "", "exited normally and printed nothing"],
+  ["0 以外の exit", () => run(process.execPath, ["-e", "process.exit(3)"]), "exited 3"],
+])("`codex --version` の読みが %s なら観測不能 — 理由は何が起きたかを言う(ADR 0537 追記 #5522)", async (_, read, happened) => {
+  expect(await checkCodexCliVersion(read)).toEqual({
+    available: false,
+    unobservable: true,
+    reason: expect.stringContaining(`could not read this host's Codex CLI version: \`codex --version\` ${happened}`),
+  });
+});
+
+it("`codex --version` の CLI が入っていなければ(ENOENT)観測不能ではなく不成立(ADR 0537 追記 #5522)", async () => {
+  expect(await checkCodexCliVersion(() => run("tidepool-no-such-binary", ["--version"]))).toEqual({ available: false, reason: expect.stringContaining("ENOENT") });
 });
 
 /** 呼び出しごとに版と schema 生成のふるまいを切り替え、互換性検査の再実行を数える fake。 */

@@ -268,8 +268,11 @@ const WAITING_ON_DESCRIPTION =
   "`workspaceContainment` a Harness (`harness`) in `workspace`; `skillInjection` this `agent` in this `workspace`, because required skills are missing there; " +
   "`workspaceDeclaration` this `agent` in this `workspace`, because the workspace's registry entry declares something invalid; " +
   "`workerAllotment` this task, because its own session reached the limit the board sets on `resource` for one session (not a provider's usage limit); " +
-  "`ghVersion` every task that reads GitHub at pickup, because the board's gh is not the pinned version, and that question also closes by itself once a gh call succeeds. " +
+  "`ghVersion` every task that reads GitHub at pickup, because the board's gh is not the pinned version, and that question also closes by itself once a gh call succeeds; " +
+  "`proxiedServer` an MCP server (`server`) granted to the agent that would run this task, because the board cannot reach it or it does not offer a tool granted on it, and that question also closes by itself once a later check passes. " +
   "A `workspace` or `workspaceContainment` entry can name a workspace other than the task's own: a workspace the board has not recorded a baseline for yet waits for those questions too. " +
+  "A `mcp_server` entry names an MCP server (`server`) granted to the agent that would run this task. `not_configured` means this board has no URL for it, or lacks the secret the server is reached with; a human sets it up on the machine the board runs on. " +
+  "`in_use` means the running task `task_id` holds it and it takes one task at a time; the entry goes away once that task stops running. " +
   "A `github` entry means that reading GitHub at pickup keeps failing and this task needs that read; it goes away once GitHub answers a read of an issue's text, and an answered read of dependencies can end it only while no read of a text has failed. `question_id` names the question the board opens after ten minutes of failures, and is null before that. " +
   "A `root` entry with `reason` `pr_closed` or `landing_ended` names a finished task above this one (`task_id`) whose branch this task returns to, and its pull request (`pr_number`). `pr_closed` means the pull request was closed outside the board; " +
   "the entry goes away once that branch's content reaches the protected branch. `landing_ended` means a human ended that landing and left the pull request as it was; merging the pull request may not clear the entry. " +
@@ -317,7 +320,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "`lastPollFailure` while the last poll that got past the gates threw, and `lastIssueExpansionFailure` while reading " +
         "GitHub issues at pickup keeps failing — tasks that read GitHub then show as skipped) say why pickup is waiting, `tasks` " +
         "lists the queue in board order. A task shows as skipped when a reason of its own keeps it from starting while others run, and `waiting_on` lists every such reason: a question to answer, " +
-        "no provider and model to run on, unreadable GitHub, a task above it or another task that lands first, finished work yet to arrive, or an open issue. " +
+        "no provider and model to run on, an MCP server that is not set up or is in use, unreadable GitHub, a task above it or another task that lands first, finished work yet to arrive, or an open issue. " +
         "A task shows as held while an open question on another task, or a premise breach still to be judged, keeps it from starting; when that question asks to approve an issue's text or is about kept work, " +
         "`awaiting_issue_version` or `awaiting_kept_work` names it (`question_id`) and the task it is on (`task_id`), and a held task with neither field waits on something else. " +
         `${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`, "tier", "keptWork", "premiseBreach", "quarantine", "interview"),

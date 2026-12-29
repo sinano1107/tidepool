@@ -39,6 +39,7 @@ import { registerDueMetaReviews } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import type { Provider } from "./provider.js";
+import { type ProxiedServerReads, proxiedServerStops, releaseRecoveredProxiedServers, stopFaultyServersOf } from "./proxied-mcp.js";
 import {
   holdSkillInjection,
   openAllotmentStop,
@@ -484,6 +485,8 @@ export function startScheduler(deps: {
   /** registry の agent 一覧(ADR 0410 決定4): routing の due 判定の直前に、agent の段の提案の agent が registry に在るかを照合する。spawn の線は
    *  spawn する agent が指示の保守役かを読む(ADR 0448 決定1)。Absent → registry の無い盤面。 */
   listAgents?: ListAgents;
+  /** 代理サーバの付与・定義・上流(ADR 0327 決定7)。Absent → 代理サーバの無い盤面。 */
+  proxied?: ProxiedServerReads;
   /** 振り返り Board call(帰責・起草・配分評価、ADR 0172): 発火は poll の sweep だけ。 */
   retrospectiveCalls: RetrospectiveCallDeps;
   /** 着地の収束(ADR 0241 決定5): pickup の契機はまず収束を突き、pickup はその回が終わってから判定する ——
@@ -527,6 +530,7 @@ export function startScheduler(deps: {
     githubAuth,
     boardState,
     listAgents,
+    proxied = {},
     retrospectiveCalls,
     translationClient,
     converge,
@@ -613,6 +617,11 @@ export function startScheduler(deps: {
     return read;
   }
   const resumeTimer = createResumeTimers(clock, pollNow);
+  /** task を外す停止の全部: 開いた quarantine と、代理サーバ。 */
+  const taskStops = () => [
+    ...quarantineStops(db),
+    ...proxiedServerStops(db, proxied, { defaultWorkspaceName: workspace?.name, defaultAgentName: worker.id, auditorName, interviewerName }),
+  ];
 
   /** 門: pickup を止めているものの理由、通れば undefined。 */
   async function pickupBlocked(): Promise<string | undefined> {
@@ -1114,7 +1123,7 @@ export function startScheduler(deps: {
     // A new root starts from the protected branch: its place is first looked up after the pickup
     entered === undefined && head.parent_id === null ? undefined : skipAtPickupPlace(head, entered, (named) => (undeliveredAtStart(db, named, workspace?.name, head, () => clock.now()).length > 0 ? "waits_for_undelivered_work" : undefined));
 
-  /** task の性質の門を順に通す: 入口の読み → 依存 → issue の展開 → 親の文面。 */
+  /** task の性質の門を順に通す: 入口の読み → 依存 → issue の展開 → 親の文面 → 代理サーバ。 */
   async function taskGates(head: Task): Promise<GateVerdict<TaskGated>> {
     try {
       const entrance = await pickupEntranceOf(head);
@@ -1131,7 +1140,10 @@ export function startScheduler(deps: {
       const content = await issuePickupGate(head, entered);
       if (!("pass" in content)) return content;
       const parentBriefing = await parentBriefingAtPickup(head, entered);
-      return "pass" in parentBriefing ? { pass: { content: content.pass, parentBriefing: parentBriefing.pass, entered } } : parentBriefing;
+      if (!("pass" in parentBriefing)) return parentBriefing;
+      // ADR 0327 決定7: 最後に撃つ —— ほかの理由で走らない行のために上流を叩かず、spawn の直前の上流を見る
+      if (await stopFaultyServersOf(db, proxied, resolveTaskAgent(head, worker.id, auditorName, interviewerName), () => clock.now())) return { skip: "head", because: "stop_recorded" };
+      return { pass: { content: content.pass, parentBriefing: parentBriefing.pass, entered } };
     } catch (err) {
       return settleFailure<"pickupTaskGates", GateVerdict<TaskGated>>("pickupTaskGates", err, {
         // ADR 0419 決定2: a re-registration in an await after the entrance aborts the read; the loop writes the entrance's stop for it
@@ -1354,16 +1366,18 @@ export function startScheduler(deps: {
       succeeded = true;
       waiting = new Set();
       dependencyAnswers = new Map();
+      await releaseRecoveredProxiedServers(db, proxied, () => clock.now());
       // the candidate read is keyed on each candidate's own execution workspace (issue
       // #26 / ADR 0009) and assignee (ADR 0012 / issue #36) — a quarantined
       // workspace or agent keeps its own tasks out of the candidates, never the
       // whole board. The slot is one (ADR 0001), so this holds only because a
       // pickup such a quarantine stopped before its worker ran returns to todo
       // through teardown and frees the slot (ADR 0274).
+      // 代理サーバの停止は見ない: 下の歩きが registry の検査まで連れて行く行で、行が無い盤面では付与(registry)も読まない
       if (!nextSlotTask(db, workspace?.name, worker.id, auditorName, quarantineStops(db), undefined, undefined, interviewerName)) return SUCCEEDED;
-      // agent 名で外れるのは、定義が成立しない agent(quarantineAgent)だけである
-      // (ADR 0110 決定3 / issue #544)。
-      let stopped = quarantineStops(db);
+      // agent 名で外れるのは、定義が成立しない agent(quarantineAgent、ADR 0110 決定3 / issue #544)と、使えない代理サーバを付与された
+      // agent(proxiedServerStops、ADR 0327 決定7)である。
+      let stopped = taskStops();
       // ADR 0110 決定3: 除外が当たるのは**その task の entry**であって agent では
       // ない —— 要求ティアが task ごとに違う以上、agent を丸ごと外すと別のモデルで
       // 走るはずの兄弟まで止まり、別の Provider を持つ entry まで道連れになる。
@@ -1375,13 +1389,15 @@ export function startScheduler(deps: {
       const pairFiltered = withoutStopped(db, taskExecutionCandidates, workspace?.name);
       // 閉じた根に塞がれた子は、走っても閉じた根のブランチへ帰るだけなので飛ばす(ADR 0265 決定6)
       const blockingRoot = blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace));
-      /** この poll で head を進める1手。SQL の述語へ渡す引数は上の3つだけである。 */
-      const nextHead = () =>
-        nextSlotTask(db, workspace?.name, worker.id, auditorName, stopped, excludedTasks, blockingRoot, interviewerName, gitHubUnreadable);
-      let head = nextHead();
-      const observedProviders = new Map<Provider, ProviderUsageObservation>();
       // Registry availability は盤面全体の資源なので poll で1回だけ検査する(ADR 0328 決定5)
       let registryChecked = false;
+      const headUnder = (stops: ReturnType<typeof taskStops>) =>
+        nextSlotTask(db, workspace?.name, worker.id, auditorName, stops, excludedTasks, blockingRoot, interviewerName, gitHubUnreadable);
+      /** この poll で head を進める1手。走れる行が尽きても registry が未検査なら、代理サーバだけが外す行を歩かせる —— 停止の元の付与は、検査が
+       *  fetch するまで古い。普通の head と同じ順(Throttle の観測 → registry)で着き、検査の後にまだ外れていれば拾わない。 */
+      const nextHead = () => headUnder(stopped) ?? (registryAvailability && !registryChecked ? headUnder(quarantineStops(db)) : undefined);
+      let head = nextHead();
+      const observedProviders = new Map<Provider, ProviderUsageObservation>();
       let gated: TaskGated | undefined;
       let chosen: ExecutionSetting | undefined;
       let candidates: ExecutionSetting[] = [];
@@ -1429,7 +1445,7 @@ export function startScheduler(deps: {
           settleFailure("pickupCandidates", err, {
             agentQuarantine: ({ error }) => {
               quarantineAgent(db, resolveTaskAgent(task, worker.id, auditorName, interviewerName), error, clock.now());
-              stopped = quarantineStops(db);
+              stopped = taskStops();
             },
           });
           return false;
@@ -1502,9 +1518,17 @@ export function startScheduler(deps: {
         }
         // 盤面全体の資源の門だけが poll 全体で返り、task の性質の門はこの head だけを外す(ADR 0328 決定5)。
         // 順序は Throttle の観測 → registry → issue のまま(GLOSSARY.md「Registry availability」)
-        if (!registryChecked) {
+        if (registryAvailability && !registryChecked) {
           registryChecked = true;
-          if (registryAvailability && (await registryUnreadablePickupBlocked(db, registryAvailability, () => clock.now()))) return SUCCEEDED;
+          if (await registryUnreadablePickupBlocked(db, registryAvailability, () => clock.now())) return SUCCEEDED;
+          // 検査が fetch した付与で、代理サーバの question と停止を引き直す。この head が外れたか、前の行が戻れば、そちらへ移る
+          await releaseRecoveredProxiedServers(db, proxied, () => clock.now());
+          stopped = taskStops();
+          const current = nextHead();
+          if (current?.id !== head.id) {
+            head = current;
+            continue;
+          }
         }
         const verdict = await taskGates(head);
         if ("pass" in verdict) {
@@ -1525,7 +1549,7 @@ export function startScheduler(deps: {
           });
         } else if (verdict.skip === "repo") {
           stopForRepoDisagreement(db, head, selectedWorkspaceName, verdict.error.message, clock.now());
-        } else stopped = quarantineStops(db);
+        } else stopped = taskStops();
         head = nextHead();
       }
       if (!head || !chosen || !gated) return SUCCEEDED;
