@@ -118,6 +118,7 @@ import {
   assertTargetsRunnable,
   assertUnsettledNotInProgress,
   assigneeNeedsApproval,
+  type BlockingRoot,
   type BoardTask,
   type CancelDefaults,
   CHILD_TAKES_NO_WORKSPACE,
@@ -1771,20 +1772,37 @@ function humanWorkGate(db: Db, taskId: string, verb: keyof typeof HUMAN_WORK_GAT
   return task;
 }
 
+const BLOCKING_ROOT_REFUSAL: Record<BlockingRoot["kind"], (root: BlockingRoot) => string> = {
+  pr_closed: ({ task_id, pr_number }) =>
+    `cannot start work: this task's work returns to the branch of task ${task_id}, whose PR #${pr_number} was closed outside the board, so it would not land. ` +
+    "To go on, reopen the PR on GitHub and merge it, then start work again. To stop, cancel this task.",
+  landing_ended: ({ task_id, pr_number }) =>
+    `cannot start work: this task's work returns to the branch of task ${task_id}, whose landing was ended with PR #${pr_number} left as it was, so it would not land. ` +
+    "Cancel this task; register the work again if it is still wanted.",
+};
+
+/** ADR 0440 決定1・3: `start_work` の門は、pickup が飛ばすのと同じ述語で塞がれた子も拒む。述語は git を読むので、記録だけの門の後に掛ける。 */
+function startWorkGate(deps: HumanWorkDeps, taskId: string, derived?: Parameters<typeof humanWorkGate>[3]): Task {
+  const task = humanWorkGate(deps.db, taskId, "start work", derived);
+  const blocking = blockingRootOf(deps.db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace))(task);
+  if (blocking) throw new DomainError(BLOCKING_ROOT_REFUSAL[blocking.kind](blocking));
+  return task;
+}
+
 /** ADR 0374 決定2: 書き始める(`start_work`)—— 人間面だけの、人間担当の work の扉。in-flight の鍵(ADR 0373 決定8)を取り、判定と執行は
  *  `startHumanWork` が持つ。返すのは作業台の在り処。 */
 export async function startWorkThroughHumanDoor(deps: HumanWorkDeps, taskId: string, now: () => Date, origin: EventOrigin): Promise<HumanVerbResult<{ path: string }>> {
   const task = getTask(deps.db, taskId);
   if (!task) return { ok: false, failure: { kind: "not_found", error: "task not found" } };
   try {
-    humanWorkGate(deps.db, taskId, "start work");
+    startWorkGate(deps, taskId);
     const at = now();
     const named = humanWorkPlace(deps, task, "start work", at);
     // ADR 0453 決定4・5: 完了はここで記録する commit の宣言に照らすので、不正な宣言では書き始めない。2回目以降は最初の commit のまま
     if (!hasStartedWork(deps.db, taskId)) assertUsableDeclaration(named, "start work");
     const derived = { name: derivedWorkspace(deps.db, task), place: named.name };
     const path = await withWorkspaceInFlightKey(deps.db, named.name, () =>
-      startHumanWork(deps.db, named, task, { actorId: HUMAN_ACTOR_ID, origin }, humanWorkPreparation(deps, now), () => humanWorkGate(deps.db, taskId, "start work", derived)),
+      startHumanWork(deps.db, named, task, { actorId: HUMAN_ACTOR_ID, origin }, humanWorkPreparation(deps, now), () => startWorkGate(deps, taskId, derived)),
     );
     return { ok: true, value: { path } };
   } catch (err) {
