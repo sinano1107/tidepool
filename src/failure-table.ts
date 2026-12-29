@@ -373,7 +373,7 @@ const WORKER_PREPARATION = {
     host: decided("passOn", "0433 決定5"),
     unclassified: decided("passOn", "0433 決定2"),
   },
-  /** Claude: `launch`, from its continuation after the enumeration. */
+  /** Claude: everything after `start` returned, up to the wiring of the spawned child. */
   claudeNeverRan: {
     ...cells(
       unreached("spawnFailed"),

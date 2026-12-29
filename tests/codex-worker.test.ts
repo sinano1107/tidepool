@@ -19,7 +19,7 @@ import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type In
 import { registerMetaReview } from "../src/meta-review.js";
 import { EXTRACTOR_VERSION, listEpisodes, projectionPending } from "../src/precedent.js";
 import { type ContainerSpawn, ProcessContainers } from "../src/process-container.js";
-import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues, UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
+import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues, type QuarantineKind, UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
 import { loadRegistry } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
@@ -3730,7 +3730,7 @@ describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 03
   it.each([
     ["MCP の起動時の停止", "workerMcpReachability", "codex", "Failed to initialize session: required MCP servers failed to initialize: tidepool: failed", undefined],
     ["probe から分かる Provider 認証の停止", "providerAuth", "openai", "", async () => ({ status: "unauthorized", provider: "openai", cliVersion: CLI_VERSION, reason: "HTTP 401" })],
-  ] satisfies Array<[string, string, string, string, CodexAppServerProbe | undefined]>)("%sは worker_exited より先に登録する —— 登録が投げても受理が両方を1つずつ書き、位置を変えず todo へ戻す(ADR 0544 決定3)", async (_, kind, stopped, stderr, usageProbe) => {
+  ] satisfies Array<[string, QuarantineKind, string, string, CodexAppServerProbe | undefined]>)("%sは worker_exited より先に登録する —— 登録が投げても受理が両方を1つずつ書き、位置を変えず todo へ戻す(ADR 0544 決定3)", async (_, kind, stopped, stderr, usageProbe) => {
     const j = await joined(`codex-joined-stop-${kind}`, usageProbe);
     j.f.db.exec(
       `CREATE TRIGGER fail_stop BEFORE INSERT ON tasks WHEN NEW.question_quarantine_kind = '${kind}' ` +
@@ -3747,6 +3747,7 @@ describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 03
 
     expect(j.exitedEvents()).toHaveLength(1);
     expect(listBoard(j.f.db).filter((t) => t.question_quarantine_kind === kind).map((t) => t.question_quarantine_value)).toEqual([stopped]);
+    expect(openQuarantineValues(j.f.db, kind)).toEqual([stopped]);
     await vi.waitFor(() => expect(j.slot.currentTaskId).toBeNull());
     expect(getTask(j.f.db, j.value.id)?.status).toBe("todo");
   });

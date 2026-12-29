@@ -21,6 +21,7 @@ import {
   enumerateToolsThrough,
   enumerateWorkspaceSkills,
   execThrough,
+  MoonshotApiKeyMissingError,
   PROMPT_READY_MARKER,
   prepareClaudeCommandHome,
   skillEnumerationSpec,
@@ -5641,9 +5642,9 @@ it("Claude's stale settle retains its spawn identity and leaves graceful stop co
 // ADR 0448 決定7: 解錠の列は checkout の skill の写しを盤面所有の plugin の dir に置き、worker と列挙の ping の両方へ `--plugin-dir` で渡す。
 // 写しの中身は tests/skill-injection.test.ts、許可の解決は tests/skill-overrides.test.ts が言う
 describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
-  const unlockingMd = (unlock: string) =>
-    `---\nversion: 1\nauthority: standard\nprovider: anthropic\ndescription: d\nskills:\n  - "@workspace"\nunlock_skills: [${unlock}]\n---\nUse {{skill:guide}}.\n`;
-  const unlockWorker = async (unlock: string, extra: Partial<ConstructorParameters<typeof ClaudeCodeWorker>[0]> = {}) => {
+  const unlockingMd = (unlock: string, provider: string) =>
+    `---\nversion: 1\nauthority: standard\nprovider: ${provider}\ndescription: d\nskills:\n  - "@workspace"\nunlock_skills: [${unlock}]\n---\nUse {{skill:guide}}.\n`;
+  const unlockWorker = async (unlock: string, extra: Partial<ConstructorParameters<typeof ClaudeCodeWorker>[0]> = {}, provider = "anthropic") => {
     const wsDir = await tempDir("tidepool-ws-");
     await mkdir(join(wsDir, ".claude", "skills", "guide"), { recursive: true });
     await writeFile(join(wsDir, ".claude", "skills", "guide", "SKILL.md"), "---\nname: guide\ndescription: Follow the chart.\ndisable-model-invocation: true\nallowed-tools: Write\n---\nFollow the chart.\n");
@@ -5652,7 +5653,7 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     await writeFile(join(wsDir, ".agents", "skills", "codex-only", "SKILL.md"), "---\nname: codex-only\n---\nCodex chart.\n");
     const pings: Array<string | undefined> = [];
     const worker = await makeWorker(
-      { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": unlockingMd(unlock) },
+      { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": unlockingMd(unlock, provider) },
       {
         enumerateSkills: async (_cwd, pluginDir) => {
           pings.push(pluginDir);
@@ -5739,6 +5740,14 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     await vi.waitFor(() => expect(made).toHaveLength(1));
     await vi.waitFor(() => expect(existsSync(made[0]!)).toBe(false));
     expect(calls).toEqual([]);
+  });
+
+  it("置き場を作った後に start が返る前に投げれば、種類を保って呼び手へ抜け、置き場を残さない(ADR 0544 決定3)", async () => {
+    const { start, containers } = await unlockWorker("guide", { moonshotApiKeyFile: join(await tempDir("tidepool-moonshot-key-"), "missing") }, "moonshot");
+
+    expect(() => start("task-unlock-start-throws")).toThrow(MoonshotApiKeyMissingError);
+
+    expect(readdirSync(containers.areaPath)).toEqual([]);
   });
 
   /** 解錠の写しの置き場を持つ worker に `task-start-failed` を渡す。`failures` は盤面側の一撃が書いた失敗。 */

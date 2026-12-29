@@ -1941,15 +1941,16 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       settleFailure("claudeSettingsHiding", err, {});
       return;
     }
-    // ADR 0257 決定2: the session's dirs (the plugin dir below, and the task temp, config dir and git identity `launch` makes). Removed at
-    // settle, or at whatever ends the pickup before that; a failed removal only logs, never stopping the rest of the cleanup (issue #705).
+    // The session's dirs: the plugin dir below (ADR 0448 決定7), and the task temp (ADR 0257 決定2), config dir (ADR 0354 決定1) and git
+    // identity dir (ADR 0515 決定1) `launch` makes. Removed at settle, or at whatever ends the pickup before that; a failed removal only
+    // logs, never stopping the rest of the cleanup (issue #705).
     const sessionDirs: string[] = [];
     const removeSessionDirs = () => {
       for (const dir of sessionDirs) removeSessionDir(dir);
     };
     let failureRecorded = false;
     const spawnFailed = (failure: { error_code: string | null; message: string }) => {
-      // 配線の途中で投げたあとに spawn の error が来ても、記録は1度だけ
+      // ADR 0544 決定3: 配線の途中で投げたあとに spawn の error が来ても、記録は1度だけ
       if (failureRecorded) return;
       removeSessionDirs();
       this.recordSpawnFailed(task, sessionId, agent, failure);
@@ -1958,18 +1959,14 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     };
     // ADR 0448 決定7: 解錠の列の写しの置き場。写しを1つ置くときに作る、task temp の兄弟で sandbox の書き込みの外の dir で、task の
     // prefix で起動時の回収も届く
-    let pluginDir: string | undefined;
     const makePluginDir = () => {
-      if (pluginDir === undefined) {
-        pluginDir = mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}plugin-`));
-        sessionDirs.push(pluginDir);
-      }
+      const pluginDir = mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}plugin-`));
+      sessionDirs.push(pluginDir);
       return pluginDir;
     };
     try {
       const injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "claude-code", { ...agent.definition, prBody: prBodyFormFor(task, workspace) }, makePluginDir);
       if (injection.missing) {
-        removeSessionDirs();
         stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
         return;
       }
@@ -2080,7 +2077,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
   }
 
   /** ADR 0118: this adapter's observation points of a pickup whose worker never
-   *  ran (skill enumeration, any other throw after `start` returned — ADR 0149 決定6 —, Node spawn()) hand the pickup and the write of
+   *  ran (skill enumeration, any other throw after `start` returned — ADR 0544 決定3 —, Node spawn()) hand the pickup and the write of
    *  the fact to the board's one-shot, which writes it in the failure's own transaction. */
   private recordSpawnFailed(
     task: Task,
