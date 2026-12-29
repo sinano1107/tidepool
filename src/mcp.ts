@@ -45,7 +45,6 @@ import {
   metaReviewInvalidationSchema,
   moveMemoryBranchByMetaReview,
   moveMemoryByMetaReview,
-  ProtectedBranchUnreadableError,
   proposeMemoryChange,
   pullMemoryBranches,
   pullMemoryList,
@@ -472,7 +471,7 @@ async function runAttributed(
   try {
     return await respond(resolved.task);
   } catch (err) {
-    return toolError((err instanceof DomainError && !(err instanceof ProtectedBranchUnreadableError) ? err : reclaimUnfixable(deps, resolved.task, sessionId, name, err)).message);
+    return toolError((err instanceof DomainError ? err : reclaimUnfixable(deps, resolved.task, sessionId, name, err)).message);
   }
 }
 

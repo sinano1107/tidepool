@@ -43,7 +43,6 @@ import { type Packed, packItems, readPosition } from "./response-budget.js";
 import { type RegistryAgent, routingMaterial } from "./routing-review.js";
 import { ancestorsSql, derivedWorkspace, getTask, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, type QuestionProposal, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
 import { entryObjections, logRow, objectionsById } from "./triage.js";
-import { tryRead } from "./unattended-failure.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
 import { buildWorkspaceResolver, resolveExecutionWorkspace, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
 
@@ -152,24 +151,12 @@ function stampedRecord(db: Db, declarations: Declarations, scope: string | null,
   return { declared_repo, declared_commit: declaration && declared_repo === null ? writtenAt(db, declaration, writer) : null };
 }
 
-/** ADR 0427 決定3: git cannot read the protected branch a memory write stands on. A human door refuses with it; for an agent, who cannot repair the
- *  named place, `runAttributed` reclaims the session (ADR 0424 決定2). */
-export class ProtectedBranchUnreadableError extends DomainError {}
-
 /** ADR 0435 決定2: a write under a repo-less `declaration` records the commit it stands on (standingCommit) —— from the fork 元 of the
- *  writer's task branch when that branch was cut in this workspace. A protected branch that does not resolve, or that git cannot read, refuses
- *  the write. */
+ *  writer's task branch when that branch was cut in this workspace. A protected branch that does not resolve refuses the write. One that git
+ *  cannot read throws as it is: an agent's session is reclaimed (ADR 0424 決定2), and `humanMemoryDoor` refuses (ADR 0427 決定3). */
 function writtenAt(db: Db, declaration: Declaration, writer: string | undefined): string | null {
   const fork = writer === undefined ? undefined : latestEventOfTask(db, writer, "task_branch_created")?.payload;
-  const read = tryRead("standingCommit", () => standingCommit(declaration, fork?.workspace === declaration.name ? fork.sha : undefined));
-  if (!read.ok) {
-    // Thrown on, so a transaction this runs in rolls back
-    const why = read.reason instanceof Error ? read.reason.message : String(read.reason);
-    throw new ProtectedBranchUnreadableError(
-      `workspace ${declaration.name}'s protected branch ${protectedBranch(declaration)} cannot be read in ${declaration.path}, so a memory entry written there could not be matched to its checkout: ${why}. Repair it by hand, then write again`,
-    );
-  }
-  const commit = read.value;
+  const commit = standingCommit(declaration, fork?.workspace === declaration.name ? fork.sha : undefined);
   if (commit === undefined) {
     throw new DomainError(
       `workspace ${declaration.name}'s protected branch ${protectedBranch(declaration)} does not resolve to a commit in ${declaration.path}, so a memory entry written there could not be matched to its checkout: fix the checkout or the workspace's branch, then write again`,

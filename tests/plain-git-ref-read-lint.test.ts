@@ -53,11 +53,18 @@ const READS = [
   'git(path, "symbolic-ref", "HEAD");',
   'git(path, "symbolic-ref", "--quiet", "HEAD");',
   'view(["symbolic-ref", "-q", "HEAD"]);',
+  'git(path, "symbolic-ref", "HEAD", "--short");',
+  'view(["symbolic-ref", "HEAD", "--short"]);',
   'git(path, "branch", "--list");',
+  'gitListing(path, ["branch", "--list"]);',
+  'workerRepoGitUntil(deadline, path, ["stash", "list"]);',
+  'gitModule.runAuthedGit(call, ["tag"]);',
   'gitModule.git(path, "tag");',
   'const args = ["for-each-ref"];',
   'git(path, "fetch", from, "+refs/heads/*:refs/copies/*");',
   "const refspecs = [`+refs/heads/*:${COPIES}*`];",
+  "git(path, `fetch`, from, `+${a ?? b}*:${c}*`);",
+  "git(path, `fetch`, from, `+${a}*:${b ? c : d}*`);",
 ];
 
 it("git の module の外で、どの口でも ref を素の git で読むか wildcard refspec で fetch すると、plugin が落とす", () => {
@@ -75,6 +82,9 @@ it("path・repo の性質・object の形式・tree や sha を引く `rev-parse
     'git(path, "rev-parse", "--path-format=absolute", "--git-path", "objects");',
     'git(path, "rev-parse", "--show-toplevel");',
     'git(path, "rev-parse", "--git-dir");',
+    'git(path, "rev-parse", "--absolute-git-dir");',
+    'view(["rev-parse", "--absolute-git-dir"]);',
+    'git(path, "rev-parse", "--shared-index-path");',
     'git(path, "rev-parse", "--is-shallow-repository");',
     'git(path, "rev-parse", "--show-object-format");',
     'git(path, "rev-parse", "--verify", `${sha}^{tree}`);',
@@ -82,8 +92,10 @@ it("path・repo の性質・object の形式・tree や sha を引く `rev-parse
     "readGit(path, \"rev-parse\", `--disambiguate=${prefix}`);",
     'git(path, "symbolic-ref", "HEAD", "refs/heads/main");',
     'git(path, "symbolic-ref", ref, target);',
+    'view(["symbolic-ref", "HEAD", `refs/heads/${branch}`]);',
     'git(path, "fetch", from, `${sha}:refs/heads/${branch}`);',
     'pick(task, "branch");',
+    'pick(task, ["branch", "tag"]);',
   ].join("\n"))).toEqual([]);
 });
 

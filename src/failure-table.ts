@@ -1281,8 +1281,8 @@ const PICKUP_READS = {
   },
   /** A path's real spelling. */
   realPath: untypedOnly({ kind: "copied", issue: 5078 }),
-  /** The commit a record of a repo-less declaration stands on. Unreadable, a pickup records none, which matches nothing, and a memory write is
-   *  refused: neither takes it for an absent branch. */
+  /** The commit a task's record of a repo-less declaration stands on. Unreadable, the pickup records none, which matches nothing. A memory write
+   *  calls `standingCommit` in its transaction, without this declaration, and lets the failure through. */
   standingCommit: {
     ...counted({ kind: "decided", adr: "0427 決定1" }, "gitTool"),
     ...counted({ kind: "copied", issue: 5112 }, "host"),

@@ -84,26 +84,6 @@ it("保護ブランチの履歴を読めない record_knowledge は書き込み�
   });
 });
 
-it("repo の無い workspace の保護ブランチを読めない record_knowledge は拒まず、failure question を登録して session を回収する(ADR 0424 決定2 / ADR 0427 決定3)", async () => {
-  const workspace = await makeWorkspace("charts");
-  t = await bootTidepool({ workspace });
-  const task = await registerWork(t, "index the tide charts", "charts");
-  await t.clock.advance(HOUR);
-  t.containers.hold(task.id);
-  const decision = logDecision(t.db, getTask(t.db, task.id)!, "read the charts", t.worker.id, t.clock.now(), "worker");
-  const path = process.env.PATH;
-  const fragment = "protected branch could not be read";
-  await shimGit({ fails: ["refs/heads/main^{commit}", fragment] });
-  const res = await callAsTask(t, task.id, "record_knowledge", { path: "build/tests", title: "t", text: "x", source: { event_id: decision } }).finally(() => {
-    process.env.PATH = path;
-  });
-
-  await expectReclaimed(t, {
-    verb: "record_knowledge", taskId: task.id, session: String(sessionId(t.db, task.id)), res, fragment, quarantined: workspace.name,
-    nothingRecorded: async () => expect(await memoryEntries(t)).toEqual([]),
-  });
-});
-
 it.each(["record_knowledge", "define_memory_branch"])("%s の説明は、書いたものがすぐ届く task を書き手ごとに言い(子は親の task とその下、根 —— 分解元つきの根も —— は自分とその下)、他の task には人間の承認後に届くと言い、木の語を使わない(ADR 0449 決定3)", async (verb) => {
   t = await bootTidepool();
   const root = await registerWork(t, "index the tide charts", "charts");

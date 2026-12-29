@@ -60,9 +60,9 @@ export function resolvedCommit(place: { path: string }, rev: string, readGit = g
   return commit;
 }
 
-/** The object at exactly `ref`. `show-ref --verify`, because even a qualified ref can fall back to a tag of the same
+/** The object at exactly `ref`, failing like `requiredRef`. `show-ref --verify`, because even a qualified ref can fall back to a tag of the same
  *  spelling when the exact ref is missing; this throws instead. */
-export const exactRefSha = (repo: string, ref: string, readGit = git): string => readGit(repo, "show-ref", "--verify", "--hash", "--", ref);
+export const exactRefSha = (repo: string, ref: string, readGit = git): string => namingUnreadableRef(repo, ref, () => readGit(repo, "show-ref", "--verify", "--hash", "--", ref));
 
 /** ADR 0373 決定4: 盤面が sha を持ち続ける ref の名前。 */
 export const keepAroundRef = (sha: string): string => `refs/keep-around/${sha}`;
@@ -1421,8 +1421,13 @@ const placeGit = (bounded: boolean) => (bounded ? workerRepoGit : git);
 /** The value of a ref that has to be there, as git resolves `rev` (`<ref>` or `<ref>^{commit}`; a sha passes through). ADR 0427 決定2: when git
  *  fails and the place holds a ref it cannot read, the throw names that ref; an absent ref fails in git's own words. */
 export function requiredRef(cwd: string, rev: string, readGit = git, bounded = false): string {
+  return namingUnreadableRef(cwd, rev, () => readGit(cwd, "rev-parse", "--verify", rev), bounded);
+}
+
+/** Runs a read of `rev`, which has to be there; `requiredRef` says how it fails. */
+function namingUnreadableRef(cwd: string, rev: string, read: () => string, bounded = false): string {
   try {
-    return readGit(cwd, "rev-parse", "--verify", rev);
+    return read();
   } catch (err) {
     // ADR 0526 決定2: a sha asks no ref
     const unreadable = err instanceof GitToolError && !/^[0-9a-f]{40,64}\b/.test(rev) ? unreadableRefIn(cwd, [rev], bounded) : undefined;

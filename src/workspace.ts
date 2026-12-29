@@ -4674,9 +4674,13 @@ function currentRefs(workspace: WorkspaceConfig): string {
   return `${readingRefs(workspace.path, "HEAD", () => headValue(workspace))} HEAD${refs && `\n${refs}`}`;
 }
 
+/** 固定の瞬間の `task/*`。基準と照らす値と引き取る sha は1つの一覧から取る —— 2度に分けて読むと、間に現れたか動いた ref の sha が照らされずに通る
+ *  (ADR 0428 決定2)。object の無い ref は、一覧の前に別の読みで止める(#3826)。 */
 function taskRefsAtFixing({ path }: WorkspaceConfig): Map<string, { value: string; sha: string }> {
-  const values = refValues(everyRef(path, REF_SNAPSHOT_FORMAT));
-  return new Map([...refsWithObjectsUnder(path, "refs/heads/task/")].map(([ref, sha]) => [ref, { value: values.get(ref) ?? "", sha }]));
+  const prefix = "refs/heads/task/";
+  refsWithObjectsUnder(path, prefix);
+  const lines = everyRef(path, "--format=%(objectname) %(symref) %(refname)").split("\n").map((line) => line.split(" ") as [string, string, string]);
+  return new Map(lines.filter(([, , ref]) => ref?.startsWith(prefix)).map(([sha, target, ref]) => [ref, { value: target ? symrefValue(target) : sha, sha }]));
 }
 
 /** 基準の symref の行の値(ADR 0081: 解決値でなく指し先)。 */
