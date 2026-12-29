@@ -9,8 +9,8 @@
 # registered one item at a time in its declared order (the next only after the previous root settled, through an
 # Interview retry), registration stopping at a human step until it settles or the human types done / skip, the
 # period_days post, a resume continuing from the first unprocessed item without deleting anything, nothing deleted
-# after the extraction, and every VM command naming the benchmark instance. For a sequence with a control run: the
-# snapshot before the last exercise, what each repetition restores, invalidates, runs and keeps, and what a resume adds.
+# after the extraction, and every VM command naming the benchmark instance. For a sequence that declares
+# control_run: the snapshot before the last exercise, what each repetition restores, invalidates, runs and keeps, and what a resume adds.
 #
 # Run: bash docs/experiments/benchmark/run.test.sh
 set -euo pipefail
@@ -41,7 +41,7 @@ check() {
 # The VM's ~/bench is $CASE_DIR/bench: `limactl copy` and the harness's reads and writes of its files go there. A
 # case's board is a set of files under $CASE_DIR/state. The poll number is how many times the harness has slept; a
 # file's line N is what that root reads on poll N (the last line holds after it runs out):
-#   status/<id>  todo | done (no landing yet) | landed | held | cancelled
+#   status/<id>  todo | done (no landing yet) | landed | held | nothing (to land) | cancelled
 #   type/<id>    work (default) | interview
 #   board        what GET /tasks answers (default: one open land question)
 # and by call rather than by poll (the last line holds after it runs out):
@@ -53,7 +53,11 @@ check() {
 # and these switch a single failure on:
 #   spend-down        ok | refuse, by poll
 #   register-fails    present: POST /tasks answers 400
-#   board-up          present: the board's unit outlives its stop
+#   after-stop        what the board's unit reads once it was stopped (default: inactive); state/unit is what it reads now
+#   no-answer         present: the board never answers
+#   token-fails       present: making the board's token exits 1
+#   clone-fails       present: the clone for an expected-answer test exits 128
+#   ssh-fails         present: the connection breaks during an expected-answer test (255)
 #   extract-fails     present: the extraction exits 1
 #   invalidate        ignore: the post answers and changes nothing | refuse: the post answers 400
 #   test-exit/<check> the exit of the test command that names <check> (default: $TEST_EXIT)
@@ -108,7 +112,7 @@ case "$sub" in
     cmd="$3"
     echo "vm($name) $cmd" >> "$CMD_LOG"
     case "$cmd" in
-      "cat > ~/bench/env") cat > "$CASE_DIR/stdin.env" ;;
+      "cat > ~/bench/env") tee "$CASE_DIR/stdin.env" > "$CASE_DIR/bench/env" ;;
       *"cat >> workspaces.yaml"*) cat > "$CASE_DIR/stdin.workspaces.yaml" ;;
       # The reset's own mkdir/find, after the systemctl calls, with ~/bench rewritten into the case dir — so what it spares shows
       *"find ~/bench ~/bench/home"*"mkdir -p ~/bench/exercises"*)
@@ -130,11 +134,14 @@ case "$sub" in
         real="${cmd//\~\/bench/$CASE_DIR/bench}"
         [[ "$real" != *"~"* ]] || { echo "split stub: unrewritten ~ in [$real]" >&2; exit 99; }
         bash -c "$real" || exit $? ;;
-      *"is-active tidepool-bench"*) [ ! -f "$CASE_DIR/state/board-up" ] || exit 1 ;;
+      # Run for real against the systemctl stub, which reads the unit's state from a file
+      *"is-active tidepool-bench"*) bash -c "$cmd" || exit $? ;;
+      "systemctl --user stop tidepool-bench") cat "$CASE_DIR/state/after-stop" 2> /dev/null > "$CASE_DIR/state/unit" || echo inactive > "$CASE_DIR/state/unit" ;;
+      "systemd-run "*) echo active > "$CASE_DIR/state/unit" ;;
       *"npm run -s create-home"*"init-registry"*)
         mkdir -p "$CASE_DIR/bench/registry.git" "$CASE_DIR/bench/workspaces"
         [ ! -d "$CASE_DIR/state/home" ] || cp -R "$CASE_DIR/state/home/." "$CASE_DIR/bench/home/" ;;
-      *"npm run -s token") printf '\n  token: TKN\n  hash stored in: /home/x/bench/api-token\n' ;;
+      *"npm run -s token") [ ! -f "$CASE_DIR/state/token-fails" ] || exit 1; printf '\n  token: TKN\n  hash stored in: /home/x/bench/api-token\n' ;;
       *"current-root"*)
         id="${cmd##* }"; root="$(at_call "$CASE_DIR/state/root/$id" "$id" "$id")"
         [ "$root" = FAIL ] && exit 1
@@ -147,11 +154,14 @@ case "$sub" in
               root: ((first($declared[] | select(.name == $name) | .title) as $title | first($registered[] | select(.title == $title) | .id)) // null),
               outcome: (first($steps[] | select(.item == $i) | .outcome) // null)})' run.json)" ;;
       *"first-meta-review"*) at_call "$CASE_DIR/state/first-meta-review" first-meta-review '{"root":null,"settled":false}' ;;
+      *"/bench/check/"*"git clone "*)
+        [ ! -f "$CASE_DIR/state/clone-fails" ] || exit 128
+        mkdir -p "$CASE_DIR/bench/check" && mktemp -d "$CASE_DIR/bench/check/XXXXXX" ;;
+      # Run for real, with a `node` that stands in for the test, so how its output and its exit part ways shows
       *"export EXERCISE_DIR"*)
-        for check in "$CASE_DIR"/state/test-exit/*; do
-          if [ -f "$check" ] && [[ "$cmd" == *"$(basename "$check")"* ]]; then exit "$(cat "$check")"; fi
-        done
-        exit "$TEST_EXIT" ;;
+        [ ! -f "$CASE_DIR/state/ssh-fails" ] || exit 255
+        touch "$CASE_DIR/bench/env"
+        PATH="$CASE_DIR/vmbin:$PATH" bash -c "${cmd//\~\/bench/$CASE_DIR/bench}" || exit $? ;;
       *"extract.ts run"*)
         [ ! -f "$CASE_DIR/state/extract-fails" ] || exit 1
         out="$CASE_DIR/bench/$(tr -d '"' <<< "${cmd##* }")"
@@ -188,6 +198,7 @@ while [ $# -gt 0 ]; do
 done
 path="${url#http://127.0.0.1:4700/api}"
 echo "curl $method ${url%%/api*} $path $body" >> "$CMD_LOG"
+[ ! -f "$CASE_DIR/state/no-answer" ] || exit 7
 case "$method $path" in
   "POST /tasks")
     if [ -f "$CASE_DIR/state/register-fails" ]; then echo '{"error":"workspace bws is not in the registry"}'; exit 22; fi
@@ -199,12 +210,13 @@ case "$method $path" in
     case "$(at_poll "$CASE_DIR/state/status/$id" landed)" in
       landed) echo '[{"kind":"task_registered"},{"kind":"local_merge_executed"}]' ;;
       held) echo '[{"kind":"landing_declined"}]' ;;
+      nothing) echo '[{"kind":"nothing_to_land"}]' ;;
       *) echo '[{"kind":"task_registered"}]' ;;
     esac ;;
   "GET /tasks/"*)
     id="${path#/tasks/}"
     status="$(at_poll "$CASE_DIR/state/status/$id" landed)"
-    case "$status" in landed | held) status=done ;; esac
+    case "$status" in landed | held | nothing) status=done ;; esac
     echo "{\"id\":\"$id\",\"status\":\"$status\",\"type\":\"$(at_poll "$CASE_DIR/state/type/$id" work)\"}" ;;
   "GET /tasks") at_poll "$CASE_DIR/state/board" '[{"id":"root1","type":"work","status":"done","title":"Fix it"},{"id":"q1","type":"question","status":"todo","title":"land completed task: Fix it"}]' ;;
   "GET /settings/meta-review/status")
@@ -235,6 +247,24 @@ echo "$*" >> "$CASE_DIR/sleeps"
 STUB
 
   printf '#!/bin/bash\n' > "$STUB_DIR/sync"
+  cat > "$STUB_DIR/systemctl" << 'STUB'
+#!/bin/bash
+# --user is-active | reset-failed UNIT, in the VM
+case "$2" in
+  is-active) state="$(cat "$CASE_DIR/state/unit" 2> /dev/null || echo inactive)"; echo "$state"; [ "$state" = active ] || exit 3 ;;
+  reset-failed) echo inactive > "$CASE_DIR/state/unit" ;;
+esac
+STUB
+  mkdir -p "$CASE_DIR/vmbin"
+  cat > "$CASE_DIR/vmbin/node" << 'STUB'
+#!/bin/bash
+echo "output of $*"
+for check in "$CASE_DIR"/state/test-exit/*; do
+  if [ -f "$check" ] && [[ "$*" == *"$(basename "$check")"* ]]; then exit "$(cat "$check")"; fi
+done
+exit "$TEST_EXIT"
+STUB
+  chmod +x "$CASE_DIR/vmbin/node"
 
   # Tripwires: the harness drives these only inside the VM, never on the Mac.
   for tool in git npm node npx brew timeout; do
@@ -336,6 +366,7 @@ steps() {
     -e 's/^curl GET [^ ]* \/tasks\/([^/ ]*)\/events.*/events \1/' \
     -e 's/^curl GET [^ ]* \/tasks\/([^/ ]*) *$/status \1/' \
     -e 's/^curl GET [^ ]* \/tasks *$/board-tasks/' \
+    -e 's/^vm\([^)]*\) .*\/bench\/check\/.*git clone .*/clone/' \
     -e 's/^vm\([^)]*\) .*export EXERCISE_DIR.*/expected-test/' \
     -e 's/^curl GET [^ ]* \/settings\/execution.*/read-table/' \
     -e 's/^limactl copy .* tidepool-bench:bench\/input.json$/copy-input/' \
@@ -374,8 +405,9 @@ input_json() { jq -c "${1:-.}" "$CASE_DIR/bench/input.json"; }
 reset_case
 printf 'interview\n' > "$CASE_DIR/state/type/root1"
 printf 'todo\ndone\n' > "$CASE_DIR/state/status/root1"
-# An earlier run today under the same label left a session file the new record does not name
-mkdir -p "$CASE_DIR/results/$(date +%Y-%m-%d)-run/sessions" && touch "$CASE_DIR/results/$(date +%Y-%m-%d)-run/sessions/stale.md"
+# An earlier run today under the same label left a session file and a test output the new record does not have
+mkdir -p "$CASE_DIR/results/$(date +%Y-%m-%d)-run/sessions" "$CASE_DIR/results/$(date +%Y-%m-%d)-run/tests"
+touch "$CASE_DIR/results/$(date +%Y-%m-%d)-run/sessions/stale.md" "$CASE_DIR/results/$(date +%Y-%m-%d)-run/tests/stale.txt"
 run_harness
 check "new run: exits 0" "0" "$rc"
 check "new run: runs the whole sequence in order (CLI pins after the checkout move, the exercises in declared order, the next registered only after the previous settled)" "gate-vm-status
@@ -396,6 +428,7 @@ registry-seed
 workspace b-work
 registry-workspaces
 save-state
+board-stopped?
 linger
 token
 board-start
@@ -417,6 +450,7 @@ current-root root2
 status root2
 events root2
 current-root root2
+clone
 expected-test
 read-table
 read-steps
@@ -452,10 +486,10 @@ check "new run: the extraction gets the configuration, the root ids and test exi
   '{"config":{"tidepool_commit":"tidepoolsha","cli_pins":{"claude":"2.1.289","codex":"0.147.0"},"table_rows":[{"provider":"anthropic","tier":"standard","model":"claude-opus-5-5","effort":"high","price_in":5,"price_out":25}],"registry_commit":"template@tidepoolsha"},"exercises":[{"dir":"exercises/a-interview","task_id":"root1","test_exit":null},{"dir":"exercises/b-work","task_id":"root2","test_exit":0}],"human_steps":[]}' \
   "$(input_json)"
 check "new run: nothing deletes the run's state after the extraction" "" \
-  "$(sed -n '/extract.ts run/,$p' <<< "$log" | grep -E 'rm -rf|reset-failed' || true)"
+  "$(sed -n '/extract.ts run/,$p' <<< "$log" | grep 'rm -rf' || true)"
 check "new run: the record lands in results/<date>-<label> and its path is printed" "1" \
   "$(grep -c "Run record: $CASE_DIR/results/$(date +%Y-%m-%d)-run" <<< "$output")"
-check "new run: the whole results directory reaches the host, session files included and the last same-label run's gone" "./record.json ./sessions/root1.1.md ./summary.md" \
+check "new run: the whole results directory reaches the host, session files included and the last same-label run's gone" "./record.json ./sessions/root1.1.md ./summary.md ./tests/b-work.txt" \
   "$(cd "$CASE_DIR/results/$(date +%Y-%m-%d)-run" && find . -type f | sort | xargs)"
 check "new run: prints where to open the WebUI" "1" "$(grep -c 'http://127.0.0.1:4700/auth?token=TKN' <<< "$output")"
 
@@ -583,7 +617,7 @@ check "failing register: exits non-zero" "1" "$((rc != 0))"
 check "failing register: the board is still paused and stopped" "pause
 board-stop" "$(steps | tail -2)"
 check "failing register: nothing deletes the state once the board is up" "" \
-  "$(sed -n '/systemd-run/,$p' <<< "$log" | grep -E 'rm -rf|reset-failed' || true)"
+  "$(sed -n '/systemd-run/,$p' <<< "$log" | grep 'rm -rf' || true)"
 
 # An Interview that targets openai needs the Codex login, checked before anything is reset.
 reset_case
@@ -696,13 +730,56 @@ mkdir "$CASE_DIR/state/test-exit" && echo 1 > "$CASE_DIR/state/test-exit/rule-b.
 run_harness
 check "named checks: every one runs, and the record gets each exit by name" '0 3 {"feature":0,"A":0,"B":1}' \
   "$rc $(grep -c 'export EXERCISE_DIR' <<< "$log") $(input_json '.exercises[0].test_exit')"
+check "named checks: each one's output is in the record, and on the terminal" "output of rule-b.cjs 1 b-work.A.txt b-work.B.txt b-work.feature.txt" \
+  "$(cat "$CASE_DIR/results/$(date +%Y-%m-%d)-run/tests/b-work.B.txt") $(grep -c '^output of rule-b.cjs$' <<< "$output") $(ls "$CASE_DIR/results/$(date +%Y-%m-%d)-run/tests" | xargs)"
 
-# --- a control run -----------------------------------------------------------------
+# A clone or a connection that fails says nothing about the answer: the run stops instead of recording a failed test.
+for failure in clone-fails ssh-fails; do
+  reset_case
+  sequence '{"exercise": "b-work"}'
+  touch "$CASE_DIR/state/$failure"
+  run_harness
+  check "$failure at an expected-answer test: the run stops, records nothing and stops the board" "1 0 board-stop" \
+    "$((rc != 0)) $(steps | grep -c '^extract$') $(steps | tail -1)"
+done
+
+# --- the board's unit ---------------------------------------------------------------
+
+# A board that is up, or still going down, is refused and left alone; a failed unit's name is freed first.
+for unit in active deactivating; do
+  reset_case
+  echo "$unit" > "$CASE_DIR/state/unit"
+  run_harness
+  check "unit $unit: refused before the start, and not stopped" "1 1 0 0" \
+    "$((rc != 0)) $(grep -c 'systemctl --user stop tidepool-bench$' <<< "$output") $(steps | grep -c '^board-start$') $(steps | grep -c '^board-stop$')"
+done
+for unit in failed inactive; do
+  reset_case
+  echo "$unit" > "$CASE_DIR/state/unit"
+  run_harness
+  check "unit $unit: the run goes on" "0 1" "$rc $(steps | grep -c '^board-start$')"
+done
+
+# A start that fails half way leaves no board behind.
+for failure in no-answer token-fails; do
+  reset_case
+  touch "$CASE_DIR/state/$failure"
+  run_harness
+  check "$failure while the board starts: it is stopped again" "1 board-stop 0" "$((rc != 0)) $(steps | tail -1) $(grep -c 'unbound' <<< "$output" || true)"
+done
+
+# --serve leaves the board up.
+reset_case
+ARGS="--serve"
+run_harness
+check "--serve: starts the board and leaves it running" "0 active 0" "$rc $(cat "$CASE_DIR/state/unit") $(steps | grep -c '^board-stop$')"
+
+# --- a split: the last exercise with the memory and without it -----------------------------------------------------------------
 # One exercise and the first memory meta-review teach the board; the last exercise is then repeated from a snapshot of
 # the board, with its memory and with all of it invalidated. The memory holds an approved entry, a candidate and one
 # the run had already invalidated.
 
-control_case() {
+split_case() {
   reset_case
   echo '{"control_run": true, "items": [{"exercise": "b-work"}, {"human": "first_meta_review", "subject": "memory"}, {"exercise": "c-work"}]}' > "$CASE_DIR/run.json"
   echo '{"root":"mr1","settled":true}' > "$CASE_DIR/state/first-meta-review"
@@ -718,12 +795,12 @@ live_memory() { jq -c '[.entries[] | select(.invalidation_reason == null) | .id]
 records() { (cd "$CASE_DIR/results" 2> /dev/null && ls | sed "s/^$(date +%Y-%m-%d)-//" | xargs); }
 last_registered() { jq -r 'select(.title == "Fix more") | .id' "$CASE_DIR/$1/home/registered.jsonl" | xargs; }
 
-control_case
+split_case
 mkdir -p "$CASE_DIR/bench/home/codex" "$CASE_DIR/$SPLIT/kept/with-memory-9"
 echo login > "$CASE_DIR/bench/home/codex/auth.json"
 run_harness
-check "control run: exits 0" "0" "$rc"
-check "control run: the last exercise is registered only after the snapshot, and each repetition restores it, clears the memory on its side, runs, extracts and is kept" "position
+check "split: exits 0" "0" "$rc"
+check "split: the last exercise is registered only after the snapshot, and each repetition restores it, clears the memory on its side, runs, extracts and is kept" "position
 register Fix it
 current-root root1
 status root1
@@ -738,9 +815,10 @@ pause
 board-stop
 board-stopped?
 copy-state snapshot
-board-stopped?
 read-current
+board-stopped?
 restore
+board-stopped?
 linger
 token
 board-start
@@ -757,6 +835,11 @@ current-root root2
 status root2
 events root2
 current-root root2
+status root2
+events root2
+clone
+expected-test
+clone
 expected-test
 read-table
 read-steps
@@ -767,9 +850,10 @@ pause
 board-stop
 board-stopped?
 copy-state kept/with-memory-1
-board-stopped?
 read-current
+board-stopped?
 restore
+board-stopped?
 linger
 token
 board-start
@@ -790,6 +874,11 @@ current-root root3
 status root3
 events root3
 current-root root3
+status root3
+events root3
+clone
+expected-test
+clone
 expected-test
 read-table
 read-steps
@@ -800,25 +889,25 @@ pause
 board-stop
 board-stopped?
 copy-state kept/without-memory-1" "$(steps | sed -n '/^position$/,$p')"
-check "control run: one record per repetition, each with the earlier exercise and its own last one" \
+check "split: one record per repetition, each with the earlier exercise and its own last one" \
   'run-with-memory-1 run-without-memory-1 ["root1","root2"] ["root1","root3"]' \
   "$(records) $(for side in with without; do jq -c '[.exercises[].task_id]' "$CASE_DIR/results/$(date +%Y-%m-%d)-run-$side-memory-1/record.json"; done | xargs -0 | tr '\n' ' ' | sed 's/ *$//')"
-check "control run: the snapshot holds the memory and not the last exercise" "[1,2] " "$(live_memory $SPLIT/snapshot) $(last_registered $SPLIT/snapshot)"
-check "control run: only the control side ran without memory" "[1,2] []" \
+check "split: the snapshot holds the memory and not the last exercise" "[1,2] " "$(live_memory $SPLIT/snapshot) $(last_registered $SPLIT/snapshot)"
+check "split: only the control run ran without memory" "[1,2] []" \
   "$(live_memory $SPLIT/kept/with-memory-1) $(live_memory $SPLIT/kept/without-memory-1)"
-check "control run: each kept state is its own repetition's" "root2 root3" \
+check "split: each kept state is its own repetition's" "root2 root3" \
   "$(last_registered $SPLIT/kept/with-memory-1) $(last_registered $SPLIT/kept/without-memory-1)"
-check "control run: a new run removes the last one's kept states" "with-memory-1 without-memory-1" "$(ls "$CASE_DIR/$SPLIT/kept" | xargs)"
-check "control run: no copy ever holds the Codex login, and the live one stays" "login " \
+check "split: a new run removes the last one's kept states" "with-memory-1 without-memory-1" "$(ls "$CASE_DIR/$SPLIT/kept" | xargs)"
+check "split: no copy ever holds the Codex login, and the live one stays" "login " \
   "$(cat "$CASE_DIR/bench/home/codex/auth.json") $(find "$CASE_DIR/$SPLIT" -name 'codex*' -o -name auth.json)"
-check "control run: the snapshot holds the workspaces, the registry's origin and the human steps" "home human-steps.jsonl registry.git workspaces" \
+check "split: the snapshot holds the workspaces, the registry's origin and the human steps" "home human-steps.jsonl registry.git workspaces" \
   "$(ls "$CASE_DIR/$SPLIT/snapshot" | xargs)"
 
 # The same run resumed: nothing is missing, then a higher number adds the missing repetitions from the same snapshot.
 ARGS=""
 : > "$CMD_LOG"
 run_harness
-check "finished control run resumed: keeps its number of repetitions and starts no board" "0 0" "$rc $(steps | grep -c '^board-start$')"
+check "finished split resumed: keeps its number of repetitions and starts no board" "0 0" "$rc $(steps | grep -c '^board-start$')"
 touch "$CASE_DIR/bench/home/board.sqlite-wal" "$CASE_DIR/bench/workspaces/leftover"
 ARGS="--repetitions 2"
 : > "$CMD_LOG"
@@ -830,7 +919,7 @@ check "raised repetitions: a restore leaves nothing of the last state behind" ""
   "$(ls "$CASE_DIR/$SPLIT/kept/with-memory-2/home/board.sqlite-wal" "$CASE_DIR/$SPLIT/kept/with-memory-2/workspaces/leftover" 2> /dev/null)"
 
 # Without the option each side runs three times, taking turns.
-control_case
+split_case
 ARGS="--new"
 run_harness
 check "default repetitions: three of each side, taking turns" \
@@ -838,7 +927,7 @@ check "default repetitions: three of each side, taking turns" \
   "$(steps | sed -n 's/^copy-state kept\///p' | xargs)"
 
 # A repetition that stops before its record reached the Mac is not done: the resume goes on with it where it stopped.
-control_case
+split_case
 touch "$CASE_DIR/state/extract-fails"
 run_harness
 check "interrupted repetition: the run fails, and nothing is kept as done" "1 " "$((rc != 0)) $(ls "$CASE_DIR/$SPLIT/kept" 2> /dev/null)"
@@ -851,35 +940,66 @@ check "interrupted repetition: the resume goes on with it, neither restoring nor
   "$rc $(steps | grep '^current ' | xargs) $(last_registered $SPLIT/kept/with-memory-1) $(last_registered $SPLIT/kept/without-memory-1)"
 
 # A board that outlives its stop is never copied, and a resume then takes the snapshot before the last exercise.
-control_case
-touch "$CASE_DIR/state/board-up"
+split_case
+echo active > "$CASE_DIR/state/after-stop"
 run_harness
 check "board still up: fails without a snapshot" "1 0" "$((rc != 0)) $(steps | grep -c '^copy-state')"
-rm "$CASE_DIR/state/board-up"
+rm "$CASE_DIR/state/after-stop" "$CASE_DIR/state/unit"
 ARGS=""
 : > "$CMD_LOG"
 run_harness
 check "resume before the snapshot: the last exercise still waits for it" "0 0 1" \
   "$rc $(steps_before '^copy-state snapshot$' | grep -c '^register') $(steps | grep -c '^copy-state snapshot$')"
 
-# The control side never runs with memory left, whether the board refuses an invalidation or ignores it.
+# The control run never starts with memory left, whether the board refuses an invalidation or ignores it.
 for failure in ignore refuse; do
-  control_case
+  split_case
   echo "$failure" > "$CASE_DIR/state/invalidate"
   run_harness
-  check "invalidation $failure: the run fails before the control side registers anything" "1 run-with-memory-1 1" \
+  check "invalidation $failure: the run fails before the control run registers anything" "1 run-with-memory-1 1" \
     "$((rc != 0)) $(records) $(steps | grep -c '^register Fix more$')"
 done
 
-# Nothing learnt means both sides would be the same: stop before spending any repetition.
-control_case
-echo '{"entries":[]}' > "$CASE_DIR/state/home/memory.json"
+# Nothing that reaches the last worker means both sides would be the same: stop before spending any repetition. A
+# candidate does not reach it, and a definition alone teaches nothing.
+for entries in '' '{"id":1,"kind":"behavior","state":"candidate","invalidation_reason":null},{"id":2,"kind":"definition","state":"approved","invalidation_reason":null},{"id":3,"kind":"knowledge","state":"approved","invalidation_reason":"environment"}'; do
+  split_case
+  echo "{\"entries\":[$entries]}" > "$CASE_DIR/state/home/memory.json"
+  run_harness
+  check "no approved memory (${#entries}): fails before the snapshot and says so" "1 1 0" \
+    "$((rc != 0)) $(grep -c 'no approved' <<< "$output") $(steps | grep -c '^copy-state')"
+done
+
+# Work the human cancelled or held never reached main, so its tests would read the seed: the repetition is discarded.
+for status in held cancelled; do
+  split_case
+  echo "$status" > "$CASE_DIR/state/status/root2"
+  run_harness
+  check "last exercise $status: the repetition is neither recorded nor kept, and the run says so" "1 1   root2" \
+    "$((rc != 0)) $(grep -c 'with-memory-1 is discarded' <<< "$output") $(records) $(ls "$CASE_DIR/$SPLIT/kept") $(last_registered bench)"
+  ARGS=""
+  : > "$CMD_LOG"
+  run_harness
+  check "last exercise $status: the resume starts it again from the snapshot" "0 root3" "$rc $(last_registered $SPLIT/kept/with-memory-1)"
+done
+split_case
+echo nothing > "$CASE_DIR/state/status/root2"
 run_harness
-check "no memory to compare: fails before the snapshot and says so" "1 1 0" \
-  "$((rc != 0)) $(grep -c 'no memory' <<< "$output") $(steps | grep -c '^copy-state')"
+check "last exercise with nothing to land: a result like any other" "0 run-with-memory-1 run-without-memory-1" "$rc $(records)"
+
+# Two runs under one label would mix their repetitions, on whatever day the first one ran.
+split_case
+ARGS="$ARGS --label week-1"
+mkdir -p "$CASE_DIR/results/2026-01-02-week-1-without-memory-3"
+run_harness
+check "a split under a label that has repetitions: refused before any call" "1 1 " "$((rc != 0)) $(grep -c 'week-1' <<< "$output") $(steps)"
+split_case
+mkdir -p "$CASE_DIR/results/2026-01-02-other-run-with-memory-1"
+run_harness
+check "a split next to another label's repetitions: goes on" "0" "$rc"
 
 for given in 0 x 1.5; do
-  control_case
+  split_case
   ARGS="--new --repetitions $given"
   run_harness
   check "--repetitions $given: refused before any call" "1 " "$((rc != 0)) $(steps)"
@@ -912,6 +1032,7 @@ read-state
 copy-back
 claude-login
 git-identity
+board-stopped?
 linger
 token
 board-start
@@ -933,6 +1054,9 @@ current-root root1
 status root1
 events root1
 current-root root1
+clone
+expected-test
+clone
 expected-test
 read-table
 read-steps
@@ -943,7 +1067,7 @@ pause
 board-stop" "$(steps)"
 check "resume: neither the done step nor the started meta-review is prompted again" "0" \
   "$(grep -cE 'Object to it|Start first' <<< "$output" || true)"
-check "resume: nothing is deleted" "" "$(grep -E 'rm -rf|reset-failed' <<< "$log" || true)"
+check "resume: nothing is deleted" "" "$(grep 'rm -rf' <<< "$log" || true)"
 check "resume: the extraction gets the run's own configuration and every exercise and human step" \
   '{"commit":"oldsha","tasks":["root7","root1"],"steps":[1,2]}' \
   "$(input_json '{commit: .config.tidepool_commit, tasks: [.exercises[].task_id], steps: [.human_steps[].item]}')"

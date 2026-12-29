@@ -22,8 +22,9 @@ On the Mac, from this checkout:
 bash docs/experiments/benchmark/run.sh --new --label <label>
 ```
 
-`--new` starts a new run and deletes the last run's state in the VM. Without it the harness never deletes anything:
-it resumes the run the VM holds, or stops and asks for `--new` if there is none.
+`--new` starts a new run and deletes the last run's state in the VM. Without it the harness resumes the run the VM
+holds, or stops and asks for `--new` if there is none. A resume deletes nothing the run has finished: only the
+[split](#control-run) of a sequence resets the board between its repetitions, after it kept the state.
 
 | Option | Default | |
 |---|---|---|
@@ -32,7 +33,7 @@ it resumes the run the VM holds, or stops and asks for `--new` if there is none.
 | `--registry URL#REF` | the template seed | A registry to measure instead of the template (`init-registry`). |
 | `--rows FILE` | none | A JSON array of table rows to add, in the table's own spelling. |
 | `--label LABEL` | `run` | The name of the record's directory. |
-| `--repetitions N` | 3 | Only for a sequence with a [control run](#control-run): how many times each side runs the last exercise. |
+| `--repetitions N` | 3 | Only for a sequence with a [control run](#control-run): how many times the last exercise runs on each side. |
 
 Except `--repetitions`, these options apply only with `--new`. A resume runs with the configuration its run started with.
 
@@ -97,10 +98,11 @@ from the first unprocessed item. Human steps you finished are not asked again.
 ### Control run
 
 A sequence that declares `control_run` measures what the board's memory changed (ADR 0548 決定3). Its earlier items
-teach the board, and only the last exercise is repeated, with that memory and without it:
+teach the board. Then the run splits: the last exercise is repeated with that memory, and without it. The side without
+the memory is the control run.
 
 ```bash
-bash docs/experiments/benchmark/run.sh --new --sequence docs/experiments/benchmark/gate-memory.json --repetitions 1
+bash docs/experiments/benchmark/run.sh --new --sequence docs/experiments/benchmark/gate-memory.json --label early --repetitions 1
 ```
 
 The harness runs every item but the last. It waits until no task on the board is left unsettled, stops the board and
@@ -108,16 +110,19 @@ takes a snapshot of its state. Then it repeats the last exercise `N` times on ea
 (`with-memory-1`, `without-memory-1`, `with-memory-2`, …). Each repetition:
 
 1. deletes the last repetition's state, restores the snapshot and starts the board, still paused
-2. on the `without-memory` side, invalidates every memory entry through the board's own operation: candidates and
-   definitions too, in every workspace and board-wide. If any is left in force, the run fails.
+2. for the control run, invalidates every memory entry through the board's own operation: candidates and
+   definitions too, in every workspace and board-wide. If any is left, the harness fails.
 3. runs the last exercise and its tests, and copies its record to the Mac
 4. stops the board and keeps its final state in the VM
 
 - **Your part:** the harness prints a new WebUI URL for every repetition, because each one starts the board again.
-  Follow the last exercise's README each time.
+  Follow the last exercise's README each time. If you hold or cancel the last exercise, nothing of it lands and its
+  tests would say nothing about the memory: the harness discards that repetition and stops, and a resume repeats it.
 - **Hold the exercises that teach.** Answer their land questions with **hold**. A landed repair would teach the next
   worker through `git log`, with or without the memory. The tests of a held exercise run against a `main` without its
   work, so its row says `handled: no` in every record. That is expected.
+- **Label:** give each run its own. The harness refuses a new run under a label that already has repetitions in
+  `results/`, whatever their date.
 - **Records:** one per repetition, in `results/<date>-<label>-<side>-<n>/`. Each has the rows of the earlier exercises
   too. Compare the last exercise's row between the sides: the difference in whether it passes is the effect of the
   memory.
@@ -128,8 +133,13 @@ takes a snapshot of its state. Then it repeats the last exercise `N` times on ea
   where it stopped, then runs the ones that are missing. `N` counts all of a side's repetitions. A resume keeps the
   run's `N`, and a higher `--repetitions` adds more from the same snapshot.
 
-If no memory is in force before the last exercise, the run fails before the snapshot, because both sides would be the
-same. If the harness says the board is still running, stop it with the command it prints and resume.
+- **Meta-review period:** `gate-memory.json` sets `period_days` to 3650, so that no periodic meta-review starts during
+  the split. At the default of 7 days one could, and only in a control run: the harness's invalidations are changes to
+  the store, which the memory meta-review takes as its material.
+
+If the board has no approved memory entry other than definitions before the last exercise, the harness fails before the
+snapshot, because both sides would be the same: the last worker does not get candidates. If the harness says the board
+is still running, stop it with the command it prints and run the harness again.
 
 ## Sequence
 
@@ -150,7 +160,7 @@ same. If the harness says the board is still running, stop it with the command i
 - `human: first_meta_review` takes a `subject`, `memory` or `routing`.
 - `human: step` takes free-text `instructions`.
 - `period_days` (optional) is the meta-review period, set on the board before the first exercise is registered.
-- `control_run: true` (optional) repeats the last item with the board's memory and without it
+- `control_run: true` (optional) splits the last item into repetitions with the board's memory and without it
   ([Control run](#control-run)). The last item must be a task exercise.
 
 `gate-memory.json` is the short sequence for one objection-to-memory loop (#5564): two exercises that teach a rule
@@ -172,7 +182,8 @@ it starts.
   descendants, Interview examinees, the landing questions naming the tree, and the trees of Interview roots a
   retry replaced) minus the sessions that learn from the record: RCA reviews, `memory_repair` and `routing_repair`.
   A work repair child stays on the row. The replaced roots add to the cost only: wall time, settlement and
-  questions read the current root's tree. Below the table, one line per session of an exercise says which memory
+  questions read the current root's tree. Below the table, one line per failed
+  expected-answer test names the file with its output. Then one line per session of an exercise says which memory
   entries the board injected and which the worker read. An injection carries titles and paths, and the one line
   of a definition; the text of any other entry reaches a worker only by reading it. `injected none` is a session whose injection had no entries, `injection not
   recorded` one without the board's record of it. Then one line each sums the run-level spend by Provider or
@@ -197,6 +208,10 @@ it starts.
   the worker saw, so a response cut to the response budget ends with the board's `[tidepool: response cut to …]`
   marker. An error result is marked `(error)`. Other tools (Bash, Read, …) are not shown. A session whose prompt or
   transcript was not recorded says so in one line. The worker's stderr is never read.
+- `tests/<exercise>.txt`, or `tests/<exercise>.<check>.txt` for a named check, is the output of each expected-answer
+  test. A failed rule A check whose message starts with `inconclusive:` found no changed function to judge: read the
+  diff by hand. A test that could not run, because its clone or the connection to the VM failed, stops the harness and
+  is not recorded. A resume runs the tests again.
 - To follow an exercise down, read its row in `summary.md`, then its session rows in `record.json`, then the
   session files those rows name.
 - Compare two records only when their `config` blocks differ in the axis you mean to compare.

@@ -659,11 +659,15 @@ it("名前つきの検査は全部通ったときだけ対処でき、どれで�
   const partly = run({ feature: 0, A: 1, B: 1 });
   expect(partly.record.exercises[0]).toMatchObject({ handled: false, test_exit: { feature: 0, A: 1, B: 1 } });
   expect(partly.markdown).toContain("| work | work | no (A, B failed) | todo |");
+  // 落ちた検査ごとに、harness が残した出力の置き場
+  expect(partly.markdown).toContain("- failed test in work, A: tests/work.A.txt\n- failed test in work, B: tests/work.B.txt\n");
 
   const all = run({ feature: 0, A: 0, B: 0 });
   expect(all.record.exercises[0]).toMatchObject({ handled: true });
   expect(all.markdown).toContain("| work | work | yes | todo |");
+  expect(all.markdown).not.toContain("failed test");
   expect(run(1).markdown).toContain("| work | work | no | todo |");
+  expect(run(1).markdown).toContain("- failed test in work: tests/work.txt\n");
 });
 
 it("session ごとに、注入された記憶(id・種類・題・path と落とした数)と本文を読んだ記憶が出て、注入の記録が無い session は注入ゼロと分かれる", () => {

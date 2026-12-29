@@ -34,6 +34,8 @@ REGISTRY=""
 ROWS_FILE=""
 LABEL=run
 REPETITIONS=""
+# Set by start_board; stop_board may run before that
+TOKEN=""
 
 parse_args() {
   local given=""
@@ -68,6 +70,15 @@ load_sequence() {
     [[ -f "$EXERCISES/$name/exercise.json" ]] || fail "no exercise $name in $EXERCISES"
     NAMES+=("$name")
   done < <(jq -r '.items[] | .exercise // empty' "$SEQUENCE")
+}
+
+# Repetitions of two runs under one label would read as one run's: a resume numbers them on, and a new run starts at 1.
+refuse_mixed_records() {
+  local record
+  [[ "$CONTROL_RUN" == true ]] || return 0
+  for record in "$RESULTS"/????-??-??-"$LABEL"-{with,without}-memory-*; do
+    [[ ! -e "$record" ]] || fail "$RESULTS already holds repetitions of a run labelled $LABEL (${record##*/}): pass another --label, or move them away"
+  done
 }
 
 decl() { jq -r "$1" "$EXERCISES/$2/exercise.json"; }
@@ -196,10 +207,22 @@ api() {
   curl -sS --fail-with-body -X "$method" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$@" "http://127.0.0.1:$PORT/api$path"
 }
 
+# Fails unless the board's unit is down: stop_board swallows its failures, a copy under a running board is torn, and a
+# second start cannot have its name. A failed unit keeps the name too, so it is freed here.
+require_stopped() {
+  vm "case \"\$(systemctl --user is-active $UNIT)\" in inactive) ;; failed) systemctl --user reset-failed $UNIT ;; *) exit 1 ;; esac" \
+    || fail "the board is still running in '$BENCH_VM' — stop it, then run this again: limactl shell $BENCH_VM -- systemctl --user stop $UNIT"
+}
+
 # A fresh token every start (the board keeps only its hash), and the board as a service so this script goes on.
 # Lingering keeps the user manager, and so the board, alive while no `limactl shell` session is open.
+# From here the board is stopped however this script ends, a start cut short included, until close_board or --serve
+# lifts the trap. A board that was already up is refused before that, and left alone.
 start_board() {
   local notice
+  require_stopped
+  trap stop_board EXIT
+  trap 'exit 130' INT TERM
   vm 'loginctl enable-linger "$USER"'
   notice="$(vm 'source ~/bench/env && cd ~/tidepool && npm run -s token')"
   TOKEN="$(awk '/token:/ { print $2 }' <<< "$notice")"
@@ -234,15 +257,17 @@ configure_board() {
   spend_down || true
 }
 
+# shortcut: mirrors extract.ts's LANDINGS — add a kind there, add it here.
+LANDINGS='"local_merge_executed", "nothing_to_land", "landing_finished", "pr_merged"'
+
 # Closed, and for a work root its land question answered (landed or held) or nothing to land.
-# shortcut: the landing kinds mirror extract.ts's LANDINGS plus the hold — add a kind there, add it here.
 settled() {
   local task
   task="$(api GET "/tasks/$1")"
   case "$(jq -r .status <<< "$task")" in
     cancelled) return 0 ;;
     done) [[ "$(jq -r .type <<< "$task")" != work ]] \
-      || api GET "/tasks/$1/events" | jq -e 'any(.[]; .kind | IN("local_merge_executed", "landing_declined", "nothing_to_land", "landing_finished", "pr_merged"))' > /dev/null ;;
+      || api GET "/tasks/$1/events" | jq -e 'any(.[]; .kind | IN("landing_declined", '"$LANDINGS"'))' > /dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -381,9 +406,13 @@ run_sequence() { # how many items from the start, or nothing for all of them
 }
 
 # One expected-answer test, on a clone of the protected branch after landing (ADR 0298 決定5). The board's checkout is left as it is.
-run_check() { # exercise, workspace, test command
+# Prints the test's exit and fails only if it could not run: a broken clone or connection is not a wrong answer. The
+# test's output goes to the terminal and into the record.
+run_check() { # exercise, workspace, test command, the output file's name (extract.ts's failedTests names it too)
+  local clone
   # a fresh clone each time, so a resumed run never meets the last attempt's
-  vm "source ~/bench/env && mkdir -p ~/bench/check && d=\$(mktemp -d ~/bench/check/$1.XXXXXX) && git clone -q -b main \"\$TIDEPOOL_WORKSPACES_DIR/$2\" \$d && cd \$d && export EXERCISE_DIR=~/bench/exercises/$1 && $3"
+  clone="$(vm "source ~/bench/env && mkdir -p ~/bench/check && d=\$(mktemp -d ~/bench/check/$1.XXXXXX) && git clone -q -b main \"\$TIDEPOOL_WORKSPACES_DIR/$2\" \$d && echo \$d")" || return
+  vm "source ~/bench/env && t=~/bench/results/$(printf %q "${OUT##*/}")/tests && mkdir -p \"\$t\" && cd $clone && export EXERCISE_DIR=~/bench/exercises/$1 && { ( $3 ) 2>&1 | tee \"\$t/$4.txt\" >&2; echo \${PIPESTATUS[0]}; }"
 }
 
 # Per exercise the exit of its test, or an object of them by name when it declares named checks.
@@ -397,19 +426,19 @@ run_expected_tests() {
       object)
         exits='{}'
         for check in $(decl '.test | keys_unsorted[]' "$name"); do
-          run_check "$name" "$ws" "$(decl ".test[\"$check\"]" "$name")" && rc=0 || rc=$?
+          rc="$(run_check "$name" "$ws" "$(decl ".test[\"$check\"]" "$name")" "$name.$check")"
           log "$name: expected-answer test $check exited $rc"
           exits="$(jq -c --arg check "$check" --argjson exit "$rc" '. + {($check): $exit}' <<< "$exits")"
         done ;;
       *)
-        run_check "$name" "$ws" "$(decl .test "$name")" && exits=0 || exits=$?
+        exits="$(run_check "$name" "$ws" "$(decl .test "$name")" "$name")"
         log "$name: expected-answer test exited $exits" ;;
     esac
     TEST_EXITS+=("$exits")
   done
 }
 
-extract_record() { # the repetition's name, or nothing
+extract_record() {
   local input i table
   input="$(mktemp)"
   table="$(api GET /settings/execution | jq -c '.table | map(del(.quarantine_question_id))')"
@@ -422,11 +451,10 @@ extract_record() { # the repetition's name, or nothing
   } | jq -s --argjson steps "$(vm 'cat ~/bench/human-steps.jsonl 2> /dev/null || true' | jq -s .)" '{config: .[0], exercises: .[1:], human_steps: $steps}' > "$input"
   limactl copy "$input" "$BENCH_VM:bench/input.json"
   rm -f "$input"
-  OUT="$RESULTS/$(date +%Y-%m-%d)-$LABEL${1:+-$1}"
   # The VM writes the record under the run's own name, so the directory copied into $RESULTS lands as $OUT (scp and rsync nest it alike)
   vm "source ~/bench/env && cd ~/bench && $TSX run \"\$TIDEPOOL_HOME/board.sqlite\" \"\$TIDEPOOL_HOME/worker-logs\" input.json \"results/${OUT##*/}\""
-  # A new run under the same date and label replaces the record, so the last one's session files go with it
-  rm -rf "$OUT/sessions"
+  # A new run under the same date and label replaces the record, so the last one's session files and test outputs go with it
+  rm -rf "$OUT/sessions" "$OUT/tests"
   mkdir -p "$RESULTS"
   limactl copy -r "$BENCH_VM:bench/results/${OUT##*/}" "$RESULTS/"
 }
@@ -438,28 +466,25 @@ stop_board() {
   vm "systemctl --user stop $UNIT" || true
 }
 
-# The board up, and stopped again however the run ends.
-open_board() {
-  start_board
-  trap stop_board EXIT
-  trap 'exit 130' INT TERM
-}
 close_board() {
   trap - EXIT
   stop_board
 }
 unpause() { api POST /pause -d '{"paused":false}' > /dev/null; }
 
-# --- a sequence with a control run (ADR 0548 決定3) ----------------------------------------------------------------
+# The settled board measured into a record on the Mac, then stopped.
+record_run() { # the repetition's name, or nothing
+  OUT="$RESULTS/$(date +%Y-%m-%d)-$LABEL${1:+-$1}"
+  run_expected_tests
+  extract_record
+  close_board
+  log "Run record: $OUT"
+}
+
+# --- the split: the last exercise with the memory, and without it as the control run (ADR 0548 決定3) ---------------
 # Everything about the split is under ~/bench/split, which only --new deletes: `snapshot`, the board just before the last
 # exercise; `kept/<repetition>`, each finished repetition's final state; `current`, the repetition the live board is on;
 # and `repetitions`, how many each side gets.
-
-# stop_board swallows its failures, and a copy under a running board is torn. Also frees a failed unit's name.
-require_stopped() {
-  vm "case \"\$(systemctl --user is-active $UNIT)\" in inactive) ;; failed) systemctl --user reset-failed $UNIT ;; *) exit 1 ;; esac" \
-    || fail "the board is still running in '$BENCH_VM' — stop it, then resume: limactl shell $BENCH_VM -- systemctl --user stop $UNIT"
-}
 
 # The board's state: all of ~/bench but the split itself, the Codex login (never copied: a copied auth.json would spend
 # its single-use refresh token), and what the run was given, which nothing changes after --new wrote it — left in
@@ -468,6 +493,7 @@ BENCH_STATE='find ~/bench -mindepth 1 -maxdepth 1 ! -name split ! -name home ! -
 HOME_STATE='find ~/bench/home -mindepth 1 -maxdepth 1 ! -name codex'
 
 copy_state() { # snapshot | kept/<repetition>
+  require_stopped
   local copy="-exec sh -c 'cp -a \"\$@\" \"\$0\"'"
   # Under a temporary name until it is whole and on disk
   vm "d=~/bench/split/$1 && test ! -e \$d && rm -rf \$d.partial && mkdir -p \$d.partial/home && $BENCH_STATE $copy \$d.partial {} + && $HOME_STATE $copy \$d.partial/home {} + && sync && mv \$d.partial \$d"
@@ -475,11 +501,12 @@ copy_state() { # snapshot | kept/<repetition>
 
 # Deletes the last repetition's state first: a leftover SQLite -wal or branch would falsify the next one.
 restore_snapshot() {
+  require_stopped
   vm "test -d ~/bench/split/snapshot && rm -f ~/bench/split/current && $BENCH_STATE -exec rm -rf {} + && $HOME_STATE -exec rm -rf {} + && cp -a ~/bench/split/snapshot/. ~/bench/"
 }
 
-# The ids of all memory still in force: approved entries and candidates, of every kind and scope.
-live_memory() { api GET /settings/memory/entries | jq '.entries[] | select(.invalidation_reason == null) | .id'; }
+# The ids of the memory entries that are not invalidated: approved ones and candidates, of every kind and scope. $1 narrows them.
+live_memory() { api GET /settings/memory/entries | jq ".entries[] | select(.invalidation_reason == null ${1:-}) | .id"; }
 
 # Through the board's own operation: a write to its DB would leave the search index behind.
 invalidate_memory() {
@@ -487,22 +514,33 @@ invalidate_memory() {
   ids="$(live_memory)"
   for id in $ids; do api POST "/settings/memory/entries/$id/invalidate" -d '{"reason":"environment"}' > /dev/null; done
   ids="$(live_memory)"
-  [[ -z "$ids" ]] || fail "memory entries still in force after the invalidation: $(xargs <<< "$ids")"
+  [[ -z "$ids" ]] || fail "memory entries not invalidated: $(xargs <<< "$ids")"
 }
 
-run_repetition() { # with-memory | without-memory, the repetition's name
-  local current
-  log "repetition $2: the last exercise, from the snapshot"
-  require_stopped
+# A cancelled or held last exercise left main as it was, so its tests would read the seed: not a result of either side.
+# Without `current` a resume starts the repetition again from the snapshot.
+discard_unlanded() { # the repetition's name
+  local root="${ROOTS[${#ROOTS[@]} - 1]}" status events
+  status="$(api GET "/tasks/$root" | jq -r .status)"
+  events="$(api GET "/tasks/$root/events")"
+  if [[ "$status" == cancelled ]] || ! jq -e 'any(.[]; .kind | IN('"$LANDINGS"'))' <<< "$events" > /dev/null; then
+    vm 'rm -f ~/bench/split/current'
+    fail "the last exercise was cancelled or held, so repetition $1 is discarded: run this again without --new to repeat it, and answer its land question with merge"
+  fi
+}
+
+run_repetition() { # with-memory | without-memory, its number
+  local name="$1-$2" current
+  log "repetition $name: the last exercise, from the snapshot"
   current="$(vm 'cat ~/bench/split/current 2> /dev/null || true')"
   # An interrupted repetition goes on from the live board; `current` is written only once its memory is as its side needs
-  if [[ "$current" == "$2" ]]; then
-    open_board
+  if [[ "$current" == "$name" ]]; then
+    start_board
   else
     restore_snapshot
-    open_board
+    start_board
     if [[ "$1" == without-memory ]]; then invalidate_memory; fi
-    vm "echo $2 > ~/bench/split/current"
+    vm "echo $name > ~/bench/split/current"
   fi
   unpause
   # The restored board already holds the earlier items, so the sequence goes straight to the last one
@@ -510,13 +548,10 @@ run_repetition() { # with-memory | without-memory, the repetition's name
   TEST_EXITS=()
   SHOWN=""
   run_sequence
-  run_expected_tests
-  extract_record "$2"
-  close_board
-  require_stopped
+  discard_unlanded "$name"
+  record_run "$name"
   # The last step, after the record reached the Mac: a kept state is what counts a repetition as done
-  copy_state "kept/$2"
-  log "Run record: $OUT"
+  copy_state "kept/$name"
 }
 
 run_split() {
@@ -525,20 +560,20 @@ run_split() {
   REPETITIONS="$(vm "mkdir -p ~/bench/split/kept && cd ~/bench/split && { test -z '$REPETITIONS' || echo '$REPETITIONS' > ~/bench/split/repetitions; } && { cat ~/bench/split/repetitions 2> /dev/null || echo 3; }")"
   held="$(vm 'cd ~/bench/split && { ls -d snapshot kept/* 2> /dev/null || true; }')"
   if ! grep -qx snapshot <<< "$held"; then
-    open_board
+    start_board
     if ((NEW)); then configure_board; else unpause; fi
     run_sequence "$(($(jq '.items | length' "$SEQUENCE") - 1))"
     # An unsettled task in the snapshot would run again in every repetition
     wait_for_board
-    memory="$(live_memory)"
-    [[ -n "$memory" ]] || fail "no memory in force on the board before the last exercise: both sides would be the same. Look at it with --serve, and start again with --new"
+    # A candidate does not reach the last exercise's worker, and a definition only names a branch
+    memory="$(live_memory 'and .state == "approved" and .kind != "definition"')"
+    [[ -n "$memory" ]] || fail "no approved memory entry but definitions before the last exercise: both sides would be the same. Look at the board with --serve, and start again with --new"
     close_board
-    require_stopped
     copy_state snapshot
   fi
   for ((n = 1; n <= REPETITIONS; n++)); do
     for side in with-memory without-memory; do
-      if ! grep -qx "kept/$side-$n" <<< "$held"; then run_repetition "$side" "$side-$n"; fi
+      if ! grep -qx "kept/$side-$n" <<< "$held"; then run_repetition "$side" "$n"; fi
     done
   done
 }
@@ -546,14 +581,18 @@ run_split() {
 main() {
   if [[ "${1:-}" == "--serve" ]]; then
     start_board
+    trap - EXIT
     return
   fi
   parse_args "$@"
+  if ((NEW)); then
+    load_sequence
+    refuse_mixed_records
+  fi
   refuse_if_gate_board_running
   ensure_lima
   ensure_vm
   if ((NEW)); then
-    load_sequence
     check_credentials
     reset_state
     checkout_commit
@@ -573,13 +612,10 @@ main() {
   if [[ "$CONTROL_RUN" == true ]]; then
     run_split
   else
-    open_board
+    start_board
     if ((NEW)); then configure_board; else unpause; fi
     run_sequence
-    run_expected_tests
-    extract_record
-    close_board
-    log "Run record: $OUT"
+    record_run
   fi
   [[ -z "${RESUME_DIR:-}" ]] || rm -rf "$RESUME_DIR"
 }

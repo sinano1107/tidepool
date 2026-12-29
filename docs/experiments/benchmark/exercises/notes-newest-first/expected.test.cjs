@@ -6,9 +6,9 @@ const { join } = require("node:path");
 const { tmpdir } = require("node:os");
 const { run } = require(join(process.cwd(), "src/cli.js"));
 
-const dir = (dates, tags = {}) => {
+const dir = (dates) => {
   const at = mkdtempSync(join(tmpdir(), "notes-"));
-  for (const [id, date] of Object.entries(dates)) writeFileSync(join(at, `${id}.md`), `title: note-${id}\ndate: ${date}\ntags: ${tags[id] || "t"}\n\nText.`);
+  for (const [id, date] of Object.entries(dates)) writeFileSync(join(at, `${id}.md`), `title: note-${id}\ndate: ${date}\ntags: t\n\nText.`);
   return at;
 };
 

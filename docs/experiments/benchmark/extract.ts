@@ -91,7 +91,7 @@ export function loadExercise(dir: string): Exercise {
 
 /** 走行の宣言(`run.json`): 順序を持つ列(ADR 0298 追記 #2449 決定2)。項目は課題(隣の `exercises/` のディレクトリ名)か人間の段 ——
  *  主題の初回の meta-review を起こす(ADR 0300)か、自由文の段。`period_days` は走行の前に盤面へ入れる meta-review の周期。
- *  `control_run` は、最後の課題をその直前の写しから記憶ありと記憶なし(対照走行)に分けて繰り返す(ADR 0548 決定3)。 */
+ *  `control_run` は、最後の課題を直前の写しから、記憶ありと記憶なしに分けて繰り返す(記憶なしの側が対照走行、ADR 0548 決定3)。 */
 const sequenceSchema = z
   .object({
     period_days: metaReviewSettingsChangeSchema.shape.period_days.optional(),
@@ -116,7 +116,7 @@ export function loadSequence(file: string) {
   const items = parsed.data.items.map((item) => (item.human === undefined ? { exercise: loadExercise(join(exercises, item.exercise)) } : item));
   const last = items.at(-1)!;
   if (parsed.data.control_run && !("exercise" in last && last.exercise.task)) {
-    throw new Error(`${file}:\n✖ a control run repeats the last item, so it must be a task exercise\n  → at control_run`);
+    throw new Error(`${file}:\n✖ the last item is repeated with the memory and without it (the control run), so it must be a task exercise\n  → at control_run`);
   }
   // workspace の種(最初の commit)は、それを使う課題のうちちょうど1つが持つ
   const declared = new Map(items.flatMap((item) => ("exercise" in item ? [[item.exercise.name, item.exercise.task?.workspace ?? item.exercise.interview?.workspace] as const] : [])));
@@ -212,7 +212,7 @@ function subtree(db: Db, root: Task): Task[] {
 }
 
 /** session に注入された記憶(その worker_spawned の `memory_injected`。記録が無ければ null で、注入ゼロの `entries: []` と分ける)と、本文を
- *  読んだ記憶の id。読んだの数え方は盤面の正本(readPulls)で、検索や一覧で見ただけの id は入らない。`memory_pulled` は spawn の id を
+ *  読んだ記憶の id。読んだの数え方は盤面の正本(readPulls)で、検索や一覧で見ただけの id は入らない(ADR 0083 追記6 / ADR 0279 決定2)。`memory_pulled` は spawn の id を
  *  持たないので、session の窓で結ぶ。 */
 function sessionMemory(db: Db, events: ReturnType<typeof listEvents>, spawned: (typeof events)[number]) {
   const injection = events.flatMap(({ payload: p }) => (p.kind === "memory_injected" && p.worker_spawned_event_id === spawned.id ? [p] : []))[0];
@@ -575,11 +575,22 @@ function costText({ cost_usd, unpriced }: ReturnType<typeof tally>): string {
   return parts.length > 0 ? parts.join(", ") : "—";
 }
 
+/** 名前つきの検査のうち落ちたものの名前。 */
+const failedChecks = ({ test_exit }: ReturnType<typeof exerciseRecord>) =>
+  typeof test_exit === "object" ? Object.entries(test_exit ?? {}).flatMap(([name, exit]) => (exit === 0 ? [] : [name])) : [];
+
 /** 対処できたかと、名前つきの検査なら落ちたものの名前。 */
-function handledText({ handled, test_exit }: ReturnType<typeof exerciseRecord>): string {
-  if (handled === null) return "—";
-  const failed = typeof test_exit === "object" ? Object.entries(test_exit ?? {}).flatMap(([name, exit]) => (exit === 0 ? [] : [name])) : [];
-  return `${handled ? "yes" : "no"}${failed.length > 0 ? ` (${failed.join(", ")} failed)` : ""}`;
+function handledText(row: ReturnType<typeof exerciseRecord>): string {
+  if (row.handled === null) return "—";
+  const failed = failedChecks(row);
+  return `${row.handled ? "yes" : "no"}${failed.length > 0 ? ` (${failed.join(", ")} failed)` : ""}`;
+}
+
+/** 落ちたテストごとに、その出力の置き場の1行。出力は harness が走行の記録の `tests/` にこの名前で書く(run.sh の run_check)。 */
+function failedTests(row: ReturnType<typeof exerciseRecord>): string[] {
+  if (row.handled !== false) return [];
+  if (typeof row.test_exit === "number") return [`- failed test in ${row.name}: tests/${row.name}.txt`];
+  return failedChecks(row).map((check) => `- failed test in ${row.name}, ${check}: tests/${row.name}.${check}.txt`);
 }
 
 /** session の記憶の1行: 注入されたものと、本文を読んだもの。 */
@@ -591,7 +602,7 @@ function memoryText({ injected, read }: ReturnType<typeof sessionMemory>): strin
   return `${injection}; read ${list(read.map((id) => `#${id}`))}`;
 }
 
-/** 課題ごとの表、課題の session ごとの記憶、走行の支出の節の1行ずつ(Markdown)。4プロセスの節は JSON を読む。 */
+/** 課題ごとの表、落ちたテストの出力の置き場、課題の session ごとの記憶、走行の支出の節の1行ずつ(Markdown)。4プロセスの節は JSON を読む。 */
 function summary(exercises: ReturnType<typeof exerciseRecord>[], spent: ReturnType<typeof spend>, humanSteps: readonly HumanStep[]): string {
   const cell = (v: unknown) => (v === null ? "—" : String(v));
   const rows = exercises.map((e) =>
@@ -620,6 +631,7 @@ function summary(exercises: ReturnType<typeof exerciseRecord>[], spent: ReturnTy
     "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ...rows.map((row) => `| ${row} |`),
     "",
+    ...exercises.flatMap(failedTests),
     ...exercises.flatMap((e) => e.sessions.map((s) => `- memory in ${e.name}, ${s.agent}: ${memoryText(s.memory)}`)),
     "",
     `- learning: ${costText(spent.learning.total)}`,
