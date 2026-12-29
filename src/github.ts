@@ -164,6 +164,13 @@ export interface IssueLabelEvent {
   actor: string | null;
 }
 
+/** A label the board makes on a repo: `color` is six hex digits, `description` at most 100 characters. */
+export interface NewLabel {
+  name: string;
+  color: string;
+  description: string;
+}
+
 /** The labels now on an issue, and every label change oldest first. */
 export interface IssueLabels {
   names: string[];
@@ -470,8 +477,11 @@ export interface GitHubClient {
   /** The issue's labels and who changed each (ADR 0495 決定3). */
   readIssueLabels(ref: IssueReadRef): Promise<IssueLabels>;
   /** Adds or removes labels, one direction per call: gh runs the two as parallel mutations, so an unknown name in one would not stop the
-   *  other (gh v2.105.0 pkg/cmd/pr/shared/editable_http.go). `UnknownLabelError` means nothing was changed. */
+   *  other (gh v2.105.0 pkg/cmd/pr/shared/editable_http.go). `UnknownLabelError` means nothing was changed.
+   *  A number the repo does not have throws `IssueGoneError` `not_found`. */
   changeIssueLabels(ref: IssueReadRef, change: "add" | "remove", labels: string[]): Promise<void>;
+  /** Makes a label on the declared repo. A label that already has the name is left as it is, colour and description included (ADR 0546 決定9). */
+  createLabel(ref: RepoRef, label: NewLabel): Promise<void>;
   /** Files an issue on the declared repo (the create verb, ADR 0450 決定1). A label the repo does not have throws `UnknownLabelError`. */
   createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue>;
   /** Makes issue `ref` wait for issue `blocker` of the same repo (ADR 0495 決定1). */
@@ -1266,7 +1276,18 @@ export class GhCliClient implements GitHubClient {
     } catch (err) {
       const unknown = /failed to update \S+: '(.*)' not found/.exec(stderrOf(err))?.[1];
       if (unknown !== undefined) throw new UnknownLabelError(unknown);
+      if (/could not resolve to an issue or pull request/i.test(stderrOf(err))) throw new IssueGoneError(ref, "not_found");
       throw err;
+    }
+  }
+
+  async createLabel({ workspace }: RepoRef, { name, color, description }: NewLabel): Promise<void> {
+    const repo = await this.warmDeclaredRepo(workspace, "gh label create");
+    try {
+      // `--`: an agent without an icon may have a name that starts with "-"
+      await this.run(["label", "create", "--color", color, "--description", description, "-R", repo, "--", name], repo, workspace);
+    } catch (err) {
+      if (!/^label with name .* already exists/m.test(stderrOf(err))) throw err;
     }
   }
 

@@ -344,6 +344,9 @@ export type EventPayload =
   | { kind: "pr_comment_posted"; pr_number: number; task_ids: string[]; comment_id: number | null }
   // #4152: そのコメントが GitHub に届かなかった —— 着地も merge も止めず、次の収束が撃ち直す
   | { kind: "pr_comment_failed"; pr_number: number; task_ids: string[]; reason: string }
+  // ADR 0546 決定1: issue の状態の label を GitHub に書けなくなった・また書けた —— task は止めず、次の回が追いつく。続く失敗は重ねて刻まない
+  | { kind: "issue_labels_failed"; issue_number: number; reason: string }
+  | { kind: "issue_labels_recovered"; issue_number: number }
   // ADR 0231 決定4: 盤面が記録に無い(盤面の外で push された)PR の head を初めて読んだ —— その head の猶予の起点
   | { kind: "pr_head_observed"; pr_number: number; sha: string }
   // ADR 0394 決定2: 外の部分が変わり、根の merge question を観測で取り下げて立て直した。

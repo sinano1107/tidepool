@@ -43,6 +43,7 @@ import {
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import { quarantineChecks } from "./human-verbs.js";
 import { requeueApprovedInstructionStops } from "./instruction-stop.js";
+import { createIssueStateLabelSync } from "./issue-state-labels.js";
 import { IssueContentCache } from "./issue-view.js";
 import { createLanding } from "./landing.js";
 import { createManagementMcpRouter } from "./management-mcp.js";
@@ -885,6 +886,11 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
           void landing.tick("outside_merge").finally(() => (db.open ? protectedBranchCi?.tick() : undefined));
         }, 10 * 60 * 1000)
       : undefined;
+  // ADR 0546 決定5: its own interval, not the landing's 60s poll, so that a slow or failing label write never holds a landing back.
+  const issueStateLabels = landingWorkspaces && options.github
+    ? createIssueStateLabelSync({ db, clock: options.clock, github: options.github, resolveWorkspace: landingWorkspaces, registryCandidates: options.registryCandidates })
+    : undefined;
+  const stopIssueStateLabels = issueStateLabels && options.clock.setInterval(() => void issueStateLabels.tick(), 60 * 1000);
   // question push notifications (issue #14): a poll rather than a hook at
   // every registerTask call site, same shape as the two polls above. Tracks
   // the quiet-hours boundary itself so crossing it folds everything
@@ -1054,6 +1060,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   await teardownRecovery;
   startedScheduler = scheduler;
   pollNow();
+  void issueStateLabels?.tick();
 
   return {
     port: humanPort,
@@ -1063,6 +1070,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       stopAreaWatch();
       stopAutoMergePoll?.();
       stopOutsideMergeScan?.();
+      stopIssueStateLabels?.();
       stopNotificationPoll();
       stopCliAuthExpiryWarning?.();
       containmentRechecks?.stop();
@@ -1070,6 +1078,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       scheduler.stop();
       // 走っている収束の回と列に入った回を終えてから DB を閉じる(issue #1851)
       await landing.stop();
+      await issueStateLabels?.stop();
       return new Promise((resolve, reject) => {
         // `stop()` は peer の都合を待たない(issue #773)。`close()` の callback は
         // 残った接続が消えるまで発火せず、内部の `closeIdleConnections()` は

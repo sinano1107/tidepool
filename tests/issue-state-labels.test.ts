@@ -1,0 +1,239 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
+import { issueRepoOf, registerTask, type Task } from "../src/tasks.js";
+import type { WorkspaceConfig } from "../src/workspace.js";
+import { updateWorkspace } from "../src/workspace-create.js";
+import {
+  api,
+  bootTidepool,
+  checkoutOf,
+  commitWork,
+  completeIntegrationReviews,
+  completeViaMcp,
+  GIT_FIXTURE_TEST_TIMEOUT,
+  HOUR,
+  HUMAN_WEBUI,
+  makeLandingWorkspace,
+  managementMcpClient,
+  type Tidepool,
+} from "./harness.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
+import { tempDir } from "./temp-dir.js";
+
+// ADR 0546: 盤面が委任された issue に状態の label を付け、記録に揃える。サーバー境界の釘(ADR 0107): 時計を進め、偽の GitHub の issue に残る label を見る。
+// どの状態でどの label になるかは tests/issue-state-labels-domain.test.ts が言う。
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+const MINUTE = 60_000;
+const POOL = "🌊 in the pool";
+const CI = "⏳ waiting for CI";
+const BUILDING = "🦀 fake-worker · building";
+const REVIEWING = "🐡 fugu · reviewing";
+
+let t: Tidepool;
+let declared: WorkspaceConfig;
+/** 登録したときに読んだ repo。宣言を替えても動かない。 */
+let issueRepo: string;
+let unreadable: boolean;
+afterEach(async () => {
+  await t?.stop();
+});
+
+beforeEach(async () => {
+  unreadable = false;
+  const { workspace } = await makeLandingWorkspace("reef");
+  declared = { ...workspace, issue_state_labels: true };
+  issueRepo = issueRepoOf(workspace)!;
+});
+
+
+async function boot(options: Parameters<typeof bootTidepool>[0] = {}): Promise<void> {
+  t = await bootTidepool({
+    resolveWorkspace: () => {
+      if (unreadable) throw new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "workspaces.yaml does not parse" });
+      return declared;
+    },
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
+    registryCandidates: { assignees: ["fake-worker"], builtIns: [], workspaces: ["reef"], icons: { "fake-worker": "🦀", fugu: "🐡" } },
+    ...options,
+  });
+}
+
+/** 宣言した repo の issue `number` を委任する。issue には人間の label が1枚付いている。 */
+function delegate(number = 7): Task {
+  t.github.scriptIssue(number, { title: "fix login", body: "Fix it.", comments: [] });
+  t.github.scriptLabelChange(number, "labeled", "ready-for-agent");
+  return registerTask(t.db, { type: "work", workspace: "reef", github_issue_number: number, issue_repo: issueRepo }, t.clock.now(), ...HUMAN_WEBUI);
+}
+
+/** 次の pickup まで時計を進める。label の回もその間に回る。 */
+const pickUp = () => t.clock.advance(HOUR);
+
+/** 盤面の label の回を1つ進め、issue に人間の label と `names` だけが残っていることを確かめる。 */
+async function expectLabels(names: string[], number = 7): Promise<void> {
+  await t.clock.advance(MINUTE);
+  await vi.waitFor(() => expect(t.github.labelsOn(number).sort()).toEqual([...names, "ready-for-agent"].sort()));
+}
+
+const labelEvents = async (taskId: string) =>
+  (await api(t.baseUrl, "GET", `/api/tasks/${taskId}/events`)).json.map(({ payload }: any) => payload).filter(({ kind }: any) => kind.startsWith("issue_labels_"));
+
+const openQuestions = async () => (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((task: any) => task.type === "question" && task.status === "todo");
+
+it("宣言の無い workspace では、task が走っても label を作らず、issue の label も変えない", async () => {
+  declared = { ...declared, issue_state_labels: undefined };
+  await boot();
+  delegate();
+  await pickUp();
+  expect(t.worker.started).toHaveLength(1);
+  await expectLabels([]);
+  expect(t.github.labelCalls).toEqual([]);
+});
+
+it("実装 → レビュー → CI 待ち → 着地で label が替わって外れ、足してから外し、差が無い回は GitHub に書かない", async () => {
+  await boot();
+  t.github.scriptCiStatus("pending");
+  const root = delegate();
+  await expectLabels([POOL]);
+  await pickUp();
+  await expectLabels([BUILDING]);
+  const written = [...t.github.labelCalls];
+  await expectLabels([BUILDING]);
+  expect(t.github.labelCalls).toEqual(written);
+
+  commitWork(checkoutOf(t.db, root.id), "login.txt", "fixed\n");
+  await completeViaMcp(t, root.id);
+  await pickUp();
+  await expectLabels([REVIEWING]);
+  // repo に無い label の add は1度断られ、作ってからもう一度撃つ
+  expect(t.github.labelCalls).toEqual([
+    `add ${POOL}`, `create ${POOL}`, `add ${POOL}`,
+    `add ${BUILDING}`, `create ${BUILDING}`, `add ${BUILDING}`, `remove ${POOL}`,
+    `add ${REVIEWING}`, `create ${REVIEWING}`, `add ${REVIEWING}`, `remove ${BUILDING}`,
+  ]);
+
+  await completeIntegrationReviews(t, root.id);
+  await expectLabels([CI]);
+  t.github.scriptCiStatus("success");
+  await t.clock.advance(MINUTE);
+  await expectLabels([]);
+});
+
+it("repo に無い label は決めた色と説明で作り、先にある同名の label はそのまま使い、人間が repo から消した label は要るときに作り直す", async () => {
+  await boot();
+  const mine = { name: BUILDING, color: "000000", description: "mine" };
+  t.github.scriptRepoLabel(mine);
+  delegate();
+  await pickUp();
+  await expectLabels([BUILDING]);
+  expect(t.github.repoLabel(BUILDING)).toEqual(mine);
+
+  const second = delegate(8);
+  await expectLabels([POOL], 8);
+  const pool = { name: POOL, color: "b9dedb", description: expect.stringContaining("tidepool board") };
+  expect(t.github.repoLabel(POOL)).toEqual(pool);
+  t.github.scriptRepoLabelDeleted(POOL);
+  await api(t.baseUrl, "POST", `/api/tasks/${second.id}/cancel`, {});
+  await expectLabels([], 8);
+  expect(await labelEvents(second.id)).toEqual([]);
+  delegate(9);
+  await expectLabels([POOL], 9);
+  expect(t.github.repoLabel(POOL)).toEqual(pool);
+});
+
+it("GitHub に書けなければ task の event に1回だけ残して task も question も動かさず、書けるようになった回で追いついて戻ったと残す", async () => {
+  await boot();
+  t.github.scriptLabelFailure(new Error("HTTP 403: Resource not accessible by integration"));
+  const root = delegate();
+  await pickUp();
+  await expectLabels([]);
+
+  const failed = { kind: "issue_labels_failed", issue_number: 7, reason: "HTTP 403: Resource not accessible by integration" };
+  expect(await labelEvents(root.id)).toEqual([failed]);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json.status).toBe("in_progress");
+  expect(await openQuestions()).toEqual([]);
+
+  t.github.scriptLabelFailure(null);
+  await expectLabels([BUILDING]);
+  expect(await labelEvents(root.id)).toEqual([failed, { kind: "issue_labels_recovered", issue_number: 7 }]);
+});
+
+it("label を付けた直後に盤面が落ちて、その間に要らなくなっても、起動し直した盤面が外す", async () => {
+  const dir = await tempDir("tidepool-state-labels-");
+  await boot({ dir });
+  const root = delegate();
+  t.github.scriptRepoLabel({ name: POOL, color: "b9dedb", description: "" });
+  // GitHub には届いたが、盤面は答えを受け取っていない
+  t.github.scriptLabelFailure(new Error("the board fell"), { afterChange: true });
+  await expectLabels([POOL]);
+  const { github } = t;
+  // setup のみ: 落ちている間に決着した姿
+  t.db.prepare("UPDATE tasks SET status = 'cancelled' WHERE id = ?").run(root.id);
+  await t.stopServer();
+  github.scriptLabelFailure(null);
+
+  await boot({ dir, github });
+
+  // 起動の回が揃える —— 時計は進めない
+  await vi.waitFor(() => expect(t.github.labelsOn(7)).toEqual(["ready-for-agent"]));
+});
+
+it("宣言を戻すと盤面の label だけが外れ、registry が読めない回と、宣言の repo が登録時と食い違う間は何も変えない", async () => {
+  await boot();
+  delegate();
+  await pickUp();
+  await expectLabels([BUILDING]);
+  const written = [...t.github.labelCalls];
+  const on = declared;
+
+  unreadable = true;
+  await expectLabels([BUILDING]);
+  unreadable = false;
+  declared = { ...on, issue_state_labels: undefined, repo: "https://github.com/acme/other.git" };
+  await expectLabels([BUILDING]);
+  expect(t.github.labelCalls).toEqual(written);
+
+  declared = { ...on, issue_state_labels: undefined };
+  await expectLabels([]);
+});
+
+it("同じ issue を持つ未着地の task が2つあっても、回のたびに付け外しを繰り返さない", async () => {
+  await boot();
+  t.github.scriptCiStatus("pending");
+  const first = delegate();
+  await pickUp();
+  commitWork(checkoutOf(t.db, first.id), "login.txt", "fixed\n");
+  await completeViaMcp(t, first.id);
+  await completeIntegrationReviews(t, first.id);
+  await expectLabels([CI]);
+  registerTask(t.db, { type: "work", workspace: "reef", github_issue_number: 7, issue_repo: issueRepo, assignee: "human" }, t.clock.now(), ...HUMAN_WEBUI);
+  await expectLabels([POOL]);
+  const written = [...t.github.labelCalls];
+  await expectLabels([POOL]);
+  expect(t.github.labelCalls).toEqual(written);
+});
+
+it("issue_state_labels は HTTP でも管理MCP でも確認なしに宣言へ書かれ、false で消え、一覧に出る", async () => {
+  const registryDir = await makeRegistry({ "workspaces.yaml": "lagoon:\n  path: /tmp/lagoon\n  repo: https://github.com/acme/lagoon.git\n" });
+  const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
+  await boot({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir }) } });
+  const yaml = () => readFileSync(join(registryDir, "workspaces.yaml"), "utf8");
+
+  expect(await api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", { issue_state_labels: true })).toMatchObject({ status: 200 });
+  expect(yaml()).toContain("issue_state_labels: true");
+
+  const client = await managementMcpClient(t.baseUrl);
+  onTestFinished(() => client.close());
+  const update = (issue_state_labels: boolean) => client.callTool({ name: "update_workspace", arguments: { name: "lagoon", issue_state_labels } });
+  expect((await update(false)).isError ?? false).toBe(false);
+  expect(yaml()).not.toContain("issue_state_labels");
+  expect((await update(true)).isError ?? false).toBe(false);
+  expect(yaml()).toContain("issue_state_labels: true");
+
+  const { tools } = await client.listTools();
+  const { description } = (tools.find((tool) => tool.name === "update_workspace") as any).inputSchema.properties.issue_state_labels;
+  for (const said of ["public", "agents' names", "when they are running", "waited for a human", "GitHub Actions"]) expect(description).toContain(said);
+});

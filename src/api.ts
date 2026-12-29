@@ -324,6 +324,7 @@ const updateWorkspaceSchema = z.object({
   expected_human_merge_paths: z.array(z.string()).optional(),
   instruction_paths: z.array(z.string()).optional(),
   expected_instruction_paths: z.array(z.string()).optional(),
+  issue_state_labels: z.boolean().optional(),
   // ADR 0453 決定5: null removes the declaration
   tree_context: treeContextDeclarationSchema.nullable().optional(),
   pr_body: prBodyDeclarationSchema.nullable().optional(),

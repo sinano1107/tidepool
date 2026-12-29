@@ -473,6 +473,15 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
           .array(z.string())
           .optional()
           .describe("The instruction_paths you read before this edit; the update is refused if they changed since."),
+        issue_state_labels: z
+          .boolean()
+          .optional()
+          .describe(
+            "Whether the board puts labels on this workspace's delegated GitHub issues that say who is working on them and when a human must act, and " +
+              "changes them as the work goes on. Off unless set; false takes the board's labels off again. No effect without a declared repo. In a public " +
+              "repo anyone can see the agents' names, when they are running, and how long the work has waited for a human. GitHub Actions workflows in the " +
+              "repo that run on label events will be started.",
+          ),
         tree_context: treeContextDeclarationSchema
           .nullable()
           .optional()

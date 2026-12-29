@@ -50,6 +50,7 @@ import type {
   IssueRef,
   IssueSearch,
   IssueView,
+  NewLabel,
   OpenIssue,
   PostedComment,
   PrCheck,
@@ -1224,6 +1225,47 @@ export class FakeGitHubClient implements GitHubClient {
   private nextLabelEventId = 5000;
   private issueEditFailure: Error | null = null;
 
+  /** The repo's labels by lower-case name: a new repo's default set, whose colours no test reads, and those the board or a human made. */
+  private repoLabels = new Map<string, NewLabel>(GITHUB_DEFAULT_LABELS.map((name) => [name, { name, color: "ededed", description: "" }]));
+  private labelFailure: Error | null = null;
+  private labelFailureAfterChange = false;
+  /** Every label write that reached the fake, in order. */
+  readonly labelCalls: string[] = [];
+
+  /** A human makes a label on the repo. */
+  scriptRepoLabel(label: NewLabel): void {
+    this.repoLabels.set(label.name.toLowerCase(), label);
+  }
+
+  /** A human deletes a label from the repo, which takes it off every issue. */
+  scriptRepoLabelDeleted(name: string): void {
+    this.repoLabels.delete(name.toLowerCase());
+    for (const number of this.labelEvents.keys()) if (this.labelsOn(number).includes(name)) this.scriptLabelChange(number, "unlabeled", name);
+  }
+
+  repoLabel(name: string): NewLabel | undefined {
+    return this.repoLabels.get(name.toLowerCase());
+  }
+
+  /** Makes every change of an issue's labels fail from here on; with `afterChange` the change lands first, as when the board falls before the
+   *  answer. Pass null to clear. */
+  scriptLabelFailure(err: Error | null, { afterChange = false } = {}): void {
+    this.labelFailure = err;
+    this.labelFailureAfterChange = afterChange;
+  }
+
+  async createLabel(_ref: RepoRef, label: NewLabel): Promise<void> {
+    await this.ghGate();
+    this.labelCalls.push(`create ${label.name}`);
+    if (!this.repoLabel(label.name)) this.scriptRepoLabel(label);
+  }
+
+  /** The labels now on an issue. */
+  labelsOn(number: number): string[] {
+    const last = new Map((this.labelEvents.get(number) ?? []).map(({ label, action }) => [label, action]));
+    return [...last].filter(([, action]) => action === "labeled").map(([label]) => label);
+  }
+
   /** Someone adds or removes a label on GitHub —— by default the login that writes scripted issues. */
   scriptLabelChange(number: number, action: IssueLabelEvent["action"], label: string, actor: string | null = FAKE_ISSUE_WRITER): void {
     this.labelEvents.set(number, [...(this.labelEvents.get(number) ?? []), { id: this.nextLabelEventId++, action, label, actor }]);
@@ -1236,20 +1278,21 @@ export class FakeGitHubClient implements GitHubClient {
 
   async readIssueLabels(ref: IssueReadRef): Promise<IssueLabels> {
     await this.ghGate();
-    const events = this.labelEvents.get(ref.number) ?? [];
-    const last = new Map(events.map(({ label, action }) => [label, action]));
-    return { names: [...last].filter(([, action]) => action === "labeled").map(([label]) => label), events };
+    return { names: this.labelsOn(ref.number), events: this.labelEvents.get(ref.number) ?? [] };
   }
 
   /** Like GitHub, a label already in the asked state makes no event. */
   async changeIssueLabels(ref: IssueReadRef, change: "add" | "remove", labels: string[]): Promise<void> {
     await this.ghGate();
-    const unknown = labels.find((name) => !GITHUB_DEFAULT_LABELS.includes(name.toLowerCase()));
+    this.labelCalls.push(...labels.map((name) => `${change} ${name}`));
+    if (this.labelFailure && !this.labelFailureAfterChange) throw this.labelFailure;
+    const unknown = labels.find((name) => !this.repoLabel(name));
     if (unknown !== undefined) throw new UnknownLabelError(unknown);
     const { names } = await this.readIssueLabels(ref);
-    for (const label of labels.map((name) => name.toLowerCase())) {
+    for (const label of labels.map((name) => this.repoLabel(name)!.name)) {
       if (names.includes(label) !== (change === "add")) this.scriptLabelChange(ref.number, change === "add" ? "labeled" : "unlabeled", label, BOARD_APP_LOGIN);
     }
+    if (this.labelFailure) throw this.labelFailure;
   }
 
   async editIssue(ref: IssueReadRef, { title, body }: { title?: string; body?: string }): Promise<EditedIssue> {
@@ -1305,7 +1348,7 @@ export class FakeGitHubClient implements GitHubClient {
    *  as gh resolves label names first (case-insensitively). The filed issue can be viewed and commented on. */
   async createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue> {
     await this.ghGate();
-    const unknown = draft.label.find((name) => !GITHUB_DEFAULT_LABELS.includes(name.toLowerCase()));
+    const unknown = draft.label.find((name) => !this.repoLabel(name));
     if (unknown !== undefined) throw new UnknownLabelError(unknown);
     if (this.issueCreateFailure) throw this.issueCreateFailure;
     const repo = workspaceNetworkDestination(ref.workspace)?.key;

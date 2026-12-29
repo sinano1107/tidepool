@@ -491,6 +491,8 @@ const workspaceEntrySchema = z.object({
   human_merge_paths: z.array(z.string()).optional(),
   /** ADR 0448 決定2: repository-relative globs adding to the instruction files, for this workspace only. */
   instruction_paths: z.array(z.string()).optional(),
+  /** ADR 0546 決定8: whether the board puts state labels on this workspace's delegated issues. Absent → it does not. */
+  issue_state_labels: z.boolean().optional(),
   /** ADR 0453 決定5: this workspace's tree-context fields, as written. Read them through `declaredTreeContext`: an invalid value stops
    *  the workspace's pairs, not the registry read. */
   tree_context: z.unknown().optional(),
