@@ -3131,7 +3131,11 @@ async function preparedOrRefused(
     if (err instanceof RefsMovedError || (err instanceof PickupGateError && err.cause instanceof RefsMovedError) || isLocalRepair(err)) {
       throw stopped(quarantineWorkspace(db, place.name, err, board.now()));
     }
-    throw stopped((await quarantineWithRepoAccessGuidance(db, board.github, place, err, board.now))!);
+    // ADR 0419 決定2・4: 別の失敗(token の取得など)で落ちても、案内の宛先の読みが食い違いを見つければ同じ拒否を言う
+    const stop = await quarantineWithRepoAccessGuidance(db, board.github, place, err, board.now).catch((cause: unknown) => {
+      throw cause instanceof DeclaredRepoMismatchError ? new DomainError(`cannot ${verb}: ${cause.message}`) : cause;
+    });
+    throw stopped(stop!);
   }
 }
 

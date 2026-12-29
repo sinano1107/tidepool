@@ -1158,7 +1158,7 @@ export function assertNoUnsettledIssueRef(db: Db, workspace: string, issueNumber
   }
 }
 
-/** `leftByDeletion` は、削除の扉が自分で閉じる着地の question(`endLandingOnWorkspaceDeletion`)を数えない —— 扉が await の後に数え直すとき。 */
+/** `leftByDeletion` は、削除の扉が自分で閉じる着地の question(`endLandingOnWorkspaceDeletion`、ADR 0421 決定1)を数えない —— 扉が await の後に数え直すとき。 */
 export type UnsettledCountOptions = { leftByDeletion?: boolean };
 
 /** ADR 0087 決定2 の参照検査が数えるもの: この名前を参照する未決着(done/cancelled でない)

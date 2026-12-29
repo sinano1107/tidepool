@@ -741,7 +741,8 @@ export async function deleteWorkspace(
   const beingLanded = [...new Set([...beingLandedAtEntry, ...deps.listLandingInProgressTaskIds(input.name)])];
   // ADR 0434 決定2: await の間に観測した merge も、終わりの記録が先に立つと帰り先なしになる(決定1)ので読み直す
   const merged = [...new Set([...mergedAtEntry, ...deps.listMergedPrRootIdsWithUnfinishedLanding(input.name)])];
-  // await の間に登録された task を消える名前に残さない(#3372)。その間に完了した task は拒む理由にならず、下の transaction が着地を終える
+  // ADR 0087 決定2: 未決着の task が参照する名前は消さない —— await の間に登録された task も数え(#3372)、入口で未決着だった task は
+  // await の間に完了しても拒む。登録も完了も await の間だった task だけは拒む理由にならず、下の transaction が着地を終える(ADR 0421 決定1)
   const unsettled = Math.max(unsettledAtEntry, deps.countUnsettledTasks(input.name, { leftByDeletion: true }));
   const registry = loadRegistryOrStop(deps.db, deps.registry, deps.clock);
   const entry = ownEntry(registry.workspaces, input.name);

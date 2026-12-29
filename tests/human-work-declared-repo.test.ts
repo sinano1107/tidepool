@@ -85,3 +85,23 @@ it.each(VERBS)("%s の準備が token を待つ間に別の repo で登録し直
 
   expectRefusedUntouched(c, verb, await entering, before);
 });
+
+it("token を待つ間に別の repo で登録し直し、その token の取得が落ちても、token の失敗でなく同じ拒否になり、workspace の Quarantine は立たない", async () => {
+  const c = await startedOnReef();
+  const { window } = fetchHeldAtToken();
+  const ensureToken = async () => {
+    await window.hold();
+    throw new Error("no token");
+  };
+
+  const entering = c.doors["start work"]({ ensureToken, env: () => process.env } as unknown as GitHubAuth);
+  await window.entered;
+  try {
+    await withTasksSetAside(c.db, [c.task], () => reRegister(c.db, c.reef, c.moved));
+  } finally {
+    window.open();
+  }
+  const before = c.state();
+
+  expectRefusedUntouched(c, "start work", await entering, before);
+});
