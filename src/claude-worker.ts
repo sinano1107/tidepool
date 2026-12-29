@@ -931,13 +931,12 @@ export interface ClaudeWorkerOptions {
    *  over `boardCall`; injected for the same reason as `enumerateSkills`. */
   enumerateHostSkills?: () => Promise<InitEnumeration | null>;
   /** worker が1度も走らなかった pickup(ADR 0118)の盤面側の一撃 —— `spawnFailureHandler` 製。
-   *  `onWorkerExited` と同じ機能フィールド。`record` は観測点の spawn_failed の書き込みで、一撃が同じ tx で撃つ(ADR 0342 決定6)。 */
+   *  `record` は観測点の spawn_failed の書き込みで、一撃が同じ tx で撃つ(ADR 0342 決定6)。 */
   onSpawnFailed: (taskId: string, sessionId: number, failure: { error_code: string | null; message: string }, record: () => void) => void;
   /** transcript の open が記録の器に書けなかった pickup(ADR 0266 決定4)の盤面側の一撃 —— `recordContainerHaltHandler` 製。
    *  観測するのは scheduler の catch の外(skill 列挙の continuation)だけで、同期の経路は scheduler が受ける。 */
   onRecordContainerFailed: (taskId: string, sessionId: number, err: RecordContainerError) => void;
-  /** 資源の Quarantine が spawn の前に pickup を止めた(ADR 0274)盤面側の一撃 —— `queueReturnHandler` 製。
-   *  `onWorkerExited` と同じ機能フィールド。 */
+  /** 資源の Quarantine が spawn の前に pickup を止めた(ADR 0274)盤面側の一撃 —— `queueReturnHandler` 製。 */
   onPickupStopped: (taskId: string, sessionId: number, payload: PickupStopped) => void;
   /** root process の exit を受ける盤面側の一撃(ADR 0145)—— watchdog の `onWorkerExited`。
    *  帰結に要る事実の束も同じ通知で渡す(ADR 0309 / ADR 0338 決定1)。報告なき exit かどうかの判定は盤面側が持つ。 */
@@ -948,9 +947,8 @@ export interface ClaudeWorkerOptions {
   transcripts: TranscriptStore;
   /** ADR 0097 決定4 / issue #445: where the Moonshot Platform key lives —
    *  a mode-600 state file, never the board's env. Read fresh at each spawn, only for
-   *  `provider: moonshot` agents. Same class as `onWorkerExited` above: a
-   *  functional field, not a test seam, so `buildWorkerOptions` owns the
-   *  literal. Absent → `resolveMoonshotApiKeyFile`'s default
+   *  `provider: moonshot` agents. A functional field, not a
+   *  test seam, so `buildWorkerOptions` owns the literal. Absent → `resolveMoonshotApiKeyFile`'s default
    *  (`~/.tidepool/moonshot-api-key`). */
   moonshotApiKeyFile?: string;
 }

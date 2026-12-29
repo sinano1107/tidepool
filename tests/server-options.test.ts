@@ -493,8 +493,9 @@ it("main.ts は buildServerOptions が組み立てたオプションで盤面を
  *  ADR 0041 は `ClaudeWorkerOptions` を「#172 の類ではない」と除外していたが、
  *  その根拠は当時の任意フィールドが `spawn` / `pty` / `enumerateSkills` ——
  *  **不在 = 実物を使う**というテスト用の注入 seam —— だけだったことにある。
- *  `boardState` などは機能そのもので、渡し忘れれば静かに壊れる:
- *  全部が健康に見えたまま、盤面の state に重なる workspace の task を adapter が拒まなくなる。
+ *  `moonshotApiKeyFile` などは機能そのもので、渡し忘れは型にも起動にも出ない:
+ *  盤面の検査は設定された path の鍵を見て健康と答えるのに、spawn だけが既定の path を読む ——
+ *  鍵が無ければ moonshot の worker だけが起動に失敗し、別の鍵があれば黙ってそれで走る。
  *  除外一覧をテスト側に置くのは ADR 0041 §3 と同じ理由 —— 除外を1つ増やすことは
  *  「その口は本番で永久に立たない」という宣言だからである。 */
 it("ClaudeWorkerOptions の任意フィールドは、テスト用の注入 seam を除いて全て組み立てられる(ADR 0043)", async () => {
@@ -513,7 +514,7 @@ it("ClaudeWorkerOptions の任意フィールドは、テスト用の注入 seam
   expect(optional.filter((key) => !emitted.has(key))).toEqual(["pty", "enumerateSkills", "enumerateHostSkills"]);
 });
 
-/** 同じ網羅を `CodexWorkerOptions` にも掛ける(ADR 0261)。使用量の読み口と中断の一撃は、渡し忘れれば
+/** 同じ網羅を `CodexWorkerOptions` にも掛ける(ADR 0261)。使用量の読み口は、渡し忘れれば
  *  「Codex の上限到達による exit が報告なき exit の failure question に落ちる」形で静かに壊れる。 */
 it("CodexWorkerOptions の任意フィールドは全て組み立てられ、使用量の読み口は盤面の openaiUsage と同じ probe である(ADR 0043 / ADR 0261)", async () => {
   const optional = optionalFields("codex-worker.ts", "CodexWorkerOptions");

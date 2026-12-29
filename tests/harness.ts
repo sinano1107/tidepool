@@ -606,7 +606,8 @@ type WithoutBoard<Options> = Omit<Options, keyof BoardCallbacks> & Partial<Board
 type BoardDeps = Parameters<WorkerFactory>[0];
 type OnBoard<Options> = Omit<Options, keyof BoardDeps> & { boardCall?: BoardCall };
 
-/** 盤面の無いテストが渡さなかった口の代わり: 記録の手や step をその場で撃つ。明示の `undefined` も渡さなかったものに数える。 */
+/** 盤面の無いテストが渡さなかった口の代わり: 記録の手と step はその場で撃ち、exit の `writes` は分類が Promise なら解決を待って撃つ。
+ *  撃つものを渡されない2つ(記録の器の失敗・pickup の停止)は何もしない。明示の `undefined` も渡さなかったものに数える。 */
 const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
   onSpawnFailed: given.onSpawnFailed ?? ((_taskId, _sessionId, _failure, record) => record()),
   onRecordContainerFailed: given.onRecordContainerFailed ?? (() => {}),
@@ -620,7 +621,8 @@ const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
 export const claudeWorker = (options: WithoutBoard<ClaudeWorkerOptions>) => new ClaudeCodeWorker({ ...options, ...boardCallbacks(options) });
 export const codexWorker = (options: WithoutBoard<CodexWorkerOptions>) => new CodexWorker({ ...options, ...boardCallbacks(options) });
 export const claudeWorkerOnBoard = (deps: BoardDeps, options: OnBoard<ClaudeWorkerOptions>) => claudeWorker({ ...deps, ...options });
-export const codexWorkerOnBoard = (deps: BoardDeps, options: OnBoard<CodexWorkerOptions>) => codexWorker({ ...deps, ...options });
+// 使用量の口は盤面と adapter で名前が違う —— `buildCodexWorkerOptions` と同じ対応で渡す
+export const codexWorkerOnBoard = (deps: BoardDeps, options: OnBoard<CodexWorkerOptions>) => codexWorker({ ...deps, usageProbe: deps.openaiUsage, ...options });
 
 /** 実物の Claude adapter で `workspace` を追跡する盤面を起こす(spawn は `proc` が記録するだけ)。`beforeStart` は pickup の準備の後・
  *  adapter の start の前に撃つ。 */
