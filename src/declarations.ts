@@ -20,10 +20,11 @@ export const NO_DECLARATIONS: Declarations = () => undefined;
 export type Recorded = { scope: string | null; declared_repo: string | null; declared_commit: string | null };
 
 /** task の行の記録を読む唯一の口(ADR 0399 決定1 / ADR 0435 決定2): `declared_repo` は JSON —— SQL NULL は記録が無い、JSON null は
- *  purely-local で `declared_commit` が記録、文字列は repo。`scope` は比べる workspace の名前。 */
-export function taskRecordOf(db: Db, taskId: string, scope: string | null): Recorded {
+ *  purely-local で `declared_commit` が記録、文字列は repo。`scope` は比べる workspace の名前。`purelyLocal` は、記録が無い行と purely-local を分ける。 */
+export function taskRecordOf(db: Db, taskId: string, scope: string | null): Recorded & { purelyLocal: boolean } {
   const row = db.prepare("SELECT declared_repo, declared_commit FROM tasks WHERE id = ?").get(taskId) as { declared_repo: string | null; declared_commit: string | null };
-  return { scope, declared_repo: row.declared_repo === null ? null : (JSON.parse(row.declared_repo) as string | null), declared_commit: row.declared_commit };
+  const repo = row.declared_repo === null ? undefined : (JSON.parse(row.declared_repo) as string | null);
+  return { scope, declared_repo: repo ?? null, declared_commit: row.declared_commit, purelyLocal: repo === null };
 }
 
 /** 記録を今の宣言で見る2つの述語(ADR 0435 決定1 —— memory エントリの読み手には GLOSSARY.md「視界」)。盤面全体の行は比べず、比べる口は
@@ -53,10 +54,11 @@ export type DeclaredSight = ReturnType<typeof declaredSight>;
  *  any declaration, as at the pickup entrance (ADR 0399 決定3): a rewritten protected branch must not drop work the task still needs. */
 export function mayCarry(db: Db, { counted }: DeclaredSight, taskId: string, scope: string, unsettled: boolean): boolean {
   const record = taskRecordOf(db, taskId, scope);
-  return (unsettled && record.declared_repo === null) || counted(record);
+  return (unsettled && record.purelyLocal) || counted(record);
 }
 
-/** `mayCarry` for a task's release, onto the place it is released on. An interview room is not a declared name, so it is not compared. */
+/** `mayCarry` for a task's release, onto the place it is released on. An interview room is not a declared name, so it is not compared
+ *  (ADR 0399 決定3). */
 export function releaseMayCarry(db: Db, declarations: Declarations): (task: Task, place: string) => boolean {
   const sight = declaredSight(declarations);
   return (task, place) => interviewRootIdOf(db, task) !== undefined || mayCarry(db, sight, task.id, place, !isSettled(task.status));

@@ -858,8 +858,9 @@ export function repairPackedRefs(workspace: Pick<WorkspaceConfig, "path">): void
 // ADR 0289 決定2: ローカル着地の merge 回答も同じ述語で拒み、比べる相手はローカルのタスクブランチ
 /** purely-local の workspace で W を pickup して commit し、完了の後始末で休止位置へ戻し、収束が local merge question を立てた盤面。
  *  後始末を通すのは実経路の順(release → 次の pickup)—— 基準は切れないので、通さずに次を拾うと W のブランチを違反と読む(ADR 0351 決定2)。 */
-export async function landLocally(name: string) {
+export async function landLocally(name: string, beforeWork: (workspace: WorkspaceConfig) => void = () => {}) {
   const workspace = await makeWorkspace(name);
+  beforeWork(workspace);
   const { db, clock } = await openBoard();
   const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github: null });
   const work = landingWork(db, clock, workspace.name);

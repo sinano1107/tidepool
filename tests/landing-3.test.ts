@@ -2097,6 +2097,26 @@ it.each<[string, (pr: Awaited<ReturnType<typeof openPushedPr>>) => string | Prom
 const localLeftBehind = (workId: string, carrier: string) =>
   new DomainError(`cannot merge yet: the task branch task/${workId} does not carry all of the task's content yet — ${carrier}`);
 
+// ADR 0435 決定1: 記録が今の宣言と食い違う内容は、盤面が運ばない —— 待っても、ほかの question に答えても届かない
+it.each([false, true])("記録が今の宣言と食い違う子孫の内容が届いていないローカル着地の merge 回答は、待たせずにそのタスクブランチを名指して拒まれる(昇格失敗の question も開いている: %s)", async (alsoFailed) => {
+  const local = await landLocally("local-merge-mismatched-repair", ({ path }) => {
+    git(path, "branch", "release");
+    commitWork(path, "base.txt", "base\n");
+  });
+  const { db, clock, work, question, base } = local;
+  const repair = await settleRepairNotMergedBack(db, clock, local.workspace, work.id);
+  // registry の `branch:` の手編集 —— 記録の commit は、宣言し直した保護ブランチの履歴に無い
+  const workspace = { ...local.workspace, branch: "release" };
+  deliverMergeBacksNow(db, workspace, clock.now(), base);
+  if (alsoFailed) registerPrPromotionFailureQuestion(db, work, "push failed", clock.now());
+
+  await expect(answerLocalMerge({ ...local, workspace })).rejects.toThrow(
+    localLeftBehind(work.id, `the board does not carry task/${repair.id}: the record of its task disagrees with the current declaration of workspace "${workspace.name}". Waiting does not change this; a human has to deal with task/${repair.id}`),
+  );
+
+  expect(getTask(db, question.id)?.status).toBe("todo");
+});
+
 // ADR 0492 決定3・4: 着地の門の受け手の待ちは、人間が答えるまで閉じない作業台の question を名指し、解き手を含む受け手の全部を言う
 it.each([false, true])("決着済みの根の書く先に作業台の question が開いている間のローカル着地の merge 回答は、その question を名指して拒まれる(解き手も生きている: %s)", async (withResolver) => {
   const local = await landLocally("local-merge-live-workbench");

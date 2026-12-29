@@ -6134,9 +6134,9 @@ export function redoOwedReleases(
 /** ADR 0369 決定7: 着け先が `name` の、解放済みで disk に残る各 session の checkout を消す —— 消せずに投げても、次の回答が消し直す。記録が今の宣言と
  *  食い違う task の、記録に入っていない作業は `place` へ運び直さず、その checkout を残す(ADR 0435 決定1)。 */
 export function removeReleasedTaskCheckoutsOn(db: Db, place: WorkspaceConfig, defaultWorkspaceName: string | undefined, now: Date): void {
-  const mayCarry = releaseMayCarry(db, () => place);
+  const carriesRelease = releaseMayCarry(db, () => place);
   for (const task of tasksReleasedOn(db, place.name, defaultWorkspaceName)) {
-    removeReleasedTaskCheckout(db, task.id, now, mayCarry(task, place.name) ? { workspace: place } : undefined);
+    removeReleasedTaskCheckout(db, task.id, now, carriesRelease(task, place.name) ? { workspace: place } : undefined);
   }
 }
 
@@ -7974,14 +7974,26 @@ const heldByAnotherHand = (db: Db, workspace: WorkspaceConfig, { taskId, target 
 /** 今運べる届いていない内容 —— ほかの手が専有する書く先(ADR 0492 決定5)、盤面のバグが配達を止めた書く先(決定9)と、運ばれる側の記録が今の宣言と
  *  食い違うもの(ADR 0435 決定1)を除く。最後の1つは配達だけが外す —— 書く先の pickup と完了の門は、届いていない内容として読み続ける。 */
 const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, root: string | undefined, now: () => Date, answeredReceiver?: string) => {
-  const sight = declaredSight(() => workspace);
+  const recordAgrees = recordAgreesIn(db, workspace);
   return undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter(
     (candidate) =>
       !heldByAnotherHand(db, workspace, candidate, answeredReceiver) &&
       deliveryStopOn(db, candidate.target) === undefined &&
-      mayCarry(db, sight, candidate.taskId, workspace.name, !isSettled(getTask(db, taskIdOfBranch(candidate.target))?.status)),
+      recordAgrees(candidate),
   );
 };
+
+/** ADR 0435 決定1: 運ばれる側の記録が今の宣言と一致する(か、書く先の持ち主が未決着で purely-local の)、届いていない内容か。 */
+function recordAgreesIn(db: Db, workspace: WorkspaceConfig): (candidate: { taskId: string; target: string }) => boolean {
+  const sight = declaredSight(() => workspace);
+  return ({ taskId, target }) => mayCarry(db, sight, taskId, workspace.name, !isSettled(getTask(db, taskIdOfBranch(target))?.status));
+}
+
+/** `root` の分解ツリーの届いていない内容のうち、記録が今の宣言と食い違うので盤面が運ばないもの(ADR 0435 決定1)の task の id。何も書かない。 */
+export function contentNotCarried(db: Db, workspace: WorkspaceConfig, root: string): string[] {
+  const recordAgrees = recordAgreesIn(db, workspace);
+  return undeliveredMergeBacks(db, workspace, workspace.name, root, exactProtectedBranchRef(workspace)).flatMap((candidate) => (recordAgrees(candidate) ? [] : [candidate.taskId]));
+}
 
 /** 盤面のバグが止めた配達の question の選択肢。依存を運ぶ組(`carriesDown`)は `retry` だけを受ける。 */
 export const MERGE_BACK_FAILURE_OPTIONS = ["retry", "abandon"] as const;

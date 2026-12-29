@@ -482,25 +482,34 @@ async function teardown(
 /** 後始末が tree rule を当てる走る場所(無ければ当てない)。ADR 0363 決定2: 走った後の drift(解決できない名前)の観測者は work では
  *  決着の種類を問わず後始末 1 人で、再起動の復旧も同じ経路 —— verb は登録しない(拒むか回収する、ADR 0424 決定2・3)。Interview の root と受験者は面接室を
  *  解放し、実環境を解かない(ADR 0363 決定1〜3 の Status 追記)。process を1つも持たなかった session の drift も同じく登録する ——
- *  止めた pickup の門が開いた question は登録口が冪等なのでそのまま(ADR 0366 決定1・3)。準備の後で止まった task の checkout は今日どおり解放する(read-only 保証を運ぶ type は退避せず記録して消す、ADR 0463 決定2)。 */
+ *  止めた pickup の門が開いた question は登録口が冪等なのでそのまま(ADR 0366 決定1・3)。準備の後で止まった task の checkout は今日どおり解放する(read-only 保証を運ぶ type は退避せず記録して消す、ADR 0463 決定2)。
+ *  記録が今の宣言と食い違う task は、済んでいない解放と同じく今の場所へ解放せず、checkout を残す(ADR 0435 決定1)。done は比べない —— 削除の扉が
+ *  後始末の済まない done を残さず(ADR 0421 決定4)、session の間の保護ブランチの書き換えで完了の解放を落とさない。 */
 function runPlaceToRelease({ db, clock, resolve }: Pick<TeardownDeps, "db" | "clock" | "resolve">, task: Task): WorkspaceConfig | undefined {
+  // 解放しない後始末でも、読み専用の checkout は記録の価値が無いので消し(issue #3105 の spec)、解放済みで残った checkout も消す
+  const skipRelease = () => {
+    releaseReadCheckouts(db, task.id);
+    removeReleasedTaskCheckout(db, task.id, clock.now());
+    return undefined;
+  };
+  let place: ReturnType<typeof taskRunPlaceForBoard>;
   try {
-    return taskRunPlaceForBoard(db, task, resolve);
+    place = taskRunPlaceForBoard(db, task, resolve);
   } catch (err) {
     // この session の task の checkout が開いていなければ worker も走っておらず、触る checkout が無い(ADR 0356 決定2)。
     // 開いた event は repo 完成後に書く(ADR 0329)。repo が消えた checkout は解放が worker の repo の故障として読む
     if (err instanceof PlaceNotOpenError) return undefined;
     return settleFailure("teardownPlaceLookup", err, {
       placeQuarantine: ({ cause }) => {
-        // issue #3105 の spec: 読み専用の checkout は記録の価値が無いので、解放を飛ばしても消す
-        releaseReadCheckouts(db, task.id);
         // ADR 0369 決定6: 理由は解決の失敗だけ —— 残した checkout は受理が運ぶので、在り処を告げない
         quarantineWorkspace(db, (cause as UnknownWorkspaceError).workspaceName, cause, clock.now());
-        removeReleasedTaskCheckout(db, task.id, clock.now());
-        return undefined;
+        return skipRelease();
       },
     });
   }
+  if (!place || task.status === "done") return place;
+  const { namedPlace } = place;
+  return releaseMayCarry(db, () => namedPlace)(task, namedPlace.name) ? place : skipRelease();
 }
 
 /** ADR 0477 決定6: 取り分の停止への回答が、写しの上限を超えて済まなかった解放を、後始末と同じ口でやり直す。場所の Quarantine が開いている解放は
@@ -512,9 +521,9 @@ export function redoReleasesOverLimit(
   overLimit: (taskId: string) => Parameters<typeof releaseWorkspace>[9],
 ): Task[] {
   const { db, clock } = deps;
-  const mayCarry = releaseMayCarry(db, deps.declarations);
+  const carriesRelease = releaseMayCarry(db, deps.declarations);
   const owed = () =>
-    owedReleases(db, defaultWorkspaceName, mayCarry)
+    owedReleases(db, defaultWorkspaceName, carriesRelease)
       .filter(({ task, place }) => wasOverCopyLimit(db, task.id, releasePickup(db, task.id)) && !workspaceNeedsHuman(db, place))
       .map(({ task }) => task);
   for (const task of owed()) {

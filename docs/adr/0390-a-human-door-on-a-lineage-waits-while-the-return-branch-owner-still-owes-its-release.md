@@ -1,5 +1,7 @@
 # 帰り先の持ち主が解放を負う間、その系譜に触る人間の扉は拒む —— 述語は1つで、完了と書き始めるが読む
 
+**Status 追記: 決定1 の「解放が済んでいない」に例外がある —— 記録が今の宣言と食い違う持ち主の解放待ちは数えない。その解放は誰もやり直さないので、待たせると扉が開かない([ADR 0435](0435-a-record-written-under-a-workspace-name-carries-the-repo-it-was-written-for-and-only-a-human-carries-it-to-another-repo.md) 決定1、2026-12-29、issue #3957)。**
+
 2026-11-21 の grilling(issue #3365)で決定。P の session から解放が済むまで `task/<P>` を動かすのは P の worker だけ、という
 不変条件(ADR 0064 を盤面の側から読んだもの)は、規則としては書かれず、slot が1つであること(ADR 0001)と後始末が解放の後まで
 slot を握ることで保たれていた —— worker の子は P の解放の後にしか走らない。ADR 0374 は slot の外を通る人間の扉(書き始める・
