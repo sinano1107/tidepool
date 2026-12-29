@@ -573,9 +573,8 @@ it.each([
   expect(result).toMatchObject({ status: "unobservable", reason: expect.stringContaining(cause) });
 });
 
-// idle の窓は backend が自分の時計で「今 + 窓幅」を返すので、reset は probe の往復と秒への丸めの
-// ぶん必ず pickup 時刻 + 窓幅を超える。窓幅以内という上限は vendor の契約ではない(ADR 0128 決定3)。
-it("reset が pickup 時刻 + 窓幅を往復ぶん超えていても観測として通る", async () => {
+// Idle の窓を落とすのは scheduler で、probe は落とさない(ADR 0128 決定1)。
+it("使用率 0% の窓も observed に残る", async () => {
   const result = await probe([
     INITIALIZED,
     SIGNED_IN,
@@ -593,7 +592,6 @@ it("reset が pickup 時刻 + 窓幅を往復ぶん超えていても観測と�
     MODEL_LIST,
   ]);
 
-  // Idle の除外は scheduler 側なので、窓は observed の結果に残る。
   expect(result).toMatchObject({
     status: "observed",
     windows: [

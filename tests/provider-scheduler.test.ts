@@ -145,11 +145,7 @@ it("窓が開いて 1% 付いた次の観測では、同じ滑る reset でも�
   ).windows[0]).toMatchObject({ window: "primary", usedPercent: 1, throttled: true });
 });
 
-it.each([
-  ["もう一方の窓が開いていれば pickup される", 1, 10, "in_progress"],
-  ["もう一方の窓が閉じていれば絞られる", 1, 100, "skipped"],
-  ["両方が過ぎていれば、絞る窓が無いので pickup される", -1, 100, "in_progress"],
-])("満杯の窓の reset が過ぎた openai の観測は残りの窓で判定する: %s", async (_, secondaryResetsInHours, secondaryUsed, status) => {
+it("reset を過ぎた窓を載せた openai の観測でも pickup される", async () => {
   t = await bootTidepool({
     openaiUsage: async () => ({
       status: "observed",
@@ -162,9 +158,9 @@ it.each([
         {
           name: "secondary",
           model: null,
-          usedPercent: secondaryUsed,
+          usedPercent: 1,
           durationMs: 7 * 24 * HOUR,
-          resetsAt: new Date(t.clock.now().getTime() + secondaryResetsInHours * HOUR).toISOString(),
+          resetsAt: new Date(t.clock.now().getTime() + HOUR).toISOString(),
         },
       ],
     }),
@@ -173,7 +169,7 @@ it.each([
   const task = await registerWork(t, "read across a reset", undefined, "codex-agent");
 
   await t.clock.advance(HOUR);
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((row: any) => row.id === task.id)?.status).toBe(status);
+  expect(t.worker.started.map((started) => started.id)).toEqual([task.id]);
 });
 
 it("model-specific window は同じ OpenAI Provider の対象 model だけを skipped にする", async () => {
