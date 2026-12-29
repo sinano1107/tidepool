@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { enumerateHostSkills } from "../src/claude-worker.js";
@@ -13,8 +13,9 @@ import { getTask, listBoard } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { acceptWorkerTip, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
-import { FakeContainerRuntime, recordingSpawn } from "./fakes.js";
+import { FakeContainerRuntime, FakeWorkerArea, recordingSpawn } from "./fakes.js";
 import { api, bootTidepool, checkoutOf, commitWork, completeAtGate, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, servedQuarantineQuestion, sessionId, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
+import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -260,7 +261,7 @@ function leaveOpenSession(dir: string, taskId: string, { exited = false, transcr
   const writeTranscript = () => writeFileSync(join(dir, `${taskId}.${spawned}.stream.jsonl`), toolCall(1, "Bash", null).join("\n"));
   if (transcript) writeTranscript();
   writeFileSync(join(dir, `${taskId}.${spawned}.stderr.log`), "lost the board\n");
-  const temp = mkdtempSync(join(dir, "area", `${taskId}-`));
+  const temp = mkdtempSync(join(t.areaPath, `${taskId}-`));
   onTestFinished(() => rmSync(temp, { recursive: true, force: true }));
   return { spawned, temp, writeTranscript };
 }
@@ -280,6 +281,27 @@ it("前提検査が通った起動は、前の盤面が閉じ切らなかった 
   const [exited] = exitsOf(left.spawned);
   expect(exited?.payload).toMatchObject({ exit_observed: false });
   expect(episodeOf(left.spawned)?.workerExitedEventId).toBe(exited!.id);
+});
+
+// ADR 0436 決定6: worker の区画はホストに1つで、2つの盤面が共有する。task id は乱数で重ならないので、同じ task id を持つ db で「復旧が読むのは
+// 自分の家の領域だけ」を見えるようにする
+it("起動時の復旧は、同じ区画を使う家の違う盤面の task の一時領域を消さず、同じ家で起動し直せば消す", async () => {
+  const area = new FakeWorkerArea();
+  t = await bootTidepool({ workerArea: area });
+  const task = queueWork(t, "interrupted by restart");
+  await t.clock.advance(HOUR);
+  await t.stopServer();
+  const { temp } = leaveOpenSession(t.dir, task.id);
+  const otherDir = await tempDir("tidepool-other-home-");
+  copyFileSync(join(t.dir, "board.sqlite"), join(otherDir, "board.sqlite"));
+
+  const other = await bootTidepool({ dir: otherDir, workerArea: area });
+  onTestFinished(() => other.stop());
+  expect(listEventsOfKinds(other.db, ["worker_exited"])).toHaveLength(1); // 復旧は走った
+  expect(existsSync(temp)).toBe(true);
+
+  t = await bootTidepool({ dir: t.dir, workerArea: area });
+  expect(existsSync(temp)).toBe(false);
 });
 
 it("前提検査が落ちた起動では session を閉じず、修理の後の poll が後始末を再開する手前で閉じる(ADR 0315 決定1)", async () => {
@@ -378,7 +400,7 @@ it("前提検査が通らない間、閉じ切らなかった session の回答�
   const runtime = new FakeContainerRuntime();
   runtime.scriptPreflight("the previous session may still be alive");
   t = await bootTidepool({ dir: t.dir, workspace: ws, containerRuntime: runtime });
-  const temp = join(t.area.path, `${task.id}-still-used`);
+  const temp = join(t.areaPath, `${task.id}-still-used`);
   mkdirSync(temp);
   onTestFinished(() => rmSync(temp, { recursive: true, force: true }));
   const question = await servedQuarantineQuestion(t, "unclosedSession", String(spawned));

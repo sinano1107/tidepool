@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { AUTH_COOKIE, BOOTSTRAP_PATH } from "../src/auth.js";
+import { BOOTSTRAP_PATH } from "../src/auth.js";
 import { bootTidepool, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
@@ -32,7 +32,7 @@ it("認証が立たない盤面の bootstrap は cookie を張らない — 張�
 
   const res = await fetch(`${t.baseUrl}${BOOTSTRAP_PATH}?token=anything`, { redirect: "manual" });
   await res.text();
-  expect(res.headers.get("set-cookie") ?? "").not.toContain(AUTH_COOKIE);
+  expect(res.headers.get("set-cookie")).toBeNull();
   // それでも盤面には入れる(開いているので): 行き止まりのエラーには落とさない
   expect(res.status).toBe(302);
 });

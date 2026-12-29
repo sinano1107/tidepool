@@ -5,7 +5,11 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSyn
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { type COMMAND_HOME_PLANTS, SYMLINK_SHAPES, type SymlinkShape } from "../src/claude-cli-conformance.js";
+import { homeWorkerArea, workerArea } from "../src/worker-area.js";
 import { openPlaceholderTaskCheckout, type ThrowawayCheckout } from "../src/workspace.js";
+
+/** ADR 0521 決定2: 盤面の spawn と同じ形・長さの番地にする置き場 —— 家の識別子の代わりは固定の nil UUID(dir の名前は `000000`)。 */
+export const conformanceWorkerArea = homeWorkerArea(workerArea([]), "00000000-0000-0000-0000-000000000000");
 
 const PLAIN_GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 /** host の git 設定を読まない素の git。 */
@@ -16,7 +20,7 @@ const remaining = new Set<() => void>();
 function removeRemaining(): void {
   for (const remove of remaining) remove();
 }
-/** worker の形の走行の checkout になる空の dir(ADR 0521 決定2): worker の区画の、盤面の task の checkout と同じ番地。`remove` は呼び手が撃つ。撃つ前に
+/** worker の形の走行の checkout になる空の dir(ADR 0521 決定2): worker の区画の家の領域の、盤面の task の checkout と同じ番地。`remove` は呼び手が撃つ。撃つ前に
  *  script が終わっても(中断も)消える。 */
 export function plantCheckout(area: string): ThrowawayCheckout {
   if (process.listenerCount("exit", removeRemaining) === 0) {

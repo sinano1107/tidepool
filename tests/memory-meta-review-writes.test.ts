@@ -364,6 +364,18 @@ it.each([
   expect(entry(db, entry(db, fact)!.successor_id!)).toMatchObject({ scope: to_scope, path: "practices", invalidation_reason: null });
 });
 
+it("枝ごとの広げる移動の提案の detail は、移るエントリごとに出所の値と種別を、Behavior には case も載せる(ADR 0449 決定8)", () => {
+  const { db, task, attributed, drafted } = drafts();
+  const objected = attributed("split the migration into two commits");
+  const behavior = drafted("Split migrations", { event_id: objected });
+  const fact = knowledgeEntry(db, "tidepool");
+
+  const { detail } = widen(db, task.id, { branch: { scope: "tidepool", path: "habits" }, to_path: "practices" }).question_items![0]!;
+
+  expect(detail).toContain(`habits → practices: k: k.\nSource: event ${fact} (human)\n`);
+  expect(detail).toContain(`#${behavior} (candidate behavior, addressee: every agent) habits/migrations → practices/migrations: Split migrations: Split migrations.\nSource: event ${objected} (inference)\nCase:\nDecision: split the migration into two commits\n`);
+});
+
 /** 2つの定義を持つ枝を盤面全体へ merge で広げる提案: habits は行き先の practices に畳まれ、habits/git は移るだけ、と question が見せる。 */
 function shownMerge() {
   const { db, task } = board();
@@ -753,6 +765,25 @@ it("consolidate の successor_id は既存の approved の Exemplar / Behavior �
   const intoBehavior = propose({ successor_id: behavior, replaces: [approvedReplaced("Pin npm")] }).question_items![0]!.detail;
   expect(intoBehavior).toContain(`Consolidate into existing behavior #${behavior}, replacing:`);
   expect(intoBehavior).toContain("Pin Node 22.");
+});
+
+it("Behavior の提案の detail は、出所の event から描いた case を Exemplar の提案と同じ行で載せ、case に辿れない出所なら case の行を持たない(ADR 0449 決定8)", () => {
+  const { db, task, decision, attributed, drafted, propose } = approvedPair();
+  const objected = attributed("split the migration into two commits");
+  const detail = (candidate_id: number) =>
+    getTask(db, proposeMemoryChange(db, declared, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at).question_id)!.question_items![0]!.detail;
+  const caseOf = (shown?: string) => shown!.slice(shown!.indexOf("\nCase:\n"));
+
+  const behavior = detail(drafted("Split migrations again", { event_id: objected }));
+  expect(behavior).toContain(`Source: event ${objected} (`);
+  expect(behavior).toMatch(/\nNew text:\nSplit migrations again\.\nCase:\nDecision: split the migration into two commits\nSteering: .+\nTree context: \(none\)\nCompletion report: \(none\)\n/);
+
+  const text = { scope: null, path: "habits", title: "Split it", addressee: null, kind: "exemplar", annotations } as never;
+  const exemplar = propose({ text, replaces: [drafted("Two commits", { event_id: objected })], based_on_decision: decision }).question_items![0]!.detail;
+  expect(caseOf(behavior)).toBe(caseOf(exemplar));
+  expect(exemplar).not.toContain("Source:");
+
+  expect(detail(drafted("Pin npm", { commit: "0a46a46" }))).not.toContain("Case:");
 });
 
 it("Exemplar の提案の detail の case は、出所の session の完了の木の文脈を保存した欄名で描いたものと完了報告を載せる(ADR 0453 決定4)", () => {

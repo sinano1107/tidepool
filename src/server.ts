@@ -85,7 +85,7 @@ import {
   type WatchdogConfig,
 } from "./watchdog.js";
 import type { SpawnFailure, WorkerAdapter, WorkerExit, WorkerExitClassification } from "./worker.js";
-import type { WorkerArea } from "./worker-area.js";
+import { homeWorkerArea, type WorkerArea } from "./worker-area.js";
 import { probeWorkerMcpReachability, type WorkerMcpReachabilityProbe } from "./worker-mcp-reachability.js";
 import { buildWorkspaceResolver, sweepBoardStateOverlap, type WorkspaceConfig } from "./workspace.js";
 import type { WorkspaceAdmin } from "./workspace-create.js";
@@ -340,15 +340,15 @@ export interface ServerOptions {
      *  起動は続く(sweepBoardStateOverlap が握る)。 */
     listWorkspaces: () => WorkspaceConfig[];
   };
-  /** 盤面の家の識別子(ADR 0436 決定3)—— 名前の場所の所属の印に照らす。main.ts と `bootTidepool` は家を開いた口から渡す。
-   *  Absent → 印を照合しない(家を通らずに `startServer` を直に呼ぶテスト盤面)。 */
+  /** 盤面の家の識別子(ADR 0436 決定3)—— 名前の場所の所属の印に照らし、worker の区画の中の家の領域と人間面の cookie の名を分ける(決定6)。main.ts と
+   *  `bootTidepool` は家を開いた口から渡す。Absent → 印を照合せず、区画も cookie の名も分けない(家を通らずに `startServer` を直に呼ぶテスト盤面)。 */
   boardHomeId?: string;
   /** ADR 0512 決定2: Codex の spawn ごとの `HOME` の置き場(`BoardHomePlaces.codexHomesDir`)—— 起動時の復旧が task の接頭辞で消す。**省略できない** ——
    *  既定を持つと、配線を1本忘れた盤面の復旧が黙ってこの置き場を見なくなる。家を通らないテスト盤面は在らない dir を渡してよい(無い置き場は読み飛ばす)。 */
   codexHomesDir: string;
   /** 容器機構(ADR 0099 決定2 の唯一の新 seam)。**省略できない** — 既定を持つと、
    *  配線を1本忘れた盤面が黙って弱い回収へ落ちる(ADR 0099 決定5 が禁じている
-   *  状態そのもの)。本番の選択は合成 root の `boardContainerRuntimeFor(platform)`。 */
+   *  状態そのもの)。本番の選択は合成 root の `boardContainerRuntimeFor`。 */
   containerRuntime: ContainerRuntime;
   /** worker の区画(ADR 0477 決定4)。`containerRuntime` と同じく**省略できない** —— 既定を持つと、配線を忘れた盤面が worker の置き場を
    *  盤面の置き場と同じ filesystem に作る。 */
@@ -412,7 +412,10 @@ function listenOnLoopback(app: express.Express, port: number, surface: Surface):
 export async function startServer(given: ServerOptions): Promise<TidepoolServer> {
   const { db } = given;
   const slot = new Slot();
-  const containers = new ProcessContainers(given.containerRuntime, given.workerArea);
+  const containers = new ProcessContainers(
+    given.containerRuntime,
+    given.boardHomeId === undefined ? given.workerArea : homeWorkerArea(given.workerArea, given.boardHomeId),
+  );
   // ADR 0136: Board call は呼び出しごとの容器の中で起きる。口は容器の supervisor と
   // 時計しか要らないが、その2つが揃うのがここだけなので組み立てもここに置く。
   // 回収済み観測の不成立は worker session の回収失敗と同じ Containment quarantine へ
@@ -535,7 +538,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // 射程の担保 — 以降 `app` に何が生えても(将来の管理MCP mount を含む)、この
   // 1本を通らずに到達できるルートは存在しない。bootstrap だけが手前に立つ。
   // **`mcpApp` には絶対に掛けない**: 掛けると全 worker が死ぬ。
-  const auth = createHumanSurfaceAuth(options.credential);
+  const auth = createHumanSurfaceAuth(options.credential, options.boardHomeId);
   app.use(auth.bootstrap);
   app.use(auth.require);
   // credential の**後**に置く: 無認証リクエストは 415 ではなく 401 で落ちる

@@ -199,7 +199,7 @@ it("容器機構の前提が boot 時に不成立なら、黙って弱い回収�
 it("盤面が scope の中で起こされたら、platform supervisor が居ないという実の機構の理由が確認 question に載る(ADR 0318 決定1)", async () => {
   // 合成 root が組むのと同じ実の機構を、偽の cgroupfs(cgroup v2 も Delegate も成立)の上に
   const scope = "/user.slice/user-501.slice/user@501.service/app.slice/tidepool-board.scope";
-  const containers = boardContainerRuntimeFor("linux", await fakeCgroupfs(scope));
+  const containers = boardContainerRuntimeFor("linux", "home-1", await fakeCgroupfs(scope));
   t = await bootTidepool({ containerRuntime: containers, watchdog });
 
   // 文の中身は domain 層、pickup の停止は上の case が持つ。ここは実の機構の理由が question に載る写像だけ

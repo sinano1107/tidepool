@@ -1,4 +1,5 @@
-import { readdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
@@ -6,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import express from "express";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { createBoardHome, resolveBoardPlaces } from "../src/board-home.js";
 import { CODEX_CLI_VERSION } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { pickupSpawn } from "../src/events.js";
@@ -18,9 +20,9 @@ import { createStatelessMcpRouter } from "../src/stateless-mcp.js";
 import { pickupTask, registerTask } from "../src/tasks.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import type { WorkerAdapter } from "../src/worker.js";
-import { workerArea } from "../src/worker-area.js";
-import { closedCodexSkillsCall, containerHarness, FakeClock, noSkillPings, passthroughContainers, recordingSpawn, ScriptedWorker } from "./fakes.js";
-import { claudeWorker, codexWorker, recordCheckoutAtWorkspace, sessionId } from "./harness.js";
+import { homeWorkerArea, workerArea } from "../src/worker-area.js";
+import { closedCodexSkillsCall, containerHarness, FakeClock, FakeWorkerArea, noSkillPings, passthroughContainers, recordingSpawn, ScriptedWorker } from "./fakes.js";
+import { claudeWorker, codexWorker, codexWritableRoots, recordCheckoutAtWorkspace, sessionId, within } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -108,22 +110,27 @@ async function spawnable(name: "ClaudeCodeWorker" | "CodexWorker", provider: "an
     mode: "purely-local" as const,
     homeId: TEST_BOARD_HOME,
   };
-  const logDir = await tempDir("tidepool-contract-logs-");
   const boardHome = await tempDir("tidepool-contract-home-");
+  const { identifier } = createBoardHome(boardHome);
+  const places = resolveBoardPlaces({ TIDEPOOL_HOME: boardHome });
+  mkdirSync(places.logDir);
+  const { logDir, codexHome, codexHomesDir } = places;
   const db = openDb(":memory:");
   const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, new Date(0), HUMAN_ACTOR_ID, "webui");
   const task = pickupTask(db, registered, "deckhand", new Date(0), { workspace: "tidepool", assignee: "deckhand" })!;
   recordCheckoutAtWorkspace(db, task, registry, "tidepool");
   const proc = recordingSpawn();
   onTestFinished(() => proc.emitExit(0, null));
-  const { containers, boardCall } = containerHarness(passthroughContainers(proc.spawn));
+  const area = homeWorkerArea(new FakeWorkerArea(), identifier);
+  const { containers, boardCall } = containerHarness(passthroughContainers(proc.spawn, area));
+  expect(containers.preflight()).toEqual({ available: true }); // 盤面と同じく、家の領域はここで出来る
   const common = { db, clock: new FakeClock(), registry, agent: "deckhand", workspace: "tidepool", mcpUrl: "http://127.0.0.1:4589/mcp", transcripts: new TranscriptStore(logDir), containers, proxiedEndpoints };
   const worker =
     name === "ClaudeCodeWorker"
       ? claudeWorker({ ...common, logDir, boardCall, ...noSkillPings })
-      : codexWorker({ ...common, codexHome: boardHome, codexHomesDir: boardHome, cliVersion: CODEX_CLI_VERSION, executable: "/opt/tidepool/bin/codex", boardCall: closedCodexSkillsCall() });
+      : codexWorker({ ...common, codexHome, codexHomesDir, cliVersion: CODEX_CLI_VERSION, executable: "/opt/tidepool/bin/codex", boardCall: closedCodexSkillsCall() });
   const setting = executionSettingsFor(db, loadRegistry(registry.dir, registry.mode).agents.deckhand!, task)[0]!;
-  return { worker, task, db, setting, proc, containers };
+  return { worker, task, db, setting, proc, containers, places };
 }
 
 /** ADR 0477 決定4: どの Harness でも、worker session が書く置き場は worker の区画の下に在り、ホストの一時置き場には何も作られない。 */
@@ -142,13 +149,34 @@ it.each([
   const { TMPDIR, CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME, npm_config_cache } = proc.calls[0]!.env;
   expect(dirname(TMPDIR!)).toBe(containers.areaPath);
   // Claude の CLI は sandbox の proxy の socket を task temp の直下に作る。unix socket の path は 107 文字までで、超えると sandbox が
-  // 起動しない(「Failed to create bridge sockets」、2.1.337 の実測)。本番の区画と、adapter が本当に付けた名前で数える
+  // 起動しない(「Failed to create bridge sockets」、2.1.337 の実測)。本番の区画の家の領域と、adapter が本当に付けた名前で数える
   const longestSocket = `claude-socks-${"0".repeat(16)}.sock`;
-  expect(join(workerArea([]).path, basename(TMPDIR!), longestSocket).length).toBeLessThanOrEqual(107);
+  expect(join(homeWorkerArea(workerArea([]), randomUUID()).path, basename(TMPDIR!), longestSocket).length).toBeLessThanOrEqual(107);
   if (provider === "anthropic") expect(dirname(CLAUDE_CONFIG_DIR!)).toBe(containers.areaPath);
   for (const place of [XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME, npm_config_cache]) expect(place!.startsWith(`${TMPDIR}/`)).toBe(true);
   // Codex の spawn ごとの HOME は worker が書けず、盤面の家に在る(ADR 0512 決定1)
   expect(readdirSync(hostTemp).filter((entry) => !entry.startsWith("tidepool-git-view-"))).toEqual([]);
+});
+
+/** ADR 0040 の線: worker の sandbox が書ける根は、盤面の家の db・worker logs・token の祖先でも中でもない。 */
+it.each([
+  ["ClaudeCodeWorker", "anthropic"],
+  ["CodexWorker", "openai"],
+] as const)("%s: work の sandbox の書ける範囲は、盤面の家の db・worker logs・token に届かない", async (name, provider) => {
+  const { worker, task, db, setting, proc, places } = await spawnable(name, provider);
+
+  void worker.start(task, sessionId(db, task.id), setting);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  const { args, env } = proc.calls[0]!;
+  const writable: string[] =
+    name === "ClaudeCodeWorker"
+      ? JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8")).sandbox.filesystem.allowWrite
+      : codexWritableRoots(args.find((arg) => arg.includes(".filesystem="))!);
+  expect(writable).toContain(env.TMPDIR);
+  for (const place of [places.dbPath, places.logDir, places.apiTokenFile]) {
+    expect(writable.filter((root) => within(root, place) || within(place, root))).toEqual([]);
+  }
 });
 
 /** 代理サーバの上流の tools/list(ADR 0327 決定5)は、どの Harness でも spawn の記録に残る。列の中身と読めない上流は proxied-mcp-domain.test.ts が言う。 */

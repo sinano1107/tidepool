@@ -358,7 +358,7 @@ const roomOf = (rootId: string) => realpathSync(join(t.dir, "workspaces", rootId
 const lastCheckoutOf = (taskId: string) => latestEventOfTask(t.db, taskId, "task_checkout_opened")!.payload.path;
 /** task の読み専用の checkout の番地(区画 / `<task id>.reads` / pickup の event id / root id、ADR 0361 決定1)に当たる matcher。 */
 const readCheckoutAt = (taskId: string, rootId: string) => {
-  const reads = join(t.area.path, `${taskId}.reads`).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const reads = join(t.areaPath, `${taskId}.reads`).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return expect.stringMatching(new RegExp(`^${reads}/\\d+/${rootId}$`));
 };
 
@@ -383,7 +383,7 @@ it("root の pickup は面接室を盤面の規約の基点の下に root の id
   expect(detail.workspace).toBe("reef");
   // ADR 0485 決定3: 詳細は受験者の checkout の在り処を運ばない
   expect(detail).not.toHaveProperty("examinee_checkout");
-  expect(dirname(lastCheckoutOf(childId))).toBe(join(t.area.path, childId));
+  expect(dirname(lastCheckoutOf(childId))).toBe(join(t.areaPath, childId));
 
   await callAsTask(t, childId, "escalate", { context: "which format?", questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }] });
   t.worker.exit(childId);
@@ -580,7 +580,7 @@ it("root の面接室の在り処が root の session の後に消えると、ro
 
   await expectStoppedOnGoneRoom(audit_id, root.id, room);
   // ADR 0361 決定1: 門が読む場所の名前で止めるので、読み専用の checkout は作られない
-  expect(existsSync(join(t.area.path, `${audit_id}.reads`))).toBe(false);
+  expect(existsSync(join(t.areaPath, `${audit_id}.reads`))).toBe(false);
 });
 
 it("root の session 中に面接室の在り処が消えると、escalate の後始末は面接室の quarantine に落ち、その理由は在り処を名指す(issue #2722)", async () => {
@@ -966,7 +966,7 @@ it("受験者の task の checkout の番地に異物がある pickup は面接�
   const [first, second] = await pose(root.id);
   await completeMetaReviews(t);
   expect(t.worker.started.at(-1)!.id).toBe(first);
-  writeFileSync(join(t.area.path, second!), "not a directory\n");
+  writeFileSync(join(t.areaPath, second!), "not a directory\n");
   expect((await callAsTask(t, first, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   t.worker.exit(first);
 

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
+import { listEvents } from "../src/events.js";
 import {
   approveMemoryProposal,
   defineMemoryBranch,
@@ -63,6 +64,20 @@ it("AI の Knowledge の candidate を承認すると、承認の event を版�
   expect(entry(candidate)).toMatchObject({ state: "approved", version, source_kind: "record", author: worker, invalidation_reason: null });
   expect(entry(old)).toMatchObject({ invalidation_reason: "superseded", successor_id: candidate, invalidated_by: { question_id: question.id } });
   expect(readable(outsider, [candidate])).toEqual([candidate]);
+});
+
+it("AI の Knowledge / Definition の candidate の提案の detail は、承認後に読み手が受け取る出所の値と種別を載せる(ADR 0449 決定8)", () => {
+  const { db, writer, outsider, define, propose } = board();
+  const know = (title: string, event_id: number) =>
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title, text: `${title}.`, source: { event_id }, author: worker }, "worker", at, writer.id).entry_id;
+  const reasoning = logDecision(db, writer, "the log shows the lag", "deckhand", at, "worker");
+  const elsewhere = listEvents(db, outsider.id)[0]!.id;
+  const definition = define("What we know about tides.");
+  const detail = (id: number) => propose(id).question_items![0]!.detail;
+
+  expect(detail(know("The gauge lags", reasoning))).toContain(`Source: decision ${reasoning} (inference)`);
+  expect(detail(know("The tide turns at noon", elsewhere))).toContain(`Source: event ${elsewhere} (record)`);
+  expect(detail(definition)).toContain(`Source: event ${definition} (inference)`);
 });
 
 it("AI の Knowledge の candidate を reject すると、書き手の部分木の中からも消え、置き換えるはずだった旧エントリは中でも外でも生きる", () => {
