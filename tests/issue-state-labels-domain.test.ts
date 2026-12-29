@@ -6,10 +6,10 @@ import { issueStateLabels } from "../src/issue-state-labels.js";
 import { landingDeclined, writePrOutcome } from "../src/landing.js";
 import { registerQuarantine } from "../src/quarantine.js";
 import { type QuestionKind, questionKindOf } from "../src/question-kind.js";
-import { cancelTaskDirectly, getTask, listBoard, listChildren, pickupTask, placeInAnotherWorkspace, recordPrOpened, registerCiRepair, registerFailureQuestion, registerResolver, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, declarePremiseBreach, getTask, listBoard, listChildren, pickupTask, placeInAnotherWorkspace, recordPrOpened, registerCiRepair, registerFailureQuestion, registerResolver, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { type FakeClock, fakeHead } from "./fakes.js";
-import { answerQuestionViaWebui, completeOnTaskBranch, decomposedChild, fileRepair, HUMAN_WEBUI, markPickedUp, settleReview } from "./harness.js";
+import { answerQuestionViaWebui, completeOnTaskBranch, decomposedChild, decomposeTaskViaWorker, fileRepair, HUMAN_WEBUI, markPickedUp, settleReview } from "./harness.js";
 import { openBoard } from "./landing-fixture.js";
 
 // ADR 0546: あるべき状態の label を盤面の記録から導く。domain 層の釘(ADR 0107): 記録の状態を作り、issue ごとの label の名前を読む。
@@ -165,8 +165,7 @@ it.each<{ kind: QuestionKind["kind"]; ask: (root: Task) => QuestionKind; labels:
   const { db, clock } = await openBoard();
   const root = issueTask(db, clock);
   issueTask(db, clock, { number: 8 });
-  finish(db, clock, root);
-  settleReview(db, reviewOf(db, root), "same", clock.now());
+  landable(db, clock, root);
   boardAsks(db, clock, ask(root));
   expect(labelsOf(db)).toEqual(labels);
   expect(labelsOf(db, 8)).toEqual([POOL]);
@@ -302,6 +301,36 @@ it.each<{ declined: string; answer: string; pose: (db: Db, clock: FakeClock, roo
   expect(labelsOf(db)).toEqual(["🦀 kani · repairing"]);
 });
 
+it("merge を保留した根の issue をもう一度委任しても、その根の human · merge は残り、2つ目の task の動きと並べて出す", async () => {
+  const { db, clock } = await openBoard();
+  const held = issueTask(db, clock);
+  landable(db, clock, held);
+  openPr(db, clock, held, "escalate");
+  decline(db, clock, held.id, "hold");
+  const again = issueTask(db, clock);
+  expect(labelsOf(db)).toEqual(["🐚 human · merge"]);
+  start(db, clock, again);
+  expect(labelsOf(db)).toEqual(["🐚 human · merge", "🦀 kani · building"].sort());
+});
+
+it("断念した昇格を問い直せば human · answer だけになり、retry と答えれば PR が開くまで順番待ち、もう一度断念すれば human · merge に戻る", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  landable(db, clock, root);
+  const ask = () => boardAsks(db, clock, { kind: "pr_promotion_retry", task_id: root.id, tip: null }, ["retry", "abandon promotion"]);
+  ask();
+  decline(db, clock, root.id, "abandon promotion");
+  expect(labelsOf(db)).toEqual(["🐚 human · merge"]);
+
+  const again = ask();
+  expect(labelsOf(db)).toEqual(["🐚 human · answer"]);
+  answerQuestionViaWebui(db, again, ["retry"], clock.now());
+  expect(labelsOf(db)).toEqual([POOL]);
+  ask();
+  decline(db, clock, root.id, "abandon promotion");
+  expect(labelsOf(db)).toEqual(["🐚 human · merge"]);
+});
+
 it.each(["external", undefined] as const)("merge のダイヤルが %s の PR は、盤面の外で決着するまで human · merge で、修理が走れば並べて出す", async (dial) => {
   const { db, clock } = await openBoard();
   const root = issueTask(db, clock);
@@ -328,6 +357,24 @@ it("人間担当の task は着手の記録が無くても human · building で
   expect(labelsOf(db, 8)).toEqual(["🐚 human · building"]);
   registerFailureQuestion(db, asked, "stuck", "it stopped", clock.now());
   expect(labelsOf(db, 8)).toEqual(["🐚 human · answer"]);
+});
+
+it("agent の分解への前提の破綻で held になった人間担当の兄弟の issue には、human · answer も human · building も出ない", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  const [declarer] = decomposeTaskViaWorker(db, root, { reason: "split", children: [{ title: "one", purpose: "p", completion_criteria: "c" }] }, "kani", clock.now());
+  const sibling = registerTask(
+    db,
+    {
+      type: "work", workspace: "reef", github_issue_number: 8, issue_repo: "acme/reef", assignee: "human",
+      parent_id: root.id, based_on_decision: declarer!.based_on_decision!,
+    },
+    clock.now(), ...HUMAN_WEBUI,
+  );
+  expect(sibling.parent_id).toBe(root.id);
+  expect(labelsOf(db, 8)).toEqual(["🐚 human · building"]);
+  expect(declarePremiseBreach(db, declarer!, "the premise is false", "kani", clock.now(), "worker")).toBeUndefined();
+  expect(labelsOf(db, 8)).toEqual([POOL]);
 });
 
 it("人間担当の review は human · reviewing", async () => {
@@ -399,6 +446,28 @@ it("人間が終えたブランチの無い子の issue も、根が着地する
   expect(labelsOf(db, 8)).toEqual(["🐚 human · merge"]);
   appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "local_merge_executed", sha: fakeHead(3) }, at: clock.now() });
   expect(labelsOf(db, 8)).toEqual([]);
+});
+
+it("終わった子に自分のローカルの merge question があれば、根の着地が終わっていても human · merge", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  markPickedUp(db, root.id, clock.now());
+  const child = issueChild(db, clock, root, 8);
+  finish(db, clock, child);
+  start(db, clock, root);
+  landable(db, clock, root);
+  appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "nothing_to_land", base: fakeHead(2), landed_tip: fakeHead(3) }, at: clock.now() });
+  expect(labelsOf(db, 8)).toEqual([]);
+  boardAsks(db, clock, { kind: "local_merge", task_id: child.id, tip: null }, ["merge", "hold"]);
+  expect(labelsOf(db, 8)).toEqual(["🐚 human · merge"]);
+  expect(labelsOf(db)).toEqual([]);
+});
+
+it("ブランチを失った task の issue も、task が未決着の間は label を持つ", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_branch_lost", sha: fakeHead(2) }, at: clock.now() });
+  expect(labelsOf(db)).toEqual([POOL]);
 });
 
 it("取り消した子の issue からは label が外れ、根を取り消せば終わっていた子の issue からも外れる", async () => {

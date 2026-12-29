@@ -939,7 +939,21 @@ export function mergeLeftToHuman(db: Db, root: Task, idle: boolean): boolean {
   const held = declineInForce(db, root.id, "pr_merge") !== undefined;
   const state = landingState(db, root);
   if (root.pr_number !== null && !held && (state === null || state === "withdrawn")) return true;
-  return idle && (held || declineInForce(db, root.id, "local_merge") !== undefined || promotionAbandoned(db, root.id));
+  return idle && (held || declineInForce(db, root.id, "local_merge") !== undefined || abandonIsLatestWord(db, root.id));
+}
+
+/** 昇格の断念が人間の最新の答えか —— 問い直しが開いているか、後の答えが `retry` なら違う。`promotionAbandoned` は PR を開くか push するまで続く。 */
+function abandonIsLatestWord(db: Db, taskId: string): boolean {
+  const abandoned = declineInForce(db, taskId, "pr_promotion_retry");
+  if (!abandoned) return false;
+  const latest = db
+    .prepare(
+      `SELECT q.id FROM tasks q LEFT JOIN events e ON e.task_id = q.id AND e.kind = 'question_answered'
+        WHERE q.question_pending_pr_promotion_task_id = ? ORDER BY q.status = 'todo' DESC, e.id DESC LIMIT 1`,
+    )
+    .pluck()
+    .get(taskId);
+  return latest === abandoned.payload.question_id;
 }
 
 /** 完了した task の成果がまだ着地していないか —— `landingState` の null は、着地を待つ task と、運ぶものが無いか親と一緒に着地して終わった

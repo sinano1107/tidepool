@@ -8,7 +8,7 @@ import { taskIdOfBranch } from "./pickup-predicates.js";
 import { type QuestionKind, questionKindOf } from "./question-kind.js";
 import type { RegistryCandidates } from "./registry.js";
 import { isSettled, unsettledSql } from "./task-status.js";
-import { delegationScope, derivedWorkspace, derivedWorkspaceSql, getTask, hasUnfinishedChildren, heldTasks, isHumanAssigned, isRepairType, issueRepoOf, type Task, type TierRef, taskIdsOfIssue, taskIssueRef } from "./tasks.js";
+import { delegationScope, derivedWorkspace, derivedWorkspaceSql, getTask, hasUnfinishedChildren, heldTasks, isHumanAssigned, isRepairType, issueRepoOf, landingEndedSql, localLandingExecutedSql, type Task, type TierRef, taskIdsOfIssue, taskIssueRef } from "./tasks.js";
 import { loggedAs, settleFailure, tryRead } from "./unattended-failure.js";
 import type { WorkspaceConfig, WorkspaceResolver } from "./workspace.js";
 
@@ -92,7 +92,8 @@ function askOf(kind: QuestionKind<TierRef>): { verb: HumanVerb; about?: string }
 
 /** The labels of an issue from the work under `roots`: the unfinished tasks that hold it, and the roots that carry the finished ones. */
 function labelsUnder(db: Db, roots: string[], held: Map<string, boolean>, iconOf: (agent: string) => string | undefined): NewLabel[] {
-  const scope = delegationScope(db, roots);
+  const scopes = new Map(roots.map((id) => [id, delegationScope(db, [id])]));
+  const scope = new Set([...scopes.values()].flatMap((own) => [...own]));
   const unsettled = [...scope].map((id) => getTask(db, id)!).filter((task) => task.type !== "question" && !isSettled(task.status));
   const labels = new Map<string, NewLabel>();
   const add = (label: NewLabel) => labels.set(label.name, label);
@@ -108,7 +109,9 @@ function labelsUnder(db: Db, roots: string[], held: Map<string, boolean>, iconOf
     const ask = askOf(questionKindOf(getTask(db, id)!));
     if (ask && scope.has(ask.about ?? id)) add(humanLabel(ask.verb));
   }
-  if (roots.some((id) => mergeLeftToHuman(db, getTask(db, id)!, unsettled.length === 0))) add(humanLabel("merge"));
+  // another holder's unfinished work does not take the merge of this root from the human
+  const idle = (root: string) => !unsettled.some(({ id }) => scopes.get(root)!.has(id));
+  if (roots.some((id) => mergeLeftToHuman(db, getTask(db, id)!, idle(id)))) add(humanLabel("merge"));
   // ADR 0546 決定2: a waiting label only when neither an agent nor the human acts
   if (labels.size === 0) add(unsettled.length === 0 && roots.some((id) => landingState(db, getTask(db, id)!) === "auto_merge_queue") ? WAITING_FOR_CI : IN_THE_POOL);
   return [...labels.values()];
@@ -133,7 +136,8 @@ export function issueStateLabels(
     .prepare(
       `SELECT t.id, ${derivedWorkspaceSql("t")} AS workspace, t.issue_repo, t.github_issue_number AS number FROM tasks t
         WHERE t.github_issue_number IS NOT NULL AND t.issue_repo IS NOT NULL
-          AND t.status <> 'cancelled' ORDER BY t.rowid`,
+          AND t.status <> 'cancelled'
+          AND (${unsettledSql("t.status")} OR NOT (${landingEndedSql("t.id")} OR ${localLandingExecutedSql("t.id")})) ORDER BY t.rowid`,
     )
     .all() as Array<{ id: string; workspace: string | null; issue_repo: string; number: number }>;
   const held = heldTasks(db);
@@ -154,7 +158,16 @@ export function issueStateLabels(
       issue.workspace = place;
     }
   }
-  return [...issues.values()].map(({ roots, ...issue }) => (issue.labels && roots.length > 0 ? { ...issue, labels: labelsUnder(db, roots, held, iconOf) } : issue));
+  // finished children share the root that carries them, so its tree is walked once
+  const known = new Map<string, NewLabel[]>();
+  const labelsOf = (roots: string[]) => {
+    const distinct = [...new Set(roots)].sort();
+    const key = distinct.join();
+    const labels = known.get(key) ?? labelsUnder(db, distinct, held, iconOf);
+    known.set(key, labels);
+    return labels;
+  };
+  return [...issues.values()].map(({ roots, ...issue }) => (issue.labels && roots.length > 0 ? { ...issue, labels: labelsOf(roots) } : issue));
 }
 
 /** A label the board put on an issue, or was about to: `applied` is 0 until GitHub accepted it. */
