@@ -2312,7 +2312,7 @@ describe("CodexWorker (ADR 0098)", () => {
         "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n  save_file:\n",
         "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\nmcp:\n  blender:\n    - render\n    - save_file\n---\nYou are the Codex worker.",
       },
-      proxiedEndpoints: () => ({ blender: { url: "http://host.lima.internal:4591/blender", token: "upstream-secret" } }),
+      proxiedEndpoints: () => ({ blender: { url: "http://127.0.0.1:1/upstream-blender", token: "upstream-secret" } }),
     });
     const value = task(f.db);
     await f.start(value);
@@ -2320,14 +2320,15 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(args.filter((arg) => arg.startsWith("mcp_servers.blender."))).toEqual([
       `mcp_servers.blender.url="http://127.0.0.1:4590/mcp/blender?task=${value.id}"`,
       // authority は read まで —— save_file は面に出ない
-      'mcp_servers.blender.enabled_tools=["render"]',
+      'mcp_servers.blender.enabled_tools=["render","tidepool_read_next"]',
       "mcp_servers.blender.tools.render.output_token_limit=10000",
+      "mcp_servers.blender.tools.tidepool_read_next.output_token_limit=10000",
       'mcp_servers.blender.default_tools_approval_mode="approve"',
     ]);
     expect(boardText(args)).toContain("`blender` (`render`)");
     const handed = JSON.stringify([args, env]);
     expect(handed).not.toContain("upstream-secret");
-    expect(handed).not.toContain("host.lima.internal");
+    expect(handed).not.toContain("upstream-blender");
   });
 
   it("要求の無い agent の spawn は伏せた記録を持たない —— 伏せたのは要求 ∩ 上限が開く操作があるときだけ", async () => {

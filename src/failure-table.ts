@@ -1274,6 +1274,8 @@ const PICKUP_READS = {
 const WORKER_PREPARATION_READS = {
   /** The two pings that enumerate the skills and subagents. Unreadable ends as `spawn_failed`, where a board bug goes too. */
   skillEnumeration: untypedOnly({ kind: "decided", adr: "0025 決定6" }),
+  /** The `tools/list` of the upstreams of a spawn's proxied MCP servers. The spawn records why one was unreadable and goes on; whether it stops the server is #5524. */
+  upstreamToolList: untypedOnly({ kind: "lagging", adr: "0327 決定7", issue: 5524 }),
   /** The files of a checkout, or of the spawn's copied skills, that the adapter looks through for skills and subagents. Unreadable is absent. */
   checkoutFiles: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The Moonshot API key. The read throws nothing but the missing key's type, so no board bug is in the row. */

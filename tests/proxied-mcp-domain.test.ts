@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { agentsGrantedServers, callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedMcpInputs, proxiedMcpCalls, proxiedMcpSurface, proxiedServerFault, proxiedServerStops, readProxiedEndpoints } from "../src/proxied-mcp.js";
+import { agentsGrantedServers, callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedMcpInputs, proxiedMcpCalls, proxiedMcpSurface, proxiedServerFault, proxiedServerStops, readProxiedEndpoints, readRestOfResponse, upstreamToolLists } from "../src/proxied-mcp.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { pickupTask, registerTask } from "../src/tasks.js";
 import { FakeClock } from "./fakes.js";
-import { HUMAN_WEBUI } from "./harness.js";
+import { HUMAN_WEBUI, RESPONSE_BUDGET_BYTES } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 代理 MCP の計算と上流とのやり取り: 面(付与 ∩ 上限)、付与から導く停止、盤面の家の設定の読み、上流の失敗の読み分け。役ごとの上限の値は role.test.ts、
@@ -148,7 +148,7 @@ function calling(url: string, token?: string) {
   const db = openDb(":memory:");
   const { id: taskId } = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, new Date(0), ...HUMAN_WEBUI);
   const call = () => callUpstreamTool(db, { taskId, sessionId: 1, server: "blender", tool: "render", args: {} }, { url, token }, new FakeClock(), new AbortController().signal);
-  return { db, call, row: () => proxiedMcpCalls(db, taskId)[0]! };
+  return { db, taskId, call, row: () => proxiedMcpCalls(db, taskId)[0]! };
 }
 const listing = (url: string, token?: string) => listUpstreamTools({ url, token }, new AbortController().signal);
 /** `agent` に blender の `tools` を付与した盤面の、blender の故障の理由。 */
@@ -314,4 +314,104 @@ it("上流が答えた後の、応答の記録の失敗は、上流の失敗に�
   expect(err).not.toBeInstanceOf(DomainError);
   expect(err!.message).toBe("disk full");
   expect(row()).toMatchObject({ response: null, failure: null });
+});
+
+/** `result` を返す上流を1回呼び、続きを最後まで読んだ、worker に届く応答の列。`blocks` は、切れた item を繋いだ全部の item。 */
+async function readThrough(result: object) {
+  const called = calling(await upstreamThat((res, id) => void stream(res).end(event(id, { result }))));
+  const grant = { server: "blender", tools: ["render"] };
+  const responses = [await called.call()];
+  const payloads = [];
+  const blocks: Array<Record<string, string>> = [];
+  for (;;) {
+    const payload = JSON.parse((responses.at(-1)!.content[0] as { text: string }).text);
+    const continued = payload.partial !== undefined && payload.partial.id === payloads.at(-1)?.partial?.id;
+    payloads.push(payload);
+    if (continued) blocks.at(-1)![payload.partial.field] += payload.blocks[0][payload.partial.field];
+    else blocks.push(...payload.blocks);
+    if (payload.next === undefined) return { ...called, grant, responses, payloads, blocks };
+    responses.push(readRestOfResponse(called.db, called.taskId, grant, payload.next));
+  }
+}
+
+it("予算を超える応答は、予算以内の切れに目印と next を付けて届き、続きを読むと text も他の block も欄も上流の順に逐語で揃い、記録には全文がある(ADR 0327 決定5 / ADR 0195)", async () => {
+  const text = '描画 "ok"\n'.repeat(8_000);
+  const image = (data: string) => ({ type: "image", data: data.repeat(50_000), mimeType: "image/png" });
+  // 短い欄ばかりで、欄ごとには切れない object
+  const structuredContent = { samples: Array.from({ length: 20_000 }, (_, i) => i) };
+  const content = [{ type: "text", text: "Front view:" }, image("F"), { type: "text", text: "Side view:" }, image("S"), { type: "text", text }];
+  const result = { content, structuredContent, isError: true };
+  const { responses, payloads, blocks, row } = await readThrough(result);
+
+  expect(responses.length).toBeGreaterThan(3);
+  for (const response of responses) {
+    expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(RESPONSE_BUDGET_BYTES);
+    expect(response.content).toHaveLength(1);
+  }
+  for (const payload of payloads) {
+    expect(payload.notice).toContain("tidepool_read_next");
+    expect(payload.isError).toBe(true);
+  }
+  expect(blocks).toEqual([
+    { text: "Front view:" },
+    { json: JSON.stringify(image("F")) },
+    { text: "Side view:" },
+    { json: JSON.stringify(image("S")) },
+    { text },
+    { fields: JSON.stringify({ structuredContent }) },
+  ]);
+  expect(row().response).toEqual(result);
+});
+
+// ADR 0442 決定3: DomainError でない throw は session を回収するので、上流の壊れた応答で投げない
+it("予算を超える応答の object でない block は、その位置に JSON の文で届く", async () => {
+  const text = "x".repeat(50_000);
+  const { blocks } = await readThrough({ content: [null, "loose", 7, { type: "text", text }] });
+  expect(blocks).toEqual([{ json: "null" }, { json: '"loose"' }, { json: "7" }, { text }]);
+});
+
+it("予算ちょうどの応答は上流のまま届き、1バイト超えると切られる", async () => {
+  const ofBytes = (bytes: number) => {
+    const empty = { content: [{ type: "text", text: "" }] };
+    return { content: [{ type: "text", text: "x".repeat(bytes - Buffer.byteLength(JSON.stringify(empty))) }] };
+  };
+  let result: object;
+  const { call } = calling(await upstreamThat((res, id) => void stream(res).end(event(id, { result }))));
+  result = ofBytes(RESPONSE_BUDGET_BYTES);
+  expect(await call()).toEqual(result);
+  result = ofBytes(RESPONSE_BUDGET_BYTES + 1);
+  expect(JSON.parse(((await call()).content[0] as { text: string }).text)).toHaveProperty("next");
+});
+
+it("続きは、呼んだ task・サーバの、いまも付与されている tool の応答だけを読む", async () => {
+  const { db, taskId, grant, payloads } = await readThrough({ content: [{ type: "text", text: "x".repeat(50_000) }] });
+  const { next } = payloads[0];
+  const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(next, "base64url").toString()), args: { call: {} } })).toString("base64url");
+  expect(() => readRestOfResponse(db, taskId, grant, next)).not.toThrow();
+  for (const read of [
+    () => readRestOfResponse(db, "another-task", grant, next),
+    () => readRestOfResponse(db, taskId, { ...grant, server: "docs" }, next),
+    () => readRestOfResponse(db, taskId, { ...grant, tools: ["look"] }, next),
+    () => readRestOfResponse(db, taskId, grant, forged),
+    () => readRestOfResponse(db, taskId, grant, "garbage"),
+    () => readRestOfResponse(db, taskId, grant, undefined),
+  ])
+    expect(read).toThrow(DomainError);
+});
+
+it("spawn の記録に残す上流の tools/list は、サーバごとに、付与に無い tool も含む全文か、読めなかった理由で、付与が無ければ null", async () => {
+  const tools = [{ name: "render", inputSchema: { type: "object" }, outputSchema: { type: "object" }, vendor_note: "kept" }, { name: "ungranted", inputSchema: { type: "object" } }];
+  const url = await upstreamThat((res, id) => void stream(res).end(event(id, { result: { tools } })));
+  const grants = [{ server: "blender", tools: ["render"] }, { server: "docs", tools: ["lookup"] }];
+  const lists = await upstreamToolLists(grants, { blender: { url }, docs: { url: "http://127.0.0.1:1/docs" } });
+
+  expect(Object.keys(lists!)).toEqual(["blender", "docs"]);
+  expect(JSON.parse((lists!.blender as { tools: string }).tools)).toEqual(tools);
+  expect(lists!.docs).toEqual({ failure: expect.stringContaining("fetch failed") });
+  expect(await upstreamToolLists([], {})).toBeNull();
+});
+
+it("答えない上流は、spawn を待たせ続けず、上限で読めなかったと記録する", async () => {
+  const url = await upstreamThat((res) => void stream(res));
+  expect(await upstreamToolLists([{ server: "blender", tools: ["render"] }], { blender: { url } }, 50)).toEqual({ blender: { failure: expect.stringContaining("timeout") } });
 });

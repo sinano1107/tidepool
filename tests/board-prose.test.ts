@@ -329,7 +329,7 @@ it("規則の節は、盤面が繋ぐ MCP サーバとその tool を並べ、�
 
   expect(protocol({ proxied: [{ server: "blender", tools: ["get_scene", "render"] }, { server: "docs", tools: ["lookup"] }] })).toContain(
     "Besides `tidepool`, this session has these MCP servers, each with only the tools named: `blender` (`get_scene`, `render`), `docs` (`lookup`). " +
-      "It has no other MCP server and no credentials for outside services. If the work cannot go on without one, that is a dead end: escalate instead of looking for a way around it.",
+      "Each also has `tidepool_read_next`, which reads the rest of a response too large for one piece. It has no other MCP server and no credentials for outside services. If the work cannot go on without one, that is a dead end: escalate instead of looking for a way around it.",
   );
   const none = "Besides `tidepool`, this session has no MCP server, and it has no credentials for outside services.";
   expect(protocol({ proxied: [] })).toContain(`${none} If the work cannot go on without one, that is a dead end: escalate instead of looking for a way around it.`);

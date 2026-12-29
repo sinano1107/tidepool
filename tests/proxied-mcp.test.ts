@@ -5,7 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
 import { appendEvent } from "../src/events.js";
-import type { ProxiedEndpoint } from "../src/proxied-mcp.js";
+import { type ProxiedEndpoint, READ_NEXT_TOOL } from "../src/proxied-mcp.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { api, bootTidepool, callAsTask, HOUR, queueWork, servedQuarantineQuestion, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
@@ -22,10 +22,12 @@ afterEach(async () => {
 });
 
 const TOOLS = ["look", "render"].map((name) => ({ name, description: `${name} the scene`, inputSchema: { type: "object", properties: { frame: { type: "number" } } } }));
+const OUTPUT_SCHEMA = { type: "object", properties: { samples: { type: "number" } }, required: ["samples"] };
 const RESULT = { content: [{ type: "text", text: "frame 3 — 描画した" }], structuredContent: { samples: 128 }, vendor_note: "kept" };
 
-/** 偽の上流の HTTP の MCP。JSON-RPC を手で返す —— 盤面が受けた message と header をそのまま見るため。tools/list は1頁に1本ずつ返す。 */
-async function startUpstream() {
+/** 偽の上流の HTTP の MCP。JSON-RPC を手で返す —— 盤面が受けた message と header をそのまま見るため。tools/list は1頁に1本ずつ、
+ *  `outputSchema` を宣言して返す。 */
+async function startUpstream(response: object = RESULT) {
   const received: Array<{ method: string; params: any; authorization: string | undefined }> = [];
   let [hanging, hidden] = [false, false];
   upstream = createServer(async (req, res) => {
@@ -40,8 +42,8 @@ async function startUpstream() {
     const result =
       method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake-blender", version: "1" } }
       : method === "tools/list" && hidden ? { tools: [] }
-      : method === "tools/list" ? { tools: [TOOLS[page]], ...(page + 1 < TOOLS.length && { nextCursor: String(page + 1) }) }
-      : RESULT;
+      : method === "tools/list" ? { tools: [{ ...TOOLS[page], outputSchema: OUTPUT_SCHEMA }], ...(page + 1 < TOOLS.length && { nextCursor: String(page + 1) }) }
+      : response;
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));
   });
   await new Promise<void>((resolve) => upstream!.listen(0, "127.0.0.1", resolve));
@@ -75,12 +77,12 @@ async function proxiedClient(taskId: string, server = "blender"): Promise<Client
 const textOf = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]!.text;
 const recorded = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/tasks/${taskId}/proxied-calls`)).json;
 
-it("代理の tools/list は付与した tool だけを上流の定義のまま返し、付与の無い tool の呼び出しは上流に届かず、付与した tool の呼び出しは上流に届いて応答が返る", async () => {
+it("代理の tools/list は付与した tool だけを outputSchema を除く上流の定義のまま返して続きを読む盤面の tool を足し、付与の無い tool の呼び出しは上流に届かず、付与した tool の呼び出しは上流に届いて応答が返る", async () => {
   const fake = await startUpstream();
   const task = await runningTask({ url: fake.url, token: "upstream-secret" });
   const client = await proxiedClient(task.id);
 
-  expect((await client.listTools()).tools).toEqual([TOOLS[1]]);
+  expect((await client.listTools()).tools).toEqual([TOOLS[1], READ_NEXT_TOOL]);
 
   const refused = await client.callTool({ name: "look", arguments: {} });
   expect(refused.isError).toBe(true);
@@ -106,6 +108,26 @@ it("転送した呼び出しは1回1行で、task・spawn・server・tool・引�
 
   const row = { task_id: task.id, spawn_id: spawn, server: "blender", tool: "render", response: RESULT, failure: null };
   expect(await recorded(task.id)).toEqual([expect.objectContaining({ ...row, arguments: { frame: 3 } }), expect.objectContaining({ ...row, arguments: { frame: 4 } })]);
+});
+
+// 切り方と、読める応答の範囲は proxied-mcp-domain.test.ts が言う。先に tools/list を読む —— SDK の client はそこで覚えた outputSchema で応答を検査する
+it("tools を列挙した client が outputSchema を宣言した tool を呼んでも予算を超えた応答は届き、残りは同じ扉の tidepool_read_next に next を渡して読め、上流は呼び直さず、記録は全文の1行のまま", async () => {
+  const response = { content: [{ type: "text", text: "x".repeat(30_000) }, { type: "text", text: "y".repeat(15_000) }], structuredContent: { samples: 128 } };
+  const fake = await startUpstream(response);
+  const task = await runningTask({ url: fake.url });
+  const client = await proxiedClient(task.id);
+  await client.listTools();
+  const readNext = (next: unknown) => client.callTool({ name: READ_NEXT_TOOL.name, arguments: { next } });
+  const first = JSON.parse(textOf(await client.callTool({ name: "render", arguments: {} })));
+  const rest = JSON.parse(textOf(await readNext(first.next)));
+  const refused = await readNext("garbage");
+  await client.close();
+
+  expect(JSON.stringify(rest)).toContain("y".repeat(15_000));
+  expect(rest).not.toHaveProperty("next");
+  expect(refused.isError).toBe(true);
+  expect(fake.calls()).toHaveLength(1);
+  expect((await recorded(task.id)).map((row: { response: unknown }) => row.response)).toEqual([response]);
 });
 
 it("100 KB を大きく超える引数も、そのまま上流に届き、全文が記録される", async () => {
@@ -155,7 +177,7 @@ it("worker が切った呼び出しの失敗では、上流を検査しない", 
 
   // 検査が走っていれば、後から始めたこの往復より先に終わっている
   const next = await proxiedClient(task.id);
-  expect((await next.listTools()).tools).toEqual([]);
+  expect((await next.listTools()).tools).toEqual([READ_NEXT_TOOL]);
   await next.close();
   expect(await servedQuarantineQuestion(t, "proxiedServer", "blender")).toBeUndefined();
 });

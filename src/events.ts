@@ -10,6 +10,7 @@ import type { GitHubOperationsHidden } from "./github-verbs.js";
 import type { PassedApproval, ReviewInstructionPlan } from "./instruction-files.js";
 import type { InvalidationReason, MemoryDropReason, MemoryEntryFields, MemoryJudgmentItem } from "./memory.js";
 import type { Provider } from "./provider.js";
+import type { UpstreamToolList } from "./proxied-mcp.js";
 import type { PrMergeQuestionContent } from "./question-kind.js";
 import type { RefusedWork } from "./refused-entries.js";
 import type { RoutingJudgmentItem, RoutingObject } from "./routing-review.js";
@@ -513,6 +514,10 @@ export type EventPayload =
        *  conflicts in them —— a skill by its name in the agent's columns and the directory of its place, a root instruction file by its path.
        *  Absent when none was, and on records written before it. */
       write_target_instructions?: { skill?: string; path: string }[];
+      /** ADR 0327 決定5: the upstream `tools/list` of each proxied MCP server on this session's surface as the board read it at the spawn —— all of the
+       *  upstream's tools as JSON text, not only the granted ones —— or why it could not be read. Null when the session has no proxied server; absent
+       *  on records written before it. */
+      proxied_tools?: Record<string, UpstreamToolList> | null;
     }
   // ADR 0137 決定4: a quarantine Confirmation question's answer passed its
   // kind's check and was accepted — pickup resumes for what that kind stops.
