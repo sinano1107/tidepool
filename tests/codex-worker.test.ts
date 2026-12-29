@@ -2878,11 +2878,14 @@ describe("CodexWorker (ADR 0098)", () => {
 
   it("every ledger hook of a spawned session carries the session's limit, and at that size the hook writes no more and denies a PreToolUse (ADR 0477 決定3)", async () => {
     const f = await fixture();
+    const open = vi.spyOn(f.transcripts, "open");
     await f.start(task(f.db, "codex-ledger-limit"));
     const { args, env } = f.process.calls[0]!;
     const commands = args.join("\n").match(/'[^'"]*ledger\.mjs' '[^']+\.jsonl'[^"]*/g)!;
     expect(commands.length).toBeGreaterThan(0);
     expect(commands.filter((command) => !/ '\d+'$/.test(command))).toEqual([]);
+    const { limit } = open.mock.results[0]!.value;
+    expect(commands.filter((command) => !command.endsWith(` '${limit}'`))).toEqual([]);
 
     const ledger = join(f.codexHome, "tidepool-ledgers", "limited.jsonl");
     const invoke = (event: string) => execFileSync(process.execPath, [join(f.codexHome, "tidepool-hooks", "ledger.mjs"), ledger, "30"], { env, input: JSON.stringify({ hook_event_name: event }), encoding: "utf8" });

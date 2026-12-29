@@ -1925,8 +1925,8 @@ export class CodexWorker implements WorkerAdapter {
   constructor(private readonly options: CodexWorkerOptions) {
     this.id = options.agent;
     this.containers = options.containers;
-    this.sessions = new WorkerSessions(options);
     this.workspacesDir = resolveWorkspacesBaseDir(options.workspacesDir);
+    this.sessions = new WorkerSessions({ ...options, workspacesDir: this.workspacesDir });
     mkdirSync(options.codexHome, { recursive: true });
   }
 

@@ -1781,14 +1781,14 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     this.id = options.agent;
     this.options = options;
     this.containers = options.containers;
-    this.sessions = new WorkerSessions(options);
+    this.workspacesDir = resolveWorkspacesBaseDir(options.workspacesDir);
+    this.sessions = new WorkerSessions({ ...options, workspacesDir: this.workspacesDir });
     this.pty = options.pty ?? defaultPty;
     this.enumerateSkills =
       options.enumerateSkills ??
       enumerateWorkspaceSkills(options.boardCall);
     this.enumerateHostSkills = options.enumerateHostSkills ?? (() => enumerateBundledSet(options.boardCall));
     this.logDir = resolve(options.logDir);
-    this.workspacesDir = resolveWorkspacesBaseDir(options.workspacesDir);
     // fail at boot, not at first pickup: misconfigured defaults must refuse
     // to start the board rather than wedge the first task
     let registry: Registry | undefined;

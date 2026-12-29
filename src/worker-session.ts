@@ -20,7 +20,7 @@ import { promptInput, recordSession, type Transcript, type TranscriptStore, work
 import { settleFailure } from "./unattended-failure.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import type { SpawnFailure, WorkerExit, WorkerExitClassification, WorkerExitFacts } from "./worker.js";
-import { type RunPlace, resolveWorkspacesBaseDir, type spawnSkillInjection, type WorkspaceConfig } from "./workspace.js";
+import type { RunPlace, spawnSkillInjection, WorkspaceConfig } from "./workspace.js";
 
 /** 起動の形: 容器の中で走らせるコマンドと、stdin で渡す文と、Harness の hook が書く台帳の置き場(Transcript と同じ上限で見張る)。 */
 export interface LaunchForm {
@@ -113,7 +113,8 @@ export interface WorkerSessionBoard {
   clock: Clock;
   containers: ProcessContainers;
   transcripts: TranscriptStore;
-  workspacesDir?: string;
+  /** 解決済みの基点。既定で補わない —— 別の dir で引くと、meta-review の材料が宣言を引けず session を落とす。 */
+  workspacesDir: string;
   /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。不在は watchdog と同じ既定。 */
   reclaimTimeout?: number;
   onSpawnFailed(taskId: string, sessionId: number, failure: SpawnFailure, record: () => void): void;
@@ -147,14 +148,14 @@ export class WorkerSessions {
   /** 検査を通った session を記録し、文面を組み、Transcript を開いて走らせる。同期で投げた失敗は、呼び手の `start` が返った後の catch が受ける
    *  —— 開けない Transcript の `RecordContainerError` も(process は1つも起きない、ADR 0266 決定4)。 */
   launch(session: LaunchingSession, pickup: CheckedPickup, harness: HarnessSession): void {
-    const { db, clock, transcripts } = this.board;
+    const { db, clock, transcripts, workspacesDir } = this.board;
     const { task, registry, workspace, place, agent, injection, setting, verbs, github, proxied } = pickup;
     const { definition, profile } = agent;
     const { unlock_missing, unlock_dropped_keys, write_target_instructions, ...facts } = harness.facts;
     // ADR 0544 決定3: 検査の後に読む —— 検査の間に人間が無効にした記憶を届けない
     const memory = buildMemoryInjection(db, task, workspace, agent.name, pickup.query);
     // ADR 0180 決定2・追記 #1239 / ADR 0279 決定2: meta-review は INDEX の代わりに指針の節を受け、主題の材料の節がその後ろに続く
-    const material = buildMetaReviewMaterial(db, task.id, registryDeclarations(registry, resolveWorkspacesBaseDir(this.board.workspacesDir)), Object.values(registry.agents));
+    const material = buildMetaReviewMaterial(db, task.id, registryDeclarations(registry, workspacesDir), Object.values(registry.agents));
     // ADR 0149 決定2: `worker_spawned` → transcript の同期 open → spawn。transcript の file 名はこの event の id で session ごとに一意になる
     // (issue #379)。書くのは起動の**試み**で、process が起きなくてもどの欄も真である —— 続く spawn_failed が対を閉じる(issue #127)。
     // ADR 0405 決定2: 注入の記録は `worker_spawned` の id を指すので同じ transaction で書く。id は transaction の戻り値から取る ——
@@ -188,7 +189,7 @@ export class WorkerSessions {
       if (material) recordMetaReviewMaterial(db, task.id, agent.name, id, material, clock.now());
       return id;
     })();
-    // ADR 0124 決定1・2 / ADR 0157 決定1: 盤面が書いた文面はどの Harness でも同じ正本から、この spawn の id で組む(ADR 0295 決定4)。
+    // ADR 0157 決定1・3: 盤面が書いた文面はどの Harness でも同じ正本から、この spawn の id で組む(ADR 0295 決定4)。
     // 組むのは open の前 —— 渡す部分の列そのものが transcript の3本目(ADR 0313 決定1)
     const parts = boardProse({
       db,

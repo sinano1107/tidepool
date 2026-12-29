@@ -2126,7 +2126,7 @@ export async function completeIntegrationReviewViaMcp(t: Tidepool, reviewId: str
   return callAsTask(t, reviewId, "complete_integration_review", NOTHING_TO_REPAIR);
 }
 
-/** meta-review の spawn の注入を記録し、材料を返す(setup、ADR 0278 追記4): 記録を書くのは実 adapter の spawn だけで ScriptedWorker は
+/** meta-review の spawn の注入を記録し、材料を返す(setup、ADR 0278 追記4): 記録を書くのは `WorkerSessions` の spawn だけで ScriptedWorker は
  *  刻まないので、WORKER_SPAWNED の写しを刻み、その event id で材料の節を記録する。 */
 function injectMaterial(db: Db, reviewId: string, actorId: string, at: Date, agents?: readonly RegistryAgent[]) {
   const material = buildMetaReviewMaterial(db, reviewId, declared, agents);
