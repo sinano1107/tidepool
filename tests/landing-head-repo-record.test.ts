@@ -68,7 +68,8 @@ async function lagoonWithDoneRoot(merge?: MergeDial) {
       if (!(rejecting && error instanceof HeadRepoTaskBranchesNotSentError)) throw error;
     });
   };
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, resolveWorkspace: resolve, github, githubAuth, resolveAuthority: merge && (() => profile(merge)) });
+  const boot = () => createLanding({ defaultAgentName: "tako", db, clock, resolveWorkspace: resolve, github, githubAuth, resolveAuthority: merge && (() => profile(merge)) });
+  const landing = boot();
   const work = landingWork(db, clock, "lagoon");
   await commitThroughTaskCheckout(db, clock, resolve(), work, "feature.txt", "ready\n");
   const root = finish(db, clock, work);
@@ -80,7 +81,7 @@ async function lagoonWithDoneRoot(merge?: MergeDial) {
       getTask(db, question.id)!, [option], undefined, () => clock.now(), "webui",
     );
   };
-  return { db, clock, github, landing, resolve, root, setHeadRepo, forkBranch, answer };
+  return { db, clock, github, landing, boot, resolve, root, setHeadRepo, forkBranch, answer };
 }
 
 /** 根だけが、出元 repo の記録 acme/fork と今の宣言 another/fork を名指す PR 昇格失敗の question を1枚持つ(ADR 0399 決定5)。 */
@@ -264,10 +265,9 @@ it("収束が出元 repo の食い違いで止めた PR の根の question も�
   expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
 });
 
-it("PR の無い根の昇格失敗の question は今どおり retry と断念だけを出し、「end landing」を受けない(ADR 0399 決定5)", async () => {
+it("出元 repo へ push の届いていない根の昇格失敗の question は retry と断念だけを出し、「end landing」を受けない(ADR 0431 決定2)", async () => {
   const { db, clock, github, landing, resolve, root, setHeadRepo } = await lagoonWithDoneRoot();
-  await setHeadRepo("acme/fork");
-  github.scriptFailure(new Error("PR creation unavailable"));
+  await setHeadRepo("acme/fork", { rejecting: true });
   await landing.converge();
   const [failure] = promotionFailures(db, root.id);
   expect(failure?.question_items?.[0]?.options).toEqual(["retry", "abandon promotion"]);
@@ -278,6 +278,191 @@ it("PR の無い根の昇格失敗の question は今どおり retry と断念�
 
   expect(boardEvents(db, root.id, "landing_ended_pr_left")).toEqual([]);
   expect(getTask(db, failure!.id)?.status).toBe("todo");
+});
+
+// ADR 0431: PR 番号の無い根でも、出元 repo へ push していれば PR を持ちうる
+
+/** 出元 repo acme/fork へ push して GitHub に PR #1 を作り、番号を記録する前に盤面が落ちた根と、起こし直した盤面。 */
+async function crashedBeforeRecordingPr() {
+  const board = await lagoonWithDoneRoot();
+  const { db, github, root } = board;
+  await board.setHeadRepo("acme/fork");
+  const create = github.createPullRequest.bind(github);
+  const window = awaitWindow();
+  github.createPullRequest = async (input) => {
+    const created = await create(input);
+    await window.hold();
+    return created;
+  };
+  void board.landing.converge();
+  await window.entered;
+  github.createPullRequest = create;
+  expect(getTask(db, root.id)?.pr_number).toBeNull();
+  return { ...board, landing: board.boot() };
+}
+
+/** `lagoonWithDoneRoot` の根の、開いている昇格失敗の question に答える。 */
+function answerFailure({ db, clock, landing, resolve, root }: Pick<Awaited<ReturnType<typeof lagoonWithDoneRoot>>, "db" | "clock" | "landing" | "resolve" | "root">, option: string) {
+  const question = promotionFailures(db, root.id).find(({ status }) => status === "todo")!;
+  return submitAnswer({ db, pollNow: () => {}, landing, resolveWorkspace: resolve }, getTask(db, question.id)!, [option], undefined, () => clock.now(), "webui");
+}
+
+const failureOptions = (db: Parameters<typeof promotionFailures>[0], rootId: string) => promotionFailures(db, rootId).map((task) => task.question_items?.[0]?.options);
+
+it("PR を作って番号を記録する前に盤面が落ちた根が出元 repo の食い違いで止まると、question は断念を出さず retry と「end landing」だけを出す", async () => {
+  const { db, landing, root, setHeadRepo } = await crashedBeforeRecordingPr();
+  await setHeadRepo("another/fork");
+
+  await landing.converge();
+
+  expectStoppedNamingBoth(db, root.id);
+  expect(failureOptions(db, root.id)).toEqual([["retry", "end landing"]]);
+});
+
+/** 出元 repo acme/fork へ push は届き、PR の作成の要求が失敗と報告された根。`opened` なら GitHub は PR #1 を作っている。 */
+async function creationReportedFailed({ opened = false } = {}) {
+  const board = await lagoonWithDoneRoot();
+  await board.setHeadRepo("acme/fork");
+  if (opened) board.github.scriptPullRequestOnBranch(`task/${board.root.id}`, 1, "acme/fork");
+  const find = board.github.findPullRequestByHead.bind(board.github);
+  // 作る前の探索の時点では、PR はまだ無い
+  board.github.findPullRequestByHead = async () => null;
+  board.github.scriptFailure(new Error("PR creation unavailable"));
+  await board.landing.converge();
+  board.github.scriptFailure(null);
+  board.github.findPullRequestByHead = find;
+  return board;
+}
+
+it("出元 repo へ push した根が食い違い以外の失敗で止まると、PR 番号が無くても question は断念も「end landing」も出す", async () => {
+  const { db, root } = await creationReportedFailed();
+
+  expect(failureOptions(db, root.id)).toEqual([["retry", "abandon promotion", "end landing"]]);
+});
+
+it("PR 番号の無い根の断念は、タスクブランチに開いた PR が見つかれば retry を名指して拒まれ、その retry が PR を記録する", async () => {
+  const board = await creationReportedFailed({ opened: true });
+  const { db, root } = board;
+
+  const refusal = await answerFailure(board, "abandon promotion").catch((error: Error) => error);
+
+  expect(refusal).toBeInstanceOf(DomainError);
+  expect((refusal as Error).message).toMatch(/PR #1 .*Answer `retry`/);
+  expect(boardEvents(db, root.id, "landing_declined")).toEqual([]);
+  expect(promotionFailures(db, root.id).map(({ status }) => status)).toEqual(["todo"]);
+
+  await answerFailure(board, "retry");
+
+  expect(getTask(db, root.id)?.pr_number).toBe(1);
+});
+
+it("PR 番号の無い根の断念は、GitHub で PR を探せなければ retry を名指して拒まれる", async () => {
+  const board = await creationReportedFailed();
+  board.github.findPullRequestByHead = async () => {
+    throw new Error("HTTP 502");
+  };
+
+  await expect(answerFailure(board, "abandon promotion")).rejects.toThrow(/HTTP 502\. Answer `retry`/);
+
+  expect(boardEvents(board.db, board.root.id, "landing_declined")).toEqual([]);
+  expect(promotionFailures(board.db, board.root.id).map(({ status }) => status)).toEqual(["todo"]);
+});
+
+it("PR 番号の無い根の断念は、タスクブランチに PR が無いと確かめられれば受けられる", async () => {
+  const board = await creationReportedFailed();
+
+  await answerFailure(board, "abandon promotion");
+
+  expect(boardEvents(board.db, board.root.id, "landing_declined")).toHaveLength(1);
+  expect(promotionFailures(board.db, board.root.id)).toEqual([]);
+});
+
+// ADR 0236 決定2: 探索の答えは、収束がその間に PR を作れば古くなる
+it("PR 番号の無い根の断念は、PR を探す間は根に処理中の印を持ち、印の付いた根では拒まれる", async () => {
+  const board = await creationReportedFailed();
+  const release = board.landing.takeInFlightMark(board.root.id)!;
+  await expect(answerFailure(board, "abandon promotion")).rejects.toThrow("answer again in a moment");
+  release();
+  const window = holdFind(board.github);
+
+  const answering = answerFailure(board, "abandon promotion");
+  await window.entered;
+  expect(board.landing.isMarked(board.root.id)).toBe(true);
+  window.open();
+  await answering;
+
+  expect(board.landing.isMarked(board.root.id)).toBe(false);
+});
+
+it("PR を探す間に出元 repo を差し替えられた根の断念は、答える時点の食い違いを名指して拒まれる", async () => {
+  const board = await creationReportedFailed();
+  const window = holdFind(board.github);
+
+  const answering = answerFailure(board, "abandon promotion").catch((error: Error) => error);
+  await window.entered;
+  await board.setHeadRepo("another/fork");
+  window.open();
+
+  expect((await answering as Error).message).toMatch(/pushed to head repo acme\/fork.*Answer `retry`/);
+  expect(boardEvents(board.db, board.root.id, "landing_declined")).toEqual([]);
+});
+
+/** push が拒まれて `[retry, 断念]` で立った question を開いたまま、`retry` の収束が PR #1 を作った根。`recorded` でなければ番号を記録する前に
+ *  盤面が落ちている。 */
+async function openedAfterQuestion({ recorded }: { recorded: boolean }) {
+  const board = await lagoonWithDoneRoot();
+  await board.setHeadRepo("acme/fork");
+  board.github.scriptPushFailure(new Error("push rejected"));
+  await board.landing.converge();
+  board.github.scriptPushFailure(null);
+  expect(failureOptions(board.db, board.root.id)).toEqual([["retry", "abandon promotion"]]);
+  const create = board.github.createPullRequest.bind(board.github);
+  const window = awaitWindow();
+  board.github.createPullRequest = async (input) => {
+    const created = await create(input);
+    await window.hold();
+    return created;
+  };
+  void answerFailure(board, "retry");
+  await window.entered;
+  if (recorded) recordPrOpened(board.db, getTask(board.db, board.root.id)!, 1, "f".repeat(40), board.clock.now(), { merge: "external" }, undefined);
+  return { ...board, landing: board.boot() };
+}
+
+it("retry と断念だけで立った question でも、後の retry が PR を作って記録前に落ちた根の断念は、PR を探して拒まれる", async () => {
+  const board = await openedAfterQuestion({ recorded: false });
+
+  await expect(answerFailure(board, "abandon promotion")).rejects.toThrow(/PR #1 .*Answer `retry`/);
+
+  expect(boardEvents(board.db, board.root.id, "landing_declined")).toEqual([]);
+});
+
+it("retry と断念だけで立った question でも、PR 番号を記録した後に出元 repo が食い違った根の断念は、PR を探さずに拒まれる", async () => {
+  const board = await openedAfterQuestion({ recorded: true });
+  await board.setHeadRepo("another/fork");
+  board.github.findPullRequestByHead = async () => {
+    throw new Error("unexpected search");
+  };
+
+  await expect(answerFailure(board, "abandon promotion")).rejects.toThrow(/pushed to head repo acme\/fork.*Answer `retry`/);
+
+  expect(boardEvents(board.db, board.root.id, "landing_declined")).toEqual([]);
+});
+
+it("PR 番号の無い根の「end landing」も下の子を塞ぎ、番号の代わりにタスクブランチを名指す告知を書く(ADR 0431 決定4)", async () => {
+  const board = await creationReportedFailed();
+  const { db, clock, resolve, root } = board;
+  const child = attachUnsettledChild(db, clock, root.id);
+  expect(blockingRootOf(db, resolve)(child)).toBeNull();
+
+  await answerFailure(board, "end landing");
+
+  expect(landingState(db, getTask(db, root.id)!)).toBe("pr_left");
+  expect(blockingRootOf(db, resolve)(child)).toEqual({ task_id: root.id, pr_number: null, kind: "landing_ended" });
+  const line =
+    `Landing of this task was ended with its pushed branch task/${root.id} left as it was. Tasks under it that return to its branch will not run ` +
+    "— the queue marks them skipped. Cancel them; register the work again if it is still wanted.";
+  expect(boardEvents(db, root.id, "decision_logged").map(({ payload }) => payload)).toEqual([{ kind: "decision_logged", line }]);
 });
 
 async function lagoonWithPurelyLocalDoneRoot() {

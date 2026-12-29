@@ -4555,7 +4555,7 @@ const LANDING_STATE_COPY = {
   branch_lost: "landing \xB7 ended \u2014 the task branch was lost",
   // ADR 0421 決定2: PR を持つ task は、行の写しが PR が残ることを足す
   workspace_deleted: "landing \xB7 ended \u2014 the workspace registration was deleted",
-  pr_left: "landing \xB7 ended by a human \u2014 the PR was left as it is"
+  pr_left: "landing \xB7 ended by a human \u2014 its branch and any PR were left as they are"
 };
 const shortId = (id) => id.slice(0, 8);
 const ALLOTMENT_COPY = {
@@ -4649,7 +4649,7 @@ const waitedRootDetail = (waited, root) => {
     case "pr_closed":
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: PR #", waited.pr_number, " of ", root, " was closed outside the board. Reopen the PR on GitHub and merge it \u2014 once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.");
     case "landing_ended":
-      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: landing of ", root, " was ended with PR #", waited.pr_number, " left as it was. Cancel this task; register the work again if it is still wanted.");
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: landing of ", root, " was ended with ", waited.pr_number === null ? "the branch it pushed" : `PR #${waited.pr_number}`, " left as it was. Cancel this task; register the work again if it is still wanted.");
     case "overlap_landing":
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for PR #", waited.pr_number, " of ", root, ": it changes some of the same files and lands first.");
     case "overlap_resolver":

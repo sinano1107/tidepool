@@ -17,7 +17,7 @@ import {
 } from "./events.js";
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, refsOrAbsent, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import {
-  cancelledChecks, ciRepairVerdict, codeFailures, commitCiVerdict, forkPrCredentialRefusal, GhProcessError, type GitHubClient, isPursuedCiRed, type PrCheck, type PrHeadRef, 
+  cancelledChecks, ciRepairVerdict, codeFailures, commitCiVerdict, type FoundPr, forkPrCredentialRefusal, GhProcessError, type GitHubClient, isPursuedCiRed, type PrCheck, type PrHeadRef, 
   type ProtectedBranchWaitReason, type PrStateRead, RunRerunRefusedError, UnreadCommentIdError,
 } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
@@ -791,25 +791,28 @@ export function rootPrOutcome(
 /** `rootPrOutcome` の merge だけ —— 着地を終える読み手(ADR 0500 決定5)が読む。 */
 type RecordedMerge = Extract<ReturnType<typeof rootPrOutcome>, { state: "MERGED" }>;
 
-/** ADR 0399 決定6: 人間が着地を終えた根の塞ぎ。終えられるのは PR を記録した根だけ(ADR 0399 決定5、出口は `pr_number` のある根にだけ出る)。 */
+/** ADR 0399 決定6: 人間が着地を終えた根の塞ぎ。PR 番号の無い根も塞ぐ(ADR 0431 決定4)。 */
 function endedLanding(db: Db, root: Pick<Task, "id" | "pr_number">): Omit<BlockingRoot, "task_id"> | undefined {
-  return latestEventOfTask(db, root.id, "landing_ended_pr_left") && root.pr_number !== null ? { pr_number: root.pr_number, kind: "landing_ended" } : undefined;
+  return latestEventOfTask(db, root.id, "landing_ended_pr_left") ? { pr_number: root.pr_number, kind: "landing_ended" } : undefined;
 }
 
-/** ADR 0265 決定6 / ADR 0399 決定6: この根が子に課す塞ぎ —— PR と種類(ADR 0413 決定3)。盤面の外で閉じた PR か、人間が着地を終えた根の PR で、
+/** ADR 0265 決定6 / ADR 0399 決定6: この根が子に課す塞ぎ —— PR と種類(ADR 0413 決定3)。盤面の外で閉じた PR か、人間が着地を終えた根で、
  *  閉じた決着が先。どちらでもなければ undefined。 */
 function rootBlocking(db: Db, root: Pick<Task, "id" | "pr_number">): Omit<BlockingRoot, "task_id"> | undefined {
   const outcome = rootPrOutcome(db, root.id);
   return outcome?.state === "CLOSED" ? { pr_number: outcome.prNumber, kind: "pr_closed" } : endedLanding(db, root);
 }
 
-const BLOCKING_ROOT_NOTICE: Record<BlockingRoot["kind"], (prNumber: number) => string> = {
-  pr_closed: (n) =>
-    `PR #${n} was closed outside the board. Tasks under it that return to its branch will not run until its content reaches the protected branch ` +
+/** 着地を終えた根が GitHub に残したもの —— 番号の無い根は PR が在るか分からないので、push したブランチを名指す(ADR 0431 決定4)。 */
+export const leftOnGitHub = ({ task_id, pr_number }: BlockingRoot) => (pr_number === null ? `its pushed branch ${taskBranch(task_id)}` : `PR #${pr_number}`);
+
+const BLOCKING_ROOT_NOTICE: Record<BlockingRoot["kind"], (root: BlockingRoot) => string> = {
+  pr_closed: ({ pr_number }) =>
+    `PR #${pr_number} was closed outside the board. Tasks under it that return to its branch will not run until its content reaches the protected branch ` +
     "— the queue marks them skipped. To go on, reopen the PR on GitHub and merge it. To stop, cancel them.",
   // ADR 0413 決定2: 内容に依らず塞ぐ場合があり merge が宣言の保護ブランチに届くとも限らないので、出口は cancel だけ
-  landing_ended: (n) =>
-    `Landing of this task was ended with PR #${n} left as it was. Tasks under it that return to its branch will not run ` +
+  landing_ended: (root) =>
+    `Landing of this task was ended with ${leftOnGitHub(root)} left as it was. Tasks under it that return to its branch will not run ` +
     "— the queue marks them skipped. Cancel them; register the work again if it is still wanted.",
 };
 
@@ -822,7 +825,7 @@ export function announceBlockingRoot(db: Db, rootId: string, now: Date): void {
   const unsettled = db
     .prepare(`${subtreeSql("?")} SELECT 1 FROM tasks WHERE id IN (SELECT id FROM subtree) AND type <> 'question' AND ${unsettledSql("status")} LIMIT 1`)
     .get(rootId);
-  if (blocking && unsettled) logDecision(db, root, BLOCKING_ROOT_NOTICE[blocking.kind](blocking.pr_number), BOARD_ACTOR_ID, now, "board");
+  if (blocking && unsettled) logDecision(db, root, BLOCKING_ROOT_NOTICE[blocking.kind]({ task_id: rootId, ...blocking }), BOARD_ACTOR_ID, now, "board");
 }
 
 /** 根に塞がれた子(ADR 0265 決定6)の唯一の述語: lineage の帰り先を辿ると盤面の外で閉じた PR の根(人間が着地を終えた根も、ADR 0399 決定6)のブランチに行き着き、
@@ -941,7 +944,7 @@ export function landingState(db: Db, task: Pick<Task, "id" | "type" | "workspace
   if (lostWorkIsDead(db, task)) return "branch_lost";
   // ADR 0421 決定2: 削除の扉が着地を終えた task —— PR を持てば PR は GitHub に残る
   if (latestEventOfTask(db, task.id, "landing_ended_workspace_deleted")) return "workspace_deleted";
-  // ADR 0399 決定6: 人間が着地を終えた PR の根 —— PR は記録の repo に残る
+  // ADR 0399 決定6: 人間が着地を終えた根 —— PR が在れば記録の repo に残る
   if (latestEventOfTask(db, task.id, "landing_ended_pr_left")) return "pr_left";
   return latestEventOfTask(db, task.id, "auto_merge_withdrawn") ? "withdrawn" : null;
 }
@@ -1119,6 +1122,9 @@ export interface Landing {
    *  食い違いは根を止める)。解き手でない head・根の印が付いている(盤面自身の push の途中)・外の変化が無いなら false。ADR 0504 決定3: その前に、収束が
    *  解き手の (書く先, 運ばれる側) をもう導かなければ、PR を読まずに cancel して true(判じられなければ読み直しへ進む)。 */
   cancelResolverBeforePickup(head: Task): Promise<boolean>;
+  /** ADR 0431 決定3: 根のタスクブランチの PR を、作る前の探索(ADR 0241 決定4)と同じ読みで探す —— 番号の無い根の断念を受ける前の確かめ。
+   *  読めなければ投げる。 */
+  findPrOf(rootId: string): Promise<FoundPr | null>;
   /** ADR 0236 決定2・3: 執行する経路が PR を開いた根に処理中の印を取り、印を放す関数を返す。既に印が付いていれば取らずに
    *  null を返す。印の鍵は PR を開いた根の id(ADR 0399 決定2)。 */
   takeInFlightMark(rootId: string): (() => void) | null;
@@ -1269,6 +1275,23 @@ function recordCatchUpFall(db: Db, root: string, question: string, protectedRef:
   });
 }
 
+/** ADR 0431 決定1: 根の PR —— 番号を記録した(`recorded`)、番号は無いが出元 repo へ push したので GitHub に在りうる(`possible`)、無い(`none`)。
+ *  行は読み直す —— 同じ回に記録した根もある。 */
+export function rootPrRecord(db: Db, rootId: string): "recorded" | "possible" | "none" {
+  const { pr_number, head_repo } = db.prepare("SELECT pr_number, head_repo FROM tasks WHERE id = ?").get(rootId) as { pr_number: number | null; head_repo: string | null };
+  return pr_number !== null ? "recorded" : head_repo !== null ? "possible" : "none";
+}
+
+/** ADR 0431 決定2・5: 昇格失敗の question の選択肢の組。question を立てる時点と、断念の回答を受ける時点の両方で読む。PR を持ちうる根にだけ着地を終える
+ *  出口を足し、記録と宣言の食い違いで止まっていれば断念を出さない(ADR 0399 決定5)—— 断念はキューの行と merge question を残し、次の tick が同じ
+ *  食い違いを問い直す。他の止まりは断念を残す(ADR 0241 決定3)。merge を記録した根の着地は断念に依らず収束が終えるので、断念を出さない(ADR 0500 決定9)。 */
+export function promotionFailureOptions(db: Db, rootId: string, repoMismatch: boolean): string[] {
+  if (rootPrRecord(db, rootId) === "none") return [...PR_PROMOTION_FAILURE_OPTIONS];
+  return repoMismatch || rootPrOutcome(db, rootId)?.state === "MERGED"
+    ? [PR_PROMOTION_FAILURE_OPTIONS[0], END_LANDING_OPTION]
+    : [...PR_PROMOTION_FAILURE_OPTIONS, END_LANDING_OPTION];
+}
+
 function registerPrPromotionQuestion(
   db: Db,
   task: Task,
@@ -1279,16 +1302,7 @@ function registerPrPromotionQuestion(
   /** 立った理由の印: repo の食い違い(ADR 0456 決定3)か積み残し(ADR 0492 決定4)。 */
   mark?: "repo_mismatch" | "left_behind",
 ): Task {
-  // ADR 0399 決定5: PR を記録した根にだけ着地を終える出口を足す(行は読み直す —— 同じ回に PR を記録した根もある)。記録と宣言の食い違いで
-  // 止まった PR の根には断念を出さない —— 断念はキューの行と merge question を残し、次の tick が同じ食い違いを問い直す。他の止まりは
-  // PR の有無によらず断念を残す(ADR 0241 決定3)
-  // ADR 0500 決定9: merge を記録した根の着地は断念に依らず収束が終える —— 断念は何も変えないので出さない
-  const options: string[] =
-    getTask(db, task.id)?.pr_number == null
-      ? [...PR_PROMOTION_FAILURE_OPTIONS]
-      : mark === "repo_mismatch" || rootPrOutcome(db, task.id)?.state === "MERGED"
-        ? [PR_PROMOTION_FAILURE_OPTIONS[0], END_LANDING_OPTION]
-        : [...PR_PROMOTION_FAILURE_OPTIONS, END_LANDING_OPTION];
+  const options = promotionFailureOptions(db, task.id, mark === "repo_mismatch");
   return registerTask(
     db,
     {
@@ -3965,6 +3979,11 @@ export function createLanding(deps: LandingDeps): Landing {
       const rerun = listEventsOfKinds(deps.db, ["ci_protected_branch_rerun"]).find(({ payload }) => payload.run_ids.includes(runId));
       if (rerun) return deps.clock.now().getTime() - Date.parse(rerun.created_at) >= UNREPORTED_CI_GRACE_MS;
       return spentProtectedBranchReruns.has(runId) || undefined;
+    },
+    async findPrOf(rootId) {
+      const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+      if (!deps.github || !resolve) throw new Error("no GitHub or workspace is configured for landing");
+      return deps.github.findPullRequestByHead({ workspace: checkedRoot(resolve(getTask(deps.db, rootId)!.workspace), rootId), branch: taskBranch(rootId) });
     },
     isMarked,
     takeInFlightMark,
