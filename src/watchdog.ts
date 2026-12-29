@@ -600,6 +600,9 @@ export function startWatchdog(deps: {
     const taskId = task.id;
     const session = sessionInTeardown(db);
     if (session?.taskId !== taskId || rec.settled) return;
+    // ADR 0254 追記(#2901): 帳簿に無い容器は待つ対象が無い(空を観測済みか、前の盤面のもので前提検査が空を証明した)——
+    // 回すと、空の容器に「空を観測できなかった」と断言する Containment question が立つ
+    if (!containers.has(String(rec.sessionId))) return;
     const now = clock.now().getTime();
     if (task.status === "in_progress") {
       if (now - new Date(session.startedAt).getTime() >= reclaimTimeout) onTeardownReclaimTimeout(task, rec);

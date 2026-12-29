@@ -10,6 +10,7 @@ import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { applyExecutionSettingsChange, loadExecutionSettingTable } from "../src/execution-setting.js";
 import { quarantineFailedTeardown } from "../src/failed-teardown.js";
+import type { GitHubAuth } from "../src/github-auth.js";
 import { ProcessContainers } from "../src/process-container.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineQuestion, openQuarantineValues, quarantineStops, registerQuarantine, registerResourceStop } from "../src/quarantine.js";
 import { questionKindOf } from "../src/question-kind.js";
@@ -30,7 +31,7 @@ import {
   workspaceNeedsHuman,
 } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, FakeWorkerArea, ScriptedWorker } from "./fakes.js";
-import { answerQuestionViaWebui, commitWork, completeAtGate, completeOnTaskBranch, exitToWatchdog, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, POSED_HEAD, poseAccepted, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, commitWork, completeAtGate, completeOnTaskBranch, exitToWatchdog, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeRemoteBackedWorkspace, makeWorkspace, POSED_HEAD, poseAccepted, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORKER_SPAWNED } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -67,10 +68,11 @@ interface Fixture {
  *  watchdog の時間制限の梯子に乗せるのは `reclaimTimesOut`。 */
 async function sessionInTeardown(
   route: "complete" | "cap" | "escalate" | "exit" | "watchdog" = "complete",
+  given?: WorkspaceConfig,
 ): Promise<Fixture> {
   const db = openDb(":memory:");
   const clock = new FakeClock();
-  const ws = await makeWorkspace("sandbox");
+  const ws = given ?? (await makeWorkspace("sandbox"));
   const slot = new Slot();
   const runtime = new FakeContainerRuntime();
   const containers = new ProcessContainers(runtime, new FakeWorkerArea());
@@ -1285,21 +1287,23 @@ it("時間制限の梯子で容器の空を観測したときに後始末の印�
 
 /** 盤面の再起動: 同じ DB に新しい watchdog と空の `Slot` を作る。前提検査が落ちた起動を表す
  *  —— 起動時の復旧は枠を握らず、後始末の印だけが行に残っている(ADR 0254 決定2)。 */
-function restart(f: Fixture): { slot: Slot; watchdog: Watchdog; triggered: string[] } {
+function restart(f: Fixture, githubAuth?: GitHubAuth): { slot: Slot; watchdog: Watchdog; triggered: string[]; containers: ProcessContainers } {
   f.watchdog.stop();
   const slot = new Slot();
+  const containers = new ProcessContainers(new FakeContainerRuntime(), new FakeWorkerArea());
   const triggered: string[] = [];
   const watchdog = startWatchdog({
     db: f.db,
     clock: f.clock,
     slot,
     worker: new ScriptedWorker(f.clock),
-    containers: new ProcessContainers(new FakeContainerRuntime(), new FakeWorkerArea()),
+    containers,
     workspace: f.ws,
+    githubAuth,
     pollNow: () => triggered.push("pollNow"),
     config: CONFIG,
   });
-  return { slot, watchdog, triggered };
+  return { slot, watchdog, triggered, containers };
 }
 
 it("再起動後の確認回答が、回収 timeout に落ちた watchdog の session の後始末を走らせる —— WIP はタスクブランチへ退避され、枠が空く(issue #648)", async () => {
@@ -1349,6 +1353,33 @@ it("再起動後の確認回答は、起動時の復旧がすでに枠を握っ�
   expect(markedSession(f.db)?.taskId).toBe(f.task.id);
   expect(restarted.slot.currentTaskId).toBe(f.task.id);
   expect(restarted.triggered).toEqual([]);
+});
+
+it.each([
+  ["回答済みでも、新しい Containment question を立てない", true],
+  ["未回答でも、開いた question に何も足さず後始末を保留にしない", false],
+])("再起動後、容器が帳簿に無い session の後始末が回収 timeout を超えて終わらなくても梯子は回らない —— Containment question が%s(ADR 0254)", async (_, answered) => {
+  const f = await sessionInTeardown("complete", (await makeRemoteBackedWorkspace("sandbox")).workspace);
+  await fallToTheBottom(f);
+  const containment = questions(f.db).find((q) => q.title.includes("containment"))!;
+  if (answered) answerQuestionViaWebui(f.db, getTask(f.db, containment.id)!, ["repaired by hand"], f.clock.now());
+  const recorded = listEvents(f.db, containment.id);
+  const ensureToken = vi.fn(() => new Promise<void>(() => {}));
+  const restarted = restart(f, { ensureToken, env: () => process.env } as unknown as GitHubAuth);
+  // 空の帳簿への強制回収は容器機構まで届かないので、呼び口で見る
+  const forceReclaim = vi.spyOn(restarted.containers, "forceReclaim");
+
+  restarted.watchdog.resumeTeardown();
+  await settle();
+  expect(ensureToken).toHaveBeenCalled();
+  await f.clock.advance(4 * CONFIG.reclaimTimeout);
+
+  expect(restarted.slot.currentTaskId).toBe(f.task.id);
+  expect(questions(f.db).filter((q) => q.title.includes("containment")).map((q) => q.id)).toEqual(answered ? [] : [containment.id]);
+  expect(listEvents(f.db, containment.id)).toEqual(recorded);
+  expect(restarted.watchdog.heldForContainment(f.task.id)).toBe(false);
+  expect(boardHalts(f.db)).toEqual(answered ? [] : [{ kind: "containment" }]);
+  expect(forceReclaim).not.toHaveBeenCalled();
 });
 
 it.each([
