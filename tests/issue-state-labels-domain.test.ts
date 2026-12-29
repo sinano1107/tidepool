@@ -1,15 +1,15 @@
 import { expect, it } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { Db } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { issueStateLabels } from "../src/issue-state-labels.js";
-import { writePrOutcome } from "../src/landing.js";
+import { landingDeclined, writePrOutcome } from "../src/landing.js";
 import { registerQuarantine } from "../src/quarantine.js";
-import type { QuestionKind } from "../src/question-kind.js";
-import { cancelTaskDirectly, getTask, listChildren, pickupTask, recordPrOpened, registerCiRepair, registerFailureQuestion, registerResolver, registerTask, type Task } from "../src/tasks.js";
+import { type QuestionKind, questionKindOf } from "../src/question-kind.js";
+import { cancelTaskDirectly, getTask, listBoard, listChildren, pickupTask, placeInAnotherWorkspace, recordPrOpened, registerCiRepair, registerFailureQuestion, registerResolver, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { type FakeClock, fakeHead } from "./fakes.js";
-import { completeOnTaskBranch, decomposedChild, fileRepair, HUMAN_WEBUI, markPickedUp, settleReview } from "./harness.js";
+import { answerQuestionViaWebui, completeOnTaskBranch, decomposedChild, fileRepair, HUMAN_WEBUI, markPickedUp, settleReview } from "./harness.js";
 import { openBoard } from "./landing-fixture.js";
 
 // ADR 0546: あるべき状態の label を盤面の記録から導く。domain 層の釘(ADR 0107): 記録の状態を作り、issue ごとの label の名前を読む。
@@ -26,8 +26,40 @@ function issueTask(db: Db, clock: FakeClock, { number = 7, workspace = "reef", r
 const start = (db: Db, clock: FakeClock, task: Task, agent = "kani") => expect(pickupTask(db, getTask(db, task.id)!, agent, clock.now())).not.toBeNull();
 const finish = (db: Db, clock: FakeClock, task: Task, agent = "kani") => completeOnTaskBranch(db, getTask(db, task.id)!, agent, clock.now());
 const reviewOf = (db: Db, task: Task) => listChildren(db, task.id).find(({ type }) => type === "review")!;
-const openPr = (db: Db, clock: FakeClock, task: Task, merge: "auto_if_ci_green" | "escalate" | "external") =>
-  recordPrOpened(db, getTask(db, task.id)!, 11, fakeHead(11), clock.now(), { merge }, undefined);
+const openPr = (db: Db, clock: FakeClock, task: Task, merge?: "auto_if_ci_green" | "escalate" | "external") =>
+  recordPrOpened(db, getTask(db, task.id)!, 11, fakeHead(11), clock.now(), merge && { merge }, undefined);
+/** 場所の固定された `parent` を分解した子で、自分の issue を持つ。 */
+function issueChild(db: Db, clock: FakeClock, parent: Task, number: number, assignee = "kani"): Task {
+  const child = registerTask(
+    db,
+    { type: "work", workspace: "reef", github_issue_number: number, issue_repo: "acme/reef", assignee, parent_id: parent.id, decompose_reason: "split" },
+    clock.now(), ...HUMAN_WEBUI,
+  );
+  expect(child.parent_id).toBe(parent.id);
+  return child;
+}
+/** 完了し、完了時レビューも済んだ根 —— 着地を待つ。 */
+function landable(db: Db, clock: FakeClock, task: Task): void {
+  finish(db, clock, task);
+  settleReview(db, reviewOf(db, task), "same", clock.now());
+}
+/** 盤面が `kind` の question を木の外に立てる。 */
+const boardAsks = (db: Db, clock: FakeClock, kind: QuestionKind, options = kind.kind === "stop_reason" ? [] : ["a", "b"]) =>
+  registerTask(
+    db,
+    { type: "question", title: "q", purpose: "p", completion_criteria: "c", question: [{ title: "q", options, ...(options.length > 0 && { recommendation: options[0]! }) }], question_kind: kind },
+    clock.now(), BOARD_ACTOR_ID, "board",
+  );
+/** 人間が着地の question を断る(`answer` は hold か abandon promotion)。 */
+function decline(db: Db, clock: FakeClock, rootId: string, answer: string): void {
+  const question = listBoard(db).map(({ id }) => getTask(db, id)!).find((task) => {
+    const kind = task.type === "question" && task.status === "todo" && questionKindOf(task);
+    return kind && "task_id" in kind && kind.task_id === rootId;
+  })!;
+  answerQuestionViaWebui(db, question, [answer], clock.now());
+  const kind = questionKindOf(question) as Parameters<typeof landingDeclined>[1];
+  appendEvent(db, { taskId: rootId, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: landingDeclined(question.id, kind), at: clock.now() });
+}
 
 /** 盤面全体の導出。宣言は `workspaces`、読めない名前は無いものとして渡す。盤面の既定は lagoon。 */
 const derive = (db: Db, workspaces: WorkspaceConfig[] = [REEF]) =>
@@ -125,6 +157,8 @@ it("task を名指さない Quarantine の question は、どの issue にも出
 it.each<{ kind: QuestionKind["kind"]; ask: (root: Task) => QuestionKind; labels: string[] }>([
   { kind: "local_merge", ask: ({ id }) => ({ kind: "local_merge", task_id: id, tip: null }), labels: ["🐚 human · merge"] },
   { kind: "pr_promotion_retry", ask: ({ id }) => ({ kind: "pr_promotion_retry", task_id: id, tip: null }), labels: ["🐚 human · answer"] },
+  { kind: "stop_reason", ask: ({ id }) => ({ kind: "stop_reason", task_id: id }), labels: ["🐚 human · answer"] },
+  { kind: "merge_back_failure", ask: ({ id }) => ({ kind: "merge_back_failure", target: `task/${id}`, carried: "task/t-1" }), labels: ["🐚 human · answer"] },
   { kind: "intake", ask: () => ({ kind: "intake", workspace: "reef" }), labels: [POOL] },
   { kind: "cli_auth_expiry_warning", ask: () => ({ kind: "cli_auth_expiry_warning", expiry: 1_800_000_000_000 }), labels: [POOL] },
 ])("木の外に立つ $kind の question で、完了した根の issue は $labels になり、ほかの issue は変わらない", async ({ ask, labels }) => {
@@ -133,11 +167,7 @@ it.each<{ kind: QuestionKind["kind"]; ask: (root: Task) => QuestionKind; labels:
   issueTask(db, clock, { number: 8 });
   finish(db, clock, root);
   settleReview(db, reviewOf(db, root), "same", clock.now());
-  registerTask(
-    db,
-    { type: "question", title: "q", purpose: "p", completion_criteria: "c", question: [{ title: "q", options: ["a", "b"], recommendation: "a" }], question_kind: ask(root) },
-    clock.now(), BOARD_ACTOR_ID, "board",
-  );
+  boardAsks(db, clock, ask(root));
   expect(labelsOf(db)).toEqual(labels);
   expect(labelsOf(db, 8)).toEqual([POOL]);
 });
@@ -249,4 +279,173 @@ it("絵文字の無い agent は名前だけで書き、50 code point を超え�
   expect(labelsOf(db, 2)).toEqual([`🐙 ${"k".repeat(36)}… · building`]);
   expect([...labelsOf(db, 2)![0]!]).toHaveLength(50);
   expect(labelsOf(db, 3)).toEqual([`${exact} · building`]);
+});
+
+it.each<{ declined: string; answer: string; pose: (db: Db, clock: FakeClock, root: Task) => void }>([
+  { declined: "PR の merge を保留した", answer: "hold", pose: (db, clock, root) => openPr(db, clock, root, "escalate") },
+  { declined: "ローカルの merge を保留した", answer: "hold", pose: (db, clock, { id }) => void boardAsks(db, clock, { kind: "local_merge", task_id: id, tip: null }, ["merge", "hold"]) },
+  {
+    declined: "昇格を断念した", answer: "abandon promotion",
+    pose: (db, clock, { id }) => void boardAsks(db, clock, { kind: "pr_promotion_retry", task_id: id, tip: null }, ["retry", "abandon promotion"]),
+  },
+])("$declined 根は、未決着の task が無い間だけ human · merge", async ({ answer, pose }) => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  landable(db, clock, root);
+  pose(db, clock, root);
+  decline(db, clock, root.id, answer);
+  expect(labelsOf(db)).toEqual(["🐚 human · merge"]);
+
+  const repair = registerTask(db, { type: "work", title: "fix", purpose: "p", completion_criteria: "c", parent_id: root.id }, clock.now(), BOARD_ACTOR_ID, "board");
+  expect(labelsOf(db)).toEqual([POOL]);
+  start(db, clock, repair);
+  expect(labelsOf(db)).toEqual(["🦀 kani · repairing"]);
+});
+
+it.each(["external", undefined] as const)("merge のダイヤルが %s の PR は、盤面の外で決着するまで human · merge で、修理が走れば並べて出す", async (dial) => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  landable(db, clock, root);
+  openPr(db, clock, root, dial);
+  expect(labelsOf(db)).toEqual(["🐚 human · merge"]);
+
+  const repair = registerTask(db, { type: "work", title: "fix", purpose: "p", completion_criteria: "c", parent_id: root.id }, clock.now(), BOARD_ACTOR_ID, "board");
+  start(db, clock, repair);
+  expect(labelsOf(db)).toEqual(["🐚 human · merge", "🦀 kani · repairing"].sort());
+  writePrOutcome(db, root.id, { kind: "pr_merge_observed", pr_number: 11, head: fakeHead(11) }, clock.now());
+  expect(labelsOf(db)).toEqual([]);
+});
+
+it("人間担当の task は着手の記録が無くても human · building で、blocked か held の間は出ない", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock, { assignee: "human" });
+  expect(labelsOf(db)).toEqual(["🐚 human · building"]);
+  decomposedChild(db, root, "one", "human", clock.now());
+  expect(labelsOf(db)).toEqual([POOL]);
+
+  const asked = issueTask(db, clock, { number: 8 });
+  registerTask(db, { type: "work", title: "mine", purpose: "p", completion_criteria: "c", assignee: "human", parent_id: asked.id }, clock.now(), ...HUMAN_WEBUI);
+  expect(labelsOf(db, 8)).toEqual(["🐚 human · building"]);
+  registerFailureQuestion(db, asked, "stuck", "it stopped", clock.now());
+  expect(labelsOf(db, 8)).toEqual(["🐚 human · answer"]);
+});
+
+it("人間担当の review は human · reviewing", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  landable(db, clock, root);
+  registerTask(db, { type: "review", title: "look", purpose: "p", completion_criteria: "c", assignee: "human", parent_id: root.id }, clock.now(), ...HUMAN_WEBUI);
+  expect(labelsOf(db)).toEqual(["🐚 human · reviewing"]);
+});
+
+it("祖先の question で held になっている子の issue は human · answer で、走っている子の issue には出ない", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  markPickedUp(db, root.id, clock.now());
+  issueChild(db, clock, root, 8);
+  start(db, clock, issueChild(db, clock, root, 9));
+  registerFailureQuestion(db, root, "stuck", "it stopped", clock.now());
+  expect(labelsOf(db, 8)).toEqual(["🐚 human · answer"]);
+  expect(labelsOf(db, 9)).toEqual(["🦀 kani · building"]);
+});
+
+it.each([
+  { where: "別の workspace", workspace: "lagoon" },
+  { where: "同じ workspace", workspace: "reef" },
+])("$where に根として置いた分解の子の動きは、分解した task の issue に出る", async ({ workspace }) => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  const placed = placeInAnotherWorkspace(
+    db, root, { reason: "elsewhere", root: { title: "one", purpose: "p", completion_criteria: "c", assignee: "same", workspace } }, clock.now(), "webui",
+  );
+  expect(placed.parent_id).toBeNull();
+  start(db, clock, placed, "same");
+  expect(labelsOf(db)).toEqual(["🦈 same · building"]);
+  // 分解した agent は slot を降りる
+  const under = decomposedChild(db, placed, "two", "human", clock.now());
+  registerFailureQuestion(db, under, "stuck", "it stopped", clock.now());
+  expect(labelsOf(db)).toEqual(["🐚 human · answer"]);
+});
+
+it("子の issue は、終わるまでは子の下の動きだけ、終わった後は着地するまで根と同じ label を持つ", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  markPickedUp(db, root.id, clock.now());
+  const [child, sibling] = [issueChild(db, clock, root, 8), issueChild(db, clock, root, 9, "same")];
+  start(db, clock, sibling, "same");
+  expect(labelsOf(db, 8)).toEqual([POOL]);
+  expect(labelsOf(db)).toEqual(["🦈 same · building"]);
+
+  finish(db, clock, child);
+  expect(labelsOf(db, 8)).toEqual(["🦈 same · building"]);
+  finish(db, clock, sibling, "same");
+  start(db, clock, root);
+  expect(labelsOf(db, 8)).toEqual(["🦀 kani · building"]);
+  landable(db, clock, root);
+  openPr(db, clock, root, "auto_if_ci_green");
+  for (const number of [7, 8, 9]) expect(labelsOf(db, number)).toEqual([CI]);
+  writePrOutcome(db, root.id, { kind: "pr_merged", pr_number: 11, head: fakeHead(11) }, clock.now());
+  for (const number of [7, 8, 9]) expect(labelsOf(db, number)).toEqual([]);
+});
+
+it("人間が終えたブランチの無い子の issue も、根が着地するまで根と同じ label を持つ", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  markPickedUp(db, root.id, clock.now());
+  finish(db, clock, issueChild(db, clock, root, 8, "human"), "human");
+  start(db, clock, root);
+  landable(db, clock, root);
+  boardAsks(db, clock, { kind: "local_merge", task_id: root.id, tip: null }, ["merge", "hold"]);
+  expect(labelsOf(db, 8)).toEqual(["🐚 human · merge"]);
+  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "local_merge_executed", sha: fakeHead(3) }, at: clock.now() });
+  expect(labelsOf(db, 8)).toEqual([]);
+});
+
+it("取り消した子の issue からは label が外れ、根を取り消せば終わっていた子の issue からも外れる", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  markPickedUp(db, root.id, clock.now());
+  const [dropped, done] = [issueChild(db, clock, root, 8), issueChild(db, clock, root, 9)];
+  finish(db, clock, done);
+  cancelTaskDirectly(db, dropped, null, clock.now(), {}, "webui");
+  expect(labelsOf(db, 8)).toEqual([]);
+  expect(labelsOf(db, 9)).toEqual([POOL]);
+  cancelTaskDirectly(db, getTask(db, root.id)!, null, clock.now(), {}, "webui");
+  expect(labelsOf(db, 9)).toEqual([]);
+});
+
+it("根の PR が閉じられれば終わった子の issue からも外れ、子が自分の PR を開けばその PR の状態が出る", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  markPickedUp(db, root.id, clock.now());
+  const child = issueChild(db, clock, root, 8);
+  finish(db, clock, child);
+  start(db, clock, root);
+  landable(db, clock, root);
+  openPr(db, clock, root, "escalate");
+  expect(labelsOf(db, 8)).toEqual(["🐚 human · merge"]);
+  writePrOutcome(db, root.id, { kind: "pr_close_observed", pr_number: 11 }, clock.now());
+  expect(labelsOf(db, 8)).toEqual([]);
+
+  openPr(db, clock, child, "auto_if_ci_green");
+  expect(labelsOf(db, 8)).toEqual([CI]);
+  expect(labelsOf(db)).toEqual([]);
+  writePrOutcome(db, child.id, { kind: "pr_merged", pr_number: 11, head: fakeHead(11) }, clock.now());
+  expect(labelsOf(db, 8)).toEqual([]);
+});
+
+it("承認を待っていて task がまだ無い子の issue は対象にならず、分解した task の issue が human · answer になる", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  registerTask(
+    db,
+    {
+      type: "question", title: "approve?", purpose: "p", completion_criteria: "c", parent_id: root.id,
+      question: [{ title: "approve?", options: ["approve", "reject"], recommendation: "approve" }],
+      question_kind: { kind: "approval", pending_child: { issue_ref: { number: 8, workspace: "reef", repo: "acme/reef" } } },
+    },
+    clock.now(), BOARD_ACTOR_ID, "board",
+  );
+  expect(derive(db).map(({ number }) => number)).toEqual([7]);
+  expect(labelsOf(db)).toEqual(["🐚 human · answer"]);
 });

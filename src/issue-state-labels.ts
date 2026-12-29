@@ -3,11 +3,12 @@ import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { appendEvent, latestEventOfTask, type TaskScopedPayload } from "./events.js";
 import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal, type NewLabel, UnknownLabelError } from "./github.js";
-import { landingState, rootPrOutcome } from "./landing.js";
+import { awaitedCarrier, landingState, mergeLeftToHuman } from "./landing.js";
+import { taskIdOfBranch } from "./pickup-predicates.js";
 import { type QuestionKind, questionKindOf } from "./question-kind.js";
 import type { RegistryCandidates } from "./registry.js";
 import { isSettled, unsettledSql } from "./task-status.js";
-import { derivedWorkspace, derivedWorkspaceSql, getTask, isRepairType, issueRepoOf, landingUnendedSql, subtreeSql, type Task, type TierRef, taskIdsOfIssue, taskIssueRef } from "./tasks.js";
+import { delegationScope, derivedWorkspace, derivedWorkspaceSql, getTask, hasUnfinishedChildren, heldTasks, isHumanAssigned, isRepairType, issueRepoOf, type Task, type TierRef, taskIdsOfIssue, taskIssueRef } from "./tasks.js";
 import { loggedAs, settleFailure, tryRead } from "./unattended-failure.js";
 import type { WorkspaceConfig, WorkspaceResolver } from "./workspace.js";
 
@@ -28,10 +29,12 @@ const AGENT_STATES: Record<AgentVerb, string> = {
   repairing: "An agent is repairing the work on this issue",
 };
 
-type HumanVerb = "merge" | "answer";
+type HumanVerb = "merge" | "answer" | "building" | "reviewing";
 const HUMAN_STATES: Record<HumanVerb, string> = {
   merge: "The work waits for a human to merge it",
   answer: "The work waits for a human's answer",
+  building: "A human is to do the work on this issue",
+  reviewing: "A human is to review the work on this issue",
 };
 
 const WAITING_FOR_CI: NewLabel = { name: "⏳ waiting for CI", color: WAITING, description: describe("The pull request merges once CI passes") };
@@ -64,6 +67,7 @@ function askOf(kind: QuestionKind<TierRef>): { verb: HumanVerb; about?: string }
     case "local_merge":
       return { verb: "merge", about: kind.task_id };
     case "pr_promotion_retry":
+    case "stop_reason":
       return { verb: "answer", about: kind.task_id };
     case "escalation":
     case "failure":
@@ -77,9 +81,8 @@ function askOf(kind: QuestionKind<TierRef>): { verb: HumanVerb; about?: string }
     case "kept_work":
     case "merge_back_workbench":
       return { verb: "answer" };
-    case "stop_reason":
     case "merge_back_failure":
-      return null; // shortcut: they name a task from outside its tree but reach no issue yet, until #5490
+      return { verb: "answer", about: taskIdOfBranch(kind.target) };
     case "quarantine":
     case "cli_auth_expiry_warning":
     case "intake":
@@ -87,22 +90,25 @@ function askOf(kind: QuestionKind<TierRef>): { verb: HumanVerb; about?: string }
   }
 }
 
-/** The labels of an issue from the work under `roots`, the tasks that hold it. */
-function labelsUnder(db: Db, roots: string[], iconOf: (agent: string) => string | undefined): NewLabel[] {
-  const scope = new Set(db.prepare(`${subtreeSql("value FROM json_each(?)")} SELECT id FROM subtree`).pluck().all(JSON.stringify(roots)) as string[]);
+/** The labels of an issue from the work under `roots`: the unfinished tasks that hold it, and the roots that carry the finished ones. */
+function labelsUnder(db: Db, roots: string[], held: Map<string, boolean>, iconOf: (agent: string) => string | undefined): NewLabel[] {
+  const scope = delegationScope(db, roots);
   const unsettled = [...scope].map((id) => getTask(db, id)!).filter((task) => task.type !== "question" && !isSettled(task.status));
   const labels = new Map<string, NewLabel>();
   const add = (label: NewLabel) => labels.set(label.name, label);
   for (const task of unsettled) {
-    if (task.status !== "in_progress") continue;
-    const agent = latestEventOfTask(db, task.id, "task_picked_up")!.actor_id;
-    add(agentLabel(agent, iconOf(agent), verbOf(db, task)));
+    if (task.status === "in_progress") {
+      const agent = latestEventOfTask(db, task.id, "task_picked_up")!.actor_id;
+      add(agentLabel(agent, iconOf(agent), verbOf(db, task)));
+    } else if (held.get(task.id)) add(humanLabel("answer"));
+    else if (isHumanAssigned(task) && !held.has(task.id) && !hasUnfinishedChildren(db, task.id)) add(humanLabel(task.type === "review" ? "reviewing" : "building"));
   }
   const open = db.prepare(`SELECT id FROM tasks WHERE type = 'question' AND ${unsettledSql("status")}`).pluck().all() as string[];
   for (const id of open) {
     const ask = askOf(questionKindOf(getTask(db, id)!));
     if (ask && scope.has(ask.about ?? id)) add(humanLabel(ask.verb));
   }
+  if (roots.some((id) => mergeLeftToHuman(db, getTask(db, id)!, unsettled.length === 0))) add(humanLabel("merge"));
   // ADR 0546 決定2: a waiting label only when neither an agent nor the human acts
   if (labels.size === 0) add(unsettled.length === 0 && roots.some((id) => landingState(db, getTask(db, id)!) === "auto_merge_queue") ? WAITING_FOR_CI : IN_THE_POOL);
   return [...labels.values()];
@@ -123,17 +129,20 @@ export function issueStateLabels(
   db: Db,
   { placeOf, iconOf }: { placeOf: (workspace: string | null) => WorkspaceConfig | undefined; iconOf: (agent: string) => string | undefined },
 ): IssueStateLabels[] {
-  // shortcut: a settled child's issue has no label, until #5490 gives it its root's
   const holders = db
     .prepare(
       `SELECT t.id, ${derivedWorkspaceSql("t")} AS workspace, t.issue_repo, t.github_issue_number AS number FROM tasks t
         WHERE t.github_issue_number IS NOT NULL AND t.issue_repo IS NOT NULL
-          AND (${unsettledSql("t.status")} OR (t.parent_id IS NULL AND ${landingUnendedSql("t")})) ORDER BY t.rowid`,
+          AND t.status <> 'cancelled' ORDER BY t.rowid`,
     )
     .all() as Array<{ id: string; workspace: string | null; issue_repo: string; number: number }>;
+  const held = heldTasks(db);
   const issues = new Map<string, IssueStateLabels & { roots: string[] }>();
   for (const { id, workspace, issue_repo, number } of holders) {
-    if (rootPrOutcome(db, id) !== null) continue;
+    const task = getTask(db, id)!;
+    // ADR 0546 決定7: finished work shows what the root that carries it shows
+    const root = isSettled(task.status) ? awaitedCarrier(db, task) : task;
+    if (!root) continue;
     const key = `${issue_repo}#${number}`;
     const issue = issues.get(key) ?? { issueRepo: issue_repo, number, labels: [], roots: [] };
     issues.set(key, issue);
@@ -141,11 +150,11 @@ export function issueStateLabels(
     if (!place) issue.labels = null;
     // ADR 0430 決定2: a number recorded under another repo is another issue
     else if (place.issue_state_labels && !(taskIssueRef(db, id, number, place) instanceof IssueRepoMismatchError)) {
-      issue.roots.push(id);
+      issue.roots.push(root.id);
       issue.workspace = place;
     }
   }
-  return [...issues.values()].map(({ roots, ...issue }) => (issue.labels && roots.length > 0 ? { ...issue, labels: labelsUnder(db, roots, iconOf) } : issue));
+  return [...issues.values()].map(({ roots, ...issue }) => (issue.labels && roots.length > 0 ? { ...issue, labels: labelsUnder(db, roots, held, iconOf) } : issue));
 }
 
 /** A label the board put on an issue, or was about to: `applied` is 0 until GitHub accepted it. */

@@ -4943,6 +4943,18 @@ export function delegationAncestorIds(db: Db, taskId: string): string[] {
   return db.prepare(`${delegationLineSql("@taskId")} SELECT id FROM line WHERE depth > 0 ORDER BY depth`).pluck().all({ taskId }) as string[];
 }
 
+/** `ids` and every task reached from them on the delegation side (ADR 0384 決定4), the roots a plan placed included. */
+export function delegationScope(db: Db, ids: string[]): Set<string> {
+  const scope = db
+    .prepare(
+      `WITH RECURSIVE scope(id) AS (
+         SELECT value FROM json_each(?) UNION SELECT c.id FROM scope JOIN tasks c ON ${delegatedChildSql("scope.id", "c")}) SELECT id FROM scope`,
+    )
+    .pluck()
+    .all(JSON.stringify(ids)) as string[];
+  return new Set(scope);
+}
+
 /** The unsettled work of `taskId`'s plan, which it waits for (ADR 0384 決定4): its decomposition children and the roots it placed. */
 export function unsettledPlanWork(db: Db, taskId: string): Task[] {
   const ids = db
@@ -6101,6 +6113,12 @@ const HELD_IDS_CTE = `
 function heldSql(idRef: string): string {
   return `${idRef} IN (SELECT id FROM held_ids WHERE id NOT IN
             (SELECT id FROM tasks WHERE type = 'question'))`;
+}
+
+/** The held tasks, each with whether an open question holds it: a premise breach that its decomposer judges holds without one. */
+export function heldTasks(db: Db): Map<string, boolean> {
+  const rows = db.prepare(`WITH RECURSIVE ${HELD_IDS_CTE} SELECT id, MAX(question_id IS NOT NULL) AS asked FROM held_ids GROUP BY id`).all() as Array<{ id: string; asked: number }>;
+  return new Map(rows.map(({ id, asked }) => [id, asked === 1]));
 }
 
 /** Settled tree (GLOSSARY.md's Board, issue #35): walks every tree down from
